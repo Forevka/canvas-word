@@ -89,7 +89,9 @@ jobs:
   # The embed contract (docs/EMBEDDING.md): install the packed npm tarball in an
   # empty project and drive it in a browser with outside network access blocked.
   embed-contract:
-    runs-on: ubuntu-latest
+    # Pinned: the Playwright version in package-lock.json has no Chromium build for
+    # newer images. Move this together with Playwright.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
