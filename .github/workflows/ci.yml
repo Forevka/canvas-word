@@ -20,6 +20,17 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
+    # Without a database the backend's store tests skip themselves.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: canvasword
+        ports:
+          - 5544:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
 
@@ -33,6 +44,14 @@ jobs:
 
       - name: Typecheck
         run: npm run typecheck
+
+      - name: Apply database migrations
+        env:
+          PGPASSWORD: postgres
+        run: |
+          for f in $(ls backend/sql/migrations/V*.sql | sort -V); do
+            psql -h 127.0.0.1 -p 5544 -U postgres -d canvasword -v ON_ERROR_STOP=1 -q -f "$f"
+          done
 
       - name: Run tests
         run: npm test
@@ -66,3 +85,32 @@ jobs:
 
       - name: Validate the exported .docx against the OOXML schema (Open XML SDK)
         run: dotnet run -c Release --project tools/OoxmlValidate -- "${{ runner.temp }}/showcase.docx"
+
+  # The embed contract (docs/EMBEDDING.md): install the packed npm tarball in an
+  # empty project and drive it in a browser with outside network access blocked.
+  embed-contract:
+    # Pinned: the Playwright version in package-lock.json has no Chromium build for
+    # newer images. Move this together with Playwright.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build the package
+        run: npm run build:dist --workspace @forevka/wordcanvas
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Check the packed package
+        run: npm run check:embed
+
+      - name: Check collaboration between browsers
+        run: npm run check:collab

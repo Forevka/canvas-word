@@ -1,42 +1,142 @@
 // WebSocket /ws?doc=<id> — live change broadcast + presence. The socket-level
-// fan-out lives in the Broadcaster; this only decodes inbound messages and
-// dispatches them to the store / broadcaster / webhook dispatcher.
+// fan-out lives in the Broadcaster; this authenticates the connection, decodes
+// inbound messages and dispatches them to the store / broadcaster / webhooks.
+//
+// The credential travels in the first `hello` message, never in the URL (URLs end
+// up in logs). Until it is accepted the socket is outside the room and receives
+// nothing. An open server admits the socket as soon as it connects.
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { WebSocket } from "ws";
-import { WS_MSG, type Change, type ReviewOpEnvelope, type UserInfo } from "@cw/shared";
+import { WS_CLOSE, WS_MSG, type Change, type ReviewOpEnvelope, type UserInfo } from "@cw/shared";
+import { allows, OPEN, type Principal } from "../auth/access";
+import { authoriseReviewOp } from "../auth/authorship";
+import { WS_HEARTBEAT_MS } from "../config";
 import type { AppContext } from "../context";
 
-export function registerWsRoutes(app: FastifyInstance, { store, bcast, dispatcher }: AppContext): void {
+interface Inbound {
+  type?: string;
+  token?: string;
+  change?: Change;
+  review?: ReviewOpEnvelope;
+  siteId?: string;
+  user?: UserInfo;
+  selection?: unknown;
+}
+
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+/** How long a connection may stay unauthenticated. */
+const HELLO_TIMEOUT_MS = 10_000;
+
+export function registerWsRoutes(app: FastifyInstance, { store: rootStore, access, bcast, documents, dispatcher }: AppContext): void {
   app.get("/ws", { websocket: true, schema: { hide: true } }, (socket: WebSocket, req: FastifyRequest) => {
     const docId = (req.query as { doc?: string }).doc;
     if (!docId) return socket.close(1008, "missing ?doc");
-    bcast.join(docId, socket);
+    if (!UUID.test(docId)) return socket.close(WS_CLOSE.NotFound, "document not found");
+
+    let me: Principal | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const reply = (msg: object): void => {
+      if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(msg));
+    };
+    const closeIn = (ms: number, reason: string): void => {
+      clearTimeout(timer);
+      timer = setTimeout(() => socket.close(WS_CLOSE.Unauthorized, reason), Math.min(ms, 2 ** 31 - 1)); // setTimeout's ceiling
+    };
+
+    /** Take on `p`'s rights: enter the room, or refresh them once inside. */
+    const admit = async (p: Principal | null): Promise<void> => {
+      if (!p) return socket.close(WS_CLOSE.Unauthorized, "missing or invalid token");
+      const covers = p.docId === "*" || p.docId === docId;
+      const sameCaller = !me || (me.user?.id === p.user?.id && me.namespace === p.namespace);
+      if (!covers || !sameCaller) return socket.close(WS_CLOSE.Forbidden, "not allowed");
+      if (!me) {
+        if (!(await rootStore.scoped(p.namespace).hasDocument(docId))) {
+          return socket.close(WS_CLOSE.NotFound, "document not found");
+        }
+        if (socket.readyState !== socket.OPEN) return;
+        bcast.join(p.namespace, docId, socket);
+      }
+      me = p;
+      clearTimeout(timer);
+      if (p.expiresAt !== undefined) closeIn(p.expiresAt - Date.now(), "token expired");
+      const head = await rootStore.scoped(p.namespace).getHead(docId);
+      reply({ type: WS_MSG.Ready, role: p.role, head, ...(p.expiresAt !== undefined ? { expiresAt: p.expiresAt } : {}) });
+    };
+    const authenticate = async (token: string | undefined): Promise<void> =>
+      admit(await access.resolve({ token: token ?? null, docId, headers: req.headers }));
+
+    const handle = async (msg: Inbound): Promise<void> => {
+      if (msg.type === WS_MSG.Hello && msg.siteId && !me) await authenticate(msg.token);
+      else if (msg.type === WS_MSG.Auth) return authenticate(msg.token);
+      const p = me as Principal | null; // assigned inside admit(), which TS can't see
+      if (!p) return socket.close(WS_CLOSE.Unauthorized, "say hello first");
+      const store = rootStore.scoped(p.namespace);
+
+      if (msg.type === WS_MSG.Submit && msg.change) {
+        // Everyone in the room gets the stored change, the sender as its confirmation.
+        const { change, repeated } = await documents.submit(docId, p, msg.change);
+        if (repeated) reply({ type: WS_MSG.Change, change });
+      } else if (msg.type === WS_MSG.Review && msg.review) {
+        if (!allows(p, "comment")) throw Object.assign(new Error("your role cannot comment"), { statusCode: 403 });
+        const review = await authoriseReviewOp(store, docId, p, msg.review);
+        const fresh = await store.appendReviewOp(docId, review);
+        if (review.id) reply({ type: WS_MSG.ReviewAck, reviewId: review.id });
+        if (!fresh) return; // a resend: the room and the webhooks have had it
+        bcast.publishReview(p.namespace, docId, review, socket);
+        // Notify third-party systems about any @-mentions in the op.
+        void dispatcher.onReviewOp(docId, p.namespace, review.op);
+      } else if (msg.type === WS_MSG.Hello && msg.siteId) {
+        const user = p.open ? msg.user : p.user;
+        if (user) await store.upsertUser(user);
+        bcast.hello(socket, msg.siteId, user);
+      } else if (msg.type === WS_MSG.Presence) {
+        bcast.presence(socket, msg.selection ?? null);
+      }
+    };
+
+    // One message at a time, in arrival order: an edit sent right behind the hello
+    // waits for the token check, and edits reach the store in the order sent.
+    let queue: Promise<void> = access.isOpen ? admit(OPEN) : Promise.resolve();
+    if (!access.isOpen) closeIn(HELLO_TIMEOUT_MS, "no hello");
+    const enqueue = (work: () => Promise<void>, about: { changeId?: string; reviewId?: string } = {}): void => {
+      queue = queue.then(work).catch((e: unknown) => {
+        const code = (e as { statusCode?: number }).statusCode ?? 500;
+        if (code >= 500) req.log.error(e);
+        // The cause of an internal failure is ours to know, not the client's.
+        const message = code < 500 && e instanceof Error ? e.message : "internal error";
+        reply({ type: WS_MSG.Error, code, message, ...about });
+      });
+    };
+    enqueue(() => Promise.resolve());
+
     socket.on("message", (data) => {
-      void (async () => {
-        let msg: { type?: string; change?: Change; review?: ReviewOpEnvelope; siteId?: string; user?: UserInfo; selection?: unknown };
-        try {
-          msg = JSON.parse(String(data));
-        } catch {
-          return;
-        }
-        if (msg.type === WS_MSG.Submit && msg.change) {
-          // Append (with OT rebase) then broadcast to everyone in the room,
-          // including the sender — whose client treats the echo as its ack.
-          const accepted = await store.appendChange(docId, msg.change);
-          bcast.publish(docId, accepted);
-        } else if (msg.type === WS_MSG.Review && msg.review) {
-          // Persist the review op (append log) and relay to the rest of the room.
-          await store.appendReviewOp(docId, msg.review);
-          bcast.publishReview(docId, msg.review, socket);
-          // Notify third-party systems about any @-mentions in the op.
-          void dispatcher.onReviewOp(docId, msg.review.op);
-        } else if (msg.type === WS_MSG.Hello && msg.siteId) {
-          if (msg.user) await store.upsertUser(msg.user);
-          bcast.hello(socket, msg.siteId, msg.user);
-        } else if (msg.type === WS_MSG.Presence) {
-          bcast.presence(socket, msg.selection ?? null);
-        }
-      })();
+      let msg: Inbound;
+      try {
+        msg = JSON.parse(String(data)) as Inbound;
+      } catch {
+        return;
+      }
+      if (!msg || typeof msg !== "object") return;
+      enqueue(async () => {
+        if (socket.readyState === socket.OPEN) await handle(msg);
+      }, {
+        ...(msg.type === WS_MSG.Submit && msg.change?.id ? { changeId: msg.change.id } : {}),
+        ...(msg.type === WS_MSG.Review && msg.review?.id ? { reviewId: msg.review.id } : {}),
+      });
+    });
+
+    // A connection can die without a word (a laptop lid, a dropped NAT entry). Its
+    // caret would linger and its room would never count as empty.
+    let alive = true;
+    socket.on("pong", () => (alive = true));
+    const heartbeat = setInterval(() => {
+      if (!alive) return socket.terminate();
+      alive = false;
+      socket.ping();
+    }, WS_HEARTBEAT_MS);
+    socket.on("close", () => {
+      clearTimeout(timer);
+      clearInterval(heartbeat);
     });
   });
 }

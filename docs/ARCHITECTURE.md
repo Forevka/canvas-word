@@ -240,7 +240,13 @@ The invertible-op seam from §1 is built. `shared/` holds change/transform/repla
 primitives; the editor's `sync/` records local edits and streams them over a WebSocket; the
 Node `backend/` transforms and broadcasts them against a Postgres-backed `ChangeStore`, and
 runs the same import/export pipelines server-side (render to PDF/DOCX without a browser).
-Identity, presence, and attribution ride the same channel; `dashboard/` and integration
+The server's log is the only truth: a client keeps the document that log defines, rebases
+its unconfirmed edits onto each incoming change with the same `transform` the server will
+use, and shows the two combined. Clients therefore agree by construction; `transform.ts`
+decides how well an edit keeps its intent. An op whose target is gone does nothing, for
+everyone (`replay.ts`). `backend/integration/convergence.test.ts` checks this with random
+edits, dropped connections and restarts. Who may do what is decided by a signed token from
+the host app ([AUTH.md](./AUTH.md)). Identity, presence, and attribution ride the same channel; `dashboard/` and integration
 tokens sit on top.
 
 ## Build order (delivered)

@@ -1,0 +1,100 @@
+import { applyOps, transformBoth, type Document, type Op, type Paragraph } from "@cw/shared";
+import { applyEdit } from "@cw/shared";
+import { describe, expect, it } from "vitest";
+import { UndoManager } from "./undo";
+
+/** Just enough editor: local edits, undo/redo, and a collaborator. */
+class Editor {
+  doc = {
+    section: {},
+    blocks: ["p", "q"].map((id) => ({ kind: "paragraph", id, revision: 0, runs: [{ text: id === "p" ? "abc" : "xyz", style: {} }], style: {} }) as unknown as Paragraph),
+  } as unknown as Document;
+  undoMgr = new UndoManager();
+  time = 0;
+  text(): string {
+    return (this.doc.blocks as Paragraph[]).map((b) => b.runs.map((r) => r.text).join("")).join("|");
+  }
+  private run(ops: Op[]): Op[] {
+    const inverses: Op[] = [];
+    for (const op of ops) {
+      const r = applyEdit(this.doc, op);
+      this.doc = r.doc;
+      inverses.unshift(r.inverse);
+    }
+    return inverses;
+  }
+  edit(...ops: Op[]): void {
+    const at = { blockId: "p", offset: 1 };
+    const inverseOps = this.run(ops);
+    this.undoMgr.record({ ops, inverseOps, selectionBefore: { anchor: at, focus: at }, selectionAfter: null, origin: "typing", time: (this.time += 2000) });
+  }
+  remote(...ops: Op[]): void {
+    this.doc = applyOps(this.doc, ops);
+    this.undoMgr.rebase(ops);
+  }
+  undo(): void {
+    const e = this.undoMgr.popUndo();
+    if (e) e.ops = this.run(e.inverseOps);
+  }
+  redo(): void {
+    const e = this.undoMgr.popRedo();
+    if (e) e.inverseOps = this.run(e.ops);
+  }
+}
+const ins = (offset: number, text: string, blockId = "p"): Op => ({ type: "insertText", at: { blockId, offset }, text });
+const del = (start: number, end: number, blockId = "p"): Op => ({ type: "deleteRange", blockId, start, end });
+
+describe("undo next to collaborators", () => {
+  it("undoes your own text, not what moved into its place", () => {
+    const e = new Editor();
+    e.edit(ins(3, "ME"));
+    e.remote(ins(0, "them "));
+    expect(e.text()).toBe("them abcME|xyz");
+    e.undo();
+    expect(e.text()).toBe("them abc|xyz");
+    e.redo();
+    expect(e.text()).toBe("them abcME|xyz");
+  });
+
+  it("works through several edits with others in between", () => {
+    const e = new Editor();
+    e.edit(ins(0, "1"));
+    e.remote(ins(0, "a"));
+    e.edit(ins(5, "2"));
+    e.remote(ins(1, "b"));
+    e.edit(del(0, 2));
+    e.remote(ins(0, "c", "q"));
+    const full = e.text();
+    e.undo();
+    e.undo();
+    e.undo();
+    expect(e.text()).toBe("ababc|cxyz");
+    e.redo();
+    e.redo();
+    e.redo();
+    expect(e.text()).toBe(full);
+  });
+
+  it("leaves a collaborator's words inside your deletion alone when redone", () => {
+    const e = new Editor();
+    e.edit(del(0, 3));
+    e.undo();
+    e.remote(ins(1, "NEW"));
+    e.redo();
+    expect(e.text()).toBe("NEW|xyz");
+    e.undo();
+    expect(e.text().replace("NEW", "")).toBe("abc|xyz");
+  });
+
+  it("moves the caret it restores", () => {
+    const e = new Editor();
+    e.edit(ins(1, "x"));
+    e.remote(ins(0, "them "));
+    expect(e.undoMgr.popUndo()!.selectionBefore!.anchor).toEqual({ blockId: "p", offset: 6 });
+  });
+
+  it("does nothing to an entry when nobody else edited", () => {
+    const ops = [ins(0, "a"), del(0, 1)];
+    expect(transformBoth(ops, [], "right")).toEqual([ops, []]);
+  });
+});

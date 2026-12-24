@@ -1,0 +1,331 @@
+// The connection state machine, against a scripted socket and a fake clock. Whether
+// collaborators converge is tested with real ones: backend/integration.
+import { WS_CLOSE, type Change, type Document, type Op, type Paragraph, type ReviewLayer } from "@cw/shared";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { onlineBadge } from "./onlineBadge";
+import { SyncClient, type ConnectionStatus, type SyncClientOptions, type SyncEditor } from "./SyncClient";
+
+class FakeWS {
+  static OPEN = 1;
+  static all: FakeWS[] = [];
+  static get last(): FakeWS {
+    return FakeWS.all.at(-1)!;
+  }
+  readyState = 0;
+  onopen: (() => void) | null = null;
+  onmessage: ((ev: { data: string }) => void) | null = null;
+  onclose: ((ev: { code: number; reason: string }) => void) | null = null;
+  sent: Array<Record<string, unknown> & { type: string }> = [];
+  constructor(readonly url: string) {
+    FakeWS.all.push(this);
+  }
+  send(d: string): void {
+    this.sent.push(JSON.parse(d) as never);
+  }
+  close(code = 1000, reason = ""): void {
+    if (this.readyState === 3) return;
+    this.readyState = 3;
+    this.onclose?.({ code, reason });
+  }
+  open(): void {
+    this.readyState = 1;
+    this.onopen?.();
+  }
+  deliver(msg: object): void {
+    this.onmessage?.({ data: JSON.stringify(msg) });
+  }
+  of(type: string): Array<Record<string, unknown>> {
+    return this.sent.filter((m) => m.type === type);
+  }
+}
+
+const doc = (): Document =>
+  ({ section: {}, blocks: [{ kind: "paragraph", id: "p", revision: 0, runs: [{ text: "hello", style: {} }], style: {} } as unknown as Paragraph] }) as unknown as Document;
+const type = (text: string): Op => ({ type: "insertText", at: { blockId: "p", offset: 0 }, text });
+const remote = (seq: number, text = "r"): Change => ({ id: `r${seq}`, docId: "d", baseVersion: seq, seq, siteId: "x", origin: "typing", ts: 0, ops: [type(text)] });
+
+let client: SyncClient;
+const start = (opts: Partial<SyncClientOptions> = {}, editor: Partial<SyncEditor> = {}) => {
+  let shown = doc();
+  const statuses: ConnectionStatus[] = [];
+  const refused: number[] = [];
+  const text = (): string => (shown.blocks[0] as Paragraph).runs.map((r) => r.text).join("");
+  client = new SyncClient({
+    wsUrl: "ws://x",
+    docId: "d",
+    startVersion: 0,
+    editor: {
+      getDocument: () => shown,
+      applyRemote: (next) => (shown = next),
+      seedReview: () => {},
+      applyRemoteReviewOp: () => {},
+      setPeerPresence: () => {},
+      removePeer: () => {},
+      ...editor,
+    },
+    fetchChanges: async () => [],
+    onStatus: (s) => statuses.push(s),
+    onRefused: (code) => refused.push(code),
+    ...opts,
+  });
+  client.connect();
+  return { statuses, refused, text };
+};
+/** Let promises settle without moving the clock. */
+const tick = (): Promise<void> => vi.advanceTimersByTimeAsync(0) as unknown as Promise<void>;
+const admit = async (msg: object = { head: 0 }): Promise<FakeWS> => {
+  await tick();
+  const ws = FakeWS.last;
+  ws.open();
+  ws.deliver({ type: "ready", role: "write", ...msg });
+  await tick();
+  return ws;
+};
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.stubGlobal("WebSocket", FakeWS);
+  FakeWS.all = [];
+});
+afterEach(() => {
+  client.destroy();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe("connecting", () => {
+  it("is online only once the server has let it in", async () => {
+    start();
+    await tick();
+    FakeWS.last.open();
+    expect(client.status().state).toBe("connecting");
+    client.localEdit([type("x")]);
+    expect(FakeWS.last.of("submit")).toHaveLength(0);
+    FakeWS.last.deliver({ type: "ready", role: "write", head: 0 });
+    await tick();
+    expect(client.status()).toEqual({ state: "online", pending: 1 });
+    expect(FakeWS.last.of("submit")).toHaveLength(1);
+  });
+
+  it("works with a server that predates the ready message", async () => {
+    start();
+    await tick();
+    FakeWS.last.open();
+    FakeWS.last.deliver({ type: "roster", entries: [] });
+    await tick();
+    expect(client.status().state).toBe("online");
+    client.localReviewOp({ type: "removeThread", id: "t" });
+    expect(client.status().pending).toBe(0); // it never confirms these, so don't wait
+  });
+
+  it("sends the token in the hello, not the URL, and renews it before it expires", async () => {
+    const getToken = vi.fn(async (renew: boolean) => (renew ? "fresh" : "first"));
+    start({ getToken });
+    const ws = await admit({ head: 0, expiresAt: Date.now() + 300_000 });
+    expect(ws.url).not.toContain("first");
+    expect(ws.of("hello")[0]).toMatchObject({ token: "first" });
+    await vi.advanceTimersByTimeAsync(269_000);
+    expect(ws.of("auth")).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(ws.of("auth")).toEqual([{ type: "auth", token: "fresh" }]);
+  });
+});
+
+describe("losing the connection", () => {
+  it("retries with growing pauses, and calls it offline when it stays down", async () => {
+    const { statuses } = start();
+    (await admit()).close(1006);
+    expect(client.status().state).toBe("reconnecting");
+    for (let i = 0; i < 6; i++) {
+      await vi.advanceTimersByTimeAsync(30_000);
+      FakeWS.last.close(1006);
+    }
+    expect(client.status().state).toBe("offline");
+    expect(statuses.map((s) => s.state)).toEqual(["online", "reconnecting", "offline"]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await admit();
+    expect(client.status().state).toBe("online");
+  });
+
+  it("resends an unconfirmed edit under the same id", async () => {
+    start();
+    const first = await admit();
+    client.localEdit([type("x")]);
+    first.close(1006);
+    client.localEdit([type("y")]);
+    expect(client.status().pending).toBe(2);
+    await vi.advanceTimersByTimeAsync(1_000);
+    const second = await admit();
+    const idOf = (ws: FakeWS): unknown => (ws.of("submit")[0]!.change as Change).id;
+    expect(idOf(second)).toBe(idOf(first));
+    expect(second.of("submit")).toHaveLength(1);
+  });
+
+  it("applies what it missed, once, and recognises its own edit in it", async () => {
+    let id = "";
+    const missed = (): Change[] => [remote(0, "a"), { ...remote(1, "x"), id }];
+    const { text } = start({ fetchChanges: async (since) => missed().filter((c) => c.seq! >= since) });
+    const first = await admit();
+    client.localEdit([type("x")]);
+    id = (first.of("submit")[0]!.change as Change).id;
+    first.close(1006);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await admit({ head: 2 });
+    expect(client.getVersion()).toBe(2);
+    expect(client.status()).toEqual({ state: "online", pending: 0 });
+    expect(text()).toBe("xahello");
+    expect(FakeWS.last.of("submit")).toHaveLength(0);
+  });
+
+  it("gives up on a silent server and reconnects", async () => {
+    start();
+    const ws = await admit();
+    client.localEdit([type("x")]);
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(ws.readyState).toBe(3);
+    expect(client.status()).toMatchObject({ pending: 1 });
+  });
+
+  it("fetches a change that never arrived instead of skipping it", async () => {
+    const { text } = start({ fetchChanges: async (since) => [remote(0, "a"), remote(1, "b")].filter((c) => c.seq! >= since) });
+    const ws = await admit();
+    ws.deliver({ type: "change", change: remote(1, "b") });
+    await tick();
+    expect(text()).toBe("bahello");
+    ws.deliver({ type: "change", change: remote(1, "b") }); // a repeat changes nothing
+    expect(client.getVersion()).toBe(2);
+  });
+});
+
+describe("being refused", () => {
+  it("asks for a new token when the old one expired, and stops if that is refused too", async () => {
+    const getToken = vi.fn(async () => "t");
+    const { refused } = start({ getToken });
+    (await admit()).close(WS_CLOSE.Unauthorized);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(getToken).toHaveBeenLastCalledWith(true);
+    expect(client.status().state).toBe("reconnecting");
+    FakeWS.last.close(WS_CLOSE.Unauthorized);
+    expect(client.status().state).toBe("failed");
+    expect(refused).toEqual([WS_CLOSE.Unauthorized]);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(FakeWS.all).toHaveLength(2);
+  });
+
+  it("stops at once when access is denied or an edit is rejected, keeping the edit", async () => {
+    const { refused } = start();
+    const ws = await admit();
+    client.localEdit([type("x")]);
+    ws.deliver({ type: "error", code: 403, message: "no", changeId: (ws.of("submit")[0]!.change as Change).id });
+    expect(client.status()).toEqual({ state: "failed", pending: 1 });
+    expect(refused).toEqual([403]);
+  });
+
+  it("retries an edit the server failed to store", async () => {
+    start();
+    const ws = await admit();
+    client.localEdit([type("x")]);
+    ws.deliver({ type: "error", code: 500, message: "internal error", changeId: (ws.of("submit")[0]!.change as Change).id });
+    expect(client.status()).toEqual({ state: "reconnecting", pending: 1 });
+  });
+});
+
+describe("comments", () => {
+  const thread = { type: "removeThread", id: "t" } as const;
+  const sentId = (ws: FakeWS): string => (ws.of("review").at(-1)!.review as { id: string }).id;
+
+  it("stay pending when the server fails to store them, and are sent again", async () => {
+    start();
+    const ws = await admit();
+    client.localReviewOp(thread);
+    const id = sentId(ws);
+    ws.deliver({ type: "error", code: 500, message: "internal error", reviewId: id });
+    expect(client.status()).toEqual({ state: "reconnecting", pending: 1 });
+    await vi.advanceTimersByTimeAsync(1_000);
+    const again = await admit();
+    expect(sentId(again)).toBe(id);
+    again.deliver({ type: "reviewAck", reviewId: id });
+    expect(client.status()).toEqual({ state: "online", pending: 0 });
+  });
+
+  it("confirmed while the overlay is being fetched are still in it", async () => {
+    let answer: (r: { layer: ReviewLayer; version: number }) => void = () => {};
+    const seeded: ReviewLayer[] = [];
+    start({ fetchReview: () => new Promise((r) => (answer = r)) }, { seedReview: (l) => seeded.push(l) });
+    const ws = await admit();
+    const at = { blockId: "p", offset: 0 };
+    client.localReviewOp({ type: "addThread", t: { id: "mine", status: "open", anchor: { start: at, end: at }, comments: [] } });
+    ws.deliver({ type: "reviewAck", reviewId: sentId(ws) });
+    answer({ layer: { docId: "d", baseVersion: 0, suggestions: [], threads: [] }, version: 0 }); // read before it was stored
+    await tick();
+    expect(seeded.at(-1)!.threads.map((t) => t.id)).toEqual(["mine"]);
+  });
+});
+
+describe("while the editor shows a preview", () => {
+  it("also waits if the preview began while a change's images were loading", async () => {
+    let loaded: () => void = () => {};
+    const media = { upload: () => undefined, download: () => new Promise<void>((r) => (loaded = r)), toWire: (o: Op[]) => o, fromWire: () => {} };
+    const { text } = start({ media });
+    const ws = await admit();
+    ws.deliver({ type: "change", change: remote(0, "a") });
+    client.setPaused(true);
+    loaded();
+    await tick();
+    expect(text()).toBe("hello");
+    client.setPaused(false);
+    await tick();
+    expect(text()).toBe("ahello");
+  });
+
+  it("holds remote changes and applies them afterwards", async () => {
+    const { text } = start();
+    const ws = await admit();
+    client.setPaused(true);
+    ws.deliver({ type: "change", change: remote(0, "a") });
+    expect(text()).toBe("hello");
+    client.setPaused(false);
+    expect(text()).toBe("ahello");
+  });
+});
+
+describe("images", () => {
+  it("uploads before the edit that shows them, and downloads before applying", async () => {
+    const steps: string[] = [];
+    let uploaded: () => void = () => {};
+    const { text } = start({
+      media: {
+        upload: () => new Promise<void>((r) => (uploaded = r)),
+        download: async () => void steps.push("download"),
+        toWire: (ops) => ops,
+        fromWire: () => {},
+      },
+    });
+    const ws = await admit();
+    client.localEdit([type("x")]);
+    await tick();
+    expect(ws.of("submit")).toHaveLength(0);
+    uploaded();
+    await tick();
+    expect(ws.of("submit")).toHaveLength(1);
+    ws.deliver({ type: "change", change: remote(0, "a") });
+    expect(text()).toBe("hello"); // still downloading (this editor doesn't show its own edits)
+    await tick();
+    expect(steps).toEqual(["download"]);
+    expect(text()).toContain("a");
+  });
+});
+
+describe("the save indicator", () => {
+  it("says Saved only when the server has everything", () => {
+    const states = ["connecting", "online", "reconnecting", "offline", "failed"] as const;
+    for (const state of states) {
+      for (const pending of [0, 2]) {
+        const b = onlineBadge({ state, pending });
+        expect(b.text === "Saved", `${state} ${pending}`).toBe(state === "online" && pending === 0);
+        if (pending && state !== "online") expect(`${b.text} ${b.tip}`).toContain(state === "failed" ? "Disconnected" : "2 unsent changes");
+      }
+    }
+    expect(onlineBadge({ state: "offline", pending: 1 }).text).toBe("Offline — 1 unsent change");
+  });
+});

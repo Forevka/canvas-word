@@ -314,6 +314,289 @@ export interface FloatingDialogOptions {
  *  a convenience for building config/informational popups from a custom button. */
 export declare function makeFloatingDialog(o: FloatingDialogOptions): void;
 
+// ===== Toolbars (see WordCanvasOptions.floatingToolbar / .contextToolbars) ====
+
+/** Formatting and context at the caret, as seen by toolbar predicates. More fields
+ *  exist than are listed; these are the stable ones. `null` means mixed. */
+export interface CurrentFormat {
+  styleId: string | null;
+  fontFamily: string | null;
+  fontSizePx: number | null;
+  lineHeight: number | null;
+  bold: boolean;
+  italic: boolean;
+  underline: boolean;
+  strikethrough: boolean;
+  highlight: boolean;
+  superscript: boolean;
+  subscript: boolean;
+  align: ParaStyle["align"] | null;
+  listKind: "bullet" | "number" | null;
+  imageSelected: boolean;
+  shapeSelected: boolean;
+  inTable: boolean;
+  inContentControl: boolean;
+}
+
+/** A rectangle in viewport pixels that a floating toolbar is positioned against. */
+/** A viewport (client-px) rectangle to anchor against. */
+export interface AnchorRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/** A built-in floating-toolbar control. `"|"` renders a separator. */
+export type FloatingToolbarBuiltin =
+  | "font"
+  | "fontSize"
+  | "bold"
+  | "italic"
+  | "underline"
+  | "strikethrough"
+  | "color"
+  | "highlight"
+  | "clearFormat";
+
+/** A custom floating-toolbar button. Its `onClick` receives the same
+ *  `RibbonActionContext` a custom ribbon button gets (editor handle + macro
+ *  helpers), so the two customization surfaces share button code. */
+export interface FloatingToolbarButtonSpec {
+  /** Stable id (namespace it to avoid clashes, e.g. "myco.upper"). */
+  id: string;
+  /** Raw innerHTML for the button face — an SVG string, emoji, or text. */
+  icon?: string;
+  /** Text label (used when `icon` is omitted). */
+  label?: string;
+  /** Hover tooltip. */
+  tooltip?: string;
+  /** Invoked on click with the editor handle + macro helpers. */
+  onClick: (ctx: RibbonActionContext) => void;
+  /** Optional pressed-state predicate, re-evaluated on every selection change. */
+  active?: (fmt: CurrentFormat) => boolean;
+}
+
+/** One entry in the floating toolbar: a built-in control id, a `"|"` separator,
+ *  or a custom button. */
+export type FloatingToolbarItem = FloatingToolbarBuiltin | "|" | FloatingToolbarButtonSpec;
+
+/** The object form of the `floatingToolbar` option (the boolean is shorthand for
+ *  `{ enabled }`). */
+export interface FloatingToolbarOptions {
+  /** Show the toolbar at all. Default true. */
+  enabled?: boolean;
+  /** Also show it at a collapsed caret (no selection), not only over a range —
+   *  Word only shows it on selection, so this is off by default. */
+  onCaret?: boolean;
+  /** Which controls to show, in order (built-in ids, `"|"` separators, and custom
+   *  buttons). Omit for the full built-in set. An empty array falls back to the
+   *  default set. */
+  buttons?: FloatingToolbarItem[];
+}
+
+/** The public `floatingToolbar` option: `false`/`true` toggles the default set,
+ *  an object customizes it. */
+export type FloatingToolbarConfig = boolean | FloatingToolbarOptions;
+
+/** What an embedder-registered context toolbar sees to decide whether to show and
+ *  where to anchor. Mirrors the signals the built-in bars use. */
+export interface ToolbarContext {
+  /** Character/paragraph format + context flags at the caret (imageSelected,
+   *  inTable, inContentControl, …). */
+  format: CurrentFormat;
+  /** The live selection, or null when the editor isn't focused. */
+  selection: DocSelection | null;
+  /** True when a non-empty range is selected (vs a bare caret). */
+  hasRange: boolean;
+  /** The hyperlink URL at the caret, or null. */
+  linkUrl: string | null;
+  /** Viewport anchor rect of the selection start line / caret (the default anchor). */
+  selectionRect(): AnchorRect | null;
+  /** Viewport anchor rect of the selected image, or null. */
+  objectRect(): AnchorRect | null;
+}
+
+/** A custom contextual floating toolbar an embedder registers via the
+ *  `contextToolbars` option. Shown (above the selection) whenever `when(ctx)` is
+ *  true and no higher-priority toolbar is active. */
+export interface ContextToolbarSpec {
+  /** Stable id (namespace it, e.g. "myco.table"). */
+  id: string;
+  /** Higher wins when several contexts are active. Built-ins use image=30,
+   *  hyperlink=25, text=20; default 15 keeps custom bars below them. */
+  priority?: number;
+  /** Show predicate over the current context. */
+  when: (ctx: ToolbarContext) => boolean;
+  /** Buttons — the same custom-button shape as `floatingToolbar` / the ribbon. */
+  buttons: FloatingToolbarButtonSpec[];
+  /** Anchor rect resolver; defaults to the selection anchor (`ctx.selectionRect()`). */
+  anchor?: (ctx: ToolbarContext) => AnchorRect | null;
+}
+
+// ===== Commands (see WordCanvasOptions.commands) ============================
+
+/** The context handed to a command's `run` — identical to a ribbon button's, so
+ *  the same macro works from a keystroke, a button, or `handle.runCommand`. */
+export type CommandContext = RibbonActionContext;
+
+/** A registered command. `keybinding` is a chord string ("Mod+Shift+K") or an
+ *  array of them; omit it for a command that is only invoked programmatically or
+ *  wired to a ribbon button by id. */
+export interface EditorCommand {
+  /** Stable id (namespace it to avoid clashes, e.g. "myco.macros.upper"). */
+  id: string;
+  /** Human label (for docs / a future command palette). Optional. */
+  label?: string;
+  /** Keyboard shortcut(s). `Mod` = Ctrl on Windows/Linux, Cmd (Meta) on macOS.
+   *  Modifiers: Mod, Ctrl, Alt, Shift, Meta. Key is the final segment, matched
+   *  case-insensitively against `KeyboardEvent.key` (e.g. "k", "Enter", "F2",
+   *  "ArrowUp", "/"). */
+  keybinding?: string | string[];
+  /** Invoked with the editor handle + macro helpers. May be async. Synchronous
+   *  throws AND rejected promises are caught and logged by the wiring, so one bad
+   *  command can't break the keymap. */
+  run: (ctx: CommandContext) => void | Promise<void>;
+}
+
+// ===== Decorations (see EditorHandle.setDecorations) ========================
+
+/** Shared fields for every decoration. `id` is for the author's own bookkeeping
+ *  (dedup / update); the editor doesn't interpret it. `color` is any CSS color. */
+export interface DecorationBase {
+  id?: string;
+  color: string;
+  /** Make the decoration interactive: clicking it invokes this instead of placing
+   *  a caret, and the pointer shows a `pointer` cursor while hovering it (like a
+   *  comment pin). Omit for a purely visual decoration that never intercepts
+   *  clicks. `event` carries the click's viewport coordinates. */
+  onClick?: (event: { clientX: number; clientY: number }) => void;
+}
+
+/** A decoration spanning a document range. `highlight` fills under the text;
+ *  `underline` draws a line at the baseline; `box` strokes a rect around it —
+ *  both `underline`/`box` render over the text. */
+export interface RangeDecoration extends DecorationBase {
+  type: "highlight" | "underline" | "box";
+  range: DocSelection;
+  /** Stroke thickness in px for `underline`/`box` (default 1.6 / 1). */
+  thickness?: number;
+  /** Fill opacity for `highlight`, 0..1 (default 0.4). */
+  opacity?: number;
+}
+
+/** A small marker anchored at a single document position (e.g. a footnote-style
+ *  number, a status dot). Rendered over the text. */
+export interface BadgeDecoration extends DecorationBase {
+  type: "badge";
+  at: DocPosition;
+  /** Short text inside the badge; omit for a plain dot. */
+  label?: string;
+}
+
+/** One item passed to `setDecorations`. */
+export type DecorationSpec = RangeDecoration | BadgeDecoration;
+
+// ===== Custom blocks ========================================================
+
+/** Measurement context passed to a custom block's `measure`. */
+export interface CustomBlockMeasureCtx {
+  /** The content width (document px) available to the block on its page/section. */
+  width: number;
+}
+
+/** What `measure` returns — the block's atomic box height for the given width. */
+export interface CustomBlockSize {
+  height: number;
+}
+
+/** The box a custom block is painted into (document px). The canvas context is
+ *  already translated to the block's top-left, so paint in local coordinates:
+ *  `[0, width] × [0, height]`. */
+export interface CustomBlockBox {
+  width: number;
+  height: number;
+}
+
+/** A registered custom block type. `type` is the key stored on a block's
+ *  `customType`. */
+export interface CustomBlockType {
+  /** Unique key; matches `CustomBlock.customType`. */
+  type: string;
+  /** Measure the block: given the available content width, return its height.
+   *  Called during layout; must be a pure function of `data` + width (it feeds
+   *  the revision-keyed layout cache). */
+  measure(data: unknown, ctx: CustomBlockMeasureCtx): CustomBlockSize;
+  /** Paint the block. The canvas context is translated to the block's top-left
+   *  (draw in `[0, box.width] × [0, box.height]`) and clipped to the box. Draw
+   *  only — never measure text here (paint-never-measures). */
+  paint(ctx: CanvasRenderingContext2D, box: CustomBlockBox, data: unknown): void;
+  /** OPTIONAL: serialize the block to WordprocessingML for `.docx` export
+   *  (return the XML for one block, e.g. a `<w:p>…</w:p>` or `<w:tbl>…`). Omit and
+   *  export is lossy — a placeholder empty paragraph is emitted and a warning is
+   *  reported. */
+  toOOXML?(data: unknown): string;
+  /** How to render this block into PDF. Default `"vector"`: `paint()` is replayed
+   *  through a Canvas2D→pdfkit shim as crisp vector ops (works headlessly — Node /
+   *  ClearScript — with no native canvas). `"raster"` is a reserved escape hatch
+   *  for blocks whose `paint()` uses ops the vector shim can't translate (shadows,
+   *  filters, pattern fills, image compositing); it will rasterize via a headless
+   *  canvas. Until the raster path ships, a `"raster"` block reserves its space in
+   *  PDF and reports a warning. */
+  pdf?: "vector" | "raster";
+}
+
+/** Register a custom block type, page-wide. Returns a disposer that unregisters it. */
+export declare function registerBlockType(def: CustomBlockType): () => void;
+
+// ===== CJK / complex-script fonts (see WordCanvasOptions.cjk) ===============
+
+/** East-Asian / CJK + Arabic tuning. Line-breaking between CJK characters and the
+ *  kinsoku rules work out of the box (pretext); these only tune the edge cases and
+ *  the fonts used for non-Latin scripts. */
+export interface CjkConfig {
+  /** BCP-47 locale passed to pretext's analyzer (e.g. "ja", "ko", "zh"). Tunes
+   *  locale-specific breaking such as Korean word-keep. Absent = language-neutral.
+   *  NOTE: pretext's analyzer locale is process-global, so the LAST editor to
+   *  mount wins when several use different locales on one page. */
+  locale?: string;
+  /** Family name of the font to use for CJK runs. Defaults to the bundled CJK
+   *  fallback (`NotoSansSC`), so Chinese text measures, renders, and embeds with a
+   *  known face out of the box instead of an arbitrary (and server-absent) system
+   *  one. Set to a registered custom font's family (see `fonts`) to override it, or
+   *  to `""` to opt out and keep the browser's on-screen system fallback (CJK then
+   *  renders as tofu in PDF export). */
+  fallbackFont?: string;
+  /** Family name of the font to use for Arabic runs. Defaults to the bundled Arabic
+   *  fallback (`NotoSansArabic`), so Arabic text measures, renders (with correct
+   *  contextual joining forms via GSUB), and embeds with a known face out of the box.
+   *  Set to a registered custom font's family to override, or `""` to opt out. */
+  arabicFallbackFont?: string;
+  /** Family name of the font to use for Hebrew runs. Defaults to the bundled Hebrew
+   *  fallback (`NotoSansHebrew`), so Hebrew text measures, renders, and embeds with a
+   *  known face out of the box instead of rendering as tofu ("x") in PDF export.
+   *  Set to a registered custom font's family to override, or `""` to opt out. */
+  hebrewFallbackFont?: string;
+}
+
+// ===== Collaboration server =================================================
+
+/** What a token is needed for. */
+export interface AuthTokenRequest {
+  docId: string;
+  /** The document does not exist yet: the user is sharing a local one, under an id
+   *  the editor just made up. Record who owns it before returning a token. */
+  create: boolean;
+}
+export type GetAuthToken = (request: AuthTokenRequest) => string | Promise<string>;
+
+/** - connecting: first connection under way
+ *  - online: in the room and caught up
+ *  - reconnecting: the connection dropped a moment ago
+ *  - offline: it has stayed down for a while; still retrying
+ *  - failed: the server refused us; retrying won't help */
+export type ConnectionState = "connecting" | "online" | "reconnecting" | "offline" | "failed";
+
 // ===========================================================================
 
 export interface WordCanvasOptions {
@@ -322,6 +605,11 @@ export interface WordCanvasOptions {
   /** Backend base URL (e.g. "https://api.example.com"). Online iff provided;
    *  omit for a fully offline editor (no sync, publish, or share). */
   backendUrl?: string;
+  /** Supply the token that opens a document, signed by your own backend (see
+   *  docs/AUTH.md). Called when a document is opened or shared, and again before the
+   *  token expires. The editor only passes it on. Needed when the server runs with
+   *  AUTH_MODE=token; without it, `user` is taken on trust. */
+  getAuthToken?: GetAuthToken;
   /** Open this document on load (online only) — e.g. the id returned by an
    *  upload. Canonical name; `collabId` is the deprecated alias. */
   docId?: string;
@@ -331,6 +619,10 @@ export interface WordCanvasOptions {
   user?: UserInfo;
   /** Override how a share link is surfaced (default: a built-in dialog). */
   onShareLink?: (url: string, docId: string) => void;
+  /** Let the editor reflect a share in the page's address bar as `?collab=<id>`
+   *  (default true). Set false when your app owns its routes: the editor then never
+   *  touches `history`. Build your own link from the `docId` given to `onShareLink`. */
+  manageUrl?: boolean;
   /** Route exports to your own pipeline. When set, the toolbar's Export (PDF /
    *  DOCX) buttons hand the produced file to this callback — a Blob plus raw
    *  bytes, the format, and any export warnings (see SaveEvent) — instead of
@@ -412,6 +704,52 @@ export interface WordCanvasOptions {
    *  ~9 MB cost — a smooth, size-weighted bar), then once at `phase: "ready"`
    *  with `percent: 1`. Read `percent` (0..1, monotonic) to drive a progress bar. */
   onLoadProgress?: (progress: LoadProgress) => void;
+  /** Develop mode (default false). When true, the ribbon gains a dedicated
+   *  **Developer** tab whose "Inspect Document Tree" button opens a floating
+   *  devtools-style panel: it renders the parsed `Document` model as a navigable
+   *  tree, highlights a node's painted region on hover, reveals the matching tree
+   *  node when you hover the canvas, and shows each node's properties + raw JSON.
+   *  Purely a debugging aid — it adds no chrome and runs nothing until the
+   *  developer opens it from that tab. Leave off for production embeds. */
+  develop?: boolean;
+  /** Show the "Organize Pages" button (Layout tab) that opens the visual
+   *  page-reorder overlay — drag page thumbnails to re-sequence sections. It
+   *  reorders whole page-break/section-delimited groups, so content is never
+   *  split. Default true; set false to hide it. */
+  organizePages?: boolean;
+  /** Floating mini-toolbar above a text selection (Word's selection toolbar) —
+   *  quick Bold/Italic/Underline/Strikethrough, font family & size, text colour,
+   *  highlight, and clear-formatting, positioned at the selection so common
+   *  formatting is one click away without moving to the ribbon.
+   *
+   *  Pass `true`/`false` to toggle the default set, or an object to customize:
+   *  `enabled` (default true), `onCaret` (also show at a bare caret, default
+   *  false), and `buttons` (which controls appear + their order — built-in ids
+   *  `"font" | "fontSize" | "bold" | "italic" | "underline" | "strikethrough" |
+   *  "color" | "highlight" | "clearFormat"`, `"|"` separators, and your own custom
+   *  buttons `{ id, icon|label, tooltip?, onClick, active? }` whose `onClick` gets
+   *  the same context as a custom ribbon button). Never shown in view-only mode. */
+  floatingToolbar?: FloatingToolbarConfig;
+  /** Register custom **contextual floating toolbars** shown for your own contexts,
+   *  alongside the built-in image / hyperlink / text-selection bars. Each spec has a
+   *  `when(ctx)` predicate (over the current `ToolbarContext`), `buttons` (the same
+   *  custom-button shape as `floatingToolbar`), an optional `priority` (built-ins are
+   *  30/25/20; default 15), and an optional `anchor(ctx)` (defaults to the selection).
+   *  The manager shows only the single highest-priority active toolbar. */
+  contextToolbars?: ContextToolbarSpec[];
+  /** CJK (Chinese/Japanese/Korean) tuning. Line-breaking and kinsoku work without
+   *  config; set `cjk.locale` ("ja"/"ko"/"zh") to tune locale-specific breaking,
+   *  and `cjk.fallbackFont` to a registered `fonts` family so CJK glyphs measure,
+   *  export, and embed with a known font instead of an arbitrary system one. */
+  cjk?: CjkConfig;
+  /** Register custom commands and (optionally) bind keyboard shortcuts to them —
+   *  the additive, fork-free way to add editor behavior. Each command's `run`
+   *  receives the same `CommandContext` (== `RibbonActionContext`) a custom
+   *  ribbon button gets, so a macro is interchangeable between a keystroke, a
+   *  button, and `handle.runCommand(id)`. Bindings use "Mod+Shift+K" syntax
+   *  (`Mod` = Ctrl on Windows/Linux, Cmd on macOS); the built-in editing chords
+   *  (Ctrl+B/I/U/Z/Y, Ctrl+Enter) always take precedence. */
+  commands?: EditorCommand[];
 }
 
 /** Initial view-chrome state (see WordCanvasOptions.view). Every field is
@@ -593,6 +931,15 @@ export interface WordCanvasEventMap {
   /** The review overlay changed (suggestion/comment added, resolved, rebased).
    *  Carries the full layer so panels can re-render. */
   reviewChanged: { review: ReviewLayer };
+  /** The connection to the server changed, or edits were confirmed. `pending` counts
+   *  edits and comments the server does not have yet. */
+  connectionChanged: { state: ConnectionState; pending: number };
+  /** The server refused the user: 401 (no valid token; sign in again) or 403 (not
+   *  allowed). `docId` is null when sharing a new document was refused. */
+  authError: { docId: string | null; status: 401 | 403; message: string };
+  /** The document named by `docId` could not be opened. The editor shows an empty,
+   *  view-only page. */
+  loadError: { docId: string; status?: number; message: string };
   /** A custom ribbon button emitted an event via `ctx.emit(name, payload)`. */
   custom: { name: string; payload?: unknown };
 }
@@ -642,6 +989,24 @@ export interface EditorHandle {
   addComment(body: Fragment, mentions?: UserInfo[]): string | null;
   replyToComment(threadId: string, body: Fragment, mentions?: UserInfo[]): void;
   resolveThread(threadId: string, resolved?: boolean): void;
+  /** Run a registered custom command by id (see the `commands` option). Returns
+   *  false if no command with that id was registered. */
+  runCommand(id: string): boolean;
+  /** Replace a registered custom block's `data` and re-render it — an undoable
+   *  edit that bumps only that block's revision (no full-document rebuild). Use it
+   *  to feed asynchronously-fetched data into a block: insert it in a loading
+   *  state, then call this when the data arrives. `data` must be JSON-serializable
+   *  (like the block itself). No-op if `id` isn't a custom block. */
+  setCustomBlockData(id: string, data: unknown): void;
+  /** Draw custom paint-only overlays at document coordinates (highlight a range,
+   *  underline/box it, or badge a position). Replaces the whole set; the editor
+   *  re-resolves them against the layout after every edit so they never go stale. */
+  setDecorations(specs: DecorationSpec[]): void;
+  /** Remove all custom decorations (sugar for `setDecorations([])`). */
+  clearDecorations(): void;
+  /** Force a re-resolve + repaint of the current decorations — call it if you
+   *  mutated a decoration spec object in place instead of passing a fresh array. */
+  invalidateDecorations(): void;
   destroy(): void;
 }
 

@@ -2,13 +2,14 @@
 // One-way data flow: input -> command -> transaction -> applyOp* -> new state
 // -> incremental layout -> paint + caret + proxy reposition (same frame).
 
+import { createSurfaceManager, type SurfaceManager } from "./ui/surfaceManager";
 import type { Block, CharStyle, Document, EmphasisMark, ImageBlock, ParaStyle, ShapeBlock, ShapePreset, TableBlock, UnderlineStyle } from "@cw/shared";
 import { BAND_CONTAINERS, defaultStylesheet, parseTocInstruction, styleById, styleType } from "@cw/shared";
-import type { BookmarkRange, DocPosition, DocSelection, UserInfo } from "@cw/shared";
+import type { DocPosition, DocSelection, UserInfo } from "@cw/shared";
 import { isCollapsed, colorForId, userDisplayName, freshId, DEFAULT_CHAR_STYLE } from "@cw/shared";
 import type { ResolvedBehavior, ResolvedTheme } from "./config";
 import { ZOOM_STEP } from "./uiConstants";
-import { applyOp, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op } from "@cw/shared";
+import { adoptDocument, applyEdit, completeOp, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op } from "@cw/shared";
 import { bandParagraphs, blockById, buildTableGrid, containerListOf, gridOriginOfCell, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, styleAtRuns, styleOfCharAt, textOfRuns } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
 import { createLayoutEngine, type LayoutEngine } from "./layout/engine";
@@ -160,7 +161,7 @@ import {
 import type { SdtType } from "@cw/shared";
 import { ICONS } from "./ui/icons";
 import type { CellSelection, Command, EditMode, EditorState, Transaction } from "./editor/state";
-import { UndoManager } from "./editor/undo";
+import { UndoManager, type UndoEntry } from "./editor/undo";
 import { ChangeRecorder, type ChangeSink } from "./sync/changeRecorder";
 import type { Change, ChangeOrigin } from "@cw/shared";
 import {
@@ -462,9 +463,10 @@ export interface Editor {
   getChangeLog(): Change[];
   /** The local version: number of changes recorded since load. */
   getChangeHead(): number;
-  /** Apply ops received from a remote collaborator: mutates the document and
-   *  rebases the local caret, without recording to the change log or undo stack. */
-  applyRemoteOps(ops: Op[]): void;
+  /** Show `next`, which differs from the current document by a collaborator's edit;
+   *  `via` is that edit as ops on the current document, for moving the caret, comments
+   *  and undo history along. Not recorded, and not undoable here. */
+  applyRemote(next: Document, via: Op[]): void;
   /** Upsert a remote collaborator's caret (rebased through edits, rendered with
    *  their name). `selection` null hides their caret. */
   setPeerPresence(siteId: string, user: UserInfo | undefined, selection: DocSelection | null): void;
@@ -515,6 +517,9 @@ export interface Editor {
 }
 
 export interface EditorOptions {
+  /** Shared dialog/overlay arbiter of the owning editor. A bare createEditor()
+   *  makes (and disposes) its own. */
+  surfaces?: SurfaceManager;
   /** Reuse a pre-warmed layout engine (its caches) instead of a fresh one. */
   engine?: LayoutEngine;
   /** Fires after any selection or document change (toolbar sync). */
@@ -558,7 +563,12 @@ export interface EditorOptions {
   /** Fires for each locally-authored review op (suggest mode, accept/reject,
    *  comments). The SyncClient ships these on the review channel; persistence
    *  appends them. */
-  onReviewOpRecorded?: (env: ReviewOpEnvelope) => void;
+  onReviewOpRecorded?: (op: ReviewOp) => void;
+  /** Allow comments (not edits) while the mode is "view". */
+  commentOnly?: boolean;
+  /** The editor started (true) or stopped (false) showing something it has not
+   *  recorded: text being composed, a border being dragged, a style preview. */
+  onPreview?: (active: boolean) => void;
   /** Fires when the mode changes (picker / setMode). */
   onModeChanged?: (mode: EditMode) => void;
   /** Resolve a custom field's content from the host (e.g. its backend). Invoked by
@@ -667,6 +677,7 @@ export function createEditor(
   options: EditorOptions = {},
 ): Editor {
   const engine = options.engine ?? createLayoutEngine();
+  const surfaces = options.surfaces ?? createSurfaceManager(container);
   // Editor mode. "view" short-circuits the mutation pipeline (commit/undo/redo)
   // so the document can be read/selected/copied but never authored; remote ops
   // bypass it. "suggest" routes edits through the review interceptor. `readonly`
@@ -674,6 +685,8 @@ export function createEditor(
   // the mutation gates below check `mode` so a runtime switch to view is honored.
   let mode: EditMode = options.mode ?? (options.readonly ? "view" : "edit");
   const allowedModes = options.allowedModes;
+  // Editors nested in this one (previews, style samples) share its surfaces.
+  const makeChildEditor: typeof createEditor = (host, childDoc, o) => createEditor(host, childDoc, { ...o, surfaces });
   const readonly = mode === "view";
   // Multiplicative zoom step (toolbar +/- and Ctrl+wheel) — per-instance.
   const zoomStep = options.behavior?.zoomStep ?? ZOOM_STEP;
@@ -1841,7 +1854,11 @@ export function createEditor(
       const unchanged =
         (oldHeight?.rule ?? "atLeast") === lastHeight.rule &&
         (oldHeight?.value ?? baseValue) === lastHeight.value;
-      if (unchanged) return;
+      if (unchanged) {
+        // A preview frame may still show another height.
+        dispatch(setRowHeightCmd(hit.tableId, hit.rowIndex, oldHeight, "transient"));
+        return;
+      }
       // Revert preview to the prior height, then commit one undoable op.
       dispatch(setRowHeightCmd(hit.tableId, hit.rowIndex, oldHeight, "transient"));
       dispatch(setRowHeightCmd(hit.tableId, hit.rowIndex, lastHeight));
@@ -1906,21 +1923,6 @@ export function createEditor(
 
   /** Bookmark ranges are offset-precise, so they travel with edits — mapped
    *  through each applied op exactly like the selection and peer carets. */
-  const rebaseBookmarks = (mapPosition: (p: DocPosition) => DocPosition): void => {
-    if (!doc.bookmarks) return;
-    const next: Record<string, BookmarkRange> = {};
-    let changed = false;
-    for (const [name, r] of Object.entries(doc.bookmarks)) {
-      const start = mapPosition(r.start);
-      const end = mapPosition(r.end);
-      if (start.blockId !== r.start.blockId || start.offset !== r.start.offset || end.blockId !== r.end.blockId || end.offset !== r.end.offset) {
-        changed = true;
-      }
-      next[name] = { start, end };
-    }
-    if (changed) doc = { ...doc, bookmarks: next };
-  };
-
   // Review anchors ride the SAME position-mapper as bookmarks (REVIEW.md §5.1):
   // suggestion + comment ranges travel through every applied core op, then GC
   // drops records whose text was removed.
@@ -1940,7 +1942,7 @@ export function createEditor(
   const applyLocalReviewOp = (op: ReviewOp): ReviewOp => {
     const res = applyReviewOp(review, op);
     review = res.layer;
-    options.onReviewOpRecorded?.({ op, dependsOnSeq: recorder.head(), ...(options.user ? { author: options.user } : {}) });
+    options.onReviewOpRecorded?.(op);
     return res.inverse;
   };
 
@@ -1971,20 +1973,45 @@ export function createEditor(
     return true;
   };
 
-  const runOps = (ops: Op[]): Op[] => {
+  /** Apply local ops. Returns them as recorded (completed so they can be shared) and
+   *  the ops that reverse them. `lenient` skips one whose target is gone, which can
+   *  only happen when undoing around a collaborator's edit. */
+  const runOps = (ops: Op[], lenient = false): { applied: Op[]; inverses: Op[] } => {
+    const applied: Op[] = [];
     const inverses: Op[] = [];
-    for (const op of ops) {
-      const res = applyOp(doc, op);
-      doc = res.doc;
+    for (const raw of ops) {
+      const op = completeOp(doc, raw);
+      const res = lenient ? tryApplyEdit(doc, op) : applyEdit(doc, op);
+      if (!res) continue;
+      doc = res.doc; // bookmarks included
       rebasePeers(res.mapPosition); // keep peer carets aligned with the edited text
-      rebaseBookmarks(res.mapPosition);
       rebaseReviewLayer(res.mapPosition); // suggestion/comment anchors travel too
+      applied.push(op);
       inverses.unshift(res.inverse);
     }
     // Structural records are block-keyed (no text range to ride mapPosition), so
     // GC them by block existence once the doc reaches its new shape.
     review = gcStructuralReviewLayer(review, doc);
-    return inverses;
+    return { applied, inverses };
+  };
+
+  /** The document without the preview currently shown, or null when none is. */
+  let previewBase: Document | null = null;
+  const setPreviewBase = (base: Document | null): void => {
+    const was = previewBase !== null;
+    previewBase = base;
+    if (was !== (base !== null)) options.onPreview?.(base !== null);
+  };
+
+  /** A selection that exists in the current document. */
+  const fitSelection = (sel: DocSelection | null): DocSelection | null => {
+    if (!sel) return null;
+    const fit = (p: DocPosition): DocPosition | null => {
+      const block = blockById(doc, p.blockId);
+      return block ? { blockId: p.blockId, offset: Math.min(p.offset, textOfRuns(block.runs).length) } : null;
+    };
+    const [anchor, focus] = [fit(sel.anchor), fit(sel.focus)];
+    return anchor && focus ? { ...sel, anchor, focus } : null;
   };
 
   // `transient` marks a live drag/composition frame (column-grip drag, IME
@@ -2033,13 +2060,27 @@ export function createEditor(
    *  intercept) and by accept/reject. */
   const commitCore = (trn: Transaction, reviewOps: ReviewOp[]): void => {
     const selectionBefore = selection;
-    const inverses = runOps(trn.ops);
+    const before = doc;
+    const { applied, inverses } = runOps(trn.ops);
+    // A preview always reverts itself with another transient edit before the real one
+    // is committed; back at the start means it is over.
+    let previewAfter: Document | null = null;
+    if (trn.origin === "transient") {
+      const base = previewBase ?? before;
+      if (adoptDocument(base, doc) !== base) previewAfter = base;
+      if (previewAfter) setPreviewBase(previewAfter);
+    } else {
+      // Mirror the core edit into the document-history log (empty for a pure
+      // deletion-suggestion; the recorder no-ops on empty ops). Before the review
+      // ops, whose anchors already count on it.
+      recorder.record(applied, trn.origin as ChangeOrigin, trn.selectionAfter, Date.now());
+    }
     // Review ops apply AFTER core ops, so their anchors are in post-core coords.
     const reviewInverses: ReviewOp[] = [];
     for (const rop of reviewOps) reviewInverses.unshift(applyLocalReviewOp(rop));
     if (trn.origin !== "transient" && (trn.ops.length > 0 || reviewOps.length > 0)) {
       undoMgr.record({
-        ops: trn.ops,
+        ops: applied,
         inverseOps: inverses,
         reviewOps,
         reviewInverses,
@@ -2048,12 +2089,12 @@ export function createEditor(
         origin: trn.origin,
         time: Date.now(),
       });
-      // Mirror the core edit into the document-history log (empty for a pure
-      // deletion-suggestion; the recorder no-ops on empty ops).
-      recorder.record(trn.ops, trn.origin as ChangeOrigin, trn.selectionAfter, Date.now());
     }
     if (reviewOps.length > 0) notifyReviewChanged();
     afterMutation(trn.selectionAfter, trn.origin === "transient");
+    // Last, with the caret in place: collaborators' edits held back by the preview
+    // arrive in this call, and move the caret along.
+    if (!previewAfter) setPreviewBase(null);
   };
 
   const commit = (trn: Transaction): void => {
@@ -2072,59 +2113,60 @@ export function createEditor(
     if (trn) commit(trn);
   };
 
+  /** undo/redo bypass commit(), so they need their own gate: in view mode only what a
+   *  commenter may do, i.e. entries that leave the text alone. */
+  const mayReplay = (entry: UndoEntry | undefined): boolean =>
+    mode !== "view" || (options.commentOnly === true && entry !== undefined && entry.ops.length === 0);
+
   const undo = (): void => {
-    if (mode === "view") return; // undo/redo bypass commit() — gate them directly
+    if (!mayReplay(undoMgr.nextUndo)) return;
     const entry = undoMgr.popUndo();
     if (!entry) return;
-    runOps(entry.inverseOps);
+    const { applied, inverses } = runOps(entry.inverseOps, true);
+    entry.ops = inverses;
+    // Undo is a real forward edit in history terms — record the inverse ops it
+    // applied so the log faithfully replays the same end state.
+    recorder.record(applied, "undo", entry.selectionBefore, Date.now());
     // Review inverses AFTER the text inverses, so anchors are valid when records
     // are restored (reverse application order — they were unshifted on record).
     if (entry.reviewInverses?.length) {
       for (const rop of entry.reviewInverses) applyLocalReviewOp(rop);
       notifyReviewChanged();
     }
-    // Undo is a real forward edit in history terms — record the inverse ops it
-    // applied so the log faithfully replays the same end state.
-    recorder.record(entry.inverseOps, "undo", entry.selectionBefore, Date.now());
-    afterMutation(entry.selectionBefore);
+    afterMutation(fitSelection(entry.selectionBefore));
   };
 
   const redo = (): void => {
-    if (mode === "view") return;
+    if (!mayReplay(undoMgr.nextRedo)) return;
     const entry = undoMgr.popRedo();
     if (!entry) return;
-    runOps(entry.ops);
+    const { applied, inverses } = runOps(entry.ops, true);
+    entry.inverseOps = inverses;
+    recorder.record(applied, "redo", entry.selectionAfter, Date.now());
     if (entry.reviewOps?.length) {
       for (const rop of entry.reviewOps) applyLocalReviewOp(rop);
       notifyReviewChanged();
     }
-    recorder.record(entry.ops, "redo", entry.selectionAfter, Date.now());
-    afterMutation(entry.selectionAfter);
+    afterMutation(fitSelection(entry.selectionAfter));
   };
 
-  // Apply ops that arrived from another collaborator. Unlike commit(), these are
-  // NOT recorded (the server's log already holds them) and do NOT enter the undo
-  // stack (a user can't undo a peer's edit). The local caret is rebased through
-  // each op's position mapper so it survives the remote insert/delete.
-  const applyRemoteOps = (ops: Op[]): void => {
+  const applyRemote = (next: Document, via: Op[]): void => {
+    const before = doc;
     let sel = selection;
-    for (const op of ops) {
-      const res = applyOp(doc, op);
-      doc = res.doc;
+    let at = doc;
+    for (const op of via) {
+      const res = tryApplyEdit(at, op);
+      if (!res) continue;
+      at = res.doc;
       rebasePeers(res.mapPosition); // peers' carets travel with the remote edit too
-      rebaseBookmarks(res.mapPosition);
       rebaseReviewLayer(res.mapPosition); // remote insert shifts everyone's pins
-      if (sel) {
-        sel = {
-          anchor: res.mapPosition(sel.anchor),
-          focus: res.mapPosition(sel.focus),
-          ...(sel.goalX !== undefined ? { goalX: sel.goalX } : {}),
-        };
-      }
+      if (sel) sel = { ...sel, anchor: res.mapPosition(sel.anchor), focus: res.mapPosition(sel.focus) };
     }
+    undoMgr.rebase(via);
+    doc = adoptDocument(before, next);
     review = gcStructuralReviewLayer(review, doc); // remote removeBlock kills its record
-    if (ops.length > 0) notifyReviewChanged();
-    afterMutation(sel);
+    if (via.length > 0) notifyReviewChanged();
+    if (doc !== before || via.length > 0) afterMutation(fitSelection(sel));
   };
 
   // ---- review actions (track changes + comments) --------------------------
@@ -2132,7 +2174,7 @@ export function createEditor(
   /** Pure review-layer action (comments, status) — no core ops. Undoable as a
    *  coupled review-only entry; repaints decorations (no relayout). */
   const recordReviewOnly = (ops: ReviewOp[]): void => {
-    if (mode === "view" || ops.length === 0) return;
+    if ((mode === "view" && !options.commentOnly) || ops.length === 0) return;
     const reviewInverses: ReviewOp[] = [];
     for (const op of ops) reviewInverses.unshift(applyLocalReviewOp(op));
     undoMgr.record({
@@ -2180,7 +2222,7 @@ export function createEditor(
   const mentionField = (mentions?: UserInfo[]) => (mentions && mentions.length > 0 ? { mentions } : {});
 
   const addComment = (body: Fragment, mentions?: UserInfo[]): string | null => {
-    if (mode === "view") return null;
+    if (mode === "view" && !options.commentOnly) return null;
     const range = orderedSelectionRange();
     if (!range) return null;
     const author = reviewAuthor();
@@ -2216,6 +2258,7 @@ export function createEditor(
     getTree: () => tree,
     getDoc: () => doc,
     getMode: () => mode,
+    commentOnly: () => options.commentOnly ?? false,
     scope,
     reviewAuthor,
     mentionableUsers,
@@ -2922,7 +2965,7 @@ export function createEditor(
     sdtInspector?.close();
     // A child document sharing this editor's live styles renders the preview and
     // hosts the canvas-native editor; Save reads the edited blocks straight back.
-    const child = createChildDocument({ getStyleContext, makeEditor: createEditor });
+    const child = createChildDocument({ getStyleContext, makeEditor: makeChildEditor });
     const commit = (blocks: Block[]): boolean => {
       const before = doc;
       const ranges = findSdtRanges(doc, id);
@@ -2950,6 +2993,7 @@ export function createEditor(
     // can't yield a second copy of the SDT. The commit re-wraps it.
     const editBlocks = stripSdtMarker(data.blocks, id);
     sdtInspector = showSdtInspector(data, {
+      surfaces,
       editable,
       // Images only round-trip through the block-level (whole-span) commit path.
       allowImages: editable && data.blockLevel,
@@ -2986,8 +3030,9 @@ export function createEditor(
   const openFieldConstructor = (
     config: Pick<Parameters<typeof showFieldConstructor>[0], "initial" | "baseStyle" | "onApply">,
   ): void => {
-    const child = createChildDocument({ getStyleContext, makeEditor: createEditor });
+    const child = createChildDocument({ getStyleContext, makeEditor: makeChildEditor });
     showFieldConstructor({
+      surfaces,
       ...config,
       bookmarks: Object.keys(doc.bookmarks ?? {}).sort((a, b) => a.localeCompare(b)),
       renderResult: (host, runs) => child.render(host, { kind: "runs", runs }),
@@ -3065,10 +3110,11 @@ export function createEditor(
   const openStyleManager = (initialSelection?: { kind: "paragraph" | "character" | "list" | "table"; id: string }): void => {
     if (styleMgr) { styleMgr.refresh(); return; }
     styleMgr = showStyleManager({
+      surfaces,
       editor: {
         getDocument: () => doc,
         dispatch,
-        createChild: () => createChildDocument({ getStyleContext, makeEditor: createEditor }),
+        createChild: () => createChildDocument({ getStyleContext, makeEditor: makeChildEditor }),
         focus: () => proxy.focus(),
       },
       ...(initialSelection ? { initialSelection } : {}),
@@ -3121,6 +3167,7 @@ export function createEditor(
     }
     const inserting = currentUrl === null;
     showInputDialog({
+      surfaces,
       title: inserting ? "Insert Hyperlink" : "Edit Hyperlink",
       label: "Link URL",
       initial: currentUrl ?? "",
@@ -3180,6 +3227,7 @@ export function createEditor(
         tableDefaultCellMargin: found.table.defaultCellMargin ?? null,
       },
       {
+        surfaces,
         applyBorders: (spec, edges) => {
           dispatch(setCellsBordersCmd(spec, edges, captured));
           keepCellSelection(captured); // border edits don't change the grid — keep the highlight
@@ -3338,6 +3386,7 @@ export function createEditor(
         item("Update Field (TOC)", () => dispatch(updateTocFieldCmd())),
         item("Table of Contents options…", () =>
           showTocProperties({
+            surfaces,
             initial: parseTocInstruction(doc.tocInstruction ?? ' TOC \\o "1-3" \\h \\z '),
             onApply: (sw) => dispatch(setTocSwitchesCmd(sw)),
           }),
@@ -4097,7 +4146,7 @@ export function createEditor(
     createChild: (): ChildDocument =>
       createChildDocument({
         getStyleContext,
-        makeEditor: createEditor,
+        makeEditor: makeChildEditor,
         ...(options.theme ? { theme: options.theme } : {}),
         ...(options.behavior ? { behavior: options.behavior } : {}),
       }),
@@ -4125,7 +4174,7 @@ export function createEditor(
     getChangeHead(): number {
       return recorder.head();
     },
-    applyRemoteOps,
+    applyRemote,
     setPeerPresence,
     removePeer,
     isReadonly: (): boolean => mode === "view",
@@ -4458,8 +4507,8 @@ export function createEditor(
     searchClear,
     undo,
     redo,
-    canUndo: (): boolean => undoMgr.canUndo,
-    canRedo: (): boolean => undoMgr.canRedo,
+    canUndo: (): boolean => mayReplay(undoMgr.nextUndo) && undoMgr.canUndo,
+    canRedo: (): boolean => mayReplay(undoMgr.nextRedo) && undoMgr.canRedo,
     destroy(): void {
       cancelFormatPainter();
       searchClear();
@@ -4485,6 +4534,7 @@ export function createEditor(
       container.removeEventListener("pointerup", onPinchUp);
       container.removeEventListener("pointercancel", onPinchUp);
       if (nudgeAnnounceTimer) clearTimeout(nudgeAnnounceTimer); // drop a pending nudge announce
+      if (!options.surfaces) surfaces.dispose();
       controller.destroy();
       objectFrame.destroy();
       bandHover.destroy();

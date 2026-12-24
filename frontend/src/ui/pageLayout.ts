@@ -19,6 +19,7 @@ import type {
 } from "@cw/shared";
 import { applyPageSetup, pageSetupAt, setBandVariantEnabled } from "../editor/commands";
 import { createDialogShell } from "./dialogShell";
+import type { SurfaceManager } from "./surfaceManager";
 import { formatUnit, unitToPx, type LengthUnit } from "./units";
 
 /** The slice of the editor the dialog needs (the full Editor satisfies it). */
@@ -30,6 +31,8 @@ export interface PageLayoutEditor {
 }
 
 export interface PageLayoutOptions {
+  /** The owning editor's surface manager. */
+  surfaces: SurfaceManager;
   editor: PageLayoutEditor;
   onClose?: () => void;
 }
@@ -182,6 +185,7 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
   // The unit dropdown is excluded from drag — otherwise the header's mousedown
   // preventDefault swallows the native <select> open.
   const shell = createDialogShell({
+    surfaces: opts.surfaces,
     prefix: "cw-pl",
     cssId: "cw-pl-styles",
     css: CSS,

@@ -5,7 +5,7 @@
 // so it shares the one Escape / z-order.
 
 import { injectCssOnce } from "./styles";
-import { openSurface, type SurfaceHandle } from "./surfaceManager";
+import type { SurfaceHandle, SurfaceManager } from "./surfaceManager";
 
 export interface PaletteCommand {
   id: string;
@@ -40,10 +40,11 @@ const CSS = `
 // The palette registers as an "overlay" surface, and overlays coexist by design —
 // so nothing in the surface manager stops a second Ctrl+K stacking another palette
 // on top of the first. This enforces the one-at-a-time contract above.
-let activePaletteClose: (() => void) | null = null;
+// Keyed by owner, so each editor on the page has its own.
+const activePaletteClose = new WeakMap<SurfaceManager, () => void>();
 
-export function showCommandPalette(commands: PaletteCommand[]): void {
-  activePaletteClose?.();
+export function showCommandPalette(commands: PaletteCommand[], surfaces: SurfaceManager): void {
+  activePaletteClose.get(surfaces)?.();
   injectCssOnce("cw-palette-styles", CSS);
 
   const backdrop = document.createElement("div");
@@ -75,13 +76,13 @@ export function showCommandPalette(commands: PaletteCommand[]): void {
   const close = (opts: { restoreFocus?: boolean } = {}): void => {
     if (closed) return;
     closed = true;
-    if (activePaletteClose === close) activePaletteClose = null;
+    if (activePaletteClose.get(surfaces) === close) activePaletteClose.delete(surfaces);
     surface?.release();
     backdrop.remove();
     if (opts.restoreFocus !== false && returnFocus?.isConnected) returnFocus.focus();
   };
-  activePaletteClose = close;
-  surface = openSurface({ el: backdrop, close, kind: "overlay" });
+  activePaletteClose.set(surfaces, close);
+  surface = surfaces.open({ el: backdrop, close, kind: "overlay" });
 
   let filtered: PaletteCommand[] = [];
   let sel = 0;

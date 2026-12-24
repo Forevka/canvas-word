@@ -1,0 +1,217 @@
+// Proves the embed contract (docs/EMBEDDING.md) against the package as published:
+// pack the npm tarball, install it into an empty project outside this workspace,
+// and drive it in Chromium with every request except the page's own origin blocked.
+//
+//   npm run build:dist --workspace @forevka/wordcanvas && npm run check:embed
+//
+// CHROMIUM_PATH selects a browser binary; otherwise Playwright's own is used.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { cpSync, createReadStream, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, extname, join, normalize } from "node:path";
+import { fileURLToPath } from "node:url";
+import { gzipSync } from "node:zlib";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const frontend = join(here, "../../frontend");
+const { chromium } = createRequire(join(frontend, "package.json"))("playwright");
+// Under `npm run` this names npm's own script. Running that directly needs no shell,
+// which on Windows would split a path containing spaces.
+const npmCli = process.env.npm_execpath;
+if (!npmCli) throw new Error("start this with: npm run check:embed");
+const npm = (args, cwd) => execFileSync(process.execPath, [npmCli, ...args], { cwd, encoding: "utf8" });
+
+const project = mkdtempSync(join(tmpdir(), "wordcanvas-embed-"));
+let server;
+let browser;
+const step = async (name, fn) => {
+  const t = Date.now();
+  await fn();
+  console.log(`ok   ${name} (${Date.now() - t} ms)`);
+};
+
+try {
+  const [{ filename }] = JSON.parse(npm(["pack", "--json", "--ignore-scripts", "--pack-destination", project], frontend));
+  const pkgDir = join(project, "node_modules/@forevka/wordcanvas");
+  writeFileSync(join(project, "package.json"), JSON.stringify({ name: "embed-check", private: true }));
+  // --offline: an install that needs anything beyond the tarball fails here.
+  npm(["install", `./${filename}`, "--offline", "--ignore-scripts", "--no-audit", "--no-fund"], project);
+  cpSync(join(here, "index.html"), join(project, "index.html"));
+
+  await step("the published manifest has no runtime dependencies", () => {
+    const m = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8"));
+    for (const k of ["dependencies", "peerDependencies", "optionalDependencies"]) {
+      assert.deepEqual(m[k] ?? {}, {}, `${k} must stay empty`);
+    }
+    for (const [name, targets] of Object.entries(m.exports)) {
+      for (const t of Object.values(targets)) assert(existsSync(join(pkgDir, t)), `${name}: ${t} is missing from the tarball`);
+    }
+  });
+
+  await step("bundle size is within frontend/size-budget.json", () => {
+    const budget = JSON.parse(readFileSync(join(frontend, "size-budget.json"), "utf8"));
+    const dist = join(pkgDir, "dist-lib");
+    const gz = (f) => gzipSync(readFileSync(join(dist, f))).length;
+    const js = readdirSync(dist).filter((f) => f.endsWith(".js"));
+    // The bundled fonts sit base64-encoded in one chunk; it is by far the largest.
+    const fonts = js.reduce((a, b) => (statSync(join(dist, a)).size > statSync(join(dist, b)).size ? a : b));
+    const editor = js.find((f) => f.startsWith("editorApp-"));
+    const actual = { tarball: statSync(join(project, filename)).size, editorGzip: gz(editor), fontsGzip: gz(fonts) };
+    for (const [k, limit] of Object.entries(budget.maxBytes)) {
+      console.log(`     ${k}: ${(actual[k] / 1e6).toFixed(2)} MB of ${(limit / 1e6).toFixed(2)} MB`);
+      assert(actual[k] <= limit, `${k} is ${actual[k]} bytes, over the budget of ${limit}`);
+    }
+  });
+
+  const TYPES = { ".html": "text/html", ".js": "text/javascript", ".json": "application/json", ".wasm": "application/wasm" };
+  server = createServer((req, res) => {
+    const path = join(project, normalize(decodeURIComponent(new URL(req.url, "http://x").pathname)).replace(/^[/\\]$/, "index.html"));
+    if (!existsSync(path) || !statSync(path).isFile()) return res.writeHead(404).end();
+    res.writeHead(200, { "content-type": TYPES[extname(path)] ?? "application/octet-stream" });
+    createReadStream(path).pipe(res);
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+
+  browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
+  const page = await browser.newPage({ viewport: { width: 1300, height: 1450 } });
+  const outside = [];
+  const errors = [];
+  await page.route("**/*", (route) => {
+    const url = route.request().url();
+    if (url.startsWith(origin) || /^(data|blob):/.test(url)) return route.continue();
+    outside.push(url);
+    return route.abort();
+  });
+  page.on("websocket", (ws) => outside.push(ws.url()));
+  page.on("pageerror", (e) => errors.push(String(e)));
+
+  await step("mounts with only a container", async () => {
+    await page.goto(origin);
+    await page.waitForFunction(() => window.loaded);
+    await page.evaluate(async () => {
+      window.a = new WordCanvas({ container: document.getElementById("a") });
+      await a.whenReady();
+    });
+    assert((await page.locator("#a canvas").count()) > 0, "nothing was painted");
+  });
+
+  const text = (id) =>
+    page.evaluate(async (k) => {
+      const doc = (await window[k].whenReady()).getDocument();
+      return doc.blocks.map((b) => (b.runs ?? []).map((r) => r.text).join("")).join("\n");
+    }, id);
+  const setText = (id, value) =>
+    page.evaluate(async ([k, v]) => {
+      const h = await window[k].whenReady();
+      const doc = h.getDocument();
+      const p = doc.blocks.find((b) => b.kind === "paragraph" && b.runs.length > 0);
+      await window[k].setDocument({ ...doc, blocks: [{ ...p, id: `p-${k}`, runs: [{ ...p.runs[0], text: v }] }] });
+    }, [id, value]);
+  // Click into the first line of the page, as a user would.
+  const clickInto = async (id) => {
+    // The ribbon and rulers are canvases too; the page is the tall, wide one.
+    const box = await page.locator(`#${id}`).evaluate((host) => {
+      const r = [...host.querySelectorAll("canvas")].map((c) => c.getBoundingClientRect()).find((c) => c.width > 500 && c.height > 500);
+      return { x: r.x, y: r.y, width: r.width };
+    });
+    await page.mouse.click(box.x + box.width / 2, box.y + 120);
+  };
+
+  const focus = async (id) => {
+    const ok = await page.evaluate((k) => {
+      const input = document.querySelector(`#${k} [role="textbox"][aria-label="Document editor"]`);
+      input.focus();
+      return document.activeElement === input;
+    }, id);
+    assert(ok, `could not focus editor ${id}`);
+  };
+
+  await step("typing edits the document", async () => {
+    await setText("a", "Start.");
+    await clickInto("a");
+    await page.keyboard.press("Control+End");
+    await page.keyboard.type(" typed");
+    assert.match(await text("a"), /typed/);
+  });
+
+  await step("exports DOCX and PDF", async () => {
+    const head = (kind) =>
+      page.evaluate(async (k) => {
+        const blob = await a[k]();
+        return { size: blob.size, magic: String.fromCharCode(...new Uint8Array(await blob.slice(0, 4).arrayBuffer())) };
+      }, kind);
+    const [docx, pdf] = await Promise.all([head("exportDocx"), head("exportPdf")]);
+    assert.equal(docx.magic, "PK\u0003\u0004");
+    assert.equal(pdf.magic, "%PDF");
+    assert(docx.size > 1000 && pdf.size > 1000);
+  });
+
+  await step("two editors on one page stay independent", async () => {
+    await page.evaluate(async () => {
+      window.b = new WordCanvas({ container: document.getElementById("b") });
+      await b.whenReady();
+    });
+    await setText("b", "Second.");
+    const palettes = page.locator(".cw-palette");
+    await clickInto("a");
+    await page.keyboard.press("Control+k");
+    await page.waitForTimeout(50);
+    assert.equal(await palettes.count(), 1, "one shortcut must open one palette, not one per editor");
+    await page.keyboard.press("Escape");
+    assert.equal(await palettes.count(), 0);
+    await clickInto("b");
+    await page.keyboard.press("Control+/");
+    const sheet = page.locator(".cw-keys-modal");
+    assert.equal(await sheet.count(), 1);
+    // B's dialog must survive an Escape pressed in A.
+    await focus("a");
+    await page.keyboard.press("Escape");
+    assert.equal(await sheet.count(), 1, "Escape in A closed B's dialog");
+    await focus("b");
+    await page.keyboard.press("Escape");
+    assert.equal(await sheet.count(), 0, "Escape in B left its own dialog open");
+    assert.match(await text("a"), /typed/);
+    assert.equal(await text("b"), "Second.");
+  });
+
+  await step("destroy leaves the host page clean, and the container can be reused", async () => {
+    const left = await page.evaluate(() => {
+      a.destroy();
+      b.destroy();
+      return {
+        hosts: document.getElementById("a").childElementCount + document.getElementById("b").childElementCount,
+        body: [...document.body.children].filter((e) => !["SCRIPT", "STYLE"].includes(e.tagName) && !e.classList.contains("host")).map((e) => e.outerHTML.slice(0, 120)),
+      };
+    });
+    assert.deepEqual(left, { hosts: 0, body: [] });
+    await page.evaluate(async () => {
+      window.a = new WordCanvas({ container: document.getElementById("a") });
+      await a.whenReady();
+    });
+    assert((await page.locator("#a canvas").count()) > 0);
+  });
+
+  await step("destroy before ready cancels the mount (React StrictMode)", async () => {
+    await page.evaluate(async () => {
+      const w = new WordCanvas({ container: document.getElementById("b") });
+      w.destroy();
+      await new Promise((r) => setTimeout(r, 1500));
+    });
+    assert.equal(await page.locator("#b > *").count(), 0, "an editor mounted after destroy()");
+  });
+
+  await step("nothing left the page's origin, and nothing threw", () => {
+    assert.deepEqual(outside, []);
+    assert.deepEqual(errors, []);
+  });
+  assert.equal(page.url(), `${origin}/`, "the editor changed the host's URL");
+  console.log("Embed contract: OK");
+} finally {
+  await browser?.close();
+  server?.close();
+  rmSync(project, { recursive: true, force: true });
+}

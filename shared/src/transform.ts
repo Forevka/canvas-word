@@ -1,128 +1,396 @@
-// Operational transform — the concurrency core.
+// Operational transform — rewriting an op so it can be applied after one it did not
+// know about.
 //
-// transformOp(a, b, side) rewrites op `a` so it can be applied AFTER op `b`,
-// preserving both authors' intent (a' such that [b, a'] reaches the same state
-// [a, b'] would). It is the inclusion transform of classic OT.
+// transformOp(a, b, side) takes two ops made against the same document and returns
+// `a` as it must be applied AFTER `b`. transformOps does the same for two sequences.
 //
-// Scope: the genuinely-concurrent cases are intra-paragraph text edits, where
-// two ops carry integer offsets into the same block. Ops on DIFFERENT blocks (or
-// tables) commute — they transform to themselves. Coarse whole-subtree / scalar
-// ops on the SAME target (setParaStyle, setRuns, setTableStructure, …) are left
-// as last-writer-wins: both apply, and the later seq overwrites — no offset
-// surgery is meaningful for them. This mirrors the plan: fine transform for
-// position-bearing ops, LWW for the rest.
+// Clients converge because they all apply the server's log in the server's order
+// (see frontend SyncClient), not because of any symmetry here. What this module
+// decides is how well an edit keeps its intent, and above all that text somebody
+// typed is not lost because somebody else split, merged or restyled the paragraph.
 //
-// `side` breaks insert/insert ties at the same offset: the "left" op keeps its
-// position (its content ends up before the other's); the "right" op shifts past.
-// When rebasing a local pending op against an already-ordered remote op, the
-// remote won the order, so the local op is the "right" side.
+//   text in a paragraph       follows offsets, splits and merges
+//   setRuns (restyling)       replays concurrent typing onto the runs it writes
+//   rows, columns, blocks     indexes shift past concurrent inserts and removals
+//   everything else           the later write to the same thing wins
+//
+// An op whose target is gone becomes [] where that is known here, and otherwise
+// does nothing when applied (tryApplyEdit).
+//
+// `side` breaks ties. At the same position, "left" stays put and "right" moves past;
+// writing the same thing, "right" wins and "left" is dropped. An op being rebased
+// onto an already-ordered one is "right". Applying two ops in either order must give
+// the same document (transform.fuzz.test.ts): sequences are transformed pair by pair,
+// so an inconsistent pair would misplace every edit after it.
 
-import type { Op } from "./model/ops";
+import type { Document, Paragraph, Run } from "./model/document";
+import { applyOp, sliceRuns, type MergedParagraph, type Op } from "./model/ops";
 import type { DocPosition } from "./model/position";
 import { textOfRuns } from "./model/text";
 
 export type Side = "left" | "right";
+type OpOf<T extends Op["type"]> = Extract<Op, { type: T }>;
 
-/** The block an op addresses for position transforms, or null for ops whose
- *  positions don't participate (coarse/structural — treated as LWW). */
-function textBlock(op: Op): string | null {
-  switch (op.type) {
-    case "insertText":
-    case "insertRuns":
-    case "splitParagraph":
-      return op.at.blockId;
-    case "deleteRange":
-      return op.blockId;
-    default:
-      return null;
+const lengthOf = (runs: Run[]): number => textOfRuns(runs).length;
+
+/** Text `b` inserts at a point, or null. */
+function insertion(b: Op): { at: DocPosition; length: number } | null {
+  if (b.type === "insertText") return { at: b.at, length: b.text.length };
+  if (b.type === "insertRuns") return { at: b.at, length: lengthOf(b.runs) };
+  return null;
+}
+
+/** Where a position ends up after `b`; null if its paragraph was removed. */
+function shiftPos(p: DocPosition, b: Op, side: Side): DocPosition | null {
+  const { blockId, offset } = p;
+  const ins = insertion(b);
+  if (ins) {
+    if (ins.at.blockId !== blockId) return p;
+    const moves = ins.at.offset < offset || (ins.at.offset === offset && side === "right");
+    return moves ? { blockId, offset: offset + ins.length } : p;
   }
-}
-
-/** Number of UTF-16 units an op inserts at its point (0 for non-inserts). */
-function insertedLen(op: Op): number {
-  if (op.type === "insertText") return op.text.length;
-  if (op.type === "insertRuns") return textOfRuns(op.runs).length;
-  return 0;
-}
-
-/** Shift a single (blockId, offset) position to its place AFTER op `b`. */
-function shiftPos(blockId: string, offset: number, b: Op, side: Side): DocPosition {
-  if (textBlock(b) !== blockId) return { blockId, offset };
   switch (b.type) {
-    case "insertText":
-    case "insertRuns": {
-      const bo = b.at.offset;
-      const len = insertedLen(b);
-      // Insert strictly before us, or at the same point when we yield (right).
-      if (bo < offset || (bo === offset && side === "right")) return { blockId, offset: offset + len };
-      return { blockId, offset };
-    }
-    case "deleteRange": {
-      const len = b.end - b.start;
-      if (offset <= b.start) return { blockId, offset };
-      if (offset >= b.end) return { blockId, offset: offset - len };
-      return { blockId, offset: b.start }; // inside the removed range → collapse to its start
-    }
-    case "splitParagraph": {
-      // Everything after the split point moves into the new paragraph.
-      const bo = b.at.offset;
-      if (offset > bo) return { blockId: b.newBlockId, offset: offset - bo };
-      return { blockId, offset };
-    }
+    case "deleteRange":
+      if (b.blockId !== blockId || offset <= b.start) return p;
+      return { blockId, offset: offset >= b.end ? offset - (b.end - b.start) : b.start };
+    case "splitParagraph":
+      if (b.at.blockId !== blockId || offset <= b.at.offset) return p;
+      return { blockId: b.newBlockId, offset: offset - b.at.offset };
+    case "mergeParagraphs":
+      if (b.second?.blockId !== blockId) return p;
+      return { blockId: b.firstBlockId, offset: b.second.offset + offset };
+    case "removeBlock":
+      return b.blockId === blockId ? null : p;
     default:
-      return { blockId, offset };
+      return p;
   }
 }
 
-/** Transform `a` to apply after `b`. Returns 0+ ops: usually one, but a delete
- *  that straddles a concurrent insert splits into two ranges around the surviving
- *  inserted text (a single range can't exclude a middle point). */
-export function transformOp(a: Op, b: Op, side: Side): Op[] {
-  const aBlk = textBlock(a);
-  const bBlk = textBlock(b);
-  // Coarse op on either side, or ops on different blocks → no offset change.
-  if (aBlk === null || bBlk === null || aBlk !== bBlk) return [a];
+function transformDelete(a: OpOf<"deleteRange">, b: Op, side: Side): Op[] {
+  // Text typed inside the range survives: delete around it. The later part goes
+  // first so that applying it does not move the earlier one.
+  const ins = insertion(b);
+  if (ins && ins.at.blockId === a.blockId && a.start < ins.at.offset && ins.at.offset < a.end) {
+    const end = ins.at.offset + ins.length;
+    return [
+      { ...a, start: end, end: a.end + ins.length },
+      { ...a, end: ins.at.offset },
+    ];
+  }
+  if (b.type === "splitParagraph" && b.at.blockId === a.blockId && a.start < b.at.offset && b.at.offset < a.end) {
+    return [
+      { ...a, blockId: b.newBlockId, start: 0, end: a.end - b.at.offset },
+      { ...a, end: b.at.offset },
+    ];
+  }
+  // A range that starts exactly at a split lies wholly in the new paragraph.
+  const s = shiftPos({ blockId: a.blockId, offset: a.start }, b, "right");
+  const e = shiftPos({ blockId: a.blockId, offset: a.end }, b, "left");
+  if (!s || !e) return [];
+  const start = s.blockId === e.blockId ? s.offset : 0;
+  return start < e.offset ? [{ ...a, blockId: e.blockId, start, end: e.offset }] : [];
+}
 
-  switch (a.type) {
-    case "insertText":
-    case "insertRuns": {
-      return [{ ...a, at: shiftPos(a.at.blockId, a.at.offset, b, side) }];
+/** `runs` after an edit given in their own offsets; a split gives both halves. */
+function editRuns(runs: Run[], edit: (blockId: string) => Op): Run[][] {
+  const id = "runs";
+  const only = { blocks: [{ kind: "paragraph", id, revision: 0, runs, style: {} }], section: {} } as unknown as Document;
+  return (applyOp(only, edit(id)).doc.blocks as Paragraph[]).map((p) => p.runs);
+}
+
+/** A restyle carries the text it restyles, so whatever `b` did to that text has to be
+ *  done to the runs as well, or the restyle would undo it. */
+function transformSetRuns(a: OpOf<"setRuns">, b: Op, side: Side): Op[] {
+  const whole = !a.range;
+  const { start, end } = a.range ?? { start: 0, end: lengthOf(a.runs) };
+  const at = (blockId: string, from: number, runs: Run[]): Op => ({ type: "setRuns", blockId, runs, range: { start: from, end: from + lengthOf(runs) } });
+
+  if (b.type === "removeBlock") return b.blockId === a.blockId ? [] : [a];
+  if (b.type === "mergeParagraphs") {
+    if (!b.second) return [a];
+    if (b.second.blockId === a.blockId) {
+      const { offset, length } = b.second;
+      return [{ ...a, blockId: b.firstBlockId, range: { start: offset + start, end: offset + (whole ? length : end) } }];
     }
-    case "deleteRange": {
-      // An insert strictly inside our range must survive — split the delete
-      // around it (later range first so applying both doesn't shift the earlier).
-      if ((b.type === "insertText" || b.type === "insertRuns") && textBlock(b) === a.blockId) {
-        const bo = b.at.offset;
-        const len = insertedLen(b);
-        if (a.start < bo && bo < a.end) {
-          return [
-            { ...a, start: bo + len, end: a.end + len },
-            { ...a, start: a.start, end: bo },
-          ];
-        }
+    return b.firstBlockId === a.blockId && whole ? [{ ...a, range: { start: 0, end: b.second.offset } }] : [a];
+  }
+  const ins = insertion(b);
+  if (ins) {
+    if (ins.at.blockId !== a.blockId) return [a];
+    const o = ins.at.offset;
+    if (whole || (start < o && o < end)) {
+      const runs = editRuns(a.runs, (blockId) => ({ ...(b as OpOf<"insertRuns">), at: { blockId, offset: o - start } }))[0]!;
+      return [{ ...a, runs, ...(whole ? {} : { range: { start, end: end + ins.length } }) }];
+    }
+    return o <= start ? [{ ...a, range: { start: start + ins.length, end: end + ins.length } }] : [a];
+  }
+  if (b.type === "deleteRange") {
+    if (b.blockId !== a.blockId) return [a];
+    const [from, to] = [Math.max(b.start, start), Math.min(b.end, whole ? Infinity : end)];
+    const runs = from < to ? editRuns(a.runs, (blockId) => ({ type: "deleteRange", blockId, start: from - start, end: to - start }))[0]! : a.runs;
+    if (whole) return [{ ...a, runs }];
+    const s = shiftPos({ blockId: a.blockId, offset: start }, b, "right")!.offset;
+    const e = shiftPos({ blockId: a.blockId, offset: end }, b, "right")!.offset;
+    return s < e ? [{ ...a, runs, range: { start: s, end: e } }] : [];
+  }
+  if (b.type === "splitParagraph") {
+    if (b.at.blockId !== a.blockId) return [a];
+    const o = b.at.offset;
+    if (!whole && o >= end) return [a];
+    if (!whole && o <= start) return [{ ...a, blockId: b.newBlockId, range: { start: start - o, end: end - o } }];
+    const [head, tail] = editRuns(a.runs, (blockId) => ({ type: "splitParagraph", at: { blockId, offset: o - start }, newBlockId: "tail" }));
+    if (whole) return [{ ...a, runs: head! }, { ...a, blockId: b.newBlockId, runs: tail! }];
+    return [at(a.blockId, start, head!), at(b.newBlockId, 0, tail!)];
+  }
+  if (b.type === "setRuns" && b.blockId === a.blockId && side === "left") {
+    if (!b.range) return [];
+    // Keep what the other restyle does not cover.
+    const piece = (from: number, to: number): Op[] => (from < to ? [at(a.blockId, from, sliceRuns(a.runs, from - start, to - start))] : []);
+    return [...piece(start, Math.min(end, b.range.start)), ...piece(Math.max(start, b.range.end), end)];
+  }
+  return [a];
+}
+
+/** The split that takes a merged paragraph back out. */
+const unmerge = (firstBlockId: string, m: MergedParagraph): Op => ({
+  type: "splitParagraph",
+  at: { blockId: firstBlockId, offset: m.offset },
+  newBlockId: m.blockId,
+  newStyle: m.style,
+  ...(m.sdtPath ? { newSdtPath: m.sdtPath } : {}),
+});
+
+/** Text typed exactly at the split point belongs to the first half. Of two splits at
+ *  one point, the "right" one divides the second half. */
+function transformSplit(a: OpOf<"splitParagraph">, b: Op, side: Side): Op[] {
+  if (b.type === "splitParagraph" && side === "right" && b.at.blockId === a.at.blockId && b.at.offset === a.at.offset) {
+    return [{ ...a, at: { blockId: b.newBlockId, offset: 0 } }];
+  }
+  const at = shiftPos(a.at, b, "right");
+  return at ? [{ ...a, at }] : [];
+}
+
+function transformParaStyle(a: OpOf<"setParaStyle">, b: Op, side: Side): Op[] {
+  if (b.type === "removeBlock" && b.blockId === a.blockId) return [];
+  if (b.type === "mergeParagraphs" && b.second?.blockId === a.blockId) return []; // the first one's style stays
+  // Both halves were the paragraph being styled, unless the split chose a style.
+  if (b.type === "splitParagraph" && b.at.blockId === a.blockId && !b.newStyle) return [a, { ...a, blockId: b.newBlockId }];
+  if (b.type === "setParaStyle" && b.blockId === a.blockId && side === "left") {
+    const taken = new Set<string>([...Object.keys(b.patch), ...(b.unset ?? [])]);
+    const patch = Object.fromEntries(Object.entries(a.patch).filter(([k]) => !taken.has(k)));
+    const unset = a.unset?.filter((k) => !taken.has(k));
+    if (Object.keys(patch).length === 0 && !unset?.length) return [];
+    return [{ ...a, patch, ...(unset ? { unset } : {}) }];
+  }
+  return [a];
+}
+
+function transformMerge(a: OpOf<"mergeParagraphs">, b: Op, side: Side): Op[] {
+  if (!a.second) return [a];
+  const second = a.second;
+  if (b.type === "removeBlock") return b.blockId === a.firstBlockId || b.blockId === second.blockId ? [] : [a];
+  if (b.type === "mergeParagraphs" && b.second?.blockId === second.blockId) {
+    if (side === "right" || b.firstBlockId === a.firstBlockId) return []; // it has been merged already
+    // Into another paragraph, but ours was first: take it back out and merge it here.
+    return [unmerge(b.firstBlockId, b.second), a];
+  }
+  if (b.type === "mergeParagraphs" && b.second && b.firstBlockId === a.firstBlockId) {
+    // Both append to one paragraph: the "left" text comes first.
+    const theirs = b.second;
+    if (side === "right") return [{ ...a, second: { ...second, offset: second.offset + theirs.length } }];
+    return [
+      unmerge(b.firstBlockId, theirs),
+      a,
+      { ...b, second: { ...theirs, offset: theirs.offset + second.length } },
+    ];
+  }
+  // The seam sits at the very end of the first paragraph, wherever that goes.
+  let seam = shiftPos({ blockId: a.firstBlockId, offset: second.offset }, b, "right")!;
+  if (b.type === "splitParagraph" && b.at.blockId === a.firstBlockId) {
+    seam = { blockId: b.newBlockId, offset: second.offset - b.at.offset };
+  } else if (b.type === "setRuns" && !b.range && b.blockId === a.firstBlockId) {
+    seam = { ...seam, offset: lengthOf(b.runs) };
+  }
+  // And the second paragraph has whatever text it has by now.
+  let length = second.length;
+  if (b.type === "splitParagraph" && b.at.blockId === second.blockId) length = b.at.offset;
+  else if (b.type === "setRuns" && !b.range && b.blockId === second.blockId) length = lengthOf(b.runs);
+  else if (b.type === "mergeParagraphs" && b.firstBlockId === second.blockId) length += b.second?.length ?? 0;
+  else if (b.type !== "mergeParagraphs") length = shiftPos({ blockId: second.blockId, offset: length }, b, "right")!.offset;
+  return [{ ...a, firstBlockId: seam.blockId, second: { ...second, offset: seam.offset, length } }];
+}
+
+function transformRemove(a: OpOf<"removeBlock">, b: Op): Op[] {
+  switch (b.type) {
+    case "removeBlock":
+      return b.blockId === a.blockId ? [] : [a];
+    case "splitParagraph": // both halves of what was to be removed
+      return b.at.blockId === a.blockId ? [a, { ...a, blockId: b.newBlockId }] : [a];
+    case "mergeParagraphs": {
+      if (!b.second) return [a];
+      const { blockId, offset, length } = b.second;
+      // Only the text that came from the removed paragraph goes.
+      if (blockId === a.blockId) {
+        return length > 0 ? [{ type: "deleteRange", blockId: b.firstBlockId, start: offset, end: offset + length }] : [];
       }
-      const s = shiftPos(a.blockId, a.start, b, side);
-      const e = shiftPos(a.blockId, a.end, b, side);
-      if (s.offset >= e.offset) return []; // fully swallowed by a concurrent delete
-      return [{ ...a, blockId: s.blockId, start: s.offset, end: e.offset }];
-    }
-    case "splitParagraph": {
-      return [{ ...a, at: shiftPos(a.at.blockId, a.at.offset, b, side) }];
+      if (b.firstBlockId === a.blockId) {
+        return [unmerge(a.blockId, b.second), a];
+      }
+      return [a];
     }
     default:
       return [a];
   }
 }
 
-/** Transform a list of ops against one op. */
-export function transformOpsAgainst(ops: readonly Op[], b: Op, side: Side): Op[] {
-  return ops.flatMap((a) => transformOp(a, b, side));
+/** Shift an index past an insertion or removal at `at`; null if it was removed. */
+const shiftIndex = (i: number, at: number, inserted: boolean, side: Side): number | null =>
+  inserted ? (at < i || (at === i && side === "right") ? i + 1 : i) : at < i ? i - 1 : at === i ? null : i;
+
+function transformRowOp(a: OpOf<"insertTableRow" | "removeTableRow" | "setTableRow" | "setRowHeight">, b: Op, side: Side): Op[] {
+  if ((b.type !== "insertTableRow" && b.type !== "removeTableRow") || b.tableId !== a.tableId) return [a];
+  const adding = a.type === "insertTableRow";
+  // An op on an existing row always moves with it; only insertions can tie.
+  const i = shiftIndex(a.rowIndex, b.rowIndex, b.type === "insertTableRow", adding ? side : "right");
+  if (i === null) return adding ? [a] : [];
+  return [{ ...a, rowIndex: i }];
 }
 
-/** Transform `ops` to apply after the sequential run `against` (each subsequent
- *  against-op lives in the space the previous one produced). */
+function transformColumnOp(a: OpOf<"insertTableColumn" | "removeTableColumn">, b: Op, side: Side): Op[] {
+  if ((b.type !== "insertTableColumn" && b.type !== "removeTableColumn") || b.tableId !== a.tableId) return [a];
+  const adding = a.type === "insertTableColumn";
+  const i = shiftIndex(a.colIndex, b.colIndex, b.type === "insertTableColumn", adding ? side : "right");
+  if (i === null) return adding ? [a] : [];
+  return [{ ...a, colIndex: i }];
+}
+
+/** What an op replaces as a whole, for ops that do. */
+function slotOf(op: Op): string | null {
+  switch (op.type) {
+    case "setEquation":
+    case "setEquationAlign":
+    case "setEquationScale":
+    case "setCustomBlockData":
+    case "setTableColFractions":
+    case "setTableWidthMode":
+    case "setTablePreferredWidth":
+    case "setTableAlign":
+      return op.blockId;
+    case "setRowHeight":
+    case "setTableRow":
+      return `${op.tableId}:${op.rowIndex}`;
+    case "setTableStructure":
+    case "setTableStyleRef":
+      return op.tableId;
+    case "setListDefinition":
+      return op.listId;
+    case "setSectionBand":
+      return op.band;
+    case "setFootnote":
+    case "setEndnote":
+      return op.noteId;
+    case "setSdtProps":
+    case "setField":
+      return op.id;
+    case "setBookmark":
+      return op.name;
+    case "setStylesheet":
+    case "setTableStyleSheet":
+    case "setSectionProps":
+    case "setTocInstruction":
+    case "setDocument":
+      return "";
+    default:
+      return null;
+  }
+}
+
+/** Transform `a` to apply after `b`. Returns 0+ ops, to be applied in order. */
+export function transformOp(a: Op, b: Op, side: Side): Op[] {
+  if (side === "left" && a.type === b.type) {
+    const slot = slotOf(a);
+    if (slot !== null && slot === slotOf(b)) return [];
+  }
+  switch (a.type) {
+    case "splitParagraph":
+      return transformSplit(a, b, side);
+    case "setParaStyle":
+      return transformParaStyle(a, b, side);
+    case "setImageProps":
+    case "setShapeProps":
+    case "setTableProps": {
+      if (side === "right" || b.type !== a.type || b.blockId !== a.blockId) return [a];
+      const patch = Object.fromEntries(Object.entries(a.patch).filter(([k]) => !(k in b.patch)));
+      return Object.keys(patch).length > 0 ? [{ ...a, patch } as Op] : [];
+    }
+    case "insertText":
+    case "insertRuns": {
+      const at = shiftPos(a.at, b, side);
+      return at ? [at === a.at ? a : { ...a, at }] : [];
+    }
+    case "deleteRange":
+      return transformDelete(a, b, side);
+    case "setRuns":
+      return transformSetRuns(a, b, side);
+    case "mergeParagraphs":
+      return transformMerge(a, b, side);
+    case "removeBlock":
+      return transformRemove(a, b);
+    case "insertBlock": {
+      if (b.type !== "insertBlock" || (b.where ?? "body") !== (a.where ?? "body")) return [a];
+      return [{ ...a, index: shiftIndex(a.index, b.index, true, side)! }];
+    }
+    case "insertTableRow":
+    case "removeTableRow":
+    case "setTableRow":
+    case "setRowHeight":
+      return transformRowOp(a, b, side);
+    case "insertTableColumn":
+    case "removeTableColumn":
+      return transformColumnOp(a, b, side);
+    default:
+      return [a];
+  }
+}
+
+/** Transform two sequences made against the same document past each other. Each op
+ *  of a sequence builds on the ones before it, so the other side has to be carried
+ *  through as well: `as[1]` meets `bs` as `as[0]` left it, not as `bs` was written.
+ *  Returns [as after bs, bs after as]. */
+export function transformBoth(as: readonly Op[], bs: readonly Op[], side: Side): [Op[], Op[]] {
+  const other: Side = side === "left" ? "right" : "left";
+  const outA: Op[] = [];
+  let restB: readonly Op[] = bs;
+  for (const a of as) {
+    let curA: Op[] = [a];
+    const nextB: Op[] = [];
+    for (const b of restB) {
+      const [a2, b2]: [Op[], Op[]] =
+        curA.length === 1
+          ? [transformOp(curA[0]!, b, side), transformOp(b, curA[0]!, other)]
+          : transformBoth(curA, [b], side);
+      curA = a2;
+      nextB.push(...b2);
+    }
+    outA.push(...curA);
+    restB = nextB;
+  }
+  return [outA, [...restB]];
+}
+
+/** Where a stored position (a comment's anchor) is after `ops`, matching the
+ *  mapPosition that applying them gives. One whose paragraph was removed is returned
+ *  as it was. */
+export function mapPositionThrough(p: DocPosition, ops: readonly Op[]): DocPosition {
+  return ops.reduce((pos, op) => {
+    if (op.type === "splitParagraph" && op.at.blockId === pos.blockId && op.at.offset === pos.offset) {
+      return { blockId: op.newBlockId, offset: 0 };
+    }
+    return shiftPos(pos, op, "right") ?? pos;
+  }, p);
+}
+
+/** Transform `ops` to apply after `against`. */
 export function transformOps(ops: readonly Op[], against: readonly Op[], side: Side): Op[] {
-  let cur: Op[] = ops.slice();
-  for (const b of against) cur = transformOpsAgainst(cur, b, side);
-  return cur;
+  return transformBoth(ops, against, side)[0];
 }

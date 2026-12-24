@@ -3,6 +3,8 @@
 // which mounts one editor and calls onReady with a handle. The runtime is a plain
 // per-call value (no module singleton), so multiple editors coexist on one page.
 
+import type { GetAuthToken } from "../sync/backend";
+import type { ConnectionState } from "../sync/SyncClient";
 import type { DocSelection, Document, Fragment, ReviewLayer, UserInfo } from "@cw/shared";
 import type { ChildDocument, EditMode, FieldResolver } from "../index";
 import type { DecorationSpec } from "../decorations";
@@ -108,6 +110,9 @@ export type WordCanvasEvent =
   | { type: "presence"; participants: Participant[] }
   | { type: "modeChanged"; mode: EditMode }
   | { type: "reviewChanged"; review: ReviewLayer }
+  | { type: "connectionChanged"; state: ConnectionState; pending: number }
+  | { type: "authError"; docId: string | null; status: 401 | 403; message: string }
+  | { type: "loadError"; docId: string; status?: number; message: string }
   | { type: "custom"; name: string; payload?: unknown };
 
 /** Handle the editor app exposes back to the WordCanvas wrapper. */
@@ -172,14 +177,25 @@ export interface EditorHandle {
 
 export interface WordCanvasRuntime {
   container: HTMLElement;
+  /** Aborted when the instance is destroyed; stops a mount that is not finished. */
+  signal?: AbortSignal | undefined;
   /** Backend base URL. Present ⇒ online (sync, publish, share); absent ⇒ offline. */
   backendUrl?: string | undefined;
+  /** Supply the token that opens a document, signed by your own backend (see
+   *  docs/AUTH.md). Called when a document is opened or shared, and again before the
+   *  token expires. The editor only passes it on. Needed when the server runs with
+   *  AUTH_MODE=token; without it, `user` is taken on trust. */
+  getAuthToken?: GetAuthToken | undefined;
   /** Join an existing collaboration session on load (online only). */
   collabId?: string | undefined;
   /** Caller-supplied identity — stamped on changes/presence (attribution). */
   user?: UserInfo | undefined;
   /** Override how a share link is surfaced; default shows a built-in dialog. */
   onShareLink?: ((url: string, docId: string) => void) | undefined;
+  /** Let the editor reflect a share in the page's address bar as `?collab=<id>`
+   *  (default true). Set false when your app owns its routes: the editor then never
+   *  touches `history`. Build your own link from the `docId` given to `onShareLink`. */
+  manageUrl?: boolean | undefined;
   /** When set, the toolbar Export buttons hand the produced file to this hook
    *  instead of triggering a browser download — route it to your own pipeline.
    *  Also makes Ctrl+S / the save-state indicator report a real persistence

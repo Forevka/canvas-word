@@ -3,7 +3,7 @@
 // non-typing transaction (Word behavior). Transient (IME preview) transactions
 // never reach this module.
 
-import type { Op } from "@cw/shared";
+import { mapPositionThrough, mapReviewOpAnchors, transformBoth, type Op } from "@cw/shared";
 import type { DocSelection } from "@cw/shared";
 import type { ReviewOp } from "@cw/shared";
 import type { TransactionOrigin } from "./state";
@@ -23,7 +23,15 @@ export interface UndoEntry {
   selectionAfter: DocSelection | null;
   origin: TransactionOrigin;
   time: number;
+  /** Collaborators' edits made since this entry reached the top of its stack. They
+   *  are worked in when the entry is popped, then passed to the one below. */
+  foreign?: Op[];
 }
+
+const moveSelection = (sel: DocSelection | null, past: Op[]): DocSelection | null =>
+  sel && past.length > 0
+    ? { ...sel, anchor: mapPositionThrough(sel.anchor, past), focus: mapPositionThrough(sel.focus, past) }
+    : sel;
 
 const COALESCE_MS = 1000;
 
@@ -54,6 +62,7 @@ export class UndoManager {
     const last = this.undoStack[this.undoStack.length - 1];
     if (
       last &&
+      !last.foreign?.length &&
       last.origin === "typing" &&
       entry.origin === "typing" &&
       entry.time - last.time < COALESCE_MS
@@ -79,19 +88,66 @@ export class UndoManager {
     this.undoStack.push(entry);
   }
 
+  /** A collaborator's edit was applied. Entries hold ops for the document as it was;
+   *  replaying them unchanged would undo in the wrong place, or undo someone else. */
+  rebase(ops: Op[]): void {
+    if (ops.length === 0) return;
+    this.closeRun();
+    for (const stack of [this.undoStack, this.redoStack]) {
+      const top = stack[stack.length - 1];
+      if (top) top.foreign = [...(top.foreign ?? []), ...ops];
+    }
+  }
+
+  /** The entry to undo, its inverse ops ready to apply now. The caller applies them
+   *  and hands back `redo`, the ops that would reverse that. */
   popUndo(): UndoEntry | null {
     this.closeRun(); // the popped entry may be the still-open typing run
     const entry = this.undoStack.pop();
     if (!entry) return null;
-    this.redoStack.push(entry);
-    return entry;
+    const [inverseOps, below] = this.settle(this.undoStack, entry, entry.inverseOps);
+    const reviewInverses = entry.reviewInverses?.map((op) => mapReviewOpAnchors(op, (p) => mapPositionThrough(p, below)));
+    const now: UndoEntry = {
+      ...entry,
+      inverseOps,
+      ...(reviewInverses ? { reviewInverses } : {}),
+      selectionBefore: moveSelection(entry.selectionBefore, below),
+      foreign: [],
+    };
+    this.redoStack.push(now);
+    return now;
   }
 
   popRedo(): UndoEntry | null {
     const entry = this.redoStack.pop();
     if (!entry) return null;
-    this.undoStack.push(entry);
-    return entry;
+    const [ops, below] = this.settle(this.redoStack, entry, entry.ops);
+    const reviewOps = entry.reviewOps?.map((op) => mapReviewOpAnchors(op, (p) => mapPositionThrough(p, below)));
+    const now: UndoEntry = {
+      ...entry,
+      ops,
+      ...(reviewOps ? { reviewOps } : {}),
+      selectionAfter: moveSelection(entry.selectionAfter, below),
+      foreign: [],
+    };
+    this.undoStack.push(now);
+    return now;
+  }
+
+  /** Move a popped entry's ops past the foreign edits, and those edits past it. */
+  private settle(stack: UndoEntry[], entry: UndoEntry, ops: Op[]): [Op[], Op[]] {
+    const [mine, theirs] = transformBoth(ops, entry.foreign ?? [], "right");
+    const below = stack[stack.length - 1];
+    if (below && theirs.length > 0) below.foreign = [...(below.foreign ?? []), ...theirs];
+    return [mine, theirs];
+  }
+
+  /** The entry popUndo / popRedo would return, as recorded. */
+  get nextUndo(): UndoEntry | undefined {
+    return this.undoStack.at(-1);
+  }
+  get nextRedo(): UndoEntry | undefined {
+    return this.redoStack.at(-1);
   }
 
   get canUndo(): boolean {

@@ -18,7 +18,7 @@
 // reference (importer counted the reference as 0-width while the model paints its
 // number). Keep this test broad — it's the tripwire for export round-trip fidelity.
 
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { Block, Document } from "@cw/shared";
 import { runImport } from "../import/docx/pipeline";
 import { runExport } from "./pipeline";
@@ -142,6 +142,11 @@ describe("default showcase doc: export → open → export fidelity", () => {
     const paths = diffPaths(normalize(doc1), normalize(doc2));
     expect(paths).toEqual([]); // byte-for-byte stable model — no silent drift
   }, 60_000);
+
+  // The default doc prints today's date in DATE fields, so its character count
+  // would change with the month's name. Pin the clock.
+  beforeAll(() => void vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 6, 15, 12) }));
+  afterAll(() => void vi.useRealTimers());
 
   it("first export preserves the document's structural census", async () => {
     // Pins the shape of the default doc after one round-trip. Benign, EXPECTED

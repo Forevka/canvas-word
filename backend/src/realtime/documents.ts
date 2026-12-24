@@ -1,0 +1,83 @@
+// The one way a change gets into a document, whichever transport brought it: checked,
+// stored, and broadcast in the order the store gave it.
+import type { Change } from "@cw/shared";
+import type { Principal } from "../auth/access";
+import { authoriseChange, mediaIdsIn } from "../auth/authorship";
+import type { ChangeStore } from "../store/ChangeStore";
+import { maybeCheckpoint } from "../store/history";
+import type { Broadcaster } from "./Broadcaster";
+
+/** A request the server understood and won't carry out. */
+export class RefusedError extends Error {
+  constructor(
+    readonly statusCode: 400 | 409,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+/** Reject what could never have come from an editor. Ops are not checked in detail:
+ *  one that does not fit the document does nothing (see shared tryApplyEdit). */
+function validate(change: Change): void {
+  const ok =
+    typeof change.id === "string" && change.id.length > 0 && change.id.length <= 200 &&
+    typeof change.siteId === "string" &&
+    Number.isInteger(change.baseVersion) && change.baseVersion >= 0 &&
+    Array.isArray(change.ops) &&
+    change.ops.every((op) => op !== null && typeof op === "object" && typeof op.type === "string") &&
+    // Replaces everything, so a hollow one would leave no document at all.
+    change.ops.every((op) => op.type !== "setDocument" || (Array.isArray(op.doc?.blocks) && typeof op.doc.section === "object"));
+  if (!ok) throw new RefusedError(400, "malformed change");
+}
+
+export class Documents {
+  /** The last queued work per document. */
+  private readonly queues = new Map<string, Promise<unknown>>();
+
+  constructor(
+    private readonly store: ChangeStore,
+    private readonly bcast: Broadcaster,
+  ) {}
+
+  /** Store a change and send it to the room. `repeated` means it was stored before:
+   *  the room has seen it, and only its sender still needs the confirmation. */
+  submit(docId: string, p: Principal, change: Change): Promise<{ change: Change; repeated: boolean }> {
+    return this.inOrder(docId, async () => {
+      validate(change);
+      const store = this.store.scoped(p.namespace);
+      const checked = authoriseChange(p, change);
+      const head = await store.getHead(docId);
+      if (head !== null && change.baseVersion > head) {
+        throw new RefusedError(409, "the change was made on a version this server does not have");
+      }
+      const accepted = await store.appendChange(docId, checked);
+      const repeated = head !== null && accepted.seq! < head;
+      // It is in the log now, so the room hears of it whatever happens next.
+      if (!repeated) {
+        this.bcast.publish(p.namespace, docId, accepted);
+        void maybeCheckpoint(store, docId, accepted.seq!);
+      }
+      // Clients of an open server upload images outside any document; connect them here.
+      // On a resend too: the first attempt may have failed at exactly this point.
+      if (p.open) await store.linkMedia(docId, mediaIdsIn(change.ops));
+      return { change: accepted, repeated };
+    });
+  }
+
+  /** Run work on one document at a time. Without this, two changes stored one after
+   *  the other could be broadcast the other way round. */
+  private inOrder<T>(docId: string, work: () => Promise<T>): Promise<T> {
+    const run = (this.queues.get(docId) ?? Promise.resolve()).then(work, work);
+    const settled = run.catch(() => undefined).finally(() => {
+      if (this.queues.get(docId) === settled) this.queues.delete(docId);
+    });
+    this.queues.set(docId, settled);
+    return run;
+  }
+
+  /** Resolves when everything accepted so far is stored. */
+  async idle(): Promise<void> {
+    await Promise.all(this.queues.values());
+  }
+}

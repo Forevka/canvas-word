@@ -1,0 +1,12 @@
+{
+  "name": "@cw/example-embed-auth",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node server.mjs"
+  },
+  "dependencies": {
+    "@forevka/wordcanvas": "*"
+  }
+}

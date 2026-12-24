@@ -1,12 +1,17 @@
 // Shared dependencies handed to every route module — the seam that keeps the HTTP
 // handlers (presentation) decoupled from how data, realtime, and webhooks are wired
 // together in the composition root (app.ts).
+import type { Access } from "./auth/access";
 import type { Broadcaster } from "./realtime/Broadcaster";
+import type { Documents } from "./realtime/documents";
 import type { ChangeStore } from "./store/ChangeStore";
 import type { WebhookDispatcher } from "./webhooks/dispatcher";
 
 export interface AppContext {
+  /** Bound to the default namespace; handlers use `store.scoped(…)`. */
   store: ChangeStore;
+  access: Access;
   bcast: Broadcaster;
+  documents: Documents;
   dispatcher: WebhookDispatcher;
 }

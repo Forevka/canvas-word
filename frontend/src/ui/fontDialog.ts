@@ -11,6 +11,7 @@
 
 import type { CharStyle, EmphasisMark, UnderlineStyle } from "@cw/shared";
 import { createDialogShell } from "./dialogShell";
+import type { SurfaceManager } from "./surfaceManager";
 
 /** The selection's effective run style, read from `editor.currentFormat()`. */
 export interface FontDialogInitial {
@@ -33,6 +34,8 @@ export interface FontDialogInitial {
 }
 
 export interface FontDialogOptions {
+  /** The owning editor's surface manager. */
+  surfaces: SurfaceManager;
   initial: FontDialogInitial;
   /** Apply the edited patch over the selection (one undoable edit). */
   onApply: (patch: Partial<CharStyle>) => void;
@@ -132,7 +135,7 @@ const numOrUndef = (raw: string, min?: number, max?: number): number | undefined
 export function showFontDialog(opts: FontDialogOptions): FontDialogHandle {
   const init = opts.initial;
 
-  const shell = createDialogShell({ prefix: "cw-font", cssId: "cw-font-styles", css: CSS, title: "Font" });
+  const shell = createDialogShell({ surfaces: opts.surfaces, prefix: "cw-font", cssId: "cw-font-styles", css: CSS, title: "Font" });
   const { body, foot } = shell;
 
   // ---- Effects (caps / small-caps / double-strike / outline / shadow / …) ----

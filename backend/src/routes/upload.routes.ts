@@ -9,11 +9,11 @@ import { uploadAuthHook } from "../http/auth";
 import { headerStr, safeParseUser } from "../http/headers";
 import { parseAndStore } from "../import/serverImport";
 
-export function registerUploadRoutes(app: FastifyInstance, { store }: AppContext): void {
+export function registerUploadRoutes(app: FastifyInstance, { store, access }: AppContext): void {
   app.post(
     "/upload",
     {
-      preHandler: uploadAuthHook(store),
+      onRequest: uploadAuthHook(access),
       schema: {
         tags: ["docs"],
         summary: "Upload a .docx; parse + store it server-side, returns its docId",
@@ -35,7 +35,7 @@ export function registerUploadRoutes(app: FastifyInstance, { store }: AppContext
       const userHeader = headerStr(req.headers["x-user"]);
       const user = userHeader ? safeParseUser(userHeader) : undefined;
       try {
-        const result = await parseAndStore(new Uint8Array(bytes), filename, store, user);
+        const result = await parseAndStore(new Uint8Array(bytes), filename, store.scoped(req.principal.namespace), user);
         return reply.code(201).send(result);
       } catch (e) {
         return reply.code(400).send({ error: String(e instanceof Error ? e.message : e) });

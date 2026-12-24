@@ -1,31 +1,83 @@
 // SyncClient — live collaboration over WebSocket (Jupiter / ShareDB model).
 //
 // The server holds the canonical total order and assigns each change a seq. The
-// client applies its own edits optimistically, then keeps converging with the
-// server:
+// client applies its own edits optimistically:
 //
 //   - One change is in flight (sent, awaiting ack) at a time; later local ops
 //     queue in `buffer` and are sent once the in-flight one is acked.
-//   - When a REMOTE change arrives, the client transforms it against its own
-//     un-acked ops (inflight + buffer) and applies the result to the editor,
-//     and rebases inflight + buffer against the remote.
+//   - `confirmed` is the document as the server's log defines it. What the user
+//     sees is always `confirmed` + inflight + buffer. A REMOTE change is applied
+//     to `confirmed`, the local ops are rebased past it exactly as the server will
+//     do, and the visible document is rebuilt from the two.
 //
-// It also relays PRESENCE (ephemeral, never persisted): a "hello" with the local
-// user on connect, the local caret on every move (throttled), and inbound
-// roster/presence/leave → the editor (which owns + rebases peer caret positions)
-// plus userEntered/userLeave/presence callbacks for the embedder.
+// So clients converge because each of them ends up with the server's log applied to
+// the same start, whatever the edits were. The transform functions decide how well
+// an edit keeps its meaning, not whether the documents agree.
+//
+// Connection lifecycle. Losing the socket loses nothing: edits keep queueing, and
+// every (re)connect runs the same steps —
+//
+//   get token → open → hello → admitted → fetch changes since our version →
+//   resend what was never acknowledged, under its original id → online
+//
+// The server ignores an id it has already stored, so resending is safe even when
+// only the acknowledgement was lost. Changes are applied strictly in seq order; a
+// gap triggers the same catch-up.
+//
+// It also relays PRESENCE (ephemeral, never persisted): the local user and caret
+// out (throttled), and roster/presence/leave in → the editor (which owns + rebases
+// peer caret positions) plus userEntered/userLeave/presence callbacks.
 
-import { currentSiteId, freshId, transformOps, WS_MSG, type Change, type DocSelection, type Op, type ReviewOp, type UserInfo } from "@cw/shared";
+import {
+  applyOps,
+  applyReviewOp,
+  currentSiteId,
+  freshId,
+  mapPositionThrough,
+  mapReviewAnchors,
+  mapReviewOpAnchors,
+  transformBoth,
+  wireOps,
+  WS_CLOSE,
+  WS_MSG,
+  type Change,
+  type DocSelection,
+  type Document,
+  type Op,
+  type ReviewLayer,
+  type ReviewOp,
+  type UserInfo,
+} from "@cw/shared";
 import type { ReviewOpEnvelope } from "../index";
+import type { DocumentRole } from "./collab";
 
 export interface SyncEditor {
-  applyRemoteOps(ops: Op[]): void;
+  /** The document as shown: every local edit applied. */
+  getDocument(): Document;
+  /** Show `next`, which differs by a collaborator's change. `via` is that change in
+   *  terms of the current document, for moving carets and anchors along. */
+  applyRemote(next: Document, via: Op[]): void;
+  /** Replace the review overlay with the server's. */
+  seedReview(layer: ReviewLayer): void;
   /** Apply a review op (suggestion/comment) from a collaborator. */
   applyRemoteReviewOp(op: ReviewOp): void;
   /** Upsert a peer's caret (the editor rebases it through edits + renders it). */
   setPeerPresence(siteId: string, user: UserInfo | undefined, selection: DocSelection | null): void;
   /** Remove a peer's caret (they left). */
   removePeer(siteId: string): void;
+}
+
+/** - connecting: first connection under way
+ *  - online: in the room and caught up
+ *  - reconnecting: the connection dropped a moment ago
+ *  - offline: it has stayed down for a while; still retrying
+ *  - failed: the server refused us; retrying won't help */
+export type ConnectionState = "connecting" | "online" | "reconnecting" | "offline" | "failed";
+
+export interface ConnectionStatus {
+  state: ConnectionState;
+  /** Edits and comments the server has not confirmed yet. */
+  pending: number;
 }
 
 export interface SyncClientOptions {
@@ -35,16 +87,46 @@ export interface SyncClientOptions {
   editor: SyncEditor;
   /** Server version (head) the initial document was loaded at. */
   startVersion: number;
+  /** The document at that version, if the editor has moved on since. Report the edits
+   *  in between with localEdit(). Default: what the editor shows. */
+  startDocument?: Document | undefined;
   /** Local user identity (attribution + presence). */
   user?: UserInfo | undefined;
+  /** The credential to present; `renew` asks for a fresh one. */
+  getToken?: ((renew: boolean) => Promise<string | undefined>) | undefined;
+  /** Changes with seq >= since, in order. Without it a reconnect cannot catch up. */
+  fetchChanges?: ((since: number) => Promise<Change[]>) | undefined;
+  /** The review overlay, and the version its anchors refer to. */
+  fetchReview?: (() => Promise<{ layer: ReviewLayer; version: number }>) | undefined;
+  /** The editor's overlay is already right for the first connection (the document
+   *  was just shared from here), so only fetch it after a reconnect. */
+  reviewSeeded?: boolean | undefined;
+  /** Images travel separately from the ops that place them. */
+  media?:
+    | {
+        /** Make the images of outgoing ops available to others; undefined if none are new. */
+        upload(ops: Op[]): Promise<void> | undefined;
+        /** Get the images of incoming ops; undefined if all are here. */
+        download(ops: Op[]): Promise<void> | undefined;
+        /** Strip what only this session understands from outgoing ops. */
+        toWire(ops: Op[]): Op[];
+        /** Point incoming ops at this session's copies (in place). */
+        fromWire(ops: Op[]): void;
+      }
+    | undefined;
   /** Notified on every applied remote change (e.g. activity panel). */
   onRemote?: ((change: Change) => void) | undefined;
+  onStatus?: ((status: ConnectionStatus) => void) | undefined;
+  /** The server granted this role (on connect, and again after a token refresh). */
+  onRole?: ((role: DocumentRole) => void) | undefined;
+  /** The server refused the connection (state becomes "failed") or an edit. */
+  onRefused?: ((code: number, message: string) => void) | undefined;
   onUserEntered?: ((siteId: string, user: UserInfo | undefined) => void) | undefined;
   onUserLeave?: ((siteId: string, user: UserInfo | undefined) => void) | undefined;
   onPresence?: ((participants: Array<{ siteId: string; user?: UserInfo | undefined }>) => void) | undefined;
 }
 
-interface PresenceMsg {
+interface ServerMsg {
   type: string;
   change?: Change;
   review?: ReviewOpEnvelope;
@@ -52,85 +134,492 @@ interface PresenceMsg {
   user?: UserInfo;
   selection?: DocSelection | null;
   entries?: Array<{ siteId: string; user?: UserInfo; selection?: DocSelection | null }>;
+  role?: DocumentRole;
+  expiresAt?: number;
+  head?: number;
+  code?: number;
+  message?: string;
+  changeId?: string;
+  reviewId?: string;
 }
 
+/** A local review op the server has not confirmed. Its anchor refers to the document
+ *  including some local edits, so it can only be sent once those are on the server. */
+interface OutboundReview {
+  env: ReviewOpEnvelope;
+  /** The last local edit it builds on is: on the server / in flight / in the buffer. */
+  after: "confirmed" | "inflight" | "buffer";
+  sentOn?: WebSocket;
+}
+
+/** Changes kept for moving late review ops past them. */
+const RECENT_CHANGES = 500;
 const PRESENCE_THROTTLE_MS = 80;
+const BACKOFF_BASE_MS = 500;
+const BACKOFF_MAX_MS = 30_000;
+/** Failed attempts before "reconnecting" is honestly "offline". */
+const OFFLINE_AFTER = 4;
+/** A socket can look open long after the network is gone. No answer to an edit for
+ *  this long means it is dead. */
+const ACK_TIMEOUT_MS = 15_000;
+/** Renew a token this long before it expires. */
+const RENEW_MARGIN_MS = 30_000;
 
 export class SyncClient {
   private ws: WebSocket | null = null;
   private version: number;
-  private inflight: { id: string; ops: Op[] } | null = null;
+  /** The server's document at `version`. */
+  private confirmed: Document;
+  private inflight: { id: string; ops: Op[]; sentOn?: WebSocket } | null = null;
   private buffer: Op[] = [];
+  /** Local edits since the last ack, for the pending count: [in flight, queued]. */
+  private edits: [number, number] = [0, 0];
   private readonly opts: SyncClientOptions;
+
+  private state: ConnectionState = "connecting";
+  private lastStatus = "";
+  /** The server let this socket into the room. */
+  private admitted = false;
+  /** The server is new enough to confirm review ops. */
+  private confirmsReview = false;
+  private attempts = 0;
+  private refusedTokens = 0;
+  private destroyed = false;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private renewTimer: ReturnType<typeof setTimeout> | null = null;
+  private ackTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly listeners = new AbortController();
+
+  /** Live changes that have to wait: for a catch-up to finish, or for the editor. */
+  private held: Change[] = [];
+  private catchingUp = false;
+  private paused = false;
+  private resumeWaiters: Array<() => void> = [];
+  /** Remote changes whose images are still loading, applied in order. */
+  private incoming: Promise<void> | null = null;
+
+  /** The latest applied changes, oldest first. */
+  private readonly recent: Change[] = [];
   // Known peers (for entered/left dedup + the participants list).
   private readonly peers = new Map<string, UserInfo | undefined>();
   private presenceTimer: ReturnType<typeof setTimeout> | null = null;
   private lastSelection: DocSelection | null = null;
-  // Review ops whose anchor depends on a core version we haven't applied yet
-  // (causal hold). Flushed as the version catches up. REVIEW.md §5.4.
+  /** Inbound review ops waiting for the overlay to be fetched, or for our document
+   *  to reach the version their anchor was made against. */
   private reviewBuffer: ReviewOpEnvelope[] = [];
-  // OUTBOUND review ops authored while the socket was closed — queued and
-  // drained on (re)open, mirroring how `buffer` queues core edits. Without this,
-  // a suggestion/comment made during a brief disconnect was silently dropped.
-  private outboundReview: ReviewOpEnvelope[] = [];
-  // Join-window race guard: while false, review ops are held in preSeedReview
-  // (not applied) so they aren't lost before the rehydrated snapshot is seeded;
-  // markReviewReady() replays them. Defaults true (no hold) for freshly-shared
-  // docs that have nothing to rehydrate. ReviewOps are id-keyed + idempotent, so
-  // replaying ones already in the snapshot is harmless.
-  private reviewReady = true;
-  private preSeedReview: ReviewOpEnvelope[] = [];
-  // Resolves once the socket is open (so a joiner can wait until it's in the
-  // room — and thus receiving broadcasts — before fetching the review snapshot).
-  private opened = false;
-  private openWaiters: Array<() => void> = [];
+  private reviewReady: boolean;
+  private loadingReview = false;
+  private storedWhileLoading: OutboundReview[] = [];
+  private readonly outboundReview = new Map<string, OutboundReview>();
 
   constructor(opts: SyncClientOptions) {
     this.opts = opts;
     this.version = opts.startVersion;
+    this.confirmed = opts.startDocument ?? opts.editor.getDocument();
+    this.reviewReady = opts.reviewSeeded === true || !opts.fetchReview;
+    if (typeof window !== "undefined") {
+      const signal = this.listeners.signal;
+      window.addEventListener("online", () => this.retryNow(), { signal });
+      window.addEventListener("offline", () => this.ws?.close(), { signal });
+    }
   }
 
+  // ---- connection -------------------------------------------------------------
+
   connect(): void {
+    void this.open(false);
+  }
+
+  /** Try again right away instead of waiting out the backoff. */
+  retryNow(): void {
+    if (this.ws || this.destroyed || this.state === "failed") return;
+    this.connect();
+  }
+
+  status(): ConnectionStatus {
+    return { state: this.state, pending: this.edits[0] + this.edits[1] + this.outboundReview.size };
+  }
+
+  private setState(state: ConnectionState): void {
+    this.state = state;
+    this.notify();
+  }
+
+  private notify(): void {
+    const s = this.status();
+    const key = `${s.state}:${s.pending}`;
+    if (key === this.lastStatus) return;
+    this.lastStatus = key;
+    this.opts.onStatus?.(s);
+  }
+
+  private async open(renewToken: boolean): Promise<void> {
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+    let token: string | undefined;
+    if (this.opts.getToken) {
+      try {
+        token = await this.opts.getToken(renewToken);
+      } catch (e) {
+        // The host's own endpoint failed, most likely for the same reason we are offline.
+        console.warn("[collab] getAuthToken failed", e);
+        return this.scheduleRetry(renewToken);
+      }
+    }
+    if (this.destroyed || this.ws || this.state === "failed") return;
     const ws = new WebSocket(`${this.opts.wsUrl}/ws?doc=${encodeURIComponent(this.opts.docId)}`);
     this.ws = ws;
     ws.onopen = () => {
-      ws.send(JSON.stringify({ type: WS_MSG.Hello, siteId: currentSiteId(), user: this.opts.user }));
-      this.flush();
-      this.flushOutboundReview();
-      this.opened = true;
-      for (const w of this.openWaiters) w();
-      this.openWaiters = [];
+      this.sendMsg({ type: WS_MSG.Hello, siteId: currentSiteId(), user: this.opts.user, ...(token ? { token } : {}) });
+      if (this.lastSelection) this.localPresence(this.lastSelection);
     };
     ws.onmessage = (ev) => {
-      const msg = JSON.parse(ev.data as string) as PresenceMsg;
-      switch (msg.type) {
-        case WS_MSG.Change:
-          if (msg.change) this.onServerChange(msg.change);
-          break;
-        case WS_MSG.Review:
-          if (msg.review) this.onServerReview(msg.review);
-          break;
-        case WS_MSG.Roster:
-          for (const e of msg.entries ?? []) this.applyPeer(e.siteId, e.user, e.selection ?? null);
-          break;
-        case WS_MSG.Presence:
-          if (msg.siteId) this.applyPeer(msg.siteId, msg.user, msg.selection ?? null);
-          break;
-        case WS_MSG.Leave:
-          if (msg.siteId) this.removePeer(msg.siteId);
-          break;
-      }
+      if (this.ws === ws) this.onMessage(JSON.parse(ev.data as string) as ServerMsg);
     };
-    ws.onclose = () => {
-      this.ws = null;
+    ws.onclose = (ev) => {
+      if (this.ws === ws) this.onClose((ev as CloseEvent | undefined)?.code ?? 1006, (ev as CloseEvent | undefined)?.reason ?? "");
     };
   }
+
+  private onClose(code: number, reason: string): void {
+    this.ws = null;
+    this.admitted = false;
+    this.held = [];
+    this.catchingUp = false;
+    if (this.opts.fetchReview && this.state !== "connecting") this.reviewReady = false;
+    for (const t of [this.renewTimer, this.ackTimer]) if (t) clearTimeout(t);
+    this.renewTimer = this.ackTimer = null;
+    for (const siteId of [...this.peers.keys()]) this.removePeer(siteId);
+    if (this.destroyed) return;
+    if (code === WS_CLOSE.Forbidden || code === WS_CLOSE.NotFound) return this.fail(code, reason);
+    // An expired token is routine. A brand-new one being refused twice is not.
+    if (code === WS_CLOSE.Unauthorized && ++this.refusedTokens > 1) return this.fail(code, reason);
+    this.scheduleRetry(code === WS_CLOSE.Unauthorized);
+  }
+
+  private fail(code: number, reason: string): void {
+    this.setState("failed");
+    this.opts.onRefused?.(code, reason || "the server refused the connection");
+  }
+
+  private scheduleRetry(renewToken: boolean): void {
+    if (this.destroyed) return;
+    this.attempts++;
+    this.setState(this.attempts > OFFLINE_AFTER ? "offline" : "reconnecting");
+    // Jitter, so a server restart isn't followed by every client at the same instant.
+    const ceiling = Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** (this.attempts - 1));
+    this.retryTimer = setTimeout(() => void this.open(renewToken), ceiling * (0.5 + Math.random() / 2));
+  }
+
+  private sendMsg(msg: object): void {
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(msg));
+  }
+
+  private onMessage(msg: ServerMsg): void {
+    switch (msg.type) {
+      case WS_MSG.Ready:
+        this.confirmsReview = true;
+        if (msg.role) this.opts.onRole?.(msg.role);
+        this.scheduleRenewal(msg.expiresAt);
+        this.onAdmitted(msg.head);
+        break;
+      case WS_MSG.Roster:
+        this.onAdmitted(undefined); // servers that predate Ready
+        for (const e of msg.entries ?? []) this.applyPeer(e.siteId, e.user, e.selection ?? null);
+        break;
+      case WS_MSG.Change:
+        if (msg.change) this.receive(msg.change);
+        break;
+      case WS_MSG.Review:
+        if (msg.review) this.onServerReview(msg.review);
+        break;
+      case WS_MSG.ReviewAck:
+        if (msg.reviewId) this.reviewStored(msg.reviewId);
+        break;
+      case WS_MSG.Presence:
+        if (msg.siteId) this.applyPeer(msg.siteId, msg.user, msg.selection ?? null);
+        break;
+      case WS_MSG.Leave:
+        if (msg.siteId) this.removePeer(msg.siteId);
+        break;
+      case WS_MSG.Error:
+        this.onError(msg);
+        break;
+    }
+  }
+
+  private onError(msg: ServerMsg): void {
+    const [code, message] = [msg.code ?? 500, msg.message ?? "refused"];
+    if (code >= 500 && (msg.reviewId || msg.changeId)) {
+      // The server failed to store it, which says nothing about the edit: keep it, and
+      // try again on a new connection.
+      this.ws?.close();
+    } else if (msg.reviewId) {
+      // Refused. Nothing builds on a review op, so drop it and carry on.
+      this.outboundReview.delete(msg.reviewId);
+      this.notify();
+      this.opts.onRefused?.(code, message);
+    } else if (msg.changeId && msg.changeId === this.inflight?.id) {
+      // Everything after this edit builds on it, so this document can no longer be
+      // synchronised.
+      const ws = this.ws;
+      this.ws = null;
+      ws?.close();
+      this.fail(code, message);
+    }
+  }
+
+  private scheduleRenewal(expiresAt: number | undefined): void {
+    if (this.renewTimer) clearTimeout(this.renewTimer);
+    this.renewTimer = null;
+    if (expiresAt === undefined || !this.opts.getToken) return;
+    const left = expiresAt - Date.now();
+    // Short-lived tokens are renewed two thirds through rather than immediately.
+    const wait = Math.max(left - RENEW_MARGIN_MS, (left * 2) / 3);
+    const ws = this.ws;
+    this.renewTimer = setTimeout(() => {
+      this.opts.getToken!(true).then(
+        (token) => {
+          if (this.ws === ws) this.sendMsg({ type: WS_MSG.Auth, token });
+        },
+        // The socket closes when the token runs out; reconnecting asks again.
+        (e: unknown) => console.warn("[collab] getAuthToken failed", e),
+      );
+    }, Math.min(wait, 2 ** 31 - 1));
+  }
+
+  /** In the room: from here on nothing is missed, so close the gap behind us. */
+  private onAdmitted(head: number | undefined): void {
+    if (this.admitted) return;
+    this.admitted = true;
+    this.refusedTokens = 0;
+    if (head !== undefined && head < this.version) {
+      return this.fail(409, "the server has an older version of this document");
+    }
+    void this.catchUp(head);
+  }
+
+  /** Fetch and apply what we missed, then send what the server missed. */
+  private async catchUp(head?: number): Promise<void> {
+    const ws = this.ws;
+    this.catchingUp = true;
+    if (this.opts.fetchChanges && head !== this.version) {
+      try {
+        for (const c of await this.opts.fetchChanges(this.version)) {
+          await this.whenResumed();
+          if (this.ws !== ws) return;
+          this.deliver(c);
+        }
+      } catch (e) {
+        console.warn("[collab] catch-up failed", e);
+        if (this.ws === ws) ws?.close();
+        return;
+      }
+    }
+    await this.whenResumed();
+    if (this.ws !== ws) return;
+    this.catchingUp = false;
+    this.deliverHeld();
+    await this.incoming;
+    if (this.ws !== ws || this.catchingUp) return;
+    this.attempts = 0;
+    this.setState("online");
+    // Whatever this socket hasn't been given yet: what earlier ones left unconfirmed,
+    // and what came up while we were catching up.
+    if (this.inflight) this.transmit();
+    else this.flush();
+    for (const o of this.outboundReview.values()) this.transmitReview(o);
+    if (!this.reviewReady) void this.loadReview();
+  }
+
+  // ---- receiving --------------------------------------------------------------
+
+  private receive(change: Change): void {
+    if (change.id === this.inflight?.id) this.stopAckTimer(); // the server is alive
+    this.held.push(change);
+    if (!this.catchingUp && !this.paused) this.deliverHeld();
+  }
+
+  private deliverHeld(): void {
+    for (const c of this.held.splice(0)) this.deliver(c);
+  }
+
+  /** Hold remote changes while the editor shows something it has not recorded (text
+   *  being composed, a border being dragged): what it shows then is not the document
+   *  the changes would be applied to. */
+  setPaused(paused: boolean): void {
+    this.paused = paused;
+    if (paused) return;
+    for (const w of this.resumeWaiters.splice(0)) w();
+    if (!this.catchingUp) this.deliverHeld();
+  }
+
+  private whenResumed(): Promise<void> | void {
+    if (this.paused) return new Promise((resolve) => this.resumeWaiters.push(resolve));
+  }
+
+  /** Apply a change now, or behind earlier ones whose images are still loading. */
+  private deliver(change: Change): void {
+    const wait = this.incoming ? undefined : this.prepare(change);
+    if (!this.incoming && !wait) return this.onServerChange(change);
+    const step: Promise<void> = (this.incoming ?? Promise.resolve())
+      .then(() => wait ?? this.prepare(change))
+      // The user may have started composing or dragging while the images loaded.
+      .then(() => this.whenResumed())
+      .then(() => {
+        if (!this.destroyed) this.onServerChange(change);
+      })
+      .finally(() => {
+        if (this.incoming === step) this.incoming = null;
+      });
+    this.incoming = step;
+  }
+
+  private prepare(change: Change): Promise<void> | undefined {
+    return change.id === this.inflight?.id ? undefined : this.opts.media?.download(change.ops);
+  }
+
+  private onServerChange(change: Change): void {
+    const seq = change.seq ?? this.version;
+    if (seq < this.version) return; // already have it
+    if (seq > this.version && this.opts.fetchChanges) {
+      if (!this.catchingUp) void this.catchUp();
+      return; // the catch-up brings this one too
+    }
+    this.opts.media?.fromWire(change.ops);
+    this.version = seq + 1;
+    this.recent.push(change);
+    if (this.recent.length > RECENT_CHANGES) this.recent.shift();
+
+    if (this.inflight && change.id === this.inflight.id) this.onAck(change);
+    else this.onRemoteChange(change);
+    this.drainReview();
+  }
+
+  /** Our in-flight change took its place in the log. */
+  private onAck(change: Change): void {
+    const expected = JSON.stringify(wireOps(this.inflight!.ops));
+    this.inflight = null;
+    this.edits[0] = 0;
+    this.stopAckTimer();
+    this.confirmed = applyOps(this.confirmed, change.ops);
+    // The server rebased it as we did, so the user already sees the result. If not
+    // (another version of the transform), the log is right.
+    if (JSON.stringify(change.ops) !== expected) this.show([]);
+    this.shareConfirmed();
+    for (const o of this.outboundReview.values()) if (o.after === "inflight") this.settleReview(o, "confirmed");
+    this.flush();
+    this.notify();
+  }
+
+  private onRemoteChange(change: Change): void {
+    // The buffer was made on top of the in-flight ops, so it meets the remote change
+    // as those ops leave it.
+    const [inflight, pastInflight] = transformBoth(this.inflight?.ops ?? [], change.ops, "right");
+    const [buffer, via] = transformBoth(this.buffer, pastInflight, "right");
+    if (this.inflight) this.inflight.ops = inflight;
+    this.buffer = buffer;
+    this.confirmed = applyOps(this.confirmed, change.ops);
+    for (const o of this.outboundReview.values()) {
+      if (o.after === "inflight") this.moveAnchors(o, pastInflight);
+      else if (o.after === "buffer") this.moveAnchors(o, via);
+    }
+    if (buffer.length === 0) this.bufferGone();
+    this.show(via);
+    this.shareConfirmed();
+    this.opts.onRemote?.(change);
+  }
+
+  /** A remote change can leave nothing of our queued edits (it deleted what they
+   *  deleted). Then there is nothing to wait for either. */
+  private bufferGone(): void {
+    this.edits[1] = 0;
+    for (const o of this.outboundReview.values()) if (o.after === "buffer") this.settleReview(o, this.inflight ? "inflight" : "confirmed");
+    this.notify();
+  }
+
+  /** The edits a review op builds on have moved along. */
+  private settleReview(o: OutboundReview, after: "inflight" | "confirmed"): void {
+    o.after = after;
+    if (after === "inflight") return;
+    o.env = { ...o.env, dependsOnSeq: this.version };
+    this.transmitReview(o);
+  }
+
+  private stopAckTimer(): void {
+    if (this.ackTimer) clearTimeout(this.ackTimer);
+    this.ackTimer = null;
+  }
+
+  private pendingOps(): Op[] {
+    return [...(this.inflight?.ops ?? []), ...this.buffer];
+  }
+
+  private show(via: Op[]): void {
+    this.opts.editor.applyRemote(applyOps(this.confirmed, this.pendingOps()), via);
+  }
+
+  /** With nothing pending the visible document is the confirmed one; use the same
+   *  objects, so that comparing the two later only visits what changed since. */
+  private shareConfirmed(): void {
+    if (!this.inflight && this.buffer.length === 0) this.confirmed = this.opts.editor.getDocument();
+  }
+
+  // ---- sending ----------------------------------------------------------------
 
   /** Feed local edits (the editor's recorded ops) into the sync pipeline. */
   localEdit(ops: Op[]): void {
     if (ops.length === 0) return;
+    // A comment waiting on the buffer will be sent after all of it.
+    for (const o of this.outboundReview.values()) if (o.after === "buffer") this.moveAnchors(o, ops);
     this.buffer.push(...ops);
+    this.edits[1]++;
     this.flush();
+    this.notify();
+  }
+
+  private get canSend(): boolean {
+    return this.admitted && !this.catchingUp && this.ws?.readyState === WebSocket.OPEN;
+  }
+
+  private flush(): void {
+    if (this.inflight || this.buffer.length === 0 || !this.canSend) return;
+    this.inflight = { id: freshId(), ops: this.buffer };
+    this.edits = [this.edits[1], 0];
+    this.buffer = [];
+    for (const o of this.outboundReview.values()) if (o.after === "buffer") o.after = "inflight";
+    this.transmit();
+  }
+
+  /** Send the in-flight change, once per connection. */
+  private transmit(): void {
+    const [ws, id] = [this.ws, this.inflight!.id];
+    if (this.inflight!.sentOn === ws) return;
+    const send = (): void => {
+      // An upload takes time: read the ops and version as they are now.
+      if (!ws || this.ws !== ws || this.inflight?.id !== id || !this.canSend || this.inflight.sentOn === ws) return;
+      this.inflight.sentOn = ws;
+      const ops = wireOps(this.inflight.ops);
+      const change: Change = {
+        id,
+        docId: this.opts.docId,
+        baseVersion: this.version,
+        siteId: currentSiteId(),
+        ...(this.opts.user ? { userId: this.opts.user.id } : {}),
+        origin: "command",
+        ts: Date.now(),
+        ops: this.opts.media?.toWire(ops) ?? ops,
+      };
+      this.sendMsg({ type: WS_MSG.Submit, change });
+      if (this.ackTimer) clearTimeout(this.ackTimer);
+      this.ackTimer = setTimeout(() => ws.close(), ACK_TIMEOUT_MS);
+    };
+    const upload = this.opts.media?.upload(this.inflight!.ops);
+    if (!upload) return send();
+    upload.then(send, (e: unknown) => {
+      console.warn("[collab] image upload failed", e);
+      if (this.ws === ws) ws?.close(); // retried with everything else on reconnect
+    });
   }
 
   /** Broadcast the local caret (throttled). */
@@ -139,132 +628,94 @@ export class SyncClient {
     if (this.presenceTimer) return;
     this.presenceTimer = setTimeout(() => {
       this.presenceTimer = null;
-      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-        this.ws.send(
-          JSON.stringify({ type: WS_MSG.Presence, siteId: currentSiteId(), user: this.opts.user, selection: this.lastSelection }),
-        );
-      }
+      this.sendMsg({ type: WS_MSG.Presence, siteId: currentSiteId(), user: this.opts.user, selection: this.lastSelection });
     }, PRESENCE_THROTTLE_MS);
   }
 
-  /** Ship a locally-authored review op (suggestion/comment) to peers, tagged with
-   *  the core version its anchor depends on (causal delivery). Queued while the
-   *  socket is closed and drained on reconnect — same guarantee core edits get. */
-  localReviewOp(env: ReviewOpEnvelope): void {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify({ type: WS_MSG.Review, review: env }));
-    } else {
-      this.outboundReview.push(env);
-    }
-  }
+  // ---- review -----------------------------------------------------------------
 
-  /** Drain review ops authored while offline (receivers causal-hold on
-   *  dependsOnSeq, so shipping them late is safe). */
-  private flushOutboundReview(): void {
-    if (this.outboundReview.length === 0) return;
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-    const pending = this.outboundReview;
-    this.outboundReview = [];
-    for (const env of pending) this.ws.send(JSON.stringify({ type: WS_MSG.Review, review: env }));
-  }
-
-  /** Resolves once the socket is open (and the client is in the room receiving
-   *  broadcasts). A joiner awaits this before fetching the review snapshot so no
-   *  live review op can land in the gap unseen. */
-  whenOpen(): Promise<void> {
-    if (this.opened) return Promise.resolve();
-    return new Promise((resolve) => this.openWaiters.push(resolve));
-  }
-
-  /** Begin holding inbound review ops (call right after connect, before seeding):
-   *  they queue until markReviewReady() instead of applying to an unseeded layer. */
-  holdReview(): void {
-    this.reviewReady = false;
-  }
-
-  /** The rehydrated snapshot is seeded — replay every review op buffered during
-   *  the handshake. Idempotent: ops already folded into the snapshot are no-ops. */
-  markReviewReady(): void {
-    if (this.reviewReady) return;
-    this.reviewReady = true;
-    const pending = this.preSeedReview;
-    this.preSeedReview = [];
-    for (const env of pending) this.onServerReview(env);
-  }
-
-  /** Inbound review op. Held until the snapshot is seeded (join-window race),
-   *  then until our document has reached the core version its anchor was authored
-   *  against (causal hold), then applied (ReviewOps commute, so no OT). */
-  private onServerReview(env: ReviewOpEnvelope): void {
-    if (!this.reviewReady) {
-      this.preSeedReview.push(env);
-      return;
-    }
-    if (env.dependsOnSeq > this.version) {
-      this.reviewBuffer.push(env);
-      return;
-    }
-    this.opts.editor.applyRemoteReviewOp(env.op);
-  }
-
-  /** Apply any buffered review ops the version has now caught up to. */
-  private flushReviewBuffer(): void {
-    if (this.reviewBuffer.length === 0) return;
-    const ready = this.reviewBuffer.filter((e) => e.dependsOnSeq <= this.version);
-    if (ready.length === 0) return;
-    this.reviewBuffer = this.reviewBuffer.filter((e) => e.dependsOnSeq > this.version);
-    for (const env of ready) this.opts.editor.applyRemoteReviewOp(env.op);
-  }
-
-  getVersion(): number {
-    return this.version;
-  }
-
-  private flush(): void {
-    if (this.inflight || this.buffer.length === 0) return;
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+  /** Ship a locally-authored review op (suggestion/comment). Its anchor refers to
+   *  the document as shown now. Call after localEdit for the edit it belongs to. */
+  localReviewOp(op: ReviewOp): void {
     const id = freshId();
-    const ops = this.buffer;
-    this.buffer = [];
-    this.inflight = { id, ops };
-    const change: Change = {
-      id,
-      docId: this.opts.docId,
-      baseVersion: this.version,
-      siteId: currentSiteId(),
-      ...(this.opts.user ? { userId: this.opts.user.id } : {}),
-      origin: "command",
-      ts: Date.now(),
-      ops,
-    };
-    this.ws.send(JSON.stringify({ type: WS_MSG.Submit, change }));
+    const env: ReviewOpEnvelope = { id, op, dependsOnSeq: this.version, ...(this.opts.user ? { author: this.opts.user } : {}) };
+    const o: OutboundReview = { env, after: this.buffer.length > 0 ? "buffer" : this.inflight ? "inflight" : "confirmed" };
+    this.outboundReview.set(id, o);
+    this.transmitReview(o);
+    this.notify();
   }
 
-  private onServerChange(change: Change): void {
-    // Ack of our own in-flight change: it's confirmed. No re-apply — our
-    // optimistic local state already matches (server transformed it the same
-    // way we rebased). Advance and send the next buffered change.
-    if (this.inflight && change.id === this.inflight.id) {
-      this.version = (change.seq ?? this.version) + 1;
-      this.inflight = null;
-      this.flush();
-      this.flushReviewBuffer(); // version advanced → held review ops may be ready
-      return;
-    }
-
-    // A remote change. Apply it on top of our un-acked ops, and rebase those ops.
-    const pending = [...(this.inflight?.ops ?? []), ...this.buffer];
-    const remoteForLocal = transformOps(change.ops, pending, "left"); // remote keeps priority
-    this.opts.editor.applyRemoteOps(remoteForLocal);
-
-    if (this.inflight) {
-      this.inflight = { id: this.inflight.id, ops: transformOps(this.inflight.ops, change.ops, "right") };
-    }
-    this.buffer = transformOps(this.buffer, change.ops, "right");
-    this.version = (change.seq ?? this.version) + 1;
-    this.flushReviewBuffer(); // version advanced → held review ops may be ready
-    this.opts.onRemote?.(change);
+  private transmitReview(o: OutboundReview): void {
+    if (o.after !== "confirmed" || !this.canSend || o.sentOn === this.ws) return;
+    o.sentOn = this.ws!;
+    this.sendMsg({ type: WS_MSG.Review, review: o.env });
+    if (!this.confirmsReview) this.outboundReview.delete(o.env.id!);
   }
+
+  private reviewStored(id: string): void {
+    const o = this.outboundReview.get(id);
+    // An overlay on its way here may have been read before this op was stored.
+    if (o && this.loadingReview) this.storedWhileLoading.push(o);
+    this.outboundReview.delete(id);
+    this.notify();
+  }
+
+  private moveAnchors(o: OutboundReview, ops: Op[]): void {
+    o.env = { ...o.env, op: mapReviewOpAnchors(o.env.op, (p) => mapPositionThrough(p, ops)) };
+  }
+
+  /** Everything between the server's document at `version` and the one on screen. */
+  private opsSince(version: number): Op[] {
+    return [...this.recent.filter((c) => c.seq! >= version).flatMap((c) => c.ops), ...this.pendingOps()];
+  }
+
+  private onServerReview(env: ReviewOpEnvelope): void {
+    this.reviewBuffer.push(env);
+    this.drainReview();
+  }
+
+  /** Apply inbound review ops our document is ready for, moving their anchors past
+   *  whatever happened since they were made. (ReviewOps commute, so no OT.) */
+  private drainReview(): void {
+    if (!this.reviewReady || this.reviewBuffer.length === 0) return;
+    const ready = this.reviewBuffer.filter((e) => e.dependsOnSeq <= this.version);
+    this.reviewBuffer = this.reviewBuffer.filter((e) => e.dependsOnSeq > this.version);
+    for (const env of ready) {
+      const ops = this.opsSince(env.dependsOnSeq);
+      this.opts.editor.applyRemoteReviewOp(mapReviewOpAnchors(env.op, (p) => mapPositionThrough(p, ops)));
+    }
+  }
+
+  /** Replace the overlay with the server's plus our own unconfirmed records. Live
+   *  review ops wait meanwhile; they are id-keyed, so one that is already part of
+   *  the fetched overlay does no harm. */
+  private async loadReview(): Promise<void> {
+    if (this.loadingReview) return;
+    this.loadingReview = true;
+    const ws = this.ws;
+    try {
+      let { layer, version } = await this.opts.fetchReview!();
+      if (version > this.version) await this.catchUp();
+      if (this.ws !== ws || version > this.version) return;
+      const ops = this.opsSince(version);
+      layer = mapReviewAnchors(layer, (p) => mapPositionThrough(p, ops));
+      for (const { env, after } of [...this.storedWhileLoading, ...this.outboundReview.values()]) {
+        const since = after === "confirmed" ? this.opsSince(env.dependsOnSeq) : after === "inflight" ? this.buffer : [];
+        layer = applyReviewOp(layer, mapReviewOpAnchors(env.op, (p) => mapPositionThrough(p, since))).layer;
+      }
+      this.opts.editor.seedReview(layer);
+    } catch (e) {
+      console.error("[collab] comments could not be loaded", e);
+    } finally {
+      this.storedWhileLoading = [];
+      this.loadingReview = false;
+    }
+    if (this.ws !== ws) return; // the next connection loads them
+    this.reviewReady = true;
+    this.drainReview();
+  }
+
+  // ---- presence ---------------------------------------------------------------
 
   private applyPeer(siteId: string, user: UserInfo | undefined, selection: DocSelection | null): void {
     if (siteId === currentSiteId()) return; // never show our own caret
@@ -287,9 +738,16 @@ export class SyncClient {
     this.opts.onPresence?.([...this.peers.entries()].map(([siteId, user]) => ({ siteId, user })));
   }
 
+  getVersion(): number {
+    return this.version;
+  }
+
   destroy(): void {
-    if (this.presenceTimer) clearTimeout(this.presenceTimer);
-    this.ws?.close();
+    this.destroyed = true;
+    this.listeners.abort();
+    for (const t of [this.presenceTimer, this.retryTimer, this.renewTimer, this.ackTimer]) if (t) clearTimeout(t);
+    const ws = this.ws;
     this.ws = null;
+    ws?.close();
   }
 }

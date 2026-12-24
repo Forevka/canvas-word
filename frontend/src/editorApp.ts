@@ -1,9 +1,12 @@
-import { bakeReview, colorForId, configureIds, deserializeDocument, freshId, reconstruct, serializeDocument, DEFAULT_CHAR_STYLE, DOCX_MIME, PDF_MIME, PX_PER_INCH, ptToPx as sharedPtToPx, pxToPt as sharedPxToPt, type Change, type DocSelection, type Document, type Fragment, type ParaStyle, type ReviewLayer } from "@cw/shared";
+import { bakeReview, colorForId, configureIds, deserializeDocument, freshId, reconstruct, serializeDocument, DEFAULT_CHAR_STYLE, DOCX_MIME, PDF_MIME, PX_PER_INCH, ptToPx as sharedPtToPx, pxToPt as sharedPxToPt, type Change, type DocSelection, type Document, type Fragment, type ParaStyle, type Op, type ReviewLayer, type ReviewOp, WS_CLOSE } from "@cw/shared";
 import { resolveConfig, type ChromePreset } from "./config";
 import { emptyParagraphFor } from "./builder/blockFactory";
 import { mediaIdsOf, mediaStore, mediaUrl, pruneOrphanMedia, registerMediaBytes, registerMediaRetention, rehydrateDocMedia } from "./media/store";
+import { AuthError, Backend, BackendError } from "./sync/backend";
+import { createVersionHistory } from "./ui/versionHistory";
+import { onlineBadge } from "./sync/onlineBadge";
 import { SyncClient } from "./sync/SyncClient";
-import { createEditor, type CurrentFormat, type EditMode, type InspectorProbe, type ReviewOpEnvelope } from "./index";
+import { createEditor, type CurrentFormat, type EditMode, type InspectorProbe } from "./index";
 import type { Command } from "./editor/state";
 import type { ShapeDash } from "@cw/shared";
 import { createLayoutEngine } from "./layout/engine";
@@ -22,7 +25,7 @@ import { ensureWordCanvasStyles } from "./ui/styles";
 import { showContextMenu, type MenuEntry } from "./ui/contextMenu";
 import { createFloatingFormatBar } from "./ui/floatingFormatBar";
 import { createContextToolbarManager } from "./ui/contextToolbar";
-import { openSurface, type SurfaceHandle } from "./ui/surfaceManager";
+import { createSurfaceManager, type SurfaceHandle } from "./ui/surfaceManager";
 import { showInputDialog } from "./ui/inputDialog";
 import { showSettingsDialog, type SettingsGroup } from "./ui/settingsDialog";
 import { readPref, writePref } from "./ui/prefs";
@@ -53,7 +56,7 @@ import { showParagraphDialog, type ParagraphDialogHandle } from "./ui/paragraphD
 // runtime, so the type-only import below costs nothing.
 import type { SymbolPickerHandle } from "./ui/symbolPicker";
 import { showFontDialog } from "./ui/fontDialog";
-import { loadCollabDocument, loadCollabReview, publishDocument } from "./sync/collab";
+import { downloadMedia, fetchChanges, loadCollabDocument, loadCollabReview, localiseOps, mediaIdsInOps, portableOps, publishDocument, uploadMedia, type DocumentRole } from "./sync/collab";
 import { attachMentionAutocomplete } from "./review/mentions";
 import { showBusy } from "./app/busyOverlay";
 import { showNotice } from "./app/notice";
@@ -190,6 +193,7 @@ export async function mountEditorApp(runtime: WordCanvasRuntime): Promise<void> 
   // the registry below, so registration must happen before the first engine.layout.)
   fontRegistry.register({ fonts: config.fonts.fonts.filter((f) => loadedFamilies.has(normalizeFamily(f.family))) });
   await document.fonts.ready;
+  if (runtime.signal?.aborted) return; // destroyed meanwhile; nothing is on the page yet
   // CJK fallback + locale are passed to this instance's layout engine (below), which
   // re-asserts them at the top of every layout pass — no process-global juggling.
 
@@ -217,6 +221,24 @@ export async function mountEditorApp(runtime: WordCanvasRuntime): Promise<void> 
   // page-setup, the colour <input>) are tracked in `detachables` — destroy()
   // aborts the signal and removes them, so nothing leaks outside shell.root.
   const teardown = new AbortController();
+  // This instance's dialogs/overlays and its Escape handling (never shared with
+  // another editor on the page). Also decides which editor owns a page-level key.
+  const surfaces = createSurfaceManager(shell.root);
+  // destroy() can come while a document is still loading (the host's token endpoint
+  // may take a while). There is no handle yet, so clean up what exists so far.
+  let loading: ReturnType<typeof showBusy> | null = null;
+  let mounted = false;
+  runtime.signal?.addEventListener(
+    "abort",
+    () => {
+      if (mounted) return; // the handle's destroy() does it
+      teardown.abort();
+      surfaces.dispose();
+      loading?.done();
+      shell.root.remove();
+    },
+    { once: true },
+  );
   const detachables: Element[] = [];
   // Container-width compact ribbon observer (assigned in the ribbon block below).
   let compactRO: ResizeObserver | null = null;
@@ -306,28 +328,48 @@ export async function mountEditorApp(runtime: WordCanvasRuntime): Promise<void> 
   window.addEventListener(
     "keydown",
     (e) => {
-      if (!(e.ctrlKey || e.metaKey) || e.altKey || !keyMatches("/", e)) return;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || !keyMatches("/", e) || !surfaces.ownsEvent(e)) return;
       e.preventDefault();
       const cmds = (runtime.commands ?? [])
         .filter((c) => c.keybinding && c.label)
         .map((c) => ({ chord: (Array.isArray(c.keybinding) ? c.keybinding[0] : c.keybinding) as string, label: c.label as string }));
-      showShortcutsCheatsheet(cmds.length ? [{ title: "Commands", items: cmds }] : []);
+      showShortcutsCheatsheet(surfaces, cmds.length ? [{ title: "Commands", items: cmds }] : []);
     },
     { signal: teardown.signal },
   );
 
 // Backend base URL gates online features. Present ⇒ sync/publish/share; absent ⇒
 // fully offline editor (the kill-switch).
-const BACKEND_HTTP: string | null = runtime.backendUrl ?? null;
-const BACKEND_WS: string | null = BACKEND_HTTP ? BACKEND_HTTP.replace(/^http/, "ws") : null;
-const online = BACKEND_HTTP !== null;
-// View-only viewer: hide the editing chrome (ribbon, ruler, replace) and run the
-// editor core in readonly mode. Selection, copy, find, zoom, and live remote
-// edits all still work.
-const readonly = runtime.readonly ?? false;
+const backend: Backend | null = runtime.backendUrl ? new Backend(runtime.backendUrl, runtime.getAuthToken) : null;
+const online = backend !== null;
 // Join an existing session only makes sense online.
 let collabId: string | null = online ? (runtime.collabId ?? null) : null;
 let shareLink: string | null = null;
+// The host page's address bar belongs to the host: with `manageUrl: false` the
+// editor never writes to it. By default a share is reflected as ?collab=<id> so a
+// reload re-joins.
+const setCollabParam = (docId: string | null): void => {
+  if (runtime.manageUrl === false) return;
+  try {
+    const u = new URL(location.href);
+    if (docId === null && !u.searchParams.has("collab")) return;
+    if (docId === null) u.searchParams.delete("collab");
+    else u.searchParams.set("collab", docId);
+    history.replaceState(null, "", u.toString());
+  } catch {
+    /* best-effort: the host may forbid history access (sandboxed frame) */
+  }
+};
+/** The current page's URL with ?collab=<id>. */
+const collabUrl = (docId: string): string => {
+  try {
+    const u = new URL(location.href);
+    u.searchParams.set("collab", docId);
+    return u.toString();
+  } catch {
+    return `${location.origin}${location.pathname}?collab=${docId}`;
+  }
+};
 
 const reportImport = (r: ImportResult, ms: number): void => {
   console.log(`[docx-import] blocks=${r.doc.blocks.length} warnings=${r.warnings.length} total=${ms.toFixed(1)}ms`);
@@ -342,52 +384,76 @@ const IMPORT_PHASE_LABEL: Record<ImportPhase, string> = {
   map: "Building document",
 };
 
+/** Tell the host the server turned the user away, so it can sign them in again. */
+const reportAuthError = (docId: string | null, status: number, message: string): void =>
+  runtime.onEvent?.({ type: "authError", docId, status: status === 401 || status === WS_CLOSE.Unauthorized ? 401 : 403, message });
+
 let collabVersion = 0;
 let sync: SyncClient | null = null;
+/** What the server lets this user do with the open document; "none" when it could
+ *  not be opened. A document that isn't on the server is the user's own. */
+let access: DocumentRole | "none" = "write";
 let doc: Document;
-if (collabId !== null && BACKEND_HTTP) {
-  const busy = showBusy("Loading shared document…");
+if (collabId !== null && backend) {
+  const busy = (loading = showBusy("Loading shared document…"));
   try {
-    const loaded = await loadCollabDocument(BACKEND_HTTP, collabId);
+    const loaded = await loadCollabDocument(backend, collabId);
     collabVersion = loaded.version;
+    access = loaded.role;
     doc = loaded.doc;
-    // We joined an existing session: the URL in the address bar IS the share
-    // link, so the Share button reveals it instead of re-publishing.
-    shareLink = location.href;
+    // We joined an existing session: the Share button reveals this link instead
+    // of re-publishing. The address bar already is the link, unless the host
+    // manages its own URLs.
+    shareLink = runtime.manageUrl === false ? collabUrl(collabId) : location.href;
     console.log(`[collab] loaded ${collabId} at v${collabVersion}`);
   } catch (e) {
-    // Dead/invalid link — don't hang the whole load. Drop collab state, strip
-    // ?collab (so a reload doesn't re-fail), and fall back to a blank editor.
+    if (runtime.signal?.aborted) return;
+    // Dead or refused — don't hang the whole load. Drop collab state, strip ?collab
+    // (so a reload doesn't re-fail), and show a blank page nobody can type into:
+    // whatever they wrote there would not be the document they asked for.
     console.error("[collab] load failed", e);
     showNotice(`Could not open the shared document: ${e instanceof Error ? e.message : String(e)}`, "warning");
+    const status = e instanceof AuthError || e instanceof BackendError ? e.status : undefined;
+    runtime.onEvent?.({ type: "loadError", docId: collabId, message: e instanceof Error ? e.message : String(e), ...(status ? { status } : {}) });
+    if (e instanceof AuthError) reportAuthError(collabId, e.status, e.message);
     collabId = null;
     shareLink = null;
-    try {
-      const u = new URL(location.href);
-      u.searchParams.delete("collab");
-      history.replaceState(null, "", u.toString());
-    } catch {
-      /* ignore URL errors */
-    }
-    doc = sampleDoc();
+    access = "none";
+    setCollabParam(null);
+    const { pageWidthPx, pageHeightPx, marginPx } = sampleDoc().section;
+    doc = { section: { pageWidthPx, pageHeightPx, marginPx }, stylesheet: config.stylesheet, blocks: [] };
+    doc.blocks.push(emptyParagraphFor(doc, freshId()));
   } finally {
     busy.done();
   }
 } else {
   doc = sampleDoc();
 }
+// Nothing below waits for anything, so from here on the mount runs to its end.
+if (runtime.signal?.aborted) return;
+mounted = true;
+
+// View-only viewer: hide the editing chrome (ribbon, ruler, replace) and run the
+// editor core in readonly mode. Selection, copy, find, zoom, and live remote
+// edits all still work.
+const readonly = runtime.readonly ?? false;
+/** Someone who may only read gets the same bare view. Unlike `readonly` this goes with
+ *  the document: a different one, or new rights, brings the chrome back. */
+const showChromeForAccess = (): void => void shell.root.classList.toggle("cw-reader", access === "read");
+showChromeForAccess();
 
 // A document with no stylesheet of its own adopts the configured default styles
 // (the `overrideDefaultStyles` typography, or the library default). A loaded .docx
 // always arrives WITH its own stylesheet, so its w:docDefaults/Normal win.
 if (!doc.stylesheet) doc = { ...doc, stylesheet: config.stylesheet };
 
-const engine = createLayoutEngine(fontRegistry, {
+const newEngine = () => createLayoutEngine(fontRegistry, {
   ...(config.cjk.fallbackFont !== undefined ? { cjkFallback: config.cjk.fallbackFont } : {}),
   ...(config.cjk.locale !== undefined ? { cjkLocale: config.cjk.locale } : {}),
   ...(config.cjk.arabicFallbackFont !== undefined ? { arabicFallback: config.cjk.arabicFallbackFont } : {}),
   ...(config.cjk.hebrewFallbackFont !== undefined ? { hebrewFallback: config.cjk.hebrewFallbackFont } : {}),
 });
+const engine = newEngine();
 const t0 = performance.now();
 const tree = engine.layout(doc); // cold: every paragraph hits prepareRichInline
 const t1 = performance.now();
@@ -443,6 +509,7 @@ let refreshInspector: () => void = () => {};
 // state on its compact buttons. No-op unless chrome === "minimal".
 let refreshMinimalBar: () => void = () => {};
 let syncMode: () => void = () => {};
+let refreshModes: () => void = () => {}; // which modes may be picked can change with the document
 // Develop-mode Document-tree inspector hooks (assigned when the panel is open;
 // no-ops otherwise, so non-develop mounts pay nothing). refreshDevPanel re-reads
 // the tree on edits; inspectorHoverSink routes the canvas→tree hover signal.
@@ -458,7 +525,6 @@ let closeDevPanel: () => void = () => {};
 let closeParaDialog: () => void = () => {};
 // Ships a locally-authored review op on the collab review channel (assigned by
 // the sync wiring; no-op offline). Forward-declared so editorOpts can reference it.
-let onLocalReviewOp: (env: ReviewOpEnvelope) => void = () => {};
 // The action context handed to custom ribbon buttons' onClick (handle + macro
 // helpers). Assigned once the editor handle is built; custom buttons can't fire
 // before mount completes, so it's always set by click time.
@@ -487,6 +553,7 @@ const runRegisteredCommand = (id: string): boolean => {
 // option hook so both surfaces share one implementation.
 let openShapeSizePosition: () => void = () => {};
 const editorOpts = {
+  surfaces,
   engine,
   paintOptions: { fontRegistry },
   readonly,
@@ -513,7 +580,8 @@ const editorOpts = {
   },
   // In a collab session, ship each recorded local edit to the server.
   onChangeRecorded: (change: Change) => {
-    sync?.localEdit(change.ops);
+    if (sync) sync.localEdit(change.ops);
+    else unshared?.push(...change.ops);
   },
   // Review overlay: re-emit changes to the embedder + ship review ops to peers.
   onReviewChanged: (review: ReviewLayer) => {
@@ -524,7 +592,8 @@ const editorOpts = {
     runtime.onEvent?.({ type: "modeChanged", mode });
     syncMode();
   },
-  onReviewOpRecorded: (env: ReviewOpEnvelope) => onLocalReviewOp(env),
+  onReviewOpRecorded: (op: ReviewOp) => sync?.localReviewOp(op),
+  onPreview: (active: boolean) => sync?.setPaused(active),
   // Broadcast the local caret to collaborators on every move.
   onSelectionChange: (sel: DocSelection | null) => {
     sync?.localPresence(sel);
@@ -576,7 +645,12 @@ const editorOpts = {
     refreshContextToolbars();
   },
 };
-let editor = createEditor(app, doc, editorOpts);
+/** Options that follow from what the server allows. */
+const accessOpts = () =>
+  access === "write" ? {}
+  : access === "comment" ? { mode: "view" as const, allowedModes: ["view" as const], commentOnly: true }
+  : { mode: "view" as const, allowedModes: ["view" as const] };
+let editor = createEditor(app, doc, { ...editorOpts, ...accessOpts() });
 
 // Media retention: declare which mediaIds this mount's CURRENT document
 // references (read live at prune time — `doc` is reassigned on replacement).
@@ -651,58 +725,105 @@ if (runtime.view?.zoom != null) editor.setZoom(runtime.view.zoom);
 // Part 3, registers here).
 const remoteChangeListeners: Array<(change: Change) => void> = [];
 
+/** Rights can change while the document is open. The server enforces them either way;
+ *  this makes the editor offer what the user can really do. What an editor allows is
+ *  fixed when it is created, so it takes a new one, showing the same document. */
+const setAccess = (next: DocumentRole): void => {
+  if (next === access) return;
+  access = next;
+  const [review, zoom, scrollTop] = [editor.getReview(), editor.getZoom(), app.scrollTop];
+  replaceDocument(editor.getDocument());
+  editor.seedReview(review);
+  editor.setZoom(zoom);
+  app.scrollTop = scrollTop;
+  sync?.setPaused(false); // the old editor's preview, if any, went with it
+};
+
+/** Edits made while a document is being shared, i.e. after its snapshot was taken. */
+let unshared: Op[] | null = null;
+
 // Build a SyncClient for `docId` wired to the current editor + identity + the
-// presence/event callbacks. Used by both the join path and goOnline.
-const connectSync = (docId: string, startVersion: number): SyncClient => {
+// presence/event callbacks. Used by both the join path and goOnline. `shared` is
+// given by the latter: the document as it was sent to the server.
+const connectSync = (docId: string, startVersion: number, shared?: Document): SyncClient => {
+  const b = backend!;
+  const uploaded = new Set<string>(shared ? mediaIdsOf(shared) : mediaIdsOf(doc));
   const s = new SyncClient({
-    wsUrl: BACKEND_WS!,
+    wsUrl: b.wsUrl,
     docId,
-    editor,
+    // Whichever editor is showing the document: a change of rights rebuilds it.
+    editor: {
+      getDocument: () => editor.getDocument(),
+      applyRemote: (next, via) => editor.applyRemote(next, via),
+      applyRemoteReviewOp: (op) => editor.applyRemoteReviewOp(op),
+      seedReview: (layer) => editor.seedReview(layer),
+      setPeerPresence: (siteId, user, selection) => editor.setPeerPresence(siteId, user, selection),
+      removePeer: (siteId) => editor.removePeer(siteId),
+    },
     startVersion,
+    startDocument: shared,
     user: runtime.user,
+    ...(b.usesTokens ? { getToken: (renew: boolean) => b.token(docId, { renew }) } : {}),
+    fetchChanges: (since) => fetchChanges(b, docId, since),
+    fetchReview: () => loadCollabReview(b, docId),
+    reviewSeeded: shared !== undefined,
+    media: {
+      upload: (ops) => {
+        const fresh = [...mediaIdsInOps(ops)].filter((id) => !uploaded.has(id));
+        if (fresh.length === 0) return undefined;
+        return uploadMedia(b, docId, fresh).then(() => fresh.forEach((id) => uploaded.add(id)));
+      },
+      download: (ops) => {
+        const missing = [...mediaIdsInOps(ops)].filter((id) => !mediaStore().has(id));
+        missing.forEach((id) => uploaded.add(id));
+        return missing.length > 0 ? downloadMedia(b, docId, missing) : undefined;
+      },
+      toWire: portableOps,
+      fromWire: localiseOps,
+    },
     onUserEntered: (siteId, user) => runtime.onEvent?.({ type: "userEntered", siteId, user }),
     onUserLeave: (siteId, user) => runtime.onEvent?.({ type: "userLeave", siteId, user }),
     onPresence: (participants) => runtime.onEvent?.({ type: "presence", participants }),
     onRemote: (change: Change) => {
       for (const l of remoteChangeListeners) l(change);
     },
+    onStatus: (status) => {
+      runtime.onEvent?.({ type: "connectionChanged", ...status });
+      refreshSaveState();
+    },
+    onRole: (role) => setAccess(role),
+    onRefused: (code, message) => {
+      if (s.status().state === "failed") {
+        editor.setMode("view");
+        showNotice(`This document is no longer connected: ${message}. Download a copy to keep unsaved changes.`, "warning", 0);
+      } else {
+        showNotice(`Not saved: ${message}`, "warning");
+      }
+      if (code === 401 || code === 403 || code === WS_CLOSE.Unauthorized || code === WS_CLOSE.Forbidden) reportAuthError(docId, code, message);
+    },
   });
   s.connect();
-  // Ship locally-authored review ops on this socket's review channel.
-  onLocalReviewOp = (env) => s.localReviewOp(env);
   return s;
 };
 
-// Race-safe review rehydration for a JOINED session: hold inbound review ops,
-// wait until the socket is in the room, fetch the rehydrated snapshot, seed it,
-// then replay the held ops (idempotent) so a review op landing during the
-// HTTP-load → ws-handshake window isn't lost. REVIEW.md §6.
-const rehydrateReviewOnJoin = (s: SyncClient, docId: string): void => {
-  if (!BACKEND_HTTP) return;
-  s.holdReview();
-  void (async () => {
-    await s.whenOpen().catch(() => {});
-    try {
-      editor.seedReview(await loadCollabReview(BACKEND_HTTP, docId));
-    } catch (e) {
-      console.error("[collab] review rehydrate failed", e);
-    } finally {
-      s.markReviewReady(); // always release the hold, even if the fetch failed
-    }
-  })();
-};
+if (collabId !== null && backend) sync = connectSync(collabId, collabVersion);
 
-if (collabId !== null && BACKEND_WS) {
-  sync = connectSync(collabId, collabVersion);
-  rehydrateReviewOnJoin(sync, collabId);
-  console.log(`[collab] connected to ${BACKEND_WS}/ws?doc=${collabId}`);
-}
+// Closing the tab with edits the server doesn't have would lose them.
+window.addEventListener(
+  "beforeunload",
+  (e) => {
+    if ((sync?.status().pending ?? 0) > 0) e.preventDefault();
+  },
+  { signal: teardown.signal },
+);
 
 // Assigned by the toolbar block; shows the built-in share dialog (used when the
 // embedder didn't supply onShareLink).
 let showShareDialog: (link: string) => void = () => {};
 // Assigned by the activity panel block; toggles the who/when/what-kind drawer.
 let toggleActivity: () => void = () => {};
+// Assigned there too: an old version of a document that is no longer open.
+let closeVersionPreview: () => void = () => {};
 
 // Hand a share link to the embedder's handler, or fall back to the built-in dialog.
 const surfaceShareLink = (link: string, docId: string): void => {
@@ -719,33 +840,37 @@ const surfaceShareLink = (link: string, docId: string): void => {
 // sync socket, so the server snapshot never needs re-posting. Used by the Share
 // button and the public share() API.
 const goOnlineWithCurrentDoc = async (): Promise<string> => {
-  if (!BACKEND_HTTP || !BACKEND_WS) throw new Error("cannot share: offline (no backendUrl)");
+  if (access === "none") throw new Error("the document could not be opened");
+  if (!backend) throw new Error("cannot share: offline (no backendUrl)");
   // Already shared — reuse the existing link instead of forking a new document.
   if (collabId && shareLink) {
     surfaceShareLink(shareLink, collabId);
     return shareLink;
   }
   const busy = showBusy("Creating share link…");
+  const shared = editor.getDocument();
+  const during: Op[] = (unshared = []);
   let docId: string;
   try {
-    ({ docId } = await publishDocument(BACKEND_HTTP, editor.getDocument(), runtime.user));
+    ({ docId } = await publishDocument(backend, shared, runtime.user));
+  } catch (e) {
+    if (e instanceof AuthError) reportAuthError(null, e.status, e.message);
+    throw e;
   } finally {
+    unshared = null;
     busy.done();
   }
   sync?.destroy();
   collabId = docId;
   collabVersion = 0;
-  sync = connectSync(docId, 0);
-  // Reflect in the address bar so a reload re-joins (best-effort; harmless if the
-  // host controls routing differently).
-  try {
-    const u = new URL(location.href);
-    u.searchParams.set("collab", docId);
-    history.replaceState(null, "", u.toString());
-    shareLink = u.toString();
-  } catch {
-    shareLink = `${location.origin}${location.pathname}?collab=${docId}`;
-  }
+  sync = connectSync(docId, 0, shared);
+  sync.localEdit(during);
+  // Comments and suggestions made before sharing have never left this editor.
+  const review = editor.getReview();
+  for (const s of review.suggestions) sync.localReviewOp({ type: "addSuggestion", s });
+  for (const t of review.threads) sync.localReviewOp({ type: "addThread", t });
+  shareLink = collabUrl(docId);
+  setCollabParam(docId);
   console.log(`[collab] published, sharing ${docId}`);
   runtime.onEvent?.({ type: "shared", docId, url: shareLink });
   surfaceShareLink(shareLink, docId);
@@ -770,12 +895,14 @@ const replaceDocument = (next: typeof doc): void => {
   // undo history), so this is the undo-safe moment to evict what the incoming
   // document doesn't reference.
   pruneOrphanMedia();
-  editor = createEditor(app, doc, editorOpts);
+  editor = createEditor(app, doc, { ...editorOpts, ...accessOpts() });
   applyGridView(); // re-seed grid state onto the fresh paint layer
+  showChromeForAccess(); // before the rulers, which can't be drawn while hidden
   refreshOutline();
   refreshStatus();
   refreshRuler();
   refreshVRuler();
+  refreshModes();
   resetSaveBaseline(); // fresh editor ⇒ change head is back at 0; re-baseline "clean"
   window.__cw = { doc, tree: undefined, engine, editor, createLayoutEngine, sampleDoc, stressDoc, persist };
 };
@@ -786,18 +913,12 @@ const replaceDocument = (next: typeof doc): void => {
 const detachCollabSession = (): void => {
   sync?.destroy();
   sync = null;
+  access = "write"; // a copy of their own
   collabId = null;
   shareLink = null;
   collabVersion = 0;
-  try {
-    const u = new URL(location.href);
-    if (u.searchParams.has("collab")) {
-      u.searchParams.delete("collab");
-      history.replaceState(null, "", u.toString());
-    }
-  } catch {
-    /* ignore URL errors */
-  }
+  setCollabParam(null);
+  closeVersionPreview();
 };
 
 // Programmatic document swap (the builder / data-binding path): same teardown
@@ -812,12 +933,12 @@ const setDocumentFromApi = (next: Document): void => {
   if (clone.blocks.length === 0) clone.blocks.push(emptyParagraphFor(clone, freshId()));
   const scrollTop = app.scrollTop;
   const zoom = editor.getZoom();
+  detachCollabSession();
   replaceDocument(clone);
   editor.setZoom(zoom);
   requestAnimationFrame(() => {
     app.scrollTop = Math.min(scrollTop, Math.max(0, app.scrollHeight - app.clientHeight));
   });
-  detachCollabSession();
 };
 
 const openDocxFile = async (file: File | ArrayBuffer): Promise<void> => {
@@ -828,11 +949,11 @@ const openDocxFile = async (file: File | ArrayBuffer): Promise<void> => {
       onProgress: (phase, pct) => busy.update(`${IMPORT_PHASE_LABEL[phase]}…`, pct),
     });
     reportImport(result, performance.now() - i0);
+    detachCollabSession();
     replaceDocument(result.doc);
     importWarnings = result.warnings; // drive the fidelity badge (Move 3)
     refreshFidelity();
     setDocTitleFromFile(file instanceof File ? file.name : null); // reflect the opened file's name
-    detachCollabSession();
   } catch (e) {
     console.error("[docx-import]", e);
     const name = file instanceof File ? file.name : "document";
@@ -1703,6 +1824,7 @@ if (toolbar) {
   const openFontDialog = (): void => {
     const f = editor.currentFormat();
     showFontDialog({
+      surfaces,
       initial: {
         underline: f.underline,
         underlineStyle: f.underlineStyle,
@@ -1891,7 +2013,7 @@ if (toolbar) {
       });
     }
     if (appearance.length > 0) groups.push({ title: "Appearance", rows: appearance });
-    showSettingsDialog({ groups });
+    showSettingsDialog({ surfaces, groups });
   };
   // Every row is individually gated, so "enabled" alone can still leave nothing to
   // show — with the Theme row held back by THEME_UI_READY, `settings.chrome: false`
@@ -2116,6 +2238,7 @@ if (toolbar) {
         adjustRightInd: ps.adjustRightInd ?? false,
       },
       {
+        surfaces,
         apply: (patch) => {
           editor.dispatch(setParaProps(patch));
           editor.focus();
@@ -2172,7 +2295,7 @@ if (toolbar) {
   openShapeSizePosition = (): void => {
     if (sizePosDlg) { sizePosDlg.close(); sizePosDlg = null; return; }
     if (!editor.getSelectedShape()) return;
-    sizePosDlg = showShapeSizePosition({ editor, onClose: () => { sizePosDlg = null; } });
+    sizePosDlg = showShapeSizePosition({ surfaces, editor, onClose: () => { sizePosDlg = null; } });
   };
   // "Show only styles in use" filter. Since import now keeps every defined style
   // (so authored styles round-trip), a heavy imported doc can crowd the gallery —
@@ -2229,6 +2352,7 @@ if (toolbar) {
   const openStyleManager = (sel?: { kind: "paragraph" | "character"; id: string }): void => {
     if (styleMgr) { styleMgr.refresh(); return; }
     styleMgr = showStyleManager({
+      surfaces,
       editor,
       ...(sel ? { initialSelection: sel } : {}),
       onClose: () => { styleMgr = null; },
@@ -2519,6 +2643,7 @@ if (toolbar) {
   });
   btn(ICONS.sdtDropdown, "Drop-down list content control", () => {
     showInputDialog({
+      surfaces,
       title: "Drop-down list",
       label: "List items (comma-separated)",
       initial: "Yes, No, N/A",
@@ -2561,13 +2686,14 @@ if (toolbar) {
   group(layout, "Page Setup");
   btn(ICONS.pageSetup, "Page layout (size, orientation, margins, columns, header/footer distance, page color & borders — applies to the caret's section)", () => {
     if (pageLayoutDlg) { pageLayoutDlg.close(); pageLayoutDlg = null; return; }
-    pageLayoutDlg = showPageLayout({ editor, onClose: () => { pageLayoutDlg = null; } });
+    pageLayoutDlg = showPageLayout({ surfaces, editor, onClose: () => { pageLayoutDlg = null; } });
   });
   if (config.organizePages) {
     group(layout, "Pages");
     btn(ICONS.organizePages, "Organize pages — drag page thumbnails to reorder whole sections (never splits content)", () => {
       if (organizeDlg) { organizeDlg.close(); organizeDlg = null; return; }
       organizeDlg = showOrganizePages({
+        surfaces,
         editor,
         fontRegistry,
         theme: config.theme,
@@ -2738,18 +2864,17 @@ if (toolbar) {
   //      by the collapse button) so the mode switch + pane toggle are reachable
   //      from any tab — not buried inside the View tab.
   const MODE_LABELS: Array<[EditMode, string]> = [["edit", "Editing"], ["suggest", "Suggesting"], ["view", "Viewing"]];
-  const allowedModesUi = runtime.allowedModes;
   const headerReview = el("div", "cw-header-review");
   const modeSel = el("select", "cw-mode-select");
   modeSel.title = "Editing mode";
-  for (const [v, l] of MODE_LABELS) {
-    if (allowedModesUi && !allowedModesUi.includes(v)) continue;
-    const o = el("option");
-    o.value = v;
-    o.textContent = l;
-    modeSel.appendChild(o);
-  }
-  modeSel.value = editor.getMode();
+  const buildModes = (): void => {
+    const allowed: EditMode[] | undefined = accessOpts().allowedModes ?? runtime.allowedModes;
+    modeSel.replaceChildren(
+      ...MODE_LABELS.filter(([v]) => !allowed || allowed.includes(v)).map(([v, l]) => new Option(l, v)),
+    );
+    modeSel.value = editor.getMode();
+  };
+  buildModes();
   modeSel.addEventListener("change", () => {
     if (!editor.setMode(modeSel.value as EditMode)) modeSel.value = editor.getMode(); // rejected → revert
     editor.focus();
@@ -2757,6 +2882,7 @@ if (toolbar) {
   syncMode = (): void => {
     modeSel.value = editor.getMode();
   };
+  refreshModes = buildModes;
   const inspectorBtn = el("button", "cw-header-btn");
   inspectorBtn.textContent = "Inspector";
   inspectorBtn.title = "Inspector — edit the selection's font & paragraph properties live";
@@ -2853,7 +2979,7 @@ if (toolbar) {
     document.body.append(panel);
     fidelityPanelEl = panel;
     fidelityBtn.setAttribute("aria-expanded", "true");
-    fidelitySurface = openSurface({ el: panel, close: closeFidelityPanel, kind: "overlay" });
+    fidelitySurface = surfaces.open({ el: panel, close: closeFidelityPanel, kind: "overlay" });
     // Deferred a tick so the opening click doesn't immediately self-close.
     fidelityOutside = (e: MouseEvent): void => {
       const t = e.target as Node;
@@ -2888,7 +3014,8 @@ if (toolbar) {
   refreshFidelity(); // initial state: no import yet → nothing rendered
 
   // Where does a save actually go? Host pipeline > online autosync > nowhere.
-  const saveTarget: "host" | "online" | "none" = runtime.onSave ? "host" : online ? "online" : "none";
+  // (A backend saves nothing until the document has been shared to it.)
+  const saveTargetNow = (): "host" | "online" | "none" => (runtime.onSave ? "host" : sync ? "online" : "none");
   let docTitle = runtime.documentTitle?.trim() || "Untitled document";
   let savedHead = editor.getChangeHead(); // "clean" baseline (changes recorded since load)
   let lastSavedAt: number | null = null;
@@ -2904,6 +3031,7 @@ if (toolbar) {
   };
 
   refreshSaveState = (): void => {
+    const saveTarget = saveTargetNow();
     const dirty = isDirty();
     let cls: string;
     let text: string;
@@ -2911,8 +3039,7 @@ if (toolbar) {
     if (saving) {
       cls = "saving"; text = "Saving…"; tip = "Saving your document…";
     } else if (saveTarget === "online") {
-      // Online continuously streams every edit to the server — genuinely saved.
-      cls = "saved"; text = "Saved"; tip = "Changes are saved automatically to the server.";
+      ({ cls, text, tip } = onlineBadge(sync!.status()));
     } else if (saveTarget === "host") {
       if (dirty) { cls = "dirty"; text = "Unsaved changes"; tip = "You have unsaved changes. Press Ctrl+S to save."; }
       else if (lastSavedAt != null) { cls = "saved"; text = `Saved ${fmtTime(lastSavedAt)}`; tip = "All changes saved."; }
@@ -2939,12 +3066,19 @@ if (toolbar) {
   // Downloaded exports are named after the document title (filesystem-safe).
   currentDocBaseName = (): string => docTitle.replace(/[\\/:*?"<>|]+/g, "_").trim() || "document";
 
+  // The indicator is also the way out it describes: retry, or keep a copy.
+  saveWrap.addEventListener("click", () => {
+    if (saveTargetNow() === "online") void triggerSave();
+  });
+
   // Ctrl+S / Cmd+S — bound so the browser's "Save page" dialog never fires. With
   // a host onSave it saves through that pipeline; offline it downloads a .docx
   // copy; online it's already autosynced, so it just re-affirms the state.
   const triggerSave = async (): Promise<void> => {
     if (saving) return;
-    if (saveTarget === "online") { refreshSaveState(); return; }
+    const saveTarget = saveTargetNow();
+    // Online edits save themselves. When they can't, a copy is the way to keep them.
+    if (saveTarget === "online" && !["offline", "failed"].includes(sync!.status().state)) return sync!.retryNow();
     saving = true;
     refreshSaveState();
     try {
@@ -2966,7 +3100,7 @@ if (toolbar) {
   window.addEventListener(
     "keydown",
     (e) => {
-      if (!(e.ctrlKey || e.metaKey) || e.altKey || !keyMatches("s", e)) return;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || !keyMatches("s", e) || !surfaces.ownsEvent(e)) return;
       e.preventDefault(); // suppress the browser Save-Page dialog in every mode
       void triggerSave();
     },
@@ -3028,7 +3162,34 @@ if (toolbar) {
     ameta.style.cssText = "flex:0 0 auto;padding:10px 12px;color:#605e5c;border-bottom:1px solid #f0eeee;";
     const alist = el("div");
     alist.style.cssText = "flex:1 1 auto;overflow-y:auto;padding:2px 0;";
-    panel.append(ahead, ameta, alist);
+    const timeAgo = (ts: number): string => {
+      const s = Math.max(0, (Date.now() - ts) / 1000);
+      if (s < 60) return "just now";
+      if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+      if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+      return new Date(ts).toLocaleDateString();
+    };
+    const versions = createVersionHistory({
+      surfaces,
+      backend: backend!,
+      docId: () => collabId,
+      canWrite: () => access === "write" && !readonly,
+      signal: teardown.signal,
+      timeAgo,
+      mountPreview: (host, old) => {
+        const e = createEditor(host, old, { engine: newEngine(), paintOptions: { fontRegistry }, surfaces, readonly: true, theme: config.theme, behavior: config.behavior });
+        return () => e.destroy();
+      },
+      loadImages: async (old) => {
+        const missing = rehydrateDocMedia(old);
+        if (missing.length === 0 || !collabId) return;
+        await downloadMedia(backend!, collabId, missing);
+        rehydrateDocMedia(old);
+      },
+      onError: (message) => showNotice(message, "warning"),
+    });
+    closeVersionPreview = versions.closePreview;
+    panel.append(ahead, versions.el, ameta, alist);
     shell.workarea.appendChild(panel);
 
     const nameOf = (f: string, l: string): string => `${f} ${l}`.trim() || "Unknown";
@@ -3038,20 +3199,13 @@ if (toolbar) {
       : origin === "undo" ? "undo"
       : origin === "redo" ? "redo"
       : "edited";
-    const timeAgo = (ts: number): string => {
-      const s = Math.max(0, (Date.now() - ts) / 1000);
-      if (s < 60) return "just now";
-      if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-      if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-      return new Date(ts).toLocaleDateString();
-    };
 
     interface ActivityResp {
       createdBy: string | null;
       creatorFirstName: string;
       creatorLastName: string;
       createdAt: number;
-      entries: Array<{ firstName: string; lastName: string; ts: number; origin: string; opCount: number }>;
+      entries: Array<{ seq: number; firstName: string; lastName: string; ts: number; origin: string; opCount: number }>;
     }
     const render = (a: ActivityResp): void => {
       ameta.textContent = a.createdBy
@@ -3066,8 +3220,11 @@ if (toolbar) {
         return;
       }
       for (const en of a.entries) {
-        const row = el("div");
-        row.style.cssText = "padding:7px 12px;border-bottom:1px solid #f6f5f5;display:flex;justify-content:space-between;gap:8px;";
+        const row = el("button");
+        row.style.cssText =
+          "width:100%;border:none;border-bottom:1px solid #f6f5f5;background:transparent;font:inherit;text-align:left;cursor:pointer;padding:7px 12px;display:flex;justify-content:space-between;gap:8px;";
+        row.title = "See the document right after this edit";
+        row.addEventListener("click", () => void versions.preview(en.seq + 1, `After ${nameOf(en.firstName, en.lastName)}'s edit, ${timeAgo(en.ts)}`));
         const who = el("span");
         who.style.color = "#323130";
         who.textContent = `${nameOf(en.firstName, en.lastName)} · ${kindLabel(en.origin)}`;
@@ -3080,14 +3237,14 @@ if (toolbar) {
     };
 
     const fetchActivity = async (): Promise<void> => {
-      if (!collabId || !BACKEND_HTTP) {
+      if (!collabId || !backend) {
         ameta.textContent = "Share the document (or open one online) to track activity.";
         alist.textContent = "";
         return;
       }
       try {
-        const r = await fetch(`${BACKEND_HTTP}/docs/${encodeURIComponent(collabId)}/activity`);
-        if (r.ok) render((await r.json()) as ActivityResp);
+        const r = await backend.request(collabId, `/docs/${encodeURIComponent(collabId)}/activity`);
+        render((await r.json()) as ActivityResp);
       } catch {
         /* ignore */
       }
@@ -3110,6 +3267,7 @@ if (toolbar) {
       open = !open;
       panel.style.display = open ? "flex" : "none";
       if (open) {
+        void versions.refresh();
         void fetchActivity();
         pollTimer = setInterval(() => void fetchActivity(), 2500);
       } else if (pollTimer) {
@@ -3197,7 +3355,7 @@ if (toolbar) {
 
     const openOrganize = (): void => {
       if (organizeDlg) { organizeDlg.close(); organizeDlg = null; return; }
-      organizeDlg = showOrganizePages({ editor, fontRegistry, theme: config.theme, onClose: () => { organizeDlg = null; } });
+      organizeDlg = showOrganizePages({ surfaces, editor, fontRegistry, theme: config.theme, onClose: () => { organizeDlg = null; } });
     };
 
     // Objects tab: images / shapes / tables / equations, click to reveal.
@@ -3349,6 +3507,7 @@ if (toolbar) {
 
       const renameStyle = (styleId: string, currentName: string): void => {
         showInputDialog({
+          surfaces,
           title: "Rename style", label: "Style name", initial: currentName, okLabel: "Rename",
           validate: (v) => (v.trim() === "" ? "Enter a name." : null),
           onSubmit: (next) => { if (next.trim() !== currentName) editor.dispatch(renameNamedStyle(styleId, next.trim())); editor.focus(); buildStyles(); },
@@ -3691,6 +3850,7 @@ if (toolbar) {
         };
         const renameB = iconBtn("✎", "Rename bookmark", () => {
           showInputDialog({
+            surfaces,
             title: "Rename bookmark",
             label: "Bookmark name",
             initial: name,
@@ -3713,6 +3873,7 @@ if (toolbar) {
 
     addBtn.addEventListener("click", () => {
       showInputDialog({
+        surfaces,
         title: "Add bookmark",
         label: "Bookmark name",
         placeholder: "e.g. Introduction",
@@ -4440,7 +4601,7 @@ if (toolbar) {
   };
   collapseBtn.addEventListener("click", () => setCollapsed(!toolbar.classList.contains("collapsed")));
   window.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key === "F1") {
+    if ((e.ctrlKey || e.metaKey) && e.key === "F1" && surfaces.ownsEvent(e)) {
       e.preventDefault();
       setCollapsed(!toolbar.classList.contains("collapsed"));
     }
@@ -4686,9 +4847,9 @@ if (toolbar) {
   window.addEventListener(
     "keydown",
     (e) => {
-      if (!(e.ctrlKey || e.metaKey) || e.altKey || !keyMatches("k", e)) return;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || !keyMatches("k", e) || !surfaces.ownsEvent(e)) return;
       e.preventDefault();
-      showCommandPalette(gatherPaletteCommands());
+      showCommandPalette(gatherPaletteCommands(), surfaces);
     },
     { signal: teardown.signal },
   );
@@ -4766,7 +4927,7 @@ if (toolbar) {
         { kind: "item", label: "Table of contents", onClick: () => editor.dispatch(insertTocCmd()) },
         { kind: "item", label: "Footnote", onClick: () => editor.dispatch(insertFootnoteCmd()) },
         { kind: "sep" },
-        { kind: "item", label: "More commands…", onClick: () => showCommandPalette(gatherPaletteCommands()) },
+        { kind: "item", label: "More commands…", onClick: () => showCommandPalette(gatherPaletteCommands(), surfaces) },
       ];
       showContextMenu(r.left, r.bottom + 2, entries);
     });
@@ -4777,7 +4938,7 @@ if (toolbar) {
     moreBtn.title = "More commands (Ctrl+K)";
     moreBtn.setAttribute("aria-label", "More commands");
     moreBtn.addEventListener("mousedown", (ev) => ev.preventDefault());
-    moreBtn.addEventListener("click", () => showCommandPalette(gatherPaletteCommands()));
+    moreBtn.addEventListener("click", () => showCommandPalette(gatherPaletteCommands(), surfaces));
     bar.appendChild(moreBtn);
 
     identRow.insertBefore(bar, headerReview); // between quick-access and the mode controls
@@ -5698,7 +5859,7 @@ if (!readonly) {
     reSearch();
     // Register with the surface manager so the bar stacks ABOVE any open dialog
     // (it used to be z-index 10, behind them) and shares the one Escape handler.
-    if (!wasOpen) findSurface = openSurface({ el: bar, close, kind: "overlay" });
+    if (!wasOpen) findSurface = surfaces.open({ el: bar, close, kind: "overlay" });
   };
 
   findInput.addEventListener("input", reSearch);
@@ -5711,7 +5872,7 @@ if (!readonly) {
     ev.stopPropagation(); // typing in the bar never reaches the editor keymap
   });
   window.addEventListener("keydown", (ev) => {
-    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && keyMatches("f", ev)) { // !altKey: AltGr is Ctrl+Alt
+    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && keyMatches("f", ev) && surfaces.ownsEvent(ev)) { // !altKey: AltGr is Ctrl+Alt
       ev.preventDefault();
       openFind();
     }
@@ -5762,6 +5923,7 @@ const handle: EditorHandle = {
     closeDevPanel(); // remove the floating inspector (body-level) if it's open
     unregisterMediaRetention(); // deliberately no eviction — see registerMediaRetention
     teardown.abort(); // drop every global window/document listener this instance added
+    surfaces.dispose(); // close open dialogs/overlays and drop their Escape listener
     compactRO?.disconnect(); // ResizeObserver isn't signal-aware — stop it explicitly
     for (const el of detachables) el.remove(); // body-level floats (find bar, image bar, …)
     sync?.destroy();
@@ -5832,6 +5994,7 @@ if (runtime.agentTools) {
   const cfg = typeof runtime.agentTools === "object" ? runtime.agentTools : {};
   void Promise.all([import("@mcp-b/global"), import("./agent/webmcp")])
     .then(([global, bridge]) => {
+      if (teardown.signal.aborted) return; // destroyed while these loaded
       global.initializeWebModelContext();
       disposeAgentTools = bridge.registerAgentTools(
         editor,

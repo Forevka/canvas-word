@@ -6,8 +6,11 @@
 
 import type { TocSwitches } from "@cw/shared";
 import { createDialogShell } from "./dialogShell";
+import type { SurfaceManager } from "./surfaceManager";
 
 export interface TocPropertiesOptions {
+  /** The owning editor's surface manager. */
+  surfaces: SurfaceManager;
   /** Current switches, parsed from the TOC field's instruction. */
   initial: TocSwitches;
   onApply: (sw: TocSwitches) => void;
@@ -62,6 +65,7 @@ export function showTocProperties(opts: TocPropertiesOptions): TocPropertiesHand
   const init = opts.initial;
 
   const shell = createDialogShell({
+    surfaces: opts.surfaces,
     prefix: "cw-toc",
     cssId: "cw-toc-styles",
     css: CSS,

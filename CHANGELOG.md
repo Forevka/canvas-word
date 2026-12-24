@@ -7,7 +7,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Your app decides who can open a document.** With `AUTH_MODE=token` the server only accepts tokens your
+  backend signs, naming a user, a document and a role (`read`, `comment`, `write`). The new `getAuthToken`
+  option supplies them. See [`docs/AUTH.md`](docs/AUTH.md) and `examples/embed-auth`.
+- **The editor reconnects.** Edits and comments made while the connection is down are kept and sent when it
+  returns; what others did meanwhile, comments included, is fetched. Closing the tab with unsent edits asks first.
+- **Version history.** The Activity panel can name the current version, show the document as it was after any
+  edit, and restore it. Restoring adds a change, so it can be undone the same way.
+- Events `connectionChanged`, `authError` and `loadError`.
+- Server: namespaces, expiring export links in webhooks, `DOCUMENT_RETENTION_DAYS`, custom `authorize`.
+- **Embed contract, checked in CI.** [`docs/EMBEDDING.md`](docs/EMBEDDING.md) states what embedders can
+  rely on. A new CI job installs the packed npm tarball in an empty project, blocks all outside network
+  access, and checks mounting, typing, DOCX/PDF export, two editors on one page and teardown, along with
+  the empty dependency list and a download-size budget.
+- **`manageUrl: false`** stops the editor from reflecting a share in the host page's address bar.
+- Public API snapshot (`frontend/api-surface.txt`), verified by `npm run typecheck`.
+
+### Fixed
+- **Collaborators could end up with different documents, and a document could become impossible to open.**
+  Typing near someone else's edit, or in a paragraph they removed or merged, could diverge; some
+  combinations made every later attempt to open the document fail. Clients now always follow the server's
+  history, and an edit whose target is gone does nothing. Documents that no longer opened do again.
+- **Concurrent restyling no longer discards text typed meanwhile**, and typing follows a paragraph that
+  someone splits or merges.
+- **Images added during a live session** now reach collaborators, server exports and later visitors.
+- **Turning a list off** (or clearing any other paragraph setting) now reaches collaborators and the server.
+- **Undo** takes back your own edit even when others have edited around it.
+- **Comments** stay on their text when made during someone else's edit, and server exports place suggestions
+  correctly after later edits. Comments made before sharing are now shared too.
+- **The save indicator** says "Saved" only once the server has everything (#259).
+- A document that can't be opened shows an empty, view-only page instead of the sample document.
+- **Several editors on one page no longer interfere with each other (#260).** Dialogs, the command palette,
+  Escape and the page-level shortcuts (Ctrl+S/F/K, Ctrl+/, Ctrl+F1) now belong to one editor; before, a
+  dialog in one editor closed another's, and a shortcut fired in all of them.
+- **Published typings were missing documented API.** The options `commands`, `contextToolbars`,
+  `floatingToolbar`, `cjk`, `develop` and `organizePages`, the function `registerBlockType`, and the handle
+  methods `runCommand`, `setCustomBlockData`, `setDecorations`, `clearDecorations` and
+  `invalidateDecorations` can now be used from TypeScript.
+- **`destroy()` before the editor finished loading** now cancels the mount. It used to be ignored, leaving
+  an orphaned editor (React StrictMode).
+
 ### Changed
+- **The server refuses to start in production without `AUTH_MODE`.** Set `AUTH_MODE=open` to keep the previous
+  behaviour: anyone with a document id can edit it. `deploy.ps1` does this for existing deployments.
+- **Upgrade the server together with, or before, the editor.** Run database migrations V7 and V8. Collaborators
+  on an older editor should reload.
 - **Inspector information architecture: collapsible sections, live summaries, and a scope breadcrumb
   (Move 2).** With all four section families present the panel could get long, so it is now structured:
   every section is a **collapsible disclosure**, and a **collapsed header still shows a live one-line value

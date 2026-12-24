@@ -12,6 +12,7 @@
 // dialog stays open so the effect is visible.
 
 import { createDialogShell } from "./dialogShell";
+import type { SurfaceManager } from "./surfaceManager";
 
 const CSS = `
 .cw-set-backdrop{position:fixed;inset:0;z-index:1100;background:rgba(20,22,26,.30);}
@@ -73,6 +74,8 @@ export interface SettingsGroup {
 }
 
 export interface SettingsDialogOptions {
+  /** The owning editor's surface manager. */
+  surfaces: SurfaceManager;
   groups: SettingsGroup[];
   onClose?: () => void;
 }
@@ -133,6 +136,7 @@ function segmented(row: SettingsSegmentedRow): { wrap: HTMLElement; refresh: () 
 /** Show the Settings dialog. Non-blocking; every control applies live. */
 export function showSettingsDialog(o: SettingsDialogOptions): void {
   const shell = createDialogShell({
+    surfaces: o.surfaces,
     prefix: "cw-set",
     cssId: "cw-set-styles",
     css: CSS,

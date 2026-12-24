@@ -6,6 +6,7 @@
 
 import type { CellBorder, ParaBorders, ParaStyle } from "@cw/shared";
 import { createDialogShell } from "./dialogShell";
+import type { SurfaceManager } from "./surfaceManager";
 
 export type ParaBorderStyle = NonNullable<CellBorder["style"]>;
 export type LineSpacingRule = "auto" | "exact" | "atLeast";
@@ -29,6 +30,8 @@ export interface ParagraphDialogInit {
 }
 
 export interface ParagraphDialogCallbacks {
+  /** The owning editor's surface manager. */
+  surfaces: SurfaceManager;
   /** Commit the gathered settings as one undoable paragraph-style patch. */
   apply(patch: Partial<ParaStyle>): void;
 }
@@ -101,7 +104,7 @@ function checkRow(labelText: string, checked: boolean): { row: HTMLLabelElement;
 }
 
 export function showParagraphDialog(init: ParagraphDialogInit, cb: ParagraphDialogCallbacks): ParagraphDialogHandle {
-  const shell = createDialogShell({ prefix: "cw-pdlg", cssId: "cw-pdlg-styles", css: PDLG_CSS, title: "Paragraph" });
+  const shell = createDialogShell({ surfaces: cb.surfaces, prefix: "cw-pdlg", cssId: "cw-pdlg-styles", css: PDLG_CSS, title: "Paragraph" });
   shell.closeBtn.title = "Close (Esc)";
   const { body, foot } = shell;
 

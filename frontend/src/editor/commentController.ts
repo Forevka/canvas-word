@@ -18,6 +18,8 @@ export interface CommentControllerDeps {
   getTree: () => LayoutTree;
   getDoc: () => Document;
   getMode: () => EditMode;
+  /** Commenting is allowed although the document is view-only. */
+  commentOnly: () => boolean;
   scope: () => GeoScope | undefined;
   reviewAuthor: () => UserInfo;
   mentionableUsers: () => UserInfo[];
@@ -38,7 +40,7 @@ export interface CommentController {
 
 export function createCommentController(deps: CommentControllerDeps): CommentController {
   const {
-    container, caretToContainer, getSelection, getCellSelection, getTree, getDoc, getMode,
+    container, caretToContainer, getSelection, getCellSelection, getTree, getDoc, getMode, commentOnly,
     scope, reviewAuthor, mentionableUsers, addComment, focusProxy,
   } = deps;
 
@@ -77,7 +79,7 @@ export function createCommentController(deps: CommentControllerDeps): CommentCon
   };
 
   const openComposer = (): void => {
-    if (getMode() === "view") return;
+    if (getMode() === "view" && !commentOnly()) return;
     const anchor = anchorAt();
     if (!anchor) return;
     hideChip();
@@ -139,7 +141,7 @@ export function createCommentController(deps: CommentControllerDeps): CommentCon
 
   const updateAffordance = (): void => {
     if (bubble) return; // composer open → leave it; chip is irrelevant
-    const anchor = getMode() === "suggest" ? anchorAt() : null;
+    const anchor = getMode() === "suggest" || (getMode() === "view" && commentOnly()) ? anchorAt() : null;
     if (!anchor) {
       hideChip();
       return;

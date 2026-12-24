@@ -6,6 +6,7 @@
 import type { CellBorder, CellMargin, RowProps, TableCell } from "@cw/shared";
 import type { BorderEdgeFlags } from "../editor/commands";
 import { createDialogShell } from "./dialogShell";
+import type { SurfaceManager } from "./surfaceManager";
 
 export type BorderStyleName = NonNullable<CellBorder["style"]> | "single";
 
@@ -52,6 +53,8 @@ export interface TablePropertiesInit {
 }
 
 export interface TablePropertiesCallbacks {
+  /** The owning editor's surface manager. */
+  surfaces: SurfaceManager;
   applyBorders(spec: CellBorder | null, edges: BorderEdgeFlags): void;
   applyShading(fill: string | null): void;
   /** Set the preferred total table width (null = span the full content width). */
@@ -154,6 +157,7 @@ export function showTableProperties(init: TablePropertiesInit, cb: TableProperti
   const badge = el("span", "cw-tbl-badge");
   badge.textContent = init.rangeLabel;
   const shell = createDialogShell({
+    surfaces: cb.surfaces,
     prefix: "cw-tbl",
     cssId: "cw-tbl-styles",
     css: TBL_CSS,

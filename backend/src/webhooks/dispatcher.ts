@@ -5,7 +5,9 @@
 // is logged so the dashboard can show delivery history.
 
 import { createHmac } from "node:crypto";
-import { applyReviewOp, emptyReview, WEBHOOK_EVENT, type Comment, type ReviewOp } from "@cw/shared";
+import { WEBHOOK_EVENT, type Comment, type ReviewOp } from "@cw/shared";
+import { signExportLink } from "../auth/exportLink";
+import { loadWithReview } from "../store/history";
 import type { ChangeStore, DocumentActivity } from "../store/ChangeStore";
 
 export const SESSION_ENDED_EVENT = WEBHOOK_EVENT.SessionEnded;
@@ -24,6 +26,7 @@ export interface EditorRef {
 }
 
 export interface SessionEndContext {
+  namespace: string;
   /** The participant whose disconnect emptied the room, if known. */
   lastEditor?: EditorRef | undefined;
 }
@@ -41,29 +44,27 @@ export class WebhookDispatcher {
 
   /** Build + send the session-ended notification. Safe to call fire-and-forget;
    *  it swallows its own errors (delivery failures are logged to the store). */
-  async onSessionEnded(docId: string, ctx: SessionEndContext = {}): Promise<void> {
+  async onSessionEnded(docId: string, ctx: SessionEndContext): Promise<void> {
     try {
-      const activity = await this.store.getActivity(docId);
+      const store = this.store.scoped(ctx.namespace);
+      const activity = await store.getActivity(docId);
       // Nothing to notify about if the doc is missing or saw no edits this life.
       if (!activity || activity.entries.length === 0) return;
 
-      const subscribed = (await this.store.listWebhooks()).filter(
+      const subscribed = (await store.listWebhooks()).filter(
         (w) => w.active && w.events.includes(SESSION_ENDED_EVENT),
       );
       if (subscribed.length === 0) return;
 
-      const [title, head, reviewOps] = await Promise.all([
-        this.store.getDocumentTitle(docId),
-        this.store.getHead(docId),
-        this.store.getReviewOps(docId),
-      ]);
-      const review = reviewOps.reduce((layer, env) => applyReviewOp(layer, env.op).layer, emptyReview(docId));
+      const [title, now] = await Promise.all([store.getDocumentTitle(docId), loadWithReview(store, docId)]);
+      if (!now) return;
+      const { review } = now;
       const editors = dedupeEditors(activity);
       const payload = {
         event: SESSION_ENDED_EVENT,
         docId,
         title,
-        version: head ?? 0,
+        version: now.version,
         editors,
         lastEditor: ctx.lastEditor ?? editors[0] ?? null,
         // Track-changes + comments state at session end (overlay, not the doc).
@@ -74,13 +75,13 @@ export class WebhookDispatcher {
           threads: review.threads,
         },
         downloadUrls: {
-          docx: `${this.baseUrl}/docs/${docId}/export.docx`,
-          pdf: `${this.baseUrl}/docs/${docId}/export.pdf`,
+          docx: signExportLink(this.baseUrl, ctx.namespace, docId, "docx"),
+          pdf: signExportLink(this.baseUrl, ctx.namespace, docId, "pdf"),
         },
         ts: Date.now(),
       };
       const body = JSON.stringify(payload);
-      await Promise.all(subscribed.map((w) => this.deliver(w.id, w.url, w.secret, docId, body)));
+      await Promise.all(subscribed.map((w) => this.deliver(store, w.id, w.url, w.secret, docId, body)));
     } catch {
       // Never let webhook dispatch take down the connection handler.
     }
@@ -88,11 +89,12 @@ export class WebhookDispatcher {
 
   /** Notify subscribers when a comment/reply @-mentions users, so a third-party
    *  system can ping them. Fire-and-forget; swallows its own errors. */
-  async onReviewOp(docId: string, op: ReviewOp): Promise<void> {
+  async onReviewOp(docId: string, namespace: string, op: ReviewOp): Promise<void> {
     try {
+      const store = this.store.scoped(namespace);
       const m = mentionFromOp(op);
       if (!m || !m.comment.mentions || m.comment.mentions.length === 0) return;
-      const subscribed = (await this.store.listWebhooks()).filter(
+      const subscribed = (await store.listWebhooks()).filter(
         (w) => w.active && w.events.includes(MENTION_EVENT),
       );
       if (subscribed.length === 0) return;
@@ -108,13 +110,14 @@ export class WebhookDispatcher {
         ts: Date.now(),
       };
       const body = JSON.stringify(payload);
-      await Promise.all(subscribed.map((w) => this.deliver(w.id, w.url, w.secret, docId, body, MENTION_EVENT)));
+      await Promise.all(subscribed.map((w) => this.deliver(store, w.id, w.url, w.secret, docId, body, MENTION_EVENT)));
     } catch {
       // Never let webhook dispatch take down the connection handler.
     }
   }
 
   private async deliver(
+    store: ChangeStore,
     webhookId: string,
     url: string,
     secret: string,
@@ -140,7 +143,7 @@ export class WebhookDispatcher {
         });
         responseCode = res.status;
         if (res.ok) {
-          await this.store.recordDelivery({
+          await store.recordDelivery({
             webhookId,
             docId,
             event,
@@ -157,7 +160,7 @@ export class WebhookDispatcher {
       }
       if (attempt < MAX_ATTEMPTS) await delay(backoffMs(attempt));
     }
-    await this.store.recordDelivery({
+    await store.recordDelivery({
       webhookId,
       docId,
       event,

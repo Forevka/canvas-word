@@ -17,6 +17,8 @@ import { darkCanvasTheme } from "./config";
 import type { CustomizeRibbon, RibbonActionContext, RibbonApi, RibbonButtonSpec } from "./ribbon";
 import type { CommandContext, EditorCommand } from "./commands";
 import type { BadgeDecoration, DecorationSpec, RangeDecoration } from "./decorations";
+import type { AuthTokenRequest, GetAuthToken } from "./sync/backend";
+import type { ConnectionState } from "./sync/SyncClient";
 import { registerBlockType } from "./blockRegistry";
 import type { CustomBlockType, CustomBlockBox, CustomBlockMeasureCtx, CustomBlockSize } from "./blockRegistry";
 import { makeFloatingDialog } from "./ui/floatingDialog";
@@ -32,6 +34,7 @@ export type { CustomizeRibbon, RibbonApi, RibbonButtonSpec, RibbonActionContext,
 export type { EditorCommand, CommandContext };
 export type { DecorationSpec, RangeDecoration, BadgeDecoration };
 export type { CustomBlockType, CustomBlockBox, CustomBlockMeasureCtx, CustomBlockSize };
+export type { AuthTokenRequest, GetAuthToken, ConnectionState };
 export { darkCanvasTheme, makeFloatingDialog, registerBlockType };
 
 export interface WordCanvasOptions {
@@ -39,6 +42,11 @@ export interface WordCanvasOptions {
   container: HTMLElement;
   /** Backend base URL (e.g. "https://api.example.com"). Online iff provided. */
   backendUrl?: string;
+  /** Supply the token that opens a document, signed by your own backend (see
+   *  docs/AUTH.md). Called when a document is opened or shared, and again before the
+   *  token expires. The editor only passes it on. Needed when the server runs with
+   *  AUTH_MODE=token; without it, `user` is taken on trust. */
+  getAuthToken?: GetAuthToken;
   /** Open this document on load (online only) — e.g. the id returned by an
    *  upload. The canonical name; `collabId` is the deprecated alias. */
   docId?: string;
@@ -48,6 +56,10 @@ export interface WordCanvasOptions {
   user?: UserInfo;
   /** Override how a share link is surfaced (default: a built-in dialog). */
   onShareLink?: (url: string, docId: string) => void;
+  /** Let the editor reflect a share in the page's address bar as `?collab=<id>`
+   *  (default true). Set false when your app owns its routes: the editor then never
+   *  touches `history`. Build your own link from the `docId` given to `onShareLink`. */
+  manageUrl?: boolean;
   /** Route exports to your own pipeline. When set, the toolbar's Export (PDF /
    *  DOCX) buttons hand the produced file to this callback — a Blob plus raw
    *  bytes, the format, and any export warnings — instead of triggering a browser
@@ -195,6 +207,15 @@ export interface WordCanvasEventMap {
   /** The review overlay changed (suggestion/comment added, resolved, rebased).
    *  Carries the full layer so panels can re-render. */
   reviewChanged: { review: ReviewLayer };
+  /** The connection to the server changed, or edits were confirmed. `pending` counts
+   *  edits and comments the server does not have yet. */
+  connectionChanged: { state: ConnectionState; pending: number };
+  /** The server refused the user: 401 (no valid token; sign in again) or 403 (not
+   *  allowed). `docId` is null when sharing a new document was refused. */
+  authError: { docId: string | null; status: 401 | 403; message: string };
+  /** The document named by `docId` could not be opened. The editor shows an empty,
+   *  view-only page. */
+  loadError: { docId: string; status?: number; message: string };
   /** A custom ribbon button emitted an event via `ctx.emit(name, payload)`. */
   custom: { name: string; payload?: unknown };
 }
@@ -203,6 +224,7 @@ type Handler<E extends keyof WordCanvasEventMap> = (data: WordCanvasEventMap[E])
 
 export class WordCanvas {
   private handle: EditorHandle | null = null;
+  private readonly life = new AbortController();
   private readonly ready: Promise<EditorHandle>;
   private readonly handlers = new Map<string, Set<(data: unknown) => void>>();
 
@@ -210,11 +232,14 @@ export class WordCanvas {
     this.ready = new Promise<EditorHandle>((resolve) => {
       const runtime: WordCanvasRuntime = {
         container: opts.container,
+        signal: this.life.signal,
         backendUrl: opts.backendUrl,
+        getAuthToken: opts.getAuthToken,
         // `docId` is the canonical name; fall back to the deprecated `collabId`.
         collabId: opts.docId ?? opts.collabId,
         user: opts.user,
         onShareLink: opts.onShareLink,
+        manageUrl: opts.manageUrl,
         onSave: opts.onSave,
         documentTitle: opts.documentTitle,
         readonly: opts.readonly,
@@ -251,6 +276,7 @@ export class WordCanvas {
       // mountEditorApp then drives the measurable fonts → ready progress.
       opts.onLoadProgress?.({ phase: "bundle", percent: 0, loaded: 0, total: 0 });
       void import("./editorApp").then((m) => {
+        if (this.life.signal.aborted) return;
         opts.onLoadProgress?.({ phase: "bundle", percent: BUNDLE_SHARE, loaded: 0, total: 0 });
         return m.mountEditorApp(runtime);
       });
@@ -419,7 +445,10 @@ export class WordCanvas {
     return this.handle?.getShareLink() ?? null;
   }
 
+  /** Unmount and release everything the editor added to the page. Safe to call at
+   *  any time, including before `whenReady()` resolves (which it then never does). */
   destroy(): void {
+    this.life.abort(); // stops a mount that is still under way
     this.handle?.destroy();
     this.handle = null;
     this.handlers.clear();

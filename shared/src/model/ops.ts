@@ -110,10 +110,18 @@ export type Op =
   | { type: "insertText"; at: DocPosition; text: string; style?: CharStyle }
   | { type: "insertRuns"; at: DocPosition; runs: Run[] }
   | { type: "deleteRange"; blockId: string; start: number; end: number }
-  | { type: "setRuns"; blockId: string; runs: Run[] }
-  | { type: "setParaStyle"; blockId: string; patch: Partial<ParaStyle> }
-  | { type: "splitParagraph"; at: DocPosition; newBlockId: string; newStyle?: ParaStyle; newSdtPath?: string[] }
-  | { type: "mergeParagraphs"; firstBlockId: string }
+  /** Restyle a paragraph by writing its runs. With `range`, only that stretch: this is
+   *  what a restyle becomes when its paragraph has meanwhile been merged. */
+  | { type: "setRuns"; blockId: string; runs: Run[]; range?: { start: number; end: number } }
+  /** `unset` names fields to clear. A patch value of `undefined` clears too, but
+   *  JSON drops it; wireOps() moves those here before an op leaves the process. */
+  | { type: "setParaStyle"; blockId: string; patch: Partial<ParaStyle>; unset?: (keyof ParaStyle)[] }
+  /** `tailAfter` places the new paragraph after that sibling instead of right after the
+   *  first half: undoing a merge puts back a paragraph that was further down. */
+  | { type: "splitParagraph"; at: DocPosition; newBlockId: string; newStyle?: ParaStyle; newSdtPath?: string[]; tailAfter?: string }
+  /** Without `second`, merges whatever paragraph comes next. Commands leave it out;
+   *  completeOp() fills it in before the op is shared. */
+  | { type: "mergeParagraphs"; firstBlockId: string; second?: MergedParagraph }
   | { type: "insertBlock"; index: number; block: Block; where?: Container }
   | { type: "removeBlock"; blockId: string }
   | { type: "setImageProps"; blockId: string; patch: ImagePropsPatch }
@@ -147,6 +155,18 @@ export type Op =
   | { type: "setTocInstruction"; instruction: string | null }
   | { type: "setBookmark"; name: string; range: BookmarkRange | null }
   | { type: "setDocument"; doc: Document };
+
+/** The paragraph a merge does away with. Edits made to it meanwhile can only follow
+ *  its text if the op says where that went. */
+export interface MergedParagraph {
+  blockId: string;
+  /** Where its text starts in the first paragraph (that one's length before). */
+  offset: number;
+  length: number;
+  style: ParaStyle;
+  /** The content controls it was in. */
+  sdtPath?: string[];
+}
 
 /** Page-setup fields of the final section (`doc.section`). Bands are NOT here —
  *  they change through container ops; mid-document sections change through
@@ -634,6 +654,21 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
 
     case "setRuns": {
       const { loc, block } = mustLocate(doc, op.blockId);
+      if (op.range) {
+        const { start, end } = op.range;
+        const runs = insertRunsInRuns(deleteInRuns(block.runs, start, end), start, op.runs);
+        return {
+          doc: replaceParagraphAt(doc, loc, bump(block, runs)),
+          inverse: {
+            type: "setRuns",
+            blockId: block.id,
+            runs: sliceRuns(block.runs, start, end),
+            range: { start, end: start + textOfRuns(op.runs).length },
+          },
+          mapPosition: identity,
+          dirtyBlockIds: [block.id],
+        };
+      }
       return {
         doc: replaceParagraphAt(doc, loc, bump(block, op.runs)),
         inverse: { type: "setRuns", blockId: block.id, runs: block.runs },
@@ -649,9 +684,15 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
         // @ts-expect-error — keyed copy of the previous values for the inverse
         oldPatch[key] = block.style[key];
       }
+      const style = { ...block.style, ...op.patch };
+      for (const key of op.unset ?? []) {
+        // @ts-expect-error — keyed copy of the previous values for the inverse
+        oldPatch[key] = block.style[key];
+        delete style[key];
+      }
       const styled: Paragraph = {
         ...block,
-        style: { ...block.style, ...op.patch },
+        style,
         revision: block.revision + 1,
       };
       return {
@@ -680,35 +721,37 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
         // the original tail's). Absent → the tail belongs to no block control.
         ...(op.newSdtPath?.length ? { sdtPath: op.newSdtPath } : {}),
       };
+      const divided = <T extends Block>(siblings: readonly T[], i: number): (T | Paragraph)[] => {
+        const list: (T | Paragraph)[] = siblings.slice();
+        list[i] = head;
+        const after = op.tailAfter === undefined ? i : siblings.findIndex((b) => b.id === op.tailAfter);
+        list.splice((after < i ? i : after) + 1, 0, tail);
+        return list;
+      };
       let next: Document;
       if (loc.kind === "cell") {
         const table = containerBlocks(doc, loc.where)[loc.bi] as TableBlock;
-        const cellBlocks = table.rows[loc.ri]!.cells[loc.ci]!.blocks.slice();
-        cellBlocks.splice(loc.pi, 1, head, tail);
+        const cellBlocks = divided(table.rows[loc.ri]!.cells[loc.ci]!.blocks, loc.pi);
         next = replaceCellBlocks(doc, loc.where, loc.bi, loc.ri, loc.ci, cellBlocks);
       } else if (loc.kind === "footnote") {
-        const paras = doc.footnotes![loc.noteId]!.slice();
-        paras.splice(loc.pi, 1, head, tail);
+        const paras = divided(doc.footnotes![loc.noteId]!, loc.pi);
         next = { ...doc, footnotes: { ...doc.footnotes, [loc.noteId]: paras } };
       } else if (loc.kind === "endnote") {
-        const paras = doc.endnotes![loc.noteId]!.slice();
-        paras.splice(loc.pi, 1, head, tail);
+        const paras = divided(doc.endnotes![loc.noteId]!, loc.pi);
         next = { ...doc, endnotes: { ...doc.endnotes, [loc.noteId]: paras } };
       } else if (loc.kind === "shape") {
         // Split a paragraph inside a shape's text box body (wps:txbx sub-flow).
         const shape = containerBlocks(doc, loc.where)[loc.bi] as ShapeBlock;
-        const textBlocks = shape.text!.blocks.slice();
-        textBlocks.splice(loc.pi, 1, head, tail);
+        const textBlocks = divided(shape.text!.blocks, loc.pi);
         next = replaceShapeTextBlocks(doc, loc.where, loc.bi, textBlocks);
       } else {
         const where: Container = loc.kind === "band" ? loc.band : "body";
-        const blocks = containerBlocks(doc, where).slice();
-        blocks.splice(loc.bi, 1, head, tail);
+        const blocks = divided(containerBlocks(doc, where), loc.bi);
         next = withContainerBlocks(doc, where, blocks);
       }
       return {
         doc: next,
-        inverse: { type: "mergeParagraphs", firstBlockId: block.id },
+        inverse: { type: "mergeParagraphs", firstBlockId: block.id, second: { blockId: op.newBlockId, offset: op.at.offset, length: textOfRuns(tail.runs).length, style: tail.style, ...(tail.sdtPath ? { sdtPath: tail.sdtPath } : {}) } },
         mapPosition: (p) =>
           p.blockId === block.id && p.offset >= op.at.offset
             ? { blockId: op.newBlockId, offset: p.offset - op.at.offset }
@@ -721,35 +764,53 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       const loc = locateParagraph(doc, op.firstBlockId);
       if (!loc) throw new Error(`paragraph ${op.firstBlockId} not found`);
       const block = paragraphAt(doc, loc);
+      // The named paragraph, even if a concurrent edit put something in between.
+      const indexOfSecond = (siblings: readonly Block[], i: number): number =>
+        op.second ? siblings.findIndex((b) => b.id === op.second!.blockId) : i + 1;
+      let tailAfter: string | undefined;
+      const joined = <T extends Block>(siblings: readonly T[], i: number, merged: T): T[] => {
+        const list = siblings.slice();
+        const j = indexOfSecond(siblings, i);
+        if (j > i + 1) tailAfter = siblings[j - 1]!.id;
+        list[i] = merged;
+        list.splice(j, 1);
+        return list;
+      };
       let nextPara: Paragraph;
       if (loc.kind === "cell") {
         const table = containerBlocks(doc, loc.where)[loc.bi] as TableBlock;
-        const candidate = table.rows[loc.ri]!.cells[loc.ci]!.blocks[loc.pi + 1];
+        const siblings = table.rows[loc.ri]!.cells[loc.ci]!.blocks;
+        const candidate = siblings[indexOfSecond(siblings, loc.pi)];
         if (!candidate || candidate.kind !== "paragraph") {
           throw new Error("mergeParagraphs: no next paragraph in cell");
         }
         nextPara = candidate;
       } else if (loc.kind === "footnote") {
-        const candidate = doc.footnotes![loc.noteId]![loc.pi + 1];
+        const siblings = doc.footnotes![loc.noteId]!;
+        const candidate = siblings[indexOfSecond(siblings, loc.pi)];
         if (!candidate) throw new Error("mergeParagraphs: no next paragraph in footnote");
         nextPara = candidate;
       } else if (loc.kind === "endnote") {
-        const candidate = doc.endnotes![loc.noteId]![loc.pi + 1];
+        const siblings = doc.endnotes![loc.noteId]!;
+        const candidate = siblings[indexOfSecond(siblings, loc.pi)];
         if (!candidate) throw new Error("mergeParagraphs: no next paragraph in endnote");
         nextPara = candidate;
       } else if (loc.kind === "shape") {
         const shape = containerBlocks(doc, loc.where)[loc.bi] as ShapeBlock;
-        const candidate = shape.text!.blocks[loc.pi + 1];
+        const siblings = shape.text!.blocks;
+        const candidate = siblings[indexOfSecond(siblings, loc.pi)];
         if (!candidate) throw new Error("mergeParagraphs: no next paragraph in shape text");
         nextPara = candidate;
       } else {
         const where: Container = loc.kind === "band" ? loc.band : "body";
-        const candidate = containerBlocks(doc, where)[loc.bi + 1];
+        const siblings = containerBlocks(doc, where);
+        const candidate = siblings[indexOfSecond(siblings, loc.bi)];
         if (!candidate || candidate.kind !== "paragraph") {
           throw new Error("mergeParagraphs: no next paragraph");
         }
         nextPara = candidate;
       }
+      if (nextPara.id === block.id) throw new Error("mergeParagraphs: a paragraph can't be merged into itself");
       const headLen = textOfRuns(block.runs).length;
       const merged = bump(
         block,
@@ -758,26 +819,21 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       let next: Document;
       if (loc.kind === "cell") {
         const table = containerBlocks(doc, loc.where)[loc.bi] as TableBlock;
-        const cellBlocks = table.rows[loc.ri]!.cells[loc.ci]!.blocks.slice();
-        cellBlocks.splice(loc.pi, 2, merged);
+        const cellBlocks = joined(table.rows[loc.ri]!.cells[loc.ci]!.blocks, loc.pi, merged);
         next = replaceCellBlocks(doc, loc.where, loc.bi, loc.ri, loc.ci, cellBlocks);
       } else if (loc.kind === "footnote") {
-        const paras = doc.footnotes![loc.noteId]!.slice();
-        paras.splice(loc.pi, 2, merged);
+        const paras = joined(doc.footnotes![loc.noteId]!, loc.pi, merged);
         next = { ...doc, footnotes: { ...doc.footnotes, [loc.noteId]: paras } };
       } else if (loc.kind === "endnote") {
-        const paras = doc.endnotes![loc.noteId]!.slice();
-        paras.splice(loc.pi, 2, merged);
+        const paras = joined(doc.endnotes![loc.noteId]!, loc.pi, merged);
         next = { ...doc, endnotes: { ...doc.endnotes, [loc.noteId]: paras } };
       } else if (loc.kind === "shape") {
         const shape = containerBlocks(doc, loc.where)[loc.bi] as ShapeBlock;
-        const textBlocks = shape.text!.blocks.slice();
-        textBlocks.splice(loc.pi, 2, merged);
+        const textBlocks = joined(shape.text!.blocks, loc.pi, merged);
         next = replaceShapeTextBlocks(doc, loc.where, loc.bi, textBlocks);
       } else {
         const where: Container = loc.kind === "band" ? loc.band : "body";
-        const blocks = containerBlocks(doc, where).slice();
-        blocks.splice(loc.bi, 2, merged);
+        const blocks = joined(containerBlocks(doc, where), loc.bi, merged);
         next = withContainerBlocks(doc, where, blocks);
       }
       return {
@@ -789,6 +845,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
           newStyle: nextPara.style,
           // Restore the merged-away tail's block-level control on undo.
           ...(nextPara.sdtPath?.length ? { newSdtPath: nextPara.sdtPath } : {}),
+          ...(tailAfter !== undefined ? { tailAfter } : {}),
         },
         mapPosition: (p) =>
           p.blockId === nextPara.id ? { blockId: block.id, offset: headLen + p.offset } : p,
@@ -1102,7 +1159,11 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       rows.splice(op.rowIndex, 0, op.row);
       return {
         doc: replaceTable(doc, where, bi, { ...block, rows }),
-        inverse: { type: "removeTableRow", tableId: op.tableId, rowIndex: op.rowIndex },
+        // A table's only row can't be removed as such, so go back to having none.
+        inverse:
+          block.rows.length === 0
+            ? { type: "setTableStructure", tableId: op.tableId, rows: [] }
+            : { type: "removeTableRow", tableId: op.tableId, rowIndex: op.rowIndex },
         mapPosition: identity,
         dirtyBlockIds: [op.tableId],
       };
@@ -1112,6 +1173,8 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       const { where, bi, block } = mustTable(doc, op.tableId);
       const removed = block.rows[op.rowIndex];
       if (!removed) throw new Error("removeTableRow: no such row");
+      // Two people can each delete one of the last two rows.
+      if (block.rows.length === 1) throw new Error("removeTableRow: a table needs a row");
       const rows = block.rows.slice();
       rows.splice(op.rowIndex, 1);
       const removedIds = new Set(removed.cells.flatMap((c) => c.blocks.map((p) => p.id)));

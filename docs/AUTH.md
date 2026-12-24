@@ -1,0 +1,153 @@
+# Who can open a document
+
+The collaboration server has no user accounts. Your app already knows its users, so
+it decides who may open a document and tells the server with a signed token. The
+editor only carries the token across.
+
+```
+ your page ──getAuthToken──▶ your backend ──signs──▶ token
+     │                                                 │
+     └──▶ editor ───────── token ─────────▶ collaboration server ── checks, enforces
+```
+
+## Choose a mode
+
+Set `AUTH_MODE` on the server. In production it won't start until you do.
+
+| `AUTH_MODE` | Who can open a document |
+|---|---|
+| `token` | Whoever your backend signs a token for |
+| `open` | Anyone who knows its id, with full write access, under whatever name they give. For demos and development |
+
+With `token`, also set `AUTH_SECRET` to at least 32 random characters
+(`openssl rand -hex 32`) and give your backend the same value. Keep it off the page.
+
+If the editor runs on another origin than the server, set `CORS_ORIGIN` as well.
+
+## In the page
+
+```js
+new WordCanvas({
+  container,
+  backendUrl: "https://docs.example.com",
+  docId,
+  getAuthToken: async ({ docId, create }) => {
+    const res = await fetch(`/api/doc-token?doc=${docId}&create=${create}`);
+    return res.ok ? res.text() : "";
+  },
+});
+```
+
+The editor calls it when it opens or shares a document, and again before the token
+expires, so tokens can be short-lived without interrupting anyone.
+
+`create: true` means the user is sharing a document that isn't on the server yet,
+under an id the editor just made up. Record who owns it, then sign for `write`.
+
+Events tell your page what happened: `authError` (401: sign in again, 403: no access),
+`loadError`, and `connectionChanged`.
+
+## The token
+
+A standard JWT signed with HS256, so any JWT library can make one.
+
+| Claim | | |
+|---|---|---|
+| `sub` | required | The user's id in your app |
+| `doc` | required | The document id. `"*"` covers every document in the namespace; don't give that to a browser |
+| `role` | required | `read`, `comment` or `write` |
+| `exp` | required | Expiry in seconds since 1970, at most 24 hours ahead. A few minutes is plenty |
+| `name` | | Shown on the caret, comments and history. Or `given_name` and `family_name` |
+| `ns` | | Namespace, if you keep several apps or customers apart on one server |
+
+**Node.js**
+
+```js
+import { createHmac } from "node:crypto";
+
+const enc = (v) => Buffer.from(JSON.stringify(v)).toString("base64url");
+export function docToken(user, docId, role) {
+  const claims = { sub: user.id, name: user.name, doc: docId, role, exp: Math.floor(Date.now() / 1000) + 300 };
+  const data = `${enc({ alg: "HS256", typ: "JWT" })}.${enc(claims)}`;
+  return `${data}.${createHmac("sha256", process.env.AUTH_SECRET).update(data).digest("base64url")}`;
+}
+```
+
+**C#** (`System.IdentityModel.Tokens.Jwt`)
+
+```csharp
+var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(config["AUTH_SECRET"]));
+var token = new JwtSecurityToken(
+    claims: new[] {
+        new Claim("sub", user.Id), new Claim("name", user.Name),
+        new Claim("doc", docId), new Claim("role", "write"),
+    },
+    expires: DateTime.UtcNow.AddMinutes(5),
+    signingCredentials: new SigningCredentials(key, SecurityAlgorithms.HmacSha256));
+return new JwtSecurityTokenHandler().WriteToken(token);
+```
+
+[`examples/embed-auth`](../examples/embed-auth/server.mjs) is a complete host app.
+
+## What each role can do
+
+| | `read` | `comment` | `write` |
+|---|---|---|---|
+| See the document, comments, history; export | ✓ | ✓ | ✓ |
+| Comment, resolve threads; edit and delete own comments | | ✓ | ✓ |
+| Edit; suggest, accept and reject; add images; name and restore versions | | | ✓ |
+| Delete anybody's comments and threads (never reword them) | | | ✓ |
+
+The server enforces these for every request and socket message, and takes the author
+of each edit and comment from the token, whatever the client claims.
+
+**Suggest-only is not enforced by the server.** You can restrict the editor with
+`allowedModes: ["suggest", "view"]`, but a suggested insertion is ordinary text in the
+document until it is accepted, so the server can't tell it from a direct edit. Someone
+with a `write` token and their own client could edit directly.
+
+## Your backend talking to the server
+
+Create an API key in the dashboard and send it as `X-API-Key`. It can upload, read and
+export every document in its namespace, so keep it on your backend. The dashboard's
+own login works the same way.
+
+## Several keys, several apps
+
+`AUTH_KEYS` replaces `AUTH_SECRET` with a list. A token names its key in the `kid`
+header; without one, every key is tried.
+
+```
+AUTH_KEYS=[{"kid":"2026-a","secret":"…"},{"kid":"billing","secret":"…","namespace":"billing"}]
+```
+
+- **To rotate a key**, add the new one, switch your backend to it, and remove the old
+  one after the longest token lifetime.
+- **A `namespace`** is a separate set of documents, images, users, webhooks and API
+  keys. A key pinned to one can never reach another. An unpinned key can reach any
+  namespace its tokens name, so share it with one party only.
+- Dashboard requests act on the namespace in the `X-CW-Namespace` header, or `default`.
+
+To check credentials some other way, start the server from code with your own function:
+
+```ts
+createApp(store, {
+  authorize: async ({ token, docId, headers }) => {
+    const session = await lookUp(token);
+    return session && { namespace: "default", docId: docId!, role: "write", user: session.user };
+  },
+});
+```
+
+## Other things worth setting
+
+- **Download links in webhooks** are signed and expire after 24 hours
+  (`EXPORT_LINK_TTL_MS`). They work without any other credential until then.
+- **`DOCUMENT_RETENTION_DAYS`** deletes documents nobody has touched for that long.
+  Off by default. Use it on an open demo server.
+
+## Switching an existing server to tokens
+
+Existing documents and images stay available in the `default` namespace. Deploy your
+token endpoint and `getAuthToken` first, since an open server ignores tokens; then
+change `AUTH_MODE`. Editors that are open at that moment lose access until reloaded.

@@ -1,22 +1,34 @@
-// One arbiter for the editor's overlapping "surfaces" — floating dialogs (Font,
-// Paragraph, Page Layout, Style Manager, …) and the find/replace bar. Before this
-// each dialog installed its own capture-phase Escape and each surface picked its
-// own z-index, so they stacked and occluded each other with no coordination:
-// opening Manage Styles, then Ctrl+F (the find bar appeared BEHIND it at z-index
-// 10), then Review left three surfaces mutually hiding, and Escape's behavior was
-// ambiguous (critique L1). This module owns z-order, exclusivity, and a single
-// Escape → close-the-topmost, mirroring how ui/contextToolbar arbitrates the
-// floating bars.
+// Arbiter for one editor's overlapping "surfaces" — floating dialogs (Font,
+// Paragraph, Page Layout, Style Manager, …), the find/replace bar, the command
+// palette and the fidelity panel. It owns z-order, dialog exclusivity, and a
+// single Escape → close-the-topmost, so surfaces never occlude each other or
+// fight over Escape.
+//
+// Every editor instance creates its OWN manager and disposes it on destroy():
+// several WordCanvas instances may share a page, and a dialog or Escape in one
+// must not touch another's (#260). Surfaces mount on <body>, outside the editor's
+// root, so an instance recognises its own by asking its manager.
+//
+// Intentionally page-global, and why:
+//   - `live` / `active` below: deciding WHICH instance a key press belongs to is
+//     inherently a page-level question when focus is on <body>. They hold only
+//     references to live managers; no surface state.
+//   - injectCssOnce ids (ui/styles.ts): one shared <style> per page is the point.
+//   - the notice host (app/notice.ts): toasts from all instances share one corner
+//     stack so they don't overlap.
+//   - nextFieldId (ui/inputDialog.ts), shells (ui/dialogShell.ts): element ids must be
+//     unique per page.
 
 export interface ManagedSurface {
   /** The positioned root whose z-index the manager controls (a dialog backdrop
    *  or the find bar). */
   el: HTMLElement;
   /** Close + tear the surface down. Must be idempotent — the manager may call it
-   *  during exclusivity eviction or an Escape. */
+   *  during exclusivity eviction, an Escape, or dispose(). */
   close: () => void;
   /** "dialog" surfaces are mutually exclusive: opening one evicts any other open
-   *  dialog. "overlay" surfaces (the find bar) coexist and simply stack on top. */
+   *  dialog of the same editor. "overlay" surfaces (the find bar) coexist and
+   *  simply stack on top. */
   kind: "dialog" | "overlay";
 }
 
@@ -25,79 +37,112 @@ export interface SurfaceHandle {
   release(): void;
 }
 
+export interface SurfaceManager {
+  /** Register a surface as open. Applies exclusivity + z-order and returns a
+   *  handle the surface releases when it closes. */
+  open(surface: ManagedSurface): SurfaceHandle;
+  /** Whether a page-level key event belongs to this editor: it targets this
+   *  editor (or one of its surfaces), or it targets neither editor and this one
+   *  was used last. Exactly one live manager answers true. */
+  ownsEvent(e: Event): boolean;
+  /** Close every surface and drop all listeners. */
+  dispose(): void;
+}
+
 // Above context menus (1300); below the notice/organize-pages max-z overlays.
 const BASE_Z = 1400;
 const STEP = 10;
 
-const stack: ManagedSurface[] = [];
-let escapeInstalled = false;
-
-/** Re-assign z-index by stack position so the most-recently-opened surface is on
- *  top and Escape/close always targets what the user last summoned. */
-function restack(): void {
-  stack.forEach((s, i) => {
-    s.el.style.zIndex = String(BASE_Z + i * STEP);
-  });
+interface LiveManager {
+  contains(target: EventTarget | null): boolean;
 }
+const live: LiveManager[] = [];
+let active: LiveManager | null = null;
 
-function ensureEscape(): void {
-  if (escapeInstalled) return;
-  escapeInstalled = true;
-  // Capture-phase so it wins over the editor's own key handling, exactly as the
-  // per-dialog handlers used to. Only the TOPMOST surface closes per press.
-  window.addEventListener(
-    "keydown",
-    (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      // A surface torn down without going through its close() (instance teardown
-      // removing body-level panels, a host detaching the node) never releases its
-      // handle. Drop those first, or Escape is swallowed by a detached entry.
-      while (stack.length > 0 && !stack[stack.length - 1]!.el.isConnected) stack.pop();
-      const top = stack[stack.length - 1];
-      if (!top) return;
-      e.preventDefault();
-      e.stopPropagation();
-      top.close();
-    },
-    { capture: true },
-  );
-}
+export function createSurfaceManager(root: HTMLElement, win: EventTarget = window): SurfaceManager {
+  const stack: ManagedSurface[] = [];
+  const ac = new AbortController();
 
-/** Register a surface as open. Applies exclusivity + z-order and returns a handle
- *  the surface releases when it closes. */
-export function openSurface(surface: ManagedSurface): SurfaceHandle {
-  ensureEscape();
-  if (surface.kind === "dialog") {
-    // Only one dialog at a time — evict any others (iterate a copy; close()
-    // releases them, mutating the stack).
-    for (const other of [...stack]) if (other.kind === "dialog") other.close();
-  }
-  stack.push(surface);
-  restack();
-  let released = false;
-  return {
-    release(): void {
-      if (released) return;
-      released = true;
-      const i = stack.indexOf(surface);
-      if (i >= 0) {
-        stack.splice(i, 1);
-        restack();
-      }
+  // A surface torn down without going through its close() (a host detaching the
+  // node) never releases its handle, so ignore those or Escape is swallowed by a
+  // detached entry.
+  const pruneDetached = (): void => {
+    while (stack.length > 0 && !stack[stack.length - 1]!.el.isConnected) stack.pop();
+  };
+
+  const self: LiveManager = {
+    contains: (target) => {
+      const node = target as Node | null;
+      return root.contains(node) || stack.some((s) => s.el.contains(node));
     },
   };
-}
+  live.push(self);
+  active ??= self;
 
-/** Close the topmost managed surface, if any. Returns whether one was closed —
- *  lets a caller (e.g. a global handler) fall through when nothing is open. */
-export function closeTopSurface(): boolean {
-  const top = stack[stack.length - 1];
-  if (!top) return false;
-  top.close();
-  return true;
-}
+  const ownsEvent = (e: Event): boolean => {
+    const owner = live.find((m) => m.contains(e.target)) ?? active;
+    return owner === self;
+  };
 
-/** Whether any managed surface is currently open. */
-export function hasOpenSurface(): boolean {
-  return stack.length > 0;
+  const markActive = (e: Event): void => {
+    if (self.contains(e.target)) active = self;
+  };
+  win.addEventListener("pointerdown", markActive, { capture: true, signal: ac.signal });
+  win.addEventListener("focusin", markActive, { capture: true, signal: ac.signal });
+
+  // Capture-phase so it wins over the editor's own key handling. Only the
+  // TOPMOST surface closes per press.
+  win.addEventListener(
+    "keydown",
+    (ev) => {
+      const e = ev as KeyboardEvent;
+      if (e.key !== "Escape") return;
+      pruneDetached();
+      const top = stack[stack.length - 1];
+      if (!top || !ownsEvent(e)) return;
+      e.preventDefault();
+      // Also keeps it from the other editors' listeners on this same window: once this
+      // surface is gone, they could take the event for theirs.
+      e.stopImmediatePropagation();
+      top.close();
+    },
+    { capture: true, signal: ac.signal },
+  );
+
+  // Re-assign z-index by stack position so the most-recently-opened surface is on
+  // top and Escape always targets what the user last summoned.
+  const restack = (): void => {
+    stack.forEach((s, i) => {
+      s.el.style.zIndex = String(BASE_Z + i * STEP);
+    });
+  };
+
+  return {
+    open(surface) {
+      if (surface.kind === "dialog") {
+        // Iterate a copy: close() releases, mutating the stack.
+        for (const other of [...stack]) if (other.kind === "dialog") other.close();
+      }
+      stack.push(surface);
+      active = self;
+      restack();
+      return {
+        release(): void {
+          const i = stack.indexOf(surface);
+          if (i < 0) return;
+          stack.splice(i, 1);
+          restack();
+        },
+      };
+    },
+    ownsEvent,
+    dispose(): void {
+      ac.abort();
+      for (const s of [...stack]) s.close();
+      stack.length = 0;
+      const i = live.indexOf(self);
+      if (i >= 0) live.splice(i, 1);
+      if (active === self) active = live[live.length - 1] ?? null;
+    },
+  };
 }
