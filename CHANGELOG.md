@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `npx wordcanvas-server`, as a Docker image, or mount it in your own Node app with your own login check.
 - Server: several instances through Redis, images in S3-compatible storage, a trash with restore, usage events
   (`onEvent`), a database `migrate` command, and test and resend for webhooks.
+- `POST /docs` with just an id and a title creates an empty document, so a backend no longer has to build one.
 - [`docs/PROTOCOL.md`](docs/PROTOCOL.md) describes the collaboration protocol, which now has a version. An editor
   that is too old for a server is told so instead of reconnecting forever.
 - **Your app decides who can open a document.** With `AUTH_MODE=token` the server only accepts tokens your

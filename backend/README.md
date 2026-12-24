@@ -74,6 +74,18 @@ ends, which is what you want in tests.
 `startMaintenance(created)` empties the trash and removes unused images every few hours;
 the command line does this for you.
 
+## Create a document
+
+An id of your choosing (a UUID to keep with your own record), a title, and a token or API
+key that allows writing:
+
+```bash
+curl -X POST http://localhost:8787/docs -H "X-API-Key: cwk_…" -H "content-type: application/json" \
+  -d '{ "docId": "7c0e4a52-8f0b-4c39-9d5e-2f6c1f0f7a11", "title": "Offer", "page": "a4" }'
+```
+
+Then open it in the editor with that `docId`. `POST /upload` makes one from a Word file.
+
 ## Namespaces
 
 Each document, user, image, webhook and API key belongs to a namespace, and nothing of

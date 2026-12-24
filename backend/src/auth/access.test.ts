@@ -462,6 +462,28 @@ describe("the trash", () => {
   });
 });
 
+describe("an empty document", () => {
+  it("needs nothing but an id and a title, and can be edited and exported", async () => {
+    const id = randomUUID();
+    const tok = token({ doc: id });
+    expect((await call("POST", "/docs", tok, { docId: id, title: "Offer", page: "a4" })).status).toBe(201);
+    const { doc } = (await (await call("GET", `/docs/${id}/document`, tok)).json()) as { doc: Document };
+    expect(doc.section.pageWidthPx).toBe(794);
+    const p = doc.blocks[0] as Paragraph;
+    await call("POST", `/docs/${id}/changes`, tok, { ...edit(), ops: [{ type: "insertText", at: { blockId: p.id, offset: 0 }, text: "Dear Ada" }] });
+    const now = (await (await call("GET", `/docs/${id}/document`, tok)).json()) as { doc: Document };
+    expect((now.doc.blocks[0] as Paragraph).runs.map((r) => r.text).join("")).toBe("Dear Ada");
+    for (const format of ["docx", "pdf"]) expect((await call("GET", `/docs/${id}/export.${format}`, tok)).status).toBe(200);
+  });
+  it("is not what broken input turns into", async () => {
+    const id = randomUUID();
+    for (const snapshot of [{}, { doc: {} }, { version: 1, doc: { blocks: "x" } }]) {
+      expect((await call("POST", "/docs", token({ doc: id }), { docId: id, snapshot })).status).toBe(400);
+    }
+    expect((await call("GET", `/docs/${id}`, token({ doc: id }))).status).toBe(404);
+  });
+});
+
 describe("events", () => {
   it("tell who had what open, for how long, and what was made", async () => {
     const id = randomUUID();

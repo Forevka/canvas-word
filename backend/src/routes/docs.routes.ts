@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import {
+  blankDocument,
   DOCX_MIME,
   PDF_MIME,
   serializeDocument,
@@ -33,11 +34,12 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
     {
       schema: {
         tags: ["docs"],
-        summary: "Create a document from a base snapshot",
+        summary: "Create a document, empty or from a snapshot",
         description:
           "Mints a new document id (server-side UUID) and stores the snapshot as version 0. Body is " +
-          "either a bare SerializedDocument, or { snapshot, docId?, title?, createdBy?, user?, fontsConfig? }. docId " +
-          "lets the caller choose the id (409 if taken); a document token must grant write on it. The " +
+          "either a bare SerializedDocument, or { snapshot?, page?, docId?, title?, createdBy?, user?, fontsConfig? }. docId " +
+          "lets the caller choose the id (409 if taken); a document token must grant write on it. Without a snapshot the document is one empty " +
+          "page, \"letter\" (default) or \"a4\". The " +
           "fontsConfig (custom families with face URLs + sizing) is saved so server-side export embeds them.",
         body: { type: "object", additionalProperties: true },
         response: {
@@ -56,15 +58,17 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
     async (req, reply) => {
       const body = req.body as
         | SerializedDocument
-        | { snapshot: SerializedDocument; docId?: string; title?: string; createdBy?: string; user?: UserInfo; fontsConfig?: ResolvedFontsConfig };
-      const wrapped = !!body && typeof body === "object" && "snapshot" in body;
-      const snapshot = (wrapped ? body.snapshot : body) as SerializedDocument;
+        | { snapshot?: SerializedDocument; page?: string; docId?: string; title?: string; createdBy?: string; user?: UserInfo; fontsConfig?: ResolvedFontsConfig };
+      if (!body || typeof body !== "object") return reply.code(400).send({ error: "send a JSON object" });
+      const wrapped = !("doc" in body);
+      const snapshot = wrapped ? (body.snapshot ?? serializeDocument(blankDocument(body.page === "a4" ? "a4" : "letter"))) : body;
       const docId = wrapped ? body.docId : undefined;
       if (docId !== undefined && !UUID.test(docId)) return reply.code(400).send({ error: "docId must be a UUID" });
       const title = wrapped && typeof body.title === "string" ? body.title.trim().slice(0, 500) : "";
       const p = await access.resolveRequest(req, docId ?? null);
       if (!p) return reply.code(401).send({ error: "missing or invalid credentials" });
       if ((p.docId !== "*" && p.docId !== docId) || !allows(p, "write")) return reply.code(403).send({ error: "not allowed" });
+      if (!Array.isArray(snapshot.doc?.blocks) || !snapshot.doc.section) return reply.code(400).send({ error: "the snapshot holds no document" });
       const store = rootStore.scoped(p.namespace);
       const user = p.user ?? (wrapped ? body.user : undefined);
       const createdBy = p.user?.id ?? (wrapped ? body.createdBy : undefined);
