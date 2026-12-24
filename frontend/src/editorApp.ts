@@ -22,7 +22,7 @@ import { ensureWordCanvasStyles } from "./ui/styles";
 import { showContextMenu, type MenuEntry } from "./ui/contextMenu";
 import { createFloatingFormatBar } from "./ui/floatingFormatBar";
 import { createContextToolbarManager } from "./ui/contextToolbar";
-import { openSurface, type SurfaceHandle } from "./ui/surfaceManager";
+import { createSurfaceManager, type SurfaceHandle } from "./ui/surfaceManager";
 import { showInputDialog } from "./ui/inputDialog";
 import { showSettingsDialog, type SettingsGroup } from "./ui/settingsDialog";
 import { readPref, writePref } from "./ui/prefs";
@@ -217,6 +217,9 @@ export async function mountEditorApp(runtime: WordCanvasRuntime): Promise<void> 
   // page-setup, the colour <input>) are tracked in `detachables` — destroy()
   // aborts the signal and removes them, so nothing leaks outside shell.root.
   const teardown = new AbortController();
+  // This instance's dialogs/overlays and its Escape handling (never shared with
+  // another editor on the page). Also decides which editor owns a page-level key.
+  const surfaces = createSurfaceManager(shell.root);
   const detachables: Element[] = [];
   // Container-width compact ribbon observer (assigned in the ribbon block below).
   let compactRO: ResizeObserver | null = null;
@@ -306,12 +309,12 @@ export async function mountEditorApp(runtime: WordCanvasRuntime): Promise<void> 
   window.addEventListener(
     "keydown",
     (e) => {
-      if (!(e.ctrlKey || e.metaKey) || e.altKey || !keyMatches("/", e)) return;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || !keyMatches("/", e) || !surfaces.ownsEvent(e)) return;
       e.preventDefault();
       const cmds = (runtime.commands ?? [])
         .filter((c) => c.keybinding && c.label)
         .map((c) => ({ chord: (Array.isArray(c.keybinding) ? c.keybinding[0] : c.keybinding) as string, label: c.label as string }));
-      showShortcutsCheatsheet(cmds.length ? [{ title: "Commands", items: cmds }] : []);
+      showShortcutsCheatsheet(surfaces, cmds.length ? [{ title: "Commands", items: cmds }] : []);
     },
     { signal: teardown.signal },
   );
@@ -328,6 +331,31 @@ const readonly = runtime.readonly ?? false;
 // Join an existing session only makes sense online.
 let collabId: string | null = online ? (runtime.collabId ?? null) : null;
 let shareLink: string | null = null;
+// The host page's address bar belongs to the host: with `manageUrl: false` the
+// editor never writes to it. By default a share is reflected as ?collab=<id> so a
+// reload re-joins.
+const setCollabParam = (docId: string | null): void => {
+  if (runtime.manageUrl === false) return;
+  try {
+    const u = new URL(location.href);
+    if (docId === null && !u.searchParams.has("collab")) return;
+    if (docId === null) u.searchParams.delete("collab");
+    else u.searchParams.set("collab", docId);
+    history.replaceState(null, "", u.toString());
+  } catch {
+    /* best-effort: the host may forbid history access (sandboxed frame) */
+  }
+};
+/** The current page's URL with ?collab=<id>. */
+const collabUrl = (docId: string): string => {
+  try {
+    const u = new URL(location.href);
+    u.searchParams.set("collab", docId);
+    return u.toString();
+  } catch {
+    return `${location.origin}${location.pathname}?collab=${docId}`;
+  }
+};
 
 const reportImport = (r: ImportResult, ms: number): void => {
   console.log(`[docx-import] blocks=${r.doc.blocks.length} warnings=${r.warnings.length} total=${ms.toFixed(1)}ms`);
@@ -351,9 +379,10 @@ if (collabId !== null && BACKEND_HTTP) {
     const loaded = await loadCollabDocument(BACKEND_HTTP, collabId);
     collabVersion = loaded.version;
     doc = loaded.doc;
-    // We joined an existing session: the URL in the address bar IS the share
-    // link, so the Share button reveals it instead of re-publishing.
-    shareLink = location.href;
+    // We joined an existing session: the Share button reveals this link instead
+    // of re-publishing. The address bar already is the link, unless the host
+    // manages its own URLs.
+    shareLink = runtime.manageUrl === false ? collabUrl(collabId) : location.href;
     console.log(`[collab] loaded ${collabId} at v${collabVersion}`);
   } catch (e) {
     // Dead/invalid link — don't hang the whole load. Drop collab state, strip
@@ -362,13 +391,7 @@ if (collabId !== null && BACKEND_HTTP) {
     showNotice(`Could not open the shared document: ${e instanceof Error ? e.message : String(e)}`, "warning");
     collabId = null;
     shareLink = null;
-    try {
-      const u = new URL(location.href);
-      u.searchParams.delete("collab");
-      history.replaceState(null, "", u.toString());
-    } catch {
-      /* ignore URL errors */
-    }
+    setCollabParam(null);
     doc = sampleDoc();
   } finally {
     busy.done();
@@ -487,6 +510,7 @@ const runRegisteredCommand = (id: string): boolean => {
 // option hook so both surfaces share one implementation.
 let openShapeSizePosition: () => void = () => {};
 const editorOpts = {
+  surfaces,
   engine,
   paintOptions: { fontRegistry },
   readonly,
@@ -736,16 +760,8 @@ const goOnlineWithCurrentDoc = async (): Promise<string> => {
   collabId = docId;
   collabVersion = 0;
   sync = connectSync(docId, 0);
-  // Reflect in the address bar so a reload re-joins (best-effort; harmless if the
-  // host controls routing differently).
-  try {
-    const u = new URL(location.href);
-    u.searchParams.set("collab", docId);
-    history.replaceState(null, "", u.toString());
-    shareLink = u.toString();
-  } catch {
-    shareLink = `${location.origin}${location.pathname}?collab=${docId}`;
-  }
+  shareLink = collabUrl(docId);
+  setCollabParam(docId);
   console.log(`[collab] published, sharing ${docId}`);
   runtime.onEvent?.({ type: "shared", docId, url: shareLink });
   surfaceShareLink(shareLink, docId);
@@ -789,15 +805,7 @@ const detachCollabSession = (): void => {
   collabId = null;
   shareLink = null;
   collabVersion = 0;
-  try {
-    const u = new URL(location.href);
-    if (u.searchParams.has("collab")) {
-      u.searchParams.delete("collab");
-      history.replaceState(null, "", u.toString());
-    }
-  } catch {
-    /* ignore URL errors */
-  }
+  setCollabParam(null);
 };
 
 // Programmatic document swap (the builder / data-binding path): same teardown
@@ -1703,6 +1711,7 @@ if (toolbar) {
   const openFontDialog = (): void => {
     const f = editor.currentFormat();
     showFontDialog({
+      surfaces,
       initial: {
         underline: f.underline,
         underlineStyle: f.underlineStyle,
@@ -1891,7 +1900,7 @@ if (toolbar) {
       });
     }
     if (appearance.length > 0) groups.push({ title: "Appearance", rows: appearance });
-    showSettingsDialog({ groups });
+    showSettingsDialog({ surfaces, groups });
   };
   // Every row is individually gated, so "enabled" alone can still leave nothing to
   // show — with the Theme row held back by THEME_UI_READY, `settings.chrome: false`
@@ -2116,6 +2125,7 @@ if (toolbar) {
         adjustRightInd: ps.adjustRightInd ?? false,
       },
       {
+        surfaces,
         apply: (patch) => {
           editor.dispatch(setParaProps(patch));
           editor.focus();
@@ -2172,7 +2182,7 @@ if (toolbar) {
   openShapeSizePosition = (): void => {
     if (sizePosDlg) { sizePosDlg.close(); sizePosDlg = null; return; }
     if (!editor.getSelectedShape()) return;
-    sizePosDlg = showShapeSizePosition({ editor, onClose: () => { sizePosDlg = null; } });
+    sizePosDlg = showShapeSizePosition({ surfaces, editor, onClose: () => { sizePosDlg = null; } });
   };
   // "Show only styles in use" filter. Since import now keeps every defined style
   // (so authored styles round-trip), a heavy imported doc can crowd the gallery —
@@ -2229,6 +2239,7 @@ if (toolbar) {
   const openStyleManager = (sel?: { kind: "paragraph" | "character"; id: string }): void => {
     if (styleMgr) { styleMgr.refresh(); return; }
     styleMgr = showStyleManager({
+      surfaces,
       editor,
       ...(sel ? { initialSelection: sel } : {}),
       onClose: () => { styleMgr = null; },
@@ -2519,6 +2530,7 @@ if (toolbar) {
   });
   btn(ICONS.sdtDropdown, "Drop-down list content control", () => {
     showInputDialog({
+      surfaces,
       title: "Drop-down list",
       label: "List items (comma-separated)",
       initial: "Yes, No, N/A",
@@ -2561,13 +2573,14 @@ if (toolbar) {
   group(layout, "Page Setup");
   btn(ICONS.pageSetup, "Page layout (size, orientation, margins, columns, header/footer distance, page color & borders — applies to the caret's section)", () => {
     if (pageLayoutDlg) { pageLayoutDlg.close(); pageLayoutDlg = null; return; }
-    pageLayoutDlg = showPageLayout({ editor, onClose: () => { pageLayoutDlg = null; } });
+    pageLayoutDlg = showPageLayout({ surfaces, editor, onClose: () => { pageLayoutDlg = null; } });
   });
   if (config.organizePages) {
     group(layout, "Pages");
     btn(ICONS.organizePages, "Organize pages — drag page thumbnails to reorder whole sections (never splits content)", () => {
       if (organizeDlg) { organizeDlg.close(); organizeDlg = null; return; }
       organizeDlg = showOrganizePages({
+        surfaces,
         editor,
         fontRegistry,
         theme: config.theme,
@@ -2853,7 +2866,7 @@ if (toolbar) {
     document.body.append(panel);
     fidelityPanelEl = panel;
     fidelityBtn.setAttribute("aria-expanded", "true");
-    fidelitySurface = openSurface({ el: panel, close: closeFidelityPanel, kind: "overlay" });
+    fidelitySurface = surfaces.open({ el: panel, close: closeFidelityPanel, kind: "overlay" });
     // Deferred a tick so the opening click doesn't immediately self-close.
     fidelityOutside = (e: MouseEvent): void => {
       const t = e.target as Node;
@@ -2966,7 +2979,7 @@ if (toolbar) {
   window.addEventListener(
     "keydown",
     (e) => {
-      if (!(e.ctrlKey || e.metaKey) || e.altKey || !keyMatches("s", e)) return;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || !keyMatches("s", e) || !surfaces.ownsEvent(e)) return;
       e.preventDefault(); // suppress the browser Save-Page dialog in every mode
       void triggerSave();
     },
@@ -3197,7 +3210,7 @@ if (toolbar) {
 
     const openOrganize = (): void => {
       if (organizeDlg) { organizeDlg.close(); organizeDlg = null; return; }
-      organizeDlg = showOrganizePages({ editor, fontRegistry, theme: config.theme, onClose: () => { organizeDlg = null; } });
+      organizeDlg = showOrganizePages({ surfaces, editor, fontRegistry, theme: config.theme, onClose: () => { organizeDlg = null; } });
     };
 
     // Objects tab: images / shapes / tables / equations, click to reveal.
@@ -3349,6 +3362,7 @@ if (toolbar) {
 
       const renameStyle = (styleId: string, currentName: string): void => {
         showInputDialog({
+          surfaces,
           title: "Rename style", label: "Style name", initial: currentName, okLabel: "Rename",
           validate: (v) => (v.trim() === "" ? "Enter a name." : null),
           onSubmit: (next) => { if (next.trim() !== currentName) editor.dispatch(renameNamedStyle(styleId, next.trim())); editor.focus(); buildStyles(); },
@@ -3691,6 +3705,7 @@ if (toolbar) {
         };
         const renameB = iconBtn("✎", "Rename bookmark", () => {
           showInputDialog({
+            surfaces,
             title: "Rename bookmark",
             label: "Bookmark name",
             initial: name,
@@ -3713,6 +3728,7 @@ if (toolbar) {
 
     addBtn.addEventListener("click", () => {
       showInputDialog({
+        surfaces,
         title: "Add bookmark",
         label: "Bookmark name",
         placeholder: "e.g. Introduction",
@@ -4440,7 +4456,7 @@ if (toolbar) {
   };
   collapseBtn.addEventListener("click", () => setCollapsed(!toolbar.classList.contains("collapsed")));
   window.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key === "F1") {
+    if ((e.ctrlKey || e.metaKey) && e.key === "F1" && surfaces.ownsEvent(e)) {
       e.preventDefault();
       setCollapsed(!toolbar.classList.contains("collapsed"));
     }
@@ -4686,9 +4702,9 @@ if (toolbar) {
   window.addEventListener(
     "keydown",
     (e) => {
-      if (!(e.ctrlKey || e.metaKey) || e.altKey || !keyMatches("k", e)) return;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || !keyMatches("k", e) || !surfaces.ownsEvent(e)) return;
       e.preventDefault();
-      showCommandPalette(gatherPaletteCommands());
+      showCommandPalette(gatherPaletteCommands(), surfaces);
     },
     { signal: teardown.signal },
   );
@@ -4766,7 +4782,7 @@ if (toolbar) {
         { kind: "item", label: "Table of contents", onClick: () => editor.dispatch(insertTocCmd()) },
         { kind: "item", label: "Footnote", onClick: () => editor.dispatch(insertFootnoteCmd()) },
         { kind: "sep" },
-        { kind: "item", label: "More commands…", onClick: () => showCommandPalette(gatherPaletteCommands()) },
+        { kind: "item", label: "More commands…", onClick: () => showCommandPalette(gatherPaletteCommands(), surfaces) },
       ];
       showContextMenu(r.left, r.bottom + 2, entries);
     });
@@ -4777,7 +4793,7 @@ if (toolbar) {
     moreBtn.title = "More commands (Ctrl+K)";
     moreBtn.setAttribute("aria-label", "More commands");
     moreBtn.addEventListener("mousedown", (ev) => ev.preventDefault());
-    moreBtn.addEventListener("click", () => showCommandPalette(gatherPaletteCommands()));
+    moreBtn.addEventListener("click", () => showCommandPalette(gatherPaletteCommands(), surfaces));
     bar.appendChild(moreBtn);
 
     identRow.insertBefore(bar, headerReview); // between quick-access and the mode controls
@@ -5698,7 +5714,7 @@ if (!readonly) {
     reSearch();
     // Register with the surface manager so the bar stacks ABOVE any open dialog
     // (it used to be z-index 10, behind them) and shares the one Escape handler.
-    if (!wasOpen) findSurface = openSurface({ el: bar, close, kind: "overlay" });
+    if (!wasOpen) findSurface = surfaces.open({ el: bar, close, kind: "overlay" });
   };
 
   findInput.addEventListener("input", reSearch);
@@ -5711,7 +5727,7 @@ if (!readonly) {
     ev.stopPropagation(); // typing in the bar never reaches the editor keymap
   });
   window.addEventListener("keydown", (ev) => {
-    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && keyMatches("f", ev)) { // !altKey: AltGr is Ctrl+Alt
+    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && keyMatches("f", ev) && surfaces.ownsEvent(ev)) { // !altKey: AltGr is Ctrl+Alt
       ev.preventDefault();
       openFind();
     }
@@ -5762,6 +5778,7 @@ const handle: EditorHandle = {
     closeDevPanel(); // remove the floating inspector (body-level) if it's open
     unregisterMediaRetention(); // deliberately no eviction — see registerMediaRetention
     teardown.abort(); // drop every global window/document listener this instance added
+    surfaces.dispose(); // close open dialogs/overlays and drop their Escape listener
     compactRO?.disconnect(); // ResizeObserver isn't signal-aware — stop it explicitly
     for (const el of detachables) el.remove(); // body-level floats (find bar, image bar, …)
     sync?.destroy();

@@ -6,8 +6,11 @@
 import type { CharStyle, FieldSpec, IfOp, PageNumFmt, Run } from "@cw/shared";
 import { evaluateIf, formatFieldDate } from "@cw/shared";
 import { createDialogShell } from "./dialogShell";
+import type { SurfaceManager } from "./surfaceManager";
 
 export interface FieldConstructorOptions {
+  /** The owning editor's surface manager. */
+  surfaces: SurfaceManager;
   /** Pre-fill for editing an existing field; omit to insert a new one. */
   initial?: FieldSpec;
   /** Bookmark names in the document — the targets a REF/PAGEREF can point at. When
@@ -106,6 +109,7 @@ export function showFieldConstructor(opts: FieldConstructorOptions): FieldConstr
   const editing = opts.initial !== undefined;
 
   const shell = createDialogShell({
+    surfaces: opts.surfaces,
     prefix: "cw-fc",
     cssId: "cw-fc-styles",
     css: CSS,

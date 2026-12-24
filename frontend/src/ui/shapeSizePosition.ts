@@ -13,6 +13,7 @@ import type { ShapeBlock, ShapePropsPatch } from "@cw/shared";
 import { setShapeProps } from "../editor/commands";
 import { normalizeDeg } from "../input/objectController";
 import { createDialogShell } from "./dialogShell";
+import type { SurfaceManager } from "./surfaceManager";
 import { formatUnit, unitToPx, type LengthUnit } from "./units";
 
 /** The slice of the editor the dialog needs (the full Editor satisfies it). */
@@ -24,6 +25,8 @@ export interface ShapeSizePositionEditor {
 }
 
 export interface ShapeSizePositionOptions {
+  /** The owning editor's surface manager. */
+  surfaces: SurfaceManager;
   editor: ShapeSizePositionEditor;
   onClose?: () => void;
 }
@@ -133,6 +136,7 @@ export function showShapeSizePosition(opts: ShapeSizePositionOptions): ShapeSize
   unitWrap.append(el("span", undefined, "Units"), unitSel);
 
   const shell = createDialogShell({
+    surfaces: opts.surfaces,
     prefix: "cw-sp",
     cssId: "cw-sp-styles",
     css: CSS,

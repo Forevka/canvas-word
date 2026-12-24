@@ -6,6 +6,7 @@
 // rules) that a prompt() can neither enforce nor explain.
 
 import { createDialogShell } from "./dialogShell";
+import type { SurfaceManager } from "./surfaceManager";
 
 const CSS = `
 .cw-input-backdrop{position:fixed;inset:0;z-index:1100;background:rgba(20,22,26,.32);}
@@ -35,6 +36,8 @@ const CSS = `
 `;
 
 export interface InputDialogOptions {
+  /** The owning editor's surface manager. */
+  surfaces: SurfaceManager;
   title: string;
   label: string;
   initial?: string;
@@ -53,7 +56,7 @@ let nextFieldId = 0;
 /** Show the input dialog. Non-blocking (unlike prompt): the caller supplies an
  *  onSubmit callback. */
 export function showInputDialog(o: InputDialogOptions): void {
-  const shell = createDialogShell({ prefix: "cw-input", cssId: "cw-input-styles", css: CSS, title: o.title });
+  const shell = createDialogShell({ surfaces: o.surfaces, prefix: "cw-input", cssId: "cw-input-styles", css: CSS, title: o.title });
 
   const label = document.createElement("label");
   label.textContent = o.label;

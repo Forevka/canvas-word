@@ -98,7 +98,9 @@
     "build:node": "node scripts/build-node.mjs",
     "build:node:watch": "node scripts/build-node.mjs --watch",
     "build:dist": "npm run build:lib && npm run build:node",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && npm run api:check",
+    "api:check": "node scripts/api-surface.mjs",
+    "api:update": "node scripts/api-surface.mjs --update",
     "test": "vitest run",
     "prepublishOnly": "npm run typecheck && npm run build:dist"
   },

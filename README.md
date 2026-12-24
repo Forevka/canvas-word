@@ -308,6 +308,11 @@ responsive ribbon).
 | Scroll-jump to page 550 | settles < 10 ms, 4 live canvases |
 | Break-rule audit over 1107 pages | 0 orphan / 0 widow / 0 keep-with-next violations |
 
+## Embedding
+
+[docs/EMBEDDING.md](./docs/EMBEDDING.md) covers mounting the editor in your app, the
+offline and self-hosted modes, and what the package guarantees.
+
 ## Getting started
 
 npm-workspace monorepo; run everything from the repo root.

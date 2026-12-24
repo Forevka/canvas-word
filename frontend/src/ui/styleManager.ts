@@ -17,6 +17,7 @@ import type { Command } from "../editor/state";
 import { deleteListDefinition, deleteNamedStyle, deleteTableStyle, mergeDuplicateStyles, setDefaultStyle, upsertListDefinition, upsertNamedStyle, upsertTableStyle, type NamedStyleSpec } from "../editor/commands";
 import { showContextMenu, type MenuEntry } from "./contextMenu";
 import { createDialogShell } from "./dialogShell";
+import type { SurfaceManager } from "./surfaceManager";
 import { mountTextStyleEditor, type StyleEditorController } from "./styleEditorText";
 import { mountListStyleEditor, type ListStyleController } from "./styleEditorList";
 import { mountTableStyleEditor, type TableStyleController } from "./styleEditorTable";
@@ -33,6 +34,8 @@ export interface StyleManagerEditor {
 }
 
 export interface StyleManagerOptions {
+  /** The owning editor's surface manager. */
+  surfaces: SurfaceManager;
   editor: StyleManagerEditor;
   /** Select this style when the dialog opens. */
   initialSelection?: { kind: StyleKind; id: string };
@@ -109,6 +112,7 @@ export function showStyleManager(opts: StyleManagerOptions): StyleManagerHandle 
 
   // ---- DOM scaffold ---------------------------------------------------------
   const shell = createDialogShell({
+    surfaces: opts.surfaces,
     prefix: "cw-sm",
     cssId: "cw-sm-styles",
     css: CSS,

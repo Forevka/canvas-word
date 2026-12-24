@@ -10,6 +10,7 @@
 // rebuilds from the new layout, so the overlay always shows committed state.
 
 import { createDialogShell } from "./dialogShell";
+import type { SurfaceManager } from "./surfaceManager";
 import { createPaintLayer, type PaintScheduler } from "../paint/renderer";
 import { computePageGroups, type PageGroup } from "../layout/pageGroups";
 import { deletePageGroupCmd, pinPageBreakBeforeCmd, reorderPageGroupCmd } from "../editor/commands";
@@ -29,6 +30,8 @@ export interface OrganizePagesEditor {
 }
 
 export interface OrganizePagesOptions {
+  /** The owning editor's surface manager. */
+  surfaces: SurfaceManager;
   editor: OrganizePagesEditor;
   /** This editor instance's font registry, so thumbnails render with its fonts. */
   fontRegistry?: CustomFontRegistry;
@@ -89,6 +92,7 @@ const CSS = `
 export function showOrganizePages(opts: OrganizePagesOptions): OrganizePagesHandle {
   const { editor } = opts;
   const shell = createDialogShell({
+    surfaces: opts.surfaces,
     prefix: "cw-orgpg",
     cssId: "cw-orgpg-css",
     css: CSS,

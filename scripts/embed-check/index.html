@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>embed check</title>
+    <style>
+      body { margin: 0 }
+      .host { position: relative; width: 1200px; height: 700px }
+    </style>
+    <!-- No bundler: the package has no dependencies, so an import map is enough. -->
+    <script type="importmap">{ "imports": { "@forevka/wordcanvas": "/node_modules/@forevka/wordcanvas/dist-lib/wordcanvas.js" } }</script>
+  </head>
+  <body>
+    <div id="a" class="host"></div>
+    <div id="b" class="host"></div>
+    <script type="module">
+      import { WordCanvas } from "@forevka/wordcanvas";
+      window.WordCanvas = WordCanvas;
+      window.loaded = true;
+    </script>
+  </body>
+</html>

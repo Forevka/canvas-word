@@ -8,6 +8,7 @@
 
 import type { Block, SdtProps } from "@cw/shared";
 import { createDialogShell } from "./dialogShell";
+import type { SurfaceManager } from "./surfaceManager";
 
 export interface SdtInspectorData {
   id: string;
@@ -27,6 +28,8 @@ export interface SdtInspectorEditor {
 }
 
 export interface SdtInspectorOptions {
+  /** The owning editor's surface manager. */
+  surfaces: SurfaceManager;
   /** When false the content is shown read-only (locked controls, or hosts the
    *  replace command can't restructure). */
   editable?: boolean;
@@ -101,7 +104,7 @@ const SDT_CSS = `
 
 export function showSdtInspector(
   data: SdtInspectorData,
-  opts: SdtInspectorOptions = {},
+  opts: SdtInspectorOptions,
 ): SdtInspectorHandle {
   const { props } = data;
   const editable =
@@ -113,6 +116,7 @@ export function showSdtInspector(
   badge.className = "cw-sdt-badge";
   badge.textContent = SDT_TYPE_LABEL[props.type];
   const shell = createDialogShell({
+    surfaces: opts.surfaces,
     prefix: "cw-sdt",
     cssId: "cw-sdt-styles",
     css: SDT_CSS,

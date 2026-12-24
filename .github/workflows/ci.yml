@@ -66,3 +66,27 @@ jobs:
 
       - name: Validate the exported .docx against the OOXML schema (Open XML SDK)
         run: dotnet run -c Release --project tools/OoxmlValidate -- "${{ runner.temp }}/showcase.docx"
+
+  # The embed contract (docs/EMBEDDING.md): install the packed npm tarball in an
+  # empty project and drive it in a browser with outside network access blocked.
+  embed-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build the package
+        run: npm run build:dist --workspace @forevka/wordcanvas
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Check the packed package
+        run: npm run check:embed

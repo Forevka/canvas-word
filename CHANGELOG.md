@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Embed contract, checked in CI.** [`docs/EMBEDDING.md`](docs/EMBEDDING.md) states what embedders can
+  rely on. A new CI job installs the packed npm tarball in an empty project, blocks all outside network
+  access, and checks mounting, typing, DOCX/PDF export, two editors on one page and teardown, along with
+  the empty dependency list and a download-size budget.
+- **`manageUrl: false`** stops the editor from reflecting a share in the host page's address bar.
+- Public API snapshot (`frontend/api-surface.txt`), verified by `npm run typecheck`.
+
+### Fixed
+- **Several editors on one page no longer interfere with each other (#260).** Dialogs, the command palette,
+  Escape and the page-level shortcuts (Ctrl+S/F/K, Ctrl+/, Ctrl+F1) now belong to one editor; before, a
+  dialog in one editor closed another's, and a shortcut fired in all of them.
+- **Published typings were missing documented API.** The options `commands`, `contextToolbars`,
+  `floatingToolbar`, `cjk`, `develop` and `organizePages`, the function `registerBlockType`, and the handle
+  methods `runCommand`, `setCustomBlockData`, `setDecorations`, `clearDecorations` and
+  `invalidateDecorations` can now be used from TypeScript.
+- **`destroy()` before the editor finished loading** now cancels the mount. It used to be ignored, leaving
+  an orphaned editor (React StrictMode).
+
 ### Changed
 - **Inspector information architecture: collapsible sections, live summaries, and a scope breadcrumb
   (Move 2).** With all four section families present the panel could get long, so it is now structured:

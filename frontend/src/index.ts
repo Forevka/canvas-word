@@ -2,6 +2,7 @@
 // One-way data flow: input -> command -> transaction -> applyOp* -> new state
 // -> incremental layout -> paint + caret + proxy reposition (same frame).
 
+import { createSurfaceManager, type SurfaceManager } from "./ui/surfaceManager";
 import type { Block, CharStyle, Document, EmphasisMark, ImageBlock, ParaStyle, ShapeBlock, ShapePreset, TableBlock, UnderlineStyle } from "@cw/shared";
 import { BAND_CONTAINERS, defaultStylesheet, parseTocInstruction, styleById, styleType } from "@cw/shared";
 import type { BookmarkRange, DocPosition, DocSelection, UserInfo } from "@cw/shared";
@@ -515,6 +516,9 @@ export interface Editor {
 }
 
 export interface EditorOptions {
+  /** Shared dialog/overlay arbiter of the owning editor. A bare createEditor()
+   *  makes (and disposes) its own. */
+  surfaces?: SurfaceManager;
   /** Reuse a pre-warmed layout engine (its caches) instead of a fresh one. */
   engine?: LayoutEngine;
   /** Fires after any selection or document change (toolbar sync). */
@@ -667,6 +671,7 @@ export function createEditor(
   options: EditorOptions = {},
 ): Editor {
   const engine = options.engine ?? createLayoutEngine();
+  const surfaces = options.surfaces ?? createSurfaceManager(container);
   // Editor mode. "view" short-circuits the mutation pipeline (commit/undo/redo)
   // so the document can be read/selected/copied but never authored; remote ops
   // bypass it. "suggest" routes edits through the review interceptor. `readonly`
@@ -674,6 +679,8 @@ export function createEditor(
   // the mutation gates below check `mode` so a runtime switch to view is honored.
   let mode: EditMode = options.mode ?? (options.readonly ? "view" : "edit");
   const allowedModes = options.allowedModes;
+  // Editors nested in this one (previews, style samples) share its surfaces.
+  const makeChildEditor: typeof createEditor = (host, childDoc, o) => createEditor(host, childDoc, { ...o, surfaces });
   const readonly = mode === "view";
   // Multiplicative zoom step (toolbar +/- and Ctrl+wheel) — per-instance.
   const zoomStep = options.behavior?.zoomStep ?? ZOOM_STEP;
@@ -2922,7 +2929,7 @@ export function createEditor(
     sdtInspector?.close();
     // A child document sharing this editor's live styles renders the preview and
     // hosts the canvas-native editor; Save reads the edited blocks straight back.
-    const child = createChildDocument({ getStyleContext, makeEditor: createEditor });
+    const child = createChildDocument({ getStyleContext, makeEditor: makeChildEditor });
     const commit = (blocks: Block[]): boolean => {
       const before = doc;
       const ranges = findSdtRanges(doc, id);
@@ -2950,6 +2957,7 @@ export function createEditor(
     // can't yield a second copy of the SDT. The commit re-wraps it.
     const editBlocks = stripSdtMarker(data.blocks, id);
     sdtInspector = showSdtInspector(data, {
+      surfaces,
       editable,
       // Images only round-trip through the block-level (whole-span) commit path.
       allowImages: editable && data.blockLevel,
@@ -2986,8 +2994,9 @@ export function createEditor(
   const openFieldConstructor = (
     config: Pick<Parameters<typeof showFieldConstructor>[0], "initial" | "baseStyle" | "onApply">,
   ): void => {
-    const child = createChildDocument({ getStyleContext, makeEditor: createEditor });
+    const child = createChildDocument({ getStyleContext, makeEditor: makeChildEditor });
     showFieldConstructor({
+      surfaces,
       ...config,
       bookmarks: Object.keys(doc.bookmarks ?? {}).sort((a, b) => a.localeCompare(b)),
       renderResult: (host, runs) => child.render(host, { kind: "runs", runs }),
@@ -3065,10 +3074,11 @@ export function createEditor(
   const openStyleManager = (initialSelection?: { kind: "paragraph" | "character" | "list" | "table"; id: string }): void => {
     if (styleMgr) { styleMgr.refresh(); return; }
     styleMgr = showStyleManager({
+      surfaces,
       editor: {
         getDocument: () => doc,
         dispatch,
-        createChild: () => createChildDocument({ getStyleContext, makeEditor: createEditor }),
+        createChild: () => createChildDocument({ getStyleContext, makeEditor: makeChildEditor }),
         focus: () => proxy.focus(),
       },
       ...(initialSelection ? { initialSelection } : {}),
@@ -3121,6 +3131,7 @@ export function createEditor(
     }
     const inserting = currentUrl === null;
     showInputDialog({
+      surfaces,
       title: inserting ? "Insert Hyperlink" : "Edit Hyperlink",
       label: "Link URL",
       initial: currentUrl ?? "",
@@ -3180,6 +3191,7 @@ export function createEditor(
         tableDefaultCellMargin: found.table.defaultCellMargin ?? null,
       },
       {
+        surfaces,
         applyBorders: (spec, edges) => {
           dispatch(setCellsBordersCmd(spec, edges, captured));
           keepCellSelection(captured); // border edits don't change the grid — keep the highlight
@@ -3338,6 +3350,7 @@ export function createEditor(
         item("Update Field (TOC)", () => dispatch(updateTocFieldCmd())),
         item("Table of Contents options…", () =>
           showTocProperties({
+            surfaces,
             initial: parseTocInstruction(doc.tocInstruction ?? ' TOC \\o "1-3" \\h \\z '),
             onApply: (sw) => dispatch(setTocSwitchesCmd(sw)),
           }),
@@ -4097,7 +4110,7 @@ export function createEditor(
     createChild: (): ChildDocument =>
       createChildDocument({
         getStyleContext,
-        makeEditor: createEditor,
+        makeEditor: makeChildEditor,
         ...(options.theme ? { theme: options.theme } : {}),
         ...(options.behavior ? { behavior: options.behavior } : {}),
       }),
@@ -4485,6 +4498,7 @@ export function createEditor(
       container.removeEventListener("pointerup", onPinchUp);
       container.removeEventListener("pointercancel", onPinchUp);
       if (nudgeAnnounceTimer) clearTimeout(nudgeAnnounceTimer); // drop a pending nudge announce
+      if (!options.surfaces) surfaces.dispose();
       controller.destroy();
       objectFrame.destroy();
       bandHover.destroy();

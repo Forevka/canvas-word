@@ -48,6 +48,10 @@ export interface WordCanvasOptions {
   user?: UserInfo;
   /** Override how a share link is surfaced (default: a built-in dialog). */
   onShareLink?: (url: string, docId: string) => void;
+  /** Let the editor reflect a share in the page's address bar as `?collab=<id>`
+   *  (default true). Set false when your app owns its routes: the editor then never
+   *  touches `history`. Build your own link from the `docId` given to `onShareLink`. */
+  manageUrl?: boolean;
   /** Route exports to your own pipeline. When set, the toolbar's Export (PDF /
    *  DOCX) buttons hand the produced file to this callback — a Blob plus raw
    *  bytes, the format, and any export warnings — instead of triggering a browser
@@ -203,6 +207,7 @@ type Handler<E extends keyof WordCanvasEventMap> = (data: WordCanvasEventMap[E])
 
 export class WordCanvas {
   private handle: EditorHandle | null = null;
+  private destroyed = false;
   private readonly ready: Promise<EditorHandle>;
   private readonly handlers = new Map<string, Set<(data: unknown) => void>>();
 
@@ -215,6 +220,7 @@ export class WordCanvas {
         collabId: opts.docId ?? opts.collabId,
         user: opts.user,
         onShareLink: opts.onShareLink,
+        manageUrl: opts.manageUrl,
         onSave: opts.onSave,
         documentTitle: opts.documentTitle,
         readonly: opts.readonly,
@@ -238,6 +244,8 @@ export class WordCanvas {
         commands: opts.commands,
         onLoadProgress: opts.onLoadProgress,
         onReady: (h) => {
+          // destroy() ran while the editor was still loading: undo the mount.
+          if (this.destroyed) return h.destroy();
           this.handle = h;
           resolve(h);
         },
@@ -251,6 +259,7 @@ export class WordCanvas {
       // mountEditorApp then drives the measurable fonts → ready progress.
       opts.onLoadProgress?.({ phase: "bundle", percent: 0, loaded: 0, total: 0 });
       void import("./editorApp").then((m) => {
+        if (this.destroyed) return;
         opts.onLoadProgress?.({ phase: "bundle", percent: BUNDLE_SHARE, loaded: 0, total: 0 });
         return m.mountEditorApp(runtime);
       });
@@ -419,7 +428,10 @@ export class WordCanvas {
     return this.handle?.getShareLink() ?? null;
   }
 
+  /** Unmount and release everything the editor added to the page. Safe to call at
+   *  any time, including before `whenReady()` resolves (which it then never does). */
   destroy(): void {
+    this.destroyed = true;
     this.handle?.destroy();
     this.handle = null;
     this.handlers.clear();

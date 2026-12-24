@@ -6,6 +6,7 @@
 // keybinding is appended live.
 
 import { createDialogShell } from "./dialogShell";
+import type { SurfaceManager } from "./surfaceManager";
 import { KEYMAP_ENTRIES } from "../input/keymap";
 
 export interface ShortcutGroup {
@@ -53,7 +54,7 @@ function keysFor(chord: string): HTMLElement {
 
 /** Show the cheat sheet. `extraGroups` (e.g. embedder commands with keybindings)
  *  are appended after the built-ins. */
-export function showShortcutsCheatsheet(extraGroups: ShortcutGroup[] = []): void {
+export function showShortcutsCheatsheet(surfaces: SurfaceManager, extraGroups: ShortcutGroup[] = []): void {
   const groups: ShortcutGroup[] = [
     { title: "Formatting", items: KEYMAP_ENTRIES.filter((e) => ["Bold", "Italic", "Underline"].includes(e.label)) },
     { title: "History", items: KEYMAP_ENTRIES.filter((e) => ["Undo", "Redo"].includes(e.label)) },
@@ -86,7 +87,7 @@ export function showShortcutsCheatsheet(extraGroups: ShortcutGroup[] = []): void
     ...extraGroups,
   ].filter((g) => g.items.length > 0);
 
-  const shell = createDialogShell({ prefix: "cw-keys", cssId: "cw-keys-styles", css: CSS, title: "Keyboard shortcuts" });
+  const shell = createDialogShell({ surfaces, prefix: "cw-keys", cssId: "cw-keys-styles", css: CSS, title: "Keyboard shortcuts" });
   for (const g of groups) {
     const gEl = document.createElement("div");
     gEl.className = "cw-keys-group";

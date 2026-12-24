@@ -12,9 +12,11 @@
 
 import { injectCssOnce } from "./styles";
 import { makeFloatingDialog } from "./floatingDialog";
-import { openSurface, type SurfaceHandle } from "./surfaceManager";
+import type { SurfaceHandle, SurfaceManager } from "./surfaceManager";
 
 export interface DialogShellOptions {
+  /** The owning editor's surface manager (z-order, exclusivity, Escape). */
+  surfaces: SurfaceManager;
   /** CSS class prefix, e.g. "cw-toc" → `cw-toc-backdrop`, `cw-toc-modal`, … */
   prefix: string;
   /** injectCssOnce id for the dialog's stylesheet. */
@@ -101,11 +103,11 @@ export function createDialogShell(o: DialogShellOptions): DialogShell {
     ac.abort();
     o.onClose?.();
   };
-  // Register with the surface manager: it assigns the z-index, evicts any other
-  // open dialog (exclusivity), and owns the single capture-phase Escape that
+  // Register with the surface manager: it assigns the z-index, evicts this
+  // editor's other open dialog (exclusivity), and owns the single capture-phase Escape that
   // closes the topmost surface — so dialogs no longer stack and occlude, and the
   // find bar can never open behind a dialog again (critique L1).
-  surface = openSurface({ el: backdrop, close, kind: "dialog" });
+  surface = o.surfaces.open({ el: backdrop, close, kind: "dialog" });
   makeFloatingDialog({
     backdrop,
     modal,

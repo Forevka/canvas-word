@@ -180,6 +180,10 @@ export interface WordCanvasRuntime {
   user?: UserInfo | undefined;
   /** Override how a share link is surfaced; default shows a built-in dialog. */
   onShareLink?: ((url: string, docId: string) => void) | undefined;
+  /** Let the editor reflect a share in the page's address bar as `?collab=<id>`
+   *  (default true). Set false when your app owns its routes: the editor then never
+   *  touches `history`. Build your own link from the `docId` given to `onShareLink`. */
+  manageUrl?: boolean | undefined;
   /** When set, the toolbar Export buttons hand the produced file to this hook
    *  instead of triggering a browser download — route it to your own pipeline.
    *  Also makes Ctrl+S / the save-state indicator report a real persistence
