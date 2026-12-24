@@ -36,7 +36,7 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
         summary: "Create a document from a base snapshot",
         description:
           "Mints a new document id (server-side UUID) and stores the snapshot as version 0. Body is " +
-          "either a bare SerializedDocument, or { snapshot, docId?, createdBy?, user?, fontsConfig? }. docId " +
+          "either a bare SerializedDocument, or { snapshot, docId?, title?, createdBy?, user?, fontsConfig? }. docId " +
           "lets the caller choose the id (409 if taken); a document token must grant write on it. The " +
           "fontsConfig (custom families with face URLs + sizing) is saved so server-side export embeds them.",
         body: { type: "object", additionalProperties: true },
@@ -56,11 +56,12 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
     async (req, reply) => {
       const body = req.body as
         | SerializedDocument
-        | { snapshot: SerializedDocument; docId?: string; createdBy?: string; user?: UserInfo; fontsConfig?: ResolvedFontsConfig };
+        | { snapshot: SerializedDocument; docId?: string; title?: string; createdBy?: string; user?: UserInfo; fontsConfig?: ResolvedFontsConfig };
       const wrapped = !!body && typeof body === "object" && "snapshot" in body;
       const snapshot = (wrapped ? body.snapshot : body) as SerializedDocument;
       const docId = wrapped ? body.docId : undefined;
       if (docId !== undefined && !UUID.test(docId)) return reply.code(400).send({ error: "docId must be a UUID" });
+      const title = wrapped && typeof body.title === "string" ? body.title.trim().slice(0, 500) : "";
       const p = await access.resolveRequest(req, docId ?? null);
       if (!p) return reply.code(401).send({ error: "missing or invalid credentials" });
       if ((p.docId !== "*" && p.docId !== docId) || !allows(p, "write")) return reply.code(403).send({ error: "not allowed" });
@@ -71,6 +72,7 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
       if (user) await store.upsertUser(user);
       const created = await store.createDocument(snapshot, {
         ...(docId ? { docId } : {}),
+        ...(title ? { title } : {}),
         ...(createdBy ? { createdBy } : {}),
         ...(p.open ? { media: mediaIdsIn(snapshot) } : {}),
         ...(fontsConfig ? { fontsConfig } : {}),

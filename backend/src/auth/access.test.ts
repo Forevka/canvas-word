@@ -132,7 +132,7 @@ describe("routes that must have a guard", () => {
 });
 
 describe("creating a document", () => {
-  const body = (id?: string) => ({ snapshot: serializeDocument(text("new")), ...(id ? { docId: id } : {}), createdBy: "mallory" });
+  const body = (id?: string) => ({ snapshot: serializeDocument(text("new")), ...(id ? { docId: id } : {}), createdBy: "mallory", title: " Plan " });
   it("needs a write token for the id being created", async () => {
     const id = randomUUID();
     expect((await call("POST", "/docs", token(), body(id))).status).toBe(403);
@@ -142,6 +142,7 @@ describe("creating a document", () => {
     expect(res.status).toBe(201);
     expect(await res.json()).toMatchObject({ docId: id });
     expect((await store.getActivity(id))!.createdBy).toBe("ada");
+    expect(await store.getDocumentTitle(id)).toBe("Plan");
     expect((await call("POST", "/docs", token({ doc: id }), body(id))).status).toBe(409);
   });
 });

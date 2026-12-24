@@ -28,4 +28,4 @@ export { isPublicAddress, publicFetch } from "./http/publicFetch";
 export { exportDoc, type ExportFormat } from "./export/serverExport";
 export { parseAndStore } from "./import/serverImport";
 export { WebhookDispatcher } from "./webhooks/dispatcher";
-export { WEBHOOK_EVENT, WS_CLOSE, PROTOCOL_VERSION, type SerializedDocument, type UserInfo } from "@cw/shared";
+export { PROTOCOL_VERSION, serializeDocument, WEBHOOK_EVENT, WS_CLOSE, type Document, type SerializedDocument, type UserInfo } from "@cw/shared";
