@@ -7,13 +7,14 @@
 // CHROMIUM_PATH selects a browser binary; otherwise Playwright's own is used.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cpSync, createReadStream, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
+import { build } from "vite-latest";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const frontend = join(here, "../../frontend");
@@ -56,10 +57,18 @@ try {
     const dist = join(pkgDir, "dist-lib");
     const gz = (f) => gzipSync(readFileSync(join(dist, f))).length;
     const js = readdirSync(dist).filter((f) => f.endsWith(".js"));
-    // The bundled fonts sit base64-encoded in one chunk; it is by far the largest.
-    const fonts = js.reduce((a, b) => (statSync(join(dist, a)).size > statSync(join(dist, b)).size ? a : b));
+    // Each bundled font sits base64-encoded in a module of its own.
+    const fonts = js.filter((f) => /^[A-Z]\w+-(Regular|Bold|Italic|BoldItalic)-/.test(f));
+    assert.equal(fonts.length, 28, "one module per font");
     const editor = js.find((f) => f.startsWith("editorApp-"));
-    const actual = { tarball: statSync(join(project, filename)).size, editorGzip: gz(editor), fontsGzip: gz(fonts) };
+    const workers = readdirSync(join(dist, "assets")).filter((f) => f.startsWith("worker-"));
+    assert.equal(workers.length, 2, "each worker is a single file, because bundlers don't split workers by default");
+    const actual = {
+      tarball: statSync(join(project, filename)).size,
+      editorGzip: gz(editor),
+      workersGzip: workers.reduce((n, f) => n + gz(`assets/${f}`), 0),
+      fontsGzip: fonts.reduce((n, f) => n + gz(f), 0),
+    };
     for (const [k, limit] of Object.entries(budget.maxBytes)) {
       console.log(`     ${k}: ${(actual[k] / 1e6).toFixed(2)} MB of ${(limit / 1e6).toFixed(2)} MB`);
       assert(actual[k] <= limit, `${k} is ${actual[k]} bytes, over the budget of ${limit}`);
@@ -202,6 +211,31 @@ try {
       await new Promise((r) => setTimeout(r, 1500));
     });
     assert.equal(await page.locator("#b > *").count(), 0, "an editor mounted after destroy()");
+  });
+
+  await step("survives an ordinary bundler, without growing", async () => {
+    const app = join(project, "app");
+    mkdirSync(app);
+    writeFileSync(join(app, "index.html"), '<!doctype html><div id="c" style="position:relative;width:1200px;height:700px"></div><script type="module" src="./main.js"></script>');
+    writeFileSync(join(app, "main.js"), 'import { WordCanvas } from "@forevka/wordcanvas";\nwindow.c = new WordCanvas({ container: document.getElementById("c") });');
+    // With its defaults, as most embedders have it.
+    await build({ root: app, base: "./", configFile: false, logLevel: "error" });
+    const size = (dir) => readdirSync(dir, { recursive: true, withFileTypes: true }).filter((f) => f.name.endsWith(".js")).reduce((n, f) => n + statSync(join(f.parentPath, f.name)).size, 0);
+    const [before, after] = [size(join(pkgDir, "dist-lib")), size(join(app, "dist"))];
+    console.log(`     ${(after / 1e6).toFixed(1)} MB bundled, from ${(before / 1e6).toFixed(1)} MB in the package`);
+    assert(after < before * 1.05, "the bundler copied something large; are the fonts constants again?");
+    const bundled = await browser.newPage();
+    const failed = [];
+    bundled.on("pageerror", (e) => failed.push(String(e)));
+    await bundled.goto(`${origin}/app/dist/index.html`);
+    await bundled.waitForFunction(() => window.c);
+    const magic = await bundled.evaluate(async () => {
+      await c.whenReady();
+      return String.fromCharCode(...new Uint8Array(await (await c.exportPdf()).slice(0, 4).arrayBuffer()));
+    });
+    assert.equal(magic, "%PDF");
+    assert.deepEqual(failed, []);
+    await bundled.close();
   });
 
   await step("nothing left the page's origin, and nothing threw", () => {

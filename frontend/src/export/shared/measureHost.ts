@@ -14,21 +14,32 @@
 import { setMeasureContext } from "../../layout/metrics";
 import { FontkitMeasureContext } from "./fontkitContext";
 import { builtinsRegistered, registerFont } from "./fontRegistry";
+import { loadBundledFont } from "./bundledFonts";
 import { ARABIC_FONT_FILE, CJK_FONT_FILE, FONT_FILES, HEBREW_FONT_FILE, MATH_FONT_FILE } from "../../fonts/clones";
 
+/** Fonts this process was handed: see provideFonts. */
+const provided = new Map<string, Uint8Array>();
+
+/** Give the bundled fonts' bytes to a place that can't load them itself: the export
+ *  worker, which the page sends them to. Call before installMeasureHost. */
+export function provideFonts(files: Record<string, Uint8Array>): void {
+  for (const [file, bytes] of Object.entries(files)) provided.set(file, bytes);
+}
+
 async function readFontBytes(file: string): Promise<Uint8Array> {
-  const url = new URL(`./fonts/${file}`, import.meta.url);
-  // Prefer Node's fs (backend + vitest); in the browser the node: import is
-  // externalized to a stub whose readFile is undefined, so we fall through to
-  // fetch (the bundler emits the font as an asset).
+  const given = provided.get(file);
+  if (given) return given;
+  // On Node (backend + vitest) they are files. In the browser the node: import is
+  // externalized to a stub whose readFile is undefined. The base is a variable on
+  // purpose: bundlers would copy every font for `new URL("./fonts/…", import.meta.url)`.
   try {
     const fs = await import(/* @vite-ignore */ "node:fs/promises");
-    if (typeof fs?.readFile === "function") return new Uint8Array(await fs.readFile(url));
+    const here = import.meta.url;
+    if (typeof fs?.readFile === "function") return new Uint8Array(await fs.readFile(new URL(`./fonts/${file}`, here)));
   } catch {
-    // not Node — fall back to fetch
+    // not Node
   }
-  const res = await fetch(url);
-  return new Uint8Array(await res.arrayBuffer());
+  return loadBundledFont(file);
 }
 
 let installPromise: Promise<void> | null = null;

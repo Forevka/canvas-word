@@ -71,8 +71,21 @@ export default defineConfig(({ mode }) => {
     plugins: underVitest
       ? []
       : [nodePolyfills({ include: ["buffer", "stream", "zlib", "util", "assert", "events", "process"] })],
-    // ES-format workers so the export worker can code-split shared chunks (the
-    // model/layout engine). The default IIFE format forbids code-splitting.
-    worker: { format: "es" },
+    worker: {
+      format: "es",
+      // The export worker gets its fonts from the page (see bundledFonts.ts). With them
+      // inside, it would weigh 15 MB, or be split into files, which an embedder's bundler
+      // can't do to a worker by default.
+      plugins: () => [
+        {
+          name: "no-bundled-fonts-in-workers",
+          enforce: "pre" as const,
+          load(id: string) {
+            if (!/[\\/]bundledFonts\.ts$/.test(id)) return null;
+            return 'export const loadBundledFont = (file) => Promise.reject(new Error("the page did not send " + file));';
+          },
+        },
+      ],
+    },
   };
 });

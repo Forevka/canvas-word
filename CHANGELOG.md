@@ -32,6 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Public API snapshot (`frontend/api-surface.txt`), verified by `npm run typecheck`.
 
 ### Fixed
+- **Bundled apps no longer grow by 60 MB.** Vite 8 copied the built-in fonts to every place that uses them. Each font
+  is now a module of its own, and the export worker gets them from the page instead of carrying a second set. The
+  package is a third smaller, and so is what a visitor downloads to edit and export.
 - **The published types now work with `"moduleResolution": "nodenext"`**, which Node projects commonly use.
 - Comments sent through the REST API reach people who have the document open, and trigger mention webhooks.
 - A webhook endpoint that never answers no longer holds up its delivery forever.
