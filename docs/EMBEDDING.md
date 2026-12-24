@@ -81,9 +81,11 @@ npm tarball ([`scripts/embed-check`](../scripts/embed-check/run.mjs)).
   the typings stop matching it or the source. Accept an intended change with
   `npm run api:update` in `frontend/`.
 - `frontend/size-budget.json` caps the download size.
-- To run the embed check locally:
+- To run the embed check locally (add `--with-deps` on Linux for system libraries, or
+  set `CHROMIUM_PATH` to use a browser you already have):
 
 ```sh
+npx playwright install chromium
 npm run build:dist --workspace @forevka/wordcanvas
 npm run check:embed
 ```

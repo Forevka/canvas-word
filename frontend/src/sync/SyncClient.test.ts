@@ -1,9 +1,9 @@
 // The connection state machine, against a scripted socket and a fake clock. Whether
 // collaborators converge is tested with real ones: backend/integration.
-import { WS_CLOSE, type Change, type Document, type Op, type Paragraph } from "@cw/shared";
+import { WS_CLOSE, type Change, type Document, type Op, type Paragraph, type ReviewLayer } from "@cw/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { onlineBadge } from "./onlineBadge";
-import { SyncClient, type ConnectionStatus, type SyncClientOptions } from "./SyncClient";
+import { SyncClient, type ConnectionStatus, type SyncClientOptions, type SyncEditor } from "./SyncClient";
 
 class FakeWS {
   static OPEN = 1;
@@ -45,7 +45,7 @@ const type = (text: string): Op => ({ type: "insertText", at: { blockId: "p", of
 const remote = (seq: number, text = "r"): Change => ({ id: `r${seq}`, docId: "d", baseVersion: seq, seq, siteId: "x", origin: "typing", ts: 0, ops: [type(text)] });
 
 let client: SyncClient;
-const start = (opts: Partial<SyncClientOptions> = {}) => {
+const start = (opts: Partial<SyncClientOptions> = {}, editor: Partial<SyncEditor> = {}) => {
   let shown = doc();
   const statuses: ConnectionStatus[] = [];
   const refused: number[] = [];
@@ -61,6 +61,7 @@ const start = (opts: Partial<SyncClientOptions> = {}) => {
       applyRemoteReviewOp: () => {},
       setPeerPresence: () => {},
       removePeer: () => {},
+      ...editor,
     },
     fetchChanges: async () => [],
     onStatus: (s) => statuses.push(s),
@@ -229,7 +230,54 @@ describe("being refused", () => {
   });
 });
 
+describe("comments", () => {
+  const thread = { type: "removeThread", id: "t" } as const;
+  const sentId = (ws: FakeWS): string => (ws.of("review").at(-1)!.review as { id: string }).id;
+
+  it("stay pending when the server fails to store them, and are sent again", async () => {
+    start();
+    const ws = await admit();
+    client.localReviewOp(thread);
+    const id = sentId(ws);
+    ws.deliver({ type: "error", code: 500, message: "internal error", reviewId: id });
+    expect(client.status()).toEqual({ state: "reconnecting", pending: 1 });
+    await vi.advanceTimersByTimeAsync(1_000);
+    const again = await admit();
+    expect(sentId(again)).toBe(id);
+    again.deliver({ type: "reviewAck", reviewId: id });
+    expect(client.status()).toEqual({ state: "online", pending: 0 });
+  });
+
+  it("confirmed while the overlay is being fetched are still in it", async () => {
+    let answer: (r: { layer: ReviewLayer; version: number }) => void = () => {};
+    const seeded: ReviewLayer[] = [];
+    start({ fetchReview: () => new Promise((r) => (answer = r)) }, { seedReview: (l) => seeded.push(l) });
+    const ws = await admit();
+    const at = { blockId: "p", offset: 0 };
+    client.localReviewOp({ type: "addThread", t: { id: "mine", status: "open", anchor: { start: at, end: at }, comments: [] } });
+    ws.deliver({ type: "reviewAck", reviewId: sentId(ws) });
+    answer({ layer: { docId: "d", baseVersion: 0, suggestions: [], threads: [] }, version: 0 }); // read before it was stored
+    await tick();
+    expect(seeded.at(-1)!.threads.map((t) => t.id)).toEqual(["mine"]);
+  });
+});
+
 describe("while the editor shows a preview", () => {
+  it("also waits if the preview began while a change's images were loading", async () => {
+    let loaded: () => void = () => {};
+    const media = { upload: () => undefined, download: () => new Promise<void>((r) => (loaded = r)), toWire: (o: Op[]) => o, fromWire: () => {} };
+    const { text } = start({ media });
+    const ws = await admit();
+    ws.deliver({ type: "change", change: remote(0, "a") });
+    client.setPaused(true);
+    loaded();
+    await tick();
+    expect(text()).toBe("hello");
+    client.setPaused(false);
+    await tick();
+    expect(text()).toBe("ahello");
+  });
+
   it("holds remote changes and applies them afterwards", async () => {
     const { text } = start();
     const ws = await admit();

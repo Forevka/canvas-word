@@ -70,6 +70,9 @@ export async function exportDoc(
   const images: Record<string, Uint8Array> = {};
   await Promise.all(
     [...mediaIds].map(async (id) => {
+      // A mediaId in the content is only a claim. The image must have been stored for
+      // this document, as when it is fetched directly.
+      if (!(await store.documentHasMedia(docId, id))) return;
       const rec = await store.getMedia(id);
       if (rec) images[id] = rec.bytes;
     }),

@@ -474,6 +474,29 @@ describe("long histories", () => {
       await app.close();
     }
   }, 30_000);
+  it("places a comment made before the checkpoint but stored after it", async () => {
+    const store = new MemoryChangeStore();
+    const { docId } = await store.createDocument(serializeDocument(startDoc()));
+    const { app } = await createApp(store, { authorize: null });
+    try {
+      const add = (i: number, op: Op) =>
+        app.inject({ method: "POST", url: `/docs/${docId}/changes`, payload: { id: `c${i}`, docId, baseVersion: i, siteId: "s", origin: "typing", ts: 1, ops: [op] } });
+      // "a" goes away, so an anchor in it has to end up in a paragraph that exists.
+      await add(0, { type: "insertText", at: { blockId: "b", offset: 0 }, text: "zz " });
+      await add(1, { type: "removeBlock", blockId: "a" });
+      for (let i = 2; i < CHECKPOINT_EVERY; i++) await add(i, { type: "insertText", at: { blockId: "b", offset: 0 }, text: "x" });
+      await sleep(20);
+      expect(await store.getReviewSnapshot(docId)).toMatchObject({ version: CHECKPOINT_EVERY });
+      const at = (blockId: string, from: number, to: number) => ({ start: { blockId, offset: from }, end: { blockId, offset: to } });
+      await store.appendReviewOp(docId, { id: "1", dependsOnSeq: 0, op: { type: "addThread", t: { id: "t", status: "open", anchor: at("b", 2, 8), comments: [] } } });
+      await store.appendReviewOp(docId, { id: "2", dependsOnSeq: 0, op: { type: "addThread", t: { id: "gone", status: "open", anchor: at("a", 0, 3), comments: [] } } });
+      const now = (await loadWithReview(store, docId))!;
+      expect(quotedText(now.doc, now.review)).toBe("second");
+      expect(now.review.threads[1]!.anchor.start.blockId).toBe("b");
+    } finally {
+      await app.close();
+    }
+  }, 30_000);
   const quotedText = (d: Document, l: ReviewLayer): string => {
     const { start, end } = l.threads[0]!.anchor;
     return textOfRuns(paragraphs(d.blocks).find((p) => p.id === start.blockId)!.runs).slice(start.offset, end.offset);

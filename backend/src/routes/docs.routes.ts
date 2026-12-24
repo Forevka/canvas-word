@@ -71,9 +71,9 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
       const created = await store.createDocument(snapshot, {
         ...(docId ? { docId } : {}),
         ...(createdBy ? { createdBy } : {}),
+        ...(p.open ? { media: mediaIdsIn(snapshot) } : {}),
         ...(fontsConfig ? { fontsConfig } : {}),
       });
-      if (p.open) await store.linkMedia(created.docId, mediaIdsIn(snapshot));
       return reply.code(201).send(created);
     },
   );

@@ -6,7 +6,6 @@ import {
   deserializeDocument,
   rehydrateReview,
   serializeDocument,
-  type Change,
   type Document,
   type ReviewLayer,
 } from "@cw/shared";
@@ -23,11 +22,8 @@ export interface LoadedDocument {
 export async function loadDocument(store: ChangeStore, docId: string, version?: number): Promise<LoadedDocument | null> {
   const snap = await store.getSnapshot(docId, version);
   if (!snap) return null;
-  let changes = await store.getChanges(docId, snap.version);
-  if (version !== undefined) {
-    if (snap.version + changes.length < version) return null;
-    changes = changes.slice(0, version - snap.version);
-  }
+  const changes = await store.getChanges(docId, snap.version, version);
+  if (version !== undefined && snap.version + changes.length < version) return null;
   return { doc: applyChanges(deserializeDocument(snap.snapshot), changes), version: snap.version + changes.length };
 }
 
@@ -37,22 +33,15 @@ export async function loadWithReview(
   docId: string,
 ): Promise<(LoadedDocument & { review: ReviewLayer; lastReviewOp: number }) | null> {
   const checkpoint = await store.getReviewSnapshot(docId);
-  // Start both from the version the overlay was folded at.
-  const snap = await store.getSnapshot(docId, checkpoint?.version ?? 0);
-  if (!snap) return null;
   // Review ops first: each refers to a change that is stored before it.
   const ops = await store.getReviewOps(docId, checkpoint?.lastOp);
+  // Start from a snapshot that is no newer than anything an anchor refers to.
+  let from = checkpoint?.version ?? 0;
+  for (const op of ops) from = Math.min(from, op.dependsOnSeq);
+  const snap = await store.getSnapshot(docId, from);
+  if (!snap) return null;
   const changes = await store.getChanges(docId, snap.version);
-  const oldest = Math.min(snap.version, ...ops.map((o) => o.dependsOnSeq));
-  const earlier: Change[] = oldest < snap.version ? await store.getChanges(docId, oldest, snap.version) : [];
-  const review = rehydrateReview(
-    docId,
-    snap.snapshot,
-    snap.version,
-    changes,
-    ops,
-    checkpoint ? { layer: checkpoint.layer, earlier } : undefined,
-  );
+  const review = rehydrateReview(docId, snap.snapshot, snap.version, changes, ops, checkpoint ?? undefined);
   return {
     doc: applyChanges(deserializeDocument(snap.snapshot), changes),
     version: snap.version + changes.length,

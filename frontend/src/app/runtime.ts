@@ -177,6 +177,8 @@ export interface EditorHandle {
 
 export interface WordCanvasRuntime {
   container: HTMLElement;
+  /** Aborted when the instance is destroyed; stops a mount that is not finished. */
+  signal?: AbortSignal | undefined;
   /** Backend base URL. Present ⇒ online (sync, publish, share); absent ⇒ offline. */
   backendUrl?: string | undefined;
   /** Supply the token that opens a document, signed by your own backend (see

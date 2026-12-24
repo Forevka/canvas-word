@@ -135,6 +135,15 @@ export class DocumentExistsError extends Error {
   }
 }
 
+export interface CreateDocumentOptions {
+  docId?: string;
+  createdBy?: string;
+  title?: string;
+  fontsConfig?: ResolvedFontsConfig;
+  /** Images the document uses (see linkMedia). */
+  media?: string[];
+}
+
 /** A store is bound to one namespace: it never returns or changes rows of another. */
 export interface ChangeStore {
   /** The same store bound to another namespace. */
@@ -144,7 +153,7 @@ export interface ChangeStore {
   /** Create a document from a base snapshot (stored as version 0). */
   createDocument(
     base: SerializedDocument,
-    opts?: { docId?: string; createdBy?: string; title?: string; fontsConfig?: ResolvedFontsConfig },
+    opts?: CreateDocumentOptions,
   ): Promise<{ docId: string; version: number }>;
   /** Rename a document (dashboard / upload filename). */
   setDocumentTitle(docId: string, title: string): Promise<void>;
@@ -194,13 +203,13 @@ export interface ChangeStore {
   /** Record that a document uses these images, which makes them readable through it. */
   linkMedia(docId: string, hashes: string[]): Promise<void>;
   documentHasMedia(docId: string, hash: string): Promise<boolean>;
-  /** Delete documents, in every namespace, last touched before `before` (epoch ms),
-   *  and images no document uses any more. Returns the number of documents deleted. */
-  purgeIdleDocuments(before: number): Promise<number>;
+  /** Delete documents, in every namespace, that the server accepted nothing for since
+   *  `before` (epoch ms), and images no document uses any more. Returns their ids. */
+  purgeIdleDocuments(before: number): Promise<string[]>;
   // ---- review layer (track changes + comments) ----------------------------
   /** Append a review op to the document's review log (separate from changes).
-   *  Idempotent on env.id. */
-  appendReviewOp(docId: string, env: ReviewOpEnvelope): Promise<void>;
+   *  Idempotent on env.id: false means it was stored before. */
+  appendReviewOp(docId: string, env: ReviewOpEnvelope): Promise<boolean>;
   /** The review op log in append order — fold through applyReviewOp to rebuild
    *  the overlay (a late joiner then fast-forwards anchors to head). `after` skips
    *  the ones up to that serial. */
@@ -233,9 +242,9 @@ export class PgChangeStore implements ChangeStore {
 
   async createDocument(
     base: SerializedDocument,
-    opts: { docId?: string; createdBy?: string; title?: string; fontsConfig?: ResolvedFontsConfig } = {},
+    opts: CreateDocumentOptions = {},
   ): Promise<{ docId: string; version: number }> {
-    const { docId, createdBy = null, title = null, fontsConfig } = opts;
+    const { docId, createdBy = null, title = null, fontsConfig, media = [] } = opts;
     const fonts = fontsConfig ? JSON.stringify(fontsConfig) : null;
     const client = await this.pool.connect();
     try {
@@ -255,6 +264,7 @@ export class PgChangeStore implements ChangeStore {
         id,
         JSON.stringify(base.doc),
       ]);
+      await client.query("INSERT INTO document_media (doc_id, hash) SELECT $1, unnest($2::text[]) ON CONFLICT DO NOTHING", [id, media]);
       await client.query("COMMIT");
       return { docId: id, version: 0 };
     } catch (e) {
@@ -346,7 +356,7 @@ export class PgChangeStore implements ChangeStore {
           change.selectionAfter != null ? JSON.stringify(change.selectionAfter) : null,
         ],
       );
-      await client.query("UPDATE documents SET head_version = $1 WHERE id = $2", [seq + 1, docId]);
+      await client.query("UPDATE documents SET head_version = $1, updated_at = now() WHERE id = $2", [seq + 1, docId]);
       await client.query("COMMIT");
       return { ...change, ops, seq };
     } catch (e) {
@@ -400,31 +410,40 @@ export class PgChangeStore implements ChangeStore {
     return (res.rowCount ?? 0) > 0;
   }
 
-  async purgeIdleDocuments(before: number): Promise<number> {
+  async purgeIdleDocuments(before: number): Promise<string[]> {
     const cutoff = new Date(before);
-    const res = await this.pool.query(
-      `DELETE FROM documents d WHERE d.created_at < $1
-         AND NOT EXISTS (SELECT 1 FROM changes c WHERE c.doc_id = d.id AND c.ts >= $2)
-         AND NOT EXISTS (SELECT 1 FROM review_ops r WHERE r.doc_id = d.id AND r.created_at >= $1)`,
-      [cutoff, before],
-    );
+    const res = await this.pool.query<{ id: string }>("DELETE FROM documents WHERE updated_at < $1 RETURNING id", [cutoff]);
     await this.pool.query(
       `DELETE FROM media m WHERE m.created_at < $1 AND NOT EXISTS (
          SELECT 1 FROM document_media dm JOIN documents d ON d.id = dm.doc_id
           WHERE dm.hash = m.hash AND d.namespace = m.namespace)`,
       [cutoff],
     );
-    return res.rowCount ?? 0;
+    return res.rows.map((r) => r.id);
   }
 
-  async appendReviewOp(docId: string, env: ReviewOpEnvelope): Promise<void> {
-    const res = await this.pool.query(
-      `INSERT INTO review_ops (doc_id, op, depends_on_seq, author_id, op_id)
-       SELECT id, $3, $4, $5, $6 FROM documents WHERE id = $1 AND namespace = $2
-       ON CONFLICT (doc_id, op_id) DO NOTHING`,
-      [docId, this.namespace, JSON.stringify(env.op), env.dependsOnSeq, env.author?.id ?? null, env.id ?? null],
-    );
-    if (res.rowCount === 0 && !(await this.hasDocument(docId))) throw new Error(`document ${docId} not found`);
+  async appendReviewOp(docId: string, env: ReviewOpEnvelope): Promise<boolean> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      // Holding the document makes ids commit in the order they are handed out.
+      // Otherwise a checkpoint could see op 8 before op 7 is there, and record that it
+      // has everything up to 8.
+      const doc = await client.query("UPDATE documents SET updated_at = now() WHERE id = $1 AND namespace = $2", [docId, this.namespace]);
+      if (doc.rowCount === 0) throw new Error(`document ${docId} not found`);
+      const res = await client.query(
+        `INSERT INTO review_ops (doc_id, op, depends_on_seq, author_id, op_id) VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (doc_id, op_id) DO NOTHING`,
+        [docId, JSON.stringify(env.op), env.dependsOnSeq, env.author?.id ?? null, env.id ?? null],
+      );
+      await client.query("COMMIT");
+      return (res.rowCount ?? 0) > 0;
+    } catch (e) {
+      await client.query("ROLLBACK");
+      throw e;
+    } finally {
+      client.release();
+    }
   }
 
   async getReviewOps(docId: string, after = 0): Promise<StoredReviewOp[]> {

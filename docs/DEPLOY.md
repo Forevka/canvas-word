@@ -24,6 +24,14 @@ can edit it.** That suits a public demo. For anything else set `AUTH_MODE=token`
 On an open server, consider `DOCUMENT_RETENTION_DAYS=30` (any number of days): it
 deletes documents nobody has touched for that long. It is off by default.
 
+## Going back to an earlier server version
+
+Migration V7 changes what makes a user or an image unique, and older servers rely on
+the old rule. **A server from before it can't run on a migrated database:** some of its
+writes fail, and it ignores permissions. So before upgrading, back up the database
+(`pg_dump`). To go back, stop the new server and restore that backup along with the old
+version; edits made in between are lost, so export anything you need first.
+
 ## What it does
 
 1. **Pack** the working tree with `tar` (excludes `node_modules`, `dist*`,

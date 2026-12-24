@@ -50,6 +50,8 @@ export interface VersionHistoryDeps {
   /** Get the images of an old version, which the current one may no longer have. */
   loadImages(doc: Document): Promise<void>;
   onError(message: string): void;
+  /** Aborted when the editor is destroyed. */
+  signal: AbortSignal;
 }
 
 export interface VersionHistory {
@@ -57,6 +59,8 @@ export interface VersionHistory {
   refresh(): Promise<void>;
   /** Open the document as it was after `version` changes. */
   preview(version: number, title: string): Promise<void>;
+  /** Close an open preview: its document is no longer the one in the editor. */
+  closePreview(): void;
 }
 
 export function createVersionHistory(d: VersionHistoryDeps): VersionHistory {
@@ -72,8 +76,7 @@ export function createVersionHistory(d: VersionHistoryDeps): VersionHistory {
   const list = document.createElement("div");
   el.append(head, list);
 
-  const request = async <T>(path: string, init?: RequestInit): Promise<T> => {
-    const docId = d.docId();
+  const request = async <T>(path: string, init?: RequestInit, docId = d.docId()): Promise<T> => {
     if (!docId) throw new Error("the document is not on the server");
     return (await (await d.backend.request(docId, `/docs/${encodeURIComponent(docId)}${path}`, init)).json()) as T;
   };
@@ -130,14 +133,23 @@ export function createVersionHistory(d: VersionHistoryDeps): VersionHistory {
     }
   };
 
+  let open: { close(): void } | null = null;
+  const closePreview = (): void => open?.close();
+  d.signal.addEventListener("abort", closePreview, { once: true });
+
   const preview = async (version: number, title: string): Promise<void> => {
+    // What is previewed is what gets restored, even if the editor moves on.
+    const docId = d.docId();
+    const current = (): boolean => !d.signal.aborted && d.docId() === docId;
     let doc: Document;
     try {
-      ({ doc } = await request<{ doc: Document }>(`/versions/${version}/document`));
+      ({ doc } = await request<{ doc: Document }>(`/versions/${version}/document`, undefined, docId));
       await d.loadImages(doc);
     } catch (e) {
-      return report("Could not open this version", e);
+      if (current()) report("Could not open this version", e);
+      return;
     }
+    if (!current()) return;
     let unmount = (): void => {};
     const shell = createDialogShell({
       surfaces: d.surfaces,
@@ -145,8 +157,12 @@ export function createVersionHistory(d: VersionHistoryDeps): VersionHistory {
       cssId: "cw-ver-css",
       css: DIALOG_CSS,
       title,
-      onClose: () => unmount(),
+      onClose: () => {
+        open = null;
+        unmount();
+      },
     });
+    open = shell;
     unmount = d.mountPreview(shell.body, doc);
     if (!d.canWrite()) return;
     const restore = document.createElement("button");
@@ -155,7 +171,7 @@ export function createVersionHistory(d: VersionHistoryDeps): VersionHistory {
     restore.title = "The current text stays in the history and can be restored too";
     restore.addEventListener("click", () => {
       restore.disabled = true;
-      request(`/versions/${version}/restore`, { method: "POST" }).then(
+      request(`/versions/${version}/restore`, { method: "POST" }, docId).then(
         () => shell.close(),
         (e: unknown) => {
           restore.disabled = false;
@@ -166,5 +182,5 @@ export function createVersionHistory(d: VersionHistoryDeps): VersionHistory {
     shell.foot.append(restore);
   };
 
-  return { el, refresh, preview };
+  return { el, refresh, preview, closePreview };
 }

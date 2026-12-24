@@ -13,7 +13,6 @@ import { emptyReview, type ReviewAnchor, type ReviewLayer } from "./model";
 import { applyReviewOp, type ReviewOp, type ReviewOpEnvelope } from "./ops";
 import { gcReviewLayer, mapReviewAnchors } from "./rebase";
 import { tryApplyEdit } from "../replay";
-import { mapPositionThrough } from "../transform";
 
 type Mapper = (p: DocPosition) => DocPosition;
 
@@ -34,20 +33,15 @@ export function mapReviewOpAnchors(op: ReviewOp, m: Mapper): ReviewOp {
   }
 }
 
-/** An overlay already folded up to a version, to continue from. */
-export interface ReviewCheckpoint {
-  layer: ReviewLayer;
-  /** Changes before `baseVersion` that a late review op may still refer to. */
-  earlier: readonly Change[];
-}
-
+/** `checkpoint` is an overlay already folded up to a version (>= baseVersion); the
+ *  given `reviewOps` are the ones it does not contain yet. */
 export function rehydrateReview(
   docId: string,
   base: SerializedDocument,
   baseVersion: number,
   changes: readonly Change[],
   reviewOps: readonly ReviewOpEnvelope[],
-  checkpoint?: ReviewCheckpoint,
+  checkpoint?: { layer: ReviewLayer; version: number },
 ): ReviewLayer {
   // One composed position-mapper per change, in seq order (index i = the change
   // at seq baseVersion + i). Built by replaying the log over the base snapshot —
@@ -70,12 +64,11 @@ export function rehydrateReview(
   const forward = (D: number): Mapper => {
     const from = Math.max(0, Math.min(D, head) - baseVersion);
     const slice = mappers.slice(from);
-    const before = (checkpoint?.earlier ?? []).filter((c) => (c.seq ?? 0) >= D).flatMap((c) => c.ops);
-    return (p) => slice.reduce((acc, mm) => mm(acc), mapPositionThrough(p, before));
+    return (p) => slice.reduce((acc, mm) => mm(acc), p);
   };
 
   let layer = checkpoint
-    ? { ...mapReviewAnchors(checkpoint.layer, forward(baseVersion)), docId, baseVersion: head }
+    ? { ...mapReviewAnchors(checkpoint.layer, forward(checkpoint.version)), docId, baseVersion: head }
     : emptyReview(docId, head);
   for (const env of reviewOps) {
     layer = applyReviewOp(layer, mapReviewOpAnchors(env.op, forward(env.dependsOnSeq))).layer;

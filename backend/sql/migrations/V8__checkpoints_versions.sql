@@ -15,6 +15,10 @@ CREATE TABLE review_snapshots (
 ALTER TABLE review_ops ADD COLUMN op_id text;
 CREATE UNIQUE INDEX idx_review_ops_op_id ON review_ops (doc_id, op_id);
 
+-- When the server last accepted anything for a document, for retention. (changes.ts is
+-- the author's clock.) Existing documents count from now.
+ALTER TABLE documents ADD COLUMN updated_at timestamptz NOT NULL DEFAULT now();
+
 -- Versions people chose to name. The content comes from the history; this only
 -- points into it.
 CREATE TABLE document_versions (

@@ -116,7 +116,9 @@ export type Op =
   /** `unset` names fields to clear. A patch value of `undefined` clears too, but
    *  JSON drops it; wireOps() moves those here before an op leaves the process. */
   | { type: "setParaStyle"; blockId: string; patch: Partial<ParaStyle>; unset?: (keyof ParaStyle)[] }
-  | { type: "splitParagraph"; at: DocPosition; newBlockId: string; newStyle?: ParaStyle; newSdtPath?: string[] }
+  /** `tailAfter` places the new paragraph after that sibling instead of right after the
+   *  first half: undoing a merge puts back a paragraph that was further down. */
+  | { type: "splitParagraph"; at: DocPosition; newBlockId: string; newStyle?: ParaStyle; newSdtPath?: string[]; tailAfter?: string }
   /** Without `second`, merges whatever paragraph comes next. Commands leave it out;
    *  completeOp() fills it in before the op is shared. */
   | { type: "mergeParagraphs"; firstBlockId: string; second?: MergedParagraph }
@@ -162,6 +164,8 @@ export interface MergedParagraph {
   offset: number;
   length: number;
   style: ParaStyle;
+  /** The content controls it was in. */
+  sdtPath?: string[];
 }
 
 /** Page-setup fields of the final section (`doc.section`). Bands are NOT here —
@@ -717,35 +721,37 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
         // the original tail's). Absent → the tail belongs to no block control.
         ...(op.newSdtPath?.length ? { sdtPath: op.newSdtPath } : {}),
       };
+      const divided = <T extends Block>(siblings: readonly T[], i: number): (T | Paragraph)[] => {
+        const list: (T | Paragraph)[] = siblings.slice();
+        list[i] = head;
+        const after = op.tailAfter === undefined ? i : siblings.findIndex((b) => b.id === op.tailAfter);
+        list.splice((after < i ? i : after) + 1, 0, tail);
+        return list;
+      };
       let next: Document;
       if (loc.kind === "cell") {
         const table = containerBlocks(doc, loc.where)[loc.bi] as TableBlock;
-        const cellBlocks = table.rows[loc.ri]!.cells[loc.ci]!.blocks.slice();
-        cellBlocks.splice(loc.pi, 1, head, tail);
+        const cellBlocks = divided(table.rows[loc.ri]!.cells[loc.ci]!.blocks, loc.pi);
         next = replaceCellBlocks(doc, loc.where, loc.bi, loc.ri, loc.ci, cellBlocks);
       } else if (loc.kind === "footnote") {
-        const paras = doc.footnotes![loc.noteId]!.slice();
-        paras.splice(loc.pi, 1, head, tail);
+        const paras = divided(doc.footnotes![loc.noteId]!, loc.pi);
         next = { ...doc, footnotes: { ...doc.footnotes, [loc.noteId]: paras } };
       } else if (loc.kind === "endnote") {
-        const paras = doc.endnotes![loc.noteId]!.slice();
-        paras.splice(loc.pi, 1, head, tail);
+        const paras = divided(doc.endnotes![loc.noteId]!, loc.pi);
         next = { ...doc, endnotes: { ...doc.endnotes, [loc.noteId]: paras } };
       } else if (loc.kind === "shape") {
         // Split a paragraph inside a shape's text box body (wps:txbx sub-flow).
         const shape = containerBlocks(doc, loc.where)[loc.bi] as ShapeBlock;
-        const textBlocks = shape.text!.blocks.slice();
-        textBlocks.splice(loc.pi, 1, head, tail);
+        const textBlocks = divided(shape.text!.blocks, loc.pi);
         next = replaceShapeTextBlocks(doc, loc.where, loc.bi, textBlocks);
       } else {
         const where: Container = loc.kind === "band" ? loc.band : "body";
-        const blocks = containerBlocks(doc, where).slice();
-        blocks.splice(loc.bi, 1, head, tail);
+        const blocks = divided(containerBlocks(doc, where), loc.bi);
         next = withContainerBlocks(doc, where, blocks);
       }
       return {
         doc: next,
-        inverse: { type: "mergeParagraphs", firstBlockId: block.id, second: { blockId: op.newBlockId, offset: op.at.offset, length: textOfRuns(tail.runs).length, style: tail.style } },
+        inverse: { type: "mergeParagraphs", firstBlockId: block.id, second: { blockId: op.newBlockId, offset: op.at.offset, length: textOfRuns(tail.runs).length, style: tail.style, ...(tail.sdtPath ? { sdtPath: tail.sdtPath } : {}) } },
         mapPosition: (p) =>
           p.blockId === block.id && p.offset >= op.at.offset
             ? { blockId: op.newBlockId, offset: p.offset - op.at.offset }
@@ -761,10 +767,13 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       // The named paragraph, even if a concurrent edit put something in between.
       const indexOfSecond = (siblings: readonly Block[], i: number): number =>
         op.second ? siblings.findIndex((b) => b.id === op.second!.blockId) : i + 1;
+      let tailAfter: string | undefined;
       const joined = <T extends Block>(siblings: readonly T[], i: number, merged: T): T[] => {
         const list = siblings.slice();
+        const j = indexOfSecond(siblings, i);
+        if (j > i + 1) tailAfter = siblings[j - 1]!.id;
         list[i] = merged;
-        list.splice(indexOfSecond(siblings, i), 1);
+        list.splice(j, 1);
         return list;
       };
       let nextPara: Paragraph;
@@ -836,6 +845,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
           newStyle: nextPara.style,
           // Restore the merged-away tail's block-level control on undo.
           ...(nextPara.sdtPath?.length ? { newSdtPath: nextPara.sdtPath } : {}),
+          ...(tailAfter !== undefined ? { tailAfter } : {}),
         },
         mapPosition: (p) =>
           p.blockId === nextPara.id ? { blockId: block.id, offset: headLen + p.offset } : p,
@@ -1149,7 +1159,11 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       rows.splice(op.rowIndex, 0, op.row);
       return {
         doc: replaceTable(doc, where, bi, { ...block, rows }),
-        inverse: { type: "removeTableRow", tableId: op.tableId, rowIndex: op.rowIndex },
+        // A table's only row can't be removed as such, so go back to having none.
+        inverse:
+          block.rows.length === 0
+            ? { type: "setTableStructure", tableId: op.tableId, rows: [] }
+            : { type: "removeTableRow", tableId: op.tableId, rowIndex: op.rowIndex },
         mapPosition: identity,
         dirtyBlockIds: [op.tableId],
       };

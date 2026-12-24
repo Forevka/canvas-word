@@ -109,3 +109,36 @@ describe("transform consistency", () => {
   });
 });
 
+
+describe("merge", () => {
+  const nested = (): Document => {
+    const d = doc();
+    (d.blocks[1] as Paragraph).sdtPath = ["control"];
+    return d;
+  };
+  it("is reversed exactly, also when something came in between", () => {
+    const merge = completeOp(nested(), { type: "mergeParagraphs", firstBlockId: "p" });
+    const between = applyOps(nested(), [{ type: "insertBlock", index: 1, block: para("new", "N") }, { type: "insertBlock", index: 2, block: para("new2", "N") }]);
+    const done = applyOp(between, merge);
+    expect(done.doc.blocks.map((b) => b.id)).toEqual(["p", "new", "new2", "r", "t"]);
+    const back = applyOp(done.doc, done.inverse).doc;
+    const plain = (d: Document): unknown => JSON.parse(JSON.stringify(d, (k, v: unknown) => (k === "revision" ? undefined : v)));
+    expect(plain(back)).toEqual(plain(between));
+  });
+  it("keeps the second paragraph's content control when a concurrent edit takes it back out", () => {
+    const merge = completeOp(nested(), { type: "mergeParagraphs", firstBlockId: "p" });
+    const [remove] = transformBoth([{ type: "removeBlock", blockId: "p" }], [merge], "right");
+    const q = applyOps(applyOps(nested(), [merge]), remove).blocks.find((b) => b.id === "q") as Paragraph;
+    expect(q.sdtPath).toEqual(["control"]);
+  });
+});
+
+describe("table rows", () => {
+  it("an only row stays, but the first row of an empty table can be undone", () => {
+    const row = { cells: [{ id: "c", blocks: [para("cp", "x")] }] } as never;
+    const empty = { ...doc(), blocks: [{ kind: "table", id: "t", revision: 0, rows: [] } as unknown as Block] };
+    const added = applyOp(empty, { type: "insertTableRow", tableId: "t", rowIndex: 0, row });
+    expect(() => applyOp(added.doc, { type: "removeTableRow", tableId: "t", rowIndex: 0 })).toThrow("needs a row");
+    expect((applyOp(added.doc, added.inverse).doc.blocks[0] as TableBlock).rows).toEqual([]);
+  });
+});

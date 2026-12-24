@@ -13,6 +13,8 @@ import type { Backend } from "./backend";
 const MEDIA_CONCURRENCY = 6;
 /** Catching up must fail rather than hang, so that it is tried again. */
 const REQUEST_TIMEOUT_MS = 30_000;
+/** The same for one image, which can be large and the line slow. */
+const MEDIA_TIMEOUT_MS = 120_000;
 
 /** Run `work` over `items`, a few at a time. */
 async function pooled<T>(items: T[], work: (item: T) => Promise<void>): Promise<void> {
@@ -40,6 +42,7 @@ export async function uploadMedia(backend: Backend, docId: string, mediaIds: Ite
       method: "PUT",
       headers: { "content-type": blob.mime },
       body: new Uint8Array(blob.bytes),
+      signal: AbortSignal.timeout(MEDIA_TIMEOUT_MS),
     });
   });
 }
@@ -49,7 +52,7 @@ export async function uploadMedia(backend: Backend, docId: string, mediaIds: Ite
 export async function downloadMedia(backend: Backend, docId: string, mediaIds: Iterable<string>): Promise<void> {
   await pooled([...mediaIds], async (id) => {
     try {
-      const res = await backend.request(docId, backend.mediaPath(docId, id));
+      const res = await backend.request(docId, backend.mediaPath(docId, id), { signal: AbortSignal.timeout(MEDIA_TIMEOUT_MS) });
       const mime = res.headers.get("content-type") ?? "application/octet-stream";
       mediaStore().put({ mediaId: id, mime, bytes: new Uint8Array(await res.arrayBuffer()) });
     } catch (e) {

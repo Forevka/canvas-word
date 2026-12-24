@@ -161,7 +161,7 @@ import {
 import type { SdtType } from "@cw/shared";
 import { ICONS } from "./ui/icons";
 import type { CellSelection, Command, EditMode, EditorState, Transaction } from "./editor/state";
-import { UndoManager } from "./editor/undo";
+import { UndoManager, type UndoEntry } from "./editor/undo";
 import { ChangeRecorder, type ChangeSink } from "./sync/changeRecorder";
 import type { Change, ChangeOrigin } from "@cw/shared";
 import {
@@ -1854,7 +1854,11 @@ export function createEditor(
       const unchanged =
         (oldHeight?.rule ?? "atLeast") === lastHeight.rule &&
         (oldHeight?.value ?? baseValue) === lastHeight.value;
-      if (unchanged) return;
+      if (unchanged) {
+        // A preview frame may still show another height.
+        dispatch(setRowHeightCmd(hit.tableId, hit.rowIndex, oldHeight, "transient"));
+        return;
+      }
       // Revert preview to the prior height, then commit one undoable op.
       dispatch(setRowHeightCmd(hit.tableId, hit.rowIndex, oldHeight, "transient"));
       dispatch(setRowHeightCmd(hit.tableId, hit.rowIndex, lastHeight));
@@ -2058,11 +2062,13 @@ export function createEditor(
     const selectionBefore = selection;
     const before = doc;
     const { applied, inverses } = runOps(trn.ops);
+    // A preview always reverts itself with another transient edit before the real one
+    // is committed; back at the start means it is over.
+    let previewAfter: Document | null = null;
     if (trn.origin === "transient") {
-      // A preview always reverts itself with another transient edit before the real
-      // one is committed; back at the start means it is over.
       const base = previewBase ?? before;
-      setPreviewBase(adoptDocument(base, doc) === base ? null : base);
+      if (adoptDocument(base, doc) !== base) previewAfter = base;
+      if (previewAfter) setPreviewBase(previewAfter);
     } else {
       // Mirror the core edit into the document-history log (empty for a pure
       // deletion-suggestion; the recorder no-ops on empty ops). Before the review
@@ -2086,8 +2092,9 @@ export function createEditor(
     }
     if (reviewOps.length > 0) notifyReviewChanged();
     afterMutation(trn.selectionAfter, trn.origin === "transient");
-    // Last: collaborators' edits held back by the preview arrive in this call.
-    if (trn.origin !== "transient") setPreviewBase(null);
+    // Last, with the caret in place: collaborators' edits held back by the preview
+    // arrive in this call, and move the caret along.
+    if (!previewAfter) setPreviewBase(null);
   };
 
   const commit = (trn: Transaction): void => {
@@ -2106,8 +2113,13 @@ export function createEditor(
     if (trn) commit(trn);
   };
 
+  /** undo/redo bypass commit(), so they need their own gate: in view mode only what a
+   *  commenter may do, i.e. entries that leave the text alone. */
+  const mayReplay = (entry: UndoEntry | undefined): boolean =>
+    mode !== "view" || (options.commentOnly === true && entry !== undefined && entry.ops.length === 0);
+
   const undo = (): void => {
-    if (mode === "view") return; // undo/redo bypass commit() — gate them directly
+    if (!mayReplay(undoMgr.nextUndo)) return;
     const entry = undoMgr.popUndo();
     if (!entry) return;
     const { applied, inverses } = runOps(entry.inverseOps, true);
@@ -2125,7 +2137,7 @@ export function createEditor(
   };
 
   const redo = (): void => {
-    if (mode === "view") return;
+    if (!mayReplay(undoMgr.nextRedo)) return;
     const entry = undoMgr.popRedo();
     if (!entry) return;
     const { applied, inverses } = runOps(entry.ops, true);
@@ -4495,8 +4507,8 @@ export function createEditor(
     searchClear,
     undo,
     redo,
-    canUndo: (): boolean => undoMgr.canUndo,
-    canRedo: (): boolean => undoMgr.canRedo,
+    canUndo: (): boolean => mayReplay(undoMgr.nextUndo) && undoMgr.canUndo,
+    canRedo: (): boolean => mayReplay(undoMgr.nextRedo) && undoMgr.canRedo,
     destroy(): void {
       cancelFormatPainter();
       searchClear();

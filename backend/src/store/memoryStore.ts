@@ -8,6 +8,7 @@ import { DEFAULT_NAMESPACE, DocumentExistsError } from "./ChangeStore";
 import type {
   ApiTokenRecord,
   ChangeStore,
+  CreateDocumentOptions,
   DeliveryRecord,
   DocSnapshotRecord,
   DocumentActivity,
@@ -27,6 +28,8 @@ interface DocRow {
   title: string | null;
   createdBy: string | null;
   createdAt: number;
+  /** When anything was last accepted for it. */
+  updatedAt: number;
   head: number;
   snapshot: SerializedDocument;
   fontsConfig: ResolvedFontsConfig | null;
@@ -43,7 +46,7 @@ class Tables {
   readonly webhooks = new Map<string, WebhookRecord & { namespace: string }>();
   readonly deliveries: DeliveryRecord[] = [];
   readonly apiTokens = new Map<string, ApiTokenRecord & { tokenHash: string; namespace: string }>();
-  readonly reviewOps = new Map<string, Array<{ env: ReviewOpEnvelope; at: number }>>();
+  readonly reviewOps = new Map<string, ReviewOpEnvelope[]>();
   // Later snapshots, newest last (the base one is on the document row).
   readonly snapshots = new Map<string, DocSnapshotRecord[]>();
   readonly reviewSnapshots = new Map<string, ReviewSnapshotRecord>();
@@ -80,7 +83,7 @@ export class MemoryChangeStore implements ChangeStore {
 
   async createDocument(
     base: SerializedDocument,
-    opts: { docId?: string; createdBy?: string; title?: string; fontsConfig?: ResolvedFontsConfig } = {},
+    opts: CreateDocumentOptions = {},
   ): Promise<{ docId: string; version: number }> {
     const docId = opts.docId ?? randomUUID();
     if (this.t.docs.has(docId)) throw new DocumentExistsError(docId);
@@ -90,11 +93,13 @@ export class MemoryChangeStore implements ChangeStore {
       title: opts.title ?? null,
       createdBy: opts.createdBy ?? null,
       createdAt: Date.now(),
+      updatedAt: Date.now(),
       head: 0,
       snapshot: base,
       fontsConfig: opts.fontsConfig ?? null,
     });
     this.t.log.set(docId, []);
+    this.t.documentMedia.set(docId, new Set(opts.media));
     return { docId, version: 0 };
   }
 
@@ -151,6 +156,7 @@ export class MemoryChangeStore implements ChangeStore {
     const stored: Change = { ...change, ops, seq };
     log.push(stored);
     d.head = seq + 1;
+    d.updatedAt = Date.now();
     return stored;
   }
 
@@ -209,17 +215,12 @@ export class MemoryChangeStore implements ChangeStore {
     return this.doc(docId) !== undefined && (this.t.documentMedia.get(docId)?.has(hash) ?? false);
   }
 
-  async purgeIdleDocuments(before: number): Promise<number> {
-    let deleted = 0;
+  async purgeIdleDocuments(before: number): Promise<string[]> {
+    const deleted: string[] = [];
     for (const d of [...this.t.docs.values()]) {
-      const touched = [
-        d.createdAt,
-        ...this.t.log.get(d.id)!.map((c) => c.ts),
-        ...(this.t.reviewOps.get(d.id) ?? []).map((r) => r.at),
-      ];
-      if (touched.some((ts) => ts >= before)) continue;
+      if (d.updatedAt >= before) continue;
       for (const table of [this.t.docs, this.t.log, this.t.documentMedia, this.t.reviewOps, this.t.snapshots, this.t.reviewSnapshots, this.t.versions]) table.delete(d.id);
-      deleted++;
+      deleted.push(d.id);
     }
     const used = new Set<string>();
     for (const d of this.t.docs.values()) {
@@ -229,16 +230,20 @@ export class MemoryChangeStore implements ChangeStore {
     return deleted;
   }
 
-  async appendReviewOp(docId: string, env: ReviewOpEnvelope): Promise<void> {
-    if (!this.doc(docId)) throw new Error(`document ${docId} not found`);
+  async appendReviewOp(docId: string, env: ReviewOpEnvelope): Promise<boolean> {
+    const d = this.doc(docId);
+    if (!d) throw new Error(`document ${docId} not found`);
     const log = this.t.reviewOps.get(docId) ?? [];
-    if (env.id === undefined || !log.some((r) => r.env.id === env.id)) log.push({ env, at: Date.now() });
     this.t.reviewOps.set(docId, log);
+    d.updatedAt = Date.now();
+    if (env.id !== undefined && log.some((e) => e.id === env.id)) return false;
+    log.push(env);
+    return true;
   }
 
   async getReviewOps(docId: string, after = 0): Promise<StoredReviewOp[]> {
     if (!this.doc(docId)) return [];
-    return (this.t.reviewOps.get(docId) ?? []).map((r, i) => ({ ...r.env, serial: i + 1 })).slice(after);
+    return (this.t.reviewOps.get(docId) ?? []).map((env, i) => ({ ...env, serial: i + 1 })).slice(after);
   }
 
   async getReviewSnapshot(docId: string): Promise<ReviewSnapshotRecord | null> {

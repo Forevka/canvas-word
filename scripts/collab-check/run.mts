@@ -26,7 +26,9 @@ const serve = async () => {
 };
 let app = await serve();
 const TOKEN_SECONDS = 4;
-const host = createHost({ secret, backendUrl: `http://127.0.0.1:${port}`, tokenSeconds: TOKEN_SECONDS }) as Server;
+/** The host app's own records, to change someone's rights in mid-session. */
+const rights = new Map<string, Record<string, string>>();
+const host = createHost({ secret, backendUrl: `http://127.0.0.1:${port}`, tokenSeconds: TOKEN_SECONDS, documents: rights }) as Server;
 await new Promise<void>((r) => host.listen(0, "127.0.0.1", () => r()));
 const origin = `http://127.0.0.1:${(host.address() as AddressInfo).port}`;
 const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
@@ -68,12 +70,17 @@ const until = async (what: string, cond: () => Promise<boolean>, ms = 15_000): P
     await new Promise((r) => setTimeout(r, 50));
   }
 };
+/** Click into the first line. The page is the tall, wide canvas (the ribbon has some
+ *  too), and a document that was only just set is painted a frame later. */
 const clickText = async (p: Page): Promise<void> => {
-  const box = await p.locator("#editor").evaluate((h) => {
-    const r = [...h.querySelectorAll("canvas")].map((c) => c.getBoundingClientRect()).find((c) => c.width > 500 && c.height > 500)!;
-    return { x: r.x, y: r.y };
-  });
-  await p.mouse.click(box.x + 300, box.y + 110);
+  const find = (): Promise<{ x: number; y: number } | null> =>
+    p.locator("#editor").evaluate((h) => {
+      const r = [...h.querySelectorAll("canvas")].map((c) => c.getBoundingClientRect()).find((c) => c.width > 500 && c.height > 500);
+      return r ? { x: r.x, y: r.y } : null;
+    });
+  let box = await find();
+  await until("the page to be painted", async () => (box = await find()) !== null);
+  await p.mouse.click(box!.x + 300, box!.y + 110);
 };
 const type = async (p: Page, s: string): Promise<void> => {
   await clickText(p);
@@ -196,6 +203,69 @@ try {
       const [a, c] = await Promise.all([text(ada), text(cy)]);
       return a === c && !a.includes("ADAUNDO") && a.includes("CYKEEPS");
     });
+  });
+
+  await step("text being composed lands where it was typed, though others edit before it", async () => {
+    await clickText(ada);
+    await ada.keyboard.press("Home");
+    for (let i = 0; i < 3; i++) await ada.keyboard.press("ArrowRight");
+    const ime = await ada.context().newCDPSession(ada);
+    await ime.send("Input.imeSetComposition", { text: "に", selectionStart: 1, selectionEnd: 1 });
+    await clickText(cy);
+    await cy.keyboard.press("Home");
+    await cy.keyboard.type("EARLIER ");
+    await until("the edit on the server", async () => (await store.getChanges(docId, 0)).length > 0 && (await text(cy)).startsWith("EARLIER"));
+    await new Promise((r) => setTimeout(r, 200));
+    assert(!(await text(ada)).includes("EARLIER"), "a remote edit was applied under the composition");
+    await ime.send("Input.insertText", { text: "日本" });
+    await until("both", async () => {
+      const [a, c] = await Promise.all([text(ada), text(cy)]);
+      return a === c && a.startsWith("EARLIER CYK日本EEPS");
+    });
+  });
+
+  await step("rights that change in mid-session change the editor", async () => {
+    const vi = await open("vi", docId);
+    const toolbar = vi.locator(".cw-toolbar");
+    assert(!(await toolbar.isVisible()), "a reader has no toolbar");
+    rights.get(docId)!["vi"] = "write";
+    await until("the toolbar", () => toolbar.isVisible());
+    await until("a drawn ruler", () =>
+      vi.locator("canvas.cw-ruler, .cw-ruler canvas").first().evaluate((c) => {
+        const { width, height } = c as HTMLCanvasElement;
+        return width > 0 && (c as HTMLCanvasElement).getContext("2d")!.getImageData(0, 0, width, height).data.some((v) => v !== 0);
+      }),
+    );
+    await type(vi, " VI-NOW-WRITES");
+    await until("vi's edit", async () => (await text(ada)).includes("VI-NOW-WRITES"));
+    rights.get(docId)!["vi"] = "read";
+    await until("a bare view again", async () => !(await toolbar.isVisible()));
+    await type(vi, "NOPE");
+    assert(!(await text(vi)).includes("NOPE"));
+    // A document of their own is theirs to edit.
+    await vi.evaluate(async () => {
+      const { editor } = window as any;
+      await editor.setDocument((await editor.whenReady()).getDocument());
+    });
+    await type(vi, " MY-COPY");
+    assert((await text(vi)).includes("MY-COPY") && (await toolbar.isVisible()));
+    assert(!(await text(ada)).includes("MY-COPY"));
+    await vi.context().close();
+  });
+
+  await step("an editor destroyed while its token is pending leaves nothing behind", async () => {
+    const page = await open("eve");
+    const left = await page.evaluate(async () => {
+      const w = window as any;
+      w.editor.destroy();
+      const container = document.getElementById("editor")!;
+      const e = new w.editor.constructor({ container, backendUrl: "http://127.0.0.1:9", docId: "00000000-0000-0000-0000-000000000000", getAuthToken: () => new Promise(() => {}) });
+      while (container.childElementCount === 0) await new Promise((r) => setTimeout(r, 20));
+      e.destroy();
+      return [container.childElementCount, document.body.childElementCount];
+    });
+    assert.deepEqual(left, [0, 3]); // the page's own header, container and script
+    await page.context().close();
   });
 
   await step("a version can be named, looked at and restored", async () => {

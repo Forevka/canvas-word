@@ -100,6 +100,16 @@ describe("two editors on one page (#260)", () => {
     expect(inB.close).not.toHaveBeenCalled();
   });
 
+  it("one Escape closes one dialog, though closing it leaves the focused element unowned", () => {
+    const a = editor();
+    const b = editor();
+    const inA = surface(a.m);
+    const inB = surface(b.m); // opened by a button that kept focus in A's dialog
+    fire("keydown", inA.n, "Escape");
+    expect(inA.close).toHaveBeenCalledOnce();
+    expect(inB.close).not.toHaveBeenCalled();
+  });
+
   it("a key press inside a body-level surface belongs to the editor that opened it", () => {
     const a = editor();
     const b = editor();

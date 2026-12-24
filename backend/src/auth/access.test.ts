@@ -374,6 +374,79 @@ describe("comment authorship", () => {
   });
 });
 
+describe("other people's words", () => {
+  const op = (o: ReviewOpEnvelope["op"]): ReviewOpEnvelope => ({ dependsOnSeq: 0, op: o });
+  const reply = (id: string, text: string): ReviewOpEnvelope["op"] => ({
+    type: "addComment", threadId: "t-mix",
+    c: { id, author: { id: "x", firstName: "", lastName: "" }, body: [{ text, style: {} as never }], createdAt: 1 },
+  });
+  const post = async (sub: string, role: string, o: ReviewOpEnvelope["op"]): Promise<number> =>
+    (await call("POST", `/docs/${docId}/review/ops`, token({ sub, role }), op(o))).status;
+
+  it("a commenter can't take replies away with their own thread", async () => {
+    const mine = thread("t-mix", "carl").op as Extract<ReviewOpEnvelope["op"], { type: "addThread" }>;
+    expect(await post("carl", "comment", mine)).toBe(200);
+    expect(await post("carl", "comment", mine)).toBe(200); // still only theirs
+    expect(await post("bea", "comment", reply("by-bea", "Bea's view"))).toBe(200);
+    expect(await post("carl", "comment", { type: "removeThread", id: "t-mix" })).toBe(403);
+    expect(await post("carl", "comment", mine)).toBe(403); // would leave out the reply
+    expect(await post("carl", "comment", { type: "removeComment", threadId: "t-mix", commentId: "by-bea" })).toBe(403);
+    expect(await post("bea", "comment", { type: "removeComment", threadId: "t-mix", commentId: "by-bea" })).toBe(200);
+    expect(await post("carl", "comment", { type: "removeThread", id: "t-mix" })).toBe(200);
+  });
+
+  it("a writer can restore somebody's comment but not reword it", async () => {
+    expect(await post("ada", "write", { type: "editComment", threadId: "t-mix", commentId: "by-bea", body: [] })).toBe(403);
+    const forged = { ...reply("by-bea", "I agree with Ada"), c: { ...(reply("by-bea", "I agree with Ada") as never as { c: object }).c, author: { id: "bea", firstName: "", lastName: "" } } };
+    expect(await post("ada", "write", forged as ReviewOpEnvelope["op"])).toBe(200);
+    expect((await store.getReviewOps(docId)).at(-1)).toMatchObject({ op: { c: { author: { id: "bea" }, body: [{ text: "Bea's view" }] } } });
+  });
+
+  it("an anchor can't refer to a version that doesn't exist yet", async () => {
+    await call("POST", `/docs/${docId}/review/ops`, token(), { ...thread(), dependsOnSeq: 10_000 });
+    expect((await store.getReviewOps(docId)).at(-1)!.dependsOnSeq).toBe(await store.getHead(docId));
+  });
+});
+
+describe("sending something twice", () => {
+  it("a review op resent after a lost confirmation is confirmed, not announced again", async () => {
+    const [sender, other] = [await connect(docId), await connect(docId)];
+    for (const c of [sender, other]) {
+      c.hello(token());
+      await c.next(WS_MSG.Ready);
+    }
+    const review = { ...thread(), id: "resent" };
+    sender.send({ type: WS_MSG.Review, review });
+    sender.send({ type: WS_MSG.Review, review });
+    const change = edit();
+    sender.send({ type: WS_MSG.Submit, change });
+    sender.send({ type: WS_MSG.Submit, change });
+    sender.send({ type: WS_MSG.Submit, change: edit("last") });
+    for (const c of [sender, other]) while (!c.msgs.some((m) => (m.change as Change | undefined)?.id === "last")) await new Promise((r) => setTimeout(r, 5));
+    const count = (c: typeof other, type: string, id?: string): number => c.msgs.filter((m) => m.type === type && (!id || (m.change as Change).id === id)).length;
+    expect(count(sender, WS_MSG.ReviewAck)).toBe(2);
+    expect(count(other, WS_MSG.Review)).toBe(1);
+    expect([count(sender, WS_MSG.Change, change.id), count(other, WS_MSG.Change, change.id)]).toEqual([2, 1]);
+  });
+});
+
+describe("exports", () => {
+  it("contain an image only if it was stored for that document", async () => {
+    const withImage = (): Document => {
+      const d = text("pic");
+      d.blocks.push({ kind: "image", id: "i", revision: 0, src: "", mediaId: imageHash, widthPx: 10, heightPx: 10, align: "left" } as never);
+      return d;
+    };
+    const id = randomUUID();
+    const tok = token({ doc: id });
+    expect((await call("POST", "/docs", tok, { snapshot: serializeDocument(withImage()), docId: id })).status).toBe(201);
+    const zip = async (): Promise<string> => Buffer.from(await (await call("GET", `/docs/${id}/export.docx`, tok)).arrayBuffer()).toString("latin1");
+    expect(await zip()).not.toContain("word/media/"); // naming the hash is not enough
+    expect((await call("PUT", `/docs/${id}/media/${imageHash}`, tok, image)).status).toBe(200);
+    expect(await zip()).toContain("word/media/");
+  });
+});
+
 describe("an open server", () => {
   it("serves clients that know nothing about tokens", async () => {
     const mem = new MemoryChangeStore();

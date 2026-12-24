@@ -52,12 +52,16 @@ export class Documents {
         throw new RefusedError(409, "the change was made on a version this server does not have");
       }
       const accepted = await store.appendChange(docId, checked);
-      if (head !== null && accepted.seq! < head) return { change: accepted, repeated: true };
+      const repeated = head !== null && accepted.seq! < head;
+      // It is in the log now, so the room hears of it whatever happens next.
+      if (!repeated) {
+        this.bcast.publish(p.namespace, docId, accepted);
+        void maybeCheckpoint(store, docId, accepted.seq!);
+      }
       // Clients of an open server upload images outside any document; connect them here.
+      // On a resend too: the first attempt may have failed at exactly this point.
       if (p.open) await store.linkMedia(docId, mediaIdsIn(change.ops));
-      this.bcast.publish(docId, accepted);
-      void maybeCheckpoint(store, docId, accepted.seq!);
-      return { change: accepted, repeated: false };
+      return { change: accepted, repeated };
     });
   }
 

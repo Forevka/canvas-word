@@ -142,6 +142,14 @@ export class UndoManager {
     return [mine, theirs];
   }
 
+  /** The entry popUndo / popRedo would return, as recorded. */
+  get nextUndo(): UndoEntry | undefined {
+    return this.undoStack.at(-1);
+  }
+  get nextRedo(): UndoEntry | undefined {
+    return this.redoStack.at(-1);
+  }
+
   get canUndo(): boolean {
     return this.undoStack.length > 0;
   }

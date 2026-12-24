@@ -47,8 +47,8 @@ export async function parseAndStore(
   const created = await store.createDocument(snapshot, {
     ...(user?.id ? { createdBy: user.id } : {}),
     ...(title ? { title } : {}),
+    media: [...srcToMediaId.values()],
   });
-  await store.linkMedia(created.docId, [...srcToMediaId.values()]);
   return { docId: created.docId, version: created.version, warnings: result.warnings };
 }
 

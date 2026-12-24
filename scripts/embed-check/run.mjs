@@ -18,7 +18,11 @@ import { gzipSync } from "node:zlib";
 const here = dirname(fileURLToPath(import.meta.url));
 const frontend = join(here, "../../frontend");
 const { chromium } = createRequire(join(frontend, "package.json"))("playwright");
-const npm = (args, cwd) => execFileSync("npm", args, { cwd, encoding: "utf8", shell: process.platform === "win32" });
+// Under `npm run` this names npm's own script. Running that directly needs no shell,
+// which on Windows would split a path containing spaces.
+const npmCli = process.env.npm_execpath;
+if (!npmCli) throw new Error("start this with: npm run check:embed");
+const npm = (args, cwd) => execFileSync(process.execPath, [npmCli, ...args], { cwd, encoding: "utf8" });
 
 const project = mkdtempSync(join(tmpdir(), "wordcanvas-embed-"));
 let server;

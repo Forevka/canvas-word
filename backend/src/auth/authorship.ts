@@ -1,6 +1,6 @@
 // Attribution for writes that come with a verified identity: the client's claims
 // about who wrote something are replaced, not trusted.
-import type { Change, Comment, ReviewOp, ReviewOpEnvelope, UserInfo } from "@cw/shared";
+import { applyReviewOp, emptyReview, type Change, type Comment, type ReviewOp, type ReviewOpEnvelope, type Suggestion } from "@cw/shared";
 import type { ChangeStore } from "../store/ChangeStore";
 import { allows, type Principal } from "./access";
 
@@ -9,19 +9,27 @@ export class ForbiddenError extends Error {
   readonly statusCode = 403;
 }
 
-/** Author of every suggestion and comment ever added, and each thread's opener. */
-function authorsIn(log: ReviewOpEnvelope[]): Map<string, UserInfo> {
-  const m = new Map<string, UserInfo>();
-  const add = (id: string, u: UserInfo): void => void (m.has(id) || m.set(id, u));
+/** Everything the log says was written, by id, as last edited, whether or not it has
+ *  been removed since; and the overlay as it stands. */
+function recall(docId: string, log: ReviewOpEnvelope[]) {
+  const suggestions = new Map<string, Suggestion>();
+  const comments = new Map<string, Comment>();
+  let layer = emptyReview(docId);
+  const keep = (c: Comment): void => {
+    const known = comments.get(c.id);
+    if (!known || known.author.id === c.author.id) comments.set(c.id, c);
+  };
   for (const { op } of log) {
-    if (op.type === "addSuggestion") add(op.s.id, op.s.author);
-    else if (op.type === "addComment") add(op.c.id, op.c.author);
-    else if (op.type === "addThread") {
-      for (const c of op.t.comments) add(c.id, c.author);
-      if (op.t.comments[0]) add(op.t.id, op.t.comments[0].author);
+    layer = applyReviewOp(layer, op).layer;
+    if (op.type === "addSuggestion" && !suggestions.has(op.s.id)) suggestions.set(op.s.id, op.s);
+    else if (op.type === "addComment") keep(op.c);
+    else if (op.type === "addThread") op.t.comments.forEach(keep);
+    else if (op.type === "editComment") {
+      const c = comments.get(op.commentId);
+      if (c) comments.set(c.id, { ...c, body: op.body });
     }
   }
-  return m;
+  return { suggestions, comments, threads: new Map(layer.threads.map((t) => [t.id, t])) };
 }
 
 /** The envelope as it may be stored, or a ForbiddenError. Without a verified user
@@ -32,46 +40,64 @@ export async function authoriseReviewOp(
   p: Principal,
   env: ReviewOpEnvelope,
 ): Promise<ReviewOpEnvelope> {
+  // An anchor can't refer to a version that does not exist. Editors from before 0.13
+  // count their own edits here, which can come out higher.
+  const dependsOnSeq = Math.min(Math.max(0, Math.trunc(Number(env.dependsOnSeq)) || 0), (await store.getHead(docId)) ?? 0);
   const { op } = env;
   const canWrite = allows(p, "write");
   if (!canWrite && /Suggestion$/.test(op.type)) throw new ForbiddenError("your role can only comment");
   const user = p.user;
   if (!user) {
     if (!canWrite && /^(remove|edit)/.test(op.type)) throw new ForbiddenError("your role can only add comments");
-    return env;
+    return { ...env, dependsOnSeq };
   }
 
-  // A writer's own new record needs no lookup, which is nearly every op.
-  const claims =
-    op.type === "addSuggestion" ? [op.s.author]
-    : op.type === "addComment" ? [op.c.author]
-    : op.type === "addThread" ? op.t.comments.map((c) => c.author)
-    : [];
-  const trivial = canWrite && claims.every((c) => c?.id === user.id);
-  const authors = trivial ? new Map<string, UserInfo>() : authorsIn(await store.getReviewOps(docId));
-  // Undoing a removal re-adds the record under its first author, who may be someone
-  // else. Anything the log has not seen before was written by this user.
-  const authorOf = (id: string): UserInfo => {
-    const known = authors.get(id);
-    return known && known.id !== user.id ? known : user;
-  };
-  const own = (id: string): void => {
-    if (!canWrite && authorOf(id).id !== user.id) throw new ForbiddenError("you can only change your own comments");
-  };
+  // Most ops add something new of the user's own, or touch nobody's words. Those need
+  // no look at the log.
+  const claims = op.type === "addSuggestion" ? [op.s.author] : op.type === "addComment" ? [op.c.author] : op.type === "addThread" ? op.t.comments.map((c) => c.author) : [];
+  const simple = canWrite && op.type !== "editComment" && claims.every((c) => c?.id === user.id);
+  const known = recall(docId, simple ? [] : await store.getReviewOps(docId));
+
+  const mine = (c: Comment | undefined): boolean => !c || c.author.id === user.id;
+  /** A comment being added. Undoing a removal re-adds what somebody else wrote: that
+   *  is put back as they wrote it. */
   const comment = (c: Comment): Comment => {
-    own(c.id);
-    return { ...c, author: authorOf(c.id) };
+    const old = known.comments.get(c.id);
+    if (mine(old)) return { ...c, author: user };
+    if (!canWrite) throw new ForbiddenError("you can only change your own comments");
+    return old!;
+  };
+  /** Removing or replacing a thread does away with every reply in it. */
+  const wholeThread = (id: string): void => {
+    const others = known.threads.get(id)?.comments.some((c) => !mine(c)) ?? false;
+    if (!canWrite && others) throw new ForbiddenError("others have commented in this thread");
   };
 
   let stamped: ReviewOp = op;
-  if (op.type === "addSuggestion") stamped = { ...op, s: { ...op.s, author: authorOf(op.s.id) } };
-  else if (op.type === "addComment") stamped = { ...op, c: comment(op.c) };
-  else if (op.type === "addThread") {
-    own(op.t.id);
-    stamped = { ...op, t: { ...op.t, comments: op.t.comments.map(comment) } };
-  } else if (op.type === "removeThread") own(op.id);
-  else if (op.type === "removeComment" || op.type === "editComment") own(op.commentId);
-  return { ...env, op: stamped, author: user };
+  switch (op.type) {
+    case "addSuggestion": {
+      const old = known.suggestions.get(op.s.id);
+      stamped = { ...op, s: { ...op.s, author: old && old.author.id !== user.id ? old.author : user } };
+      break;
+    }
+    case "addComment":
+      stamped = { ...op, c: comment(op.c) };
+      break;
+    case "addThread":
+      wholeThread(op.t.id);
+      stamped = { ...op, t: { ...op.t, comments: op.t.comments.map(comment) } };
+      break;
+    case "removeThread":
+      wholeThread(op.id);
+      break;
+    case "removeComment":
+      if (!canWrite && !mine(known.comments.get(op.commentId))) throw new ForbiddenError("you can only change your own comments");
+      break;
+    case "editComment": // nobody gets to put words in somebody else's mouth
+      if (!mine(known.comments.get(op.commentId))) throw new ForbiddenError("you can only change your own comments");
+      break;
+  }
+  return { ...env, dependsOnSeq, op: stamped, author: user };
 }
 
 /** The change as it may be stored, or a ForbiddenError. */

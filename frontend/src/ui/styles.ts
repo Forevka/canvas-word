@@ -19,6 +19,8 @@ const CSS = `
 }
 
 /* ===== Word-style ribbon ============================================ */
+/* Someone who may only read the document: pages, find and zoom, nothing to edit with. */
+.cw-reader .cw-toolbar, .cw-reader .cw-ruler-row, .cw-reader .cw-vruler { display: none !important; }
 .cw-toolbar {
   flex: 0 0 auto; display: flex; flex-direction: column;
   background: #f3f2f1; border-bottom: 1px solid #e1dfdd; user-select: none;

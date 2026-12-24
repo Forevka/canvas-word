@@ -14,6 +14,9 @@ import { injectCssOnce } from "./styles";
 import { makeFloatingDialog } from "./floatingDialog";
 import type { SurfaceHandle, SurfaceManager } from "./surfaceManager";
 
+/** Dialogs opened on this page so far, for unique ids. */
+let shells = 0;
+
 export interface DialogShellOptions {
   /** The owning editor's surface manager (z-order, exclusivity, Escape). */
   surfaces: SurfaceManager;
@@ -71,14 +74,16 @@ export function createDialogShell(o: DialogShellOptions): DialogShell {
   // stays visible and interactive — see makeFloatingDialog), so claiming
   // modality would tell screen readers the rest of the page is inert.
   modal.setAttribute("role", "dialog");
-  modal.setAttribute("aria-labelledby", `${o.prefix}-title`);
+  // Unique, because each editor on the page may have the same dialog open.
+  const titleId = `${o.prefix}-title-${++shells}`;
+  modal.setAttribute("aria-labelledby", titleId);
   // Prevent clicks inside the panel from reaching the page under the (click-
   // through) backdrop — every dialog did this.
   modal.addEventListener("mousedown", (e) => e.stopPropagation());
 
   const head = div(`${o.prefix}-head`);
   const titleEl = document.createElement("h2");
-  titleEl.id = `${o.prefix}-title`;
+  titleEl.id = titleId;
   titleEl.textContent = o.title;
   const xBtn = document.createElement("button");
   xBtn.className = `${o.prefix}-x`;

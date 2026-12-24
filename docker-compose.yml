@@ -76,6 +76,9 @@ services:
       AUTH_KEYS: "${AUTH_KEYS:-}"
       CORS_ORIGIN: "${CORS_ORIGIN:-}"
       DOCUMENT_RETENTION_DAYS: "${DOCUMENT_RETENTION_DAYS:-0}"
+      EXPORT_LINK_TTL_MS: "${EXPORT_LINK_TTL_MS:-86400000}"
+      WS_MAX_PAYLOAD: "${WS_MAX_PAYLOAD:-16777216}"
+      WS_HEARTBEAT_MS: "${WS_HEARTBEAT_MS:-30000}"
       # Public origin used to build the .docx/.pdf download links in webhook payloads.
       PUBLIC_BASE_URL: "${PUBLIC_BASE_URL:-http://localhost:8787}"
       SESSION_END_DEBOUNCE_MS: "${SESSION_END_DEBOUNCE_MS:-8000}"

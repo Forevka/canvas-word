@@ -209,6 +209,7 @@ export class SyncClient {
   private reviewBuffer: ReviewOpEnvelope[] = [];
   private reviewReady: boolean;
   private loadingReview = false;
+  private storedWhileLoading: OutboundReview[] = [];
   private readonly outboundReview = new Map<string, OutboundReview>();
 
   constructor(opts: SyncClientOptions) {
@@ -333,8 +334,7 @@ export class SyncClient {
         if (msg.review) this.onServerReview(msg.review);
         break;
       case WS_MSG.ReviewAck:
-        if (msg.reviewId) this.outboundReview.delete(msg.reviewId);
-        this.notify();
+        if (msg.reviewId) this.reviewStored(msg.reviewId);
         break;
       case WS_MSG.Presence:
         if (msg.siteId) this.applyPeer(msg.siteId, msg.user, msg.selection ?? null);
@@ -350,15 +350,18 @@ export class SyncClient {
 
   private onError(msg: ServerMsg): void {
     const [code, message] = [msg.code ?? 500, msg.message ?? "refused"];
-    if (msg.reviewId) {
-      // Nothing builds on a review op, so drop it and carry on.
+    if (code >= 500 && (msg.reviewId || msg.changeId)) {
+      // The server failed to store it, which says nothing about the edit: keep it, and
+      // try again on a new connection.
+      this.ws?.close();
+    } else if (msg.reviewId) {
+      // Refused. Nothing builds on a review op, so drop it and carry on.
       this.outboundReview.delete(msg.reviewId);
       this.notify();
       this.opts.onRefused?.(code, message);
     } else if (msg.changeId && msg.changeId === this.inflight?.id) {
-      // Everything after this edit builds on it. If the server failed, a retry may
-      // work; if it said no, this document can no longer be synchronised.
-      if (code >= 500) return this.ws?.close();
+      // Everything after this edit builds on it, so this document can no longer be
+      // synchronised.
       const ws = this.ws;
       this.ws = null;
       ws?.close();
@@ -461,6 +464,8 @@ export class SyncClient {
     if (!this.incoming && !wait) return this.onServerChange(change);
     const step: Promise<void> = (this.incoming ?? Promise.resolve())
       .then(() => wait ?? this.prepare(change))
+      // The user may have started composing or dragging while the images loaded.
+      .then(() => this.whenResumed())
       .then(() => {
         if (!this.destroyed) this.onServerChange(change);
       })
@@ -647,6 +652,14 @@ export class SyncClient {
     if (!this.confirmsReview) this.outboundReview.delete(o.env.id!);
   }
 
+  private reviewStored(id: string): void {
+    const o = this.outboundReview.get(id);
+    // An overlay on its way here may have been read before this op was stored.
+    if (o && this.loadingReview) this.storedWhileLoading.push(o);
+    this.outboundReview.delete(id);
+    this.notify();
+  }
+
   private moveAnchors(o: OutboundReview, ops: Op[]): void {
     o.env = { ...o.env, op: mapReviewOpAnchors(o.env.op, (p) => mapPositionThrough(p, ops)) };
   }
@@ -686,7 +699,7 @@ export class SyncClient {
       if (this.ws !== ws || version > this.version) return;
       const ops = this.opsSince(version);
       layer = mapReviewAnchors(layer, (p) => mapPositionThrough(p, ops));
-      for (const { env, after } of this.outboundReview.values()) {
+      for (const { env, after } of [...this.storedWhileLoading, ...this.outboundReview.values()]) {
         const since = after === "confirmed" ? this.opsSince(env.dependsOnSeq) : after === "inflight" ? this.buffer : [];
         layer = applyReviewOp(layer, mapReviewOpAnchors(env.op, (p) => mapPositionThrough(p, since))).layer;
       }
@@ -694,6 +707,7 @@ export class SyncClient {
     } catch (e) {
       console.error("[collab] comments could not be loaded", e);
     } finally {
+      this.storedWhileLoading = [];
       this.loadingReview = false;
     }
     if (this.ws !== ws) return; // the next connection loads them

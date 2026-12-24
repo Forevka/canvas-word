@@ -16,7 +16,8 @@
 //   - injectCssOnce ids (ui/styles.ts): one shared <style> per page is the point.
 //   - the notice host (app/notice.ts): toasts from all instances share one corner
 //     stack so they don't overlap.
-//   - nextFieldId (ui/inputDialog.ts): element ids must be unique per page.
+//   - nextFieldId (ui/inputDialog.ts), shells (ui/dialogShell.ts): element ids must be
+//     unique per page.
 
 export interface ManagedSurface {
   /** The positioned root whose z-index the manager controls (a dialog backdrop
@@ -100,7 +101,9 @@ export function createSurfaceManager(root: HTMLElement, win: EventTarget = windo
       const top = stack[stack.length - 1];
       if (!top || !ownsEvent(e)) return;
       e.preventDefault();
-      e.stopPropagation();
+      // Also keeps it from the other editors' listeners on this same window: once this
+      // surface is gone, they could take the event for theirs.
+      e.stopImmediatePropagation();
       top.close();
     },
     { capture: true, signal: ac.signal },

@@ -2,9 +2,10 @@
 // same user id, image and content; nothing of one may show up in the other.
 import { randomUUID } from "node:crypto";
 import { mediaIdForBytes, serializeDocument, type Change, type Document } from "@cw/shared";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { createPool } from "../db";
 import { DocumentExistsError, PgChangeStore, type ChangeStore } from "./ChangeStore";
+import { loadDocument } from "./history";
 import { MemoryChangeStore } from "./memoryStore";
 
 const pool = createPool();
@@ -100,19 +101,46 @@ describe.each(stores)("%s namespaces", (_name, enabled, make) => {
   });
 });
 
+describe.each(stores)("%s", (_name, enabled, make) => {
+  it.runIf(enabled)("recognises a review op it has already stored", async () => {
+    const store = make();
+    const { docId } = await store.createDocument(snapshot());
+    const env = { id: "r1", op: { type: "removeThread", id: "t" } as const, dependsOnSeq: 0 };
+    expect([await store.appendReviewOp(docId, env), await store.appendReviewOp(docId, env)]).toEqual([true, false]);
+    expect(await store.getReviewOps(docId)).toHaveLength(1);
+  });
+
+  it.runIf(enabled)("reads only the part of the history a version needs", async () => {
+    const store = make();
+    const { docId } = await store.createDocument(snapshot());
+    for (const i of [0, 1, 2]) await store.appendChange(docId, { ...change(`c${i}`, "1"), baseVersion: i });
+    expect((await store.getChanges(docId, 0, 1)).map((c) => c.id)).toEqual(["c0"]);
+    expect((await loadDocument(store, docId, 2))!.version).toBe(2);
+    expect(await loadDocument(store, docId, 4)).toBeNull();
+  });
+});
+
 describe("purgeIdleDocuments", () => {
   // Memory only: it deletes across every namespace, so never point it at a shared database.
-  it("deletes documents nobody touched and images nothing uses", async () => {
-    const store = new MemoryChangeStore();
-    const [idle, edited] = [(await store.createDocument(snapshot())).docId, (await store.createDocument(snapshot())).docId];
-    const cutoff = Date.now() + 1000;
-    await store.appendChange(edited, { ...change("c", "1"), ts: cutoff + 1 });
-    for (const [hash, doc] of [["old", idle], ["kept", edited]] as const) {
-      await store.putMedia({ hash, mime: "image/png", bytes: new Uint8Array() });
-      await store.linkMedia(doc, [hash]);
+  it("goes by when the server heard of a document, not by the author's clock", async () => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    try {
+      const store = new MemoryChangeStore();
+      const make = async (hash: string): Promise<string> => {
+        const { docId } = await store.createDocument(snapshot(), { media: [hash] });
+        await store.putMedia({ hash, mime: "image/png", bytes: new Uint8Array() });
+        return docId;
+      };
+      const [idle, edited, commented] = [await make("idle"), await make("edited"), await make("commented")];
+      vi.setSystemTime(2_000_000);
+      // From a computer whose clock is far behind.
+      await store.appendChange(edited, { ...change("c", "1"), ts: 5 });
+      await store.appendReviewOp(commented, { op: { type: "removeThread", id: "t" }, dependsOnSeq: 0 });
+      expect(await store.purgeIdleDocuments(1_500_000)).toEqual([idle]);
+      expect(await Promise.all([idle, edited, commented].map((d) => store.hasDocument(d)))).toEqual([false, true, true]);
+      expect(await Promise.all(["idle", "edited"].map(async (h) => (await store.getMedia(h))?.hash))).toEqual([undefined, "edited"]);
+    } finally {
+      vi.useRealTimers();
     }
-    expect(await store.purgeIdleDocuments(cutoff)).toBe(1);
-    expect([await store.hasDocument(idle), await store.hasDocument(edited)]).toEqual([false, true]);
-    expect([await store.getMedia("old"), (await store.getMedia("kept"))?.hash]).toEqual([null, "kept"]);
   });
 });

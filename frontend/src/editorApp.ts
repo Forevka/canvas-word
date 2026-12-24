@@ -193,6 +193,7 @@ export async function mountEditorApp(runtime: WordCanvasRuntime): Promise<void> 
   // the registry below, so registration must happen before the first engine.layout.)
   fontRegistry.register({ fonts: config.fonts.fonts.filter((f) => loadedFamilies.has(normalizeFamily(f.family))) });
   await document.fonts.ready;
+  if (runtime.signal?.aborted) return; // destroyed meanwhile; nothing is on the page yet
   // CJK fallback + locale are passed to this instance's layout engine (below), which
   // re-asserts them at the top of every layout pass — no process-global juggling.
 
@@ -223,6 +224,21 @@ export async function mountEditorApp(runtime: WordCanvasRuntime): Promise<void> 
   // This instance's dialogs/overlays and its Escape handling (never shared with
   // another editor on the page). Also decides which editor owns a page-level key.
   const surfaces = createSurfaceManager(shell.root);
+  // destroy() can come while a document is still loading (the host's token endpoint
+  // may take a while). There is no handle yet, so clean up what exists so far.
+  let loading: ReturnType<typeof showBusy> | null = null;
+  let mounted = false;
+  runtime.signal?.addEventListener(
+    "abort",
+    () => {
+      if (mounted) return; // the handle's destroy() does it
+      teardown.abort();
+      surfaces.dispose();
+      loading?.done();
+      shell.root.remove();
+    },
+    { once: true },
+  );
   const detachables: Element[] = [];
   // Container-width compact ribbon observer (assigned in the ribbon block below).
   let compactRO: ResizeObserver | null = null;
@@ -379,7 +395,7 @@ let sync: SyncClient | null = null;
 let access: DocumentRole | "none" = "write";
 let doc: Document;
 if (collabId !== null && backend) {
-  const busy = showBusy("Loading shared document…");
+  const busy = (loading = showBusy("Loading shared document…"));
   try {
     const loaded = await loadCollabDocument(backend, collabId);
     collabVersion = loaded.version;
@@ -391,6 +407,7 @@ if (collabId !== null && backend) {
     shareLink = runtime.manageUrl === false ? collabUrl(collabId) : location.href;
     console.log(`[collab] loaded ${collabId} at v${collabVersion}`);
   } catch (e) {
+    if (runtime.signal?.aborted) return;
     // Dead or refused — don't hang the whole load. Drop collab state, strip ?collab
     // (so a reload doesn't re-fail), and show a blank page nobody can type into:
     // whatever they wrote there would not be the document they asked for.
@@ -412,11 +429,18 @@ if (collabId !== null && backend) {
 } else {
   doc = sampleDoc();
 }
+// Nothing below waits for anything, so from here on the mount runs to its end.
+if (runtime.signal?.aborted) return;
+mounted = true;
 
 // View-only viewer: hide the editing chrome (ribbon, ruler, replace) and run the
 // editor core in readonly mode. Selection, copy, find, zoom, and live remote
 // edits all still work.
-const readonly = (runtime.readonly ?? false) || access === "read";
+const readonly = runtime.readonly ?? false;
+/** Someone who may only read gets the same bare view. Unlike `readonly` this goes with
+ *  the document: a different one, or new rights, brings the chrome back. */
+const showChromeForAccess = (): void => void shell.root.classList.toggle("cw-reader", access === "read");
+showChromeForAccess();
 
 // A document with no stylesheet of its own adopts the configured default styles
 // (the `overrideDefaultStyles` typography, or the library default). A loaded .docx
@@ -701,6 +725,20 @@ if (runtime.view?.zoom != null) editor.setZoom(runtime.view.zoom);
 // Part 3, registers here).
 const remoteChangeListeners: Array<(change: Change) => void> = [];
 
+/** Rights can change while the document is open. The server enforces them either way;
+ *  this makes the editor offer what the user can really do. What an editor allows is
+ *  fixed when it is created, so it takes a new one, showing the same document. */
+const setAccess = (next: DocumentRole): void => {
+  if (next === access) return;
+  access = next;
+  const [review, zoom, scrollTop] = [editor.getReview(), editor.getZoom(), app.scrollTop];
+  replaceDocument(editor.getDocument());
+  editor.seedReview(review);
+  editor.setZoom(zoom);
+  app.scrollTop = scrollTop;
+  sync?.setPaused(false); // the old editor's preview, if any, went with it
+};
+
 /** Edits made while a document is being shared, i.e. after its snapshot was taken. */
 let unshared: Op[] | null = null;
 
@@ -713,7 +751,15 @@ const connectSync = (docId: string, startVersion: number, shared?: Document): Sy
   const s = new SyncClient({
     wsUrl: b.wsUrl,
     docId,
-    editor,
+    // Whichever editor is showing the document: a change of rights rebuilds it.
+    editor: {
+      getDocument: () => editor.getDocument(),
+      applyRemote: (next, via) => editor.applyRemote(next, via),
+      applyRemoteReviewOp: (op) => editor.applyRemoteReviewOp(op),
+      seedReview: (layer) => editor.seedReview(layer),
+      setPeerPresence: (siteId, user, selection) => editor.setPeerPresence(siteId, user, selection),
+      removePeer: (siteId) => editor.removePeer(siteId),
+    },
     startVersion,
     startDocument: shared,
     user: runtime.user,
@@ -745,11 +791,7 @@ const connectSync = (docId: string, startVersion: number, shared?: Document): Sy
       runtime.onEvent?.({ type: "connectionChanged", ...status });
       refreshSaveState();
     },
-    onRole: (role) => {
-      // Rights can change while the document is open. The server enforces them either
-      // way; this keeps the user from typing into a wall.
-      if (role !== "write" && access === "write") editor.setMode("view");
-    },
+    onRole: (role) => setAccess(role),
     onRefused: (code, message) => {
       if (s.status().state === "failed") {
         editor.setMode("view");
@@ -780,6 +822,8 @@ window.addEventListener(
 let showShareDialog: (link: string) => void = () => {};
 // Assigned by the activity panel block; toggles the who/when/what-kind drawer.
 let toggleActivity: () => void = () => {};
+// Assigned there too: an old version of a document that is no longer open.
+let closeVersionPreview: () => void = () => {};
 
 // Hand a share link to the embedder's handler, or fall back to the built-in dialog.
 const surfaceShareLink = (link: string, docId: string): void => {
@@ -853,6 +897,7 @@ const replaceDocument = (next: typeof doc): void => {
   pruneOrphanMedia();
   editor = createEditor(app, doc, { ...editorOpts, ...accessOpts() });
   applyGridView(); // re-seed grid state onto the fresh paint layer
+  showChromeForAccess(); // before the rulers, which can't be drawn while hidden
   refreshOutline();
   refreshStatus();
   refreshRuler();
@@ -873,6 +918,7 @@ const detachCollabSession = (): void => {
   shareLink = null;
   collabVersion = 0;
   setCollabParam(null);
+  closeVersionPreview();
 };
 
 // Programmatic document swap (the builder / data-binding path): same teardown
@@ -3128,6 +3174,7 @@ if (toolbar) {
       backend: backend!,
       docId: () => collabId,
       canWrite: () => access === "write" && !readonly,
+      signal: teardown.signal,
       timeAgo,
       mountPreview: (host, old) => {
         const e = createEditor(host, old, { engine: newEngine(), paintOptions: { fontRegistry }, surfaces, readonly: true, theme: config.theme, behavior: config.behavior });
@@ -3141,6 +3188,7 @@ if (toolbar) {
       },
       onError: (message) => showNotice(message, "warning"),
     });
+    closeVersionPreview = versions.closePreview;
     panel.append(ahead, versions.el, ameta, alist);
     shell.workarea.appendChild(panel);
 
@@ -5946,6 +5994,7 @@ if (runtime.agentTools) {
   const cfg = typeof runtime.agentTools === "object" ? runtime.agentTools : {};
   void Promise.all([import("@mcp-b/global"), import("./agent/webmcp")])
     .then(([global, bridge]) => {
+      if (teardown.signal.aborted) return; // destroyed while these loaded
       global.initializeWebModelContext();
       disposeAgentTools = bridge.registerAgentTools(
         editor,

@@ -54,7 +54,7 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
           return socket.close(WS_CLOSE.NotFound, "document not found");
         }
         if (socket.readyState !== socket.OPEN) return;
-        bcast.join(docId, socket, p.namespace);
+        bcast.join(p.namespace, docId, socket);
       }
       me = p;
       clearTimeout(timer);
@@ -79,9 +79,10 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
       } else if (msg.type === WS_MSG.Review && msg.review) {
         if (!allows(p, "comment")) throw Object.assign(new Error("your role cannot comment"), { statusCode: 403 });
         const review = await authoriseReviewOp(store, docId, p, msg.review);
-        await store.appendReviewOp(docId, review);
+        const fresh = await store.appendReviewOp(docId, review);
         if (review.id) reply({ type: WS_MSG.ReviewAck, reviewId: review.id });
-        bcast.publishReview(docId, review, socket);
+        if (!fresh) return; // a resend: the room and the webhooks have had it
+        bcast.publishReview(p.namespace, docId, review, socket);
         // Notify third-party systems about any @-mentions in the op.
         void dispatcher.onReviewOp(docId, p.namespace, review.op);
       } else if (msg.type === WS_MSG.Hello && msg.siteId) {

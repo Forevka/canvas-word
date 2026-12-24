@@ -224,7 +224,7 @@ type Handler<E extends keyof WordCanvasEventMap> = (data: WordCanvasEventMap[E])
 
 export class WordCanvas {
   private handle: EditorHandle | null = null;
-  private destroyed = false;
+  private readonly life = new AbortController();
   private readonly ready: Promise<EditorHandle>;
   private readonly handlers = new Map<string, Set<(data: unknown) => void>>();
 
@@ -232,6 +232,7 @@ export class WordCanvas {
     this.ready = new Promise<EditorHandle>((resolve) => {
       const runtime: WordCanvasRuntime = {
         container: opts.container,
+        signal: this.life.signal,
         backendUrl: opts.backendUrl,
         getAuthToken: opts.getAuthToken,
         // `docId` is the canonical name; fall back to the deprecated `collabId`.
@@ -262,8 +263,6 @@ export class WordCanvas {
         commands: opts.commands,
         onLoadProgress: opts.onLoadProgress,
         onReady: (h) => {
-          // destroy() ran while the editor was still loading: undo the mount.
-          if (this.destroyed) return h.destroy();
           this.handle = h;
           resolve(h);
         },
@@ -277,7 +276,7 @@ export class WordCanvas {
       // mountEditorApp then drives the measurable fonts → ready progress.
       opts.onLoadProgress?.({ phase: "bundle", percent: 0, loaded: 0, total: 0 });
       void import("./editorApp").then((m) => {
-        if (this.destroyed) return;
+        if (this.life.signal.aborted) return;
         opts.onLoadProgress?.({ phase: "bundle", percent: BUNDLE_SHARE, loaded: 0, total: 0 });
         return m.mountEditorApp(runtime);
       });
@@ -449,7 +448,7 @@ export class WordCanvas {
   /** Unmount and release everything the editor added to the page. Safe to call at
    *  any time, including before `whenReady()` resolves (which it then never does). */
   destroy(): void {
-    this.destroyed = true;
+    this.life.abort(); // stops a mount that is still under way
     this.handle?.destroy();
     this.handle = null;
     this.handlers.clear();

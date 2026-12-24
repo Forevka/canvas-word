@@ -4,7 +4,7 @@
 //
 //   AUTH_SECRET=<same as the collaboration server> node server.mjs
 import { createHmac } from "node:crypto";
-import { createReadStream, existsSync, readFileSync } from "node:fs";
+import { createReadStream, readFileSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import { dirname, extname, join, normalize } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -27,14 +27,13 @@ export function signToken(secret, claims) {
   return `${data}.${createHmac("sha256", secret).update(data).digest("base64url")}`;
 }
 
-export function createHost({ secret, backendUrl, tokenSeconds = 300 }) {
-  /** docId → role per user. A real app has a database here. */
-  const documents = new Map();
+/** @param documents docId → role per user. A real app has a database here. */
+export function createHost({ secret, backendUrl, tokenSeconds = 300, documents = new Map() }) {
 
   /** What this user may do with this document, by our own rules. */
   const roleOf = (user, docId, create) => {
     // Someone is sharing a new document: they own it, and we decide who else gets in.
-    if (create && !documents.has(docId)) documents.set(docId, { [user.id]: "write", cy: "write", bob: "comment", vi: "read" });
+    if (create && !documents.has(docId)) documents.set(docId, { cy: "write", bob: "comment", vi: "read", [user.id]: "write" });
     return documents.get(docId)?.[user.id] ?? null;
   };
 
@@ -55,9 +54,9 @@ export function createHost({ secret, backendUrl, tokenSeconds = 300 }) {
       return res.writeHead(200, { "content-type": "text/html" }).end(readFileSync(join(here, "index.html"), "utf8").replace("%BACKEND_URL%", backendUrl));
     }
     const file = join(lib, normalize(url.pathname.replace(/^\/wordcanvas\//, "")));
-    if (!file.startsWith(lib) || !existsSync(file)) return res.writeHead(404).end();
+    if (!file.startsWith(lib) || !statSync(file, { throwIfNoEntry: false })?.isFile()) return res.writeHead(404).end();
     res.writeHead(200, { "content-type": extname(file) === ".js" ? "text/javascript" : "application/octet-stream" });
-    createReadStream(file).pipe(res);
+    createReadStream(file).on("error", () => res.destroy()).pipe(res);
   });
 }
 

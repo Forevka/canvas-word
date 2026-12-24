@@ -73,6 +73,36 @@ for (const n of MIRRORED) {
   for (const m of a) if (!b.includes(m)) problems.push(`${n}.${m} is in types/ but not in src/`);
 }
 
+// The names agree; now the types behind them. The two sides declare their own copies
+// of every type, so ask the compiler: what a host passes in must fit the source, and
+// what the editor hands out must fit the published types. (Not both ways: the
+// published types deliberately leave internal operations as `unknown`.)
+const probePath = join(root, "src/__api-probe.ts");
+const probe = [
+  `import type * as T from "../types/wordcanvas";`,
+  `import type * as S from "./wordcanvas";`,
+  `import type * as R from "./app/runtime";`,
+  ...MIRRORED.filter((n) => n !== "WordCanvas").flatMap((n) => {
+    const [pub, src] = [`T.${n}`, `${n === "EditorHandle" ? "R" : "S"}.${n}`];
+    const [from, to] = n.endsWith("Options") ? [pub, src] : [src, pub];
+    return (typed.has(n) ? membersOf(typed.get(n)) : [])
+      .map((m) => m.replace("?", ""))
+      .map((m) => `export const ${n}_${m}: ${to}["${m}"] = null! as ${from}["${m}"];`);
+  }),
+].join("\n");
+const host = ts.createCompilerHost(options);
+const [read, exists] = [host.readFile, host.fileExists];
+host.readFile = (f) => (f === probePath ? probe : read(f));
+host.fileExists = (f) => f === probePath || exists(f);
+const getSource = host.getSourceFile;
+host.getSourceFile = (f, v, ...rest) => (f === probePath ? ts.createSourceFile(f, probe, v, true) : getSource(f, v, ...rest));
+const probed = ts.createProgram([probePath], { ...options, exactOptionalPropertyTypes: false }, host);
+for (const d of probed.getSemanticDiagnostics(probed.getSourceFile(probePath))) {
+  const line = probe.slice(0, d.start).split("\n").length - 1;
+  const [, name] = /const (\w+):/.exec(probe.split("\n")[line]) ?? [];
+  problems.push(`${(name ?? "?").replace("_", ".")}: types/ and src/ disagree: ${ts.flattenDiagnosticMessageText(d.messageText, " ").slice(0, 300)}`);
+}
+
 if (process.argv.includes("--update")) {
   writeFileSync(snapshotPath, current);
   console.log(`api-surface.txt: ${lines.length} entries`);

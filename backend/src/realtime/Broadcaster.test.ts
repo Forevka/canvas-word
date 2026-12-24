@@ -53,8 +53,8 @@ describe("Broadcaster", () => {
       const b = new Broadcaster();
       const a = makeWs();
       const c = makeWs();
-      b.join("doc", asWs(a));
-      b.join("doc", asWs(c));
+      b.join("ns", "doc", asWs(a));
+      b.join("ns", "doc", asWs(c));
       // a identifies first so it appears in c's roster.
       b.hello(asWs(a), "siteA", alice);
       b.hello(asWs(c), "siteC", bob);
@@ -68,8 +68,8 @@ describe("Broadcaster", () => {
       const b = new Broadcaster();
       const a = makeWs();
       const c = makeWs();
-      b.join("doc", asWs(a));
-      b.join("doc", asWs(c));
+      b.join("ns", "doc", asWs(a));
+      b.join("ns", "doc", asWs(c));
       b.hello(asWs(a), "siteA", alice);
       a.send.mockClear();
       c.send.mockClear();
@@ -96,8 +96,8 @@ describe("Broadcaster", () => {
       const b = new Broadcaster();
       const a = makeWs();
       const c = makeWs();
-      b.join("doc", asWs(a));
-      b.join("doc", asWs(c));
+      b.join("ns", "doc", asWs(a));
+      b.join("ns", "doc", asWs(c));
       b.hello(asWs(a), "siteA", alice);
       b.hello(asWs(c), "siteC", bob);
       a.send.mockClear();
@@ -116,8 +116,8 @@ describe("Broadcaster", () => {
       const b = new Broadcaster();
       const a = makeWs();
       const c = makeWs();
-      b.join("doc", asWs(a));
-      b.join("doc", asWs(c));
+      b.join("ns", "doc", asWs(a));
+      b.join("ns", "doc", asWs(c));
       c.send.mockClear();
       b.presence(asWs(a), { anchor: 1 });
       expect(c.send).not.toHaveBeenCalled();
@@ -129,12 +129,12 @@ describe("Broadcaster", () => {
       const b = new Broadcaster();
       const a = makeWs();
       const c = makeWs();
-      b.join("doc", asWs(a));
-      b.join("doc", asWs(c));
+      b.join("ns", "doc", asWs(a));
+      b.join("ns", "doc", asWs(c));
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const change = { id: "ch1" } as any;
 
-      b.publish("doc", change);
+      b.publish("ns", "doc", change);
 
       expect(sentOfType(a, WS_MSG.Change)).toEqual([{ type: WS_MSG.Change, change }]);
       expect(sentOfType(c, WS_MSG.Change)).toEqual([{ type: WS_MSG.Change, change }]);
@@ -143,10 +143,37 @@ describe("Broadcaster", () => {
     it("delivers nothing for an unknown room", () => {
       const b = new Broadcaster();
       const a = makeWs();
-      b.join("doc", asWs(a));
+      b.join("ns", "doc", asWs(a));
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      b.publish("other-doc", { id: "x" } as any);
+      b.publish("ns", "other-doc", { id: "x" } as any);
       expect(a.send).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("rooms", () => {
+    it("are separate for the same id in another namespace", () => {
+      const b = new Broadcaster();
+      const [a, c] = [makeWs(), makeWs()];
+      b.join("one", "doc", asWs(a));
+      b.join("two", "doc", asWs(c));
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      b.publish("one", "doc", { id: "x" } as any);
+      expect(a.send).toHaveBeenCalledTimes(1);
+      expect(c.send).not.toHaveBeenCalled();
+    });
+
+    it("lose everyone when the document is deleted, before the id can be used again", () => {
+      const b = new Broadcaster();
+      const [old, fresh] = [makeWs(), makeWs()];
+      const close = vi.spyOn(old, "close").mockImplementation(() => {}); // slow to go
+      b.join("ns", "doc", asWs(old));
+      b.evict("doc", 4404);
+      expect(close).toHaveBeenCalledWith(4404, "document deleted");
+      b.join("ns", "doc", asWs(fresh));
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      b.publish("ns", "doc", { id: "x" } as any);
+      expect(old.send).not.toHaveBeenCalled();
+      expect(fresh.send).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -155,12 +182,12 @@ describe("Broadcaster", () => {
       const b = new Broadcaster();
       const a = makeWs();
       const c = makeWs();
-      b.join("doc", asWs(a));
-      b.join("doc", asWs(c));
+      b.join("ns", "doc", asWs(a));
+      b.join("ns", "doc", asWs(c));
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const env = { op: { type: "addThread" }, dependsOnSeq: 0 } as any;
 
-      b.publishReview("doc", env, asWs(a));
+      b.publishReview("ns", "doc", env, asWs(a));
 
       expect(sentOfType(a, WS_MSG.Review)).toHaveLength(0);
       expect(sentOfType(c, WS_MSG.Review)).toEqual([{ type: WS_MSG.Review, review: env }]);
@@ -172,8 +199,8 @@ describe("Broadcaster", () => {
       const b = new Broadcaster();
       const a = makeWs();
       const c = makeWs();
-      b.join("doc", asWs(a));
-      b.join("doc", asWs(c));
+      b.join("ns", "doc", asWs(a));
+      b.join("ns", "doc", asWs(c));
       b.hello(asWs(a), "siteA", alice);
       b.hello(asWs(c), "siteC", bob);
       a.send.mockClear();
@@ -189,8 +216,8 @@ describe("Broadcaster", () => {
       const b = new Broadcaster();
       const a = makeWs();
       const c = makeWs();
-      b.join("doc", asWs(a));
-      b.join("doc", asWs(c));
+      b.join("ns", "doc", asWs(a));
+      b.join("ns", "doc", asWs(c));
       c.send.mockClear();
 
       a.close();
@@ -204,7 +231,7 @@ describe("Broadcaster", () => {
       const onEnd = vi.fn();
       const b = new Broadcaster(onEnd, 100);
       const a = makeWs();
-      b.join("doc", asWs(a));
+      b.join("ns", "doc", asWs(a));
       b.hello(asWs(a), "siteA", alice);
 
       a.close();
@@ -215,26 +242,26 @@ describe("Broadcaster", () => {
 
       vi.advanceTimersByTime(1);
       expect(onEnd).toHaveBeenCalledTimes(1);
-      expect(onEnd).toHaveBeenCalledWith("doc", { namespace: "default", lastEditor: alice });
+      expect(onEnd).toHaveBeenCalledWith("doc", { namespace: "ns", lastEditor: alice });
     });
 
     it("passes an empty ctx when the last connection had no identified user", () => {
       const onEnd = vi.fn();
       const b = new Broadcaster(onEnd, 50);
       const a = makeWs();
-      b.join("doc", asWs(a));
+      b.join("ns", "doc", asWs(a));
 
       a.close();
       vi.advanceTimersByTime(50);
 
-      expect(onEnd).toHaveBeenCalledWith("doc", { namespace: "default" });
+      expect(onEnd).toHaveBeenCalledWith("doc", { namespace: "ns" });
     });
 
     it("cancels the pending session end if someone rejoins before it elapses", () => {
       const onEnd = vi.fn();
       const b = new Broadcaster(onEnd, 100);
       const a = makeWs();
-      b.join("doc", asWs(a));
+      b.join("ns", "doc", asWs(a));
       b.hello(asWs(a), "siteA", alice);
 
       a.close();
@@ -242,7 +269,7 @@ describe("Broadcaster", () => {
 
       // Someone rejoins → the pending timer must be cleared.
       const c = makeWs();
-      b.join("doc", asWs(c));
+      b.join("ns", "doc", asWs(c));
 
       vi.advanceTimersByTime(100);
       expect(onEnd).not.toHaveBeenCalled();
@@ -251,7 +278,7 @@ describe("Broadcaster", () => {
     it("does not schedule anything when no onSessionEnd callback was provided", () => {
       const b = new Broadcaster(undefined, 10);
       const a = makeWs();
-      b.join("doc", asWs(a));
+      b.join("ns", "doc", asWs(a));
       a.close();
       // Nothing to assert beyond "no throw"; advancing timers must be a no-op.
       expect(() => vi.advanceTimersByTime(50)).not.toThrow();

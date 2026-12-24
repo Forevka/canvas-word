@@ -24,7 +24,7 @@
 // so an inconsistent pair would misplace every edit after it.
 
 import type { Document, Paragraph, Run } from "./model/document";
-import { applyOp, sliceRuns, type Op } from "./model/ops";
+import { applyOp, sliceRuns, type MergedParagraph, type Op } from "./model/ops";
 import type { DocPosition } from "./model/position";
 import { textOfRuns } from "./model/text";
 
@@ -151,6 +151,15 @@ function transformSetRuns(a: OpOf<"setRuns">, b: Op, side: Side): Op[] {
   return [a];
 }
 
+/** The split that takes a merged paragraph back out. */
+const unmerge = (firstBlockId: string, m: MergedParagraph): Op => ({
+  type: "splitParagraph",
+  at: { blockId: firstBlockId, offset: m.offset },
+  newBlockId: m.blockId,
+  newStyle: m.style,
+  ...(m.sdtPath ? { newSdtPath: m.sdtPath } : {}),
+});
+
 /** Text typed exactly at the split point belongs to the first half. Of two splits at
  *  one point, the "right" one divides the second half. */
 function transformSplit(a: OpOf<"splitParagraph">, b: Op, side: Side): Op[] {
@@ -183,15 +192,14 @@ function transformMerge(a: OpOf<"mergeParagraphs">, b: Op, side: Side): Op[] {
   if (b.type === "mergeParagraphs" && b.second?.blockId === second.blockId) {
     if (side === "right" || b.firstBlockId === a.firstBlockId) return []; // it has been merged already
     // Into another paragraph, but ours was first: take it back out and merge it here.
-    const { offset, style } = b.second;
-    return [{ type: "splitParagraph", at: { blockId: b.firstBlockId, offset }, newBlockId: second.blockId, newStyle: style }, a];
+    return [unmerge(b.firstBlockId, b.second), a];
   }
   if (b.type === "mergeParagraphs" && b.second && b.firstBlockId === a.firstBlockId) {
     // Both append to one paragraph: the "left" text comes first.
     const theirs = b.second;
     if (side === "right") return [{ ...a, second: { ...second, offset: second.offset + theirs.length } }];
     return [
-      { type: "splitParagraph", at: { blockId: b.firstBlockId, offset: theirs.offset }, newBlockId: theirs.blockId, newStyle: theirs.style },
+      unmerge(b.firstBlockId, theirs),
       a,
       { ...b, second: { ...theirs, offset: theirs.offset + second.length } },
     ];
@@ -220,13 +228,13 @@ function transformRemove(a: OpOf<"removeBlock">, b: Op): Op[] {
       return b.at.blockId === a.blockId ? [a, { ...a, blockId: b.newBlockId }] : [a];
     case "mergeParagraphs": {
       if (!b.second) return [a];
-      const { blockId, offset, length, style } = b.second;
+      const { blockId, offset, length } = b.second;
       // Only the text that came from the removed paragraph goes.
       if (blockId === a.blockId) {
         return length > 0 ? [{ type: "deleteRange", blockId: b.firstBlockId, start: offset, end: offset + length }] : [];
       }
       if (b.firstBlockId === a.blockId) {
-        return [{ type: "splitParagraph", at: { blockId: a.blockId, offset }, newBlockId: blockId, newStyle: style }, a];
+        return [unmerge(a.blockId, b.second), a];
       }
       return [a];
     }
