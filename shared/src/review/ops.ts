@@ -28,6 +28,8 @@ export type ReviewOp =
  *  its doc has reached that version) and the author. Shared by the frontend sync
  *  client and the backend review store. */
 export interface ReviewOpEnvelope {
+  /** Client-minted; lets the server recognise a resend. */
+  id?: string;
   op: ReviewOp;
   dependsOnSeq: number;
   author?: UserInfo;

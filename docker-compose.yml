@@ -69,6 +69,13 @@ services:
       ADMIN_USERNAME: "${ADMIN_USERNAME:-admin}"
       ADMIN_PASSWORD: "${ADMIN_PASSWORD:-admin}"
       ADMIN_TOKEN_SECRET: "${ADMIN_TOKEN_SECRET:-dev-insecure-token-secret-change-me}"
+      # Who may open documents; see docs/AUTH.md. Required: the server won't start
+      # without a choice. "token" also needs AUTH_SECRET (or AUTH_KEYS).
+      AUTH_MODE: "${AUTH_MODE:-}"
+      AUTH_SECRET: "${AUTH_SECRET:-}"
+      AUTH_KEYS: "${AUTH_KEYS:-}"
+      CORS_ORIGIN: "${CORS_ORIGIN:-}"
+      DOCUMENT_RETENTION_DAYS: "${DOCUMENT_RETENTION_DAYS:-0}"
       # Public origin used to build the .docx/.pdf download links in webhook payloads.
       PUBLIC_BASE_URL: "${PUBLIC_BASE_URL:-http://localhost:8787}"
       SESSION_END_DEBOUNCE_MS: "${SESSION_END_DEBOUNCE_MS:-8000}"

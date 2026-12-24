@@ -1,10 +1,12 @@
 // Admin API (dashboard) — token-guarded except the login route.
 import { randomBytes } from "node:crypto";
-import type { FastifyInstance, FastifySchema } from "fastify";
+import type { FastifyInstance, FastifyRequest, FastifySchema } from "fastify";
 import { checkCredentials, issueToken } from "../admin/auth";
+import { namespaceHeader } from "../auth/access";
 import { newApiToken } from "../auth/apiToken";
 import type { AppContext } from "../context";
 import { requireAdmin } from "../http/auth";
+import type { ChangeStore } from "../store/ChangeStore";
 import { SESSION_ENDED_EVENT } from "../webhooks/dispatcher";
 
 const randomSecret = (): string => randomBytes(24).toString("hex");
@@ -29,7 +31,10 @@ const guarded = (extra: FastifySchema): { preHandler: typeof requireAdmin; schem
   };
 };
 
-export function registerAdminRoutes(app: FastifyInstance, { store }: AppContext): void {
+export function registerAdminRoutes(app: FastifyInstance, { store: rootStore }: AppContext): void {
+  // The dashboard works on one namespace at a time (X-CW-Namespace, else default).
+  const scope = (req: FastifyRequest): ChangeStore => rootStore.scoped(namespaceHeader(req.headers));
+
   app.post(
     "/admin/login",
     {
@@ -52,8 +57,8 @@ export function registerAdminRoutes(app: FastifyInstance, { store }: AppContext)
     },
   );
 
-  app.get("/admin/docs", guarded({ summary: "List all documents", response: { 200: listOf("documents") } }), async () => ({
-    documents: await store.listDocuments(),
+  app.get("/admin/docs", guarded({ summary: "List all documents", response: { 200: listOf("documents") } }), async (req) => ({
+    documents: await scope(req).listDocuments(),
   }));
 
   // GET /admin/docs/:id/activity — per-document edit history with author names.
@@ -62,18 +67,18 @@ export function registerAdminRoutes(app: FastifyInstance, { store }: AppContext)
     guarded({ summary: "Per-document edit history", params: idParam, response: { 200: { type: "object", additionalProperties: true }, 404: { $ref: "Error#" } } }),
     async (req, reply) => {
       const { id } = req.params as { id: string };
-      const activity = await store.getActivity(id);
+      const activity = await scope(req).getActivity(id);
       if (!activity) return reply.code(404).send({ error: "document not found" });
       return activity;
     },
   );
 
-  app.get("/admin/users", guarded({ summary: "List known users", response: { 200: listOf("users") } }), async () => ({
-    users: await store.listUsers(),
+  app.get("/admin/users", guarded({ summary: "List known users", response: { 200: listOf("users") } }), async (req) => ({
+    users: await scope(req).listUsers(),
   }));
 
-  app.get("/admin/webhooks", guarded({ summary: "List webhooks", response: { 200: listOf("webhooks") } }), async () => ({
-    webhooks: await store.listWebhooks(),
+  app.get("/admin/webhooks", guarded({ summary: "List webhooks", response: { 200: listOf("webhooks") } }), async (req) => ({
+    webhooks: await scope(req).listWebhooks(),
   }));
   app.post(
     "/admin/webhooks",
@@ -90,12 +95,12 @@ export function registerAdminRoutes(app: FastifyInstance, { store }: AppContext)
       if (!b.url) return reply.code(400).send({ error: "url required" });
       const secret = b.secret && b.secret.length > 0 ? b.secret : randomSecret();
       const events = b.events && b.events.length > 0 ? b.events : [SESSION_ENDED_EVENT];
-      return reply.code(201).send(await store.createWebhook({ url: b.url, secret, events }));
+      return reply.code(201).send(await scope(req).createWebhook({ url: b.url, secret, events }));
     },
   );
   app.delete("/admin/webhooks/:id", guarded({ summary: "Delete a webhook", params: idParam, response: { 200: okId } }), async (req) => {
     const { id } = req.params as { id: string };
-    await store.deleteWebhook(id);
+    await scope(req).deleteWebhook(id);
     return { id };
   });
   app.patch(
@@ -104,7 +109,7 @@ export function registerAdminRoutes(app: FastifyInstance, { store }: AppContext)
     async (req) => {
       const { id } = req.params as { id: string };
       const b = (req.body ?? {}) as { active?: boolean };
-      if (typeof b.active === "boolean") await store.setWebhookActive(id, b.active);
+      if (typeof b.active === "boolean") await scope(req).setWebhookActive(id, b.active);
       return { id };
     },
   );
@@ -113,13 +118,13 @@ export function registerAdminRoutes(app: FastifyInstance, { store }: AppContext)
     guarded({ summary: "Recent delivery attempts for a webhook", params: idParam, response: { 200: listOf("deliveries") } }),
     async (req) => {
       const { id } = req.params as { id: string };
-      return { deliveries: await store.listDeliveries(id) };
+      return { deliveries: await scope(req).listDeliveries(id) };
     },
   );
 
   // Integration tokens (API keys) for 3rd-party /upload.
-  app.get("/admin/tokens", guarded({ summary: "List integration API tokens", response: { 200: listOf("tokens") } }), async () => ({
-    tokens: await store.listApiTokens(),
+  app.get("/admin/tokens", guarded({ summary: "List integration API tokens", response: { 200: listOf("tokens") } }), async (req) => ({
+    tokens: await scope(req).listApiTokens(),
   }));
   app.post(
     "/admin/tokens",
@@ -132,14 +137,14 @@ export function registerAdminRoutes(app: FastifyInstance, { store }: AppContext)
       const b = (req.body ?? {}) as { name?: string };
       const name = b.name?.trim() || "integration";
       const { token, tokenHash, prefix } = newApiToken();
-      const rec = await store.createApiToken({ name, tokenHash, prefix });
+      const rec = await scope(req).createApiToken({ name, tokenHash, prefix });
       // The plaintext token is returned ONCE here and never stored.
       return reply.code(201).send({ ...rec, token });
     },
   );
   app.delete("/admin/tokens/:id", guarded({ summary: "Revoke an integration API token", params: idParam, response: { 200: okId } }), async (req) => {
     const { id } = req.params as { id: string };
-    await store.revokeApiToken(id);
+    await scope(req).revokeApiToken(id);
     return { id };
   });
 }

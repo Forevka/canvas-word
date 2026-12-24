@@ -237,9 +237,10 @@ describe("MemoryChangeStore review ops", () => {
     const e1 = { op: { type: "addThread" }, dependsOnSeq: 0 } as any;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const e2 = { op: { type: "resolveThread" }, dependsOnSeq: 1 } as any;
-    await store.appendReviewOp("d", e1);
-    await store.appendReviewOp("d", e2);
-    expect(await store.getReviewOps("d")).toEqual([e1, e2]);
+    const { docId } = await store.createDocument(serializeDocument(doc("x")));
+    await store.appendReviewOp(docId, e1);
+    await store.appendReviewOp(docId, e2);
+    expect(await store.getReviewOps(docId)).toMatchObject([e1, e2]);
   });
 
   it("returns an empty array for a doc with no review ops", async () => {
@@ -264,11 +265,13 @@ describe("MemoryChangeStore webhooks", () => {
 
   it("records and lists deliveries, filtered by webhook", async () => {
     const store = new MemoryChangeStore();
-    await store.recordDelivery({ webhookId: "wh1", docId: "d1", event: "e", status: "success", responseCode: 200, attempts: 1, lastError: null });
-    await store.recordDelivery({ webhookId: "wh2", docId: "d1", event: "e", status: "failed", responseCode: 500, attempts: 2, lastError: "boom" });
+    const hook = async (): Promise<string> => (await store.createWebhook({ url: "https://x/hook", secret: "s", events: ["e"] })).id;
+    const [wh1, wh2] = [await hook(), await hook()];
+    await store.recordDelivery({ webhookId: wh1, docId: "d1", event: "e", status: "success", responseCode: 200, attempts: 1, lastError: null });
+    await store.recordDelivery({ webhookId: wh2, docId: "d1", event: "e", status: "failed", responseCode: 500, attempts: 2, lastError: "boom" });
     expect(await store.listDeliveries()).toHaveLength(2);
-    expect(await store.listDeliveries("wh1")).toHaveLength(1);
-    expect((await store.listDeliveries("wh1"))[0]!.webhookId).toBe("wh1");
+    expect(await store.listDeliveries(wh1)).toHaveLength(1);
+    expect((await store.listDeliveries(wh1))[0]!.webhookId).toBe(wh1);
   });
 });
 
@@ -284,8 +287,8 @@ describe("MemoryChangeStore api tokens", () => {
   it("verifies an active token by its hash and records lastUsedAt", async () => {
     const store = new MemoryChangeStore();
     await store.createApiToken({ name: "ci", tokenHash: "hash-1", prefix: "cwk_x" });
-    expect(await store.verifyApiToken("hash-1")).toBe(true);
-    expect(await store.verifyApiToken("wrong-hash")).toBe(false);
+    expect(await store.verifyApiToken("hash-1")).toBe("default");
+    expect(await store.verifyApiToken("wrong-hash")).toBeNull();
     expect((await store.listApiTokens())[0]!.lastUsedAt).not.toBeNull();
   });
 
@@ -293,7 +296,7 @@ describe("MemoryChangeStore api tokens", () => {
     const store = new MemoryChangeStore();
     const rec = await store.createApiToken({ name: "ci", tokenHash: "hash-2", prefix: "cwk_y" });
     await store.revokeApiToken(rec.id);
-    expect(await store.verifyApiToken("hash-2")).toBe(false);
+    expect(await store.verifyApiToken("hash-2")).toBeNull();
     expect(await store.listApiTokens()).toHaveLength(0);
   });
 });

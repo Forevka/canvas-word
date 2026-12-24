@@ -5,9 +5,16 @@ import { WS_MSG, type Change, type ReviewOpEnvelope, type UserInfo } from "@cw/s
 
 interface Conn {
   docId: string;
+  namespace: string;
   siteId?: string;
   user?: UserInfo | undefined;
   selection?: unknown;
+}
+
+export interface SessionEnd {
+  namespace: string;
+  /** Best effort: whoever's connection closed last. */
+  lastEditor?: UserInfo;
 }
 
 export class Broadcaster {
@@ -18,11 +25,11 @@ export class Broadcaster {
   private readonly pendingEnd = new Map<string, ReturnType<typeof setTimeout>>();
 
   constructor(
-    private readonly onSessionEnd?: (docId: string, ctx: { lastEditor?: UserInfo }) => void,
+    private readonly onSessionEnd?: (docId: string, ctx: SessionEnd) => void,
     private readonly debounceMs: number = Number(process.env.SESSION_END_DEBOUNCE_MS ?? 8000),
   ) {}
 
-  join(docId: string, ws: WebSocket): void {
+  join(docId: string, ws: WebSocket, namespace = "default"): void {
     // A (re)join means the editing session is still alive — cancel any pending
     // session-end webhook for this document.
     const pending = this.pendingEnd.get(docId);
@@ -33,7 +40,7 @@ export class Broadcaster {
     let room = this.rooms.get(docId);
     if (!room) this.rooms.set(docId, (room = new Set()));
     room.add(ws);
-    this.meta.set(ws, { docId });
+    this.meta.set(ws, { docId, namespace });
     ws.on("close", () => {
       room!.delete(ws);
       const m = this.meta.get(ws);
@@ -41,21 +48,20 @@ export class Broadcaster {
       // Tell the room this collaborator left so their caret disappears.
       if (m?.siteId) this.toRoom(docId, { type: WS_MSG.Leave, siteId: m.siteId }, ws);
       // The last editor just left → arm the debounced session-end signal.
-      if (room!.size === 0) this.scheduleSessionEnd(docId, m);
+      if (room!.size === 0) this.scheduleSessionEnd(docId, { namespace, ...(m?.user ? { lastEditor: m.user } : {}) });
     });
   }
 
   /** Arm (or re-arm) the debounced session-end for a now-empty room. The last
    *  connection's user is the best-effort "last editor"; the dispatcher falls
    *  back to the most recent author if it's absent. */
-  private scheduleSessionEnd(docId: string, m: Conn | undefined): void {
+  private scheduleSessionEnd(docId: string, end: SessionEnd): void {
     if (!this.onSessionEnd) return;
     const existing = this.pendingEnd.get(docId);
     if (existing) clearTimeout(existing);
-    const lastEditor = m?.user;
     const timer = setTimeout(() => {
       this.pendingEnd.delete(docId);
-      this.onSessionEnd!(docId, lastEditor ? { lastEditor } : {});
+      this.onSessionEnd!(docId, end);
     }, this.debounceMs);
     this.pendingEnd.set(docId, timer);
   }
@@ -88,6 +94,12 @@ export class Broadcaster {
    *  sender, who already applied it locally (apply is idempotent regardless). */
   publishReview(docId: string, env: ReviewOpEnvelope, sender: WebSocket): void {
     this.toRoom(docId, { type: WS_MSG.Review, review: env }, sender);
+  }
+
+  /** Disconnect everyone because the server is going away (1012: service restart). */
+  closeAll(): void {
+    for (const timer of this.pendingEnd.values()) clearTimeout(timer);
+    for (const ws of this.meta.keys()) ws.close(1012, "server restarting");
   }
 
   private roster(

@@ -1,0 +1,111 @@
+// Every pair of concurrent ops, applied in either order, must give the same document.
+// Sequences are transformed pair by pair, so one inconsistent pair would tear apart
+// the edits that follow it.
+import { describe, expect, it } from "vitest";
+import type { Block, CharStyle, Document, Paragraph, TableBlock } from "./model/document";
+import { applyOp, type Op } from "./model/ops";
+import { applyOps } from "./replay";
+import { completeOp } from "./shareOps";
+import { mapPositionThrough, transformBoth } from "./transform";
+
+const S: CharStyle = { fontFamily: "G", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#000" };
+const P = { align: "left" as const, lineHeight: 1.2, spaceBeforePx: 0, spaceAfterPx: 0, indentFirstLinePx: 0, indentLeftPx: 0 };
+const para = (id: string, text: string): Paragraph => ({ kind: "paragraph", id, revision: 0, runs: [{ text, style: S }], style: P });
+const doc = (): Document =>
+  ({
+    section: {},
+    blocks: [
+      para("p", "abcd"),
+      para("q", "efgh"),
+      para("r", "ijkl"),
+      { kind: "table", id: "t", revision: 0, rows: [0, 1, 2].map((r) => ({ cells: [{ id: `c${r}`, blocks: [para(`cell${r}`, `row${r}`)] }] })) },
+    ],
+  }) as unknown as Document;
+
+/** Every op worth telling apart on that document. `who` keeps new ids distinct. */
+function ops(who: string): Op[] {
+  const out: Op[] = [];
+  for (const b of ["p", "q"]) {
+    for (const o of [0, 2, 4]) {
+      out.push({ type: "insertText", at: { blockId: b, offset: o }, text: who });
+      out.push({ type: "splitParagraph", at: { blockId: b, offset: o }, newBlockId: `${who}-${b}${o}` });
+      for (const e of [2, 3, 4]) if (e > o) out.push({ type: "deleteRange", blockId: b, start: o, end: e });
+    }
+    const text = b === "p" ? "abcd" : "efgh";
+    out.push({ type: "setRuns", blockId: b, runs: [{ text: text.slice(0, 3), style: { ...S, color: who } }, { text: text.slice(3), style: S }] });
+    out.push({ type: "setRuns", blockId: b, runs: [{ text: text.slice(1, 3), style: { ...S, color: who } }], range: { start: 1, end: 3 } });
+    out.push({ type: "mergeParagraphs", firstBlockId: b });
+    out.push({ type: "removeBlock", blockId: b });
+    out.push({ type: "setParaStyle", blockId: b, patch: { align: who === "X" ? "right" : "center", ...(who === "X" ? { lineHeight: 2 } : { spaceAfterPx: 3 }) } });
+  }
+  for (const index of [0, 1, 2]) {
+    out.push({ type: "insertBlock", index, block: para(`${who}-b${index}`, who) });
+    out.push({ type: "insertTableRow", tableId: "t", rowIndex: index, row: { cells: [{ id: `${who}-c`, blocks: [para(`${who}-cp`, who)] }] } as never });
+    out.push({ type: "removeTableRow", tableId: "t", rowIndex: index });
+    out.push({ type: "setRowHeight", tableId: "t", rowIndex: index, height: { value: who === "X" ? 1 : 2, rule: "atLeast" } as never });
+  }
+  return out.map((op) => completeOp(doc(), op));
+}
+
+/** Adjacent runs that look the same are the same text; where the seam is, is not content. */
+const show = (blocks: Block[]): string =>
+  blocks
+    .map((b) =>
+      b.kind === "paragraph"
+        ? `${b.id}[${b.style.align},${b.style.lineHeight},${b.style.spaceAfterPx}]"${[...b.runs].map((r) => (r.style.color === "#000" ? r.text : `<${r.style.color}:${r.text}>`)).join("")}"`
+        : `${b.id}{${(b as TableBlock).rows.map((r) => `${JSON.stringify(r.props ?? null)}${r.cells.map((c) => show(c.blocks)).join("|")}`).join(" / ")}}`,
+    )
+    .join(" ");
+
+/** Where a block lands when others are added or removed around it is a known
+ *  approximation: insertBlock carries an index, and only another insertBlock tells
+ *  how to shift it. The order can differ; the content may not. */
+const orderMayDiffer = (a: Op, b: Op): boolean =>
+  [a, b].some((o) => o.type === "insertBlock") && [a, b].some((o) => ["splitParagraph", "mergeParagraphs", "removeBlock"].includes(o.type));
+
+const describeOp = (op: Op): string => JSON.stringify(op).slice(0, 160);
+
+describe("transform consistency", () => {
+  const as = ops("X");
+  const bs = ops("Y");
+  it(`${as.length * bs.length} pairs give the same document in either order`, () => {
+    const bad: string[] = [];
+    for (const a of as) {
+      for (const b of bs) {
+        const [a2, b2] = transformBoth([a], [b], "right");
+        const viaB = applyOps(applyOps(doc(), [b]), a2);
+        const viaA = applyOps(applyOps(doc(), [a]), b2);
+        let [l, r] = [show(viaB.blocks), show(viaA.blocks)];
+        if (orderMayDiffer(a, b)) [l, r] = [l, r].map((s) => s.split(" ").sort().join(" ")) as [string, string];
+        if (l !== r) bad.push(`a=${describeOp(a)}\nb=${describeOp(b)}\n  b,a': ${l}\n  a,b': ${r}`);
+      }
+    }
+    expect(bad.length, `${bad.length} inconsistent pairs, e.g.\n${bad.slice(0, Number(process.env.SHOW ?? 3)).join("\n")}`).toBe(0);
+  });
+
+  it("moves a stored position exactly as applying the op would", () => {
+    for (const op of as) {
+      const removed = op.type === "removeBlock" ? op.blockId : null;
+      for (const blockId of ["p", "q"]) {
+        if (blockId === removed) continue; // applying knows a neighbour to fall back to
+        for (const offset of [0, 1, 2, 3, 4]) {
+          const pos = { blockId, offset };
+          expect(mapPositionThrough(pos, [op]), describeOp(op)).toEqual(applyOp(doc(), op).mapPosition(pos));
+        }
+      }
+    }
+  });
+
+  it("no pair loses or repeats typed text", () => {
+    for (const a of as) {
+      if (a.type !== "insertText") continue;
+      for (const b of bs) {
+        const [a2] = transformBoth([a], [b], "right");
+        const text = show(applyOps(applyOps(doc(), [b]), a2).blocks);
+        const gone = b.type === "removeBlock" && b.blockId === a.at.blockId;
+        expect((text.match(/X/g) ?? []).length, `${describeOp(a)} after ${describeOp(b)}: ${text}`).toBe(gone ? 0 : 1);
+      }
+    }
+  });
+});
+

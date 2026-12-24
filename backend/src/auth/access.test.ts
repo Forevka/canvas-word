@@ -1,0 +1,401 @@
+// Who gets in, over real HTTP and WebSocket. Every document route and socket message
+// is tried with: no token, an expired token, a token for another document, one for
+// another namespace, and one whose role is too weak.
+import { randomUUID } from "node:crypto";
+import type { AddressInfo } from "node:net";
+import { mediaIdForBytes, serializeDocument, WS_CLOSE, WS_MSG, type Change, type Document, type Op, type Paragraph, type ReviewOpEnvelope } from "@cw/shared";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { WebSocket } from "ws";
+import { createApp } from "../app";
+import { issueToken } from "../admin/auth";
+import { MemoryChangeStore } from "../store/memoryStore";
+import { newApiToken } from "./apiToken";
+import { authorizerFromEnv, signDocToken, tokenAuthorizer } from "./docToken";
+import { signExportLink } from "./exportLink";
+
+const KEY = { kid: "k1", secret: "s".repeat(32) };
+const PINNED = { kid: "k2", secret: "p".repeat(32), namespace: "pinned" };
+const now = (): number => Math.floor(Date.now() / 1000);
+const text = (t: string): Document =>
+  ({
+    section: { pageWidthPx: 816, pageHeightPx: 1056, marginPx: { top: 96, right: 96, bottom: 96, left: 96 } },
+    blocks: [
+      {
+        kind: "paragraph", id: "p1", revision: 0,
+        runs: [{ text: t, style: { fontFamily: "Georgia", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#000" } }],
+        style: { align: "left", lineHeight: 1.2, spaceBeforePx: 0, spaceAfterPx: 0, indentFirstLinePx: 0, indentLeftPx: 0 },
+      } as Paragraph,
+    ],
+  }) as Document;
+const edit = (id: string = randomUUID(), userId = "mallory"): Change => ({
+  id, docId: "", baseVersion: 0, siteId: "s", userId, origin: "typing", ts: Date.now(),
+  ops: [{ type: "insertText", at: { blockId: "p1", offset: 0 }, text: "x" } as Op],
+});
+const thread = (id: string = randomUUID(), author = "mallory"): ReviewOpEnvelope => ({
+  dependsOnSeq: 0,
+  author: { id: author, firstName: "", lastName: "" },
+  op: {
+    type: "addThread",
+    t: {
+      id, status: "open",
+      anchor: { start: { blockId: "p1", offset: 0 }, end: { blockId: "p1", offset: 1 } },
+      comments: [{ id: `${id}-c`, author: { id: author, firstName: "", lastName: "" }, body: [], createdAt: 1 }],
+    },
+  },
+});
+
+const store = new MemoryChangeStore();
+const image = new TextEncoder().encode("image bytes");
+let imageHash = "";
+let docId = "";
+let otherDoc = "";
+let base = "";
+let stop: () => Promise<void>;
+
+const token = (over: Record<string, unknown> = {}, key: typeof KEY = KEY): string =>
+  signDocToken(key, { sub: "ada", name: "Ada", doc: docId, role: "write", exp: now() + 300, ...over });
+const call = (method: string, path: string, tok: string | null, body?: unknown): Promise<Response> =>
+  fetch(base + path, {
+    method,
+    headers: { ...(tok ? { authorization: `Bearer ${tok}` } : {}), ...(body instanceof Uint8Array ? { "content-type": "image/png" } : body ? { "content-type": "application/json" } : {}) },
+    ...(body ? { body: body instanceof Uint8Array ? new Uint8Array(body) : JSON.stringify(body) } : {}),
+  });
+
+beforeAll(async () => {
+  imageHash = await mediaIdForBytes(image);
+  docId = (await store.createDocument(serializeDocument(text("hello")))).docId;
+  otherDoc = (await store.createDocument(serializeDocument(text("other")))).docId;
+  await store.putMedia({ hash: imageHash, mime: "image/png", bytes: image });
+  await store.linkMedia(docId, [imageHash]);
+  const { app } = await createApp(store, { authorize: tokenAuthorizer([KEY, PINNED]) });
+  await app.listen({ port: 0, host: "127.0.0.1" });
+  base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
+  stop = () => app.close();
+});
+afterAll(() => stop());
+
+/** [method, path, weakest role that may, body] */
+const ROUTES: Array<[string, () => string, "read" | "comment" | "write", (() => unknown)?]> = [
+  ["GET", () => `/docs/${docId}`, "read"],
+  ["GET", () => `/docs/${docId}/changes`, "read"],
+  ["GET", () => `/docs/${docId}/document`, "read"],
+  ["GET", () => `/docs/${docId}/review`, "read"],
+  ["GET", () => `/docs/${docId}/activity`, "read"],
+  ["GET", () => `/docs/${docId}/export.docx`, "read"],
+  ["GET", () => `/docs/${docId}/export.pdf`, "read"],
+  ["GET", () => `/docs/${docId}/media/${imageHash}`, "read"],
+  ["POST", () => `/docs/${docId}/review/ops`, "comment", () => thread()],
+  ["POST", () => `/docs/${docId}/changes`, "write", () => edit()],
+  ["PUT", () => `/docs/${docId}/media/${imageHash}`, "write", () => image],
+  ["GET", () => `/docs/${docId}/versions`, "read"],
+  ["POST", () => `/docs/${docId}/versions`, "write", () => ({ name: "v" })],
+  ["GET", () => `/docs/${docId}/versions/0/document`, "read"],
+  ["POST", () => `/docs/${docId}/versions/0/restore`, "write"],
+];
+
+describe.each(ROUTES)("%s %s", (method, path, role, body) => {
+  const status = async (tok: string | null): Promise<number> => (await call(method, path(), tok, body?.())).status;
+  it("admits exactly the right tokens", async () => {
+    expect(await status(null)).toBe(401);
+    expect(await status("nonsense")).toBe(401);
+    expect(await status(token({ exp: now() - 1 }))).toBe(401);
+    expect(await status(token({}, { kid: "k1", secret: "wrong".repeat(8) }))).toBe(401);
+    expect(await status(token({ doc: otherDoc }))).toBe(403);
+    expect(await status(token({ ns: "elsewhere" }))).toBe(404);
+    const roles = ["read", "comment", "write"] as const;
+    for (const r of roles) {
+      const ok = roles.indexOf(r) >= roles.indexOf(role);
+      expect(await status(token({ role: r })), r).toBe(ok ? (path().endsWith("/versions") && method === "POST" ? 201 : 200) : 403);
+    }
+  }, 20_000);
+});
+
+describe("routes that must have a guard", () => {
+  it("every /docs and /media route refuses an anonymous caller", async () => {
+    const spec = (await (await fetch(`${base}/openapi.json`)).json()) as { paths: Record<string, Record<string, unknown>> };
+    const seen: string[] = [];
+    for (const [path, methods] of Object.entries(spec.paths)) {
+      if (!/^\/(docs|media)/.test(path)) continue;
+      for (const m of Object.keys(methods)) {
+        const url = path.replace("{id}", docId).replace("{hash}", imageHash).replace("{version}", "0");
+        const res = await call(m.toUpperCase(), url, null, m === "post" ? { version: 1, doc: {}, ...edit(), op: {}, name: "v" } : m === "put" ? image : undefined);
+        expect(res.status, `${m} ${path}`).toBe(401);
+        seen.push(path);
+      }
+    }
+    expect(seen.length).toBe(ROUTES.length + 1); // + POST /docs
+    // The hash-only image routes exist on an open server only.
+    expect((await call("GET", `/media/${imageHash}`, token())).status).toBe(404);
+  });
+});
+
+describe("creating a document", () => {
+  const body = (id?: string) => ({ snapshot: serializeDocument(text("new")), ...(id ? { docId: id } : {}), createdBy: "mallory" });
+  it("needs a write token for the id being created", async () => {
+    const id = randomUUID();
+    expect((await call("POST", "/docs", token(), body(id))).status).toBe(403);
+    expect((await call("POST", "/docs", token({ doc: id, role: "comment" }), body(id))).status).toBe(403);
+    expect((await call("POST", "/docs", token({ doc: id }), body())).status).toBe(403); // id not stated
+    const res = await call("POST", "/docs", token({ doc: id }), body(id));
+    expect(res.status).toBe(201);
+    expect(await res.json()).toMatchObject({ docId: id });
+    expect((await store.getActivity(id))!.createdBy).toBe("ada");
+    expect((await call("POST", "/docs", token({ doc: id }), body(id))).status).toBe(409);
+  });
+});
+
+describe("images", () => {
+  it("rejects bytes that do not match the hash", async () => {
+    const res = await call("PUT", `/docs/${docId}/media/${imageHash}`, token(), new TextEncoder().encode("something else"));
+    expect(res.status).toBe(400);
+  });
+  it("is not readable through a document it was not stored for", async () => {
+    expect((await call("GET", `/docs/${otherDoc}/media/${imageHash}`, token({ doc: otherDoc }))).status).toBe(404);
+  });
+  it("is served so that it cannot run as a page", async () => {
+    const res = await call("GET", `/docs/${docId}/media/${imageHash}`, token());
+    expect(res.headers.get("content-security-policy")).toContain("sandbox");
+    expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+  });
+});
+
+describe("server-side credentials", () => {
+  it("an API key opens its own namespace only", async () => {
+    const key = async (ns: string): Promise<string> => {
+      const { token: t, tokenHash, prefix } = newApiToken();
+      await store.scoped(ns).createApiToken({ name: "n", tokenHash, prefix });
+      return t;
+    };
+    expect((await call("GET", `/docs/${docId}`, await key("default"))).status).toBe(200);
+    expect((await call("GET", `/docs/${docId}`, await key("elsewhere"))).status).toBe(404);
+  });
+  it("a dashboard admin token works", async () => {
+    expect((await call("GET", `/docs/${docId}`, issueToken("admin").token)).status).toBe(200);
+  });
+});
+
+describe("export links", () => {
+  it("work without a credential until altered, for that document and format only", async () => {
+    const link = signExportLink(base, "default", docId, "docx");
+    expect((await fetch(link)).status).toBe(200);
+    for (const bad of [
+      link.replace(docId, otherDoc),
+      link.replace("export.docx", "export.pdf"),
+      link.replace("ns=default", "ns=elsewhere"),
+      link.replace(/expires=\d+/, `expires=${Date.now() + 1e9}`),
+      link.replace("/export.docx", "/document"),
+    ]) {
+      expect((await fetch(bad)).status, bad).toBe(401);
+    }
+  });
+});
+
+describe("tokens", () => {
+  const status = async (t: string): Promise<number> => (await call("GET", `/docs/${docId}`, t)).status;
+  it("pins a key to its namespace", async () => {
+    expect(await status(token({ ns: "default" }, PINNED))).toBe(401); // claims another namespace
+    expect(await status(token({}, PINNED))).toBe(404); // valid, but in "pinned"
+  });
+  it("refuses other algorithms, far-off expiries and incomplete claims", async () => {
+    const [, payload] = token().split(".");
+    const none = `${Buffer.from('{"alg":"none"}').toString("base64url")}.${payload}.`;
+    expect(await status(none)).toBe(401);
+    expect(await status(`${none}AAAA`)).toBe(401);
+    expect(await status(token({ exp: now() + 48 * 3600 }))).toBe(401);
+    for (const missing of ["sub", "doc", "role", "exp"]) expect(await status(token({ [missing]: undefined })), missing).toBe(401);
+    expect(await status(token({ role: "admin" }))).toBe(401);
+    expect(await status(token({ role: "constructor" }))).toBe(401);
+  });
+});
+
+describe("AUTH_MODE", () => {
+  it("must be chosen in production, and token mode needs a strong secret", () => {
+    expect(() => authorizerFromEnv({ NODE_ENV: "production" })).toThrow("must be set in production");
+    expect(() => authorizerFromEnv({ AUTH_MODE: "opne" })).toThrow("must be");
+    expect(() => authorizerFromEnv({ AUTH_MODE: "token" })).toThrow("AUTH_SECRET");
+    expect(() => authorizerFromEnv({ AUTH_MODE: "token", AUTH_SECRET: "short" })).toThrow("32");
+    expect(authorizerFromEnv({ NODE_ENV: "production", AUTH_MODE: "open" })).toBeNull();
+    expect(authorizerFromEnv({ AUTH_MODE: "token", AUTH_SECRET: KEY.secret })).toBeTypeOf("function");
+  });
+});
+
+// ---- the socket -------------------------------------------------------------
+
+type Msg = Record<string, unknown> & { type: string };
+const opened: WebSocket[] = [];
+afterAll(() => opened.forEach((w) => w.terminate()));
+const connect = async (doc: string, url = base) => {
+  const ws = new WebSocket(`${url.replace("http", "ws")}/ws?doc=${doc}`);
+  opened.push(ws);
+  const msgs: Msg[] = [];
+  const waiters: Array<() => void> = [];
+  let closed: number | null = null;
+  ws.on("message", (d) => (msgs.push(JSON.parse(String(d)) as Msg), waiters.splice(0).forEach((w) => w())));
+  ws.on("close", (code) => ((closed = code), waiters.splice(0).forEach((w) => w())));
+  await new Promise((r) => ws.on("open", r));
+  const until = async <T>(get: () => T | undefined | null | false): Promise<T> => {
+    for (;;) {
+      const v = get();
+      if (v) return v;
+      await new Promise<void>((r, reject) => {
+        const t = setTimeout(() => reject(new Error(`timed out; got ${JSON.stringify(msgs)}, closed ${closed}`)), 2000);
+        waiters.push(() => (clearTimeout(t), r()));
+      });
+    }
+  };
+  return {
+    ws, msgs,
+    send: (m: object) => ws.send(JSON.stringify(m)),
+    hello: (tok?: string) => ws.send(JSON.stringify({ type: WS_MSG.Hello, siteId: randomUUID(), user: { id: "mallory", firstName: "M", lastName: "" }, token: tok })),
+    next: (type: string) => until(() => msgs.find((m) => m.type === type)),
+    closeCode: () => until(() => closed),
+  };
+};
+
+describe("/ws", () => {
+  it("closes a connection whose first token is not good enough", async () => {
+    const cases: Array<[string | undefined, number]> = [
+      [undefined, WS_CLOSE.Unauthorized],
+      [token({ exp: now() - 1 }), WS_CLOSE.Unauthorized],
+      [token({ doc: otherDoc }), WS_CLOSE.Forbidden],
+      [token({ ns: "elsewhere" }), WS_CLOSE.NotFound],
+    ];
+    for (const [tok, code] of cases) {
+      const c = await connect(docId);
+      c.hello(tok);
+      expect(await c.closeCode()).toBe(code);
+      expect(c.msgs).toEqual([]);
+    }
+  });
+
+  it("sends nothing to, and accepts nothing from, a connection that has not said hello", async () => {
+    const [stranger, writer] = [await connect(docId), await connect(docId)];
+    writer.hello(token());
+    await writer.next(WS_MSG.Ready);
+    const change = edit();
+    writer.send({ type: WS_MSG.Submit, change });
+    await writer.next(WS_MSG.Change);
+    const head = await store.getHead(docId);
+    stranger.send({ type: WS_MSG.Submit, change: edit() });
+    expect(await stranger.closeCode()).toBe(WS_CLOSE.Unauthorized);
+    expect(stranger.msgs).toEqual([]);
+    expect(await store.getHead(docId)).toBe(head);
+  });
+
+  it("enforces the role on each message", async () => {
+    const reader = await connect(docId);
+    reader.hello(token({ role: "read" }));
+    expect(await reader.next(WS_MSG.Ready)).toMatchObject({ role: "read" });
+    const [head, reviews] = [await store.getHead(docId), (await store.getReviewOps(docId)).length];
+    const change = edit();
+    reader.send({ type: WS_MSG.Submit, change });
+    expect(await reader.next(WS_MSG.Error)).toMatchObject({ code: 403, changeId: change.id });
+    reader.send({ type: WS_MSG.Review, review: thread() });
+
+    const commenter = await connect(docId);
+    commenter.hello(token({ role: "comment", sub: "carl" }));
+    await commenter.next(WS_MSG.Ready);
+    commenter.send({ type: WS_MSG.Submit, change: edit() });
+    expect(await commenter.next(WS_MSG.Error)).toMatchObject({ code: 403 });
+    commenter.send({ type: WS_MSG.Review, review: thread("by-carl") });
+    await reader.next(WS_MSG.Review);
+    expect(await store.getHead(docId)).toBe(head);
+    expect(await store.getReviewOps(docId)).toHaveLength(reviews + 1); // only the commenter's
+  });
+
+  it("attributes edits, comments and presence to the token, whatever the client claims", async () => {
+    const [a, b] = [await connect(docId), await connect(docId)];
+    b.hello(token({ sub: "bea", given_name: "Bea", family_name: "Ng" }));
+    await b.next(WS_MSG.Ready);
+    a.hello(token());
+    expect(await b.next(WS_MSG.Presence)).toMatchObject({ user: { id: "ada", firstName: "Ada" } });
+    a.send({ type: WS_MSG.Submit, change: edit() });
+    expect(await b.next(WS_MSG.Change)).toMatchObject({ change: { userId: "ada" } });
+    a.send({ type: WS_MSG.Review, review: thread() });
+    expect(await b.next(WS_MSG.Review)).toMatchObject({
+      review: { author: { id: "ada" }, op: { t: { comments: [{ author: { id: "ada" } }] } } },
+    });
+  });
+
+  it("closes when the token expires, unless it is refreshed for the same user", async () => {
+    // exp has whole-second resolution, so this one lives between 1 and 2 seconds.
+    const brief = (): string => token({ exp: now() + 2 });
+    const [lapsed, renewed, swapped] = [await connect(docId), await connect(docId), await connect(docId)];
+    for (const c of [lapsed, renewed, swapped]) {
+      c.hello(brief());
+      expect((await c.next(WS_MSG.Ready)).expiresAt).toBeTypeOf("number");
+    }
+    renewed.send({ type: WS_MSG.Auth, token: token() });
+    swapped.send({ type: WS_MSG.Auth, token: token({ sub: "someone-else" }) });
+    expect(await swapped.closeCode()).toBe(WS_CLOSE.Forbidden);
+    expect(await lapsed.closeCode()).toBe(WS_CLOSE.Unauthorized);
+    expect(renewed.ws.readyState).toBe(WebSocket.OPEN);
+  });
+
+  it("survives malformed messages and keeps serving", async () => {
+    const c = await connect(docId);
+    c.hello(token());
+    await c.next(WS_MSG.Ready);
+    c.ws.send("not json");
+    c.ws.send("null");
+    const broken = { ...edit(), ops: null };
+    c.send({ type: WS_MSG.Submit, change: { ...broken, baseVersion: 0 } });
+    expect(await c.next(WS_MSG.Error)).toMatchObject({ changeId: broken.id });
+    c.send({ type: WS_MSG.Submit, change: edit() });
+    await c.next(WS_MSG.Change);
+  });
+});
+
+describe("comment authorship", () => {
+  it("lets a commenter change only their own comments, and keeps a restored comment's author", async () => {
+    const post = (sub: string, role: string, env: ReviewOpEnvelope) => call("POST", `/docs/${docId}/review/ops`, token({ sub, role }), env);
+    expect((await post("ada", "write", thread("t-ada", "ada"))).status).toBe(200);
+    const by = (op: ReviewOpEnvelope["op"]): ReviewOpEnvelope => ({ dependsOnSeq: 0, op });
+    const changes: ReviewOpEnvelope[] = [
+      by({ type: "removeThread", id: "t-ada" }),
+      by({ type: "removeComment", threadId: "t-ada", commentId: "t-ada-c" }),
+      by({ type: "editComment", threadId: "t-ada", commentId: "t-ada-c", body: [] }),
+      thread("t-ada", "carl"), // overwrite by reusing the id
+    ];
+    for (const env of changes) expect((await post("carl", "comment", env)).status, env.op.type).toBe(403);
+    expect((await post("carl", "comment", by({ type: "removeSuggestion", id: "s" }))).status).toBe(403);
+    expect((await post("carl", "comment", by({ type: "setThreadStatus", threadId: "t-ada", status: "resolved" }))).status).toBe(200);
+
+    // Bea, a writer, deletes Ada's thread and then undoes that.
+    expect((await post("bea", "write", by({ type: "removeThread", id: "t-ada" }))).status).toBe(200);
+    expect((await post("bea", "write", thread("t-ada", "ada"))).status).toBe(200);
+    const last = (await store.getReviewOps(docId)).at(-1)!;
+    expect(last).toMatchObject({ author: { id: "bea" }, op: { t: { comments: [{ author: { id: "ada" } }] } } });
+    // Claiming someone else wrote a brand new comment does not work.
+    expect((await post("bea", "write", thread("t-new", "ada"))).status).toBe(200);
+    expect((await store.getReviewOps(docId)).at(-1)).toMatchObject({ op: { t: { comments: [{ author: { id: "bea" } }] } } });
+  });
+});
+
+describe("an open server", () => {
+  it("serves clients that know nothing about tokens", async () => {
+    const mem = new MemoryChangeStore();
+    const { app } = await createApp(mem, { authorize: null });
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    const url = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
+    try {
+      const withImage = text("hi");
+      withImage.blocks.push({ kind: "image", id: "i", revision: 0, src: "", mediaId: imageHash, widthPx: 1, heightPx: 1 } as unknown as Paragraph);
+      const res = await fetch(`${url}/docs`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(serializeDocument(withImage)) });
+      const { docId: id } = (await res.json()) as { docId: string };
+      expect((await fetch(`${url}/media/${imageHash}`, { method: "PUT", headers: { "content-type": "image/png" }, body: new Uint8Array(image) })).status).toBe(200);
+      expect((await fetch(`${url}/media/${imageHash}`)).status).toBe(200);
+      // Linked from the content, so the images survive a later switch to tokens.
+      expect((await fetch(`${url}/docs/${id}/media/${imageHash}`)).status).toBe(200);
+
+      const [watcher, writer] = [await connect(id, url), await connect(id, url)];
+      await watcher.next(WS_MSG.Ready); // in the room without a hello, as before
+      writer.hello();
+      writer.send({ type: WS_MSG.Submit, change: edit("c1", "u1") });
+      expect(await watcher.next(WS_MSG.Change)).toMatchObject({ change: { id: "c1", userId: "u1" } });
+    } finally {
+      opened.forEach((w) => w.terminate());
+      await app.close();
+    }
+  });
+});

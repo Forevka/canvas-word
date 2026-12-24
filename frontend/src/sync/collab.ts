@@ -1,16 +1,27 @@
-// Online document operations: publish a local document to the backend (so it
-// gets a server doc id + becomes shareable) and load/join an existing one. Both
-// move content-addressed media over the wire so images survive across clients.
-// Reuses @cw/shared serialization and the session media store.
+// Online document operations: publish a local document to the backend (so it gets a
+// server doc id + becomes shareable), load/join an existing one, and move
+// content-addressed images between clients. Reuses @cw/shared serialization and the
+// session media store.
 
-import { collectMediaIds, emptyReview, serializeDocument, type Document, type ReviewLayer, type UserInfo } from "@cw/shared";
-import { mediaStore, rehydrateDocMedia } from "../media/store";
+import { collectMediaIds, serializeDocument, type Change, type Document, type Op, type ReviewLayer, type UserInfo } from "@cw/shared";
+import { mediaStore, mediaUrl, rehydrateDocMedia } from "../media/store";
+import type { Backend } from "./backend";
 
-/** Max media uploads in flight at once. They share one HTTP/2 connection and
- *  each costs a roughly fixed server round-trip (content-hash + idempotent
- *  INSERT) independent of payload size — so the upload is latency-bound, and a
- *  small pool collapses N serial round-trips into a few parallel waves. */
-const MEDIA_UPLOAD_CONCURRENCY = 6;
+/** Max media transfers in flight at once. They share one HTTP/2 connection and each
+ *  costs a roughly fixed server round-trip independent of payload size, so a small
+ *  pool collapses N serial round-trips into a few parallel waves. */
+const MEDIA_CONCURRENCY = 6;
+/** Catching up must fail rather than hang, so that it is tried again. */
+const REQUEST_TIMEOUT_MS = 30_000;
+
+/** Run `work` over `items`, a few at a time. */
+async function pooled<T>(items: T[], work: (item: T) => Promise<void>): Promise<void> {
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    while (next < items.length) await work(items[next++]!);
+  };
+  await Promise.all(Array.from({ length: Math.min(MEDIA_CONCURRENCY, items.length) }, worker));
+}
 
 /** gzip a UTF-8 string via the platform CompressionStream (no JS deflate lib).
  *  The document snapshot is large, repetitive JSON that shrinks ~8×, turning the
@@ -20,93 +31,121 @@ async function gzipText(text: string): Promise<ArrayBuffer> {
   return new Response(stream).arrayBuffer();
 }
 
-/** Publish a local document: upload its media and create the server document
- *  from the snapshot, attributed to `user` (the creator). The snapshot POST is
- *  independent of media (the server stores media separately, content-addressed
- *  and idempotent), so media uploads and the snapshot POST all run concurrently
- *  rather than serially — turning ~(N×RTT + post) into ~max(a few waves, post). */
+/** Upload images this session holds; ids it has no bytes for are skipped. */
+export async function uploadMedia(backend: Backend, docId: string, mediaIds: Iterable<string>): Promise<void> {
+  await pooled([...mediaIds], async (id) => {
+    const blob = mediaStore().get(id);
+    if (!blob) return;
+    await backend.request(docId, backend.mediaPath(docId, id), {
+      method: "PUT",
+      headers: { "content-type": blob.mime },
+      body: new Uint8Array(blob.bytes),
+    });
+  });
+}
+
+/** Fetch images into the session store. One that can't be fetched stays blank
+ *  rather than failing the document. */
+export async function downloadMedia(backend: Backend, docId: string, mediaIds: Iterable<string>): Promise<void> {
+  await pooled([...mediaIds], async (id) => {
+    try {
+      const res = await backend.request(docId, backend.mediaPath(docId, id));
+      const mime = res.headers.get("content-type") ?? "application/octet-stream";
+      mediaStore().put({ mediaId: id, mime, bytes: new Uint8Array(await res.arrayBuffer()) });
+    } catch (e) {
+      console.warn(`[collab] image ${id} could not be loaded`, e);
+    }
+  });
+}
+
+/** Publish a local document: create the server document from the snapshot, then
+ *  upload its images, attributed to `user` (the creator). With tokens the editor
+ *  picks the id, so the host can decide about it before anything is stored. */
 export async function publishDocument(
-  backendUrl: string,
+  backend: Backend,
   doc: Document,
   user?: UserInfo,
 ): Promise<{ docId: string; version: number }> {
-  const store = mediaStore();
-  const blobs = [...collectMediaIds(doc)]
-    .map((id) => ({ id, blob: store.get(id) }))
-    .filter((e): e is { id: string; blob: NonNullable<typeof e.blob> } => e.blob != null);
-
-  // A worker pulls from the shared queue until it's drained; `pool` of them run
-  // in parallel (bounded so we don't buffer every image body in memory at once).
-  let next = 0;
-  const uploadWorker = async (): Promise<void> => {
-    while (next < blobs.length) {
-      const { id, blob } = blobs[next++]!;
-      await fetch(`${backendUrl}/media/${encodeURIComponent(id)}`, {
-        method: "PUT",
-        headers: { "content-type": blob.mime },
-        body: new Uint8Array(blob.bytes),
-      });
-    }
-  };
-  const pool = Array.from(
-    { length: Math.min(MEDIA_UPLOAD_CONCURRENCY, blobs.length) },
-    uploadWorker,
+  const chosen = backend.usesTokens ? crypto.randomUUID() : undefined;
+  const body = await gzipText(JSON.stringify({ snapshot: serializeDocument(doc), docId: chosen, createdBy: user?.id, user }));
+  const res = await backend.request(
+    chosen ?? "",
+    "/docs",
+    { method: "POST", headers: { "content-type": "application/json", "content-encoding": "gzip" }, body },
+    { create: true },
   );
-
-  const snapshotJson = JSON.stringify({ snapshot: serializeDocument(doc), createdBy: user?.id, user });
-  const postSnapshot = gzipText(snapshotJson).then((body) =>
-    fetch(`${backendUrl}/docs`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "content-encoding": "gzip" },
-      body,
-    }),
-  );
-
-  const [res] = await Promise.all([postSnapshot, ...pool]);
-  if (!res.ok) throw new Error(`publish failed (${res.status})`);
-  return (await res.json()) as { docId: string; version: number };
+  const created = (await res.json()) as { docId: string; version: number };
+  await uploadMedia(backend, created.docId, collectMediaIds(doc));
+  return created;
 }
+
+export type DocumentRole = "read" | "comment" | "write";
 
 /** Load the server's current document (snapshot + replayed log) and fetch any
  *  media this client doesn't already have, so images render for a joiner. */
 export async function loadCollabDocument(
-  backendUrl: string,
+  backend: Backend,
   docId: string,
-): Promise<{ doc: Document; version: number }> {
-  const res = await fetch(`${backendUrl}/docs/${encodeURIComponent(docId)}/document`);
-  if (!res.ok) throw new Error(`collab document ${docId} not found (${res.status})`);
-  const payload = (await res.json()) as { doc: Document; version: number };
-
+): Promise<{ doc: Document; version: number; role: DocumentRole }> {
+  const res = await backend.request(docId, `/docs/${encodeURIComponent(docId)}/document`);
+  // `role` is absent on servers that predate permissions.
+  const payload = (await res.json()) as { doc: Document; version: number; role?: DocumentRole };
+  // Changes stored by older clients can carry another session's blob: URL.
+  walkImages(payload.doc, (img) => {
+    if (img.src.startsWith("blob:")) img.src = "";
+  });
   const missing = rehydrateDocMedia(payload.doc);
   if (missing.length > 0) {
-    const store = mediaStore();
-    await Promise.all(
-      missing.map(async (id) => {
-        try {
-          const mr = await fetch(`${backendUrl}/media/${encodeURIComponent(id)}`);
-          if (!mr.ok) return;
-          const mime = mr.headers.get("content-type") ?? "application/octet-stream";
-          store.put({ mediaId: id, mime, bytes: new Uint8Array(await mr.arrayBuffer()) });
-        } catch {
-          // leave unresolved; the image stays blank rather than breaking load
-        }
-      }),
-    );
+    await downloadMedia(backend, docId, missing);
     rehydrateDocMedia(payload.doc); // fill the blanks we just fetched
   }
-  return { doc: payload.doc, version: payload.version };
+  return { doc: payload.doc, version: payload.version, role: payload.role ?? "write" };
 }
 
-/** Load the document's review overlay (track changes + comments), rehydrated to
- *  head by the server so a joiner sees existing feedback correctly placed.
- *  Returns an empty layer on any failure (review is non-critical to opening). */
-export async function loadCollabReview(backendUrl: string, docId: string): Promise<ReviewLayer> {
-  try {
-    const res = await fetch(`${backendUrl}/docs/${encodeURIComponent(docId)}/review`);
-    if (!res.ok) return emptyReview(docId);
-    const payload = (await res.json()) as { layer?: ReviewLayer };
-    return payload.layer ?? emptyReview(docId);
-  } catch {
-    return emptyReview(docId);
-  }
+/** The changes committed since `version`, in order. */
+export async function fetchChanges(backend: Backend, docId: string, version: number): Promise<Change[]> {
+  const res = await backend.request(docId, `/docs/${encodeURIComponent(docId)}/changes?since=${version}`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+  return ((await res.json()) as { changes: Change[] }).changes;
+}
+
+/** The document's review overlay (track changes + comments), anchored to the
+ *  server's document at `version`. */
+export async function loadCollabReview(backend: Backend, docId: string): Promise<{ layer: ReviewLayer; version: number }> {
+  const res = await backend.request(docId, `/docs/${encodeURIComponent(docId)}/review`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+  return (await res.json()) as { layer: ReviewLayer; version: number };
+}
+
+// ---- images inside ops --------------------------------------------------------
+
+interface ImageRef {
+  mediaId: string;
+  src: string;
+}
+/** Visit every embedded image anywhere in a JSON-shaped value (ops nest whole
+ *  blocks, tables and shapes). */
+function walkImages(value: unknown, visit: (img: ImageRef) => void): void {
+  if (!value || typeof value !== "object") return;
+  const o = value as Partial<ImageRef>;
+  if (typeof o.mediaId === "string" && typeof o.src === "string") visit(o as ImageRef);
+  for (const child of Object.values(value)) walkImages(child, visit);
+}
+
+export function mediaIdsInOps(ops: Op[]): Set<string> {
+  const ids = new Set<string>();
+  walkImages(ops, (img) => ids.add(img.mediaId));
+  return ids;
+}
+
+/** Ops as they may leave this session: an image's `src` is a blob: URL that means
+ *  nothing elsewhere, so only its mediaId travels. */
+export function portableOps(ops: Op[]): Op[] {
+  if (mediaIdsInOps(ops).size === 0) return ops;
+  const copy = structuredClone(ops);
+  walkImages(copy, (img) => (img.src = ""));
+  return copy;
+}
+
+/** Point images in received ops at this session's own copies. Mutates `ops`. */
+export function localiseOps(ops: Op[]): void {
+  walkImages(ops, (img) => (img.src = mediaUrl(img.mediaId) ?? ""));
 }

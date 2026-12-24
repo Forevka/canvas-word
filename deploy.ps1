@@ -137,6 +137,12 @@ if ! grep -q '^ADMIN_PASSWORD=' .env; then
 fi
 grep -q '^ADMIN_TOKEN_SECRET=' .env || echo "ADMIN_TOKEN_SECRET=`$(openssl rand -hex 32)" >> .env
 grep -q '^PUBLIC_BASE_URL=' .env || echo "PUBLIC_BASE_URL=$PublicOrigin" >> .env
+# The server refuses to start without this choice. "open" is how deployments worked
+# before it existed: anyone with a document id can edit it. See docs/AUTH.md.
+if ! grep -q '^AUTH_MODE=' .env; then
+  echo "AUTH_MODE=open" >> .env
+  echo "    >>> AUTH_MODE=open: anyone with a document id can edit it (docs/AUTH.md)"
+fi
 docker compose --profile app up -d --build 2>&1 | tail -25
 sleep 5
 docker compose --profile app ps

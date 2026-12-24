@@ -6,6 +6,9 @@
 . interface AnchorRect.left
 . interface AnchorRect.top
 . interface AnchorRect.width
+. interface AuthTokenRequest
+. interface AuthTokenRequest.create
+. interface AuthTokenRequest.docId
 . interface BadgeDecoration
 . interface BadgeDecoration.at
 . interface BadgeDecoration.color
@@ -48,6 +51,7 @@
 . interface CommentThread.comments
 . interface CommentThread.id
 . interface CommentThread.status
+. type ConnectionState
 . interface ContextToolbarSpec
 . interface ContextToolbarSpec.anchor?
 . interface ContextToolbarSpec.buttons
@@ -216,6 +220,7 @@
 . interface FontsConfig.disableBuiltin?
 . interface FontsConfig.fonts?
 . type Fragment
+. type GetAuthToken
 . interface LoadProgress
 . interface LoadProgress.loaded
 . interface LoadProgress.percent
@@ -374,7 +379,10 @@
 . class WordCanvas.share
 . class WordCanvas.whenReady
 . interface WordCanvasEventMap
+. interface WordCanvasEventMap.authError
+. interface WordCanvasEventMap.connectionChanged
 . interface WordCanvasEventMap.custom
+. interface WordCanvasEventMap.loadError
 . interface WordCanvasEventMap.modeChanged
 . interface WordCanvasEventMap.presence
 . interface WordCanvasEventMap.ready
@@ -399,6 +407,7 @@
 . interface WordCanvasOptions.documentTitle?
 . interface WordCanvasOptions.floatingToolbar?
 . interface WordCanvasOptions.fonts?
+. interface WordCanvasOptions.getAuthToken?
 . interface WordCanvasOptions.knownUsers?
 . interface WordCanvasOptions.manageUrl?
 . interface WordCanvasOptions.mode?

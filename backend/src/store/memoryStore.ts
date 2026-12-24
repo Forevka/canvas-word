@@ -4,6 +4,7 @@
 
 import { randomUUID } from "node:crypto";
 import { transformOps, type Change, type ReviewOpEnvelope, type SerializedDocument, type UserInfo } from "@cw/shared";
+import { DEFAULT_NAMESPACE, DocumentExistsError } from "./ChangeStore";
 import type {
   ApiTokenRecord,
   ChangeStore,
@@ -11,6 +12,9 @@ import type {
   DocSnapshotRecord,
   DocumentActivity,
   DocumentSummary,
+  ReviewSnapshotRecord,
+  StoredReviewOp,
+  VersionRecord,
   MediaRecord,
   ResolvedFontsConfig,
   UserSummary,
@@ -19,6 +23,7 @@ import type {
 
 interface DocRow {
   id: string;
+  namespace: string;
   title: string | null;
   createdBy: string | null;
   createdAt: number;
@@ -27,23 +32,61 @@ interface DocRow {
   fontsConfig: ResolvedFontsConfig | null;
 }
 
+/** Rows of every namespace; each MemoryChangeStore is a view of one namespace. */
+class Tables {
+  readonly docs = new Map<string, DocRow>();
+  readonly log = new Map<string, Change[]>();
+  // Keyed by JSON [namespace, id].
+  readonly users = new Map<string, UserInfo & { namespace: string; updatedAt: number }>();
+  readonly media = new Map<string, MediaRecord>();
+  readonly documentMedia = new Map<string, Set<string>>();
+  readonly webhooks = new Map<string, WebhookRecord & { namespace: string }>();
+  readonly deliveries: DeliveryRecord[] = [];
+  readonly apiTokens = new Map<string, ApiTokenRecord & { tokenHash: string; namespace: string }>();
+  readonly reviewOps = new Map<string, Array<{ env: ReviewOpEnvelope; at: number }>>();
+  // Later snapshots, newest last (the base one is on the document row).
+  readonly snapshots = new Map<string, DocSnapshotRecord[]>();
+  readonly reviewSnapshots = new Map<string, ReviewSnapshotRecord>();
+  readonly versions = new Map<string, VersionRecord[]>();
+}
+
 export class MemoryChangeStore implements ChangeStore {
-  private readonly docs = new Map<string, DocRow>();
-  private readonly log = new Map<string, Change[]>();
-  private readonly users = new Map<string, UserInfo & { updatedAt: number }>();
-  private readonly media = new Map<string, MediaRecord>();
-  private readonly webhooks = new Map<string, WebhookRecord>();
-  private readonly deliveries: DeliveryRecord[] = [];
-  private readonly apiTokens = new Map<string, ApiTokenRecord & { tokenHash: string }>();
-  private readonly reviewOps = new Map<string, ReviewOpEnvelope[]>();
+  constructor(
+    private readonly namespace: string = DEFAULT_NAMESPACE,
+    private readonly t: Tables = new Tables(),
+  ) {}
+
+  scoped(namespace: string): ChangeStore {
+    return namespace === this.namespace ? this : new MemoryChangeStore(namespace, this.t);
+  }
+
+  private key(id: string): string {
+    return JSON.stringify([this.namespace, id]);
+  }
+  private doc(docId: string): DocRow | undefined {
+    const d = this.t.docs.get(docId);
+    return d?.namespace === this.namespace ? d : undefined;
+  }
+  private logOf(docId: string): Change[] {
+    return this.doc(docId) ? this.t.log.get(docId)! : [];
+  }
+  private docsHere(): DocRow[] {
+    return [...this.t.docs.values()].filter((d) => d.namespace === this.namespace);
+  }
+
+  async hasDocument(docId: string): Promise<boolean> {
+    return this.doc(docId) !== undefined;
+  }
 
   async createDocument(
     base: SerializedDocument,
     opts: { docId?: string; createdBy?: string; title?: string; fontsConfig?: ResolvedFontsConfig } = {},
   ): Promise<{ docId: string; version: number }> {
     const docId = opts.docId ?? randomUUID();
-    this.docs.set(docId, {
+    if (this.t.docs.has(docId)) throw new DocumentExistsError(docId);
+    this.t.docs.set(docId, {
       id: docId,
+      namespace: this.namespace,
       title: opts.title ?? null,
       createdBy: opts.createdBy ?? null,
       createdAt: Date.now(),
@@ -51,41 +94,50 @@ export class MemoryChangeStore implements ChangeStore {
       snapshot: base,
       fontsConfig: opts.fontsConfig ?? null,
     });
-    this.log.set(docId, []);
+    this.t.log.set(docId, []);
     return { docId, version: 0 };
   }
 
   async setDocumentTitle(docId: string, title: string): Promise<void> {
-    const d = this.docs.get(docId);
+    const d = this.doc(docId);
     if (d) d.title = title;
   }
 
   async getDocumentTitle(docId: string): Promise<string | null> {
-    return this.docs.get(docId)?.title ?? null;
+    return this.doc(docId)?.title ?? null;
   }
 
   async getFontsConfig(docId: string): Promise<ResolvedFontsConfig | null> {
-    return this.docs.get(docId)?.fontsConfig ?? null;
+    return this.doc(docId)?.fontsConfig ?? null;
   }
 
   async setFontsConfig(docId: string, cfg: ResolvedFontsConfig | null): Promise<void> {
-    const d = this.docs.get(docId);
+    const d = this.doc(docId);
     if (d) d.fontsConfig = cfg;
   }
 
-  async getSnapshot(docId: string): Promise<DocSnapshotRecord | null> {
-    const d = this.docs.get(docId);
-    return d ? { docId, version: 0, snapshot: d.snapshot } : null;
+  async getSnapshot(docId: string, atMost = Infinity): Promise<DocSnapshotRecord | null> {
+    const d = this.doc(docId);
+    if (!d) return null;
+    const later = (this.t.snapshots.get(docId) ?? []).filter((s) => s.version <= atMost);
+    return later.at(-1) ?? { docId, version: 0, snapshot: d.snapshot };
   }
 
-  async getChanges(docId: string, sinceSeq: number): Promise<Change[]> {
-    return (this.log.get(docId) ?? []).filter((c) => (c.seq ?? 0) >= sinceSeq);
+  async putSnapshot(docId: string, version: number, snapshot: SerializedDocument): Promise<void> {
+    if (!this.doc(docId)) return;
+    const list = this.t.snapshots.get(docId) ?? [];
+    if (!list.some((s) => s.version === version)) list.push({ docId, version, snapshot });
+    this.t.snapshots.set(docId, list.sort((a, b) => a.version - b.version));
+  }
+
+  async getChanges(docId: string, sinceSeq: number, beforeSeq = Infinity): Promise<Change[]> {
+    return this.logOf(docId).filter((c) => c.seq! >= sinceSeq && c.seq! < beforeSeq);
   }
 
   async appendChange(docId: string, change: Change): Promise<Change> {
-    const d = this.docs.get(docId);
+    const d = this.doc(docId);
     if (!d) throw new Error(`document ${docId} not found`);
-    const log = this.log.get(docId)!;
+    const log = this.t.log.get(docId)!;
     const existing = log.find((c) => c.id === change.id);
     if (existing) return existing;
     const seq = d.head;
@@ -103,21 +155,21 @@ export class MemoryChangeStore implements ChangeStore {
   }
 
   async getHead(docId: string): Promise<number | null> {
-    return this.docs.has(docId) ? this.docs.get(docId)!.head : null;
+    return this.doc(docId)?.head ?? null;
   }
 
   async upsertUser(user: UserInfo): Promise<void> {
-    if (user.id) this.users.set(user.id, { ...user, updatedAt: Date.now() });
+    if (user.id) this.t.users.set(this.key(user.id), { ...user, namespace: this.namespace, updatedAt: Date.now() });
   }
 
   async getActivity(docId: string): Promise<DocumentActivity | null> {
-    const d = this.docs.get(docId);
+    const d = this.doc(docId);
     if (!d) return null;
-    const creator = d.createdBy ? this.users.get(d.createdBy) : undefined;
-    const entries = [...(this.log.get(docId) ?? [])]
+    const creator = d.createdBy ? this.t.users.get(this.key(d.createdBy)) : undefined;
+    const entries = [...this.logOf(docId)]
       .sort((a, b) => (b.seq ?? 0) - (a.seq ?? 0))
       .map((c) => {
-        const u = c.userId ? this.users.get(c.userId) : undefined;
+        const u = c.userId ? this.t.users.get(this.key(c.userId)) : undefined;
         return {
           seq: c.seq ?? 0,
           userId: c.userId ?? null,
@@ -139,29 +191,90 @@ export class MemoryChangeStore implements ChangeStore {
   }
 
   async putMedia(rec: MediaRecord): Promise<void> {
-    this.media.set(rec.hash, { ...rec, bytes: new Uint8Array(rec.bytes) });
+    this.t.media.set(this.key(rec.hash), { ...rec, bytes: new Uint8Array(rec.bytes) });
   }
 
   async getMedia(hash: string): Promise<MediaRecord | null> {
-    return this.media.get(hash) ?? null;
+    return this.t.media.get(this.key(hash)) ?? null;
+  }
+
+  async linkMedia(docId: string, hashes: string[]): Promise<void> {
+    if (!this.doc(docId)) return;
+    const links = this.t.documentMedia.get(docId) ?? new Set<string>();
+    for (const h of hashes) links.add(h);
+    this.t.documentMedia.set(docId, links);
+  }
+
+  async documentHasMedia(docId: string, hash: string): Promise<boolean> {
+    return this.doc(docId) !== undefined && (this.t.documentMedia.get(docId)?.has(hash) ?? false);
+  }
+
+  async purgeIdleDocuments(before: number): Promise<number> {
+    let deleted = 0;
+    for (const d of [...this.t.docs.values()]) {
+      const touched = [
+        d.createdAt,
+        ...this.t.log.get(d.id)!.map((c) => c.ts),
+        ...(this.t.reviewOps.get(d.id) ?? []).map((r) => r.at),
+      ];
+      if (touched.some((ts) => ts >= before)) continue;
+      for (const table of [this.t.docs, this.t.log, this.t.documentMedia, this.t.reviewOps, this.t.snapshots, this.t.reviewSnapshots, this.t.versions]) table.delete(d.id);
+      deleted++;
+    }
+    const used = new Set<string>();
+    for (const d of this.t.docs.values()) {
+      for (const h of this.t.documentMedia.get(d.id) ?? []) used.add(JSON.stringify([d.namespace, h]));
+    }
+    for (const k of [...this.t.media.keys()]) if (!used.has(k)) this.t.media.delete(k);
+    return deleted;
   }
 
   async appendReviewOp(docId: string, env: ReviewOpEnvelope): Promise<void> {
-    const log = this.reviewOps.get(docId) ?? [];
-    log.push(env);
-    this.reviewOps.set(docId, log);
+    if (!this.doc(docId)) throw new Error(`document ${docId} not found`);
+    const log = this.t.reviewOps.get(docId) ?? [];
+    if (env.id === undefined || !log.some((r) => r.env.id === env.id)) log.push({ env, at: Date.now() });
+    this.t.reviewOps.set(docId, log);
   }
 
-  async getReviewOps(docId: string): Promise<ReviewOpEnvelope[]> {
-    return (this.reviewOps.get(docId) ?? []).slice();
+  async getReviewOps(docId: string, after = 0): Promise<StoredReviewOp[]> {
+    if (!this.doc(docId)) return [];
+    return (this.t.reviewOps.get(docId) ?? []).map((r, i) => ({ ...r.env, serial: i + 1 })).slice(after);
+  }
+
+  async getReviewSnapshot(docId: string): Promise<ReviewSnapshotRecord | null> {
+    return this.doc(docId) ? (this.t.reviewSnapshots.get(docId) ?? null) : null;
+  }
+
+  async putReviewSnapshot(docId: string, rec: ReviewSnapshotRecord): Promise<void> {
+    if (this.doc(docId)) this.t.reviewSnapshots.set(docId, rec);
+  }
+
+  async listVersions(docId: string): Promise<VersionRecord[]> {
+    return this.doc(docId) ? [...(this.t.versions.get(docId) ?? [])].reverse().sort((a, b) => b.version - a.version) : [];
+  }
+
+  async createVersion(docId: string, input: { version: number; name: string; createdBy?: string }): Promise<VersionRecord> {
+    if (!this.doc(docId)) throw new Error(`document ${docId} not found`);
+    const u = input.createdBy ? this.t.users.get(this.key(input.createdBy)) : undefined;
+    const rec: VersionRecord = {
+      id: randomUUID(),
+      version: input.version,
+      name: input.name,
+      createdBy: input.createdBy ?? null,
+      firstName: u?.firstName ?? "",
+      lastName: u?.lastName ?? "",
+      createdAt: Date.now(),
+    };
+    this.t.versions.set(docId, [...(this.t.versions.get(docId) ?? []), rec]);
+    return rec;
   }
 
   async listDocuments(): Promise<DocumentSummary[]> {
-    return [...this.docs.values()]
+    return this.docsHere()
       .sort((a, b) => b.createdAt - a.createdAt)
       .map((d) => {
-        const log = this.log.get(d.id) ?? [];
-        const creator = d.createdBy ? this.users.get(d.createdBy) : undefined;
+        const log = this.logOf(d.id);
+        const creator = d.createdBy ? this.t.users.get(this.key(d.createdBy)) : undefined;
         const contributors = new Set(log.map((c) => c.userId).filter((x): x is string => !!x));
         const lastEditedAt = log.length ? Math.max(...log.map((c) => c.ts)) : null;
         return {
@@ -179,12 +292,13 @@ export class MemoryChangeStore implements ChangeStore {
   }
 
   async listUsers(): Promise<UserSummary[]> {
-    return [...this.users.values()].map((u) => {
+    return [...this.t.users.values()].filter((u) => u.namespace === this.namespace).map((u) => {
       let docsCreated = 0;
-      for (const d of this.docs.values()) if (d.createdBy === u.id) docsCreated++;
+      const docs = this.docsHere();
+      for (const d of docs) if (d.createdBy === u.id) docsCreated++;
       let changeCount = 0;
       let lastActive = 0;
-      for (const log of this.log.values()) {
+      for (const log of docs.map((d) => this.logOf(d.id))) {
         for (const c of log) {
           if (c.userId === u.id) {
             changeCount++;
@@ -204,7 +318,10 @@ export class MemoryChangeStore implements ChangeStore {
   }
 
   async listWebhooks(): Promise<WebhookRecord[]> {
-    return [...this.webhooks.values()].sort((a, b) => b.createdAt - a.createdAt);
+    return [...this.t.webhooks.values()]
+      .filter((w) => w.namespace === this.namespace)
+      .map(({ namespace: _, ...w }) => w)
+      .sort((a, b) => b.createdAt - a.createdAt);
   }
 
   async createWebhook(input: { url: string; secret: string; events: string[] }): Promise<WebhookRecord> {
@@ -216,25 +333,26 @@ export class MemoryChangeStore implements ChangeStore {
       active: true,
       createdAt: Date.now(),
     };
-    this.webhooks.set(w.id, w);
+    this.t.webhooks.set(w.id, { ...w, namespace: this.namespace });
     return w;
   }
 
   async deleteWebhook(id: string): Promise<void> {
-    this.webhooks.delete(id);
+    if (this.t.webhooks.get(id)?.namespace === this.namespace) this.t.webhooks.delete(id);
   }
 
   async setWebhookActive(id: string, active: boolean): Promise<void> {
-    const w = this.webhooks.get(id);
-    if (w) w.active = active;
+    const w = this.t.webhooks.get(id);
+    if (w?.namespace === this.namespace) w.active = active;
   }
 
   async recordDelivery(rec: Omit<DeliveryRecord, "id" | "createdAt">): Promise<void> {
-    this.deliveries.push({ ...rec, id: randomUUID(), createdAt: Date.now() });
+    this.t.deliveries.push({ ...rec, id: randomUUID(), createdAt: Date.now() });
   }
 
   async listDeliveries(webhookId?: string): Promise<DeliveryRecord[]> {
-    return this.deliveries
+    return this.t.deliveries
+      .filter((d) => this.t.webhooks.get(d.webhookId)?.namespace === this.namespace)
       .filter((d) => !webhookId || d.webhookId === webhookId)
       .sort((a, b) => b.createdAt - a.createdAt);
   }
@@ -248,12 +366,13 @@ export class MemoryChangeStore implements ChangeStore {
       createdAt: Date.now(),
       lastUsedAt: null,
     };
-    this.apiTokens.set(rec.id, { ...rec, tokenHash: input.tokenHash });
+    this.t.apiTokens.set(rec.id, { ...rec, tokenHash: input.tokenHash, namespace: this.namespace });
     return rec;
   }
 
   async listApiTokens(): Promise<ApiTokenRecord[]> {
-    return [...this.apiTokens.values()]
+    return [...this.t.apiTokens.values()]
+      .filter((t) => t.namespace === this.namespace)
       .map((t) => ({
         id: t.id,
         name: t.name,
@@ -266,16 +385,16 @@ export class MemoryChangeStore implements ChangeStore {
   }
 
   async revokeApiToken(id: string): Promise<void> {
-    this.apiTokens.delete(id);
+    if (this.t.apiTokens.get(id)?.namespace === this.namespace) this.t.apiTokens.delete(id);
   }
 
-  async verifyApiToken(tokenHash: string): Promise<boolean> {
-    for (const t of this.apiTokens.values()) {
+  async verifyApiToken(tokenHash: string): Promise<string | null> {
+    for (const t of this.t.apiTokens.values()) {
       if (t.active && t.tokenHash === tokenHash) {
         t.lastUsedAt = Date.now();
-        return true;
+        return t.namespace;
       }
     }
-    return false;
+    return null;
   }
 }

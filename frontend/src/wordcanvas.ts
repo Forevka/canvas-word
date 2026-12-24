@@ -17,6 +17,8 @@ import { darkCanvasTheme } from "./config";
 import type { CustomizeRibbon, RibbonActionContext, RibbonApi, RibbonButtonSpec } from "./ribbon";
 import type { CommandContext, EditorCommand } from "./commands";
 import type { BadgeDecoration, DecorationSpec, RangeDecoration } from "./decorations";
+import type { AuthTokenRequest, GetAuthToken } from "./sync/backend";
+import type { ConnectionState } from "./sync/SyncClient";
 import { registerBlockType } from "./blockRegistry";
 import type { CustomBlockType, CustomBlockBox, CustomBlockMeasureCtx, CustomBlockSize } from "./blockRegistry";
 import { makeFloatingDialog } from "./ui/floatingDialog";
@@ -32,6 +34,7 @@ export type { CustomizeRibbon, RibbonApi, RibbonButtonSpec, RibbonActionContext,
 export type { EditorCommand, CommandContext };
 export type { DecorationSpec, RangeDecoration, BadgeDecoration };
 export type { CustomBlockType, CustomBlockBox, CustomBlockMeasureCtx, CustomBlockSize };
+export type { AuthTokenRequest, GetAuthToken, ConnectionState };
 export { darkCanvasTheme, makeFloatingDialog, registerBlockType };
 
 export interface WordCanvasOptions {
@@ -39,6 +42,11 @@ export interface WordCanvasOptions {
   container: HTMLElement;
   /** Backend base URL (e.g. "https://api.example.com"). Online iff provided. */
   backendUrl?: string;
+  /** Supply the token that opens a document, signed by your own backend (see
+   *  docs/AUTH.md). Called when a document is opened or shared, and again before the
+   *  token expires. The editor only passes it on. Needed when the server runs with
+   *  AUTH_MODE=token; without it, `user` is taken on trust. */
+  getAuthToken?: GetAuthToken;
   /** Open this document on load (online only) — e.g. the id returned by an
    *  upload. The canonical name; `collabId` is the deprecated alias. */
   docId?: string;
@@ -199,6 +207,15 @@ export interface WordCanvasEventMap {
   /** The review overlay changed (suggestion/comment added, resolved, rebased).
    *  Carries the full layer so panels can re-render. */
   reviewChanged: { review: ReviewLayer };
+  /** The connection to the server changed, or edits were confirmed. `pending` counts
+   *  edits and comments the server does not have yet. */
+  connectionChanged: { state: ConnectionState; pending: number };
+  /** The server refused the user: 401 (no valid token; sign in again) or 403 (not
+   *  allowed). `docId` is null when sharing a new document was refused. */
+  authError: { docId: string | null; status: 401 | 403; message: string };
+  /** The document named by `docId` could not be opened. The editor shows an empty,
+   *  view-only page. */
+  loadError: { docId: string; status?: number; message: string };
   /** A custom ribbon button emitted an event via `ctx.emit(name, payload)`. */
   custom: { name: string; payload?: unknown };
 }
@@ -216,6 +233,7 @@ export class WordCanvas {
       const runtime: WordCanvasRuntime = {
         container: opts.container,
         backendUrl: opts.backendUrl,
+        getAuthToken: opts.getAuthToken,
         // `docId` is the canonical name; fall back to the deprecated `collabId`.
         collabId: opts.docId ?? opts.collabId,
         user: opts.user,

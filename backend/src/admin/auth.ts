@@ -44,6 +44,9 @@ function sign(payloadB64: string): string {
   return b64url(createHmac("sha256", TOKEN_SECRET).update(payloadB64).digest());
 }
 
+/** A key for another purpose, derived so the token secret itself is never reused. */
+export const deriveKey = (purpose: string): Buffer => createHmac("sha256", TOKEN_SECRET).update(`cw:${purpose}`).digest();
+
 /** Constant-time string compare that never throws on length mismatch. */
 function safeEqual(a: string, b: string): boolean {
   const ab = Buffer.from(a);

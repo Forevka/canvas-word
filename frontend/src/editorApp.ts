@@ -1,9 +1,11 @@
-import { bakeReview, colorForId, configureIds, deserializeDocument, freshId, reconstruct, serializeDocument, DEFAULT_CHAR_STYLE, DOCX_MIME, PDF_MIME, PX_PER_INCH, ptToPx as sharedPtToPx, pxToPt as sharedPxToPt, type Change, type DocSelection, type Document, type Fragment, type ParaStyle, type ReviewLayer } from "@cw/shared";
+import { bakeReview, colorForId, configureIds, deserializeDocument, freshId, reconstruct, serializeDocument, DEFAULT_CHAR_STYLE, DOCX_MIME, PDF_MIME, PX_PER_INCH, ptToPx as sharedPtToPx, pxToPt as sharedPxToPt, type Change, type DocSelection, type Document, type Fragment, type ParaStyle, type Op, type ReviewLayer, type ReviewOp, WS_CLOSE } from "@cw/shared";
 import { resolveConfig, type ChromePreset } from "./config";
 import { emptyParagraphFor } from "./builder/blockFactory";
 import { mediaIdsOf, mediaStore, mediaUrl, pruneOrphanMedia, registerMediaBytes, registerMediaRetention, rehydrateDocMedia } from "./media/store";
+import { AuthError, Backend, BackendError } from "./sync/backend";
+import { onlineBadge } from "./sync/onlineBadge";
 import { SyncClient } from "./sync/SyncClient";
-import { createEditor, type CurrentFormat, type EditMode, type InspectorProbe, type ReviewOpEnvelope } from "./index";
+import { createEditor, type CurrentFormat, type EditMode, type InspectorProbe } from "./index";
 import type { Command } from "./editor/state";
 import type { ShapeDash } from "@cw/shared";
 import { createLayoutEngine } from "./layout/engine";
@@ -53,7 +55,7 @@ import { showParagraphDialog, type ParagraphDialogHandle } from "./ui/paragraphD
 // runtime, so the type-only import below costs nothing.
 import type { SymbolPickerHandle } from "./ui/symbolPicker";
 import { showFontDialog } from "./ui/fontDialog";
-import { loadCollabDocument, loadCollabReview, publishDocument } from "./sync/collab";
+import { downloadMedia, fetchChanges, loadCollabDocument, loadCollabReview, localiseOps, mediaIdsInOps, portableOps, publishDocument, uploadMedia, type DocumentRole } from "./sync/collab";
 import { attachMentionAutocomplete } from "./review/mentions";
 import { showBusy } from "./app/busyOverlay";
 import { showNotice } from "./app/notice";
@@ -321,13 +323,8 @@ export async function mountEditorApp(runtime: WordCanvasRuntime): Promise<void> 
 
 // Backend base URL gates online features. Present ⇒ sync/publish/share; absent ⇒
 // fully offline editor (the kill-switch).
-const BACKEND_HTTP: string | null = runtime.backendUrl ?? null;
-const BACKEND_WS: string | null = BACKEND_HTTP ? BACKEND_HTTP.replace(/^http/, "ws") : null;
-const online = BACKEND_HTTP !== null;
-// View-only viewer: hide the editing chrome (ribbon, ruler, replace) and run the
-// editor core in readonly mode. Selection, copy, find, zoom, and live remote
-// edits all still work.
-const readonly = runtime.readonly ?? false;
+const backend: Backend | null = runtime.backendUrl ? new Backend(runtime.backendUrl, runtime.getAuthToken) : null;
+const online = backend !== null;
 // Join an existing session only makes sense online.
 let collabId: string | null = online ? (runtime.collabId ?? null) : null;
 let shareLink: string | null = null;
@@ -370,14 +367,22 @@ const IMPORT_PHASE_LABEL: Record<ImportPhase, string> = {
   map: "Building document",
 };
 
+/** Tell the host the server turned the user away, so it can sign them in again. */
+const reportAuthError = (docId: string | null, status: number, message: string): void =>
+  runtime.onEvent?.({ type: "authError", docId, status: status === 401 || status === WS_CLOSE.Unauthorized ? 401 : 403, message });
+
 let collabVersion = 0;
 let sync: SyncClient | null = null;
+/** What the server lets this user do with the open document; "none" when it could
+ *  not be opened. A document that isn't on the server is the user's own. */
+let access: DocumentRole | "none" = "write";
 let doc: Document;
-if (collabId !== null && BACKEND_HTTP) {
+if (collabId !== null && backend) {
   const busy = showBusy("Loading shared document…");
   try {
-    const loaded = await loadCollabDocument(BACKEND_HTTP, collabId);
+    const loaded = await loadCollabDocument(backend, collabId);
     collabVersion = loaded.version;
+    access = loaded.role;
     doc = loaded.doc;
     // We joined an existing session: the Share button reveals this link instead
     // of re-publishing. The address bar already is the link, unless the host
@@ -385,20 +390,32 @@ if (collabId !== null && BACKEND_HTTP) {
     shareLink = runtime.manageUrl === false ? collabUrl(collabId) : location.href;
     console.log(`[collab] loaded ${collabId} at v${collabVersion}`);
   } catch (e) {
-    // Dead/invalid link — don't hang the whole load. Drop collab state, strip
-    // ?collab (so a reload doesn't re-fail), and fall back to a blank editor.
+    // Dead or refused — don't hang the whole load. Drop collab state, strip ?collab
+    // (so a reload doesn't re-fail), and show a blank page nobody can type into:
+    // whatever they wrote there would not be the document they asked for.
     console.error("[collab] load failed", e);
     showNotice(`Could not open the shared document: ${e instanceof Error ? e.message : String(e)}`, "warning");
+    const status = e instanceof AuthError || e instanceof BackendError ? e.status : undefined;
+    runtime.onEvent?.({ type: "loadError", docId: collabId, message: e instanceof Error ? e.message : String(e), ...(status ? { status } : {}) });
+    if (e instanceof AuthError) reportAuthError(collabId, e.status, e.message);
     collabId = null;
     shareLink = null;
+    access = "none";
     setCollabParam(null);
-    doc = sampleDoc();
+    const { pageWidthPx, pageHeightPx, marginPx } = sampleDoc().section;
+    doc = { section: { pageWidthPx, pageHeightPx, marginPx }, stylesheet: config.stylesheet, blocks: [] };
+    doc.blocks.push(emptyParagraphFor(doc, freshId()));
   } finally {
     busy.done();
   }
 } else {
   doc = sampleDoc();
 }
+
+// View-only viewer: hide the editing chrome (ribbon, ruler, replace) and run the
+// editor core in readonly mode. Selection, copy, find, zoom, and live remote
+// edits all still work.
+const readonly = (runtime.readonly ?? false) || access === "read";
 
 // A document with no stylesheet of its own adopts the configured default styles
 // (the `overrideDefaultStyles` typography, or the library default). A loaded .docx
@@ -466,6 +483,7 @@ let refreshInspector: () => void = () => {};
 // state on its compact buttons. No-op unless chrome === "minimal".
 let refreshMinimalBar: () => void = () => {};
 let syncMode: () => void = () => {};
+let refreshModes: () => void = () => {}; // which modes may be picked can change with the document
 // Develop-mode Document-tree inspector hooks (assigned when the panel is open;
 // no-ops otherwise, so non-develop mounts pay nothing). refreshDevPanel re-reads
 // the tree on edits; inspectorHoverSink routes the canvas→tree hover signal.
@@ -481,7 +499,6 @@ let closeDevPanel: () => void = () => {};
 let closeParaDialog: () => void = () => {};
 // Ships a locally-authored review op on the collab review channel (assigned by
 // the sync wiring; no-op offline). Forward-declared so editorOpts can reference it.
-let onLocalReviewOp: (env: ReviewOpEnvelope) => void = () => {};
 // The action context handed to custom ribbon buttons' onClick (handle + macro
 // helpers). Assigned once the editor handle is built; custom buttons can't fire
 // before mount completes, so it's always set by click time.
@@ -537,7 +554,8 @@ const editorOpts = {
   },
   // In a collab session, ship each recorded local edit to the server.
   onChangeRecorded: (change: Change) => {
-    sync?.localEdit(change.ops);
+    if (sync) sync.localEdit(change.ops);
+    else unshared?.push(...change.ops);
   },
   // Review overlay: re-emit changes to the embedder + ship review ops to peers.
   onReviewChanged: (review: ReviewLayer) => {
@@ -548,7 +566,8 @@ const editorOpts = {
     runtime.onEvent?.({ type: "modeChanged", mode });
     syncMode();
   },
-  onReviewOpRecorded: (env: ReviewOpEnvelope) => onLocalReviewOp(env),
+  onReviewOpRecorded: (op: ReviewOp) => sync?.localReviewOp(op),
+  onPreview: (active: boolean) => sync?.setPaused(active),
   // Broadcast the local caret to collaborators on every move.
   onSelectionChange: (sel: DocSelection | null) => {
     sync?.localPresence(sel);
@@ -600,7 +619,12 @@ const editorOpts = {
     refreshContextToolbars();
   },
 };
-let editor = createEditor(app, doc, editorOpts);
+/** Options that follow from what the server allows. */
+const accessOpts = () =>
+  access === "write" ? {}
+  : access === "comment" ? { mode: "view" as const, allowedModes: ["view" as const], commentOnly: true }
+  : { mode: "view" as const, allowedModes: ["view" as const] };
+let editor = createEditor(app, doc, { ...editorOpts, ...accessOpts() });
 
 // Media retention: declare which mediaIds this mount's CURRENT document
 // references (read live at prune time — `doc` is reassigned on replacement).
@@ -675,52 +699,79 @@ if (runtime.view?.zoom != null) editor.setZoom(runtime.view.zoom);
 // Part 3, registers here).
 const remoteChangeListeners: Array<(change: Change) => void> = [];
 
+/** Edits made while a document is being shared, i.e. after its snapshot was taken. */
+let unshared: Op[] | null = null;
+
 // Build a SyncClient for `docId` wired to the current editor + identity + the
-// presence/event callbacks. Used by both the join path and goOnline.
-const connectSync = (docId: string, startVersion: number): SyncClient => {
+// presence/event callbacks. Used by both the join path and goOnline. `shared` is
+// given by the latter: the document as it was sent to the server.
+const connectSync = (docId: string, startVersion: number, shared?: Document): SyncClient => {
+  const b = backend!;
+  const uploaded = new Set<string>(shared ? mediaIdsOf(shared) : mediaIdsOf(doc));
   const s = new SyncClient({
-    wsUrl: BACKEND_WS!,
+    wsUrl: b.wsUrl,
     docId,
     editor,
     startVersion,
+    startDocument: shared,
     user: runtime.user,
+    ...(b.usesTokens ? { getToken: (renew: boolean) => b.token(docId, { renew }) } : {}),
+    fetchChanges: (since) => fetchChanges(b, docId, since),
+    fetchReview: () => loadCollabReview(b, docId),
+    reviewSeeded: shared !== undefined,
+    media: {
+      upload: (ops) => {
+        const fresh = [...mediaIdsInOps(ops)].filter((id) => !uploaded.has(id));
+        if (fresh.length === 0) return undefined;
+        return uploadMedia(b, docId, fresh).then(() => fresh.forEach((id) => uploaded.add(id)));
+      },
+      download: (ops) => {
+        const missing = [...mediaIdsInOps(ops)].filter((id) => !mediaStore().has(id));
+        missing.forEach((id) => uploaded.add(id));
+        return missing.length > 0 ? downloadMedia(b, docId, missing) : undefined;
+      },
+      toWire: portableOps,
+      fromWire: localiseOps,
+    },
     onUserEntered: (siteId, user) => runtime.onEvent?.({ type: "userEntered", siteId, user }),
     onUserLeave: (siteId, user) => runtime.onEvent?.({ type: "userLeave", siteId, user }),
     onPresence: (participants) => runtime.onEvent?.({ type: "presence", participants }),
     onRemote: (change: Change) => {
       for (const l of remoteChangeListeners) l(change);
     },
+    onStatus: (status) => {
+      runtime.onEvent?.({ type: "connectionChanged", ...status });
+      refreshSaveState();
+    },
+    onRole: (role) => {
+      // Rights can change while the document is open. The server enforces them either
+      // way; this keeps the user from typing into a wall.
+      if (role !== "write" && access === "write") editor.setMode("view");
+    },
+    onRefused: (code, message) => {
+      if (s.status().state === "failed") {
+        editor.setMode("view");
+        showNotice(`This document is no longer connected: ${message}. Download a copy to keep unsaved changes.`, "warning", 0);
+      } else {
+        showNotice(`Not saved: ${message}`, "warning");
+      }
+      if (code === 401 || code === 403 || code === WS_CLOSE.Unauthorized || code === WS_CLOSE.Forbidden) reportAuthError(docId, code, message);
+    },
   });
   s.connect();
-  // Ship locally-authored review ops on this socket's review channel.
-  onLocalReviewOp = (env) => s.localReviewOp(env);
   return s;
 };
 
-// Race-safe review rehydration for a JOINED session: hold inbound review ops,
-// wait until the socket is in the room, fetch the rehydrated snapshot, seed it,
-// then replay the held ops (idempotent) so a review op landing during the
-// HTTP-load → ws-handshake window isn't lost. REVIEW.md §6.
-const rehydrateReviewOnJoin = (s: SyncClient, docId: string): void => {
-  if (!BACKEND_HTTP) return;
-  s.holdReview();
-  void (async () => {
-    await s.whenOpen().catch(() => {});
-    try {
-      editor.seedReview(await loadCollabReview(BACKEND_HTTP, docId));
-    } catch (e) {
-      console.error("[collab] review rehydrate failed", e);
-    } finally {
-      s.markReviewReady(); // always release the hold, even if the fetch failed
-    }
-  })();
-};
+if (collabId !== null && backend) sync = connectSync(collabId, collabVersion);
 
-if (collabId !== null && BACKEND_WS) {
-  sync = connectSync(collabId, collabVersion);
-  rehydrateReviewOnJoin(sync, collabId);
-  console.log(`[collab] connected to ${BACKEND_WS}/ws?doc=${collabId}`);
-}
+// Closing the tab with edits the server doesn't have would lose them.
+window.addEventListener(
+  "beforeunload",
+  (e) => {
+    if ((sync?.status().pending ?? 0) > 0) e.preventDefault();
+  },
+  { signal: teardown.signal },
+);
 
 // Assigned by the toolbar block; shows the built-in share dialog (used when the
 // embedder didn't supply onShareLink).
@@ -743,23 +794,35 @@ const surfaceShareLink = (link: string, docId: string): void => {
 // sync socket, so the server snapshot never needs re-posting. Used by the Share
 // button and the public share() API.
 const goOnlineWithCurrentDoc = async (): Promise<string> => {
-  if (!BACKEND_HTTP || !BACKEND_WS) throw new Error("cannot share: offline (no backendUrl)");
+  if (access === "none") throw new Error("the document could not be opened");
+  if (!backend) throw new Error("cannot share: offline (no backendUrl)");
   // Already shared — reuse the existing link instead of forking a new document.
   if (collabId && shareLink) {
     surfaceShareLink(shareLink, collabId);
     return shareLink;
   }
   const busy = showBusy("Creating share link…");
+  const shared = editor.getDocument();
+  const during: Op[] = (unshared = []);
   let docId: string;
   try {
-    ({ docId } = await publishDocument(BACKEND_HTTP, editor.getDocument(), runtime.user));
+    ({ docId } = await publishDocument(backend, shared, runtime.user));
+  } catch (e) {
+    if (e instanceof AuthError) reportAuthError(null, e.status, e.message);
+    throw e;
   } finally {
+    unshared = null;
     busy.done();
   }
   sync?.destroy();
   collabId = docId;
   collabVersion = 0;
-  sync = connectSync(docId, 0);
+  sync = connectSync(docId, 0, shared);
+  sync.localEdit(during);
+  // Comments and suggestions made before sharing have never left this editor.
+  const review = editor.getReview();
+  for (const s of review.suggestions) sync.localReviewOp({ type: "addSuggestion", s });
+  for (const t of review.threads) sync.localReviewOp({ type: "addThread", t });
   shareLink = collabUrl(docId);
   setCollabParam(docId);
   console.log(`[collab] published, sharing ${docId}`);
@@ -786,12 +849,13 @@ const replaceDocument = (next: typeof doc): void => {
   // undo history), so this is the undo-safe moment to evict what the incoming
   // document doesn't reference.
   pruneOrphanMedia();
-  editor = createEditor(app, doc, editorOpts);
+  editor = createEditor(app, doc, { ...editorOpts, ...accessOpts() });
   applyGridView(); // re-seed grid state onto the fresh paint layer
   refreshOutline();
   refreshStatus();
   refreshRuler();
   refreshVRuler();
+  refreshModes();
   resetSaveBaseline(); // fresh editor ⇒ change head is back at 0; re-baseline "clean"
   window.__cw = { doc, tree: undefined, engine, editor, createLayoutEngine, sampleDoc, stressDoc, persist };
 };
@@ -802,6 +866,7 @@ const replaceDocument = (next: typeof doc): void => {
 const detachCollabSession = (): void => {
   sync?.destroy();
   sync = null;
+  access = "write"; // a copy of their own
   collabId = null;
   shareLink = null;
   collabVersion = 0;
@@ -820,12 +885,12 @@ const setDocumentFromApi = (next: Document): void => {
   if (clone.blocks.length === 0) clone.blocks.push(emptyParagraphFor(clone, freshId()));
   const scrollTop = app.scrollTop;
   const zoom = editor.getZoom();
+  detachCollabSession();
   replaceDocument(clone);
   editor.setZoom(zoom);
   requestAnimationFrame(() => {
     app.scrollTop = Math.min(scrollTop, Math.max(0, app.scrollHeight - app.clientHeight));
   });
-  detachCollabSession();
 };
 
 const openDocxFile = async (file: File | ArrayBuffer): Promise<void> => {
@@ -836,11 +901,11 @@ const openDocxFile = async (file: File | ArrayBuffer): Promise<void> => {
       onProgress: (phase, pct) => busy.update(`${IMPORT_PHASE_LABEL[phase]}…`, pct),
     });
     reportImport(result, performance.now() - i0);
+    detachCollabSession();
     replaceDocument(result.doc);
     importWarnings = result.warnings; // drive the fidelity badge (Move 3)
     refreshFidelity();
     setDocTitleFromFile(file instanceof File ? file.name : null); // reflect the opened file's name
-    detachCollabSession();
   } catch (e) {
     console.error("[docx-import]", e);
     const name = file instanceof File ? file.name : "document";
@@ -2751,18 +2816,17 @@ if (toolbar) {
   //      by the collapse button) so the mode switch + pane toggle are reachable
   //      from any tab — not buried inside the View tab.
   const MODE_LABELS: Array<[EditMode, string]> = [["edit", "Editing"], ["suggest", "Suggesting"], ["view", "Viewing"]];
-  const allowedModesUi = runtime.allowedModes;
   const headerReview = el("div", "cw-header-review");
   const modeSel = el("select", "cw-mode-select");
   modeSel.title = "Editing mode";
-  for (const [v, l] of MODE_LABELS) {
-    if (allowedModesUi && !allowedModesUi.includes(v)) continue;
-    const o = el("option");
-    o.value = v;
-    o.textContent = l;
-    modeSel.appendChild(o);
-  }
-  modeSel.value = editor.getMode();
+  const buildModes = (): void => {
+    const allowed: EditMode[] | undefined = accessOpts().allowedModes ?? runtime.allowedModes;
+    modeSel.replaceChildren(
+      ...MODE_LABELS.filter(([v]) => !allowed || allowed.includes(v)).map(([v, l]) => new Option(l, v)),
+    );
+    modeSel.value = editor.getMode();
+  };
+  buildModes();
   modeSel.addEventListener("change", () => {
     if (!editor.setMode(modeSel.value as EditMode)) modeSel.value = editor.getMode(); // rejected → revert
     editor.focus();
@@ -2770,6 +2834,7 @@ if (toolbar) {
   syncMode = (): void => {
     modeSel.value = editor.getMode();
   };
+  refreshModes = buildModes;
   const inspectorBtn = el("button", "cw-header-btn");
   inspectorBtn.textContent = "Inspector";
   inspectorBtn.title = "Inspector — edit the selection's font & paragraph properties live";
@@ -2901,7 +2966,8 @@ if (toolbar) {
   refreshFidelity(); // initial state: no import yet → nothing rendered
 
   // Where does a save actually go? Host pipeline > online autosync > nowhere.
-  const saveTarget: "host" | "online" | "none" = runtime.onSave ? "host" : online ? "online" : "none";
+  // (A backend saves nothing until the document has been shared to it.)
+  const saveTargetNow = (): "host" | "online" | "none" => (runtime.onSave ? "host" : sync ? "online" : "none");
   let docTitle = runtime.documentTitle?.trim() || "Untitled document";
   let savedHead = editor.getChangeHead(); // "clean" baseline (changes recorded since load)
   let lastSavedAt: number | null = null;
@@ -2917,6 +2983,7 @@ if (toolbar) {
   };
 
   refreshSaveState = (): void => {
+    const saveTarget = saveTargetNow();
     const dirty = isDirty();
     let cls: string;
     let text: string;
@@ -2924,8 +2991,7 @@ if (toolbar) {
     if (saving) {
       cls = "saving"; text = "Saving…"; tip = "Saving your document…";
     } else if (saveTarget === "online") {
-      // Online continuously streams every edit to the server — genuinely saved.
-      cls = "saved"; text = "Saved"; tip = "Changes are saved automatically to the server.";
+      ({ cls, text, tip } = onlineBadge(sync!.status()));
     } else if (saveTarget === "host") {
       if (dirty) { cls = "dirty"; text = "Unsaved changes"; tip = "You have unsaved changes. Press Ctrl+S to save."; }
       else if (lastSavedAt != null) { cls = "saved"; text = `Saved ${fmtTime(lastSavedAt)}`; tip = "All changes saved."; }
@@ -2952,12 +3018,19 @@ if (toolbar) {
   // Downloaded exports are named after the document title (filesystem-safe).
   currentDocBaseName = (): string => docTitle.replace(/[\\/:*?"<>|]+/g, "_").trim() || "document";
 
+  // The indicator is also the way out it describes: retry, or keep a copy.
+  saveWrap.addEventListener("click", () => {
+    if (saveTargetNow() === "online") void triggerSave();
+  });
+
   // Ctrl+S / Cmd+S — bound so the browser's "Save page" dialog never fires. With
   // a host onSave it saves through that pipeline; offline it downloads a .docx
   // copy; online it's already autosynced, so it just re-affirms the state.
   const triggerSave = async (): Promise<void> => {
     if (saving) return;
-    if (saveTarget === "online") { refreshSaveState(); return; }
+    const saveTarget = saveTargetNow();
+    // Online edits save themselves. When they can't, a copy is the way to keep them.
+    if (saveTarget === "online" && !["offline", "failed"].includes(sync!.status().state)) return sync!.retryNow();
     saving = true;
     refreshSaveState();
     try {
@@ -3093,14 +3166,14 @@ if (toolbar) {
     };
 
     const fetchActivity = async (): Promise<void> => {
-      if (!collabId || !BACKEND_HTTP) {
+      if (!collabId || !backend) {
         ameta.textContent = "Share the document (or open one online) to track activity.";
         alist.textContent = "";
         return;
       }
       try {
-        const r = await fetch(`${BACKEND_HTTP}/docs/${encodeURIComponent(collabId)}/activity`);
-        if (r.ok) render((await r.json()) as ActivityResp);
+        const r = await backend.request(collabId, `/docs/${encodeURIComponent(collabId)}/activity`);
+        render((await r.json()) as ActivityResp);
       } catch {
         /* ignore */
       }

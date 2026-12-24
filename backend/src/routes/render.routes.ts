@@ -16,11 +16,11 @@ import { uploadAuthHook } from "../http/auth";
 import { headerStr } from "../http/headers";
 import { parseMultipart } from "../http/multipart";
 
-export function registerRenderRoutes(app: FastifyInstance, { store }: AppContext): void {
+export function registerRenderRoutes(app: FastifyInstance, { access }: AppContext): void {
   app.post(
     "/render.pdf",
     {
-      preHandler: uploadAuthHook(store),
+      onRequest: uploadAuthHook(access),
       schema: {
         tags: ["render"],
         summary: "Render a .docx to PDF headlessly (TOC + page numbers computed)",

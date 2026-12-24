@@ -17,6 +17,6 @@ function resolveOrigin(): NonNullable<FastifyCorsOptions["origin"]> {
 export const corsOptions: FastifyCorsOptions = {
   origin: resolveOrigin(),
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-  allowedHeaders: ["content-type", "content-encoding", "authorization", "x-filename", "x-user", "x-api-key"],
+  allowedHeaders: ["content-type", "content-encoding", "authorization", "x-filename", "x-user", "x-api-key", "x-cw-namespace"],
   exposedHeaders: ["content-disposition"],
 };

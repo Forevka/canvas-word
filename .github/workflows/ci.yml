@@ -20,6 +20,17 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
+    # Without a database the backend's store tests skip themselves.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: canvasword
+        ports:
+          - 5544:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v4
 
@@ -33,6 +44,14 @@ jobs:
 
       - name: Typecheck
         run: npm run typecheck
+
+      - name: Apply database migrations
+        env:
+          PGPASSWORD: postgres
+        run: |
+          for f in $(ls backend/sql/migrations/V*.sql | sort -V); do
+            psql -h 127.0.0.1 -p 5544 -U postgres -d canvasword -v ON_ERROR_STOP=1 -q -f "$f"
+          done
 
       - name: Run tests
         run: npm test

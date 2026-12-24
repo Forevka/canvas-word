@@ -6,13 +6,14 @@
 // opening a shared document sees every suggestion/comment correctly placed
 // against the current text. REVIEW.md §6.
 
-import { applyOp } from "../model/ops";
 import type { DocPosition } from "../model/position";
 import { deserializeDocument, type SerializedDocument } from "../persist/serialize";
 import type { Change } from "../change";
 import { emptyReview, type ReviewAnchor, type ReviewLayer } from "./model";
 import { applyReviewOp, type ReviewOp, type ReviewOpEnvelope } from "./ops";
-import { gcReviewLayer } from "./rebase";
+import { gcReviewLayer, mapReviewAnchors } from "./rebase";
+import { tryApplyEdit } from "../replay";
+import { mapPositionThrough } from "../transform";
 
 type Mapper = (p: DocPosition) => DocPosition;
 
@@ -20,7 +21,7 @@ const mapAnchor = (a: ReviewAnchor, m: Mapper): ReviewAnchor => ({ start: m(a.st
 
 /** Map the anchors embedded in a single review op. Ops with no positional
  *  payload (removeSuggestion, addComment, setThreadStatus, …) pass through. */
-function mapReviewOpAnchors(op: ReviewOp, m: Mapper): ReviewOp {
+export function mapReviewOpAnchors(op: ReviewOp, m: Mapper): ReviewOp {
   switch (op.type) {
     case "addSuggestion":
       return { ...op, s: { ...op.s, anchor: mapAnchor(op.s.anchor, m) } };
@@ -33,12 +34,20 @@ function mapReviewOpAnchors(op: ReviewOp, m: Mapper): ReviewOp {
   }
 }
 
+/** An overlay already folded up to a version, to continue from. */
+export interface ReviewCheckpoint {
+  layer: ReviewLayer;
+  /** Changes before `baseVersion` that a late review op may still refer to. */
+  earlier: readonly Change[];
+}
+
 export function rehydrateReview(
   docId: string,
   base: SerializedDocument,
   baseVersion: number,
   changes: readonly Change[],
   reviewOps: readonly ReviewOpEnvelope[],
+  checkpoint?: ReviewCheckpoint,
 ): ReviewLayer {
   // One composed position-mapper per change, in seq order (index i = the change
   // at seq baseVersion + i). Built by replaying the log over the base snapshot —
@@ -48,7 +57,8 @@ export function rehydrateReview(
   for (const ch of changes) {
     const ms: Mapper[] = [];
     for (const op of ch.ops) {
-      const res = applyOp(doc, op);
+      const res = tryApplyEdit(doc, op);
+      if (!res) continue;
       doc = res.doc;
       ms.push(res.mapPosition);
     }
@@ -60,10 +70,13 @@ export function rehydrateReview(
   const forward = (D: number): Mapper => {
     const from = Math.max(0, Math.min(D, head) - baseVersion);
     const slice = mappers.slice(from);
-    return (p) => slice.reduce((acc, mm) => mm(acc), p);
+    const before = (checkpoint?.earlier ?? []).filter((c) => (c.seq ?? 0) >= D).flatMap((c) => c.ops);
+    return (p) => slice.reduce((acc, mm) => mm(acc), mapPositionThrough(p, before));
   };
 
-  let layer = emptyReview(docId, head);
+  let layer = checkpoint
+    ? { ...mapReviewAnchors(checkpoint.layer, forward(baseVersion)), docId, baseVersion: head }
+    : emptyReview(docId, head);
   for (const env of reviewOps) {
     layer = applyReviewOp(layer, mapReviewOpAnchors(env.op, forward(env.dependsOnSeq))).layer;
   }

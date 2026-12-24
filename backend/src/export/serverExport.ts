@@ -9,8 +9,9 @@
 import { runExport, type ResolvedFontsConfig } from "@forevka/wordcanvas/export";
 import { installMeasureHost } from "@forevka/wordcanvas/export/measure";
 import { runImport } from "@forevka/wordcanvas/import";
-import { applyReviewOp, bakeReview, emptyReview, forEachImage, generateTocIntoDoc, reconstruct, type BakeMode, type TocOptions } from "@cw/shared";
+import { bakeReview, forEachImage, generateTocIntoDoc, type BakeMode, type TocOptions } from "@cw/shared";
 import type { ChangeStore } from "../store/ChangeStore";
+import { loadWithReview } from "../store/history";
 import { resolveCustomFontBytes } from "./fontCache";
 
 export type ExportFormat = "docx" | "pdf";
@@ -50,17 +51,13 @@ export async function exportDoc(
   store: ChangeStore,
   bakeMode: BakeMode = "reject",
 ): Promise<ExportedDoc | null> {
-  const snap = await store.getSnapshot(docId);
-  if (!snap) return null;
-  const changes = await store.getChanges(docId, snap.version);
-  const reconstructed = reconstruct(snap.snapshot, changes);
+  const now = await loadWithReview(store, docId);
+  if (!now) return null;
 
   // Fold the review overlay into a clean document so the review-blind writer emits
   // a plain file. Default "reject" = the original baseline (insertions removed,
   // deletions kept); "accept" = the final text. The core writer never sees review.
-  const reviewOps = await store.getReviewOps(docId);
-  const review = reviewOps.reduce((l, env) => applyReviewOp(l, env.op).layer, emptyReview(docId));
-  const doc = bakeReview(reconstructed, review, bakeMode);
+  const doc = bakeReview(now.doc, now.review, bakeMode);
 
   // Hydrate media: src = mediaId (stable key), bytes pulled from the store.
   const mediaIds = new Set<string>();

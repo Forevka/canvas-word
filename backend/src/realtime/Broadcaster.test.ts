@@ -215,7 +215,7 @@ describe("Broadcaster", () => {
 
       vi.advanceTimersByTime(1);
       expect(onEnd).toHaveBeenCalledTimes(1);
-      expect(onEnd).toHaveBeenCalledWith("doc", { lastEditor: alice });
+      expect(onEnd).toHaveBeenCalledWith("doc", { namespace: "default", lastEditor: alice });
     });
 
     it("passes an empty ctx when the last connection had no identified user", () => {
@@ -227,7 +227,7 @@ describe("Broadcaster", () => {
       a.close();
       vi.advanceTimersByTime(50);
 
-      expect(onEnd).toHaveBeenCalledWith("doc", {});
+      expect(onEnd).toHaveBeenCalledWith("doc", { namespace: "default" });
     });
 
     it("cancels the pending session end if someone rejoins before it elapses", () => {

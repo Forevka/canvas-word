@@ -139,7 +139,7 @@ describe("intercept — structural suggestions", () => {
       expect(op.s.kind).toBe("structural");
       expect(op.s.structural?.op).toEqual(t.ops[0]);
       expect(op.s.structural?.blockId).toBe("p2"); // hangs on the created block
-      expect(op.s.structural?.inverse).toEqual({ type: "mergeParagraphs", firstBlockId: "p" });
+      expect(op.s.structural?.inverse).toMatchObject({ type: "mergeParagraphs", firstBlockId: "p" });
     }
   });
 

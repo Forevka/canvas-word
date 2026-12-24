@@ -579,6 +579,24 @@ export interface CjkConfig {
   hebrewFallbackFont?: string;
 }
 
+// ===== Collaboration server =================================================
+
+/** What a token is needed for. */
+export interface AuthTokenRequest {
+  docId: string;
+  /** The document does not exist yet: the user is sharing a local one, under an id
+   *  the editor just made up. Record who owns it before returning a token. */
+  create: boolean;
+}
+export type GetAuthToken = (request: AuthTokenRequest) => string | Promise<string>;
+
+/** - connecting: first connection under way
+ *  - online: in the room and caught up
+ *  - reconnecting: the connection dropped a moment ago
+ *  - offline: it has stayed down for a while; still retrying
+ *  - failed: the server refused us; retrying won't help */
+export type ConnectionState = "connecting" | "online" | "reconnecting" | "offline" | "failed";
+
 // ===========================================================================
 
 export interface WordCanvasOptions {
@@ -587,6 +605,11 @@ export interface WordCanvasOptions {
   /** Backend base URL (e.g. "https://api.example.com"). Online iff provided;
    *  omit for a fully offline editor (no sync, publish, or share). */
   backendUrl?: string;
+  /** Supply the token that opens a document, signed by your own backend (see
+   *  docs/AUTH.md). Called when a document is opened or shared, and again before the
+   *  token expires. The editor only passes it on. Needed when the server runs with
+   *  AUTH_MODE=token; without it, `user` is taken on trust. */
+  getAuthToken?: GetAuthToken;
   /** Open this document on load (online only) — e.g. the id returned by an
    *  upload. Canonical name; `collabId` is the deprecated alias. */
   docId?: string;
@@ -908,6 +931,15 @@ export interface WordCanvasEventMap {
   /** The review overlay changed (suggestion/comment added, resolved, rebased).
    *  Carries the full layer so panels can re-render. */
   reviewChanged: { review: ReviewLayer };
+  /** The connection to the server changed, or edits were confirmed. `pending` counts
+   *  edits and comments the server does not have yet. */
+  connectionChanged: { state: ConnectionState; pending: number };
+  /** The server refused the user: 401 (no valid token; sign in again) or 403 (not
+   *  allowed). `docId` is null when sharing a new document was refused. */
+  authError: { docId: string | null; status: 401 | 403; message: string };
+  /** The document named by `docId` could not be opened. The editor shows an empty,
+   *  view-only page. */
+  loadError: { docId: string; status?: number; message: string };
   /** A custom ribbon button emitted an event via `ctx.emit(name, payload)`. */
   custom: { name: string; payload?: unknown };
 }

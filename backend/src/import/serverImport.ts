@@ -48,6 +48,7 @@ export async function parseAndStore(
     ...(user?.id ? { createdBy: user.id } : {}),
     ...(title ? { title } : {}),
   });
+  await store.linkMedia(created.docId, [...srcToMediaId.values()]);
   return { docId: created.docId, version: created.version, warnings: result.warnings };
 }
 

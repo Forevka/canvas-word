@@ -40,3 +40,4 @@ export * from "./transform";
 // sibling of ./model, never imported by it, so the OOXML-faithful core stays
 // unaware of review. See shared/src/review and REVIEW.md.
 export * from "./review";
+export * from "./shareOps";
