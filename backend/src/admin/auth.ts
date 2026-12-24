@@ -1,65 +1,35 @@
-// Dashboard auth — a single pre-seeded admin (username + password from env) and
-// a stateless signed bearer token. No session table: the token is its own proof
-// (HMAC-signed payload), so any server instance with the same secret accepts it.
+// Dashboard auth — a single admin (username + password) and a stateless signed
+// bearer token. No session table: the token is its own proof (HMAC-signed payload),
+// so any server instance with the same secret accepts it.
 //
 //   POST /admin/login { username, password }  ->  { token, expiresAt }
-//   Authorization: Bearer <token>             ->  requireAdmin gate
-//
-// Env (dev-friendly defaults in dev/test; REQUIRED in production):
-//   ADMIN_USERNAME      (default "admin" — username isn't secret, always overridable)
-//   ADMIN_PASSWORD      (dev default "admin"; MUST be set in production)
-//   ADMIN_TOKEN_SECRET  (dev default a fixed string; MUST be set in production)
-// In production (NODE_ENV === "production") the insecure fallbacks are refused —
-// an unset ADMIN_PASSWORD or ADMIN_TOKEN_SECRET throws at module init.
-
+//   Authorization: Bearer <token>             ->  the admin routes
 import { createHmac, timingSafeEqual } from "node:crypto";
-import type { IncomingHttpHeaders } from "node:http";
 
-/** Anything carrying request headers — a raw IncomingMessage or a Fastify request. */
-type HasHeaders = { headers: IncomingHttpHeaders };
-
-const IS_PROD = process.env.NODE_ENV === "production";
-
-/** Read a secret env var: required in production (throws if unset/empty), but in
- *  dev/test falls back to an insecure default (warning once) so local dev works. */
-function requireInProd(name: string, devFallback: string): string {
-  const raw = process.env[name];
-  if (raw !== undefined && raw !== "") return raw;
-  if (IS_PROD) throw new Error(`${name} must be set in production`);
-  console.warn(`[admin/auth] ${name} is unset — using an INSECURE dev default. Set ${name} in production.`);
-  return devFallback;
+export interface AdminCredentials {
+  username: string;
+  password: string;
+  /** Signs the login tokens. */
+  tokenSecret: string;
+  tokenTtlMs?: number;
 }
 
-// Username isn't a secret, so it may keep defaulting even in production.
-const ADMIN_USERNAME = process.env.ADMIN_USERNAME ?? "admin";
-const ADMIN_PASSWORD = requireInProd("ADMIN_PASSWORD", "admin");
-const TOKEN_SECRET = requireInProd("ADMIN_TOKEN_SECRET", "dev-insecure-token-secret-change-me");
-const TOKEN_TTL_MS = Number(process.env.ADMIN_TOKEN_TTL_MS ?? 12 * 60 * 60 * 1000); // 12h
-
-function b64url(buf: Buffer): string {
-  return buf.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-function sign(payloadB64: string): string {
-  return b64url(createHmac("sha256", TOKEN_SECRET).update(payloadB64).digest());
-}
-
-/** A key for another purpose, derived so the token secret itself is never reused. */
-export const deriveKey = (purpose: string): Buffer => createHmac("sha256", TOKEN_SECRET).update(`cw:${purpose}`).digest();
-
-/** Constant-time string compare that never throws on length mismatch. */
-function safeEqual(a: string, b: string): boolean {
-  const ab = Buffer.from(a);
-  const bb = Buffer.from(b);
-  if (ab.length !== bb.length) return false;
-  return timingSafeEqual(ab, bb);
-}
-
-export function checkCredentials(username: string, password: string): boolean {
-  // Compare both so timing doesn't reveal which field was wrong.
-  const okUser = safeEqual(username, ADMIN_USERNAME);
-  const okPass = safeEqual(password, ADMIN_PASSWORD);
-  return okUser && okPass;
+/** ADMIN_USERNAME, ADMIN_PASSWORD, ADMIN_TOKEN_SECRET and ADMIN_TOKEN_TTL_MS. The
+ *  password and the secret have insecure defaults for development; production refuses
+ *  to start without them. */
+export function adminFromEnv(env: NodeJS.ProcessEnv): AdminCredentials {
+  const secret = (name: string, devFallback: string): string => {
+    if (env[name]) return env[name];
+    if (env.NODE_ENV === "production") throw new Error(`${name} must be set in production`);
+    if (env.NODE_ENV !== "test") console.warn(`[cw-server] ${name} is unset — using an INSECURE dev default. Set ${name} in production.`);
+    return devFallback;
+  };
+  return {
+    username: env.ADMIN_USERNAME ?? "admin", // not a secret
+    password: secret("ADMIN_PASSWORD", "admin"),
+    tokenSecret: secret("ADMIN_TOKEN_SECRET", "dev-insecure-token-secret-change-me"),
+    ...(env.ADMIN_TOKEN_TTL_MS ? { tokenTtlMs: Number(env.ADMIN_TOKEN_TTL_MS) } : {}),
+  };
 }
 
 export interface AdminToken {
@@ -67,36 +37,43 @@ export interface AdminToken {
   exp: number;
 }
 
-export function issueToken(username: string): { token: string; expiresAt: number } {
-  const exp = Date.now() + TOKEN_TTL_MS;
-  const payload: AdminToken = { username, exp };
-  const payloadB64 = b64url(Buffer.from(JSON.stringify(payload), "utf8"));
-  const token = `${payloadB64}.${sign(payloadB64)}`;
-  return { token, expiresAt: exp };
+/** Constant-time string compare that never throws on length mismatch. */
+function safeEqual(a: string, b: string): boolean {
+  const ab = Buffer.from(a);
+  const bb = Buffer.from(b);
+  return ab.length === bb.length && timingSafeEqual(ab, bb);
 }
 
-export function verifyToken(token: string): AdminToken | null {
-  const dot = token.indexOf(".");
-  if (dot <= 0) return null;
-  const payloadB64 = token.slice(0, dot);
-  const sig = token.slice(dot + 1);
-  if (!safeEqual(sig, sign(payloadB64))) return null;
-  try {
-    const payload = JSON.parse(
-      Buffer.from(payloadB64.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8"),
-    ) as AdminToken;
-    if (typeof payload.exp !== "number" || payload.exp < Date.now()) return null;
-    return payload;
-  } catch {
-    return null;
+export class AdminAuth {
+  constructor(private readonly admin: AdminCredentials) {}
+
+  private sign(payload: string): string {
+    return createHmac("sha256", this.admin.tokenSecret).update(payload).digest("base64url");
   }
-}
 
-/** Extract a bearer token from the Authorization header and verify it. */
-export function authFromRequest(req: HasHeaders): AdminToken | null {
-  const header = req.headers["authorization"];
-  if (!header || Array.isArray(header)) return null;
-  const m = /^Bearer\s+(.+)$/i.exec(header.trim());
-  if (!m) return null;
-  return verifyToken(m[1]!);
+  checkCredentials(username: string, password: string): boolean {
+    // Compare both so timing doesn't reveal which field was wrong.
+    const okUser = safeEqual(username, this.admin.username);
+    const okPass = safeEqual(password, this.admin.password);
+    return okUser && okPass;
+  }
+
+  issueToken(username: string): { token: string; expiresAt: number } {
+    const exp = Date.now() + (this.admin.tokenTtlMs ?? 12 * 60 * 60 * 1000);
+    const payload = Buffer.from(JSON.stringify({ username, exp } satisfies AdminToken)).toString("base64url");
+    return { token: `${payload}.${this.sign(payload)}`, expiresAt: exp };
+  }
+
+  verifyToken(token: string): AdminToken | null {
+    const dot = token.indexOf(".");
+    if (dot <= 0) return null;
+    const payload = token.slice(0, dot);
+    if (!safeEqual(token.slice(dot + 1), this.sign(payload))) return null;
+    try {
+      const t = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as AdminToken;
+      return typeof t.exp === "number" && t.exp >= Date.now() ? t : null;
+    } catch {
+      return null;
+    }
+  }
 }

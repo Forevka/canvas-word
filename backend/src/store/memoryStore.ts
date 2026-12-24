@@ -18,6 +18,10 @@ import type {
   VersionRecord,
   MediaRecord,
   ResolvedFontsConfig,
+  DocumentRef,
+  ListDocumentsQuery,
+  NamespaceUsage,
+  StoredDelivery,
   UserSummary,
   WebhookRecord,
 } from "./ChangeStore";
@@ -30,6 +34,7 @@ interface DocRow {
   createdAt: number;
   /** When anything was last accepted for it. */
   updatedAt: number;
+  trashedAt: number | null;
   head: number;
   snapshot: SerializedDocument;
   fontsConfig: ResolvedFontsConfig | null;
@@ -41,10 +46,10 @@ class Tables {
   readonly log = new Map<string, Change[]>();
   // Keyed by JSON [namespace, id].
   readonly users = new Map<string, UserInfo & { namespace: string; updatedAt: number }>();
-  readonly media = new Map<string, MediaRecord>();
+  readonly media = new Map<string, MediaRecord & { namespace: string; createdAt: number }>();
   readonly documentMedia = new Map<string, Set<string>>();
   readonly webhooks = new Map<string, WebhookRecord & { namespace: string }>();
-  readonly deliveries: DeliveryRecord[] = [];
+  readonly deliveries: StoredDelivery[] = [];
   readonly apiTokens = new Map<string, ApiTokenRecord & { tokenHash: string; namespace: string }>();
   readonly reviewOps = new Map<string, ReviewOpEnvelope[]>();
   // Later snapshots, newest last (the base one is on the document row).
@@ -78,7 +83,7 @@ export class MemoryChangeStore implements ChangeStore {
   }
 
   async hasDocument(docId: string): Promise<boolean> {
-    return this.doc(docId) !== undefined;
+    return this.doc(docId)?.trashedAt === null;
   }
 
   async createDocument(
@@ -94,6 +99,7 @@ export class MemoryChangeStore implements ChangeStore {
       createdBy: opts.createdBy ?? null,
       createdAt: Date.now(),
       updatedAt: Date.now(),
+      trashedAt: null,
       head: 0,
       snapshot: base,
       fontsConfig: opts.fontsConfig ?? null,
@@ -196,12 +202,18 @@ export class MemoryChangeStore implements ChangeStore {
     };
   }
 
-  async putMedia(rec: MediaRecord): Promise<void> {
-    this.t.media.set(this.key(rec.hash), { ...rec, bytes: new Uint8Array(rec.bytes) });
+  async putMedia(rec: MediaRecord): Promise<boolean> {
+    const key = this.key(rec.hash);
+    const known = this.t.media.get(key);
+    if (known) known.createdAt = Date.now();
+    if (known) return false;
+    this.t.media.set(key, { ...rec, bytes: new Uint8Array(rec.bytes), namespace: this.namespace, createdAt: Date.now() });
+    return true;
   }
 
   async getMedia(hash: string): Promise<MediaRecord | null> {
-    return this.t.media.get(this.key(hash)) ?? null;
+    const m = this.t.media.get(this.key(hash));
+    return m ? { hash: m.hash, mime: m.mime, bytes: m.bytes } : null;
   }
 
   async linkMedia(docId: string, hashes: string[]): Promise<void> {
@@ -215,19 +227,51 @@ export class MemoryChangeStore implements ChangeStore {
     return this.doc(docId) !== undefined && (this.t.documentMedia.get(docId)?.has(hash) ?? false);
   }
 
-  async purgeIdleDocuments(before: number): Promise<string[]> {
-    const deleted: string[] = [];
-    for (const d of [...this.t.docs.values()]) {
-      if (d.updatedAt >= before) continue;
-      for (const table of [this.t.docs, this.t.log, this.t.documentMedia, this.t.reviewOps, this.t.snapshots, this.t.reviewSnapshots, this.t.versions]) table.delete(d.id);
-      deleted.push(d.id);
-    }
+  private drop(d: DocRow): DocumentRef {
+    const { docs, log, documentMedia, reviewOps, snapshots, reviewSnapshots, versions } = this.t;
+    for (const table of [docs, log, documentMedia, reviewOps, snapshots, reviewSnapshots, versions]) table.delete(d.id);
+    return { namespace: d.namespace, docId: d.id };
+  }
+
+  async purgeIdleDocuments(before: number): Promise<DocumentRef[]> {
+    return [...this.t.docs.values()].filter((d) => d.updatedAt < before).map((d) => this.drop(d));
+  }
+
+  async purgeTrash(before: number): Promise<DocumentRef[]> {
+    return [...this.t.docs.values()].filter((d) => d.trashedAt !== null && d.trashedAt < before).map((d) => this.drop(d));
+  }
+
+  async purgeLeftovers(before: number): Promise<void> {
     const used = new Set<string>();
     for (const d of this.t.docs.values()) {
       for (const h of this.t.documentMedia.get(d.id) ?? []) used.add(JSON.stringify([d.namespace, h]));
     }
-    for (const k of [...this.t.media.keys()]) if (!used.has(k)) this.t.media.delete(k);
-    return deleted;
+    for (const [k, m] of this.t.media) if (m.createdAt < before && !used.has(k)) this.t.media.delete(k);
+    for (const d of this.t.deliveries) if (d.createdAt < before) d.body = null;
+  }
+
+  async setTrashed(docId: string, trashed: boolean): Promise<boolean> {
+    const d = this.doc(docId);
+    if (!d || (d.trashedAt !== null) === trashed) return false;
+    d.updatedAt = Date.now();
+    d.trashedAt = trashed ? d.updatedAt : null;
+    return true;
+  }
+
+  async deleteDocument(docId: string): Promise<boolean> {
+    const d = this.doc(docId);
+    if (d) this.drop(d);
+    return d !== undefined;
+  }
+
+  async usage(): Promise<NamespaceUsage> {
+    const docs = this.docsHere();
+    const size = (v: unknown): number => JSON.stringify(v).length;
+    return {
+      documents: docs.length,
+      mediaBytes: [...this.t.media.values()].reduce((n, m) => n + (m.namespace === this.namespace ? m.bytes.byteLength : 0), 0),
+      contentBytes: docs.reduce((n, d) => n + size(d.snapshot) + size(this.t.log.get(d.id)), 0),
+    };
   }
 
   async appendReviewOp(docId: string, env: ReviewOpEnvelope): Promise<boolean> {
@@ -274,9 +318,22 @@ export class MemoryChangeStore implements ChangeStore {
     return rec;
   }
 
-  async listDocuments(): Promise<DocumentSummary[]> {
-    return this.docsHere()
+  private find({ search, trashed = false }: ListDocumentsQuery): DocRow[] {
+    const s = search?.trim().toLowerCase();
+    return this.docsHere().filter(
+      (d) => (d.trashedAt !== null) === trashed && (!s || d.id === s || (d.title ?? "").toLowerCase().includes(s)),
+    );
+  }
+
+  async countDocuments(query: Pick<ListDocumentsQuery, "search" | "trashed"> = {}): Promise<number> {
+    return this.find(query).length;
+  }
+
+  async listDocuments(query: ListDocumentsQuery = {}): Promise<DocumentSummary[]> {
+    const { limit = Infinity, offset = 0 } = query;
+    return this.find(query)
       .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(offset, offset + limit)
       .map((d) => {
         const log = this.logOf(d.id);
         const creator = d.createdBy ? this.t.users.get(this.key(d.createdBy)) : undefined;
@@ -292,6 +349,7 @@ export class MemoryChangeStore implements ChangeStore {
           headVersion: d.head,
           contributorCount: contributors.size,
           lastEditedAt,
+          trashedAt: d.trashedAt,
         };
       });
   }
@@ -351,15 +409,24 @@ export class MemoryChangeStore implements ChangeStore {
     if (w?.namespace === this.namespace) w.active = active;
   }
 
-  async recordDelivery(rec: Omit<DeliveryRecord, "id" | "createdAt">): Promise<void> {
-    this.t.deliveries.push({ ...rec, id: randomUUID(), createdAt: Date.now() });
+  async recordDelivery(rec: Omit<StoredDelivery, "id" | "createdAt">): Promise<DeliveryRecord> {
+    if (this.t.webhooks.get(rec.webhookId)?.namespace !== this.namespace) throw new Error("the webhook was deleted");
+    const stored = { ...rec, id: randomUUID(), createdAt: Date.now() };
+    this.t.deliveries.push(stored);
+    return withoutBody(stored);
+  }
+
+  async getDelivery(id: string): Promise<StoredDelivery | null> {
+    const d = this.t.deliveries.find((d) => d.id === id);
+    return d && this.t.webhooks.get(d.webhookId)?.namespace === this.namespace ? { ...d } : null;
   }
 
   async listDeliveries(webhookId?: string): Promise<DeliveryRecord[]> {
     return this.t.deliveries
       .filter((d) => this.t.webhooks.get(d.webhookId)?.namespace === this.namespace)
       .filter((d) => !webhookId || d.webhookId === webhookId)
-      .sort((a, b) => b.createdAt - a.createdAt);
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map(withoutBody);
   }
 
   async createApiToken(input: { name: string; tokenHash: string; prefix: string }): Promise<ApiTokenRecord> {
@@ -403,3 +470,5 @@ export class MemoryChangeStore implements ChangeStore {
     return null;
   }
 }
+
+const withoutBody = ({ body: _, ...d }: StoredDelivery): DeliveryRecord => d;

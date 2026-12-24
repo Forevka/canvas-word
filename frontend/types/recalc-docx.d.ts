@@ -4,9 +4,9 @@
 // Await installMeasureHost() (from "@forevka/wordcanvas/export/measure") first —
 // the layout pass measures text.
 
-import type { Document } from "./model";
+import type { Document } from "./model.js";
 
-export type { Document } from "./model";
+export type { Document } from "./model.js";
 
 export interface PatchResult {
   bytes: Uint8Array;

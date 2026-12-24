@@ -2,6 +2,7 @@
 // handlers (presentation) decoupled from how data, realtime, and webhooks are wired
 // together in the composition root (app.ts).
 import type { Access } from "./auth/access";
+import type { Emit } from "./events";
 import type { Broadcaster } from "./realtime/Broadcaster";
 import type { Documents } from "./realtime/documents";
 import type { ChangeStore } from "./store/ChangeStore";
@@ -14,4 +15,7 @@ export interface AppContext {
   bcast: Broadcaster;
   documents: Documents;
   dispatcher: WebhookDispatcher;
+  emit: Emit;
+  /** Reaches URLs that callers supply (webhooks, fonts). */
+  fetch: typeof fetch;
 }

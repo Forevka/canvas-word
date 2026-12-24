@@ -267,8 +267,8 @@ describe("MemoryChangeStore webhooks", () => {
     const store = new MemoryChangeStore();
     const hook = async (): Promise<string> => (await store.createWebhook({ url: "https://x/hook", secret: "s", events: ["e"] })).id;
     const [wh1, wh2] = [await hook(), await hook()];
-    await store.recordDelivery({ webhookId: wh1, docId: "d1", event: "e", status: "success", responseCode: 200, attempts: 1, lastError: null });
-    await store.recordDelivery({ webhookId: wh2, docId: "d1", event: "e", status: "failed", responseCode: 500, attempts: 2, lastError: "boom" });
+    await store.recordDelivery({ webhookId: wh1, docId: "d1", event: "e", status: "success", responseCode: 200, attempts: 1, lastError: null , body: null});
+    await store.recordDelivery({ webhookId: wh2, docId: "d1", event: "e", status: "failed", responseCode: 500, attempts: 2, lastError: "boom" , body: null});
     expect(await store.listDeliveries()).toHaveLength(2);
     expect(await store.listDeliveries(wh1)).toHaveLength(1);
     expect((await store.listDeliveries(wh1))[0]!.webhookId).toBe(wh1);

@@ -9,7 +9,7 @@ import { uploadAuthHook } from "../http/auth";
 import { headerStr, safeParseUser } from "../http/headers";
 import { parseAndStore } from "../import/serverImport";
 
-export function registerUploadRoutes(app: FastifyInstance, { store, access }: AppContext): void {
+export function registerUploadRoutes(app: FastifyInstance, { store, access, emit }: AppContext): void {
   app.post(
     "/upload",
     {
@@ -35,7 +35,14 @@ export function registerUploadRoutes(app: FastifyInstance, { store, access }: Ap
       const userHeader = headerStr(req.headers["x-user"]);
       const user = userHeader ? safeParseUser(userHeader) : undefined;
       try {
-        const result = await parseAndStore(new Uint8Array(bytes), filename, store.scoped(req.principal.namespace), user);
+        const { namespace } = req.principal;
+        const images: { hash: string; bytes: number }[] = [];
+        const result = await parseAndStore(new Uint8Array(bytes), filename, store.scoped(namespace), user, (hash, size) =>
+          images.push({ hash, bytes: size }),
+        );
+        const about = { namespace, docId: result.docId };
+        emit({ type: "document.created", ...about, ...(user ? { userId: user.id } : {}) });
+        for (const image of images) emit({ type: "media.stored", ...about, ...image });
         return reply.code(201).send(result);
       } catch (e) {
         return reply.code(400).send({ error: String(e instanceof Error ? e.message : e) });

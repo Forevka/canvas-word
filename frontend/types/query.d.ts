@@ -23,7 +23,7 @@ import type {
   SdtProps,
   SectionProps,
   TableBlock,
-} from "./model";
+} from "./model.js";
 
 export type {
   BandContainer,
@@ -45,7 +45,7 @@ export type {
   SdtType,
   SectionProps,
   TableBlock,
-} from "./model";
+} from "./model.js";
 
 // ---------------------------------------------------------------------------
 // Traversal / query

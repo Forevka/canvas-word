@@ -24,6 +24,42 @@ can edit it.** That suits a public demo. For anything else set `AUTH_MODE=token`
 On an open server, consider `DOCUMENT_RETENTION_DAYS=30` (any number of days): it
 deletes documents nobody has touched for that long. It is off by default.
 
+## Several server instances
+
+One instance is enough for most installations. To run more behind a load balancer:
+
+- Point them all at the same database, and set the same `REDIS_URL` on each. Redis is how
+  people on different instances see each other's edits as they happen. Without it their
+  documents still agree, but only after a reconnect.
+- Use the same `ADMIN_TOKEN_SECRET`, `AUTH_SECRET` or `AUTH_KEYS`, and `PUBLIC_BASE_URL`.
+- Let the balancer pass WebSocket upgrades on `/ws`. Sticky sessions are not needed.
+
+Redis holds nothing that has to be backed up. If it stops, people keep editing and nothing
+is lost; they just stop seeing each other live until it returns. Redis Cluster is not
+supported.
+
+## Images in object storage
+
+Images are kept in Postgres unless `S3_BUCKET` is set, along with the other `S3_` variables
+in [env.example](../env.example). Any S3-compatible service works. The bucket should be
+private: the server checks permissions and passes the images on.
+
+To move an existing installation, set the variables and restart. New images go to the
+bucket, and old ones are still read from Postgres. Then move those, while the server runs:
+
+```bash
+docker compose exec backend node backend/dist/cli.js move-media
+```
+
+From then on, **a backup needs both** the database and the bucket.
+
+## Deleted documents
+
+`DELETE /docs/:id` with an API key moves a document to the trash, where nobody can open it.
+`POST /docs/:id/restore` brings it back. After `TRASH_RETENTION_DAYS` (30) it is deleted for
+good, along with images no other document uses. Contents of webhook deliveries are kept for
+30 days too, so that they can be sent again.
+
 ## Going back to an earlier server version
 
 Migration V7 changes what makes a user or an image unique, and older servers rely on

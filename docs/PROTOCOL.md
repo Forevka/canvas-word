@@ -1,0 +1,100 @@
+# The collaboration protocol
+
+What the editor and the server say to each other, for anyone who writes another client,
+puts a proxy in between, or changes either side. The HTTP API is described by the server
+itself: `/swagger`, or `/openapi.json`.
+
+Types named here (`Change`, `Op`, `ReviewOp`, …) are defined in [`shared/src`](../shared/src).
+
+## The model
+
+A document is a **snapshot** plus a numbered list of **changes**. A change is a list of
+operations made on some version of the document. The server decides the order: it accepts
+a change, rewrites its operations if others came first, and gives it the next number,
+`seq`. Applying the changes in that order gives everyone the same document.
+
+`version` counts the changes a document contains, so the change with `seq` 7 turns
+version 7 into version 8. The newest version is the `head`.
+
+An operation whose target no longer exists does nothing. Every client and the server
+must agree on this, because it is what makes the result the same for everyone.
+
+Comments and suggestions are a separate layer with its own list of operations. Each says
+which version its positions refer to (`dependsOnSeq`).
+
+## Opening a document
+
+1. `GET /docs/:id/document` returns `{ doc, version, role }`.
+2. Connect to `/ws?doc=<id>` and send `hello`.
+3. On `ready`, fetch `GET /docs/:id/changes?since=<version>` if `head` is not your
+   version, then `GET /docs/:id/review`.
+
+From `ready` on, nothing is missed: what happens before it is in the changes you fetch,
+and what happens after it arrives on the socket. The two can overlap; skip any change
+whose `seq` is below your version. If one arrives whose `seq` is above it, fetch the ones
+between. That is normal when several server instances work together.
+
+## Messages
+
+JSON objects with a `type`, one per WebSocket message. Ignore types and fields you don't
+know.
+
+### Client to server
+
+| `type` | Fields | |
+|---|---|---|
+| `hello` | `protocol`, `siteId`, `token?`, `user?` | The first message. `siteId` identifies this tab. The server uses `user` only if it is open; otherwise the token says who you are. |
+| `auth` | `token` | A fresh token for the same user, before the current one expires. |
+| `submit` | `change` | One at a time: wait until it comes back before sending the next. |
+| `review` | `review` | `{ id, op, dependsOnSeq }` |
+| `presence` | `selection` | Your caret, or null. |
+
+### Server to client
+
+| `type` | Fields | |
+|---|---|---|
+| `ready` | `protocol`, `role`, `head`, `expiresAt?` | You are in. Sent again after `auth`. |
+| `roster` | `entries` | Who else is here, in answer to `hello`. |
+| `change` | `change` | Accepted, with its `seq`. Your own come back too, which is the confirmation. |
+| `review` | `review` | Somebody else's. |
+| `reviewAck` | `reviewId` | Yours is stored. |
+| `presence` | `siteId`, `user`, `selection` | |
+| `leave` | `siteId` | |
+| `error` | `code`, `message`, `changeId?`, `reviewId?` | See below. |
+
+### Losing the connection
+
+Send whatever was not confirmed again, **with the same `id`**. The server stores each id
+once and confirms a repeat without telling the others again.
+
+An `error` with a code of 500 or above means the server failed: keep the edit and try
+again. Below 500 it refused, and sending the same thing again will not help.
+
+### Close codes
+
+| Code | Meaning | What to do |
+|---|---|---|
+| 4401 | No valid token, or it expired | Reconnect with a new one |
+| 4403 | The token doesn't cover this document | Stop |
+| 4404 | No such document, or it was deleted | Stop |
+| 4426 | This client is too old for the server | Stop, and ask the user to reload |
+| 1012 | The server restarts, or wants you to catch up | Reconnect |
+
+Reconnect after anything else as well, waiting longer each time.
+
+## Versions of the protocol
+
+`hello` and `ready` each carry the sender's `protocol`. The current version is **1**, and
+a client that sends none is taken to speak version 1.
+
+- **Servers support older clients.** People keep a tab open for days, and embedders update
+  the editor when it suits them. A server refuses a client only below its
+  `MIN_PROTOCOL_VERSION`, with close code 4426.
+- **A new version is needed** for a change that an older peer would get wrong: a new
+  operation type, a different meaning for a field, a different result from rewriting
+  operations. A new optional field or message that can be ignored needs none.
+- **Update the server first,** then the editor. An editor that finds an older server in
+  `ready` must not send it anything that version doesn't know.
+
+The numbers are `PROTOCOL_VERSION` and `MIN_PROTOCOL_VERSION` in
+[`shared/src/protocol.ts`](../shared/src/protocol.ts).

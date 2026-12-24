@@ -3,7 +3,7 @@ name: CI
 # Runs the full test suite on every pull request (and on pushes to main, so the
 # base branch always has a green baseline to compare PRs against). The root
 # `npm test` script fans out to the @cw/shared, @forevka/wordcanvas, and
-# @cw/backend workspaces; the backend's `pretest` hook rebuilds the dist-node
+# @forevka/wordcanvas-server workspaces; the backend's `pretest` hook rebuilds the dist-node
 # bundle first so tests exercise the same compiled output external consumers get.
 
 on:
@@ -31,6 +31,15 @@ jobs:
           - 5544:5432
         options: >-
           --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7
+        ports:
+          - 6390:6379
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      REDIS_URL: redis://127.0.0.1:6390
+      S3_TEST_ENDPOINT: http://127.0.0.1:8333
     steps:
       - uses: actions/checkout@v4
 
@@ -42,19 +51,31 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # Dependencies point one way: the hosted service uses these packages, never the reverse.
+      - name: Check that nothing depends on the hosted service
+        run: "! git grep -nE 'canvas-word-saas|wordcanvas-cloud' -- ':!docs' ':!.github'"
+
       - name: Typecheck
         run: npm run typecheck
 
       - name: Apply database migrations
-        env:
-          PGPASSWORD: postgres
+        run: npx tsx backend/src/cli.ts migrate
+
+      # Not a service container: those can't be given a command.
+      - name: Start an S3-compatible server
         run: |
-          for f in $(ls backend/sql/migrations/V*.sql | sort -V); do
-            psql -h 127.0.0.1 -p 5544 -U postgres -d canvasword -v ON_ERROR_STOP=1 -q -f "$f"
-          done
+          echo '{"identities":[{"name":"test","credentials":[{"accessKey":"testkey","secretKey":"testsecret"}],"actions":["Admin","Read","Write","List"]}]}' > "$RUNNER_TEMP/s3.json"
+          docker run -d --name s3 -p 8333:8333 -v "$RUNNER_TEMP/s3.json:/s3.json:ro" chrislusf/seaweedfs:3.80 server -s3 -s3.config=/s3.json
+          timeout 60 sh -c 'until curl -s -o /dev/null http://127.0.0.1:8333/; do sleep 1; done'
 
       - name: Run tests
         run: npm test
+
+      - name: Build the packages
+        run: npm run build:dist --workspace @forevka/wordcanvas && npm run build --workspace @forevka/wordcanvas-server
+
+      - name: Check the packed server
+        run: npm run check:server
 
   # Authoritative schema check: our tests only re-open exported files with our own
   # lenient, order-independent importer, so schema-invalid output that Word rejects
@@ -114,3 +135,30 @@ jobs:
 
       - name: Check collaboration between browsers
         run: npm run check:collab
+
+  # What docker-compose.yml builds and server-release.yml publishes.
+  server-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Start the full stack
+        env:
+          AUTH_MODE: open
+        run: docker compose --profile app up -d --build --wait --wait-timeout 180 postgres backend
+
+      - name: Convert a document in the running server
+        run: |
+          token=$(docker compose exec -T backend node -e '
+            fetch("http://127.0.0.1:8787/admin/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "admin", password: "admin" }) })
+              .then((r) => r.json()).then((r) => console.log(r.token))')
+          docker compose exec -T -e TOKEN="$token" backend node -e '
+            const chunks = []; process.stdin.on("data", (c) => chunks.push(c)).on("end", async () => {
+              const res = await fetch("http://127.0.0.1:8787/render.pdf", { method: "POST", headers: { authorization: `Bearer ${process.env.TOKEN}`, "content-type": "application/octet-stream" }, body: Buffer.concat(chunks) });
+              const start = Buffer.from(await res.arrayBuffer()).subarray(0, 4).toString("latin1");
+              if (start !== "%PDF") throw new Error(`${res.status} ${start}`);
+            })' < frontend/src/import/docx/__fixtures__/real-word-basic.docx
+
+      - name: Show the logs
+        if: failure()
+        run: docker compose logs

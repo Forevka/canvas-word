@@ -1,12 +1,13 @@
 # syntax=docker/dockerfile:1.7
 #
-# @cw/backend — the collaboration server (HTTP + WebSocket) run with tsx.
-# Monorepo-aware: npm workspaces wire node_modules/@cw/shared -> ../shared and
-# node_modules/@forevka/wordcanvas -> ../frontend, so we install once from the
-# repo root, then copy only what the runtime needs.
+# @forevka/wordcanvas-server — the collaboration server (HTTP + WebSocket), compiled.
+# Published as ghcr.io/forevka/wordcanvas-server; docker-compose.yml builds it locally.
+#
+#   docker run -e DATABASE_URL=… -e AUTH_MODE=token … ghcr.io/forevka/wordcanvas-server
+#   docker run -e DATABASE_URL=… ghcr.io/forevka/wordcanvas-server migrate
 
-# 1. Install workspace deps (cacheable: only package manifests change rarely).
-FROM node:22-bookworm-slim AS deps
+# 1. The manifests npm needs to match the lockfile (cacheable: they change rarely).
+FROM node:22-bookworm-slim AS manifests
 WORKDIR /app
 ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 \
     NPM_CONFIG_FUND=false \
@@ -15,43 +16,39 @@ COPY package.json package-lock.json tsconfig.base.json ./
 COPY shared/package.json ./shared/
 COPY frontend/package.json ./frontend/
 COPY backend/package.json ./backend/
+
+# 2. Compile the editor's headless pipelines (dist-node: import, export, fonts), which
+#    the server reuses, and the server itself.
+FROM manifests AS build
 COPY dashboard/package.json ./dashboard/
-# Desktop (Tauri) workspace manifest — present so `npm ci` matches the lockfile.
 COPY desktop/package.json ./desktop/
-# Local @chenglou/pretext patch (exposes ./analysis + ./bidi exports) applied by
-# the root `postinstall` (patch-package --patch-dir pretext-patch). Must be present
-# BEFORE `npm ci` runs postinstall, or build:node fails to resolve those subpaths.
+# Local @chenglou/pretext patch (exposes ./analysis + ./bidi exports), applied by the
+# root `postinstall`. Must be present BEFORE `npm ci`, or build:node fails.
 COPY pretext-patch ./pretext-patch
 RUN npm ci
-
-# 2. Build the frontend's compiled Node pipeline bundle (dist-node) — the headless
-#    import/export/recalc code the backend reuses, with bundled pdfkit/fontkit/fflate
-#    and the clone fonts on disk. The backend resolves it through the package's
-#    `node` export condition, exactly like an external server consumer.
-FROM deps AS build
-WORKDIR /app
 COPY shared ./shared
 COPY frontend ./frontend
-RUN npm run build:node --workspace @forevka/wordcanvas
+COPY backend ./backend
+RUN npm run build:node --workspace @forevka/wordcanvas \
+ && npm run build --workspace @forevka/wordcanvas-server
 
-# 3. Runtime image: deps + backend/shared sources (tsx runs them directly) + ONLY
-#    the frontend's compiled bundle and manifest (no raw frontend src ships).
+# 3. Only what the server needs at run time.
+FROM manifests AS runtime-deps
+RUN npm ci --omit=dev --ignore-scripts --workspace @forevka/wordcanvas-server
+
 FROM node:22-bookworm-slim AS runner
 WORKDIR /app
 ENV NODE_ENV=production \
     BACKEND_PORT=8787
-COPY --from=deps /app/node_modules ./node_modules
-COPY package.json tsconfig.base.json ./
-COPY shared ./shared
-COPY backend ./backend
-# The @forevka/wordcanvas workspace link resolves to ./frontend; give it just the
-# package manifest (for the `exports` map), the compiled Node bundle, and the
-# published types. The pipelines + bundled fonts live entirely in dist-node.
+COPY --from=runtime-deps /app/node_modules ./node_modules
 COPY --from=build /app/frontend/package.json ./frontend/package.json
 COPY --from=build /app/frontend/dist-node ./frontend/dist-node
-COPY --from=build /app/frontend/types ./frontend/types
+COPY --from=build /app/backend/package.json ./backend/package.json
+COPY --from=build /app/backend/dist ./backend/dist
+COPY backend/sql ./backend/sql
 USER node
 EXPOSE 8787
-# argv[1] ends with "server.ts" so the entry-point guard in server.ts fires.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
+  CMD ["node", "-e", "fetch('http://127.0.0.1:'+process.env.BACKEND_PORT+'/openapi.json').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
 # node itself, not npx: it has to receive SIGTERM to finish storing edits.
-CMD ["node", "--import", "tsx", "backend/src/server.ts"]
+ENTRYPOINT ["node", "backend/dist/cli.js"]

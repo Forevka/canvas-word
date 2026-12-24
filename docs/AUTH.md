@@ -108,8 +108,9 @@ with a `write` token and their own client could edit directly.
 
 ## Your backend talking to the server
 
-Create an API key in the dashboard and send it as `X-API-Key`. It can upload, read and
-export every document in its namespace, so keep it on your backend. The dashboard's
+Create an API key in the dashboard and send it as `X-API-Key`. It can upload, read,
+export and delete every document in its namespace, so keep it on your backend. Deleting is
+only possible this way: a user's token never allows it, whatever the role. The dashboard's
 own login works the same way.
 
 ## Several keys, several apps
@@ -128,7 +129,8 @@ AUTH_KEYS=[{"kid":"2026-a","secret":"…"},{"kid":"billing","secret":"…","name
   namespace its tokens name, so share it with one party only.
 - Dashboard requests act on the namespace in the `X-CW-Namespace` header, or `default`.
 
-To check credentials some other way, start the server from code with your own function:
+To check credentials some other way, start the server from code with your own function
+(see the [server package](../backend/README.md)):
 
 ```ts
 createApp(store, {

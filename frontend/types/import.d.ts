@@ -4,9 +4,9 @@
 // @cw/shared workspace package. Runs in the browser (the `default` build) and on
 // Node (the `node` build, used by a server to parse uploads).
 
-import type { Document } from "./model";
+import type { Document } from "./model.js";
 
-export type { Document } from "./model";
+export type { Document } from "./model.js";
 
 export type ImportPhase = "unzip" | "styles" | "parse" | "map";
 

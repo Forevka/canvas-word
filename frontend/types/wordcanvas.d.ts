@@ -2,9 +2,9 @@
 // Hand-written so the published types stay small, self-contained, and stable
 // regardless of internal refactors — no dependency on internal workspace types.
 
-import type { Block, CharStyle, DocPosition, Document, ParaStyle, Run } from "./model";
+import type { Block, CharStyle, DocPosition, Document, ParaStyle, Run } from "./model.js";
 
-export type { Document } from "./model";
+export type { Document } from "./model.js";
 
 /** Caller-supplied identity, used for change attribution and presence. */
 export interface UserInfo {

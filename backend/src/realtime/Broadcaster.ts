@@ -1,13 +1,19 @@
-// Live change broadcast + presence. Holds the in-memory room state and the
-// debounced "session ended" signal; transport-agnostic (works with any ws socket).
+// Live change broadcast + presence for the sockets of this process, and the debounced
+// "session ended" signal. How messages and presence reach other processes is up to
+// `Rooms`; transport-agnostic (works with any ws socket).
+import { randomUUID } from "node:crypto";
 import type { WebSocket } from "ws";
 import { WS_MSG, type Change, type ReviewOpEnvelope, type UserInfo } from "@cw/shared";
+import { MemoryRooms, type Rooms } from "./Rooms";
 
 interface Conn {
+  id: string;
   room: string;
   siteId?: string;
   user?: UserInfo | undefined;
   selection?: unknown;
+  /** Set once the connection is announced, which must not overtake the roster. */
+  joined: Promise<void>;
 }
 
 export interface SessionEnd {
@@ -16,77 +22,137 @@ export interface SessionEnd {
   lastEditor?: UserInfo;
 }
 
+export interface BroadcasterOptions {
+  rooms?: Rooms;
+  onSessionEnd?: (docId: string, ctx: SessionEnd) => void;
+  /** How long a room has to stay empty before its session counts as over. */
+  sessionEndMs?: number;
+  /** How often to look for sessions whose process died. */
+  sweepMs?: number;
+}
+
 /** A room belongs to a document in its namespace, as storage sees it. */
 const roomKey = (namespace: string, docId: string): string => JSON.stringify([namespace, docId]);
+const parseKey = (key: string): [namespace: string, docId: string] => JSON.parse(key) as [string, string];
+
+/** Room messages are "<what>\n<payload>": a connection id the payload is not for (or
+ *  nothing), or EVICT with a close code. */
+const EVICT = "!evict";
 
 export class Broadcaster {
-  // Keyed by roomKey, like pendingEnd.
-  private readonly rooms = new Map<string, Set<WebSocket>>();
-  private readonly meta = new Map<WebSocket, Conn>();
-  // Pending session-end timers, keyed by doc — set when a room empties, cleared
-  // if someone (re)joins before the debounce elapses.
+  /** This process's sockets by room. */
+  private readonly local = new Map<string, Set<WebSocket>>();
+  private readonly conns = new Map<WebSocket, Conn>();
+  private readonly subscribed = new Map<string, Promise<void>>();
+  // Pending session-end timers — set when a room empties, cleared if someone (re)joins.
   private readonly pendingEnd = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly rooms: Rooms;
+  private readonly onSessionEnd: BroadcasterOptions["onSessionEnd"];
+  private readonly sessionEndMs: number;
+  private readonly sweeper: ReturnType<typeof setInterval>;
+  private closing = false;
 
-  constructor(
-    private readonly onSessionEnd?: (docId: string, ctx: SessionEnd) => void,
-    private readonly debounceMs: number = Number(process.env.SESSION_END_DEBOUNCE_MS ?? 8000),
-  ) {}
-
-  join(namespace: string, docId: string, ws: WebSocket): void {
-    const key = roomKey(namespace, docId);
-    // A (re)join means the editing session is still alive — cancel any pending
-    // session-end webhook for this document.
-    const pending = this.pendingEnd.get(key);
-    if (pending) {
-      clearTimeout(pending);
-      this.pendingEnd.delete(key);
-    }
-    let room = this.rooms.get(key);
-    if (!room) this.rooms.set(key, (room = new Set()));
-    room.add(ws);
-    this.meta.set(ws, { room: key });
-    ws.on("close", () => {
-      room!.delete(ws);
-      const m = this.meta.get(ws);
-      this.meta.delete(ws);
-      // Tell the room this collaborator left so their caret disappears.
-      if (m?.siteId) this.toRoom(key, { type: WS_MSG.Leave, siteId: m.siteId }, ws);
-      // The last editor just left → arm the debounced session-end signal.
-      if (room!.size === 0) this.scheduleSessionEnd(key, docId, { namespace, ...(m?.user ? { lastEditor: m.user } : {}) });
-    });
+  constructor(opts: BroadcasterOptions = {}) {
+    this.rooms = opts.rooms ?? new MemoryRooms();
+    this.onSessionEnd = opts.onSessionEnd;
+    this.sessionEndMs = opts.sessionEndMs ?? 8000;
+    // Reconnecting makes every client fetch what it missed.
+    this.rooms.onInterrupted = () => this.disconnectAll("resynchronising");
+    this.sweeper = setInterval(() => void this.sweep(), opts.sweepMs ?? 30_000);
+    this.sweeper.unref();
   }
 
-  /** Arm (or re-arm) the debounced session-end for a now-empty room. The last
-   *  connection's user is the best-effort "last editor"; the dispatcher falls
+  /** Once this resolves the socket receives everything sent to the room. */
+  async join(namespace: string, docId: string, ws: WebSocket): Promise<void> {
+    const key = roomKey(namespace, docId);
+    // The editing session is still alive.
+    clearTimeout(this.pendingEnd.get(key));
+    this.pendingEnd.delete(key);
+
+    const conn: Conn = { id: randomUUID(), room: key, joined: Promise.resolve() };
+    this.conns.set(ws, conn);
+    this.local.set(key, (this.local.get(key) ?? new Set()).add(ws));
+    ws.on("close", () => void this.left(ws, conn));
+    let ready = this.subscribed.get(key);
+    if (!ready) this.subscribed.set(key, (ready = this.rooms.subscribe(key, (m) => this.deliver(key, m))));
+    conn.joined = Promise.all([ready, this.rooms.enter(key, conn.id)]).then(() => undefined);
+    await conn.joined;
+  }
+
+  private async left(ws: WebSocket, conn: Conn): Promise<void> {
+    const key = conn.room;
+    this.conns.delete(ws);
+    const here = this.local.get(key);
+    here?.delete(ws);
+    const last = here?.size === 0;
+    if (last) {
+      this.local.delete(key);
+      this.subscribed.delete(key);
+    }
+    // Tell the room this collaborator left so their caret disappears.
+    if (conn.siteId) this.toRoom(key, { type: WS_MSG.Leave, siteId: conn.siteId }, conn.id);
+    if (last) this.rooms.unsubscribe(key);
+    if (this.closing) return; // close() took care of the rest
+    const gone = conn.joined.then(() => this.rooms.leave(key, conn.id)).catch(report);
+    // The last editor here just left → the session may be over.
+    if (last) this.scheduleSessionEnd(key, gone, conn.user);
+    await gone;
+  }
+
+  /** The last connection's user is the best-effort "last editor"; the dispatcher falls
    *  back to the most recent author if it's absent. */
-  private scheduleSessionEnd(key: string, docId: string, end: SessionEnd): void {
-    if (!this.onSessionEnd) return;
-    const existing = this.pendingEnd.get(key);
-    if (existing) clearTimeout(existing);
-    const timer = setTimeout(() => {
-      this.pendingEnd.delete(key);
-      this.onSessionEnd!(docId, end);
-    }, this.debounceMs);
-    this.pendingEnd.set(key, timer);
+  private scheduleSessionEnd(key: string, gone: Promise<void>, lastEditor: UserInfo | undefined): void {
+    clearTimeout(this.pendingEnd.get(key));
+    this.pendingEnd.set(
+      key,
+      setTimeout(() => {
+        this.pendingEnd.delete(key);
+        void gone
+          .then(() => this.rooms.claimEnd(key, this.sessionEndMs))
+          .then((ended) => ended && this.ended(key, lastEditor))
+          .catch(report);
+      }, this.sessionEndMs),
+    );
+  }
+
+  private ended(key: string, lastEditor?: UserInfo): void {
+    const [namespace, docId] = parseKey(key);
+    this.onSessionEnd?.(docId, { namespace, ...(lastEditor ? { lastEditor } : {}) });
+  }
+
+  private async sweep(): Promise<void> {
+    try {
+      for (const key of await this.rooms.sweep(this.sessionEndMs)) this.ended(key);
+    } catch (e) {
+      report(e);
+    }
   }
 
   /** A client identified itself: send it the current roster, announce it. */
-  hello(ws: WebSocket, siteId: string, user?: UserInfo): void {
-    const m = this.meta.get(ws);
-    if (!m) return;
-    m.siteId = siteId;
-    m.user = user;
-    const entries = this.roster(m.room, ws);
-    if (ws.readyState === ws.OPEN) ws.send(JSON.stringify({ type: WS_MSG.Roster, entries }));
-    this.toRoom(m.room, { type: WS_MSG.Presence, siteId, user, selection: m.selection ?? null }, ws);
+  async hello(ws: WebSocket, siteId: string, user?: UserInfo): Promise<void> {
+    const c = this.conns.get(ws);
+    if (!c) return;
+    c.siteId = siteId;
+    c.user = user;
+    const others = await this.rooms.members(c.room);
+    others.delete(c.id);
+    if (ws.readyState === ws.OPEN) ws.send(JSON.stringify({ type: WS_MSG.Roster, entries: [...others.values()] }));
+    await this.announce(c);
   }
 
   /** A client's caret moved: relay to the rest of the room. */
-  presence(ws: WebSocket, selection: unknown): void {
-    const m = this.meta.get(ws);
-    if (!m?.siteId) return;
-    m.selection = selection;
-    this.toRoom(m.room, { type: WS_MSG.Presence, siteId: m.siteId, user: m.user, selection }, ws);
+  async presence(ws: WebSocket, selection: unknown): Promise<void> {
+    const c = this.conns.get(ws);
+    if (!c?.siteId) return;
+    c.selection = selection;
+    await this.announce(c);
+  }
+
+  private async announce(c: Conn): Promise<void> {
+    const member = { siteId: c.siteId!, user: c.user, selection: c.selection ?? null };
+    // Recorded first, so that whoever joins in between finds it in the roster.
+    await this.rooms.describe(c.room, c.id, member);
+    this.toRoom(c.room, { type: WS_MSG.Presence, ...member }, c.id);
   }
 
   /** Accepted change → everyone in the room (incl. sender, who treats it as ack). */
@@ -96,48 +162,46 @@ export class Broadcaster {
 
   /** A review op (suggestion/comment) → the rest of the room. Excludes the
    *  sender, who already applied it locally (apply is idempotent regardless). */
-  publishReview(namespace: string, docId: string, env: ReviewOpEnvelope, sender: WebSocket): void {
-    this.toRoom(roomKey(namespace, docId), { type: WS_MSG.Review, review: env }, sender);
+  publishReview(namespace: string, docId: string, env: ReviewOpEnvelope, sender?: WebSocket): void {
+    this.toRoom(roomKey(namespace, docId), { type: WS_MSG.Review, review: env }, sender && this.conns.get(sender)?.id);
   }
 
-  /** The document was deleted: whoever still has it open must not stay in a room that
-   *  a new document with the same id would share. */
-  evict(docId: string, code: number): void {
-    for (const [key, room] of this.rooms) {
-      if ((JSON.parse(key) as [string, string])[1] !== docId) continue;
-      for (const ws of room) ws.close(code, "document deleted");
-      this.rooms.delete(key);
-    }
+  /** The document is gone: whoever still has it open, on any process, must not stay in
+   *  a room that a new document with the same id would share. */
+  evict(namespace: string, docId: string, code: number): void {
+    this.rooms.send(roomKey(namespace, docId), `${EVICT}\n${code}`);
   }
 
-  /** Disconnect everyone because the server is going away (1012: service restart). */
-  closeAll(): void {
+  /** Disconnect everyone because this process is going away. Sessions that end by it are
+   *  left to the other processes, if there are any. */
+  async close(): Promise<void> {
+    this.closing = true;
+    clearInterval(this.sweeper);
     for (const timer of this.pendingEnd.values()) clearTimeout(timer);
-    for (const ws of this.meta.keys()) ws.close(1012, "server restarting");
+    this.pendingEnd.clear();
+    const leaving = [...this.conns.values()].map((c) => c.joined.then(() => this.rooms.leave(c.room, c.id)).catch(report));
+    this.disconnectAll("server restarting");
+    await Promise.all(leaving);
+    await this.rooms.close();
   }
 
-  private roster(
-    key: string,
-    exclude: WebSocket,
-  ): Array<{ siteId: string; user?: UserInfo | undefined; selection: unknown }> {
-    const room = this.rooms.get(key);
-    const out: Array<{ siteId: string; user?: UserInfo | undefined; selection: unknown }> = [];
-    if (!room) return out;
-    for (const ws of room) {
-      if (ws === exclude) continue;
-      const m = this.meta.get(ws);
-      if (m?.siteId) out.push({ siteId: m.siteId, user: m.user, selection: m.selection ?? null });
-    }
-    return out;
+  /** 1012: service restart. */
+  private disconnectAll(reason: string): void {
+    for (const ws of this.conns.keys()) ws.close(1012, reason);
   }
 
-  private toRoom(key: string, msg: unknown, exclude?: WebSocket): void {
-    const room = this.rooms.get(key);
-    if (!room) return;
-    const s = JSON.stringify(msg);
-    for (const ws of room) {
-      if (ws === exclude) continue;
-      if (ws.readyState === ws.OPEN) ws.send(s);
+  private toRoom(key: string, msg: unknown, except = ""): void {
+    this.rooms.send(key, `${except}\n${JSON.stringify(msg)}`);
+  }
+
+  private deliver(key: string, message: string): void {
+    const cut = message.indexOf("\n");
+    const [what, payload] = [message.slice(0, cut), message.slice(cut + 1)];
+    for (const ws of this.local.get(key) ?? []) {
+      if (what === EVICT) ws.close(Number(payload), "document deleted");
+      else if (this.conns.get(ws)?.id !== what && ws.readyState === ws.OPEN) ws.send(payload);
     }
   }
 }
+
+const report = (e: unknown): void => console.error("[cw-server] rooms:", e);

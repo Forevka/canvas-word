@@ -1,5 +1,5 @@
 // Postgres connection. Reads DATABASE_URL (see env.example); defaults to the
-// docker-compose Postgres so `docker compose up -d` + `npm run dev -w @cw/backend`
+// docker-compose Postgres so `docker compose up -d` + `npm run dev -w @forevka/wordcanvas-server`
 // works with no configuration.
 
 import { Pool } from "pg";

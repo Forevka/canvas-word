@@ -21,7 +21,7 @@ if (db.status !== 0) {
 console.log(`[dev:online] backend   → ${BACKEND}`);
 console.log(`[dev:online] editor    → ${EDITOR}/ (VITE_BACKEND preset)`);
 console.log("[dev:online] dashboard → http://localhost:5174/ (admin login + API tokens)");
-const backend = sh("npm run dev --workspace @cw/backend");
+const backend = sh("npm run dev --workspace @forevka/wordcanvas-server");
 const frontend = sh("npm run dev --workspace @forevka/wordcanvas", {
   env: { ...process.env, VITE_BACKEND: BACKEND },
 });

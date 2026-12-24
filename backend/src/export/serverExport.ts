@@ -50,6 +50,7 @@ export async function exportDoc(
   format: ExportFormat,
   store: ChangeStore,
   bakeMode: BakeMode = "reject",
+  fetcher?: typeof fetch,
 ): Promise<ExportedDoc | null> {
   const now = await loadWithReview(store, docId);
   if (!now) return null;
@@ -83,7 +84,7 @@ export async function exportDoc(
     // The document's saved custom-font config (set at create time) — fetched +
     // cached to bytes so server-side layout/embedding matches the editor. Resolved
     // under the limiter so remote fetches/cache-writes obey EXPORT_CONCURRENCY.
-    const fonts = await resolveCustomFontBytes((await store.getFontsConfig(docId)) ?? undefined);
+    const fonts = await resolveCustomFontBytes((await store.getFontsConfig(docId)) ?? undefined, fetcher);
     await installMeasureHost();
     const { bytes } = await runExport(doc, format, images, fonts);
     const title = await store.getDocumentTitle(docId);
@@ -103,6 +104,7 @@ export async function renderPdfFromDocx(
   bytes: Uint8Array,
   tocOpts: TocOptions = {},
   fontsConfig?: ResolvedFontsConfig,
+  fetcher?: typeof fetch,
 ): Promise<Uint8Array> {
   const { doc, media } = runImport(bytes, undefined, { collectMediaBytes: true });
   // Build the TOC entries in place (no-op when the document has no TOC field).
@@ -113,7 +115,7 @@ export async function renderPdfFromDocx(
   await acquire();
   try {
     // Resolved under the limiter so remote font fetches obey EXPORT_CONCURRENCY.
-    const fonts = await resolveCustomFontBytes(fontsConfig);
+    const fonts = await resolveCustomFontBytes(fontsConfig, fetcher);
     await installMeasureHost();
     const { bytes: out } = await runExport(rendered, "pdf", images, fonts);
     return out;

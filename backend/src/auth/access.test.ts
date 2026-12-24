@@ -7,11 +7,12 @@ import { mediaIdForBytes, serializeDocument, WS_CLOSE, WS_MSG, type Change, type
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { createApp } from "../app";
-import { issueToken } from "../admin/auth";
+import type { ServerEvent } from "../events";
+import { AdminAuth, adminFromEnv } from "../admin/auth";
 import { MemoryChangeStore } from "../store/memoryStore";
 import { newApiToken } from "./apiToken";
 import { authorizerFromEnv, signDocToken, tokenAuthorizer } from "./docToken";
-import { signExportLink } from "./exportLink";
+import { ExportLinks } from "./exportLink";
 
 const KEY = { kid: "k1", secret: "s".repeat(32) };
 const PINNED = { kid: "k2", secret: "p".repeat(32), namespace: "pinned" };
@@ -45,6 +46,7 @@ const thread = (id: string = randomUUID(), author = "mallory"): ReviewOpEnvelope
 });
 
 const store = new MemoryChangeStore();
+const events: ServerEvent[] = [];
 const image = new TextEncoder().encode("image bytes");
 let imageHash = "";
 let docId = "";
@@ -67,7 +69,7 @@ beforeAll(async () => {
   otherDoc = (await store.createDocument(serializeDocument(text("other")))).docId;
   await store.putMedia({ hash: imageHash, mime: "image/png", bytes: image });
   await store.linkMedia(docId, [imageHash]);
-  const { app } = await createApp(store, { authorize: tokenAuthorizer([KEY, PINNED]) });
+  const { app } = await createApp(store, { authorize: tokenAuthorizer([KEY, PINNED]), onEvent: (e) => void events.push(e) });
   await app.listen({ port: 0, host: "127.0.0.1" });
   base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
   stop = () => app.close();
@@ -123,7 +125,7 @@ describe("routes that must have a guard", () => {
         seen.push(path);
       }
     }
-    expect(seen.length).toBe(ROUTES.length + 1); // + POST /docs
+    expect(seen.length).toBe(ROUTES.length + 3); // + POST /docs, and the two for the backend only
     // The hash-only image routes exist on an open server only.
     expect((await call("GET", `/media/${imageHash}`, token())).status).toBe(404);
   });
@@ -170,13 +172,13 @@ describe("server-side credentials", () => {
     expect((await call("GET", `/docs/${docId}`, await key("elsewhere"))).status).toBe(404);
   });
   it("a dashboard admin token works", async () => {
-    expect((await call("GET", `/docs/${docId}`, issueToken("admin").token)).status).toBe(200);
+    expect((await call("GET", `/docs/${docId}`, new AdminAuth(adminFromEnv(process.env)).issueToken("admin").token)).status).toBe(200);
   });
 });
 
 describe("export links", () => {
   it("work without a credential until altered, for that document and format only", async () => {
-    const link = signExportLink(base, "default", docId, "docx");
+    const link = new ExportLinks(adminFromEnv(process.env).tokenSecret, base).sign("default", docId, "docx");
     expect((await fetch(link)).status).toBe(200);
     for (const bad of [
       link.replace(docId, otherDoc),
@@ -427,6 +429,89 @@ describe("sending something twice", () => {
     expect(count(sender, WS_MSG.ReviewAck)).toBe(2);
     expect(count(other, WS_MSG.Review)).toBe(1);
     expect([count(sender, WS_MSG.Change, change.id), count(other, WS_MSG.Change, change.id)]).toEqual([2, 1]);
+  });
+});
+
+describe("the trash", () => {
+  it("is for the host's backend only, and disconnects whoever is in the document", async () => {
+    const id = (await store.createDocument(serializeDocument(text("doomed")))).docId;
+    const { token: key, tokenHash, prefix } = newApiToken();
+    await store.createApiToken({ name: "k", tokenHash, prefix });
+    const other = newApiToken();
+    await store.scoped("elsewhere").createApiToken({ name: "k", tokenHash: other.tokenHash, prefix: other.prefix });
+
+    const c = await connect(id);
+    c.hello(token({ doc: id }));
+    await c.next(WS_MSG.Ready);
+    expect((await call("DELETE", `/docs/${id}`, token({ doc: id }))).status).toBe(401); // a writer is not the owner
+    expect((await call("DELETE", `/docs/${id}`, null)).status).toBe(401);
+    expect((await call("DELETE", `/docs/${id}`, other.token)).status).toBe(404);
+
+    expect((await call("DELETE", `/docs/${id}`, key)).status).toBe(200);
+    expect(await c.closeCode()).toBe(WS_CLOSE.NotFound);
+    expect((await call("GET", `/docs/${id}`, token({ doc: id }))).status).toBe(404);
+    expect((await call("GET", `/docs/${id}/export.docx`, key)).status).toBe(404);
+    expect((await call("POST", `/docs/${id}/restore`, token({ doc: id }))).status).toBe(401);
+    expect((await call("POST", `/docs/${id}/restore`, key)).status).toBe(200);
+    expect((await call("GET", `/docs/${id}`, token({ doc: id }))).status).toBe(200);
+    expect((await call("DELETE", `/docs/${id}?permanent=true`, key)).status).toBe(200);
+    expect((await call("POST", `/docs/${id}/restore`, key)).status).toBe(404);
+    const about = events.filter((e) => e.docId === id).map((e) => e.type);
+    expect(about).toEqual(["session.opened", "document.trashed", "session.closed", "document.restored", "document.deleted"]);
+  });
+});
+
+describe("events", () => {
+  it("tell who had what open, for how long, and what was made", async () => {
+    const id = randomUUID();
+    expect((await call("POST", "/docs", token({ doc: id }), { docId: id, snapshot: serializeDocument(text("m")) })).status).toBe(201);
+    for (let i = 0; i < 2; i++) await call("PUT", `/docs/${id}/media/${imageHash}`, token({ doc: id, ns: "metered" }), image);
+    await call("PUT", `/docs/${id}/media/${await mediaIdForBytes(new Uint8Array([1, 2]))}`, token({ doc: id }), new Uint8Array([1, 2]));
+    const c = await connect(id);
+    c.hello(token({ doc: id }));
+    await c.next(WS_MSG.Ready);
+    const change = edit();
+    for (const e of [change, change, edit()]) c.send({ type: WS_MSG.Submit, change: e });
+    while (c.msgs.filter((m) => m.type === WS_MSG.Change).length < 3) await new Promise((r) => setTimeout(r, 5));
+    const docx = await (await call("GET", `/docs/${id}/export.docx`, token({ doc: id }))).arrayBuffer();
+    c.ws.close();
+    const about = (): ServerEvent[] => events.filter((e) => e.docId === id);
+    while (!about().some((e) => e.type === "session.closed")) await new Promise((r) => setTimeout(r, 5));
+
+    expect(about()).toMatchObject([
+      { type: "document.created", namespace: "default", userId: "ada" },
+      { type: "media.stored", bytes: 2 },
+      { type: "session.opened", userId: "ada", role: "write" },
+      { type: "export.completed", format: "docx", bytes: docx.byteLength },
+      { type: "session.closed", userId: "ada", changes: 2 }, // the resend does not count
+    ]);
+    const [opened, closed] = about().filter((e) => e.type.startsWith("session.")) as Array<ServerEvent & { sessionId: string }>;
+    expect(opened!.sessionId).toBe(closed!.sessionId);
+    expect(new Set(events.map((e) => e.id)).size).toBe(events.length);
+  });
+});
+
+describe("a server set up in code", () => {
+  it("needs no environment, and leaves out what it is told to", async () => {
+    await expect(createApp(new MemoryChangeStore(), { authorize: null, admin: false })).rejects.toThrow("linkSecret");
+    const seen: string[] = [];
+    const { app } = await createApp(new MemoryChangeStore(), {
+      authorize: null, admin: false, docs: false, linkSecret: "l".repeat(32),
+      onEvent: () => { throw new Error("a broken listener"); },
+      configure: (a) => {
+        a.addHook("onRequest", async (req) => void seen.push(req.url));
+        a.get("/mine", async () => ({ hello: "host" }));
+      },
+    });
+    const status = async (method: "GET" | "POST", url: string, payload?: object): Promise<number> =>
+      (await app.inject({ method, url, ...(payload ? { payload } : {}) })).statusCode;
+    expect(await status("GET", "/mine")).toBe(200);
+    expect(await status("POST", "/admin/login", { username: "admin", password: "admin" })).toBe(404);
+    expect(await status("GET", "/swagger")).toBe(404);
+    expect(await status("GET", "/openapi.json")).toBe(200);
+    expect(await status("POST", "/docs", serializeDocument(text("x")))).toBe(201);
+    expect(seen).toContain("/docs"); // hooks added here also run for the server's own routes
+    await app.close();
   });
 });
 

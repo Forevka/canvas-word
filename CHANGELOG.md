@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **The collaboration server is a package, [`@forevka/wordcanvas-server`](backend/README.md).** Run it with
+  `npx wordcanvas-server`, as a Docker image, or mount it in your own Node app with your own login check.
+- Server: several instances through Redis, images in S3-compatible storage, a trash with restore, usage events
+  (`onEvent`), a database `migrate` command, and test and resend for webhooks.
+- [`docs/PROTOCOL.md`](docs/PROTOCOL.md) describes the collaboration protocol, which now has a version. An editor
+  that is too old for a server is told so instead of reconnecting forever.
 - **Your app decides who can open a document.** With `AUTH_MODE=token` the server only accepts tokens your
   backend signs, naming a user, a document and a role (`read`, `comment`, `write`). The new `getAuthToken`
   option supplies them. See [`docs/AUTH.md`](docs/AUTH.md) and `examples/embed-auth`.
@@ -25,6 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Public API snapshot (`frontend/api-surface.txt`), verified by `npm run typecheck`.
 
 ### Fixed
+- **The published types now work with `"moduleResolution": "nodenext"`**, which Node projects commonly use.
+- Comments sent through the REST API reach people who have the document open, and trigger mention webhooks.
+- A webhook endpoint that never answers no longer holds up its delivery forever.
 - **Collaborators could end up with different documents, and a document could become impossible to open.**
   Typing near someone else's edit, or in a paragraph they removed or merged, could diverge; some
   combinations made every later attempt to open the document fail. Clients now always follow the server's

@@ -26,10 +26,11 @@
     "desktop:build": "npm run build:lib --workspace @forevka/wordcanvas && npm run tauri:build --workspace @cw/desktop",
     "build": "npm run build --workspace @forevka/wordcanvas",
     "build:lib": "npm run build:lib --workspace @forevka/wordcanvas",
-    "typecheck": "npm run typecheck --workspace @cw/shared && npm run typecheck --workspace @forevka/wordcanvas && npm run typecheck --workspace @cw/backend && npm run typecheck --workspace @cw/dashboard",
-    "test": "npm run test --workspace @cw/shared && npm run test --workspace @forevka/wordcanvas && npm run test --workspace @cw/backend",
+    "typecheck": "npm run typecheck --workspace @cw/shared && npm run typecheck --workspace @forevka/wordcanvas && npm run typecheck --workspace @forevka/wordcanvas-server && npm run typecheck --workspace @cw/dashboard",
+    "test": "npm run test --workspace @cw/shared && npm run test --workspace @forevka/wordcanvas && npm run test --workspace @forevka/wordcanvas-server",
     "check:collab": "tsx scripts/collab-check/run.mts",
     "check:embed": "node scripts/embed-check/run.mjs",
+    "check:server": "node scripts/server-check/run.mjs",
     "db:up": "docker compose up -d",
     "db:down": "docker compose down",
     "dev:online": "node scripts/dev-online.mjs"

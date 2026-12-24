@@ -101,7 +101,7 @@ function validateFontUrl(url: string): void {
 
 /** Fetch a font URL through the disk cache. Reads the cached file if present, else
  *  downloads, writes atomically (temp + rename), and returns the bytes. */
-export async function fetchAndCache(url: string): Promise<Uint8Array> {
+export async function fetchAndCache(url: string, fetcher: typeof fetch = fetch): Promise<Uint8Array> {
   // Enforce the URL policy up front — before the cache read — so a URL that was
   // cached while allowed can't keep serving after the policy is tightened.
   validateFontUrl(url);
@@ -121,7 +121,7 @@ export async function fetchAndCache(url: string): Promise<Uint8Array> {
       try {
         // redirect:"error" — an allowlisted/validated URL must not be able to 30x-hop
         // to a disallowed or internal host after the up-front check.
-        res = await fetch(url, { signal: controller.signal, redirect: "error" });
+        res = await fetcher(url, { signal: controller.signal, redirect: "error" });
       } catch (e) {
         if (e instanceof Error && e.name === "AbortError") throw new FontFetchError(url, "timeout");
         throw new FontFetchError(url, e instanceof Error ? e.message : String(e));
@@ -150,6 +150,7 @@ export async function fetchAndCache(url: string): Promise<Uint8Array> {
  *  pipeline's resolveFont then falls back), so one bad URL doesn't fail the export. */
 export async function resolveCustomFontBytes(
   defs: ResolvedFontsConfig | undefined,
+  fetcher?: typeof fetch,
 ): Promise<CustomFontPayload | undefined> {
   if (!defs || defs.fonts.length === 0) return undefined;
   const faces: CustomFontFaceBytes[] = [];
@@ -157,7 +158,7 @@ export async function resolveCustomFontBytes(
     defs.fonts.flatMap((f) =>
       STYLES.map(async (style) => {
         try {
-          const bytes = await fetchAndCache(faceUrlForStyle(f.faces, style));
+          const bytes = await fetchAndCache(faceUrlForStyle(f.faces, style), fetcher);
           faces.push({ family: f.family, style, bytes });
         } catch (e) {
           console.warn(`[wordcanvas] custom font "${f.family}" ${style}: ${e instanceof Error ? e.message : e}`);

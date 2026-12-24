@@ -28,16 +28,16 @@ const getSchema = (params: object) => ({
   response: { 200: { type: "string", format: "binary" }, 404: { $ref: "Error#" } },
 });
 
-export function registerMediaRoutes(app: FastifyInstance, { store: rootStore, access }: AppContext): void {
-  const put = async (store: ChangeStore, req: FastifyRequest, reply: FastifyReply): Promise<string | null> => {
+export function registerMediaRoutes(app: FastifyInstance, { store: rootStore, access, emit }: AppContext): void {
+  const put = async (store: ChangeStore, req: FastifyRequest, reply: FastifyReply): Promise<{ hash: string; bytes: number; fresh: boolean } | null> => {
     const { hash } = req.params as { hash: string };
     const bytes = new Uint8Array((req.body as Buffer | undefined) ?? Buffer.alloc(0));
     if ((await mediaIdForBytes(bytes)) !== hash) {
       await reply.code(400).send({ error: "the bytes do not match the hash" });
       return null;
     }
-    await store.putMedia({ hash, mime: headerStr(req.headers["content-type"]) ?? OCTET_STREAM_MIME, bytes });
-    return hash;
+    const fresh = await store.putMedia({ hash, mime: headerStr(req.headers["content-type"]) ?? OCTET_STREAM_MIME, bytes });
+    return { hash, bytes: bytes.byteLength, fresh };
   };
   const get = async (store: ChangeStore, req: FastifyRequest, reply: FastifyReply): Promise<FastifyReply> => {
     const rec = await store.getMedia((req.params as { hash: string }).hash);
@@ -54,11 +54,14 @@ export function registerMediaRoutes(app: FastifyInstance, { store: rootStore, ac
 
   const docParams = { type: "object", properties: { id: { type: "string", format: "uuid" }, hash }, required: ["id", "hash"] };
   app.put("/docs/:id/media/:hash", { onRequest: access.guard("write"), schema: putSchema(docParams) }, async (req, reply) => {
-    const store = rootStore.scoped(req.principal.namespace);
+    const { namespace } = req.principal;
+    const docId = (req.params as { id: string }).id;
+    const store = rootStore.scoped(namespace);
     const stored = await put(store, req, reply);
     if (stored === null) return reply;
-    await store.linkMedia((req.params as { id: string }).id, [stored]);
-    return { hash: stored };
+    await store.linkMedia(docId, [stored.hash]);
+    if (stored.fresh) emit({ type: "media.stored", namespace, docId, hash: stored.hash, bytes: stored.bytes });
+    return { hash: stored.hash };
   });
   app.get("/docs/:id/media/:hash", { onRequest: access.guard("read"), schema: getSchema(docParams) }, async (req, reply) => {
     const { id, hash } = req.params as { id: string; hash: string };
@@ -71,7 +74,7 @@ export function registerMediaRoutes(app: FastifyInstance, { store: rootStore, ac
   const hashParam = { type: "object", properties: { hash }, required: ["hash"] };
   app.put("/media/:hash", { schema: putSchema(hashParam) }, async (req, reply) => {
     const stored = await put(rootStore, req, reply);
-    return stored === null ? reply : { hash: stored };
+    return stored === null ? reply : { hash: stored.hash };
   });
   app.get("/media/:hash", { schema: getSchema(hashParam) }, (req, reply) => get(rootStore, req, reply));
 }

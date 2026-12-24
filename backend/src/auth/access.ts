@@ -5,11 +5,11 @@
 import type { IncomingHttpHeaders } from "node:http";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { UserInfo } from "@cw/shared";
-import { verifyToken as verifyAdminToken } from "../admin/auth";
+import type { AdminAuth } from "../admin/auth";
 import { headerStr } from "../http/headers";
 import { DEFAULT_NAMESPACE, type ChangeStore } from "../store/ChangeStore";
 import { hashToken } from "./apiToken";
-import { verifyExportLink } from "./exportLink";
+import type { ExportLinks } from "./exportLink";
 
 /** What a user may do with a document. Each role includes the ones before it. */
 export type Role = "read" | "comment" | "write";
@@ -61,10 +61,13 @@ declare module "fastify" {
 }
 
 export class Access {
-  /** @param authorize null for an open server. */
+  /** @param authorize null for an open server.
+   *  @param admin null for a server without a dashboard. */
   constructor(
     private readonly store: ChangeStore,
     private readonly authorize: Authorize | null,
+    private readonly admin: AdminAuth | null,
+    private readonly links: ExportLinks,
   ) {}
 
   get isOpen(): boolean {
@@ -79,7 +82,13 @@ export class Access {
       const namespace = await this.store.verifyApiToken(hashToken(c.token));
       return namespace === null ? null : { namespace, role: "write", docId: "*" };
     }
-    return verifyAdminToken(c.token) ? { namespace: namespaceHeader(c.headers), role: "write", docId: "*" } : null;
+    return this.admin?.verifyToken(c.token) ? { namespace: namespaceHeader(c.headers), role: "write", docId: "*" } : null;
+  }
+
+  /** The dashboard admin behind a request, from the Authorization header only. */
+  isAdmin(req: FastifyRequest): boolean {
+    const token = /^Bearer\s+(.+)$/i.exec(headerStr(req.headers["authorization"])?.trim() ?? "")?.[1];
+    return token !== undefined && !!this.admin?.verifyToken(token);
   }
 
   resolveBackend(req: FastifyRequest): Promise<Principal | null> {
@@ -99,13 +108,21 @@ export class Access {
     return this.resolve({ token: requestToken(req.headers), docId, headers: req.headers });
   }
 
+  /** onRequest hook for what only a server-side credential may do, whatever a user's
+   *  role in the document. */
+  backendOnly = async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    const p = await this.resolveBackend(req);
+    if (!p) return void (await reply.code(401).send({ error: "needs an API key" }));
+    req.principal = p;
+  };
+
   /** onRequest hook (so it runs before the body is read) for `/docs/:id/…`: 401 without a valid credential, 403 when it does
    *  not cover this document or action, 404 when the document is not in its
    *  namespace. `signedLink` also accepts an expiring export link. */
   guard(role: Role, opts: { signedLink?: boolean } = {}) {
     return async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
       const { id } = req.params as { id: string };
-      const link = opts.signedLink ? verifyExportLink(req.url) : null;
+      const link = opts.signedLink ? this.links.verify(req.url) : null;
       const p: Principal | null = link ? { ...link, role: "read" } : await this.resolveRequest(req, id);
       if (!p) return void (await reply.code(401).send({ error: "missing or invalid credentials" }));
       if ((p.docId !== "*" && p.docId !== id) || !allows(p, role)) {
