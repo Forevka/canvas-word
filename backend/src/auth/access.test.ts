@@ -533,6 +533,17 @@ describe("restrict", () => {
   });
 });
 
+describe("an internal failure", () => {
+  it("is not explained to the client", async () => {
+    const mem = new MemoryChangeStore();
+    mem.hasDocument = async () => { throw new Error("relation \"secret_table\" does not exist"); };
+    const { app } = await createApp(mem, { authorize: null });
+    const res = await app.inject({ url: `/docs/${randomUUID()}` });
+    expect([res.statusCode, res.json()]).toEqual([500, { error: "internal error" }]);
+    await app.close();
+  });
+});
+
 describe("a server set up in code", () => {
   it("needs no environment, and leaves out what it is told to", async () => {
     await expect(createApp(new MemoryChangeStore(), { authorize: null, admin: false })).rejects.toThrow("linkSecret");

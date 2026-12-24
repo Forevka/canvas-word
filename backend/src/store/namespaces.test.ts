@@ -165,6 +165,23 @@ describe.each(stores)("%s", (_name, enabled, make) => {
     expect(await other.usage()).toEqual({ documents: 0, mediaBytes: 1234, contentBytes: 0 });
   });
 
+  it.runIf(enabled)("deletes a namespace and nothing else", async () => {
+    const [store, other] = [make().scoped(NS()), make().scoped(NS())];
+    const ids: string[] = [];
+    for (const s of [store, other]) {
+      ids.push((await s.createDocument(snapshot(), { media: ["h"] })).docId);
+      await s.putMedia({ hash: "h", mime: "image/png", bytes: new Uint8Array(3) });
+      await s.upsertUser({ id: "u", firstName: "U", lastName: "" });
+      await s.createWebhook({ url: "https://a.example", secret: "s", events: ["x"] });
+      await s.createApiToken({ name: "k", tokenHash: randomUUID(), prefix: "p" });
+    }
+    await store.deleteNamespace();
+    const left = async (s: ChangeStore, id: string): Promise<unknown[]> =>
+      [await s.hasDocument(id), (await s.getMedia("h")) !== null, (await s.listUsers()).length, (await s.listWebhooks()).length, (await s.listApiTokens()).length];
+    expect(await left(store, ids[0]!)).toEqual([false, false, 0, 0, 0]);
+    expect(await left(other, ids[1]!)).toEqual([true, true, 1, 1, 1]);
+  });
+
   it.runIf(enabled)("keeps what a webhook was sent, for its own namespace", async () => {
     const [store, other] = [make().scoped(NS()), make().scoped(NS())];
     const { id: webhookId } = await store.createWebhook({ url: "https://a.example", secret: "s", events: ["x"] });

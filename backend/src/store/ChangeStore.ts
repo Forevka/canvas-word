@@ -200,6 +200,8 @@ export interface ChangeStore {
   /** Delete a document and its whole history for good, in the trash or not. */
   deleteDocument(docId: string): Promise<boolean>;
   usage(): Promise<NamespaceUsage>;
+  /** Delete everything in this namespace: documents, images, users, webhooks, API keys. */
+  deleteNamespace(): Promise<void>;
   /** User list for the dashboard, most-recently-seen first. */
   listUsers(): Promise<UserSummary[]>;
   /** Registered webhook endpoints. */
@@ -538,6 +540,17 @@ export class PgChangeStore implements ChangeStore {
   async deleteDocument(docId: string): Promise<boolean> {
     const res = await this.pool.query("DELETE FROM documents WHERE id = $1 AND namespace = $2", [docId, this.namespace]);
     return (res.rowCount ?? 0) > 0;
+  }
+
+  async deleteNamespace(): Promise<void> {
+    // Object storage first. If it fails, the rows still say what is left to delete.
+    if (this.media) {
+      const res = await this.pool.query<{ hash: string }>("SELECT hash FROM media WHERE namespace = $1 AND bytes IS NULL", [this.namespace]);
+      for (const { hash } of res.rows) await this.media.delete(mediaKey(this.namespace, hash));
+    }
+    for (const table of ["documents", "media", "users", "webhooks", "api_tokens"]) {
+      await this.pool.query(`DELETE FROM ${table} WHERE namespace = $1`, [this.namespace]);
+    }
   }
 
   async usage(): Promise<NamespaceUsage> {

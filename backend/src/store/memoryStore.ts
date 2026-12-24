@@ -264,6 +264,13 @@ export class MemoryChangeStore implements ChangeStore {
     return d !== undefined;
   }
 
+  async deleteNamespace(): Promise<void> {
+    for (const d of this.docsHere()) this.drop(d);
+    for (const table of [this.t.media, this.t.users, this.t.webhooks, this.t.apiTokens]) {
+      for (const [k, row] of table) if (row.namespace === this.namespace) table.delete(k);
+    }
+  }
+
   async usage(): Promise<NamespaceUsage> {
     const docs = this.docsHere();
     const size = (v: unknown): number => JSON.stringify(v).length;
