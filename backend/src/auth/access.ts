@@ -35,10 +35,19 @@ export interface Credential {
   token: string | null;
   docId: string | null;
   headers: IncomingHttpHeaders;
+  /** What was asked for: the HTTP method and URL, or GET /ws?doc=… for a socket. */
+  method: string;
+  url: string;
 }
 
 /** Decide what a credential grants; null means it is not valid. */
 export type Authorize = (credential: Credential) => Promise<Principal | null> | Principal | null;
+
+/** Has the last word on every valid credential, API keys and admin tokens included: pass
+ *  the principal on, lessen it, or return null to refuse. Runs for each request, and for
+ *  each token a socket presents. To answer something other than 401, throw an error with
+ *  a `statusCode`, such as 429. */
+export type Restrict = (principal: Principal, credential: Credential) => Promise<Principal | null> | Principal | null;
 
 /** What everyone may do on an AUTH_MODE=open server. */
 export const OPEN: Principal = { namespace: DEFAULT_NAMESPACE, role: "write", docId: "*", open: true };
@@ -68,6 +77,7 @@ export class Access {
     private readonly authorize: Authorize | null,
     private readonly admin: AdminAuth | null,
     private readonly links: ExportLinks,
+    private readonly restrict: Restrict = (p) => p,
   ) {}
 
   get isOpen(): boolean {
@@ -91,21 +101,24 @@ export class Access {
     return token !== undefined && !!this.admin?.verifyToken(token);
   }
 
-  resolveBackend(req: FastifyRequest): Promise<Principal | null> {
-    return this.backend({ token: requestToken(req.headers), docId: null, headers: req.headers });
+  private credential(req: FastifyRequest, docId: string | null): Credential {
+    return { token: requestToken(req.headers), docId, headers: req.headers, method: req.method, url: req.url };
+  }
+
+  async resolveBackend(req: FastifyRequest): Promise<Principal | null> {
+    const c = this.credential(req, null);
+    const p = await this.backend(c);
+    return p && this.restrict(p, c);
   }
 
   /** Resolve any credential; null if it is not valid. */
   async resolve(c: Credential): Promise<Principal | null> {
-    const backend = await this.backend(c);
-    if (backend) return backend;
-    if (!this.authorize) return OPEN;
-    const p = await this.authorize(c);
-    return p && (p.expiresAt === undefined || p.expiresAt > Date.now()) ? p : null;
+    const p = (await this.backend(c)) ?? (this.authorize ? await this.authorize(c) : OPEN);
+    return p && (p.expiresAt === undefined || p.expiresAt > Date.now()) ? this.restrict(p, c) : null;
   }
 
   resolveRequest(req: FastifyRequest, docId: string | null): Promise<Principal | null> {
-    return this.resolve({ token: requestToken(req.headers), docId, headers: req.headers });
+    return this.resolve(this.credential(req, docId));
   }
 
   /** onRequest hook for what only a server-side credential may do, whatever a user's
@@ -123,7 +136,7 @@ export class Access {
     return async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
       const { id } = req.params as { id: string };
       const link = opts.signedLink ? this.links.verify(req.url) : null;
-      const p: Principal | null = link ? { ...link, role: "read" } : await this.resolveRequest(req, id);
+      const p = link ? await this.restrict({ ...link, role: "read" }, this.credential(req, id)) : await this.resolveRequest(req, id);
       if (!p) return void (await reply.code(401).send({ error: "missing or invalid credentials" }));
       if ((p.docId !== "*" && p.docId !== id) || !allows(p, role)) {
         return void (await reply.code(403).send({ error: "not allowed" }));

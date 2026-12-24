@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { WebSocket } from "ws";
 import { MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, WS_CLOSE, WS_MSG, type Change, type ReviewOpEnvelope, type UserInfo } from "@cw/shared";
-import { allows, OPEN, type Principal } from "../auth/access";
+import { allows, type Principal } from "../auth/access";
 import { authoriseReviewOp } from "../auth/authorship";
 import { WS_HEARTBEAT_MS } from "../config";
 import type { AppContext } from "../context";
@@ -73,8 +73,17 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
       const head = await rootStore.scoped(p.namespace).getHead(docId);
       reply({ type: WS_MSG.Ready, protocol: PROTOCOL_VERSION, role: p.role, head, ...(p.expiresAt !== undefined ? { expiresAt: p.expiresAt } : {}) });
     };
-    const authenticate = async (token: string | undefined): Promise<void> =>
-      admit(await access.resolve({ token: token ?? null, docId, headers: req.headers }));
+    const authenticate = async (token: string | undefined): Promise<void> => {
+      let p: Principal | null;
+      try {
+        p = await access.resolve({ token: token ?? null, docId, headers: req.headers, method: req.method, url: req.url });
+      } catch (e) {
+        // Not a verdict on the token: a limit was reached, or the check itself failed.
+        if (((e as { statusCode?: number }).statusCode ?? 500) >= 500) console.error("[cw-server] authorize failed", e);
+        return socket.close(1013, "try again later");
+      }
+      return admit(p);
+    };
 
     const handle = async (msg: Inbound): Promise<void> => {
       // Editors from before there was a version say nothing, and are version 1.
@@ -112,7 +121,7 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
 
     // One message at a time, in arrival order: an edit sent right behind the hello
     // waits for the token check, and edits reach the store in the order sent.
-    let queue: Promise<void> = access.isOpen ? admit(OPEN) : Promise.resolve();
+    let queue: Promise<void> = access.isOpen ? authenticate(undefined) : Promise.resolve();
     if (!access.isOpen) closeIn(HELLO_TIMEOUT_MS, "no hello");
     const enqueue = (work: () => Promise<void>, about: { changeId?: string; reviewId?: string } = {}): void => {
       queue = queue.then(work).catch((e: unknown) => {

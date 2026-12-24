@@ -79,6 +79,7 @@ again. Below 500 it refused, and sending the same thing again will not help.
 | 4404 | No such document, or it was deleted | Stop |
 | 4426 | This client is too old for the server | Stop, and ask the user to reload |
 | 1012 | The server restarts, or wants you to catch up | Reconnect |
+| 1013 | The server can't let you in right now, for example because of a limit | Reconnect after a while |
 
 Reconnect after anything else as well, waiting longer each time.
 

@@ -9,7 +9,7 @@ import cors, { type FastifyCorsOptions } from "@fastify/cors";
 import websocket from "@fastify/websocket";
 import Fastify, { type FastifyInstance } from "fastify";
 import { AdminAuth, adminFromEnv, type AdminCredentials } from "./admin/auth";
-import { Access, type Authorize } from "./auth/access";
+import { Access, type Authorize, type Restrict } from "./auth/access";
 import { authorizerFromEnv } from "./auth/docToken";
 import { ExportLinks } from "./auth/exportLink";
 import { BODY_LIMIT, WS_MAX_PAYLOAD } from "./config";
@@ -36,6 +36,9 @@ export interface AppOptions {
   /** Decides who may open which document. Defaults to what AUTH_MODE says; null
    *  makes an open server. */
   authorize?: Authorize | null;
+  /** Limits what valid credentials may do, API keys included: suspended customers, rate
+   *  limits, read-only periods. */
+  restrict?: Restrict;
   /** Credentials of the admin panel. Defaults to ADMIN_USERNAME and so on; false turns
    *  the admin routes off. */
   admin?: AdminCredentials | false;
@@ -77,7 +80,7 @@ export async function createApp(store: ChangeStore, opts: AppOptions = {}): Prom
   const publicUrl = (opts.publicUrl ?? env.PUBLIC_BASE_URL ?? `http://localhost:${env.BACKEND_PORT ?? 8787}`).replace(/\/+$/, "");
   const links = new ExportLinks(linkSecret, publicUrl, env.EXPORT_LINK_TTL_MS ? Number(env.EXPORT_LINK_TTL_MS) : undefined);
   const admin = creds ? new AdminAuth(creds) : null;
-  const access = new Access(store, opts.authorize !== undefined ? opts.authorize : authorizerFromEnv(env), admin, links);
+  const access = new Access(store, opts.authorize !== undefined ? opts.authorize : authorizerFromEnv(env), admin, links, opts.restrict);
 
   const fetcher = opts.fetch ?? fetch;
   const dispatcher = new WebhookDispatcher(store, links, fetcher);

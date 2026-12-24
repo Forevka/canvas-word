@@ -93,7 +93,7 @@ export class Broadcaster {
     if (conn.siteId) this.toRoom(key, { type: WS_MSG.Leave, siteId: conn.siteId }, conn.id);
     if (last) this.rooms.unsubscribe(key);
     if (this.closing) return; // close() took care of the rest
-    const gone = conn.joined.then(() => this.rooms.leave(key, conn.id)).catch(report);
+    const gone = conn.joined.then(() => this.rooms.leave(key, conn.id)).catch(this.report);
     // The last editor here just left → the session may be over.
     if (last) this.scheduleSessionEnd(key, gone, conn.user);
     await gone;
@@ -110,7 +110,7 @@ export class Broadcaster {
         void gone
           .then(() => this.rooms.claimEnd(key, this.sessionEndMs))
           .then((ended) => ended && this.ended(key, lastEditor))
-          .catch(report);
+          .catch(this.report);
       }, this.sessionEndMs),
     );
   }
@@ -124,7 +124,7 @@ export class Broadcaster {
     try {
       for (const key of await this.rooms.sweep(this.sessionEndMs)) this.ended(key);
     } catch (e) {
-      report(e);
+      this.report(e);
     }
   }
 
@@ -179,7 +179,7 @@ export class Broadcaster {
     clearInterval(this.sweeper);
     for (const timer of this.pendingEnd.values()) clearTimeout(timer);
     this.pendingEnd.clear();
-    const leaving = [...this.conns.values()].map((c) => c.joined.then(() => this.rooms.leave(c.room, c.id)).catch(report));
+    const leaving = [...this.conns.values()].map((c) => c.joined.then(() => this.rooms.leave(c.room, c.id)).catch(this.report));
     this.disconnectAll("server restarting");
     await Promise.all(leaving);
     await this.rooms.close();
@@ -189,6 +189,11 @@ export class Broadcaster {
   private disconnectAll(reason: string): void {
     for (const ws of this.conns.keys()) ws.close(1012, reason);
   }
+
+  /** Work that was still under way when the server closed is expected to fail. */
+  private readonly report = (e: unknown): void => {
+    if (!this.closing) console.error("[cw-server] rooms:", e);
+  };
 
   private toRoom(key: string, msg: unknown, except = ""): void {
     this.rooms.send(key, `${except}\n${JSON.stringify(msg)}`);
@@ -203,5 +208,3 @@ export class Broadcaster {
     }
   }
 }
-
-const report = (e: unknown): void => console.error("[cw-server] rooms:", e);

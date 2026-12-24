@@ -219,7 +219,7 @@ describe("AUTH_MODE", () => {
     expect(authorizerFromEnv({ NODE_ENV: "production", AUTH_MODE: "open" })).toBeNull();
     const authorize = authorizerFromEnv({ AUTH_MODE: "token", AUTH_SECRET: KEY.secret })!;
     // Some libraries put their own kid in the header; with a single secret it means nothing.
-    expect(authorize({ token: token(), docId, headers: {} })).toMatchObject({ role: "write", user: { id: "ada" } });
+    expect(authorize({ token: token(), docId, headers: {}, method: "GET", url: "/" })).toMatchObject({ role: "write", user: { id: "ada" } });
   });
 });
 
@@ -488,6 +488,48 @@ describe("events", () => {
     const [opened, closed] = about().filter((e) => e.type.startsWith("session.")) as Array<ServerEvent & { sessionId: string }>;
     expect(opened!.sessionId).toBe(closed!.sessionId);
     expect(new Set(events.map((e) => e.id)).size).toBe(events.length);
+  });
+});
+
+describe("restrict", () => {
+  it("has the last word on tokens, API keys and download links, over HTTP and sockets", async () => {
+    const mem = new MemoryChangeStore();
+    const { docId: id } = await mem.scoped("ns").createDocument(serializeDocument(text("x")));
+    const { token: key, tokenHash, prefix } = newApiToken();
+    await mem.scoped("ns").createApiToken({ name: "k", tokenHash, prefix });
+    let verdict: "pass" | "read" | "refuse" | "limit" = "pass";
+    const asked: string[] = [];
+    const { app } = await createApp(mem, {
+      authorize: tokenAuthorizer([KEY]), linkSecret: "l".repeat(32),
+      restrict: (p, c) => {
+        asked.push(`${c.method} ${c.url.split("?")[0]}`);
+        expect(p.namespace).toBe("ns");
+        if (verdict === "limit") throw Object.assign(new Error("slow down"), { statusCode: 429 });
+        return verdict === "refuse" ? null : verdict === "read" ? { ...p, role: "read" } : p;
+      },
+    });
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    const url = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
+    const tok = token({ doc: id, ns: "ns" });
+    const link = new URL(new ExportLinks("l".repeat(32), url).sign("ns", id, "docx"));
+    const outcome = async (): Promise<unknown[]> => {
+      const http = async (path: string, t?: string, method = "GET"): Promise<number> =>
+        (await fetch(url + path, { method, headers: { ...(t ? { authorization: `Bearer ${t}` } : {}), "content-type": "application/json" }, ...(method === "POST" ? { body: JSON.stringify({ name: "v" }) } : {}) })).status;
+      const c = await connect(id, url);
+      c.hello(tok);
+      const got = await Promise.race([c.next(WS_MSG.Ready).then((m) => (m as unknown as { role: string }).role), c.closeCode()]);
+      c.ws.close();
+      return [await http(`/docs/${id}`, tok), await http(`/docs/${id}/versions`, key, "POST"), await http(link.pathname + link.search), got];
+    };
+    expect(await outcome()).toEqual([200, 201, 200, "write"]);
+    expect(asked).toContain("GET /ws");
+    verdict = "read";
+    expect(await outcome()).toEqual([200, 403, 200, "read"]);
+    verdict = "refuse";
+    expect(await outcome()).toEqual([401, 401, 401, WS_CLOSE.Unauthorized]);
+    verdict = "limit";
+    expect(await outcome()).toEqual([429, 429, 429, 1013]);
+    await app.close();
   });
 });
 

@@ -6,7 +6,7 @@ export { createPool } from "./db";
 export { migrate } from "./store/migrate";
 export { startMaintenance, runMaintenance, type MaintenanceOptions } from "./maintenance";
 
-export { allows, type Authorize, type Credential, type Principal, type Role } from "./auth/access";
+export { allows, type Authorize, type Credential, type Principal, type Restrict, type Role } from "./auth/access";
 export { signDocToken, tokenAuthorizer, verifyDocToken, type SigningKey } from "./auth/docToken";
 export { newApiToken } from "./auth/apiToken";
 export type { AdminCredentials } from "./admin/auth";
