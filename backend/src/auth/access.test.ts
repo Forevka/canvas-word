@@ -215,7 +215,9 @@ describe("AUTH_MODE", () => {
     expect(() => authorizerFromEnv({ AUTH_MODE: "token" })).toThrow("AUTH_SECRET");
     expect(() => authorizerFromEnv({ AUTH_MODE: "token", AUTH_SECRET: "short" })).toThrow("32");
     expect(authorizerFromEnv({ NODE_ENV: "production", AUTH_MODE: "open" })).toBeNull();
-    expect(authorizerFromEnv({ AUTH_MODE: "token", AUTH_SECRET: KEY.secret })).toBeTypeOf("function");
+    const authorize = authorizerFromEnv({ AUTH_MODE: "token", AUTH_SECRET: KEY.secret })!;
+    // Some libraries put their own kid in the header; with a single secret it means nothing.
+    expect(authorize({ token: token(), docId, headers: {} })).toMatchObject({ role: "write", user: { id: "ada" } });
   });
 });
 

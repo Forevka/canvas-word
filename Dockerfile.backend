@@ -53,4 +53,5 @@ COPY --from=build /app/frontend/types ./frontend/types
 USER node
 EXPOSE 8787
 # argv[1] ends with "server.ts" so the entry-point guard in server.ts fires.
-CMD ["npx", "tsx", "backend/src/server.ts"]
+# node itself, not npx: it has to receive SIGTERM to finish storing edits.
+CMD ["node", "--import", "tsx", "backend/src/server.ts"]

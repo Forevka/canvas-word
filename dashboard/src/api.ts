@@ -57,6 +57,8 @@ export async function login(username: string, password: string): Promise<void> {
 }
 
 export const api = {
+  /** "open": anyone may open a document. "token": only through an app that signs tokens. */
+  authMode: () => req("/admin/config").then(json<{ authMode: "open" | "token" }>).then((d) => d.authMode),
   listDocuments: () =>
     req("/admin/docs").then(json<{ documents: DocumentSummary[] }>).then((d) => d.documents),
   listUsers: () => req("/admin/users").then(json<{ users: UserSummary[] }>).then((d) => d.users),
@@ -89,8 +91,16 @@ export const api = {
   },
 };
 
-export const downloadUrl = (docId: string, fmt: "docx" | "pdf"): string =>
-  `${BACKEND_URL}/docs/${docId}/export.${fmt}`;
+/** Download an export. A plain link would not carry the admin's credential. */
+export async function download(docId: string, fmt: "docx" | "pdf"): Promise<void> {
+  const res = await req(`/docs/${docId}/export.${fmt}`);
+  const name = /filename="([^"]+)"/.exec(res.headers.get("content-disposition") ?? "")?.[1] ?? `${docId}.${fmt}`;
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(await res.blob());
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
+}
 
 /** Open the editor against this backend on a specific document. */
 export const editorUrl = (docId: string): string =>

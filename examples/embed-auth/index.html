@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>WordCanvas — your users, your rules</title>
+    <style>
+      body { margin: 0; display: grid; grid-template-rows: auto 1fr; height: 100vh; font: 14px system-ui, sans-serif }
+      header { padding: 8px 12px; background: #1f2430; color: #fff }
+      #editor { position: relative; min-height: 0 }
+    </style>
+    <script type="importmap">{ "imports": { "@forevka/wordcanvas": "/wordcanvas/wordcanvas.js" } }</script>
+  </head>
+  <body>
+    <header id="status">Loading…</header>
+    <div id="editor"></div>
+    <script type="module">
+      import { WordCanvas } from "@forevka/wordcanvas";
+
+      const params = new URLSearchParams(location.search);
+      const as = params.get("as") ?? "ada";
+      const status = document.getElementById("status");
+
+      const editor = new WordCanvas({
+        container: document.getElementById("editor"),
+        backendUrl: "%BACKEND_URL%",
+        ...(params.get("doc") ? { docId: params.get("doc") } : {}),
+        // Our own backend decides, and signs. The editor passes the token along.
+        getAuthToken: async ({ docId, create }) => {
+          const res = await fetch(`/api/doc-token?${new URLSearchParams({ as, doc: docId, create: create ? "1" : "0" })}`);
+          return res.ok ? res.text() : "";
+        },
+        // This page has its own URLs, so build our own link and leave the address bar alone.
+        manageUrl: false,
+        onShareLink: (_url, docId) => {
+          status.textContent = `Shared. Others can open /?as=cy&doc=${docId}`;
+        },
+      });
+      editor.on("ready", () => (status.textContent = `Signed in as ${as}`));
+      editor.on("connectionChanged", ({ state, pending }) => (status.textContent = `${as}: ${state}${pending ? `, ${pending} unsent` : ""}`));
+      editor.on("loadError", ({ message }) => (status.textContent = `Could not open the document: ${message}`));
+      editor.on("authError", ({ status: code }) => console.warn(code === 401 ? "sign in again" : "no access"));
+      window.editor = editor;
+    </script>
+  </body>
+</html>

@@ -3,6 +3,7 @@ import { resolveConfig, type ChromePreset } from "./config";
 import { emptyParagraphFor } from "./builder/blockFactory";
 import { mediaIdsOf, mediaStore, mediaUrl, pruneOrphanMedia, registerMediaBytes, registerMediaRetention, rehydrateDocMedia } from "./media/store";
 import { AuthError, Backend, BackendError } from "./sync/backend";
+import { createVersionHistory } from "./ui/versionHistory";
 import { onlineBadge } from "./sync/onlineBadge";
 import { SyncClient } from "./sync/SyncClient";
 import { createEditor, type CurrentFormat, type EditMode, type InspectorProbe } from "./index";
@@ -422,12 +423,13 @@ const readonly = (runtime.readonly ?? false) || access === "read";
 // always arrives WITH its own stylesheet, so its w:docDefaults/Normal win.
 if (!doc.stylesheet) doc = { ...doc, stylesheet: config.stylesheet };
 
-const engine = createLayoutEngine(fontRegistry, {
+const newEngine = () => createLayoutEngine(fontRegistry, {
   ...(config.cjk.fallbackFont !== undefined ? { cjkFallback: config.cjk.fallbackFont } : {}),
   ...(config.cjk.locale !== undefined ? { cjkLocale: config.cjk.locale } : {}),
   ...(config.cjk.arabicFallbackFont !== undefined ? { arabicFallback: config.cjk.arabicFallbackFont } : {}),
   ...(config.cjk.hebrewFallbackFont !== undefined ? { hebrewFallback: config.cjk.hebrewFallbackFont } : {}),
 });
+const engine = newEngine();
 const t0 = performance.now();
 const tree = engine.layout(doc); // cold: every paragraph hits prepareRichInline
 const t1 = performance.now();
@@ -3114,7 +3116,32 @@ if (toolbar) {
     ameta.style.cssText = "flex:0 0 auto;padding:10px 12px;color:#605e5c;border-bottom:1px solid #f0eeee;";
     const alist = el("div");
     alist.style.cssText = "flex:1 1 auto;overflow-y:auto;padding:2px 0;";
-    panel.append(ahead, ameta, alist);
+    const timeAgo = (ts: number): string => {
+      const s = Math.max(0, (Date.now() - ts) / 1000);
+      if (s < 60) return "just now";
+      if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+      if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+      return new Date(ts).toLocaleDateString();
+    };
+    const versions = createVersionHistory({
+      surfaces,
+      backend: backend!,
+      docId: () => collabId,
+      canWrite: () => access === "write" && !readonly,
+      timeAgo,
+      mountPreview: (host, old) => {
+        const e = createEditor(host, old, { engine: newEngine(), paintOptions: { fontRegistry }, surfaces, readonly: true, theme: config.theme, behavior: config.behavior });
+        return () => e.destroy();
+      },
+      loadImages: async (old) => {
+        const missing = rehydrateDocMedia(old);
+        if (missing.length === 0 || !collabId) return;
+        await downloadMedia(backend!, collabId, missing);
+        rehydrateDocMedia(old);
+      },
+      onError: (message) => showNotice(message, "warning"),
+    });
+    panel.append(ahead, versions.el, ameta, alist);
     shell.workarea.appendChild(panel);
 
     const nameOf = (f: string, l: string): string => `${f} ${l}`.trim() || "Unknown";
@@ -3124,20 +3151,13 @@ if (toolbar) {
       : origin === "undo" ? "undo"
       : origin === "redo" ? "redo"
       : "edited";
-    const timeAgo = (ts: number): string => {
-      const s = Math.max(0, (Date.now() - ts) / 1000);
-      if (s < 60) return "just now";
-      if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-      if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-      return new Date(ts).toLocaleDateString();
-    };
 
     interface ActivityResp {
       createdBy: string | null;
       creatorFirstName: string;
       creatorLastName: string;
       createdAt: number;
-      entries: Array<{ firstName: string; lastName: string; ts: number; origin: string; opCount: number }>;
+      entries: Array<{ seq: number; firstName: string; lastName: string; ts: number; origin: string; opCount: number }>;
     }
     const render = (a: ActivityResp): void => {
       ameta.textContent = a.createdBy
@@ -3152,8 +3172,11 @@ if (toolbar) {
         return;
       }
       for (const en of a.entries) {
-        const row = el("div");
-        row.style.cssText = "padding:7px 12px;border-bottom:1px solid #f6f5f5;display:flex;justify-content:space-between;gap:8px;";
+        const row = el("button");
+        row.style.cssText =
+          "width:100%;border:none;border-bottom:1px solid #f6f5f5;background:transparent;font:inherit;text-align:left;cursor:pointer;padding:7px 12px;display:flex;justify-content:space-between;gap:8px;";
+        row.title = "See the document right after this edit";
+        row.addEventListener("click", () => void versions.preview(en.seq + 1, `After ${nameOf(en.firstName, en.lastName)}'s edit, ${timeAgo(en.ts)}`));
         const who = el("span");
         who.style.color = "#323130";
         who.textContent = `${nameOf(en.firstName, en.lastName)} · ${kindLabel(en.origin)}`;
@@ -3196,6 +3219,7 @@ if (toolbar) {
       open = !open;
       panel.style.display = open ? "flex" : "none";
       if (open) {
+        void versions.refresh();
         void fetchActivity();
         pollTimer = setInterval(() => void fetchActivity(), 2500);
       } else if (pollTimer) {

@@ -31,7 +31,7 @@ const guarded = (extra: FastifySchema): { preHandler: typeof requireAdmin; schem
   };
 };
 
-export function registerAdminRoutes(app: FastifyInstance, { store: rootStore }: AppContext): void {
+export function registerAdminRoutes(app: FastifyInstance, { store: rootStore, access }: AppContext): void {
   // The dashboard works on one namespace at a time (X-CW-Namespace, else default).
   const scope = (req: FastifyRequest): ChangeStore => rootStore.scoped(namespaceHeader(req.headers));
 
@@ -56,6 +56,10 @@ export function registerAdminRoutes(app: FastifyInstance, { store: rootStore }: 
       return issueToken(username);
     },
   );
+
+  app.get("/admin/config", guarded({ summary: "How this server is set up", response: { 200: { type: "object", additionalProperties: true } } }), async () => ({
+    authMode: access.isOpen ? "open" : "token",
+  }));
 
   app.get("/admin/docs", guarded({ summary: "List all documents", response: { 200: listOf("documents") } }), async (req) => ({
     documents: await scope(req).listDocuments(),

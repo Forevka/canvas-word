@@ -20,6 +20,8 @@ export interface SigningKey {
 /** A leaked token must stop working on its own, so far-off expiries are refused. */
 const MAX_LIFETIME_MS = 24 * 60 * 60 * 1000;
 const MIN_SECRET_LENGTH = 32;
+/** The kid of AUTH_SECRET: whoever signs with it was never told a name to use. */
+const ANY_KID = "";
 
 const decode = (part: string): Record<string, unknown> | null => {
   try {
@@ -47,7 +49,7 @@ export function verifyDocToken(keys: SigningKey[], token: string, now = Date.now
   if (header?.alg !== "HS256") return null;
   const given = Buffer.from(sig, "base64url");
   const key = keys.find((k) => {
-    if (header.kid !== undefined && header.kid !== k.kid) return false;
+    if (k.kid !== ANY_KID && header.kid !== undefined && header.kid !== k.kid) return false;
     const want = mac(k.secret, `${h}.${p}`);
     return given.length === want.length && timingSafeEqual(given, want);
   });
@@ -85,7 +87,7 @@ export function readSigningKeys(env: NodeJS.ProcessEnv): SigningKey[] {
     }
     if (!Array.isArray(keys) || keys.length === 0) throw new Error("AUTH_KEYS must be a non-empty JSON array");
   } else if (env.AUTH_SECRET) {
-    keys = [{ kid: "default", secret: env.AUTH_SECRET }];
+    keys = [{ kid: ANY_KID, secret: env.AUTH_SECRET }];
   } else {
     throw new Error("AUTH_MODE=token needs AUTH_SECRET or AUTH_KEYS");
   }

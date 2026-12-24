@@ -15,6 +15,15 @@ fronts for TLS. One script does it: [`deploy.ps1`](./deploy.ps1).
 `-RemotePath` (default `/opt/canvas-word`), `-EdgePort` (host port the web edge
 binds on `127.0.0.1`, default `3003`).
 
+## Who can open documents
+
+A new deployment gets `AUTH_MODE=open` in its `.env`: **anyone who knows a document id
+can edit it.** That suits a public demo. For anything else set `AUTH_MODE=token` and
+`AUTH_SECRET` there, as described in [AUTH.md](./AUTH.md), and redeploy.
+
+On an open server, consider `DOCUMENT_RETENTION_DAYS=30` (any number of days): it
+deletes documents nobody has touched for that long. It is off by default.
+
 ## What it does
 
 1. **Pack** the working tree with `tar` (excludes `node_modules`, `dist*`,

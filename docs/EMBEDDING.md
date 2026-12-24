@@ -31,7 +31,7 @@ Moving between them is a configuration change; the package is the same.
 | | You supply | Who runs the server | Adds |
 |---|---|---|---|
 | **Offline** | `container` | Nobody | Editing, DOCX and PDF; you store the files |
-| **Self-hosted** | `backendUrl`, `docId` | You ([DEPLOY.md](./DEPLOY.md)) | Live collaboration, server export, webhooks |
+| **Self-hosted** | `backendUrl`, `docId`, [`getAuthToken`](./AUTH.md) | You ([DEPLOY.md](./DEPLOY.md)) | Live collaboration, server export, webhooks |
 | **Hosted** (planned) | The same options, with a hosted URL | A hosted service | Nothing to operate |
 
 ## The contract
@@ -49,6 +49,16 @@ npm tarball ([`scripts/embed-check`](../scripts/embed-check/run.mjs)).
 4. Your app owns identity, storage and navigation. The editor asks through options
    and callbacks.
 5. Offline, self-hosted and hosted use the same package.
+
+## Working with a server
+
+- **Permissions** come from your app: see [AUTH.md](./AUTH.md).
+- **Lost connections** are handled. Edits stay in the page, the indicator says so, and
+  they are sent when the connection returns. Listen to `connectionChanged`
+  (`{ state, pending }`) to show it yourself. Closing the tab with unsent edits asks
+  the user first.
+- **A document that can't be opened** leaves an empty, view-only page and emits
+  `loadError`.
 
 ## Living inside your page
 

@@ -1,0 +1,242 @@
+// Collaboration end to end: the built editor in Chromium, the real server in token
+// mode, and examples/embed-auth as the host app. Several people with different rights
+// share a document while the server restarts and tokens expire.
+//
+//   npm run build:dist --workspace @forevka/wordcanvas && npm run check:collab
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import type { AddressInfo } from "node:net";
+import type { Server } from "node:http";
+import type { Page } from "playwright";
+import { createApp } from "../../backend/src/app";
+import { tokenAuthorizer } from "../../backend/src/auth/docToken";
+import { MemoryChangeStore } from "../../backend/src/store/memoryStore";
+// @ts-expect-error — the example is plain JavaScript
+import { createHost } from "../../examples/embed-auth/server.mjs";
+
+const { chromium } = createRequire(new URL("../../frontend/package.json", import.meta.url))("playwright") as typeof import("playwright");
+const secret = "x".repeat(32);
+const store = new MemoryChangeStore();
+let port = 0;
+const serve = async () => {
+  const { app } = await createApp(store, { authorize: tokenAuthorizer([{ kid: "default", secret }]) });
+  await app.listen({ port, host: "127.0.0.1" });
+  port = (app.server.address() as AddressInfo).port;
+  return app;
+};
+let app = await serve();
+const TOKEN_SECONDS = 4;
+const host = createHost({ secret, backendUrl: `http://127.0.0.1:${port}`, tokenSeconds: TOKEN_SECONDS }) as Server;
+await new Promise<void>((r) => host.listen(0, "127.0.0.1", () => r()));
+const origin = `http://127.0.0.1:${(host.address() as AddressInfo).port}`;
+const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
+
+const errors: string[] = [];
+let started = 0;
+const step = async (name: string, fn: () => Promise<void>): Promise<void> => {
+  const t = Date.now();
+  await fn();
+  console.log(`ok   ${name} (${Date.now() - t} ms)`);
+};
+type Ev = Record<string, unknown> & { event: string };
+const open = async (who: string, doc?: string): Promise<Page> => {
+  const page = await (await browser.newContext({ viewport: { width: 1300, height: 900 } })).newPage();
+  page.setDefaultTimeout(8_000);
+  // tsx wraps named functions in a helper that a page evaluating them doesn't have.
+  await page.addInitScript("globalThis.__name = (f) => f");
+  page.on("pageerror", (e) => errors.push(`${who}: ${String(e)}`));
+  await page.goto(`${origin}/?as=${who}${doc ? `&doc=${doc}` : ""}`);
+  await page.waitForFunction(() => "editor" in window);
+  await page.evaluate(async () => {
+    const w = window as never as { editor: any; events: unknown[] };
+    w.events = [];
+    for (const event of ["connectionChanged", "authError", "loadError"]) w.editor.on(event, (d: object) => w.events.push({ event, ...d }));
+    await w.editor.whenReady();
+  });
+  return page;
+};
+const events = (p: Page): Promise<Ev[]> => p.evaluate(() => (window as any).events as Ev[]);
+const text = (p: Page): Promise<string> =>
+  p.evaluate(async () => {
+    const doc = (await (window as any).editor.whenReady()).getDocument();
+    return doc.blocks.map((b: any) => (b.runs ?? []).map((r: any) => r.text).join("")).join("\n");
+  });
+const until = async (what: string, cond: () => Promise<boolean>, ms = 15_000): Promise<void> => {
+  const end = Date.now() + ms;
+  while (!(await cond())) {
+    if (Date.now() > end) throw new Error(`timed out waiting for: ${what}`);
+    await new Promise((r) => setTimeout(r, 50));
+  }
+};
+const clickText = async (p: Page): Promise<void> => {
+  const box = await p.locator("#editor").evaluate((h) => {
+    const r = [...h.querySelectorAll("canvas")].map((c) => c.getBoundingClientRect()).find((c) => c.width > 500 && c.height > 500)!;
+    return { x: r.x, y: r.y };
+  });
+  await p.mouse.click(box.x + 300, box.y + 110);
+};
+const type = async (p: Page, s: string): Promise<void> => {
+  await clickText(p);
+  await p.keyboard.press("Control+End");
+  await p.keyboard.type(s);
+};
+const badge = (p: Page): Promise<string> => p.locator(".cw-save").innerText();
+
+try {
+  const ada = await open("ada");
+  let docId = "";
+  await step("shares a document under an id the host approved, leaving its URL alone", async () => {
+    await ada.evaluate(async () => {
+      const { editor } = window as any;
+      const doc = (await editor.whenReady()).getDocument();
+      const p = doc.blocks.find((b: any) => b.kind === "paragraph" && b.style.align === "left" && b.runs.length === 1) ?? doc.blocks[0];
+      const para = (id: string, t: string) => ({ ...p, id, style: { ...p.style, list: undefined, namedStyle: undefined }, runs: [{ text: t, style: { ...p.runs[0].style, fontSizePx: 16 } }] });
+      await editor.setDocument({ section: { ...doc.section, header: undefined, footer: undefined }, stylesheet: doc.stylesheet, blocks: [para("one", "Shared text."), para("two", "Second.")] });
+    });
+    assert.equal(await badge(ada), "Not saved");
+    await ada.evaluate(() => (window as any).editor.share());
+    docId = await ada.evaluate(() => (window as any).editor.getDocId());
+    started = Date.now();
+    assert.match(docId, /^[0-9a-f-]{36}$/);
+    assert.equal(new URL(ada.url()).search, "?as=ada");
+    await until("Saved", async () => (await badge(ada)) === "Saved");
+    assert.equal((await store.getActivity(docId))!.createdBy, "ada");
+  });
+
+  const cy = await open("cy", docId);
+  await step("two writers typing at once end up with the same text", async () => {
+    await Promise.all([type(ada, " ADA WROTE THIS"), type(cy, " CY WROTE THAT")]);
+    await until("agreement", async () => {
+      const [a, c] = await Promise.all([text(ada), text(cy)]);
+      return a === c && a.length === "Shared text.\nSecond. ADA WROTE THIS CY WROTE THAT".length;
+    });
+  });
+
+  await step("an image added during the session reaches others and the export", async () => {
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC", "base64");
+    await ada.getByText("Insert", { exact: true }).first().click();
+    const chooser = ada.waitForEvent("filechooser", { timeout: 5000 });
+    await ada.locator('button[title*="image" i], button[title*="picture" i]').locator("visible=true").first().click();
+    await (await chooser).setFiles({ name: "dot.png", mimeType: "image/png", buffer: png });
+    const bytesAt = (p: Page): Promise<number> =>
+      p.evaluate(async () => {
+        const doc = (await (window as any).editor.whenReady()).getDocument();
+        const img = doc.blocks.find((b: any) => b.kind === "image");
+        return img?.src ? (await (await fetch(img.src)).blob()).size : 0;
+      });
+    await until("the image at the other end", async () => (await bytesAt(cy)) === png.length);
+    const link = await app.inject({ url: `/docs/${docId}/document`, headers: { authorization: `Bearer ${await token("cy")}` } });
+    assert(!link.body.includes("blob:"), "a session-local URL was stored");
+    const docx = await app.inject({ url: `/docs/${docId}/export.docx`, headers: { authorization: `Bearer ${await token("cy")}` } });
+    assert(docx.rawPayload.includes(Buffer.from("word/media/")), "the export has no image");
+  });
+  async function token(who: string): Promise<string> {
+    return (await fetch(`${origin}/api/doc-token?as=${who}&doc=${docId}`)).text();
+  }
+
+  await step("a reader sees edits live and cannot make any", async () => {
+    const vi = await open("vi", docId);
+    await type(vi, "NOPE");
+    await type(ada, " more");
+    await until("the edit at the reader's", async () => (await text(vi)) === (await text(ada)));
+    assert(!(await text(ada)).includes("NOPE"));
+    await vi.context().close();
+  });
+
+  await step("a commenter can comment and not edit", async () => {
+    const bob = await open("bob", docId);
+    await type(bob, "NOPE");
+    await clickText(bob);
+    await bob.keyboard.press("Shift+Home");
+    await bob.locator(".cw-comment-chip").click();
+    await bob.locator(".cw-comment-bubble textarea").fill("Looks good to me");
+    await bob.locator(".cw-comment-bubble button", { hasText: "Comment" }).click();
+    await until("the comment at the writer's", () =>
+      ada.evaluate(async () => {
+        const { threads } = await (window as any).editor.getReview();
+        return threads.length === 1 && threads[0].comments[0].author.id === "bob" && threads[0].comments[0].body[0].text === "Looks good to me";
+      }),
+    );
+    assert(!(await text(ada)).includes("NOPE"));
+    await bob.context().close();
+  });
+
+  await step("a stranger gets an empty page and events, not somebody's document", async () => {
+    const eve = await open("eve", docId);
+    const seen = (await events(eve)).map((e) => e.event);
+    assert.deepEqual([...new Set(seen)].sort(), ["authError", "loadError"]);
+    await type(eve, "NOPE");
+    assert.equal((await text(eve)).trim(), "");
+    await eve.context().close();
+  });
+
+  await step("edits made while the server is down arrive once it is back", async () => {
+    await app.close();
+    await until("an honest indicator", async () => /Reconnecting|Offline/.test(await badge(ada)));
+    await Promise.all([type(ada, " ada-offline"), type(cy, " cy-offline")]);
+    assert.match(await badge(ada), /Reconnecting|Offline/);
+    app = await serve();
+    await until("both edits everywhere", async () => {
+      const [a, c] = await Promise.all([text(ada), text(cy)]);
+      return a === c && a.includes("ada-offline") && a.includes("cy-offline");
+    }, 40_000);
+    await until("Saved", async () => (await badge(ada)) === "Saved" && (await badge(cy)) === "Saved");
+  });
+
+  await step("undo takes back your own edit, not a collaborator's", async () => {
+    await type(ada, "ADAUNDO");
+    await until("it at the other end", async () => (await text(cy)).includes("ADAUNDO"));
+    await clickText(cy);
+    await cy.keyboard.press("Control+Home");
+    await cy.keyboard.type("CYKEEPS ");
+    await until("that too", async () => (await text(ada)).includes("CYKEEPS"));
+    await ada.locator("#editor").evaluate((h) => (h.querySelector('[aria-label="Document editor"]') as HTMLElement).focus());
+    await ada.keyboard.press("Control+z");
+    await until("undone everywhere", async () => {
+      const [a, c] = await Promise.all([text(ada), text(cy)]);
+      return a === c && !a.includes("ADAUNDO") && a.includes("CYKEEPS");
+    });
+  });
+
+  await step("a version can be named, looked at and restored", async () => {
+    await ada.locator(".rib-tab", { hasText: "View" }).first().click();
+    await ada.locator('button[title^="Activity"]').click();
+    await ada.locator(".cw-versions button", { hasText: "Name this version" }).click();
+    await ada.locator(".cw-input-modal input").fill("Before the rewrite");
+    await ada.locator(".cw-input-modal button", { hasText: "Save" }).click();
+    const row = ada.locator(".cw-versions-row", { hasText: "Before the rewrite" });
+    await row.waitFor();
+    const before = await text(ada);
+    await type(cy, " REWRITE");
+    await until("the rewrite", async () => (await text(ada)).includes("REWRITE"));
+    await row.click();
+    await ada.locator(".cw-ver-modal canvas").first().waitFor();
+    if (process.env.SHOTS) await ada.screenshot({ path: `${process.env.SHOTS}/version-preview.png` });
+    await ada.locator(".cw-ver-modal button", { hasText: "Restore" }).click();
+    await until("the old text everywhere", async () => (await text(ada)) === before && (await text(cy)) === before);
+    await ada.locator(".cw-ver-modal").waitFor({ state: "detached" });
+  });
+
+  await step("the session outlives its tokens", async () => {
+    await new Promise((r) => setTimeout(r, Math.max(0, started + 2.5 * TOKEN_SECONDS * 1000 - Date.now())));
+    await type(cy, " STILL HERE");
+    await until("an edit", async () => (await text(ada)).includes("STILL HERE"));
+    const seen = (await events(ada)).filter((e) => e.event === "authError");
+    assert.deepEqual(seen, []);
+    const states = (await events(ada)).filter((e) => e.event === "connectionChanged").map((e) => e.state);
+    // One planned restart: a lapse would show as more reconnects.
+    assert.equal(states.filter((s, i) => s === "reconnecting" && states[i - 1] !== "reconnecting" && states[i - 1] !== "offline").length, 1);
+  });
+
+  assert.deepEqual(errors, []);
+  console.log("Collaboration: OK");
+} catch (e) {
+  for (const [i, c] of browser.contexts().entries()) await c.pages()[0]?.screenshot({ path: `${process.env.SHOTS ?? "."}/collab-check-${i}.png` }).catch(() => {});
+  console.error(errors.join("\n"));
+  throw e;
+} finally {
+  await browser.close();
+  host.close();
+  await app.close();
+}
+process.exit(0);

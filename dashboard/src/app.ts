@@ -1,7 +1,7 @@
 // Admin dashboard shell: login gate + tabbed views (Documents, Users, Webhooks,
 // Upload). Vanilla TS; each view fetches and renders into the main panel.
 
-import { api, AuthError, BACKEND_URL, downloadUrl, editorUrl, getToken, login } from "./api";
+import { api, AuthError, BACKEND_URL, download, editorUrl, getToken, login } from "./api";
 import { clear, el, fmtDate, fmtName } from "./dom";
 import type { ApiTokenCreated, DeliveryRecord, WebhookRecord } from "./types";
 
@@ -101,11 +101,17 @@ function guard(main: HTMLElement, body: () => Promise<void>): void {
   });
 }
 
+/** With tokens, only the host app can open a document: it signs them. */
+const openLink = (authMode: "open" | "token", docId: string, label: string, attrs: Record<string, string> = {}): HTMLElement[] =>
+  authMode === "open" ? [el("a", { href: editorUrl(docId), target: "_blank", rel: "noreferrer", ...attrs }, label)] : [];
+const downloadLink = (docId: string, fmt: "docx" | "pdf", label: string): HTMLElement =>
+  el("a", { href: "#", onclick: (e: Event) => { e.preventDefault(); void download(docId, fmt).catch((ex) => alert(ex instanceof Error ? ex.message : String(ex))); } }, label);
+
 // --- documents --------------------------------------------------------------
 
 function renderDocuments(main: HTMLElement): void {
   guard(main, async () => {
-    const docs = await api.listDocuments();
+    const [docs, authMode] = await Promise.all([api.listDocuments(), api.authMode()]);
     clear(main);
     if (docs.length === 0) {
       main.append(el("p", { class: "muted" }, "No documents yet. Upload one from the Upload tab."));
@@ -124,9 +130,9 @@ function renderDocuments(main: HTMLElement): void {
         el(
           "td",
           { class: "actions" },
-          el("a", { href: editorUrl(d.docId), target: "_blank", rel: "noreferrer" }, "Open"),
-          el("a", { href: downloadUrl(d.docId, "docx") }, ".docx"),
-          el("a", { href: downloadUrl(d.docId, "pdf") }, ".pdf"),
+          ...openLink(authMode, d.docId, "Open"),
+          downloadLink(d.docId, "docx", ".docx"),
+          downloadLink(d.docId, "pdf", ".pdf"),
           el("a", { href: "#", onclick: (e: Event) => { e.preventDefault(); showActivity(d.docId, d.title); } }, "Activity"),
         ),
       ),
@@ -488,9 +494,9 @@ function renderUpload(main: HTMLElement): void {
           el("div", {}, "Uploaded. Document id:"),
           el("code", { class: "mono" }, result.docId),
           el("div", { class: "actions" },
-            el("a", { class: "primary", href: editorUrl(result.docId), target: "_blank", rel: "noreferrer", style: "padding:6px 12px;border-radius:8px;color:#fff;background:var(--accent)" }, "Open in editor"),
-            el("a", { href: downloadUrl(result.docId, "docx") }, "Download .docx"),
-            el("a", { href: downloadUrl(result.docId, "pdf") }, "Download .pdf"),
+            ...openLink(await api.authMode(), result.docId, "Open in editor", { class: "primary", style: "padding:6px 12px;border-radius:8px;color:#fff;background:var(--accent)" }),
+            downloadLink(result.docId, "docx", "Download .docx"),
+            downloadLink(result.docId, "pdf", "Download .pdf"),
           ),
           result.warnings.length > 0
             ? el("details", {}, el("summary", { class: "muted" }, `${result.warnings.length} import warning(s)`),

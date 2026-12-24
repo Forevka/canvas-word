@@ -109,3 +109,6 @@ jobs:
 
       - name: Check the packed package
         run: npm run check:embed
+
+      - name: Check collaboration between browsers
+        run: npm run check:collab
