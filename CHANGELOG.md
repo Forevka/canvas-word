@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Public API snapshot (`frontend/api-surface.txt`), verified by `npm run typecheck`.
 
 ### Fixed
+- In a pane narrower than the page, as on a phone, a document no longer opens scrolled past its first lines.
 - **Bundled apps no longer grow by 60 MB.** Vite 8 copied the built-in fonts to every place that uses them. Each font
   is now a module of its own, and the export worker gets them from the page instead of carrying a second set. The
   package is a third smaller, and so is what a visitor downloads to edit and export.

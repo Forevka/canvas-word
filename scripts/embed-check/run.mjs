@@ -204,6 +204,23 @@ try {
     assert((await page.locator("#a canvas").count()) > 0);
   });
 
+  await step("a narrow pane fits the page and shows the start of the document", async () => {
+    const opened = await page.evaluate(async () => {
+      const host = document.getElementById("b");
+      host.style.width = "400px";
+      const w = new WordCanvas({ container: host });
+      await w.whenReady();
+      await new Promise((r) => setTimeout(r, 300)); // side panels fold away, and the page is fitted again
+      const area = host.querySelector(".cw-app");
+      const width = Math.max(...[...area.querySelectorAll("canvas")].map((c) => c.getBoundingClientRect().width));
+      const result = { scrolled: area.scrollTop, fits: width > 300 && width <= 400 };
+      w.destroy();
+      host.style.width = "";
+      return result;
+    });
+    assert.deepEqual(opened, { scrolled: 0, fits: true });
+  });
+
   await step("destroy before ready cancels the mount (React StrictMode)", async () => {
     await page.evaluate(async () => {
       const w = new WordCanvas({ container: document.getElementById("b") });
