@@ -104,8 +104,16 @@ jobs:
           OOXML_OUT: ${{ runner.temp }}/showcase.docx
         run: npx vitest run src/export/docx/showcaseArtifact.test.ts
 
+      - name: Export it once more, with tracked changes and comments
+        working-directory: frontend
+        env:
+          REVIEWED_OUT: ${{ runner.temp }}/reviewed.docx
+        run: npx vitest run src/review/ooxml/exportReview.test.ts
+
       - name: Validate the exported .docx against the OOXML schema (Open XML SDK)
-        run: dotnet run -c Release --project tools/OoxmlValidate -- "${{ runner.temp }}/showcase.docx"
+        run: |
+          dotnet run -c Release --project tools/OoxmlValidate -- "${{ runner.temp }}/showcase.docx"
+          dotnet run -c Release --project tools/OoxmlValidate -- "${{ runner.temp }}/reviewed.docx"
 
   # The embed contract (docs/EMBEDDING.md): install the packed npm tarball in an
   # empty project and drive it in a browser with outside network access blocked.

@@ -194,7 +194,7 @@ function importDocx(bytes: Uint8Array, tracked?: boolean): ImportHandle {
     images,
     mediaCount: res.media.length,
     blockCount: countBlocks(res.doc as Document),
-    ...(res.review ? { review: res.review } : {}),
+    ...(res.review && (res.review.suggestions.length > 0 || res.review.threads.length > 0) ? { review: res.review } : {}),
   };
 }
 

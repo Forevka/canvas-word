@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Word's tracked changes and comments.** A document reviewed in Word opens with every comment, reply and tracked
+  change, with their authors and dates, and the toolbar's DOCX button writes them back the way Word does.
+  `exportDocx({ tracked })` takes `"reject"` (as before, the default), `"accept"` or `"keep"`. The server's `/upload`
+  keeps them too (`?tracked=accept` for the old behaviour) and `export.docx?tracked=keep` returns them. In the
+  `import` entry, `{ tracked: true }` returns them as `review`; without it, changes are accepted as before, now with
+  a warning. In .NET: `ImportDocx(bytes, keepReview: true)` and `ExportDocx(TrackedChanges.Keep)`.
 - **The collaboration server is a package, [`@forevka/wordcanvas-server`](backend/README.md).** Run it with
   `npx wordcanvas-server`, as a Docker image, or mount it in your own Node app with your own login check.
 - Server: several instances through Redis, images in S3-compatible storage, a trash with restore, usage events
@@ -34,6 +40,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Public API snapshot (`frontend/api-surface.txt`), verified by `npm run typecheck`.
 
 ### Fixed
+- An import without `tracked` drops deleted table rows and joins paragraphs whose break was deleted, as Word does when
+  accepting, and keeps text that was moved.
+- Rejecting a joined paragraph divides it in the right place even if its text has changed since. A suggestion that ends
+  where its paragraph is divided can still be decided.
+- A bookmark after a line break or an image in the same paragraph keeps its place.
 - In a pane narrower than the page, as on a phone, a document no longer opens scrolled past its first lines.
 - **Bundled apps no longer grow by 60 MB.** Vite 8 copied the built-in fonts to every place that uses them. Each font
   is now a module of its own, and the export worker gets them from the page instead of carrying a second set. The

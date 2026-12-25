@@ -58,7 +58,7 @@ frontend/src/review/            ← the entire extension; nothing here is import
   decorate.ts     ReviewLayer + LayoutTree → paint decorations
   sync.ts         ReviewSyncClient (separate ws channel / message type)
   persist.ts      serializeReview / parseReview
-  ooxmlBridge.ts  OPTIONAL export-time fold into w:ins/w:del/w:comment (§7)
+  ooxml/          Word's w:ins/w:del/w:comment to and from the layer (§7)
 ```
 
 The review layer is a **sibling of `doc`** in the editor runtime (`index.ts`),
@@ -391,12 +391,18 @@ pattern. `view` reuses the existing readonly chrome-hiding path.
   real text, `exportDocx()` first produces a clean state — `acceptAll` (or
   `rejectAll`, caller's choice) applied to a *copy* — then runs the existing
   writer. A plain consumer gets a plain document.
-- **Optional interop adapter** `review/ooxmlBridge.ts`: when a caller explicitly
-  wants Word-native redlines, it folds the overlay into `w:ins` / `w:del` /
-  `w:rPrChange` / `word/comments.xml` **on top of** the writer's output (post-
-  processing the emitted parts), never inside it. Full Word interop stays opt-in
-  while the core writer remains review-blind. The import side (reading a docx that
-  *already* has tracked changes) is the mirror adapter and is V2.
+- **Word's own markup** goes through an adapter on each side, `frontend/src/review/ooxml/`. The
+  importer and the writer don't know about it.
+  - *Import* (`importReview.ts`): rewrite `document.xml` so that inserted and deleted text are both
+    ordinary text, with a bookmark around each piece; import that; turn the bookmarks, which the
+    importer resolves to exact positions, into suggestions and threads. For a paragraph mark, line
+    break or table row that came or went, the operation and its inverse are taken from applying
+    them, as in §5.2. `structural.order` keeps the order in which those build on each other.
+  - *Export* (`exportReview.ts`): put structural deletions back, since a Word file still has them;
+    put bookmarks where the suggestions and comments are; write that; turn the bookmarks into
+    `w:ins`, `w:del`, `w:rPrChange` and comments.
+  - What Word would give for accept-all and reject-all is worked out from the XML alone in
+    `word.ts`, and the tests hold both sides to it.
 
 ---
 
@@ -456,7 +462,7 @@ ed.acceptAllSuggestions() / rejectAllSuggestions(): void;
 ed.addComment(body: string): string;               // anchors to current selection; returns threadId
 ed.replyToComment(threadId, body): void;
 ed.resolveThread(threadId, resolved = true): void;
-ed.exportDocx({ tracked?: boolean }): Promise<Blob>; // false (default) bakes; true uses ooxmlBridge
+ed.exportDocx({ tracked?: "reject" | "accept" | "keep" }): Promise<Blob>; // §7; default "reject"
 
 // events (added to WordCanvasEventMap)
 ed.on("suggestionAdded",  ({ suggestion }) => …);

@@ -70,9 +70,9 @@ the document model, that means landing in all of:
 - **C# showcase** — `dotnet/examples/.../Program.cs` exercises it, so the CI OOXML
   schema validation covers the re-exported document.
 
-**Intentionally out of scope** (don't retrofit these unless asked): Comments /
-tracked changes as in-stream OOXML (they live in the review overlay — see
-[REVIEW.md](./REVIEW.md)) and OLE objects. (Drawing shapes — `wps:wsp`, text boxes,
+**Intentionally out of scope** (don't retrofit these unless asked): OLE objects, and
+comments / tracked changes in the core model (they live in the review overlay; Word's
+are converted around the importer and writer — see [REVIEW.md](./REVIEW.md) §7). (Drawing shapes — `wps:wsp`, text boxes,
 custom/grouped geometry — are **in scope** and tracked in
 [SHAPES_PLAN.md](./SHAPES_PLAN.md), issue #206.)
 
