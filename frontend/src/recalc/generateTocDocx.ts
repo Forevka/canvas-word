@@ -21,7 +21,8 @@ import {
   type TocSwitches,
 } from "@cw/shared";
 import { findMainDocumentPart } from "../import/docx/contentTypes";
-import { runImport } from "../import/docx/pipeline";
+import { runImport as importPlain } from "../import/docx/pipeline";
+import { runImport } from "../review/ooxml/importReview";
 import { createLayoutEngine } from "../layout/engine";
 import { pageOfBlockMap } from "./recalcToc";
 import { paraCoreXml, runPropsXml } from "../export/docx/styleProps";
@@ -174,7 +175,9 @@ export function generateTocInDocx(docxBytes: Uint8Array, opts: TocOptions = {}):
   if (!region) return { bytes: docxBytes, generated: 0, headings: 0, bookmarksSynthesized: 0 };
   const switches: TocSwitches = parseTocInstruction(region.instr);
 
-  const doc: Document = runImport(docxBytes).doc;
+  // Headings are matched to the paragraphs of the file by counting, so there must be one for
+  // each: not joined or removed as accepting tracked changes does.
+  const doc: Document = importPlain(docxBytes).doc;
   const maxLevel = switches.outlineRange?.to ?? opts.maxLevel ?? 3;
   const headings = detectTocHeadings(doc, switches, maxLevel);
   const contentWidthPx = doc.section.pageWidthPx - doc.section.marginPx.left - doc.section.marginPx.right;

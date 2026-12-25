@@ -410,6 +410,12 @@ export function containerOf(doc: Document, blockId: string): { where: Container;
   return null;
 }
 
+export function tableById(doc: Document, blockId: string): TableBlock | undefined {
+  const found = containerOf(doc, blockId);
+  const block = found && containerBlocks(doc, found.where)[found.index];
+  return block?.kind === "table" ? block : undefined;
+}
+
 function mustTable(doc: Document, blockId: string): { where: Container; bi: number; block: TableBlock } {
   const found = containerOf(doc, blockId);
   const block = found ? containerBlocks(doc, found.where)[found.index] : undefined;

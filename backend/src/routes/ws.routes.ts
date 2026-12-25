@@ -29,7 +29,7 @@ const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 /** How long a connection may stay unauthenticated. */
 const HELLO_TIMEOUT_MS = 10_000;
 
-export function registerWsRoutes(app: FastifyInstance, { store: rootStore, access, bcast, documents, dispatcher, emit }: AppContext): void {
+export function registerWsRoutes(app: FastifyInstance, { store: rootStore, access, bcast, documents, dispatcher, emit, report }: AppContext): void {
   app.get("/ws", { websocket: true, schema: { hide: true } }, (socket: WebSocket, req: FastifyRequest) => {
     const docId = (req.query as { doc?: string }).doc;
     if (!docId) return socket.close(1008, "missing ?doc");
@@ -83,14 +83,14 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
         p = await access.resolve({ token: token ?? null, docId, headers: req.headers, method: req.method, url: req.url });
       } catch (e) {
         // Not a verdict on the token: a limit was reached, or the check itself failed.
-        if (((e as { statusCode?: number }).statusCode ?? 500) >= 500) console.error("[cw-server] authorize failed", e);
+        if (((e as { statusCode?: number }).statusCode ?? 500) >= 500) report("authorize failed", e);
         return socket.close(1013, "try again later");
       }
       try {
         await admit(p);
       } catch (e) {
         // Without an answer the client would wait forever; closed, it tries again.
-        console.error("[cw-server] could not let a client in", e);
+        report("could not let a client in", e);
         socket.close(1013, "try again later");
       }
     };
@@ -137,7 +137,7 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
     const enqueue = (work: () => Promise<void>, about: { changeId?: string; reviewId?: string } = {}): void => {
       queue = queue.then(work).catch((e: unknown) => {
         const code = (e as { statusCode?: number }).statusCode ?? 500;
-        if (code >= 500) req.log.error(e);
+        if (code >= 500) report(about.changeId ? "could not store an edit" : about.reviewId ? "could not store a comment" : "could not handle a message", e);
         // The cause of an internal failure is ours to know, not the client's.
         const message = code < 500 && e instanceof Error ? e.message : "internal error";
         reply({ type: WS_MSG.Error, code, message, ...about });

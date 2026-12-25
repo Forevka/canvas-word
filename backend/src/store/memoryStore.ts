@@ -106,6 +106,7 @@ export class MemoryChangeStore implements ChangeStore {
     });
     this.t.log.set(docId, []);
     this.t.documentMedia.set(docId, new Set(opts.media));
+    if (opts.review) this.t.reviewSnapshots.set(docId, { version: 0, lastOp: 0, layer: { ...opts.review, docId } });
     return { docId, version: 0 };
   }
 

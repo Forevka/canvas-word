@@ -69,6 +69,21 @@ describe.runIf(dbUp)("PgChangeStore (integration)", () => {
     expect(bodyText(reconstruct(snap!.snapshot, changes))).toBe(">> hello world");
   });
 
+  it("creates a document along with its suggestions, or not at all", async () => {
+    const at = { blockId: "p1", offset: 0 };
+    const review = { docId: "local", baseVersion: 0, threads: [], suggestions: [{ id: "s1", kind: "insert" as const, anchor: { start: at, end: { blockId: "p1", offset: 5 } }, author: { id: "a", firstName: "A", lastName: "" }, createdAt: 1 }] };
+    const { docId } = await store.createDocument(serializeDocument(doc("hello")), { review });
+    docIds.push(docId);
+    expect(await store.getReviewSnapshot(docId)).toEqual({ version: 0, lastOp: 0, layer: { ...review, docId } });
+
+    const count = async (): Promise<string> => (await pool.query("SELECT count(*) AS n FROM documents")).rows[0].n;
+    const before = await count();
+    const loop: Record<string, unknown> = { ...review };
+    loop.self = loop; // can't be written
+    await expect(store.createDocument(serializeDocument(doc("half")), { review: loop as never })).rejects.toThrow();
+    expect(await count()).toBe(before);
+  });
+
   it("appendChange is idempotent on change.id", async () => {
     const base = serializeDocument(doc("x"));
     const { docId } = await store.createDocument(base);

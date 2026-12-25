@@ -7,8 +7,8 @@
 // the bytes into the media table (same sha256 the client uses) and swap each
 // block's src for its mediaId — the portable handle serializeDocument keeps.
 
-import { runImport } from "@forevka/wordcanvas/import";
-import { forEachImage, mediaIdForBytes, serializeDocument, type UserInfo } from "@cw/shared";
+import { forEachImage, forEachReviewImage, mediaIdForBytes, serializeDocument, type ImageBlock, type ReviewLayer, type UserInfo } from "@cw/shared";
+import { files } from "../isolate/pool";
 import type { ChangeStore } from "../store/ChangeStore";
 
 export interface UploadResult {
@@ -24,8 +24,11 @@ export async function parseAndStore(
   user?: UserInfo,
   /** Told about each image the namespace did not have yet. */
   onStored?: (hash: string, bytes: number) => void,
+  /** "accept" takes tracked changes as made and leaves comments out. By default they
+   *  become suggestions and comments. */
+  tracked: "keep" | "accept" = "keep",
 ): Promise<UploadResult> {
-  const result = runImport(bytes, undefined, { collectMediaBytes: true });
+  const result = await files.import(bytes, tracked === "keep");
 
   // Store each embedded image once (content-addressed) and remember src -> hash.
   const srcToMediaId = new Map<string, string>();
@@ -35,21 +38,25 @@ export async function parseAndStore(
     srcToMediaId.set(m.src, hash);
   }
   // Rewrite blocks: synthetic src -> mediaId; serialize then drops the src.
-  forEachImage(result.doc, (img) => {
+  const file = (img: ImageBlock): void => {
     const mediaId = srcToMediaId.get(img.src);
     if (mediaId) {
       img.mediaId = mediaId;
       img.src = "";
     }
-  });
+  };
+  forEachImage(result.doc, file);
+  if (result.review) forEachReviewImage(result.review as ReviewLayer, file);
 
   if (user) await store.upsertUser(user);
   const snapshot = serializeDocument(result.doc);
   const title = filename ? stripExt(filename) : undefined;
+  const review = result.review as ReviewLayer | undefined; // the package's own types leave some of it open
   const created = await store.createDocument(snapshot, {
     ...(user?.id ? { createdBy: user.id } : {}),
     ...(title ? { title } : {}),
     media: [...srcToMediaId.values()],
+    ...(review && (review.suggestions.length > 0 || review.threads.length > 0) ? { review } : {}),
   });
   return { docId: created.docId, version: created.version, warnings: result.warnings };
 }

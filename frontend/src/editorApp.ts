@@ -1,4 +1,4 @@
-import { bakeReview, colorForId, configureIds, deserializeDocument, freshId, reconstruct, serializeDocument, DEFAULT_CHAR_STYLE, DOCX_MIME, PDF_MIME, PX_PER_INCH, ptToPx as sharedPtToPx, pxToPt as sharedPxToPt, type Change, type DocSelection, type Document, type Fragment, type ParaStyle, type Op, type ReviewLayer, type ReviewOp, WS_CLOSE } from "@cw/shared";
+import { bakeReview, colorForId, configureIds, deserializeDocument, forEachReviewImage, freshId, reconstruct, serializeDocument, DEFAULT_CHAR_STYLE, DOCX_MIME, PDF_MIME, PX_PER_INCH, ptToPx as sharedPtToPx, pxToPt as sharedPxToPt, type Change, type DocSelection, type Document, type Fragment, type ParaStyle, type Op, type ReviewLayer, type ReviewOp, WS_CLOSE } from "@cw/shared";
 import { resolveConfig, type ChromePreset } from "./config";
 import { emptyParagraphFor } from "./builder/blockFactory";
 import { mediaIdsOf, mediaStore, mediaUrl, pruneOrphanMedia, registerMediaBytes, registerMediaRetention, rehydrateDocMedia } from "./media/store";
@@ -19,7 +19,7 @@ import { ARABIC_FONT_FAMILY, CJK_FONT_FAMILY, HEBREW_FONT_FAMILY } from "./fonts
 import { fontsProgress } from "./app/loadProgress";
 import { toolbarFonts } from "./fonts/clones";
 import { createFontRegistry, normalizeFamily } from "./fonts/customRegistry";
-import type { EditorHandle, WordCanvasRuntime } from "./app/runtime";
+import type { EditorHandle, TrackedExport, WordCanvasRuntime } from "./app/runtime";
 import { buildShell } from "./app/shell";
 import { ensureWordCanvasStyles } from "./ui/styles";
 import { showContextMenu, type MenuEntry } from "./ui/contextMenu";
@@ -655,7 +655,11 @@ let editor = createEditor(app, doc, { ...editorOpts, ...accessOpts() });
 // Media retention: declare which mediaIds this mount's CURRENT document
 // references (read live at prune time — `doc` is reassigned on replacement).
 // pruneOrphanMedia() (called on document replacement) evicts the rest.
-const unregisterMediaRetention = registerMediaRetention(() => mediaIdsOf(doc));
+const unregisterMediaRetention = registerMediaRetention(() => {
+  const ids = mediaIdsOf(doc);
+  forEachReviewImage(editor.getReview(), (img) => void (img.mediaId && ids.add(img.mediaId)));
+  return ids;
+});
 
 // When the bundled CJK fallback is active, load it lazily (it's multi-MB; blocking
 // first paint on it would penalize Latin-only documents) and re-lay-out once it
@@ -946,11 +950,13 @@ const openDocxFile = async (file: File | ArrayBuffer): Promise<void> => {
   const busy = showBusy("Opening document…");
   try {
     const result = await importDocx(file, {
+      tracked: true,
       onProgress: (phase, pct) => busy.update(`${IMPORT_PHASE_LABEL[phase]}…`, pct),
     });
     reportImport(result, performance.now() - i0);
     detachCollabSession();
     replaceDocument(result.doc);
+    if (result.review) editor.seedReview(result.review);
     importWarnings = result.warnings; // drive the fidelity badge (Move 3)
     refreshFidelity();
     setDocTitleFromFile(file instanceof File ? file.name : null); // reflect the opened file's name
@@ -963,19 +969,20 @@ const openDocxFile = async (file: File | ArrayBuffer): Promise<void> => {
   }
 };
 
-// Bake the review overlay into a clean doc (default: reject-all = original
-// baseline) so the review-blind writer emits a plain file, then export it.
-// Defined at mount scope so both the toolbar's Export buttons and the public
-// handle's exportDocx()/exportPdf() share one path.
-const exportBaked = (format: ExportFormat): Promise<{ bytes: Uint8Array; warnings: ExportWarning[] }> => {
-  const baked = bakeReview(editor.getDocument(), editor.getReview(), "reject");
-  return exportDocument(baked, format, config.fonts, config.cjk);
+// What becomes of suggestions in the file: "reject" (the original, for the public
+// handle by default) and "accept" make a clean one; "keep" writes tracked changes and
+// comments that Word understands, and is what the toolbar does, so that nothing is lost.
+// A PDF is always clean.
+const exportReviewed = (format: ExportFormat, tracked: TrackedExport = "reject"): Promise<{ bytes: Uint8Array; warnings: ExportWarning[] }> => {
+  const review = editor.getReview();
+  if (tracked === "keep" && format === "docx") return exportDocument(editor.getDocument(), format, config.fonts, config.cjk, review);
+  return exportDocument(bakeReview(editor.getDocument(), review, tracked === "accept" ? "accept" : "reject"), format, config.fonts, config.cjk);
 };
 const blobFor = (format: ExportFormat, bytes: Uint8Array): Blob =>
   new Blob([bytes as BlobPart], { type: format === "pdf" ? PDF_MIME : DOCX_MIME });
 /** Export to a Blob — backs the public handle's exportDocx()/exportPdf(). */
-const exportBlob = async (format: ExportFormat): Promise<Blob> => {
-  const { bytes } = await exportBaked(format);
+const exportBlob = async (format: ExportFormat, tracked?: TrackedExport): Promise<Blob> => {
+  const { bytes } = await exportReviewed(format, tracked);
   return blobFor(format, bytes);
 };
 
@@ -1860,7 +1867,7 @@ if (toolbar) {
     // doesn't sit behind a native Save sheet.
     const busy = showBusy(`Exporting ${format.toUpperCase()}…`);
     try {
-      const { bytes, warnings } = await exportBaked(format);
+      const { bytes, warnings } = await exportReviewed(format, format === "docx" ? "keep" : "reject");
       busy.done();
       if (warnings.length > 0) console.warn(`[export-${format}] warnings`, warnings);
       // Linked images blocked by the host's CORS policy embed as gray placeholder
@@ -1969,7 +1976,7 @@ if (toolbar) {
   if (showExportPdf || showExportDocx) {
     group(fileTab, "Export");
     if (showExportPdf) txtBtn("PDF", "Export to PDF", () => void exportAs("pdf"), "font-size:11px;font-weight:600;");
-    if (showExportDocx) txtBtn("DOCX", "Export to .docx", () => void exportAs("docx"), "font-size:11px;font-weight:600;");
+    if (showExportDocx) txtBtn("DOCX", "Export to .docx, with suggestions and comments", () => void exportAs("docx"), "font-size:11px;font-weight:600;");
   }
   group(fileTab, "Undo");
   btn(ICONS.undo, "Undo (Ctrl+Z)", () => editor.undo());
@@ -5899,7 +5906,7 @@ const handle: EditorHandle = {
   createChild: () => editor.createChild(),
   setDocument: (d) => setDocumentFromApi(d),
   openDocx: (file) => openDocxFile(file),
-  exportDocx: () => exportBlob("docx"),
+  exportDocx: (options) => exportBlob("docx", options?.tracked),
   exportPdf: () => exportBlob("pdf"),
   share: () => goOnlineWithCurrentDoc(),
   getDocId: () => collabId,

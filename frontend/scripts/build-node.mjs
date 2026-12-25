@@ -26,8 +26,8 @@ const SHARED = here("../../shared/src/index.ts");
 
 // Public Node entry points → source modules (mirrors package.json `exports`).
 const ENTRIES = {
-  import: here("../src/import/docx/pipeline.ts"),
-  export: here("../src/export/pipeline.ts"),
+  import: here("../src/review/ooxml/importReview.ts"),
+  export: here("../src/review/ooxml/exportReview.ts"),
   measure: here("../src/export/shared/measureHost.ts"),
   "recalc-docx": here("../src/recalc/patchTocDocx.ts"),
   "generate-toc": here("../src/recalc/generateTocDocx.ts"),

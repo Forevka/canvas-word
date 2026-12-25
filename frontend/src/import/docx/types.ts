@@ -5,7 +5,7 @@
 // everything it understands (even what the model can't hold yet); mapToModel
 // decides what survives and emits an ImportWarning for every lossy decision.
 
-import type { Document, FieldDef, MathRow, ShapePath } from "@cw/shared";
+import type { Document, FieldDef, MathRow, ShapePath, ReviewLayer } from "@cw/shared";
 
 export type ImportPhase = "unzip" | "styles" | "parse" | "map";
 
@@ -49,6 +49,8 @@ export interface ImportResult {
    *  matches the ImageBlock.src the mapper assigned, so the caller can swap in a
    *  mediaId. Empty (and mediaUrls carry blob: URLs) in the browser path. */
   media: ImportMedia[];
+  /** Tracked changes and comments, if they were asked for. */
+  review?: ReviewLayer;
 }
 
 /** A collected embedded image (Node/backend path). */
@@ -70,6 +72,9 @@ export interface RunImportOpts {
   /** Collect raw image bytes (and skip blob: URL creation) for Node/backend
    *  callers that content-address media themselves. */
   collectMediaBytes?: boolean;
+  /** Change the main document part before it is read. For adapters that handle markup the
+   *  importer knows nothing about. */
+  rewrite?: (part: string, xml: string) => string;
 }
 
 // ---------------------------------------------------------------------------
@@ -78,6 +83,8 @@ export interface RunImportOpts {
 export interface ToWorker {
   id: number;
   buf: ArrayBuffer; // transferred, not cloned
+  /** Keep tracked changes and comments: see ReviewedImportOpts. */
+  tracked?: boolean;
 }
 
 export type FromWorker =

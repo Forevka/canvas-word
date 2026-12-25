@@ -275,9 +275,10 @@ accepted, with margin change-bars). Comments thread on a range with
 reply/resolve and @-mentions (from an embedder `knownUsers` roster; the backend
 fires a `comment.mention` webhook), a floating composer, and a docked Review
 pane with Accept/Reject (+ all) and click-to-scroll. Everything syncs in real
-time and rehydrates on join. It's an **overlay extension** — the OOXML core and
-the writers never see it; default export bakes the overlay into a clean document
-(reject-all = the original baseline). See [REVIEW.md](./REVIEW.md).
+time and rehydrates on join. **Word's tracked changes and comments** are read and
+written, with authors, dates, replies and resolved state. It's an **overlay
+extension** — the OOXML core never sees it, and a clean export (accept-all or
+reject-all) is one option away. See [REVIEW.md](./docs/REVIEW.md).
 
 **Agent tools (WebMCP)** — opt-in (`agentTools: true`), the editor exposes
 itself to AI agents over [WebMCP](https://webmcp.dev)

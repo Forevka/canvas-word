@@ -7,7 +7,7 @@
 // resolve on the main thread) and handed to the worker, which never touches the
 // network or the DOM.
 
-import type { Block, Document } from "@cw/shared";
+import { forEachReviewImage, type Block, type Document, type ReviewLayer } from "@cw/shared";
 import type { ExportFormat, ExportResult, FromExportWorker, ImageBytes, ToExportWorker } from "./types";
 import { hasBlockType } from "../blockRegistry";
 import {
@@ -154,8 +154,11 @@ const EXTERNAL_SRC = /^https?:\/\//i;
 /** Exported for tests. Fetches every image src's bytes (main thread only) and
  *  reports external (http/https) srcs whose read the browser refused — almost
  *  always CORS. */
-export async function resolveImages(doc: Document): Promise<{ images: ImageBytes; failedExternal: string[] }> {
-  const srcs = [...collectImageSrcs(doc)];
+export async function resolveImages(doc: Document, review?: ReviewLayer): Promise<{ images: ImageBytes; failedExternal: string[] }> {
+  const all = new Set(collectImageSrcs(doc));
+  // A deleted row or table is still in a file that says so, with its images.
+  if (review) forEachReviewImage(review, (img) => void (img.src && all.add(img.src)));
+  const srcs = [...all];
   const images: ImageBytes = {};
   const failedExternal: string[] = [];
   await Promise.all(
@@ -236,8 +239,9 @@ export async function exportDocument(
   format: ExportFormat,
   fontConfig?: ResolvedFontsConfig,
   cjk?: { locale?: string; fallbackFont?: string },
+  review?: ReviewLayer,
 ): Promise<ExportResult> {
-  const [{ images, failedExternal }, fonts] = await Promise.all([resolveImages(doc), resolveFonts(fontConfig)]);
+  const [{ images, failedExternal }, fonts] = await Promise.all([resolveImages(doc, review), resolveFonts(fontConfig)]);
   let result: ExportResult;
   if (format === "pdf" && hasRenderableCustomBlock(doc)) {
     // A registered custom block's paint() lives in the main-thread block registry,
@@ -256,7 +260,7 @@ export async function exportDocument(
       const id = nextId++;
       pending.set(id, { resolve, reject });
       const hasCjk = cjk && (cjk.locale !== undefined || cjk.fallbackFont !== undefined);
-      const msg: ToExportWorker = { id, doc, format, images, ...(fonts ? { fonts } : {}), ...(hasCjk ? { cjk } : {}), ...(sendFonts ? { bundled } : {}) };
+      const msg: ToExportWorker = { id, doc, format, images, ...(fonts ? { fonts } : {}), ...(hasCjk ? { cjk } : {}), ...(sendFonts ? { bundled } : {}), ...(review ? { review } : {}) };
       w.postMessage(msg);
     });
   }

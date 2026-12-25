@@ -9,7 +9,7 @@
 
 import { strToU8, zipSync } from "fflate";
 import type { Block } from "@cw/shared";
-import { runImport } from "./pipeline";
+import { runImport } from "../../review/ooxml/importReview";
 
 const CONTENT_TYPES = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">

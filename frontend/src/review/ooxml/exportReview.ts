@@ -1,0 +1,456 @@
+// Writes suggestions and comments the way Word does. The mirror of importReview.ts: the
+// writer knows nothing of either, so
+//
+//  1. take what was removed from the structure back into the document, since in a Word file
+//     it is still there, and put a bookmark around everything there is something to say about;
+//  2. let the writer write that. It puts bookmarks at exact positions;
+//  3. turn the bookmarks into w:ins, w:del, w:rPrChange and comments.
+import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from "fflate";
+import {
+  applyOp, applyStylePatchToRuns, blockById, madeAt, rebaseReview, structuralRejectOps, textOfRuns, userDisplayName,
+  type Block, type BookmarkRange, type CommentThread, type DocPosition, type Document, type Paragraph, type ReviewLayer, type Suggestion, type UserInfo,
+} from "@cw/shared";
+import { runExport as exportPlain, type CjkExportConfig } from "../../export/pipeline";
+import type { ExportFormat, ExportResult, ExportWarning, ImageBytes } from "../../export/types";
+import type { CustomFontPayload } from "../../fonts/customRegistry";
+import { attrOf, child, elsOf, find, freePrefix, isEl, make, parsePart, writePart, type XmlChild, type XmlEl } from "./xml";
+
+/** Like the exporter's, and with `review` a .docx has it as tracked changes and comments. */
+export async function runExport(
+  doc: Document, format: ExportFormat, images: ImageBytes = {}, fonts?: CustomFontPayload, cjk?: CjkExportConfig, review?: ReviewLayer,
+): Promise<ExportResult> {
+  if (format !== "docx" || !review || (review.suggestions.length === 0 && review.threads.length === 0)) return exportPlain(doc, format, images, fonts, cjk);
+  const warnings = new Map<string, ExportWarning>();
+  const warn = (code: string, detail: string): void => void warnings.set(code, { code, detail, count: (warnings.get(code)?.count ?? 0) + 1 });
+  const plan = prepare(doc, review, warn);
+  const now = await exportPlain(plan.doc, format, images, fonts, cjk);
+  // What formatting was before, as the writer would put it.
+  const before = plan.before && (await exportPlain(plan.before, format, images, fonts, cjk)).bytes;
+  return { bytes: rewrite(now.bytes, before, plan.marks, plan.prefix, warn), warnings: [...now.warnings, ...warnings.values()] };
+}
+
+type Kind = "ins" | "del" | "format" | "comment" | "joinIns" | "joinDel" | "rowIns" | "rowDel" | "tableIns" | "tableDel";
+interface Mark {
+  kind: Kind;
+  author: UserInfo;
+  at: number;
+  thread?: CommentThread;
+}
+type Warn = (code: string, detail: string) => void;
+
+// ---- 1. the document as Word would have it --------------------------------------------------
+
+function* lists(blocks: Block[]): Generator<Block[]> {
+  yield blocks;
+  for (const b of blocks) if (b.kind === "table") for (const r of b.rows) for (const c of r.cells) yield* lists(c.blocks);
+}
+const firstParagraph = (b: Block): Paragraph | undefined =>
+  b.kind === "paragraph" ? b : b.kind === "table" ? b.rows.flatMap((r) => r.cells.flatMap((c) => c.blocks)).map(firstParagraph).find((p) => p) : undefined;
+
+function prepare(doc: Document, review: ReviewLayer, warn: Warn): { doc: Document; before: Document | undefined; marks: Mark[]; prefix: string } {
+  const names = Object.keys(doc.bookmarks ?? {});
+  const prefix = freePrefix((p) => names.some((n) => n.startsWith(p)));
+  const marks: Mark[] = [];
+  const spots: { mark: Mark; blockId: string; whole?: boolean }[] = [];
+  const unsupported = (): void => warn("review-structure", "Some tracked changes of the structure can't be shown in Word, and were left as accepted.");
+
+  // Newest first, as when rejecting them.
+  const structural = review.suggestions.filter((s) => s.kind === "structural" && s.structural).sort((a, b) => madeAt(b) - madeAt(a));
+  const removes = (s: Suggestion): boolean => ["mergeParagraphs", "removeBlock", "removeTableRow"].includes(s.structural!.op.type);
+  const undoneWith = new Set(structural.filter(removes).flatMap((s) => (s.groupId ? [s.groupId] : [])));
+  for (const { id } of structural) {
+    const s = review.suggestions.find((x) => x.id === id);
+    if (!s) continue;
+    const { op, inverse } = s.structural!;
+    const spot = (kind: Kind, blockId: string | undefined, whole = false): void => {
+      if (blockId === undefined) return unsupported();
+      spots.push({ mark: { kind, author: s.author, at: s.createdAt }, blockId, ...(whole ? { whole } : {}) });
+    };
+    // How a paragraph looked before it was joined with the next is undone with that.
+    if (removes(s) || (op.type === "setParaStyle" && s.groupId && undoneWith.has(s.groupId))) {
+      try {
+        for (const back of structuralRejectOps(doc, s)) {
+          const next = applyOp(doc, back);
+          doc = next.doc;
+          review = rebaseReview(review, next.mapPosition);
+        }
+      } catch {
+        unsupported();
+        continue;
+      }
+    }
+    if (op.type === "mergeParagraphs" && inverse.type === "splitParagraph") spot("joinDel", inverse.at.blockId);
+    else if (op.type === "splitParagraph") {
+      const list = [...lists(doc.blocks)].find((l) => l.some((b) => b.id === op.newBlockId));
+      spot("joinIns", list?.[list.findIndex((b) => b.id === op.newBlockId) - 1]?.id);
+    } else if ((op.type === "removeBlock" && inverse.type === "insertBlock") || op.type === "insertBlock") {
+      const [block, came] = op.type === "insertBlock" ? [op.block, true] : [(inverse as Extract<typeof inverse, { type: "insertBlock" }>).block, false];
+      if (block.kind === "paragraph") spot(came ? "joinIns" : "joinDel", block.id, true);
+      else if (block.kind === "table") spot(came ? "tableIns" : "tableDel", firstParagraph(block)?.id);
+      else unsupported();
+    } else if (op.type === "insertTableRow") spot("rowIns", op.row.cells.flatMap((c) => c.blocks).map(firstParagraph).find((p) => p)?.id);
+    else if (op.type === "removeTableRow" && inverse.type === "insertTableRow") spot("rowDel", inverse.row.cells.flatMap((c) => c.blocks).map(firstParagraph).find((p) => p)?.id);
+    else if (op.type !== "setParaStyle") unsupported();
+  }
+
+  const paragraphs = new Map([...lists(doc.blocks)].flat().flatMap((b) => (b.kind === "paragraph" ? [[b.id, b] as const] : [])));
+  const lengthOf = (id: string): number => textOfRuns(paragraphs.get(id)!.runs).length;
+  const bookmarks: Record<string, BookmarkRange> = { ...doc.bookmarks };
+  const put = (mark: Mark, start: DocPosition, end: DocPosition): void => void (bookmarks[prefix + (marks.push(mark) - 1)] = { start, end });
+  for (const { mark, blockId, whole } of spots) {
+    if (!paragraphs.has(blockId)) { unsupported(); continue; }
+    const start = { blockId, offset: 0 };
+    put(mark, start, start);
+    if (whole && lengthOf(blockId) > 0) put({ ...mark, kind: mark.kind === "joinIns" ? "ins" : "del" }, start, { blockId, offset: lengthOf(blockId) });
+  }
+
+  // A change can be in several paragraphs, once somebody divided the one it was in.
+  const inOrder = [...paragraphs.values()];
+  const placeOf = new Map(inOrder.map((p, i) => [p.id, i]));
+  const stretches = ({ start, end }: { start: DocPosition; end: DocPosition }): { p: Paragraph; from: number; to: number }[] | undefined => {
+    const [i, j] = [placeOf.get(start.blockId), placeOf.get(end.blockId)];
+    if (i === undefined || j === undefined) return undefined;
+    return inOrder.slice(i, j + 1).map((p, k) => ({ p, from: k === 0 ? start.offset : 0, to: i + k === j ? end.offset : lengthOf(p.id) })).filter((x) => x.to > x.from);
+  };
+  const inControl = (p: Paragraph): boolean => p.runs.some((r) => r.style.sdtPath?.length);
+
+  let before: Document | undefined;
+  for (const s of review.suggestions) {
+    if (s.kind === "structural") continue;
+    const pieces = stretches(s.anchor);
+    if (!pieces) {
+      warn("review-outside-body", "Tracked changes in headers, footers and notes can't be shown in Word, and were left as they are.");
+      continue;
+    }
+    for (const { p, from, to } of pieces) {
+      // The writer can't place a mark inside a content control.
+      if (inControl(p)) {
+        warn("review-in-controls", "Tracked changes in paragraphs with content controls can't be shown in Word yet, and were left as they are.");
+        continue;
+      }
+      const kind = ({ insert: "ins", delete: "del", format: "format" } as const)[s.kind];
+      put({ kind, author: s.author, at: s.createdAt }, { blockId: p.id, offset: from }, { blockId: p.id, offset: to });
+      if (kind !== "format") continue;
+      before ??= doc;
+      const inverse = { ...s.inverse, ...Object.fromEntries((s.inverseUnset ?? []).map((k) => [k, undefined])) };
+      before = applyOp(before, { type: "setRuns", blockId: p.id, runs: applyStylePatchToRuns(blockById(before, p.id)!.runs, from, to, inverse) }).doc;
+    }
+  }
+  for (const thread of review.threads) {
+    if (thread.comments.length === 0) continue;
+    const [first, last] = [paragraphs.get(thread.anchor.start.blockId), paragraphs.get(thread.anchor.end.blockId)];
+    if ((first && inControl(first)) || (last && inControl(last))) warn("comments-in-controls", "Comments in paragraphs with content controls are attached to the whole paragraph.");
+    if (first && last) put({ kind: "comment", author: thread.comments[0]!.author, at: 0, thread }, thread.anchor.start, thread.anchor.end);
+    else warn("comments-outside-body", "Word has no comments in headers, footers and notes, so those were left out.");
+  }
+  return { doc: { ...doc, bookmarks }, before: before && { ...before, bookmarks }, marks, prefix };
+}
+
+// ---- 3. from bookmarks to Word's markup -----------------------------------------------------
+
+const RUN_TEXT: Record<string, (n: XmlEl) => number> = { "w:t": (n) => n.children.join("").length, "w:tab": () => 1, "w:sym": () => 1 };
+const lengthOfRun = (r: XmlEl): number => elsOf(r).reduce((n, c) => n + (RUN_TEXT[c.tagName]?.(c) ?? 0), 0);
+
+function rewrite(bytes: Uint8Array, before: Uint8Array | undefined, marks: Mark[], prefix: string, warn: Warn): Uint8Array {
+  const parts = unzipSync(bytes);
+  const root = parsePart(strFromU8(parts["word/document.xml"]!), "document.xml");
+  const looks = before ? formattingIn(parsePart(strFromU8(unzipSync(before)["word/document.xml"]!), "document.xml"), marks, prefix) : new Map<number, Look[]>();
+  const comments = new Comments();
+  const marker = new Marker(find(root, "w:body")!, marks, prefix, looks, comments);
+  marker.run();
+  parts["word/document.xml"] = strToU8(writePart(root));
+  comments.write(parts);
+  if (marker.overlaps) warn("review-format-overlap", "Where several formatting changes overlap, Word shows them as one.");
+  if (marker.found.size < marks.length) warn("review-generated", "Tracked changes and comments in a table of contents can't be written, because it is generated.");
+  const zippable: Zippable = {};
+  for (const [name, data] of Object.entries(parts)) zippable[name] = name.startsWith("word/media/") ? [data, { level: 0 }] : data;
+  return zipSync(zippable);
+}
+
+/** Finds our bookmarks, by their start or their end. (The writer puts the end of an empty one
+ *  before its start.) */
+class Bookmarks {
+  private readonly byId = new Map<string, number>();
+  constructor(root: XmlEl, prefix: string) {
+    const walk = (n: XmlEl): void => {
+      for (const c of elsOf(n)) {
+        const name = c.tagName === "w:bookmarkStart" ? attrOf(c, "w:name") : undefined;
+        if (name?.startsWith(prefix)) this.byId.set(attrOf(c, "w:id") ?? "", Number(name.slice(prefix.length)));
+        else walk(c);
+      }
+    };
+    walk(root);
+  }
+  get found(): Set<number> {
+    return new Set(this.byId.values());
+  }
+  number(n: XmlEl): number | undefined {
+    return n.tagName === "w:bookmarkStart" || n.tagName === "w:bookmarkEnd" ? this.byId.get(attrOf(n, "w:id") ?? "") : undefined;
+  }
+}
+
+interface Look { from: number; rPr: XmlEl | undefined }
+/** The run properties in each stretch whose formatting changed, by where in it they begin. */
+function formattingIn(root: XmlEl, marks: Mark[], prefix: string): Map<number, Look[]> {
+  const out = new Map<number, Look[]>();
+  const open = new Map<number, number>();
+  const ours = new Bookmarks(root, prefix);
+  const walk = (n: XmlEl): void => {
+    for (const c of elsOf(n)) {
+      const k = ours.number(c);
+      if (k !== undefined && marks[k]!.kind === "format") {
+        if (c.tagName === "w:bookmarkStart") (open.set(k, 0), out.set(k, []));
+        else open.delete(k);
+      } else if (c.tagName === "w:r") {
+        for (const [f, from] of open) {
+          out.get(f)!.push({ from, rPr: child(c, "w:rPr") });
+          open.set(f, from + lengthOfRun(c));
+        }
+      } else walk(c);
+    }
+  };
+  walk(root);
+  return out;
+}
+
+class Marker {
+  private readonly ours: Bookmarks;
+  private readonly begun = new Set<number>();
+  private readonly open = new Set<number>();
+  private readonly done = new Map<number, number>();
+  /** Far from the ids of bookmarks, with which it shares its numbers. */
+  private nextId = 1_000_000;
+  /** Whether text has more than one formatting change, of which Word can only show one. */
+  overlaps = false;
+
+  constructor(private readonly body: XmlEl, private readonly marks: Mark[], private readonly prefix: string, private readonly looks: Map<number, Look[]>, private readonly comments: Comments) {
+    this.ours = new Bookmarks(body, prefix);
+  }
+
+  get found(): Set<number> {
+    return this.ours.found;
+  }
+  run(): void {
+    this.body.children = this.blocks(this.body.children);
+  }
+
+  private by(m: Mark): Record<string, string> {
+    return { "w:id": String(this.nextId++), "w:author": userDisplayName(m.author), ...(m.at > 0 ? { "w:date": wordDate(m.at) } : {}) };
+  }
+  private active(kind: Kind): number | undefined {
+    for (const n of this.open) if (this.marks[n]!.kind === kind) return n;
+    return undefined;
+  }
+
+  private bookmark(node: XmlEl, n: number, points: Mark[]): XmlChild[] {
+    const m = this.marks[n]!;
+    const starts = node.tagName === "w:bookmarkStart";
+    if (m.kind === "comment") {
+      if (!starts) return this.begun.has(n) ? this.comments.end(m.thread!) : [];
+      this.begun.add(n);
+      const { start, end } = m.thread!.anchor;
+      const point = start.blockId === end.blockId && start.offset === end.offset;
+      return [...this.comments.start(m.thread!), ...(point ? this.comments.end(m.thread!) : [])];
+    }
+    if (m.kind === "ins" || m.kind === "del" || m.kind === "format") {
+      if (starts) this.open.add(n);
+      else this.open.delete(n);
+    } else if (starts) points.push(m);
+    return [];
+  }
+
+  private blocks(nodes: XmlChild[]): XmlChild[] {
+    return nodes.flatMap((node): XmlChild[] => {
+      if (!isEl(node)) return [node];
+      const n = this.ours.number(node);
+      if (n !== undefined) return this.bookmark(node, n, []);
+      if (node.tagName === "w:p") this.paragraph(node);
+      else if (node.tagName === "w:tbl") this.table(node);
+      else if (node.tagName === "w:sdt" || node.tagName === "w:sdtContent") node.children = this.blocks(node.children);
+      return [node];
+    });
+  }
+
+  private paragraph(p: XmlEl, row?: Mark): void {
+    const points: Mark[] = [];
+    p.children = this.inlines(p.children, points, row);
+    const came = row?.kind.endsWith("Ins") ? row : points.find((m) => m.kind === "joinIns");
+    const went = row?.kind.endsWith("Del") ? row : points.find((m) => m.kind === "joinDel");
+    if (!came && !went) return;
+    let pPr = child(p, "w:pPr");
+    if (!pPr) p.children.unshift((pPr = make("w:pPr")));
+    let rPr = child(pPr, "w:rPr");
+    if (!rPr) {
+      rPr = make("w:rPr");
+      const after = pPr.children.findIndex((c) => isEl(c) && (c.tagName === "w:sectPr" || c.tagName === "w:pPrChange"));
+      pPr.children.splice(after < 0 ? pPr.children.length : after, 0, rPr);
+    }
+    rPr.children.unshift(...(came ? [make("w:ins", this.by(came))] : []), ...(went ? [make("w:del", this.by(went))] : []));
+  }
+
+  private inlines(nodes: XmlChild[], points: Mark[], row: Mark | undefined): XmlChild[] {
+    const out: XmlChild[] = [];
+    for (const node of nodes) {
+      const n = isEl(node) ? this.ours.number(node) : undefined;
+      if (n !== undefined) out.push(...this.bookmark(node as XmlEl, n, points));
+      else if (isEl(node) && node.tagName === "w:r") this.text(node, out, row);
+      else {
+        if (isEl(node) && ["w:hyperlink", "w:fldSimple", "w:smartTag"].includes(node.tagName)) node.children = this.inlines(node.children, points, row);
+        out.push(node);
+      }
+    }
+    return out;
+  }
+
+  /** Add a run, in what says that it came or went. */
+  private text(r: XmlEl, out: XmlChild[], row: Mark | undefined): void {
+    for (const n of this.open) {
+      if (this.marks[n]!.kind !== "format") continue;
+      const from = this.done.get(n) ?? 0;
+      this.done.set(n, from + lengthOfRun(r));
+      const look = this.looks.get(n)?.filter((l) => l.from <= from).at(-1);
+      let rPr = child(r, "w:rPr");
+      if (!rPr) r.children.unshift((rPr = make("w:rPr")));
+      if (child(rPr, "w:rPrChange")) this.overlaps = true;
+      else rPr.children.push(make("w:rPrChange", this.by(this.marks[n]!), [make("w:rPr", {}, look?.rPr ? [...look.rPr.children] : [])]));
+    }
+    const [came, went] = [this.active("ins"), this.active("del")].map((n) => (n === undefined ? undefined : this.marks[n]));
+    const [ins, del] = [row?.kind.endsWith("Ins") ? row : came, row?.kind.endsWith("Del") ? row : went];
+    if (del) for (const c of elsOf(r)) c.tagName = { "w:t": "w:delText", "w:instrText": "w:delInstrText" }[c.tagName] ?? c.tagName;
+    let into = out;
+    for (const [tag, m] of [["w:ins", ins], ["w:del", del]] as const) {
+      if (!m) continue;
+      const last = into.at(-1);
+      let box = last !== undefined && isEl(last) && last.tagName === tag && this.boxes.get(last) === m ? last : undefined;
+      if (!box) {
+        into.push((box = make(tag, this.by(m))));
+        this.boxes.set(box, m);
+      }
+      into = box.children;
+    }
+    into.push(r);
+  }
+  private readonly boxes = new WeakMap<XmlEl, Mark>();
+
+  private table(tbl: XmlEl): void {
+    let whole: Mark | undefined;
+    for (const tr of elsOf(tbl).filter((c) => c.tagName === "w:tr")) {
+      const row = whole ?? this.markOfRow(tr);
+      if (row?.kind.startsWith("table")) whole = row;
+      for (const tc of elsOf(tr).filter((c) => c.tagName === "w:tc")) {
+        if (row) this.everything(tc, row);
+        else tc.children = this.blocks(tc.children);
+      }
+      if (!row) continue;
+      let trPr = child(tr, "w:trPr");
+      if (!trPr) {
+        trPr = make("w:trPr");
+        const first = tr.children.findIndex((c) => isEl(c) && c.tagName !== "w:tblPrEx");
+        tr.children.splice(first < 0 ? 0 : first, 0, trPr);
+      }
+      trPr.children.push(make(row.kind.endsWith("Ins") ? "w:ins" : "w:del", this.by(row)));
+    }
+  }
+  private everything(n: XmlEl, row: Mark): void {
+    n.children = n.children.flatMap((c): XmlChild[] => {
+      const k = isEl(c) ? this.ours.number(c) : undefined;
+      if (k !== undefined) return this.bookmark(c as XmlEl, k, []);
+      if (isEl(c) && c.tagName === "w:p") this.paragraph(c, row);
+      else if (isEl(c)) this.everything(c, row);
+      return [c];
+    });
+  }
+  /** Whether the row, or the table that begins with it, came or went. */
+  private markOfRow(tr: XmlEl): Mark | undefined {
+    const look = (n: XmlEl): Mark | undefined => {
+      for (const c of elsOf(n)) {
+        if (c.tagName === "w:tbl") continue; // has rows of its own
+        const name = c.tagName === "w:bookmarkStart" ? attrOf(c, "w:name") : undefined;
+        const m = name?.startsWith(this.prefix) ? this.marks[Number(name.slice(this.prefix.length))] : look(c);
+        if (m && /^(?:row|table)/.test(m.kind)) return m;
+      }
+      return undefined;
+    };
+    return look(tr);
+  }
+}
+
+const wordDate = (ms: number): string => new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
+
+// ---- comments -------------------------------------------------------------------------------
+
+const NS = {
+  "xmlns:w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+  "xmlns:w14": "http://schemas.microsoft.com/office/word/2010/wordml",
+  "xmlns:w15": "http://schemas.microsoft.com/office/word/2012/wordml",
+  "xmlns:mc": "http://schemas.openxmlformats.org/markup-compatibility/2006",
+  "mc:Ignorable": "w14 w15",
+};
+const REL_BASE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const FILES = [
+  { file: "comments.xml", type: `${REL_BASE}/comments`, content: "application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml" },
+  { file: "commentsExtended.xml", type: "http://schemas.microsoft.com/office/2011/relationships/commentsExtended", content: "application/vnd.openxmlformats-officedocument.wordprocessingml.commentsExtended+xml" },
+];
+
+class Comments {
+  private readonly threads = new Map<CommentThread, number[]>();
+  private readonly items: XmlEl[] = [];
+  private readonly extended: XmlEl[] = [];
+
+  start(t: CommentThread): XmlEl[] {
+    if (!this.threads.has(t)) this.add(t);
+    return this.threads.get(t)!.map((id) => make("w:commentRangeStart", { "w:id": String(id) }));
+  }
+  end(t: CommentThread): XmlEl[] {
+    return (this.threads.get(t) ?? []).flatMap((id) => [make("w:commentRangeEnd", { "w:id": String(id) }), make("w:r", {}, [make("w:commentReference", { "w:id": String(id) })])]);
+  }
+
+  private add(t: CommentThread): void {
+    let parent: string | undefined;
+    this.threads.set(t, t.comments.map((c) => {
+      const id = this.items.length;
+      // The last paragraph's id stands for the comment. It has to be below 0x80000000.
+      const paraId = (0x70000000 + id).toString(16).toUpperCase();
+      const lines: XmlEl[][] = [[]];
+      for (const run of c.body) {
+        for (const [i, text] of run.text.split("\n").entries()) {
+          if (i > 0) lines.push([]);
+          const look = ([["w:b", run.style.bold], ["w:i", run.style.italic], ["w:strike", run.style.strikethrough]] as const).filter(([, on]) => on).map(([tag]) => make(tag));
+          if (run.style.underline) look.push(make("w:u", { "w:val": "single" }));
+          if (text) lines.at(-1)!.push(make("w:r", {}, [...(look.length ? [make("w:rPr", {}, look)] : []), make("w:t", { "xml:space": "preserve" }, [text])]));
+        }
+      }
+      const name = userDisplayName(c.author);
+      this.items.push(make("w:comment", {
+        "w:id": String(id), "w:author": name, ...(c.createdAt > 0 ? { "w:date": wordDate(c.createdAt) } : {}),
+        "w:initials": name.split(/\s+/).map((w) => w[0] ?? "").join("").slice(0, 9).toUpperCase(),
+      }, lines.map((runs, i) => make("w:p", i === lines.length - 1 ? { "w14:paraId": paraId } : {}, runs))));
+      this.extended.push(make("w15:commentEx", { "w15:paraId": paraId, ...(parent ? { "w15:paraIdParent": parent } : {}), "w15:done": t.status === "resolved" ? "1" : "0" }));
+      parent ??= paraId;
+      return id;
+    }));
+  }
+
+  write(parts: Record<string, Uint8Array>): void {
+    if (this.items.length === 0) return;
+    const part = (tag: string, children: XmlEl[]): Uint8Array =>
+      strToU8(writePart(make("", {}, [make("?xml", { version: "1.0", encoding: "UTF-8", standalone: "yes" }), "\n", make(tag, NS, children)])));
+    parts["word/comments.xml"] = part("w:comments", this.items);
+    parts["word/commentsExtended.xml"] = part("w15:commentsEx", this.extended);
+    const change = (name: string, tag: string, add: (root: XmlEl) => void): void => {
+      const root = parsePart(strFromU8(parts[name]!), name);
+      add(child(root, tag)!);
+      parts[name] = strToU8(writePart(root));
+    };
+    change("[Content_Types].xml", "Types", (types) => {
+      for (const f of FILES) types.children.push(make("Override", { PartName: `/word/${f.file}`, ContentType: f.content }));
+    });
+    change("word/_rels/document.xml.rels", "Relationships", (rels) => {
+      for (const f of FILES) rels.children.push(make("Relationship", { Id: `rIdReview${FILES.indexOf(f)}`, Type: f.type, Target: f.file }));
+    });
+  }
+}
+
+// The rest of what the package's export entry offers.
+export type { CjkExportConfig } from "../../export/pipeline";
+export type * from "../../export/types";

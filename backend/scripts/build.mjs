@@ -1,7 +1,7 @@
 // Builds the published package: dist/index.js, dist/cli.js and one self-contained
 // dist/index.d.ts. @cw/shared is private, so it is bundled into all three; everything
 // else stays a dependency.
-import { chmod, readFile, rm } from "node:fs/promises";
+import { chmod, copyFile, readFile, rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { rollup } from "rollup";
@@ -26,6 +26,7 @@ await build({
   alias: { "@cw/shared": "../shared/src/index.ts" },
 });
 await chmod("dist/cli.js", 0o755);
+await copyFile("src/isolate/worker.mjs", "dist/worker.mjs");
 
 const types = await rollup({
   input: "src/index.ts",

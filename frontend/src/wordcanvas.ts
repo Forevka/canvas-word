@@ -9,7 +9,7 @@
 // events fire; when omitted, the editor runs fully offline. Multiple WordCanvas
 // instances can coexist on one page (class-scoped chrome, per-instance runtime).
 
-import type { AgentToolsOptions, EditMode, EditorHandle, FieldResolver, Participant, SaveEvent, SaveFormat, SaveHandler, WordCanvasEvent, WordCanvasRuntime, WordCanvasViewOptions } from "./app/runtime";
+import type { AgentToolsOptions, EditMode, EditorHandle, ExportDocxOptions, FieldResolver, Participant, SaveEvent, SaveFormat, SaveHandler, WordCanvasEvent, WordCanvasRuntime, WordCanvasViewOptions } from "./app/runtime";
 import type { ChildContent, ChildDocument, ChildEditorHandle, ChildRenderOptions, FieldResolveRequest, FieldResult } from "./index";
 import type { Document, Fragment, ReviewLayer, UserInfo } from "@cw/shared";
 import type { ChromePreset, CjkConfig, ContextToolbarSpec, CustomFontDef, CustomFontFaces, DefaultStyleOverrides, EditorBehavior, EditorTheme, FloatingToolbarButtonSpec, FloatingToolbarConfig, FloatingToolbarItem, FloatingToolbarOptions, FontsConfig, ToolbarContext } from "./config";
@@ -346,11 +346,13 @@ export class WordCanvas {
     return (await this.ready).openDocx(file);
   }
 
-  /** Export the current document to a .docx Blob — track changes baked to the
-   *  original baseline, exactly like the toolbar's Export. Wire it to your own
-   *  Save button and POST it anywhere. Resolves once the editor is ready. */
-  async exportDocx(): Promise<Blob> {
-    return (await this.ready).exportDocx();
+  /** Export the current document to a .docx Blob. `tracked` says what becomes of
+   *  suggestions: "reject" (the default) gives the original without them, "accept" the text
+   *  with all of them, and "keep" writes them and the comments as Word's own tracked changes
+   *  and comments, as the toolbar's Export does. Wire it to your own Save button and POST it
+   *  anywhere. Resolves once the editor is ready. */
+  async exportDocx(options?: ExportDocxOptions): Promise<Blob> {
+    return (await this.ready).exportDocx(options);
   }
 
   /** Export the current document to a PDF Blob (see `exportDocx`). */

@@ -11,3 +11,4 @@ export * from "./serialize";
 export * from "./resolve";
 export * from "./bake";
 export * from "./rehydrate";
+export * from "./images";

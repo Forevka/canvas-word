@@ -3,12 +3,13 @@
 // another namespace, and one whose role is too weak.
 import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
-import { mediaIdForBytes, serializeDocument, WS_CLOSE, WS_MSG, type Change, type Document, type Op, type Paragraph, type ReviewOpEnvelope } from "@cw/shared";
+import { blankDocument, mediaIdForBytes, serializeDocument, WS_CLOSE, WS_MSG, type Change, type Document, type Op, type Paragraph, type ReviewOpEnvelope } from "@cw/shared";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { createApp } from "../app";
 import type { ServerEvent } from "../events";
 import { AdminAuth, adminFromEnv } from "../admin/auth";
+import { files } from "../isolate/pool";
 import { MemoryChangeStore } from "../store/memoryStore";
 import type { Principal } from "./access";
 import { newApiToken } from "./apiToken";
@@ -600,9 +601,29 @@ describe("an internal failure", () => {
   it("is not explained to the client", async () => {
     const mem = new MemoryChangeStore();
     mem.hasDocument = async () => { throw new Error("relation \"secret_table\" does not exist"); };
-    const { app } = await createApp(mem, { authorize: null });
+    const told: string[] = [];
+    const { app } = await createApp(mem, { authorize: null, onError: (e, where) => (told.push(`${where}: ${(e as Error).message}`), undefined) });
     const res = await app.inject({ url: `/docs/${randomUUID()}` });
     expect([res.statusCode, res.json()]).toEqual([500, { error: "internal error" }]);
+    expect(told).toEqual(['GET /docs/:id failed: relation "secret_table" does not exist']);
+    await app.close();
+  });
+
+  it("while a file is stored is ours, not the file's, and a host whose error tracking fails doesn't make it worse", async () => {
+    const mem = new MemoryChangeStore();
+    mem.scoped = () => mem;
+    mem.createDocument = async () => { throw new Error("disk full"); };
+    const { token, tokenHash, prefix } = newApiToken();
+    await mem.createApiToken({ name: "k", tokenHash, prefix });
+    const told: string[] = [];
+    const { app } = await createApp(mem, { authorize: null, onError: async (e) => { told.push((e as Error).message); throw new Error("tracker offline"); } });
+    const upload = async (payload: Buffer) => app.inject({ method: "POST", url: "/upload", headers: { "content-type": "application/octet-stream", "x-api-key": token }, payload });
+    expect((await upload(Buffer.from("no document"))).statusCode).toBe(400);
+    expect(told).toEqual([]);
+    const docx = Buffer.from(await files.export({ doc: blankDocument(), format: "docx", images: {}, fonts: undefined }));
+    const res = await upload(docx);
+    expect([res.statusCode, res.json(), told]).toEqual([500, { error: "internal error" }, ["disk full"]]);
+    await new Promise((r) => setTimeout(r, 20)); // an unhandled rejection would fail the test
     await app.close();
   });
 });

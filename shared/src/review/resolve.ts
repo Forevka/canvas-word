@@ -9,9 +9,10 @@
 // acceptAll/rejectAll fold back-to-front in document order so earlier anchors
 // stay valid as later ranges collapse — one Transaction, one undo step.
 
-import { applyOp, applyStylePatchToRuns, containerOf, type Op } from "../model/ops";
-import type { Document } from "../model/document";
-import { blockById, blockIndexOf } from "../model/text";
+import { applyOp, applyStylePatchToRuns, containerOf, tableById, type Op } from "../model/ops";
+import { completeOp } from "../shareOps";
+import type { Block, Document } from "../model/document";
+import { blockById, blockIndexOf, containerListOf, locateParagraph } from "../model/text";
 import type { ReviewLayer, Suggestion } from "./model";
 import { applyReviewOp, type ReviewOp } from "./ops";
 import { rebaseReview } from "./rebase";
@@ -36,7 +37,64 @@ function formatRejectOp(doc: Document, s: Suggestion): Op[] {
   if (!s.inverse || start.blockId !== end.blockId || start.offset >= end.offset) return [];
   const block = blockById(doc, start.blockId);
   if (!block) return [];
-  return [{ type: "setRuns", blockId: block.id, runs: applyStylePatchToRuns(block.runs, start.offset, end.offset, s.inverse) }];
+  const inverse = { ...s.inverse, ...Object.fromEntries((s.inverseUnset ?? []).map((k) => [k, undefined])) };
+  return [{ type: "setRuns", blockId: block.id, runs: applyStylePatchToRuns(block.runs, start.offset, end.offset, inverse) }];
+}
+
+/** The paragraphs next to one another that a paragraph is among: a container's, a cell's, a
+ *  note's or a text box's. */
+function blocksAround(doc: Document, blockId: string): readonly Block[] {
+  const loc = locateParagraph(doc, blockId);
+  if (!loc) return [];
+  switch (loc.kind) {
+    case "top": return doc.blocks;
+    case "band": return containerListOf(doc, loc.band);
+    case "footnote": return doc.footnotes?.[loc.noteId] ?? [];
+    case "endnote": return doc.endnotes?.[loc.noteId] ?? [];
+    case "cell": {
+      const table = containerListOf(doc, loc.where)[loc.bi];
+      return table?.kind === "table" ? (table.rows[loc.ri]?.cells[loc.ci]?.blocks ?? []) : [];
+    }
+    case "shape": {
+      const shape = containerListOf(doc, loc.where)[loc.bi];
+      return shape?.kind === "shape" ? (shape.text?.blocks ?? []) : [];
+    }
+  }
+}
+
+const paragraphIds = (blocks: readonly Block[]): string[] =>
+  blocks.flatMap((b) => (b.kind === "paragraph" ? [b.id] : b.kind === "table" ? b.rows.flatMap((r) => r.cells.flatMap((c) => paragraphIds(c.blocks))) : []));
+
+/** What undoes a change of the structure in this document. The stored inverse says it for the
+ *  document as it was right after the change; since then something else may stand at that
+ *  place. So what came is looked up by what it is, and if it is gone there is nothing to do. */
+export function structuralRejectOps(doc: Document, s: Suggestion): Op[] {
+  if (!s.structural) return [];
+  const { op, inverse, seam } = s.structural;
+  let ops: Op[] = [inverse];
+  if (op.type === "mergeParagraphs" && inverse.type === "splitParagraph") {
+    // Divide it where it was joined, even if the text before that has changed.
+    if (seam && s.anchor.start.blockId === inverse.at.blockId) ops = [{ ...inverse, at: s.anchor.start }];
+  } else if (op.type === "splitParagraph") {
+    // Join what the break has made with whatever is before it now.
+    const around = blocksAround(doc, op.newBlockId);
+    const before = around[around.findIndex((b) => b.id === op.newBlockId) - 1];
+    ops = before?.kind === "paragraph" ? [completeOp(doc, { type: "mergeParagraphs", firstBlockId: before.id })] : [];
+  } else if (op.type === "insertTableRow" && inverse.type === "removeTableRow") {
+    const ids = new Set(op.row.cells.flatMap((c) => paragraphIds(c.blocks)));
+    const table = tableById(doc, op.tableId);
+    const rowIndex = table?.rows.findIndex((r) => r.cells.some((c) => paragraphIds(c.blocks).some((id) => ids.has(id)))) ?? -1;
+    ops = rowIndex >= 0 ? [{ ...inverse, rowIndex }] : [];
+  } else if (op.type === "removeTableRow" && inverse.type === "insertTableRow") {
+    const rows = tableById(doc, op.tableId)?.rows.length ?? 0;
+    ops = [{ ...inverse, rowIndex: Math.min(inverse.rowIndex, rows) }];
+  }
+  try {
+    ops.reduce((d, o) => applyOp(d, o).doc, doc);
+    return ops;
+  } catch {
+    return []; // what it was about is gone
+  }
 }
 
 const drop = (id: string): ReviewOp => ({ type: "removeSuggestion", id });
@@ -54,8 +112,7 @@ export function rejectSuggestion(doc: Document, review: ReviewLayer, id: string)
   if (!s) return null;
   if (s.kind === "insert") return { ops: deleteAnchorOp(s), reviewOps: [drop(id)] };
   if (s.kind === "format") return { ops: formatRejectOp(doc, s), reviewOps: [drop(id)] };
-  // structural reject re-applies the exact inverse captured at intercept time.
-  if (s.kind === "structural") return { ops: s.structural ? [s.structural.inverse] : [], reviewOps: [drop(id)] };
+  if (s.kind === "structural") return { ops: structuralRejectOps(doc, s), reviewOps: [drop(id)] };
   return { ops: [], reviewOps: [drop(id)] }; // delete → keep text, drop record
 }
 
@@ -72,6 +129,9 @@ function orderKey(doc: Document, s: Suggestion): number {
   return bi * 1e7 + s.anchor.start.offset;
 }
 
+/** When a structural change was made, to unwind them in reverse. */
+export const madeAt = (s: Suggestion): number => s.structural?.order ?? s.createdAt;
+
 function resolveAll(
   doc: Document,
   review: ReviewLayer,
@@ -82,7 +142,7 @@ function resolveAll(
   // unwind in reverse creation order — exactly like undo. Doing them before the
   // text records keeps block indices/identities the text anchors reference valid
   // (a structural reject can re-add or remove whole blocks).
-  const structural = review.suggestions.filter((s) => s.kind === "structural").sort((a, b) => b.createdAt - a.createdAt);
+  const structural = review.suggestions.filter((s) => s.kind === "structural").sort((a, b) => madeAt(b) - madeAt(a));
   // TEXT records back-to-front in document order so earlier ranges stay valid as
   // later ones collapse.
   const text = review.suggestions.filter((s) => s.kind !== "structural").sort((a, b) => orderKey(doc, b) - orderKey(doc, a));

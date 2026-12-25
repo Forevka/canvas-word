@@ -26,6 +26,14 @@ const sug = (id: string, s: number, e: number, blockId = "p"): Suggestion => ({
 const layerWith = (...ss: Suggestion[]): ReviewLayer => ({ ...emptyReview("d"), suggestions: ss });
 
 describe("mapReviewAnchors — anchors travel with edits", () => {
+  it("a range that ends where its paragraph is divided stays in the first half", () => {
+    const res = applyOp(docOf(para("p", "hello world")), { type: "splitParagraph", at: pos("p", 5), newBlockId: "q" });
+    const [ends, begins, spans] = mapReviewAnchors(layerWith(sug("a", 0, 5), sug("b", 5, 8), sug("c", 3, 8)), res.mapPosition).suggestions;
+    expect(ends!.anchor).toEqual({ start: pos("p", 0), end: pos("p", 5) });
+    expect(begins!.anchor).toEqual({ start: pos("q", 0), end: pos("q", 3) });
+    expect(spans!.anchor).toEqual({ start: pos("p", 3), end: pos("q", 3) });
+  });
+
   it("insert before the anchor shifts it right", () => {
     const doc = docOf(para("p", "hello world"));
     const res = applyOp(doc, { type: "insertText", at: pos("p", 0), text: "XX" });

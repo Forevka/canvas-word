@@ -437,13 +437,16 @@ w:footnotePr / w:endnotePr (numFmt/start/restart/pos) ❌
 
 ```
 w:bookmarkStart / w:bookmarkEnd ......... ✅ block + inline (offsets); _GoBack/_Toc filtered
-w:ins (tracked insertion) ............... ⚠️ content kept; @author/@date metadata dropped
-w:del (tracked deletion) ................ ⚠️ deleted text removed (content dropped)
-w:moveFrom / w:moveTo ................... 🚫 tracked moves not modeled
-w:comment* / w:commentRange* ............ 🚫 comments not imported
+w:ins / w:del (text) .................... ✅ suggestions with author and date, both ways ¹
+w:ins / w:del (paragraph mark, line break) ✅ structural suggestions ¹
+w:ins / w:del (table row, whole table) .. ✅ structural suggestions ¹
+w:rPrChange (run formatting) ............ ✅ format suggestions ¹
+w:moveFrom / w:moveTo ................... ⚠️ a deletion and an insertion; the link between them is lost ¹
+w:comment* / w:commentRange* ............ ✅ threads with replies and resolved state, both ways ¹
+w:pPrChange / w:tblPrChange / w:sectPrChange … ⚠️ accepted, with a warning
+w:cellIns / w:cellDel / w:cellMerge ..... ⚠️ accepted, with a warning
 w:smartTag .............................. ⚠️ unwrapped
 w:proofErr .............................. ⚠️ ignored
-w:rPrChange/w:pPrChange/w:tblPrChange … . 🚫 revision marks not modeled
 ```
 
 ---
@@ -474,7 +477,13 @@ webSettings.xml / fontTable.xml ......... ❌
   `@w:space`). Line styles collapse to single/double/dashed/dotted (thick/wave/3-D → plain single).
 - **Shading** (`decodeShdFill`) reads `@w:fill` (+ `@w:val`/`@w:color` for pattern approximation);
   other pattern types are approximated by color or cleared.
-- **Intentionally out of scope** (never imported): comments, tracked-change metadata & moves, OLE
+- ¹ **Tracked changes and comments** go through an adapter around the importer and the writer
+  (`frontend/src/review/ooxml`), in the body and its tables. In headers, footers and notes changes are accepted, with a
+  warning. Images inside a tracked change are accepted too: added ones stay, removed ones go
+  (but not those in a removed table row, which come back with it). On the way out, changes in paragraphs with content controls and in
+  generated tables of contents are left out, with a warning. `importDocx(file)` without `{ tracked: true }` accepts all
+  changes and leaves comments out.
+- **Intentionally out of scope** (never imported): OLE
   objects, the VML drawing canvas / grouped / WordArt shapes (legacy VML **preset shapes & text
   boxes** *are* imported read-only — issue #218), charts, glossary document, custom XML,
   `docProps` metadata, footnote/endnote numbering properties.

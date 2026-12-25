@@ -3,7 +3,7 @@
 // non-typing transaction (Word behavior). Transient (IME preview) transactions
 // never reach this module.
 
-import { mapPositionThrough, mapReviewOpAnchors, transformBoth, type Op } from "@cw/shared";
+import { mapPositionThrough, mappersOf, mapReviewOpAnchors, transformBoth, type Op } from "@cw/shared";
 import type { DocSelection } from "@cw/shared";
 import type { ReviewOp } from "@cw/shared";
 import type { TransactionOrigin } from "./state";
@@ -106,7 +106,7 @@ export class UndoManager {
     const entry = this.undoStack.pop();
     if (!entry) return null;
     const [inverseOps, below] = this.settle(this.undoStack, entry, entry.inverseOps);
-    const reviewInverses = entry.reviewInverses?.map((op) => mapReviewOpAnchors(op, (p) => mapPositionThrough(p, below)));
+    const reviewInverses = entry.reviewInverses?.map((op) => mapReviewOpAnchors(op, ...mappersOf(below)));
     const now: UndoEntry = {
       ...entry,
       inverseOps,
@@ -122,7 +122,7 @@ export class UndoManager {
     const entry = this.redoStack.pop();
     if (!entry) return null;
     const [ops, below] = this.settle(this.redoStack, entry, entry.ops);
-    const reviewOps = entry.reviewOps?.map((op) => mapReviewOpAnchors(op, (p) => mapPositionThrough(p, below)));
+    const reviewOps = entry.reviewOps?.map((op) => mapReviewOpAnchors(op, ...mappersOf(below)));
     const now: UndoEntry = {
       ...entry,
       ops,

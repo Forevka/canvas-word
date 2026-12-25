@@ -47,10 +47,12 @@ export function runImport(
   const contentTypes = archive.text("[Content_Types].xml");
   const mainPart =
     (contentTypes !== undefined ? findMainDocumentPart(contentTypes) : undefined) ?? "word/document.xml";
-  const documentXml = archive.text(mainPart);
-  if (documentXml === undefined) {
+  const stored = archive.text(mainPart);
+  if (stored === undefined) {
     throw new ImportError("NO_DOCUMENT_PART", `Main document part "${mainPart}" not found in the archive.`);
   }
+
+  const documentXml = opts?.rewrite?.(mainPart, stored) ?? stored;
 
   // Relationships locate styles/theme/header/footer/media parts; conventional
   // names are the fallback for minimal producers that skip the rels part.

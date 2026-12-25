@@ -3,7 +3,7 @@
 // content-addressed images between clients. Reuses @cw/shared serialization and the
 // session media store.
 
-import { collectMediaIds, serializeDocument, type Change, type Document, type Op, type ReviewLayer, type UserInfo } from "@cw/shared";
+import { collectMediaIds, forEachReviewImage, serializeDocument, type Change, type Document, type ImageBlock, type Op, type ReviewLayer, type UserInfo } from "@cw/shared";
 import { mediaStore, mediaUrl, rehydrateDocMedia } from "../media/store";
 import type { Backend } from "./backend";
 
@@ -115,7 +115,20 @@ export async function fetchChanges(backend: Backend, docId: string, version: num
  *  server's document at `version`. */
 export async function loadCollabReview(backend: Backend, docId: string): Promise<{ layer: ReviewLayer; version: number }> {
   const res = await backend.request(docId, `/docs/${encodeURIComponent(docId)}/review`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
-  return (await res.json()) as { layer: ReviewLayer; version: number };
+  const loaded = (await res.json()) as { layer: ReviewLayer; version: number };
+  // Rejecting a deletion brings its images back, so they are needed too.
+  const missing = new Set<string>();
+  const fill = (img: ImageBlock): void => {
+    if (img.src !== "" && !img.src.startsWith("blob:")) return;
+    img.src = img.externalSrc ?? (img.mediaId && mediaUrl(img.mediaId)) ?? "";
+    if (!img.src && img.mediaId) missing.add(img.mediaId);
+  };
+  forEachReviewImage(loaded.layer, fill);
+  if (missing.size > 0) {
+    await downloadMedia(backend, docId, [...missing]);
+    forEachReviewImage(loaded.layer, fill);
+  }
+  return loaded;
 }
 
 // ---- images inside ops --------------------------------------------------------

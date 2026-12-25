@@ -116,6 +116,12 @@ export type WordCanvasEvent =
   | { type: "custom"; name: string; payload?: unknown };
 
 /** Handle the editor app exposes back to the WordCanvas wrapper. */
+/** What an export does with suggestions: see EditorHandle.exportDocx. */
+export type TrackedExport = "reject" | "accept" | "keep";
+export interface ExportDocxOptions {
+  tracked?: TrackedExport;
+}
+
 export interface EditorHandle {
   getDocument(): Document;
   /** Create a child document sharing this editor's live styles/fonts/theme (see
@@ -128,9 +134,11 @@ export interface EditorHandle {
   setDocument(doc: Document): void;
   /** Open a .docx (auto-publishes when online); resolves when loaded. */
   openDocx(file: File | ArrayBuffer): Promise<void>;
-  /** Export the current document to a .docx Blob (track changes baked to the
-   *  original baseline, matching the toolbar's Export). For a custom Save button. */
-  exportDocx(): Promise<Blob>;
+  /** Export the current document to a .docx Blob. `tracked` says what becomes of
+   *  suggestions: "reject" (the default) gives the original without them, "accept" the text
+   *  with all of them, and "keep" writes them and the comments as Word's own tracked changes
+   *  and comments, as the toolbar's Export does. For a custom Save button. */
+  exportDocx(options?: ExportDocxOptions): Promise<Blob>;
   /** Export the current document to a PDF Blob. */
   exportPdf(): Promise<Blob>;
   /** Publish the current document and resolve its shareable link (online only). */

@@ -33,6 +33,15 @@ describe("rehydrateReview — fast-forward anchors to head", () => {
     expect(layer.baseVersion).toBe(1);
   });
 
+  it("drops a suggestion whose text was cut off by a new paragraph break and then deleted", () => {
+    const base = snap(docOf(para("p", "HelloWorld")));
+    const changes = [change(0, [{ type: "splitParagraph", at: pos(5), newBlockId: "q" }]), change(1, [{ type: "deleteRange", blockId: "p", start: 0, end: 5 }])];
+    const s = env({ type: "addSuggestion", s: sug("s1", 0, 5) }, 0);
+    expect(rehydrateReview("d", base, 0, changes, [s]).suggestions).toEqual([]);
+    const checkpoint = { layer: rehydrateReview("d", base, 0, [], [s]), version: 0 };
+    expect(rehydrateReview("d", base, 0, changes, [], checkpoint).suggestions).toEqual([]);
+  });
+
   it("leaves an anchor authored AFTER the edit untouched", () => {
     const base = snap(docOf(para("p", "Hello world")));
     const changes = [change(0, [{ type: "insertText", at: pos(0), text: "XX" }])];

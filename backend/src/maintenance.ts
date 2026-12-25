@@ -45,11 +45,11 @@ export async function runMaintenance({ store, bcast, emit }: Pick<AppContext, "s
 }
 
 /** Clean up now and every few hours. Returns a function that stops it. */
-export function startMaintenance(ctx: Pick<AppContext, "store" | "bcast" | "emit">, opts: MaintenanceOptions = {}): () => void {
+export function startMaintenance(ctx: Pick<AppContext, "store" | "bcast" | "emit" | "report">, opts: MaintenanceOptions = {}): () => void {
   const run = (): void =>
     void runMaintenance(ctx, opts).then(
       (n) => n > 0 && console.log(`[cw-server] deleted ${n} document(s) past their time`),
-      (e: unknown) => console.error("[cw-server] maintenance failed", e),
+      (e: unknown) => ctx.report("maintenance failed", e),
     );
   run();
   const timer = setInterval(run, opts.everyMs ?? 6 * 60 * 60 * 1000);

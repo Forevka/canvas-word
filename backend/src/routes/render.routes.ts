@@ -9,6 +9,7 @@ import type { FastifyInstance } from "fastify";
 import { DOCX_MIME, PDF_MIME, type TocOptions } from "@cw/shared";
 import type { ResolvedFontsConfig } from "@forevka/wordcanvas/export";
 import type { AppContext } from "../context";
+import { FileRefusedError } from "../isolate/pool";
 import { renderPdfFromDocx } from "../export/serverExport";
 import { FontFetchError } from "../export/fontCache";
 import { normalizeFontsConfig } from "../export/fontsConfig";
@@ -35,7 +36,7 @@ export function registerRenderRoutes(app: FastifyInstance, { access, fetch: fetc
         security: [{ ApiKeyAuth: [] }, { BearerAuth: [] }],
         consumes: ["multipart/form-data", DOCX_MIME],
         produces: [PDF_MIME],
-        response: { 200: { type: "string", format: "binary" }, 400: { $ref: "Error#" }, 401: { $ref: "Error#" } },
+        response: { 200: { type: "string", format: "binary" }, 400: { $ref: "Error#" }, 401: { $ref: "Error#" }, 413: { $ref: "Error#" }, 422: { $ref: "Error#" }, 503: { $ref: "Error#" } },
       },
     },
     async (req, reply) => {
@@ -77,8 +78,9 @@ export function registerRenderRoutes(app: FastifyInstance, { access, fetch: fetc
           .type(PDF_MIME)
           .send(Buffer.from(out));
       } catch (e) {
+        if (e instanceof FileRefusedError) return reply.code(e.statusCode).send({ error: e.message });
         if (e instanceof FontFetchError) return reply.code(400).send({ error: e.message });
-        return reply.code(400).send({ error: String(e instanceof Error ? e.message : e) });
+        throw e; // ours: a 500, and reported
       }
     },
   );

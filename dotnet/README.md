@@ -101,6 +101,22 @@ byte[] docx = doc.ExportDocx();                       // round-tripped OOXML
 Console.WriteLine($"{doc.BlockCount} blocks, {doc.MediaCount} images, {doc.Warnings.Count} warnings");
 ```
 
+### Tracked changes and comments
+
+By default an import accepts tracked changes and leaves comments out, with a warning. Keep them to write them back:
+
+```csharp
+WordDocument doc = engine.ImportDocx(bytes, keepReview: true);
+
+byte[] same   = doc.ExportDocx(TrackedChanges.Keep, out var warnings); // Word shows the same changes and comments,
+                                                        // except what the warnings name
+byte[] final  = doc.ExportDocx(TrackedChanges.Accept);
+byte[] before = doc.ExportDocx(TrackedChanges.Reject);
+
+// Decide before editing or querying: until then the text includes what is marked as deleted.
+WordDocument clean = doc.HasReview ? doc.WithChanges(TrackedChanges.Accept) : doc;
+```
+
 ### Compose a document with the typed builder
 
 ```csharp

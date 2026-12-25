@@ -11,23 +11,23 @@ import { deserializeDocument, type SerializedDocument } from "../persist/seriali
 import type { Change } from "../change";
 import { emptyReview, type ReviewAnchor, type ReviewLayer } from "./model";
 import { applyReviewOp, type ReviewOp, type ReviewOpEnvelope } from "./ops";
-import { gcReviewLayer, mapReviewAnchors } from "./rebase";
+import { gcReviewLayer, mapReviewAnchor, mapReviewAnchorsAll } from "./rebase";
 import { tryApplyEdit } from "../replay";
 
 type Mapper = (p: DocPosition) => DocPosition;
 
-const mapAnchor = (a: ReviewAnchor, m: Mapper): ReviewAnchor => ({ start: m(a.start), end: m(a.end) });
-
-/** Map the anchors embedded in a single review op. Ops with no positional
- *  payload (removeSuggestion, addComment, setThreadStatus, …) pass through. */
-export function mapReviewOpAnchors(op: ReviewOp, m: Mapper): ReviewOp {
+/** Map the anchors embedded in a single review op through the mappers of core ops, in their
+ *  order. Ops with no positional payload (removeSuggestion, addComment, setThreadStatus, …)
+ *  pass through. */
+export function mapReviewOpAnchors(op: ReviewOp, ...ms: Mapper[]): ReviewOp {
+  const mapAnchor = (a: ReviewAnchor): ReviewAnchor => ms.reduce(mapReviewAnchor, a);
   switch (op.type) {
     case "addSuggestion":
-      return { ...op, s: { ...op.s, anchor: mapAnchor(op.s.anchor, m) } };
+      return { ...op, s: { ...op.s, anchor: mapAnchor(op.s.anchor) } };
     case "addThread":
-      return { ...op, t: { ...op.t, anchor: mapAnchor(op.t.anchor, m) } };
+      return { ...op, t: { ...op.t, anchor: mapAnchor(op.t.anchor) } };
     case "growSuggestion":
-      return { ...op, end: m(op.end) };
+      return { ...op, end: ms.reduce((p, m) => m(p), op.end) };
     default:
       return op;
   }
@@ -43,11 +43,11 @@ export function rehydrateReview(
   reviewOps: readonly ReviewOpEnvelope[],
   checkpoint?: { layer: ReviewLayer; version: number },
 ): ReviewLayer {
-  // One composed position-mapper per change, in seq order (index i = the change
+  // The position-mappers of each change's ops, in seq order (index i = the change
   // at seq baseVersion + i). Built by replaying the log over the base snapshot —
   // the same fold reconstruct() does, but capturing each op's mapPosition.
   let doc = deserializeDocument(base);
-  const mappers: Mapper[] = [];
+  const mappers: Mapper[][] = [];
   for (const ch of changes) {
     const ms: Mapper[] = [];
     for (const op of ch.ops) {
@@ -56,22 +56,18 @@ export function rehydrateReview(
       doc = res.doc;
       ms.push(res.mapPosition);
     }
-    mappers.push((p) => ms.reduce((acc, mm) => mm(acc), p));
+    mappers.push(ms);
   }
   const head = baseVersion + changes.length;
 
-  // Map a position from version D forward to head (apply changes D..head-1).
-  const forward = (D: number): Mapper => {
-    const from = Math.max(0, Math.min(D, head) - baseVersion);
-    const slice = mappers.slice(from);
-    return (p) => slice.reduce((acc, mm) => mm(acc), p);
-  };
+  // What leads from version D to head (changes D..head-1).
+  const forward = (D: number): Mapper[] => mappers.slice(Math.max(0, Math.min(D, head) - baseVersion)).flat();
 
   let layer = checkpoint
-    ? { ...mapReviewAnchors(checkpoint.layer, forward(checkpoint.version)), docId, baseVersion: head }
+    ? { ...mapReviewAnchorsAll(checkpoint.layer, forward(checkpoint.version)), docId, baseVersion: head }
     : emptyReview(docId, head);
   for (const env of reviewOps) {
-    layer = applyReviewOp(layer, mapReviewOpAnchors(env.op, forward(env.dependsOnSeq))).layer;
+    layer = applyReviewOp(layer, mapReviewOpAnchors(env.op, ...forward(env.dependsOnSeq))).layer;
   }
   // Drop suggestions whose text was removed by later edits (collapsed anchors).
   return gcReviewLayer(layer);

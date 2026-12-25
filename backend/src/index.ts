@@ -27,5 +27,6 @@ export type { ServerEvent, ServerEventListener } from "./events";
 export { isPublicAddress, publicFetch } from "./http/publicFetch";
 export { exportDoc, type ExportFormat } from "./export/serverExport";
 export { parseAndStore } from "./import/serverImport";
+export { FileRefusedError } from "./isolate/pool";
 export { WebhookDispatcher } from "./webhooks/dispatcher";
 export { PROTOCOL_VERSION, serializeDocument, WEBHOOK_EVENT, WS_CLOSE, type Document, type SerializedDocument, type UserInfo } from "@cw/shared";

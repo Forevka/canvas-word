@@ -6,6 +6,7 @@
 // so layout/PDF rendering have a DOM-free measurement context.
 
 import type { Document } from "./model.js";
+import type { ReviewLayer } from "./wordcanvas.js";
 
 export type { Document } from "./model.js";
 
@@ -73,4 +74,8 @@ export declare function runExport(
   format: ExportFormat,
   images?: ImageBytes,
   fonts?: CustomFontPayload,
+  /** Language and fallback font for Chinese, Japanese and Korean text. */
+  cjk?: { locale?: string; fallbackFont?: string; arabicFallbackFont?: string; hebrewFallbackFont?: string },
+  /** For a .docx: write these as Word's tracked changes and comments. */
+  review?: ReviewLayer,
 ): Promise<ExportResult>;

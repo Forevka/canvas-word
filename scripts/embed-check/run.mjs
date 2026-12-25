@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
+import { strToU8, zipSync } from "fflate";
 import { build } from "vite-latest";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -161,6 +162,37 @@ try {
     assert.equal(docx.magic, "PK\u0003\u0004");
     assert.equal(pdf.magic, "%PDF");
     assert(docx.size > 1000 && pdf.size > 1000);
+  });
+
+  await step("a document reviewed in Word opens with its changes and comments, and is saved with them", async () => {
+    const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+    const by = 'w:id="1" w:author="Ada Lovelace" w:date="2026-03-01T10:00:00Z"';
+    const reviewed = zipSync(Object.fromEntries(Object.entries({
+      "[Content_Types].xml": '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+      "word/document.xml": `<w:document ${W}><w:body><w:p><w:r><w:t xml:space="preserve">The </w:t></w:r><w:del ${by}><w:r><w:delText xml:space="preserve">old </w:delText></w:r></w:del><w:ins ${by}><w:r><w:t xml:space="preserve">new </w:t></w:r></w:ins><w:commentRangeStart w:id="7"/><w:r><w:t>text</w:t></w:r><w:commentRangeEnd w:id="7"/><w:r><w:commentReference w:id="7"/></w:r></w:p></w:body></w:document>`,
+      "word/comments.xml": `<w:comments ${W}><w:comment w:id="7" w:author="Bob" w:date="2026-03-02T10:00:00Z"><w:p><w:r><w:t>Really?</w:t></w:r></w:p></w:comment></w:comments>`,
+    }).map(([k, v]) => [k, strToU8(v)])));
+    const seen = await page.evaluate(async (bytes) => {
+      const host = document.getElementById("b");
+      const w = new WordCanvas({ container: host });
+      const look = async () => {
+        const [h, r] = [await w.whenReady(), await w.getReview()];
+        return { text: h.getDocument().blocks.map((b) => (b.runs ?? []).map((x) => x.text).join("")).join("|"), changes: r.suggestions.map((s) => `${s.kind} by ${s.author.lastName}`), comments: r.threads.map((t) => t.comments[0].author.firstName) };
+      };
+      const opened = [];
+      await w.openDocx(new Uint8Array(bytes).buffer);
+      opened.push(await look());
+      const files = [];
+      for (const tracked of ["keep", "accept", undefined]) files.push(await (await w.exportDocx({ tracked })).arrayBuffer());
+      for (const file of files) {
+        await w.openDocx(file);
+        opened.push(await look());
+      }
+      w.destroy();
+      return opened;
+    }, [...reviewed]);
+    const all = { text: "The old new text", changes: ["delete by Lovelace", "insert by Lovelace"], comments: ["Bob"] };
+    assert.deepEqual(seen, [all, all, { text: "The new text", changes: [], comments: [] }, { text: "The old text", changes: [], comments: [] }]);
   });
 
   await step("two editors on one page stay independent", async () => {
