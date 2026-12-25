@@ -56,8 +56,12 @@ jobs:
           refs=$(git ls-remote --tags --refs origin 'refs/tags/server-v*')
           tags=$(printf '%s\n' "$refs" | sed 's|.*refs/tags/server-v||' | grep -xE '[0-9]+\.[0-9]+\.[0-9]+' || true)
           newest=$(printf '%s\n' "$tags" "$version" | sort -V | tail -1)
-          # The image `latest` and npm's `latest` must not go back.
           [ "$newest" = "$version" ] || { echo "$newest is released already, so $version can't be" >&2; exit 1; }
+
+          # Before anything is published. The editor has a release of its own.
+          range=$(node -p 'require("./backend/package.json").dependencies["@forevka/wordcanvas"]')
+          found=$(npm view "@forevka/wordcanvas@$range" version 2>/dev/null || true)
+          [ -n "$found" ] || { echo "No @forevka/wordcanvas $range on npm yet. Once it is there, run this workflow by hand" >&2; exit 1; }
 
           commit=$GITHUB_SHA
           if printf '%s\n' "$tags" | grep -qxF "$version"; then
@@ -103,9 +107,7 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-          tags: |
-            ghcr.io/forevka/wordcanvas-server:${{ needs.version.outputs.version }}
-            ghcr.io/forevka/wordcanvas-server:latest
+          tags: ghcr.io/forevka/wordcanvas-server:${{ needs.version.outputs.version }}
 
   # A tag created with this token doesn't start the workflow a second time.
   tag:
@@ -116,20 +118,60 @@ jobs:
     permissions:
       contents: write
     steps:
-      - run: gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$COMMIT" --jq .ref
+      - run: |
+          # Somebody may have pushed it meanwhile. That is fine if it is this commit.
+          existing=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" --jq ".[] | select(.ref == \"refs/tags/$TAG\") | .ref")
+          if [ -n "$existing" ]; then existing=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$TAG" --jq .sha); fi
+          if [ -z "$existing" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$COMMIT" --jq .ref
+          else
+            [ "$existing" = "$COMMIT" ] || { echo "$TAG exists already, at $existing" >&2; exit 1; }
+          fi
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.version.outputs.create-tag }}
           COMMIT: ${{ needs.version.outputs.commit }}
 
-  # npm comes last, because a version there can't be replaced. Building is a job of its own: it
-  # runs the code of many packages, which must not be able to publish.
-  package:
+  # Not simply this version: a newer one may have overtaken it, or this may be an old run again.
+  latest:
     needs: [version, image, tag]
     # `tag` is skipped when the tag was there before.
     if: ${{ !cancelled() && needs.image.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.tag.result) }}
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: server-latest
+      cancel-in-progress: false
+    permissions:
+      packages: write
+    steps:
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - run: |
+          refs=$(git ls-remote --tags --refs "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" 'refs/tags/server-v*')
+          newest=$(printf '%s\n' "$refs" | sed 's|.*refs/tags/server-v||' | grep -xE '[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -1)
+          docker buildx imagetools create -t ghcr.io/forevka/wordcanvas-server:latest "ghcr.io/forevka/wordcanvas-server:$newest"
+
+  # npm comes last, because a version there can't be replaced. Building is a job of its own: it
+  # runs the code of many packages, which must not be able to publish.
+  package:
+    needs: [version, image, tag]
+    if: ${{ !cancelled() && needs.image.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.tag.result) }}
+    runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: canvasword
+        ports:
+          - 5544:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
     outputs:
       publish: ${{ steps.npm.outputs.publish }}
     steps:
@@ -151,16 +193,17 @@ jobs:
         uses: actions/setup-node@v4
         with: { node-version: 22 }
       - if: steps.npm.outputs.publish
-        name: The editor it needs is on npm
-        run: |
-          range=$(node -p 'require("./backend/package.json").dependencies["@forevka/wordcanvas"]')
-          found=$(npm view "@forevka/wordcanvas@$range" version 2>/dev/null || true)
-          [ -n "$found" ] || { echo "No @forevka/wordcanvas $range on npm yet. Once it is there, run this workflow by hand" >&2; exit 1; }
-      - if: steps.npm.outputs.publish
         run: |
           npm ci
           npm run build:node --workspace @forevka/wordcanvas
           npm run build --workspace @forevka/wordcanvas-server
+      # CI has only tried it with the editor in this repository, which can be ahead of npm.
+      - if: steps.npm.outputs.publish
+        name: It works with the editor that npm installs
+        run: npm run check:server
+        env: { EDITOR_FROM_NPM: "1" }
+      - if: steps.npm.outputs.publish
+        run: |
           mkdir "$RUNNER_TEMP/package"
           npm pack --workspace @forevka/wordcanvas-server --pack-destination "$RUNNER_TEMP/package"
       - if: steps.npm.outputs.publish
