@@ -15,9 +15,9 @@ interface Jobs {
   export: { input: { doc: Document; format: "docx" | "pdf"; images: Record<string, Uint8Array>; fonts: CustomFontPayload | undefined; review?: ReviewLayer | undefined }; output: Uint8Array };
 }
 
-/** The file is the problem, not the server. */
+/** The file is the problem, not the server. (With 503 it is neither: too much is going on.) */
 export class FileRefusedError extends Error {
-  constructor(message: string, readonly statusCode: 413 | 422 | 503 = 422) {
+  constructor(message: string, readonly statusCode: 400 | 413 | 422 | 503 = 422) {
     super(message);
   }
 }
@@ -67,7 +67,7 @@ export class WorkerPool {
       return output;
     } catch (e) {
       // The worker reported it, so it is fine.
-      healthy = e instanceof JobError;
+      healthy = e instanceof JobError || e instanceof JobRefused;
       throw e;
     } finally {
       if (healthy) this.idle.push(worker);
@@ -97,7 +97,8 @@ export class WorkerPool {
     worker.channel?.ref();
     return new Promise<Jobs[K]["output"]>((resolve, reject) => {
       const timer = setTimeout(() => done(() => reject(new FileRefusedError("this file takes too long to process"))), this.opts.timeoutMs);
-      const onMessage = (m: { output?: Jobs[K]["output"]; error?: string }): void => done(() => (m.error === undefined ? resolve(m.output!) : reject(new JobError(m.error))));
+      const onMessage = (m: { output?: Jobs[K]["output"]; error?: string; refused?: boolean }): void =>
+        done(() => (m.error === undefined ? resolve(m.output!) : reject(m.refused ? new JobRefused(m.error, 400) : new JobError(m.error))));
       const onError = (e: Error): void => done(() => reject(e));
       // Node aborts when its memory runs out, and the system kills whoever takes too much.
       const onExit = (code: number | null, signal: string | null): void => done(() => reject(signal === "SIGABRT" || signal === "SIGKILL" || code === 134
@@ -124,11 +125,16 @@ function rest(worker: ChildProcess): void {
   worker.channel?.unref();
 }
 
-/** The import or export itself failed, in an orderly way. */
+/** The import or export failed, in an orderly way. That is a fault of ours. */
 class JobError extends Error {}
+/** The importer says that this is not a document it can read. */
+class JobRefused extends FileRefusedError {}
 
 /** What a ZIP says its files add up to. The reader allocates exactly that. 0 for anything
- *  that isn't a ZIP, which the import refuses itself. */
+ *  that isn't a ZIP, which the import refuses itself.
+ *
+ *  The end record has the number of files twice, and one that lies may give two answers. So
+ *  neither is believed: whatever looks like an entry of the directory counts. */
 export function unpackedSize(zip: Uint8Array): number {
   const v = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
   let end = zip.length - 22;
@@ -136,7 +142,7 @@ export function unpackedSize(zip: Uint8Array): number {
   if (end < 0 || v.getUint32(end, true) !== 0x06054b50) return 0;
   let at = v.getUint32(end + 16, true);
   let total = 0;
-  for (let n = v.getUint16(end + 10, true); n > 0 && at + 46 <= zip.length && v.getUint32(at, true) === 0x02014b50; n--) {
+  while (at + 46 <= zip.length && v.getUint32(at, true) === 0x02014b50) {
     total += v.getUint32(at + 24, true);
     at += 46 + v.getUint16(at + 28, true) + v.getUint16(at + 30, true) + v.getUint16(at + 32, true);
   }

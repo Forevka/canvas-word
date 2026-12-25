@@ -187,6 +187,7 @@ function mkStructural(op: Op, doc: Document, author: UserInfo, now: number, grou
   // Degenerate point anchor on the block; paint uses a block-level change-bar. For a merge
   // it is the seam, so that rejecting it later divides the paragraph in the right place.
   const seam = op.type === "mergeParagraphs" && inverse.type === "splitParagraph" ? inverse.at.offset : 0;
+  if (op.type === "mergeParagraphs") structural.seam = true;
   return mkSuggestion("structural", blockId, seam, seam, author, now, extra);
 }
 

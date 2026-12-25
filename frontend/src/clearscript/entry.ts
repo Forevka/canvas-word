@@ -16,6 +16,7 @@
 // the imported/built `doc` as an opaque script object and only binary blobs
 // (docx in, pdf/docx out) are marshalled.
 
+import type { ExportWarning } from "../export/types";
 import PDFDocument from "pdfkit";
 import { DocumentBuilder } from "../builder/documentBuilder";
 import { cm, inches, PAGE_SIZES, pt, twips } from "../builder/units";
@@ -282,8 +283,13 @@ async function exportDocx(doc: Document, images?: ImageBytes, fonts?: CustomFont
   // fonts feed the TOC layout pass so cached page numbers paginate under the custom
   // font (matching the PDF path); the DOCX text itself references families by name.
   const res = await runExport(doc, "docx", withDataUrlImages(doc, images), fonts, undefined, review);
+  lastWarnings = res.warnings;
   return res.bytes;
 }
+
+/** What the last exportDocx could not write as it is. */
+let lastWarnings: ExportWarning[] = [];
+const exportWarnings = (): ExportWarning[] => lastWarnings;
 
 /** Generate a Word TOC field's result (entries + live PAGEREF page numbers) IN PLACE
  *  in a .docx that carries a `TOC` field — the layout-engine answer to "Word/OpenXML
@@ -346,6 +352,7 @@ const api = {
   importDocx,
   exportPdf,
   exportDocx,
+  exportWarnings,
   // Accept or reject everything that was tracked.
   bakeReview,
   // Linked ("Link to File") image support: enumerate external URLs a doc references,

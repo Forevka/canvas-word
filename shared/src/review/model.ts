@@ -47,6 +47,8 @@ export interface StructuralChange {
   /** For changes read from a file: their place in the order in which they build on each
    *  other. Their dates don't tell. All of them came before any made here. */
   order?: number;
+  /** For a merge: the anchor is where the paragraphs were joined, and travels with it. */
+  seam?: boolean;
 }
 
 export interface Suggestion {

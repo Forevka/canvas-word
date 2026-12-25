@@ -1,6 +1,6 @@
 import { blankDocument, type Document } from "@cw/shared";
 import { afterAll, describe, expect, it } from "vitest";
-import { unpackedSize, WorkerPool } from "./pool";
+import { FileRefusedError, unpackedSize, WorkerPool } from "./pool";
 
 const pools: WorkerPool[] = [];
 const make = (over: Partial<{ size: number; timeoutMs: number; memoryMb: number; maxUnpackedMb: number; queue: number }> = {}): WorkerPool => {
@@ -41,7 +41,11 @@ describe("the file workers", () => {
 
   it("report what can't be read, and go on", async () => {
     const pool = make();
-    await expect(pool.import(new TextEncoder().encode("not a document"))).rejects.toThrow();
+    await expect(pool.import(new TextEncoder().encode("not a document"))).rejects.toMatchObject({ statusCode: 400 });
+    // Ours, not the file's.
+    const broken = pool.export({ ...job(doc()), doc: null as unknown as Document });
+    await expect(broken).rejects.toThrow();
+    await expect(broken).rejects.not.toBeInstanceOf(FileRefusedError);
     expect(magic(await pool.export(job(doc())))).toBe("PK");
   });
 
@@ -49,6 +53,18 @@ describe("the file workers", () => {
     const pool = make({ maxUnpackedMb: 1 });
     await expect(pool.import(claims(2 ** 31))).rejects.toMatchObject({ statusCode: 413 });
     expect([unpackedSize(new Uint8Array()), unpackedSize(new Uint8Array(100)), unpackedSize(claims(5))]).toEqual([0, 0, 5]);
+  });
+
+  it("don't believe a ZIP that gives two numbers of files", async () => {
+    const zip = Uint8Array.from(await make().export(job(doc())));
+    const honest = unpackedSize(zip);
+    expect(honest).toBeGreaterThan(1000);
+    const v = new DataView(zip.buffer, zip.byteOffset);
+    for (const [here, all] of [[9, 1], [1, 9], [0, 0]]) {
+      v.setUint16(zip.length - 22 + 8, here!, true);
+      v.setUint16(zip.length - 22 + 10, all!, true);
+      expect(unpackedSize(zip)).toBe(honest);
+    }
   });
 
   it("are stopped when they take too long or need too much, and others are not affected", async () => {

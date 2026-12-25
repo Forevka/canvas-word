@@ -2,7 +2,7 @@ import { bakeReview, rejectSuggestion, acceptSuggestion, applyOp, applyReviewOp,
 import { describe, expect, it } from "vitest";
 import { documentXml, makeDocx, CONTENT_TYPES_XML, relsXml } from "../../import/docx/fixture";
 import { runImport } from "./importReview";
-import { by, CASES, del, ins, MARK_DEL, MARK_INS, p, r, row, wordText } from "./word";
+import { by, CASES, del, ins, MARK_DEL, MARK_INS, p, r, row, table, wordText } from "./word";
 
 const texts = (blocks: Block[]): string[] => blocks.flatMap((b) => (b.kind === "paragraph" ? [textOfRuns(b.runs)] : b.kind === "table" ? b.rows.flatMap((x) => x.cells.flatMap((c) => texts(c.blocks))) : []));
 const docx = (body: string, more: Record<string, string> = {}): Uint8Array => makeDocx({ "[Content_Types].xml": CONTENT_TYPES_XML, "word/document.xml": documentXml(body), ...more });
@@ -57,6 +57,47 @@ describe("tracked changes from Word", () => {
         expect(texts(doc.blocks)).toEqual(wordText(documentXml(body), how));
         expect(review.suggestions).toEqual([]);
       }
+    }
+  });
+
+  it("that built on each other can be decided alone, whatever else is still open", () => {
+    const decide = (o: { doc: Document; review: ReviewLayer }, id: string): Document => {
+      let { doc } = o;
+      for (const op of rejectSuggestion(doc, o.review, id)!.ops) doc = applyOp(doc, op).doc;
+      return doc;
+    };
+    // The paragraph with the new break has itself been joined to the one before.
+    const o = open(p(r("Z "), MARK_DEL) + p(r("a "), MARK_INS) + p(r("b")));
+    expect(texts(o.doc.blocks)).toEqual(["Z a ", "b"]);
+    const split = o.review.suggestions.find((s) => s.structural?.op.type === "splitParagraph")!;
+    expect(texts(decide(o, split.id).blocks)).toEqual(["Z a b"]);
+    // A row was removed above the new one.
+    const t = open(table(row([r("1"), r("1")], `<w:del ${by()}/>`), row([r("2"), r("2")]), row([r("3"), r("3")], `<w:ins ${by()}/>`), row([r("4"), r("4")])) + p(r("after")));
+    const came = t.review.suggestions.find((s) => s.structural?.op.type === "insertTableRow")!;
+    expect(texts(decide(t, came.id).blocks)).toEqual(["2", "2", "4", "4", "after"]);
+  });
+
+  it("can remove a table that is all there is", () => {
+    const o = open(table(row([del("a"), del("b")], `<w:del ${by()}/>`)));
+    expect(texts(o.doc.blocks)).toEqual([""]); // a document has a paragraph at least
+    expect(texts(bakeReview(o.doc, o.review, "reject").blocks)).toEqual(["a", "b", ""]);
+  });
+
+  it("divide a joined paragraph where it was joined, also when all text before that is gone", () => {
+    const o = open(p(r("hello"), MARK_DEL) + p(r("world")));
+    const id = o.doc.blocks[0]!.id;
+    const gone = applyOp(o.doc, { type: "deleteRange", blockId: id, start: 0, end: 5 });
+    const review = rebaseReview(o.review, gone.mapPosition);
+    expect(texts(bakeReview(gone.doc, review, "reject").blocks)).toEqual(["", "world"]);
+  });
+
+  it("don't get in the way of the document's own bookmarks", () => {
+    const mark = (name: string, text: string): string => `<w:bookmarkStart w:id="1500000000" w:name="${name}"/>${r(text)}<w:bookmarkEnd w:id="1500000000"/>`;
+    const body = p(r("a"), MARK_DEL) + p(mark("_cwrev_99", "target") + ins("!"));
+    for (const tracked of [true, false]) {
+      const { doc } = runImport(docx(body), undefined, { tracked, collectMediaBytes: true });
+      // It is in the paragraph that remains.
+      expect(doc.bookmarks).toEqual({ _cwrev_99: { start: { blockId: doc.blocks[0]!.id, offset: 1 }, end: { blockId: doc.blocks[0]!.id, offset: 7 } } });
     }
   });
 
@@ -117,6 +158,16 @@ describe("comments from Word", () => {
     expect(second).toMatchObject({ status: "open", anchor: { start: { offset: 5 }, end: { offset: 5 } } });
     expect(textOfRuns(second!.comments[0]!.body)).toBe("Here\ntwice");
     expect(o.warnings).toEqual([]);
+  });
+
+  it("keep their place in a table row that came or went", () => {
+    const about = r("on ") + start(1) + r("this") + end(1);
+    const files = { "word/comments.xml": parts["word/comments.xml"] };
+    const came = open(table(row([r("a"), r("b")]), row([about, r("d")], `<w:ins ${by()}/>`)) + p(r("after")), files);
+    const cell = came.doc.blocks[0]!.kind === "table" && came.doc.blocks[0]!.rows[1]!.cells[0]!.blocks[0]!;
+    expect(came.review.threads.map((t) => t.anchor)).toEqual([{ start: { blockId: cell && cell.id, offset: 3 }, end: { blockId: cell && cell.id, offset: 7 } }]);
+    // The row is gone, but not what somebody said about it.
+    expect(open(table(row([r("a"), r("b")]), row([about, r("d")], `<w:del ${by()}/>`)) + p(r("after")), files).review.threads).toHaveLength(1);
   });
 
   it("are reported when nobody asked for them", () => {

@@ -1,4 +1,4 @@
-import { bakeReview, colorForId, configureIds, deserializeDocument, freshId, reconstruct, serializeDocument, DEFAULT_CHAR_STYLE, DOCX_MIME, PDF_MIME, PX_PER_INCH, ptToPx as sharedPtToPx, pxToPt as sharedPxToPt, type Change, type DocSelection, type Document, type Fragment, type ParaStyle, type Op, type ReviewLayer, type ReviewOp, WS_CLOSE } from "@cw/shared";
+import { bakeReview, colorForId, configureIds, deserializeDocument, forEachReviewImage, freshId, reconstruct, serializeDocument, DEFAULT_CHAR_STYLE, DOCX_MIME, PDF_MIME, PX_PER_INCH, ptToPx as sharedPtToPx, pxToPt as sharedPxToPt, type Change, type DocSelection, type Document, type Fragment, type ParaStyle, type Op, type ReviewLayer, type ReviewOp, WS_CLOSE } from "@cw/shared";
 import { resolveConfig, type ChromePreset } from "./config";
 import { emptyParagraphFor } from "./builder/blockFactory";
 import { mediaIdsOf, mediaStore, mediaUrl, pruneOrphanMedia, registerMediaBytes, registerMediaRetention, rehydrateDocMedia } from "./media/store";
@@ -655,7 +655,11 @@ let editor = createEditor(app, doc, { ...editorOpts, ...accessOpts() });
 // Media retention: declare which mediaIds this mount's CURRENT document
 // references (read live at prune time — `doc` is reassigned on replacement).
 // pruneOrphanMedia() (called on document replacement) evicts the rest.
-const unregisterMediaRetention = registerMediaRetention(() => mediaIdsOf(doc));
+const unregisterMediaRetention = registerMediaRetention(() => {
+  const ids = mediaIdsOf(doc);
+  forEachReviewImage(editor.getReview(), (img) => void (img.mediaId && ids.add(img.mediaId)));
+  return ids;
+});
 
 // When the bundled CJK fallback is active, load it lazily (it's multi-MB; blocking
 // first paint on it would penalize Latin-only documents) and re-lay-out once it

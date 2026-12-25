@@ -80,7 +80,7 @@ export function registerRenderRoutes(app: FastifyInstance, { access, fetch: fetc
       } catch (e) {
         if (e instanceof FileRefusedError) return reply.code(e.statusCode).send({ error: e.message });
         if (e instanceof FontFetchError) return reply.code(400).send({ error: e.message });
-        return reply.code(400).send({ error: String(e instanceof Error ? e.message : e) });
+        throw e; // ours: a 500, and reported
       }
     },
   );

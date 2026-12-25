@@ -65,7 +65,9 @@ good, along with images no other document uses. Contents of webhook deliveries a
 Importing and exporting happens in separate processes, `EXPORT_CONCURRENCY` (2) at a time, so that a damaged or malicious
 file can't hold up or bring down the server. A file is refused when it takes longer than `FILE_JOB_TIMEOUT_MS`
 (60000), needs more memory than `FILE_JOB_MEMORY_MB` (1024), or claims to unpack to more than `FILE_MAX_UNPACKED_MB`
-(300). Give the machine enough memory for the server and that many of them.
+(300). `FILE_JOB_MEMORY_MB` limits JavaScript's heap. Images and unpacked files are held outside of it, so a process can
+take that much more: count on `FILE_JOB_MEMORY_MB` plus twice `FILE_MAX_UNPACKED_MB` for each, next to the server. Where
+the machine can't have that, set a memory limit on the container too.
 
 ## Going back to an earlier server version
 

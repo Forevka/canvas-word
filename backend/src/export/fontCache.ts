@@ -152,6 +152,22 @@ export async function fetchAndCache(url: string, fetcher: typeof fetch = fetch):
   return p;
 }
 
+/** However many exports are waiting, only a few fonts are fetched at a time. */
+const MOST_AT_ONCE = 8;
+let fetching = 0;
+const queue: (() => void)[] = [];
+async function oneOfFew<T>(job: () => Promise<T>): Promise<T> {
+  if (fetching >= MOST_AT_ONCE) await new Promise<void>((go) => queue.push(go)); // is given a place
+  else fetching++;
+  try {
+    return await job();
+  } finally {
+    const next = queue.shift();
+    if (next) next();
+    else fetching--;
+  }
+}
+
 /** Resolve a fonts config into a pipeline payload: fetch (cached) each face's bytes
  *  for every style, keyed by (family, style). A face that 404s is dropped (the
  *  pipeline's resolveFont then falls back), so one bad URL doesn't fail the export. */
@@ -165,7 +181,7 @@ export async function resolveCustomFontBytes(
     defs.fonts.flatMap((f) =>
       STYLES.map(async (style) => {
         try {
-          const bytes = await fetchAndCache(faceUrlForStyle(f.faces, style), fetcher);
+          const bytes = await oneOfFew(() => fetchAndCache(faceUrlForStyle(f.faces, style), fetcher));
           faces.push({ family: f.family, style, bytes });
         } catch (e) {
           console.warn(`[wordcanvas] custom font "${f.family}" ${style}: ${e instanceof Error ? e.message : e}`);

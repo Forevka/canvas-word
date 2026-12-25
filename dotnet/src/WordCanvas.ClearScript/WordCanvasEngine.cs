@@ -305,8 +305,8 @@ public sealed class WordCanvasEngine : IDisposable
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(doc);
         var promise = options is null
-            ? _api.InvokeMethod("updateFields", doc.Doc)
-            : _api.InvokeMethod("updateFields", doc.Doc, options.ToJs(this));
+            ? _api.InvokeMethod("updateFields", doc.Decided())
+            : _api.InvokeMethod("updateFields", doc.Decided(), options.ToJs(this));
         var updated = ResolveValue(promise, "updateFields")
                       ?? throw new WordCanvasException("updateFields returned no document");
         return doc.WithDoc(updated);
@@ -332,6 +332,9 @@ public sealed class WordCanvasEngine : IDisposable
     }
 
     internal byte[] ExportBytes(bool pdf, object doc, object? images, object? review = null) => ReadBytes(ExportValue(pdf, doc, images, review));
+
+    /// <summary>What the last DOCX export could not write as it is.</summary>
+    internal ScriptObject? ExportWarnings() => _api.InvokeMethod("exportWarnings") as ScriptObject;
 
     /// <summary>The document with everything tracked accepted or rejected.</summary>
     internal object Bake(object doc, object review, bool accept)

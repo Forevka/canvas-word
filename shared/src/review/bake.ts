@@ -5,7 +5,7 @@
 // "accept" yields the final text. Comments aren't written by the core writers, so
 // they need no baking.
 
-import { applyOp } from "../model/ops";
+import { applyEdit } from "../replay";
 import type { Document } from "../model/document";
 import type { ReviewLayer } from "./model";
 import { acceptAllSuggestions, rejectAllSuggestions } from "./resolve";
@@ -21,6 +21,6 @@ export function bakeReview(doc: Document, review: ReviewLayer, mode: BakeMode = 
   // resolveAll emits ops back-to-front in document order, so applying them in
   // sequence keeps every op's coordinates valid (later edits don't shift earlier).
   let d = doc;
-  for (const op of res.ops) d = applyOp(d, op).doc;
+  for (const op of res.ops) d = applyEdit(d, op).doc; // bookmarks go along
   return d;
 }

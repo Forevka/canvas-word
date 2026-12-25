@@ -48,7 +48,7 @@ export function registerUploadRoutes(app: FastifyInstance, { store, access, emit
         return reply.code(201).send(result);
       } catch (e) {
         if (e instanceof FileRefusedError) return reply.code(e.statusCode).send({ error: e.message });
-        return reply.code(400).send({ error: String(e instanceof Error ? e.message : e) });
+        throw e; // ours: a 500, and reported
       }
     },
   );

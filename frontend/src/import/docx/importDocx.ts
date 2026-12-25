@@ -7,7 +7,7 @@
 // free for the UI no matter how big the document is.
 
 import { ImportError, type FromWorker, type ImportPhase, type ImportResult, type ToWorker } from "./types";
-import { BAND_CONTAINERS, PNG_MIME, type Block } from "@cw/shared";
+import { BAND_CONTAINERS, forEachReviewImage, PNG_MIME, type Block, type ImageBlock } from "@cw/shared";
 import { bindMediaUrl, registerMediaBytes } from "../../media/store";
 
 export type { ImportPhase, ImportResult, ImportWarning } from "./types";
@@ -120,21 +120,24 @@ async function rehomeMedia(result: ImportResult): Promise<void> {
     }),
   );
   if (remap.size === 0) return;
+  const rehome = (img: ImageBlock): void => {
+    const next = remap.get(img.src);
+    if (!next) return;
+    img.src = next.url;
+    if (next.mediaId) img.mediaId = next.mediaId;
+  };
   const rewrite = (blocks: Block[] | undefined): void => {
     for (const b of blocks ?? []) {
-      if (b.kind === "image") {
-        const next = remap.get(b.src);
-        if (next) {
-          b.src = next.url;
-          if (next.mediaId) b.mediaId = next.mediaId;
-        }
-      } else if (b.kind === "table") {
+      if (b.kind === "image") rehome(b);
+      else if (b.kind === "table") {
         for (const row of b.rows) for (const cell of row.cells) rewrite(cell.blocks);
       }
     }
   };
   rewrite(result.doc.blocks);
   for (const band of BAND_CONTAINERS) rewrite(result.doc.section[band]);
+  // Rejecting a deletion brings its images back.
+  if (result.review) forEachReviewImage(result.review, rehome);
   // The app now references the main-thread URLs; the worker's originals die with
   // it. Hand back the live set so the caller revokes the right ones on discard.
   result.mediaUrls = [...new Set([...remap.values()].map((v) => v.url))];

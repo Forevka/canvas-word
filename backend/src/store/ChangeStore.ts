@@ -171,6 +171,8 @@ export interface CreateDocumentOptions {
   fontsConfig?: ResolvedFontsConfig;
   /** Images the document uses (see linkMedia). */
   media?: string[];
+  /** Suggestions and comments that belong to its first version. */
+  review?: ReviewLayer;
 }
 
 /** A store is bound to one namespace: it never returns or changes rows of another. */
@@ -304,7 +306,7 @@ export class PgChangeStore implements ChangeStore {
     base: SerializedDocument,
     opts: CreateDocumentOptions = {},
   ): Promise<{ docId: string; version: number }> {
-    const { docId, createdBy = null, title = null, fontsConfig, media = [] } = opts;
+    const { docId, createdBy = null, title = null, fontsConfig, media = [], review } = opts;
     const fonts = fontsConfig ? JSON.stringify(fontsConfig) : null;
     const client = await this.pool.connect();
     try {
@@ -325,6 +327,8 @@ export class PgChangeStore implements ChangeStore {
         JSON.stringify(base.doc),
       ]);
       await client.query("INSERT INTO document_media (doc_id, hash) SELECT $1, unnest($2::text[]) ON CONFLICT DO NOTHING", [id, media]);
+      // Together with the text: a document that keeps deleted words makes no sense without it.
+      if (review) await client.query("INSERT INTO review_snapshots (doc_id, version, last_op, layer) VALUES ($1, 0, 0, $2)", [id, JSON.stringify({ ...review, docId: id })]);
       await client.query("COMMIT");
       return { docId: id, version: 0 };
     } catch (e) {

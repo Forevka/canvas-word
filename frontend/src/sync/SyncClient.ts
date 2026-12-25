@@ -33,8 +33,8 @@ import {
   applyReviewOp,
   currentSiteId,
   freshId,
-  mapPositionThrough,
-  mapReviewAnchors,
+  mapReviewAnchorsAll,
+  mappersOf,
   mapReviewOpAnchors,
   transformBoth,
   wireOps,
@@ -662,7 +662,7 @@ export class SyncClient {
   }
 
   private moveAnchors(o: OutboundReview, ops: Op[]): void {
-    o.env = { ...o.env, op: mapReviewOpAnchors(o.env.op, (p) => mapPositionThrough(p, ops)) };
+    o.env = { ...o.env, op: mapReviewOpAnchors(o.env.op, ...mappersOf(ops)) };
   }
 
   /** Everything between the server's document at `version` and the one on screen. */
@@ -683,7 +683,7 @@ export class SyncClient {
     this.reviewBuffer = this.reviewBuffer.filter((e) => e.dependsOnSeq > this.version);
     for (const env of ready) {
       const ops = this.opsSince(env.dependsOnSeq);
-      this.opts.editor.applyRemoteReviewOp(mapReviewOpAnchors(env.op, (p) => mapPositionThrough(p, ops)));
+      this.opts.editor.applyRemoteReviewOp(mapReviewOpAnchors(env.op, ...mappersOf(ops)));
     }
   }
 
@@ -699,10 +699,10 @@ export class SyncClient {
       if (version > this.version) await this.catchUp();
       if (this.ws !== ws || version > this.version) return;
       const ops = this.opsSince(version);
-      layer = mapReviewAnchors(layer, (p) => mapPositionThrough(p, ops));
+      layer = mapReviewAnchorsAll(layer, mappersOf(ops));
       for (const { env, after } of [...this.storedWhileLoading, ...this.outboundReview.values()]) {
         const since = after === "confirmed" ? this.opsSince(env.dependsOnSeq) : after === "inflight" ? this.buffer : [];
-        layer = applyReviewOp(layer, mapReviewOpAnchors(env.op, (p) => mapPositionThrough(p, since))).layer;
+        layer = applyReviewOp(layer, mapReviewOpAnchors(env.op, ...mappersOf(since))).layer;
       }
       this.opts.editor.seedReview(layer);
     } catch (e) {

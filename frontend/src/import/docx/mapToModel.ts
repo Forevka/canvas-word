@@ -629,7 +629,14 @@ export function createMapper(
     // Where each inline begins in the model: how many blocks are done, and how much text
     // the one after them has. Bookmark markers are found by it (below).
     const cuts: { block: number; offset: number }[] = [];
-    const cut = (): void => void (ir.bookmarkMarkers && cuts.push({ block: blocks.length, offset: textOfRuns(runs).length }));
+    const cut = (): void => void (ir.bookmarkMarkers && cuts.push({ block: blocks.length, offset: lengthSoFar() }));
+    // Runs are only added until the paragraph is done, so what was counted needn't be again.
+    let counted = { runs, count: 0, length: 0 };
+    const lengthSoFar = (): number => {
+      if (counted.runs !== runs) counted = { runs, count: 0, length: 0 };
+      for (; counted.count < runs.length; counted.count++) counted.length += runs[counted.count]!.text.length;
+      return counted.length;
+    };
     for (const inline of ir.inlines) {
       cut();
       switch (inline.kind) {

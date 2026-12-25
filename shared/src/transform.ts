@@ -390,6 +390,9 @@ export function mapPositionThrough(p: DocPosition, ops: readonly Op[]): DocPosit
   }, p);
 }
 
+/** The same, one op at a time, for what has to look at each step (mapReviewAnchor). */
+export const mappersOf = (ops: readonly Op[]): ((p: DocPosition) => DocPosition)[] => ops.map((op) => (p) => mapPositionThrough(p, [op]));
+
 /** Transform `ops` to apply after `against`. */
 export function transformOps(ops: readonly Op[], against: readonly Op[], side: Side): Op[] {
   return transformBoth(ops, against, side)[0];

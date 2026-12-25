@@ -17,7 +17,8 @@ process.on("message", async ({ kind, input }) => {
   try {
     answer = { output: await jobs[kind](input) };
   } catch (e) {
-    answer = { error: e instanceof Error ? e.message : String(e) };
+    // An ImportError is about the file. Anything else is about us.
+    answer = { error: e instanceof Error ? e.message : String(e), refused: e?.name === "ImportError" };
   }
   process.send(answer);
 });

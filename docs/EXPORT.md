@@ -94,8 +94,9 @@ pipeline above (no extra bundle, no `installMeasureHost()` dance).
 
 `exportDocx({ tracked })` says what becomes of suggestions: `"reject"` (the default) gives
 the original without them, `"accept"` the text with all of them, and `"keep"` writes them
-and the comments as Word's own. The toolbar's DOCX button keeps them, so that saving a
-reviewed document loses nothing. A PDF shows the original:
+and the comments as Word's own. The toolbar's DOCX button keeps them. A few can't be written:
+in paragraphs with content controls, in generated tables of contents, and in headers, footers
+and notes. The export's `warnings` say so, which `onSave` receives. A PDF shows the original:
 
 - **`exportDocx()` / `exportPdf()`** on the instance (and its `EditorHandle`) each
   resolve to a `Blob`. Wire your own button and `POST` the result anywhere. These

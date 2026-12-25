@@ -52,3 +52,10 @@ export function writePart(root: XmlEl): string {
   root.children.forEach(write);
   return out.join("");
 }
+
+/** A start for the names of our bookmarks that none in the document has. */
+export function freePrefix(taken: (prefix: string) => boolean): string {
+  let prefix = "_cwrev_";
+  for (let i = 2; taken(prefix); i++) prefix = `_cwrev${i}_`;
+  return prefix;
+}

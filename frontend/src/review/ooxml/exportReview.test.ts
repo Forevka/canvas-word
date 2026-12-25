@@ -7,7 +7,7 @@ import { sampleDoc } from "../../model/sampleDoc";
 import { intercept } from "../intercept";
 import { runExport } from "./exportReview";
 import { runImport } from "./importReview";
-import { CASES, wordText } from "./word";
+import { CASES, del, p, r, wordText } from "./word";
 
 type Reviewed = { doc: Document; review: ReviewLayer };
 const open = (bytes: Uint8Array): Reviewed & { warnings: string[] } => {
@@ -79,13 +79,35 @@ describe("tracked changes for Word", () => {
     expect(reject(again).runs.map((x) => [x.text, x.style.bold, x.style.highlightColor])).toEqual(reject({ doc, review }).runs.map((x) => [x.text, x.style.bold, x.style.highlightColor]));
   });
 
+  it("can be in a paragraph that was divided since", async () => {
+    const o = open(makeDocx({ "[Content_Types].xml": CONTENT_TYPES_XML, "word/document.xml": documentXml(p(r("one ") + del("two three") + r(" four"))) }));
+    const split = applyOp(o.doc, { type: "splitParagraph", at: { blockId: o.doc.blocks[0]!.id, offset: 7 }, newBlockId: "half" });
+    const { xml, warnings } = await save({ doc: split.doc, review: rebaseReview(o.review, split.mapPosition) });
+    expect([wordText(xml, "accept"), wordText(xml, "reject")]).toEqual([["one ", " four"], ["one two", " three four"]]);
+    expect(warnings).toEqual([]);
+  });
+
+  it("say when Word can't show all that was changed about the formatting, and leave the document's bookmarks alone", async () => {
+    const o = open(makeDocx({ "[Content_Types].xml": CONTENT_TYPES_XML, "word/document.xml": documentXml(p(r("some words"))) }));
+    const blockId = o.doc.blocks[0]!.id;
+    const range = { start: { blockId, offset: 0 }, end: { blockId, offset: 4 } };
+    for (const [i, key] of (["bold", "italic"] as const).entries()) o.review.suggestions.push({ id: key, kind: "format", anchor: range, author: { id: key, firstName: key, lastName: "" }, createdAt: i + 1, patch: { [key]: true }, inverse: { [key]: false } });
+    o.doc.bookmarks = { _cwrev_0: range, _cwrev_99: range };
+    const { bytes, xml, warnings } = await save(o);
+    expect(warnings).toContain("review-format-overlap");
+    expect(xml.match(/w:name="_cwrev[^"]*"/g)).toEqual(['w:name="_cwrev_0"', 'w:name="_cwrev_99"']);
+    expect(Object.keys(open(bytes).doc.bookmarks!)).toEqual(["_cwrev_0", "_cwrev_99"]);
+  });
+
   it("say so when they can't be written", async () => {
     const doc = sampleDoc();
     const entry = doc.blocks.find((x): x is Paragraph => x.kind === "paragraph" && !!x.style.tocEntry)!;
     const control = doc.blocks.find((x): x is Paragraph => x.kind === "paragraph" && x.runs.some((run) => run.style.sdtPath))!;
     const review = emptyReview("d");
     for (const [i, blockId] of [entry.id, control.id, "gone"].entries()) review.suggestions.push({ id: `s${i}`, kind: "insert", author: { id: "a", firstName: "A", lastName: "" }, createdAt: 1, anchor: { start: { blockId, offset: 0 }, end: { blockId, offset: 2 } } });
-    expect((await save({ doc, review })).warnings).toEqual(expect.arrayContaining(["review-generated", "review-in-controls", "review-outside-body"]));
+    const at = { blockId: control.id, offset: 0 };
+    review.threads.push({ id: "t", status: "open", anchor: { start: at, end: at }, comments: [{ id: "c", author: { id: "a", firstName: "A", lastName: "" }, createdAt: 1, body: [] }] });
+    expect((await save({ doc, review })).warnings).toEqual(expect.arrayContaining(["review-generated", "review-in-controls", "comments-in-controls", "review-outside-body"]));
   });
 
   it("are left out as before if there are none, or for a PDF", async () => {

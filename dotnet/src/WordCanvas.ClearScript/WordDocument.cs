@@ -102,7 +102,7 @@ public sealed partial class WordDocument
         new(_engine, this, (ScriptObject)_engine.Api.InvokeMethod("openEditor", Decided()));
 
     /// <summary>The model, for what would leave tracked changes pointing at the wrong text.</summary>
-    private object Decided() => Review is null
+    internal object Decided() => Review is null
         ? Doc
         : throw new WordCanvasException("This document has tracked changes. Call WithChanges(TrackedChanges.Accept) or WithChanges(TrackedChanges.Reject) first.");
 
@@ -253,6 +253,15 @@ public sealed partial class WordDocument
         tracked == TrackedChanges.Keep
             ? _engine.ExportBytes(pdf: false, Doc, Images, Review)
             : _engine.ExportBytes(pdf: false, Clean(tracked), Images);
+
+    /// <summary>The same, and what could not be written as it is: a tracked change in a
+    /// paragraph with a content control, for example, becomes ordinary text.</summary>
+    public byte[] ExportDocx(TrackedChanges tracked, out IReadOnlyList<WordWarning> warnings)
+    {
+        var bytes = ExportDocx(tracked);
+        warnings = ReadWarnings(_engine.ExportWarnings());
+        return bytes;
+    }
 
     /// <summary>The document with all tracked changes accepted or rejected, and without
     /// comments.</summary>

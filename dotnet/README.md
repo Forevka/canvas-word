@@ -108,7 +108,8 @@ By default an import accepts tracked changes and leaves comments out, with a war
 ```csharp
 WordDocument doc = engine.ImportDocx(bytes, keepReview: true);
 
-byte[] same   = doc.ExportDocx(TrackedChanges.Keep);    // Word shows the same changes and comments
+byte[] same   = doc.ExportDocx(TrackedChanges.Keep, out var warnings); // Word shows the same changes and comments,
+                                                        // except what the warnings name
 byte[] final  = doc.ExportDocx(TrackedChanges.Accept);
 byte[] before = doc.ExportDocx(TrackedChanges.Reject);
 

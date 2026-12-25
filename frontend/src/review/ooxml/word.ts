@@ -73,5 +73,8 @@ export const CASES: Record<string, string> = {
   "line breaks": p(`<w:r><w:t>one</w:t><w:br/><w:t>two</w:t></w:r>` + del("three") + r("four")),
   "line breaks that came and went": p(r("a") + `<w:ins ${by()}><w:r><w:br/><w:t>b</w:t></w:r></w:ins><w:del ${by()}><w:r><w:br/><w:delText>c</w:delText></w:r></w:del>` + r("d")),
   "a new word before a removed paragraph break": p(r("a ") + ins("b"), MARK_DEL) + p(ins("c") + r(" d")),
+  "a removal inside a new table row": table(row([r("a"), r("b")]), row([del("old") + r("new"), ins("x")], `<w:ins ${by()}/>`)) + p(r("after")),
+  "an addition inside a removed table row": table(row([r("a"), r("b")]), row([r("old") + ins("new"), del("x")], `<w:del ${by()}/>`)) + p(r("after")),
+  "a new paragraph whose break was removed again": p(r("Z "), MARK_DEL) + p(ins("a"), MARK_INS + MARK_DEL) + p(r("b")),
   "nothing but changes": p(del("all of it")) + p(ins("something else")),
 };

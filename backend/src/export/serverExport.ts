@@ -6,7 +6,7 @@
 // images map keyed by the same id, pulling bytes from the media table.
 
 import type { ResolvedFontsConfig } from "@forevka/wordcanvas/export";
-import { bakeReview, forEachImage, generateTocIntoDoc, type BakeMode, type TocOptions } from "@cw/shared";
+import { bakeReview, forEachImage, forEachReviewImage, generateTocIntoDoc, type BakeMode, type ImageBlock, type TocOptions } from "@cw/shared";
 import type { ChangeStore } from "../store/ChangeStore";
 import { loadWithReview } from "../store/history";
 import { files } from "../isolate/pool";
@@ -38,13 +38,15 @@ export async function exportDoc(
   const doc = keep ? now.doc : bakeReview(now.doc, now.review, tracked === "accept" ? "accept" : "reject");
 
   // Hydrate media: src = mediaId (stable key), bytes pulled from the store.
+  // Including those in what was deleted, which a .docx with tracked changes still has.
   const mediaIds = new Set<string>();
-  forEachImage(doc, (img) => {
-    if (img.mediaId) {
-      img.src = img.mediaId;
-      mediaIds.add(img.mediaId);
-    }
-  });
+  const hydrate = (img: ImageBlock): void => {
+    if (!img.mediaId) return;
+    img.src = img.mediaId;
+    mediaIds.add(img.mediaId);
+  };
+  forEachImage(doc, hydrate);
+  if (keep) forEachReviewImage(now.review, hydrate);
   const images: Record<string, Uint8Array> = {};
   await Promise.all(
     [...mediaIds].map(async (id) => {

@@ -7,13 +7,13 @@
 //  3. turn the bookmarks into w:ins, w:del, w:rPrChange and comments.
 import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from "fflate";
 import {
-  applyOp, applyStylePatchToRuns, blockById, madeAt, rebaseReview, structuralRejectOp, textOfRuns, userDisplayName,
+  applyOp, applyStylePatchToRuns, blockById, madeAt, rebaseReview, structuralRejectOps, textOfRuns, userDisplayName,
   type Block, type BookmarkRange, type CommentThread, type DocPosition, type Document, type Paragraph, type ReviewLayer, type Suggestion, type UserInfo,
 } from "@cw/shared";
 import { runExport as exportPlain, type CjkExportConfig } from "../../export/pipeline";
 import type { ExportFormat, ExportResult, ExportWarning, ImageBytes } from "../../export/types";
 import type { CustomFontPayload } from "../../fonts/customRegistry";
-import { attrOf, child, elsOf, find, isEl, make, parsePart, writePart, type XmlChild, type XmlEl } from "./xml";
+import { attrOf, child, elsOf, find, freePrefix, isEl, make, parsePart, writePart, type XmlChild, type XmlEl } from "./xml";
 
 /** Like the exporter's, and with `review` a .docx has it as tracked changes and comments. */
 export async function runExport(
@@ -26,7 +26,7 @@ export async function runExport(
   const now = await exportPlain(plan.doc, format, images, fonts, cjk);
   // What formatting was before, as the writer would put it.
   const before = plan.before && (await exportPlain(plan.before, format, images, fonts, cjk)).bytes;
-  return { bytes: rewrite(now.bytes, before, plan.marks, warn), warnings: [...now.warnings, ...warnings.values()] };
+  return { bytes: rewrite(now.bytes, before, plan.marks, plan.prefix, warn), warnings: [...now.warnings, ...warnings.values()] };
 }
 
 type Kind = "ins" | "del" | "format" | "comment" | "joinIns" | "joinDel" | "rowIns" | "rowDel" | "tableIns" | "tableDel";
@@ -37,7 +37,6 @@ interface Mark {
   thread?: CommentThread;
 }
 type Warn = (code: string, detail: string) => void;
-const PREFIX = "_cwrev_";
 
 // ---- 1. the document as Word would have it --------------------------------------------------
 
@@ -48,7 +47,9 @@ function* lists(blocks: Block[]): Generator<Block[]> {
 const firstParagraph = (b: Block): Paragraph | undefined =>
   b.kind === "paragraph" ? b : b.kind === "table" ? b.rows.flatMap((r) => r.cells.flatMap((c) => c.blocks)).map(firstParagraph).find((p) => p) : undefined;
 
-function prepare(doc: Document, review: ReviewLayer, warn: Warn): { doc: Document; before: Document | undefined; marks: Mark[] } {
+function prepare(doc: Document, review: ReviewLayer, warn: Warn): { doc: Document; before: Document | undefined; marks: Mark[]; prefix: string } {
+  const names = Object.keys(doc.bookmarks ?? {});
+  const prefix = freePrefix((p) => names.some((n) => n.startsWith(p)));
   const marks: Mark[] = [];
   const spots: { mark: Mark; blockId: string; whole?: boolean }[] = [];
   const unsupported = (): void => warn("review-structure", "Some tracked changes of the structure can't be shown in Word, and were left as accepted.");
@@ -68,7 +69,7 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): { doc: Documen
     // How a paragraph looked before it was joined with the next is undone with that.
     if (removes(s) || (op.type === "setParaStyle" && s.groupId && undoneWith.has(s.groupId))) {
       try {
-        for (const back of structuralRejectOp(s)) {
+        for (const back of structuralRejectOps(doc, s)) {
           const next = applyOp(doc, back);
           doc = next.doc;
           review = rebaseReview(review, next.mapPosition);
@@ -95,7 +96,7 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): { doc: Documen
   const paragraphs = new Map([...lists(doc.blocks)].flat().flatMap((b) => (b.kind === "paragraph" ? [[b.id, b] as const] : [])));
   const lengthOf = (id: string): number => textOfRuns(paragraphs.get(id)!.runs).length;
   const bookmarks: Record<string, BookmarkRange> = { ...doc.bookmarks };
-  const put = (mark: Mark, start: DocPosition, end: DocPosition): void => void (bookmarks[PREFIX + (marks.push(mark) - 1)] = { start, end });
+  const put = (mark: Mark, start: DocPosition, end: DocPosition): void => void (bookmarks[prefix + (marks.push(mark) - 1)] = { start, end });
   for (const { mark, blockId, whole } of spots) {
     if (!paragraphs.has(blockId)) { unsupported(); continue; }
     const start = { blockId, offset: 0 };
@@ -103,33 +104,46 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): { doc: Documen
     if (whole && lengthOf(blockId) > 0) put({ ...mark, kind: mark.kind === "joinIns" ? "ins" : "del" }, start, { blockId, offset: lengthOf(blockId) });
   }
 
+  // A change can be in several paragraphs, once somebody divided the one it was in.
+  const inOrder = [...paragraphs.values()];
+  const placeOf = new Map(inOrder.map((p, i) => [p.id, i]));
+  const stretches = ({ start, end }: { start: DocPosition; end: DocPosition }): { p: Paragraph; from: number; to: number }[] | undefined => {
+    const [i, j] = [placeOf.get(start.blockId), placeOf.get(end.blockId)];
+    if (i === undefined || j === undefined) return undefined;
+    return inOrder.slice(i, j + 1).map((p, k) => ({ p, from: k === 0 ? start.offset : 0, to: i + k === j ? end.offset : lengthOf(p.id) })).filter((x) => x.to > x.from);
+  };
+  const inControl = (p: Paragraph): boolean => p.runs.some((r) => r.style.sdtPath?.length);
+
   let before: Document | undefined;
   for (const s of review.suggestions) {
     if (s.kind === "structural") continue;
-    const { start, end } = s.anchor;
-    const p = start.blockId === end.blockId ? paragraphs.get(start.blockId) : undefined;
-    if (!p) {
-      warn("review-outside-body", "Tracked changes in headers, footers and notes were left as accepted.");
+    const pieces = stretches(s.anchor);
+    if (!pieces) {
+      warn("review-outside-body", "Tracked changes in headers, footers and notes can't be shown in Word, and were left as they are.");
       continue;
     }
-    // The writer can't place a mark inside a content control.
-    if (p.runs.some((r) => r.style.sdtPath?.length)) {
-      warn("review-in-controls", "Tracked changes in paragraphs with content controls can't be shown in Word yet, and were left as they are.");
-      continue;
+    for (const { p, from, to } of pieces) {
+      // The writer can't place a mark inside a content control.
+      if (inControl(p)) {
+        warn("review-in-controls", "Tracked changes in paragraphs with content controls can't be shown in Word yet, and were left as they are.");
+        continue;
+      }
+      const kind = ({ insert: "ins", delete: "del", format: "format" } as const)[s.kind];
+      put({ kind, author: s.author, at: s.createdAt }, { blockId: p.id, offset: from }, { blockId: p.id, offset: to });
+      if (kind !== "format") continue;
+      before ??= doc;
+      const inverse = { ...s.inverse, ...Object.fromEntries((s.inverseUnset ?? []).map((k) => [k, undefined])) };
+      before = applyOp(before, { type: "setRuns", blockId: p.id, runs: applyStylePatchToRuns(blockById(before, p.id)!.runs, from, to, inverse) }).doc;
     }
-    const kind = ({ insert: "ins", delete: "del", format: "format" } as const)[s.kind];
-    put({ kind, author: s.author, at: s.createdAt }, start, end);
-    if (kind !== "format") continue;
-    before ??= doc;
-    const inverse = { ...s.inverse, ...Object.fromEntries((s.inverseUnset ?? []).map((k) => [k, undefined])) };
-    before = applyOp(before, { type: "setRuns", blockId: p.id, runs: applyStylePatchToRuns(blockById(before, p.id)!.runs, start.offset, end.offset, inverse) }).doc;
   }
   for (const thread of review.threads) {
     if (thread.comments.length === 0) continue;
-    if (paragraphs.has(thread.anchor.start.blockId) && paragraphs.has(thread.anchor.end.blockId)) put({ kind: "comment", author: thread.comments[0]!.author, at: 0, thread }, thread.anchor.start, thread.anchor.end);
+    const [first, last] = [paragraphs.get(thread.anchor.start.blockId), paragraphs.get(thread.anchor.end.blockId)];
+    if ((first && inControl(first)) || (last && inControl(last))) warn("comments-in-controls", "Comments in paragraphs with content controls are attached to the whole paragraph.");
+    if (first && last) put({ kind: "comment", author: thread.comments[0]!.author, at: 0, thread }, thread.anchor.start, thread.anchor.end);
     else warn("comments-outside-body", "Word has no comments in headers, footers and notes, so those were left out.");
   }
-  return { doc: { ...doc, bookmarks }, before: before && { ...before, bookmarks }, marks };
+  return { doc: { ...doc, bookmarks }, before: before && { ...before, bookmarks }, marks, prefix };
 }
 
 // ---- 3. from bookmarks to Word's markup -----------------------------------------------------
@@ -137,15 +151,16 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): { doc: Documen
 const RUN_TEXT: Record<string, (n: XmlEl) => number> = { "w:t": (n) => n.children.join("").length, "w:tab": () => 1, "w:sym": () => 1 };
 const lengthOfRun = (r: XmlEl): number => elsOf(r).reduce((n, c) => n + (RUN_TEXT[c.tagName]?.(c) ?? 0), 0);
 
-function rewrite(bytes: Uint8Array, before: Uint8Array | undefined, marks: Mark[], warn: Warn): Uint8Array {
+function rewrite(bytes: Uint8Array, before: Uint8Array | undefined, marks: Mark[], prefix: string, warn: Warn): Uint8Array {
   const parts = unzipSync(bytes);
   const root = parsePart(strFromU8(parts["word/document.xml"]!), "document.xml");
-  const looks = before ? formattingIn(parsePart(strFromU8(unzipSync(before)["word/document.xml"]!), "document.xml"), marks) : new Map<number, Look[]>();
+  const looks = before ? formattingIn(parsePart(strFromU8(unzipSync(before)["word/document.xml"]!), "document.xml"), marks, prefix) : new Map<number, Look[]>();
   const comments = new Comments();
-  const marker = new Marker(find(root, "w:body")!, marks, looks, comments);
+  const marker = new Marker(find(root, "w:body")!, marks, prefix, looks, comments);
   marker.run();
   parts["word/document.xml"] = strToU8(writePart(root));
   comments.write(parts);
+  if (marker.overlaps) warn("review-format-overlap", "Where several formatting changes overlap, Word shows them as one.");
   if (marker.found.size < marks.length) warn("review-generated", "Tracked changes and comments in a table of contents can't be written, because it is generated.");
   const zippable: Zippable = {};
   for (const [name, data] of Object.entries(parts)) zippable[name] = name.startsWith("word/media/") ? [data, { level: 0 }] : data;
@@ -156,11 +171,11 @@ function rewrite(bytes: Uint8Array, before: Uint8Array | undefined, marks: Mark[
  *  before its start.) */
 class Bookmarks {
   private readonly byId = new Map<string, number>();
-  constructor(root: XmlEl) {
+  constructor(root: XmlEl, prefix: string) {
     const walk = (n: XmlEl): void => {
       for (const c of elsOf(n)) {
         const name = c.tagName === "w:bookmarkStart" ? attrOf(c, "w:name") : undefined;
-        if (name?.startsWith(PREFIX)) this.byId.set(attrOf(c, "w:id") ?? "", Number(name.slice(PREFIX.length)));
+        if (name?.startsWith(prefix)) this.byId.set(attrOf(c, "w:id") ?? "", Number(name.slice(prefix.length)));
         else walk(c);
       }
     };
@@ -176,10 +191,10 @@ class Bookmarks {
 
 interface Look { from: number; rPr: XmlEl | undefined }
 /** The run properties in each stretch whose formatting changed, by where in it they begin. */
-function formattingIn(root: XmlEl, marks: Mark[]): Map<number, Look[]> {
+function formattingIn(root: XmlEl, marks: Mark[], prefix: string): Map<number, Look[]> {
   const out = new Map<number, Look[]>();
   const open = new Map<number, number>();
-  const ours = new Bookmarks(root);
+  const ours = new Bookmarks(root, prefix);
   const walk = (n: XmlEl): void => {
     for (const c of elsOf(n)) {
       const k = ours.number(c);
@@ -205,9 +220,11 @@ class Marker {
   private readonly done = new Map<number, number>();
   /** Far from the ids of bookmarks, with which it shares its numbers. */
   private nextId = 1_000_000;
+  /** Whether text has more than one formatting change, of which Word can only show one. */
+  overlaps = false;
 
-  constructor(private readonly body: XmlEl, private readonly marks: Mark[], private readonly looks: Map<number, Look[]>, private readonly comments: Comments) {
-    this.ours = new Bookmarks(body);
+  constructor(private readonly body: XmlEl, private readonly marks: Mark[], private readonly prefix: string, private readonly looks: Map<number, Look[]>, private readonly comments: Comments) {
+    this.ours = new Bookmarks(body, prefix);
   }
 
   get found(): Set<number> {
@@ -294,7 +311,8 @@ class Marker {
       const look = this.looks.get(n)?.filter((l) => l.from <= from).at(-1);
       let rPr = child(r, "w:rPr");
       if (!rPr) r.children.unshift((rPr = make("w:rPr")));
-      if (!child(rPr, "w:rPrChange")) rPr.children.push(make("w:rPrChange", this.by(this.marks[n]!), [make("w:rPr", {}, look?.rPr ? [...look.rPr.children] : [])]));
+      if (child(rPr, "w:rPrChange")) this.overlaps = true;
+      else rPr.children.push(make("w:rPrChange", this.by(this.marks[n]!), [make("w:rPr", {}, look?.rPr ? [...look.rPr.children] : [])]));
     }
     const [came, went] = [this.active("ins"), this.active("del")].map((n) => (n === undefined ? undefined : this.marks[n]));
     const [ins, del] = [row?.kind.endsWith("Ins") ? row : came, row?.kind.endsWith("Del") ? row : went];
@@ -348,7 +366,7 @@ class Marker {
       for (const c of elsOf(n)) {
         if (c.tagName === "w:tbl") continue; // has rows of its own
         const name = c.tagName === "w:bookmarkStart" ? attrOf(c, "w:name") : undefined;
-        const m = name?.startsWith(PREFIX) ? this.marks[Number(name.slice(PREFIX.length))] : look(c);
+        const m = name?.startsWith(this.prefix) ? this.marks[Number(name.slice(this.prefix.length))] : look(c);
         if (m && /^(?:row|table)/.test(m.kind)) return m;
       }
       return undefined;

@@ -7,6 +7,7 @@
 import { runExport } from "@forevka/wordcanvas/export";
 import { installMeasureHost } from "@forevka/wordcanvas/export/measure";
 import {
+  blankDocument,
   reconstruct,
   textOfRuns,
   type Block,
@@ -14,8 +15,9 @@ import {
   type ImageBlock,
   type Paragraph,
   type SectionProps,
+  type TableBlock,
 } from "@cw/shared";
-import { strToU8, zipSync } from "fflate";
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { beforeAll, describe, expect, it } from "vitest";
 import { parseAndStore } from "../import/serverImport";
 import { files } from "../isolate/pool";
@@ -164,6 +166,28 @@ describe("a reviewed Word document", () => {
     expect(text(kept.doc as Document)).toBe("The old new text");
     expect([kept.review!.suggestions.length, kept.review!.threads.length]).toEqual([2, 1]);
     expect((await exportDoc(docId, "pdf", store, "keep"))!.bytes.length).toBeGreaterThan(500);
+  });
+
+  it("keeps the images in a table row that was removed", async () => {
+    const image = { kind: "image", id: "i", revision: 0, src: "img1", widthPx: 40, heightPx: 40, align: "left" } as const;
+    const style = { fontFamily: "Georgia", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#000" };
+    const words = (id: string): Paragraph => ({ kind: "paragraph", id, revision: 0, runs: [{ text: id, style }], style: { align: "left", lineHeight: 1.2, spaceBeforePx: 0, spaceAfterPx: 0, indentFirstLinePx: 0, indentLeftPx: 0 } });
+    const table = { kind: "table", id: "t", revision: 0, rows: [{ cells: [{ blocks: [words("kept")] }] }, { cells: [{ blocks: [words("gone"), image, words("also")] }] }] } as unknown as TableBlock;
+    const source = { ...blankDocument(), blocks: [table, words("after")] } as Document;
+    const parts = unzipSync((await runExport(source, "docx", { img1: PNG })).bytes);
+    let n = 0; // the second row
+    parts["word/document.xml"] = strToU8(strFromU8(parts["word/document.xml"]!).replace(/<w:tr>(?:<w:trPr>.*?<\/w:trPr>|<w:trPr\/>)?/g, (tr) => (n++ === 1 ? `<w:tr><w:trPr><w:del ${by}/></w:trPr>` : tr)));
+
+    const store = new MemoryChangeStore();
+    const { docId } = await parseAndStore(zipSync(parts), "r.docx", store);
+    const { doc: now, review } = (await loadWithReview(store, docId))!;
+    expect((now.blocks[0] as TableBlock).rows).toHaveLength(1);
+    expect(JSON.stringify(review)).not.toContain("cw-media:");
+    const back = await files.import((await exportDoc(docId, "docx", store, "keep"))!.bytes);
+    expect(back.warnings.map((w) => w.code)).not.toContain("image-unresolved");
+    const kept = await files.import((await exportDoc(docId, "docx", store, "reject"))!.bytes);
+    expect(kept.media.map((m) => [...m.bytes])).toEqual([[...PNG]]);
+    expect(Object.keys(unzipSync((await exportDoc(docId, "docx", store, "keep"))!.bytes)).filter((f) => f.startsWith("word/media/"))).toHaveLength(1);
   });
 
   it("can be taken as if everything was accepted", async () => {

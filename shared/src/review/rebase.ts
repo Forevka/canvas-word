@@ -13,7 +13,9 @@ import { isCollapsedAnchor } from "./model";
 
 type MapPosition = (p: DocPosition) => DocPosition;
 
-function mapAnchor(a: ReviewAnchor, mapPosition: MapPosition): ReviewAnchor {
+/** Through ONE op. (Through several at once, the character that a range ends with may be
+ *  gone while its position still leads somewhere.) */
+export function mapReviewAnchor(a: ReviewAnchor, mapPosition: MapPosition): ReviewAnchor {
   const [start, end] = [mapPosition(a.start), mapPosition(a.end)];
   // Divide a paragraph right where a range ends, and that position goes to the new
   // paragraph. The range doesn't: it ends after its last character, wherever that is.
@@ -29,8 +31,8 @@ function mapAnchor(a: ReviewAnchor, mapPosition: MapPosition): ReviewAnchor {
 export function mapReviewAnchors(layer: ReviewLayer, mapPosition: MapPosition): ReviewLayer {
   return {
     ...layer,
-    suggestions: layer.suggestions.map((s) => ({ ...s, anchor: mapAnchor(s.anchor, mapPosition) })),
-    threads: layer.threads.map((t) => ({ ...t, anchor: mapAnchor(t.anchor, mapPosition) })),
+    suggestions: layer.suggestions.map((s) => ({ ...s, anchor: mapReviewAnchor(s.anchor, mapPosition) })),
+    threads: layer.threads.map((t) => ({ ...t, anchor: mapReviewAnchor(t.anchor, mapPosition) })),
   };
 }
 
