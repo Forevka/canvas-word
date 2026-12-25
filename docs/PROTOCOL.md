@@ -53,7 +53,7 @@ know.
 
 | `type` | Fields | |
 |---|---|---|
-| `ready` | `protocol`, `role`, `head`, `expiresAt?` | You are in. Sent again after `auth`. |
+| `ready` | `protocol`, `role`, `head`, `expiresAt?` | You are in. Sent again after `auth`, and when your `role` changes. |
 | `roster` | `entries` | Who else is here, in answer to `hello`. |
 | `change` | `change` | Accepted, with its `seq`. Your own come back too, which is the confirmation. |
 | `review` | `review` | Somebody else's. |

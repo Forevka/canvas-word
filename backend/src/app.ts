@@ -52,6 +52,10 @@ export interface AppOptions {
   rooms?: Rooms;
   /** How long after the last person left a session counts as over. */
   sessionEndMs?: number;
+  /** How often the credential of an open socket is checked again, by `authorize` and
+   *  `restrict`, so that revoking it reaches whoever is connected. Default a minute, or
+   *  AUTH_RECHECK_MS; 0 for never, if your tokens work only once. */
+  recheckMs?: number;
   /** Told what happens: metering, audit, analytics. */
   onEvent?: ServerEventListener;
   /** Told what went wrong on the server's side, for error tracking. It is logged as well.
@@ -96,7 +100,7 @@ export async function createApp(store: ChangeStore, opts: AppOptions = {}): Prom
     onSessionEnd: (docId, end) => void dispatcher.onSessionEnded(docId, end),
   });
   const documents = new Documents(store, bcast);
-  const ctx: AppContext = { store, access, bcast, documents, dispatcher, emit: emitter(opts.onEvent, report), report, fetch: fetcher };
+  const ctx: AppContext = { store, access, bcast, documents, dispatcher, emit: emitter(opts.onEvent, report), report, fetch: fetcher, recheckMs: opts.recheckMs ?? Number(env.AUTH_RECHECK_MS ?? 60_000) };
 
   const app = Fastify({
     bodyLimit: BODY_LIMIT,

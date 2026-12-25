@@ -38,6 +38,11 @@ export interface Credential {
   /** What was asked for: the HTTP method and URL, or GET /ws?doc=… for a socket. */
   method: string;
   url: string;
+  /** The route it leads to, such as `/docs/:id/versions`. Decide by this rather than by
+   *  `url`, which can be written in several ways that lead to the same place. */
+  route: string;
+  /** An open socket is looked at again (see `recheckMs`): nothing new is being asked for. */
+  recheck?: true;
 }
 
 /** Decide what a credential grants; null means it is not valid. */
@@ -45,7 +50,7 @@ export type Authorize = (credential: Credential) => Promise<Principal | null> | 
 
 /** Has the last word on every valid credential, API keys and admin tokens included: pass
  *  the principal on, lessen it, or return null to refuse. Runs for each request, and for
- *  each token a socket presents. To answer something other than 401, throw an error with
+ *  each token a socket presents, and again while the socket is open. To answer something other than 401, throw an error with
  *  a `statusCode`, such as 429. */
 export type Restrict = (principal: Principal, credential: Credential) => Promise<Principal | null> | Principal | null;
 
@@ -102,7 +107,7 @@ export class Access {
   }
 
   private credential(req: FastifyRequest, docId: string | null): Credential {
-    return { token: requestToken(req.headers), docId, headers: req.headers, method: req.method, url: req.url };
+    return { token: requestToken(req.headers), docId, headers: req.headers, method: req.method, url: req.url, route: req.routeOptions.url ?? "" };
   }
 
   /** A server-side credential, or null. `orPublic` lets a request without a valid one act

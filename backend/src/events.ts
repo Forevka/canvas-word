@@ -16,6 +16,8 @@ interface Happened {
 export type ServerEvent =
   /** Someone has the document open. `sessionId` names this one connection. */
   | (Happened & { type: "session.opened"; sessionId: string; role: Role; userId?: string })
+  /** Their rights in it changed while it was open, by another token or by `restrict`. */
+  | (Happened & { type: "session.role"; sessionId: string; role: Role; userId?: string })
   /** Not sent if the process is killed; a listener should give sessions a longest life. */
   | (Happened & { type: "session.closed"; sessionId: string; userId?: string; durationMs: number; changes: number })
   | (Happened & { type: "document.created"; userId?: string })

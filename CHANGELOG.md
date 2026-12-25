@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Server: taking access away reaches open connections.** Their credential is checked again every minute
+  (`recheckMs`, `AUTH_RECHECK_MS`; 0 turns it off). `restrict` and `authorize` are told so (`recheck`), and get the
+  `route` a request leads to. A `session.role` event says when somebody's rights changed while a document was open.
 - **Word's tracked changes and comments.** A document reviewed in Word opens with every comment, reply and tracked
   change, with their authors and dates, and the toolbar's DOCX button writes them back the way Word does.
   `exportDocx({ tracked })` takes `"reject"` (as before, the default), `"accept"` or `"keep"`. The server's `/upload`
