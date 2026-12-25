@@ -5,7 +5,7 @@
 import { describeCaretMove, type CaretPlace } from "./a11y/caret";
 import { createSpelling, type SpellcheckOptions, type Word } from "./spellcheck/spellcheck";
 import { createSurfaceManager, type SurfaceManager } from "./ui/surfaceManager";
-import type { Block, CharStyle, Document, EmphasisMark, ImageBlock, ParaStyle, ShapeBlock, ShapePreset, TableBlock, UnderlineStyle } from "@cw/shared";
+import type { Block, CharStyle, Document, EmphasisMark, ImageBlock, Paragraph, ParaStyle, ShapeBlock, ShapePreset, TableBlock, UnderlineStyle } from "@cw/shared";
 import { BAND_CONTAINERS, defaultStylesheet, parseTocInstruction, styleById, styleType } from "@cw/shared";
 import type { DocPosition, DocSelection, UserInfo } from "@cw/shared";
 import { isCollapsed, colorForId, userDisplayName, freshId, DEFAULT_CHAR_STYLE } from "@cw/shared";
@@ -1177,7 +1177,7 @@ export function createEditor(
     repaint: () => paint.invalidatePages(tree.pages.map((p) => p.index)),
     defaultLanguage: () => document.documentElement.lang || navigator.language || "en-US",
   });
-  paint.setSpelling((page) => (mode === "view" ? [] : spelling.marks(page)));
+  paint.setSpelling((page, seen) => (mode === "view" ? [] : spelling.marks(page, seen)));
   spelling.setOptions(options.spellcheck ?? null);
 
   const refreshSelectionVisuals = (): void => {
@@ -2689,6 +2689,7 @@ export function createEditor(
 
   const proxy = createImeProxy(container, {
     readonly,
+    hasToolbar: !!options.onFocusToolbar,
     onInsertText: (text) => insertWithAutoCorrect(text),
     onDeleteBackward: () => {
       if (sdtBlocksEdit()) return;
@@ -3961,13 +3962,42 @@ export function createEditor(
     });
   };
 
-  /** Put a correction in a misspelled word's place, unless the text changed meanwhile. */
+  const selectionAnchorRect = (): { left: number; top: number; width: number; height: number } | null => {
+    if (!selection) return null;
+    if (isCollapsed(selection)) {
+      const c = caretRect(tree, selection.focus, scope());
+      return c ? pageRectToClient(c.pageIndex, c.x, c.y, 0, c.height) : null;
+    }
+    // selectionRects walks entries in document order, so the first rect is the
+    // selection's start line — where Word anchors the mini-toolbar.
+    const rects = selectionRects(tree, selection, scope());
+    const first = rects[0];
+    return first ? pageRectToClient(first.pageIndex, first.x, first.y, first.width, first.height) : null;
+  };
+
+  /** Whether a word is in a control that must not be edited. */
+  const isLocked = (para: Paragraph, word: Word): boolean => {
+    let at = 0;
+    const inside = para.runs.filter((r) => {
+      const start = at;
+      at += r.text.length;
+      return start < word.end && at > word.start;
+    });
+    return [...(para.sdtPath ?? []), ...inside.flatMap((r) => r.style.sdtPath ?? [])].some((id) => {
+      const props = doc.sdts?.[id];
+      return props?.lockContent === true || props?.type === "dropDown";
+    });
+  };
+
+  /** Put a correction in a misspelled word's place, unless its paragraph changed meanwhile:
+   *  the same word may then stand elsewhere. */
   const correctWord =
-    (blockId: string, word: Word, text: string): Command =>
+    (word: Word & { blockId: string; para: Paragraph }, text: string): Command =>
     (state) => {
-      const para = blockById(state.doc, blockId);
-      if (!para || textOfRuns(para.runs).slice(word.start, word.end) !== word.text) return null;
-      const style = styleAtRuns(para.runs, word.start);
+      const para = blockById(state.doc, word.blockId);
+      if (!para || para !== word.para) return null;
+      const style = styleOfCharAt(para.runs, word.start);
+      const { blockId } = word;
       const end = { blockId, offset: word.start + text.length };
       return {
         ops: [
@@ -3979,8 +4009,19 @@ export function createEditor(
       };
     };
 
+  // The menu key and Shift+F10 make a contextmenu event that says nothing of where it came from.
+  let menuByKey = false;
+  const onMenuKey = (ev: KeyboardEvent): void => void (menuByKey = ev.key === "ContextMenu" || (ev.key === "F10" && ev.shiftKey));
+  const onMenuPointer = (): void => void (menuByKey = false);
+  container.addEventListener("keydown", onMenuKey, true);
+  container.addEventListener("pointerdown", onMenuPointer, true);
+
   const onContextMenu = (ev: MouseEvent): void => {
-    const pt = paint.clientToPage(ev.clientX, ev.clientY);
+    const byKey = menuByKey;
+    menuByKey = false;
+    const place = byKey && !selectedObject ? selectionAnchorRect() : null;
+    const [clientX, clientY] = place ? [place.left, place.top + place.height] : [ev.clientX, ev.clientY];
+    const pt = place ? paint.clientToPage(place.left, place.top + place.height / 2) : paint.clientToPage(clientX, clientY);
     if (!pt) return;
     ev.preventDefault();
     closeContextMenu();
@@ -3989,7 +4030,7 @@ export function createEditor(
     // Word: right-click places focus unless it lands inside an existing range —
     // including a rectangular cell selection, which must survive so Merge /
     // Borders act on the whole dragged block, not just the clicked cell.
-    if (!pointInCellSelection(pt)) {
+    if (!byKey && !pointInCellSelection(pt)) {
       // Off-page right-clicks are clamped onto the edge — don't let them "hit" a
       // background image there (mirrors the left-click rule).
       const imageId = pt.inside ? hitTestSelectableObject(tree, pt.pageIndex, pt.x, pt.y, scope())?.blockId ?? null : null;
@@ -4008,13 +4049,15 @@ export function createEditor(
 
     const entries = buildContextEntries(pt);
     const show = (spellingEntries: MenuEntry[]): void => {
+      const focus = contextMenu?.isOpen() ? contextMenu.hasFocus() : byKey;
       contextMenu?.close();
       const all = [...spellingEntries, ...entries];
-      if (all.length > 0) contextMenu = showContextMenu(ev.clientX, ev.clientY, all);
+      if (all.length > 0) contextMenu = showContextMenu(clientX, clientY, all, { focus });
     };
     const caret = selection && isCollapsed(selection) && !selectedObject && mode !== "view" ? selection.focus : null;
     const word = caret && spelling.at(caret.blockId, caret.offset);
-    if (!caret || !word) return show([]);
+    const para = caret && blockById(doc, caret.blockId);
+    if (!caret || !word || !para || isLocked(para, word)) return show([]);
     const wrongWord = (suggestions: MenuEntry[]): MenuEntry[] => [
       ...suggestions,
       { kind: "sep" },
@@ -4031,7 +4074,7 @@ export function createEditor(
       .catch(() => [])
       .then((found) => {
         if (contextMenu !== shown || !shown?.isOpen()) return;
-        const fix = (s: string): MenuEntry => ({ kind: "item", label: s, onClick: () => dispatch(correctWord(caret.blockId, word, s)) });
+        const fix = (s: string): MenuEntry => ({ kind: "item", label: s, onClick: () => dispatch(correctWord({ ...word, blockId: caret.blockId, para }, s)) });
         show(wrongWord(found.length > 0 ? found.slice(0, 6).map(fix) : [note("No suggestions")]));
       });
   };
@@ -4507,18 +4550,7 @@ export function createEditor(
       const r = objectRect(tree, selectedObject!);
       return r ? pageRectToClient(r.pageIndex, r.x, r.y, r.width, r.height) : null;
     },
-    getSelectionAnchorRect: (): { left: number; top: number; width: number; height: number } | null => {
-      if (!selection) return null;
-      if (isCollapsed(selection)) {
-        const c = caretRect(tree, selection.focus, scope());
-        return c ? pageRectToClient(c.pageIndex, c.x, c.y, 0, c.height) : null;
-      }
-      // selectionRects walks entries in document order, so the first rect is the
-      // selection's start line — where Word anchors the mini-toolbar.
-      const rects = selectionRects(tree, selection, scope());
-      const first = rects[0];
-      return first ? pageRectToClient(first.pageIndex, first.x, first.y, first.width, first.height) : null;
-    },
+    getSelectionAnchorRect: selectionAnchorRect,
     linkAtCaret: (): string | null => (selection ? linkAtPosition(doc, selection.focus) : null),
     getCellSelectionRect: (): { left: number; top: number; width: number; height: number } | null => {
       // Only a MULTI-cell selection (2+ rows/columns) gets the table toolbar — a
@@ -4636,6 +4668,8 @@ export function createEditor(
       container.removeEventListener("keydown", keymapHandler);
       container.removeEventListener("keydown", onCropKeyCapture, true);
       container.removeEventListener("contextmenu", onContextMenu);
+      container.removeEventListener("keydown", onMenuKey, true);
+      container.removeEventListener("pointerdown", onMenuPointer, true);
       container.removeEventListener("mousemove", onSdtHoverMove);
       container.removeEventListener("mouseleave", onSdtHoverLeave);
       if (sdtHoverRaf !== null) {

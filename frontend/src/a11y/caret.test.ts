@@ -35,6 +35,10 @@ describe("moving", () => {
     expect(describeCaretMove(at(doc, "a", 2, { line: { start: 0, end: 6 } }), at(doc, "a", 12, { line: { start: 6, end: 20 } }))).toBe("big world, bye");
     expect(say(["a", 3], ["b", 0])).toBe("blank");
   });
+  it("says the line where a wrapped line's end is the next one's start", () => {
+    const d = docOf(para("z", "你好世界"));
+    expect(describeCaretMove(at(d, "z", 2, { line: { start: 2, end: 4 } }), at(d, "z", 0, { line: { start: 0, end: 2 } }))).toBe("你好");
+  });
   it("says what kind of paragraph it has come to", () => {
     expect(say(["a", 0], ["h", 0])).toBe("heading 2, Costs");
     expect(say(["a", 0], ["l", 0], { marker: "3." })).toBe("3., milk");
@@ -55,6 +59,9 @@ it("says where in a table it is, on the way in, inside, and out", () => {
   expect(say("p", "wide")).toBe("table with 2 rows and 3 columns, row 1 column 1, wide");
   expect(say("wide", "c3")).toBe("row 1 column 3, c3");
   expect(say("c3", "p")).toBe("out of table, before");
+
+  const tall = { kind: "table", id: "t2", revision: 0, rows: [{ cells: [{ blocks: [para("A", "A")], rowSpan: 2 }, cell("B")] }, { cells: [cell("C")] }] } as unknown as Block;
+  expect(describeCaretMove(at(docOf(tall), "B", 0), at(docOf(tall), "C", 0))).toBe("row 2 column 2, C");
 });
 
 describe("editing", () => {

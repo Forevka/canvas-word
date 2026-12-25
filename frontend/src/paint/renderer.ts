@@ -306,7 +306,7 @@ export interface PaintScheduler {
   /** Find-bar match highlights — painted under the selection. */
   setSearchRects(rects: Rect[]): void;
   /** Where to draw a wavy line on a page. Asked each time the page is painted. */
-  setSpelling(marks: (page: Page) => Rect[]): void;
+  setSpelling(marks: (page: Page, seen: boolean) => Rect[]): void;
   /** Track-changes + comment overlays (insertion underline, deletion strike,
    *  comment highlight + margin pins, change bars). Replaces the whole set. */
   setReviewDecorations(decos: ReviewDecorations): void;
@@ -536,7 +536,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
   let tree: LayoutTree | null = null;
   let selectionRects: Rect[] = [];
   let searchRects: Rect[] = [];
-  let spellingMarks: ((page: Page) => Rect[]) | null = null;
+  let spellingMarks: ((page: Page, seen: boolean) => Rect[]) | null = null;
   let reviewDecos: ReviewDecorations = EMPTY_REVIEW_DECOS;
   let decorations: ResolvedDecorations = EMPTY_DECORATIONS;
   let sdtAdorn: { rects: Rect[]; label: string }[] | null = null;
@@ -595,6 +595,22 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     { root: container, rootMargin: "100% 0px" }, // one viewport of overscan
   );
 
+  // The pages that can really be seen, without the overscan: only their words are looked up.
+  const inView = new WeakSet<Element>();
+  const viewObserver = new IntersectionObserver(
+    (entries) => {
+      for (const { target, isIntersecting } of entries) {
+        if (!isIntersecting) inView.delete(target);
+        else {
+          inView.add(target);
+          const page = tree?.pages[Number((target as HTMLElement).dataset["page"])];
+          if (page) spellingMarks?.(page, true); // painted before; this asks, and repaints if need be
+        }
+      }
+    },
+    { root: container },
+  );
+
   // A document loaded in a hidden/background tab can paint gray image
   // placeholders (rAF is throttled) before its bitmaps decode; the load events
   // fire while throttled. Repaint everything when the tab comes back to the fore.
@@ -620,6 +636,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
   function rebuildPlaceholders(): void {
     if (!tree) {
       observer.disconnect();
+      viewObserver.disconnect();
       liveCanvases.clear();
       caretEl.remove();
       pagesWrap.textContent = "";
@@ -632,6 +649,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       const index = placeholders.length - 1;
       const ph = placeholders.pop()!;
       observer.unobserve(ph);
+      viewObserver.unobserve(ph);
       unmountPage(index); // drop its canvas from liveCanvases + dirty
       ph.remove();
     }
@@ -642,6 +660,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       pagesWrap.appendChild(ph);
       placeholders.push(ph);
       observer.observe(ph);
+      viewObserver.observe(ph);
     }
     // Refresh geometry on every surviving placeholder — dims can change without
     // the count changing (a section resizing its pages) — and repaint any page
@@ -1007,7 +1026,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     }
 
     // 4b'. misspelled words
-    const misspelled = spellingMarks?.(page) ?? [];
+    const misspelled = spellingMarks?.(page, inView.has(placeholders[page.index]!)) ?? [];
     if (misspelled.length > 0) {
       ctx.strokeStyle = theme.spelling;
       ctx.lineWidth = 1.1;
@@ -1725,7 +1744,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       schedule();
     },
 
-    setSpelling(marks: (page: Page) => Rect[]): void {
+    setSpelling(marks: (page: Page, seen: boolean) => Rect[]): void {
       spellingMarks = marks;
     },
 
@@ -2038,6 +2057,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
 
     destroy(): void {
       observer.disconnect();
+      viewObserver.disconnect();
       document.removeEventListener("visibilitychange", onVisible);
       if (rafId !== null) cancelAnimationFrame(rafId);
       pagesWrap.remove();

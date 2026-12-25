@@ -246,6 +246,22 @@ try {
     await page.getByText("Add to Dictionary").click();
     assert.deepEqual(await added, { word: "Forevkaa", language: "en-US" });
     await until(false, "the added word is still underlined");
+    // The same by keyboard: the menu key at the word, then arrows and Enter.
+    const words = "This sentence has a mistaek in it.";
+    await setText("a", words);
+    await until(true, "the misspelled word isn't underlined the second time");
+    await focus("a");
+    await page.keyboard.press("Control+Home");
+    for (let i = 0; i < words.indexOf("mistaek") + 2; i++) await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("Shift+F10");
+    const chosen = () => page.evaluate(() => document.activeElement?.closest("[role=menuitem]")?.textContent ?? null);
+    await page.getByRole("menuitem", { name: "mistake", exact: true }).waitFor();
+    assert(await chosen(), "opened by a key, the menu has the focus");
+    for (let i = 0; i < 8 && (await chosen()) !== "mistake"; i++) await page.keyboard.press("ArrowDown");
+    assert.equal(await chosen(), "mistake", "the arrow keys reach every suggestion");
+    await page.keyboard.press("Enter");
+    assert.equal(await text("a"), "This sentence has a mistake in it.");
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Document editor", "the focus goes back to the text");
     await page.evaluate(() => { a.setSpellcheck(null); speller.destroy(); });
     await setText("a", before);
   });
@@ -272,8 +288,12 @@ try {
     assert.equal(await said("Backspace"), "deleted e");
     assert.match(await said("ArrowDown"), /^table with 1 rows and 2 columns, row 1 column [12], title, (Left|Right)$/);
     const inEditor = () => page.evaluate(() => document.activeElement?.getAttribute("aria-label") === "Document editor");
+    const cell = () => page.evaluate(() => a.getSelection()?.focus.blockId);
+    if ((await cell()) === "c2") await said("Shift+Tab");
+    assert.equal(await cell(), "c1");
     await said("Tab");
-    assert(await inEditor(), "Tab in a table goes to the next cell");
+    assert(await inEditor(), "Tab in a table stays in the document");
+    assert.equal(await cell(), "c2", "and goes to the next cell");
     await said("Escape");
     await said("Tab");
     assert(!(await inEditor()), "Escape, then Tab has to leave the document");

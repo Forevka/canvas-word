@@ -763,6 +763,10 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
   // ---- keyboard ------------------------------------------------------------
 
   let mayLeave = false;
+  // Not when something else happened in between.
+  const stay = (): void => void (mayLeave = false);
+  container.addEventListener("pointerdown", stay, true);
+  container.addEventListener("focusout", stay);
   const onKeyDown = (ev: KeyboardEvent): void => {
     const sel = deps.getSelection();
     const tree = deps.getTree();
@@ -971,6 +975,8 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
         cancelAnimationFrame(hoverRaf);
         hoverRaf = null;
       }
+      container.removeEventListener("pointerdown", stay, true);
+      container.removeEventListener("focusout", stay);
       container.removeEventListener("mousedown", onMouseDown);
       container.removeEventListener("pointerdown", onTouchDown);
       container.removeEventListener("pointerup", onTouchUp);

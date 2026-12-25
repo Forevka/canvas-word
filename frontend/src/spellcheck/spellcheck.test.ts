@@ -21,6 +21,9 @@ describe("which words are checked", () => {
   it("reads a word that changes its formatting halfway, and gives its place", () => {
     expect(wordsOf(para("p", "so be", ["autiful", { bold: true }]), "en")[1]).toEqual({ start: 3, end: 12, text: "beautiful", language: "en" });
   });
+  it("leaves out a word that something hidden is part of", () => {
+    expect(texts(para("p", "un", ["secret", { hidden: true }], "seen word"))).toEqual(["word"]);
+  });
   it("uses the language of the text, and skips what is hidden or marked as no language", () => {
     const p = para("p", "one ", ["zwei ", { lang: { val: "de-DE" } }], ["none ", { lang: { val: "zxx" } }], ["gone ", { hidden: true }], ["שלום", { lang: { val: "en-US", bidi: "he-IL" } }]);
     expect(wordsOf(p, "en").map((w) => `${w.text} ${w.language}`)).toEqual(["one en", "zwei de-DE", "שלום he-IL"]);
@@ -53,21 +56,32 @@ describe("marks on a page", () => {
 
   it("asks once for all words of a page, then marks the wrong ones", async () => {
     const { s, check } = make();
-    expect(s.marks(page(placed(text)))).toEqual([]);
+    expect(s.marks(page(placed(text)), true)).toEqual([]);
     await settle();
     expect(check.mock.calls).toEqual([[["good", "xbad"], "en-US"]]);
     expect(repaint).toHaveBeenCalledOnce();
-    expect(s.marks(page(placed(text, 50)))).toEqual([{ pageIndex: 3, x: 150, y: 50, width: 40, height: 18 }]);
+    expect(s.marks(page(placed(text, 50)), true)).toEqual([{ pageIndex: 3, x: 150, y: 50, width: 40, height: 18 }]);
     await settle();
     expect(check).toHaveBeenCalledOnce();
     expect(s.at("p", 7)?.text).toBe("xbad");
     expect(s.at("p", 1)).toBeNull();
   });
+  it("asks only about what can be seen: not other pages, nor the rest of a paragraph", async () => {
+    const { s, check } = make();
+    s.marks(page(placed(text)), false);
+    await settle();
+    expect(check).not.toHaveBeenCalled();
+    const part = placed(text);
+    part.lines[0]!.fragments[0]!.endOffset = 4;
+    s.marks(page(part), true);
+    await settle();
+    expect(check.mock.calls).toEqual([[["good"], "en-US"]]);
+  });
   it("doesn't mark the word being typed until the caret leaves it", async () => {
     text = para("p", "good xba");
     caret = { blockId: "p", offset: 8 };
     const { s, check } = make();
-    s.marks(page(placed(text)));
+    s.marks(page(placed(text)), true);
     await settle();
     expect(check.mock.calls).toEqual([[["good"], "en-US"]]);
     s.caretMoved();
@@ -75,31 +89,31 @@ describe("marks on a page", () => {
     caret = { blockId: "p", offset: 2 };
     s.caretMoved();
     expect(repaint).toHaveBeenCalledOnce();
-    s.marks(page(placed(text)));
+    s.marks(page(placed(text)), true);
     await settle();
-    expect(s.marks(page(placed(text)))).toHaveLength(1);
+    expect(s.marks(page(placed(text)), true)).toHaveLength(1);
   });
   it("looks into tables, headers and footers", async () => {
     const { s } = make();
     const table = { blockId: "t", x: 0, y: 0, lines: [], table: { rows: [{ cells: [{ blocks: [placed(text)] }] }] } } as unknown as PlacedBlock;
     const p = { ...page(table), header: [placed(text)] } as Page;
-    s.marks(p);
+    s.marks(p, true);
     await settle();
-    expect(s.marks(p)).toHaveLength(2);
+    expect(s.marks(p, true)).toHaveLength(2);
   });
   it("forgets a word that is ignored or added, and passes on what was added", async () => {
     const addWord = vi.fn();
     const { s } = make({ addWord });
-    s.marks(page(placed(text)));
+    s.marks(page(placed(text)), true);
     await settle();
     await s.addWord(s.at("p", 6)!);
     expect(addWord).toHaveBeenCalledWith("xbad", "en-US");
-    expect(s.marks(page(placed(text)))).toEqual([]);
+    expect(s.marks(page(placed(text)), true)).toEqual([]);
   });
   it("marks a word again that couldn't be added", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { s } = make({ addWord: () => Promise.reject(new Error("offline")) });
-    s.marks(page(placed(text)));
+    s.marks(page(placed(text)), true);
     await settle();
     const adding = s.addWord(s.at("p", 6)!);
     expect(s.at("p", 6)).toBeNull();
@@ -113,7 +127,7 @@ describe("marks on a page", () => {
     const check = vi.fn(() => Promise.reject(new Error("down")));
     const { s } = make({ check });
     for (let i = 0; i < 3; i++) {
-      expect(s.marks(page(placed(text)))).toEqual([]);
+      expect(s.marks(page(placed(text)), true)).toEqual([]);
       await settle();
     }
     expect(check).toHaveBeenCalledOnce();
@@ -122,12 +136,12 @@ describe("marks on a page", () => {
   it("drops late answers once it is turned off", async () => {
     let answer: (w: string[]) => void = () => {};
     const { s } = make({ check: () => new Promise((r) => (answer = r)) });
-    s.marks(page(placed(text)));
+    s.marks(page(placed(text)), true);
     await settle();
     s.setOptions(null);
     answer(["xbad"]);
     await settle();
-    expect(s.marks(page(placed(text)))).toEqual([]);
+    expect(s.marks(page(placed(text)), true)).toEqual([]);
     expect(s.at("p", 7)).toBeNull();
   });
   it("suggests with the apostrophe the text uses", async () => {

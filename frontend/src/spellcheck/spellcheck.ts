@@ -58,7 +58,10 @@ export function wordsOf(para: Pick<Paragraph, "runs">, language: string): Word[]
       if ([...word].length < 2 || UNSPACED.test(word) || (word === word.toLocaleUpperCase() && word !== word.toLocaleLowerCase())) continue;
       while (run < runs.length - 1 && runs[run]!.end <= start) run++;
       const style = runs[run]!.style;
-      if (style.hidden || style.footnoteRef || style.endnoteRef) continue;
+      // What is hidden, or a note's mark, stays out of it, also in the middle of a word.
+      let last = run;
+      while (last < runs.length - 1 && runs[last]!.end < start + word.length) last++;
+      if (runs.slice(run, last + 1).some(({ style: s }) => s.hidden || s.footnoteRef || s.endnoteRef)) continue;
       const own = COMPLEX.test(word) ? (style.lang?.bidi ?? style.lang?.val) : style.lang?.val;
       if (own === "zxx" || own === "x-none") continue;
       words.push({ start, end: start + word.length, text: word, language: own ?? language });
@@ -79,8 +82,9 @@ export interface SpellingDeps {
 export interface Spelling {
   setOptions(opts: SpellcheckOptions | null): void;
   readonly options: SpellcheckOptions | null;
-  /** The wrong words on a page. Asks about those it doesn't know, and repaints when it does. */
-  marks(page: Page): Rect[];
+  /** The wrong words on a page. If the page can be seen, asks about those it doesn't know,
+   *  and repaints when it does. */
+  marks(page: Page, seen: boolean): Rect[];
   /** The caret went somewhere: the word it was holding back may be marked now. */
   caretMoved(): void;
   /** The wrong word at a place in the text. */
@@ -153,18 +157,22 @@ export function createSpelling(deps: SpellingDeps): Spelling {
     timer ??= setTimeout(ask, ASK_AFTER_MS);
   };
 
-  const collect = (blocks: Placed[], pageIndex: number, out: Rect[]): void => {
+  const collect = (blocks: Placed[], pageIndex: number, seen: boolean, out: Rect[]): void => {
     const caret = deps.caret();
     for (const b of blocks) {
-      if (b.table) for (const cell of b.table.rows.flatMap((r) => r.cells)) if (!cell.rotation) collect(cell.blocks, pageIndex, out);
+      if (b.table) for (const cell of b.table.rows.flatMap((r) => r.cells)) if (!cell.rotation) collect(cell.blocks, pageIndex, seen, out);
       if (b.lines.length === 0) continue;
+      // A paragraph can go on over several pages.
+      const here = b.lines.flatMap((l) => l.fragments).filter((f) => f.blockId === b.blockId);
+      const [first, end] = [Math.min(...here.map((f) => f.startOffset)), Math.max(...here.map((f) => f.endOffset))];
       const bad = wordsIn(b.blockId).filter((w) => {
+        if (w.end <= first || w.start >= end) return false;
         // Not while it is being typed. It is asked about once the caret has left.
         if (caret?.blockId === b.blockId && caret.offset === w.end) {
           if (wrong.get(key(w)) !== false) heldBack = caret;
           return false;
         }
-        wantToKnow(w);
+        if (seen) wantToKnow(w);
         return isWrong(w);
       });
       if (bad.length === 0) continue;
@@ -200,10 +208,10 @@ export function createSpelling(deps: SpellingDeps): Spelling {
       options = next;
       deps.repaint();
     },
-    marks(page) {
+    marks(page, seen) {
       if (!options) return [];
       const out: Rect[] = [];
-      for (const part of [page.blocks, page.header, page.footer]) if (part) collect(part, page.index, out);
+      for (const part of [page.blocks, page.header, page.footer]) if (part) collect(part, page.index, seen, out);
       return out;
     },
     caretMoved() {

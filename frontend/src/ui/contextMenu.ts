@@ -34,6 +34,8 @@ export type MenuEntry =
 export interface ContextMenuHandle {
   close(): void;
   isOpen(): boolean;
+  /** Whether it is being used by keyboard. */
+  hasFocus(): boolean;
 }
 
 const MENU_CSS = `
@@ -43,7 +45,8 @@ const MENU_CSS = `
   user-select:none;}
 .cw-menu-item{display:flex;align-items:center;gap:9px;padding:6px 10px;border-radius:5px;
   cursor:default;white-space:nowrap;}
-.cw-menu-item:hover:not(.cw-disabled){background:#e8eef9;}
+.cw-menu-item:hover:not(.cw-disabled),.cw-menu-item:focus{background:#e8eef9;}
+.cw-menu-item:focus{outline:2px solid #2b579a;outline-offset:-2px;}
 .cw-menu-item.cw-disabled{color:#9aa0a6;cursor:default;}
 .cw-menu-item.cw-danger:hover:not(.cw-disabled){background:#fce8e6;color:#c5221f;}
 .cw-menu-ico{width:16px;height:16px;display:inline-flex;align-items:center;justify-content:center;
@@ -55,20 +58,32 @@ const MENU_CSS = `
 .cw-menu-sep{height:1px;background:#e6e8eb;margin:5px 8px;}
 .cw-menu-header{padding:5px 10px 2px;font-size:11px;color:#80868b;text-transform:uppercase;letter-spacing:.04em;}`;
 
-/** Render `entries` as a popup at (clientX, clientY). */
+/** A button that was pressed with a key has a click without a count. */
+const pressedByKey = (): boolean => {
+  const ev = window.event;
+  return ev instanceof MouseEvent && ev.type === "click" && ev.detail === 0;
+};
+
+/** Render `entries` as a popup at (clientX, clientY).
+ *
+ *  By mouse, the focus stays where it is. An arrow key takes it into the menu, as does `focus`,
+ *  which is on by itself when a button was pressed with a key. It goes back on closing. */
 export function showContextMenu(
   clientX: number,
   clientY: number,
   entries: MenuEntry[],
+  { focus = pressedByKey() }: { focus?: boolean } = {},
 ): ContextMenuHandle {
   injectCssOnce("cw-menu-styles", MENU_CSS);
   let submenuEl: HTMLElement | null = null;
+  const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
   const root = buildPanel(entries, () => close(), true);
   document.body.appendChild(root);
   placeAt(root, clientX, clientY);
 
   function close(): void {
+    if (hasFocus()) before?.focus({ preventScroll: true });
     submenuEl?.remove();
     submenuEl = null;
     root.remove();
@@ -84,11 +99,31 @@ export function showContextMenu(
     close();
   };
   const onKey = (ev: KeyboardEvent): void => {
-    if (ev.key === "Escape") {
-      ev.preventDefault();
-      ev.stopPropagation();
-      close();
-    }
+    const row = hasFocus() ? (document.activeElement as HTMLElement) : null;
+    const panel = row?.parentElement ?? root;
+    const rows = [...panel.querySelectorAll<HTMLElement>("[role=menuitem]")];
+    const go = (i: number): void => rows[(i + rows.length) % rows.length]?.focus();
+    const at = row ? rows.indexOf(row) : -1;
+    if (ev.key === "Escape" || (ev.key === "Tab" && row)) close();
+    else if (ev.key === "ArrowDown") go(at + 1);
+    else if (ev.key === "ArrowUp") go(at < 0 ? -1 : at - 1);
+    else if (!row) return; // still typing in the document
+    else if (ev.key === "Home") go(0);
+    else if (ev.key === "End") go(-1);
+    else if (ev.key === "ArrowLeft") {
+      if (panel === submenuEl) {
+        const parent = root.querySelector<HTMLElement>("[aria-expanded=true]");
+        closeSubmenu();
+        parent?.focus();
+      }
+    } else if (ev.key === "Enter" || ev.key === " " || (ev.key === "ArrowRight" && row.hasAttribute("aria-haspopup"))) {
+      row.dispatchEvent(new CustomEvent("choose"));
+    } else if (ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+      const next = [...rows.slice(at + 1), ...rows.slice(0, at + 1)].find((r) => r.querySelector(".cw-menu-lbl")?.textContent?.toLowerCase().startsWith(ev.key.toLowerCase()));
+      next?.focus();
+    } else if (ev.key !== "ArrowRight") return;
+    ev.preventDefault();
+    ev.stopPropagation();
   };
   const onBlurClose = (): void => close();
 
@@ -104,13 +139,31 @@ export function showContextMenu(
   // submenu overlaps the parent's right edge (no gap), so the pointer reaches
   // it without crossing other rows.
   function attachSubmenu(row: HTMLElement, sub: MenuSubmenu): void {
-    row.addEventListener("mouseenter", () => {
-      submenuEl?.remove();
-      submenuEl = buildPanel(sub.items, () => close(), false);
-      document.body.appendChild(submenuEl);
+    row.setAttribute("aria-haspopup", "menu");
+    row.setAttribute("aria-expanded", "false");
+    const open = (): HTMLElement => {
+      closeSubmenu();
+      const panel = (submenuEl = buildPanel(sub.items, () => close(), false));
+      panel.setAttribute("aria-label", sub.label);
+      row.setAttribute("aria-expanded", "true");
+      document.body.appendChild(panel);
       const r = row.getBoundingClientRect();
-      placeAt(submenuEl, r.right - 4, r.top - 5, r);
-    });
+      placeAt(panel, r.right - 4, r.top - 5, r);
+      return panel;
+    };
+    row.addEventListener("mouseenter", open);
+    row.addEventListener("choose", () => open().querySelector<HTMLElement>("[role=menuitem]")?.focus());
+  }
+
+  function closeSubmenu(): void {
+    submenuEl?.remove();
+    submenuEl = null;
+    root.querySelector("[aria-expanded=true]")?.setAttribute("aria-expanded", "false");
+  }
+
+  function hasFocus(): boolean {
+    const at = document.activeElement;
+    return !!at && (root.contains(at) || !!submenuEl?.contains(at));
   }
 
   /** `isRoot` rows close any open submenu on hover; submenu-panel rows must NOT
@@ -118,6 +171,7 @@ export function showContextMenu(
   function buildPanel(items: MenuEntry[], dismiss: () => void, isRoot: boolean): HTMLElement {
     const panel = document.createElement("div");
     panel.className = "cw-menu";
+    panel.setAttribute("role", "menu");
     panel.addEventListener("contextmenu", (e) => e.preventDefault());
     // Keep the editor's focus (its hidden IME proxy) while the menu is used:
     // items fire on mouseup, so suppressing the default mousedown stops the menu
@@ -129,6 +183,7 @@ export function showContextMenu(
       if (entry.kind === "sep") {
         const s = document.createElement("div");
         s.className = "cw-menu-sep";
+        s.setAttribute("role", "separator");
         panel.appendChild(s);
         continue;
       }
@@ -141,8 +196,11 @@ export function showContextMenu(
       }
       const row = document.createElement("div");
       row.className = "cw-menu-item";
+      row.setAttribute("role", "menuitem");
+      row.tabIndex = -1;
       const ico = document.createElement("span");
       ico.className = "cw-menu-ico";
+      ico.setAttribute("aria-hidden", "true");
       if (entry.icon) ico.innerHTML = entry.icon;
       const lbl = document.createElement("span");
       lbl.className = "cw-menu-lbl";
@@ -152,6 +210,7 @@ export function showContextMenu(
         const arrow = document.createElement("span");
         arrow.className = "cw-menu-arrow";
         arrow.textContent = "›";
+        arrow.setAttribute("aria-hidden", "true");
         row.appendChild(arrow);
         attachSubmenu(row, entry);
       } else {
@@ -161,29 +220,32 @@ export function showContextMenu(
           acc.textContent = entry.shortcut;
           row.appendChild(acc);
         }
-        if (entry.disabled) row.classList.add("cw-disabled");
+        if (entry.disabled) {
+          row.classList.add("cw-disabled");
+          row.setAttribute("aria-disabled", "true");
+        }
         if (entry.danger) row.classList.add("cw-danger");
         if (!entry.disabled) {
-          row.addEventListener("mouseup", () => {
+          const choose = (): void => {
             dismiss();
             entry.onClick();
-          });
+          };
+          row.addEventListener("mouseup", choose);
+          row.addEventListener("choose", choose);
         }
       }
       // A ROOT row that is NOT a submenu closes any open submenu on hover —
       // never on submenu-panel rows, or navigating into one would dismiss it.
       if (isRoot && entry.kind !== "submenu") {
-        row.addEventListener("mouseenter", () => {
-          submenuEl?.remove();
-          submenuEl = null;
-        });
+        row.addEventListener("mouseenter", closeSubmenu);
       }
       panel.appendChild(row);
     }
     return panel;
   }
 
-  return { close, isOpen: () => root.isConnected };
+  if (focus) root.querySelector<HTMLElement>("[role=menuitem]")?.focus();
+  return { close, isOpen: () => root.isConnected, hasFocus };
 }
 
 /** Position a panel at (x,y), flipping/clamping to stay on-screen. `avoid` is a

@@ -16,6 +16,8 @@ export interface ImeProxyDeps {
    *  works) but suppress the soft keyboard and announce read-only to AT. The
    *  editor core already drops every edit, so input events here are harmless. */
   readonly?: boolean;
+  /** Whether Alt+F10 has a toolbar to go to. */
+  hasToolbar?: boolean;
   onInsertText(text: string): void;
   onDeleteBackward(): void;
   onDeleteForward(): void;
@@ -49,7 +51,7 @@ export function createImeProxy(container: HTMLElement, deps: ImeProxyDeps): ImeP
   el.setAttribute("role", "textbox");
   el.setAttribute("aria-multiline", "true");
   el.setAttribute("aria-label", "Document editor");
-  el.setAttribute("aria-description", "Alt+F10 goes to the toolbar. Escape, then Tab leaves the document.");
+  el.setAttribute("aria-description", `${deps.hasToolbar ? "Alt+F10 goes to the toolbar. " : ""}Escape, then Tab leaves the document.`);
   // Soft-keyboard hints. Mobile keyboards read these off the focused element;
   // they're inert on desktop. `enterkeyhint=enter` matches insertParagraph.
   el.setAttribute("inputmode", "text");

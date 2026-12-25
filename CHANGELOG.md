@@ -24,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Screen readers follow the caret**: the letter, word or line it comes to, headings, list items, table cells and
   pages. Alt+F10 goes to the toolbar, where the arrow keys work, and Escape comes back. Escape and then Tab leaves the
   document. Tabbing into the document sets the caret.
+- **Context menus and toolbar menus work by keyboard**: the menu key or Shift+F10 opens one at the caret, arrows and
+  letters move in it, Enter chooses, and Escape goes back.
 - The floating toolbar's font colour button offers Word's standard colours, like its highlight button does (#263).
 - **Word's tracked changes and comments.** A document reviewed in Word opens with every comment, reply and tracked
   change, with their authors and dates, and the toolbar's DOCX button writes them back the way Word does.

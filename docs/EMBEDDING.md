@@ -84,14 +84,16 @@ npm tarball ([`scripts/embed-check`](../scripts/embed-check/run.mjs)).
   ```ts
   import { localSpellcheck } from "@forevka/wordcanvas/spellcheck";
 
-  new WordCanvas({
-    container,
-    spellcheck: localSpellcheck({
-      dictionaries: { "en-US": { aff: "/dictionaries/en.aff", dic: "/dictionaries/en.dic" } },
-      words: savedWords,
-      onAddWord: (word) => saveWord(word),
-    }),
+  const spellcheck = localSpellcheck({
+    dictionaries: { "en-US": { aff: "/dictionaries/en.aff", dic: "/dictionaries/en.dic" } },
+    words: savedWords,
+    onAddWord: (word) => saveWord(word),
   });
+  const editor = new WordCanvas({ container, spellcheck });
+
+  // One spellchecker can serve several editors, so they don't end it. After the last one:
+  editor.destroy();
+  spellcheck.destroy();
   ```
 
   It suits English and similar languages. Dictionaries of languages with very many word

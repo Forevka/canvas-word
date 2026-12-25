@@ -6,7 +6,7 @@
 // Pure: the mirror speaks it, and index.ts supplies the line and the page from the layout.
 
 import type { Document, DocSelection, Paragraph, TableBlock } from "@cw/shared";
-import { blockById, containerListOf, isCollapsed, locateParagraph, textOfRuns } from "@cw/shared";
+import { blockById, buildTableGrid, containerListOf, gridOriginOfCell, isCollapsed, locateParagraph, textOfRuns } from "@cw/shared";
 import { headingLevelOf } from "./mirror";
 
 export interface CaretPlace {
@@ -57,7 +57,8 @@ function cellOf(doc: Document, blockId: string): Cell | null {
   if (loc?.kind !== "cell") return null;
   const table = containerListOf(doc, loc.where)[loc.bi];
   if (table?.kind !== "table") return null;
-  const column = table.rows[loc.ri]!.cells.slice(0, loc.ci).reduce((n, c) => n + (c.colSpan ?? 1), 1);
+  // Cells that reach down from the rows above take up columns too.
+  const column = (gridOriginOfCell(buildTableGrid(table), loc.ri, loc.ci)?.col ?? loc.ci) + 1;
   return { table, row: loc.ri + 1, column };
 }
 
@@ -126,7 +127,8 @@ export function describeCaretMove(from: CaretPlace | null, to: CaretPlace): stri
   }
 
   if (old.offset === offset) return null;
-  const sameLine = !!to.line && old.offset >= to.line.start && old.offset <= to.line.end;
+  // By the lines, not the offset: where a line wraps, one offset ends it and starts the next.
+  const sameLine = !!to.line && from.line?.start === to.line.start;
   if (isOneStep(text, old.offset, offset)) return characterAt(text, offset);
   if (!sameLine) return arrival(from, to, para, text);
   // At the end of the line it was the End key, unless only its last word was passed.

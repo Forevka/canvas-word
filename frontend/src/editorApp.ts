@@ -565,7 +565,7 @@ const editorOpts = {
   readonly,
   theme: config.theme,
   behavior: config.behavior,
-  onFocusToolbar: () => focusToolbar(),
+  ...(!readonly && (runtime.view?.toolbar ?? true) ? { onFocusToolbar: () => focusToolbar() } : {}),
   // Right-click "Size & Position…" on a selected shape routes here (B2).
   onEditShapeSizePosition: () => openShapeSizePosition(),
   ...(runtime.mode ? { mode: runtime.mode } : {}),
@@ -1060,9 +1060,11 @@ if (toolbar) {
   const tabPanels = new Map<string, HTMLDivElement>();
   // By keyboard: Alt+F10 comes here from the document, the arrows go along the tabs or the
   // buttons, Down goes from a tab to its buttons, and Escape goes back to the document.
+  const reach = (root: HTMLElement): HTMLElement[] => [...root.querySelectorAll<HTMLElement>("button, select, input")].filter((b) => b.offsetParent && !(b as HTMLButtonElement).disabled);
   focusToolbar = () => {
-    const tabs = [...tabButtons.values()];
-    (tabs.find((b) => b.classList.contains("active") && b.offsetParent) ?? tabs.find((b) => b.offsetParent))?.focus();
+    const tabs = [...tabButtons.values()].filter((b) => b.offsetParent);
+    // With few controls (`chrome: "minimal"`) there are no tabs.
+    (tabs.find((b) => b.classList.contains("active")) ?? tabs[0] ?? reach(toolbar.querySelector<HTMLElement>(".cw-minibar") ?? toolbar)[0])?.focus();
   };
   toolbar.setAttribute("role", "toolbar");
   toolbar.setAttribute("aria-label", "Editing tools");
@@ -1075,15 +1077,14 @@ if (toolbar) {
       return;
     }
     if (from.tagName !== "BUTTON") return; // a field needs its arrow keys
-    const reach = (root: HTMLElement): HTMLElement[] => [...root.querySelectorAll<HTMLElement>("button, select, input")].filter((b) => b.offsetParent && !(b as HTMLButtonElement).disabled);
     let to: HTMLElement | undefined;
     if (e.key === "ArrowDown" && tabScroll.contains(from)) {
       const id = [...tabButtons].find(([, b]) => b === from)?.[0];
-      if (id && !from.classList.contains("active")) showTab(id);
+      if (id) showTab(id); // also the active one: the ribbon may be folded up
       to = reach(bodies)[0];
     } else if (e.key === "ArrowUp" && bodies.contains(from)) focusToolbar();
     else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
-      const row = reach(tabScroll.contains(from) ? tabScroll : bodies.contains(from) ? bodies : identRow);
+      const row = reach(tabScroll.contains(from) ? tabScroll : bodies.contains(from) ? bodies : (from.closest<HTMLElement>(".cw-minibar") ?? identRow));
       to = row[(row.indexOf(from) + (e.key === "ArrowRight" ? 1 : -1) + row.length) % row.length];
     } else return;
     e.preventDefault();
