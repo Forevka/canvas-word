@@ -119,5 +119,9 @@ service never launches.
 
 ## Out of scope
 
-Spreadsheet and presentation engines, and an end-user file workspace. M10 records
-what evidence would change that.
+Spreadsheet and presentation engines. M10 records what evidence would change that.
+
+An end-user file workspace is not part of the engine or the hosted service. Since December
+2026 it is a separate app, WordCanvas Docs, which uses the hosted service like any other
+customer. What it needs from the engine becomes public API here, so that every customer
+gets it too.
