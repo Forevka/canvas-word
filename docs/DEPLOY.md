@@ -28,12 +28,13 @@ version tag such as `v0.13.0`, and then publishes `@forevka/wordcanvas` to npm:
   earlier tag, from v0.13.0 on, it goes back to that version, unless the database has changed in between (see below).
 
 Other merges don't deploy anything, also when they change something else in that file. If a version doesn't start, the
-one before runs again. After fixing what was wrong, run the workflow by hand on `main`: it deploys and creates the tag.
+one before runs again. After fixing what was wrong, run the workflow by hand on `main`: it deploys and creates the tag. If
+you pushed the tag yourself, it stays where it is, so release a new version instead.
 Only one deployment can wait for another, so a third one cancels the second.
 
 A version goes to npm only after it is online, and only once. If just that part failed, run the workflow by hand on
-`main`: it publishes what the tag points to, provided that commit has passed CI on `main`. If a tag you pushed turns out
-to be broken, release a new version. Prereleases such as `0.14.0-beta.1` are left out; publish those by hand with
+`main`: it publishes what the tag points to, provided that commit has passed CI on `main`. If it
+hasn't, run it on the tag, which checks that commit. Prereleases such as `0.14.0-beta.1` are left out; publish those by hand with
 `npm publish -w @forevka/wordcanvas --tag beta`. There is no npm token: npm trusts `release.yml` in the GitHub
 environment `npm`, which only `main` and tags `v*` may use. That is set in the package's settings under Trusted
 publishing, where `npm publish` has to be allowed too. Renaming the file or the environment breaks it.

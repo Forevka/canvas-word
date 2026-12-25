@@ -66,6 +66,7 @@ back() {
   if [[ -n $previous && -s changed ]]; then
     echo "THE DATABASE MAY HAVE CHANGED, and then $previous may not be able to write to it: see \"Going back" >&2
     echo "to an earlier server version\" in docs/DEPLOY.md. The backup from before is $(cat changed)." >&2
+    echo "After restoring it, delete the file \`changed\` next to deploy.sh." >&2
   fi
   exit 1
 }
@@ -83,7 +84,8 @@ start
 trap - ERR
 echo "TAG=$commit" > release.env.new
 mv release.env.new release.env
-rm -f changed
+# Not for the version before: that one works, but the database is still ahead of it.
+[[ $commit == "$previous" ]] || rm -f changed
 
 # Keep these images and the ones before them.
 for image in "${images[@]}"; do

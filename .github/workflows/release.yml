@@ -187,7 +187,7 @@ jobs:
           commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$VERSION" --jq .sha)
           if [ "$commit" != "$GITHUB_SHA" ]; then
             passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$commit&branch=main&event=push&status=success" --jq .total_count)
-            [ "$passed" -gt 0 ] || { echo "$VERSION is at $commit, which has not passed CI on main: release a new version instead" >&2; exit 1; }
+            [ "$passed" -gt 0 ] || { echo "$VERSION is at $commit, which has not passed CI on main: run this workflow on the tag instead" >&2; exit 1; }
           fi
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
           echo "publish=yes" >> "$GITHUB_OUTPUT"
