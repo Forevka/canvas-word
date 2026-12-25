@@ -1,0 +1,141 @@
+name: Release
+
+# Puts a version of the landing page, the examples and the demo server online, for a tag like
+# v0.13.0, which has to match the version in frontend/package.json. See docs/DEPLOY.md.
+#
+# Merging a new version into main is enough: this deploys it, and then creates the tag. Other
+# merges don't deploy. Run by hand, it deploys the branch or tag it is run on.
+
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+    branches: [main]
+    paths: [frontend/package.json] # only for the branch; tags always count
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      deploy: ${{ steps.version.outputs.deploy }}
+      create-tag: ${{ steps.version.outputs.create-tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - id: version
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          read_version() { node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).version'; }
+          version="v$(read_version < frontend/package.json)"
+          deploy() { echo "deploy=yes" >> "$GITHUB_OUTPUT"; }
+
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            [ "$GITHUB_REF_NAME" = "$version" ] || { echo "The tag is $GITHUB_REF_NAME, but frontend/package.json says $version" >&2; exit 1; }
+            deploy; exit 0
+          fi
+
+          # Alone on its line, so that a failure stops the job instead of looking like "no tags".
+          refs=$(git ls-remote --tags --refs origin 'refs/tags/v*')
+          tags=$(printf '%s\n' "$refs" | sed 's|.*refs/tags/||' | grep -xE 'v[0-9]+\.[0-9]+\.[0-9]+' || true)
+          newest=$(printf '%s\n' "$tags" "$version" | sort -V | tail -1)
+          is_new=yes
+          if printf '%s\n' "$tags" | grep -qxF "$version" || [ "$newest" != "$version" ]; then is_new=; fi
+          printf '%s\n' "$version" | grep -qxE 'v[0-9]+\.[0-9]+\.[0-9]+' || is_new= # a prerelease
+
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            # Other changes to the file, such as a dependency, are not a release.
+            old=$(git show "$BEFORE:frontend/package.json")
+            old="v$(printf '%s' "$old" | read_version)"
+            [ "$old" != "$version" ] || { echo "still $version: nothing to release"; exit 0; }
+            [ -n "$is_new" ] || { echo "$version is a prerelease, released already, or older than $newest"; exit 0; }
+          fi
+          # By hand on main this also finishes a release that failed.
+          if [ -n "$is_new" ]; then echo "create-tag=$version" >> "$GITHUB_OUTPUT"; fi
+          deploy
+
+  checks:
+    needs: version
+    if: needs.version.outputs.deploy == 'yes'
+    uses: ./.github/workflows/ci.yml
+
+  images:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - run: |
+          for part in "server Dockerfile.backend" "web Dockerfile.web"; do
+            set -- $part
+            image="ghcr.io/forevka/wordcanvas-demo-$1:$GITHUB_SHA"
+            docker build -f "$2" -t "$image" --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" .
+            docker push -q "$image"
+          done
+
+  deploy:
+    needs: images
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Holds the key, and only gives it to main and to version tags.
+    environment:
+      name: production
+      url: ${{ vars.PUBLIC_URL }}
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Deploy
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          TARGET: ${{ secrets.DEPLOY_TARGET }}
+          TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          printf '%s\n' "$SSH_KEY" > "$RUNNER_TEMP/key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$RUNNER_TEMP/known_hosts"
+          printf '%s\n%s\n' "$GITHUB_SHA" "$TOKEN" | ssh -T -i "$RUNNER_TEMP/key" -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/known_hosts" -o ServerAliveInterval=15 "$TARGET"
+      - name: It answers from outside
+        env:
+          URL: ${{ vars.PUBLIC_URL }}
+        run: for page in / /openapi.json /live/ /playground/; do curl -fsS --retry 10 --retry-all-errors --retry-delay 3 -o /dev/null -w "$page %{http_code}\n" "$URL$page"; done
+      - if: always()
+        run: rm -f "$RUNNER_TEMP/key"
+
+  # Last, so that a version that failed can be tried again. A tag created with this token
+  # doesn't start the workflow a second time.
+  tag:
+    needs: [version, deploy]
+    if: needs.version.outputs.create-tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - run: |
+          # Somebody may have pushed it meanwhile. That is fine if it is this commit.
+          existing=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$VERSION" --jq ".[] | select(.ref == \"refs/tags/$VERSION\") | .object.sha")
+          if [ -z "$existing" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$VERSION" -f "sha=$GITHUB_SHA" --jq .ref
+          else
+            [ "$existing" = "$GITHUB_SHA" ] || { echo "$VERSION exists already, at $existing" >&2; exit 1; }
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.create-tag }}

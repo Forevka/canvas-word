@@ -7,6 +7,7 @@ name: CI
 # bundle first so tests exercise the same compiled output external consumers get.
 
 on:
+  workflow_call: # release.yml, before it deploys
   pull_request:
   push:
     branches:
