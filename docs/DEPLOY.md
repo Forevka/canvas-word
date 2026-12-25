@@ -81,8 +81,10 @@ Update the editor in your app at the same time. An editor from before 0.13 works
 server, but if somebody there rejects a formatting change that came from a Word file, the
 formatting can stay.
 
-The webhook for the end of a session is sent once, by one of the instances. Should that one
-be stopped in the very moment, nobody sends it. The document itself is not affected.
+The webhook for the end of a session can be missed when a server is stopped, and, like every
+webhook, can arrive twice when an answer to it got lost. One instance on its own forgets the
+sessions that were open, or had just ended, when it stops. With Redis another instance takes
+over, except in the moment between noting the end and sending it. Documents are not affected.
 
 ## What it does
 

@@ -198,6 +198,15 @@ describe("export links", () => {
     expect((await fetch(`${link}&tracked=accept`)).status).toBe(200);
     expect((await fetch(`${link}&tracked=keep`)).status).toBe(403);
     expect((await call("GET", `/docs/${docId}/export.docx?tracked=keep`, token({ role: "read" }))).status).toBe(200);
+    // Both together: a credential for this document counts, any other leaves it at the link.
+    const { token: key, tokenHash, prefix } = newApiToken();
+    await store.createApiToken({ name: "k", tokenHash, prefix });
+    const both = (tok: string): Promise<Response> => fetch(`${link}&tracked=keep`, { headers: { authorization: `Bearer ${tok}` } });
+    for (const good of [token({ role: "read" }), key]) expect((await both(good)).status).toBe(200);
+    for (const other of [token({ doc: otherDoc }), "nonsense"]) {
+      expect((await both(other)).status).toBe(403);
+      expect((await fetch(link, { headers: { authorization: `Bearer ${other}` } })).status).toBe(200);
+    }
     for (const bad of [
       link.replace(docId, otherDoc),
       link.replace("export.docx", "export.pdf"),

@@ -985,6 +985,7 @@ const exportReviewed = (format: ExportFormat, tracked: TrackedExport = "reject")
   if (tracked === "keep" && format === "docx") return exportDocument(editor.getDocument(), format, config.fonts, config.cjk, review);
   return exportDocument(bakeReview(editor.getDocument(), review, tracked === "accept" ? "accept" : "reject"), format, config.fonts, config.cjk);
 };
+const toolbarExport: TrackedExport = runtime.onSave ? (runtime.saveTracked ?? "reject") : "keep";
 const blobFor = (format: ExportFormat, bytes: Uint8Array): Blob =>
   new Blob([bytes as BlobPart], { type: format === "pdf" ? PDF_MIME : DOCX_MIME });
 /** Export to a Blob — backs the public handle's exportDocx()/exportPdf(). */
@@ -1909,7 +1910,7 @@ if (toolbar) {
     // doesn't sit behind a native Save sheet.
     const busy = showBusy(`Exporting ${format.toUpperCase()}…`);
     try {
-      const { bytes, warnings } = await exportReviewed(format, format === "pdf" ? "reject" : runtime.onSave ? (runtime.saveTracked ?? "reject") : "keep");
+      const { bytes, warnings } = await exportReviewed(format, format === "docx" ? toolbarExport : "reject");
       busy.done();
       if (warnings.length > 0) console.warn(`[export-${format}] warnings`, warnings);
       // Linked images blocked by the host's CORS policy embed as gray placeholder
@@ -2018,7 +2019,7 @@ if (toolbar) {
   if (showExportPdf || showExportDocx) {
     group(fileTab, "Export");
     if (showExportPdf) txtBtn("PDF", "Export to PDF", () => void exportAs("pdf"), "font-size:11px;font-weight:600;");
-    if (showExportDocx) txtBtn("DOCX", "Export to .docx, with suggestions and comments", () => void exportAs("docx"), "font-size:11px;font-weight:600;");
+    if (showExportDocx) txtBtn("DOCX", toolbarExport === "keep" ? "Export to .docx, with suggestions and comments" : "Export to .docx", () => void exportAs("docx"), "font-size:11px;font-weight:600;");
   }
   group(fileTab, "Undo");
   btn(ICONS.undo, "Undo (Ctrl+Z)", () => editor.undo());
