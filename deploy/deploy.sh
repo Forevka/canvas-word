@@ -39,8 +39,13 @@ backup() {
   file="backups/$(date -u +%Y%m%dT%H%M%SZ).dump"
   compose exec -T postgres pg_dump --format=custom --no-owner -U wordcanvas wordcanvas > "$file.part" || { rm -f "$file.part"; return 1; }
   mv "$file.part" "$file"
-  find backups -name '*.dump' | sort | head -n -5 | xargs -r rm -f
+  newest=$file
+  find backups -name '*.dump' | grep -vxF -e "$(cat changed 2> /dev/null || true)" | sort | head -n -5 | xargs -r rm -f
 }
+
+# While the database may be ahead of the version that runs, `changed` names the last backup from
+# before. It outlives this script, because the next attempt finds nothing left to migrate.
+changed() { [[ -s changed ]] || echo "$newest" > changed; }
 
 starting=
 back() {
@@ -51,14 +56,17 @@ back() {
     compose logs --tail 200 backend web > failed.log 2>&1
     echo "the containers' logs are in failed.log on the server" >&2
     if [[ -n $previous ]]; then
-      # A server may not run on a database that a newer one has migrated (docs/DEPLOY.md).
-      # Then the newest file in backups/ has to be restored by hand.
       echo "going back to $previous" >&2
       use "$previous"
       if start; then echo "$previous is running again" >&2; else echo "IT DID NOT START EITHER: the demo is down" >&2; fi
     else
       compose rm -sf backend web
     fi
+  fi
+  if [[ -n $previous && -s changed ]]; then
+    echo "THE DATABASE MAY HAVE CHANGED, and then $previous may not be able to write to it: see \"Going back" >&2
+    echo "to an earlier server version\" in docs/DEPLOY.md. The backup from before is $(cat changed)." >&2
+    echo "After restoring it, delete the file \`changed\` next to deploy.sh." >&2
   fi
   exit 1
 }
@@ -67,12 +75,17 @@ use "$commit"
 trap back ERR
 compose up -d --wait --wait-timeout 120 postgres
 backup
-compose run --rm --no-deps -T backend migrate
+# Each migration counts on its own, so when one fails, those before it stay.
+output=$(compose run --rm --no-deps -T backend migrate) || { changed; back; }
+if [[ $output == *" applied "* ]]; then changed; fi
+echo "$output"
 starting=1
 start
 trap - ERR
 echo "TAG=$commit" > release.env.new
 mv release.env.new release.env
+# Not for the version before: that one works, but the database is still ahead of it.
+[[ $commit == "$previous" ]] || rm -f changed
 
 # Keep these images and the ones before them.
 for image in "${images[@]}"; do

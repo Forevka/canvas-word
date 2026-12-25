@@ -18,18 +18,27 @@ binds on `127.0.0.1`, default `3003`).
 ## The public demo
 
 doc-editor.forevka.dev doesn't use that script. [`release.yml`](../.github/workflows/release.yml) deploys it for a
-version tag such as `v0.13.0`:
+version tag such as `v0.13.0`, and then publishes `@forevka/wordcanvas` to npm:
 
 - **Merge a new version** in `frontend/package.json` into `main`. Once all checks have passed it goes online, and the
   tag is created.
 - Or **push the tag** yourself, on a commit that has `release.yml`. It has to match `frontend/package.json`. Do one or
-  the other: both deploy twice.
+  the other: both deploy twice. A version older than the newest tag is refused.
 - For a change to the landing page or an example without a new version: Actions, Release, Run workflow, on `main`. On an
   earlier tag, from v0.13.0 on, it goes back to that version, unless the database has changed in between (see below).
 
 Other merges don't deploy anything, also when they change something else in that file. If a version doesn't start, the
-one before runs again. After fixing what was wrong, run the workflow by hand on `main`: it deploys and creates the tag.
-Only one run can wait for another, so starting a third cancels the second.
+one before runs again. After fixing what was wrong, run the workflow by hand on `main`: it deploys and creates the tag. If
+you pushed the tag yourself, it stays where it is, so release a new version instead.
+Only one deployment can wait for another, so a third one cancels the second.
+
+A version goes to npm only after it is online, and only once. If just that part failed, run the workflow by hand on
+`main`: it publishes what the tag points to, provided that commit has passed CI on `main`. If it
+hasn't, run it on the tag, which checks that commit. Prereleases such as `0.14.0-beta.1` are left out; publish those by hand with
+`npm publish -w @forevka/wordcanvas --tag beta`. There is no npm token: npm trusts `release.yml` in the GitHub
+environment `npm`, which only `main` and tags `v*` may use. That is set in the package's settings under Trusted
+publishing, where `npm publish` has to be allowed too. Renaming the file or the environment breaks it.
+`@forevka/wordcanvas-server` is still published by hand.
 
 On the server everything is in `/opt/wordcanvas-demo`: copies of [`deploy/`](../deploy), `server.env` with settings named
 as in [env.example](../env.example) but secrets of its own, `postgres.env`, and the five newest backups, one from before each deployment. The key
