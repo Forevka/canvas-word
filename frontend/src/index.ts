@@ -2,6 +2,8 @@
 // One-way data flow: input -> command -> transaction -> applyOp* -> new state
 // -> incremental layout -> paint + caret + proxy reposition (same frame).
 
+import { describeCaretMove, type CaretPlace } from "./a11y/caret";
+import { createSpelling, type SpellcheckOptions, type Word } from "./spellcheck/spellcheck";
 import { createSurfaceManager, type SurfaceManager } from "./ui/surfaceManager";
 import type { Block, CharStyle, Document, EmphasisMark, ImageBlock, ParaStyle, ShapeBlock, ShapePreset, TableBlock, UnderlineStyle } from "@cw/shared";
 import { BAND_CONTAINERS, defaultStylesheet, parseTocInstruction, styleById, styleType } from "@cw/shared";
@@ -15,6 +17,8 @@ import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
 import { createLayoutEngine, type LayoutEngine } from "./layout/engine";
 import {
   caretRect,
+  documentEdges,
+  lineEdges,
   cellRangeRects,
   comparePositions,
   hitTest,
@@ -70,7 +74,7 @@ const withEquationEditor = (use: (mod: typeof import("./ui/equationEditor")) => 
 import { showTocProperties } from "./ui/tocProperties";
 import { showStyleManager, type StyleManagerHandle } from "./ui/styleManager";
 import { showTableProperties, type BorderStyleName, type CellTextDir, type TablePropertiesHandle } from "./ui/tableProperties";
-import { createA11yMirror } from "./a11y/mirror";
+import { createA11yMirror, imageName } from "./a11y/mirror";
 import { shapeAccessibleName, describeShapeSelected, describeShapeMoved, describeShapeRotated } from "./a11y/shapeAnnounce";
 import {
   changeListLevel,
@@ -501,6 +505,8 @@ export interface Editor {
   getKnownUsers(): UserInfo[];
   /** Update the @-mentionable user roster at runtime. */
   setKnownUsers(users: UserInfo[]): void;
+  /** Turn spellcheck on with these sources, or off with null. */
+  setSpellcheck(opts: SpellcheckOptions | null): void;
   /** Add a comment thread anchored to the current selection (start===end ⇒ a
    *  point comment). `body` is a rich fragment; `mentions` are tagged users.
    *  Returns the new thread id, or null if there's no selection. */
@@ -555,6 +561,8 @@ export interface EditorOptions {
   /** Users that can be @-mentioned in comments (the embedder owns the roster).
    *  Updatable at runtime via setKnownUsers. */
   knownUsers?: UserInfo[];
+  /** Where spelling is checked. Without it there is no spellcheck. */
+  spellcheck?: SpellcheckOptions;
   /** Seed the review overlay (e.g. a layer loaded from the backend). */
   review?: ReviewLayer;
   /** Fires after the review overlay changes (suggestion/comment added, resolved,
@@ -569,6 +577,8 @@ export interface EditorOptions {
   /** The editor started (true) or stopped (false) showing something it has not
    *  recorded: text being composed, a border being dragged, a style preview. */
   onPreview?: (active: boolean) => void;
+  /** Alt+F10: put the keyboard focus on the toolbar. */
+  onFocusToolbar?: () => void;
   /** Fires when the mode changes (picker / setMode). */
   onModeChanged?: (mode: EditMode) => void;
   /** Resolve a custom field's content from the host (e.g. its backend). Invoked by
@@ -1142,8 +1152,38 @@ export function createEditor(
     }
   };
 
+  /** Where the caret was when it was last spoken about. */
+  let spokenPlace: CaretPlace | null = null;
+  const speakCaret = (): void => {
+    const focus = selection?.focus ?? null;
+    const edges = focus && lineEdges(tree, focus, scope());
+    const rect = focus && caretRect(tree, focus, scope());
+    const page = rect ? tree.pages[rect.pageIndex] : undefined;
+    const marker = focus && focus.blockId !== spokenPlace?.selection?.focus.blockId && blockById(doc, focus.blockId)?.style.list ? page?.blocks.find((b) => b.blockId === focus.blockId)?.marker?.text : undefined;
+    const now: CaretPlace = { doc, selection, line: edges ? { start: edges.home.offset, end: edges.end.offset } : null, page: page?.number ?? null, marker };
+    const was = spokenPlace;
+    spokenPlace = now;
+    // Only what the user does here: a collaborator's edit moves the text under the caret too.
+    if (!proxy.hasFocus()) return;
+    const message = describeCaretMove(was, now);
+    // This runs on every repaint of the selection, so nothing new must not silence what was
+    // just said.
+    if (message !== null || !selection || !isCollapsed(selection)) mirror.caret(message);
+  };
+
+  const spelling = createSpelling({
+    paragraph: (id) => blockById(doc, id),
+    caret: () => (selection && isCollapsed(selection) ? selection.focus : null),
+    repaint: () => paint.invalidatePages(tree.pages.map((p) => p.index)),
+    defaultLanguage: () => document.documentElement.lang || navigator.language || "en-US",
+  });
+  paint.setSpelling((page) => (mode === "view" ? [] : spelling.marks(page)));
+  spelling.setOptions(options.spellcheck ?? null);
+
   const refreshSelectionVisuals = (): void => {
     applySelectionVisuals();
+    spelling.caretMoved();
+    speakCaret();
     updateCommentAffordance(); // float the comment chip beside a suggest-mode selection
   };
 
@@ -1456,6 +1496,8 @@ export function createEditor(
     if (blockId) {
       const shp = locateShape(doc, blockId)?.block;
       if (shp) mirror.announce(describeShapeSelected(shp));
+      const img = locateImage(doc, blockId)?.image;
+      if (img) mirror.announce(imageName(img));
     }
     notifyChange(); // object selection drives the floating image toolbar
   };
@@ -2295,6 +2337,7 @@ export function createEditor(
       comments.closeComposer();
     }
     updateCommentAffordance(); // reflect the new mode immediately
+    paint.invalidatePages(tree.pages.map((p) => p.index)); // misspelled words aren't marked in view mode
     options.onModeChanged?.(mode);
     notifyChange();
     return true;
@@ -2688,6 +2731,15 @@ export function createEditor(
   });
 
   const mirror = createA11yMirror(proxy.el);
+  // Somebody who comes here by keyboard needs a caret to move. After a moment, because a
+  // click places its own.
+  proxy.el.addEventListener("focus", () =>
+    setTimeout(() => {
+      if (selection || selectedObject || cellSelection || activeStory || !proxy.hasFocus()) return;
+      const edges = documentEdges(tree);
+      if (edges) setSelection({ anchor: edges.start, focus: edges.start });
+    }),
+  );
 
   const controller = createSelectionController({
     container,
@@ -2748,6 +2800,8 @@ export function createEditor(
       if (!transient && shp?.anchor) mirror.announce(describeShapeMoved(shp, ox, oy));
     },
     onTab: tabInTable,
+    say: (message) => mirror.announce(message),
+    ...(options.onFocusToolbar ? { focusToolbar: options.onFocusToolbar } : {}),
     onSdtPress: sdtPopupCtl.handlePress,
     // ---- shape text box editing (issue #219) ----
     getActiveShapeText: () => activeShapeText,
@@ -3547,6 +3601,7 @@ export function createEditor(
         },
         item("Crop", () => enterCropMode(imgId)),
         ...(locateImage(doc, imgId)?.image.crop ? [item("Reset Crop", () => dispatch(setImageCropCmd(imgId, null)))] : []),
+        item("Alt Text…", () => editAltText(imgId)),
         item("Bring to Front", () => dispatch(bringImageToFront(imgId))),
         item("Send to Back", () => dispatch(sendImageToBack(imgId))),
         item("Wrap in Content Control", () => dispatch(wrapImageInContentControl(imgId, "richText", { alias: "Text" })), { icon: ICONS.sdtText }),
@@ -3601,6 +3656,7 @@ export function createEditor(
         // Ungroup when this shape is a group container.
         ...(canGroupSelection() ? [item("Group", () => groupSelectedShapes(), { icon: ICONS.group })] : []),
         ...(locateShape(doc, shapeId)?.block.group ? [item("Ungroup", () => ungroupSelectedShape(), { icon: ICONS.ungroup })] : []),
+        item("Alt Text…", () => editAltText(shapeId)),
         item("Bring to Front", () => dispatch(bringShapeToFront(shapeId))),
         item("Send to Back", () => dispatch(sendShapeToBack(shapeId))),
         // Numeric size/position/rotation authoring — only when the host wired the
@@ -3888,6 +3944,41 @@ export function createEditor(
     return edits.length;
   };
 
+  const editAltText = (blockId: string): void => {
+    const img = locateImage(doc, blockId)?.image;
+    const shape = img ? null : locateShape(doc, blockId)?.block;
+    if (!img && !shape) return;
+    showInputDialog({
+      surfaces,
+      title: "Alt text",
+      label: "What it shows, for people who can't see it",
+      initial: (img ?? shape)!.alt ?? "",
+      onSubmit: (value) => {
+        const alt = value.trim() || null;
+        dispatch(img ? setImageProps(blockId, { alt }) : setShapeProps(blockId, { alt }));
+        proxy.focus();
+      },
+    });
+  };
+
+  /** Put a correction in a misspelled word's place, unless the text changed meanwhile. */
+  const correctWord =
+    (blockId: string, word: Word, text: string): Command =>
+    (state) => {
+      const para = blockById(state.doc, blockId);
+      if (!para || textOfRuns(para.runs).slice(word.start, word.end) !== word.text) return null;
+      const style = styleAtRuns(para.runs, word.start);
+      const end = { blockId, offset: word.start + text.length };
+      return {
+        ops: [
+          { type: "deleteRange", blockId, start: word.start, end: word.end },
+          { type: "insertText", at: { blockId, offset: word.start }, text, ...(style ? { style } : {}) },
+        ],
+        selectionAfter: { anchor: end, focus: end },
+        origin: "command",
+      };
+    };
+
   const onContextMenu = (ev: MouseEvent): void => {
     const pt = paint.clientToPage(ev.clientX, ev.clientY);
     if (!pt) return;
@@ -3916,7 +4007,33 @@ export function createEditor(
     }
 
     const entries = buildContextEntries(pt);
-    if (entries.length > 0) contextMenu = showContextMenu(ev.clientX, ev.clientY, entries);
+    const show = (spellingEntries: MenuEntry[]): void => {
+      contextMenu?.close();
+      const all = [...spellingEntries, ...entries];
+      if (all.length > 0) contextMenu = showContextMenu(ev.clientX, ev.clientY, all);
+    };
+    const caret = selection && isCollapsed(selection) && !selectedObject && mode !== "view" ? selection.focus : null;
+    const word = caret && spelling.at(caret.blockId, caret.offset);
+    if (!caret || !word) return show([]);
+    const wrongWord = (suggestions: MenuEntry[]): MenuEntry[] => [
+      ...suggestions,
+      { kind: "sep" },
+      { kind: "item", label: "Ignore All", onClick: () => spelling.ignore(word) },
+      ...(spelling.options?.addWord ? [{ kind: "item", label: "Add to Dictionary", onClick: () => void spelling.addWord(word) } as const] : []),
+      { kind: "sep" },
+    ];
+    const note = (label: string): MenuEntry => ({ kind: "item", label, disabled: true, onClick: () => {} });
+    if (!spelling.options?.suggest) return show(wrongWord([]).slice(1));
+    show(wrongWord([note("Looking for suggestions…")]));
+    const shown = contextMenu;
+    void spelling
+      .suggest(word)
+      .catch(() => [])
+      .then((found) => {
+        if (contextMenu !== shown || !shown?.isOpen()) return;
+        const fix = (s: string): MenuEntry => ({ kind: "item", label: s, onClick: () => dispatch(correctWord(caret.blockId, word, s)) });
+        show(wrongWord(found.length > 0 ? found.slice(0, 6).map(fix) : [note("No suggestions")]));
+      });
   };
   container.addEventListener("contextmenu", onContextMenu);
 
@@ -4192,6 +4309,7 @@ export function createEditor(
     // The effective roster: configured base + live editors (presence-merged).
     getKnownUsers: (): UserInfo[] => mentionableUsers(),
     setKnownUsers: (users: UserInfo[]): void => { knownUsers = users; },
+    setSpellcheck: (opts) => spelling.setOptions(opts),
     acceptSuggestion: (id: string): void => commitResolution(acceptSuggestion(doc, review, id)),
     rejectSuggestion: (id: string): void => commitResolution(rejectSuggestion(doc, review, id)),
     acceptAllSuggestions: (): void => commitResolution(acceptAllSuggestions(doc, review)),
@@ -4538,6 +4656,7 @@ export function createEditor(
       controller.destroy();
       objectFrame.destroy();
       bandHover.destroy();
+      spelling.destroy();
       mirror.destroy();
       proxy.destroy();
       paint.destroy();

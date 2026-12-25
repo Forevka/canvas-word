@@ -49,6 +49,7 @@ export function createImeProxy(container: HTMLElement, deps: ImeProxyDeps): ImeP
   el.setAttribute("role", "textbox");
   el.setAttribute("aria-multiline", "true");
   el.setAttribute("aria-label", "Document editor");
+  el.setAttribute("aria-description", "Alt+F10 goes to the toolbar. Escape, then Tab leaves the document.");
   // Soft-keyboard hints. Mobile keyboards read these off the focused element;
   // they're inert on desktop. `enterkeyhint=enter` matches insertParagraph.
   el.setAttribute("inputmode", "text");

@@ -2,10 +2,11 @@
 // list-marker run props. Only DEFINED fields are written — the importer reads
 // each w:* element into a patch field, so absent elements stay absent.
 
+import { carriedXml } from "./carry";
 import type { CellBorders, CharStyle, ParaStyle, TableCond, TableCondProps, TableStyle, TabStop } from "@cw/shared";
 import { multiplierToLine, pxToHalfPoints, pxToTwips } from "../units";
 import { borderEdgeXml, HIGHLIGHT_NAME, hexColor as hex, JC, TAB_LEADER, TAB_VAL } from "./mappings";
-import { orderChildren, PPR_ORDER, RPR_ORDER } from "./schemaOrder";
+import { orderChildren, PPR_ORDER, RPR_ORDER, TBLPR_ORDER } from "./schemaOrder";
 import { el } from "./xmlWrite";
 
 /** w:u attributes for a run: the line style (w:val) + optional color. underline
@@ -87,8 +88,9 @@ export function runPropsXml(s: CharStyle): string {
   if (s.charStyleId) children.push(el("w:rStyle", { "w:val": s.charStyleId }));
   const rFonts = rFontsXml(s.fontFamily, s.fontFamilyComplexScript, s.fontFamilyEastAsia);
   if (rFonts) children.push(rFonts);
-  children.push(el("w:b", { "w:val": s.bold ? "1" : "0" }));
-  children.push(el("w:i", { "w:val": s.italic ? "1" : "0" }));
+  // Word formats Arabic and Hebrew by properties of their own.
+  for (const tag of ["w:b", "w:bCs"]) children.push(el(tag, { "w:val": s.bold ? "1" : "0" }));
+  for (const tag of ["w:i", "w:iCs"]) children.push(el(tag, { "w:val": s.italic ? "1" : "0" }));
   // w:caps / w:smallCaps precede w:strike in the CT_RPr schema sequence. Emit an
   // explicit OFF (w:val="0") for a false value so it clears an inherited (rStyle/
   // style-cascade) all-caps/small-caps on re-import; undefined stays absent.
@@ -107,7 +109,8 @@ export function runPropsXml(s: CharStyle): string {
   if (s.letterSpacingPx !== undefined) children.push(el("w:spacing", { "w:val": pxToTwips(s.letterSpacingPx) }));
   if (s.highlightColor) {
     const name = HIGHLIGHT_NAME[s.highlightColor.toLowerCase()];
-    if (name) children.push(el("w:highlight", { "w:val": name }));
+    // Word's highlighter has a few colours only; any other is shading there.
+    children.push(name ? el("w:highlight", { "w:val": name }) : shdFillXml(s.highlightColor));
   } else if (s.highlightCleared) {
     // Explicit clear (issue #155) — beats a highlight the run's w:rStyle carries.
     children.push(el("w:highlight", { "w:val": "none" }));
@@ -179,14 +182,14 @@ function tabXml(t: TabStop): string {
   });
 }
 
-export function partialRPrXml(c: Partial<CharStyle>): string {
-  const out: string[] = [];
+export function partialRPrXml(c: Partial<CharStyle>, more: string[] = []): string {
+  const out: string[] = [...more];
   if (c.fontFamily || c.fontFamilyComplexScript || c.fontFamilyEastAsia) {
     const rFonts = rFontsXml(c.fontFamily, c.fontFamilyComplexScript, c.fontFamilyEastAsia);
     if (rFonts) out.push(rFonts);
   }
-  if (c.bold !== undefined) out.push(el("w:b", { "w:val": c.bold ? "1" : "0" }));
-  if (c.italic !== undefined) out.push(el("w:i", { "w:val": c.italic ? "1" : "0" }));
+  if (c.bold !== undefined) for (const tag of ["w:b", "w:bCs"]) out.push(el(tag, { "w:val": c.bold ? "1" : "0" }));
+  if (c.italic !== undefined) for (const tag of ["w:i", "w:iCs"]) out.push(el(tag, { "w:val": c.italic ? "1" : "0" }));
   if (c.caps !== undefined) out.push(el("w:caps", { "w:val": c.caps ? "1" : "0" }));
   if (c.smallCaps !== undefined) out.push(el("w:smallCaps", { "w:val": c.smallCaps ? "1" : "0" }));
   if (c.strikethrough !== undefined) out.push(el("w:strike", { "w:val": c.strikethrough ? "1" : "0" }));
@@ -199,7 +202,7 @@ export function partialRPrXml(c: Partial<CharStyle>): string {
   if (c.underline !== undefined) out.push(el("w:u", underlineAttrs(c as Pick<CharStyle, "underline" | "underlineStyle" | "underlineColor">)));
   if (c.highlightColor) {
     const name = HIGHLIGHT_NAME[c.highlightColor.toLowerCase()];
-    if (name) out.push(el("w:highlight", { "w:val": name }));
+    out.push(name ? el("w:highlight", { "w:val": name }) : shdFillXml(c.highlightColor));
   }
   if (c.verticalAlign) out.push(el("w:vertAlign", { "w:val": c.verticalAlign === "super" ? "superscript" : "subscript" }));
   out.push(...runEffectsXml(c));
@@ -266,6 +269,7 @@ export function partialPPrXml(p: Partial<ParaStyle>): string {
   if (p.autoSpaceDE !== undefined) out.push(el("w:autoSpaceDE", p.autoSpaceDE ? undefined : { "w:val": "0" }));
   if (p.autoSpaceDN !== undefined) out.push(el("w:autoSpaceDN", p.autoSpaceDN ? undefined : { "w:val": "0" }));
   if (p.textAlignment) out.push(el("w:textAlignment", { "w:val": p.textAlignment }));
+  if (p.outlineLevel !== undefined) out.push(el("w:outlineLvl", { "w:val": p.outlineLevel }));
   if (p.borders) out.push(paraBordersXml(p.borders));
   else if (p.bordersCleared) out.push(el("w:pBdr")); // issue #153: explicit "no box" delta
   if (p.shading) out.push(shdFillXml(p.shading));
@@ -280,11 +284,11 @@ export function partialPPrXml(p: Partial<ParaStyle>): string {
 // ---------------------------------------------------------------------------
 // Table styles → w:style[@w:type="table"] with conditional formatting.
 
-function condBordersXml(tag: string, b: CellBorders): string {
+function condBordersXml(tag: string, b: CellBorders, inside = ""): string {
   return el(
     tag,
     undefined,
-    borderEdgeXml("top", b.top) + borderEdgeXml("left", b.left) + borderEdgeXml("bottom", b.bottom) + borderEdgeXml("right", b.right),
+    borderEdgeXml("top", b.top) + borderEdgeXml("left", b.left) + borderEdgeXml("bottom", b.bottom) + borderEdgeXml("right", b.right) + inside,
   );
 }
 
@@ -312,9 +316,11 @@ export function tableStyleXml(style: TableStyle): string {
   const tblPrKids: string[] = [];
   if (style.rowBandSize !== undefined) tblPrKids.push(el("w:tblStyleRowBandSize", { "w:val": style.rowBandSize }));
   if (style.colBandSize !== undefined) tblPrKids.push(el("w:tblStyleColBandSize", { "w:val": style.colBandSize }));
-  if (base.borders) tblPrKids.push(condBordersXml("w:tblBorders", base.borders));
+  tblPrKids.push(...carriedXml(style.carried, "tableStyle"));
+  const inside = carriedXml(style.carried, "tableStyleBorders").join("");
+  if (base.borders || inside) tblPrKids.push(condBordersXml("w:tblBorders", base.borders ?? {}, inside));
   if (base.shading) tblPrKids.push(shdFillXml(base.shading));
-  const tblPr = tblPrKids.length > 0 ? el("w:tblPr", undefined, tblPrKids.join("")) : "";
+  const tblPr = tblPrKids.length > 0 ? el("w:tblPr", undefined, orderChildren(tblPrKids, TBLPR_ORDER).join("")) : "";
   const conds = (Object.entries(style.conds) as [TableCond, TableCondProps][])
     .filter(([c]) => c !== "wholeTable")
     .map(([c, p]) => tblStylePrXml(c, p))
@@ -322,8 +328,9 @@ export function tableStyleXml(style: TableStyle): string {
   const body =
     el("w:name", { "w:val": style.name }) +
     (style.basedOn ? el("w:basedOn", { "w:val": style.basedOn }) : "") +
-    partialRPrXml(base.char ?? {}) +
+    carriedXml(style.carried, "style").join("") +
     partialPPrXml(base.para ?? {}) +
+    partialRPrXml(base.char ?? {}) +
     tblPr +
     conds;
   return el("w:style", { "w:type": "table", "w:styleId": style.id }, body);

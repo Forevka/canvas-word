@@ -61,6 +61,20 @@ const HIGHLIGHT_COLORS: { label: string; value: string }[] = [
   { label: "Gray", value: "#bfbfbf" },
 ];
 
+/** Word's standard colours, for text. */
+const TEXT_COLORS: { label: string; value: string }[] = [
+  { label: "Black", value: "#000000" },
+  { label: "Gray", value: "#7f7f7f" },
+  { label: "Dark red", value: "#c00000" },
+  { label: "Red", value: "#e00000" },
+  { label: "Orange", value: "#ed7d31" },
+  { label: "Green", value: "#00803c" },
+  { label: "Blue", value: "#0070c0" },
+  { label: "Dark blue", value: "#002060" },
+  { label: "Purple", value: "#7030a0" },
+];
+const chip = (color: string): string => `<span style="display:inline-block;width:12px;height:12px;border:1px solid #999;background:${color}"></span>`;
+
 const SIZE_PRESETS = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 72];
 
 const CSS = `
@@ -219,17 +233,28 @@ export function createFloatingFormatBar(deps: FloatingFormatBarDeps): ContextToo
   };
 
   const buildColor = (): void => {
-    const b = button("cw-fmtbar-color", "Font colour", () => {
-      colorInput.value = lastColor;
-      colorInput.onchange = () =>
-        act(() => {
-          lastColor = colorInput.value;
-          b.style.borderBottomColor = lastColor;
-          deps.actions.setColor(lastColor);
-        });
-      colorInput.click();
-    });
-    b.textContent = "A";
+    const pick = (color: string): void =>
+      act(() => {
+        lastColor = color;
+        b.style.borderBottomColor = color;
+        deps.actions.setColor(color);
+      });
+    const b = button("cw-fmtbar-color", "Font colour", () =>
+      openMenu(b, [
+        ...TEXT_COLORS.map((c): MenuEntry => ({ kind: "item", label: c.label, icon: chip(c.value), onClick: () => pick(c.value) })),
+        { kind: "sep" },
+        {
+          kind: "item",
+          label: "More colours…",
+          onClick: () => {
+            colorInput.value = lastColor;
+            colorInput.onchange = () => pick(colorInput.value);
+            colorInput.click();
+          },
+        },
+      ]),
+    );
+    b.append(document.createTextNode("A"), caret());
   };
 
   const buildHighlight = (): void => {
@@ -239,7 +264,7 @@ export function createFloatingFormatBar(deps: FloatingFormatBarDeps): ContextToo
           (c): MenuEntry => ({
             kind: "item",
             label: c.label,
-            icon: `<span style="display:inline-block;width:12px;height:12px;border:1px solid #999;background:${c.value}"></span>`,
+            icon: chip(c.value),
             onClick: () => act(() => deps.actions.setHighlight(c.value)),
           }),
         ),

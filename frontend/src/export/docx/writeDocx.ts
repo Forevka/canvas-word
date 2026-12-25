@@ -16,7 +16,7 @@ import { numberingXml } from "./numberingXml";
 import { REL, RelManager, relsXml } from "./relationships";
 import { settingsXml } from "./settingsXml";
 import { stylesXml } from "./stylesXml";
-import { XML_DECL, el } from "./xmlWrite";
+import { OWN_PARTS, PartWriter } from "./carry";
 
 export function writeDocx(
   doc: Document,
@@ -80,6 +80,7 @@ export function writeDocx(
   };
 
   const sdts = doc.sdts ?? {};
+  const carriedParts = new PartWriter(parts, overrides, OWN_PARTS);
   const bodyRels = new RelManager();
   const bodyMedia = new MediaManager(images);
   // Shared across body + all header/footer parts — paraIds/drawing ids are unique per document.
@@ -99,6 +100,7 @@ export function writeDocx(
     ...(doc.tocInstruction ? { tocInstruction: doc.tocInstruction } : {}),
     ...(doc.fields ? { fields: doc.fields } : {}),
     ensureTocBookmark,
+    parts: carriedParts,
   };
 
   // Header/footer part factory — each band part gets its own rels + media.
@@ -118,6 +120,7 @@ export function writeDocx(
       listIdMap,
       seenParaIds, // same set — paraIds are unique across body + bands
       seenDrawingIds, // same set — drawing ids are unique across body + bands
+      parts: carriedParts,
       fieldTokens: true, // {page}/{pages} -> live PAGE/NUMPAGES fields in bands
     };
     parts[`word/${file}`] = headerFooterXml(blocks, kind, bandCtx);
@@ -169,9 +172,19 @@ export function writeDocx(
     ...(doc.defaultTabStopPx !== undefined ? { defaultTabStopPx: doc.defaultTabStopPx } : {}),
     ...(doc.compatSettings ? { compatSettings: doc.compatSettings } : {}),
     ...(doc.docId ? { docId: doc.docId } : {}),
+    ...(doc.carried ? { carried: doc.carried } : {}),
   });
   overrides.push(["/word/settings.xml", CT.settings]);
   bodyRels.add(REL.settings, "settings.xml");
+
+  // What the document had besides: its properties belong to the package, the rest to it.
+  const packageRels = new RelManager();
+  packageRels.add(REL.officeDocument, "word/document.xml");
+  for (const part of doc.parts ?? []) {
+    const path = carriedParts.add(part);
+    if (path) (path.startsWith("docProps/") ? packageRels : bodyRels).add(part.relType, `/${path}`);
+    else warnings.warn("part-dropped", part.path);
+  }
 
   // Body media + rels (after all rels are registered).
   for (const [path, bytes] of bodyMedia.parts()) parts[`word/${path}`] = bytes;
@@ -179,17 +192,7 @@ export function writeDocx(
 
   // Package-level parts.
   parts["[Content_Types].xml"] = contentTypesXml(overrides, bodyMedia.extensions());
-  parts["_rels/.rels"] =
-    XML_DECL +
-    el(
-      "Relationships",
-      { xmlns: "http://schemas.openxmlformats.org/package/2006/relationships" },
-      el("Relationship", {
-        Id: "rId1",
-        Type: REL.officeDocument,
-        Target: "word/document.xml",
-      }),
-    );
+  parts["_rels/.rels"] = relsXml(packageRels.list());
 
   const zippable: Zippable = {};
   for (const [name, content] of Object.entries(parts)) {

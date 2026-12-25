@@ -28,6 +28,8 @@
 // so `.docx` export is lossy unless the type supplies `toOOXML` (see below), and a
 // custom block never originates from an imported `.docx`.
 
+import { CARRIED_OBJECT, type CarriedObject } from "@cw/shared";
+
 /** Measurement context passed to a custom block's `measure`. */
 export interface CustomBlockMeasureCtx {
   /** The content width (document px) available to the block on its page/section. */
@@ -77,6 +79,32 @@ export interface CustomBlockType {
 
 const registry = new Map<string, CustomBlockType>();
 
+/** What came with a Word file and is only passed on, such as a chart: a labelled box where
+ *  it will be again in Word. Known everywhere, without registration. */
+const carriedObject: CustomBlockType = {
+  type: CARRIED_OBJECT,
+  measure: (data, { width }) => {
+    const o = data as CarriedObject;
+    // No wider than the column, with its proportions kept.
+    return { height: Math.max(24, (o.heightPx || 0) * Math.min(1, width / (o.widthPx || width))) };
+  },
+  paint: (ctx, box, data) => {
+    const o = data as CarriedObject;
+    const w = Math.min(box.width, o.widthPx || box.width);
+    const x = o.align === "center" ? (box.width - w) / 2 : o.align === "right" ? box.width - w : 0;
+    ctx.fillStyle = "#f5f6f8";
+    ctx.fillRect(x, 0, w, box.height);
+    ctx.strokeStyle = "#c8ccd1";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x + 0.5, 0.5, w - 1, box.height - 1);
+    ctx.fillStyle = "#5f6368";
+    ctx.font = "13px Arial";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(o.label, x + w / 2, box.height / 2);
+  },
+};
+
 /** Register a custom block type. Returns a disposer that unregisters it. A
  *  duplicate `type` overwrites the previous registration (with a console warning),
  *  so hot-reload / re-registration is safe. */
@@ -92,7 +120,7 @@ export function registerBlockType(def: CustomBlockType): () => void {
 
 /** Look up a registered block type, or undefined. */
 export function getBlockType(type: string): CustomBlockType | undefined {
-  return registry.get(type);
+  return registry.get(type) ?? (type === CARRIED_OBJECT ? carriedObject : undefined);
 }
 
 /** Whether a block type is registered. */

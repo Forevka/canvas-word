@@ -5,6 +5,7 @@
 
 import type { Paragraph } from "@cw/shared";
 import { emitBlocks, type PartCtx } from "./documentXml";
+import { numbered } from "./noteNumber";
 import { el, WML_NS, XML_DECL } from "./xmlWrite";
 
 export function endnotesXml(endnotes: Record<string, Paragraph[]>, ctx: PartCtx): string {
@@ -14,7 +15,7 @@ export function endnotesXml(endnotes: Record<string, Paragraph[]>, ctx: PartCtx)
   const notes = Object.entries(endnotes)
     .map(([noteId, paras]) => {
       const docxId = noteId.replace(/^en/, "");
-      const body = paras.length > 0 ? emitBlocks(paras, 0, ctx) : el("w:p");
+      const body = numbered(paras.length > 0 ? emitBlocks(paras, 0, ctx) : "<w:p></w:p>", "w:endnoteRef");
       return el("w:endnote", { "w:id": docxId }, body);
     })
     .join("");

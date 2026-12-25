@@ -34,7 +34,8 @@ import { borderEdgeXml, hexColor as hex } from "./mappings";
 import { MediaManager } from "./mediaPack";
 import { REL, RelManager } from "./relationships";
 import { paraBordersXml, paraCoreXml, runPropsXml as rPrXml, shdClearXml, shdFillXml } from "./styleProps";
-import { orderChildren, PPR_ORDER, SECTPR_ORDER, TCPR_ORDER } from "./schemaOrder";
+import { CARRIED_OBJECT, carriedXml, objectXml, type PartWriter } from "./carry";
+import { orderChildren, PPR_ORDER, SECTPR_ORDER, TBLPR_ORDER, TCPR_ORDER } from "./schemaOrder";
 import { getBlockType } from "../../blockRegistry";
 import { el, escapeText, textEl, WML_NS, XML_DECL } from "./xmlWrite";
 import { mathmlToOmml } from "../../mathml/toOmml";
@@ -85,6 +86,8 @@ export interface PartCtx {
    *  sharing a `fieldId` is re-emitted as the field's complex region (begin /
    *  instrText / separate … end), wrapping the result blocks. */
   fields?: Record<string, FieldDef>;
+  /** Where parts go that are only passed on. */
+  parts?: PartWriter;
 }
 
 // ---------------------------------------------------------------------------
@@ -209,7 +212,7 @@ function nestRunSdt(runs: Run[], depth: number, ctx: PartCtx): string {
       const id = path[depth]!;
       const seg: Run[] = [];
       while (i < runs.length && runs[i]!.style.sdtPath?.[depth] === id) seg.push(runs[i++]!);
-      out += el("w:sdt", undefined, sdtPrXml(ctx.sdts[id]) + el("w:sdtContent", undefined, nestRunSdt(seg, depth + 1, ctx)));
+      out += el("w:sdt", undefined, sdtPrXml(ctx.sdts[id], ctx) + el("w:sdtContent", undefined, nestRunSdt(seg, depth + 1, ctx)));
     }
   }
   return out;
@@ -242,11 +245,14 @@ function fieldRunsXml(runs: Run[], ctx: PartCtx): string {
   return out;
 }
 
-function sdtPrXml(props: SdtProps | undefined): string {
+function sdtPrXml(props: SdtProps | undefined, ctx: PartCtx): string {
   if (!props) return el("w:sdtPr");
   const c: string[] = [];
   if (props.alias) c.push(el("w:alias", { "w:val": props.alias }));
   if (props.tag) c.push(el("w:tag", { "w:val": props.tag }));
+  // Its id has to be unique, also after the control was copied.
+  const kept = carriedXml(props.carried, "sdtPr").filter((x) => !x.startsWith("<w:id") || (!ctx.seenDrawingIds.has(x) && !!ctx.seenDrawingIds.add(x)));
+  c.push(...kept.filter((x) => x.startsWith("<w:id")));
   // w:lock is a metadata child and MUST precede the control-type element (w:text,
   // w:dropDownList, w:date, w14:checkbox, …), which is the final child of CT_SdtPr.
   // Word rejects a lock that follows the type element (issue #180).
@@ -258,6 +264,7 @@ function sdtPrXml(props: SdtProps | undefined): string {
     c.push(el("w:lock", { "w:val": v }));
   }
   if (props.placeholder) c.push(el("w:showingPlcHdr"));
+  c.push(...kept.filter((x) => !x.startsWith("<w:id")));
   if (props.type === "plainText") c.push(el("w:text"));
   else if (props.type === "dropDown" || props.type === "comboBox") {
     const items = (props.listItems ?? [])
@@ -311,6 +318,7 @@ function pPrXml(style: ParaStyle, ctx: PartCtx, markRun?: CharStyle): string {
   if (style.autoSpaceDE !== undefined) c.push(el("w:autoSpaceDE", style.autoSpaceDE ? undefined : { "w:val": "0" }));
   if (style.autoSpaceDN !== undefined) c.push(el("w:autoSpaceDN", style.autoSpaceDN ? undefined : { "w:val": "0" }));
   if (style.textAlignment) c.push(el("w:textAlignment", { "w:val": style.textAlignment }));
+  if (style.outlineLevel !== undefined) c.push(el("w:outlineLvl", { "w:val": style.outlineLevel }));
   // w:pBdr / w:shd precede spacing/ind/jc in the CT_PPr schema sequence.
   // Real edges win; else an explicit clear (issue #153) re-emits an empty w:pBdr so a
   // "no box" over a bordered named style survives the round-trip.
@@ -328,6 +336,8 @@ function pPrXml(style: ParaStyle, ctx: PartCtx, markRun?: CharStyle): string {
 
   // The paragraph mark's run props size empty lines on re-import.
   if (markRun) c.push(rPrXml(markRun));
+
+  c.push(...carriedXml(style.carried, "pPr"));
 
   // A mid-document section break rides the paragraph that ENDS the section.
   if (style.sectionBreak) c.push(sectPrXml(style.sectionBreak.props, ctx, () => "", false, style.sectionBreak.type));
@@ -546,6 +556,7 @@ function rowPrXml(props: RowProps | undefined): string {
   if (props.cantSplit) pr.push(el("w:cantSplit"));
   if (props.height) pr.push(el("w:trHeight", { "w:val": pxToTwips(props.height.value), "w:hRule": props.height.rule }));
   if (props.repeatHeader) pr.push(el("w:tblHeader"));
+  pr.push(...carriedXml(props.carried, "trPr")); // these may stand in any order
   return pr.length > 0 ? el("w:trPr", undefined, pr.join("")) : "";
 }
 
@@ -648,7 +659,7 @@ function tableXml(table: TableBlock, ctx: PartCtx): string {
   const captionEl = table.caption ? el("w:tblCaption", { "w:val": table.caption }) : "";
   const descEl = table.description ? el("w:tblDescription", { "w:val": table.description }) : "";
   const tblPr = el("w:tblPr", undefined,
-    styleRef + overlapEl + bidiEl + tblWEl + jcEl + tblIndEl + bordersEl + shdEl + tblLayoutEl + cellMarEl + look + captionEl + descEl);
+    orderChildren([styleRef, overlapEl, bidiEl, tblWEl, jcEl, tblIndEl, bordersEl, shdEl, tblLayoutEl, cellMarEl, look, captionEl, descEl, ...carriedXml(table.carried, "tblPr")].filter((x) => x !== ""), TBLPR_ORDER).join(""));
   return el("w:tbl", undefined, tblPr + el("w:tblGrid", undefined, grid) + rowsXml.join(""));
 }
 
@@ -692,6 +703,12 @@ export function blockXml(block: Block, ctx: PartCtx): string {
  *  empty placeholder paragraph plus a `custom-block-dropped` warning so the loss
  *  is explicit rather than silent. */
 function customBlockXml(block: CustomBlock, ctx: PartCtx): string {
+  if (block.customType === CARRIED_OBJECT) {
+    const xml = ctx.parts && objectXml(block.data, ctx.rels, ctx.parts);
+    if (xml) return xml;
+    ctx.warn("object-dropped", "a chart or diagram");
+    return el("w:p");
+  }
   const type = getBlockType(block.customType);
   if (type?.toOOXML) {
     try {
@@ -759,7 +776,7 @@ export function emitBlocks(blocks: Block[], depth: number, ctx: PartCtx): string
       const id = path[depth]!;
       const seg: Block[] = [];
       while (i < blocks.length && blocks[i]!.sdtPath?.[depth] === id) seg.push(blocks[i++]!);
-      out += el("w:sdt", undefined, sdtPrXml(ctx.sdts[id]) + el("w:sdtContent", undefined, emitBlocks(seg, depth + 1, ctx)));
+      out += el("w:sdt", undefined, sdtPrXml(ctx.sdts[id], ctx) + el("w:sdtContent", undefined, emitBlocks(seg, depth + 1, ctx)));
     }
   }
   return out;
@@ -960,7 +977,7 @@ function imageParagraphXml(img: Extract<Block, { kind: "image" }>, ctx: PartCtx)
         el("wp:positionV", { relativeFrom: a.relFromV }, el("wp:posOffset", undefined, String(pxToEmu(a.offsetYPx)))) +
         el("wp:extent", { cx, cy }) +
         el("wp:wrapNone") +
-        el("wp:docPr", { id: ctx.nextId(), name: "image" }) +
+        el("wp:docPr", { id: ctx.nextId(), name: "image", ...(img.alt ? { descr: img.alt } : {}) }) +
         graphic,
     );
     return el("w:p", undefined, el("w:r", undefined, el("w:drawing", undefined, anchor)));
@@ -972,7 +989,7 @@ function imageParagraphXml(img: Extract<Block, { kind: "image" }>, ctx: PartCtx)
     el(
       "wp:inline",
       { ...idAttrs, distT: 0, distB: 0, distL: 0, distR: 0 },
-      el("wp:extent", { cx, cy }) + el("wp:docPr", { id: ctx.nextId(), name: "image" }) + graphic,
+      el("wp:extent", { cx, cy }) + el("wp:docPr", { id: ctx.nextId(), name: "image", ...(img.alt ? { descr: img.alt } : {}) }) + graphic,
     ),
   );
   const align = img.align === "center" ? "center" : img.align === "right" ? "right" : "left";
@@ -1093,7 +1110,7 @@ function wspXml(
   return el(
     "wps:wsp",
     undefined,
-    el("wps:cNvPr", { id: ctx.nextId(), name: "Shape" }) +
+    el("wps:cNvPr", { id: ctx.nextId(), name: "Shape", ...(shape.alt ? { descr: shape.alt } : {}) }) +
       el("wps:cNvSpPr") +
       spPr +
       txbxXml +
@@ -1191,7 +1208,7 @@ function shapeParagraphXml(shape: Extract<Block, { kind: "shape" }>, ctx: PartCt
         el("wp:positionV", { relativeFrom: a.relFromV }, el("wp:posOffset", undefined, String(pxToEmu(a.offsetYPx)))) +
         el("wp:extent", { cx, cy }) +
         el("wp:wrapNone") +
-        el("wp:docPr", { id: ctx.nextId(), name: "Shape" }) +
+        el("wp:docPr", { id: ctx.nextId(), name: "Shape", ...(shape.alt ? { descr: shape.alt } : {}) }) +
         graphic,
     );
     return el("w:p", undefined, el("w:r", undefined, el("w:drawing", undefined, anchor)));
@@ -1216,7 +1233,7 @@ function shapeParagraphXml(shape: Extract<Block, { kind: "shape" }>, ctx: PartCt
         el("wp:positionV", { relativeFrom: "paragraph" }, el("wp:posOffset", undefined, "0")) +
         el("wp:extent", { cx, cy }) +
         el("wp:wrapSquare", { wrapText: "bothSides" }) +
-        el("wp:docPr", { id: ctx.nextId(), name: "Shape" }) +
+        el("wp:docPr", { id: ctx.nextId(), name: "Shape", ...(shape.alt ? { descr: shape.alt } : {}) }) +
         graphic,
     );
     return el("w:p", undefined, el("w:r", undefined, el("w:drawing", undefined, anchor)));
@@ -1228,7 +1245,7 @@ function shapeParagraphXml(shape: Extract<Block, { kind: "shape" }>, ctx: PartCt
     el(
       "wp:inline",
       { ...idAttrs, distT: 0, distB: 0, distL: 0, distR: 0 },
-      el("wp:extent", { cx, cy }) + el("wp:docPr", { id: ctx.nextId(), name: "Shape" }) + graphic,
+      el("wp:extent", { cx, cy }) + el("wp:docPr", { id: ctx.nextId(), name: "Shape", ...(shape.alt ? { descr: shape.alt } : {}) }) + graphic,
     ),
   );
   // Pin zero paragraph spacing + single line (like the image path) so Word lays the
@@ -1309,6 +1326,7 @@ export function sectPrXml(
       "w:bottom": pxToTwips(m.bottom), "w:left": pxToTwips(m.left),
       "w:header": s.headerDistancePx !== undefined ? pxToTwips(s.headerDistancePx) : 720,
       "w:footer": s.footerDistancePx !== undefined ? pxToTwips(s.footerDistancePx) : 720,
+      "w:gutter": /w:gutter="(\d+)"/.exec(carriedXml(s.carried, "pgMar")[0] ?? "")?.[1] ?? 0,
     }));
   }
   if (s.columns && s.columns.count > 1) {
@@ -1327,7 +1345,11 @@ export function sectPrXml(
     }
   }
   if (s.pageBorders) c.push(pgBordersXml(s.pageBorders));
-  if (s.pageNumberStart !== undefined) c.push(el("w:pgNumType", { "w:start": s.pageNumberStart }));
+  const carried = carriedXml(s.carried, "sectPr");
+  const numbers = carried.findIndex((x) => x.startsWith("<w:pgNumType"));
+  if (s.pageNumberStart !== undefined && numbers >= 0) carried[numbers] = carried[numbers]!.replace("<w:pgNumType", `<w:pgNumType w:start="${Math.round(s.pageNumberStart)}"`);
+  else if (s.pageNumberStart !== undefined) c.push(el("w:pgNumType", { "w:start": s.pageNumberStart }));
+  c.push(...carried);
   if (s.lineNumbering) c.push(lnNumTypeXml(s.lineNumbering));
   // A non-body sectPr (on a paragraph) always carries its break type. The body
   // sectPr omits w:type for the default (nextPage) but emits an even/odd parity

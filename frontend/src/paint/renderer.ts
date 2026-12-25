@@ -305,6 +305,8 @@ export interface PaintScheduler {
   setSelectionRects(rects: Rect[]): void;
   /** Find-bar match highlights — painted under the selection. */
   setSearchRects(rects: Rect[]): void;
+  /** Where to draw a wavy line on a page. Asked each time the page is painted. */
+  setSpelling(marks: (page: Page) => Rect[]): void;
   /** Track-changes + comment overlays (insertion underline, deletion strike,
    *  comment highlight + margin pins, change bars). Replaces the whole set. */
   setReviewDecorations(decos: ReviewDecorations): void;
@@ -534,6 +536,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
   let tree: LayoutTree | null = null;
   let selectionRects: Rect[] = [];
   let searchRects: Rect[] = [];
+  let spellingMarks: ((page: Page) => Rect[]) | null = null;
   let reviewDecos: ReviewDecorations = EMPTY_REVIEW_DECOS;
   let decorations: ResolvedDecorations = EMPTY_DECORATIONS;
   let sdtAdorn: { rects: Rect[]; label: string }[] | null = null;
@@ -1000,6 +1003,20 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       ctx.fill();
       ctx.lineWidth = 1;
       ctx.strokeStyle = theme.reviewPinStroke;
+      ctx.stroke();
+    }
+
+    // 4b'. misspelled words
+    const misspelled = spellingMarks?.(page) ?? [];
+    if (misspelled.length > 0) {
+      ctx.strokeStyle = theme.spelling;
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      for (const r of misspelled) {
+        const y = r.y + r.height - 1;
+        ctx.moveTo(r.x, y);
+        for (let x = 2, up = true; x <= r.width; x += 2, up = !up) ctx.lineTo(r.x + x, up ? y - 2 : y);
+      }
       ctx.stroke();
     }
 
@@ -1706,6 +1723,10 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       selectionRects = rects;
       for (const i of affected) if (liveCanvases.has(i)) dirty.add(i);
       schedule();
+    },
+
+    setSpelling(marks: (page: Page) => Rect[]): void {
+      spellingMarks = marks;
     },
 
     setSearchRects(rects: Rect[]): void {

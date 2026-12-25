@@ -552,6 +552,12 @@ const runRegisteredCommand = (id: string): boolean => {
 // machinery is set up (below); the right-click menu reaches it through the editor
 // option hook so both surfaces share one implementation.
 let openShapeSizePosition: () => void = () => {};
+// Assigned with the ribbon.
+let focusToolbar: () => void = () => {};
+// What the host can change later. The editor is built anew for each document, and has to
+// start with what was set last.
+const fromHost = { knownUsers: runtime.knownUsers ?? [], spellcheck: runtime.spellcheck ?? null };
+const hostOpts = () => ({ knownUsers: fromHost.knownUsers, ...(fromHost.spellcheck ? { spellcheck: fromHost.spellcheck } : {}) });
 const editorOpts = {
   surfaces,
   engine,
@@ -559,12 +565,12 @@ const editorOpts = {
   readonly,
   theme: config.theme,
   behavior: config.behavior,
+  onFocusToolbar: () => focusToolbar(),
   // Right-click "Size & Position…" on a selected shape routes here (B2).
   onEditShapeSizePosition: () => openShapeSizePosition(),
   ...(runtime.mode ? { mode: runtime.mode } : {}),
   ...(runtime.allowedModes ? { allowedModes: runtime.allowedModes } : {}),
   ...(runtime.user ? { user: runtime.user } : {}),
-  ...(runtime.knownUsers ? { knownUsers: runtime.knownUsers } : {}),
   ...(runtime.resolveField ? { resolveField: runtime.resolveField } : {}),
   ...(collabId !== null ? { docId: collabId } : {}),
   // Right-click "Fill…" / "Outline…" for a selected shape open the SAME shared
@@ -650,7 +656,7 @@ const accessOpts = () =>
   access === "write" ? {}
   : access === "comment" ? { mode: "view" as const, allowedModes: ["view" as const], commentOnly: true }
   : { mode: "view" as const, allowedModes: ["view" as const] };
-let editor = createEditor(app, doc, { ...editorOpts, ...accessOpts() });
+let editor = createEditor(app, doc, { ...editorOpts, ...hostOpts(), ...accessOpts() });
 
 // Media retention: declare which mediaIds this mount's CURRENT document
 // references (read live at prune time — `doc` is reassigned on replacement).
@@ -899,7 +905,7 @@ const replaceDocument = (next: typeof doc): void => {
   // undo history), so this is the undo-safe moment to evict what the incoming
   // document doesn't reference.
   pruneOrphanMedia();
-  editor = createEditor(app, doc, { ...editorOpts, ...accessOpts() });
+  editor = createEditor(app, doc, { ...editorOpts, ...hostOpts(), ...accessOpts() });
   applyGridView(); // re-seed grid state onto the fresh paint layer
   showChromeForAccess(); // before the rulers, which can't be drawn while hidden
   refreshOutline();
@@ -1052,13 +1058,47 @@ if (toolbar) {
   toolbar.append(identRow, tabsBar, bodies);
   const tabButtons = new Map<string, HTMLButtonElement>();
   const tabPanels = new Map<string, HTMLDivElement>();
+  // By keyboard: Alt+F10 comes here from the document, the arrows go along the tabs or the
+  // buttons, Down goes from a tab to its buttons, and Escape goes back to the document.
+  focusToolbar = () => {
+    const tabs = [...tabButtons.values()];
+    (tabs.find((b) => b.classList.contains("active") && b.offsetParent) ?? tabs.find((b) => b.offsetParent))?.focus();
+  };
+  toolbar.setAttribute("role", "toolbar");
+  toolbar.setAttribute("aria-label", "Editing tools");
+  toolbar.addEventListener("keydown", (e) => {
+    const from = e.target as HTMLElement;
+    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      editor.focus();
+      return;
+    }
+    if (from.tagName !== "BUTTON") return; // a field needs its arrow keys
+    const reach = (root: HTMLElement): HTMLElement[] => [...root.querySelectorAll<HTMLElement>("button, select, input")].filter((b) => b.offsetParent && !(b as HTMLButtonElement).disabled);
+    let to: HTMLElement | undefined;
+    if (e.key === "ArrowDown" && tabScroll.contains(from)) {
+      const id = [...tabButtons].find(([, b]) => b === from)?.[0];
+      if (id && !from.classList.contains("active")) showTab(id);
+      to = reach(bodies)[0];
+    } else if (e.key === "ArrowUp" && bodies.contains(from)) focusToolbar();
+    else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+      const row = reach(tabScroll.contains(from) ? tabScroll : bodies.contains(from) ? bodies : identRow);
+      to = row[(row.indexOf(from) + (e.key === "ArrowRight" ? 1 : -1) + row.length) % row.length];
+    } else return;
+    e.preventDefault();
+    to?.focus();
+  }, { signal: teardown.signal });
   // Contextual tabs (Table / Picture / Shape Tools): hidden until their predicate
   // matches the current selection, then revealed — Word's contextual-tab model.
   // Replaces a permanent Table tab + a graveyard of always-disabled shape/image
   // buttons on Insert (critique C5). Evaluated in syncToolbar.
   const contextualTabs: { btn: HTMLButtonElement; pred: (f: CurrentFormat) => boolean }[] = [];
   const showTab = (id: string): void => {
-    for (const [tid, b] of tabButtons) b.classList.toggle("active", tid === id);
+    for (const [tid, b] of tabButtons) {
+      b.classList.toggle("active", tid === id);
+      b.setAttribute("aria-expanded", String(tid === id));
+    }
     for (const [tid, p] of tabPanels) p.classList.toggle("active", tid === id);
     setCollapsed(false); // clicking a tab re-pins a collapsed ribbon (Word)
   };
@@ -5917,7 +5957,8 @@ const handle: EditorHandle = {
   setMode: (mode) => editor.setMode(mode),
   getReview: () => editor.getReview(),
   getKnownUsers: () => editor.getKnownUsers(),
-  setKnownUsers: (users) => editor.setKnownUsers(users),
+  setKnownUsers: (users) => editor.setKnownUsers((fromHost.knownUsers = users)),
+  setSpellcheck: (spellcheck) => editor.setSpellcheck((fromHost.spellcheck = spellcheck)),
   acceptSuggestion: (id) => editor.acceptSuggestion(id),
   rejectSuggestion: (id) => editor.rejectSuggestion(id),
   acceptAllSuggestions: () => editor.acceptAllSuggestions(),

@@ -33,6 +33,7 @@ export type MenuEntry =
 
 export interface ContextMenuHandle {
   close(): void;
+  isOpen(): boolean;
 }
 
 const MENU_CSS = `
@@ -182,7 +183,7 @@ export function showContextMenu(
     return panel;
   }
 
-  return { close };
+  return { close, isOpen: () => root.isConnected };
 }
 
 /** Position a panel at (x,y), flipping/clamping to stay on-screen. `avoid` is a

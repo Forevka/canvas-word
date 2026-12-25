@@ -16,6 +16,7 @@ round-trip work (e.g. #62, #147, #161, #167) should leave this file reflecting r
 | ✅ | **Covered** — decoded on import and re-emitted on export (round-trips) |
 | 🔷 | **Round-trip only** — preserved byte-for-byte but has no layout/paint effect in our model |
 | ⚠️ | **Partial** — some attributes/children covered, others dropped (see note) |
+| 📦 | **Kept** — not understood, shown or editable, but written back as it was (`import/docx/carry.ts`) |
 | ❌ | **Dropped** — silently lost on import (candidate for a future fidelity PR) |
 | 🚫 | **Out of scope** — intentionally not modeled (documented decision) |
 
@@ -36,9 +37,9 @@ Primary decoders: `frontend/src/import/docx/props.ts` (`decodeRunProps`, `decode
 w:rPr
 ├─ w:rStyle ................................ ✅ CharStyle.charStyleId
 ├─ w:b (bold) ............................. ✅
-├─ w:bCs (complex-script bold) ............ ❌
+├─ w:bCs (complex-script bold) ............ ⚠️ written like w:b, not read on its own
 ├─ w:i (italic) ........................... ✅
-├─ w:iCs (complex-script italic) .......... ❌
+├─ w:iCs (complex-script italic) .......... ⚠️ written like w:i, not read on its own
 ├─ w:caps ................................. ✅
 ├─ w:smallCaps ............................ ✅
 ├─ w:strike ............................... ✅ CharStyle.strikethrough
@@ -59,7 +60,7 @@ w:rPr
 ├─ w:sz ................................... ✅ fontSizePx
 ├─ w:szCs (complex-script size) ........... ⚠️ export emits (= w:sz); import ignores a divergent value
 ├─ w:highlight ............................ ✅ incl. explicit "none" clear (#155)
-├─ w:shd (character shading) .............. ❌  (paragraph & cell w:shd ARE covered)
+├─ w:shd (character shading) .............. ✅ as a highlight in that colour
 ├─ w:u (underline) ........................ ✅ @w:val style + @w:color + @w:themeColor
 ├─ w:em (emphasis mark) ................... ✅ emphasisMark
 ├─ w:bdr (run border) ..................... ✅ runBorder (reuses CellBorder)
@@ -129,11 +130,11 @@ w:pPr
 ├─ w:bidi (RTL paragraph) ................. ✅ direction (explicit w:bidi="0" kept)
 ├─ w:sectPr (section on paragraph) ........ ✅ see Sections
 ├─ w:rPr (paragraph-mark run props) ....... ✅ markRunProps
-├─ w:framePr (text frame) ................. ❌
-├─ w:textboxTightWrap ..................... ❌
-├─ w:cnfStyle (conditional table fmt) ..... ❌
+├─ w:framePr (text frame) ................. 📦
+├─ w:textboxTightWrap ..................... 📦
+├─ w:cnfStyle (conditional table fmt) ..... 📦
 ├─ w:divId (HTML div) ..................... ❌
-└─ w:suppressOverlap ...................... ❌
+└─ w:suppressOverlap ...................... 📦
 ```
 
 `w:p` attributes: `@w14:paraId` / `@w14:textId` (Word's persistent paragraph ids) are
@@ -164,16 +165,16 @@ w:tbl
 │  ├─ w:tblOverlap ....................... ✅
 │  ├─ w:tblCaption ....................... ✅
 │  ├─ w:tblDescription ................... ✅
-│  ├─ w:tblCellSpacing ................... ❌
+│  ├─ w:tblCellSpacing ................... 📦
 │  ├─ w:tblStyleRow/ColBandSize .......... ❌ at instance level (✅ on table *styles*)
-│  ├─ w:tblpPr (floating position) ....... ❌
+│  ├─ w:tblpPr (floating position) ....... 📦
 │  └─ w:tblHeader (on tblPr) ............. ❌
 ├─ w:tr → w:trPr
 │  ├─ w:trHeight (@val + @hRule) ......... ✅ (auto dropped)
 │  ├─ w:cantSplit ....................... ✅
 │  ├─ w:tblHeader ....................... ✅
-│  ├─ w:jc (row alignment) .............. ❌
-│  ├─ w:tblCellSpacing .................. ❌
+│  ├─ w:jc (row alignment) .............. 📦
+│  ├─ w:tblCellSpacing .................. 📦
 │  └─ w:cnfStyle ........................ ❌
 └─ w:tc → w:tcPr
    ├─ w:gridSpan ........................ ✅ colSpan
@@ -207,14 +208,14 @@ w:sectPr
 ├─ w:pgNumType .......................... ⚠️ only @w:start; @fmt/@chapStyle/@chapSep dropped
 ├─ w:lnNumType (countBy/start/dist/restart) ✅
 ├─ w:type (section break kind) .......... ✅ continuous/nextPage/evenPage/oddPage
-├─ w:vAlign (vertical page alignment) .... ❌
-├─ w:docGrid ............................ ❌
-├─ w:paperSrc ........................... ❌
-├─ w:formProt ........................... ❌
-├─ w:textDirection (section) ............ ❌
-├─ w:bidi (section) ..................... ❌
-├─ w:rtlGutter .......................... ❌
-└─ w:endnotePr / w:footnotePr ........... ❌
+├─ w:vAlign (vertical page alignment) .... 📦
+├─ w:docGrid ............................ 📦
+├─ w:paperSrc ........................... 📦
+├─ w:formProt ........................... 📦
+├─ w:textDirection (section) ............ 📦
+├─ w:bidi (section) ..................... 📦
+├─ w:rtlGutter .......................... 📦
+└─ w:endnotePr / w:footnotePr ........... 📦
 ```
 
 > **See also #162** (open): `w:sectPr` continuation inheritance across sections.
@@ -237,12 +238,12 @@ w:numbering
    ├─ w:ilvl ............................ ✅
    ├─ w:pPr ............................. ⚠️ only w:ind (left/start/hanging)
    ├─ w:rPr ............................. ✅ (via decodeRunProps)
-   ├─ w:lvlJc ........................... ❌
-   ├─ w:suff ............................ ❌
-   ├─ w:isLgl ........................... ❌
-   ├─ w:lvlRestart ...................... ❌
-   ├─ w:pStyle (level-linked style) ..... ❌
-   └─ w:legacy .......................... ❌
+   ├─ w:lvlJc ........................... 📦
+   ├─ w:suff ............................ 📦
+   ├─ w:isLgl ........................... 📦
+   ├─ w:lvlRestart ...................... 📦
+   ├─ w:pStyle (level-linked style) ..... 📦
+   └─ w:legacy .......................... 📦
 w:numStyleLink / w:styleLink ............ ❌ (numStyleLink-only defs skipped)
 ```
 
@@ -264,11 +265,11 @@ w:styles
    ├─ table: w:tblPr/w:shd ............ ✅
    ├─ table: w:tblStyleRow/ColBandSize  ✅
    ├─ w:tblStylePr (conditional bands)  ✅ @type + band rPr/pPr/tcBorders/tcShd (band trPr/tblPr dropped)
-   ├─ w:next .......................... ❌
-   ├─ w:link .......................... ❌
-   ├─ w:uiPriority .................... ❌
-   ├─ w:semiHidden / w:unhideWhenUsed . ❌
-   ├─ w:qFormat ....................... ❌
+   ├─ w:next .......................... 📦
+   ├─ w:link .......................... 📦
+   ├─ w:uiPriority .................... 📦
+   ├─ w:semiHidden / w:unhideWhenUsed . 📦
+   ├─ w:qFormat ....................... 📦
    └─ w:aliases/@autoRedefine/@hidden/@locked/@rsid ❌
 ```
 
@@ -312,7 +313,7 @@ w:sdtPr
 ├─ w:lock (@w:val) ..................... ✅
 ├─ w:id ................................ ⚠️ fresh internal id minted (original not kept)
 ├─ w:placeholder (docPart ref) ......... ❌ (only the showingPlcHdr flag kept)
-├─ w:dataBinding ....................... ❌
+├─ w:dataBinding ....................... 📦
 ├─ w:picture ........................... ❌ (treated as richText)
 ├─ w:group ............................. ❌ (unwrapped)
 └─ w:richText/citation/bibliography/docPartObj/equation ❌ (default richText / unwrap)
@@ -339,7 +340,7 @@ w:drawing → wp:inline / wp:anchor → a:blip @r:embed ✅
 ├─ mc:AlternateContent (Choice/Fallback) ✅ (run-level: Choice preferred; inside positionH/V: Fallback recovered)
 └─ VML w:pict → v:shape/v:imagedata @r:id ✅ picture + drawn shape/text box (see VML shapes below)
 w:object (OLE) .......................... 🚫 skipped (warning)
-Charts (c:chart) ........................ ❌
+Charts (c:chart) ........................ 📦
 VML drawing canvas / grouped / WordArt .. 🚫 skipped (pict-skipped warning)
 ```
 
@@ -455,17 +456,18 @@ w:proofErr .............................. ⚠️ ignored
 
 ```
 settings.xml
-├─ w:evenAndOddHeadersAndFooters ........ ✅
+├─ w:evenAndOddHeaders ................... ✅
 ├─ w:defaultTabStop .................... ✅ (non-default only)
 ├─ w:compat/w:compatSetting ............ ✅ (round-tripped verbatim)
 ├─ w15:docId (accepts w14:docId too) ... ✅ (document identity GUID, round-tripped verbatim)
-└─ w:proofState/w:zoom/w:trackChanges/w:documentProtection/w:mailMerge … ❌
+├─ w:zoom/w:documentProtection/hyphenation/w:docVars/w:themeFontLang … 📦
+└─ w:proofState/w:trackRevisions/w:mailMerge … ❌
 w:document/w:background @w:color ........ ✅ page fill (VML/gradient/image fill dropped)
-theme1.xml (font/color scheme) .......... ✅ (resolution only)
+theme1.xml (font/color scheme) .......... ✅ resolved, and 📦
 Glossary (word/glossary/*) .............. ❌
-Custom XML (customXml/*, w:dataBinding) . ❌
-docProps/core|app|custom.xml (metadata) . ❌
-webSettings.xml / fontTable.xml ......... ❌
+Custom XML (customXml/*, w:dataBinding) . 📦
+docProps/core|app|custom.xml (metadata) . 📦
+webSettings.xml / fontTable.xml ......... 📦 (not with embedded fonts)
 ```
 
 ---
@@ -485,8 +487,8 @@ webSettings.xml / fontTable.xml ......... ❌
   changes and leaves comments out.
 - **Intentionally out of scope** (never imported): OLE
   objects, the VML drawing canvas / grouped / WordArt shapes (legacy VML **preset shapes & text
-  boxes** *are* imported read-only — issue #218), charts, glossary document, custom XML,
-  `docProps` metadata, footnote/endnote numbering properties.
+  boxes** *are* imported read-only — issue #218), and the glossary document.
+- 📦 has limits: parts of more than 2 MB in all are dropped with a warning, and macros always.
 - **Custom blocks** (`registerBlockType`, `CustomBlock`) have no native OOXML: `.docx` export is
   lossy by default — an empty placeholder `w:p` plus a `custom-block-dropped` warning; a registered
   type may supply `toOOXML(data)` to control its DOCX output. There is no import round-trip (a custom
@@ -500,10 +502,11 @@ webSettings.xml / fontTable.xml ......... ❌
 
 Same class as #161/#167 — candidates for future small PRs:
 
-- Run complex-script pairs: `w:bCs`, `w:iCs`, divergent `w:szCs`; run `w:shd` (character shading); `w:noProof`.
-- Border `@w:space` / `@w:themeColor`; `w:pgNumType/@w:fmt`; `w:trPr/w:jc`; `w:tblCellSpacing`.
-- Numbering `w:lvlJc` / `w:suff` / `w:pStyle`; style `w:link` / `w:qFormat` / `w:uiPriority`.
-- Section `w:docGrid` / `w:vAlign`; footnote/endnote numbering props.
+- Run complex-script pairs read on their own: `w:bCs`, `w:iCs`, divergent `w:szCs`; `w:noProof`.
+- Border `@w:space` / `@w:themeColor`; theme colours, which are written as plain ones.
+- Laying out what is only kept 📦: floating tables, the document grid, vertical alignment, drop caps, the gutter.
+
+[FIDELITY.md](./FIDELITY.md) lists what files lose, most frequent first.
 
 > This list is the working backlog; promote an item to a GitHub issue before taking it on.
 

@@ -114,13 +114,13 @@ describe("exported OOXML is in strict schema order (issue #180)", () => {
     expect(sectPr.indexOf("<w:pgSz")).toBeLessThan(sectPr.indexOf("<w:lnNumType"));
   });
 
-  it("settings.xml — w:defaultTabStop precedes w:evenAndOddHeadersAndFooters", () => {
+  it("settings.xml — w:defaultTabStop precedes w:evenAndOddHeaders", () => {
     const xml = settingsXml({
       section: { ...SECTION, headerEven: [para("e")], header: [para("h")] },
       blocks: [para("x")],
       defaultTabStopPx: 96,
     });
-    expect(xml.indexOf("<w:defaultTabStop")).toBeLessThan(xml.indexOf("<w:evenAndOddHeadersAndFooters"));
+    expect(xml.indexOf("<w:defaultTabStop")).toBeLessThan(xml.indexOf("<w:evenAndOddHeaders"));
   });
 
   it("every property block in the real showcase document is schema-ordered", () => {

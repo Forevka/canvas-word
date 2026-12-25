@@ -4,6 +4,8 @@
 
 import type { ListDefinition, ListLevel } from "@cw/shared";
 import { pxToTwips } from "../units";
+import { carriedXml } from "./carry";
+import { LVL_ORDER, orderChildren } from "./schemaOrder";
 import { partialRPrXml } from "./styleProps";
 import { el, WML_NS, XML_DECL } from "./xmlWrite";
 
@@ -18,7 +20,8 @@ function levelXml(lvl: ListLevel, i: number): string {
     const rpr = partialRPrXml(lvl.markerStyle);
     if (rpr) c.push(rpr);
   }
-  return el("w:lvl", { "w:ilvl": i }, c.join(""));
+  c.push(...carriedXml(lvl.carried, "lvl"));
+  return el("w:lvl", { "w:ilvl": i }, orderChildren(c, LVL_ORDER).join(""));
 }
 
 export function numberingXml(lists: Record<string, ListDefinition>, listIdMap: Map<string, number>): string {
@@ -29,7 +32,7 @@ export function numberingXml(lists: Record<string, ListDefinition>, listIdMap: M
     const numId = listIdMap.get(listId);
     if (numId === undefined) continue;
     const levels = def.levels.map((lvl, i) => levelXml(lvl, i)).join("");
-    abstracts.push(el("w:abstractNum", { "w:abstractNumId": absId }, levels));
+    abstracts.push(el("w:abstractNum", { "w:abstractNumId": absId }, carriedXml(def.carried, "abstractNum").join("") + levels));
     nums.push(el("w:num", { "w:numId": numId }, el("w:abstractNumId", { "w:val": absId })));
     absId++;
   }

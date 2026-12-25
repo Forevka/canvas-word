@@ -1,0 +1,136 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { CharStyle, Paragraph } from "@cw/shared";
+import type { InlineFragment, Page, PlacedBlock } from "../layout/layoutTree";
+import { createSpelling, wordsOf, type SpellcheckOptions } from "./spellcheck";
+import { dictionaryFor, ranked } from "./local";
+
+vi.mock("../layout/geometry", () => ({ xWithinFrag: (f: InlineFragment, offset: number) => f.x + (offset - f.startOffset) * 10 }));
+
+const style = {} as CharStyle;
+const para = (id: string, ...runs: (string | [string, Partial<CharStyle>])[]): Paragraph =>
+  ({ kind: "paragraph", id, style: {}, runs: runs.map((r) => (typeof r === "string" ? { text: r, style } : { text: r[0], style: r[1] as CharStyle })) }) as unknown as Paragraph;
+const texts = (p: Paragraph): string[] => wordsOf(p, "en").map((w) => w.text);
+
+describe("which words are checked", () => {
+  it("takes words apart at spaces, punctuation and hyphens, but not at apostrophes", () => {
+    expect(texts(para("p", "Well-known, isn't it? “Ada’s” 'quoted'"))).toEqual(["Well", "known", "isn't", "it", "Ada’s", "quoted"]);
+  });
+  it("leaves out addresses, codes, capitals, single letters, and scripts without spaces", () => {
+    expect(texts(para("p", "a@b.io https://x.org/abc www.site.com C:\\dir x42 HTML I 漢字 คำ snake_case and/or fine"))).toEqual(["and", "or", "fine"]);
+  });
+  it("reads a word that changes its formatting halfway, and gives its place", () => {
+    expect(wordsOf(para("p", "so be", ["autiful", { bold: true }]), "en")[1]).toEqual({ start: 3, end: 12, text: "beautiful", language: "en" });
+  });
+  it("uses the language of the text, and skips what is hidden or marked as no language", () => {
+    const p = para("p", "one ", ["zwei ", { lang: { val: "de-DE" } }], ["none ", { lang: { val: "zxx" } }], ["gone ", { hidden: true }], ["שלום", { lang: { val: "en-US", bidi: "he-IL" } }]);
+    expect(wordsOf(p, "en").map((w) => `${w.text} ${w.language}`)).toEqual(["one en", "zwei de-DE", "שלום he-IL"]);
+  });
+});
+
+describe("marks on a page", () => {
+  let text: Paragraph;
+  let caret: { blockId: string; offset: number } | null;
+  const repaint = vi.fn();
+  const placed = (p: Paragraph, y = 0): PlacedBlock => {
+    const t = p.runs.map((r) => r.text).join("");
+    return { blockId: p.id, x: 100, y, firstLineIndex: 0, lines: [{ y: 0, height: 20, ascent: 15, fragments: [{ blockId: p.id, startOffset: 0, endOffset: t.length, text: t, style, x: 0, width: t.length * 10 }] }] } as PlacedBlock;
+  };
+  const page = (...blocks: PlacedBlock[]): Page => ({ index: 3, blocks }) as unknown as Page;
+  const make = (opts: Partial<SpellcheckOptions> = {}) => {
+    const check = vi.fn((words: string[]) => words.filter((w) => w.startsWith("x")));
+    const s = createSpelling({ paragraph: (id) => (id === text.id ? text : undefined), caret: () => caret, repaint, defaultLanguage: () => "en-US" });
+    s.setOptions({ check, ...opts });
+    repaint.mockClear();
+    return { s, check };
+  };
+  beforeEach(() => {
+    vi.useFakeTimers();
+    caret = null;
+    text = para("p", "good xbad good");
+  });
+  afterEach(() => void vi.useRealTimers());
+  const settle = () => vi.advanceTimersByTimeAsync(500);
+
+  it("asks once for all words of a page, then marks the wrong ones", async () => {
+    const { s, check } = make();
+    expect(s.marks(page(placed(text)))).toEqual([]);
+    await settle();
+    expect(check.mock.calls).toEqual([[["good", "xbad"], "en-US"]]);
+    expect(repaint).toHaveBeenCalledOnce();
+    expect(s.marks(page(placed(text, 50)))).toEqual([{ pageIndex: 3, x: 150, y: 50, width: 40, height: 18 }]);
+    await settle();
+    expect(check).toHaveBeenCalledOnce();
+    expect(s.at("p", 7)?.text).toBe("xbad");
+    expect(s.at("p", 1)).toBeNull();
+  });
+  it("doesn't mark the word being typed until the caret leaves it", async () => {
+    text = para("p", "good xba");
+    caret = { blockId: "p", offset: 8 };
+    const { s, check } = make();
+    s.marks(page(placed(text)));
+    await settle();
+    expect(check.mock.calls).toEqual([[["good"], "en-US"]]);
+    s.caretMoved();
+    expect(repaint).not.toHaveBeenCalled();
+    caret = { blockId: "p", offset: 2 };
+    s.caretMoved();
+    expect(repaint).toHaveBeenCalledOnce();
+    s.marks(page(placed(text)));
+    await settle();
+    expect(s.marks(page(placed(text)))).toHaveLength(1);
+  });
+  it("looks into tables, headers and footers", async () => {
+    const { s } = make();
+    const table = { blockId: "t", x: 0, y: 0, lines: [], table: { rows: [{ cells: [{ blocks: [placed(text)] }] }] } } as unknown as PlacedBlock;
+    const p = { ...page(table), header: [placed(text)] } as Page;
+    s.marks(p);
+    await settle();
+    expect(s.marks(p)).toHaveLength(2);
+  });
+  it("forgets a word that is ignored or added, and passes on what was added", async () => {
+    const addWord = vi.fn();
+    const { s } = make({ addWord });
+    s.marks(page(placed(text)));
+    await settle();
+    await s.addWord(s.at("p", 6)!);
+    expect(addWord).toHaveBeenCalledWith("xbad", "en-US");
+    expect(s.marks(page(placed(text)))).toEqual([]);
+  });
+  it("keeps going when the source fails, without asking again at every paint", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const check = vi.fn(() => Promise.reject(new Error("down")));
+    const { s } = make({ check });
+    for (let i = 0; i < 3; i++) {
+      expect(s.marks(page(placed(text)))).toEqual([]);
+      await settle();
+    }
+    expect(check).toHaveBeenCalledOnce();
+    warn.mockRestore();
+  });
+  it("drops late answers once it is turned off", async () => {
+    let answer: (w: string[]) => void = () => {};
+    const { s } = make({ check: () => new Promise((r) => (answer = r)) });
+    s.marks(page(placed(text)));
+    await settle();
+    s.setOptions(null);
+    answer(["xbad"]);
+    await settle();
+    expect(s.marks(page(placed(text)))).toEqual([]);
+    expect(s.at("p", 7)).toBeNull();
+  });
+  it("suggests with the apostrophe the text uses", async () => {
+    const { s } = make({ suggest: (w) => (w === "dont'" ? [] : ["don't"]) });
+    expect(await s.suggest({ start: 0, end: 5, text: "do’nt", language: "en" })).toEqual(["don’t"]);
+  });
+});
+
+it("finds the closest dictionary for a language", () => {
+  const have = ["en-US", "de", "de-CH", "pt-BR"];
+  expect(["en-us", "en-GB", "de-DE", "de-CH", "pt", "fr"].map((l) => dictionaryFor(l, have))).toEqual(["en-US", "en-US", "de", "de-CH", "pt-BR", null]);
+});
+
+it("puts the likeliest correction first", () => {
+  expect(ranked("teh", ["ten", "eh", "meh", "tea", "tech", "NEH", "the"])[0]).toBe("the");
+  expect(ranked("becuase", ["becalm", "because", "Bertha"])[0]).toBe("because");
+  expect(ranked("Pairs", ["pears", "Paris"])[0]).toBe("Paris");
+});

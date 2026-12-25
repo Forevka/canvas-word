@@ -52,6 +52,8 @@ export interface ImagePropsPatch {
   anchor?: ImageBlock["anchor"] | null;
   /** Crop insets (a:srcRect 0..1 fractions). `null` clears the crop. */
   crop?: ImageBlock["crop"] | null;
+  /** Alternative text. `null` clears it. */
+  alt?: string | null;
 }
 
 /** setShapeProps payload — the drawing-shape analog of ImagePropsPatch. `fill`,
@@ -74,6 +76,8 @@ export interface ShapePropsPatch {
   wrap?: ShapeBlock["wrap"] | null;
   anchor?: ShapeBlock["anchor"] | null;
   text?: ShapeBlock["text"] | null;
+  /** Alternative text. `null` clears it. */
+  alt?: string | null;
 }
 
 /** setTableProps payload — table-LEVEL fields (w:tblPr): indent + the cascade
@@ -903,7 +907,12 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       if (op.patch.wrap !== undefined) oldPatch.wrap = block.wrap ?? null;
       if (op.patch.anchor !== undefined) oldPatch.anchor = block.anchor ?? null;
       if (op.patch.crop !== undefined) oldPatch.crop = block.crop ?? null;
+      if (op.patch.alt !== undefined) oldPatch.alt = block.alt ?? null;
       const updated: ImageBlock = { ...block, revision: block.revision + 1 };
+      if (op.patch.alt !== undefined) {
+        if (op.patch.alt === null) delete updated.alt;
+        else updated.alt = op.patch.alt;
+      }
       if (op.patch.widthPx !== undefined) updated.widthPx = op.patch.widthPx;
       if (op.patch.heightPx !== undefined) updated.heightPx = op.patch.heightPx;
       if (op.patch.align !== undefined) updated.align = op.patch.align;
@@ -962,7 +971,12 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       if (op.patch.wrap !== undefined) oldPatch.wrap = block.wrap ?? null;
       if (op.patch.anchor !== undefined) oldPatch.anchor = block.anchor ?? null;
       if (op.patch.text !== undefined) oldPatch.text = block.text ?? null;
+      if (op.patch.alt !== undefined) oldPatch.alt = block.alt ?? null;
       const updated: ShapeBlock = { ...block, revision: block.revision + 1 };
+      if (op.patch.alt !== undefined) {
+        if (op.patch.alt === null) delete updated.alt;
+        else updated.alt = op.patch.alt;
+      }
       if (op.patch.widthPx !== undefined) updated.widthPx = op.patch.widthPx;
       if (op.patch.heightPx !== undefined) updated.heightPx = op.patch.heightPx;
       if (op.patch.align !== undefined) updated.align = op.patch.align;

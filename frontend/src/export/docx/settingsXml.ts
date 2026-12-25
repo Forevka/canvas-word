@@ -2,7 +2,10 @@
 // even/odd headers/footers, background-shape display (so Word paints the page
 // color), a non-default tab interval (w:defaultTabStop), and any w:compat flags.
 
+import type { Carried } from "@cw/shared";
 import { pxToTwips } from "../units";
+import { carriedXml } from "./carry";
+import { orderChildren, SETTINGS_ORDER } from "./schemaOrder";
 import { el, WML_NS, XML_DECL } from "./xmlWrite";
 
 export interface SettingsXmlOptions {
@@ -14,6 +17,8 @@ export interface SettingsXmlOptions {
   compatSettings?: { name: string; uri: string; val: string }[];
   /** w15:docId GUID to re-emit verbatim (declares the w15 namespace). */
   docId?: string;
+  /** What the model doesn't know (see carry.ts). */
+  carried?: Carried;
 }
 
 export function settingsXml(opts: SettingsXmlOptions): string {
@@ -37,17 +42,18 @@ export function settingsXml(opts: SettingsXmlOptions): string {
         )
       : "";
   const docId = opts.docId && opts.docId.length > 0 ? opts.docId : undefined;
-  // CT_Settings is an xsd:sequence; Word rejects out-of-order children. The schema
-  // order of what we emit is displayBackgroundShape(7) → defaultTabStop(39) →
-  // evenAndOddHeaders(48) → compat(81) → w15:docId (issue #180).
-  const body =
-    (opts.displayBackgroundShape ? el("w:displayBackgroundShape") : "") +
-    (defaultTabStopPx !== undefined ? el("w:defaultTabStop", { "w:val": Math.round(pxToTwips(defaultTabStopPx)) }) : "") +
-    (opts.evenAndOdd ? el("w:evenAndOddHeadersAndFooters") : "") +
-    compat +
-    // w15:docId (Office 2013+) rides at the end of the settings sequence via the w15
-    // extension; the namespace + mc:Ignorable are declared on the root below.
-    (docId !== undefined ? el("w15:docId", { "w15:val": docId }) : "");
+  // CT_Settings is an xsd:sequence; Word rejects out-of-order children (issue #180).
+  // w15:docId (Office 2013+) rides at the end via the w15 extension; the namespace +
+  // mc:Ignorable are declared on the root below.
+  const children = [
+    opts.displayBackgroundShape ? el("w:displayBackgroundShape") : "",
+    defaultTabStopPx !== undefined ? el("w:defaultTabStop", { "w:val": Math.round(pxToTwips(defaultTabStopPx)) }) : "",
+    opts.evenAndOdd ? el("w:evenAndOddHeaders") : "",
+    compat,
+    docId !== undefined ? el("w15:docId", { "w15:val": docId }) : "",
+    ...carriedXml(opts.carried, "settings"),
+  ].filter((x) => x !== "");
+  const body = orderChildren(children, SETTINGS_ORDER).join("");
   const ns = {
     ...WML_NS,
     "xmlns:w15": "http://schemas.microsoft.com/office/word/2012/wordml",

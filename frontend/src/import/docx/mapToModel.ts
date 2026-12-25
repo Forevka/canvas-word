@@ -8,6 +8,7 @@
 //   inline images    → block-level ImageBlock (paragraph splits around it)
 //   images in cells  → ImageBlock inside the cell's block list (incl. anchored/floating)
 
+import { CARRIED_OBJECT, type CarriedObject } from "@cw/shared";
 import type {
   Block,
   BookmarkRange,
@@ -341,6 +342,7 @@ export function createMapper(
     if (props.sectionFooterDistTwips !== undefined) patch.footerDistancePx = round2(twipsToPx(props.sectionFooterDistTwips));
     if (props.sectionPgBorders) patch.pageBorders = irPageBordersToModel(props.sectionPgBorders);
     if (props.sectionLineNumbering) patch.lineNumbering = irLineNumberingToModel(props.sectionLineNumbering);
+    if (props.sectionCarried) patch.carried = props.sectionCarried;
     return patch;
   };
 
@@ -590,6 +592,7 @@ export function createMapper(
   function mapParagraph(ir: IRParagraph, media: MediaStore, resolveLink: LinkResolver): Block[] {
     const effPara = resolver.para(ir.props);
     const style = mapParaStyle(effPara);
+    if (ir.carried) style.carried = ir.carried;
     const listLevelIndentPx = applyListMembership(style, effPara.list);
     // Empty paragraphs take the paragraph MARK's formatting (w:pPr/w:rPr over
     // the style cascade) — that's what sizes the empty line in Word.
@@ -667,6 +670,22 @@ export function createMapper(
             blocks.push(image);
             trailingBreak = false;
           }
+          break;
+        }
+        case "object": {
+          const parts = media.partsFor(inline.xml);
+          if (!parts) {
+            warnings.add("object-skipped", "A chart or diagram could not be kept, because a part of it is missing or too large.");
+            break;
+          }
+          warnings.add("object-kept", "Charts and diagrams can't be shown or edited here. They stay in the document and are there again in Word.");
+          flushPara();
+          if (pendingPageBreak || pendingColumnBreak) blocks.push(paraOf([]));
+          const { label, xml, alt } = inline;
+          const align = style.align === "center" || style.align === "right" ? style.align : "left";
+          const data: CarriedObject = { label, xml, parts, align, widthPx: round2(emuToPx(inline.widthEmu)), heightPx: round2(emuToPx(inline.heightEmu)), ...(alt ? { alt } : {}) };
+          blocks.push({ kind: "custom", id: id(), revision: 0, customType: CARRIED_OBJECT, data });
+          trailingBreak = false;
           break;
         }
         case "shape": {
@@ -797,6 +816,7 @@ export function createMapper(
         ...(a.z !== undefined ? { z: a.z } : {}),
       };
     }
+    if (inline.alt) image.alt = inline.alt;
     // wp14:anchorId/editId — persistent drawing identity, preserved verbatim.
     if (inline.anchorId || inline.editId) {
       image.drawingId = {
@@ -933,6 +953,7 @@ export function createMapper(
         ...(a.z !== undefined ? { z: a.z } : {}),
       };
     }
+    if (inline.alt) shape.alt = inline.alt;
     // wp14:anchorId/editId — persistent drawing identity, preserved verbatim.
     if (inline.anchorId || inline.editId) {
       shape.drawingId = {
@@ -1125,6 +1146,7 @@ export function createMapper(
         }
         if (irProps.cantSplit) props.cantSplit = true;
         if (irProps.tblHeader) props.repeatHeader = true;
+        if (irProps.carried) props.carried = irProps.carried;
         if (Object.keys(props).length > 0) out.props = props;
       }
       return out;
@@ -1133,6 +1155,7 @@ export function createMapper(
     // Table-style reference + active bands (the style itself goes to
     // Document.tableStyles via buildTableStyles; cells are baked above).
     if (ir.styleId) table.styleId = ir.styleId;
+    if (ir.carried) table.carried = ir.carried;
     if (ir.look) table.condOverrides = { ...ir.look };
     // Always emit colFractions of the true width: dropped continuation cells mean
     // a row's cell count no longer equals the column count, so the layout engine
@@ -1190,6 +1213,7 @@ export function createMapper(
     if (ir.pageBorders) section.pageBorders = irPageBordersToModel(ir.pageBorders);
     if (ir.lineNumbering) section.lineNumbering = irLineNumberingToModel(ir.lineNumbering);
     if (ir.breakType) section.breakType = ir.breakType;
+    if (ir.carried) section.carried = ir.carried;
     return section;
   }
 
@@ -1255,7 +1279,7 @@ function buildListDefinition(ir: IRListDefinition): ListDefinition {
   for (let i = 0; i < 9; i++) {
     levels.push(buildListLevel(ir.levels[i], i));
   }
-  return { id: ir.id, levels };
+  return { id: ir.id, levels, ...(ir.carried ? { carried: ir.carried } : {}) };
 }
 
 function buildListLevel(ir: IRListDefinition["levels"][number] | undefined, i: number): ListLevel {
@@ -1279,6 +1303,7 @@ function buildListLevel(ir: IRListDefinition["levels"][number] | undefined, i: n
     const marker = mapCharPatch(ir.markerRunProps);
     if (Object.keys(marker).length > 0) level.markerStyle = marker;
   }
+  if (ir.carried) level.carried = ir.carried;
   return level;
 }
 
@@ -1394,7 +1419,7 @@ function applyRunProps(style: Partial<CharStyle>, props: IRRunProps): void {
   else if (props.highlight) {
     const hex = HIGHLIGHT_HEX[props.highlight];
     if (hex) style.highlightColor = hex;
-  }
+  } else if (props.shading) style.highlightColor = props.shading;
   if (props.vertAlign === "superscript") style.verticalAlign = "super";
   else if (props.vertAlign === "subscript") style.verticalAlign = "sub";
   if (props.vanish) style.hidden = true; // preserved, never displayed (see CharStyle.hidden)
@@ -1456,6 +1481,7 @@ export function mapSdts(ir: Record<string, IRSdtProps>): Record<string, SdtProps
     if (p.uncheckedSymbol !== undefined) props.uncheckedSymbol = p.uncheckedSymbol;
     if (p.lockContent) props.lockContent = true;
     if (p.lockControl) props.lockControl = true;
+    if (p.carried) props.carried = p.carried;
     out[id] = props;
   }
   return out;
@@ -1473,6 +1499,7 @@ function mapCharPatch(props: IRRunProps): Partial<CharStyle> {
 function mapParaPatch(props: IRParaProps): Partial<ParaStyle> {
   const out: Partial<ParaStyle> = {};
   applyParaProps(out, props);
+  if (props.outlineLevel !== undefined) out.outlineLevel = props.outlineLevel;
   return out;
 }
 
@@ -1569,6 +1596,7 @@ export function buildStylesheet(data: StylesData): Stylesheet | undefined {
       char: mapCharPatch(def.rPr),
       para: isChar ? {} : mapParaPatch(def.pPr),
     };
+    if (def.carried) style.carried = def.carried;
     // basedOn is kept only when it resolves to an included style of the same kind.
     if (def.basedOnId && include.has(def.basedOnId) && data.styles.get(def.basedOnId)?.type === def.type) {
       style.basedOn = def.basedOnId;
@@ -1579,7 +1607,7 @@ export function buildStylesheet(data: StylesData): Stylesheet | undefined {
   styles.sort((a, b) =>
     a.id === data.defaultParaStyleId ? -1 : b.id === data.defaultParaStyleId ? 1 : a.name.localeCompare(b.name),
   );
-  return { styles, defaultStyleId: data.defaultParaStyleId ?? styles[0]!.id };
+  return { styles, defaultStyleId: data.defaultParaStyleId ?? styles[0]!.id, ...(data.carried ? { carried: data.carried } : {}) };
 }
 
 /** styles.xml table styles → Document.tableStyles. ALL defined table styles are
@@ -1616,6 +1644,8 @@ export function buildTableStyles(data: StylesData): Record<string, TableStyle> |
     if (def.basedOnId && include.has(def.basedOnId)) style.basedOn = def.basedOnId;
     if (def.rowBandSize !== undefined) style.rowBandSize = def.rowBandSize;
     if (def.colBandSize !== undefined) style.colBandSize = def.colBandSize;
+    const carried = { ...def.carried, ...def.tableCarried };
+    if (Object.keys(carried).length > 0) style.carried = carried;
     out[id] = style;
   }
   return out;

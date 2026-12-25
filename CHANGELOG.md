@@ -11,6 +11,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Server: taking access away reaches open connections.** Their credential is checked again every minute
   (`recheckMs`, `AUTH_RECHECK_MS`; 0 turns it off). `restrict` and `authorize` are told so (`recheck`), and get the
   `route` a request leads to. A `session.role` event says when somebody's rights changed while a document was open.
+- **Spellcheck**, off by default. The `spellcheck` option (or `setSpellcheck()`) takes a `check` function that returns
+  the wrong words among those it is given, so you choose the engine and where text goes. Misspelled words are
+  underlined, and a right-click offers corrections, "Ignore All" and "Add to Dictionary". Only words on pages in view are
+  asked about. `@forevka/wordcanvas/spellcheck` has `localSpellcheck()`, which checks in the browser with Hunspell
+  dictionaries from your own server, so no text leaves the page.
+- **Files from Word lose much less.** What the editor doesn't understand is kept and written back: charts and SmartArt
+  (shown as a labelled box), document properties, custom XML with content controls bound to it, the theme, list levels
+  that restart or are tied to a style, floating tables, page grids and vertical alignment, and how styles are listed.
+  [`docs/FIDELITY.md`](docs/FIDELITY.md) says how much of a file survives, and CI holds it.
+- **Alternative text** of pictures and shapes is read, written, edited ("Alt Text…" in the context menu) and spoken.
+- **Screen readers follow the caret**: the letter, word or line it comes to, headings, list items, table cells and
+  pages. Alt+F10 goes to the toolbar, where the arrow keys work, and Escape comes back. Escape and then Tab leaves the
+  document. Tabbing into the document sets the caret.
+- The floating toolbar's font colour button offers Word's standard colours, like its highlight button does (#263).
 - **Word's tracked changes and comments.** A document reviewed in Word opens with every comment, reply and tracked
   change, with their authors and dates, and the toolbar's DOCX button writes them back the way Word does.
   `exportDocx({ tracked })` takes `"reject"` (as before, the default), `"accept"` or `"keep"`. The server's `/upload`
@@ -43,6 +57,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Public API snapshot (`frontend/api-surface.txt`), verified by `npm run typecheck`.
 
 ### Fixed
+- **Different headers and footers on even pages** work with files from Word. The setting was read and written under a
+  wrong name, so Word ignored ours and we ignored Word's.
+- Footnotes and endnotes have their number when the file is opened in Word.
+- Bold and italic Arabic and Hebrew text is bold and italic in Word.
+- A highlight in a colour that Word's highlighter doesn't have is no longer lost, but written as shading. Shading of
+  text is read.
+- The outline level of a style survives, so headings in custom styles stay headings.
+- The Pages, Objects and Styles panels can be scrolled when their list is longer than the panel (#263).
+- `setKnownUsers()` stays in effect when another document is opened.
 - An import without `tracked` drops deleted table rows and joins paragraphs whose break was deleted, as Word does when
   accepting, and keeps text that was moved.
 - Rejecting a joined paragraph divides it in the right place even if its text has changed since. A suggestion that ends

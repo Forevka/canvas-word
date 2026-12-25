@@ -195,6 +195,8 @@ export interface CharStyle {
 export type SdtType = "richText" | "plainText" | "checkbox" | "dropDown" | "comboBox" | "date";
 
 export interface SdtProps {
+  /** Properties from a Word file that the model doesn't know (see carried.ts). */
+  carried?: import("./carried").Carried;
   type: SdtType;
   /** Title shown on the control's tab (w:alias). */
   alias?: string;
@@ -223,6 +225,8 @@ export interface SdtProps {
 }
 
 export interface ParaStyle {
+  /** Properties from a Word file that the model doesn't know (see carried.ts). */
+  carried?: import("./carried").Carried;
   align: "left" | "center" | "right" | "justify";
   /** Base writing direction (OOXML w:pPr/w:bidi). "rtl" lays the paragraph out
    *  right-to-left: the bidi base level is RTL (so a leading Latin word still sits
@@ -493,6 +497,8 @@ export interface ImageBlock {
    *  [left, 1-right] × [top, 1-bottom] of the original bytes. Absent = no crop.
    *  Paint scales+clips to show only the window; export re-emits a:srcRect. */
   crop?: { left: number; top: number; right: number; bottom: number };
+  /** What the picture shows, for people who can't see it (wp:docPr @descr). */
+  alt?: string;
   align: "left" | "center" | "right";
   /** Clockwise rotation in degrees (a:xfrm@rot on the pic, stored there as
    *  60000ths of a degree). Paint-only — the image occupies its axis-aligned box
@@ -661,6 +667,8 @@ export interface ShapeBlock {
    *  image's widthPx/heightPx). */
   widthPx: number;
   heightPx: number;
+  /** What the shape shows, for people who can't see it (wp:docPr @descr). */
+  alt?: string;
   align: "left" | "center" | "right";
   /** Clockwise rotation in degrees (a:xfrm@rot, stored there as 60000ths of a
    *  degree). Absent ⇒ no rotation. */
@@ -789,6 +797,8 @@ export interface TableCell {
 
 /** Row-level properties (OOXML `w:trPr`). Absent = no explicit row formatting. */
 export interface RowProps {
+  /** Properties from a Word file that the model doesn't know (see carried.ts). */
+  carried?: import("./carried").Carried;
   /** Fixed/minimum row height (OOXML `w:trHeight`). `value` is CSS px. `rule`:
    *  "atLeast" — the row is AT LEAST this tall and grows with its content (the
    *  common case); "exact" — the row is forced to exactly this height (taller
@@ -823,6 +833,8 @@ export interface TableCondOverrides {
 }
 
 export interface TableBlock {
+  /** Properties from a Word file that the model doesn't know (see carried.ts). */
+  carried?: import("./carried").Carried;
   kind: "table";
   id: string;
   revision: number;
@@ -1049,6 +1061,8 @@ export interface LineNumbering {
  *  inherit from `Document.section` — Word's "link to previous" for bands, and
  *  shared page geometry unless the user changes it for one section. */
 export interface SectionPatch {
+  /** Properties from a Word file that the model doesn't know (see carried.ts). */
+  carried?: import("./carried").Carried;
   pageWidthPx?: number;
   pageHeightPx?: number;
   marginPx?: { top: number; right: number; bottom: number; left: number };
@@ -1078,6 +1092,8 @@ export interface SectionPatch {
 }
 
 export interface SectionProps {
+  /** Properties from a Word file that the model doesn't know (see carried.ts). */
+  carried?: import("./carried").Carried;
   pageWidthPx: number;
   pageHeightPx: number;
   marginPx: { top: number; right: number; bottom: number; left: number };
@@ -1123,6 +1139,10 @@ export interface SectionProps {
 }
 
 export interface Document {
+  /** Files from a .docx that the model doesn't know: its properties, custom XML, theme. */
+  parts?: import("./carried").CarriedPart[];
+  /** Properties from a Word file that the model doesn't know (see carried.ts). */
+  carried?: import("./carried").Carried;
   section: SectionProps;
   blocks: Block[];
   /** Named styles (Word's style gallery) — see model/stylesheet.ts. */

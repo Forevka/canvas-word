@@ -4,18 +4,22 @@
 // only the IME proxy (role=textbox "Document editor"), so a screen-reader user
 // could not read a single word. This module maintains an OFF-SCREEN DOM mirror
 // of the whole document — one node per paragraph, with heading roles/levels and
-// table structure — kept in sync with the model. The editable proxy `aria-owns`
-// the mirror and points `aria-activedescendant` at the paragraph under the caret,
-// so NVDA / Narrator can (a) read the body, (b) report the caret's paragraph,
-// and (c) perceive the selection (aria-selected + a live-region announcement).
+// table structure — kept in sync with the model. The editable proxy `aria-owns` the
+// mirror, so a screen reader can read the body. The caret (see caret.ts) and the
+// selection are spoken through live regions: nothing on a canvas has a caret a
+// screen reader could follow.
 // It mirrors the discipline of the F6 drawing-object layer (see shapeAnnounce).
 
 import type { EditorState } from "../editor/state";
-import type { Block, Document } from "@cw/shared";
-import { isCollapsed, styleById, textOfBlock, textOfRuns } from "@cw/shared";
+import type { Block, Document, ImageBlock } from "@cw/shared";
+import { CARRIED_OBJECT, type CarriedObject, isCollapsed, styleById, textOfBlock, textOfRuns } from "@cw/shared";
 
 export interface A11yMirror {
+  /** Take over the document and selection, after a moment: on a long document this must not
+   *  hold up every key. */
   sync(state: EditorState): void;
+  /** Say where the caret has come to, unless it goes on within a moment. */
+  caret(message: string | null): void;
   announce(message: string): void;
   destroy(): void;
 }
@@ -27,6 +31,7 @@ const SR_ONLY =
   "position:absolute;top:0;left:0;width:1px;height:1px;margin:0;padding:0;overflow:hidden;" +
   "clip:rect(0,0,0,0);white-space:normal;pointer-events:none;user-select:none;color:#000;";
 
+const SYNC_AFTER_MS = 120;
 const NAME_CAP = 80; // cap a selection announcement so it isn't a paragraph long
 
 let mirrorSeq = 0;
@@ -66,23 +71,33 @@ export function headingLevelOf(doc: Document, styleId: string | undefined): numb
  *  aria-activedescendant / selection can resolve to it. */
 interface Node {
   blockId: string | null;
-  role: "paragraph" | "heading" | "object" | "table-open" | "table-close" | "row-open" | "row-close" | "cell-open" | "cell-close";
+  role: "paragraph" | "heading" | "item" | "object" | "list-open" | "list-close" | "table-open" | "header-cell-open" | "table-close" | "row-open" | "row-close" | "cell-open" | "cell-close";
   level?: number | undefined; // heading level (0 = Title → aria-level 1)
   text?: string | undefined;
 }
 
+/** What an image is called: its alternative text, if somebody wrote one. */
+export const imageName = (img: ImageBlock): string => (img.alt ? `Image: ${img.alt}` : "Image without a description");
+
 /** Walk the block tree (recursing tables) into an ordered node list. */
-function describe(doc: Document, blocks: Block[], out: Node[]): void {
+export function describe(doc: Document, blocks: Block[], out: Node[]): void {
+  let inList = false;
+  const list = (on: boolean): void => {
+    if (on !== inList) out.push({ blockId: null, role: on ? "list-open" : "list-close" });
+    inList = on;
+  };
   for (const b of blocks) {
+    const level = b.kind === "paragraph" ? headingLevelOf(doc, b.style.namedStyle) : null;
+    list(b.kind === "paragraph" && !!b.style.list && level === null);
     if (b.kind === "paragraph") {
-      const level = headingLevelOf(doc, b.style.namedStyle);
-      out.push({ blockId: b.id, role: level === null ? "paragraph" : "heading", level: level ?? undefined, text: textOfRuns(b.runs) });
+      const role = level !== null ? "heading" : inList ? "item" : "paragraph";
+      out.push({ blockId: b.id, role, level: level ?? (inList ? b.style.list!.level : undefined), text: textOfRuns(b.runs) });
     } else if (b.kind === "table") {
-      out.push({ blockId: null, role: "table-open" });
+      out.push({ blockId: null, role: "table-open", text: b.description ?? b.caption });
       for (const row of b.rows) {
         out.push({ blockId: null, role: "row-open" });
         for (const cell of row.cells) {
-          out.push({ blockId: null, role: "cell-open" });
+          out.push({ blockId: null, role: row.props?.repeatHeader ? "header-cell-open" : "cell-open" });
           describe(doc, cell.blocks, out);
           out.push({ blockId: null, role: "cell-close" });
         }
@@ -90,13 +105,18 @@ function describe(doc: Document, blocks: Block[], out: Node[]): void {
       }
       out.push({ blockId: null, role: "table-close" });
     } else if (b.kind === "image") {
-      out.push({ blockId: b.id, role: "object", text: "Image" });
+      out.push({ blockId: b.id, role: "object", text: imageName(b) });
     } else if (b.kind === "equation") {
       out.push({ blockId: b.id, role: "object", text: "Equation" });
     }
-    // Shapes (floating, anchored) and custom blocks are announced through the
+    else if (b.kind === "custom" && b.customType === CARRIED_OBJECT) {
+      const { label, alt } = b.data as CarriedObject;
+      out.push({ blockId: b.id, role: "object", text: alt ? `${label}: ${alt}` : label });
+    }
+    // Shapes (floating, anchored) and other custom blocks are announced through the
     // F6 drawing-object layer, not the in-flow reading mirror.
   }
+  list(false);
   // Scope: body blocks only. Section headers/footers and footnote/endnote bodies
   // are deliberately outside the mirror — it backs the editable proxy's reading
   // flow, and those stories are not editable through it. They need their own
@@ -115,6 +135,14 @@ export function createA11yMirror(proxyEl: HTMLElement): A11yMirror {
   live.setAttribute("aria-atomic", "true");
   live.style.cssText = SR_ONLY;
   container.appendChild(live);
+
+  // Where the caret is. It interrupts, as a screen reader does itself when a caret moves on
+  // before it has finished.
+  const place = document.createElement("div");
+  place.setAttribute("aria-live", "assertive");
+  place.setAttribute("aria-atomic", "true");
+  place.style.cssText = SR_ONLY;
+  container.appendChild(place);
 
   // The document mirror: a role=document region the proxy owns.
   const root = document.createElement("div");
@@ -141,7 +169,7 @@ export function createA11yMirror(proxyEl: HTMLElement): A11yMirror {
     const nodes: Node[] = [];
     describe(doc, doc.blocks, nodes);
     // Structure signature excludes text — a text edit patches in place below.
-    const structSig = nodes.map((n) => `${n.role}:${n.blockId ?? ""}:${n.level ?? ""}`).join("\n");
+    const structSig = nodes.map((n) => `${n.role}:${n.blockId ?? ""}:${n.level ?? ""}:${n.role === "table-open" ? (n.text ?? "") : ""}`).join("\n");
     if (structSig === lastStructSig) {
       // Same structure: update only the text nodes whose content changed.
       for (const n of nodes) {
@@ -173,7 +201,13 @@ export function createA11yMirror(proxyEl: HTMLElement): A11yMirror {
     };
     for (const n of nodes) {
       switch (n.role) {
-        case "table-open": open("div", "table"); break;
+        case "list-open": open("div", "list"); break;
+        case "list-close": close(); break;
+        case "header-cell-open": open("div", "columnheader"); break;
+        case "table-open":
+          open("div", "table");
+          if (n.text) cursor.setAttribute("aria-label", n.text);
+          break;
         case "table-close": close(); break;
         case "row-open": open("div", "row"); break;
         case "row-close": close(); break;
@@ -190,6 +224,10 @@ export function createA11yMirror(proxyEl: HTMLElement): A11yMirror {
             el.setAttribute("role", "heading");
             el.setAttribute("aria-level", String(Math.max(1, n.level ?? 1)));
           }
+          if (n.role === "item") {
+            el.setAttribute("role", "listitem");
+            el.setAttribute("aria-level", String((n.level ?? 0) + 1));
+          }
           const t = n.text ?? "";
           el.textContent = t.length > 0 ? t : " "; // nbsp so an empty paragraph is still a node
           cursor.appendChild(el);
@@ -201,14 +239,6 @@ export function createA11yMirror(proxyEl: HTMLElement): A11yMirror {
   /** Reflect the caret + selection onto the proxy and the mirror nodes. */
   const reflect = (state: EditorState): void => {
     const sel = state.selection;
-    const focus = sel?.focus;
-    // Caret → aria-activedescendant + the proxy's own name (immediate context).
-    if (focus && nodeById.has(focus.blockId)) {
-      proxyEl.setAttribute("aria-activedescendant", idFor(focus.blockId));
-    } else {
-      proxyEl.removeAttribute("aria-activedescendant");
-    }
-
     // Selection → aria-selected on covered nodes + a debounced announcement.
     const collapsed = !sel || isCollapsed(sel);
     const ai = sel ? orderedIds.indexOf(sel.anchor.blockId) : -1;
@@ -266,19 +296,40 @@ export function createA11yMirror(proxyEl: HTMLElement): A11yMirror {
     }, 300);
   };
 
+  let latest: EditorState | null = null;
+  let syncTimer: ReturnType<typeof setTimeout> | null = null;
+  const syncNow = (): void => {
+    syncTimer = null;
+    if (!latest) return;
+    rebuild(latest.doc);
+    reflect(latest);
+  };
+  let placeTimer: ReturnType<typeof setTimeout> | null = null;
+
   return {
     sync(state: EditorState): void {
-      rebuild(state.doc);
-      reflect(state);
+      const first = latest === null;
+      latest = state;
+      if (first) syncNow();
+      else syncTimer ??= setTimeout(syncNow, SYNC_AFTER_MS);
+    },
+    caret(message: string | null): void {
+      if (placeTimer) clearTimeout(placeTimer);
+      placeTimer = setTimeout(() => {
+        // The same letter twice is two announcements, so the text has to differ.
+        place.textContent = message === null ? "" : message === place.textContent ? `${message}\u00a0` : message;
+      }, 40);
     },
     announce(message: string): void {
       live.textContent = message;
     },
     destroy(): void {
       if (announceTimer) clearTimeout(announceTimer);
+      if (syncTimer) clearTimeout(syncTimer);
+      if (placeTimer) clearTimeout(placeTimer);
       proxyEl.removeAttribute("aria-owns");
-      proxyEl.removeAttribute("aria-activedescendant");
       live.remove();
+      place.remove();
       root.remove();
     },
   };

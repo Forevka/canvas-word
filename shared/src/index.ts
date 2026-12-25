@@ -11,6 +11,8 @@ export * from "./model/defaults";
 export * from "./model/stylesheet";
 export * from "./model/blank";
 export * from "./model/lists";
+export * from "./model/carried";
+export * from "./base64";
 export * from "./model/tableStyles";
 export * from "./model/ops";
 export * from "./model/sections";

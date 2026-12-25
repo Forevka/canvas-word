@@ -3,6 +3,7 @@
 // inside w:style and w:docDefaults). Decode only; no resolution here.
 
 import { decodeShdFill } from "./borders";
+import { carrySection } from "./carry";
 import type { IRLineNumbering, IRParaBorders, IRParaProps, IRRawBorder, IRRunProps } from "./types";
 import { WarningSink } from "./types";
 import { lineAutoToMultiplier } from "./units";
@@ -80,6 +81,9 @@ export function decodeRunProps(rPr: XmlNode): IRRunProps {
   const highlight = bagVal(bag, "w:highlight");
   if (highlight === "none") props.highlight = null;
   else if (highlight) props.highlight = highlight;
+  // Shading of text looks like a highlight, and is one here.
+  const shading = props.highlight === undefined ? decodeShdFill(bag.get("w:shd")) : undefined;
+  if (shading) props.shading = shading;
   const vertAlign = bagVal(bag, "w:vertAlign");
   if (vertAlign) props.vertAlign = vertAlign;
   const vanish = onOff(bag.get("w:vanish"));
@@ -334,6 +338,8 @@ export function decodeParaProps(pPr: XmlNode, warnings: WarningSink): IRParaProp
 
   const sectPr = bag.get("w:sectPr");
   if (sectPr) {
+    const carried = carrySection(sectPr);
+    if (carried) props.sectionCarried = carried;
     // Page geometry of non-last sections is still lossy (last wins), but the
     // page boundary the break implies IS respected via pageBreakBefore — when
     // the geometry actually changes (mapToModel compares sectionPgSize).

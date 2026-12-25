@@ -3,6 +3,8 @@
 // w:lvlOverride. mapToModel converts these to model ListDefinitions (twips→px,
 // marker rPr → CharStyle); the model renders markers paint-only.
 
+import type { Carried } from "@cw/shared";
+import { carry, CARRY } from "./carry";
 import { decodeRunProps } from "./props";
 import type { IRListDefinition, IRListLevel } from "./types";
 import { attr, el, els, numAttr, parseXml, rootEl, val, type XmlNode } from "./xml";
@@ -18,10 +20,13 @@ export function parseNumberingXml(xmlText: string): NumberingData {
 
   // abstractNumId → its 0..8 levels.
   const abstracts = new Map<string, IRListLevel[]>();
+  const carriedBy = new Map<string, Carried>();
   for (const abs of els(root, "w:abstractNum")) {
     const absId = attr(abs, "w:abstractNumId");
     if (absId === undefined) continue;
     abstracts.set(absId, parseLevels(abs));
+    const kept = carry(abs, CARRY.abstractNum);
+    if (kept) carriedBy.set(absId, kept);
   }
 
   // w:num maps a public numId onto an abstractNum, with optional level overrides.
@@ -39,7 +44,8 @@ export function parseNumberingXml(xmlText: string): NumberingData {
       if (lvlEl && levels[ilvl]) levels[ilvl] = parseLevel(lvlEl, ilvl);
       if (startOverride !== undefined && levels[ilvl]) levels[ilvl]!.start = startOverride;
     }
-    out.set(numId, { id: numId, levels });
+    const carried = carriedBy.get(absId!);
+    out.set(numId, { id: numId, levels, ...(carried ? { carried } : {}) });
   }
   return out;
 }
@@ -73,5 +79,7 @@ function parseLevel(lvl: XmlNode, ilvl: number): IRListLevel {
   }
   const rPr = el(lvl, "w:rPr");
   if (rPr) level.markerRunProps = decodeRunProps(rPr);
+  const carried = carry(lvl, CARRY.lvl);
+  if (carried) level.carried = carried;
   return level;
 }

@@ -60,7 +60,7 @@ export function shapeText(shape: ShapeBlock): string {
  *  carries any — e.g. `Rectangle`, `Rectangle: Hello world`, `Group of 3 shapes`.
  *  Used as the selection-frame `aria-label` and as the spine of every announcement. */
 export function shapeAccessibleName(shape: ShapeBlock): string {
-  const label = shapeGeometryLabel(shape);
+  const label = shape.alt ? `${shapeGeometryLabel(shape)}, ${shape.alt}` : shapeGeometryLabel(shape);
   const text = shapeText(shape);
   if (!text) return label;
   const excerpt = text.length > NAME_TEXT_CAP ? `${text.slice(0, NAME_TEXT_CAP)}…` : text;
