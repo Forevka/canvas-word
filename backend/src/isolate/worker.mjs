@@ -8,7 +8,8 @@ const jobs = {
   import: ({ bytes, tracked }) => runImport(bytes, undefined, { collectMediaBytes: true, tracked }),
   export: async ({ doc, format, images, fonts, review }) => {
     await installMeasureHost();
-    return (await runExport(doc, format, images, fonts, undefined, review)).bytes;
+    const { bytes, warnings } = await runExport(doc, format, images, fonts, undefined, review);
+    return { bytes, warnings: warnings.map((w) => w.code) };
   },
 };
 

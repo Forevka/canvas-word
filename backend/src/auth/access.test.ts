@@ -179,10 +179,34 @@ describe("server-side credentials", () => {
   });
 });
 
+describe("an export", () => {
+  it("says what could not be written, by code", async () => {
+    const image = { kind: "image", id: "i", revision: 0, src: "", mediaId: "f".repeat(64), widthPx: 10, heightPx: 10, align: "left" } as const;
+    const doc = text("x");
+    const { docId: id } = await store.createDocument(serializeDocument({ ...doc, blocks: [...doc.blocks, image] }));
+    const warned = async (d: string): Promise<string | null> => (await call("GET", `/docs/${d}/export.docx`, token({ doc: d }))).headers.get("x-export-warnings");
+    expect(await warned(id)).toContain("image");
+    expect(await warned(docId)).toBeNull();
+  });
+});
+
 describe("export links", () => {
   it("work without a credential until altered, for that document and format only", async () => {
     const link = new ExportLinks(adminFromEnv(process.env).tokenSecret, base).sign("default", docId, "docx");
     expect((await fetch(link)).status).toBe(200);
+    // Whoever has the link gets the document, not what was said about it.
+    expect((await fetch(`${link}&tracked=accept`)).status).toBe(200);
+    expect((await fetch(`${link}&tracked=keep`)).status).toBe(403);
+    expect((await call("GET", `/docs/${docId}/export.docx?tracked=keep`, token({ role: "read" }))).status).toBe(200);
+    // Both together: a credential for this document counts, any other leaves it at the link.
+    const { token: key, tokenHash, prefix } = newApiToken();
+    await store.createApiToken({ name: "k", tokenHash, prefix });
+    const both = (tok: string): Promise<Response> => fetch(`${link}&tracked=keep`, { headers: { authorization: `Bearer ${tok}` } });
+    for (const good of [token({ role: "read" }), key]) expect((await both(good)).status).toBe(200);
+    for (const other of [token({ doc: otherDoc }), "nonsense"]) {
+      expect((await both(other)).status).toBe(403);
+      expect((await fetch(link, { headers: { authorization: `Bearer ${other}` } })).status).toBe(200);
+    }
     for (const bad of [
       link.replace(docId, otherDoc),
       link.replace("export.docx", "export.pdf"),
@@ -667,7 +691,7 @@ describe("an internal failure", () => {
     const upload = async (payload: Buffer) => app.inject({ method: "POST", url: "/upload", headers: { "content-type": "application/octet-stream", "x-api-key": token }, payload });
     expect((await upload(Buffer.from("no document"))).statusCode).toBe(400);
     expect(told).toEqual([]);
-    const docx = Buffer.from(await files.export({ doc: blankDocument(), format: "docx", images: {}, fonts: undefined }));
+    const docx = Buffer.from((await files.export({ doc: blankDocument(), format: "docx", images: {}, fonts: undefined })).bytes);
     const res = await upload(docx);
     expect([res.statusCode, res.json(), told]).toEqual([500, { error: "internal error" }, ["disk full"]]);
     await new Promise((r) => setTimeout(r, 20)); // an unhandled rejection would fail the test

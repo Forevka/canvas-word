@@ -468,7 +468,7 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
         properties: {
           tracked: {
             type: "string", enum: format === "docx" ? ["accept", "reject", "keep"] : ["accept", "reject"], default: "reject",
-            description: `What becomes of suggestions: reject gives the original, accept the text with all of them${format === "docx" ? ", keep writes them and the comments the way Word does" : ""}`,
+            description: `What becomes of suggestions: reject gives the original, accept the text with all of them${format === "docx" ? ", keep writes them and the comments the way Word does (not with a download link)" : ""}`,
           },
         },
       },
@@ -479,6 +479,8 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
     const { id } = req.params as { id: string };
     const store = rootStore.scoped(req.principal.namespace);
     const { tracked } = req.query as { tracked: "accept" | "reject" | "keep" };
+    // A link is for the document, and is passed on. What people said about it needs a credential.
+    if (tracked === "keep" && req.byLink) return reply.code(403).send({ error: "a download link doesn't include comments and suggestions" });
     const started = Date.now();
     const exported = await exportDoc(id, format, store, tracked, fetcher);
     if (!exported) return reply.code(404).send({ error: "document not found" });
@@ -490,6 +492,8 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
       .code(200)
       .header("content-disposition", `attachment; filename="${filename}"`)
       .type(mime)
+      // What could not be written as it is in the document. Codes only, no content.
+      .headers(exported.warnings.length > 0 ? { "x-export-warnings": exported.warnings.join(",") } : {})
       .send(Buffer.from(exported.bytes));
   };
   app.get("/docs/:id/export.docx", { onRequest: access.guard("read", { signedLink: true }), schema: exportSchema("docx") }, exportHandler("docx"));

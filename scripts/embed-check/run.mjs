@@ -195,6 +195,25 @@ try {
     }, [...reviewed]);
     const all = { text: "The old new text", changes: ["delete by Lovelace", "insert by Lovelace"], comments: ["Bob"] };
     assert.deepEqual(seen, [all, all, { text: "The new text", changes: [], comments: [] }, { text: "The old text", changes: [], comments: [] }]);
+
+    // A host that saves gets a clean file, unless it asks for more.
+    for (const [saveTracked, want] of [[undefined, { text: "The old text", changes: [], comments: [] }], ["keep", all]]) {
+      await page.evaluate(async ([bytes, saveTracked]) => {
+        window.saved = new Promise((resolve) => {
+          window.b3 = new WordCanvas({ container: document.getElementById("b"), onSave: ({ bytes }) => resolve(bytes), ...(saveTracked ? { saveTracked } : {}) });
+        });
+        await b3.openDocx(new Uint8Array(bytes).buffer);
+      }, [[...reviewed], saveTracked]);
+      await focus("b");
+      await page.keyboard.press("Control+s");
+      const got = await page.evaluate(async () => {
+        await b3.openDocx((await saved).slice().buffer);
+        const [h, r] = [await b3.whenReady(), await b3.getReview()];
+        b3.destroy();
+        return { text: h.getDocument().blocks.map((b) => (b.runs ?? []).map((x) => x.text).join("")).join("|"), changes: r.suggestions.map((s) => `${s.kind} by ${s.author.lastName}`), comments: r.threads.map((t) => t.comments[0].author.firstName) };
+      });
+      assert.deepEqual(got, want, `saveTracked: ${saveTracked}`);
+    }
   });
 
   await step("misspelled words are found and corrected, from a dictionary in the page", async () => {

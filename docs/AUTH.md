@@ -149,7 +149,8 @@ createApp(store, {
 ## Other things worth setting
 
 - **Download links in webhooks** are signed and expire after 24 hours
-  (`EXPORT_LINK_TTL_MS`). They work without any other credential until then.
+  (`EXPORT_LINK_TTL_MS`). They work without any other credential until then, but give
+  the document without its comments and suggestions: `?tracked=keep` needs a token or key.
 - **`DOCUMENT_RETENTION_DAYS`** deletes documents nobody has touched for that long.
   Off by default. Use it on an open demo server.
 

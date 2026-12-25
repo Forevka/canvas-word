@@ -71,6 +71,8 @@ declare module "fastify" {
   interface FastifyRequest {
     /** Set by Access.guard or the upload gate before the handler runs. */
     principal: Principal;
+    /** Let in by an export link alone, which anybody may have been given. */
+    byLink?: boolean;
   }
 }
 
@@ -146,15 +148,24 @@ export class Access {
     return async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
       const { id } = req.params as { id: string };
       const link = opts.signedLink ? this.links.verify(req.url) : null;
-      const p = link ? await this.restrict({ ...link, role: "read" }, this.credential(req, id)) : await this.resolveRequest(req, id);
+      const covers = (q: Principal): boolean => (q.docId === "*" || q.docId === id) && allows(q, role);
+      let p: Principal | null = null;
+      if (link && this.credential(req, id).token) {
+        // Somebody with a credential of their own may do what that allows, link or not.
+        const own = await (this.isOpen ? this.resolveBackend(req) : this.resolveRequest(req, id));
+        if (own && own.namespace === link.namespace && covers(own)) p = own;
+      }
+      const byLink = link !== null && p === null;
+      p ??= link ? await this.restrict({ ...link, role: "read" }, this.credential(req, id)) : await this.resolveRequest(req, id);
       if (!p) return void (await reply.code(401).send({ error: "missing or invalid credentials" }));
-      if ((p.docId !== "*" && p.docId !== id) || !allows(p, role)) {
+      if (!covers(p)) {
         return void (await reply.code(403).send({ error: "not allowed" }));
       }
       if (!(await this.store.scoped(p.namespace).hasDocument(id))) {
         return void (await reply.code(404).send({ error: "document not found" }));
       }
       req.principal = p;
+      req.byLink = byLink;
     };
   }
 }

@@ -77,6 +77,15 @@ writes fail, and it ignores permissions. So before upgrading, back up the databa
 (`pg_dump`). To go back, stop the new server and restore that backup along with the old
 version; edits made in between are lost, so export anything you need first.
 
+Update the editor in your app at the same time. An editor from before 0.13 works with this
+server, but if somebody there rejects a formatting change that came from a Word file, the
+formatting can stay.
+
+The webhook for the end of a session can be missed when a server is stopped, and, like every
+webhook, can arrive twice when an answer to it got lost. One instance on its own forgets the
+sessions that were open, or had just ended, when it stops. With Redis another instance takes
+over, except in the moment between noting the end and sending it. Documents are not affected.
+
 ## What it does
 
 1. **Pack** the working tree with `tar` (excludes `node_modules`, `dist*`,

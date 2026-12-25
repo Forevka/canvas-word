@@ -17,6 +17,8 @@ export type ExportFormat = "docx" | "pdf";
 export interface ExportedDoc {
   bytes: Uint8Array;
   title: string | null;
+  /** Codes of what could not be written as it is in the document. */
+  warnings: string[];
 }
 
 /** Reconstruct + export. Returns null if the document doesn't exist. */
@@ -61,8 +63,8 @@ export async function exportDoc(
   // The document's saved custom-font config (set at create time) — fetched + cached to
   // bytes so server-side layout/embedding matches the editor.
   const fonts = await resolveCustomFontBytes((await store.getFontsConfig(docId)) ?? undefined, fetcher);
-  const bytes = await files.export({ doc, format, images, fonts, ...(keep ? { review: now.review } : {}) });
-  return { bytes, title: await store.getDocumentTitle(docId) };
+  const { bytes, warnings } = await files.export({ doc, format, images, fonts, ...(keep ? { review: now.review } : {}) });
+  return { bytes, warnings, title: await store.getDocumentTitle(docId) };
 }
 
 /** Stateless headless render: a raw .docx in, a PDF out — the "calculate layout +
@@ -84,5 +86,5 @@ export async function renderPdfFromDocx(
   for (const m of media) images[m.src] = m.bytes;
 
   const fonts = await resolveCustomFontBytes(fontsConfig, fetcher);
-  return files.export({ doc: rendered, format: "pdf", images, fonts });
+  return (await files.export({ doc: rendered, format: "pdf", images, fonts })).bytes;
 }

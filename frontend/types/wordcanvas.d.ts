@@ -649,6 +649,12 @@ export interface WordCanvasOptions {
    *  while you upload. Omit to keep the default download behaviour. (For a fully
    *  custom button, call `exportDocx()` / `exportPdf()` on the instance.) */
   onSave?: SaveHandler;
+  /** What becomes of comments and suggestions in the .docx that `onSave` gets. Default
+   *  `"reject"`: a clean file without them, as before 0.13. With `"keep"` they are in it as
+   *  Word's own comments and tracked changes, and come back when the file is opened again. Use
+   *  it when the file is where your app keeps the document. (A download from the toolbar
+   *  always keeps them.) */
+  saveTracked?: TrackedExport;
   /** Human-readable document name shown in the chrome (top-left of the ribbon,
    *  next to the live save-state indicator). Falls back to the opened .docx
    *  filename, then "Untitled document". Presentational only. */

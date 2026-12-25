@@ -94,7 +94,8 @@ pipeline above (no extra bundle, no `installMeasureHost()` dance).
 
 `exportDocx({ tracked })` says what becomes of suggestions: `"reject"` (the default) gives
 the original without them, `"accept"` the text with all of them, and `"keep"` writes them
-and the comments as Word's own. The toolbar's DOCX button keeps them. A few can't be written:
+and the comments as Word's own. The toolbar's DOCX button keeps them in what it
+downloads; what `onSave` gets is up to `saveTracked`. A few can't be written:
 in paragraphs with content controls, in generated tables of contents, and in headers, footers
 and notes. The export's `warnings` say so, which `onSave` receives. A PDF shows the original:
 
@@ -113,7 +114,8 @@ and notes. The export's `warnings` say so, which `onSave` receives. A PDF shows 
 - **`onSave`** constructor option. When set, the toolbar's **Export (PDF / DOCX)**
   buttons hand the produced file to your callback (`SaveEvent`: `blob`, raw
   `bytes`, `format`, export `warnings`) instead of triggering a browser download.
-  Return a promise to keep the UI responsive while you upload.
+  Return a promise to keep the UI responsive while you upload. The file is without comments
+  and suggestions unless you set `saveTracked: "keep"`.
 
   ```ts
   new WordCanvas({
