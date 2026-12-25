@@ -5,6 +5,7 @@
 import { DOCX_MIME, OCTET_STREAM_MIME } from "@cw/shared";
 import type { FastifyInstance } from "fastify";
 import type { AppContext } from "../context";
+import { FileRefusedError } from "../isolate/pool";
 import { uploadAuthHook } from "../http/auth";
 import { headerStr, safeParseUser } from "../http/headers";
 import { parseAndStore } from "../import/serverImport";
@@ -25,7 +26,7 @@ export function registerUploadRoutes(app: FastifyInstance, { store, access, emit
         response: {
           201: { type: "object", properties: { docId: { type: "string", format: "uuid" } }, additionalProperties: true },
           400: { $ref: "Error#" },
-          401: { $ref: "Error#" },
+          401: { $ref: "Error#" }, 413: { $ref: "Error#" }, 422: { $ref: "Error#" }, 503: { $ref: "Error#" },
         },
       },
     },
@@ -45,6 +46,7 @@ export function registerUploadRoutes(app: FastifyInstance, { store, access, emit
         for (const image of images) emit({ type: "media.stored", ...about, ...image });
         return reply.code(201).send(result);
       } catch (e) {
+        if (e instanceof FileRefusedError) return reply.code(e.statusCode).send({ error: e.message });
         return reply.code(400).send({ error: String(e instanceof Error ? e.message : e) });
       }
     },

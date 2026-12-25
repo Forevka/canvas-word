@@ -4,6 +4,7 @@
 import { randomUUID } from "node:crypto";
 import type { WebSocket } from "ws";
 import { WS_MSG, type Change, type ReviewOpEnvelope, type UserInfo } from "@cw/shared";
+import { logged, type Report } from "../report";
 import { MemoryRooms, type Member, type Rooms } from "./Rooms";
 
 interface Conn {
@@ -28,6 +29,7 @@ export interface SessionEnd {
 export interface BroadcasterOptions {
   rooms?: Rooms;
   onSessionEnd?: (docId: string, ctx: SessionEnd) => void;
+  report?: Report;
   /** How long a room has to stay empty before its session counts as over. */
   sessionEndMs?: number;
   /** How often to look for sessions whose process died. */
@@ -54,10 +56,12 @@ export class Broadcaster {
   private readonly sessionEndMs: number;
   private readonly sweeper: ReturnType<typeof setInterval>;
   private closing = false;
+  private readonly tell: Report;
 
   constructor(opts: BroadcasterOptions = {}) {
     this.rooms = opts.rooms ?? new MemoryRooms();
     this.onSessionEnd = opts.onSessionEnd;
+    this.tell = opts.report ?? logged;
     this.sessionEndMs = opts.sessionEndMs ?? 8000;
     // Reconnecting makes every client fetch what it missed.
     this.rooms.onInterrupted = (room) => this.disconnect(room === undefined ? this.conns.keys() : (this.local.get(room) ?? []), "resynchronising");
@@ -202,7 +206,7 @@ export class Broadcaster {
 
   /** Work that was still under way when the server closed is expected to fail. */
   private readonly report = (e: unknown): void => {
-    if (!this.closing) console.error("[cw-server] rooms:", e);
+    if (!this.closing) this.tell("rooms", e);
   };
 
   private toRoom(key: string, msg: unknown, except = ""): void {

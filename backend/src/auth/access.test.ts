@@ -600,9 +600,11 @@ describe("an internal failure", () => {
   it("is not explained to the client", async () => {
     const mem = new MemoryChangeStore();
     mem.hasDocument = async () => { throw new Error("relation \"secret_table\" does not exist"); };
-    const { app } = await createApp(mem, { authorize: null });
+    const told: string[] = [];
+    const { app } = await createApp(mem, { authorize: null, onError: (e, where) => (told.push(`${where}: ${(e as Error).message}`), undefined) });
     const res = await app.inject({ url: `/docs/${randomUUID()}` });
     expect([res.statusCode, res.json()]).toEqual([500, { error: "internal error" }]);
+    expect(told).toEqual(['GET /docs/:id failed: relation "secret_table" does not exist']);
     await app.close();
   });
 });

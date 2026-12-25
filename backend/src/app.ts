@@ -17,6 +17,7 @@ import type { AppContext } from "./context";
 import { emitter, type ServerEventListener } from "./events";
 import { corsOptions } from "./plugins/cors";
 import { registerErrorHandlers } from "./plugins/errorHandler";
+import { reporter } from "./report";
 import { registerOpenapi } from "./plugins/openapi";
 import { registerRawBody } from "./plugins/rawBody";
 import { Broadcaster } from "./realtime/Broadcaster";
@@ -53,6 +54,9 @@ export interface AppOptions {
   sessionEndMs?: number;
   /** Told what happens: metering, audit, analytics. */
   onEvent?: ServerEventListener;
+  /** Told what went wrong on the server's side, for error tracking. It is logged as well.
+   *  `where` is one of a few constant phrases, such as "could not store an edit". */
+  onError?: (error: unknown, where: string) => void;
   /** Reaches webhooks and font files. `publicFetch` refuses private addresses, for a
    *  server on which strangers choose those URLs. */
   fetch?: typeof fetch;
@@ -82,15 +86,17 @@ export async function createApp(store: ChangeStore, opts: AppOptions = {}): Prom
   const admin = creds ? new AdminAuth(creds) : null;
   const access = new Access(store, opts.authorize !== undefined ? opts.authorize : authorizerFromEnv(env), admin, links, opts.restrict);
 
+  const report = reporter(opts.onError);
   const fetcher = opts.fetch ?? fetch;
   const dispatcher = new WebhookDispatcher(store, links, fetcher);
   const bcast = new Broadcaster({
+    report,
     ...(opts.rooms ? { rooms: opts.rooms } : {}),
     sessionEndMs: opts.sessionEndMs ?? Number(env.SESSION_END_DEBOUNCE_MS ?? 8000),
     onSessionEnd: (docId, end) => void dispatcher.onSessionEnded(docId, end),
   });
   const documents = new Documents(store, bcast);
-  const ctx: AppContext = { store, access, bcast, documents, dispatcher, emit: emitter(opts.onEvent), fetch: fetcher };
+  const ctx: AppContext = { store, access, bcast, documents, dispatcher, emit: emitter(opts.onEvent, report), report, fetch: fetcher };
 
   const app = Fastify({
     bodyLimit: BODY_LIMIT,
@@ -102,7 +108,7 @@ export async function createApp(store: ChangeStore, opts: AppOptions = {}): Prom
   await app.register(cors, { ...corsOptions, ...(opts.cors !== undefined ? { origin: opts.cors } : {}) });
   await app.register(websocket, { options: { maxPayload: WS_MAX_PAYLOAD } });
   registerRawBody(app);
-  registerErrorHandlers(app);
+  registerErrorHandlers(app, report);
 
   // OpenAPI generation + Swagger UI — must precede the routes so their schemas
   // are captured into the spec.

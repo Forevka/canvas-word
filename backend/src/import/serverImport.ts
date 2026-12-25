@@ -7,8 +7,8 @@
 // the bytes into the media table (same sha256 the client uses) and swap each
 // block's src for its mediaId — the portable handle serializeDocument keeps.
 
-import { runImport } from "@forevka/wordcanvas/import";
 import { forEachImage, mediaIdForBytes, serializeDocument, type UserInfo } from "@cw/shared";
+import { files } from "../isolate/pool";
 import type { ChangeStore } from "../store/ChangeStore";
 
 export interface UploadResult {
@@ -25,7 +25,7 @@ export async function parseAndStore(
   /** Told about each image the namespace did not have yet. */
   onStored?: (hash: string, bytes: number) => void,
 ): Promise<UploadResult> {
-  const result = runImport(bytes, undefined, { collectMediaBytes: true });
+  const result = await files.import(bytes);
 
   // Store each embedded image once (content-addressed) and remember src -> hash.
   const srcToMediaId = new Map<string, string>();

@@ -5,6 +5,7 @@ import type { Access } from "./auth/access";
 import type { Emit } from "./events";
 import type { Broadcaster } from "./realtime/Broadcaster";
 import type { Documents } from "./realtime/documents";
+import type { Report } from "./report";
 import type { ChangeStore } from "./store/ChangeStore";
 import type { WebhookDispatcher } from "./webhooks/dispatcher";
 
@@ -16,6 +17,7 @@ export interface AppContext {
   documents: Documents;
   dispatcher: WebhookDispatcher;
   emit: Emit;
+  report: Report;
   /** Reaches URLs that callers supply (webhooks, fonts). */
   fetch: typeof fetch;
 }

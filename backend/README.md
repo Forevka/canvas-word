@@ -64,6 +64,7 @@ plugins in the `configure` option; hooks added there also run for the server's r
 | `restrict` | Nothing: it sees every valid credential, API keys included, and can lessen or refuse it |
 | `rooms` | How instances find each other: `new RedisRooms(url)` to run more than one |
 | `onEvent` | Nothing: it tells you about sessions, documents, exports and images |
+| `onError` | Nothing: it tells you what failed on the server's side, for error tracking |
 | `fetch` | How webhooks and fonts are fetched. Pass `publicFetch` if strangers choose the URLs |
 | `admin`, `linkSecret`, `publicUrl`, `cors`, `docs`, `trustProxy`, `sessionEndMs` | The settings of the same meaning in env.example |
 

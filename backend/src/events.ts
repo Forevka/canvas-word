@@ -2,6 +2,7 @@
 // only; what they mean (a bill, a limit, an alert) is the listener's business.
 import { randomUUID } from "node:crypto";
 import type { Role } from "./auth/access";
+import { logged, type Report } from "./report";
 
 interface Happened {
   /** Unique, so that a listener can store an event twice without counting it twice. */
@@ -33,10 +34,10 @@ export type Emit = (event: Unstamped<ServerEvent>) => void;
 
 /** A listener can't slow down or break what it listens to. */
 export const emitter =
-  (listener: ServerEventListener | undefined): Emit =>
+  (listener: ServerEventListener | undefined, report: Report = logged): Emit =>
   (event) => {
     if (!listener) return;
     void (async () => listener({ id: randomUUID(), at: Date.now(), ...event } as ServerEvent))().catch((e: unknown) =>
-      console.error(`[cw-server] listener failed on ${event.type}`, e),
+      report("onEvent failed", e),
     );
   };
