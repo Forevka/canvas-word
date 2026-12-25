@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.13.0] — 2026-12-25
+
+Before upgrading a server, back up its database: this version changes it, and the version before can't run on it
+afterwards ([DEPLOY.md](docs/DEPLOY.md)).
+
 ### Added
 - **Server: taking access away reaches open connections.** Their credential is checked again every minute
   (`recheckMs`, `AUTH_RECHECK_MS`; 0 turns it off). `restrict` and `authorize` are told so (`recheck`), and get the
