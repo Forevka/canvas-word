@@ -129,6 +129,11 @@ AUTH_KEYS=[{"kid":"2026-a","secret":"…"},{"kid":"billing","secret":"…","name
   namespace its tokens name, so share it with one party only.
 - Dashboard requests act on the namespace in the `X-CW-Namespace` header, or `default`.
 
+**Taking access away.** An open connection's token or API key is checked again every minute
+(`AUTH_RECHECK_MS`), so removing a key from the list, revoking an API key or a changed
+answer from your own function also reaches whoever is connected. If the check itself fails,
+they stay.
+
 To check credentials some other way, start the server from code with your own function
 (see the [server package](../backend/README.md)):
 

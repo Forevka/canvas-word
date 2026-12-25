@@ -20,4 +20,6 @@ export interface AppContext {
   report: Report;
   /** Reaches URLs that callers supply (webhooks, fonts). */
   fetch: typeof fetch;
+  /** How often an open socket's credential is checked again. 0: never. */
+  recheckMs: number;
 }

@@ -62,6 +62,7 @@ plugins in the `configure` option; hooks added there also run for the server's r
 |---|---|
 | `authorize` | Who may open which document, in which role and namespace |
 | `restrict` | Nothing: it sees every valid credential, API keys included, and can lessen or refuse it |
+| `recheckMs` | A minute: an open connection's credential goes through `authorize` and `restrict` again, so that revoking it reaches whoever is connected. 0 turns it off, for tokens that work only once |
 | `rooms` | How instances find each other: `new RedisRooms(url)` to run more than one |
 | `onEvent` | Nothing: it tells you about sessions, documents, exports and images |
 | `onError` | Nothing: it tells you what failed on the server's side, for error tracking |

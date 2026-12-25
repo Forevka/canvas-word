@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { WebSocket } from "ws";
 import { MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, WS_CLOSE, WS_MSG, type Change, type ReviewOpEnvelope, type UserInfo } from "@cw/shared";
-import { allows, type Principal } from "../auth/access";
+import { allows, type Credential, type Principal, type Role } from "../auth/access";
 import { authoriseReviewOp } from "../auth/authorship";
 import { WS_HEARTBEAT_MS } from "../config";
 import type { AppContext } from "../context";
@@ -29,15 +29,18 @@ const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 /** How long a connection may stay unauthenticated. */
 const HELLO_TIMEOUT_MS = 10_000;
 
-export function registerWsRoutes(app: FastifyInstance, { store: rootStore, access, bcast, documents, dispatcher, emit, report }: AppContext): void {
+export function registerWsRoutes(app: FastifyInstance, { store: rootStore, access, bcast, documents, dispatcher, emit, report, recheckMs }: AppContext): void {
   app.get("/ws", { websocket: true, schema: { hide: true } }, (socket: WebSocket, req: FastifyRequest) => {
     const docId = (req.query as { doc?: string }).doc;
     if (!docId) return socket.close(1008, "missing ?doc");
     if (!UUID.test(docId)) return socket.close(WS_CLOSE.NotFound, "document not found");
 
     let me: Principal | null = null;
+    /** What it was let in with. */
+    let held: string | null = null;
     const sessionId = randomUUID();
     let changes = 0;
+    let tellRole: (role: Role) => void = () => undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const reply = (msg: object): void => {
       if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(msg));
@@ -65,22 +68,44 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
         const openedAt = Date.now();
         const about = { namespace: p.namespace, docId, sessionId, ...(p.user ? { userId: p.user.id } : {}) };
         emit({ type: "session.opened", ...about, role: p.role });
+        tellRole = (role) => emit({ type: "session.role", ...about, role });
         socket.on("close", () => {
           const durationMs = Date.now() - openedAt;
           // An edit that is still being stored counts too.
           void queue.then(() => emit({ type: "session.closed", ...about, durationMs, changes }));
         });
       }
+      const was = (me as Principal | null)?.role;
       me = p;
+      if (was !== undefined && was !== p.role) tellRole(p.role);
       clearTimeout(timer);
       if (p.expiresAt !== undefined) closeIn(p.expiresAt - Date.now(), "token expired");
       const head = await rootStore.scoped(p.namespace).getHead(docId);
       reply({ type: WS_MSG.Ready, protocol: PROTOCOL_VERSION, role: p.role, head, ...(p.expiresAt !== undefined ? { expiresAt: p.expiresAt } : {}) });
     };
+    const credential = (token: string | null): Credential => ({ token, docId, headers: req.headers, method: req.method, url: req.url, route: "/ws" });
+    /** Whether what let it in still does. A revoked key would otherwise keep working for as
+     *  long as somebody stays connected. */
+    const recheck = async (): Promise<void> => {
+      if (!me || socket.readyState !== socket.OPEN) return;
+      const token = held;
+      let p: Principal | null;
+      try {
+        p = await access.resolve({ ...credential(token), recheck: true });
+      } catch (e) {
+        // Not a verdict: they stay until there is one.
+        if (((e as { statusCode?: number }).statusCode ?? 500) >= 500) report("authorize failed", e);
+        return;
+      }
+      const now = me as Principal | null;
+      if (token !== held || !now) return; // renewed meanwhile
+      if (!p) return socket.close(WS_CLOSE.Unauthorized, "no longer valid");
+      if (p.role !== now.role || p.docId !== now.docId || p.namespace !== now.namespace) await admit(p);
+    };
     const authenticate = async (token: string | undefined): Promise<void> => {
       let p: Principal | null;
       try {
-        p = await access.resolve({ token: token ?? null, docId, headers: req.headers, method: req.method, url: req.url });
+        p = await access.resolve(credential(token ?? null));
       } catch (e) {
         // Not a verdict on the token: a limit was reached, or the check itself failed.
         if (((e as { statusCode?: number }).statusCode ?? 500) >= 500) report("authorize failed", e);
@@ -88,6 +113,7 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
       }
       try {
         await admit(p);
+        held = token ?? null;
       } catch (e) {
         // Without an answer the client would wait forever; closed, it tries again.
         report("could not let a client in", e);
@@ -170,9 +196,11 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
       alive = false;
       socket.ping();
     }, WS_HEARTBEAT_MS);
+    const rechecks = recheckMs > 0 && !access.isOpen ? setInterval(() => enqueue(recheck), recheckMs) : undefined;
     socket.on("close", () => {
       clearTimeout(timer);
       clearInterval(heartbeat);
+      clearInterval(rechecks);
     });
   });
 }

@@ -222,7 +222,7 @@ describe("AUTH_MODE", () => {
     expect(authorizerFromEnv({ NODE_ENV: "production", AUTH_MODE: "open" })).toBeNull();
     const authorize = authorizerFromEnv({ AUTH_MODE: "token", AUTH_SECRET: KEY.secret })!;
     // Some libraries put their own kid in the header; with a single secret it means nothing.
-    expect(authorize({ token: token(), docId, headers: {}, method: "GET", url: "/" })).toMatchObject({ role: "write", user: { id: "ada" } });
+    expect(authorize({ token: token(), docId, headers: {}, method: "GET", route: "/docs/:id", url: "/" })).toMatchObject({ role: "write", user: { id: "ada" } });
   });
 });
 
@@ -554,6 +554,53 @@ describe("restrict", () => {
     expect(await outcome()).toEqual([401, 401, 401, WS_CLOSE.Unauthorized]);
     verdict = "limit";
     expect(await outcome()).toEqual([429, 429, 429, 1013]);
+    await app.close();
+  });
+
+  it("reaches those who are connected already, but a failing check doesn't", async () => {
+    const mem = new MemoryChangeStore();
+    const { docId: id } = await mem.scoped("ns").createDocument(serializeDocument(text("x")));
+    const { token: key, tokenHash, prefix } = newApiToken();
+    const { id: keyId } = await mem.scoped("ns").createApiToken({ name: "k", tokenHash, prefix });
+    const told: ServerEvent[] = [];
+    let verdict: "pass" | "read" | "fail" = "pass";
+    const seen: { route: string; recheck?: true | undefined }[] = [];
+    const { app } = await createApp(mem, {
+      authorize: tokenAuthorizer([KEY]), linkSecret: "l".repeat(32), recheckMs: 20,
+      onEvent: (e) => void told.push(e),
+      restrict: (p, { route, recheck }) => {
+        seen.push({ route, recheck });
+        if (verdict === "fail") throw new Error("the database is away");
+        return verdict === "read" ? { ...p, role: "read" } : p;
+      },
+    });
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    const url = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
+    const [byKey, byToken] = [await connect(id, url), await connect(id, url)];
+    byKey.hello(key);
+    byToken.hello(token({ doc: id, ns: "ns" }));
+    for (const c of [byKey, byToken]) await c.next(WS_MSG.Ready);
+    expect(seen[0]).toEqual({ route: "/ws", recheck: undefined });
+
+    verdict = "fail";
+    await new Promise((r) => setTimeout(r, 80));
+    expect(byToken.ws.readyState).toBe(1);
+
+    verdict = "read";
+    while (byToken.msgs.filter((m) => m.type === WS_MSG.Ready).length < 2) await new Promise((r) => setTimeout(r, 5));
+    expect(byToken.msgs.filter((m) => m.type === WS_MSG.Ready).at(-1)).toMatchObject({ role: "read" });
+    byToken.send({ type: WS_MSG.Submit, change: edit() });
+    expect(await byToken.next(WS_MSG.Error)).toMatchObject({ code: 403 });
+    expect(told).toContainEqual(expect.objectContaining({ type: "session.role", role: "read", docId: id, userId: "ada" }));
+    expect(seen.at(-1)!.recheck).toBe(true);
+
+    verdict = "pass";
+    await mem.scoped("ns").revokeApiToken(keyId);
+    expect(await byKey.closeCode()).toBe(WS_CLOSE.Unauthorized);
+    expect(byToken.ws.readyState).toBe(1);
+    // However the URL is written.
+    await app.inject({ url: `/%64ocs/${id}/`, headers: { authorization: `Bearer ${token({ doc: id, ns: "ns" })}` } });
+    expect(seen.at(-1)!.route).toBe("/docs/:id");
     await app.close();
   });
 
