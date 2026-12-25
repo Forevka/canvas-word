@@ -977,7 +977,8 @@ const openDocxFile = async (file: File | ArrayBuffer): Promise<void> => {
 
 // What becomes of suggestions in the file: "reject" (the original, for the public
 // handle by default) and "accept" make a clean one; "keep" writes tracked changes and
-// comments that Word understands, and is what the toolbar does, so that nothing is lost.
+// comments that Word understands, and is what a download from the toolbar does, so that nothing
+// is lost. What a host's onSave gets is the host's choice (saveTracked).
 // A PDF is always clean.
 const exportReviewed = (format: ExportFormat, tracked: TrackedExport = "reject"): Promise<{ bytes: Uint8Array; warnings: ExportWarning[] }> => {
   const review = editor.getReview();
@@ -1908,7 +1909,7 @@ if (toolbar) {
     // doesn't sit behind a native Save sheet.
     const busy = showBusy(`Exporting ${format.toUpperCase()}…`);
     try {
-      const { bytes, warnings } = await exportReviewed(format, format === "docx" ? "keep" : "reject");
+      const { bytes, warnings } = await exportReviewed(format, format === "pdf" ? "reject" : runtime.onSave ? (runtime.saveTracked ?? "reject") : "keep");
       busy.done();
       if (warnings.length > 0) console.warn(`[export-${format}] warnings`, warnings);
       // Linked images blocked by the host's CORS policy embed as gray placeholder

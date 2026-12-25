@@ -212,6 +212,7 @@ export interface WordCanvasRuntime {
    *  Also makes Ctrl+S / the save-state indicator report a real persistence
    *  target (see `documentTitle`). */
   onSave?: SaveHandler | undefined;
+  saveTracked?: TrackedExport | undefined;
   /** Human-readable document name shown in the chrome (top-left of the ribbon).
    *  Falls back to the opened .docx filename, then "Untitled document". Purely
    *  presentational — the model has no title field. */

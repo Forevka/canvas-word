@@ -71,6 +71,8 @@ declare module "fastify" {
   interface FastifyRequest {
     /** Set by Access.guard or the upload gate before the handler runs. */
     principal: Principal;
+    /** Let in by an export link alone, which anybody may have been given. */
+    byLink?: boolean;
   }
 }
 
@@ -155,6 +157,7 @@ export class Access {
         return void (await reply.code(404).send({ error: "document not found" }));
       }
       req.principal = p;
+      req.byLink = link !== null;
     };
   }
 }

@@ -17,7 +17,7 @@ const doc = (paragraphs = 1): Document => {
   return { ...d, blocks: Array.from({ length: paragraphs }, (_, i) => ({ ...p, id: `p${i}`, runs: [{ text: `Paragraph ${i} with some words in it.`, style }] })) } as Document;
 };
 const job = (d: Document, format: "docx" | "pdf" = "docx") => ({ doc: d, format, images: {}, fonts: undefined });
-const magic = (b: Uint8Array): string => String.fromCharCode(...b.subarray(0, 2));
+const magic = ({ bytes }: { bytes: Uint8Array }): string => String.fromCharCode(...bytes.subarray(0, 2));
 
 /** A ZIP whose directory says its one file is this large. */
 function claims(size: number): Uint8Array {
@@ -34,9 +34,9 @@ describe("the file workers", () => {
   it("read and write files, several at a time and more than fit", async () => {
     const pool = make({ size: 2 });
     const made = await Promise.all(Array.from({ length: 6 }, (_, i) => pool.export(job(doc(3), i % 2 ? "pdf" : "docx"))));
-    expect(made.map(magic)).toEqual(["PK", "%P", "PK", "%P", "PK", "%P"]);
-    expect((await pool.import(made[0]!)).doc.blocks).toHaveLength(3);
-    expect(unpackedSize(made[0]!)).toBeGreaterThan(1000);
+    expect(made.map((m) => magic(m))).toEqual(["PK", "%P", "PK", "%P", "PK", "%P"]);
+    expect((await pool.import(made[0]!.bytes)).doc.blocks).toHaveLength(3);
+    expect(unpackedSize(made[0]!.bytes)).toBeGreaterThan(1000);
   });
 
   it("report what can't be read, and go on", async () => {
@@ -56,7 +56,7 @@ describe("the file workers", () => {
   });
 
   it("don't believe a ZIP that gives two numbers of files", async () => {
-    const zip = Uint8Array.from(await make().export(job(doc())));
+    const zip = Uint8Array.from((await make().export(job(doc()))).bytes);
     const honest = unpackedSize(zip);
     expect(honest).toBeGreaterThan(1000);
     const v = new DataView(zip.buffer, zip.byteOffset);

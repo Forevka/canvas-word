@@ -10,7 +10,7 @@
 // instances can coexist on one page (class-scoped chrome, per-instance runtime).
 
 import type { SpellcheckOptions } from "./spellcheck/spellcheck";
-import type { AgentToolsOptions, EditMode, EditorHandle, ExportDocxOptions, FieldResolver, Participant, SaveEvent, SaveFormat, SaveHandler, WordCanvasEvent, WordCanvasRuntime, WordCanvasViewOptions } from "./app/runtime";
+import type { AgentToolsOptions, EditMode, EditorHandle, ExportDocxOptions, FieldResolver, Participant, SaveEvent, SaveFormat, SaveHandler, TrackedExport, WordCanvasEvent, WordCanvasRuntime, WordCanvasViewOptions } from "./app/runtime";
 import type { ChildContent, ChildDocument, ChildEditorHandle, ChildRenderOptions, FieldResolveRequest, FieldResult } from "./index";
 import type { Document, Fragment, ReviewLayer, UserInfo } from "@cw/shared";
 import type { ChromePreset, CjkConfig, ContextToolbarSpec, CustomFontDef, CustomFontFaces, DefaultStyleOverrides, EditorBehavior, EditorTheme, FloatingToolbarButtonSpec, FloatingToolbarConfig, FloatingToolbarItem, FloatingToolbarOptions, FontsConfig, ToolbarContext } from "./config";
@@ -69,6 +69,12 @@ export interface WordCanvasOptions {
    *  to keep the default download behaviour. (For a fully custom button, call
    *  `exportDocx()` / `exportPdf()` on the instance or its EditorHandle.) */
   onSave?: SaveHandler;
+  /** What becomes of comments and suggestions in the .docx that `onSave` gets. Default
+   *  `"reject"`: a clean file without them, as before 0.13. With `"keep"` they are in it as
+   *  Word's own comments and tracked changes, and come back when the file is opened again. Use
+   *  it when the file is where your app keeps the document. (A download from the toolbar
+   *  always keeps them.) */
+  saveTracked?: TrackedExport;
   /** Human-readable document name shown in the chrome (top-left of the ribbon,
    *  next to the live save-state indicator). Falls back to the opened .docx
    *  filename, then "Untitled document". Presentational only. */
@@ -249,6 +255,7 @@ export class WordCanvas {
         onShareLink: opts.onShareLink,
         manageUrl: opts.manageUrl,
         onSave: opts.onSave,
+        saveTracked: opts.saveTracked,
         documentTitle: opts.documentTitle,
         readonly: opts.readonly,
         mode: opts.mode,

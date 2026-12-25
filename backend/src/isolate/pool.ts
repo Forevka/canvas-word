@@ -12,7 +12,7 @@ import type { Document, ReviewLayer } from "@cw/shared";
 
 interface Jobs {
   import: { input: { bytes: Uint8Array; tracked: boolean }; output: ReturnType<typeof runImport> };
-  export: { input: { doc: Document; format: "docx" | "pdf"; images: Record<string, Uint8Array>; fonts: CustomFontPayload | undefined; review?: ReviewLayer | undefined }; output: Uint8Array };
+  export: { input: { doc: Document; format: "docx" | "pdf"; images: Record<string, Uint8Array>; fonts: CustomFontPayload | undefined; review?: ReviewLayer | undefined }; output: { bytes: Uint8Array; /** Codes of what could not be written as it is. */ warnings: string[] } };
 }
 
 /** The file is the problem, not the server. (With 503 it is neither: too much is going on.) */
@@ -50,7 +50,7 @@ export class WorkerPool {
     if (unpacked > this.opts.maxUnpackedMb * MB) return Promise.reject(new FileRefusedError("this file is too large when unpacked", 413));
     return this.run("import", { bytes, tracked });
   }
-  export(input: Jobs["export"]["input"]): Promise<Uint8Array> {
+  export(input: Jobs["export"]["input"]): Promise<Jobs["export"]["output"]> {
     return this.run("export", input);
   }
 

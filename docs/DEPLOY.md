@@ -77,6 +77,13 @@ writes fail, and it ignores permissions. So before upgrading, back up the databa
 (`pg_dump`). To go back, stop the new server and restore that backup along with the old
 version; edits made in between are lost, so export anything you need first.
 
+Update the editor in your app at the same time. An editor from before 0.13 works with this
+server, but if somebody there rejects a formatting change that came from a Word file, the
+formatting can stay.
+
+The webhook for the end of a session is sent once, by one of the instances. Should that one
+be stopped in the very moment, nobody sends it. The document itself is not affected.
+
 ## What it does
 
 1. **Pack** the working tree with `tar` (excludes `node_modules`, `dist*`,

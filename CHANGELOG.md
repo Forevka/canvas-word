@@ -34,8 +34,10 @@ afterwards ([DEPLOY.md](docs/DEPLOY.md)).
 - The floating toolbar's font colour button offers Word's standard colours, like its highlight button does (#263).
 - **Word's tracked changes and comments.** A document reviewed in Word opens with every comment, reply and tracked
   change, with their authors and dates, and the toolbar's DOCX button writes them back the way Word does.
+  What `onSave` gets stays a clean file, unless you set the new `saveTracked: "keep"`.
   `exportDocx({ tracked })` takes `"reject"` (as before, the default), `"accept"` or `"keep"`. The server's `/upload`
-  keeps them too (`?tracked=accept` for the old behaviour) and `export.docx?tracked=keep` returns them. In the
+  keeps them too (`?tracked=accept` for the old behaviour) and `export.docx?tracked=keep` returns them (not with a webhook's
+  download link), with an `X-Export-Warnings` header for what could not be written. In the
   `import` entry, `{ tracked: true }` returns them as `review`; without it, changes are accepted as before, now with
   a warning. In .NET: `ImportDocx(bytes, keepReview: true)` and `ExportDocx(TrackedChanges.Keep)`.
 - **The collaboration server is a package, [`@forevka/wordcanvas-server`](backend/README.md).** Run it with

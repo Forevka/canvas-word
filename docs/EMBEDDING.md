@@ -14,6 +14,7 @@ import { WordCanvas } from "@forevka/wordcanvas";
 
 const editor = new WordCanvas({
   container: document.getElementById("editor"), // any element with a size
+  saveTracked: "keep", // with comments and suggestions, so that they are there again next time
   onSave: async ({ blob, format }) => {
     await fetch(`/api/documents/42?format=${format}`, { method: "PUT", body: blob });
   },

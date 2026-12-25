@@ -432,6 +432,7 @@
 . interface WordCanvasOptions.overrideDefaultStyles?
 . interface WordCanvasOptions.readonly?
 . interface WordCanvasOptions.resolveField?
+. interface WordCanvasOptions.saveTracked?
 . interface WordCanvasOptions.spellcheck?
 . interface WordCanvasOptions.theme?
 . interface WordCanvasOptions.user?

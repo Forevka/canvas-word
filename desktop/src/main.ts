@@ -31,7 +31,7 @@ const editor = new WordCanvas({
   // In Tauri, route the ribbon's Export through a native Save dialog. In a plain
   // browser this hook is omitted, so the default download applies.
   ...(tauri
-    ? { onSave: async ({ bytes, format }) => saveBytesViaDialog(bytes, format as SaveFormat) }
+    ? { saveTracked: "keep" as const, onSave: async ({ bytes, format }) => saveBytesViaDialog(bytes, format as SaveFormat) }
     : {}),
 });
 
