@@ -127,6 +127,8 @@ try {
     }, [id, value]);
   // Click into the first line of the page, as a user would.
   const clickInto = async (id) => {
+    // A document that was just opened has no page for a moment.
+    await page.waitForFunction((k) => [...document.querySelectorAll(`#${k} canvas`)].some((c) => c.getBoundingClientRect().width > 500 && c.getBoundingClientRect().height > 500), id);
     // The ribbon and rulers are canvases too; the page is the tall, wide one.
     const box = await page.locator(`#${id}`).evaluate((host) => {
       const r = [...host.querySelectorAll("canvas")].map((c) => c.getBoundingClientRect()).find((c) => c.width > 500 && c.height > 500);
