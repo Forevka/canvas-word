@@ -22,14 +22,17 @@ version tag such as `v0.13.0`:
 
 - **Merge a new version** in `frontend/package.json` into `main`. Once all checks have passed it goes online, and the
   tag is created.
-- Or **push the tag** yourself. It has to match `frontend/package.json`.
+- Or **push the tag** yourself, on a commit that has `release.yml`. It has to match `frontend/package.json`. Do one or
+  the other: both deploy twice.
 - For a change to the landing page or an example without a new version: Actions, Release, Run workflow, on `main`. On an
-  earlier tag it goes back to that version, unless the database has changed in between (see below).
+  earlier tag, from v0.13.0 on, it goes back to that version, unless the database has changed in between (see below).
 
-Other merges don't deploy anything. If a version doesn't start, the one before runs again.
+Other merges don't deploy anything, also when they change something else in that file. If a version doesn't start, the
+one before runs again. After fixing what was wrong, run the workflow by hand on `main`: it deploys and creates the tag.
+Only one run can wait for another, so starting a third cancels the second.
 
-On the server everything is in `/opt/wordcanvas-demo`: copies of [`deploy/`](../deploy), `server.env` with the settings
-from [env.example](../env.example), `postgres.env`, and the five newest backups, one from before each deployment. The key
+On the server everything is in `/opt/wordcanvas-demo`: copies of [`deploy/`](../deploy), `server.env` with settings named
+as in [env.example](../env.example) but secrets of its own, `postgres.env`, and the five newest backups, one from before each deployment. The key
 in the GitHub environment `production` can only run `deploy.sh` there, so changes to `deploy/` have to be copied to the
 server by hand.
 

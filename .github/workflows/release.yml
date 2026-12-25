@@ -4,7 +4,7 @@ name: Release
 # v0.13.0, which has to match the version in frontend/package.json. See docs/DEPLOY.md.
 #
 # Merging a new version into main is enough: this deploys it, and then creates the tag. Other
-# merges don't start it. Run by hand, it deploys the branch or tag it is run on.
+# merges don't deploy. Run by hand, it deploys the branch or tag it is run on.
 
 on:
   push:
@@ -28,22 +28,38 @@ jobs:
       create-tag: ${{ steps.version.outputs.create-tag }}
     steps:
       - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
       - id: version
+        env:
+          BEFORE: ${{ github.event.before }}
         run: |
-          version="v$(node -p "require('./frontend/package.json').version")"
-          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_TYPE" = tag ]; then
+          read_version() { node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).version'; }
+          version="v$(read_version < frontend/package.json)"
+          deploy() { echo "deploy=yes" >> "$GITHUB_OUTPUT"; }
+
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
             [ "$GITHUB_REF_NAME" = "$version" ] || { echo "The tag is $GITHUB_REF_NAME, but frontend/package.json says $version" >&2; exit 1; }
-          elif [ "$GITHUB_EVENT_NAME" = push ]; then
-            tags=$(git ls-remote --tags --refs origin 'refs/tags/v*' | sed 's|.*refs/tags/||' | grep -xE 'v[0-9]+\.[0-9]+\.[0-9]+' || true)
-            # Also when an old run is started again after a newer version went online.
-            newest=$(printf '%s\n' "$tags" "$version" | sort -V | tail -1)
-            if printf '%s\n' "$tags" | grep -qxF "$version" || [ "$newest" != "$version" ]; then
-              echo "$version is released already, or older than $newest"
-              exit 0
-            fi
-            echo "create-tag=$version" >> "$GITHUB_OUTPUT"
+            deploy; exit 0
           fi
-          echo "deploy=yes" >> "$GITHUB_OUTPUT"
+
+          # Alone on its line, so that a failure stops the job instead of looking like "no tags".
+          refs=$(git ls-remote --tags --refs origin 'refs/tags/v*')
+          tags=$(printf '%s\n' "$refs" | sed 's|.*refs/tags/||' | grep -xE 'v[0-9]+\.[0-9]+\.[0-9]+' || true)
+          newest=$(printf '%s\n' "$tags" "$version" | sort -V | tail -1)
+          is_new=yes
+          if printf '%s\n' "$tags" | grep -qxF "$version" || [ "$newest" != "$version" ]; then is_new=; fi
+          printf '%s\n' "$version" | grep -qxE 'v[0-9]+\.[0-9]+\.[0-9]+' || is_new= # a prerelease
+
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            # Other changes to the file, such as a dependency, are not a release.
+            old=$(git show "$BEFORE:frontend/package.json")
+            old="v$(printf '%s' "$old" | read_version)"
+            [ "$old" != "$version" ] || { echo "still $version: nothing to release"; exit 0; }
+            [ -n "$is_new" ] || { echo "$version is a prerelease, released already, or older than $newest"; exit 0; }
+          fi
+          # By hand on main this also finishes a release that failed.
+          if [ -n "$is_new" ]; then echo "create-tag=$version" >> "$GITHUB_OUTPUT"; fi
+          deploy
 
   checks:
     needs: version
@@ -112,7 +128,14 @@ jobs:
     permissions:
       contents: write
     steps:
-      - run: gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$VERSION" -f "sha=$GITHUB_SHA" --jq .ref
+      - run: |
+          # Somebody may have pushed it meanwhile. That is fine if it is this commit.
+          existing=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$VERSION" --jq ".[] | select(.ref == \"refs/tags/$VERSION\") | .object.sha")
+          if [ -z "$existing" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$VERSION" -f "sha=$GITHUB_SHA" --jq .ref
+          else
+            [ "$existing" = "$GITHUB_SHA" ] || { echo "$VERSION exists already, at $existing" >&2; exit 1; }
+          fi
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.create-tag }}
