@@ -4,7 +4,8 @@
 //
 //   npm run build:dist -w @forevka/wordcanvas && npm run build -w @forevka/wordcanvas-server && npm run check:server
 //
-// Needs Postgres (DATABASE_URL) and the npm registry.
+// Needs Postgres (DATABASE_URL) and the npm registry. With EDITOR_FROM_NPM=1 the editor is the
+// published one, as for somebody who installs the server.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -17,6 +18,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const npmCli = process.env.npm_execpath;
 if (!npmCli) throw new Error("start this with: npm run check:server");
 const run = (cwd, ...args) => execFileSync(process.execPath, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
+const editorFromNpm = process.env.EDITOR_FROM_NPM === "1";
 const adminUrl = process.env.DATABASE_URL ?? "postgres://postgres:postgres@127.0.0.1:5544/canvasword";
 
 const project = mkdtempSync(join(tmpdir(), "wordcanvas-server-"));
@@ -38,14 +40,15 @@ const sql = (statement) =>
 try {
   await step("installs in an empty project", () => {
     const pack = (dir) => JSON.parse(run(join(root, dir), npmCli, "pack", "--json", "--ignore-scripts", "--pack-destination", project))[0];
-    const [editor, srv] = [pack("frontend"), pack("backend")];
+    const srv = pack("backend");
+    const packed = [srv, ...(editorFromNpm ? [] : [pack("frontend")])].map((p) => `./${p.filename}`);
     const files = srv.files.map((f) => f.path);
     assert(files.includes("dist/index.d.ts") && files.includes("dist/cli.js") && files.includes("README.md"));
     const migrations = readdirSync(join(root, "backend/sql/migrations"));
     assert.deepEqual(files.filter((f) => f.startsWith("sql/")).sort(), migrations.map((f) => `sql/migrations/${f}`).sort());
     assert(!files.some((f) => f.startsWith("src/") || f.includes(".test.")), "sources in the package");
     writeFileSync(join(project, "package.json"), JSON.stringify({ name: "server-check", private: true, type: "module" }));
-    run(project, npmCli, "install", `./${editor.filename}`, `./${srv.filename}`, "--ignore-scripts", "--no-audit", "--no-fund", "--prefer-offline");
+    run(project, npmCli, "install", ...packed, "--ignore-scripts", "--no-audit", "--no-fund", editorFromNpm ? "--prefer-online" : "--prefer-offline");
   });
 
   const readme = readFileSync(join(root, "backend/README.md"), "utf8");

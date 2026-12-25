@@ -1,33 +1,102 @@
-name: Server image
+name: Server release
 
-# Publishes ghcr.io/forevka/wordcanvas-server for a tag like server-v0.1.0, which has to
-# match the version in backend/package.json. The npm package is published by hand:
-#   npm publish -w @forevka/wordcanvas-server
+# Publishes the server for a tag like server-v0.1.0, which has to match the version in
+# backend/package.json: the image ghcr.io/forevka/wordcanvas-server, and
+# @forevka/wordcanvas-server on npm. See docs/DEPLOY.md.
+#
+# Merging a new version into main is enough: this publishes it and creates the tag. Run by
+# hand on main, it finishes a release that failed.
 
 on:
   push:
-    tags:
-      - "server-v*"
+    tags: ["server-v[0-9]+.[0-9]+.[0-9]+"]
+    branches: [main]
+    paths: [backend/package.json] # only for the branch; tags always count
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-  image:
+  version:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      commit: ${{ steps.version.outputs.commit }}
+      create-tag: ${{ steps.version.outputs.create-tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - id: version
+        env:
+          BEFORE: ${{ github.event.before }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          read_version() { node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).version'; }
+          version=$(read_version < backend/package.json)
+          tag="server-v$version"
+
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            [ "$GITHUB_REF_NAME" = "$tag" ] || { echo "The tag is $GITHUB_REF_NAME, but backend/package.json says $version" >&2; exit 1; }
+          elif [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "Only main and tags are released" >&2; exit 1
+          elif [ "$GITHUB_EVENT_NAME" = push ]; then
+            # Other changes to the file, such as a dependency, are not a release.
+            old=$(git show "$BEFORE:backend/package.json")
+            old=$(printf '%s' "$old" | read_version)
+            [ "$old" != "$version" ] || { echo "still $version: nothing to release"; exit 0; }
+          fi
+          printf '%s\n' "$version" | grep -qxE '[0-9]+\.[0-9]+\.[0-9]+' || { echo "$version is a prerelease: publish it by hand"; exit 0; }
+
+          # Alone on its line, so that a failure stops the job instead of looking like "no tags".
+          refs=$(git ls-remote --tags --refs origin 'refs/tags/server-v*')
+          tags=$(printf '%s\n' "$refs" | sed 's|.*refs/tags/server-v||' | grep -xE '[0-9]+\.[0-9]+\.[0-9]+' || true)
+          newest=$(printf '%s\n' "$tags" "$version" | sort -V | tail -1)
+          [ "$newest" = "$version" ] || { echo "$newest is released already, so $version can't be" >&2; exit 1; }
+
+          commit=$GITHUB_SHA
+          if printf '%s\n' "$tags" | grep -qxF "$version"; then
+            # What is published is the tag. If main has moved on from it, the checks of this run
+            # are about something else.
+            commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$tag" --jq .sha)
+            if [ "$commit" != "$GITHUB_SHA" ]; then
+              passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$commit&branch=main&event=push&status=success" --jq .total_count)
+              [ "$passed" -gt 0 ] || { echo "$tag is at $commit, which has not passed CI on main: run this workflow on the tag instead" >&2; exit 1; }
+            fi
+          else
+            echo "create-tag=$tag" >> "$GITHUB_OUTPUT"
+          fi
+
+          # From here on it is about the commit that gets published, which need not be this one.
+          manifest=$(git show "$commit:backend/package.json")
+          tagged=$(printf '%s' "$manifest" | read_version)
+          [ "$tagged" = "$version" ] || { echo "$tag is at $commit, where backend/package.json says $tagged" >&2; exit 1; }
+          # Before anything is published. The editor has a release of its own.
+          range=$(printf '%s' "$manifest" | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).dependencies["@forevka/wordcanvas"]')
+          found=$(npm view "@forevka/wordcanvas@$range" version 2>/dev/null || true)
+          [ -n "$found" ] || { echo "No @forevka/wordcanvas $range on npm yet. Once it is there, run this workflow by hand" >&2; exit 1; }
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  checks:
+    needs: version
+    if: needs.version.outputs.version != ''
+    uses: ./.github/workflows/ci.yml
+
+  image:
+    needs: [version, checks]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write
     steps:
       - uses: actions/checkout@v4
-
-      - name: Work out the version
-        id: version
-        run: |
-          version=$(node -p "require('./backend/package.json').version")
-          if [ "server-v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "The tag is $GITHUB_REF_NAME, but backend/package.json says $version" >&2
-            exit 1
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
+        with: { ref: "${{ needs.version.outputs.commit }}" }
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
@@ -35,13 +104,141 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
       - uses: docker/build-push-action@v6
         with:
           context: .
           file: Dockerfile.backend
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: |
-            ghcr.io/forevka/wordcanvas-server:${{ steps.version.outputs.version }}
-            ghcr.io/forevka/wordcanvas-server:latest
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          tags: ghcr.io/forevka/wordcanvas-server:${{ needs.version.outputs.version }}
+
+  # A tag created with this token doesn't start the workflow a second time.
+  tag:
+    needs: [version, image]
+    if: needs.version.outputs.create-tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - run: |
+          # Somebody may have pushed it meanwhile. That is fine if it is this commit.
+          existing=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" --jq ".[] | select(.ref == \"refs/tags/$TAG\") | .ref")
+          if [ -n "$existing" ]; then existing=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$TAG" --jq .sha); fi
+          if [ -z "$existing" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$TAG" -f "sha=$COMMIT" --jq .ref
+          else
+            [ "$existing" = "$COMMIT" ] || { echo "$TAG exists already, at $existing" >&2; exit 1; }
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.create-tag }}
+          COMMIT: ${{ needs.version.outputs.commit }}
+
+  # Not simply this version: a newer one may have overtaken it, or this may be an old run again.
+  latest:
+    needs: [version, image, tag]
+    # `tag` is skipped when the tag was there before.
+    if: ${{ !cancelled() && needs.image.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.tag.result) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: server-latest
+      cancel-in-progress: false
+    permissions:
+      packages: write
+    steps:
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - run: |
+          refs=$(git ls-remote --tags --refs "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" 'refs/tags/server-v*')
+          image=ghcr.io/forevka/wordcanvas-server
+          for version in $(printf '%s\n' "$refs" | sed 's|.*refs/tags/server-v||' | grep -xE '[0-9]+\.[0-9]+\.[0-9]+' | sort -rV); do
+            # A tag can be there before its image, or without one if its checks failed.
+            if answer=$(docker buildx imagetools inspect "$image:$version" 2>&1); then
+              docker buildx imagetools create -t "$image:latest" "$image:$version"; exit 0
+            fi
+            case $answer in *"not found"*) ;; *) echo "$answer" >&2; exit 1 ;; esac
+          done
+          echo "No released image found" >&2; exit 1
+
+  # npm comes last, because a version there can't be replaced. Building is a job of its own: it
+  # runs the code of many packages, which must not be able to publish.
+  package:
+    needs: [version, image, tag]
+    if: ${{ !cancelled() && needs.image.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.tag.result) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: canvasword
+        ports:
+          - 5544:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    outputs:
+      publish: ${{ steps.npm.outputs.publish }}
+    steps:
+      - id: npm
+        name: Is it on npm already?
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          status=$(curl -sS --retry 5 -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/@forevka%2fwordcanvas-server/$VERSION")
+          case $status in
+            200) echo "$VERSION is on npm already" ;;
+            404) echo "publish=yes" >> "$GITHUB_OUTPUT" ;;
+            *) echo "npm answered $status" >&2; exit 1 ;;
+          esac
+      - if: steps.npm.outputs.publish
+        uses: actions/checkout@v4
+        with: { ref: "${{ needs.version.outputs.commit }}", persist-credentials: false }
+      - if: steps.npm.outputs.publish
+        uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - if: steps.npm.outputs.publish
+        run: |
+          npm ci
+          npm run build:node --workspace @forevka/wordcanvas
+          npm run build --workspace @forevka/wordcanvas-server
+      # CI has only tried it with the editor in this repository, which can be ahead of npm.
+      - if: steps.npm.outputs.publish
+        name: It works with the editor that npm installs
+        run: npm run check:server
+        env: { EDITOR_FROM_NPM: "1" }
+      - if: steps.npm.outputs.publish
+        run: |
+          mkdir "$RUNNER_TEMP/package"
+          npm pack --workspace @forevka/wordcanvas-server --pack-destination "$RUNNER_TEMP/package"
+      - if: steps.npm.outputs.publish
+        uses: actions/upload-artifact@v4
+        with:
+          name: npm-package
+          path: ${{ runner.temp }}/package/*.tgz
+          if-no-files-found: error
+
+  # npm trusts this workflow in the environment `npm` (package settings, Trusted publishing), so
+  # there is no token to store.
+  npm:
+    needs: package
+    if: ${{ !cancelled() && needs.package.result == 'success' && needs.package.outputs.publish == 'yes' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/@forevka/wordcanvas-server
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 } # its npm can do this; the one in 22 is too old
+      - uses: actions/download-artifact@v4
+        with: { name: npm-package }
+      - run: npm publish ./*.tgz --access public --ignore-scripts --loglevel verbose # else it hides why npm refused

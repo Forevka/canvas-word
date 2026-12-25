@@ -7,7 +7,7 @@ name: CI
 # bundle first so tests exercise the same compiled output external consumers get.
 
 on:
-  workflow_call: # release.yml, before it deploys
+  workflow_call: # release.yml and server-release.yml, before they publish
   pull_request:
   push:
     branches:
@@ -15,7 +15,7 @@ on:
 
 # A newer push to the same PR/branch cancels the in-flight run, but not the checks of a release.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.workflow == 'Release' && github.run_id || github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.workflow == 'CI' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:

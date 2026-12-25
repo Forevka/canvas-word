@@ -36,9 +36,15 @@ A version goes to npm only after it is online, and only once. If just that part 
 `main`: it publishes what the tag points to, provided that commit has passed CI on `main`. If it
 hasn't, run it on the tag, which checks that commit. Prereleases such as `0.14.0-beta.1` are left out; publish those by hand with
 `npm publish -w @forevka/wordcanvas --tag beta`. There is no npm token: npm trusts `release.yml` in the GitHub
-environment `npm`, which only `main` and tags `v*` may use. That is set in the package's settings under Trusted
+environment `npm`, which only `main` and tags `v*` and `server-v*` may use. That is set in the package's settings under Trusted
 publishing, where `npm publish` has to be allowed too. Renaming the file or the environment breaks it.
-`@forevka/wordcanvas-server` is still published by hand.
+
+The server is released in the same way, on its own: a new version in `backend/package.json` on `main`, or a tag such as
+`server-v0.1.0`, publishes the image `ghcr.io/forevka/wordcanvas-server` and then `@forevka/wordcanvas-server` on npm
+([`server-release.yml`](../.github/workflows/server-release.yml)). If it needs a new version of the editor too, release
+that first. This doesn't touch the demo. The npm package needs a trusted publisher of its own, for `server-release.yml`
+in the environment `npm`, and npm only takes one for a package that exists: until then only the image can be published.
+If the npm part of a release failed, finish it before you release the next version; an older one is refused.
 
 On the server everything is in `/opt/wordcanvas-demo`: copies of [`deploy/`](../deploy), `server.env` with settings named
 as in [env.example](../env.example) but secrets of its own, `postgres.env`, and the five newest backups, one from before each deployment. The key
