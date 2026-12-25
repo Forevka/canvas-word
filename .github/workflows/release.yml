@@ -1,7 +1,8 @@
 name: Release
 
-# Puts a version of the landing page, the examples and the demo server online, for a tag like
-# v0.13.0, which has to match the version in frontend/package.json. See docs/DEPLOY.md.
+# Puts a version of the landing page, the examples and the demo server online, and the editor on
+# npm, for a tag like v0.13.0, which has to match the version in frontend/package.json. See
+# docs/DEPLOY.md.
 #
 # Merging a new version into main is enough: this deploys it, and then creates the tag. Other
 # merges don't deploy. Run by hand, it deploys the branch or tag it is run on.
@@ -22,6 +23,7 @@ jobs:
     outputs:
       deploy: ${{ steps.version.outputs.deploy }}
       create-tag: ${{ steps.version.outputs.create-tag }}
+      release: ${{ steps.version.outputs.release }}
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
@@ -32,6 +34,8 @@ jobs:
           read_version() { node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).version'; }
           version="v$(read_version < frontend/package.json)"
           deploy() { echo "deploy=yes" >> "$GITHUB_OUTPUT"; }
+          # What belongs on npm. Not a prerelease: npm would hand it to everybody as the latest.
+          if printf '%s\n' "$version" | grep -qxE 'v[0-9]+\.[0-9]+\.[0-9]+'; then echo "release=$version" >> "$GITHUB_OUTPUT"; fi
 
           if [ "$GITHUB_REF_TYPE" = tag ]; then
             [ "$GITHUB_REF_NAME" = "$version" ] || { echo "The tag is $GITHUB_REF_NAME, but frontend/package.json says $version" >&2; exit 1; }
@@ -142,3 +146,64 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.create-tag }}
+
+  # npm comes after everything else, because a version there can't be replaced. Building is a job
+  # of its own: it runs the code of many packages, which must not be able to publish.
+  package:
+    needs: [version, deploy, tag]
+    # `tag` is skipped when the tag was there before.
+    if: ${{ !cancelled() && needs.deploy.result == 'success' && needs.tag.result != 'failure' && needs.version.outputs.release != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      publish: ${{ steps.npm.outputs.publish }}
+    steps:
+      - id: npm
+        name: Is it on npm already?
+        env:
+          VERSION: ${{ needs.version.outputs.release }}
+        run: |
+          status=$(curl -sS --retry 5 -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/@forevka%2fwordcanvas/${VERSION#v}")
+          case $status in
+            200) echo "${VERSION#v} is on npm already" ;;
+            404) echo "publish=yes" >> "$GITHUB_OUTPUT" ;;
+            *) echo "npm answered $status" >&2; exit 1 ;;
+          esac
+      # The tag, because main can have moved on when this is run by hand.
+      - if: steps.npm.outputs.publish
+        uses: actions/checkout@v4
+        with: { ref: "refs/tags/${{ needs.version.outputs.release }}", persist-credentials: false }
+      - if: steps.npm.outputs.publish
+        uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - if: steps.npm.outputs.publish
+        run: |
+          npm ci
+          npm run build:dist --workspace @forevka/wordcanvas
+          mkdir "$RUNNER_TEMP/package"
+          npm pack --workspace @forevka/wordcanvas --pack-destination "$RUNNER_TEMP/package"
+      - if: steps.npm.outputs.publish
+        uses: actions/upload-artifact@v4
+        with:
+          name: npm-package
+          path: ${{ runner.temp }}/package/*.tgz
+          if-no-files-found: error
+
+  # npm trusts this workflow in the environment `npm` (package settings, Trusted publishing), so
+  # there is no token to store.
+  npm:
+    needs: package
+    if: ${{ !cancelled() && needs.package.result == 'success' && needs.package.outputs.publish == 'yes' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/@forevka/wordcanvas
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 } # its npm can do this; the one in 22 is too old
+      - uses: actions/download-artifact@v4
+        with: { name: npm-package }
+      - run: npm publish ./*.tgz --access public --ignore-scripts
