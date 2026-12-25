@@ -15,6 +15,24 @@ fronts for TLS. One script does it: [`deploy.ps1`](./deploy.ps1).
 `-RemotePath` (default `/opt/canvas-word`), `-EdgePort` (host port the web edge
 binds on `127.0.0.1`, default `3003`).
 
+## The public demo
+
+doc-editor.forevka.dev doesn't use that script. [`release.yml`](../.github/workflows/release.yml) deploys it for a
+version tag such as `v0.13.0`:
+
+- **Merge a new version** in `frontend/package.json` into `main`. Once all checks have passed it goes online, and the
+  tag is created.
+- Or **push the tag** yourself. It has to match `frontend/package.json`.
+- For a change to the landing page or an example without a new version: Actions, Release, Run workflow, on `main`. On an
+  earlier tag it goes back to that version, unless the database has changed in between (see below).
+
+Other merges don't deploy anything. If a version doesn't start, the one before runs again.
+
+On the server everything is in `/opt/wordcanvas-demo`: copies of [`deploy/`](../deploy), `server.env` with the settings
+from [env.example](../env.example), `postgres.env`, and the five newest backups, one from before each deployment. The key
+in the GitHub environment `production` can only run `deploy.sh` there, so changes to `deploy/` have to be copied to the
+server by hand.
+
 ## Who can open documents
 
 A new deployment gets `AUTH_MODE=open` in its `.env`: **anyone who knows a document id

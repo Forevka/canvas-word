@@ -1,0 +1,53 @@
+# The public demo (landing page, examples, server), behind the host's Caddy. Runs images that
+# .github/workflows/release.yml built. To run your own from source, see ../docker-compose.yml.
+# deploy.sh sets TAG, and keeps the last one that worked in release.env.
+name: wordcanvas-demo
+
+x-common: &common
+  restart: unless-stopped
+  # Other services share this server.
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 512
+  logging: { driver: json-file, options: { max-size: 10m, max-file: "5" } }
+
+services:
+  postgres:
+    <<: *common
+    image: postgres:16
+    env_file: [{ path: postgres.env, format: raw }]
+    volumes: ["postgres:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "wordcanvas", "-d", "wordcanvas"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  # web/Caddyfile sends API and WebSocket requests to this name.
+  backend:
+    <<: *common
+    image: ghcr.io/forevka/wordcanvas-demo-server:${TAG:?deploy.sh sets it}
+    env_file: [{ path: server.env, format: raw }]
+    user: node
+    cap_drop: [ALL]
+    mem_limit: 2g
+    stop_grace_period: 30s
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  web:
+    <<: *common
+    image: ghcr.io/forevka/wordcanvas-demo-web:${TAG:?deploy.sh sets it}
+    ports: ["127.0.0.1:3004:80"]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    depends_on:
+      backend: { condition: service_healthy }
+
+volumes:
+  postgres:
