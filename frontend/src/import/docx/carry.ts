@@ -73,8 +73,11 @@ export function carry(from: XmlNode | undefined, tags: readonly string[]): Carri
 /** More than this is not kept: it is stored with the document and sent to everybody. */
 const MAX_BYTES = 2_000_000;
 
-/** Reads parts that only have to be written back, with what they refer to. */
+/** Reads parts that only have to be written back, with what they refer to. One for the whole
+ *  import, because the limit is for all of them together. */
 export class PartReader {
+  /** Whether something was left out. */
+  dropped = false;
   private readonly types: { byPart: Map<string, string>; byExtension: Map<string, string> };
   private left = MAX_BYTES;
   constructor(private readonly archive: Archive) {
@@ -85,11 +88,22 @@ export class PartReader {
   }
 
   /** The part, or undefined if it or something it needs can't be kept. */
-  read(path: string, relType: string, inside: readonly string[] = []): CarriedPart | undefined {
+  read(path: string, relType: string): CarriedPart | undefined {
+    const before = this.left;
+    const part = this.part(path, relType, []);
+    if (!part) {
+      this.left = before; // what isn't kept takes no room
+      this.dropped = true;
+    }
+    return part;
+  }
+
+  private part(path: string, relType: string, inside: readonly string[]): CarriedPart | undefined {
     const contentType = this.types.byPart.get(`/${path}`.toLowerCase()) ?? this.types.byExtension.get(path.slice(path.lastIndexOf(".") + 1).toLowerCase());
     if (!contentType || /macro|vba/i.test(contentType) || inside.includes(path) || inside.length > 4) return undefined;
     const bytes = this.archive.part(path);
-    if (!bytes || (this.left -= bytes.byteLength) < 0) return undefined;
+    if (!bytes || bytes.byteLength > this.left) return undefined;
+    this.left -= bytes.byteLength;
     const part: CarriedPart = { path, contentType, relType };
     if (/xml$/i.test(contentType)) part.text = this.archive.text(path)!;
     else part.base64 = bytesToBase64(bytes);
@@ -97,7 +111,7 @@ export class PartReader {
     if (rels.size > 0) {
       part.parts = {};
       for (const rel of rels.values()) {
-        const child = rel.external ? undefined : this.read(rel.target, rel.type, [...inside, path]);
+        const child = rel.external ? undefined : this.part(rel.target, rel.type, [...inside, path]);
         if (!child) return undefined;
         part.parts[rel.id] = child;
       }
@@ -112,8 +126,7 @@ export class PartReader {
 }
 
 /** The document's properties, its custom XML, theme and the like. */
-export function readParts(archive: Archive, documentRels: Relationships): CarriedPart[] {
-  const reader = new PartReader(archive);
+export function readParts(archive: Archive, documentRels: Relationships, reader: PartReader): CarriedPart[] {
   const packageRels = parseRelationships(archive.text("_rels/.rels") ?? "<Relationships/>", "");
   const kept = (rels: Relationships, kinds: string[]): CarriedPart[] =>
     [...rels.values()].flatMap((r) => (!r.external && kinds.includes(r.type.slice(r.type.lastIndexOf("/") + 1)) ? (reader.read(r.target, r.type) ?? []) : []));

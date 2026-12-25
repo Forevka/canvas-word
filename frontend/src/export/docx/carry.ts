@@ -1,4 +1,5 @@
 // Writes back what the importer kept without understanding it (import/docx/carry.ts).
+import { strFromU8 } from "fflate";
 import { base64ToBytes, CARRIED_OBJECT, type Carried, type CarriedObject, type CarriedPart } from "@cw/shared";
 import { CARRY, xmlOf } from "../../import/docx/carry";
 import { parseXml } from "../../import/docx/xml";
@@ -23,23 +24,33 @@ function clean(xml: string, tag: string, known: ReadonlySet<string>): string | u
 export const carriedXml = (carried: Carried | undefined, place: keyof typeof CARRY): string[] =>
   carried ? CARRY[place].flatMap((tag) => (typeof carried[tag] === "string" ? (clean(carried[tag], tag, KNOWN) ?? []) : [])) : [];
 
-/** One element, everything closed that was opened, nothing left over, and no DTD. */
+const NAME = "[^\\s<>/=&'\"!?\\d.-][^\\s<>/=&'\"!?]*";
+const TOKEN = new RegExp(`<!--(?:(?!--)[^])*-->|<\\?[^]*?\\?>|<!\\[CDATA\\[[^]*?\\]\\]>|<(/?)(${NAME})((?:\\s+${NAME}\\s*=\\s*(?:"[^"<]*"|'[^'<]*'))*)\\s*(/?)>`, "g");
+/** An & that isn't one of the few entities every XML reader knows, or a character by number. */
+const STRAY = /&(?!(?:amp|lt|gt|quot|apos|#\d{1,7}|#x[\da-f]{1,6});)/i;
+
+/** One element, everything closed that was opened, nothing left over, no attribute twice, and
+ *  no DTD. */
 export function isWellFormed(xml: string): boolean {
   const open: string[] = [];
   let [roots, end] = [0, 0];
-  const token = /<!--[^]*?-->|<\?[^]*?\?>|<!\[CDATA\[[^]*?\]\]>|<(\/?)([\w:.-]+)((?:\s+[\w:.-]+\s*=\s*(?:"[^"<]*"|'[^'<]*'))*)\s*(\/?)>/g;
-  for (const m of xml.matchAll(token)) {
+  for (const m of xml.matchAll(TOKEN)) {
     const between = xml.slice(end, m.index);
-    if (/[<]/.test(between) || /&(?!(?:\w+|#\d+|#x[\da-f]+);)/i.test(between) || (open.length === 0 && between.trim().replace("\ufeff", ""))) return false;
+    if (between.includes("<") || STRAY.test(between) || (open.length === 0 && between.trim().replace("\ufeff", ""))) return false;
     end = m.index + m[0].length;
-    const [, closing, name, , empty] = m;
-    if (name === undefined) continue;
-    if (closing) {
-      if (open.pop() !== name) return false;
-    } else {
-      if (open.length === 0 && ++roots > 1) return false;
-      if (!empty) open.push(name);
+    const [, closing, name, attributes, empty] = m;
+    if (name === undefined) {
+      if (open.length === 0 && m[0].startsWith("<![CDATA[")) return false;
+      continue;
     }
+    if (closing) {
+      if (attributes || empty || open.pop() !== name) return false;
+      continue;
+    }
+    if (open.length === 0 && ++roots > 1) return false;
+    const names = [...attributes!.matchAll(/([^\s=]+)\s*=\s*("[^"]*"|'[^']*')/g)];
+    if (new Set(names.map((a) => a[1])).size < names.length || names.some((a) => STRAY.test(a[2]!))) return false;
+    if (!empty) open.push(name);
   }
   return roots === 1 && open.length === 0 && xml.slice(end).trim() === "";
 }
@@ -52,8 +63,8 @@ export class PartWriter {
   constructor(
     private readonly files: Record<string, string | Uint8Array>,
     private readonly overrides: [string, string][],
-    /** Names that the exporter uses itself. */
-    private readonly reserved: ReadonlySet<string>,
+    /** Whether the exporter uses this name itself. */
+    private readonly reserved: (path: string) => boolean,
   ) {}
 
   /** Returns where it is now, or undefined if it can't be written. */
@@ -64,9 +75,10 @@ export class PartWriter {
     const path = this.free(part.path);
     // What is in it is nobody's business here, but a part that isn't XML makes Word refuse
     // the whole file.
-    if (part.text !== undefined && !isWellFormed(part.text)) return undefined;
+    const content = part.text ?? base64ToBytes(part.base64 ?? "");
+    if (/xml$/i.test(part.contentType) && !isWellFormed(typeof content === "string" ? content : strFromU8(content))) return undefined;
     this.written.set(part, path);
-    this.files[path] = part.text ?? base64ToBytes(part.base64 ?? "");
+    this.files[path] = content;
     this.overrides.push([`/${path}`, part.contentType]);
     const rels: string[] = [];
     for (const [id, child] of Object.entries(part.parts ?? {})) {
@@ -85,7 +97,7 @@ export class PartWriter {
     const dot = path.lastIndexOf(".");
     for (let i = 0; ; i++) {
       const name = i === 0 ? path : `${path.slice(0, dot)}_${i}${path.slice(dot)}`;
-      if (!(name in this.files) && !this.reserved.has(name)) return name;
+      if (!(name in this.files) && !this.reserved(name)) return name;
     }
   }
 }
@@ -95,7 +107,8 @@ const esc = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;"
 export const OWN_PARTS: ReadonlySet<string> = new Set(["document", "styles", "numbering", "settings", "footnotes", "endnotes", "comments", "commentsExtended"].map((n) => `word/${n}.xml`));
 
 /** A chart or the like, as the paragraph it was in. */
-export function objectXml(data: unknown, rels: RelManager, writer: PartWriter): string | undefined {
+export function objectXml(data: unknown, { rels, parts: writer, nextId, seenDrawingIds }: { rels: RelManager; parts?: PartWriter; nextId: () => number; seenDrawingIds: Set<string> }): string | undefined {
+  if (!writer) return undefined;
   const o = data as CarriedObject;
   let xml = typeof o?.xml === "string" ? clean(o.xml, "w:drawing", ROOT) : undefined;
   if (!xml) return undefined;
@@ -109,6 +122,9 @@ export function objectXml(data: unknown, rels: RelManager, writer: PartWriter): 
   let missing = false;
   xml = xml.replace(/(\br:[A-Za-z]+=")([^"]*)(")/g, (_, a: string, id: string, b: string) => ((missing ||= !ids.has(id)), a + (ids.get(id) ?? "") + b));
   if (missing) return undefined;
+  // Each drawing in a document has a number of its own, also after it was copied.
+  xml = xml.replace(/(<wp:docPr\b[^>]*?\sid=")[^"]*(")/g, (_, a: string, b: string) => a + nextId() + b);
+  xml = xml.replace(/ wp14:anchorId="([^"]*)"/g, (all, id: string) => (seenDrawingIds.has(id) ? "" : (seenDrawingIds.add(id), all)));
   const jc = o.align === "center" || o.align === "right" ? `<w:pPr><w:jc w:val="${o.align}"/></w:pPr>` : "";
   return `<w:p>${jc}<w:r>${xml}</w:r></w:p>`;
 }

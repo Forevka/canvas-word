@@ -145,7 +145,7 @@ export interface IRRunProps {
    *  highlight inherited from a character style), or absent (inherit). The `null`
    *  flows through mergeRun/mergeProps to override an inherited color. */
   /** w:shd of the text, where it has no highlight. */
-  shading?: string;
+  shading?: string | null;
   highlight?: string | null;
   /** w:vertAlign w:val — "superscript" | "subscript" | "baseline". */
   vertAlign?: string;

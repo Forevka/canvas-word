@@ -1420,9 +1420,12 @@ function applyRunProps(style: Partial<CharStyle>, props: IRRunProps): void {
     const hex = HIGHLIGHT_HEX[props.highlight];
     if (hex) style.highlightColor = hex;
   } else if (props.shading) style.highlightColor = props.shading;
+  else if (props.shading === null) style.highlightCleared = true;
   if (props.vertAlign === "superscript") style.verticalAlign = "super";
   else if (props.vertAlign === "subscript") style.verticalAlign = "sub";
-  if (props.vanish) style.hidden = true; // preserved, never displayed (see CharStyle.hidden)
+  // Preserved, never displayed (see CharStyle.hidden). An explicit OFF is kept as well: it
+  // may be what makes the text visible, against a style or the document's defaults.
+  if (props.vanish !== undefined) style.hidden = props.vanish;
   if (props.caps !== undefined) style.caps = props.caps; // w:caps — all-caps display
   if (props.smallCaps !== undefined) style.smallCaps = props.smallCaps; // w:smallCaps — small capitals
   if (props.rtl !== undefined) style.rtl = props.rtl; // explicit w:rtl="0" clears inherited RTL

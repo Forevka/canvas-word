@@ -83,7 +83,7 @@ export function decodeRunProps(rPr: XmlNode): IRRunProps {
   else if (highlight) props.highlight = highlight;
   // Shading of text looks like a highlight, and is one here.
   const shading = props.highlight === undefined ? decodeShdFill(bag.get("w:shd")) : undefined;
-  if (shading) props.shading = shading;
+  if (shading !== undefined) props.shading = shading; // null: none, whatever the style says
   const vertAlign = bagVal(bag, "w:vertAlign");
   if (vertAlign) props.vertAlign = vertAlign;
   const vanish = onOff(bag.get("w:vanish"));

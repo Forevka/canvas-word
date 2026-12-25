@@ -5,7 +5,7 @@
 import type { Block, BandContainer, Paragraph, SectionProps } from "@cw/shared";
 import { markImportedTocEntries } from "@cw/shared";
 import type { Carried } from "@cw/shared";
-import { carry, CARRY, readParts } from "./carry";
+import { carry, CARRY, PartReader, readParts } from "./carry";
 import { findMainDocumentPart } from "./contentTypes";
 import { parseDocumentXml, parseEndnotesXml, parseFootnotesXml, parseHeaderFooterXml } from "./documentParser";
 import { buildStylesheet, buildTableStyles, createMapper, mapSdts, type LinkResolver, type Mapper } from "./mapToModel";
@@ -91,9 +91,10 @@ export function runImport(
     refPgSize,
     { lineNumbering: ir.section?.lineNumbering, pageNumberStart: ir.section?.pageNumberStart },
   );
+  const partReader = new PartReader(archive);
   const mediaStores: MediaStore[] = [];
   const mediaFor = (partRels: Relationships): MediaStore => {
-    const store = createMediaStore(archive, partRels, warnings, collector);
+    const store = createMediaStore(archive, partRels, warnings, collector, partReader);
     mediaStores.push(store);
     return store;
   };
@@ -208,8 +209,10 @@ export function runImport(
   if (settings.compatSettings) doc.compatSettings = settings.compatSettings;
   if (settings.docId) doc.docId = settings.docId;
   if (settings.carried) doc.carried = settings.carried;
-  const parts = readParts(archive, rels);
+  partReader.dropped = false; // a drawing's warning is given where it stands
+  const parts = readParts(archive, rels, partReader);
   if (parts.length > 0) doc.parts = parts;
+  if (partReader.dropped) warnings.add("parts-dropped", "Some of the document's properties or custom XML could not be kept, because they are too large or refer to something that is missing.");
 
   return {
     doc,

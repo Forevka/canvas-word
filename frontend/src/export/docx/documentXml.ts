@@ -704,7 +704,7 @@ export function blockXml(block: Block, ctx: PartCtx): string {
  *  is explicit rather than silent. */
 function customBlockXml(block: CustomBlock, ctx: PartCtx): string {
   if (block.customType === CARRIED_OBJECT) {
-    const xml = ctx.parts && objectXml(block.data, ctx.rels, ctx.parts);
+    const xml = ctx.parts && objectXml(block.data, ctx);
     if (xml) return xml;
     ctx.warn("object-dropped", "a chart or diagram");
     return el("w:p");
@@ -1347,7 +1347,7 @@ export function sectPrXml(
   if (s.pageBorders) c.push(pgBordersXml(s.pageBorders));
   const carried = carriedXml(s.carried, "sectPr");
   const numbers = carried.findIndex((x) => x.startsWith("<w:pgNumType"));
-  if (s.pageNumberStart !== undefined && numbers >= 0) carried[numbers] = carried[numbers]!.replace("<w:pgNumType", `<w:pgNumType w:start="${Math.round(s.pageNumberStart)}"`);
+  if (s.pageNumberStart !== undefined && numbers >= 0) carried[numbers] = carried[numbers]!.replace(/ w:start="[^"]*"/, "").replace("<w:pgNumType", `<w:pgNumType w:start="${Math.round(s.pageNumberStart)}"`);
   else if (s.pageNumberStart !== undefined) c.push(el("w:pgNumType", { "w:start": s.pageNumberStart }));
   c.push(...carried);
   if (s.lineNumbering) c.push(lnNumTypeXml(s.lineNumbering));

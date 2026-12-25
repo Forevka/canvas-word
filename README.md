@@ -278,8 +278,9 @@ heading, table cell, page) and can read the document; pictures and shapes have
 alternative text; everything can be reached and left by keyboard. *Not yet
 tested by people who use NVDA, JAWS or VoiceOver every day.*
 
-**Fidelity** — what the editor doesn't understand in a Word file, such as a chart,
-is kept and written back. [FIDELITY.md](./docs/FIDELITY.md) says how much of a
+**Fidelity** — much of what the editor doesn't understand in a Word file, such as a
+chart, is kept and written back ([what exactly](./docs/OOXML_COVERAGE.md), marked 📦).
+[FIDELITY.md](./docs/FIDELITY.md) says how much of a
 file survives, and CI holds it.
 
 **Track changes & comments** — a three-way mode switch (Editing / Suggesting /

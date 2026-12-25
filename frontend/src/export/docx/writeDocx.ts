@@ -80,9 +80,19 @@ export function writeDocx(
   };
 
   const sdts = doc.sdts ?? {};
-  const carriedParts = new PartWriter(parts, overrides, OWN_PARTS);
   const bodyRels = new RelManager();
-  const bodyMedia = new MediaManager(images);
+  // Pictures of the body, of each header, and those that came with a chart share one folder.
+  const placed = new Set<string>();
+  const place = (path: (n: number) => string): string => {
+    for (let n = 1; ; n++) {
+      const name = `word/${path(n)}`;
+      if (name in parts || placed.has(name)) continue;
+      placed.add(name);
+      return path(n);
+    }
+  };
+  const bodyMedia = new MediaManager(images, place);
+  const carriedParts = new PartWriter(parts, overrides, (path) => OWN_PARTS.has(path) || placed.has(path));
   // Shared across body + all header/footer parts — paraIds/drawing ids are unique per document.
   const seenParaIds = new Set<string>();
   const seenDrawingIds = new Set<string>();
@@ -109,7 +119,7 @@ export function writeDocx(
     const idx = ++bandCounter;
     const file = `${kind}${idx}.xml`;
     const bandRels = new RelManager();
-    const bandMedia = new MediaManager(images);
+    const bandMedia = new MediaManager(images, place);
     const bandCtx: PartCtx = {
       rels: bandRels,
       media: bandMedia,

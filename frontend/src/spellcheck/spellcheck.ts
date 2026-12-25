@@ -227,9 +227,18 @@ export function createSpelling(deps: SpellingDeps): Spelling {
       deps.repaint();
     },
     async addWord(word) {
-      ignored.add(key(word));
+      const k = key(word);
+      const already = ignored.has(k);
+      ignored.add(k);
       deps.repaint();
-      await options?.addWord?.(word.text.replaceAll("’", "'"), word.language);
+      try {
+        await options?.addWord?.(word.text.replaceAll("’", "'"), word.language);
+      } catch (err) {
+        // Marked again, so that it can be tried again.
+        if (!already) ignored.delete(k);
+        deps.repaint();
+        console.warn("[canvas-word] the word could not be added to the dictionary", err);
+      }
     },
     destroy: forget,
   };

@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   underlined, and a right-click offers corrections, "Ignore All" and "Add to Dictionary". Only words on pages in view are
   asked about. `@forevka/wordcanvas/spellcheck` has `localSpellcheck()`, which checks in the browser with Hunspell
   dictionaries from your own server, so no text leaves the page.
-- **Files from Word lose much less.** What the editor doesn't understand is kept and written back: charts and SmartArt
+- **Files from Word lose much less.** Much of what the editor doesn't understand is kept and written back: charts and SmartArt
   (shown as a labelled box), document properties, custom XML with content controls bound to it, the theme, list levels
   that restart or are tied to a style, floating tables, page grids and vertical alignment, and how styles are listed.
   [`docs/FIDELITY.md`](docs/FIDELITY.md) says how much of a file survives, and CI holds it.
@@ -59,6 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - **Different headers and footers on even pages** work with files from Word. The setting was read and written under a
   wrong name, so Word ignored ours and we ignored Word's.
+- A picture in a header can't be replaced by one from the text any more when a file is saved.
 - Footnotes and endnotes have their number when the file is opened in Word.
 - Bold and italic Arabic and Hebrew text is bold and italic in Word.
 - A highlight in a colour that Word's highlighter doesn't have is no longer lost, but written as shading. Shading of

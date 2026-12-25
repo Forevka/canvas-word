@@ -96,6 +96,18 @@ describe("marks on a page", () => {
     expect(addWord).toHaveBeenCalledWith("xbad", "en-US");
     expect(s.marks(page(placed(text)))).toEqual([]);
   });
+  it("marks a word again that couldn't be added", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { s } = make({ addWord: () => Promise.reject(new Error("offline")) });
+    s.marks(page(placed(text)));
+    await settle();
+    const adding = s.addWord(s.at("p", 6)!);
+    expect(s.at("p", 6)).toBeNull();
+    await adding;
+    expect(s.at("p", 6)?.text).toBe("xbad");
+    expect(warn).toHaveBeenCalledOnce();
+    warn.mockRestore();
+  });
   it("keeps going when the source fails, without asking again at every paint", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const check = vi.fn(() => Promise.reject(new Error("down")));

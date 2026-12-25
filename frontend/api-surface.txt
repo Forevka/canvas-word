@@ -882,6 +882,7 @@
 ./query interface GetPagesOptions.fontRegistry?
 ./query interface ImageBlock
 ./query interface ImageBlock.align
+./query interface ImageBlock.alt?
 ./query interface ImageBlock.heightPx
 ./query interface ImageBlock.id
 ./query interface ImageBlock.kind

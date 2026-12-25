@@ -6,7 +6,7 @@ import { carriedXml } from "./carry";
 import type { CellBorders, CharStyle, ParaStyle, TableCond, TableCondProps, TableStyle, TabStop } from "@cw/shared";
 import { multiplierToLine, pxToHalfPoints, pxToTwips } from "../units";
 import { borderEdgeXml, HIGHLIGHT_NAME, hexColor as hex, JC, TAB_LEADER, TAB_VAL } from "./mappings";
-import { orderChildren, PPR_ORDER, RPR_ORDER, TBLPR_ORDER } from "./schemaOrder";
+import { orderChildren, PPR_ORDER, RPR_ORDER, STYLE_ORDER, TBLPR_ORDER } from "./schemaOrder";
 import { el } from "./xmlWrite";
 
 /** w:u attributes for a run: the line style (w:val) + optional color. underline
@@ -100,7 +100,7 @@ export function runPropsXml(s: CharStyle): string {
   // striking character style survives re-import instead of the style's strike returning
   // via toggle XOR (issue #155); undefined stays absent.
   children.push(el("w:strike", { "w:val": s.strikethrough ? "1" : "0" }));
-  if (s.hidden) children.push(el("w:vanish", { "w:val": "1" })); // preserved hidden text
+  if (s.hidden !== undefined) children.push(el("w:vanish", { "w:val": s.hidden ? "1" : "0" })); // preserved hidden text
 
   children.push(el("w:color", { "w:val": hex(s.color) }));
   children.push(el("w:sz", { "w:val": pxToHalfPoints(s.fontSizePx) }));
@@ -113,7 +113,8 @@ export function runPropsXml(s: CharStyle): string {
     children.push(name ? el("w:highlight", { "w:val": name }) : shdFillXml(s.highlightColor));
   } else if (s.highlightCleared) {
     // Explicit clear (issue #155) — beats a highlight the run's w:rStyle carries.
-    children.push(el("w:highlight", { "w:val": "none" }));
+    // The style may have it as shading, which that doesn't clear.
+    children.push(el("w:highlight", { "w:val": "none" }), shdClearXml());
   }
   if (s.verticalAlign) children.push(el("w:vertAlign", { "w:val": s.verticalAlign === "super" ? "superscript" : "subscript" }));
   children.push(...runEffectsXml(s));
@@ -323,15 +324,15 @@ export function tableStyleXml(style: TableStyle): string {
   const tblPr = tblPrKids.length > 0 ? el("w:tblPr", undefined, orderChildren(tblPrKids, TBLPR_ORDER).join("")) : "";
   const conds = (Object.entries(style.conds) as [TableCond, TableCondProps][])
     .filter(([c]) => c !== "wholeTable")
-    .map(([c, p]) => tblStylePrXml(c, p))
-    .join("");
-  const body =
-    el("w:name", { "w:val": style.name }) +
-    (style.basedOn ? el("w:basedOn", { "w:val": style.basedOn }) : "") +
-    carriedXml(style.carried, "style").join("") +
-    partialPPrXml(base.para ?? {}) +
-    partialRPrXml(base.char ?? {}) +
-    tblPr +
-    conds;
-  return el("w:style", { "w:type": "table", "w:styleId": style.id }, body);
+    .map(([c, p]) => tblStylePrXml(c, p));
+  const body = [
+    el("w:name", { "w:val": style.name }),
+    style.basedOn ? el("w:basedOn", { "w:val": style.basedOn }) : "",
+    ...carriedXml(style.carried, "style"),
+    partialPPrXml(base.para ?? {}),
+    partialRPrXml(base.char ?? {}),
+    tblPr,
+    ...conds,
+  ].filter((x) => x !== "");
+  return el("w:style", { "w:type": "table", "w:styleId": style.id }, orderChildren(body, STYLE_ORDER).join(""));
 }

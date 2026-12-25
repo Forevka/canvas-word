@@ -1,5 +1,5 @@
-import { blankDocument, CARRIED_OBJECT, type CarriedObject, type CustomBlock, type Document } from "@cw/shared";
-import { strFromU8, unzipSync } from "fflate";
+import { mergeDocuments, blankDocument, CARRIED_OBJECT, type CarriedObject, type CustomBlock, type Document } from "@cw/shared";
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { describe, expect, it } from "vitest";
 import { CORPUS } from "../../fidelity/corpus";
 import { runImport } from "../../import/docx/pipeline";
@@ -46,6 +46,78 @@ describe("what the editor doesn't understand", () => {
     expect((await save(doc)).text("word/document.xml")).toContain('<w:b w:val="1"/><w:bCs w:val="1"/>');
   });
 
+  it("a chart whose prefix is declared for the whole document is kept too", async () => {
+    const files = unzipSync(CORPUS[Object.keys(CORPUS).find((k) => k.startsWith("figures"))!]!());
+    let xml = strFromU8(files["word/document.xml"]!);
+    const declared = / xmlns:c="[^"]*"/.exec(xml)![0];
+    xml = xml.replaceAll(declared, "").replace("<w:document", `<w:document${declared}`);
+    const { doc } = runImport(zipSync({ ...files, "word/document.xml": strToU8(xml) }));
+    expect(doc.blocks.find(isObject)!.data).toMatchObject({ label: "Chart" });
+    const out = (await save(doc)).text("word/document.xml");
+    expect(out).toContain("<c:chart");
+    expect(out.slice(0, out.indexOf("<c:chart"))).toContain(declared.trim());
+  });
+
+  it("every drawing has a number of its own, also a copied chart", async () => {
+    const { doc, media } = open("figures");
+    const chart = doc.blocks.find(isObject)!;
+    const res = await runExport({ ...doc, blocks: [...doc.blocks, { ...chart, id: "copy" }] }, "docx", Object.fromEntries(media.map((m) => [m.src, m.bytes])));
+    const xml = strFromU8(unzipSync(res.bytes)["word/document.xml"]!);
+    const ids = [...xml.matchAll(/<wp:docPr\b[^>]*?\sid="(\d+)"/g)].map((m) => m[1]);
+    expect(ids).toHaveLength(3);
+    expect(new Set(ids).size).toBe(3);
+  });
+
+  it("a picture of the text doesn't replace one that belongs to a chart", async () => {
+    const { doc, media } = open("figures");
+    const chart = doc.blocks.find(isObject)!;
+    const data = structuredClone(chart.data) as CarriedObject;
+    const part = Object.values(data.parts)[0]!;
+    part.parts = { ...part.parts, rIdPic: { path: "word/media/image1.png", contentType: "image/png", relType: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image", base64: "AQIDBA==" } };
+    const res = await runExport({ ...doc, blocks: [doc.blocks.find((b) => b.kind === "image")!, { ...chart, data }] }, "docx", Object.fromEntries(media.map((m) => [m.src, m.bytes])));
+    const pictures = Object.entries(unzipSync(res.bytes)).filter(([f]) => f.startsWith("word/media/")).map(([, d]) => d.byteLength);
+    expect(pictures).toHaveLength(2);
+    expect(pictures).toContain(4);
+  });
+
+  it("the limit is for the whole file, and what is left out takes no room", () => {
+    const files = unzipSync(CORPUS[Object.keys(CORPUS).find((k) => k.startsWith("form"))!]!());
+    const big = strToU8(`<x>${"a".repeat(3_000_000)}</x>`);
+    const { doc, warnings } = runImport(zipSync({ ...files, "docProps/app.xml": big }));
+    expect(warnings.map((w) => w.code)).toContain("parts-dropped");
+    expect(doc.parts!.map((p) => p.path)).toEqual(expect.arrayContaining(["docProps/core.xml", "customXml/item1.xml"]));
+    expect(doc.parts!.map((p) => p.path)).not.toContain("docProps/app.xml");
+  });
+
+  it("survives putting another document at the end", () => {
+    const { doc } = open("form");
+    const both = mergeDocuments(doc, blankDocument()).doc;
+    expect(both.parts).toEqual(doc.parts);
+    expect(both.carried).toEqual(doc.carried);
+    expect(both.stylesheet?.carried).toEqual(doc.stylesheet?.carried);
+
+    // What the first document's pages had stays with them.
+    const centred = { ...blankDocument().section, carried: { "w:vAlign": '<w:vAlign w:val="center"/>' } };
+    const pages = mergeDocuments({ ...blankDocument(), section: centred }, blankDocument()).doc;
+    expect(JSON.stringify(pages.blocks)).toContain("w:vAlign");
+  });
+
+  it("a page number to start from is written once", async () => {
+    const section = { ...blankDocument().section, pageNumberStart: 3, carried: { "w:pgNumType": '<w:pgNumType w:fmt="lowerRoman" w:start="9"/>' } };
+    expect((await save({ ...blankDocument(), section })).text("word/document.xml")).toContain('<w:pgNumType w:start="3" w:fmt="lowerRoman"/>');
+  });
+
+  it("text that is made visible, or loses its shading, against its style stays so", async () => {
+    const files = unzipSync(CORPUS[Object.keys(CORPUS).find((k) => k.startsWith("text"))!]!());
+    const xml = strFromU8(files["word/document.xml"]!).replace("<w:body>", '<w:body><w:p><w:r><w:rPr><w:vanish w:val="0"/><w:shd w:val="clear" w:color="auto" w:fill="auto"/></w:rPr><w:t>seen</w:t></w:r></w:p>');
+    const { doc } = runImport(zipSync({ ...files, "word/document.xml": strToU8(xml) }));
+    const first = doc.blocks[0]!;
+    expect(first.kind === "paragraph" && first.runs[0]!.style).toMatchObject({ hidden: false, highlightCleared: true });
+    const run = /<w:r>(?:(?!<\/w:r>).)*seen/s.exec((await save(doc)).text("word/document.xml"))![0];
+    expect(run).toContain('<w:vanish w:val="0"/>');
+    expect(run).toMatch(/<w:shd [^>]*w:fill="auto"/);
+  });
+
   it("follows a paragraph that is edited, but only where it makes sense", async () => {
     const { doc } = open("brochure");
     const framed = doc.blocks.find((b) => b.kind === "paragraph" && b.style.carried)!;
@@ -77,9 +149,16 @@ describe("a document that somebody has tampered with", () => {
     }
   });
 
+  it("is checked in either form", async () => {
+    const part = { path: "customXml/item1.xml", contentType: "application/xml", relType: "x", base64: "PGE=" };
+    const { files, warnings } = await save({ ...blankDocument(), parts: [part] });
+    expect(files["customXml/item1.xml"]).toBeUndefined();
+    expect(warnings).toContain("part-dropped");
+  });
+
   it("is told apart from XML that is only unusual", () => {
-    for (const ok of ['<?xml version="1.0"?>\n<a:b c="1 > 0" d=\'x\'><!-- < --><e/>&amp; &#233;<![CDATA[<x>]]></a:b>\n', "\ufeff<a/>"]) expect(isWellFormed(ok), ok).toBe(true);
-    for (const bad of ["", "text", "<a", "<a>", "<a></b>", "<a/><b/>", "<a>&</a>", "<a b=c/>", '<!DOCTYPE a [<!ENTITY x "y">]><a>&x;</a>', "<a/>rest"]) expect(isWellFormed(bad), bad).toBe(false);
+    for (const ok of ['<?xml version="1.0"?>\n<a:b c="1 > 0" d=\'x\'><!-- < --><e/>&amp; &#233;<![CDATA[<x>]]></a:b>\n', "\ufeff<a/>", "<größe é='1'/>"]) expect(isWellFormed(ok), ok).toBe(true);
+    for (const bad of ["", "text", "<a", "<a>", "<a></b>", "<a/><b/>", "<a>&</a>", "<a b=c/>", '<!DOCTYPE a [<!ENTITY x "y">]><a>&x;</a>', "<a/>rest", '<a b="&nope;"/>', '<a b="1" b="2"/>', "<!-- a -- b --><a/>", "<1a/>", "</a>"]) expect(isWellFormed(bad), bad).toBe(false);
   });
 
   it("loses an object whose parts are missing, not the whole file", async () => {

@@ -23,8 +23,11 @@ const text = async (url: string): Promise<string> => {
 };
 
 const load = ({ aff, dic }: ToSpellWorker["dictionary"]): Promise<Speller> => {
-  let speller = loaded.get(dic);
-  if (!speller) loaded.set(dic, (speller = Promise.all([text(aff), text(dic)]).then(([a, d]) => nspell(a, d))));
+  const before = loaded.get(dic);
+  if (before) return before;
+  const speller = Promise.all([text(aff), text(dic)]).then(([a, d]) => nspell(a, d));
+  loaded.set(dic, speller);
+  speller.catch(() => loaded.delete(dic)); // the next question tries again
   return speller;
 };
 

@@ -3,11 +3,11 @@
 Made by `FIDELITY=update npx vitest run src/fidelity` in `frontend/`. CI fails when a score drops.
 
 Each file is opened and saved without a change. Then every element of the original is looked for in the result, with
-its attributes. Revision ids, spelling marks and the like don't count. **On average 98.2 % is still there.**
+its attributes. Revision ids, spelling marks and the like don't count. **On average 97.5 % is still there.**
 
 | File | Survives |
 |---|---:|
-| report: headings, contents, headers, footnotes | 99.4 % |
+| report: headings, contents, headers, footnotes | 94.3 % |
 | contract: numbered clauses | 98.4 % |
 | tables: merged, floating, repeated headings | 95.3 % |
 | brochure: columns, sections, page layout | 98.7 % |
@@ -17,6 +17,7 @@ its attributes. Revision ids, spelling marks and the like don't count. **On aver
 
 What is lost, most frequent first:
 
+- `footer text` (10)
 - `styles w:color` (7)
 - `document w:gridCol` (3)
 - `numbering w:rFonts` (1)

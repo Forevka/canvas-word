@@ -41,13 +41,13 @@ export function createMediaStore(
   rels: Relationships,
   warnings: WarningSink,
   collect?: MediaCollector,
+  reader: PartReader = new PartReader(archive),
 ): MediaStore {
   const byTarget = new Map<string, string | undefined>(); // same image referenced twice → one URL
   const created: string[] = [];
 
   return {
     partsFor(xml) {
-      const reader = new PartReader(archive);
       const parts: Record<string, CarriedPart> = {};
       for (const [, id] of xml.matchAll(/\br:[a-z]+="([^"]+)"/gi)) {
         const rel = rels.get(id!);

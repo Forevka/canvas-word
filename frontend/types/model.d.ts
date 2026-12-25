@@ -122,6 +122,8 @@ export interface ImageBlock {
   kind: "image";
   id: string;
   revision: number;
+  /** Alternative text: what it shows, for people who can't see it. */
+  alt?: string;
   /** Image URL — use data: URLs for portable documents. */
   src: string;
   /** Content address of the bytes (sha256 hex), when registered. */
@@ -202,6 +204,8 @@ export interface ShapeBlock {
   kind: "shape";
   id: string;
   revision: number;
+  /** Alternative text: what it shows, for people who can't see it. */
+  alt?: string;
   /** The vector geometry drawn inside the box (a:prstGeom@prst), or a freeform
    *  path when `custom` is present (a:custGeom); `adjust` carries the raw a:avLst
    *  guide values (name → number) for parametric presets. */
