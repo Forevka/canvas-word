@@ -11,9 +11,9 @@
 //   // `code` is a ready-to-save .ts module exporting buildDocument(): Document
 //   // `uncovered` lists any model fields the fluent API cannot yet express.
 
-import type { Document } from "./model";
+import type { Document } from "./model.js";
 
-export type { Document } from "./model";
+export type { Document } from "./model.js";
 
 /** A model field the emitted code could not reproduce through the fluent API,
  *  recorded (never silently dropped) so it becomes a backlog item for growing the

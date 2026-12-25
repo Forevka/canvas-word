@@ -4770,10 +4770,15 @@ if (toolbar) {
   };
   const applyFitWidth = (): void => {
     const z = fitWidthZoom();
-    if (Math.abs(z - editor.getZoom()) < 0.005) return;
+    const before = editor.getZoom();
+    if (Math.abs(z - before) < 0.005) return;
+    // Hold the top of the view, not its middle as a manual zoom does. Side panels that fold
+    // away while the editor opens would otherwise scroll the first lines out of sight.
+    const top = app.scrollTop;
     applyingFit = true;
     editor.setZoom(z);
     applyingFit = false;
+    app.scrollTop = (top * editor.getZoom()) / before;
   };
 
   // Container-width-driven compact ribbon: when the EDITOR itself is narrow (not

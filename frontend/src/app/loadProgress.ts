@@ -11,8 +11,8 @@ export interface LoadProgress {
   phase: "bundle" | "fonts" | "ready";
   /** Overall startup progress, 0..1, monotonic. Drive a progress bar with this. */
   percent: number;
-  /** Bytes fetched / total for the current measurable phase (fonts). Both 0 when
-   *  the phase is indeterminate (bundle). Informational. */
+  /** Font files fetched / total in the "fonts" phase, both 0 while there is nothing to
+   *  count. Informational: use `percent` for a progress bar. */
   loaded: number;
   total: number;
 }

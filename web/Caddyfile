@@ -26,7 +26,7 @@
 	}
 	header @revalidate Cache-Control "no-cache"
 
-	# Backend surface (see backend/src/server.ts): document/media CRUD, the
+	# Backend surface (see backend/src/app.ts): document/media CRUD, the
 	# /ws collaboration socket, the admin API (+ webhooks), upload, and the
 	# OpenAPI/Swagger docs. reverse_proxy auto-handles the /ws upgrade.
 	@api path /docs /docs/* /media /media/* /ws /ws/* /admin /admin/* /upload /openapi.json /swagger /swagger/*

@@ -22,6 +22,8 @@ export async function parseAndStore(
   filename: string | undefined,
   store: ChangeStore,
   user?: UserInfo,
+  /** Told about each image the namespace did not have yet. */
+  onStored?: (hash: string, bytes: number) => void,
 ): Promise<UploadResult> {
   const result = runImport(bytes, undefined, { collectMediaBytes: true });
 
@@ -29,7 +31,7 @@ export async function parseAndStore(
   const srcToMediaId = new Map<string, string>();
   for (const m of result.media) {
     const hash = await mediaIdForBytes(m.bytes);
-    await store.putMedia({ hash, mime: m.mime, bytes: m.bytes });
+    if (await store.putMedia({ hash, mime: m.mime, bytes: m.bytes })) onStored?.(hash, m.bytes.byteLength);
     srcToMediaId.set(m.src, hash);
   }
   // Rewrite blocks: synthetic src -> mediaId; serialize then drops the src.

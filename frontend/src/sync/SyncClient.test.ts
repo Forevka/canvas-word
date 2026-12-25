@@ -1,6 +1,6 @@
 // The connection state machine, against a scripted socket and a fake clock. Whether
 // collaborators converge is tested with real ones: backend/integration.
-import { WS_CLOSE, type Change, type Document, type Op, type Paragraph, type ReviewLayer } from "@cw/shared";
+import { PROTOCOL_VERSION, WS_CLOSE, type Change, type Document, type Op, type Paragraph, type ReviewLayer } from "@cw/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { onlineBadge } from "./onlineBadge";
 import { SyncClient, type ConnectionStatus, type SyncClientOptions, type SyncEditor } from "./SyncClient";
@@ -219,6 +219,16 @@ describe("being refused", () => {
     ws.deliver({ type: "error", code: 403, message: "no", changeId: (ws.of("submit")[0]!.change as Change).id });
     expect(client.status()).toEqual({ state: "failed", pending: 1 });
     expect(refused).toEqual([403]);
+  });
+
+  it("states its version, and stops if it is too old for the server", async () => {
+    start();
+    const ws = await admit();
+    expect(ws.of("hello")[0]!.protocol).toBe(PROTOCOL_VERSION);
+    ws.close(WS_CLOSE.UpgradeRequired);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(client.status().state).toBe("failed");
+    expect(FakeWS.all).toHaveLength(1);
   });
 
   it("retries an edit the server failed to store", async () => {

@@ -5,11 +5,11 @@
 import type { IncomingHttpHeaders } from "node:http";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { UserInfo } from "@cw/shared";
-import { verifyToken as verifyAdminToken } from "../admin/auth";
+import type { AdminAuth } from "../admin/auth";
 import { headerStr } from "../http/headers";
 import { DEFAULT_NAMESPACE, type ChangeStore } from "../store/ChangeStore";
 import { hashToken } from "./apiToken";
-import { verifyExportLink } from "./exportLink";
+import type { ExportLinks } from "./exportLink";
 
 /** What a user may do with a document. Each role includes the ones before it. */
 export type Role = "read" | "comment" | "write";
@@ -35,10 +35,19 @@ export interface Credential {
   token: string | null;
   docId: string | null;
   headers: IncomingHttpHeaders;
+  /** What was asked for: the HTTP method and URL, or GET /ws?doc=… for a socket. */
+  method: string;
+  url: string;
 }
 
 /** Decide what a credential grants; null means it is not valid. */
 export type Authorize = (credential: Credential) => Promise<Principal | null> | Principal | null;
+
+/** Has the last word on every valid credential, API keys and admin tokens included: pass
+ *  the principal on, lessen it, or return null to refuse. Runs for each request, and for
+ *  each token a socket presents. To answer something other than 401, throw an error with
+ *  a `statusCode`, such as 429. */
+export type Restrict = (principal: Principal, credential: Credential) => Promise<Principal | null> | Principal | null;
 
 /** What everyone may do on an AUTH_MODE=open server. */
 export const OPEN: Principal = { namespace: DEFAULT_NAMESPACE, role: "write", docId: "*", open: true };
@@ -61,10 +70,14 @@ declare module "fastify" {
 }
 
 export class Access {
-  /** @param authorize null for an open server. */
+  /** @param authorize null for an open server.
+   *  @param admin null for a server without a dashboard. */
   constructor(
     private readonly store: ChangeStore,
     private readonly authorize: Authorize | null,
+    private readonly admin: AdminAuth | null,
+    private readonly links: ExportLinks,
+    private readonly restrict: Restrict = (p) => p,
   ) {}
 
   get isOpen(): boolean {
@@ -79,25 +92,47 @@ export class Access {
       const namespace = await this.store.verifyApiToken(hashToken(c.token));
       return namespace === null ? null : { namespace, role: "write", docId: "*" };
     }
-    return verifyAdminToken(c.token) ? { namespace: namespaceHeader(c.headers), role: "write", docId: "*" } : null;
+    return this.admin?.verifyToken(c.token) ? { namespace: namespaceHeader(c.headers), role: "write", docId: "*" } : null;
   }
 
-  resolveBackend(req: FastifyRequest): Promise<Principal | null> {
-    return this.backend({ token: requestToken(req.headers), docId: null, headers: req.headers });
+  /** The dashboard admin behind a request, from the Authorization header only. */
+  isAdmin(req: FastifyRequest): boolean {
+    const token = /^Bearer\s+(.+)$/i.exec(headerStr(req.headers["authorization"])?.trim() ?? "")?.[1];
+    return token !== undefined && !!this.admin?.verifyToken(token);
+  }
+
+  private credential(req: FastifyRequest, docId: string | null): Credential {
+    return { token: requestToken(req.headers), docId, headers: req.headers, method: req.method, url: req.url };
+  }
+
+  /** A server-side credential, or null. `orPublic` lets a request without a valid one act
+   *  as on an open server; the host's restriction applies to it all the same. */
+  async resolveBackend(req: FastifyRequest, orPublic = false): Promise<Principal | null> {
+    const c = this.credential(req, null);
+    const p = (await this.backend(c)) ?? (orPublic ? { ...OPEN } : null);
+    return p && this.restrict(p, c);
   }
 
   /** Resolve any credential; null if it is not valid. */
   async resolve(c: Credential): Promise<Principal | null> {
-    const backend = await this.backend(c);
-    if (backend) return backend;
-    if (!this.authorize) return OPEN;
-    const p = await this.authorize(c);
-    return p && (p.expiresAt === undefined || p.expiresAt > Date.now()) ? p : null;
+    const p = (await this.backend(c)) ?? (this.authorize ? await this.authorize(c) : { ...OPEN }); // a copy: restrict may change it
+    return p && (p.expiresAt === undefined || p.expiresAt > Date.now()) ? this.restrict(p, c) : null;
   }
 
   resolveRequest(req: FastifyRequest, docId: string | null): Promise<Principal | null> {
-    return this.resolve({ token: requestToken(req.headers), docId, headers: req.headers });
+    return this.resolve(this.credential(req, docId));
   }
+
+  /** onRequest hook for what only a server-side credential may do, whatever a user's
+   *  role in the document. */
+  backendOnly = async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    const p = await this.resolveBackend(req);
+    if (!p) return void (await reply.code(401).send({ error: "needs an API key" }));
+    // `restrict` may have left it less than an API key normally has.
+    const { id } = req.params as { id?: string };
+    if (!allows(p, "write") || (p.docId !== "*" && p.docId !== id)) return void (await reply.code(403).send({ error: "not allowed" }));
+    req.principal = p;
+  };
 
   /** onRequest hook (so it runs before the body is read) for `/docs/:id/…`: 401 without a valid credential, 403 when it does
    *  not cover this document or action, 404 when the document is not in its
@@ -105,8 +140,8 @@ export class Access {
   guard(role: Role, opts: { signedLink?: boolean } = {}) {
     return async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
       const { id } = req.params as { id: string };
-      const link = opts.signedLink ? verifyExportLink(req.url) : null;
-      const p: Principal | null = link ? { ...link, role: "read" } : await this.resolveRequest(req, id);
+      const link = opts.signedLink ? this.links.verify(req.url) : null;
+      const p = link ? await this.restrict({ ...link, role: "read" }, this.credential(req, id)) : await this.resolveRequest(req, id);
       if (!p) return void (await reply.code(401).send({ error: "missing or invalid credentials" }));
       if ((p.docId !== "*" && p.docId !== id) || !allows(p, role)) {
         return void (await reply.code(403).send({ error: "not allowed" }));

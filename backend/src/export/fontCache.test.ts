@@ -83,3 +83,15 @@ describe("fontCache", () => {
     expect(await mod.resolveCustomFontBytes({ disableBuiltin: [], fonts: [] })).toBeUndefined();
   });
 });
+
+describe("two apps in one place", () => {
+  it("don't get each other's fonts, unless both fetch in the same way", async () => {
+    const url = "https://intranet/secret.ttf";
+    const inside = vi.fn(async () => okResponse(new Uint8Array([7]))) as unknown as typeof fetch;
+    const outside = vi.fn(async () => { throw new Error("not a public address"); }) as unknown as typeof fetch;
+    expect(await mod.fetchAndCache(url, inside)).toEqual(new Uint8Array([7]));
+    await expect(mod.fetchAndCache(url, outside)).rejects.toThrow("not a public address");
+    await mod.fetchAndCache(url, inside);
+    expect(inside).toHaveBeenCalledTimes(1);
+  });
+});

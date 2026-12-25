@@ -1,0 +1,47 @@
+name: Server image
+
+# Publishes ghcr.io/forevka/wordcanvas-server for a tag like server-v0.1.0, which has to
+# match the version in backend/package.json. The npm package is published by hand:
+#   npm publish -w @forevka/wordcanvas-server
+
+on:
+  push:
+    tags:
+      - "server-v*"
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Work out the version
+        id: version
+        run: |
+          version=$(node -p "require('./backend/package.json').version")
+          if [ "server-v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "The tag is $GITHUB_REF_NAME, but backend/package.json says $version" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.backend
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/forevka/wordcanvas-server:${{ steps.version.outputs.version }}
+            ghcr.io/forevka/wordcanvas-server:latest

@@ -8,7 +8,7 @@
 // bold/italic/boldItalic uses the regular URL, and the registry keys faces by
 // (family, style), so resolveFont in the package finds them.
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,6 +17,7 @@ import type {
   CustomFontPayload,
   ResolvedFontsConfig,
 } from "@forevka/wordcanvas/export";
+import { publicFetch } from "../http/publicFetch";
 
 type FontStyleName = CustomFontFaceBytes["style"];
 const STYLES: FontStyleName[] = ["Regular", "Bold", "Italic", "BoldItalic"];
@@ -65,8 +66,13 @@ const CACHE_DIR = process.env.FONT_CACHE_DIR ?? join(tmpdir(), "wordcanvas-fonts
 // Dedupe concurrent fetches of the same URL within a process.
 const inflight = new Map<string, Promise<Uint8Array>>();
 
-function cachePath(url: string): string {
-  return join(CACHE_DIR, `${createHash("sha256").update(url).digest("hex")}.bin`);
+/** What was fetched one way is not served to another: an app that may reach a private
+ *  address must not put its fonts within reach of one that may not. */
+const scopes = new WeakMap<typeof fetch, string>([[fetch, ""], [publicFetch, "public "]]);
+function cacheKey(url: string, fetcher: typeof fetch): string {
+  // Nothing is known about a host's own, so it shares with nobody, not even after a restart.
+  if (!scopes.has(fetcher)) scopes.set(fetcher, `${randomUUID()} `);
+  return createHash("sha256").update(scopes.get(fetcher)! + url).digest("hex");
 }
 
 /** Positive finite number from an env var, else the fallback — so a malformed
@@ -101,17 +107,18 @@ function validateFontUrl(url: string): void {
 
 /** Fetch a font URL through the disk cache. Reads the cached file if present, else
  *  downloads, writes atomically (temp + rename), and returns the bytes. */
-export async function fetchAndCache(url: string): Promise<Uint8Array> {
+export async function fetchAndCache(url: string, fetcher: typeof fetch = fetch): Promise<Uint8Array> {
   // Enforce the URL policy up front — before the cache read — so a URL that was
   // cached while allowed can't keep serving after the policy is tightened.
   validateFontUrl(url);
-  const path = cachePath(url);
+  const key = cacheKey(url, fetcher);
+  const path = join(CACHE_DIR, `${key}.bin`);
   try {
     return new Uint8Array(await readFile(path));
   } catch {
     // not cached — fall through to fetch
   }
-  let p = inflight.get(url);
+  let p = inflight.get(key);
   if (!p) {
     p = (async () => {
       const MAX = posNum(process.env.FONT_FETCH_MAX_BYTES, 10 * 1024 * 1024);
@@ -121,7 +128,7 @@ export async function fetchAndCache(url: string): Promise<Uint8Array> {
       try {
         // redirect:"error" — an allowlisted/validated URL must not be able to 30x-hop
         // to a disallowed or internal host after the up-front check.
-        res = await fetch(url, { signal: controller.signal, redirect: "error" });
+        res = await fetcher(url, { signal: controller.signal, redirect: "error" });
       } catch (e) {
         if (e instanceof Error && e.name === "AbortError") throw new FontFetchError(url, "timeout");
         throw new FontFetchError(url, e instanceof Error ? e.message : String(e));
@@ -139,8 +146,8 @@ export async function fetchAndCache(url: string): Promise<Uint8Array> {
       await writeFile(tmp, bytes);
       await rename(tmp, path);
       return bytes;
-    })().finally(() => inflight.delete(url));
-    inflight.set(url, p);
+    })().finally(() => inflight.delete(key));
+    inflight.set(key, p);
   }
   return p;
 }
@@ -150,6 +157,7 @@ export async function fetchAndCache(url: string): Promise<Uint8Array> {
  *  pipeline's resolveFont then falls back), so one bad URL doesn't fail the export. */
 export async function resolveCustomFontBytes(
   defs: ResolvedFontsConfig | undefined,
+  fetcher?: typeof fetch,
 ): Promise<CustomFontPayload | undefined> {
   if (!defs || defs.fonts.length === 0) return undefined;
   const faces: CustomFontFaceBytes[] = [];
@@ -157,7 +165,7 @@ export async function resolveCustomFontBytes(
     defs.fonts.flatMap((f) =>
       STYLES.map(async (style) => {
         try {
-          const bytes = await fetchAndCache(faceUrlForStyle(f.faces, style));
+          const bytes = await fetchAndCache(faceUrlForStyle(f.faces, style), fetcher);
           faces.push({ family: f.family, style, bytes });
         } catch (e) {
           console.warn(`[wordcanvas] custom font "${f.family}" ${style}: ${e instanceof Error ? e.message : e}`);

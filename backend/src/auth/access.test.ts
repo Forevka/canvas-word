@@ -7,11 +7,13 @@ import { mediaIdForBytes, serializeDocument, WS_CLOSE, WS_MSG, type Change, type
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { createApp } from "../app";
-import { issueToken } from "../admin/auth";
+import type { ServerEvent } from "../events";
+import { AdminAuth, adminFromEnv } from "../admin/auth";
 import { MemoryChangeStore } from "../store/memoryStore";
+import type { Principal } from "./access";
 import { newApiToken } from "./apiToken";
 import { authorizerFromEnv, signDocToken, tokenAuthorizer } from "./docToken";
-import { signExportLink } from "./exportLink";
+import { ExportLinks } from "./exportLink";
 
 const KEY = { kid: "k1", secret: "s".repeat(32) };
 const PINNED = { kid: "k2", secret: "p".repeat(32), namespace: "pinned" };
@@ -45,6 +47,7 @@ const thread = (id: string = randomUUID(), author = "mallory"): ReviewOpEnvelope
 });
 
 const store = new MemoryChangeStore();
+const events: ServerEvent[] = [];
 const image = new TextEncoder().encode("image bytes");
 let imageHash = "";
 let docId = "";
@@ -67,7 +70,7 @@ beforeAll(async () => {
   otherDoc = (await store.createDocument(serializeDocument(text("other")))).docId;
   await store.putMedia({ hash: imageHash, mime: "image/png", bytes: image });
   await store.linkMedia(docId, [imageHash]);
-  const { app } = await createApp(store, { authorize: tokenAuthorizer([KEY, PINNED]) });
+  const { app } = await createApp(store, { authorize: tokenAuthorizer([KEY, PINNED]), onEvent: (e) => void events.push(e) });
   await app.listen({ port: 0, host: "127.0.0.1" });
   base = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
   stop = () => app.close();
@@ -123,14 +126,14 @@ describe("routes that must have a guard", () => {
         seen.push(path);
       }
     }
-    expect(seen.length).toBe(ROUTES.length + 1); // + POST /docs
+    expect(seen.length).toBe(ROUTES.length + 3); // + POST /docs, and the two for the backend only
     // The hash-only image routes exist on an open server only.
     expect((await call("GET", `/media/${imageHash}`, token())).status).toBe(404);
   });
 });
 
 describe("creating a document", () => {
-  const body = (id?: string) => ({ snapshot: serializeDocument(text("new")), ...(id ? { docId: id } : {}), createdBy: "mallory" });
+  const body = (id?: string) => ({ snapshot: serializeDocument(text("new")), ...(id ? { docId: id } : {}), createdBy: "mallory", title: " Plan " });
   it("needs a write token for the id being created", async () => {
     const id = randomUUID();
     expect((await call("POST", "/docs", token(), body(id))).status).toBe(403);
@@ -140,6 +143,7 @@ describe("creating a document", () => {
     expect(res.status).toBe(201);
     expect(await res.json()).toMatchObject({ docId: id });
     expect((await store.getActivity(id))!.createdBy).toBe("ada");
+    expect(await store.getDocumentTitle(id)).toBe("Plan");
     expect((await call("POST", "/docs", token({ doc: id }), body(id))).status).toBe(409);
   });
 });
@@ -170,13 +174,13 @@ describe("server-side credentials", () => {
     expect((await call("GET", `/docs/${docId}`, await key("elsewhere"))).status).toBe(404);
   });
   it("a dashboard admin token works", async () => {
-    expect((await call("GET", `/docs/${docId}`, issueToken("admin").token)).status).toBe(200);
+    expect((await call("GET", `/docs/${docId}`, new AdminAuth(adminFromEnv(process.env)).issueToken("admin").token)).status).toBe(200);
   });
 });
 
 describe("export links", () => {
   it("work without a credential until altered, for that document and format only", async () => {
-    const link = signExportLink(base, "default", docId, "docx");
+    const link = new ExportLinks(adminFromEnv(process.env).tokenSecret, base).sign("default", docId, "docx");
     expect((await fetch(link)).status).toBe(200);
     for (const bad of [
       link.replace(docId, otherDoc),
@@ -217,7 +221,7 @@ describe("AUTH_MODE", () => {
     expect(authorizerFromEnv({ NODE_ENV: "production", AUTH_MODE: "open" })).toBeNull();
     const authorize = authorizerFromEnv({ AUTH_MODE: "token", AUTH_SECRET: KEY.secret })!;
     // Some libraries put their own kid in the header; with a single secret it means nothing.
-    expect(authorize({ token: token(), docId, headers: {} })).toMatchObject({ role: "write", user: { id: "ada" } });
+    expect(authorize({ token: token(), docId, headers: {}, method: "GET", url: "/" })).toMatchObject({ role: "write", user: { id: "ada" } });
   });
 });
 
@@ -427,6 +431,203 @@ describe("sending something twice", () => {
     expect(count(sender, WS_MSG.ReviewAck)).toBe(2);
     expect(count(other, WS_MSG.Review)).toBe(1);
     expect([count(sender, WS_MSG.Change, change.id), count(other, WS_MSG.Change, change.id)]).toEqual([2, 1]);
+  });
+});
+
+describe("the trash", () => {
+  it("is for the host's backend only, and disconnects whoever is in the document", async () => {
+    const id = (await store.createDocument(serializeDocument(text("doomed")))).docId;
+    const { token: key, tokenHash, prefix } = newApiToken();
+    await store.createApiToken({ name: "k", tokenHash, prefix });
+    const other = newApiToken();
+    await store.scoped("elsewhere").createApiToken({ name: "k", tokenHash: other.tokenHash, prefix: other.prefix });
+
+    const c = await connect(id);
+    c.hello(token({ doc: id }));
+    await c.next(WS_MSG.Ready);
+    expect((await call("DELETE", `/docs/${id}`, token({ doc: id }))).status).toBe(401); // a writer is not the owner
+    expect((await call("DELETE", `/docs/${id}`, null)).status).toBe(401);
+    expect((await call("DELETE", `/docs/${id}`, other.token)).status).toBe(404);
+
+    expect((await call("DELETE", `/docs/${id}`, key)).status).toBe(200);
+    expect(await c.closeCode()).toBe(WS_CLOSE.NotFound);
+    expect((await call("GET", `/docs/${id}`, token({ doc: id }))).status).toBe(404);
+    expect((await call("GET", `/docs/${id}/export.docx`, key)).status).toBe(404);
+    expect((await call("POST", `/docs/${id}/restore`, token({ doc: id }))).status).toBe(401);
+    expect((await call("POST", `/docs/${id}/restore`, key)).status).toBe(200);
+    expect((await call("GET", `/docs/${id}`, token({ doc: id }))).status).toBe(200);
+    expect((await call("DELETE", `/docs/${id}?permanent=true`, key)).status).toBe(200);
+    expect((await call("POST", `/docs/${id}/restore`, key)).status).toBe(404);
+    const about = events.filter((e) => e.docId === id).map((e) => e.type);
+    expect(about).toEqual(["session.opened", "document.trashed", "session.closed", "document.restored", "document.deleted"]);
+  });
+});
+
+describe("an empty document", () => {
+  it("needs nothing but an id and a title, and can be edited and exported", async () => {
+    const id = randomUUID();
+    const tok = token({ doc: id });
+    expect((await call("POST", "/docs", tok, { docId: id, title: "Offer", page: "a4" })).status).toBe(201);
+    const { doc } = (await (await call("GET", `/docs/${id}/document`, tok)).json()) as { doc: Document };
+    expect(doc.section.pageWidthPx).toBe(794);
+    const p = doc.blocks[0] as Paragraph;
+    await call("POST", `/docs/${id}/changes`, tok, { ...edit(), ops: [{ type: "insertText", at: { blockId: p.id, offset: 0 }, text: "Dear Ada" }] });
+    const now = (await (await call("GET", `/docs/${id}/document`, tok)).json()) as { doc: Document };
+    expect((now.doc.blocks[0] as Paragraph).runs.map((r) => r.text).join("")).toBe("Dear Ada");
+    for (const format of ["docx", "pdf"]) expect((await call("GET", `/docs/${id}/export.${format}`, tok)).status).toBe(200);
+  });
+  it("is not what broken input turns into", async () => {
+    const id = randomUUID();
+    for (const snapshot of [{}, { doc: {} }, { version: 1, doc: { blocks: "x" } }]) {
+      expect((await call("POST", "/docs", token({ doc: id }), { docId: id, snapshot })).status).toBe(400);
+    }
+    expect((await call("GET", `/docs/${id}`, token({ doc: id }))).status).toBe(404);
+  });
+});
+
+describe("events", () => {
+  it("tell who had what open, for how long, and what was made", async () => {
+    const id = randomUUID();
+    expect((await call("POST", "/docs", token({ doc: id }), { docId: id, snapshot: serializeDocument(text("m")) })).status).toBe(201);
+    for (let i = 0; i < 2; i++) await call("PUT", `/docs/${id}/media/${imageHash}`, token({ doc: id, ns: "metered" }), image);
+    await call("PUT", `/docs/${id}/media/${await mediaIdForBytes(new Uint8Array([1, 2]))}`, token({ doc: id }), new Uint8Array([1, 2]));
+    const c = await connect(id);
+    c.hello(token({ doc: id }));
+    await c.next(WS_MSG.Ready);
+    const change = edit();
+    for (const e of [change, change, edit()]) c.send({ type: WS_MSG.Submit, change: e });
+    while (c.msgs.filter((m) => m.type === WS_MSG.Change).length < 3) await new Promise((r) => setTimeout(r, 5));
+    const docx = await (await call("GET", `/docs/${id}/export.docx`, token({ doc: id }))).arrayBuffer();
+    c.ws.close();
+    const about = (): ServerEvent[] => events.filter((e) => e.docId === id);
+    while (!about().some((e) => e.type === "session.closed")) await new Promise((r) => setTimeout(r, 5));
+
+    expect(about()).toMatchObject([
+      { type: "document.created", namespace: "default", userId: "ada" },
+      { type: "media.stored", bytes: 2 },
+      { type: "session.opened", userId: "ada", role: "write" },
+      { type: "export.completed", format: "docx", bytes: docx.byteLength },
+      { type: "session.closed", userId: "ada", changes: 2 }, // the resend does not count
+    ]);
+    const [opened, closed] = about().filter((e) => e.type.startsWith("session.")) as Array<ServerEvent & { sessionId: string }>;
+    expect(opened!.sessionId).toBe(closed!.sessionId);
+    expect(new Set(events.map((e) => e.id)).size).toBe(events.length);
+  });
+});
+
+describe("restrict", () => {
+  it("has the last word on tokens, API keys and download links, over HTTP and sockets", async () => {
+    const mem = new MemoryChangeStore();
+    const { docId: id } = await mem.scoped("ns").createDocument(serializeDocument(text("x")));
+    const { token: key, tokenHash, prefix } = newApiToken();
+    await mem.scoped("ns").createApiToken({ name: "k", tokenHash, prefix });
+    let verdict: "pass" | "read" | "refuse" | "limit" = "pass";
+    const asked: string[] = [];
+    const { app } = await createApp(mem, {
+      authorize: tokenAuthorizer([KEY]), linkSecret: "l".repeat(32),
+      restrict: (p, c) => {
+        asked.push(`${c.method} ${c.url.split("?")[0]}`);
+        expect(p.namespace).toBe("ns");
+        if (verdict === "limit") throw Object.assign(new Error("slow down"), { statusCode: 429 });
+        return verdict === "refuse" ? null : verdict === "read" ? { ...p, role: "read" } : p;
+      },
+    });
+    await app.listen({ port: 0, host: "127.0.0.1" });
+    const url = `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
+    const tok = token({ doc: id, ns: "ns" });
+    const link = new URL(new ExportLinks("l".repeat(32), url).sign("ns", id, "docx"));
+    const outcome = async (): Promise<unknown[]> => {
+      const http = async (path: string, t?: string, method = "GET"): Promise<number> =>
+        (await fetch(url + path, { method, headers: { ...(t ? { authorization: `Bearer ${t}` } : {}), "content-type": "application/json" }, ...(method === "POST" ? { body: JSON.stringify({ name: "v" }) } : {}) })).status;
+      const c = await connect(id, url);
+      c.hello(tok);
+      const got = await Promise.race([c.next(WS_MSG.Ready).then((m) => (m as unknown as { role: string }).role), c.closeCode()]);
+      c.ws.close();
+      return [await http(`/docs/${id}`, tok), await http(`/docs/${id}/versions`, key, "POST"), await http(link.pathname + link.search), got];
+    };
+    expect(await outcome()).toEqual([200, 201, 200, "write"]);
+    expect(asked).toContain("GET /ws");
+    verdict = "read";
+    expect(await outcome()).toEqual([200, 403, 200, "read"]);
+    verdict = "refuse";
+    expect(await outcome()).toEqual([401, 401, 401, WS_CLOSE.Unauthorized]);
+    verdict = "limit";
+    expect(await outcome()).toEqual([429, 429, 429, 1013]);
+    await app.close();
+  });
+
+  it("holds for what only a backend or an admin may do", async () => {
+    const mem = new MemoryChangeStore();
+    const { docId: id } = await mem.createDocument(serializeDocument(text("x")));
+    const { token: key, tokenHash, prefix } = newApiToken();
+    await mem.createApiToken({ name: "k", tokenHash, prefix });
+    let change: (p: Principal) => Principal | null = (p) => p;
+    const { app } = await createApp(mem, { admin: { username: "root", password: "pw", tokenSecret: "z".repeat(32) }, restrict: (p) => change(p) });
+    const admin = new AdminAuth({ username: "root", password: "pw", tokenSecret: "z".repeat(32) }).issueToken("root").token;
+    const status = async (method: "GET" | "POST" | "DELETE", url: string, as: string): Promise<number> =>
+      (await app.inject({ method, url, headers: { authorization: `Bearer ${as}` }, ...(method === "POST" ? { payload: { name: "n" } } : {}) })).statusCode;
+    const all = async (): Promise<number[]> => [
+      await status("DELETE", `/docs/${id}?permanent=true`, key), await status("POST", `/docs/${id}/restore`, key), await status("POST", "/upload", key),
+      await status("GET", "/admin/docs", admin), await status("POST", "/admin/tokens", admin),
+    ];
+    change = () => null;
+    expect(await all()).toEqual([401, 401, 401, 401, 401]);
+    change = (p) => ({ ...p, role: "read" });
+    expect(await all()).toEqual([403, 403, 403, 200, 403]);
+    change = (p) => ({ ...p, docId: randomUUID() });
+    expect(await all()).toEqual([403, 403, 403, 403, 403]);
+    expect(await mem.hasDocument(id)).toBe(true);
+    change = (p) => p;
+    expect(await status("GET", "/admin/docs", key)).toBe(401);
+    expect(await status("DELETE", `/docs/${id}?permanent=true`, key)).toBe(200);
+    await app.close();
+  });
+
+  it("can change what an open server gave one request without changing the next", async () => {
+    const mem = new MemoryChangeStore();
+    const { docId: id } = await mem.createDocument(serializeDocument(text("x")));
+    let readOnly = true;
+    const { app } = await createApp(mem, { restrict: (p) => (readOnly && (p.role = "read"), p) });
+    const name = async (): Promise<number> => (await app.inject({ method: "POST", url: `/docs/${id}/versions`, payload: { name: "v" } })).statusCode;
+    expect(await name()).toBe(403);
+    readOnly = false;
+    expect(await name()).toBe(201);
+    await app.close();
+  });
+});
+
+describe("an internal failure", () => {
+  it("is not explained to the client", async () => {
+    const mem = new MemoryChangeStore();
+    mem.hasDocument = async () => { throw new Error("relation \"secret_table\" does not exist"); };
+    const { app } = await createApp(mem, { authorize: null });
+    const res = await app.inject({ url: `/docs/${randomUUID()}` });
+    expect([res.statusCode, res.json()]).toEqual([500, { error: "internal error" }]);
+    await app.close();
+  });
+});
+
+describe("a server set up in code", () => {
+  it("needs no environment, and leaves out what it is told to", async () => {
+    await expect(createApp(new MemoryChangeStore(), { authorize: null, admin: false })).rejects.toThrow("linkSecret");
+    const seen: string[] = [];
+    const { app } = await createApp(new MemoryChangeStore(), {
+      authorize: null, admin: false, docs: false, linkSecret: "l".repeat(32),
+      onEvent: () => { throw new Error("a broken listener"); },
+      configure: (a) => {
+        a.addHook("onRequest", async (req) => void seen.push(req.url));
+        a.get("/mine", async () => ({ hello: "host" }));
+      },
+    });
+    const status = async (method: "GET" | "POST", url: string, payload?: object): Promise<number> =>
+      (await app.inject({ method, url, ...(payload ? { payload } : {}) })).statusCode;
+    expect(await status("GET", "/mine")).toBe(200);
+    expect(await status("POST", "/admin/login", { username: "admin", password: "admin" })).toBe(404);
+    expect(await status("GET", "/swagger")).toBe(404);
+    expect(await status("GET", "/openapi.json")).toBe(200);
+    expect(await status("POST", "/docs", serializeDocument(text("x")))).toBe(201);
+    expect(seen).toContain("/docs"); // hooks added here also run for the server's own routes
+    await app.close();
   });
 });
 

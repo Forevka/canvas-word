@@ -33,6 +33,8 @@ export interface ToExportWorker {
   /** CJK locale + fallback-font tuning (mirrors the editor's `cjk` config). The
    *  fallback family must also be among `fonts` to embed. */
   cjk?: { locale?: string; fallbackFont?: string };
+  /** The bundled fonts by file name, with a worker's first document. */
+  bundled?: Record<string, Uint8Array>;
 }
 
 export type FromExportWorker =

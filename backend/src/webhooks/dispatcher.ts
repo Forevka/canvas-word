@@ -6,14 +6,17 @@
 
 import { createHmac } from "node:crypto";
 import { WEBHOOK_EVENT, type Comment, type ReviewOp } from "@cw/shared";
-import { signExportLink } from "../auth/exportLink";
+import type { ExportLinks } from "../auth/exportLink";
 import { loadWithReview } from "../store/history";
-import type { ChangeStore, DocumentActivity } from "../store/ChangeStore";
+import type { ChangeStore, DeliveryRecord, DocumentActivity, WebhookRecord } from "../store/ChangeStore";
 
 export const SESSION_ENDED_EVENT = WEBHOOK_EVENT.SessionEnded;
 /** Fired when a comment (or reply) @-mentions one or more users, so a third-party
  *  system can notify them. Embedders subscribe a webhook with this event. */
 export const MENTION_EVENT = WEBHOOK_EVENT.CommentMention;
+export const TEST_EVENT = WEBHOOK_EVENT.Test;
+/** How long an endpoint may take to answer. */
+const TIMEOUT_MS = 15_000;
 const MAX_ATTEMPTS = Number(process.env.WEBHOOK_MAX_ATTEMPTS ?? 3);
 // Retry backoff: base doubles each attempt, capped. Env-overridable like the others.
 const WEBHOOK_BACKOFF_BASE_MS = Number(process.env.WEBHOOK_BACKOFF_BASE_MS ?? 1000);
@@ -36,10 +39,12 @@ const backoffMs = (attempt: number): number =>
   Math.min(WEBHOOK_BACKOFF_BASE_MS * 2 ** (attempt - 1), WEBHOOK_BACKOFF_MAX_MS);
 
 export class WebhookDispatcher {
+  /** @param send how to reach a webhook's URL. A server that lets strangers register
+   *  webhooks should pass one that refuses private addresses (see publicFetch). */
   constructor(
     private readonly store: ChangeStore,
-    private readonly baseUrl: string = process.env.PUBLIC_BASE_URL ??
-      `http://localhost:${process.env.BACKEND_PORT ?? 8787}`,
+    private readonly links: ExportLinks,
+    private readonly send: typeof fetch = fetch,
   ) {}
 
   /** Build + send the session-ended notification. Safe to call fire-and-forget;
@@ -75,13 +80,13 @@ export class WebhookDispatcher {
           threads: review.threads,
         },
         downloadUrls: {
-          docx: signExportLink(this.baseUrl, ctx.namespace, docId, "docx"),
-          pdf: signExportLink(this.baseUrl, ctx.namespace, docId, "pdf"),
+          docx: this.links.sign(ctx.namespace, docId, "docx"),
+          pdf: this.links.sign(ctx.namespace, docId, "pdf"),
         },
         ts: Date.now(),
       };
       const body = JSON.stringify(payload);
-      await Promise.all(subscribed.map((w) => this.deliver(store, w.id, w.url, w.secret, docId, body)));
+      await Promise.all(subscribed.map((w) => this.deliver(store, w, docId, SESSION_ENDED_EVENT, body)));
     } catch {
       // Never let webhook dispatch take down the connection handler.
     }
@@ -110,65 +115,59 @@ export class WebhookDispatcher {
         ts: Date.now(),
       };
       const body = JSON.stringify(payload);
-      await Promise.all(subscribed.map((w) => this.deliver(store, w.id, w.url, w.secret, docId, body, MENTION_EVENT)));
+      await Promise.all(subscribed.map((w) => this.deliver(store, w, docId, MENTION_EVENT, body)));
     } catch {
       // Never let webhook dispatch take down the connection handler.
     }
   }
 
+  /** Send a test event, once, whether or not the webhook is active. Null if there is no
+   *  such webhook. */
+  async sendTest(namespace: string, webhookId: string): Promise<DeliveryRecord | null> {
+    const store = this.store.scoped(namespace);
+    const w = (await store.listWebhooks()).find((w) => w.id === webhookId);
+    return w ? this.deliver(store, w, null, TEST_EVENT, JSON.stringify({ event: TEST_EVENT, webhookId, ts: Date.now() }), 1) : null;
+  }
+
+  /** Send a past delivery again, once. Null if it is unknown or no longer kept. */
+  async resend(namespace: string, deliveryId: string): Promise<DeliveryRecord | null> {
+    const store = this.store.scoped(namespace);
+    const d = await store.getDelivery(deliveryId);
+    const w = d?.body ? (await store.listWebhooks()).find((w) => w.id === d.webhookId) : undefined;
+    return d?.body && w ? this.deliver(store, w, d.docId, d.event, d.body, 1) : null;
+  }
+
   private async deliver(
     store: ChangeStore,
-    webhookId: string,
-    url: string,
-    secret: string,
-    docId: string,
+    { id: webhookId, url, secret }: WebhookRecord,
+    docId: string | null,
+    event: string,
     body: string,
-    event: string = SESSION_ENDED_EVENT,
-  ): Promise<void> {
-    const sig = "sha256=" + createHmac("sha256", secret).update(body).digest("hex");
-    let attempt = 0;
+    maxAttempts = MAX_ATTEMPTS,
+  ): Promise<DeliveryRecord> {
+    const headers = {
+      "content-type": "application/json",
+      "x-cw-signature": "sha256=" + createHmac("sha256", secret).update(body).digest("hex"),
+      "x-cw-event": event,
+    };
     let responseCode: number | null = null;
     let lastError: string | null = null;
-    while (attempt < MAX_ATTEMPTS) {
-      attempt++;
+    for (let attempts = 1; ; attempts++) {
       try {
-        const res = await fetch(url, {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            "x-cw-signature": sig,
-            "x-cw-event": event,
-          },
-          body,
-        });
+        const res = await this.send(url, { method: "POST", headers, body, signal: AbortSignal.timeout(TIMEOUT_MS) });
+        await res.body?.cancel();
         responseCode = res.status;
-        if (res.ok) {
-          await store.recordDelivery({
-            webhookId,
-            docId,
-            event,
-            status: "success",
-            responseCode,
-            attempts: attempt,
-            lastError: null,
-          });
-          return;
-        }
-        lastError = `HTTP ${res.status}`;
+        lastError = res.ok ? null : `HTTP ${res.status}`;
       } catch (e) {
+        responseCode = null;
         lastError = e instanceof Error ? e.message : String(e);
       }
-      if (attempt < MAX_ATTEMPTS) await delay(backoffMs(attempt));
+      if (lastError === null || attempts >= maxAttempts) {
+        const status = lastError === null ? "success" : "failed";
+        return store.recordDelivery({ webhookId, docId, event, status, responseCode, attempts, lastError, body });
+      }
+      await delay(backoffMs(attempts));
     }
-    await store.recordDelivery({
-      webhookId,
-      docId,
-      event,
-      status: "failed",
-      responseCode,
-      attempts: attempt,
-      lastError,
-    });
   }
 }
 

@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WS_MSG, type UserInfo } from "@cw/shared";
 import { Broadcaster } from "./Broadcaster";
+import { MemoryRooms } from "./Rooms";
 
 // Minimal fake `ws` socket: just enough surface for Broadcaster (readyState/OPEN,
 // a send spy, and a close handler we can fire manually). Cast to the ws type the
@@ -49,32 +50,32 @@ describe("Broadcaster", () => {
   });
 
   describe("hello", () => {
-    it("sends the joining client a roster of the existing members", () => {
+    it("sends the joining client a roster of the existing members", async () => {
       const b = new Broadcaster();
       const a = makeWs();
       const c = makeWs();
-      b.join("ns", "doc", asWs(a));
-      b.join("ns", "doc", asWs(c));
+      await b.join("ns", "doc", asWs(a));
+      await b.join("ns", "doc", asWs(c));
       // a identifies first so it appears in c's roster.
-      b.hello(asWs(a), "siteA", alice);
-      b.hello(asWs(c), "siteC", bob);
+      await b.hello(asWs(a), "siteA", alice);
+      await b.hello(asWs(c), "siteC", bob);
 
       const roster = sentOfType(c, WS_MSG.Roster);
       expect(roster).toHaveLength(1);
       expect(roster[0]!.entries).toEqual([{ siteId: "siteA", user: alice, selection: null }]);
     });
 
-    it("announces the new client's presence to the rest of the room but not itself", () => {
+    it("announces the new client's presence to the rest of the room but not itself", async () => {
       const b = new Broadcaster();
       const a = makeWs();
       const c = makeWs();
-      b.join("ns", "doc", asWs(a));
-      b.join("ns", "doc", asWs(c));
-      b.hello(asWs(a), "siteA", alice);
+      await b.join("ns", "doc", asWs(a));
+      await b.join("ns", "doc", asWs(c));
+      await b.hello(asWs(a), "siteA", alice);
       a.send.mockClear();
       c.send.mockClear();
 
-      b.hello(asWs(c), "siteC", bob);
+      await b.hello(asWs(c), "siteC", bob);
 
       // a receives c's presence; c does not receive its own.
       const presenceToA = sentOfType(a, WS_MSG.Presence);
@@ -83,28 +84,77 @@ describe("Broadcaster", () => {
       expect(sentOfType(c, WS_MSG.Presence)).toHaveLength(0);
     });
 
-    it("does nothing if the socket never joined", () => {
+    it("does not bring back somebody who left while the roster was on its way", async () => {
+      const rooms = new MemoryRooms();
+      const b = new Broadcaster({ rooms });
+      const [a, c] = [makeWs(), makeWs()];
+      await b.join("ns", "doc", asWs(a));
+      await b.join("ns", "doc", asWs(c));
+      await b.hello(asWs(a), "siteA", alice);
+      const members = rooms.members.bind(rooms);
+      vi.spyOn(rooms, "members").mockImplementationOnce(async (room) => {
+        const found = await members(room);
+        a.close();
+        return found;
+      });
+      await b.hello(asWs(c), "siteC", bob);
+      expect(sent(c).map((m) => (m as { type: string }).type).filter((t) => t !== WS_MSG.Presence)).toEqual([WS_MSG.Roster, WS_MSG.Leave]);
+    });
+
+    it("does not announce somebody who has left meanwhile, and survives rooms that fail", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const rooms = new MemoryRooms();
+      const b = new Broadcaster({ rooms });
+      const [a, c] = [makeWs(), makeWs()];
+      await b.join("ns", "doc", asWs(a));
+      await b.join("ns", "doc", asWs(c));
+      vi.spyOn(rooms, "describe").mockImplementationOnce(async () => c.close());
+      await b.hello(asWs(c), "siteC", bob);
+      expect(sentOfType(a, WS_MSG.Presence)).toEqual([]);
+
+      const d = makeWs();
+      await b.join("ns", "doc", asWs(d));
+      vi.spyOn(rooms, "members").mockRejectedValueOnce(new Error("down"));
+      vi.spyOn(rooms, "describe").mockRejectedValueOnce(new Error("down"));
+      await b.hello(asWs(d), "siteD", bob);
+      expect(sentOfType(d, WS_MSG.Roster)).toHaveLength(1);
+      expect(sentOfType(a, WS_MSG.Presence)).toHaveLength(1);
+      vi.restoreAllMocks();
+    });
+
+    it("gives up its place when joining failed halfway", async () => {
+      const rooms = new MemoryRooms();
+      const b = new Broadcaster({ rooms });
+      vi.spyOn(rooms, "subscribe").mockRejectedValueOnce(new Error("down"));
+      const leave = vi.spyOn(rooms, "leave");
+      const a = makeWs();
+      await expect(b.join("ns", "doc", asWs(a))).rejects.toThrow("down");
+      a.close();
+      await vi.waitFor(() => expect(leave).toHaveBeenCalledTimes(1));
+    });
+
+    it("does nothing if the socket never joined", async () => {
       const b = new Broadcaster();
       const a = makeWs();
-      b.hello(asWs(a), "siteA", alice);
+      await b.hello(asWs(a), "siteA", alice);
       expect(a.send).not.toHaveBeenCalled();
     });
   });
 
   describe("presence", () => {
-    it("relays a caret move to the rest of the room, excluding the sender", () => {
+    it("relays a caret move to the rest of the room, excluding the sender", async () => {
       const b = new Broadcaster();
       const a = makeWs();
       const c = makeWs();
-      b.join("ns", "doc", asWs(a));
-      b.join("ns", "doc", asWs(c));
-      b.hello(asWs(a), "siteA", alice);
-      b.hello(asWs(c), "siteC", bob);
+      await b.join("ns", "doc", asWs(a));
+      await b.join("ns", "doc", asWs(c));
+      await b.hello(asWs(a), "siteA", alice);
+      await b.hello(asWs(c), "siteC", bob);
       a.send.mockClear();
       c.send.mockClear();
 
       const selection = { anchor: 3, focus: 5 };
-      b.presence(asWs(a), selection);
+      await b.presence(asWs(a), selection);
 
       const toC = sentOfType(c, WS_MSG.Presence);
       expect(toC).toHaveLength(1);
@@ -112,25 +162,25 @@ describe("Broadcaster", () => {
       expect(sentOfType(a, WS_MSG.Presence)).toHaveLength(0);
     });
 
-    it("ignores presence from a socket that never sent hello (no siteId)", () => {
+    it("ignores presence from a socket that never sent hello (no siteId)", async () => {
       const b = new Broadcaster();
       const a = makeWs();
       const c = makeWs();
-      b.join("ns", "doc", asWs(a));
-      b.join("ns", "doc", asWs(c));
+      await b.join("ns", "doc", asWs(a));
+      await b.join("ns", "doc", asWs(c));
       c.send.mockClear();
-      b.presence(asWs(a), { anchor: 1 });
+      await b.presence(asWs(a), { anchor: 1 });
       expect(c.send).not.toHaveBeenCalled();
     });
   });
 
   describe("publish", () => {
-    it("sends an accepted change to the whole room including the sender", () => {
+    it("sends an accepted change to the whole room including the sender", async () => {
       const b = new Broadcaster();
       const a = makeWs();
       const c = makeWs();
-      b.join("ns", "doc", asWs(a));
-      b.join("ns", "doc", asWs(c));
+      await b.join("ns", "doc", asWs(a));
+      await b.join("ns", "doc", asWs(c));
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const change = { id: "ch1" } as any;
 
@@ -140,10 +190,10 @@ describe("Broadcaster", () => {
       expect(sentOfType(c, WS_MSG.Change)).toEqual([{ type: WS_MSG.Change, change }]);
     });
 
-    it("delivers nothing for an unknown room", () => {
+    it("delivers nothing for an unknown room", async () => {
       const b = new Broadcaster();
       const a = makeWs();
-      b.join("ns", "doc", asWs(a));
+      await b.join("ns", "doc", asWs(a));
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       b.publish("ns", "other-doc", { id: "x" } as any);
       expect(a.send).not.toHaveBeenCalled();
@@ -151,25 +201,25 @@ describe("Broadcaster", () => {
   });
 
   describe("rooms", () => {
-    it("are separate for the same id in another namespace", () => {
+    it("are separate for the same id in another namespace", async () => {
       const b = new Broadcaster();
       const [a, c] = [makeWs(), makeWs()];
-      b.join("one", "doc", asWs(a));
-      b.join("two", "doc", asWs(c));
+      await b.join("one", "doc", asWs(a));
+      await b.join("two", "doc", asWs(c));
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       b.publish("one", "doc", { id: "x" } as any);
       expect(a.send).toHaveBeenCalledTimes(1);
       expect(c.send).not.toHaveBeenCalled();
     });
 
-    it("lose everyone when the document is deleted, before the id can be used again", () => {
+    it("lose everyone when the document is deleted, before the id can be used again", async () => {
       const b = new Broadcaster();
       const [old, fresh] = [makeWs(), makeWs()];
-      const close = vi.spyOn(old, "close").mockImplementation(() => {}); // slow to go
-      b.join("ns", "doc", asWs(old));
-      b.evict("doc", 4404);
+      const close = vi.spyOn(old, "close");
+      await b.join("ns", "doc", asWs(old));
+      b.evict("ns", "doc", 4404);
       expect(close).toHaveBeenCalledWith(4404, "document deleted");
-      b.join("ns", "doc", asWs(fresh));
+      await b.join("ns", "doc", asWs(fresh));
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       b.publish("ns", "doc", { id: "x" } as any);
       expect(old.send).not.toHaveBeenCalled();
@@ -178,12 +228,12 @@ describe("Broadcaster", () => {
   });
 
   describe("publishReview", () => {
-    it("sends a review op to the room but excludes the sender", () => {
+    it("sends a review op to the room but excludes the sender", async () => {
       const b = new Broadcaster();
       const a = makeWs();
       const c = makeWs();
-      b.join("ns", "doc", asWs(a));
-      b.join("ns", "doc", asWs(c));
+      await b.join("ns", "doc", asWs(a));
+      await b.join("ns", "doc", asWs(c));
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const env = { op: { type: "addThread" }, dependsOnSeq: 0 } as any;
 
@@ -195,14 +245,14 @@ describe("Broadcaster", () => {
   });
 
   describe("close / leave", () => {
-    it("broadcasts a Leave with the closer's siteId to the remaining room", () => {
+    it("broadcasts a Leave with the closer's siteId to the remaining room", async () => {
       const b = new Broadcaster();
       const a = makeWs();
       const c = makeWs();
-      b.join("ns", "doc", asWs(a));
-      b.join("ns", "doc", asWs(c));
-      b.hello(asWs(a), "siteA", alice);
-      b.hello(asWs(c), "siteC", bob);
+      await b.join("ns", "doc", asWs(a));
+      await b.join("ns", "doc", asWs(c));
+      await b.hello(asWs(a), "siteA", alice);
+      await b.hello(asWs(c), "siteC", bob);
       a.send.mockClear();
       c.send.mockClear();
 
@@ -212,12 +262,12 @@ describe("Broadcaster", () => {
       expect(leave).toEqual([{ type: WS_MSG.Leave, siteId: "siteA" }]);
     });
 
-    it("does not send a Leave when the closing client never identified (no siteId)", () => {
+    it("does not send a Leave when the closing client never identified (no siteId)", async () => {
       const b = new Broadcaster();
       const a = makeWs();
       const c = makeWs();
-      b.join("ns", "doc", asWs(a));
-      b.join("ns", "doc", asWs(c));
+      await b.join("ns", "doc", asWs(a));
+      await b.join("ns", "doc", asWs(c));
       c.send.mockClear();
 
       a.close();
@@ -227,61 +277,61 @@ describe("Broadcaster", () => {
   });
 
   describe("debounced session end", () => {
-    it("fires onSessionEnd after debounceMs once the room empties", () => {
+    it("fires onSessionEnd after debounceMs once the room empties", async () => {
       const onEnd = vi.fn();
-      const b = new Broadcaster(onEnd, 100);
+      const b = new Broadcaster({ onSessionEnd: onEnd, sessionEndMs: 100 });
       const a = makeWs();
-      b.join("ns", "doc", asWs(a));
-      b.hello(asWs(a), "siteA", alice);
+      await b.join("ns", "doc", asWs(a));
+      await b.hello(asWs(a), "siteA", alice);
 
       a.close();
       expect(onEnd).not.toHaveBeenCalled();
 
-      vi.advanceTimersByTime(99);
+      await vi.advanceTimersByTimeAsync(99);
       expect(onEnd).not.toHaveBeenCalled();
 
-      vi.advanceTimersByTime(1);
+      await vi.advanceTimersByTimeAsync(1);
       expect(onEnd).toHaveBeenCalledTimes(1);
       expect(onEnd).toHaveBeenCalledWith("doc", { namespace: "ns", lastEditor: alice });
     });
 
-    it("passes an empty ctx when the last connection had no identified user", () => {
+    it("passes an empty ctx when the last connection had no identified user", async () => {
       const onEnd = vi.fn();
-      const b = new Broadcaster(onEnd, 50);
+      const b = new Broadcaster({ onSessionEnd: onEnd, sessionEndMs: 50 });
       const a = makeWs();
-      b.join("ns", "doc", asWs(a));
+      await b.join("ns", "doc", asWs(a));
 
       a.close();
-      vi.advanceTimersByTime(50);
+      await vi.advanceTimersByTimeAsync(50);
 
       expect(onEnd).toHaveBeenCalledWith("doc", { namespace: "ns" });
     });
 
-    it("cancels the pending session end if someone rejoins before it elapses", () => {
+    it("cancels the pending session end if someone rejoins before it elapses", async () => {
       const onEnd = vi.fn();
-      const b = new Broadcaster(onEnd, 100);
+      const b = new Broadcaster({ onSessionEnd: onEnd, sessionEndMs: 100 });
       const a = makeWs();
-      b.join("ns", "doc", asWs(a));
-      b.hello(asWs(a), "siteA", alice);
+      await b.join("ns", "doc", asWs(a));
+      await b.hello(asWs(a), "siteA", alice);
 
       a.close();
-      vi.advanceTimersByTime(50);
+      await vi.advanceTimersByTimeAsync(50);
 
       // Someone rejoins → the pending timer must be cleared.
       const c = makeWs();
-      b.join("ns", "doc", asWs(c));
+      await b.join("ns", "doc", asWs(c));
 
-      vi.advanceTimersByTime(100);
+      await vi.advanceTimersByTimeAsync(100);
       expect(onEnd).not.toHaveBeenCalled();
     });
 
-    it("does not schedule anything when no onSessionEnd callback was provided", () => {
-      const b = new Broadcaster(undefined, 10);
+    it("does not schedule anything when no onSessionEnd callback was provided", async () => {
+      const b = new Broadcaster({ sessionEndMs: 10 });
       const a = makeWs();
-      b.join("ns", "doc", asWs(a));
+      await b.join("ns", "doc", asWs(a));
       a.close();
       // Nothing to assert beyond "no throw"; advancing timers must be a no-op.
-      expect(() => vi.advanceTimersByTime(50)).not.toThrow();
+      await vi.advanceTimersByTimeAsync(50);
     });
   });
 });

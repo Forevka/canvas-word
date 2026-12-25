@@ -15,6 +15,7 @@ import {
   type FontStyleName,
   type ResolvedFontsConfig,
 } from "../../fonts/customRegistry";
+import { loadBundledFont } from "./bundledFonts";
 
 const STYLE_ATTRS: Record<string, { weight: string; style: string }> = {
   Regular: { weight: "400", style: "normal" },
@@ -31,8 +32,8 @@ let builtinStarted: Promise<void> | null = null;
 const customLoaded = new Map<string, Promise<boolean>>();
 
 /** Fetch + register the bundled clones and any custom fonts (idempotent).
- *  `onProgress(loaded, total)` reports the bundled fonts' streamed bytes (the
- *  dominant ~9 MB) for a smooth bar; a memoized call fires once at 100%. Resolves to
+ *  `onProgress(loaded, total)` counts the bundled font files (~9 MB in all) as they
+ *  arrive; a memoized call fires once at 100%. Resolves to
  *  the set of normalized custom family names whose REQUIRED Regular face loaded — the
  *  caller registers only those, so a family that failed to load (CORS/404) falls back
  *  to a clone consistently in the editor (matching what the exporter does). */
@@ -55,8 +56,7 @@ function loadMathFont(): Promise<void> {
   if (mathStarted) return mathStarted;
   mathStarted = (async () => {
     try {
-      const url = new URL("./fonts/StixTwoMath-Regular.ttf", import.meta.url);
-      const buf = await (await fetch(url)).arrayBuffer();
+      const buf = await loadBundledFont("StixTwoMath-Regular.ttf");
       const face = new FontFace("StixTwoMath", buf, { weight: "400", style: "normal" });
       await face.load();
       (document as Document & { fonts: FontFaceSet }).fonts.add(face);
@@ -82,8 +82,7 @@ export function loadCjkFallbackFont(): Promise<boolean> {
   if (typeof document === "undefined" || !("fonts" in document)) return Promise.resolve(false);
   cjkStarted = (async () => {
     try {
-      const url = new URL(`./fonts/${CJK_FONT_FILE}`, import.meta.url);
-      const buf = await (await fetch(url)).arrayBuffer();
+      const buf = await loadBundledFont(CJK_FONT_FILE);
       const faces = Object.values(STYLE_ATTRS).map(
         (a) => new FontFace(CJK_FONT_FAMILY, buf, { weight: a.weight, style: a.style }),
       );
@@ -115,8 +114,7 @@ export function loadArabicFallbackFont(): Promise<boolean> {
   if (typeof document === "undefined" || !("fonts" in document)) return Promise.resolve(false);
   arabicStarted = (async () => {
     try {
-      const url = new URL(`./fonts/${ARABIC_FONT_FILE}`, import.meta.url);
-      const buf = await (await fetch(url)).arrayBuffer();
+      const buf = await loadBundledFont(ARABIC_FONT_FILE);
       const faces = Object.values(STYLE_ATTRS).map(
         (a) => new FontFace(ARABIC_FONT_FAMILY, buf, { weight: a.weight, style: a.style }),
       );
@@ -145,8 +143,7 @@ export function loadHebrewFallbackFont(): Promise<boolean> {
   if (typeof document === "undefined" || !("fonts" in document)) return Promise.resolve(false);
   hebrewStarted = (async () => {
     try {
-      const url = new URL(`./fonts/${HEBREW_FONT_FILE}`, import.meta.url);
-      const buf = await (await fetch(url)).arrayBuffer();
+      const buf = await loadBundledFont(HEBREW_FONT_FILE);
       const faces = Object.values(STYLE_ATTRS).map(
         (a) => new FontFace(HEBREW_FONT_FAMILY, buf, { weight: a.weight, style: a.style }),
       );
@@ -167,42 +164,13 @@ function loadBuiltins(onProgress?: (loaded: number, total: number) => void): Pro
     return builtinStarted;
   }
   builtinStarted = (async () => {
-    const specs = CLONE_FAMILIES.flatMap((fam) =>
-      FONT_STYLES.map((style) => ({ fam, style, url: new URL(`./fonts/${fam}-${style}.ttf`, import.meta.url) })),
-    );
-    // Kick off every fetch, then read content-length up front so `total` (and thus
-    // the percentage) is known before any body finishes streaming.
-    const responses = await Promise.all(specs.map((s) => fetch(s.url)));
-    const total = responses.reduce((sum, r) => sum + (Number(r.headers.get("content-length")) || 0), 0);
+    const specs = CLONE_FAMILIES.flatMap((fam) => FONT_STYLES.map((style) => ({ fam, style })));
     let loaded = 0;
     const buffers = await Promise.all(
-      responses.map(async (r) => {
-        // No streamable body or unknown size: fall back to a single chunk so the
-        // bar still advances (just less smoothly) by the buffer's byte length.
-        if (!r.body || total === 0) {
-          const buf = await r.arrayBuffer();
-          loaded += buf.byteLength;
-          onProgress?.(loaded, total || loaded);
-          return buf;
-        }
-        const reader = r.body.getReader();
-        const chunks: Uint8Array[] = [];
-        let size = 0;
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          chunks.push(value);
-          size += value.byteLength;
-          loaded += value.byteLength;
-          onProgress?.(loaded, total);
-        }
-        const buf = new Uint8Array(size);
-        let off = 0;
-        for (const c of chunks) {
-          buf.set(c, off);
-          off += c.byteLength;
-        }
-        return buf.buffer;
+      specs.map(async ({ fam, style }) => {
+        const bytes = await loadBundledFont(`${fam}-${style}.ttf`);
+        onProgress?.(++loaded, specs.length);
+        return bytes;
       }),
     );
     const faces = specs.map((s, i) => {

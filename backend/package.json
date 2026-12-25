@@ -1,34 +1,84 @@
 {
-  "name": "@cw/backend",
-  "version": "0.0.1",
-  "private": true,
+  "name": "@forevka/wordcanvas-server",
+  "version": "0.1.0",
   "type": "module",
+  "description": "Collaboration server for @forevka/wordcanvas: live editing, comments, version history, DOCX/PDF import and export. Run it as it is, or mount it in your own Node app.",
+  "license": "MIT",
+  "author": "Bohdan Lushchyk",
+  "homepage": "https://github.com/Forevka/canvas-word#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Forevka/canvas-word.git",
+    "directory": "backend"
+  },
+  "bugs": {
+    "url": "https://github.com/Forevka/canvas-word/issues"
+  },
+  "keywords": [
+    "word",
+    "document-editor",
+    "collaboration",
+    "realtime",
+    "operational-transformation",
+    "docx",
+    "pdf",
+    "server",
+    "websocket"
+  ],
+  "engines": {
+    "node": ">=20.18.1"
+  },
+  "bin": {
+    "wordcanvas-server": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "sql/migrations"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "//deps": "The backend reuses @forevka/wordcanvas's compiled Node pipelines (dist-node). The pre* hooks rebuild that bundle before any command so typecheck/test/run exercise the same output external consumers get. For a fast inner loop, run `npm run build:node:watch -w @forevka/wordcanvas` alongside `tsx watch`.",
     "predev": "npm run build:node --workspace @forevka/wordcanvas",
-    "dev": "tsx watch src/server.ts",
+    "dev": "tsx watch src/cli.ts",
     "prestart": "npm run build:node --workspace @forevka/wordcanvas",
-    "start": "tsx src/server.ts",
+    "start": "tsx src/cli.ts",
     "pretypecheck": "npm run build:node --workspace @forevka/wordcanvas",
     "typecheck": "tsc --noEmit",
     "pretest": "npm run build:node --workspace @forevka/wordcanvas",
-    "test": "vitest run"
+    "test": "vitest run",
+    "build": "node scripts/build.mjs",
+    "prepublishOnly": "npm run typecheck && npm run build"
   },
   "dependencies": {
-    "@cw/shared": "*",
     "@fastify/cors": "^10.0.1",
     "@fastify/swagger": "^9.7.0",
     "@fastify/swagger-ui": "^5.2.6",
     "@fastify/websocket": "^11.0.1",
-    "@forevka/wordcanvas": "*",
+    "@forevka/wordcanvas": "^0.12.0",
+    "@types/pg": "^8.11.10",
+    "@types/ws": "^8.5.13",
+    "aws4fetch": "^1.0.20",
     "fastify": "^5.1.0",
+    "ioredis": "^6.2.0",
     "pg": "^8.13.1",
+    "undici": "^7.30.5",
     "ws": "^8.18.0"
   },
   "devDependencies": {
+    "@cw/shared": "*",
     "@types/node": "^22.10.0",
-    "@types/pg": "^8.11.10",
-    "@types/ws": "^8.5.13",
+    "esbuild": "^0.28.2",
+    "rollup": "^4.40.0",
+    "rollup-plugin-dts": "^6.5.1",
     "tsx": "^4.19.2",
     "vitest": "^3.0.0"
   }

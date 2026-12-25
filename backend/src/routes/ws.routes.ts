@@ -5,16 +5,18 @@
 // The credential travels in the first `hello` message, never in the URL (URLs end
 // up in logs). Until it is accepted the socket is outside the room and receives
 // nothing. An open server admits the socket as soon as it connects.
+import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { WebSocket } from "ws";
-import { WS_CLOSE, WS_MSG, type Change, type ReviewOpEnvelope, type UserInfo } from "@cw/shared";
-import { allows, OPEN, type Principal } from "../auth/access";
+import { MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, WS_CLOSE, WS_MSG, type Change, type ReviewOpEnvelope, type UserInfo } from "@cw/shared";
+import { allows, type Principal } from "../auth/access";
 import { authoriseReviewOp } from "../auth/authorship";
 import { WS_HEARTBEAT_MS } from "../config";
 import type { AppContext } from "../context";
 
 interface Inbound {
   type?: string;
+  protocol?: number;
   token?: string;
   change?: Change;
   review?: ReviewOpEnvelope;
@@ -27,13 +29,15 @@ const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 /** How long a connection may stay unauthenticated. */
 const HELLO_TIMEOUT_MS = 10_000;
 
-export function registerWsRoutes(app: FastifyInstance, { store: rootStore, access, bcast, documents, dispatcher }: AppContext): void {
+export function registerWsRoutes(app: FastifyInstance, { store: rootStore, access, bcast, documents, dispatcher, emit }: AppContext): void {
   app.get("/ws", { websocket: true, schema: { hide: true } }, (socket: WebSocket, req: FastifyRequest) => {
     const docId = (req.query as { doc?: string }).doc;
     if (!docId) return socket.close(1008, "missing ?doc");
     if (!UUID.test(docId)) return socket.close(WS_CLOSE.NotFound, "document not found");
 
     let me: Principal | null = null;
+    const sessionId = randomUUID();
+    let changes = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const reply = (msg: object): void => {
       if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(msg));
@@ -54,18 +58,48 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
           return socket.close(WS_CLOSE.NotFound, "document not found");
         }
         if (socket.readyState !== socket.OPEN) return;
-        bcast.join(p.namespace, docId, socket);
+        await bcast.join(p.namespace, docId, socket);
+        // Deleted while we were joining: too late to be told by the room.
+        if (!(await rootStore.scoped(p.namespace).hasDocument(docId))) return socket.close(WS_CLOSE.NotFound, "document not found");
+        if (socket.readyState !== socket.OPEN) return;
+        const openedAt = Date.now();
+        const about = { namespace: p.namespace, docId, sessionId, ...(p.user ? { userId: p.user.id } : {}) };
+        emit({ type: "session.opened", ...about, role: p.role });
+        socket.on("close", () => {
+          const durationMs = Date.now() - openedAt;
+          // An edit that is still being stored counts too.
+          void queue.then(() => emit({ type: "session.closed", ...about, durationMs, changes }));
+        });
       }
       me = p;
       clearTimeout(timer);
       if (p.expiresAt !== undefined) closeIn(p.expiresAt - Date.now(), "token expired");
       const head = await rootStore.scoped(p.namespace).getHead(docId);
-      reply({ type: WS_MSG.Ready, role: p.role, head, ...(p.expiresAt !== undefined ? { expiresAt: p.expiresAt } : {}) });
+      reply({ type: WS_MSG.Ready, protocol: PROTOCOL_VERSION, role: p.role, head, ...(p.expiresAt !== undefined ? { expiresAt: p.expiresAt } : {}) });
     };
-    const authenticate = async (token: string | undefined): Promise<void> =>
-      admit(await access.resolve({ token: token ?? null, docId, headers: req.headers }));
+    const authenticate = async (token: string | undefined): Promise<void> => {
+      let p: Principal | null;
+      try {
+        p = await access.resolve({ token: token ?? null, docId, headers: req.headers, method: req.method, url: req.url });
+      } catch (e) {
+        // Not a verdict on the token: a limit was reached, or the check itself failed.
+        if (((e as { statusCode?: number }).statusCode ?? 500) >= 500) console.error("[cw-server] authorize failed", e);
+        return socket.close(1013, "try again later");
+      }
+      try {
+        await admit(p);
+      } catch (e) {
+        // Without an answer the client would wait forever; closed, it tries again.
+        console.error("[cw-server] could not let a client in", e);
+        socket.close(1013, "try again later");
+      }
+    };
 
     const handle = async (msg: Inbound): Promise<void> => {
+      // Editors from before there was a version say nothing, and are version 1.
+      if (msg.type === WS_MSG.Hello && (msg.protocol ?? 1) < MIN_PROTOCOL_VERSION) {
+        return socket.close(WS_CLOSE.UpgradeRequired, "this editor is too old for the server");
+      }
       if (msg.type === WS_MSG.Hello && msg.siteId && !me) await authenticate(msg.token);
       else if (msg.type === WS_MSG.Auth) return authenticate(msg.token);
       const p = me as Principal | null; // assigned inside admit(), which TS can't see
@@ -76,6 +110,7 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
         // Everyone in the room gets the stored change, the sender as its confirmation.
         const { change, repeated } = await documents.submit(docId, p, msg.change);
         if (repeated) reply({ type: WS_MSG.Change, change });
+        else changes++;
       } else if (msg.type === WS_MSG.Review && msg.review) {
         if (!allows(p, "comment")) throw Object.assign(new Error("your role cannot comment"), { statusCode: 403 });
         const review = await authoriseReviewOp(store, docId, p, msg.review);
@@ -88,15 +123,16 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
       } else if (msg.type === WS_MSG.Hello && msg.siteId) {
         const user = p.open ? msg.user : p.user;
         if (user) await store.upsertUser(user);
-        bcast.hello(socket, msg.siteId, user);
+        // Not awaited: seeing each other must never hold up storing edits.
+        void bcast.hello(socket, msg.siteId, user);
       } else if (msg.type === WS_MSG.Presence) {
-        bcast.presence(socket, msg.selection ?? null);
+        void bcast.presence(socket, msg.selection ?? null);
       }
     };
 
     // One message at a time, in arrival order: an edit sent right behind the hello
     // waits for the token check, and edits reach the store in the order sent.
-    let queue: Promise<void> = access.isOpen ? admit(OPEN) : Promise.resolve();
+    let queue: Promise<void> = access.isOpen ? authenticate(undefined) : Promise.resolve();
     if (!access.isOpen) closeIn(HELLO_TIMEOUT_MS, "no hello");
     const enqueue = (work: () => Promise<void>, about: { changeId?: string; reviewId?: string } = {}): void => {
       queue = queue.then(work).catch((e: unknown) => {

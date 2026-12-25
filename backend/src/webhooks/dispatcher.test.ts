@@ -131,6 +131,40 @@ describe("session-end webhook", () => {
   }, 15000);
 });
 
+describe("sending on request", () => {
+  it("tries an endpoint out, and sends a failed delivery again exactly as it was", async () => {
+    const received: Array<{ body: string; sig: unknown }> = [];
+    let status = 500;
+    const catcher = createServer((req, res) => {
+      let body = "";
+      req.on("data", (c) => (body += String(c)));
+      req.on("end", () => {
+        received.push({ body, sig: req.headers["x-cw-signature"] });
+        res.writeHead(status).end();
+      });
+    });
+    servers.push(catcher);
+    const store = new MemoryChangeStore();
+    const hook = await store.createWebhook({ url: `http://127.0.0.1:${await listen(catcher)}/`, secret: "s", events: [] });
+    const { app, dispatcher } = await createApp(store);
+    const login = await app.inject({ method: "POST", url: "/admin/login", payload: { username: "admin", password: "admin" } });
+    const headers = { authorization: `Bearer ${(login.json() as { token: string }).token}` };
+
+    const test = await app.inject({ method: "POST", url: `/admin/webhooks/${hook.id}/test`, headers });
+    expect(test.json()).toMatchObject({ event: "webhook.test", status: "failed", responseCode: 500, attempts: 1 });
+    status = 204;
+    const again = await app.inject({ method: "POST", url: `/admin/deliveries/${(test.json() as { id: string }).id}/resend`, headers });
+    expect(again.json()).toMatchObject({ event: "webhook.test", status: "success", responseCode: 204 });
+    expect(received).toHaveLength(2);
+    expect(received[1]).toEqual(received[0]);
+
+    expect((await app.inject({ method: "POST", url: `/admin/webhooks/${hook.id}/test` })).statusCode).toBe(401);
+    expect(await dispatcher.sendTest("elsewhere", hook.id)).toBeNull();
+    expect(await dispatcher.resend("elsewhere", (again.json() as { id: string }).id)).toBeNull();
+    await app.close();
+  });
+});
+
 describe("comment.mention webhook", () => {
   it("delivers a signed notification when a comment @-mentions users", async () => {
     const received: { body: string; sig: string | undefined; event: string | undefined }[] = [];

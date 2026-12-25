@@ -11,6 +11,7 @@
 import type { Pool } from "pg";
 import { SNAPSHOT_VERSION, transformOps, type Change, type Op, type ReviewLayer, type ReviewOpEnvelope, type SerializedDocument, type UserInfo } from "@cw/shared";
 import type { ResolvedFontsConfig } from "@forevka/wordcanvas/export";
+import { mediaKey, type MediaStorage } from "../media/MediaStorage";
 
 export type { ResolvedFontsConfig } from "@forevka/wordcanvas/export";
 
@@ -60,6 +61,31 @@ export interface DocumentSummary {
   contributorCount: number;
   /** ts of the most recent change, or null if none. */
   lastEditedAt: number | null;
+  /** When it was moved to the trash, or null. */
+  trashedAt: number | null;
+}
+
+export interface ListDocumentsQuery {
+  /** Part of the title, or a whole document id. */
+  search?: string;
+  /** List the trash instead. */
+  trashed?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
+/** What a namespace holds, the trash included. */
+export interface NamespaceUsage {
+  documents: number;
+  /** Bytes of stored images. */
+  mediaBytes: number;
+  /** Bytes of document content and history, as the database stores them. */
+  contentBytes: number;
+}
+
+export interface DocumentRef {
+  namespace: string;
+  docId: string;
 }
 
 /** One row of the dashboard's user list. */
@@ -92,6 +118,9 @@ export interface DeliveryRecord {
   lastError: string | null;
   createdAt: number;
 }
+
+/** A delivery with what was sent; null once that is no longer kept. */
+export type StoredDelivery = DeliveryRecord & { body: string | null };
 
 /** A 3rd-party integration token (API key). The hash is never returned. */
 export interface ApiTokenRecord {
@@ -148,7 +177,7 @@ export interface CreateDocumentOptions {
 export interface ChangeStore {
   /** The same store bound to another namespace. */
   scoped(namespace: string): ChangeStore;
-  /** Whether the document exists in this namespace. */
+  /** Whether the document exists in this namespace and is not in the trash. */
   hasDocument(docId: string): Promise<boolean>;
   /** Create a document from a base snapshot (stored as version 0). */
   createDocument(
@@ -163,8 +192,16 @@ export interface ChangeStore {
   setFontsConfig(docId: string, cfg: ResolvedFontsConfig | null): Promise<void>;
   /** A document's title (for export filenames), or null if unset/missing. */
   getDocumentTitle(docId: string): Promise<string | null>;
-  /** Document list for the dashboard, newest first. */
-  listDocuments(): Promise<DocumentSummary[]>;
+  /** Documents, newest first. Everything outside the trash if no query is given. */
+  listDocuments(query?: ListDocumentsQuery): Promise<DocumentSummary[]>;
+  countDocuments(query?: Pick<ListDocumentsQuery, "search" | "trashed">): Promise<number>;
+  /** Move a document to the trash, or back. False if there was nothing to do. */
+  setTrashed(docId: string, trashed: boolean): Promise<boolean>;
+  /** Delete a document and its whole history for good, in the trash or not. */
+  deleteDocument(docId: string): Promise<boolean>;
+  usage(): Promise<NamespaceUsage>;
+  /** Delete everything in this namespace: documents, images, users, webhooks, API keys. */
+  deleteNamespace(): Promise<void>;
   /** User list for the dashboard, most-recently-seen first. */
   listUsers(): Promise<UserSummary[]>;
   /** Registered webhook endpoints. */
@@ -173,9 +210,10 @@ export interface ChangeStore {
   deleteWebhook(id: string): Promise<void>;
   setWebhookActive(id: string, active: boolean): Promise<void>;
   /** Append a webhook delivery attempt to the log. */
-  recordDelivery(rec: Omit<DeliveryRecord, "id" | "createdAt">): Promise<void>;
+  recordDelivery(rec: Omit<StoredDelivery, "id" | "createdAt">): Promise<DeliveryRecord>;
   /** Delivery log, newest first, optionally scoped to one webhook. */
   listDeliveries(webhookId?: string): Promise<DeliveryRecord[]>;
+  getDelivery(id: string): Promise<StoredDelivery | null>;
   /** Integration tokens (API keys) for machine-to-machine upload. */
   createApiToken(input: { name: string; tokenHash: string; prefix: string }): Promise<ApiTokenRecord>;
   listApiTokens(): Promise<ApiTokenRecord[]>;
@@ -198,14 +236,20 @@ export interface ChangeStore {
   upsertUser(user: UserInfo): Promise<void>;
   /** Full edit history with author names, or null if the document is missing. */
   getActivity(docId: string): Promise<DocumentActivity | null>;
-  putMedia(rec: MediaRecord): Promise<void>;
+  /** False if this namespace had the image already. */
+  putMedia(rec: MediaRecord): Promise<boolean>;
   getMedia(hash: string): Promise<MediaRecord | null>;
   /** Record that a document uses these images, which makes them readable through it. */
   linkMedia(docId: string, hashes: string[]): Promise<void>;
   documentHasMedia(docId: string, hash: string): Promise<boolean>;
   /** Delete documents, in every namespace, that the server accepted nothing for since
-   *  `before` (epoch ms), and images no document uses any more. Returns their ids. */
-  purgeIdleDocuments(before: number): Promise<string[]>;
+   *  `before` (epoch ms). */
+  purgeIdleDocuments(before: number): Promise<DocumentRef[]>;
+  /** Delete documents, in every namespace, that were trashed before `before`. */
+  purgeTrash(before: number): Promise<DocumentRef[]>;
+  /** Delete, in every namespace, images stored before `before` that no document uses,
+   *  and what webhooks sent before then (the log of deliveries stays). */
+  purgeLeftovers(before: number): Promise<void>;
   // ---- review layer (track changes + comments) ----------------------------
   /** Append a review op to the document's review log (separate from changes).
    *  Idempotent on env.id: false means it was stored before. */
@@ -223,20 +267,36 @@ export interface ChangeStore {
   createVersion(docId: string, input: { version: number; name: string; createdBy?: string }): Promise<VersionRecord>;
 }
 
+const DELIVERY_COLS = `v.id, v.webhook_id, v.doc_id, v.event, v.status, v.response_code, v.attempts, v.last_error,
+              (extract(epoch from v.created_at) * 1000)::bigint AS created_at`;
 const CHANGE_COLS = "seq, change_id, base_version, site_id, user_id, origin, ts, ops, selection";
 
+export interface PgStoreOptions {
+  namespace?: string;
+  /** Keep image bytes here rather than in Postgres. Images already in Postgres are
+   *  still read from there until moveMedia() has moved them. */
+  media?: MediaStorage;
+}
+
 export class PgChangeStore implements ChangeStore {
+  private readonly namespace: string;
+  private readonly media: MediaStorage | undefined;
+
   constructor(
     private readonly pool: Pool,
-    private readonly namespace: string = DEFAULT_NAMESPACE,
-  ) {}
+    opts: PgStoreOptions = {},
+  ) {
+    this.namespace = opts.namespace ?? DEFAULT_NAMESPACE;
+    this.media = opts.media;
+  }
 
   scoped(namespace: string): ChangeStore {
-    return namespace === this.namespace ? this : new PgChangeStore(this.pool, namespace);
+    if (namespace === this.namespace) return this;
+    return new PgChangeStore(this.pool, { namespace, ...(this.media ? { media: this.media } : {}) });
   }
 
   async hasDocument(docId: string): Promise<boolean> {
-    const res = await this.pool.query("SELECT 1 FROM documents WHERE id = $1 AND namespace = $2", [docId, this.namespace]);
+    const res = await this.pool.query("SELECT 1 FROM documents WHERE id = $1 AND namespace = $2 AND deleted_at IS NULL", [docId, this.namespace]);
     return (res.rowCount ?? 0) > 0;
   }
 
@@ -312,7 +372,8 @@ export class PgChangeStore implements ChangeStore {
       await client.query("BEGIN");
       // Lock the document row to serialize seq assignment.
       const doc = await client.query<{ head_version: string }>(
-        "SELECT head_version FROM documents WHERE id = $1 AND namespace = $2 FOR UPDATE",
+        // Whoever still had it open when it went to the trash must not change it there.
+        "SELECT head_version FROM documents WHERE id = $1 AND namespace = $2 AND deleted_at IS NULL FOR UPDATE",
         [docId, this.namespace],
       );
       if ((doc.rowCount ?? 0) === 0) throw new Error(`document ${docId} not found`);
@@ -375,21 +436,48 @@ export class PgChangeStore implements ChangeStore {
     return (res.rowCount ?? 0) > 0 ? Number(res.rows[0]!.head_version) : null;
   }
 
-  async putMedia(rec: MediaRecord): Promise<void> {
-    await this.pool.query(
-      "INSERT INTO media (namespace, hash, mime, bytes) VALUES ($1, $2, $3, $4) ON CONFLICT (namespace, hash) DO NOTHING",
-      [this.namespace, rec.hash, rec.mime, Buffer.from(rec.bytes)],
+  async putMedia(rec: MediaRecord): Promise<boolean> {
+    if (this.media) {
+      const known = await this.pool.query("UPDATE media SET created_at = now() WHERE namespace = $1 AND hash = $2", [this.namespace, rec.hash]);
+      if ((known.rowCount ?? 0) > 0) return false;
+      // Bytes first: a row promises that they can be read.
+      await this.media.put(mediaKey(this.namespace, rec.hash), rec.bytes, rec.mime);
+    }
+    // An image stored again is about to be used, so purgeLeftovers must see it as new.
+    const res = await this.pool.query<{ fresh: boolean }>(
+      `INSERT INTO media (namespace, hash, mime, bytes, size) VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (namespace, hash) DO UPDATE SET created_at = now() RETURNING xmax = 0 AS fresh`,
+      [this.namespace, rec.hash, rec.mime, this.media ? null : Buffer.from(rec.bytes), rec.bytes.byteLength],
     );
+    return res.rows[0]!.fresh;
   }
 
   async getMedia(hash: string): Promise<MediaRecord | null> {
-    const res = await this.pool.query<{ mime: string; bytes: Buffer }>(
+    const res = await this.pool.query<{ mime: string; bytes: Buffer | null }>(
       "SELECT mime, bytes FROM media WHERE hash = $1 AND namespace = $2",
       [hash, this.namespace],
     );
-    if ((res.rowCount ?? 0) === 0) return null;
-    const r = res.rows[0]!;
-    return { hash, mime: r.mime, bytes: new Uint8Array(r.bytes) };
+    const r = res.rows[0];
+    if (!r) return null;
+    if (r.bytes) return { hash, mime: r.mime, bytes: new Uint8Array(r.bytes) };
+    if (!this.media) throw new Error("this image is in object storage, which is not configured");
+    const bytes = await this.media.get(mediaKey(this.namespace, hash));
+    return bytes && { hash, mime: r.mime, bytes };
+  }
+
+  /** Move image bytes of every namespace out of Postgres, while the server runs.
+   *  Can be stopped and run again. Returns how many were moved. */
+  async moveMedia(onMoved?: (count: number) => void): Promise<number> {
+    if (!this.media) throw new Error("no media storage to move images to");
+    for (let count = 0; ; count++, onMoved?.(count)) {
+      const res = await this.pool.query<{ namespace: string; hash: string; mime: string; bytes: Buffer }>(
+        "SELECT namespace, hash, mime, bytes FROM media WHERE bytes IS NOT NULL LIMIT 1",
+      );
+      const r = res.rows[0];
+      if (!r) return count;
+      await this.media.put(mediaKey(r.namespace, r.hash), new Uint8Array(r.bytes), r.mime);
+      await this.pool.query("UPDATE media SET bytes = NULL, size = octet_length(bytes) WHERE namespace = $1 AND hash = $2", [r.namespace, r.hash]);
+    }
   }
 
   async linkMedia(docId: string, hashes: string[]): Promise<void> {
@@ -410,16 +498,89 @@ export class PgChangeStore implements ChangeStore {
     return (res.rowCount ?? 0) > 0;
   }
 
-  async purgeIdleDocuments(before: number): Promise<string[]> {
-    const cutoff = new Date(before);
-    const res = await this.pool.query<{ id: string }>("DELETE FROM documents WHERE updated_at < $1 RETURNING id", [cutoff]);
-    await this.pool.query(
-      `DELETE FROM media m WHERE m.created_at < $1 AND NOT EXISTS (
-         SELECT 1 FROM document_media dm JOIN documents d ON d.id = dm.doc_id
-          WHERE dm.hash = m.hash AND d.namespace = m.namespace)`,
-      [cutoff],
+  async purgeIdleDocuments(before: number): Promise<DocumentRef[]> {
+    return this.purge("updated_at", before);
+  }
+
+  async purgeTrash(before: number): Promise<DocumentRef[]> {
+    return this.purge("deleted_at", before);
+  }
+
+  private async purge(column: "updated_at" | "deleted_at", before: number): Promise<DocumentRef[]> {
+    const res = await this.pool.query<{ id: string; namespace: string }>(
+      `DELETE FROM documents WHERE ${column} < $1 RETURNING id, namespace`,
+      [new Date(before)],
     );
-    return res.rows.map((r) => r.id);
+    return res.rows.map((r) => ({ namespace: r.namespace, docId: r.id }));
+  }
+
+  async purgeLeftovers(before: number): Promise<void> {
+    const cutoff = new Date(before);
+    const unused = `m.created_at < $1 AND NOT EXISTS (
+         SELECT 1 FROM document_media dm JOIN documents d ON d.id = dm.doc_id
+          WHERE dm.hash = m.hash AND d.namespace = m.namespace)`;
+    await this.pool.query(`DELETE FROM media m WHERE ${unused} AND bytes IS NOT NULL`, [cutoff]);
+    if (this.media) {
+      const stored = await this.pool.query<{ namespace: string; hash: string }>(`SELECT namespace, hash FROM media m WHERE ${unused}`, [cutoff]);
+      for (const r of stored.rows) await this.purgeStored(unused, cutoff, r);
+    }
+    await this.pool.query("UPDATE webhook_deliveries SET body = NULL WHERE body IS NOT NULL AND created_at < $1", [cutoff]);
+  }
+
+  /** Delete an image from object storage together with its row. The row stays locked until
+   *  the object is gone, so that somebody who stores the same image meanwhile waits, and
+   *  then stores it anew; and if the object can't be deleted, the row stays to say so. */
+  private async purgeStored(unused: string, cutoff: Date, { namespace, hash }: { namespace: string; hash: string }): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const row = await client.query(`DELETE FROM media m WHERE ${unused} AND namespace = $2 AND hash = $3`, [cutoff, namespace, hash]);
+      if (row.rowCount) await this.media!.delete(mediaKey(namespace, hash));
+      await client.query("COMMIT");
+    } catch (e) {
+      await client.query("ROLLBACK");
+      throw e;
+    } finally {
+      client.release();
+    }
+  }
+
+  async setTrashed(docId: string, trashed: boolean): Promise<boolean> {
+    const res = await this.pool.query(
+      `UPDATE documents SET deleted_at = CASE WHEN $3 THEN now() END, updated_at = now()
+        WHERE id = $1 AND namespace = $2 AND (deleted_at IS NULL) = $3`,
+      [docId, this.namespace, trashed],
+    );
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  async deleteDocument(docId: string): Promise<boolean> {
+    const res = await this.pool.query("DELETE FROM documents WHERE id = $1 AND namespace = $2", [docId, this.namespace]);
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  async deleteNamespace(): Promise<void> {
+    // Object storage first. If it fails, the rows still say what is left to delete.
+    if (this.media) {
+      const res = await this.pool.query<{ hash: string }>("SELECT hash FROM media WHERE namespace = $1 AND bytes IS NULL", [this.namespace]);
+      for (const { hash } of res.rows) await this.media.delete(mediaKey(this.namespace, hash));
+    }
+    for (const table of ["documents", "media", "users", "webhooks", "api_tokens"]) {
+      await this.pool.query(`DELETE FROM ${table} WHERE namespace = $1`, [this.namespace]);
+    }
+  }
+
+  async usage(): Promise<NamespaceUsage> {
+    const res = await this.pool.query<{ documents: string; media: string; content: string }>(
+      `WITH d AS (SELECT id FROM documents WHERE namespace = $1)
+       SELECT (SELECT count(*) FROM d) AS documents,
+              (SELECT coalesce(sum(coalesce(size, octet_length(bytes))), 0) FROM media WHERE namespace = $1) AS media,
+              (SELECT coalesce(sum(pg_column_size(s.doc)), 0) FROM snapshots s JOIN d ON d.id = s.doc_id)
+              + (SELECT coalesce(sum(pg_column_size(c.ops)), 0) FROM changes c JOIN d ON d.id = c.doc_id) AS content`,
+      [this.namespace],
+    );
+    const r = res.rows[0]!;
+    return { documents: Number(r.documents), mediaBytes: Number(r.media), contentBytes: Number(r.content) };
   }
 
   async appendReviewOp(docId: string, env: ReviewOpEnvelope): Promise<boolean> {
@@ -429,7 +590,7 @@ export class PgChangeStore implements ChangeStore {
       // Holding the document makes ids commit in the order they are handed out.
       // Otherwise a checkpoint could see op 8 before op 7 is there, and record that it
       // has everything up to 8.
-      const doc = await client.query("UPDATE documents SET updated_at = now() WHERE id = $1 AND namespace = $2", [docId, this.namespace]);
+      const doc = await client.query("UPDATE documents SET updated_at = now() WHERE id = $1 AND namespace = $2 AND deleted_at IS NULL", [docId, this.namespace]);
       if (doc.rowCount === 0) throw new Error(`document ${docId} not found`);
       const res = await client.query(
         `INSERT INTO review_ops (doc_id, op, depends_on_seq, author_id, op_id) VALUES ($1, $2, $3, $4, $5)
@@ -590,13 +751,31 @@ export class PgChangeStore implements ChangeStore {
     ]);
   }
 
-  async listDocuments(): Promise<DocumentSummary[]> {
+  /** The WHERE clause of a document query over `d`, using $1 to $3. */
+  private listFilter(q: ListDocumentsQuery): { where: string; params: unknown[] } {
+    const search = q.search?.trim() || null;
+    return {
+      where: `d.namespace = $1 AND (d.deleted_at IS NOT NULL) = $2
+        AND ($3::text IS NULL OR position(lower($3) in lower(coalesce(d.title, ''))) > 0 OR d.id::text = lower($3))`,
+      params: [this.namespace, q.trashed ?? false, search],
+    };
+  }
+
+  async countDocuments(query: Pick<ListDocumentsQuery, "search" | "trashed"> = {}): Promise<number> {
+    const { where, params } = this.listFilter(query);
+    const res = await this.pool.query<{ n: string }>(`SELECT count(*) AS n FROM documents d WHERE ${where}`, params);
+    return Number(res.rows[0]!.n);
+  }
+
+  async listDocuments(query: ListDocumentsQuery = {}): Promise<DocumentSummary[]> {
+    const { where, params } = this.listFilter(query);
     const res = await this.pool.query<{
       id: string;
       title: string | null;
       created_by: string | null;
       head_version: string;
       created_at: string;
+      trashed_at: string | null;
       creator_first: string | null;
       creator_last: string | null;
       contributor_count: string;
@@ -604,14 +783,15 @@ export class PgChangeStore implements ChangeStore {
     }>(
       `SELECT d.id, d.title, d.created_by, d.head_version,
               (extract(epoch from d.created_at) * 1000)::bigint AS created_at,
+              (extract(epoch from d.deleted_at) * 1000)::bigint AS trashed_at,
               cu.first_name AS creator_first, cu.last_name AS creator_last,
               (SELECT count(DISTINCT c.user_id) FROM changes c WHERE c.doc_id = d.id) AS contributor_count,
               (SELECT max(c.ts) FROM changes c WHERE c.doc_id = d.id) AS last_edited_at
        FROM documents d
        LEFT JOIN users cu ON cu.id = d.created_by AND cu.namespace = d.namespace
-       WHERE d.namespace = $1
-       ORDER BY d.created_at DESC`,
-      [this.namespace],
+       WHERE ${where}
+       ORDER BY d.created_at DESC, d.id LIMIT $4 OFFSET $5`,
+      [...params, query.limit ?? null, query.offset ?? 0],
     );
     return res.rows.map((r) => ({
       docId: r.id,
@@ -623,6 +803,7 @@ export class PgChangeStore implements ChangeStore {
       headVersion: Number(r.head_version),
       contributorCount: Number(r.contributor_count),
       lastEditedAt: r.last_edited_at != null ? Number(r.last_edited_at) : null,
+      trashedAt: r.trashed_at != null ? Number(r.trashed_at) : null,
     }));
   }
 
@@ -685,25 +866,37 @@ export class PgChangeStore implements ChangeStore {
     await this.pool.query("UPDATE webhooks SET active = $1 WHERE id = $2 AND namespace = $3", [active, id, this.namespace]);
   }
 
-  async recordDelivery(rec: Omit<DeliveryRecord, "id" | "createdAt">): Promise<void> {
-    await this.pool.query(
-      `INSERT INTO webhook_deliveries
-         (webhook_id, doc_id, event, status, response_code, attempts, last_error)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-      [rec.webhookId, rec.docId, rec.event, rec.status, rec.responseCode, rec.attempts, rec.lastError],
+  async recordDelivery(rec: Omit<StoredDelivery, "id" | "createdAt">): Promise<DeliveryRecord> {
+    const res = await this.pool.query<DeliveryRow>(
+      `INSERT INTO webhook_deliveries AS v
+         (webhook_id, doc_id, event, status, response_code, attempts, last_error, body)
+       SELECT id, $3, $4, $5, $6, $7, $8, $9 FROM webhooks WHERE id = $1 AND namespace = $2
+       RETURNING ${DELIVERY_COLS}`,
+      [rec.webhookId, this.namespace, rec.docId, rec.event, rec.status, rec.responseCode, rec.attempts, rec.lastError, rec.body],
     );
+    if (!res.rows[0]) throw new Error("the webhook was deleted");
+    return rowToDelivery(res.rows[0]);
   }
 
   async listDeliveries(webhookId?: string): Promise<DeliveryRecord[]> {
     const res = await this.pool.query<DeliveryRow>(
-      `SELECT v.id, v.webhook_id, v.doc_id, v.event, v.status, v.response_code, v.attempts, v.last_error,
-              (extract(epoch from v.created_at) * 1000)::bigint AS created_at
+      `SELECT ${DELIVERY_COLS}
        FROM webhook_deliveries v JOIN webhooks w ON w.id = v.webhook_id
        WHERE w.namespace = $1 AND ($2::uuid IS NULL OR v.webhook_id = $2)
        ORDER BY v.created_at DESC LIMIT 200`,
       [this.namespace, webhookId ?? null],
     );
     return res.rows.map(rowToDelivery);
+  }
+
+  async getDelivery(id: string): Promise<StoredDelivery | null> {
+    const res = await this.pool.query<DeliveryRow & { body: string | null }>(
+      `SELECT ${DELIVERY_COLS}, v.body FROM webhook_deliveries v JOIN webhooks w ON w.id = v.webhook_id
+        WHERE v.id = $1 AND w.namespace = $2`,
+      [id, this.namespace],
+    );
+    const r = res.rows[0];
+    return r ? { ...rowToDelivery(r), body: r.body } : null;
   }
 
   async createApiToken(input: { name: string; tokenHash: string; prefix: string }): Promise<ApiTokenRecord> {

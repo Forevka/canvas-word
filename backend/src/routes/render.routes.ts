@@ -16,7 +16,7 @@ import { uploadAuthHook } from "../http/auth";
 import { headerStr } from "../http/headers";
 import { parseMultipart } from "../http/multipart";
 
-export function registerRenderRoutes(app: FastifyInstance, { access }: AppContext): void {
+export function registerRenderRoutes(app: FastifyInstance, { access, fetch: fetcher }: AppContext): void {
   app.post(
     "/render.pdf",
     {
@@ -70,7 +70,7 @@ export function registerRenderRoutes(app: FastifyInstance, { access }: AppContex
         return reply.code(400).send({ error: "missing docx (multipart 'file' part or raw body)" });
       }
       try {
-        const out = await renderPdfFromDocx(new Uint8Array(docx), opts, fonts);
+        const out = await renderPdfFromDocx(new Uint8Array(docx), opts, fonts, fetcher);
         return reply
           .code(200)
           .header("content-disposition", `attachment; filename="render.pdf"`)

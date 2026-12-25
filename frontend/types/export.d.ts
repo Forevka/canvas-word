@@ -5,9 +5,9 @@
 // installMeasureHost() from "@forevka/wordcanvas/export/measure" before exporting
 // so layout/PDF rendering have a DOM-free measurement context.
 
-import type { Document } from "./model";
+import type { Document } from "./model.js";
 
-export type { Document } from "./model";
+export type { Document } from "./model.js";
 
 export type ExportFormat = "pdf" | "docx";
 

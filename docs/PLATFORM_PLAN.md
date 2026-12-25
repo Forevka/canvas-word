@@ -30,7 +30,7 @@ Every milestone must preserve all five:
 | Mode | Host app supplies | Who runs the server |
 |---|---|---|
 | Offline | `container` | Nobody; the host saves through `onSave` / `exportDocx()` |
-| Self-hosted | `backendUrl`, `docId`, `getAuthToken` (planned, M1) | The embedder |
+| Self-hosted | `backendUrl`, `docId`, `getAuthToken` | The embedder |
 | Hosted | The same three options, with our URL | Us |
 
 M0 turns this contract into a required CI check that installs the packed npm

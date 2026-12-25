@@ -1,11 +1,10 @@
 // Admin API (dashboard) — token-guarded except the login route.
 import { randomBytes } from "node:crypto";
-import type { FastifyInstance, FastifyRequest, FastifySchema } from "fastify";
-import { checkCredentials, issueToken } from "../admin/auth";
-import { namespaceHeader } from "../auth/access";
+import type { FastifyInstance, FastifyReply, FastifyRequest, FastifySchema } from "fastify";
+import type { AdminAuth } from "../admin/auth";
+import { allows } from "../auth/access";
 import { newApiToken } from "../auth/apiToken";
 import type { AppContext } from "../context";
-import { requireAdmin } from "../http/auth";
 import type { ChangeStore } from "../store/ChangeStore";
 import { SESSION_ENDED_EVENT } from "../webhooks/dispatcher";
 
@@ -16,24 +15,31 @@ const okId = { type: "object", properties: { id: { type: "string" } }, additiona
 const listOf = (key: string) =>
   ({ type: "object", properties: { [key]: { type: "array", items: { type: "object", additionalProperties: true } } }, additionalProperties: true }) as const;
 
-/** Shared bits for every guarded admin route: the tag, BearerAuth, and a 401
- *  merged into whatever response codes the route declares. */
-const guarded = (extra: FastifySchema): { preHandler: typeof requireAdmin; schema: FastifySchema } => {
-  const { response, ...rest } = extra;
-  return {
-    preHandler: requireAdmin,
-    schema: {
-      tags: ["admin"],
-      security: [{ BearerAuth: [] }],
-      ...rest,
-      response: { 401: { $ref: "Error#" }, ...(response as Record<string, unknown>) },
-    },
+export function registerAdminRoutes(app: FastifyInstance, admin: AdminAuth, { store: rootStore, access, dispatcher }: AppContext): void {
+  const requireAdmin = async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    // An API key opens documents, but not the dashboard. The host's restriction counts here too.
+    const p = access.isAdmin(req) ? await access.resolveBackend(req) : null;
+    if (!p) return void (await reply.code(401).send({ error: "unauthorized" }));
+    if (p.docId !== "*" || !allows(p, req.method === "GET" ? "read" : "write")) return void (await reply.code(403).send({ error: "not allowed" }));
+    req.principal = p;
   };
-};
+  /** Shared bits for every guarded route: the tag, BearerAuth, and a 401 merged into
+   *  whatever response codes the route declares. */
+  const guarded = (extra: FastifySchema): { preHandler: typeof requireAdmin; schema: FastifySchema } => {
+    const { response, ...rest } = extra;
+    return {
+      preHandler: requireAdmin,
+      schema: {
+        tags: ["admin"],
+        security: [{ BearerAuth: [] }],
+        ...rest,
+        response: { 401: { $ref: "Error#" }, ...(response as Record<string, unknown>) },
+      },
+    };
+  };
 
-export function registerAdminRoutes(app: FastifyInstance, { store: rootStore, access }: AppContext): void {
   // The dashboard works on one namespace at a time (X-CW-Namespace, else default).
-  const scope = (req: FastifyRequest): ChangeStore => rootStore.scoped(namespaceHeader(req.headers));
+  const scope = (req: FastifyRequest): ChangeStore => rootStore.scoped(req.principal.namespace);
 
   app.post(
     "/admin/login",
@@ -50,10 +56,10 @@ export function registerAdminRoutes(app: FastifyInstance, { store: rootStore, ac
     },
     async (req, reply) => {
       const { username, password } = (req.body ?? {}) as { username?: string; password?: string };
-      if (!username || !password || !checkCredentials(username, password)) {
+      if (!username || !password || !admin.checkCredentials(username, password)) {
         return reply.code(401).send({ error: "invalid credentials" });
       }
-      return issueToken(username);
+      return admin.issueToken(username);
     },
   );
 
@@ -124,6 +130,19 @@ export function registerAdminRoutes(app: FastifyInstance, { store: rootStore, ac
       const { id } = req.params as { id: string };
       return { deliveries: await scope(req).listDeliveries(id) };
     },
+  );
+  app.post(
+    "/admin/webhooks/:id/test",
+    guarded({ summary: "Send a test event", params: idParam, response: { 200: { type: "object", additionalProperties: true }, 404: { $ref: "Error#" } } }),
+    async (req, reply) =>
+      (await dispatcher.sendTest(req.principal.namespace, (req.params as { id: string }).id)) ?? reply.code(404).send({ error: "webhook not found" }),
+  );
+  app.post(
+    "/admin/deliveries/:id/resend",
+    guarded({ summary: "Send a delivery again", params: idParam, response: { 200: { type: "object", additionalProperties: true }, 404: { $ref: "Error#" } } }),
+    async (req, reply) =>
+      (await dispatcher.resend(req.principal.namespace, (req.params as { id: string }).id)) ??
+      reply.code(404).send({ error: "no such delivery, or what it sent is no longer kept" }),
   );
 
   // Integration tokens (API keys) for 3rd-party /upload.

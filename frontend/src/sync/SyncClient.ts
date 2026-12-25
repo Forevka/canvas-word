@@ -38,6 +38,7 @@ import {
   mapReviewOpAnchors,
   transformBoth,
   wireOps,
+  PROTOCOL_VERSION,
   WS_CLOSE,
   WS_MSG,
   type Change,
@@ -270,7 +271,7 @@ export class SyncClient {
     const ws = new WebSocket(`${this.opts.wsUrl}/ws?doc=${encodeURIComponent(this.opts.docId)}`);
     this.ws = ws;
     ws.onopen = () => {
-      this.sendMsg({ type: WS_MSG.Hello, siteId: currentSiteId(), user: this.opts.user, ...(token ? { token } : {}) });
+      this.sendMsg({ type: WS_MSG.Hello, protocol: PROTOCOL_VERSION, siteId: currentSiteId(), user: this.opts.user, ...(token ? { token } : {}) });
       if (this.lastSelection) this.localPresence(this.lastSelection);
     };
     ws.onmessage = (ev) => {
@@ -291,7 +292,7 @@ export class SyncClient {
     this.renewTimer = this.ackTimer = null;
     for (const siteId of [...this.peers.keys()]) this.removePeer(siteId);
     if (this.destroyed) return;
-    if (code === WS_CLOSE.Forbidden || code === WS_CLOSE.NotFound) return this.fail(code, reason);
+    if (code === WS_CLOSE.Forbidden || code === WS_CLOSE.NotFound || code === WS_CLOSE.UpgradeRequired) return this.fail(code, reason);
     // An expired token is routine. A brand-new one being refused twice is not.
     if (code === WS_CLOSE.Unauthorized && ++this.refusedTokens > 1) return this.fail(code, reason);
     this.scheduleRetry(code === WS_CLOSE.Unauthorized);

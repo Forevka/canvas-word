@@ -2,9 +2,11 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import {
+  blankDocument,
   DOCX_MIME,
   PDF_MIME,
   serializeDocument,
+  WS_CLOSE,
   type Change,
   type ReviewOpEnvelope,
   type SerializedDocument,
@@ -24,7 +26,7 @@ const docIdParam = { type: "object", properties: { id: { type: "string", format:
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const freeObject = { type: "object", additionalProperties: true } as const;
 
-export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, documents, access }: AppContext): void {
+export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, documents, access, bcast, dispatcher, emit, fetch: fetcher }: AppContext): void {
   // POST /docs — create a document from a base snapshot. Body is either a bare
   // SerializedDocument, or { snapshot, createdBy?, user? } for attribution.
   app.post(
@@ -32,11 +34,12 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
     {
       schema: {
         tags: ["docs"],
-        summary: "Create a document from a base snapshot",
+        summary: "Create a document, empty or from a snapshot",
         description:
           "Mints a new document id (server-side UUID) and stores the snapshot as version 0. Body is " +
-          "either a bare SerializedDocument, or { snapshot, docId?, createdBy?, user?, fontsConfig? }. docId " +
-          "lets the caller choose the id (409 if taken); a document token must grant write on it. The " +
+          "either a bare SerializedDocument, or { snapshot?, page?, docId?, title?, createdBy?, user?, fontsConfig? }. docId " +
+          "lets the caller choose the id (409 if taken); a document token must grant write on it. Without a snapshot the document is one empty " +
+          "page, \"letter\" (default) or \"a4\". The " +
           "fontsConfig (custom families with face URLs + sizing) is saved so server-side export embeds them.",
         body: { type: "object", additionalProperties: true },
         response: {
@@ -55,14 +58,17 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
     async (req, reply) => {
       const body = req.body as
         | SerializedDocument
-        | { snapshot: SerializedDocument; docId?: string; createdBy?: string; user?: UserInfo; fontsConfig?: ResolvedFontsConfig };
-      const wrapped = !!body && typeof body === "object" && "snapshot" in body;
-      const snapshot = (wrapped ? body.snapshot : body) as SerializedDocument;
+        | { snapshot?: SerializedDocument; page?: string; docId?: string; title?: string; createdBy?: string; user?: UserInfo; fontsConfig?: ResolvedFontsConfig };
+      if (!body || typeof body !== "object") return reply.code(400).send({ error: "send a JSON object" });
+      const wrapped = !("doc" in body);
+      const snapshot = wrapped ? (body.snapshot ?? serializeDocument(blankDocument(body.page === "a4" ? "a4" : "letter"))) : body;
       const docId = wrapped ? body.docId : undefined;
       if (docId !== undefined && !UUID.test(docId)) return reply.code(400).send({ error: "docId must be a UUID" });
+      const title = wrapped && typeof body.title === "string" ? body.title.trim().slice(0, 500) : "";
       const p = await access.resolveRequest(req, docId ?? null);
       if (!p) return reply.code(401).send({ error: "missing or invalid credentials" });
       if ((p.docId !== "*" && p.docId !== docId) || !allows(p, "write")) return reply.code(403).send({ error: "not allowed" });
+      if (!Array.isArray(snapshot.doc?.blocks) || !snapshot.doc.section) return reply.code(400).send({ error: "the snapshot holds no document" });
       const store = rootStore.scoped(p.namespace);
       const user = p.user ?? (wrapped ? body.user : undefined);
       const createdBy = p.user?.id ?? (wrapped ? body.createdBy : undefined);
@@ -70,11 +76,67 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
       if (user) await store.upsertUser(user);
       const created = await store.createDocument(snapshot, {
         ...(docId ? { docId } : {}),
+        ...(title ? { title } : {}),
         ...(createdBy ? { createdBy } : {}),
         ...(p.open ? { media: mediaIdsIn(snapshot) } : {}),
         ...(fontsConfig ? { fontsConfig } : {}),
       });
+      emit({ type: "document.created", namespace: p.namespace, docId: created.docId, ...(createdBy ? { userId: createdBy } : {}) });
       return reply.code(201).send(created);
+    },
+  );
+
+  // DELETE /docs/:id and POST /docs/:id/restore — for the host's backend only: what a
+  // user may do to the content says nothing about whether the document should exist.
+  const changed = { type: "object", properties: { docId: { type: "string" } }, additionalProperties: true } as const;
+  const backendSecurity = [{ ApiKeyAuth: [] }, { BearerAuth: [] }];
+  app.delete(
+    "/docs/:id",
+    {
+      onRequest: access.backendOnly,
+      schema: {
+        tags: ["docs"],
+        summary: "Move a document to the trash, or delete it for good",
+        description:
+          "In the trash it can't be opened, and it is deleted for good after TRASH_RETENTION_DAYS. `permanent=true` " +
+          "deletes it and its history at once. Whoever has it open is disconnected. Needs an API key or an admin token.",
+        security: backendSecurity,
+        params: docIdParam,
+        querystring: { type: "object", properties: { permanent: { type: "boolean", default: false } } },
+        response: { 200: changed, 401: { $ref: "Error#" }, 404: { $ref: "Error#" } },
+      },
+    },
+    async (req, reply) => {
+      const { id: docId } = req.params as { id: string };
+      const { permanent } = req.query as { permanent: boolean };
+      const { namespace } = req.principal;
+      const store = rootStore.scoped(namespace);
+      if (!(permanent ? await store.deleteDocument(docId) : await store.setTrashed(docId, true))) {
+        return reply.code(404).send({ error: "document not found" });
+      }
+      bcast.evict(namespace, docId, WS_CLOSE.NotFound);
+      emit({ type: permanent ? "document.deleted" : "document.trashed", namespace, docId });
+      return { docId };
+    },
+  );
+  app.post(
+    "/docs/:id/restore",
+    {
+      onRequest: access.backendOnly,
+      schema: {
+        tags: ["docs"],
+        summary: "Take a document out of the trash",
+        security: backendSecurity,
+        params: docIdParam,
+        response: { 200: changed, 401: { $ref: "Error#" }, 404: { $ref: "Error#" } },
+      },
+    },
+    async (req, reply) => {
+      const { id: docId } = req.params as { id: string };
+      const { namespace } = req.principal;
+      if (!(await rootStore.scoped(namespace).setTrashed(docId, false))) return reply.code(404).send({ error: "not in the trash" });
+      emit({ type: "document.restored", namespace, docId });
+      return { docId };
     },
   );
 
@@ -249,7 +311,11 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
     async (req) => {
       const { id } = req.params as { id: string };
       const store = rootStore.scoped(req.principal.namespace);
-      await store.appendReviewOp(id, await authoriseReviewOp(store, id, req.principal, req.body as ReviewOpEnvelope));
+      const review = await authoriseReviewOp(store, id, req.principal, req.body as ReviewOpEnvelope);
+      if (await store.appendReviewOp(id, review)) {
+        bcast.publishReview(req.principal.namespace, id, review);
+        void dispatcher.onReviewOp(id, req.principal.namespace, review.op);
+      }
       return { ok: true };
     },
   );
@@ -409,8 +475,11 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
     const store = rootStore.scoped(req.principal.namespace);
     // ?tracked=accept folds suggestions as accepted; default rejects (baseline).
     const bakeMode = (req.query as { tracked?: string }).tracked === "accept" ? "accept" : "reject";
-    const exported = await exportDoc(id, format, store, bakeMode);
+    const started = Date.now();
+    const exported = await exportDoc(id, format, store, bakeMode, fetcher);
     if (!exported) return reply.code(404).send({ error: "document not found" });
+    const { namespace } = req.principal;
+    emit({ type: "export.completed", namespace, docId: id, format, bytes: exported.bytes.byteLength, durationMs: Date.now() - started });
     const filename = `${sanitizeFilename(exported.title ?? id)}.${format}`;
     const mime = format === "pdf" ? PDF_MIME : DOCX_MIME;
     return reply

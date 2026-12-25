@@ -10,11 +10,12 @@ import {
   adoptDocument, applyEdit, applyReviewOp, completeOp, emptyReview, freshId, mapReviewAnchors, serializeDocument, textOfRuns, tryApplyEdit,
   type Block, type Change, type CharStyle, type Document, type Op, type Paragraph, type ReviewLayer, type ReviewOp, type TableBlock,
 } from "@cw/shared";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { WebSocket as NodeWebSocket } from "ws";
 import { SyncClient, type ConnectionState, type SyncEditor } from "../../frontend/src/sync/SyncClient";
 import { createApp } from "../src/app";
 import { createPool } from "../src/db";
+import { RedisRooms } from "../src/realtime/RedisRooms";
 import { PgChangeStore, type ChangeStore } from "../src/store/ChangeStore";
 import { CHECKPOINT_EVERY, loadWithReview } from "../src/store/history";
 import { MemoryChangeStore } from "../src/store/memoryStore";
@@ -224,26 +225,36 @@ afterEach(async () => {
   await Promise.all(open.splice(0).map((s) => s.stop()));
 });
 
+/** One server, or several that share a store and find each other through Redis. */
 class Session {
   readonly editors: HeadlessEditor[] = [];
-  private port = 0;
-  private app: FastifyInstance | null = null;
+  private readonly ports: number[];
+  readonly apps: FastifyInstance[] = [];
+  private readonly prefix = `t-${freshId()}:`;
   docId = "";
-  constructor(readonly store: ChangeStore) {
+  constructor(readonly store: ChangeStore, servers = 1) {
     open.push(this);
+    this.ports = Array<number>(servers).fill(0);
   }
   async start(): Promise<void> {
-    this.app = (await createApp(this.store, { authorize: null })).app;
-    await this.app.listen({ port: this.port, host: "127.0.0.1" });
-    this.port = (this.app.server.address() as AddressInfo).port;
+    for (let i = 0; i < this.ports.length; i++) await this.startOne(i);
     if (!this.docId) this.docId = (await this.store.createDocument(serializeDocument(startDoc()))).docId;
   }
+  private async startOne(i: number): Promise<void> {
+    const shared = this.ports.length > 1 ? { rooms: new RedisRooms(process.env.REDIS_URL!, { prefix: this.prefix }) } : {};
+    const { app } = await createApp(this.store, { authorize: null, ...shared });
+    await app.listen({ port: this.ports[i]!, host: "127.0.0.1" });
+    this.ports[i] = (app.server.address() as AddressInfo).port;
+    this.apps[i] = app;
+  }
+  /** Restart one server; the others carry on. */
   async restart(): Promise<void> {
-    await this.app!.close();
-    await this.start();
+    await this.apps[0]!.close();
+    await this.startOne(0);
   }
   async join(): Promise<HeadlessEditor> {
-    const url = `http://127.0.0.1:${this.port}/docs/${this.docId}`;
+    const port = this.ports[this.editors.length % this.ports.length]!;
+    const url = `http://127.0.0.1:${port}/docs/${this.docId}`;
     const get = async <T>(path: string): Promise<T> => {
       const res = await fetch(url + path);
       if (!res.ok) throw new Error(`${path}: ${res.status}`);
@@ -252,7 +263,7 @@ class Session {
     const { doc, version } = await get<{ doc: Document; version: number }>("/document");
     const e = new HeadlessEditor(doc, this.docId);
     e.sync = new SyncClient({
-      wsUrl: `ws://127.0.0.1:${this.port}`,
+      wsUrl: `ws://127.0.0.1:${port}`,
       docId: this.docId,
       editor: e,
       startVersion: version,
@@ -288,7 +299,7 @@ class Session {
   }
   async stop(): Promise<void> {
     this.editors.forEach((e) => e.sync.destroy());
-    await this.app?.close();
+    await Promise.all(this.apps.map((a) => a.close()));
   }
 }
 
@@ -353,6 +364,13 @@ describe("convergence", () => {
     await expectSame(s);
     await pool.query("DELETE FROM documents WHERE id = $1", [s.docId]);
   }, 40_000);
+
+  it.runIf(dbUp && process.env.REDIS_URL).each(seeds)("spread over two servers, one of which restarts (seed %i)", async (seed) => {
+    const s = new Session(new PgChangeStore(pool), 2);
+    await chaos(s, seed, { keep: false, edits: 100, drops: 0.02 });
+    await expectSame(s);
+    await pool.query("DELETE FROM documents WHERE id = $1", [s.docId]);
+  }, 40_000);
 });
 
 describe("comments", () => {
@@ -408,6 +426,22 @@ describe("comments", () => {
       for (const e of s.editors) expect(quoted(e.doc, e.review, id), e === late ? "late joiner" : "editor").toBe(word);
     }
   }, 40_000);
+});
+
+describe.runIf(process.env.REDIS_URL)("two servers", () => {
+  it("show each other's people, and see changes without having to ask", async () => {
+    const s = new Session(new MemoryChangeStore(), 2);
+    await s.start();
+    const [a, b] = [await s.join(), await s.join()];
+    await s.settle();
+    const fetched = vi.spyOn((b.sync as unknown as { opts: { fetchChanges: () => unknown } }).opts, "fetchChanges");
+    a.edit({ type: "insertText", at: { blockId: "a", offset: 0 }, text: "hello " });
+    a.comment({ type: "addThread", t: { id: "t1", status: "open", anchor: { start: { blockId: "a", offset: 0 }, end: { blockId: "a", offset: 5 } }, comments: [] } });
+    for (let i = 0; i < 200 && !(allText(b.doc).startsWith("hello") && b.review.threads.length === 1); i++) await sleep(10);
+    expect(allText(b.doc)).toMatch(/^hello The first/);
+    expect(b.review.threads).toHaveLength(1);
+    expect(fetched).not.toHaveBeenCalled();
+  }, 20_000);
 });
 
 describe("being offline", () => {
@@ -509,7 +543,7 @@ describe("versions", () => {
     await s.start();
     const [a, b] = [await s.join(), await s.join()];
     await s.settle();
-    const { app } = s as unknown as { app: FastifyInstance };
+    const app = s.apps[0]!;
     const named = await app.inject({ method: "POST", url: `/docs/${s.docId}/versions`, payload: { name: "Before" } });
     expect(named.json()).toMatchObject({ name: "Before", version: 0 });
     a.edit({ type: "deleteRange", blockId: "a", start: 0, end: 10 });

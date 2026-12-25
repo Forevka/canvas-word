@@ -60,6 +60,6 @@ export async function maybeCheckpoint(store: ChangeStore, docId: string, seq: nu
     await store.putSnapshot(docId, now.version, serializeDocument(now.doc));
     await store.putReviewSnapshot(docId, { version: now.version, lastOp: now.lastReviewOp, layer: now.review });
   } catch (e) {
-    console.error(`[cw-backend] checkpoint of ${docId} failed`, e);
+    console.error(`[cw-server] checkpoint of ${docId} failed`, e);
   }
 }

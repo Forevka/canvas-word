@@ -18,6 +18,9 @@ import {
   type ResolvedFontsConfig,
 } from "../fonts/customRegistry";
 
+import { loadBundledFont } from "./shared/bundledFonts";
+import { FONT_FILES, SINGLE_FACE_FILES } from "../fonts/clones";
+
 export type { ExportFormat, ExportResult, ExportWarning } from "./types";
 
 // Intentionally mirrors the same constant in importDocx.ts (both are worker-host files).
@@ -34,6 +37,9 @@ interface Pending {
 }
 
 let worker: Worker | null = null;
+/** Whether the current worker has been sent the bundled fonts, and whether that was all. */
+let workerHasFonts = false;
+let someFontsMissing = false;
 let idleTimer: ReturnType<typeof setTimeout> | undefined;
 let nextId = 0;
 const pending = new Map<number, Pending>();
@@ -45,6 +51,8 @@ function ensureWorker(): Worker {
   }
   if (worker) return worker;
   worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
+  workerHasFonts = false;
+  someFontsMissing = false;
   worker.onmessage = (e: MessageEvent<FromExportWorker>): void => {
     const msg = e.data;
     const job = pending.get(msg.id);
@@ -74,7 +82,16 @@ function scheduleIdleTerminate(): void {
     worker?.terminate();
     worker = null;
     idleTimer = undefined;
-  }, IDLE_TERMINATE_MS);
+  }, someFontsMissing ? 0 : IDLE_TERMINATE_MS); // it sets its fonts up once, so the next export needs a new one
+}
+
+/** The bundled fonts' bytes. One that fails to load is left out: the worker says so, and
+ *  uses another in its place. */
+async function bundledFonts(): Promise<{ bundled: Record<string, Uint8Array>; complete: boolean }> {
+  const files = [...FONT_FILES, ...Object.values(SINGLE_FACE_FILES)];
+  const loaded = await Promise.all(files.map(async (f) => [f, await loadBundledFont(f).catch(() => null)] as const));
+  const found = loaded.filter((e): e is [string, Uint8Array<ArrayBuffer>] => e[1] !== null);
+  return { bundled: Object.fromEntries(found), complete: found.length === files.length };
 }
 
 /** Every image src referenced anywhere in the document (body, tables, bands,
@@ -230,12 +247,16 @@ export async function exportDocument(
     const { runExportInline } = await import("./inlineExport");
     result = await runExportInline(doc, format, images, fonts, cjk);
   } else {
+    const { bundled, complete } = await bundledFonts();
     result = await new Promise<ExportResult>((resolve, reject) => {
       const w = ensureWorker();
+      const sendFonts = !workerHasFonts;
+      workerHasFonts = true;
+      if (sendFonts) someFontsMissing = !complete;
       const id = nextId++;
       pending.set(id, { resolve, reject });
       const hasCjk = cjk && (cjk.locale !== undefined || cjk.fallbackFont !== undefined);
-      const msg: ToExportWorker = { id, doc, format, images, ...(fonts ? { fonts } : {}), ...(hasCjk ? { cjk } : {}) };
+      const msg: ToExportWorker = { id, doc, format, images, ...(fonts ? { fonts } : {}), ...(hasCjk ? { cjk } : {}), ...(sendFonts ? { bundled } : {}) };
       w.postMessage(msg);
     });
   }

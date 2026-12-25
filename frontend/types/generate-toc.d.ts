@@ -4,7 +4,7 @@
 // Drift-free (no whole-document re-export). Hand-written + self-contained. Await
 // installMeasureHost() (from "@forevka/wordcanvas/export/measure") first.
 
-import type { CharStyle, ParaStyle } from "./model";
+import type { CharStyle, ParaStyle } from "./model.js";
 
 /** Per-level (1-based) TOC entry style override. */
 export interface TocLevelStyle {

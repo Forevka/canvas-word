@@ -3,9 +3,16 @@
 // string, so centralizing the discriminators here is what stops the two from
 // drifting. Payload shapes live with each end (see SyncClient / Broadcaster).
 
+/** Version of the protocol described in docs/PROTOCOL.md. The editor states its own in
+ *  `hello`, and learns the server's from `ready`. Raise it for anything the other side
+ *  has to know about; additions that can be ignored need no new version. */
+export const PROTOCOL_VERSION = 1;
+/** The oldest editor this server still talks to. */
+export const MIN_PROTOCOL_VERSION = 1;
+
 /** WebSocket message `type` discriminators. Direction noted per entry. */
 export const WS_MSG = {
-  /** client → server: identify (siteId + user), request roster. */
+  /** client → server: identify (siteId + user + `protocol`), request roster. */
   Hello: "hello",
   /** client → server: a fresh token for a connection whose token is about to expire. */
   Auth: "auth",
@@ -17,7 +24,7 @@ export const WS_MSG = {
   Review: "review",
   /** server → client: the connection is in the room. Carries the granted
    *  `role`, the document's `head` version and, when the token expires, `expiresAt`
-   *  (epoch ms). */
+   *  (epoch ms). Also the server's `protocol`. */
   Ready: "ready",
   /** server → client: a review op was stored (`reviewId`). */
   ReviewAck: "reviewAck",
@@ -39,6 +46,8 @@ export const WS_CLOSE = {
   /** The token is valid but does not cover this document. */
   Forbidden: 4403,
   NotFound: 4404,
+  /** The editor is too old for this server; reconnecting will not help. */
+  UpgradeRequired: 4426,
 } as const;
 
 export type WsMsgType = (typeof WS_MSG)[keyof typeof WS_MSG];
@@ -49,6 +58,8 @@ export const WEBHOOK_EVENT = {
   SessionEnded: "document.session_ended",
   /** A review op @-mentioned someone. */
   CommentMention: "comment.mention",
+  /** Sent on request, to try an endpoint out. */
+  Test: "webhook.test",
 } as const;
 
 export type WebhookEvent = (typeof WEBHOOK_EVENT)[keyof typeof WEBHOOK_EVENT];

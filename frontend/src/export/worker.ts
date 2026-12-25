@@ -3,6 +3,7 @@
 
 import "./shared/workerGlobals"; // MUST be first — installs process/Buffer before pdfkit loads
 import { runExport } from "./pipeline";
+import { provideFonts } from "./shared/measureHost";
 import type { FromExportWorker, ToExportWorker } from "./types";
 
 interface WorkerScope {
@@ -18,7 +19,8 @@ const ctx = self as unknown as WorkerScope;
 let queue: Promise<void> = Promise.resolve();
 
 ctx.onmessage = (e: MessageEvent<ToExportWorker>): void => {
-  const { id, doc, format, images, fonts, cjk } = e.data;
+  const { id, doc, format, images, fonts, cjk, bundled } = e.data;
+  if (bundled) provideFonts(bundled);
   queue = queue.then(async () => {
     try {
       const { bytes, warnings } = await runExport(doc, format, images, fonts, cjk);

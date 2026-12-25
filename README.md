@@ -82,7 +82,7 @@ Node `backend` can reuse them.
 |---|---|
 | `shared/` | Document model (`document.ts` `ops.ts` `position.ts` `stylesheet.ts` `tableGrid.ts` `lists.ts`), serialization, OT primitives (`change.ts` `transform.ts` `replay.ts`) |
 | `frontend/` | The editor — the `@forevka/wordcanvas` package |
-| `backend/` | Node HTTP/WS server: Postgres change store, OT broadcast, server-side import/export, admin auth, session webhooks, OpenAPI |
+| `backend/` | The published `@forevka/wordcanvas-server`: Postgres change store, OT broadcast, server-side import/export, admin auth, session webhooks, OpenAPI |
 | `dashboard/` | Admin panel (Vite): document upload → docId, session inspection |
 | `examples/` | Standalone embeds consuming the published package |
 | `web/` | Caddy edge config for the deployed stack (see [DEPLOY.md](./DEPLOY.md)) |
