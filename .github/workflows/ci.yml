@@ -13,9 +13,9 @@ on:
     branches:
       - main
 
-# A newer push to the same PR/branch cancels the in-flight run.
+# A newer push to the same PR/branch cancels the in-flight run, but not the checks of a release.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.workflow == 'Release' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:

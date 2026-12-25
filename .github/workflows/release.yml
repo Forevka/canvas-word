@@ -89,7 +89,7 @@ jobs:
           done
 
   deploy:
-    needs: images
+    needs: [version, images]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Here and not for the whole workflow: only one can wait, and a run that has nothing to
@@ -105,6 +105,15 @@ jobs:
       contents: read
       packages: read
     steps:
+      # Two releases can overtake each other on the way here. By hand, going back is allowed.
+      - name: No newer version is released
+        if: github.event_name == 'push'
+        env:
+          VERSION: ${{ needs.version.outputs.release }}
+        run: |
+          refs=$(git ls-remote --tags --refs "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" 'refs/tags/v*')
+          newest=$(printf '%s\n' "$refs" | sed 's|.*refs/tags/||' | { grep -xE 'v[0-9]+\.[0-9]+\.[0-9]+' || true; cat <<< "$VERSION"; } | sort -V | tail -1)
+          [ "$newest" = "$VERSION" ] || { echo "$newest is released already, so $VERSION is not put online" >&2; exit 1; }
       - name: Deploy
         env:
           SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
@@ -137,7 +146,7 @@ jobs:
           # Somebody may have pushed it meanwhile. That is fine if it is this commit.
           existing=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$VERSION" --jq ".[] | select(.ref == \"refs/tags/$VERSION\") | .ref")
           # The commit, also behind an annotated tag, which is an object of its own.
-          if [ -n "$existing" ]; then existing=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$VERSION" --jq .sha); fi
+          if [ -n "$existing" ]; then existing=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$VERSION" --jq .sha); fi
           if [ -z "$existing" ]; then
             gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$VERSION" -f "sha=$GITHUB_SHA" --jq .ref
           else
@@ -152,27 +161,39 @@ jobs:
   package:
     needs: [version, deploy, tag]
     # `tag` is skipped when the tag was there before.
-    if: ${{ !cancelled() && needs.deploy.result == 'success' && needs.tag.result != 'failure' && needs.version.outputs.release != '' }}
+    if: ${{ !cancelled() && needs.deploy.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.tag.result) && needs.version.outputs.release != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
     outputs:
       publish: ${{ steps.npm.outputs.publish }}
     steps:
       - id: npm
-        name: Is it on npm already?
+        name: Does it belong on npm?
         env:
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.release }}
         run: |
           status=$(curl -sS --retry 5 -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/@forevka%2fwordcanvas/${VERSION#v}")
           case $status in
-            200) echo "${VERSION#v} is on npm already" ;;
-            404) echo "publish=yes" >> "$GITHUB_OUTPUT" ;;
+            200) echo "${VERSION#v} is on npm already"; exit 0 ;;
+            404) ;;
             *) echo "npm answered $status" >&2; exit 1 ;;
           esac
-      # The tag, because main can have moved on when this is run by hand.
+          # What is published is the tag. Run by hand, main can have moved on from it, and then
+          # the checks of this run were about something else.
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$VERSION" --jq .sha)
+          if [ "$commit" != "$GITHUB_SHA" ]; then
+            passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$commit&branch=main&event=push&status=success" --jq .total_count)
+            [ "$passed" -gt 0 ] || { echo "$VERSION is at $commit, which has not passed CI on main: release a new version instead" >&2; exit 1; }
+          fi
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          echo "publish=yes" >> "$GITHUB_OUTPUT"
       - if: steps.npm.outputs.publish
         uses: actions/checkout@v4
-        with: { ref: "refs/tags/${{ needs.version.outputs.release }}", persist-credentials: false }
+        with: { ref: "${{ steps.npm.outputs.commit }}", persist-credentials: false }
       - if: steps.npm.outputs.publish
         uses: actions/setup-node@v4
         with: { node-version: 22 }
@@ -206,4 +227,4 @@ jobs:
         with: { node-version: 24 } # its npm can do this; the one in 22 is too old
       - uses: actions/download-artifact@v4
         with: { name: npm-package }
-      - run: npm publish ./*.tgz --access public --ignore-scripts
+      - run: npm publish ./*.tgz --access public --ignore-scripts --loglevel verbose # else it hides why npm refused
