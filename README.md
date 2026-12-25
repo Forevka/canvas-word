@@ -268,6 +268,20 @@ parallel media upload) and returns a share link; remote carets and selections
 render with attribution; an activity panel shows who edited when; identity is
 owned by the embedder.
 
+**Spellcheck** — off by default, and the engine is yours: a function gets the
+words on screen and says which are wrong. One that works in the browser from
+Hunspell dictionaries is included as a separate import. See
+[EMBEDDING.md](./docs/EMBEDDING.md#living-inside-your-page).
+
+**Accessibility** — screen readers hear where the caret is (letter, word, line,
+heading, table cell, page) and can read the document; pictures and shapes have
+alternative text; everything can be reached and left by keyboard. *Not yet
+tested by people who use NVDA, JAWS or VoiceOver every day.*
+
+**Fidelity** — what the editor doesn't understand in a Word file, such as a chart,
+is kept and written back. [FIDELITY.md](./docs/FIDELITY.md) says how much of a
+file survives, and CI holds it.
+
 **Track changes & comments** — a three-way mode switch (Editing / Suggesting /
 Viewing). In Suggesting mode edits become attributed proposals (author-colored
 underlines for inserts, strikethroughs for deletes, **non-destructive** until
