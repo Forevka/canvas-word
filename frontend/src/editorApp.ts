@@ -8,7 +8,7 @@ import { onlineBadge } from "./sync/onlineBadge";
 import { SyncClient } from "./sync/SyncClient";
 import { createEditor, type CurrentFormat, type EditMode, type InspectorProbe } from "./index";
 import type { Command } from "./editor/state";
-import type { ShapeDash } from "@cw/shared";
+import type { Paragraph, ShapeDash } from "@cw/shared";
 import { createLayoutEngine } from "./layout/engine";
 import { sampleDoc } from "./model/sampleDoc";
 import { stressDoc } from "./model/stressDoc";
@@ -5162,22 +5162,37 @@ if (toolbar) {
       if (phs.length) {
         const appRect = app.getBoundingClientRect();
         const refLine = appRect.top + appRect.height * 0.3;
-        phs.forEach((ph) => {
-          if (ph.getBoundingClientRect().top <= refLine) current = Number(ph.dataset["page"]) + 1;
-        });
+        // The pages are below one another, so halving finds it without measuring each.
+        let [above, below] = [0, phs.length];
+        while (below - above > 1) {
+          const mid = (above + below) >> 1;
+          if (phs[mid]!.getBoundingClientRect().top <= refLine) above = mid;
+          else below = mid;
+        }
+        current = Number(phs[above]!.dataset["page"]) + 1;
       }
       pageItem.textContent = `Page ${Math.min(current, pageCount)} of ${pageCount}`;
     };
 
+    // This runs at every key. A paragraph that wasn't edited is the same object as before, so
+    // only the edited one is counted again.
+    const counts = new WeakMap<Paragraph, { chars: number; words: number }>();
+    const counted = (p: Paragraph): { chars: number; words: number } => {
+      let n = counts.get(p);
+      if (!n) {
+        const t = textOfRuns(p.runs);
+        counts.set(p, (n = { chars: t.length, words: t.match(/\S+/g)?.length ?? 0 }));
+      }
+      return n;
+    };
     refreshStatus = (): void => {
       pageCount = editor.getLayoutInfo().pageCount;
       let chars = 0;
       let words = 0;
       for (const p of paragraphsOf(editor.getDocument())) {
-        const t = textOfRuns(p.runs);
-        chars += t.length;
-        const m = t.match(/\S+/g);
-        if (m) words += m.length;
+        const n = counted(p);
+        chars += n.chars;
+        words += n.words;
       }
       wordItem.textContent = `${words} word${words === 1 ? "" : "s"} · ${chars} character${chars === 1 ? "" : "s"}`;
       const pct = Math.round(editor.getZoom() * 100);
