@@ -115,6 +115,8 @@ export interface EditorTheme {
   caret?: string;
   /** Find-highlight color. */
   searchHighlight?: string;
+  /** The line under a misspelled word (see `spellcheck`). */
+  spelling?: string;
   /** Comment pin fill once its thread is resolved. */
   reviewPinResolved?: string;
   /** Comment pin stroke. */
@@ -181,6 +183,7 @@ export interface ResolvedTheme {
   columnSeparator: string;
   caret: string;
   searchHighlight: string;
+  spelling: string;
   reviewPinResolved: string;
   reviewPinStroke: string;
   pageGapPx: number;
@@ -205,6 +208,7 @@ export const DEFAULT_THEME: ResolvedTheme = {
   columnSeparator: COLUMN_SEPARATOR_COLOR,
   caret: "#1a1a2e",
   searchHighlight: "rgba(251, 188, 4, 0.45)",
+  spelling: "#d13438",
   reviewPinResolved: "#9aa0a6",
   reviewPinStroke: "#fff",
   pageGapPx: 24,

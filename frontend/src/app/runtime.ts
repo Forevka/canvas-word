@@ -3,6 +3,7 @@
 // which mounts one editor and calls onReady with a handle. The runtime is a plain
 // per-call value (no module singleton), so multiple editors coexist on one page.
 
+import type { SpellcheckOptions } from "../spellcheck/spellcheck";
 import type { GetAuthToken } from "../sync/backend";
 import type { ConnectionState } from "../sync/SyncClient";
 import type { DocSelection, Document, Fragment, ReviewLayer, UserInfo } from "@cw/shared";
@@ -155,6 +156,8 @@ export interface EditorHandle {
   getReview(): ReviewLayer;
   getKnownUsers(): UserInfo[];
   setKnownUsers(users: UserInfo[]): void;
+  /** Turn spellcheck on with another source, or off with null. */
+  setSpellcheck(spellcheck: SpellcheckOptions | null): void;
   acceptSuggestion(id: string): void;
   rejectSuggestion(id: string): void;
   acceptAllSuggestions(): void;
@@ -223,6 +226,7 @@ export interface WordCanvasRuntime {
   allowedModes?: EditMode[] | undefined;
   /** Users that can be @-mentioned in comments (embedder-supplied roster). */
   knownUsers?: UserInfo[] | undefined;
+  spellcheck?: SpellcheckOptions | undefined;
   /** Called once the editor is mounted and ready. */
   onReady?: ((handle: EditorHandle) => void) | undefined;
   /** First-load progress sink (JS-chunk download + font fetch). Lets the embedder

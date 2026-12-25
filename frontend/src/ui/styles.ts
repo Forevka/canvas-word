@@ -373,7 +373,9 @@ const CSS = `
 .cw-nav-tab.active { background: #fff; color: #2b579a; box-shadow: inset 2px 0 0 #2b579a; }
 .cw-nav-content { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
 .cw-nav-panels { flex: 1 1 auto; min-height: 0; position: relative; }
-.cw-nav-panel { display: none; position: absolute; inset: 0; flex-direction: column; min-height: 0; }
+.cw-nav-panel { display: none; position: absolute; inset: 0; flex-direction: column; min-height: 0; overflow-y: auto; }
+/* Rows keep their height, and the panel scrolls, or the list in it. */
+.cw-nav-panel > :not(.cw-outline-list, .cw-styles-list), .cw-styles-list > * { flex-shrink: 0; }
 .cw-nav-panel.active { display: flex; }
 .cw-nav-action {
   flex: 0 0 auto; margin: 8px 10px 4px; height: 28px; border: 1px solid #d2d0ce; border-radius: 6px;

@@ -110,10 +110,17 @@ jobs:
           REVIEWED_OUT: ${{ runner.temp }}/reviewed.docx
         run: npx vitest run src/review/ooxml/exportReview.test.ts
 
+      - name: Open and save files as Word writes them
+        working-directory: frontend
+        env:
+          FIDELITY_OUT: ${{ runner.temp }}/fidelity
+        run: npx vitest run src/fidelity
+
       - name: Validate the exported .docx against the OOXML schema (Open XML SDK)
         run: |
           dotnet run -c Release --project tools/OoxmlValidate -- "${{ runner.temp }}/showcase.docx"
           dotnet run -c Release --project tools/OoxmlValidate -- "${{ runner.temp }}/reviewed.docx"
+          for f in "${{ runner.temp }}"/fidelity/*.docx; do dotnet run -c Release --no-build --project tools/OoxmlValidate -- "$f"; done
 
   # The embed contract (docs/EMBEDDING.md): install the packed npm tarball in an
   # empty project and drive it in a browser with outside network access blocked.

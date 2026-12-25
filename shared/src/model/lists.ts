@@ -25,11 +25,15 @@ export interface ListLevel {
   hangingPx: number;
   start: number;
   markerStyle?: Partial<CharStyle>;
+  /** Properties from a Word file that the model doesn't know (see carried.ts). */
+  carried?: import("./carried").Carried;
 }
 
 export interface ListDefinition {
   id: string;
   levels: ListLevel[]; // up to 9 (levels 0..8)
+  /** Properties from a Word file that the model doesn't know (see carried.ts). */
+  carried?: import("./carried").Carried;
 }
 
 // ---------------------------------------------------------------------------

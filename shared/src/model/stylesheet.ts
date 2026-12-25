@@ -25,11 +25,15 @@ export interface NamedStyle {
   basedOn?: string;
   char: Partial<CharStyle>;
   para: Partial<ParaStyle>;
+  /** Properties from a Word file that the model doesn't know (see carried.ts). */
+  carried?: import("./carried").Carried;
 }
 
 export interface Stylesheet {
   styles: NamedStyle[];
   defaultStyleId: string;
+  /** Properties from a Word file that the model doesn't know (see carried.ts). */
+  carried?: import("./carried").Carried;
 }
 
 /** A style's kind, defaulting untyped (legacy) styles to "paragraph". Read this

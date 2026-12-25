@@ -358,7 +358,7 @@ const isRtlFrag = (frag: InlineFragment): boolean => ((frag.level ?? 0) & 1) ===
 /** Block-local x of `offset` WITHIN one fragment, honoring its direction: in an
  *  RTL fragment the logical prefix occupies the RIGHT side, so the boundary after
  *  k logical clusters sits at (frag.x + width − prefixAdvance). */
-function xWithinFrag(frag: InlineFragment, offset: number): number {
+export function xWithinFrag(frag: InlineFragment, offset: number): number {
   const { boundaries, advances } = clustersOf(frag);
   const modelLocal = offset - frag.startOffset;
   let adv = advances[advances.length - 1]!;

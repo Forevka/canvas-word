@@ -5,6 +5,7 @@
 // properties during mapping. Everything the parser understands goes into the
 // IR; mapToModel decides what the model can hold.
 
+import { carry, CARRY, carrySection, xmlOf } from "./carry";
 import type { CharStyle, FieldDef, FieldSpec, ShapePath, ShapePathSegment } from "@cw/shared";
 import { isCustomFieldInstruction, parseFieldInstruction, parseFieldSpec } from "@cw/shared";
 import { ImportError, WarningSink } from "./types";
@@ -32,8 +33,15 @@ import { halfPointsToPx } from "./units";
 import { ommlToMathml } from "../../mathml/fromOmml";
 import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
 
+type Namespaces = ReadonlyMap<string, string>;
+/** What a part's first element declares, by prefix. */
+const namespacesOf = (root: XmlNode | undefined): Namespaces =>
+  new Map(Object.entries(root?.attributes ?? {}).flatMap(([k, v]) => (k.startsWith("xmlns:") && v ? [[k.slice(6), v] as const] : [])));
+
 interface ParseCtx {
   warnings: WarningSink;
+  /** Declared for the whole part. */
+  namespaces: Namespaces;
   /** Header/footer mode: PAGE / NUMPAGES fields become live {page}/{pages}
    *  tokens (the layout substitutes them per page). In the body, fields keep
    *  their cached result text — a TOC's "page 5" should stay "5". */
@@ -115,7 +123,7 @@ export function parseDocumentXml(xmlText: string, partName: string, warnings: Wa
     throw new ImportError("MALFORMED_XML", `${partName} has no w:document/w:body root.`);
   }
   const sdts: Record<string, IRSdtProps> = {};
-  const ctx: ParseCtx = { warnings, fieldTokens: false, sdts, nextSdt: { n: 0 }, blockSdtStack: [], inlineSdtStack: [], pendingBookmarks: [], currentBookmarks: null, pendingMarkers: [], currentMarkers: null, trackFields: true, fieldTrack: newFieldTrack() };
+  const ctx: ParseCtx = { warnings, namespaces: namespacesOf(doc), fieldTokens: false, sdts, nextSdt: { n: 0 }, blockSdtStack: [], inlineSdtStack: [], pendingBookmarks: [], currentBookmarks: null, pendingMarkers: [], currentMarkers: null, trackFields: true, fieldTrack: newFieldTrack() };
 
   const blocks: IRBlock[] = [];
   walkBlocks(children(body), blocks, ctx);
@@ -148,7 +156,7 @@ export function parseHeaderFooterXml(
   if (!root) {
     throw new ImportError("MALFORMED_XML", `${partName} has no w:hdr/w:ftr root.`);
   }
-  const ctx: ParseCtx = { warnings, fieldTokens: true, sdts, nextSdt: { n: Object.keys(sdts).length }, blockSdtStack: [], inlineSdtStack: [], pendingBookmarks: [], currentBookmarks: null, pendingMarkers: [], currentMarkers: null, trackFields: false, fieldTrack: newFieldTrack() };
+  const ctx: ParseCtx = { warnings, namespaces: namespacesOf(root), fieldTokens: true, sdts, nextSdt: { n: Object.keys(sdts).length }, blockSdtStack: [], inlineSdtStack: [], pendingBookmarks: [], currentBookmarks: null, pendingMarkers: [], currentMarkers: null, trackFields: false, fieldTrack: newFieldTrack() };
   const blocks: IRBlock[] = [];
   walkBlocks(children(root), blocks, ctx);
   return blocks;
@@ -301,6 +309,8 @@ function parseParagraph(p: XmlNode, ctx: ParseCtx): IRParagraph {
   ctx.currentBookmarks = null;
   ctx.currentMarkers = null;
   const para: IRParagraph = { kind: "paragraph", props, inlines };
+  const carried = carry(pPr, CARRY.pPr);
+  if (carried) para.carried = carried;
   if (bookmarks.length > 0) para.bookmarks = bookmarks;
   if (markers.length > 0) para.bookmarkMarkers = markers;
   if (field.tocInstr !== undefined) para.tocField = field.tocInstr;
@@ -734,6 +744,24 @@ function parseAnchorProps(anchor: XmlNode): ParsedAnchor {
   return result;
 }
 
+const OBJECTS: Record<string, string> = { chart: "Chart", chartex: "Chart", diagram: "SmartArt" };
+/** Prefixes that the exporter declares for the whole document. */
+const DRAWING_NS: ReadonlySet<string> = new Set(["w", "r", "wp", "a", "pic", "w14", "wp14", "mc"]);
+
+/** A drawing that isn't understood but can be put back as it was. */
+function parseObject(drawing: XmlNode, container: XmlNode, namespaces: Namespaces): IRInline | undefined {
+  const data = findDeep(container, "a:graphicData");
+  const label = OBJECTS[(data && attr(data, "uri"))?.split("/").at(-1) ?? ""];
+  const found = label && xmlOf(drawing, new Set([...DRAWING_NS, ...namespaces.keys()]));
+  if (!found) return undefined;
+  // What was declared for the whole document has to go along.
+  const needed = [...namespaces].filter(([prefix]) => !DRAWING_NS.has(prefix) && new RegExp(`[<\\s]${prefix.replace(/[.-]/g, "\\$&")}:`).test(found));
+  const xml = found.replace("<w:drawing", `<w:drawing${needed.map(([prefix, uri]) => ` xmlns:${prefix}="${uri.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")}"`).join("")}`);
+  const extent = el(container, "wp:extent");
+  const alt = attr(el(container, "wp:docPr") ?? container, "descr");
+  return { kind: "object", label: label!, xml, widthEmu: numAttr(extent, "cx") ?? 0, heightEmu: numAttr(extent, "cy") ?? 0, ...(alt ? { alt } : {}) };
+}
+
 /** DrawingML: w:drawing → wp:inline|wp:anchor → … → a:blip r:embed. The exact
  *  nesting varies by producer, so the blip is found by deep search. */
 function parseDrawing(drawing: XmlNode, ctx: ParseCtx): IRInline | undefined {
@@ -763,6 +791,8 @@ function parseDrawing(drawing: XmlNode, ctx: ParseCtx): IRInline | undefined {
     ctx.warnings.add("shape-skipped", "A drawing shape without a supported geometry (no preset or custom path) was skipped.");
     return undefined;
   }
+  const object = parseObject(drawing, container, ctx.namespaces);
+  if (object) return object;
   const blip = findDeep(container, "a:blip");
   // r:embed = image bytes packaged inside the docx; r:link = a "Link to File"
   // image whose bytes live outside the package (an http(s) URL or local path,
@@ -775,6 +805,8 @@ function parseDrawing(drawing: XmlNode, ctx: ParseCtx): IRInline | undefined {
   }
   const extent = el(container, "wp:extent");
   const image: IRInline = { kind: "image", relId, anchored: !!anchor };
+  const alt = altOf(container);
+  if (alt) image.alt = alt;
   // wp14:anchorId/editId — Word's persistent drawing ids, on the inline|anchor container.
   const anchorId = attr(container, "wp14:anchorId");
   if (anchorId) image.anchorId = anchorId;
@@ -1105,12 +1137,17 @@ function applyShapeAnchor(shape: Extract<IRInline, { kind: "shape" }>, anchor: X
   }
 }
 
+/** The drawing's alternative text. */
+const altOf = (container: XmlNode): string | undefined => attr(el(container, "wp:docPr") ?? container, "descr") || undefined;
+
 /** wp14:anchorId / wp14:editId on the wp:inline|wp:anchor container — preserved verbatim. */
 function applyDrawingIds(shape: Extract<IRInline, { kind: "shape" }>, container: XmlNode): void {
   const anchorId = attr(container, "wp14:anchorId");
   if (anchorId) shape.anchorId = anchorId;
   const editId = attr(container, "wp14:editId");
   if (editId) shape.editId = editId;
+  const alt = altOf(container);
+  if (alt) shape.alt = alt;
 }
 
 /** wp:positionH|V → wp:posOffset (EMU, signed). Absent/non-numeric → 0.
@@ -1382,6 +1419,8 @@ function parseRowProps(trPr: XmlNode | undefined): IRTableRow["props"] | undefin
   }
   if (onOff(el(trPr, "w:cantSplit"))) props.cantSplit = true;
   if (onOff(el(trPr, "w:tblHeader"))) props.tblHeader = true;
+  const carried = carry(trPr, CARRY.trPr);
+  if (carried) props.carried = carried;
   return Object.keys(props).length > 0 ? props : undefined;
 }
 
@@ -1398,6 +1437,8 @@ function parseTable(tbl: XmlNode, ctx: ParseCtx): IRTable {
     rows.push(row);
   }
   const table: IRTable = { kind: "table", rows };
+  const carried = carry(el(tbl, "w:tblPr"), CARRY.tblPr);
+  if (carried) table.carried = carried;
   const tblGrid = el(tbl, "w:tblGrid");
   if (tblGrid) {
     const widths = els(tblGrid, "w:gridCol")
@@ -1586,6 +1627,8 @@ function parseSdtPr(pr: XmlNode | undefined): IRSdtProps | null {
   const lockVal = lock && attr(lock, "w:val");
   if (lockVal === "contentLocked" || lockVal === "sdtContentLocked") props.lockContent = true;
   if (lockVal === "sdtLocked" || lockVal === "sdtContentLocked") props.lockControl = true;
+  const carried = carry(pr, CARRY.sdtPr);
+  if (carried) props.carried = carried;
   return props;
 }
 
@@ -1594,6 +1637,8 @@ function parseSdtPr(pr: XmlNode | undefined): IRSdtProps | null {
 
 function parseSection(sectPr: XmlNode, warnings: WarningSink): IRSection {
   const section: IRSection = {};
+  const carried = carrySection(sectPr);
+  if (carried) section.carried = carried;
   const pgSz = el(sectPr, "w:pgSz");
   const w = numAttr(pgSz, "w:w");
   if (w !== undefined) section.pageWidthTwips = w;
@@ -1706,6 +1751,7 @@ export function parseFootnotesXml(
   if (!root) return out;
   const ctx: ParseCtx = {
     warnings,
+    namespaces: namespacesOf(root),
     fieldTokens: false,
     sdts,
     nextSdt: { n: Object.keys(sdts).length },
@@ -1749,6 +1795,7 @@ export function parseEndnotesXml(
   if (!root) return out;
   const ctx: ParseCtx = {
     warnings,
+    namespaces: namespacesOf(root),
     fieldTokens: false,
     sdts,
     nextSdt: { n: Object.keys(sdts).length },

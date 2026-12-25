@@ -160,6 +160,8 @@ export interface EditorTheme {
   caret?: string;
   /** Find-highlight color. */
   searchHighlight?: string;
+  /** The line under a misspelled word (see `spellcheck`). */
+  spelling?: string;
   /** Comment pin fill once its thread is resolved. */
   reviewPinResolved?: string;
   /** Comment pin stroke. */
@@ -603,6 +605,19 @@ export type ConnectionState = "connecting" | "online" | "reconnecting" | "offlin
 
 // ===========================================================================
 
+/** Spelling, from whatever source you like: a service, a dictionary, the browser's extension.
+ *  `language` is a tag like "en-US": the text's own, or else `language` below. */
+export interface SpellcheckOptions {
+  /** Return those of `words` that are misspelled. Each word is asked about once. */
+  check(words: string[], language: string): string[] | Promise<string[]>;
+  /** Corrections for a misspelled word, best first. Without it, none are offered. */
+  suggest?(word: string, language: string): string[] | Promise<string[]>;
+  /** The user added a word to the dictionary. Without it, that isn't offered. */
+  addWord?(word: string, language: string): void | Promise<void>;
+  /** For text that doesn't say what language it is in. Default: that of the page the editor is on, or the browser. */
+  language?: string;
+}
+
 export interface WordCanvasOptions {
   /** Element to mount the editor into. */
   container: HTMLElement;
@@ -655,6 +670,12 @@ export interface WordCanvasOptions {
   /** Users that can be @-mentioned in comments. The embedder owns this roster;
    *  update it later with `setKnownUsers`. */
   knownUsers?: UserInfo[];
+  /** Underline misspelled words, and offer corrections when one is right-clicked. You supply
+   *  the spelling: `check` gets the words of the pages on screen and returns the wrong ones.
+   *  For a dictionary in the browser, see `@forevka/wordcanvas/spellcheck`. Off by default,
+   *  so no text leaves the page unless you send it somewhere. Change it later with
+   *  `setSpellcheck`. */
+  spellcheck?: SpellcheckOptions;
   /** Resolve a custom (developer-defined) field's content from your backend. When
    *  set, right-clicking a custom field offers "Update Field (<name>)"; the
    *  callback receives the field's name + verbatim instruction and returns the new
@@ -992,6 +1013,8 @@ export interface EditorHandle {
   getKnownUsers(): UserInfo[];
   /** Replace the configured base roster (live editors stay merged on top). */
   setKnownUsers(users: UserInfo[]): void;
+  /** Turn spellcheck on with another source, or off with null. */
+  setSpellcheck(spellcheck: SpellcheckOptions | null): void;
   acceptSuggestion(id: string): void;
   rejectSuggestion(id: string): void;
   acceptAllSuggestions(): void;
@@ -1064,6 +1087,8 @@ export declare class WordCanvas {
   getKnownUsers(): Promise<UserInfo[]>;
   /** Replace the configured base roster (live editors stay merged on top). */
   setKnownUsers(users: UserInfo[]): Promise<void>;
+  /** Turn spellcheck on with another source, or off with null. */
+  setSpellcheck(spellcheck: SpellcheckOptions | null): Promise<void>;
   acceptSuggestion(id: string): Promise<void>;
   rejectSuggestion(id: string): Promise<void>;
   acceptAllSuggestions(): Promise<void>;

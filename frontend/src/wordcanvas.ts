@@ -9,6 +9,7 @@
 // events fire; when omitted, the editor runs fully offline. Multiple WordCanvas
 // instances can coexist on one page (class-scoped chrome, per-instance runtime).
 
+import type { SpellcheckOptions } from "./spellcheck/spellcheck";
 import type { AgentToolsOptions, EditMode, EditorHandle, ExportDocxOptions, FieldResolver, Participant, SaveEvent, SaveFormat, SaveHandler, WordCanvasEvent, WordCanvasRuntime, WordCanvasViewOptions } from "./app/runtime";
 import type { ChildContent, ChildDocument, ChildEditorHandle, ChildRenderOptions, FieldResolveRequest, FieldResult } from "./index";
 import type { Document, Fragment, ReviewLayer, UserInfo } from "@cw/shared";
@@ -34,6 +35,7 @@ export type { CustomizeRibbon, RibbonApi, RibbonButtonSpec, RibbonActionContext,
 export type { EditorCommand, CommandContext };
 export type { DecorationSpec, RangeDecoration, BadgeDecoration };
 export type { CustomBlockType, CustomBlockBox, CustomBlockMeasureCtx, CustomBlockSize };
+export type { SpellcheckOptions };
 export type { AuthTokenRequest, GetAuthToken, ConnectionState };
 export { darkCanvasTheme, makeFloatingDialog, registerBlockType };
 
@@ -85,6 +87,12 @@ export interface WordCanvasOptions {
   /** Users that can be @-mentioned in comments. The embedder owns this roster;
    *  update it later with `setKnownUsers`. */
   knownUsers?: UserInfo[];
+  /** Underline misspelled words, and offer corrections when one is right-clicked. You supply
+   *  the spelling: `check` gets the words of the pages on screen and returns the wrong ones.
+   *  For a dictionary in the browser, see `@forevka/wordcanvas/spellcheck`. Off by default,
+   *  so no text leaves the page unless you send it somewhere. Change it later with
+   *  `setSpellcheck`. */
+  spellcheck?: SpellcheckOptions;
   /** Resolve a custom (developer-defined) field's content from your backend. When
    *  provided, right-clicking a custom field in the document offers "Update Field
    *  (<name>)"; this callback receives the field's name + verbatim instruction and
@@ -246,6 +254,7 @@ export class WordCanvas {
         mode: opts.mode,
         allowedModes: opts.allowedModes,
         knownUsers: opts.knownUsers,
+        spellcheck: opts.spellcheck,
         resolveField: opts.resolveField,
         agentTools: opts.agentTools,
         view: opts.view,
@@ -400,6 +409,11 @@ export class WordCanvas {
   /** Replace the configured base roster (live editors are still merged on top). */
   async setKnownUsers(users: UserInfo[]): Promise<void> {
     (await this.ready).setKnownUsers(users);
+  }
+
+  /** Turn spellcheck on with another source, or off with null. */
+  async setSpellcheck(spellcheck: SpellcheckOptions | null): Promise<void> {
+    (await this.ready).setSpellcheck(spellcheck);
   }
 
   async acceptSuggestion(id: string): Promise<void> {

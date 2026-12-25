@@ -75,6 +75,31 @@ npm tarball ([`scripts/embed-check`](../scripts/embed-check/run.mjs)).
   [`fonts/LICENSES.md`](../frontend/src/export/shared/fonts/LICENSES.md) before
   redistributing them.
 
+- **Keyboard.** Alt+F10 goes from the document to the toolbar, Escape goes back. Escape
+  and then Tab leaves the document, for whatever comes next on your page.
+- **Spelling** is up to you: `spellcheck: { check(words, language) }` gets the words on
+  screen and returns the wrong ones. For a dictionary in the browser, serve a pair of
+  Hunspell files (such as those of the npm package `dictionary-en`):
+
+  ```ts
+  import { localSpellcheck } from "@forevka/wordcanvas/spellcheck";
+
+  const spellcheck = localSpellcheck({
+    dictionaries: { "en-US": { aff: "/dictionaries/en.aff", dic: "/dictionaries/en.dic" } },
+    words: savedWords,
+    onAddWord: (word) => saveWord(word),
+  });
+  const editor = new WordCanvas({ container, spellcheck });
+
+  // One spellchecker can serve several editors, so they don't end it. After the last one:
+  editor.destroy();
+  spellcheck.destroy();
+  ```
+
+  It suits English and similar languages. Dictionaries of languages with very many word
+  forms, such as Hungarian or Turkish, take it a long time and a lot of memory to read;
+  use a service for those.
+
 ## Changing the public API
 
 - `frontend/api-surface.txt` lists the public API. `npm run typecheck` fails when

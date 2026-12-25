@@ -7,7 +7,7 @@
 // CHROMIUM_PATH selects a browser binary; otherwise Playwright's own is used.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cpSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -63,7 +63,7 @@ try {
     assert.equal(fonts.length, 28, "one module per font");
     const editor = js.find((f) => f.startsWith("editorApp-"));
     const workers = readdirSync(join(dist, "assets")).filter((f) => f.startsWith("worker-"));
-    assert.equal(workers.length, 2, "each worker is a single file, because bundlers don't split workers by default");
+    assert.equal(workers.length, 3, "each worker is a single file, because bundlers don't split workers by default");
     const actual = {
       tarball: statSync(join(project, filename)).size,
       editorGzip: gz(editor),
@@ -127,6 +127,8 @@ try {
     }, [id, value]);
   // Click into the first line of the page, as a user would.
   const clickInto = async (id) => {
+    // A document that was just opened has no page for a moment.
+    await page.waitForFunction((k) => [...document.querySelectorAll(`#${k} canvas`)].some((c) => c.getBoundingClientRect().width > 500 && c.getBoundingClientRect().height > 500), id);
     // The ribbon and rulers are canvases too; the page is the tall, wide one.
     const box = await page.locator(`#${id}`).evaluate((host) => {
       const r = [...host.querySelectorAll("canvas")].map((c) => c.getBoundingClientRect()).find((c) => c.width > 500 && c.height > 500);
@@ -193,6 +195,143 @@ try {
     }, [...reviewed]);
     const all = { text: "The old new text", changes: ["delete by Lovelace", "insert by Lovelace"], comments: ["Bob"] };
     assert.deepEqual(seen, [all, all, { text: "The new text", changes: [], comments: [] }, { text: "The old text", changes: [], comments: [] }]);
+  });
+
+  await step("misspelled words are found and corrected, from a dictionary in the page", async () => {
+    for (const f of ["aff", "dic"]) copyFileSync(join(here, `../../node_modules/dictionary-en/index.${f}`), join(project, `en.${f}`));
+    const before = await text("a");
+    await setText("a", "This sentence has a mistaek in it.");
+    const added = page.evaluate(async () => {
+      const { localSpellcheck } = await import("/node_modules/@forevka/wordcanvas/dist-lib/spellcheck.js");
+      return new Promise((resolve) => {
+        window.speller = localSpellcheck({ dictionaries: { en: { aff: "/en.aff", dic: "/en.dic" } }, language: "en-US", onAddWord: (word, language) => resolve({ word, language }) });
+        a.setSpellcheck(speller);
+      });
+    });
+    added.catch(() => {}); // the step failed before it was needed
+    // Its red line, among black text on white.
+    const red = () =>
+      page.locator("#a").evaluate((host) => {
+        const c = [...host.querySelectorAll("canvas")].find((x) => x.getBoundingClientRect().width > 500 && x.getBoundingClientRect().height > 500);
+        if (!c) return null; // another document is just being opened
+        const { data } = c.getContext("2d").getImageData(0, 0, c.width, Math.min(c.height, 400));
+        let [left, right, y] = [Infinity, -1, 0];
+        for (let i = 0; i < data.length; i += 4) {
+          if (data[i] < 180 || data[i + 1] > 120 || data[i + 2] > 120) continue;
+          const x = (i / 4) % c.width;
+          [left, right, y] = [Math.min(left, x), Math.max(right, x), Math.floor(i / 4 / c.width)];
+        }
+        const box = c.getBoundingClientRect();
+        const k = box.width / c.width;
+        return right < 0 ? null : { x: box.x + ((left + right) / 2) * k, y: box.y + y * k, width: (right - left) * k };
+      });
+    const until = async (want, what) => {
+      for (let i = 0; i < 100; i++) {
+        const at = await red();
+        if (!!at === want) return at;
+        await page.waitForTimeout(50);
+      }
+      throw new Error(what);
+    };
+    const mark = await until(true, "the misspelled word isn't underlined");
+    assert(mark.width > 30 && mark.width < 150, `the line is ${mark.width} px wide`);
+    await page.mouse.click(mark.x, mark.y - 6, { button: "right" });
+    if (process.env.SHOTS) await page.waitForTimeout(500), await page.screenshot({ path: join(process.env.SHOTS, "spelling.png"), clip: { x: 0, y: 0, width: 1300, height: 700 } });
+    await page.getByText("mistake", { exact: true }).click();
+    await until(false, "the correction is still underlined");
+    assert.equal(await text("a"), "This sentence has a mistake in it.");
+    await setText("a", "Ask Forevkaa about it.");
+    const name = await until(true, "the unknown name isn't underlined");
+    await page.mouse.click(name.x, name.y - 6, { button: "right" });
+    await page.getByText("Add to Dictionary").click();
+    assert.deepEqual(await added, { word: "Forevkaa", language: "en-US" });
+    await until(false, "the added word is still underlined");
+    // The same by keyboard: the menu key at the word, then arrows and Enter.
+    const words = "This sentence has a mistaek in it.";
+    await setText("a", words);
+    await until(true, "the misspelled word isn't underlined the second time");
+    await focus("a");
+    await page.keyboard.press("Control+Home");
+    for (let i = 0; i < words.indexOf("mistaek") + 2; i++) await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("Shift+F10");
+    const chosen = () => page.evaluate(() => document.activeElement?.closest("[role=menuitem]")?.textContent ?? null);
+    await page.getByRole("menuitem", { name: "mistake", exact: true }).waitFor();
+    assert(await chosen(), "opened by a key, the menu has the focus");
+    for (let i = 0; i < 8 && (await chosen()) !== "mistake"; i++) await page.keyboard.press("ArrowDown");
+    assert.equal(await chosen(), "mistake", "the arrow keys reach every suggestion");
+    await page.keyboard.press("Enter");
+    assert.equal(await text("a"), "This sentence has a mistake in it.");
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Document editor", "the focus goes back to the text");
+    await page.evaluate(() => { a.setSpellcheck(null); speller.destroy(); });
+    await setText("a", before);
+  });
+
+  await step("a screen reader hears where the caret is, and the keyboard can leave the document", async () => {
+    const before = await text("a");
+    await page.evaluate(async () => {
+      const h = await a.whenReady();
+      const doc = h.getDocument();
+      const p = doc.blocks.find((x) => x.kind === "paragraph" && x.runs.length > 0);
+      const para = (id, t) => ({ ...p, id, runs: [{ ...p.runs[0], text: t }] });
+      const table = { kind: "table", id: "t", revision: 0, colFractions: [0.5, 0.5], rows: [{ cells: [{ blocks: [para("c1", "Left")] }, { blocks: [para("c2", "Right")] }] }] };
+      await a.setDocument({ ...doc, blocks: [para("p1", "Say cheese"), table, para("p2", "The end")] });
+    });
+    await focus("a");
+    const said = async (keys) => {
+      for (const k of [].concat(keys)) await page.keyboard.press(k);
+      await page.waitForTimeout(120);
+      return (await page.locator("#a [aria-live=assertive]").textContent()).replace(/\u00a0$/, "");
+    };
+    await said("Control+Home");
+    assert.equal(await said("ArrowRight"), "a");
+    assert.equal(await said(["Control+ArrowRight", "Control+ArrowRight"]), "cheese");
+    assert.equal(await said("Backspace"), "deleted e");
+    assert.match(await said("ArrowDown"), /^table with 1 rows and 2 columns, row 1 column [12], title, (Left|Right)$/);
+    const inEditor = () => page.evaluate(() => document.activeElement?.getAttribute("aria-label") === "Document editor");
+    const cell = () => page.evaluate(() => a.getSelection()?.focus.blockId);
+    if ((await cell()) === "c2") await said("Shift+Tab");
+    assert.equal(await cell(), "c1");
+    await said("Tab");
+    assert(await inEditor(), "Tab in a table stays in the document");
+    assert.equal(await cell(), "c2", "and goes to the next cell");
+    await said("Escape");
+    await said("Tab");
+    assert(!(await inEditor()), "Escape, then Tab has to leave the document");
+    await focus("a");
+    await said("Alt+F10");
+    assert.equal(await page.evaluate(() => document.activeElement?.textContent), "Home");
+    await said(["ArrowRight", "ArrowDown", "ArrowRight"]);
+    assert(await page.evaluate(() => !!document.activeElement?.closest("[data-ribbon-panel=insert]")), "the arrows reach the Insert tab's buttons");
+    await said("Escape");
+    assert(await inEditor(), "Escape goes back to the document");
+    const tree = await page.locator("#a [role=document]").ariaSnapshot();
+    assert.match(tree, /table:[\s\S]*row[\s\S]*cell/);
+    await setText("a", before);
+  });
+
+  await step("every side panel can be scrolled to its end", async () => {
+    await page.evaluate(async () => {
+      const host = document.getElementById("b");
+      host.style.height = "420px";
+      window.b2 = new WordCanvas({ container: host });
+      const h = await b2.whenReady();
+      const doc = h.getDocument();
+      const p = doc.blocks.find((x) => x.kind === "paragraph");
+      const table = doc.blocks.find((x) => x.kind === "table");
+      const copy = (x, i) => JSON.parse(JSON.stringify(x), (k, v) => (k === "id" ? `${v}-${i}` : v));
+      h.setDocument({ ...doc, blocks: Array.from({ length: 60 }, (_, i) => [copy(table, i), copy({ ...p, style: { ...p.style, pageBreakBefore: true } }, i)]).flat() });
+    });
+    for (const name of ["Pages", "Objects", "Styles"]) {
+      await page.locator("#b").getByRole("button", { name, exact: true }).first().click();
+      const last = page.locator("#b .cw-nav-panel.active button, #b .cw-nav-panel.active [class*=style-card]").last();
+      const box = await page.locator("#b .cw-nav-panel.active").boundingBox();
+      await page.mouse.move(box.x + 40, box.y + box.height - 20);
+      for (let i = 0; i < 40; i++) await page.mouse.wheel(0, 400);
+      await page.waitForTimeout(100);
+      const at = await last.boundingBox();
+      assert(at && at.y + at.height <= box.y + box.height + 1 && at.y >= box.y, `the last entry of ${name} can't be reached`);
+    }
+    await page.evaluate(() => { b2.destroy(); document.getElementById("b").style.height = ""; });
   });
 
   await step("two editors on one page stay independent", async () => {

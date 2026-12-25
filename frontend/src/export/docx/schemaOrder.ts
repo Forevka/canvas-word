@@ -51,6 +51,36 @@ export const RPR_ORDER = [
   "w:em", "w:lang", "w:eastAsianLayout", "w:specVanish", "w:oMath", "w:rPrChange",
 ] as const;
 
+/** CT_TblPr — table properties (w:tblPr). */
+export const TBLPR_ORDER = [
+  "w:tblStyle", "w:tblpPr", "w:tblOverlap", "w:bidiVisual", "w:tblStyleRowBandSize", "w:tblStyleColBandSize", "w:tblW",
+  "w:jc", "w:tblCellSpacing", "w:tblInd", "w:tblBorders", "w:shd", "w:tblLayout", "w:tblCellMar", "w:tblLook",
+  "w:tblCaption", "w:tblDescription", "w:tblPrChange",
+] as const;
+
+/** CT_Style. */
+export const STYLE_ORDER = [
+  "w:name", "w:aliases", "w:basedOn", "w:next", "w:link", "w:autoRedefine", "w:hidden", "w:uiPriority", "w:semiHidden",
+  "w:unhideWhenUsed", "w:qFormat", "w:locked", "w:personal", "w:personalCompose", "w:personalReply", "w:rsid", "w:pPr",
+  "w:rPr", "w:tblPr", "w:trPr", "w:tcPr", "w:tblStylePr",
+] as const;
+
+/** CT_Lvl — one level of a list. */
+export const LVL_ORDER = [
+  "w:start", "w:numFmt", "w:lvlRestart", "w:pStyle", "w:isLgl", "w:suff", "w:lvlText", "w:lvlPicBulletId", "w:legacy",
+  "w:lvlJc", "w:pPr", "w:rPr",
+] as const;
+
+/** CT_Settings, as far as the exporter writes it. */
+export const SETTINGS_ORDER = [
+  "w:view", "w:zoom", "w:displayBackgroundShape", "w:mirrorMargins", "w:gutterAtTop", "w:hideSpellingErrors",
+  "w:hideGrammaticalErrors", "w:documentProtection", "w:defaultTabStop", "w:autoHyphenation", "w:consecutiveHyphenLimit",
+  "w:hyphenationZone", "w:doNotHyphenateCaps", "w:defaultTableStyle", "w:evenAndOddHeaders", "w:bookFoldRevPrinting",
+  "w:bookFoldPrinting", "w:bookFoldPrintingSheets", "w:noPunctuationKerning", "w:characterSpacingControl",
+  "w:strictFirstAndLastChars", "w:updateFields", "w:compat", "w:docVars", "w:themeFontLang", "w:clrSchemeMapping",
+  "w:decimalSymbol", "w:listSeparator", "w15:docId",
+] as const;
+
 /** CT_TcPr — table-cell properties (w:tcPr). */
 export const TCPR_ORDER = [
   "w:cnfStyle", "w:tcW", "w:gridSpan", "w:hMerge", "w:vMerge", "w:tcBorders", "w:shd", "w:noWrap",

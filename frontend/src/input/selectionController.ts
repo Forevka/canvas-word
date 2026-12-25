@@ -117,6 +117,10 @@ export interface SelectionControllerDeps {
   applyObjectMove(blockId: string, offsetXPx: number, offsetYPx: number, transient: boolean): void;
   /** Tab/Shift+Tab cell navigation; returns true when consumed. */
   onTab(backward: boolean): boolean;
+  /** Say something to a screen reader. */
+  say(message: string): void;
+  /** Put the keyboard focus on the toolbar, if there is one (Alt+F10). */
+  focusToolbar?(): void;
   /** Move the caret to a block's start and scroll it into view (TOC jump). */
   jumpToBlock(blockId: string): void;
   /** Ctrl+click on an in-document anchor link (#bookmark). `fromBlockId` is the
@@ -758,12 +762,26 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
 
   // ---- keyboard ------------------------------------------------------------
 
+  let mayLeave = false;
+  // Not when something else happened in between.
+  const stay = (): void => void (mayLeave = false);
+  container.addEventListener("pointerdown", stay, true);
+  container.addEventListener("focusout", stay);
   const onKeyDown = (ev: KeyboardEvent): void => {
     const sel = deps.getSelection();
     const tree = deps.getTree();
     const ctrl = ev.ctrlKey || ev.metaKey;
     const sc = scope();
 
+    // In a table Tab goes from cell to cell, so there has to be another way out of the
+    // editor by keyboard (WCAG 2.1.2): Escape, then Tab.
+    const leaving = mayLeave;
+    if (ev.key !== "Shift") mayLeave = false;
+    if (ev.key === "F10" && ev.altKey && deps.focusToolbar) {
+      deps.focusToolbar();
+      ev.preventDefault();
+      return;
+    }
     if (ev.key === "Escape") {
       // Editing a text box: Escape pops back to selecting the shape object (#219).
       if (deps.getActiveShapeText()) {
@@ -781,6 +799,8 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
         ev.preventDefault();
         return;
       }
+      mayLeave = true;
+      deps.say("Tab leaves the document");
     }
     if ((ev.key === "Delete" || ev.key === "Backspace") && deps.hasSelectedObject()) {
       deps.deleteSelectedObject();
@@ -813,7 +833,7 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
         return;
       }
     }
-    if (ev.key === "Tab" && !ctrl) {
+    if (ev.key === "Tab" && !ctrl && !leaving) {
       if (deps.onTab(ev.shiftKey)) {
         ev.preventDefault();
         return;
@@ -955,6 +975,8 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
         cancelAnimationFrame(hoverRaf);
         hoverRaf = null;
       }
+      container.removeEventListener("pointerdown", stay, true);
+      container.removeEventListener("focusout", stay);
       container.removeEventListener("mousedown", onMouseDown);
       container.removeEventListener("pointerdown", onTouchDown);
       container.removeEventListener("pointerup", onTouchUp);

@@ -56,6 +56,7 @@ export default defineConfig(({ mode }) => {
               import: fileURLToPath(new URL("src/review/ooxml/importReview.ts", import.meta.url)),
               export: fileURLToPath(new URL("src/review/ooxml/exportReview.ts", import.meta.url)),
               measure: fileURLToPath(new URL("src/export/shared/measureHost.ts", import.meta.url)),
+              spellcheck: fileURLToPath(new URL("src/spellcheck/local.ts", import.meta.url)),
               "recalc-docx": fileURLToPath(new URL("src/recalc/patchTocDocx.ts", import.meta.url)),
               "generate-toc": fileURLToPath(new URL("src/recalc/generateTocDocx.ts", import.meta.url)),
             },

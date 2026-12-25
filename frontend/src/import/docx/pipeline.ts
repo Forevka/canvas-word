@@ -4,6 +4,8 @@
 
 import type { Block, BandContainer, Paragraph, SectionProps } from "@cw/shared";
 import { markImportedTocEntries } from "@cw/shared";
+import type { Carried } from "@cw/shared";
+import { carry, CARRY, PartReader, readParts } from "./carry";
 import { findMainDocumentPart } from "./contentTypes";
 import { parseDocumentXml, parseEndnotesXml, parseFootnotesXml, parseHeaderFooterXml } from "./documentParser";
 import { buildStylesheet, buildTableStyles, createMapper, mapSdts, type LinkResolver, type Mapper } from "./mapToModel";
@@ -12,7 +14,7 @@ import { parseNumberingXml, EMPTY_NUMBERING } from "./numbering";
 import { findByType, parseRelationships, relsPartFor, type Relationships } from "./relationships";
 import { createStyleResolver, parseStylesXml, resolveTableStyle, EMPTY_STYLES } from "./styles";
 import { parseThemeXml, EMPTY_THEME } from "./theme";
-import { attr, el, els, numAttr, parseXml, rootEl } from "./xml";
+import { attr, el, els, numAttr, onOff, parseXml, rootEl } from "./xml";
 import { round2, twipsToPx } from "./units";
 import { openArchive, type Archive } from "./zip";
 import { ImportError, WarningSink, type BandRefs, type ImportMedia, type ImportPhase, type ImportResult, type IRSdtProps, type MediaCollector, type RunImportOpts } from "./types";
@@ -89,9 +91,10 @@ export function runImport(
     refPgSize,
     { lineNumbering: ir.section?.lineNumbering, pageNumberStart: ir.section?.pageNumberStart },
   );
+  const partReader = new PartReader(archive);
   const mediaStores: MediaStore[] = [];
   const mediaFor = (partRels: Relationships): MediaStore => {
-    const store = createMediaStore(archive, partRels, warnings, collector);
+    const store = createMediaStore(archive, partRels, warnings, collector, partReader);
     mediaStores.push(store);
     return store;
   };
@@ -107,7 +110,7 @@ export function runImport(
   // Their content controls join the document's sdt registry. The first/even
   // variants only apply when Word would use them (w:titlePg / settings evenAndOdd).
   const settingsXml = partByRelType(archive, rels, "settings") ?? archive.text("word/settings.xml");
-  const settings = settingsXml !== undefined ? parseSettings(settingsXml) : { evenAndOdd: false };
+  const settings: ParsedSettings = settingsXml !== undefined ? parseSettings(settingsXml) : { evenAndOdd: false };
   const evenAndOdd = settings.evenAndOdd;
   mapBands(section, "header", ir.section?.headerRefs, ir.section?.titlePg ?? false, evenAndOdd, archive, rels, mapper, mediaFor, warnings, ir.sdts);
   mapBands(section, "footer", ir.section?.footerRefs, ir.section?.titlePg ?? false, evenAndOdd, archive, rels, mapper, mediaFor, warnings, ir.sdts);
@@ -205,6 +208,11 @@ export function runImport(
   if (settings.defaultTabStopPx !== undefined) doc.defaultTabStopPx = settings.defaultTabStopPx;
   if (settings.compatSettings) doc.compatSettings = settings.compatSettings;
   if (settings.docId) doc.docId = settings.docId;
+  if (settings.carried) doc.carried = settings.carried;
+  partReader.dropped = false; // a drawing's warning is given where it stands
+  const parts = readParts(archive, rels, partReader);
+  if (parts.length > 0) doc.parts = parts;
+  if (partReader.dropped) warnings.add("parts-dropped", "Some of the document's properties or custom XML could not be kept, because they are too large or refer to something that is missing.");
 
   return {
     doc,
@@ -264,7 +272,10 @@ function mapBands(
 }
 
 interface ParsedSettings {
-  /** w:evenAndOddHeadersAndFooters — even-page bands only apply when on. */
+  /** What the model doesn't know (see carry.ts). */
+  carried?: Carried;
+  /** w:evenAndOddHeaders — even-page bands only apply when on. (Our own files had another
+   *  name for it once.) */
   evenAndOdd: boolean;
   /** w:defaultTabStop (twips) → px — the layout's tab interval past the last stop. */
   defaultTabStopPx?: number;
@@ -278,7 +289,9 @@ interface ParsedSettings {
 function parseSettings(settingsXml: string): ParsedSettings {
   const root = rootEl(parseXml(settingsXml, "settings.xml"), "w:settings");
   if (!root) return { evenAndOdd: false };
-  const out: ParsedSettings = { evenAndOdd: !!el(root, "w:evenAndOddHeadersAndFooters") };
+  const out: ParsedSettings = { evenAndOdd: !!onOff(el(root, "w:evenAndOddHeaders") ?? el(root, "w:evenAndOddHeadersAndFooters")) };
+  const carried = carry(root, CARRY.settings);
+  if (carried) out.carried = carried;
   const twips = numAttr(el(root, "w:defaultTabStop"), "w:val");
   // Word's own default is 720 twips; only carry an explicit, non-default value so a
   // plain document keeps the engine's fallback constant (no needless model field).

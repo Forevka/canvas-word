@@ -22,9 +22,9 @@ function sniff(bytes: Uint8Array): { ext: string; contentType: string } {
 export class MediaManager {
   private readonly bySrc = new Map<string, MediaEntry>();
   private readonly exts = new Map<string, string>(); // ext -> contentType
-  private n = 0;
 
-  constructor(private readonly images: ImageBytes) {}
+  /** `place` finds a path under word/ that nothing else in the file has. */
+  constructor(private readonly images: ImageBytes, private readonly place: (path: (n: number) => string) => string) {}
 
   /** Register an image src; returns its part path ("media/imageN.ext") or null
    *  when bytes are unavailable. */
@@ -34,7 +34,7 @@ export class MediaManager {
     const bytes = this.images[src];
     if (!bytes) return null;
     const { ext, contentType } = sniff(bytes);
-    const path = `media/image${++this.n}.${ext}`;
+    const path = this.place((n) => `media/image${n}.${ext}`);
     this.bySrc.set(src, { path, bytes, ext });
     this.exts.set(ext, contentType);
     return path;

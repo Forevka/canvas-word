@@ -167,6 +167,7 @@
 . interface EditorHandle.setDocument
 . interface EditorHandle.setKnownUsers
 . interface EditorHandle.setMode
+. interface EditorHandle.setSpellcheck
 . interface EditorHandle.share
 . interface EditorTheme
 . interface EditorTheme.accent?
@@ -184,6 +185,7 @@
 . interface EditorTheme.reviewPinStroke?
 . interface EditorTheme.ruler?
 . interface EditorTheme.searchHighlight?
+. interface EditorTheme.spelling?
 . interface EditorTheme.tocLeader?
 . interface ExportDocxOptions
 . interface ExportDocxOptions.tracked?
@@ -278,6 +280,7 @@
 . interface RibbonActionContext.setDocument
 . interface RibbonActionContext.setKnownUsers
 . interface RibbonActionContext.setMode
+. interface RibbonActionContext.setSpellcheck
 . interface RibbonActionContext.share
 . interface RibbonAnchor
 . interface RibbonAnchor.after?
@@ -326,6 +329,11 @@
 . interface SaveEvent.warnings
 . type SaveFormat
 . type SaveHandler
+. interface SpellcheckOptions
+. interface SpellcheckOptions.addWord?
+. interface SpellcheckOptions.check
+. interface SpellcheckOptions.language?
+. interface SpellcheckOptions.suggest?
 . interface StructuralChange
 . interface StructuralChange.blockId
 . interface StructuralChange.inverse
@@ -381,6 +389,7 @@
 . class WordCanvas.setDocument
 . class WordCanvas.setKnownUsers
 . class WordCanvas.setMode
+. class WordCanvas.setSpellcheck
 . class WordCanvas.share
 . class WordCanvas.whenReady
 . interface WordCanvasEventMap
@@ -423,6 +432,7 @@
 . interface WordCanvasOptions.overrideDefaultStyles?
 . interface WordCanvasOptions.readonly?
 . interface WordCanvasOptions.resolveField?
+. interface WordCanvasOptions.spellcheck?
 . interface WordCanvasOptions.theme?
 . interface WordCanvasOptions.user?
 . interface WordCanvasOptions.view?
@@ -872,6 +882,7 @@
 ./query interface GetPagesOptions.fontRegistry?
 ./query interface ImageBlock
 ./query interface ImageBlock.align
+./query interface ImageBlock.alt?
 ./query interface ImageBlock.heightPx
 ./query interface ImageBlock.id
 ./query interface ImageBlock.kind
@@ -1157,6 +1168,21 @@
 ./export interface ResolvedFontsConfig.fonts
 ./export function runExport
 ./export/measure function installMeasureHost
+./spellcheck interface LocalDictionary
+./spellcheck interface LocalDictionary.aff
+./spellcheck interface LocalDictionary.dic
+./spellcheck interface LocalSpellcheck
+./spellcheck interface LocalSpellcheck.addWord?
+./spellcheck interface LocalSpellcheck.check
+./spellcheck interface LocalSpellcheck.destroy
+./spellcheck interface LocalSpellcheck.language?
+./spellcheck interface LocalSpellcheck.suggest?
+./spellcheck interface LocalSpellcheckOptions
+./spellcheck interface LocalSpellcheckOptions.dictionaries
+./spellcheck interface LocalSpellcheckOptions.language?
+./spellcheck interface LocalSpellcheckOptions.onAddWord?
+./spellcheck interface LocalSpellcheckOptions.words?
+./spellcheck function localSpellcheck
 ./recalc-docx interface Document
 ./recalc-docx interface Document.blocks
 ./recalc-docx interface Document.bookmarks?

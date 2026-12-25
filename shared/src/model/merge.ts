@@ -270,6 +270,7 @@ function sectionPropsToPatch(props: SectionProps): SectionPatch {
   if (props.headerDistancePx !== undefined) patch.headerDistancePx = props.headerDistancePx;
   if (props.footerDistancePx !== undefined) patch.footerDistancePx = props.footerDistancePx;
   if (props.lineNumbering !== undefined) patch.lineNumbering = props.lineNumbering;
+  if (props.carried !== undefined) patch.carried = props.carried;
   for (const key of BAND_CONTAINERS) patch[key] = props[key] ?? [];
   return patch;
 }
@@ -343,7 +344,8 @@ function mergeStylesheets(
 ): Stylesheet | undefined {
   if (!source) return dest;
   const styles = mergeNamedEntities<NamedStyle>(dest?.styles ?? [], source.styles, mode, styleIdMap, warnings, "style-id-renamed");
-  return { styles, defaultStyleId: dest?.defaultStyleId ?? source.defaultStyleId };
+  const carried = (dest ?? source).carried; // what applies to all styles: the destination's
+  return { styles, defaultStyleId: dest?.defaultStyleId ?? source.defaultStyleId, ...(carried ? { carried } : {}) };
 }
 
 function mergeTableStyles(
@@ -523,6 +525,9 @@ export function foldRegistries(dest: Document, r: Reconciled, section: SectionPr
   if (dest.tocAnchorBlockId !== undefined) doc.tocAnchorBlockId = dest.tocAnchorBlockId;
   if (dest.defaultTabStopPx !== undefined) doc.defaultTabStopPx = dest.defaultTabStopPx;
   if (dest.compatSettings) doc.compatSettings = dest.compatSettings;
+  if (dest.docId !== undefined) doc.docId = dest.docId;
+  if (dest.carried) doc.carried = dest.carried;
+  if (dest.parts) doc.parts = dest.parts;
   return doc;
 }
 

@@ -5,6 +5,7 @@
 // everything it understands (even what the model can't hold yet); mapToModel
 // decides what survives and emits an ImportWarning for every lossy decision.
 
+import type { Carried } from "@cw/shared";
 import type { Document, FieldDef, MathRow, ShapePath, ReviewLayer } from "@cw/shared";
 
 export type ImportPhase = "unzip" | "styles" | "parse" | "map";
@@ -143,6 +144,8 @@ export interface IRRunProps {
    *  (issue #155): a color name, `null` for an explicit `w:val="none"` (clears a
    *  highlight inherited from a character style), or absent (inherit). The `null`
    *  flows through mergeRun/mergeProps to override an inherited color. */
+  /** w:shd of the text, where it has no highlight. */
+  shading?: string | null;
   highlight?: string | null;
   /** w:vertAlign w:val — "superscript" | "subscript" | "baseline". */
   vertAlign?: string;
@@ -199,6 +202,8 @@ export interface IRRunProps {
 /** w:sdtPr — content-control properties, decoded faithfully (mapToModel turns
  *  these into the model's SdtProps; runs inside the control carry the sdtPath). */
 export interface IRSdtProps {
+  /** What the model doesn't know (see carry.ts). */
+  carried?: Carried;
   type: "richText" | "plainText" | "checkbox" | "dropDown" | "comboBox" | "date";
   alias?: string;
   tag?: string;
@@ -226,10 +231,14 @@ export type IRInline =
    *  paragraph). page=true for w:br w:type="page" (→ pageBreakBefore on the
    *  follower); column=true for w:br w:type="column" (→ columnBreakBefore). */
   | { kind: "break"; page?: boolean; column?: boolean }
+  /** A drawing that is only carried: a chart, SmartArt. */
+  | { kind: "object"; label: string; xml: string; alt?: string; widthEmu: number; heightEmu: number }
   /** w:drawing / w:pict — becomes a block-level ImageBlock (model has no inline images). */
   | {
       kind: "image";
       relId: string;
+      /** wp:docPr @descr — alternative text. */
+      alt?: string;
       widthEmu?: number;
       heightEmu?: number;
       /** a:srcRect crop insets, each a 0..1 fraction of the source trimmed off that
@@ -266,6 +275,8 @@ export type IRInline =
    *  presets are still parsed (mapShape maps them to rect + warns). */
   | {
       kind: "shape";
+      /** wp:docPr @descr — alternative text. */
+      alt?: string;
       /** a:prstGeom@prst — the raw preset name (rect/ellipse/roundRect/…). Falls
        *  back to "rect" when the shape carries a custom geometry (a:custGeom) with
        *  no preset. */
@@ -400,6 +411,8 @@ export interface IRParaProps {
    *  generated reports emit by the dozen) flow instead of leaving half-empty
    *  pages, matching Word. */
   sectionPgSize?: { w: number; h: number };
+  /** What the model doesn't know of the ending section (see carry.ts). */
+  sectionCarried?: Carried;
   /** The ending section's margins (twips) — for a SectionPatch when geometry differs. */
   sectionMarginTwips?: { top: number; right: number; bottom: number; left: number };
   /** The ending section's newspaper columns (count > 1). */
@@ -492,6 +505,8 @@ export interface BookmarkMarker {
 }
 
 export interface IRParagraph {
+  /** What the model doesn't know (see carry.ts). */
+  carried?: Carried;
   kind: "paragraph";
   props: IRParaProps;
   inlines: IRInline[];
@@ -590,10 +605,14 @@ export interface IRTableRow {
     heightRule?: "atLeast" | "exact";
     cantSplit?: boolean;
     tblHeader?: boolean;
+    /** What the model doesn't know (see carry.ts). */
+    carried?: Carried;
   };
 }
 
 export interface IRTable {
+  /** What the model doesn't know (see carry.ts). */
+  carried?: Carried;
   kind: "table";
   rows: IRTableRow[];
   /** w:tblGrid/w:gridCol widths — become TableBlock.colFractions. */
@@ -662,6 +681,8 @@ export type IRBlock = IRParagraph | IRTable | IRMath;
 // Numbering (numbering.xml) — raw decode; mapToModel converts to model lists.
 
 export interface IRListLevel {
+  /** What the model doesn't know (see carry.ts). */
+  carried?: Carried;
   /** Raw w:numFmt w:val ("decimal", "bullet", "lowerRoman", "none", …). */
   format: string;
   /** Raw w:lvlText w:val — "%1." pattern, or the bullet glyph for bullets. */
@@ -674,12 +695,16 @@ export interface IRListLevel {
 }
 
 export interface IRListDefinition {
+  /** What the model doesn't know (see carry.ts). */
+  carried?: Carried;
   /** numId (the id space paragraphs reference via w:numPr/w:numId). */
   id: string;
   levels: IRListLevel[];
 }
 
 export interface IRSection {
+  /** What the model doesn't know (see carry.ts). */
+  carried?: Carried;
   pageWidthTwips?: number;
   pageHeightTwips?: number;
   marginTwips?: { top: number; right: number; bottom: number; left: number };

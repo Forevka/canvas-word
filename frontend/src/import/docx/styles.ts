@@ -14,6 +14,8 @@
 // Theme indirections (w:asciiTheme, w:themeColor) are translated to concrete
 // values here, after merging — any layer may carry the reference.
 
+import type { Carried } from "@cw/shared";
+import { carry, CARRY } from "./carry";
 import { decodeBorders, decodeShdFill, mergeBorders } from "./borders";
 import { decodeParaProps, decodeRunProps } from "./props";
 import { applyTintShade, themeColor, themeFont, type Theme } from "./theme";
@@ -28,6 +30,10 @@ export interface StyleDef {
    *  opaque numeric styleIds, so the NAME is what the style gallery shows. */
   name?: string;
   basedOnId?: string;
+  /** What the model doesn't know (see carry.ts). */
+  carried?: Carried;
+  /** The same of its w:tblPr. */
+  tableCarried?: Carried;
   rPr: IRRunProps;
   pPr: IRParaProps;
   /** Table styles only: w:tblPr/w:tblBorders. */
@@ -63,6 +69,8 @@ export interface StylesData {
   /** The w:default="1" paragraph style (usually "Normal") — applies to
    *  paragraphs that carry no w:pStyle at all. */
   defaultParaStyleId?: string;
+  /** What the model doesn't know (see carry.ts). */
+  carried?: Carried;
 }
 
 export const EMPTY_STYLES: StylesData = { docDefaultsRun: {}, docDefaultsPara: {}, styles: new Map() };
@@ -71,6 +79,8 @@ export function parseStylesXml(xmlText: string, warnings: WarningSink): StylesDa
   const data: StylesData = { docDefaultsRun: {}, docDefaultsPara: {}, styles: new Map() };
   const root = rootEl(parseXml(xmlText, "styles.xml"), "w:styles");
   if (!root) return data;
+  const kept = carry(root, CARRY.styles);
+  if (kept) data.carried = kept;
 
   const docDefaults = el(root, "w:docDefaults");
   if (docDefaults) {
@@ -94,6 +104,10 @@ export function parseStylesXml(xmlText: string, warnings: WarningSink): StylesDa
       rPr: rPrEl ? decodeRunProps(rPrEl) : {},
       pPr: pPrEl ? decodeParaProps(pPrEl, warnings) : {},
     };
+    const carried = carry(style, CARRY.style);
+    if (carried) def.carried = carried;
+    const fonts = rPrEl && !def.rPr.fontAscii ? carry(rPrEl, CARRY.styleRun) : undefined;
+    if (fonts?.["w:rFonts"]?.includes("Theme=")) def.carried = { ...def.carried, ...fonts };
     const name = val(style, "w:name");
     if (name) def.name = name;
     const basedOnId = val(style, "w:basedOn");
@@ -101,6 +115,8 @@ export function parseStylesXml(xmlText: string, warnings: WarningSink): StylesDa
     if (type === "table") {
       const tblPr = el(style, "w:tblPr");
       if (tblPr) {
+        const kept = { ...carry(tblPr, CARRY.tableStyle), ...carry(el(tblPr, "w:tblBorders"), CARRY.tableStyleBorders) };
+        if (Object.keys(kept).length > 0) def.tableCarried = kept;
         const borders = decodeBorders(el(tblPr, "w:tblBorders"));
         if (borders) def.tblBorders = borders;
         const shd = decodeShdFill(el(tblPr, "w:shd"));

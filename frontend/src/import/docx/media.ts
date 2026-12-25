@@ -5,6 +5,8 @@
 // Each part (document, header1, …) has its OWN rels, so media stores are
 // created per part; the pipeline aggregates the URLs for ImportResult.mediaUrls.
 
+import type { CarriedPart } from "@cw/shared";
+import { PartReader } from "./carry";
 import type { Relationships } from "./relationships";
 import { WarningSink, type MediaCollector } from "./types";
 import type { Archive } from "./zip";
@@ -16,6 +18,8 @@ export interface MediaStore {
    *  TargetMode="External", http(s) rel), or undefined for embedded/local/missing
    *  rels. The portable handle the model keeps in ImageBlock.externalSrc. */
   externalUrl(relId: string): string | undefined;
+  /** What an object refers to, by relationship id, or undefined if it can't be kept. */
+  partsFor(xml: string): Record<string, CarriedPart> | undefined;
   /** Every URL this store created — for ImportResult.mediaUrls (caller revokes). */
   urls(): string[];
 }
@@ -37,11 +41,22 @@ export function createMediaStore(
   rels: Relationships,
   warnings: WarningSink,
   collect?: MediaCollector,
+  reader: PartReader = new PartReader(archive),
 ): MediaStore {
   const byTarget = new Map<string, string | undefined>(); // same image referenced twice → one URL
   const created: string[] = [];
 
   return {
+    partsFor(xml) {
+      const parts: Record<string, CarriedPart> = {};
+      for (const [, id] of xml.matchAll(/\br:[a-z]+="([^"]+)"/gi)) {
+        const rel = rels.get(id!);
+        const part = rel && !rel.external ? reader.read(rel.target, rel.type) : undefined;
+        if (!part) return undefined;
+        parts[id!] = part;
+      }
+      return parts;
+    },
     resolve(relId) {
       const rel = rels.get(relId);
       if (!rel) {
@@ -109,4 +124,4 @@ export function createMediaStore(
 }
 
 /** No-op store for parts without rels. */
-export const EMPTY_MEDIA: MediaStore = { resolve: () => undefined, externalUrl: () => undefined, urls: () => [] };
+export const EMPTY_MEDIA: MediaStore = { partsFor: () => undefined, resolve: () => undefined, externalUrl: () => undefined, urls: () => [] };

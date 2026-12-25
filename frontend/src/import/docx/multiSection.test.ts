@@ -170,7 +170,7 @@ function docxVariants(opts: {
     "[Content_Types].xml": CONTENT_TYPES_XML,
     "word/document.xml": documentXml(`<w:p><w:r><w:t>body</w:t></w:r></w:p>${sect}`),
     "word/_rels/document.xml.rels": relsXml(docRels),
-    "word/settings.xml": `<?xml version="1.0"?><w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${opts.evenAndOdd ? "<w:evenAndOddHeadersAndFooters/>" : ""}</w:settings>`,
+    "word/settings.xml": `<?xml version="1.0"?><w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${opts.evenAndOdd ? "<w:evenAndOddHeaders/>" : ""}</w:settings>`,
     ...opts.parts,
   });
 }

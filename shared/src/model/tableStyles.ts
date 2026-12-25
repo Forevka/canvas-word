@@ -36,6 +36,8 @@ export interface TableStyle {
   /** Banding stripe sizes (rows/cols per stripe). Default 1. */
   rowBandSize?: number;
   colBandSize?: number;
+  /** Properties from a Word file that the model doesn't know (see carried.ts). */
+  carried?: import("./carried").Carried;
 }
 
 /** Which conditional bands a given cell participates in, derived from its grid
