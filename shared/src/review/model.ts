@@ -44,6 +44,9 @@ export interface StructuralChange {
   /** Block whose disappearance kills the record (created/merged/removed block,
    *  or the host table for table ops). */
   blockId: string;
+  /** For changes read from a file: their place in the order in which they build on each
+   *  other. Their dates don't tell. All of them came before any made here. */
+  order?: number;
 }
 
 export interface Suggestion {
@@ -60,6 +63,9 @@ export interface Suggestion {
    *  inverse so reject can undo it (captured via applyStylePatchToRuns). */
   patch?: Partial<CharStyle>;
   inverse?: Partial<CharStyle>;
+  /** format only: what rejecting it clears. In `inverse` that would be `undefined`, which
+   *  doesn't survive being sent or stored. */
+  inverseUnset?: (keyof CharStyle)[];
   /** structural only: the applied core op + its inverse + the block the record
    *  hangs on. The `anchor` of a structural record is a degenerate point on its
    *  block (there is no text range to highlight) — paint draws a coarse

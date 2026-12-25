@@ -20,8 +20,9 @@ import PDFDocument from "pdfkit";
 import { DocumentBuilder } from "../builder/documentBuilder";
 import { cm, inches, PAGE_SIZES, pt, twips } from "../builder/units";
 import { bytesToDataUrl } from "../builder/media";
-import { runImport } from "../import/docx/pipeline";
-import { runExport } from "../export/pipeline";
+import { runImport } from "../review/ooxml/importReview";
+import { runExport } from "../review/ooxml/exportReview";
+import { bakeReview, type ReviewLayer } from "@cw/shared";
 import { registerFont } from "../export/shared/fontRegistry";
 import { installMeasureHost } from "../export/shared/measureHost";
 import { generateTocInDocx } from "../recalc/generateTocDocx";
@@ -164,6 +165,8 @@ interface ImportHandle {
   images: ImageBytes;
   mediaCount: number;
   blockCount: number;
+  /** What was tracked, if the host asked to keep it. */
+  review?: ReviewLayer;
 }
 
 function countBlocks(doc: Document): number {
@@ -181,8 +184,8 @@ function countBlocks(doc: Document): number {
 /** Import a .docx (raw bytes) into the model. Always collects media bytes (V8
  *  has no URL.createObjectURL), so ImageBlocks carry `cw-media:N` srcs matched by
  *  the returned `images` map. */
-function importDocx(bytes: Uint8Array): ImportHandle {
-  const res = runImport(bytes, undefined, { collectMediaBytes: true });
+function importDocx(bytes: Uint8Array, tracked?: boolean): ImportHandle {
+  const res = runImport(bytes, undefined, { collectMediaBytes: true, ...(tracked ? { tracked } : {}) });
   const images: ImageBytes = {};
   for (const m of res.media) images[m.src] = m.bytes;
   return {
@@ -191,6 +194,7 @@ function importDocx(bytes: Uint8Array): ImportHandle {
     images,
     mediaCount: res.media.length,
     blockCount: countBlocks(res.doc as Document),
+    ...(res.review ? { review: res.review } : {}),
   };
 }
 
@@ -273,10 +277,11 @@ async function exportPdf(
   return res.bytes;
 }
 
-async function exportDocx(doc: Document, images?: ImageBytes, fonts?: CustomFontPayload): Promise<Uint8Array> {
+/** `review` is written as tracked changes and comments. */
+async function exportDocx(doc: Document, images?: ImageBytes, fonts?: CustomFontPayload, review?: ReviewLayer): Promise<Uint8Array> {
   // fonts feed the TOC layout pass so cached page numbers paginate under the custom
   // font (matching the PDF path); the DOCX text itself references families by name.
-  const res = await runExport(doc, "docx", withDataUrlImages(doc, images), fonts);
+  const res = await runExport(doc, "docx", withDataUrlImages(doc, images), fonts, undefined, review);
   return res.bytes;
 }
 
@@ -341,6 +346,8 @@ const api = {
   importDocx,
   exportPdf,
   exportDocx,
+  // Accept or reject everything that was tracked.
+  bakeReview,
   // Linked ("Link to File") image support: enumerate external URLs a doc references,
   // and merge host-fetched bytes into an export image map (the host owns the fetch).
   linkedImageUrls,

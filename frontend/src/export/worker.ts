@@ -2,7 +2,7 @@
 // worker. The result bytes are transferred back zero-copy.
 
 import "./shared/workerGlobals"; // MUST be first — installs process/Buffer before pdfkit loads
-import { runExport } from "./pipeline";
+import { runExport } from "../review/ooxml/exportReview";
 import { provideFonts } from "./shared/measureHost";
 import type { FromExportWorker, ToExportWorker } from "./types";
 
@@ -19,11 +19,11 @@ const ctx = self as unknown as WorkerScope;
 let queue: Promise<void> = Promise.resolve();
 
 ctx.onmessage = (e: MessageEvent<ToExportWorker>): void => {
-  const { id, doc, format, images, fonts, cjk, bundled } = e.data;
+  const { id, doc, format, images, fonts, cjk, bundled, review } = e.data;
   if (bundled) provideFonts(bundled);
   queue = queue.then(async () => {
     try {
-      const { bytes, warnings } = await runExport(doc, format, images, fonts, cjk);
+      const { bytes, warnings } = await runExport(doc, format, images, fonts, cjk, review);
       ctx.postMessage({ id, type: "done", bytes, warnings }, [bytes.buffer]);
     } catch (err: unknown) {
       ctx.postMessage({ id, type: "error", message: err instanceof Error ? err.message : String(err) });

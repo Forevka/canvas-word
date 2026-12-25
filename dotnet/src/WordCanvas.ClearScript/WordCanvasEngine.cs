@@ -203,13 +203,21 @@ public sealed class WordCanvasEngine : IDisposable
     // ---- pipeline -----------------------------------------------------------
 
     /// <summary>Import a .docx into an opaque in-V8 document handle.</summary>
-    public WordDocument ImportDocx(byte[] docxBytes)
+    /// <param name="docxBytes">The file.</param>
+    /// <param name="keepReview">Keep tracked changes and comments, so that
+    /// <see cref="WordDocument.ExportDocx(TrackedChanges)"/> can write them again. Without it
+    /// changes are accepted and comments left out, with a warning.</param>
+    public WordDocument ImportDocx(byte[] docxBytes, bool keepReview)
     {
         ThrowIfDisposed();
         ArgumentNullException.ThrowIfNull(docxBytes);
-        var handle = (ScriptObject)_api.InvokeMethod("importDocx", AllocBytes(docxBytes));
+        var handle = (ScriptObject)_api.InvokeMethod("importDocx", AllocBytes(docxBytes), keepReview);
         return WordDocument.FromImport(this, handle);
     }
+
+    /// <summary>Import a .docx into an opaque in-V8 document handle. Tracked changes are
+    /// accepted.</summary>
+    public WordDocument ImportDocx(byte[] docxBytes) => ImportDocx(docxBytes, keepReview: false);
 
     public WordDocument ImportDocx(ReadOnlySpan<byte> docxBytes) => ImportDocx(docxBytes.ToArray());
 
@@ -314,16 +322,23 @@ public sealed class WordCanvasEngine : IDisposable
         return buffer.ToArray();
     }
 
-    private object? ExportValue(bool pdf, object doc, object? images)
+    private object? ExportValue(bool pdf, object doc, object? images, object? review = null)
     {
         ThrowIfDisposed();
-        var method = pdf ? "exportPdf" : "exportDocx";
-        return ResolveValue(
-            _api.InvokeMethod(method, doc, images ?? (object)Undefined.Value, _customFontPayload ?? (object)Undefined.Value),
-            method);
+        var (imageArg, fontArg) = (images ?? Undefined.Value, _customFontPayload ?? (object)Undefined.Value);
+        return pdf
+            ? ResolveValue(_api.InvokeMethod("exportPdf", doc, imageArg, fontArg), "exportPdf")
+            : ResolveValue(_api.InvokeMethod("exportDocx", doc, imageArg, fontArg, review ?? Undefined.Value), "exportDocx");
     }
 
-    internal byte[] ExportBytes(bool pdf, object doc, object? images) => ReadBytes(ExportValue(pdf, doc, images));
+    internal byte[] ExportBytes(bool pdf, object doc, object? images, object? review = null) => ReadBytes(ExportValue(pdf, doc, images, review));
+
+    /// <summary>The document with everything tracked accepted or rejected.</summary>
+    internal object Bake(object doc, object review, bool accept)
+    {
+        ThrowIfDisposed();
+        return _api.InvokeMethod("bakeReview", doc, review, accept ? "accept" : "reject");
+    }
 
     /// <summary>Every distinct external ("Link to File") image URL a document references
     /// (ImageBlock.externalSrc → a:blip r:link). Bare V8 can only enumerate — it never

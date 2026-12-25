@@ -14,6 +14,10 @@ export type { ImportPhase, ImportResult, ImportWarning } from "./types";
 export { ImportError } from "./types";
 
 export interface ImportOptions {
+  /** Keep tracked changes as suggestions, and comments, and return them as `review`. The
+   *  document then contains the deleted text too, so show it together with them. Without
+   *  this, changes are accepted and comments left out, with a warning. */
+  tracked?: boolean;
   onProgress?: (phase: ImportPhase, pct: number) => void;
 }
 
@@ -142,7 +146,7 @@ export async function importDocx(file: File | Blob | ArrayBuffer, opts: ImportOp
   const id = nextId++;
   return new Promise<ImportResult>((resolve, reject) => {
     pending.set(id, { resolve, reject, onProgress: opts.onProgress });
-    const msg: ToWorker = { id, buf };
+    const msg: ToWorker = { id, buf, ...(opts.tracked ? { tracked: true } : {}) };
     w.postMessage(msg, [buf]); // transfer, zero-copy
   });
 }

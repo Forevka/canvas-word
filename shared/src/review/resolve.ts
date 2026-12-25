@@ -36,7 +36,18 @@ function formatRejectOp(doc: Document, s: Suggestion): Op[] {
   if (!s.inverse || start.blockId !== end.blockId || start.offset >= end.offset) return [];
   const block = blockById(doc, start.blockId);
   if (!block) return [];
-  return [{ type: "setRuns", blockId: block.id, runs: applyStylePatchToRuns(block.runs, start.offset, end.offset, s.inverse) }];
+  const inverse = { ...s.inverse, ...Object.fromEntries((s.inverseUnset ?? []).map((k) => [k, undefined])) };
+  return [{ type: "setRuns", blockId: block.id, runs: applyStylePatchToRuns(block.runs, start.offset, end.offset, inverse) }];
+}
+
+/** The stored inverse. A merged paragraph is divided where it was joined, which the anchor
+ *  still knows when the text before it has changed since. */
+export function structuralRejectOp(s: Suggestion): Op[] {
+  const inverse = s.structural?.inverse;
+  if (!inverse) return [];
+  const { start } = s.anchor;
+  const joined = s.structural!.op.type === "mergeParagraphs" && inverse.type === "splitParagraph" && start.blockId === inverse.at.blockId && start.offset > 0;
+  return [joined ? { ...inverse, at: start } : inverse];
 }
 
 const drop = (id: string): ReviewOp => ({ type: "removeSuggestion", id });
@@ -55,7 +66,7 @@ export function rejectSuggestion(doc: Document, review: ReviewLayer, id: string)
   if (s.kind === "insert") return { ops: deleteAnchorOp(s), reviewOps: [drop(id)] };
   if (s.kind === "format") return { ops: formatRejectOp(doc, s), reviewOps: [drop(id)] };
   // structural reject re-applies the exact inverse captured at intercept time.
-  if (s.kind === "structural") return { ops: s.structural ? [s.structural.inverse] : [], reviewOps: [drop(id)] };
+  if (s.kind === "structural") return { ops: structuralRejectOp(s), reviewOps: [drop(id)] };
   return { ops: [], reviewOps: [drop(id)] }; // delete → keep text, drop record
 }
 
@@ -72,6 +83,9 @@ function orderKey(doc: Document, s: Suggestion): number {
   return bi * 1e7 + s.anchor.start.offset;
 }
 
+/** When a structural change was made, to unwind them in reverse. */
+export const madeAt = (s: Suggestion): number => s.structural?.order ?? s.createdAt;
+
 function resolveAll(
   doc: Document,
   review: ReviewLayer,
@@ -82,7 +96,7 @@ function resolveAll(
   // unwind in reverse creation order — exactly like undo. Doing them before the
   // text records keeps block indices/identities the text anchors reference valid
   // (a structural reject can re-add or remove whole blocks).
-  const structural = review.suggestions.filter((s) => s.kind === "structural").sort((a, b) => b.createdAt - a.createdAt);
+  const structural = review.suggestions.filter((s) => s.kind === "structural").sort((a, b) => madeAt(b) - madeAt(a));
   // TEXT records back-to-front in document order so earlier ranges stay valid as
   // later ones collapse.
   const text = review.suggestions.filter((s) => s.kind !== "structural").sort((a, b) => orderKey(doc, b) - orderKey(doc, a));

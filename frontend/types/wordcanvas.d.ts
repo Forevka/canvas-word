@@ -60,6 +60,8 @@ export interface StructuralChange {
   op: unknown;
   inverse: unknown;
   blockId: string;
+  /** For changes read from a file: their place in the order in which they build on each other. */
+  order?: number;
 }
 
 /** One tracked change. Text-bearing kinds (insert/delete/format) cover live text;
@@ -77,6 +79,8 @@ export interface Suggestion {
   /** format only: the applied char-style patch + its inverse (for reject). */
   patch?: Partial<CharStyle>;
   inverse?: Partial<CharStyle>;
+  /** format only: style fields that rejecting it clears. */
+  inverseUnset?: string[];
   /** structural only: the applied core op, its inverse, and the host block. */
   structural?: StructuralChange;
   /** Optional grouping so related records accept/reject as a unit. */
@@ -945,6 +949,12 @@ export interface WordCanvasEventMap {
 }
 
 /** Handle resolved once the editor is mounted (via `whenReady()`). */
+/** What an export does with suggestions: see EditorHandle.exportDocx. */
+export type TrackedExport = "reject" | "accept" | "keep";
+export interface ExportDocxOptions {
+  tracked?: TrackedExport;
+}
+
 export interface EditorHandle {
   /** Snapshot of the current document (plain data). */
   getDocument(): Document;
@@ -956,9 +966,11 @@ export interface EditorHandle {
   setDocument(doc: Document): void;
   /** Open a .docx (auto-publishes when online); resolves when loaded. */
   openDocx(file: File | ArrayBuffer): Promise<void>;
-  /** Export the current document to a .docx Blob (track changes baked to the
-   *  original baseline, matching the toolbar's Export). For a custom Save button. */
-  exportDocx(): Promise<Blob>;
+  /** Export the current document to a .docx Blob. `tracked` says what becomes of
+   *  suggestions: "reject" (the default) gives the original without them, "accept" the text
+   *  with all of them, and "keep" writes them and the comments as Word's own tracked changes
+   *  and comments, as the toolbar's Export does. For a custom Save button. */
+  exportDocx(options?: ExportDocxOptions): Promise<Blob>;
   /** Export the current document to a PDF Blob (see `exportDocx`). */
   exportPdf(): Promise<Blob>;
   /** Publish the current document and resolve its shareable link (online only). */
@@ -1026,10 +1038,11 @@ export declare class WordCanvas {
   createChild(): ChildDocument;
   /** Open a .docx. When online, auto-publishes it and surfaces a share link. */
   openDocx(file: File | ArrayBuffer): Promise<void>;
-  /** Export the current document to a .docx Blob — track changes baked to the
-   *  original baseline, exactly like the toolbar's Export. Wire it to your own
-   *  Save button and POST it anywhere. Resolves once the editor is ready. */
-  exportDocx(): Promise<Blob>;
+  /** Export the current document to a .docx Blob. `tracked` says what becomes of
+   *  suggestions: "reject" (the default) gives the original without them, "accept" the text
+   *  with all of them, and "keep" writes them and the comments as Word's own tracked changes
+   *  and comments, as the toolbar's Export does. For a custom Save button. */
+  exportDocx(options?: ExportDocxOptions): Promise<Blob>;
   /** Export the current document to a PDF Blob (see `exportDocx`). */
   exportPdf(): Promise<Blob>;
   /** Replace the open document with a programmatically-built one (e.g. a

@@ -22,6 +22,7 @@ export function registerUploadRoutes(app: FastifyInstance, { store, access, emit
           "Body = raw .docx bytes. Auth: dashboard admin token OR an integration API key (X-API-Key or " +
           "Bearer). Filename comes from the X-Filename header; optional X-User (JSON) attributes the creator.",
         security: [{ ApiKeyAuth: [] }, { BearerAuth: [] }],
+        querystring: { type: "object", properties: { tracked: { type: "string", enum: ["keep", "accept"], default: "keep", description: "What to do with tracked changes and comments: keep them as suggestions and comments, or accept the changes and leave the comments out" } } },
         consumes: [DOCX_MIME, OCTET_STREAM_MIME],
         response: {
           201: { type: "object", properties: { docId: { type: "string", format: "uuid" } }, additionalProperties: true },
@@ -39,7 +40,7 @@ export function registerUploadRoutes(app: FastifyInstance, { store, access, emit
         const { namespace } = req.principal;
         const images: { hash: string; bytes: number }[] = [];
         const result = await parseAndStore(new Uint8Array(bytes), filename, store.scoped(namespace), user, (hash, size) =>
-          images.push({ hash, bytes: size }),
+          images.push({ hash, bytes: size }), (req.query as { tracked: "keep" | "accept" }).tracked,
         );
         const about = { namespace, docId: result.docId };
         emit({ type: "document.created", ...about, ...(user ? { userId: user.id } : {}) });

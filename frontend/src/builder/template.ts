@@ -7,7 +7,7 @@
 
 import type { Block, Document } from "@cw/shared";
 import { BAND_CONTAINERS } from "@cw/shared";
-import { runImport } from "../import/docx/pipeline";
+import { runImport } from "../review/ooxml/importReview";
 import type { ImportWarning } from "../import/docx/types";
 import { bytesToDataUrl } from "./media";
 

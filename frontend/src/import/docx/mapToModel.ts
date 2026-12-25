@@ -43,7 +43,7 @@ import type {
 import type { NamedStyle, Stylesheet } from "@cw/shared";
 import type { ListDefinition, ListLevel, ListNumberFormat } from "@cw/shared";
 import type { TableCond, TableCondProps, TableStyle } from "@cw/shared";
-import { AUTO_PARA_SPACING_PX, HIGHLIGHT_HEX, normalizeRuns } from "@cw/shared";
+import { AUTO_PARA_SPACING_PX, HIGHLIGHT_HEX, normalizeRuns, textOfRuns } from "@cw/shared";
 import { cellBordersFromIR, paraBordersFromIR, resolveCellBorders, runBorderFromIR, tableBordersFromIR, type BorderSources, type CellPosition } from "./borders";
 import type { MediaStore } from "./media";
 import type { NumberingData } from "./numbering";
@@ -626,7 +626,12 @@ export function createMapper(
       runs = [];
     };
 
+    // Where each inline begins in the model: how many blocks are done, and how much text
+    // the one after them has. Bookmark markers are found by it (below).
+    const cuts: { block: number; offset: number }[] = [];
+    const cut = (): void => void (ir.bookmarkMarkers && cuts.push({ block: blocks.length, offset: textOfRuns(runs).length }));
     for (const inline of ir.inlines) {
+      cut();
       switch (inline.kind) {
         case "break":
           if (!inline.page && !inline.column) {
@@ -689,6 +694,7 @@ export function createMapper(
         }
       }
     }
+    cut();
     flushPara();
 
     // Trailing soft break = an empty line after it. A paragraph with no
@@ -716,37 +722,17 @@ export function createMapper(
       if (ir.paraId) paragraphs[0].paraId = ir.paraId;
       if (ir.textId) paragraphs[0].textId = ir.textId;
     }
-    // Resolve this paragraph's bookmark markers to model positions. The home is
-    // the first emitted block; offsets clamp to its text (exact for the common
-    // single-block paragraph; a soft-break split anchors into the first block).
-    if (ir.bookmarkMarkers && ir.bookmarkMarkers.length > 0 && blocks[0]) {
-      const home = blocks[0]!;
-      const homeLen = home.kind === "paragraph" ? home.runs.reduce((s, r) => s + r.text.length, 0) : 0;
-      // Marker offsets were recorded in IR-inline coordinates, where a few inlines
-      // occupy a different width than in the final model: a footnote/endnote
-      // reference is an empty (0-width) IR run but paints its number in the model,
-      // and an inline equation is 0-width in the IR but a single object char. Build
-      // the cumulative IR→model width shift indexed BY INLINE POSITION so each
-      // marker is shifted past exactly the zero-width inlines that precede it in XML
-      // order — a marker sitting just before such an inline (same offset) stays put
-      // while one just after it advances past the rendered char. shiftByIndex[k] is
-      // the total expansion among the first k inlines. (footnoteNumber/endnoteNumber
-      // were already assigned during the run walk above, so re-reading them here is
-      // a cache hit — it does not bump the counter.)
-      const shiftByIndex: number[] = [0];
-      for (const inline of ir.inlines) {
-        let delta = 0;
-        if (inline.kind === "run") {
-          if (inline.props.footnoteId !== undefined) delta = footnoteNumber(inline.props.footnoteId).length;
-          else if (inline.props.endnoteId !== undefined) delta = endnoteNumber(inline.props.endnoteId).length;
-        } else if (inline.kind === "mathInline") {
-          delta = 1; // U+FFFC object-replacement char
-        }
-        shiftByIndex.push(shiftByIndex[shiftByIndex.length - 1]! + delta);
-      }
-      const shiftFor = (idx: number | undefined): number => shiftByIndex[Math.min(idx ?? 0, ir.inlines.length)]!;
+    // Resolve this paragraph's bookmark markers to model positions. A soft break or an
+    // image splits a w:p into several blocks, so each marker goes to the one that was being
+    // filled at its place in the XML, or to the end of the last when none came after it.
+    if (ir.bookmarkMarkers && blocks[0]) {
+      const lengthOf = (b: Block): number => (b.kind === "paragraph" ? textOfRuns(b.runs).length : 0);
       for (const m of ir.bookmarkMarkers) {
-        const pos: DocPosition = { blockId: home.id, offset: Math.min(m.offset + shiftFor(m.inlineIndex), homeLen) };
+        const cut = cuts[Math.min(m.inlineIndex ?? 0, cuts.length - 1)]!;
+        const next = blocks.findIndex((b, k) => k >= cut.block && b.kind === "paragraph");
+        const home = blocks[next]?.kind === "paragraph" ? blocks[next]! : (paragraphs.at(-1) ?? blocks[0]!);
+        const offset = next === cut.block ? cut.offset : next >= 0 ? 0 : lengthOf(home);
+        const pos: DocPosition = { blockId: home.id, offset: Math.min(offset, lengthOf(home)) };
         if (m.kind === "start" && m.name) bookmarkStarts.set(m.id, { name: m.name, pos });
         else if (m.kind === "end") bookmarkEnds.set(m.id, pos);
       }

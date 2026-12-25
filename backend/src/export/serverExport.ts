@@ -24,7 +24,8 @@ export async function exportDoc(
   docId: string,
   format: ExportFormat,
   store: ChangeStore,
-  bakeMode: BakeMode = "reject",
+  /** What becomes of suggestions. "keep" is for a .docx: Word's tracked changes and comments. */
+  tracked: BakeMode | "keep" = "reject",
   fetcher?: typeof fetch,
 ): Promise<ExportedDoc | null> {
   const now = await loadWithReview(store, docId);
@@ -33,7 +34,8 @@ export async function exportDoc(
   // Fold the review overlay into a clean document so the review-blind writer emits
   // a plain file. Default "reject" = the original baseline (insertions removed,
   // deletions kept); "accept" = the final text. The core writer never sees review.
-  const doc = bakeReview(now.doc, now.review, bakeMode);
+  const keep = tracked === "keep" && format === "docx";
+  const doc = keep ? now.doc : bakeReview(now.doc, now.review, tracked === "accept" ? "accept" : "reject");
 
   // Hydrate media: src = mediaId (stable key), bytes pulled from the store.
   const mediaIds = new Set<string>();
@@ -57,7 +59,7 @@ export async function exportDoc(
   // The document's saved custom-font config (set at create time) — fetched + cached to
   // bytes so server-side layout/embedding matches the editor.
   const fonts = await resolveCustomFontBytes((await store.getFontsConfig(docId)) ?? undefined, fetcher);
-  const bytes = await files.export({ doc, format, images, fonts });
+  const bytes = await files.export({ doc, format, images, fonts, ...(keep ? { review: now.review } : {}) });
   return { bytes, title: await store.getDocumentTitle(docId) };
 }
 

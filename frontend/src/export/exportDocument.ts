@@ -7,7 +7,7 @@
 // resolve on the main thread) and handed to the worker, which never touches the
 // network or the DOM.
 
-import type { Block, Document } from "@cw/shared";
+import type { Block, Document, ReviewLayer } from "@cw/shared";
 import type { ExportFormat, ExportResult, FromExportWorker, ImageBytes, ToExportWorker } from "./types";
 import { hasBlockType } from "../blockRegistry";
 import {
@@ -236,6 +236,7 @@ export async function exportDocument(
   format: ExportFormat,
   fontConfig?: ResolvedFontsConfig,
   cjk?: { locale?: string; fallbackFont?: string },
+  review?: ReviewLayer,
 ): Promise<ExportResult> {
   const [{ images, failedExternal }, fonts] = await Promise.all([resolveImages(doc), resolveFonts(fontConfig)]);
   let result: ExportResult;
@@ -256,7 +257,7 @@ export async function exportDocument(
       const id = nextId++;
       pending.set(id, { resolve, reject });
       const hasCjk = cjk && (cjk.locale !== undefined || cjk.fallbackFont !== undefined);
-      const msg: ToExportWorker = { id, doc, format, images, ...(fonts ? { fonts } : {}), ...(hasCjk ? { cjk } : {}), ...(sendFonts ? { bundled } : {}) };
+      const msg: ToExportWorker = { id, doc, format, images, ...(fonts ? { fonts } : {}), ...(hasCjk ? { cjk } : {}), ...(sendFonts ? { bundled } : {}), ...(review ? { review } : {}) };
       w.postMessage(msg);
     });
   }

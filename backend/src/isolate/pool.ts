@@ -8,11 +8,11 @@ import { fork, type ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import type { CustomFontPayload } from "@forevka/wordcanvas/export";
 import type { runImport } from "@forevka/wordcanvas/import";
-import type { Document } from "@cw/shared";
+import type { Document, ReviewLayer } from "@cw/shared";
 
 interface Jobs {
-  import: { input: Uint8Array; output: ReturnType<typeof runImport> };
-  export: { input: { doc: Document; format: "docx" | "pdf"; images: Record<string, Uint8Array>; fonts: CustomFontPayload | undefined }; output: Uint8Array };
+  import: { input: { bytes: Uint8Array; tracked: boolean }; output: ReturnType<typeof runImport> };
+  export: { input: { doc: Document; format: "docx" | "pdf"; images: Record<string, Uint8Array>; fonts: CustomFontPayload | undefined; review?: ReviewLayer | undefined }; output: Uint8Array };
 }
 
 /** The file is the problem, not the server. */
@@ -43,12 +43,12 @@ export class WorkerPool {
     },
   ) {}
 
-  /** Read a .docx. */
-  import(bytes: Uint8Array): Promise<Jobs["import"]["output"]> {
+  /** Read a .docx. `tracked` keeps its tracked changes and comments. */
+  import(bytes: Uint8Array, tracked = false): Promise<Jobs["import"]["output"]> {
     // Before it is unpacked: the limit on a worker's memory does not cover byte arrays.
     const unpacked = unpackedSize(bytes);
     if (unpacked > this.opts.maxUnpackedMb * MB) return Promise.reject(new FileRefusedError("this file is too large when unpacked", 413));
-    return this.run("import", bytes);
+    return this.run("import", { bytes, tracked });
   }
   export(input: Jobs["export"]["input"]): Promise<Uint8Array> {
     return this.run("export", input);

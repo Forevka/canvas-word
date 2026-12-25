@@ -7,6 +7,9 @@
 import type { Document } from "./model.js";
 
 export type { Document } from "./model.js";
+import type { ReviewLayer } from "./wordcanvas.js";
+
+export type { ReviewLayer };
 
 export type ImportPhase = "unzip" | "styles" | "parse" | "map";
 
@@ -29,6 +32,10 @@ export interface RunImportOpts {
   /** Collect raw image bytes (and skip blob: URL creation) for Node/backend
    *  callers that content-address media themselves. */
   collectMediaBytes?: boolean;
+  /** Keep tracked changes as suggestions, and comments, and return them as `review`. The
+   *  document then contains the deleted text too, so use it together with them. Without
+   *  this, changes are accepted and comments left out, with a warning. */
+  tracked?: boolean;
 }
 
 export interface ImportResult {
@@ -41,6 +48,8 @@ export interface ImportResult {
   /** Raw embedded image bytes — populated only with { collectMediaBytes: true }.
    *  Each `src` matches the ImageBlock.src the mapper assigned. */
   media: ImportMedia[];
+  /** Tracked changes and comments, with `{ tracked: true }`. */
+  review?: ReviewLayer;
 }
 
 /** Parse .docx bytes into the document model. Pure / DOM-free. */

@@ -185,6 +185,8 @@
 . interface EditorTheme.ruler?
 . interface EditorTheme.searchHighlight?
 . interface EditorTheme.tocLeader?
+. interface ExportDocxOptions
+. interface ExportDocxOptions.tracked?
 . interface ExportWarning
 . interface ExportWarning.code
 . interface ExportWarning.count
@@ -328,6 +330,7 @@
 . interface StructuralChange.blockId
 . interface StructuralChange.inverse
 . interface StructuralChange.op
+. interface StructuralChange.order?
 . interface Suggestion
 . interface Suggestion.anchor
 . interface Suggestion.author
@@ -335,6 +338,7 @@
 . interface Suggestion.groupId?
 . interface Suggestion.id
 . interface Suggestion.inverse?
+. interface Suggestion.inverseUnset?
 . interface Suggestion.kind
 . interface Suggestion.patch?
 . interface Suggestion.structural?
@@ -347,6 +351,7 @@
 . interface ToolbarContext.objectRect
 . interface ToolbarContext.selection
 . interface ToolbarContext.selectionRect
+. type TrackedExport
 . interface UserInfo
 . interface UserInfo.firstName
 . interface UserInfo.id
@@ -1095,13 +1100,20 @@
 ./import interface ImportResult.doc
 ./import interface ImportResult.media
 ./import interface ImportResult.mediaUrls
+./import interface ImportResult.review?
 ./import interface ImportResult.warnings
 ./import interface ImportWarning
 ./import interface ImportWarning.code
 ./import interface ImportWarning.message
+./import interface ReviewLayer
+./import interface ReviewLayer.baseVersion
+./import interface ReviewLayer.docId
+./import interface ReviewLayer.suggestions
+./import interface ReviewLayer.threads
 ./import interface RunImportOpts
 ./import interface RunImportOpts.collectMediaBytes?
 ./import interface RunImportOpts.onProgress?
+./import interface RunImportOpts.tracked?
 ./import function runImport
 ./export interface CustomFontDef
 ./export interface CustomFontDef.faces

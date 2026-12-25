@@ -10,7 +10,7 @@
 //   // `uncovered` lists any model fields the fluent API can't yet express.
 
 import type { Document } from "@cw/shared";
-import { runImport } from "../import/docx/pipeline";
+import { runImport } from "../review/ooxml/importReview";
 import { emitBuilderCode, type CodegenOptions, type CodegenResult, type UncoveredField } from "./emit";
 
 export { emitBuilderCode };

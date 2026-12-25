@@ -14,7 +14,14 @@ import { isCollapsedAnchor } from "./model";
 type MapPosition = (p: DocPosition) => DocPosition;
 
 function mapAnchor(a: ReviewAnchor, mapPosition: MapPosition): ReviewAnchor {
-  return { start: mapPosition(a.start), end: mapPosition(a.end) };
+  const [start, end] = [mapPosition(a.start), mapPosition(a.end)];
+  // Divide a paragraph right where a range ends, and that position goes to the new
+  // paragraph. The range doesn't: it ends after its last character, wherever that is.
+  if (start.blockId !== end.blockId && end.offset === 0 && a.start.blockId === a.end.blockId && a.end.offset > a.start.offset) {
+    const last = mapPosition({ blockId: a.end.blockId, offset: a.end.offset - 1 });
+    if (last.blockId === start.blockId) return { start, end: { blockId: last.blockId, offset: last.offset + 1 } };
+  }
+  return { start, end };
 }
 
 /** Rebase every suggestion + thread anchor through one core op's mapPosition.

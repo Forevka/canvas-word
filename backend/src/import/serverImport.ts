@@ -7,7 +7,7 @@
 // the bytes into the media table (same sha256 the client uses) and swap each
 // block's src for its mediaId — the portable handle serializeDocument keeps.
 
-import { forEachImage, mediaIdForBytes, serializeDocument, type UserInfo } from "@cw/shared";
+import { forEachImage, mediaIdForBytes, serializeDocument, type ReviewLayer, type UserInfo } from "@cw/shared";
 import { files } from "../isolate/pool";
 import type { ChangeStore } from "../store/ChangeStore";
 
@@ -24,8 +24,11 @@ export async function parseAndStore(
   user?: UserInfo,
   /** Told about each image the namespace did not have yet. */
   onStored?: (hash: string, bytes: number) => void,
+  /** "accept" takes tracked changes as made and leaves comments out. By default they
+   *  become suggestions and comments. */
+  tracked: "keep" | "accept" = "keep",
 ): Promise<UploadResult> {
-  const result = await files.import(bytes);
+  const result = await files.import(bytes, tracked === "keep");
 
   // Store each embedded image once (content-addressed) and remember src -> hash.
   const srcToMediaId = new Map<string, string>();
@@ -51,6 +54,10 @@ export async function parseAndStore(
     ...(title ? { title } : {}),
     media: [...srcToMediaId.values()],
   });
+  const review = result.review as ReviewLayer | undefined; // the package's own types leave some of it open
+  if (review && (review.suggestions.length > 0 || review.threads.length > 0)) {
+    await store.putReviewSnapshot(created.docId, { version: created.version, lastOp: 0, layer: { ...review, docId: created.docId } });
+  }
   return { docId: created.docId, version: created.version, warnings: result.warnings };
 }
 

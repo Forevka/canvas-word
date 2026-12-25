@@ -1,6 +1,6 @@
 // Shared export types — small and transport-friendly (worker postMessage).
 
-import type { Document } from "@cw/shared";
+import type { Document, ReviewLayer } from "@cw/shared";
 import type { CustomFontPayload } from "../fonts/customRegistry";
 
 export type ExportFormat = "pdf" | "docx";
@@ -35,6 +35,8 @@ export interface ToExportWorker {
   cjk?: { locale?: string; fallbackFont?: string };
   /** The bundled fonts by file name, with a worker's first document. */
   bundled?: Record<string, Uint8Array>;
+  /** Tracked changes and comments to write into a .docx. */
+  review?: ReviewLayer;
 }
 
 export type FromExportWorker =

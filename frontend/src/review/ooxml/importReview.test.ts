@@ -1,0 +1,127 @@
+import { bakeReview, rejectSuggestion, acceptSuggestion, applyOp, applyReviewOp, parseReview, rebaseReview, serializeReview, textOfRuns, type Block, type Document, type Paragraph, type ReviewLayer } from "@cw/shared";
+import { describe, expect, it } from "vitest";
+import { documentXml, makeDocx, CONTENT_TYPES_XML, relsXml } from "../../import/docx/fixture";
+import { runImport } from "./importReview";
+import { by, CASES, del, ins, MARK_DEL, MARK_INS, p, r, row, wordText } from "./word";
+
+const texts = (blocks: Block[]): string[] => blocks.flatMap((b) => (b.kind === "paragraph" ? [textOfRuns(b.runs)] : b.kind === "table" ? b.rows.flatMap((x) => x.cells.flatMap((c) => texts(c.blocks))) : []));
+const docx = (body: string, more: Record<string, string> = {}): Uint8Array => makeDocx({ "[Content_Types].xml": CONTENT_TYPES_XML, "word/document.xml": documentXml(body), ...more });
+const open = (body: string, more?: Record<string, string>): { doc: Document; review: ReviewLayer; warnings: string[] } => {
+  const res = runImport(docx(body, more), undefined, { tracked: true, collectMediaBytes: true });
+  // As it is after being stored.
+  return { doc: res.doc, review: parseReview(serializeReview(res.review!)), warnings: res.warnings.map((w) => w.code) };
+};
+/** Each change with the text it is about. */
+const listed = ({ doc, review }: { doc: Document; review: ReviewLayer }): string[] =>
+  review.suggestions.map((s) => {
+    const b = doc.blocks.find((x): x is Paragraph => x.id === s.anchor.start.blockId && x.kind === "paragraph");
+    return s.kind === "structural" ? `structural ${s.structural!.op.type}` : `${s.kind} "${b ? textOfRuns(b.runs).slice(s.anchor.start.offset, s.anchor.end.offset) : "?"}" ${s.author.firstName}`;
+  });
+
+describe("tracked changes from Word", () => {
+  it.each(Object.entries(CASES))("%s: accepting and rejecting all gives what Word gives", (_name, body) => {
+    const opened = open(body);
+    const xml = documentXml(body);
+    expect(texts(bakeReview(opened.doc, opened.review, "accept").blocks)).toEqual(wordText(xml, "accept"));
+    expect(texts(bakeReview(opened.doc, opened.review, "reject").blocks)).toEqual(wordText(xml, "reject"));
+    // Who doesn't ask for them gets the accepted text.
+    const plain = runImport(docx(body), undefined, { collectMediaBytes: true });
+    expect(texts(plain.doc.blocks)).toEqual(wordText(xml, "accept"));
+    expect(plain.review).toBeUndefined();
+    expect(plain.warnings.map((w) => w.code)).toContain("tracked-changes");
+    expect(JSON.stringify(opened.doc)).not.toContain("_cwrev_");
+  });
+
+  it("are shown with who made them and when, one for each edit", () => {
+    const o = open(p(r("The ") + del("o") + del("ld ") + ins("new ", "Bob") + ins("er ", "Bob", "2026-03-01T10:00:20Z") + r("text.") + ins("!", "Ada Lovelace", "2026-05-01T10:00:00Z")));
+    expect(listed(o)).toEqual(['delete "old " Ada', 'insert "new er " Bob', 'insert "!" Ada']);
+    expect(o.review.suggestions[0]).toMatchObject({ author: { id: "word:Ada Lovelace", firstName: "Ada", lastName: "Lovelace" }, createdAt: Date.UTC(2026, 2, 1, 10) });
+  });
+
+  it("can be decided one by one, in any order", () => {
+    const body = p(r("Keep ") + del("this and"), MARK_DEL) + p(del("that ") + ins("only ") + r("this"));
+    const start = open(body);
+    const ids = start.review.suggestions.map((s) => s.id);
+    for (const [how, decide] of [["accept", acceptSuggestion], ["reject", rejectSuggestion]] as const) {
+      for (const order of [ids, [...ids].reverse()]) {
+        let { doc, review } = start;
+        for (const id of order) {
+          const res = decide(doc, review, id);
+          for (const op of res?.ops ?? []) {
+            const next = applyOp(doc, op);
+            doc = next.doc;
+            review = rebaseReview(review, next.mapPosition);
+          }
+          for (const op of res?.reviewOps ?? []) review = applyReviewOp(review, op).layer;
+        }
+        expect(texts(doc.blocks)).toEqual(wordText(documentXml(body), how));
+        expect(review.suggestions).toEqual([]);
+      }
+    }
+  });
+
+  it("of paragraphs keep how each one looks", () => {
+    const looks = (align: string) => `<w:jc w:val="${align}"/>`;
+    const o = open(p(del("Title"), MARK_DEL, looks("center")) + p(r("body"), "", looks("both")) + p(r("x"), MARK_INS, looks("right")) + p(r("y"), "", looks("left")));
+    const aligned = (d: Document): string[] => d.blocks.map((b) => `${(b as Paragraph).style.align} ${textOfRuns((b as Paragraph).runs)}`);
+    expect(aligned(bakeReview(o.doc, o.review, "accept"))).toEqual(["justify body", "right x", "left y"]);
+    expect(aligned(bakeReview(o.doc, o.review, "reject"))).toEqual(["center Title", "justify body", "left xy"]);
+  });
+
+  it("of formatting can be undone, back to what the style says", () => {
+    const styles = `<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:styleId="Big"><w:name w:val="Big"/><w:rPr><w:sz w:val="40"/><w:i/></w:rPr></w:style></w:styles>`;
+    const change = (now: string, before: string): string => `<w:r><w:rPr>${now}<w:rPrChange ${by()}><w:rPr>${before}</w:rPr></w:rPrChange></w:rPr><w:t xml:space="preserve">changed</w:t></w:r>`;
+    const o = open(p(r("a ") + change("<w:b/><w:sz w:val=\"20\"/>", "") + r(" z"), "", '<w:pStyle w:val="Big"/>') + p(change("", '<w:b/><w:highlight w:val="yellow"/>')), { "word/styles.xml": styles, "word/_rels/document.xml.rels": relsXml([{ id: "rId1", type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles", target: "styles.xml" }]) });
+    expect(listed(o)).toEqual(['format "changed" Ada', 'format "changed" Ada']);
+    expect(o.doc.blocks).toHaveLength(2);
+    const run = (d: Document, block: number, text: string) => (d.blocks[block] as Paragraph).runs.find((x) => x.text.includes(text))!.style;
+    expect(run(o.doc, 0, "changed")).toMatchObject({ bold: true, italic: true });
+    const before = bakeReview(o.doc, o.review, "reject");
+    expect(run(before, 0, "changed")).toEqual(run(before, 0, "a "));
+    expect(run(before, 1, "changed")).toMatchObject({ bold: true, highlightColor: expect.anything() });
+    expect(run(bakeReview(o.doc, o.review, "accept"), 1, "changed")).not.toHaveProperty("highlightColor");
+  });
+
+  it("that can't be shown are reported, not lost silently", () => {
+    const { warnings } = open(
+      p(`<w:moveFrom ${by()}>${r("x")}</w:moveFrom>`) + p(r("y"), "", `<w:jc w:val="center"/><w:pPrChange ${by()}><w:pPr/></w:pPrChange>`) +
+        `<w:tbl><w:tblPr><w:tblPrChange ${by()}><w:tblPr/></w:tblPrChange></w:tblPr>${row([r("a")])}</w:tbl>` +
+        p(`<w:del ${by()}><w:r><w:drawing/></w:r></w:del>`) + `<w:sectPr><w:sectPrChange ${by()}/></w:sectPr>`,
+      { "word/header1.xml": `<w:hdr>${p(ins("h"))}</w:hdr>` },
+    );
+    expect(warnings).toEqual(expect.arrayContaining(["review-moves", "review-paragraph-format", "review-table-format", "review-images", "review-section-format", "review-outside-body"]));
+  });
+});
+
+describe("comments from Word", () => {
+  const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"';
+  const comment = (id: number, who: string, para: string, text: string, date = "2026-03-01T10:00:00Z"): string =>
+    `<w:comment w:id="${id}" w:author="${who}" w:date="${date}" w:initials="X"><w:p w14:paraId="0000000${id}"><w:r><w:annotationRef/></w:r>${text}</w:p>${para}</w:comment>`;
+  const reference = (id: number): string => `<w:r><w:commentReference w:id="${id}"/></w:r>`;
+  const parts = {
+    "word/comments.xml": `<w:comments ${W}>${comment(1, "Ada Lovelace", "", r("Is this ") + r("right", "<w:b/>") + r("?"))}${comment(3, "Ada Lovelace", "", r("Yes &amp; no"), "2026-03-03T10:00:00Z")}${comment(2, "Bob", "", r("I think so"), "2026-03-02T10:00:00Z")}${comment(4, "Bob", `<w:p w14:paraId="00000005">${r("twice")}</w:p>`, r("Here"))}</w:comments>`,
+    "word/commentsExtended.xml": `<w15:commentsEx xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"><w15:commentEx w15:paraId="00000001" w15:done="1"/><w15:commentEx w15:paraId="00000002" w15:paraIdParent="00000001" w15:done="1"/><w15:commentEx w15:paraId="00000003" w15:paraIdParent="00000001" w15:done="1"/></w15:commentsEx>`,
+  };
+  const start = (id: number): string => `<w:commentRangeStart w:id="${id}"/>`;
+  const end = (id: number): string => `<w:commentRangeEnd w:id="${id}"/>${reference(id)}`;
+  const body = p(r("Some ") + start(1) + start(2) + start(3) + r("important") + del(" old")) + p(r("text") + end(1) + end(2) + end(3) + r(" here")) + p(r("point") + reference(4) + r("ed"));
+
+  it("become threads with their replies, state and place", () => {
+    const o = open(body, parts);
+    const [first, second] = o.review.threads;
+    expect(o.review.threads).toHaveLength(2);
+    expect(first!.status).toBe("resolved");
+    expect(first!.comments.map((c) => `${c.author.firstName}: ${textOfRuns(c.body)}`)).toEqual(["Ada: Is this right?", "Bob: I think so", "Ada: Yes & no"]);
+    expect(first!.comments[0]!.body.map((x) => x.style.bold)).toEqual([false, true, false]);
+    expect(first!.anchor).toEqual({ start: { blockId: o.doc.blocks[0]!.id, offset: 5 }, end: { blockId: o.doc.blocks[1]!.id, offset: 4 } });
+    expect(second).toMatchObject({ status: "open", anchor: { start: { offset: 5 }, end: { offset: 5 } } });
+    expect(textOfRuns(second!.comments[0]!.body)).toBe("Here\ntwice");
+    expect(o.warnings).toEqual([]);
+  });
+
+  it("are reported when nobody asked for them", () => {
+    const res = runImport(docx(body, parts), undefined, { collectMediaBytes: true });
+    expect(res.warnings.map((w) => w.code)).toEqual(expect.arrayContaining(["comments", "tracked-changes"]));
+    expect(texts(res.doc.blocks)).toEqual(["Some important", "text here", "pointed"]);
+  });
+});

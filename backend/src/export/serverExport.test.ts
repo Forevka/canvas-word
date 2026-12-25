@@ -15,8 +15,11 @@ import {
   type Paragraph,
   type SectionProps,
 } from "@cw/shared";
+import { strToU8, zipSync } from "fflate";
 import { beforeAll, describe, expect, it } from "vitest";
 import { parseAndStore } from "../import/serverImport";
+import { files } from "../isolate/pool";
+import { loadWithReview } from "../store/history";
 import { MemoryChangeStore } from "../store/memoryStore";
 import { exportDoc } from "./serverExport";
 
@@ -132,5 +135,43 @@ describe("server import/export round-trip", () => {
   it("returns null when exporting a missing document", async () => {
     const store = new MemoryChangeStore();
     expect(await exportDoc("does-not-exist", "docx", store)).toBeNull();
+  });
+});
+
+describe("a reviewed Word document", () => {
+  const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const by = 'w:id="1" w:author="Ada Lovelace" w:date="2026-03-01T10:00:00Z"';
+  const file = (): Uint8Array =>
+    zipSync(Object.fromEntries(Object.entries({
+      "[Content_Types].xml": '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+      "word/document.xml": `<w:document ${W}><w:body><w:p><w:r><w:t xml:space="preserve">The </w:t></w:r><w:del ${by}><w:r><w:delText xml:space="preserve">old </w:delText></w:r></w:del><w:ins ${by}><w:r><w:t xml:space="preserve">new </w:t></w:r></w:ins><w:commentRangeStart w:id="7"/><w:r><w:t>text</w:t></w:r><w:commentRangeEnd w:id="7"/><w:r><w:commentReference w:id="7"/></w:r></w:p></w:body></w:document>`,
+      "word/comments.xml": `<w:comments ${W}><w:comment w:id="7" w:author="Bob" w:date="2026-03-02T10:00:00Z"><w:p><w:r><w:t>Really?</w:t></w:r></w:p></w:comment></w:comments>`,
+    }).map(([k, v]) => [k, strToU8(v)])));
+  const text = (d: Document): string => d.blocks.map((b) => (b.kind === "paragraph" ? textOfRuns(b.runs) : "")).join("|");
+
+  it("arrives with its suggestions and comments, and leaves with them if wanted", async () => {
+    const store = new MemoryChangeStore();
+    const { docId, warnings } = await parseAndStore(file(), "r.docx", store);
+    expect(warnings).toEqual([]);
+    const { review } = (await loadWithReview(store, docId))!;
+    expect(review.suggestions.map((s) => `${s.kind} by ${s.author.lastName}`)).toEqual(["delete by Lovelace", "insert by Lovelace"]);
+    expect(review.threads[0]!.comments[0]).toMatchObject({ author: { firstName: "Bob" } });
+
+    const exported = async (how?: "accept" | "reject" | "keep") => files.import((await exportDoc(docId, "docx", store, how))!.bytes, true);
+    expect(text((await exported()).doc as Document)).toBe("The old text");
+    expect(text((await exported("accept")).doc as Document)).toBe("The new text");
+    const kept = await exported("keep");
+    expect(text(kept.doc as Document)).toBe("The old new text");
+    expect([kept.review!.suggestions.length, kept.review!.threads.length]).toEqual([2, 1]);
+    expect((await exportDoc(docId, "pdf", store, "keep"))!.bytes.length).toBeGreaterThan(500);
+  });
+
+  it("can be taken as if everything was accepted", async () => {
+    const store = new MemoryChangeStore();
+    const { docId, warnings } = await parseAndStore(file(), "r.docx", store, undefined, undefined, "accept");
+    const now = (await loadWithReview(store, docId))!;
+    expect(text(now.doc)).toBe("The new text");
+    expect(now.review.suggestions).toEqual([]);
+    expect(warnings.map((w) => w.code)).toEqual(expect.arrayContaining(["tracked-changes", "comments"]));
   });
 });

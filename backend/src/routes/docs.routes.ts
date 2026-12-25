@@ -465,7 +465,12 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
       params: docIdParam,
       querystring: {
         type: "object",
-        properties: { tracked: { type: "string", enum: ["accept", "reject"], description: "fold suggestions (default reject)" } },
+        properties: {
+          tracked: {
+            type: "string", enum: format === "docx" ? ["accept", "reject", "keep"] : ["accept", "reject"], default: "reject",
+            description: `What becomes of suggestions: reject gives the original, accept the text with all of them${format === "docx" ? ", keep writes them and the comments the way Word does" : ""}`,
+          },
+        },
       },
       produces: [format === "pdf" ? PDF_MIME : DOCX_MIME],
       response: { 200: { type: "string", format: "binary" }, 404: { $ref: "Error#" } },
@@ -473,10 +478,9 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
   const exportHandler = (format: "docx" | "pdf") => async (req: FastifyRequest, reply: FastifyReply) => {
     const { id } = req.params as { id: string };
     const store = rootStore.scoped(req.principal.namespace);
-    // ?tracked=accept folds suggestions as accepted; default rejects (baseline).
-    const bakeMode = (req.query as { tracked?: string }).tracked === "accept" ? "accept" : "reject";
+    const { tracked } = req.query as { tracked: "accept" | "reject" | "keep" };
     const started = Date.now();
-    const exported = await exportDoc(id, format, store, bakeMode, fetcher);
+    const exported = await exportDoc(id, format, store, tracked, fetcher);
     if (!exported) return reply.code(404).send({ error: "document not found" });
     const { namespace } = req.principal;
     emit({ type: "export.completed", namespace, docId: id, format, bytes: exported.bytes.byteLength, durationMs: Date.now() - started });

@@ -113,6 +113,12 @@ function styleDelta(oldS: CharStyle, newS: CharStyle): { patch: Partial<CharStyl
   return { patch, inverse };
 }
 
+/** What the inverse clears, in a form that can be sent. */
+const unsetIn = (inverse: Partial<CharStyle>): Partial<Suggestion> => {
+  const inverseUnset = (Object.keys(inverse) as (keyof CharStyle)[]).filter((k) => inverse[k] === undefined);
+  return inverseUnset.length ? { inverseUnset } : {};
+};
+
 /** Detect a pure style change (text identical, styles differ) and return the
  *  covered [first,last) range + the style delta, or null if it's a text change. */
 function detectFormat(oldRuns: Run[], newRuns: Run[]): { start: number; end: number; patch: Partial<CharStyle>; inverse: Partial<CharStyle> } | null {
@@ -178,8 +184,10 @@ function mkStructural(op: Op, doc: Document, author: UserInfo, now: number, grou
   const structural: StructuralChange = { op, inverse, blockId };
   const extra: Partial<Suggestion> = { structural };
   if (groupId !== undefined) extra.groupId = groupId;
-  // Degenerate point anchor on the block; paint uses a block-level change-bar.
-  return mkSuggestion("structural", blockId, 0, 0, author, now, extra);
+  // Degenerate point anchor on the block; paint uses a block-level change-bar. For a merge
+  // it is the seam, so that rejecting it later divides the paragraph in the right place.
+  const seam = op.type === "mergeParagraphs" && inverse.type === "splitParagraph" ? inverse.at.offset : 0;
+  return mkSuggestion("structural", blockId, seam, seam, author, now, extra);
 }
 
 /** The pass-through result (no tracking). */
@@ -234,7 +242,7 @@ function interceptOne(op: Op, review: ReviewLayer, doc: Document, author: UserIn
       if (!block) return { coreOps: [op], reviewOps: [] };
       const fmt = detectFormat(block.runs, op.runs);
       if (!fmt) return { coreOps: [op], reviewOps: [] }; // text change (case/sdt) → untracked
-      const s = mkSuggestion("format", op.blockId, fmt.start, fmt.end, author, now, { patch: fmt.patch, inverse: fmt.inverse, ...grouped });
+      const s = mkSuggestion("format", op.blockId, fmt.start, fmt.end, author, now, { patch: fmt.patch, inverse: fmt.inverse, ...unsetIn(fmt.inverse), ...grouped });
       return { coreOps: [op], reviewOps: [{ type: "addSuggestion", s }] };
     }
 

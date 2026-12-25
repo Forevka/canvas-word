@@ -5,10 +5,10 @@ import { installMeasureHost } from "@forevka/wordcanvas/export/measure";
 import { runImport } from "@forevka/wordcanvas/import";
 
 const jobs = {
-  import: (bytes) => runImport(bytes, undefined, { collectMediaBytes: true }),
-  export: async ({ doc, format, images, fonts }) => {
+  import: ({ bytes, tracked }) => runImport(bytes, undefined, { collectMediaBytes: true, tracked }),
+  export: async ({ doc, format, images, fonts, review }) => {
     await installMeasureHost();
-    return (await runExport(doc, format, images, fonts)).bytes;
+    return (await runExport(doc, format, images, fonts, undefined, review)).bytes;
   },
 };
 

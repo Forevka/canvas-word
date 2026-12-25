@@ -21,7 +21,7 @@ import {
   type TocSwitches,
 } from "@cw/shared";
 import { findMainDocumentPart } from "../import/docx/contentTypes";
-import { runImport } from "../import/docx/pipeline";
+import { runImport } from "../review/ooxml/importReview";
 import { createLayoutEngine } from "../layout/engine";
 import { pageOfBlockMap } from "./recalcToc";
 import { paraCoreXml, runPropsXml } from "../export/docx/styleProps";
