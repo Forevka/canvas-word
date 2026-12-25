@@ -29,7 +29,7 @@ version tag such as `v0.13.0`:
 
 Other merges don't deploy anything, also when they change something else in that file. If a version doesn't start, the
 one before runs again. After fixing what was wrong, run the workflow by hand on `main`: it deploys and creates the tag.
-Only one run can wait for another, so starting a third cancels the second.
+Only one deployment can wait for another, so a third one cancels the second.
 
 On the server everything is in `/opt/wordcanvas-demo`: copies of [`deploy/`](../deploy), `server.env` with settings named
 as in [env.example](../env.example) but secrets of its own, `postgres.env`, and the five newest backups, one from before each deployment. The key

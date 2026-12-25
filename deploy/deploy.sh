@@ -43,6 +43,7 @@ backup() {
 }
 
 starting=
+migrated=
 back() {
   trap - ERR
   set +e
@@ -51,11 +52,13 @@ back() {
     compose logs --tail 200 backend web > failed.log 2>&1
     echo "the containers' logs are in failed.log on the server" >&2
     if [[ -n $previous ]]; then
-      # A server may not run on a database that a newer one has migrated (docs/DEPLOY.md).
-      # Then the newest file in backups/ has to be restored by hand.
       echo "going back to $previous" >&2
       use "$previous"
       if start; then echo "$previous is running again" >&2; else echo "IT DID NOT START EITHER: the demo is down" >&2; fi
+      if [[ -n $migrated ]]; then
+        echo "BUT THE DATABASE HAS CHANGED, and the version before may not be able to write to it: see" >&2
+        echo "\"Going back to an earlier server version\" in docs/DEPLOY.md. The newest file in backups/ is from before." >&2
+      fi
     else
       compose rm -sf backend web
     fi
@@ -67,7 +70,9 @@ use "$commit"
 trap back ERR
 compose up -d --wait --wait-timeout 120 postgres
 backup
-compose run --rm --no-deps -T backend migrate
+output=$(compose run --rm --no-deps -T backend migrate) || back
+echo "$output"
+if [[ $output == *" applied "* ]]; then migrated=1; fi
 starting=1
 start
 trap - ERR

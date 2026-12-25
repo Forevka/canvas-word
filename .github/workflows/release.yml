@@ -13,10 +13,6 @@ on:
     paths: [frontend/package.json] # only for the branch; tags always count
   workflow_dispatch:
 
-concurrency:
-  group: release
-  cancel-in-progress: false
-
 permissions:
   contents: read
 
@@ -92,6 +88,11 @@ jobs:
     needs: images
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Here and not for the whole workflow: only one can wait, and a run that has nothing to
+    # release must not push out one that has.
+    concurrency:
+      group: deploy
+      cancel-in-progress: false
     # Holds the key, and only gives it to main and to version tags.
     environment:
       name: production
@@ -130,7 +131,9 @@ jobs:
     steps:
       - run: |
           # Somebody may have pushed it meanwhile. That is fine if it is this commit.
-          existing=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$VERSION" --jq ".[] | select(.ref == \"refs/tags/$VERSION\") | .object.sha")
+          existing=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$VERSION" --jq ".[] | select(.ref == \"refs/tags/$VERSION\") | .ref")
+          # The commit, also behind an annotated tag, which is an object of its own.
+          if [ -n "$existing" ]; then existing=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$VERSION" --jq .sha); fi
           if [ -z "$existing" ]; then
             gh api "repos/$GITHUB_REPOSITORY/git/refs" -f "ref=refs/tags/$VERSION" -f "sha=$GITHUB_SHA" --jq .ref
           else
