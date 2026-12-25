@@ -43,13 +43,54 @@ describe.runIf(dbUp)("PgChangeStore with media storage", () => {
     await expect(before.getMedia("new")).rejects.toThrow("object storage");
     expect((await after.usage()).mediaBytes).toBe(6);
   });
+
+  it("never loses an image that is stored again while it is being cleaned up", async () => {
+    const [namespace, bucket] = [`m-${randomUUID()}`, new Bucket()];
+    let during: () => Promise<void> = async () => undefined;
+    const media: MediaStorage = { ...bucket.storage, delete: async (k) => (await during(), bucket.storage.delete(k)) };
+    const store = new PgChangeStore(pool, { namespace, media });
+    const image = { hash: "h", mime: "image/png", bytes: bytes("h") };
+    const old = async (): Promise<void> => {
+      await store.putMedia(image);
+      await pool.query("UPDATE media SET created_at = '2000-01-01' WHERE namespace = $1", [namespace]);
+    };
+    await old();
+    let again: Promise<boolean> | undefined;
+    // Not awaited: it has to wait for the clean-up, not the other way round.
+    during = async () => {
+      again ??= store.putMedia(image);
+      await new Promise((r) => setTimeout(r, 100));
+    };
+    await store.purgeLeftovers(Date.UTC(2001, 0));
+    expect(await again).toBe(true);
+    expect(await store.getMedia("h")).toEqual(image);
+
+    // What could not be deleted is still on record, so the next run tries again.
+    await old();
+    during = () => Promise.reject(new Error("storage is down"));
+    await expect(store.purgeLeftovers(Date.UTC(2001, 0))).rejects.toThrow("storage is down");
+    expect((await store.usage()).mediaBytes).toBe(1);
+    during = async () => undefined;
+    await store.purgeLeftovers(Date.UTC(2001, 0));
+    expect([(await store.usage()).mediaBytes, bucket.size]).toEqual([0, 0]);
+  });
+
+  it("moves images, counts them, and takes them from a server that doesn't know their size", async () => {
+    const [namespace, bucket] = [`m-${randomUUID()}`, new Bucket()];
+    await pool.query("INSERT INTO media (namespace, hash, mime, bytes) VALUES ($1, 'h', 'image/png', 'four')", [namespace]);
+    const store = new PgChangeStore(pool, { namespace, media: bucket.storage });
+    expect((await store.usage()).mediaBytes).toBe(4);
+    expect(await store.moveMedia()).toBeGreaterThan(0);
+    expect([(await store.usage()).mediaBytes, bucket.size > 0]).toEqual([4, true]);
+  });
 });
 
 const endpoint = process.env.S3_TEST_ENDPOINT;
 describe.runIf(endpoint)("S3MediaStorage", () => {
   const keys = { accessKeyId: "testkey", secretAccessKey: "testsecret" };
-  const s3 = new S3MediaStorage({ endpoint: endpoint!, bucket: "cw-test", ...keys });
+  let s3: S3MediaStorage;
   beforeAll(async () => {
+    s3 = new S3MediaStorage({ endpoint: endpoint!, bucket: "cw-test", ...keys });
     await new AwsClient({ ...keys, service: "s3", region: "auto" }).fetch(`${endpoint}/cw-test`, { method: "PUT" });
   });
 

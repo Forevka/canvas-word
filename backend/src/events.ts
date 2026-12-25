@@ -21,7 +21,9 @@ export type ServerEvent =
   /** Moved to the trash, taken out of it, or gone for good. */
   | (Happened & { type: "document.trashed" | "document.restored" | "document.deleted" })
   | (Happened & { type: "export.completed"; format: "docx" | "pdf"; bytes: number; durationMs: number })
-  /** An image this namespace did not have yet. */
+  /** An image this namespace did not have yet, stored for a document. For how much is
+   *  stored in all, ask the store's usage(): it also knows images of an upload that failed
+   *  halfway, and those sent to an open server's /media. */
   | (Happened & { type: "media.stored"; hash: string; bytes: number });
 
 export type ServerEventListener = (event: ServerEvent) => void | Promise<void>;

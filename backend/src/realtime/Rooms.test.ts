@@ -101,4 +101,22 @@ describe.runIf(url)("RedisRooms between processes", () => {
     rooms.send("room", "still here");
     expect(got).toEqual(["still here"]);
   });
+
+  it("tells the others when a message could not be sent to them", async () => {
+    const prefix = `t-${randomUUID()}:`;
+    const [a, b] = [redis(prefix, 300), redis(prefix)];
+    const missed: unknown[] = [];
+    b.onInterrupted = (room) => missed.push(room);
+    a.onInterrupted = () => missed.push("a itself");
+    await b.subscribe("room", () => {});
+    const client = (a as unknown as { redis: { publish: (...x: unknown[]) => Promise<unknown> } }).redis;
+    const publish = client.publish;
+    client.publish = () => Promise.reject(new Error("no connection"));
+    a.send("room", "lost");
+    await new Promise((r) => setTimeout(r, 150));
+    client.publish = publish;
+    await until(() => missed.length > 0);
+    await new Promise((r) => setTimeout(r, 250));
+    expect(missed).toEqual(["room"]); // once
+  });
 });

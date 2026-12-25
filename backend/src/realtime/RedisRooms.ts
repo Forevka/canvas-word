@@ -1,5 +1,6 @@
 // Rooms shared between server processes through Redis. Postgres stays the only record
-// of documents: lose Redis and people stop seeing each other live, but no edit is lost.
+// of documents: lose Redis and people stop seeing each other live, but whoever is connected
+// goes on editing and no edit is lost. New connections wait until it is back.
 //
 // Presence is a sorted set per room, connection → the time (Redis's clock) it is known
 // to be there until. Processes keep pushing that forward for their own connections, so
@@ -57,6 +58,11 @@ const SCRIPTS = {
   },
 };
 
+/** A connection can be open and yet dead. Nobody should wait for that. */
+const COMMAND_TIMEOUT_MS = 5_000;
+/** Says that messages for a room were lost. */
+const MISSED = "!missed";
+
 interface Commands {
   cwKeep(until: string, open: string, ttl: number, room: string, ...connections: string[]): Promise<unknown>;
   cwLeave(until: string, members: string, connection: string): Promise<unknown>;
@@ -65,7 +71,7 @@ interface Commands {
 }
 
 export class RedisRooms implements Rooms {
-  onInterrupted?: () => void;
+  onInterrupted?: (room?: string) => void;
   private readonly me = randomUUID();
   private readonly redis: Redis & Commands;
   private readonly sub: Redis;
@@ -73,13 +79,15 @@ export class RedisRooms implements Rooms {
   private readonly mine = new Map<string, Set<string>>();
   private readonly prefix: string;
   private readonly ttlMs: number;
+  /** Rooms where the other processes may have missed something. */
+  private readonly missed = new Set<string>();
   private readonly beat: ReturnType<typeof setInterval>;
 
   constructor(url: string, opts: RedisRoomsOptions = {}) {
     this.prefix = opts.prefix ?? "cw:";
     this.ttlMs = opts.ttlMs ?? 30_000;
     // ioredis's own types don't allow for exactOptionalPropertyTypes, hence the cast.
-    const connect = (extra: object): Redis => new Redis(url, { ...opts.redis, ...extra } as never);
+    const connect = (extra: object): Redis => new Redis(url, { commandTimeout: COMMAND_TIMEOUT_MS, ...opts.redis, ...extra } as never);
     this.redis = connect({ scripts: SCRIPTS }) as Redis & Commands;
     this.sub = connect({});
     for (const r of [this.redis, this.sub]) r.on("error", (e: Error) => console.error("[cw-server] redis:", e.message));
@@ -87,7 +95,9 @@ export class RedisRooms implements Rooms {
     this.sub.on("message", (channel: string, data: string) => {
       const cut = data.indexOf("\n");
       if (data.slice(0, cut) === this.me) return; // delivered when it was sent
-      this.listeners.get(channel.slice(this.prefix.length + 2))?.(data.slice(cut + 1));
+      const [room, message] = [channel.slice(this.prefix.length + 2), data.slice(cut + 1)];
+      if (message === MISSED) this.onInterrupted?.(room);
+      else this.listeners.get(room)?.(message);
     });
     let lost = false;
     this.sub.on("close", () => (lost = true));
@@ -99,6 +109,7 @@ export class RedisRooms implements Rooms {
 
     this.beat = setInterval(() => {
       for (const [room, ids] of this.mine) void this.keep(room, [...ids]).catch(() => undefined);
+      for (const room of this.missed) this.publish(room, MISSED);
     }, this.ttlMs / 3);
     this.beat.unref();
   }
@@ -127,7 +138,15 @@ export class RedisRooms implements Rooms {
   send(room: string, message: string): void {
     // Straight to the sockets here, so that this process does not depend on Redis.
     this.listeners.get(room)?.(message);
-    void this.redis.publish(this.channel(room), `${this.me}\n${message}`).catch(() => undefined);
+    this.publish(room, message);
+  }
+  /** To the other processes. If it can't be sent, they are told to catch up as soon as that
+   *  can be: they have no other way to notice. */
+  private publish(room: string, message: string): void {
+    this.redis.publish(this.channel(room), `${this.me}\n${message}`).then(
+      () => message === MISSED && this.missed.delete(room),
+      () => this.missed.add(room),
+    );
   }
 
   async enter(room: string, connection: string): Promise<void> {
@@ -163,6 +182,7 @@ export class RedisRooms implements Rooms {
 
   async close(): Promise<void> {
     clearInterval(this.beat);
+    await this.redis.ping().catch(() => undefined); // answered after everything sent before it
     this.redis.disconnect();
     this.sub.disconnect();
   }

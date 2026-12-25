@@ -59,8 +59,9 @@ export function registerMediaRoutes(app: FastifyInstance, { store: rootStore, ac
     const store = rootStore.scoped(namespace);
     const stored = await put(store, req, reply);
     if (stored === null) return reply;
-    await store.linkMedia(docId, [stored.hash]);
+    // First, because it has happened, and a retry would no longer be the first time.
     if (stored.fresh) emit({ type: "media.stored", namespace, docId, hash: stored.hash, bytes: stored.bytes });
+    await store.linkMedia(docId, [stored.hash]);
     return { hash: stored.hash };
   });
   app.get("/docs/:id/media/:hash", { onRequest: access.guard("read"), schema: getSchema(docParams) }, async (req, reply) => {

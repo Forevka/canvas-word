@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WS_MSG, type UserInfo } from "@cw/shared";
 import { Broadcaster } from "./Broadcaster";
+import { MemoryRooms } from "./Rooms";
 
 // Minimal fake `ws` socket: just enough surface for Broadcaster (readyState/OPEN,
 // a send spy, and a close handler we can fire manually). Cast to the ws type the
@@ -81,6 +82,55 @@ describe("Broadcaster", () => {
       expect(presenceToA).toHaveLength(1);
       expect(presenceToA[0]).toMatchObject({ siteId: "siteC", user: bob, selection: null });
       expect(sentOfType(c, WS_MSG.Presence)).toHaveLength(0);
+    });
+
+    it("does not bring back somebody who left while the roster was on its way", async () => {
+      const rooms = new MemoryRooms();
+      const b = new Broadcaster({ rooms });
+      const [a, c] = [makeWs(), makeWs()];
+      await b.join("ns", "doc", asWs(a));
+      await b.join("ns", "doc", asWs(c));
+      await b.hello(asWs(a), "siteA", alice);
+      const members = rooms.members.bind(rooms);
+      vi.spyOn(rooms, "members").mockImplementationOnce(async (room) => {
+        const found = await members(room);
+        a.close();
+        return found;
+      });
+      await b.hello(asWs(c), "siteC", bob);
+      expect(sent(c).map((m) => (m as { type: string }).type).filter((t) => t !== WS_MSG.Presence)).toEqual([WS_MSG.Roster, WS_MSG.Leave]);
+    });
+
+    it("does not announce somebody who has left meanwhile, and survives rooms that fail", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const rooms = new MemoryRooms();
+      const b = new Broadcaster({ rooms });
+      const [a, c] = [makeWs(), makeWs()];
+      await b.join("ns", "doc", asWs(a));
+      await b.join("ns", "doc", asWs(c));
+      vi.spyOn(rooms, "describe").mockImplementationOnce(async () => c.close());
+      await b.hello(asWs(c), "siteC", bob);
+      expect(sentOfType(a, WS_MSG.Presence)).toEqual([]);
+
+      const d = makeWs();
+      await b.join("ns", "doc", asWs(d));
+      vi.spyOn(rooms, "members").mockRejectedValueOnce(new Error("down"));
+      vi.spyOn(rooms, "describe").mockRejectedValueOnce(new Error("down"));
+      await b.hello(asWs(d), "siteD", bob);
+      expect(sentOfType(d, WS_MSG.Roster)).toHaveLength(1);
+      expect(sentOfType(a, WS_MSG.Presence)).toHaveLength(1);
+      vi.restoreAllMocks();
+    });
+
+    it("gives up its place when joining failed halfway", async () => {
+      const rooms = new MemoryRooms();
+      const b = new Broadcaster({ rooms });
+      vi.spyOn(rooms, "subscribe").mockRejectedValueOnce(new Error("down"));
+      const leave = vi.spyOn(rooms, "leave");
+      const a = makeWs();
+      await expect(b.join("ns", "doc", asWs(a))).rejects.toThrow("down");
+      a.close();
+      await vi.waitFor(() => expect(leave).toHaveBeenCalledTimes(1));
     });
 
     it("does nothing if the socket never joined", async () => {

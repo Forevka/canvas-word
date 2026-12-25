@@ -132,6 +132,9 @@ describe.each(stores)("%s", (_name, enabled, make) => {
     expect([await store.setTrashed(docId, true), await store.setTrashed(docId, true)]).toEqual([true, false]);
     expect(await store.hasDocument(docId)).toBe(false);
     expect([await titles(), await titles({ trashed: true })]).toEqual([["Minutes"], ["Quarterly Report"]]);
+    // Somebody may still be connected when it goes there.
+    await expect(store.appendChange(docId, change("late", "1"))).rejects.toThrow("not found");
+    await expect(store.appendReviewOp(docId, { op: { type: "removeThread", id: "t" }, dependsOnSeq: 0 })).rejects.toThrow("not found");
     expect((await store.listDocuments({ trashed: true }))[0]!.trashedAt).toBeGreaterThan(Date.now() - 60_000);
 
     expect(await store.setTrashed(docId, false)).toBe(true);

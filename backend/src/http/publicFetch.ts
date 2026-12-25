@@ -22,6 +22,9 @@ PUBLIC6.addSubnet("2000::", 3, "ipv6");
 export function isPublicAddress(address: string): boolean {
   const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address)?.[1];
   if (mapped) return isPublicAddress(mapped);
+  // The same, as new URL() writes it: ::ffff:808:808.
+  const hex = /^::ffff:([\da-f]{1,4}):([\da-f]{1,4})$/i.exec(address);
+  if (hex) return isPublicAddress(hex.slice(1).flatMap((h) => [parseInt(h, 16) >> 8, parseInt(h, 16) & 255]).join("."));
   if (isIP(address) === 4) return !PRIVATE.check(address, "ipv4");
   return isIP(address) === 6 && PUBLIC6.check(address, "ipv6") && !PRIVATE.check(address, "ipv6");
 }

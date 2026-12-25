@@ -6,8 +6,8 @@ CREATE INDEX IF NOT EXISTS idx_documents_list ON documents (namespace, created_a
 -- Image bytes may live in object storage instead; this row still says they exist.
 ALTER TABLE media ALTER COLUMN bytes DROP NOT NULL;
 ALTER TABLE media ADD COLUMN IF NOT EXISTS size bigint;
+-- Stays nullable: a server of the version before may still be storing images without it.
 UPDATE media SET size = octet_length(bytes) WHERE size IS NULL;
-ALTER TABLE media ALTER COLUMN size SET NOT NULL;
 
 -- What was sent, so that it can be sent again.
 ALTER TABLE webhook_deliveries ADD COLUMN IF NOT EXISTS body text;

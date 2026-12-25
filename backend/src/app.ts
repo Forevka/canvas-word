@@ -121,8 +121,8 @@ export async function createApp(store: ChangeStore, opts: AppOptions = {}): Prom
   // Finish what was accepted before the process goes away. Clients reconnect, and
   // resend whatever was not confirmed.
   app.addHook("preClose", async () => {
-    await bcast.close();
-    await documents.idle();
+    // What is still being stored has to reach the other processes too.
+    await bcast.close(() => documents.idle());
   });
 
   await app.ready();

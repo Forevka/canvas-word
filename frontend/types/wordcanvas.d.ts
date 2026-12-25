@@ -701,7 +701,7 @@ export interface WordCanvasOptions {
   /** Track first-load progress so you can show a loader while the big chunks
    *  stream. Fires for the editor JS chunk download (`phase: "bundle"`,
    *  indeterminate) and the bundled font fetch (`phase: "fonts"`, the dominant
-   *  ~9 MB cost — a smooth, size-weighted bar), then once at `phase: "ready"`
+   *  ~9 MB cost — counted file by file), then once at `phase: "ready"`
    *  with `percent: 1`. Read `percent` (0..1, monotonic) to drive a progress bar. */
   onLoadProgress?: (progress: LoadProgress) => void;
   /** Develop mode (default false). When true, the ribbon gains a dedicated
@@ -803,8 +803,8 @@ export interface LoadProgress {
   phase: "bundle" | "fonts" | "ready";
   /** Overall startup progress, 0..1, monotonic. Drive a progress bar with this. */
   percent: number;
-  /** Bytes fetched / total for the current measurable phase (fonts). Both 0 when
-   *  the phase is indeterminate (bundle). Informational. */
+  /** Font files fetched / total in the "fonts" phase, both 0 while there is nothing to
+   *  count. Informational: use `percent` for a progress bar. */
   loaded: number;
   total: number;
 }

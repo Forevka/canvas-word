@@ -4,7 +4,7 @@
 import { randomUUID } from "node:crypto";
 import type { WebSocket } from "ws";
 import { WS_MSG, type Change, type ReviewOpEnvelope, type UserInfo } from "@cw/shared";
-import { MemoryRooms, type Rooms } from "./Rooms";
+import { MemoryRooms, type Member, type Rooms } from "./Rooms";
 
 interface Conn {
   id: string;
@@ -12,8 +12,11 @@ interface Conn {
   siteId?: string;
   user?: UserInfo | undefined;
   selection?: unknown;
-  /** Set once the connection is announced, which must not overtake the roster. */
+  /** Settles when it has entered the room, or failed to. */
   joined: Promise<void>;
+  /** What arrived since the roster was asked for. It comes after the roster: an older one
+   *  would bring back somebody who has just left. */
+  held?: string[] | undefined;
 }
 
 export interface SessionEnd {
@@ -57,7 +60,7 @@ export class Broadcaster {
     this.onSessionEnd = opts.onSessionEnd;
     this.sessionEndMs = opts.sessionEndMs ?? 8000;
     // Reconnecting makes every client fetch what it missed.
-    this.rooms.onInterrupted = () => this.disconnectAll("resynchronising");
+    this.rooms.onInterrupted = (room) => this.disconnect(room === undefined ? this.conns.keys() : (this.local.get(room) ?? []), "resynchronising");
     this.sweeper = setInterval(() => void this.sweep(), opts.sweepMs ?? 30_000);
     this.sweeper.unref();
   }
@@ -93,7 +96,8 @@ export class Broadcaster {
     if (conn.siteId) this.toRoom(key, { type: WS_MSG.Leave, siteId: conn.siteId }, conn.id);
     if (last) this.rooms.unsubscribe(key);
     if (this.closing) return; // close() took care of the rest
-    const gone = conn.joined.then(() => this.rooms.leave(key, conn.id)).catch(this.report);
+    // Also if joining failed: it may have failed halfway.
+    const gone = conn.joined.catch(() => undefined).then(() => this.rooms.leave(key, conn.id)).catch(this.report);
     // The last editor here just left → the session may be over.
     if (last) this.scheduleSessionEnd(key, gone, conn.user);
     await gone;
@@ -134,10 +138,14 @@ export class Broadcaster {
     if (!c) return;
     c.siteId = siteId;
     c.user = user;
-    const others = await this.rooms.members(c.room);
+    c.held = [];
+    // Without a roster one sees the others as they move.
+    const others = await this.rooms.members(c.room).catch((e: unknown) => (this.report(e), new Map<string, Member>()));
     others.delete(c.id);
-    if (ws.readyState === ws.OPEN) ws.send(JSON.stringify({ type: WS_MSG.Roster, entries: [...others.values()] }));
-    await this.announce(c);
+    const held = c.held;
+    c.held = undefined;
+    for (const m of [JSON.stringify({ type: WS_MSG.Roster, entries: [...others.values()] }), ...held]) if (ws.readyState === ws.OPEN) ws.send(m);
+    await this.announce(ws, c);
   }
 
   /** A client's caret moved: relay to the rest of the room. */
@@ -145,13 +153,14 @@ export class Broadcaster {
     const c = this.conns.get(ws);
     if (!c?.siteId) return;
     c.selection = selection;
-    await this.announce(c);
+    await this.announce(ws, c);
   }
 
-  private async announce(c: Conn): Promise<void> {
+  private async announce(ws: WebSocket, c: Conn): Promise<void> {
     const member = { siteId: c.siteId!, user: c.user, selection: c.selection ?? null };
     // Recorded first, so that whoever joins in between finds it in the roster.
-    await this.rooms.describe(c.room, c.id, member);
+    await this.rooms.describe(c.room, c.id, member).catch(this.report);
+    if (!this.conns.has(ws)) return; // left meanwhile, and the room knows
     this.toRoom(c.room, { type: WS_MSG.Presence, ...member }, c.id);
   }
 
@@ -173,21 +182,22 @@ export class Broadcaster {
   }
 
   /** Disconnect everyone because this process is going away. Sessions that end by it are
-   *  left to the other processes, if there are any. */
-  async close(): Promise<void> {
+   *  left to the other processes, if there are any. `drained` resolves when there is
+   *  nothing left to tell those. */
+  async close(drained: () => Promise<void> = async () => undefined): Promise<void> {
     this.closing = true;
     clearInterval(this.sweeper);
     for (const timer of this.pendingEnd.values()) clearTimeout(timer);
     this.pendingEnd.clear();
-    const leaving = [...this.conns.values()].map((c) => c.joined.then(() => this.rooms.leave(c.room, c.id)).catch(this.report));
-    this.disconnectAll("server restarting");
-    await Promise.all(leaving);
+    const leaving = [...this.conns.values()].map((c) => c.joined.catch(() => undefined).then(() => this.rooms.leave(c.room, c.id)).catch(this.report));
+    this.disconnect(this.conns.keys(), "server restarting");
+    await Promise.all([...leaving, drained()]);
     await this.rooms.close();
   }
 
   /** 1012: service restart. */
-  private disconnectAll(reason: string): void {
-    for (const ws of this.conns.keys()) ws.close(1012, reason);
+  private disconnect(sockets: Iterable<WebSocket>, reason: string): void {
+    for (const ws of sockets) ws.close(1012, reason);
   }
 
   /** Work that was still under way when the server closed is expected to fail. */
@@ -204,7 +214,12 @@ export class Broadcaster {
     const [what, payload] = [message.slice(0, cut), message.slice(cut + 1)];
     for (const ws of this.local.get(key) ?? []) {
       if (what === EVICT) ws.close(Number(payload), "document deleted");
-      else if (this.conns.get(ws)?.id !== what && ws.readyState === ws.OPEN) ws.send(payload);
+      else {
+        const c = this.conns.get(ws);
+        if (c?.id === what || ws.readyState !== ws.OPEN) continue;
+        if (c?.held) c.held.push(payload);
+        else ws.send(payload);
+      }
     }
   }
 }

@@ -29,8 +29,9 @@ export interface Rooms {
   /** Claims every room whose processes died before they could: see claimEnd. */
   sweep(idleMs: number): Promise<string[]>;
 
-  /** Called after messages may have been lost, so that clients can catch up. */
-  onInterrupted?: () => void;
+  /** Called after messages may have been lost, in one room or in all of them, so that
+   *  clients can catch up. */
+  onInterrupted?: (room?: string) => void;
   close(): Promise<void>;
 }
 

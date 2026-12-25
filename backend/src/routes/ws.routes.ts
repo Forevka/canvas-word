@@ -65,7 +65,11 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
         const openedAt = Date.now();
         const about = { namespace: p.namespace, docId, sessionId, ...(p.user ? { userId: p.user.id } : {}) };
         emit({ type: "session.opened", ...about, role: p.role });
-        socket.on("close", () => emit({ type: "session.closed", ...about, durationMs: Date.now() - openedAt, changes }));
+        socket.on("close", () => {
+          const durationMs = Date.now() - openedAt;
+          // An edit that is still being stored counts too.
+          void queue.then(() => emit({ type: "session.closed", ...about, durationMs, changes }));
+        });
       }
       me = p;
       clearTimeout(timer);
@@ -82,7 +86,13 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
         if (((e as { statusCode?: number }).statusCode ?? 500) >= 500) console.error("[cw-server] authorize failed", e);
         return socket.close(1013, "try again later");
       }
-      return admit(p);
+      try {
+        await admit(p);
+      } catch (e) {
+        // Without an answer the client would wait forever; closed, it tries again.
+        console.error("[cw-server] could not let a client in", e);
+        socket.close(1013, "try again later");
+      }
     };
 
     const handle = async (msg: Inbound): Promise<void> => {
@@ -113,9 +123,10 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
       } else if (msg.type === WS_MSG.Hello && msg.siteId) {
         const user = p.open ? msg.user : p.user;
         if (user) await store.upsertUser(user);
-        await bcast.hello(socket, msg.siteId, user);
+        // Not awaited: seeing each other must never hold up storing edits.
+        void bcast.hello(socket, msg.siteId, user);
       } else if (msg.type === WS_MSG.Presence) {
-        await bcast.presence(socket, msg.selection ?? null);
+        void bcast.presence(socket, msg.selection ?? null);
       }
     };
 

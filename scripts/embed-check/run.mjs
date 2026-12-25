@@ -89,13 +89,17 @@ try {
   const page = await browser.newPage({ viewport: { width: 1300, height: 1450 } });
   const outside = [];
   const errors = [];
-  await page.route("**/*", (route) => {
-    const url = route.request().url();
-    if (url.startsWith(origin) || /^(data|blob):/.test(url)) return route.continue();
-    outside.push(url);
-    return route.abort();
-  });
-  page.on("websocket", (ws) => outside.push(ws.url()));
+  // For every page, so that the bundled app below is held to the same.
+  const watch = async (p) => {
+    await p.route("**/*", (route) => {
+      const url = route.request().url();
+      if (url.startsWith(origin) || /^(data|blob):/.test(url)) return route.continue();
+      outside.push(url);
+      return route.abort();
+    });
+    p.on("websocket", (ws) => outside.push(ws.url()));
+  };
+  await watch(page);
   page.on("pageerror", (e) => errors.push(String(e)));
 
   await step("mounts with only a container", async () => {
@@ -242,6 +246,7 @@ try {
     console.log(`     ${(after / 1e6).toFixed(1)} MB bundled, from ${(before / 1e6).toFixed(1)} MB in the package`);
     assert(after < before * 1.05, "the bundler copied something large; are the fonts constants again?");
     const bundled = await browser.newPage();
+    await watch(bundled);
     const failed = [];
     bundled.on("pageerror", (e) => failed.push(String(e)));
     await bundled.goto(`${origin}/app/dist/index.html`);

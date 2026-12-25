@@ -372,7 +372,8 @@ export class PgChangeStore implements ChangeStore {
       await client.query("BEGIN");
       // Lock the document row to serialize seq assignment.
       const doc = await client.query<{ head_version: string }>(
-        "SELECT head_version FROM documents WHERE id = $1 AND namespace = $2 FOR UPDATE",
+        // Whoever still had it open when it went to the trash must not change it there.
+        "SELECT head_version FROM documents WHERE id = $1 AND namespace = $2 AND deleted_at IS NULL FOR UPDATE",
         [docId, this.namespace],
       );
       if ((doc.rowCount ?? 0) === 0) throw new Error(`document ${docId} not found`);
@@ -468,14 +469,14 @@ export class PgChangeStore implements ChangeStore {
    *  Can be stopped and run again. Returns how many were moved. */
   async moveMedia(onMoved?: (count: number) => void): Promise<number> {
     if (!this.media) throw new Error("no media storage to move images to");
-    for (let count = 0; ; onMoved?.(++count)) {
+    for (let count = 0; ; count++, onMoved?.(count)) {
       const res = await this.pool.query<{ namespace: string; hash: string; mime: string; bytes: Buffer }>(
         "SELECT namespace, hash, mime, bytes FROM media WHERE bytes IS NOT NULL LIMIT 1",
       );
       const r = res.rows[0];
       if (!r) return count;
       await this.media.put(mediaKey(r.namespace, r.hash), new Uint8Array(r.bytes), r.mime);
-      await this.pool.query("UPDATE media SET bytes = NULL WHERE namespace = $1 AND hash = $2", [r.namespace, r.hash]);
+      await this.pool.query("UPDATE media SET bytes = NULL, size = octet_length(bytes) WHERE namespace = $1 AND hash = $2", [r.namespace, r.hash]);
     }
   }
 
@@ -515,17 +516,33 @@ export class PgChangeStore implements ChangeStore {
 
   async purgeLeftovers(before: number): Promise<void> {
     const cutoff = new Date(before);
-    const res = await this.pool.query<{ namespace: string; hash: string; stored: boolean }>(
-      `DELETE FROM media m WHERE m.created_at < $1 AND NOT EXISTS (
+    const unused = `m.created_at < $1 AND NOT EXISTS (
          SELECT 1 FROM document_media dm JOIN documents d ON d.id = dm.doc_id
-          WHERE dm.hash = m.hash AND d.namespace = m.namespace)
-       RETURNING namespace, hash, bytes IS NULL AS stored`,
-      [cutoff],
-    );
+          WHERE dm.hash = m.hash AND d.namespace = m.namespace)`;
+    await this.pool.query(`DELETE FROM media m WHERE ${unused} AND bytes IS NOT NULL`, [cutoff]);
     if (this.media) {
-      for (const r of res.rows) if (r.stored) await this.media.delete(mediaKey(r.namespace, r.hash));
+      const stored = await this.pool.query<{ namespace: string; hash: string }>(`SELECT namespace, hash FROM media m WHERE ${unused}`, [cutoff]);
+      for (const r of stored.rows) await this.purgeStored(unused, cutoff, r);
     }
     await this.pool.query("UPDATE webhook_deliveries SET body = NULL WHERE body IS NOT NULL AND created_at < $1", [cutoff]);
+  }
+
+  /** Delete an image from object storage together with its row. The row stays locked until
+   *  the object is gone, so that somebody who stores the same image meanwhile waits, and
+   *  then stores it anew; and if the object can't be deleted, the row stays to say so. */
+  private async purgeStored(unused: string, cutoff: Date, { namespace, hash }: { namespace: string; hash: string }): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const row = await client.query(`DELETE FROM media m WHERE ${unused} AND namespace = $2 AND hash = $3`, [cutoff, namespace, hash]);
+      if (row.rowCount) await this.media!.delete(mediaKey(namespace, hash));
+      await client.query("COMMIT");
+    } catch (e) {
+      await client.query("ROLLBACK");
+      throw e;
+    } finally {
+      client.release();
+    }
   }
 
   async setTrashed(docId: string, trashed: boolean): Promise<boolean> {
@@ -557,7 +574,7 @@ export class PgChangeStore implements ChangeStore {
     const res = await this.pool.query<{ documents: string; media: string; content: string }>(
       `WITH d AS (SELECT id FROM documents WHERE namespace = $1)
        SELECT (SELECT count(*) FROM d) AS documents,
-              (SELECT coalesce(sum(size), 0) FROM media WHERE namespace = $1) AS media,
+              (SELECT coalesce(sum(coalesce(size, octet_length(bytes))), 0) FROM media WHERE namespace = $1) AS media,
               (SELECT coalesce(sum(pg_column_size(s.doc)), 0) FROM snapshots s JOIN d ON d.id = s.doc_id)
               + (SELECT coalesce(sum(pg_column_size(c.ops)), 0) FROM changes c JOIN d ON d.id = c.doc_id) AS content`,
       [this.namespace],
@@ -573,7 +590,7 @@ export class PgChangeStore implements ChangeStore {
       // Holding the document makes ids commit in the order they are handed out.
       // Otherwise a checkpoint could see op 8 before op 7 is there, and record that it
       // has everything up to 8.
-      const doc = await client.query("UPDATE documents SET updated_at = now() WHERE id = $1 AND namespace = $2", [docId, this.namespace]);
+      const doc = await client.query("UPDATE documents SET updated_at = now() WHERE id = $1 AND namespace = $2 AND deleted_at IS NULL", [docId, this.namespace]);
       if (doc.rowCount === 0) throw new Error(`document ${docId} not found`);
       const res = await client.query(
         `INSERT INTO review_ops (doc_id, op, depends_on_seq, author_id, op_id) VALUES ($1, $2, $3, $4, $5)

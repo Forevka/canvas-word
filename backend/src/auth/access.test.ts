@@ -10,6 +10,7 @@ import { createApp } from "../app";
 import type { ServerEvent } from "../events";
 import { AdminAuth, adminFromEnv } from "../admin/auth";
 import { MemoryChangeStore } from "../store/memoryStore";
+import type { Principal } from "./access";
 import { newApiToken } from "./apiToken";
 import { authorizerFromEnv, signDocToken, tokenAuthorizer } from "./docToken";
 import { ExportLinks } from "./exportLink";
@@ -552,6 +553,45 @@ describe("restrict", () => {
     expect(await outcome()).toEqual([401, 401, 401, WS_CLOSE.Unauthorized]);
     verdict = "limit";
     expect(await outcome()).toEqual([429, 429, 429, 1013]);
+    await app.close();
+  });
+
+  it("holds for what only a backend or an admin may do", async () => {
+    const mem = new MemoryChangeStore();
+    const { docId: id } = await mem.createDocument(serializeDocument(text("x")));
+    const { token: key, tokenHash, prefix } = newApiToken();
+    await mem.createApiToken({ name: "k", tokenHash, prefix });
+    let change: (p: Principal) => Principal | null = (p) => p;
+    const { app } = await createApp(mem, { admin: { username: "root", password: "pw", tokenSecret: "z".repeat(32) }, restrict: (p) => change(p) });
+    const admin = new AdminAuth({ username: "root", password: "pw", tokenSecret: "z".repeat(32) }).issueToken("root").token;
+    const status = async (method: "GET" | "POST" | "DELETE", url: string, as: string): Promise<number> =>
+      (await app.inject({ method, url, headers: { authorization: `Bearer ${as}` }, ...(method === "POST" ? { payload: { name: "n" } } : {}) })).statusCode;
+    const all = async (): Promise<number[]> => [
+      await status("DELETE", `/docs/${id}?permanent=true`, key), await status("POST", `/docs/${id}/restore`, key), await status("POST", "/upload", key),
+      await status("GET", "/admin/docs", admin), await status("POST", "/admin/tokens", admin),
+    ];
+    change = () => null;
+    expect(await all()).toEqual([401, 401, 401, 401, 401]);
+    change = (p) => ({ ...p, role: "read" });
+    expect(await all()).toEqual([403, 403, 403, 200, 403]);
+    change = (p) => ({ ...p, docId: randomUUID() });
+    expect(await all()).toEqual([403, 403, 403, 403, 403]);
+    expect(await mem.hasDocument(id)).toBe(true);
+    change = (p) => p;
+    expect(await status("GET", "/admin/docs", key)).toBe(401);
+    expect(await status("DELETE", `/docs/${id}?permanent=true`, key)).toBe(200);
+    await app.close();
+  });
+
+  it("can change what an open server gave one request without changing the next", async () => {
+    const mem = new MemoryChangeStore();
+    const { docId: id } = await mem.createDocument(serializeDocument(text("x")));
+    let readOnly = true;
+    const { app } = await createApp(mem, { restrict: (p) => (readOnly && (p.role = "read"), p) });
+    const name = async (): Promise<number> => (await app.inject({ method: "POST", url: `/docs/${id}/versions`, payload: { name: "v" } })).statusCode;
+    expect(await name()).toBe(403);
+    readOnly = false;
+    expect(await name()).toBe(201);
     await app.close();
   });
 });

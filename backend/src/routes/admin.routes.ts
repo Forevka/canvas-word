@@ -2,7 +2,7 @@
 import { randomBytes } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest, FastifySchema } from "fastify";
 import type { AdminAuth } from "../admin/auth";
-import { namespaceHeader } from "../auth/access";
+import { allows } from "../auth/access";
 import { newApiToken } from "../auth/apiToken";
 import type { AppContext } from "../context";
 import type { ChangeStore } from "../store/ChangeStore";
@@ -17,7 +17,11 @@ const listOf = (key: string) =>
 
 export function registerAdminRoutes(app: FastifyInstance, admin: AdminAuth, { store: rootStore, access, dispatcher }: AppContext): void {
   const requireAdmin = async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
-    if (!access.isAdmin(req)) await reply.code(401).send({ error: "unauthorized" });
+    // An API key opens documents, but not the dashboard. The host's restriction counts here too.
+    const p = access.isAdmin(req) ? await access.resolveBackend(req) : null;
+    if (!p) return void (await reply.code(401).send({ error: "unauthorized" }));
+    if (p.docId !== "*" || !allows(p, req.method === "GET" ? "read" : "write")) return void (await reply.code(403).send({ error: "not allowed" }));
+    req.principal = p;
   };
   /** Shared bits for every guarded route: the tag, BearerAuth, and a 401 merged into
    *  whatever response codes the route declares. */
@@ -35,7 +39,7 @@ export function registerAdminRoutes(app: FastifyInstance, admin: AdminAuth, { st
   };
 
   // The dashboard works on one namespace at a time (X-CW-Namespace, else default).
-  const scope = (req: FastifyRequest): ChangeStore => rootStore.scoped(namespaceHeader(req.headers));
+  const scope = (req: FastifyRequest): ChangeStore => rootStore.scoped(req.principal.namespace);
 
   app.post(
     "/admin/login",
@@ -131,13 +135,13 @@ export function registerAdminRoutes(app: FastifyInstance, admin: AdminAuth, { st
     "/admin/webhooks/:id/test",
     guarded({ summary: "Send a test event", params: idParam, response: { 200: { type: "object", additionalProperties: true }, 404: { $ref: "Error#" } } }),
     async (req, reply) =>
-      (await dispatcher.sendTest(namespaceHeader(req.headers), (req.params as { id: string }).id)) ?? reply.code(404).send({ error: "webhook not found" }),
+      (await dispatcher.sendTest(req.principal.namespace, (req.params as { id: string }).id)) ?? reply.code(404).send({ error: "webhook not found" }),
   );
   app.post(
     "/admin/deliveries/:id/resend",
     guarded({ summary: "Send a delivery again", params: idParam, response: { 200: { type: "object", additionalProperties: true }, 404: { $ref: "Error#" } } }),
     async (req, reply) =>
-      (await dispatcher.resend(namespaceHeader(req.headers), (req.params as { id: string }).id)) ??
+      (await dispatcher.resend(req.principal.namespace, (req.params as { id: string }).id)) ??
       reply.code(404).send({ error: "no such delivery, or what it sent is no longer kept" }),
   );
 

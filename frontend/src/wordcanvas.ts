@@ -190,7 +190,7 @@ export interface WordCanvasOptions {
   /** Track first-load progress so you can show a loader while the big chunks
    *  stream. Fires for the editor JS chunk download (`phase: "bundle"`,
    *  indeterminate) and the bundled font fetch (`phase: "fonts"`, the dominant
-   *  ~9 MB cost — a smooth, size-weighted bar), then once at `phase: "ready"`
+   *  ~9 MB cost — counted file by file), then once at `phase: "ready"`
    *  with `percent: 1`. Read `percent` (0..1, monotonic) to drive a progress bar. */
   onLoadProgress?: (progress: LoadProgress) => void;
 }

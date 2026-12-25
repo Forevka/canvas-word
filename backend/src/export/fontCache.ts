@@ -8,7 +8,7 @@
 // bold/italic/boldItalic uses the regular URL, and the registry keys faces by
 // (family, style), so resolveFont in the package finds them.
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,6 +17,7 @@ import type {
   CustomFontPayload,
   ResolvedFontsConfig,
 } from "@forevka/wordcanvas/export";
+import { publicFetch } from "../http/publicFetch";
 
 type FontStyleName = CustomFontFaceBytes["style"];
 const STYLES: FontStyleName[] = ["Regular", "Bold", "Italic", "BoldItalic"];
@@ -65,8 +66,13 @@ const CACHE_DIR = process.env.FONT_CACHE_DIR ?? join(tmpdir(), "wordcanvas-fonts
 // Dedupe concurrent fetches of the same URL within a process.
 const inflight = new Map<string, Promise<Uint8Array>>();
 
-function cachePath(url: string): string {
-  return join(CACHE_DIR, `${createHash("sha256").update(url).digest("hex")}.bin`);
+/** What was fetched one way is not served to another: an app that may reach a private
+ *  address must not put its fonts within reach of one that may not. */
+const scopes = new WeakMap<typeof fetch, string>([[fetch, ""], [publicFetch, "public "]]);
+function cacheKey(url: string, fetcher: typeof fetch): string {
+  // Nothing is known about a host's own, so it shares with nobody, not even after a restart.
+  if (!scopes.has(fetcher)) scopes.set(fetcher, `${randomUUID()} `);
+  return createHash("sha256").update(scopes.get(fetcher)! + url).digest("hex");
 }
 
 /** Positive finite number from an env var, else the fallback — so a malformed
@@ -105,13 +111,14 @@ export async function fetchAndCache(url: string, fetcher: typeof fetch = fetch):
   // Enforce the URL policy up front — before the cache read — so a URL that was
   // cached while allowed can't keep serving after the policy is tightened.
   validateFontUrl(url);
-  const path = cachePath(url);
+  const key = cacheKey(url, fetcher);
+  const path = join(CACHE_DIR, `${key}.bin`);
   try {
     return new Uint8Array(await readFile(path));
   } catch {
     // not cached — fall through to fetch
   }
-  let p = inflight.get(url);
+  let p = inflight.get(key);
   if (!p) {
     p = (async () => {
       const MAX = posNum(process.env.FONT_FETCH_MAX_BYTES, 10 * 1024 * 1024);
@@ -139,8 +146,8 @@ export async function fetchAndCache(url: string, fetcher: typeof fetch = fetch):
       await writeFile(tmp, bytes);
       await rename(tmp, path);
       return bytes;
-    })().finally(() => inflight.delete(url));
-    inflight.set(url, p);
+    })().finally(() => inflight.delete(key));
+    inflight.set(key, p);
   }
   return p;
 }

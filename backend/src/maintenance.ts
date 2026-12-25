@@ -2,6 +2,7 @@
 // once: each row is only deleted by one of them.
 import { WS_CLOSE } from "@cw/shared";
 import type { AppContext } from "./context";
+import type { DocumentRef } from "./store/ChangeStore";
 
 const DAY_MS = 86_400_000;
 
@@ -28,16 +29,19 @@ export function maintenanceFromEnv(env: NodeJS.ProcessEnv): MaintenanceOptions {
 export async function runMaintenance({ store, bcast, emit }: Pick<AppContext, "store" | "bcast" | "emit">, opts: MaintenanceOptions = {}): Promise<number> {
   const { retentionDays = 0, trashDays = 30 } = opts;
   const now = Date.now();
-  const deleted = [
-    ...(retentionDays > 0 ? await store.purgeIdleDocuments(now - retentionDays * DAY_MS) : []),
-    ...(trashDays > 0 ? await store.purgeTrash(now - trashDays * DAY_MS) : []),
-  ];
-  for (const { namespace, docId } of deleted) {
-    bcast.evict(namespace, docId, WS_CLOSE.NotFound);
-    emit({ type: "document.deleted", namespace, docId });
-  }
+  let count = 0;
+  /** Told right away: if the next step fails, nobody could say later what was deleted. */
+  const gone = (deleted: DocumentRef[]): void => {
+    for (const { namespace, docId } of deleted) {
+      bcast.evict(namespace, docId, WS_CLOSE.NotFound);
+      emit({ type: "document.deleted", namespace, docId });
+    }
+    count += deleted.length;
+  };
+  if (retentionDays > 0) gone(await store.purgeIdleDocuments(now - retentionDays * DAY_MS));
+  if (trashDays > 0) gone(await store.purgeTrash(now - trashDays * DAY_MS));
   await store.purgeLeftovers(now - 30 * DAY_MS);
-  return deleted.length;
+  return count;
 }
 
 /** Clean up now and every few hours. Returns a function that stops it. */

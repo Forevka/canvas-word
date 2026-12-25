@@ -147,7 +147,7 @@ export class MemoryChangeStore implements ChangeStore {
 
   async appendChange(docId: string, change: Change): Promise<Change> {
     const d = this.doc(docId);
-    if (!d) throw new Error(`document ${docId} not found`);
+    if (!d || d.trashedAt !== null) throw new Error(`document ${docId} not found`);
     const log = this.t.log.get(docId)!;
     const existing = log.find((c) => c.id === change.id);
     if (existing) return existing;
@@ -266,6 +266,8 @@ export class MemoryChangeStore implements ChangeStore {
 
   async deleteNamespace(): Promise<void> {
     for (const d of this.docsHere()) this.drop(d);
+    const kept = this.t.deliveries.filter((d) => this.t.webhooks.get(d.webhookId)?.namespace !== this.namespace);
+    this.t.deliveries.splice(0, Infinity, ...kept);
     for (const table of [this.t.media, this.t.users, this.t.webhooks, this.t.apiTokens]) {
       for (const [k, row] of table) if (row.namespace === this.namespace) table.delete(k);
     }
@@ -283,7 +285,7 @@ export class MemoryChangeStore implements ChangeStore {
 
   async appendReviewOp(docId: string, env: ReviewOpEnvelope): Promise<boolean> {
     const d = this.doc(docId);
-    if (!d) throw new Error(`document ${docId} not found`);
+    if (!d || d.trashedAt !== null) throw new Error(`document ${docId} not found`);
     const log = this.t.reviewOps.get(docId) ?? [];
     this.t.reviewOps.set(docId, log);
     d.updatedAt = Date.now();

@@ -105,15 +105,17 @@ export class Access {
     return { token: requestToken(req.headers), docId, headers: req.headers, method: req.method, url: req.url };
   }
 
-  async resolveBackend(req: FastifyRequest): Promise<Principal | null> {
+  /** A server-side credential, or null. `orPublic` lets a request without a valid one act
+   *  as on an open server; the host's restriction applies to it all the same. */
+  async resolveBackend(req: FastifyRequest, orPublic = false): Promise<Principal | null> {
     const c = this.credential(req, null);
-    const p = await this.backend(c);
+    const p = (await this.backend(c)) ?? (orPublic ? { ...OPEN } : null);
     return p && this.restrict(p, c);
   }
 
   /** Resolve any credential; null if it is not valid. */
   async resolve(c: Credential): Promise<Principal | null> {
-    const p = (await this.backend(c)) ?? (this.authorize ? await this.authorize(c) : OPEN);
+    const p = (await this.backend(c)) ?? (this.authorize ? await this.authorize(c) : { ...OPEN }); // a copy: restrict may change it
     return p && (p.expiresAt === undefined || p.expiresAt > Date.now()) ? this.restrict(p, c) : null;
   }
 
@@ -126,6 +128,9 @@ export class Access {
   backendOnly = async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const p = await this.resolveBackend(req);
     if (!p) return void (await reply.code(401).send({ error: "needs an API key" }));
+    // `restrict` may have left it less than an API key normally has.
+    const { id } = req.params as { id?: string };
+    if (!allows(p, "write") || (p.docId !== "*" && p.docId !== id)) return void (await reply.code(403).send({ error: "not allowed" }));
     req.principal = p;
   };
 
