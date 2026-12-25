@@ -48,7 +48,7 @@ try {
     assert.deepEqual(files.filter((f) => f.startsWith("sql/")).sort(), migrations.map((f) => `sql/migrations/${f}`).sort());
     assert(!files.some((f) => f.startsWith("src/") || f.includes(".test.")), "sources in the package");
     writeFileSync(join(project, "package.json"), JSON.stringify({ name: "server-check", private: true, type: "module" }));
-    run(project, npmCli, "install", ...packed, "--ignore-scripts", "--no-audit", "--no-fund", "--prefer-offline");
+    run(project, npmCli, "install", ...packed, "--ignore-scripts", "--no-audit", "--no-fund", editorFromNpm ? "--prefer-online" : "--prefer-offline");
   });
 
   const readme = readFileSync(join(root, "backend/README.md"), "utf8");

@@ -42,7 +42,9 @@ publishing, where `npm publish` has to be allowed too. Renaming the file or the 
 The server is released in the same way, on its own: a new version in `backend/package.json` on `main`, or a tag such as
 `server-v0.1.0`, publishes the image `ghcr.io/forevka/wordcanvas-server` and then `@forevka/wordcanvas-server` on npm
 ([`server-release.yml`](../.github/workflows/server-release.yml)). If it needs a new version of the editor too, release
-that first. This doesn't touch the demo.
+that first. This doesn't touch the demo. The npm package needs a trusted publisher of its own, for `server-release.yml`
+in the environment `npm`, and npm only takes one for a package that exists: until then only the image can be published.
+If the npm part of a release failed, finish it before you release the next version; an older one is refused.
 
 On the server everything is in `/opt/wordcanvas-demo`: copies of [`deploy/`](../deploy), `server.env` with settings named
 as in [env.example](../env.example) but secrets of its own, `postgres.env`, and the five newest backups, one from before each deployment. The key

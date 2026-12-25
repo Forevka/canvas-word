@@ -58,11 +58,6 @@ jobs:
           newest=$(printf '%s\n' "$tags" "$version" | sort -V | tail -1)
           [ "$newest" = "$version" ] || { echo "$newest is released already, so $version can't be" >&2; exit 1; }
 
-          # Before anything is published. The editor has a release of its own.
-          range=$(node -p 'require("./backend/package.json").dependencies["@forevka/wordcanvas"]')
-          found=$(npm view "@forevka/wordcanvas@$range" version 2>/dev/null || true)
-          [ -n "$found" ] || { echo "No @forevka/wordcanvas $range on npm yet. Once it is there, run this workflow by hand" >&2; exit 1; }
-
           commit=$GITHUB_SHA
           if printf '%s\n' "$tags" | grep -qxF "$version"; then
             # What is published is the tag. If main has moved on from it, the checks of this run
@@ -75,6 +70,15 @@ jobs:
           else
             echo "create-tag=$tag" >> "$GITHUB_OUTPUT"
           fi
+
+          # From here on it is about the commit that gets published, which need not be this one.
+          manifest=$(git show "$commit:backend/package.json")
+          tagged=$(printf '%s' "$manifest" | read_version)
+          [ "$tagged" = "$version" ] || { echo "$tag is at $commit, where backend/package.json says $tagged" >&2; exit 1; }
+          # Before anything is published. The editor has a release of its own.
+          range=$(printf '%s' "$manifest" | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).dependencies["@forevka/wordcanvas"]')
+          found=$(npm view "@forevka/wordcanvas@$range" version 2>/dev/null || true)
+          [ -n "$found" ] || { echo "No @forevka/wordcanvas $range on npm yet. Once it is there, run this workflow by hand" >&2; exit 1; }
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
@@ -152,8 +156,15 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - run: |
           refs=$(git ls-remote --tags --refs "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" 'refs/tags/server-v*')
-          newest=$(printf '%s\n' "$refs" | sed 's|.*refs/tags/server-v||' | grep -xE '[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -1)
-          docker buildx imagetools create -t ghcr.io/forevka/wordcanvas-server:latest "ghcr.io/forevka/wordcanvas-server:$newest"
+          image=ghcr.io/forevka/wordcanvas-server
+          for version in $(printf '%s\n' "$refs" | sed 's|.*refs/tags/server-v||' | grep -xE '[0-9]+\.[0-9]+\.[0-9]+' | sort -rV); do
+            # A tag can be there before its image, or without one if its checks failed.
+            if answer=$(docker buildx imagetools inspect "$image:$version" 2>&1); then
+              docker buildx imagetools create -t "$image:latest" "$image:$version"; exit 0
+            fi
+            case $answer in *"not found"*) ;; *) echo "$answer" >&2; exit 1 ;; esac
+          done
+          echo "No released image found" >&2; exit 1
 
   # npm comes last, because a version there can't be replaced. Building is a job of its own: it
   # runs the code of many packages, which must not be able to publish.
