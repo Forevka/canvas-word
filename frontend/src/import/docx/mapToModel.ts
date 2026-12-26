@@ -359,8 +359,7 @@ export function createMapper(
             ? [bibliography(irBlock.all)]
             : [mapTable(irBlock, media, resolveLink)];
 
-      // Custom-field membership: an IR block in a field's result region stamps its
-      // fieldId onto every model block it produced (a paragraph may split).
+      // Custom-field membership of what doesn't say so itself. What does: see markRegions.
       if (irBlock.fieldId) for (const b of mapped) b.fieldId = irBlock.fieldId;
 
       // Block-level content-control ancestry: stamp every produced model block.
@@ -498,6 +497,7 @@ export function createMapper(
       for (; counted.count < runs.length; counted.count++) counted.length += runs[counted.count]!.text.length;
       return counted.length;
     };
+    const inResult = (x: IRInline): { fieldId?: string } => (x.fieldId !== undefined ? { fieldId: x.fieldId } : {});
     for (const inline of ir.inlines) {
       cut();
       switch (inline.kind) {
@@ -506,7 +506,7 @@ export function createMapper(
             warnings.add("soft-breaks", "Soft line breaks (Shift+Enter) became paragraph breaks.");
             // A soft break with nothing before it is an empty visual line ("a\n\nb").
             if (runs.length > 0) flushPara();
-            else blocks.push(paraOf([]));
+            else blocks.push({ ...paraOf([]), ...inResult(inline) });
           } else {
             // A page/column break flushes any preceding text but emits NO empty line
             // of its own — the pending break rides the NEXT emitted paragraph. Pushing
@@ -525,7 +525,7 @@ export function createMapper(
             flushPara();
             // An image can't carry a page/column break — give the break a carrier.
             if (pendingPageBreak || pendingColumnBreak) blocks.push(paraOf([]));
-            blocks.push(image);
+            blocks.push({ ...image, ...inResult(inline) });
             trailingBreak = false;
           }
           break;
@@ -542,7 +542,7 @@ export function createMapper(
           const { label, xml, alt } = inline;
           const align = style.align === "center" || style.align === "right" ? style.align : "left";
           const data: CarriedObject = { label, xml, parts, align, widthPx: round2(emuToPx(inline.widthEmu)), heightPx: round2(emuToPx(inline.heightEmu)), ...(alt ? { alt } : {}) };
-          blocks.push({ kind: "custom", id: id(), revision: 0, customType: CARRIED_OBJECT, data });
+          blocks.push({ kind: "custom", id: id(), revision: 0, customType: CARRIED_OBJECT, data, ...inResult(inline) });
           trailingBreak = false;
           break;
         }
@@ -552,7 +552,7 @@ export function createMapper(
             flushPara();
             // A shape can't carry a page/column break — give the break a carrier.
             if (pendingPageBreak || pendingColumnBreak) blocks.push(paraOf([]));
-            blocks.push(shape);
+            blocks.push({ ...shape, ...inResult(inline) });
             trailingBreak = false;
           }
           break;
@@ -570,7 +570,7 @@ export function createMapper(
           // Inline equation → a single-U+FFFC run with CharStyle.equation. Pass
           // the inline props (e.g. linkRelId/linkAnchor from a w:hyperlink) so a
           // hyperlinked equation keeps its link via mapRun's resolveLink.
-          const eqRun = mapRun("￼", resolver.run(ir.props.styleId, inline.props ?? {}), resolveLink);
+          const eqRun = mapRun("￼", resolver.run(ir.props.styleId, inline.props ?? {}), resolveLink, undefined, inline.fieldId);
           eqRun.style = { ...eqRun.style, equation: { root: inline.root, display: false } };
           runs.push(eqRun);
           trailingBreak = false;

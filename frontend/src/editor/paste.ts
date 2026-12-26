@@ -12,6 +12,7 @@ import {
   defaultListDefinition,
   defaultStylesheet,
   freshId,
+  isAddinField,
   isCollapsed,
   itemsOf,
   locateParagraph,
@@ -113,8 +114,17 @@ function withOwnFields(pasted: Pasted, { doc, shared }: EditorState, citations =
   const ids = new Map<string, string>();
   for (const [old, instruction] of Object.entries(pasted.fields)) {
     const spec = parseFieldSpec(parseFieldInstruction(instruction), DEFAULT_CHAR_STYLE);
-    if (!spec || (spec.type === "CITATION" && !citations)) continue;
     const id = freshId();
+    if (!spec && isAddinField({ id, instruction, name: "ADDIN", kind: "builtin" })) {
+      // What it holds besides stays behind in the document. EndNote's is nothing without that.
+      const here = doc.fields?.[old];
+      const data = here?.instruction === instruction ? here.data : undefined;
+      if (!data && /\{\s*ADDIN EN\.CITE\.DATA/i.test(instruction)) continue;
+      ids.set(old, id);
+      ops.push({ type: "setField", id, def: { id, instruction, name: "ADDIN", kind: "builtin", ...(data ? { data } : {}) } });
+      continue;
+    }
+    if (!spec || (spec.type === "CITATION" && !citations)) continue;
     ids.set(old, id);
     const def = spec.type === "CITATION"
       ? citationDef(id, itemsOf(spec).map((it) => ({ ...it, tag: tags.get(it.tag) ?? it.tag })), spec.lcid)

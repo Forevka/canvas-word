@@ -239,6 +239,7 @@ export function runImport(
   // Custom (non-built-in) fields captured during the body walk — their result
   // blocks already carry the matching fieldId (see mapToModel).
   if (Object.keys(fields).length > 0) doc.fields = fields;
+  markRegions(doc);
   if (Object.keys(sources.sources).length > 0) doc.sources = sources.sources;
   if (sources.settings) doc.citationSettings = sources.settings;
   settleReferences(doc);
@@ -261,6 +262,15 @@ export function runImport(
     mediaUrls: mediaStores.flatMap((s) => s.urls()),
     media: mediaRecords,
   };
+}
+
+/** A paragraph with a part of a field of blocks is one of those blocks. */
+function markRegions(doc: Document): void {
+  if (!Object.values(doc.fields ?? {}).some((f) => f.kind === "custom")) return;
+  for (const p of paragraphsOf(doc)) {
+    const id = p.runs.find((r) => r.style.fieldId !== undefined && doc.fields?.[r.style.fieldId]?.kind === "custom")?.style.fieldId;
+    if (id !== undefined) p.fieldId = id;
+  }
 }
 
 /** Cross-references as Word leaves them. It doesn't look at them before it is asked to

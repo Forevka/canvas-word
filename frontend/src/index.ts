@@ -13,7 +13,7 @@ import type { ResolvedBehavior, ResolvedTheme } from "./config";
 import { INDENT_STEP_PX, ZOOM_STEP } from "./uiConstants";
 import { adoptDocument, applyEdit, completeOp, definitionOps, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op } from "@cw/shared";
 import { bandParagraphIds, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, headingLevels, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
-import { displayDocument, isBibliography, isDerivedField, isHiddenBookmark, sourcesOf, type BibliographyData } from "@cw/shared";
+import { displayDocument, isBibliography, isDerivedField, isHiddenBookmark, isHostField, sourcesOf, type BibliographyData } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
 import { createLayoutEngine, type LayoutEngine } from "./layout/engine";
 import {
@@ -3734,6 +3734,8 @@ export function createEditor(
     // Field — regenerate a TOC (Word's F9) or refresh a custom field from the host
     // via the resolveField hook (parse its OOXML, splice in as the new result).
     const field = focus ? fieldAtBlock(doc, focus.blockId) : null;
+    const within = focus ? fieldAtPosition(doc, focus) : null;
+    const resolvable = [within ? doc.fields?.[within] : undefined, field?.kind === "custom" ? field.def : undefined].find((def) => def && !def.spec && isHostField(def.instruction));
     if (field?.kind === "toc" && field.tocId !== undefined) {
       const { tocId } = field;
       entries.push(
@@ -3753,8 +3755,8 @@ export function createEditor(
           }),
         ),
       );
-    } else if (field?.kind === "custom") {
-      const def = field.def;
+    } else if (resolvable) {
+      const def = resolvable;
       const resolve = options.resolveField;
       entries.push(
         sep,

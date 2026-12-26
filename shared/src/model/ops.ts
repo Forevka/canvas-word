@@ -24,6 +24,7 @@ import type {
   TableRow,
   Watermark,
 } from "./document";
+import { isForeignField } from "../fields";
 import { own } from "../citations/clean";
 import { BAND_CONTAINERS } from "./document";
 import type { MathEquation } from "./math";
@@ -339,11 +340,15 @@ function fallbackStyle(runs: Run[], offset: number): CharStyle {
   return styleAtRuns(runs, offset) ?? { ...DEFAULT_CHAR_STYLE };
 }
 
+/** Text of these is written anew by the program the field belongs to, or by us. */
+const isCited = (doc: Document, id: string | undefined): boolean =>
+  id !== undefined && (doc.fields?.[id]?.spec?.type === "CITATION" || isForeignField(doc.fields?.[id]));
+
 /** The style for text typed at the edge of a citation, which must not become part of it. */
 function besideCitation(doc: Document, runs: Run[], offset: number, given: CharStyle | undefined): CharStyle | undefined {
   const style = given ?? styleAtRuns(runs, offset);
   const id = style?.fieldId;
-  if (!style || id === undefined || doc.fields?.[id]?.spec?.type !== "CITATION") return given;
+  if (!style || !isCited(doc, id)) return given;
   if (offset > 0 && styleOfCharAt(runs, offset - 1)?.fieldId === id && styleOfCharAt(runs, offset)?.fieldId === id) return given;
   const { fieldId: _, ...beside } = style;
   return beside;
@@ -352,7 +357,7 @@ function besideCitation(doc: Document, runs: Run[], offset: number, given: CharS
 /** A restyle doesn't make text part of a citation: an editor that doesn't know `besideCitation`
  *  writes back what was typed beside one as if it were. */
 function restyled(doc: Document, was: Run[], now: Run[]): Run[] {
-  const cited = (r: Run): string | undefined => (r.style.fieldId !== undefined && doc.fields?.[r.style.fieldId]?.spec?.type === "CITATION" ? r.style.fieldId : undefined);
+  const cited = (r: Run): string | undefined => (isCited(doc, r.style.fieldId) ? r.style.fieldId : undefined);
   if (!now.some(cited) || textOfRuns(was) !== textOfRuns(now)) return now;
   const before = new Set(was.map(cited));
   const out: Run[] = [];

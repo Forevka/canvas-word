@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   acceptSuggestion, applyOp, applyOps, blankDocument, blockById, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, definitionOps, displayDocument, emptyReview, paragraphsOf, resolveSections, textOfRuns, withoutLeftovers,
-  type Block, type CitationItem, type CitationStyleId, type Document, type Op, type Paragraph, type Run, type Source,
+  type Block, type CitationItem, type CitationStyleId, type Document, type FieldDef, type Op, type Paragraph, type Run, type Source,
 } from "@cw/shared";
 import { rangeToClipboard } from "../input/clipboard";
 import { readPasted } from "../input/pasteHtml";
@@ -314,6 +314,26 @@ describe("copying citations", () => {
     const other = new Bench([para("q", "Cited "), para("r", "")], ["A"]);
     other.at("q", 6).run(insertCitationCmd(cites("A"))).at("r", 0).run(insertPasted(all.pasted));
     expect(other.shown.slice(0, 5)).toEqual(["Cited [1]", "Text[2]", "References", "[1]\tA. A, On A, 2020.", "[2]\tA. B, On B, 2020."]);
+  });
+
+  it("copies the citations of other programs, each as a field of its own", () => {
+    const def = (id: string, instruction: string, data?: string[]): FieldDef => ({ id, instruction, name: "ADDIN", kind: "builtin", ...(data ? { data } : {}) });
+    const fields = { z: def("z", ' ADDIN ZOTERO_ITEM CSL_CITATION {"citationID":"a|<b>"} '), e: def("e", " ADDIN EN.CITE { ADDIN EN.CITE.DATA }", ["AA==", "BB=="]), d: def("d", " DDEAUTO cmd ") };
+    const cited = (id: string, text: string): Run => ({ text, style: { ...DEFAULT_CHAR_STYLE, fieldId: id } });
+    const bench = (): Bench => new Bench([{ ...para("p", ""), runs: [run("See "), cited("z", "(Ray)"), run(" and "), cited("e", "(Sun)"), cited("d", "!")] }, para("q", "")], [], "apa", { fields });
+    const b = bench();
+    const all = copy(b, 0, 20);
+    b.at("q", 0).run(insertPasted(all.pasted));
+    const pasted = (doc: Document): (FieldDef | undefined)[] => (doc.blocks[1] as Paragraph).runs.filter((r) => r.style.fieldId).map((r) => doc.fields![r.style.fieldId!]);
+    expect(b.shown[1]).toBe("See (Ray) and (Sun)!");
+    const [z, e, ...more] = pasted(b.state.doc);
+    expect(more).toEqual([]);
+    expect([z, e]).toEqual([{ ...fields.z, id: z!.id }, { ...fields.e, id: e!.id }]);
+    expect([z!.id, e!.id]).not.toContain("z");
+    // What EndNote keeps besides doesn't come along, and without it the field would be nothing.
+    const other = new Bench([para("p", ""), para("q", "")], []);
+    other.at("q", 0).run(insertPasted(all.pasted));
+    expect(pasted(other.state.doc).map((f) => f!.instruction)).toEqual([fields.z.instruction]);
   });
 
   it("takes nothing from a clipboard that isn't a source", () => {

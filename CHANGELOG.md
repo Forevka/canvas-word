@@ -119,6 +119,13 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
   columns, borders, line and page numbers, headers and footers. Until now many were merged with the last one, so a
   portrait page could turn landscape and a section break could become a page break or disappear. A report made of many
   sections may have other page breaks than before: each section starts its page, as in Word.
+- **Citations of Zotero, Mendeley and EndNote stay as they are**, also in notes, tables, text boxes and headers. Until now
+  a paragraph kept only one of them, notes none, and the saved field went around the whole paragraph, so the next refresh in
+  Word replaced the text there. They can be moved and copied, and are deleted as one piece. In a document that an earlier
+  version stored, such a field is written only if its code says which words it was, and otherwise left out: cite again there.
+  What EndNote and Mendeley Cite keep in the file besides is kept too. A field of yours (`resolveField`) within a sentence
+  can be updated now, and the sentence stays.
+- **Word's own list of sources** keeps its placeholders and a style that the editor doesn't have, which is shown as APA here.
 - `# ` at the start of a line no longer makes a heading unless it is turned on in Settings or `behavior.autoformat`.
 - Enter at the end of a heading, title or caption goes on with normal text.
 - The **command palette** opens with Ctrl+Shift+P or Alt+Q: Ctrl+K is for links now.
