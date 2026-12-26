@@ -7,7 +7,7 @@
 
 import { carry, CARRY, carrySection, xmlOf } from "./carry";
 import type { CharStyle, FieldDef, FieldSpec, ShapePath, ShapePathSegment } from "@cw/shared";
-import { evaluateIf, isCustomFieldInstruction, mergeFieldLabel, NESTED_MERGE_FIELD, pageToken, parseFieldInstruction, parseFieldSpec, textOfRuns } from "@cw/shared";
+import { evaluateIf, isCustomFieldInstruction, mergeFieldLabel, pageToken, parseFieldInstruction, parseFieldSpec, splitMergeFields, textOfRuns } from "@cw/shared";
 import { ImportError, WarningSink } from "./types";
 import type {
   BookmarkMarker,
@@ -357,6 +357,8 @@ interface FieldState {
    *  result we keep (DATE/TIME/IF): the field id stamped on those result runs so
    *  they import as an editable field object. */
   resultFieldId?: string | undefined;
+  /** Where its result begins. */
+  resultStart?: number;
 }
 
 /** Built-in inline fields the editor models as field objects (PAGE/NUMPAGES emit a
@@ -451,8 +453,9 @@ function walkInlines(nodes: XmlNode[], out: IRInline[], ctx: ParseCtx, field: Fi
         if (ctx.trackFields && ctx.fieldTrack.openToc === null && isToc(instr)) ctx.fieldTrack.markToc = { instruction: instr };
         const outer = field.resultFieldId;
         if (merge ?? inline) field.resultFieldId = merge ?? inline!.id;
+        const start = out.length;
         walkInlines(children(node), out, ctx, field); // cached result runs
-        if (merge) showMergeField(merge, out, firstRunProps(node), ctx);
+        if (merge) showMergeField(merge, out, start, firstRunProps(node), ctx);
         field.resultFieldId = outer;
         break;
       }
@@ -637,7 +640,7 @@ function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState)
 function mergeField(instruction: string, ctx: ParseCtx): string | undefined {
   const parsed = parseFieldInstruction(instruction);
   const composed = parsed.name === "ADDRESSBLOCK" || parsed.name === "GREETINGLINE";
-  if (!composed && parsed.name !== "MERGEFIELD" && (parsed.name !== "IF" || instruction.search(NESTED_MERGE_FIELD) < 0)) return undefined;
+  if (!composed && parsed.name !== "MERGEFIELD" && (parsed.name !== "IF" || splitMergeFields(instruction).length < 2)) return undefined;
   const spec = parseFieldSpec(parsed, FIELD_SPEC_STYLE);
   if (!composed && !spec) return undefined;
   const id = `field${ctx.fieldTrack.next.n++}`;
@@ -646,9 +649,9 @@ function mergeField(instruction: string, ctx: ParseCtx): string | undefined {
 }
 
 /** A merge field, or a condition with one, that shows nothing yet shows its name. */
-function showMergeField(id: string, out: IRInline[], props: IRRunProps, ctx: ParseCtx): void {
+function showMergeField(id: string, out: IRInline[], start: number, props: IRRunProps, ctx: ParseCtx): void {
   const { spec } = ctx.fieldTrack.registry[id]!;
-  if (!spec || out.some((x) => x.kind === "run" && x.fieldId === id && x.text)) return;
+  if (!spec || out.slice(start).some((x) => x.kind === "run" && x.fieldId === id && x.text)) return;
   const text = spec.type === "MERGEFIELD" ? mergeFieldLabel(spec.name) : spec.type === "IF" ? textOfRuns(evaluateIf(spec)) : "";
   if (text) out.push({ kind: "run", text, props, fieldId: id });
 }
@@ -710,6 +713,7 @@ function handleFldChar(
         break;
       }
       field.separated = true;
+      field.resultStart = out.length;
       field.suppressResult = false;
       field.resultFieldId = mergeField(field.instr, ctx);
       if (field.resultFieldId) break;
@@ -753,7 +757,7 @@ function handleFldChar(
       }
       if (field.depth === 0) {
         const merge = field.separated ? field.resultFieldId : mergeField(field.instr, ctx);
-        if (merge) showMergeField(merge, out, runProps, ctx);
+        if (merge) showMergeField(merge, out, field.separated ? field.resultStart! : out.length, runProps, ctx);
         // Field without a "separate" (no cached result): emit the token now.
         if (!field.suppressResult) {
           const token = ctx.fieldTokens ? fieldToken(field.instr, ctx) : undefined;
@@ -1641,11 +1645,14 @@ function parseTable(tbl: XmlNode, ctx: ParseCtx): IRTable {
   return table;
 }
 
+/** Word's tables have at most 63 columns. A file can say anything, and gets a cell for each. */
+const MAX_SPAN = 1000;
+
 /** Cell content is a full block story (paragraphs, images, nested tables) —
  *  same walk as the body. */
 function parseCell(tc: XmlNode, ctx: ParseCtx): IRTableCell {
   const tcPr = el(tc, "w:tcPr");
-  const gridSpan = (tcPr && numAttr(el(tcPr, "w:gridSpan"), "w:val")) ?? 1;
+  const gridSpan = Math.min((tcPr && numAttr(el(tcPr, "w:gridSpan"), "w:val")) ?? 1, MAX_SPAN);
   const vMerge = tcPr && el(tcPr, "w:vMerge");
   const vMergeContinue = !!vMerge && (attr(vMerge, "w:val") ?? "continue") === "continue";
 

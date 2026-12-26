@@ -2,7 +2,7 @@
 // gets a letter. It is kept here and nowhere else: these are people's names and addresses,
 // and in the document they would go to everybody who can open it.
 
-import { decodeText, guessEncoding, parseDelimited, toRecipients, type Recipients, type TextEncoding } from "@cw/shared";
+import { decodeText, guessEncoding, MAX_RECIPIENT_FIELDS, parseDelimited, toRecipients, type Recipients, type TextEncoding } from "@cw/shared";
 
 export interface RecipientList extends Recipients {
   /** Whether the row with the same number gets a letter. */
@@ -44,8 +44,9 @@ export function tidy(list: RecipientList): RecipientList | undefined {
 }
 
 /** Puts copied cells into the table, from this cell on. */
-export function pasteCells(list: RecipientList, cells: string[][], row: number, column: number): void {
-  const width = Math.max(list.fields.length, column + Math.max(0, ...cells.map((c) => c.length)));
+export function pasteCells(list: RecipientList, copied: string[][], row: number, column: number): void {
+  const cells = copied.map((line) => line.slice(0, Math.max(0, MAX_RECIPIENT_FIELDS - column)));
+  const width = cells.reduce((most, line) => Math.max(most, column + line.length), list.fields.length);
   while (list.fields.length < width) list.fields.push("");
   while (list.rows.length < row + cells.length) {
     list.rows.push([]);

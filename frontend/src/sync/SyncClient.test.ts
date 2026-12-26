@@ -1,6 +1,6 @@
 // The connection state machine, against a scripted socket and a fake clock. Whether
 // collaborators converge is tested with real ones: backend/integration.
-import { PROTOCOL_VERSION, WS_CLOSE, type Change, type Document, type Op, type Paragraph, type ReviewLayer } from "@cw/shared";
+import { emptyReview, PROTOCOL_VERSION, WS_CLOSE, type Change, type CommentThread, type Document, type Op, type Paragraph, type ReviewLayer, type ReviewOp } from "@cw/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { onlineBadge } from "./onlineBadge";
 import { SyncClient, type ConnectionStatus, type SyncClientOptions, type SyncEditor } from "./SyncClient";
@@ -230,6 +230,37 @@ describe("being refused", () => {
     ws.deliver({ type: "error", code: 403, message: "no", changeId: (ws.of("submit")[0]!.change as Change).id });
     expect(client.status()).toEqual({ state: "failed", pending: 1 });
     expect(refused).toEqual([403]);
+  });
+
+  it("hands back a refused comment and restores the overlay, while everything else goes on", async () => {
+    const thread = (id: string): CommentThread => ({ id, anchor: { start: { blockId: "p", offset: 0 }, end: { blockId: "p", offset: 2 } }, status: "open", comments: [] });
+    const seeded: ReviewLayer[] = [];
+    const handed: Array<ReviewOp | undefined> = [];
+    const fetchReview = vi.fn(async () => ({ layer: { ...emptyReview("d"), threads: [thread("theirs")] }, version: 0 }));
+    start({ fetchReview, onRefused: (_code, _message, op) => handed.push(op) }, { seedReview: (layer) => seeded.push(layer) });
+    const ws = await admit();
+    const refusedOp: ReviewOp = { type: "addThread", t: thread("refused") };
+    client.localReviewOp(refusedOp);
+    client.localReviewOp({ type: "addThread", t: thread("other") });
+    client.localEdit([type("x")]);
+    expect(client.status().pending).toBe(3);
+    const idOf = (n: number): string => (ws.of("review")[n]!.review as { id: string }).id;
+    ws.deliver({ type: "error", code: 429, message: "too many", reviewId: idOf(0) });
+    expect(client.status()).toEqual({ state: "online", pending: 2 });
+    expect(handed).toEqual([refusedOp]);
+    await tick();
+    expect(seeded.at(-1)!.threads.map((t) => t.id)).toEqual(["theirs", "other"]);
+    ws.deliver({ type: "reviewAck", reviewId: idOf(1) });
+    ws.deliver({ type: "change", change: { ...(ws.of("submit")[0]!.change as Change), seq: 0 } });
+    expect(client.status()).toEqual({ state: "online", pending: 0 });
+    // A later comment on it is not held up, and a new connection sends nothing again.
+    client.localReviewOp({ type: "addThread", t: thread("later") });
+    ws.deliver({ type: "reviewAck", reviewId: idOf(2) });
+    ws.close(1006);
+    await vi.advanceTimersByTimeAsync(1_000);
+    const next = await admit({ head: 1 });
+    expect(next.of("review")).toEqual([]);
+    expect(next.of("submit")).toEqual([]);
   });
 
   it("states its version, and stops if it is too old for the server", async () => {

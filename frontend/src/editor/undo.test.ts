@@ -97,4 +97,22 @@ describe("undo next to collaborators", () => {
     const ops = [ins(0, "a"), del(0, 1)];
     expect(transformBoth(ops, [], "right")).toEqual([ops, []]);
   });
+
+  it("forgets a comment that the server refused, and passes on what others did since", () => {
+    const e = new Editor();
+    const comment = (id: string) => {
+      const entry = { ops: [], inverseOps: [], reviewOps: [{ type: "removeThread", id } as const], reviewInverses: [], selectionBefore: null, selectionAfter: null, origin: "command" as const, time: (e.time += 5000) };
+      e.undoMgr.record(entry);
+    };
+    e.edit(ins(3, "!"));
+    comment("a");
+    comment("refused");
+    e.remote(ins(0, "them "));
+    e.undoMgr.forget({ type: "removeThread", id: "refused" });
+    expect(e.undoMgr.popUndo()!.reviewOps).toEqual([{ type: "removeThread", id: "a" }]);
+    e.undoMgr.forget({ type: "removeThread", id: "a" }); // undone before the answer came
+    expect(e.undoMgr.canRedo).toBe(false);
+    e.undo();
+    expect(e.text()).toBe("them abc|xyz");
+  });
 });

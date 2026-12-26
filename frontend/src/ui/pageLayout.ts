@@ -39,6 +39,8 @@ export interface PageLayoutOptions {
   editor: PageLayoutEditor;
   /** Open at the columns, applying to the selected text when there is any. */
   columns?: boolean;
+  /** The server is too old to know the format of page numbers, and would lose it. */
+  oldServer?: boolean;
   onClose?: () => void;
 }
 
@@ -365,6 +367,7 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
   formatSel.setAttribute("aria-label", "Page number format");
   for (const f of NUM_FMTS) formatSel.append(option(f.value, f.label));
   formatSel.value = draft.pageNumberFormat ?? "arabic";
+  formatSel.disabled = opts.oldServer === true;
   formatSel.addEventListener("change", () => { draft.pageNumberFormat = formatSel.value === "arabic" ? null : (formatSel.value as PageNumFmt); });
   const sec = editor.getDocument().section;
   const firstCheck = checkbox("Different first page");

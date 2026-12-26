@@ -33,6 +33,10 @@ const moveSelection = (sel: DocSelection | null, past: Op[]): DocSelection | nul
     ? { ...sel, anchor: mapPositionThrough(sel.anchor, past), focus: mapPositionThrough(sel.focus, past) }
     : sel;
 
+/** What an op does to which record; anchors move, so ops can't be compared as they are. */
+const recordOf = (op: ReviewOp): string =>
+  `${op.type} ${"t" in op ? op.t.id : "s" in op ? op.s.id : "c" in op ? op.c.id : "commentId" in op ? op.commentId : "threadId" in op ? op.threadId : op.id}`;
+
 const COALESCE_MS = 1000;
 
 export class UndoManager {
@@ -86,6 +90,19 @@ export class UndoManager {
     }
     this.closeRun();
     this.undoStack.push(entry);
+  }
+
+  /** The server refused this comment or its like: there is nothing to undo or do again. */
+  forget(op: ReviewOp): void {
+    this.closeRun();
+    const what = recordOf(op);
+    for (const stack of [this.undoStack, this.redoStack]) {
+      const at = stack.map((e) => e.ops.length === 0 && e.reviewOps?.length === 1 && recordOf(e.reviewOps[0]!) === what).lastIndexOf(true);
+      if (at < 0) continue;
+      const [{ foreign = [] }] = stack.splice(at, 1) as [UndoEntry];
+      const below = stack[at - 1];
+      if (below) below.foreign = [...(below.foreign ?? []), ...foreign];
+    }
   }
 
   /** A collaborator's edit was applied. Entries hold ops for the document as it was;

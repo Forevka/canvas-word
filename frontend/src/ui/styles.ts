@@ -592,6 +592,8 @@ const CSS = `
 /* inline reply editor inside a thread */
 .cw-reply-box { display: none; gap: 8px; margin-top: 8px; }
 .cw-reply-box.open { display: flex; }
+.cw-draft-why { color: #b3261e; font-size: 12px; line-height: 1.4; margin-top: 6px; }
+.cw-comment-bubble .cw-draft-why { margin-top: 0; }
 
 /* ===== Comment composer bubble (Google-Docs style, floats by selection) === */
 .cw-comment-bubble {

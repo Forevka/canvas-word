@@ -16,6 +16,20 @@ import { createHost } from "../../examples/embed-auth/server.mjs";
 
 const { chromium } = createRequire(new URL("../../frontend/package.json", import.meta.url))("playwright") as typeof import("playwright");
 const secret = "x".repeat(32);
+/** Why the server refuses what one person sends, such as a limit that a host has set. */
+const refusals: { review?: { by: string; why: string } | undefined; change?: { by: string; why: string } | undefined } = {};
+const { appendReviewOp, appendChange } = MemoryChangeStore.prototype;
+const refuse = (what: { by: string; why: string } | undefined, by: string | undefined): void => {
+  if (what?.by === by && what) throw Object.assign(new Error(what.why), { statusCode: 429 });
+};
+MemoryChangeStore.prototype.appendReviewOp = async function (docId, env) {
+  refuse(refusals.review, env.author?.id);
+  return appendReviewOp.call(this, docId, env);
+};
+MemoryChangeStore.prototype.appendChange = async function (docId, change) {
+  refuse(refusals.change, change.userId);
+  return appendChange.call(this, docId, change);
+};
 const store = new MemoryChangeStore();
 let port = 0;
 const serve = async () => {
@@ -257,6 +271,121 @@ try {
     await vi.context().close();
   });
 
+  type Thread = { id: string; status: string; anchor: { end: { offset: number } }; comments: Array<{ body: Array<{ text: string }> }> };
+  const threads = (p: Page): Promise<Thread[]> => p.evaluate(async () => (await (window as any).editor.getReview()).threads);
+  const said = async (p: Page): Promise<string[]> => (await threads(p)).flatMap((t) => t.comments.map((c) => c.body.map((r) => r.text).join("")));
+  const pending = async (p: Page): Promise<unknown> => (await events(p)).filter((e) => e.event === "connectionChanged").at(-1);
+  const kept = (p: Page, s: string) => p.locator('[role="status"]', { hasText: s }).filter({ has: p.getByRole("button", { name: "Copy text" }) });
+
+  await step("a comment that is refused comes back as a draft, and can be sent again", async () => {
+    rights.get(docId)!["bob"] = "comment";
+    const bob = await open("bob", docId);
+    const before = await said(ada);
+    refusals.review = { by: "bob", why: "too many comments today" };
+    await comment(bob, "Is this right?");
+    const bubble = bob.locator(".cw-comment-bubble");
+    await until("the draft", async () => /too many comments today/.test(await bubble.innerText().catch(() => "")));
+    assert.equal(await bubble.locator("textarea").inputValue(), "Is this right?");
+    await until("no comment that nobody else has", async () => (await said(bob)).join() === before.join());
+    assert.deepEqual(await pending(bob), { event: "connectionChanged", state: "online", pending: 0 });
+    // The text it is about moves on; the draft goes with it.
+    const end = await bob.evaluate(async () => {
+      const { anchor, focus } = await (window as any).editor.getSelection();
+      return Math.max(anchor.offset, focus.offset) as number;
+    });
+    await clickText(ada);
+    await ada.keyboard.press("Home");
+    await ada.keyboard.type("NEW ");
+    await until("ada's edit", async () => (await text(bob)).includes("NEW "));
+    refusals.review = undefined;
+    await bubble.getByRole("button", { name: "Comment" }).click();
+    await until("it at the other end, once", async () => (await said(ada)).join() === [...before, "Is this right?"].join());
+    assert.equal((await threads(ada)).at(-1)!.anchor.end.offset, end + "NEW ".length);
+
+    // The same for a reply, though the pane is drawn anew when somebody else comments.
+    refusals.review = { by: "bob", why: "too many comments today" };
+    const mine = (await threads(bob)).at(-1)!.id;
+    await bob.evaluate((id) => (window as any).editor.replyToComment(id, [{ text: "And this?", style: {} }]), mine);
+    const reply = bob.locator(".cw-reply-box.open textarea");
+    await until("the reply in its box", async () => (await reply.count()) === 1 && (await reply.inputValue()) === "And this?");
+    assert.match(await bob.locator(".cw-thread", { has: reply }).innerText(), /Not saved: too many comments today/);
+    assert.equal((await bob.locator(".cw-toolbar").boundingBox())!.x, 0, "opening the pane pushed the editor aside");
+    await reply.focus();
+    await reply.press("End");
+    await bob.keyboard.type(" Or");
+    await ada.evaluate((id) => (window as any).editor.replyToComment(id, [{ text: "Yes", style: {} }]), mine);
+    await until("ada's reply", async () => (await said(bob)).includes("Yes"));
+    await bob.keyboard.type(" that?");
+    assert.equal(await reply.inputValue(), "And this? Or that?");
+    refusals.review = undefined;
+    await bob.locator(".cw-reply-box.open button").click();
+    await until("the reply at the other end", async () => (await said(ada)).includes("And this? Or that?"));
+    assert(!(await said(ada)).includes("And this?"));
+    assert.equal(await bob.locator(".cw-reply-box.open").count(), 0);
+
+    // An answer that is refused is not shown as given.
+    refusals.review = { by: "bob", why: "too many comments today" };
+    await bob.evaluate((id) => (window as any).editor.resolveThread(id), mine);
+    await until("the thread open again", async () => (await threads(bob)).find((t) => t.id === mine)!.status === "open");
+    refusals.review = undefined;
+    await bob.context().close();
+  });
+
+  await step("what was written is kept when somebody may not comment any more", async () => {
+    const bob = await open("bob", docId);
+    const before = await said(ada);
+    await until("the comments", async () => (await said(bob)).join() === before.join());
+    const thread = (await threads(bob))[0]!.id;
+    await app.close();
+    await until("the lost connection", async () => /Reconnecting|Offline/.test(await badge(bob)));
+    await comment(bob, "Written on the train");
+    await bob.evaluate((id) => (window as any).editor.replyToComment(id, [{ text: "A reply, too", style: {} }]), thread);
+    await comment(bob, "Not even sent");
+    rights.get(docId)!["bob"] = "read";
+    await new Promise((r) => setTimeout(r, TOKEN_SECONDS * 1000)); // what bob holds still lets them comment
+    app = await serve();
+    for (const s of ["Written on the train", "A reply, too", "Not even sent"]) await until(`"${s}" in a message`, () => kept(bob, s).isVisible(), 40_000);
+    await until("the comments that the others see", async () => (await said(bob)).join() === before.join());
+    assert.deepEqual(await said(ada), before);
+    await bob.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    await kept(bob, "Written on the train").getByRole("button", { name: "Copy text" }).click();
+    await until("the copy", async () => (await bob.evaluate(() => navigator.clipboard.readText())) === "Written on the train");
+    await new Promise((r) => setTimeout(r, 9_000)); // longer than an ordinary message stays
+    assert(await kept(bob, "A reply, too").isVisible());
+    await kept(bob, "A reply, too").getByRole("button", { name: "Close" }).click();
+    assert.equal(await kept(bob, "A reply, too").count(), 0);
+    await bob.context().close();
+    rights.get(docId)!["bob"] = "comment";
+  });
+
+  await step("an edit that is refused ends the connection, and stays in the document for a copy", async () => {
+    const page = await open("cy", docId);
+    const before = await text(ada);
+    refusals.change = { by: "cy", why: "the document is too large" };
+    await type(page, " CY-TOO-MUCH");
+    const notice = page.locator('[role="status"]', { hasText: "the document is too large" });
+    await until("the message", () => notice.isVisible());
+    assert.match(await notice.innerText(), /no longer connected.*Download a copy/);
+    const last = (await pending(page)) as { state: string; pending: number };
+    assert.equal(last.state, "failed");
+    assert(last.pending > 0, "the host can't tell that something is unsaved");
+    const shown = await text(page);
+    assert(shown.includes(" CY"), "the refused text is gone");
+    await type(page, "NOPE");
+    assert.equal(await text(page), shown);
+    const saved = await page.evaluate(async () => {
+      const { editor } = window as any;
+      await editor.openDocx(await (await editor.exportDocx()).arrayBuffer());
+      return (await editor.whenReady()).getDocument().blocks.map((b: any) => (b.runs ?? []).map((r: any) => r.text).join("")).join("\n");
+    });
+    assert(saved.includes(shown.split("\n").at(-1)!), "the copy lacks what was refused");
+    await new Promise((r) => setTimeout(r, 9_000));
+    assert(await notice.isVisible(), "the message went away by itself");
+    assert.equal(await text(ada), before);
+    refusals.change = undefined;
+    await page.context().close();
+  });
+
   await step("an editor destroyed while its token is pending leaves nothing behind", async () => {
     const page = await open("eve");
     const left = await page.evaluate(async () => {
@@ -359,8 +488,8 @@ try {
     const seen = (await events(ada)).filter((e) => e.event === "authError");
     assert.deepEqual(seen, []);
     const states = (await events(ada)).filter((e) => e.event === "connectionChanged").map((e) => e.state);
-    // One planned restart: a lapse would show as more reconnects.
-    assert.equal(states.filter((s, i) => s === "reconnecting" && states[i - 1] !== "reconnecting" && states[i - 1] !== "offline").length, 1);
+    // Two planned restarts: a lapse would show as more reconnects.
+    assert.equal(states.filter((s, i) => s === "reconnecting" && states[i - 1] !== "reconnecting" && states[i - 1] !== "offline").length, 2);
   });
 
   assert.deepEqual(errors, []);

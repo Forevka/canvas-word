@@ -12,7 +12,7 @@
 // verbatim instruction stays the export source of truth (unknown switches survive).
 
 import type { CharStyle, FieldSpec, IfOp, PageNumFmt, RefShow, Run } from "./model/document";
-import { NESTED_MERGE_FIELD, parseFieldInstruction, type ParsedFieldInstruction } from "./fields";
+import { parseFieldInstruction, splitMergeFields, type ParsedFieldInstruction } from "./fields";
 import { wordFieldName } from "./mailMerge/recipients";
 import { isDerivedField } from "./references";
 import { textOfRuns } from "./model/text";
@@ -134,7 +134,7 @@ export const mergeFieldLabel = (name: string): string => `«${name.replace(/_/g,
 
 /** An IF whose nested merge fields say what `valueOf` gives for their instruction. */
 export function withMergeValues(spec: Extract<FieldSpec, { type: "IF" }>, valueOf: (field: ParsedFieldInstruction) => string): Extract<FieldSpec, { type: "IF" }> {
-  const fill = (text: string): string => text.replace(NESTED_MERGE_FIELD, (_, field: string) => valueOf(parseFieldInstruction(field)));
+  const fill = (text: string): string => splitMergeFields(text).map((part, i) => (i % 2 ? valueOf(parseFieldInstruction(part)) : part)).join("");
   const runs = (rs: Run[]): Run[] => rs.map((r) => ({ ...r, text: fill(r.text) }));
   return { ...spec, operandA: fill(spec.operandA), operandB: fill(spec.operandB), trueRuns: runs(spec.trueRuns), falseRuns: runs(spec.falseRuns) };
 }

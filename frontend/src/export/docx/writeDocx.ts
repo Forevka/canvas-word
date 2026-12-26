@@ -6,7 +6,7 @@ import { strToU8, zipSync, type Zippable } from "fflate";
 import { fullPageToken, isCaptionStyle, isMergeField, resolveReferences, textOfRuns, withPageNumbers, type Block, type Document } from "@cw/shared";
 import type { ExportResult, ImageBytes } from "../types";
 import { WarningSink } from "../warnings";
-import { watermarkSize } from "../../layout/watermark";
+import { soundWatermark, watermarkSize } from "../../layout/watermark";
 import { watermarkRunXml } from "./watermarkXml";
 import { buildDocumentXml, type AddBandPart, type ExportBookmarkMark, type PartCtx } from "./documentXml";
 import { contentTypesXml, CT } from "./contentTypes";
@@ -143,8 +143,9 @@ export function writeDocx(
   let bandCounter = 0;
   const imageTypes = new Map<string, string>();
   const bandIds = new Map<string, Map<Block[], string>>();
+  const mark = doc.watermark && soundWatermark(doc.watermark);
   const addBand: AddBandPart = (blocks, kind, watermarked) => {
-    const key = kind + (watermarked && doc.watermark?.kind === "text" ? JSON.stringify(watermarkSize(doc.watermark, watermarked)) : !!watermarked);
+    const key = kind + (watermarked && mark?.kind === "text" ? JSON.stringify(watermarkSize(mark, watermarked)) : !!watermarked);
     const known = bandIds.get(key) ?? new Map<Block[], string>();
     bandIds.set(key, known);
     const id = known.get(blocks) ?? newBand(blocks, kind, watermarked);
@@ -171,10 +172,10 @@ export function writeDocx(
       fieldTokens: true, // {page}/{pages} -> live PAGE/NUMPAGES fields in bands
     };
     let watermark: string | undefined;
-    if (watermarked && doc.watermark) {
-      const target = doc.watermark.kind === "picture" ? bandMedia.resolve(doc.watermark.src) : null;
-      if (doc.watermark.kind === "picture" && !target) warnings.warn("image-unresolved", doc.watermark.src);
-      else watermark = watermarkRunXml(doc.watermark, watermarked, idx, target ? bandRels.add(REL.image, target) : undefined);
+    if (watermarked && mark) {
+      const target = mark.kind === "picture" ? bandMedia.resolve(mark.src) : null;
+      if (mark.kind === "picture" && !target) warnings.warn("image-unresolved", mark.src);
+      else watermark = watermarkRunXml(mark, watermarked, idx, target ? bandRels.add(REL.image, target) : undefined);
     }
     parts[`word/${file}`] = headerFooterXml(blocks, kind, bandCtx, watermark);
     overrides.push([`/word/${file}`, kind === "header" ? CT.header : CT.footer]);

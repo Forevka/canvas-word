@@ -6,6 +6,58 @@
 
 import type { Document, SectionBreakType, SectionPatch, SectionProps } from "./document";
 import { BAND_CONTAINERS } from "./document";
+import { PAGE_NUMBER_FORMATS } from "./lists";
+
+/** As many columns as Word allows. */
+const MAX_COLUMNS = 45;
+/** Larger than any sheet of paper, and what a PDF can hold. */
+const MAX_PAGE_PX = 19200;
+const MAX_NUMBER = 2 ** 31 - 1;
+
+/** `v` between two bounds, or `other` if it is no number at all. */
+export const bounded = (v: unknown, low: number, high: number, other: number): number =>
+  typeof v === "number" && !Number.isNaN(v) ? Math.min(high, Math.max(low, v)) : other;
+
+/** The section with numbers that can be laid out and written. A file or somebody else's
+ *  change may say anything, such as a billion columns. */
+export function soundSection(s: SectionProps): SectionProps {
+  const width = bounded(s.pageWidthPx, 1, MAX_PAGE_PX, 816);
+  const height = bounded(s.pageHeightPx, 1, MAX_PAGE_PX, 1056);
+  const { top, right, bottom, left } = s.marginPx;
+  const out: SectionProps = {
+    ...s,
+    pageWidthPx: width,
+    pageHeightPx: height,
+    marginPx: {
+      top: bounded(top, -height, height, 0),
+      right: bounded(right, -width, width, 0),
+      bottom: bounded(bottom, -height, height, 0),
+      left: bounded(left, -width, width, 0),
+    },
+  };
+  if (s.columns) {
+    const { count, gapPx, cols } = s.columns;
+    const n = Math.floor(bounded(count, 1, MAX_COLUMNS, 1));
+    // The columns keep some width, however far apart they are said to be.
+    const text = Math.max(n, width - out.marginPx.left - out.marginPx.right);
+    out.columns = { ...s.columns, count: n, gapPx: n > 1 ? bounded(gapPx, 0, (text - n) / (n - 1), 0) : bounded(gapPx, 0, width, 0) };
+    if (cols?.length === n) out.columns.cols = cols.map((c) => ({ widthPx: bounded(c.widthPx, 1, width, 1), spaceAfterPx: bounded(c.spaceAfterPx, 0, width, 0) }));
+    else delete out.columns.cols;
+  }
+  if (s.pageNumberStart !== undefined) out.pageNumberStart = Math.round(bounded(s.pageNumberStart, -MAX_NUMBER, MAX_NUMBER, 1));
+  if (s.pageNumberFormat !== undefined && !Object.hasOwn(PAGE_NUMBER_FORMATS, s.pageNumberFormat)) delete out.pageNumberFormat;
+  for (const key of ["headerDistancePx", "footerDistancePx"] as const) if (s[key] !== undefined) out[key] = bounded(s[key], -height, height, 48);
+  if (s.lineNumbering) {
+    const { countBy, start, distancePx } = s.lineNumbering;
+    out.lineNumbering = {
+      ...s.lineNumbering,
+      ...(countBy !== undefined ? { countBy: Math.round(bounded(countBy, 1, MAX_NUMBER, 1)) } : {}),
+      ...(start !== undefined ? { start: Math.round(bounded(start, -MAX_NUMBER, MAX_NUMBER, 1)) } : {}),
+      ...(distancePx !== undefined ? { distancePx: bounded(distancePx, -width, width, 0) } : {}),
+    };
+  }
+  return out;
+}
 
 export function effectiveSection(base: SectionProps, patch: SectionPatch): SectionProps {
   const out: SectionProps = {
@@ -73,7 +125,7 @@ export function resolveSections(doc: Document): ResolvedSection[] {
     if (b.kind === "paragraph" && b.style.sectionBreak) {
       out.push({
         index: out.length,
-        props: effectiveSection(doc.section, b.style.sectionBreak.props),
+        props: soundSection(effectiveSection(doc.section, b.style.sectionBreak.props)),
         startBlock,
         endBlock: i,
         breakType: b.style.sectionBreak.type,
@@ -85,7 +137,7 @@ export function resolveSections(doc: Document): ResolvedSection[] {
   // document whose final section begins on a parity page is honored, not flattened.
   out.push({
     index: out.length,
-    props: doc.section,
+    props: soundSection(doc.section),
     startBlock,
     endBlock: doc.blocks.length - 1,
     breakType: doc.section.breakType ?? "nextPage",

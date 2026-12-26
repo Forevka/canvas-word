@@ -14,10 +14,13 @@ export function linkOf(text: string): string | null {
 /** What somebody meant in a field that asks for an address: "example.com" too. */
 export const linkFromField = (text: string): string => linkOf(text) ?? (DOMAIN.test(text) ? `https://${text}` : text);
 
+/** No browser takes a longer one. */
+const MAX_ADDRESS = 2048;
+
 /** The address that ends this text, without the punctuation of the sentence around it. */
 export function addressAtEnd(text: string): { start: number; end: number; url: string } | null {
-  let start = text.search(/\S+$/u);
-  if (start < 0) return null;
+  let start = text.length;
+  while (start > 0 && !/\s/.test(text[start - 1]!)) if (text.length - --start > MAX_ADDRESS) return null;
   let word = text.slice(start);
   const open = /^[([{<"'“‘«„]+/u.exec(word)?.[0].length ?? 0;
   start += open;
