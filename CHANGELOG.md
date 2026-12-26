@@ -214,6 +214,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
     look at it works as before: two servers can then take a reply to a thread that is just being deleted
 
 ### Fixed
+- When the connection dropped while comments and suggestions were still loading, they stayed away until the next
+  reconnection, or the editor stopped with "the server has an older version of this document".
 - **Restoring a version brings back its suggestions.** After "Accept all", going back to a version from before it left what
   had been inserted and deleted side by side as plain text ("six weeksthree months"), with nothing to say so. Now they are open suggestions
   again, for everybody, also in versions stored by 0.13. Later suggestions go, and comments stay on their words. The preview shows

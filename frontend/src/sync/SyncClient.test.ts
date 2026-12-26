@@ -387,6 +387,42 @@ describe("comments", () => {
     await tick();
     expect(seeded.at(-1)!.threads.map((t) => t.id)).toEqual(["mine"]);
   });
+
+  it.each(["comes", "fails"])("are loaded for a new connection when what the one before asked for %s later", async (how) => {
+    const seeded: string[][] = [];
+    const asked: Array<{ comes: () => void; fails: () => void }> = [];
+    const fetchReview = (): Promise<{ layer: ReviewLayer; version: number }> => new Promise((resolve, reject) => {
+      const layer = { docId: "d", baseVersion: 0, suggestions: [], threads: [{ id: `t${asked.length}` }] as never[] };
+      asked.push({ comes: () => resolve({ layer, version: 0 }), fails: () => reject(new Error("gone")) });
+    });
+    start({ fetchReview }, { seedReview: (l) => seeded.push(l.threads.map((t) => t.id)) });
+    (await admit()).close(1006);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await admit();
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    asked[0]![how as "comes"]();
+    await tick();
+    logged.mockRestore();
+    expect(asked).toHaveLength(2);
+    asked[1]!.comes();
+    await tick();
+    expect(seeded).toEqual([["t1"]]);
+  });
+
+  it("that come after the connection dropped don't bring it up to date before the next one", async () => {
+    let answer: () => void = () => {};
+    start({
+      fetchReview: () => new Promise((r) => (answer = () => r({ layer: emptyReview("d"), version: 2 }))),
+      fetchChanges: async (since) => [remote(1), remote(2)].filter((c) => c.seq! > since),
+    });
+    (await admit()).close(1006);
+    answer();
+    await tick();
+    expect(client.status().state).toBe("reconnecting");
+    await vi.advanceTimersByTimeAsync(1_000);
+    await admit({ head: 1 }); // read before the second change was stored
+    expect(client.status().state).toBe("online");
+  });
 });
 
 describe("the right to comments and history", () => {

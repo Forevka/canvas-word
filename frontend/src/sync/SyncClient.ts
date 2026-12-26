@@ -759,7 +759,7 @@ export class SyncClient {
     const [ws, comments] = [this.ws, this.comments];
     try {
       let { layer, version } = await this.opts.fetchReview!();
-      if (version > this.version) await this.catchUp();
+      if (this.ws === ws && version > this.version) await this.catchUp();
       if (this.ws !== ws || version > this.version) return;
       layer = mapReviewAnchorsAll(soundReview(layer), this.since(version));
       for (const { env, after } of [...this.storedWhileLoading, ...this.outboundReview.values()]) {
@@ -773,8 +773,10 @@ export class SyncClient {
     } finally {
       this.storedWhileLoading = [];
       this.loadingReview = false;
+      // The next connection loads them, unless it is there already and left it to this.
+      if (this.ws && this.ws !== ws && this.state === "online") void this.loadReview();
     }
-    if (this.ws !== ws) return; // the next connection loads them
+    if (this.ws !== ws) return;
     if (this.comments !== comments) return this.loadReview();
     this.reviewReady = true;
     this.drainReview();
