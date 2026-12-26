@@ -3,7 +3,7 @@ import { strFromU8, unzipSync } from "fflate";
 import { writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { CONTENT_TYPES_XML, documentXml, makeDocx } from "../../import/docx/fixture";
-import { deleteBackward, insertFragment, insertSectionBreak } from "../../editor/commands";
+import { deleteBackward, insertFragment, insertSectionBreak, reorderPageGroupCmd } from "../../editor/commands";
 import type { Command } from "../../editor/state";
 import { sampleDoc } from "../../model/sampleDoc";
 import { intercept } from "../intercept";
@@ -84,6 +84,65 @@ describe("tracked changes for Word", () => {
     });
   });
 
+  describe("moved while suggesting", () => {
+    const start = (body: string): Document => open(makeDocx({ "[Content_Types].xml": CONTENT_TYPES_XML, "word/document.xml": documentXml(body) })).doc;
+    const five = ["One.", "Two.", "Three.", "Four.", "Five."].map((t) => p(r(t))).join("");
+    type Step = (d: Document) => Op[];
+    const move = (from: number, to: number, before: number | null): Step => (d) =>
+      reorderPageGroupCmd(d.blocks[from]!.id, d.blocks[to]!.id, before === null ? null : d.blocks[before]!.id)({ doc: d, selection: null } as never)!.ops;
+    const type = (i: number, text: string): Step => (d) => [{ type: "insertText", at: { blockId: d.blocks[i]!.id, offset: 1 }, text }];
+    const suggest = (doc: Document, ...steps: Step[]): Reviewed => {
+      let review = emptyReview("d");
+      for (const [i, step] of steps.entries()) {
+        const res = intercept({ ops: step(doc), origin: "command" } as never, review, doc, { id: "ada", firstName: "Ada", lastName: "Lovelace" }, Date.UTC(2026, 5, 1) + i * 1000);
+        for (const op of res.core.ops) {
+          const next = applyEdit(doc, op);
+          doc = next.doc;
+          review = rebaseReview(review, next.mapPosition);
+        }
+        for (const op of res.reviewOps) review = applyReviewOp(review, op).layer;
+      }
+      return { doc, review };
+    };
+    const cases: Record<string, [string, Step[], moved: boolean]> = {
+      "a paragraph": [five, [move(0, 0, 3)], true],
+      "several": [five, [move(1, 2, 0)], true],
+      "with a table": [p(r("One.")) + p(r("Two.")) + table(row([r("a"), r("b")])) + p(r("Four.")), [move(1, 2, 0)], true],
+      "in front of a table": [p(r("One.")) + p(r("Two.")) + table(row([r("a"), r("b")])) + p(r("Four.")) + p(r("Five.")), [move(1, 1, 4)], true],
+      "twice": [five, [move(0, 0, 2), move(1, 1, 4)], true],
+      "and written in": [five, [move(0, 0, 3), type(2, "new")], false],
+      "and divided": [five, [move(0, 0, 3), (d) => [{ type: "splitParagraph", at: { blockId: d.blocks[2]!.id, offset: 2 }, newBlockId: "half" }]], false],
+    };
+    it.each(Object.entries(cases))("%s", async (_name, [body, steps, moved]) => {
+      const doc = start(body);
+      const now = suggest(doc, ...steps);
+      const { xml, warnings } = await save(now);
+      expect(both(now)[1]).toEqual(texts(doc.blocks));
+      expect([wordText(xml, "accept"), wordText(xml, "reject")]).toEqual(both(now));
+      expect(xml.includes("<w:moveFrom ")).toBe(moved);
+      expect(warnings).toEqual([]);
+      // In front of a table, Word takes what follows the end of a range for a part of it.
+      expect(xml).not.toMatch(/<w:move(?:From|To)RangeEnd [^>]*\/><w:(?:p|tbl)\b/);
+      expect(xml).not.toContain("_cwrev_copy");
+    });
+
+    it("with a note: each place has its own, or Word can't open the file", async () => {
+      const doc = start(five);
+      const note = { ...(doc.blocks[0] as Paragraph), id: "text", runs: [{ ...(doc.blocks[0] as Paragraph).runs[0]!, text: "A note." }] };
+      const first = doc.blocks[0] as Paragraph;
+      doc.footnotes = { n: [note] };
+      doc.blocks = [{ ...first, runs: [...first.runs, { text: "1", style: { ...first.runs[0]!.style, footnoteRef: "n" } }] }, ...doc.blocks.slice(1)];
+      const { bytes, xml } = await save(suggest(doc, move(0, 0, 3)));
+      const refs = [...xml.matchAll(/<w:footnoteReference [^>]*w:id="(\d+)"/g)].map((m) => m[1]);
+      expect(new Set(refs).size).toBe(2);
+      expect(strFromU8(unzipSync(bytes)["word/footnotes.xml"]!).match(/A note\./g)).toHaveLength(2);
+    });
+
+    it("begins a page as it did, when it is refused", async () => {
+      const { xml } = await save(suggest(start(five), move(0, 0, 3)));
+      expect(xml).toMatch(/<w:pageBreakBefore\/>(?:(?!<\/w:pPr>).)*<w:pPrChange [^>]*><w:pPr>(?:(?!pageBreakBefore|<\/w:pPr>).)*<\/w:pPr><\/w:pPrChange>/s);
+    });
+  });
   it("can be written for what was changed in the editor", async () => {
     let n = 0;
     configureIds({ freshId: () => `x${n++}` } as never);

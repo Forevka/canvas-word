@@ -7,8 +7,8 @@
 //  3. turn the bookmarks into w:ins, w:del, w:rPrChange and comments.
 import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from "fflate";
 import {
-  applyOp, applyStylePatchToRuns, blockById, isPageLayout, newestFirst, rebaseReview, structuralRejectOps, textOfRuns, userDisplayName,
-  type Block, type BookmarkRange, type CommentThread, type DocPosition, type Document, type Paragraph, type ReviewLayer, type Suggestion, type UserInfo,
+  applyOp, applyStylePatchToRuns, blockById, isPageLayout, locateParagraph, madeAt, newestFirst, paragraphAt, rebaseReview, replaceParagraphAt, structuralRejectOps, textOfRuns, userDisplayName,
+  type Block, type BookmarkRange, type CommentThread, type DocPosition, type Document, type Op, type Paragraph, type ParaStyle, type ReviewLayer, type Suggestion, type UserInfo,
 } from "@cw/shared";
 import { runExport as exportPlain, type CjkExportConfig } from "../../export/pipeline";
 import type { ExportFormat, ExportResult, ExportWarning, ImageBytes } from "../../export/types";
@@ -61,6 +61,47 @@ function* lists(blocks: Block[]): Generator<Block[]> {
 const firstParagraph = (b: Block): Paragraph | undefined =>
   b.kind === "paragraph" ? b : b.kind === "table" ? b.rows.flatMap((r) => r.cells.flatMap((c) => c.blocks)).map(firstParagraph).find((p) => p) : undefined;
 
+/** Does it only say whether a paragraph begins a page? */
+const isStart = (op: Op): op is Extract<Op, { type: "setParaStyle" }> => {
+  const names = op.type === "setParaStyle" ? [...Object.keys(op.patch), ...(op.unset ?? [])] : [];
+  return names.length > 0 && names.every((k) => k === "pageBreakBefore");
+};
+const withStyles = (doc: Document, styles: ReadonlyMap<string, ParaStyle>): Document =>
+  [...styles].reduce((d, [id, style]) => {
+    const at = locateParagraph(d, id);
+    return at ? replaceParagraphAt(d, at, { ...paragraphAt(d, at), style }) : d;
+  }, doc);
+
+type Notes = Pick<Document, "footnotes" | "endnotes">;
+/** A block with other ids, what each of its own became, and its notes: Word can't open a file
+ *  in which two places have the same note. */
+function withOtherIds(b: Block, doc: Document, other: () => string): { block: Block; ids: Map<string, string>; notes: Notes } {
+  const ids = new Map<string, string>();
+  const notes: Notes = { ...(doc.footnotes ? { footnotes: { ...doc.footnotes } } : {}), ...(doc.endnotes ? { endnotes: { ...doc.endnotes } } : {}) };
+  const note = (kind: "footnotes" | "endnotes", id: string | undefined): string | undefined => {
+    const content = id === undefined ? undefined : notes[kind]?.[id];
+    if (!content) return id;
+    const to = other();
+    notes[kind]![to] = content.map((p) => copy(p) as Paragraph);
+    return to;
+  };
+  const copy = (x: Block): Block => {
+    const id = other();
+    ids.set(x.id, id);
+    if (x.kind === "paragraph" && x.runs.some((r) => r.style.footnoteRef ?? r.style.endnoteRef)) {
+      const runs = x.runs.map((r) => {
+        const [footnoteRef, endnoteRef] = [note("footnotes", r.style.footnoteRef), note("endnotes", r.style.endnoteRef)];
+        return { ...r, style: { ...r.style, ...(footnoteRef ? { footnoteRef } : {}), ...(endnoteRef ? { endnoteRef } : {}) } };
+      });
+      return { ...x, id, runs };
+    }
+    if (x.kind === "table") return { ...x, id, rows: x.rows.map((r) => ({ ...r, cells: r.cells.map((c) => ({ ...c, blocks: c.blocks.map(copy) })) })) };
+    if (x.kind === "shape" && x.text) return { ...x, id, text: { ...x.text, blocks: x.text.blocks.map((p) => copy(p) as Paragraph) } };
+    return { ...x, id };
+  };
+  return { block: copy(b), ids, notes };
+}
+
 function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
   const names = Object.keys(doc.bookmarks ?? {});
   const prefix = freePrefix((p) => names.some((n) => n.startsWith(p)));
@@ -77,6 +118,46 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
       s.blockId = blockId;
     }
   };
+  /** A block that was moved is in the document at both places. The one at the new place gets
+   *  other ids, with all that is said about it, since what is older is about the old place. */
+  let copies = 0;
+  const makeRoomFor = (id: string): void => {
+    const at = doc.blocks.findIndex((b) => b.id === id);
+    if (at < 0) return;
+    const { block, ids, notes } = withOtherIds(doc.blocks[at]!, doc, () => `${prefix}copy${copies++}`);
+    const there = (p: DocPosition): DocPosition => (ids.has(p.blockId) ? { ...p, blockId: ids.get(p.blockId)! } : p);
+    const range = <T extends { start: DocPosition; end: DocPosition }>(r: T): T => ({ ...r, start: there(r.start), end: there(r.end) });
+    doc = {
+      ...doc,
+      ...notes,
+      blocks: doc.blocks.map((b, i) => (i === at ? block : b)),
+      ...(doc.bookmarks ? { bookmarks: Object.fromEntries(Object.entries(doc.bookmarks).map(([name, r]) => [name, range(r)])) } : {}),
+    };
+    review = { ...review, suggestions: review.suggestions.map((s) => ({ ...s, anchor: range(s.anchor) })), threads: review.threads.map((t) => ({ ...t, anchor: range(t.anchor) })) };
+    for (const s of spots) s.blockId = ids.get(s.blockId) ?? s.blockId;
+    for (const [from, to] of ids) if (looked.has(from)) (looked.set(to, looked.get(from)!), looked.delete(from));
+    const came = spots.find((s) => s.blockId === ids.get(id) && s.whole && s.mark.kind === "joinIns");
+    if (came) moves.set(id, came);
+  };
+  /** How paragraphs looked before, where that was another way. */
+  const looked = new Map<string, ParaStyle>();
+  /** Whether a paragraph begins a page is part of its look in Word. */
+  const lookOf = (s: Suggestion): boolean => {
+    const { op } = s.structural!;
+    const block = isStart(op) ? blockById(doc, op.blockId) : undefined;
+    if (!block) return false;
+    const was: Document = { ...doc, blocks: [{ ...block, style: looked.get(block.id) ?? block.style }] };
+    const back = structuralRejectOps(was, s).reduce((d, o) => applyOp(d, o).doc, was);
+    looked.set(block.id, blockById(back, block.id)!.style);
+    if (!spots.some((x) => x.blockId === block.id && x.mark.kind === "paraFormat")) spots.push({ mark: { kind: "paraFormat", author: s.author, at: s.createdAt }, blockId: block.id });
+    return true;
+  };
+  /** What says that a paragraph came, for those that were moved, by what they are called. */
+  const moves = new Map<string, (typeof spots)[number]>();
+  /** What was divided since from which paragraph. */
+  const halves = new Map<string, string[]>();
+  /** Added and taken out again by the same person: that never was in the document for others. */
+  const passing = new Set<string>();
   const unsupported = (): void => warn("review-structure", "Some tracked changes of the structure can't be shown in Word, and were left as accepted.");
 
   // Newest first, as when rejecting them.
@@ -94,8 +175,14 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
       if (blockId === undefined) return unsupported();
       spots.push({ mark: { kind, author: s.author, at: s.createdAt }, blockId, ...(whole ? { whole } : {}) });
     };
+    if (passing.has(s.id) || lookOf(s)) continue;
+    if (op.type === "removeBlock") {
+      const added = structural.find((o) => o.structural!.op.type === "insertBlock" && o.structural!.op.block.id === op.blockId && madeAt(o) < madeAt(s!) && o.author.id === s!.author.id);
+      if (added) { passing.add(added.id); continue; }
+    }
     // How a paragraph and its section looked before it was joined with the next is undone with that.
     if (removes(s) || ((op.type === "setParaStyle" || op.type === "setSectionProps") && s.groupId && undoneWith.has(s.groupId))) {
+      if (op.type === "removeBlock") makeRoomFor(op.blockId);
       try {
         for (const back of structuralRejectOps(doc, s)) {
           const next = applyOp(doc, back);
@@ -111,10 +198,18 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
     if (op.type === "mergeParagraphs" && inverse.type === "splitParagraph") spot("joinDel", inverse.at.blockId);
     else if (op.type === "splitParagraph") {
       const list = [...lists(doc.blocks)].find((l) => l.some((b) => b.id === op.newBlockId));
-      spot("joinIns", list?.[list.findIndex((b) => b.id === op.newBlockId) - 1]?.id);
+      const half = list?.[list.findIndex((b) => b.id === op.newBlockId) - 1]?.id;
+      spot("joinIns", half);
+      if (half !== undefined) halves.set(half, [...(halves.get(half) ?? []), op.newBlockId, ...(halves.get(op.newBlockId) ?? [])]);
     } else if ((op.type === "removeBlock" && inverse.type === "insertBlock") || op.type === "insertBlock") {
       const [block, came] = op.type === "insertBlock" ? [op.block, true] : [(inverse as Extract<typeof inverse, { type: "insertBlock" }>).block, false];
-      if (block.kind === "paragraph") spot(came ? "joinIns" : "joinDel", block.id, true);
+      if (block.kind === "paragraph") {
+        for (const id of [block.id, ...(came ? (halves.get(block.id) ?? []) : [])]) spot(came ? "joinIns" : "joinDel", id, true);
+        const to = came ? undefined : moves.get(block.id);
+        const [here, there] = [block.id, to?.blockId ?? ""].map((id) => blockById(doc, id));
+        // Refuse a move in Word, and what is at the new place goes back, with all that was done to it there.
+        if (to && here && there && textOfRuns(here.runs) === textOfRuns(there.runs)) spots.at(-1)!.mark.move = to.mark.move = `${prefix}move${copies}`;
+      }
       else if (block.kind === "table") spot(came ? "tableIns" : "tableDel", firstParagraph(block)?.id);
       else unsupported();
     } else if (op.type === "insertTableRow") spot("rowIns", op.row.cells.flatMap((c) => c.blocks).map(firstParagraph).find((p) => p)?.id);
@@ -145,6 +240,7 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
   const inControl = (p: Paragraph): boolean => p.runs.some((r) => r.style.sdtPath?.length);
 
   let before: Document | undefined;
+  if (looked.size > 0) before = withStyles(doc, looked);
   for (const s of review.suggestions) {
     if (s.kind === "structural") continue;
     const pieces = stretches(s.anchor);
@@ -312,7 +408,7 @@ class Marker {
         this.next = undefined;
         const move = this.paragraph(node, about);
         if (this.next) return []; // it was only there to say so
-        if (move) return this.movedParagraph(node, move);
+        if (move) this.movedParagraph(node, move);
       } else if (node.tagName === "w:tbl") this.table(node);
       else if (node.tagName === "w:sdt" || node.tagName === "w:sdtContent") node.children = this.blocks(node.children);
       return [node];
@@ -321,10 +417,13 @@ class Marker {
   /** What came or went with the paragraph that comes next. */
   private next: Mark | undefined;
 
-  private movedParagraph(p: XmlEl, m: Mark): XmlEl[] {
+  /** Around what is in the paragraph, and not around the paragraph: when the end stands in front
+   *  of a table, Word puts a paragraph that is back there into the first cell. */
+  private movedParagraph(p: XmlEl, m: Mark): void {
     const tag = m.kind === "joinIns" ? "w:moveTo" : "w:moveFrom";
     const by = this.by(m);
-    return [make(`${tag}RangeStart`, { ...by, "w:name": m.move! }), p, make(`${tag}RangeEnd`, { "w:id": by["w:id"]! })];
+    p.children.splice(p.children.findIndex((c) => isEl(c) && c.tagName === "w:pPr") + 1, 0, make(`${tag}RangeStart`, { ...by, "w:name": m.move! }));
+    p.children.push(make(`${tag}RangeEnd`, { "w:id": by["w:id"]! }));
   }
 
   /** Returns what says that all of it was moved. */
