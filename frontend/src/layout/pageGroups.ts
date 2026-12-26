@@ -16,7 +16,7 @@
 // rendered pages belong to each group.
 
 import type { Block, Document, Op, Paragraph } from "@cw/shared";
-import { continuesPage, isPageBreakOnly, resolveSections } from "@cw/shared";
+import { continuesPage, isAddinField, isPageBreakOnly, resolveSections } from "@cw/shared";
 import type { LayoutTree } from "./layoutTree";
 
 export interface PageGroup {
@@ -199,9 +199,17 @@ export function reorderPageGroupsOps(doc: Document, firstId: string, lastId: str
   resultIds.splice(insertPos, 0, ...movedIds);
   if (resultIds.length === blocks.length && resultIds.every((id, i) => id === blocks[i]!.id)) return []; // unchanged
 
+  // A list of sources of which only a part moves ends there, or all that is between would be in it.
+  const stay = new Set(blocks.flatMap((b) => (movedSet.has(b.id) || !b.fieldId ? [] : [b.fieldId])));
+  const moved = (b: Block): Block => {
+    const def = b.fieldId !== undefined && stay.has(b.fieldId) ? doc.fields?.[b.fieldId] : undefined;
+    if (!def || !isAddinField(def)) return b;
+    const { fieldId: _, ...rest } = b;
+    return rest as Block;
+  };
   const ops: Op[] = [];
   for (const id of movedIds) ops.push({ type: "removeBlock", blockId: id });
-  movedIds.forEach((id, k) => ops.push({ type: "insertBlock", index: insertPos + k, block: byId.get(id)!, where: "body" }));
+  movedIds.forEach((id, k) => ops.push({ type: "insertBlock", index: insertPos + k, block: moved(byId.get(id)!), where: "body" }));
 
   // Boundaries that must still begin a fresh page: the ORIGINAL group starts (so
   // a page stays distinct even if it loses its section-break predecessor), the

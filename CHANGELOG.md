@@ -149,7 +149,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   a paragraph kept only one of them, notes none, and the saved field went around the whole paragraph, so the next refresh in
   Word replaced the text there. They can be moved and copied, and are deleted as one piece. In a document that an earlier
   version stored, such a field is written only if its code says which words it was, and otherwise left out: cite again there.
-  What EndNote and Mendeley Cite keep in the file besides is kept too. A field of yours (`resolveField`) within a sentence
+  What EndNote and Mendeley Cite keep in the file besides is kept too. A list of sources stays theirs when it is cut and
+  pasted whole, compared, or changed with suggestions that Word accepts or refuses. What you write between its entries is
+  part of the list, as in Word, and is gone with the next refresh. A field of yours (`resolveField`) within a sentence
   can be updated now, and the sentence stays.
 - **Line breaks in Word files stay line breaks** (Shift+Enter). Opening a file made a paragraph of each line, so addresses,
   poems and list items lost their indents and spacing, and the next save had them as paragraphs. Fields and tracked

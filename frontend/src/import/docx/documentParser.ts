@@ -771,6 +771,7 @@ function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState)
           if (ctx.trackFields && ctx.fieldTrack.depth === 1) ctx.fieldTrack.topInstr += textOf(node);
           break;
         case "w:fldChar":
+          flush(); // a run can hold a whole field
           handleFldChar(node, props, out, ctx, field);
           break;
         case "mc:AlternateContent": {

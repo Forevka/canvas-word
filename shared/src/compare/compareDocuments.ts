@@ -5,7 +5,7 @@
 
 import { freshId } from "../ids";
 import {
-  BAND_CONTAINERS, type Block, type CharStyle, type Document, type ImageBlock, type Paragraph, type ParaStyle, type Run, type SectionBreakType, type SectionPatch, type SectionProps, type TableBlock, type TableRow, type Watermark,
+  BAND_CONTAINERS, type Block, type CharStyle, type Document, type FieldDef, type ImageBlock, type Paragraph, type ParaStyle, type Run, type SectionBreakType, type SectionPatch, type SectionProps, type TableBlock, type TableRow, type Watermark,
 } from "../model/document";
 import type { ListDefinition } from "../model/lists";
 import { foldRegistries, reconcileSource } from "../model/merge";
@@ -13,6 +13,7 @@ import { gridColumnCount, normalizeRuns, sliceRuns } from "../model/ops";
 import { effectiveSection } from "../model/sections";
 import { sourcesOf } from "../citations/clean";
 import { sameSource } from "../citations/sources";
+import { isAddinField } from "../fields";
 import { resolveReferences } from "../references";
 import { align, bagOf, columnsOf, describeBlock, describeRow, textOfBlocks, textOfRow, type Alignable } from "./align";
 import type { Pair } from "./sequence";
@@ -111,6 +112,7 @@ class Comparer {
     this.b = reconcileSource(before, after);
     this.watermark = after.watermark;
     this.shareLists(after);
+    this.shareSourceLists(after);
     // Bookmarks keep their names (see `finish`), and so do the fields that refer to them.
     for (const [id, now] of Object.entries(this.b.idMap.fields)) {
       const def = after.fields![id]!;
@@ -135,6 +137,7 @@ class Comparer {
     if (now) doc.watermark = now;
     else delete doc.watermark;
     this.finish(doc);
+    this.partSourceLists(doc);
     return { doc, changes: this.changes, marks: this.marks };
   }
 
@@ -161,6 +164,58 @@ class Comparer {
       const list = b.kind === "paragraph" ? b.style.list : undefined;
       const to = list && shared.get(list.listId);
       if (to !== undefined && to !== list!.listId) (b as Paragraph).style = { ...(b as Paragraph).style, list: { ...list!, listId: to } };
+    }
+  }
+
+  /** So is a list of sources that another program made: a field of its own for what came or
+   *  changed would begin in the middle of the one that is there. */
+  private shareSourceLists(after: Document): void {
+    const code = (def: FieldDef): string | undefined => (isAddinField(def) ? /^[^{<]*/.exec(def.instruction)![0].trim() : undefined);
+    const mine = Object.values(this.before.fields ?? {});
+    const shared = new Map<string, string>();
+    const taken = new Set<string>();
+    for (const [id, def] of Object.entries(after.fields ?? {})) {
+      const now = this.b.idMap.fields[id] ?? id;
+      const same = mine.filter((d) => !taken.has(d.id) && (d.kind === "custom" || def.kind === "custom") && code(def) !== undefined && code(d) === code(def));
+      const was = same.find((d) => d.instruction === def.instruction) ?? same[0];
+      if (!was) continue;
+      taken.add(was.id);
+      shared.set(now, was.id);
+      if (now !== was.id) delete this.b.fields[now];
+      this.b.fields[was.id] = { ...def, id: was.id, kind: "custom" };
+    }
+    this.sourceLists.push(...shared.values());
+    if (shared.size === 0) return;
+    const to = (id: string | undefined): string | undefined => (id === undefined ? undefined : shared.get(id));
+    for (const b of everyBlock(this.b.sourceBlocks)) {
+      const own = to(b.fieldId);
+      if (own) b.fieldId = own;
+      if (b.kind === "paragraph" && b.runs.some((r) => to(r.style.fieldId))) b.runs = b.runs.map((r) => ({ ...r, style: { ...r.style, fieldId: to(r.style.fieldId) ?? r.style.fieldId } }));
+    }
+  }
+
+  private readonly sourceLists: string[] = [];
+
+  /** One that is somewhere else now is two of them, or all that is between would be in it. */
+  private partSourceLists(doc: Document): void {
+    const side = new Map(this.marks.flatMap((m) => (m.type === "paragraph" ? [[m.blockId, m.side] as const] : [])));
+    for (const id of this.sourceLists) {
+      const places: Paragraph[][] = [];
+      let place: Paragraph[] | undefined;
+      for (const b of doc.blocks) {
+        if (b.kind === "paragraph" && b.runs.some((r) => r.text && r.style.fieldId === id)) {
+          if (!place) places.push((place = []));
+          place.push(b);
+        } else if (b.kind !== "paragraph" || (plainText(b.runs) && !side.has(b.id))) place = undefined;
+      }
+      const went = places.filter((ps) => ps.every((p) => side.get(p.id) === "del"));
+      if (went.length === 0 || went.length === places.length) continue;
+      const was = freshId();
+      doc.fields![was] = { ...doc.fields![id]!, id: was };
+      for (const p of went.flat()) {
+        p.fieldId = was;
+        p.runs = p.runs.map((r) => (r.style.fieldId === id ? { ...r, style: { ...r.style, fieldId: was } } : r));
+      }
     }
   }
 
@@ -404,7 +459,7 @@ class Comparer {
     if (x.kind === "paragraph") {
       const text = plainText(x.runs);
       const out: Paragraph = { ...x, runs: this.numbered(x.runs) };
-      if (side === "del") delete out.fieldId; // or the field would be there twice
+      if (side === "del" && !this.sourceLists.includes(out.fieldId ?? "")) delete out.fieldId; // or the field would be there twice
       else this.placed(x.id, 0, text.length, x.id, 0);
       const change = this.editing(side, `${text}\n`);
       const length = plainText(out.runs).length;

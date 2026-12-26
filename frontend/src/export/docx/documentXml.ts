@@ -1245,7 +1245,16 @@ function regionEdges(blocks: readonly Block[], ctx: PartCtx): Map<Block, Edge[]>
     const holds = blocks.map((b, i) => !!tagged[i] || (b.fieldId === id && b.kind !== "paragraph"));
     for (let i = holds.indexOf(true); i >= 0; i = host ? holds.indexOf(true, i + 1) : -1) {
       let first = i;
-      for (let next = i + 1; next < blocks.length && (holds[next] || isEmpty(blocks[next])); next++) if (holds[next]) i = next;
+      for (let next = i + 1; next < blocks.length; next++) {
+        if (holds[next]) i = next;
+        else if (!isEmpty(blocks[next])) {
+          // What somebody wrote among the entries is in it, as in Word. Ended there, the field would
+          // leave the entries after it behind, and they would be there twice once it is updated.
+          const more = host ? -1 : holds.indexOf(true, next);
+          if (more < 0 || blocks[i]!.fieldId !== id || blocks[more]!.fieldId !== id) break;
+          i = next = more;
+        }
+      }
       let last = i;
       while (def.startsBefore && blocks[first - 1]?.fieldId === id && isEmpty(blocks[first - 1])) first--;
       while (blocks[last + 1]?.fieldId === id && isEmpty(blocks[last + 1])) last++;
