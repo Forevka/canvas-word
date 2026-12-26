@@ -22,7 +22,7 @@ const CSS = `
 
 /* ===== Word-style ribbon ============================================ */
 /* Someone who may only read the document: pages, find and zoom, nothing to edit with. */
-.cw-reader .cw-toolbar, .cw-reader .cw-ruler-row, .cw-reader .cw-vruler { display: none !important; }
+.cw-reader .cw-skip, .cw-reader .cw-toolbar, .cw-reader .cw-ruler-row, .cw-reader .cw-vruler { display: none !important; }
 /* Someone who may comment but not change the text */
 .cw-commenter :is(.cw-ruler-row, .cw-vruler, .cw-mode-select, .cw-header-inspect, [data-ribbon-group="review.suggestions"], .rib-tab:is([data-ribbon-tab="home"], [data-ribbon-tab="insert"], [data-ribbon-tab="layout"], [data-ribbon-tab="references"], [data-ribbon-tab="mailings"], [data-ribbon-tab="table"], [data-ribbon-tab="picture"], [data-ribbon-tab="shape"])) { display: none !important; }
 /* What the server keeps from this user */
@@ -553,6 +553,8 @@ const CSS = `
 .cw-btn:hover { background: #f8f9fa; box-shadow: 0 1px 2px rgba(60,64,67,.15); }
 .cw-btn.cw-btn-primary { background: #1a73e8; border-color: #1a73e8; color: #fff; }
 .cw-btn.cw-btn-primary:hover { background: #1b66c9; }
+.cw-skip { position: absolute; left: 8px; top: 8px; z-index: 80; }
+.cw-skip:not(:focus) { opacity: 0; pointer-events: none; }
 .cw-btn.cw-btn-accept { color: #137333; border-color: #c6e0c9; background: #e6f4ea; }
 .cw-btn.cw-btn-accept:hover { background: #d3ecd9; }
 .cw-btn.cw-btn-reject { color: #c5221f; border-color: #f3c7c5; background: #fce8e6; }

@@ -617,9 +617,25 @@ try {
     assert.equal((await blocks())[2], "table", "/table made no table");
     await keys("Control+z");
 
+    const before = await blocks();
+    await page.locator("#b .cw-skip").focus();
+    await keys("Enter");
+    assert.equal(await at(), "Document editor", "the first stop doesn't skip to the text");
+    assert.deepEqual(await blocks(), before, "skipping to the text changed it");
+    const inRibbon = () => page.evaluate(() => !!document.activeElement.closest("#b .cw-toolbar"));
+    await page.locator("#b .cw-skip").focus();
+    await keys("Tab", "ArrowDown", "ArrowRight");
+    assert(await inRibbon(), "Tab and the arrows don't lead into the ribbon");
+    await keys("Tab");
+    assert(!(await inRibbon()), "the ribbon is more than one Tab stop");
+    await keys("Shift+Tab");
+    assert(await inRibbon(), "Shift+Tab doesn't lead back into the ribbon");
+    await keys("ArrowUp", "ArrowRight");
+    assert(await page.evaluate(() => !!document.activeElement.closest("#b .cw-ident-row")), "the row above the tabs can't be reached");
+
     await page.locator("#b").getByTitle("Font family").focus();
-    await keys("ArrowRight");
-    assert.equal(await at(), "Font size (pt)", "the arrows don't go past the font list");
+    await keys("ArrowRight", "ArrowRight", "ArrowLeft");
+    assert.equal(await at(), "Font size (pt)", "the arrows don't go past the font list and the size");
     await page.locator("#b").getByTitle("Font family").focus();
     const font = await page.evaluate(() => document.activeElement.value);
     await keys("ArrowDown");
