@@ -121,7 +121,7 @@ describe("sections made with our commands", () => {
     const t = command({ doc: d, selection: at(d, from, to) });
     return t ? applyOps(d, t.ops) : d;
   };
-  const text = (): Document => ({ section: { ...FULL, header: [para("run")], footer: [para("foot {page}")] }, blocks: ["one", "two", "three", "four", "five", "six"].map((t) => para(t)) });
+  const text = (): Document => ({ section: { ...FULL, header: [para("run")], footer: [para("foot {page}")] }, blocks: ["one", "two", "", "", "five", "six"].map((t) => para(t)) });
 
   it("come back after any few of them", () => {
     let seed = 7;
@@ -176,49 +176,56 @@ describe("a header for the first page or for even pages only", () => {
   });
 });
 
-describe("the sections of a generated report", () => {
-  const report = (n: number, sect = PAGE, application?: string): Uint8Array => {
-    const p = (t: string, pPr = ""): string => `<w:p>${pPr ? `<w:pPr>${pPr}</w:pPr>` : ""}<w:r><w:t>${t}</w:t></w:r></w:p>`;
-    const body = Array.from({ length: n - 1 }, (_, i) => p(i === 7 ? "Chapter" : `part ${i}`, i === 7 ? '<w:pStyle w:val="Heading1"/>' : "") + p("ends", `<w:sectPr>${sect}</w:sectPr>`)).join("");
-    return makeDocx({
+/** What each page starts with. */
+const starts = (d: Document): string[] =>
+  createLayoutEngine().layout(d).pages.map((p) => p.blocks.flatMap((b) => ("lines" in b ? b.lines : [])).map((l) => l.fragments.map((f) => f.text).join("")).find((l) => l.trim() !== "") ?? "");
+
+describe("many sections in a row that are all alike", () => {
+  const p = (t: string, pPr = ""): string => `<w:p>${pPr ? `<w:pPr>${pPr}</w:pPr>` : ""}${t ? `<w:r><w:t xml:space="preserve">${t}</w:t></w:r>` : ""}</w:p>`;
+  const file = (body: string): Uint8Array =>
+    makeDocx({
       "[Content_Types].xml": CONTENT_TYPES_XML,
-      "word/document.xml": documentXml(`${body}${p("the end")}<w:sectPr>${sect}</w:sectPr>`),
+      "word/document.xml": documentXml(`${body}<w:sectPr>${PAGE}</w:sectPr>`),
       "word/styles.xml": '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/></w:style></w:styles>',
-      ...(application ? { "docProps/app.xml": `<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>${application}</Application></Properties>` } : {}),
     });
-  };
-  const count = (bytes: Uint8Array): number => resolveSections(runImport(bytes).doc).length;
+  const all = Array.from({ length: 40 }, (_, i) => i + 1);
 
-  it("flow where a long run of them is alike, but for the cover and where a heading follows", () => {
-    const { doc } = runImport(report(20));
-    expect(resolveSections(doc)).toHaveLength(1);
-    expect(doc.blocks.filter((b) => (b as Paragraph).style.pageBreakBefore).map((b) => textOf([b]))).toEqual(["part 1", "Chapter"]);
+  it("each start a page: the letters of a mail merge from another program", () => {
+    const { doc } = runImport(file(all.map((n) => p(`Dear reader ${n},`) + p("Thank you.") + (n < 40 ? p("Regards", `<w:sectPr>${PAGE}</w:sectPr>`) : p("Regards"))).join("")));
+    const each = all.map((n) => `Dear reader ${n},`);
+    expect(starts(doc)).toEqual(each);
+    expect(starts(again(doc))).toEqual(each);
   });
 
-  it("are kept in a shorter run, where they say how they start or are numbered, and in files from Word", () => {
-    expect(count(report(12))).toBe(12);
-    expect(count(report(20, `<w:type w:val="oddPage"/>${PAGE}`))).toBe(20);
-    expect(count(report(20, `${PAGE}<w:pgNumType w:start="1"/>`))).toBe(20);
-    expect(count(report(20, PAGE, "Microsoft Office Word"))).toBe(20);
-  });
-
-  it("are kept in a file that was saved here", () => {
-    const doc: Document = { section: { ...FULL }, blocks: Array.from({ length: 30 }, (_, i) => para(`letter ${i}`, i < 29 ? { sectionBreak: { type: "nextPage", props: {} } } : {})) };
-    expect(count(saved(doc))).toBe(30);
-    expect(count(saved(runImport(saved(doc)).doc))).toBe(30);
+  it("each start a page: the subsections of a generated report, with a heading or without", () => {
+    const title = (n: number): string => (n % 5 === 1 ? p(`Chapter ${n}`, '<w:pStyle w:val="Heading1"/>') : p(`Part ${n}`));
+    const { doc } = runImport(file(all.map((n) => title(n) + p("Text.") + (n < 40 ? p("", `<w:sectPr>${PAGE}</w:sectPr>`) : "")).join("")));
+    const each = all.map((n) => (n % 5 === 1 ? `Chapter ${n}` : `Part ${n}`));
+    expect(starts(doc)).toEqual(each);
+    expect(doc.blocks.some((b) => (b as Paragraph).style.pageBreakBefore)).toBe(false);
+    expect(starts(again(doc))).toEqual(each);
   });
 });
 
-describe("docProps/app.xml", () => {
-  const app = (bytes: Uint8Array): string => strFromU8(unzipSync(bytes)["docProps/app.xml"]!);
-  it("says that the file was saved here, next to what else was in it", () => {
-    const plain: Document = { section: { ...FULL }, blocks: [para("a")] };
-    expect(app(saved(plain))).toContain("<Application>WordCanvas</Application>");
-    expect(again(plain).parts).toBeUndefined();
-    const files = unzipSync(saved(plain));
-    files["docProps/app.xml"] = new TextEncoder().encode(app(saved(plain)).replace("WordCanvas</Application>", "Microsoft Office Word</Application><Company>Example Ltd</Company>"));
-    const { doc } = runImport(zipSync(files));
-    expect(app(saved(doc))).toContain("<Application>WordCanvas</Application><Company>Example Ltd</Company>");
+describe("an empty paragraph in front of a section that goes on below", () => {
+  const BELOW = `<w:sectPr><w:type w:val="continuous"/>${PAGE}</w:sectPr>`;
+  it("has a line of its own if it was made here, in the file too", () => {
+    const d: Document = {
+      section: { ...FULL, breakType: "continuous" },
+      blocks: [para("one"), para("", { sectionBreak: { type: "nextPage", props: {} } }), para("two"), para(""), para("", { sectionBreak: { type: "continuous", props: {} } }), para("three")],
+    };
+    const back = again(d);
+    expect(sectionsOf(back)).toEqual(sectionsOf(d));
+    expect(look(back)).toEqual(look(d));
+    expect(back.blocks).toHaveLength(d.blocks.length);
+    expect(strFromU8(unzipSync(saved(again(back)))["word/document.xml"]!)).toBe(strFromU8(unzipSync(saved(back))["word/document.xml"]!));
+  });
+
+  it("takes no room if it only holds the break in a Word file, where it takes none either", () => {
+    const p = (t: string): string => `<w:p><w:r><w:t>${t}</w:t></w:r></w:p>`;
+    const { doc } = runImport(makeDocx({ "[Content_Types].xml": CONTENT_TYPES_XML, "word/document.xml": documentXml(`${p("one")}<w:p><w:pPr>${BELOW}</w:pPr></w:p>${p("two")}${BELOW}`) }));
+    expect(doc.blocks).toHaveLength(2);
+    expect(again(doc).blocks).toHaveLength(2);
   });
 });
 

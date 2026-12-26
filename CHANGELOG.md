@@ -109,12 +109,10 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
 ### Changed
 - The toolbar has a **References** tab (table of contents and notes, which were under Insert) and a **Review** tab.
 - The ribbon item `insert.pages.section-break-next-page` is now `insert.pages.section-break`, a menu.
-- **Every section of a Word file is kept**, when it is opened and when it is saved: how it starts, its page size, margins,
+- **Word files keep every section**, when they are opened and when they are saved: how it starts, its page size, margins,
   columns, borders, line and page numbers, headers and footers. Until now many were merged with the last one, so a
-  portrait page could turn landscape and a section break could become a page break or disappear. Such files look
-  different from before, and as in Word. Only 13 or more sections in a row that are alike in everything still run on, as
-  report generators write them, and not in files from Word or from here.
-- A saved `.docx` names WordCanvas as the program that wrote it (`docProps/app.xml`).
+  portrait page could turn landscape and a section break could become a page break or disappear. A report made of many
+  sections may have other page breaks than before: each section starts its page, as in Word.
 - `# ` at the start of a line no longer makes a heading unless it is turned on in Settings or `behavior.autoformat`.
 - Enter at the end of a heading, title or caption goes on with normal text.
 - The **command palette** opens with Ctrl+Shift+P or Alt+Q: Ctrl+K is for links now.

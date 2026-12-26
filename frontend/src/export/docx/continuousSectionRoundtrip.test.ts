@@ -236,20 +236,6 @@ describe("headers of several sections", () => {
       expect(pages(again(doc))).toEqual(["-", "run"]);
     });
 
-    it("don't make a long run of sections differ when they only say the same in another part, with another number in it", () => {
-      const all = Array.from({ length: 14 }, (_, i) => i + 1);
-      const numbered = (n: number): string => headerPartXml(`<w:p w:rsidR="00${n}"><w:r><w:t xml:space="preserve">Report </w:t></w:r><w:fldSimple w:instr=" PAGE "><w:r><w:t>${n}</w:t></w:r></w:fldSimple></w:p>`);
-      const doc = runImport(
-        makeDocx({
-          "[Content_Types].xml": CONTENT_TYPES_XML,
-          "word/document.xml": documentXml(all.map((n) => (n < 14 ? p("a", sect(ref(`${n}`) + PAGE)) : p("end") + sect(ref(`${n}`) + PAGE))).join("")),
-          "word/_rels/document.xml.rels": relsXml(all.map((n) => ({ id: `r${n}`, type: REL_TYPES.header, target: `header${n}.xml` }))),
-          ...Object.fromEntries(all.map((n) => [`word/header${n}.xml`, numbered(n)])),
-        }),
-      );
-      expect(doc.doc.blocks.some((b) => (b as Paragraph).style.sectionBreak)).toBe(false);
-    });
-
     it("are those of the section that starts the page where the next one goes on below", () => {
       const { doc } = runImport(file(p("a", sect(ref("a") + PAGE)) + p("b") + next("more"), ref("b") + CONT + PAGE, ["a", "b"]));
       expect(pages(doc)).toEqual(["a", "b"]);
