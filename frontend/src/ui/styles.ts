@@ -667,7 +667,7 @@ const CSS = `
 /* ===== Popovers (palettes, menus, pickers, dialogs) ================ */
 .cw-pop {
   position: fixed; background: #fff; border: 1px solid #c8c6c4; border-radius: 6px;
-  box-shadow: 0 4px 18px rgba(0,0,0,0.18); z-index: 50; font-size: 13px; padding: 4px;
+  box-shadow: 0 4px 18px rgba(0,0,0,0.18); z-index: 50; font: 13px "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; padding: 4px;
 }
 .cw-menu { display: flex; flex-direction: column; min-width: 168px; }
 .cw-menu button {

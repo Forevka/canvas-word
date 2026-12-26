@@ -53,6 +53,7 @@ const options = {
   // chunk instead of duplicated across the five entries.
   splitting: true,
   sourcemap: true,
+  sourcesContent: false, // names and lines are enough in a stack trace, and the package has a size limit
   // @cw/shared is a private workspace package (raw TS) — resolve it to source so
   // its model/ops code is inlined into the bundle (it is never published).
   alias: { "@cw/shared": SHARED },
