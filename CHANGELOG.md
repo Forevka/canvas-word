@@ -249,8 +249,11 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **₴ was missing in PDFs with Times New Roman and Cambria**, and so were other characters that a font lacks. Text after one could
   overlap. They now come from another of our fonts, the same one on screen, in the browser's PDF and in the server's. What none
   has is a □, and `character-missing` among the warnings of the export says which; the editor tells people.
+- **Word's tick bullet ✔ was missing in PDFs**, with ✗ ❖ ➢, Roman numerals like Ⅳ and others. A small font (23 kB) has them now. ✅ and ❌ look
+  like ✔ and ✘, also on screen, instead of the computer's coloured ones.
 - **Ukrainian, Russian and Greek in Cambria and Georgia** were never bold or italic in PDFs, and lines ended elsewhere than on screen,
   where the computer's own font was used. Both take Times New Roman now, so such documents can break lines differently than before.
+  Our Cambria and Georgia have no Cyrillic of their own. Word's have, so lines can still end elsewhere than in Word.
 - Soft hyphens inside a line were printed as hyphens in PDFs.
 - Rejecting several suggestions that delete and divide the same paragraphs puts the text back where it was.
 - **Deleted paragraphs came back in the wrong order** when a suggestion that deletes several was rejected, and so did the PDF, print

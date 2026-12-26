@@ -17,8 +17,9 @@ const range = (from: number, to: number): string => Array.from({ length: to - fr
 const TEXT: Record<string, string> = {
   // The bitcoin and later signs, and those of Bengal and Cambodia, are in none.
   currencies: "$\u00a2\u00a3\u00a4\u00a5\u0192\u0e3f" + range(0x20a0, 0x20be),
-  arrows: range(0x2190, 0x21ea),
-  "ticks and boxes": "\u2713\u2610\u2611\u2612\u2605\u2606\u25a0\u25a1\u25aa\u25cf\u25cb\u25c6\u25b2\u25ba\u25bc\u2022\u25e6\u2023",
+  arrows: range(0x2190, 0x21f3) + range(0x27f5, 0x27ff) + range(0x2b05, 0x2b0d),
+  "ticks and bullets": range(0x2713, 0x2718) + "\u2705\u274c\u2756\u2764\u27a2\u27a4\u2610\u2611\u2612\u2605\u2606\u25a0\u25a1\u25aa\u25cf\u25cb\u25c6\u25b2\u25ba\u25bc\u2022\u25e6\u2023",
+  "numbers and lines": range(0x2150, 0x2182) + range(0x2500, 0x259f),
   quotes: range(0x2018, 0x201f) + "\u2039\u203a\u00ab\u00bb\u2032\u2033\u2034",
   dashes: range(0x2010, 0x2015) + "\u2212",
   maths: range(0x2200, 0x22ff) + "\u00b1\u00d7\u00f7\u00ac\u00b5\u2030\u2031\u00b0\u2116\u2122\u2103\u2109\u2126\u00bc\u00bd\u00be\u2153\u2154" + range(0x2074, 0x208e),
@@ -84,6 +85,11 @@ describe("as the browser draws it", () => {
   });
   it("soft hyphens, joiners and selectors aren't drawn", () => {
     for (const c of ["\u00ad", "\u200b", "\u2060", "\ufeff", "\ufe0f"]) for (const f of FONTS) expect(width(`a${c}b`, f), f).toBeCloseTo(width("ab", f), 5);
+  });
+  it("emoji ticks look like the others, but are copied from the PDF as themselves", () => {
+    const [tick, emoji] = [..."\u2714\u2705"].map((c) => resolveFont("DejaVuSymbols", false, false).font.layout(c).glyphs[0]!);
+    expect(emoji!.path.toSVG()).toBe(tick!.path.toSVG());
+    expect(emoji!.id).not.toBe(tick!.id);
   });
   it("spaces are as wide as there", () => {
     expect(width("\u00a0")).toBe(width(" "));

@@ -152,3 +152,5 @@ Constraints (documented behavior, not bugs):
    read from there.
 3. Run the export tests (`npx vitest run src/export/`, from `frontend/`) — the measure-host test asserts
    fontkit widths match pdfkit's embedded-font widths.
+4. Run `frontend/scripts/build-symbol-font.py` if one of the stand-ins changed (`standInsFor` in
+   `clones.ts`). It makes `DejaVuSymbols`, which has the symbols that the others lack.
