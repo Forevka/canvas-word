@@ -1814,6 +1814,14 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         ctx.fill();
       }
     }
+    // And of the spaces behind the text, for as long as they have room.
+    line.trail?.slice(1).forEach(({ x }, i) => {
+      const before = line.trail![i]!.x;
+      if (Math.abs(x - before) < 1 || line.tabArrows?.some((a) => Math.min(x, before) < a.x2 && Math.max(x, before) > a.x1)) return;
+      ctx.beginPath();
+      ctx.arc(block.x + (before + x) / 2, midY, Math.max(0.6, Math.min(1.4, line.ascent / 16)), 0, Math.PI * 2);
+      ctx.fill();
+    });
 
     // Tab arrows — a "→" spanning the gap the tab opened, on the baseline.
     if (line.tabArrows) {
@@ -1829,7 +1837,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     // Paragraph end (¶) or manual line break (↵), just past the last glyph.
     if (line.paragraphEnd || line.lineBreak) {
       const lastFrag = line.fragments[line.fragments.length - 1];
-      const endX = lastFrag ? block.x + lastFrag.x + lastFrag.width : block.x;
+      const endX = block.x + (line.trail?.at(-1)!.x ?? (lastFrag ? lastFrag.x + lastFrag.width : 0));
       const glyphSize = Math.round(line.ascent * 0.95);
       ctx.font = `${glyphSize}px sans-serif`;
       ctx.fillText(line.paragraphEnd ? "¶" : "↵", endX + 1, baselineY);

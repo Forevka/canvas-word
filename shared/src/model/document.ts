@@ -954,7 +954,7 @@ export interface EquationBlock {
   /** Uniform size multiplier applied to the whole equation, default 1 (the base
    *  display size). Driven by drag-to-resize (like an image), clamped to a sane
    *  range by the command. Layout measures the equation at `baseSize * scale`;
-   *  `.docx` round-trips it as the wrapper paragraph's run font size. */
+   *  `.docx` round-trips it as the font size of the letters. */
   scale?: number | undefined;
   /** See ObjectSpacing. Absent = none, and single. */
   spacing?: ObjectSpacing;
