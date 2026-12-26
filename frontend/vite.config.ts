@@ -94,6 +94,15 @@ export default defineConfig(({ mode }) => {
             return /[\\/]shims[\\/]buffer[\\/]dist[\\/]index\.cjs$/.test(id) ? 'export * from "./index.js"; export { default } from "./index.js";' : null;
           },
         },
+        {
+          // Only the zlib polyfill asks for it, and for no more than these.
+          name: "small-assert-in-workers",
+          enforce: "pre" as const,
+          load(id: string) {
+            if (!/[\\/]assert[\\/]build[\\/]assert\.js$/.test(id)) return null;
+            return "const ok = (v, m) => { if (!v) throw new Error(m || 'assertion failed'); }; module.exports = ok; ok.ok = ok; ok.equal = (a, b, m) => ok(a == b, m);";
+          },
+        },
       ],
     },
   };
