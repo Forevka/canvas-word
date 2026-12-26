@@ -53,7 +53,7 @@ import { nextReviewStop, reviewStops, wordAt, type ReviewKind, type ReviewStop }
 import { createObjectFrame } from "./input/objectController";
 import { bandRegionRect, createBandHoverController } from "./input/bandHoverController";
 import { clipOf, createImeProxy, type Clip } from "./input/imeProxy";
-import { createKeymapHandler, type StyleKey } from "./input/keymap";
+import { createKeymapHandler, inField, type StyleKey } from "./input/keymap";
 import { rangeToClipboard, tableRectToClipboard, type DocFragment } from "./input/clipboard";
 import { parsePasted, type Pasted } from "./input/pasteHtml";
 import { storeImage, storePasted } from "./input/pasteImages";
@@ -3194,13 +3194,15 @@ export function createEditor(
   };
 
   // ---- dropping files and text ----------------------------------------------
+  const textIntoField = (ev: DragEvent): boolean => inField(ev) && !ev.dataTransfer?.types.includes("Files");
   const onDragOver = (ev: DragEvent): void => {
-    if (!ev.dataTransfer) return;
+    if (!ev.dataTransfer || textIntoField(ev)) return;
     // Also where nothing can be dropped: the browser would leave the page for the file.
     ev.preventDefault();
     ev.dataTransfer.dropEffect = mode === "view" ? "none" : "copy";
   };
   const onDrop = (ev: DragEvent): void => {
+    if (textIntoField(ev)) return;
     ev.preventDefault();
     if (mode === "view") return;
     const clip = clipOf(ev.dataTransfer);
@@ -4484,6 +4486,7 @@ export function createEditor(
   container.addEventListener("pointerdown", onMenuPointer, true);
 
   const onContextMenu = (ev: MouseEvent): void => {
+    if (inField(ev)) return; // the browser's own, to paste or correct
     const byKey = menuByKey;
     menuByKey = false;
     const place = byKey && !selectedObject ? selectionAnchorRect() : null;

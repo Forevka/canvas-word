@@ -229,7 +229,10 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **After a dialog or a drop-down closes, typing goes on in the text**, however it was closed: before, the keyboard was often
   lost until the next click. A click on a tab of the ribbon, a ruler or the status bar no longer takes it away either.
 - **Keys pressed while writing a comment no longer reach the document.** Ctrl+Enter, which sends it, also put a page break in
-  place of the text commented on, Ctrl+Z undid the document, and the arrow keys moved the caret there.
+  place of the text commented on, Ctrl+X cut that text, Ctrl+Z undid the document, and the arrow keys moved the caret there.
+  A right-click in the box has the browser's menu, to paste and correct.
+- **The Enter that closes a dialog no longer goes on into the text**, where it replaced what was selected, as in the goal of
+  the word count. And Ctrl+F in a dialog of your page no longer opens the search behind it.
 - **More of the editor works without a mouse.** The "/" menu takes the first letters of a name ("/table", Enter), and Escape
   leaves a plain "/". The arrow keys go past the font list, open it, and choose colours, table sizes and headings in the
   navigator. The menu key also replies to a comment, and opens the header or footer of the page. Every dialog takes the

@@ -108,7 +108,17 @@ export function createImeProxy(container: HTMLElement, deps: ImeProxyDeps): ImeP
     sel.addRange(r);
   };
 
+  // A key that closes a dialog, as Enter does, gives the focus back before the browser is done
+  // with it. It would end up here, in place of what is selected.
+  let pressedElsewhere = false;
+  const onKey = (ev: KeyboardEvent): void => {
+    if (!ev.repeat) pressedElsewhere = ev.type === "keydown" && ev.target !== el; // held down, it is still the same key
+  };
+  window.addEventListener("keydown", onKey, true);
+  window.addEventListener("keyup", onKey, true);
+
   const onBeforeInput = (ev: InputEvent): void => {
+    if (pressedElsewhere) return ev.preventDefault();
     // All real edits are prevented below, so the sentinel never actually changes;
     // re-pin the caret after each handled key (skipped during composition).
     if (coarse) queueMicrotask(seed);
@@ -192,6 +202,8 @@ export function createImeProxy(container: HTMLElement, deps: ImeProxyDeps): ImeP
       el.style.height = `${Math.max(height, 12)}px`;
     },
     destroy(): void {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("keyup", onKey, true);
       el.remove();
     },
   };
