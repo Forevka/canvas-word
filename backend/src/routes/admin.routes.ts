@@ -1,5 +1,6 @@
 // Admin API (dashboard) — token-guarded except the login route.
 import { randomBytes } from "node:crypto";
+import { ALL_WEBHOOK_EVENTS, WEBHOOK_EVENT } from "@cw/shared";
 import type { FastifyInstance, FastifyReply, FastifyRequest, FastifySchema } from "fastify";
 import type { AdminAuth } from "../admin/auth";
 import { allows } from "../auth/access";
@@ -12,6 +13,11 @@ const randomSecret = (): string => randomBytes(24).toString("hex");
 
 const idParam = { type: "object", properties: { id: { type: "string" } }, required: ["id"] } as const;
 const okId = { type: "object", properties: { id: { type: "string" } }, additionalProperties: true } as const;
+const eventNames = {
+  type: "array",
+  items: { type: "string", enum: [...Object.values(WEBHOOK_EVENT), ALL_WEBHOOK_EVENTS] },
+  description: `"${ALL_WEBHOOK_EVENTS}" is every event, those of later versions included`,
+} as const;
 const listOf = (key: string) =>
   ({ type: "object", properties: { [key]: { type: "array", items: { type: "object", additionalProperties: true } } }, additionalProperties: true }) as const;
 
@@ -96,7 +102,7 @@ export function registerAdminRoutes(app: FastifyInstance, admin: AdminAuth, { st
       summary: "Register a webhook",
       body: {
         type: "object",
-        properties: { url: { type: "string" }, secret: { type: "string" }, events: { type: "array", items: { type: "string" } } },
+        properties: { url: { type: "string" }, secret: { type: "string" }, events: { ...eventNames, description: `default: ${SESSION_ENDED_EVENT}. ${eventNames.description}` } },
       },
       response: { 201: { type: "object", additionalProperties: true }, 400: { $ref: "Error#" } },
     }),
@@ -115,11 +121,17 @@ export function registerAdminRoutes(app: FastifyInstance, admin: AdminAuth, { st
   });
   app.patch(
     "/admin/webhooks/:id",
-    guarded({ summary: "Enable/disable a webhook", params: idParam, body: { type: "object", properties: { active: { type: "boolean" } } }, response: { 200: okId } }),
+    guarded({
+      summary: "Enable/disable a webhook, or choose its events",
+      params: idParam,
+      body: { type: "object", properties: { active: { type: "boolean" }, events: { ...eventNames, minItems: 1 } } },
+      response: { 200: okId, 400: { $ref: "Error#" } },
+    }),
     async (req) => {
       const { id } = req.params as { id: string };
-      const b = (req.body ?? {}) as { active?: boolean };
+      const b = (req.body ?? {}) as { active?: boolean; events?: string[] };
       if (typeof b.active === "boolean") await scope(req).setWebhookActive(id, b.active);
+      if (b.events) await scope(req).setWebhookEvents(id, b.events);
       return { id };
     },
   );

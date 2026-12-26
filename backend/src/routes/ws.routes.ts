@@ -10,7 +10,6 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { WebSocket } from "ws";
 import { MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, WS_CLOSE, WS_MSG, type Change, type ReviewOpEnvelope, type UserInfo } from "@cw/shared";
 import { allows, type Credential, type Principal, type Role } from "../auth/access";
-import { authoriseReviewOp } from "../auth/authorship";
 import { WS_HEARTBEAT_MS } from "../config";
 import type { AppContext } from "../context";
 
@@ -29,7 +28,7 @@ const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 /** How long a connection may stay unauthenticated. */
 const HELLO_TIMEOUT_MS = 10_000;
 
-export function registerWsRoutes(app: FastifyInstance, { store: rootStore, access, bcast, documents, dispatcher, emit, report, recheckMs }: AppContext): void {
+export function registerWsRoutes(app: FastifyInstance, { store: rootStore, access, bcast, documents, emit, report, recheckMs }: AppContext): void {
   app.get("/ws", { websocket: true, schema: { hide: true } }, (socket: WebSocket, req: FastifyRequest) => {
     const docId = (req.query as { doc?: string }).doc;
     if (!docId) return socket.close(1008, "missing ?doc");
@@ -139,13 +138,8 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
         else changes++;
       } else if (msg.type === WS_MSG.Review && msg.review) {
         if (!allows(p, "comment")) throw Object.assign(new Error("your role cannot comment"), { statusCode: 403 });
-        const review = await authoriseReviewOp(store, docId, p, msg.review);
-        const fresh = await store.appendReviewOp(docId, review);
-        if (review.id) reply({ type: WS_MSG.ReviewAck, reviewId: review.id });
-        if (!fresh) return; // a resend: the room and the webhooks have had it
-        bcast.publishReview(p.namespace, docId, review, socket);
-        // Notify third-party systems about any @-mentions in the op.
-        void dispatcher.onReviewOp(docId, p.namespace, review.op);
+        await documents.review(docId, p, msg.review, socket);
+        if (msg.review.id) reply({ type: WS_MSG.ReviewAck, reviewId: msg.review.id });
       } else if (msg.type === WS_MSG.Hello && msg.siteId) {
         const user = p.open ? msg.user : p.user;
         if (user) await store.upsertUser(user);

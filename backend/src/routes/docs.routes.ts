@@ -19,14 +19,14 @@ import { exportDoc } from "../export/serverExport";
 import { normalizeFontsConfig } from "../export/fontsConfig";
 import { sanitizeFilename } from "../http/headers";
 import { allows } from "../auth/access";
-import { authoriseReviewOp, mediaIdsIn } from "../auth/authorship";
+import { mediaIdsIn } from "../auth/authorship";
 
 // Reusable schema fragments.
 const docIdParam = { type: "object", properties: { id: { type: "string", format: "uuid" } }, required: ["id"] } as const;
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const freeObject = { type: "object", additionalProperties: true } as const;
 
-export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, documents, access, bcast, dispatcher, emit, fetch: fetcher }: AppContext): void {
+export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, documents, access, bcast, emit, fetch: fetcher }: AppContext): void {
   // POST /docs — create a document from a base snapshot. Body is either a bare
   // SerializedDocument, or { snapshot, createdBy?, user? } for attribution.
   app.post(
@@ -310,12 +310,7 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
     },
     async (req) => {
       const { id } = req.params as { id: string };
-      const store = rootStore.scoped(req.principal.namespace);
-      const review = await authoriseReviewOp(store, id, req.principal, req.body as ReviewOpEnvelope);
-      if (await store.appendReviewOp(id, review)) {
-        bcast.publishReview(req.principal.namespace, id, review);
-        void dispatcher.onReviewOp(id, req.principal.namespace, review.op);
-      }
+      await documents.review(id, req.principal, req.body as ReviewOpEnvelope);
       return { ok: true };
     },
   );
