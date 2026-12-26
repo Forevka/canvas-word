@@ -369,8 +369,8 @@ export class SyncClient {
       // Refused. Nothing builds on a review op, so drop it and carry on.
       const op = this.outboundReview.get(msg.reviewId)?.env.op;
       this.outboundReview.delete(msg.reviewId);
+      this.opts.onRefused?.(code, message, op); // first: "nothing pending" would sound as if it was saved
       this.notify();
-      this.opts.onRefused?.(code, message, op);
       this.reloadReview();
     } else if (msg.changeId && msg.changeId === this.inflight?.id) {
       // Everything after this edit builds on it, so this document can no longer be

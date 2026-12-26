@@ -120,6 +120,7 @@ export type WordCanvasEvent =
   | { type: "reviewChanged"; review: ReviewLayer }
   | { type: "connectionChanged"; state: ConnectionState; pending: number }
   | { type: "authError"; docId: string | null; status: 401 | 403; message: string }
+  | { type: "refused"; docId: string; status: number; message: string; what: "comment" | "reply" | "suggestion" | "other"; text?: string; settled?: Promise<void> }
   | { type: "loadError"; docId: string; status?: number; message: string }
   | { type: "custom"; name: string; payload?: unknown };
 

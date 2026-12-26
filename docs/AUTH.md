@@ -45,7 +45,8 @@ expires, so tokens can be short-lived without interrupting anyone.
 under an id the editor just made up. Record who owns it, then sign for `write`.
 
 Events tell your page what happened: `authError` (401: sign in again, 403: no access),
-`loadError`, and `connectionChanged`.
+`loadError`, `connectionChanged`, and `refused` for a comment that the server didn't take
+([EMBEDDING.md](./EMBEDDING.md#working-with-a-server)).
 
 ## The token
 

@@ -151,7 +151,9 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
 - A list set in a paragraph style is written to `.docx`.
 - A comment or reply that the server refuses isn't lost: it is back where it was written, with the reason, to be sent again.
   Who may not comment any more finds the text in a message that stays, with "Copy text". The refused comment no longer stays
-  on the page, nor does a thread stay resolved for only one person.
+  on the page, nor does a thread stay resolved for only one person. The new event `refused` tells your app, with the text,
+  and `settled`, a promise that resolves once the user has sent it again, copied or discarded it: wait for it before you
+  replace the editor. For a copy of the document with its comments and suggestions, use `exportDocx({ tracked: "keep" })`.
 - A reply being written survives what others do meanwhile, and a comment stays with the text it was begun on. Who can only
   read is no longer offered Reply and Resolve, which did nothing.
 

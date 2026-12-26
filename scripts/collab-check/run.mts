@@ -67,7 +67,10 @@ const open = async (who: string, doc?: string, before?: (page: Page) => Promise<
   await page.evaluate(() => {
     const w = window as never as { editor: any; events: unknown[]; mounted?: true };
     w.events = [];
-    for (const event of ["connectionChanged", "authError", "loadError"]) w.editor.on(event, (d: object) => w.events.push({ event, ...d }));
+    for (const event of ["connectionChanged", "authError", "loadError", "refused"]) w.editor.on(event, ({ settled, ...d }: { settled?: Promise<void> }) => {
+      w.events.push({ event, ...d });
+      void settled?.then(() => w.events.push({ event: "settled", ...d }));
+    });
     void w.editor.whenReady().then(() => (w.mounted = true));
   });
   // Asked again and again, not awaited in the page: Chromium can lose track of a promise that
@@ -279,6 +282,8 @@ try {
   const threads = (p: Page): Promise<Thread[]> => p.evaluate(async () => (await (window as any).editor.getReview()).threads);
   const said = async (p: Page): Promise<string[]> => (await threads(p)).flatMap((t) => t.comments.map((c) => c.body.map((r) => r.text).join("")));
   const pending = async (p: Page): Promise<unknown> => (await events(p)).filter((e) => e.event === "connectionChanged").at(-1);
+  /** What the host was told about the text that was refused. */
+  const told = async (p: Page, s: string): Promise<string[]> => (await events(p)).filter((e) => e.text === s).map((e) => e.event);
   const kept = (p: Page, s: string) => p.locator('[role="status"]', { hasText: s }).filter({ has: p.getByRole("button", { name: "Copy text" }) });
 
   await step("a comment that is refused comes back as a draft, and can be sent again", async () => {
@@ -291,7 +296,9 @@ try {
     await until("the draft", async () => /too many comments today/.test(await bubble.innerText().catch(() => "")));
     assert.equal(await bubble.locator("textarea").inputValue(), "Is this right?");
     await until("no comment that nobody else has", async () => (await said(bob)).join() === before.join());
-    assert.deepEqual(await pending(bob), { event: "connectionChanged", state: "online", pending: 0 });
+    const [refused, saved] = (await events(bob)).slice(-2);
+    assert.deepEqual(refused, { event: "refused", docId, status: 429, message: "too many comments today", what: "comment", text: "Is this right?" });
+    assert.deepEqual(saved, { event: "connectionChanged", state: "online", pending: 0 }); // only then
     // The text it is about moves on; the draft goes with it.
     const end = await bob.evaluate(async () => {
       const { anchor, focus } = await (window as any).editor.getSelection();
@@ -304,6 +311,7 @@ try {
     refusals.review = undefined;
     await bubble.getByRole("button", { name: "Comment" }).click();
     await until("it at the other end, once", async () => (await said(ada)).join() === [...before, "Is this right?"].join());
+    assert.deepEqual(await told(bob, "Is this right?"), ["refused", "settled"]);
     assert.equal((await threads(ada)).at(-1)!.anchor.end.offset, end + "NEW ".length);
 
     // The same for a reply, though the pane is drawn anew when somebody else comments.
@@ -326,11 +334,13 @@ try {
     await until("the reply at the other end", async () => (await said(ada)).includes("And this? Or that?"));
     assert(!(await said(ada)).includes("And this?"));
     assert.equal(await bob.locator(".cw-reply-box.open").count(), 0);
+    assert.deepEqual(await told(bob, "And this?"), ["refused", "settled"]);
 
     // An answer that is refused is not shown as given.
     refusals.review = { by: "bob", why: "too many comments today" };
     await bob.evaluate((id) => (window as any).editor.resolveThread(id), mine);
     await until("the thread open again", async () => (await threads(bob)).find((t) => t.id === mine)!.status === "open");
+    assert.deepEqual((await events(bob)).filter((e) => e.event === "refused").at(-1), { event: "refused", docId, status: 429, message: "too many comments today", what: "other" });
     refusals.review = undefined;
     await bob.context().close();
   });
@@ -351,13 +361,17 @@ try {
     for (const s of ["Written on the train", "A reply, too", "Not even sent"]) await until(`"${s}" in a message`, () => kept(bob, s).isVisible(), 40_000);
     await until("the comments that the others see", async () => (await said(bob)).join() === before.join());
     assert.deepEqual(await said(ada), before);
+    for (const s of ["Written on the train", "A reply, too"]) assert.deepEqual(await told(bob, s), ["refused"]);
     await bob.context().grantPermissions(["clipboard-read", "clipboard-write"]);
     await kept(bob, "Written on the train").getByRole("button", { name: "Copy text" }).click();
     await until("the copy", async () => (await bob.evaluate(() => navigator.clipboard.readText())) === "Written on the train");
+    await until("word of the copy", async () => (await told(bob, "Written on the train")).includes("settled"));
     await new Promise((r) => setTimeout(r, 9_000)); // longer than an ordinary message stays
     assert(await kept(bob, "A reply, too").isVisible());
     await kept(bob, "A reply, too").getByRole("button", { name: "Close" }).click();
     assert.equal(await kept(bob, "A reply, too").count(), 0);
+    assert.deepEqual(await told(bob, "A reply, too"), ["refused", "settled"]);
+    assert.deepEqual(await told(bob, "Not even sent"), ["refused"]);
     await bob.context().close();
     rights.get(docId)!["bob"] = "comment";
   });
