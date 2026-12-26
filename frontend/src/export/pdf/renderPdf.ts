@@ -15,6 +15,8 @@ import type { LayoutEngineOptions } from "../../layout/engine";
 import type { ExportResult, ImageBytes } from "../types";
 import { WarningSink } from "../warnings";
 import { installMeasureHost } from "../shared/measureHost";
+import { languageOf } from "../shared/language";
+import { headlineOf, propertiesOf } from "../shared/properties";
 import { resolveFont, registerCustomFontBytes, clearCustomFontBytes } from "../shared/fontRegistry";
 import {
   createFontRegistry,
@@ -90,7 +92,11 @@ async function renderPdfInner(doc: Document, opts: RenderPdfOptions, fontReg: Cu
   // font:false skips pdfkit's eager Helvetica.afm load (a Node `fs` read that
   // throws in the browser worker, where fs is unavailable) — we always register
   // and select bundled fonts before drawing any text.
-  const pdf = new PDFDocument({ autoFirstPage: false, compress: true, font: false } as unknown as ConstructorParameters<
+  const { author, subject, keywords, title = headlineOf(doc) } = propertiesOf(doc);
+  const lang = languageOf(doc);
+  const info = { ...(title ? { Title: title } : {}), ...(author ? { Author: author } : {}), ...(subject ? { Subject: subject } : {}), ...(keywords ? { Keywords: keywords } : {}) };
+  const about = { info, displayTitle: title !== undefined, ...(lang ? { lang } : {}) };
+  const pdf = new PDFDocument({ autoFirstPage: false, compress: true, font: false, ...about } as unknown as ConstructorParameters<
     typeof PDFDocument
   >[0]);
   const bytesPromise = collect(pdf);

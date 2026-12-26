@@ -2,6 +2,7 @@ import type { Document } from "@cw/shared";
 import type { TextFormat } from "../../app/runtime";
 import { resolveImages } from "../exportDocument";
 import { languageOf } from "../shared/language";
+import { propertiesOf } from "../shared/properties";
 import { documentToHtml } from "./html";
 import { documentToMarkdown } from "./markdown";
 import { documentToText } from "./plain";
@@ -9,7 +10,7 @@ import { documentToText } from "./plain";
 export async function exportText(doc: Document, format: TextFormat, title: string, fallbackLang?: string): Promise<Blob> {
   if (format === "html") {
     const lang = languageOf(doc) ?? fallbackLang;
-    return new Blob([documentToHtml(doc, { title, ...(lang ? { lang } : {}), images: (await resolveImages(doc)).images })], { type: "text/html;charset=utf-8" });
+    return new Blob([documentToHtml(doc, { title: propertiesOf(doc).title ?? title, ...(lang ? { lang } : {}), images: (await resolveImages(doc)).images })], { type: "text/html;charset=utf-8" });
   }
   if (format === "md") return new Blob([documentToMarkdown(doc)], { type: "text/markdown;charset=utf-8" });
   // Without the mark at the start Windows programs may read the letters wrongly.

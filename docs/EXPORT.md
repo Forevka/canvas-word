@@ -149,6 +149,14 @@ UI), set `view.exportPdf: false` and/or `view.exportDocx: false` — the Export 
 disappears when both are off, while `exportDocx()` / `exportPdf()` / `exportText()` keep
 working. `view.exportText` shows or hides "More" on its own.
 
+### What a PDF says about itself
+
+The title, author, subject and keywords are those of the Word file the document came from (`docProps/core.xml`). Without a
+title there, it is the first paragraph with the Title style, or else the first heading, and viewers show it in place of
+the file's name. The language is the one most of the text is in. Headings are the outline, links and the entries of a table
+of contents can be clicked, and text is written in reading order, so it can be selected and copied. The PDF has no
+structure tags (it is not PDF/UA).
+
 ## Bundling
 
 The export worker is an **ES-format** worker (`vite.config.ts` `worker.format`)

@@ -30,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one file with its styles, pictures and equations in it. Markdown has footnotes, tables and equations as LaTeX, and a
   picture's description in its place. `view.exportText: false` removes the button.
 
+- **PDFs have a title, author, subject, keywords and language**, from the Word file or the text.
+
 ### Changed
 - `# ` at the start of a line no longer makes a heading unless it is turned on in Settings or `behavior.autoformat`.
 - Enter at the end of a heading or title goes on with normal text.
@@ -38,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The toolbar has a **References** tab (table of contents and notes, which were under Insert) and a **Review** tab.
 
 ### Fixed
+- Text copied from a PDF's table of contents had each page number before its entry.
 - Copying more than a paragraph lost tables, pictures, lists and headings. Dropping a file on the page made the browser leave it.
 - The list buttons turn off a list with a numbering or bullet of its own, instead of giving it the default one.
 - Enter in the link dialog replaced the selected text with a new paragraph instead of making the link. A bare domain gets
