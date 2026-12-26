@@ -158,6 +158,7 @@ DocumentBuilder.fromTemplate(docx, opts?: { keepBody, idSeed })  // async (the o
 // document scope only:
 .header(s => …, { variant: "default" | "first" | "even" }) .footer(…)
 .pageSetup({ pageSize, orientation, margins, columns, headerDistancePx, footerDistancePx, pageNumberStart, breakType })
+.watermark(text | { text, fontFamily?, fontSizePx?, color?, diagonal?, … } | { src, widthPx, heightPx, washout? })  // behind every page
 .tableOfContents({ maxLevel?, hyperlink?, title?, leader?, levels? })  // resolved at build()
 .sectionBreak({ pageSize?, orientation?, margins?, columns?, pageNumberStart?, breakType?, header?, footer?, … })
 .style(namedStyle)            // register a named style (before use)

@@ -7,8 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Columns for part of a page.** A continuous section break starts the next section right below, with its own columns
+  and side margins, so a title can go across the page with two columns under it (#262). Columns that end on the page
+  are made equally long. Insert ▸ Section Break is a menu now (next page, continuous, even page, odd page), and Layout ▸
+  Columns gives one, two, three, left or right to the selected text, the section, or everything from the caret on.
+  With formatting marks on, a break says what kind it is; Backspace after it or Delete before it removes it.
+- **Watermarks**: Layout ▸ Watermark puts DRAFT, CONFIDENTIAL, your own text or a picture behind the text of every page, on screen
+  and in the PDF. In a `.docx` it is Word's own watermark, both ways. `watermark()` in the builder, `setWatermark()` in the
+  document editor, `Watermark()` and `PictureWatermark()` in .NET.
+
 ### Changed
 - The toolbar has a **References** tab (table of contents and notes, which were under Insert) and a **Review** tab.
+- The ribbon item `insert.pages.section-break-next-page` is now `insert.pages.section-break`, a menu.
+- Continuous breaks of a Word file that change the columns or the side margins are kept, so such files look different
+  from before, and as in Word.
+
+### Fixed
+- Column breaks are saved to `.docx`.
+- In a Word file, a section with no header of its own before the first header no longer gets an empty line for one.
 
 ## [0.13.0] — 2026-12-25
 

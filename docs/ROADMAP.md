@@ -68,7 +68,9 @@ Conventions:
   - Tests: [`sectionLayout.test.ts`](frontend/src/editor/sectionLayout.test.ts), [`engine.test.ts`](frontend/src/layout/engine.test.ts), [`multiSection.test.ts`](frontend/src/import/docx/multiSection.test.ts)
 
 - [x] **Newspaper columns**
-  - `SectionProps.columns { count, gapPx }` (patch `null` = off vs absent = inherit). Flow: `newPage()` → next column → hard page; floats clamp to their column; tables/images measure at column width. Column break = Ctrl+Shift+Enter (`ParaStyle.columnBreakBefore`). Last-page balancing deferred (Word only balances continuous-section ends).
+  - `SectionProps.columns { count, gapPx }` (patch `null` = off vs absent = inherit). Flow: `newPage()` → next column → hard page; floats clamp to their column; tables/images measure at column width. Column break = Ctrl+Shift+Enter (`ParaStyle.columnBreakBefore`).
+  - Continuous sections: a page is a stack of column regions (`Page.regions`). The columns before a continuous break are balanced by searching for the shortest height that holds them, with the same walk that fills pages, so widows, keep-with-next, tables, floats and column breaks count. Columns at the end of the document or before a new page are not balanced, as in Word. A break that changes the paper starts a new page.
+  - The page's size, header, footer and number come from the section that starts it. A section that starts in mid-page restarts numbering on the first page it starts itself. Footnotes of all sections share one area at the bottom, across the page.
   - Tests: [`engine.test.ts`](frontend/src/layout/engine.test.ts), [`sectionLayout.test.ts`](frontend/src/editor/sectionLayout.test.ts)
 
 - [x] **First / odd / even headers & footers**

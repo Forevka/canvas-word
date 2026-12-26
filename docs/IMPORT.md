@@ -166,6 +166,7 @@ silent drop:
 | Charts, SmartArt | — | A labelled box of the same size (`CustomBlock` of type `docx:object`) with the original inside, which export writes back |
 | Properties, custom XML and settings the model doesn't know | `carried`, `Document.parts` | Kept as they were and written back; see 📦 in [OOXML_COVERAGE.md](./OOXML_COVERAGE.md) and [FIDELITY.md](./FIDELITY.md) |
 | Header/footer variants | `SectionProps.headerFirst/headerEven/footerFirst/footerEven` | Faithful: `first` gated by `w:titlePg`, `even` by settings `w:evenAndOddHeaders` |
+| Watermarks | `Document.watermark` | Word's text and picture watermarks, found in the headers by name (`PowerPlusWaterMarkObject…`, `WordPictureWatermark…`), or unnamed but centred on the margins behind the text. They are taken out of the header. The document has one: when sections differ or some have none, that of the last section with one is used everywhere (`watermark-everywhere` warning) |
 | Column breaks | `ParaStyle.columnBreakBefore` | Faithful: `w:br type="column"` |
 | `w:br` (soft line break) | no soft breaks | Split into a new paragraph with `spaceBefore/After: 0` |
 | `w:tab` / `w:tabs` | `ParaStyle.tabStops` | Faithful: `\t` preserved (laid out at stops); `w:tabs` → per-stop posPx/align/leader (clear/bar skipped) |
