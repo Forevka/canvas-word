@@ -41,6 +41,7 @@ function ops(who: string): Op[] {
     out.push({ type: "mergeParagraphs", firstBlockId: b });
     out.push({ type: "removeBlock", blockId: b });
     out.push({ type: "setParaStyle", blockId: b, patch: { align: who === "X" ? "right" : "center", ...(who === "X" ? { lineHeight: 2 } : { spaceAfterPx: 3 }) } });
+    out.push({ type: "setRuns", blockId: b, runs: [{ text: text.slice(2), style: { ...S, color: who } }], range: { start: 2, end: 4 } });
   }
   out.push({ type: "setParaStyle", blockId: "p", patch: { sectionBreak: { type: "continuous", props: { pageWidthPx: who === "X" ? 1 : 2 } }, align: "right" } });
   out.push({ type: "setWatermark", watermark: { kind: "text", text: who, fontFamily: "G", color: "#c0c0c0" } });
@@ -61,12 +62,13 @@ function ops(who: string): Op[] {
   return out.map((op) => completeOp(doc(), op));
 }
 
-/** Adjacent runs that look the same are the same text; where the seam is, is not content. */
+/** Adjacent runs that look the same are the same text; where the seam is, is not content, and
+ *  neither is the look of a paragraph without text. */
 const show = (blocks: Block[]): string =>
   blocks
     .map((b) =>
       b.kind === "paragraph"
-        ? `${b.id}[${b.style.align},${b.style.lineHeight},${b.style.spaceAfterPx}${b.style.sectionBreak ? ` §${b.style.sectionBreak.props.pageWidthPx}` : ""}]"${[...b.runs].map((r) => (r.style.color === "#000" ? r.text : `<${r.style.color}:${r.text}>`)).join("")}"`
+        ? `${b.id}[${b.style.align},${b.style.lineHeight},${b.style.spaceAfterPx}${b.style.sectionBreak ? ` §${b.style.sectionBreak.props.pageWidthPx}` : ""}]"${b.runs.filter((r) => r.text !== "").map((r) => (r.style.color === "#000" ? r.text : `<${r.style.color}:${r.text}>`)).join("")}"`
         : `${b.id}{${(b as TableBlock).rows.map((r) => `${JSON.stringify(r.props ?? null)}${r.cells.map((c) => show(c.blocks)).join("|")}`).join(" / ")}}`,
     )
     .join(" ");

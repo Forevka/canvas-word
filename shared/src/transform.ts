@@ -119,7 +119,9 @@ function transformSetRuns(a: OpOf<"setRuns">, b: Op, side: Side): Op[] {
   if (ins) {
     if (ins.at.blockId !== a.blockId) return [a];
     const o = ins.at.offset;
-    if (whole || (start < o && o < end)) {
+    // Text that brings no style takes that of what is before it, or at the start what is after it.
+    const follows = b.type === "insertText" && !b.style && start < end && (o === end || (o === 0 && start === 0));
+    if (whole || (start < o && o < end) || follows) {
       const runs = editRuns(a.runs, (blockId) => ({ ...(b as OpOf<"insertRuns">), at: { blockId, offset: o - start } }))[0]!;
       return [{ ...a, runs, ...(whole ? {} : { range: { start, end: end + ins.length } }) }];
     }
