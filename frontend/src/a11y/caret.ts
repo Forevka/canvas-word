@@ -15,7 +15,7 @@ export interface CaretPlace {
   /** The part of the paragraph on the caret's line. */
   line: { start: number; end: number } | null;
   /** The number on the page the caret is on. */
-  page: number | null;
+  page: string | null;
   /** The bullet or number in front of the paragraph. */
   marker?: string | undefined;
 }

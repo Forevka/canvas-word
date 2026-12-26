@@ -23,6 +23,7 @@ import type {
   SdtProps,
   SectionProps,
   TableBlock,
+  Watermark,
 } from "./model.js";
 
 export type {
@@ -45,6 +46,7 @@ export type {
   SdtType,
   SectionProps,
   TableBlock,
+  Watermark,
 } from "./model.js";
 
 // ---------------------------------------------------------------------------
@@ -104,7 +106,7 @@ export interface ResolvedSection {
   props: SectionProps;
   startBlock: number;
   endBlock: number;
-  breakType: "nextPage" | "evenPage" | "oddPage";
+  breakType: "nextPage" | "evenPage" | "oddPage" | "continuous";
 }
 
 /** Visit every block, descending (by default) into table cells, header/footer
@@ -372,6 +374,8 @@ export declare class DocumentEditor {
   setSectionFooter(sectionIndex: number, blocks: Block[] | null): this;
   /** Set (or clear) a section's default header band. See setSectionBand. */
   setSectionHeader(sectionIndex: number, blocks: Block[] | null): this;
+  /** Put text or a picture behind the text of every page, or take it away with `null`. */
+  setWatermark(watermark: Watermark | null): this;
 
   undo(): boolean;
   redo(): boolean;
@@ -386,6 +390,8 @@ export declare class DocumentEditor {
 export interface PageInfo {
   index: number;
   number: number;
+  /** The number as it is printed, in the section's format: "3", "iii", "C". */
+  label: string;
   widthPx: number;
   heightPx: number;
   marginPx: { top: number; right: number; bottom: number; left: number };

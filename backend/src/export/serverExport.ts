@@ -6,7 +6,7 @@
 // images map keyed by the same id, pulling bytes from the media table.
 
 import type { ResolvedFontsConfig } from "@forevka/wordcanvas/export";
-import { forEachImage, forEachReviewImage, withoutLeftovers, type BakeMode, type ImageBlock, type TocOptions } from "@cw/shared";
+import { forEachImage, forEachReviewImage, withoutLeftovers, type BakeMode, type ImageSource, type TocOptions } from "@cw/shared";
 import type { ChangeStore } from "../store/ChangeStore";
 import { loadWithReview } from "../store/history";
 import { files } from "../isolate/pool";
@@ -47,7 +47,7 @@ export async function exportDoc(
   // Including those in what was deleted, which rejecting brings back and a .docx with
   // tracked changes still has.
   const mediaIds = new Set<string>();
-  const hydrate = (img: ImageBlock): void => {
+  const hydrate = (img: ImageSource): void => {
     if (!img.mediaId) return;
     img.src = img.mediaId;
     mediaIds.add(img.mediaId);

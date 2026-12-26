@@ -7,6 +7,7 @@ import type { BandContainer, Block, Document, FieldDef, SectionPatch, SectionPro
 import { foldRegistries, reconcileSource } from "../model/merge";
 import { freshId } from "../ids";
 import { buildInstruction } from "../fieldEval";
+import { isDerivedField } from "../references";
 
 /** `letters` are made of one document by fillDocument. */
 export function combineLetters(letters: Iterable<Document>): Document | undefined {
@@ -46,11 +47,13 @@ export function combineLetters(letters: Iterable<Document>): Document | undefine
         continue;
       }
       const props = inherit({ ...brk.props }, section);
+      const type = start !== undefined && brk.type === "continuous" ? "nextPage" : brk.type;
       if (start !== undefined) props.pageNumberStart ??= start;
       start = undefined;
-      blocks.push({ ...b, style: { ...b.style, sectionBreak: { ...brk, props } } });
+      blocks.push({ ...b, style: { ...b.style, sectionBreak: { type, props } } });
     }
     last = start === undefined ? section : { ...section, pageNumberStart: section.pageNumberStart ?? start };
+    if (start !== undefined && last.breakType === "continuous") delete last.breakType;
   }
 
   if (!all || !common || !last) return undefined;
@@ -70,7 +73,7 @@ function restartCaptions(blocks: readonly Block[], fields: Record<string, FieldD
     else if (b.kind === "paragraph") {
       for (const { style } of b.runs) {
         const def = style.fieldId !== undefined ? fields[style.fieldId] : undefined;
-        if (def?.spec?.type !== "SEQ" || seen.has(def.spec.label.toLowerCase())) continue;
+        if (def?.spec?.type !== "SEQ" || !isDerivedField(def.spec) || seen.has(def.spec.label.toLowerCase())) continue;
         seen.add(def.spec.label.toLowerCase());
         const spec = { ...def.spec, start: def.spec.start ?? 1 };
         fields[def.id] = { ...def, spec, instruction: buildInstruction(spec) };
@@ -94,6 +97,7 @@ function endSection(blocks: Block[], section: SectionProps, inherit: (props: Sec
   const props = inherit(
     {
       ...(section.pageNumberStart !== undefined ? { pageNumberStart: section.pageNumberStart } : {}),
+      ...(section.pageNumberFormat ? { pageNumberFormat: section.pageNumberFormat } : {}),
       ...(section.lineNumbering ? { lineNumbering: section.lineNumbering } : {}),
       ...(section.carried ? { carried: section.carried } : {}),
     },

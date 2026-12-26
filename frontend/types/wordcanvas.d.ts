@@ -763,12 +763,13 @@ export interface WordCanvasOptions {
   /** Leave whole features out: with `false`, nothing in the editor offers to make one. What a
    *  document already has stays, and can be deleted. All are on by default. `captions` is captions,
    *  their lists, cross-references, equation numbers and heading numbers; `mailMerge` is the
-   *  Mailings tab; `compare` is Review ▸ Compare and "Compare with now" of the version history.
-   *  `citations` and `watermark` have no effect yet. Your own calls, such as `compareWith()`, work
+   *  Mailings tab; `compare` is Review ▸ Compare and "Compare with now" of the version history;
+   *  `watermark` is Layout ▸ Watermark, which only removes one then.
+   *  `citations` has no effect yet. Your own calls, such as `compareWith()`, work
    *  all the same. Change it later with `setFeatures`. */
   features?: FeatureOptions;
-  /** Somebody used one of these features: put in a caption, list, cross-reference or number,
-   *  finished letters, or opened a comparison. Called at most once for each while this editor
+  /** Somebody used one of these features: put in a caption, list, cross-reference, number or
+   *  watermark, finished letters, or opened a comparison. Called at most once for each while this editor
    *  lives, and never for undo, an opened file or what others do. */
   onFeatureUsed?: (feature: Feature) => void;
   /** Track first-load progress so you can show a loader while the big chunks
@@ -1035,7 +1036,7 @@ export interface CompareChange {
   /** Where it begins in the document that has both versions; `from` is where moved text was. */
   at: DocPosition;
   from?: DocPosition;
-  what?: "tableFormat" | "objectFormat" | "pageSetup" | "contents";
+  what?: "tableFormat" | "objectFormat" | "pageSetup" | "contents" | "watermark";
   /** For "format": what it was and is, as far as it differs. */
   text?: { before: Partial<CharStyle>; after: Partial<CharStyle> };
   paragraph?: { before: Partial<ParaStyle>; after: Partial<ParaStyle> };

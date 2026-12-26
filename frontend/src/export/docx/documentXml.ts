@@ -18,7 +18,6 @@ import type {
   RowProps,
   Run,
   SdtProps,
-  SectionPatch,
   SectionProps,
   ShapeGroup,
   ShapeGroupChild,
@@ -27,7 +26,7 @@ import type {
   TableCell,
   TableCondOverrides,
 } from "@cw/shared";
-import { effectiveSection, inRange, NESTED_MERGE_FIELD, parseTocInstruction } from "@cw/shared";
+import { buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, NESTED_MERGE_FIELD, PAGE_NUMBER_FORMATS, parseTocInstruction, soundSection } from "@cw/shared";
 import { pxToEighthPoints, pxToEmu, pxToHalfPoints, pxToTwips } from "../units";
 import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
 import { borderEdgeXml, hexColor as hex } from "./mappings";
@@ -49,6 +48,15 @@ export interface ExportBookmarkMark {
 }
 
 export interface PartCtx {
+  /** w:sectPr of a section that ends inside the body. */
+  sectPr?: (sectionBreak: NonNullable<ParaStyle["sectionBreak"]>) => string;
+  /** The header and footer parts in force, by kind and type. */
+  bandRefs?: Map<string, string>;
+  /** The document has a watermark, which every section's headers must hold; `even`: even
+   *  pages have headers of their own. */
+  watermark?: { even: boolean; notOnFirst: boolean };
+  /** What a paragraph begins with. */
+  lead?: { blockId: string; xml: string };
   rels: RelManager;
   media: MediaManager;
   warn: (code: string, detail?: string) => void;
@@ -61,10 +69,6 @@ export interface PartCtx {
   bookmarksByBlock: Map<string, ExportBookmarkMark[]>;
   /** Model note id ("fn2") -> w:id. Set for the body. */
   noteIds?: ReadonlyMap<string, number>;
-  /** The document's section, which the others have what they don't say from. Set for the body. */
-  section?: SectionProps;
-  /** The references to a section's headers and footers. Set for the body. */
-  bandRefs?: (s: SectionProps | SectionPatch) => string[];
   /** model list id -> Word-valid integer numId (shared with numbering.xml). */
   listIdMap: Map<string, number>;
   /** Doc-wide set of already-emitted w14:paraId values. paraIds must be unique per
@@ -82,7 +86,7 @@ export interface PartCtx {
   /** Heading blockId → displayed page number, from a layout pass — the cached
    *  result baked into each TOC entry's PAGEREF field so a non-updating viewer
    *  shows correct numbers (Word recomputes on F9 regardless). */
-  tocPages?: Map<string, number>;
+  tocPages?: Map<string, string>;
   /** Ensure the heading block has an in-document bookmark (synthesizing one if the
    *  doc has none) and return its name, so a live PAGEREF can point at it. Returns
    *  undefined if the target block doesn't exist (dangling TOC entry). */
@@ -121,8 +125,8 @@ function runContent(text: string): string {
 // {pages}). On export they become live PAGE/NUMPAGES fields — the inverse of the
 // importer's fieldToken (documentParser.ts) — so a re-rendered footer shows the real
 // page number instead of literal "{page}" text.
-const PAGE_TOKEN_RE = /\{(page(?::(?:roman|Roman|alpha|Alpha))?|pages|sectionpages)\}/g;
-const PAGE_TOKEN_TEST = /\{(?:page(?::(?:roman|Roman|alpha|Alpha))?|pages|sectionpages)\}/;
+const PAGE_TOKEN_RE = /\{(page(?::(?:arabic|roman|Roman|alpha|Alpha))?|pages|sectionpages)\}/g;
+const PAGE_TOKEN_TEST = /\{(?:page(?::(?:arabic|roman|Roman|alpha|Alpha))?|pages|sectionpages)\}/;
 
 /** OOXML field instruction for a page-number token. */
 function fieldInstr(token: string): string {
@@ -134,6 +138,7 @@ function fieldInstr(token: string): string {
     : fmt === "Roman" ? " \\* ROMAN"
     : fmt === "alpha" ? " \\* alphabetic"
     : fmt === "Alpha" ? " \\* ALPHABETIC"
+    : fmt === "arabic" ? " \\* Arabic"
     : "";
   return ` PAGE${sw} \\* MERGEFORMAT `;
 }
@@ -246,7 +251,10 @@ function fieldRunsXml(runs: Run[], ctx: PartCtx): string {
       while (j < runs.length && runs[j]!.style.fieldId === fid) seg.push(runs[j++]!);
       const isToken = def.spec?.type === "PAGE" || def.spec?.type === "NUMPAGES";
       const result = seg.map((r) => el("w:r", undefined, rPrXml(r.style) + (isToken ? "" : runContent(r.text)))).join("");
-      out += fldRun("begin") + instrXml(def.instruction) + fldRun("separate") + result + fldRun("end");
+      // An older version of the editor, asked to update a field, leaves out what it shows.
+      const { spec } = def;
+      const instruction = spec?.type === "REF" && spec.show && !/\\[nrwp]\b/i.test(def.instruction) ? buildInstruction(spec) : def.instruction;
+      out += fldRun("begin") + instrXml(instruction) + fldRun("separate") + result + fldRun("end");
       i = j;
     } else {
       out += singleRun(runs[i]!, ctx);
@@ -351,11 +359,7 @@ function pPrXml(style: ParaStyle, ctx: PartCtx, markRun?: CharStyle): string {
   c.push(...carriedXml(style.carried, "pPr"));
 
   // A mid-document section break rides the paragraph that ENDS the section.
-  // In the file it has to say all of its layout: Word doesn't take it from another section.
-  if (style.sectionBreak) {
-    const { type, props } = style.sectionBreak;
-    c.push(sectPrXml(ctx.section ? { ...effectiveSection(ctx.section, props), ...(props.carried ? { carried: props.carried } : {}) } : props, ctx, false, type));
-  }
+  if (style.sectionBreak && ctx.sectPr) c.push(ctx.sectPr(style.sectionBreak));
 
   // Word enforces CT_PPr's xsd:sequence — the pushes above are in a convenient
   // (grouped) order; sort to the schema order before emitting (issue #180).
@@ -367,10 +371,12 @@ const bookmarkEl = (m: ExportBookmarkMark): string =>
     ? el("w:bookmarkStart", { "w:id": m.id, "w:name": m.name ?? "" })
     : el("w:bookmarkEnd", { "w:id": m.id });
 
+const COLUMN_BREAK = el("w:r", undefined, el("w:br", { "w:type": "column" }));
+
 function paragraphXml(p: Paragraph, ctx: PartCtx): string {
   const isEmpty = p.runs.every((r) => r.text.length === 0) && !p.runs.some((r) => r.style.footnoteRef);
   const markRun = isEmpty && p.runs[0] ? p.runs[0].style : undefined;
-  const pPr = pPrXml(p.style, ctx, markRun);
+  const pPr = pPrXml(p.style, ctx, markRun) + (ctx.lead?.blockId === p.id ? ctx.lead.xml : "") + (p.style.columnBreakBefore ? COLUMN_BREAK : "");
   const runs = isEmpty ? [] : p.runs;
   const marks = ctx.bookmarksByBlock.get(p.id);
   const pAttrs = paraIdAttrs(p, ctx);
@@ -890,7 +896,7 @@ function tocFieldXml(entries: Paragraph[], ctx: PartCtx): string {
       if (i === 0) inner += fldRun("begin") + instrRun(instr) + fldRun("separate");
       let entry = runsXml(p.runs, ctx); // the entry label
       if (anchor && wantNumber) {
-        const numText = String(ctx.tocPages?.get(targetId) ?? "");
+        const numText = ctx.tocPages?.get(targetId) ?? "";
         entry += el("w:r", undefined, rPr + el("w:tab")) + pagerefFieldXml(anchor, numText, rPr);
       }
       if (hyperlink && anchor) entry = el("w:hyperlink", { "w:anchor": anchor, "w:history": "1" }, entry);
@@ -1292,8 +1298,12 @@ function shapeParagraphXml(shape: Extract<Block, { kind: "shape" }>, ctx: PartCt
   return el("w:p", undefined, el("w:pPr", undefined, spacing + el("w:jc", { "w:val": align })) + el("w:r", undefined, drawing));
 }
 
-/** Band reference + part registration callback: returns the new relationship id. */
-export type AddBandPart = (blocks: Block[], kind: "header" | "footer") => string;
+/** A header or footer with nothing in it. */
+const NO_BAND: Block[] = [{ kind: "paragraph", id: "empty-band", revision: 0, runs: [{ text: "", style: DEFAULT_CHAR_STYLE }], style: DEFAULT_PARA_STYLE }];
+
+/** Band reference + part registration callback: returns the relationship id. With
+ *  `watermarked`, the part gets the watermark, in the size for that section. */
+export type AddBandPart = (blocks: Block[], kind: "header" | "footer", watermarked?: SectionProps) => string;
 
 /** w:pgBorders — page border box. style maps 1:1 to OOXML @w:val; w:space is in
  *  points (clamped 0-31 per the schema). */
@@ -1324,12 +1334,31 @@ function lnNumTypeXml(ln: import("@cw/shared").LineNumbering): string {
 }
 
 export function sectPrXml(
-  s: SectionProps | SectionPatch,
+  s: SectionProps,
   ctx: PartCtx,
+  addBand: AddBandPart,
   isBody: boolean,
   breakType: import("@cw/shared").SectionBreakType = "nextPage",
 ): string {
-  const c: string[] = ctx.bandRefs?.(s) ?? [];
+  const c: string[] = [];
+  // Header/footer references (default/first/even).
+  const band = (blocks: Block[] | undefined, kind: "header" | "footer", type: string): void => {
+    if (!blocks) return;
+    const marked = ctx.watermark && kind === "header" && !(type === "first" && ctx.watermark.notOnFirst);
+    const id = addBand(blocks, kind, marked ? s : undefined);
+    // One that is the previous section's is left out: Word calls it "linked to previous",
+    // and would make a copy of a part that is named twice.
+    if (ctx.bandRefs?.get(kind + type) === id) return;
+    ctx.bandRefs?.set(kind + type, id);
+    c.push(el(`w:${kind}Reference`, { "w:type": type, "r:id": id }));
+  };
+  band(s.header, "header", "default");
+  band(s.headerFirst, "header", "first");
+  band(s.headerEven, "header", "even");
+  band(s.footer, "footer", "default");
+  band(s.footerFirst, "footer", "first");
+  band(s.footerEven, "footer", "even");
+  if (s.headerFirst || s.footerFirst) c.push(el("w:titlePg"));
 
   if (s.pageWidthPx !== undefined && s.pageHeightPx !== undefined) {
     // Dimensions are stored already-oriented (landscape = w > h); w:orient is
@@ -1370,9 +1399,13 @@ export function sectPrXml(
   }
   if (s.pageBorders) c.push(pgBordersXml(s.pageBorders));
   const carried = carriedXml(s.carried, "sectPr");
-  const numbers = carried.findIndex((x) => x.startsWith("<w:pgNumType"));
-  if (s.pageNumberStart !== undefined && numbers >= 0) carried[numbers] = carried[numbers]!.replace(/ w:start="[^"]*"/, "").replace("<w:pgNumType", `<w:pgNumType w:start="${Math.round(s.pageNumberStart)}"`);
-  else if (s.pageNumberStart !== undefined) c.push(el("w:pgNumType", { "w:start": s.pageNumberStart }));
+  const own = { ...(s.pageNumberFormat ? { fmt: PAGE_NUMBER_FORMATS[s.pageNumberFormat] } : {}), ...(s.pageNumberStart !== undefined ? { start: Math.round(s.pageNumberStart) } : {}) };
+  if (Object.keys(own).length > 0) {
+    const at = carried.findIndex((x) => x.startsWith("<w:pgNumType"));
+    let numbers = at >= 0 ? carried.splice(at, 1)[0]! : "<w:pgNumType/>";
+    for (const [name, value] of Object.entries(own)) numbers = numbers.replace(new RegExp(` w:${name}="[^"]*"`), "").replace("<w:pgNumType", `<w:pgNumType w:${name}="${value}"`);
+    c.push(numbers);
+  }
   c.push(...carried);
   if (s.lineNumbering) c.push(lnNumTypeXml(s.lineNumbering));
   // A non-body sectPr (on a paragraph) always carries its break type. The body
@@ -1389,40 +1422,42 @@ export interface BuildResult {
   xml: string;
 }
 
-const BAND_REFS = [
-  ["header", "header", "default"], ["headerFirst", "header", "first"], ["headerEven", "header", "even"],
-  ["footer", "footer", "default"], ["footerFirst", "footer", "first"], ["footerEven", "footer", "even"],
-] as const;
-
-/** Header/footer references of one section after the other. Here a section without a header has
- *  the document's; in Word it has that of the section before, so each names its own. */
-function bandRefsOf(section: SectionProps, addBand: AddBandPart): NonNullable<PartCtx["bandRefs"]> {
-  const written = new Map<Block[], string>();
-  const before = new Set<string>();
-  const none: Block[] = [];
-  return (s) => {
-    const refs = BAND_REFS.flatMap(([key, kind, type]) => {
-      const blocks = s[key] ?? section[key] ?? (before.has(key) ? none : undefined);
-      if (!blocks) return [];
-      before.add(key);
-      const id = (blocks === none ? undefined : written.get(blocks)) ?? addBand(blocks, kind);
-      written.set(blocks, id);
-      return [el(`w:${kind}Reference`, { "w:type": type, "r:id": id })];
-    });
-    const first = s.headerFirst ?? section.headerFirst ?? s.footerFirst ?? section.footerFirst;
-    return first ? [...refs, el("w:titlePg")] : refs;
-  };
-}
-
 export function buildDocumentXml(
   blocks: Block[],
   section: SectionProps,
   ctx: PartCtx,
   addBand: AddBandPart,
 ): string {
-  ctx.section = section;
-  ctx.bandRefs = bandRefsOf(section, addBand);
-  const body = emitBlocks(blocks, 0, ctx) + sectPrXml(section, ctx, true, section.breakType ?? "nextPage");
+  // Word takes what a section leaves out from the one before it, the model from the last
+  // one: each says in full what it has, an empty header or footer included.
+  const ended: SectionProps[] = [];
+  const inFull = (s: SectionProps): SectionProps => {
+    const full = soundSection(s);
+    for (const kind of ["header", "footer"] as const) {
+      if (!full[kind]?.length) {
+        if (ended.some((e) => e[kind])) full[kind] = NO_BAND;
+        else delete full[kind];
+      }
+      if (!full[`${kind}Even`] && ended.some((e) => e[`${kind}Even`])) full[`${kind}Even`] = full[kind] ?? NO_BAND;
+      if (!full[`${kind}First`] && (full.headerFirst || full.footerFirst) && ended.some((e) => e[`${kind}First`])) full[`${kind}First`] = full[kind] ?? NO_BAND;
+    }
+    if (ctx.watermark) {
+      full.header ??= NO_BAND;
+      if (full.footerFirst) full.headerFirst ??= full.header;
+      if (ctx.watermark.even) full.headerEven ??= full.header;
+    }
+    ended.push(full);
+    return full;
+  };
+  ctx = {
+    ...ctx,
+    bandRefs: new Map(),
+    sectPr: ({ type, props }) => {
+      const own = effectiveSection(section, props);
+      return sectPrXml(inFull(props.carried ? { ...own, carried: props.carried } : own), ctx, addBand, false, type);
+    },
+  };
+  const body = emitBlocks(blocks, 0, ctx) + sectPrXml(inFull(section), ctx, addBand, true, section.breakType ?? "nextPage");
   // w:background is document-global (one element, first child of w:document);
   // read the page color only from the body section. Word needs
   // <w:displayBackgroundShape/> in settings.xml to actually paint it.

@@ -182,6 +182,17 @@ describe("table of contents", () => {
 });
 
 describe("sections and columns", () => {
+  it("a break before or after a table of contents happens once", () => {
+    const doc = DocumentBuilder.create()
+      .paragraph("Cover").pageBreak().tableOfContents({ title: { text: "Contents" } }).sectionBreak({ pageNumberStart: 1 })
+      .paragraph("One").withStyle("Heading1").paragraph("Two").withStyle("Heading1").paragraph("Three").withStyle("Heading1").build();
+    const entries = doc.blocks.filter((b) => para(b).style.tocEntry);
+    expect(entries).toHaveLength(3);
+    expect(doc.blocks.filter((b) => para(b).style.sectionBreak)).toEqual([entries[2]]);
+    expect(doc.blocks.filter((b) => para(b).style.pageBreakBefore)).toEqual([doc.blocks[1]]);
+    expect(para(doc.blocks[1]).runs[0]!.text).toBe("Contents");
+  });
+
   it("sectionBreak sets the break + column patch on the last paragraph", () => {
     const doc = DocumentBuilder.create()
       .paragraph("section one")
@@ -392,6 +403,26 @@ describe("paragraph.effects — minor run typography & effects", () => {
     check({ widthScalePct: 700 }, "effects-width-scale-invalid", "widthScalePct");
     check({ fitTextPx: 0 }, "effects-fit-text-invalid", "fitTextPx");
     check({ fitTextPx: -1 }, "effects-fit-text-invalid", "fitTextPx");
+  });
+});
+
+describe("watermarks", () => {
+  it("look like Word's DRAFT unless told otherwise", () => {
+    const plain = DocumentBuilder.create().paragraph("Text").watermark("DRAFT").build();
+    expect(plain.watermark).toEqual({ kind: "text", text: "DRAFT", fontFamily: "Calibri", color: "#c0c0c0", diagonal: true, semitransparent: true });
+    const own = DocumentBuilder.create().watermark({ text: "Copy", color: "#c00000", diagonal: false, fontSizePx: 96 }).build();
+    expect(own.watermark).toMatchObject({ text: "Copy", color: "#c00000", diagonal: false, fontSizePx: 96 });
+  });
+
+  it("may be a picture", () => {
+    const doc = DocumentBuilder.create().watermark({ src: { data: new Uint8Array([1, 2, 3]), mime: "image/png" }, widthPx: 300, heightPx: 200 }).build();
+    expect(doc.watermark).toEqual({ kind: "picture", src: "data:image/png;base64,AQID", widthPx: 300, heightPx: 200, washout: true });
+  });
+
+  it("are skipped with a warning when there is nothing to show", () => {
+    const b = DocumentBuilder.create().watermark(" ").watermark({ src: "https://example.com/a.png", widthPx: 0, heightPx: 10 });
+    expect(b.build().watermark).toBeUndefined();
+    expect(b.warnings.map((w) => w.code)).toEqual(["watermark-invalid"]);
   });
 });
 

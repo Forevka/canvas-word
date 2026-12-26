@@ -6,6 +6,8 @@ import { strToU8, zipSync, type Zippable } from "fflate";
 import { isCaptionStyle, isMergeField, resolveReferences, textOfRuns, withPageNumbers, type Block, type Document } from "@cw/shared";
 import type { ExportResult, ImageBytes } from "../types";
 import { WarningSink } from "../warnings";
+import { soundWatermark, watermarkSize } from "../../layout/watermark";
+import { watermarkRunXml } from "./watermarkXml";
 import { buildDocumentXml, type AddBandPart, type ExportBookmarkMark, type PartCtx } from "./documentXml";
 import { contentTypesXml, CT } from "./contentTypes";
 import { footnotesXml } from "./footnotesXml";
@@ -22,7 +24,7 @@ import { OWN_PARTS, PartWriter } from "./carry";
 export function writeDocx(
   model: Document,
   images: ImageBytes = {},
-  tocPages?: Map<string, number>,
+  tocPages?: Map<string, string>,
 ): ExportResult {
   // What captions, cross-references and lists read now becomes the result of their fields.
   const doc = withPageNumbers(resolveReferences(model).doc, (id) => tocPages?.get(id));
@@ -64,7 +66,7 @@ export function writeDocx(
   const bmNameByBlock = new Map<string, string>();
   for (const [name, range] of Object.entries(doc.bookmarks ?? {})) {
     let start = range.whole ? { ...range.start, offset: 0 } : range.start;
-    let end = range.whole ? { ...range.end, offset: paraIds.get(range.end.blockId) ?? range.end.offset } : range.end;
+    let end = range.whole ? { ...range.start, offset: paraIds.get(range.start.blockId) ?? 0 } : range.end;
     const [from, to] = [orderOf.get(start.blockId), orderOf.get(end.blockId)];
     // Word has no use for half a bookmark. One turned around, as by moving paragraphs, is turned back.
     if ((from === undefined) !== (to === undefined)) continue;
@@ -111,6 +113,7 @@ export function writeDocx(
   // Shared across body + all header/footer parts — paraIds/drawing ids are unique per document.
   const seenParaIds = new Set<string>();
   const seenDrawingIds = new Set<string>();
+  const evenAndOdd = sectionsHaveEvenBands(doc);
   const bodyCtx: PartCtx = {
     rels: bodyRels,
     media: bodyMedia,
@@ -129,14 +132,27 @@ export function writeDocx(
     ensureTocBookmark,
     noteIds: noteNumbers(doc.footnotes, doc.endnotes),
     parts: carriedParts,
+    ...(doc.watermark ? { watermark: { even: evenAndOdd, notOnFirst: !!doc.watermark.notOnFirst } } : {}),
   };
 
   // Of the fields in a header or footer, page numbers are written by their tokens.
   const mergeFields = doc.fields && Object.fromEntries(Object.entries(doc.fields).filter(([, def]) => isMergeField(def)));
 
   // Header/footer part factory — each band part gets its own rels + media.
+  // Sections that have the same story refer to one part.
   let bandCounter = 0;
-  const addBand: AddBandPart = (blocks: Block[], kind: "header" | "footer"): string => {
+  const imageTypes = new Map<string, string>();
+  const bandIds = new Map<string, Map<Block[], string>>();
+  const mark = doc.watermark && soundWatermark(doc.watermark);
+  const addBand: AddBandPart = (blocks, kind, watermarked) => {
+    const key = kind + (watermarked && mark?.kind === "text" ? JSON.stringify(watermarkSize(mark, watermarked)) : !!watermarked);
+    const known = bandIds.get(key) ?? new Map<Block[], string>();
+    bandIds.set(key, known);
+    const id = known.get(blocks) ?? newBand(blocks, kind, watermarked);
+    known.set(blocks, id);
+    return id;
+  };
+  const newBand: AddBandPart = (blocks, kind, watermarked) => {
     const idx = ++bandCounter;
     const file = `${kind}${idx}.xml`;
     const bandRels = new RelManager();
@@ -155,10 +171,17 @@ export function writeDocx(
       ...(mergeFields ? { fields: mergeFields } : {}),
       fieldTokens: true, // {page}/{pages} -> live PAGE/NUMPAGES fields in bands
     };
-    parts[`word/${file}`] = headerFooterXml(blocks, kind, bandCtx);
+    let watermark: string | undefined;
+    if (watermarked && mark) {
+      const target = mark.kind === "picture" ? bandMedia.resolve(mark.src) : null;
+      if (mark.kind === "picture" && !target) warnings.warn("image-unresolved", mark.src);
+      else watermark = watermarkRunXml(mark, watermarked, idx, target ? bandRels.add(REL.image, target) : undefined);
+    }
+    parts[`word/${file}`] = headerFooterXml(blocks, kind, bandCtx, watermark);
     overrides.push([`/word/${file}`, kind === "header" ? CT.header : CT.footer]);
     if (!bandRels.isEmpty()) parts[`word/_rels/${file}.rels`] = relsXml(bandRels.list());
     for (const [path, bytes] of bandMedia.parts()) parts[`word/${path}`] = bytes;
+    for (const [ext, type] of bandMedia.extensions()) imageTypes.set(ext, type);
     return bodyRels.add(kind === "header" ? REL.header : REL.footer, file);
   };
 
@@ -197,7 +220,6 @@ export function writeDocx(
 
   // settings.xml (always — carries the even/odd flag, background-display flag, a
   // non-default tab interval, and any round-tripped compat settings).
-  const evenAndOdd = sectionsHaveEvenBands(doc);
   parts["word/settings.xml"] = settingsXml({
     evenAndOdd,
     displayBackgroundShape: doc.section.pageColorHex !== undefined,
@@ -224,7 +246,7 @@ export function writeDocx(
   parts["word/_rels/document.xml.rels"] = relsXml(bodyRels.list());
 
   // Package-level parts.
-  parts["[Content_Types].xml"] = contentTypesXml(overrides, bodyMedia.extensions());
+  parts["[Content_Types].xml"] = contentTypesXml(overrides, [...new Map([...bodyMedia.extensions(), ...imageTypes])]);
   parts["_rels/.rels"] = relsXml(packageRels.list());
 
   const zippable: Zippable = {};

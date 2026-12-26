@@ -9,7 +9,7 @@
 // Works in the browser (live preview via WordCanvas.setDocument) and in Node
 // (server-side DOCX/PDF generation via the export subpath).
 
-import type { CellBorders, CellMargin, CharStyle, Document, NamedStyle, PageNumFmt, ParaBorders, ParaStyle, SdtProps, ShapeFill, ShapePath, ShapePreset, ShapeStroke, Stylesheet, TableCondOverrides, TableStyle, TabStop } from "./model.js";
+import type { CellBorders, CellMargin, CharStyle, Document, NamedStyle, PageNumFmt, ParaBorders, ParaStyle, SdtProps, SectionBreakType, ShapeFill, ShapePath, ShapePreset, ShapeStroke, Stylesheet, TableCondOverrides, TableStyle, TabStop, TextWatermark } from "./model.js";
 
 export type { Block, CharStyle, Document, NamedStyle, ParaStyle, Stylesheet, TableCondOverrides, TableStyle, TabStop } from "./model.js";
 
@@ -61,6 +61,12 @@ export interface TemplateOptions {
   idSeed?: string;
 }
 
+/** A watermark: text (as Word's "DRAFT" unless told otherwise: grey Calibri, diagonal,
+ *  semi-transparent, as large as fits), or a picture (washed out unless `washout: false`). */
+export type WatermarkOptions =
+  | ({ text: string } & Partial<Omit<TextWatermark, "kind" | "text">>)
+  | { src: string | { data: Uint8Array | ArrayBuffer; mime: string }; widthPx: number; heightPx: number; washout?: boolean; notOnFirst?: boolean };
+
 export interface PageSetup {
   pageSize?: PageSizeName | PageSize;
   orientation?: "portrait" | "landscape";
@@ -69,6 +75,31 @@ export interface PageSetup {
   headerDistancePx?: number;
   footerDistancePx?: number;
   pageNumberStart?: number;
+  /** How the section's page numbers look. Default 1, 2, 3. */
+  pageNumberFormat?: PageNumFmt;
+  /** How the last section begins: "nextPage" (default), "evenPage", "oddPage" or
+   *  "continuous", right below the section before it. */
+  breakType?: SectionBreakType;
+}
+
+/** The section that `sectionBreak()` ends. */
+export interface SectionBreakOptions {
+  pageSize?: PageSizeName | PageSize;
+  orientation?: "portrait" | "landscape";
+  margins?: Partial<{ top: number; right: number; bottom: number; left: number }>;
+  /** Newspaper columns; null = one column. */
+  columns?: { count: number; gapPx?: number } | null;
+  pageNumberStart?: number;
+  /** How the section's page numbers look. Default 1, 2, 3. */
+  pageNumberFormat?: PageNumFmt;
+  /** How the section begins (default "nextPage"). */
+  breakType?: SectionBreakType;
+  header?: (s: StoryBuilder) => void;
+  footer?: (s: StoryBuilder) => void;
+  headerFirst?: (s: StoryBuilder) => void;
+  footerFirst?: (s: StoryBuilder) => void;
+  headerEven?: (s: StoryBuilder) => void;
+  footerEven?: (s: StoryBuilder) => void;
 }
 
 export interface BandOptions {
@@ -385,6 +416,8 @@ export declare class ParagraphBuilder<P extends StoryBuilder> {
   header(this: ParagraphBuilder<DocumentBuilder>, build: (s: StoryBuilder) => void, opts?: BandOptions): DocumentBuilder;
   footer(this: ParagraphBuilder<DocumentBuilder>, build: (s: StoryBuilder) => void, opts?: BandOptions): DocumentBuilder;
   pageSetup(this: ParagraphBuilder<DocumentBuilder>, setup: PageSetup): DocumentBuilder;
+  watermark(this: ParagraphBuilder<DocumentBuilder>, content: string | WatermarkOptions): DocumentBuilder;
+  sectionBreak(this: ParagraphBuilder<DocumentBuilder>, opts?: SectionBreakOptions): DocumentBuilder;
   style(this: ParagraphBuilder<DocumentBuilder>, def: NamedStyle): DocumentBuilder;
   listOfCaptions(this: ParagraphBuilder<DocumentBuilder>, label?: string, opts?: CaptionListOptions): DocumentBuilder;
   numberHeadings(this: ParagraphBuilder<DocumentBuilder>, kind?: HeadingNumbering): DocumentBuilder;
@@ -423,6 +456,10 @@ export declare class DocumentBuilder extends StoryBuilder {
   footer(build: (s: StoryBuilder) => void, opts?: BandOptions): this;
   /** Merge page geometry onto the section (template values are the base). */
   pageSetup(setup: PageSetup): this;
+  /** Put text or a picture behind the text of every page. */
+  watermark(content: string | WatermarkOptions): this;
+  /** End a section with what has been added since the last break; `opts` describe it. */
+  sectionBreak(opts?: SectionBreakOptions): this;
   /** Register (or override) a named style — BEFORE applying it via withStyle(). */
   style(def: NamedStyle): this;
   /** Register (or override) a REAL table style (OOXML w:style[type=table]) with

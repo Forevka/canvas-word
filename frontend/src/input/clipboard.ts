@@ -50,7 +50,7 @@ function extractFragment(paras: Paragraph[], from: DocPosition, to: DocPosition)
 function targetsIn(doc: Document, blockId: string, from: number, to: number): PasteTarget[] {
   const length = textOfRuns(blockById(doc, blockId)?.runs ?? []).length;
   return Object.entries(doc.bookmarks ?? {}).flatMap(([name, r]) => {
-    if (r.start.blockId !== blockId || r.end.blockId !== blockId || !isHiddenBookmark(name)) return [];
+    if (r.start.blockId !== blockId || (!r.whole && r.end.blockId !== blockId) || !isHiddenBookmark(name)) return [];
     const [start, end] = r.whole ? [0, length] : [r.start.offset, r.end.offset];
     return start >= from && end <= to && end > start ? [{ name, start: start - from, end: end - from, ...(r.whole ? { whole: true as const } : {}) }] : [];
   });

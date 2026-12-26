@@ -163,9 +163,11 @@ silent drop:
 | `w:keepLines` | `ParaStyle.keepLinesTogether` | Faithful |
 | Newspaper columns | `SectionProps.columns` / `SectionPatch.columns` | Faithful: `w:cols` (count > 1) with px gap (0.5in default), per section |
 | Page-number restart | `SectionProps.pageNumberStart` / `SectionPatch` | Faithful: `w:pgNumType/@w:start`, per section |
+| Page-number format | `SectionProps.pageNumberFormat` / `SectionPatch` | `w:pgNumType/@w:fmt` for roman numbers and letters, per section; a `PAGE` field with a format of its own keeps that. A page break between sections that differ in it is kept. Other formats are carried and shown as 1, 2, 3 |
 | Charts, SmartArt | — | A labelled box of the same size (`CustomBlock` of type `docx:object`) with the original inside, which export writes back |
 | Properties, custom XML and settings the model doesn't know | `carried`, `Document.parts` | Kept as they were and written back; see 📦 in [OOXML_COVERAGE.md](./OOXML_COVERAGE.md) and [FIDELITY.md](./FIDELITY.md) |
 | Header/footer variants | `SectionProps.headerFirst/headerEven/footerFirst/footerEven` | Faithful: `first` gated by `w:titlePg`, `even` by settings `w:evenAndOddHeaders` |
+| Watermarks | `Document.watermark` | Word's text and picture watermarks, found in the headers by name (`PowerPlusWaterMarkObject…`, `WordPictureWatermark…`), or unnamed but centred on the margins behind the text. They are taken out of the header. The document has one: when sections differ or some have none, that of the last section with one is used everywhere (`watermark-everywhere` warning) |
 | Column breaks | `ParaStyle.columnBreakBefore` | Faithful: `w:br type="column"` |
 | `w:br` (soft line break) | no soft breaks | Split into a new paragraph with `spaceBefore/After: 0` |
 | `w:tab` / `w:tabs` | `ParaStyle.tabStops` | Faithful: `\t` preserved (laid out at stops); `w:tabs` → per-stop posPx/align/leader (clear/bar skipped) |
@@ -174,7 +176,7 @@ silent drop:
 | Table/cell shading | `TableCell.shading` | Faithful: `w:shd[@w:fill]` (cell over table over style); pattern shading approximated by its color |
 | `vMerge` | `TableCell.rowSpan` | Faithful: continuation cells dropped, the restart cell's `rowSpan` bumped (HTML semantics); `colFractions` always emitted so the layout keeps the column count |
 | Explicit page breaks (`w:br type="page"`, `w:pageBreakBefore`) | — | Faithful: map to `ParaStyle.pageBreakBefore` (inline breaks split the paragraph; the follower carries the break) |
-| Multiple sections | `ParaStyle.sectionBreak` (`SectionPatch`) | A section with distinct page size / columns / page-numbering becomes a real `sectionBreak` on the paragraph that ends it (engine pages + applies the geometry). Geometry-preserving footer/header-only breaks **flow** (these reports emit dozens; a literal break strands half-pages), unless the next section opens with a heading. Per-section *bands* on a flowed section aren't applied (`section-bands-flattened` warning) — the document section's are used |
+| Multiple sections | `ParaStyle.sectionBreak` (`SectionPatch`) | A section with distinct page size / columns / page-numbering becomes a real `sectionBreak` on the paragraph that ends it (engine pages + applies the geometry). So does one whose headers or footers, with those inherited from earlier sections, say something else than the next section's, or that is followed by a section with a first page of its own kind. Other geometry-preserving breaks **flow** (generated reports emit dozens, each with a footer part that says the same; a literal break strands half-pages), unless the next section opens with a heading. A **continuous** break is kept where the columns or the side margins change, and dropped where nothing does. A kept section has its own headers and footers, and one it leaves out is that of the section before, as in Word; where a different first page or different even pages are asked for and the file has no header for them, they have none. A **continuous** break where only the headers or footers change is dropped, and the next section's are used (`section-bands-flattened` warning) |
 | Inline content controls (`w:sdt`) | `CharStyle.sdtId` + `Document.sdts` | Faithful: `sdtPr` mirrored losslessly (alias, tag, type, list items, date format, checkbox state, locks, placeholder flag); contiguous runs share an `sdtId`. Block-level `w:sdt` still unwraps to its content (warning) |
 | Bookmarks (`w:bookmarkStart/End`) | `Document.bookmarks` | Faithful: name → character range (body, cell, or band); zero-width anchors kept (`start === end`). Powers TOC/cross-reference targets and the Bookmarks panel |
 | Hidden text (`w:vanish`) | `CharStyle.hidden` | Faithful: preserved through round-trips but never laid out or painted (matches Word's bookmark-anchor paragraphs that generated reports hide) |
@@ -219,7 +221,7 @@ rich headers, the importer seam already collects the data (the IR keeps it; only
    `w:vertAlign` → `verticalAlign`.
 5. ✅ **Footnotes, keepLines, columns, page-number restart, table borders & shading** —
    `footnotes.xml` → `Document.footnotes` + `footnoteRef`; `w:keepLines` →
-   `keepLinesTogether`; `w:cols` → `SectionProps.columns`; `w:pgNumType` → `pageNumberStart`;
+   `keepLinesTogether`; `w:cols` → `SectionProps.columns`; `w:pgNumType` → `pageNumberStart`, `pageNumberFormat`;
    table border/shading cascade → `TableCell.borders`/`shading`.
 6. ✅ **Content controls, bookmarks, vertical cell merge** — inline `w:sdt` →
    `CharStyle.sdtId` + `Document.sdts` (full `sdtPr`); `w:bookmarkStart/End` →

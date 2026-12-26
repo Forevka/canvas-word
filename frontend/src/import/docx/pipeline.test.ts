@@ -284,13 +284,14 @@ describe("docx pipeline — lossy policies emit warnings", () => {
     expect(heading.style.keepWithNext).toBeUndefined();
   });
 
-  it("warns when a flowed section break carries its own header/footer", () => {
+  it("warns when the header or footer of a flowed section is missing from the file", () => {
     const r = importBody(
       `<w:p><w:pPr><w:sectPr><w:footerReference w:type="default" r:id="rF"/>` +
         `<w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:pPr></w:p>` +
         `<w:p><w:r><w:t>next</w:t></w:r></w:p>`,
     );
-    expect(warningCodes(r)).toContain("section-bands-flattened");
+    expect(warningCodes(r)).toContain("header-missing");
+    expect(para(r.doc.blocks[0]).style.sectionBreak).toBeUndefined();
   });
 
   it("applies geometry via a sectionBreak on the section's last paragraph", () => {

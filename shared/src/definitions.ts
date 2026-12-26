@@ -69,6 +69,6 @@ export function definitionOps(doc: Document, edits: unknown): Op[] {
     ...lost("endnotes", (noteId, paras) => ({ type: "setEndnote", noteId, paras })),
     ...lost("fields", (id, def) => ({ type: "setField", id, def })),
     ...lost("sdts", (id, props) => ({ type: "setSdtProps", id, props })),
-    ...lost("tocs", (tocId, { instruction }) => ({ type: "setTocInstruction", tocId, instruction })),
+    ...lost("tocs", (tocId, { instruction }) => ({ type: "setTocList", tocId, instruction })),
   ];
 }

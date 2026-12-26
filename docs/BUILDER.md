@@ -159,11 +159,12 @@ DocumentBuilder.fromTemplate(docx, opts?: { keepBody, idSeed })  // async (the o
 
 // document scope only:
 .header(s => …, { variant: "default" | "first" | "even" }) .footer(…)
-.pageSetup({ pageSize, orientation, margins, columns, headerDistancePx, footerDistancePx, pageNumberStart })
+.pageSetup({ pageSize, orientation, margins, columns, headerDistancePx, footerDistancePx, pageNumberStart, breakType })
+.watermark(text | { text, fontFamily?, fontSizePx?, color?, diagonal?, … } | { src, widthPx, heightPx, washout? })  // behind every page
 .tableOfContents({ maxLevel?, hyperlink?, title?, leader?, levels? })  // resolved at build()
 .listOfCaptions(label, { leader?, … })  // a list of figures; resolved at build()
 .numberHeadings("decimal" | "outline" | "chapter")  // number Heading 1–9 (call before them)
-.sectionBreak({ pageSize?, orientation?, margins?, columns?, pageNumberStart?, header?, footer?, … })
+.sectionBreak({ pageSize?, orientation?, margins?, columns?, pageNumberStart?, pageNumberFormat?, breakType?, header?, footer?, … })
 .style(namedStyle)            // register a named style (before use)
 .defaultStyle(id)             // set + inherit the document default style (call early)
 .listDefinition(id, spec)     // custom bullet/number/multilevel/levels list
@@ -238,10 +239,35 @@ reference reads "Figure 1". Numbers are worked out at layout and by `build()`: n
 
 ### Sections & columns
 
-`sectionBreak(opts)` ends the current section and starts a new one on the next page, with its
-own page size/orientation/margins, **newspaper columns** (`columns: { count, gapPx? }`),
-page-number restart, and header/footer band callbacks. `columnBreak()` starts the next
-newspaper column (like `pageBreak()`, it applies to the following block).
+`sectionBreak(opts)` ends the current section; `opts` describe **the section it ends**: its page
+size/orientation/margins, **newspaper columns** (`columns: { count, gapPx? }`, `null` for one),
+page-number restart, header/footer band callbacks, and how it began (`breakType`: `"nextPage"`,
+`"evenPage"`, `"oddPage"` or `"continuous"`, right below the section before it). The last section
+is `pageSetup()`. `columnBreak()` starts the next newspaper column (like `pageBreak()`, it applies
+to the following block).
+
+A title across the page with two columns of text under it, and full width again after them:
+
+```ts
+b.paragraph("Title").withStyle("Title")
+  .sectionBreak({ columns: null })
+  .paragraph(text1).paragraph(text2)
+  .sectionBreak({ columns: { count: 2 }, breakType: "continuous" })
+  .pageSetup({ breakType: "continuous" })
+  .paragraph("References");
+```
+
+Roman page numbers in front of the text, and arabic ones from 1 after it:
+
+```ts
+b.footer((s) => s.paragraph("").pageField())
+  .pageSetup({ pageNumberStart: 1 })                  // the last section: the text
+  .paragraph("Preface").tableOfContents()
+  .sectionBreak({ pageNumberStart: 1, pageNumberFormat: "roman" })  // the front, in the contents too
+  .paragraph("Introduction").withStyle("Heading1");
+```
+
+A page number given a format itself, `pageField("arabic")`, keeps it in any section.
 
 ### Custom styles, list definitions & table-style presets
 

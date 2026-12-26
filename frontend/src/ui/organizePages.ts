@@ -225,7 +225,7 @@ export function showOrganizePages(opts: OrganizePagesOptions): OrganizePagesHand
     groupEl.dataset["group"] = String(g.index);
     // Keyboard reorder: focus a unit and press Ctrl+Arrow to move it (a keyboard
     // equivalent for the pointer drag). Delete/jump already use real controls.
-    const pageNums = g.pageIndices.map((pi) => tree.pages[pi]!.number);
+    const pageNums = g.pageIndices.map((pi) => tree.pages[pi]!.label);
     const label = pageNums.length > 1 ? `Pages ${pageNums[0]}–${pageNums[pageNums.length - 1]}` : pageNums.length === 1 ? `Page ${pageNums[0]}` : "Page";
     groupEl.tabIndex = 0;
     groupEl.setAttribute("role", "listitem");
@@ -272,7 +272,7 @@ export function showOrganizePages(opts: OrganizePagesOptions): OrganizePagesHand
         tile.dataset["page"] = String(pi);
         const firstBlock = page.blocks[0]?.blockId;
         if (firstBlock) tile.dataset["block"] = firstBlock;
-        num.textContent = String(page.number);
+        num.textContent = page.label;
         if (renderBudget > 0) { renderThumb(thumb, tree, pi); renderBudget--; }
       } else {
         thumb.classList.add("ph");
@@ -287,8 +287,8 @@ export function showOrganizePages(opts: OrganizePagesOptions): OrganizePagesHand
     if (g.pageIndices.length > 1) {
       const badge = document.createElement("div");
       badge.className = "cw-orgpg-badge";
-      const first = tree.pages[g.pageIndices[0]!]!.number;
-      const last = tree.pages[g.pageIndices[g.pageIndices.length - 1]!]!.number;
+      const first = tree.pages[g.pageIndices[0]!]!.label;
+      const last = tree.pages[g.pageIndices[g.pageIndices.length - 1]!]!.label;
       badge.textContent = `Pages ${first}–${last}`;
       badge.title = "These pages have no break between them, so they move together.";
       groupEl.appendChild(badge);

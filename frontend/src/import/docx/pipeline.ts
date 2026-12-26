@@ -2,8 +2,9 @@
 // footer parts) → IR → Document. Pure (no worker/DOM references) so the whole
 // pipeline runs under vitest in Node; worker.ts is just transport around this.
 
-import type { Block, BandContainer, Document, FieldDef, Paragraph, SectionProps } from "@cw/shared";
-import { markImportedTocEntries, paragraphsOf, parseTocInstruction, textOfRuns } from "@cw/shared";
+import type { Block, BandContainer, Document, FieldDef, Paragraph, SectionProps, TextWatermark, Watermark } from "@cw/shared";
+import { BAND_CONTAINERS, markImportedTocEntries, paragraphsOf, parseTocInstruction, textOfRuns } from "@cw/shared";
+import { watermarkSize } from "../../layout/watermark";
 import type { Carried } from "@cw/shared";
 import { carry, CARRY, PartReader, readParts, WORD_GOAL_VAR } from "./carry";
 import { findMainDocumentPart } from "./contentTypes";
@@ -17,7 +18,7 @@ import { parseThemeXml, EMPTY_THEME } from "./theme";
 import { attr, el, els, numAttr, onOff, parseXml, rootEl } from "./xml";
 import { round2, twipsToPx } from "./units";
 import { openArchive, type Archive } from "./zip";
-import { ImportError, WarningSink, type BandRefs, type ImportMedia, type ImportPhase, type ImportResult, type IRSdtProps, type MediaCollector, type RunImportOpts } from "./types";
+import { ImportError, WarningSink, type BandRefs, type ImportMedia, type ImportPhase, type ImportResult, type IRBlock, type IRParaProps, type IRSdtProps, type IRWatermark, type MediaCollector, type RunImportOpts, type SectionBands } from "./types";
 
 export function runImport(
   bytes: Uint8Array,
@@ -82,6 +83,9 @@ export function runImport(
     w: ir.section?.pageWidthTwips ?? 12240,
     h: ir.section?.pageHeightTwips ?? 15840,
   };
+  const settingsXml = partByRelType(archive, rels, "settings") ?? archive.text("word/settings.xml");
+  const settings: ParsedSettings = settingsXml !== undefined ? parseSettings(settingsXml) : { evenAndOdd: false };
+  const bands = inheritedBands(ir.blocks, ir.section, settings.evenAndOdd);
   const mapper = createMapper(
     warnings,
     resolver,
@@ -89,7 +93,8 @@ export function runImport(
     numbering,
     (styleId) => resolveTableStyle(styles, styleId),
     refPgSize,
-    { lineNumbering: ir.section?.lineNumbering, pageNumberStart: ir.section?.pageNumberStart },
+    ir.section ?? undefined,
+    sectionsWithOwnBands(bands, (relId) => storyContent(archive, rels, relId, warnings)),
   );
   const partReader = new PartReader(archive);
   const mediaStores: MediaStore[] = [];
@@ -102,6 +107,9 @@ export function runImport(
   const blocks = mapper.mapBlocks(ir.blocks, mediaFor(rels), linkResolverFor(rels));
   if (blocks.length === 0) blocks.push(mapper.emptyParagraph()); // caret needs a home
   const section = mapper.mapSection(ir.section);
+  const start = mapper.lastSectionStart();
+  if (start) section.breakType = start;
+  else delete section.breakType;
   // w:background is document-global → the body section's page fill.
   if (ir.pageColorHex) section.pageColorHex = `#${ir.pageColorHex}`;
 
@@ -109,13 +117,35 @@ export function runImport(
   // hyperlinks in a header resolve through header1.xml.rels, not the document's).
   // Their content controls join the document's sdt registry. The first/even
   // variants only apply when Word would use them (w:titlePg / settings evenAndOdd).
-  const settingsXml = partByRelType(archive, rels, "settings") ?? archive.text("word/settings.xml");
-  const settings: ParsedSettings = settingsXml !== undefined ? parseSettings(settingsXml) : { evenAndOdd: false };
-  const evenAndOdd = settings.evenAndOdd;
   // One registry for the fields of all parts.
   const fields = ir.fields ?? {};
-  mapBands(section, "header", ir.section?.headerRefs, ir.section?.titlePg ?? false, evenAndOdd, archive, rels, mapper, mediaFor, warnings, ir.sdts, fields);
-  mapBands(section, "footer", ir.section?.footerRefs, ir.section?.titlePg ?? false, evenAndOdd, archive, rels, mapper, mediaFor, warnings, ir.sdts, fields);
+  const watermarks = new Map<string, Watermark>();
+  const story = (relId: string | undefined): Block[] | undefined => {
+    const found: Watermark[] = [];
+    const story = mapStory(archive, rels, relId, mapper, mediaFor, warnings, ir.sdts, fields, section, found);
+    if (!found[0]) return story;
+    watermarks.set(relId!, found[0]);
+    const [first, ...more] = story ?? [];
+    return more.length === 0 && first?.kind === "paragraph" && textOfRuns(first.runs) === "" ? undefined : story;
+  };
+  for (const [slot, relId] of bands.get(null)!) {
+    const blocks = story(relId) ?? (relId === NO_PART ? [] : undefined) ?? (watermarks.has(relId) && section[defaultOf(slot)] ? [mapper.emptyParagraph()] : undefined);
+    if (blocks) section[slot] = blocks;
+  }
+  // A page has the header and footer of the section that starts it; one it doesn't have
+  // itself, but the last section does, is written down as having nothing in it, which takes
+  // no room, unlike an empty paragraph.
+  for (const { props, patch } of mapper.keptSections()) {
+    const own = bands.get(props)!;
+    for (const slot of BAND_CONTAINERS) {
+      const relId = own.get(slot) ?? (/First|Even/.test(slot) ? own.get(defaultOf(slot)) : undefined);
+      if (section[slot] ? relId === bands.get(null)!.get(slot) : !own.get(slot)) continue;
+      const blocks = story(relId);
+      if (blocks || section[slot] || !watermarks.has(relId!) || (patch[defaultOf(slot)] ?? section[defaultOf(slot)])) patch[slot] = blocks ?? [];
+    }
+  }
+
+  const watermark = documentWatermark([...mapper.keptSections().map((s) => s.props), null].map((props) => bands.get(props)!), watermarks, warnings);
 
   // Footnotes: map the bodies of the notes actually referenced (in document
   // order, so numbering matches). Each note's own rels resolve its media/links.
@@ -173,6 +203,7 @@ export function runImport(
   progress("map", 1);
 
   const doc: ImportResult["doc"] = { section, blocks };
+  if (watermark) doc.watermark = watermark;
   if (Object.keys(footnotes).length > 0) doc.footnotes = footnotes;
   if (Object.keys(endnotes).length > 0) doc.endnotes = endnotes;
   const sdts = mapSdts(ir.sdts);
@@ -264,6 +295,8 @@ function mapStory(
   warnings: WarningSink,
   sdts: Record<string, IRSdtProps>,
   fields: Record<string, FieldDef>,
+  section: SectionProps,
+  watermarks: Watermark[],
 ): Block[] | undefined {
   if (!relId) return undefined;
   const rel = documentRels.get(relId);
@@ -273,37 +306,120 @@ function mapStory(
     return undefined;
   }
   const partRels = relsOf(archive, rel.target);
-  const ir = parseHeaderFooterXml(xml, rel.target, warnings, sdts, fields);
-  const blocks = mapper.mapBlocks(ir, mediaFor(partRels), linkResolverFor(partRels));
+  const found: IRWatermark[] = [];
+  const ir = parseHeaderFooterXml(xml, rel.target, warnings, sdts, found, fields);
+  const media = mediaFor(partRels);
+  const blocks = mapper.mapBlocks(ir, media, linkResolverFor(partRels));
+  for (const w of found) {
+    const mapped = mapWatermark(w, section, media);
+    if (mapped) watermarks.push(mapped);
+  }
   return blocks.length > 0 ? blocks : undefined;
 }
 
-/** Map a band's default/first/even references onto the section's slots. First
- *  applies only with w:titlePg; even only with settings evenAndOdd — matching
- *  when Word actually renders them. */
-function mapBands(
-  section: SectionProps,
-  kind: "header" | "footer",
-  refs: BandRefs | undefined,
-  titlePg: boolean,
-  evenAndOdd: boolean,
-  archive: Archive,
-  rels: Relationships,
-  mapper: Mapper,
-  mediaFor: (rels: Relationships) => MediaStore,
-  warnings: WarningSink,
-  sdts: Record<string, IRSdtProps>,
-  fields: Record<string, FieldDef>,
-): void {
-  if (!refs) return;
-  const slot = (variant: "" | "First" | "Even"): BandContainer => `${kind}${variant}` as BandContainer;
-  const set = (container: BandContainer, relId: string | undefined): void => {
-    const story = mapStory(archive, rels, relId, mapper, mediaFor, warnings, sdts, fields);
-    if (story) section[container] = story;
+const defaultOf = (slot: BandContainer): BandContainer => slot.replace(/First|Even/, "") as BandContainer;
+
+const emuToPx = (emu: number): number => Math.round((emu / 9525) * 100) / 100;
+
+function mapWatermark(w: IRWatermark, section: SectionProps, media: MediaStore): Watermark | undefined {
+  const [widthPx, heightPx] = [emuToPx(w.widthEmu), emuToPx(w.heightEmu)];
+  if (w.kind === "picture") {
+    const src = media.resolve(w.relId);
+    return src ? { kind: "picture", src, widthPx, heightPx, ...(w.washout ? { washout: true } : {}) } : undefined;
+  }
+  const out: TextWatermark = {
+    kind: "text",
+    text: w.text,
+    fontFamily: w.fontFamily ?? "Calibri",
+    color: w.color ?? "#c0c0c0",
+    ...(w.bold ? { bold: true } : {}),
+    ...(w.italic ? { italic: true } : {}),
+    // Word writes 1pt for a text that is as large as fits.
+    ...(w.fontSizeEmu && w.fontSizeEmu > 12700 ? { fontSizePx: emuToPx(w.fontSizeEmu) } : {}),
+    ...(w.rotated ? { diagonal: true } : {}),
+    ...(w.opacity < 1 ? { semitransparent: true } : {}),
   };
-  set(slot(""), refs.default);
-  if (titlePg) set(slot("First"), refs.first);
-  if (evenAndOdd) set(slot("Even"), refs.even);
+  const usual = watermarkSize(out, section);
+  const near = (a: number, b: number): boolean => Math.abs(a - b) <= 0.04 * b;
+  return !widthPx || !heightPx || (near(widthPx, usual.width) && near(heightPx, usual.height)) ? out : { ...out, widthPx, heightPx };
+}
+
+/** The document's watermark, from those of its headers (`sections`: the header parts of each
+ *  section). */
+function documentWatermark(sections: Map<BandContainer, string>[], found: Map<string, Watermark>, warnings: WarningSink): Watermark | undefined {
+  const of = (slots: Map<BandContainer, string>, slot: BandContainer): Watermark | undefined => found.get(slots.get(slot) ?? "");
+  const all = [...sections].reverse().flatMap((s) => (["header", "headerEven", "headerFirst"] as const).map((slot) => of(s, slot)));
+  const watermark = all.find((w) => w);
+  if (!watermark) return undefined;
+  if (sections.some((s) => !of(s, "header"))) {
+    warnings.add("watermark-everywhere", "A watermark that was on some pages only is shown on every page.");
+  }
+  const first = sections.filter((s) => s.has("headerFirst"));
+  return first.length > 0 && first.every((s) => !of(s, "headerFirst")) ? { ...watermark, notOnFirst: true } : watermark;
+}
+
+/** In place of a part: the pages of this slot have no header or footer. */
+const NO_PART = "";
+
+/** Every section's header and footer parts by slot, keyed by the props of the paragraph that
+ *  ends it (null: the last one). A reference that is left out is the one of the section
+ *  before. First applies only with w:titlePg; even only with settings evenAndOdd — matching
+ *  when Word actually renders them. When one applies and the file has none, Word shows nothing. */
+function inheritedBands(blocks: IRBlock[], last: SectionBands | null, evenAndOdd: boolean): Map<IRParaProps | null, Map<BandContainer, string>> {
+  const out = new Map<IRParaProps | null, Map<BandContainer, string>>();
+  let header: BandRefs = {};
+  let footer: BandRefs = {};
+  const add = (key: IRParaProps | null, own: SectionBands): void => {
+    header = { ...header, ...own.headerRefs };
+    footer = { ...footer, ...own.footerRefs };
+    const slots = new Map<BandContainer, string>();
+    for (const [kind, refs] of [["header", header], ["footer", footer]] as const) {
+      if (refs.default) slots.set(kind, refs.default);
+      if (own.titlePg && refs.first !== refs.default) slots.set(`${kind}First`, refs.first ?? NO_PART);
+      if (evenAndOdd && refs.even !== refs.default) slots.set(`${kind}Even`, refs.even ?? NO_PART);
+    }
+    out.set(key, slots);
+  };
+  for (const b of blocks) if (b.kind === "paragraph" && b.props.sectionBreak) add(b.props, b.props.sectionBands ?? {});
+  add(null, last ?? {});
+  return out;
+}
+
+/** The sections that would show other headers or footers if they were one with the section
+ *  after them: theirs say something else, or the next one opens with a header or footer for
+ *  its first page. */
+function sectionsWithOwnBands(bands: Map<IRParaProps | null, Map<BandContainer, string>>, content: (relId: string) => string): Set<IRParaProps> {
+  const shown = [...bands].map(([props, slots]) => ({
+    props,
+    says: BAND_CONTAINERS.map((slot) => content(slots.get(slot) ?? slots.get(defaultOf(slot)) ?? NO_PART)),
+  }));
+  const at = (slot: BandContainer): number => BAND_CONTAINERS.indexOf(slot);
+  const out = new Set<IRParaProps>();
+  shown.forEach(({ props, says }, i) => {
+    const next = shown[i + 1]?.says;
+    if (!props || !next) return;
+    const opens = next[at("headerFirst")] !== next[at("header")] || next[at("footerFirst")] !== next[at("footer")];
+    if (opens || says.some((s, slot) => s !== next[slot])) out.add(props);
+  });
+  return out;
+}
+
+/** What a header or footer part says, to tell whether two are alike. Word and report
+ *  generators write one part per section, which then differ in ids and in the page number
+ *  that was last shown. One with nothing in it is like none at all. */
+function storyContent(archive: Archive, documentRels: Relationships, relId: string, warnings: WarningSink): string {
+  if (relId === NO_PART) return "";
+  const rel = documentRels.get(relId);
+  const xml = rel && !rel.external ? archive.text(rel.target) : undefined;
+  if (!rel || xml === undefined) {
+    warnings.add("header-missing", "A referenced header/footer part was missing from the archive.");
+    return "";
+  }
+  const partRels = relsOf(archive, rel.target);
+  const plain = xml.replace(/ (?:id|w:id|o:spid|wp14:\w+)="[^"]*"/g, "").replace(/( r:\w+=")([^"]*)"/g, (_, name: string, to: string) => `${name}${partRels.get(to)?.target ?? to}"`);
+  const story = parseHeaderFooterXml(plain, rel.target, new WarningSink());
+  const line = (b: IRBlock): boolean => b.kind !== "paragraph" || b.inlines.length > 0 || Object.values(b.props.borders ?? {}).some((e) => e && e.val !== "none" && e.val !== "nil");
+  return story.some(line) ? JSON.stringify(story) : "";
 }
 
 interface ParsedSettings {

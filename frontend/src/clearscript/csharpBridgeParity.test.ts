@@ -37,6 +37,13 @@ describe("C#↔JS bridge parity", () => {
     for (const name of props) expect(isGetter(name), `DocumentEditor.${name} getter missing`).toBe(true);
   });
 
+  it("everything the bridge says about a page is read", () => {
+    const marginPx = { top: 0, right: 0, bottom: 0, left: 0 };
+    const [page] = bridge.mapPages([{ index: 0, number: 1, label: "i", widthPx: 0, heightPx: 0, marginPx, contentTopPx: 0, contentBottomPx: 0, blockIds: [] }]);
+    const reader = CS("WordDocumentQuery.cs").match(/PageInfo ReadPage\([\s\S]*?;\r?\n\r?\n/)![0];
+    expect(namesFrom(reader, /GetProperty\("(\w+)"/g).sort()).toEqual(Object.keys(page!).sort());
+  });
+
   it("every `_engine.Api` call (query + editor) targets a wired JS bridge fn", () => {
     // Query methods and a few editor methods (e.g. newRegExp) drive the entry `api`.
     const re = /_engine\.Api\.InvokeMethod\("(\w+)"/g;

@@ -22,8 +22,7 @@ function rebaseHidden(doc: Document, r: BookmarkRange, map: (p: DocPosition) => 
   const start = map(r.start);
   if (!merged && start.blockId !== r.start.blockId && !locateParagraph(doc, r.start.blockId)) return r;
   if (r.whole) {
-    const at = { blockId: start.blockId, offset: 0 };
-    return { start: at, end: at, whole: true };
+    return { start: { blockId: start.blockId, offset: 0 }, end: map(r.end), whole: true };
   }
   const end = map(r.end);
   if (r.end.offset === 0 || (r.end.blockId === r.start.blockId && r.end.offset === r.start.offset)) return { start, end };

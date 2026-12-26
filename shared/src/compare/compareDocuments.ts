@@ -5,7 +5,7 @@
 
 import { freshId } from "../ids";
 import {
-  BAND_CONTAINERS, type Block, type CharStyle, type Document, type ImageBlock, type Paragraph, type ParaStyle, type Run, type SectionPatch, type SectionProps, type TableBlock, type TableRow,
+  BAND_CONTAINERS, type Block, type CharStyle, type Document, type ImageBlock, type Paragraph, type ParaStyle, type Run, type SectionBreakType, type SectionPatch, type SectionProps, type TableBlock, type TableRow, type Watermark,
 } from "../model/document";
 import type { ListDefinition } from "../model/lists";
 import { foldRegistries, reconcileSource } from "../model/merge";
@@ -32,7 +32,7 @@ export interface CompareChange {
   at: { blockId: string; offset: number };
   /** For what was moved: where it was. */
   from?: { blockId: string; offset: number };
-  what?: "tableFormat" | "objectFormat" | "pageSetup" | "contents";
+  what?: "tableFormat" | "objectFormat" | "pageSetup" | "contents" | "watermark";
   /** For "format": what it was and is, as far as it differs. Of the text, and of the paragraph. */
   text?: { before: Partial<CharStyle>; after: Partial<CharStyle> };
   paragraph?: { before: Partial<ParaStyle>; after: Partial<ParaStyle> };
@@ -89,11 +89,13 @@ class Comparer {
   private readonly notes = { footnote: new Map<string, string>(), endnote: new Map<string, string>() };
   private readonly keys: { a: TokenKeys; b: TokenKeys };
   private readonly b: ReturnType<typeof reconcileSource>;
-  private readonly imageKey: (b: ImageBlock) => string;
+  private readonly imageKey: (b: Pick<ImageBlock, "src" | "mediaId" | "externalSrc">) => string;
+  private readonly watermark: Watermark | undefined;
   private readonly ownText = (runs: readonly Run[]): string => ownText(runs, (id) => this.b.fields[id]);
 
   constructor(private readonly before: Document, after: Document, opts: CompareOptions) {
     this.b = reconcileSource(before, after);
+    this.watermark = after.watermark;
     this.shareLists(after);
     // Bookmarks keep their names (see `finish`), and so do the fields that refer to them.
     for (const [id, now] of Object.entries(this.b.idMap.fields)) {
@@ -113,6 +115,11 @@ class Comparer {
     const section = this.sectionOf(this.before.section, this.b.sourceSection) as SectionProps;
     const blocks = this.body(this.before.blocks, this.b.sourceBlocks);
     const doc = foldRegistries(this.before, this.b, section, blocks);
+    const [old, now] = [this.before.watermark, this.watermark];
+    const look = (w: Watermark | undefined): string => JSON.stringify(w?.kind === "picture" ? { ...w, src: this.imageKey(w), mediaId: undefined } : w);
+    if (look(old) !== look(now)) this.other("watermark", "");
+    if (now) doc.watermark = now;
+    else delete doc.watermark;
     this.finish(doc);
     return { doc, changes: this.changes, marks: this.marks };
   }
@@ -159,7 +166,7 @@ class Comparer {
   }
 
   /** Headers and footers, and what the page looks like. */
-  private sectionOf<S extends SectionProps | SectionPatch>(a: S, b: S, at?: string): S {
+  private sectionOf<S extends SectionProps | SectionPatch>(a: S, b: S, at?: string, starts: SectionBreakType[] = []): S {
     const out = { ...b };
     const where = this.where;
     for (const band of BAND_CONTAINERS) {
@@ -171,7 +178,7 @@ class Comparer {
     this.close();
     this.where = where;
     // What a section doesn't say, it has from the document's.
-    const full = at === undefined ? [a, b] : [effectiveSection(this.before.section, a), effectiveSection(this.b.sourceSection, b)];
+    const full = at === undefined ? [a, b] : [effectiveSection(this.before.section, a), effectiveSection(this.b.sourceSection, b)].map((s, i) => ({ ...s, breakType: starts[i]! }));
     if (!sameProps(full[0]!, full[1]!, [...BAND_CONTAINERS, "carried"])) this.other("pageSetup", at ?? "");
     return out;
   }
@@ -591,7 +598,7 @@ class Comparer {
     } else if (plainText(p.runs)) this.restyled = undefined;
 
     const [was, is] = [a?.style.sectionBreak, b?.style.sectionBreak];
-    if (was && is) p.style = { ...p.style, sectionBreak: { type: is.type, props: this.sectionOf(was.props, is.props, id) } };
+    if (was && is) p.style = { ...p.style, sectionBreak: { type: is.type, props: this.sectionOf(was.props, is.props, id, [was.type, is.type]) } };
     else if (a && b && (was || is)) this.other("pageSetup", id);
     return p;
   }
@@ -679,6 +686,7 @@ const shorten = (text: string): string => {
 };
 
 /** The pictures in it that have no content address, for {@link CompareOptions.imageKeys}. */
-export function* unnamedImages(doc: Document): Generator<ImageBlock> {
+export function* unnamedImages(doc: Document): Generator<{ src: string }> {
+  if (doc.watermark?.kind === "picture" && !doc.watermark.mediaId) yield doc.watermark;
   for (const b of everyBlock([...doc.blocks, ...bandsOf(doc.section)])) if (b.kind === "image" && !b.mediaId && !b.externalSrc) yield b;
 }

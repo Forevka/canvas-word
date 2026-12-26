@@ -10,7 +10,6 @@ import type { CharStyle, FieldDef, FieldSpec, ShapePath, ShapePathSegment } from
 import { evaluateIf, isCustomFieldInstruction, mergeFieldLabel, NESTED_MERGE_FIELD, parseFieldInstruction, parseFieldSpec, textOfRuns } from "@cw/shared";
 import { ImportError, WarningSink } from "./types";
 import type {
-  BandRefs,
   BookmarkMarker,
   IRBlock,
   IRCellMargin,
@@ -25,9 +24,10 @@ import type {
   IRTable,
   IRTableCell,
   IRTableRow,
+  IRWatermark,
 } from "./types";
 import { decodeBorders, decodeShdFill } from "./borders";
-import { decodeLineNumbering, decodeParaProps, decodeRunProps } from "./props";
+import { bandRefs, decodeLineNumbering, decodeParaProps, decodeRunProps, pageNumberFormat } from "./props";
 import { attr, children, el, els, findDeep, numAttr, onOff, parseXml, rootEl, textOf, val, type XmlNode } from "./xml";
 import { halfPointsToPx } from "./units";
 import { ommlToMathml } from "../../mathml/fromOmml";
@@ -72,6 +72,8 @@ interface ParseCtx {
   /** Block-scoped complex-field tracker — survives across paragraphs so a field
    *  whose result spans multiple blocks is captured whole. */
   fieldTrack: FieldTrack;
+  /** Header mode: watermarks go here instead of among the header's content. */
+  watermarks?: IRWatermark[];
 }
 
 /** Tracks custom (host-resolvable, non-built-in) complex fields at BLOCK scope —
@@ -157,6 +159,7 @@ export function parseHeaderFooterXml(
   partName: string,
   warnings: WarningSink,
   sdts: Record<string, IRSdtProps> = {},
+  watermarks: IRWatermark[] = [],
   fields: Record<string, FieldDef> = {},
 ): IRBlock[] {
   const nodes = parseXml(xmlText, partName);
@@ -164,7 +167,7 @@ export function parseHeaderFooterXml(
   if (!root) {
     throw new ImportError("MALFORMED_XML", `${partName} has no w:hdr/w:ftr root.`);
   }
-  const ctx: ParseCtx = { warnings, namespaces: namespacesOf(root), fieldTokens: true, sdts, nextSdt: { n: Object.keys(sdts).length }, blockSdtStack: [], inlineSdtStack: [], pendingBookmarks: [], currentBookmarks: null, pendingMarkers: [], currentMarkers: null, trackFields: false, fieldTrack: newFieldTrack(fields) };
+  const ctx: ParseCtx = { warnings, watermarks, namespaces: namespacesOf(root), fieldTokens: true, sdts, nextSdt: { n: Object.keys(sdts).length }, blockSdtStack: [], inlineSdtStack: [], pendingBookmarks: [], currentBookmarks: null, pendingMarkers: [], currentMarkers: null, trackFields: false, fieldTrack: newFieldTrack(fields) };
   const blocks: IRBlock[] = [];
   walkBlocks(children(root), blocks, ctx);
   return blocks;
@@ -246,6 +249,10 @@ function walkBlocks(nodes: XmlNode[], out: IRBlock[], ctx: ParseCtx): void {
       case "w:sdt": {
         const content = el(node, "w:sdtContent");
         if (!content) break;
+        if (ctx.watermarks && holdsWatermark(node)) {
+          walkBlocks(children(content), out, ctx);
+          break;
+        }
         const props = parseSdtPr(el(node, "w:sdtPr"));
         if (!props) {
           // No usable w:sdtPr — a transparent container; unwrap.
@@ -362,15 +369,18 @@ const FIELD_SPEC_STYLE: CharStyle = { fontFamily: "", fontSizePx: 16, bold: fals
 /** The {page}/{pages} token (with format suffix) the layout substitutes per page. */
 function pageTokenFor(spec: FieldSpec): string {
   if (spec.type === "NUMPAGES") return "{pages}";
-  if (spec.type === "PAGE") return `{page${spec.numFmt && spec.numFmt !== "arabic" ? `:${spec.numFmt}` : ""}}`;
+  if (spec.type === "PAGE") return `{page${spec.numFmt ? `:${spec.numFmt}` : ""}}`;
   return "";
 }
 
-/** " PAGE \\* MERGEFORMAT " → "{page}". Layout substitutes per page. */
+/** " PAGE \\* roman \\* MERGEFORMAT " → "{page:roman}". Layout substitutes per page. */
 function fieldToken(instr: string): string | undefined {
   if (/\bNUMPAGES\b/.test(instr)) return "{pages}"; // before PAGE — substring!
   if (/\bSECTIONPAGES\b/.test(instr)) return "{sectionpages}";
-  if (/\bPAGE\b/.test(instr)) return "{page}";
+  if (/\bPAGE\b/.test(instr)) {
+    const spec = parseFieldSpec(parseFieldInstruction(instr), FIELD_SPEC_STYLE);
+    return spec?.type === "PAGE" ? pageTokenFor(spec) : "{page}";
+  }
   return undefined;
 }
 
@@ -412,6 +422,10 @@ function walkInlines(nodes: XmlNode[], out: IRInline[], ctx: ParseCtx, field: Fi
       case "w:sdt": {
         const content = el(node, "w:sdtContent");
         if (!content) break;
+        if (ctx.watermarks && holdsWatermark(node)) {
+          walkInlines(children(content), out, ctx, field);
+          break;
+        }
         const props = parseSdtPr(el(node, "w:sdtPr"));
         if (!props) {
           ctx.warnings.add("sdt-unwrapped", "Content controls were unwrapped to their content.");
@@ -1243,6 +1257,11 @@ function relFromV(pos: XmlNode | undefined): NonNullable<Extract<IRInline, { kin
  *     read-only into the SAME `kind:"shape"` IR the DrawingML wps path emits
  *     (export always re-emits modern DrawingML — see parseVmlShape). */
 function parseVmlPict(pict: XmlNode, ctx: ParseCtx): IRInline | undefined {
+  const watermark = ctx.watermarks && parseWatermark(pict);
+  if (watermark) {
+    ctx.watermarks!.push(watermark);
+    return undefined;
+  }
   const imagedata = findDeep(pict, "v:imagedata");
   const relId = imagedata && attr(imagedata, "r:id");
   if (relId) {
@@ -1261,6 +1280,48 @@ function parseVmlPict(pict: XmlNode, ctx: ParseCtx): IRInline | undefined {
   // rather than dropping it silently.
   ctx.warnings.add("pict-skipped", "A legacy VML drawing that isn't a picture or a recognized shape was skipped.");
   return undefined;
+}
+
+/** A content control Word puts around a watermark from its gallery. */
+const holdsWatermark = (sdt: XmlNode): boolean => {
+  const gallery = findDeep(sdt, "w:docPartGallery");
+  return !!gallery && attr(gallery, "w:val") === "Watermarks";
+};
+
+/** Word's watermark, known by the name it gives the shape, or, as Word leaves it out of the
+ *  copies it makes for further sections, by its place: behind the text, in the middle. */
+function parseWatermark(pict: XmlNode): IRWatermark | undefined {
+  const shape = findDeep(pict, "v:shape");
+  if (!shape) return undefined;
+  const style = vmlStyle(shape);
+  const inTheMiddle = ["horizontal", "vertical"].every((d) => style[`mso-position-${d}`] === "center" && style[`mso-position-${d}-relative`] === "margin");
+  if (!/PowerPlusWaterMarkObject|WordPictureWatermark/i.test(attr(shape, "id") ?? "") && !(inTheMiddle && Number(style["z-index"]) < 0)) return undefined;
+  const size = { widthEmu: vmlLengthToEmu(style["width"]) ?? 0, heightEmu: vmlLengthToEmu(style["height"]) ?? 0 };
+  const image = findDeep(shape, "v:imagedata");
+  const relId = image && attr(image, "r:id");
+  if (relId) return { ...size, kind: "picture", relId, washout: attr(image, "blacklevel") !== undefined };
+  const path = findDeep(shape, "v:textpath");
+  const text = path && attr(path, "string");
+  if (!text) return undefined;
+  const font = vmlStyle(path);
+  const fill = findDeep(shape, "v:fill");
+  const opacity = (fill && attr(fill, "opacity")) || "1";
+  const out: IRWatermark = {
+    ...size,
+    kind: "text",
+    text,
+    bold: /bold|[6-9]00/.test(font["font-weight"] ?? ""),
+    italic: font["font-style"] === "italic",
+    opacity: opacity.endsWith("f") ? parseFloat(opacity) / 65536 : opacity.endsWith("%") ? parseFloat(opacity) / 100 : Number(opacity),
+    rotated: (Number.parseFloat(style["rotation"] ?? "0") || 0) % 360 !== 0,
+  };
+  const family = font["font-family"]?.split(",")[0]!.replace(/["']/g, "").trim();
+  if (family) out.fontFamily = family;
+  const fontSize = vmlLengthToEmu(font["font-size"]);
+  if (fontSize !== undefined) out.fontSizeEmu = fontSize;
+  const color = vmlColor(attr(shape, "fillcolor"));
+  if (color) out.color = color;
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -1768,26 +1829,13 @@ function parseSection(sectPr: XmlNode, warnings: WarningSink): IRSection {
   }
   const pgNumStart = numAttr(el(sectPr, "w:pgNumType"), "w:start");
   if (pgNumStart !== undefined) section.pageNumberStart = pgNumStart;
+  const pgNumFormat = pageNumberFormat(sectPr);
+  if (pgNumFormat) section.pageNumberFormat = pgNumFormat;
   const lnNum = decodeLineNumbering(el(sectPr, "w:lnNumType"));
   if (lnNum) section.lineNumbering = lnNum;
   const bodyType = val(sectPr, "w:type");
-  if (bodyType === "evenPage" || bodyType === "oddPage") section.breakType = bodyType;
+  if (bodyType === "evenPage" || bodyType === "oddPage" || bodyType === "continuous") section.breakType = bodyType;
   return section;
-}
-
-/** Collect w:headerReference / w:footerReference by w:type (default/first/even). */
-function bandRefs(refs: XmlNode[]): BandRefs | undefined {
-  if (refs.length === 0) return undefined;
-  const out: BandRefs = {};
-  for (const ref of refs) {
-    const id = attr(ref, "r:id");
-    if (!id) continue;
-    const type = attr(ref, "w:type") ?? "default";
-    if (type === "first") out.first = id;
-    else if (type === "even") out.even = id;
-    else out.default = id;
-  }
-  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 // ---------------------------------------------------------------------------

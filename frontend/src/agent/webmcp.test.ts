@@ -41,6 +41,7 @@ function fakeLayoutTree(): LayoutTree {
       {
         index: 0,
         number: 1,
+        label: "1",
         widthPx: 816,
         heightPx: 1056,
         marginPx: { top: 96, right: 96, bottom: 96, left: 96 },

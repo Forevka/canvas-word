@@ -6,6 +6,7 @@ import type { Block, CharStyle, Document, Paragraph, TableBlock } from "./model/
 import { applyOp, type Op } from "./model/ops";
 import { applyOps } from "./replay";
 import { completeOp } from "./shareOps";
+import type { DocPosition } from "./model/position";
 import { mapPositionThrough, transformBoth } from "./transform";
 
 const S: CharStyle = { fontFamily: "G", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#000" };
@@ -20,7 +21,10 @@ const doc = (): Document =>
       para("r", "ijkl"),
       { kind: "table", id: "t", revision: 0, rows: [0, 1, 2].map((r) => ({ cells: [{ id: `c${r}`, blocks: [para(`cell${r}`, `row${r}`)] }] })) },
     ],
+    bookmarks: { mine: { start: at("p", 1), end: at("p", 3) }, _Ref1: { start: at("q", 0), end: at("q", 2) }, _Ref2: { start: at("q", 0), end: at("q", 4), whole: true } },
+    tocInstruction: "TOC", tocs: { figures: { instruction: "figures" } },
   }) as unknown as Document;
+const at = (blockId: string, offset: number): DocPosition => ({ blockId, offset });
 
 /** Every op worth telling apart on that document. `who` keeps new ids distinct. */
 function ops(who: string): Op[] {
@@ -38,11 +42,21 @@ function ops(who: string): Op[] {
     out.push({ type: "removeBlock", blockId: b });
     out.push({ type: "setParaStyle", blockId: b, patch: { align: who === "X" ? "right" : "center", ...(who === "X" ? { lineHeight: 2 } : { spaceAfterPx: 3 }) } });
   }
+  out.push({ type: "setParaStyle", blockId: "p", patch: { sectionBreak: { type: "continuous", props: { pageWidthPx: who === "X" ? 1 : 2 } }, align: "right" } });
+  out.push({ type: "setWatermark", watermark: { kind: "text", text: who, fontFamily: "G", color: "#c0c0c0" } });
   for (const index of [0, 1, 2]) {
     out.push({ type: "insertBlock", index, block: para(`${who}-b${index}`, who) });
     out.push({ type: "insertTableRow", tableId: "t", rowIndex: index, row: { cells: [{ id: `${who}-c`, blocks: [para(`${who}-cp`, who)] }] } as never });
     out.push({ type: "removeTableRow", tableId: "t", rowIndex: index });
     out.push({ type: "setRowHeight", tableId: "t", rowIndex: index, height: { value: who === "X" ? 1 : 2, rule: "atLeast" } as never });
+  }
+  for (const name of ["mine", "_Ref1", "_Ref2"]) {
+    out.push({ type: "setBookmark", name, range: null });
+    out.push({ type: "setBookmark", name, range: name === "_Ref2" ? { start: at("p", 0), end: at("p", 4), whole: true } : { start: at("p", 0), end: at("p", who === "X" ? 2 : 4) } });
+  }
+  for (const instruction of [who, null]) {
+    out.push({ type: "setTocInstruction", instruction }, { type: "setWordGoal", words: instruction === null ? null : who.charCodeAt(0) });
+    for (const tocId of ["figures", "new"]) out.push({ type: "setTocList", tocId, instruction });
   }
   return out.map((op) => completeOp(doc(), op));
 }
@@ -52,7 +66,7 @@ const show = (blocks: Block[]): string =>
   blocks
     .map((b) =>
       b.kind === "paragraph"
-        ? `${b.id}[${b.style.align},${b.style.lineHeight},${b.style.spaceAfterPx}]"${[...b.runs].map((r) => (r.style.color === "#000" ? r.text : `<${r.style.color}:${r.text}>`)).join("")}"`
+        ? `${b.id}[${b.style.align},${b.style.lineHeight},${b.style.spaceAfterPx}${b.style.sectionBreak ? ` §${b.style.sectionBreak.props.pageWidthPx}` : ""}]"${[...b.runs].map((r) => (r.style.color === "#000" ? r.text : `<${r.style.color}:${r.text}>`)).join("")}"`
         : `${b.id}{${(b as TableBlock).rows.map((r) => `${JSON.stringify(r.props ?? null)}${r.cells.map((c) => show(c.blocks)).join("|")}`).join(" / ")}}`,
     )
     .join(" ");
@@ -62,6 +76,18 @@ const show = (blocks: Block[]): string =>
  *  how to shift it. The order can differ; the content may not. */
 const orderMayDiffer = (a: Op, b: Op): boolean =>
   [a, b].some((o) => o.type === "insertBlock") && [a, b].some((o) => ["splitParagraph", "mergeParagraphs", "removeBlock"].includes(o.type));
+
+/** What a document has besides its text, with the bookmarks that `ops` set. The others move
+ *  with the text, and where text goes in at the edge of what is deleted, the end of a
+ *  bookmark is before it or after it, as the order has it. So does a visible bookmark whose
+ *  paragraph is removed. All have the same order in the end: that of the log. */
+const showRest = ({ tocInstruction, tocs, wordGoal, bookmarks }: Document, ops: Op[]): string =>
+  JSON.stringify([
+    tocInstruction, wordGoal, Object.entries(tocs ?? {}).sort(([a], [b]) => (a < b ? -1 : 1)),
+    Object.entries(bookmarks ?? {})
+      .filter(([name]) => ops.some((o) => o.type === "setBookmark" && o.name === name) && (name.startsWith("_") || !ops.some((o) => o.type === "removeBlock")))
+      .map(([name, r]) => (r.whole ? `${name} all of ${r.start.blockId}` : `${name} ${r.start.blockId}:${r.start.offset}-${r.end.blockId}:${r.end.offset}`)).sort(),
+  ]);
 
 const describeOp = (op: Op): string => JSON.stringify(op).slice(0, 160);
 
@@ -75,8 +101,9 @@ describe("transform consistency", () => {
         const [a2, b2] = transformBoth([a], [b], "right");
         const viaB = applyOps(applyOps(doc(), [b]), a2);
         const viaA = applyOps(applyOps(doc(), [a]), b2);
-        let [l, r] = [show(viaB.blocks), show(viaA.blocks)];
+        let [l, r] = [viaB, viaA].map((d) => show(d.blocks) + ("watermark" in d ? ` ~${JSON.stringify(d.watermark)}` : "")) as [string, string];
         if (orderMayDiffer(a, b)) [l, r] = [l, r].map((s) => s.split(" ").sort().join(" ")) as [string, string];
+        [l, r] = [l + showRest(viaB, [a, b]), r + showRest(viaA, [a, b])];
         if (l !== r) bad.push(`a=${describeOp(a)}\nb=${describeOp(b)}\n  b,a': ${l}\n  a,b': ${r}`);
       }
     }

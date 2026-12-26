@@ -29,7 +29,7 @@ import { installMeasureHost } from "../export/shared/measureHost";
 import { generateTocInDocx } from "../recalc/generateTocDocx";
 import { patchTocFromLayout } from "../recalc/patchTocDocx";
 import { recalcToc } from "../recalc/recalcToc";
-import { DocumentEditor, generateTocIntoDoc } from "@cw/shared";
+import { DocumentEditor, forEachImage, generateTocIntoDoc } from "@cw/shared";
 import type { Block, Document, TocOptions } from "@cw/shared";
 import type { StoryBuilder } from "../builder/storyBuilder";
 import { getPages } from "../layout/pages";
@@ -219,18 +219,7 @@ function withDataUrlImages(doc: Document, images?: ImageBytes): ImageBytes {
       /* leave unembedded → export draws a placeholder box */
     }
   };
-  const walk = (blocks: Document["blocks"]): void => {
-    for (const b of blocks) {
-      if (b.kind === "image") add(b.src);
-      else if (b.kind === "table") for (const r of b.rows) for (const c of r.cells) walk(c.blocks);
-    }
-  };
-  walk(doc.blocks);
-  const s = doc.section as unknown as Record<string, Document["blocks"] | undefined>;
-  for (const band of ["header", "footer", "headerFirst", "footerFirst", "headerEven", "footerEven"]) {
-    const story = s[band];
-    if (story) walk(story);
-  }
+  forEachImage(doc, (img) => add(img.src));
   return out;
 }
 
@@ -242,21 +231,9 @@ function withDataUrlImages(doc: Document, images?: ImageBytes): ImageBytes {
  *  only enumerate — it never downloads. */
 function linkedImageUrls(doc: Document): string[] {
   const urls = new Set<string>();
-  const walk = (blocks: Document["blocks"]): void => {
-    for (const b of blocks) {
-      if (b.kind === "image") {
-        if (b.externalSrc) urls.add(b.externalSrc);
-      } else if (b.kind === "table") {
-        for (const r of b.rows) for (const c of r.cells) walk(c.blocks);
-      }
-    }
-  };
-  walk(doc.blocks);
-  const s = doc.section as unknown as Record<string, Document["blocks"] | undefined>;
-  for (const band of ["header", "footer", "headerFirst", "footerFirst", "headerEven", "footerEven"]) {
-    const story = s[band];
-    if (story) walk(story);
-  }
+  forEachImage(doc, (img) => {
+    if (img.externalSrc) urls.add(img.externalSrc);
+  });
   return [...urls];
 }
 

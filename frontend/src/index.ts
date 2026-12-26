@@ -40,11 +40,11 @@ import {
   type Rect,
 } from "./layout/geometry";
 import type { LayoutTree, Page, PlacedBlock } from "./layout/layoutTree";
-import { pageOfBlock } from "./layout/pages";
+import { getPages } from "./layout/pages";
 import { computeTocEdits } from "./recalc/recalcToc";
 import { createSdtPopup } from "./editor/sdtPopup";
 import { findMatches, type FindQuery, type Match } from "./editor/find";
-import { createCommentController } from "./editor/commentController";
+import { createCommentController, type CommentDraft } from "./editor/commentController";
 import { createPaintLayer, type RemoteCaret, type PaintLayerOptions, type ReviewDecorations } from "./paint/renderer";
 import { createChildDocument, type ChildDocument, type StyleContext } from "./child/childDocument";
 export type { ChildDocument, ChildContent, ChildRenderOptions, ChildEditorHandle, StyleContext } from "./child/childDocument";
@@ -551,6 +551,13 @@ export interface Editor {
   /** Apply a review op that arrived from a collaborator (already anchor-rebased
    *  to the local doc by the caller). Not recorded/broadcast. */
   applyRemoteReviewOp(op: ReviewOp): void;
+  /** The server refused this local op: take off the page what it added, and don't offer to
+   *  undo it. What else it changed is the server's to restore (seedReview). */
+  dropReviewOp(op: ReviewOp): void;
+  /** Open the comment composer with this in it. False if it can't be shown. */
+  openCommentDraft(draft: CommentDraft): boolean;
+  /** Close the comment composer, and get what was written in it. */
+  takeCommentDraft(): CommentDraft | null;
   destroy(): void;
 }
 
@@ -604,8 +611,12 @@ export interface EditorOptions {
    *  comments). The SyncClient ships these on the review channel; persistence
    *  appends them. */
   onReviewOpRecorded?: (op: ReviewOp) => void;
+  /** Can the server take a list of figures? One before protocol version 2 can't. */
+  takesCaptionLists?: () => boolean;
   /** Allow comments (not edits) while the mode is "view". */
   commentOnly?: boolean;
+  /** The mode changed to one without comments while this was being written. */
+  onCommentLeft?: (draft: CommentDraft) => void;
   /** The editor started (true) or stopped (false) showing something it has not
    *  recorded: text being composed, a border being dragged, a style preview. */
   onPreview?: (active: boolean) => void;
@@ -1165,6 +1176,7 @@ export function createEditor(
 
   // Assigned in the review section below; called from refreshSelectionVisuals.
   let updateCommentAffordance: () => void = () => {};
+  let mapCommentDraft: (mapPosition: (p: DocPosition) => DocPosition) => void = () => {};
 
   const applySelectionVisuals = (): void => {
     updateSdtAdornment();
@@ -1203,7 +1215,7 @@ export function createEditor(
     const rect = focus && caretRect(tree, focus, scope());
     const page = rect ? tree.pages[rect.pageIndex] : undefined;
     const marker = focus && focus.blockId !== spokenPlace?.selection?.focus.blockId && blockById(doc, focus.blockId)?.style.list ? page?.blocks.find((b) => b.blockId === focus.blockId)?.marker?.text : undefined;
-    const now: CaretPlace = { doc, selection, line: edges ? { start: edges.home.offset, end: edges.end.offset } : null, page: page?.number ?? null, marker };
+    const now: CaretPlace = { doc, selection, line: edges ? { start: edges.home.offset, end: edges.end.offset } : null, page: page?.label ?? null, marker };
     const was = spokenPlace;
     spokenPlace = now;
     // Only what the user does here: a collaborator's edit moves the text under the caret too.
@@ -2060,6 +2072,7 @@ export function createEditor(
   // drops records whose text was removed.
   const rebaseReviewLayer = (mapPosition: (p: DocPosition) => DocPosition): void => {
     review = rebaseReview(review, mapPosition);
+    mapCommentDraft(mapPosition);
   };
 
   const notifyReviewChanged = (): void => {
@@ -2368,9 +2381,8 @@ export function createEditor(
     ]);
   const mentionField = (mentions?: UserInfo[]) => (mentions && mentions.length > 0 ? { mentions } : {});
 
-  const addComment = (body: Fragment, mentions?: UserInfo[]): string | null => {
+  const addComment = (body: Fragment, mentions?: UserInfo[], range = orderedSelectionRange()): string | null => {
     if (mode === "view" && !options.commentOnly) return null;
-    const range = orderedSelectionRange();
     if (!range) return null;
     const author = reviewAuthor();
     const now = Date.now();
@@ -2401,6 +2413,7 @@ export function createEditor(
     container,
     caretToContainer: (rect) => paint.caretToContainer(rect),
     getSelection: () => selection,
+    selectedRange: orderedSelectionRange,
     getCellSelection: () => cellSelection,
     getTree: () => tree,
     getDoc: () => doc,
@@ -2428,11 +2441,20 @@ export function createEditor(
   };
   // The chip refresh is forward-declared (called from refreshSelectionVisuals + setMode).
   updateCommentAffordance = comments.updateAffordance;
+  mapCommentDraft = comments.mapDraft;
 
   const applyRemoteReviewOp = (op: ReviewOp): void => {
     review = applyReviewOp(review, op).layer;
     notifyReviewChanged();
     refreshReviewDecorations();
+  };
+
+  const dropReviewOp = (op: ReviewOp): void => {
+    undoMgr.forget(op);
+    if (op.type === "addThread") applyRemoteReviewOp({ type: "removeThread", id: op.t.id });
+    else if (op.type === "addComment") applyRemoteReviewOp({ type: "removeComment", threadId: op.threadId, commentId: op.c.id });
+    else if (op.type === "addSuggestion") applyRemoteReviewOp({ type: "removeSuggestion", id: op.s.id });
+    notifyChange();
   };
 
   const seedReview = (layer: ReviewLayer): void => {
@@ -2451,7 +2473,8 @@ export function createEditor(
     pendingStyle = null; // clear pending preview on switch
     if (mode !== "suggest") {
       comments.hideChip();
-      comments.closeComposer();
+      const draft = comments.takeDraft();
+      if (draft && !comments.openDraft(draft)) options.onCommentLeft?.(draft);
     }
     updateCommentAffordance(); // reflect the new mode immediately
     paint.invalidatePages(tree.pages.map((p) => p.index)); // misspelled words aren't marked in view mode
@@ -3281,7 +3304,7 @@ export function createEditor(
   const crossRefResolvers = (): CrossRefResolvers => ({
     pageRef: (bm) => {
       const start = doc.bookmarks?.[bm]?.start.blockId;
-      return start ? pageOfBlock(doc, start) ?? undefined : undefined;
+      return start ? getPages(doc).find((page) => page.blockIds.includes(start))?.label : undefined;
     },
   });
   /** The innermost content-control id at the caret OR around the selected image —
@@ -3316,8 +3339,8 @@ export function createEditor(
   const bandAtPoint = (pt: { pageIndex: number; y: number }): "header" | "footer" | null => {
     const pg = tree.pages[pt.pageIndex];
     if (!pg) return null;
-    if (pt.y < pg.contentTopPx) return pg.headerSource || doc.section.header ? "header" : null;
-    if (pt.y > pg.contentBottomPx) return pg.footerSource || doc.section.footer ? "footer" : null;
+    if (pt.y < pg.contentTopPx) return (pg.headerSource ? pg.header?.length : doc.section.header) ? "header" : null;
+    if (pt.y > pg.contentBottomPx) return (pg.footerSource ? pg.footer?.length : doc.section.footer) ? "footer" : null;
     return null;
   };
 
@@ -3630,7 +3653,7 @@ export function createEditor(
       entries.push(
         sep,
         item("Update List", () => dispatch(updateCaptionListCmd(tocId))),
-        item("Delete List", () => dispatch(removeCaptionListCmd(tocId)), { danger: true }),
+        item("Delete List", () => dispatch(removeCaptionListCmd(tocId)), { danger: true, disabled: options.takesCaptionLists?.() === false }),
       );
     } else if (field?.kind === "toc") {
       entries.push(
@@ -4180,9 +4203,9 @@ export function createEditor(
     state: () => state(),
     dispatch: (cmd: Command) => features.using("captions", () => doc, () => dispatch(cmd)),
     focus: () => proxy.focus(),
-    pageOf: (blockId: string): number | undefined => {
+    pageOf: (blockId: string): string | undefined => {
       const rect = caretRect(tree, { blockId, offset: 0 });
-      return rect ? tree.pages[rect.pageIndex]!.number : undefined;
+      return rect ? tree.pages[rect.pageIndex]!.label : undefined;
     },
   };
   /** Ask for a caption for this object, or for the selected one, or for what the caret is in. */
@@ -4660,11 +4683,14 @@ export function createEditor(
     rejectSuggestion: (id: string): void => commitResolution(rejectSuggestion(doc, review, id)),
     acceptAllSuggestions: (): void => commitResolution(acceptAllSuggestions(doc, review)),
     rejectAllSuggestions: (): void => commitResolution(rejectAllSuggestions(doc, review)),
-    addComment,
+    addComment: (body, mentions) => addComment(body, mentions),
     startComment,
     replyToComment,
     resolveThread,
     applyRemoteReviewOp,
+    dropReviewOp,
+    openCommentDraft: comments.openDraft,
+    takeCommentDraft: comments.takeDraft,
     dispatch,
     toggleStyle,
     setCharStyle,
@@ -4798,7 +4824,7 @@ export function createEditor(
       if (!range || !blockById(doc, range.start.blockId)) return;
       const rect = caretRect(tree, range.start, scope());
       if (!rect) return; // anchored in hidden/unplaced content — nothing to show
-      setSelection({ anchor: range.start, focus: range.whole ? { ...range.end, offset: textOfRuns(blockById(doc, range.end.blockId)!.runs).length } : range.end });
+      setSelection({ anchor: range.start, focus: range.whole ? { ...range.start, offset: textOfRuns(blockById(doc, range.start.blockId)!.runs).length } : range.end });
       paint.ensureVisible(rect, "center");
     },
     drawReview: (draw: (tree: LayoutTree) => ReviewDecorations): void => {
@@ -4887,7 +4913,9 @@ export function createEditor(
     },
     openCaptionDialog: () => openCaptionDialog(),
     openCaptionListDialog: (): void => {
-      if (mode !== "view") withReferenceDialogs((d) => d.showCaptionListDialog(referenceDialogHost));
+      if (mode === "view") return;
+      if (options.takesCaptionLists?.() === false) return options.onNotice?.("This document's server doesn't know lists of figures yet. It has to be updated first.");
+      withReferenceDialogs((d) => d.showCaptionListDialog(referenceDialogHost));
     },
     openCrossReferenceDialog,
     captionListAtCaret: (): string | null =>

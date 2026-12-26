@@ -293,10 +293,11 @@ export interface ParaStyle {
   /** This paragraph ENDS a section (OOXML puts sectPr ON a paragraph). `props`
    *  describes the section being terminated; blocks after it belong to the next
    *  break's section, or to `Document.section` (the final/body sectPr). `type`
-   *  is the OOXML w:sectPr/w:type of the FOLLOWING section: "nextPage" starts it
-   *  on the next page (the default); "evenPage"/"oddPage" additionally force its
+   *  is how the section that ENDS here began (OOXML w:sectPr/w:type): "nextPage" on
+   *  the next page (the default); "evenPage"/"oddPage" additionally force its
    *  first page onto an even/odd page number, inserting a blank filler page when
-   *  the running page count has the wrong parity.
+   *  the running page count has the wrong parity; "continuous" right below the
+   *  section before it. The final section has it in `Document.section.breakType`.
    *  `| undefined` so a setParaStyle patch can remove the break. */
   sectionBreak?: { type: SectionBreakType; props: SectionPatch } | undefined;
   /** Ctrl+Shift+Enter: this paragraph starts the next newspaper column
@@ -1065,9 +1066,10 @@ export interface PageBorders {
 /** OOXML w:sectPr/w:type for a section START. "nextPage" begins the section on
  *  the next page; "evenPage"/"oddPage" force its first page onto an even/odd page
  *  number (a blank filler page is inserted when the running parity is wrong).
- *  "continuous" is never modeled as a break here — geometry-preserving continuous
- *  sections flow inline (see the importer). */
-export type SectionBreakType = "nextPage" | "evenPage" | "oddPage";
+ *  "continuous" starts it right below on the same page, with its own columns and
+ *  left/right margins; the page itself (size, header, footer) stays that of the section
+ *  that started it. With another page size it acts as "nextPage", as in Word. */
+export type SectionBreakType = "nextPage" | "evenPage" | "oddPage" | "continuous";
 
 /** w:sectPr/w:lnNumType — line numbering printed in the page margin. Counts body
  *  text lines per section; `countBy` controls which line numbers are shown. */
@@ -1100,6 +1102,8 @@ export interface SectionPatch {
   columns?: { count: number; gapPx: number; sep?: boolean; cols?: ColumnEntry[] } | null;
   /** Restart page numbering at this section (absent = continue counting). */
   pageNumberStart?: number;
+  /** How this section's page numbers look. Its own, never inherited: absent = 1, 2, 3. */
+  pageNumberFormat?: PageNumFmt;
   /** w:background/@w:color — page fill ("#rrggbb"). See `SectionProps`. */
   pageColorHex?: string;
   /** w:sectPr/w:pgBorders — page border box. */
@@ -1133,6 +1137,9 @@ export interface SectionProps {
   /** Restart page numbering at this section's first page ({page} tokens).
    *  Absent = continue counting from the previous page. */
   pageNumberStart?: number;
+  /** How this section's page numbers look, also in the contents. A PAGE field with a
+   *  format of its own keeps that. Absent = 1, 2, 3. */
+  pageNumberFormat?: PageNumFmt;
   /** w:background/@w:color — page fill behind everything ("#rrggbb"). Absent =
    *  white/no fill. NOTE: OOXML w:background is document-global (one element on
    *  w:document); stored per-section for a uniform model/dialog, but export
@@ -1150,12 +1157,13 @@ export interface SectionProps {
    *  Absent = no line numbers (the historical default). */
   lineNumbering?: LineNumbering;
   /** OOXML w:sectPr/w:type for the FINAL (body) section's start. "evenPage"/"oddPage"
-   *  force its first page onto an even/odd page number (mid-document sections carry
-   *  this on their `sectionBreak` paragraph instead). Absent ⇒ "nextPage". */
+   *  force its first page onto an even/odd page number, "continuous" starts it on the
+   *  page of the section before (mid-document sections carry this on their
+   *  `sectionBreak` paragraph instead). Absent ⇒ "nextPage". */
   breakType?: SectionBreakType;
   /** Header/footer are full block stories (paragraphs, images, tables) laid out
    *  by the same engine into the margin bands. {page}/{pages} tokens in run text
-   *  are substituted per page ({page:roman|Roman|alpha|Alpha} formats). The
+   *  are substituted per page ({page:arabic|roman|Roman|alpha|Alpha} formats, else the section's). The
    *  First/Even variants override the default on the section's first page and
    *  on even-numbered pages respectively (Word's band variant model). */
   header?: Block[];
@@ -1166,6 +1174,40 @@ export interface SectionProps {
   footerEven?: Block[];
 }
 
+/** Text or a picture behind the text of every page. */
+export type Watermark = TextWatermark | PictureWatermark;
+
+export interface TextWatermark {
+  kind: "text";
+  text: string;
+  fontFamily: string;
+  color: string;
+  bold?: boolean;
+  italic?: boolean;
+  /** Absent = as large as the space between the margins allows. */
+  fontSizePx?: number;
+  /** From the lower left to the upper right corner instead of across. */
+  diagonal?: boolean;
+  semitransparent?: boolean;
+  /** The size a Word file stretches the text to, when it isn't the usual one. */
+  widthPx?: number;
+  heightPx?: number;
+  /** Pages with a first-page header have none. */
+  notOnFirst?: boolean;
+}
+
+export interface PictureWatermark {
+  kind: "picture";
+  /** See ImageBlock.src and .mediaId. */
+  src: string;
+  mediaId?: string;
+  widthPx: number;
+  heightPx: number;
+  /** Pale, so that text stays readable on it. */
+  washout?: boolean;
+  notOnFirst?: boolean;
+}
+
 export interface Document {
   /** Files from a .docx that the model doesn't know: its properties, custom XML, theme. */
   parts?: import("./carried").CarriedPart[];
@@ -1173,6 +1215,7 @@ export interface Document {
   carried?: import("./carried").Carried;
   section: SectionProps;
   blocks: Block[];
+  watermark?: Watermark;
   /** Named styles (Word's style gallery) — see model/stylesheet.ts. */
   stylesheet?: import("./stylesheet").Stylesheet;
   /** List definitions keyed by id (docx numId space) — see model/lists.ts. */
@@ -1237,6 +1280,7 @@ export interface Document {
 export interface BookmarkRange {
   start: DocPosition;
   end: DocPosition;
-  /** All of the paragraph `start` is in, whatever its text becomes. Both offsets are 0. */
+  /** All of the paragraph `start` is in, whatever its text becomes. `end` is only for older
+   *  versions, which drop this: it stays where the paragraph ended when the range was made. */
   whole?: true;
 }

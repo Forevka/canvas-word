@@ -1,13 +1,13 @@
 // Commands: pure (state) -> Transaction | null. The keymap, the IME proxy, and
 // (later) toolbar buttons all dispatch through these.
 
-import type { Block, CellBorder, CellBorders, CharStyle, EquationBlock, FieldDef, FieldSpec, GridSlot, ImageBlock, MathEquation, ParaStyle, Paragraph, Run, RowProps, SdtProps, SdtType, ShapeBlock, ShapeGroupChild, ShapePreset, ShapeTextBody, TableBlock, TableCell, TableGrid, TableRow, TableStyle, TocOptions, TocSwitches } from "@cw/shared";
+import type { Block, CellBorder, CellBorders, CharStyle, EquationBlock, FieldDef, FieldSpec, GridSlot, ImageBlock, MathEquation, ParaStyle, Paragraph, Run, RowProps, SdtProps, SectionBreakType, SdtType, ShapeBlock, ShapeGroupChild, ShapePreset, ShapeTextBody, TableBlock, TableCell, TableGrid, TableRow, TableStyle, TocOptions, TocSwitches, Watermark } from "@cw/shared";
 import { bakeTableStyleRows, DEFAULT_TBL_LOOK, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "@cw/shared";
-import { buildTocParagraphs, buildTocInstruction, buildInstruction, evaluateField, applyOps, isDerivedField, isMergeField, resolveReferences } from "@cw/shared";
+import { buildTocParagraphs, keepTocBreaks, buildTocInstruction, buildInstruction, evaluateField, applyOps, isDerivedField, isMergeField, resolveReferences } from "@cw/shared";
 import type { BookmarkRange, DocPosition, DocSelection, GridRect } from "@cw/shared";
 import { isCollapsed, BAND_CONTAINERS } from "@cw/shared";
 import type { ImagePropsPatch, Op, SectionGeometry, ShapePropsPatch, TablePropsPatch } from "@cw/shared";
-import { sliceRuns, applyStylePatchToRuns, mapTextInRuns, splitRunsAt, normalizeRuns, ptToPx, pxToPt, containerOf, containerBlocks, containerListOf, locateImage, locateEquation, locateShape, locateBlock, freshId } from "@cw/shared";
+import { applyOp, sliceRuns, applyStylePatchToRuns, mapTextInRuns, splitRunsAt, normalizeRuns, ptToPx, pxToPt, containerOf, containerBlocks, containerListOf, locateImage, locateEquation, locateShape, locateBlock, freshId } from "@cw/shared";
 import { inSdt, innermostSdtId, pushSdt, removeSdt, ancestryThrough } from "@cw/shared";
 import { buildTableGrid, cellsInRect, gridOriginOfCell, mergeRows, normalizeRect, rebuildRows, unmergeRows } from "@cw/shared";
 import type { CellSelection } from "./state";
@@ -31,6 +31,7 @@ import {
 import type { DocFragment } from "../input/clipboard";
 import { deletePageGroupOps, pinPageBreakBeforeOps, reorderPageGroupsOps } from "../layout/pageGroups";
 import type { Command, EditorState, Transaction, TransactionOrigin } from "./state";
+import { columnsOf, holdsOnlyBreak, insertBreakOps, joinedBreakOps, removeBreakOps, sectionGeometryAt, setGeometryOps, setRangeGeometryOps, splitBreakOps, type ColumnPreset } from "./sectionOps";
 
 export const caret = (blockId: string, offset: number): DocSelection => ({
   anchor: { blockId, offset },
@@ -147,7 +148,10 @@ function deleteRangeOps(state: EditorState, from: DocPosition, to: DocPosition):
     }
     ops.push({ type: "removeBlock", blockId: b.id });
   }
-  if (!hiddenBetween) ops.push({ type: "mergeParagraphs", firstBlockId: from.blockId });
+  if (!hiddenBetween) {
+    ops.push({ type: "mergeParagraphs", firstBlockId: from.blockId });
+    if (fromC.where === "body") ops.push(...joinedBreakOps(state.doc, fi, ti));
+  }
   return ops;
 }
 
@@ -215,7 +219,9 @@ export function insertFragment(fragment: DocFragment): Command {
     if (isInCell(state.doc, at.blockId)) return null; // multi-paragraph paste needs splits
 
     let tailPtr = freshBlockId();
-    ops.push({ type: "splitParagraph", at, newBlockId: tailPtr });
+    const host = blockById(state.doc, at.blockId);
+    const hostBreak = host?.style.sectionBreak ? { sectionBreak: undefined } : {}; // ends up on the last piece
+    ops.push({ type: "splitParagraph", at, newBlockId: tailPtr }, ...splitBreakOps(host ?? undefined));
     if (textOfRuns(first.runs).length > 0) {
       ops.push({ type: "insertRuns", at, runs: first.runs });
     }
@@ -232,7 +238,7 @@ export function insertFragment(fragment: DocFragment): Command {
         if (textOfRuns(fb.runs).length > 0) {
           ops.push({ type: "insertRuns", at: { blockId: tailPtr, offset: 0 }, runs: fb.runs });
         }
-        ops.push({ type: "setParaStyle", blockId: tailPtr, patch: fb.style });
+        ops.push({ type: "setParaStyle", blockId: tailPtr, patch: { ...hostBreak, ...fb.style } });
         tailPtr = nextTail;
       } else {
         const len = textOfRuns(fb.runs).length;
@@ -334,6 +340,12 @@ export function deleteBackward(): Command {
     }
     const prev = containerBlocks(state.doc, found.where)[found.index - 1];
     if (!prev) return null;
+    if (found.where === "body" && prev.kind === "paragraph" && prev.style.sectionBreak) {
+      // The break goes first, with the empty paragraph that held it; text joins on the next press.
+      const ops = removeBreakOps(state.doc, found.index - 1);
+      if (holdsOnlyBreak(prev)) ops.splice(0, 1, { type: "removeBlock", blockId: prev.id });
+      return tr(ops, caret(blockId, 0), "command");
+    }
     if (prev.kind === "image") {
       // Backspace before an image deletes the image.
       return tr([{ type: "removeBlock", blockId: prev.id }], caret(blockId, 0), "command");
@@ -341,7 +353,7 @@ export function deleteBackward(): Command {
     if (prev.kind !== "paragraph") return null; // table boundary: stop
     const prevLen = textOfRuns(prev.runs).length;
     return tr(
-      [{ type: "mergeParagraphs", firstBlockId: prev.id }],
+      [{ type: "mergeParagraphs", firstBlockId: prev.id }, ...(found.where === "body" ? joinedBreakOps(state.doc, found.index - 1, found.index) : [])],
       caret(prev.id, prevLen),
       "command", // structural deletes don't coalesce with typing
     );
@@ -395,11 +407,21 @@ export function deleteForward(): Command {
     }
     const next = containerBlocks(state.doc, found.where)[found.index + 1];
     if (!next) return null;
+    const here = containerBlocks(state.doc, found.where)[found.index];
+    if (found.where === "body" && here?.kind === "paragraph" && here.style.sectionBreak) {
+      const ops = removeBreakOps(state.doc, found.index);
+      if (holdsOnlyBreak(here) && next.kind === "paragraph") {
+        ops.splice(0, 1, { type: "removeBlock", blockId });
+        return tr(ops, caret(next.id, 0), "command");
+      }
+      return tr(ops, caret(blockId, offset), "command");
+    }
     if (next.kind === "image") {
       return tr([{ type: "removeBlock", blockId: next.id }], caret(blockId, offset), "command");
     }
     if (next.kind !== "paragraph") return null;
-    return tr([{ type: "mergeParagraphs", firstBlockId: blockId }], caret(blockId, offset), "command");
+    const breaks = found.where === "body" ? joinedBreakOps(state.doc, found.index, found.index + 1) : [];
+    return tr([{ type: "mergeParagraphs", firstBlockId: blockId }, ...breaks], caret(blockId, offset), "command");
   };
 }
 
@@ -440,9 +462,9 @@ export function splitParagraph(): Command {
       type: "splitParagraph",
       at: base.at,
       newBlockId,
-      ...(text ? { newStyle: text.para } : {}),
+      ...(text ? { newStyle: { ...text.para, ...(splitBlock!.style.sectionBreak ? { sectionBreak: splitBlock!.style.sectionBreak } : {}) } } : {}),
       ...(splitBlock?.sdtPath?.length ? { newSdtPath: splitBlock.sdtPath } : {}),
-    });
+    }, ...splitBreakOps(splitBlock ?? undefined));
     if (text) base.ops.push({ type: "setRuns", blockId: newBlockId, runs: [{ text: "", style: text.char }] });
     return tr(base.ops, caret(newBlockId, 0), "command");
   };
@@ -585,58 +607,9 @@ export function listBackspaceLadder(state: EditorState): Transaction | null {
 // ---------------------------------------------------------------------------
 // Sections
 
-/** Page-setup geometry of the section containing top-level block `fromIndex`:
- *  the first section-break paragraph at/after it terminates that section;
- *  none → the document-final section (`doc.section`). */
-function sectionGeometryAt(doc: EditorState["doc"], fromIndex: number): SectionGeometry {
-  for (let i = fromIndex; i < doc.blocks.length; i++) {
-    const b = doc.blocks[i]!;
-    if (b.kind === "paragraph" && b.style.sectionBreak) {
-      const p = b.style.sectionBreak.props;
-      const columns = p.columns === undefined ? (doc.section.columns ?? null) : p.columns;
-      return {
-        pageWidthPx: p.pageWidthPx ?? doc.section.pageWidthPx,
-        pageHeightPx: p.pageHeightPx ?? doc.section.pageHeightPx,
-        marginPx: { ...(p.marginPx ?? doc.section.marginPx) },
-        columns: cloneColumns(columns),
-        pageNumberStart: p.pageNumberStart ?? null, // restart is per-section, never inherited
-        headerDistancePx: p.headerDistancePx ?? doc.section.headerDistancePx ?? null,
-        footerDistancePx: p.footerDistancePx ?? doc.section.footerDistancePx ?? null,
-        pageColorHex: p.pageColorHex ?? doc.section.pageColorHex ?? null,
-        pageBorders: p.pageBorders ?? doc.section.pageBorders ?? null,
-        // breakType lives directly on the break paragraph (never inherited); the
-        // default "nextPage" seeds the dialog's "Next page" option.
-        breakType: b.style.sectionBreak.type,
-        lineNumbering: p.lineNumbering ? { ...p.lineNumbering } : null,
-      };
-    }
-  }
-  return {
-    pageWidthPx: doc.section.pageWidthPx,
-    pageHeightPx: doc.section.pageHeightPx,
-    marginPx: { ...doc.section.marginPx },
-    columns: cloneColumns(doc.section.columns ?? null),
-    pageNumberStart: doc.section.pageNumberStart ?? null,
-    headerDistancePx: doc.section.headerDistancePx ?? null,
-    footerDistancePx: doc.section.footerDistancePx ?? null,
-    pageColorHex: doc.section.pageColorHex ?? null,
-    pageBorders: doc.section.pageBorders ?? null,
-    breakType: doc.section.breakType ?? null,
-    lineNumbering: doc.section.lineNumbering ? { ...doc.section.lineNumbering } : null,
-  };
-}
-
-/** Deep-clone the columns object so per-column `cols` entries are not shared. */
-function cloneColumns(columns: SectionGeometry["columns"]): SectionGeometry["columns"] {
-  if (!columns) return null;
-  return { ...columns, ...(columns.cols ? { cols: columns.cols.map((c) => ({ ...c })) } : {}) };
-}
-
-/** Insert a next-page section break at the caret: split, then mark the FIRST
- *  half as the section terminator (OOXML sectPr placement). The break snapshots
- *  the current section's geometry so later page-setup changes to the following
- *  section don't retroactively reshape this one. Bands stay inherited. */
-export function insertSectionBreak(): Command {
+/** Break the section at the caret: the paragraph is split, and what follows starts as `type`
+ *  says. Both parts keep the section's page setup, headers and footers. */
+export function insertSectionBreak(type: SectionBreakType = "nextPage"): Command {
   return (state) => {
     const base = withSelectionDeleted(state);
     if (!base) return null;
@@ -644,100 +617,110 @@ export function insertSectionBreak(): Command {
     if (!c || c.where !== "body") return null; // top-level body paragraphs only
     const block = blockById(state.doc, base.at.blockId);
     if (!block) return null;
-    const geo = sectionGeometryAt(state.doc, c.index);
-    const props: import("@cw/shared").SectionPatch = {
-      pageWidthPx: geo.pageWidthPx,
-      pageHeightPx: geo.pageHeightPx,
-      marginPx: geo.marginPx,
-      columns: geo.columns,
-    };
-    if (geo.pageNumberStart !== null) props.pageNumberStart = geo.pageNumberStart;
-    if (geo.headerDistancePx !== null) props.headerDistancePx = geo.headerDistancePx;
-    if (geo.footerDistancePx !== null) props.footerDistancePx = geo.footerDistancePx;
-    if (geo.pageColorHex !== null) props.pageColorHex = geo.pageColorHex;
-    if (geo.pageBorders !== null) props.pageBorders = geo.pageBorders;
-    if (geo.lineNumbering !== null) props.lineNumbering = { ...geo.lineNumbering };
+    // At the start of a paragraph a continuous break goes to the end of the one before: an
+    // empty paragraph would show as a gap in the page.
+    const prev = state.doc.blocks[c.index - 1];
+    if (type === "continuous" && base.ops.length === 0 && base.at.offset === 0 && prev?.kind === "paragraph" && !prev.style.sectionBreak) {
+      return tr(insertBreakOps(state.doc, prev.id, c.index, type), caret(block.id, 0), "command");
+    }
     const newBlockId = freshBlockId();
-    // The tail must NOT clone an existing sectionBreak (splitting the break
-    // paragraph itself would otherwise duplicate the section).
-    const { sectionBreak: _sb, ...restStyle } = block.style;
-    base.ops.push({ type: "splitParagraph", at: base.at, newBlockId, newStyle: { ...restStyle } });
-    base.ops.push({
-      type: "setParaStyle",
-      blockId: base.at.blockId,
-      patch: { sectionBreak: { type: "nextPage", props } },
-    });
+    base.ops.push({ type: "splitParagraph", at: base.at, newBlockId });
+    let doc = base.ops.reduce((d, op) => applyOp(d, op).doc, state.doc);
+    const head = splitBreakOps(doc.blocks[c.index]);
+    for (const op of head) doc = applyOp(doc, op).doc;
+    base.ops.push(...head, ...insertBreakOps(doc, block.id, c.index + 1, type));
     return tr(base.ops, caret(newBlockId, 0), "command");
   };
 }
 
-/** Apply page-setup geometry to the CARET's section: patch its terminating
- *  break paragraph, or `doc.section` when the caret sits in the final section. */
-export function applyPageSetup(geometry: SectionGeometry): Command {
+/** What a change of the page setup applies to: the caret's section, everything from its
+ *  paragraph on, the paragraphs that are selected, or the whole document. */
+export type SectionScope = "section" | "fromHere" | "selection" | "document";
+
+/** Top-level blocks a scope covers, or null when the caret isn't in the body. */
+function scopeRange(state: EditorState, scope: SectionScope): [number, number] | null {
+  if (scope === "document") return [0, state.doc.blocks.length - 1];
+  const sel = state.selection;
+  if (!sel) return null;
+  const [from, to] = orderedRange(state, sel);
+  const topIndex = (id: string): number => {
+    const loc = locateParagraph(state.doc, id);
+    if (loc?.kind === "top" || (loc?.kind === "cell" && loc.where === "body") || (loc?.kind === "shape" && loc.where === "body")) return loc.bi;
+    return -1;
+  };
+  const a = topIndex(scope === "fromHere" ? sel.focus.blockId : from.blockId);
+  let b = scope === "fromHere" ? state.doc.blocks.length - 1 : topIndex(to.blockId);
+  if (a < 0 || b < 0) return null;
+  if (scope === "selection" && b > a && to.offset === 0) b--; // the next paragraph is only touched
+  return [a, b];
+}
+
+export type { ColumnPreset } from "./sectionOps";
+
+/** Change the page setup of a scope; `change` gets the setup of each section it covers. */
+function changeGeometry(scope: SectionScope, change: (g: SectionGeometry) => Partial<SectionGeometry>): Command {
   return (state) => {
     const sel = state.selection;
-    let fromIndex = 0;
-    if (sel) {
-      const loc = locateParagraph(state.doc, sel.focus.blockId);
-      const outsideBody =
-        loc?.kind === "band" || loc?.kind === "footnote" || loc?.kind === "endnote" || (loc?.kind === "cell" && loc.where !== "body");
-      if (outsideBody) {
-        // Band/footnote stories live on doc.section — target the final section.
-        return tr([{ type: "setSectionProps", geometry }], sel, "command");
-      }
-      if (loc) fromIndex = loc.bi; // body cells → owning table's index
+    if (scope === "section") {
+      const at = sectionIndexAt(state);
+      return tr(setGeometryOps(state.doc, at, { ...sectionGeometryAt(state.doc, at), ...change(sectionGeometryAt(state.doc, at)) }), sel, "command");
     }
-    for (let i = fromIndex; i < state.doc.blocks.length; i++) {
-      const b = state.doc.blocks[i]!;
-      if (b.kind === "paragraph" && b.style.sectionBreak) {
-        const props: typeof b.style.sectionBreak.props = {
-          ...b.style.sectionBreak.props,
-          pageWidthPx: geometry.pageWidthPx,
-          pageHeightPx: geometry.pageHeightPx,
-          marginPx: geometry.marginPx,
-          columns: geometry.columns,
-        };
-        if (geometry.pageNumberStart !== null) props.pageNumberStart = geometry.pageNumberStart;
-        else delete props.pageNumberStart;
-        if (geometry.headerDistancePx !== null) props.headerDistancePx = geometry.headerDistancePx;
-        else delete props.headerDistancePx;
-        if (geometry.footerDistancePx !== null) props.footerDistancePx = geometry.footerDistancePx;
-        else delete props.footerDistancePx;
-        if (geometry.pageColorHex !== null) props.pageColorHex = geometry.pageColorHex;
-        else delete props.pageColorHex;
-        if (geometry.pageBorders !== null) props.pageBorders = geometry.pageBorders;
-        else delete props.pageBorders;
-        if (geometry.lineNumbering !== null) props.lineNumbering = geometry.lineNumbering;
-        else delete props.lineNumbering;
-        return tr(
-          [
-            {
-              type: "setParaStyle",
-              blockId: b.id,
-              patch: { sectionBreak: { type: geometry.breakType ?? "nextPage", props } },
-            },
-          ],
-          sel,
-          "command",
-        );
+    const range = scopeRange(state, scope);
+    if (!range) return null;
+    const here = state.doc.blocks[range[0]]!;
+    if (scope === "fromHere" && here.kind === "paragraph" && sel && sel.focus.blockId === here.id && sel.focus.offset > 0 && sel.focus.offset === textOfRuns(here.runs).length) {
+      // The caret is at the end of a paragraph: "here" is what comes next.
+      if (range[0] < range[1]) range[0]++;
+      else {
+        const newBlockId = freshBlockId();
+        const split: Op = { type: "splitParagraph", at: sel.focus, newBlockId };
+        const doc = applyOp(state.doc, split).doc;
+        return tr([split, ...setRangeGeometryOps(doc, range[0] + 1, range[1] + 1, change)], caret(newBlockId, 0), "command");
       }
     }
-    return tr([{ type: "setSectionProps", geometry }], sel, "command");
+    return tr(setRangeGeometryOps(state.doc, range[0], range[1], change), sel, "command");
   };
+}
+
+/** Apply page-setup geometry to the caret's section (band and note stories live on the last
+ *  one), or what differs from it now to another scope. */
+export function applyPageSetup(geometry: SectionGeometry, scope: SectionScope = "section"): Command {
+  return (state) => {
+    const now = pageSetupAt(state);
+    const changed = Object.fromEntries(Object.entries(geometry).filter(([k, v]) => JSON.stringify(v) !== JSON.stringify(now[k as keyof SectionGeometry])));
+    return changeGeometry(scope, () => (scope === "section" ? geometry : changed))(state);
+  };
+}
+
+/** Lay a scope out in columns; by default the selected text, or the section without one. */
+export function setColumnsCmd(preset: ColumnPreset, scope?: SectionScope): Command {
+  return (state) => {
+    const to = scope ?? (state.selection && !isCollapsed(state.selection) ? "selection" : "section");
+    return changeGeometry(to, (g) => ({ columns: columnsOf(preset, g) }))(state);
+  };
+}
+
+/** Put text or a picture behind the text of every page; null takes it away. */
+export function setWatermarkCmd(watermark: Watermark | null): Command {
+  return (state) => {
+    if (JSON.stringify(state.doc.watermark ?? null) === JSON.stringify(watermark)) return null;
+    return tr([{ type: "setWatermark", watermark }], state.selection, "command");
+  };
+}
+
+/** Index of the block the caret is in, or past the last one outside the body. */
+function sectionIndexAt(state: EditorState): number {
+  const sel = state.selection;
+  if (!sel) return 0;
+  const loc = locateParagraph(state.doc, sel.focus.blockId);
+  const outsideBody =
+    loc?.kind === "band" || loc?.kind === "footnote" || loc?.kind === "endnote" || (loc?.kind === "cell" && loc.where !== "body");
+  return outsideBody ? state.doc.blocks.length : loc ? loc.bi : 0;
 }
 
 /** Current page-setup of the caret's section (dialog defaults). */
 export function pageSetupAt(state: EditorState): SectionGeometry {
-  const sel = state.selection;
-  let fromIndex = 0;
-  if (sel) {
-    const loc = locateParagraph(state.doc, sel.focus.blockId);
-    const outsideBody =
-      loc?.kind === "band" || loc?.kind === "footnote" || loc?.kind === "endnote" || (loc?.kind === "cell" && loc.where !== "body");
-    if (outsideBody) fromIndex = state.doc.blocks.length; // → doc.section
-    else if (loc) fromIndex = loc.bi;
-  }
-  return sectionGeometryAt(state.doc, fromIndex);
+  return sectionGeometryAt(state.doc, sectionIndexAt(state));
 }
 
 /** Word's "Different first page" / "Different odd & even pages" checkboxes:
@@ -802,6 +785,7 @@ export function insertTocCmd(opts?: TocOptions): Command {
     const effectiveOpts = opts ?? (existing.length > 0 ? tocOptionsFromExisting(state.doc) : undefined);
     const fresh = buildTocParagraphs(state.doc, effectiveOpts);
     if (fresh.length <= 1) return null; // no headings -> nothing to list
+    keepTocBreaks(existing, fresh);
     const ops: Op[] = [];
     let insertIndex: number;
     if (existing.length > 0) {
@@ -1157,7 +1141,7 @@ const runsTextLen = (runs: Run[]): number => runs.reduce((n, r) => n + r.text.le
 export interface CrossRefResolvers {
   shown?: string;
   refText?: (bookmark: string) => string | undefined;
-  pageRef?: (bookmark: string) => number | undefined;
+  pageRef?: (bookmark: string) => number | string | undefined;
 }
 
 /** The text a bookmark currently spans — a REF cross-reference's live result.
@@ -1878,7 +1862,7 @@ export function insertPageBreak(): Command {
     if (!base) return null;
     if (isInCell(state.doc, base.at.blockId)) return null; // no page breaks inside cells
     const newBlockId = freshBlockId();
-    base.ops.push({ type: "splitParagraph", at: base.at, newBlockId });
+    base.ops.push({ type: "splitParagraph", at: base.at, newBlockId }, ...splitBreakOps(blockById(state.doc, base.at.blockId) ?? undefined));
     base.ops.push({ type: "setParaStyle", blockId: newBlockId, patch: { pageBreakBefore: true } });
     return tr(base.ops, caret(newBlockId, 0), "command");
   };
@@ -1892,7 +1876,7 @@ export function insertColumnBreak(): Command {
     if (!base) return null;
     if (isInCell(state.doc, base.at.blockId)) return null;
     const newBlockId = freshBlockId();
-    base.ops.push({ type: "splitParagraph", at: base.at, newBlockId });
+    base.ops.push({ type: "splitParagraph", at: base.at, newBlockId }, ...splitBreakOps(blockById(state.doc, base.at.blockId) ?? undefined));
     base.ops.push({ type: "setParaStyle", blockId: newBlockId, patch: { columnBreakBefore: true } });
     return tr(base.ops, caret(newBlockId, 0), "command");
   };
@@ -2010,6 +1994,7 @@ function insertBlockAtCaret(state: EditorState, makeBlock: () => Block): Transac
   const tailId = freshBlockId();
   const ops: Op[] = [
     { type: "splitParagraph", at, newBlockId: tailId },
+    ...splitBreakOps(blocks[bi]),
     { type: "insertBlock", index: bi + 1, block },
   ];
   return tr(ops, caret(tailId, 0), "command");

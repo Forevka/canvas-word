@@ -1,6 +1,6 @@
 // What the plain text, Markdown and web page of a document have in common.
 
-import { markerText, textOfRuns, type Block, type Document, type ListNumberFormat, type Paragraph, type Run, type ShapeBlock } from "@cw/shared";
+import { countListItem, markerText, textOfRuns, type Block, type Document, type ListNumberFormat, type Paragraph, type Run, type ShapeBlock } from "@cw/shared";
 
 export interface Marker {
   text: string;
@@ -45,15 +45,10 @@ export function read(doc: Document): Reading {
   const notes: Note[] = [];
   let [footnotes, endnotes] = [0, 0];
   eachParagraph(doc.blocks, (p) => {
-    const ref = p.style.list;
-    const def = ref && doc.lists?.[ref.listId];
-    const level = def?.levels[ref!.level];
-    if (ref && def && level) {
-      const stack = counters.get(ref.listId) ?? [];
-      stack[ref.level] = (stack[ref.level] ?? level.start - 1) + 1;
-      stack.length = ref.level + 1;
-      counters.set(ref.listId, stack);
-      markers.set(p.id, { text: markerText(def, ref.level, stack), format: level.format, number: stack[ref.level]!, level: ref.level, listId: ref.listId });
+    const item = countListItem(counters, doc.lists, p.style.list);
+    if (item) {
+      const { def, level, own, numbers } = item;
+      markers.set(p.id, { text: markerText(def, level, numbers), format: own.format, number: numbers[level]!, level, listId: p.style.list!.listId });
     }
     for (const { style } of p.runs) {
       const kind = style.footnoteRef ? "footnote" : style.endnoteRef ? "endnote" : null;
