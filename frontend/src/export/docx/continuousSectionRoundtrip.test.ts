@@ -36,8 +36,8 @@ const show = (d: Document): string =>
     }),
     `(${d.section.breakType ?? "nextPage"},${d.section.columns?.count ?? 1})`,
   ].join(" ");
-const again = (d: Document): Document => runImport(writeDocx(d, new Map()).bytes).doc;
-const partsOf = (d: Document): Record<string, string> => Object.fromEntries(Object.entries(unzipSync(writeDocx(d, new Map()).bytes)).map(([k, v]) => [k, strFromU8(v)]));
+const again = (d: Document): Document => runImport(writeDocx(d, {}).bytes).doc;
+const partsOf = (d: Document): Record<string, string> => Object.fromEntries(Object.entries(unzipSync(writeDocx(d, {}).bytes)).map(([k, v]) => [k, strFromU8(v)]));
 
 describe("continuous sections from Word", () => {
   const paper = file(p("Title") + p("Abstract", sect(PAGE)) + p("One") + p("Two", sect(CONT + PAGE + TWO)) + p("End"), CONT + PAGE);

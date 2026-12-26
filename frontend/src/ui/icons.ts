@@ -91,6 +91,10 @@ export const ICONS = {
   columns: svg(
     `<rect x="2" y="3" width="5" height="10" rx=".8"/><rect x="9" y="3" width="5" height="10" rx=".8"/>`,
   ),
+  columnsOne: svg(`<rect x="3" y="3" width="10" height="10" rx=".8"/>`),
+  columnsThree: svg(`<rect x="1.5" y="3" width="3.2" height="10" rx=".6"/><rect x="6.4" y="3" width="3.2" height="10" rx=".6"/><rect x="11.3" y="3" width="3.2" height="10" rx=".6"/>`),
+  columnsLeft: svg(`<rect x="2" y="3" width="3.4" height="10" rx=".8"/><rect x="7.4" y="3" width="6.6" height="10" rx=".8"/>`),
+  columnsRight: svg(`<rect x="2" y="3" width="6.6" height="10" rx=".8"/><rect x="10.6" y="3" width="3.4" height="10" rx=".8"/>`),
   toc: filled(
     `<rect x="2" y="3" width="7" height="1.2" rx=".6"/><rect x="11.5" y="3" width="2.5" height="1.2" rx=".6"/><rect x="3.5" y="7" width="5.5" height="1.2" rx=".6"/><rect x="11.5" y="7" width="2.5" height="1.2" rx=".6"/><rect x="2" y="11" width="7" height="1.2" rx=".6"/><rect x="11.5" y="11" width="2.5" height="1.2" rx=".6"/>`,
   ),

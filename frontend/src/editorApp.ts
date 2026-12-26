@@ -23,6 +23,8 @@ import type { EditorHandle, TrackedExport, WordCanvasRuntime } from "./app/runti
 import { buildShell } from "./app/shell";
 import { ensureWordCanvasStyles } from "./ui/styles";
 import { showContextMenu, type MenuEntry } from "./ui/contextMenu";
+import { columnsMenu, sectionBreakMenu } from "./ui/layoutMenus";
+import { caretRect, columnAt } from "./layout/geometry";
 import { createFloatingFormatBar } from "./ui/floatingFormatBar";
 import { createContextToolbarManager } from "./ui/contextToolbar";
 import { createSurfaceManager, type SurfaceHandle } from "./ui/surfaceManager";
@@ -122,7 +124,6 @@ import {
   type CaseMode,
   setLinkCmd,
   insertPageBreak,
-  insertSectionBreak,
   insertTocCmd,
   reorderPageGroupCmd,
   updateTocFieldCmd,
@@ -2445,10 +2446,11 @@ if (toolbar) {
     editor.dispatch(insertPageBreak());
     editor.focus();
   });
-  btn(ICONS.sectionBreak, "Section break — next page", () => {
-    editor.dispatch(insertSectionBreak());
-    editor.focus();
-  });
+  const menuUnder = (b: HTMLElement, entries: MenuEntry[]): void => {
+    const r = b.offsetParent ? b.getBoundingClientRect() : editor.getSelectionAnchorRect(); // hidden: the command palette
+    showContextMenu(r?.left ?? 120, (r ? r.top + r.height : 90) + 2, entries);
+  };
+  const breakBtn = btn(ICONS.sectionBreak, "Section break", () => menuUnder(breakBtn, sectionBreakMenu(editor)), true);
   group(insert, "Tables");
   const insTableBtn = btn(ICONS.table, "Insert table", () => {}, true);
   insTableBtn.addEventListener("click", () => tableGridPopover(insTableBtn));
@@ -2716,10 +2718,12 @@ if (toolbar) {
   // ===== Layout tab ========================================================
   const layout = tab("layout", "Layout");
   group(layout, "Page Setup");
-  btn(ICONS.pageSetup, "Page layout (size, orientation, margins, columns, header/footer distance, page color & borders — applies to the caret's section)", () => {
+  const openPageLayout = (columns: boolean): void => {
     if (pageLayoutDlg) { pageLayoutDlg.close(); pageLayoutDlg = null; return; }
-    pageLayoutDlg = showPageLayout({ surfaces, editor, onClose: () => { pageLayoutDlg = null; } });
-  });
+    pageLayoutDlg = showPageLayout({ surfaces, editor, columns, onClose: () => { pageLayoutDlg = null; } });
+  };
+  btn(ICONS.pageSetup, "Page layout (size, orientation, margins, columns, header/footer distance, page color & borders)", () => openPageLayout(false));
+  const columnsBtn = btn(ICONS.columns, "Columns", () => menuUnder(columnsBtn, columnsMenu(editor, () => openPageLayout(true))), true);
   if (config.organizePages) {
     group(layout, "Pages");
     btn(ICONS.organizePages, "Organize pages — drag page thumbnails to reorder whole sections (never splits content)", () => {
@@ -5250,7 +5254,7 @@ if (toolbar) {
     // Geometry captured each refresh, read by the drag handlers.
     let geom: { contentLeft: number; zoom: number; paraId: string | null; li: number; fi: number } | null = null;
 
-    const draw = (W: number, H: number, pageLeft: number, pageW: number, cL: number, cR: number, zoom: number): void => {
+    const draw = (W: number, H: number, pageLeft: number, pageW: number, columns: { left: number; right: number }[], zoom: number): void => {
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
       const dpr = window.devicePixelRatio || 1;
@@ -5264,8 +5268,8 @@ if (toolbar) {
       ctx.fillStyle = config.theme.ruler.bg;
       ctx.fillRect(pageLeft, 4, pageW, H - 8);
       ctx.fillStyle = config.theme.ruler.content;
-      ctx.fillRect(cL, 4, cR - cL, H - 8);
-      // inch ticks + numbers, measured from the left content edge (Word's 0)
+      for (const c of columns) ctx.fillRect(c.left, 4, c.right - c.left, H - 8);
+      // inch ticks + numbers, measured from the left edge of each column (Word's 0)
       // Ticks hang from the top of the ruler band; numbers sit in the lower half
       // so they never overlap the tick lines.
       const inch = PX_PER_INCH * zoom;
@@ -5279,15 +5283,15 @@ if (toolbar) {
       ctx.textAlign = "center";
       ctx.textBaseline = "bottom";
       ctx.lineWidth = 1;
-      for (let i = 1; cL + i * inch < cR - 2; i++) {
-        const x = Math.round(cL + i * inch) + 0.5;
+      for (const { left, right } of columns) for (let i = 1; left + i * inch < right - 2; i++) {
+        const x = Math.round(left + i * inch) + 0.5;
         ctx.beginPath();
         ctx.moveTo(x, tickTop);
         ctx.lineTo(x, tickBot);
         ctx.stroke();
         ctx.fillText(String(i), x, numY);
         // mid tick at the half-inch
-        const hx = Math.round(cL + (i - 0.5) * inch) + 0.5;
+        const hx = Math.round(left + (i - 0.5) * inch) + 0.5;
         ctx.beginPath();
         ctx.moveTo(hx, tickTop);
         ctx.lineTo(hx, halfTickBot);
@@ -5297,7 +5301,11 @@ if (toolbar) {
 
     refreshRuler = (): void => {
       if (ruler.classList.contains("hidden")) return;
-      const ph = app.querySelector<HTMLElement>("[data-page]");
+      const tree = editor.getLayoutTree();
+      const sel = editor.getSelection();
+      const at = sel && caretRect(tree, sel.focus);
+      const page = tree.pages[at?.pageIndex ?? 0];
+      const ph = page && app.querySelector<HTMLElement>(`[data-page="${page.index}"]`);
       if (!ph) {
         leftMarker.style.display = firstMarker.style.display = "none";
         return;
@@ -5305,14 +5313,14 @@ if (toolbar) {
       const appRect = app.getBoundingClientRect();
       const phRect = ph.getBoundingClientRect();
       const zoom = editor.getZoom();
-      const sec = editor.getDocument().section;
       const pageLeft = phRect.left - appRect.left;
       const pageW = phRect.width;
-      const cL = pageLeft + sec.marginPx.left * zoom;
-      const cR = pageLeft + pageW - sec.marginPx.right * zoom;
-      draw(ruler.clientWidth, ruler.clientHeight, pageLeft, pageW, cL, cR, zoom);
+      const here = at && columnAt(tree, at.pageIndex, at.x + 1, at.y + 1);
+      const boxes = here?.region.columns ?? page.regions?.[0]?.columns ?? [{ x: page.marginPx.left, width: page.widthPx - page.marginPx.left - page.marginPx.right }];
+      const columns = boxes.map((b) => ({ left: pageLeft + b.x * zoom, right: pageLeft + (b.x + b.width) * zoom }));
+      const cL = columns[here?.column ?? 0]!.left;
+      draw(ruler.clientWidth, ruler.clientHeight, pageLeft, pageW, columns, zoom);
       // indent markers for the caret paragraph
-      const sel = editor.getSelection();
       const para = sel ? paragraphsOf(editor.getDocument()).find((p) => p.id === sel.focus.blockId) : null;
       if (para) {
         const li = para.style.indentLeftPx ?? 0;
@@ -5453,17 +5461,17 @@ if (toolbar) {
       const vRect = vruler.getBoundingClientRect();
       const phRect = ph.getBoundingClientRect();
       const zoom = editor.getZoom();
-      const sec = editor.getDocument().section;
+      const { marginPx } = editor.getLayoutTree().pages[Number(ph.dataset["page"])] ?? editor.getDocument().section;
       const pageTop = phRect.top - vRect.top;
       const pageH = phRect.height;
-      const cT = pageTop + sec.marginPx.top * zoom;
-      const cB = pageTop + pageH - sec.marginPx.bottom * zoom;
+      const cT = pageTop + marginPx.top * zoom;
+      const cB = pageTop + pageH - marginPx.bottom * zoom;
       drawV(vruler.clientWidth, vruler.clientHeight, pageTop, pageH, cT, cB, zoom);
       // Position the margin handles at the content boundaries (centered on them).
       topMarker.style.top = `${cT - 5}px`;
       bottomMarker.style.top = `${cB - 5}px`;
       topMarker.style.display = bottomMarker.style.display = "block";
-      vgeom = { pageTop, pageH, zoom, topPx: sec.marginPx.top, bottomPx: sec.marginPx.bottom };
+      vgeom = { pageTop, pageH, zoom, topPx: marginPx.top, bottomPx: marginPx.bottom };
     };
 
     const startVDrag = (which: "top" | "bottom") => (e: PointerEvent): void => {

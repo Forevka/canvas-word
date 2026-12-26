@@ -579,11 +579,12 @@ export function insertSectionBreak(type: SectionBreakType = "nextPage"): Command
 }
 
 /** What a change of the page setup applies to: the caret's section, everything from its
- *  paragraph on, or the paragraphs that are selected. */
-export type SectionScope = "section" | "fromHere" | "selection";
+ *  paragraph on, the paragraphs that are selected, or the whole document. */
+export type SectionScope = "section" | "fromHere" | "selection" | "document";
 
 /** Top-level blocks a scope covers, or null when the caret isn't in the body. */
 function scopeRange(state: EditorState, scope: SectionScope): [number, number] | null {
+  if (scope === "document") return [0, state.doc.blocks.length - 1];
   const sel = state.selection;
   if (!sel) return null;
   const [from, to] = orderedRange(state, sel);

@@ -17,7 +17,8 @@ import type {
   SectionBreakType,
   SectionGeometry,
 } from "@cw/shared";
-import { applyPageSetup, pageSetupAt, setBandVariantEnabled } from "../editor/commands";
+import { applyPageSetup, pageSetupAt, setBandVariantEnabled, type SectionScope } from "../editor/commands";
+import { isCollapsed } from "@cw/shared";
 import { createDialogShell } from "./dialogShell";
 import type { SurfaceManager } from "./surfaceManager";
 import { formatUnit, unitToPx, type LengthUnit } from "./units";
@@ -34,6 +35,8 @@ export interface PageLayoutOptions {
   /** The owning editor's surface manager. */
   surfaces: SurfaceManager;
   editor: PageLayoutEditor;
+  /** Open at the columns, applying to the selected text when there is any. */
+  columns?: boolean;
   onClose?: () => void;
 }
 
@@ -85,6 +88,9 @@ const CSS = `
 .cw-pl-cols{display:flex;flex-direction:column;gap:6px;}
 .cw-pl-foot{display:flex;align-items:center;gap:8px;padding:11px 16px;border-top:1px solid #e6e8eb;}
 .cw-pl-foot .spacer{flex:1 1 auto;}
+.cw-pl-scope{display:flex;align-items:center;gap:6px;font-size:12px;color:#3c4043;min-width:0;}
+.cw-pl-scope select{height:30px;min-width:0;border:1px solid #d0d4d9;border-radius:6px;padding:0 6px;font:13px Arial,sans-serif;}
+@media (max-width:520px){.cw-pl-right{display:none;}.cw-pl-tabs{flex-wrap:wrap;}}
 .cw-pl-btn{height:30px;padding:0 14px;border:1px solid #d0d4d9;border-radius:6px;background:#fff;cursor:pointer;font-size:13px;color:#3c4043;}
 .cw-pl-btn:hover{background:#f1f3f4;}
 .cw-pl-btn.primary{border-color:#1a73e8;background:#1a73e8;color:#fff;}
@@ -360,12 +366,10 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
   firstCheck.input.addEventListener("change", () => editor.dispatch(setBandVariantEnabled("first", firstCheck.input.checked)));
   evenCheck.input.addEventListener("change", () => editor.dispatch(setBandVariantEnabled("even", evenCheck.input.checked)));
 
-  // Section start (w:sectPr/w:type) — forces this section's first page onto an
-  // even/odd page number. The model represents nextPage (the default), evenPage
-  // and oddPage; Word's "Continuous" is flowed inline by the importer and so has
-  // no breakType to set here.
+  // Section start (w:sectPr/w:type): on a new page, an even or odd one, or right below
+  // the section before.
   const sectionStartSel = el("select");
-  sectionStartSel.append(option("nextPage", "New page"), option("evenPage", "Even page"), option("oddPage", "Odd page"));
+  sectionStartSel.append(option("nextPage", "New page"), option("continuous", "Continuous"), option("evenPage", "Even page"), option("oddPage", "Odd page"));
   sectionStartSel.value = draft.breakType ?? "nextPage";
   sectionStartSel.addEventListener("change", () => { draft.breakType = sectionStartSel.value as SectionBreakType; });
 
@@ -569,8 +573,15 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
   // ---- footer ---------------------------------------------------------------
   const spacer = el("div", "spacer");
   const cancel = el("button", "cw-pl-btn", "Cancel");
-  const apply = el("button", "cw-pl-btn primary", "Apply to this section");
-  foot.append(spacer, cancel, apply);
+  const apply = el("button", "cw-pl-btn primary", "Apply");
+  const scopeSel = el("select");
+  const selection = editor.getSelection();
+  const selected = !!selection && !isCollapsed(selection);
+  scopeSel.append(option("section", "This section"), ...(selected ? [option("selection", "Selected text")] : []), option("fromHere", "From here on"), option("document", "Whole document"));
+  scopeSel.value = selected && opts.columns ? "selection" : "section";
+  const scopeWrap = el("label", "cw-pl-scope");
+  scopeWrap.append(el("span", undefined, "Apply to"), scopeSel);
+  foot.append(scopeWrap, spacer, cancel, apply);
 
   bodyWrap.append(mainCol, right);
   mainCol.insertBefore(tabsBar, mainCol.firstChild);
@@ -583,14 +594,14 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
       const s = SIZES[k]!;
       return (s.w === draft.pageWidthPx && s.h === draft.pageHeightPx) || (s.h === draft.pageWidthPx && s.w === draft.pageHeightPx);
     }) ?? "Custom";
-  selectTab("page");
+  selectTab(opts.columns ? "columns" : "page");
   requestAnimationFrame(redrawPreview);
 
   // ---- lifecycle ------------------------------------------------------------
   const handle: PageLayoutHandle = { close: shell.close };
   cancel.addEventListener("click", shell.close);
   apply.addEventListener("click", () => {
-    editor.dispatch(applyPageSetup(buildGeometry()));
+    editor.dispatch(applyPageSetup(buildGeometry(), scopeSel.value as SectionScope));
     shell.close();
     editor.focus();
   });
