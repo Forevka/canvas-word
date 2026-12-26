@@ -26,7 +26,7 @@ import type {
   TableCell,
   TableCondOverrides,
 } from "@cw/shared";
-import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, NESTED_MERGE_FIELD, PAGE_NUMBER_FORMATS, parseTocInstruction } from "@cw/shared";
+import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, NESTED_MERGE_FIELD, PAGE_NUMBER_FORMATS, parseTocInstruction, soundSection } from "@cw/shared";
 import { pxToEighthPoints, pxToEmu, pxToHalfPoints, pxToTwips } from "../units";
 import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
 import { borderEdgeXml, hexColor as hex } from "./mappings";
@@ -1429,7 +1429,7 @@ export function buildDocumentXml(
   // one: each says in full what it has, an empty header or footer included.
   const ended: SectionProps[] = [];
   const inFull = (s: SectionProps): SectionProps => {
-    const full = { ...s };
+    const full = soundSection(s);
     for (const kind of ["header", "footer"] as const) {
       if (!full[kind]?.length) {
         if (ended.some((e) => e[kind])) full[kind] = NO_BAND;

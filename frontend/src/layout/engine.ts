@@ -148,6 +148,21 @@ export interface LayoutEngineOptions {
   hebrewFallback?: string | null;
 }
 
+/** What was worked out for a block at each of the widths last asked for. */
+type WidthCache<T> = Map<string, { revision: number; widths: Map<number, T> }>;
+
+function atWidth<T>(cache: WidthCache<T>, block: Paragraph | TableBlock, width: number, keep: number, make: () => T): T {
+  let hit = cache.get(block.id);
+  if (hit?.revision !== block.revision) cache.set(block.id, (hit = { revision: block.revision, widths: new Map() }));
+  let value = hit.widths.get(width);
+  if (value === undefined) {
+    value = make();
+    if (hit.widths.size >= keep) hit.widths.delete(hit.widths.keys().next().value!);
+    hit.widths.set(width, value);
+  }
+  return value;
+}
+
 /** @param fontRegistry custom-font registry to make active for this engine's layout
  *  passes (editor mount / export job). Omit to leave the active registry untouched
  *  (tests + recalc paths that use the process-default global).
@@ -161,8 +176,9 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
   // Second cache tier: LineBox[] per (block revision, width). A keystroke
   // re-breaks ONE paragraph; every other block's lines are reused as-is and
   // re-layout degenerates to the pagination walk (pure arithmetic).
-  // (`other` is the width before this one: columns of different widths ask for both.)
-  const linesCache = new Map<string, { revision: number; width: number; lines: LineBox[]; other?: { width: number; lines: LineBox[] } }>();
+  const linesCache: WidthCache<LineBox[]> = new Map();
+  // How many widths of a block the caches keep: columns of different widths ask for each.
+  let widthsKept = 2;
 
   // Third cache tier: the full measureTable result per (table revision, width).
   // measureTable re-walks every cell (1191 cells / ~9ms on a 98-page report) on
@@ -171,7 +187,7 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
   // table.revision (replaceParagraphAt/replaceCellBlocks/replaceTable all do), and
   // the result is position-independent (placement assigns page coords afterwards),
   // so an unchanged table at the same width reuses its measurement verbatim.
-  const tableCache = new Map<string, { revision: number; width: number; measured: ReturnType<typeof measureTable>; other?: { width: number; measured: ReturnType<typeof measureTable> } }>();
+  const tableCache: WidthCache<ReturnType<typeof measureTable>> = new Map();
 
   // Ids visited during the current FULL layout (null during a partial rawBand
   // pass, which only touches one band and must not evict the rest). After a full
@@ -180,13 +196,7 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
 
   const getLines = (p: Paragraph, width: number): LineBox[] => {
     touched?.add(p.id);
-    const hit = linesCache.get(p.id);
-    const current = hit && hit.revision === p.revision ? hit : undefined;
-    if (current?.width === width) return current.lines;
-    if (current?.other?.width === width) return current.other.lines;
-    const lines = paragraphLines(p, width, prepCache);
-    linesCache.set(p.id, { revision: p.revision, width, lines, ...(current ? { other: { width: current.width, lines: current.lines } } : {}) });
-    return lines;
+    return atWidth(linesCache, p, width, widthsKept, () => paragraphLines(p, width, prepCache));
   };
 
   // Memoized top-level table measurement (body flow only; nested/band tables stay
@@ -199,13 +209,7 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
     listCtx: CellListCtx,
   ): ReturnType<typeof measureTable> => {
     touched?.add(t.id);
-    const hit = tableCache.get(t.id);
-    const current = hit && hit.revision === t.revision ? hit : undefined;
-    if (current?.width === width) return current.measured;
-    if (current?.other?.width === width) return current.other.measured;
-    const measured = measureTable(t, width, getLinesF, listCtx);
-    tableCache.set(t.id, { revision: t.revision, width, measured, ...(current ? { other: { width: current.width, measured: current.measured } } : {}) });
-    return measured;
+    return atWidth(tableCache, t, width, widthsKept, () => measureTable(t, width, getLinesF, listCtx));
   };
 
   // Fourth cache tier: per-page header/footer layout. On a 98-page report this is
@@ -278,6 +282,7 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
       // Caption numbers and cross-references are laid out as they read now, not as stored.
       const references = resolveReferences(doc);
       doc = references.doc;
+      widthsKept = resolveSections(doc).reduce((n, s) => Math.max(n, s.props.columns?.cols?.length ?? 0), 2);
       touched = rawBand === null ? new Set<string>() : null;
       touchedBands = rawBand === null ? new Set<string>() : null;
       try {
@@ -1707,18 +1712,29 @@ function layoutDocument(
     }
   };
 
-  /** The rest of a paragraph, from line `i` on, broken for a column of another width. */
+  let cut = false; // the lines from `linesFrom` are not all there are
+
+  /** The rest of a paragraph, from line `i` on, broken for a column of another width: as
+   *  many lines as fill this column at least, for the next one may have yet another. */
   const linesFrom = (block: Paragraph, lines: LineBox[], i: number): LineBox[] => {
+    cut = false;
     const line = lines[i]!;
     const at = line.fragments.length > 0 ? Math.min(...line.fragments.map((f) => f.startOffset)) : (line.emptyOffset ?? 0);
     if (at === 0) return getLines(block, textWidthOf(block));
-    const rest: Paragraph = {
-      ...block,
-      id: `${block.id}@${at}`,
-      runs: sliceRuns(block.runs, at, Infinity),
-      style: { ...block.style, indentFirstLinePx: 0 },
-    };
-    return getLines(rest, textWidthOf(block)).map((l) => ({
+    const style = { ...block.style, indentFirstLinePx: 0 };
+    const column = Math.max(fullHeight, contentBottom - contentTop);
+    let rest: LineBox[] = [];
+    for (let size = 4000; ; size *= 4) {
+      const runs = sliceRuns(block.runs, at, at + size);
+      rest = getLines({ ...block, id: `${block.id}@${at}+${size}`, runs, style }, textWidthOf(block));
+      cut = runs.reduce((n, r) => n + r.text.length, 0) >= size;
+      if (!cut) break;
+      // The last lines would be others if the text went on, and two more than fit have to
+      // be left for the rules about single lines.
+      rest = rest.slice(0, -2);
+      if (totalHeight(rest.slice(0, -2)) >= column) break;
+    }
+    return rest.map((l) => ({
       ...l,
       ...(l.emptyOffset !== undefined ? { emptyOffset: l.emptyOffset + at } : {}),
       fragments: l.fragments.map((f) => ({ ...f, blockId: block.id, startOffset: f.startOffset + at, endOffset: f.endOffset + at })),
@@ -1729,6 +1745,7 @@ function layoutDocument(
     // No closures here or in placeEntry: they would slow down every paragraph.
     let before = 0;
     let width = colWidth; // `lines` are broken for this width
+    cut = false;
     let i = 0;
     // keep-lines-together: a paragraph that would split moves WHOLE to the
     // next column/page — unless it can't fit on an empty one (then it splits
@@ -1775,7 +1792,7 @@ function layoutDocument(
       }
       if (i >= lines.length) return;
       newPage();
-      if (unequal && colWidth !== width) {
+      if (unequal && (cut || colWidth !== width)) {
         width = colWidth;
         lines = linesFrom(block, lines, i);
         before += i;
@@ -2949,9 +2966,9 @@ function layoutDocument(
   return {
     pages,
     ...(mergeFields.length > 0 ? { mergeFields: new Set(mergeFields) } : {}),
-    pageWidthPx: doc.section.pageWidthPx,
-    pageHeightPx: doc.section.pageHeightPx,
-    marginPx: doc.section.marginPx,
+    pageWidthPx: sections.at(-1)!.props.pageWidthPx,
+    pageHeightPx: sections.at(-1)!.props.pageHeightPx,
+    marginPx: sections.at(-1)!.props.marginPx,
   };
 }
 

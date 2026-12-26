@@ -2965,10 +2965,12 @@ if (toolbar) {
   // ===== Layout tab ========================================================
   const layout = tab("layout", "Layout");
   group(layout, "Page Setup");
+  // It knows neither watermarks nor the format of page numbers, and would lose them.
+  const isOldServer = (): boolean => sync !== null && sync.serverProtocol < 2;
   const openPageLayout = (columns: boolean): void => {
     if (pageLayoutDlg) { pageLayoutDlg.close(); pageLayoutDlg = null; return; }
     withPageLayout(({ showPageLayout }) => {
-      if (!teardown.signal.aborted) pageLayoutDlg = showPageLayout({ surfaces, editor, columns, onClose: () => { pageLayoutDlg = null; } });
+      if (!teardown.signal.aborted) pageLayoutDlg = showPageLayout({ surfaces, editor, columns, oldServer: isOldServer(), onClose: () => { pageLayoutDlg = null; } });
     });
   };
   btn(ICONS.pageSetup, "Page layout (size, orientation, margins, columns, header/footer distance, page color & borders)", () => openPageLayout(false));
@@ -2989,7 +2991,7 @@ if (toolbar) {
       });
     });
   };
-  const watermarkBtn = featured("watermark", btn(ICONS.watermark, "Watermark (text or a picture behind the text of every page)", () => menuUnder(watermarkBtn, features.menu(watermarkMenu(editor, useWatermark, openWatermarkDialog))), true), () => !!editor.getDocument().watermark);
+  const watermarkBtn = featured("watermark", btn(ICONS.watermark, "Watermark (text or a picture behind the text of every page)", () => menuUnder(watermarkBtn, features.menu(watermarkMenu(editor, useWatermark, openWatermarkDialog, !isOldServer()))), true), () => !!editor.getDocument().watermark);
   if (config.organizePages) {
     group(layout, "Pages");
     btn(ICONS.organizePages, "Organize pages — drag page thumbnails to reorder whole sections (never splits content)", () => openOrganize());

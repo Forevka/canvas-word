@@ -114,6 +114,8 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
   promise.
 
 ### Fixed
+- A file that asks for an impossible number of columns, or for impossible margins or page numbers, no longer stops the
+  editor or the export.
 - Column breaks are saved to `.docx`.
 - A header or footer of a section's own is saved. Before, it was lost, and Word refused the file when the document had none.
 - Roman and letter page numbers in headers and footers stay so when a `.docx` is opened.
