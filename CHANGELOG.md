@@ -291,7 +291,17 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   wrong look as well; Word gets those wrong on its own, so they are in the .docx as deleted and added. Text whose look was changed
   twice went back to the one in between.
 - **Rejecting a suggested move puts the text back between the same two paragraphs** as before, also when paragraphs in front of it were
-  added, divided or deleted since. It went by the number of its place, so it could end up in the middle of other text.
+  added, divided or deleted since. It went by the number of its place, so it could end up in the middle of other text. Where several
+  moves are about the same paragraphs, rejecting them one by one, other than from the newest to the oldest, can still leave a
+  paragraph in another place. "Reject all" puts everything back.
+- **Tracked changes were lost when a .docx with bookmarks in its headers or notes was opened**, two more each time it was saved and
+  opened again. Deleted words were normal text then, without a warning. All of them stay now, and so do bookmarks that have the
+  same number in the file. What can't be kept as a suggestion is always said in a warning.
+- **A paragraph next to a deleted or added one got the style of that one in a saved .docx**, once the change was accepted or rejected in
+  Word, if the file had come from Word with that change. Bookmarks in a deleted heading are on it again, too.
+- **Text deleted while suggesting in a header, a footnote or beside a content control was normal text again in a saved .docx**. Word's
+  tracked changes can't be written there yet, so these changes are saved as accepted, as the warning says.
+- Changed formatting in a table row that was deleted in Word stayed when the deletion was rejected here.
 - A paragraph moved within a suggestion was taken for a new one: when its style was changed after that, rejecting didn't give the old one back.
 - Two rows deleted by two people beside a merged cell came back from Word as one. If a deleted row has the beginning of a cell that is
   merged over more rows, Word deletes the cell's text with it when that is accepted; saving warns about it (`review-merged-cells`).

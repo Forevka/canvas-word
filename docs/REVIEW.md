@@ -318,6 +318,12 @@ column at the moment somebody deletes it doesn't come back when that deletion is
 somebody divides a paragraph on a page whose move was only suggested, rejecting the move leaves
 the second half at the new place.
 
+**Known limits of moves.** One rejected move goes back to its place, and so do several, all at once or
+from the newest to the oldest. Where they are about the same paragraphs, rejecting them in another
+order can leave a paragraph elsewhere: its neighbours then are at their old places, and no longer next
+to each other. No text is lost. When a section at the end of the document was moved away, accepting
+that in Word leaves an empty paragraph, as Word can't do without the last one.
+
 **Page layout.** Enter at the end of a section divides the paragraph and moves the break to
 the second half, so only all of it together makes sense: `settledWith` accepts and rejects
 the structural records of such a group as one, and the Review pane shows them as one, "Page
