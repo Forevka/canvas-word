@@ -222,6 +222,8 @@ export function createMapper(
     marginTwips?: IRSection["marginTwips"] | undefined;
     breakType?: IRSection["breakType"] | undefined;
   },
+  /** The sections whose headers and footers aren't those of the section after them. */
+  ownBands: ReadonlySet<IRParaProps> = new Set(),
 ): Mapper {
   // Import-distinct id prefix: commands.ts mints `n…`, sampleDoc `b…`.
   let nextId = 0;
@@ -324,8 +326,7 @@ export function createMapper(
   };
 
   /** A section worth its own page+geometry: different page size, newspaper
-   *  columns, or a page-number restart. (A bare footer/header switch with the
-   *  same geometry flows instead — see mapBlocks.) */
+   *  columns, or a page-number restart. */
   const sectionIsDistinct = (props: IRParaProps): boolean =>
     sectionChangesGeometry(props) ||
     !!props.sectionColumns ||
@@ -384,10 +385,11 @@ export function createMapper(
     // A paragraph carrying w:sectPr ends a section (OOXML: its props describe the
     // section ending there). A *distinct* section (different geometry/columns/page
     // numbering) becomes a real ParaStyle.sectionBreak on that paragraph — the
-    // engine pages and applies the geometry. But these generated reports emit a
-    // Next Page break wherever only the footer changes (dozens, identical
-    // geometry); a spec-literal page break would strand half of every page, so
-    // those FLOW — unless the next section opens with a heading (a real chapter
+    // engine pages and applies the geometry. So does one whose headers or footers say
+    // something else than the next section's (`ownBands`). But generated reports emit a
+    // Next Page break for every subsection (dozens, identical geometry, each with a
+    // footer part of its own that says the same); a spec-literal page break would
+    // strand half of every page, so those FLOW — unless the next section opens with a heading (a real chapter
     // boundary), which page-breaks. A "continuous" break never breaks the page; it is
     // kept only where the columns or side margins change (`looksChange`).
     let pending = false;
@@ -412,6 +414,7 @@ export function createMapper(
     let sectionStartBi = 0;
     // Set when the section being read goes on below the last break that was kept.
     let startsBelow = false;
+    let startsPage = false; // …and when it starts a page because of one
     let keptBreaks = 0;
     /** The section after the one that ends at each of these blocks. */
     const following = new Map<number, NonNullable<typeof refSectionOwn>>();
@@ -532,7 +535,10 @@ export function createMapper(
       // Does THIS paragraph end a (page-type) section, or one that looks unlike the next?
       const next = following.get(bi);
       const changes = irBlock.kind === "paragraph" && !!next && looksChange({ columns: irBlock.props.sectionColumns, marginTwips: irBlock.props.sectionMarginTwips }, next);
-      if (irBlock.kind === "paragraph" && (irBlock.props.sectionBreak === "page" || changes)) {
+      const bandsChange = irBlock.kind === "paragraph" && ownBands.has(irBlock.props);
+      let keptHere = false;
+      const newBands = bandsChange && next?.breakType !== "continuous";
+      if (irBlock.kind === "paragraph" && (irBlock.props.sectionBreak === "page" || changes || newBands)) {
         const props = irBlock.props;
         // Break THIS closing section's own title when it's titled — covers the
         // heading-led page section the forward `pending` misses behind a preceding
@@ -540,11 +546,12 @@ export function createMapper(
         // yet their section closes with a page-type break). Runs for BOTH a
         // materialized (distinct) and a flowed break: a distinct closing break used to
         // skip this and stranded the title at the bottom of the previous page. Never
-        // the document's first section (it can't break).
-        if (props.sectionBreak === "page" && sectionStartBi > 0 && sectionFirstVisible && isHeadingLedSection(sectionStartBi - 1)) {
+        // the document's first section (it can't break), nor one behind a break that was
+        // kept: that is on a new page already.
+        if (props.sectionBreak === "page" && !startsPage && sectionStartBi > 0 && sectionFirstVisible && isHeadingLedSection(sectionStartBi - 1)) {
           sectionFirstVisible.style.pageBreakBefore = true;
         }
-        if (changes || sectionIsDistinct(props) || sectionOwnBleeds(props, bi)) {
+        if (changes || newBands || sectionIsDistinct(props) || sectionOwnBleeds(props, bi)) {
           // Apply the section's geometry: sectionBreak sits on the paragraph that
           // ENDS the section (engine pages at the next block).
           const below = next?.breakType === "continuous";
@@ -565,14 +572,9 @@ export function createMapper(
           keptSections.push({ props, patch });
           startsBelow = below;
           keptBreaks++;
+          keptHere = true;
           pending = false;
         } else {
-          if (props.sectionHasBands) {
-            warnings.add(
-              "section-bands-flattened",
-              "Per-section headers/footers on geometry-preserving section breaks were not applied (the document section's are used).",
-            );
-          }
           pending = true;
           // Break out of the section when it's the cover→body boundary OR the new
           // section opens with a real title (heading style / TOC-bookmarked) —
@@ -581,11 +583,15 @@ export function createMapper(
         }
         if (props.sectionBreak === "page") seenPageSection = true;
       }
+      if (bandsChange && !keptHere) {
+        warnings.add("section-bands-flattened", "A section that starts in the middle of a page has headers or footers of its own; those of the next section are used for both.");
+      }
       // Section boundary (page OR continuous): the next block opens a new section, so
       // reset the title tracker; otherwise remember this section's first visible line.
       if (irBlock.kind === "paragraph" && irBlock.props.sectionBreak !== undefined) {
         sectionStartBi = bi + 1;
         sectionFirstVisible = null;
+        startsPage = keptHere && !startsBelow;
       } else if (!sectionFirstVisible) {
         sectionFirstVisible = firstVisiblePara(mapped) ?? null;
       }

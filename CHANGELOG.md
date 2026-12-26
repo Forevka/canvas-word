@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The ribbon item `insert.pages.section-break-next-page` is now `insert.pages.section-break`, a menu.
 - Continuous breaks of a Word file that change the columns or the side margins are kept, so such files look different
   from before, and as in Word.
+- Chapters of a Word file with headers or footers of their own keep them, when it is opened and when it is saved. Each
+  starts on a new page. Sections that only repeat the same header still run on.
 
 ### Fixed
 - Column breaks are saved to `.docx`.
@@ -32,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A page or section break next to a table of contents is no longer repeated on every entry (builder), and stays when the
   table is updated.
 - In a Word file, a section with no header of its own before the first header no longer gets an empty line for one.
+- A first page (or even pages) for which a Word file asks for a different header, and has none, is shown without one.
 
 ## [0.13.0] — 2026-12-25
 

@@ -21,6 +21,7 @@ const file = (body: string, last: string, headers: string[] = []): Uint8Array =>
     "[Content_Types].xml": CONTENT_TYPES_XML,
     "word/document.xml": documentXml(`${body}${sect(last)}`),
     "word/_rels/document.xml.rels": relsXml(headers.map((h) => ({ id: `r${h}`, type: REL_TYPES.header, target: `${h}.xml` }))),
+    "word/styles.xml": '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/></w:style></w:styles>',
     ...Object.fromEntries(headers.map((h) => [`word/${h}.xml`, headerPartXml(p(h))])),
   });
 const ref = (name: string, type = "default"): string => `<w:headerReference w:type="${type}" r:id="r${name}"/>`;
@@ -187,6 +188,72 @@ describe("headers of several sections", () => {
     const xml = partsOf(doc)["word/document.xml"]!;
     expect(xml.match(/headerReference/g)).toHaveLength(1);
     expect((again(doc).blocks[0] as Paragraph).style.sectionBreak!.props.header).toEqual([]);
+  });
+
+  describe("on chapters of a thesis", () => {
+    const heading = (text: string): string => p(text, '<w:pStyle w:val="Heading1"/>');
+    const wide = PAGE + "<w:titlePg/>";
+    /** The header of every page, "-" where there is none. */
+    const pages = (d: Document): string[] =>
+      createLayoutEngine().layout(d).pages.map((page) => (page.header ?? []).flatMap((b) => ("lines" in b ? b.lines : [])).flatMap((l) => l.fragments.map((f) => ("text" in f ? f.text : ""))).join("") || "-");
+    const next = (text: string): string => p(text, "<w:pageBreakBefore/>");
+
+    it("stay different, with a title page that has none and a chapter linked to the one before", () => {
+      const { doc, warnings } = runImport(
+        file(
+          p("A thesis", sect(PAGE)) +
+            heading("One") + next("more") + p("", sect(ref("Introduction") + PAGE)) +
+            heading("Two") + next("more") + p("", sect(PAGE)) +
+            heading("Three") + next("more"),
+          ref("Results") + PAGE,
+          ["Introduction", "Results"],
+        ),
+      );
+      const shown = ["-", "Introduction", "Introduction", "Introduction", "Introduction", "Results", "Results"];
+      expect(pages(doc)).toEqual(shown);
+      expect(warnings.map((w) => w.code)).not.toContain("section-bands-flattened");
+      const back = again(doc);
+      expect(pages(back)).toEqual(shown);
+      expect(pages(again(back))).toEqual(shown);
+      expect(Object.keys(partsOf(doc)).filter((k) => /header\d+\.xml$/.test(k))).toHaveLength(2);
+    });
+
+    it("don't leave a page empty where a chapter starts below an empty line", () => {
+      const { doc } = runImport(file(p("Title", sect(PAGE)) + p("") + heading("One") + p("", sect(ref("a") + PAGE)) + p("") + heading("Two"), ref("b") + PAGE, ["a", "b"]));
+      expect(pages(doc)).toEqual(["-", "a", "b"]);
+    });
+
+    it("begin anew where every chapter has a first page of its own kind", () => {
+      const { doc } = runImport(file(p("one") + next("more") + p("", sect(ref("run") + ref("open", "first") + wide)) + p("two") + next("more"), wide, ["run", "open"]));
+      expect(pages(doc)).toEqual(["open", "run", "open", "run"]);
+      expect(pages(again(doc))).toEqual(["open", "run", "open", "run"]);
+    });
+
+    it("are not shown on a first page that is said to be different and has none", () => {
+      const { doc } = runImport(file(p("Title") + next("more"), ref("run") + wide, ["run"]));
+      expect(pages(doc)).toEqual(["-", "run"]);
+      expect(pages(again(doc))).toEqual(["-", "run"]);
+    });
+
+    it("don't break the page when they only say the same in another part, with another number in it", () => {
+      const numbered = (n: number): string => headerPartXml(`<w:p w:rsidR="00${n}"><w:r><w:t xml:space="preserve">Report </w:t></w:r><w:fldSimple w:instr=" PAGE "><w:r><w:t>${n}</w:t></w:r></w:fldSimple></w:p>`);
+      const doc = runImport(
+        makeDocx({
+          "[Content_Types].xml": CONTENT_TYPES_XML,
+          "word/document.xml": documentXml(`${p("a") + p("b", sect(ref("1") + PAGE)) + p("c", sect(ref("2") + PAGE)) + p("d")}${sect(ref("3") + PAGE)}`),
+          "word/_rels/document.xml.rels": relsXml([1, 2, 3].map((n) => ({ id: `r${n}`, type: REL_TYPES.header, target: `header${n}.xml` }))),
+          ...Object.fromEntries([1, 2, 3].map((n) => [`word/header${n}.xml`, numbered(n)])),
+        }),
+      );
+      expect(doc.doc.blocks.some((b) => (b as Paragraph).style.sectionBreak)).toBe(false);
+      expect(doc.warnings.map((w) => w.code)).not.toContain("section-bands-flattened");
+    });
+
+    it("are those of the next section where it goes on below, with a warning", () => {
+      const { doc, warnings } = runImport(file(p("a", sect(ref("a") + PAGE)) + p("b"), ref("b") + CONT + PAGE, ["a", "b"]));
+      expect(doc.blocks.some((b) => (b as Paragraph).style.sectionBreak)).toBe(false);
+      expect(warnings.map((w) => w.code)).toContain("section-bands-flattened");
+    });
   });
 
   it("don't reach sections that have none", () => {

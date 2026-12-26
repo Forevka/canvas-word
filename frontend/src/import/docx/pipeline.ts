@@ -83,6 +83,9 @@ export function runImport(
     w: ir.section?.pageWidthTwips ?? 12240,
     h: ir.section?.pageHeightTwips ?? 15840,
   };
+  const settingsXml = partByRelType(archive, rels, "settings") ?? archive.text("word/settings.xml");
+  const settings: ParsedSettings = settingsXml !== undefined ? parseSettings(settingsXml) : { evenAndOdd: false };
+  const bands = inheritedBands(ir.blocks, ir.section, settings.evenAndOdd);
   const mapper = createMapper(
     warnings,
     resolver,
@@ -91,6 +94,7 @@ export function runImport(
     (styleId) => resolveTableStyle(styles, styleId),
     refPgSize,
     ir.section ?? undefined,
+    sectionsWithOwnBands(bands, (relId) => storyContent(archive, rels, relId, warnings)),
   );
   const partReader = new PartReader(archive);
   const mediaStores: MediaStore[] = [];
@@ -113,9 +117,6 @@ export function runImport(
   // hyperlinks in a header resolve through header1.xml.rels, not the document's).
   // Their content controls join the document's sdt registry. The first/even
   // variants only apply when Word would use them (w:titlePg / settings evenAndOdd).
-  const settingsXml = partByRelType(archive, rels, "settings") ?? archive.text("word/settings.xml");
-  const settings: ParsedSettings = settingsXml !== undefined ? parseSettings(settingsXml) : { evenAndOdd: false };
-  const evenAndOdd = settings.evenAndOdd;
   const watermarks = new Map<string, Watermark>();
   const story = (relId: string | undefined): Block[] | undefined => {
     const found: Watermark[] = [];
@@ -125,9 +126,8 @@ export function runImport(
     const [first, ...more] = story ?? [];
     return more.length === 0 && first?.kind === "paragraph" && textOfRuns(first.runs) === "" ? undefined : story;
   };
-  const bands = inheritedBands(ir.blocks, ir.section, evenAndOdd);
   for (const [slot, relId] of bands.get(null)!) {
-    const blocks = story(relId) ?? (watermarks.has(relId) && section[defaultOf(slot)] ? [mapper.emptyParagraph()] : undefined);
+    const blocks = story(relId) ?? (relId === NO_PART ? [] : undefined) ?? (watermarks.has(relId) && section[defaultOf(slot)] ? [mapper.emptyParagraph()] : undefined);
     if (blocks) section[slot] = blocks;
   }
   // A page has the header and footer of the section that starts it; one it doesn't have
@@ -324,10 +324,13 @@ function documentWatermark(sections: Map<BandContainer, string>[], found: Map<st
   return first.length > 0 && first.every((s) => !of(s, "headerFirst")) ? { ...watermark, notOnFirst: true } : watermark;
 }
 
+/** In place of a part: the pages of this slot have no header or footer. */
+const NO_PART = "";
+
 /** Every section's header and footer parts by slot, keyed by the props of the paragraph that
  *  ends it (null: the last one). A reference that is left out is the one of the section
  *  before. First applies only with w:titlePg; even only with settings evenAndOdd — matching
- *  when Word actually renders them. */
+ *  when Word actually renders them. When one applies and the file has none, Word shows nothing. */
 function inheritedBands(blocks: IRBlock[], last: SectionBands | null, evenAndOdd: boolean): Map<IRParaProps | null, Map<BandContainer, string>> {
   const out = new Map<IRParaProps | null, Map<BandContainer, string>>();
   let header: BandRefs = {};
@@ -338,14 +341,51 @@ function inheritedBands(blocks: IRBlock[], last: SectionBands | null, evenAndOdd
     const slots = new Map<BandContainer, string>();
     for (const [kind, refs] of [["header", header], ["footer", footer]] as const) {
       if (refs.default) slots.set(kind, refs.default);
-      if (own.titlePg && refs.first && refs.first !== refs.default) slots.set(`${kind}First`, refs.first);
-      if (evenAndOdd && refs.even && refs.even !== refs.default) slots.set(`${kind}Even`, refs.even);
+      if (own.titlePg && refs.first !== refs.default) slots.set(`${kind}First`, refs.first ?? NO_PART);
+      if (evenAndOdd && refs.even !== refs.default) slots.set(`${kind}Even`, refs.even ?? NO_PART);
     }
     out.set(key, slots);
   };
   for (const b of blocks) if (b.kind === "paragraph" && b.props.sectionBreak) add(b.props, b.props.sectionBands ?? {});
   add(null, last ?? {});
   return out;
+}
+
+/** The sections that would show other headers or footers if they were one with the section
+ *  after them: theirs say something else, or the next one opens with a header or footer for
+ *  its first page. */
+function sectionsWithOwnBands(bands: Map<IRParaProps | null, Map<BandContainer, string>>, content: (relId: string) => string): Set<IRParaProps> {
+  const shown = [...bands].map(([props, slots]) => ({
+    props,
+    says: BAND_CONTAINERS.map((slot) => content(slots.get(slot) ?? slots.get(defaultOf(slot)) ?? NO_PART)),
+  }));
+  const at = (slot: BandContainer): number => BAND_CONTAINERS.indexOf(slot);
+  const out = new Set<IRParaProps>();
+  shown.forEach(({ props, says }, i) => {
+    const next = shown[i + 1]?.says;
+    if (!props || !next) return;
+    const opens = next[at("headerFirst")] !== next[at("header")] || next[at("footerFirst")] !== next[at("footer")];
+    if (opens || says.some((s, slot) => s !== next[slot])) out.add(props);
+  });
+  return out;
+}
+
+/** What a header or footer part says, to tell whether two are alike. Word and report
+ *  generators write one part per section, which then differ in ids and in the page number
+ *  that was last shown. One with nothing in it is like none at all. */
+function storyContent(archive: Archive, documentRels: Relationships, relId: string, warnings: WarningSink): string {
+  if (relId === NO_PART) return "";
+  const rel = documentRels.get(relId);
+  const xml = rel && !rel.external ? archive.text(rel.target) : undefined;
+  if (!rel || xml === undefined) {
+    warnings.add("header-missing", "A referenced header/footer part was missing from the archive.");
+    return "";
+  }
+  const partRels = relsOf(archive, rel.target);
+  const plain = xml.replace(/ (?:id|w:id|o:spid|wp14:\w+)="[^"]*"/g, "").replace(/( r:\w+=")([^"]*)"/g, (_, name: string, to: string) => `${name}${partRels.get(to)?.target ?? to}"`);
+  const story = parseHeaderFooterXml(plain, rel.target, new WarningSink());
+  const line = (b: IRBlock): boolean => b.kind !== "paragraph" || b.inlines.length > 0 || Object.values(b.props.borders ?? {}).some((e) => e && e.val !== "none" && e.val !== "nil");
+  return story.some(line) ? JSON.stringify(story) : "";
 }
 
 interface ParsedSettings {
