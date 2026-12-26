@@ -689,7 +689,7 @@ try {
     await ada.locator(".cw-versions button", { hasText: "Name this version" }).click();
     await ada.locator(".cw-input-modal input").fill("To decide on");
     await ada.locator(".cw-input-modal button", { hasText: "Save" }).click();
-    const row = ada.locator(".cw-versions-row", { hasText: "To decide on" });
+    const row = ada.locator(".cw-versions-row", { hasText: "To decide on", hasNotText: "Before" });
     await row.waitFor();
     await ada.evaluate(() => (window as any).editor.acceptAllSuggestions());
     await until("nothing left to decide", async () => (await both()).every((s) => JSON.parse(s)[1].length === 0));
