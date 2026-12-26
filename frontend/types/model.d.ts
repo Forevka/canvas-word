@@ -5,13 +5,33 @@
 
 import type { CitationItem, CitationStyleId, Source } from "./citations.js";
 
+export type UnderlineStyle = "single" | "double" | "thick" | "dotted" | "dash" | "dotDash" | "dotDotDash" | "wave";
+export type EmphasisMark = "dot" | "comma" | "circle" | "underDot";
+
+/** The language of text (OOXML w:lang), each a BCP-47 tag such as "en-US". */
+export interface RunLang {
+  val?: string;
+  eastAsia?: string;
+  bidi?: string;
+}
+
 export interface CharStyle {
   fontFamily: string;
+  /** The typeface of Arabic, Hebrew and the like (OOXML w:rFonts@w:cs). Kept, not used in layout. */
+  fontFamilyComplexScript?: string | undefined;
+  /** The typeface of Chinese, Japanese and Korean (OOXML w:rFonts@w:eastAsia). Kept, not used in layout. */
+  fontFamilyEastAsia?: string | undefined;
+  lang?: RunLang | undefined;
   fontSizePx: number;
   bold: boolean;
   italic: boolean;
   underline: boolean;
+  /** Absent = "single". */
+  underlineStyle?: UnderlineStyle | undefined;
+  /** Absent = the color of the text. */
+  underlineColor?: string | undefined;
   strikethrough: boolean;
+  doubleStrikethrough?: boolean | undefined;
   /** CSS color, e.g. "#202124". */
   color: string;
   /** Hidden text (OOXML w:vanish) — preserved but never laid out or painted. */
@@ -19,12 +39,18 @@ export interface CharStyle {
   letterSpacingPx?: number;
   /** Background highlight (Word's text highlight). */
   highlightColor?: string | undefined;
+  /** No highlight, though the character style has one. */
+  highlightCleared?: boolean | undefined;
   /** Sub/superscript. */
   verticalAlign?: "sub" | "super" | undefined;
   /** Hyperlink target; linked runs paint blue+underlined. */
   link?: string | undefined;
   /** Footnote reference id — this run is the marker. */
   footnoteRef?: string | undefined;
+  /** Endnote reference id: this run is the marker. */
+  endnoteRef?: string | undefined;
+  /** The field this run is the result of, a key of Document.fields. */
+  fieldId?: string | undefined;
   /** Inline content-control ancestry, outer→inner (properties live in
    *  Document.sdts). Runs sharing a path prefix are nested in the same outer
    *  control(s); block-level controls use Block.sdtPath. */
@@ -46,6 +72,25 @@ export interface CharStyle {
   smallCaps?: boolean | undefined;
   /** Left out of spellcheck (OOXML w:noProof). */
   noProof?: boolean | undefined;
+  /** Raised (or lowered, if negative) in px, at the same size (OOXML w:position). */
+  positionPx?: number | undefined;
+  /** Kerning from this font size on (OOXML w:kern). */
+  kerningMinPx?: number | undefined;
+  /** Width of the letters in percent, 1 to 600 (OOXML w:w). */
+  widthScalePct?: number | undefined;
+  emphasisMark?: EmphasisMark | undefined;
+  outline?: boolean | undefined;
+  shadow?: boolean | undefined;
+  emboss?: boolean | undefined;
+  imprint?: boolean | undefined;
+  /** A box around the run (OOXML w:bdr). */
+  runBorder?: CellBorder | undefined;
+  /** The width the run is to fill (OOXML w:fitText). */
+  fitTextPx?: number | undefined;
+  /** False = not on the document grid (OOXML w:snapToGrid). */
+  snapToGrid?: boolean | undefined;
+  /** A glyph of a symbol font by its hex code (OOXML w:sym). */
+  symbol?: { font: string; char: string } | undefined;
 }
 
 export interface TabStop {
@@ -53,6 +98,8 @@ export interface TabStop {
   posPx: number;
   align?: "left" | "center" | "right" | "decimal";
   leader?: "none" | "dot" | "dash" | "underscore";
+  /** Takes away the stop that the style has here. */
+  cleared?: boolean;
 }
 
 export interface ParaStyle {
@@ -71,6 +118,9 @@ export interface ParaStyle {
   lineHeightPx?: number;
   spaceBeforePx: number;
   spaceAfterPx: number;
+  /** Word's automatic spacing; the px values hold what it comes to. */
+  spaceBeforeAuto?: boolean;
+  spaceAfterAuto?: boolean;
   indentFirstLinePx: number;
   indentLeftPx: number;
   indentRightPx?: number;
@@ -86,18 +136,53 @@ export interface ParaStyle {
   sectionBreak?: { type: SectionBreakType; props: SectionPatch } | undefined;
   /** List membership: definition id + level 0..8. */
   list?: { listId: string; level: number } | undefined;
+  /** Not in the list that its style has, such as a heading without a number. Ignored if
+   *  `list` is set. */
+  listCleared?: boolean | undefined;
   /** Named style reference into Document.stylesheet (e.g. "Heading1"). */
   namedStyle?: string;
   /** Effective outline level (OOXML w:outlineLvl), 0-8 = TOC levels 1-9. Absent =
    *  body text. Makes a paragraph a TOC entry without a heading style. */
   outlineLevel?: number;
   columnBreakBefore?: boolean;
+  /** An entry of a table of contents or of a list of captions. */
+  tocEntry?: TocEntryRef | undefined;
   tabStops?: TabStop[];
   /** Paragraph borders (OOXML w:pBdr) — a box around the paragraph; each edge
    *  reuses the table CellBorder value type. */
   borders?: ParaBorders | undefined;
+  /** No borders, though its style has them. */
+  bordersCleared?: boolean | undefined;
   /** Paragraph shading fill (OOXML paragraph-level w:shd), a CSS color. */
   shading?: string | undefined;
+  /** No fill, though its style has one. */
+  shadingCleared?: boolean | undefined;
+  /** False = a single line may stand alone at the top or bottom of a page. */
+  widowControl?: boolean;
+  suppressLineNumbers?: boolean;
+  /** Where the text stands in a line that is taller than it. Absent = "baseline". */
+  textAlignment?: "top" | "center" | "bottom" | "baseline";
+  // The following are kept for Word and change nothing in the layout.
+  mirrorIndents?: boolean;
+  adjustRightInd?: boolean;
+  snapToGrid?: boolean;
+  suppressAutoHyphens?: boolean;
+  kinsoku?: boolean;
+  overflowPunct?: boolean;
+  wordWrap?: boolean;
+  topLinePunct?: boolean;
+  autoSpaceDE?: boolean;
+  autoSpaceDN?: boolean;
+}
+
+/** What an entry of a table of contents or of a list of captions points at. */
+export interface TocEntryRef {
+  targetId: string;
+  level: number;
+  /** The list it belongs to, a key of `Document.tocs`. Absent = the table of contents. */
+  tocId?: string;
+  /** The target's list number, which the entry's text starts with. */
+  number?: string;
 }
 
 /** Resolved per-edge paragraph borders (OOXML w:pBdr). An omitted edge draws no
@@ -123,6 +208,10 @@ export interface Paragraph {
   revision: number;
   runs: Run[];
   style: ParaStyle;
+  /** The field it is the result of, a key of Document.fields. */
+  fieldId?: string | undefined;
+  /** The content controls it is in, outer to inner, keys of Document.sdts. */
+  sdtPath?: string[] | undefined;
 }
 
 export interface ImageBlock {
@@ -142,6 +231,16 @@ export interface ImageBlock {
   rotation?: number;
   /** 'block' (default): own line. 'square': floats per align, text wraps. */
   wrap?: "block" | "square";
+  /** Behind the text or in front of it, which doesn't make room for it. Not with `wrap`. */
+  anchor?: DrawingAnchor;
+  /** What is cut off each edge, as a fraction of the picture. */
+  crop?: { left: number; top: number; right: number; bottom: number };
+  /** The address of a picture that isn't in the document. */
+  externalSrc?: string;
+  /** The field it is the result of, a key of Document.fields. */
+  fieldId?: string | undefined;
+  /** The content controls it is in, outer to inner, keys of Document.sdts. */
+  sdtPath?: string[] | undefined;
 }
 
 /** A DrawingML preset shape drawn in the flow like an image, with an optional solid
@@ -207,6 +306,19 @@ export interface ShapeGroupChild {
   shape: ShapeBlock;
 }
 
+/** Where a drawing stands that is behind the text or in front of it. */
+export interface DrawingAnchor {
+  /** Behind the text, else in front of it. */
+  behind: boolean;
+  offsetXPx: number;
+  offsetYPx: number;
+  relFromH: "page" | "margin" | "column" | "leftMargin" | "rightMargin" | "character";
+  relFromV: "page" | "margin" | "paragraph" | "line" | "topMargin" | "bottomMargin";
+  decorative?: boolean;
+  /** What is higher covers what is lower. Default 0. */
+  z?: number;
+}
+
 export interface ShapeBlock {
   kind: "shape";
   id: string;
@@ -233,6 +345,12 @@ export interface ShapeBlock {
   rotation?: number;
   /** 'block' (default): own line. 'square': floats per align, text wraps beside. */
   wrap?: "block" | "square";
+  /** Behind the text or in front of it, which doesn't make room for it. Not with `wrap`. */
+  anchor?: DrawingAnchor | undefined;
+  /** The field it is the result of, a key of Document.fields. */
+  fieldId?: string | undefined;
+  /** The content controls it is in, outer to inner, keys of Document.sdts. */
+  sdtPath?: string[] | undefined;
 }
 
 export interface CellBorder {
@@ -246,6 +364,12 @@ export interface CellBorders {
   right?: CellBorder;
   bottom?: CellBorder;
   left?: CellBorder;
+}
+
+/** The borders of a table, with those between its cells. */
+export interface TableBorders extends CellBorders {
+  insideH?: CellBorder;
+  insideV?: CellBorder;
 }
 
 export interface CellMargin {
@@ -266,10 +390,29 @@ export interface TableCell {
   margin?: CellMargin;
   /** Preferred cell width (w:tcW); clamps content-derived min/max in autofit modes. */
   preferredWidth?: { px: number; type: "abs" | "pct" };
+  /** No fill, though the table or its style has one. */
+  shadingCleared?: boolean;
+  /** Absent = "top". */
+  vAlign?: "top" | "center" | "bottom";
+  /** Absent = "lrTb". */
+  textDirection?: "lrTb" | "tbRl" | "btLr" | "lrTbV" | "tbRlV" | "tbLrV";
+  noWrap?: boolean;
+  fitText?: boolean;
+  hideMark?: boolean;
+}
+
+export interface RowProps {
+  /** "atLeast" grows with the content, "exact" doesn't. */
+  height?: { value: number; rule: "atLeast" | "exact" };
+  /** Never split the row between two pages. */
+  cantSplit?: boolean;
+  /** Repeat the row at the top of every page the table goes on to. */
+  repeatHeader?: boolean;
 }
 
 export interface TableRow {
   cells: TableCell[];
+  props?: RowProps;
 }
 
 export interface TableCondOverrides {
@@ -291,10 +434,27 @@ export interface TableBlock {
   colFractions?: number[];
   /** Column sizing strategy (w:tblLayout + w:tblW). Absent = "fixed". */
   widthMode?: "fixed" | "autofitContents" | "autofitWindow";
+  /** Width of the whole table, in "fixed" mode. Absent = as wide as the text. */
+  preferredWidth?: { type: "pct" | "px"; value: number };
+  align?: "left" | "center" | "right";
+  indentPx?: number;
+  /** Columns from right to left. */
+  bidiVisual?: boolean;
+  overlap?: "never" | "overlap";
+  /** For people who can't see the table: its title and what it shows. */
+  caption?: string;
+  description?: string;
+  defaultBorders?: TableBorders;
+  defaultShading?: string;
+  defaultCellMargin?: CellMargin;
   /** Table-style reference (→ Document.tableStyles); effective cell formatting is baked. */
   styleId?: string | undefined;
   /** Which conditional bands of the referenced style are active (w:tblLook). */
   condOverrides?: TableCondOverrides;
+  /** The field it is the result of, a key of Document.fields. */
+  fieldId?: string | undefined;
+  /** The content controls it is in, outer to inner, keys of Document.sdts. */
+  sdtPath?: string[] | undefined;
 }
 
 // ── Math (MathML AST) — mirrors shared/src/model/math.ts ─────────────────────
@@ -394,6 +554,7 @@ export interface SectionProps {
   pageNumberFormat?: PageNumFmt;
   headerDistancePx?: number;
   footerDistancePx?: number;
+  lineNumbering?: LineNumbering;
   /** Header/footer block stories. {page}/{pages} tokens in run text are
    *  substituted per page at layout time. */
   header?: Block[];
@@ -402,6 +563,18 @@ export interface SectionProps {
   headerEven?: Block[];
   footerFirst?: Block[];
   footerEven?: Block[];
+}
+
+/** Line numbers in the margin (OOXML w:lnNumType). */
+export interface LineNumbering {
+  /** Show every Nth number. Default 1. */
+  countBy?: number;
+  /** The first line's number. Default 1. */
+  start?: number;
+  /** Default "newPage". */
+  restart?: "continuous" | "newPage" | "newSection";
+  /** Between the numbers and the text. */
+  distancePx?: number;
 }
 
 /** How a section begins: on the next page, on the next even or odd one, or right below the
@@ -477,7 +650,8 @@ export type IfOp = "=" | "<>" | "<" | ">" | "<=" | ">=";
  *  evaluator). TOC keeps its own path and is not here. */
 export type FieldSpec =
   | { type: "PAGE"; numFmt?: PageNumFmt }
-  | { type: "NUMPAGES"; numFmt?: PageNumFmt }
+  /** `ofSection`: those of its section only (SECTIONPAGES). */
+  | { type: "NUMPAGES"; numFmt?: PageNumFmt; ofSection?: true }
   | { type: "DATE"; format: string }
   | { type: "TIME"; format: string }
   | { type: "IF"; operandA: string; op: IfOp; operandB: string; trueRuns: Run[]; falseRuns: Run[] }
@@ -574,6 +748,12 @@ export interface Document {
   tableStyles?: Record<string, TableStyle>;
   /** Footnote bodies keyed by ref id. */
   footnotes?: Record<string, Paragraph[]>;
+  /** Endnote bodies keyed by ref id. */
+  endnotes?: Record<string, Paragraph[]>;
+  /** Fields keyed by id; the runs and blocks of their results have it as `fieldId`. */
+  fields?: Record<string, FieldDef>;
+  /** Distance of the tab stops after a paragraph's own, px. Absent = 48. */
+  defaultTabStopPx?: number;
   /** Content-control properties keyed by sdt id (runs/blocks carry membership via sdtPath). */
   sdts?: Record<string, SdtProps>;
   /** Bookmark name → character range. */

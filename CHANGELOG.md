@@ -139,6 +139,9 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
   were written 15.9 cm wide, so they ran off the page or stayed too narrow. Their cells have the same padding, too. A table from
   a Word file keeps its widths to the twip, and after dragging a column Word shows it where it was put.
 - A cross-reference keeps the look of the text around it when Word updates it. It took the size of the caption or heading.
+- The published types have everything that the builder can do, such as `tableOfContents()`, `listDefinition()`, `field()`,
+  options of rows, and `listCleared` and the other properties of the model that they left out. `shapeGroup()` right after a
+  paragraph no longer throws.
 - After a click on a heading, page, object or bookmark in the navigator, what you type goes there. It went nowhere until
   you had clicked into the text, or into the navigator's filter.
 - A heading whose number was taken off doesn't get it back when the `.docx` is opened again. In the builder,
