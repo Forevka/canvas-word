@@ -160,6 +160,10 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
   characters are taken out of them. Many comments at once no longer load the document once for each.
 - Server: a reply to a comment that somebody had just deleted was confirmed and then lost, as were a new text for it and
   resolving it. They are answered with 409 now, and the editor gives people back what they wrote.
+- Server: a change with many thousands of steps, thousands of comments without an edit in between, or a comment made on a
+  very old version made the document slow to open for everybody, and more than some 125,000 steps in one change kept its
+  comments from loading at all. Snapshots are also written after 2,000 steps, and a comment that comes late is stored
+  where its text is by then. If that text is gone, the answer is 409.
 - Word no longer drops the bookmarks of a table of contents, whose page numbers became "Error! Bookmark not defined."
   when it updated them, as on export to PDF. Contents that come after their headings have bookmarks at all.
 - A list set in a paragraph style is written to `.docx`.
