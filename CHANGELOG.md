@@ -75,7 +75,9 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
 - **Server: webhooks reach a receiver that was away.** One that fails is tried six times within about 13 minutes instead
   of three times within three seconds, also after a restart of the server. `Retry-After` is honoured, and a 4xx other
   than 408 and 429 is final. The log of deliveries says when the next try is (`retryAt`). If your `.env` has
-  `WEBHOOK_MAX_ATTEMPTS=3` from the example, remove it. See [the server's README](backend/README.md#webhooks).
+  `WEBHOOK_MAX_ATTEMPTS=3` from the example, remove it. Customers whose receivers don't answer don't hold up others, and
+  nothing is tried again for a deleted document. `mayDeliver` lets your code hold back the webhooks of a customer.
+  See [the server's README](backend/README.md#webhooks).
 - [AUTH.md](docs/AUTH.md#guests) says how to let in guests without an account.
 - **Server: readers who see only the present.** The token claims `history: false` and `comments: false` (also for
   `authorize` and `restrict`) close removed text, versions and activity, and the comments. Until now everybody who may
@@ -110,7 +112,7 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
 - Server: people who can only read or comment aren't added to the list of users any more.
 - Server, for your own code: a `ChangeStore` of your own needs `getBrief`, `getDocumentInfo`, `setWebhookEvents`,
   `openReviewBatch`, `claimReviewBatches`, `updateDelivery` and `claimRetries`, `recordDelivery` takes `retryInMs`, and
-  `getReviewSnapshot` takes a version. `WebhookDispatcher.onReviewOp` takes the whole envelope, and `close` returns a
+  `getReviewSnapshot` takes a version. `getBrief` says when a document was `created`. `WebhookDispatcher.onReviewOp` takes the whole envelope, and `close` returns a
   promise.
 
 ### Fixed
@@ -151,6 +153,8 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
 - Server: exporting a document with thousands of suggestions held up everybody else. Accepting and rejecting them
   happens in the separate processes now. Titles and version names with a NUL character were answered with 500; control
   characters are taken out of them. Many comments at once no longer load the document once for each.
+- Server: a reply to a comment that somebody had just deleted was confirmed and then lost, as were a new text for it and
+  resolving it. They are answered with 409 now, and the editor gives people back what they wrote.
 - Word no longer drops the bookmarks of a table of contents, whose page numbers became "Error! Bookmark not defined."
   when it updated them, as on export to PDF. Contents that come after their headings have bookmarks at all.
 - A list set in a paragraph style is written to `.docx`.

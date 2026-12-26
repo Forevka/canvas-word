@@ -477,6 +477,23 @@ describe("being offline", () => {
     expect(a.sync.status()).toEqual({ state: "online", pending: 0 });
   }, 20_000);
 
+  it("a reply to a comment that was deleted meanwhile comes back to its author", async () => {
+    const s = new Session(new MemoryChangeStore());
+    await s.start();
+    const [a, b] = [await s.join(), await s.join()];
+    await s.settle();
+    a.comment({ type: "addThread", t: { id: "t1", status: "open", anchor: { start: { blockId: "a", offset: 0 }, end: { blockId: "a", offset: 3 } }, comments: [] } });
+    await s.settle();
+    (a.sync as unknown as { ws: FlakySocket }).ws.kill();
+    b.comment({ type: "removeThread", id: "t1" });
+    await expect.poll(async () => (await s.store.getReviewOps(s.docId)).length).toBe(2);
+    a.comment({ type: "addComment", threadId: "t1", c: { id: "c1", author: { id: "ann", firstName: "Ann", lastName: "" }, body: [{ text: "Wait", style: S }], createdAt: 1 } });
+    await s.settle();
+    expect(a.refused).toEqual(["409 This comment was deleted."]);
+    expect([a.review.threads, b.review.threads]).toEqual([[], []]);
+    expect(a.sync.status()).toEqual({ state: "online", pending: 0 });
+  }, 20_000);
+
   it("a comment made while someone was away is there when they return", async () => {
     const s = new Session(new MemoryChangeStore());
     await s.start();

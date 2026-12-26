@@ -36,7 +36,7 @@ function validate(change: Change): void {
 }
 
 export class Documents {
-  /** The last queued work per document. */
+  /** The last queued work per document, for its changes and for its comments. */
   private readonly queues = new Map<string, Promise<unknown>>();
 
   constructor(
@@ -72,8 +72,13 @@ export class Documents {
   }
 
   /** Store an op on a comment or suggestion, and tell the room (except the sender, who has
-   *  it) and the webhooks. One that was stored before is not told again. */
-  async review(docId: string, p: Principal, env: ReviewOpEnvelope, sender?: WebSocket): Promise<void> {
+   *  it) and the webhooks. One that was stored before is not told again. One at a time, so
+   *  that nobody replies to a thread that is just being deleted. */
+  review(docId: string, p: Principal, env: ReviewOpEnvelope, sender?: WebSocket): Promise<void> {
+    return this.inOrder(`${docId} review`, () => this.reviewNow(docId, p, env, sender));
+  }
+
+  private async reviewNow(docId: string, p: Principal, env: ReviewOpEnvelope, sender?: WebSocket): Promise<void> {
     const store = this.store.scoped(p.namespace);
     const checked = await authoriseReviewOp(store, docId, p, env);
     const review = checked.id ? checked : { ...checked, id: randomUUID() }; // events refer to it
@@ -87,12 +92,12 @@ export class Documents {
 
   /** Run work on one document at a time. Without this, two changes stored one after
    *  the other could be broadcast the other way round. */
-  private inOrder<T>(docId: string, work: () => Promise<T>): Promise<T> {
-    const run = (this.queues.get(docId) ?? Promise.resolve()).then(work, work);
+  private inOrder<T>(key: string, work: () => Promise<T>): Promise<T> {
+    const run = (this.queues.get(key) ?? Promise.resolve()).then(work, work);
     const settled = run.catch(() => undefined).finally(() => {
-      if (this.queues.get(docId) === settled) this.queues.delete(docId);
+      if (this.queues.get(key) === settled) this.queues.delete(key);
     });
-    this.queues.set(docId, settled);
+    this.queues.set(key, settled);
     return run;
   }
 
