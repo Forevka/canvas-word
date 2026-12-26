@@ -100,7 +100,7 @@ a client that sends none is taken to speak version 1.
 
 | Version | New in it |
 | --- | --- |
-| 2 | The operations `setWordGoal`, `setTocList`, `setWatermark`, `setSource` and `setCitationSettings`. A `setBookmark` is rewritten for edits that came first, as positions are; when a paragraph is split as somebody gives it a section break, that stays with the second half only. |
+| 2 | The operations `setWordGoal`, `setTocList`, `setWatermark`, `setSource`, `setCitationSettings`, `setStyle` and `setDefaultStyle`. A `setBookmark` is rewritten for edits that came first, as positions are; when a paragraph is split as somebody gives it a section break, that stays with the second half only. Text without a `style` that is inserted at the edge of a `setRuns` with a `range` gets the style it would have had after it. |
 
 - **Servers support older clients.** People keep a tab open for days, and embedders update
   the editor when it suits them. A server refuses a client only below its
@@ -111,6 +111,9 @@ a client that sends none is taken to speak version 1.
 - **What an operation does to something new needs a new operation.** An older peer leaves an
   operation that it doesn't know, but carries out one that it knows without looking at new
   fields. Stored documents and logs keep both for good.
+- **Styles go one at a time** in version 2. An editor of version 1 sends all that it knows
+  with `setStylesheet`, and doesn't know those that came by `setStyle`: when somebody makes or
+  changes a style there, they are gone. The text keeps its look.
 - **Update the server first,** then the editor. An editor that finds an older server in
   `ready` must not send it anything that version doesn't know.
 

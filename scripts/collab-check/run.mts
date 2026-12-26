@@ -665,8 +665,8 @@ try {
     const seen = (await events(ada)).filter((e) => e.event === "authError");
     assert.deepEqual(seen, []);
     const states = (await events(ada)).filter((e) => e.event === "connectionChanged").map((e) => e.state);
-    // Two planned restarts: a lapse would show as more reconnects.
-    assert.equal(states.filter((s, i) => s === "reconnecting" && states[i - 1] !== "reconnecting" && states[i - 1] !== "offline").length, 2);
+    // Three planned restarts: a lapse would show as more reconnects.
+    assert.equal(states.filter((s, i) => s === "reconnecting" && states[i - 1] !== "reconnecting" && states[i - 1] !== "offline").length, 3);
   });
 
   assert.deepEqual(errors, []);
