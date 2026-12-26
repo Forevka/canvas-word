@@ -364,7 +364,7 @@ describe("a database that can be read but not written", () => {
     const log: Change[] = [];
     const reviews: string[] = [];
     const sockets = new Set<Socket>();
-    const it = { log, reviews, down: true, refuse: false, tries: [] as number[] };
+    const it = { log, reviews, down: true, closed: false, refuse: false, tries: [] as number[] };
     const all = (m: object): void => sockets.forEach((s) => s.say(m));
     class Socket {
       static OPEN = 1;
@@ -380,6 +380,7 @@ describe("a database that can be read but not written", () => {
       }
       send(data: string): void {
         const m = JSON.parse(data) as { type: string; change: Change; review: { id: string } };
+        if (m.type === "hello" && it.closed) return this.close();
         if (m.type === "hello") {
           sockets.add(this);
           this.say({ type: "ready", protocol: 2, role: "write", head: log.length });
@@ -448,6 +449,24 @@ describe("a database that can be read but not written", () => {
     }
     expect(server.reviews).toHaveLength(1);
     ann.sync.destroy();
+  });
+
+  it("then not even that: after minutes it is long, though the edit was sent once", async () => {
+    const server = room();
+    const ann = person(server);
+    await vi.advanceTimersByTimeAsync(100);
+    ann.write("a");
+    await vi.advanceTimersByTimeAsync(100);
+    server.closed = true;
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(ann.sync.status()).toMatchObject({ pending: 1, unsaved: "briefly" });
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(server.tries).toHaveLength(1);
+    expect(ann.sync.status()).toEqual({ state: "offline", pending: 1, unsaved: "long" });
+    server.closed = server.down = false;
+    await vi.advanceTimersByTimeAsync(31_000);
+    expect(ann.sync.status()).toEqual({ state: "online", pending: 0 });
+    expect(ann.said.at(-1)).toEqual({ state: "online", pending: 0 }); // which takes the message away
   });
 
   it("gives up on what is itself refused, also after many tries", async () => {

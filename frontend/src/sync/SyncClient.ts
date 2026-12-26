@@ -79,7 +79,7 @@ export interface ConnectionStatus {
   state: ConnectionState;
   /** Edits and comments the server has not confirmed yet. */
   pending: number;
-  /** The server lets us in but fails to store what we send: since a moment ago, or for
+  /** The server failed to store what we sent: a moment ago, or that has gone on for
    *  minutes. It is sent again until that works. */
   unsaved?: "briefly" | "long" | undefined;
 }
@@ -172,7 +172,7 @@ const OFFLINE_AFTER = 4;
 const ACK_TIMEOUT_MS = 15_000;
 /** The same for a server that doesn't let us in, and doesn't refuse either. */
 const READY_TIMEOUT_MS = 30_000;
-/** Failed tries to store something before it has been "long": some three minutes. */
+/** Failed tries before something has been unsaved for "long": some three minutes. */
 const LONG_UNSAVED = 12;
 /** Before version 2 a server also said that it failed when it was the edit that can't be
  *  stored. There it is taken for refused after this many tries, which take half an hour. */
@@ -263,7 +263,8 @@ export class SyncClient {
     return {
       state: this.state,
       pending: this.edits[0] + this.edits[1] + this.outboundReview.size,
-      ...(tries > 0 ? { unsaved: tries < LONG_UNSAVED ? "briefly" : "long" } : {}),
+      // Later it may not even let us in, so the tries to connect count as well.
+      ...(tries > 0 ? { unsaved: Math.max(tries, this.attempts) < LONG_UNSAVED ? "briefly" : "long" } : {}),
     };
   }
 
