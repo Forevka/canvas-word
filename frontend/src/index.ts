@@ -13,7 +13,7 @@ import type { ResolvedBehavior, ResolvedTheme } from "./config";
 import { INDENT_STEP_PX, ZOOM_STEP } from "./uiConstants";
 import { soundDocument, soundReview, adoptDocument, applyEdit, canCite, completeOp, definitionOps, onlyOnce, shareStyles, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op, mapPositionThrough, renumberedNotes, withNotes } from "@cw/shared";
 import { bandParagraphIds, partMarks, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, headingLevels, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
-import { displayDocument, isBibliography, isDerivedField, isHiddenBookmark, isHostField, itemsOf, sourcesOf, type BibliographyData } from "@cw/shared";
+import { isBibliography, isDerivedField, isHiddenBookmark, isHostField, itemsOf, sourcesOf, type BibliographyData } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
 import { createLayoutEngine, rowMargins, type LayoutEngine } from "./layout/engine";
 import {
@@ -56,7 +56,7 @@ import { createObjectFrame } from "./input/objectController";
 import { bandRegionRect, createBandHoverController } from "./input/bandHoverController";
 import { clipOf, createImeProxy, type Clip } from "./input/imeProxy";
 import { createKeymapHandler, inField, type StyleKey } from "./input/keymap";
-import { rangeToClipboard, tableRectToClipboard, type DocFragment } from "./input/clipboard";
+import { copyCells, copyRange, type DocFragment } from "./input/clipboard";
 import { parsePasted, type Pasted } from "./input/pasteHtml";
 import { storeImage, storePasted } from "./input/pasteImages";
 import { insertPasted, pastedImages, plainLines, plainTable } from "./editor/paste";
@@ -3023,7 +3023,7 @@ export function createEditor(
     getDoc: () => doc,
     getSelection: () => selection,
     setSelection,
-    getCellSelection: () => cellSelection,
+    getClipboard: () => clipboardPayload(),
     setCellSelection,
     clientToPage: (x, y) => paint.clientToPage(x, y),
     getGridSpacing: () => paint.getGridSpacing(),
@@ -3210,19 +3210,11 @@ export function createEditor(
   // serializes as an HTML table + tab-separated text; otherwise the text range.
   const clipboardPayload = (): { html: string; text: string } | null => {
     if (cellSelection) {
-      const { doc: shown } = displayDocument(doc);
-      const found = findTableById(shown, cellSelection.tableId);
-      if (!found) return null;
-      return tableRectToClipboard(found.table, {
-        r0: cellSelection.anchor.row,
-        c0: cellSelection.anchor.col,
-        r1: cellSelection.focus.row,
-        c1: cellSelection.focus.col,
-      }, shown);
+      const { tableId, anchor: a, focus: f } = cellSelection;
+      return copyCells(doc, review, tableId, { r0: a.row, c0: a.col, r1: f.row, c1: f.col });
     }
     const o = orderedSelection();
-    if (!o) return null;
-    return rangeToClipboard(doc, paragraphsOf(doc), o[0], o[1]);
+    return o && copyRange(doc, review, o[0], o[1]);
   };
 
   const copySelection = async (): Promise<void> => {

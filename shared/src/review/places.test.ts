@@ -4,7 +4,8 @@ import type { Op } from "../model/ops";
 import { textOfRuns } from "../model/text";
 import { applyEdit, mappersOn } from "../replay";
 import { mappersOf, transformOps } from "../transform";
-import type { CommentThread } from "./model";
+import { soundReview } from "../sound";
+import { emptyReview, type CommentThread } from "./model";
 import { mapThread } from "./places";
 
 const p = (id: string, text: string): Paragraph => ({ kind: "paragraph", id, revision: 0, runs: [{ text, style: {} }], style: {} }) as unknown as Paragraph;
@@ -122,5 +123,17 @@ describe("a bookmark on text that is deleted", () => {
     const { doc, undo } = run(start(), [cut("b", 0, 6)], RANGES[0]![0]);
     const [made] = transformOps([{ type: "setBookmark", name: "mark", range }], [cut("b", 0, 6)], "right");
     expect(mappersOn(doc, [made!, ...undo]).doc.bookmarks!.mark).toEqual(range);
+  });
+});
+
+describe("a thread from outside", () => {
+  it.each([null, 7, [], { start: 7 }, { start: [null, {}, { block: "b" }] }, { start: [{ block: "b", offset: -5, near: "x" }] },
+    { end: [{ block: "b", cut: {}, offset: 1e300, near: [1e9, 0, -1, 0] }] }, { start: [{ block: "b", offset: 1e300, near: [2, 1, 2, 1] }] }])("may say anything of its lost places: %j", (lost) => {
+    const layer = soundReview({ ...emptyReview("d"), threads: [{ ...thread(["b", 0], ["b", 0]), lost } as unknown as CommentThread] });
+    const { t } = run(start(), [{ type: "removeBlock", blockId: "b" }, { type: "insertBlock", index: 1, block: p("b", "ghijkl") }], layer.threads[0]!);
+    for (const { blockId, offset } of [t.anchor.start, t.anchor.end]) {
+      expect(["a", "b", "c"]).toContain(blockId);
+      expect(offset >= 0 && offset <= 6).toBe(true);
+    }
   });
 });
