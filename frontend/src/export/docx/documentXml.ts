@@ -44,6 +44,8 @@ export interface ExportBookmarkMark {
   name?: string;
   kind: "start" | "end";
   offset: number;
+  /** It starts and ends at the same place. */
+  point?: boolean;
 }
 
 export interface PartCtx {
@@ -88,6 +90,10 @@ export interface PartCtx {
   /** The document's preserved `TOC` field instruction, re-emitted verbatim (and its
    *  switches honored). Absent → a sensible default ` TOC \o "1-3" \h \z \u `. */
   tocInstruction?: string;
+  /** The other lists, by the `tocId` of their entries. */
+  tocs?: Record<string, { instruction: string }>;
+  /** The styles of captions: what stands before one stays on its page. */
+  captionStyles?: ReadonlySet<string>;
   /** Custom (non-built-in) fields keyed by id — a contiguous run of body blocks
    *  sharing a `fieldId` is re-emitted as the field's complex region (begin /
    *  instrText / separate … end), wrapping the result blocks. */
@@ -380,9 +386,11 @@ function paragraphXml(p: Paragraph, ctx: PartCtx): string {
     const post = marks.filter((m) => m.kind === "end").map(bookmarkEl).join("");
     return pre + el("w:p", pAttrs, pPr + runsXml(runs, ctx)) + post;
   }
-  // Offset-aware: emit each run, inserting markers at run boundaries (ends before
-  // starts at a shared offset so a point bookmark nests correctly).
-  const sorted = [...marks].sort((a, b) => a.offset - b.offset || (a.kind === "end" ? -1 : 1));
+  // Offset-aware: emit each run, inserting markers at run boundaries. At a shared offset
+  // what began earlier ends first, and a point bookmark ends last: Word drops one that
+  // ends before it starts.
+  const rank = (m: ExportBookmarkMark): number => (m.kind === "start" ? 1 : m.point ? 2 : 0);
+  const sorted = [...marks].sort((a, b) => a.offset - b.offset || rank(a) - rank(b));
   let body = pPr;
   let cum = 0;
   let mi = 0;
@@ -800,7 +808,8 @@ function emitLeafBlocks(blocks: Block[], ctx: PartCtx): string {
     const b = blocks[i]!;
     if (isTocEntry(b)) {
       const group: Paragraph[] = [];
-      while (i < blocks.length && isTocEntry(blocks[i]!)) group.push(blocks[i++] as Paragraph);
+      const { tocId } = b.style.tocEntry!;
+      while (i < blocks.length && isTocEntry(blocks[i]!) && (blocks[i] as Paragraph).style.tocEntry!.tocId === tocId) group.push(blocks[i++] as Paragraph);
       i--;
       parts.push(tocFieldXml(group, ctx));
     } else if (b.fieldId && ctx.fields?.[b.fieldId]) {
@@ -810,10 +819,25 @@ function emitLeafBlocks(blocks: Block[], ctx: PartCtx): string {
       i--;
       parts.push(fieldRegionXml(group, ctx));
     } else {
-      parts.push(blockXml(b, ctx));
+      const next = blocks[i + 1];
+      const captioned = next?.kind === "paragraph" && next.style.namedStyle !== undefined && !!ctx.captionStyles?.has(next.style.namedStyle);
+      parts.push(captioned ? keptWithNextXml(b, ctx) : blockXml(b, ctx));
     }
   }
   return parts.join("");
+}
+
+/** What a caption follows. The layout keeps the two together by itself; Word has to be told. */
+function keptWithNextXml(b: Block, ctx: PartCtx): string {
+  if (b.kind === "paragraph") return blockXml(b, ctx);
+  if (b.kind === "table") {
+    const keep = (c: Block): Block => (c.kind === "paragraph" ? { ...c, style: { ...c.style, keepWithNext: true } } : c);
+    const rows = b.rows.map((r, i) => (i < b.rows.length - 1 ? r : { ...r, cells: r.cells.map((c) => ({ ...c, blocks: c.blocks.map(keep) })) }));
+    return tableXml({ ...b, rows }, ctx);
+  }
+  const xml = blockXml(b, ctx);
+  if (xml.startsWith("<w:p><w:pPr>")) return xml.replace("<w:pPr>", `<w:pPr>${el("w:keepNext")}`);
+  return xml.startsWith("<w:p>") ? xml.replace("<w:p>", `<w:p>${el("w:pPr", undefined, el("w:keepNext"))}`) : xml;
 }
 
 // ---------------------------------------------------------------------------
@@ -850,9 +874,11 @@ const isTocEntry = (b: Block): b is Paragraph => b.kind === "paragraph" && !!b.s
  *  entries as hyperlinks) and `\n` (omit page numbers for levels). Headings get a
  *  bookmark (synthesized if needed) so the PAGEREF resolves. */
 function tocFieldXml(entries: Paragraph[], ctx: PartCtx): string {
-  const instr = ctx.tocInstruction ?? ' TOC \\o "1-3" \\h \\z \\u ';
+  const { tocId } = entries[0]!.style.tocEntry!;
+  const own = tocId !== undefined ? ctx.tocs?.[tocId]?.instruction : ctx.tocInstruction;
+  const instr = own ?? ' TOC \\o "1-3" \\h \\z \\u ';
   const sw = parseTocInstruction(instr);
-  const hyperlink = sw.hyperlinks || ctx.tocInstruction === undefined; // default TOC is \h
+  const hyperlink = sw.hyperlinks || own === undefined; // default TOC is \h
   return entries
     .map((p, i) => {
       const rPr = p.runs[0] ? rPrXml(p.runs[0].style) : "";

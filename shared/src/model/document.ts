@@ -302,7 +302,7 @@ export interface ParaStyle {
   /** Table-of-contents entry pointing at a heading paragraph. The page number
    *  is PAINT-ONLY (engine post-pass) so it can never go stale; Ctrl+click
    *  jumps to the target. `| undefined` so regeneration can clear it. */
-  tocEntry?: { targetId: string; level: number } | undefined;
+  tocEntry?: TocEntryRef | undefined;
   /** Explicit tab stops (docx w:tabs), sorted by `posPx`. A `\t` in run text
    *  advances to the next stop past the current x; past the last explicit stop
    *  (or with none) the layout falls back to a fixed default interval. */
@@ -946,6 +946,16 @@ export interface CustomBlock {
 
 export type Block = Paragraph | ImageBlock | TableBlock | EquationBlock | CustomBlock | ShapeBlock;
 
+/** What a line of a table of contents or of a list of captions points at. */
+export interface TocEntryRef {
+  targetId: string;
+  level: number;
+  /** The list it belongs to, a key of `Document.tocs`. Absent = the table of contents. */
+  tocId?: string;
+  /** The target's list number, which the entry's text starts with. Shown as it is now. */
+  number?: string;
+}
+
 /** OOXML page-number / list format (the field `\* <fmt>` switch). */
 export type PageNumFmt = "arabic" | "roman" | "Roman" | "alpha" | "Alpha";
 /** IF comparison operators. */
@@ -963,10 +973,23 @@ export type FieldSpec =
   | { type: "IF"; operandA: string; op: IfOp; operandB: string; trueRuns: Run[]; falseRuns: Run[] }
   /** A cross-reference to a bookmark: REF shows the bookmarked text, PAGEREF its
    *  page number. `bookmark` is the target name (also a `#`-anchor link target). */
-  | { type: "REF"; bookmark: string }
+  | { type: "REF"; bookmark: string; show?: RefShow }
   | { type: "PAGEREF"; bookmark: string }
+  /** The number of a caption: one more than the last with the same `label`. `resetLevel`
+   *  starts again after each heading of that level, `start` at that number; `repeat`
+   *  gives the last number again. See references.ts for how these get their text. */
+  | { type: "SEQ"; label: string; numFmt?: PageNumFmt; resetLevel?: number; start?: number; repeat?: true }
+  /** The last heading of a level before here: its text, or with `number` its number. */
+  | { type: "STYLEREF"; level: number; number?: true }
+  /** The number of the footnote or endnote whose reference the bookmark spans. */
+  | { type: "NOTEREF"; bookmark: string; superscript?: true }
   /** What a letter says to each recipient: the column `name` of the list of recipients. */
   | { type: "MERGEFIELD"; name: string };
+
+/** What a REF shows of its target: the text (default), its list number ("number" as it
+ *  stands, "fullNumber" with the numbers above it, "relativeNumber" with those that differ
+ *  from here), or whether it is above or below. */
+export type RefShow = "number" | "fullNumber" | "relativeNumber" | "position";
 
 /** A generic OOXML field tracked in the model: its verbatim instruction plus a
  *  classification. CUSTOM (host-resolvable) fields and the BUILT-IN fields the
@@ -1180,6 +1203,10 @@ export interface Document {
    *  when there's no TOC field, or when the TOC already has entries (then the
    *  existing tocEntry blocks mark the location). */
   tocAnchorBlockId?: string;
+  /** Further lists besides the table of contents, such as a list of figures, by the
+   *  `tocId` of their entries. Each has an entry at least: one with nothing to list has
+   *  a paragraph that says so, whose `targetId` is "". */
+  tocs?: Record<string, { instruction: string }>;
   /** Generic custom fields keyed by id (blocks carry the membership via
    *  `fieldId`). Populated on import for non-built-in fields; export re-emits each
    *  region as a real complex field; the editor refreshes it via `resolveField`.
@@ -1204,4 +1231,6 @@ export interface Document {
 export interface BookmarkRange {
   start: DocPosition;
   end: DocPosition;
+  /** All of the paragraph `start` is in, whatever its text becomes. Both offsets are 0. */
+  whole?: true;
 }

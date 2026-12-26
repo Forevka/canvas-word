@@ -12,7 +12,7 @@ export interface FieldConstructorOptions {
   /** The owning editor's surface manager. */
   surfaces: SurfaceManager;
   /** Pre-fill for editing an existing field; omit to insert a new one. */
-  initial?: FieldSpec;
+  initial?: ConstructedSpec;
   /** Bookmark names in the document — the targets a REF/PAGEREF can point at. When
    *  empty, the cross-reference types are offered but explain that none exist yet. */
   bookmarks?: string[];
@@ -32,7 +32,9 @@ export interface FieldConstructorHandle {
   close(): void;
 }
 
-type FieldType = FieldSpec["type"];
+/** Captions and what refers to them have dialogs of their own (referenceDialogs.ts). */
+export type ConstructedSpec = Exclude<FieldSpec, { type: "SEQ" | "STYLEREF" | "NOTEREF" }>;
+type FieldType = ConstructedSpec["type"];
 
 const TYPES: { value: FieldType; label: string }[] = [
   { value: "PAGE", label: "Page number (PAGE)" },
@@ -135,9 +137,9 @@ export function showFieldConstructor(opts: FieldConstructorOptions): FieldConstr
   right.append(prevTitle, prev, note);
 
   // --- per-type form builders. Each returns a readSpec() closure. -------------
-  let readSpec: () => FieldSpec = () => ({ type: "PAGE", numFmt: "arabic" });
+  let readSpec: () => ConstructedSpec = () => ({ type: "PAGE", numFmt: "arabic" });
 
-  const numFmtForm = (type: "PAGE" | "NUMPAGES"): (() => FieldSpec) => {
+  const numFmtForm = (type: "PAGE" | "NUMPAGES"): (() => ConstructedSpec) => {
     const sel = el("select");
     for (const f of NUM_FMTS) sel.append(option(f.value, f.label));
     const init = opts.initial;
@@ -147,7 +149,7 @@ export function showFieldConstructor(opts: FieldConstructorOptions): FieldConstr
     return () => ({ type, numFmt: sel.value as PageNumFmt });
   };
 
-  const dateForm = (type: "DATE" | "TIME"): (() => FieldSpec) => {
+  const dateForm = (type: "DATE" | "TIME"): (() => ConstructedSpec) => {
     const input = el("input");
     input.type = "text";
     const init = opts.initial;
@@ -164,7 +166,7 @@ export function showFieldConstructor(opts: FieldConstructorOptions): FieldConstr
     return () => ({ type, format: input.value });
   };
 
-  const ifForm = (): (() => FieldSpec) => {
+  const ifForm = (): (() => ConstructedSpec) => {
     const a = el("input"); a.type = "text"; a.placeholder = "e.g. 1";
     const opSel = el("select");
     for (const o of IF_OPS) opSel.append(option(o, o));
@@ -188,7 +190,7 @@ export function showFieldConstructor(opts: FieldConstructorOptions): FieldConstr
     });
   };
 
-  const refForm = (type: "REF" | "PAGEREF"): (() => FieldSpec) => {
+  const refForm = (type: "REF" | "PAGEREF"): (() => ConstructedSpec) => {
     const bookmarks = opts.bookmarks ?? [];
     const sel = el("select");
     for (const b of bookmarks) sel.append(option(b, b));
@@ -227,7 +229,7 @@ export function showFieldConstructor(opts: FieldConstructorOptions): FieldConstr
 
   // The field result as styled runs. PAGE/NUMPAGES use sample values (the dialog
   // has no pagination context); DATE/TIME/IF are materialized from the spec.
-  const resultRuns = (spec: FieldSpec): Run[] => {
+  const resultRuns = (spec: ConstructedSpec): Run[] => {
     switch (spec.type) {
       case "PAGE":
         return [{ text: "1", style: { ...opts.baseStyle } }];

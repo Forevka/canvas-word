@@ -106,6 +106,10 @@ export const ICONS = {
   pageSetup: svg(
     `<rect x="3" y="2" width="10" height="12" rx="1"/><path d="M3 5h10"/><path d="M5.5 8h5M5.5 10.5h5"/>`,
   ),
+  caption: svg(`<rect x="2.5" y="2" width="11" height="7.5" rx="1"/><path d="m4 8 2.5-2.5L8.5 7.5l1.5-1.5L12 8"/><path d="M4 12h2M8 12h4.5"/>`),
+  captionList: svg(`<rect x="2" y="2.5" width="3.5" height="3" rx=".5"/><rect x="2" y="10" width="3.5" height="3" rx=".5"/><path d="M7.5 4h4M13.5 4h.2M7.5 11.5h4M13.5 11.5h.2"/>`),
+  crossReference: svg(`<path d="M9.5 2H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V8"/><path d="M8 8.5 13.5 3M10.5 2.5h3.2v3.2"/>`),
+  numberHeadings: svg(`<path d="M2.2 4 3.4 3v4M7 5h7M4 10.2 5.2 9.2v4M7.6 13.2h.1M9.2 10l1.2-.8v4M12.5 11.5H14"/>`),
   tocRefresh: svg(
     `<path d="M13 8a5 5 0 1 1-1.6-3.7"/><path d="M13 2.2V5h-2.8"/>`,
   ),

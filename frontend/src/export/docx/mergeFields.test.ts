@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
-import { combineLetters, DEFAULT_CHAR_STYLE, fillDocument, mergeFieldsOf, textOfRuns, type Block, type Document, type Paragraph } from "@cw/shared";
+import { combineLetters, compareDocuments, DEFAULT_CHAR_STYLE, fillDocument, mergeFieldsOf, resolveReferences, textOfRuns, type Block, type Document, type Paragraph } from "@cw/shared";
 import { DocumentBuilder } from "../../builder";
 import { runImport } from "../../import/docx/pipeline";
 import { createLayoutEngine } from "../../layout/engine";
@@ -70,6 +70,39 @@ describe("merge fields in a .docx", () => {
     expect(mergeFieldsOf(doc)).toEqual({ names: ["Town", "Post code", "Company"], composed: true });
     expect(texts(fillDocument(doc, ["town", "post_code"], ["Bergen", "5003"]).blocks)).toEqual(["A Bergen", "5003", "away", "«GreetingLine»", "by post"]);
     expect(part(writeDocx(doc).bytes, "document.xml")).toContain(" GREETINGLINE \\l 1033 ");
+  });
+});
+
+describe("merge fields beside captions and cross-references", () => {
+  const offer = (...more: string[]): Document => {
+    const b = DocumentBuilder.create();
+    b.paragraph("Dear ").mergeField("Name").text(", see ").crossReference("sales").text(".");
+    for (const text of more) b.caption("Figure", text);
+    return b.caption("Figure", "Sales", { bookmark: "sales" }).paragraph("For ").mergeField("Name").build();
+  };
+  const reads = (doc: Document): string[] => texts(resolveReferences(doc).doc.blocks);
+  const own = (name: string): string[] => [`Dear ${name}, see Figure 2.`, "Figure 1: Costs", "Figure 2: Sales", `For ${name}`];
+
+  it("are both fields in the file and after it", () => {
+    const doc = offer("Costs");
+    expect(reads(doc)).toEqual(own("«Name»"));
+    const back = runImport(writeDocx(doc).bytes).doc;
+    expect(reads(back)).toEqual(own("«Name»"));
+    expect(Object.values(back.fields!).map((f) => f.spec?.type).sort()).toEqual(["MERGEFIELD", "MERGEFIELD", "REF", "SEQ", "SEQ"]);
+  });
+
+  it("number each letter from the start, also in Word", () => {
+    const all = combineLetters(["Ada", "Ben"].map((name, n) => fillDocument(offer("Costs"), ["Name"], [name], n)))!;
+    const { bytes } = writeDocx(all);
+    expect(reads(runImport(bytes).doc)).toEqual([...own("Ada"), ...own("Ben")]);
+    expect(part(bytes, "document.xml").match(/ SEQ Figure [^<]*\\r 1 /g)).toHaveLength(1);
+  });
+
+  it("aren't differences when only a number moved", () => {
+    const [before, after] = [offer(), offer("Costs")].map((d) => runImport(writeDocx(d).bytes).doc) as [Document, Document];
+    const { doc, changes } = compareDocuments(before, after);
+    expect(changes.map((c) => [c.kind, c.before, c.after])).toEqual([["insert", "", "Figure 1: Costs"]]);
+    expect(reads(runImport(writeDocx(doc).bytes).doc)).toEqual(own("«Name»"));
   });
 });
 

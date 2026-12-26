@@ -90,12 +90,18 @@ async function check(a: Document, b: Document): Promise<{ xml: (part: string) =>
     const [settled, wanted] = [read(settle(bytes, how)), read((await runExport(plain, "docx", IMAGES)).bytes)];
     const left = compareDocuments(wanted, settled, { imageKeys: { ...looked(wanted), ...looked(settled) } }).changes.filter((c: CompareChange) => c.kind !== "other" && c.after !== "☒"); // a check box has its own font
     expect({ how, left }).toEqual({ how, left: [] });
-    expect(texts(settled.blocks)).toEqual(texts(wanted.blocks));
+    expect(ownTexts(settled)).toEqual(ownTexts(wanted));
   }
   const parts = unzipSync(bytes);
   for (const name of Object.keys(parts)) if (/\.xml$/.test(name)) expect(strFromU8(parts[name]!)).not.toContain("_cwrev");
   return { bytes, xml: (part) => strFromU8(parts[`word/${part}.xml`]!), warnings: warnings.map((w) => w.code) };
 }
+/** Without the numbers and references that are worked out: until Word updates them, they are
+ *  those of the comparison. */
+const ownTexts = (d: Document): string[] => {
+  const workedOut = (id: string | undefined): boolean => id !== undefined && /^(?:SEQ|REF|PAGEREF)$/.test(d.fields?.[id]?.name ?? "");
+  return texts([...everyBlock(d.blocks)].map((b) => (b.kind === "paragraph" ? { ...b, runs: b.runs.filter((r) => !workedOut(r.style.fieldId)) } : b)));
+};
 const texts = (blocks: Block[]): string[] => [...everyBlock(blocks)].flatMap((b) => (b.kind === "paragraph" ? [textOfRuns(b.runs)] : []));
 
 describe("a comparison for Word", () => {

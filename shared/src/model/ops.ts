@@ -156,7 +156,8 @@ export type Op =
   | { type: "setEndnote"; noteId: string; paras: Paragraph[] | null }
   | { type: "setSdtProps"; id: string; props: SdtProps | null }
   | { type: "setField"; id: string; def: FieldDef | null }
-  | { type: "setTocInstruction"; instruction: string | null }
+  /** With `tocId`, of that list in `Document.tocs` instead of the table of contents. */
+  | { type: "setTocInstruction"; instruction: string | null; tocId?: string }
   | { type: "setBookmark"; name: string; range: BookmarkRange | null }
   | { type: "setDocument"; doc: Document };
 
@@ -1470,6 +1471,17 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
     }
 
     case "setTocInstruction": {
+      if (op.tocId !== undefined) {
+        const { [op.tocId]: old, ...others } = doc.tocs ?? {};
+        const { tocs: _, ...rest } = doc;
+        const tocs = op.instruction !== null ? { ...others, [op.tocId]: { instruction: op.instruction } } : others;
+        return {
+          doc: Object.keys(tocs).length > 0 ? { ...rest, tocs } : rest,
+          inverse: { ...op, instruction: old?.instruction ?? null },
+          mapPosition: identity,
+          dirtyBlockIds: [],
+        };
+      }
       const old = doc.tocInstruction ?? null;
       const next = { ...doc };
       if (op.instruction !== null) next.tocInstruction = op.instruction;

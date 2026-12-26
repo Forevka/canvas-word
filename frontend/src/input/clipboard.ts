@@ -3,20 +3,24 @@
 // the HTML flavor is what makes paste into real Word / Google Docs keep styles.
 // Paste: whitelist-map incoming HTML onto runs + paragraph styles via DOMParser.
 
-import type { Block, CharStyle, GridRect, ParaStyle, Paragraph, Run, TableBlock } from "@cw/shared";
+import type { Block, CharStyle, Document, GridRect, ParaStyle, Paragraph, Run, TableBlock } from "@cw/shared";
 import type { DocPosition } from "@cw/shared";
 import { buildTableGrid, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, normalizeRect, normalizeRuns, sliceRuns } from "@cw/shared";
-import { textOfRuns } from "@cw/shared";
+import { isHiddenBookmark, paragraphsOf, resolveReferences, textOfRuns, toShownOffset } from "@cw/shared";
 
 export interface FragmentBlock {
   runs: Run[];
   style: ParaStyle;
+  /** What cross-references point at in it (offsets in `runs`). */
+  targets?: { name: string; start: number; end: number; whole?: true }[];
 }
 
 export interface DocFragment {
   blocks: FragmentBlock[];
   /** True for a partial single paragraph (inline paste, no paragraph breaks). */
   inline: boolean;
+  /** The instructions of the fields that its runs belong to, by their `fieldId`. */
+  fields?: Record<string, string>;
 }
 
 const DEFAULT_CHAR: CharStyle = DEFAULT_CHAR_STYLE;
@@ -44,13 +48,44 @@ export function extractFragment(paras: Paragraph[], from: DocPosition, to: DocPo
   return { blocks: out, inline: out.length === 1 };
 }
 
+/** What is selected as it reads, with what keeps captions and cross-references alive when
+ *  it is put down elsewhere: its fields, and the hidden bookmarks that are all in it. */
+export function copiedFragment(doc: Document, paras: Paragraph[], from: DocPosition, to: DocPosition): DocFragment {
+  const { doc: shown, ranges } = resolveReferences(doc);
+  const now = new Map(paragraphsOf(shown).map((p) => [p.id, p]));
+  const place = (at: DocPosition): DocPosition => ({ ...at, offset: toShownOffset(ranges.get(at.blockId), at.offset) });
+  const [start, end] = [place(from), place(to)];
+  const fragment = extractFragment(paras.map((p) => now.get(p.id) ?? p), start, end);
+  const first = paras.findIndex((p) => p.id === from.blockId);
+  const fields: Record<string, string> = {};
+  fragment.blocks.forEach((block, i) => {
+    for (const { style } of block.runs) {
+      const def = style.fieldId !== undefined ? doc.fields?.[style.fieldId] : undefined;
+      if (def?.spec) fields[def.id] = def.instruction;
+    }
+    const { id } = paras[first + i]!;
+    const text = textOfRuns(now.get(id)?.runs ?? []);
+    const [lo, hi] = [i === 0 ? start.offset : 0, i === fragment.blocks.length - 1 ? end.offset : text.length];
+    const targets = Object.entries(shown.bookmarks ?? {}).flatMap(([name, r]) => {
+      if (!isHiddenBookmark(name) || r.start.blockId !== id || r.end.blockId !== id) return [];
+      const [s, e] = r.whole ? [0, text.length] : [r.start.offset, r.end.offset];
+      return s >= lo && e <= hi && e > s ? [{ name, start: s - lo, end: e - lo, ...(r.whole ? { whole: true as const } : {}) }] : [];
+    });
+    if (targets.length > 0) block.targets = targets;
+  });
+  return Object.keys(fields).length > 0 ? { ...fragment, fields } : fragment;
+}
+
 // ---------------------------------------------------------------------------
 // Serialization (export)
 
 const escapeHtml = (s: string): string =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-function runToHtml(run: Run): string {
+const attribute = (name: string, value: string | undefined): string =>
+  value === undefined ? "" : ` ${name}="${escapeHtml(value).replace(/"/g, "&quot;")}"`;
+
+function runToHtml(run: Run, fields: DocFragment["fields"]): string {
   const s = run.style;
   const css: string[] = [
     `font-family:${s.fontFamily}`,
@@ -67,14 +102,16 @@ function runToHtml(run: Run): string {
   if (deco.length) css.push(`text-decoration:${deco.join(" ")}`);
   // Soft line breaks ("\v") become <br> inside the span.
   const inner = run.text.split("\v").map(escapeHtml).join("<br>");
-  const span = `<span style="${css.join(";")}">${inner}</span>`;
+  const field = s.fieldId !== undefined && fields?.[s.fieldId] !== undefined ? `${s.fieldId}|${fields[s.fieldId]}` : undefined;
+  const span = `<span style="${css.join(";")}"${attribute("data-cw-field", field)}>${inner}</span>`;
   return s.link ? `<a href="${escapeHtml(s.link)}">${span}</a>` : span;
 }
 
 export function fragmentToHtml(fragment: DocFragment): string {
   const paras = fragment.blocks.map((b) => {
     const css = `text-align:${b.style.align};line-height:${b.style.lineHeight}`;
-    return `<p style="${css}">${b.runs.map(runToHtml).join("")}</p>`;
+    const targets = attribute("data-cw-targets", b.targets && JSON.stringify(b.targets));
+    return `<p style="${css}"${targets}>${b.runs.map((r) => runToHtml(r, fragment.fields)).join("")}</p>`;
   });
   return paras.join("");
 }
@@ -182,14 +219,18 @@ export function htmlToFragment(html: string): DocFragment | null {
   const blocks: FragmentBlock[] = [];
   let current: Run[] = [];
   let currentAlign: ParaStyle["align"] = "left";
+  let currentTargets: FragmentBlock["targets"];
+  const fields: Record<string, string> = {};
 
   const flush = (): void => {
     if (current.length === 0) return;
     blocks.push({
       runs: normalizeRuns(current, DEFAULT_CHAR),
       style: { ...DEFAULT_PARA, align: currentAlign },
+      ...(currentTargets ? { targets: currentTargets } : {}),
     });
     current = [];
+    currentTargets = undefined;
     currentAlign = "left";
   };
 
@@ -212,8 +253,15 @@ export function htmlToFragment(html: string): DocFragment | null {
       flush();
       const ta = node.style.textAlign;
       if (ta === "center" || ta === "right" || ta === "justify") currentAlign = ta;
+      currentTargets = parseTargets(node.dataset["cwTargets"]);
     }
     const childStyle = parseInlineStyle(node, style);
+    const field = node.dataset["cwField"];
+    if (field?.includes("|")) {
+      const id = field.slice(0, field.indexOf("|"));
+      fields[id] = field.slice(id.length + 1);
+      childStyle.fieldId = id;
+    }
     for (const child of Array.from(node.childNodes)) walk(child, childStyle);
     if (isBlock) flush();
   };
@@ -221,5 +269,17 @@ export function htmlToFragment(html: string): DocFragment | null {
   walk(parsed.body, DEFAULT_CHAR);
   flush();
   if (blocks.length === 0) return null;
-  return { blocks, inline: blocks.length === 1 };
+  return { blocks, inline: blocks.length === 1, ...(Object.keys(fields).length > 0 ? { fields } : {}) };
+}
+
+/** Anybody can write to the clipboard, so this may be anything. */
+function parseTargets(json: string | undefined): FragmentBlock["targets"] {
+  if (json === undefined) return undefined;
+  try {
+    const all = JSON.parse(json) as NonNullable<FragmentBlock["targets"]>;
+    const good = all.filter((t) => typeof t.name === "string" && isHiddenBookmark(t.name) && Number.isInteger(t.start) && Number.isInteger(t.end) && t.start >= 0 && t.end > t.start);
+    return good.length > 0 ? good : undefined;
+  } catch {
+    return undefined;
+  }
 }

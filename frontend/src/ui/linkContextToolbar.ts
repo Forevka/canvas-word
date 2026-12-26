@@ -29,6 +29,8 @@ export interface LinkContextToolbarDeps {
    *  the field), not a user-editable link — so the link bar defers to the TOC bar
    *  ("Update table of contents") rather than offering Open/Edit/Copy/Remove. */
   inToc?(): boolean;
+  /** False where the link can be opened but not changed. */
+  canEdit(): boolean;
   /** Anchor rect (caret/selection start line). */
   anchorRect(): AnchorRect | null;
   actions: LinkContextToolbarActions;
@@ -64,12 +66,13 @@ export function createLinkContextToolbar(deps: LinkContextToolbarDeps): ContextT
   urlLabel.className = "url";
   fb.el.appendChild(urlLabel);
 
-  const sep = (): void => {
+  const sep = (): HTMLElement => {
     const s = document.createElement("div");
     s.className = "sep";
     fb.el.appendChild(s);
+    return s;
   };
-  const button = (label: string, title: string, cls: string, onClick: (b: HTMLButtonElement) => void): void => {
+  const button = (label: string, title: string, cls: string, onClick: (b: HTMLButtonElement) => void): HTMLButtonElement => {
     const b = document.createElement("button");
     b.type = "button";
     if (cls) b.className = cls;
@@ -78,6 +81,7 @@ export function createLinkContextToolbar(deps: LinkContextToolbarDeps): ContextT
     // Read the URL live at click time (the caret may have moved since the last show).
     b.addEventListener("click", () => onClick(b));
     fb.el.appendChild(b);
+    return b;
   };
   // Actions read the live URL so a moved caret can't fire a stale link.
   const withUrl = (fn: (url: string) => void) => (): void => {
@@ -87,13 +91,12 @@ export function createLinkContextToolbar(deps: LinkContextToolbarDeps): ContextT
 
   sep();
   button("Open", "Open link in a new tab", "", withUrl((u) => deps.actions.open(u)));
-  button("Edit", "Edit link", "", (b) => {
+  const edit = button("Edit", "Edit link", "", (b) => {
     const url = deps.linkUrl();
     if (url) deps.actions.edit(b, url);
   });
   button("Copy", "Copy link address", "", withUrl((u) => deps.actions.copy(u)));
-  sep();
-  button("Remove", "Remove link", "danger", () => deps.actions.remove());
+  const changing = [edit, sep(), button("Remove", "Remove link", "danger", () => deps.actions.remove())];
 
   return {
     id: "hyperlink",
@@ -107,6 +110,7 @@ export function createLinkContextToolbar(deps: LinkContextToolbarDeps): ContextT
       const url = deps.linkUrl() ?? "";
       urlLabel.textContent = url;
       urlLabel.title = url;
+      for (const el of changing) el.style.display = deps.canEdit() ? "" : "none";
       fb.place(anchor, viewport);
     },
     hide: () => fb.hide(),

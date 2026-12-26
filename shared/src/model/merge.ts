@@ -41,6 +41,7 @@ import type { NamedStyle, Stylesheet } from "./stylesheet";
 import type { TableStyle } from "./tableStyles";
 import { normSdtPath } from "./sdt";
 import { freshId } from "../ids";
+import { freshReferenceName, isHiddenBookmark } from "../captions";
 
 /** How to reconcile named styles / table styles that collide with the destination.
  *  "useDestination" (default, ~ Word's UseDestinationStyles): a source style whose
@@ -115,6 +116,8 @@ interface Ctx {
   fields: ReadonlyMap<string, string>;
   footnotes: ReadonlyMap<string, string>;
   endnotes: ReadonlyMap<string, string>;
+  tocs: ReadonlyMap<string, string>;
+  bookmarks: ReadonlyMap<string, string>;
 }
 
 // ---- id collection (pass A) ------------------------------------------------
@@ -126,6 +129,9 @@ function collectBlockIds(blocks: readonly Block[], into: Map<string, string>): v
     into.set(b.id, freshId());
     if (b.kind === "table") {
       for (const row of b.rows) for (const cell of row.cells) collectBlockIds(cell.blocks, into);
+    } else if (b.kind === "shape") {
+      if (b.text) collectBlockIds(b.text.blocks, into);
+      if (b.group) collectBlockIds(b.group.children.map((c) => c.shape), into);
     } else if (b.kind === "paragraph" && b.style.sectionBreak) {
       for (const key of BAND_CONTAINERS) {
         const band = b.style.sectionBreak.props[key];
@@ -155,7 +161,10 @@ function cloneParaStyle(style: ParaStyle, ctx: Ctx): ParaStyle {
   const s: ParaStyle = { ...style };
   if (s.namedStyle) s.namedStyle = remap(ctx.styles, s.namedStyle);
   if (s.list) s.list = { ...s.list, listId: remap(ctx.lists, s.list.listId) };
-  if (s.tocEntry) s.tocEntry = { ...s.tocEntry, targetId: remap(ctx.blocks, s.tocEntry.targetId) };
+  if (s.tocEntry) {
+    s.tocEntry = { ...s.tocEntry, targetId: remap(ctx.blocks, s.tocEntry.targetId) };
+    if (s.tocEntry.tocId !== undefined) s.tocEntry.tocId = remap(ctx.tocs, s.tocEntry.tocId);
+  }
   if (s.sectionBreak) {
     s.sectionBreak = { type: s.sectionBreak.type, props: cloneSectionPatch(s.sectionBreak.props, ctx) };
   }
@@ -224,6 +233,8 @@ function cloneBlock(block: Block, ctx: Ctx): Block {
       // geometry/fill/stroke are immutable value objects (replaced wholesale on
       // edit), so a shallow copy is safe. drawingId is de-duped on export.
       const out: ShapeBlock = { ...block, id };
+      if (block.text) out.text = { ...block.text, blocks: block.text.blocks.map((p) => cloneBlock(p, ctx) as Paragraph) };
+      if (block.group) out.group = { ...block.group, children: block.group.children.map((c) => ({ ...c, shape: cloneBlock(c.shape, ctx) as ShapeBlock })) };
       if (out.fieldId) out.fieldId = remap(ctx.fields, out.fieldId);
       out.sdtPath = clonePath(block.sdtPath, ctx.sdts);
       return out;
@@ -239,6 +250,12 @@ function cloneField(def: FieldDef, newId: string, ctx: Ctx): FieldDef {
       trueRuns: out.spec.trueRuns.map((r) => cloneRun(r, ctx)),
       falseRuns: out.spec.falseRuns.map((r) => cloneRun(r, ctx)),
     };
+  } else if (out.spec && "bookmark" in out.spec) {
+    const bookmark = remap(ctx.bookmarks, out.spec.bookmark);
+    if (bookmark !== out.spec.bookmark) {
+      out.instruction = out.instruction.replace(out.spec.bookmark, () => bookmark);
+      out.spec = { ...out.spec, bookmark };
+    }
   }
   return out;
 }
@@ -398,6 +415,7 @@ export interface Reconciled {
   footnotes: NonNullable<Document["footnotes"]>;
   endnotes: NonNullable<Document["endnotes"]>;
   bookmarks: NonNullable<Document["bookmarks"]>;
+  tocs: NonNullable<Document["tocs"]>;
   /** The source's body blocks, cloned through the new id maps (ready to place). */
   sourceBlocks: Block[];
   /** The source's section, cloned through the new id maps (used when it governs a
@@ -431,6 +449,11 @@ export function reconcileSource(dest: Document, source: Document, opts: MergeOpt
   const listIdMap = new Map<string, string>();
   const mergedLists = mergeKeyed(dest.lists, source.lists, listIdMap);
   for (const [oldId, newId] of listIdMap) mergedLists[newId] = { ...source.lists![oldId]!, id: newId };
+  // Styles that came along number their paragraphs by the list as it is called now.
+  const cameAlong = new Set([...styleIdMap.values()].filter((id) => !dest.stylesheet?.styles.some((s) => s.id === id)));
+  for (const s of stylesheet?.styles ?? []) {
+    if (s.para.list && cameAlong.has(s.id)) s.para = { ...s.para, list: { ...s.para.list, listId: remap(listIdMap, s.para.list.listId) } };
+  }
 
   const tableStyleIdMap = new Map<string, string>();
   const mergedTableStyles = mergeTableStyles(dest.tableStyles, source.tableStyles, mode, tableStyleIdMap, warnings);
@@ -450,25 +473,26 @@ export function reconcileSource(dest: Document, source: Document, opts: MergeOpt
   const mergedEndnotes: Record<string, Paragraph[]> = { ...(dest.endnotes ?? {}) };
   mergeKeyed(dest.endnotes, source.endnotes, endnoteIdMap);
 
+  const tocIdMap = new Map<string, string>();
+  const mergedTocs = mergeKeyed(dest.tocs, source.tocs, tocIdMap);
+  for (const [oldId, newId] of tocIdMap) mergedTocs[newId] = source.tocs![oldId]!;
+
+  const bookmarkNameMap = new Map<string, string>();
   const ctx: Ctx = {
+    tocs: tocIdMap, bookmarks: bookmarkNameMap,
     blocks: blockIdMap, styles: styleIdMap, lists: listIdMap, tableStyles: tableStyleIdMap,
     sdts: sdtIdMap, fields: fieldIdMap, footnotes: footnoteIdMap, endnotes: endnoteIdMap,
   };
 
   // ---- Pass B: clone content through the now-complete maps ----
-  const mergedFields: Record<string, FieldDef> = { ...(dest.fields ?? {}) };
-  for (const [oldId, newId] of fieldIdMap) mergedFields[newId] = cloneField(source.fields![oldId]!, newId, ctx);
-
-  for (const [oldId, newId] of footnoteIdMap) mergedFootnotes[newId] = source.footnotes![oldId]!.map((p) => cloneBlock(p, ctx) as Paragraph);
-  for (const [oldId, newId] of endnoteIdMap) mergedEndnotes[newId] = source.endnotes![oldId]!.map((p) => cloneBlock(p, ctx) as Paragraph);
-
   const remapPos = (pos: DocPosition): DocPosition => ({ blockId: remap(blockIdMap, pos.blockId), offset: pos.offset });
-  const bookmarkNameMap = new Map<string, string>();
   const mergedBookmarks: NonNullable<Document["bookmarks"]> = { ...(dest.bookmarks ?? {}) };
   const takenBookmarks = new Set(Object.keys(mergedBookmarks));
   for (const [name, range] of Object.entries(source.bookmarks ?? {})) {
     let newName = name;
-    if (takenBookmarks.has(newName)) {
+    if (takenBookmarks.has(newName) && isHiddenBookmark(name)) {
+      newName = freshReferenceName({ ...dest, bookmarks: mergedBookmarks }); // nobody knows it by name
+    } else if (takenBookmarks.has(newName)) {
       if (!renameBookmarks) {
         warnings.push({ code: "bookmark-dropped", detail: name });
         continue;
@@ -478,8 +502,14 @@ export function reconcileSource(dest: Document, source: Document, opts: MergeOpt
     }
     takenBookmarks.add(newName);
     bookmarkNameMap.set(name, newName);
-    mergedBookmarks[newName] = { start: remapPos(range.start), end: remapPos(range.end) };
+    mergedBookmarks[newName] = { ...range, start: remapPos(range.start), end: remapPos(range.end) };
   }
+
+  const mergedFields: Record<string, FieldDef> = { ...(dest.fields ?? {}) };
+  for (const [oldId, newId] of fieldIdMap) mergedFields[newId] = cloneField(source.fields![oldId]!, newId, ctx);
+
+  for (const [oldId, newId] of footnoteIdMap) mergedFootnotes[newId] = source.footnotes![oldId]!.map((p) => cloneBlock(p, ctx) as Paragraph);
+  for (const [oldId, newId] of endnoteIdMap) mergedEndnotes[newId] = source.endnotes![oldId]!.map((p) => cloneBlock(p, ctx) as Paragraph);
 
   const asRecord = (m: ReadonlyMap<string, string>): Record<string, string> => Object.fromEntries(m);
   return {
@@ -491,6 +521,7 @@ export function reconcileSource(dest: Document, source: Document, opts: MergeOpt
     footnotes: mergedFootnotes,
     endnotes: mergedEndnotes,
     bookmarks: mergedBookmarks,
+    tocs: mergedTocs,
     sourceBlocks: source.blocks.map((b) => cloneBlock(b, ctx)),
     sourceSection: cloneSection(source.section, ctx),
     idMap: {
@@ -519,6 +550,7 @@ export function foldRegistries(dest: Document, r: Reconciled, section: SectionPr
   if (Object.keys(r.endnotes).length) doc.endnotes = r.endnotes;
   if (Object.keys(r.sdts).length) doc.sdts = r.sdts;
   if (Object.keys(r.bookmarks).length) doc.bookmarks = r.bookmarks;
+  if (Object.keys(r.tocs).length) doc.tocs = r.tocs;
   if (Object.keys(r.fields).length) doc.fields = r.fields;
   // Document-level scalars: destination wins.
   if (dest.tocInstruction !== undefined) doc.tocInstruction = dest.tocInstruction;

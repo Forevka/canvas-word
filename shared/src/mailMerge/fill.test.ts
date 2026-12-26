@@ -5,6 +5,7 @@ import { resolveSections } from "../model/sections";
 import { textOfRuns } from "../model/text";
 import { parseFieldInstruction } from "../fields";
 import { buildInstruction, evaluateField, parseFieldSpec } from "../fieldEval";
+import { resolveReferences } from "../references";
 import { combineLetters } from "./combine";
 import { fillDocument, formatMergeValue, isMergeField, mergeFieldsOf } from "./fill";
 
@@ -163,6 +164,24 @@ describe("all letters in one document", () => {
     const doc = l.doc([l.p("[First Name]", { list: { listId: "a", level: 0 } })], { lists: { a: { id: "a", levels: [level] } } });
     const all = combineLetters([ADA, BEN].map((row, n) => fill(doc, row, n)))!;
     expect(new Set(all.blocks.map((b) => (b as Paragraph).style.list!.listId)).size).toBe(2);
+  });
+
+  it("numbers the captions of each letter from the start, and refers to its own", () => {
+    const l = new Letter();
+    const caption = l.p("Figure [=SEQ Figure]: Sales of [Company]");
+    const inBox = { kind: "shape", id: "box", revision: 0, text: { blocks: [l.p("Figure [=SEQ Figure]")] } } as unknown as Block;
+    const doc = l.doc([l.p("See [=REF _Ref1 \\h] and [=REF plan \\h]."), caption, inBox, l.p("Table [=SEQ Table], for [First Name]"), l.p("Figure [=SEQ Figure]")], {
+      bookmarks: { _Ref1: { start: { blockId: caption.id, offset: 0 }, end: { blockId: caption.id, offset: 0 }, whole: true }, plan: { start: { blockId: caption.id, offset: 7 }, end: { blockId: caption.id, offset: 11 } } },
+    });
+    const reads = (d: Document): string[] => resolveReferences(d).doc.blocks.flatMap((b) => texts(b.kind === "shape" ? b.text!.blocks : [b]));
+    const one = ([name, company]: readonly [string, string]): string[] => [`See Figure 1: Sales of ${company} and 1.`, `Figure 1: Sales of ${company}`, "Figure 2", `Table 1, for ${name}`, "Figure 3"];
+    const rows = [["Ada", "Tools"], ["Ben", "Harbour"], ["Cleo", "Mills"]] as const;
+    const letters = rows.map(([name, company], n) => fill(doc, [name, company, "", ""], n));
+    expect(letters.map(reads)).toEqual(rows.map(one));
+    const all = combineLetters(letters)!;
+    expect(reads(all)).toEqual(rows.flatMap(one));
+    // The first of each kind says so, and only in the letters after the first.
+    expect(Object.values(all.fields!).filter((f) => /\\r 1/.test(f.instruction)).map((f) => f.name)).toEqual(["SEQ", "SEQ", "SEQ", "SEQ"]);
   });
 
   it("makes five hundred letters quickly", () => {

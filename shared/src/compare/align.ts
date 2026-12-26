@@ -1,6 +1,6 @@
 // Which block (or table row) of one document is which of the other.
 
-import type { Block, ImageBlock, TableRow } from "../model/document";
+import type { Block, ImageBlock, Run, TableRow } from "../model/document";
 import { common, numbered, onceInBoth, type Pair } from "./sequence";
 import { formulaKey, plainText } from "./text";
 
@@ -123,24 +123,26 @@ function weigh(a: readonly Alignable[], a0: number, a1: number, b: readonly Alig
 
 export const columnsOf = (row: TableRow): string => row.cells.map((c) => `${c.colSpan ?? 1}x${c.rowSpan ?? 1}`).join(",");
 
-export function textOfBlocks(blocks: readonly Block[]): string {
+type TextOf = (runs: readonly Run[]) => string;
+
+export function textOfBlocks(blocks: readonly Block[], textOf: TextOf = plainText): string {
   return blocks.map((b): string => {
-    if (b.kind === "paragraph") return plainText(b.runs);
-    if (b.kind === "table") return b.rows.map(textOfRow).join("\n");
-    return b.kind === "shape" ? textOfBlocks(b.text?.blocks ?? []) : "";
+    if (b.kind === "paragraph") return textOf(b.runs);
+    if (b.kind === "table") return b.rows.map((r) => textOfRow(r, textOf)).join("\n");
+    return b.kind === "shape" ? textOfBlocks(b.text?.blocks ?? [], textOf) : "";
   }).join("\n");
 }
-export const textOfRow = (row: TableRow): string => row.cells.map((c) => textOfBlocks(c.blocks)).join("\t");
+export const textOfRow = (row: TableRow, textOf: TextOf = plainText): string => row.cells.map((c) => textOfBlocks(c.blocks, textOf)).join("\t");
 
-export function describeBlock(b: Block, imageKey: (b: ImageBlock) => string): Alignable {
+export function describeBlock(b: Block, imageKey: (b: ImageBlock) => string, textOf: TextOf): Alignable {
   const none = { words: new Map<string, number>(), size: 0 };
   switch (b.kind) {
     case "paragraph": {
-      const text = plainText(b.runs);
+      const text = textOf(b.runs);
       return { key: `p ${text}`, sort: "p", ...bagOf(text) };
     }
     case "table": {
-      const text = b.rows.map(textOfRow).join("\n");
+      const text = b.rows.map((r) => textOfRow(r, textOf)).join("\n");
       return { key: `t ${b.rows.map(columnsOf).join(";")} ${text}`, sort: "t", bonus: String(Math.max(0, ...b.rows.map((r) => r.cells.length))), ...bagOf(text) };
     }
     case "image":
@@ -150,12 +152,12 @@ export function describeBlock(b: Block, imageKey: (b: ImageBlock) => string): Al
     case "custom":
       return { key: `c ${b.customType} ${JSON.stringify(b.data)}`, sort: "c", ...none, size: 1 };
     case "shape":
-      return { key: `s ${JSON.stringify([b.geometry, b.group?.children.length])} ${textOfBlocks(b.text?.blocks ?? [])}`, sort: "s", ...none, size: 1 };
+      return { key: `s ${JSON.stringify([b.geometry, b.group?.children.length])} ${textOfBlocks(b.text?.blocks ?? [], textOf)}`, sort: "s", ...none, size: 1 };
   }
 }
 
-export function describeRow(row: TableRow, imageKey: (b: ImageBlock) => string): Alignable {
-  const cells = row.cells.map((c) => c.blocks.map((b) => describeBlock(b, imageKey).key).join("\n"));
-  const first = row.cells[0] ? textOfBlocks(row.cells[0].blocks).trim() : "";
-  return { key: `${columnsOf(row)} ${cells.join("\t")}`, sort: columnsOf(row), bonus: first, ...bagOf(textOfRow(row)) };
+export function describeRow(row: TableRow, imageKey: (b: ImageBlock) => string, textOf: TextOf): Alignable {
+  const cells = row.cells.map((c) => c.blocks.map((b) => describeBlock(b, imageKey, textOf).key).join("\n"));
+  const first = row.cells[0] ? textOfBlocks(row.cells[0].blocks, textOf).trim() : "";
+  return { key: `${columnsOf(row)} ${cells.join("\t")}`, sort: columnsOf(row), bonus: first, ...bagOf(textOfRow(row, textOf)) };
 }

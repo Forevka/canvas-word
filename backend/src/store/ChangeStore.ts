@@ -83,6 +83,39 @@ export interface NamespaceUsage {
   contentBytes: number;
 }
 
+/** What is quick to find out about a document. */
+export interface DocumentBrief {
+  title: string | null;
+  createdBy: string | null;
+  /** Another one after every edit, comment and suggestion, and never one that a deleted
+   *  document of the same id had. */
+  revision: string;
+}
+
+/** What a document takes up, and when it was last worked on. */
+export interface DocumentInfo {
+  docId: string;
+  title: string | null;
+  createdBy: string | null;
+  createdAt: number;
+  trashedAt: number | null;
+  /** The newest version: how many changes there have been. */
+  version: number;
+  /** How many versions somebody named. */
+  namedVersions: number;
+  /** As the database stores them. Images that other documents use too count for each. */
+  bytes: { snapshots: number; changes: number; images: number };
+  /** `by` is null if nobody was named; its names are empty if only the id is known. */
+  lastChange: { at: number; by: UserInfo | null } | null;
+}
+
+/** The review ops, by serial, that a user's suggestion events have not covered yet. */
+export interface ReviewBatch {
+  user: UserInfo;
+  after: number;
+  upTo: number;
+}
+
 export interface DocumentRef {
   namespace: string;
   docId: string;
@@ -194,6 +227,10 @@ export interface ChangeStore {
   setFontsConfig(docId: string, cfg: ResolvedFontsConfig | null): Promise<void>;
   /** A document's title (for export filenames), or null if unset/missing. */
   getDocumentTitle(docId: string): Promise<string | null>;
+  /** Null if there is no such document. */
+  getBrief(docId: string): Promise<DocumentBrief | null>;
+  /** Those of the given documents that exist, in the trash or not, in the given order. */
+  getDocumentInfo(docIds: string[]): Promise<DocumentInfo[]>;
   /** Documents, newest first. Everything outside the trash if no query is given. */
   listDocuments(query?: ListDocumentsQuery): Promise<DocumentSummary[]>;
   countDocuments(query?: Pick<ListDocumentsQuery, "search" | "trashed">): Promise<number>;
@@ -211,6 +248,7 @@ export interface ChangeStore {
   createWebhook(input: { url: string; secret: string; events: string[] }): Promise<WebhookRecord>;
   deleteWebhook(id: string): Promise<void>;
   setWebhookActive(id: string, active: boolean): Promise<void>;
+  setWebhookEvents(id: string, events: string[]): Promise<void>;
   /** Append a webhook delivery attempt to the log. */
   recordDelivery(rec: Omit<StoredDelivery, "id" | "createdAt">): Promise<DeliveryRecord>;
   /** Delivery log, newest first, optionally scoped to one webhook. */
@@ -260,9 +298,16 @@ export interface ChangeStore {
    *  the overlay (a late joiner then fast-forwards anchors to head). `after` skips
    *  the ones up to that serial. */
   getReviewOps(docId: string, after?: number): Promise<StoredReviewOp[]>;
-  /** The newest folded overlay, if one was written. */
-  getReviewSnapshot(docId: string): Promise<ReviewSnapshotRecord | null>;
+  /** The newest folded overlay, if one was written, optionally for no version later than
+   *  `atMost`. At 0 it is what the document was created with. */
+  getReviewSnapshot(docId: string, atMost?: number): Promise<ReviewSnapshotRecord | null>;
   putReviewSnapshot(docId: string, rec: ReviewSnapshotRecord): Promise<void>;
+  /** From here on, what this user does with suggestions waits to be told (see
+   *  claimReviewBatches). A no-op if something is waiting, or was told, already. */
+  openReviewBatch(docId: string, userId: string): Promise<void>;
+  /** What of one user, or of everybody, nobody was told of yet. Each op is given out once,
+   *  however many processes ask. */
+  claimReviewBatches(docId: string, userId?: string): Promise<ReviewBatch[]>;
   // ---- named versions -------------------------------------------------------
   /** Newest first. */
   listVersions(docId: string): Promise<VersionRecord[]>;
@@ -626,11 +671,12 @@ export class PgChangeStore implements ChangeStore {
     }));
   }
 
-  async getReviewSnapshot(docId: string): Promise<ReviewSnapshotRecord | null> {
+  async getReviewSnapshot(docId: string, atMost?: number): Promise<ReviewSnapshotRecord | null> {
     const res = await this.pool.query<{ version: string; last_op: string; layer: ReviewLayer }>(
       `SELECT version, last_op, layer FROM review_snapshots
-        WHERE doc_id IN (SELECT id FROM documents WHERE id = $1 AND namespace = $2) ORDER BY version DESC LIMIT 1`,
-      [docId, this.namespace],
+        WHERE doc_id IN (SELECT id FROM documents WHERE id = $1 AND namespace = $2) AND ($3::bigint IS NULL OR version <= $3)
+        ORDER BY version DESC LIMIT 1`,
+      [docId, this.namespace, atMost ?? null],
     );
     const r = res.rows[0];
     return r ? { version: Number(r.version), lastOp: Number(r.last_op), layer: r.layer } : null;
@@ -643,6 +689,45 @@ export class PgChangeStore implements ChangeStore {
        ON CONFLICT DO NOTHING`,
       [docId, this.namespace, rec.version, rec.lastOp, JSON.stringify(rec.layer)],
     );
+  }
+
+  async openReviewBatch(docId: string, userId: string): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO review_batches (doc_id, user_id, told)
+       SELECT d.id, $3, coalesce((SELECT max(id) FROM review_ops WHERE doc_id = d.id), 0) FROM documents d WHERE d.id = $1 AND d.namespace = $2
+       ON CONFLICT DO NOTHING`,
+      [docId, this.namespace, userId],
+    );
+  }
+
+  async claimReviewBatches(docId: string, userId?: string): Promise<ReviewBatch[]> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const mine = await client.query<{ user_id: string; told: string; first_name: string | null; last_name: string | null }>(
+        `SELECT b.user_id, b.told, u.first_name, u.last_name FROM review_batches b
+           LEFT JOIN users u ON u.id = b.user_id AND u.namespace = $2
+          WHERE b.doc_id IN (SELECT id FROM documents WHERE id = $1 AND namespace = $2) AND ($3::text IS NULL OR b.user_id = $3)
+          ORDER BY b.user_id FOR UPDATE OF b`,
+        [docId, this.namespace, userId ?? null],
+      );
+      // Asked for once the rows are ours, so that it is no older than what another process told.
+      const top = await client.query<{ id: string }>("SELECT coalesce(max(id), 0) AS id FROM review_ops WHERE doc_id = $1", [docId]);
+      const upTo = Number(top.rows[0]!.id);
+      const batches = mine.rows
+        .filter((r) => Number(r.told) < upTo)
+        .map((r) => ({ user: { id: r.user_id, firstName: r.first_name ?? "", lastName: r.last_name ?? "" }, after: Number(r.told), upTo }));
+      if (batches.length > 0) {
+        await client.query("UPDATE review_batches SET told = $2 WHERE doc_id = $1 AND user_id = ANY($3)", [docId, upTo, batches.map((b) => b.user.id)]);
+      }
+      await client.query("COMMIT");
+      return batches;
+    } catch (e) {
+      await client.query("ROLLBACK");
+      throw e;
+    } finally {
+      client.release();
+    }
   }
 
   async listVersions(docId: string): Promise<VersionRecord[]> {
@@ -737,6 +822,50 @@ export class PgChangeStore implements ChangeStore {
       [docId, this.namespace],
     );
     return (res.rowCount ?? 0) > 0 ? (res.rows[0]!.title ?? null) : null;
+  }
+
+  async getBrief(docId: string): Promise<DocumentBrief | null> {
+    const res = await this.pool.query<{ title: string | null; created_by: string | null; revision: string }>(
+      `SELECT d.title, d.created_by,
+              concat_ws('.', extract(epoch from d.created_at), d.head_version, (SELECT max(id) FROM review_ops WHERE doc_id = d.id)) AS revision
+         FROM documents d WHERE d.id = $1 AND d.namespace = $2`,
+      [docId, this.namespace],
+    );
+    const r = res.rows[0];
+    return r ? { title: r.title, createdBy: r.created_by, revision: r.revision } : null;
+  }
+
+  async getDocumentInfo(docIds: string[]): Promise<DocumentInfo[]> {
+    const res = await this.pool.query<InfoRow>(
+      `SELECT d.id, d.title, d.created_by, d.head_version,
+              (extract(epoch from d.created_at) * 1000)::bigint AS created_at,
+              (extract(epoch from d.deleted_at) * 1000)::bigint AS trashed_at,
+              (SELECT count(*) FROM document_versions v WHERE v.doc_id = d.id) AS named,
+              (SELECT coalesce(sum(pg_column_size(s.doc)), 0) FROM snapshots s WHERE s.doc_id = d.id) AS snapshots,
+              (SELECT coalesce(sum(pg_column_size(c.ops)), 0) FROM changes c WHERE c.doc_id = d.id) AS changes,
+              (SELECT coalesce(sum(coalesce(m.size, octet_length(m.bytes))), 0)
+                 FROM document_media dm JOIN media m ON m.hash = dm.hash AND m.namespace = d.namespace WHERE dm.doc_id = d.id) AS images,
+              l.ts AS last_at, l.user_id AS last_by, u.first_name, u.last_name
+         FROM unnest($2::uuid[]) WITH ORDINALITY AS asked(id, place)
+         JOIN documents d ON d.id = asked.id AND d.namespace = $1
+         LEFT JOIN LATERAL (SELECT ts, user_id FROM changes WHERE doc_id = d.id ORDER BY seq DESC LIMIT 1) l ON true
+         LEFT JOIN users u ON u.id = l.user_id AND u.namespace = d.namespace
+        ORDER BY asked.place`,
+      [this.namespace, docIds],
+    );
+    return res.rows.map((r) => ({
+      docId: r.id,
+      title: r.title,
+      createdBy: r.created_by,
+      createdAt: Number(r.created_at),
+      trashedAt: r.trashed_at != null ? Number(r.trashed_at) : null,
+      version: Number(r.head_version),
+      namedVersions: Number(r.named),
+      bytes: { snapshots: Number(r.snapshots), changes: Number(r.changes), images: Number(r.images) },
+      lastChange: r.last_at != null
+        ? { at: Number(r.last_at), by: r.last_by ? { id: r.last_by, firstName: r.first_name ?? "", lastName: r.last_name ?? "" } : null }
+        : null,
+    }));
   }
 
   async getFontsConfig(docId: string): Promise<ResolvedFontsConfig | null> {
@@ -870,6 +999,10 @@ export class PgChangeStore implements ChangeStore {
     await this.pool.query("UPDATE webhooks SET active = $1 WHERE id = $2 AND namespace = $3", [active, id, this.namespace]);
   }
 
+  async setWebhookEvents(id: string, events: string[]): Promise<void> {
+    await this.pool.query("UPDATE webhooks SET events = $1 WHERE id = $2 AND namespace = $3", [events, id, this.namespace]);
+  }
+
   async recordDelivery(rec: Omit<StoredDelivery, "id" | "createdAt">): Promise<DeliveryRecord> {
     const res = await this.pool.query<DeliveryRow>(
       `INSERT INTO webhook_deliveries AS v
@@ -951,6 +1084,23 @@ export class PgChangeStore implements ChangeStore {
       selectionAfter: (r.selection as Change["selectionAfter"]) ?? null,
     };
   }
+}
+
+interface InfoRow {
+  id: string;
+  title: string | null;
+  created_by: string | null;
+  head_version: string;
+  created_at: string;
+  trashed_at: string | null;
+  named: string;
+  snapshots: string;
+  changes: string;
+  images: string;
+  last_at: string | null;
+  last_by: string | null;
+  first_name: string | null;
+  last_name: string | null;
 }
 
 // --- webhook / delivery row mappers (module-level: no instance state) --------

@@ -3,9 +3,10 @@
 
 import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "../model/defaults";
 import { BAND_CONTAINERS } from "../model/document";
-import type { BandContainer, Block, Document, SectionPatch, SectionProps } from "../model/document";
+import type { BandContainer, Block, Document, FieldDef, SectionPatch, SectionProps } from "../model/document";
 import { foldRegistries, reconcileSource } from "../model/merge";
 import { freshId } from "../ids";
+import { buildInstruction } from "../fieldEval";
 
 /** `letters` are made of one document by fillDocument. */
 export function combineLetters(letters: Iterable<Document>): Document | undefined {
@@ -31,6 +32,7 @@ export function combineLetters(letters: Iterable<Document>): Document | undefine
     let [own, section] = [letter.blocks, letter.section];
     if (all) {
       const r = reconcileSource(all, letter);
+      restartCaptions(r.sourceBlocks, r.fields);
       all = foldRegistries(all, r, letter.section, []);
       [own, section] = [r.sourceBlocks, r.sourceSection];
     } else all = { ...letter, blocks: [] };
@@ -58,6 +60,23 @@ export function combineLetters(letters: Iterable<Document>): Document | undefine
   for (const { props, keys } of inherited) for (const key of keys) if (!personal.has(key)) delete props[key];
   if (simple) for (const props of [section, ...inherited.map((i) => i.props)]) for (const key of BAND_CONTAINERS) if (props[key]) props[key] = countOwnPages(props[key]);
   return { ...all, blocks, section };
+}
+
+/** The captions of a letter count from 1, not on from those of the letter before. */
+function restartCaptions(blocks: readonly Block[], fields: Record<string, FieldDef>, seen = new Set<string>()): void {
+  for (const b of blocks) {
+    if (b.kind === "table") for (const row of b.rows) for (const cell of row.cells) restartCaptions(cell.blocks, fields, seen);
+    else if (b.kind === "shape") restartCaptions(b.text?.blocks ?? [], fields, seen);
+    else if (b.kind === "paragraph") {
+      for (const { style } of b.runs) {
+        const def = style.fieldId !== undefined ? fields[style.fieldId] : undefined;
+        if (def?.spec?.type !== "SEQ" || seen.has(def.spec.label.toLowerCase())) continue;
+        seen.add(def.spec.label.toLowerCase());
+        const spec = { ...def.spec, start: def.spec.start ?? 1 };
+        fields[def.id] = { ...def, spec, instruction: buildInstruction(spec) };
+      }
+    }
+  }
 }
 
 /** "Page 1 of 2" means the pages of the letter, which is a section. */

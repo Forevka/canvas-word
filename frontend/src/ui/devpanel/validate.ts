@@ -48,7 +48,7 @@ export function validateDocument(doc: Document): Diagnostic[] {
       if (b.style.namedStyle && !styleIds.has(b.style.namedStyle)) {
         out.push({ severity: "warning", code: "style-missing", message: `Paragraph references missing style "${b.style.namedStyle}"`, blockId: b.id });
       }
-      if (b.style.tocEntry) tocTargets.push({ targetId: b.style.tocEntry.targetId, blockId: b.id });
+      if (b.style.tocEntry?.targetId) tocTargets.push({ targetId: b.style.tocEntry.targetId, blockId: b.id });
       for (const r of b.runs) visitRun(r, b.id);
     } else if (b.kind === "table") {
       if (b.styleId && !doc.tableStyles?.[b.styleId]) {

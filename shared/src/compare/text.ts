@@ -1,6 +1,7 @@
 // The words of a paragraph, and which of them are the same in two versions of it.
 
 import type { CharStyle, FieldDef, Paragraph, Run } from "../model/document";
+import { isDerivedField } from "../references";
 import { common, numbered } from "./sequence";
 
 export interface Token {
@@ -27,6 +28,7 @@ export interface TokenKeys {
 
 /** Fields that say something else in every copy without anybody having changed them. */
 const COMPUTED = new Set(["PAGE", "NUMPAGES", "PAGEREF", "DATE", "TIME", "SECTIONPAGES"]);
+const isComputed = (def: FieldDef | undefined): boolean => COMPUTED.has(def?.name ?? "") || isDerivedField(def?.spec);
 
 const atomOf = (style: CharStyle): unknown => style.footnoteRef ?? style.endnoteRef ?? style.fieldId ?? style.equation ?? style.symbol;
 
@@ -54,7 +56,7 @@ function atomKey(style: CharStyle, text: string, keys: TokenKeys): string {
   if (style.fieldId !== undefined) {
     const def = keys.field(style.fieldId);
     const code = def?.instruction.trim().replace(/\s+/g, " ") ?? "";
-    return COMPUTED.has(def?.name ?? "") ? `field ${code}` : `field ${code} ${text}`;
+    return isComputed(def) ? `field ${code}` : `field ${code} ${text}`;
   }
   return style.equation ? `formula ${formulaKey(style.equation.root)}` : JSON.stringify(style.symbol) + text;
 }
@@ -129,5 +131,9 @@ function readable(hunks: Hunk[]): Hunk[] {
   }
   return out;
 }
+
+/** The text without what fields work out: a caption that only has another number is the same. */
+export const ownText = (runs: readonly Run[], field: TokenKeys["field"]): string =>
+  plainText(runs.filter((r) => r.style.fieldId === undefined || !isComputed(field(r.style.fieldId))));
 
 export const plainText = (runs: readonly Run[]): string => runs.map((r) => r.text).join("");

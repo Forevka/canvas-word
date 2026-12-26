@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Upgrading a server needs `migrate`, which only adds a table: a 0.13 server runs on the same database, so you can go back.
+
 ### Added
 - **Compare**: see what is different in another version of a document, with tables, notes, headers and footers, moved
   paragraphs and formatting. Review ▸ Compare takes a Word file or an earlier version, the version history has
@@ -19,6 +21,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   list is never sent anywhere and isn't saved in the document.
 - **Mail merge fields**: `MERGEFIELD` fields of a Word file, also within conditions, headers and notes, are shown as
   «Name» on a light background and written back as fields. `mergeField()` in the builder and `MergeField()` in .NET.
+- **Server: webhooks about comments and suggestions**: `comment.created`, `comment.replied`, `comment.resolved`,
+  `comment.reopened`, `suggestion.created` and `suggestion.resolved`. They say who did it, in which document and thread,
+  the text and the passage it is about, and who else took part, so that you know whom to notify. Suggestions are
+  counted per person and sent once they have stopped (`suggestionQuietMs`, `SUGGESTION_QUIET_MS`). `"*"` subscribes to
+  every event. Existing webhooks get what they got before. All events have an `id` now, the same each time one is sent.
+- **Server: `GET /docs/:id/text`** gives the plain text and the number of words, for a search index.
+- **Server: `POST /docs/:id/copy`** (`copyDocument()`) makes a new document from an existing one or one of its versions.
+- **Server: `GET /docs/:id/info`** and `POST /docs/info` tell a backend the size of documents, their versions, the last
+  change and how many have them open.
+- [AUTH.md](docs/AUTH.md#guests) says how to let in guests without an account.
+- **Captions.** References ▸ "Insert caption" (also in the menu of a picture, shape or table) numbers a figure, table,
+  equation or a label of your own, with the chapter's number if headings have one. "Number This Equation" puts "(1)" at
+  the right margin. Numbers are worked out while the page is laid out, so inserting, moving or deleting a caption
+  renumbers the rest for everybody at once, and no two people send competing changes.
+- **Lists of figures, tables and equations**, any number of them beside the table of contents, with leader dots, page
+  numbers and Ctrl+click. "Update" in the References tab updates them too.
+- **Cross-references** to headings, numbered items, captions, notes and bookmarks: as text, number, page, or
+  "above/below". They follow what they refer to, and read "[reference not found]" when it is gone.
+- **Numbered headings in one click**: References ▸ "Number headings" (`1, 1.1`, `I., A.` or `Chapter 1, 1.1`).
+- All of these are read from and written to `.docx` as Word's own fields and lists, and are in the `DocumentBuilder`
+  (JavaScript and .NET): `caption()`, `listOfCaptions()`, `numberHeadings()`, `equation(…, { numbered: true })`, and
+  `crossReference()` with `"number"` and `"position"`.
+
+### Changed
+- The toolbar has a **References** tab (table of contents and notes, which were under Insert) and a **Review** tab.
+- What is typed right before or after a field isn't part of the field any more.
+- Server: `POST /admin/webhooks` refuses events that don't exist, and `PATCH /admin/webhooks/:id` can change `events`.
+- Server: people who can only read or comment aren't added to the list of users any more.
+- Server, for your own code: a `ChangeStore` of your own needs `getBrief`, `getDocumentInfo`, `setWebhookEvents`,
+  `openReviewBatch` and `claimReviewBatches`, and `getReviewSnapshot` takes a version. `WebhookDispatcher.onReviewOp`
+  takes the whole envelope.
 
 ### Fixed
 - Word couldn't open a .docx with a footnote or endnote that was added in the editor or by the builder.
@@ -26,10 +59,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an empty Word document unless it had its own.
 - A line break within a paragraph (Shift+Enter) made a .docx that Word couldn't open.
 - A saved .docx with suggestions in a heading could have a table of contents that pointed nowhere.
-
-### Changed
-- The toolbar has a **References** tab (table of contents and notes, which were under Insert) and a **Review** tab.
-- What is typed right before or after a field isn't part of the field any more.
+- People with the role `comment` get a toolbar with what they can use, not one in which nothing works. **Review** has a
+  **New comment** button. Who can only view or comment no longer gets the floating bars for formatting.
+- The editor starts on plain http too. It stopped without a message, since browsers have no `crypto.randomUUID` there.
+- Server: somebody with the role `comment` could edit and delete comments that came with a Word file.
+- Server: undoing the deletion of a comment sent its `comment.mention` webhook again.
+- Word no longer drops the bookmarks of a table of contents, whose page numbers became "Error! Bookmark not defined."
+  when it updated them, as on export to PDF. Contents that come after their headings have bookmarks at all.
+- A list set in a paragraph style is written to `.docx`.
 
 ## [0.13.0] — 2026-12-25
 

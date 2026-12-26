@@ -137,6 +137,8 @@ DocumentBuilder.fromTemplate(docx, opts?: { keepBody, idSeed })  // async (the o
 .pageBreak()                         // next block starts a new page
 .columnBreak()                       // next block starts a new newspaper column
 .bookmarkRange(name, s => …)         // bookmark every paragraph the callback adds
+.caption(label, text, { above?, chapterLevel?, bookmark? })  // "Figure 1: text", numbers itself
+.equation(source, { numbered?, bookmark?, … })               // numbered: "(1)" at the right margin
 
 // paragraph scope (plus all block-scope methods, which pop back):
 .withStyle(id) .text(t, patch?) .bold() .italic() .underline() .strikethrough()
@@ -147,7 +149,7 @@ DocumentBuilder.fromTemplate(docx, opts?: { keepBody, idSeed })  // async (the o
 // inline fields (tagged result run + registered FieldDef):
 .field(spec) .pageField(numFmt?) .numPagesField(numFmt?) .dateField(fmt?) .timeField(fmt?)
 .ifField(a, op, b, ifTrue, ifFalse) .customField(instr, resultText, { name? })
-.crossReference(bookmarkName, { kind: "ref" | "pageRef" }) .mergeField(name)
+.crossReference(bookmarkName, { kind: "ref" | "pageRef" | "number" | "position" }) .mergeField(name)
 // inline content controls (SDT):
 .contentControl(props, text) .richTextControl(t) .plainTextControl(t) .checkbox(checked)
 .dropDown(sel, items) .comboBox(sel, items) .dateControl(t, fmt?)
@@ -159,6 +161,8 @@ DocumentBuilder.fromTemplate(docx, opts?: { keepBody, idSeed })  // async (the o
 .header(s => …, { variant: "default" | "first" | "even" }) .footer(…)
 .pageSetup({ pageSize, orientation, margins, columns, headerDistancePx, footerDistancePx, pageNumberStart })
 .tableOfContents({ maxLevel?, hyperlink?, title?, leader?, levels? })  // resolved at build()
+.listOfCaptions(label, { leader?, … })  // a list of figures; resolved at build()
+.numberHeadings("decimal" | "outline" | "chapter")  // number Heading 1–9 (call before them)
 .sectionBreak({ pageSize?, orientation?, margins?, columns?, pageNumberStart?, header?, footer?, … })
 .style(namedStyle)            // register a named style (before use)
 .defaultStyle(id)             // set + inherit the document default style (call early)
@@ -186,7 +190,7 @@ b.paragraph("Page ").pageField().text(" of ").numPagesField()    // {page} / {pa
 re-resolves per page (in the body **and** in bands);
 `dateField`/`timeField`/`ifField` materialize their result once (pass `{ now }` for
 a deterministic date in tests). `customField(instruction, resultText)` is the escape
-hatch for any other field (`SEQ`, `STYLEREF`, …); `crossReference(name)` is sugar over
+hatch for any other field; `crossReference(name)` is sugar over
 it for `REF`/`PAGEREF` to a bookmark. IF branch results are plain text.
 `mergeField("First Name")` stands for a column of the list of recipients of a letter;
 an `ifField` can hold one in braces, as in
@@ -218,6 +222,19 @@ per data-driven rebuild (the documented rebuild model) so numbers don't accumula
 headings, so headings added *after* the call are still included. Mark headings with
 `.withStyle("Heading1")` (or an outline level). The entries are live (page numbers resolve
 at layout) and round-trip to `.docx` as a real `TOC` field.
+
+### Captions & what refers to them
+
+```ts
+b.numberHeadings("decimal")
+ .paragraph("Bridges").withStyle("Heading1")
+ .paragraph("See ").crossReference("bridge").text(" on page ").crossReference("bridge", { kind: "pageRef" })
+ .image(url, { widthPx: 300, heightPx: 200 }).caption("Figure", "A bridge", { bookmark: "bridge" })
+ .listOfCaptions("Figure")
+```
+
+A caption comes after its object, or before it with `above: true`. Its `bookmark` covers the label and number, so a
+reference reads "Figure 1". Numbers are worked out at layout and by `build()`: never write them yourself.
 
 ### Sections & columns
 

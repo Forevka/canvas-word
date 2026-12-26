@@ -10,9 +10,12 @@ import type {
   ChangeStore,
   CreateDocumentOptions,
   DeliveryRecord,
+  DocumentBrief,
+  DocumentInfo,
   DocSnapshotRecord,
   DocumentActivity,
   DocumentSummary,
+  ReviewBatch,
   ReviewSnapshotRecord,
   StoredReviewOp,
   VersionRecord,
@@ -28,6 +31,8 @@ import type {
 
 interface DocRow {
   id: string;
+  /** Tells it from an earlier document of the same id. */
+  nonce: string;
   namespace: string;
   title: string | null;
   createdBy: string | null;
@@ -54,7 +59,10 @@ class Tables {
   readonly reviewOps = new Map<string, ReviewOpEnvelope[]>();
   // Later snapshots, newest last (the base one is on the document row).
   readonly snapshots = new Map<string, DocSnapshotRecord[]>();
-  readonly reviewSnapshots = new Map<string, ReviewSnapshotRecord>();
+  // Oldest first.
+  readonly reviewSnapshots = new Map<string, ReviewSnapshotRecord[]>();
+  /** Per document and user: the last review op its suggestion events have covered. */
+  readonly reviewBatches = new Map<string, Map<string, number>>();
   readonly versions = new Map<string, VersionRecord[]>();
 }
 
@@ -94,6 +102,7 @@ export class MemoryChangeStore implements ChangeStore {
     if (this.t.docs.has(docId)) throw new DocumentExistsError(docId);
     this.t.docs.set(docId, {
       id: docId,
+      nonce: randomUUID(),
       namespace: this.namespace,
       title: opts.title ?? null,
       createdBy: opts.createdBy ?? null,
@@ -106,7 +115,7 @@ export class MemoryChangeStore implements ChangeStore {
     });
     this.t.log.set(docId, []);
     this.t.documentMedia.set(docId, new Set(opts.media));
-    if (opts.review) this.t.reviewSnapshots.set(docId, { version: 0, lastOp: 0, layer: { ...opts.review, docId } });
+    if (opts.review) this.t.reviewSnapshots.set(docId, [{ version: 0, lastOp: 0, layer: { ...opts.review, docId } }]);
     return { docId, version: 0 };
   }
 
@@ -117,6 +126,43 @@ export class MemoryChangeStore implements ChangeStore {
 
   async getDocumentTitle(docId: string): Promise<string | null> {
     return this.doc(docId)?.title ?? null;
+  }
+
+  async getBrief(docId: string): Promise<DocumentBrief | null> {
+    const d = this.doc(docId);
+    return d ? { title: d.title, createdBy: d.createdBy, revision: `${d.nonce}.${d.head}.${this.t.reviewOps.get(docId)?.length ?? 0}` } : null;
+  }
+
+  async getDocumentInfo(docIds: string[]): Promise<DocumentInfo[]> {
+    const size = (v: unknown): number => JSON.stringify(v).length;
+    return docIds.flatMap((docId) => {
+      const d = this.doc(docId);
+      if (!d) return [];
+      const log = this.logOf(docId);
+      const last = log.at(-1);
+      const snapshots = [d.snapshot, ...(this.t.snapshots.get(docId) ?? []).map((s) => s.snapshot)];
+      const images = [...(this.t.documentMedia.get(docId) ?? [])].map((h) => this.t.media.get(this.key(h))?.bytes.byteLength ?? 0);
+      return [{
+        docId,
+        title: d.title,
+        createdBy: d.createdBy,
+        createdAt: d.createdAt,
+        trashedAt: d.trashedAt,
+        version: d.head,
+        namedVersions: this.t.versions.get(docId)?.length ?? 0,
+        bytes: {
+          snapshots: snapshots.reduce((n, s) => n + size(s), 0),
+          changes: log.reduce((n, c) => n + size(c.ops), 0),
+          images: images.reduce((n, b) => n + b, 0),
+        },
+        lastChange: last ? { at: last.ts, by: last.userId ? this.user(last.userId) : null } : null,
+      }];
+    });
+  }
+
+  private user(id: string): UserInfo {
+    const u = this.t.users.get(this.key(id));
+    return { id, firstName: u?.firstName ?? "", lastName: u?.lastName ?? "" };
   }
 
   async getFontsConfig(docId: string): Promise<ResolvedFontsConfig | null> {
@@ -229,8 +275,8 @@ export class MemoryChangeStore implements ChangeStore {
   }
 
   private drop(d: DocRow): DocumentRef {
-    const { docs, log, documentMedia, reviewOps, snapshots, reviewSnapshots, versions } = this.t;
-    for (const table of [docs, log, documentMedia, reviewOps, snapshots, reviewSnapshots, versions]) table.delete(d.id);
+    const { docs, log, documentMedia, reviewOps, snapshots, reviewSnapshots, reviewBatches, versions } = this.t;
+    for (const table of [docs, log, documentMedia, reviewOps, snapshots, reviewSnapshots, reviewBatches, versions]) table.delete(d.id);
     return { namespace: d.namespace, docId: d.id };
   }
 
@@ -300,12 +346,35 @@ export class MemoryChangeStore implements ChangeStore {
     return (this.t.reviewOps.get(docId) ?? []).map((env, i) => ({ ...env, serial: i + 1 })).slice(after);
   }
 
-  async getReviewSnapshot(docId: string): Promise<ReviewSnapshotRecord | null> {
-    return this.doc(docId) ? (this.t.reviewSnapshots.get(docId) ?? null) : null;
+  async getReviewSnapshot(docId: string, atMost = Infinity): Promise<ReviewSnapshotRecord | null> {
+    if (!this.doc(docId)) return null;
+    return (this.t.reviewSnapshots.get(docId) ?? []).filter((s) => s.version <= atMost).at(-1) ?? null;
   }
 
   async putReviewSnapshot(docId: string, rec: ReviewSnapshotRecord): Promise<void> {
-    if (this.doc(docId)) this.t.reviewSnapshots.set(docId, rec);
+    if (!this.doc(docId)) return;
+    const list = this.t.reviewSnapshots.get(docId) ?? [];
+    if (!list.some((s) => s.version === rec.version)) list.push(rec);
+    this.t.reviewSnapshots.set(docId, list.sort((a, b) => a.version - b.version));
+  }
+
+  async openReviewBatch(docId: string, userId: string): Promise<void> {
+    if (!this.doc(docId)) return;
+    const told = this.t.reviewBatches.get(docId) ?? new Map<string, number>();
+    this.t.reviewBatches.set(docId, told);
+    if (!told.has(userId)) told.set(userId, this.t.reviewOps.get(docId)?.length ?? 0);
+  }
+
+  async claimReviewBatches(docId: string, userId?: string): Promise<ReviewBatch[]> {
+    const told = this.doc(docId) ? this.t.reviewBatches.get(docId) : undefined;
+    const upTo = this.t.reviewOps.get(docId)?.length ?? 0;
+    const batches: ReviewBatch[] = [];
+    for (const [id, after] of told ?? []) {
+      if (after >= upTo || (userId !== undefined && id !== userId)) continue;
+      batches.push({ user: this.user(id), after, upTo });
+      told!.set(id, upTo);
+    }
+    return batches;
   }
 
   async listVersions(docId: string): Promise<VersionRecord[]> {
@@ -417,6 +486,11 @@ export class MemoryChangeStore implements ChangeStore {
   async setWebhookActive(id: string, active: boolean): Promise<void> {
     const w = this.t.webhooks.get(id);
     if (w?.namespace === this.namespace) w.active = active;
+  }
+
+  async setWebhookEvents(id: string, events: string[]): Promise<void> {
+    const w = this.t.webhooks.get(id);
+    if (w?.namespace === this.namespace) w.events = events;
   }
 
   async recordDelivery(rec: Omit<StoredDelivery, "id" | "createdAt">): Promise<DeliveryRecord> {

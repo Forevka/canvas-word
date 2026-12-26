@@ -12,6 +12,7 @@ import {
 import type { Block, CharStyle, CustomBlock, Document, EquationBlock, ImageBlock, LineNumbering, Paragraph, ParaStyle, Run, SectionBreakType, SectionProps, ShapeBlock, TableBlock, TableCell, TabStop } from "@cw/shared";
 import { getBlockType } from "../blockRegistry";
 import { effectiveFractions, isHiddenParagraph, isMergeField, resolveSections } from "@cw/shared";
+import { isCaptionStyle, modelRange, resolveReferences, toModelOffset, type References, type ShownRange } from "@cw/shared";
 // Section resolution moved to the shared model core; re-export so existing
 // importers of these from "./engine" (and the layout tests) keep working.
 export { effectiveSection, resolveSections } from "@cw/shared";
@@ -255,6 +256,9 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
       // past the last explicit stop advances by this interval (Word's behavior).
       activeDefaultTabStopPx = doc.defaultTabStopPx && doc.defaultTabStopPx > 0 ? doc.defaultTabStopPx : DEFAULT_TAB_STOP_PX;
       const rawBand = options?.rawBand ?? null;
+      // Caption numbers and cross-references are laid out as they read now, not as stored.
+      const references = resolveReferences(doc);
+      doc = references.doc;
       touched = rawBand === null ? new Set<string>() : null;
       touchedBands = rawBand === null ? new Set<string>() : null;
       try {
@@ -270,6 +274,7 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
         if (touchedBands) {
           for (const k of bandLayoutCache.keys()) if (!touchedBands.has(k)) bandLayoutCache.delete(k);
         }
+        if (references.ranges.size > 0) toModelOffsets(tree, references.ranges);
         return tree;
       } finally {
         touched = null;
@@ -2061,6 +2066,13 @@ function layoutDocument(
     const prevAtomic = atomicKind(measured[bi - 1]);
     const nextAtomic = atomicKind(measured[bi + 1]);
 
+    // An object and the caption under it stay on one page, if one page can hold both.
+    const below = measured[bi + 1];
+    if (atomicKind(m) && m.kind !== "para" && below?.kind === "para" && isCaptionStyle(doc, below.block.style.namedStyle)) {
+      const both = ATOMIC_GAP + m.height + ATOMIC_GAP + below.block.style.spaceBeforePx + totalHeight(below.lines);
+      if (y + both > bottomY() && both <= contentBottom - contentTop && colHasContent()) newPage();
+    }
+
     if (m.kind === "image") {
       // Out-of-flow anchor: place absolutely, advance nothing, no gap.
       if (m.block.anchor) { placeImage(m.block); continue; }
@@ -2453,20 +2465,45 @@ function layoutDocument(
   // cached {page} token survives, so the number re-resolves every pass even when
   // the cache is reused (no relayout, no painter change). Untagged literal "{page}"
   // body text is left alone (fieldId-gated).
+  // PAGEREF (a cross-reference to a page) goes the same way: its run holds the number it
+  // had when it was inserted.
+  let pagesOfBlocks: Map<string, { num: number; from: number }[]> | null = null;
+  const pageOfPlace = (at: { blockId: string; offset: number }): number | undefined => {
+    if (!pagesOfBlocks) {
+      const map = (pagesOfBlocks = new Map<string, { num: number; from: number }[]>());
+      const visit = (blocks: PlacedBlock[], num: number): void => {
+        for (const b of blocks) {
+          const chunks = map.get(b.blockId) ?? [];
+          chunks.push({ num, from: b.lines[0]?.fragments[0]?.startOffset ?? 0 });
+          map.set(b.blockId, chunks);
+          if (b.table) for (const row of b.table.rows) for (const cell of row.cells) visit(cell.blocks, num);
+        }
+      };
+      for (const pg of pages) visit(pg.blocks, pageNumbers[pg.index]!);
+    }
+    const chunks = pagesOfBlocks.get(at.blockId);
+    return (chunks?.filter((c) => c.from <= at.offset).pop() ?? chunks?.[0])?.num;
+  };
   const fieldDefs = doc.fields;
   if (fieldDefs) {
     const isPageNumField = (fid: string | undefined): boolean => {
       if (fid === undefined) return false;
       const def = fieldDefs[fid];
       const t = def && def.kind === "builtin" ? def.spec?.type : undefined;
-      return t === "PAGE" || t === "NUMPAGES";
+      return t === "PAGE" || t === "NUMPAGES" || (t === "PAGEREF" && doc.bookmarks?.[(def!.spec as { bookmark: string }).bookmark] !== undefined);
+    };
+    const pageFieldText = (frag: InlineFragment, pageNum: number): string => {
+      const spec = fieldDefs[frag.style.fieldId!]!.spec!;
+      if (spec.type !== "PAGEREF") return substituteTokens(frag.text, pageNum, pages.length);
+      const page = pageOfPlace(doc.bookmarks![spec.bookmark]!.start);
+      return page === undefined ? frag.text : String(page);
     };
     const resolveLineTokens = (line: LineBox, pageNum: number): void => {
       let dx = 0;
       for (const frag of line.fragments) {
         if (dx !== 0) frag.x += dx; // close the gap left by an earlier token on this line
         if (!isPageNumField(frag.style.fieldId)) continue;
-        const sub = substituteTokens(frag.text, pageNum, pages.length);
+        const sub = pageFieldText(frag, pageNum);
         if (sub === frag.text) continue;
         const modelLen = frag.endOffset - frag.startOffset;
         const oldWidth = frag.width;
@@ -2596,6 +2633,34 @@ function layoutDocument(
     pageHeightPx: doc.section.pageHeightPx,
     marginPx: doc.section.marginPx,
   };
+}
+
+/** The tree was laid out from the text as it reads, but carets, selections and marks are
+ *  places in the model: give the fragments of paragraphs that differ the model's offsets.
+ *  What shows a worked-out text counts as one piece, as a page number does. The lines may
+ *  be in a cache, so they are copied. */
+function toModelOffsets(tree: LayoutTree, ranges: References["ranges"]): void {
+  const fragment = (f: InlineFragment, differ: ShownRange[]): InlineFragment => {
+    const { start, end, inRange } = modelRange(differ, f.startOffset, f.endOffset);
+    if (!inRange) return { ...f, startOffset: start, endOffset: end };
+    const offsetMap = Array.from({ length: f.text.length + 1 }, (_, i) => (i === f.text.length ? end - start : 0));
+    return { ...f, startOffset: start, endOffset: end, offsetMap };
+  };
+  const visit = (blocks: PlacedBlock[] | undefined): void => {
+    for (const b of blocks ?? []) {
+      const differ = ranges.get(b.blockId);
+      if (differ) {
+        b.lines = b.lines.map((line) => ({
+          ...line,
+          fragments: line.fragments.map((f) => fragment(f, differ)),
+          ...(line.emptyOffset !== undefined ? { emptyOffset: toModelOffset(differ, line.emptyOffset) } : {}),
+        }));
+      }
+      if (b.table) for (const row of b.table.rows) for (const cell of row.cells) visit(cell.blocks);
+      if (b.shape?.text) visit(b.shape.text.blocks);
+    }
+  };
+  for (const page of tree.pages) for (const blocks of [page.blocks, page.header, page.footer]) visit(blocks);
 }
 
 // ---------------------------------------------------------------------------

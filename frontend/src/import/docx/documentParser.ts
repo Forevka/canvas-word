@@ -88,17 +88,23 @@ interface FieldTrack {
    *  block started, or one that opened during it (kept set through the block that
    *  closes the field). */
   markBlock: string | null;
+  /** The TOC field that is open, and the one to stamp on this block (as with openId). */
+  openToc: { instruction: string } | null;
+  markToc: { instruction: string } | null;
   next: { n: number };
   registry: Record<string, FieldDef>;
 }
 
 /** `registry`: the fields of the document so far, when a further part is read. */
-const newFieldTrack = (registry: Record<string, FieldDef> = {}): FieldTrack => ({ depth: 0, topInstr: "", openId: null, markBlock: null, next: { n: Object.keys(registry).length }, registry });
+const newFieldTrack = (registry: Record<string, FieldDef> = {}): FieldTrack => ({ depth: 0, topInstr: "", openId: null, markBlock: null, openToc: null, markToc: null, next: { n: Object.keys(registry).length }, registry });
+
+const isToc = (instr: string): boolean => /^\s*TOC\b/i.test(instr);
 
 /** Open a custom field if the just-completed top-level instruction is a non-built-in
  *  one (idempotent — only the first call per field, e.g. at `separate`, opens it). */
 function decideCustomField(ctx: ParseCtx): void {
   const ft = ctx.fieldTrack;
+  if (ft.openToc === null && isToc(ft.topInstr)) ft.openToc = ft.markToc = { instruction: ft.topInstr };
   if (ft.openId !== null || !isCustomFieldInstruction(ft.topInstr)) return;
   const id = `field${ft.next.n++}`;
   ft.registry[id] = { id, instruction: ft.topInstr, name: parseFieldInstruction(ft.topInstr).name, kind: "custom" };
@@ -201,7 +207,10 @@ function walkBlocks(nodes: XmlNode[], out: IRBlock[], ctx: ParseCtx): void {
   for (const node of nodes) {
     // A custom field open here marks the block being built; one that opens/closes
     // mid-block is captured during the parse (decideCustomField sets markBlock).
-    if (ctx.trackFields) ctx.fieldTrack.markBlock = ctx.fieldTrack.openId;
+    if (ctx.trackFields) {
+      ctx.fieldTrack.markBlock = ctx.fieldTrack.openId;
+      ctx.fieldTrack.markToc = ctx.fieldTrack.openToc;
+    }
     switch (node.tagName) {
       case "w:p": {
         // A display equation lives inside its own paragraph (<w:p><m:oMathPara/></w:p>)
@@ -222,6 +231,7 @@ function walkBlocks(nodes: XmlNode[], out: IRBlock[], ctx: ParseCtx): void {
         }
         const p = parseParagraph(node, ctx);
         if (ctx.trackFields && ctx.fieldTrack.markBlock) p.fieldId = ctx.fieldTrack.markBlock;
+        if (ctx.trackFields && ctx.fieldTrack.markToc) p.tocField = ctx.fieldTrack.markToc;
         if (ctx.blockSdtStack.length) p.sdtPath = [...ctx.blockSdtStack];
         out.push(p);
         break;
@@ -315,7 +325,6 @@ function parseParagraph(p: XmlNode, ctx: ParseCtx): IRParagraph {
   if (carried) para.carried = carried;
   if (bookmarks.length > 0) para.bookmarks = bookmarks;
   if (markers.length > 0) para.bookmarkMarkers = markers;
-  if (field.tocInstr !== undefined) para.tocField = field.tocInstr;
   // w14:paraId/textId — Word's persistent paragraph ids, preserved verbatim.
   const paraId = attr(p, "w14:paraId");
   if (paraId) para.paraId = paraId;
@@ -337,9 +346,6 @@ interface FieldState {
    *  anchor so a TOC whose entries are plain text + a PAGEREF (no surrounding
    *  hyperlink) still maps each entry to its heading for "recalculate TOC". */
   pagerefAnchor?: string | undefined;
-  /** The verbatim instrText of a `TOC` field in this paragraph (first one wins) —
-   *  surfaced on IRParagraph.tocField so a headless render can anchor a built TOC. */
-  tocInstr?: string | undefined;
   /** Set between "separate" and "end" for a built-in inline field whose cached
    *  result we keep (DATE/TIME/IF): the field id stamped on those result runs so
    *  they import as an editable field object. */
@@ -348,7 +354,7 @@ interface FieldState {
 
 /** Built-in inline fields the editor models as field objects (PAGE/NUMPAGES emit a
  *  {page}/{pages} token; DATE/TIME/IF keep their materialized cached result). */
-const BUILTIN_INLINE = new Set(["PAGE", "NUMPAGES", "DATE", "TIME", "IF", "REF", "PAGEREF"]);
+const BUILTIN_INLINE = new Set(["PAGE", "NUMPAGES", "DATE", "TIME", "IF", "REF", "PAGEREF", "NOTEREF", "SEQ", "STYLEREF"]);
 /** Placeholder style for an IF spec's true/false runs parsed from the instruction
  *  (their text round-trips; the displayed result keeps its own resolved style). */
 const FIELD_SPEC_STYLE: CharStyle = { fontFamily: "", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#000000" };
@@ -423,14 +429,19 @@ function walkInlines(nodes: XmlNode[], out: IRInline[], ctx: ParseCtx, field: Fi
       }
       case "w:fldSimple": {
         const instr = attr(node, "w:instr") ?? "";
-        const token = ctx.fieldTokens ? fieldToken(instr) : undefined;
+        const merge = field.depth === 0 ? mergeField(instr, ctx) : undefined;
+        const inline = ctx.trackFields && !merge ? inlineField(instr, ctx) : undefined;
+        const token = inline ? pageTokenFor(inline.spec!) : ctx.fieldTokens && !merge ? fieldToken(instr) : undefined;
         if (token) {
-          out.push({ kind: "run", text: token, props: firstRunProps(node) });
-        } else {
-          const id = field.depth === 0 ? mergeField(instr, ctx) : undefined;
-          walkInlines(children(node), out, ctx, id ? { ...field, resultFieldId: id } : field); // cached result runs
-          if (id) showMergeField(id, out, firstRunProps(node), ctx);
+          out.push({ kind: "run", text: token, props: firstRunProps(node), ...(inline ? { fieldId: inline.id } : {}) });
+          break;
         }
+        if (ctx.trackFields && ctx.fieldTrack.openToc === null && isToc(instr)) ctx.fieldTrack.markToc = { instruction: instr };
+        const outer = field.resultFieldId;
+        if (merge ?? inline) field.resultFieldId = merge ?? inline!.id;
+        walkInlines(children(node), out, ctx, field); // cached result runs
+        if (merge) showMergeField(merge, out, firstRunProps(node), ctx);
+        field.resultFieldId = outer;
         break;
       }
       case "w:smartTag":
@@ -557,10 +568,6 @@ function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState)
             // even when nested (Word nests PAGEREF inside the entry's HYPERLINK).
             const anchor = anchorFromInstr(field.instr);
             if (anchor) field.pagerefAnchor = anchor;
-            // The paragraph's own TOC field instruction (first wins) — drives the
-            // headless TOC build's anchor + the re-emitted instruction on export.
-            const t = textOf(node);
-            if (field.tocInstr === undefined && /\bTOC\b/.test(t)) field.tocInstr = t;
           }
           // Block-scoped custom-field tracker: accumulate the TOP-level field's
           // instruction (nested fields' instrText belongs to them, not the field
@@ -634,6 +641,22 @@ function showMergeField(id: string, out: IRInline[], props: IRRunProps, ctx: Par
   if (text) out.push({ kind: "run", text, props, fieldId: id });
 }
 
+/** Registers the field that an instruction stands for, if the editor has it as an object. */
+function inlineField(instr: string, ctx: ParseCtx): FieldDef | undefined {
+  const parsed = parseFieldInstruction(instr);
+  if (!BUILTIN_INLINE.has(parsed.name)) return undefined;
+  const spec = parseFieldSpec(parsed, FIELD_SPEC_STYLE);
+  if (!spec) return undefined;
+  // A TOC entry's PAGEREF/REF (auto `_Toc…` anchor) belongs to the tocEntry/pagerefAnchor
+  // path — capturing it as a cross-reference field would freeze the TOC into
+  // un-regenerable frozen references. Matched on the generated form only (`_Toc` + digits,
+  // which is what both Word and generateTocDocx emit): a bare `_Toc` prefix would also
+  // swallow a hand-made bookmark like `_TocNotes` and strip its editable field.
+  if ((spec.type === "REF" || spec.type === "PAGEREF") && /^_Toc\d+$/i.test(spec.bookmark)) return undefined;
+  const id = `field${ctx.fieldTrack.next.n++}`;
+  return (ctx.fieldTrack.registry[id] = { id, instruction: instr, name: parsed.name, kind: "builtin", spec });
+}
+
 function handleFldChar(
   node: XmlNode,
   runProps: IRRunProps,
@@ -678,27 +701,16 @@ function handleFldChar(
       // path below for back-compat). PAGE/NUMPAGES emit a tagged {page}/{pages}
       // token; DATE/TIME/IF keep their cached result runs, tagged via resultFieldId.
       if (ctx.trackFields) {
-        const parsed = parseFieldInstruction(field.instr);
-        if (BUILTIN_INLINE.has(parsed.name)) {
-          const spec = parseFieldSpec(parsed, FIELD_SPEC_STYLE);
-          // A TOC entry's PAGEREF/REF (auto `_Toc…` anchor) belongs to the
-          // tocEntry/pagerefAnchor path below — capturing it as a cross-reference
-          // field would freeze the TOC into un-regenerable frozen references.
-          // Matched on the generated form only (`_Toc` + digits, which is what both
-          // Word and generateTocDocx emit): a bare `_Toc` prefix would also swallow
-          // a hand-made bookmark like `_TocNotes` and strip its editable field.
-          const isTocAnchor = spec !== undefined && (spec.type === "REF" || spec.type === "PAGEREF") && /^_Toc\d+$/i.test(spec.bookmark);
-          if (spec && !isTocAnchor) {
-            const fid = `field${ft.next.n++}`;
-            ft.registry[fid] = { id: fid, instruction: field.instr, name: parsed.name, kind: "builtin", spec };
-            if (spec.type === "PAGE" || spec.type === "NUMPAGES") {
-              out.push({ kind: "run", text: pageTokenFor(spec), props: runProps, fieldId: fid });
-              field.suppressResult = true;
-            } else {
-              field.resultFieldId = fid;
-            }
-            break;
+        const inline = inlineField(field.instr, ctx);
+        if (inline) {
+          const token = pageTokenFor(inline.spec!);
+          if (token) {
+            out.push({ kind: "run", text: token, props: runProps, fieldId: inline.id });
+            field.suppressResult = true;
+          } else {
+            field.resultFieldId = inline.id;
           }
+          break;
         }
       }
       const token = ctx.fieldTokens ? fieldToken(field.instr) : undefined;
@@ -713,6 +725,7 @@ function handleFldChar(
         if (ft.depth === 1) {
           decideCustomField(ctx); // custom field with no `separate` (no cached result)
           ft.openId = null; // closed — but markBlock keeps this block tagged
+          ft.openToc = null;
           ft.topInstr = "";
         }
         ft.depth--;

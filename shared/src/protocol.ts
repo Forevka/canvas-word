@@ -58,8 +58,20 @@ export const WEBHOOK_EVENT = {
   SessionEnded: "document.session_ended",
   /** A review op @-mentioned someone. */
   CommentMention: "comment.mention",
+  /** Somebody started a thread, or answered in one. */
+  CommentCreated: "comment.created",
+  CommentReplied: "comment.replied",
+  /** A thread was resolved, or opened again. */
+  CommentResolved: "comment.resolved",
+  CommentReopened: "comment.reopened",
+  /** Somebody made suggestions, or accepted or rejected some, and has stopped. */
+  SuggestionCreated: "suggestion.created",
+  SuggestionResolved: "suggestion.resolved",
   /** Sent on request, to try an endpoint out. */
   Test: "webhook.test",
 } as const;
+
+/** Subscribes a webhook to every event, those of later versions included. */
+export const ALL_WEBHOOK_EVENTS = "*";
 
 export type WebhookEvent = (typeof WEBHOOK_EVENT)[keyof typeof WEBHOOK_EVENT];

@@ -1,0 +1,313 @@
+// Captions, what a cross-reference can point at, and numbered headings: finding them in a
+// document, and the pieces that commands and dialogs put together. What their numbers are
+// is worked out in references.ts.
+
+import type { Block, Document, EquationBlock, FieldSpec, Paragraph, Run, TableBlock } from "./model/document";
+import { DEFAULT_CHAR_STYLE } from "./model/defaults";
+import type { ListDefinition, ListLevel, ListNumberFormat } from "./model/lists";
+import type { NamedStyle, Stylesheet } from "./model/stylesheet";
+import { resolveStyle } from "./model/stylesheet";
+import { bodyParagraphs, textOfRuns } from "./model/text";
+import { freshId } from "./ids";
+import { listMarkers, resolveReferences } from "./references";
+import { parseTocInstruction, tocEntryStyle, tocHeadingLevel, type TocOptions } from "./toc";
+
+/** Labels every document offers. */
+export const CAPTION_LABELS: readonly string[] = ["Figure", "Table", "Equation"];
+/** The style of captions, as Word names it. */
+export const CAPTION_STYLE_ID = "Caption";
+
+/** The name of a label's sequence. Word allows letters, digits and "_" there. */
+export const sequenceName = (label: string): string => {
+  const name = label.trim().replace(/[^\p{L}\p{N}]+/gu, "_");
+  return /^\p{L}/u.test(name) ? name : `_${name}`;
+};
+/** A sequence's name as people read it. */
+export const labelOfSequence = (name: string): string => name.replace(/_/g, " ").trim();
+
+/** Is this the style of captions? Its name is the same in every Word, its id isn't. */
+export const isCaptionStyle = (doc: Document, styleId: string | undefined): boolean =>
+  styleId !== undefined &&
+  (styleId === CAPTION_STYLE_ID || doc.stylesheet?.styles.find((s) => s.id === styleId)?.name.toLowerCase() === "caption");
+
+/** A stylesheet that has the style of captions: this one, or with Word's added. */
+export function withCaptionStyle(sheet: Stylesheet): { sheet: Stylesheet; style: NamedStyle } {
+  const has = sheet.styles.find((s) => s.id === CAPTION_STYLE_ID || s.name.toLowerCase() === "caption");
+  if (has) return { sheet, style: has };
+  const style: NamedStyle = {
+    id: CAPTION_STYLE_ID, name: "caption", basedOn: sheet.defaultStyleId,
+    char: { fontSizePx: 12, italic: true, color: "#44546a" }, para: { spaceAfterPx: 13 },
+  };
+  return { sheet: { ...sheet, styles: [...sheet.styles, style] }, style };
+}
+
+/** What stands between a caption's number and its text: a colon, unless it brings its own. */
+export const captionTextAfterNumber = (text: string): string => {
+  const t = text.trim();
+  return t === "" ? "" : /^[:.,;)\-–—]/.test(t) ? (/^[–—-]/.test(t) ? ` ${t}` : t) : `: ${t}`;
+};
+
+const sameLabel = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
+
+/** The usual labels, and those that this document has used. */
+export function captionLabels(doc: Document): string[] {
+  const labels = [...CAPTION_LABELS];
+  for (const f of Object.values(doc.fields ?? {})) {
+    if (f.spec?.type !== "SEQ") continue;
+    const label = labelOfSequence(f.spec.label);
+    if (!labels.some((l) => sameLabel(l, label))) labels.push(label);
+  }
+  return labels;
+}
+
+/** A paragraph with a caption number in it. */
+export interface CaptionInfo {
+  paragraph: Paragraph;
+  /** The sequence, such as "Figure". */
+  sequence: string;
+  /** What it reads now: "Figure 2-1: A bridge". */
+  text: string;
+  /** Where the number begins, with the chapter if it has one, and where it ends (model offsets). */
+  numberStart: number;
+  numberEnd: number;
+}
+
+function captionIn(doc: Document, p: Paragraph): Omit<CaptionInfo, "text"> | null {
+  let at = 0;
+  let chapter: number | undefined;
+  let found: { sequence: string; id: string; start: number; end: number } | undefined;
+  for (const r of p.runs) {
+    const start = at;
+    at += r.text.length;
+    const id = r.style.fieldId;
+    const spec = id !== undefined ? doc.fields?.[id]?.spec : undefined;
+    if (found) {
+      if (id !== found.id) break;
+      found.end = at;
+    } else if (id !== undefined && spec?.type === "SEQ" && !spec.repeat) {
+      found = { sequence: spec.label, id, start, end: at };
+    } else if (spec?.type === "STYLEREF" && spec.number) chapter ??= start;
+    else if (/\s/.test(r.text)) chapter = undefined; // "2-" belongs to the number, "2 and " doesn't
+  }
+  return found ? { paragraph: p, sequence: found.sequence, numberStart: chapter ?? found.start, numberEnd: found.end } : null;
+}
+
+/** The captions of the body in reading order, or those with one label. */
+export function captionsOf(doc: Document, sequence?: string): CaptionInfo[] {
+  if (!Object.values(doc.fields ?? {}).some((f) => f.spec?.type === "SEQ")) return [];
+  const now = new Map(bodyParagraphs(resolveReferences(doc).doc).map((p) => [p.id, p]));
+  return bodyParagraphs(doc).flatMap((p) => {
+    const caption = captionIn(doc, p);
+    if (!caption || (sequence !== undefined && !sameLabel(caption.sequence, sequence))) return [];
+    return [{ ...caption, text: textOfRuns(now.get(p.id)!.runs).replace(/[\t\v]+/g, " ").trim() }];
+  });
+}
+
+/** The caption that this paragraph is, or null. */
+export const captionAt = (doc: Document, blockId: string): CaptionInfo | null =>
+  captionsOf(doc).find((c) => c.paragraph.id === blockId) ?? null;
+
+/** An equation with its number at the right margin. As Word users do it: a table without
+ *  borders that has the equation in the middle and the number at the right, which every
+ *  program shows alike. (Tab stops would need the equation to be inline, and so smaller.) */
+export function numberedEquation(equation: EquationBlock, number: Paragraph, newId: () => string): TableBlock {
+  const cell = (block: Block): TableBlock["rows"][number]["cells"][number] => ({ id: newId(), blocks: [block], borders: {}, vAlign: "center" });
+  return {
+    kind: "table", id: newId(), revision: 0, colFractions: [0.12, 0.76, 0.12],
+    rows: [{
+      props: { cantSplit: true },
+      cells: [
+        cell({ ...number, id: newId(), runs: [{ text: "", style: { ...number.runs[0]!.style } }] }),
+        cell({ ...equation, align: "center" }), // keeps its id, so that somebody editing it still finds it
+        cell({ ...number, style: { ...number.style, align: "right" } }),
+      ],
+    }],
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Lists of captions
+
+/** Stands in a list that has nothing to list. */
+export const NO_CAPTIONS = "No captions found.";
+
+/** The entries of the list `tocId` (a key of `Document.tocs`), one for each caption with
+ *  its label. Always at least one paragraph: without captions, one that says so. */
+export function buildCaptionList(doc: Document, tocId: string, instruction: string, opts: TocOptions = {}): Paragraph[] {
+  const { captions } = parseTocInstruction(instruction);
+  const width = doc.section.pageWidthPx - doc.section.marginPx.left - doc.section.marginPx.right;
+  const { char, para } = tocEntryStyle({ ...opts, baseChar: { ...entryChar(doc), ...opts.baseChar } }, 1, width);
+  const style = { ...char, bold: opts.levels?.[1]?.char?.bold ?? false };
+  const entry = (targetId: string, text: string): Paragraph => ({
+    kind: "paragraph", id: freshId(), revision: 0,
+    runs: [{ text, style: { ...style } }],
+    style: { ...para, tocEntry: { targetId, level: 1, tocId } },
+  });
+  const entries = captionsOf(doc, captions?.label ?? "").flatMap((c) => {
+    const text = captions?.textOnly ? captionTail(c) : c.text;
+    return text ? [entry(c.paragraph.id, text)] : [];
+  });
+  return entries.length > 0 ? entries : [entry("", NO_CAPTIONS)];
+}
+
+/** What follows the number and its separator. */
+const captionTail = (c: CaptionInfo): string => textOfRuns(c.paragraph.runs).slice(c.numberEnd).replace(/^[\s:.\-–—]+/, "").trimEnd();
+
+const entryChar = (doc: Document): Partial<Run["style"]> => {
+  const sheet = doc.stylesheet;
+  return sheet ? resolveStyle(sheet, sheet.defaultStyleId).char : {};
+};
+
+// ---------------------------------------------------------------------------
+// Targets of cross-references
+
+export type ReferenceKind = "heading" | "numbered" | "caption" | "footnote" | "endnote" | "bookmark";
+
+/** Something in the document that a cross-reference can point at. */
+export interface ReferenceTarget {
+  kind: ReferenceKind;
+  /** The sequence of a caption. */
+  sequence?: string;
+  /** Its text as it reads now, to choose it by. */
+  text: string;
+  /** Its number in a list, if it has one. */
+  number?: string;
+  /** A heading's level. */
+  level?: number;
+  /** Its paragraph, or a bookmark's name. */
+  blockId: string;
+  bookmark?: string;
+  /** For a caption, its number; for a note, its mark (model offsets). */
+  start?: number;
+  end?: number;
+}
+
+/** What a cross-reference may point at, in reading order. */
+export function referenceTargets(doc: Document): ReferenceTarget[] {
+  const out: ReferenceTarget[] = [];
+  const markers = listMarkers(doc);
+  const captions = new Map(captionsOf(doc).map((c) => [c.paragraph.id, c]));
+  const now = new Map(bodyParagraphs(resolveReferences(doc).doc).map((p) => [p.id, textOfRuns(p.runs).replace(/[\t\v]+/g, " ").trim()]));
+  const noteText = (paras: Paragraph[] | undefined): string => (paras ?? []).map((p) => textOfRuns(p.runs)).join(" ").trim();
+  for (const p of bodyParagraphs(doc)) {
+    if (p.style.tocEntry) continue;
+    const text = now.get(p.id) ?? "";
+    const number = markers.get(p.id);
+    const caption = captions.get(p.id);
+    const level = tocHeadingLevel(p, doc);
+    if (caption) out.push({ kind: "caption", sequence: caption.sequence, text, blockId: p.id, start: caption.numberStart, end: caption.numberEnd });
+    else if (level !== null && text) out.push({ kind: "heading", text, level, blockId: p.id, ...(number ? { number } : {}) });
+    if (number && level === null && !caption) out.push({ kind: "numbered", text, number, blockId: p.id });
+    let at = 0;
+    for (const r of p.runs) {
+      const { footnoteRef, endnoteRef } = r.style;
+      const id = footnoteRef ?? endnoteRef;
+      if (id !== undefined) {
+        const note = (footnoteRef !== undefined ? doc.footnotes : doc.endnotes)?.[id];
+        out.push({ kind: footnoteRef !== undefined ? "footnote" : "endnote", text: noteText(note), number: r.text, blockId: p.id, start: at, end: at + r.text.length });
+      }
+      at += r.text.length;
+    }
+  }
+  for (const [name, range] of Object.entries(doc.bookmarks ?? {})) {
+    if (!isHiddenBookmark(name)) out.push({ kind: "bookmark", text: name, blockId: range.start.blockId, bookmark: name });
+  }
+  return out;
+}
+
+/** Word hides bookmarks that begin with "_": those it makes itself, for a table of
+ *  contents or a cross-reference. */
+export const isHiddenBookmark = (name: string): boolean => name.startsWith("_");
+
+/** A name for the bookmark that a cross-reference points at. */
+export function freshReferenceName(doc: Document): string {
+  for (;;) {
+    const name = `_Ref${100000000 + Math.floor(Math.random() * 900000000)}`;
+    if (!doc.bookmarks?.[name]) return name;
+  }
+}
+
+/** The field for a caption's number. */
+export const captionNumberSpec = (label: string, chapterLevel?: number): FieldSpec => ({
+  type: "SEQ", label: sequenceName(label), ...(chapterLevel !== undefined ? { resetLevel: chapterLevel } : {}),
+});
+
+// ---------------------------------------------------------------------------
+// Numbered headings
+
+/** How headings are numbered: 1, 1.1, 1.1.1; I., A., 1.; or Chapter 1, 1.1. */
+export type HeadingNumbering = "decimal" | "outline" | "chapter";
+
+/** The list that numbers the headings, unless a Word file brought its own. */
+export const HEADING_LIST_ID = "headings";
+
+/** The document's heading styles by level (1–9). */
+export function headingStyles(doc: Document): Map<number, NamedStyle> {
+  const out = new Map<number, NamedStyle>();
+  for (const s of doc.stylesheet?.styles ?? []) {
+    const level = Number((s.id.match(/^heading\s*(\d)$/i) ?? s.name.match(/^heading\s*(\d)$/i))?.[1]);
+    if (level && !out.has(level)) out.set(level, s);
+  }
+  return out;
+}
+
+const OUTLINE: [ListNumberFormat, string][] = [
+  ["upperRoman", "%1."], ["upperLetter", "%2."], ["decimal", "%3."], ["lowerLetter", "%4)"], ["decimal", "(%5)"],
+  ["lowerLetter", "(%6)"], ["lowerRoman", "(%7)"], ["lowerLetter", "(%8)"], ["lowerRoman", "(%9)"],
+];
+
+const levelText = (kind: HeadingNumbering, i: number): [ListNumberFormat, string] => {
+  if (kind === "outline") return OUTLINE[i]!;
+  if (kind === "chapter" && i === 0) return ["decimal", "Chapter %1"];
+  return ["decimal", Array.from({ length: i + 1 }, (_, k) => `%${k + 1}`).join(".")];
+};
+
+/** The list for a way of numbering, its indents wide enough for the headings' size. */
+export function headingListDefinition(doc: Document, kind: HeadingNumbering): ListDefinition {
+  const styles = headingStyles(doc);
+  const levels: ListLevel[] = [];
+  for (let i = 0; i < 9; i++) {
+    const [format, text] = levelText(kind, i);
+    const style = styles.get(i + 1);
+    const size = (style && doc.stylesheet ? resolveStyle(doc.stylesheet, style.id).char.fontSizePx : undefined) ?? DEFAULT_CHAR_STYLE.fontSizePx;
+    // Room for the widest usual number and a gap; the marker hangs in it.
+    const longest = kind === "outline" ? 3 : text.replace(/%\d/g, "0").length + (kind === "chapter" && i === 0 ? 1 : 0);
+    const room = Math.round(size * (0.56 * longest + 0.7));
+    levels.push({ format, text, indentLeftPx: room, hangingPx: room, start: 1 });
+  }
+  return { id: HEADING_LIST_ID, levels };
+}
+
+/** The stylesheet with its heading styles numbered this way, and the level that each has. */
+export function withNumberedHeadings(doc: Document & { stylesheet: Stylesheet }, kind: HeadingNumbering | "none"): { sheet: Stylesheet; levelOf: Map<string, number>; def?: ListDefinition } {
+  let sheet = doc.stylesheet;
+  const second = sheet.styles.find((s) => s.id === "Heading2");
+  // Three levels are what people expect to find.
+  if (kind !== "none" && second && !headingStyles(doc).has(3)) {
+    const third: NamedStyle = { id: "Heading3", name: "Heading 3", basedOn: "Heading2", char: { fontSizePx: 17 }, para: { spaceBeforePx: 12, spaceAfterPx: 4 } };
+    const at = sheet.styles.indexOf(second) + 1;
+    sheet = { ...sheet, styles: [...sheet.styles.slice(0, at), third, ...sheet.styles.slice(at)] };
+  }
+  const now = { ...doc, stylesheet: sheet };
+  const levelOf = new Map([...headingStyles(now)].map(([level, s]) => [s.id, level - 1]));
+  const styles = sheet.styles.map((s): NamedStyle => {
+    const level = levelOf.get(s.id);
+    if (level === undefined) return s;
+    const { list: _, ...para } = s.para;
+    return { ...s, para: kind === "none" ? para : { ...para, list: { listId: HEADING_LIST_ID, level } } };
+  });
+  return { sheet: { ...sheet, styles }, levelOf, ...(kind !== "none" ? { def: headingListDefinition(now, kind) } : {}) };
+}
+
+/** How the headings are numbered now: "other" for a way that isn't one of ours. */
+export function headingNumberingOf(doc: Document): HeadingNumbering | "none" | "other" {
+  const style = [...headingStyles(doc)].sort(([a], [b]) => a - b).find(([, s]) => s.para.list);
+  const def = style && doc.lists?.[style[1].para.list!.listId];
+  if (!def) return "none";
+  const is = (kind: HeadingNumbering): boolean =>
+    def.levels.slice(0, 3).every((l, i) => {
+      const [format, text] = levelText(kind, i);
+      return l.format === format && l.text.replace(/\.$/, "") === text.replace(/\.$/, "");
+    });
+  return (["decimal", "outline", "chapter"] as const).find(is) ?? "other";
+}

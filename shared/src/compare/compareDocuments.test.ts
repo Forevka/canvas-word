@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "../model/defaults";
 import type { Block, CharStyle, Document, ImageBlock, Paragraph, ParaStyle, Run, SectionProps, TableBlock } from "../model/document";
 import { normalizeRuns } from "../model/ops";
+import { buildInstruction } from "../fieldEval";
+import type { FieldSpec } from "../model/document";
+import { resolveReferences } from "../references";
 import { compareDocuments, type CompareChange, type Comparison } from "./compareDocuments";
 import { versionOf } from "./testing";
 
@@ -208,6 +211,49 @@ describe("compareDocuments", () => {
       if (rnd(3) === 0 && next.length > 2) next.splice(rnd(next.length), 0, next.splice(rnd(next.length), 1)[0]!);
       compare(a, doc([...next, p(words(rnd(3)))], { section: { ...SECTION, header: edit(a.section.header!) } }));
     }
+  });
+
+  describe("with captions", () => {
+    /** `[Figure]` is the number of a caption, `[>name]` a reference to that caption. Every
+     *  number says 1 until it is worked out. */
+    const captioned = (...lines: string[]): Document => {
+      const d = doc([], { fields: {}, bookmarks: {} });
+      for (const line of lines) {
+        const block = p(line.split(/(\[[^\]]*\])/).filter(Boolean).map((t) => {
+          const [, to, name] = /^\[(>?)(.*)\]$/.exec(t) ?? [];
+          if (name === undefined) return run(t);
+          const spec: FieldSpec = to ? { type: "REF", bookmark: `_Ref${name}` } : { type: "SEQ", label: name };
+          const id = `f${Object.keys(d.fields!).length}`;
+          d.fields![id] = { id, name: spec.type, kind: "builtin", instruction: buildInstruction(spec), spec };
+          return run("1", { fieldId: id });
+        }));
+        const name = /^Figure .*: (\w+)/.exec(line)?.[1];
+        if (name) d.bookmarks![`_Ref${name}`] = { start: { blockId: block.id, offset: 0 }, end: { blockId: block.id, offset: 0 }, whole: true };
+        d.blocks.push(block);
+      }
+      return d;
+    };
+    const reads = (d: Document): string[] => resolveReferences(d).doc.blocks.map((b) => (b as Paragraph).runs.map((r) => r.text).join(""));
+
+    it("sees the caption that came, not the numbers that followed from it", () => {
+      const a = captioned("See [>Sales] and [>Costs].", "Figure [Figure]: Sales", "Figure [Figure]: Costs");
+      const b = captioned("See [>Sales] and [>Costs].", "Figure [Figure]: Profit", "Figure [Figure]: Sales", "Figure [Figure]: Costs");
+      const res = compareDocuments(a, b);
+      expect(res.changes.map(say)).toEqual(['insert "" "Figure 1: Profit"']);
+      expect(reads(res.doc)).toEqual(["See Figure 2: Sales and Figure 3: Costs.", "Figure 1: Profit", "Figure 2: Sales", "Figure 3: Costs"]);
+      expect(compareDocuments(b, a).changes.map(say)).toEqual(['delete "Figure 1: Profit" ""']);
+    });
+
+    it("shows each caption with the number it has in its own version", () => {
+      const a = captioned("Figure [Figure]: Sales in March", "Between.", "See [>Sales].");
+      const b = captioned("Between.", "See [>Sales].", "Figure [Figure]: Sales in May", "Figure [Figure]: Costs");
+      const { doc: all, changes } = compareDocuments(a, b);
+      expect(changes.map(say)).toEqual(['delete "Figure 1: Sales in March" ""', 'insert "" "Figure 1: Sales in May\\nFigure 2: Costs"']);
+      expect(reads(all)).toEqual(["Figure 1: Sales in March", "Between.", "See Figure 1: Sales in May.", "Figure 1: Sales in May", "Figure 2: Costs"]);
+      // They are still fields, which refer to a bookmark that is there.
+      const names = Object.values(all.fields!).filter((f) => f.name === "REF").map((f) => f.instruction.split(" ")[2]!);
+      expect(names.every((name) => all.bookmarks![name]?.whole)).toBe(true);
+    });
   });
 
   it("takes little time for a long document", () => {

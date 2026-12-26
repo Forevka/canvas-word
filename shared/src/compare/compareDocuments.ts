@@ -11,10 +11,11 @@ import type { ListDefinition } from "../model/lists";
 import { foldRegistries, reconcileSource } from "../model/merge";
 import { gridColumnCount, normalizeRuns, sliceRuns } from "../model/ops";
 import { effectiveSection } from "../model/sections";
+import { resolveReferences } from "../references";
 import { align, bagOf, columnsOf, describeBlock, describeRow, sharedWords, textOfBlocks, textOfRow, type Alignable } from "./align";
 import type { Pair } from "./sequence";
 import { sameProps, styleChange } from "./styles";
-import { compareTokens, plainText, tokensOf, type Token, type TokenKeys } from "./text";
+import { compareTokens, ownText, plainText, tokensOf, type Token, type TokenKeys } from "./text";
 
 export type CompareSide = "ins" | "del";
 export type CompareWhere = "body" | "header" | "footer" | "footnote" | "endnote";
@@ -62,7 +63,8 @@ export interface CompareOptions {
 }
 
 export function compareDocuments(before: Document, after: Document, opts: CompareOptions = {}): Comparison {
-  return new Comparer(before, after, opts).run();
+  // Captions and cross-references as they read in each.
+  return new Comparer(resolveReferences(before).doc, resolveReferences(after).doc, opts).run();
 }
 
 const EXCERPT = 400;
@@ -88,10 +90,16 @@ class Comparer {
   private readonly keys: { a: TokenKeys; b: TokenKeys };
   private readonly b: ReturnType<typeof reconcileSource>;
   private readonly imageKey: (b: ImageBlock) => string;
+  private readonly ownText = (runs: readonly Run[]): string => ownText(runs, (id) => this.b.fields[id]);
 
   constructor(private readonly before: Document, after: Document, opts: CompareOptions) {
     this.b = reconcileSource(before, after);
     this.shareLists(after);
+    // Bookmarks keep their names (see `finish`), and so do the fields that refer to them.
+    for (const [id, now] of Object.entries(this.b.idMap.fields)) {
+      const def = after.fields![id]!;
+      if (def.spec && "bookmark" in def.spec) this.b.fields[now] = { ...def, id: now };
+    }
     this.imageKey = (b) => opts.imageKeys?.[b.src] ?? b.mediaId ?? b.externalSrc ?? b.src;
     const field = (id: string) => this.b.fields[id];
     this.keys = {
@@ -140,7 +148,7 @@ class Comparer {
       const used = (blocks: Block[]): string[] => [...new Set([...everyBlock(blocks)].flatMap((b) => (b.kind === "paragraph" ? b.runs.flatMap((r) => r.style[ref] ?? []) : [])))];
       const [as, bs] = [used(this.before.blocks), used(this.b.sourceBlocks)];
       const describe = (id: string): Alignable => {
-        const text = textOfBlocks(this.b[all][id] ?? []);
+        const text = textOfBlocks(this.b[all][id] ?? [], this.ownText);
         return { key: text, sort: "", ...bagOf(text) };
       };
       const pairs = align(as.map(describe), bs.map(describe));
@@ -175,13 +183,24 @@ class Comparer {
       const part = parts?.find((x) => p.offset >= x.from && p.offset <= x.to) ?? parts?.[0];
       return part ? { blockId: part.blockId, offset: part.at + Math.min(Math.max(0, p.offset - part.from), part.to - part.from) } : p;
     };
-    const names = this.b.idMap.bookmarks;
+    // One whose paragraph went is where it was.
+    const isPlaced = (name: string): boolean => {
+      const range = this.b.bookmarks[this.b.idMap.bookmarks[name]!];
+      return !!range && this.places.has(range.start.blockId) && this.places.has(range.end.blockId);
+    };
+    const names = Object.fromEntries(Object.entries(this.b.idMap.bookmarks).filter(([name]) => isPlaced(name) || !this.before.bookmarks?.[name]));
     const bookmarks = Object.entries(names).flatMap(([name, now]) => {
       const range = this.b.bookmarks[now];
-      return range ? [[name, { start: place(range.start), end: place(range.end) }] as const] : [];
+      return range ? [[name, { ...range, start: place(range.start), end: place(range.end) }] as const] : [];
     });
     const still = Object.entries(this.before.bookmarks ?? {}).filter(([name]) => !(name in names));
     if (bookmarks.length + still.length > 0) doc.bookmarks = Object.fromEntries([...still, ...bookmarks]);
+    // What a caption or a cross-reference says stays as it is in its own version: worked out
+    // here, it would have what came and what went in it.
+    for (const [id, def] of Object.entries(doc.fields ?? {})) {
+      const { spec, ...rest } = def;
+      if (spec?.type === "SEQ" || (spec?.type === "STYLEREF" && !spec.number) || (spec?.type === "REF" && !spec.show)) doc.fields![id] = rest;
+    }
     const used = { footnote: new Set<string>(), endnote: new Set<string>() };
     for (const b of everyBlock([...doc.blocks, ...bandsOf(doc.section)])) {
       if (b.kind !== "paragraph") continue;
@@ -250,7 +269,7 @@ class Comparer {
   }
 
   private list(as: Block[], bs: Block[], whole = false, ahead?: (b: Block, into: Block[]) => void): Block[] {
-    const [da, db] = [as, bs].map((l) => l.map((x) => describeBlock(x, this.imageKey))) as [Alignable[], Alignable[]];
+    const [da, db] = [as, bs].map((l) => l.map((x) => describeBlock(x, this.imageKey, this.ownText))) as [Alignable[], Alignable[]];
     const pairs = align(da, db);
     const steps = this.steps(as, bs, da, db, pairs, whole);
     const out: Block[] = [];
@@ -428,7 +447,7 @@ class Comparer {
     // Merged cells hold rows together, so those can only be compared one by one.
     if (alike && spans(a)) a.rows.forEach((r, i) => both(r, b.rows[i]!));
     else {
-      const [da, db] = [a, b].map((t) => t.rows.map((r) => describeRow(r, this.imageKey))) as [Alignable[], Alignable[]];
+      const [da, db] = [a, b].map((t) => t.rows.map((r) => describeRow(r, this.imageKey, this.ownText))) as [Alignable[], Alignable[]];
       const pairs = align(da, db);
       gapsOf(pairs, a.rows.length, b.rows.length).forEach((g, k) => {
         const [goes, comes] = [a.rows.slice(g.a0, g.a1), b.rows.slice(g.b0, g.b1)];

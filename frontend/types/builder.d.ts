@@ -192,6 +192,32 @@ export interface EquationOptions {
   align?: "left" | "center" | "right";
   /** Uniform size multiplier (drag-to-resize), default 1. Clamped to [0.25, 4]. */
   scale?: number;
+  /** Put "(1)" at the right margin, counted through the document (default false). */
+  numbered?: boolean;
+  /** With `numbered`: a name for the number, for `crossReference(name)` to show. */
+  bookmark?: string;
+}
+
+export interface CaptionOptions {
+  /** The caption stands above what comes next, as is usual for tables, and stays on its page.
+   *  Default: it belongs to what came before. */
+  above?: boolean;
+  /** Put the number of the last heading of this level (1–9) before the caption's: "Figure 2-1".
+   *  The headings must be numbered, see `numberHeadings()`. */
+  chapterLevel?: number;
+  /** A name for the label and number, for `crossReference(name)` to show: "Figure 1". */
+  bookmark?: string;
+}
+
+/** 1, 1.1, 1.1.1; I., A., 1.; or Chapter 1, 1.1. */
+export type HeadingNumbering = "decimal" | "outline" | "chapter";
+
+/** Options for `listOfCaptions()`. */
+export interface CaptionListOptions {
+  /** The entries lead to their captions (default true). */
+  hyperlink?: boolean;
+  /** What leads to the page number (default "dot"). */
+  leader?: "dot" | "dash" | "underscore" | "none";
 }
 
 export interface SpacingOptions {
@@ -232,6 +258,9 @@ export declare class StoryBuilder {
   equation(latex: string, opts?: EquationOptions): this;
   /** A display (block) equation from a presentation-MathML string. */
   equationMathml(mathml: string, opts?: EquationOptions): this;
+  /** A caption: "Figure 1: A bridge", in the style "Caption". It is numbered with the others
+   *  that have its label, wherever they are in the document. */
+  caption(label: string, text?: string, opts?: CaptionOptions): this;
   /** The NEXT block starts a new page. */
   pageBreak(): this;
 }
@@ -294,8 +323,10 @@ export declare class ParagraphBuilder<P extends StoryBuilder> {
   ifField(operandA: string, op: "=" | "<>" | "<" | "<=" | ">" | ">=", operandB: string, ifTrue: string, ifFalse: string): this;
   /** What a letter says to each recipient: the column `name` of the list of recipients. */
   mergeField(name: string): this;
-  /** A cross-reference to a bookmark (REF, or PAGEREF when `pageRef`). */
-  crossReference(bookmarkName: string, opts?: { kind?: "ref" | "pageRef" }): this;
+  /** A cross-reference to a bookmark: its text, its page ("pageRef"), its paragraph's number
+   *  among the headings or in a list ("number"), or "above"/"below" ("position"). It follows
+   *  what it refers to. */
+  crossReference(bookmarkName: string, opts?: { kind?: "ref" | "pageRef" | "number" | "position" }): this;
   // ---- bookmarks + notes ----
   /** Append text and bookmark exactly that run's range. */
   bookmark(name: string, text: string, style?: Partial<CharStyle>): this;
@@ -345,6 +376,7 @@ export declare class ParagraphBuilder<P extends StoryBuilder> {
   numberedList(items: (string | ListItem)[]): P;
   equation(latex: string, opts?: EquationOptions): P;
   equationMathml(mathml: string, opts?: EquationOptions): P;
+  caption(label: string, text?: string, opts?: CaptionOptions): P;
   pageBreak(): P;
 
   // Document-level delegators (only when the parent is the root builder):
@@ -352,6 +384,8 @@ export declare class ParagraphBuilder<P extends StoryBuilder> {
   footer(this: ParagraphBuilder<DocumentBuilder>, build: (s: StoryBuilder) => void, opts?: BandOptions): DocumentBuilder;
   pageSetup(this: ParagraphBuilder<DocumentBuilder>, setup: PageSetup): DocumentBuilder;
   style(this: ParagraphBuilder<DocumentBuilder>, def: NamedStyle): DocumentBuilder;
+  listOfCaptions(this: ParagraphBuilder<DocumentBuilder>, label?: string, opts?: CaptionListOptions): DocumentBuilder;
+  numberHeadings(this: ParagraphBuilder<DocumentBuilder>, kind?: HeadingNumbering): DocumentBuilder;
   build(this: ParagraphBuilder<DocumentBuilder>): Document;
 }
 
@@ -392,6 +426,11 @@ export declare class DocumentBuilder extends StoryBuilder {
   /** Register (or override) a REAL table style (OOXML w:style[type=table]) with
    *  conditional bands. Reference it via .table(rows, { styleId: def.id }). */
   tableStyle(def: TableStyle): this;
+  /** Insert a list of the captions with this label (default "Figure") and their pages; it is
+   *  filled in at build(), and there can be one of each label. */
+  listOfCaptions(label?: string, opts?: CaptionListOptions): this;
+  /** Number the heading styles as a multilevel list — BEFORE applying them via withStyle(). */
+  numberHeadings(kind?: HeadingNumbering): this;
   /** Snapshot the document: deep clone, guaranteed at least one paragraph. */
   build(): Document;
 }
