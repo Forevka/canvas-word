@@ -121,6 +121,7 @@ export type WordCanvasEvent =
   | { type: "reviewChanged"; review: ReviewLayer }
   | { type: "connectionChanged"; state: ConnectionState; pending: number }
   | { type: "authError"; docId: string | null; status: 401 | 403; message: string }
+  | { type: "refused"; docId: string; status: number; message: string; what: "comment" | "reply" | "suggestion" | "other"; text?: string; settled?: Promise<void> }
   | { type: "loadError"; docId: string; status?: number; message: string }
   | { type: "custom"; name: string; payload?: unknown };
 
@@ -173,6 +174,9 @@ export interface EditorHandle {
    *  the older version, the other the newer. The document stays as it is; suggestions in either
    *  count as accepted. Resolves when the result is shown. */
   compareWith(other: Document | ArrayBuffer | File): Promise<CompareResult>;
+  /** Open the version history beside the document (online, with the toolbar). False if there is none, or if
+   *  the user may not see it. */
+  showHistory(): boolean;
   /** Publish the current document and resolve its shareable link (online only). */
   share(): Promise<string>;
   getDocId(): string | null;

@@ -3,7 +3,7 @@
 // order the store gave them.
 import { randomUUID } from "node:crypto";
 import type { WebSocket } from "ws";
-import { blockExists, locateParagraph, mappersOf, mapReviewOpAnchors, type Change, type ReviewOpEnvelope } from "@cw/shared";
+import { blockExists, canCite, definitionOps, locateParagraph, mappersOf, mapReviewOpAnchors, type Change, type ReviewOpEnvelope } from "@cw/shared";
 import type { Principal } from "../auth/access";
 import { authoriseChange, authoriseReviewOp, DeletedError, mediaIdsIn } from "../auth/authorship";
 import type { ChangeStore } from "../store/ChangeStore";
@@ -60,6 +60,17 @@ export class Documents {
       const head = await store.getHead(docId);
       if (head !== null && change.baseVersion > head) {
         throw new RefusedError(409, "the change was made on a version this server does not have");
+      }
+      // Whoever may not see the history doesn't have the sources of deleted citations. If they
+      // need one all the same, as in a list of all sources, everybody has to get it.
+      if (p.history === false && change.ops.some(canCite)) {
+        const now = await loadDocument(store, docId);
+        const ops = (now ? definitionOps(now.doc, change.ops) : []).filter((op) => op.type === "setSource");
+        if (now && ops.length > 0) {
+          const lost = await store.appendChange(docId, { id: randomUUID(), docId, baseVersion: now.version, siteId: "server", origin: "command", ts: Date.now(), ops });
+          this.bcast.publish(p.namespace, docId, lost);
+          this.countTowardsCheckpoint(store, docId, lost);
+        }
       }
       const accepted = await store.appendChange(docId, checked);
       const repeated = head !== null && accepted.seq! < head;

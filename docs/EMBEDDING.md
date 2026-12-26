@@ -58,6 +58,24 @@ npm tarball ([`scripts/embed-check`](../scripts/embed-check/run.mjs)).
   they are sent when the connection returns. Listen to `connectionChanged`
   (`{ state, pending }`) to show it yourself. Closing the tab with unsent edits asks
   the user first.
+- **What the server refuses** isn't lost. A comment or reply goes back to where it was
+  written, or into a message that stays, and `refused` tells you
+  (`{ docId, status, message, what, text, settled }`). That text is only on the page, so
+  before you replace the editor, wait until the promise `settled` resolves (it was sent
+  again, copied or discarded) and `pending` is 0:
+
+  ```js
+  const kept = new Set();
+  editor.on("refused", ({ settled }) => {
+    if (!settled) return; // nothing was written
+    kept.add(settled);
+    settled.then(() => kept.delete(settled));
+  });
+  ```
+
+  A refused edit of the text ends the connection: `connectionChanged` says `failed`, with
+  `pending` above 0. The document stays on the page. If you offer a copy of it, use
+  `exportDocx({ tracked: "keep" })`; without `tracked`, comments and suggestions are left out.
 - **A document that can't be opened** leaves an empty, view-only page and emits
   `loadError`.
 
@@ -163,6 +181,8 @@ new WordCanvas({
   one from what most services return, and they run on Node too. `readSources` reads any of the three and also says how
   many entries it left out (`skipped`), because nothing in them names a work.
 - If a promise is rejected, the user reads that it didn't work right now. Tell them more yourself if you can.
+- The box that cites has "Keep in my library" for a source that was looked up or typed in. It is ticked until the user
+  unticks it, so `add` may be given a source that the library has already.
 - Sources taken from the library are copied into the document. Changing one there doesn't change the library.
 
 ## Changing the public API

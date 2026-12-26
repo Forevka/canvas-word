@@ -81,13 +81,6 @@ export function runImport(
   progress("parse", 1);
 
   progress("map", 0);
-  // Reference page size for section-break geometry comparison: the document's
-  // own section, falling back to Letter (so an explicit-size mid-doc section
-  // still compares against the implied default).
-  const refPgSize = {
-    w: ir.section?.pageWidthTwips ?? 12240,
-    h: ir.section?.pageHeightTwips ?? 15840,
-  };
   const settingsXml = partByRelType(archive, rels, "settings") ?? archive.text("word/settings.xml");
   const settings: ParsedSettings = settingsXml !== undefined ? parseSettings(settingsXml) : { evenAndOdd: false };
   const bands = inheritedBands(ir.blocks, ir.section, settings.evenAndOdd);
@@ -97,9 +90,8 @@ export function runImport(
     ir.sdts,
     numbering,
     (styleId) => resolveTableStyle(styles, styleId),
-    refPgSize,
-    ir.section ?? undefined,
-    sectionsWithOwnBands(bands, (relId) => storyContent(archive, rels, relId, warnings)),
+    ir.section,
+    [...bands.keys()].filter((props) => props !== null),
   );
   const partReader = new PartReader(archive);
   const mediaStores: MediaStore[] = [];
@@ -112,9 +104,6 @@ export function runImport(
   const blocks = mapper.mapBlocks(ir.blocks, mediaFor(rels), linkResolverFor(rels));
   if (blocks.length === 0) blocks.push(mapper.emptyParagraph()); // caret needs a home
   const section = mapper.mapSection(ir.section);
-  const start = mapper.lastSectionStart();
-  if (start) section.breakType = start;
-  else delete section.breakType;
   // w:background is document-global → the body section's page fill.
   if (ir.pageColorHex) section.pageColorHex = `#${ir.pageColorHex}`;
 
@@ -254,6 +243,7 @@ export function runImport(
   // Custom (non-built-in) fields captured during the body walk — their result
   // blocks already carry the matching fieldId (see mapToModel).
   if (Object.keys(fields).length > 0) doc.fields = fields;
+  markRegions(doc);
   if (Object.keys(sources.sources).length > 0) doc.sources = sources.sources;
   if (sources.settings) doc.citationSettings = sources.settings;
   settleReferences(doc);
@@ -276,6 +266,15 @@ export function runImport(
     mediaUrls: mediaStores.flatMap((s) => s.urls()),
     media: mediaRecords,
   };
+}
+
+/** A paragraph with a part of a field of blocks is one of those blocks. */
+function markRegions(doc: Document): void {
+  if (!Object.values(doc.fields ?? {}).some((f) => f.kind === "custom")) return;
+  for (const p of paragraphsOf(doc)) {
+    const id = p.runs.find((r) => r.style.fieldId !== undefined && doc.fields?.[r.style.fieldId]?.kind === "custom")?.style.fieldId;
+    if (id !== undefined) p.fieldId = id;
+  }
 }
 
 /** Cross-references as Word leaves them. It doesn't look at them before it is asked to
@@ -392,43 +391,6 @@ function inheritedBands(blocks: IRBlock[], last: SectionBands | null, evenAndOdd
   for (const b of blocks) if (b.kind === "paragraph" && b.props.sectionBreak) add(b.props, b.props.sectionBands ?? {});
   add(null, last ?? {});
   return out;
-}
-
-/** The sections that would show other headers or footers if they were one with the section
- *  after them: theirs say something else, or the next one opens with a header or footer for
- *  its first page. */
-function sectionsWithOwnBands(bands: Map<IRParaProps | null, Map<BandContainer, string>>, content: (relId: string) => string): Set<IRParaProps> {
-  const shown = [...bands].map(([props, slots]) => ({
-    props,
-    says: BAND_CONTAINERS.map((slot) => content(slots.get(slot) ?? slots.get(defaultOf(slot)) ?? NO_PART)),
-  }));
-  const at = (slot: BandContainer): number => BAND_CONTAINERS.indexOf(slot);
-  const out = new Set<IRParaProps>();
-  shown.forEach(({ props, says }, i) => {
-    const next = shown[i + 1]?.says;
-    if (!props || !next) return;
-    const opens = next[at("headerFirst")] !== next[at("header")] || next[at("footerFirst")] !== next[at("footer")];
-    if (opens || says.some((s, slot) => s !== next[slot])) out.add(props);
-  });
-  return out;
-}
-
-/** What a header or footer part says, to tell whether two are alike. Word and report
- *  generators write one part per section, which then differ in ids and in the page number
- *  that was last shown. One with nothing in it is like none at all. */
-function storyContent(archive: Archive, documentRels: Relationships, relId: string, warnings: WarningSink): string {
-  if (relId === NO_PART) return "";
-  const rel = documentRels.get(relId);
-  const xml = rel && !rel.external ? archive.text(rel.target) : undefined;
-  if (!rel || xml === undefined) {
-    warnings.add("header-missing", "A referenced header/footer part was missing from the archive.");
-    return "";
-  }
-  const partRels = relsOf(archive, rel.target);
-  const plain = xml.replace(/ (?:id|w:id|o:spid|wp14:\w+)="[^"]*"/g, "").replace(/( r:\w+=")([^"]*)"/g, (_, name: string, to: string) => `${name}${partRels.get(to)?.target ?? to}"`);
-  const story = parseHeaderFooterXml(plain, rel.target, new WarningSink());
-  const line = (b: IRBlock): boolean => b.kind !== "paragraph" || b.inlines.length > 0 || Object.values(b.props.borders ?? {}).some((e) => e && e.val !== "none" && e.val !== "nil");
-  return story.some(line) ? JSON.stringify(story) : "";
 }
 
 interface ParsedSettings {

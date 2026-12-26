@@ -237,16 +237,17 @@ export type IRInline =
    *  the MathML on CharStyle.equation. `props` carries run-like metadata the
    *  w:hyperlink backfill tags on (linkRelId/linkAnchor) so a linked equation
    *  keeps its hyperlink. */
-  | { kind: "mathInline"; root: MathRow; props?: IRRunProps }
+  | { kind: "mathInline"; root: MathRow; props?: IRRunProps; fieldId?: string }
   /** w:br / w:cr — soft line break (model has none; mapToModel splits the
    *  paragraph). page=true for w:br w:type="page" (→ pageBreakBefore on the
    *  follower); column=true for w:br w:type="column" (→ columnBreakBefore). */
-  | { kind: "break"; page?: boolean; column?: boolean }
+  | { kind: "break"; page?: boolean; column?: boolean; fieldId?: string }
   /** A drawing that is only carried: a chart, SmartArt. */
-  | { kind: "object"; label: string; xml: string; alt?: string; widthEmu: number; heightEmu: number }
+  | { kind: "object"; label: string; xml: string; alt?: string; widthEmu: number; heightEmu: number; fieldId?: string }
   /** w:drawing / w:pict — becomes a block-level ImageBlock (model has no inline images). */
   | {
       kind: "image";
+      fieldId?: string;
       relId: string;
       /** wp:docPr @descr — alternative text. */
       alt?: string;
@@ -286,6 +287,7 @@ export type IRInline =
    *  presets are still parsed (mapShape maps them to rect + warns). */
   | {
       kind: "shape";
+      fieldId?: string;
       /** wp:docPr @descr — alternative text. */
       alt?: string;
       /** a:prstGeom@prst — the raw preset name (rect/ellipse/roundRect/…). Falls
@@ -407,24 +409,20 @@ export interface IRParaProps {
   /** w:numPr — list membership. numId "0" / null = explicitly NOT a list
    *  (overrides an inherited list from the paragraph style). */
   list?: { numId: string; level: number } | null;
-  /** w:pPr/w:sectPr — this paragraph ENDS a section. "page" (nextPage/odd/even)
-   *  implies the following content starts a new page; "continuous" doesn't. */
+  /** w:pPr/w:sectPr — this paragraph ENDS a section, which itself started on a new page
+   *  ("page": nextPage/odd/even) or didn't. */
   sectionBreak?: "page" | "continuous";
-  /** The exact w:sectPr/w:type of the ending section's FOLLOWING section start —
+  /** How the ending section itself starts (w:sectPr/w:type) —
    *  "evenPage"/"oddPage" force its first page onto an even/odd page number.
    *  Absent (or "nextPage") = a plain next-page break. */
   sectionBreakType?: "nextPage" | "evenPage" | "oddPage";
   /** The ending section's w:sectPr/w:lnNumType (line numbering), raw OOXML units. */
   sectionLineNumbering?: IRLineNumbering;
-  /** The ending section's page size (twips), when its w:sectPr declares pgSz.
-   *  A "page" break only forces a new page when this differs from the document's
-   *  page size — geometry-preserving breaks (footer/header switches, which these
-   *  generated reports emit by the dozen) flow instead of leaving half-empty
-   *  pages, matching Word. */
+  /** The ending section's page size (twips), when its w:sectPr declares pgSz. */
   sectionPgSize?: { w: number; h: number };
   /** What the model doesn't know of the ending section (see carry.ts). */
   sectionCarried?: Carried;
-  /** The ending section's margins (twips) — for a SectionPatch when geometry differs. */
+  /** The ending section's margins (twips). */
   sectionMarginTwips?: { top: number; right: number; bottom: number; left: number };
   /** The ending section's newspaper columns (count > 1). */
   sectionColumns?: { count: number; spaceTwips?: number; sep?: boolean; cols?: { wTwips: number; spaceTwips: number }[] };
@@ -528,7 +526,7 @@ export interface IRParagraph {
   bookmarks?: string[];
   /** Start/end markers with offsets — resolved to model ranges in mapToModel. */
   bookmarkMarkers?: BookmarkMarker[];
-  /** Custom-field result membership — mapped onto Block.fieldId. */
+  /** It is in the result of this field and has nothing in it that says so itself. */
   fieldId?: string;
   /** Block-level content-control ancestry (outer→inner) — mapped onto Block.sdtPath. */
   sdtPath?: string[];

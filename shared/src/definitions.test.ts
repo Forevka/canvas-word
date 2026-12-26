@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyOps, BIBLIOGRAPHY_BLOCK, definitionOps, displayDocument, tryApplyEdit, withoutLeftovers, type Document, type Op, type Paragraph } from "./index";
+import { applyOp, applyOps, BIBLIOGRAPHY_BLOCK, definitionOps, displayDocument, transformOp, tryApplyEdit, withoutLeftovers, type Document, type Op, type Paragraph } from "./index";
 
 const para = (id: string, runs: [string, object?][], more: object = {}): Paragraph =>
   ({ kind: "paragraph", id, revision: 0, runs: runs.map(([text, style]) => ({ text, style: style ?? {} })), style: {}, ...more }) as unknown as Paragraph;
@@ -78,31 +78,68 @@ describe("an edit that brings text back", () => {
 
 describe("the sources that citations cite", () => {
   const cite = (id: string, ...tags: string[]) => ({ id, name: "CITATION", kind: "builtin", instruction: ` CITATION ${tags[0]} `, spec: { type: "CITATION", items: tags.map((tag) => ({ tag })) } });
-  const source = (tag: string, year = "2020") => ({ tag, type: "book", title: `Book ${tag}`, author: [{ family: `Doe${tag}`, given: "Ann" }], year });
+  const source = (tag: string, year = "2020") => ({ tag, type: "book", title: `Book ${tag}`, author: [{ family: `Doe${tag}`, given: "Ann" }], year, ...(tag === "N" ? {} : { withCitation: true }) });
   const list = (all: boolean) => ({ kind: "custom", id: "list", revision: 0, customType: BIBLIOGRAPHY_BLOCK, data: all ? { all: true } : {} });
-  /** "a" cites A, "b" cites B and C in a note. D and E were cited by "gone". N never was. */
+  /** "a" cites A, "b" cites B and C in a note. D and E were cited by "gone", as was N, but
+   *  somebody added N to the sources. */
   const citing = (all = false): Document => ({
     section: {},
     blocks: [para("a", [["Text "], ["(A)", { fieldId: "a" }]]), para("b", [["More"], ["1", { footnoteRef: "n" }]]), list(all), { ...list(false), id: "other", customType: "map" }],
     footnotes: { n: [para("np", [["(B)", { fieldId: "b" }]])] },
-    fields: { a: cite("a", "A"), b: cite("b", "B", "C"), gone: cite("gone", "A", "D", "E") },
+    fields: { a: cite("a", "A"), b: cite("b", "B", "C"), gone: cite("gone", "A", "D", "E", "N") },
     sources: Object.fromEntries(["A", "B", "C", "D", "E", "N"].map((t) => [t, source(t)])),
   }) as unknown as Document;
   const shown = (d: Document) => displayDocument(d).doc.blocks.map((b) => (b.kind === "paragraph" ? b.runs.map((r) => r.text).join("") : b.kind));
   const tags = (d: Document) => Object.keys(d.sources ?? {}).sort();
   const setSources = (ops: Op[]) => ops.flatMap((op) => (op.type === "setSource" ? [op.tag] : []));
 
-  it("go when only deleted citations cite them, and what is shown stays the same", () => {
+  it("go when they came with a citation and nothing cites them, and what is shown stays the same", () => {
     const [doc, less] = [citing(), withoutLeftovers(citing())];
     expect([tags(less), Object.keys(less.fields!)]).toEqual([["A", "B", "C", "N"], ["a", "b"]]);
     expect(shown(doc)[0]).toBe("Text (DoeA, 2020)");
     expect(shown(less)).toEqual(shown(doc));
     const { N: _, ...cited } = doc.sources!;
     expect(withoutLeftovers({ ...doc, blocks: [para("x", [["x"]])], sources: cited })).not.toHaveProperty("sources");
+    expect(tags(withoutLeftovers(doc, undefined, true))).toEqual(tags(doc));
+    // A citation that was changed to another source.
+    expect(tags(withoutLeftovers({ ...doc, fields: { ...doc.fields, b: cite("b", "B") as never } }))).toEqual(["A", "B", "N"]);
   });
 
   it("all stay when the list of sources lists them all", () => {
     expect(tags(withoutLeftovers(citing(true)))).toEqual(["A", "B", "C", "D", "E", "N"]);
+  });
+
+  it.each<[string, Op]>([
+    ["a paragraph with a citation", { type: "insertBlock", index: 0, block: para("x", [["(D)", { fieldId: "gone" }]]) }],
+  ])("stay when rejecting a suggestion can bring back what needs them: %s", (_what, inverse) => {
+    const doc = citing();
+    const given = withoutLeftovers(doc, [{ id: "s", kind: "structural", structural: { op: { type: "removeBlock", blockId: "x" }, inverse, blockId: "a" } }]);
+    expect(tags(given)).toEqual(["A", "B", "C", "D", "E", "N"]);
+    expect(shown(applyOps(given, [inverse]))).toEqual(shown(applyOps(doc, [inverse])));
+  });
+
+  it("don't come with a suggestion of a list of them all, but with the list itself", () => {
+    const doc = citing();
+    const inverse = { type: "insertBlock", index: 0, block: { ...list(true), id: "second" } } as unknown as Op;
+    const given = withoutLeftovers(doc, [{ id: "s", kind: "structural", structural: { op: { type: "removeBlock", blockId: "x" }, inverse, blockId: "a" } }]);
+    expect(tags(given)).toEqual(["A", "B", "C", "N"]);
+    expect(shown(applyOps(given, [...definitionOps(doc, [inverse]), inverse]))).toEqual(shown(applyOps(doc, [inverse])));
+  });
+
+  it("don't undo a correction of them when they come along", () => {
+    const doc = citing();
+    const cites: Op[] = [{ type: "setField", id: "b", def: cite("b", "D") as never }];
+    const [along] = definitionOps(doc, cites) as [Op];
+    const correct: Op = { type: "setSource", tag: "D", source: source("D", "1998") as never };
+    const remove: Op = { type: "setSource", tag: "D", source: null };
+    const year = (d: Document) => d.sources?.["D"]?.year;
+    for (const [first, second, expected] of [[along, correct, "1998"], [correct, along, "1998"], [along, remove, undefined], [remove, along, "2020"]] as const) {
+      const one = applyOps(applyOps(doc, [first]), transformOp(second, first, "right"));
+      const other = applyOps(applyOps(doc, [second]), transformOp(first, second, "left"));
+      expect([year(one), year(other)]).toEqual([expected, expected]);
+    }
+    const undone = applyOp(doc, along);
+    expect(applyOps(undone.doc, [undone.inverse])).toEqual(doc);
   });
 
   it("come back with their citation", () => {
@@ -121,7 +158,7 @@ describe("the sources that citations cite", () => {
     ["a list that lists them all", [{ type: "setCustomBlockData", blockId: "list", data: { all: true } }], ["D", "E"]],
     ["a second list", [{ type: "insertBlock", index: 0, block: { ...list(true), id: "second" } as never }], ["D", "E"]],
     // Everybody has it, and somebody may be changing it.
-    ["a source that was never cited", [{ type: "setField", id: "a", def: cite("a", "N") as never }], []],
+    ["a source that was added for itself", [{ type: "setField", id: "a", def: cite("a", "N") as never }], []],
     // Merging sources changes deleted citations as well, for undo. They stay unseen.
     ["a deleted citation, changed", [{ type: "setField", id: "gone", def: cite("gone", "B", "E") as never }], []],
     ["another block's data", [{ type: "setCustomBlockData", blockId: "other", data: { all: true } }], []],

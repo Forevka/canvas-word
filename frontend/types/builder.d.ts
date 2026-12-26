@@ -457,6 +457,10 @@ export declare class ParagraphBuilder<P extends StoryBuilder> {
   pageField(numFmt?: PageNumFmt, opts?: { style?: Partial<CharStyle> }): this;
   /** The total page count (NUMPAGES field), resolved at layout. */
   numPagesField(numFmt?: PageNumFmt, opts?: { style?: Partial<CharStyle> }): this;
+  /** The name of the chapter: in a header or footer that of each page, elsewhere the last one
+   *  before. `level` is that of the heading a chapter starts with (default 1). `number` gives
+   *  its number instead, and `last` the last that starts on a page, not the first. */
+  chapterField(level?: number, opts?: { number?: boolean; last?: boolean; style?: Partial<CharStyle> }): this;
   /** A DATE field with a Word/.NET-style format (default "M/d/yyyy"). */
   dateField(format?: string, opts?: { now?: Date }): this;
   /** A TIME field with a Word/.NET-style format (default "h:mm AM/PM"). */

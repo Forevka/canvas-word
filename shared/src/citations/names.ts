@@ -3,6 +3,9 @@
 import type { Source, SourceName } from "./types";
 
 export const isOrganisation = (n: SourceName): boolean => !n.family && !!n.literal;
+/** How BibTeX says that there are more authors than it names; here it stands as the last name. */
+export const OTHERS = "others";
+export const isOthers = (n: SourceName | undefined): boolean => n?.literal === OTHERS;
 export const hasNames = (names: readonly SourceName[] | undefined): names is SourceName[] => !!names?.some((n) => n.family || n.given || n.literal);
 
 /** The name used in the text: the family name, or the organisation. */
@@ -62,6 +65,7 @@ export const familyThenInitials = (n: SourceName): string => (n.family ? togethe
 /** "A, B and C"; `serial` puts a comma before the last one as well. */
 export function list(names: readonly string[], and: string, serial: "never" | "three" | "always"): string {
   if (names.length < 2) return names[0] ?? "";
+  if (names[names.length - 1] === OTHERS) return `${names.slice(0, -1).join(", ")}${names.length > 2 || names[0]!.includes(",") ? "," : ""} et al.`;
   const comma = serial === "always" || (serial === "three" && names.length > 2) ? "," : "";
   return `${names.slice(0, -1).join(", ")}${comma} ${and} ${names[names.length - 1]!}`;
 }

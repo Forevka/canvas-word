@@ -188,8 +188,8 @@ export interface StyleResolver {
   /** Effective paragraph props: cascade + direct formatting. */
   para(direct: IRParaProps): IRParaProps;
   /** True when this style (or a basedOn ancestor) is a built-in heading — its
-   *  w:name is "Heading 1".."Heading 9". Used to decide whether a section break
-   *  starts a real new (heading-led) section, which page-breaks, vs flows. */
+   *  w:name is "Heading 1".."Heading 9". Such a paragraph is kept with a
+   *  figure that follows it. */
   isHeading(pStyleId: string | undefined): boolean;
 }
 

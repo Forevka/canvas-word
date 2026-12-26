@@ -11,10 +11,7 @@ import { installMeasureHost } from "../export/shared/measureHost";
 import { DocumentBuilder } from "./index";
 
 // Same idSeed for every part → identical id spaces → maximal collisions for merge.
-// `pageSize` lets a part carry distinct page GEOMETRY so the section seam between
-// parts is MATERIAL: the importer intentionally flows a same-page-size ("footer
-// only") break, and materializes one that changes page size/columns/numbering, so
-// a distinct page size keeps the section boundary observable through re-import.
+// `pageSize` tells the sections of the parts from each other.
 const part = (heading: string, body: string, pageSize: "Letter" | "A4" | "Legal" = "Letter") =>
   DocumentBuilder.create({ idSeed: "rt", pageSize })
     .paragraph(heading).withStyle("Heading1")

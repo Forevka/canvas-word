@@ -212,6 +212,7 @@
 . interface EditorHandle.setMode
 . interface EditorHandle.setSpellcheck
 . interface EditorHandle.share
+. interface EditorHandle.showHistory
 . interface EditorTheme
 . interface EditorTheme.accent?
 . interface EditorTheme.canvasBackground?
@@ -331,6 +332,7 @@
 . interface RibbonActionContext.setMode
 . interface RibbonActionContext.setSpellcheck
 . interface RibbonActionContext.share
+. interface RibbonActionContext.showHistory
 . interface RibbonAnchor
 . interface RibbonAnchor.after?
 . interface RibbonAnchor.before?
@@ -471,6 +473,7 @@
 . class WordCanvas.setMode
 . class WordCanvas.setSpellcheck
 . class WordCanvas.share
+. class WordCanvas.showHistory
 . class WordCanvas.whenReady
 . interface WordCanvasEventMap
 . interface WordCanvasEventMap.authError
@@ -480,6 +483,7 @@
 . interface WordCanvasEventMap.modeChanged
 . interface WordCanvasEventMap.presence
 . interface WordCanvasEventMap.ready
+. interface WordCanvasEventMap.refused
 . interface WordCanvasEventMap.reviewChanged
 . interface WordCanvasEventMap.shared
 . interface WordCanvasEventMap.userEntered
@@ -796,6 +800,7 @@
 ./builder class ParagraphBuilder.bulletList
 ./builder class ParagraphBuilder.caps
 ./builder class ParagraphBuilder.caption
+./builder class ParagraphBuilder.chapterField
 ./builder class ParagraphBuilder.charStyle
 ./builder class ParagraphBuilder.checkbox
 ./builder class ParagraphBuilder.citation

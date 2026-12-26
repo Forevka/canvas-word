@@ -1,6 +1,6 @@
 // The sources of a Word document: a part of its custom XML that Word knows by its namespace
 // (b:Sources). They become Document.sources; export/docx/sourcesXml.ts writes them back.
-import { makeTag, own, type CarriedPart, type CitationSettings, type CitationStyleId, type Source, type SourceName, type SourceType } from "@cw/shared";
+import { DEFAULT_CITATION_STYLE, makeTag, own, type CarriedPart, type CitationSettings, type CitationStyleId, type Source, type SourceName, type SourceType } from "@cw/shared";
 import type { Relationships } from "./relationships";
 import { attr, children, parseXml, textOf, type XmlNode } from "./xml";
 import type { Archive } from "./zip";
@@ -38,6 +38,9 @@ export const WORD_TYPES: readonly (readonly [string, SourceType])[] = [
   ["Patent", "other"], ["SoundRecording", "other"], ["Performance", "other"], ["Art", "other"], ["Film", "other"], ["Interview", "other"],
 ];
 
+/** What a thesis is called by, where the file doesn't say that it is one (Medium). */
+export const NAMES_A_THESIS = /thes[ie]s|dissertation|дисертац|диплом/i;
+
 const LANGUAGES: Record<string, string> = {
   "1033": "en-US", "2057": "en-GB", "1058": "uk-UA", "1031": "de-DE", "1036": "fr-FR", "3082": "es-ES", "1040": "it-IT", "1045": "pl-PL", "1046": "pt-BR", "2070": "pt-PT", "1049": "ru-RU",
 };
@@ -55,13 +58,16 @@ export function readNames(role: XmlNode | undefined): SourceName[] | undefined {
   const list = child(role, "NameList");
   const names = (list ? children(list) : []).flatMap((p): SourceName[] => {
     const part = (n: string): string => (child(p, n) ? textOf(child(p, n)!).trim() : "");
-    const [, family, suffix] = /^(.*?),\s*(Jr\.?|Sr\.?|[IVX]+)$/.exec(part("Last")) ?? [, part("Last"), ""];
+    const [, family, suffix] = /^(.*?),\s*(Jr\.?|Sr\.?|[IVX]+|\d+(?:st|nd|rd|th))$/.exec(part("Last")) ?? [, part("Last"), ""];
     const given = `${part("First")} ${part("Middle")}`.trim();
     if (!family && !given) return [];
     return [{ ...(family ? { family } : {}), ...(given ? { given } : {}), ...(suffix ? { suffix } : {}) }];
   });
   return names.length ? names : undefined;
 }
+
+/** Where Word's standard number is an ISBN without saying so. */
+export const HAS_ISBN: ReadonlySet<SourceType> = new Set(["book", "chapter", "conference"]);
 
 /** Who made it, where Word has a word of its own for them. */
 const MAKERS = ["Artist", "Composer", "Performer", "Director", "ProducerName", "Writer", "Interviewee", "Inventor"];
@@ -91,7 +97,10 @@ function readSource(node: XmlNode, used: Map<string, Source>): Source | undefine
   let genre: string | undefined;
   if (wordType === "Report") {
     genre = take("ThesisType");
-    if (genre && /thes[ie]s|dissertation|дисертац|диплом/i.test(genre)) type = "thesis";
+    if (fields.get("Medium") === "Thesis") {
+      type = "thesis";
+      rest.delete("Medium");
+    } else if (genre && NAMES_A_THESIS.test(genre)) type = "thesis";
   } else if (wordType === "Misc") {
     // Word has no kind of its own for these: sourcesXml.ts says it here.
     const medium = fields.get("Medium");
@@ -139,7 +148,7 @@ function readSource(node: XmlNode, used: Map<string, Source>): Source | undefine
   const number = fields.get("StandardNumber");
   if (number) {
     if (/^(doi:?\s*)?10\.\d{4,}\//i.test(number) && !out.DOI) set("DOI", number.replace(/^doi:?\s*/i, ""));
-    else if (type === "book" || type === "chapter" || type === "conference") set("ISBN", number.replace(/^ISBN:?\s*/i, ""));
+    else if (HAS_ISBN.has(type) || /^ISBN\b/i.test(number)) set("ISBN", number.replace(/^ISBN:?\s*/i, ""));
     else if (!/^(ISSN:?\s*)?\d{4}-\d{3}[\dX]$/i.test(number)) set("number", number);
     if (out.DOI || out.ISBN || out.number) take("StandardNumber");
   }
@@ -160,12 +169,14 @@ function readSource(node: XmlNode, used: Map<string, Source>): Source | undefine
   for (const xml of rest.values()) carried.push(sourceXml(xml));
   if (carried.length) out.carried = carried;
   out.tag = tag && !used.has(tag) ? tag : makeTag(out, used);
-  return out.title || out.author || out.URL || carried.length ? out : undefined;
+  // Word's placeholders have nothing but their tag, and are cited.
+  return tag || out.title || out.author || out.URL || carried.length ? out : undefined;
 }
 
 /** Word's styles by the name of the file that makes them. */
 const STYLES: readonly (readonly [RegExp, CitationStyleId])[] = [
-  [/^apa/i, "apa"], [/^mla/i, "mla"], [/^(chicago|turabian)/i, "chicago"], [/^(harvard|iso690(?!nm))/i, "harvard"], [/^(ieee|iso690nm|gb|sist)/i, "ieee"], [/^gost/i, "dstu"],
+  // Its GOST cites by name. That of ours cites by number.
+  [/^apa/i, "apa"], [/^mla/i, "mla"], [/^(chicago|turabian)/i, "chicago"], [/^(harvard|iso690(?!nm))/i, "harvard"], [/^(ieee|iso690nm|gb|sist)/i, "ieee"], [/^gost/i, "harvard"],
 ];
 /** The names that ours have in Word, where another style stands in for them. */
 export const STAND_INS: Partial<Record<CitationStyleId, string>> = { vancouver: "Vancouver", dstu: "ДСТУ 8302:2015" };
@@ -176,8 +187,9 @@ function readSettings(root: XmlNode): CitationSettings | undefined {
   const styleName = attr(root, "StyleName");
   const version = attr(root, "Version");
   const own = Object.entries(STAND_INS).find(([, name]) => name === styleName)?.[0] as CitationStyleId | undefined;
-  const style = own ?? STYLES.find(([file]) => file.test(selectedStyle.replace(/^.*[\\/]/, "")))?.[1];
-  return style && { style, word: { selectedStyle, ...(styleName ? { styleName } : {}), ...(version ? { version } : {}) } };
+  // A style that a university made is shown as the usual one here, and stays that of the file.
+  const style = own ?? STYLES.find(([file]) => file.test(selectedStyle.replace(/^.*[\\/]/, "")))?.[1] ?? DEFAULT_CITATION_STYLE;
+  return { style, word: { selectedStyle, ...(styleName ? { styleName } : {}), ...(version ? { version } : {}) } };
 }
 
 export interface ReadSources {
@@ -188,6 +200,37 @@ export interface ReadSources {
   others: Relationships;
 }
 
+/** Adds the sources of a list to those there are, but none that another list had. Returns
+ *  whether there were any. */
+function addSources(root: XmlNode, used: Map<string, Source>): boolean {
+  let any = false;
+  const before = new Map(used);
+  const guids = new Set([...before.values()].flatMap((s) => s.guid ?? []));
+  const same = (a: Source, b: Source): boolean => (a.guid ?? b.guid) === undefined && JSON.stringify({ ...a, tag: "" }) === JSON.stringify({ ...b, tag: "" });
+  for (const node of children(root)) {
+    const s = local(node.tagName) === "Source" ? readSource(node, used) : undefined;
+    if (!s) continue;
+    any = true;
+    const twin = before.get(textOf(child(node, "Tag") ?? node).trim());
+    if ((s.guid !== undefined && guids.has(s.guid)) || (twin && same(twin, s))) continue;
+    used.set(s.tag, s);
+  }
+  return any;
+}
+
+/** Word's lists in a document that a version stored which only carried them. */
+export function carriedSources(parts: readonly CarriedPart[], have: ReadonlyMap<string, Source>): { sources: Source[]; settings?: CitationSettings } {
+  const used = new Map(have);
+  let settings: CitationSettings | undefined;
+  for (const part of parts) {
+    const root = isSourcesPart(part) ? rootOf(part.text!) : undefined;
+    if (!root) continue;
+    addSources(root, used);
+    settings ??= readSettings(root);
+  }
+  return { sources: [...used.values()].filter((s) => !have.has(s.tag)), ...(settings ? { settings } : {}) };
+}
+
 export function readSources(archive: Archive, rels: Relationships): ReadSources {
   const used = new Map<string, Source>();
   let settings: CitationSettings | undefined;
@@ -196,12 +239,7 @@ export function readSources(archive: Archive, rels: Relationships): ReadSources 
     const xml = !rel.external && rel.type.endsWith("/customXml") ? archive.text(rel.target) : undefined;
     const root = xml?.includes(BIBLIOGRAPHY_NS) ? rootOf(xml) : undefined;
     if (!root) continue;
-    const before = used.size;
-    for (const node of children(root)) {
-      const s = local(node.tagName) === "Source" ? readSource(node, used) : undefined;
-      if (s) used.set(s.tag, s);
-    }
-    if (used.size === before) continue;
+    if (!addSources(root, used)) continue;
     settings ??= readSettings(root);
     others.delete(id);
   }

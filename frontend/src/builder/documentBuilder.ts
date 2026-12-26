@@ -9,7 +9,7 @@
 // function again with fresh data).
 
 import type { BandContainer, Block, CitationStyleId, Document, HeadingNumbering, LineNumbering, ListLevel, ListNumberFormat, NamedStyle, PageNumFmt, SectionBreakType, SectionPatch, SectionProps, Source, Stylesheet, TableStyle, TextWatermark, TocOptions, TocSwitches } from "@cw/shared";
-import { buildCaptionList, buildTocInstruction, bulletListDefinition, citedTags, cleanSource, defaultStylesheet, deriveCitations, generateTocIntoDoc, HEADING_LIST_ID, keepTocBreaks, makeTag, multilevelListDefinition, newBibliography, numberListDefinition, paragraphsOf, parseSources, plainText, sequenceName, sourcesOf, styleById, withNumberedHeadings } from "@cw/shared";
+import { BAND_CONTAINERS, buildCaptionList, buildTocInstruction, bulletListDefinition, citedTags, cleanSource, defaultStylesheet, deriveCitations, everyBlock, generateTocIntoDoc, HEADING_LIST_ID, keepTocBreaks, makeTag, multilevelListDefinition, newBibliography, numberListDefinition, paragraphsOf, parseSources, plainText, resolveReferences, sequenceName, sourcesOf, styleById, withNumberedHeadings } from "@cw/shared";
 import { PLAIN_WATERMARK } from "../layout/watermark";
 import { BuilderContext, type BuilderWarning } from "./blockFactory";
 import { StoryBuilder } from "./storyBuilder";
@@ -445,6 +445,14 @@ export class DocumentBuilder extends StoryBuilder {
       const entries = buildCaptionList(doc, tocId, doc.tocs![tocId]!.instruction, opts);
       // A new document, as what one shows is remembered (resolveReferences).
       doc = { ...doc, blocks: doc.blocks.flatMap((b) => (b.kind === "paragraph" && b.style.tocEntry?.tocId === tocId ? (keepTocBreaks([b], entries), entries) : [b])) };
+    }
+    // Likewise the names of chapters.
+    const named = new Set(Object.values(doc.fields ?? {}).flatMap((f) => (f.spec?.type === "STYLEREF" && !f.spec.number ? [f.id] : [])));
+    if (named.size > 0) {
+      const { shown } = resolveReferences({ ...doc });
+      for (const b of everyBlock([...doc.blocks, ...BAND_CONTAINERS.flatMap((k) => doc.section[k] ?? [])])) {
+        if (b.kind === "paragraph") for (const r of b.runs) if (named.has(r.style.fieldId ?? "")) r.text = shown.get(r.style.fieldId!) || r.text;
+      }
     }
     // The caret-home guard goes on the SNAPSHOT — building an empty document
     // must not leave a stray paragraph in the builder's live block list.

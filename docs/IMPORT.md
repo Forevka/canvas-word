@@ -157,7 +157,7 @@ silent drop:
 
 | docx feature | Model gap | Policy (phase 1) |
 |---|---|---|
-| Headers/footers (rich) | `SectionProps.header?: Block[]` — full block stories with `{page}`/`{pages}` tokens in run text | Default variant mapped as a block story (own rels for images); `PAGE`/`NUMPAGES` fields → `{page}`/`{pages}` tokens. First/even variants ignored with warning |
+| Headers/footers (rich) | `SectionProps.header?: Block[]` — full block stories with `{page}`/`{pages}` tokens in run text | Default variant mapped as a block story (own rels for images); `PAGE`/`NUMPAGES` fields → `{page}`/`{pages}` tokens. All other fields stay fields, with their last result where we don't work them out; one that spans paragraphs, or has a picture or a line break in it, becomes text. First/even variants ignored with warning |
 | Images in table cells | — | Faithful: `TableCell.blocks: Block[]` holds images and nested tables |
 | Floating images (`wp:anchor`) | `ImageBlock.wrap` | Square/tight wrap → `wrap: "square"` float with `positionH` alignment; overlap/top-and-bottom wraps demote to block flow with warning |
 | Linked (external) images | — | http(s) targets pass through by URL; `file:` targets skipped with warning |
@@ -169,7 +169,7 @@ silent drop:
 | `w:keepLines` | `ParaStyle.keepLinesTogether` | Faithful |
 | Newspaper columns | `SectionProps.columns` / `SectionPatch.columns` | Faithful: `w:cols` (count > 1) with px gap (0.5in default), per section |
 | Page-number restart | `SectionProps.pageNumberStart` / `SectionPatch` | Faithful: `w:pgNumType/@w:start`, per section |
-| Page-number format | `SectionProps.pageNumberFormat` / `SectionPatch` | `w:pgNumType/@w:fmt` for roman numbers and letters, per section; a `PAGE` field with a format of its own keeps that. A page break between sections that differ in it is kept. Other formats are carried and shown as 1, 2, 3 |
+| Page-number format | `SectionProps.pageNumberFormat` / `SectionPatch` | `w:pgNumType/@w:fmt` for roman numbers and letters, per section; a `PAGE` field with a format of its own keeps that. Other formats are carried and shown as 1, 2, 3 |
 | Charts, SmartArt | — | A labelled box of the same size (`CustomBlock` of type `docx:object`) with the original inside, which export writes back |
 | Properties, custom XML and settings the model doesn't know | `carried`, `Document.parts` | Kept as they were and written back; see 📦 in [OOXML_COVERAGE.md](./OOXML_COVERAGE.md) and [FIDELITY.md](./FIDELITY.md) |
 | Header/footer variants | `SectionProps.headerFirst/headerEven/footerFirst/footerEven` | Faithful: `first` gated by `w:titlePg`, `even` by settings `w:evenAndOddHeaders` |
@@ -182,7 +182,7 @@ silent drop:
 | Table/cell shading | `TableCell.shading` | Faithful: `w:shd[@w:fill]` (cell over table over style); pattern shading approximated by its color |
 | `vMerge` | `TableCell.rowSpan` | Faithful: continuation cells dropped, the restart cell's `rowSpan` bumped (HTML semantics); `colFractions` always emitted so the layout keeps the column count |
 | Explicit page breaks (`w:br type="page"`, `w:pageBreakBefore`) | — | Faithful: map to `ParaStyle.pageBreakBefore` (inline breaks split the paragraph; the follower carries the break) |
-| Multiple sections | `ParaStyle.sectionBreak` (`SectionPatch`) | A section with distinct page size / columns / page-numbering becomes a real `sectionBreak` on the paragraph that ends it (engine pages + applies the geometry). So does one whose headers or footers, with those inherited from earlier sections, say something else than the next section's, or that is followed by a section with a first page of its own kind. Other geometry-preserving breaks **flow** (generated reports emit dozens, each with a footer part that says the same; a literal break strands half-pages), unless the next section opens with a heading. A **continuous** break is kept where the columns or the side margins change, and dropped where nothing does. A kept section has its own headers and footers, and one it leaves out is that of the section before, as in Word; where a different first page or different even pages are asked for and the file has no header for them, they have none. A **continuous** break where only the headers or footers change is dropped, and the next section's are used (`section-bands-flattened` warning) |
+| Multiple sections | `ParaStyle.sectionBreak` (`SectionPatch`) | Every section becomes a `sectionBreak` on the paragraph that ends it, with how it starts (`w:type` belongs to the section it is in, not to the next one), its page size, margins, columns, borders, line numbers, page numbers, headers and footers. What it leaves out is Word's default, except headers and footers, which are those of the section before; where a different first page or different even pages are asked for and the file has no header for them, they have none. `nextColumn` is laid out as a next page and written back. An empty paragraph that only holds the break in front of a continuous section is left out, for Word gives it no room; the paragraph before it ends the section then. |
 | Inline content controls (`w:sdt`) | `CharStyle.sdtId` + `Document.sdts` | Faithful: `sdtPr` mirrored losslessly (alias, tag, type, list items, date format, checkbox state, locks, placeholder flag); contiguous runs share an `sdtId`. Block-level `w:sdt` still unwraps to its content (warning) |
 | Bookmarks (`w:bookmarkStart/End`) | `Document.bookmarks` | Faithful: name → character range (body, cell, or band); zero-width anchors kept (`start === end`). Powers TOC/cross-reference targets and the Bookmarks panel |
 | Hidden text (`w:vanish`) | `CharStyle.hidden` | Faithful: preserved through round-trips but never laid out or painted (matches Word's bookmark-anchor paragraphs that generated reports hide) |
@@ -219,7 +219,9 @@ rich headers, the importer seam already collects the data (the IR keeps it; only
    unless referenced); external (`TargetMode="External"`) rels kept — linked http(s) images
    pass through by URL. Header/footer parts → `Block[]` stories with their own rels;
    complex/simple `PAGE`/`NUMPAGES` fields → `{page}`/`{pages}` tokens (header/footer only —
-   body fields keep their cached result text).
+   body fields keep their cached result text). A field that Word doesn't have, such as a citation
+   of Zotero (`ADDIN …`), stays a field everywhere: its runs carry `CharStyle.fieldId`, and if it
+   takes several paragraphs, their blocks `Block.fieldId` as well.
 4. ✅ **Numbering, hyperlinks, highlight, super/subscript** — `numbering.xml` →
    `Document.lists` + `ParaStyle.list` (real list model, paint-only markers, indent
    de-duplication, Symbol/Wingdings bullet normalization); external/anchor hyperlinks →

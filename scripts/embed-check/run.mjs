@@ -487,6 +487,37 @@ try {
     assert.deepEqual(opened, { scrolled: 0, fits: true });
   });
 
+  await step("a ribbon without room for a group has a button for it, and its menus work by keyboard", async () => {
+    await page.evaluate(async () => {
+      const host = document.getElementById("b");
+      host.style.width = "1000px";
+      window.b = new WordCanvas({ container: host });
+      await b.whenReady();
+    });
+    const ribbon = page.locator("#b .rib-panel.active");
+    const fold = ribbon.locator(".rib-fold", { hasText: "Editing" });
+    await fold.waitFor();
+    assert(await ribbon.evaluate((e) => e.scrollWidth <= e.clientWidth), "something is cut off");
+    const find = ribbon.getByTitle("Find & replace (Ctrl+F)");
+    assert.equal(await find.isVisible(), false);
+    await fold.press("Enter");
+    assert(await find.evaluate((e) => e === document.activeElement));
+    await page.keyboard.press("Escape");
+    assert.equal(await find.isVisible(), false);
+    await ribbon.getByTitle("Line spacing").press("Enter");
+    const row = page.locator(".cw-menu [role=menuitem]:focus");
+    assert.equal(await row.locator(".cw-menu-lbl").textContent(), "1.0");
+    await page.waitForTimeout(50); // a menu listens for keys a moment after it opens
+    await page.keyboard.press("ArrowDown");
+    assert.equal(await row.locator(".cw-menu-lbl").textContent(), "1.15");
+    await page.keyboard.press("Escape");
+    assert.equal(await page.locator(".cw-menu").count(), 0);
+    await page.evaluate(() => { document.getElementById("b").style.width = "1400px"; });
+    await find.waitFor();
+    assert.equal(await page.evaluate(() => b.showHistory()), false, "offline there is no history");
+    await page.evaluate(() => { b.destroy(); document.getElementById("b").style.width = ""; });
+  });
+
   await step("features that the host leaves out are offered nowhere, and the others everywhere", async () => {
     // All that is offered for making one of these, by where it is found. Whoever adds a way adds it here.
     const REMOVABLE = [
@@ -744,6 +775,8 @@ try {
       }, [`${origin}/api`, compare]);
       await online.locator(".cw-versions-row").click();
       await online.locator(".cw-ver-foot button", { hasText: "Restore this version" }).waitFor();
+      assert.equal(await online.evaluate(() => v.showHistory()), true);
+      assert.equal(await online.getByTitle("Save (Ctrl+S)").isVisible(), false, "the server saves by itself");
       assert.equal(await online.locator(".cw-ver-foot button", { hasText: "Compare with now" }).count(), compare ? 1 : 0);
       await online.evaluate(() => v.destroy());
     }

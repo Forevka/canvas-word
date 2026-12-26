@@ -11,11 +11,16 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
 
 ### Added
 - **Sources, citations and bibliographies.** Under **References**, "Citation" (Ctrl+Alt+C) finds a source by a word or
-  two and cites it, with pages, words around it, several sources at once, or without the author. "Bibliography" lists
+  two and cites it, with pages, words around it, several sources at once, or without the author. Right beside a
+  citation it adds to that one: "(Smith, 2020; Jones, 2021)". "Bibliography" lists
   what is cited. Both follow by themselves when text, sources or the style change, also with several people writing.
   Copied into another document, citations bring their sources along. Seven styles: APA 7, MLA 9, Chicago
   (author-date), Harvard, IEEE, Vancouver and ДСТУ 8302:2015. "Sources" adds, edits, merges and deletes them, and
-  imports BibTeX, RIS and CSL-JSON. In a .docx they are Word's own sources, citations and bibliography, both ways.
+  imports BibTeX, RIS and CSL-JSON. A citation whose source is gone is underlined in red, and "Sources" lets you
+  choose another for it. In a .docx they are Word's own sources, citations and bibliography, both ways.
+- **The chapter's name in headers and footers**: double-click one, right-click, Insert Field ▸ Chapter name. Each page shows its own, or
+  its number, as Word's STYLEREF does, on screen, in print and in the PDF. `chapterField()` in the builder,
+  `ChapterField()` in .NET. Where a name takes two lines, all pages of the section leave room for them.
 - The `citations` option: `lookup` finds a source by a DOI, an ISBN or a title, `library` is a list that you keep for
   the user, and `styles` and `defaultStyle` choose among the styles ([EMBEDDING.md](docs/EMBEDDING.md#citing-sources)).
 - `@forevka/wordcanvas/citations`: the formatter and the BibTeX, RIS and CSL-JSON readers, in the browser and on Node.
@@ -106,15 +111,24 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
   (JavaScript and .NET): `caption()`, `listOfCaptions()`, `numberHeadings()`, `equation(…, { numbered: true })`, and
   `crossReference()` with `"number"` and `"position"`.
 
+- **Version history** is under File too, and hosts can open it with `showHistory()`.
+
 ### Changed
 - The toolbar has a **References** tab (table of contents and notes, which were under Insert) and a **Review** tab.
 - The ribbon item `insert.pages.section-break-next-page` is now `insert.pages.section-break`, a menu.
-- Continuous breaks of a Word file that change the columns or the side margins are kept, so such files look different
-  from before, and as in Word.
-- Chapters of a Word file with headers or footers of their own keep them, when it is opened and when it is saved. Each
-  starts on a new page. Sections that only repeat the same header still run on.
+- **Word files keep every section**, when they are opened and when they are saved: how it starts, its page size, margins,
+  columns, borders, line and page numbers, headers and footers. Until now many were merged with the last one, so a
+  portrait page could turn landscape and a section break could become a page break or disappear. A report made of many
+  sections may have other page breaks than before: each section starts its page, as in Word.
+- **Citations of Zotero, Mendeley and EndNote stay as they are**, also in notes, tables, text boxes and headers. Until now
+  a paragraph kept only one of them, notes none, and the saved field went around the whole paragraph, so the next refresh in
+  Word replaced the text there. They can be moved and copied, and are deleted as one piece. In a document that an earlier
+  version stored, such a field is written only if its code says which words it was, and otherwise left out: cite again there.
+  What EndNote and Mendeley Cite keep in the file besides is kept too. A field of yours (`resolveField`) within a sentence
+  can be updated now, and the sentence stays.
+- **Word's own list of sources** keeps its placeholders and a style that the editor doesn't have, which is shown as APA here.
 - `# ` at the start of a line no longer makes a heading unless it is turned on in Settings or `behavior.autoformat`.
-- Enter at the end of a heading or title goes on with normal text.
+- Enter at the end of a heading, title or caption goes on with normal text.
 - The **command palette** opens with Ctrl+Shift+P or Alt+Q: Ctrl+K is for links now.
 - The collaboration protocol is version 2, for the operations `setWordGoal`, `setWatermark`, `setTocList`, `setSource` and
   `setCitationSettings`. Update the server before the editor.
@@ -132,6 +146,11 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
   - `getReviewSnapshot` takes a second argument: no overlay of a later version than that
 
 ### Fixed
+- **Typed text could disappear for everybody**, without a word about it. It took two people who joined the same two
+  paragraphs, each into the other, before they saw each other's change; what one of them typed next was dropped. Rare on a
+  good connection, less so on a slow one. Update the editor and the server together: both work this out.
+- **Fields in headers and footers are kept.** Opening and saving a Word file turned all but page numbers into plain text: chapter
+  names, dates, file names, references, merge fields. A file saved with 0.13.0 or before has lost them; insert them again there.
 - A file that asks for an impossible number of columns, or for impossible margins or page numbers, no longer stops the
   editor or the export.
 - Column breaks are saved to `.docx`.
@@ -155,6 +174,7 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
 - A heading whose number was taken off doesn't get it back when the `.docx` is opened again. In the builder,
   `clearList()` after `withStyle("Heading1")` makes one without a number, such as "Contents" or "Preface"; that of a
   bibliography never has one.
+- A header for the first page or for even pages only no longer takes the footer off those pages in the saved `.docx`.
 - A header or footer of a section's own is saved. Before, it was lost, and Word refused the file when the document had none.
 - Roman and letter page numbers in headers and footers stay so when a `.docx` is opened.
 - "Keep with next" works in table rows, as in Word: a row stays with the next one when the first paragraph of its first
@@ -163,6 +183,11 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
   table is updated.
 - In a Word file, a section with no header of its own before the first header no longer gets an empty line for one.
 - A first page (or even pages) for which a Word file asks for a different header, and has none, is shown without one.
+- The ribbon cuts nothing off in a window that is too narrow for it: the groups at the right become buttons that open them.
+- The ribbon's drop-down menus work with the arrow keys and Escape, and a screen reader hears that they are menus.
+- "Save" isn't offered while the server saves by itself, only when that fails, to download a copy. Hosts with an `onSave`
+  keep it.
+- The Review panel no longer tells people who can only comment or read to do what they can't.
 - **Find** looks in headers, footers and text boxes too, and goes there. The bar fits on a phone, its buttons work with Enter, and
   Replace isn't offered in viewing mode. Going to a comment or suggestion works from within a header.
 - Suggestions can't be accepted or rejected while viewing, or by someone who may only comment, in the Review pane or by
@@ -200,7 +225,9 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
 - A list set in a paragraph style is written to `.docx`.
 - A comment or reply that the server refuses isn't lost: it is back where it was written, with the reason, to be sent again.
   Who may not comment any more finds the text in a message that stays, with "Copy text". The refused comment no longer stays
-  on the page, nor does a thread stay resolved for only one person.
+  on the page, nor does a thread stay resolved for only one person. The new event `refused` tells your app, with the text,
+  and `settled`, a promise that resolves once the user has sent it again, copied or discarded it: wait for it before you
+  replace the editor. For a copy of the document with its comments and suggestions, use `exportDocx({ tracked: "keep" })`.
 - A reply being written survives what others do meanwhile, and a comment stays with the text it was begun on. Who can only
   read is no longer offered Reply and Resolve, which did nothing.
 - A .docx with a table cell that says it covers a billion columns ended the tab or the import worker.

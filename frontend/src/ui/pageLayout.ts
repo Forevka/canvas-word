@@ -465,7 +465,8 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
   const offsetSel = el("select");
   offsetSel.append(option("page", "From page edge"), option("text", "From text"));
   offsetSel.value = draft.pageBorders?.offsetFrom ?? "page";
-  borderCheck.input.checked = draft.pageBorders !== null;
+  const edges = draft.pageBorders; // none at all where a section says that it has no border
+  borderCheck.input.checked = !!(edges?.top ?? edges?.right ?? edges?.bottom ?? edges?.left);
   if (draft.pageBorders?.top) borderStyleSel.value = draft.pageBorders.top.style;
   const updateBorders = (): void => {
     if (!borderCheck.input.checked) {

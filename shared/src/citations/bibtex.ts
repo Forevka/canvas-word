@@ -2,9 +2,10 @@
 
 import { own } from "./clean";
 import { decodeLatex, dropBraces, encodeLatex } from "./latex";
+import { isOthers, OTHERS } from "./names";
 import { isSource, makeTag, type ReadSources } from "./tags";
 import { bare, bareDoi, sentenceCase, WORD } from "./text";
-import type { Source, SourceDate, SourceName, SourceType } from "./types";
+import { SOURCE_TYPES, type Source, type SourceDate, type SourceName, type SourceType } from "./types";
 
 const TYPES: Record<string, SourceType> = {
   article: "article", book: "book", mvbook: "book", booklet: "book", manual: "book", proceedings: "book", collection: "book", inbook: "chapter", incollection: "chapter", suppbook: "chapter",
@@ -129,8 +130,9 @@ function splitOutside(text: string, at: RegExp): string[] {
 
 function readNames(value: string | undefined): SourceName[] | undefined {
   if (!value) return undefined;
-  const names = splitOutside(decodeLatex(value).replace(/\s+/g, " "), /^\s+and\s+/i).filter((n) => n && !/^others$/i.test(n));
+  const names = splitOutside(decodeLatex(value).replace(/\s+/g, " "), /^\s+and\s+/i).filter((n, i) => n && (i > 0 || !/^others$/i.test(n)));
   const out = names.map((n): SourceName => {
+    if (/^others$/i.test(n)) return { literal: OTHERS };
     // {World Health Organization}: braces around the whole name keep it in one piece.
     if (/^\{[^{}]*\}$/.test(n)) return { literal: dropBraces(n) };
     const parts = splitOutside(n, /^,/).map(dropBraces);
@@ -204,14 +206,19 @@ export function readBibtex(text: string): ReadSources {
     };
     let type = own(TYPES, e.type) ?? "other";
     const url = raw("url", "howpublished")?.match(/https?:\/\/[^\s{}]+/)?.[0]?.replace(/\\([_%&#~])/g, "$1");
-    if (type === "other" && url && !get("journal", "journaltitle", "publisher", "booktitle")) type = "webpage";
+    // As `toBibtex` writes what BibTeX has no type for.
+    const said = get("entrysubtype") as SourceType | undefined;
+    const known = type === "other" && !!said && SOURCE_TYPES.includes(said);
+    if (known) type = said;
+    else if (type === "other" && url && !get("journal", "journaltitle", "publisher", "booktitle")) type = "webpage";
     const date = readDate(get("date")) ?? {};
     const monthText = get("month")?.toLowerCase();
     const month = date.month ?? (monthText ? (/^\d+$/.test(monthText) ? Number(monthText) : MONTHS.findIndex((m) => monthText.startsWith(m)) + 1) : 0);
     const day = date.day ?? Number(get("day") ?? /\b(\d{1,2})\b/.exec(/[a-z]/.test(monthText ?? "") ? monthText! : "")?.[1] ?? 0);
     const eprint = get("eprint");
     const arxiv = eprint && /arxiv/i.test(get("archiveprefix", "eprinttype") ?? "") ? eprint : undefined;
-    const doi = get("doi") ?? /doi\.org\/(10\.\S+)/i.exec(url ?? "")?.[1];
+    // Not text: "--" is no dash in it.
+    const doi = raw("doi")?.replace(/[\\{}]/g, "").trim() || /doi\.org\/(10\.\S+)/i.exec(url ?? "")?.[1];
     const title = readTitle(mine["title"]);
     const subtitle = readTitle(mine["subtitle"]);
     const accessed = readDate(get("urldate", "lastchecked"));
@@ -222,8 +229,8 @@ export function readBibtex(text: string): ReadSources {
       author: readNames(raw("author")),
       editor: readNames(raw("editor")),
       translator: readNames(raw("translator")),
-      containerTitle: get("journal", "journaltitle", "booktitle", "maintitle") ?? (arxiv ? "arXiv" : type === "webpage" ? get("organization", "publisher") : undefined),
-      publisher: type === "webpage" ? undefined : get("publisher", "school", "institution", "organization"),
+      containerTitle: get("journal", "journaltitle", "booktitle", "maintitle") ?? (arxiv ? "arXiv" : type === "webpage" ? get(...(known ? ["organization"] : ["organization", "publisher"])) : undefined),
+      publisher: type === "webpage" ? (known ? get("publisher") : undefined) : get("publisher", "school", "institution", "organization"),
       publisherPlace: get("address", "location"),
       year: date.year ?? get("year"),
       month: month >= 1 && month <= 12 ? month : undefined,
@@ -261,18 +268,18 @@ export function toBibtex(sources: Iterable<Source>): string {
     const key = makeTag(s, used, s.tag);
     used.add(key);
     const people = (names: SourceName[] | undefined): string | undefined =>
-      names?.map((n) => (n.family ? [n.family, n.suffix, n.given].filter(Boolean).map((p) => encodeLatex(p!)).join(", ") : `{${encodeLatex(n.literal ?? n.given ?? "")}}`)).join(" and ");
+      names?.map((n, i) => (i > 0 && isOthers(n) ? OTHERS : n.family ? [n.family, n.suffix, n.given].filter(Boolean).map((p) => encodeLatex(p!)).join(", ") : `{${encodeLatex(n.literal ?? n.given ?? "")}}`)).join(" and ");
     const text = (v: string | undefined): string | undefined => (v ? encodeLatex(v) : undefined);
-    const contained = type === "incollection" || type === "inproceedings";
     const place = type === "phdthesis" || type === "mastersthesis" ? "school" : type === "techreport" ? "institution" : "publisher";
     const date = (d: SourceDate): string => [d.year, d.month && String(d.month).padStart(2, "0"), d.month && d.day && String(d.day).padStart(2, "0")].filter(Boolean).join("-");
     const fields: [string, string | undefined][] = [
+      ["entrysubtype", type === "misc" ? s.type : undefined],
       // A second pair of braces keeps the capitals as they are.
       ["title", s.title ? `{${encodeLatex(s.title)}}` : undefined],
       ["author", people(s.author)],
       ["editor", people(s.editor)],
       ["translator", people(s.translator)],
-      [contained ? "booktitle" : type === "article" ? "journal" : "organization", text(s.containerTitle)],
+      [type === "article" ? "journal" : s.type === "webpage" ? "organization" : "booktitle", text(s.containerTitle)],
       [place, text(s.publisher)],
       ["address", text(s.publisherPlace)],
       ["year", text(s.year)],
@@ -282,7 +289,7 @@ export function toBibtex(sources: Iterable<Source>): string {
       ["number", text(s.type === "article" ? s.issue : s.number)],
       ["issue", text(s.type === "article" ? undefined : s.issue)],
       ["eid", text(s.type === "article" ? s.number : undefined)],
-      ["pages", text(s.pages?.split(/[–-]+/).map((p) => p.trim()).join("--"))],
+      ["pages", s.pages?.split(/[–-]+/).map((p) => encodeLatex(p.trim())).join("--")],
       ["edition", text(s.edition)],
       ["type", text(s.genre)],
       ["doi", s.DOI ? bareDoi(s.DOI) : undefined],

@@ -37,6 +37,12 @@ describe("Enter after a heading", () => {
     expect(styles(split("heading", 2))).toEqual([["Heading1", true], ["Heading1", true]]);
     expect(styles(split("text", 4))[1]).toEqual([undefined, false]);
   });
+  it("does so after a caption", () => {
+    const doc = docOf(run("Figure 1"));
+    doc.stylesheet!.styles.push({ id: "Caption", name: "caption", char: { italic: true }, para: {} });
+    para(doc).style = { ...para(doc).style, namedStyle: "Caption" };
+    expect(after(doc, 8, 8, splitParagraph()).blocks.map((b) => (b as Paragraph).style.namedStyle)).toEqual(["Caption", defaultStylesheet().defaultStyleId]);
+  });
   it("does so after a numbered chapter that begins a page, without number and page break", () => {
     const heading = after(docOf(run("Plan")), 0, 0, applyHeading(1));
     para(heading).style = { ...para(heading).style, list: { listId: "chapters", level: 0 }, pageBreakBefore: true };

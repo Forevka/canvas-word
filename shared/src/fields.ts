@@ -9,6 +9,8 @@
 // This module only classifies an instruction and splits out its name + arguments;
 // TOC has its own richer parser in ./toc.
 
+import type { FieldDef } from "./model/document";
+
 /** A field instruction split into its keyword and arguments. */
 export interface ParsedFieldInstruction {
   /** Field keyword, uppercased (e.g. "TOC", "MYCHART"). "" when the instruction
@@ -123,3 +125,23 @@ export function isCustomFieldInstruction(instr: string): boolean {
   const name = parseFieldInstruction(instr).name;
   return name.length > 0 && !isBuiltinField(name);
 }
+
+/** Fields of Word's that aren't in the list above, and those of add-ins (ADDIN), by which
+ *  programs like Zotero, Mendeley and EndNote find their citations again. */
+const NOT_THE_HOSTS = new Set([
+  "ADDIN", "ADVANCE", "AUTOTEXT", "AUTOTEXTLIST", "BARCODE", "BIDIOUTLINE", "COMPARE", "CONTROL", "DATABASE", "DDE", "DDEAUTO",
+  "DISPLAYBARCODE", "EMBED", "GLOSSARY", "HTMLACTIVEX", "INCLUDE", "INFO", "MERGEBARCODE", "MERGEREC", "MERGESEQ", "NEXT", "NEXTIF",
+  "PRINT", "PRIVATE", "REVNUM", "SHAPE", "SKIPIF", "TEMPLATE", "USERADDRESS", "USERINITIALS", "USERNAME",
+]);
+
+/** Can the host work this field out (resolveField)? */
+export function isHostField(instr: string): boolean {
+  const { name } = parseFieldInstruction(instr);
+  return isCustomFieldInstruction(instr) && !NOT_THE_HOSTS.has(name) && !name.startsWith("=");
+}
+
+/** Is it a field that is only kept? What it says is written by the program it belongs to. */
+export const isForeignField = (def: FieldDef | undefined): boolean => !!def && !def.spec && typeof def.instruction === "string" && isCustomFieldInstruction(def.instruction.slice(0, 100));
+
+/** One of those that Zotero, Mendeley, EndNote or another add-in of Word put in. */
+export const isAddinField = (def: FieldDef): boolean => !def.spec && typeof def.instruction === "string" && /^\s*ADDIN\s/i.test(def.instruction);

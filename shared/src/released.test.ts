@@ -2,7 +2,7 @@
 // a tab open for days, and a server may be older than the editor. Both keep on applying the
 // operations of a document, and an older server stores what comes out.
 import { describe, expect, it } from "vitest";
-import type { BookmarkRange, CharStyle, Document, FieldSpec, Paragraph, SectionBreakType, SectionPatch, SectionProps, TocEntryRef } from "./model/document";
+import type { BookmarkRange, CharStyle, Document, FieldDef, FieldSpec, Paragraph, SectionBreakType, SectionPatch, SectionProps, TocEntryRef } from "./model/document";
 import { evaluateField } from "./fieldEval";
 import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "./model/defaults";
 import { applyOp, type Op, type SectionGeometry } from "./model/ops";
@@ -51,6 +51,7 @@ interface Released {
   field: "PAGE" | "NUMPAGES" | "DATE" | "TIME" | "IF" | "REF" | "PAGEREF";
   pages: "type" | "numFmt";
   reference: "type" | "bookmark";
+  definition: "id" | "instruction" | "name" | "kind" | "spec";
 }
 type Field<T extends FieldSpec["type"]> = keyof Extract<FieldSpec, { type: T }>;
 const HOLDS_MORE: {
@@ -63,6 +64,7 @@ const HOLDS_MORE: {
   field: Record<Exclude<FieldSpec["type"], Released["field"]>, string>;
   pages: Record<Exclude<Field<"PAGE"> | Field<"NUMPAGES">, Released["pages"]>, string>;
   reference: Record<Exclude<Field<"REF"> | Field<"PAGEREF">, Released["reference"]>, string>;
+  definition: Record<Exclude<keyof FieldDef, Released["definition"]>, string>;
 } = {
   text: { noProof: "checks the spelling there" },
   tocEntry: { tocId: "shows it with its page; updating the contents there takes the list away (undo brings it back)", number: "shows the stored text" },
@@ -74,6 +76,7 @@ const HOLDS_MORE: {
   field: { SEQ: "shows the stored text", STYLEREF: "shows the stored text", NOTEREF: "shows the stored text", MERGEFIELD: "shows the stored text", CITATION: "shows the stored text; what is typed at its end goes into it there, and is taken out again here" },
   pages: { ofSection: "shows the pages of the document" },
   reference: { show: "shows the stored text" },
+  definition: { data: "kept, and a .docx saved there lacks it", startsBefore: "a .docx saved there has the field around whole paragraphs, as before", endsAfter: "as startsBefore" },
 };
 
 /** The page numbers in text that version 1 fills in. It shows any other as it is. */
@@ -121,6 +124,24 @@ describe("a version that has been released", () => {
       const shown = evaluateField(spec, DEFAULT_CHAR_STYLE, { now: new Date(0) });
       expect(shown.kind === "token" && shown.token, JSON.stringify(spec)).toMatch(PAGE_TOKENS);
     }
+  });
+
+  it("may type into a citation of another program, or delete a part of it, and it is the same field", () => {
+    const def: FieldDef = { id: "f", instruction: " ADDIN ZOTERO_ITEM CSL_CITATION {} ", name: "ADDIN", kind: "builtin", data: ["AA=="] };
+    const doc: Document = { ...document(), blocks: [para("b", "(Ray, 2020)", "f")], fields: { f: def } };
+    const now = released(doc, [{ type: "insertText", at: { blockId: "b", offset: 4 }, text: "x" }, { type: "deleteRange", blockId: "b", start: 6, end: 12 }]);
+    expect((now.blocks[0] as Paragraph).runs.map((r) => [r.text, r.style.fieldId])).toEqual([["(Rayx,", "f"]]);
+    expect(now.fields).toEqual({ f: def });
+  });
+
+  it("gives text typed beside such a citation to it, and that is taken out again here", () => {
+    const def: FieldDef = { id: "f", instruction: " ADDIN ZOTERO_ITEM CSL_CITATION {} ", name: "ADDIN", kind: "builtin" };
+    const doc: Document = { ...document(), blocks: [para("b", "(Ray, 2020)", "f")], fields: { f: def } };
+    const [cited] = (doc.blocks[0] as Paragraph).runs;
+    const { fieldId: _, ...plain } = cited!.style;
+    const typed = applyOp(doc, { type: "insertText", at: { blockId: "b", offset: 11 }, text: " says", style: plain }).doc;
+    const restyled = released(typed, [{ type: "setRuns", blockId: "b", runs: [{ text: "(Ray, 2020) says", style: { ...cited!.style, bold: true } }] }]);
+    expect((restyled.blocks[0] as Paragraph).runs.map((r) => [r.text, r.style.fieldId])).toEqual([["(Ray, 2020)", "f"], [" says", undefined]]);
   });
 
   it("keeps what a section holds since, whatever it changes there itself", () => {

@@ -147,7 +147,7 @@ DocumentBuilder.fromTemplate(docx, opts?: { keepBody, idSeed })  // async (the o
 .align(a) .spacing({ before, after, lineHeight }) .indent({ left, right, firstLine })
 .keepWithNext() .end()
 // inline fields (tagged result run + registered FieldDef):
-.field(spec) .pageField(numFmt?) .numPagesField(numFmt?) .dateField(fmt?) .timeField(fmt?)
+.field(spec) .pageField(numFmt?) .numPagesField(numFmt?) .chapterField(level?, { number?, last? }) .dateField(fmt?) .timeField(fmt?)
 .ifField(a, op, b, ifTrue, ifFalse) .customField(instr, resultText, { name? })
 .crossReference(bookmarkName, { kind: "ref" | "pageRef" | "number" | "position" }) .mergeField(name)
 // inline content controls (SDT):
@@ -284,6 +284,17 @@ b.footer((s) => s.paragraph("").pageField())
 ```
 
 A page number given a format itself, `pageField("arabic")`, keeps it in any section.
+
+The name of the chapter in the header, on each page its own:
+
+```ts
+b.header((s) => s.paragraph("").chapterField())       // the first "Heading 1" on the page, else the last before it
+b.header((s) => s.paragraph("").chapterField(1, { number: true }).text(" ").chapterField(2, { last: true }))
+b.header((s) => s.paragraph("").field({ type: "STYLEREF", level: 0, style: "Part Title" }))  // a style of your own, by name
+```
+
+A page before the first chapter has the name of that one, as in Word. All pages of a section leave room for the
+longest name in it.
 
 ### Custom styles, list definitions & table-style presets
 

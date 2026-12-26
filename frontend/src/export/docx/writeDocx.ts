@@ -3,7 +3,7 @@
 // caller (blob: URLs resolve only on the main thread).
 
 import { strToU8, zipSync, type Zippable } from "fflate";
-import { deriveCitations, fullPageToken, isCaptionStyle, isMergeField, resolveReferences, textOfRuns, withPageNumbers, type Block, type Document } from "@cw/shared";
+import { deriveCitations, fullPageToken, isCaptionStyle, resolveReferences, textOfRuns, withPageNumbers, type Block, type Document } from "@cw/shared";
 import type { ExportResult, ImageBytes } from "../types";
 import { WarningSink } from "../warnings";
 import { soundWatermark, watermarkSize } from "../../layout/watermark";
@@ -140,26 +140,27 @@ export function writeDocx(
     noteIds: noteNumbers(doc.footnotes, doc.endnotes),
     parts: carriedParts,
     tableRoom: tableRoom(doc.blocks, (i) => (columnOfTable?.get(doc.blocks[i]!.id) ?? 0) * 15 || room(i)),
+    evenAndOdd,
     ...(doc.watermark ? { watermark: { even: evenAndOdd, notOnFirst: !!doc.watermark.notOnFirst } } : {}),
   };
 
-  // Of the fields in a header or footer, page numbers are written by their tokens, unless those don't say all.
-  const bandFields = doc.fields && Object.fromEntries(Object.entries(doc.fields).filter(([, def]) => isMergeField(def) || def?.spec?.type === "CITATION" || fullPageToken("{page}{pages}", def?.spec) !== "{page}{pages}"));
+  // In a header or footer page numbers are written by their tokens, unless those don't say all.
+  const bandFields = doc.fields && Object.fromEntries(Object.entries(doc.fields).filter(([, def]) => (def?.spec?.type !== "PAGE" && def?.spec?.type !== "NUMPAGES") || fullPageToken("{page}{pages}", def.spec) !== "{page}{pages}"));
 
   // Header/footer part factory — each band part gets its own rels + media.
-  // Sections that have the same story refer to one part.
+  // Sections that have the same story, but for the ids of its blocks, refer to one part.
   let bandCounter = 0;
   const imageTypes = new Map<string, string>();
-  const bandIds = new Map<string, Map<Block[], string>>();
+  const bandIds = new Map<string, string>();
   const mark = doc.watermark && soundWatermark(doc.watermark);
   const addBand: AddBandPart = (blocks, kind, section, watermarked) => {
+    const says = JSON.stringify(blocks, (k, v: unknown) => (k === "revision" || (k === "id" && !bookmarksByBlock.has(v as string)) ? undefined : v));
     const size = watermarked && mark?.kind === "text" ? JSON.stringify(watermarkSize(mark, section)) : watermarked;
     // A table is as wide as the page of its section lets it be, unless its file has said how wide.
-    const key = `${kind} ${size} ${blocks.some((b) => b.kind === "table" && !hasOwnWidth(b)) ? Math.round(textWidth(section)) : ""}`;
-    const known = bandIds.get(key) ?? new Map<Block[], string>();
-    bandIds.set(key, known);
-    const id = known.get(blocks) ?? newBand(blocks, kind, section, watermarked);
-    known.set(blocks, id);
+    const width = blocks.some((b) => b.kind === "table" && !hasOwnWidth(b)) ? Math.round(textWidth(section)) : "";
+    const key = `${kind} ${size} ${width} ${says}`;
+    const id = bandIds.get(key) ?? newBand(blocks, kind, section, watermarked);
+    bandIds.set(key, id);
     return id;
   };
   const newBand: AddBandPart = (blocks, kind, section, watermarked) => {
@@ -244,12 +245,13 @@ export function writeDocx(
   overrides.push(["/word/settings.xml", CT.settings]);
   bodyRels.add(REL.settings, "settings.xml");
 
-  // What the document had besides: its properties belong to the package, the rest to it.
+  // What the document had besides: its properties and the panes of add-ins belong to the
+  // package, the rest to it.
   const packageRels = new RelManager();
   packageRels.add(REL.officeDocument, "word/document.xml");
   for (const part of partsWithSources(doc)) {
     const path = carriedParts.add(part);
-    if (path) (path.startsWith("docProps/") ? packageRels : bodyRels).add(part.relType, `/${path}`);
+    if (path) (path.startsWith("docProps/") || /\/webextensiontaskpanes$/.test(part.relType) ? packageRels : bodyRels).add(part.relType, `/${path}`);
     else warnings.warn("part-dropped", part.path);
   }
 
