@@ -4,8 +4,8 @@ import "../../layout/test-canvas-setup";
 
 import { strFromU8, unzipSync } from "fflate";
 import { describe, expect, it } from "vitest";
-import { applyOps, applyReviewOp, emptyReview, FORM_BLANK, isFormField, paragraphsOf, textOfRuns, type DocPosition, type Document, type SdtProps } from "@cw/shared";
-import { besideFormChoice, deleteBackward, insertText, keepingFormField, selectedFormField, setSdtContent, splitAtFormField, toggleSdtCheckbox } from "../../editor/commands";
+import { applyEdit, applyOps, applyReviewOp, bakeReview, emptyReview, FORM_BLANK, isFormField, paragraphsOf, rebaseReview, textOfRuns, type DocPosition, type Document, type SdtProps } from "@cw/shared";
+import { besideFormChoice, deleteBackward, insertText, keepingFormField, reorderPageGroupCmd, selectedFormField, setSdtContent, splitAtFormField, toggleSdtCheckbox } from "../../editor/commands";
 import { createSdtPopup } from "../../editor/sdtPopup";
 import type { Command } from "../../editor/state";
 import { CONTENT_TYPES_XML, documentXml, makeDocx } from "../../import/docx/fixture";
@@ -246,6 +246,29 @@ describe("tracked changes in a form", () => {
       expect(together(xmlOf(settle(bytes, "accept")))).toBe(together(saved(applyOps(doc, edit.ops))));
     });
   }
+  it("move a paragraph with its fields", async () => {
+    const body = p(t("One")) + p(t("Name "), text(t("Ada"))) + p(t("Box "), box("a", "<w:checked/>"), t(" of "), list(`<w:result w:val="1"/>`)) + p(t("Last"));
+    const doc = open(body);
+    const [one, , three] = doc.blocks;
+    // The third paragraph goes in front of the first.
+    const move = reorderPageGroupCmd(three!.id, three!.id, one!.id)({ doc, selection: null } as never)!;
+    const { core, reviewOps } = intercept(move, emptyReview("d"), doc, ann, 1)!;
+    let [now, review] = [doc, emptyReview("d")];
+    for (const op of core.ops) { const next = applyEdit(now, op); [now, review] = [next.doc, rebaseReview(review, next.mapPosition)]; }
+    review = reviewOps.reduce((l, op) => applyReviewOp(l, op).layer, review);
+    const out = await runExport(now, "docx", {}, undefined, undefined, review);
+    expect(out.warnings).toEqual([]);
+    const [before, moved] = [["One", "Name Ada", "Box \u2612 of Blue", "Last"], ["Box \u2612 of Blue", "One", "Name Ada", "Last"]];
+    const again = runReviewedImport(out.bytes, undefined, { tracked: true });
+    for (const [how, said] of [["accept", moved], ["reject", before]] as const) {
+      // As Word settles it, and as we do ourselves after opening it again.
+      const word = runImport(settle(out.bytes, how)).doc;
+      const ours = bakeReview(again.doc, again.review!, how);
+      expect([lines(word), lines(ours)], how).toEqual([said, said]);
+      expect([forms(word).length, (xmlOf(settle(out.bytes, how)).match(/<w:ffData>/g) ?? []).length, (saved(ours).match(/<w:ffData>/g) ?? []).length], how).toEqual([3, 3, 3]);
+    }
+  });
+
   it("read from a file, are changes of what the fields say, and are written again", async () => {
     const by = `w:id="7" w:author="Ann" w:date="2026-03-01T10:00:00Z"`;
     const del = (inner: string): string => `<w:del ${by}>${inner.replace(/w:t(?=[ >])/g, "w:delText").replace(/w:instrText/g, "w:delInstrText")}</w:del>`;

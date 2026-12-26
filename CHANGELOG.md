@@ -301,6 +301,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Tracked changes were lost when a .docx with bookmarks in its headers or notes was opened**, two more each time it was saved and
   opened again. Deleted words were normal text then, without a warning. All of them stay now, and so do bookmarks that have the
   same number in the file. What can't be kept as a suggestion is always said in a warning.
+- **A .docx in which only the end of a picture's paragraph was deleted, with changes tracked, couldn't be opened.**
+- **Tracked changes, bookmarks and the ends of comments behind a text box in the same paragraph were lost** when a .docx was opened.
+  Tracked changes inside a text box are accepted, and a warning says so now.
 - **A paragraph next to a deleted or added one got the style of that one in a saved .docx**, once the change was accepted or rejected in
   Word, if the file had come from Word with that change. Bookmarks in a deleted heading are on it again, too.
 - **Text deleted while suggesting in a header, a footnote or beside a content control was normal text again in a saved .docx**. Word's

@@ -3,7 +3,7 @@ import "../../layout/test-canvas-setup";
 import { describe, expect, it } from "vitest";
 import { CONTENT_TYPES_XML, documentXml, footerPartXml, headerPartXml, makeDocx, REL_TYPES, relsXml, stylesPartXml } from "../../import/docx/fixture";
 import { rounds } from "./rounds";
-import { by, CASES, del, ins, MARK_DEL, MARK_INS, p, r, row, table } from "./word";
+import { box, by, CASES, del, ins, MARK_DEL, MARK_INS, p, r, row, table } from "./word";
 
 const looks = { Plain: "", Title: `<w:pPr><w:jc w:val="center"/></w:pPr><w:rPr><w:b/><w:sz w:val="40"/></w:rPr>`, Item: `<w:pPr><w:ind w:left="720"/></w:pPr>`, Note: `<w:pPr><w:spacing w:before="200"/></w:pPr><w:rPr><w:i/></w:rPr>` };
 const names = Object.keys(looks);
@@ -66,6 +66,21 @@ describe("a reviewed document, opened and saved again and again", () => {
     expect([content.accepted, content.rejected]).toEqual([accepted, rejected]);
   });
 
+  it.each([["in the line", true], ["beside the text", false]])("has what stands behind a text box %s", async (_what, inLine) => {
+    const comments = `<w:comment w:id="5" w:author="Bob" w:date="2026-03-02T10:00:00Z" w:initials="B">${p(r("Why?"))}</w:comment>`;
+    const inner = `<w:bookmarkStart w:id="4" w:name="inner"/>` + p(mark(1, "word", r("in it"))) + `<w:bookmarkEnd w:id="4"/>`;
+    const content = await same(file(p(`<w:commentRangeStart w:id="5"/>` + box(inner, inLine) + r("b ") + ins("new ") + `<w:commentRangeEnd w:id="5"/><w:r><w:commentReference w:id="5"/></w:r>` + del("old") + mark(6, "late", r("late"))) + p(r("z")), { comments }));
+    expect(content.text!.map((x) => x.replace(/ \d+$/, ""))).toEqual(['delete "old" Ada', 'insert "new " Ada']);
+    expect(content.bookmarks).toContain("late: late");
+    expect(content.bookmarks!.map((b) => b.split(":")[0])).toEqual(["inner", "late", "word"]);
+    expect(content.comments![0]).toMatch(/b new : Bob open$/);
+  });
+
+  it("has a bookmark that ends behind the last paragraph", async () => {
+    const { bookmarks } = await same(file(p(r("One")) + `<w:bookmarkStart w:id="3" w:name="all"/>` + p(r("two")) + `<w:bookmarkEnd w:id="3"/>`));
+    expect(bookmarks).toEqual(["all: two"]);
+  });
+
   it("has bookmarks and comments in what was removed", async () => {
     const comments = `<w:comment w:id="5" w:author="Bob" w:date="2026-03-02T10:00:00Z" w:initials="B">${p(r("Why?"))}</w:comment>`;
     const about = `<w:commentRangeStart w:id="5"/>${del("chapter")}<w:commentRangeEnd w:id="5"/><w:r><w:commentReference w:id="5"/></w:r>`;
@@ -85,12 +100,13 @@ describe("a reviewed document, opened and saved again and again", () => {
     const when = (): string => `2026-03-0${1 + dice(8)}T10:00:00Z`;
     const mine = (tag: "ins" | "del", inner: string, a: string, d: string): string => `<w:${tag} ${by(a, d)}>${tag === "del" ? inner.replace(/<w:t(?=[ >])/g, "<w:delText").replace(/<\/w:t>/g, "</w:delText>") : inner}</w:${tag}>`;
     for (let round = 0; round < 60; round++) {
+      const inLine = dice(2) === 0;
       let words = 0;
       let marks = 0;
       const look = (): string => pick(["", "", "", "<w:b/>", "<w:i/>"]);
       const text = (rPr = look()): string => r(`${pick(["red", "blue", "green"])}${words++} `, rPr);
       const changedLook = (): string => r(`look${words++} `, `<w:b/><w:rPrChange ${by(who(), when())}><w:rPr>${pick(["", "<w:i/>"])}</w:rPr></w:rPrChange>`);
-      const piece = (): string => pick([text, text, () => mine("ins", text(), who(), when()), () => mine("del", text(), who(), when()), changedLook, () => mark(marks++, `m${marks}`, text())])();
+      const piece = (): string => pick([text, text, () => box(p(text()), inLine), () => mine("ins", text(), who(), when()), () => mine("del", text(), who(), when()), changedLook, () => mark(marks++, `m${marks}`, text())])();
       const line = (): string => Array.from({ length: 1 + dice(4) }, piece).join("");
       const paragraph = (): string => {
         const [a, d, style] = [who(), when(), styled(pick(names))];

@@ -266,16 +266,27 @@ const isBibliographyControl = (sdt: XmlNode): boolean => {
   return !!pr && !!(el(pr, "w:bibliography") || val(el(pr, "w:docPartObj") ?? pr, "w:docPartGallery") === "Bibliographies");
 };
 
-/** The content of the body, a cell, a note or a text box. A field ends where it began. */
+/** The content of the body, a cell, a note or a text box. A field ends where it began. A text box
+ *  is in the middle of a paragraph, which goes on after it with the bookmarks that it had. */
 function walkStory(nodes: XmlNode[], ctx: ParseCtx): IRBlock[] {
-  const [outer, outerForm] = [ctx.open, ctx.openForm];
-  ctx.open = ctx.openForm = undefined;
+  const { open, openForm, currentBookmarks, currentMarkers, pendingBookmarks, pendingMarkers } = ctx;
+  const inParagraph = currentMarkers !== null;
+  Object.assign(ctx, { open: undefined, openForm: undefined, currentBookmarks: null, currentMarkers: null });
+  if (inParagraph) Object.assign(ctx, { pendingBookmarks: [], pendingMarkers: [] });
   const out: IRBlock[] = [];
   walkBlocks(nodes, out, ctx);
   if (ctx.open) endOpen(ctx, false);
   if (ctx.openForm) formLost(ctx);
-  ctx.open = outer;
-  ctx.openForm = outerForm;
+  // What ends behind the last paragraph ends with it: no other follows here.
+  const last = out.at(-1);
+  if (last?.kind === "paragraph") {
+    const at = { offset: inlineOffset(last.inlines), inlineIndex: last.inlines.length };
+    const ends = ctx.pendingMarkers.filter((m) => m.kind === "end");
+    if (ends.length > 0) last.bookmarkMarkers = [...(last.bookmarkMarkers ?? []), ...ends.map((m) => ({ ...m, ...at }))];
+    ctx.pendingMarkers = ctx.pendingMarkers.filter((m) => m.kind !== "end");
+  }
+  Object.assign(ctx, { open, openForm, currentBookmarks, currentMarkers });
+  if (inParagraph) Object.assign(ctx, { pendingBookmarks, pendingMarkers });
   return out;
 }
 

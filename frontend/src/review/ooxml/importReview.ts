@@ -42,7 +42,7 @@ export function runImport(bytes: Uint8Array, onProgress?: (phase: ImportPhase, p
   const warn = (code: string, message: string): void => void warnings.set(code, message);
   for (const name of archive.names()) {
     if (name !== part && /^word\/(header|footer|footnotes|endnotes)\w*\.xml$/.test(name) && REVIEWED.test(archive.text(name) ?? "")) {
-      warn("review-outside-body", "Tracked changes in headers, footers and notes were accepted.");
+      warn(...OUTSIDE);
     }
   }
   if (xml === undefined || !REVIEWED.test(xml)) {
@@ -95,6 +95,8 @@ const timeOf = (date: string | undefined): number => {
   return Number.isFinite(t) ? t : 0;
 };
 const DRAWINGS = ["w:drawing", "w:pict", "w:object", "mc:AlternateContent"];
+const CHANGES = ["w:ins", "w:del", "w:moveFrom", "w:moveTo", "w:rPrChange", "w:pPrChange"];
+const OUTSIDE = ["review-outside-body", "Tracked changes in headers, footers, notes and text boxes were accepted."] as const;
 
 /** What the importer makes a block of its own from, when a paragraph has nothing else. */
 const isObject = (n: XmlEl): boolean => {
@@ -306,7 +308,7 @@ class Rewriter {
       const [gone, came] = [last !== undefined && isEl(last) ? only(last, "w:del") : undefined, isEl(c) ? only(c, "w:ins") : undefined];
       const by = ["w:author", "w:date"].every((k) => isEl(c) && attrOf(c, k) === attrOf(last as XmlEl | undefined, k));
       if (isEl(c) && c.tagName === "w:hyperlink") this.rejoin(c);
-      if (!gone || !came || !by || says(gone) !== says(came) || child(child(came, "w:rPr"), "w:rPrChange")) { out.push(c); continue; }
+      if (!gone || !came || !by || says(gone) !== says(came) || [gone, came].some((x) => child(child(x, "w:rPr"), "w:rPrChange"))) { out.push(c); continue; }
       const change = make("w:rPrChange", { ...((c as XmlEl).attributes as Record<string, string>) }, [make("w:rPr", {}, child(gone, "w:rPr")?.children ?? [])]);
       out[out.length - 1] = { ...came, children: [make("w:rPr", {}, [...(child(came, "w:rPr")?.children ?? []), change]), ...came.children.filter((x) => !isEl(x) || x.tagName !== "w:rPr")] };
     }
@@ -373,6 +375,7 @@ class Rewriter {
   }
 
   private run(r: XmlEl, style: string | undefined, inside: XmlEl[]): XmlChild[] {
+    if (elsOf(r).some((c) => DRAWINGS.includes(c.tagName) && has(c, ...CHANGES))) this.warn(...OUTSIDE);
     const deleted = inside.some((n) => n.tagName === "w:del" || n.tagName === "w:moveFrom");
     if (deleted) {
       // In a row that went they go with it, and come back with it.
@@ -747,7 +750,8 @@ function build(imported: Document, marks: Mark[], prefix: string, comments: Map<
   for (const { m, id } of spots) {
     const group = freshId();
     const spot = siblings(doc, id);
-    if (m.kind === "joinDel" && spot) {
+    // What stands behind a picture was said above.
+    if (m.kind === "joinDel" && spot?.list[spot.index]!.kind === "paragraph") {
       const [first, next] = [spot.list[spot.index] as Paragraph, spot.list[spot.index + 1]];
       if (next?.kind === "paragraph") {
         const looks = restyle(id, first.style, next.style);
