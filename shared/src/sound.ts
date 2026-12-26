@@ -422,12 +422,13 @@ const fieldDef = shape<FieldDef>(
 );
 
 const position = shape<DocPosition>({ blockId: text, offset: number }, { blockId: none, offset: zero });
-/** By these a comment or bookmark finds its text again. One that lacks something is of no use. */
-const near: Rule<NonNullable<LostPlace["near"]>> = (v) => (Array.isArray(v) && v.length === 4 && v.every((n) => Number.isSafeInteger(n) && n >= 0) ? (v as NonNullable<LostPlace["near"]>) : undefined);
-const lostPlace = list(complete(shape<LostPlace>({ block: text, cut: number, offset: number, near }, { block: missing, offset: missing })));
-const lostPlaces = shape<LostPlaces>({ start: lostPlace, end: lostPlace }, {});
+/** Lengths and checksums of the text on both sides (review/places.ts). */
+const near: Rule<NonNullable<LostPlace["near"]>> = (v) =>
+  Array.isArray(v) && v.length === 4 && v.every(Number.isInteger) && [v[0], v[2]].every((n) => n >= 0 && n <= 8) ? (v as NonNullable<LostPlace["near"]>) : undefined;
+const lostPlaces = list(complete(shape<LostPlace>({ block: text, cut: size, offset: size, near }, { block: missing, offset: missing })));
+const lost = shape<LostPlaces>({ start: lostPlaces, end: lostPlaces }, {});
 const bookmark = shape<BookmarkRange>(
-  { start: position, end: position, whole: yes, lost: lostPlaces },
+  { start: position, end: position, whole: yes, lost },
   { start: always({ blockId: "", offset: 0 }), end: always({ blockId: "", offset: 0 }) },
 );
 const watermark = either<NonNullable<Document["watermark"]>>("kind", {
@@ -563,7 +564,7 @@ const range = shape<ReviewAnchor>({ start: position, end: position }, { start: a
 const nowhere = always<ReviewAnchor>({ start: { blockId: "", offset: 0 }, end: { blockId: "", offset: 0 } });
 const structural = complete(shape<StructuralChange>({ op, inverse: op, blockId: text, order: number, seam: flag, was: word, beside: shape<NonNullable<StructuralChange["beside"]>>({ above: list(text), below: list(text) }, {}), ends: list(text) }, { op: missing, inverse: missing, blockId: missing }));
 const comment = shape<Comment>({ id: text, author: user, body: runs, createdAt: number, editedAt: number, mentions: list(user) }, { id: none, author: nobody, body: always([]), createdAt: zero });
-const thread = shape<CommentThread>({ id: text, anchor: range, lost: lostPlaces, status: word, comments: list(comment) }, { id: none, anchor: nowhere, status: always("open"), comments: always([]) });
+const thread = shape<CommentThread>({ id: text, anchor: range, lost, status: word, comments: list(comment) }, { id: none, anchor: nowhere, status: always("open"), comments: always([]) });
 const suggestions = shape<Suggestion>(
   {
     id: text, kind: word, anchor: range, parts: list(range), exact: flag, author: user, createdAt: number, patch: charPatch, inverse: charPatch,
