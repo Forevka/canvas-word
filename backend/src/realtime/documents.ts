@@ -125,7 +125,11 @@ export class Documents {
     const now = await loadDocument(store, docId);
     if (!now) return change;
     const since = (await store.getChanges(docId, change.baseVersion, now.version)).flatMap((c) => c.ops);
-    return { ...change, baseVersion: now.version, ops: placeBlocks(now.doc, transformOps(change.ops, since, "right")) };
+    const ops = withStored(
+      () => placeBlocks(now.doc, transformOps(change.ops, since, "right")),
+      () => placeBlocks(NOTHING, transformOps(change.ops, change.ops, "right")),
+    );
+    return { ...change, baseVersion: now.version, ops };
   }
 
   private countTowardsCheckpoint(store: ChangeStore, docId: string, { seq, ops }: Change): void {

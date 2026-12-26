@@ -24,7 +24,7 @@ import type { NamedStyle, Stylesheet } from "./model/stylesheet";
 import type { TableCondProps, TableStyle } from "./model/tableStyles";
 import type { UserInfo } from "./change";
 import type { Op, SectionGeometry, TableChange } from "./model/ops";
-import type { Comment, CommentThread, ReviewAnchor, ReviewLayer, StructuralChange, Suggestion } from "./review/model";
+import type { Comment, CommentThread, LostPlace, LostPlaces, ReviewAnchor, ReviewLayer, StructuralChange, Suggestion } from "./review/model";
 import type { ReviewOp } from "./review/ops";
 
 /** What is found on the way through a document. */
@@ -422,8 +422,12 @@ const fieldDef = shape<FieldDef>(
 );
 
 const position = shape<DocPosition>({ blockId: text, offset: number }, { blockId: none, offset: zero });
+/** By these a comment or bookmark finds its text again. One that lacks something is of no use. */
+const near: Rule<NonNullable<LostPlace["near"]>> = (v) => (Array.isArray(v) && v.length === 4 && v.every((n) => Number.isSafeInteger(n) && n >= 0) ? (v as NonNullable<LostPlace["near"]>) : undefined);
+const lostPlace = list(complete(shape<LostPlace>({ block: text, cut: number, offset: number, near }, { block: missing, offset: missing })));
+const lostPlaces = shape<LostPlaces>({ start: lostPlace, end: lostPlace }, {});
 const bookmark = shape<BookmarkRange>(
-  { start: position, end: position, whole: yes },
+  { start: position, end: position, whole: yes, lost: lostPlaces },
   { start: always({ blockId: "", offset: 0 }), end: always({ blockId: "", offset: 0 }) },
 );
 const watermark = either<NonNullable<Document["watermark"]>>("kind", {
@@ -472,7 +476,7 @@ const sectionGeometry: Rules<SectionGeometry> = {
 const tableChange: Rule<TableChange> = (v) => (isRecord(v) ? v : undefined);
 const ops: { [T in Op["type"]]: Rule<O<T>> } = {
   insertText: shape<O<"insertText">>({ type: word, at: position, text, style: charStyle, suggestion: text }, { type: missing, at: missing, text: missing }),
-  insertRuns: shape<O<"insertRuns">>({ type: word, at: position, runs, suggestion: text }, { type: missing, at: missing, runs: missing }),
+  insertRuns: shape<O<"insertRuns">>({ type: word, at: position, runs, suggestion: text, back: yes }, { type: missing, at: missing, runs: missing }),
   deleteRange: shape<O<"deleteRange">>({ type: word, blockId: text, start: number, end: number }, { ...place, start: open, end: open }),
   setRuns: shape<O<"setRuns">>({ type: word, blockId: text, runs, range: shape<{ start: number; end: number }>({ start: number, end: number }, { start: open, end: open }) }, { ...place, runs: missing }),
   setParaStyle: shape<O<"setParaStyle">>({ type: word, blockId: text, patch: paraPatch, unset: list(word) as Rule<NonNullable<O<"setParaStyle">["unset"]>>, breakChanges: orBroken(list(text)) }, { ...place, patch: missing }),
@@ -561,7 +565,7 @@ const range = shape<ReviewAnchor>({ start: position, end: position }, { start: a
 const nowhere = always<ReviewAnchor>({ start: { blockId: "", offset: 0 }, end: { blockId: "", offset: 0 } });
 const structural = complete(shape<StructuralChange>({ op, inverse: op, blockId: text, order: number, seam: flag, was: word, beside: shape<NonNullable<StructuralChange["beside"]>>({ above: list(text), below: list(text) }, {}), ends: list(text) }, { op: missing, inverse: missing, blockId: missing }));
 const comment = shape<Comment>({ id: text, author: user, body: runs, createdAt: number, editedAt: number, mentions: list(user) }, { id: none, author: nobody, body: always([]), createdAt: zero });
-const thread = shape<CommentThread>({ id: text, anchor: range, status: word, comments: list(comment) }, { id: none, anchor: nowhere, status: always("open"), comments: always([]) });
+const thread = shape<CommentThread>({ id: text, anchor: range, lost: lostPlaces, status: word, comments: list(comment) }, { id: none, anchor: nowhere, status: always("open"), comments: always([]) });
 const suggestions = shape<Suggestion>(
   {
     id: text, kind: word, anchor: range, parts: list(range), exact: flag, author: user, createdAt: number, patch: charPatch, inverse: charPatch,

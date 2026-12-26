@@ -35,7 +35,7 @@ import {
   currentSiteId,
   freshId,
   mapReviewAnchorsAll,
-  mappersOf,
+  mappersOn,
   mapReviewOpAnchors,
   transformBoth,
   wireOps,
@@ -45,6 +45,7 @@ import {
   type Change,
   type DocSelection,
   type Document,
+  type MapPosition,
   type Op,
   type ReviewLayer,
   type ReviewOp,
@@ -220,7 +221,7 @@ export class SyncClient {
   private incoming: Promise<void> | null = null;
 
   /** The latest applied changes, oldest first. */
-  private readonly recent: Change[] = [];
+  private readonly recent: { seq: number; mappers: MapPosition[] }[] = [];
   // Known peers (for entered/left dedup + the participants list).
   private readonly peers = new Map<string, UserInfo | undefined>();
   private presenceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -561,12 +562,16 @@ export class SyncClient {
     }
     this.opts.media?.fromWire(change.ops);
     this.version = seq + 1;
-    this.recent.push(change);
-    if (this.recent.length > RECENT_CHANGES) this.recent.shift();
-
     if (this.inflight && change.id === this.inflight.id) this.onAck(change);
     else this.onRemoteChange(change);
     this.drainReview();
+  }
+
+  private confirm(change: Change): void {
+    const { doc, mappers } = mappersOn(this.confirmed, change.ops);
+    this.confirmed = doc;
+    this.recent.push({ seq: this.version - 1, mappers });
+    if (this.recent.length > RECENT_CHANGES) this.recent.shift();
   }
 
   /** Our in-flight change took its place in the log. */
@@ -576,7 +581,7 @@ export class SyncClient {
     this.inflight = null;
     this.edits[0] = 0;
     this.stopAckTimer();
-    this.confirmed = applyOps(this.confirmed, change.ops);
+    this.confirm(change);
     // The server rebased it as we did, so the user already sees the result. If not
     // (another version of the transform), the log is right.
     if (JSON.stringify(change.ops) !== expected) this.show([]);
@@ -591,14 +596,15 @@ export class SyncClient {
     // as those ops leave it.
     const [inflight, pastInflight] = transformBoth(this.inflight?.ops ?? [], change.ops, "right");
     const [buffer, via] = transformBoth(this.buffer, pastInflight, "right");
-    this.confirmed = applyOps(this.confirmed, change.ops);
-    const sent = placeBlocks(this.confirmed, inflight);
-    if (this.inflight) this.inflight.ops = sent;
-    this.buffer = placeBlocks(applyOps(this.confirmed, sent), buffer);
-    for (const o of this.outboundReview.values()) {
-      if (o.after === "inflight") this.moveAnchors(o, pastInflight);
-      else if (o.after === "buffer") this.moveAnchors(o, via);
+    if (this.outboundReview.size > 0) {
+      const sent = applyOps(this.confirmed, this.inflight?.ops ?? []);
+      this.moveAnchors("inflight", sent, pastInflight);
+      this.moveAnchors("buffer", applyOps(sent, this.buffer), via);
     }
+    this.confirm(change);
+    const placed = placeBlocks(this.confirmed, inflight);
+    if (this.inflight) this.inflight.ops = placed;
+    this.buffer = placeBlocks(applyOps(this.confirmed, placed), buffer);
     if (buffer.length === 0) this.bufferGone();
     this.show(via);
     this.shareConfirmed();
@@ -646,7 +652,7 @@ export class SyncClient {
   localEdit(ops: Op[]): void {
     if (ops.length === 0) return;
     // A comment waiting on the buffer will be sent after all of it.
-    for (const o of this.outboundReview.values()) if (o.after === "buffer") this.moveAnchors(o, ops);
+    this.moveAnchors("buffer", null, ops);
     this.buffer.push(...ops);
     this.edits[1]++;
     this.flush();
@@ -736,13 +742,17 @@ export class SyncClient {
     this.notify();
   }
 
-  private moveAnchors(o: OutboundReview, ops: Op[]): void {
-    o.env = { ...o.env, op: mapReviewOpAnchors(o.env.op, ...mappersOf(ops)) };
+  /** `on` is the document that the ops apply to; null: with all that is pending. */
+  private moveAnchors(after: OutboundReview["after"], on: Document | null, ops: Op[]): void {
+    const waiting = [...this.outboundReview.values()].filter((o) => o.after === after);
+    if (waiting.length === 0) return;
+    const { mappers } = mappersOn(on ?? applyOps(this.confirmed, this.pendingOps()), ops);
+    for (const o of waiting) o.env = { ...o.env, op: mapReviewOpAnchors(o.env.op, ...mappers) };
   }
 
-  /** Everything between the server's document at `version` and the one on screen. */
-  private opsSince(version: number): Op[] {
-    return [...this.recent.filter((c) => c.seq! >= version).flatMap((c) => c.ops), ...this.pendingOps()];
+  /** What leads from the server's document at `version` to the one on screen. */
+  private since(version: number): MapPosition[] {
+    return [...this.recent.filter((c) => c.seq >= version).flatMap((c) => c.mappers), ...mappersOn(this.confirmed, this.pendingOps()).mappers];
   }
 
   private onServerReview(env: ReviewOpEnvelope): void {
@@ -758,7 +768,7 @@ export class SyncClient {
     this.reviewBuffer = this.reviewBuffer.filter((e) => e.dependsOnSeq > this.version);
     for (const env of ready) {
       const op = soundReviewOp(env.op);
-      if (op) this.opts.editor.applyRemoteReviewOp(mapReviewOpAnchors(op, ...mappersOf(this.opsSince(env.dependsOnSeq))));
+      if (op) this.opts.editor.applyRemoteReviewOp(mapReviewOpAnchors(op, ...this.since(env.dependsOnSeq)));
     }
   }
 
@@ -773,11 +783,11 @@ export class SyncClient {
       let { layer, version } = await this.opts.fetchReview!();
       if (version > this.version) await this.catchUp();
       if (this.ws !== ws || version > this.version) return;
-      const ops = this.opsSince(version);
-      layer = mapReviewAnchorsAll(soundReview(layer), mappersOf(ops));
+      layer = mapReviewAnchorsAll(soundReview(layer), this.since(version));
       for (const { env, after } of [...this.storedWhileLoading, ...this.outboundReview.values()]) {
-        const since = after === "confirmed" ? this.opsSince(env.dependsOnSeq) : after === "inflight" ? this.buffer : [];
-        layer = applyReviewOp(layer, mapReviewOpAnchors(env.op, ...mappersOf(since))).layer;
+        const since = after === "confirmed" ? this.since(env.dependsOnSeq)
+          : after === "inflight" ? mappersOn(applyOps(this.confirmed, this.inflight?.ops ?? []), this.buffer).mappers : [];
+        layer = applyReviewOp(layer, mapReviewOpAnchors(env.op, ...since)).layer;
       }
       this.opts.editor.seedReview(layer);
     } catch (e) {

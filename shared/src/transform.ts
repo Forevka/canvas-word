@@ -32,6 +32,7 @@ import type { DocPosition } from "./model/position";
 import { restyleSheet } from "./model/styleOps";
 import { isHiddenBookmark } from "./captions";
 import { noteOf } from "./model/marks";
+import { mapPlace } from "./review/places";
 import { textOfRuns } from "./model/text";
 import { edited, transformTables } from "./transformTables";
 
@@ -342,7 +343,9 @@ function transformBookmark(a: OpOf<"setBookmark">, b: Op): Op[] {
   }
   const hidden = isHiddenBookmark(a.name) && a.range.end.offset > (a.range.end.blockId === a.range.start.blockId ? a.range.start.offset : 0);
   const end = hidden ? (shiftPos(a.range.end, b, "left") ?? a.range.end) : mapPositionThrough(a.range.end, [b]);
-  return [{ ...a, range: { start, end } }];
+  const { lost: was, ...rest } = a.range;
+  const { anchor, lost } = mapPlace({ anchor: rest, ...(was ? { lost: was } : {}) }, mappersOf([b])[0]!, { start, end });
+  return [{ ...a, range: { ...rest, start: anchor.start, end: anchor.end, ...(lost ? { lost } : {}) } }];
 }
 
 const contentOf = (b: Block): string =>
@@ -567,7 +570,7 @@ export function mapPositionThrough(p: DocPosition, ops: readonly Op[]): DocPosit
 /** The same, one op at a time, for what has to look at each step (mapReviewAnchor). */
 export const mappersOf = (ops: readonly Op[]): MapPosition[] => ops.map((op) => {
   const inserted = insertedBy(op);
-  return Object.assign((p: DocPosition) => mapPositionThrough(p, [op]), inserted ? { inserted } : {});
+  return Object.assign((p: DocPosition) => mapPositionThrough(p, [op]), { ...(inserted ? { inserted } : {}), edit: { op } });
 });
 
 /** Transform `ops` to apply after `against`. */
