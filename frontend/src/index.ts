@@ -525,6 +525,8 @@ export interface Editor {
   setKnownUsers(users: UserInfo[]): void;
   /** Turn spellcheck on with these sources, or off with null. */
   setSpellcheck(opts: SpellcheckOptions | null): void;
+  /** Go to the next misspelled word and offer corrections for it. */
+  nextMistake(): void;
   /** Add a comment thread anchored to the current selection (start===end ⇒ a
    *  point comment). `body` is a rich fragment; `mentions` are tagged users.
    *  Returns the new thread id, or null if there's no selection. */
@@ -605,7 +607,7 @@ export interface EditorOptions {
   /** Whether the editor may do this by itself while somebody types; asked every time. */
   autoformat?: (rule: AutoformatRule) => boolean;
   /** Something that the user should know, such as a picture that could not be pasted. */
-  onNotice?: (message: string) => void;
+  onNotice?: (message: string, kind?: "info") => void;
   /** Resolve a custom field's content from the host (e.g. its backend). Invoked by
    *  the "Update Field" context-menu action for a non-built-in field; the result is
    *  imported and spliced in as the field's new result. Absent ⇒ no refresh. */
@@ -2876,6 +2878,8 @@ export function createEditor(
     },
     editLink: () => editLink(selection && linkAtPosition(doc, selection.focus)),
     comment: () => startComment(),
+    spelling: () => void nextMistake(),
+    canCheckSpelling: () => mode !== "view" && spelling.options !== null,
     canEdit: () => mode !== "view",
     canComment: () => mode !== "view" || options.commentOnly === true,
     ...(options.isHostShortcut ? { isHostShortcut: options.isHostShortcut } : {}),
@@ -4160,6 +4164,72 @@ export function createEditor(
       };
     };
 
+  /** Shows what can be done about a wrong word, and again once there are suggestions. */
+  const offerCorrections = (word: Word & { blockId: string }, para: Paragraph, show: (entries: MenuEntry[]) => void, done: () => void = () => {}): void => {
+    const then = (act: () => void) => (): void => {
+      act();
+      done();
+    };
+    const wrongWord = (suggestions: MenuEntry[]): MenuEntry[] => [
+      ...suggestions,
+      { kind: "sep" },
+      { kind: "item", label: "Ignore All", onClick: then(() => spelling.ignore(word)) },
+      ...(spelling.options?.addWord ? [{ kind: "item", label: "Add to Dictionary", onClick: then(() => void spelling.addWord(word)) } as const] : []),
+      { kind: "sep" },
+    ];
+    const note = (label: string): MenuEntry => ({ kind: "item", label, disabled: true, onClick: () => {} });
+    if (!spelling.options?.suggest) return show(wrongWord([]).slice(1));
+    show(wrongWord([note("Looking for suggestions…")]));
+    const shown = contextMenu;
+    void spelling
+      .suggest(word)
+      .catch(() => [])
+      .then((found) => {
+        if (contextMenu !== shown || !shown?.isOpen()) return;
+        const fix = (s: string): MenuEntry => ({ kind: "item", label: s, onClick: then(() => dispatch(correctWord({ ...word, para }, s))) });
+        show(wrongWord(found.length > 0 ? found.slice(0, 6).map(fix) : [note("No suggestions")]));
+      });
+  };
+
+  let lookingForMistake = false;
+  /** Goes from one wrong word to the next, as each is dealt with. */
+  const nextMistake = async (goingOn = false): Promise<void> => {
+    if (mode === "view" || !spelling.options || lookingForMistake) return;
+    lookingForMistake = true;
+    const paras = paragraphsOf(doc).filter((p) => isPlaced(p.id));
+    const from = orderedSelectionRange()?.end ?? { blockId: paras[0]?.id ?? "", offset: 0 };
+    // At the caret, the word it is in counts too.
+    const start = selection && isCollapsed(selection) ? { ...from, offset: spelling.at(from.blockId, from.offset)?.start ?? from.offset } : from;
+    const editable = (blockId: string, w: Word): boolean => {
+      const para = blockById(doc, blockId);
+      return para !== undefined && isPlaced(blockId) && !isLocked(para, w);
+    };
+    const word = await spelling
+      .next(paras.map((p) => p.id), start, editable)
+      .catch(() => "failed" as const)
+      .finally(() => (lookingForMistake = false));
+    if (word === undefined || (mode as EditMode) === "view") return;
+    if (word === "failed") return options.onNotice?.("Spelling could not be checked. Try again later.");
+    if (!word) return options.onNotice?.(goingOn ? "No more spelling mistakes." : "No spelling mistakes found.", "info");
+    const { blockId } = word;
+    const para = blockById(doc, blockId)!;
+    goTo({ blockId, offset: word.start }, { blockId, offset: word.end }, "center");
+    refreshSelectionVisuals();
+    proxy.focus();
+    const place = selectionAnchorRect();
+    if (!place) return;
+    const goOn = (): void => void nextMistake(true);
+    offerCorrections(
+      word,
+      para,
+      (entries) => {
+        contextMenu?.close();
+        contextMenu = showContextMenu(place.left, place.top + place.height + 4, [...entries, { kind: "item", label: "Next Mistake", onClick: goOn }], { focus: true });
+      },
+      goOn,
+    );
+  };
+
   // The menu key and Shift+F10 make a contextmenu event that says nothing of where it came from.
   let menuByKey = false;
   const onMenuKey = (ev: KeyboardEvent): void => void (menuByKey = ev.key === "ContextMenu" || (ev.key === "F10" && ev.shiftKey));
@@ -4209,25 +4279,7 @@ export function createEditor(
     const word = caret && spelling.at(caret.blockId, caret.offset);
     const para = caret && blockById(doc, caret.blockId);
     if (!caret || !word || !para || isLocked(para, word)) return show([]);
-    const wrongWord = (suggestions: MenuEntry[]): MenuEntry[] => [
-      ...suggestions,
-      { kind: "sep" },
-      { kind: "item", label: "Ignore All", onClick: () => spelling.ignore(word) },
-      ...(spelling.options?.addWord ? [{ kind: "item", label: "Add to Dictionary", onClick: () => void spelling.addWord(word) } as const] : []),
-      { kind: "sep" },
-    ];
-    const note = (label: string): MenuEntry => ({ kind: "item", label, disabled: true, onClick: () => {} });
-    if (!spelling.options?.suggest) return show(wrongWord([]).slice(1));
-    show(wrongWord([note("Looking for suggestions…")]));
-    const shown = contextMenu;
-    void spelling
-      .suggest(word)
-      .catch(() => [])
-      .then((found) => {
-        if (contextMenu !== shown || !shown?.isOpen()) return;
-        const fix = (s: string): MenuEntry => ({ kind: "item", label: s, onClick: () => dispatch(correctWord({ ...word, blockId: caret.blockId, para }, s)) });
-        show(wrongWord(found.length > 0 ? found.slice(0, 6).map(fix) : [note("No suggestions")]));
-      });
+    offerCorrections({ ...word, blockId: caret.blockId }, para, show);
   };
   container.addEventListener("contextmenu", onContextMenu);
 
@@ -4505,6 +4557,7 @@ export function createEditor(
     getKnownUsers: (): UserInfo[] => mentionableUsers(),
     setKnownUsers: (users: UserInfo[]): void => { knownUsers = users; },
     setSpellcheck: (opts) => spelling.setOptions(opts),
+    nextMistake: () => void nextMistake(),
     acceptSuggestion: (id: string): void => commitResolution(acceptSuggestion(doc, review, id)),
     rejectSuggestion: (id: string): void => commitResolution(rejectSuggestion(doc, review, id)),
     acceptAllSuggestions: (): void => commitResolution(acceptAllSuggestions(doc, review)),

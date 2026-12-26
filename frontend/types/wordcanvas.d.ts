@@ -702,7 +702,8 @@ export interface WordCanvasOptions {
    *  update it later with `setKnownUsers`. */
   knownUsers?: UserInfo[];
   /** Underline misspelled words, and offer corrections when one is right-clicked. You supply
-   *  the spelling: `check` gets the words of the pages on screen and returns the wrong ones.
+   *  the spelling: `check` gets the words of the pages on screen, or all when
+   *  somebody goes through them with F7, and returns the wrong ones.
    *  For a dictionary in the browser, see `@forevka/wordcanvas/spellcheck`. Off by default,
    *  so no text leaves the page unless you send it somewhere. Change it later with
    *  `setSpellcheck`. */

@@ -160,3 +160,45 @@ it("puts the likeliest correction first", () => {
   expect(ranked("becuase", ["becalm", "because", "Bertha"])[0]).toBe("because");
   expect(ranked("Pairs", ["pears", "Paris"])[0]).toBe("Paris");
 });
+
+describe("going from one wrong word to the next", () => {
+  const texts = ["xa good xb", "good", "", "xc xlocked"];
+  const paras = texts.map((t, i) => para(`p${i}`, t));
+  const ids = paras.map((p) => p.id);
+  const make = (check: SpellcheckOptions["check"] = (words) => words.filter((w) => w.startsWith("x"))) => {
+    const s = createSpelling({ paragraph: (id) => paras.find((p) => p.id === id), caret: () => null, repaint: () => {}, defaultLanguage: () => "en" });
+    s.setOptions({ check });
+    const next = async (blockId: string, offset: number): Promise<string | null | undefined> => {
+      const word = await s.next(ids, { blockId, offset }, (_, w) => w.text !== "xlocked");
+      return word && `${word.blockId} ${word.text}`;
+    };
+    return { s, next };
+  };
+
+  it("goes through the document and round, also where nobody has looked", async () => {
+    const { s, next } = make();
+    expect([await next("p0", 0), await next("p0", 2), await next("p0", 10), await next("p3", 2)]).toEqual(["p0 xa", "p0 xb", "p3 xc", "p0 xa"]);
+    s.ignore({ text: "xc", language: "en", start: 0, end: 2 });
+    s.ignore({ text: "xa", language: "en", start: 0, end: 2 });
+    expect([await next("p0", 10), await next("p1", 0)]).toEqual(["p0 xb", "p0 xb"]);
+    s.ignore({ text: "xb", language: "en", start: 0, end: 2 });
+    expect(await next("p0", 0)).toBeNull();
+  });
+
+  it("says so if the words can't be checked, and asks again the next time", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let down = true;
+    const { next } = make((words) => (down ? Promise.reject(new Error("down")) : words.filter((w) => w.startsWith("x"))));
+    await expect(next("p0", 0)).rejects.toThrow("down");
+    down = false;
+    expect(await next("p0", 0)).toBe("p0 xa");
+    warn.mockRestore();
+  });
+
+  it("stops when the source changes meanwhile", async () => {
+    const { s, next } = make(() => new Promise((done) => setTimeout(() => done([]), 5)));
+    const found = next("p0", 0);
+    s.setOptions(null);
+    expect(await found).toBeUndefined();
+  });
+});

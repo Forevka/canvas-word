@@ -20,8 +20,10 @@ function setup() {
     indent: vi.fn(),
     editLink: vi.fn(),
     comment: vi.fn(),
+    spelling: vi.fn(),
     canEdit: () => true,
     canComment: () => true,
+    canCheckSpelling: () => false,
   };
   return { handle: createKeymapHandler(deps), deps };
 }
@@ -172,6 +174,8 @@ describe("the shortcuts of a word processor", () => {
     expect(does(kev("r", "KeyR", ctrl), view)).toBe("");
     expect(does(kev("m", "KeyM", alt), view)).toBe("comment ");
     expect(does(kev("m", "KeyM", alt), { ...view, canComment: () => false })).toBe("");
+    expect(does(kev("F7", "F7"))).toBe(""); // the browser's, without a spellcheck
+    expect(does(kev("F7", "F7"), { canCheckSpelling: () => true })).toBe("spelling ");
   });
 
   it("gives way to a shortcut of the host's, except for the first few", () => {

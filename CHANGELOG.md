@@ -35,6 +35,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Going through comments and suggestions**: Review has New comment, which takes the word at the caret if nothing is selected,
   previous and next for both, and accept or reject and go to the next.
 
+- **Spelling, from one mistake to the next**: F7, or Review ▸ Proofing ▸ Spelling, goes through the whole document and offers
+  corrections for each. It is there if you gave `spellcheck`, whose `check` then gets words that aren't on screen too.
+
 - **Language of the text**: Review ▸ Proofing sets it for the selection or the paragraph, for spellcheck, and
   can keep text out of spellcheck (`CharStyle.noProof`, Word's "Do not check spelling", `noProof()` in the builder).
 

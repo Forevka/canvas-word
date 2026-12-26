@@ -34,6 +34,7 @@ import { isOnByDefault, type AutoformatRule } from "./editor/autoformat";
 import { languagesOf, proofingOf, setProofing, type Ranges } from "./editor/proofing";
 import { showCommandPalette, type PaletteCommand } from "./ui/commandPalette";
 import { showShortcutsCheatsheet } from "./ui/shortcutsCheatsheet";
+import { KEYMAP_ENTRIES } from "./input/keymap";
 import { createImageContextToolbar } from "./ui/imageContextToolbar";
 import { createShapeContextToolbar } from "./ui/shapeContextToolbar";
 import { createLinkContextToolbar } from "./ui/linkContextToolbar";
@@ -339,7 +340,10 @@ export async function mountEditorApp(runtime: WordCanvasRuntime): Promise<void> 
       const cmds = (runtime.commands ?? [])
         .filter((c) => c.keybinding && c.label)
         .map((c) => ({ chord: (Array.isArray(c.keybinding) ? c.keybinding[0] : c.keybinding) as string, label: c.label as string }));
-      showShortcutsCheatsheet(surfaces, cmds.length ? [{ title: "Commands", items: cmds }] : []);
+      showShortcutsCheatsheet(surfaces, [
+        { title: "Review", items: fromHost.spellcheck ? KEYMAP_ENTRIES.filter((e) => e.group === "Review") : [] },
+        { title: "Commands", items: cmds },
+      ]);
     },
     { signal: teardown.signal },
   );
@@ -620,7 +624,7 @@ const editorOpts = {
     refreshReview();
     refreshReviewButtons();
   },
-  onNotice: (message: string) => void showNotice(message),
+  onNotice: (message: string, kind?: "info") => void showNotice(message, kind),
   onModeChanged: (mode: EditMode) => {
     runtime.onEvent?.({ type: "modeChanged", mode });
     syncMode();
@@ -2909,6 +2913,8 @@ if (toolbar) {
     const viewing = editor.getMode() === "view";
     newCommentBtn.disabled = viewing;
     languageBtn.disabled = viewing;
+    spellingBtn.disabled = viewing || !fromHost.spellcheck;
+    spellingBtn.style.display = fromHost.spellcheck ? "" : "none";
     for (const b of commentBtns) b.disabled = !threads.some((t) => t.status === "open");
     for (const b of suggestionBtns) b.disabled = suggestions.length === 0;
     for (const b of settleBtns) b.disabled = viewing || suggestions.length === 0;
@@ -2938,6 +2944,7 @@ if (toolbar) {
       });
     });
   };
+  const spellingBtn = btn(ICONS.spelling, "Spelling — go to the next mistake (F7)", () => editor.nextMistake());
   const languageBtn = btn(ICONS.language, "Language of the text", () => openLanguage());
   btn(ICONS.wordCount, "Word count", () => openWordCount());
   refreshReviewButtons();
@@ -6270,7 +6277,10 @@ const handle: EditorHandle = {
   getReview: () => editor.getReview(),
   getKnownUsers: () => editor.getKnownUsers(),
   setKnownUsers: (users) => editor.setKnownUsers((fromHost.knownUsers = users)),
-  setSpellcheck: (spellcheck) => editor.setSpellcheck((fromHost.spellcheck = spellcheck)),
+  setSpellcheck: (spellcheck) => {
+    editor.setSpellcheck((fromHost.spellcheck = spellcheck));
+    refreshReviewButtons();
+  },
   acceptSuggestion: (id) => editor.acceptSuggestion(id),
   rejectSuggestion: (id) => editor.rejectSuggestion(id),
   acceptAllSuggestions: () => editor.acceptAllSuggestions(),

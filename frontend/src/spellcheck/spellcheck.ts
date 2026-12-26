@@ -89,6 +89,10 @@ export interface Spelling {
   caretMoved(): void;
   /** The wrong word at a place in the text. */
   at(blockId: string, offset: number): Word | null;
+  /** The next wrong word after a place, through these paragraphs in turn and round, whether or
+   *  not they have been seen. Null if there is none, undefined if the options changed meanwhile.
+   *  Throws if `check` does. */
+  next(blockIds: string[], from: { blockId: string; offset: number }, wanted: (blockId: string, word: Word) => boolean): Promise<(Word & { blockId: string }) | null | undefined>;
   suggest(word: Word): Promise<string[]>;
   /** Stop marking a word in this editor. */
   ignore(word: Word): void;
@@ -99,6 +103,8 @@ export interface Spelling {
 const key = (w: Pick<Word, "text" | "language">): string => `${w.language}\n${w.text.replaceAll("’", "'")}`;
 const ASK_AFTER_MS = 200;
 const MOST_AT_ONCE = 500;
+/** Paragraphs looked through before asking about their words. */
+const PARAGRAPHS_AT_ONCE = 40;
 
 export function createSpelling(deps: SpellingDeps): Spelling {
   let options: SpellcheckOptions | null = null;
@@ -109,6 +115,9 @@ export function createSpelling(deps: SpellingDeps): Spelling {
   let timer: ReturnType<typeof setTimeout> | null = null;
   /** Answers to questions asked under earlier options are dropped. */
   let round = 0;
+  /** Questions without an answer yet, and words that got none. */
+  const waiting = new Set<Promise<void>>();
+  let failed = new Map<string, unknown>();
   /** The word not marked because the caret is at its end. */
   let heldBack: { blockId: string; offset: number } | null = null;
 
@@ -133,7 +142,7 @@ export function createSpelling(deps: SpellingDeps): Spelling {
       const all = [...set];
       for (let i = 0; i < all.length; i += MOST_AT_ONCE) {
         const some = all.slice(i, i + MOST_AT_ONCE);
-        void (async () => {
+        const question: Promise<void> = (async () => {
           const bad = new Set(await opts.check(some, lang));
           if (now !== round) return;
           for (const text of some) wrong.set(key({ text, language: lang }), bad.has(text));
@@ -142,7 +151,9 @@ export function createSpelling(deps: SpellingDeps): Spelling {
           // Not marked, and not asked again until the options change: a service that is down
           // must not be asked at every paint.
           console.warn("[canvas-word] spellcheck failed", err);
-        });
+          if (now === round) for (const text of some) failed.set(key({ text, language: lang }), err);
+        }).finally(() => waiting.delete(question));
+        waiting.add(question);
       }
     }
   };
@@ -195,6 +206,7 @@ export function createSpelling(deps: SpellingDeps): Spelling {
     wrong = new Map();
     words = new WeakMap();
     asked = new Map();
+    failed = new Map();
     if (timer) clearTimeout(timer);
     timer = null;
   };
@@ -224,6 +236,28 @@ export function createSpelling(deps: SpellingDeps): Spelling {
     at(blockId, offset) {
       if (!options) return null;
       return wordsIn(blockId).find((w) => w.start <= offset && offset <= w.end && isWrong(w)) ?? null;
+    },
+    async next(blockIds, from, wanted) {
+      const now = round;
+      for (const k of failed.keys()) wrong.delete(k); // somebody wants to know: ask again
+      failed.clear();
+      const first = Math.max(0, blockIds.indexOf(from.blockId));
+      const inTurn = [...blockIds.slice(first), ...blockIds.slice(0, first + 1)];
+      for (let i = 0; i < inTurn.length; i += PARAGRAPHS_AT_ONCE) {
+        const some = inTurn.slice(i, i + PARAGRAPHS_AT_ONCE);
+        for (const id of some) for (const w of wordsIn(id)) wantToKnow(w);
+        if (timer) clearTimeout(timer);
+        ask();
+        await Promise.all(waiting);
+        if (now !== round || !options) return undefined;
+        if (failed.size > 0) throw failed.values().next().value;
+        for (const [n, blockId] of some.entries()) {
+          // The first paragraph comes twice: from the place on, and at the end up to it.
+          const word = wordsIn(blockId).find((w) => (i + n > 0 || blockId !== from.blockId || w.start >= from.offset) && isWrong(w) && wanted(blockId, w));
+          if (word) return { ...word, blockId };
+        }
+      }
+      return null;
     },
     async suggest(word) {
       const found = (await options?.suggest?.(word.text.replaceAll("’", "'"), word.language)) ?? [];
