@@ -27,7 +27,9 @@ import type {
   TableCell,
   TableCondOverrides,
 } from "@cw/shared";
-import { inRange, parseTocInstruction } from "@cw/shared";
+import type { BibliographyData, DerivedCitations, Document, FieldSpec } from "@cw/shared";
+import { bibliographyParagraphs, buildInstruction, inRange, isBibliography, parseFieldInstruction, parseFieldSpec, parseTocInstruction, richRuns } from "@cw/shared";
+import { CITED_ONLY } from "../../import/docx/sources";
 import { pxToEighthPoints, pxToEmu, pxToHalfPoints, pxToTwips } from "../units";
 import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
 import { borderEdgeXml, hexColor as hex } from "./mappings";
@@ -86,6 +88,8 @@ export interface PartCtx {
    *  sharing a `fieldId` is re-emitted as the field's complex region (begin /
    *  instrText / separate … end), wrapping the result blocks. */
   fields?: Record<string, FieldDef>;
+  /** What citations and lists of sources say, in a document that has any. */
+  citing?: { doc: Document; derived: DerivedCitations };
   /** Where parts go that are only passed on. */
   parts?: PartWriter;
 }
@@ -233,6 +237,11 @@ function fieldRunsXml(runs: Run[], ctx: PartCtx): string {
       let j = i;
       const seg: Run[] = [];
       while (j < runs.length && runs[j]!.style.fieldId === fid) seg.push(runs[j++]!);
+      if (def.spec?.type === "CITATION") {
+        out += citationXml(def, def.spec, seg, ctx);
+        i = j;
+        continue;
+      }
       const isToken = def.spec?.type === "PAGE" || def.spec?.type === "NUMPAGES";
       const result = seg.map((r) => el("w:r", undefined, rPrXml(r.style) + (isToken ? "" : runContent(r.text)))).join("");
       out += fldRun("begin") + instrRun(def.instruction) + fldRun("separate") + result + fldRun("end");
@@ -243,6 +252,36 @@ function fieldRunsXml(runs: Run[], ctx: PartCtx): string {
     }
   }
   return out;
+}
+
+/** A content control of Word's own kind, which has an id and says what it is. */
+function wordControl(kind: "w:citation" | "w:bibliography", content: string, ctx: PartCtx, tag?: string): string {
+  let id = "";
+  do id = el("w:id", { "w:val": 700_000_000 + ctx.nextId() });
+  while (ctx.seenDrawingIds.has(id));
+  ctx.seenDrawingIds.add(id);
+  return el("w:sdt", undefined, el("w:sdtPr", undefined, (tag ? el("w:tag", { "w:val": tag }) : "") + id + el(kind)) + el("w:sdtContent", undefined, content));
+}
+
+/** A citation as Word has it: a field in a control, with what it says now as its result. */
+function citationXml(def: FieldDef, spec: Extract<FieldSpec, { type: "CITATION" }>, kept: Run[], ctx: PartCtx): string {
+  const says = ctx.citing?.derived.citation(def.id);
+  const runs = says ? richRuns(says, kept[0]!.style, false) : kept;
+  const result = runs.map((r) => el("w:r", undefined, rPrXml(r.style) + runContent(r.text))).join("");
+  // The instruction of a file is kept for as long as it cites the same.
+  const was = parseFieldSpec(parseFieldInstruction(def.instruction), kept[0]!.style);
+  const instruction = was?.type === "CITATION" && JSON.stringify(was.items) === JSON.stringify(spec.items) ? def.instruction : buildInstruction(spec);
+  return wordControl("w:citation", fldRun("begin") + instrRun(instruction) + fldRun("separate") + result + fldRun("end"), ctx);
+}
+
+/** The list of sources, likewise. */
+function bibliographyXml(block: CustomBlock, ctx: PartCtx): string {
+  const { doc, derived } = ctx.citing!;
+  const entries = bibliographyParagraphs(doc, block, derived).map((p) => paragraphXml(p, ctx));
+  const lcid = derived.language?.startsWith("uk") ? " \\l 1058 " : "";
+  entries[0] = injectAfterPPr(entries[0]!, fldRun("begin") + instrRun(` BIBLIOGRAPHY ${lcid}`) + fldRun("separate"));
+  entries.push(injectBeforePClose(entries.pop()!, fldRun("end")));
+  return wordControl("w:bibliography", entries.join(""), ctx, (block.data as BibliographyData | undefined)?.all ? undefined : CITED_ONLY);
 }
 
 function sdtPrXml(props: SdtProps | undefined, ctx: PartCtx): string {
@@ -709,6 +748,7 @@ function customBlockXml(block: CustomBlock, ctx: PartCtx): string {
     ctx.warn("object-dropped", "a chart or diagram");
     return el("w:p");
   }
+  if (isBibliography(block) && ctx.citing) return bibliographyXml(block, ctx);
   const type = getBlockType(block.customType);
   if (type?.toOOXML) {
     try {

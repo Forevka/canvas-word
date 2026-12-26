@@ -3,7 +3,7 @@
 // caller (blob: URLs resolve only on the main thread).
 
 import { strToU8, zipSync, type Zippable } from "fflate";
-import type { Block, Document } from "@cw/shared";
+import { deriveCitations, displayDocument, type Block, type Document } from "@cw/shared";
 import type { ExportResult, ImageBytes } from "../types";
 import { WarningSink } from "../warnings";
 import { buildDocumentXml, type AddBandPart, type ExportBookmarkMark, type PartCtx } from "./documentXml";
@@ -15,6 +15,7 @@ import { MediaManager } from "./mediaPack";
 import { numberingXml } from "./numberingXml";
 import { REL, RelManager, relsXml } from "./relationships";
 import { settingsXml } from "./settingsXml";
+import { partsWithSources } from "./sourcesXml";
 import { stylesXml } from "./stylesXml";
 import { OWN_PARTS, PartWriter } from "./carry";
 
@@ -96,6 +97,7 @@ export function writeDocx(
   // Shared across body + all header/footer parts — paraIds/drawing ids are unique per document.
   const seenParaIds = new Set<string>();
   const seenDrawingIds = new Set<string>();
+  const citing = displayDocument(doc) ? { doc, derived: deriveCitations(doc) } : undefined;
   const bodyCtx: PartCtx = {
     rels: bodyRels,
     media: bodyMedia,
@@ -109,6 +111,7 @@ export function writeDocx(
     ...(tocPages ? { tocPages } : {}),
     ...(doc.tocInstruction ? { tocInstruction: doc.tocInstruction } : {}),
     ...(doc.fields ? { fields: doc.fields } : {}),
+    ...(citing ? { citing } : {}),
     ensureTocBookmark,
     parts: carriedParts,
   };
@@ -132,6 +135,7 @@ export function writeDocx(
       seenDrawingIds, // same set — drawing ids are unique across body + bands
       parts: carriedParts,
       fieldTokens: true, // {page}/{pages} -> live PAGE/NUMPAGES fields in bands
+      ...(citing && doc.fields ? { citing, fields: Object.fromEntries(Object.entries(doc.fields).filter(([, f]) => f.spec?.type === "CITATION")) } : {}),
     };
     parts[`word/${file}`] = headerFooterXml(blocks, kind, bandCtx);
     overrides.push([`/word/${file}`, kind === "header" ? CT.header : CT.footer]);
@@ -190,7 +194,7 @@ export function writeDocx(
   // What the document had besides: its properties belong to the package, the rest to it.
   const packageRels = new RelManager();
   packageRels.add(REL.officeDocument, "word/document.xml");
-  for (const part of doc.parts ?? []) {
+  for (const part of partsWithSources(doc)) {
     const path = carriedParts.add(part);
     if (path) (path.startsWith("docProps/") ? packageRels : bodyRels).add(part.relType, `/${path}`);
     else warnings.warn("part-dropped", part.path);

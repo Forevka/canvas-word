@@ -295,7 +295,7 @@ class Marker {
       if (n !== undefined) out.push(...this.bookmark(node as XmlEl, n, points));
       else if (isEl(node) && node.tagName === "w:r") this.text(node, out, row);
       else {
-        if (isEl(node) && ["w:hyperlink", "w:fldSimple", "w:smartTag"].includes(node.tagName)) node.children = this.inlines(node.children, points, row);
+        if (isEl(node) && ["w:hyperlink", "w:fldSimple", "w:smartTag", "w:sdt", "w:sdtContent"].includes(node.tagName)) node.children = this.inlines(node.children, points, row);
         out.push(node);
       }
     }

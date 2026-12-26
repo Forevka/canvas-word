@@ -1,0 +1,194 @@
+// Sources, citations and bibliographies to and from Word. The first fixture is put together as
+// Word writes such a file.
+import { describe, expect, it } from "vitest";
+import { strFromU8, unzipSync } from "fflate";
+import {
+  bakeReview, BIBLIOGRAPHY_BLOCK, blankDocument, buildInstruction, emptyReview, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, displayDocument, isBibliography, textOfRuns,
+  type Block, type CitationItem, type Document, type FieldDef, type Paragraph, type Run, type Source,
+} from "@cw/shared";
+import { CONTENT_TYPES_XML, makeDocx, REL_TYPES, relsXml } from "../../import/docx/fixture";
+import { runImport } from "../../import/docx/pipeline";
+import { runExport } from "../../review/ooxml/exportReview";
+import { runImport as runReviewImport } from "../../review/ooxml/importReview";
+import { writeDocx } from "./writeDocx";
+
+const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+const CUSTOM_XML = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml";
+const fld = (type: string): string => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
+const instr = (s: string): string => `<w:r><w:instrText xml:space="preserve">${s}</w:instrText></w:r>`;
+const t = (s: string, rPr = ""): string => `<w:r>${rPr}<w:t xml:space="preserve">${s}</w:t></w:r>`;
+const citation = (code: string, says: string, id: number): string =>
+  `<w:sdt><w:sdtPr><w:id w:val="${id}"/><w:citation/></w:sdtPr><w:sdtContent>${fld("begin")}${instr(code)}${fld("separate")}${t(says)}${fld("end")}</w:sdtContent></w:sdt>`;
+
+const SOURCES = `<?xml version="1.0" standalone="no"?>
+<b:Sources SelectedStyle="\\APASixthEditionOfficeOnline.xsl" StyleName="APA" Version="6" xmlns:b="http://schemas.openxmlformats.org/officeDocument/2006/bibliography" xmlns="http://schemas.openxmlformats.org/officeDocument/2006/bibliography">
+<b:Source><b:Tag>Mor19</b:Tag><b:SourceType>JournalArticle</b:SourceType><b:Guid>{0B8B6A31-1111-4C1C-9E11-0F3B1D7C2A01}</b:Guid><b:Author><b:Author><b:NameList><b:Person><b:Last>Moreau</b:Last><b:First>Lina</b:First><b:Middle>K.</b:Middle></b:Person><b:Person><b:Last>Okafor</b:Last><b:First>Daniel</b:First></b:Person></b:NameList></b:Author></b:Author><b:Title>Wetlands and memory</b:Title><b:JournalName>Journal of Invented Ecology</b:JournalName><b:Year>2019</b:Year><b:Month>March</b:Month><b:Pages>11-29</b:Pages><b:Volume>7</b:Volume><b:Issue>2</b:Issue><b:StandardNumber>10.5555/jie.2019.7</b:StandardNumber><b:RefOrder>1</b:RefOrder></b:Source>
+<b:Source><b:Tag>Riv21</b:Tag><b:SourceType>Book</b:SourceType><b:Guid>{0B8B6A31-2222-4C1C-9E11-0F3B1D7C2A02}</b:Guid><b:LCID>en-US</b:LCID><b:Author><b:Author><b:Corporate>River Council</b:Corporate></b:Author></b:Author><b:Title>Rivers &amp; roads</b:Title><b:Year>2021</b:Year><b:City>Lund</b:City><b:Publisher>Harbour Press</b:Publisher><b:Edition>2</b:Edition><b:ShortTitle>Rivers</b:ShortTitle><b:RefOrder>2</b:RefOrder></b:Source>
+<b:Source><b:Tag>Fil05</b:Tag><b:SourceType>Film</b:SourceType><b:Author><b:Director><b:NameList><b:Person><b:Last>Haas</b:Last><b:First>Ida</b:First></b:Person></b:NameList></b:Director></b:Author><b:Title>The dry delta</b:Title><b:Year>2005</b:Year></b:Source>
+</b:Sources>`;
+const PROPS = '<?xml version="1.0"?><ds:datastoreItem ds:itemID="{A1}" xmlns:ds="http://schemas.openxmlformats.org/officeDocument/2006/customXml"><ds:schemaRefs><ds:schemaRef ds:uri="http://schemas.openxmlformats.org/officeDocument/2006/bibliography"/></ds:schemaRefs></ds:datastoreItem>';
+
+const entry = (s: string, before = "", after = ""): string => `<w:p><w:pPr><w:pStyle w:val="Bibliography"/><w:ind w:left="720" w:hanging="720"/></w:pPr>${before}${t(s)}${after}</w:p>`;
+function wordFile(sources = SOURCES): Uint8Array {
+  const body =
+    `<w:p>${t("Rivers move ")}${citation(" CITATION Mor19 \\p 12 \\l 1033 ", "(Moreau &amp; Okafor, 2019, p. 12)", 101)}${t(".")}</w:p>` +
+    `<w:p>${t("Both agree")}${citation(" CITATION Riv21 \\n  \\l 1033  \\m Mor19", "(2021; Moreau &amp; Okafor, 2019)", 102)}${t(".")}<w:r><w:footnoteReference w:id="2"/></w:r></w:p>` +
+    `<w:sdt><w:sdtPr><w:id w:val="103"/><w:docPartObj><w:docPartGallery w:val="Bibliographies"/><w:docPartUnique/></w:docPartObj></w:sdtPr><w:sdtContent>` +
+    `<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>${t("References")}</w:p>` +
+    `<w:sdt><w:sdtPr><w:id w:val="104"/><w:bibliography/></w:sdtPr><w:sdtContent>` +
+    entry("Haas, I. (2005).", fld("begin") + instr(" BIBLIOGRAPHY ") + fld("separate")) + entry("Moreau, L. K. (2019).") + entry("River Council. (2021).") + `<w:p>${fld("end")}</w:p>` +
+    `</w:sdtContent></w:sdt></w:sdtContent></w:sdt><w:p>${t("After")}</w:p>`;
+  const styles = `<w:styles ${NS}><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Bibliography"><w:name w:val="Bibliography"/><w:basedOn w:val="Normal"/></w:style></w:styles>`;
+  const notes = `<w:footnotes ${NS}><w:footnote w:id="2"><w:p><w:r><w:footnoteRef/></w:r>${t(" See ")}${citation(" CITATION Riv21 \\p 3 \\l 1033 ", "(River Council, 2021, p. 3)", 105)}${t(".")}</w:p></w:footnote></w:footnotes>`;
+  return makeDocx({
+    "[Content_Types].xml": CONTENT_TYPES_XML.replace("</Types>", '<Override PartName="/customXml/itemProps1.xml" ContentType="application/vnd.openxmlformats-officedocument.customXmlProperties+xml"/></Types>'),
+    "word/document.xml": `<w:document ${NS}><w:body>${body}</w:body></w:document>`,
+    "word/styles.xml": styles,
+    "word/footnotes.xml": notes,
+    "word/_rels/document.xml.rels": relsXml([
+      { id: "rId1", type: REL_TYPES.styles, target: "styles.xml" }, { id: "rId2", type: REL_TYPES.footnotes, target: "footnotes.xml" }, { id: "rId3", type: CUSTOM_XML, target: "../customXml/item1.xml" },
+    ]),
+    "customXml/item1.xml": sources,
+    "customXml/itemProps1.xml": PROPS,
+    "customXml/_rels/item1.xml.rels": relsXml([{ id: "rId1", type: `${CUSTOM_XML}Props`, target: "itemProps1.xml" }]),
+  });
+}
+const says = (doc: Document): string[] => (displayDocument(doc)?.doc ?? doc).blocks.map((b) => (b.kind === "paragraph" ? textOfRuns(b.runs) : b.kind));
+const partsOf = (doc: Document): Record<string, string> => Object.fromEntries(Object.entries(unzipSync(writeDocx(doc).bytes)).map(([k, v]) => [k, strFromU8(v)]));
+
+describe("a file from Word", () => {
+  const { doc } = runImport(wordFile());
+
+  it("has its sources", () => {
+    expect(Object.keys(doc.sources!)).toEqual(["Mor19", "Riv21", "Fil05"]);
+    expect(doc.sources!["Mor19"]).toEqual({
+      tag: "Mor19", type: "article", title: "Wetlands and memory", author: [{ family: "Moreau", given: "Lina K." }, { family: "Okafor", given: "Daniel" }],
+      containerTitle: "Journal of Invented Ecology", year: "2019", month: 3, volume: "7", issue: "2", pages: "11-29", DOI: "10.5555/jie.2019.7", guid: "{0B8B6A31-1111-4C1C-9E11-0F3B1D7C2A01}",
+    });
+    expect(doc.sources!["Riv21"]).toMatchObject({ type: "book", author: [{ literal: "River Council" }], title: "Rivers & roads", edition: "2", carried: ["<b:ShortTitle>Rivers</b:ShortTitle>"] });
+    expect(doc.sources!["Fil05"]).toMatchObject({ type: "other", author: [{ family: "Haas", given: "Ida" }] });
+    expect(doc.citationSettings).toEqual({ style: "apa", word: { selectedStyle: "\\APASixthEditionOfficeOnline.xsl", styleName: "APA", version: "6" } });
+    expect(doc.parts ?? []).toEqual([]);
+  });
+
+  it("has live citations, also in its notes, and a live bibliography", () => {
+    expect(says(doc)).toEqual([
+      "Rivers move (Moreau & Okafor, 2019, p. 12).", expect.stringMatching(/^Both agree\(Moreau & Okafor, 2019; 2021\)\./), "References",
+      expect.stringMatching(/^Haas, I\. \(2005\)\. The dry delta/), expect.stringMatching(/^Moreau, L\. K\., & Okafor, D\. \(2019\)\. Wetlands and memory/), expect.stringMatching(/^River Council\. \(2021\)/), "After",
+    ]);
+    expect(doc.blocks.filter(isBibliography)).toHaveLength(1);
+    expect(doc.sdts ?? {}).toEqual({});
+    const note = Object.values(displayDocument(doc)!.doc.footnotes!)[0]![0]!;
+    expect(textOfRuns(note.runs)).toContain("See (River Council, 2021, p. 3).");
+    const specs = Object.values(doc.fields!).map((f) => f.spec);
+    expect(specs).toEqual([
+      { type: "CITATION", lcid: "1033", items: [{ tag: "Mor19", locator: "12" }] },
+      { type: "CITATION", lcid: "1033", items: [{ tag: "Riv21", suppressAuthor: true }, { tag: "Mor19" }] },
+      { type: "CITATION", lcid: "1033", items: [{ tag: "Riv21", locator: "3" }] },
+    ]);
+  });
+
+  it("is written back as Word had it, with one list of sources", () => {
+    const parts = partsOf(doc);
+    const xml = parts["word/document.xml"]!;
+    expect(xml.match(/<w:citation\/>/g)).toHaveLength(2);
+    expect(xml.match(/<w:bibliography\/>/g)).toHaveLength(1);
+    expect(xml).toContain('<w:instrText xml:space="preserve"> CITATION Mor19 \\p 12 \\l 1033 </w:instrText>');
+    expect(xml).toMatch(/<w:instrText[^>]*> BIBLIOGRAPHY <\/w:instrText>/);
+    expect(parts["word/footnotes.xml"]).toContain("CITATION Riv21 \\p 3");
+    expect((xml.match(/fldCharType="begin"/g) ?? []).length).toBe((xml.match(/fldCharType="end"/g) ?? []).length);
+    const lists = Object.entries(parts).filter(([k, v]) => k.startsWith("customXml/item") && v.includes("<b:Sources"));
+    expect(lists).toHaveLength(1);
+    const sources = lists[0]![1];
+    expect(sources).toContain('SelectedStyle="\\APASixthEditionOfficeOnline.xsl" StyleName="APA" Version="6"');
+    expect(sources).toContain("<b:SourceType>Film</b:SourceType>");
+    expect(sources).toContain("<b:Director>");
+    expect(sources).toContain("<b:ShortTitle>Rivers</b:ShortTitle>");
+    expect(sources).not.toContain("<b:Author><b:Author><b:NameList><b:Person><b:Last>Haas");
+    expect(parts["word/_rels/document.xml.rels"]!.match(/\/customXml"/g)).toHaveLength(1);
+    expect(parts["customXml/_rels/item1.xml.rels"]).toContain("customXmlProps");
+    expect(parts["[Content_Types].xml"]).toContain("/customXml/itemProps1.xml");
+  });
+
+  it("comes back the same", () => {
+    const again = runImport(writeDocx(doc).bytes).doc;
+    expect(again.sources).toEqual({ ...doc.sources, Fil05: { ...doc.sources!["Fil05"], guid: again.sources!["Fil05"]!.guid } });
+    expect(again.citationSettings).toEqual(doc.citationSettings);
+    expect(says(again)).toEqual(says(doc));
+    expect(Object.values(again.fields!).map((f) => f.spec)).toEqual(Object.values(doc.fields!).map((f) => f.spec));
+  });
+
+  it("keeps an empty list of sources as it was, until there is something in it", () => {
+    const empty = runImport(wordFile('<b:Sources SelectedStyle="\\APA.XSL" StyleName="APA" xmlns:b="http://schemas.openxmlformats.org/officeDocument/2006/bibliography"/>')).doc;
+    expect(empty.sources).toBeUndefined();
+    expect(empty.citationSettings).toBeUndefined();
+    expect(empty.parts).toHaveLength(1);
+    // Without sources nothing can be worked out, so what Word said last stays.
+    expect(says(empty).slice(0, 4)).toEqual(["Rivers move (Moreau & Okafor, 2019, p. 12).", expect.stringContaining("(2021; Moreau"), "References", "Haas, I. (2005)."]);
+    const parts = partsOf({ ...empty, sources: { A: { tag: "A", type: "book", title: "A book" } } });
+    expect(Object.values(parts).filter((x) => x.includes("<b:Sources"))).toHaveLength(1);
+  });
+});
+
+const run = (text: string, extra: object = {}): Run => ({ text, style: { ...DEFAULT_CHAR_STYLE, ...extra } });
+const para = (id: string, ...runs: Run[]): Paragraph => ({ kind: "paragraph", id, revision: 0, runs, style: { ...DEFAULT_PARA_STYLE } });
+const field = (id: string, ...items: CitationItem[]): FieldDef => {
+  const spec = { type: "CITATION" as const, items };
+  return { id, name: "CITATION", kind: "builtin", instruction: buildInstruction(spec), spec };
+};
+const byTag = (...s: Source[]): Record<string, Source> => Object.fromEntries(s.map((x) => [x.tag, x]));
+
+describe("a document of ours", () => {
+  const sources = byTag(
+    { tag: "Book", type: "book", title: "A book", author: [{ family: "King", given: "Ada", suffix: "Jr." }], editor: [{ family: "Lee" }], translator: [{ family: "Roy", given: "Bo" }], publisher: "North", publisherPlace: "Oslo", year: "2001", edition: "3", ISBN: "9780000000002", language: "en-GB" },
+    { tag: "Part", type: "chapter", title: "A part", author: [{ family: "Li", given: "Wei Ming" }], containerTitle: "The whole", pages: "1–9", year: "n.d.", DOI: "10.5555/x" },
+    { tag: "Talk", type: "conference", title: "A talk", containerTitle: "Meeting of makers", publisher: "ACME", year: "2010" },
+    { tag: "Thesis", type: "thesis", title: "A thesis", author: [{ family: "Ray" }], publisher: "University of Nowhere", genre: "PhD thesis", year: "2015" },
+    { tag: "Report", type: "report", title: "A report", author: [{ literal: "The Office" }], number: "R-7", genre: "White paper", year: "2018" },
+    { tag: "Page", type: "webpage", title: "A page", containerTitle: "A site", URL: "https://example.org/a?b=1&c=2", accessed: { year: "2024", month: 5, day: 6 }, year: "2023", month: 12, day: 31 },
+    { tag: "Norm", type: "standard", title: "A standard", number: "ISO 1", genre: "International standard", year: "1999" },
+    { tag: "Act", type: "law", title: "An act", number: "12-IX", year: "1996" },
+    { tag: "Else", type: "other", title: "Something", year: "2000" },
+  );
+  const list = (data: object): Block => ({ kind: "custom", id: "bib", revision: 0, customType: BIBLIOGRAPHY_BLOCK, data });
+  const make = (style: "ieee" | "vancouver" | "dstu" | "apa", data: object = {}): Document => ({
+    ...blankDocument(), sources, citationSettings: { style }, fields: { f: field("f", { tag: "Book", locator: "5", prefix: "see" }, { tag: "Act", suffix: "as amended" }) },
+    blocks: [para("p", run("So "), run("(old)", { fieldId: "f" }), run(".")), list(data), para("end", run("End"))],
+  });
+
+  it("keeps every kind of source and all its fields", () => {
+    const again = runImport(writeDocx(make("apa")).bytes).doc;
+    for (const s of Object.values(sources)) expect({ ...again.sources![s.tag], guid: undefined }).toEqual({ ...s, guid: undefined });
+  });
+
+  it.each(["ieee", "vancouver", "dstu"] as const)("keeps the style %s, and what is listed", (style) => {
+    for (const data of [{}, { all: true }]) {
+      const doc = make(style, data);
+      const again = runImport(writeDocx(doc).bytes).doc;
+      expect(again.citationSettings!.style).toBe(style);
+      expect(again.blocks.find(isBibliography)!.data).toEqual(data);
+      expect(says(again)).toEqual(says(doc));
+      expect(Object.values(again.fields!)[0]!.spec).toMatchObject({ items: [{ tag: "Book", locator: "5", prefix: "see" }, { tag: "Act", suffix: "as amended" }] });
+    }
+  });
+
+  it("writes what citations say now, not what was kept with them", () => {
+    const xml = partsOf(make("ieee"))["word/document.xml"]!;
+    expect(xml).not.toContain("(old)");
+    expect(xml).toMatch(/\[<\/w:t>|see \[1/);
+  });
+
+  it("marks a citation that was suggested, and reads it back", async () => {
+    const doc = make("apa");
+    const author = { id: "u", firstName: "Robin", lastName: "" };
+    const review = { ...emptyReview("d"), suggestions: [{ id: "s", kind: "insert" as const, anchor: { start: { blockId: "p", offset: 3 }, end: { blockId: "p", offset: 8 } }, author, createdAt: 1_700_000_000_000 }] };
+    const { bytes } = await runExport(doc, "docx", {}, undefined, undefined, review);
+    const xml = strFromU8(unzipSync(bytes)["word/document.xml"]!);
+    expect(xml).toMatch(/<w:sdtContent><w:ins [^>]*>/);
+    const back = runReviewImport(bytes, undefined, { tracked: true });
+    expect(back.review!.suggestions).toHaveLength(1);
+    expect(back.review!.suggestions[0]!.anchor.start.offset).toBe(3);
+    expect(says(back.doc)[0]).toBe(says(doc)[0]);
+    expect(says(bakeReview(back.doc, back.review!, "reject"))[0]).toBe("So .");
+  });
+});

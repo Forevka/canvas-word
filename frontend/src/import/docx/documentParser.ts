@@ -29,6 +29,7 @@ import type {
 import { decodeBorders, decodeShdFill } from "./borders";
 import { decodeLineNumbering, decodeParaProps, decodeRunProps } from "./props";
 import { attr, children, el, els, findDeep, numAttr, onOff, parseXml, rootEl, textOf, val, type XmlNode } from "./xml";
+import { CITED_ONLY } from "./sources";
 import { halfPointsToPx } from "./units";
 import { ommlToMathml } from "../../mathml/fromOmml";
 import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
@@ -72,6 +73,8 @@ interface ParseCtx {
   /** Block-scoped complex-field tracker — survives across paragraphs so a field
    *  whose result spans multiple blocks is captured whole. */
   fieldTrack: FieldTrack;
+  /** The document has sources, so that a list of them can be made from them. */
+  sources?: boolean;
 }
 
 /** Tracks custom (host-resolvable, non-built-in) complex fields at BLOCK scope —
@@ -92,7 +95,8 @@ interface FieldTrack {
   registry: Record<string, FieldDef>;
 }
 
-const newFieldTrack = (): FieldTrack => ({ depth: 0, topInstr: "", openId: null, markBlock: null, next: { n: 0 }, registry: {} });
+/** `registry`: the fields of the document so far, when a further part is read. */
+const newFieldTrack = (registry: Record<string, FieldDef> = {}): FieldTrack => ({ depth: 0, topInstr: "", openId: null, markBlock: null, next: { n: Object.keys(registry).length }, registry });
 
 /** Open a custom field if the just-completed top-level instruction is a non-built-in
  *  one (idempotent — only the first call per field, e.g. at `separate`, opens it). */
@@ -116,14 +120,14 @@ function inlineOffset(out: IRInline[]): number {
   return n;
 }
 
-export function parseDocumentXml(xmlText: string, partName: string, warnings: WarningSink): IRDocument {
+export function parseDocumentXml(xmlText: string, partName: string, warnings: WarningSink, sources = false): IRDocument {
   const doc = rootEl(parseXml(xmlText, partName), "w:document");
   const body = doc && el(doc, "w:body");
   if (!body) {
     throw new ImportError("MALFORMED_XML", `${partName} has no w:document/w:body root.`);
   }
   const sdts: Record<string, IRSdtProps> = {};
-  const ctx: ParseCtx = { warnings, namespaces: namespacesOf(doc), fieldTokens: false, sdts, nextSdt: { n: 0 }, blockSdtStack: [], inlineSdtStack: [], pendingBookmarks: [], currentBookmarks: null, pendingMarkers: [], currentMarkers: null, trackFields: true, fieldTrack: newFieldTrack() };
+  const ctx: ParseCtx = { warnings, namespaces: namespacesOf(doc), fieldTokens: false, sdts, nextSdt: { n: 0 }, blockSdtStack: [], inlineSdtStack: [], pendingBookmarks: [], currentBookmarks: null, pendingMarkers: [], currentMarkers: null, trackFields: true, fieldTrack: newFieldTrack(), sources };
 
   const blocks: IRBlock[] = [];
   walkBlocks(children(body), blocks, ctx);
@@ -150,13 +154,14 @@ export function parseHeaderFooterXml(
   partName: string,
   warnings: WarningSink,
   sdts: Record<string, IRSdtProps> = {},
+  fields: Record<string, FieldDef> = {},
 ): IRBlock[] {
   const nodes = parseXml(xmlText, partName);
   const root = rootEl(nodes, "w:hdr") ?? rootEl(nodes, "w:ftr");
   if (!root) {
     throw new ImportError("MALFORMED_XML", `${partName} has no w:hdr/w:ftr root.`);
   }
-  const ctx: ParseCtx = { warnings, namespaces: namespacesOf(root), fieldTokens: true, sdts, nextSdt: { n: Object.keys(sdts).length }, blockSdtStack: [], inlineSdtStack: [], pendingBookmarks: [], currentBookmarks: null, pendingMarkers: [], currentMarkers: null, trackFields: false, fieldTrack: newFieldTrack() };
+  const ctx: ParseCtx = { warnings, namespaces: namespacesOf(root), fieldTokens: true, sdts, nextSdt: { n: Object.keys(sdts).length }, blockSdtStack: [], inlineSdtStack: [], pendingBookmarks: [], currentBookmarks: null, pendingMarkers: [], currentMarkers: null, trackFields: false, fieldTrack: newFieldTrack(fields) };
   const blocks: IRBlock[] = [];
   walkBlocks(children(root), blocks, ctx);
   return blocks;
@@ -195,8 +200,54 @@ function mathParaScale(pNode: XmlNode): number | undefined {
   return Math.abs(scale - 1) < 0.02 ? undefined : scale;
 }
 
-function walkBlocks(nodes: XmlNode[], out: IRBlock[], ctx: ParseCtx): void {
-  for (const node of nodes) {
+/** Whether the paragraphs from `from` on are a BIBLIOGRAPHY field and nothing else: the index
+ *  of its last one, or -1. */
+function bibliographyEnd(nodes: XmlNode[], from: number): number {
+  let depth = 0;
+  let instr = "";
+  let state: "before" | "open" | "done" = "before";
+  /** False if there is text outside the field. */
+  const scan = (n: XmlNode): boolean => {
+    if (n.tagName === "w:fldChar") {
+      const type = attr(n, "w:fldCharType");
+      if (type === "begin" && state === "done") return false;
+      if (type === "begin") {
+        depth++;
+        state = "open";
+      } else if (type === "end" && --depth === 0) state = "done";
+      else if (type === "separate" && depth === 1 && !/^\s*BIBLIOGRAPHY\b/i.test(instr)) return false;
+    } else if (n.tagName === "w:instrText" && depth === 1) instr += textOf(n);
+    else if ((n.tagName === "w:t" || n.tagName === "w:drawing") && state !== "open") return false;
+    return children(n).every(scan);
+  };
+  for (let i = from; i < nodes.length; i++) {
+    const node = nodes[i]!;
+    // A section that ends in it has to stay.
+    if (node.tagName === "w:p" && (!scan(node) || findDeep(node, "w:sectPr"))) return -1;
+    if (state === "before") return -1;
+    if (state === "done") return i;
+  }
+  return -1;
+}
+
+/** The bibliography that a content control is, or holds with a heading of its own. */
+const isBibliographyControl = (sdt: XmlNode): boolean => {
+  const pr = el(sdt, "w:sdtPr");
+  return !!pr && !!(el(pr, "w:bibliography") || val(el(pr, "w:docPartObj") ?? pr, "w:docPartGallery") === "Bibliographies");
+};
+
+function walkBlocks(nodes: XmlNode[], out: IRBlock[], ctx: ParseCtx, citedOnly = false): void {
+  let skipTo = -1;
+  for (const [index, node] of nodes.entries()) {
+    if (index <= skipTo) continue;
+    if (ctx.sources && node.tagName === "w:p" && ctx.fieldTrack.depth === 0) {
+      const end = bibliographyEnd(nodes, index);
+      if (end >= 0) {
+        out.push({ kind: "bibliography", all: !citedOnly, ...(ctx.blockSdtStack.length ? { sdtPath: [...ctx.blockSdtStack] } : {}) });
+        skipTo = end;
+        continue;
+      }
+    }
     // A custom field open here marks the block being built; one that opens/closes
     // mid-block is captured during the parse (decideCustomField sets markBlock).
     if (ctx.trackFields) ctx.fieldTrack.markBlock = ctx.fieldTrack.openId;
@@ -234,6 +285,10 @@ function walkBlocks(nodes: XmlNode[], out: IRBlock[], ctx: ParseCtx): void {
       case "w:sdt": {
         const content = el(node, "w:sdtContent");
         if (!content) break;
+        if (ctx.sources && isBibliographyControl(node)) {
+          walkBlocks(children(content), out, ctx, val(el(node, "w:sdtPr")!, "w:tag") === CITED_ONLY);
+          break;
+        }
         const props = parseSdtPr(el(node, "w:sdtPr"));
         if (!props) {
           // No usable w:sdtPr — a transparent container; unwrap.
@@ -401,7 +456,13 @@ function walkInlines(nodes: XmlNode[], out: IRInline[], ctx: ParseCtx, field: Fi
       case "w:sdt": {
         const content = el(node, "w:sdtContent");
         if (!content) break;
-        const props = parseSdtPr(el(node, "w:sdtPr"));
+        const pr = el(node, "w:sdtPr");
+        if (pr && el(pr, "w:citation")) {
+          // The field in it says all that the control would.
+          walkInlines(children(content), out, ctx, field);
+          break;
+        }
+        const props = parseSdtPr(pr);
         if (!props) {
           ctx.warnings.add("sdt-unwrapped", "Content controls were unwrapped to their content.");
           walkInlines(children(content), out, ctx, field);
@@ -419,7 +480,10 @@ function walkInlines(nodes: XmlNode[], out: IRInline[], ctx: ParseCtx, field: Fi
       case "w:fldSimple": {
         const instr = attr(node, "w:instr") ?? "";
         const token = ctx.fieldTokens ? fieldToken(instr) : undefined;
-        if (token) {
+        const cited = field.depth === 0 ? citationField(instr, ctx) : undefined;
+        if (cited) {
+          walkInlines(children(node), out, ctx, { ...field, resultFieldId: cited });
+        } else if (token) {
           out.push({ kind: "run", text: token, props: firstRunProps(node) });
         } else {
           walkInlines(children(node), out, ctx, field); // cached result runs
@@ -606,6 +670,16 @@ function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState)
   }
 }
 
+/** Registers a CITATION field. */
+function citationField(instruction: string, ctx: ParseCtx): string | undefined {
+  const parsed = parseFieldInstruction(instruction);
+  const spec = parsed.name === "CITATION" ? parseFieldSpec(parsed, FIELD_SPEC_STYLE) : undefined;
+  if (!spec) return undefined;
+  const id = `field${ctx.fieldTrack.next.n++}`;
+  ctx.fieldTrack.registry[id] = { id, instruction, name: parsed.name, kind: "builtin", spec };
+  return id;
+}
+
 function handleFldChar(
   node: XmlNode,
   runProps: IRRunProps,
@@ -636,6 +710,9 @@ function handleFldChar(
       // result blocks (which follow) get tagged with the field id.
       if (ctx.trackFields && ft.depth === 1) decideCustomField(ctx);
       if (field.depth !== 1) break;
+      // Citations are objects wherever they stand, since each counts in the numbering.
+      field.resultFieldId = citationField(field.instr, ctx);
+      if (field.resultFieldId) break;
       // Built-in inline field → a field object (body only; bands keep the token
       // path below for back-compat). PAGE/NUMPAGES emit a tagged {page}/{pages}
       // token; DATE/TIME/IF keep their cached result runs, tagged via resultFieldId.
@@ -1745,6 +1822,7 @@ export function parseFootnotesXml(
   partName: string,
   warnings: WarningSink,
   sdts: Record<string, IRSdtProps> = {},
+  fields: Record<string, FieldDef> = {},
 ): Map<string, IRBlock[]> {
   const out = new Map<string, IRBlock[]>();
   const root = rootEl(parseXml(xmlText, partName), "w:footnotes");
@@ -1762,7 +1840,7 @@ export function parseFootnotesXml(
     pendingMarkers: [],
     currentMarkers: null,
     trackFields: false,
-    fieldTrack: newFieldTrack(),
+    fieldTrack: newFieldTrack(fields),
   };
   for (const note of els(root, "w:footnote")) {
     const fnId = attr(note, "w:id");
@@ -1789,6 +1867,7 @@ export function parseEndnotesXml(
   partName: string,
   warnings: WarningSink,
   sdts: Record<string, IRSdtProps> = {},
+  fields: Record<string, FieldDef> = {},
 ): Map<string, IRBlock[]> {
   const out = new Map<string, IRBlock[]>();
   const root = rootEl(parseXml(xmlText, partName), "w:endnotes");
@@ -1806,7 +1885,7 @@ export function parseEndnotesXml(
     pendingMarkers: [],
     currentMarkers: null,
     trackFields: false,
-    fieldTrack: newFieldTrack(),
+    fieldTrack: newFieldTrack(fields),
   };
   for (const note of els(root, "w:endnote")) {
     const enId = attr(note, "w:id");
