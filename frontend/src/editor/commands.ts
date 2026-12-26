@@ -3,7 +3,7 @@
 
 import type { Block, CellBorder, CellBorders, CharStyle, EquationBlock, FieldDef, FieldSpec, GridSlot, ImageBlock, MathEquation, ParaStyle, Paragraph, Run, RowProps, SdtProps, SdtType, ShapeBlock, ShapeGroupChild, ShapePreset, ShapeTextBody, TableBlock, TableCell, TableGrid, TableRow, TableStyle, TocOptions, TocSwitches } from "@cw/shared";
 import { bakeTableStyleRows, DEFAULT_TBL_LOOK, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "@cw/shared";
-import { buildTocParagraphs, buildTocInstruction, buildInstruction, evaluateField } from "@cw/shared";
+import { buildTocParagraphs, buildTocInstruction, buildInstruction, evaluateField, isMergeField } from "@cw/shared";
 import type { BookmarkRange, DocPosition, DocSelection, GridRect } from "@cw/shared";
 import { isCollapsed, BAND_CONTAINERS } from "@cw/shared";
 import type { ImagePropsPatch, Op, SectionGeometry, ShapePropsPatch, TablePropsPatch } from "@cw/shared";
@@ -23,6 +23,7 @@ import {
   nextGrapheme,
   styleAtRuns,
   styleOfCharAt,
+  typingStyleAt,
   textOfBlock,
   textOfRuns,
   words,
@@ -89,12 +90,27 @@ function orderedRange(state: EditorState, sel: DocSelection): [DocPosition, DocP
   return [sel.focus, sel.anchor];
 }
 
+/** The merge field a place is inside of: what is typed into it would go when it is filled
+ *  in, so nothing is. */
+function mergeFieldAround(doc: EditorState["doc"], at: DocPosition): { start: number; end: number } | null {
+  const runs = blockById(doc, at.blockId)?.runs ?? [];
+  const id = at.offset > 0 ? styleOfCharAt(runs, at.offset)?.fieldId : undefined;
+  if (id === undefined || styleOfCharAt(runs, at.offset - 1)?.fieldId !== id || !isMergeField(doc.fields?.[id])) return null;
+  const range = findFieldRanges(doc, id).find((r) => r.blockId === at.blockId && r.start < at.offset && at.offset < r.end);
+  return range ?? null;
+}
+
 /** Ops that remove the selected range. Cross-block: trim first tail, trim last
  *  head, drop middles (ANY top-level block kind, images and tables included),
  *  merge first+last. Caret lands at the range start.
  *  Returns null for unsupported shapes: ranges that cross a table-cell
  *  boundary cannot be structurally merged. */
 function deleteRangeOps(state: EditorState, from: DocPosition, to: DocPosition): Op[] | null {
+  // Part of a merge field can't go: the whole field does.
+  if (from.blockId !== to.blockId || from.offset !== to.offset) {
+    from = { ...from, offset: mergeFieldAround(state.doc, from)?.start ?? from.offset };
+    to = { ...to, offset: mergeFieldAround(state.doc, to)?.end ?? to.offset };
+  }
   if (from.blockId === to.blockId) {
     if (from.offset === to.offset) return [];
     return [{ type: "deleteRange", blockId: from.blockId, start: from.offset, end: to.offset }];
@@ -137,11 +153,14 @@ function withSelectionDeleted(
 ): { ops: Op[]; at: DocPosition } | null {
   const sel = state.selection;
   if (!sel) return null;
-  if (isCollapsed(sel)) return { ops: [], at: sel.focus };
+  if (isCollapsed(sel)) {
+    const field = mergeFieldAround(state.doc, sel.focus);
+    return { ops: [], at: field ? { ...sel.focus, offset: field.end } : sel.focus };
+  }
   const [from, to] = orderedRange(state, sel);
   const ops = deleteRangeOps(state, from, to);
   if (ops === null) return null;
-  return { ops, at: from };
+  return { ops, at: { ...from, offset: mergeFieldAround(state.doc, from)?.start ?? from.offset } };
 }
 
 const tr = (ops: Op[], selectionAfter: DocSelection | null, origin: TransactionOrigin): Transaction => ({
@@ -158,10 +177,10 @@ export function insertText(text: string, origin: TransactionOrigin = "typing"): 
     if (!base || text.length === 0) return null;
     const op: Op = { type: "insertText", at: base.at, text };
     // A pending toggle at a collapsed caret styles the next typed text.
-    if (state.pendingStyle) {
-      const block = blockById(state.doc, base.at.blockId);
-      const inherited = block ? styleAtRuns(block.runs, base.at.offset) : undefined;
-      if (inherited) op.style = { ...inherited, ...state.pendingStyle };
+    const block = blockById(state.doc, base.at.blockId);
+    const inherited = block ? typingStyleAt(block.runs, base.at.offset) : undefined;
+    if (inherited && (state.pendingStyle || styleAtRuns(block!.runs, base.at.offset) !== inherited)) {
+      op.style = { ...inherited, ...state.pendingStyle };
     }
     base.ops.push(op);
     return tr(base.ops, caret(base.at.blockId, base.at.offset + text.length), origin);
@@ -219,6 +238,13 @@ export function insertFragment(fragment: DocFragment): Command {
   };
 }
 
+/** The merge field that has the character before `offset`. */
+function mergeFieldEnding(doc: EditorState["doc"], blockId: string, offset: number): SdtRange | undefined {
+  const id = styleOfCharAt(blockById(doc, blockId)?.runs ?? [], offset - 1)?.fieldId;
+  if (id === undefined || !isMergeField(doc.fields?.[id])) return undefined;
+  return findFieldRanges(doc, id).find((r) => r.blockId === blockId && r.start < offset && offset <= r.end);
+}
+
 export function deleteBackward(): Command {
   return (state) => {
     const sel = state.selection;
@@ -229,9 +255,11 @@ export function deleteBackward(): Command {
     }
     const { blockId, offset } = sel.focus;
     if (offset > 0) {
-      const start = prevGrapheme(textOfBlock(state.doc, blockId), offset);
+      let start = prevGrapheme(textOfBlock(state.doc, blockId), offset);
+      const field = mergeFieldEnding(state.doc, blockId, offset);
+      if (field) start = field.start;
       return tr(
-        [{ type: "deleteRange", blockId, start, end: offset }],
+        [{ type: "deleteRange", blockId, start, end: field?.end ?? offset }],
         caret(blockId, start),
         "typing",
       );
@@ -323,8 +351,9 @@ export function deleteForward(): Command {
     const { blockId, offset } = sel.focus;
     const text = textOfBlock(state.doc, blockId);
     if (offset < text.length) {
-      const end = nextGrapheme(text, offset);
-      return tr([{ type: "deleteRange", blockId, start: offset, end }], caret(blockId, offset), "typing");
+      const field = mergeFieldEnding(state.doc, blockId, offset + 1);
+      const start = field?.start ?? offset;
+      return tr([{ type: "deleteRange", blockId, start, end: field?.end ?? nextGrapheme(text, offset) }], caret(blockId, start), "typing");
     }
     const found = containerOf(state.doc, blockId);
     if (!found) {

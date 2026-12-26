@@ -7,7 +7,7 @@
 
 import { carry, CARRY, carrySection, xmlOf } from "./carry";
 import type { CharStyle, FieldDef, FieldSpec, ShapePath, ShapePathSegment } from "@cw/shared";
-import { isCustomFieldInstruction, mergeFieldLabel, NESTED_MERGE_FIELD, parseFieldInstruction, parseFieldSpec } from "@cw/shared";
+import { evaluateIf, isCustomFieldInstruction, mergeFieldLabel, NESTED_MERGE_FIELD, parseFieldInstruction, parseFieldSpec, textOfRuns } from "@cw/shared";
 import { ImportError, WarningSink } from "./types";
 import type {
   BandRefs,
@@ -626,11 +626,12 @@ function mergeField(instruction: string, ctx: ParseCtx): string | undefined {
   return id;
 }
 
-/** A merge field that shows nothing yet shows its name. */
+/** A merge field, or a condition with one, that shows nothing yet shows its name. */
 function showMergeField(id: string, out: IRInline[], props: IRRunProps, ctx: ParseCtx): void {
   const { spec } = ctx.fieldTrack.registry[id]!;
-  if (spec?.type !== "MERGEFIELD" || out.some((x) => x.kind === "run" && x.fieldId === id)) return;
-  out.push({ kind: "run", text: mergeFieldLabel(spec.name), props, fieldId: id });
+  if (!spec || out.some((x) => x.kind === "run" && x.fieldId === id && x.text)) return;
+  const text = spec.type === "MERGEFIELD" ? mergeFieldLabel(spec.name) : spec.type === "IF" ? textOfRuns(evaluateIf(spec)) : "";
+  if (text) out.push({ kind: "run", text, props, fieldId: id });
 }
 
 function handleFldChar(

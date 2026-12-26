@@ -109,7 +109,10 @@ function compare(a: string, op: IfOp, b: string): boolean {
 /** The chosen branch of an IF field, as fresh (cloned) runs. */
 export function evaluateIf(field: Extract<FieldSpec, { type: "IF" }>): Run[] {
   const spec = withMergeValues(field, (f) => mergeFieldLabel(f.args[0] ?? "")); // those that have no value
-  return cloneRuns(compare(spec.operandA, spec.op, spec.operandB) ? spec.trueRuns : spec.falseRuns);
+  const [chosen, other] = compare(spec.operandA, spec.op, spec.operandB) ? [spec.trueRuns, spec.falseRuns] : [spec.falseRuns, spec.trueRuns];
+  // Without a value it isn't settled yet. If it showed nothing, nobody would know that it is there.
+  const open = spec.operandA !== field.operandA || spec.operandB !== field.operandB;
+  return cloneRuns(open && textOfRuns(chosen) === "" ? other : chosen);
 }
 
 /** How a merge field shows while there is no recipient. */

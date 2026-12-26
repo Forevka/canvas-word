@@ -62,11 +62,13 @@ describe("merge fields in a .docx", () => {
         `<w:p>${mark("begin")}${instr(" MERGE")}${instr('FIELD "Post code" ')}${mark("end")}</w:p>` +
         // Word leaves in a condition what its fields said last.
         `<w:p>${mark("begin")}${instr(" IF ")}${mark("begin")}${instr(" MERGEFIELD Town ")}${mark("separate")}${r("<w:t>Oslo</w:t>")}${mark("end")}${instr(' = "Oslo" "home" "away" ')}${mark("separate")}${r("<w:t>home</w:t>")}${mark("end")}</w:p>` +
-        `<w:p>${mark("begin")}${instr(" GREETINGLINE \\l 1033 ")}${mark("separate")}${r("<w:t>«GreetingLine»</w:t>")}${mark("end")}</w:p>`,
+        `<w:p>${mark("begin")}${instr(" GREETINGLINE \\l 1033 ")}${mark("separate")}${r("<w:t>«GreetingLine»</w:t>")}${mark("end")}</w:p>` +
+        // One that said nothing to the last recipient.
+        `<w:p>${mark("begin")}${instr(" IF ")}${mark("begin")}${instr(" MERGEFIELD Town ")}${mark("end")}${instr(' = "Oslo" "" "by post" ')}${mark("separate")}${mark("end")}</w:p>`,
     );
-    expect(texts(doc.blocks)).toEqual(["A «Town»", "«Post code»", "home", "«GreetingLine»"]);
+    expect(texts(doc.blocks)).toEqual(["A «Town»", "«Post code»", "home", "«GreetingLine»", "by post"]);
     expect(mergeFieldsOf(doc)).toEqual({ names: ["Town", "Post code", "Company"], composed: true });
-    expect(texts(fillDocument(doc, ["town", "post_code"], ["Bergen", "5003"]).blocks)).toEqual(["A Bergen", "5003", "away", "«GreetingLine»"]);
+    expect(texts(fillDocument(doc, ["town", "post_code"], ["Bergen", "5003"]).blocks)).toEqual(["A Bergen", "5003", "away", "«GreetingLine»", "by post"]);
     expect(part(writeDocx(doc).bytes, "document.xml")).toContain(" GREETINGLINE \\l 1033 ");
   });
 });
