@@ -204,6 +204,10 @@ function transformMerge(a: OpOf<"mergeParagraphs">, b: Op, side: Side): Op[] {
     // Into another paragraph, but ours was first: take it back out and merge it here.
     return [unmerge(b.firstBlockId, b.second), a];
   }
+  if (b.type === "mergeParagraphs" && b.second?.blockId === a.firstBlockId && b.firstBlockId === second.blockId) {
+    // The same two the other way round: who made `a` saw them in another order.
+    return side === "right" ? [] : [unmerge(b.firstBlockId, b.second), a];
+  }
   if (b.type === "mergeParagraphs" && b.second && b.firstBlockId === a.firstBlockId) {
     // Both append to one paragraph: the "left" text comes first.
     const theirs = b.second;
@@ -338,7 +342,9 @@ function slotOf(op: Op): string | null {
 export function transformOp(a: Op, b: Op, side: Side): Op[] {
   if (side === "left" && a.type === b.type) {
     const slot = slotOf(a);
-    if (slot !== null && slot === slotOf(b)) return [];
+    // A source that is only sent along takes the place of none.
+    const yields = a.type === "setSource" && b.type === "setSource" && a.source && !a.lost && b.lost;
+    if (slot !== null && slot === slotOf(b) && !yields) return [];
   }
   switch (a.type) {
     case "splitParagraph":

@@ -163,6 +163,8 @@ new WordCanvas({
   one from what most services return, and they run on Node too. `readSources` reads any of the three and also says how
   many entries it left out (`skipped`), because nothing in them names a work.
 - If a promise is rejected, the user reads that it didn't work right now. Tell them more yourself if you can.
+- The box that cites has "Keep in my library" for a source that was looked up or typed in. It is ticked until the user
+  unticks it, so `add` may be given a source that the library has already.
 - Sources taken from the library are copied into the document. Changing one there doesn't change the library.
 
 ## Changing the public API

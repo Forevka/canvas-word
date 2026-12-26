@@ -5,7 +5,7 @@
 
 import type { Block, BookmarkRange, CustomBlock, Document, GridRect, ListNumberFormat, ParaStyle, Paragraph, Run, TableBlock } from "@cw/shared";
 import type { DocPosition } from "@cw/shared";
-import { blockById, buildTableGrid, bytesToBase64, citationItems, containerBlocks, containerOf, displayDocument, isHiddenBookmark, normalizeRect, paragraphsOf, sliceRuns, sourcesOf, toShownOffset } from "@cw/shared";
+import { blockById, buildTableGrid, bytesToBase64, citationItems, containerBlocks, containerOf, displayDocument, isAddinField, isHiddenBookmark, normalizeRect, paragraphsOf, sliceRuns, sourcesOf, toShownOffset } from "@cw/shared";
 import { textOfRuns } from "@cw/shared";
 import { headingLevelOf } from "../a11y/mirror";
 import { mediaStore } from "../media/store";
@@ -92,7 +92,7 @@ function sourcesAttribute(fieldId: string | undefined, { doc, given }: Fields): 
   const tags = (doc && citationItems(doc, fieldId))?.map((it) => it.tag).filter((t) => sourcesOf(doc!).has(t) && !given.has(t)) ?? [];
   if (tags.length === 0) return "";
   tags.forEach((t) => given.add(t));
-  return attribute("data-cw-sources", JSON.stringify([...new Set(tags)].map((t) => ({ ...sourcesOf(doc!).get(t)!, carried: undefined }))));
+  return attribute("data-cw-sources", JSON.stringify([...new Set(tags)].map((t) => sourcesOf(doc!).get(t))));
 }
 const targetsAttribute = (targets: PasteTarget[] | undefined): string => attribute("data-cw-targets", targets?.length ? JSON.stringify(targets) : undefined);
 
@@ -114,7 +114,8 @@ function runToHtml(run: Run, fields: Fields): string {
   // Soft line breaks ("\v") become <br> inside the span.
   const inner = run.text.split("\v").map(escapeHtml).join("<br>");
   const field = s.fieldId !== undefined ? fields.doc?.fields?.[s.fieldId] : undefined;
-  const span = `<span style="${css.join(";")}"${attribute("data-cw-field", field?.spec && `${field.id}|${field.instruction}`)}${sourcesAttribute(s.fieldId, fields)}>${inner}</span>`;
+  const lives = field && (field.spec || (field.kind === "builtin" && isAddinField(field)));
+  const span = `<span style="${css.join(";")}"${attribute("data-cw-field", lives ? `${field.id}|${field.instruction}` : undefined)}${sourcesAttribute(s.fieldId, fields)}>${inner}</span>`;
   return s.link ? `<a${attribute("href", s.link)}>${span}</a>` : span;
 }
 

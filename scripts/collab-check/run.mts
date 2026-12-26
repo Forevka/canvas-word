@@ -512,12 +512,11 @@ try {
 
   await step("a source comes with its citation, also for those who weren't told of it", async () => {
     const sources = (p: Page): Promise<string[]> => p.evaluate(async () => Object.values<any>((await (window as any).editor.whenReady()).getDocument().sources ?? {}).map((s) => s.title).sort());
-    const cite = async (word: string): Promise<void> => {
+    const cite = async (choose: () => Promise<void>): Promise<void> => {
       await clickText(ada);
       await ada.keyboard.press("End");
       await ada.keyboard.press("Control+Alt+c");
-      await ada.getByRole("combobox", { name: "Source" }).fill(word);
-      await ada.keyboard.press("Enter");
+      await choose();
       await ada.locator(".cw-cite-chosen").waitFor();
       await ada.keyboard.press("Enter");
       await ada.locator(".cw-cite-modal").waitFor({ state: "detached" });
@@ -526,12 +525,19 @@ try {
     await ada.locator('.rib-tab[data-ribbon-tab="references"]').click();
     await ada.locator('button[title^="Sources"]').click();
     await ada.getByRole("button", { name: "Import…" }).click();
-    await ada.locator(".cw-cite-modal textarea").fill("@book{a, title={On rivers}, author={Doe, Ann}, year={2020}}\n@book{b, title={On lakes}, author={Roe, Bo}, year={2021}}");
+    await ada.locator(".cw-cite-modal textarea").fill("@book{b, title={On lakes}, author={Roe, Bo}, year={2021}}");
     await ada.getByRole("button", { name: "Import", exact: true }).click();
-    await until("the sources at another writer's", async () => (await sources(cy)).length === 2);
+    await until("the sources at another writer's", async () => (await sources(cy)).length === 1);
     await ada.keyboard.press("Escape");
     await ada.locator(".cw-cite-modal").waitFor({ state: "detached" });
-    await cite("rivers");
+    await cite(async () => {
+      await ada.getByText("Add a new source…").click();
+      await ada.getByRole("textbox", { name: "Article title" }).fill("On rivers");
+      await ada.getByText("Add an author").click();
+      await ada.getByRole("textbox", { name: "Last name, author 1" }).fill("Doe");
+      await ada.getByRole("textbox", { name: "Year", exact: true }).fill("2020");
+      await ada.getByRole("button", { name: "Use this source" }).click();
+    });
     const cited = await text(ada);
     assert(cited.includes("(Doe, 2020)"), cited);
     for (const again of [false, true]) {
@@ -544,10 +550,14 @@ try {
       const max = await open("vi", docId, (page) =>
         page.route("**/api/doc-token*", (r) => r.fulfill({ body: signDocToken({ kid: "default", secret }, { ...claims, exp: Math.floor(Date.now() / 1000) + TOKEN_SECONDS }) })),
       );
-      // What was never cited is no secret.
+      // What was imported is no secret, what came with a citation goes with it.
       assert.deepEqual([await sources(max), await sources(cy)], [["On lakes"], ["On lakes", "On rivers"]]);
-      if (again) await cite("rivers");
-      else for (let i = 0; i < 20 && (await text(ada)) !== cited; i++) await ada.keyboard.press("Control+z");
+      if (again) {
+        await cite(async () => {
+          await ada.getByRole("combobox", { name: "Source" }).fill("rivers");
+          await ada.keyboard.press("Enter");
+        });
+      } else for (let i = 0; i < 20 && (await text(ada)) !== cited; i++) await ada.keyboard.press("Control+z");
       await until("the citation everywhere", async () => (await text(max)) === cited && (await text(cy)) === cited);
       assert.deepEqual(await sources(max), ["On lakes", "On rivers"]);
       await max.context().close();
