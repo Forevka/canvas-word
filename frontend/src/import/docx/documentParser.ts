@@ -28,6 +28,7 @@ import type {
 } from "./types";
 import { decodeBorders, decodeCellMargin, decodeShdFill } from "./borders";
 import { bandRefs, decodeLineNumbering, decodeParaProps, decodeRunProps, pageNumberFormat } from "./props";
+import { decodeTableIndent } from "./styles";
 import { DRAWING_NS, keepAnchor, parseAnchorProps } from "./anchor";
 import { attr, children, el, els, findDeep, numAttr, onOff, parseXml, rootEl, textOf, val, type XmlNode } from "./xml";
 import { CITED_ONLY } from "./sources";
@@ -1734,16 +1735,9 @@ function parseTable(tbl: XmlNode, ctx: ParseCtx): IRTable {
     const tblJcVal = tblJc ? attr(tblJc, "w:val") : undefined;
     if (tblJcVal === "center") table.align = "center";
     else if (tblJcVal === "right" || tblJcVal === "end") table.align = "right";
-    // w:tblInd — table indent from the leading edge. Only dxa (twips) is meaningful
-    // for placement; a 0 or pct/auto indent round-trips as absent.
-    const tblInd = el(tblPr, "w:tblInd");
-    if (tblInd) {
-      const indType = attr(tblInd, "w:type");
-      const indVal = numAttr(tblInd, "w:w");
-      if (indVal !== undefined && indVal !== 0 && (indType === "dxa" || indType === undefined)) {
-        table.indentTwips = indVal;
-      }
-    }
+    // w:tblInd — table indent from the leading edge.
+    const indent = decodeTableIndent(tblPr);
+    if (indent !== undefined) table.indentTwips = indent;
     // w:bidiVisual — RTL visual column order (a CT_OnOff toggle).
     if (onOff(el(tblPr, "w:bidiVisual"))) table.bidiVisual = true;
     // w:tblOverlap — floating-table overlap behavior. "overlap" is Word's default,

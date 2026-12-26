@@ -10,7 +10,7 @@ import type { LineBox, Page, PlacedBlock, PlacedShape, PlacedTableCell, PlacedWa
 import type { MathBox } from "../../layout/math/mathBox";
 import { isHuge } from "../../media/imageSize";
 import { checkPng } from "./png";
-import { MATH_FONT_FAMILY } from "../../fonts/clones";
+import { drawnFamily, MATH_FONT_FAMILY } from "../../fonts/clones";
 import {
   cellBorderDash,
   cellBorderWidth,
@@ -120,7 +120,7 @@ export function paintLineNumbers(ctx: PaintCtx, lineNumbers: NonNullable<Page["l
   const { doc } = ctx;
   for (const ln of lineNumbers) {
     const s = ln.style;
-    const name = ctx.font(firstFamily(s.fontFamily), !!s.bold, !!s.italic);
+    const name = ctx.font(drawnFamily(s), !!s.bold, !!s.italic);
     doc
       .font(name)
       .fontSize(s.fontSizePx)
@@ -293,7 +293,7 @@ export function paintBlock(ctx: PaintCtx, block: PlacedBlock): void {
     if (shape) {
       drawBulletShape(doc, shape, s.color as string);
     } else {
-      const name = ctx.font(firstFamily(s.fontFamily), !!s.bold, !!s.italic);
+      const name = ctx.font(drawnFamily(s), !!s.bold, !!s.italic);
       doc
         .font(name)
         .fontSize(s.fontSizePx)
@@ -328,7 +328,7 @@ export function paintBlock(ctx: PaintCtx, block: PlacedBlock): void {
       const baseline = block.y + line.y + line.ascent;
       const s = block.toc.style;
       const color = normalizeLinkBlue(s.color);
-      const name = ctx.font(firstFamily(s.fontFamily), !!s.bold, !!s.italic);
+      const name = ctx.font(drawnFamily(s), !!s.bold, !!s.italic);
       doc
         .font(name)
         .fontSize(s.fontSizePx)
@@ -433,7 +433,7 @@ function paintLine(ctx: PaintCtx, block: PlacedBlock, line: LineBox, baselineY: 
     // (StixTwoMath covers ✓ U+2713, ☒ U+2612, etc.). Both measure (fontkitContext)
     // and paint use segmentByFace so reserved widths match painted positions.
     if (ctx.textSegments) {
-      const segs = ctx.textSegments(frag.text, firstFamily(s.fontFamily), !!s.bold, !!s.italic);
+      const segs = ctx.textSegments(frag.text, drawnFamily(s), !!s.bold, !!s.italic);
       // Apply wScale once around all segments — the scale origin is the fragment's
       // left edge (x) so every segment's logical advance maps to the right visual x.
       if (wScale !== 1) doc.save().scale(wScale, 1, { origin: [x, baselineY + vShift] });
@@ -460,7 +460,7 @@ function paintLine(ctx: PaintCtx, block: PlacedBlock, line: LineBox, baselineY: 
       if (wScale !== 1) doc.restore();
     } else {
       // Fallback for minimal PaintCtx (tests that don't supply textSegments).
-      const name = ctx.font(firstFamily(s.fontFamily), !!s.bold, !!s.italic);
+      const name = ctx.font(drawnFamily(s), !!s.bold, !!s.italic);
       if (wScale !== 1) doc.save().scale(wScale, 1, { origin: [x, baselineY + vShift] });
       doc
         .font(name)

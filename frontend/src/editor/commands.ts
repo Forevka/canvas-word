@@ -3195,7 +3195,10 @@ export function setTableWidthModeAtSelectionCmd(mode: TableBlock["widthMode"]): 
   return (state) => {
     const ctx = cellContext(state);
     if (!ctx) return null;
-    return tr([{ type: "setTableWidthMode", blockId: ctx.table.id, mode }], state.selection, "command");
+    const ops: Op[] = [{ type: "setTableWidthMode", blockId: ctx.table.id, mode }];
+    // To the window means all of it.
+    if (mode === "autofitWindow" && ctx.table.preferredWidth) ops.push({ type: "setTablePreferredWidth", blockId: ctx.table.id, width: null });
+    return tr(ops, state.selection, "command");
   };
 }
 
