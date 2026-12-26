@@ -90,10 +90,11 @@ describe("tracked changes for Word", () => {
   const move = (from: number, to: number, before: number | null): Step => (d) =>
     reorderPageGroupCmd(d.blocks[from]!.id, d.blocks[to]!.id, before === null ? null : d.blocks[before]!.id)({ doc: d, selection: null } as never)!.ops;
   const type = (i: number, text: string): Step => (d) => [{ type: "insertText", at: { blockId: d.blocks[i]!.id, offset: 1 }, text }];
-  const suggest = (doc: Document, ...steps: Step[]): Reviewed => {
+  const suggest = (doc: Document, ...steps: Step[]): Reviewed => suggestBy(doc, ...steps.map((step) => ["Ada", step] as const));
+  const suggestBy = (doc: Document, ...steps: (readonly [who: string, Step])[]): Reviewed => {
     let review = emptyReview("d");
-    for (const [i, step] of steps.entries()) {
-      const res = intercept({ ops: step(doc), origin: "command" } as never, review, doc, { id: "ada", firstName: "Ada", lastName: "Lovelace" }, Date.UTC(2026, 5, 1) + i * 1000);
+    for (const [i, [who, step]] of steps.entries()) {
+      const res = intercept({ ops: step(doc), origin: "command" } as never, review, doc, { id: who, firstName: who, lastName: "Lovelace" }, Date.UTC(2026, 5, 1) + i * 1000);
       for (const op of res.core.ops) {
         const next = applyEdit(doc, op);
         doc = next.doc;
@@ -142,6 +143,76 @@ describe("tracked changes for Word", () => {
     it("begins a page as it did, when it is refused", async () => {
       const { xml } = await save(suggest(start(five), move(0, 0, 3)));
       expect(xml).toMatch(/<w:pageBreakBefore\/>(?:(?!<\/w:pPr>).)*<w:pPrChange [^>]*><w:pPr>(?:(?!pageBreakBefore|<\/w:pPr>).)*<\/w:pPr><\/w:pPrChange>/s);
+    });
+  });
+  describe("moved, divided and joined by several people", () => {
+    const six = ["One one.", "Two two.", "Three three."].map((x) => p(r(x))).join("") + table(row([r("a"), r("b")])) + ["Four four.", "Five five.", "Six six."].map((x) => p(r(x))).join("");
+    const enter = (i: number, offset: number): Step => (d) => splitParagraph()({ doc: d, selection: caret(d, i, offset) } as never)!.ops;
+    const join = (i: number): Step => (d) => deleteBackward()({ doc: d, selection: caret(d, i, 0) } as never)!.ops;
+    const caret = (d: Document, i: number, offset: number): DocSelection => ({ anchor: { blockId: d.blocks[i]!.id, offset }, focus: { blockId: d.blocks[i]!.id, offset } });
+    const [ann, ben] = [(step: Step) => ["Ann", step] as const, (step: Step) => ["Ben", step] as const];
+    const m = (from: number, before: number): Step => (d) => move(from, from, before === d.blocks.length ? null : before)(d);
+    const cases: Record<string, (readonly [string, Step])[]> = {
+      "a paragraph, moved on by another": [ann(m(0, 3)), ben(m(2, 6))],
+      "a paragraph, moved back a little": [ann(m(1, 4)), ben(m(3, 2))],
+      "a table, moved on by another": [ben(m(3, 1)), ann(m(1, 4))],
+      "a table to the end, and on by another": [ann(m(3, 7)), ben(m(6, 4))],
+      "one after the other": [ann(m(0, 3)), ben(m(2, 6)), ann(m(5, 1))],
+      "a table to between two halves": [ann(enter(1, 1)), ben(m(4, 2))],
+      "a table that stood between what is joined then": [ben(m(3, 7)), ann(join(3))],
+      "the second half, from the end": [ben(enter(6, 1)), ben(join(2)), ben(m(6, 2))],
+      "divided twice at the new place": [ann(m(1, 4)), ben(enter(3, 5)), ben(enter(3, 3))],
+      "joined twice before": [ben(join(5)), ann(join(5)), ben(m(4, 2))],
+      "past two halves, by one person": [ben(enter(4, 2)), ann(m(3, 5)), ann(m(4, 0))],
+      "joined on the way": [ann(m(2, 1)), ben(join(2)), ann(m(1, 4))],
+      "joined, and divided behind that": [ben(m(0, 5)), ann(join(5)), ben(enter(4, 11))],
+      "the last two joined, then moved away": [ann(join(6)), ben(m(5, 0)), ben(enter(0, 3))],
+    };
+    it.each(Object.entries(cases))("%s", async (_name, steps) => {
+      const doc = start(six);
+      const now = suggestBy(doc, ...steps);
+      expect(both(now)[1]).toEqual(texts(doc.blocks));
+      for (const stored of ["as now", "as before"]) {
+        // Earlier versions didn't store the order, nor what a block stood next to.
+        if (stored === "as before") for (const s of now.review.suggestions) if (s.structural) { delete s.structural.order; delete s.structural.was; }
+        const { bytes, xml, warnings } = await save(now);
+        expect(warnings).toEqual([]);
+        const full = (all: string[]): string[] => (all.at(-1) === "" && all.at(-2) === "b" ? all.slice(0, -1) : all); // Word has an empty paragraph after a table at the end
+        expect([wordText(xml, "accept"), wordText(xml, "reject")].map(full), stored).toEqual(both(now));
+        expect(both(open(bytes)).map(full), stored).toEqual(both(now));
+        // Moved to and from a place, it would stay there in Word when all is refused.
+        expect(xml).not.toMatch(/<w:moveTo [^>]*\/><w:moveFrom /);
+      }
+    });
+
+    it("text that others wrote in it, before and after", async () => {
+      const doc = start(six);
+      const now = suggestBy(doc, ann(type(0, "old ")), ben(m(0, 3)), ann(type(2, "new ")), ben((d) => [{ type: "deleteRange", blockId: d.blocks[2]!.id, start: 10, end: 13 }]));
+      const { bytes, xml } = await save(now);
+      expect(both(now)[1]).toEqual(texts(doc.blocks));
+      expect([wordText(xml, "accept"), wordText(xml, "reject")]).toEqual(both(now));
+      expect(both(open(bytes))).toEqual(both(now));
+    });
+
+    it("a row, a table and a picture that one added and another deleted are in neither", async () => {
+      const doc = start(six);
+      const at = (command: Command, i: number): Step => (d) => command({ doc: d, selection: caret(d, i, 2) } as never)!.ops;
+      const gone = (kind: string): Step => (d) => [{ type: "removeBlock", blockId: d.blocks.find((b) => b.kind === kind)!.id }];
+      const addRow: Step = (d) => {
+        const has = d.blocks.find((b) => b.kind === "table")!;
+        const like = has.rows[0]!;
+        return [{ type: "insertTableRow", tableId: has.id, rowIndex: 1, row: { ...like, id: "added", cells: like.cells.map((c, i) => ({ ...c, id: `added ${i}`, blocks: c.blocks.map((b) => ({ ...b, id: `added in ${i}` })) })) } as never }];
+      };
+      const rowGone: Step = (d) => [{ type: "removeTableRow", tableId: d.blocks.find((b) => b.kind === "table")!.id, rowIndex: 1 }];
+      for (const [first, then] of [[addRow, rowGone], [at(insertTable(2, 2), 1), gone("table")], [at(insertTextBox("box", "in-box"), 1), gone("shape")]] as const) {
+        const now = suggestBy(doc, ann(first), ben(then));
+        const { bytes, xml, warnings } = await save(now);
+        expect(warnings).toEqual([]);
+        expect([wordText(xml, "accept"), wordText(xml, "reject")]).toEqual(both(now));
+        const again = open(bytes);
+        expect(both(again)).toEqual(both(now));
+        for (const how of ["accept", "reject"] as const) expect(bakeReview(again.doc, again.review, how).blocks.map((b) => b.kind)).toEqual(bakeReview(now.doc, now.review, how).blocks.map((b) => b.kind));
+      }
     });
   });
   describe("what is a paragraph of its own in Word", () => {

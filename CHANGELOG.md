@@ -216,7 +216,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - Ctrl+Delete and Ctrl+Backspace delete a word. They did nothing.
 - **Paragraphs and sections moved while suggesting were gone in Word**, whether the change was accepted or rejected there, and opened
   here again the text was doubled. A saved .docx now has them at both places, as Word's own moves where it can show them so, and
-  a page break that came or went with a suggestion is tracked too.
+  a page break that came or went with a suggestion is tracked too. That also holds where several people moved, divided and joined
+  the same text one after the other, and for rows, tables and pictures that one added and another deleted.
 - **Pictures, text boxes and equations added or deleted while suggesting** are tracked in a saved .docx, and read from one. A deleted
   picture was back in Word as if nobody had touched it, and rejecting an added one there left an empty paragraph, as did a pasted table
   and several pasted paragraphs.

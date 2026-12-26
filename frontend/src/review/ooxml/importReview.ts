@@ -160,7 +160,7 @@ class Rewriter {
   private readonly ranged = new Set<string>();
   private readonly openComments = new Map<string, number>();
   /** Whether we are in a table row that came or went, and what happens in it is part of that. */
-  private row: "came" | "went" | undefined;
+  private row: "came" | "went" | "both" | undefined;
   constructor(private readonly warn: (code: string, message: string) => void, private readonly prefix: string, private readonly idBase: number) {}
 
   document(root: XmlEl): Mark[] {
@@ -289,7 +289,7 @@ class Rewriter {
     // last of the pieces that line breaks may make of this paragraph.
     const [came, went] = [child(mark, "w:ins") ?? child(mark, "w:moveTo"), child(mark, "w:del") ?? child(mark, "w:moveFrom")];
     if (came && !this.row) p.children.push(...this.point("joinIns", came));
-    if (went && this.row !== "went") p.children.push(...this.point("joinDel", went));
+    if (went && this.row !== "went" && this.row !== "both") p.children.push(...this.point("joinDel", went));
     without(mark, "w:ins", "w:del", "w:moveFrom", "w:moveTo", "w:rPrChange");
     return p;
   }
@@ -313,14 +313,14 @@ class Rewriter {
           // Text added to a row that was removed is in the document neither with nor without
           // that. All text of a row that was added came with it.
           if (this.row === "went") return [];
-          if (this.row === "came") return this.inlines(node.children, style, inside);
+          if (this.row) return this.inlines(node.children, style, inside);
           if (has(node, ...DRAWINGS)) this.warn("review-images", "Images that were added or removed in tracked changes were accepted as they are.");
           if (isColumnBreak(node)) return [...node.children, ...this.point("columnIns", node)];
           if (child(node, "m:oMathPara")) this.warn("review-equations", EQUATIONS);
           return this.around("ins", node, this.inlines(node.children, style, [...inside, node]));
         case "w:moveFrom": case "w:del":
           if (node.tagName === "w:moveFrom") this.moved();
-          if (this.row === "went") return this.inlines(node.children, style, [...inside, node]);
+          if (this.row === "went" || this.row === "both") return this.inlines(node.children, style, [...inside, node]);
           if (isColumnBreak(node)) return [...node.children, ...this.point("columnDel", node)];
           if (child(node, "m:oMathPara")) {
             this.warn("review-equations", EQUATIONS);
@@ -346,7 +346,7 @@ class Rewriter {
     const deleted = inside.some((n) => n.tagName === "w:del" || n.tagName === "w:moveFrom");
     if (deleted) {
       // In a row that went they go with it, and come back with it.
-      if (this.row !== "went") {
+      if (this.row !== "went" && this.row !== "both") {
         if (has(r, ...DRAWINGS)) this.warn("review-images", "Images that were added or removed in tracked changes were accepted as they are.");
         without(r, ...DRAWINGS);
       }
@@ -383,7 +383,7 @@ class Rewriter {
       return { tr, trPr, came: child(trPr, "w:ins"), went: child(trPr, "w:del") };
     });
     const all = (which: "came" | "went"): boolean => rows.length > 0 && state.every((s) => s[which]);
-    const whole = all("went") ? "tableDel" : all("came") ? "tableIns" : undefined;
+    const whole = { came: all("came"), went: all("went") };
     for (const c of elsOf(tbl)) if (c.tagName === "w:tblPr" || c.tagName === "w:tblGrid") this.properties(c, "table");
     for (const [i, { tr, trPr, came, went }] of state.entries()) {
       if (trPr) {
@@ -395,14 +395,16 @@ class Rewriter {
         const tcPr = child(tc, "w:tcPr");
         if (tcPr) this.properties(tcPr, "table");
         const outer = this.row;
-        this.row = outer === "went" || went ? "went" : (outer ?? (came ? "came" : undefined));
+        const [isNew, isOld] = [came || outer === "came" || outer === "both", went || outer === "went" || outer === "both"];
+        this.row = isNew && isOld ? "both" : isOld ? "went" : isNew ? "came" : undefined;
         tc.children = this.blocks(tc.children);
         this.row = outer;
       }
-      const by = went ?? came;
-      if (!by || (whole && i > 0) || this.row === "went" || (this.row === "came" && !went)) continue;
+      // One can have come by one person and gone by another. In a table in a row that came or went
+      // that was said already.
       const p = find(tr, "w:p");
-      p?.children.push(...this.point(whole ?? (went ? "rowDel" : "rowIns"), by));
+      if (came && !this.row && !(whole.came && i > 0)) p?.children.push(...this.point(whole.came ? "tableIns" : "rowIns", came));
+      if (went && (!this.row || this.row === "came") && !(whole.went && i > 0)) p?.children.push(...this.point(whole.went ? "tableDel" : "rowDel", went));
     }
     return tbl;
   }
