@@ -216,6 +216,7 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 ### Fixed
 - **Enter after a page break no longer starts another page.** After Ctrl+Enter every new paragraph had a page break of its own.
   The same goes for a column break, for pasting several lines there, and for a picture or table put into that paragraph.
+  "Page break before" isn't repeated either, whether it comes from a Word file or from a style.
 - **A Word file that is opened and saved keeps its pages in Word.** Many moved: a report of 81 pages had 90 after
   correcting one letter, and its table of contents was wrong. What was lost, or came back a little different: indents and tabs of
   lists, padding, lines and widths of tables and their rows, the size of empty lines, line spacing to the last digit, "Keep with
