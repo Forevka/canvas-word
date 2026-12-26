@@ -7,7 +7,7 @@
 //     charStyleToFont also emits verbatim for a registered custom family).
 // Call (and await) before the first layout.
 
-import { ARABIC_FONT_FAMILY, ARABIC_FONT_FILE, CJK_FONT_FAMILY, CJK_FONT_FILE, CLONE_FAMILIES, FONT_STYLES, HEBREW_FONT_FAMILY, HEBREW_FONT_FILE, KERNED } from "../../fonts/clones";
+import { ARABIC_FONT_FAMILY, ARABIC_FONT_FILE, CJK_FONT_FAMILY, CJK_FONT_FILE, CLONE_FAMILIES, FONT_STYLES, HEBREW_FONT_FAMILY, HEBREW_FONT_FILE, KERNED, MATH_FONT_FAMILY, MATH_FONT_FILE, SYMBOL_FONT_FAMILY, SYMBOL_FONT_FILE } from "../../fonts/clones";
 import { KERNED_ONLY, PLAIN, withoutFeatures } from "../../fonts/features";
 import {
   CUSTOM_FONT_STYLES,
@@ -51,29 +51,27 @@ export function loadEditorFonts(
   customFonts?: ResolvedFontsConfig,
 ): Promise<Set<string>> {
   if (typeof document === "undefined" || !("fonts" in document)) return Promise.resolve(new Set());
-  // The math font is awaited alongside the clones so it's in document.fonts before
-  // the first paint (no math tofu flash). loadMathFont never rejects (it catches its
-  // own errors), so a CDN/asset failure can't break the clone loading.
-  return Promise.all([loadBuiltins(onProgress), loadCustom(customFonts), loadMathFont()]).then(([, loaded]) => loaded);
+  // The math font and the symbols are awaited alongside the clones so they're in
+  // document.fonts before the first paint (no tofu flash). loadSingleFace never rejects (it
+  // catches its own errors), so a CDN/asset failure can't break the clone loading.
+  return Promise.all([loadBuiltins(onProgress), loadCustom(customFonts), loadMathAndSymbols()]).then(([, loaded]) => loaded);
 }
 
-let mathStarted: Promise<void> | null = null;
+let singleStarted: Promise<unknown> | null = null;
 
-/** Load the bundled STIX Two Math face (single Regular) under family "StixTwoMath".
- *  Defensive: catches its own errors so it can't reject the editor's font loading. */
-function loadMathFont(): Promise<void> {
-  if (mathStarted) return mathStarted;
-  mathStarted = (async () => {
-    try {
-      const buf = await loadBundledFont("StixTwoMath-Regular.ttf");
-      const face = new FontFace("StixTwoMath", buf, { weight: "400", style: "normal" });
-      await face.load();
-      (document as Document & { fonts: FontFaceSet }).fonts.add(face);
-    } catch (e) {
-      console.warn("[wordcanvas] failed to load the math font (StixTwoMath); equations fall back to a clone", e);
-    }
-  })();
-  return mathStarted;
+/** Load STIX Two Math and the symbols that no other font has (a single Regular face each). */
+const loadMathAndSymbols = (): Promise<unknown> =>
+  (singleStarted ??= Promise.all([loadSingleFace(MATH_FONT_FAMILY, MATH_FONT_FILE), loadSingleFace(SYMBOL_FONT_FAMILY, SYMBOL_FONT_FILE)]));
+
+/** Defensive: catches its own errors so it can't reject the editor's font loading. */
+async function loadSingleFace(family: string, file: string): Promise<void> {
+  try {
+    const face = new FontFace(family, await loadBundledFont(file), { weight: "400", style: "normal" });
+    await face.load();
+    (document as Document & { fonts: FontFaceSet }).fonts.add(face);
+  } catch (e) {
+    console.warn(`[wordcanvas] failed to load a bundled font (${family}); what it draws falls back to others`, e);
+  }
 }
 
 let cjkStarted: Promise<boolean> | null = null;
