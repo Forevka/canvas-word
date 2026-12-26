@@ -92,7 +92,7 @@ function sourcesAttribute(fieldId: string | undefined, { doc, given }: Fields): 
   const tags = (doc && citationItems(doc, fieldId))?.map((it) => it.tag).filter((t) => sourcesOf(doc!).has(t) && !given.has(t)) ?? [];
   if (tags.length === 0) return "";
   tags.forEach((t) => given.add(t));
-  return attribute("data-cw-sources", JSON.stringify([...new Set(tags)].map((t) => ({ ...sourcesOf(doc!).get(t)!, carried: undefined }))));
+  return attribute("data-cw-sources", JSON.stringify([...new Set(tags)].map((t) => sourcesOf(doc!).get(t))));
 }
 const targetsAttribute = (targets: PasteTarget[] | undefined): string => attribute("data-cw-targets", targets?.length ? JSON.stringify(targets) : undefined);
 

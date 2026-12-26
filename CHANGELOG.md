@@ -15,7 +15,8 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
   what is cited. Both follow by themselves when text, sources or the style change, also with several people writing.
   Copied into another document, citations bring their sources along. Seven styles: APA 7, MLA 9, Chicago
   (author-date), Harvard, IEEE, Vancouver and ДСТУ 8302:2015. "Sources" adds, edits, merges and deletes them, and
-  imports BibTeX, RIS and CSL-JSON. In a .docx they are Word's own sources, citations and bibliography, both ways.
+  imports BibTeX, RIS and CSL-JSON. A citation whose source is gone is underlined in red, and "Sources" lets you
+  choose another for it. In a .docx they are Word's own sources, citations and bibliography, both ways.
 - The `citations` option: `lookup` finds a source by a DOI, an ISBN or a title, `library` is a list that you keep for
   the user, and `styles` and `defaultStyle` choose among the styles ([EMBEDDING.md](docs/EMBEDDING.md#citing-sources)).
 - `@forevka/wordcanvas/citations`: the formatter and the BibTeX, RIS and CSL-JSON readers, in the browser and on Node.

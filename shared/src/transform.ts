@@ -338,7 +338,9 @@ function slotOf(op: Op): string | null {
 export function transformOp(a: Op, b: Op, side: Side): Op[] {
   if (side === "left" && a.type === b.type) {
     const slot = slotOf(a);
-    if (slot !== null && slot === slotOf(b)) return [];
+    // A source that is only sent along takes the place of none.
+    const yields = a.type === "setSource" && b.type === "setSource" && a.source && !a.lost && b.lost;
+    if (slot !== null && slot === slotOf(b) && !yields) return [];
   }
   switch (a.type) {
     case "splitParagraph":
