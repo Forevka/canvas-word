@@ -8,6 +8,7 @@
 import type { CharStyle, DocPosition, DocSelection } from "@cw/shared";
 import type { InlineFragment, LayoutTree, LineBox, PageRegion, PlacedBlock, PlacedTableCell } from "./layoutTree";
 import { charStyleToFont } from "./metrics";
+import { JOINED_SCRIPT } from "./bidi";
 import { widthScale } from "../paint/paintStyle";
 
 export interface CaretRect {
@@ -375,7 +376,9 @@ function clustersOf(frag: InlineFragment): ClusterInfo {
   const advances: number[] = [0];
   // Character width scaling (w:w): the painted glyphs are stretched horizontally,
   // so scale the cluster advances too, keeping caret hit-testing aligned with paint.
-  const scale = widthScale(frag.style);
+  const scale = frag.style.letterSpacingPx && JOINED_SCRIPT.test(frag.text)
+    ? frag.width / (advCtx.measureText(frag.text).width || frag.width)
+    : widthScale(frag.style);
   for (const seg of graphemeSegmenter.segment(frag.text)) {
     const end = seg.index + seg.segment.length;
     boundaries.push(end);

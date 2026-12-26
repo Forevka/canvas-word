@@ -1169,6 +1169,8 @@ function paragraphLevels(p: Paragraph): Int8Array | null {
   return levels;
 }
 
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
 /** Split a fragment whose model range spans more than one embedding level into
  *  per-level sub-fragments (each becomes a single-direction fillText). Skips the
  *  collapsed-whitespace case (offsetMap present), tagging the whole fragment with
@@ -1195,17 +1197,19 @@ function splitFragByLevel(rf: RawFrag, levels: Int8Array): RawFrag[] {
   }
   bounds.push(e - s);
   const font = charStyleToFont(frag.style);
-  const fullW = measureTextWidth(frag.text, font) || frag.width;
+  // Letter spacing is counted per character, as pretext does; the measure alone omits it.
+  const spacing = frag.style.letterSpacingPx ?? 0;
+  const natural = (text: string): number => measureTextWidth(text, font) + (spacing && spacing * [...graphemes.segment(text)].length);
+  const fullW = natural(frag.text) || frag.width;
   const out: RawFrag[] = [];
   let spaces = rf.spaces;
   for (let k = 0; k < bounds.length - 1; k++) {
     const a = bounds[k]!;
     const b = bounds[k + 1]!;
     const sub = frag.text.slice(a, b);
-    // Proportional width keeps the sub-pieces summing to the fragment's measured
-    // width (pretext's occupiedWidth includes letter-spacing this measure omits).
+    // Proportional width keeps the sub-pieces summing to the fragment's measured width.
     // Guard fullW===0 (zero-width control/combining runs) so we never emit NaN.
-    const w = fullW > 0 ? (measureTextWidth(sub, font) / fullW) * frag.width : 0;
+    const w = fullW > 0 ? (natural(sub) / fullW) * frag.width : 0;
     const own = Math.min(spaces, countSpaces(sub));
     spaces -= own;
     out.push({

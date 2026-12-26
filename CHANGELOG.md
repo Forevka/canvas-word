@@ -214,6 +214,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
     look at it works as before: two servers can then take a reply to a thread that is just being deleted
 
 ### Fixed
+- **Character spacing is drawn.** Expanded and condensed text took up its spaced width but was drawn without the
+  spacing, on screen, in print and in the PDF, so condensed text ran into what followed and underlines and highlights
+  stuck out. Arabic and other joined scripts are stretched to their width, so their letters stay joined.
 - **Right-to-left text keeps the spaces between words**, on screen, in print and in the PDF: one space of a line
   was lost and the line stood a space away from its margin. In the PDF, words in one stretch of text also stay in
   their order, brackets face the right way, and numbers in Arabic digits read from the left.

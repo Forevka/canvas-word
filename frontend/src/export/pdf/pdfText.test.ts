@@ -1,5 +1,5 @@
-// Right-to-left text, read back from the PDF: every word where the layout put it, the
-// spaces between them, and the glyphs of each word in the order they are seen.
+// Text read back from the PDF: every word where the layout put it, the spaces between
+// them, and, in right-to-left text, the glyphs of each word in the order they are seen.
 import { inflateSync } from "node:zlib";
 import type { CharStyle, Document, Paragraph, ParaStyle, Run, TableBlock } from "@cw/shared";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -10,8 +10,8 @@ beforeAll(() => installMeasureHost());
 
 interface Piece { x: number; end: number; y: number; text: string }
 
-/** The text of a PDF from pdfkit as it is seen: a string per line, from the left. */
-function seen(bytes: Uint8Array): string[] {
+/** The text operations of a PDF from pdfkit: where each starts and ends, and what it shows. */
+function piecesOf(bytes: Uint8Array): Piece[] {
   const file = Buffer.from(bytes).toString("latin1");
   const objects = new Map<string, { dict: string; data: string }>();
   for (const [, id, body] of file.matchAll(/(\d+) 0 obj\n([\s\S]*?)\nendobj/g)) {
@@ -66,8 +66,13 @@ function seen(bytes: Uint8Array): string[] {
       if (piece) pieces.push(piece);
     }
   }
+  return pieces;
+}
+
+/** The text of a PDF as it is seen: a string per line, from the left. */
+function seen(bytes: Uint8Array): string[] {
   const lines: { y: number; pieces: Piece[] }[] = [];
-  for (const piece of pieces) {
+  for (const piece of piecesOf(bytes)) {
     let line = lines.find((l) => Math.abs(l.y - piece.y) < 2);
     if (!line) lines.push((line = { y: piece.y, pieces: [] }));
     line.pieces.push(piece);
@@ -154,5 +159,39 @@ describe("right-to-left text in the PDF", () => {
   it("does not move the words of a left-to-right justified line", async () => {
     const lines = await read(para([run("one two three "), run("four five "), run("six seven eight nine ten ".repeat(8))], { align: "justify" }));
     expect(lines.join(" ")).toBe("one two three four five " + "six seven eight nine ten ".repeat(8).trim());
+  });
+});
+
+describe("letter spacing in the PDF", () => {
+  const SPACED = { letterSpacingPx: 5 };
+  // What follows starts where the spaced text ends, so that was drawn as wide as it was laid out.
+  const gap = async (runs: Run[]): Promise<number> => {
+    const pieces = piecesOf((await renderPdf(docOf([para(runs)]))).bytes);
+    const next = pieces.find((p) => p.text === "x")!;
+    return next.x - Math.max(...pieces.filter((p) => p !== next).map((p) => p.end));
+  };
+
+  it.each([
+    ["expanded", "abcdef", SPACED],
+    ["condensed", "abcdefabcdefabcdef", { letterSpacingPx: -1 }],
+    ["with a ligature", "office", { ...SPACED, fontFamily: "Calibri" }],
+    ["with accents written apart", "e\u0301e\u0301e\u0301", SPACED],
+  ])("draws %s text as wide as it was laid out", async (_, text, style) => {
+    expect(Math.abs(await gap([run(text, style), run("x", { bold: true })]))).toBeLessThan(1);
+  });
+
+  it("can still be read, without spaces between the letters", async () => {
+    expect(await read(para([run("office fit", SPACED), run(" end")]))).toEqual(["office fit end"]);
+  });
+
+  it("keeps vowel marks with their letters", async () => {
+    const [line] = await read(rtl([run("שָׁלוֹם", SPACED)]));
+    expect(line!.replace(/\p{M}/gu, "")).toBe("םולש");
+  });
+
+  it("keeps Arabic letters joined: the text is stretched, not spaced", async () => {
+    const plain = piecesOf((await renderPdf(docOf([rtl([run(ARABIC)])]))).bytes);
+    const spaced = piecesOf((await renderPdf(docOf([rtl([run(ARABIC, SPACED)])]))).bytes);
+    expect(spaced.map((p) => p.text).join("")).toBe(plain.map((p) => p.text).join(""));
   });
 });

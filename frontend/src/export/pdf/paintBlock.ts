@@ -11,6 +11,7 @@ import type { MathBox } from "../../layout/math/mathBox";
 import { isHuge } from "../../media/imageSize";
 import { checkPng } from "./png";
 import { drawnFamily, MATH_FONT_FAMILY } from "../../fonts/clones";
+import { JOINED_SCRIPT } from "../../layout/bidi";
 import {
   cellBorderDash,
   cellBorderWidth,
@@ -110,6 +111,8 @@ export interface PaintCtx {
   destName?: (ref: { blockId?: string; anchor?: string }) => string | undefined;
 }
 
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+const countGraphemes = (text: string): number => [...graphemes.segment(text)].length;
 const RTL_CHAR = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/;
 const LTR_LETTER = /(?![\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc])\p{L}/u;
 /** In pairs: each looks like the other of its pair in text read from the right. */
@@ -120,15 +123,28 @@ const mirrored = (c: string): string => {
 };
 
 /** Draw text on one line. What the face lacks comes from its stand-ins (see segmentByFace), as it was measured.
- *  `level` is the bidi embedding level of a fragment in a line that has been reordered. */
-function drawText(ctx: PaintCtx, text: string, family: string, s: { bold?: boolean; italic?: boolean }, sizePx: number, color: string, x: number, baselineY: number, wordSpacing = 0, level = 0): void {
+ *  `level` is the bidi embedding level of a fragment in a line that has been reordered.
+ *  `spaced` is the letter spacing of the run and the width that the text was laid out with. */
+function drawText(ctx: PaintCtx, text: string, family: string, s: { bold?: boolean; italic?: boolean }, sizePx: number, color: string, x: number, baselineY: number, wordSpacing = 0, level = 0, spaced?: { px: number; width: number }): void {
   // Latin letters in a run marked right-to-left are still read from the left.
   const rtl = (level & 1) === 1 && !LTR_LETTER.test(text);
   const segments = (t: string) => ctx.textSegments?.(t, family, !!s.bold, !!s.italic) ?? [{ text: t, pdfkitName: ctx.font(family, !!s.bold, !!s.italic), widthAt: () => 0 }];
+  // Tc is added after every glyph, and a mark that no letter has ready made is a glyph of its own.
+  // Such text, and joined letters as on screen, is not spaced: its spaces are, and the whole is stretched.
+  if (spaced) text = text.normalize("NFC");
+  const stretched = !!spaced && (JOINED_SCRIPT.test(text) || /\p{M}/u.test(text));
+  const spacing = stretched ? 0 : spaced?.px ?? 0;
+  if (stretched) wordSpacing += spaced!.px;
+  const parts = wordSpacing ? text.match(/[^ ]* |[^ ]+/g)! : [text];
   // pdfkit's own word spacing drops the spaces at the ends and keeps the words in logical order,
   // so the words are placed here, each with the space after it.
-  const segs = (wordSpacing ? text.match(/[^ ]* |[^ ]+/g)! : [text]).flatMap(segments);
+  const segs = parts.flatMap(segments);
   if (rtl) segs.reverse();
+  const spaces = (t: string): number => t.split(" ").length - 1;
+  if (stretched) {
+    const laid = segs.reduce((w, seg) => w + seg.widthAt(sizePx) + spaces(seg.text) * wordSpacing, 0);
+    ctx.doc.save().scale(spaced!.width / (laid || spaced!.width), 1, { origin: [x, baselineY] });
+  }
   for (const seg of segs) {
     // fontkit, which shapes for pdfkit, turns around the glyphs of text in a right-to-left script and
     // of no other, so brackets or spaces on their own are turned here, and so are numbers that are of
@@ -137,9 +153,12 @@ function drawText(ctx: PaintCtx, text: string, family: string, s: { bold?: boole
     let drawn = rtl ? [...seg.text].map(mirrored).join("") : seg.text;
     if (turns !== rtl && !(rtl && /\p{N}/u.test(drawn))) drawn = [...drawn].reverse().join("");
     // Given features, pdfkit lays the text out whole, not word by word in logical order.
-    ctx.doc.font(seg.pdfkitName).fontSize(sizePx).fillColor(color).text(drawn, x, baselineY, { lineBreak: false, baseline: "alphabetic", ...(turns ? { features: [] } : {}) });
-    x += seg.widthAt(sizePx) + (seg.text.split(" ").length - 1) * wordSpacing;
+    // A ligature would get one spacing where its letters were given one each.
+    const features = spacing ? { features: { liga: false, clig: false, dlig: false }, characterSpacing: spacing } : turns ? { features: [] } : {};
+    ctx.doc.font(seg.pdfkitName).fontSize(sizePx).fillColor(color).text(drawn, x, baselineY, { lineBreak: false, baseline: "alphabetic", ...(features as { characterSpacing?: number }) });
+    x += seg.widthAt(sizePx) + spaces(seg.text) * wordSpacing + (spacing && spacing * countGraphemes(seg.text));
   }
+  if (stretched) ctx.doc.restore();
 }
 
 const firstFamily = (stack: string): string => (stack.split(",")[0] ?? "sans-serif").trim();
@@ -435,9 +454,10 @@ function paintLine(ctx: PaintCtx, block: PlacedBlock, line: LineBox, baselineY: 
     // Character width scaling (w:w): the fragment box already reserves the scaled
     // advance, so stretch the glyphs horizontally about the fragment's left edge.
     const wScale = widthScale(s);
+    const spaced = s.letterSpacingPx ? { px: s.letterSpacingPx, width: frag.width / wScale } : undefined;
 
     if (wScale !== 1) doc.save().scale(wScale, 1, { origin: [x, baselineY + vShift] });
-    drawText(ctx, frag.text, drawnFamily(s), s, sizePx, rp.color, x, baselineY + vShift, frag.wordSpacingPx ?? 0, frag.level);
+    drawText(ctx, frag.text, drawnFamily(s), s, sizePx, rp.color, x, baselineY + vShift, frag.wordSpacingPx ?? 0, frag.level, spaced);
     if (wScale !== 1) doc.restore();
 
     const th = decorationThickness(s.fontSizePx);
