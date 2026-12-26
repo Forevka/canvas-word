@@ -4,6 +4,7 @@
 
 import { collectBlockIds, colorForId, deletedBlocks, revisionWith, rowTakenFrom, sliceRuns, textOfRuns, toShownOffset, withDeleted, type Block, type CharStyle, type Document, type Paragraph, type ParaStyle, type ReviewLayer, type Run, type Suggestion, type TableBlock, type TableCell, type TableRow } from "@cw/shared";
 import type { Arrange } from "../layout/engine";
+import { rowPutBy } from "./decorate";
 import type { InlineFragment, LayoutTree, LineBox, PlacedBlock, PlacedTableCell, PlacedTableRow, Struck } from "../layout/layoutTree";
 
 /** Something to show after a block: one that is deleted, or the second of two joined paragraphs. */
@@ -155,6 +156,17 @@ function groupsOf(doc: Document, all: readonly Suggestion[]): { which: Suggestio
   return [...groups.values()].map((g) => ({ which: g.which, blocks: [...g.at].sort((a, b) => a - b).map((i) => doc.blocks[i]!) }));
 }
 
+/** The paragraphs that a suggestion has put into the text, and those in its tables and rows. */
+function newBlocks({ structural }: Suggestion): string[] {
+  const op = structural?.op;
+  if (op?.type === "splitParagraph") return [op.newBlockId];
+  const ids = new Set<string>();
+  if (op?.type === "insertBlock") collectBlockIds([op.block], ids);
+  const row = op && rowPutBy(op);
+  for (const c of row?.cells ?? []) collectBlockIds(c.blocks, ids);
+  return [...ids];
+}
+
 /** The rest of a paragraph after a place where it was joined, from an offset in its text as shown. */
 interface Part {
   id: string;
@@ -244,6 +256,7 @@ export function createDeletedView(): DeletedView {
       const deleted = new Map<string, Struck>();
       const struckBy = (s: Suggestion): Struck => ({ id: s.id, color: colorForId(s.author.id) });
       const parts = new Map<string, Part>();
+      const added = new Set(review.suggestions.flatMap(newBlocks));
 
       return ({ doc, ranges, entries }) => {
         /** A paragraph as the ones that it was joined of, with what was deleted between them. */
@@ -296,7 +309,7 @@ export function createDeletedView(): DeletedView {
           });
           return out;
         };
-        return { doc: { ...doc, blocks: arranged(doc.blocks) }, uncounted: (id) => id.startsWith("~"), place: (tree) => place(tree, deleted, parts, new Map([...plan.rows].map(([id, rows]) => [id, rows.map((r) => r.s && struckBy(r.s))]))) };
+        return { doc: { ...doc, blocks: arranged(doc.blocks) }, isGone: (id) => id.startsWith("~"), isNew: (id) => added.has(id), place: (tree) => place(tree, deleted, parts, new Map([...plan.rows].map(([id, rows]) => [id, rows.map((r) => r.s && struckBy(r.s))]))) };
       };
     },
   };
@@ -359,6 +372,7 @@ function place(tree: LayoutTree, deleted: ReadonlyMap<string, Struck>, parts: Re
         if (isNext && before) before.chunk.joined = part.s;
         b.blockId = id;
         b.lines = b.lines.map((l) => lineFrom(l, part.from));
+        if (b.marker) b.marker = { ...b.marker, struck: part.s.color }; // the two are one item
         b.firstLineIndex = before?.lines ?? b.firstLineIndex;
       }
       last.set(id, { chunk: b, lines: b.firstLineIndex + b.lines.length, part: name });

@@ -377,7 +377,8 @@ struck through where they were, so that nothing moves when they are deleted (`re
   suggestion) read `page.struck`.
 - `getLayoutTree()` is what is on the screen. `getDocumentPages()` is the layout without deleted blocks, for page
   numbers in a table of contents, in exports and in Organize pages.
-- A deleted list item has no number, and a deleted column isn't shown.
+- A deleted list item has the number it had before the suggestions, struck through, as in Word, and those
+  after it are numbered as if it were gone. A deleted column isn't shown.
 
 ### 5.4 Sync — a second, independent channel
 Core ops sync via `SyncClient` (Jupiter/ShareDB). ReviewOps ride a parallel

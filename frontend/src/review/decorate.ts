@@ -4,7 +4,7 @@
 // geometry.selectionRects (the same range→rects helper selection/search use), so
 // it never measures text and never triggers relayout — a pure repaint feed.
 
-import { colorForId, rangesOf, type ReviewLayer, type Suggestion } from "@cw/shared";
+import { colorForId, rangesOf, type Op, type ReviewLayer, type Suggestion, type TableRow } from "@cw/shared";
 import type { LayoutTree, PlacedTableCell } from "../layout/layoutTree";
 import { caretRect, placedHeight, selectionRects, type GeoScope, type Rect } from "../layout/geometry";
 import type { ReviewDecoBox, ReviewDecorations, ReviewPin } from "../paint/renderer";
@@ -16,9 +16,11 @@ const collapsed = (a: { blockId: string; offset: number }, b: { blockId: string;
 function newCells({ structural }: Suggestion): string[] {
   const op = structural?.op;
   if (op?.type === "insertBlock") return op.block.kind === "table" ? [op.block.id] : [];
-  const row = op?.type === "insertTableRow" ? op.row : op?.type === "setTableStructure" && op.change?.row?.back ? op.rows[op.change.row.index] : undefined;
-  return row?.cells.flatMap((c) => c.blocks.map((b) => b.id)) ?? [];
+  return (op && rowPutBy(op))?.cells.flatMap((c) => c.blocks.map((b) => b.id)) ?? [];
 }
+
+export const rowPutBy = (op: Op): TableRow | undefined =>
+  op.type === "insertTableRow" ? op.row : op.type === "setTableStructure" && op.change?.row?.back ? op.rows[op.change.row.index] : undefined;
 
 export function decorate(review: ReviewLayer, tree: LayoutTree, scope?: GeoScope): ReviewDecorations {
   const comments: ReviewDecoBox[] = [];

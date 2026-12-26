@@ -6,7 +6,7 @@ import {
   acceptSuggestion, colorForId, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, rejectSuggestion, textOfRuns,
   type Block, type Document, type Paragraph, type ParaStyle, type TableBlock,
 } from "@cw/shared";
-import { deleteBackward, deleteTableRowCmd, insertTable, insertTableRowCmd, insertText } from "../editor/commands";
+import { deleteBackward, deleteTableRowCmd, insertTable, insertTableRowCmd, insertText, splitParagraph } from "../editor/commands";
 import { createLayoutEngine } from "../layout/engine";
 import { caretRect, hitTest, hitTestCell, hitTestRowBoundary, lineEdges, positionOnAdjacentLine, selectionRects, struckAt } from "../layout/geometry";
 import type { LayoutTree, PlacedBlock } from "../layout/layoutTree";
@@ -140,6 +140,20 @@ describe("what suggestions have deleted", () => {
     const live = s.tree.pages[0]!.blocks.filter((b) => b.marker).map((b) => b.marker!.text);
     const without = s.engine.layout(s.doc).pages[0]!.blocks.map((b) => b.marker?.text);
     expect(live.at(-1)).toBe(without.at(-1));
+  });
+
+  it("has the number it had in a list, as in Word", () => {
+    const list = (id: string): Paragraph => p(id, id, { list: { listId: "l", level: 0 } });
+    const names = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven"];
+    const s = new Shown(docOf(names.map(list), { lists: { l: { id: "l", levels: [{ format: "decimal", text: "%1.", start: 1, indentLeftPx: 24, hangingPx: 24 }] } } as never }));
+    const remove = (id: string): void => void s.run(() => ({ ops: [{ type: "removeBlock", blockId: id }], selectionAfter: null, origin: "command" }));
+    s.select(["three", 5]).run(splitParagraph());
+    s.run(insertText("new"));
+    for (const id of ["two", "four", "five", "ten"]) remove(id);
+    s.join("seven");
+    const shown = s.tree.pages.flatMap((page) => [...page.blocks, ...(page.struck ?? [])].sort((a, b) => a.y - b.y)).map((b) => `${b.struck || b.marker!.struck ? "-" : ""}${b.marker!.text} ${linesOf(b)}`);
+    expect(shown).toEqual(["1. one", "-2. two", "2. three", "3. new", "-4. four", "-5. five", "4. six", "5. seven", "-8. eight", "6. nine", "-10. ten", "7. eleven"]);
+    expect(s.engine.layout(s.doc).pages.flatMap((page) => page.blocks).map((b) => b.marker!.text)).toEqual(["1.", "2.", "3.", "4.", "5.", "6.", "7."]);
   });
 
   it("isn't found by the caret, a selection, or anything that reads the pages", () => {
