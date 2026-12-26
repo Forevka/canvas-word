@@ -238,9 +238,9 @@ export type IRInline =
    *  w:hyperlink backfill tags on (linkRelId/linkAnchor) so a linked equation
    *  keeps its hyperlink. */
   | { kind: "mathInline"; root: MathRow; props?: IRRunProps; fieldId?: string }
-  /** w:br / w:cr — soft line break (model has none; mapToModel splits the
-   *  paragraph). page=true for w:br w:type="page" (→ pageBreakBefore on the
-   *  follower); column=true for w:br w:type="column" (→ columnBreakBefore). */
+  /** page=true for w:br w:type="page" (→ pageBreakBefore on the follower);
+   *  column=true for w:br w:type="column" (→ columnBreakBefore). A line break is "\v" in
+   *  the text of its run. */
   | { kind: "break"; page?: boolean; column?: boolean; fieldId?: string }
   /** A drawing that is only carried: a chart, SmartArt. */
   | { kind: "object"; label: string; xml: string; alt?: string; widthEmu: number; heightEmu: number; fieldId?: string }

@@ -178,6 +178,9 @@ export interface PreparedSegment {
   runs: Run[];
   /** Global UTF-16 offset of the segment start within the paragraph text. */
   startOffset: number;
+  /** The look of the line break that ends the segment, or of the last text: how high the line
+   *  is when it is empty. */
+  endStyle?: CharStyle | undefined;
   /** By run: whether it goes on in the word before it, so that no line may end between the two.
    *  Absent when no word is made of several runs. */
   joined?: boolean[];
@@ -189,8 +192,8 @@ interface Entry {
 }
 
 /** Split runs at "\v" into per-segment run lists with global start offsets. */
-export function segmentRuns(runs: Run[]): { runs: Run[]; startOffset: number }[] {
-  const segs: { runs: Run[]; startOffset: number }[] = [];
+export function segmentRuns(runs: Run[]): Pick<PreparedSegment, "runs" | "startOffset" | "endStyle">[] {
+  const segs: ReturnType<typeof segmentRuns> = [];
   let cur: Run[] = [];
   let segStart = 0;
   let pos = 0;
@@ -202,7 +205,7 @@ export function segmentRuns(runs: Run[]): { runs: Run[]; startOffset: number }[]
       const piece = r.text.slice(local, idx);
       if (piece.length > 0) cur.push({ text: piece, style: r.style });
       pos += idx - local;
-      segs.push({ runs: cur, startOffset: segStart });
+      segs.push({ runs: cur, startOffset: segStart, endStyle: r.style });
       pos += 1; // the \v itself occupies one offset
       segStart = pos;
       cur = [];
@@ -212,7 +215,7 @@ export function segmentRuns(runs: Run[]): { runs: Run[]; startOffset: number }[]
     if (rest.length > 0) cur.push({ text: rest, style: r.style });
     pos += rest.length;
   }
-  segs.push({ runs: cur, startOffset: segStart });
+  segs.push({ runs: cur, startOffset: segStart, endStyle: runs.at(-1)?.style });
   return segs;
 }
 
@@ -408,7 +411,7 @@ export class PrepareCache {
     const segments: PreparedSegment[] = segmentRuns(p.runs).map((seg) => {
       // Script-split for CJK fallback BEFORE prepare so item indices, fragment
       // styles, and offsets all derive from the same (split) run list.
-      return { ...prepareRunSegment(seg.runs), startOffset: seg.startOffset };
+      return { ...seg, ...prepareRunSegment(seg.runs) };
     });
     this.map.set(p.id, { revision: p.revision, segments });
     return segments;

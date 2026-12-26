@@ -424,8 +424,7 @@ function lineBoxHeight(style: ParaStyle, fontSizePx: number, natural: number): n
 }
 
 /** Default line metrics for a fragment-less line (empty paragraph / segment). */
-function emptyLineMetrics(p: Paragraph): { height: number; ascent: number } {
-  const style = p.runs[0]?.style;
+function emptyLineMetrics(p: Paragraph, style: CharStyle | undefined): { height: number; ascent: number } {
   const fontSize = style?.fontSizePx ?? 16;
   const m = style ? fontMetrics(charStyleToFont(style)) : { ascent: fontSize * 0.8, descent: fontSize * 0.2 };
   const natural = m.ascent + m.descent;
@@ -988,7 +987,7 @@ function paragraphLines(p: Paragraph, contentWidth: number, cache: PrepareCache)
     if (!produced) {
       // Empty segment ("\v" at paragraph end, or "\v\v"): a blank line the
       // caret can land on — its offset is the segment start.
-      const m = emptyLineMetrics(p);
+      const m = emptyLineMetrics(p, seg.endStyle);
       raw.push({
         frags: [],
         width: 0,
@@ -2210,7 +2209,7 @@ function layoutDocument(
       }
 
       if (!produced) {
-        const m = emptyLineMetrics(p);
+        const m = emptyLineMetrics(p, seg.endStyle);
         if (y + m.height > bottomY() && colHasContent()) {
           decorateFloat();
           newPage();

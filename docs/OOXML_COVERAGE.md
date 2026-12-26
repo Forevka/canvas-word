@@ -80,8 +80,8 @@ w:rPr
 w:r
 ├─ w:t (text) ............................. ✅
 ├─ w:tab .................................. ✅ laid out at w:tabs stops
-├─ w:br (@w:type) ......................... ✅ page/column → break; textWrapping → paragraph split
-├─ w:cr ................................... ✅ (line break)
+├─ w:br (@w:type) ......................... ✅ page/column → break; line break → "\v" in the text; @w:clear dropped
+├─ w:cr ................................... ✅ line break, written as w:br
 ├─ w:sym (symbol glyph) ................... ✅ symbol {font,char}; font set so it paints
 ├─ w:drawing (inline/anchor image) ........ ✅ see Drawing section
 ├─ w:fldChar / w:instrText ................ ✅ complex fields — see Fields
@@ -94,6 +94,10 @@ w:r
 ├─ w:object (OLE) ......................... 🚫 out of scope
 └─ w:pict (legacy VML) ..................... ✅ picture (v:imagedata) + drawn shape/text box → ShapeBlock (import-only; #218)
 ```
+
+Line breaks differ from Word in two ways. In justified text Word stretches the line before one, unless the file has
+`w:doNotExpandShiftReturn`; here it stays as it is, always. And a cross-reference to a heading with one has a space there,
+until Word updates the field: then it has the break. Tables of contents have a space in both.
 
 ---
 
@@ -476,8 +480,8 @@ w:footnotePr / w:endnotePr (numFmt/start/restart/pos) ❌
 
 ```
 w:bookmarkStart / w:bookmarkEnd ......... ✅ block + inline (offsets); _GoBack/_Toc filtered
-w:ins / w:del (text) .................... ✅ suggestions with author and date, both ways ¹
-w:ins / w:del (paragraph mark, line break) ✅ structural suggestions ¹
+w:ins / w:del (text, line break) ........ ✅ suggestions with author and date, both ways ¹
+w:ins / w:del (paragraph mark) .......... ✅ structural suggestions ¹
 w:ins / w:del (table row, whole table) .. ✅ structural suggestions ¹
 w:rPrChange (run formatting) ............ ✅ format suggestions ¹
 w:moveFrom / w:moveTo ................... ⚠️ a deletion and an insertion; the link between them is lost ¹ (written by Compare)

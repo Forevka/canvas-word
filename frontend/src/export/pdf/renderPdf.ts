@@ -290,7 +290,7 @@ function addOutline(
     if (!p) continue;
     while (stack.length > 0 && stack[stack.length - 1]!.level >= level) stack.pop();
     const parent = stack.length > 0 ? stack[stack.length - 1]!.item : pdf.outline;
-    const title = textOfRuns(block.runs).trim() || "(untitled)";
+    const title = textOfRuns(block.runs).replace(/\v/g, " ").trim() || "(untitled)";
     const opts: OutlineItemOptions = { pageNumber: before + p.pageIndex, top: p.y * PT, fit: false, expanded: true };
     const item = parent.addItem(title, opts);
     stack.push({ level, item });

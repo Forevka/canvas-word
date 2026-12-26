@@ -151,7 +151,7 @@ export function buildCaptionList(doc: Document, tocId: string, instruction: stri
 }
 
 /** What follows the number and its separator. */
-const captionTail = (c: CaptionInfo): string => textOfRuns(c.paragraph.runs).slice(c.numberEnd).replace(/^[\s:.\-–—]+/, "").trimEnd();
+const captionTail = (c: CaptionInfo): string => textOfRuns(c.paragraph.runs).slice(c.numberEnd).replace(/^[\s:.\-–—]+/, "").replace(/\v/g, " ").trimEnd();
 
 const entryChar = (doc: Document): Partial<Run["style"]> => {
   const sheet = doc.stylesheet;
@@ -188,7 +188,7 @@ export function referenceTargets(doc: Document): ReferenceTarget[] {
   const markers = listMarkers(doc);
   const captions = new Map(captionsOf(doc).map((c) => [c.paragraph.id, c]));
   const now = new Map(bodyParagraphs(resolveReferences(doc).doc).map((p) => [p.id, textOfRuns(p.runs).replace(/[\t\v]+/g, " ").trim()]));
-  const noteText = (paras: Paragraph[] | undefined): string => (paras ?? []).map((p) => textOfRuns(p.runs)).join(" ").trim();
+  const noteText = (paras: Paragraph[] | undefined): string => (paras ?? []).map((p) => textOfRuns(p.runs)).join(" ").replace(/\v/g, " ").trim();
   const nameOf = styleNames(doc);
   for (const p of bodyParagraphs(doc)) {
     if (p.style.tocEntry) continue;
