@@ -144,12 +144,19 @@ export function joinedBreakOps(doc: Document, first: number, last: number): Op[]
   return [...(endsSection(a) ? [setBreak(a.id, undefined)] : []), ...(start ? setStartOps(doc, last, start) : [])];
 }
 
-/** The paragraph at `index` was split in two: the break belongs to the second half. */
-export const splitBreakOps = (b: Block | undefined): Op[] => (endsSection(b) ? [setBreak(b.id, undefined)] : []);
+const startsPage = (b: Paragraph): boolean => !!(b.style.pageBreakBefore || b.style.columnBreakBefore);
 
-/** For the op that splits `b`: only the first half starts the page or column. */
+/** `b` was split in two: the break belongs to the second half, the block `second`. */
+export function splitBreakOps(b: Block | undefined, second?: string): Op[] {
+  if (!endsSection(b)) return [];
+  const start: Op[] = second && startsPage(b) ? [{ type: "setParaStyle", blockId: second, patch: {}, unset: ["pageBreakBefore", "pageBreakOnly", "columnBreakBefore"] }] : [];
+  return [setBreak(b.id, undefined), ...start];
+}
+
+/** For the op that splits `b`: only the first half starts the page or column. Not where a section
+ *  ends: `newStyle` would undo what somebody else changes in its page setup meanwhile. */
 export function secondHalf(b: Block | undefined): { newStyle?: ParaStyle } {
-  if (b?.kind !== "paragraph" || !(b.style.pageBreakBefore || b.style.columnBreakBefore)) return {};
+  if (b?.kind !== "paragraph" || !startsPage(b) || endsSection(b)) return {};
   const { pageBreakBefore: _, pageBreakOnly: __, columnBreakBefore: ___, ...newStyle } = b.style;
   return { newStyle };
 }
