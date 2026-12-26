@@ -7,8 +7,13 @@ import { applyOp, type Op } from "./model/ops";
 /** Fill in what an op leaves to its context, so it can be transformed later without
  *  the document. `doc` is the document the op is about to be applied to. */
 export function completeOp(doc: Document, op: Op): Op {
-  if (op.type !== "mergeParagraphs" || op.second) return op;
+  const isBreak = op.type === "setParaStyle" && op.patch.sectionBreak && !op.breakChanges;
+  if (!isBreak && (op.type !== "mergeParagraphs" || op.second)) return op;
   try {
+    if (isBreak) {
+      const { inverse } = applyOp(doc, op);
+      return inverse.type === "setParaStyle" && inverse.breakChanges ? { ...op, breakChanges: inverse.breakChanges } : op;
+    }
     const merge = applyOp(doc, op);
     // Its inverse, a split, knows the paragraph; and undoing that names it in full.
     return merge.inverse.type === "splitParagraph" ? applyOp(merge.doc, merge.inverse).inverse : op;

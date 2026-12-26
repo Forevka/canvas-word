@@ -20,6 +20,7 @@ const doc = (): Document =>
       para("q", "efgh"),
       para("r", "ijkl"),
       { kind: "table", id: "t", revision: 0, rows: [0, 1, 2].map((r) => ({ cells: [{ id: `c${r}`, blocks: [para(`cell${r}`, `row${r}`)] }] })) },
+      { ...para("end", "mnop"), style: { ...P, sectionBreak: { type: "nextPage", props: { pageWidthPx: 5, pageNumberStart: 3 } } } },
     ],
     bookmarks: { mine: { start: at("p", 1), end: at("p", 3) }, _Ref1: { start: at("q", 0), end: at("q", 2) }, _Ref2: { start: at("q", 0), end: at("q", 4), whole: true } },
     tocInstruction: "TOC", tocs: { figures: { instruction: "figures" } },
@@ -43,6 +44,10 @@ function ops(who: string): Op[] {
     out.push({ type: "setParaStyle", blockId: b, patch: { align: who === "X" ? "right" : "center", ...(who === "X" ? { lineHeight: 2 } : { spaceAfterPx: 3 }) } });
   }
   out.push({ type: "setParaStyle", blockId: "p", patch: { sectionBreak: { type: "continuous", props: { pageWidthPx: who === "X" ? 1 : 2 } }, align: "right" } });
+  const setup = (props: object, type = "nextPage"): Op => ({ type: "setParaStyle", blockId: "end", patch: { sectionBreak: { type, props } as never } });
+  const wide = who === "X" ? { pageWidthPx: 9, pageNumberStart: 3, columns: null } : { pageWidthPx: 8, pageNumberStart: 3, headerDistancePx: 4 };
+  out.push(setup(wide), setup({ pageWidthPx: 5 }, who === "X" ? "continuous" : "oddPage"), { type: "setParaStyle", blockId: "end", patch: { sectionBreak: undefined } });
+  out.push({ type: "splitParagraph", at: at("end", 2), newBlockId: `${who}-end` }, { type: "removeBlock", blockId: "end" });
   out.push({ type: "setWatermark", watermark: { kind: "text", text: who, fontFamily: "G", color: "#c0c0c0" } });
   for (const index of [0, 1, 2]) {
     out.push({ type: "insertBlock", index, block: para(`${who}-b${index}`, who) });
@@ -58,7 +63,8 @@ function ops(who: string): Op[] {
     out.push({ type: "setTocInstruction", instruction }, { type: "setWordGoal", words: instruction === null ? null : who.charCodeAt(0) });
     for (const tocId of ["figures", "new"]) out.push({ type: "setTocList", tocId, instruction });
   }
-  return out.map((op) => completeOp(doc(), op));
+  // Editors from before 0.14 don't say what they change in a section.
+  return [...out.map((op) => completeOp(doc(), op)), setup(wide)];
 }
 
 /** Adjacent runs that look the same are the same text; where the seam is, is not content. */
@@ -66,7 +72,7 @@ const show = (blocks: Block[]): string =>
   blocks
     .map((b) =>
       b.kind === "paragraph"
-        ? `${b.id}[${b.style.align},${b.style.lineHeight},${b.style.spaceAfterPx}${b.style.sectionBreak ? ` §${b.style.sectionBreak.props.pageWidthPx}` : ""}]"${[...b.runs].map((r) => (r.style.color === "#000" ? r.text : `<${r.style.color}:${r.text}>`)).join("")}"`
+        ? `${b.id}[${b.style.align},${b.style.lineHeight},${b.style.spaceAfterPx}${b.style.sectionBreak ? ` §${b.style.sectionBreak.type}${JSON.stringify(Object.entries(b.style.sectionBreak.props).sort())}` : ""}]"${[...b.runs].map((r) => (r.style.color === "#000" ? r.text : `<${r.style.color}:${r.text}>`)).join("")}"`
         : `${b.id}{${(b as TableBlock).rows.map((r) => `${JSON.stringify(r.props ?? null)}${r.cells.map((c) => show(c.blocks)).join("|")}`).join(" / ")}}`,
     )
     .join(" ");
@@ -147,7 +153,7 @@ describe("merge", () => {
     const merge = completeOp(nested(), { type: "mergeParagraphs", firstBlockId: "p" });
     const between = applyOps(nested(), [{ type: "insertBlock", index: 1, block: para("new", "N") }, { type: "insertBlock", index: 2, block: para("new2", "N") }]);
     const done = applyOp(between, merge);
-    expect(done.doc.blocks.map((b) => b.id)).toEqual(["p", "new", "new2", "r", "t"]);
+    expect(done.doc.blocks.map((b) => b.id)).toEqual(["p", "new", "new2", "r", "t", "end"]);
     const back = applyOp(done.doc, done.inverse).doc;
     const plain = (d: Document): unknown => JSON.parse(JSON.stringify(d, (k, v: unknown) => (k === "revision" ? undefined : v)));
     expect(plain(back)).toEqual(plain(between));

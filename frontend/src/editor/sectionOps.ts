@@ -60,7 +60,7 @@ export function sectionGeometryAt(doc: Document, fromIndex: number): SectionGeom
 }
 
 /** `own` (the section's headers and footers stay) with its page setup replaced. */
-function patchFrom(geometry: SectionGeometry, own: SectionPatch = {}): SectionPatch {
+function patchFrom(doc: Document, geometry: SectionGeometry, own: SectionPatch = {}): SectionPatch {
   const props: SectionPatch = {
     ...own,
     pageWidthPx: geometry.pageWidthPx,
@@ -79,6 +79,7 @@ function patchFrom(geometry: SectionGeometry, own: SectionPatch = {}): SectionPa
   if (geometry.pageColorHex !== null) props.pageColorHex = geometry.pageColorHex;
   else delete props.pageColorHex;
   if (geometry.pageBorders !== null) props.pageBorders = geometry.pageBorders;
+  else if (doc.section.pageBorders) props.pageBorders = { offsetFrom: "page" }; // none, and not those of the last section
   else delete props.pageBorders;
   if (geometry.lineNumbering !== null) props.lineNumbering = geometry.lineNumbering;
   else delete props.lineNumbering;
@@ -90,12 +91,17 @@ const setBreak = (blockId: string, sectionBreak: Paragraph["style"]["sectionBrea
 /** Give the section of block `from` this page setup. */
 export function setGeometryOps(doc: Document, from: number, geometry: SectionGeometry): Op[] {
   const end = doc.blocks[sectionEnd(doc, from)];
+  const same = (a: unknown, b: unknown): boolean => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
   if (endsSection(end)) {
-    return [setBreak(end.id, { type: geometry.breakType ?? "nextPage", props: patchFrom(geometry, end.style.sectionBreak.props) })];
+    const own = end.style.sectionBreak.props;
+    // What stays as it is isn't written, for it would undo what somebody else does there.
+    const now = sectionGeometryAt(doc, from);
+    const stays = (k: string): boolean => k in now && same(now[k as keyof SectionGeometry], geometry[k as keyof SectionGeometry]);
+    const props = Object.fromEntries([...Object.entries(own).filter(([k]) => stays(k) || !(k in now)), ...Object.entries(patchFrom(doc, geometry, own)).filter(([k]) => k in now && !stays(k))]);
+    return [setBreak(end.id, { type: geometry.breakType ?? "nextPage", props })];
   }
   // Sections that leave size, margins or columns to the document's keep what they have now.
   const s = doc.section;
-  const same = (a: unknown, b: unknown): boolean => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
   const held: SectionPatch = {};
   if (geometry.pageWidthPx !== s.pageWidthPx) held.pageWidthPx = s.pageWidthPx;
   if (geometry.pageHeightPx !== s.pageHeightPx) held.pageHeightPx = s.pageHeightPx;
@@ -155,7 +161,7 @@ function freshCopy<T extends Block>(blocks: T[]): T[] {
 /** What to record at a new break inside the section of block `from`, for the part above it. */
 function upperPart(doc: Document, from: number, geometry = sectionGeometryAt(doc, from)): NonNullable<Paragraph["style"]["sectionBreak"]> {
   const end = doc.blocks[sectionEnd(doc, from)];
-  const props = patchFrom(geometry);
+  const props = patchFrom(doc, geometry);
   if (endsSection(end)) {
     for (const key of BAND_CONTAINERS) {
       const band = end.style.sectionBreak.props[key];

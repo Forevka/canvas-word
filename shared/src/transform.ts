@@ -12,6 +12,7 @@
 //   text in a paragraph       follows offsets, splits and merges
 //   setRuns (restyling)       replays concurrent typing onto the runs it writes
 //   rows, columns, blocks     indexes shift past concurrent inserts and removals
+//   the setup of a section    each property for itself
 //   everything else           the later write to the same thing wins
 //
 // An op whose target is gone becomes [] where that is known here, and otherwise
@@ -23,7 +24,7 @@
 // the same document (transform.fuzz.test.ts): sequences are transformed pair by pair,
 // so an inconsistent pair would misplace every edit after it.
 
-import type { Document, Paragraph, Run } from "./model/document";
+import type { Document, Paragraph, ParaStyle, Run } from "./model/document";
 import { applyOp, sliceRuns, type MergedParagraph, type Op } from "./model/ops";
 import type { DocPosition } from "./model/position";
 import { isHiddenBookmark } from "./captions";
@@ -176,7 +177,18 @@ function transformSplit(a: OpOf<"splitParagraph">, b: Op, side: Side): Op[] {
   return [{ ...a, at }];
 }
 
-function transformParaStyle(a: OpOf<"setParaStyle">, b: Op, side: Side): Op[] {
+type ParaStyleOp = OpOf<"setParaStyle">;
+const setsBreak = (op: ParaStyleOp): boolean => "sectionBreak" in op.patch || op.unset?.includes("sectionBreak") === true;
+
+/** The record of `under` with what `over` changes in it. */
+function mergedBreak(under: ParaStyleOp, over: ParaStyleOp): NonNullable<ParaStyle["sectionBreak"]> {
+  const [u, o] = [under.patch.sectionBreak!, over.patch.sectionBreak!];
+  const changed = (k: string): boolean => over.breakChanges!.includes(k);
+  const props = [...Object.entries(u.props ?? {}).filter(([k]) => !changed(k)), ...Object.entries(o.props ?? {}).filter(([k]) => changed(k))];
+  return { type: changed("type") ? o.type : u.type, props: Object.fromEntries(props) };
+}
+
+function transformParaStyle(a: ParaStyleOp, b: Op, side: Side): Op[] {
   if (b.type === "removeBlock" && b.blockId === a.blockId) return [];
   if (b.type === "mergeParagraphs" && b.second?.blockId === a.blockId) return []; // the first one's style stays
   // Both halves were the paragraph being styled, unless the split chose a style.
@@ -185,8 +197,19 @@ function transformParaStyle(a: OpOf<"setParaStyle">, b: Op, side: Side): Op[] {
     const head: Op = sectionBreak ? { ...a, patch, unset: [...(a.unset ?? []), "sectionBreak"] } : a;
     return [head, { ...a, blockId: b.newBlockId }];
   }
-  if (b.type === "setParaStyle" && b.blockId === a.blockId && side === "left") {
-    const taken = new Set<string>([...Object.keys(b.patch), ...(b.unset ?? [])]);
+  if (b.type === "setParaStyle" && b.blockId === a.blockId) {
+    const taken = new Set<string>(side === "left" ? [...Object.keys(b.patch), ...(b.unset ?? [])] : []);
+    if (setsBreak(a) && setsBreak(b)) {
+      const [mine, theirs] = [a.patch.sectionBreak, b.patch.sectionBreak];
+      const [under, over] = side === "right" ? [b, a] : [a, b];
+      if (mine && theirs && over.breakChanges) {
+        const breakChanges = side === "right" ? a.breakChanges : a.breakChanges?.filter((k) => !b.breakChanges!.includes(k));
+        a = { ...a, patch: { ...a.patch, sectionBreak: mergedBreak(under, over) }, ...(breakChanges ? { breakChanges } : {}) };
+        if (breakChanges?.length !== 0) taken.delete("sectionBreak");
+      } else if (mine && !theirs && a.breakChanges) taken.add("sectionBreak"); // the section is gone
+      else if (theirs && !mine && b.breakChanges) taken.delete("sectionBreak");
+    }
+    if (taken.size === 0) return [a];
     const patch = Object.fromEntries(Object.entries(a.patch).filter(([k]) => !taken.has(k)));
     const unset = a.unset?.filter((k) => !taken.has(k));
     if (Object.keys(patch).length === 0 && !unset?.length) return [];

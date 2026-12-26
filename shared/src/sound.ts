@@ -466,7 +466,7 @@ const ops: { [T in Op["type"]]: Rule<O<T>> } = {
   insertRuns: shape<O<"insertRuns">>({ type: word, at: position, runs }, { type: missing, at: missing, runs: missing }),
   deleteRange: shape<O<"deleteRange">>({ type: word, blockId: text, start: number, end: number }, { ...place, start: open, end: open }),
   setRuns: shape<O<"setRuns">>({ type: word, blockId: text, runs, range: shape<{ start: number; end: number }>({ start: number, end: number }, { start: open, end: open }) }, { ...place, runs: missing }),
-  setParaStyle: shape<O<"setParaStyle">>({ type: word, blockId: text, patch: paraPatch, unset: list(word) as Rule<NonNullable<O<"setParaStyle">["unset"]>> }, { ...place, patch: missing }),
+  setParaStyle: shape<O<"setParaStyle">>({ type: word, blockId: text, patch: paraPatch, unset: list(word) as Rule<NonNullable<O<"setParaStyle">["unset"]>>, breakChanges: orBroken(list(text)) }, { ...place, patch: missing }),
   splitParagraph: shape<O<"splitParagraph">>({ type: word, at: position, newBlockId: text, newStyle: paraStyle, newSdtPath: path, tailAfter: text }, { type: missing, at: missing, newBlockId: missing }),
   mergeParagraphs: shape<O<"mergeParagraphs">>(
     {

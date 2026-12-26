@@ -31,6 +31,11 @@ cell: older editors could change nothing in the document after it. It accepts ot
 content, such as a style without a font, because an editor copies that from the document, and
 types of operations that it doesn't know.
 
+A `setParaStyle` with the record of a section (`sectionBreak`) names in `breakChanges` which
+properties of it the edit changes. The server uses that to keep what somebody else changed in
+the same section meanwhile. What it stores is the whole record, so a version that doesn't know
+the field gets the same document. Without the field, the later record replaces the earlier one.
+
 Comments and suggestions are a separate layer with its own list of operations. Each says
 which version its positions refer to (`dependsOnSeq`). If that is an old one, the server moves
 them to a newer one before it stores the operation, or refuses it with 409 if their text is gone.

@@ -121,8 +121,11 @@ export type Op =
    *  what a restyle becomes when its paragraph has meanwhile been merged. */
   | { type: "setRuns"; blockId: string; runs: Run[]; range?: { start: number; end: number } }
   /** `unset` names fields to clear. A patch value of `undefined` clears too, but
-   *  JSON drops it; wireOps() moves those here before an op leaves the process. */
-  | { type: "setParaStyle"; blockId: string; patch: Partial<ParaStyle>; unset?: (keyof ParaStyle)[] }
+   *  JSON drops it; wireOps() moves those here before an op leaves the process.
+   *  `breakChanges` names what changes in the record of a section that ends here, for when
+   *  somebody else changes it too (transform.ts); applying the op doesn't need it.
+   *  completeOp() fills it in. */
+  | { type: "setParaStyle"; blockId: string; patch: Partial<ParaStyle>; unset?: (keyof ParaStyle)[]; breakChanges?: string[] }
   /** `tailAfter` places the new paragraph after that sibling instead of right after the
    *  first half: undoing a merge puts back a paragraph that was further down. */
   | { type: "splitParagraph"; at: DocPosition; newBlockId: string; newStyle?: ParaStyle; newSdtPath?: string[]; tailAfter?: string }
@@ -668,6 +671,14 @@ function bump(block: Paragraph, runs: Run[]): Paragraph {
   return { ...block, runs, revision: block.revision + 1 };
 }
 
+/** The properties in which two records of a section differ, its `type` among them. */
+function changesOfBreak(a: ParaStyle["sectionBreak"], b: ParaStyle["sectionBreak"]): { breakChanges?: string[] } {
+  if (!a || !b) return {};
+  const [was, now]: Record<string, unknown>[] = [{ ...a.props, type: a.type }, { ...b.props, type: b.type }];
+  const differs = (k: string): boolean => was![k] !== now![k] && JSON.stringify(was![k]) !== JSON.stringify(now![k]);
+  return { breakChanges: [...new Set([...Object.keys(was!), ...Object.keys(now!)])].filter(differs) };
+}
+
 export function applyOp(doc: Document, op: Op): ApplyResult {
   switch (op.type) {
     case "insertText": {
@@ -761,7 +772,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       };
       return {
         doc: replaceParagraphAt(doc, loc, styled),
-        inverse: { type: "setParaStyle", blockId: block.id, patch: oldPatch },
+        inverse: { type: "setParaStyle", blockId: block.id, patch: oldPatch, ...changesOfBreak(block.style.sectionBreak, op.patch.sectionBreak) },
         mapPosition: identity,
         dirtyBlockIds: [block.id],
       };

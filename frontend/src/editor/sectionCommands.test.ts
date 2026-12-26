@@ -1,7 +1,7 @@
 // Section breaks and columns as the user changes them: what is broken where, what Backspace,
 // Delete and Enter do at a break, undo, and two people at once.
 import { describe, expect, it } from "vitest";
-import { applyOps, transformBoth, type Block, type Document, type Paragraph, type SectionPatch, type SectionProps, type TableBlock } from "@cw/shared";
+import { applyOps, completeOp, transformBoth, type Block, type Document, type Op, type Paragraph, type SectionPatch, type SectionProps, type TableBlock } from "@cw/shared";
 import { applyEdit } from "@cw/shared";
 import { applyPageSetup, deleteBackward, deleteForward, insertFragment, insertPageBreak, insertSectionBreak, insertText, pageSetupAt, setColumnsCmd, splitParagraph } from "./commands";
 import type { Command, EditorState } from "./state";
@@ -155,6 +155,17 @@ describe("page setup for part of a document", () => {
     expect(doc.section.marginPx.left).toBe(50);
   });
 
+  it("takes the border off an earlier section when the last one has some", () => {
+    const edge = { style: "single", widthPx: 1, color: "#000000" } as const;
+    const pageBorders = { top: edge, offsetFrom: "page" } as const;
+    const state = stateOf([para("a", "a", { type: "nextPage", props: FULL }), para("b")], at("a"), { pageBorders });
+    const { doc } = run(state, applyPageSetup({ ...pageSetupAt(state), pageBorders: null }));
+    expect(pageSetupAt({ doc, selection: at("a") }).pageBorders).toEqual({ offsetFrom: "page" });
+    expect(pageSetupAt({ doc, selection: at("b") }).pageBorders).toEqual(pageBorders);
+    const again = run({ doc, selection: at("a") }, applyPageSetup({ ...pageSetupAt({ doc, selection: at("a") }), pageBorders }));
+    expect(pageSetupAt({ doc: again.doc, selection: at("a") }).pageBorders).toEqual(pageBorders);
+  });
+
   it("keeps a start that was chosen", () => {
     const state = stateOf([para("a"), para("b")], at("b"));
     expect(show(run(state, applyPageSetup({ ...pageSetupAt(state), breakType: "evenPage" }, "fromHere")).doc)).toBe("a|nextPage,1| b (evenPage,1)");
@@ -232,6 +243,58 @@ describe("two people", () => {
   it("one presses Enter in the paragraph where the other's break goes", () => {
     expect(both(setColumnsCmd("two"), at("b", 0, ["b", 4]), splitParagraph(), at("a", 2))).toBe("al pha|nextPage,1| beta|continuous,2| gamma (continuous,1)");
     expect(both(splitParagraph(), at("b", 2), setColumnsCmd("two"), at("b", 0, ["b", 4]))).toBe("alpha|nextPage,1| be ta|continuous,2| gamma (continuous,1)");
+  });
+
+  describe("at the setup of sections, one of which has its columns from the last", () => {
+    const start: Document = { section: SECTION, blocks: [para("a", "a", { type: "oddPage", props: { ...SECTION, header: [para("h", "own header")] } }), para("b")] };
+    const does = (doc: Document, where: string, cmd: Command): { ops: Op[]; back: Op[]; doc: Document } => {
+      const [ops, back]: [Op[], Op[]] = [[], []];
+      for (const raw of cmd({ doc, selection: at(where) })!.ops) {
+        ops.push(completeOp(doc, raw));
+        const r = applyEdit(doc, raw);
+        back.unshift(r.inverse);
+        doc = r.doc;
+      }
+      return { ops, back, doc };
+    };
+    const setup = (doc: Document, where: string) => pageSetupAt({ doc, selection: at(where) });
+    const landscape: Command = (s) => applyPageSetup({ ...pageSetupAt(s), pageWidthPx: 1056, pageHeightPx: 816 })(s);
+    const columns = setColumnsCmd("two", "section");
+    const inEitherOrder = (x: Op[], y: Op[]): Document => {
+      const [x2, y2] = transformBoth(x, y, "right");
+      const [one, other] = [applyOps(start, [...x, ...y2]), applyOps(start, [...y, ...x2])];
+      expect(setup(one, "a")).toEqual(setup(other, "a"));
+      expect(setup(one, "b")).toEqual(setup(other, "b"));
+      return one;
+    };
+
+    it("columns for the last and landscape for the first are both there", () => {
+      const doc = inEitherOrder(does(start, "b", columns).ops, does(start, "a", landscape).ops);
+      expect(setup(doc, "a")).toMatchObject({ pageWidthPx: 1056, columns: null, breakType: "oddPage" });
+      expect(setup(doc, "b")).toMatchObject({ pageWidthPx: 816, columns: TWO });
+      expect((doc.blocks[0] as Paragraph).style.sectionBreak!.props.header).toHaveLength(1);
+      expect(inEitherOrder(does(start, "a", landscape).ops, does(start, "b", columns).ops)).toEqual(doc);
+    });
+
+    it("columns and landscape for the same one are both there", () => {
+      const doc = inEitherOrder(does(start, "a", columns).ops, does(start, "a", landscape).ops);
+      expect(setup(doc, "a")).toMatchObject({ pageWidthPx: 1056, columns: TWO });
+    });
+
+    it("undoing the columns leaves the landscape that came later", () => {
+      const mine = does(start, "b", columns);
+      const theirs = does(mine.doc, "a", landscape);
+      const [back] = transformBoth(mine.back, theirs.ops, "right");
+      const doc = applyOps(theirs.doc, back);
+      expect(setup(doc, "a")).toMatchObject({ pageWidthPx: 1056, columns: null });
+      expect(setup(doc, "b")).toMatchObject({ pageWidthPx: 816, columns: null });
+    });
+
+    it("a break that the other removes stays removed", () => {
+      const removed = does(start, "b", deleteBackward()).ops;
+      expect(show(inEitherOrder(does(start, "b", columns).ops, removed))).not.toContain("|");
+      expect(show(inEitherOrder(removed, does(start, "b", columns).ops))).not.toContain("|");
+    });
   });
 
   it("both choose columns for the same text", () => {

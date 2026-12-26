@@ -136,6 +136,9 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
   nowhere or text where a number belongs, opens, and can be edited and exported. Before, one such value could keep
   everybody from opening it. The server refuses operations that lack what they need, or that would do this to a document,
   and puts a new document or file right before it stores it.
+- Two people who change different things about the same section, such as its margins and its orientation, both keep their
+  change. Undo leaves alone what somebody else changed there since.
+- The page border can be taken off a section when the last section of the document has one.
 - A file that asks for an impossible number of columns, or for impossible margins or page numbers, no longer stops the
   editor or the export.
 - Column breaks are saved to `.docx`.
