@@ -1,5 +1,5 @@
-// How each style writes a source in the list at the end. One function a style, each from the
-// published guide of that style. In the text it is ./format.
+// How each style writes a source in the list at the end, after the examples that its guide or
+// university libraries publish. One function a style. In the text it is ./format.
 
 import { creators, familyFirst, familyFirstInFull, familyThenInitials, hasNames, inFull, initialsFirst, isPart, list, medical, surname } from "./names";
 import {
@@ -60,15 +60,16 @@ function apa(s: Source, c: EntryContext): RichText {
     return t.length ? rich("(", t, ")") : [];
   };
   let title: RichText;
-  if (part) title = s.title ? [{ text: s.title }] : [];
+  if (part) title = joined(" ", s.title, notes.length ? rich("(", notes, ")") : "");
   else {
     const more =
       s.type === "report" ? inBrackets(labelled("Report No. ", s.number), edition(s.edition, "ed."))
       : s.type === "standard" || s.type === "law" ? inBrackets(s.number)
+      : s.type === "thesis" ? inBrackets(labelled("Publication No. ", s.number))
       : inBrackets(edition(s.edition, "ed."), s.type === "book" || s.type === "other" ? labelled("Vol. ", s.volume) : "");
     title = joined(" ", italic(s.title), notes.length ? rich("(", notes, ")") : "", more, s.type === "thesis" ? `[${joinPlain(", ", s.genre ?? "Doctoral dissertation", s.publisher)}]` : "");
   }
-  const lead = names.length ? rich(by, " ", date, " ", stop(title)) : rich(stop(title), " ", date);
+  const lead = names.length ? rich(by, " ", date, " ", stop(title)) : joined(" ", stop(title), date);
 
   let source: RichText = [];
   if (s.type === "article" || (part && s.type === "conference" && s.volume && !s.publisher)) {
@@ -144,9 +145,10 @@ function chicago(s: Source, c: EntryContext): RichText {
 
   let source: RichText;
   if (s.type === "article") {
-    const volume = joined(" ", s.volume, s.issue ? (s.volume ? `(${s.issue})` : `no. ${s.issue}`) : "");
+    const when = s.month ? ` (${monthName(s.month)})` : "";
+    const volume = s.volume && s.issue ? (when ? `${s.volume}, no. ${s.issue}${when}` : `${s.volume} (${s.issue})`) : s.issue ? `no. ${s.issue}${when}` : (s.volume ?? "");
     const on = !s.volume && !s.issue ? monthDayYear({ ...s, year: s.month ? s.year! : "" }) : "";
-    source = stop(rich(italic(cased(s.containerTitle)), volume.length ? " " : "", volume, on ? `, ${on}` : "", pages || s.number ? `${volume.length ? ": " : ", "}${pages || s.number}` : ""));
+    source = stop(rich(italic(cased(s.containerTitle)), volume ? " " : "", volume, on ? `, ${on}` : "", pages || s.number ? `${!volume ? ", " : s.issue ? ": " : ":"}${pages || s.number}` : ""));
   } else if (isPart(s)) {
     source = sentences(
       s.containerTitle ? joined(", ", rich("In ", italic(cased(s.containerTitle))), edition(s.edition, "ed."), labelled("vol. ", s.volume), people("edited by", s.editor), pages) : "",
@@ -190,7 +192,7 @@ function harvard(s: Source, c: EntryContext): RichText {
   if (s.type === "article") {
     const volume = `${s.volume ?? ""}${s.issue ? `(${s.issue})` : ""}`;
     const on = !volume ? joinPlain(" ", s.month ? String(s.day ?? "") : "", monthName(s.month)) : "";
-    return joined(" ", stop(joined(", ", lead, italic(s.containerTitle), volume, on, pages || s.number)), available);
+    return joined(" ", stop(joined(", ", lead, italic(s.containerTitle), volume, on, pages || labelled("article ", s.number))), available);
   }
   if (contained) return joined(" ", sentences(joined(", ", lead, s.containerTitle ? rich("in ", eds, italic(s.containerTitle)) : ""), edition(s.edition, "edn"), labelled("Vol. ", s.volume), joinPlain(", ", s.publisher, pages)), available);
   const details = sentences(
@@ -234,8 +236,8 @@ function ieee(s: Source, c: EntryContext): RichText {
     return joined(" ", stop(after(joined(", ", where, eds(s.editor), labelled("vol. ", s.volume), s.publisherPlace, s.publisher, date, pages, doi))), online);
   }
   if (s.type === "chapter") {
-    const book = joined(", ", rich("in ", italic(cased(s.containerTitle))), edition(s.edition, "ed."), labelled("vol. ", s.volume), eds(s.editor));
-    return joined(" ", stop(joined(imprint ? " " : ", ", imprint ? stop(after(book)) : after(book), joined(", ", imprint, s.year, pages, doi))), online);
+    const book = after(joined(", ", rich("in ", italic(cased(s.containerTitle))), labelled("vol. ", s.volume), eds(s.editor), edition(s.edition, "ed.")));
+    return joined(" ", stop(joined(imprint ? " " : ", ", imprint ? stop(book) : book, joined(", ", imprint, s.year, pages, doi))), online);
   }
   if (s.type === "thesis") return joined(" ", stop(after(joined(", ", s.genre ?? "Ph.D. dissertation", s.publisher, s.publisherPlace, s.year, doi))), online);
   if (s.type === "report") return joined(" ", stop(after(joined(", ", sameAs(s, s.publisher) ? "" : s.publisher, s.publisherPlace, labelled("Rep. ", s.number), date, doi))), online);
@@ -261,7 +263,7 @@ function vancouver(s: Source): RichText {
     const place = `${s.volume ?? ""}${s.issue ? `(${s.issue})` : ""}`;
     const when = `${yearMonthDay(s)}${cited}`;
     const where = `${place ? `${when ? ";" : ""}${place}` : ""}${pages || s.number ? `:${pages || s.number}` : ""}`;
-    return joined(" ", by, stop(s.title), stop(s.containerTitle ? `${s.containerTitle}${medium}` : ""), stop(`${when}${where}`), stop(doi), available);
+    return joined(" ", by, stop(s.title), stop(s.containerTitle ? `${s.containerTitle}${medium}` : medium.trim()), stop(`${when}${where}`), stop(doi), available);
   }
   const imprint = joinPlain("; ", joinPlain(": ", s.publisherPlace, s.publisher), `${s.type === "webpage" ? yearMonthDay({ ...s, year }) : year}${cited}`.trim());
   const eds = hasNames(s.editor) ? `${people(s.editor)}, editor${s.editor.length > 1 ? "s" : ""}. ` : "";
@@ -274,7 +276,7 @@ function vancouver(s: Source): RichText {
   const kind = s.type === "thesis" ? ` [${s.genre ?? "dissertation"}]` : "";
   const site = s.type === "webpage" && s.containerTitle && !sameAs(s, s.containerTitle) ? s.containerTitle : "";
   return joined(
-    " ", by, stop(`${s.title ?? ""}${kind}${medium}`), stop(site), stop(edition(s.edition, "ed.")), !editors && eds ? eds.trim() : "", stop(imprint),
+    " ", by, stop(`${s.title ?? ""}${kind}${medium}`.trim()), stop(site), stop(edition(s.edition, "ed.")), !editors && eds ? eds.trim() : "", stop(imprint),
     s.number && s.type !== "book" ? stop(s.type === "report" ? labelled("Report No.: ", s.number) : s.number) : "", stop(doi), available,
   );
 }
@@ -294,11 +296,13 @@ interface DstuWords {
   thesis: string;
   edition(n: string): string;
   from: string;
+  /** As they stand after a day. */
+  months: string[];
 }
 const DSTU: Record<"uk" | "ru" | "en", DstuWords> = {
-  uk: { others: "та ін.", volume: "Т. ", issue: "№ ", page: "С. ", pages: "с.", editor: "ред. ", editors: "ред.: ", translator: "пер. ", thesis: "дис.", edition: (n) => `${n}-${n === "2" ? "ге" : n === "3" ? "тє" : "те"} вид.`, from: "від" },
-  ru: { others: "и др.", volume: "Т. ", issue: "№ ", page: "С. ", pages: "с.", editor: "ред. ", editors: "ред.: ", translator: "пер. ", thesis: "дис.", edition: (n) => `${n}-е изд.`, from: "от" },
-  en: { others: "et al.", volume: "Vol. ", issue: "No. ", page: "P. ", pages: "p.", editor: "ed. by ", editors: "ed. by ", translator: "transl. by ", thesis: "PhD thesis", edition: (n) => edition(n, "ed."), from: "dated" },
+  uk: { others: "та ін.", volume: "Т. ", issue: "№ ", page: "С. ", pages: "с.", editor: "ред. ", editors: "ред.: ", translator: "пер. ", thesis: "дис.", edition: (n) => `${n}-${n === "2" ? "ге" : n === "3" ? "тє" : "те"} вид.`, from: "від", months: "січня лютого березня квітня травня червня липня серпня вересня жовтня листопада грудня".split(" ") },
+  ru: { others: "и др.", volume: "Т. ", issue: "№ ", page: "С. ", pages: "с.", editor: "ред. ", editors: "ред.: ", translator: "пер. ", thesis: "дис.", edition: (n) => `${n}-е изд.`, from: "от", months: "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split(" ") },
+  en: { others: "et al.", volume: "Vol. ", issue: "№ ", page: "P. ", pages: "p.", editor: "ed. by ", editors: "ed. by ", translator: "transl. by ", thesis: "PhD thesis", edition: (n) => edition(n, "ed."), from: "dated", months: Array.from({ length: 12 }, (_, i) => monthName(i + 1)) },
 };
 
 /** The standard writes a source in the source's own language. */
@@ -316,7 +320,6 @@ function dstu(s: Source): RichText {
   const front = names.length > 0 && names.length < 4;
   const by = front ? names.map(familyThenInitials).join(", ") : "";
   const people = (p: readonly SourceName[]): string => (p.length > 3 ? `${initialsFirst(p[0]!)} ${w.others}` : p.map((n) => initialsFirst(n)).join(", "));
-  const spaced = (t: string | undefined): string => (t ?? "").replace(/([^\s:]):\s/, "$1 : ");
   const eds = hasNames(s.editor) ? `${s.editor.length > 1 ? w.editors : w.editor}${people(s.editor)}` : "";
   const trans = hasNames(s.translator) ? `${w.translator}${people(s.translator)}` : "";
   const behind = (...p: (string | undefined)[]): string => {
@@ -332,20 +335,22 @@ function dstu(s: Source): RichText {
   const at = s.DOI ? rich("DOI: ", linked(doiUrl(s.DOI)), ".") : s.URL ? rich("URL: ", linked(s.URL.trim()), hasDate(s.accessed) ? ` (дата звернення: ${dotted(s.accessed)}).` : ".") : "";
   const start = (title: RichText): RichText => (by ? rich(by, " ", title) : title);
 
-  if (s.type === "article") return joined(" ", stop(start(rich(spaced(s.title), behind(byline)))), stop(italic(s.containerTitle)), stop(s.year), stop(volume), stop(pages || labelled(w.issue, s.number)), at);
-  if (isPart(s)) return joined(" ", stop(start(rich(spaced(s.title), behind(byline)))), stop(rich(italic(spaced(s.containerTitle)), behind(eds, trans))), stop(ed), stop(out), stop(volume), stop(pages), at);
+  // A newspaper has a day where a journal has a volume.
+  const on = !volume && s.month && s.day ? `${s.day} ${w.months[s.month - 1]!}` : "";
+  if (s.type === "article") return joined(" ", stop(start(rich(s.title, behind(byline)))), stop(italic(s.containerTitle)), stop(s.year), stop(volume || on), stop(pages || labelled(w.issue, s.number)), at);
+  if (isPart(s)) return joined(" ", stop(start(rich(s.title, behind(byline)))), stop(rich(italic(s.containerTitle), behind(eds, trans))), stop(ed), stop(out), stop(volume), stop(pages), at);
   if (s.type === "webpage") {
     const site = sameAs(s, s.containerTitle) ? "" : (s.containerTitle ?? "");
-    return joined(" ", stop(start(rich(spaced(s.title), behind(byline)))), stop(italic(site)), stop(s.month ? dotted(s) : s.year), at);
+    return joined(" ", stop(start(rich(s.title, behind(byline)))), stop(italic(site)), stop(s.month ? dotted(s) : s.year), at);
   }
   const count = s.pages ? (digits(s.pages) && /^\s*\d+\s*$/.test(s.pages) ? `${s.pages.trim()} ${w.pages}` : s.pages) : "";
-  if (s.type === "thesis") return joined(" ", stop(start(rich(joinPlain(" : ", spaced(s.title), s.genre ?? w.thesis, s.number), behind(byline)))), stop(out), stop(count), at);
+  if (s.type === "thesis") return joined(" ", stop(start(rich(joinPlain(" : ", s.title, s.genre ?? w.thesis, s.number), behind(byline)))), stop(out), stop(count), at);
   if (s.type === "standard") return joined(" ", stop(rich(joinPlain(" ", s.number && !s.title?.includes(s.number) ? `${s.number}.` : "", s.title))), stop(out), stop(count), at);
   if (s.type === "law") {
     const act = joinPlain(" ", s.genre, s.month ? `${w.from} ${dotted(s)}${w.from === "від" ? " р." : ""}` : "", s.number ? `№ ${s.number.replace(/^№\s*/, "")}` : "");
     return joined(" ", stop(joinPlain(" : ", s.title, act)), stop(italic(s.containerTitle)), stop(s.month ? whose : out), stop(labelled(w.issue, s.issue)), stop(pages), at);
   }
-  return joined(" ", stop(start(rich(joinPlain(" : ", spaced(s.title), s.type === "report" ? joinPlain(" ", s.genre, s.number) : ""), behind(byline, eds, trans)))), stop(ed), stop(labelled(w.volume, s.volume)), stop(out), stop(count), at);
+  return joined(" ", stop(start(rich(joinPlain(" : ", s.title, s.type === "report" ? joinPlain(" ", s.genre, s.number) : ""), behind(byline, eds, trans)))), stop(ed), stop(labelled(w.volume, s.volume)), stop(out), stop(count), at);
 }
 
 export const ENTRY: Record<CitationStyleId, (s: Source, c: EntryContext) => RichText> = { apa, mla, chicago, harvard, ieee, vancouver, dstu };

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { bibliographyHeading, createCitationFormatter, formatBibliography, formatCitation, type FormatOptions } from "./format";
 import { plain } from "./text";
-import type { CitationStyleId, RichText, Source, SourceName } from "./types";
+import { CITATION_STYLES, type CitationStyleId, type RichText, type Source, type SourceName } from "./types";
 
 /** "Family, Given; Family, Given; =Organisation" */
 const people = (text: string): SourceName[] =>
@@ -174,6 +174,23 @@ describe("Harvard (Cite Them Right)", () => {
   });
 });
 
+describe("APA 7, what is said after a title", () => {
+  it("is the translator of a part, and the number of a thesis", () => {
+    expect(entry("apa", source("chapter", { author: "Halm, M.", year: "2008", title: "On truth", translator: "Sale, J.", editor: "Krull, D. F.", containerTitle: "Basic writings", pages: "111-138", publisher: "Tern Press" }))).toBe("Halm, M. (2008). On truth (J. Sale, Trans.). In D. F. Krull (Ed.), *Basic writings* (pp. 111–138). Tern Press.");
+    expect(entry("apa", source("thesis", { author: "Holm, M.", year: "2017", title: "Resistance", number: "10289", publisher: "University of Ruhe" }))).toBe("Holm, M. (2017). *Resistance* (Publication No. 10289) [Doctoral dissertation, University of Ruhe].");
+  });
+});
+
+describe("a source with nothing but an address", () => {
+  const link: Source = { tag: "link", type: "webpage", URL: "https://example.org/a" };
+  it("is listed by it in every style", () => {
+    expect(CITATION_STYLES.map((s) => entry(s.id, link))).toEqual([
+      "(n.d.). https://example.org/a", "https://example.org/a.", "n.d. https://example.org/a.", "(no date) Available at: https://example.org/a",
+      "[Online]. Available: https://example.org/a", "[Internet]. [date unknown]. Available from: https://example.org/a", "URL: https://example.org/a.",
+    ]);
+  });
+});
+
 describe("Chicago 17, author-date", () => {
   it("writes books", () => {
     expect(entry("chicago", source("book", { author: "Strayed, Cheryl", year: "2012", title: "Wild: From lost to found on the Pacific Crest Trail", publisherPlace: "New York", publisher: "Alfred A. Knopf" }))).toBe(
@@ -196,6 +213,11 @@ describe("Chicago 17, author-date", () => {
     expect(entry("chicago", source("webpage", { author: "=Alliance for Linguistic Diversity", title: "Carpathian Romani", containerTitle: "Endangered Languages", URL: "http://www.endangeredlanguages.com/lang/3263", accessed: { year: "2017", month: 9, day: 11 } }))).toBe(
       "Alliance for Linguistic Diversity. n.d. “Carpathian Romani.” Endangered Languages. Accessed September 11, 2017. http://www.endangeredlanguages.com/lang/3263.",
     );
+  });
+  it("writes an issue with its month, and a volume alone", () => {
+    const article = (more: Partial<Source>): string => entry("chicago", { ...source("article", { author: "Quill, Nora", year: "2015", title: "Margins", containerTitle: "Folio", volume: "40", pages: "308-319" }), ...more });
+    expect(article({ issue: "2", month: 5 })).toBe("Quill, Nora. 2015. “Margins.” *Folio* 40, no. 2 (May): 308–19.");
+    expect(article({})).toBe("Quill, Nora. 2015. “Margins.” *Folio* 40:308–19.");
   });
   it("lists seven of more than ten authors", () => {
     const eleven = Array.from({ length: 11 }, (_, i) => `N${String.fromCharCode(65 + i)}, A`).join("; ");
@@ -304,10 +326,10 @@ describe("Vancouver", () => {
 
 describe("ДСТУ 8302:2015", () => {
   it("writes what the libraries' handouts show", () => {
-    expect(entry("dstu", source("book", { author: "Денисенко, М. П.; Догмачов, В. М.; Кабанов, В. Г.", year: "2010", title: "Кредитування та ризики: навч. посіб.", publisherPlace: "Київ", pages: "213" }))).toBe(
+    expect(entry("dstu", source("book", { author: "Денисенко, М. П.; Догмачов, В. М.; Кабанов, В. Г.", year: "2010", title: "Кредитування та ризики : навч. посіб.", publisherPlace: "Київ", pages: "213" }))).toBe(
       "Денисенко М. П., Догмачов В. М., Кабанов В. Г. Кредитування та ризики : навч. посіб. Київ, 2010. 213 с.",
     );
-    expect(entry("dstu", source("book", { author: "Жидецький, Юрій Цезарович; Б, Б.; В, В.; Г, Г.", year: "2001", title: "Поліграфічні матеріали: підруч.", publisherPlace: "Львів", pages: "328" }))).toBe("Поліграфічні матеріали : підруч. / Ю. Ц. Жидецький та ін. Львів, 2001. 328 с.");
+    expect(entry("dstu", source("book", { author: "Жидецький, Юрій Цезарович; Б, Б.; В, В.; Г, Г.", year: "2001", title: "Поліграфічні матеріали : підруч.", publisherPlace: "Львів", pages: "328" }))).toBe("Поліграфічні матеріали : підруч. / Ю. Ц. Жидецький та ін. Львів, 2001. 328 с.");
     expect(entry("dstu", source("thesis", { author: "Кузьмінов, Б. П.", year: "2006", title: "Хімічна небезпека у сучасному поліграфічному виробництві як гігієнічна проблема", genre: "дис. … д-ра мед. наук", number: "14.02.01", publisherPlace: "Львів", pages: "373" }))).toBe(
       "Кузьмінов Б. П. Хімічна небезпека у сучасному поліграфічному виробництві як гігієнічна проблема : дис. … д-ра мед. наук : 14.02.01. Львів, 2006. 373 с.",
     );
@@ -321,7 +343,10 @@ describe("ДСТУ 8302:2015", () => {
   it("writes a law, a standard, and an English source in English", () => {
     expect(entry("dstu", source("law", { title: "Про вищу освіту", genre: "Закон України", year: "2014", month: 7, day: 1, number: "1556-VII", URL: "https://zakon.rada.gov.ua/laws/show/1556-18" }))).toBe("Про вищу освіту : Закон України від 01.07.2014 р. № 1556-VII. URL: https://zakon.rada.gov.ua/laws/show/1556-18.");
     expect(entry("dstu", source("standard", { title: "Інформація та документація. Бібліографічне посилання", number: "ДСТУ 8302:2015", year: "2016", publisherPlace: "Київ", pages: "16" }))).toBe("ДСТУ 8302:2015. Інформація та документація. Бібліографічне посилання. Київ, 2016. 16 с.");
-    expect(entry("dstu", source("article", { author: "Smith, John", year: "2020", title: "On sleep", containerTitle: "Sleep", volume: "5", issue: "3", pages: "1-9", DOI: "10.1000/1" }))).toBe("Smith J. On sleep. *Sleep*. 2020. Vol. 5, No. 3. P. 1–9. DOI: https://doi.org/10.1000/1.");
+    expect(entry("dstu", source("article", { author: "Smith, John", year: "2020", title: "On sleep", containerTitle: "Sleep", volume: "5", issue: "3", pages: "1-9", DOI: "10.1000/1" }))).toBe("Smith J. On sleep. *Sleep*. 2020. Vol. 5, № 3. P. 1–9. DOI: https://doi.org/10.1000/1.");
+  });
+  it("leaves colons in titles alone, and gives a newspaper its day", () => {
+    expect(entry("dstu", source("article", { author: "Гай, О.", year: "2015", month: 1, day: 27, title: "Хронограф: події", containerTitle: "Рідний край", pages: "8" }))).toBe("Гай О. Хронограф: події. *Рідний край*. 2015. 27 січня. С. 8.");
   });
   it("cites with Ukrainian page signs", () => {
     const s = sourcesOf(...["a", "b", "c", "d"].map((t) => book(t, `${t}, X.`, "2020")));
