@@ -198,6 +198,15 @@ IME candidate windows pop up in the right place).
   It is what is shown: suggestions count as made, and fields, notes and list numbers are
   text. What HTML has no word for (a numbered heading, "1.1", a footnote) is written as Word
   writes it, with the number in the text for everybody else.
+- **Between our editors** a third type, `application/x-wordcanvas` (`input/ownClipboard.ts`), carries an
+  `Excerpt` (`shared/src/excerpt.ts`): the selected part of the document with its notes, comments,
+  suggestions, bookmarks and sources. It is a type of its own, and not in the HTML, so that no other
+  program gets a comment or text that somebody suggested to delete. What comes back is untrusted: it goes
+  through `soundDocument` and `soundReview`, and picture addresses that the document doesn't have are dropped.
+  `editor/pasteExcerpt.ts` gives everything new ids and makes one transaction of it. After a cut in the same
+  document, comments and suggestions move and keep their ids. Where the excerpt can't stand, the HTML is taken.
+  Only a copy event can write the type and only a paste or drop event can read it, so the menu's Paste knows
+  it just for what was copied on the same page.
 - **Paste:** sanitize incoming HTML → whitelist-map to runs/paragraph styles → insert as a
   model fragment. Plain-text fallback always works.
 
