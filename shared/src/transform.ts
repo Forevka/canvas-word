@@ -163,8 +163,10 @@ const unmerge = (firstBlockId: string, m: MergedParagraph): Op => ({
 });
 
 /** Text typed exactly at the split point belongs to the first half. Of two splits at
- *  one point, the "right" one divides the second half. */
+ *  one point, the "right" one divides the second half. Two that make the same second half, as
+ *  when both reject that paragraphs were joined, divide it once. */
 function transformSplit(a: OpOf<"splitParagraph">, b: Op, side: Side): Op[] {
+  if (b.type === "splitParagraph" && b.newBlockId === a.newBlockId) return [];
   if (b.type === "splitParagraph" && side === "right" && b.at.blockId === a.at.blockId && b.at.offset === a.at.offset) {
     return [{ ...a, at: { blockId: b.newBlockId, offset: 0 } }];
   }

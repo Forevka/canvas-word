@@ -182,6 +182,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   put the paragraphs in another order. Now they are accepted and rejected as one, also in documents stored before.
 - Rejecting a suggested change at the end of a paragraph, such as a removed section break, joined paragraphs or a deleted section,
   puts it back in the right place when somebody has pressed Enter in that paragraph since, or joined it to another.
+- Two people who reject the same joined paragraphs at once divide them once. There was an empty paragraph more. Update the
+  server for this.
 - After accepting or rejecting a suggestion the caret is in the text, also when its paragraph is gone.
 - **Two people who update the contents or a list of figures at the same moment** no longer get every entry twice. An
   update also leaves the entries alone that are right already, and does nothing if all are. Two people who move the same
