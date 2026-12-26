@@ -271,6 +271,34 @@ function getIndex(tree: LayoutTree, scope?: GeoScope): TreeIndex {
   return idx;
 }
 
+const scopesCache = new WeakMap<LayoutTree, Map<string, GeoScope[]>>();
+
+/** The headers, footers and text boxes that show a paragraph: a header does on many pages.
+ *  Nothing for the body's own. */
+export function scopesOf(tree: LayoutTree, blockId: string): readonly GeoScope[] {
+  let map = scopesCache.get(tree);
+  if (!map) {
+    const found = (map = new Map<string, GeoScope[]>());
+    const add = (blocks: readonly PlacedBlock[], scope: GeoScope): void => {
+      for (const b of blocks) {
+        if (b.table) for (const cell of b.table.rows.flatMap((r) => r.cells)) add(cell.blocks, scope);
+        else {
+          const scopes = found.get(b.blockId);
+          if (!scopes) found.set(b.blockId, [scope]);
+          else if (scopes.at(-1) !== scope) scopes.push(scope);
+        }
+      }
+    };
+    for (const page of tree.pages) {
+      if (page.header) add(page.header, { band: "header", pageIndex: page.index });
+      if (page.footer) add(page.footer, { band: "footer", pageIndex: page.index });
+      for (const b of page.blocks) if (b.shape?.text) add(b.shape.text.blocks, { shape: b.blockId, pageIndex: page.index });
+    }
+    scopesCache.set(tree, map);
+  }
+  return map.get(blockId) ?? [];
+}
+
 export function comparePositions(
   tree: LayoutTree,
   a: DocPosition,

@@ -6,13 +6,13 @@ import { describeCaretMove, type CaretPlace } from "./a11y/caret";
 import { createSpelling, type SpellcheckOptions, type Word } from "./spellcheck/spellcheck";
 import { createSurfaceManager, type SurfaceManager } from "./ui/surfaceManager";
 import type { Block, CharStyle, Document, EmphasisMark, ImageBlock, Paragraph, ParaStyle, ShapeBlock, ShapePreset, TableBlock, UnderlineStyle } from "@cw/shared";
-import { BAND_CONTAINERS, isInCell, parseTocInstruction } from "@cw/shared";
+import { isInCell, parseTocInstruction } from "@cw/shared";
 import type { DocPosition, DocSelection, UserInfo } from "@cw/shared";
 import { isCollapsed, colorForId, userDisplayName, freshId, DEFAULT_CHAR_STYLE } from "@cw/shared";
 import type { ResolvedBehavior, ResolvedTheme } from "./config";
 import { INDENT_STEP_PX, ZOOM_STEP } from "./uiConstants";
 import { adoptDocument, applyEdit, completeOp, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op } from "@cw/shared";
-import { bandParagraphIds, bandParagraphs, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns } from "@cw/shared";
+import { bandParagraphIds, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
 import { createLayoutEngine, type LayoutEngine } from "./layout/engine";
 import {
@@ -30,6 +30,7 @@ import {
   linkAt,
   objectRect,
   listSelectableObjects,
+  scopesOf,
   selectionRects,
   type ColumnBoundaryHit,
   type RowBoundaryHit,
@@ -41,6 +42,7 @@ import type { LayoutTree, Page, PlacedBlock } from "./layout/layoutTree";
 import { pageOfBlock } from "./layout/pages";
 import { computeTocEdits } from "./recalc/recalcToc";
 import { createSdtPopup } from "./editor/sdtPopup";
+import { findMatches, type FindQuery, type Match } from "./editor/find";
 import { createCommentController } from "./editor/commentController";
 import { createPaintLayer, type RemoteCaret, type PaintLayerOptions } from "./paint/renderer";
 import { createChildDocument, type ChildDocument, type StyleContext } from "./child/childDocument";
@@ -1309,6 +1311,25 @@ export function createEditor(
     mirror.sync(state());
   };
 
+  /** Whether a paragraph is on any page. */
+  const isPlaced = (blockId: string): boolean => scopesOf(tree, blockId).length > 0 || caretRect(tree, { blockId, offset: 0 }) !== null;
+
+  /** Select a stretch of text wherever it is, entering the header, footer or text box it is in,
+   *  and scroll to it. */
+  const goTo = (from: DocPosition, to: DocPosition, align?: "center"): boolean => {
+    if (!isPlaced(from.blockId)) return false;
+    const scopes = scopesOf(tree, from.blockId);
+    // The page that is being looked at rather than the first one with this header.
+    const at = scopes.find((sc) => "band" in sc && sc.band === activeStory?.band && sc.pageIndex === activeStory.pageIndex) ?? scopes[0];
+    selectObject(null);
+    setStory(at && "band" in at ? at : null);
+    activeShapeText = at && "shape" in at ? at.shape : null;
+    setSelection({ anchor: from, focus: to });
+    const rect = caretRect(tree, from, scope());
+    if (rect) paint.ensureVisible(rect, align);
+    return true;
+  };
+
   // ---- object selection (images): frame, resize, alignment, delete --------
 
   let selectedObject: string | null = null;
@@ -2463,49 +2484,20 @@ export function createEditor(
 
   // ---- Find & replace ---------------------------------------------------------
 
-  interface Match {
-    blockId: string;
-    start: number;
-    end: number;
-  }
-  let searchQuery: { q: string; matchCase: boolean; wholeWord: boolean } | null = null;
+  let searchQuery: FindQuery | null = null;
   let matches: Match[] = [];
   let matchIndex = -1;
 
-  const isWordChar = (c: string | undefined): boolean => c !== undefined && /[\p{L}\p{N}]/u.test(c);
-
   const runSearch = (): void => {
-    matches = [];
-    if (!searchQuery || searchQuery.q.length === 0) return;
-    const { q, matchCase, wholeWord } = searchQuery;
-    const needle = matchCase ? q : q.toLowerCase();
-    // Body + cell paragraphs; band stories are excluded (their selection needs
-    // story scope — find lands in the body, like Word's default scope).
-    const bandIds = new Set(
-      BAND_CONTAINERS.flatMap((band) => bandParagraphs(doc, band)).map((p) => p.id),
-    );
-    for (const p of paragraphsOf(doc)) {
-      if (bandIds.has(p.id)) continue;
-      const text = textOfRuns(p.runs);
-      const hay = matchCase ? text : text.toLowerCase();
-      let from = 0;
-      for (;;) {
-        const i = hay.indexOf(needle, from);
-        if (i < 0) break;
-        const ok = !wholeWord || (!isWordChar(text[i - 1]) && !isWordChar(text[i + needle.length]));
-        if (ok) matches.push({ blockId: p.id, start: i, end: i + needle.length });
-        from = i + Math.max(1, needle.length);
-      }
-    }
+    matches = searchQuery ? findMatches(doc, searchQuery, (p) => isPlaced(p.id)) : [];
   };
 
   const paintSearch = (): void => {
-    const rects = matches.flatMap((m) =>
-      selectionRects(tree, {
-        anchor: { blockId: m.blockId, offset: m.start },
-        focus: { blockId: m.blockId, offset: m.end },
-      }),
-    );
+    const rects = matches.flatMap((m) => {
+      const range = { anchor: { blockId: m.blockId, offset: m.start }, focus: { blockId: m.blockId, offset: m.end } };
+      const scopes = scopesOf(tree, m.blockId);
+      return scopes.length > 0 ? scopes.flatMap((sc) => selectionRects(tree, range, sc)) : selectionRects(tree, range);
+    });
     paint.setSearchRects(rects);
   };
 
@@ -2518,12 +2510,7 @@ export function createEditor(
     }
     matchIndex = ((i % matches.length) + matches.length) % matches.length;
     const m = matches[matchIndex]!;
-    setSelection({
-      anchor: { blockId: m.blockId, offset: m.start },
-      focus: { blockId: m.blockId, offset: m.end },
-    });
-    const rect = caretRect(tree, { blockId: m.blockId, offset: m.start });
-    if (rect) paint.ensureVisible(rect);
+    goTo({ blockId: m.blockId, offset: m.start }, { blockId: m.blockId, offset: m.end });
   };
 
   const search: Editor["search"] = (query, opts = {}) => {
@@ -4609,11 +4596,7 @@ export function createEditor(
     },
     revealReview: (id: string): void => {
       const anchor = (review.suggestions.find((s) => s.id === id) ?? review.threads.find((t) => t.id === id))?.anchor;
-      if (!anchor || !blockById(doc, anchor.start.blockId)) return;
-      const rect = caretRect(tree, anchor.start, scope());
-      if (!rect) return; // anchored in unplaced content
-      setSelection({ anchor: anchor.start, focus: anchor.end });
-      paint.ensureVisible(rect, "center");
+      if (anchor && blockById(doc, anchor.start.blockId)) goTo(anchor.start, anchor.end, "center");
     },
     selectAll: (): void => {
       const paras = doc.blocks.filter((b): b is import("@cw/shared").Paragraph => b.kind === "paragraph");

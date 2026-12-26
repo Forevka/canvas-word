@@ -6041,7 +6041,7 @@ if (!readonly) {
   const bar = document.createElement("div");
   bar.className = "cw-float-panel";
   bar.style.cssText =
-    "position:fixed;top:46px;right:24px;display:none;gap:4px;align-items:center;" +
+    "position:fixed;top:46px;right:24px;display:none;gap:4px;align-items:center;flex-wrap:wrap;max-width:calc(100vw - 48px);box-sizing:border-box;" +
     "background:#fff;border:1px solid #dadce0;border-radius:8px;padding:6px 8px;" +
     "box-shadow:0 2px 8px rgba(0,0,0,.18);z-index:10;font-size:13px;";
   const mkInput = (placeholder: string, width: number): HTMLInputElement => {
@@ -6105,14 +6105,18 @@ if (!readonly) {
   mkBtn("›", "Next (Enter)", () => update(editor.searchNav(1)));
   // Replace is an edit — only in editable mode. Find/navigate stay for the viewer.
   let replaceInput: HTMLInputElement | null = null;
+  const replaceParts: HTMLElement[] = [];
   if (!readonly) {
     const replaceWith = (replaceInput = mkInput("Replace", 120));
-    mkBtn("Replace", "Replace current", () => update(editor.searchReplaceCurrent(replaceWith.value)));
-    mkBtn("All", "Replace all", () => {
-      const n = editor.searchReplaceAll(replaceWith.value);
-      update(editor.search(findInput.value, { matchCase, wholeWord }));
-      counter.textContent += ` (${n} replaced)`;
-    });
+    replaceParts.push(
+      replaceWith,
+      mkBtn("Replace", "Replace current", () => update(editor.searchReplaceCurrent(replaceWith.value))),
+      mkBtn("All", "Replace all", () => {
+        const n = editor.searchReplaceAll(replaceWith.value);
+        update(editor.search(findInput.value, { matchCase, wholeWord }));
+        counter.textContent += ` (${n} replaced)`;
+      }),
+    );
   }
   // ⌘H hides the app on a Mac.
   const isReplaceKey = (ev: KeyboardEvent): boolean => (ev.ctrlKey || (ev.metaKey && ev.shiftKey)) && !ev.altKey && keyMatches("h", ev);
@@ -6131,6 +6135,7 @@ if (!readonly) {
   openFind = (): void => {
     const wasOpen = bar.style.display === "flex";
     bar.style.display = "flex";
+    for (const part of replaceParts) part.hidden = editor.getMode() === "view";
     findInput.select();
     findInput.focus();
     reSearch();
@@ -6147,7 +6152,7 @@ if (!readonly) {
     } else if (isReplaceKey(ev) && replaceInput) {
       ev.preventDefault();
       replaceInput.focus();
-    } else if (ev.key === "Enter") {
+    } else if (ev.key === "Enter" && ev.target instanceof HTMLInputElement) {
       update(editor.searchNav(ev.shiftKey ? -1 : 1));
       ev.preventDefault();
     }

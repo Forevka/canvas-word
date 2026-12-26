@@ -40,6 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The toolbar has a **References** tab (table of contents and notes, which were under Insert) and a **Review** tab.
 
 ### Fixed
+- **Find** looks in headers, footers and text boxes too, and goes there. The bar fits on a phone, its buttons work with Enter, and
+  Replace isn't offered in viewing mode. Going to a comment or suggestion works from within a header.
 - Text copied from a PDF's table of contents had each page number before its entry.
 - Copying more than a paragraph lost tables, pictures, lists and headings. Dropping a file on the page made the browser leave it.
 - The list buttons turn off a list with a numbering or bullet of its own, instead of giving it the default one.
