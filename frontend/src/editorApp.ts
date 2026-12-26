@@ -5557,7 +5557,12 @@ if (!readonly) {
     }
   };
 
-  const manager = createContextToolbarManager({ scrollEl: app, signal: teardown.signal });
+  const FORMATTING = new Set(["image", "shape", "table", "equation", "list", "toc", "text-format", "insert-menu"]);
+  const manager = createContextToolbarManager({
+    scrollEl: app,
+    signal: teardown.signal,
+    suppressed: (t) => editor.getMode() === "view" && FORMATTING.has(t.id),
+  });
 
   // Image bar (priority 30) — the highest, so a selected image always wins.
   // Run `fn` with the selected object's id (the image or equation the bar acts on).
@@ -5631,6 +5636,7 @@ if (!readonly) {
   manager.register(
     createLinkContextToolbar({
       linkUrl: () => editor.linkAtCaret(),
+      canEdit: () => editor.getMode() !== "view",
       hasRangeSelection: isRangeSelection,
       inToc: () => editor.caretInToc(),
       anchorRect: () => editor.getSelectionAnchorRect(),
@@ -5713,7 +5719,11 @@ if (!readonly) {
   // Review bar (priority 26) — caret inside a comment thread or a suggestion.
   manager.register(
     createReviewContextToolbar({
-      review: () => editor.reviewAtCaret(),
+      review: () => {
+        const at = editor.reviewAtCaret();
+        if (!at || editor.getMode() !== "view") return at;
+        return access === "comment" && at.kind === "comment" ? at : null; // accepting changes the text
+      },
       hasRangeSelection: isRangeSelection,
       anchorRect: () => editor.getSelectionAnchorRect(),
       actions: {

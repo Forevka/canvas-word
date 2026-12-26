@@ -31,7 +31,7 @@ Upgrading a server needs `migrate`, which only adds a table: a 0.13 server runs 
 
 ### Fixed
 - People with the role `comment` get a toolbar with what they can use, not one in which nothing works. **Review** has a
-  **New comment** button.
+  **New comment** button. Who can only view or comment no longer gets the floating bars for formatting.
 - The editor starts on plain http too. It stopped without a message, since browsers have no `crypto.randomUUID` there.
 - Server: somebody with the role `comment` could edit and delete comments that came with a Word file.
 - Server: undoing the deletion of a comment sent its `comment.mention` webhook again.

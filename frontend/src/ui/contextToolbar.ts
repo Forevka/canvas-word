@@ -166,8 +166,8 @@ export interface ContextToolbarManagerDeps {
   scrollEl: HTMLElement;
   /** Aborted on editor teardown — detaches listeners + destroys the toolbars. */
   signal: AbortSignal;
-  /** Optional global suppression (e.g. a modal owns the screen) — hides all bars. */
-  suppressed?: () => boolean;
+  /** Whether this bar has nothing to offer right now, e.g. formatting while only viewing. */
+  suppressed?: (toolbar: ContextToolbar) => boolean;
 }
 
 export function createContextToolbarManager(deps: ContextToolbarManagerDeps): ContextToolbarManager {
@@ -180,7 +180,7 @@ export function createContextToolbarManager(deps: ContextToolbarManagerDeps): Co
     // place above it. Clamp to >= 0 in case the whole editor is scrolled off-screen.
     const contentTop = Math.max(0, deps.scrollEl.getBoundingClientRect().top);
     const viewport: Viewport = { width: window.innerWidth, height: window.innerHeight, top: contentTop };
-    const pick = deps.suppressed?.() ? null : pickActive(toolbars, viewport);
+    const pick = pickActive(toolbars.filter((t) => !deps.suppressed?.(t)), viewport);
     for (const t of toolbars) if (t !== pick?.toolbar) t.hide();
     active = pick?.toolbar ?? null;
     if (pick) pick.toolbar.show(pick.anchor, viewport);
