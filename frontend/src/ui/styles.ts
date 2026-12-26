@@ -574,6 +574,7 @@ const CSS = `
 .cw-sug-kind { font-weight: 600; font-size: 12.5px; color: #202124; display: flex; align-items: center; gap: 6px; }
 .cw-sug-kind .cw-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--cw-author, #1a73e8); }
 .cw-sug-meta { margin-left: auto; color: #80868b; font-size: 11.5px; white-space: nowrap; }
+.cw-sug-text { display: block; max-height: 160px; overflow-y: auto; margin-bottom: 8px; color: #5f6368; font-size: 12.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
 .cw-sug-actions { display: flex; gap: 8px; }
 
 /* avatar + comment card */

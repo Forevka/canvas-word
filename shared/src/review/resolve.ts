@@ -25,7 +25,7 @@ export interface Resolution {
 }
 
 /** A range by paragraphs: it can be in several, once somebody divided the one it was in. */
-function stretches(doc: Document, { start, end }: ReviewAnchor): { p: Paragraph; from: number; to: number }[] {
+export function stretches(doc: Document, { start, end }: ReviewAnchor): { p: Paragraph; from: number; to: number }[] {
   const around = blocksAround(doc, start.blockId);
   const [i, j] = [start.blockId, end.blockId].map((id) => around.findIndex((b) => b.id === id)) as [number, number];
   if (i < 0 || j < 0) return [];
@@ -126,7 +126,7 @@ const drop = (id: string): ReviewOp => ({ type: "removeSuggestion", id });
 /** What is accepted or rejected together has the same name. A change of sections or page setup is
  *  only whole with everything that was done to the structure in the same step. What one step did
  *  to the look of a paragraph and its text, as making it a heading does, is one change. */
-function wholes(review: ReviewLayer): (s: Suggestion) => string {
+export function wholes(review: ReviewLayer): (s: Suggestion) => string {
   const pages = new Set(review.suggestions.filter(isPageLayout).map((s) => s.groupId));
   const lookOf = (s: Suggestion): string | undefined => (s.kind === "format" ? s.anchor.start.blockId : isParagraphLook(s) ? s.structural!.blockId : undefined);
   const withPages = new Set(review.suggestions.filter((s) => pages.has(s.groupId) && isParagraphLook(s)).map((s) => `${s.groupId} ${lookOf(s)}`));

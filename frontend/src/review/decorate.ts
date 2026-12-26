@@ -4,7 +4,7 @@
 // geometry.selectionRects (the same range→rects helper selection/search use), so
 // it never measures text and never triggers relayout — a pure repaint feed.
 
-import { colorForId, rangesOf, type ReviewLayer } from "@cw/shared";
+import { colorForId, rangesOf, type ReviewLayer, type Suggestion } from "@cw/shared";
 import type { LayoutTree } from "../layout/layoutTree";
 import { caretRect, selectionRects, type GeoScope, type Rect } from "../layout/geometry";
 import type { ReviewDecoBox, ReviewDecorations, ReviewPin } from "../paint/renderer";
@@ -48,10 +48,22 @@ export function decorate(review: ReviewLayer, tree: LayoutTree, scope?: GeoScope
     }
   };
 
+  // Where a block was deleted: a short line in the margin, between what is around it now.
+  const addGapMark = ({ anchor, structural }: Suggestion, color: string): void => {
+    const after = structural!.was === "after";
+    const at = anchor.start;
+    const line = caretRect(tree, after ? { ...at, offset: Infinity } : at, scope);
+    const placed = tree.pages.flatMap((p) => p.blocks.filter((b) => b.blockId === at.blockId).map((b) => ({ pageIndex: p.index, y: b.y, height: b.table?.height ?? b.image?.height ?? 0 })));
+    const rect = line ?? (after ? placed.at(-1) : placed[0]);
+    const page = rect && tree.pages[rect.pageIndex];
+    if (page) changeBars.push({ pageIndex: rect.pageIndex, x: Math.max(0, page.marginPx.left - 24), y: rect.y + (after ? rect.height : 0) - 1.25, width: 16, height: 2.5, color });
+  };
+
   for (const s of review.suggestions) {
     const color = colorForId(s.author.id);
     if (s.kind === "structural") {
-      if (s.structural) addStructuralBar(s.structural.blockId, color);
+      if (s.structural?.op.type === "removeBlock") addGapMark(s, color);
+      else if (s.structural) addStructuralBar(s.structural.blockId, color);
       continue;
     }
     if (collapsed(s.anchor.start, s.anchor.end)) continue;

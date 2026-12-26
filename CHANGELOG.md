@@ -165,6 +165,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   What can't be suggested, such as the borders of a table, is still changed right away, and the editor says so.
 - **How paragraphs look can be suggested**: style, alignment, indents, spacing and lists. A rejected heading used to stay a
   heading, with only its text as before. In a .docx these are Word's own tracked changes, both ways.
+- **A suggestion that deletes a whole paragraph, table, row or column says so, with the deleted text.** The Review pane called it
+  "Formatting" and showed no text. A short line in the margin marks the place. New and joined paragraphs, rows, columns and
+  pictures have their own names, too.
 - Changing case, deleting a footnote and pasting over table cells changed the text right away while suggesting. Now they are suggestions.
 - **Rejecting a format gives every word the look back that it had.** Mixed text used to become all like its first letter, also in Word.
 - While suggesting, holding Delete or Backspace went on striking the same letter. Now it goes on to the next, and it is

@@ -275,7 +275,9 @@ Per-op rewrite rules:
   on `blockId` (the created or merged block, the host table, or what is next to a removed
   block, with `was` for the side). It stays when that block goes, since rejecting another
   suggestion can bring the block back; until then `shownSuggestions` leaves it out. Paint marks
-  it with a block-level change-bar (no text range to highlight). The author's own new text in a
+  it with a block-level change-bar (no text range to highlight), and a removed block with a short
+  line in the margin where it was. A removed block isn't on the page: `suggestionCards`
+  (`review/describe.ts`) gives the Review pane its text from the inverse, and a name for each card. The author's own new text in a
   removed block goes for good, as when deleting it.
 
 **Page layout.** Enter at the end of a section divides the paragraph and moves the break to

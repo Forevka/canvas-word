@@ -93,7 +93,7 @@ function withoutRow({ rows, change }: Structure, index: number): TableRow[] | un
 }
 
 /** The cell of `row` that a column goes through. */
-function cellAt(row: TableRow, index: number): TableCell | undefined {
+export function cellAt(row: TableRow, index: number): TableCell | undefined {
   let col = 0;
   return row.cells.find((c) => (col += c.colSpan ?? 1) > index);
 }
