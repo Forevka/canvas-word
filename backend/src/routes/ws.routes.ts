@@ -76,11 +76,19 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
       }
       const was = (me as Principal | null)?.role;
       me = p;
-      if (was !== undefined && was !== p.role) tellRole(p.role);
+      if (was !== undefined && was !== p.role) {
+        tellRole(p.role);
+        await remember(p, p.user);
+      }
       clearTimeout(timer);
       if (p.expiresAt !== undefined) closeIn(p.expiresAt - Date.now(), "token expired");
       const head = await rootStore.scoped(p.namespace).getHead(docId);
       reply({ type: WS_MSG.Ready, protocol: PROTOCOL_VERSION, role: p.role, head, ...(p.expiresAt !== undefined ? { expiresAt: p.expiresAt } : {}) });
+    };
+    /** The names behind the ids in the history. Whoever can only read or comment doesn't get
+     *  into it, and with public links there can be any number of them. */
+    const remember = async (p: Principal, user: UserInfo | undefined): Promise<void> => {
+      if (user && allows(p, "write")) await rootStore.scoped(p.namespace).upsertUser(user);
     };
     const credential = (token: string | null): Credential => ({ token, docId, headers: req.headers, method: req.method, url: req.url, route: "/ws" });
     /** Whether what let it in still does. A revoked key would otherwise keep working for as
@@ -129,7 +137,6 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
       else if (msg.type === WS_MSG.Auth) return authenticate(msg.token);
       const p = me as Principal | null; // assigned inside admit(), which TS can't see
       if (!p) return socket.close(WS_CLOSE.Unauthorized, "say hello first");
-      const store = rootStore.scoped(p.namespace);
 
       if (msg.type === WS_MSG.Submit && msg.change) {
         // Everyone in the room gets the stored change, the sender as its confirmation.
@@ -142,7 +149,7 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
         if (msg.review.id) reply({ type: WS_MSG.ReviewAck, reviewId: msg.review.id });
       } else if (msg.type === WS_MSG.Hello && msg.siteId) {
         const user = p.open ? msg.user : p.user;
-        if (user) await store.upsertUser(user);
+        await remember(p, user);
         // Not awaited: seeing each other must never hold up storing edits.
         void bcast.hello(socket, msg.siteId, user);
       } else if (msg.type === WS_MSG.Presence) {
