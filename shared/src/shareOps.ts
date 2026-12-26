@@ -6,6 +6,7 @@ import { applyOp, containerBlocks, neighbours, normalizeRuns, sliceRuns, tableBy
 import { rowChange, tableChange } from "./model/tableChange";
 import { blockById, blockExists, textOfRuns } from "./model/text";
 import { applyOps } from "./replay";
+import { soundDocument } from "./sound";
 import { besides, lineOpFor } from "./transformTables";
 
 /** Fill in what an op leaves to its context, so it can be transformed later without
@@ -80,6 +81,15 @@ export function placeBlocks(doc: Document, ops: Op[]): Op[] {
 /** `op`, unless what it puts in is there already: two people can each undo that they deleted it,
  *  or one of them that it was joined with another. */
 export function onlyOnce(doc: Document, op: Op): Op[] {
+  try {
+    return unlessThere(doc, op);
+  } catch {
+    const sound = soundDocument(doc); // something malformed in it is in nobody's way
+    return sound === doc ? [op] : onlyOnce(sound, op);
+  }
+}
+
+function unlessThere(doc: Document, op: Op): Op[] {
   if (op.type === "splitParagraph") return op.newStyle && blockExists(doc, op.newBlockId) ? [] : [op];
   if (op.type === "insertBlock") {
     if (!blockExists(doc, op.block.id)) return [op];
