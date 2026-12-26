@@ -190,6 +190,11 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   (`spacePx` of a border, `w:space`), and a new border has Word's 1 pt above and below and 4 pt at the sides. They took 4 px on
   every side, also where there was no line, and lost their distance on saving. Borders and shading of a list item or a
   hanging paragraph begin at its number or first line; in a table cell and a header the lines take room too.
+- Neighbouring paragraphs with the same borders and indents stand in one box, as in Word, and the space between them is
+  filled too. Each had a box of its own. The line for between them (`between`) is drawn, and a box that goes on
+  on the next page is open there.
+- A paragraph of a header or footer wraps within its indents. It ran past the right one, and with a left indent past the
+  margin.
 - After a click on a heading, page, object or bookmark in the navigator, what you type goes there. It went nowhere until
   you had clicked into the text, or into the navigator's filter.
 - A heading whose number was taken off doesn't get it back when the `.docx` is opened again. In the builder,

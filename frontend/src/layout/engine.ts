@@ -78,6 +78,40 @@ const listLevelIn = (lists: NonNullable<Document["lists"]>, style: ParaStyle): L
   return (ref && def?.levels?.[Math.min(ref.level, def.levels.length - 1)]) ?? null;
 };
 
+/** By block id: whether a paragraph's box goes on from the one above it, or into the one below.
+ *  Set like the lists. */
+let activeJoins = new Map<string, { above?: true; below?: true }>();
+
+/** Whether two neighbours share one box, as in Word: the same borders between the same edges. */
+function sharesBox(a: Paragraph, b: Paragraph): boolean {
+  const boxed = (p: Paragraph): boolean => p.style.borders !== undefined || p.style.shading !== undefined;
+  if (!boxed(a) || !boxed(b) || a.style.sectionBreak || b.style.pageBreakBefore || b.style.columnBreakBefore) return false;
+  if ((["top", "right", "bottom", "left", "between"] as const).some((e) => JSON.stringify(a.style.borders?.[e]) !== JSON.stringify(b.style.borders?.[e]))) return false;
+  const edges = ({ style }: Paragraph): string => {
+    const level = listLevelIn(activeLists, style);
+    const hanging = Math.max(0, -style.indentFirstLinePx, level?.hangingPx ?? 0);
+    const rtl = style.direction === "rtl";
+    const left = style.indentLeftPx + (level?.indentLeftPx ?? 0) - (rtl ? 0 : hanging);
+    return `${Math.round(left)} ${Math.round((style.indentRightPx ?? 0) - (rtl ? hanging : 0))}`;
+  };
+  return edges(a) === edges(b);
+}
+
+/** Notes which paragraphs of a story share a box, in the cells of its tables too. */
+function joinBoxes(blocks: Block[]): void {
+  let above: Paragraph | null = null;
+  for (const b of blocks) {
+    if (b.kind === "table") for (const row of b.rows) for (const cell of row.cells) joinBoxes(cell.blocks);
+    if ((b.kind === "image" || b.kind === "shape") && b.anchor) continue; // it isn't between them
+    if (b.kind === "paragraph" && isHiddenLayoutSkip(b)) continue;
+    if (b.kind === "paragraph" && above && sharesBox(above, b)) {
+      activeJoins.set(above.id, { ...activeJoins.get(above.id), below: true });
+      activeJoins.set(b.id, { above: true });
+    } else if (b.kind === "paragraph") activeJoins.delete(b.id);
+    above = b.kind === "paragraph" ? b : null;
+  }
+}
+
 /** How far a paragraph's fill and borders reach out of its text on each side, lines included.
  *  Beside the text they go to where its first line or its number starts, and a little further
  *  (1.5 pt), as in Word. */
@@ -96,26 +130,53 @@ function paraDecorPad(style: ParaStyle): { top: number; right: number; bottom: n
   };
 }
 
-/** Paint-only paragraph decoration (w:shd fill + w:pBdr border box) for a placed
- *  paragraph chunk. `boxWidth` is the content width between the paragraph's
- *  indents at this placement site; `height` is the chunk's rendered height.
- *  Returns undefined for an undecorated paragraph (no field set). Shared by every
- *  paragraph-placement path (body flow, floats, table cells, bands, footnotes) so
- *  borders/shading render consistently everywhere a paragraph lands. */
-function paraDecorFor(style: ParaStyle, boxWidth: number, height: number): NonNullable<PlacedBlock["paraDecor"]> | undefined {
-  const { borders, shading } = style;
-  if (!borders && !shading) return undefined;
-  return { width: Math.max(0, boxWidth), height, pad: paraDecorPad(style), ...(shading ? { shading } : {}), ...(borders ? { borders } : {}) };
+/** Vertical space a paragraph's border claims above its text, and below: the line and the
+ *  room between them. Nothing where it has no line. Between two that share a box there is only
+ *  the line for that, if they have one. */
+function paraBorderReserveTop(p: Paragraph): number {
+  if (!p.style.borders) return 0;
+  const between = p.style.borders.between;
+  if (activeJoins.get(p.id)?.above) return between ? paraBorderSpacePx("top", between) + between.widthPx : 0;
+  return paraDecorPad(p.style).top;
+}
+function paraBorderReserveBottom(p: Paragraph): number {
+  if (!p.style.borders) return 0;
+  const between = p.style.borders.between;
+  if (activeJoins.get(p.id)?.below) return between ? paraBorderSpacePx("bottom", between) : 0;
+  return paraDecorPad(p.style).bottom;
 }
 
-/** Vertical space a paragraph's border claims above its text, and below: the line and the
- *  room between them. Nothing where it has no line. */
-const paraBorderReserveTop = (style: ParaStyle): number => (style.borders ? paraDecorPad(style).top : 0);
-const paraBorderReserveBottom = (style: ParaStyle): number => (style.borders ? paraDecorPad(style).bottom : 0);
-
 /** The space before and after a paragraph of a cell, a header or a footer, borders included. */
-const spaceAbove = (style: ParaStyle): number => style.spaceBeforePx + paraBorderReserveTop(style);
-const spaceBelow = (style: ParaStyle): number => style.spaceAfterPx + paraBorderReserveBottom(style);
+const spaceAbove = (p: Paragraph): number => p.style.spaceBeforePx + paraBorderReserveTop(p);
+const spaceBelow = (p: Paragraph): number => p.style.spaceAfterPx + paraBorderReserveBottom(p);
+
+/** Gives a placed paragraph, or the part of it on one page, its fill (w:shd) and its borders
+ *  (w:pBdr), which are only painted. `boxWidth` is the content width between the paragraph's
+ *  indents at this placement site; `height` is that of its lines here. A box that it shares
+ *  also covers the space `above` and `below` it. Where it goes on, on this page or the next, it
+ *  is open. Shared by every paragraph-placement path (body flow, floats, table cells, bands,
+ *  footnotes) so borders/shading render consistently everywhere a paragraph lands. */
+function decorate(placed: PlacedBlock, p: Paragraph, boxWidth: number, height: number, above = p.style.spaceBeforePx, below = p.style.spaceAfterPx): void {
+  const { borders, shading } = p.style;
+  if (!borders && !shading) return;
+  const join = activeJoins.get(p.id);
+  const first = placed.firstLineIndex === 0;
+  const last = placed.lines[placed.lines.length - 1]?.paragraphEnd === true;
+  const { top, bottom, between, ...sides } = borders ?? {};
+  const upper = first ? (join?.above ? between : top) : undefined;
+  const lower = last && !join?.below ? bottom : undefined;
+  placed.paraDecor = {
+    width: Math.max(0, boxWidth),
+    height,
+    pad: {
+      ...paraDecorPad(p.style),
+      top: first ? paraBorderReserveTop(p) + (join?.above ? above : 0) : 0,
+      bottom: last ? paraBorderReserveBottom(p) + (join?.below ? below : 0) : 0,
+    },
+    ...(shading ? { shading } : {}),
+    ...(borders ? { borders: { ...(upper ? { top: upper } : {}), ...(lower ? { bottom: lower } : {}), ...sides } } : {}),
+  };
+}
 
 /** The lowest y that the blocks in [from, to) reach. What floats over the text doesn't count. */
 function lowestOf(blocks: PlacedBlock[], from: number, to = blocks.length): number {
@@ -296,11 +357,13 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
       // past the last explicit stop advances by this interval (Word's behavior).
       activeDefaultTabStopPx = doc.defaultTabStopPx && doc.defaultTabStopPx > 0 ? doc.defaultTabStopPx : DEFAULT_TAB_STOP_PX;
       activeLists = doc.lists ?? {};
+      activeJoins = new Map();
       const rawBand = options?.rawBand ?? null;
       // Caption numbers, cross-references and citations are laid out as they read now, not as stored.
       const display = displayDocument(doc);
       doc = display.doc;
       const paged = display.pages && pagedBands(display.pages);
+      joinBoxes(doc.blocks);
       widthsKept = resolveSections(doc).reduce((n, s) => Math.max(n, s.props.columns?.cols?.length ?? 0), 2);
       touched = rawBand === null ? new Set<string>() : null;
       touchedBands = rawBand === null ? new Set<string>() : null;
@@ -1670,6 +1733,12 @@ function layoutDocument(
     return placedX + rightEdge + Math.max(0, marker.hangingPx - markerW);
   };
 
+  // The space around the paragraph that is being placed; that before it only counts where it began.
+  let spaceOver = 0;
+  let spaceUnder = 0;
+  let spaceOn: Page | null = null;
+  let spaceIn = 0;
+
   /** `before` is how many of the paragraph's lines were placed before `lines` begins. */
   const placeRun = (block: Paragraph, lines: LineBox[], from: number, count: number, before: number): void => {
     const placed: PlacedBlock = {
@@ -1698,8 +1767,7 @@ function layoutDocument(
     // Paragraph shading / border box (w:shd / w:pBdr): the box spans this column's
     // content edges between the paragraph's indents, and this chunk's lines tall.
     // Painted behind the text in renderer.ts / pdf paintBlock.ts.
-    const decor = paraDecorFor(block.style, colWidth - indentOf(block) - rightIndentOf(block), chunkHeight);
-    if (decor) placed.paraDecor = decor;
+    decorate(placed, block, colWidth - indentOf(block) - rightIndentOf(block), chunkHeight, page === spaceOn && colIdx === spaceIn ? spaceOver : 0, spaceUnder);
   };
 
   /** How many lines starting at `from` fit above the effective bottom at the current y. */
@@ -2091,8 +2159,7 @@ function layoutDocument(
     const decorateFloat = (): void => {
       const last = placed?.lines[placed.lines.length - 1];
       if (placed && last) {
-        const d = paraDecorFor(p.style, colWidth - indentOf(p) - rightIndentOf(p), last.y + last.height);
-        if (d) placed.paraDecor = d;
+        decorate(placed, p, colWidth - indentOf(p) - rightIndentOf(p), last.y + last.height, page === spaceOn && colIdx === spaceIn ? spaceOver : 0, spaceUnder);
       }
     };
 
@@ -2241,6 +2308,8 @@ function layoutDocument(
         first = false;
       }
     }
+    const end = (placed as PlacedBlock | null)?.lines.at(-1);
+    if (end) end.paragraphEnd = true;
     decorateFloat();
   };
 
@@ -2551,7 +2620,11 @@ function layoutDocument(
     // adjacent same-style paragraph (see csSuppresses).
     const suppressBefore = csSuppresses(m, measured[bi - 1]);
     const suppressAfter = csSuppresses(m, measured[bi + 1]);
-    if (!suppressBefore) y += block.style.spaceBeforePx;
+    spaceOver = suppressBefore ? 0 : block.style.spaceBeforePx;
+    spaceUnder = suppressAfter ? 0 : block.style.spaceAfterPx;
+    spaceOn = page;
+    spaceIn = colIdx;
+    y += spaceOver;
     while (y >= bottomY() && colHasContent()) newPage();
     if (unequal) lines = getLines(block, textWidthOf(block));
 
@@ -2559,10 +2632,10 @@ function layoutDocument(
     // bypassing the precomputed full-width lines (and widow/orphan rules).
     if (floatsActiveAt(y)) {
       // Room for the borders beside a float too.
-      y += paraBorderReserveTop(block.style);
+      y += paraBorderReserveTop(block);
       placeParagraphFloating(block);
-      y += paraBorderReserveBottom(block.style);
-      if (!suppressAfter) y += block.style.spaceAfterPx;
+      y += paraBorderReserveBottom(block);
+      y += spaceUnder;
       return;
     }
 
@@ -2570,7 +2643,7 @@ function layoutDocument(
     if (block.style.keepWithNext === true && measured[bi + 1] !== undefined) {
       // Mirror the contextual-spacing suppression the real placement applies, so
       // a same-style contextual run isn't over-measured and broken when it fits.
-      while (bi >= flowsUntil && !chainFits(bi, y + totalHeight(lines) + (suppressAfter ? 0 : block.style.spaceAfterPx))) {
+      while (bi >= flowsUntil && !chainFits(bi, y + totalHeight(lines) + spaceUnder)) {
         if (!colHasContent()) {
           flowsUntil = chainEnd(bi);
           break;
@@ -2581,10 +2654,10 @@ function layoutDocument(
     }
 
     // Room for the borders, or they would lie over the text around the paragraph.
-    y += paraBorderReserveTop(block.style);
+    y += paraBorderReserveTop(block);
     placeParagraph(block, lines);
-    y += paraBorderReserveBottom(block.style);
-    if (!suppressAfter) y += block.style.spaceAfterPx;
+    y += paraBorderReserveBottom(block);
+    y += spaceUnder;
   };
 
   trackSection(0);
@@ -2736,12 +2809,12 @@ function layoutDocument(
           placed.marker = { text: `${noteNumbers.get(id) ?? "•"}.`, style: np.p.runs[0].style, x: nx };
           first = false;
         }
-        const noteDecor = paraDecorFor(
-          np.p.style,
+        decorate(
+          placed,
+          np.p,
           contentWidth - FN_INDENT - np.p.style.indentLeftPx - (np.p.style.indentRightPx ?? 0),
           totalHeight(np.lines),
         );
-        if (noteDecor) placed.paraDecor = noteDecor;
         pg.blocks.push(placed);
         ny += totalHeight(np.lines) + np.p.style.spaceAfterPx;
       }
@@ -2818,12 +2891,12 @@ function layoutDocument(
             placed.marker = { text: `${numText}.`, style: p.runs[0].style, x: enx };
             first = false;
           }
-          const noteDecor = paraDecorFor(
-            p.style,
+          decorate(
+            placed,
+            p,
             contentWidth - FN_INDENT - p.style.indentLeftPx - (p.style.indentRightPx ?? 0),
             totalHeight(lines),
           );
-          if (noteDecor) placed.paraDecor = noteDecor;
           epage.blocks.push(placed);
           ey += totalHeight(lines) + p.style.spaceAfterPx;
         }
@@ -3141,9 +3214,12 @@ function blockTexts(blocks: Block[]): string[] {
 function substituteBlock(b: Block, page: PageNumber, pages: number, sectionPages: number, fields: Document["fields"]): Block {
   const subPara = (p: Paragraph): Paragraph => {
     if (!p.runs.some((r) => r.text.includes("{"))) return p;
+    const id = `${p.id}@p${page.number}-${page.label}/${sectionPages}`; // per-page identity keeps the band prepare-cache honest
+    const join = activeJoins.get(p.id);
+    if (join) activeJoins.set(id, join);
     return {
       ...p,
-      id: `${p.id}@p${page.number}-${page.label}/${sectionPages}`, // per-page identity keeps the band prepare-cache honest
+      id,
       runs: p.runs.map((r) => ({ ...r, text: substituteTokens(r.style.fieldId ? fullPageToken(r.text, fields?.[r.style.fieldId]?.spec) : r.text, page, pages, sectionPages) })),
     };
   };
@@ -3176,16 +3252,17 @@ function layoutBand(
   const getBandLines = (p: Paragraph, w: number): LineBox[] => paragraphLines(p, w, bandCache);
   const placed: PlacedBlock[] = [];
   let y = 0;
+  joinBoxes(blocks);
   for (const original of blocks) {
     const b = rawMode ? original : substituteBlock(original, page, pageCount, sectionPages, fields);
     if (b.kind === "paragraph") {
-      y += spaceAbove(b.style);
-      const lines = getBandLines(b, width);
+      y += spaceAbove(b);
+      const room = width - b.style.indentLeftPx - (b.style.indentRightPx ?? 0);
+      const lines = getBandLines(b, room);
       const bandPara: PlacedBlock = { blockId: b.id, x: originX + b.style.indentLeftPx, y, firstLineIndex: 0, lines };
-      const bandDecor = paraDecorFor(b.style, width - b.style.indentLeftPx - (b.style.indentRightPx ?? 0), totalLinesHeight(lines));
-      if (bandDecor) bandPara.paraDecor = bandDecor;
+      decorate(bandPara, b, room, totalLinesHeight(lines));
       placed.push(bandPara);
-      y += totalLinesHeight(lines) + spaceBelow(b.style);
+      y += totalLinesHeight(lines) + spaceBelow(b);
     } else if (b.kind === "image") {
       const slack = width - b.widthPx;
       const x = originX + (b.align === "center" ? slack / 2 : b.align === "right" ? slack : 0);
@@ -3427,7 +3504,7 @@ function cellMinMax(
     let cross = 0;
     for (const b of cell.blocks) {
       if (b.kind === "paragraph") {
-        cross += spaceAbove(b.style) + totalLinesHeight(getLines(b, AUTOFIT_NATURAL_W)) + spaceBelow(b.style);
+        cross += spaceAbove(b) + totalLinesHeight(getLines(b, AUTOFIT_NATURAL_W)) + spaceBelow(b);
       } else if (b.kind === "image") {
         if (!b.anchor) cross += b.heightPx + CELL_BLOCK_GAP;
       } else if (b.kind === "shape") {
@@ -3724,7 +3801,7 @@ function measureTable(
           // (now clipped) by exactly that indent.
           const avail = innerWidth - b.style.indentLeftPx - listCtx.indentOf(b) - (b.style.indentRightPx ?? 0);
           const lines = getLines(b, Math.max(8, avail));
-          h += spaceAbove(b.style) + totalLinesHeight(lines) + spaceBelow(b.style);
+          h += spaceAbove(b) + totalLinesHeight(lines) + spaceBelow(b);
           return { kind: "para", block: b, lines };
         }
         if (b.kind === "image") {
@@ -3880,7 +3957,7 @@ function divideCell(mc: MeasuredCell, room: number, o: DivideOptions): { head: M
   while (rest.length > 0) {
     const it = rest[0]!;
     if (it.kind === "para") {
-      const top = used + (it.from ? 0 : spaceAbove(it.block.style));
+      const top = used + (it.from ? 0 : spaceAbove(it.block));
       let take = 0;
       let y = top;
       while (take < it.lines.length && y + it.lines[take]!.height <= limit) y += it.lines[take++]!.height;
@@ -3900,7 +3977,7 @@ function divideCell(mc: MeasuredCell, room: number, o: DivideOptions): { head: M
         rest = [{ ...it, from: (it.from ?? 0) + take, lines: it.lines.slice(take) }, ...rest];
         break;
       }
-      used += spaceBelow(it.block.style);
+      used += spaceBelow(it.block);
       end = used - it.block.style.spaceAfterPx;
       continue;
     }
@@ -4045,7 +4122,7 @@ function placeTable(
         let ly = 0; // local stack axis (→ page width after rotation)
         for (const it of mc.items) {
           if (it.kind === "para") {
-            if (!it.from) ly += spaceAbove(it.block.style);
+            if (!it.from) ly += spaceAbove(it.block);
             const lx = it.block.style.indentLeftPx + listCtx.indentOf(it.block);
             const placedPara: PlacedBlock = { blockId: it.block.id, x: lx, y: ly, firstLineIndex: it.from ?? 0, lines: linesOf(it) };
             // Carry list markers and paragraph shading/border the same as the
@@ -4053,14 +4130,14 @@ function placeTable(
             // so their local-frame coords map onto the page correctly.
             const marker = it.from ? undefined : listCtx.markers.get(it.block.id);
             if (marker) placedPara.marker = { text: marker.text, style: marker.style, x: Math.max(0, lx - marker.hangingPx) };
-            const cellDecor = paraDecorFor(
-              it.block.style,
+            decorate(
+              placedPara,
+              it.block,
               innerH - it.block.style.indentLeftPx - listCtx.indentOf(it.block) - (it.block.style.indentRightPx ?? 0),
               totalLinesHeight(it.lines),
             );
-            if (cellDecor) placedPara.paraDecor = cellDecor;
             blocks.push(placedPara);
-            ly += totalLinesHeight(it.lines) + spaceBelow(it.block.style);
+            ly += totalLinesHeight(it.lines) + spaceBelow(it.block);
           } else if (it.kind === "image") {
             const anchor = it.block.anchor;
             if (anchor) {
@@ -4123,7 +4200,7 @@ function placeTable(
       let py = ry + mgn.top + vOffset;
       for (const it of mc.items) {
         if (it.kind === "para") {
-          if (!it.from) py += spaceAbove(it.block.style);
+          if (!it.from) py += spaceAbove(it.block);
           // List paragraphs shift right by the list indent; the marker hangs in
           // that indent, clamped so it stays inside the cell's left padding.
           const lx = cx + mgn.left + it.block.style.indentLeftPx + listCtx.indentOf(it.block);
@@ -4140,14 +4217,14 @@ function placeTable(
           }
           // Paragraph border/shading box, sized to the cell's content width minus
           // this paragraph's indents (same as body flow, scoped to the cell).
-          const cellDecor = paraDecorFor(
-            it.block.style,
+          decorate(
+            placedPara,
+            it.block,
             innerWidth - it.block.style.indentLeftPx - listCtx.indentOf(it.block) - (it.block.style.indentRightPx ?? 0),
             totalLinesHeight(it.lines),
           );
-          if (cellDecor) placedPara.paraDecor = cellDecor;
           blocks.push(placedPara);
-          py += totalLinesHeight(it.lines) + spaceBelow(it.block.style);
+          py += totalLinesHeight(it.lines) + spaceBelow(it.block);
         } else if (it.kind === "image") {
           const anchor = it.block.anchor;
           if (anchor) {

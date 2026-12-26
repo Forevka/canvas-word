@@ -400,7 +400,7 @@ export interface ParaStyle {
 
 /** Resolved per-edge paragraph borders (OOXML w:pBdr). Reuses the table
  *  `CellBorder` value type per edge. An omitted edge draws no line. `between`
- *  is the inter-paragraph rule (drawn like an inner bottom edge). */
+ *  is the rule between neighbours that share a box: the same borders and indents. */
 export interface ParaBorders {
   top?: CellBorder;
   right?: CellBorder;
