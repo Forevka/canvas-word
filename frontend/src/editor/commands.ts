@@ -9,7 +9,7 @@ import { insertedSpacing, isCollapsed, BAND_CONTAINERS } from "@cw/shared";
 import type { ImagePropsPatch, Op, SectionGeometry, ShapePropsPatch, TablePropsPatch } from "@cw/shared";
 import { applyOp, sliceRuns, applyStylePatchToRuns, mapTextInRuns, splitRunsAt, normalizeRuns, ptToPx, pxToPt, containerOf, containerBlocks, containerListOf, locateImage, locateEquation, locateShape, locateBlock, tableById, freshId } from "@cw/shared";
 import { inSdt, innermostSdtId, pushSdt, removeSdt, ancestryThrough } from "@cw/shared";
-import { buildTableGrid, cellsInRect, gridOriginOfCell, lineOpFor, linesOf, mergeRows, normalizeRect, rebuildRows, unmergeRows } from "@cw/shared";
+import { buildTableGrid, cellsInRect, gridOriginOfCell, lineOpFor, linesOf, mergeRows, normalizeRect, rebuildRows, unmergeRows, withTableLines } from "@cw/shared";
 import type { CellSelection } from "./state";
 import {
   blockById,
@@ -2263,14 +2263,16 @@ export function insertTable(rows: number, cols: number): Command {
         indentLeftPx: 0,
       },
     });
-    return insertBlockAtCaret(state, () => ({
-      kind: "table",
-      id: freshBlockId(),
-      revision: 0,
-      rows: Array.from({ length: rows }, () => ({
-        cells: Array.from({ length: cols }, () => ({ id: freshBlockId(), blocks: [cellPara()] })),
-      })),
-    }));
+    return insertBlockAtCaret(state, () =>
+      withTableLines({
+        kind: "table",
+        id: freshBlockId(),
+        revision: 0,
+        rows: Array.from({ length: rows }, () => ({
+          cells: Array.from({ length: cols }, () => ({ id: freshBlockId(), blocks: [cellPara()] })),
+        })),
+      }),
+    );
   };
 }
 
@@ -2601,7 +2603,7 @@ export function setCellsBordersCmd(spec: CellBorder | null, edges: BorderEdgeFla
   return (state) => {
     const found = cellRangeFromState(state, range);
     if (!found) return null;
-    const grid = buildTableGrid(found.table);
+    const grid = buildTableGrid(withTableLines(found.table));
     const rect = normalizeRect(grid, found.rect);
     let changed = false;
     const rows = rebuildRows(grid, (cell, s) => {
@@ -3409,7 +3411,21 @@ export function setTablePropsAtSelectionCmd(patch: TablePropsPatch): Command {
     if (Object.keys(patch).length === 0) return null;
     const table = tableForPropsEdit(state);
     if (!table) return null;
-    return tr([{ type: "setTableProps", blockId: table.id, patch }], state.selection, "command");
+    if (patch.defaultBorders === undefined) return tr([{ type: "setTableProps", blockId: table.id, patch }], state.selection, "command");
+    // The lines of the whole table are those of its cells too, which are what is shown. A cell
+    // without any says so: one that says nothing may get the grid of a table from before.
+    const of = patch.defaultBorders ?? {};
+    const grid = buildTableGrid(table);
+    const rows = rebuildRows(grid, (cell, s) => {
+      const edges = {
+        top: s.originRow === 0 ? of.top : of.insideH,
+        bottom: s.originRow + s.rowSpan >= grid.rows ? of.bottom : of.insideH,
+        left: s.originCol === 0 ? of.left : of.insideV,
+        right: s.originCol + s.colSpan >= grid.cols ? of.right : of.insideV,
+      };
+      return { ...cell, borders: Object.fromEntries(Object.entries(edges).filter(([, line]) => line)) };
+    });
+    return tr([{ type: "setTableProps", blockId: table.id, patch }, structureOp(table, rows)], state.selection, "command");
   };
 }
 

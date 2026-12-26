@@ -158,7 +158,7 @@ import { setHeadingNumberingCmd, updateCaptionListCmd, updateCaptionListsCmd } f
 import { headingNumberingOf, isHiddenBookmark, listMarkers, shownSuggestions, suggestionCards } from "@cw/shared";
 import { defaultStylesheet, styleById, styleType, WORD_COMPAT } from "@cw/shared";
 import { bulletListDefinition, defaultListDefinition, numberListDefinition, paragraphsOf, textOfRuns } from "@cw/shared";
-import { blockById, containerListOf, locateParagraph } from "@cw/shared";
+import { blockById, containerListOf, locateParagraph, withTableLines } from "@cw/shared";
 import type { RowProps, TableBlock, TableCell } from "@cw/shared";
 import { ICONS } from "./ui/icons";
 import { readRecent, pushRecent } from "./ui/recentList";
@@ -5214,8 +5214,9 @@ if (toolbar) {
       const cell: TableCell | undefined = row?.cells[loc.ci];
       const rowCount = table.rows.length;
       const colCount = table.rows.reduce((m, r) => Math.max(m, r.cells.length), 0);
-      const hasBorders = !!table.defaultBorders ||
-        table.rows.some((r) => r.cells.some((c) => { const b = c.borders; return !!b && !!(b.top || b.bottom || b.left || b.right); }));
+      const lined = withTableLines(table);
+      const hasBorders = !!lined.defaultBorders?.top ||
+        lined.rows.some((r) => r.cells.some((c) => { const b = c.borders; return !!b && !!(b.top || b.bottom || b.left || b.right); }));
       const expanded = isExpanded("Table");
       const sec = insSection("Table", `${rowCount}×${colCount} · ${hasBorders ? "Grid" : "No borders"}`, expanded);
       if (!expanded) return;

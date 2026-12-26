@@ -53,6 +53,8 @@ export interface PastedTable {
   rows: PastedCell[][];
   /** Column widths, if the source gives all of them. */
   widthsPx?: number[];
+  /** The source says that the table has no lines. */
+  noLines?: boolean;
 }
 
 /** A list of sources, which is made from what is cited where it goes. */
@@ -584,7 +586,14 @@ class Reader {
     const fits = count <= MAX_SPAN && spans.reduce((n, span) => n + span, 0) === count;
     const widths = fits ? cols.flatMap((c, i) => new Array<number | null>(spans[i]!).fill(width(c))) : cellsOf(rows[0]!).map(width);
     const known = widths.length === count && widths.every((w) => w !== null);
-    this.out.push({ kind: "table", rows: out, ...(known ? { widthsPx: widths as number[] } : {}) });
+    // Only a source that says it of every cell and side; one that says nothing gets the grid.
+    const noLines = rows.every((row) =>
+      cellsOf(row).every((c) => {
+        const css = this.css(c);
+        return ["top", "right", "bottom", "left"].every((side) => /(^|\s)none(\s|$)/.test(css.get(`border-${side}`) ?? css.get("border") ?? ""));
+      }),
+    );
+    this.out.push({ kind: "table", rows: out, ...(known ? { widthsPx: widths as number[] } : {}), ...(noLines ? { noLines } : {}) });
   }
 
   private cell(node: HtmlNode, style: Partial<CharStyle>): PastedCell {

@@ -15,7 +15,6 @@ import {
   cellBorderDash,
   cellBorderWidth,
   decorationThickness,
-  DEFAULT_GRID_COLOR,
   doubleBorderGap,
   IMAGE_PLACEHOLDER_COLOR,
   leaderDash,
@@ -649,14 +648,9 @@ function jpegColorSpace(b: Uint8Array): string | undefined {
 }
 
 function paintCellBorders(ctx: PaintCtx, cell: PlacedTableCell): void {
-  const { doc } = ctx;
   const { x, y, width: w, height: h } = cell;
-  if (cell.borders === undefined) {
-    doc.undash().lineWidth(1).strokeColor(DEFAULT_GRID_COLOR);
-    doc.rect(x + 0.5, y + 0.5, w, h).stroke();
-    return;
-  }
   const b = cell.borders;
+  if (b === undefined) return; // no lines: the helping grid of the screen isn't printed
   strokeCellEdge(ctx, b.top, x, y, x + w, y, 0, 1);
   strokeCellEdge(ctx, b.bottom, x, y + h, x + w, y + h, 0, -1);
   strokeCellEdge(ctx, b.left, x, y, x, y + h, 1, 0);

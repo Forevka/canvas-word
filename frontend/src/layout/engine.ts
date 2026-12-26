@@ -14,7 +14,7 @@ import {
 import type { Block, CellBorder, CharStyle, CustomBlock, Document, EquationBlock, ImageBlock, LineNumbering, ObjectSpacing, PageNumFmt, Paragraph, ParaStyle, Run, SectionBreakType, SectionProps, ShapeBlock, TableBlock, TableCell, TabStop } from "@cw/shared";
 import { getBlockType } from "../blockRegistry";
 import { AUTO_PARA_SPACING_PX, CARRIED_OBJECT, continuesPage, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, isPageBreakOnly, resolveSections, sameSheet, sliceRuns, turnedBox } from "@cw/shared";
-import { displayDocument, isCaptionStyle, modelRange, paraBorderSpacePx, toModelOffset, type DisplayDocument, type References, type ShownRange } from "@cw/shared";
+import { withTableLines, displayDocument, isCaptionStyle, modelRange, paraBorderSpacePx, toModelOffset, type DisplayDocument, type References, type ShownRange } from "@cw/shared";
 import { pagedBands, type PagedBands } from "./pageReferences";
 import { placeLists } from "./derivedText";
 // Section resolution moved to the shared model core; re-export so existing
@@ -4083,12 +4083,13 @@ interface CellListCtx {
 const EMPTY_LIST_CTX: CellListCtx = { indentOf: () => 0, markers: new Map() };
 
 function measureTable(
-  t: TableBlock,
+  table: TableBlock,
   contentWidth: number,
   getLines: GetLines,
   listCtx: CellListCtx,
   standOut = false,
 ): { rows: MeasuredRow[]; colWidths: number[]; height: number; tableWidth: number; xOffset: number } {
+  const t = withTableLines(table);
   const mode = t.widthMode ?? "fixed";
   const outer = standOut && t.rows[0]?.cells.length ? { left: cellMargin(t.rows[0].cells[0]!).left, right: cellMargin(t.rows[0].cells.at(-1)!).right } : { left: 0, right: 0 };
   const whole = contentWidth + (t.preferredWidth?.type === "pct" || mode !== "fixed" ? outer.left + outer.right : 0);

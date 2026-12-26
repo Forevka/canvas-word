@@ -71,6 +71,7 @@ const cell = (text: string, extra: Partial<TableCell> = {}): TableCell => ({
 
 const table = (rows: TableCell[][], colFractions?: number[]): TableBlock => ({
   kind: "table",
+  defaultBorders: {},
   id: fresh(),
   revision: 0,
   rows: rows.map((cells) => ({ cells })),
@@ -1073,7 +1074,7 @@ describe("engine — paragraph borders & shading", () => {
   it("decorates a bordered/shaded paragraph inside a table cell", () => {
     const boxed = para("cell box", { borders: { left: blue }, shading: "#eef4ff" });
     const t: TableBlock = {
-      kind: "table", id: fresh(), revision: 0,
+      kind: "table", id: fresh(), revision: 0, defaultBorders: {},
       rows: [{ cells: [{ id: fresh(), blocks: [boxed] }] }],
     };
     const tree = layout(doc([t]));

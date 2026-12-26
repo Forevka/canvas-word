@@ -2206,13 +2206,13 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
   };
 }
 
-/** Paint a placed cell's borders. No `borders` field → the legacy uniform light
- *  grid (keeps native/unstyled tables visibly gridded). Otherwise draw exactly
- *  the edges present; an omitted edge means no line on that side. */
+/** Paint a placed cell's borders: exactly the edges present, an omitted edge means no line
+ *  on that side. A cell that says nothing has no lines; the screen alone shows where it is,
+ *  dotted, so that nobody takes that for a line (as Word's "View gridlines"). */
 function paintCellBorders(ctx: CanvasRenderingContext2D, cell: PlacedTableCell, gridColor: string): void {
   const { x, y, width: w, height: h } = cell;
   if (cell.borders === undefined) {
-    ctx.setLineDash([]);
+    ctx.setLineDash([2, 3]);
     ctx.strokeStyle = gridColor;
     ctx.lineWidth = 1;
     ctx.strokeRect(x + 0.5, y + 0.5, w, h);

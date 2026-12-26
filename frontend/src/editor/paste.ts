@@ -37,6 +37,7 @@ import {
   type TableBlock,
   type TableCell,
   insertedSpacing,
+  withTableLines,
 } from "@cw/shared";
 import { struckIn, unstruck } from "../review/struck";
 import type { Pasted, PastedBlock, PastedImage, PastedLevel, PastedTable, PastedText } from "../input/pasteHtml";
@@ -310,6 +311,10 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
         out.colFractions = t.widthsPx.map((w) => w / total);
         if (total < width) out.preferredWidth = { type: "px", value: Math.round(total) };
       }
+      if (!t.noLines) return withTableLines(out);
+      // Said, not left out, which would make it a table that gets the grid.
+      for (const cell of built.flatMap((r) => r.cells)) cell.borders = {};
+      out.defaultBorders = {};
       return out;
     };
 
