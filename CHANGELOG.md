@@ -238,6 +238,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   one leaves the other. So do two styles made at once, and undo no longer takes away styles that others made.
 - A server that takes the connection and never answers no longer leaves the editor waiting for good: it tries again after 30 seconds, and says
   after a few tries that it is offline. A document of which nothing arrives for 60 seconds gives `loadError`.
+- Enter, and undoing it, take the browser about half the work in a long document: the text for screen readers was laid
+  out anew each time, one word a line.
 - A reply being written survives what others do meanwhile, and a comment stays with the text it was begun on. Who can only
   read is no longer offered Reply and Resolve, which did nothing.
 - A .docx with a table cell that says it covers a billion columns ended the tab or the import worker.
