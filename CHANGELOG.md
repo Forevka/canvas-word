@@ -7,8 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Upgrading a server needs `migrate`, which only adds a table: a 0.13 server runs on the same database, so you can go back.
+
+### Added
+- **Server: webhooks about comments and suggestions**: `comment.created`, `comment.replied`, `comment.resolved`,
+  `comment.reopened`, `suggestion.created` and `suggestion.resolved`. They say who did it, in which document and thread,
+  the text and the passage it is about, and who else took part, so that you know whom to notify. Suggestions are
+  counted per person and sent once they have stopped (`suggestionQuietMs`, `SUGGESTION_QUIET_MS`). `"*"` subscribes to
+  every event. Existing webhooks get what they got before. All events have an `id` now, the same each time one is sent.
+- **Server: `GET /docs/:id/text`** gives the plain text and the number of words, for a search index.
+- **Server: `POST /docs/:id/copy`** (`copyDocument()`) makes a new document from an existing one or one of its versions.
+- **Server: `GET /docs/:id/info`** and `POST /docs/info` tell a backend the size of documents, their versions, the last
+  change and how many have them open.
+- [AUTH.md](docs/AUTH.md#guests) says how to let in guests without an account.
+
 ### Changed
 - The toolbar has a **References** tab (table of contents and notes, which were under Insert) and a **Review** tab.
+- Server: `POST /admin/webhooks` refuses events that don't exist, and `PATCH /admin/webhooks/:id` can change `events`.
+- Server: people who can only read or comment aren't added to the list of users any more.
+- Server, for your own code: a `ChangeStore` of your own needs `getBrief`, `getDocumentInfo`, `setWebhookEvents`,
+  `openReviewBatch` and `claimReviewBatches`, and `getReviewSnapshot` takes a version. `WebhookDispatcher.onReviewOp`
+  takes the whole envelope.
+
+### Fixed
+- Server: somebody with the role `comment` could edit and delete comments that came with a Word file.
+- Server: undoing the deletion of a comment sent its `comment.mention` webhook again.
 
 ## [0.13.0] — 2026-12-25
 
