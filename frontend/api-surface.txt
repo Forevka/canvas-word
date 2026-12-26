@@ -159,6 +159,7 @@
 . interface Document.tocAnchorBlockId?
 . interface Document.tocInstruction?
 . interface Document.tocs?
+. interface Document.watermark?
 . interface Document.wordGoal?
 . type EditMode
 . interface EditorBehavior
@@ -616,6 +617,7 @@
 ./builder interface Document.tocAnchorBlockId?
 ./builder interface Document.tocInstruction?
 ./builder interface Document.tocs?
+./builder interface Document.watermark?
 ./builder interface Document.wordGoal?
 ./builder class DocumentBuilder
 ./builder class DocumentBuilder.bibliography
@@ -635,6 +637,7 @@
 ./builder class DocumentBuilder.pageBreak
 ./builder class DocumentBuilder.pageSetup
 ./builder class DocumentBuilder.paragraph
+./builder class DocumentBuilder.sectionBreak
 ./builder class DocumentBuilder.shape
 ./builder class DocumentBuilder.shapeGroup
 ./builder class DocumentBuilder.sources
@@ -642,6 +645,7 @@
 ./builder class DocumentBuilder.table
 ./builder class DocumentBuilder.tableStyle
 ./builder class DocumentBuilder.warnings
+./builder class DocumentBuilder.watermark
 ./builder class DocumentBuilder.wordGoal
 ./builder interface EquationOptions
 ./builder interface EquationOptions.align?
@@ -678,11 +682,13 @@
 ./builder interface NamedStyle.type?
 ./builder const PAGE_SIZES
 ./builder interface PageSetup
+./builder interface PageSetup.breakType?
 ./builder interface PageSetup.columns?
 ./builder interface PageSetup.footerDistancePx?
 ./builder interface PageSetup.headerDistancePx?
 ./builder interface PageSetup.margins?
 ./builder interface PageSetup.orientation?
+./builder interface PageSetup.pageNumberFormat?
 ./builder interface PageSetup.pageNumberStart?
 ./builder interface PageSetup.pageSize?
 ./builder interface PageSize
@@ -707,6 +713,7 @@
 ./builder interface ParaStyle.namedStyle?
 ./builder interface ParaStyle.outlineLevel?
 ./builder interface ParaStyle.pageBreakBefore?
+./builder interface ParaStyle.sectionBreak?
 ./builder interface ParaStyle.shading?
 ./builder interface ParaStyle.spaceAfterPx
 ./builder interface ParaStyle.spaceBeforePx
@@ -766,6 +773,7 @@
 ./builder class ParagraphBuilder.plainTextControl
 ./builder class ParagraphBuilder.richTextControl
 ./builder class ParagraphBuilder.rtl
+./builder class ParagraphBuilder.sectionBreak
 ./builder class ParagraphBuilder.shading
 ./builder class ParagraphBuilder.shape
 ./builder class ParagraphBuilder.shapeGroup
@@ -779,9 +787,24 @@
 ./builder class ParagraphBuilder.text
 ./builder class ParagraphBuilder.timeField
 ./builder class ParagraphBuilder.underline
+./builder class ParagraphBuilder.watermark
 ./builder class ParagraphBuilder.withStyle
 ./builder class RowBuilder
 ./builder class RowBuilder.cell
+./builder interface SectionBreakOptions
+./builder interface SectionBreakOptions.breakType?
+./builder interface SectionBreakOptions.columns?
+./builder interface SectionBreakOptions.footer?
+./builder interface SectionBreakOptions.footerEven?
+./builder interface SectionBreakOptions.footerFirst?
+./builder interface SectionBreakOptions.header?
+./builder interface SectionBreakOptions.headerEven?
+./builder interface SectionBreakOptions.headerFirst?
+./builder interface SectionBreakOptions.margins?
+./builder interface SectionBreakOptions.orientation?
+./builder interface SectionBreakOptions.pageNumberFormat?
+./builder interface SectionBreakOptions.pageNumberStart?
+./builder interface SectionBreakOptions.pageSize?
 ./builder interface ShapeGroupChildOptions
 ./builder interface ShapeGroupChildOptions.adjust?
 ./builder interface ShapeGroupChildOptions.fill?
@@ -890,6 +913,7 @@
 ./builder interface TemplateOptions
 ./builder interface TemplateOptions.idSeed?
 ./builder interface TemplateOptions.keepBody?
+./builder type WatermarkOptions
 ./builder function bytesToDataUrl
 ./builder function cm
 ./builder function inches
@@ -915,6 +939,7 @@
 ./codegen interface Document.tocAnchorBlockId?
 ./codegen interface Document.tocInstruction?
 ./codegen interface Document.tocs?
+./codegen interface Document.watermark?
 ./codegen interface Document.wordGoal?
 ./codegen interface DocxCodegenResult
 ./codegen interface DocxCodegenResult.code
@@ -989,6 +1014,7 @@
 ./query interface Document.tocAnchorBlockId?
 ./query interface Document.tocInstruction?
 ./query interface Document.tocs?
+./query interface Document.watermark?
 ./query interface Document.wordGoal?
 ./query class DocumentEditor
 ./query class DocumentEditor.append
@@ -1020,6 +1046,7 @@
 ./query class DocumentEditor.setSectionFooter
 ./query class DocumentEditor.setSectionHeader
 ./query class DocumentEditor.setStyleByName
+./query class DocumentEditor.setWatermark
 ./query class DocumentEditor.undo
 ./query interface EquationBlock
 ./query interface EquationBlock.align?
@@ -1099,6 +1126,7 @@
 ./query interface PageInfo.contentTopPx
 ./query interface PageInfo.heightPx
 ./query interface PageInfo.index
+./query interface PageInfo.label
 ./query interface PageInfo.marginPx
 ./query interface PageInfo.number
 ./query interface PageInfo.pageColorHex?
@@ -1121,6 +1149,7 @@
 ./query interface ParaStyle.namedStyle?
 ./query interface ParaStyle.outlineLevel?
 ./query interface ParaStyle.pageBreakBefore?
+./query interface ParaStyle.sectionBreak?
 ./query interface ParaStyle.shading?
 ./query interface ParaStyle.spaceAfterPx
 ./query interface ParaStyle.spaceBeforePx
@@ -1180,6 +1209,7 @@
 ./query interface SdtValue.text
 ./query interface SdtValue.type
 ./query interface SectionProps
+./query interface SectionProps.breakType?
 ./query interface SectionProps.columns?
 ./query interface SectionProps.footer?
 ./query interface SectionProps.footerDistancePx?
@@ -1191,6 +1221,7 @@
 ./query interface SectionProps.headerFirst?
 ./query interface SectionProps.marginPx
 ./query interface SectionProps.pageHeightPx
+./query interface SectionProps.pageNumberFormat?
 ./query interface SectionProps.pageNumberStart?
 ./query interface SectionProps.pageWidthPx
 ./query type StyleMergeMode
@@ -1207,6 +1238,7 @@
 ./query interface WalkOptions.bands?
 ./query interface WalkOptions.cells?
 ./query interface WalkOptions.notes?
+./query type Watermark
 ./query function blockPath
 ./query function findParagraphs
 ./query function getBlockById
@@ -1265,6 +1297,7 @@
 ./import interface Document.tocAnchorBlockId?
 ./import interface Document.tocInstruction?
 ./import interface Document.tocs?
+./import interface Document.watermark?
 ./import interface Document.wordGoal?
 ./import interface ImportMedia
 ./import interface ImportMedia.bytes
@@ -1321,6 +1354,7 @@
 ./export interface Document.tocAnchorBlockId?
 ./export interface Document.tocInstruction?
 ./export interface Document.tocs?
+./export interface Document.watermark?
 ./export interface Document.wordGoal?
 ./export type ExportFormat
 ./export interface ExportResult
@@ -1334,6 +1368,9 @@
 ./export interface ResolvedFontsConfig
 ./export interface ResolvedFontsConfig.disableBuiltin
 ./export interface ResolvedFontsConfig.fonts
+./export function bakeSuggestions
+./export function documentText
+./export function generateTocIntoDoc
 ./export function runExport
 ./export/measure function installMeasureHost
 ./spellcheck interface LocalDictionary
@@ -1365,6 +1402,7 @@
 ./recalc-docx interface Document.tocAnchorBlockId?
 ./recalc-docx interface Document.tocInstruction?
 ./recalc-docx interface Document.tocs?
+./recalc-docx interface Document.watermark?
 ./recalc-docx interface Document.wordGoal?
 ./recalc-docx interface PatchResult
 ./recalc-docx interface PatchResult.bytes

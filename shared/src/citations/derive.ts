@@ -132,9 +132,10 @@ const remembered = new WeakMap<object, Remembered>();
 const byDocument = new WeakMap<Document, DerivedCitations>();
 /** A citation that says more is shown with its own text. */
 const MAX_CITATION = 20_000;
-/** What the lists of a document add up to before the next one is a repeat. */
-const MAX_ENTRIES = 20_000;
-const MAX_ENTRY_TEXT = 4_000_000;
+/** The most that is shown in a document over what it holds, by references, citations and the
+ *  lists of sources after the first: this, and so many times its text. */
+export const MIN_WORK = 200_000;
+export const WORK_PER_CHARACTER = 4;
 
 export function deriveCitations(doc: Document): DerivedCitations {
   const known = byDocument.get(doc);
@@ -145,7 +146,11 @@ export function deriveCitations(doc: Document): DerivedCitations {
   const tags = new Set<string>();
   let all = false;
   const lists: CustomBlock[] = [];
-  walk(doc, (r) => citationItems(doc, r.style.fieldId)?.forEach((it) => tags.add(it.tag)), (b) => {
+  let work = MIN_WORK;
+  walk(doc, (r) => {
+    work += WORK_PER_CHARACTER * (r.text.length + 1);
+    citationItems(doc, r.style.fieldId)?.forEach((it) => tags.add(it.tag));
+  }, (b) => {
     if (!isBibliography(b)) return;
     lists.push(b);
     if (listsAll(b)) all = true;
@@ -169,9 +174,8 @@ export function deriveCitations(doc: Document): DerivedCitations {
     },
     isRepeat(list) {
       if (!repeats) {
-        const { entries } = derived;
-        const length = entries.reduce((n, e) => n + plain(e.text).length, 0);
-        repeats = new Set(lists.slice(Math.max(1, Math.floor(Math.min(MAX_ENTRIES / entries.length, MAX_ENTRY_TEXT / length)))));
+        const length = derived.entries.reduce((n, e) => n + 1 + plain(e.text).length, 0);
+        repeats = new Set(lists.slice(1 + Math.floor(work / length)));
       }
       return repeats.has(list);
     },

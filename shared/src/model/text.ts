@@ -398,6 +398,10 @@ export function replaceParagraphAt(doc: Document, loc: ParaLocation, p: Paragrap
 export const isInCell = (doc: Document, blockId: string): boolean =>
   locateParagraph(doc, blockId)?.kind === "cell";
 
+/** Every stretch of white space with a line break in it (or another of `breaks`) as `by`. As
+ *  \s*\n\s* it would take time with the square of the length of a row of blanks. */
+export const joinLines = (text: string, by: string, breaks = /\n/): string => text.replace(/\s+/g, (blank) => (breaks.test(blank) ? by : blank));
+
 export const textOfRuns = (runs: Run[]): string => runs.map((r) => r.text).join("");
 
 export const textOfBlock = (doc: Document, blockId: string): string => {

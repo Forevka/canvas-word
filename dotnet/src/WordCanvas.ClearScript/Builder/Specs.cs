@@ -33,7 +33,9 @@ public enum ListKind { Bullet, Number }
 public enum TextAlign { Left, Center, Right, Justify }
 public enum Orientation { Portrait, Landscape }
 /// <summary>How a section begins (OOXML w:sectPr/w:type).</summary>
-public enum SectionBreakType { NextPage, EvenPage, OddPage }
+public enum SectionBreakType { NextPage, EvenPage, OddPage, Continuous }
+/// <summary>How page numbers look: 1, i, I, a or A (OOXML w:pgNumType/@w:fmt).</summary>
+public enum PageNumberFormat { Decimal, LowerRoman, UpperRoman, LowerLetter, UpperLetter }
 /// <summary>How sources are cited and listed.</summary>
 public enum CitationStyle { Apa, Mla, Chicago, Harvard, Ieee, Vancouver, Dstu }
 /// <summary>What kind of work a source is.</summary>
@@ -155,9 +157,19 @@ internal static class EnumJs
     {
         SectionBreakType.EvenPage => "evenPage",
         SectionBreakType.OddPage => "oddPage",
+        SectionBreakType.Continuous => "continuous",
         _ => "nextPage",
     };
     public static string Citation(CitationStyle s) => s.ToString().ToLowerInvariant();
+    /// <summary>The model's name of a page number format: "arabic", "roman", "Roman", "alpha", "Alpha".</summary>
+    public static string PageNumber(PageNumberFormat f) => f switch
+    {
+        PageNumberFormat.LowerRoman => "roman",
+        PageNumberFormat.UpperRoman => "Roman",
+        PageNumberFormat.LowerLetter => "alpha",
+        PageNumberFormat.UpperLetter => "Alpha",
+        _ => "arabic",
+    };
     public static string LineRestart(LineNumberRestart r) => r switch
     {
         LineNumberRestart.Continuous => "continuous",
@@ -523,6 +535,8 @@ public sealed record PageSetup
     public double? HeaderDistancePx { get; init; }
     public double? FooterDistancePx { get; init; }
     public int? PageNumberStart { get; init; }
+    /// <summary>How the section's page numbers look, also in the contents.</summary>
+    public PageNumberFormat? PageNumberFormat { get; init; }
     /// <summary>Line numbering in the margin (w:lnNumType) for the document section.</summary>
     public LineNumbering? LineNumbering { get; init; }
     /// <summary>How the final (body) section starts: next page (default) or even/odd parity.</summary>
@@ -538,8 +552,40 @@ public sealed record PageSetup
         if (HeaderDistancePx is { } hd) Js.Set(o, "headerDistancePx", hd);
         if (FooterDistancePx is { } fd) Js.Set(o, "footerDistancePx", fd);
         if (PageNumberStart is { } pns) Js.Set(o, "pageNumberStart", pns);
+        if (PageNumberFormat is { } pnf) Js.Set(o, "pageNumberFormat", EnumJs.PageNumber(pnf));
         if (LineNumbering is { } ln) Js.Set(o, "lineNumbering", ln.ToJs(e));
         if (BreakType is { } bt) Js.Set(o, "breakType", EnumJs.BreakType(bt));
+        return o;
+    }
+}
+
+/// <summary>How the text of a watermark looks; by default as Word's "DRAFT".</summary>
+public sealed record WatermarkOptions
+{
+    public string FontFamily { get; init; } = "Calibri";
+    public string Color { get; init; } = "#c0c0c0";
+    public bool Bold { get; init; }
+    public bool Italic { get; init; }
+    /// <summary>Omitted: as large as fits between the margins.</summary>
+    public double? FontSizePx { get; init; }
+    public bool Diagonal { get; init; } = true;
+    public bool Semitransparent { get; init; } = true;
+    /// <summary>Leave out the pages that have a first-page header.</summary>
+    public bool NotOnFirst { get; init; }
+
+    internal ScriptObject ToJs(WordCanvasEngine e, string text)
+    {
+        var o = Js.Obj(e);
+        Js.Set(o, "kind", "text");
+        Js.Set(o, "text", text);
+        Js.Set(o, "fontFamily", FontFamily);
+        Js.Set(o, "color", Color);
+        if (Bold) Js.Set(o, "bold", true);
+        if (Italic) Js.Set(o, "italic", true);
+        if (FontSizePx is { } size) Js.Set(o, "fontSizePx", size);
+        Js.Set(o, "diagonal", Diagonal);
+        Js.Set(o, "semitransparent", Semitransparent);
+        if (NotOnFirst) Js.Set(o, "notOnFirst", true);
         return o;
     }
 }

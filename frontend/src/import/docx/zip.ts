@@ -2,7 +2,7 @@
 // this module adds magic-byte sniffing (the difference between "not a docx" and
 // "password-protected docx" is a real UX distinction) and UTF-8 part reads.
 
-import { strFromU8, unzipSync } from "fflate";
+import { strFromU8, unzipSync, type UnzipFileInfo } from "fflate";
 import { ImportError } from "./types";
 
 const ZIP_MAGIC = [0x50, 0x4b]; // "PK"
@@ -20,7 +20,8 @@ export interface Archive {
   names(): string[];
 }
 
-export function openArchive(bytes: Uint8Array): Archive {
+/** `wanted` can leave out parts, before they are unpacked. */
+export function openArchive(bytes: Uint8Array, wanted: (f: UnzipFileInfo) => boolean = () => true): Archive {
   if (startsWith(bytes, OLE_MAGIC)) {
     throw new ImportError("ENCRYPTED", "Password-protected documents are not supported.");
   }
@@ -37,6 +38,7 @@ export function openArchive(bytes: Uint8Array): Archive {
     mediaNames = [];
     entries = unzipSync(bytes, {
       filter: (f) => {
+        if (!wanted(f)) return false;
         if (!isMedia(f.name)) return true;
         mediaNames.push(f.name);
         return false;

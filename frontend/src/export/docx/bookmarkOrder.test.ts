@@ -108,6 +108,27 @@ describe("bookmarks in a .docx", () => {
     });
   });
 
+  it("are sound where sections end, also in the paragraph that ends one", async () => {
+    const sectionBreak = (columns: number) => ({ type: "continuous" as const, props: { columns: { count: columns, gapPx: 24 } } });
+    const doc = plain(para("a", "One two", { sectionBreak: sectionBreak(1) }), para("b", "", { sectionBreak: sectionBreak(2) }), para("c", "Three"));
+    doc.bookmarks = {
+      across: { start: pos("a", 4), end: pos("c", 2) },
+      ends: { start: pos("a", 0), end: pos("a", 7) },
+      follows: { start: pos("a", 7), end: pos("b", 0) },
+      empty: { start: pos("b", 0), end: pos("b", 0) },
+      next: { start: pos("b", 0), end: pos("c", 5) },
+    };
+    const { faults: found, names, bytes } = await faults(doc);
+    expect(found).toEqual([]);
+    expect(names.sort()).toEqual(["across", "empty", "ends", "follows", "next"]);
+    const back = runImport(bytes).doc;
+    const [a, b, c] = back.blocks.map((x) => x.id) as [string, string, string];
+    expect(back.bookmarks).toEqual({
+      across: { start: pos(a, 4), end: pos(c, 2) }, ends: { start: pos(a, 0), end: pos(a, 7) }, follows: { start: pos(a, 7), end: pos(b, 0) },
+      empty: { start: pos(b, 0), end: pos(b, 0) }, next: { start: pos(b, 0), end: pos(c, 5) },
+    });
+  });
+
   it("are written once when sections share a header", async () => {
     const header = [para("h", "Report")];
     const doc = plain(para("a", "One", { sectionBreak: { type: "nextPage", props: { header } } }), para("b", "Two"));

@@ -10,6 +10,7 @@ import { onlineBadge } from "./sync/onlineBadge";
 import { SyncClient } from "./sync/SyncClient";
 import { createEditor, type CurrentFormat, type Editor, type EditMode, type InspectorProbe } from "./index";
 import type { Command } from "./editor/state";
+import type { CommentDraft } from "./editor/commentController";
 import type { ShapeDash } from "@cw/shared";
 import { createLayoutEngine } from "./layout/engine";
 import { sampleDoc } from "./model/sampleDoc";
@@ -26,6 +27,8 @@ import type { CompareResult, EditorHandle, TextFormat, TrackedExport, WordCanvas
 import { buildShell } from "./app/shell";
 import { ensureWordCanvasStyles } from "./ui/styles";
 import { showContextMenu, type MenuEntry } from "./ui/contextMenu";
+import { columnsMenu, sectionBreakMenu, watermarkMenu } from "./ui/layoutMenus";
+import { caretRect, columnAt } from "./layout/geometry";
 import { createFloatingFormatBar } from "./ui/floatingFormatBar";
 import { createContextToolbarManager } from "./ui/contextToolbar";
 import { createSurfaceManager, type SurfaceHandle } from "./ui/surfaceManager";
@@ -139,7 +142,6 @@ import {
   setLinkCmd,
   insertLink,
   insertPageBreak,
-  insertSectionBreak,
   insertTocCmd,
   setWordGoal,
   reorderPageGroupCmd,
@@ -165,6 +167,7 @@ import { readRecent, pushRecent } from "./ui/recentList";
 // Large dialogs that are opened now and then.
 const withStyleManager = lazyDialog(() => import("./ui/styleManager"));
 const withPageLayout = lazyDialog(() => import("./ui/pageLayout"));
+const withWatermarkDialog = lazyDialog(() => import("./ui/watermarkDialog"));
 const withOrganizePages = lazyDialog(() => import("./ui/organizePages"));
 const withDevPanel = lazyDialog(() => import("./ui/devPanel"));
 
@@ -417,6 +420,9 @@ const IMPORT_PHASE_LABEL: Record<ImportPhase, string> = {
 const reportAuthError = (docId: string | null, status: number, message: string): void =>
   runtime.onEvent?.({ type: "authError", docId, status: status === 401 || status === WS_CLOSE.Unauthorized ? 401 : 403, message });
 
+const NOT_SENT = "Your comment was not sent, because you can't comment here now or what it is about is gone.";
+type ReplyDraft = Omit<CommentDraft, "range">;
+
 let collabVersion = 0;
 let sync: SyncClient | null = null;
 /** What the server lets this user do with the open document; "none" when it could
@@ -544,6 +550,8 @@ let toggleBookmarks: () => void = () => {};
 let refreshReview: () => void = () => {};
 let toggleReview: () => void = () => {};
 let showReview: (tab: "suggestions" | "comments") => void = () => {};
+/** Put this into the reply box of a thread. False if it is gone, or a reply is being written. */
+let draftReply: (threadId: string, draft: ReplyDraft) => boolean = () => false;
 let refreshReviewButtons: () => void = () => {};
 // Inspector (Move 2): a right-docked, selection-aware property sheet. Forward-
 // declared so the header button and the selection/change hooks can drive it.
@@ -620,6 +628,8 @@ const isAutoformatOn = (rule: AutoformatRule): boolean => {
 const takesCitations = (): boolean => !sync || sync.serverProtocol >= 2;
 const editorOpts = {
   takesCitations,
+  // An older server doesn't know the operation, and must not be sent it.
+  takesCaptionLists: () => !sync || sync.serverProtocol >= 2,
   surfaces,
   features,
   engine,
@@ -661,6 +671,7 @@ const editorOpts = {
     refreshReviewButtons();
   },
   onNotice: (message: string, kind?: "info") => void showNotice(message, kind),
+  onCommentLeft: ({ text }: CommentDraft) => void showNotice(NOT_SENT, "warning", 0, text),
   onModeChanged: (mode: EditMode) => {
     runtime.onEvent?.({ type: "modeChanged", mode });
     syncMode();
@@ -813,11 +824,12 @@ const remoteChangeListeners: Array<(change: Change) => void> = [];
 const setAccess = (next: DocumentRole): void => {
   if (next === access) return;
   access = next;
-  const [review, zoom, scrollTop] = [editor.getReview(), editor.getZoom(), app.scrollTop];
+  const [review, zoom, scrollTop, draft] = [editor.getReview(), editor.getZoom(), app.scrollTop, editor.takeCommentDraft()];
   replaceDocument(editor.getDocument());
   editor.seedReview(review);
   editor.setZoom(zoom);
   app.scrollTop = scrollTop;
+  if (draft && !editor.openCommentDraft(draft)) showNotice(NOT_SENT, "warning", 0, draft.text);
   sync?.setPaused(false); // the old editor's preview, if any, went with it
 };
 
@@ -827,6 +839,24 @@ const setRights = (next: DocumentRights): void => {
   showChromeForAccess();
   if (!rights.history) closeHistory();
   refreshReview();
+};
+
+const mayComment = (): boolean => rights.comments && (access === "comment" || (access === "write" && editor.getMode() !== "view"));
+
+/** The server refused a comment, a reply or something done with one. What somebody wrote
+ *  goes back to where they wrote it or, if they can't write there any more, into a notice. */
+const takeBack = (op: ReviewOp, message: string): void => {
+  // As it is now: with what they replied to themselves, at the place where the text is.
+  const thread = op.type === "addThread" ? (editor.getReview().threads.find((t) => t.id === op.t.id) ?? op.t) : null;
+  const written = thread?.comments ?? (op.type === "addComment" ? [op.c] : op.type === "editComment" ? [{ body: op.body, mentions: [] }] : []);
+  const text = written.map((c) => textOfRuns(c.body)).join("\n\n").trim();
+  const draft = { text, mentions: written.flatMap((c) => c.mentions ?? []), why: `Not saved: ${message}` };
+  editor.dropReviewOp(op);
+  const back =
+    text !== "" && mayComment() &&
+    (thread ? editor.openCommentDraft({ ...draft, range: thread.anchor }) : op.type === "addComment" && draftReply(op.threadId, draft));
+  if (text === "" || back) showNotice(draft.why, "warning");
+  else showNotice(draft.why, "warning", 0, text);
 };
 
 /** Edits made while a document is being shared, i.e. after its snapshot was taken. */
@@ -886,10 +916,12 @@ const connectSync = (docId: string, startVersion: number, cursor?: string, share
       setAccess(role);
       syncToolbar(); // what the server takes is known now
     },
-    onRefused: (code, message) => {
+    onRefused: (code, message, op) => {
       if (s.status().state === "failed") {
         editor.setMode("view");
         showNotice(`This document is no longer connected: ${message}. Download a copy to keep unsaved changes.`, "warning", 0);
+      } else if (op) {
+        takeBack(op, message);
       } else {
         showNotice(`Not saved: ${message}`, "warning");
       }
@@ -1440,7 +1472,7 @@ if (toolbar) {
   let curFeature: Feature | undefined;
   const ribTabsById = new Map<string, { btn: HTMLButtonElement; panel: HTMLDivElement }>();
   const ribGroupsById = new Map<string, { tabId: string; groupEl: HTMLElement; container: HTMLElement }>();
-  const ribItemsById = new Map<string, { groupId: string; el: HTMLElement; feature?: Feature | undefined }>();
+  const ribItemsById = new Map<string, { groupId: string; el: HTMLElement; feature?: Feature | undefined; stays?: () => boolean }>();
   const ribSlug = (s: string): string =>
     s.toLowerCase().replace(/\([^)]*\)/g, " ").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "item";
   const ribUniqueId = (root: string, taken: { has: (k: string) => boolean }): string => {
@@ -1455,11 +1487,14 @@ if (toolbar) {
     ribItemsById.set(id, { groupId: curGroupId, el: element, feature: curFeature });
     return element;
   };
-  /** A button of its own that belongs to a feature, in a group that doesn't. */
-  const featured = (feature: Feature, b: HTMLButtonElement): HTMLButtonElement => {
-    ribItemsById.get(b.dataset["ribbonItem"]!)!.feature = feature;
+  /** A button of its own that belongs to a feature, in a group that doesn't. While `stays` says
+   *  so, it is there without the feature too. */
+  const featured = (feature: Feature, b: HTMLButtonElement, stays?: () => boolean): HTMLButtonElement => {
+    Object.assign(ribItemsById.get(b.dataset["ribbonItem"]!)!, { feature, ...(stays ? { stays } : {}) });
     return b;
   };
+  const isLeftOut = ({ feature, stays }: { feature?: Feature | undefined; stays?: () => boolean }): boolean =>
+    feature !== undefined && !features.on(feature) && !stays?.();
   // Hides what the host leaves out, then the groups and tabs that have nothing else in them.
   showFeatures = (): void => {
     const hide = (el: HTMLElement, off: boolean): void => void el.classList.toggle("cw-off", off);
@@ -1467,7 +1502,7 @@ if (toolbar) {
       const list = [...els];
       return list.length > 0 && list.every((e) => e.classList.contains("cw-off"));
     };
-    for (const { el, feature } of ribItemsById.values()) hide(el, feature !== undefined && !features.on(feature));
+    for (const item of ribItemsById.values()) hide(item.el, isLeftOut(item));
     for (const { groupEl } of ribGroupsById.values()) hide(groupEl, allOff(groupEl.querySelectorAll("[data-ribbon-item]")));
     for (const { btn: b, panel } of ribTabsById.values()) {
       const off = allOff(panel.querySelectorAll(":scope > .rib-group"));
@@ -2698,10 +2733,11 @@ if (toolbar) {
     editor.dispatch(insertPageBreak());
     editor.focus();
   });
-  btn(ICONS.sectionBreak, "Section break — next page", () => {
-    editor.dispatch(insertSectionBreak());
-    editor.focus();
-  });
+  const menuUnder = (b: HTMLElement, entries: MenuEntry[]): void => {
+    const r = b.offsetParent ? b.getBoundingClientRect() : editor.getSelectionAnchorRect(); // hidden: the command palette
+    showContextMenu(r?.left ?? 120, (r ? r.top + r.height : 90) + 2, entries);
+  };
+  const breakBtn = btn(ICONS.sectionBreak, "Section break", () => menuUnder(breakBtn, sectionBreakMenu(editor)), true);
   group(insert, "Tables");
   const insTableBtn = btn(ICONS.table, "Insert table", () => {}, true);
   insTableBtn.addEventListener("click", () => tableGridPopover(insTableBtn));
@@ -2969,12 +3005,33 @@ if (toolbar) {
   // ===== Layout tab ========================================================
   const layout = tab("layout", "Layout");
   group(layout, "Page Setup");
-  btn(ICONS.pageSetup, "Page layout (size, orientation, margins, columns, header/footer distance, page color & borders — applies to the caret's section)", () => {
+  // It knows neither watermarks nor the format of page numbers, and would lose them.
+  const isOldServer = (): boolean => sync !== null && sync.serverProtocol < 2;
+  const openPageLayout = (columns: boolean): void => {
     if (pageLayoutDlg) { pageLayoutDlg.close(); pageLayoutDlg = null; return; }
     withPageLayout(({ showPageLayout }) => {
-      if (!teardown.signal.aborted) pageLayoutDlg = showPageLayout({ surfaces, editor, onClose: () => { pageLayoutDlg = null; } });
+      if (!teardown.signal.aborted) pageLayoutDlg = showPageLayout({ surfaces, editor, columns, oldServer: isOldServer(), onClose: () => { pageLayoutDlg = null; } });
     });
-  });
+  };
+  btn(ICONS.pageSetup, "Page layout (size, orientation, margins, columns, header/footer distance, page color & borders)", () => openPageLayout(false));
+  const columnsBtn = btn(ICONS.columns, "Columns", () => menuUnder(columnsBtn, columnsMenu(editor, () => openPageLayout(true))), true);
+  // Putting one in counts as using it, taking one out doesn't.
+  const useWatermark = (cmd: Command): void => features.using("watermark", () => editor.getDocument(), () => editor.dispatch(cmd));
+  let watermarkDialogOpen = false;
+  const openWatermarkDialog = (): void => {
+    if (watermarkDialogOpen) return;
+    withWatermarkDialog(({ showWatermarkDialog }) => {
+      if (teardown.signal.aborted) return;
+      watermarkDialogOpen = true;
+      showWatermarkDialog({
+        surfaces,
+        editor: { getDocument: () => editor.getDocument(), dispatch: useWatermark, focus: () => editor.focus() },
+        fonts: toolbarFonts(config.fonts),
+        onClose: () => { watermarkDialogOpen = false; },
+      });
+    });
+  };
+  const watermarkBtn = featured("watermark", btn(ICONS.watermark, "Watermark (text or a picture behind the text of every page)", () => menuUnder(watermarkBtn, features.menu(watermarkMenu(editor, useWatermark, openWatermarkDialog, !isOldServer()))), true), () => !!editor.getDocument().watermark);
   if (config.organizePages) {
     group(layout, "Pages");
     btn(ICONS.organizePages, "Organize pages — drag page thumbnails to reorder whole sections (never splits content)", () => openOrganize());
@@ -4437,6 +4494,8 @@ if (toolbar) {
     reviewEl.append(head, tabs, body);
 
     let activeTab: "suggestions" | "comments" = "suggestions";
+    /** Replies that aren't sent yet, by thread: the pane is drawn anew at every change. */
+    const replies = new Map<string, ReplyDraft>();
 
     const emptyState = (ico: string, text: string): HTMLElement => {
       const e = el("div", "cw-review-empty");
@@ -4536,21 +4595,36 @@ if (toolbar) {
         const replyTa = el("textarea") as HTMLTextAreaElement;
         replyTa.placeholder = "Reply…";
         replyTa.style.cssText = "flex:1 1 auto;resize:none;min-height:34px;border:1px solid #dadce0;border-radius:6px;padding:6px 8px;font:13px/1.4 inherit;outline:none;";
-        const replyMentions = attachMentionAutocomplete(replyTa, () => editor.getKnownUsers());
+        const draft = replies.get(t.id);
+        replyTa.dataset["thread"] = t.id;
+        replyTa.value = draft?.text ?? "";
+        replyBox.classList.toggle("open", draft !== undefined);
+        const replyMentions = attachMentionAutocomplete(replyTa, () => editor.getKnownUsers(), draft?.mentions);
+        replyTa.addEventListener("input", () => {
+          if (replyTa.value.trim()) replies.set(t.id, { text: replyTa.value, mentions: replyMentions.getMentions(), why: draft?.why });
+          else replies.delete(t.id);
+        });
         const replySend = mkBtn("cw-btn cw-btn-primary cw-btn-sm", "Reply", () => {
           const v = replyTa.value.trim();
           if (!v) return;
+          replies.delete(t.id);
           editor.replyToComment(t.id, commentFragment(v), replyMentions.getMentions());
           editor.focus();
         });
         replyBox.append(replyTa, replySend);
+        if (draft?.why) {
+          const why = el("div", "cw-draft-why");
+          why.setAttribute("role", "alert");
+          why.textContent = draft.why;
+          card.append(why);
+        }
         const actions = el("div", "cw-thread-actions");
         if (t.status === "resolved") {
           const tag = el("span", "cw-resolved-tag");
           tag.textContent = "✓ Resolved";
           actions.append(tag);
-          actions.append(mkBtn("cw-btn cw-btn-ghost cw-btn-sm", "Reopen", () => { editor.resolveThread(t.id, false); editor.focus(); }));
-        } else {
+          if (mayComment()) actions.append(mkBtn("cw-btn cw-btn-ghost cw-btn-sm", "Reopen", () => { editor.resolveThread(t.id, false); editor.focus(); }));
+        } else if (mayComment()) {
           actions.append(
             mkBtn("cw-btn cw-btn-ghost cw-btn-sm", "Reply", () => {
               replyBox.classList.add("open");
@@ -4559,7 +4633,8 @@ if (toolbar) {
             mkBtn("cw-btn cw-btn-ghost cw-btn-sm", "Resolve", () => { editor.resolveThread(t.id, true); editor.focus(); }),
           );
         }
-        card.append(replyBox, actions);
+        if (mayComment()) card.append(replyBox);
+        if (actions.childElementCount > 0) card.append(actions);
         card.addEventListener("click", (e) => {
           if (!(e.target as HTMLElement).closest("button, textarea, .cw-reply-box")) editor.revealReview(t.id);
         });
@@ -4574,9 +4649,38 @@ if (toolbar) {
       comPill.textContent = String(review.threads.filter((t) => t.status === "open").length);
       tabSug.classList.toggle("active", activeTab === "suggestions");
       tabCom.classList.toggle("active", activeTab === "comments");
+      const typing = body.querySelector<HTMLTextAreaElement>("textarea:focus");
+      const caret = typing && ([typing.selectionStart, typing.selectionEnd] as const);
+      const { scrollTop } = body;
       body.textContent = "";
       if (activeTab === "suggestions") renderSuggestions(review);
       else renderComments(review);
+      body.scrollTop = scrollTop;
+      const again = typing && replyBoxOf(typing.dataset["thread"]!);
+      if (!again?.value) return;
+      again.focus({ preventScroll: true });
+      again.setSelectionRange(...caret!);
+    };
+    const replyBoxOf = (threadId: string): HTMLTextAreaElement | undefined =>
+      [...body.querySelectorAll<HTMLTextAreaElement>("textarea")].find((ta) => ta.dataset["thread"] === threadId);
+    draftReply = (threadId, draft): boolean => {
+      if (replies.has(threadId) || !editor.getReview().threads.some((t) => t.id === threadId)) return false;
+      replies.set(threadId, draft);
+      showReview("comments");
+      build();
+      // Not scrollIntoView, which also scrolls what the pane is still sliding into.
+      const top = replyBoxOf(threadId)!.getBoundingClientRect().top - body.getBoundingClientRect().top;
+      if (top < 0 || top > body.clientHeight - 60) body.scrollTop += top - body.clientHeight / 2;
+      return true;
+    };
+    /** Replies that can't be sent any more. */
+    const handBack = (): void => {
+      const { threads } = editor.getReview();
+      for (const [id, { text, why }] of replies) {
+        if (mayComment() && threads.some((t) => t.id === id)) continue;
+        replies.delete(id);
+        showNotice(why ?? NOT_SENT, "warning", 0, text);
+      }
     };
     tabSug.addEventListener("click", () => { activeTab = "suggestions"; build(); });
     tabCom.addEventListener("click", () => { activeTab = "comments"; build(); });
@@ -4595,6 +4699,7 @@ if (toolbar) {
       setOpen(true);
     };
     refreshReview = (): void => {
+      if (replies.size > 0) queueMicrotask(handBack); // once the review layer is whole again, if it is being replaced
       if (open) build();
     };
     if (runtime.view?.reviewPane) setOpen(true); // closed by default; embedder can open it
@@ -5541,6 +5646,7 @@ if (toolbar) {
       e.el.title = t;
       e.el.setAttribute("aria-label", t); // keep the accessible name in step with the tooltip
     }
+    for (const item of ribItemsById.values()) if (item.stays) item.el.classList.toggle("cw-off", isLeftOut(item));
     syncQat(); // grey the quick-access undo/redo to match the stack
     // Reveal/hide contextual tabs by selection; if the active tab just hid, fall
     // back to Home so the user is never stranded on an invisible tab.
@@ -5771,7 +5877,7 @@ if (toolbar) {
     // Geometry captured each refresh, read by the drag handlers.
     let geom: { contentLeft: number; zoom: number; paraId: string | null; li: number; fi: number } | null = null;
 
-    const draw = (W: number, H: number, pageLeft: number, pageW: number, cL: number, cR: number, zoom: number): void => {
+    const draw = (W: number, H: number, pageLeft: number, pageW: number, columns: { left: number; right: number }[], zoom: number): void => {
       const ctx = canvas.getContext("2d");
       if (!ctx) return;
       const dpr = window.devicePixelRatio || 1;
@@ -5785,8 +5891,8 @@ if (toolbar) {
       ctx.fillStyle = config.theme.ruler.bg;
       ctx.fillRect(pageLeft, 4, pageW, H - 8);
       ctx.fillStyle = config.theme.ruler.content;
-      ctx.fillRect(cL, 4, cR - cL, H - 8);
-      // inch ticks + numbers, measured from the left content edge (Word's 0)
+      for (const c of columns) ctx.fillRect(c.left, 4, c.right - c.left, H - 8);
+      // inch ticks + numbers, measured from the left edge of each column (Word's 0)
       // Ticks hang from the top of the ruler band; numbers sit in the lower half
       // so they never overlap the tick lines.
       const inch = PX_PER_INCH * zoom;
@@ -5800,15 +5906,15 @@ if (toolbar) {
       ctx.textAlign = "center";
       ctx.textBaseline = "bottom";
       ctx.lineWidth = 1;
-      for (let i = 1; cL + i * inch < cR - 2; i++) {
-        const x = Math.round(cL + i * inch) + 0.5;
+      for (const { left, right } of columns) for (let i = 1; left + i * inch < right - 2; i++) {
+        const x = Math.round(left + i * inch) + 0.5;
         ctx.beginPath();
         ctx.moveTo(x, tickTop);
         ctx.lineTo(x, tickBot);
         ctx.stroke();
         ctx.fillText(String(i), x, numY);
         // mid tick at the half-inch
-        const hx = Math.round(cL + (i - 0.5) * inch) + 0.5;
+        const hx = Math.round(left + (i - 0.5) * inch) + 0.5;
         ctx.beginPath();
         ctx.moveTo(hx, tickTop);
         ctx.lineTo(hx, halfTickBot);
@@ -5818,7 +5924,11 @@ if (toolbar) {
 
     refreshRuler = (): void => {
       if (ruler.classList.contains("hidden")) return;
-      const ph = app.querySelector<HTMLElement>("[data-page]");
+      const tree = editor.getLayoutTree();
+      const sel = editor.getSelection();
+      const at = sel && caretRect(tree, sel.focus);
+      const page = tree.pages[at?.pageIndex ?? 0];
+      const ph = page && app.querySelector<HTMLElement>(`[data-page="${page.index}"]`);
       if (!ph) {
         leftMarker.style.display = firstMarker.style.display = "none";
         return;
@@ -5826,14 +5936,14 @@ if (toolbar) {
       const appRect = app.getBoundingClientRect();
       const phRect = ph.getBoundingClientRect();
       const zoom = editor.getZoom();
-      const sec = editor.getDocument().section;
       const pageLeft = phRect.left - appRect.left;
       const pageW = phRect.width;
-      const cL = pageLeft + sec.marginPx.left * zoom;
-      const cR = pageLeft + pageW - sec.marginPx.right * zoom;
-      draw(ruler.clientWidth, ruler.clientHeight, pageLeft, pageW, cL, cR, zoom);
+      const here = at && columnAt(tree, at.pageIndex, at.x + 1, at.y + 1);
+      const boxes = here?.region.columns ?? page.regions?.[0]?.columns ?? [{ x: page.marginPx.left, width: page.widthPx - page.marginPx.left - page.marginPx.right }];
+      const columns = boxes.map((b) => ({ left: pageLeft + b.x * zoom, right: pageLeft + (b.x + b.width) * zoom }));
+      const cL = columns[here?.column ?? 0]!.left;
+      draw(ruler.clientWidth, ruler.clientHeight, pageLeft, pageW, columns, zoom);
       // indent markers for the caret paragraph
-      const sel = editor.getSelection();
       const para = sel ? paragraphsOf(editor.getDocument()).find((p) => p.id === sel.focus.blockId) : null;
       if (para) {
         const li = para.style.indentLeftPx ?? 0;
@@ -5974,17 +6084,17 @@ if (toolbar) {
       const vRect = vruler.getBoundingClientRect();
       const phRect = ph.getBoundingClientRect();
       const zoom = editor.getZoom();
-      const sec = editor.getDocument().section;
+      const { marginPx } = editor.getLayoutTree().pages[Number(ph.dataset["page"])] ?? editor.getDocument().section;
       const pageTop = phRect.top - vRect.top;
       const pageH = phRect.height;
-      const cT = pageTop + sec.marginPx.top * zoom;
-      const cB = pageTop + pageH - sec.marginPx.bottom * zoom;
+      const cT = pageTop + marginPx.top * zoom;
+      const cB = pageTop + pageH - marginPx.bottom * zoom;
       drawV(vruler.clientWidth, vruler.clientHeight, pageTop, pageH, cT, cB, zoom);
       // Position the margin handles at the content boundaries (centered on them).
       topMarker.style.top = `${cT - 5}px`;
       bottomMarker.style.top = `${cB - 5}px`;
       topMarker.style.display = bottomMarker.style.display = "block";
-      vgeom = { pageTop, pageH, zoom, topPx: sec.marginPx.top, bottomPx: sec.marginPx.bottom };
+      vgeom = { pageTop, pageH, zoom, topPx: marginPx.top, bottomPx: marginPx.bottom };
     };
 
     const startVDrag = (which: "top" | "bottom") => (e: PointerEvent): void => {

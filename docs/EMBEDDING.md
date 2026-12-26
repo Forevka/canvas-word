@@ -123,14 +123,14 @@ await editor.setFeatures({ mailMerge: false }); // later; replaces what was set 
 | `mailMerge` | The Mailings tab |
 | `compare` | Review ▸ Compare, and "Compare with now" of the version history |
 | `citations` | Sources, citations, bibliographies |
-| `watermark` | Nothing yet; the name is taken |
+| `watermark` | Layout ▸ Watermark. In a document that has one, it stays, and only removes it |
 
 - All are on unless they are `false`.
 - **Documents stay as they are.** Captions and citations that are in one are shown, numbered, printed and saved as before.
   They can be deleted, and lists of them updated.
 - **Your own calls work all the same**: `compareWith()` compares, also with `compare: false`.
-- `onFeatureUsed` says that somebody used a feature: put in a caption, list, cross-reference, number, citation or bibliography, finished
-  letters, or saw a comparison, also one of `compareWith()`. It is called at most once for each while the editor
+- `onFeatureUsed` says that somebody used a feature: put in a caption, list, cross-reference, number, citation,
+  bibliography or watermark, finished letters, or saw a comparison, also one of `compareWith()`. It is called at most once for each while the editor
   lives, and not for undo, for opened files or for what others do. It is told the name of the feature, nothing else.
 - To move or remove single buttons of the ribbon, see [RIBBON.md](RIBBON.md).
 

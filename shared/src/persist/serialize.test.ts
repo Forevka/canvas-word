@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Document, ImageBlock, Paragraph, SectionProps, TableBlock } from "../model/document";
+import { DEFAULT_PARA_STYLE } from "../model/defaults";
 import { mediaIdForBytes } from "./media";
 import { collectMediaIds, deserializeDocument, forEachImage, serializeDocument } from "./serialize";
 
@@ -77,8 +78,20 @@ describe("serializeDocument / deserializeDocument", () => {
     expect(collectMediaIds(doc)).toEqual(new Set(["hashBody", "hashCell", "hashHeader"]));
 
     const seen: string[] = [];
-    forEachImage(doc, (im) => seen.push(im.id));
-    expect(seen.sort()).toEqual(["h1", "i1", "i2"]);
+    forEachImage(doc, (im) => seen.push(im.src));
+    expect(seen.sort()).toEqual(["blob:1", "blob:2", "blob:3"]);
+  });
+
+  it("finds the pictures of a watermark and of a header in the middle of the document", () => {
+    const own = img("h2", "hashOwn", "blob:4");
+    const doc: Document = {
+      section: section(),
+      blocks: [{ kind: "paragraph", id: "p1", revision: 0, runs: [], style: { ...DEFAULT_PARA_STYLE, sectionBreak: { type: "nextPage", props: { header: [own] } } } }],
+      watermark: { kind: "picture", src: "blob:5", mediaId: "hashMark", widthPx: 10, heightPx: 10 },
+    };
+    expect(collectMediaIds(doc)).toEqual(new Set(["hashOwn", "hashMark"]));
+    expect(serializeDocument(doc).doc.watermark).toMatchObject({ src: "", mediaId: "hashMark" });
+    expect(doc.watermark).toMatchObject({ src: "blob:5" });
   });
 });
 

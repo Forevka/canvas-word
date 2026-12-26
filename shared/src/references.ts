@@ -12,15 +12,21 @@
 // `resolveReferences(doc).doc` is the document as it reads: for layout, for export and
 // for anything that takes text out of it. Edits are always made to the model itself.
 // `ranges` says where the two differ, to take a place in one to the other.
+//
+// Files and other programs can write anything into a field, and this runs for everyone
+// who opens the document, on the server too. So a field that lacks what its type needs is
+// plain text, and the work is bounded by the size of the document: what goes beyond (see
+// Limits) shows the text that is stored.
 
 import type { Block, Document, FieldSpec, PageNumFmt, Paragraph, Run } from "./model/document";
 import { BAND_CONTAINERS } from "./model/document";
-import { formatListNumber, markerText, type ListDefinition, type ListNumberFormat } from "./model/lists";
+import { countListItem, formatListNumber, markerPattern, markerText, MAX_LIST_NUMBER, type ListDefinition, type ListNumberFormat } from "./model/lists";
 import { sliceRuns } from "./model/ops";
 import { paragraphsOf, textOfRuns } from "./model/text";
 import type { DocPosition } from "./model/position";
-import { parseTocInstruction, styleHeadingLevel } from "./toc";
-import { deriveCitations, richRuns } from "./citations/derive";
+import { headingLevels, parseTocInstruction } from "./toc";
+import { itemsOf } from "./citations/clean";
+import { deriveCitations, MIN_WORK, richRuns, WORK_PER_CHARACTER } from "./citations/derive";
 import { plain } from "./citations/text";
 import type { RichText } from "./citations/types";
 
@@ -58,6 +64,16 @@ interface Place {
   order: number;
   list?: ListPlace;
   fields: Occurrence[];
+  /** What a reference to it would show, in order. Made when one is there. */
+  pieces?: Piece[];
+}
+
+/** Text that can be seen, or a field. */
+interface Piece {
+  start: number;
+  end: number;
+  text: string;
+  field?: Occurrence;
 }
 
 /** The runs in one paragraph that are the result of a field. */
@@ -66,6 +82,7 @@ interface Occurrence {
   spec: FieldSpec;
   start: number;
   end: number;
+  stored: string;
   place: Place;
   /** How many headings of each level came before (STYLEREF). */
   headingsBefore?: number;
@@ -74,10 +91,27 @@ interface Occurrence {
   busy?: boolean;
 }
 
-const DERIVED: ReadonlySet<string> = new Set<FieldSpec["type"]>(["SEQ", "STYLEREF", "REF", "NOTEREF", "PAGEREF", "CITATION"]);
+// Limits
+/** References to references to references: how many deep they are followed. */
+const MAX_DEPTH = 30;
+/** The most that one reference shows. */
+const MAX_SHOWN = 20_000;
+
+const isName = (name: unknown): boolean => typeof name === "string" && name.length > 0 && name.length <= 255;
+const isIn = (n: unknown, min: number, max: number): boolean => Number.isInteger(n) && (n as number) >= min && (n as number) <= max;
+
 /** Does this field show something that follows from the rest of the document? (The page
- *  of a PAGEREF is filled in by the layout, as that of a PAGE field is.) */
-export const isDerivedField = (spec: FieldSpec | undefined): boolean => spec !== undefined && DERIVED.has(spec.type);
+ *  of a PAGEREF is filled in by the layout, as that of a PAGE field is.) Not if it lacks
+ *  something, or has a number that no field can have. */
+export function isDerivedField(spec: FieldSpec | undefined): boolean {
+  switch (spec?.type) {
+    case "SEQ": return isName(spec.label) && (spec.resetLevel === undefined || isIn(spec.resetLevel, 0, 9)) && (spec.start === undefined || isIn(spec.start, 0, MAX_LIST_NUMBER));
+    case "STYLEREF": return isIn(spec.level, 1, 9);
+    case "REF": case "NOTEREF": case "PAGEREF": return isName(spec.bookmark);
+    case "CITATION": return itemsOf(spec).length > 0;
+    default: return false;
+  }
+}
 
 const LIST_FORMAT: Record<PageNumFmt, ListNumberFormat> = {
   arabic: "decimal", roman: "lowerRoman", Roman: "upperRoman", alpha: "lowerLetter", Alpha: "upperLetter",
@@ -101,15 +135,8 @@ function numberedParagraphs(doc: Document): Map<string, ListPlace> {
   const walk = (blocks: readonly Block[]): void => {
     for (const b of blocks) {
       if (b.kind === "table") for (const row of b.rows) for (const cell of row.cells) walk(cell.blocks);
-      const ref = b.kind === "paragraph" ? b.style.list : undefined;
-      const def = ref && doc.lists?.[ref.listId];
-      if (!ref || !def) continue;
-      const level = Math.min(ref.level, def.levels.length - 1);
-      const stack = counters.get(ref.listId) ?? [];
-      stack[ref.level] = (stack[ref.level] ?? (def.levels[level]?.start ?? 1) - 1) + 1;
-      stack.length = ref.level + 1;
-      counters.set(ref.listId, stack);
-      if (def.levels[level]?.format !== "bullet") places.set(b.id, { def, level, counters: stack.slice() });
+      const item = b.kind === "paragraph" ? countListItem(counters, doc.lists, b.style.list) : undefined;
+      if (item && item.own.format !== "bullet") places.set(b.id, { def: item.def, level: Math.min(item.level, item.def.levels.length - 1), counters: item.numbers.slice() });
     }
   };
   walk(doc.blocks);
@@ -122,7 +149,7 @@ export function listMarkers(doc: Document): Map<string, string> {
 }
 
 const lowestLevelIn = (l: ListPlace, level: number): number =>
-  Math.min(level, ...[...(l.def.levels[level]?.text ?? "").matchAll(/%(\d)/g)].map((m) => Number(m[1]) - 1));
+  Math.min(level, ...[...markerPattern(l.def.levels[level]).matchAll(/%(\d)/g)].map((m) => Number(m[1]) - 1));
 
 /** The marker with those of the levels above it that it doesn't contain itself, down to
  *  level `from`: "1.a)" for "a)" under "1.". */
@@ -136,8 +163,8 @@ function numberInContext(l: ListPlace, from: number): string {
 
 /** Only the numbers: "2" for "Chapter 2:". */
 function bareNumber(l: ListPlace): string {
-  const text = l.def.levels[l.level]?.text.match(/%\d(?:.*%\d)?/)?.[0] ?? "";
-  const levels = l.def.levels.map((level, i) => (i === l.level ? { ...level, text } : level));
+  const text = markerPattern(l.def.levels[l.level]).match(/%\d(?:.*%\d)?/)?.[0] ?? "";
+  const levels = l.def.levels.slice(0, 9).map((level, i) => (i === l.level ? { ...level, text } : level));
   return markerText({ ...l.def, levels }, l.level, l.counters);
 }
 
@@ -146,12 +173,9 @@ function bareNumber(l: ListPlace): string {
 /** Nothing here depends on another paragraph. */
 function isPlain(doc: Document): boolean {
   if (doc.tocs) return false;
-  for (const id in doc.fields) if (isDerivedField(doc.fields[id]!.spec)) return false;
+  for (const id in doc.fields) if (isDerivedField(doc.fields[id]?.spec)) return false;
   return !doc.blocks.some((b) => b.kind === "paragraph" && b.style.tocEntry?.number !== undefined);
 }
-
-/** All that citations say in one document: many places can show the same long one. */
-const MAX_CITED = 5_000_000;
 
 const cache = new WeakMap<Document, References>();
 
@@ -169,17 +193,9 @@ function resolve(doc: Document): References {
   const places = new Map<string, Place>();
   const headings: Place[][] = []; // by level
   const sequences = new Map<string, { n: number; section: number }>(); // by label
-  const headingLevels = new Map<string, number | null>(); // by style
+  const headingLevelOf = headingLevels(doc);
   let order = 0;
-  let room = MAX_CITED; // that is left
-
-  const headingLevelOf = (p: Paragraph): number | null => {
-    const id = p.style.namedStyle;
-    if (id === undefined) return null;
-    let level = headingLevels.get(id);
-    if (level === undefined) headingLevels.set(id, (level = styleHeadingLevel(id, doc)));
-    return level;
-  };
+  let work = MIN_WORK; // that is left
 
   const next = (spec: Extract<FieldSpec, { type: "SEQ" }>): string => {
     const key = spec.label.toLowerCase();
@@ -190,7 +206,7 @@ function resolve(doc: Document): References {
     const before = last && (spec.resetLevel === undefined || last.section === section) ? last.n : 0;
     const n = spec.start ?? (spec.repeat ? before : before + 1);
     sequences.set(key, { n, section });
-    return n < 1 ? String(n) : formatListNumber(n, LIST_FORMAT[spec.numFmt ?? "arabic"]);
+    return n < 1 ? String(n) : formatListNumber(n, LIST_FORMAT[spec.numFmt ?? "arabic"] ?? "decimal");
   };
 
   // First the walk in reading order: headings and sequence numbers.
@@ -199,7 +215,7 @@ function resolve(doc: Document): References {
     if (!places.has(p.id)) places.set(p.id, place);
     const list = numbers.get(p.id);
     if (list) place.list = list;
-    const heading = headingLevelOf(p);
+    const heading = headingLevelOf(p.style.namedStyle);
     if (heading !== null) (headings[heading] ??= []).push(place);
 
     let at = 0;
@@ -208,21 +224,19 @@ function resolve(doc: Document): References {
       const spec = id !== undefined ? doc.fields?.[id]?.spec : undefined;
       const last = place.fields[place.fields.length - 1];
       if (id !== undefined && spec && isDerivedField(spec) && r.text.length > 0) {
-        if (last?.id === id && last.end === at) last.end += r.text.length;
-        else {
-          const field: Occurrence = { id, spec, start: at, end: at + r.text.length, place };
+        if (last?.id === id && last.end === at) {
+          last.end += r.text.length;
+          last.stored += r.text;
+        } else {
+          const field: Occurrence = { id, spec, start: at, end: at + r.text.length, stored: r.text, place };
           if (spec.type === "SEQ") field.value = next(spec);
-          else if (spec.type === "CITATION") {
-            const says = citations.citation(id);
-            const text = says && plain(says);
-            if (text && (room -= text.length) >= 0) [field.rich, field.value] = [says, text];
-          }
           else if (spec.type === "STYLEREF") field.headingsBefore = headings[spec.level]?.length ?? 0;
           place.fields.push(field);
         }
       }
       at += r.text.length;
     }
+    work += WORK_PER_CHARACTER * (at + p.runs.length);
   };
   const walk = (blocks: readonly Block[]): void => {
     for (const b of blocks) {
@@ -235,30 +249,48 @@ function resolve(doc: Document): References {
   for (const notes of [doc.footnotes, doc.endnotes]) for (const id in notes) walk(notes[id]!);
   for (const band of BAND_CONTAINERS) walk(doc.section[band] ?? []);
 
-  // Then the rest, which may refer to anything.
-  const textOf = ({ p, fields }: Place, from = 0, to = Infinity): string => {
-    let out = "";
+  const piecesOf = ({ p, fields }: Place): Piece[] => {
+    const pieces: Piece[] = [];
     let at = 0;
-    let last: Occurrence | undefined;
+    let next = 0;
     for (const r of p.runs) {
       const start = at;
       at += r.text.length;
-      if (at <= from || start >= to) continue;
-      const field = fields.find((f) => f.start <= start && start < f.end);
-      if (field) {
-        if (field !== last) out += valueOf(field) ?? textOfRuns(sliceRuns(p.runs, field.start, field.end));
-        last = field;
+      if (start === at) continue;
+      while (fields[next] && fields[next]!.end <= start) next++;
+      const field = fields[next];
+      if (field && field.start <= start) {
+        if (field.start === start) pieces.push({ start, end: field.end, text: field.stored, field });
       } else if (!r.style.hidden && r.style.footnoteRef === undefined && r.style.endnoteRef === undefined && !r.style.equation) {
-        out += r.text.slice(Math.max(0, from - start), to - start);
+        pieces.push({ start, end: at, text: r.text });
       }
     }
+    return pieces;
+  };
+
+  // Then the rest, which may refer to anything. Undefined if it would be too much.
+  let depth = 0;
+  const textOf = (place: Place, from = 0, to = Infinity): string | undefined => {
+    const pieces = (place.pieces ??= piecesOf(place));
+    let out = "";
+    for (let i = firstWhere(pieces.length, (k) => pieces[k]!.end > from); i < pieces.length && pieces[i]!.start < to; i++) {
+      const { start, text, field } = pieces[i]!;
+      const more = field ? valueOf(field) ?? text : text.slice(Math.max(0, from - start), to - start);
+      work -= 1 + more.length;
+      if (work < 0 || out.length + more.length > MAX_SHOWN) return undefined;
+      out += more;
+    }
     return oneLine(out);
+  };
+  const textOrMissing = (place: Place, from?: number, to?: number): string | undefined => {
+    const text = textOf(place, from, to);
+    return text === "" ? MISSING_REFERENCE : text;
   };
 
   const target = (bookmark: string): { place: Place; from: number; to: number } | undefined => {
     const range = doc.bookmarks?.[bookmark];
-    const place = range && places.get(range.start.blockId);
-    if (!place) return undefined;
+    const place = range?.start && range.end ? places.get(range.start.blockId) : undefined;
+    if (!range || !place) return undefined;
     if (range.whole) return { place, from: 0, to: Infinity };
     return { place, from: range.start.offset, to: range.end.blockId === range.start.blockId ? range.end.offset : Infinity };
   };
@@ -269,18 +301,28 @@ function resolve(doc: Document): References {
       const all = headings[spec.level] ?? [];
       const heading = all[f.headingsBefore! - 1] ?? all[0];
       if (spec.number) return heading?.list ? bareNumber(heading.list) : "0";
-      return heading ? textOf(heading) || MISSING_REFERENCE : MISSING_REFERENCE;
+      return heading ? textOrMissing(heading) : MISSING_REFERENCE;
+    }
+    if (spec.type === "CITATION") {
+      const says = citations.citation(f.id);
+      const text = says && plain(says);
+      if (!text || (work -= 1 + text.length) < 0) return undefined;
+      f.rich = says;
+      return text;
     }
     if (spec.type !== "REF" && spec.type !== "NOTEREF" && spec.type !== "PAGEREF") return undefined;
     const to = target(spec.bookmark);
     if (!to) return MISSING_REFERENCE;
     if (spec.type === "PAGEREF") return undefined;
     if (spec.type === "NOTEREF") {
-      const notes = sliceRuns(to.place.p.runs, to.from, Math.min(to.to, textOfRuns(to.place.p.runs).length))
+      const { runs } = to.place.p;
+      work -= runs.length;
+      if (work < 0) return undefined;
+      const notes = sliceRuns(runs, to.from, Math.min(to.to, textOfRuns(runs).length))
         .filter((r) => r.style.footnoteRef !== undefined || r.style.endnoteRef !== undefined);
       return textOfRuns(notes) || MISSING_REFERENCE;
     }
-    const text = (): string => textOf(to.place, to.from, to.to) || MISSING_REFERENCE;
+    const text = (): string | undefined => textOrMissing(to.place, to.from, to.to);
     if (spec.show === undefined) return text();
     if (spec.show === "position") {
       const before = to.place === place ? to.from < f.start : to.place.order < place.order;
@@ -298,24 +340,30 @@ function resolve(doc: Document): References {
   function valueOf(f: Occurrence): string | undefined {
     if (f.value !== undefined) return f.value;
     if (f.busy) return ""; // it refers to itself
+    if (depth >= MAX_DEPTH) return undefined;
     f.busy = true;
+    depth++;
     const value = evaluate(f);
+    depth--;
     f.busy = false;
-    return value === undefined ? undefined : (f.value = oneLine(value));
+    // What didn't work out once isn't tried again. (The page of a PAGEREF is the layout's.)
+    return f.spec.type === "PAGEREF" && value === undefined ? undefined : (f.value = value === undefined ? f.stored : f.rich ? value : oneLine(value));
   }
 
   /** The text of a caption after its label and number. */
-  const captionText = (place: Place): string => {
+  const captionText = (place: Place): string | undefined => {
     const number = place.fields.find((f) => f.spec.type === "SEQ");
-    return textOf(place, number?.end ?? 0).replace(/^[\s:.\-–—]+/, "");
+    work -= place.fields.length;
+    return textOf(place, number?.end)?.replace(/^[\s:.\-–—]+/, "");
   };
 
   const ranges = new Map<string, ShownRange[]>();
   const shown = new Map<string, string>();
   const paragraphs = new Map<string, Paragraph>();
-  const lists = new Map(Object.entries(doc.tocs ?? {}).map(([id, t]) => [id, parseTocInstruction(t.instruction)]));
+  const lists = new Map(Object.entries(doc.tocs ?? {}).map(([id, t]) => [id, parseTocInstruction(typeof t?.instruction === "string" ? t.instruction : "")]));
   for (const place of places.values()) {
     const { p, fields } = place;
+    if (p.runs.length === 0) continue;
     const stored = textOfRuns(p.runs);
     const differ: ShownRange[] = [];
     const show = (start: number, end: number, text: string, rich?: RichText): void => {
@@ -328,7 +376,7 @@ function resolve(doc: Document): References {
       const text = captions.textOnly ? captionText(entryTarget) : textOf(entryTarget);
       if (text && text !== oneLine(stored)) show(0, stored.length, text);
     } else {
-      if (entry?.number !== undefined && entryTarget && stored.startsWith(entry.number)) {
+      if (typeof entry?.number === "string" && entryTarget && stored.startsWith(entry.number)) {
         const { list } = entryTarget;
         const gap = /^\s/.test(stored.slice(entry.number.length)) ? 1 : 0;
         if (list) show(0, entry.number.length, markerText(list.def, list.level, list.counters));
@@ -353,14 +401,14 @@ function resolve(doc: Document): References {
 
 /** The document with the page numbers of its page references filled in, for a file: on
  *  screen the layout shows them. */
-export function withPageNumbers(doc: Document, pageOf: (blockId: string) => number | undefined): Document {
+export function withPageNumbers(doc: Document, pageOf: (blockId: string) => string | undefined): Document {
   const paragraphs = new Map<string, Paragraph>();
   const all = new Map<string, ShownRange[]>();
   const pages = new Map<string, string>(); // by field id
   for (const f of Object.values(doc.fields ?? {})) {
-    const at = f.spec?.type === "PAGEREF" ? doc.bookmarks?.[f.spec.bookmark]?.start.blockId : undefined;
+    const at = f?.spec?.type === "PAGEREF" ? doc.bookmarks?.[f.spec.bookmark]?.start?.blockId : undefined;
     const page = at !== undefined ? pageOf(at) : undefined;
-    if (page !== undefined) pages.set(f.id, String(page));
+    if (page !== undefined) pages.set(f.id, page);
   }
   if (pages.size === 0) return doc;
   for (const p of paragraphsOf(doc)) {
@@ -389,17 +437,24 @@ export function displayText(doc: Document, p: Paragraph): string {
 }
 
 function asShown(p: Paragraph, ranges: ShownRange[]): Paragraph {
-  const runs: Run[] = [];
-  let at = 0;
-  for (const r of ranges) {
-    runs.push(...sliceRuns(p.runs, at, r.start));
-    const { style } = sliceRuns(p.runs, r.start, r.end)[0]!;
-    if (r.rich) runs.push(...richRuns(r.rich, style, false));
-    else if (r.text) runs.push({ text: r.text, style });
-    at = r.end;
+  const visible: Run[] = [];
+  let at = 0; // where the run begins
+  let done = 0; // how far the text is taken over
+  let next = 0;
+  for (const run of p.runs) {
+    const end = at + run.text.length;
+    for (let r = ranges[next]; r && r.start < end; r = ranges[next]) {
+      if (r.start > done) visible.push({ ...run, text: run.text.slice(done - at, r.start - at) });
+      if (r.start >= at && r.text) visible.push(...(r.rich ? richRuns(r.rich, run.style, false) : [{ text: r.text, style: run.style }]));
+      done = Math.min(r.end, end);
+      if (r.end > end) break; // it goes on in the next run
+      next++;
+    }
+    if (end > done) visible.push(done > at ? { ...run, text: run.text.slice(done - at) } : run);
+    at = done = end;
   }
-  runs.push(...sliceRuns(p.runs, at, Infinity));
-  const visible = runs.filter((r) => r.text.length > 0);
+  // Text for a paragraph that has none.
+  for (const r of ranges.slice(next)) if (r.text && r.start >= at) visible.push({ text: r.text, style: p.runs[0]!.style });
   return {
     ...p,
     runs: visible.length > 0 ? visible : [{ text: "", style: p.runs[0]!.style }],
@@ -455,7 +510,7 @@ function withParagraphs(doc: Document, paragraphs: ReadonlyMap<string, Paragraph
     Object.fromEntries(Object.entries(all).map(([id, paras]) => [id, replace(paras)]));
 
   const move = (p: DocPosition): DocPosition => ({ ...p, offset: toShownOffset(ranges.get(p.blockId), p.offset) });
-  const bookmarks = doc.bookmarks && Object.fromEntries(Object.entries(doc.bookmarks).map(([name, r]) => [name, { ...r, start: move(r.start), end: move(r.end) }]));
+  const bookmarks = doc.bookmarks && Object.fromEntries(Object.entries(doc.bookmarks).map(([name, r]) => [name, r?.start && r.end ? { ...r, start: move(r.start), end: move(r.end) } : r]));
 
   const section = { ...doc.section };
   for (const band of BAND_CONTAINERS) if (section[band]) section[band] = replace(section[band]);
@@ -472,45 +527,72 @@ function withParagraphs(doc: Document, paragraphs: ReadonlyMap<string, Paragraph
 // ---------------------------------------------------------------------------
 // Places
 
+/** The first of `n` for which this is so, or `n`. It is so for all that follow. */
+function firstWhere(n: number, isSo: (i: number) => boolean): number {
+  let [from, to] = [0, n];
+  while (from < to) {
+    const mid = (from + to) >> 1;
+    if (isSo(mid)) to = mid;
+    else from = mid + 1;
+  }
+  return from;
+}
+
+const shownStarts = new WeakMap<readonly ShownRange[], number[]>();
+
+/** Where each range begins in the text as shown. */
+function startsOf(ranges: readonly ShownRange[]): number[] {
+  let starts = shownStarts.get(ranges);
+  if (starts) return starts;
+  let shift = 0;
+  starts = ranges.map((r) => {
+    const start = r.start + shift;
+    shift += r.text.length - (r.end - r.start);
+    return start;
+  });
+  shownStarts.set(ranges, starts);
+  return starts;
+}
+
 /** The model offsets of a stretch of the text as shown. A stretch within a range is that
  *  range, less its first character if it isn't where the range begins: there the caret
  *  can't be, and so each offset belongs to one line of a range that is broken over two. */
 export function modelRange(ranges: readonly ShownRange[], start: number, end: number): { start: number; end: number; inRange: boolean } {
-  let shift = 0; // shown minus model
-  let from: number | undefined;
-  for (const r of ranges) {
-    const [first, last] = [r.start + shift, r.start + shift + r.text.length];
-    if (start >= first && end <= last && start < last) {
+  const starts = startsOf(ranges);
+  const i = firstWhere(starts.length, (k) => starts[k]! > start) - 1;
+  const r = ranges[i];
+  if (r) {
+    const [first, last] = [starts[i]!, starts[i]! + r.text.length];
+    if (end <= last && start < last) {
       const later = Math.min(r.start + 1, r.end);
       return { start: start === first ? r.start : later, end: end === last ? r.end : later, inRange: true };
     }
-    if (from === undefined && start < first) from = start - shift;
-    if (end <= first) break;
-    shift = last - r.end;
   }
-  return { start: from ?? start - shift, end: end - shift, inRange: false };
+  /** Shown minus model, after the ranges before `k`. */
+  const shift = (k: number): number => (k === 0 ? 0 : starts[k - 1]! + ranges[k - 1]!.text.length - ranges[k - 1]!.end);
+  return { start: start - shift(i + 1), end: end - shift(firstWhere(starts.length, (k) => starts[k]! >= end)), inRange: false };
 }
 
 /** Where a place in the text as shown is in the model. Inside a range it is the range's
  *  start, or its end if `after`. */
 export function toModelOffset(ranges: readonly ShownRange[] | undefined, offset: number, after = false): number {
-  let shift = 0;
-  for (const r of ranges ?? []) {
-    const [first, last] = [r.start + shift, r.start + shift + r.text.length];
-    if (offset <= first && !(after && first === last && offset === first)) break;
-    if (offset < last) return after ? r.end : r.start;
-    shift = last - r.end;
-  }
-  return offset - shift;
+  if (!ranges) return offset;
+  const starts = startsOf(ranges);
+  let i = firstWhere(starts.length, (k) => starts[k]! >= offset) - 1;
+  if (after) while (starts[i + 1] === offset && ranges[i + 1]!.text === "") i++;
+  const r = ranges[i];
+  if (!r) return offset;
+  const last = starts[i]! + r.text.length;
+  if (offset < last) return after ? r.end : r.start;
+  return offset - last + r.end;
 }
 
 /** Where a place in the model is in the text as shown. */
 export function toShownOffset(ranges: readonly ShownRange[] | undefined, offset: number): number {
-  let shift = 0;
-  for (const r of ranges ?? []) {
-    if (offset <= r.start) break;
-    if (offset < r.end) return r.start + shift;
-    shift += r.text.length - (r.end - r.start);
-  }
-  return offset + shift;
+  if (!ranges) return offset;
+  const i = firstWhere(ranges.length, (k) => ranges[k]!.start >= offset) - 1;
+  const r = ranges[i];
+  if (!r) return offset;
+  const start = startsOf(ranges)[i]!;
+  return offset < r.end ? start : start + r.text.length + offset - r.end;
 }

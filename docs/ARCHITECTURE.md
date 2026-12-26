@@ -126,8 +126,9 @@ it said when it was made. It is shown if its source is missing, and code that re
 
 Read sources with `sourcesOf(doc)` and what a citation cites with `itemsOf(spec)` or `citationItems(doc, fieldId)`, not
 from `doc.sources` and `spec.items`: a file or another editor can put anything there. They leave out what is no source and
-cut a field at 5,000 characters. A citation of more than 20,000 characters shows its stored text, and once the lists of
-sources in a document add up to 20,000 entries, further ones only say that the first has the same.
+cut a field at 5,000 characters. What citations, references and further lists of
+sources show is bounded by the size of the document (`MIN_WORK`): beyond that a citation shows its stored text, as does one of
+more than 20,000 characters, and a list only says that the first has the same.
 
 ### Incrementality
 

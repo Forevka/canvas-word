@@ -9,7 +9,7 @@ import type { Block, BookmarkRange, Document, FieldDef, ImageBlock, Paragraph, R
 import { BAND_CONTAINERS } from "./document";
 import type { Container } from "./ops";
 import { fullSdtChain } from "./sdt";
-import { markerText, type ListDefinition } from "./lists";
+import { countListItem, markerText } from "./lists";
 import type { NamedStyle } from "./stylesheet";
 import type { DocPosition, DocSelection } from "./position";
 import { textOfRuns } from "./text";
@@ -552,18 +552,14 @@ export interface ListItem {
 }
 
 export function getListItems(doc: Document, listId: string): ListItem[] {
-  const def: ListDefinition | undefined = doc.lists?.[listId];
-  const stack: number[] = [];
+  const counters = new Map<string, number[]>();
   const out: ListItem[] = [];
   walk(doc, (block, context) => {
     if (block.kind !== "paragraph") return;
     const ref = block.style.list;
     if (!ref || ref.listId !== listId) return;
-    const lvl = def?.levels[Math.min(ref.level, def.levels.length - 1)];
-    stack[ref.level] = (stack[ref.level] ?? (lvl?.start ?? 1) - 1) + 1;
-    stack.length = ref.level + 1; // incrementing a level resets deeper ones
-    const marker = def ? markerText(def, ref.level, stack) : "";
-    out.push({ paragraph: block, level: ref.level, marker, context });
+    const item = countListItem(counters, doc.lists, ref);
+    out.push({ paragraph: block, level: ref.level, marker: item ? markerText(item.def, item.level, item.numbers) : "", context });
   }, { bands: false, notes: false });
   return out;
 }

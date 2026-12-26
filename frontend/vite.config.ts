@@ -88,6 +88,14 @@ export default defineConfig(({ mode }) => {
           },
         },
         {
+          // `import` and `require` get a copy of the same polyfill each otherwise.
+          name: "one-buffer-in-workers",
+          enforce: "pre" as const,
+          load(id: string) {
+            return /[\\/]shims[\\/]buffer[\\/]dist[\\/]index\.cjs$/.test(id) ? 'export * from "./index.js"; export { default } from "./index.js";' : null;
+          },
+        },
+        {
           // Vite leaves the whitespace in a library, so that apps can still shake it. Nothing shakes a worker.
           name: "no-whitespace-in-workers",
           // After Vite's own minifying, which would write it back.

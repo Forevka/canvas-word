@@ -168,14 +168,23 @@ function transformSplit(a: OpOf<"splitParagraph">, b: Op, side: Side): Op[] {
     return [{ ...a, at: { blockId: b.newBlockId, offset: 0 } }];
   }
   const at = shiftPos(a.at, b, "right");
-  return at ? [{ ...a, at }] : [];
+  if (!at) return [];
+  // A section break set meanwhile stays at the end of the paragraph: with the second half only.
+  if (b.type === "setParaStyle" && b.blockId === at.blockId && b.patch.sectionBreak && !a.newStyle) {
+    return [{ ...a, at }, { type: "setParaStyle", blockId: b.blockId, patch: {}, unset: ["sectionBreak"] }];
+  }
+  return [{ ...a, at }];
 }
 
 function transformParaStyle(a: OpOf<"setParaStyle">, b: Op, side: Side): Op[] {
   if (b.type === "removeBlock" && b.blockId === a.blockId) return [];
   if (b.type === "mergeParagraphs" && b.second?.blockId === a.blockId) return []; // the first one's style stays
   // Both halves were the paragraph being styled, unless the split chose a style.
-  if (b.type === "splitParagraph" && b.at.blockId === a.blockId && !b.newStyle) return [a, { ...a, blockId: b.newBlockId }];
+  if (b.type === "splitParagraph" && b.at.blockId === a.blockId && !b.newStyle) {
+    const { sectionBreak, ...patch } = a.patch;
+    const head: Op = sectionBreak ? { ...a, patch, unset: [...(a.unset ?? []), "sectionBreak"] } : a;
+    return [head, { ...a, blockId: b.newBlockId }];
+  }
   if (b.type === "setParaStyle" && b.blockId === a.blockId && side === "left") {
     const taken = new Set<string>([...Object.keys(b.patch), ...(b.unset ?? [])]);
     const patch = Object.fromEntries(Object.entries(a.patch).filter(([k]) => !taken.has(k)));
@@ -270,8 +279,7 @@ function transformBookmark(a: OpOf<"setBookmark">, b: Op): Op[] {
   if (!a.range) return [a];
   const start = mapPositionThrough(a.range.start, [b]);
   if (a.range.whole) {
-    const at = { blockId: start.blockId, offset: 0 };
-    return [{ ...a, range: { start: at, end: at, whole: true } }];
+    return [{ ...a, range: { start: { blockId: start.blockId, offset: 0 }, end: mapPositionThrough(a.range.end, [b]), whole: true } }];
   }
   const hidden = isHiddenBookmark(a.name) && a.range.end.offset > (a.range.end.blockId === a.range.start.blockId ? a.range.start.offset : 0);
   const end = hidden ? (shiftPos(a.range.end, b, "left") ?? a.range.end) : mapPositionThrough(a.range.end, [b]);
@@ -314,11 +322,13 @@ function slotOf(op: Op): string | null {
     case "setTableStyleSheet":
     case "setSectionProps":
     case "setCitationSettings":
+    case "setTocInstruction":
+    case "setWatermark":
     case "setWordGoal":
     case "setDocument":
       return "";
-    case "setTocInstruction":
-      return op.tocId ?? "";
+    case "setTocList":
+      return op.tocId;
     default:
       return null;
   }

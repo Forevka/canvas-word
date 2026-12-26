@@ -490,6 +490,9 @@ describe("other people's words", () => {
 
   it("a writer can restore somebody's comment but not reword it", async () => {
     expect(await post("ada", "write", { type: "editComment", threadId: "t-mix", commentId: "by-bea", body: [] })).toBe(403);
+    // Not into a thread that is gone, but once that is back.
+    expect(await post("ada", "write", reply("by-bea", "Bea's view"))).toBe(409);
+    expect(await post("carl", "comment", thread("t-mix", "carl").op)).toBe(200);
     const forged = { ...reply("by-bea", "I agree with Ada"), c: { ...(reply("by-bea", "I agree with Ada") as never as { c: object }).c, author: { id: "bea", firstName: "", lastName: "" } } };
     expect(await post("ada", "write", forged as ReviewOpEnvelope["op"])).toBe(200);
     expect((await store.getReviewOps(docId)).at(-1)).toMatchObject({ op: { c: { author: { id: "bea" }, body: [{ text: "Bea's view" }] } } });
@@ -520,6 +523,68 @@ describe("sending something twice", () => {
     expect(count(sender, WS_MSG.ReviewAck)).toBe(2);
     expect(count(other, WS_MSG.Review)).toBe(1);
     expect([count(sender, WS_MSG.Change, change.id), count(other, WS_MSG.Change, change.id)]).toEqual([2, 1]);
+  });
+});
+
+describe("a comment that was deleted", () => {
+  type Op = ReviewOpEnvelope["op"];
+  const said = { id: "late", author: { id: "bea", firstName: "", lastName: "" }, body: [{ text: "My view", style: {} as never }], createdAt: 1 };
+  const reply: Op = { type: "addComment", threadId: "t-del", c: said };
+  const onIt: [string, Op][] = [
+    ["a reply", reply],
+    ["another text", { type: "editComment", threadId: "t-del", commentId: "t-del-c", body: said.body }],
+    ["resolving it", { type: "setThreadStatus", threadId: "t-del", status: "resolved" }],
+    ["reopening it", { type: "setThreadStatus", threadId: "t-del", status: "open" }],
+  ];
+  const as = (role: string | null, doc: string) => async (op: Op, id?: string) => {
+    const res = await call("POST", `/docs/${doc}/review/ops`, role ? token({ doc, sub: "bea", role }) : key.token, { dependsOnSeq: 0, op, ...(id ? { id } : {}) });
+    return [res.status, ((await res.json()) as { error?: string }).error];
+  };
+  const key = newApiToken();
+  beforeAll(async () => void (await store.createApiToken({ name: "k", tokenHash: key.tokenHash, prefix: key.prefix })));
+  const gone = [409, "This comment was deleted."];
+  const fresh = async (): Promise<string> => (await store.createDocument(serializeDocument(text("hello")))).docId;
+
+  it.each([["writer", "write"], ["commenter", "comment"], ["backend", null]])("refuses what a %s adds to it, and confirms that it is deleted", async (_who, role) => {
+    const doc = await fresh();
+    const post = as(role, doc);
+    const { op } = thread("t-del", "bea");
+    for (const [what, op] of onIt) expect(await post(op), what).toEqual(gone);
+    expect((await post(op))[0]).toBe(200);
+    for (const [what, op] of onIt) expect((await post(op))[0], what).toBe(200);
+    const remove: Op = { type: "removeThread", id: "t-del" };
+    const writer = as("write", doc);
+    expect((await writer({ type: "removeComment", threadId: "t-del", commentId: "t-del-c" }))[0]).toBe(200);
+    expect(await writer(onIt[1]![1])).toEqual(gone); // that one comment
+    expect((await writer(remove))[0]).toBe(200);
+    const stored = (await store.getReviewOps(doc)).length;
+    for (const [what, op] of onIt) expect(await post(op), what).toEqual(gone);
+    expect((await store.getReviewOps(doc)).length).toBe(stored);
+    for (const op of [remove, { type: "removeComment", threadId: "t-del", commentId: "late" }, { type: "removeSuggestion", id: "none" }] as Op[]) expect((await writer(op))[0], op.type).toBe(200);
+  });
+
+  it("confirms what was stored before it was deleted, when that comes again", async () => {
+    const doc = await fresh();
+    const post = as("comment", doc);
+    expect((await post(thread("t-del", "bea").op, "first"))[0]).toBe(200);
+    for (const [i, [, op]] of onIt.entries()) expect((await post(op, `op${i}`))[0]).toBe(200);
+    expect((await as("write", doc)({ type: "removeThread", id: "t-del" }))[0]).toBe(200);
+    const stored = (await store.getReviewOps(doc)).length;
+    for (const [i, [what, op]] of onIt.entries()) expect((await post(op, `op${i}`))[0], what).toBe(200);
+    expect((await store.getReviewOps(doc)).length).toBe(stored);
+    expect(await post(reply, "another")).toEqual(gone);
+  });
+
+  it("doesn't get a reply that arrives while it is being deleted", async () => {
+    const doc = await fresh();
+    const post = as("write", doc);
+    await post(thread("t-del", "bea").op);
+    const [removed, replied] = await Promise.all([post({ type: "removeThread", id: "t-del" }), post(reply)]);
+    const log = (await store.getReviewOps(doc)).map((o) => o.op.type);
+    expect(removed[0]).toBe(200);
+    // Whichever came first.
+    if (replied[0] === 200) expect(log).toEqual(["addThread", "addComment", "removeThread"]);
+    else expect([replied, log]).toEqual([gone, ["addThread", "removeThread"]]);
   });
 });
 

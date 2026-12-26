@@ -8,7 +8,7 @@ import { documentToMarkdown } from "./markdown";
 import { documentToText } from "./plain";
 
 /** `pages` has the page that each paragraph is on, for references to it. */
-export async function exportText(model: Document, format: TextFormat, title: string, pages: ReadonlyMap<string, number>, fallbackLang?: string): Promise<Blob> {
+export async function exportText(model: Document, format: TextFormat, title: string, pages: ReadonlyMap<string, string>, fallbackLang?: string): Promise<Blob> {
   const doc = withPageNumbers(displayDocument(model).doc, (id) => pages.get(id));
   if (format === "html") {
     const lang = languageOf(doc) ?? fallbackLang;

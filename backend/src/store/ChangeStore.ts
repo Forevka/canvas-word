@@ -90,6 +90,8 @@ export interface DocumentBrief {
   /** Another one after every edit, comment and suggestion, and never one that a deleted
    *  document of the same id had. */
   revision: string;
+  /** Tells it from a deleted document of the same id. */
+  created: string;
 }
 
 /** What a document takes up, and when it was last worked on. */
@@ -164,13 +166,22 @@ export type NewDelivery = Pick<StoredDelivery, "webhookId" | "docId" | "event" |
 /** Which deliveries to take on: see claimRetries. */
 export interface RetryClaim {
   limit: number;
-  /** At most this many for the same webhook, and none for those in `except`. */
+  /** What the caller is at already, by webhook. Those get no more. */
+  running: readonly { webhookId: string; namespace: string; count: number }[];
+  /** At most this many for the same webhook, and for the same namespace with `running`. */
   perWebhook: number;
-  except: readonly string[];
+  perNamespace: number;
   /** Nobody else gets them for this long. */
   leaseMs: number;
 }
 export type ClaimedDelivery = StoredDelivery & { namespace: string; webhook: WebhookRecord };
+
+/** Those that get nothing more until something of theirs is done. */
+export function fullNamespaces(running: RetryClaim["running"], due: readonly ClaimedDelivery[], perNamespace: number): string[] {
+  const n = new Map<string, number>();
+  for (const { namespace, count } of [...running, ...due.map((d) => ({ namespace: d.namespace, count: 1 }))]) n.set(namespace, (n.get(namespace) ?? 0) + count);
+  return [...n].flatMap(([namespace, count]) => (count >= perNamespace ? [namespace] : []));
+}
 
 /** A 3rd-party integration token (API key). The hash is never returned. */
 export interface ApiTokenRecord {
@@ -268,11 +279,13 @@ export interface ChangeStore {
   setWebhookEvents(id: string, events: string[]): Promise<void>;
   /** Append a webhook delivery to the log, after the first try. */
   recordDelivery(rec: NewDelivery): Promise<DeliveryRecord>;
-  /** Note how a further try went. */
-  updateDelivery(id: string, outcome: DeliveryOutcome): Promise<void>;
-  /** Take on deliveries, in every namespace, that are due for another try, the longest due
-   *  first. No two callers get the same one. `nextInMs`: when to ask again for the webhooks
-   *  that are neither in `except` nor in the answer; null if nothing of theirs waits. */
+  /** Note how a further try went. With `claimed`, the `retryAt` that claimRetries gave, only
+   *  if nobody else has taken the delivery on since. */
+  updateDelivery(id: string, outcome: DeliveryOutcome, claimed?: number | null): Promise<void>;
+  /** Take on deliveries, in every namespace, that are due for another try. Namespaces take
+   *  turns, and so do the webhooks of each, with the longest due first. No two callers get the
+   *  same one. `nextInMs`: when to ask again for the webhooks that are neither in `running` nor
+   *  in the answer, in namespaces with room for more; null if nothing of theirs waits. */
   claimRetries(claim: RetryClaim): Promise<{ due: ClaimedDelivery[]; nextInMs: number | null }>;
   /** Delivery log, newest first, optionally scoped to one webhook. */
   listDeliveries(webhookId?: string): Promise<DeliveryRecord[]>;
@@ -848,14 +861,14 @@ export class PgChangeStore implements ChangeStore {
   }
 
   async getBrief(docId: string): Promise<DocumentBrief | null> {
-    const res = await this.pool.query<{ title: string | null; created_by: string | null; revision: string }>(
-      `SELECT d.title, d.created_by,
+    const res = await this.pool.query<{ title: string | null; created_by: string | null; revision: string; created: string }>(
+      `SELECT d.title, d.created_by, extract(epoch from d.created_at)::text AS created,
               concat_ws('.', extract(epoch from d.created_at), d.head_version, (SELECT max(id) FROM review_ops WHERE doc_id = d.id)) AS revision
          FROM documents d WHERE d.id = $1 AND d.namespace = $2`,
       [docId, this.namespace],
     );
     const r = res.rows[0];
-    return r ? { title: r.title, createdBy: r.created_by, revision: r.revision } : null;
+    return r ? { title: r.title, createdBy: r.created_by, revision: r.revision, created: r.created } : null;
   }
 
   async getDocumentInfo(docIds: string[]): Promise<DocumentInfo[]> {
@@ -1038,35 +1051,43 @@ export class PgChangeStore implements ChangeStore {
     return rowToDelivery(res.rows[0]);
   }
 
-  async updateDelivery(id: string, o: DeliveryOutcome): Promise<void> {
+  async updateDelivery(id: string, o: DeliveryOutcome, claimed: number | null = null): Promise<void> {
     await this.pool.query(
       `UPDATE webhook_deliveries v SET status = $3, response_code = $4, attempts = $5, last_error = $6, retry_at = now() + $7 * interval '1 ms'
-         FROM webhooks w WHERE v.id = $1 AND w.id = v.webhook_id AND w.namespace = $2`,
-      [id, this.namespace, o.status, o.responseCode, o.attempts, o.lastError, o.retryInMs ?? null],
+         FROM webhooks w WHERE v.id = $1 AND w.id = v.webhook_id AND w.namespace = $2
+          AND ($8::bigint IS NULL OR (extract(epoch from v.retry_at) * 1000)::bigint = $8)`,
+      [id, this.namespace, o.status, o.responseCode, o.attempts, o.lastError, o.retryInMs ?? null, claimed],
     );
   }
 
-  async claimRetries({ limit, perWebhook, except, leaseMs }: RetryClaim): Promise<{ due: ClaimedDelivery[]; nextInMs: number | null }> {
+  async claimRetries({ limit, running, perWebhook, perNamespace, leaseMs }: RetryClaim): Promise<{ due: ClaimedDelivery[]; nextInMs: number | null }> {
+    const busy = running.map((r) => r.webhookId);
     const claimed = await this.pool.query<DeliveryRow & { body: string | null; namespace: string; url: string; secret: string; events: string[]; active: boolean; hook_created_at: string }>(
-      `WITH due AS (
-         SELECT id, row_number() OVER (PARTITION BY webhook_id ORDER BY retry_at) AS nth
+      `WITH running AS (
+         SELECT namespace, sum(n) AS n FROM unnest($5::text[], $6::int[]) AS r (namespace, n) GROUP BY namespace
+       ), due AS (
+         SELECT id, webhook_id, retry_at, row_number() OVER (PARTITION BY webhook_id ORDER BY retry_at) AS nth
            FROM webhook_deliveries WHERE retry_at <= now() AND webhook_id <> ALL($1::uuid[])
+       ), turns AS (
+         SELECT due.id, coalesce(running.n, 0) + row_number() OVER (PARTITION BY w.namespace ORDER BY due.nth, due.retry_at) AS turn
+           FROM due JOIN webhooks w ON w.id = due.webhook_id LEFT JOIN running USING (namespace) WHERE due.nth <= $2
        ), mine AS (
-         SELECT d.id FROM webhook_deliveries d JOIN due USING (id)
-          WHERE due.nth <= $2 AND d.retry_at <= now() ORDER BY d.retry_at LIMIT $3 FOR UPDATE OF d SKIP LOCKED
+         SELECT d.id FROM webhook_deliveries d JOIN turns USING (id)
+          WHERE turns.turn <= $7 AND d.retry_at <= now() ORDER BY turns.turn, d.retry_at LIMIT $3 FOR UPDATE OF d SKIP LOCKED
        )
        UPDATE webhook_deliveries v SET retry_at = now() + $4 * interval '1 ms'
          FROM mine, webhooks w WHERE v.id = mine.id AND w.id = v.webhook_id
        RETURNING ${DELIVERY_COLS}, v.body, w.namespace, w.url, w.secret, w.events, w.active, (extract(epoch from w.created_at) * 1000)::bigint AS hook_created_at`,
-      [except, perWebhook, limit, leaseMs],
+      [busy, perWebhook, limit, leaseMs, running.map((r) => r.namespace), running.map((r) => r.count), perNamespace],
     );
     const due = claimed.rows.map((r) => ({
       ...rowToDelivery(r), body: r.body, namespace: r.namespace,
       webhook: rowToWebhook({ id: r.webhook_id, url: r.url, secret: r.secret, events: r.events, active: r.active, created_at: r.hook_created_at }),
     }));
     const next = await this.pool.query<{ ms: string | null }>(
-      "SELECT extract(epoch from min(retry_at) - now()) * 1000 AS ms FROM webhook_deliveries WHERE retry_at IS NOT NULL AND webhook_id <> ALL($1::uuid[])",
-      [[...except, ...due.map((d) => d.webhookId)]],
+      `SELECT extract(epoch from min(v.retry_at) - now()) * 1000 AS ms FROM webhook_deliveries v JOIN webhooks w ON w.id = v.webhook_id
+        WHERE v.retry_at IS NOT NULL AND v.webhook_id <> ALL($1::uuid[]) AND w.namespace <> ALL($2::text[])`,
+      [[...busy, ...due.map((d) => d.webhookId)], fullNamespaces(running, due, perNamespace)],
     );
     const ms = next.rows[0]?.ms ?? null;
     return { due, nextInMs: ms === null ? null : Math.max(0, Math.ceil(Number(ms))) };

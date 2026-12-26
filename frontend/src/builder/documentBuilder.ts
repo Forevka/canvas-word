@@ -8,13 +8,21 @@
 // stays usable afterwards (rebuild-on-data-change just calls the author's
 // function again with fresh data).
 
-import type { BandContainer, Block, CitationStyleId, Document, HeadingNumbering, LineNumbering, ListLevel, ListNumberFormat, NamedStyle, SectionBreakType, SectionPatch, SectionProps, Source, Stylesheet, TableStyle, TocOptions, TocSwitches } from "@cw/shared";
-import { buildCaptionList, buildTocInstruction, bulletListDefinition, citedTags, cleanSource, defaultStylesheet, deriveCitations, generateTocIntoDoc, HEADING_LIST_ID, makeTag, multilevelListDefinition, newBibliography, numberListDefinition, paragraphsOf, parseSources, plainText, sequenceName, sourcesOf, styleById, withNumberedHeadings } from "@cw/shared";
+import type { BandContainer, Block, CitationStyleId, Document, HeadingNumbering, LineNumbering, ListLevel, ListNumberFormat, NamedStyle, PageNumFmt, SectionBreakType, SectionPatch, SectionProps, Source, Stylesheet, TableStyle, TextWatermark, TocOptions, TocSwitches } from "@cw/shared";
+import { buildCaptionList, buildTocInstruction, bulletListDefinition, citedTags, cleanSource, defaultStylesheet, deriveCitations, generateTocIntoDoc, HEADING_LIST_ID, keepTocBreaks, makeTag, multilevelListDefinition, newBibliography, numberListDefinition, paragraphsOf, parseSources, plainText, sequenceName, sourcesOf, styleById, withNumberedHeadings } from "@cw/shared";
+import { PLAIN_WATERMARK } from "../layout/watermark";
 import { BuilderContext, type BuilderWarning } from "./blockFactory";
 import { StoryBuilder } from "./storyBuilder";
 import type { TableStylePreset } from "./tableStyles";
 import { prepareTemplate } from "./template";
+import { bytesToDataUrl } from "./media";
 import { PAGE_SIZES, type PageSize, type PageSizeName } from "./units";
+
+/** A watermark: text (as Word's "DRAFT" unless told otherwise: grey Calibri, diagonal,
+ *  semi-transparent, as large as fits), or a picture (washed out unless `washout: false`). */
+export type WatermarkOptions =
+  | ({ text: string } & Partial<Omit<TextWatermark, "kind" | "text">>)
+  | { src: string | { data: Uint8Array | ArrayBuffer; mime: string }; widthPx: number; heightPx: number; washout?: boolean; notOnFirst?: boolean };
 
 export interface PageSetup {
   pageSize?: PageSizeName | PageSize;
@@ -27,9 +35,12 @@ export interface PageSetup {
   headerDistancePx?: number;
   footerDistancePx?: number;
   pageNumberStart?: number;
+  /** How the section's page numbers look. Default 1, 2, 3. */
+  pageNumberFormat?: PageNumFmt;
   /** Line numbering in the margin (w:lnNumType) for the document section. */
   lineNumbering?: LineNumbering;
-  /** How the final (body) section starts: "nextPage" (default) or even/odd parity. */
+  /** How the final (body) section starts: "nextPage" (default), even/odd parity, or
+   *  "continuous", right below the section before it. */
   breakType?: SectionBreakType;
 }
 
@@ -54,20 +65,23 @@ export interface BandOptions {
   variant?: "default" | "first" | "even";
 }
 
-/** A `\nextPage` section break's per-section overrides. Geometry resolves like
+/** The section that a break ends, as overrides of the document's. Geometry resolves like
  *  pageSetup; band callbacks compile to the section's own header/footer stories. */
 export interface SectionBreakOptions {
   pageSize?: PageSizeName | PageSize;
   orientation?: "portrait" | "landscape";
   margins?: Partial<SectionProps["marginPx"]>;
-  /** Newspaper columns for the new section; null = single column. */
+  /** Newspaper columns; null = single column. */
   columns?: { count: number; gapPx?: number } | null;
   pageNumberStart?: number;
-  /** How the new section begins: "nextPage" (default) or force its first page
-   *  onto an even/odd page number ("evenPage"/"oddPage", a blank filler page is
-   *  inserted when the running parity is wrong). */
+  /** How the section's page numbers look. Default 1, 2, 3. */
+  pageNumberFormat?: PageNumFmt;
+  /** How this section begins: "nextPage" (default); its first page forced onto an
+   *  even/odd page number ("evenPage"/"oddPage", a blank filler page is inserted when
+   *  the running parity is wrong); or "continuous", right below the section before it.
+   *  The last section's is `pageSetup({ breakType })`. */
   breakType?: SectionBreakType;
-  /** Line numbering in the margin (w:lnNumType) for the new section. */
+  /** Line numbering in the margin (w:lnNumType) for the section. */
   lineNumbering?: LineNumbering;
   header?: (s: StoryBuilder) => void;
   footer?: (s: StoryBuilder) => void;
@@ -188,8 +202,23 @@ export class DocumentBuilder extends StoryBuilder {
     if (setup.headerDistancePx !== undefined) section.headerDistancePx = setup.headerDistancePx;
     if (setup.footerDistancePx !== undefined) section.footerDistancePx = setup.footerDistancePx;
     if (setup.pageNumberStart !== undefined) section.pageNumberStart = setup.pageNumberStart;
+    if (setup.pageNumberFormat !== undefined) section.pageNumberFormat = setup.pageNumberFormat;
     if (setup.lineNumbering !== undefined) section.lineNumbering = setup.lineNumbering;
     if (setup.breakType !== undefined) section.breakType = setup.breakType;
+    return this;
+  }
+
+  /** Put text or a picture behind the text of every page. */
+  watermark(content: string | WatermarkOptions): this {
+    const w = typeof content === "string" ? { text: content } : content;
+    if ("text" in w ? w.text.trim() === "" : !(w.widthPx > 0 && w.heightPx > 0)) {
+      this.ctx.warn("watermark-invalid", ".watermark() needs a text, or a picture with positive widthPx and heightPx; watermark skipped.");
+      return this;
+    }
+    this.ctx.doc.watermark =
+      "text" in w
+        ? { kind: "text", ...PLAIN_WATERMARK, ...w }
+        : { kind: "picture", washout: true, ...w, src: typeof w.src === "string" ? w.src : bytesToDataUrl(w.src.data, w.src.mime) };
     return this;
   }
 
@@ -345,9 +374,9 @@ export class DocumentBuilder extends StoryBuilder {
     return this;
   }
 
-  /** End the current section and start a new one on the next page, with the
-   *  given per-section overrides (page size/orientation/margins, newspaper
-   *  columns, page-number restart, and its own header/footer bands). */
+  /** End the current section here: `opts` say how it began and what sets it apart from
+   *  the document's page setup (page size/orientation/margins, newspaper columns,
+   *  page-number restart, and its own header/footer bands). */
   sectionBreak(opts: SectionBreakOptions = {}): this {
     const patch = this.compileSectionPatch(opts);
     const type: SectionBreakType = opts.breakType ?? "nextPage";
@@ -376,6 +405,7 @@ export class DocumentBuilder extends StoryBuilder {
     if (opts.margins !== undefined) patch.marginPx = { ...section.marginPx, ...opts.margins };
     if (opts.columns !== undefined) patch.columns = opts.columns === null ? null : { count: opts.columns.count, gapPx: opts.columns.gapPx ?? 48 };
     if (opts.pageNumberStart !== undefined) patch.pageNumberStart = opts.pageNumberStart;
+    if (opts.pageNumberFormat !== undefined) patch.pageNumberFormat = opts.pageNumberFormat;
     // Line numbering is non-inheriting in the engine, so a new section without its
     // own w:lnNumType would silently lose numbering the current section has. Carry
     // the document section's setting forward by default; an explicit option wins.
@@ -414,7 +444,7 @@ export class DocumentBuilder extends StoryBuilder {
     for (const [tocId, opts] of this.captionLists) {
       const entries = buildCaptionList(doc, tocId, doc.tocs![tocId]!.instruction, opts);
       // A new document, as what one shows is remembered (resolveReferences).
-      doc = { ...doc, blocks: doc.blocks.flatMap((b) => (b.kind === "paragraph" && b.style.tocEntry?.tocId === tocId ? entries : [b])) };
+      doc = { ...doc, blocks: doc.blocks.flatMap((b) => (b.kind === "paragraph" && b.style.tocEntry?.tocId === tocId ? (keepTocBreaks([b], entries), entries) : [b])) };
     }
     // The caret-home guard goes on the SNAPSHOT — building an empty document
     // must not leave a stray paragraph in the builder's live block list.

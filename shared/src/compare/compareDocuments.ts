@@ -5,7 +5,7 @@
 
 import { freshId } from "../ids";
 import {
-  BAND_CONTAINERS, type Block, type CharStyle, type Document, type ImageBlock, type Paragraph, type ParaStyle, type Run, type SectionPatch, type SectionProps, type TableBlock, type TableRow,
+  BAND_CONTAINERS, type Block, type CharStyle, type Document, type ImageBlock, type Paragraph, type ParaStyle, type Run, type SectionBreakType, type SectionPatch, type SectionProps, type TableBlock, type TableRow, type Watermark,
 } from "../model/document";
 import type { ListDefinition } from "../model/lists";
 import { foldRegistries, reconcileSource } from "../model/merge";
@@ -14,7 +14,7 @@ import { effectiveSection } from "../model/sections";
 import { sourcesOf } from "../citations/clean";
 import { sameSource } from "../citations/sources";
 import { resolveReferences } from "../references";
-import { align, bagOf, columnsOf, describeBlock, describeRow, sharedWords, textOfBlocks, textOfRow, type Alignable } from "./align";
+import { align, bagOf, columnsOf, describeBlock, describeRow, textOfBlocks, textOfRow, type Alignable } from "./align";
 import type { Pair } from "./sequence";
 import { sameProps, styleChange } from "./styles";
 import { compareTokens, ownText, plainText, tokensOf, type Token, type TokenKeys } from "./text";
@@ -34,7 +34,7 @@ export interface CompareChange {
   at: { blockId: string; offset: number };
   /** For what was moved: where it was. */
   from?: { blockId: string; offset: number };
-  what?: "tableFormat" | "objectFormat" | "pageSetup" | "contents";
+  what?: "tableFormat" | "objectFormat" | "pageSetup" | "contents" | "watermark";
   /** For "format": what it was and is, as far as it differs. Of the text, and of the paragraph. */
   text?: { before: Partial<CharStyle>; after: Partial<CharStyle> };
   paragraph?: { before: Partial<ParaStyle>; after: Partial<ParaStyle> };
@@ -103,11 +103,13 @@ class Comparer {
   private readonly notes = { footnote: new Map<string, string>(), endnote: new Map<string, string>() };
   private readonly keys: { a: TokenKeys; b: TokenKeys };
   private readonly b: ReturnType<typeof reconcileSource>;
-  private readonly imageKey: (b: ImageBlock) => string;
+  private readonly imageKey: (b: Pick<ImageBlock, "src" | "mediaId" | "externalSrc">) => string;
+  private readonly watermark: Watermark | undefined;
   private readonly ownText = (runs: readonly Run[]): string => ownText(runs, (id) => this.b.fields[id]);
 
   constructor(private readonly before: Document, after: Document, opts: CompareOptions) {
     this.b = reconcileSource(before, after);
+    this.watermark = after.watermark;
     this.shareLists(after);
     // Bookmarks keep their names (see `finish`), and so do the fields that refer to them.
     for (const [id, now] of Object.entries(this.b.idMap.fields)) {
@@ -127,6 +129,11 @@ class Comparer {
     const section = this.sectionOf(this.before.section, this.b.sourceSection) as SectionProps;
     const blocks = this.body(this.before.blocks, this.b.sourceBlocks);
     const doc = foldRegistries(this.before, this.b, section, blocks);
+    const [old, now] = [this.before.watermark, this.watermark];
+    const look = (w: Watermark | undefined): string => JSON.stringify(w?.kind === "picture" ? { ...w, src: this.imageKey(w), mediaId: undefined } : w);
+    if (look(old) !== look(now)) this.other("watermark", "");
+    if (now) doc.watermark = now;
+    else delete doc.watermark;
     this.finish(doc);
     return { doc, changes: this.changes, marks: this.marks };
   }
@@ -173,7 +180,7 @@ class Comparer {
   }
 
   /** Headers and footers, and what the page looks like. */
-  private sectionOf<S extends SectionProps | SectionPatch>(a: S, b: S, at?: string): S {
+  private sectionOf<S extends SectionProps | SectionPatch>(a: S, b: S, at?: string, starts: SectionBreakType[] = []): S {
     const out = { ...b };
     const where = this.where;
     for (const band of BAND_CONTAINERS) {
@@ -185,7 +192,7 @@ class Comparer {
     this.close();
     this.where = where;
     // What a section doesn't say, it has from the document's.
-    const full = at === undefined ? [a, b] : [effectiveSection(this.before.section, a), effectiveSection(this.b.sourceSection, b)];
+    const full = at === undefined ? [a, b] : [effectiveSection(this.before.section, a), effectiveSection(this.b.sourceSection, b)].map((s, i) => ({ ...s, breakType: starts[i]! }));
     if (!sameProps(full[0]!, full[1]!, [...BAND_CONTAINERS, "carried"])) this.other("pageSetup", at ?? "");
     return out;
   }
@@ -271,15 +278,14 @@ class Comparer {
     if (!a.some(isToc) && !b.some(isToc)) return this.list(a, b, true);
     const rest = b.filter((x) => !isToc(x));
     const contents = new Map<Block | undefined, Block[]>();
-    for (let i = 0; i < b.length; i++) {
-      if (!isToc(b[i]!)) continue;
-      const next = b.slice(i).find((x) => !isToc(x));
-      contents.set(next, [...(contents.get(next) ?? []), b[i]!]);
+    let waiting: Block[] = [];
+    for (const x of [...b, undefined]) {
+      if (x && isToc(x)) waiting.push(x);
+      else if (waiting.length > 0) (contents.set(x, waiting), (waiting = []));
     }
     if (a.some(isToc) !== b.some(isToc)) this.other("contents", b.find(isToc)?.id ?? "");
-    const out = this.list(a.filter((x) => !isToc(x)), rest, true, (next, into) => into.push(...(contents.get(next) ?? [])));
-    out.push(...(contents.get(undefined) ?? []));
-    return out;
+    const out = this.list(a.filter((x) => !isToc(x)), rest, true, (next, into) => contents.get(next)?.forEach((x) => into.push(x)));
+    return [...out, ...(contents.get(undefined) ?? [])];
   }
 
   private list(as: Block[], bs: Block[], whole = false, ahead?: (b: Block, into: Block[]) => void): Block[] {
@@ -305,7 +311,7 @@ class Comparer {
     const gaps = gapsOf(pairs, as.length, bs.length);
     const isText = (list: Block[], i: number): boolean => list[i]?.kind === "paragraph";
     // Paragraphs that were divided or joined: the neighbour has the words that are missing.
-    const groups = pairs.map(([i, j]) => ({ a0: i, a1: i + 1, b0: j, b1: j + 1 }));
+    const groups = pairs.map(([i, j]): Group => ({ a0: i, a1: i + 1, b0: j, b1: j + 1 }));
     gaps.forEach((gap, k) => {
       const [left, right] = [groups[k - 1], groups[k]];
       if (left && isText(as, left.a0)) {
@@ -320,7 +326,12 @@ class Comparer {
     // What went in one place and came in another.
     const moves = new Map<Block, Move>();
     if (whole) {
-      for (const g of gaps) for (let i = g.a0; i < g.a1; i++) if (da[i]!.size >= MOVED_WORDS) gone.set(da[i]!.key, [...(gone.get(da[i]!.key) ?? []), { i }]);
+      for (const g of gaps) for (let i = g.a0; i < g.a1; i++) {
+        if (da[i]!.size < MOVED_WORDS) continue;
+        const same = gone.get(da[i]!.key);
+        if (same) same.push({ i });
+        else gone.set(da[i]!.key, [{ i }]);
+      }
       let last: { i: number; j: number; move: Move } | undefined;
       for (const g of gaps) {
         for (let j = g.b0; j < g.b1; j++) {
@@ -354,20 +365,18 @@ class Comparer {
     return steps;
   }
 
-  /** Whether most of what a paragraph says is missing in what the paragraphs next to it became. */
+  /** Whether most of what a paragraph says is missing in what the paragraphs next to it became.
+   *  If so, it is one of them from then on. */
   private belongs(da: Alignable[], db: Alignable[], g: Group, side: "a" | "b", next: number): boolean {
     const extra = (side === "a" ? da : db)[next]!;
     if (extra.size < 2) return false;
-    const sum = (list: Alignable[], from: number, to: number): Map<string, number> => {
-      const all = new Map<string, number>();
-      for (const x of list.slice(from, to)) for (const [w, n] of x.words) all.set(w, (all.get(w) ?? 0) + n);
-      return all;
-    };
-    const [a, b] = [sum(da, g.a0, g.a1), sum(db, g.b0, g.b1)];
-    const [mine, theirs] = side === "a" ? [a, b] : [b, a];
-    const shared = sharedWords(mine, theirs);
+    const words = (g.words ??= { a: new Map(da[g.a0]!.words), b: new Map(db[g.b0]!.words) });
+    const [mine, theirs] = side === "a" ? [words.a, words.b] : [words.b, words.a];
+    let more = 0;
+    for (const [w, n] of extra.words) more += Math.min(n, Math.max(0, (theirs.get(w) ?? 0) - (mine.get(w) ?? 0)));
+    if (more < extra.size * 0.7) return false;
     for (const [w, n] of extra.words) mine.set(w, (mine.get(w) ?? 0) + n);
-    return sharedWords(mine, theirs) - shared >= extra.size * 0.7;
+    return true;
   }
 
   private moved(move: Move, a: Block[], b: Block[], out: Block[]): void {
@@ -487,6 +496,7 @@ class Comparer {
       ...(i < ps.length - 1 ? [{ text: "\n", key: "\n", start: 0, end: 0, para: i, mark: true }] : []),
     ]);
     this.edit = undefined;
+    const [ofA, ofB] = [as.map((p) => slicer(p.runs)), bs.map((p) => slicer(p.runs))];
     const out: Paragraph[] = [];
     const changedNotes: [NoteKind, string][] = [];
     let line = new Line(as[0]!.id);
@@ -496,8 +506,9 @@ class Comparer {
       line = new Line("");
     };
     const change = (side: CompareSide, ts: Token[]): void => {
-      const [ps, own] = side === "del" ? [as, "a"] as const : [bs, "b"] as const;
+      const [ps, slices, own] = side === "del" ? [as, ofA, "a"] as const : [bs, ofB, "b"] as const;
       for (const [i, t] of ts.entries()) {
+        if (t.key === "") continue; // went with the one before
         const p = ps[t.para]!;
         const c = this.editing(side, t.text);
         if (t.mark) {
@@ -508,9 +519,8 @@ class Comparer {
         // All of it up to the next end of a paragraph at once.
         let end = t.end;
         for (let k = i + 1; k < ts.length && !ts[k]!.mark; k++) (end = ts[k]!.end), this.editing(side, ts[k]!.text), (ts[k] = { ...ts[k]!, text: "", key: "" });
-        if (t.key === "") continue;
         const from = line.length;
-        line.add(this.numbered(sliceRuns(p.runs, t.start, end)));
+        line.add(this.numbered(slices[t.para]!(t.start, end)));
         line.put({ type: "text", side, start: from, end: line.length }, c);
         if (side === "ins") line.places.push({ id: p.id, from: t.start, to: end, at: from });
       }
@@ -525,11 +535,11 @@ class Comparer {
         const from = hunk.a[k]!;
         this.edit = undefined;
         if (t.mark) return finish(as[from.para], bs[t.para]);
-        const [pa, pb] = [as[from.para]!, bs[t.para]!];
-        line.places.push({ id: pb.id, from: t.start, to: t.end, at: line.length });
-        const now = this.numbered(sliceRuns(pb.runs, t.start, t.end));
+        line.places.push({ id: bs[t.para]!.id, from: t.start, to: t.end, at: line.length });
+        const now = this.numbered(ofB[t.para]!(t.start, t.end));
+        const old = ofA[from.para]!(from.start, from.end);
         // Fields say what they say now; what they look like is compared by their first letter.
-        const was = t.text === from.text ? sliceRuns(pa.runs, from.start, from.end) : [{ text: t.text, style: sliceRuns(pa.runs, from.start, from.end)[0]!.style }];
+        const was = t.text === from.text ? old : [{ text: t.text, style: old[0]!.style }];
         this.restyle(line, was, now);
         for (const { style } of now) for (const [kind, , ref] of NOTES) if (style[ref]) changedNotes.push([kind, style[ref]]);
       });
@@ -605,7 +615,7 @@ class Comparer {
     } else if (plainText(p.runs)) this.restyled = undefined;
 
     const [was, is] = [a?.style.sectionBreak, b?.style.sectionBreak];
-    if (was && is) p.style = { ...p.style, sectionBreak: { type: is.type, props: this.sectionOf(was.props, is.props, id) } };
+    if (was && is) p.style = { ...p.style, sectionBreak: { type: is.type, props: this.sectionOf(was.props, is.props, id, [was.type, is.type]) } };
     else if (a && b && (was || is)) this.other("pageSetup", id);
     return p;
   }
@@ -634,7 +644,14 @@ class Comparer {
 }
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
-interface Group { a0: number; a1: number; b0: number; b1: number }
+interface Group {
+  a0: number;
+  a1: number;
+  b0: number;
+  b1: number;
+  /** What its paragraphs say, once somebody asked. */
+  words?: { a: Map<string, number>; b: Map<string, number> };
+}
 interface Move { change?: CompareChange; arrived?: boolean }
 interface Step { a: Block[]; b: Block[]; moved?: Move }
 
@@ -659,6 +676,17 @@ class Line {
     if (last && last.end === start && JSON.stringify([last.before, last.after]) === how) last.end = end;
     else this.formats.push({ start, end, before, after });
   }
+}
+
+/** `sliceRuns` for places that are asked for in order: goes through the runs once for all. */
+function slicer(runs: Run[]): (start: number, end: number) => Run[] {
+  let [first, at] = [0, 0]; // the run to begin with, and where it is
+  return (start, end) => {
+    while (first < runs.length - 1 && at + runs[first]!.text.length <= start) at += runs[first++]!.text.length;
+    let last = first;
+    for (let to = at + runs[first]!.text.length; to < end && last < runs.length - 1; ) to += runs[++last]!.text.length;
+    return sliceRuns(runs.slice(first, last + 1), start - at, end - at);
+  };
 }
 
 /** What is between the pairs, before the first and after the last: one more than there are pairs. */
@@ -688,11 +716,14 @@ const firstParagraph = (b: Block): Paragraph | undefined => {
 };
 
 const shorten = (text: string): string => {
-  const t = text.replace(/\n+$/, "");
+  let length = text.length;
+  while (text[length - 1] === "\n") length--;
+  const t = text.slice(0, length);
   return t.length > EXCERPT ? `${t.slice(0, EXCERPT).trimEnd()}…` : t;
 };
 
 /** The pictures in it that have no content address, for {@link CompareOptions.imageKeys}. */
-export function* unnamedImages(doc: Document): Generator<ImageBlock> {
+export function* unnamedImages(doc: Document): Generator<{ src: string }> {
+  if (doc.watermark?.kind === "picture" && !doc.watermark.mediaId) yield doc.watermark;
   for (const b of everyBlock([...doc.blocks, ...bandsOf(doc.section)])) if (b.kind === "image" && !b.mediaId && !b.externalSrc) yield b;
 }

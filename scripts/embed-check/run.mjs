@@ -463,6 +463,7 @@ try {
   await step("features that the host leaves out are offered nowhere, and the others everywhere", async () => {
     // All that is offered for making one of these, by where it is found. Whoever adds a way adds it here.
     const REMOVABLE = [
+      "ribbon: Layout/Watermark (text or a picture behind the text of every page)",
       "ribbon: References/Number headings",
       "ribbon: References/group Captions",
       "ribbon: References/Insert caption — number a picture, table or equation",
@@ -479,6 +480,7 @@ try {
       "ribbon: Mailings/Finish — make the letters as Word or PDF files",
       "ribbon: Review/group Compare",
       "ribbon: Review/Compare — see what is different in another version of this document",
+      "palette: Watermark (text or a picture behind the text of every page)",
       "palette: Number headings",
       "palette: Insert caption — number a picture, table or equation",
       "palette: List of figures, tables or equations…",
@@ -526,7 +528,7 @@ try {
       "shortcuts: Citation",
     ];
     // The list above can't know of a new entry that forgot to say what it belongs to. Its words can.
-    const NAMES = /caption|cross-ref|list of (fig|tab)|number (this|the) (eq|head)|number headings|citation|sources|bibliograph|mail|recipient|letters|compare/i;
+    const NAMES = /caption|cross-ref|list of (fig|tab)|number (this|the) (eq|head)|number headings|citation|sources|bibliograph|mail|recipient|letters|compare|watermark/i;
     const FEATURES = ["captions", "citations", "watermark", "mailMerge", "compare"];
     const NONE = Object.fromEntries(FEATURES.map((f) => [f, false]));
 
@@ -663,6 +665,20 @@ try {
       (await h.compareWith(h.getDocument())).close();
     });
     assert.deepEqual(await page.evaluate(() => used), ["captions", "citations", "compare"]);
+    // One that is there can be taken out without the feature, and that isn't using it.
+    const watermark = page.locator("#b [data-ribbon-item][title^=Watermark]");
+    const inMenu = () => page.locator(".cw-menu [role=menuitem]").allTextContents();
+    await page.locator("#b [data-ribbon-tab=layout]").click();
+    await watermark.click();
+    await page.locator(".cw-menu [role=menuitem]", { hasText: "DRAFT" }).click();
+    assert.deepEqual(await page.evaluate(() => used), ["captions", "citations", "compare", "watermark"]);
+    await page.evaluate(() => b.setFeatures({ watermark: false }));
+    await watermark.click();
+    assert.deepEqual(await inMenu(), ["Remove watermark"]);
+    await page.locator(".cw-menu [role=menuitem]", { hasText: "Remove watermark" }).click();
+    await watermark.waitFor({ state: "hidden" });
+    await page.evaluate(() => b.setFeatures({}));
+    await watermark.waitFor();
     // While its tab is open, too.
     await page.locator("#b [data-ribbon-tab=mailings]").click();
     await page.evaluate(() => b.setFeatures({ mailMerge: false }));

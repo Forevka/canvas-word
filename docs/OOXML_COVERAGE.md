@@ -205,9 +205,9 @@ w:sectPr
 ├─ w:titlePg ............................ ✅
 ├─ w:cols (@num/@space/@sep + per-col) ... ✅
 ├─ w:pgBorders (offsetFrom + 4 edges) .... ⚠️ @val/@sz/@space/@color; @themeColor/@frame/@display dropped
-├─ w:pgNumType .......................... ⚠️ only @w:start; @fmt/@chapStyle/@chapSep dropped
+├─ w:pgNumType .......................... ✅ @start, @fmt decimal/roman/letters (other formats and @chapStyle/@chapSep 📦)
 ├─ w:lnNumType (countBy/start/dist/restart) ✅
-├─ w:type (section break kind) .......... ✅ continuous/nextPage/evenPage/oddPage
+├─ w:type (section break kind) .......... ✅ continuous/nextPage/evenPage/oddPage (a continuous one that changes nothing is dropped)
 ├─ w:vAlign (vertical page alignment) .... 📦
 ├─ w:docGrid ............................ 📦
 ├─ w:paperSrc ........................... 📦
@@ -373,6 +373,7 @@ w:drawing → wp:inline / wp:anchor → a:blip @r:embed ✅
 └─ VML w:pict → v:shape/v:imagedata @r:id ✅ picture + drawn shape/text box (see VML shapes below)
 w:object (OLE) .......................... 🚫 skipped (warning)
 Charts (c:chart) ........................ 📦
+Watermark (VML in the headers) .......... ✅ text + picture → `Document.watermark`, one for the document
 VML drawing canvas / grouped / WordArt .. 🚫 skipped (pict-skipped warning)
 ```
 
@@ -519,7 +520,7 @@ webSettings.xml / fontTable.xml ......... 📦 (not with embedded fonts)
   generated tables of contents are left out, with a warning. `importDocx(file)` without `{ tracked: true }` accepts all
   changes and leaves comments out.
 - **Intentionally out of scope** (never imported): OLE
-  objects, the VML drawing canvas / grouped / WordArt shapes (legacy VML **preset shapes & text
+  objects, the VML drawing canvas / grouped / WordArt shapes other than watermarks (legacy VML **preset shapes & text
   boxes** *are* imported read-only — issue #218), and the glossary document.
 - 📦 has limits: parts of more than 2 MB in all are dropped with a warning, and macros always.
 - **Custom blocks** (`registerBlockType`, `CustomBlock`) have no native OOXML: `.docx` export is

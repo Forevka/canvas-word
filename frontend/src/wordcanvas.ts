@@ -205,11 +205,12 @@ export interface WordCanvasOptions {
    *  document already has stays, and can be deleted. All are on by default. `captions` is captions,
    *  their lists, cross-references, equation numbers and heading numbers; `mailMerge` is the
    *  Mailings tab; `compare` is Review ▸ Compare and "Compare with now" of the version history;
-   *  `citations` is sources, citations and bibliographies. `watermark` has no effect yet. Your own calls, such as `compareWith()`, work
+   *  `citations` is sources, citations and bibliographies; `watermark` is Layout ▸ Watermark, which
+   *  only removes one then. Your own calls, such as `compareWith()`, work
    *  all the same. Change it later with `setFeatures`. */
   features?: FeatureOptions;
   /** Somebody used one of these features: put in a caption, list, cross-reference, number,
-   *  citation or bibliography, finished letters, or opened a comparison. Called at most once for each while this editor
+   *  citation, bibliography or watermark, finished letters, or opened a comparison. Called at most once for each while this editor
    *  lives, and never for undo, an opened file or what others do. */
   onFeatureUsed?: (feature: Feature) => void;
   /** Register custom commands and (optionally) bind keyboard shortcuts to them —

@@ -40,6 +40,7 @@ import type { Pasted, PastedBlock, PastedImage, PastedLevel, PastedTable, Pasted
 import { addSourceOps, citationDef } from "./citations";
 import { headingStyle, withSelectionDeleted } from "./commands";
 import type { Command, EditorState } from "./state";
+import { splitBreakOps } from "./sectionOps";
 
 /** Text without formatting: every line a paragraph that looks like the one at the caret. */
 export function plainLines(text: string): PastedText[] {
@@ -72,6 +73,14 @@ const asLines = (t: PastedTable): PastedText[] =>
       ...c.blocks.flatMap((b, k) => (b.kind === "text" ? [...(k > 0 ? [{ text: " ", style: {} }] : []), ...b.runs] : [])),
     ]),
   }));
+
+/** Whether a table is nearly all gaps, which would be filled with empty cells: one row of
+ *  thousands of cells above thousands of rows with one makes millions. */
+function isSparse(t: PastedTable): boolean {
+  const cells = t.rows.reduce((n, r) => n + r.length, 0);
+  const cols = t.rows.reduce((most, r) => Math.max(most, r.reduce((n, c) => n + (c.colSpan ?? 1), 0)), 0);
+  return cols * t.rows.length > 10_000 + 10 * cells;
+}
 
 function listDefinition(levels: PastedLevel[], doc: Document): ListDefinition {
   const bullets = defaultListDefinition("bullet");
@@ -161,7 +170,7 @@ export interface PasteOptions {
 
 export function insertPasted(source: Pasted, options: PasteOptions = {}): Command {
   return (state) => {
-    const { pasted, ops: fieldOps } = withOwnFields(source, state.doc, options.citations);
+    const { pasted, ops: fieldOps } = withOwnFields({ ...source, blocks: source.blocks.flatMap((b) => (b.kind === "table" && isSparse(b) ? asLines(b) : [b])) }, state.doc, options.citations);
     const only = pasted.blocks.length === 1 ? pasted.blocks[0]! : null;
     if (only?.kind === "table") {
       const filled = fillCells(state, only, fieldOps);
@@ -196,6 +205,7 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
       return finish(at.blockId, at.offset + textOfRuns(runs).length);
     }
 
+    const { sectionBreak: _, ...likeHere } = here.style; // a section ends once
     let sheet: Stylesheet = doc.stylesheet ?? defaultStylesheet();
     const lists = pasted.lists.map((levels) => listDefinition(levels, doc));
     const styleOf = (b: PastedText): string => {
@@ -208,7 +218,7 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
       return (b.named && sheet.styles.find((s) => s.name.toLowerCase() === b.named)?.id) || sheet.defaultStyleId;
     };
     const looks = (b: PastedText, inCell = false): { para: ParaStyle; char: CharStyle } => {
-      if (options.plain) return { para: here.style, char: hereStyle };
+      if (options.plain) return { para: likeHere, char: hereStyle };
       const id = styleOf(b);
       const own = resolveStyle(sheet, id);
       const list = b.list && { listId: lists[b.list.list]!.id, level: b.list.level };
@@ -287,10 +297,11 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
 
     // Only the text itself, a header and a footer hold tables and pictures.
     const top: Container | null = loc.kind === "top" ? "body" : loc.kind === "band" ? loc.band : null;
+    let index = -1; // of the paragraph after what is pasted
     const insertBefore = (id: string, block: Block): void => {
       if (!top) return;
-      const index = containerBlocks(doc, top).findIndex((x) => x.id === id);
-      add({ type: "insertBlock", index, block, where: top });
+      if (index < 0) index = containerBlocks(doc, top).findIndex((x) => x.id === id);
+      add({ type: "insertBlock", index: index++, block, where: top });
     };
     const images: PastedImage[] = [];
     const blocks = pasted.blocks.flatMap((b): PastedBlock[] => {
@@ -312,6 +323,7 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
     const single = lastIndex === 0 && blocks[0]!.kind === "text";
     const tail = blocks.length === 0 || (single && (!emptyHead || emptyTail)) ? null : freshId();
     if (tail) add({ type: "splitParagraph", at, newBlockId: tail, ...(here.sdtPath?.length ? { newSdtPath: here.sdtPath } : {}) });
+    if (tail) splitBreakOps(here).forEach(add);
     let end = at;
     blocks.forEach((b, i) => {
       const block = made[i];

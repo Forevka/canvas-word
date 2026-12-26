@@ -59,6 +59,7 @@ export interface SectionInfo {
 export interface PageInfo {
   index: number;
   number: number;
+  label: string;
   widthPx: number;
   heightPx: number;
   marginTop: number;
@@ -195,6 +196,7 @@ export function mapPages(pages: LayoutPageInfo[]): PageInfo[] {
   return pages.map((p) => ({
     index: p.index,
     number: p.number,
+    label: p.label,
     widthPx: p.widthPx,
     heightPx: p.heightPx,
     marginTop: p.marginPx.top,

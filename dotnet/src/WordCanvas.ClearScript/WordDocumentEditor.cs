@@ -241,6 +241,20 @@ public sealed class WordDocumentEditor
         return this;
     }
 
+    /// <summary>Put text behind the text of every page, by default as Word's "DRAFT".</summary>
+    public WordDocumentEditor SetWatermark(string text, Builder.WatermarkOptions? opts = null)
+    {
+        _editor.InvokeMethod("setWatermark", (opts ?? new Builder.WatermarkOptions()).ToJs(_engine, NonNull(text)));
+        return this;
+    }
+
+    /// <summary>Take the watermark away.</summary>
+    public WordDocumentEditor ClearWatermark()
+    {
+        _editor.InvokeMethod("setWatermark", new object?[] { null }!);
+        return this;
+    }
+
     /// <summary>Undo the most recent edit. Returns false when there's nothing to undo.</summary>
     public bool Undo() => Convert.ToBoolean(_editor.InvokeMethod("undo"));
 

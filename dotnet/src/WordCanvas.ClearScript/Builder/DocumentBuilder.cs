@@ -2,22 +2,25 @@ using Microsoft.ClearScript;
 
 namespace WordCanvas.ClearScript.Builder;
 
-/// <summary>A `\nextPage` section break's per-section overrides (geometry + its own
-/// header/footer bands).</summary>
+/// <summary>The section that a break ends: how it began and its overrides of the document's
+/// page setup (geometry + its own header/footer bands).</summary>
 public sealed record SectionBreakOptions
 {
     public PageSizeName? PageSize { get; init; }
     public PageSize? CustomPageSize { get; init; }
     public Orientation? Orientation { get; init; }
     public Margins? Margins { get; init; }
-    /// <summary>Newspaper columns for the new section; set <see cref="ClearColumns"/>
+    /// <summary>Newspaper columns; set <see cref="ClearColumns"/>
     /// to drop back to a single column.</summary>
     public ColumnsSpec? Columns { get; init; }
     public bool ClearColumns { get; init; }
     public int? PageNumberStart { get; init; }
-    /// <summary>How the new section begins (next page / even / odd page parity).</summary>
+    /// <summary>How the section's page numbers look, also in the contents.</summary>
+    public PageNumberFormat? PageNumberFormat { get; init; }
+    /// <summary>How the section begins: on the next page, on an even or odd one, or right below
+    /// the section before it (continuous). The last section's is <c>PageSetup.BreakType</c>.</summary>
     public SectionBreakType? BreakType { get; init; }
-    /// <summary>Line numbering in the margin (w:lnNumType) for the new section.</summary>
+    /// <summary>Line numbering in the margin (w:lnNumType) for the section.</summary>
     public LineNumbering? LineNumbering { get; init; }
     public Action<StoryBuilder>? Header { get; init; }
     public Action<StoryBuilder>? Footer { get; init; }
@@ -35,6 +38,7 @@ public sealed record SectionBreakOptions
         if (ClearColumns) o.SetProperty("columns", null!);
         else if (Columns is { } col) Js.Set(o, "columns", SpecJs.Columns(e, col));
         if (PageNumberStart is { } pns) Js.Set(o, "pageNumberStart", pns);
+        if (PageNumberFormat is { } pnf) Js.Set(o, "pageNumberFormat", EnumJs.PageNumber(pnf));
         if (BreakType is { } bt) Js.Set(o, "breakType", EnumJs.BreakType(bt));
         if (LineNumbering is { } ln) Js.Set(o, "lineNumbering", ln.ToJs(e));
         Band(e, o, "header", Header);
@@ -107,6 +111,39 @@ public sealed class DocumentBuilder : StoryBuilderBase<DocumentBuilder>
     public DocumentBuilder PageSetup(PageSetup setup)
     {
         JsScope.InvokeMethod("pageSetup", setup.ToJs(Engine));
+        return this;
+    }
+
+    /// <summary>Put text behind the text of every page, by default as Word's "DRAFT": grey,
+    /// diagonal, semi-transparent and as large as fits.</summary>
+    public DocumentBuilder Watermark(string text, WatermarkOptions? opts = null)
+    {
+        JsScope.InvokeMethod("watermark", (opts ?? new WatermarkOptions()).ToJs(Engine, text));
+        return this;
+    }
+
+    /// <summary>Put a picture (https: or data: URL) behind the text of every page, pale
+    /// unless <paramref name="washout"/> is false.</summary>
+    public DocumentBuilder PictureWatermark(string src, double widthPx, double heightPx, bool washout = true)
+        => AddPictureWatermark(src, widthPx, heightPx, washout);
+
+    /// <summary>Put a picture given as raw bytes behind the text of every page.</summary>
+    public DocumentBuilder PictureWatermark(byte[] data, string mime, double widthPx, double heightPx, bool washout = true)
+    {
+        var src = Js.Obj(Engine);
+        Js.Set(src, "data", Engine.AllocBytes(data));
+        Js.Set(src, "mime", mime);
+        return AddPictureWatermark(src, widthPx, heightPx, washout);
+    }
+
+    private DocumentBuilder AddPictureWatermark(object src, double widthPx, double heightPx, bool washout)
+    {
+        var o = Js.Obj(Engine);
+        Js.Set(o, "src", src);
+        Js.Set(o, "widthPx", widthPx);
+        Js.Set(o, "heightPx", heightPx);
+        Js.Set(o, "washout", washout);
+        JsScope.InvokeMethod("watermark", o);
         return this;
     }
 
@@ -225,7 +262,8 @@ public sealed class DocumentBuilder : StoryBuilderBase<DocumentBuilder>
         return this;
     }
 
-    /// <summary>End the current section and start a new one on the next page.</summary>
+    /// <summary>End the current section and start a new one. The options are those of the section
+    /// that ends here; the last section's are in <c>PageSetup</c>.</summary>
     public DocumentBuilder SectionBreak(SectionBreakOptions? opts = null)
     {
         if (opts is not null) JsScope.InvokeMethod("sectionBreak", opts.ToJs(Engine));

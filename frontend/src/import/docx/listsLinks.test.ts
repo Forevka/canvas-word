@@ -31,14 +31,14 @@ const NUMBERING = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 </w:numbering>`;
 
 /** document.xml + numbering.xml wired through rels. */
-function docxWithNumbering(body: string): Uint8Array {
+function docxWithNumbering(body: string, numbering = NUMBERING): Uint8Array {
   return makeDocx({
     "[Content_Types].xml": CONTENT_TYPES_XML,
     "word/document.xml": documentXml(body),
     "word/_rels/document.xml.rels": relsXml([
       { id: "rN", type: REL_TYPES.numbering, target: "numbering.xml" },
     ]),
-    "word/numbering.xml": NUMBERING,
+    "word/numbering.xml": numbering,
   });
 }
 
@@ -54,6 +54,16 @@ describe("lists — numbering.xml", () => {
     const def = r.doc.lists?.["10"];
     expect(def).toBeDefined();
     expect(def!.levels[0]).toMatchObject({ format: "decimal", text: "%1.", start: 1 });
+  });
+
+  it("has no level beyond the ninth, whatever the file says", () => {
+    const level = (ilvl: string): string => `<w:lvl w:ilvl="${ilvl}"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>`;
+    const numbering = NUMBERING.replace("</w:abstractNum>", `${level("1000000000")}${level("-1")}${level("1.5")}</w:abstractNum>`);
+    const start = performance.now();
+    const r = runImport(docxWithNumbering(listItem("10", 0, "first") + listItem("10", 1000000000, "deep"), numbering));
+    expect(r.doc.lists!["10"]!.levels).toHaveLength(9);
+    expect(r.doc.blocks).toHaveLength(2);
+    expect(performance.now() - start).toBeLessThan(2000);
   });
 
   it("keeps every defined list definition (authored lists survive before use)", () => {

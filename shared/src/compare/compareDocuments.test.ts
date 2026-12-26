@@ -5,7 +5,7 @@ import { normalizeRuns } from "../model/ops";
 import { buildInstruction } from "../fieldEval";
 import type { FieldSpec } from "../model/document";
 import { resolveReferences } from "../references";
-import { compareDocuments, type CompareChange, type Comparison } from "./compareDocuments";
+import { compareDocuments, unnamedImages, type CompareChange, type Comparison } from "./compareDocuments";
 import { versionOf } from "./testing";
 
 let n = 0;
@@ -270,5 +270,33 @@ describe("compareDocuments", () => {
     const start = performance.now();
     expect(compareDocuments(a, b).changes.length).toBeGreaterThan(500);
     expect(performance.now() - start).toBeLessThan(4000);
+  });
+
+  it("takes the new version's watermark, and says that it is another", () => {
+    const text = (t: string) => ({ kind: "text" as const, text: t, fontFamily: "Arial", color: "#c0c0c0" });
+    const picture = (src: string) => ({ kind: "picture" as const, src, widthPx: 100, heightPx: 80 });
+    const what = (a: Document["watermark"], b: Document["watermark"], imageKeys = {}): unknown[] => {
+      const res = compareDocuments(doc([p("One.")], a ? { watermark: a } : {}), doc([p("One.")], b ? { watermark: b } : {}), { imageKeys });
+      expect(res.doc.watermark).toEqual(b);
+      return res.changes.map((c) => c.what);
+    };
+    expect(what(text("DRAFT"), text("DRAFT"))).toEqual([]);
+    expect(what(text("DRAFT"), text("FINAL"))).toEqual(["watermark"]);
+    expect(what(text("DRAFT"), undefined)).toEqual(["watermark"]);
+    expect(what(undefined, picture("blob:1"))).toEqual(["watermark"]);
+    // The same picture has another address in each document.
+    expect(what(picture("blob:1"), picture("blob:2"), { "blob:1": "k", "blob:2": "k" })).toEqual([]);
+    expect([...unnamedImages(doc([], { watermark: picture("blob:1") }))]).toHaveLength(1);
+  });
+
+  it("keeps sections that begin on the same page, and says when one begins elsewhere now", () => {
+    const columns = { count: 2, gapPx: 48 };
+    const two = (type: "continuous" | "nextPage", word: string): Document =>
+      doc([p("Title", { sectionBreak: { type: "nextPage", props: {} } }), p(`Some ${word} text.`, { sectionBreak: { type, props: { columns } } }), p("Below.")], { section: { ...SECTION, breakType: "continuous" } });
+    const res = compare(two("continuous", "old"), two("continuous", "new"));
+    expect(res.changes.map(say)).toEqual(['replace "old" "new"']);
+    expect(res.doc.section.breakType).toBe("continuous");
+    expect(res.doc.blocks.flatMap((b) => (b.kind === "paragraph" && b.style.sectionBreak ? [b.style.sectionBreak] : []))).toEqual([{ type: "nextPage", props: {} }, { type: "continuous", props: { columns } }]);
+    expect(compare(two("continuous", "old"), two("nextPage", "old")).changes.map((c) => c.what)).toEqual(["pageSetup"]);
   });
 });

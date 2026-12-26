@@ -11,7 +11,9 @@ import {
   type Paragraph,
   type TableBlock,
 } from "@cw/shared";
-import type { Pasted, PastedBlock, PastedTable, PastedText } from "../input/pasteHtml";
+import { rangeToClipboard } from "../input/clipboard";
+import { readPasted, type Pasted, type PastedBlock, type PastedTable, type PastedText } from "../input/pasteHtml";
+import { dom } from "../input/test-dom";
 import { insertPasted, plainLines, plainTable, type PasteOptions } from "./paste";
 import { insertTable, toggleList } from "./commands";
 import type { Command } from "./state";
@@ -139,5 +141,32 @@ describe("in a table", () => {
 
   it("is only a table if every line has a tab", () => {
     expect(plainTable("a\tb\nc")).toBeNull();
+  });
+});
+
+describe("in the paragraph that ends a section", () => {
+  const sectionBreak = { type: "continuous" as const, props: { columns: { count: 2, gapPx: 48 } } };
+  const ending = (content: string, offset: number): State => {
+    const s = start(content, offset);
+    const [p] = s.doc.blocks as [Paragraph];
+    return { ...s, doc: { ...s.doc, blocks: [{ ...p, style: { ...p.style, sectionBreak } }, { ...p, id: "below" }] } };
+  };
+  const breaks = (s: State): unknown[] => s.doc.blocks.map((b) => (b as Paragraph).style.sectionBreak);
+
+  it.each([{}, { plain: true }])("leaves one break, at the end of what was pasted", (options) => {
+    for (const [content, at] of [["before after", 7], ["", 0], ["text", 4]] as const) {
+      const s = paste(ending(content, at), [t("one"), t("two"), t("three")], {}, options);
+      expect(breaks(s).filter(Boolean)).toEqual([sectionBreak]);
+      expect(breaks(s).at(-2)).toEqual(sectionBreak);
+    }
+  });
+
+  it("doesn't take it along when the paragraph is copied", () => {
+    const from = ending("text", 0).doc;
+    const [a, b] = from.blocks as [Paragraph, Paragraph];
+    const { html } = rangeToClipboard(from, [a, b], { blockId: a.id, offset: 0 }, { blockId: b.id, offset: 4 });
+    const s = run(start("here", 2), insertPasted(readPasted(dom(html), html)!));
+    expect(outline(s.doc)).toEqual(["hetext", "textre"]);
+    expect(breaks(s)).toEqual([undefined, undefined]);
   });
 });

@@ -179,6 +179,7 @@ describe("a comparison for Word", () => {
     const rnd = (max: number): number => (seed = (seed * 48271) % 2147483647) % max;
     const a = sampleDoc();
     const inContents = new Set(a.blocks.flatMap((b) => (b.kind === "paragraph" && b.style.tocEntry ? [b.style.tocEntry.targetId] : [])));
+    inContents.add(a.bookmarks!["sample"]!.start.blockId); // settle() leaves the bookmark there, for a page reference to find
     const edit = (blocks: Block[], inCell = false): Block[] => blocks.flatMap((b, i): Block[] => {
       if (b.kind === "table") return [{ ...b, rows: b.rows.flatMap((r) => (r.cells.some((c) => (c.rowSpan ?? 1) > 1) || rnd(6) || b.rows.length < 3 ? [{ ...r, cells: r.cells.map((c) => ({ ...c, blocks: edit(c.blocks, true) })) }] : [])) }];
       if (b.kind !== "paragraph" || b.style.tocEntry || b.style.sectionBreak || b.fieldId || b.sdtPath) return [b];

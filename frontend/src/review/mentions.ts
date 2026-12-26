@@ -15,8 +15,8 @@ export interface MentionAutocomplete {
 
 const initials = (u: UserInfo): string => ((u.firstName[0] ?? "?") + (u.lastName[0] ?? "")).toUpperCase();
 
-export function attachMentionAutocomplete(ta: HTMLTextAreaElement, getUsers: () => UserInfo[]): MentionAutocomplete {
-  const chosen = new Map<string, UserInfo>(); // everyone ever picked (id → user)
+export function attachMentionAutocomplete(ta: HTMLTextAreaElement, getUsers: () => UserInfo[], picked: UserInfo[] = []): MentionAutocomplete {
+  const chosen = new Map(picked.map((u) => [u.id, u])); // everyone ever picked (id → user)
   let menu: HTMLDivElement | null = null;
   let items: UserInfo[] = [];
   let active = 0;

@@ -6,7 +6,7 @@
 // decides what survives and emits an ImportWarning for every lossy decision.
 
 import type { Carried } from "@cw/shared";
-import type { Document, FieldDef, MathRow, ShapePath, ReviewLayer } from "@cw/shared";
+import type { Document, FieldDef, MathRow, PageNumFmt, ShapePath, ReviewLayer } from "@cw/shared";
 
 export type ImportPhase = "unzip" | "styles" | "parse" | "map";
 
@@ -421,6 +421,7 @@ export interface IRParaProps {
   sectionColumns?: { count: number; spaceTwips?: number; sep?: boolean; cols?: { wTwips: number; spaceTwips: number }[] };
   /** The ending section's w:pgNumType w:start (page-number restart). */
   sectionPageNumberStart?: number;
+  sectionPageNumberFormat?: PageNumFmt;
   /** The ending section's w:pgMar header/footer band distances (twips). */
   sectionHeaderDistTwips?: number;
   sectionFooterDistTwips?: number;
@@ -429,6 +430,8 @@ export interface IRParaProps {
   /** The ending section's sectPr declares its own header/footer references —
    *  when such a section is flowed (not page-broken) its bands aren't applied. */
   sectionHasBands?: boolean;
+  /** The ending section's header/footer references and w:titlePg. */
+  sectionBands?: SectionBands;
   /** w:pPr/w:rPr — the paragraph MARK's run formatting. Word styles empty
    *  paragraphs (and the ¶ itself) with this; we use it for empty-run style. */
   markRunProps?: IRRunProps;
@@ -740,13 +743,15 @@ export interface IRSection {
   };
   /** w:pgNumType w:start — restart page numbering at this value. */
   pageNumberStart?: number;
+  /** w:pgNumType w:fmt, where it is roman numbers or letters. */
+  pageNumberFormat?: PageNumFmt;
   /** w:pgBorders — page border box (raw twips/eighth-points, mapped downstream). */
   pageBorders?: IRPageBorders;
   /** w:lnNumType — line numbering (raw OOXML units, mapped downstream). */
   lineNumbering?: IRLineNumbering;
   /** w:sectPr/w:type on the BODY section — an even/odd page-parity start for the
-   *  final section. Absent (or "nextPage") = a plain next-page start. */
-  breakType?: "nextPage" | "evenPage" | "oddPage";
+   *  final section, or "continuous". Absent (or "nextPage") = a plain next-page start. */
+  breakType?: "nextPage" | "evenPage" | "oddPage" | "continuous";
 }
 
 /** w:lnNumType attributes as parsed — countBy/start are plain counts; distance is
@@ -778,6 +783,20 @@ export interface BandRefs {
   default?: string;
   first?: string;
   even?: string;
+}
+
+/** A watermark found in a header (Word's own, known by the shape's name). */
+export type IRWatermark = { widthEmu: number; heightEmu: number } & (
+  | { kind: "text"; text: string; fontFamily?: string; fontSizeEmu?: number; bold: boolean; italic: boolean; color?: string; opacity: number; rotated: boolean }
+  | { kind: "picture"; relId: string; washout: boolean }
+);
+
+/** What a w:sectPr says about its headers and footers. A reference it leaves out is the
+ *  one of the section before. */
+export interface SectionBands {
+  headerRefs?: BandRefs;
+  footerRefs?: BandRefs;
+  titlePg?: boolean;
 }
 
 export interface IRDocument {

@@ -248,6 +248,15 @@ describe("reverse builder — round-trip fidelity", () => {
     expect(Array.isArray(importWarnings)).toBe(true);
   });
 
+  it("brings back watermarks, of text and of a picture", () => {
+    for (const watermark of [{ text: "DRAFT", diagonal: false, bold: true }, { src: "data:image/png;base64,AQID", widthPx: 300, heightPx: 200, washout: false }]) {
+      const original = DocumentBuilder.create().paragraph("Text").watermark(watermark).build();
+      const { code, uncovered } = emitBuilderCode(original);
+      expect(runGenerated(code).watermark).toEqual(original.watermark);
+      expect(uncovered).toEqual([]);
+    }
+  });
+
   it("reports uncovered fields rather than dropping them silently", () => {
     const original = DocumentBuilder.create()
       .paragraph("See note")

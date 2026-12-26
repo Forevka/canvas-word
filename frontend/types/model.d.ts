@@ -81,6 +81,9 @@ export interface ParaStyle {
   contextualSpacing?: boolean;
   /** This paragraph starts a new page. */
   pageBreakBefore?: boolean;
+  /** This paragraph ends a section: how that section began and what it changes from the
+   *  document's page setup. The last section is `Document.section`. */
+  sectionBreak?: { type: SectionBreakType; props: SectionPatch } | undefined;
   /** List membership: definition id + level 0..8. */
   list?: { listId: string; level: number } | undefined;
   /** Named style reference into Document.stylesheet (e.g. "Heading1"). */
@@ -380,9 +383,15 @@ export interface SectionProps {
   pageWidthPx: number;
   pageHeightPx: number;
   marginPx: { top: number; right: number; bottom: number; left: number };
-  /** Newspaper columns. Absent = single column. */
-  columns?: { count: number; gapPx: number };
+  /** Newspaper columns. Absent = single column. `sep` draws a line between them; `cols`
+   *  gives each its own width. */
+  columns?: { count: number; gapPx: number; sep?: boolean; cols?: { widthPx: number; spaceAfterPx: number }[] };
+  /** How the document's last section begins. Absent = "nextPage". */
+  breakType?: SectionBreakType;
   pageNumberStart?: number;
+  /** How this section's page numbers look, also in the contents. A PAGE field with a
+   *  format of its own keeps that. Absent = 1, 2, 3. */
+  pageNumberFormat?: PageNumFmt;
   headerDistancePx?: number;
   footerDistancePx?: number;
   /** Header/footer block stories. {page}/{pages} tokens in run text are
@@ -394,6 +403,13 @@ export interface SectionProps {
   footerFirst?: Block[];
   footerEven?: Block[];
 }
+
+/** How a section begins: on the next page, on the next even or odd one, or right below the
+ *  section before it on the same page. */
+export type SectionBreakType = "nextPage" | "evenPage" | "oddPage" | "continuous";
+
+/** What a section changes from the document's page setup; `columns: null` is one column. */
+export type SectionPatch = Partial<Omit<SectionProps, "columns" | "breakType">> & { columns?: NonNullable<SectionProps["columns"]> | null };
 
 export type NamedStyleType = "paragraph" | "character";
 
@@ -513,9 +529,44 @@ export interface SdtProps {
   lockControl?: boolean;
 }
 
+/** Text behind the text of every page. */
+export interface TextWatermark {
+  kind: "text";
+  text: string;
+  fontFamily: string;
+  color: string;
+  bold?: boolean;
+  italic?: boolean;
+  /** Absent = as large as fits between the margins. */
+  fontSizePx?: number;
+  /** Rising from the bottom left to the top right. */
+  diagonal?: boolean;
+  semitransparent?: boolean;
+  /** The box the text is stretched over, when a Word file gives it an unusual one. */
+  widthPx?: number;
+  heightPx?: number;
+  /** Not on pages that have a first-page header. */
+  notOnFirst?: boolean;
+}
+
+/** A picture behind the text of every page. */
+export interface PictureWatermark {
+  kind: "picture";
+  src: string;
+  mediaId?: string;
+  widthPx: number;
+  heightPx: number;
+  /** Pale, so that the text on it can be read. */
+  washout?: boolean;
+  notOnFirst?: boolean;
+}
+
+export type Watermark = TextWatermark | PictureWatermark;
+
 export interface Document {
   section: SectionProps;
   blocks: Block[];
+  watermark?: Watermark;
   stylesheet?: Stylesheet;
   /** List definitions keyed by id. */
   lists?: Record<string, ListDefinition>;

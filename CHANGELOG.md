@@ -20,6 +20,18 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
   the user, and `styles` and `defaultStyle` choose among the styles ([EMBEDDING.md](docs/EMBEDDING.md#citing-sources)).
 - `@forevka/wordcanvas/citations`: the formatter and the BibTeX, RIS and CSL-JSON readers, in the browser and on Node.
 - Builder: `sources()`, `citationStyle()`, `bibliography()` and `citation()`, also in the .NET package.
+- **Columns for part of a page.** A continuous section break starts the next section right below, with its own columns
+  and side margins, so a title can go across the page with two columns under it (#262). Columns that end on the page
+  are made equally long. Insert ▸ Section Break is a menu now (next page, continuous, even page, odd page), and Layout ▸
+  Columns gives one, two, three, left or right to the selected text, the section, or everything from the caret on.
+  With formatting marks on, a break says what kind it is; Backspace after it or Delete before it removes it.
+- **Watermarks**: Layout ▸ Watermark puts DRAFT, CONFIDENTIAL, your own text or a picture behind the text of every page, on screen
+  and in the PDF. In a `.docx` it is Word's own watermark, both ways. `watermark()` in the builder, `setWatermark()` in the
+  document editor, `Watermark()` and `PictureWatermark()` in .NET.
+- **Page number format of a section**: 1, i, I, a or A, in Page layout beside the number to start at. It shows in headers,
+  footers, the table of contents and page references, and is Word's own setting in a `.docx`, both ways. A page number
+  field with a format of its own keeps that. `pageNumberFormat` in the builder, `PageNumberFormat` in .NET; `getPages()`
+  gives each page's number as it is printed as `label`.
 - **Word count.** The status bar shows the words, and those of the selection ("120 of 5,400 words"). Click it, or Review ▸
   Word count, for pages, words, characters, paragraphs and lines, for what to count, and to set a **goal**, which is saved
   in the document (`Document.wordGoal`, `wordGoal()` in the builder) and drawn as a line in the status bar. Chinese and
@@ -37,7 +49,7 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
 - **While you type**: `->`, fractions, addresses that become links, and `---` with Enter for a line, next to the quotes, dashes, signs
   and lists there were. Each change is a step of undo of its own, which gives back what was typed, and has a switch in
   Settings; `behavior.autoformat` sets what is on at first. `3)` starts a list at 3. Raised ordinals (1st) are off.
-- **Leave features out**: `features: { captions: false, citations: false, mailMerge: false, compare: false }` takes them out of the ribbon and of
+- **Leave features out**: `features: { captions: false, citations: false, watermark: false, mailMerge: false, compare: false }` takes them out of the ribbon and of
   every menu, and `setFeatures()` changes that later. Documents that have them stay as they are. `onFeatureUsed` tells you,
   once for each, that somebody used one. See [EMBEDDING.md](docs/EMBEDDING.md#leaving-features-out).
 - **Export as a web page, Markdown or plain text**: File ▸ Export ▸ More, and `exportText("html" | "md" | "txt")`. The web page is
@@ -73,7 +85,9 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
 - **Server: webhooks reach a receiver that was away.** One that fails is tried six times within about 13 minutes instead
   of three times within three seconds, also after a restart of the server. `Retry-After` is honoured, and a 4xx other
   than 408 and 429 is final. The log of deliveries says when the next try is (`retryAt`). If your `.env` has
-  `WEBHOOK_MAX_ATTEMPTS=3` from the example, remove it. See [the server's README](backend/README.md#webhooks).
+  `WEBHOOK_MAX_ATTEMPTS=3` from the example, remove it. Customers whose receivers don't answer don't hold up others, and
+  nothing is tried again for a deleted document. `mayDeliver` lets your code hold back the webhooks of a customer.
+  See [the server's README](backend/README.md#webhooks).
 - [AUTH.md](docs/AUTH.md#guests) says how to let in guests without an account.
 - **Server: readers who see only the present.** The token claims `history: false` and `comments: false` (also for
   `authorize` and `restrict`) close removed text, versions and activity, and the comments. Until now everybody who may
@@ -94,19 +108,36 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
 
 ### Changed
 - The toolbar has a **References** tab (table of contents and notes, which were under Insert) and a **Review** tab.
+- The ribbon item `insert.pages.section-break-next-page` is now `insert.pages.section-break`, a menu.
+- Continuous breaks of a Word file that change the columns or the side margins are kept, so such files look different
+  from before, and as in Word.
+- Chapters of a Word file with headers or footers of their own keep them, when it is opened and when it is saved. Each
+  starts on a new page. Sections that only repeat the same header still run on.
 - `# ` at the start of a line no longer makes a heading unless it is turned on in Settings or `behavior.autoformat`.
 - Enter at the end of a heading or title goes on with normal text.
 - The **command palette** opens with Ctrl+Shift+P or Alt+Q: Ctrl+K is for links now.
-- The collaboration protocol is version 2, for the operations `setWordGoal`, `setSource` and `setCitationSettings`. Update the server before the editor.
+- The collaboration protocol is version 2, for the operations `setWordGoal`, `setWatermark`, `setTocList`, `setSource` and
+  `setCitationSettings`. Update the server before the editor.
 - What is typed right before or after a field isn't part of the field any more.
 - Server: `POST /admin/webhooks` refuses events that don't exist, and `PATCH /admin/webhooks/:id` can change `events`.
 - Server: people who can only read or comment aren't added to the list of users any more.
 - Server, for your own code: a `ChangeStore` of your own needs `getBrief`, `getDocumentInfo`, `setWebhookEvents`,
   `openReviewBatch`, `claimReviewBatches`, `updateDelivery` and `claimRetries`, `recordDelivery` takes `retryInMs`, and
-  `getReviewSnapshot` takes a version. `WebhookDispatcher.onReviewOp` takes the whole envelope, and `close` returns a
+  `getReviewSnapshot` takes a version. `getBrief` says when a document was `created`. `WebhookDispatcher.onReviewOp` takes the whole envelope, and `close` returns a
   promise.
 
 ### Fixed
+- A file that asks for an impossible number of columns, or for impossible margins or page numbers, no longer stops the
+  editor or the export.
+- Column breaks are saved to `.docx`.
+- A header or footer of a section's own is saved. Before, it was lost, and Word refused the file when the document had none.
+- Roman and letter page numbers in headers and footers stay so when a `.docx` is opened.
+- "Keep with next" works in table rows, as in Word: a row stays with the next one when the first paragraph of its first
+  cell says so.
+- A page or section break next to a table of contents is no longer repeated on every entry (builder), and stays when the
+  table is updated.
+- In a Word file, a section with no header of its own before the first header no longer gets an empty line for one.
+- A first page (or even pages) for which a Word file asks for a different header, and has none, is shown without one.
 - **Find** looks in headers, footers and text boxes too, and goes there. The bar fits on a phone, its buttons work with Enter, and
   Replace isn't offered in viewing mode. Going to a comment or suggestion works from within a header.
 - Suggestions can't be accepted or rejected while viewing, or by someone who may only comment, in the Review pane or by
@@ -130,9 +161,20 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
 - The editor starts on plain http too. It stopped without a message, since browsers have no `crypto.randomUUID` there.
 - Server: somebody with the role `comment` could edit and delete comments that came with a Word file.
 - Server: undoing the deletion of a comment sent its `comment.mention` webhook again.
+- Server: exporting a document with thousands of suggestions held up everybody else. Accepting and rejecting them
+  happens in the separate processes now. Titles and version names with a NUL character were answered with 500; control
+  characters are taken out of them. Many comments at once no longer load the document once for each.
+- Server: a reply to a comment that somebody had just deleted was confirmed and then lost, as were a new text for it and
+  resolving it. They are answered with 409 now, and the editor gives people back what they wrote.
 - Word no longer drops the bookmarks of a table of contents, whose page numbers became "Error! Bookmark not defined."
   when it updated them, as on export to PDF. Contents that come after their headings have bookmarks at all.
 - A list set in a paragraph style is written to `.docx`.
+- A comment or reply that the server refuses isn't lost: it is back where it was written, with the reason, to be sent again.
+  Who may not comment any more finds the text in a message that stays, with "Copy text". The refused comment no longer stays
+  on the page, nor does a thread stay resolved for only one person.
+- A reply being written survives what others do meanwhile, and a comment stays with the text it was begun on. Who can only
+  read is no longer offered Reply and Resolve, which did nothing.
+- A .docx with a table cell that says it covers a billion columns ended the tab or the import worker.
 
 ## [0.13.0] — 2026-12-25
 

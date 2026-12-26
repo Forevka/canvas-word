@@ -198,10 +198,10 @@ describe("queryBridge — fields / bookmarks / notes / lists / styles / location
 describe("queryBridge.mapPages", () => {
   it("flattens layout page margins", () => {
     const pages: LayoutPageInfo[] = [
-      { index: 0, number: 1, widthPx: 816, heightPx: 1056, marginPx: { top: 96, right: 96, bottom: 96, left: 96 }, contentTopPx: 96, contentBottomPx: 960, blockIds: ["a", "b"] },
+      { index: 0, number: 1, label: "1", widthPx: 816, heightPx: 1056, marginPx: { top: 96, right: 96, bottom: 96, left: 96 }, contentTopPx: 96, contentBottomPx: 960, blockIds: ["a", "b"] },
     ];
     expect(mapPages(pages)).toEqual([
-      { index: 0, number: 1, widthPx: 816, heightPx: 1056, marginTop: 96, marginRight: 96, marginBottom: 96, marginLeft: 96, blockIds: ["a", "b"] },
+      { index: 0, number: 1, label: "1", widthPx: 816, heightPx: 1056, marginTop: 96, marginRight: 96, marginBottom: 96, marginLeft: 96, blockIds: ["a", "b"] },
     ]);
   });
 });

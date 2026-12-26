@@ -16,6 +16,8 @@ export interface PageInfo {
   index: number;
   /** Displayed page number (honors section pageNumberStart). */
   number: number;
+  /** The number as it is printed, in the section's format: "3", "iii", "C". */
+  label: string;
   widthPx: number;
   heightPx: number;
   marginPx: { top: number; right: number; bottom: number; left: number };
@@ -56,6 +58,7 @@ export function getPages(doc: Document, options: GetPagesOptions = {}): PageInfo
     const info: PageInfo = {
       index: page.index,
       number: page.number,
+      label: page.label,
       widthPx: page.widthPx,
       heightPx: page.heightPx,
       marginPx: page.marginPx,

@@ -117,6 +117,7 @@ function collectImageSrcs(doc: Document): Set<string> {
   const s = doc.section;
   walk(s.header); walk(s.footer); walk(s.headerFirst);
   walk(s.headerEven); walk(s.footerFirst); walk(s.footerEven);
+  if (doc.watermark?.kind === "picture") out.add(doc.watermark.src);
   return out;
 }
 

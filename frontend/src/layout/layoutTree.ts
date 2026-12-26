@@ -1,7 +1,7 @@
 // Layer 2 output: the LayoutTree — absolutely-positioned geometry the paint and
 // input layers consume. Coordinates are CSS px, page-relative.
 
-import type { BandContainer, CellBorders, CharStyle, PageBorders, ParaBorders, ShapeFill, ShapePath, ShapePreset, ShapeStroke, TabLeader } from "@cw/shared";
+import type { BandContainer, CellBorders, CharStyle, PageBorders, ParaBorders, SectionBreakType, ShapeFill, ShapePath, ShapePreset, ShapeStroke, TabLeader } from "@cw/shared";
 import type { MathBox } from "./math/mathBox";
 
 /** A same-styled slice of text placed on a line. One ctx.fillText call each.
@@ -222,6 +222,33 @@ export interface PlacedBlock {
    *  outward by (0/absent when there's no border). Absent = no paragraph
    *  background or border. */
   paraDecor?: { shading?: string; borders?: ParaBorders; width: number; height: number; pad?: number };
+  /** The paragraph ends a section: how the next one begins, and the x where its column ends.
+   *  Shown with the formatting marks. */
+  sectionBreak?: { type: SectionBreakType; right: number };
+}
+
+/** A stretch of a page that one section fills: its columns side by side, from `top` to
+ *  `bottom`. */
+export interface PageRegion {
+  /** Position of the section in the document (`resolveSections`). */
+  sectionIndex: number;
+  top: number;
+  bottom: number;
+  columns: { x: number; width: number }[];
+}
+
+/** A watermark on a page: a box around its middle (`x`, `y`), turned by `angle` degrees. */
+export interface PlacedWatermark {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  angle: number;
+  opacity: number;
+  /** A picture that fills the box. */
+  src?: string;
+  /** A text, as measured in its style; it is stretched to the box. */
+  text?: { text: string; style: CharStyle; width: number; ascent: number; descent: number };
 }
 
 export interface Page {
@@ -230,6 +257,8 @@ export interface Page {
    *  in the footer and what "recalculate TOC" reads. Differs from `index` when a
    *  section restarts numbering. */
   number: number;
+  /** The number as it is printed, in the section's format: "3", "iii", "C". */
+  label: string;
   blocks: PlacedBlock[];
   /** Per-page dimensions — sections can change page size/margins mid-document,
    *  so paint and hit-testing must read THESE, not the tree-level defaults. */
@@ -244,8 +273,13 @@ export interface Page {
   pageColorHex?: string;
   /** w:pgBorders page border box; absent = no border. */
   pageBorders?: PageBorders;
+  watermark?: PlacedWatermark;
+  /** The page's parts, top to bottom. Present when it has columns or more than one section. */
+  regions?: PageRegion[];
   /** X positions (page coords) of column separator lines; absent = none. */
   columnSeparatorsX?: number[];
+  /** Separator lines of a page with several parts, each as tall as its columns. */
+  columnRules?: { x: number; top: number; bottom: number }[];
   /** Footnote separator rule (present only on pages carrying notes). */
   footnoteRuleY?: number;
   /** Endnote separator rule (present only on the page where endnotes begin). */

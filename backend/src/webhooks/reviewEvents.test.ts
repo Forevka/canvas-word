@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { serializeDocument, WS_MSG, type Comment, type Document, type Paragraph, type ReviewLayer, type ReviewOp, type Suggestion, type UserInfo } from "@cw/shared";
-import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import { createApp, type CreatedApp } from "../app";
 import { signDocToken, tokenAuthorizer } from "../auth/docToken";
@@ -216,6 +216,46 @@ describe.each(kinds)("review events with %s", (_name, enabled, make, instances) 
     expect(claims.map((b) => b.user.id)).toEqual(["ada"]);
     expect((await store.getReviewOps(docId, claims[0]!.after)).map((o) => o.id)).toEqual(["after"]);
     expect(await store.scoped("elsewhere").claimReviewBatches(docId)).toEqual([]);
+  });
+});
+
+describe("many comments at once", () => {
+  it("need one look at the document for the first, and one for all that came meanwhile", async () => {
+    const store = new MemoryChangeStore();
+    const { docId } = await store.createDocument(serializeDocument(doc()), { title: "Contract" });
+    await store.createWebhook({ url: "http://hook.test/", secret: "s", events: ["*"] });
+    const sent: Sent[] = [];
+    let [answer, read] = [(): void => undefined, (): void => undefined];
+    const answered = new Promise<void>((r) => (answer = r)); // an endpoint that takes its time holds up nobody
+    const fetch = (async (_url: string, init: RequestInit) => {
+      sent.push(JSON.parse(String(init.body)) as Sent);
+      await answered;
+      return new Response(null, { status: 204 });
+    }) as unknown as typeof globalThis.fetch;
+    const created = await createApp(store, { fetch });
+    servers.push(created);
+    const looks = vi.spyOn(MemoryChangeStore.prototype, "getSnapshot").mockImplementationOnce(async () => {
+      await new Promise<void>((r) => (read = r));
+      return store.getSnapshot(docId);
+    });
+    const told: Promise<void>[] = [];
+    const say = async (op: ReviewOp, id: string): Promise<void> => {
+      const env = { id, op, dependsOnSeq: 0, author: person("ada") };
+      await store.appendReviewOp(docId, env);
+      told.push(created.dispatcher.onReviewOp(docId, "default", env));
+    };
+    await say(thread("t", "First"), "0");
+    await expect.poll(() => looks.mock.calls.length).toBe(1);
+    for (let i = 1; i < 20; i++) await say({ type: "addComment", threadId: "t", c: comment(`c${i}`, `Reply ${i}`) }, String(i));
+    read();
+    await expect.poll(() => sent.length).toBe(20);
+    expect(looks).toHaveBeenCalledTimes(3); // twice for the first look, which was held up, and once for the second
+    looks.mockRestore();
+    answer();
+    await Promise.all(told);
+    expect(sent.map((e) => e.text).sort()).toEqual(["First", ...Array.from({ length: 19 }, (_, i) => `Reply ${i + 1}`)].sort());
+    expect(new Set(sent.map((e) => e.id)).size).toBe(20);
+    expect(sent.find((e) => e.text === "Reply 7")).toMatchObject({ event: "comment.replied", quote: "fee", participants: ["eve"] });
   });
 });
 
