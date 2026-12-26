@@ -19,7 +19,7 @@ export function showCitationBox(env: CitationEnv, fieldId?: string, adding = fal
 
   const shell = createDialogShell({ surfaces: env.surfaces, prefix: "cw-cite", cssId: "cw-cite-styles", css: CSS, title: "", onClose: env.focus });
   const { body, foot, titleEl, signal } = shell;
-  const title = fieldId ? "Edit citation" : "Insert citation";
+  const title = adding ? "Add to this citation" : fieldId ? "Edit citation" : "Insert citation";
 
   const chosen = el("div");
   chosen.style.cssText = "display:flex;flex-direction:column;gap:8px;";
