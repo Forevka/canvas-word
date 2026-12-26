@@ -44,3 +44,47 @@ describe("layout — w:defaultTabStop interval", () => {
     expect(tabbedX(tabbedDoc(0))).toBeCloseTo(48, 1);
   });
 });
+
+// Where Word puts them, measured there: x from the margin, a character is 8 px wide.
+describe("layout — tab stops count from the margin", () => {
+  const xs = (text: string, style: Partial<ParaStyle>, lists?: Document["lists"]): number[] => {
+    const p: Paragraph = { kind: "paragraph", id: "p0", revision: 0, runs: [{ text, style: { ...CHAR } }], style: { ...PARA, ...style } };
+    const placed = createLayoutEngine().layout({ section: SECTION, blocks: [p], ...(lists ? { lists } : {}) }).pages[0]!.blocks[0]!;
+    return placed.lines[0]!.fragments.map((f) => placed.x + f.x - 96);
+  };
+
+  it("whatever the paragraph's indent", () => {
+    expect(xs("a\tb", { indentLeftPx: 30, tabStops: [{ posPx: 200 }] })).toEqual([30, 200]);
+    expect(xs("a\tb", { indentLeftPx: 30, indentFirstLinePx: 20, tabStops: [{ posPx: 200 }] })).toEqual([50, 200]);
+    expect(xs("a\tb", { indentLeftPx: 30, tabStops: [{ posPx: 300, align: "center" }] })).toEqual([30, 296]);
+    expect(xs("a\tb", { indentLeftPx: 40, tabStops: [{ posPx: 624, align: "right" }] })).toEqual([40, 616]);
+    // One that lies before the text is passed over; the default ones count from the margin too.
+    expect(xs("a\tb", { indentLeftPx: 96, tabStops: [{ posPx: 60 }] })).toEqual([96, 144]);
+    expect(xs("a\tb", { indentLeftPx: 30 })).toEqual([30, 48]);
+    expect(xs("a\tb", { indentLeftPx: -30 })).toEqual([-30, 0]);
+  });
+
+  it("with a stop where the other lines start, if the first one starts before", () => {
+    const hanging = { indentLeftPx: 96, indentFirstLinePx: -96 };
+    expect(xs("a\tb\tc", hanging)).toEqual([0, 96, 144]);
+    expect(xs("a\tb\tc", { ...hanging, tabStops: [{ posPx: 96 }] })).toEqual([0, 96, 144]);
+    expect(xs("a\tb\tc", { ...hanging, tabStops: [{ posPx: 60 }] })).toEqual([0, 60, 96]);
+    expect(xs("a\tb\tc", { ...hanging, tabStops: [{ posPx: 150 }] })).toEqual([0, 96, 150]);
+  });
+
+  it("in a list too", () => {
+    const lists: Document["lists"] = { l: { id: "l", levels: [{ format: "decimal", text: "%1.", indentLeftPx: 48, hangingPx: 24, start: 1 }] } };
+    const list = { listId: "l", level: 0 };
+    expect(xs("a\tb", { list, tabStops: [{ posPx: 200 }] }, lists)).toEqual([48, 200]);
+    expect(xs("a\tb", { list }, lists)).toEqual([48, 96]);
+  });
+
+  it("and what aligns to the right stays within the margin, but may pass the indent", () => {
+    expect(xs("a\tb", { tabStops: [{ posPx: 700, align: "right" }] })).toEqual([0, 616]);
+    expect(xs("a\tb", { indentRightPx: 60, tabStops: [{ posPx: 624, align: "right" }] })).toEqual([0, 616]);
+  });
+
+  it("and one between the right indent and the margin is used", () => {
+    expect(xs("a\tb", { indentRightPx: 60, tabStops: [{ posPx: 590, align: "left" }] })).toEqual([0, 590]);
+  });
+});

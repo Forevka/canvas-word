@@ -148,3 +148,38 @@ describe("composite / robustness", () => {
     expect(b.width).toBeGreaterThan(0);
   });
 });
+
+describe("bars and accents", () => {
+  const over = (base: string, mark: string, accent = true): ReturnType<typeof layout> => layout(`<math><mover${accent ? ' accent="true"' : ""}><mrow>${base}</mrow><mo>${mark}</mo></mover></math>`);
+
+  it("draw a bar as wide as what is under it, right over the letters", () => {
+    for (const bar of ["‾", "¯", "\u0305"]) {
+      for (const accent of [true, false]) {
+        const x = over("<mi>x</mi>", bar, accent);
+        expect(x.glyphs).toHaveLength(1);
+        expect(x.rules).toHaveLength(1);
+        expect(x.rules[0]).toMatchObject({ x: 0, w: x.width });
+        const bottom = -(x.rules[0]!.y + x.rules[0]!.h);
+        expect(bottom).toBeGreaterThan(0.48 * SIZE);
+        expect(bottom).toBeLessThan(0.65 * SIZE);
+      }
+    }
+    const [x, X, long] = [over("<mi>x</mi>", "‾"), over("<mi>X</mi>", "‾"), over("<mi>A</mi><mi>B</mi>", "‾")];
+    expect(X.rules[0]!.y).toBeLessThan(x.rules[0]!.y);
+    expect(long.rules[0]!.w).toBe(2 * x.width);
+  });
+
+  it("draw a bar under it", () => {
+    const b = layout('<math><munder><mi>x</mi><mo>_</mo></munder></math>');
+    expect(b.rules[0]!.y).toBeGreaterThan(0);
+    expect(b.rules[0]!.y).toBeLessThan(0.2 * SIZE);
+  });
+
+  it("put an accent where the font has it, higher over a tall letter", () => {
+    for (const hat of ["^", "\u0302", "ˆ"]) expect(glyph(over("<mi>x</mi>", hat), "ˆ")).toMatchObject({ y: 0, sizePx: SIZE });
+    expect(glyph(over("<mi>X</mi>", "^"), "ˆ")!.y).toBeLessThan(-0.15 * SIZE);
+    expect(boxHeight(over("<mi>x</mi>", "~"))).toBeLessThan(1.05 * SIZE);
+    // Something else over it stands above, as a limit does.
+    expect(glyph(over("<mi>x</mi>", "⏞"), "⏞")!.y).toBeLessThan(-0.7 * SIZE);
+  });
+});

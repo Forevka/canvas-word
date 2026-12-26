@@ -369,10 +369,6 @@ function workedIn(a: Op, b: Op, side: Side): Op[] | null {
     });
   }
   if (a.type === "insertBlock") {
-    // Both put back what both had deleted.
-    if (b.type === "insertBlock" && a.block?.id === b.block?.id && a.block) {
-      return side === "left" || JSON.stringify(a.block) === JSON.stringify(b.block) ? [] : [{ type: "removeBlock", blockId: b.block.id }, { ...a, index: b.index, ...(b.where ? { where: b.where } : {}) }];
-    }
     const block = a.block?.kind === "table" ? edited(a.block, b) : a.block;
     return block === a.block ? null : [{ ...a, block }];
   }

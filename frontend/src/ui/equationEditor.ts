@@ -5,6 +5,7 @@
 // what lands. Pattern mirrors ui/fieldConstructor.ts + makeFloatingDialog.
 
 import type { MathEquation } from "@cw/shared";
+import type { SurfaceManager } from "./surfaceManager";
 import { MATH_FONT_FAMILY } from "../fonts/clones";
 import { injectCssOnce } from "./styles";
 import { makeFloatingDialog } from "./floatingDialog";
@@ -16,6 +17,7 @@ import { equationBox } from "../layout/math/equationLayout";
 import { paintMathBoxCanvas } from "../paint/paintMath";
 
 export interface EquationEditorOptions {
+  surfaces: SurfaceManager;
   /** Seed MathML when editing an existing equation; empty for a fresh insert. */
   initialMathml?: string;
   /** Called with the parsed equation when the user clicks Insert/Apply. The
@@ -84,6 +86,8 @@ export function showEquationEditor(opts: EquationEditorOptions): EquationEditorH
   backdrop.style.cssText = "position:fixed;inset:0;z-index:1001;";
   const modal = document.createElement("div");
   modal.className = "cw-eqe";
+  modal.setAttribute("role", "dialog");
+  modal.setAttribute("aria-label", opts.editing ? "Edit equation" : "Insert equation");
   // Keep canvas selection/focus from being stolen when interacting with the panel.
   modal.addEventListener("mousedown", (e) => e.stopPropagation());
 
@@ -228,6 +232,7 @@ export function showEquationEditor(opts: EquationEditorOptions): EquationEditorH
   modal.append(head, body, foot);
   backdrop.appendChild(modal);
   document.body.appendChild(backdrop);
+  const surface = opts.surfaces.open({ el: backdrop, close: () => close(), kind: "dialog" });
 
   // ---- live preview --------------------------------------------------------
   function currentEquation(): MathEquation | null {
@@ -272,7 +277,9 @@ export function showEquationEditor(opts: EquationEditorOptions): EquationEditorH
 
   // ---- lifecycle -----------------------------------------------------------
   const close = (): void => {
+    if (ac.signal.aborted) return;
     ac.abort();
+    surface.release();
     backdrop.remove();
   };
   x.addEventListener("click", close);
@@ -286,7 +293,6 @@ export function showEquationEditor(opts: EquationEditorOptions): EquationEditorH
     opts.onApply(eq);
     close();
   });
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); }, { signal: ac.signal, capture: true });
 
   makeFloatingDialog({ backdrop, modal, handle: head, signal: ac.signal, noDrag: ".cw-eqe-x" });
   update();

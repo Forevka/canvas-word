@@ -38,6 +38,7 @@ function ops(who: string): Op[] {
     const text = b === "p" ? "abcd" : "efgh";
     out.push({ type: "setRuns", blockId: b, runs: [{ text: text.slice(0, 3), style: { ...S, color: who } }, { text: text.slice(3), style: S }] });
     out.push({ type: "setRuns", blockId: b, runs: [{ text: text.slice(1, 3), style: { ...S, color: who } }], range: { start: 1, end: 3 } });
+    for (const text of [`${who}${who}${who}`, ""]) out.push({ type: "setRuns", blockId: b, runs: text ? [{ text, style: S }] : [], range: { start: 2, end: 3 } }); // a note's number
     out.push({ type: "mergeParagraphs", firstBlockId: b });
     out.push({ type: "removeBlock", blockId: b });
     out.push({ type: "setParaStyle", blockId: b, patch: { align: who === "X" ? "right" : "center", ...(who === "X" ? { lineHeight: 2 } : { spaceAfterPx: 3 }) } });
@@ -46,6 +47,8 @@ function ops(who: string): Op[] {
   out.push({ type: "setWatermark", watermark: { kind: "text", text: who, fontFamily: "G", color: "#c0c0c0" } });
   for (const index of [0, 1, 2]) {
     out.push({ type: "insertBlock", index, block: para(`${who}-b${index}`, who) });
+    out.push({ type: "insertBlock", index, block: para("moved", "same") });
+    out.push({ type: "insertBlock", index, block: { ...para("entry", index === 0 ? "same" : who), style: { ...P, tocEntry: { targetId: "p", level: 1 } } } });
     out.push({ type: "insertTableRow", tableId: "t", rowIndex: index, row: { cells: [{ id: `${who}-c`, blocks: [para(`${who}-cp`, who)] }] } as never });
     out.push({ type: "removeTableRow", tableId: "t", rowIndex: index });
     out.push({ type: "setRowHeight", tableId: "t", rowIndex: index, height: { value: who === "X" ? 1 : 2, rule: "atLeast" } as never });

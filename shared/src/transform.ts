@@ -24,8 +24,8 @@
 // the same document (transform.fuzz.test.ts): sequences are transformed pair by pair,
 // so an inconsistent pair would misplace every edit after it.
 
-import type { Document, Paragraph, Run } from "./model/document";
-import { applyOp, sliceRuns, type MergedParagraph, type Op } from "./model/ops";
+import type { Block, Document, Paragraph, Run } from "./model/document";
+import { applyOp, pastRange, sliceRuns, type MergedParagraph, type Op } from "./model/ops";
 import type { DocPosition } from "./model/position";
 import { isHiddenBookmark } from "./captions";
 import { textOfRuns } from "./model/text";
@@ -64,6 +64,8 @@ function shiftPos(p: DocPosition, b: Op, side: Side): DocPosition | null {
       return { blockId: b.firstBlockId, offset: b.second.offset + offset };
     case "removeBlock":
       return b.blockId === blockId ? null : p;
+    case "setRuns": // the number of a note can become longer
+      return b.range && b.blockId === blockId ? { blockId, offset: pastRange(offset, b.range, lengthOf(b.runs)) } : p;
     default:
       return p;
   }
@@ -106,7 +108,9 @@ function editRuns(runs: Run[], edit: (blockId: string) => Op): Run[][] {
 function transformSetRuns(a: OpOf<"setRuns">, b: Op, side: Side): Op[] {
   const whole = !a.range;
   const { start, end } = a.range ?? { start: 0, end: lengthOf(a.runs) };
-  const at = (blockId: string, from: number, runs: Run[]): Op => ({ type: "setRuns", blockId, runs, range: { start: from, end: from + lengthOf(runs) } });
+  const at = (blockId: string, from: number, runs: Run[], to = from + lengthOf(runs)): Op => ({ type: "setRuns", blockId, runs, range: { start: from, end: to } });
+  /** A place in the text as one in `runs`, which can be longer or shorter. */
+  const within = (offset: number): number => (whole ? offset : pastRange(offset, { start, end }, lengthOf(a.runs)) - start);
 
   if (b.type === "removeBlock") return b.blockId === a.blockId ? [] : [a];
   if (b.type === "mergeParagraphs") {
@@ -122,7 +126,7 @@ function transformSetRuns(a: OpOf<"setRuns">, b: Op, side: Side): Op[] {
     if (ins.at.blockId !== a.blockId) return [a];
     const o = ins.at.offset;
     if (whole || (start < o && o < end)) {
-      const runs = editRuns(a.runs, (blockId) => ({ ...(b as OpOf<"insertRuns">), at: { blockId, offset: o - start } }))[0]!;
+      const runs = editRuns(a.runs, (blockId) => ({ ...(b as OpOf<"insertRuns">), at: { blockId, offset: within(o) } }))[0]!;
       return [{ ...a, runs, ...(whole ? {} : { range: { start, end: end + ins.length } }) }];
     }
     return o <= start ? [{ ...a, range: { start: start + ins.length, end: end + ins.length } }] : [a];
@@ -130,7 +134,7 @@ function transformSetRuns(a: OpOf<"setRuns">, b: Op, side: Side): Op[] {
   if (b.type === "deleteRange") {
     if (b.blockId !== a.blockId) return [a];
     const [from, to] = [Math.max(b.start, start), Math.min(b.end, whole ? Infinity : end)];
-    const runs = from < to ? editRuns(a.runs, (blockId) => ({ type: "deleteRange", blockId, start: from - start, end: to - start }))[0]! : a.runs;
+    const runs = from < to ? editRuns(a.runs, (blockId) => ({ type: "deleteRange", blockId, start: within(from), end: within(to) }))[0]! : a.runs;
     if (whole) return [{ ...a, runs }];
     const s = shiftPos({ blockId: a.blockId, offset: start }, b, "right")!.offset;
     const e = shiftPos({ blockId: a.blockId, offset: end }, b, "right")!.offset;
@@ -141,14 +145,16 @@ function transformSetRuns(a: OpOf<"setRuns">, b: Op, side: Side): Op[] {
     const o = b.at.offset;
     if (!whole && o >= end) return [a];
     if (!whole && o <= start) return [{ ...a, blockId: b.newBlockId, range: { start: start - o, end: end - o } }];
-    const [head, tail] = editRuns(a.runs, (blockId) => ({ type: "splitParagraph", at: { blockId, offset: o - start }, newBlockId: "tail" }));
+    const [head, tail] = editRuns(a.runs, (blockId) => ({ type: "splitParagraph", at: { blockId, offset: within(o) }, newBlockId: "tail" }));
     if (whole) return [{ ...a, runs: head! }, { ...a, blockId: b.newBlockId, runs: tail! }];
-    return [at(a.blockId, start, head!), at(b.newBlockId, 0, tail!)];
+    return [at(a.blockId, start, head!, o), at(b.newBlockId, 0, tail!, end - o)];
   }
-  if (b.type === "setRuns" && b.blockId === a.blockId && side === "left") {
-    if (!b.range) return [];
+  if (b.type === "setRuns" && b.blockId === a.blockId) {
+    if (!b.range) return side === "left" ? [] : [a];
+    const past = (offset: number): number => pastRange(offset, b.range!, lengthOf(b.runs));
+    if (side === "right") return [whole ? a : { ...a, range: { start: past(start), end: past(end) } }];
     // Keep what the other restyle does not cover.
-    const piece = (from: number, to: number): Op[] => (from < to ? [at(a.blockId, from, sliceRuns(a.runs, from - start, to - start))] : []);
+    const piece = (from: number, to: number): Op[] => (from < to ? [at(a.blockId, past(from), sliceRuns(a.runs, within(from), within(to)), past(to))] : []);
     return [...piece(start, Math.min(end, b.range.start)), ...piece(Math.max(start, b.range.end), end)];
   }
   return [a];
@@ -292,6 +298,29 @@ function transformBookmark(a: OpOf<"setBookmark">, b: Op): Op[] {
   return [{ ...a, range: { start, end } }];
 }
 
+const contentOf = (b: Block): string =>
+  JSON.stringify({ ...b, id: "", revision: 0 }, (_, v: unknown) =>
+    v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v);
+/** Whether two blocks are the same but for their ids. */
+export const sameContent = (a: Block, b: Block): boolean => contentOf(a) === contentOf(b);
+
+const isListEntry = (b: Block): boolean => b.kind === "paragraph" && (b.style.tocEntry !== undefined || b.style.namedStyle === "tocTitle");
+
+/** Two that put in the same block (an entry of the contents that both update, a page that
+ *  both move) put it in once, where the first has it. If they differ, only an entry: the
+ *  other block can have text that somebody has typed. */
+function transformInsertBlock(a: OpOf<"insertBlock">, b: Op, side: Side): Op[] {
+  if (b.type !== "insertBlock") return [a];
+  const together = (b.where ?? "body") === (a.where ?? "body");
+  if (a.block.id === b.block.id) {
+    const same = sameContent(a.block, b.block);
+    if (same || (isListEntry(a.block) && isListEntry(b.block))) {
+      return side === "right" || (same && together && a.index === b.index) ? [] : [{ type: "removeBlock", blockId: b.block.id }, a];
+    }
+  }
+  return [together ? { ...a, index: shiftIndex(a.index, b.index, true, side)! } : a];
+}
+
 /** What an op replaces as a whole, for ops that do. */
 function slotOf(op: Op): string | null {
   switch (op.type) {
@@ -338,8 +367,15 @@ function slotOf(op: Op): string | null {
   }
 }
 
+/** Runs without text in the place of a range delete it. */
+const asDelete = (op: Op): OpOf<"deleteRange"> | null =>
+  op.type === "setRuns" && op.range && lengthOf(op.runs) === 0 ? { type: "deleteRange", blockId: op.blockId, ...op.range } : null;
+
 /** Transform `a` to apply after `b`. Returns 0+ ops, to be applied in order. */
 export function transformOp(a: Op, b: Op, side: Side): Op[] {
+  const [gone, removed] = [asDelete(a), asDelete(b)];
+  if (removed) return transformOp(a, removed, side);
+  if (gone) return (transformDelete(gone, b, side) as OpOf<"deleteRange">[]).map(({ blockId, start, end }) => ({ type: "setRuns", blockId, runs: [], range: { start, end } }));
   if (side === "left" && a.type === b.type) {
     const slot = slotOf(a);
     // A source that is only sent along takes the place of none.
@@ -375,10 +411,8 @@ export function transformOp(a: Op, b: Op, side: Side): Op[] {
       return transformBookmark(a, b);
     case "removeBlock":
       return transformRemove(a, b);
-    case "insertBlock": {
-      if (b.type !== "insertBlock" || (b.where ?? "body") !== (a.where ?? "body")) return [a];
-      return [{ ...a, index: shiftIndex(a.index, b.index, true, side)! }];
-    }
+    case "insertBlock":
+      return transformInsertBlock(a, b, side);
     case "insertTableRow":
     case "removeTableRow":
     case "setTableRow":

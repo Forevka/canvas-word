@@ -3,7 +3,7 @@
 
 import type { Block, CellBorder, CellBorders, CharStyle, EquationBlock, FieldDef, FieldSpec, ImageBlock, MathEquation, ParaStyle, Paragraph, Run, RowProps, SdtProps, SectionBreakType, SdtType, ShapeBlock, ShapeGroupChild, ShapePreset, ShapeTextBody, TableBlock, TableCell, TableRow, TableStyle, TocOptions, TocSwitches, Watermark } from "@cw/shared";
 import { bakeTableStyleRows, DEFAULT_TBL_LOOK, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "@cw/shared";
-import { buildTocParagraphs, keepTocBreaks, buildTocInstruction, buildInstruction, evaluateField, applyOps, isDerivedField, isForeignField, isMergeField, resolveReferences } from "@cw/shared";
+import { buildTocParagraphs, keepTocBreaks, sameContent, buildTocInstruction, buildInstruction, evaluateField, applyOps, isDerivedField, isForeignField, isMergeField, resolveReferences } from "@cw/shared";
 import type { BookmarkRange, DocPosition, DocSelection, GridRect } from "@cw/shared";
 import { isCollapsed, BAND_CONTAINERS } from "@cw/shared";
 import type { ImagePropsPatch, Op, SectionGeometry, ShapePropsPatch, TablePropsPatch } from "@cw/shared";
@@ -21,6 +21,7 @@ import {
   paragraphsOf,
   prevGrapheme,
   nextGrapheme,
+  noteOf,
   styleAtRuns,
   styleOfCharAt,
   typingStyleAt,
@@ -95,9 +96,16 @@ export function orderedRange(state: EditorState, sel: DocSelection): [DocPositio
  *  field) or written by another program (Zotero)? Then it is one piece for typing: what is typed into it would be lost. */
 const isOnePiece = (def: FieldDef | undefined): boolean => isDerivedField(def?.spec) || isMergeField(def) || (def?.kind === "builtin" && isForeignField(def));
 
-/** The field of that kind a place is inside of. */
+/** The field of that kind a place is inside of, or the number of a note. */
 function wholeFieldAround(doc: EditorState["doc"], at: DocPosition): { start: number; end: number } | null {
   const runs = blockById(doc, at.blockId)?.runs ?? [];
+  const note = at.offset > 0 ? noteOf(styleOfCharAt(runs, at.offset)) : undefined;
+  if (note !== undefined && note === noteOf(styleOfCharAt(runs, at.offset - 1))) {
+    let [start, end] = [at.offset - 1, at.offset + 1];
+    while (start > 0 && noteOf(styleOfCharAt(runs, start - 1)) === note) start--;
+    while (noteOf(styleOfCharAt(runs, end)) === note) end++;
+    return { start, end };
+  }
   const id = at.offset > 0 ? styleOfCharAt(runs, at.offset)?.fieldId : undefined;
   if (id === undefined || styleOfCharAt(runs, at.offset - 1)?.fieldId !== id || !isOnePiece(doc.fields?.[id])) return null;
   const range = findFieldRanges(doc, id).find((r) => r.blockId === at.blockId && r.start < at.offset && at.offset < r.end);
@@ -424,6 +432,13 @@ export function deleteForward(): Command {
   };
 }
 
+/** Takes a paragraph out of its list. One whose style has a list, as a numbered heading's, says
+ *  so, or it would be back in it when the document is saved and opened. */
+function withoutList(state: EditorState, p: Paragraph): Partial<ParaStyle> {
+  const style = p.style.namedStyle;
+  return { list: undefined, ...(style !== undefined && resolveStyle(sheetOf(state), style).para.list ? { listCleared: true } : {}) };
+}
+
 /** Enter at the end of a heading, title or caption goes on with plain text, also where headings are numbered. */
 function textAfterHeading(state: EditorState, block: Paragraph, offset: number): { para: ParaStyle; char: CharStyle } | null {
   const sheet = sheetOf(state);
@@ -443,7 +458,7 @@ export function splitParagraph(): Command {
       const block = blockById(state.doc, base.at.blockId);
       if (block?.style.list && textOfRuns(block.runs).length === 0) {
         return tr(
-          [{ type: "setParaStyle", blockId: block.id, patch: { list: undefined } }],
+          [{ type: "setParaStyle", blockId: block.id, patch: withoutList(state, block) }],
           state.selection,
           "command",
         );
@@ -514,7 +529,7 @@ function toggleListById(listId: string, makeDef: () => ListDefinition, isIn = (p
         type: "setParaStyle",
         blockId: p.id,
         patch: allIn
-          ? { list: undefined }
+          ? withoutList(state, p)
           : { list: { listId, level: p.style.list?.level ?? 0 }, indentFirstLinePx: 0 },
       });
     }
@@ -599,7 +614,7 @@ export function listBackspaceLadder(state: EditorState): Transaction | null {
   const patch: Partial<ParaStyle> =
     block.style.list.level > 0
       ? { list: { listId: block.style.list.listId, level: block.style.list.level - 1 } }
-      : { list: undefined };
+      : withoutList(state, block);
   return tr([{ type: "setParaStyle", blockId: block.id, patch }], sel, "command");
 }
 
@@ -772,6 +787,42 @@ function tocEntryBlocks(doc: EditorState["doc"]): Paragraph[] {
   return out;
 }
 
+/** The ops that make the entries `old` of a list into `fresh`, which begin at `index` if
+ *  there are none yet. An entry that stays as it is isn't touched, and a new one has an id
+ *  that is the same for everybody: of two people who update at once, both add that one. */
+export function replaceEntriesOps(doc: EditorState["doc"], old: Paragraph[], fresh: Paragraph[], list: string, index: number): { ops: Op[]; firstId: string } {
+  let next = old[0] ? doc.blocks.indexOf(old[0]) : index;
+  // What has come apart is put together again.
+  const together = old.filter((b, i) => doc.blocks[next + i] === b);
+  const kept = new Map<Paragraph, Paragraph>();
+  let from = 0;
+  for (const p of fresh) {
+    const at = together.findIndex((was, i) => i >= from && was.style.tocEntry?.targetId === p.style.tocEntry?.targetId && sameContent(was, p));
+    if (at < 0) continue;
+    kept.set(p, together[at]!);
+    from = at + 1;
+  }
+  const stay = new Set(kept.values());
+  const gone = new Set<Block>(old.filter((b) => !stay.has(b)));
+  const taken = new Set(doc.blocks.map((b) => b.id));
+  const ops: Op[] = [...gone].map((b) => ({ type: "removeBlock", blockId: b.id }));
+  const ids = fresh.map((p) => {
+    const was = kept.get(p);
+    if (was) {
+      next++;
+      return was.id;
+    }
+    const target = p.style.tocEntry?.targetId ?? "title";
+    let id = `${list}-${target}`;
+    // Not that of the entry it replaces either: a suggestion to do so tells them apart by it.
+    for (let n = 2; taken.has(id); n++) id = `${list}-${n}-${target}`;
+    taken.add(id);
+    ops.push({ type: "insertBlock", index: next++, block: { ...p, id } });
+    return id;
+  });
+  return { ops, firstId: ids[0]! };
+}
+
 /** Insert a TOC at the caret, or REGENERATE the existing one (Word's F9). When
  *  regenerating WITHOUT an explicit look, the existing TOC's title presence and
  *  per-level styling are preserved (same fix as the "Update Field (TOC)" context
@@ -785,20 +836,12 @@ export function insertTocCmd(opts?: TocOptions): Command {
     const fresh = buildTocParagraphs(state.doc, effectiveOpts);
     if (fresh.length <= 1) return null; // no headings -> nothing to list
     keepTocBreaks(existing, fresh);
-    const ops: Op[] = [];
-    let insertIndex: number;
-    if (existing.length > 0) {
-      insertIndex = state.doc.blocks.findIndex((b) => b.id === existing[0]!.id);
-      for (const b of existing) ops.push({ type: "removeBlock", blockId: b.id });
-    } else {
-      const sel = state.selection;
-      const loc = sel ? locateParagraph(state.doc, sel.focus.blockId) : null;
-      insertIndex =
-        loc && (loc.kind === "top" || (loc.kind === "cell" && loc.where === "body")) ? loc.bi : 0;
-    }
-    fresh.forEach((p, k) => ops.push({ type: "insertBlock", index: insertIndex + k, block: p }));
-    const first = fresh[0]!;
-    return tr(ops, caret(first.id, 0), "command");
+    const sel = state.selection;
+    const loc = sel ? locateParagraph(state.doc, sel.focus.blockId) : null;
+    const insertIndex =
+      loc && (loc.kind === "top" || (loc.kind === "cell" && loc.where === "body")) ? loc.bi : 0;
+    const { ops, firstId } = replaceEntriesOps(state.doc, existing, fresh, "toc", insertIndex);
+    return ops.length > 0 ? tr(ops, caret(firstId, 0), "command") : null;
   };
 }
 
@@ -1200,7 +1243,7 @@ function fieldResultRuns(spec: FieldSpec, baseStyle: CharStyle, id: string, doc:
 
 export const fieldBaseStyle = (doc: EditorState["doc"], blockId: string, offset: number): CharStyle | undefined => {
   const block = blockById(doc, blockId);
-  return block ? styleAtRuns(block.runs, offset) ?? block.runs[0]?.style : undefined;
+  return block && typingStyleAt(block.runs, offset);
 };
 
 /** Insert a built-in field at the caret: register its FieldDef and insert the
@@ -1338,7 +1381,7 @@ export function insertContentControl(type: SdtType, props: Partial<SdtProps> = {
     const at = isCollapsed(sel) ? sel.focus : orderedRange(state, sel)[0];
     const block = blockById(state.doc, at.blockId);
     if (!block) return null;
-    const inherited = styleAtRuns(block.runs, at.offset) ?? DEFAULT_CELL_CHAR;
+    const inherited = typingStyleAt(block.runs, at.offset) ?? DEFAULT_CELL_CHAR;
     const isCheckbox = type === "checkbox";
     if (!isCheckbox) full.placeholder = true;
     ops.push({ type: "setSdtProps", id, props: full });
@@ -1351,7 +1394,6 @@ export function insertContentControl(type: SdtType, props: Partial<SdtProps> = {
         color: isCheckbox ? inherited.color : SDT_PLACEHOLDER_COLOR,
         sdtPath: pushSdt(inherited.sdtPath, id),
         link: undefined,
-        footnoteRef: undefined,
       },
     });
     const len = PLACEHOLDER_TEXT[type].length;
@@ -1656,11 +1698,11 @@ export function removeContentControl(id: string, deleteContents: boolean): Comma
 // later ref in the same transaction, so model text and the page-bottom note
 // markers (which echo the ref text) can never disagree.
 
-/** A note reference marker's location: its host paragraph, run index, start
+/** A note reference marker's location: its host paragraph, run, start
  *  offset within the paragraph, and the note id it points at. */
 interface NoteRefAt {
   para: Paragraph;
-  runIdx: number;
+  run: Run;
   offset: number;
   id: string;
 }
@@ -1674,20 +1716,34 @@ function noteRefsIn(body: Paragraph[], refKey: "footnoteRef" | "endnoteRef"): No
   const refs: NoteRefAt[] = [];
   body.forEach((para) => {
     let off = 0;
-    para.runs.forEach((r, runIdx) => {
-      const id = r.style[refKey];
-      if (id) refs.push({ para, runIdx, offset: off, id });
-      off += r.text.length;
+    para.runs.forEach((run) => {
+      const id = run.style[refKey];
+      const last = refs.at(-1);
+      if (id && last?.id === id && last.para === para && last.offset + last.run.text.length === off) last.run = { ...last.run, text: last.run.text + run.text }; // one digit is bold
+      else if (id) refs.push({ para, run, offset: off, id });
+      off += run.text.length;
     });
   });
   return refs;
 }
 
+/** Ops that give each note its number, or take the mark away for "". They replace that and nothing
+ *  else, so that what somebody types beside it meanwhile stays. The last comes first, as numbers
+ *  can get longer. */
+const numberOps = (refs: NoteRefAt[], numberOf: (ref: NoteRefAt, i: number) => string): Op[] =>
+  refs
+    .flatMap((ref, i): Op[] => {
+      const { para, run, offset } = ref;
+      const text = numberOf(ref, i);
+      return text === run.text ? [] : [{ type: "setRuns", blockId: para.id, runs: text === "" ? [] : [{ ...run, text }], range: { start: offset, end: offset + run.text.length } }];
+    })
+    .reverse();
+
 export function insertFootnoteCmd(): Command {
   return (state) => {
     const sel = state.selection;
     if (!sel || !isCollapsed(sel)) return null;
-    const at = sel.focus;
+    const at = withSelectionDeleted(state)?.at ?? sel.focus; // not within a number
     const loc = locateParagraph(state.doc, at.blockId);
     // Body paragraphs OR body table cells — not header/footer bands or notes.
     if (loc?.kind !== "top" && !(loc?.kind === "cell" && loc.where === "body")) return null;
@@ -1705,27 +1761,11 @@ export function insertFootnoteCmd(): Command {
     }
     const newNumber = idx + 1;
 
-    const ops: Op[] = [];
-    // Renumber subsequent refs (one setRuns per affected paragraph).
-    const renumber = new Map<string, Map<number, string>>();
-    for (let k = idx; k < refs.length; k++) {
-      const r = refs[k]!;
-      let m = renumber.get(r.para.id);
-      if (!m) {
-        m = new Map();
-        renumber.set(r.para.id, m);
-      }
-      m.set(r.runIdx, String(k + 2));
-    }
-    for (const [paraId, m] of renumber) {
-      const p = blockById(state.doc, paraId)!; // cell-aware (refs may live in cells)
-      const runs = p.runs.map((r, i) => (m.has(i) ? { ...r, text: m.get(i)! } : r));
-      ops.push({ type: "setRuns", blockId: paraId, runs });
-    }
+    const ops = numberOps(refs.slice(idx), (_, i) => String(newNumber + 1 + i));
 
     const noteId = `fn_${freshBlockId()}`;
     const block = blockById(state.doc, at.blockId)!;
-    const inherited = styleAtRuns(block.runs, at.offset) ?? DEFAULT_CELL_CHAR;
+    const inherited = typingStyleAt(block.runs, at.offset) ?? DEFAULT_CELL_CHAR;
     ops.push({
       type: "insertText",
       at,
@@ -1736,7 +1776,7 @@ export function insertFootnoteCmd(): Command {
       kind: "paragraph",
       id: freshBlockId(),
       revision: 0,
-      runs: [{ text: "", style: { ...inherited, fontSizePx: 12, verticalAlign: undefined, footnoteRef: undefined, link: undefined } }],
+      runs: [{ text: "", style: { ...inherited, fontSizePx: 12, verticalAlign: undefined, link: undefined } }],
       style: { align: "left", lineHeight: 1.4, spaceBeforePx: 0, spaceAfterPx: 2, indentFirstLinePx: 0, indentLeftPx: 0 },
     };
     ops.push({ type: "setFootnote", noteId, paras: [notePara] });
@@ -1754,7 +1794,7 @@ export function insertEndnoteCmd(): Command {
   return (state) => {
     const sel = state.selection;
     if (!sel || !isCollapsed(sel)) return null;
-    const at = sel.focus;
+    const at = withSelectionDeleted(state)?.at ?? sel.focus; // not within a number
     const loc = locateParagraph(state.doc, at.blockId);
     // Body paragraphs OR body table cells — not header/footer bands or notes.
     if (loc?.kind !== "top" && !(loc?.kind === "cell" && loc.where === "body")) return null;
@@ -1772,31 +1812,12 @@ export function insertEndnoteCmd(): Command {
     }
     const newNumber = idx + 1;
 
-    const ops: Op[] = [];
-    // Renumber subsequent refs (one setRuns per affected paragraph).
-    const renumber = new Map<string, Map<number, string>>();
-    for (let k = idx; k < refs.length; k++) {
-      const r = refs[k]!;
-      let m = renumber.get(r.para.id);
-      if (!m) {
-        m = new Map();
-        renumber.set(r.para.id, m);
-      }
-      m.set(r.runIdx, String(k + 2));
-    }
-    for (const [paraId, m] of renumber) {
-      const p = blockById(state.doc, paraId)!; // cell-aware (refs may live in cells)
-      const runs = p.runs.map((r, i) => (m.has(i) ? { ...r, text: m.get(i)! } : r));
-      ops.push({ type: "setRuns", blockId: paraId, runs });
-    }
+    const ops = numberOps(refs.slice(idx), (_, i) => String(newNumber + 1 + i));
 
     const noteId = `en_${freshBlockId()}`;
     const block = blockById(state.doc, at.blockId)!;
-    const inherited = styleAtRuns(block.runs, at.offset) ?? DEFAULT_CELL_CHAR;
-    // styleAtRuns can echo a preceding note marker's style, so drop BOTH ref
-    // flags before composing the new endnote runs — neither the superscript
-    // marker nor the seeded body may carry a stray footnoteRef/endnoteRef.
-    const baseNoteStyle = { ...inherited, footnoteRef: undefined, endnoteRef: undefined, verticalAlign: undefined, link: undefined };
+    const inherited = typingStyleAt(block.runs, at.offset) ?? DEFAULT_CELL_CHAR;
+    const baseNoteStyle = { ...inherited, verticalAlign: undefined, link: undefined };
     ops.push({
       type: "insertText",
       at,
@@ -1836,42 +1857,8 @@ export function deleteNoteCmd(kind: "footnote" | "endnote", noteId: string): Com
     // Orphan body (marker already gone) — just drop the dangling body.
     if (!target) return tr([noteOp(noteId, null)], state.selection ?? null, "command");
 
-    // Per-paragraph run edits: drop the target marker run; renumber the rest by
-    // their post-deletion document order (1-based).
-    const edits = new Map<string, Map<number, string | null>>(); // null → drop the run
-    const editFor = (paraId: string): Map<number, string | null> => {
-      let m = edits.get(paraId);
-      if (!m) {
-        m = new Map();
-        edits.set(paraId, m);
-      }
-      return m;
-    };
-    editFor(target.para.id).set(target.runIdx, null);
-    refs
-      .filter((r) => r.id !== noteId)
-      .forEach((r, i) => editFor(r.para.id).set(r.runIdx, String(i + 1)));
-
-    const ops: Op[] = [];
-    for (const [paraId, m] of edits) {
-      const p = blockById(doc, paraId)!; // cell-aware (refs may live in cells)
-      const runs: Run[] = [];
-      p.runs.forEach((r, i) => {
-        if (!m.has(i)) {
-          runs.push(r);
-          return;
-        }
-        const v = m.get(i);
-        if (v !== null) runs.push({ ...r, text: v! });
-      });
-      // A paragraph must keep at least one run; if dropping the marker emptied it,
-      // seed an empty run carrying a cleaned style (no stray ref/superscript flags).
-      if (runs.length === 0) {
-        const base = p.runs[target.runIdx] ?? p.runs[0]!;
-        runs.push({ text: "", style: { ...base.style, footnoteRef: undefined, endnoteRef: undefined, verticalAlign: undefined } });
-      }
-      ops.push({ type: "setRuns", blockId: paraId, runs });
-    }
+    const kept = refs.filter((r) => r.id !== noteId);
+    const ops = numberOps(refs, (r) => (r.id === noteId ? "" : String(kept.indexOf(r) + 1)));
     ops.push(noteOp(noteId, null));
     // Collapse the caret to where the marker was.
     return tr(ops, caret(target.para.id, target.offset), "command");
@@ -2243,7 +2230,7 @@ export function insertTable(rows: number, cols: number): Command {
     const sel = state.selection;
     if (!sel) return null;
     const block = blockById(state.doc, sel.focus.blockId);
-    const style = (block ? styleAtRuns(block.runs, sel.focus.offset) : undefined) ?? {
+    const style = (block ? typingStyleAt(block.runs, sel.focus.offset) : undefined) ?? {
       fontFamily: "Georgia, serif",
       fontSizePx: 16,
       bold: false,
@@ -3854,7 +3841,7 @@ const DIRECT_FORMAT_KEYS: (keyof CharStyle)[] = [
 export function hasDirectFormattingAt(doc: EditorState["doc"], pos: DocPosition): boolean {
   const block = blockById(doc, pos.blockId);
   if (!block || block.kind !== "paragraph") return false;
-  const runStyle = styleAtRuns(block.runs, pos.offset);
+  const runStyle = typingStyleAt(block.runs, pos.offset);
   if (!runStyle) return false;
   const sheet = doc.stylesheet ?? defaultStylesheet();
   const styleId = block.style.namedStyle ?? sheet.defaultStyleId;
@@ -3945,7 +3932,7 @@ export function updateStyleToSelection(styleId: string): Command {
     if (!existing) return null;
     const block = blockById(state.doc, sel.focus.blockId);
     if (!block) return null;
-    const char = styleAtRuns(block.runs, sel.focus.offset);
+    const char = typingStyleAt(block.runs, sel.focus.offset);
     if (!char) return null;
     if (styleType(existing) === "character") {
       return upsertNamedStyle({ id: styleId, name: existing.name, type: "character", char })(state);
@@ -3962,7 +3949,7 @@ export function createStyleFromSelection(name: string): Command {
     if (!sel || name.trim().length === 0) return null;
     const block = blockById(state.doc, sel.focus.blockId);
     if (!block) return null;
-    const char = styleAtRuns(block.runs, sel.focus.offset);
+    const char = typingStyleAt(block.runs, sel.focus.offset);
     if (!char) return null;
     const { namedStyle: _omit, ...para } = block.style;
     return upsertNamedStyle({ name, type: "paragraph", char, para })(state);

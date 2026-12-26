@@ -270,9 +270,12 @@ export function showParagraphDialog(init: ParagraphDialogInit, cb: ParagraphDial
   cancelBtn.addEventListener("click", shell.close);
 
   okBtn.addEventListener("click", () => {
-    const edge = (): CellBorder => ({ color, widthPx, ...(styleName !== "single" ? { style: styleName } : {}) });
+    const edge = (e: (typeof EDGES)[number]): CellBorder => {
+      const spacePx = init.borders?.[e]?.spacePx;
+      return { color, widthPx, ...(styleName !== "single" ? { style: styleName } : {}), ...(spacePx !== undefined ? { spacePx } : {}) };
+    };
     const borders: ParaBorders = {};
-    for (const e of EDGES) if (edgeInputs[e].checked) borders[e] = edge();
+    for (const e of EDGES) if (edgeInputs[e].checked) borders[e] = edge(e);
     const hasBorder = Object.keys(borders).length > 0;
 
     // The dialog represents the FULL desired paragraph state, so each control's value

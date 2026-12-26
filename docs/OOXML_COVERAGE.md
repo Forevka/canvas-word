@@ -80,8 +80,8 @@ w:rPr
 w:r
 ├─ w:t (text) ............................. ✅
 ├─ w:tab .................................. ✅ laid out at w:tabs stops
-├─ w:br (@w:type) ......................... ✅ page/column → break; textWrapping → paragraph split
-├─ w:cr ................................... ✅ (line break)
+├─ w:br (@w:type) ......................... ✅ page/column → break; line break → "\v" in the text; @w:clear dropped
+├─ w:cr ................................... ✅ line break, written as w:br
 ├─ w:sym (symbol glyph) ................... ✅ symbol {font,char}; font set so it paints
 ├─ w:drawing (inline/anchor image) ........ ✅ see Drawing section
 ├─ w:fldChar / w:instrText ................ ✅ complex fields — see Fields
@@ -94,6 +94,10 @@ w:r
 ├─ w:object (OLE) ......................... 🚫 out of scope
 └─ w:pict (legacy VML) ..................... ✅ picture (v:imagedata) + drawn shape/text box → ShapeBlock (import-only; #218)
 ```
+
+Line breaks differ from Word in two ways. In justified text Word stretches the line before one, unless the file has
+`w:doNotExpandShiftReturn`; here it stays as it is, always. And a cross-reference to a heading with one has a space there,
+until Word updates the field: then it has the break. Tables of contents have a space in both.
 
 ---
 
@@ -119,7 +123,7 @@ w:pPr
 ├─ w:adjustRightInd ....................... 🔷 adjustRightInd
 ├─ w:contextualSpacing .................... ✅ contextualSpacing
 ├─ w:numPr (w:numId + w:ilvl) ............. ✅ list; numId=0 = explicit clear (#152)
-├─ w:pBdr (all edges + between) ........... ✅ borders; empty w:pBdr = explicit clear (#153)
+├─ w:pBdr (all edges + between) ........... ✅ borders with w:space, one box for neighbours that have the same; empty w:pBdr = explicit clear (#153)
 ├─ w:shd (paragraph shading) .............. ✅ shading; empty w:shd = explicit clear (#147)
 ├─ w:tabs ................................. ✅ pos/val/leader; "clear" kept (#154); "bar" skipped ⚠️
 ├─ w:spacing ............................. ✅ before/after/line/lineRule + before/afterAutospacing (#160)
@@ -150,7 +154,7 @@ Decoded in `documentParser.ts` (`parseTable`/`parseCell`/`parseRowProps`).
 
 ```
 w:tbl
-├─ w:tblGrid/w:gridCol @w:w ............... ✅ colFractions
+├─ w:tblGrid/w:gridCol @w:w ............... ✅ colFractions, and 📦 as read
 ├─ w:tblPr
 │  ├─ w:tblStyle ......................... ✅
 │  ├─ w:tblLook (first/last row/col, bands) ✅
@@ -354,6 +358,9 @@ BIBLIOGRAPHY ........................... ✅ the list, worked out by us; without
 - Word knows APA 6 and MLA 7, so there an update also changes a few details ("Reed, Voss, & Lind" for "Reed et al.").
 - Word lists every source of the document when it updates the list. Ours has only the cited ones unless told otherwise;
   the control's tag (`cited-only`) says so for the way back.
+- A document stored by a version that only carried Word's list keeps it as a part. It is read when the document is saved
+  as `.docx` with sources or a style of its own, not when it is opened, so until then its sources can't be cited.
+- Word has one field for an ISBN and a number. If a source has both, the ISBN is written and the number is lost.
 - Leaving out the author is written with `\n \t`: with `\n` alone Word puts the title in its place.
 
 ---
@@ -464,7 +471,7 @@ display equation size (drag-to-resize) .. ✅ EquationBlock.scale ↔ w:p/w:pPr/
 
 ```
 w:footnote / w:endnote bodies ........... ✅ (separator/continuation pseudo-notes skipped)
-w:footnoteReference / w:endnoteReference . ✅ (id markers)
+w:footnoteReference / w:endnoteReference . ✅ (id markers); raised unless its style or w:vertAlign says otherwise
 w:footnoteRef / w:endnoteRef ............ ✅ number painted by engine (marker skipped by design)
 Tables inside notes ..................... ❌ (paragraphs only, warning)
 w:footnotePr / w:endnotePr (numFmt/start/restart/pos) ❌
@@ -476,8 +483,8 @@ w:footnotePr / w:endnotePr (numFmt/start/restart/pos) ❌
 
 ```
 w:bookmarkStart / w:bookmarkEnd ......... ✅ block + inline (offsets); _GoBack/_Toc filtered
-w:ins / w:del (text) .................... ✅ suggestions with author and date, both ways ¹
-w:ins / w:del (paragraph mark, line break) ✅ structural suggestions ¹
+w:ins / w:del (text, line break) ........ ✅ suggestions with author and date, both ways ¹
+w:ins / w:del (paragraph mark) .......... ✅ structural suggestions ¹
 w:ins / w:del (table row, whole table) .. ✅ structural suggestions ¹
 w:rPrChange (run formatting) ............ ✅ format suggestions ¹
 w:moveFrom / w:moveTo ................... ⚠️ a deletion and an insertion; the link between them is lost ¹ (written by Compare)
@@ -528,6 +535,11 @@ webSettings.xml / fontTable.xml ......... 📦 (not with embedded fonts)
 - **Intentionally out of scope** (never imported): OLE
   objects, the VML drawing canvas / grouped / WordArt shapes other than watermarks (legacy VML **preset shapes & text
   boxes** *are* imported read-only — issue #218), and the glossary document.
+- **Page starts that differ from Word's**, seen in long reports and not solved yet:
+  - A paragraph whose text is hidden but whose mark isn't takes an empty line in Word and no room here
+    (`isHiddenLayoutSkip`). With a line for it, 10 pages instead of 17 started differently in one report, and 3 instead
+    of 5 in another, but the reports grew from 85 pages to 87 (Word: 81) and from 42 to 43 (Word: 41).
+  - Most of the other pages that start differently start inside a table. The reason isn't known, and should be found first.
 - 📦 has limits: parts of more than 2 MB in all are dropped with a warning, and macros always.
 - **Custom blocks** (`registerBlockType`, `CustomBlock`) have no native OOXML: `.docx` export is
   lossy by default — an empty placeholder `w:p` plus a `custom-block-dropped` warning; a registered

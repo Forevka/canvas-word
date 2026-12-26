@@ -50,7 +50,8 @@ const identityOf = (s: Source): Identity => ({
   doi: s.DOI && bareDoi(s.DOI).toLowerCase(),
   work: workOf(s),
   details: [
-    ...[s.number, s.volume, s.issue, s.containerTitle, s.pages, creators(s).names.length ? undefined : s.publisher].map(squeeze),
+    squeeze(s.number).replace(/^no(?=\d)/i, ""), // "№ 5" and "5"
+    ...[s.volume, s.issue, s.containerTitle, s.pages, creators(s).names.length ? undefined : s.publisher].map(squeeze),
     isbnOf(s), s.URL?.trim().replace(/^https?:\/\/(www\.)?|\/$/gi, ""), s.month && String(s.month), s.day && String(s.day),
   ].map((d) => d || undefined),
 });

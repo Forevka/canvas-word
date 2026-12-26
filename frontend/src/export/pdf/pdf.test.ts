@@ -167,7 +167,7 @@ describe("PDF export — internal navigation", () => {
       kind: "paragraph",
       id: "h1",
       revision: 0,
-      runs: [{ text: "Chapter One", style: { ...CHAR } }],
+      runs: [{ text: "Chapter\vOne", style: { ...CHAR } }],
       style: { ...PARA, namedStyle: "heading1" },
     };
     const entry: Paragraph = {
@@ -184,6 +184,7 @@ describe("PDF export — internal navigation", () => {
     expect(text).toContain("b_h1"); // named destination for the heading
     expect(text).toContain("/Dests"); // names tree carrying the destination
     expect(text).toContain("/Outlines"); // bookmarks panel built from headings
+    expect(text).toContain("/Title (Chapter One)"); // in one line, whatever the heading takes
   });
 
   it("emits a GoTo for an in-document #anchor link", async () => {

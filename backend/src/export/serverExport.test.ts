@@ -134,6 +134,22 @@ describe("server import/export round-trip", () => {
     expect(String.fromCharCode(...pdf!.bytes.slice(0, 4))).toBe("%PDF");
   });
 
+  it("returns what was typed after a footnote's number, which older editors kept in it", async () => {
+    const note = { ...CHAR, verticalAlign: "super" as const, footnoteRef: "fn1" };
+    const p: Paragraph = { ...para("p", ""), runs: [{ text: "A claim", style: CHAR }, { text: "1 and more", style: note }] };
+    const store = new MemoryChangeStore();
+    const { docId } = await store.createDocument({ version: 1, doc: { section: section(), blocks: [p], footnotes: { fn1: [para("n", "A source")] } } });
+    // And one of them is open still.
+    await store.appendChange(docId, { id: "c", docId, baseVersion: 0, siteId: "s", origin: "typing", ts: 1, ops: [{ type: "insertText", at: { blockId: "p", offset: 17 }, text: "!", style: { ...note, bold: true } }] });
+    const before = JSON.stringify([await store.getSnapshot(docId), await store.getChanges(docId, 0)]);
+
+    const { doc } = (await loadWithReview(store, docId))!;
+    expect((doc.blocks[0] as Paragraph).runs).toEqual([{ text: "A claim", style: CHAR }, { text: "1", style: note }, { text: " and more", style: CHAR }, { text: "!", style: { ...CHAR, bold: true } }]);
+    const { doc: back } = await files.import((await exportDoc(docId, "docx", store))!.bytes);
+    expect((back.blocks[0] as Paragraph).runs.map((r) => [r.text, !!r.style.footnoteRef])).toEqual([["A claim", false], ["1", true], [" and more", false], ["!", false]]);
+    expect(JSON.stringify([await store.getSnapshot(docId), await store.getChanges(docId, 0)])).toBe(before);
+  });
+
   it("returns null when exporting a missing document", async () => {
     const store = new MemoryChangeStore();
     expect(await exportDoc("does-not-exist", "docx", store)).toBeNull();

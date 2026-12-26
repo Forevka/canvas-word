@@ -10,12 +10,13 @@
 // stay valid as later ranges collapse — one Transaction, one undo step.
 
 import { applyOp, applyStylePatchToRuns, containerOf, tableById, type Op } from "../model/ops";
-import { completeOp } from "../shareOps";
-import type { Block, Document } from "../model/document";
-import { blockById, blockIndexOf, containerListOf, locateParagraph } from "../model/text";
+import { completeOp, wireOps } from "../shareOps";
+import type { Block, Document, Paragraph } from "../model/document";
+import { blockById, blockExists, blockIndexOf, containerListOf, locateParagraph, textOfRuns } from "../model/text";
 import { columnTakenBack } from "../transformTables";
 import type { ReviewLayer, Suggestion } from "./model";
 import { applyReviewOp, type ReviewOp } from "./ops";
+import { isPageLayout, pageLayoutRejectOps, pageLayoutStays, withoutRejected } from "./pageLayout";
 import { rebaseReview } from "./rebase";
 
 export interface Resolution {
@@ -23,23 +24,23 @@ export interface Resolution {
   reviewOps: ReviewOp[];
 }
 
-/** A real deletion of a suggestion's anchored text. Single-block anchors only
- *  (cross-block deletion suggestions are V2 — they resolve to no destructive op,
- *  just the record drop, leaving the text). */
-function deleteAnchorOp(s: Suggestion): Op[] {
-  const { start, end } = s.anchor;
-  if (start.blockId !== end.blockId || start.offset >= end.offset) return [];
-  return [{ type: "deleteRange", blockId: start.blockId, start: start.offset, end: end.offset }];
+/** Where a suggestion's text is: in several paragraphs, once somebody divided the one it was in. */
+function stretches(doc: Document, { start, end }: Suggestion["anchor"]): { p: Paragraph; from: number; to: number }[] {
+  const around = blocksAround(doc, start.blockId);
+  const [i, j] = [start.blockId, end.blockId].map((id) => around.findIndex((b) => b.id === id)) as [number, number];
+  if (i < 0 || j < 0) return [];
+  return around.slice(i, j + 1).flatMap((p, k) => (p.kind === "paragraph" ? [{ p, from: k === 0 ? start.offset : 0, to: i + k === j ? end.offset : textOfRuns(p.runs).length }] : [])).filter((x) => x.to > x.from);
 }
+
+/** A real deletion of a suggestion's anchored text. The paragraphs stay. */
+const deleteAnchorOp = (doc: Document, s: Suggestion): Op[] =>
+  stretches(doc, s.anchor).map(({ p, from, to }) => ({ type: "deleteRange", blockId: p.id, start: from, end: to }));
 
 /** Re-apply a format suggestion's inverse patch over its anchor (reject). */
 function formatRejectOp(doc: Document, s: Suggestion): Op[] {
-  const { start, end } = s.anchor;
-  if (!s.inverse || start.blockId !== end.blockId || start.offset >= end.offset) return [];
-  const block = blockById(doc, start.blockId);
-  if (!block) return [];
+  if (!s.inverse) return [];
   const inverse = { ...s.inverse, ...Object.fromEntries((s.inverseUnset ?? []).map((k) => [k, undefined])) };
-  return [{ type: "setRuns", blockId: block.id, runs: applyStylePatchToRuns(block.runs, start.offset, end.offset, inverse) }];
+  return stretches(doc, s.anchor).map(({ p, from, to }) => ({ type: "setRuns", blockId: p.id, runs: applyStylePatchToRuns(p.runs, from, to, inverse) }));
 }
 
 /** The paragraphs next to one another that a paragraph is among: a container's, a cell's, a
@@ -68,19 +69,36 @@ const paragraphIds = (blocks: readonly Block[]): string[] =>
 
 /** What undoes a change of the structure in this document. The stored inverse says it for the
  *  document as it was right after the change; since then something else may stand at that
- *  place. So what came is looked up by what it is, and if it is gone there is nothing to do. */
-export function structuralRejectOps(doc: Document, s: Suggestion): Op[] {
+ *  place. So what came is looked up by what it is, and if it is gone there is nothing to do.
+ *  `was` is the document before the last step, if that belonged together with this. */
+export function structuralRejectOps(doc: Document, s: Suggestion, was = doc): Op[] {
   if (!s.structural) return [];
   const { op, inverse, seam } = s.structural;
-  let ops: Op[] = [inverse];
+  let ops: Op[] = pageLayoutRejectOps(doc, s) ?? [inverse];
   if (op.type === "mergeParagraphs" && inverse.type === "splitParagraph") {
     // Divide it where it was joined, even if the text before that has changed.
-    if (seam && s.anchor.start.blockId === inverse.at.blockId) ops = [{ ...inverse, at: s.anchor.start }];
+    // It may have been joined with one before it, too.
+    const moved = s.anchor.start.offset > 0 && !blockExists(doc, inverse.at.blockId);
+    const split = seam && (moved || s.anchor.start.blockId === inverse.at.blockId) ? { ...inverse, at: s.anchor.start } : inverse;
+    // The section that ended with the second one looks as it does by now: joining them gave
+    // its end to the first.
+    const [old, now] = [split.newStyle?.sectionBreak, blockById(was, split.at.blockId)?.style.sectionBreak];
+    ops = [old && now ? { ...split, newStyle: { ...split.newStyle!, sectionBreak: { ...old, props: now.props } } } : split];
   } else if (op.type === "splitParagraph") {
     // Join what the break has made with whatever is before it now.
     const around = blocksAround(doc, op.newBlockId);
-    const before = around[around.findIndex((b) => b.id === op.newBlockId) - 1];
+    const at = around.findIndex((b) => b.id === op.newBlockId);
+    const [before, came] = [around[at - 1], around[at]];
     ops = before?.kind === "paragraph" ? [completeOp(doc, { type: "mergeParagraphs", firstBlockId: before.id })] : [];
+    // A section that ends with the second half ends with both. Where its break is gone by now,
+    // it isn't to come back with the first half.
+    if (before?.kind === "paragraph" && came?.kind === "paragraph") {
+      const [had, ends] = [before.style.sectionBreak, came.style.sectionBreak];
+      if (ends ? had !== ends : had && !blockById(was, before.id)?.style.sectionBreak) ops.push(...wireOps([{ type: "setParaStyle", blockId: before.id, patch: { sectionBreak: ends } }]));
+    }
+  } else if (op.type === "removeBlock" && inverse.type === "insertBlock" && s.structural.was) {
+    const next = containerOf(doc, blockExists(doc, s.structural.blockId) ? s.structural.blockId : s.anchor.start.blockId);
+    if (next && next.where === (inverse.where ?? "body")) ops = [{ ...inverse, index: next.index + (s.structural.was === "after" ? 1 : 0) }];
   } else if (op.type === "insertTableRow" && inverse.type === "removeTableRow") {
     const ids = new Set(op.row.cells.flatMap((c) => paragraphIds(c.blocks)));
     const table = tableById(doc, op.tableId);
@@ -105,20 +123,67 @@ export function structuralRejectOps(doc: Document, s: Suggestion): Op[] {
 
 const drop = (id: string): ReviewOp => ({ type: "removeSuggestion", id });
 
+/** What is accepted or rejected together with a suggestion: a change of sections or page setup
+ *  is only whole with everything that was done to the structure in the same step. */
+export function settledWith(review: ReviewLayer, s: Suggestion): Suggestion[] {
+  if (s.kind !== "structural" || s.groupId === undefined) return [s];
+  const group = review.suggestions.filter((x) => x.kind === "structural" && x.groupId === s.groupId);
+  return group.some(isPageLayout) ? group : [s];
+}
+
+/** The suggestions to show somebody: one for what is settled together, and none about a block
+ *  that is gone, as when somebody deleted what another had inserted. */
+export function shownSuggestions(doc: Document, review: ReviewLayer): Suggestion[] {
+  const whole = new Set(review.suggestions.filter(isPageLayout).map((s) => s.groupId));
+  const seen = new Set<string>();
+  return review.suggestions.filter((s) => {
+    if (!s.structural) return true;
+    const { op, blockId } = s.structural;
+    const stays = pageLayoutStays(doc, s) ?? (op.type === "removeBlock" || (op.type === "mergeParagraphs" && s.anchor.start.offset > 0) || blockExists(doc, blockId));
+    if (!stays) return false;
+    if (s.groupId === undefined || !whole.has(s.groupId)) return true;
+    return !seen.has(s.groupId) && !!seen.add(s.groupId);
+  });
+}
+
 export function acceptSuggestion(doc: Document, review: ReviewLayer, id: string): Resolution | null {
   const s = review.suggestions.find((x) => x.id === id);
   if (!s) return null;
-  // structural + format + insert are already applied to the live doc → accept is
-  // a pure record drop. Only a tracked DELETE still needs its destructive op.
-  return s.kind === "delete" ? { ops: deleteAnchorOp(s), reviewOps: [drop(id)] } : { ops: [], reviewOps: [drop(id)] };
+  const { ops, reviewOps } = settle(doc, review, settledWith(review, s), acceptOne);
+  return { ops, reviewOps };
 }
 
 export function rejectSuggestion(doc: Document, review: ReviewLayer, id: string): Resolution | null {
   const s = review.suggestions.find((x) => x.id === id);
   if (!s) return null;
-  if (s.kind === "insert") return { ops: deleteAnchorOp(s), reviewOps: [drop(id)] };
+  const gone = settledWith(review, s);
+  const { ops, reviewOps, left, doc: after } = settle(doc, review, gone, rejectOne);
+  // Rejecting a later one doesn't bring this one back.
+  for (const later of review.suggestions) {
+    const now = left.suggestions.find((x) => x.id === later.id);
+    if (!now) continue;
+    const next = gone.reduce((l, g) => (madeAt(l) > madeAt(g) ? withoutRejected(after, l, g) : l), now);
+    if (next !== now) reviewOps.push({ type: "addSuggestion", s: next });
+  }
+  return { ops, reviewOps };
+}
+
+type SettleOne = (doc: Document, review: ReviewLayer, id: string, was: Document) => Resolution | null;
+
+function acceptOne(doc: Document, review: ReviewLayer, id: string): Resolution | null {
+  const s = review.suggestions.find((x) => x.id === id);
+  if (!s) return null;
+  // structural + format + insert are already applied to the live doc → accept is
+  // a pure record drop. Only a tracked DELETE still needs its destructive op.
+  return s.kind === "delete" ? { ops: deleteAnchorOp(doc, s), reviewOps: [drop(id)] } : { ops: [], reviewOps: [drop(id)] };
+}
+
+function rejectOne(doc: Document, review: ReviewLayer, id: string, was: Document): Resolution | null {
+  const s = review.suggestions.find((x) => x.id === id);
+  if (!s) return null;
+  if (s.kind === "insert") return { ops: deleteAnchorOp(doc, s), reviewOps: [drop(id)] };
   if (s.kind === "format") return { ops: formatRejectOp(doc, s), reviewOps: [drop(id)] };
-  if (s.kind === "structural") return { ops: structuralRejectOps(doc, s), reviewOps: [drop(id)] };
+  if (s.kind === "structural") return { ops: structuralRejectOps(doc, s, was), reviewOps: [drop(id)] };
   return { ops: [], reviewOps: [drop(id)] }; // delete → keep text, drop record
 }
 
@@ -138,21 +203,21 @@ function orderKey(doc: Document, s: Suggestion): number {
 /** When a structural change was made, to unwind them in reverse. */
 export const madeAt = (s: Suggestion): number => s.structural?.order ?? s.createdAt;
 
-function resolveAll(
-  doc: Document,
-  review: ReviewLayer,
-  one: (doc: Document, review: ReviewLayer, id: string) => Resolution | null,
-): Resolution {
+/** The structural ones, the last made first. Those of one step can have the same time: then the
+ *  later in the list is the later. */
+export const newestFirst = (suggestions: readonly Suggestion[]): Suggestion[] =>
+  suggestions.filter((s) => s.kind === "structural" && s.structural).reverse().sort((a, b) => madeAt(b) - madeAt(a));
+
+function settle(doc: Document, review: ReviewLayer, which: readonly Suggestion[], one: SettleOne): Resolution & { doc: Document; left: ReviewLayer } {
   // STRUCTURAL records first, newest-first: each structural op was applied on the
   // post-state of the previous (a paste = split then insert), so its inverse must
   // unwind in reverse creation order — exactly like undo. Doing them before the
   // text records keeps block indices/identities the text anchors reference valid
   // (a structural reject can re-add or remove whole blocks).
-  const structural = review.suggestions.filter((s) => s.kind === "structural").sort((a, b) => madeAt(b) - madeAt(a));
+  const structural = newestFirst(which);
   // TEXT records back-to-front in document order so earlier ranges stay valid as
   // later ones collapse.
-  const text = review.suggestions.filter((s) => s.kind !== "structural").sort((a, b) => orderKey(doc, b) - orderKey(doc, a));
-  const order = [...structural, ...text].map((s) => s.id);
+  const text = which.filter((s) => s.kind !== "structural").sort((a, b) => orderKey(doc, b) - orderKey(doc, a));
 
   // Resolve against a RUNNING doc + review: each resolution's core ops are applied
   // to the running doc and the remaining record anchors are rebased through them
@@ -162,10 +227,13 @@ function resolveAll(
   // still emitted: the ops accumulate in resolution order.
   let runDoc = doc;
   let runReview = review;
+  let last: { doc: Document; groupId?: string | undefined } = { doc };
   const ops: Op[] = [];
   const reviewOps: ReviewOp[] = [];
-  for (const id of order) {
-    const r = one(runDoc, runReview, id);
+  for (const { id, groupId } of [...structural, ...text]) {
+    const was = groupId !== undefined && groupId === last.groupId ? last.doc : runDoc;
+    last = { doc: runDoc, groupId };
+    const r = one(runDoc, runReview, id, was);
     if (!r) continue;
     for (const op of r.ops) {
       const res = applyOp(runDoc, op);
@@ -176,10 +244,14 @@ function resolveAll(
     for (const rop of r.reviewOps) runReview = applyReviewOp(runReview, rop).layer;
     reviewOps.push(...r.reviewOps);
   }
-  return { ops, reviewOps };
+  return { ops, reviewOps, doc: runDoc, left: runReview };
 }
 
-export const acceptAllSuggestions = (doc: Document, review: ReviewLayer): Resolution =>
-  resolveAll(doc, review, acceptSuggestion);
-export const rejectAllSuggestions = (doc: Document, review: ReviewLayer): Resolution =>
-  resolveAll(doc, review, rejectSuggestion);
+export const acceptAllSuggestions = (doc: Document, review: ReviewLayer): Resolution => {
+  const { ops, reviewOps } = settle(doc, review, review.suggestions, acceptOne);
+  return { ops, reviewOps };
+};
+export const rejectAllSuggestions = (doc: Document, review: ReviewLayer): Resolution => {
+  const { ops, reviewOps } = settle(doc, review, review.suggestions, rejectOne);
+  return { ops, reviewOps };
+};

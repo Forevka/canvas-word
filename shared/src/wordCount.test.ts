@@ -21,6 +21,9 @@ describe("countText", () => {
     expect(countText("One well-known  thing, 3.5 times")).toEqual({ words: 5, chars: 32, charsNoSpaces: 27, paragraphs: 1 });
     expect(countText("   ")).toEqual({ words: 0, chars: 3, charsNoSpaces: 0, paragraphs: 0 });
   });
+  it("takes a line break for a space, as Word does", () => {
+    expect(countText("One\vtwo\v")).toEqual({ words: 2, chars: 8, charsNoSpaces: 6, paragraphs: 1 });
+  });
   it("counts every Chinese and Japanese character, but Korean by its spaces", () => {
     expect(countText("我们用 Word 写论文").words).toBe(7);
     expect(countText("これはペンです").words).toBe(7);

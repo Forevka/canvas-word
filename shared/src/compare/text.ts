@@ -60,7 +60,8 @@ function atomKey(style: CharStyle, text: string, keys: TokenKeys): string {
     // A file says more of a citation than what it cites: its language, and that no title takes the author's place.
     const spec = def?.spec;
     if (spec?.type === "CITATION") return `field${buildInstruction({ type: spec.type, items: itemsOf(spec).map((it) => (it.suppressAuthor ? { ...it, suppressTitle: false } : it)) })}`;
-    const code = def?.instruction.trim().replace(/\s+/g, " ") ?? "";
+    // Which look the result keeps when Word updates it is not a change of the text.
+    const code = def?.instruction.replace(/\\\*\s*(?:CHAR|MERGE)FORMAT\b/gi, "").trim().replace(/\s+/g, " ") ?? "";
     return isComputed(def) ? `field ${code}` : `field ${code} ${text}`;
   }
   return style.equation ? `formula ${formulaKey(style.equation.root)}` : JSON.stringify(style.symbol) + text;

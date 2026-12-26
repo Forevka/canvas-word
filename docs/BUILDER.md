@@ -167,6 +167,7 @@ DocumentBuilder.fromTemplate(docx, opts?: { keepBody, idSeed })  // async (the o
 .bibliography({ all?, heading? })  // lists what is cited, also after this call
 .listOfCaptions(label, { leader?, … })  // a list of figures; resolved at build()
 .numberHeadings("decimal" | "outline" | "chapter")  // number Heading 1–9 (call before them)
+                          // one without a number: .paragraph("Preface").withStyle("Heading1").clearList()
 .sectionBreak({ pageSize?, orientation?, margins?, columns?, pageNumberStart?, pageNumberFormat?, breakType?, header?, footer?, … })
 .style(namedStyle)            // register a named style (before use)
 .defaultStyle(id)             // set + inherit the document default style (call early)
