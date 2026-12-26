@@ -42,6 +42,8 @@ export interface CharStyle {
   /** Small-capitals display (OOXML w:smallCaps) — letters render uppercased, with the
    *  originally-lowercase ones drawn smaller. Takes precedence over `caps`. */
   smallCaps?: boolean | undefined;
+  /** Left out of spellcheck (OOXML w:noProof). */
+  noProof?: boolean | undefined;
 }
 
 export interface TabStop {

@@ -310,6 +310,8 @@ public sealed record CharStyle
     public string? VerticalAlign { get; init; }
     /// <summary>All-caps display (OOXML w:caps): every letter renders uppercased.</summary>
     public bool? Caps { get; init; }
+    /// <summary>Leave this text out of spellcheck (OOXML w:noProof), such as a name or code.</summary>
+    public bool? NoProof { get; init; }
     /// <summary>Small-capitals display (OOXML w:smallCaps): uppercased, originally-lowercase letters drawn smaller.</summary>
     public bool? SmallCaps { get; init; }
     /// <summary>Explicit right-to-left run (OOXML w:rtl).</summary>
@@ -340,6 +342,7 @@ public sealed record CharStyle
         if (Hidden is { } hd) Js.Set(o, "hidden", hd);
         if (Caps is { } cp) Js.Set(o, "caps", cp);
         if (SmallCaps is { } sc) Js.Set(o, "smallCaps", sc);
+        if (NoProof is { } np) Js.Set(o, "noProof", np);
         if (Rtl is { } rtl) Js.Set(o, "rtl", rtl);
         if (CharStyleId is { } csi) Js.Set(o, "charStyleId", csi);
         return o;

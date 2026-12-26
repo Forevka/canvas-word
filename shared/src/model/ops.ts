@@ -261,6 +261,7 @@ export function styleEq(a: CharStyle, b: CharStyle): boolean {
     // run must not merge with a plain (default-on) neighbour (issue #161).
     (a.snapToGrid ?? true) === (b.snapToGrid ?? true) &&
     (a.fitTextPx ?? 0) === (b.fitTextPx ?? 0) &&
+    !!a.noProof === !!b.noProof &&
     langEq(a.lang, b.lang) && // proofing language (w:lang) — runs with different tags must not merge
     runBorderEq(a.runBorder, b.runBorder) &&
     symbolEq(a.symbol, b.symbol) // symbol glyphs (w:sym) carry font+codepoint — never merge with text

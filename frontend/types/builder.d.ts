@@ -257,6 +257,8 @@ export declare class ParagraphBuilder<P extends StoryBuilder> {
   link(url: string): this;
   /** Force this run's text to a right-to-left embedding (OOXML w:rtl). */
   rtl(on?: boolean): this;
+  /** Leave the run out of spellcheck. */
+  noProof(on?: boolean): this;
   /** Apply a registered character style: bakes its formatting onto the runs AND
    *  sets the w:rStyle reference. Unknown ids are ignored with a warning. */
   charStyle(id: string): this;

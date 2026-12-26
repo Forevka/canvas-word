@@ -44,6 +44,9 @@ export interface CharStyle {
    *  Round-trip only; no layout/paint effect. Absent = inherit. `| undefined` so a
    *  patch can strip it. See {@link RunLang}. */
   lang?: RunLang | undefined;
+  /** Leave this text out of spellcheck (OOXML w:noProof): names, code. `| undefined` so a
+   *  patch can strip it. */
+  noProof?: boolean | undefined;
   fontSizePx: number;
   bold: boolean;
   italic: boolean;

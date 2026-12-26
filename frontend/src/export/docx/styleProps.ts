@@ -36,6 +36,7 @@ function runEffectsXml(s: Partial<CharStyle>): string[] {
   if (s.shadow !== undefined) out.push(el("w:shadow", { "w:val": s.shadow ? "1" : "0" }));
   if (s.emboss !== undefined) out.push(el("w:emboss", { "w:val": s.emboss ? "1" : "0" }));
   if (s.imprint !== undefined) out.push(el("w:imprint", { "w:val": s.imprint ? "1" : "0" }));
+  if (s.noProof !== undefined) out.push(el("w:noProof", { "w:val": s.noProof ? "1" : "0" }));
   if (s.snapToGrid !== undefined) out.push(el("w:snapToGrid", { "w:val": s.snapToGrid ? "1" : "0" }));
   // w:lang (issue #168) — emit whichever proofing-language attrs are set. Shared by
   // concrete runs and style/docDefaults rPr patches, so a run's/style's language

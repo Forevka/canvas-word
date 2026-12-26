@@ -35,6 +35,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Going through comments and suggestions**: Review has New comment, which takes the word at the caret if nothing is selected,
   previous and next for both, and accept or reject and go to the next.
 
+- **Language of the text**: Review ▸ Proofing sets it for the selection or the paragraph, for spellcheck, and
+  can keep text out of spellcheck (`CharStyle.noProof`, Word's "Do not check spelling", `noProof()` in the builder).
+
 ### Changed
 - `# ` at the start of a line no longer makes a heading unless it is turned on in Settings or `behavior.autoformat`.
 - Enter at the end of a heading or title goes on with normal text.

@@ -20,6 +20,7 @@ export const ICONS = {
   suggestionReject: svg(`<path d="M3 2.5h7l3 3v8H3z"/><path d="m6 7 4 4M10 7l-4 4"/>`),
   suggestionPrev: svg(`<path d="M3 2.5h7l3 3v8H3z"/><path d="M10.5 9h-5M7.3 7.2 5.5 9l1.8 1.8"/>`),
   suggestionNext: svg(`<path d="M3 2.5h7l3 3v8H3z"/><path d="M5.5 9h5M8.7 7.2 10.5 9l-1.8 1.8"/>`),
+  language: svg(`<circle cx="8" cy="8" r="5.8"/><path d="M2.2 8h11.6M8 2.2c-3.4 3.4-3.4 8.2 0 11.6M8 2.2c3.4 3.4 3.4 8.2 0 11.6"/>`),
   print: svg(`<path d="M4.5 6V2h7v4M4.5 11.5H2.5V6h11v5.5h-2"/><path d="M4.5 9.5h7V14h-7z"/>`),
   wordCount: svg(`<path d="M2.5 3h11M2.5 6h11M2.5 9h6"/><path d="M4 11.5v3M6.5 11.5h2v1.5h-2v1.5h2M11 11.5h2v3h-2M11.5 13H13"/>`),
   undo: svg(`<path d="M5.5 3.5 2.5 6.5l3 3"/><path d="M2.5 6.5h7a4 4 0 0 1 0 8H6"/>`),

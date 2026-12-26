@@ -31,6 +31,7 @@ import { showSettingsDialog, type SettingsGroup } from "./ui/settingsDialog";
 import { linkFromField } from "./editor/links";
 import { readPref, writePref } from "./ui/prefs";
 import { isOnByDefault, type AutoformatRule } from "./editor/autoformat";
+import { languagesOf, proofingOf, setProofing, type Ranges } from "./editor/proofing";
 import { showCommandPalette, type PaletteCommand } from "./ui/commandPalette";
 import { showShortcutsCheatsheet } from "./ui/shortcutsCheatsheet";
 import { createImageContextToolbar } from "./ui/imageContextToolbar";
@@ -142,7 +143,7 @@ import {
 } from "./editor/commands";
 import { defaultStylesheet, styleById, styleType } from "@cw/shared";
 import { bulletListDefinition, defaultListDefinition, numberListDefinition, paragraphsOf, textOfRuns } from "@cw/shared";
-import { containerListOf, locateParagraph } from "@cw/shared";
+import { blockById, containerListOf, locateParagraph } from "@cw/shared";
 import type { RowProps, TableBlock, TableCell } from "@cw/shared";
 import { ICONS } from "./ui/icons";
 import { readRecent, pushRecent } from "./ui/recentList";
@@ -2907,13 +2908,39 @@ if (toolbar) {
     const { suggestions, threads } = editor.getReview();
     const viewing = editor.getMode() === "view";
     newCommentBtn.disabled = viewing;
+    languageBtn.disabled = viewing;
     for (const b of commentBtns) b.disabled = !threads.some((t) => t.status === "open");
     for (const b of suggestionBtns) b.disabled = suggestions.length === 0;
     for (const b of settleBtns) b.disabled = viewing || suggestions.length === 0;
   };
-  refreshReviewButtons();
   group(reviewTab, "Proofing");
+  /** What is selected, or else the caret's paragraph. */
+  const proofingRanges = (): Ranges => {
+    const ranges = editor.getSelectedRanges().filter((r) => r.end > r.start);
+    if (ranges.length > 0) return ranges;
+    const caret = editor.getSelection()?.focus;
+    const para = caret && blockById(editor.getDocument(), caret.blockId);
+    return para ? [{ para, start: 0, end: Infinity }] : [];
+  };
+  const openLanguage = (): void => {
+    const current = proofingOf(proofingRanges());
+    if (!current) return void showNotice("Select the text to set the language of first.");
+    void import("./ui/languageDialog").then(({ showLanguageDialog }) => {
+      if (teardown.signal.aborted) return;
+      showLanguageDialog({
+        surfaces,
+        current,
+        selected: editor.getSelectedRanges().some((r) => r.end > r.start),
+        likely: [...languagesOf(editor.getDocument()), ...navigator.languages.filter((l) => l.includes("-")), "en-US", "en-GB"],
+        spellcheck: fromHost.spellcheck !== null,
+        onApply: (change) => editor.dispatch(setProofing(proofingRanges(), change)),
+        onClose: () => editor.focus(),
+      });
+    });
+  };
+  const languageBtn = btn(ICONS.language, "Language of the text", () => openLanguage());
   btn(ICONS.wordCount, "Word count", () => openWordCount());
+  refreshReviewButtons();
 
   // ===== Table Tools — contextual tab (only while the caret is in a table) ==
   const tableTab = tab("table", "Table Tools", undefined, (f) => f.inTable);

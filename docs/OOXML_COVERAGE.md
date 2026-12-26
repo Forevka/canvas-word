@@ -48,7 +48,7 @@ w:rPr
 ├─ w:shadow ............................... 🔷 shadow
 ├─ w:emboss ............................... 🔷 emboss
 ├─ w:imprint .............................. 🔷 imprint
-├─ w:noProof .............................. ❌
+├─ w:noProof .............................. ✅ CharStyle.noProof (left out of spellcheck)
 ├─ w:snapToGrid ........................... 🔷 snapToGrid (inter-character; #161)
 ├─ w:vanish ............................... ✅ hidden (preserved, never painted)
 ├─ w:specVanish ........................... ❌
@@ -503,7 +503,7 @@ webSettings.xml / fontTable.xml ......... 📦 (not with embedded fonts)
 
 Same class as #161/#167 — candidates for future small PRs:
 
-- Run complex-script pairs read on their own: `w:bCs`, `w:iCs`, divergent `w:szCs`; `w:noProof`.
+- Run complex-script pairs read on their own: `w:bCs`, `w:iCs`, divergent `w:szCs`.
 - Border `@w:space` / `@w:themeColor`; theme colours, which are written as plain ones.
 - Laying out what is only kept 📦: floating tables, the document grid, vertical alignment, drop caps, the gutter.
 

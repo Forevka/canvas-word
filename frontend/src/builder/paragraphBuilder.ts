@@ -287,6 +287,11 @@ export class ParagraphBuilder<P extends StoryBuilder> {
     return this.applyChar({ lang });
   }
 
+  /** Leave the run out of spellcheck (OOXML w:noProof), such as a name or code. */
+  noProof(on = true): this {
+    return this.applyChar({ noProof: on });
+  }
+
   /** Make the paragraph's text a hyperlink (painted blue+underlined, Ctrl+click). */
   link(url: string): this {
     return this.applyChar({ link: url });

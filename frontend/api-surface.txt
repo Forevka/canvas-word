@@ -510,6 +510,7 @@
 ./builder interface CharStyle.italic
 ./builder interface CharStyle.letterSpacingPx?
 ./builder interface CharStyle.link?
+./builder interface CharStyle.noProof?
 ./builder interface CharStyle.rtl?
 ./builder interface CharStyle.sdtPath?
 ./builder interface CharStyle.smallCaps?
@@ -657,6 +658,7 @@
 ./builder class ParagraphBuilder.link
 ./builder class ParagraphBuilder.list
 ./builder class ParagraphBuilder.listItem
+./builder class ParagraphBuilder.noProof
 ./builder class ParagraphBuilder.numPagesField
 ./builder class ParagraphBuilder.numberedList
 ./builder class ParagraphBuilder.outlineLevel
@@ -830,6 +832,7 @@
 ./query interface CharStyle.italic
 ./query interface CharStyle.letterSpacingPx?
 ./query interface CharStyle.link?
+./query interface CharStyle.noProof?
 ./query interface CharStyle.rtl?
 ./query interface CharStyle.sdtPath?
 ./query interface CharStyle.smallCaps?
