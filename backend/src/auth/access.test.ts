@@ -411,6 +411,32 @@ describe("comment authorship", () => {
     expect((await post("bea", "write", thread("t-new", "ada"))).status).toBe(200);
     expect((await store.getReviewOps(docId)).at(-1)).toMatchObject({ op: { t: { comments: [{ author: { id: "bea" } }] } } });
   });
+
+  it("leaves a pasted copy to who wrote it, with what they wrote", async () => {
+    const post = (sub: string, role: string, op: ReviewOpEnvelope["op"]) => call("POST", `/docs/${docId}/review/ops`, token({ sub, role }), { dependsOnSeq: 0, op });
+    const last = async () => (await store.getReviewOps(docId)).at(-1)!.op;
+    const user = (id: string) => ({ id, firstName: "", lastName: "" });
+    const { t } = thread("t-first", "ada").op as Extract<ReviewOpEnvelope["op"], { type: "addThread" }>;
+    const said = (words: string) => [{ text: words, style: {} as never }];
+    await post("ada", "write", { type: "addThread", t: { ...t, comments: [{ ...t.comments[0]!, body: said("Ada's words") }] } });
+    const copy = (id: string, copyOf: string): ReviewOpEnvelope["op"] => ({ type: "addThread", t: { ...t, id, comments: [{ id: `${id}-c`, copyOf, author: user("ada"), body: said("other words"), createdAt: 9 }] } });
+    expect((await post("bea", "write", copy("t-copy", "t-first-c"))).status).toBe(200);
+    expect(await last()).toMatchObject({ t: { comments: [{ id: "t-copy-c", author: { id: "ada" }, body: [{ text: "Ada's words" }], createdAt: 1 }] } });
+    await post("bea", "write", copy("t-copy2", "t-copy-c")); // a copy of the copy
+    expect(await last()).toMatchObject({ t: { comments: [{ id: "t-copy2-c", author: { id: "ada" }, body: [{ text: "Ada's words" }] }] } });
+    await post("bea", "write", copy("t-lie", "nothing"));
+    expect(await last()).toMatchObject({ t: { comments: [{ author: { id: "bea" } }] } });
+    await post("carl", "comment", copy("t-carl", "t-first-c")); // who can't write can't paste
+    expect(await last()).toMatchObject({ t: { comments: [{ author: { id: "carl" } }] } });
+
+    const at = { blockId: "b", offset: 0 };
+    const suggestion = (id: string, copyOf?: string): ReviewOpEnvelope["op"] => ({ type: "addSuggestion", s: { id, kind: "delete", anchor: { start: at, end: { ...at, offset: 2 } }, author: user("ada"), createdAt: 1, ...(copyOf ? { copyOf } : {}) } as never });
+    await post("ada", "write", suggestion("s-first"));
+    await post("bea", "write", suggestion("s-copy", "s-first"));
+    expect(await last()).toMatchObject({ s: { id: "s-copy", author: { id: "ada" } } });
+    await post("bea", "write", suggestion("s-lie", "nothing"));
+    expect(await last()).toMatchObject({ s: { author: { id: "bea" } } });
+  });
 });
 
 describe("guests", () => {

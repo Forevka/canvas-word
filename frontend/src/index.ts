@@ -11,10 +11,11 @@ import type { CommentThread, DocPosition, DocSelection, UserInfo } from "@cw/sha
 import { isCollapsed, colorForId, userDisplayName, freshId, DEFAULT_CHAR_STYLE } from "@cw/shared";
 import type { ResolvedBehavior, ResolvedTheme } from "./config";
 import { INDENT_STEP_PX, ZOOM_STEP } from "./uiConstants";
-import { soundDocument, soundReview, adoptDocument, applyEdit, canCite, completeOp, definitionOps, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op, mapPositionThrough, renumberedNotes, withNotes } from "@cw/shared";
+import { excerptOf, excerptOfCells, mapSuggestion, mapThread, soundDocument, soundReview, adoptDocument, applyEdit, canCite, completeOp, definitionOps, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Excerpt, type MapPosition, type Op, mapPositionThrough, renumberedNotes, withNotes } from "@cw/shared";
 import { bandParagraphIds, partMarks, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, headingLevels, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
 import { isBibliography, isDerivedField, isHiddenBookmark, isHostField, itemsOf, sourcesOf, type BibliographyData } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
+import { uuid } from "./app/uuid";
 import { createLayoutEngine, rowMargins, type LayoutEngine } from "./layout/engine";
 import {
   caretRect,
@@ -57,9 +58,11 @@ import { bandRegionRect, createBandHoverController } from "./input/bandHoverCont
 import { clipOf, createImeProxy, type Clip } from "./input/imeProxy";
 import { createKeymapHandler, inField, type StyleKey } from "./input/keymap";
 import { copyCells, copyRange, type DocFragment } from "./input/clipboard";
+import { imagesOf, putOn, readOwn, recall, remember, storeOwn, writeOwn, type Copied } from "./input/ownClipboard";
 import { parsePasted, type Pasted } from "./input/pasteHtml";
 import { storeImage, storePasted } from "./input/pasteImages";
 import { insertPasted, pastedImages, plainLines, plainTable } from "./editor/paste";
+import { insertExcerpt } from "./editor/pasteExcerpt";
 import { linkOf } from "./editor/links";
 import { autoformat, isOnByDefault, type AutoformatRule } from "./editor/autoformat";
 import { parseOoxmlFragment } from "./import/docx/fragment";
@@ -2208,10 +2211,11 @@ export function createEditor(
    *  only happen when undoing around a collaborator's edit. `cut` gives the suggestions that
    *  they took text from, but for those that the action restores by itself. The last of `applied`,
    *  `numbered`, give the notes their numbers. */
-  const runOps = (ops: Op[], lenient = false, preview = false): { applied: Op[]; inverses: Op[]; cut: (but: ReviewOp[]) => ReviewOp[]; numbered: Op[] } => {
+  const runOps = (ops: Op[], lenient = false, preview = false): { applied: Op[]; inverses: Op[]; cut: (but: ReviewOp[]) => ReviewOp[]; numbered: Op[]; numbering: MapPosition[] } => {
     const [before, reviewBefore] = [doc, review];
     const applied: Op[] = [];
     const inverses: Op[] = [];
+    const moves: MapPosition[] = [];
     const run = (raw: Op): void => {
       const op = unsuggested(completeOp(doc, raw), review, reviewAuthor().id);
       const res = lenient ? tryApplyEdit(doc, op) : applyEdit(doc, op);
@@ -2221,8 +2225,10 @@ export function createEditor(
       rebasePeers(res.mapPosition); // keep peer carets aligned with the edited text
       rebaseReviewLayer(res.mapPosition); // suggestion/comment anchors travel too
       applied.push(op);
+      moves.push(res.mapPosition);
     };
     ops.forEach(run);
+    const made = moves.length;
     let numbered: Op[] = [];
     if (!preview && (before.footnotes ?? before.endnotes ?? doc.footnotes ?? doc.endnotes) && withNotes([...applied, ...inverses])) {
       changedNotes = true;
@@ -2235,7 +2241,7 @@ export function createEditor(
       const suggestions = reviewBefore.suggestions.filter((s) => !known.has(s.id));
       return cutBy({ ...reviewBefore, suggestions }, reviewAfter, applied, inverses).map((s) => ({ type: "addSuggestion", s }));
     };
-    return { applied, inverses, cut, numbered };
+    return { applied, inverses, cut, numbered, numbering: moves.slice(made) };
   };
 
   /** The document without the preview currently shown, or null when none is. */
@@ -2303,12 +2309,15 @@ export function createEditor(
    *  interception. Couples the review ops into the undo entry so Ctrl+Z reverses
    *  text + records as one action. Used by the mode-aware commit (after
    *  intercept) and by accept/reject. */
-  const commitCore = (trn: Transaction, reviewOps: ReviewOp[]): void => {
+  const commitCore = (trn: Transaction, unnumbered: ReviewOp[]): void => {
     const selectionBefore = selection;
     const before = doc;
-    const suggestionsBefore = review.suggestions;
+    const { suggestions: suggestionsBefore, threads: threadsBefore } = review;
     if (trn.origin === "transient") previewReview ??= review;
-    const { applied, inverses, cut, numbered } = runOps(trn.ops, false, trn.origin === "transient");
+    const { applied, inverses, cut, numbered, numbering } = runOps(trn.ops, false, trn.origin === "transient");
+    // The numbers of notes can get longer.
+    const reviewOps = numbering.length === 0 ? unnumbered : unnumbered.map((op): ReviewOp =>
+      op.type === "addSuggestion" ? { ...op, s: numbering.reduce(mapSuggestion, op.s) } : op.type === "addThread" ? { ...op, t: numbering.reduce(mapThread, op.t) } : op);
     const selectionAfter = movedBy(numbered, trn.selectionAfter);
     // A preview always reverts itself with another transient edit before the real one
     // is committed; back at the start means it is over.
@@ -2333,7 +2342,8 @@ export function createEditor(
       // The edit may have taken a suggestion's text, and the suggestion with it.
       const id = rop.type === "removeSuggestion" ? rop.id : rop.type === "addSuggestion" ? rop.s.id : undefined;
       const s = id === undefined ? undefined : suggestionsBefore.find((x) => x.id === id);
-      reviewInverses.unshift(s ? { type: "addSuggestion", s } : inverse);
+      const t = rop.type === "addThread" ? threadsBefore.find((x) => x.id === rop.t.id) : undefined; // it was cut, and is moved here
+      reviewInverses.unshift(s ? { type: "addSuggestion", s } : t ? { type: "addThread", t } : inverse);
     }
     if (trn.origin !== "transient" && (trn.ops.length > 0 || reviewOps.length > 0)) {
       undoMgr.record({
@@ -2367,14 +2377,14 @@ export function createEditor(
       // Rewrite destructive edits into non-destructive review records.
       suggestedAt = Math.max(Date.now(), suggestedAt + 1);
       const r = intercept(trn, review, doc, reviewAuthor(), suggestedAt);
-      commitCore(r.core, r.reviewOps);
+      commitCore(r.core, [...r.reviewOps, ...(trn.reviewOps ?? [])]);
       if (r.untracked && !toldUntracked) {
         toldUntracked = true;
         options.onNotice?.("This can't be suggested, so the change was made right away. That goes for formatting of tables and objects too.");
       }
       return;
     }
-    commitCore(trn, []);
+    commitCore(trn, trn.reviewOps ?? []);
   };
 
   const dispatch = (cmd: Command): void => {
@@ -2468,7 +2478,7 @@ export function createEditor(
     // Review inverses AFTER the text inverses, so anchors are valid when records
     // are restored (reverse application order — they were unshifted on record).
     // What somebody else deleted and brought back is theirs, and stays: still as a suggestion.
-    const left = new Set(review.suggestions.flatMap((s) => (s.kind === "insert" ? [s.id] : [])));
+    const left = new Set(review.suggestions.flatMap((s) => (s.kind === "insert" && blockById(doc, s.anchor.start.blockId) ? [s.id] : [])));
     replayReview(entry.reviewInverses?.filter((op) => op.type !== "removeSuggestion" || !left.has(op.id)), entry.reviewOps);
     afterMutation(fitSelection(entry.selectionBefore));
   };
@@ -3018,7 +3028,7 @@ export function createEditor(
     getDoc: () => doc,
     getSelection: () => selection,
     setSelection,
-    getClipboard: () => clipboardPayload(),
+    getClipboard: (cut) => clipboardPayload(cut),
     setCellSelection,
     clientToPage: (x, y) => paint.clientToPage(x, y),
     getGridSpacing: () => paint.getGridSpacing(),
@@ -3203,19 +3213,47 @@ export function createEditor(
 
   // The clipboard flavors for the active selection: a rectangular cell selection
   // serializes as an HTML table + tab-separated text; otherwise the text range.
-  const clipboardPayload = (): { html: string; text: string } | null => {
+  const clipboardPayload = (cut = false): Copied | null => {
+    let copied: { html: string; text: string } | null = null;
+    let excerpt: Excerpt | null = null;
     if (cellSelection) {
       const { tableId, anchor: a, focus: f } = cellSelection;
-      return copyCells(doc, review, tableId, { r0: a.row, c0: a.col, r1: f.row, c1: f.col });
+      const rect = { r0: a.row, c0: a.col, r1: f.row, c1: f.col };
+      const table = findTableById(doc, tableId)?.table;
+      copied = copyCells(doc, review, tableId, rect);
+      excerpt = table ? excerptOfCells(doc, review, table, rect) : null;
+    } else {
+      const o = orderedSelection();
+      copied = o && copyRange(doc, review, o[0], o[1]);
+      excerpt = o && excerptOf(doc, review, o[0], o[1]);
     }
-    const o = orderedSelection();
-    return o && copyRange(doc, review, o[0], o[1]);
+    if (!copied) return null;
+    const all = { ...copied, own: excerpt && writeOwn({ ...excerpt, ...(cut ? { cut } : {}) }, clipSource) };
+    remember(all);
+    return all;
   };
+  /** What says that something copied is from this document, also in another tab. */
+  const clipSource = options.docId ?? uuid();
 
-  const copySelection = async (): Promise<void> => {
-    const payload = clipboardPayload();
+  const copySelection = async (cut = false): Promise<void> => {
+    const payload = clipboardPayload(cut);
     if (!payload) return;
     const { html, text } = payload;
+    // Only a copy event takes our own type.
+    let done = false;
+    const onCopyEvent = (ev: ClipboardEvent): void => {
+      putOn(ev.clipboardData, payload);
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      done = true;
+    };
+    document.addEventListener("copy", onCopyEvent, true);
+    try {
+      done = document.execCommand?.("copy") === true && done;
+    } finally {
+      document.removeEventListener("copy", onCopyEvent, true);
+    }
+    if (done) return;
     try {
       await navigator.clipboard.write([
         new ClipboardItem({
@@ -3255,6 +3293,24 @@ export function createEditor(
     if (blocks.length > 0) paste({ blocks, lists: [], inline: false, missingImages: 0 });
   };
 
+  const tellMissing = (missing: number): void => {
+    if (missing > 0) options.onNotice?.(missing === 1 ? "A picture was left out. Copy the picture itself to paste it." : `${missing} pictures were left out. Copy a picture itself to paste it.`);
+  };
+
+  /** What an editor copied, with all that belongs to it. False if that can't stand at the caret. */
+  const pasteOwn = (data: string): Promise<boolean> | boolean => {
+    const clip = readOwn(data);
+    if (!clip || (selection && inlineSdtAtPosition(doc, selection.focus))) return false;
+    const put = (missing: number): boolean => {
+      const trn = insertExcerpt(clip.excerpt, { review, same: clip.from === clipSource, author: options.shared?.() ? reviewAuthor() : undefined, citations: takesCitations(), captionLists: options.takesCaptionLists?.() !== false })(state());
+      if (!trn) return false;
+      commit(trn);
+      tellMissing(missing);
+      return true;
+    };
+    return imagesOf(clip.excerpt).length === 0 ? put(0) : storeOwn(clip, doc).then(put);
+  };
+
   const pasteClip = (clip: Clip, plain = false): void => {
     if (mode === "view" || sdtBlocksEdit()) return;
     const { text } = clip;
@@ -3271,6 +3327,10 @@ export function createEditor(
     const url = text ? linkOf(text.trim()) : null;
     if (url && !plain && selection && !isCollapsed(selection) && selection.anchor.blockId === selection.focus.blockId) return dispatch(setLinkCmd(url));
 
+    const own = !plain && clip.own ? pasteOwn(clip.own) : false;
+    if (own === true) return;
+    if (own) return void own.then((done) => done || pasteClip({ ...clip, own: null }));
+
     const pasted = !plain && clip.html ? parsePasted(clip.html) : null;
     const pictures = plain ? [] : clip.files.filter((f) => f.type.startsWith("image/"));
     // A picture copied in a browser comes both as itself and as HTML with its address;
@@ -3280,18 +3340,15 @@ export function createEditor(
       if (text) pastePlain(text);
       return;
     }
-    const tell = (missing: number): void => {
-      if (missing > 0) options.onNotice?.(missing === 1 ? "A picture was left out. Copy the picture itself to paste it." : `${missing} pictures were left out. Copy a picture itself to paste it.`);
-    };
     const images = pastedImages(pasted);
     if (images.length === 0) {
       paste(pasted);
-      tell(pasted.missingImages);
+      tellMissing(pasted.missingImages);
       return;
     }
     void storePasted(images).then((unreadable) => {
       paste(pasted);
-      tell(pasted.missingImages + unreadable);
+      tellMissing(pasted.missingImages + unreadable);
     });
   };
 
@@ -3318,7 +3375,7 @@ export function createEditor(
         return; // clipboard read blocked
       }
     }
-    pasteClip(clip, plain);
+    pasteClip({ ...clip, own: recall(clip.text) }, plain);
   };
 
   // ---- dropping files and text ----------------------------------------------
@@ -3818,7 +3875,7 @@ export function createEditor(
     if (mode === "suggest") {
       const url = linkAt(tree, pt.pageIndex, pt.x, pt.y, scope());
       const m: MenuEntry[] = [
-        item("Cut", () => void copySelection().then(() => dispatch(deleteBackward())), { shortcut: "Ctrl+X", disabled: !hasSel }),
+        item("Cut", () => void copySelection(true).then(() => dispatch(deleteBackward())), { shortcut: "Ctrl+X", disabled: !hasSel }),
         item("Copy", () => void copySelection(), { shortcut: "Ctrl+C", disabled: !hasSel }),
         sep,
         item("Comment", () => startComment(), { icon: ICONS.comment, disabled: !hasSel }),
@@ -3858,7 +3915,7 @@ export function createEditor(
 
     // Clipboard — always.
     entries.push(
-      item("Cut", () => void copySelection().then(() => dispatch(deleteBackward())), {
+      item("Cut", () => void copySelection(true).then(() => dispatch(deleteBackward())), {
         shortcut: "Ctrl+X",
         disabled: !hasSel || sdtBlocksEdit(),
       }),
@@ -5065,7 +5122,7 @@ export function createEditor(
       void copySelection();
     },
     cut: (): void => {
-      void copySelection();
+      void copySelection(true);
       dispatch(deleteBackward());
     },
     paste: (): void => {

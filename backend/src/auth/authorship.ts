@@ -87,9 +87,11 @@ export async function authoriseReviewOp(
 
   const mine = (c: Comment | undefined): boolean => !c || c.author.id === user.id;
   /** A comment being added. Undoing a removal re-adds what somebody else wrote: that
-   *  is put back as they wrote it. */
+   *  is put back as they wrote it. So is a copy, pasted with its text. */
   const comment = (c: Comment): Comment => {
     const old = known.comments.get(c.id);
+    const copied = !old && canWrite && c.copyOf ? known.comments.get(c.copyOf) : undefined;
+    if (copied && !mine(copied)) return { ...copied, id: c.id, copyOf: copied.id };
     if (mine(old)) return { ...c, author: user };
     if (!canWrite) throw new ForbiddenError("you can only change your own comments");
     return old!;
@@ -103,7 +105,7 @@ export async function authoriseReviewOp(
   let stamped: ReviewOp = op;
   switch (op.type) {
     case "addSuggestion": {
-      const old = known.suggestions.get(op.s.id);
+      const old = known.suggestions.get(op.s.id) ?? known.suggestions.get(op.s.copyOf ?? "");
       stamped = { ...op, s: { ...op.s, author: old && old.author.id !== user.id ? old.author : user } };
       break;
     }

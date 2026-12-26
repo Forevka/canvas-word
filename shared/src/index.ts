@@ -56,6 +56,7 @@ export { lineOpFor } from "./transformTables";
 export * from "./review";
 export * from "./shareOps";
 export * from "./definitions";
+export * from "./excerpt";
 export { isPossibleOp, soundDocument, soundReview, soundReviewOp } from "./sound";
 export * from "./documentText";
 export * from "./compare";

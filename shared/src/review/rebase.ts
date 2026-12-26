@@ -84,9 +84,9 @@ export function mapSuggestion(s: Suggestion, mapPosition: MapPosition): Suggesti
     const anchor = mapReviewAnchor(s.anchor, mapPosition);
     return anchor === s.anchor ? s : { ...s, anchor, ...(s.structural ? { structural: withItsEnd(s, anchor, mapPosition)! } : {}) };
   }
-  const { inserted } = mapPosition;
-  // Text typed on has the same look, and a change of the look takes none away.
-  const grows = s.kind === "format" || (s.kind === "insert" && !s.exact && inserted?.suggestion === undefined);
+  const { inserted, edit } = mapPosition;
+  // Text typed on has the same look, unlike what is pasted. And a change of the look takes none away.
+  const grows = (s.kind === "format" && edit?.op.type !== "insertRuns") || (s.kind === "insert" && !s.exact && inserted?.suggestion === undefined);
   const before = rangesOf(s);
   const ranges = before.flatMap((r) => {
     const now = inserted && !grows ? without(r, inserted, mapPosition) : divided(r, mapPosition);
