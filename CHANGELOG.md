@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- The toolbar has a **References** tab (table of contents and notes, which were under Insert) and a **Review** tab.
+
 ## [0.13.0] — 2026-12-25
 
 Before upgrading a server, back up its database: this version changes it, and the version before can't run on it

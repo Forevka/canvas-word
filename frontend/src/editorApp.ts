@@ -2655,24 +2655,6 @@ if (toolbar) {
   group(insert, "Links");
   const insLinkBtn = btn(ICONS.link, "Insert/remove hyperlink", () => {});
   insLinkBtn.addEventListener("click", () => linkDialog(insLinkBtn));
-  group(insert, "References");
-  btn(ICONS.toc, "Insert / update table of contents (Ctrl+click an entry jumps to it)", () => {
-    editor.dispatch(insertTocCmd());
-    editor.focus();
-  });
-  btn(ICONS.tocRefresh, "Recalculate TOC page numbers from the current layout", () => {
-    const n = editor.recalculateToc();
-    console.log(n > 0 ? `[toc] updated ${n} page number${n === 1 ? "" : "s"}` : "[toc] page numbers already current");
-    editor.focus();
-  });
-  txtBtn("ab¹", "Insert footnote", () => {
-    editor.dispatch(insertFootnoteCmd());
-    editor.focus();
-  }, "font-size:11px;");
-  txtBtn("abⁱ", "Insert endnote", () => {
-    editor.dispatch(insertEndnoteCmd());
-    editor.focus();
-  }, "font-size:11px;");
   group(insert, "Controls");
   btn(ICONS.sdtText, "Rich text content control (wraps the selection or selected image)", () => {
     // A selected image is an object selection (no text caret), so route it to the
@@ -2751,6 +2733,34 @@ if (toolbar) {
       });
     });
   }
+
+  // ===== References tab ====================================================
+  // What a paper needs: contents, notes, sources, and captions.
+  const references = tab("references", "References");
+  group(references, "Contents");
+  btn(ICONS.toc, "Insert / update table of contents (Ctrl+click an entry jumps to it)", () => {
+    editor.dispatch(insertTocCmd());
+    editor.focus();
+  });
+  btn(ICONS.tocRefresh, "Recalculate TOC page numbers from the current layout", () => {
+    const n = editor.recalculateToc();
+    console.log(n > 0 ? `[toc] updated ${n} page number${n === 1 ? "" : "s"}` : "[toc] page numbers already current");
+    editor.focus();
+  });
+  group(references, "Notes");
+  txtBtn("ab¹", "Insert footnote", () => {
+    editor.dispatch(insertFootnoteCmd());
+    editor.focus();
+  }, "font-size:11px;");
+  txtBtn("abⁱ", "Insert endnote", () => {
+    editor.dispatch(insertEndnoteCmd());
+    editor.focus();
+  }, "font-size:11px;");
+
+  // ===== Review tab ========================================================
+  const reviewTab = tab("review", "Review");
+  group(reviewTab, "Comments");
+  btn(ICONS.comment, "Review pane — comments and suggestions", () => toggleReview());
 
   // ===== Table Tools — contextual tab (only while the caret is in a table) ==
   const tableTab = tab("table", "Table Tools", undefined, (f) => f.inTable);
