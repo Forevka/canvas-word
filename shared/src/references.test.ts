@@ -39,8 +39,8 @@ class Doc {
     return this;
   }
   whole(name: string, blockId: string): this {
-    const at = { blockId, offset: 0 };
-    (this.doc.bookmarks ??= {})[name] = { start: at, end: at, whole: true };
+    const end = textOfRuns(bodyParagraphs(this.doc).find((p) => p.id === blockId)!.runs).length;
+    (this.doc.bookmarks ??= {})[name] = { start: { blockId, offset: 0 }, end: { blockId, offset: end }, whole: true };
     return this;
   }
 }
@@ -227,8 +227,9 @@ describe("two people at once", () => {
 
   it("a reference keeps to the text it was made for", () => {
     const d = new Doc().figure("a");
-    const set: Op = { type: "setBookmark", name: "_Ref1", range: { start: { blockId: "a", offset: 0 }, end: { blockId: "a", offset: 8 } } };
-    for (const b of [
+    const range = { start: { blockId: "a", offset: 0 }, end: { blockId: "a", offset: 8 } };
+    const sets: Op[] = [{ type: "setBookmark", name: "_Ref1", range }, { type: "setBookmark", name: "_Ref1", range: { ...range, whole: true } }];
+    for (const set of sets) for (const b of [
       { type: "insertText", at: { blockId: "a", offset: 0 }, text: "See " },
       { type: "insertText", at: { blockId: "a", offset: 8 }, text: " b" },
       { type: "splitParagraph", at: { blockId: "a", offset: 8 }, newBlockId: "n" },
@@ -251,14 +252,14 @@ describe("lists", () => {
     const entries = buildCaptionList(d.doc, "l", instruction);
     expect(entries.map((p) => textOfRuns(p.runs))).toEqual(["Figure 1: a", "Figure 2: b"]);
     const doc = applyOps(d.doc, [
-      { type: "setTocInstruction", tocId: "l", instruction },
+      { type: "setTocList", tocId: "l", instruction },
       ...entries.map((block, index): Op => ({ type: "insertBlock", index, block })),
       { type: "removeBlock", blockId: "a" },
       { type: "insertText", at: { blockId: "b", offset: 11 }, text: "!" },
     ]);
     expect(reads(doc)).toEqual(["Figure 1: a", "Figure 1: b!", "Figure 1: b!", "Table 1: T"]);
     expect(doc.tocs).toEqual({ l: { instruction } });
-    expect(applyOps(doc, [{ type: "setTocInstruction", tocId: "l", instruction: null }]).tocs).toBeUndefined();
+    expect(applyOps(doc, [{ type: "setTocList", tocId: "l", instruction: null }]).tocs).toBeUndefined();
     expect(buildCaptionList(new Doc().doc, "l", instruction).map((p) => textOfRuns(p.runs))).toEqual([NO_CAPTIONS]);
     expect(buildCaptionList(d.doc, "l", ' TOC \\h \\a "Figure" ').map((p) => textOfRuns(p.runs))).toEqual(["a", "b"]);
   });

@@ -201,6 +201,12 @@ describe("cross-references", () => {
     expect(Object.keys(doc.bookmarks!).every((n) => /^_Ref\d+$/.test(n))).toBe(true);
   });
 
+  it("mark the whole of their target, for older versions with its end", () => {
+    const doc = document(para("h", "Methods", { namedStyle: "Heading1" }), para("p", "See "));
+    const ops = insertCrossReferenceCmd(find(doc, "Methods"), "text")(at(doc, "p", 4))!.ops;
+    expect(ops.find((o) => o.type === "setBookmark")).toMatchObject({ range: { start: { blockId: "h", offset: 0 }, end: { blockId: "h", offset: 7 }, whole: true } });
+  });
+
   it("say so when their target is gone, and come back when it does", () => {
     const doc = refer(start(), "A bridge", "labelAndNumber");
     const caption = doc.blocks.find((b) => b.kind === "paragraph" && textOfRuns(b.runs).includes("A bridge"))!;
@@ -292,6 +298,14 @@ describe("lists of captions", () => {
     doc = run(doc, removeCaptionListCmd(tocId), "p");
     expect(entries(doc)).toEqual([]);
     expect(doc.tocs?.[tocId]).toBeUndefined();
+  });
+
+  it("are told of by an operation of their own, which leaves the contents alone", () => {
+    const instructions = (doc: Document, cmd: Command): Op[] => cmd(at(doc, "p"))!.ops.filter((o) => o.type === "setTocInstruction" || o.type === "setTocList");
+    const doc = run(start(), insertCaptionListCmd("Figure"), "p");
+    const tocId = Object.keys(doc.tocs!)[0]!;
+    expect(instructions(start(), insertCaptionListCmd("Figure"))).toEqual([{ type: "setTocList", tocId: expect.any(String), instruction: ' TOC \\h \\z \\c "Figure" ' }]);
+    expect(instructions(doc, removeCaptionListCmd(tocId))).toEqual([{ type: "setTocList", tocId, instruction: null }]);
   });
 
   it("say so when there is nothing to list", () => {

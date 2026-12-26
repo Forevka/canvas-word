@@ -611,6 +611,8 @@ export interface EditorOptions {
    *  comments). The SyncClient ships these on the review channel; persistence
    *  appends them. */
   onReviewOpRecorded?: (op: ReviewOp) => void;
+  /** Can the server take a list of figures? One before protocol version 2 can't. */
+  takesCaptionLists?: () => boolean;
   /** Allow comments (not edits) while the mode is "view". */
   commentOnly?: boolean;
   /** The mode changed to one without comments while this was being written. */
@@ -3648,7 +3650,7 @@ export function createEditor(
       entries.push(
         sep,
         item("Update List", () => dispatch(updateCaptionListCmd(tocId))),
-        item("Delete List", () => dispatch(removeCaptionListCmd(tocId)), { danger: true }),
+        item("Delete List", () => dispatch(removeCaptionListCmd(tocId)), { danger: true, disabled: options.takesCaptionLists?.() === false }),
       );
     } else if (field?.kind === "toc") {
       entries.push(
@@ -4819,7 +4821,7 @@ export function createEditor(
       if (!range || !blockById(doc, range.start.blockId)) return;
       const rect = caretRect(tree, range.start, scope());
       if (!rect) return; // anchored in hidden/unplaced content — nothing to show
-      setSelection({ anchor: range.start, focus: range.whole ? { ...range.end, offset: textOfRuns(blockById(doc, range.end.blockId)!.runs).length } : range.end });
+      setSelection({ anchor: range.start, focus: range.whole ? { ...range.start, offset: textOfRuns(blockById(doc, range.start.blockId)!.runs).length } : range.end });
       paint.ensureVisible(rect, "center");
     },
     drawReview: (draw: (tree: LayoutTree) => ReviewDecorations): void => {
@@ -4908,7 +4910,9 @@ export function createEditor(
     },
     openCaptionDialog: () => openCaptionDialog(),
     openCaptionListDialog: (): void => {
-      if (mode !== "view") withReferenceDialogs((d) => d.showCaptionListDialog(referenceDialogHost));
+      if (mode === "view") return;
+      if (options.takesCaptionLists?.() === false) return options.onNotice?.("This document's server doesn't know lists of figures yet. It has to be updated first.");
+      withReferenceDialogs((d) => d.showCaptionListDialog(referenceDialogHost));
     },
     openCrossReferenceDialog,
     captionListAtCaret: (): string | null =>

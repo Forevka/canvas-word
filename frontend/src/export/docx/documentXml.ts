@@ -26,7 +26,7 @@ import type {
   TableCell,
   TableCondOverrides,
 } from "@cw/shared";
-import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, NESTED_MERGE_FIELD, PAGE_NUMBER_FORMATS, parseTocInstruction, soundSection } from "@cw/shared";
+import { buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, NESTED_MERGE_FIELD, PAGE_NUMBER_FORMATS, parseTocInstruction, soundSection } from "@cw/shared";
 import { pxToEighthPoints, pxToEmu, pxToHalfPoints, pxToTwips } from "../units";
 import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
 import { borderEdgeXml, hexColor as hex } from "./mappings";
@@ -251,7 +251,10 @@ function fieldRunsXml(runs: Run[], ctx: PartCtx): string {
       while (j < runs.length && runs[j]!.style.fieldId === fid) seg.push(runs[j++]!);
       const isToken = def.spec?.type === "PAGE" || def.spec?.type === "NUMPAGES";
       const result = seg.map((r) => el("w:r", undefined, rPrXml(r.style) + (isToken ? "" : runContent(r.text)))).join("");
-      out += fldRun("begin") + instrXml(def.instruction) + fldRun("separate") + result + fldRun("end");
+      // An older version of the editor, asked to update a field, leaves out what it shows.
+      const { spec } = def;
+      const instruction = spec?.type === "REF" && spec.show && !/\\[nrwp]\b/i.test(def.instruction) ? buildInstruction(spec) : def.instruction;
+      out += fldRun("begin") + instrXml(instruction) + fldRun("separate") + result + fldRun("end");
       i = j;
     } else {
       out += singleRun(runs[i]!, ctx);

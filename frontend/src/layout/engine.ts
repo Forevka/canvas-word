@@ -16,7 +16,7 @@ import { isCaptionStyle, modelRange, resolveReferences, toModelOffset, type Refe
 // Section resolution moved to the shared model core; re-export so existing
 // importers of these from "./engine" (and the layout tests) keep working.
 export { effectiveSection, resolveSections } from "@cw/shared";
-import { markerText, pageNumberText, type ListDefinition, type ListLevel } from "@cw/shared";
+import { countListItem, markerText, pageNumberText, type ListDefinition, type ListLevel } from "@cw/shared";
 import type { InlineFragment, LayoutTree, LineBox, Page, PlacedBlock, PlacedImage, PlacedShape, PlacedWatermark } from "./layoutTree";
 import { PrepareCache, prepareRunSegment, setActiveCjkFallback, setActiveArabicFallback, setActiveHebrewFallback, applyCjkLocale, type PreparedSegment } from "./prepareCache";
 import { charStyleToFont, fontMetrics, measureTextWidth } from "./metrics";
@@ -1188,7 +1188,7 @@ function layoutDocument(
     const ref = p.style.list;
     if (!ref) return null;
     const def: ListDefinition | undefined = lists[ref.listId];
-    if (!def) return null;
+    if (!def?.levels) return null;
     return def.levels[Math.min(ref.level, def.levels.length - 1)] ?? null;
   };
   // Indents are mirrored for RTL paragraphs: the "start" indent (left + list) moves
@@ -1208,15 +1208,10 @@ function layoutDocument(
   // columns, the numbering pass can't know which column the paragraph lands in.
   const markers = new Map<string, { text: string; style: CharStyle; hangingPx: number }>();
   const numberParagraph = (p: Paragraph): void => {
-    const ref = p.style.list;
-    const lvl = listLevelOf(p);
-    if (!ref || !lvl) return;
-    const def = lists[ref.listId]!;
-    const stack = counters.get(ref.listId) ?? [];
-    stack[ref.level] = (stack[ref.level] ?? lvl.start - 1) + 1;
-    stack.length = ref.level + 1; // incrementing a level resets all deeper ones
-    counters.set(ref.listId, stack);
-    const text = markerText(def, ref.level, stack);
+    const item = countListItem(counters, lists, p.style.list);
+    if (!item) return;
+    const lvl = item.own;
+    const text = markerText(item.def, item.level, item.numbers);
     if (text.length === 0) return;
     const baseStyle = p.runs[0]?.style;
     if (!baseStyle) return;
@@ -2819,7 +2814,7 @@ function layoutDocument(
       if (fid === undefined) return false;
       const def = fieldDefs[fid];
       const t = def && def.kind === "builtin" ? def.spec?.type : undefined;
-      return t === "PAGE" || t === "NUMPAGES" || (t === "PAGEREF" && doc.bookmarks?.[(def!.spec as { bookmark: string }).bookmark] !== undefined);
+      return t === "PAGE" || t === "NUMPAGES" || (t === "PAGEREF" && doc.bookmarks?.[(def!.spec as { bookmark: string }).bookmark]?.start != null);
     };
     const pageFieldText = (frag: InlineFragment, page: PageNumber): string => {
       const spec = fieldDefs[frag.style.fieldId!]!.spec!;

@@ -99,38 +99,61 @@ export const inRange = (r: { from: number; to: number } | undefined, level: numb
 // the resolved style NAME ("Heading 1"), then a `namedStyle` like "heading1",
 // then \t custom-style mappings.
 
-/** The friendly name of a style id, following basedOn (for opaque numeric ids). */
-function styleNameOf(doc: Document, id: string | undefined): string | undefined {
-  if (!id || !doc.stylesheet) return undefined;
-  const byId = new Map(doc.stylesheet.styles.map((s) => [s.id, s]));
-  let cur = byId.get(id);
-  const seen = new Set<string>();
-  while (cur && !seen.has(cur.id)) {
-    if (cur.name && /(?:^|\s)heading\s*\d/i.test(cur.name)) return cur.name;
-    seen.add(cur.id);
-    cur = cur.basedOn ? byId.get(cur.basedOn) : undefined;
-  }
-  return byId.get(id)?.name;
+/** The friendly name of a style id, following basedOn (for opaque numeric ids). For a
+ *  whole document: each style is looked at once. */
+export function styleNames(doc: Document): (id: string | undefined) => string | undefined {
+  const byId = new Map((doc.stylesheet?.styles ?? []).map((s) => [s.id, s]));
+  const headings = new Map<string, string | undefined>(); // the heading's name that each comes to
+  return (id) => {
+    if (!id) return undefined;
+    const path: string[] = [];
+    let cur = byId.get(id);
+    let found: string | undefined;
+    while (cur && !headings.has(cur.id)) {
+      headings.set(cur.id, undefined);
+      path.push(cur.id);
+      if (cur.name && /(?:^|\s)heading\s*\d/i.test(cur.name)) {
+        found = cur.name;
+        break;
+      }
+      cur = cur.basedOn ? byId.get(cur.basedOn) : undefined;
+    }
+    found ??= cur && headings.get(cur.id);
+    for (const p of path) headings.set(p, found);
+    return found ?? byId.get(id)?.name;
+  };
 }
 
-/** TOC level (1-based) for a paragraph, or null if it's not a heading. */
-export function tocHeadingLevel(p: Paragraph, doc: Document, sw?: TocSwitches): number | null {
+/** TOC level (1-based) for a paragraph, or null if it's not a heading. For all of a
+ *  document's paragraphs, give each call the same `nameOf`. */
+export function tocHeadingLevel(p: Paragraph, doc: Document, sw?: TocSwitches, nameOf = styleNames(doc)): number | null {
   const named = p.style.namedStyle;
   // \t custom styles (match by opaque id or by friendly name).
   if (sw?.customStyles && named) {
-    const lv = sw.customStyles[named] ?? sw.customStyles[styleNameOf(doc, named) ?? ""];
+    const lv = sw.customStyles[named] ?? sw.customStyles[nameOf(named) ?? ""];
     if (lv) return lv;
   }
   if (p.style.outlineLevel !== undefined) return p.style.outlineLevel + 1;
-  return styleHeadingLevel(named, doc);
+  return levelOfStyle(named, nameOf);
 }
 
 /** The level (1-based) of a heading style, by its id or name or one it is based on. */
-export function styleHeadingLevel(styleId: string | undefined, doc: Document): number | null {
+function levelOfStyle(styleId: string | undefined, nameOf: (id: string | undefined) => string | undefined): number | null {
   const direct = styleId?.match(/^heading\s*(\d)$/i);
   if (direct) return Number(direct[1]);
-  const m = styleNameOf(doc, styleId)?.match(/(?:^|\s)heading\s*(\d)/i);
+  const m = nameOf(styleId)?.match(/(?:^|\s)heading\s*(\d)/i);
   return m ? Number(m[1]) : null;
+}
+
+/** The level of each of a document's styles that is one of headings. */
+export function headingLevels(doc: Document): (styleId: string | undefined) => number | null {
+  const nameOf = styleNames(doc);
+  const levels = new Map<string | undefined, number | null>();
+  return (id) => {
+    let level = levels.get(id);
+    if (level === undefined) levels.set(id, (level = levelOfStyle(id, nameOf)));
+    return level;
+  };
 }
 
 /** All TOC-eligible headings in document order (body + table cells), honoring the
@@ -142,8 +165,9 @@ export function detectTocHeadings(
 ): { block: Paragraph; level: number }[] {
   const cap = sw?.outlineRange?.to ?? maxLevel;
   const out: { block: Paragraph; level: number }[] = [];
+  const nameOf = styleNames(doc);
   for (const p of bodyParagraphs(doc)) {
-    const level = tocHeadingLevel(p, doc, sw);
+    const level = tocHeadingLevel(p, doc, sw, nameOf);
     if (level === null || level < 1 || level > cap) continue;
     if (sw?.outlineRange && (level < sw.outlineRange.from || level > sw.outlineRange.to)) continue;
     out.push({ block: p, level });

@@ -9,8 +9,8 @@ import type { NamedStyle, Stylesheet } from "./model/stylesheet";
 import { resolveStyle } from "./model/stylesheet";
 import { bodyParagraphs, textOfRuns } from "./model/text";
 import { freshId } from "./ids";
-import { listMarkers, resolveReferences } from "./references";
-import { parseTocInstruction, tocEntryStyle, tocHeadingLevel, type TocOptions } from "./toc";
+import { isDerivedField, listMarkers, resolveReferences } from "./references";
+import { parseTocInstruction, styleNames, tocEntryStyle, tocHeadingLevel, type TocOptions } from "./toc";
 
 /** Labels every document offers. */
 export const CAPTION_LABELS: readonly string[] = ["Figure", "Table", "Equation"];
@@ -51,13 +51,13 @@ const sameLabel = (a: string, b: string): boolean => a.toLowerCase() === b.toLow
 
 /** The usual labels, and those that this document has used. */
 export function captionLabels(doc: Document): string[] {
-  const labels = [...CAPTION_LABELS];
+  const labels = new Map(CAPTION_LABELS.map((l) => [l.toLowerCase(), l]));
   for (const f of Object.values(doc.fields ?? {})) {
-    if (f.spec?.type !== "SEQ") continue;
+    if (f?.spec?.type !== "SEQ" || !isDerivedField(f.spec)) continue;
     const label = labelOfSequence(f.spec.label);
-    if (!labels.some((l) => sameLabel(l, label))) labels.push(label);
+    if (!labels.has(label.toLowerCase())) labels.set(label.toLowerCase(), label);
   }
-  return labels;
+  return [...labels.values()];
 }
 
 /** A paragraph with a caption number in it. */
@@ -84,7 +84,7 @@ function captionIn(doc: Document, p: Paragraph): Omit<CaptionInfo, "text"> | nul
     if (found) {
       if (id !== found.id) break;
       found.end = at;
-    } else if (id !== undefined && spec?.type === "SEQ" && !spec.repeat) {
+    } else if (id !== undefined && spec?.type === "SEQ" && isDerivedField(spec) && !spec.repeat) {
       found = { sequence: spec.label, id, start, end: at };
     } else if (spec?.type === "STYLEREF" && spec.number) chapter ??= start;
     else if (/\s/.test(r.text)) chapter = undefined; // "2-" belongs to the number, "2 and " doesn't
@@ -94,7 +94,7 @@ function captionIn(doc: Document, p: Paragraph): Omit<CaptionInfo, "text"> | nul
 
 /** The captions of the body in reading order, or those with one label. */
 export function captionsOf(doc: Document, sequence?: string): CaptionInfo[] {
-  if (!Object.values(doc.fields ?? {}).some((f) => f.spec?.type === "SEQ")) return [];
+  if (!Object.values(doc.fields ?? {}).some((f) => f?.spec?.type === "SEQ")) return [];
   const now = new Map(bodyParagraphs(resolveReferences(doc).doc).map((p) => [p.id, p]));
   return bodyParagraphs(doc).flatMap((p) => {
     const caption = captionIn(doc, p);
@@ -189,12 +189,13 @@ export function referenceTargets(doc: Document): ReferenceTarget[] {
   const captions = new Map(captionsOf(doc).map((c) => [c.paragraph.id, c]));
   const now = new Map(bodyParagraphs(resolveReferences(doc).doc).map((p) => [p.id, textOfRuns(p.runs).replace(/[\t\v]+/g, " ").trim()]));
   const noteText = (paras: Paragraph[] | undefined): string => (paras ?? []).map((p) => textOfRuns(p.runs)).join(" ").trim();
+  const nameOf = styleNames(doc);
   for (const p of bodyParagraphs(doc)) {
     if (p.style.tocEntry) continue;
     const text = now.get(p.id) ?? "";
     const number = markers.get(p.id);
     const caption = captions.get(p.id);
-    const level = tocHeadingLevel(p, doc);
+    const level = tocHeadingLevel(p, doc, undefined, nameOf);
     if (caption) out.push({ kind: "caption", sequence: caption.sequence, text, blockId: p.id, start: caption.numberStart, end: caption.numberEnd });
     else if (level !== null && text) out.push({ kind: "heading", text, level, blockId: p.id, ...(number ? { number } : {}) });
     if (number && level === null && !caption) out.push({ kind: "numbered", text, number, blockId: p.id });
@@ -210,7 +211,7 @@ export function referenceTargets(doc: Document): ReferenceTarget[] {
     }
   }
   for (const [name, range] of Object.entries(doc.bookmarks ?? {})) {
-    if (!isHiddenBookmark(name)) out.push({ kind: "bookmark", text: name, blockId: range.start.blockId, bookmark: name });
+    if (range?.start && !isHiddenBookmark(name)) out.push({ kind: "bookmark", text: name, blockId: range.start.blockId, bookmark: name });
   }
   return out;
 }
