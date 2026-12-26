@@ -6,7 +6,7 @@ import { describeCaretMove, type CaretPlace } from "./a11y/caret";
 import { createSpelling, type SpellcheckOptions, type Word } from "./spellcheck/spellcheck";
 import { createSurfaceManager, type SurfaceManager } from "./ui/surfaceManager";
 import type { Block, CharStyle, Document, EmphasisMark, ImageBlock, Paragraph, ParaStyle, ShapeBlock, ShapePreset, TableBlock, UnderlineStyle } from "@cw/shared";
-import { isInCell, parseTocInstruction } from "@cw/shared";
+import { isInCell, joinLines, parseTocInstruction } from "@cw/shared";
 import type { DocPosition, DocSelection, UserInfo } from "@cw/shared";
 import { isCollapsed, colorForId, userDisplayName, freshId, DEFAULT_CHAR_STYLE } from "@cw/shared";
 import type { ResolvedBehavior, ResolvedTheme } from "./config";
@@ -3020,7 +3020,7 @@ export function createEditor(
     if (table) return paste({ blocks: [table], lists: [], inline: false, missingImages: 0 });
     // A control within a line can't hold a second one.
     const oneLine = focus && inlineSdtAtPosition(doc, focus);
-    const blocks = plainLines(oneLine ? text.replace(/\s*[\r\n]+\s*/g, " ") : text);
+    const blocks = plainLines(oneLine ? joinLines(text, " ", /[\r\n]/) : text);
     paste({ blocks, lists: [], inline: blocks.length === 1, missingImages: 0 }, true);
   };
 

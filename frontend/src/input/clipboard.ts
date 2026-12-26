@@ -3,7 +3,7 @@
 // the HTML flavor is what makes paste into real Word / Google Docs keep styles.
 // Paste is in pasteHtml.ts.
 
-import type { Block, Document, GridRect, ListNumberFormat, ParaStyle, Paragraph, Run, TableBlock } from "@cw/shared";
+import type { Block, BookmarkRange, Document, GridRect, ListNumberFormat, ParaStyle, Paragraph, Run, TableBlock } from "@cw/shared";
 import type { DocPosition } from "@cw/shared";
 import { blockById, buildTableGrid, bytesToBase64, containerBlocks, containerOf, isHiddenBookmark, normalizeRect, paragraphsOf, resolveReferences, sliceRuns, toShownOffset } from "@cw/shared";
 import { textOfRuns } from "@cw/shared";
@@ -46,11 +46,26 @@ function extractFragment(paras: Paragraph[], from: DocPosition, to: DocPosition)
   return { blocks: out, inline: out.length === 1 };
 }
 
+/** The hidden bookmarks within one paragraph, by paragraph. */
+const hiddenIn = new WeakMap<object, Map<string, [string, BookmarkRange][]>>();
+function hiddenBookmarks(doc: Document): Map<string, [string, BookmarkRange][]> {
+  const all = doc.bookmarks ?? {};
+  let found = hiddenIn.get(all);
+  if (found) return found;
+  hiddenIn.set(all, (found = new Map()));
+  for (const [name, r] of Object.entries(all)) {
+    if ((!r.whole && r.start.blockId !== r.end.blockId) || !isHiddenBookmark(name)) continue;
+    const same = found.get(r.start.blockId);
+    if (same) same.push([name, r]);
+    else found.set(r.start.blockId, [[name, r]]);
+  }
+  return found;
+}
+
 /** The hidden bookmarks that are all in this part of a paragraph, counted from its start. */
 function targetsIn(doc: Document, blockId: string, from: number, to: number): PasteTarget[] {
   const length = textOfRuns(blockById(doc, blockId)?.runs ?? []).length;
-  return Object.entries(doc.bookmarks ?? {}).flatMap(([name, r]) => {
-    if (r.start.blockId !== blockId || (!r.whole && r.end.blockId !== blockId) || !isHiddenBookmark(name)) return [];
+  return (hiddenBookmarks(doc).get(blockId) ?? []).flatMap(([name, r]) => {
     const [start, end] = r.whole ? [0, length] : [r.start.offset, r.end.offset];
     return start >= from && end <= to && end > start ? [{ name, start: start - from, end: end - from, ...(r.whole ? { whole: true as const } : {}) }] : [];
   });

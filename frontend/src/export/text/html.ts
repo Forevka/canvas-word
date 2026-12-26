@@ -45,7 +45,9 @@ class Page {
     this.reading = read(doc);
     this.sheet = doc.stylesheet ?? defaultStylesheet();
     for (const [name, range] of Object.entries(doc.bookmarks ?? {})) {
-      this.anchors.set(range.start.blockId, [...(this.anchors.get(range.start.blockId) ?? []), name]);
+      const names = this.anchors.get(range.start.blockId);
+      if (names) names.push(name);
+      else this.anchors.set(range.start.blockId, [name]);
     }
     this.bases.set("p", this.look(this.sheet.defaultStyleId));
     for (const s of this.sheet.styles) {

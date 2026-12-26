@@ -1,6 +1,6 @@
 // A document as plain text: what somebody would type if there were only letters.
 
-import type { Block, Document, Paragraph } from "@cw/shared";
+import { joinLines, type Block, type Document, type Paragraph } from "@cw/shared";
 import { mathToLatex } from "../../mathml/toLatex";
 import { byLink, isRule, read, shapeText, visibleRuns, type Reading } from "./common";
 
@@ -11,7 +11,10 @@ export function documentToText(doc: Document): string {
     lines.push("");
     for (const n of reading.notes) lines.push(`[${n.label}] ${n.paragraphs.map((p) => textOf(p, reading)).join("\n    ")}`);
   }
-  return `${lines.join("\n").replace(/\n+$/, "")}\n`;
+  const text = lines.join("\n");
+  let length = text.length;
+  while (text[length - 1] === "\n") length--;
+  return `${text.slice(0, length)}\n`;
 }
 
 function blockLines(blocks: Block[], reading: Reading): string[] {
@@ -19,7 +22,7 @@ function blockLines(blocks: Block[], reading: Reading): string[] {
     if (b.kind === "paragraph") return [isRule(b) ? "-".repeat(40) : line(b, reading)];
     if (b.kind === "table") {
       // Tabs between the cells, which a spreadsheet takes apart again.
-      return b.rows.map((r) => r.cells.map((c) => blockLines(c.blocks, reading).join(" ").replace(/\s*[\n\t]\s*/g, " ") + "\t".repeat((c.colSpan ?? 1) - 1)).join("\t"));
+      return b.rows.map((r) => r.cells.map((c) => joinLines(blockLines(c.blocks, reading).join(" "), " ", /[\n\t]/) + "\t".repeat(Math.min(1000, c.colSpan ?? 1) - 1)).join("\t"));
     }
     if (b.kind === "equation") return [mathToLatex(b.equation.root)];
     if (b.kind === "image") return b.alt ? [`[${b.alt}]`] : [];

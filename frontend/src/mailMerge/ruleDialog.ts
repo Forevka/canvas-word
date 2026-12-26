@@ -1,6 +1,6 @@
 // Words that depend on the recipient: "If First name is empty, then … otherwise …".
 
-import { mergeFieldLabel, textOfRuns, wordFieldName, type CharStyle, type FieldSpec, type IfOp } from "@cw/shared";
+import { joinLines, mergeFieldLabel, parseFieldInstruction, splitMergeFields, textOfRuns, wordFieldName, type CharStyle, type FieldSpec, type IfOp } from "@cw/shared";
 import type { SurfaceManager } from "../ui/surfaceManager";
 import { button, input, make, openDialog, select } from "./dom";
 
@@ -9,9 +9,8 @@ export type Rule = Extract<FieldSpec, { type: "IF" }>;
 const TESTS = [["=", "is"], ["<>", "is not"], ["empty", "is empty"], ["filled", "is not empty"], [">", "is more than"], ["<", "is less than"]] as const;
 type Test = (typeof TESTS)[number][0];
 
-const FIELD = /\{\s*MERGEFIELD\s+("[^"]*"|[^\s{}]+)[^{}]*\}/gi;
 /** As it is in a rule, and as people see it. */
-export const toShown = (text: string): string => text.replace(FIELD, (_, name: string) => mergeFieldLabel(name.replace(/"/g, "")));
+export const toShown = (text: string): string => splitMergeFields(text).map((part, i) => (i % 2 ? mergeFieldLabel(parseFieldInstruction(part).args[0] ?? "") : part)).join("");
 /** A straight quotation mark would end the text. */
 export const toStored = (text: string): string => text.replace(/"/g, "”").replace(/«([^«»]+)»/g, (_, name: string) => `{ MERGEFIELD ${wordFieldName(name)} }`);
 
@@ -70,7 +69,7 @@ export function openRuleDialog(d: RuleDialogDeps): void {
     }
     const [op, operandB]: [IfOp, string] = test.value === "empty" ? ["=", ""] : test.value === "filled" ? ["<>", ""] : [test.value, value.value.trim().replace(/"/g, "”")];
     const runs = (area: HTMLTextAreaElement): Rule["trueRuns"] => {
-      const text = toStored(area.value.replace(/\s*\n\s*/g, " "));
+      const text = toStored(joinLines(area.value, " "));
       return text ? [{ text, style: { ...d.style } }] : [];
     };
     d.onApply({ type: "IF", operandA: `{ MERGEFIELD ${wordFieldName(field.value)} }`, op, operandB, trueRuns: runs(yes), falseRuns: runs(no) });
