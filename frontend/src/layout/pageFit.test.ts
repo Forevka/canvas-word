@@ -117,6 +117,33 @@ describe("text after a tab", () => {
   });
 });
 
+describe("paragraphs that are all kept with the next", () => {
+  /** The first paragraph of every page, for so many lines of text, kept lines and lines after them. */
+  const starts = (text: number, kept: number, end: number): string[] => {
+    const lines = (id: string, n: number, style: Partial<ParaStyle> = {}): Block[] => Array.from({ length: n }, (_, i) => para(`${id}${i}`, "x", style));
+    const tree = layout(doc([...lines("text", text), ...lines("kept", kept, { keepWithNext: true }), ...lines("end", end)]));
+    return tree.pages.map((page) => page.blocks[0]!.blockId);
+  };
+  const fits = layout(doc(Array.from({ length: 100 }, (_, i) => para(`p${i}`, "x")))).pages[0]!.blocks.length;
+
+  it("stay together with the text after them on one page", () => {
+    expect(starts(20, fits - 1, 5)).toEqual(["text0", "kept0", "end1"]);
+  });
+
+  // As Word 365 does it.
+  it("begin on a new page and then fill the pages when they are more than a page", () => {
+    expect(starts(20, fits, 5)).toEqual(["text0", "kept0", "end0"]);
+    expect(starts(20, fits + 10, 5)).toEqual(["text0", "kept0", `kept${fits}`]);
+    expect(starts(0, 4 * fits, 1)).toEqual(["kept0", `kept${fits}`, `kept${2 * fits}`, `kept${3 * fits}`, "end0"]);
+  });
+
+  it("don't keep a heading further on from its text", () => {
+    const kept = (id: string): Block => para(id, "x", { keepWithNext: true });
+    const blocks = [...Array.from({ length: fits + 5 }, (_, i) => kept(`kept${i}`)), ...Array.from({ length: fits - 6 }, (_, i) => para(`text${i}`, "x")), kept("heading"), para("body", "x")];
+    expect(layout(doc(blocks)).pages.at(-1)!.blocks.map((b) => b.blockId)).toEqual(["heading", "body"]);
+  });
+});
+
 describe("a table row that is taller than a page", () => {
   /** Paragraphs of a line each. */
   const lines = (id: string, n: number): Paragraph[] => Array.from({ length: n }, (_, i) => para(`${id}${i}`, `${id} line ${i}`, { widowControl: false }));
