@@ -2,14 +2,14 @@
 // w:num that maps an integer numId onto it. listIdMap gives Word-valid integer
 // numIds (and is shared with the document's w:numPr references).
 
-import type { ListDefinition, ListLevel } from "@cw/shared";
+import type { ListDefinition, ListLevel, Stylesheet } from "@cw/shared";
 import { pxToTwips } from "../units";
 import { carriedXml } from "./carry";
 import { LVL_ORDER, orderChildren } from "./schemaOrder";
 import { partialRPrXml } from "./styleProps";
 import { el, WML_NS, XML_DECL } from "./xmlWrite";
 
-function levelXml(lvl: ListLevel, i: number): string {
+function levelXml(lvl: ListLevel, i: number, styleId: string | undefined, sheet: Stylesheet | undefined): string {
   const c: string[] = [
     el("w:start", { "w:val": lvl.start }),
     el("w:numFmt", { "w:val": lvl.format === "bullet" ? "bullet" : lvl.format }),
@@ -20,19 +20,28 @@ function levelXml(lvl: ListLevel, i: number): string {
     const rpr = partialRPrXml(lvl.markerStyle);
     if (rpr) c.push(rpr);
   }
-  c.push(...carriedXml(lvl.carried, "lvl"));
+  // The style and the level name each other. One that the file had for a style that has
+  // since got other numbers would number it twice.
+  const kept = carriedXml(lvl.carried, "lvl");
+  const pStyle = kept.find((x) => x.startsWith("<w:pStyle"));
+  const known = pStyle !== undefined && sheet?.styles.some((s) => pStyle.includes(`w:val="${s.id}"`));
+  c.push(...kept.filter((x) => x !== pStyle || (!known && styleId === undefined)));
+  if (styleId !== undefined) c.push(el("w:pStyle", { "w:val": styleId }));
   return el("w:lvl", { "w:ilvl": i }, orderChildren(c, LVL_ORDER).join(""));
 }
 
-export function numberingXml(lists: Record<string, ListDefinition>, listIdMap: Map<string, number>): string {
+export function numberingXml(lists: Record<string, ListDefinition>, listIdMap: Map<string, number>, sheet?: Stylesheet): string {
   const abstracts: string[] = [];
   const nums: string[] = [];
   let absId = 0;
   for (const [listId, def] of Object.entries(lists)) {
     const numId = listIdMap.get(listId);
     if (numId === undefined) continue;
-    const levels = def.levels.map((lvl, i) => levelXml(lvl, i)).join("");
-    abstracts.push(el("w:abstractNum", { "w:abstractNumId": absId }, carriedXml(def.carried, "abstractNum").join("") + levels));
+    const styleOf = (level: number): string | undefined =>
+      sheet?.styles.find((s) => s.para.list?.listId === listId && s.para.list.level === level)?.id;
+    const levels = def.levels.map((lvl, i) => levelXml(lvl, i, styleOf(i), sheet)).join("");
+    const kind = !def.carried && def.levels.some((_, i) => styleOf(i) !== undefined) ? el("w:multiLevelType", { "w:val": "multilevel" }) : "";
+    abstracts.push(el("w:abstractNum", { "w:abstractNumId": absId }, kind + carriedXml(def.carried, "abstractNum").join("") + levels));
     nums.push(el("w:num", { "w:numId": numId }, el("w:abstractNumId", { "w:val": absId })));
     absId++;
   }

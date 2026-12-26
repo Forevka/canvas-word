@@ -3,7 +3,7 @@
 // caller (blob: URLs resolve only on the main thread).
 
 import { strToU8, zipSync, type Zippable } from "fflate";
-import type { Block, Document } from "@cw/shared";
+import { isCaptionStyle, resolveReferences, textOfRuns, withPageNumbers, type Block, type Document } from "@cw/shared";
 import type { ExportResult, ImageBytes } from "../types";
 import { WarningSink } from "../warnings";
 import { buildDocumentXml, type AddBandPart, type ExportBookmarkMark, type PartCtx } from "./documentXml";
@@ -19,10 +19,12 @@ import { stylesXml } from "./stylesXml";
 import { OWN_PARTS, PartWriter } from "./carry";
 
 export function writeDocx(
-  doc: Document,
+  model: Document,
   images: ImageBytes = {},
   tocPages?: Map<string, number>,
 ): ExportResult {
+  // What captions, cross-references and lists read now becomes the result of their fields.
+  const doc = withPageNumbers(resolveReferences(model).doc, (id) => tocPages?.get(id));
   const warnings = new WarningSink();
   const parts: Record<string, string | Uint8Array> = {};
   const overrides: [string, string][] = [["/word/document.xml", CT.document]];
@@ -45,26 +47,28 @@ export function writeDocx(
     list.push(mark);
     bookmarksByBlock.set(blockId, list);
   };
-  for (const [name, range] of Object.entries(doc.bookmarks ?? {})) {
-    const id = bmId++;
-    pushMark(range.start.blockId, { id, name, kind: "start", offset: range.start.offset });
-    pushMark(range.end.blockId, { id, kind: "end", offset: range.end.offset });
-  }
 
   // TOC export: each entry's PAGEREF needs a bookmark on its target heading. Reuse
   // an existing one (imported docs have _Toc bookmarks) or synthesize a point
   // bookmark — but only for headings that actually exist (dangling entries skip).
-  const paraIds = new Set<string>();
+  const paraIds = new Map<string, number>(); // and how long they are
   const collectIds = (blocks: Block[]): void => {
     for (const b of blocks) {
-      if (b.kind === "paragraph") paraIds.add(b.id);
+      if (b.kind === "paragraph") paraIds.set(b.id, textOfRuns(b.runs).length);
       else if (b.kind === "table") for (const r of b.rows) for (const c of r.cells) collectIds(c.blocks);
     }
   };
   collectIds(doc.blocks);
+  for (const [name, range] of Object.entries(doc.bookmarks ?? {})) {
+    const id = bmId++;
+    const [start, end] = range.whole ? [0, paraIds.get(range.end.blockId) ?? range.end.offset] : [range.start.offset, range.end.offset];
+    pushMark(range.start.blockId, { id, name, kind: "start", offset: start });
+    pushMark(range.end.blockId, { id, kind: "end", offset: end });
+  }
   const bmNameByBlock = new Map<string, string>();
   for (const [name, range] of Object.entries(doc.bookmarks ?? {})) {
-    if (!bmNameByBlock.has(range.start.blockId)) bmNameByBlock.set(range.start.blockId, name);
+    // Those of cross-references are looked for by their name when the file is read.
+    if (!bmNameByBlock.has(range.start.blockId) && !name.startsWith("_Ref")) bmNameByBlock.set(range.start.blockId, name);
   }
   let synthBm = 0;
   const ensureTocBookmark = (blockId: string): string | undefined => {
@@ -108,6 +112,8 @@ export function writeDocx(
     seenDrawingIds,
     ...(tocPages ? { tocPages } : {}),
     ...(doc.tocInstruction ? { tocInstruction: doc.tocInstruction } : {}),
+    ...(doc.tocs ? { tocs: doc.tocs } : {}),
+    captionStyles: new Set(doc.stylesheet?.styles.filter((s) => isCaptionStyle(doc, s.id)).map((s) => s.id)),
     ...(doc.fields ? { fields: doc.fields } : {}),
     ensureTocBookmark,
     parts: carriedParts,
@@ -147,14 +153,14 @@ export function writeDocx(
   const hasNamed = !!doc.stylesheet && doc.stylesheet.styles.length > 0;
   const hasTableStyles = !!doc.tableStyles && Object.keys(doc.tableStyles).length > 0;
   if (hasNamed || hasTableStyles) {
-    parts["word/styles.xml"] = stylesXml(doc.stylesheet, doc.tableStyles);
+    parts["word/styles.xml"] = stylesXml(doc.stylesheet, doc.tableStyles, doc.lists, listIdMap);
     overrides.push(["/word/styles.xml", CT.styles]);
     bodyRels.add(REL.styles, "styles.xml");
   }
 
   // numbering.xml
   if (doc.lists && Object.keys(doc.lists).length > 0) {
-    parts["word/numbering.xml"] = numberingXml(doc.lists, listIdMap);
+    parts["word/numbering.xml"] = numberingXml(doc.lists, listIdMap, doc.stylesheet);
     overrides.push(["/word/numbering.xml", CT.numbering]);
     bodyRels.add(REL.numbering, "numbering.xml");
   }
