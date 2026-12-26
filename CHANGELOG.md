@@ -207,6 +207,13 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Text typed right after the number of a footnote or endnote is no longer lost.** It became part of the number: the next note
   put in above overwrote it, deleting the note deleted it, and the Word file didn't have it. The same went for text after a formula
   or a symbol. Documents that have such text get it back when they are opened or exported; what is stored stays as it is.
+- **Changing a table no longer brings back its old text.** Shading, borders, merging, pasting cells, a picture in a cell, and
+  undoing a new or deleted column put the whole table back as it was for the person who did it. What others had typed in it
+  was gone for everybody, and so was one's own text after rejecting a suggested column. Now only what was changed changes, and
+  two people can change the same table at once. A row and a column added at the same time no longer leave a cell missing, and
+  a row, column or block that two people deleted and both put back is there once. Update the editor and the server together.
+- **The settings of a table row stay**: its height, "Repeat as header row" and "Keep row together". Before, typing a letter
+  into the row took them away, and so did shading, borders, merging, a picture in a cell, and adding or deleting a column.
 - **Fields in headers and footers are kept.** Opening and saving a Word file turned all but page numbers into plain text: chapter
   names, dates, file names, references, merge fields. A file saved with 0.13.0 or before has lost them; insert them again there.
 - A table row that is taller than a page continues on the next page, line by line in all its cells. Before, the rest of
@@ -267,7 +274,12 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **After a dialog or a drop-down closes, typing goes on in the text**, however it was closed: before, the keyboard was often
   lost until the next click. A click on a tab of the ribbon, a ruler or the status bar no longer takes it away either.
 - **Keys pressed while writing a comment no longer reach the document.** Ctrl+Enter, which sends it, also put a page break in
-  place of the text commented on, Ctrl+Z undid the document, and the arrow keys moved the caret there.
+  place of the text commented on, Ctrl+X cut that text, Ctrl+Z undid the document, and the arrow keys moved the caret there.
+  A right-click in the box has the browser's menu, to paste and correct.
+- **The Enter that closes a dialog no longer goes on into the text**, where it replaced what was selected, as in the goal of
+  the word count. And Ctrl+F in a dialog of your page no longer opens the search behind it.
+- **Two keys from your page to the text.** Tab first reaches "Skip to the document", and the ribbon is a single Tab stop:
+  the arrow keys go along its tools and between its rows. Before, the text came after more than 70 stops.
 - **More of the editor works without a mouse.** The "/" menu takes the first letters of a name ("/table", Enter), and Escape
   leaves a plain "/". The arrow keys go past the font list, open it, and choose colours, table sizes and headings in the
   navigator. The menu key also replies to a comment, and opens the header or footer of the page. Every dialog takes the

@@ -35,7 +35,9 @@ const LATER: Record<Exclude<Op["type"], keyof Version1>, number> = { setWordGoal
 
 /** Fields that an operation of version 1 has got since. There may be none: a version that
  *  doesn't know the field carries the operation out without it, and gets something else. */
-type NewFields = { [T in keyof Version1]: Exclude<keyof Extract<Op, { type: T }>, "type" | Version1[T][number]> }[keyof Version1];
+type NewFields = { [T in keyof Version1]: Exclude<keyof Extract<Op, { type: T }>, "type" | Version1[T][number] | OnlyForRebasing> }[keyof Version1];
+/** Carrying the operation out doesn't need these: they tell the server how to fit it to others. */
+type OnlyForRebasing = "change";
 const noNewFields: [NewFields] extends [never] ? true : NewFields = true;
 
 /** What a document can hold since version 1, by where it is, and what an older version makes

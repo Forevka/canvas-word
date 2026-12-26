@@ -19,6 +19,15 @@ version 7 into version 8. The newest version is the `head`.
 An operation whose target no longer exists does nothing. Every client and the server
 must agree on this, because it is what makes the result the same for everyone.
 
+`setTableStructure` and `setTableRow` carry the rows of a table with all the text in them. What
+others did in the table meanwhile is worked into those rows, or carrying the operation out
+would undo it. `change` says what in the rows is new: properties of cells, blocks, added rows,
+settings of the row, which cells were merged, or a column that undoing takes away or puts back.
+The server and the editors use it to combine two such operations. Applying one doesn't look at
+it, so a version that doesn't know the field gets the same document. Without it, all of the
+rows count as new, and the later of two replaces the earlier. When two people merge or divide
+cells at the same time, the later one's cells stay, with the text of both.
+
 Comments and suggestions are a separate layer with its own list of operations. Each says
 which version its positions refer to (`dependsOnSeq`). If that is an old one, the server moves
 them to a newer one before it stores the operation, or refuses it with 409 if their text is gone.
@@ -100,7 +109,7 @@ a client that sends none is taken to speak version 1.
 
 | Version | New in it |
 | --- | --- |
-| 2 | The operations `setWordGoal`, `setTocList`, `setWatermark`, `setSource` and `setCitationSettings`. A `setBookmark` is rewritten for edits that came first, as positions are; when a paragraph is split as somebody gives it a section break, that stays with the second half only. The runs of a `setRuns` can be longer or shorter than its `range`, as when a note's number goes from 9 to 10, and positions after them move along. |
+| 2 | The operations `setWordGoal`, `setTocList`, `setWatermark`, `setSource` and `setCitationSettings`. A `setBookmark` is rewritten for edits that came first, as positions are; when a paragraph is split as somebody gives it a section break, that stays with the second half only. The runs of a `setRuns` can be longer or shorter than its `range`, as when a note's number goes from 9 to 10, and positions after them move along. Operations that carry rows of a table are rewritten with what others did in it. |
 
 - **Servers support older clients.** People keep a tab open for days, and embedders update
   the editor when it suits them. A server refuses a client only below its
