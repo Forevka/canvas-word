@@ -81,7 +81,7 @@ export function renameBookmarkCmd(oldName: string, newName: string): Command {
 }
 
 /** Order a selection by document position (model order, no layout needed). */
-function orderedRange(state: EditorState, sel: DocSelection): [DocPosition, DocPosition] {
+export function orderedRange(state: EditorState, sel: DocSelection): [DocPosition, DocPosition] {
   const ai = blockIndexOf(state.doc, sel.anchor.blockId);
   const fi = blockIndexOf(state.doc, sel.focus.blockId);
   if (ai < fi || (ai === fi && sel.anchor.offset <= sel.focus.offset)) {

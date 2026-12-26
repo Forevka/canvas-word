@@ -37,6 +37,11 @@ import { createLinkContextToolbar } from "./ui/linkContextToolbar";
 import { createTableContextToolbar } from "./ui/tableContextToolbar";
 import { createEquationContextToolbar } from "./ui/equationContextToolbar";
 import { createReviewContextToolbar } from "./ui/reviewContextToolbar";
+import { createCitationContextToolbar } from "./ui/citationContextToolbar";
+import { styleOf, stylesFor } from "./ui/citations/host";
+import { removeCitationCmd, setBibliographyCmd, setCitationStyleCmd } from "./editor/citations";
+import { isCitationChord } from "./input/keymap";
+import type { CitationStyleId } from "@cw/shared";
 import { createNoteContextToolbar } from "./ui/noteContextToolbar";
 import { createTocContextToolbar } from "./ui/tocContextToolbar";
 import { createListContextToolbar } from "./ui/listContextToolbar";
@@ -136,7 +141,7 @@ import {
   pageSetupAt,
 } from "./editor/commands";
 import { defaultStylesheet, styleById, styleType } from "@cw/shared";
-import { bulletListDefinition, numberListDefinition, paragraphsOf, textOfRuns } from "@cw/shared";
+import { bulletListDefinition, displayDocument, numberListDefinition, paragraphsOf, textOfRuns } from "@cw/shared";
 import { containerListOf, locateParagraph } from "@cw/shared";
 import type { RowProps, TableBlock, TableCell } from "@cw/shared";
 import { ICONS } from "./ui/icons";
@@ -509,6 +514,7 @@ let refreshInspector: () => void = () => {};
 // state on its compact buttons. No-op unless chrome === "minimal".
 let refreshMinimalBar: () => void = () => {};
 let syncMode: () => void = () => {};
+let syncCiteStyle: () => void = () => {};
 let refreshModes: () => void = () => {}; // which modes may be picked can change with the document
 // Develop-mode Document-tree inspector hooks (assigned when the panel is open;
 // no-ops otherwise, so non-develop mounts pay nothing). refreshDevPanel re-reads
@@ -572,6 +578,7 @@ const editorOpts = {
   ...(runtime.allowedModes ? { allowedModes: runtime.allowedModes } : {}),
   ...(runtime.user ? { user: runtime.user } : {}),
   ...(runtime.resolveField ? { resolveField: runtime.resolveField } : {}),
+  ...(runtime.citations ? { citations: runtime.citations } : {}),
   ...(collabId !== null ? { docId: collabId } : {}),
   // Right-click "Fill…" / "Outline…" for a selected shape open the SAME shared
   // colour popovers the ribbon and floating toolbar use, anchored to the shape's
@@ -597,6 +604,7 @@ const editorOpts = {
   onModeChanged: (mode: EditMode) => {
     runtime.onEvent?.({ type: "modeChanged", mode });
     syncMode();
+    syncToolbar();
   },
   onReviewOpRecorded: (op: ReviewOp) => sync?.localReviewOp(op),
   onPreview: (active: boolean) => sync?.setPaused(active),
@@ -2756,6 +2764,49 @@ if (toolbar) {
     editor.dispatch(insertEndnoteCmd());
     editor.focus();
   }, "font-size:11px;");
+
+  group(references, "Citations & bibliography");
+  const mayCite = (): boolean => editor.getMode() !== "view";
+  enable(bigBtn(ICONS.cite, "Citation", "Insert citation (Ctrl+Alt+C)", () => editor.openCitation()), mayCite, "not while viewing");
+  const citeRows = el("div", "rib-rows");
+  controls.appendChild(citeRows);
+  const citeRow = (): void => {
+    controls = el("div", "rib-row");
+    citeRows.appendChild(controls);
+  };
+  citeRow();
+  const citeStyle = select("Citation style", 190);
+  citeStyle.setAttribute("aria-label", "Citation style");
+  citeStyle.addEventListener("change", () => {
+    editor.dispatch(setCitationStyleCmd(citeStyle.value as CitationStyleId));
+    editor.focus();
+  });
+  let citeStyleShown: string | undefined;
+  syncCiteStyle = () => {
+    const doc = editor.getDocument();
+    const id = styleOf(runtime.citations ?? {}, doc);
+    citeStyle.disabled = !mayCite();
+    if (id === citeStyleShown) return;
+    citeStyleShown = id;
+    citeStyle.replaceChildren();
+    for (const s of stylesFor(runtime.citations ?? {}, doc)) opt(citeStyle, s.id, s.name);
+    citeStyle.value = id;
+  };
+  citeRow();
+  const wideBtn = (icon: string, label: string, title: string, run: () => void): void => {
+    const b = enable(btn(`${icon}<span>${label}</span>`, title, run), mayCite, "not while viewing");
+    b.style.cssText = "width:auto;gap:4px;padding:0 6px;";
+  };
+  wideBtn(ICONS.sources, "Sources", "Sources — add, correct, import and export what you cite", () => editor.openSources());
+  wideBtn(ICONS.bibliography, "Bibliography", "Bibliography — insert the list of the sources that are cited, which keeps itself up to date", () => {
+    editor.insertBibliography();
+    editor.focus();
+  });
+  app.addEventListener("keydown", (e) => {
+    if (e.defaultPrevented || !mayCite() || !isCitationChord(e, /Mac|iP(hone|ad|od)/.test(navigator.platform))) return;
+    e.preventDefault();
+    editor.openCitation();
+  }, { signal: teardown.signal });
 
   // ===== Review tab ========================================================
   const reviewTab = tab("review", "Review");
@@ -4991,6 +5042,7 @@ if (toolbar) {
         { kind: "item", label: "Page break", onClick: () => editor.dispatch(insertPageBreak()) },
         { kind: "item", label: "Table of contents", onClick: () => editor.dispatch(insertTocCmd()) },
         { kind: "item", label: "Footnote", onClick: () => editor.dispatch(insertFootnoteCmd()) },
+        { kind: "item", label: "Citation…", onClick: () => editor.openCitation() },
         { kind: "sep" },
         { kind: "item", label: "More commands…", onClick: () => showCommandPalette(gatherPaletteCommands(), surfaces) },
       ];
@@ -5055,6 +5107,7 @@ if (toolbar) {
   let lastStylesheet = editor.getDocument().stylesheet ?? null;
   let lastUsedSig = ""; // signature of the in-use style set (for the gallery filter)
   syncToolbar = (): void => {
+    syncCiteStyle();
     // A .docx import swaps the whole stylesheet — rebuild the gallery so
     // imported style ids (Heading 1, …) resolve instead of sticking on Normal.
     const sheet = editor.getDocument().stylesheet ?? null;
@@ -5201,7 +5254,8 @@ if (toolbar) {
       pageCount = editor.getLayoutInfo().pageCount;
       let chars = 0;
       let words = 0;
-      for (const p of paragraphsOf(editor.getDocument())) {
+      const written = editor.getDocument();
+      for (const p of paragraphsOf(displayDocument(written)?.doc ?? written)) {
         const n = counted(p);
         chars += n.chars;
         words += n.words;
@@ -5718,6 +5772,29 @@ if (!readonly) {
     }),
   );
 
+  // Citation bar (priority 25) — caret beside a citation, or the list of sources selected.
+  manager.register(
+    createCitationContextToolbar({
+      target: () => (editor.getMode() === "view" ? null : editor.citedAtCaret()),
+      hasRangeSelection: isRangeSelection,
+      anchorRect: (t) => {
+        if (t.kind === "bibliography") return editor.getSelectedBlockRect();
+        const r = editor.getSelectionAnchorRect();
+        return r && { ...r, top: r.top - 14, height: r.height + 14 }; // the tab over a field says what it is
+      },
+      actions: {
+        edit: (id) => editor.openCitation(id),
+        remove: (id) => dispatchFocus(removeCitationCmd(id)),
+        openSource: (tag) => editor.openSources(tag),
+        listAll: (id, all) => dispatchFocus(setBibliographyCmd(id, all)),
+        removeList: () => {
+          editor.deleteSelectedObject();
+          editor.focus();
+        },
+      },
+    }),
+  );
+
   // Footnote/endnote bar (priority 24) — caret on a note reference marker.
   manager.register(
     createNoteContextToolbar({
@@ -5782,6 +5859,8 @@ if (!readonly) {
           { kind: "item", label: "Page break", onClick: insert(insertPageBreak()) },
           { kind: "item", label: "Table of contents", onClick: insert(insertTocCmd()) },
           { kind: "item", label: "Footnote", onClick: insert(insertFootnoteCmd()) },
+          { kind: "item", label: "Citation…", onClick: () => editor.openCitation() },
+          { kind: "item", label: "Bibliography", onClick: () => { editor.insertBibliography(); editor.focus(); } },
           { kind: "sep" },
           // Shapes were reachable only from the ribbon Insert → shapes popover; surface
           // them in the inline ＋ menu too so inline-menu users can discover them (A4).

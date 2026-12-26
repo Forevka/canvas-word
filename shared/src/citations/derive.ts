@@ -11,7 +11,7 @@
 import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "../model/defaults";
 import type { Block, CharStyle, CustomBlock, Document, Paragraph, ParaStyle, Run } from "../model/document";
 import { BAND_CONTAINERS } from "../model/document";
-import { resolveStyle } from "../model/stylesheet";
+import { defaultStylesheet, resolveStyle, type NamedStyle, type Stylesheet } from "../model/stylesheet";
 import { bibliographyHeading, createCitationFormatter, type CitationFormatter } from "./format";
 import { plain } from "./text";
 import { DEFAULT_CITATION_STYLE, type BibliographyEntry, type CitationItem, type CitationStyleId, type RichText } from "./types";
@@ -245,6 +245,36 @@ export function bibliographyLook(doc: Document): { char: CharStyle; para: ParaSt
   // Word's own style has no hanging indent: its styles sheet adds that to the entries.
   if (!para.indentFirstLinePx && !para.indentLeftPx) Object.assign(para, { indentLeftPx: HANGING, indentFirstLinePx: -HANGING });
   return { char, para };
+}
+
+/** What inserting a list of sources puts into the document: its heading, the list, and the
+ *  stylesheet with a style for the entries if it has none. */
+export function newBibliography(doc: Document, all: boolean, id: () => string): { stylesheet?: Stylesheet; heading: Paragraph; list: CustomBlock } {
+  let sheet = doc.stylesheet ?? defaultStylesheet();
+  const has = (name: string): NamedStyle | undefined => sheet.styles.find((s) => s.id === name || s.name.toLowerCase() === name.toLowerCase());
+  const known = has(BIBLIOGRAPHY_STYLE_ID);
+  if (!known) {
+    const { para } = bibliographyLook(doc);
+    sheet = {
+      ...sheet,
+      styles: [...sheet.styles, {
+        id: BIBLIOGRAPHY_STYLE_ID, name: "Bibliography", type: "paragraph", basedOn: sheet.defaultStyleId, char: {},
+        para: { indentLeftPx: para.indentLeftPx, indentFirstLinePx: para.indentFirstLinePx },
+      }],
+    };
+  }
+  const plain = resolveStyle(sheet, sheet.defaultStyleId);
+  const style = has("Heading1") ?? has("heading 1");
+  const look = style ? resolveStyle(sheet, style.id) : undefined;
+  return {
+    ...(known ? {} : { stylesheet: sheet }),
+    heading: {
+      kind: "paragraph", id: id(), revision: 0,
+      runs: [{ text: deriveCitations(doc).heading, style: { ...DEFAULT_CHAR_STYLE, ...plain.char, ...look?.char } }],
+      style: { ...DEFAULT_PARA_STYLE, ...plain.para, ...look?.para, namedStyle: style?.id ?? sheet.defaultStyleId },
+    },
+    list: { kind: "custom", id: id(), revision: 0, customType: BIBLIOGRAPHY_BLOCK, data: all ? { all } : {} },
+  };
 }
 
 const EMPTY_LIST = "Sources you cite will be listed here.";

@@ -870,8 +870,9 @@ export function hitTestCustom(tree: LayoutTree, pageIndex: number, x: number, y:
       const box = block.custom ?? block.derived;
       if (box) {
         const { width, height } = box;
-        if (x >= block.x && x <= block.x + width && y >= block.y && y <= block.y + height) {
-          hit = { blockId: block.blockId, rect: { pageIndex, x: block.x, y: block.y, width, height } };
+        const left = block.derived?.x ?? block.x;
+        if (x >= left && x <= left + width && y >= block.y && y <= block.y + height) {
+          hit = { blockId: block.blockId, rect: { pageIndex, x: left, y: block.y, width, height } };
         }
       }
       if (block.table) for (const row of block.table.rows) for (const cell of row.cells) scan(cell.blocks);
@@ -968,9 +969,10 @@ export function objectRect(tree: LayoutTree, blockId: string): Rect | null {
           return;
         }
         if (block.derived && block.blockId === blockId) {
-          const x = Math.min(rect?.x ?? Infinity, block.x);
+          const x = Math.min(rect?.x ?? Infinity, block.derived.x);
           const y = Math.min(rect?.y ?? Infinity, block.y);
-          rect = { pageIndex: page.index, x, y, width: Math.max(rect?.width ?? 0, block.derived.width), height: block.y + block.derived.height - y };
+          const right = Math.max(rect ? rect.x + rect.width : 0, block.derived.x + block.derived.width);
+          rect = { pageIndex: page.index, x, y, width: right - x, height: block.y + block.derived.height - y };
         }
         if (block.table) for (const row of block.table.rows) for (const cell of row.cells) scan(cell.blocks);
       }

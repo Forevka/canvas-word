@@ -5,7 +5,7 @@
 // exactly why it survived, so these tests synthesise non-Latin events explicitly.
 
 import { describe, it, expect, vi } from "vitest";
-import { createKeymapHandler, type KeymapDeps } from "./keymap";
+import { createKeymapHandler, isCitationChord, type KeymapDeps } from "./keymap";
 
 function setup() {
   const deps: KeymapDeps = { dispatch: vi.fn(), undo: vi.fn(), redo: vi.fn(), toggleStyle: vi.fn() };
@@ -98,5 +98,24 @@ describe("createKeymapHandler does not claim AltGr keystrokes", () => {
     const { handle, deps } = setup();
     handle(kev("ż", "KeyZ", { ctrlKey: true }));
     expect(deps.undo).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("isCitationChord (Ctrl+Alt+C)", () => {
+  const press = (key: string, code: string, mods: object, altGr = false): KeyboardEvent =>
+    ({ key, code, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, getModifierState: (m: string) => altGr && m === "AltGraph", ...mods }) as unknown as KeyboardEvent;
+  const ctrlAlt = { ctrlKey: true, altKey: true };
+
+  it("is that key on any layout, and Cmd+Option+C on a Mac", () => {
+    expect(isCitationChord(press("c", "KeyC", ctrlAlt), false)).toBe(true);
+    expect(isCitationChord(press("с", "KeyC", ctrlAlt), false)).toBe(true); // Ukrainian
+    expect(isCitationChord(press("ç", "KeyC", { metaKey: true, altKey: true }), true)).toBe(true);
+  });
+
+  it("leaves AltGr its letters, and other chords alone", () => {
+    expect(isCitationChord(press("ć", "KeyC", ctrlAlt), false)).toBe(false); // Polish
+    expect(isCitationChord(press("c", "KeyC", ctrlAlt, true), false)).toBe(false);
+    expect(isCitationChord(press("c", "KeyC", { ctrlKey: true }), false)).toBe(false);
+    expect(isCitationChord(press("c", "KeyC", { ...ctrlAlt, shiftKey: true }), false)).toBe(false);
   });
 });

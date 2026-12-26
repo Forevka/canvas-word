@@ -4,10 +4,7 @@
 
 import {
   applyOp,
-  BIBLIOGRAPHY_BLOCK,
-  BIBLIOGRAPHY_STYLE_ID,
   bibliographyHeading,
-  bibliographyLook,
   blockById,
   buildInstruction,
   citationItems,
@@ -19,6 +16,7 @@ import {
   freshId,
   isBibliography,
   makeTag,
+  newBibliography,
   plainText,
   resolveStyle,
   sameSource,
@@ -37,8 +35,8 @@ import {
   type Run,
   type Source,
 } from "@cw/shared";
-import { caret, findFieldRanges, tr, withSelectionDeleted } from "./commands";
-import type { Command } from "./state";
+import { caret, findFieldRanges, orderedRange, tr } from "./commands";
+import type { Command, EditorState } from "./state";
 
 export interface CitationAt {
   fieldId: string;
@@ -230,24 +228,25 @@ function saysAfter(doc: Document, ops: readonly Op[], fieldId: string): string {
   return plainText(deriveCitations(after).citation(fieldId) ?? []) || "(citation)";
 }
 
-/** Cites sources at the caret; those not in the document yet come along in `sources`. */
+/** Cites sources at the caret, or after what is selected; those not in the document yet come
+ *  along in `sources`. */
 export function insertCitationCmd(items: readonly CitationItem[], sources: readonly Source[] = []): Command {
   return (state) => {
-    const base = withSelectionDeleted(state);
-    if (!base || items.length === 0) return null;
-    const block = blockById(state.doc, base.at.blockId);
+    if (!state.selection || items.length === 0) return null;
+    const at = orderedRange(state, state.selection)[1];
+    const block = blockById(state.doc, at.blockId);
     if (!block) return null;
     const add = addSourceOps(state.doc, sources);
     const cited = items.map((it) => ({ ...it, tag: add.tags.get(it.tag) ?? it.tag }));
-    const { fieldId: _, footnoteRef, endnoteRef, link: __, ...style } = styleAtRuns(block.runs, base.at.offset) ?? bodyStyle(state.doc);
+    const { fieldId: _, footnoteRef, endnoteRef, link: __, ...style } = styleAtRuns(block.runs, at.offset) ?? bodyStyle(state.doc);
     if (footnoteRef !== undefined || endnoteRef !== undefined) delete style.verticalAlign;
     const id = freshId();
     const lcid = documentLanguage(state.doc) === "uk" ? "1058" : undefined;
-    const ops: Op[] = [...base.ops, ...add.ops, { type: "setField", id, def: citationDef(id, cited, lcid) }];
-    const runs = (text: string): Op => ({ type: "insertRuns", at: base.at, runs: [{ text, style: { ...style, fieldId: id } }] });
+    const ops: Op[] = [...add.ops, { type: "setField", id, def: citationDef(id, cited, lcid) }];
+    const runs = (text: string): Op => ({ type: "insertRuns", at, runs: [{ text, style: { ...style, fieldId: id } }] });
     const text = saysAfter(state.doc, [...ops, runs("?")], id);
     ops.push(runs(text));
-    return tr(ops, caret(base.at.blockId, base.at.offset + text.length), "command");
+    return tr(ops, caret(at.blockId, at.offset + text.length), "command");
   };
 }
 
@@ -262,6 +261,25 @@ export function editCitationCmd(fieldId: string, items: readonly CitationItem[],
     const cited = items.map((it) => ({ ...it, tag: add.tags.get(it.tag) ?? it.tag }));
     return tr([...add.ops, { type: "setField", id: fieldId, def: citationDef(fieldId, cited, def.spec.lcid) }], state.selection, "command");
   };
+}
+
+
+/** The same where changes are only suggested: the old one goes and a new one comes, which can
+ *  be accepted or rejected. */
+export function suggestCitationCmd(fieldId: string, items: readonly CitationItem[], sources: readonly Source[] = []): Command {
+  return (state) => {
+    const [range, more] = findFieldRanges(state.doc, fieldId);
+    if (!range || more) return null;
+    const change = insertCitationCmd(items, sources)({ ...state, selection: caret(range.blockId, range.end) });
+    return change && { ...change, ops: [...change.ops, { type: "deleteRange", blockId: range.blockId, start: range.start, end: range.end }], selectionAfter: state.selection };
+  };
+}
+
+/** What the citation would say, or null if there is no place for it. */
+export function previewCitation(state: EditorState, fieldId: string | undefined, items: readonly CitationItem[], sources: readonly Source[]): string | null {
+  const change = (fieldId ? editCitationCmd(fieldId, items, sources) : insertCitationCmd(items, sources))(state);
+  const id = fieldId ?? change?.ops.find((op) => op.type === "setField")?.id;
+  return change && id ? saysAfter(state.doc, change.ops, id) : null;
 }
 
 export function removeCitationCmd(fieldId: string): Command {
@@ -301,36 +319,20 @@ export function setCitationStyleCmd(style: CitationStyleId): Command {
   };
 }
 
+/** A command, and the style that the host wants in a document that has none yet. */
+export const withStyle = (cmd: Command, style: CitationStyleId | undefined): Command => (state) => {
+  if (!style) return cmd(state);
+  const change = cmd({ ...state, doc: { ...state.doc, citationSettings: { style } } });
+  return change && { ...change, ops: [{ type: "setCitationSettings", settings: { style } }, ...change.ops] };
+};
+
 /** The heading and the list: where the caret is if that is an empty paragraph, else after the
  *  paragraph it is in. In a table or a note it goes to the end of the document. */
 export function insertBibliographyCmd(all = false): Command {
   return (state) => {
     const { doc } = state;
-    const derived = deriveCitations(doc);
-    const ops: Op[] = [];
-    let sheet = doc.stylesheet ?? defaultStylesheet();
-    if (!sheet.styles.some((s) => s.id === BIBLIOGRAPHY_STYLE_ID || s.name.toLowerCase() === "bibliography")) {
-      const { para } = bibliographyLook(doc);
-      sheet = {
-        ...sheet,
-        styles: [...sheet.styles, {
-          id: BIBLIOGRAPHY_STYLE_ID, name: "Bibliography", type: "paragraph", basedOn: sheet.defaultStyleId, char: {},
-          para: { indentLeftPx: para.indentLeftPx, indentFirstLinePx: para.indentFirstLinePx },
-        }],
-      };
-      ops.push({ type: "setStylesheet", stylesheet: sheet });
-    }
-    const headingStyle = sheet.styles.find((s) => s.id === "Heading1" || s.name.toLowerCase() === "heading 1");
-    const look = headingStyle ? resolveStyle(sheet, headingStyle.id) : undefined;
-
-    const plain = resolveStyle(sheet, sheet.defaultStyleId);
-    const char = { ...DEFAULT_CHAR_STYLE, ...plain.char };
-    const heading: Paragraph = {
-      kind: "paragraph", id: freshId(), revision: 0,
-      runs: [{ text: derived.heading, style: { ...char, ...look?.char } }],
-      style: { ...DEFAULT_PARA_STYLE, ...plain.para, ...look?.para, namedStyle: headingStyle?.id ?? sheet.defaultStyleId },
-    };
-    const list: CustomBlock = { kind: "custom", id: freshId(), revision: 0, customType: BIBLIOGRAPHY_BLOCK, data: all ? { all: true } : {} };
+    const { stylesheet, heading, list } = newBibliography(doc, all, freshId);
+    const ops: Op[] = stylesheet ? [{ type: "setStylesheet", stylesheet }] : [];
     const bi = state.selection ? doc.blocks.findIndex((b) => b.id === state.selection!.focus.blockId) : -1;
     const here = doc.blocks[bi];
     const empty = here?.kind === "paragraph" && textOfRuns(here.runs) === "" && !here.style.list;
@@ -339,8 +341,10 @@ export function insertBibliographyCmd(all = false): Command {
     // The caret needs somewhere to go on writing.
     const after = doc.blocks[index];
     if (after?.kind === "paragraph") return tr(ops, caret(after.id, 0), "command");
+    const sheet = stylesheet ?? doc.stylesheet ?? defaultStylesheet();
+    const plain = resolveStyle(sheet, sheet.defaultStyleId);
     const next: Paragraph = {
-      kind: "paragraph", id: freshId(), revision: 0, runs: [{ text: "", style: char }],
+      kind: "paragraph", id: freshId(), revision: 0, runs: [{ text: "", style: { ...DEFAULT_CHAR_STYLE, ...plain.char } }],
       style: { ...DEFAULT_PARA_STYLE, ...plain.para, namedStyle: sheet.defaultStyleId },
     };
     ops.push({ type: "insertBlock", index: index + 2, block: next });

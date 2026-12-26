@@ -2,8 +2,10 @@
 // Hand-written so the published types stay small, self-contained, and stable
 // regardless of internal refactors — no dependency on internal workspace types.
 
+import type { CitationStyleId, Source } from "./citations.js";
 import type { Block, CharStyle, DocPosition, Document, ParaStyle, Run } from "./model.js";
 
+export type { CitationStyleId, Source } from "./citations.js";
 export type { Document } from "./model.js";
 
 /** Caller-supplied identity, used for change attribution and presence. */
@@ -696,6 +698,9 @@ export interface WordCanvasOptions {
    *  embedders that don't opt in. Connect an agent via the WebMCP browser
    *  extension / Chrome DevTools MCP. */
   agentTools?: boolean | AgentToolsOptions;
+  /** Where sources come from and how they are cited, besides what the document holds.
+   *  Citing works without it. */
+  citations?: CitationsOptions;
   /** Initial view-chrome state — what the reader sees on open (rulers, grid,
    *  panels, ribbon, status bar, the Export buttons, zoom). Omit any field to keep
    *  its default. See WordCanvasViewOptions. */
@@ -838,6 +843,23 @@ export interface LoadProgress {
    *  count. Informational: use `percent` for a progress bar. */
   loaded: number;
   total: number;
+}
+
+/** What the host gives for citing sources (see WordCanvasOptions.citations). */
+export interface CitationsOptions {
+  /** Finds sources by a DOI, an ISBN, an arXiv id, a web address or a title. The editor makes no
+   *  request of its own: without this, it does not offer to look a source up. */
+  lookup?: (query: string) => Promise<Source[]>;
+  /** The user's own sources, which the host keeps for all of their documents: to cite from, and
+   *  to save a document's sources to. */
+  library?: {
+    list(query?: string): Promise<Source[]>;
+    add(source: Source): Promise<void>;
+  };
+  /** The citation styles to choose from. All of them if left out. */
+  styles?: CitationStyleId[];
+  /** The style of a document that cites nothing yet. Default: "apa". */
+  defaultStyle?: CitationStyleId;
 }
 
 /** Opt-in WebMCP agent tooling (see WordCanvasOptions.agentTools). */

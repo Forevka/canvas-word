@@ -67,6 +67,7 @@ export function showShortcutsCheatsheet(surfaces: SurfaceManager, extraGroups: S
         { chord: "Ctrl+V", label: "Paste" },
       ],
     },
+    { title: "References", items: [{ chord: "Ctrl+Alt+C", label: "Insert citation" }] },
     {
       title: "Lists",
       items: [

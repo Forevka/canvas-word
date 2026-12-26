@@ -37,7 +37,9 @@ export function mapDerivedText(tree: LayoutTree, display: DisplayDocument): void
       if (list !== undefined) {
         const last = b.lines[b.lines.length - 1];
         b.blockId = list;
-        b.derived = { width: Math.max(0, right - b.x), height: last ? last.y + last.height : 0 };
+        // The first line of an entry stands out to the left.
+        const x = Math.min(b.x, ...b.lines.map((l) => b.x + (l.fragments[0]?.x ?? 0)));
+        b.derived = { x, width: Math.max(0, right - x), height: last ? last.y + last.height : 0 };
         continue;
       }
       const stretches = display.stretches.get(b.blockId);

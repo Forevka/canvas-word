@@ -30,6 +30,15 @@ export const KEYMAP_ENTRIES: { chord: string; label: string }[] = [
   { chord: "Ctrl+Shift+Enter", label: "Column break" },
 ];
 
+/** Ctrl+Alt+C. AltGr types letters on many layouts and comes as Ctrl+Alt on Windows ("ć" in
+ *  Polish), so a press that types a letter other than c isn't one; on a Mac no such key exists. */
+export function isCitationChord(ev: KeyboardEvent, mac: boolean): boolean {
+  if (!ev.altKey || ev.shiftKey || (mac ? !ev.metaKey || ev.ctrlKey : !ev.ctrlKey || ev.metaKey)) return false;
+  if (mac) return ev.code === "KeyC";
+  if (ev.getModifierState("AltGraph")) return false;
+  return ev.key.toLowerCase() === "c" || (ev.code === "KeyC" && !/^\p{Script=Latin}$/u.test(ev.key));
+}
+
 export function createKeymapHandler(deps: KeymapDeps): (ev: KeyboardEvent) => void {
   return (ev: KeyboardEvent): void => {
     const ctrl = ev.ctrlKey || ev.metaKey;

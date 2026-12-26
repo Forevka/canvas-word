@@ -6,7 +6,8 @@ import {
 import { extractFragment, fragmentToHtml, fragmentToPlainText } from "../input/clipboard";
 import {
   addSourcesCmd, bibliographyOf, citationAtPosition, citationCounts, editCitationCmd, editSourceCmd, insertBibliographyCmd,
-  insertCitationCmd, mergeSourcesCmd, outsideCitations, removeCitationCmd, removeSourcesCmd, setBibliographyCmd, setCitationStyleCmd,
+  insertCitationCmd, mergeSourcesCmd, outsideCitations, previewCitation, removeCitationCmd, removeSourcesCmd, setBibliographyCmd, setCitationStyleCmd,
+  suggestCitationCmd, withStyle,
 } from "./citations";
 import { deleteBackward, deleteForward, insertFragment, insertText, splitParagraph } from "./commands";
 import type { Command, EditorState } from "./state";
@@ -101,6 +102,43 @@ describe("citing", () => {
     expect(b.shown).toEqual(["x."]);
     b.undo().undo();
     expect(b.shown).toEqual(["x(A, 2020)."]);
+  });
+
+  it("goes after selected text, and leaves it", () => {
+    const b = new Bench([para("p", "One two.")], ["A"]);
+    b.state = { ...b.state, selection: { anchor: { blockId: "p", offset: 7 }, focus: { blockId: "p", offset: 4 } } };
+    b.run(insertCitationCmd(cites("A")));
+    expect(b.shown).toEqual(["One two[1]."]);
+  });
+
+  it("is changed by a suggestion as a new one in the place of the old", () => {
+    const b = new Bench([para("p", "x.")], ["A", "B"]);
+    b.at("p", 1).run(insertCitationCmd(cites("A")));
+    const { fieldId } = citationAtPosition(b.state.doc, { blockId: "p", offset: 1 })!;
+    const change = suggestCitationCmd(fieldId, cites("B"))(b.state)!;
+    expect(change.ops.map((op) => op.type)).toEqual(["setField", "insertRuns", "deleteRange"]);
+    b.run(suggestCitationCmd(fieldId, cites("B")));
+    expect(b.shown).toEqual(["x[1]."]);
+    expect(citationAtPosition(b.state.doc, { blockId: "p", offset: 1 })!.fieldId).not.toBe(fieldId);
+  });
+
+  it("can be seen before it is there, with the number it will have", () => {
+    const b = new Bench([para("p", "One two.")], ["A", "B"]);
+    b.at("p", 7).run(insertCitationCmd(cites("A")));
+    b.at("p", 3);
+    expect(previewCitation(b.state, undefined, cites("B", "A"), [])).toBe("[1], [2]");
+    expect(b.shown).toEqual(["One two[1]."]);
+    expect(previewCitation({ ...b.state, selection: null }, undefined, cites("A"), [])).toBeNull();
+  });
+
+  it("brings the host's style to a document that has none, and undo takes both", () => {
+    const b = new Bench([para("p", "x")], []);
+    b.state = { ...b.state, doc: { ...b.state.doc, citationSettings: undefined as never } };
+    b.at("p", 1).run(withStyle(insertCitationCmd(cites("A"), [source("A")]), "harvard"));
+    expect(b.state.doc.citationSettings).toEqual({ style: "harvard" });
+    b.undo();
+    expect(b.state.doc.citationSettings).toBeUndefined();
+    expect(b.shown).toEqual(["x"]);
   });
 
   it("is deleted in one go, from either side", () => {

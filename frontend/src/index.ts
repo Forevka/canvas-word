@@ -12,7 +12,7 @@ import { isCollapsed, colorForId, userDisplayName, freshId, DEFAULT_CHAR_STYLE }
 import type { ResolvedBehavior, ResolvedTheme } from "./config";
 import { ZOOM_STEP } from "./uiConstants";
 import { adoptDocument, applyEdit, completeOp, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op } from "@cw/shared";
-import { citationItems, displayDocument, displayText, modelOffset } from "@cw/shared";
+import { citationItems, displayDocument, displayText, isBibliography, modelOffset, type BibliographyData } from "@cw/shared";
 import { bandParagraphs, blockById, buildTableGrid, containerListOf, gridOriginOfCell, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, styleAtRuns, styleOfCharAt, textOfRuns } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
 import { createLayoutEngine, type LayoutEngine } from "./layout/engine";
@@ -72,6 +72,9 @@ const withEquationEditor = (use: (mod: typeof import("./ui/equationEditor")) => 
     .catch((e: unknown) => console.warn("[wordcanvas] failed to load the equation editor:", e))
     .finally(() => { equationEditorLoading = false; });
 };
+import { citationAtPosition, insertBibliographyCmd, removeCitationCmd, setBibliographyCmd, withStyle } from "./editor/citations";
+import type { CitedAtCaret } from "./ui/citationContextToolbar";
+import { firstStyle, type CitationEnv, type CitationsOptions } from "./ui/citations/host";
 import { showTocProperties } from "./ui/tocProperties";
 import { showStyleManager, type StyleManagerHandle } from "./ui/styleManager";
 import { showTableProperties, type BorderStyleName, type CellTextDir, type TablePropertiesHandle } from "./ui/tableProperties";
@@ -429,6 +432,14 @@ export interface Editor {
   /** The footnote/endnote whose marker sits at the caret, or null. Drives the
    *  footnote/endnote context toolbar. */
   noteAtCaret(): { kind: "footnote" | "endnote"; id: string } | null;
+  /** The citation beside the caret, or the list of sources that is selected. */
+  citedAtCaret(): CitedAtCaret | null;
+  getSelectedBlockRect(): { left: number; top: number; width: number; height: number } | null;
+  /** Open the box that cites sources at the caret, or that edits a citation. */
+  openCitation(fieldId?: string): void;
+  /** Open the document's sources, or one of them. */
+  openSources(tag?: string): void;
+  insertBibliography(): void;
   /** Move the caret into a note's body (first paragraph) and scroll it into view.
    *  No-op if the note has no body. */
   goToNote(kind: "footnote" | "endnote", id: string): void;
@@ -565,6 +576,8 @@ export interface EditorOptions {
   knownUsers?: UserInfo[];
   /** Where spelling is checked. Without it there is no spellcheck. */
   spellcheck?: SpellcheckOptions;
+  /** Where sources come from besides the document, and the styles to cite them in. */
+  citations?: CitationsOptions;
   /** Seed the review overlay (e.g. a layer loaded from the backend). */
   review?: ReviewLayer;
   /** Fires after the review overlay changes (suggestion/comment added, resolved,
@@ -1202,6 +1215,7 @@ export function createEditor(
 
   const notifyChange = (): void => {
     options.onChange?.();
+    for (const fn of citationWatchers) fn();
   };
 
   // ---- remote collaborator presence (live carets) -------------------------
@@ -2167,6 +2181,44 @@ export function createEditor(
   const dispatch = (cmd: Command): void => {
     const trn = cmd(state());
     if (trn) commit(trn);
+  };
+
+  // ---- citing ---------------------------------------------------------------
+  const citationWatchers = new Set<() => void>();
+  const citationEnv: CitationEnv = {
+    surfaces,
+    host: options.citations ?? {},
+    state: () => {
+      const s = state();
+      const style = firstStyle(options.citations ?? {}, s.doc);
+      return style ? { ...s, doc: { ...s.doc, citationSettings: { style } } } : s;
+    },
+    dispatch: (cmd) => dispatch(withStyle(cmd, firstStyle(options.citations ?? {}, doc))),
+    suggesting: () => mode === "suggest",
+    focus: () => proxy.focus(),
+    watch: (fn, signal) => {
+      citationWatchers.add(fn);
+      signal.addEventListener("abort", () => citationWatchers.delete(fn), { once: true });
+    },
+  };
+  let citationsLoading = false;
+  const withCitations = (use: (ui: typeof import("./ui/citations")) => void): void => {
+    if (mode === "view" || citationsLoading) return;
+    citationsLoading = true;
+    import("./ui/citations")
+      .then(use)
+      .catch((e: unknown) => console.warn("[wordcanvas] failed to load the citation dialogs:", e))
+      .finally(() => { citationsLoading = false; });
+  };
+  const openCitation = (fieldId?: string): void => withCitations((ui) => ui.showCitationBox(citationEnv, fieldId));
+  const openSources = (tag?: string): void => withCitations((ui) => ui.showSources(citationEnv, tag));
+  const insertBibliography = (): void => citationEnv.dispatch(insertBibliographyCmd());
+  const citedAtCaret = (): CitedAtCaret | null => {
+    const list = selectedObject ? doc.blocks.find((b) => b.id === selectedObject) : undefined;
+    if (list && isBibliography(list)) return { kind: "bibliography", blockId: list.id, all: (list.data as BibliographyData).all === true };
+    const at = selection && !selectedObject ? citationAtPosition(doc, selection.focus) : null;
+    const [one, more] = at?.items ?? [];
+    return at ? { kind: "citation", fieldId: at.fieldId, tag: one && !more && doc.sources?.[one.tag] ? one.tag : undefined } : null;
   };
 
   /** undo/redo bypass commit(), so they need their own gate: in view mode only what a
@@ -3407,6 +3459,10 @@ export function createEditor(
         sep,
         item("Comment", () => startComment(), { icon: ICONS.comment, disabled: !hasSel }),
       ];
+      const cited = citedAtCaret();
+      if (cited?.kind === "citation") {
+        m.push(sep, item("Edit citation…", () => openCitation(cited.fieldId)), item("Remove citation", () => dispatch(removeCitationCmd(cited.fieldId)), { danger: true }));
+      }
       if (url) m.push(sep, item("Open Hyperlink", () => window.open(url, "_blank", "noopener"), { icon: ICONS.link }));
       return m;
     }
@@ -3515,7 +3571,20 @@ export function createEditor(
     };
     const inlineFieldId = focus ? fieldAtPosition(doc, focus) : null;
     const inlineFieldDef = inlineFieldId ? doc.fields?.[inlineFieldId] : undefined;
-    if (focus && inlineFieldDef?.kind === "builtin" && inlineFieldDef.spec) {
+    const cited = citedAtCaret();
+    if (cited) {
+      entries.push(sep);
+      if (cited.kind === "citation") {
+        entries.push(item("Edit citation…", () => openCitation(cited.fieldId)));
+        if (cited.tag) entries.push(item("Open source…", () => openSources(cited.tag)));
+        entries.push(item("Remove citation", () => dispatch(removeCitationCmd(cited.fieldId)), { danger: true }));
+      } else {
+        entries.push(
+          item(cited.all ? "List only cited sources" : "List all sources", () => dispatch(setBibliographyCmd(cited.blockId, !cited.all))),
+          item("Sources…", () => openSources()),
+        );
+      }
+    } else if (focus && inlineFieldDef?.kind === "builtin" && inlineFieldDef.spec) {
       const def = inlineFieldDef;
       const spec = def.spec!;
       const f = focus;
@@ -4649,6 +4718,14 @@ export function createEditor(
     },
     noteAtCaret: (): { kind: "footnote" | "endnote"; id: string } | null =>
       selection ? noteAtPosition(doc, selection.focus) : null,
+    citedAtCaret,
+    openCitation,
+    openSources,
+    insertBibliography,
+    getSelectedBlockRect: (): { left: number; top: number; width: number; height: number } | null => {
+      const r = selectedObject ? objectRect(tree, selectedObject) : null;
+      return r ? pageRectToClient(r.pageIndex, r.x, r.y, r.width, r.height) : null;
+    },
     goToNote: (kind: "footnote" | "endnote", id: string): void => {
       // Note bodies are real, indexed page blocks (no story scope), so revealing one
       // is the same set-selection + ensureVisible dance as revealBlock.

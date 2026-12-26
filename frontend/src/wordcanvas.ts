@@ -10,6 +10,7 @@
 // instances can coexist on one page (class-scoped chrome, per-instance runtime).
 
 import type { SpellcheckOptions } from "./spellcheck/spellcheck";
+import type { CitationsOptions } from "./ui/citations/host";
 import type { AgentToolsOptions, EditMode, EditorHandle, ExportDocxOptions, FieldResolver, Participant, SaveEvent, SaveFormat, SaveHandler, TrackedExport, WordCanvasEvent, WordCanvasRuntime, WordCanvasViewOptions } from "./app/runtime";
 import type { ChildContent, ChildDocument, ChildEditorHandle, ChildRenderOptions, FieldResolveRequest, FieldResult } from "./index";
 import type { Document, Fragment, ReviewLayer, UserInfo } from "@cw/shared";
@@ -99,6 +100,10 @@ export interface WordCanvasOptions {
    *  so no text leaves the page unless you send it somewhere. Change it later with
    *  `setSpellcheck`. */
   spellcheck?: SpellcheckOptions;
+  /** Citing sources: find them by a DOI or a title (`lookup`), take them from a library that
+   *  you keep for the user (`library`), and which styles there are. All of it is optional; the
+   *  editor itself makes no requests. */
+  citations?: CitationsOptions;
   /** Resolve a custom (developer-defined) field's content from your backend. When
    *  provided, right-clicking a custom field in the document offers "Update Field
    *  (<name>)"; this callback receives the field's name + verbatim instruction and
@@ -262,6 +267,7 @@ export class WordCanvas {
         allowedModes: opts.allowedModes,
         knownUsers: opts.knownUsers,
         spellcheck: opts.spellcheck,
+        citations: opts.citations,
         resolveField: opts.resolveField,
         agentTools: opts.agentTools,
         view: opts.view,

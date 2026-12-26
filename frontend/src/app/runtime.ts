@@ -4,6 +4,7 @@
 // per-call value (no module singleton), so multiple editors coexist on one page.
 
 import type { SpellcheckOptions } from "../spellcheck/spellcheck";
+import type { CitationsOptions } from "../ui/citations/host";
 import type { GetAuthToken } from "../sync/backend";
 import type { ConnectionState } from "../sync/SyncClient";
 import type { DocSelection, Document, Fragment, ReviewLayer, UserInfo } from "@cw/shared";
@@ -228,6 +229,7 @@ export interface WordCanvasRuntime {
   /** Users that can be @-mentioned in comments (embedder-supplied roster). */
   knownUsers?: UserInfo[] | undefined;
   spellcheck?: SpellcheckOptions | undefined;
+  citations?: CitationsOptions | undefined;
   /** Called once the editor is mounted and ready. */
   onReady?: ((handle: EditorHandle) => void) | undefined;
   /** First-load progress sink (JS-chunk download + font fetch). Lets the embedder

@@ -214,7 +214,7 @@ export interface PlacedBlock {
   shape?: PlacedShape;
   /** The lines are of a list of sources, which is one object of the document: they are
    *  painted, but hold no caret. The size is that of this piece of it. */
-  derived?: { width: number; height: number };
+  derived?: { x: number; width: number; height: number };
   /** Paragraph shading fill + border box (OOXML w:shd / w:pBdr), painted behind
    *  the text. `width`/`height` are the box extent for THIS placed chunk (a
    *  paragraph split across pages decorates each chunk); `x`/`y` come from the
