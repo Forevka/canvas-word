@@ -288,7 +288,7 @@ export function insertFragment(fragment: DocFragment): Command {
     let tailPtr = freshBlockId();
     const host = blockById(state.doc, at.blockId);
     const hostBreak = host?.style.sectionBreak ? { sectionBreak: undefined } : {}; // ends up on the last piece
-    ops.push({ type: "splitParagraph", at, newBlockId: tailPtr, ...secondHalf(host ?? undefined) }, ...splitBreakOps(host ?? undefined));
+    ops.push({ type: "splitParagraph", at, newBlockId: tailPtr, ...secondHalf(host ?? undefined) }, ...splitBreakOps(host ?? undefined, tailPtr));
     if (textOfRuns(first.runs).length > 0) {
       ops.push({ type: "insertRuns", at, runs: first.runs });
     }
@@ -570,9 +570,13 @@ export function splitParagraph(): Command {
       at: base.at,
       newBlockId,
       ...secondHalf(splitBlock ?? undefined),
-      ...(text ? { newStyle: { ...text.para, ...(splitBlock!.style.sectionBreak ? { sectionBreak: splitBlock!.style.sectionBreak } : {}) } } : {}),
+      ...(text && !splitBlock!.style.sectionBreak ? { newStyle: text.para } : {}),
       ...(splitBlock?.sdtPath?.length ? { newSdtPath: splitBlock.sdtPath } : {}),
-    }, ...splitBreakOps(splitBlock ?? undefined));
+    }, ...splitBreakOps(splitBlock ?? undefined, newBlockId));
+    if (text && splitBlock!.style.sectionBreak) {
+      const { sectionBreak: _, ...heading } = splitBlock!.style;
+      base.ops.push({ type: "setParaStyle", blockId: newBlockId, patch: { ...Object.fromEntries(Object.keys(heading).map((k) => [k, undefined])), ...text.para } });
+    }
     if (text) base.ops.push({ type: "setRuns", blockId: newBlockId, runs: [{ text: "", style: text.char }] });
     return tr(base.ops, caret(newBlockId, 0), "command");
   };
@@ -734,7 +738,7 @@ export function insertSectionBreak(type: SectionBreakType = "nextPage"): Command
     const newBlockId = freshBlockId();
     base.ops.push({ type: "splitParagraph", at: base.at, newBlockId, ...secondHalf(block) });
     let doc = base.ops.reduce((d, op) => applyOp(d, op).doc, state.doc);
-    const head = splitBreakOps(doc.blocks[c.index]);
+    const head = splitBreakOps(doc.blocks[c.index], newBlockId);
     for (const op of head) doc = applyOp(doc, op).doc;
     base.ops.push(...head, ...insertBreakOps(doc, block.id, c.index + 1, type));
     return tr(base.ops, caret(newBlockId, 0), "command");
@@ -1068,7 +1072,8 @@ export function replaceFieldResultCmd(fieldId: string, blocks: Block[]): Command
     const to = ranges.filter((r) => r.blockId === last.id).at(-1)?.end;
     const ops: Op[] = [];
     if (last.kind === "paragraph" && to !== undefined && to < runsTextLen(last.runs)) {
-      ops.push({ type: "splitParagraph", at: { blockId: last.id, offset: to }, newBlockId: freshBlockId(), ...secondHalf(last) }, ...splitBreakOps(last));
+      const newBlockId = freshBlockId();
+      ops.push({ type: "splitParagraph", at: { blockId: last.id, offset: to }, newBlockId, ...secondHalf(last) }, ...splitBreakOps(last, newBlockId));
     }
     if (from > 0) ops.push({ type: "deleteRange", blockId: first.id, start: from, end: lo === hi ? to! : runsTextLen((first as Paragraph).runs) });
     const index = from > 0 ? lo + 1 : lo;
@@ -1931,7 +1936,7 @@ export function insertPageBreak(): Command {
     if (isInCell(state.doc, base.at.blockId)) return null; // no page breaks inside cells
     const newBlockId = freshBlockId();
     const block = blockById(state.doc, base.at.blockId) ?? undefined;
-    base.ops.push({ type: "splitParagraph", at: base.at, newBlockId, ...secondHalf(block) }, ...splitBreakOps(block));
+    base.ops.push({ type: "splitParagraph", at: base.at, newBlockId, ...secondHalf(block) }, ...splitBreakOps(block, newBlockId));
     base.ops.push({ type: "setParaStyle", blockId: newBlockId, patch: { pageBreakBefore: true } });
     return tr(base.ops, caret(newBlockId, 0), "command");
   };
@@ -1946,7 +1951,7 @@ export function insertColumnBreak(): Command {
     if (isInCell(state.doc, base.at.blockId)) return null;
     const newBlockId = freshBlockId();
     const block = blockById(state.doc, base.at.blockId) ?? undefined;
-    base.ops.push({ type: "splitParagraph", at: base.at, newBlockId, ...secondHalf(block) }, ...splitBreakOps(block));
+    base.ops.push({ type: "splitParagraph", at: base.at, newBlockId, ...secondHalf(block) }, ...splitBreakOps(block, newBlockId));
     base.ops.push({ type: "setParaStyle", blockId: newBlockId, patch: { columnBreakBefore: true } });
     return tr(base.ops, caret(newBlockId, 0), "command");
   };
@@ -2066,7 +2071,7 @@ function insertBlockAtCaret(state: EditorState, makeBlock: () => Block): Transac
   const tailId = freshBlockId();
   const ops: Op[] = [
     { type: "splitParagraph", at, newBlockId: tailId, ...secondHalf(blocks[bi]) },
-    ...splitBreakOps(blocks[bi]),
+    ...splitBreakOps(blocks[bi], tailId),
     { type: "insertBlock", index: bi + 1, block },
   ];
   return tr(ops, caret(tailId, 0), "command");

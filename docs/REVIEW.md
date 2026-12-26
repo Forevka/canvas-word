@@ -318,6 +318,12 @@ column at the moment somebody deletes it doesn't come back when that deletion is
 somebody divides a paragraph on a page whose move was only suggested, rejecting the move leaves
 the second half at the new place.
 
+**Known limits of moves.** One rejected move goes back to its place, and so do several, all at once or
+from the newest to the oldest. Where they are about the same paragraphs, rejecting them in another
+order can leave a paragraph elsewhere: its neighbours then are at their old places, and no longer next
+to each other. No text is lost. When a section at the end of the document was moved away, accepting
+that in Word leaves an empty paragraph, as Word can't do without the last one.
+
 **Page layout.** Enter at the end of a section divides the paragraph and moves the break to
 the second half, so only all of it together makes sense: `settledWith` accepts and rejects
 the structural records of such a group as one, and the Review pane shows them as one, "Page
@@ -528,6 +534,18 @@ pattern. `view` reuses the existing readonly chrome-hiding path.
   - *Export* (`exportReview.ts`): put structural deletions back, since a Word file still has them;
     put bookmarks where the suggestions and comments are; write that; turn the bookmarks into
     `w:ins`, `w:del`, `w:rPrChange` and comments.
+    What was moved has the same id at both places, so the copy at the new place gets other ids, and its
+    own footnotes, before the old one is put back. It is a `w:moveFrom` and `w:moveTo` only while both
+    have the same text: refusing a move in Word keeps what was done to the text at the new place.
+    There are no bookmarks at a picture, text box or equation, so a paragraph stands in front of it to
+    hold one, in both directions. What Word can't track is written as accepted, with a warning: it must
+    never come back into the document without a mark.
+    Of paragraphs that become one, Word keeps the format of the last, and the editor that of the first.
+    So the last gets the format it should have, and the old one as `w:pPrChange`. Nor can Word remove
+    the end of the last paragraph: when that came or went, the end of the one before is marked instead.
+    A changed link is written as text that was deleted and added. Never track only the field around it:
+    Word removes the text with it when that is refused.
+    All of this was tried in Word itself; `word.ts` knows about text only.
   - What Word would give for accept-all and reject-all is worked out from the XML alone in
     `word.ts`, and the tests hold both sides to it.
 

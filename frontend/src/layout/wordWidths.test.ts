@@ -3,6 +3,7 @@
 // widths in pt and the breaks are those of documents that Word printed (Word for Microsoft 365).
 import { beforeAll, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
+import { inflateSync } from "node:zlib";
 import type { CharStyle, Document, Paragraph, Run } from "@cw/shared";
 import { createLayoutEngine } from "./engine";
 import { charStyleToFont, measureTextWidth } from "./metrics";
@@ -17,6 +18,17 @@ const A4 = { pageWidthPx: 794, pageHeightPx: 1123, marginPx: { top: 96, right: 9
 const char = (fontFamily: string, pt: number, more: Partial<CharStyle> = {}): CharStyle => ({ fontFamily, fontSizePx: pt * PX, bold: false, italic: false, underline: false, strikethrough: false, color: "#000000", ...more });
 /** From the first letter to the left edge of the last, in pt: what a PDF tells. */
 const span = (text: string, style: CharStyle): number => (measureTextWidth(text, charStyleToFont(style)) - measureTextWidth(text.at(-1)!, charStyleToFont(style))) / PX;
+
+/** What is written on the pages of its PDF. */
+async function contentOf(doc: Document): Promise<string> {
+  const pdf = Buffer.from((await renderPdf(doc)).bytes);
+  let content = "";
+  for (let i = pdf.indexOf("stream\n"); i >= 0; i = pdf.indexOf("stream\n", i + 1)) {
+    if (pdf.subarray(i - 3, i).toString() === "end") continue;
+    try { content += inflateSync(pdf.subarray(i + 7)).toString("latin1"); } catch { /* not a compressed stream */ }
+  }
+  return content;
+}
 
 const PAIRS = "AVAVA To We Ty Yo LT P. AWAY Te VA";
 const CYRILLIC = "ГА ТА УД АУ Гд Та Ро Ту";
@@ -35,6 +47,25 @@ describe("kerning", () => {
     expect(Math.abs(span(text, char(font, 11, { kerningMinPx: 1 * PX })) - kerned)).toBeLessThan(0.25);
   });
 
+  // Word's distance between the letters, with a space, in 11 pt: the space alone is 3.06 in Arial, 2.75 in Times New Roman.
+  it.each([["Arial", "yesterday. All", 0.61], ["Arial", "elsewhere. The", 0.2], ["Times New Roman", "yesterday. All", 0.6]])("goes on across a space: %s, %s", async (font, text, closer) => {
+    const style = char(font, 11, { kerningMinPx: 1.33 });
+    const doc: Document = { section: A4, blocks: [{ kind: "paragraph", id: "p", revision: 0, runs: [{ text, style }], style: { align: "left", lineHeight: 1, spaceBeforePx: 0, spaceAfterPx: 0, indentFirstLinePx: 0, indentLeftPx: 0 } }] };
+    const [before, after] = text.split(" ") as [string, string];
+    const width = (s: string): number => measureTextWidth(s, charStyleToFont(style));
+    const apart = width(before) + width(" ") + width(after);
+    const [line] = createLayoutEngine().layout(doc).pages[0]!.blocks[0]!.lines;
+    expect(line!.fragments.at(-1)!.x + line!.fragments.at(-1)!.width).toBeCloseTo(width(text), 2);
+    expect((apart - width(text)) / PX).toBeGreaterThan(closer - 0.1);
+    // Nothing of it where the line ends.
+    const narrow = createLayoutEngine().layout({ ...doc, section: { ...A4, pageWidthPx: 192 + width(before) + 2 } }).pages[0]!.blocks[0]!.lines;
+    expect(narrow.map((l) => l.fragments.map((f) => f.text).join("").trim())).toEqual([before, after]);
+    expect(narrow[0]!.fragments[0]!.width).toBeCloseTo(width(before), 2);
+
+    const at = [...(await contentOf(doc)).matchAll(/1 0 0 1 ([\d.]+) [\d.]+ Tm/g)].map(([, x]) => Number(x));
+    expect(at.at(-1)! - at[0]!).toBeCloseTo(width(text) - width(after), 2);
+  });
+
   it("begins at the size that is given", () => {
     const from14 = { kerningMinPx: 18.67 }; // as it is read from a file: 14 pt
     expect(charStyleToFont(char("Calibri", 11, from14))).toBe(charStyleToFont(char("Calibri", 11)));
@@ -51,6 +82,23 @@ describe("kerning", () => {
     const plain: Run = { text: PAIRS, style: char("Calibri", 11) };
     expect(await fonts(plain)).toBe(1);
     expect(await fonts(plain, { text: PAIRS, style: char("Calibri", 11, { kerningMinPx: 1 }) })).toBe(2);
+  });
+
+  // Widths, shaped words and fonts are remembered: none of them for the other kind of text. Each
+  // order has a word of its own, which nothing has measured before.
+  it.each([["AVATAWA", [true, false, true]], ["TAVAWAT", [false, true, false]]])("of one word, both ways in one paragraph: %s", async (text, order) => {
+    const runs = order.map((kerned, i): Run => ({ text, style: char("Calibri", 11, { color: `#00000${i}`, ...(kerned ? { kerningMinPx: 1.33 } : {}) }) }));
+    const doc = { section: A4, blocks: [{ kind: "paragraph", id: "p", revision: 0, runs, style: { align: "left", lineHeight: 1, spaceBeforePx: 0, spaceAfterPx: 0, indentFirstLinePx: 0, indentLeftPx: 0 } }] } as Document;
+    const [line] = createLayoutEngine().layout(doc).pages[0]!.blocks[0]!.lines;
+    const at = line!.fragments.map((f) => f.x);
+    const widths = [at[1]! - at[0]!, at[2]! - at[1]!, line!.fragments[2]!.width];
+    const [kerned, plain] = [widths[order.indexOf(true)]!, widths[order.indexOf(false)]!];
+    expect(plain - kerned).toBeGreaterThan(4);
+    order.forEach((k, i) => expect(widths[i]).toBeCloseTo(k ? kerned : plain, 3));
+
+    // The same in the PDF, where kerned letters are moved closer together.
+    const moved = [...(await contentOf(doc)).matchAll(/\[(<[^\]]*)\] TJ/g)].map(([, shown]) => shown!.replace(/<[^>]*>/g, "").trim().split(/\s+/).some((n) => Number(n) !== 0));
+    expect(moved).toEqual(order);
   });
 });
 
