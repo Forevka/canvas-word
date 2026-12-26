@@ -94,7 +94,7 @@ export interface CharStyle {
 }
 
 export interface TabStop {
-  /** Position from the left content edge, px. */
+  /** Position from the margin (or the edge of the column or cell), whatever the paragraph's indent, px. */
   posPx: number;
   align?: "left" | "center" | "right" | "decimal";
   leader?: "none" | "dot" | "dash" | "underscore";

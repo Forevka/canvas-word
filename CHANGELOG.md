@@ -144,6 +144,8 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
   paragraph no longer throws.
 - Bars, hats, arrows and other accents of an equation stand right over their letters, and a bar is as wide as what is under
   it. They floated a line above, and made room for that.
+- Tab stops count from the margin, as in Word, and no longer from the paragraph's indent; in a paragraph with a hanging
+  first line the indent is a stop itself. Text after a tab in an indented paragraph moves to where Word has it.
 - After a click on a heading, page, object or bookmark in the navigator, what you type goes there. It went nowhere until
   you had clicked into the text, or into the navigator's filter.
 - A heading whose number was taken off doesn't get it back when the `.docx` is opened again. In the builder,

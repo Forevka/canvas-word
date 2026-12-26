@@ -66,6 +66,16 @@ const DEFAULT_TAB_STOP_PX = 48;
  *  back to DEFAULT_TAB_STOP_PX for documents that don't override it. */
 let activeDefaultTabStopPx = DEFAULT_TAB_STOP_PX;
 
+/** The lists of the document being laid out, set like the tab interval: they say how far in
+ *  a paragraph of a list starts, and tab stops are measured from the margin. */
+let activeLists: NonNullable<Document["lists"]> = {};
+
+const listLevelIn = (lists: NonNullable<Document["lists"]>, p: Paragraph): ListLevel | null => {
+  const ref = p.style.list;
+  const def: ListDefinition | undefined = ref ? lists[ref.listId] : undefined;
+  return (ref && def?.levels?.[Math.min(ref.level, def.levels.length - 1)]) ?? null;
+};
+
 /** Paint-only paragraph decoration (w:shd fill + w:pBdr border box) for a placed
  *  paragraph chunk. `boxWidth` is the content width between the paragraph's
  *  indents at this placement site; `height` is the chunk's rendered height.
@@ -280,6 +290,7 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
       // Honor the document's w:defaultTabStop (settings.xml) for this pass; a `\t`
       // past the last explicit stop advances by this interval (Word's behavior).
       activeDefaultTabStopPx = doc.defaultTabStopPx && doc.defaultTabStopPx > 0 ? doc.defaultTabStopPx : DEFAULT_TAB_STOP_PX;
+      activeLists = doc.lists ?? {};
       const rawBand = options?.rawBand ?? null;
       // Caption numbers, cross-references and citations are laid out as they read now, not as stored.
       const display = displayDocument(doc);
@@ -560,11 +571,11 @@ interface RawLine {
 }
 
 /** Next tab stop strictly past `curX`: the first explicit stop, else the next
- *  default-interval multiple. */
-function resolveTabStop(curX: number, stops: TabStop[], contentWidth: number): TabStop {
-  for (const s of stops) if (s.posPx > curX + 0.5) return s;
+ *  default-interval multiple. Both count from the margin, `indent` px before x = 0. */
+function resolveTabStop(curX: number, stops: TabStop[], contentWidth: number, indent: number): TabStop {
+  for (const s of stops) if (s.posPx > curX + 0.05) return s;
   const interval = activeDefaultTabStopPx;
-  let pos = (Math.floor(curX / interval) + 1) * interval;
+  let pos = (Math.floor((curX + indent) / interval + 0.01) + 1) * interval - indent;
   if (pos <= curX) pos = curX + interval;
   return { posPx: Math.min(pos, Math.max(curX + 1, contentWidth)), align: "left", leader: "none" };
 }
@@ -628,7 +639,16 @@ function layoutTabbedSegment(
 
   // Cleared stops (issue #154) are removal markers, not real stops — drop them here;
   // they exist only so export can re-emit the clear.
-  const stops = (p.style.tabStops ?? []).filter((t) => !t.cleared).slice().sort((a, b) => a.posPx - b.posPx);
+  // They are measured from the margin, and x from the paragraph's indent.
+  const indent = p.style.indentLeftPx + (listLevelIn(activeLists, p)?.indentLeftPx ?? 0);
+  // One that aligns to the right doesn't reach past the other margin.
+  const margin = contentWidth + (p.style.indentRightPx ?? 0);
+  const stops: TabStop[] = (p.style.tabStops ?? [])
+    .filter((t) => !t.cleared)
+    .map((t) => ({ ...t, posPx: t.align === "right" ? Math.min(t.posPx - indent, margin) : t.posPx - indent }));
+  // A first line that starts before the others has a stop where they start.
+  if (firstIndent < 0) stops.push({ posPx: 0 });
+  stops.sort((a, b) => a.posPx - b.posPx);
   const baseStyle = segRuns.find((r) => r.text.length > 0)?.style ?? p.runs[0]?.style;
   const out: RawLine[] = [];
 
@@ -673,7 +693,7 @@ function layoutTabbedSegment(
   pieces.forEach((pc, i) => {
     // Position this piece at its tab stop (relative to the running x cursor).
     if (i > 0) {
-      const stop = resolveTabStop(curX, stops, contentWidth);
+      const stop = resolveTabStop(curX, stops, contentWidth, indent);
       const align = stop.align ?? "left";
       const fullW = measureTextWidth(pc.runs.map((r) => r.text).join(""), charStyleToFont(pc.runs[0]?.style ?? baseStyle ?? DEFAULT_DECIMAL_STYLE));
       const fits = curX + fullW <= contentWidth; // right/center/decimal need the piece on one line
@@ -1188,13 +1208,7 @@ function layoutDocument(
   // paint-only markers. Counter state is pure string arithmetic; line caches
   // are untouched (markers can't change line breaking).
   const lists = doc.lists ?? {};
-  const listLevelOf = (p: Paragraph): ListLevel | null => {
-    const ref = p.style.list;
-    if (!ref) return null;
-    const def: ListDefinition | undefined = lists[ref.listId];
-    if (!def?.levels) return null;
-    return def.levels[Math.min(ref.level, def.levels.length - 1)] ?? null;
-  };
+  const listLevelOf = (p: Paragraph): ListLevel | null => listLevelIn(lists, p);
   // Indents are mirrored for RTL paragraphs: the "start" indent (left + list) moves
   // to the RIGHT edge — which also opens the right-side gutter the list marker hangs
   // in — and the "end" indent (right) moves to the left. LTR is unchanged.

@@ -420,8 +420,9 @@ export type TabAlign = "left" | "center" | "right" | "decimal";
 export type TabLeader = "none" | "dot" | "dash" | "underscore";
 
 export interface TabStop {
-  /** Position from the start content edge, after the paragraph's start indent —
-   *  the LEFT edge for an LTR paragraph, the RIGHT edge for an RTL (`w:bidi`) one. */
+  /** Position from the start margin (or the edge of the column or cell), whatever the
+   *  paragraph's indent, as in Word — the LEFT one for an LTR paragraph, the RIGHT one
+   *  for an RTL (`w:bidi`) one. */
   posPx: number;
   /** Text alignment at the stop (default "left"). */
   align?: TabAlign;
