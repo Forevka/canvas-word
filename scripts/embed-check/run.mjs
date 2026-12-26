@@ -26,6 +26,17 @@ const npmCli = process.env.npm_execpath;
 if (!npmCli) throw new Error("start this with: npm run check:embed");
 const npm = (args, cwd) => execFileSync(process.execPath, [npmCli, ...args], { cwd, encoding: "utf8" });
 
+// What is packed is what was built last. An older build would pass for code that isn't in it.
+const newest = Math.max(
+  ...[join(frontend, "src"), join(here, "../../shared/src")].flatMap((dir) =>
+    readdirSync(dir, { recursive: true }).filter((f) => /\.\w+$/.test(f) && !f.endsWith(".test.ts")).map((f) => statSync(join(dir, f)).mtimeMs),
+  ),
+);
+const built = ["wordcanvas.js", "import.js"].map((f) => join(frontend, "dist-lib", f));
+if (!built.every((f) => existsSync(f) && statSync(f).mtimeMs >= newest)) {
+  throw new Error("the source is newer than what was built from it; first: npm run build:dist --workspace @forevka/wordcanvas");
+}
+
 const project = mkdtempSync(join(tmpdir(), "wordcanvas-embed-"));
 let server;
 let browser;
@@ -277,6 +288,24 @@ try {
       return said;
     }, [...file]);
     assert.deepEqual(seen, ["The new", "The new", "The old", "The new", 2, "The old", "The new"]);
+  });
+
+  await step("copied text has suggestions as made, and no comments", async () => {
+    await page.evaluate(async (bytes) => {
+      window.b3 = new WordCanvas({ container: document.getElementById("b") });
+      await b3.openDocx(new Uint8Array(bytes).buffer);
+    }, [...reviewed]);
+    await focus("b");
+    await page.keyboard.press("Control+a");
+    // Not with Ctrl+C, which would replace what is on this computer's clipboard.
+    const copied = await page.evaluate(() => {
+      const clipboardData = new DataTransfer();
+      document.activeElement.dispatchEvent(new ClipboardEvent("copy", { clipboardData, bubbles: true, cancelable: true }));
+      b3.destroy();
+      const [text, html] = ["text/plain", "text/html"].map((type) => clipboardData.getData(type));
+      return [text, new DOMParser().parseFromString(html, "text/html").body.textContent];
+    });
+    assert.deepEqual(copied, ["The new text", "The new text"]);
   });
 
   await step("suggestions can't be accepted or rejected while viewing", async () => {
