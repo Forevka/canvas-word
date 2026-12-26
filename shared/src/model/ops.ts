@@ -156,6 +156,8 @@ export type Op =
   | { type: "setEndnote"; noteId: string; paras: Paragraph[] | null }
   | { type: "setSdtProps"; id: string; props: SdtProps | null }
   | { type: "setField"; id: string; def: FieldDef | null }
+  | { type: "setSource"; tag: string; source: import("../citations/types").Source | null }
+  | { type: "setCitationSettings"; settings: import("../citations/types").CitationSettings | null }
   | { type: "setTocInstruction"; instruction: string | null }
   | { type: "setBookmark"; name: string; range: BookmarkRange | null }
   | { type: "setDocument"; doc: Document };
@@ -1466,6 +1468,31 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
         inverse: { type: "setField", id: op.id, def: old },
         mapPosition: identity,
         dirtyBlockIds: [], // run/block fieldId markers change via setRuns/insert ops
+      };
+    }
+
+    case "setSource": {
+      const old = doc.sources?.[op.tag] ?? null;
+      const sources = { ...(doc.sources ?? {}) };
+      if (op.source) sources[op.tag] = op.source;
+      else delete sources[op.tag];
+      return {
+        doc: { ...doc, sources },
+        inverse: { type: "setSource", tag: op.tag, source: old },
+        mapPosition: identity,
+        dirtyBlockIds: [], // what citations show follows at layout
+      };
+    }
+
+    case "setCitationSettings": {
+      const next = { ...doc };
+      if (op.settings) next.citationSettings = op.settings;
+      else delete next.citationSettings;
+      return {
+        doc: next,
+        inverse: { type: "setCitationSettings", settings: doc.citationSettings ?? null },
+        mapPosition: identity,
+        dirtyBlockIds: [],
       };
     }
 

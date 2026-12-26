@@ -36,6 +36,8 @@ export * from "./change";
 export * from "./toc";
 export * from "./fields";
 export * from "./fieldEval";
+export * from "./citations";
+export * from "./citations/derive";
 export * from "./replay";
 export * from "./transform";
 

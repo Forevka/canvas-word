@@ -40,6 +40,9 @@ import type { DocPosition } from "./position";
 import type { NamedStyle, Stylesheet } from "./stylesheet";
 import type { TableStyle } from "./tableStyles";
 import { normSdtPath } from "./sdt";
+import { sameSource } from "../citations/sources";
+import { makeTag } from "../citations/tags";
+import { buildInstruction } from "../fieldEval";
 import { freshId } from "../ids";
 
 /** How to reconcile named styles / table styles that collide with the destination.
@@ -115,6 +118,7 @@ interface Ctx {
   fields: ReadonlyMap<string, string>;
   footnotes: ReadonlyMap<string, string>;
   endnotes: ReadonlyMap<string, string>;
+  sources: ReadonlyMap<string, string>;
 }
 
 // ---- id collection (pass A) ------------------------------------------------
@@ -239,6 +243,23 @@ function cloneField(def: FieldDef, newId: string, ctx: Ctx): FieldDef {
       trueRuns: out.spec.trueRuns.map((r) => cloneRun(r, ctx)),
       falseRuns: out.spec.falseRuns.map((r) => cloneRun(r, ctx)),
     };
+  }
+  if (out.spec?.type === "CITATION" && out.spec.items.some((it) => ctx.sources.has(it.tag))) {
+    out.spec = { ...out.spec, items: out.spec.items.map((it) => ({ ...it, tag: remap(ctx.sources, it.tag) })) };
+    out.instruction = buildInstruction(out.spec);
+  }
+  return out;
+}
+
+/** Sources of both, one for each work: the source's tag is kept unless the destination has
+ *  another work under it. */
+function mergeSourceLists(dest: Document["sources"], source: Document["sources"], map: Map<string, string>): NonNullable<Document["sources"]> {
+  const out = { ...(dest ?? {}) };
+  for (const s of Object.values(source ?? {})) {
+    const same = Object.values(dest ?? {}).find((d) => sameSource(d, s));
+    const tag = same?.tag ?? makeTag(s, { has: (t) => t in out }, s.tag);
+    if (tag !== s.tag) map.set(s.tag, tag);
+    if (!same) out[tag] = { ...s, tag };
   }
   return out;
 }
@@ -398,6 +419,9 @@ export interface Reconciled {
   footnotes: NonNullable<Document["footnotes"]>;
   endnotes: NonNullable<Document["endnotes"]>;
   bookmarks: NonNullable<Document["bookmarks"]>;
+  /** What citations refer to, and the source's way to cite where the destination has none. */
+  sources: NonNullable<Document["sources"]>;
+  citationSettings: Document["citationSettings"];
   /** The source's body blocks, cloned through the new id maps (ready to place). */
   sourceBlocks: Block[];
   /** The source's section, cloned through the new id maps (used when it governs a
@@ -450,7 +474,11 @@ export function reconcileSource(dest: Document, source: Document, opts: MergeOpt
   const mergedEndnotes: Record<string, Paragraph[]> = { ...(dest.endnotes ?? {}) };
   mergeKeyed(dest.endnotes, source.endnotes, endnoteIdMap);
 
+  const sourceTagMap = new Map<string, string>();
+  const mergedSources = mergeSourceLists(dest.sources, source.sources, sourceTagMap);
+
   const ctx: Ctx = {
+    sources: sourceTagMap,
     blocks: blockIdMap, styles: styleIdMap, lists: listIdMap, tableStyles: tableStyleIdMap,
     sdts: sdtIdMap, fields: fieldIdMap, footnotes: footnoteIdMap, endnotes: endnoteIdMap,
   };
@@ -491,6 +519,8 @@ export function reconcileSource(dest: Document, source: Document, opts: MergeOpt
     footnotes: mergedFootnotes,
     endnotes: mergedEndnotes,
     bookmarks: mergedBookmarks,
+    sources: mergedSources,
+    citationSettings: dest.citationSettings ?? source.citationSettings,
     sourceBlocks: source.blocks.map((b) => cloneBlock(b, ctx)),
     sourceSection: cloneSection(source.section, ctx),
     idMap: {
@@ -518,6 +548,8 @@ export function foldRegistries(dest: Document, r: Reconciled, section: SectionPr
   if (Object.keys(r.footnotes).length) doc.footnotes = r.footnotes;
   if (Object.keys(r.endnotes).length) doc.endnotes = r.endnotes;
   if (Object.keys(r.sdts).length) doc.sdts = r.sdts;
+  if (Object.keys(r.sources).length) doc.sources = r.sources;
+  if (r.citationSettings) doc.citationSettings = r.citationSettings;
   if (Object.keys(r.bookmarks).length) doc.bookmarks = r.bookmarks;
   if (Object.keys(r.fields).length) doc.fields = r.fields;
   // Document-level scalars: destination wins.

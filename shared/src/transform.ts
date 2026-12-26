@@ -292,12 +292,15 @@ function slotOf(op: Op): string | null {
     case "setSdtProps":
     case "setField":
       return op.id;
+    case "setSource":
+      return op.tag;
     case "setBookmark":
       return op.name;
     case "setStylesheet":
     case "setTableStyleSheet":
     case "setSectionProps":
     case "setTocInstruction":
+    case "setCitationSettings":
     case "setDocument":
       return "";
     default:

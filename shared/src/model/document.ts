@@ -964,7 +964,11 @@ export type FieldSpec =
   /** A cross-reference to a bookmark: REF shows the bookmarked text, PAGEREF its
    *  page number. `bookmark` is the target name (also a `#`-anchor link target). */
   | { type: "REF"; bookmark: string }
-  | { type: "PAGEREF"; bookmark: string };
+  | { type: "PAGEREF"; bookmark: string }
+  /** A citation of sources of the document. What it shows is worked out from all of them
+   *  (citations/derive.ts); the text of its runs is only what it last said. `lcid` is Word's
+   *  number of the language. */
+  | { type: "CITATION"; items: import("../citations/types").CitationItem[]; lcid?: string };
 
 /** A generic OOXML field tracked in the model: its verbatim instruction plus a
  *  classification. CUSTOM (host-resolvable) fields and the BUILT-IN fields the
@@ -1183,6 +1187,10 @@ export interface Document {
    *  region as a real complex field; the editor refreshes it via `resolveField`.
    *  Absent when the document has no custom fields. */
   fields?: Record<string, FieldDef>;
+  /** The sources that citations refer to, by tag. */
+  sources?: Record<string, import("../citations/types").Source>;
+  /** How they are cited. Absent = the default style. */
+  citationSettings?: import("../citations/types").CitationSettings;
   /** Default tab interval in px (OOXML settings.xml w:defaultTabStop, twips→px).
    *  A `\t` running past the last explicit tab stop advances to the next multiple
    *  of this. Absent = the engine's Word-matching default (0.5in = 48px). */
