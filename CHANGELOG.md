@@ -113,6 +113,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   `crossReference()` with `"number"` and `"position"`.
 
 - **Version history** is under File too, and hosts can open it with `showHistory()`.
+- Server: **`minProtocol`** (`MIN_PROTOCOL`) closes tabs that still have an old editor, with a message to reload. Leave it at
+  1 until all of your editors are updated ([DEPLOY.md](docs/DEPLOY.md#closing-tabs-with-an-old-editor)).
 
 ### Changed
 - The toolbar has a **References** tab (table of contents and notes, which were under Insert) and a **Review** tab.
@@ -199,6 +201,10 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   was gone for everybody, and so was one's own text after rejecting a suggested column. Now only what was changed changes, and
   two people can change the same table at once. A row and a column added at the same time no longer leave a cell missing, and
   a row, column or block that two people deleted and both put back is there once. Update the editor and the server together.
+- **A page moved in "Organize Pages" keeps what others type on it.** Before, the page went to its new place as it was for the
+  person who moved it, and undoing the move brought back the old text, too. When two people moved the same page, it was there
+  twice. Comments and bookmarks on it now stay on it, and a suggested move is accepted or rejected as a whole. `moveBlock` of
+  the `DocumentEditor` does the same.
 - **The settings of a table row stay**: its height, "Repeat as header row" and "Keep row together". Before, typing a letter
   into the row took them away, and so did shading, borders, merging, a picture in a cell, and adding or deleting a column.
 - **Fields in headers and footers are kept.** Opening and saving a Word file turned all but page numbers into plain text: chapter
@@ -327,6 +333,12 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   of more than 268 million pixels is left out, and can't be inserted. A PDF has an empty frame for a PNG whose data unpacks to more
   than its pixels, or can't be read: with one the export ran out of memory or never ended. Very many line breaks in a paragraph,
   or empty sections, no longer stop a file from opening.
+- The server stops within seconds of storing the last edit. It waited for browser connections that were never used, and up to 30
+  seconds for a sleeping tab, so it could be killed instead. A request that is still running, such as a long PDF, gets 20 seconds.
+- The server answers 400 to an edit, comment or suggestion that can never be stored: Postgres refuses its content, or our own
+  code fails on it each time. It said 500, as when the database is away, so an editor sent it again and again, and nothing
+  written after it was saved. One for a document that was just deleted gets 404. What was stored already is confirmed when it
+  is sent again, also if the sender may only read by now.
 
 ## [0.13.0] — 2026-12-25
 

@@ -79,8 +79,8 @@ export function pageLayoutChanges(doc: Document, op: Op): { change: StructuralCh
   });
 }
 
-/** Whether it changes sections, page setup or breaks. */
-export const isPageLayout = (s: Suggestion): boolean => !!s.structural && changeOf(s.structural) !== null;
+/** Whether it changes sections, page setup or breaks, or moves a page. */
+export const isPageLayout = (s: Suggestion): boolean => !!s.structural && (("moved" in s.structural.op && !!s.structural.op.moved) || changeOf(s.structural) !== null);
 
 /** The paragraph that has the end of the one that a record is about: of those that had it, the
  *  last in the document. */

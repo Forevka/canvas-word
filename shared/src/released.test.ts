@@ -37,9 +37,10 @@ const LATER: Record<Exclude<Op["type"], keyof Version1>, number> = { setWordGoal
  *  anything about the document: a version that doesn't know the field carries the operation out
  *  without it, and gets something else. */
 type NewFields = { [T in keyof Version1]: Exclude<keyof Extract<Op, { type: T }>, "type" | Version1[T][number] | NotForTheDocument> }[keyof Version1];
-/** Carrying the operation out doesn't need these. `change` tells the server how to fit it to
- *  others, `suggestion` is for the review layer. */
-type NotForTheDocument = "change" | "suggestion";
+/** Carrying the operation out doesn't need these. `suggestion` is for the review layer, the others
+ *  tell the server how to fit it to others. (With `moved`, comments and bookmarks stay on the block,
+ *  too. In a version that doesn't know it, they go to the next one until it loads the document again.) */
+type NotForTheDocument = "change" | "moved" | "index" | "suggestion";
 const noNewFields: [NewFields] extends [never] ? true : NewFields = true;
 
 /** What a document can hold since version 1, by where it is, and what an older version makes

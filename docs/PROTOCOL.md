@@ -28,6 +28,22 @@ it, so a version that doesn't know the field gets the same document. Without it,
 rows count as new, and the later of two replaces the earlier. When two people merge or divide
 cells at the same time, the later one's cells stay, with the text of both.
 
+Known limits: when two people merge the same cells and both undo it at once, a word can be there
+twice, or stay though it was undone. Pasting over a cell replaces what somebody types in it at that
+moment. Deleting a column beside a cell that is merged over several rows can take the wrong cell,
+and a row added inside a merged area gets too wide: that is how these operations were released.
+Column widths can depend on who was first when two people change columns at once.
+
+A block is moved with a `removeBlock` and an `insertBlock` that both say `moved`. What others do
+in the block meanwhile is worked into the one that is put in again, and comments and bookmarks
+stay on it. If two people move the same block, it goes where the later one puts it; if one of them
+deletes it, it is gone. A paragraph that somebody joins with another one meanwhile is not moved,
+nor is a block that somebody puts between the moved ones at that moment.
+`index` in a `removeBlock` or `splitParagraph` is the place of that block, for finding the right
+place of others that are moved or inserted at the same time. A version that doesn't know these
+fields gets the same blocks, but its bookmarks on a moved block go to the next one until it loads
+the document again.
+
 Comments and suggestions are a separate layer with its own list of operations. Each says
 which version its positions refer to (`dependsOnSeq`). If that is an old one, the server moves
 them to a newer one before it stores the operation, or refuses it with 409 if their text is gone.
@@ -109,11 +125,12 @@ a client that sends none is taken to speak version 1.
 
 | Version | New in it |
 | --- | --- |
-| 2 | The operations `setWordGoal`, `setTocList`, `setWatermark`, `setSource` and `setCitationSettings`. A `setBookmark` is rewritten for edits that came first, as positions are; when a paragraph is split as somebody gives it a section break, that stays with the second half only. The runs of a `setRuns` can be longer or shorter than its `range`, as when a note's number goes from 9 to 10, and positions after them move along. Operations that carry rows of a table are rewritten with what others did in it. An `insertText` or `insertRuns` can name the suggested insertion that its text is part of (`suggestion`), and a suggestion can have `parts` and `exact` ([REVIEW.md](REVIEW.md#51-anchor-rebasing--mirror-rebasebookmarks)): text typed beside or within a suggestion is no longer part of it. An older client makes the same document of it; until it is reloaded, accepting or rejecting there takes that text along. |
+| 2 | The operations `setWordGoal`, `setTocList`, `setWatermark`, `setSource` and `setCitationSettings`. A `setBookmark` is rewritten for edits that came first, as positions are; when a paragraph is split as somebody gives it a section break, that stays with the second half only. The runs of a `setRuns` can be longer or shorter than its `range`, as when a note's number goes from 9 to 10, and positions after them move along. Operations that carry rows of a table, or move a block, are rewritten with what others did in it. An `insertText` or `insertRuns` can name the suggested insertion that its text is part of (`suggestion`), and a suggestion can have `parts` and `exact` ([REVIEW.md](REVIEW.md#51-anchor-rebasing--mirror-rebasebookmarks)): text typed beside or within a suggestion is no longer part of it. An older client makes the same document of it; until it is reloaded, accepting or rejecting there takes that text along. |
 
 - **Servers support older clients.** People keep a tab open for days, and embedders update
   the editor when it suits them. A server refuses a client only below its
-  `MIN_PROTOCOL_VERSION`, with close code 4426.
+  `MIN_PROTOCOL_VERSION`, or the [`minProtocol`](DEPLOY.md#closing-tabs-with-an-old-editor) that
+  its host has set, with close code 4426.
 - **A new version is needed** for a change that an older peer would get wrong: a new
   operation type, a different meaning for a field, a different result from rewriting
   operations. A new optional field or message that can be ignored needs none.
