@@ -1746,6 +1746,8 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
 
     case "removeTableColumn": {
       const { where, bi, block } = mustTable(doc, op.tableId);
+      // As with rows: two people can each delete one of the last two.
+      if (gridColumnCount(block) === 1) throw new Error("removeTableColumn: a table needs a column");
       const snapshot: Extract<Op, { type: "setTableStructure" }> = { type: "setTableStructure", tableId: op.tableId, rows: block.rows };
       if (block.colFractions) snapshot.colFractions = block.colFractions;
       const oldFractions = effectiveFractions(block);

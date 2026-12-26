@@ -4,8 +4,9 @@
 import type { CharStyle, Document } from "./model/document";
 import { applyOp, containerBlocks, neighbours, normalizeRuns, sliceRuns, tableById, type Op, type TableChange } from "./model/ops";
 import { rowChange, tableChange } from "./model/tableChange";
-import { blockById, textOfRuns } from "./model/text";
+import { blockById, blockExists, textOfRuns } from "./model/text";
 import { applyOps } from "./replay";
+import { besides, lineOpFor } from "./transformTables";
 
 /** Fill in what an op leaves to its context, so it can be transformed later without
  *  the document. `doc` is the document the op is about to be applied to. */
@@ -56,17 +57,43 @@ function placeBlock(doc: Document, op: InsertBlock): InsertBlock {
   return { ...rest, index, ...neighbours(blocks, index) };
 }
 
+/** Whether `op` can put in what others put in too. */
+export const putsBack = (op: Op): boolean => op.type === "insertBlock" || op.type === "insertTableRow" || op.type === "insertTableColumn" || (op.type === "splitParagraph" && op.newStyle !== undefined);
+
 /** `ops`, moved past others and about to be applied to `doc`, with new blocks between the
  *  same neighbours as before. Transforming can't see to that: a split or merge doesn't say
  *  how far up it is. */
 export function placeBlocks(doc: Document, ops: Op[]): Op[] {
   const named = (op: Op): op is InsertBlock => op.type === "insertBlock" && (op.after !== undefined || op.before !== undefined);
-  if (!ops.some(named)) return ops;
-  return ops.map((op) => {
-    const placed = named(op) ? placeBlock(doc, op) : op;
-    doc = applyOps(doc, [placed]);
+  if (!ops.some((op) => named(op) || putsBack(op))) return ops;
+  const gone = new Set<string>();
+  return ops.flatMap((op) => {
+    // Somebody deleted what is being moved, or joined it with another.
+    if (op.type === "removeBlock" && op.moved && !blockExists(doc, op.blockId)) gone.add(op.blockId);
+    if (op.type === "insertBlock" && op.moved && gone.has(op.block.id)) return [];
+    const placed = onlyOnce(doc, named(op) ? placeBlock(doc, op) : op);
+    doc = applyOps(doc, placed);
     return placed;
   });
+}
+
+/** `op`, unless what it puts in is there already: two people can each undo that they deleted it,
+ *  or one of them that it was joined with another. */
+export function onlyOnce(doc: Document, op: Op): Op[] {
+  if (op.type === "splitParagraph") return op.newStyle && blockExists(doc, op.newBlockId) ? [] : [op];
+  if (op.type === "insertBlock") {
+    if (!blockExists(doc, op.block.id)) return [op];
+    const there = blockById(doc, op.block.id);
+    if (!there || textOfRuns(there.runs) !== "" || op.block.kind !== "paragraph" || textOfRuns(op.block.runs) === "") return [];
+    return [{ type: "insertRuns", at: { blockId: there.id, offset: 0 }, runs: op.block.runs }]; // it was emptied
+  }
+  if (op.type !== "insertTableRow" && op.type !== "insertTableColumn") return [op];
+  const table = tableById(doc, op.tableId);
+  if (!table) return [op];
+  const ids = new Set(table.rows.flatMap((r) => r.cells.map((c) => c.id)));
+  const cells = op.type === "insertTableRow" ? op.row.cells : op.cells;
+  if (cells.length > 0 && cells.every((c) => ids.has(c.id))) return [];
+  return [lineOpFor(table, besides(op, table.rows) as typeof op)]; // as wide as the table is by now
 }
 
 /** A restyle with only the stretch that it changes: whoever styles another part of the

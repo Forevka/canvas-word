@@ -7,7 +7,7 @@
 // get the text of both.
 
 import type { Block, Document, Paragraph, TableBlock, TableCell, TableRow } from "./model/document";
-import { applyOp, effectiveFractions, type CellPatch, type Op, type TableChange } from "./model/ops";
+import { applyOp, effectiveFractions, gridColumnCount, type CellPatch, type Op, type TableChange } from "./model/ops";
 import { joinOf, missingCell, rowChange, tableChange } from "./model/tableChange";
 import { buildTableGrid, type TableGrid } from "./model/tableGrid";
 import { emptyLike, linesOf, withLine, withoutLine, type Axis, type Line } from "./model/tableLines";
@@ -50,7 +50,7 @@ function editedRows(tableId: string, { rows, colFractions }: Rows, ops: readonly
 
 /** `op` without what it would put back into a table that has it: it had been deleted, but
  *  somebody else had merged its cell into another one, which has its text. */
-function besides(op: Op, rows: readonly TableRow[]): Op {
+export function besides(op: Op, rows: readonly TableRow[]): Op {
   if (op.type !== "insertTableRow" && op.type !== "insertTableColumn") return op;
   const there = new Set(rows.flatMap((r) => r.cells.flatMap((c) => [c.id, ...c.blocks.map((b) => b.id)])));
   const own = op.type === "insertTableRow" ? op.row.cells : op.cells;
@@ -445,7 +445,7 @@ function workedIn(a: Op, b: Op, side: Side): Op[] | null {
     return past.length === 1 && past[0] === a ? null : past;
   }
   if (a.type === "setTableStructure") {
-    if (b.type === "removeBlock" && b.blockId === a.tableId) return b.moved ? [a] : [];
+    if (b.type === "removeBlock" && b.blockId === a.tableId) return [a]; // it can come back
     const by = pastStructure(b, a, otherSide(side));
     const now = by.reduce<Rows>((rows, op) => {
       const fits = isLineOp(op) && op.tableId === a.tableId ? lineOpFor({ ...rows, id: a.tableId }, besides(op, rows.rows) as LineOp) : op;
@@ -469,6 +469,8 @@ function workedIn(a: Op, b: Op, side: Side): Op[] | null {
     if (tableOf(b) !== null && tableOf(b) !== a.tableId) return null;
     let by: Op[] = [b];
     if (a.type === "insertTableRow" && "rowIndex" in b) return null;
+    // Nothing is left of the row as it was here. It can be a row with other columns by now.
+    if (a.type === "setTableRow" && b.type === "removeTableColumn" && gridColumnCount({ rows: [a.row] } as TableBlock) === 1) return [];
     if (b.type === "insertTableColumn") by = [{ ...b, cells: a.type === "setTableRow" ? b.cells.slice(a.rowIndex, a.rowIndex + 1) : [missingCell(a.row, b.colIndex, b.cells)] }];
     else if (a.type === "setTableRow") by = forRow(by, a.rowIndex);
     const row = editedRows(a.tableId, { rows: [a.row] }, by).rows[0]!;

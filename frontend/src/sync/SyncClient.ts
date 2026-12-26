@@ -592,9 +592,9 @@ export class SyncClient {
     const [inflight, pastInflight] = transformBoth(this.inflight?.ops ?? [], change.ops, "right");
     const [buffer, via] = transformBoth(this.buffer, pastInflight, "right");
     this.confirmed = applyOps(this.confirmed, change.ops);
-    const placed = placeBlocks(this.confirmed, [...inflight, ...buffer]);
-    if (this.inflight) this.inflight.ops = placed.slice(0, inflight.length);
-    this.buffer = placed.slice(inflight.length);
+    const sent = placeBlocks(this.confirmed, inflight);
+    if (this.inflight) this.inflight.ops = sent;
+    this.buffer = placeBlocks(applyOps(this.confirmed, sent), buffer);
     for (const o of this.outboundReview.values()) {
       if (o.after === "inflight") this.moveAnchors(o, pastInflight);
       else if (o.after === "buffer") this.moveAnchors(o, via);

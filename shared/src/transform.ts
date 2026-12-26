@@ -31,6 +31,7 @@ import { applyOp, insertedBy, pastRange, sliceRuns, type MapPosition, type Merge
 import type { DocPosition } from "./model/position";
 import { restyleSheet } from "./model/styleOps";
 import { isHiddenBookmark } from "./captions";
+import { noteOf } from "./model/marks";
 import { textOfRuns } from "./model/text";
 import { edited, transformTables } from "./transformTables";
 
@@ -122,8 +123,9 @@ function transformSetRuns(a: OpOf<"setRuns">, b: Op, side: Side): Op[] {
     if (ins.at.blockId !== a.blockId) return [a];
     const o = ins.at.offset;
     // Text that brings no style takes that of what is before it, or at the start what is after it. Not
-    // of a range that gets another text: what is typed behind the number of a note isn't part of it.
-    const follows = b.type === "insertText" && !b.style && start < end && lengthOf(a.runs) === end - start && (o === end || (o === 0 && start === 0));
+    // of a range that gets another text, or that has the number of a note there.
+    const edge = o === end ? a.runs.at(-1) : o === 0 && start === 0 ? a.runs[0] : undefined;
+    const follows = b.type === "insertText" && !b.style && start < end && lengthOf(a.runs) === end - start && edge !== undefined && !noteOf(edge.style);
     if (whole || (start < o && o < end) || follows) {
       const runs = editRuns(a.runs, (blockId) => ({ ...(b as OpOf<"insertRuns">), at: { blockId, offset: within(o) } }))[0]!;
       return [{ ...a, runs, ...(whole ? {} : { range: { start, end: end + ins.length } }) }];

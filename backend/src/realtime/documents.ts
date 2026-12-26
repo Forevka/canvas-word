@@ -3,7 +3,7 @@
 // order the store gave them.
 import { randomUUID } from "node:crypto";
 import type { WebSocket } from "ws";
-import { blockExists, canCite, definitionOps, isPossibleOp, locateParagraph, mappersOf, mapReviewOpAnchors, placeBlocks, transformOps, type Change, type Document, type ReviewOpEnvelope } from "@cw/shared";
+import { blockExists, canCite, definitionOps, isPossibleOp, locateParagraph, mappersOf, mapReviewOpAnchors, placeBlocks, putsBack, transformOps, type Change, type Document, type ReviewOpEnvelope } from "@cw/shared";
 import { allows, type Principal } from "../auth/access";
 import { authoriseChange, authoriseReviewOp, DeletedError, ForbiddenError, mediaIdsIn } from "../auth/authorship";
 import type { ChangeStore } from "../store/ChangeStore";
@@ -116,10 +116,11 @@ export class Documents {
     });
   }
 
-  /** The change on top of the newest version, if it has new blocks and others have changed the
-   *  document meanwhile. Only the document tells at which index their neighbours are now. */
+  /** The change on top of the newest version, if it puts something in and others have changed the
+   *  document meanwhile. Only the document tells at which index the neighbours of a block are now,
+   *  and whether somebody else has put the same back. */
   private async placed(store: ChangeStore, docId: string, change: Change): Promise<Change> {
-    if (!change.ops.some((op) => op.type === "insertBlock")) return change;
+    if (!change.ops.some(putsBack)) return change;
     if (change.baseVersion >= ((await store.getHead(docId)) ?? 0)) return change;
     const now = await loadDocument(store, docId);
     if (!now) return change;
