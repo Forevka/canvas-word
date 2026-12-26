@@ -139,11 +139,18 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Letters are as far apart as in Word.** Word kerns text only where the file asks for it (`w:kern`, "Kerning at/above" in the
   font dialog), and draws no ligatures. Here every text was kerned, so pairs such as "AV" and "To" were closer together, lines up to 6 pt
   narrower than in Word, and some ended at another word. Now `kerningMinPx` decides, in the editor, in PDFs and on a server alike.
+  Where text is kerned, that goes on across a space (". A", " T" and " W" in Arial and Times New Roman), which lines didn't count on.
+  New documents have it on, like those of Word, in the editor, `blankDocument()` and the builder's default styles; with a `stylesheet` of
+  your own, set `kerningMinPx: 1.33` in its default style for it. Text that isn't kerned says so in the `.docx` where its styles are.
   Custom fonts in WOFF files keep their kerning. A `.docx` made here now names its document defaults, though they are empty: without them
   a new Word used its own, kerned the text, and ended some lines at another word than here.
 - **A line no longer ends at a space beside a non-breaking space**, as in Word, before it or after.
 - **Several spaces in a row, and those at the start of a paragraph, take their room**, as in Word. They were drawn as one space
   and none. At the end of a line spaces still take no room.
+- **The caret follows a space or a tab that you type at the end of a line.** It stood still until the next letter came, as if nothing had been typed.
+  As in Word it goes on into the margin when the line is full or aligned to the right. The End key, a click behind the text and
+  a selection reach the last of these spaces, and formatting marks show them. In an empty paragraph that is centred or aligned to the right, the caret
+  stands where the text will begin, and not on the left. A line of the layout tree has these places in `trail`.
 - **Justified text reaches the right edge.** Its lines ended one gap short of it, since the space at the end of the line was given its part
   of the room. And as in Word, a line of justified text gets one more word when its spaces need to give no more than a quarter of their
   width for it, and less than half of what they would gain without it. Only in files of Word 2013 and later (compatibility mode 15).
@@ -161,7 +168,17 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   AutoFit; it was as wide as the text here, and saving gave it fixed columns, in which Word could cut off a picture. A line that a cell lacks
   though the table has one there stays away after saving. In files of Word 2010 and before (compatibility mode below 15), and in those that name no mode, a table's indent
   is that of its text, so its edge lies further left by the margin of the first cell, and it is written so as well.
+  A column with AutoFit is never narrower than its longest word, unless the longest words don't fit on the page together: then each column gives up
+  the same part. Words were cut into letters there. Cells with widths in percent make the table as wide as one of them needs for
+  its share, where they always filled the page, and the columns without a width share what is left. Text of several formats no longer
+  wraps in a column that is exactly as wide.
   `preferredWidth` can be more than 100 %, and in percent it also counts with AutoFit to Window, which sets it back when chosen in the menu.
+- **Equations have the same size here and in Word.** What was written to a `.docx` didn't say how large an equation is, or said it where Word doesn't
+  look: one that you make here has 16.5 pt and had that of the text in Word, also after you had resized it. From a file it is read
+  where Word looks, and without a size an equation is as large as the text of its paragraph; it always had 16.5 pt. Those in a file saved by an earlier
+  version are now as large here as they were in Word all the time, but one that was resized keeps its size.
+- **A page number in a list of figures, or a date, keeps its look when Word updates it.** It took that of the default style. Lines with
+  fields in text smaller than usual, as in tables of contents, were also higher in Word than here.
 - **An empty paragraph that ends a section stays on the page before it when that is full**, as in Word. It made an empty page.
 - **The space between two paragraphs is the larger of the space after the first and the space before the second**, as in
   Word. Up to now it was both together, so pages can hold more than before. In a `.docx` with "Don't use HTML paragraph
@@ -225,7 +242,6 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - Nothing is lost beside a formula any more. Of a paragraph with a display formula only the first formula was read; its text, the number of the formula, its bookmarks and other formulas were gone, without a warning. As in Word, the formula has a line of its own where nothing else is on that line, and is in the text elsewhere. Numbers after `#` in an equation array, and the places where equations are aligned, are kept.
 - Text is read wherever it stands in a Word file: in table rows and cells with a content control around them (a control around a cell is kept, inside of it), in custom XML, in text that was moved or has a direction of its own, behind phonetic guides, in tables in text boxes and in MACROBUTTON fields. All of it was lost silently. Where text still can't be shown, a warning says so: in cells that are merged with the one above, in WordArt, in old equation fields and in fields without an end.
 - Saving a Word file warns when somebody's own text stands inside a reference list of Zotero, Mendeley, EndNote or a similar program, which replaces it when it next refreshes the list.
-- Tables of contents and lines with fields in text smaller than the document's usual size are as tall in Word as on the page here. Word made them taller.
 - A paragraph that makes room for a footnote no longer leaves a single line of itself at the top of the next page.
 - Page numbers in headers and footers have the size and the font of the text around them in Word.
 - A turned picture or shape in line with the text has room for its corners, as in Word. In saved files Word no longer cuts them off.

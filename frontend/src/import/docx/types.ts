@@ -245,8 +245,6 @@ export type IRInline =
       roots: MathRow[];
       /** m:oMathParaPr/m:jc. */
       align?: "left" | "center" | "right";
-      /** Of the size of the paragraph mark, relative to the base size of display equations. */
-      scale?: number;
       props?: IRRunProps;
       sdtPath?: string[];
       fieldId?: string;

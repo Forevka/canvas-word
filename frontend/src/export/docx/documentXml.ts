@@ -42,13 +42,18 @@ import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
 import { borderEdgeXml, hexColor as hex } from "./mappings";
 import { MediaManager } from "./mediaPack";
 import { REL, RelManager } from "./relationships";
-import { objectParagraphXml, objectSpacingXml, paraBordersXml, paraCoreXml, runPropsXml as rPrXml, shdClearXml, shdFillXml } from "./styleProps";
+import { objectParagraphXml, objectSpacingXml, paraBordersXml, paraCoreXml, runPropsXml, shdClearXml, shdFillXml } from "./styleProps";
 import { CARRIED_OBJECT, carriedXml, objectXml, type PartWriter } from "./carry";
 import { orderChildren, PPR_ORDER, SECTPR_ORDER, TBLPR_ORDER, TCPR_ORDER } from "./schemaOrder";
 import { getBlockType } from "../../blockRegistry";
 import { columnWidths, DEFAULT_CELL_MARGIN, sizeAsRead } from "../../import/docx/tableWidth";
 import { el, escapeText, textEl, WML_NS, XML_DECL } from "./xmlWrite";
 import { mathmlToOmml } from "../../mathml/toOmml";
+
+/** A run says all of its look, also that it isn't kerned where the styles are. */
+const rPrXml = (s: CharStyle, ctx: Pick<PartCtx, "kerned">): string =>
+  runPropsXml(ctx.kerned && s.kerningMinPx === undefined ? { ...s, kerningMinPx: 0 } : s);
+
 export interface ExportBookmarkMark {
   id: number;
   name?: string;
@@ -73,6 +78,8 @@ export interface PartCtx {
   /** The compatibility mode. Before 15 a table's indent is where its text begins, and not its
    *  edge. `said`: the document says so, and isn't only read as such because it says nothing. */
   mode: { value: number; said: boolean };
+  /** The styles have text kerned (stylesKern). */
+  kerned: boolean;
   /** What a paragraph begins with. */
   lead?: { blockId: string; xml: string };
   rels: RelManager;
@@ -193,7 +200,7 @@ function singleRun(run: Run, ctx: PartCtx): string {
   // hyperlinked equation keeps its w:hyperlink wrapper (the importer reads math
   // under w:hyperlink) so the link survives a round-trip.
   if (s.equation) {
-    const oMath = mathmlToOmml({ root: s.equation.root, display: false });
+    const oMath = mathmlToOmml({ root: s.equation.root, display: false }, equationLook(s.fontSizePx));
     if (s.link) {
       if (s.link.startsWith("#")) return el("w:hyperlink", { "w:anchor": s.link.slice(1) }, oMath);
       const id = ctx.rels.add(REL.hyperlink, s.link, true);
@@ -201,7 +208,7 @@ function singleRun(run: Run, ctx: PartCtx): string {
     }
     return oMath;
   }
-  const rPr = rPrXml(s);
+  const rPr = rPrXml(s, ctx);
   if (s.symbol) {
     // Symbol-font glyph: re-emit w:sym (font + hex code point) instead of w:t, so
     // it round-trips as a real Word symbol rather than a stray Private-Use char.
@@ -284,16 +291,15 @@ function fieldRunsXml(runs: Run[], ctx: PartCtx): string {
       const empty = !def.spec && seg.length === 1 && seg[0]!.text === " " && !!seg[0]!.style.hidden; // see closeKept
       const isToken = empty || def.spec?.type === "PAGE" || def.spec?.type === "NUMPAGES" || (!!ctx.fieldTokens && seg.some((r) => PAGE_TOKEN_TEST.test(r.text)));
       const foreign = !isToken && isForeignField(def);
-      const result = seg.map((r) => (foreign ? singleRun(r, ctx) : el("w:r", undefined, rPrXml(r.style) + (isToken ? "" : runContent(r.text))))).join("");
+      const result = seg.map((r) => (foreign ? singleRun(r, ctx) : el("w:r", undefined, rPrXml(r.style, ctx) + (isToken ? "" : runContent(r.text))))).join("");
       // An older version of the editor, asked to update a field, leaves out what it shows.
       const { spec } = def;
       let instruction = spec?.type === "REF" && spec.show && !/\\[nrwp]\b/i.test(def.instruction) ? buildInstruction(spec) : def.instruction;
       // Updating, Word takes the size and the colour along from the caption or heading, whose
       // runs have them here. With this switch it goes by the first letter of the instruction.
       if ((spec?.type === "REF" || (spec?.type === "STYLEREF" && !spec.number)) && !instruction.includes("\\*")) instruction = `${instruction.trimEnd()} \\* CHARFORMAT `;
-      const own = /\\\*\s*CHARFORMAT\b/i.test(instruction) ? rPrXml(seg[0]!.style) : "";
-      const begin = isForeignField(def) ? beginXml(def) : fldRun("begin") + (ctx.fieldTokens && !spec ? nestedXml(instruction) : instrXml(instruction, own)) + fldRun("separate");
-      out += marksLike(rPrXml(seg[0]!.style), begin + result + fldRun("end"));
+      const begin = isForeignField(def) ? beginXml(def) : fldRun("begin") + (ctx.fieldTokens && !spec ? nestedXml(instruction) : instrXml(instruction)) + fldRun("separate");
+      out += marksLike(rPrXml(seg[0]!.style, ctx), begin + result + fldRun("end"));
       i = j;
     } else {
       out += singleRun(runs[i]!, ctx);
@@ -314,7 +320,7 @@ function wordControl(kind: "w:citation" | "w:bibliography", content: string, ctx
 
 /** A citation as Word has it: a field in a control, with what it says now as its result. */
 function citationXml(def: FieldDef, spec: Extract<FieldSpec, { type: "CITATION" }>, kept: Run[], ctx: PartCtx): string {
-  const result = kept.map((r) => el("w:r", undefined, rPrXml(r.style) + runContent(r.text))).join("");
+  const result = kept.map((r) => el("w:r", undefined, rPrXml(r.style, ctx) + runContent(r.text))).join("");
   const cited = itemsOf(spec);
   // What a file said is kept for as long as it cites the same.
   const was = parseFieldSpec(parseFieldInstruction(def.instruction), kept[0]!.style);
@@ -324,7 +330,7 @@ function citationXml(def: FieldDef, spec: Extract<FieldSpec, { type: "CITATION" 
   const mla = ctx.citing.derived.style === "mla";
   const items = cited.map((it) => (it.suppressAuthor ? { ...it, suppressTitle: !mla || !!it.locator } : it));
   const instruction = same ? def.instruction : buildInstruction({ ...spec, items });
-  return wordControl("w:citation", marksLike(rPrXml(kept[0]!.style), fldRun("begin") + instrRun(instruction) + fldRun("separate") + result + fldRun("end")), ctx);
+  return wordControl("w:citation", marksLike(rPrXml(kept[0]!.style, ctx), fldRun("begin") + instrRun(instruction) + fldRun("separate") + result + fldRun("end")), ctx);
 }
 
 /** The list of sources, likewise. */
@@ -332,7 +338,7 @@ function bibliographyXml(block: CustomBlock, ctx: PartCtx): string {
   const { doc, derived } = ctx.citing;
   const paragraphs = bibliographyParagraphs(doc, block, derived);
   const entries = paragraphs.map((p) => paragraphXml(p, ctx));
-  const like = (p: Paragraph | undefined, xml: string): string => marksLike(p?.runs[0] ? rPrXml(p.runs[0].style) : "", xml);
+  const like = (p: Paragraph | undefined, xml: string): string => marksLike(p?.runs[0] ? rPrXml(p.runs[0].style, ctx) : "", xml);
   const lcid = derived.language?.startsWith("uk") ? " \\l 1058 " : "";
   entries[0] = injectAfterPPr(entries[0]!, like(paragraphs[0], fldRun("begin") + instrRun(` BIBLIOGRAPHY ${lcid}`) + fldRun("separate")));
   entries.push(injectBeforePClose(entries.pop()!, like(paragraphs.at(-1), fldRun("end"))));
@@ -472,7 +478,7 @@ function pPrXml(style: ParaStyle, ctx: PartCtx, markRun?: CharStyle, breakOnly =
   c.push(...paraCoreXml(style).filter((x) => !(indent && x.startsWith("<w:ind ")) && !(spread && x.startsWith("<w:jc "))), ...(indent ? [indent] : []), ...(spread ? [spread] : []));
 
   // The paragraph mark's run props size empty lines on re-import.
-  if (markRun) c.push(rPrXml(markRun));
+  if (markRun) c.push(rPrXml(markRun, ctx));
 
   c.push(...carriedXml(style.carried, "pPr").filter((x) => !markRun || !x.startsWith("<w:rPr")));
 
@@ -500,7 +506,7 @@ function paragraphXml(p: Paragraph, ctx: PartCtx): string {
   const markRun = (isEmpty || (isHiddenParagraph(p) && !p.style.markShown)) && p.runs[0] ? p.runs[0].style : undefined;
   const breakOnly = isEmpty && isPageBreakOnly(p);
   const pPr = pPrXml(p.style, ctx, markRun, breakOnly) + (breakOnly ? PAGE_BREAK : "") + (ctx.lead?.blockId === p.id ? ctx.lead.xml : "") + (p.style.columnBreakBefore ? COLUMN_BREAK : "");
-  const runs = withEdges(isEmpty ? [] : p.runs, ctx.edges?.get(p));
+  const runs = withEdges(isEmpty ? [] : p.runs, ctx.edges?.get(p), ctx);
   const marks = ctx.bookmarksByBlock.get(p.id);
   const pAttrs = paraIdAttrs(p, ctx);
 
@@ -936,6 +942,12 @@ function customBlockXml(block: CustomBlock, ctx: PartCtx): string {
   return el("w:p"); // placeholder so surrounding block indices/anchoring stay sane
 }
 
+/** The size of an equation's letters: without one, Word takes that of the paragraph's style. */
+function equationLook(px: number): string {
+  const size = { "w:val": pxToHalfPoints(px) };
+  return el("w:rPr", undefined, el("w:rFonts", { "w:ascii": "Cambria Math", "w:hAnsi": "Cambria Math" }) + el("w:sz", size) + el("w:szCs", size));
+}
+
 /** Display equation -> a block-level `m:oMathPara` (Word's block math is a sibling
  *  of w:p in the body, not wrapped in one), carrying the equation's alignment in
  *  `m:oMathParaPr/m:jc`. The inner content is always the `m:oMath` (display form),
@@ -950,21 +962,11 @@ function customBlockXml(block: CustomBlock, ctx: PartCtx): string {
  *  here; threading it keeps the dispatch symmetric and ready for any future need. */
 function equationParagraphXml(block: EquationBlock, ctx: PartCtx): string {
   void ctx; // see above: OMML body needs no part context; kept for dispatch parity
-  const oMath = mathmlToOmml({ ...block.equation, display: false }); // inner m:oMath only
+  const oMath = mathmlToOmml({ ...block.equation, display: false }, equationLook(EQUATION_DISPLAY_PX * (block.scale ?? 1))); // inner m:oMath only
   const jc = block.align === "left" ? "left" : block.align === "right" ? "right" : "center";
   const pr = el("m:oMathParaPr", undefined, el("m:jc", { "m:val": jc }));
   const mathPara = el("m:oMathPara", undefined, pr + oMath);
-  // A non-default drag-resize scale rides on the equation paragraph's run font size
-  // (the math zone sizes with it), so it round-trips as a plain w:pPr/w:rPr/w:sz —
-  // schema-valid and read back by the importer (documentParser.walkBlocks). Scale 1
-  // stays absent.
-  const scale = block.scale ?? 1;
-  let mark = "";
-  if (scale !== 1) {
-    const sz = pxToHalfPoints(EQUATION_DISPLAY_PX * scale);
-    mark = el("w:rPr", undefined, el("w:sz", { "w:val": sz }) + el("w:szCs", { "w:val": sz }));
-  }
-  const pPr = el("w:pPr", undefined, objectSpacingXml(block.spacing) + mark);
+  const pPr = el("w:pPr", undefined, objectSpacingXml(block.spacing));
   // m:oMathPara is NOT a valid child of w:body — Word (and the schema) require a
   // display equation to live inside a paragraph, exactly as Word writes it. The
   // importer reads an m:oMathPara found inside a w:p back to a display EquationBlock
@@ -1101,10 +1103,11 @@ function keptWithNextXml(b: Block, ctx: PartCtx): string {
 const fldRun = (type: "begin" | "separate" | "end"): string =>
   el("w:r", undefined, el("w:fldChar", { "w:fldCharType": type }));
 /** The marks and the instruction of a field in the format of its text. Without one Word gives
- *  them that of the paragraph's style, and a line of smaller text becomes as tall as that. */
+ *  them that of the paragraph's style, a line of smaller text becomes as tall as that, and so does
+ *  the result when Word updates it. */
 const marksLike = (rPr: string, xml: string): string => (rPr ? xml.replace(/<w:r>(?=<w:(?:fldChar|instrText)\b)/g, () => `<w:r>${rPr}`) : xml);
-const instrRun = (instr: string, rPr = ""): string =>
-  el("w:r", undefined, rPr + el("w:instrText", { "xml:space": "preserve" }, escapeText(instr)));
+const instrRun = (instr: string): string =>
+  el("w:r", undefined, el("w:instrText", { "xml:space": "preserve" }, escapeText(instr)));
 /** All of a field that is only kept but its result and its end. */
 function beginXml(def: FieldDef): string {
   const data = Array.isArray(def.data) ? def.data : [];
@@ -1124,8 +1127,8 @@ function beginXml(def: FieldDef): string {
   return own + code + fldRun("separate");
 }
 /** An instruction with merge fields in it, which are fields of their own. */
-const instrXml = (instr: string, rPr = ""): string =>
-  splitMergeFields(instr).map((part, i) => (i % 2 ? fldRun("begin") + instrRun(` ${part} `) + fldRun("end") : part && instrRun(part, rPr))).join("");
+const instrXml = (instr: string): string =>
+  splitMergeFields(instr).map((part, i) => (i % 2 ? fldRun("begin") + instrRun(` ${part} `) + fldRun("end") : part && instrRun(part))).join("");
 
 /** An instruction with any fields in it, as a header's is kept: `IF { PAGE } = 1 "" "{ TITLE }"`. */
 function nestedXml(instr: string): string {
@@ -1172,7 +1175,7 @@ function tocFieldXml(entries: Paragraph[], ctx: PartCtx): string {
   const hyperlink = sw.hyperlinks || own === undefined; // default TOC is \h
   return entries
     .map((p, i) => {
-      const rPr = p.runs[0] ? rPrXml(p.runs[0].style) : "";
+      const rPr = p.runs[0] ? rPrXml(p.runs[0].style, ctx) : "";
       const targetId = p.style.tocEntry!.targetId;
       const level = p.style.tocEntry!.level;
       const wantNumber = !inRange(sw.hidePageNumberRange, level);
@@ -1205,7 +1208,7 @@ interface Edge {
 /** The beginning or end of a field, among the runs of a paragraph. */
 const EDGES = new WeakMap<Run, string>();
 
-function withEdges(runs: Run[], edges: readonly Edge[] | undefined): Run[] {
+function withEdges(runs: Run[], edges: readonly Edge[] | undefined, ctx: PartCtx): Run[] {
   if (!edges) return runs;
   const out: Run[] = [];
   let [rest, at] = [runs, 0];
@@ -1218,7 +1221,7 @@ function withEdges(runs: Run[], edges: readonly Edge[] | undefined): Run[] {
     const differs = before.findIndex((id, i) => after[i] !== id);
     const beside = end ? out.at(-1) : (tail[0] ?? out.at(-1));
     const run: Run = { text: "", style: { ...DEFAULT_CHAR_STYLE, sdtPath: differs < 0 ? before : before.slice(0, differs) } };
-    EDGES.set(run, marksLike(beside ? rPrXml(beside.style) : "", xml));
+    EDGES.set(run, marksLike(beside ? rPrXml(beside.style, ctx) : "", xml));
     out.push(run);
     [rest, at] = [tail, offset];
   }

@@ -55,7 +55,7 @@ w:rPr
 ├─ w:color ................................ ✅ @w:val + @w:themeColor/@w:themeTint/@w:themeShade
 ├─ w:spacing (char tracking) .............. ✅ letterSpacingPx
 ├─ w:w (width scaling %) .................. ✅ widthScalePct
-├─ w:kern (kerning threshold) ............. ✅ kerningMinPx; text without it isn't kerned and has no ligatures, as in Word (w14:ligatures isn't drawn)
+├─ w:kern (kerning threshold) ............. ✅ kerningMinPx, on in new documents; text without it isn't kerned and has no ligatures, as in Word (w14:ligatures isn't drawn)
 ├─ w:position (baseline shift) ............ ✅ positionPx
 ├─ w:sz ................................... ✅ fontSizePx
 ├─ w:szCs (complex-script size) ........... ⚠️ export emits (= w:sz); import ignores a divergent value
@@ -187,7 +187,7 @@ w:tbl
    ├─ w:tcBorders ....................... ⚠️ (as w:tblBorders — @space/@themeColor dropped)
    ├─ w:shd ............................. ✅
    ├─ w:tcMar ........................... ✅
-   ├─ w:tcW (dxa/pct) ................... ✅ with fixed columns before the grid; approximate in autofit tables that are too wide
+   ├─ w:tcW (dxa/pct) ................... ✅ with fixed columns before the grid; with autofit what the cell wants, its longest word at least, and in percent its share of the table
    ├─ w:vAlign (center/bottom) .......... ✅ (top = default)
    ├─ w:textDirection ................... ✅
    ├─ w:noWrap .......................... ✅
@@ -470,7 +470,7 @@ m:oMath (inline) ........................ ✅ CharStyle.equation (MathML AST)
 m:oMathPara (display) ................... ✅ EquationBlock, wrapped in a w:p (#193); w:pPr/w:spacing of that ↔ EquationBlock.spacing. Beside text, a tab, a list number, or in an inline control or link it is inline, as in Word
 m:eqArr (& and #) ....................... ✅ MathMatrix.equations: "aligned" | "numbered" (the number stands behind the equation, not at the margin)
 m:oMathParaPr/m:jc (alignment) .......... ✅ EquationBlock.align
-display equation size (drag-to-resize) .. ✅ EquationBlock.scale ↔ w:p/w:pPr/w:rPr/w:sz
+size of an equation ..................... ✅ EquationBlock.scale (display), fontSizePx (inline) ↔ w:sz of every m:r and m:ctrlPr; none = that of the paragraph's style, as in Word
 ```
 
 ---

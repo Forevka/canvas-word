@@ -33,9 +33,7 @@ import { DRAWING_NS, keepAnchor, parseAnchorProps } from "./anchor";
 import { attr, children, el, els, findDeep, numAttr, onOff, parseXml, rootEl, textOf, val, type XmlNode } from "./xml";
 import { CITED_ONLY } from "./sources";
 import { carriedGrid, tableSize } from "./tableWidth";
-import { halfPointsToPx } from "./units";
 import { ommlToMathml } from "../../mathml/fromOmml";
-import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
 
 type Namespaces = ReadonlyMap<string, string>;
 /** What a part's first element declares, by prefix. */
@@ -191,18 +189,15 @@ function mathParaJc(node: XmlNode): "left" | "center" | "right" | undefined {
   return undefined;
 }
 
-/** Uniform scale of a display equation from its paragraph's run font size
- *  (`w:p/w:pPr/w:rPr/w:sz`, half-points) relative to the base display size — the
- *  inverse of the export in documentXml.equationParagraphXml. Returns undefined
- *  when absent or ≈1 (the default size), so unresized equations carry no field. */
-function mathParaScale(pNode: XmlNode): number | undefined {
-  const pPr = el(pNode, "w:pPr");
-  const rPr = pPr ? el(pPr, "w:rPr") : undefined;
-  const sz = rPr ? el(rPr, "w:sz") : undefined;
-  const hp = sz ? Number(attr(sz, "w:val")) : NaN;
-  if (!Number.isFinite(hp) || hp <= 0) return undefined;
-  const scale = halfPointsToPx(hp) / EQUATION_DISPLAY_PX;
-  return Math.abs(scale - 1) < 0.02 ? undefined : scale;
+/** The size of an equation's letters in half-points, if they have one of their own. `p`: the
+ *  paragraph of a display equation. Its mark had the size in files of ours up to 0.13, where the
+ *  letters say nothing about their look at all; Word doesn't go by it. */
+function mathSize(math: XmlNode, p?: XmlNode): { sizeHalfPoints?: number } {
+  const mark = p && !findDeep(math, "w:rPr") ? el(p, "w:pPr") : undefined;
+  const look = mark && el(mark, "w:rPr");
+  const sz = mark ? look && el(look, "w:sz") : findDeep(math, "w:sz");
+  const size = sz ? Number(attr(sz, "w:val")) : NaN;
+  return size > 0 && Number.isFinite(size) ? { sizeHalfPoints: size } : {};
 }
 
 /** Whether the paragraphs from `from` on are a BIBLIOGRAPHY field and nothing else: the index
@@ -390,8 +385,8 @@ function parseParagraph(p: XmlNode, ctx: ParseCtx): IRParagraph {
   }
   walkInlines(children(p), inlines, ctx, field);
   if (field.suppressResult) ctx.warnings.add("field-unclosed", "A field has no end. What stands behind it in its paragraph was left out.");
-  const scale = mathParaScale(p);
-  if (scale !== undefined) for (const x of inlines) if (x.kind === "mathPara") x.scale = scale;
+  const displayed = el(p, "m:oMathPara");
+  if (displayed) for (const x of inlines) if (x.kind === "mathPara") x.props = { ...mathSize(displayed, p), ...x.props };
   if (field.kept && ctx.open) tagResult(field.kept, inlines, 0);
   else if (field.kept) {
     // It goes on in the next paragraph.
@@ -655,13 +650,13 @@ function walkInlines(nodes: XmlNode[], out: IRInline[], ctx: ParseCtx, field: Fi
       case "m:oMath": {
         // Inline equation → a single-U+FFFC run carrying the MathML AST.
         const [root] = mathRoots([node], ctx);
-        if (root) out.push({ kind: "mathInline", root, ...inControl(ctx), ...(field.resultFieldId ? { fieldId: field.resultFieldId } : {}) });
+        if (root) out.push({ kind: "mathInline", root, props: mathSize(node), ...inControl(ctx), ...(field.resultFieldId ? { fieldId: field.resultFieldId } : {}) });
         break;
       }
       case "m:oMathPara": {
         const roots = mathRoots(els(node, "m:oMath"), ctx);
         const align = mathParaJc(node);
-        if (roots.length > 0) out.push({ kind: "mathPara", roots, ...(align ? { align } : {}), ...inControl(ctx), ...(field.resultFieldId ? { fieldId: field.resultFieldId } : {}) });
+        if (roots.length > 0) out.push({ kind: "mathPara", roots, props: mathSize(node), ...(align ? { align } : {}), ...inControl(ctx), ...(field.resultFieldId ? { fieldId: field.resultFieldId } : {}) });
         break;
       }
       default:

@@ -70,6 +70,7 @@ import type {
   IRTableCell,
 } from "./types";
 import { WarningSink } from "./types";
+import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
 import { emuToPx, halfPointsToPx, marginTwipsToPx, round2, round4, twipsToPx } from "./units";
 
 /** Word's w:header and w:footer when a section has none. */
@@ -619,12 +620,15 @@ export function createMapper(
           lineOpen = true;
           break;
         }
-        case "mathPara":
+        case "mathPara": {
+          const size = resolver.run(ir.props.styleId, inline.props ?? {}).sizeHalfPoints ?? 24;
+          const scale = halfPointsToPx(size) / EQUATION_DISPLAY_PX;
           for (const root of inline.roots) {
-            const equation: EquationBlock = { kind: "equation", id: id(), revision: 0, equation: { root, display: true }, align: inline.align ?? "center", ...(inline.scale !== undefined ? { scale: inline.scale } : {}) };
+            const equation: EquationBlock = { kind: "equation", id: id(), revision: 0, equation: { root, display: true }, align: inline.align ?? "center", ...(Math.abs(scale - 1) >= 0.02 ? { scale } : {}) };
             pushBlock(equation, inline, true);
           }
           break;
+        }
       }
     }
     cut();
@@ -704,9 +708,9 @@ export function createMapper(
     };
     all.forEach((x, i) => {
       if (x.kind !== "mathPara") return;
-      const [before, after] = x.props || x.sdtPath ? [] : [beside(i, -1), beside(i, 1)];
+      const [before, after] = x.props?.linkRelId !== undefined || x.props?.linkAnchor !== undefined || x.sdtPath ? [] : [beside(i, -1), beside(i, 1)];
       if (!before || !after) {
-        const { roots, align: _, scale: _s, ...rest } = x;
+        const { roots, align: _, ...rest } = x;
         out[i] = { ...rest, kind: "mathInline", root: { type: "row", children: roots.flatMap((r) => r.children) } };
         return;
       }
