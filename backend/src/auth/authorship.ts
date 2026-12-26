@@ -41,13 +41,14 @@ function recall(docId: string, first: ReviewLayer | undefined, log: ReviewOpEnve
 }
 
 /** The envelope as it may be stored, or a ForbiddenError or DeletedError. Without a verified
- *  user nobody's words are checked, only the role. */
+ *  user nobody's words are checked, only the role. `seen` is there if that depends on the ops
+ *  stored before: it holds as long as the one with this serial is the last. */
 export async function authoriseReviewOp(
   store: ChangeStore,
   docId: string,
   p: Principal,
   env: ReviewOpEnvelope,
-): Promise<ReviewOpEnvelope> {
+): Promise<{ env: ReviewOpEnvelope; seen?: number }> {
   // An anchor can't refer to a version that does not exist. Editors from before 0.13
   // count their own edits here, which can come out higher.
   const dependsOnSeq = Math.min(Math.max(0, Math.trunc(Number(env.dependsOnSeq)) || 0), (await store.getHead(docId)) ?? 0);
@@ -55,7 +56,12 @@ export async function authoriseReviewOp(
   const canWrite = allows(p, "write");
   if (!canWrite && /Suggestion$/.test(op.type)) throw new ForbiddenError("your role can only comment");
   const user = p.user;
-  const load = async () => recall(docId, (await store.getReviewSnapshot(docId, 0))?.layer, await store.getReviewOps(docId));
+  let seen: { seen?: number } = {};
+  const load = async () => {
+    const log = await store.getReviewOps(docId);
+    seen = { seen: log.at(-1)?.serial ?? 0 };
+    return recall(docId, (await store.getReviewSnapshot(docId, 0))?.layer, log);
+  };
   /** Removing what is gone is fine. So is what was stored before and comes again, since the
    *  confirmation got lost, whatever happened to the thread in between. */
   const mustBeThere = ({ threads, ids }: Awaited<ReturnType<typeof load>>): void => {
@@ -68,7 +74,7 @@ export async function authoriseReviewOp(
   if (!user) {
     if (!canWrite && /^(remove|edit)/.test(op.type)) throw new ForbiddenError("your role can only add comments");
     if (pointsToThread) mustBeThere(await load());
-    return { ...env, dependsOnSeq };
+    return { env: { ...env, dependsOnSeq }, ...seen };
   }
 
   // Most ops add something new of the user's own, or touch nobody's words. Those need
@@ -117,7 +123,7 @@ export async function authoriseReviewOp(
       break;
   }
   mustBeThere(known);
-  return { ...env, dependsOnSeq, op: stamped, author: user };
+  return { env: { ...env, dependsOnSeq, op: stamped, author: user }, ...seen };
 }
 
 /** The change as it may be stored, or a ForbiddenError. */

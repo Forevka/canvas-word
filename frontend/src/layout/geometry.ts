@@ -95,7 +95,13 @@ interface TreeIndex {
   byBlock: Map<string, number[]>;
   /** blockId -> document-order ordinal, for cross-block position comparison. */
   blockOrder: Map<string, number>;
+  /** Indexes into entries in reading order, and the place of each entry in it. Only where that
+   *  isn't the order of the pages: the cells of a row that is divided go on next to each other. */
+  reading?: { order: number[]; rank: number[] };
 }
+
+const rankOf = (idx: TreeIndex, i: number): number => idx.reading?.rank[i] ?? i;
+const entryAt = (idx: TreeIndex, rank: number): LineEntry | undefined => idx.entries[idx.reading ? idx.reading.order[rank]! : rank];
 
 /** Story-editing scope: limit every query to ONE page's margin band. The same
  *  band block ids repeat on every page, so an unscoped lookup would be
@@ -134,7 +140,11 @@ function buildIndex(
   const entries: LineEntry[] = [];
   const byBlock = new Map<string, number[]>();
   const blockOrder = new Map<string, number>();
-  const indexBlock = (pageIndex: number, block: PlacedBlock, depth = 0, cell?: PlacedTableCell): void => {
+  // The entries of each block, and of each cell with what of it is on later pages.
+  const parts: number[][] = [];
+  const cells = new Map<string, number[]>();
+  let divided = false;
+  const indexBlock = (pageIndex: number, block: PlacedBlock, part: number[], depth = 0, cell?: PlacedTableCell): void => {
     if (block.table) {
       // Cell paragraphs are regular PlacedBlocks — index them in cell order and
       // every caret/selection query works inside tables with no special cases.
@@ -142,7 +152,17 @@ function buildIndex(
       // are read-only — the paragraph locator only goes one level deep.)
       if (!indexBandTables || depth > 0) return;
       for (const row of block.table.rows) {
-        for (const c of row.cells) for (const cb of c.blocks) indexBlock(pageIndex, cb, depth + 1, c);
+        for (const c of row.cells) {
+          const key = `${block.blockId}/${c.originRow}/${c.originCol}`;
+          const text = c.blocks.find((cb) => cb.lines.length > 0);
+          let own = cells.get(key);
+          if (own && !(text?.firstLineIndex === 0 && byBlock.has(text.blockId))) divided = true;
+          else {
+            parts.push((own = [])); // also for a repeated heading
+            if (!cells.has(key)) cells.set(key, own);
+          }
+          for (const cb of c.blocks) indexBlock(pageIndex, cb, own, depth + 1, c);
+        }
       }
       return;
     }
@@ -171,6 +191,7 @@ function buildIndex(
         }
       }
       list.push(entries.length);
+      part.push(entries.length);
       entries.push({
         pageIndex,
         block,
@@ -182,9 +203,19 @@ function buildIndex(
     }
   };
   for (const pb of pageBlocks) {
-    for (const block of pb.blocks) indexBlock(pb.pageIndex, block);
+    for (const block of pb.blocks) {
+      const part: number[] = [];
+      parts.push(part);
+      indexBlock(pb.pageIndex, block, part);
+    }
   }
-  return { entries, byBlock, blockOrder };
+  if (!divided) return { entries, byBlock, blockOrder };
+  const order = parts.flat();
+  const rank: number[] = [];
+  order.forEach((i, at) => (rank[i] = at));
+  blockOrder.clear();
+  for (const i of order) if (!blockOrder.has(entries[i]!.block.blockId)) blockOrder.set(entries[i]!.block.blockId, blockOrder.size);
+  return { entries, byBlock, blockOrder, reading: { order, rank } };
 }
 
 /** Index of the first entry whose pageIndex >= p. buildIndex walks pages
@@ -704,13 +735,13 @@ export function selectionRects(tree: LayoutTree, sel: DocSelection, scope?: GeoS
     comparePositions(tree, sel.anchor, sel.focus, scope) <= 0
       ? [sel.anchor, sel.focus]
       : [sel.focus, sel.anchor];
-  const fromIdx = entryIndexOf(idx, from);
-  const toIdx = entryIndexOf(idx, to);
-  if (fromIdx < 0 || toIdx < 0) return [];
+  const [first, last] = [entryIndexOf(idx, from), entryIndexOf(idx, to)];
+  if (first < 0 || last < 0) return [];
+  const [fromIdx, toIdx] = [rankOf(idx, first), rankOf(idx, last)];
 
   const rects: Rect[] = [];
   for (let i = fromIdx; i <= toIdx; i++) {
-    const e = idx.entries[i]!;
+    const e = entryAt(idx, i)!;
     const y = e.block.y + e.line.y;
     const lo = i === fromIdx ? from.offset : e.startOffset;
     const hi = i === toIdx ? to.offset : e.endOffset;
@@ -815,8 +846,7 @@ export function positionOnAdjacentLine(
   const idx = getIndex(tree, scope);
   const i = entryIndexOf(idx, pos);
   if (i < 0) return null;
-  const j = direction === "up" ? i - 1 : i + 1;
-  const e = idx.entries[j];
+  const e = entryAt(idx, rankOf(idx, i) + (direction === "up" ? -1 : 1));
   if (!e) return null;
   const from = scope ? null : columnOf(tree, idx.entries[i]!);
   const to = scope ? null : columnOf(tree, e);
@@ -1359,8 +1389,8 @@ export function cellRangeRects(
 /** First/last positions in the document — or in the scoped band story. */
 export function documentEdges(tree: LayoutTree, scope?: GeoScope): { start: DocPosition; end: DocPosition } | null {
   const idx = getIndex(tree, scope);
-  const first = idx.entries[0];
-  const last = idx.entries[idx.entries.length - 1];
+  const first = entryAt(idx, 0);
+  const last = entryAt(idx, idx.entries.length - 1);
   if (!first || !last) return null;
   return {
     start: { blockId: first.block.blockId, offset: first.startOffset },

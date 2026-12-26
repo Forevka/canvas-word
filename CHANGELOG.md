@@ -7,7 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13 server runs on the same database, so you can go back.
+Upgrading a server needs `migrate`, which only adds a table and columns: a 0.13 server runs on the same database, so you can go back.
+It doesn't show what is new in documents, such as watermarks and sources, and a copy that it makes lacks them ([DEPLOY.md](docs/DEPLOY.md#going-back-to-an-earlier-server-version)).
 
 ### Added
 - **Sources, citations and bibliographies.** Under **References**, "Citation" (Ctrl+Alt+C) finds a source by a word or
@@ -144,6 +145,12 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
     history have to open the document again after a lost connection
   - `recordDelivery` gets `retryInMs`: when to try again, or null. Delivery records have a `retryAt`
   - `getReviewSnapshot` takes a second argument: no overlay of a later version than that
+  - note the `PROTOCOL_VERSION` with each snapshot and overlay you store. If an older server can run on the same data after
+    the upgrade, `getSnapshot` and `getReviewSnapshot` have to leave out what it stores from then on, except version 0, and
+    `putSnapshot` and `putReviewSnapshot` have to replace it. Otherwise the watermarks, sources and goals that it doesn't
+    know are lost
+  - `appendReviewOp` gets `seen`, and answers null instead of storing if there are newer ops than that one. One that doesn't
+    look at it works as before: two servers can then take a reply to a thread that is just being deleted
 
 ### Fixed
 - **Typed text could disappear for everybody**, without a word about it. It took two people who joined the same two
@@ -158,6 +165,18 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
 - Two people who change different things about the same section, such as its margins and its orientation, both keep their
   change. Undo leaves alone what somebody else changed there since.
 - The page border can be taken off a section when the last section of the document has one.
+- A table row that is taller than a page continues on the next page, line by line in all its cells. Before, the rest of
+  it was on no page. A row that is kept together begins on a new page first.
+- Text beside a picture keeps to the margin when it has an indent and is centred or aligned right, and goes below a
+  picture that leaves no room for a few letters.
+- A line no longer ends in the middle of a word where its formatting changes ("Auth|or5"), nor before a closing bracket or
+  full stop in bold, or the number of a note. As in Word, a word is only divided after a hyphen or dash, and in scripts
+  without spaces: no longer at a slash or a bracket within it.
+- Text after a tab near the end of a line goes to the next line together with its tab, instead of being cut within a word
+  and running out of the margin. Text at a right, centre or decimal tab stays within the margins.
+- Paragraphs that are all set to "Keep with next" no longer take a page each: when they are more than a page together, they
+  begin on a new page and then follow each other, as in Word.
+- A footnote whose number stands beside a picture is shown.
 - A file that asks for an impossible number of columns, or for impossible margins or page numbers, no longer stops the
   editor or the export.
 - Column breaks are saved to `.docx`.
@@ -207,6 +226,10 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
   very old version made the document slow to open for everybody, and more than some 125,000 steps in one change kept its
   comments from loading at all. Snapshots are also written after 2,000 steps, and a comment that comes late is stored
   where its text is by then. If that text is gone, the answer is 409.
+- An edit by somebody else at the moment a document was opened could stop the connection until the page was loaded again.
+- Text with a NUL character or half an emoji could not be stored in Postgres, and the editor sent it again without end. Such
+  characters are replaced now. Whatever else a server can't store is given up after some three minutes: a comment goes back to
+  where it was written, and for an edit the document is disconnected and offers a copy.
 - Word no longer drops the bookmarks of a table of contents, whose page numbers became "Error! Bookmark not defined."
   when it updated them, as on export to PDF. Contents that come after their headings have bookmarks at all.
 - A list set in a paragraph style is written to `.docx`.

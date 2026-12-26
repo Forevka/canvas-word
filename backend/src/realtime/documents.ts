@@ -8,6 +8,7 @@ import type { Principal } from "../auth/access";
 import { authoriseChange, authoriseReviewOp, DeletedError, mediaIdsIn } from "../auth/authorship";
 import type { ChangeStore } from "../store/ChangeStore";
 import { checkpoint, CHECKPOINT_EVERY, CHECKPOINT_OPS, loadDocument } from "../store/history";
+import { storable } from "../store/storable";
 import type { WebhookDispatcher } from "../webhooks/dispatcher";
 import type { Broadcaster } from "./Broadcaster";
 
@@ -35,6 +36,8 @@ function validate(change: Change): void {
 
 /** Documents whose last checkpoint is remembered. For others only the regular ones count. */
 const REMEMBERED = 1_000;
+/** How many changes a late comment is moved past before others get their turn. */
+const STRETCH = 100;
 
 export class Documents {
   /** The last queued work per document, for its changes and for its comments. */
@@ -54,7 +57,7 @@ export class Documents {
     return this.inOrder(docId, async () => {
       validate(change);
       const store = this.store.scoped(p.namespace);
-      const checked = authoriseChange(p, change);
+      const checked = authoriseChange(p, storable(change));
       const head = await store.getHead(docId);
       if (head !== null && change.baseVersion > head) {
         throw new RefusedError(409, "the change was made on a version this server does not have");
@@ -102,18 +105,26 @@ export class Documents {
   /** Store an op on a comment or suggestion, and tell the room (except the sender, who has
    *  it) and the webhooks. One that was stored before is not told again. One at a time, so
    *  that nobody replies to a thread that is just being deleted. */
-  review(docId: string, p: Principal, env: ReviewOpEnvelope, sender?: WebSocket): Promise<void> {
-    return this.inOrder(`${docId} review`, () => this.reviewNow(docId, p, env, sender));
-  }
-
-  private async reviewNow(docId: string, p: Principal, env: ReviewOpEnvelope, sender?: WebSocket): Promise<void> {
+  async review(docId: string, p: Principal, env: ReviewOpEnvelope, sender?: WebSocket): Promise<void> {
     if (typeof env.op?.type !== "string" || !isPossibleOp(env.op)) throw new RefusedError(400, "malformed comment or suggestion");
     const store = this.store.scoped(p.namespace);
-    const checked = await authoriseReviewOp(store, docId, p, env);
-    const review = await this.upToDate(store, docId, checked.id ? checked : { ...checked, id: randomUUID() }); // events refer to the id
+    let op = storable(env.id ? env : { ...env, id: randomUUID() }); // events refer to the id
+    // Somebody who was away for a day may have many of these, and each takes a while. Nobody
+    // else waits for that, and only one of a document is worked on.
+    if (!(op.dependsOnSeq >= (await this.recent(store, docId)))) {
+      op = await this.inOrder(`${docId} late`, async () => this.upToDate(store, docId, (await authoriseReviewOp(store, docId, p, op)).env));
+    }
+    return this.inOrder(`${docId} review`, () => this.reviewNow(store, docId, p, op, sender));
+  }
+
+  private async reviewNow(store: ChangeStore, docId: string, p: Principal, env: ReviewOpEnvelope, sender?: WebSocket): Promise<void> {
+    const { env: checked, seen } = await authoriseReviewOp(store, docId, p, env);
+    const review = await this.upToDate(store, docId, checked);
     const suggestion = /Suggestion$/.test(review.op.type);
     if (suggestion) await this.dispatcher.beforeSuggestion(docId, p.namespace, review);
-    if (!(await store.appendReviewOp(docId, review))) return;
+    const stored = await store.appendReviewOp(docId, review, seen);
+    if (stored === null) return this.reviewNow(store, docId, p, env, sender); // another process was faster
+    if (!stored) return;
     this.bcast.publishReview(p.namespace, docId, review, sender);
     if (suggestion) this.dispatcher.onSuggestion(docId, p.namespace, review);
     else void this.dispatcher.onReviewOp(docId, p.namespace, review);
@@ -122,20 +133,30 @@ export class Documents {
   /** An op from before the last checkpoint, moved to where its text is now. As it is,
    *  everybody who opens the document would have to replay all changes since. */
   private async upToDate(store: ChangeStore, docId: string, env: ReviewOpEnvelope): Promise<ReviewOpEnvelope> {
-    const head = (await store.getHead(docId)) ?? 0;
-    const from = Math.max(Math.min(this.since.get(docId)?.version ?? 0, head), head - (head % CHECKPOINT_EVERY));
+    const from = await this.recent(store, docId);
     if (env.dependsOnSeq >= from) return env;
     let { op } = env;
     if (op.type !== "addSuggestion" && op.type !== "addThread" && op.type !== "growSuggestion") return { ...env, dependsOnSeq: from };
-    const changes = await store.getChanges(docId, env.dependsOnSeq);
-    for (const m of mappersOf(changes.flatMap((c) => c.ops))) op = mapReviewOpAnchors(op, m) as typeof op;
+    let at = env.dependsOnSeq;
+    for (let more = true; more; ) {
+      const changes = await store.getChanges(docId, at, at + STRETCH);
+      for (const m of mappersOf(changes.flatMap((c) => c.ops))) op = mapReviewOpAnchors(op, m) as typeof op;
+      at += changes.length;
+      more = changes.length === STRETCH;
+    }
     const ends = op.type === "growSuggestion" ? [op.end] : Object.values(op.type === "addThread" ? op.t.anchor : op.s.anchor);
     const now = await loadDocument(store, docId);
     if (now && !ends.every((p) => locateParagraph(now.doc, p.blockId) || blockExists(now.doc, p.blockId))) {
       // A resend was stored while its text was still there.
       if (!(await store.getReviewOps(docId)).some((known) => known.id === env.id)) throw new DeletedError("The text this belongs to was deleted.");
     }
-    return { ...env, op, dependsOnSeq: env.dependsOnSeq + changes.length };
+    return { ...env, op, dependsOnSeq: at };
+  }
+
+  /** The version of the last checkpoint, as far as is known here. */
+  private async recent(store: ChangeStore, docId: string): Promise<number> {
+    const head = (await store.getHead(docId)) ?? 0;
+    return Math.max(Math.min(this.since.get(docId)?.version ?? 0, head), head - (head % CHECKPOINT_EVERY));
   }
 
   /** Run work on one document at a time. Without this, two changes stored one after
