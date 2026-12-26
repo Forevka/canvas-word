@@ -10,6 +10,7 @@ import { DEFAULT_CHAR_STYLE } from "./model/defaults";
 import { bodyParagraphs, textOfRuns } from "./model/text";
 import { sliceRuns } from "./model/ops";
 import { freshId } from "./ids";
+import { resolveStyle } from "./model/stylesheet";
 import { displayText, listMarkers } from "./references";
 
 /** Parsed `TOC` field switches. See ECMA-376 §17.16.5.68. */
@@ -342,6 +343,9 @@ export function buildTocParagraphs(doc: Document, opts: TocOptions = {}): Paragr
     ? doc.blocks.find((b): b is Paragraph => b.kind === "paragraph" && b.id === doc.tocAnchorBlockId)
     : undefined;
   const inherit = anchor ? { char: anchor.runs[0]?.style, para: anchor.style } : undefined;
+  // The built-in look is kerned where the document's text is.
+  const kerningMinPx = !inherit && doc.stylesheet ? resolveStyle(doc.stylesheet, doc.stylesheet.defaultStyleId).char.kerningMinPx : undefined;
+  if (kerningMinPx !== undefined) opts = { ...opts, baseChar: { kerningMinPx, ...opts.baseChar } };
 
   const out: Paragraph[] = [];
 

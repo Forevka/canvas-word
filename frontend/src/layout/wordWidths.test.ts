@@ -3,6 +3,7 @@
 // widths in pt and the breaks are those of documents that Word printed (Word for Microsoft 365).
 import { beforeAll, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
+import { inflateSync } from "node:zlib";
 import type { CharStyle, Document, Paragraph, Run } from "@cw/shared";
 import { createLayoutEngine } from "./engine";
 import { charStyleToFont, measureTextWidth } from "./metrics";
@@ -51,6 +52,30 @@ describe("kerning", () => {
     const plain: Run = { text: PAIRS, style: char("Calibri", 11) };
     expect(await fonts(plain)).toBe(1);
     expect(await fonts(plain, { text: PAIRS, style: char("Calibri", 11, { kerningMinPx: 1 }) })).toBe(2);
+  });
+
+  // Widths, shaped words and fonts are remembered: none of them for the other kind of text. Each
+  // order has a word of its own, which nothing has measured before.
+  it.each([["AVATAWA", [true, false, true]], ["TAVAWAT", [false, true, false]]])("of one word, both ways in one paragraph: %s", async (text, order) => {
+    const runs = order.map((kerned, i): Run => ({ text, style: char("Calibri", 11, { color: `#00000${i}`, ...(kerned ? { kerningMinPx: 1.33 } : {}) }) }));
+    const doc = { section: A4, blocks: [{ kind: "paragraph", id: "p", revision: 0, runs, style: { align: "left", lineHeight: 1, spaceBeforePx: 0, spaceAfterPx: 0, indentFirstLinePx: 0, indentLeftPx: 0 } }] } as Document;
+    const [line] = createLayoutEngine().layout(doc).pages[0]!.blocks[0]!.lines;
+    const at = line!.fragments.map((f) => f.x);
+    const widths = [at[1]! - at[0]!, at[2]! - at[1]!, line!.fragments[2]!.width];
+    const [kerned, plain] = [widths[order.indexOf(true)]!, widths[order.indexOf(false)]!];
+    expect(plain - kerned).toBeGreaterThan(4);
+    order.forEach((k, i) => expect(widths[i]).toBeCloseTo(k ? kerned : plain, 3));
+
+    // The same in the PDF, where kerned letters are moved closer together.
+    const pdf = Buffer.from((await renderPdf(doc)).bytes);
+    const moved: boolean[] = [];
+    for (let i = pdf.indexOf("stream\n"); i >= 0; i = pdf.indexOf("stream\n", i + 1)) {
+      if (pdf.subarray(i - 3, i).toString() === "end") continue;
+      let content = "";
+      try { content = inflateSync(pdf.subarray(i + 7)).toString("latin1"); } catch { continue; }
+      for (const [, shown] of content.matchAll(/\[(<[^\]]*)\] TJ/g)) moved.push(shown!.replace(/<[^>]*>/g, "").trim().split(/\s+/).some((n) => Number(n) !== 0));
+    }
+    expect(moved).toEqual(order);
   });
 });
 

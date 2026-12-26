@@ -7,11 +7,12 @@
 import type {
   Block, BookmarkRange, CellBorder, CellMargin, CharStyle, CitationItem, Document, EquationBlock, FieldDef, FieldSpec, ImageBlock, ParaStyle, Paragraph, RowProps, Run, SdtProps, ShapeBlock, ShapeFill, ShapePath, ShapePreset, ShapeStroke, Source, TableBlock, TableCell,
 } from "@cw/shared";
-import { BIBLIOGRAPHY_BLOCK, buildInstruction, buildTocParagraphs, captionNumberSpec, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, defaultStylesheet, evaluateIf, formatFieldDate, numberedEquation, withCaptionStyle } from "@cw/shared";
+import { BIBLIOGRAPHY_BLOCK, buildInstruction, buildTocParagraphs, captionNumberSpec, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, defaultStylesheet, evaluateIf, formatFieldDate, numberedEquation, resolveStyle, withCaptionStyle } from "@cw/shared";
 import { defaultListDefinition, DEFAULT_BULLET_LIST_ID, DEFAULT_NUMBER_LIST_ID } from "@cw/shared";
 import { parseMathml } from "../mathml/parse";
 
-const BODY: CharStyle = DEFAULT_CHAR_STYLE;
+const SHEET = defaultStylesheet();
+const BODY: CharStyle = { ...DEFAULT_CHAR_STYLE, ...resolveStyle(SHEET, SHEET.defaultStyleId).char };
 const PARA: ParaStyle = DEFAULT_PARA_STYLE;
 
 let nextId = 0;

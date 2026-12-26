@@ -43,13 +43,18 @@ import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
 import { borderEdgeXml, hexColor as hex } from "./mappings";
 import { MediaManager } from "./mediaPack";
 import { REL, RelManager } from "./relationships";
-import { objectParagraphXml, objectSpacingXml, paraBordersXml, paraCoreXml, runPropsXml as rPrXml, shdClearXml, shdFillXml } from "./styleProps";
+import { objectParagraphXml, objectSpacingXml, paraBordersXml, paraCoreXml, runPropsXml, shdClearXml, shdFillXml } from "./styleProps";
 import { CARRIED_OBJECT, carriedXml, objectXml, type PartWriter } from "./carry";
 import { orderChildren, PPR_ORDER, SECTPR_ORDER, TBLPR_ORDER, TCPR_ORDER } from "./schemaOrder";
 import { getBlockType } from "../../blockRegistry";
 import { columnWidths, DEFAULT_CELL_MARGIN, sizeAsRead } from "../../import/docx/tableWidth";
 import { el, escapeText, textEl, WML_NS, XML_DECL } from "./xmlWrite";
 import { mathmlToOmml } from "../../mathml/toOmml";
+
+/** A run says all of its look, also that it isn't kerned where the styles are. */
+const rPrXml = (s: CharStyle, ctx: Pick<PartCtx, "kerned">): string =>
+  runPropsXml(ctx.kerned && s.kerningMinPx === undefined ? { ...s, kerningMinPx: 0 } : s);
+
 export interface ExportBookmarkMark {
   id: number;
   name?: string;
@@ -74,6 +79,8 @@ export interface PartCtx {
   /** The compatibility mode. Before 15 a table's indent is where its text begins, and not its
    *  edge. `said`: the document says so, and isn't only read as such because it says nothing. */
   mode: { value: number; said: boolean };
+  /** The styles have text kerned (stylesKern). */
+  kerned: boolean;
   /** What a paragraph begins with. */
   lead?: { blockId: string; xml: string };
   rels: RelManager;
@@ -202,7 +209,7 @@ function singleRun(run: Run, ctx: PartCtx): string {
     }
     return oMath;
   }
-  const rPr = rPrXml(s);
+  const rPr = rPrXml(s, ctx);
   if (s.symbol) {
     // Symbol-font glyph: re-emit w:sym (font + hex code point) instead of w:t, so
     // it round-trips as a real Word symbol rather than a stray Private-Use char.
@@ -285,14 +292,14 @@ function fieldRunsXml(runs: Run[], ctx: PartCtx): string {
       const empty = !def.spec && seg.length === 1 && seg[0]!.text === " " && !!seg[0]!.style.hidden; // see closeKept
       const isToken = empty || def.spec?.type === "PAGE" || def.spec?.type === "NUMPAGES" || (!!ctx.fieldTokens && seg.some((r) => PAGE_TOKEN_TEST.test(r.text)));
       const foreign = !isToken && isForeignField(def);
-      const result = seg.map((r) => (foreign ? singleRun(r, ctx) : el("w:r", undefined, rPrXml(r.style) + (isToken ? "" : runContent(r.text))))).join("");
+      const result = seg.map((r) => (foreign ? singleRun(r, ctx) : el("w:r", undefined, rPrXml(r.style, ctx) + (isToken ? "" : runContent(r.text))))).join("");
       // An older version of the editor, asked to update a field, leaves out what it shows.
       const { spec } = def;
       let instruction = spec?.type === "REF" && spec.show && !/\\[nrwp]\b/i.test(def.instruction) ? buildInstruction(spec) : def.instruction;
       // Updating, Word takes the size and the colour along from the caption or heading, whose
       // runs have them here. With this switch it goes by the first letter of the instruction.
       if ((spec?.type === "REF" || (spec?.type === "STYLEREF" && !spec.number)) && !instruction.includes("\\*")) instruction = `${instruction.trimEnd()} \\* CHARFORMAT `;
-      const own = /\\\*\s*CHARFORMAT\b/i.test(instruction) ? rPrXml(seg[0]!.style) : "";
+      const own = /\\\*\s*CHARFORMAT\b/i.test(instruction) ? rPrXml(seg[0]!.style, ctx) : "";
       const begin = isForeignField(def) ? beginXml(def) : fldRun("begin") + (ctx.fieldTokens && !spec ? nestedXml(instruction) : instrXml(instruction, own)) + fldRun("separate");
       out += begin + result + fldRun("end");
       i = j;
@@ -315,7 +322,7 @@ function wordControl(kind: "w:citation" | "w:bibliography", content: string, ctx
 
 /** A citation as Word has it: a field in a control, with what it says now as its result. */
 function citationXml(def: FieldDef, spec: Extract<FieldSpec, { type: "CITATION" }>, kept: Run[], ctx: PartCtx): string {
-  const result = kept.map((r) => el("w:r", undefined, rPrXml(r.style) + runContent(r.text))).join("");
+  const result = kept.map((r) => el("w:r", undefined, rPrXml(r.style, ctx) + runContent(r.text))).join("");
   const cited = itemsOf(spec);
   // What a file said is kept for as long as it cites the same.
   const was = parseFieldSpec(parseFieldInstruction(def.instruction), kept[0]!.style);
@@ -455,7 +462,7 @@ function pPrXml(style: ParaStyle, ctx: PartCtx, markRun?: CharStyle, breakOnly =
   c.push(...paraCoreXml(style).filter((x) => !(indent && x.startsWith("<w:ind ")) && !(spread && x.startsWith("<w:jc "))), ...(indent ? [indent] : []), ...(spread ? [spread] : []));
 
   // The paragraph mark's run props size empty lines on re-import.
-  if (markRun) c.push(rPrXml(markRun));
+  if (markRun) c.push(rPrXml(markRun, ctx));
 
   c.push(...carriedXml(style.carried, "pPr").filter((x) => !markRun || !x.startsWith("<w:rPr")));
 
@@ -1149,7 +1156,7 @@ function tocFieldXml(entries: Paragraph[], ctx: PartCtx): string {
   const hyperlink = sw.hyperlinks || own === undefined; // default TOC is \h
   return entries
     .map((p, i) => {
-      const rPr = p.runs[0] ? rPrXml(p.runs[0].style) : "";
+      const rPr = p.runs[0] ? rPrXml(p.runs[0].style, ctx) : "";
       const targetId = p.style.tocEntry!.targetId;
       const level = p.style.tocEntry!.level;
       const wantNumber = !inRange(sw.hidePageNumberRange, level);

@@ -19,7 +19,7 @@ import { numberingXml } from "./numberingXml";
 import { REL, RelManager, relsXml } from "./relationships";
 import { settingsXml } from "./settingsXml";
 import { partsWithSources } from "./sourcesXml";
-import { stylesXml } from "./stylesXml";
+import { stylesKern, stylesXml } from "./stylesXml";
 import { OWN_PARTS, PartWriter } from "./carry";
 import { pagesInWord } from "./wordPages";
 import { bodyRoom, eachTable, hasOwnWidth, textWidth } from "../../import/docx/tableWidth";
@@ -123,6 +123,7 @@ export function writeDocx(
   const evenAndOdd = sectionsHaveEvenBands(doc);
   const said = doc.compatSettings?.find((c) => c.name === "compatibilityMode")?.val;
   const mode = { value: Number(said ?? 12), said: said !== undefined };
+  const kerned = stylesKern(doc.stylesheet);
   const room = bodyRoom(doc);
   const emptyToc = doc.tocInstruction !== undefined && !doc.blocks.some((b) => b.kind === "paragraph" && b.style.tocEntry && b.style.tocEntry.tocId === undefined)
     ? doc.blocks.find((b) => b.kind === "paragraph" && b.id === doc.tocAnchorBlockId)
@@ -148,6 +149,7 @@ export function writeDocx(
     noteIds: noteNumbers(doc.footnotes, doc.endnotes),
     parts: carriedParts,
     mode,
+    kerned,
     tableRoom: tableRoom(doc.blocks, (i) => (columnOfTable?.get(doc.blocks[i]!.id) ?? 0) * 15 || room(i)),
     evenAndOdd,
     ...(doc.watermark ? { watermark: { even: evenAndOdd, notOnFirst: !!doc.watermark.notOnFirst } } : {}),
@@ -192,6 +194,7 @@ export function writeDocx(
       parts: carriedParts,
       ...(bandFields ? { fields: bandFields } : {}),
       mode,
+      kerned,
       tableRoom: tableRoom(blocks, () => textWidth(section)),
       fieldTokens: true, // {page}/{pages} -> live PAGE/NUMPAGES fields in bands
       citing,
