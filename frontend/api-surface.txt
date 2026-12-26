@@ -126,6 +126,7 @@
 . interface Document.tableStyles?
 . interface Document.tocAnchorBlockId?
 . interface Document.tocInstruction?
+. interface Document.watermark?
 . type EditMode
 . interface EditorBehavior
 . interface EditorBehavior.gridSpacingPx?
@@ -511,6 +512,7 @@
 ./builder interface Document.tableStyles?
 ./builder interface Document.tocAnchorBlockId?
 ./builder interface Document.tocInstruction?
+./builder interface Document.watermark?
 ./builder class DocumentBuilder
 ./builder class DocumentBuilder.build
 ./builder class DocumentBuilder.bulletList
@@ -531,6 +533,7 @@
 ./builder class DocumentBuilder.table
 ./builder class DocumentBuilder.tableStyle
 ./builder class DocumentBuilder.warnings
+./builder class DocumentBuilder.watermark
 ./builder interface EquationOptions
 ./builder interface EquationOptions.align?
 ./builder interface EquationOptions.scale?
@@ -661,6 +664,7 @@
 ./builder class ParagraphBuilder.text
 ./builder class ParagraphBuilder.timeField
 ./builder class ParagraphBuilder.underline
+./builder class ParagraphBuilder.watermark
 ./builder class ParagraphBuilder.withStyle
 ./builder class RowBuilder
 ./builder class RowBuilder.cell
@@ -758,6 +762,7 @@
 ./builder interface TemplateOptions
 ./builder interface TemplateOptions.idSeed?
 ./builder interface TemplateOptions.keepBody?
+./builder type WatermarkOptions
 ./builder function bytesToDataUrl
 ./builder function cm
 ./builder function inches
@@ -780,6 +785,7 @@
 ./codegen interface Document.tableStyles?
 ./codegen interface Document.tocAnchorBlockId?
 ./codegen interface Document.tocInstruction?
+./codegen interface Document.watermark?
 ./codegen interface DocxCodegenResult
 ./codegen interface DocxCodegenResult.code
 ./codegen interface DocxCodegenResult.importWarnings
@@ -848,6 +854,7 @@
 ./query interface Document.tableStyles?
 ./query interface Document.tocAnchorBlockId?
 ./query interface Document.tocInstruction?
+./query interface Document.watermark?
 ./query class DocumentEditor
 ./query class DocumentEditor.append
 ./query class DocumentEditor.canRedo
@@ -878,6 +885,7 @@
 ./query class DocumentEditor.setSectionFooter
 ./query class DocumentEditor.setSectionHeader
 ./query class DocumentEditor.setStyleByName
+./query class DocumentEditor.setWatermark
 ./query class DocumentEditor.undo
 ./query interface EquationBlock
 ./query interface EquationBlock.align?
@@ -1067,6 +1075,7 @@
 ./query interface WalkOptions.bands?
 ./query interface WalkOptions.cells?
 ./query interface WalkOptions.notes?
+./query type Watermark
 ./query function blockPath
 ./query function findParagraphs
 ./query function getBlockById
@@ -1122,6 +1131,7 @@
 ./import interface Document.tableStyles?
 ./import interface Document.tocAnchorBlockId?
 ./import interface Document.tocInstruction?
+./import interface Document.watermark?
 ./import interface ImportMedia
 ./import interface ImportMedia.bytes
 ./import interface ImportMedia.mime
@@ -1174,6 +1184,7 @@
 ./export interface Document.tableStyles?
 ./export interface Document.tocAnchorBlockId?
 ./export interface Document.tocInstruction?
+./export interface Document.watermark?
 ./export type ExportFormat
 ./export interface ExportResult
 ./export interface ExportResult.bytes
@@ -1214,6 +1225,7 @@
 ./recalc-docx interface Document.tableStyles?
 ./recalc-docx interface Document.tocAnchorBlockId?
 ./recalc-docx interface Document.tocInstruction?
+./recalc-docx interface Document.watermark?
 ./recalc-docx interface PatchResult
 ./recalc-docx interface PatchResult.bytes
 ./recalc-docx interface PatchResult.changed

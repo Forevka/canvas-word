@@ -871,6 +871,19 @@ export function sampleDoc(): Document {
       sectionBreak: { type: "oddPage", props: { lineNumbering: { countBy: 1, restart: "newPage" } } },
     }),
 
+    // --- Columns on the same page (w:type continuous, w:cols) --------------------
+    heading("Columns in the middle of a page", 1),
+    para([run("Continuous section breaks let a part of a page have columns of its own, as under the abstract of a paper. The columns below are as long as each other, and the text goes on across the page after them. Choose Layout ▸ Columns with some text selected to do the same.")], {
+      spaceAfterPx: 6,
+      sectionBreak: { type: "nextPage", props: {} },
+    }),
+    para([run(LOREM.repeat(3))], { align: "justify", spaceAfterPx: 6 }),
+    para([run(LOREM.repeat(2))], { align: "justify", spaceAfterPx: 6 }),
+    para([run(LOREM.repeat(2))], {
+      align: "justify", spaceAfterPx: 6,
+      sectionBreak: { type: "continuous", props: { columns: { count: 2, gapPx: 36, sep: true } } },
+    }),
+
     para([run("— a tour of canvas-word —", { italic: true, color: "#5f6368" })], { align: "center", spaceBeforePx: 20 }),
   ];
 
@@ -904,6 +917,7 @@ export function sampleDoc(): Document {
     lists: { [DEFAULT_BULLET_LIST_ID]: defaultListDefinition("bullet"), [DEFAULT_NUMBER_LIST_ID]: defaultListDefinition("decimal") },
     section: {
       pageWidthPx: 816, pageHeightPx: 1056, marginPx: { top: 96, right: 96, bottom: 96, left: 96 },
+      breakType: "continuous",
       header: [para([run("canvas-word", { fontFamily: "Arial, sans-serif", fontSizePx: 11, bold: true, color: "#5f6368" }), run("  ·  feature showcase", { fontFamily: "Arial, sans-serif", fontSizePx: 11, color: "#9aa0a6" })], { spaceAfterPx: 0 })],
       footer: [para([run("Page {page} of {pages}", { fontFamily: "Arial, sans-serif", fontSizePx: 11, color: "#9aa0a6" })], { align: "center", spaceAfterPx: 0 })],
     },

@@ -394,3 +394,23 @@ describe("paragraph.effects — minor run typography & effects", () => {
     check({ fitTextPx: -1 }, "effects-fit-text-invalid", "fitTextPx");
   });
 });
+
+describe("watermarks", () => {
+  it("look like Word's DRAFT unless told otherwise", () => {
+    const plain = DocumentBuilder.create().paragraph("Text").watermark("DRAFT").build();
+    expect(plain.watermark).toEqual({ kind: "text", text: "DRAFT", fontFamily: "Calibri", color: "#c0c0c0", diagonal: true, semitransparent: true });
+    const own = DocumentBuilder.create().watermark({ text: "Copy", color: "#c00000", diagonal: false, fontSizePx: 96 }).build();
+    expect(own.watermark).toMatchObject({ text: "Copy", color: "#c00000", diagonal: false, fontSizePx: 96 });
+  });
+
+  it("may be a picture", () => {
+    const doc = DocumentBuilder.create().watermark({ src: { data: new Uint8Array([1, 2, 3]), mime: "image/png" }, widthPx: 300, heightPx: 200 }).build();
+    expect(doc.watermark).toEqual({ kind: "picture", src: "data:image/png;base64,AQID", widthPx: 300, heightPx: 200, washout: true });
+  });
+
+  it("are skipped with a warning when there is nothing to show", () => {
+    const b = DocumentBuilder.create().watermark(" ").watermark({ src: "https://example.com/a.png", widthPx: 0, heightPx: 10 });
+    expect(b.build().watermark).toBeUndefined();
+    expect(b.warnings.map((w) => w.code)).toEqual(["watermark-invalid"]);
+  });
+});
