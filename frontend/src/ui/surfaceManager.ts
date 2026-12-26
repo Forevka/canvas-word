@@ -43,7 +43,8 @@ export interface SurfaceManager {
   open(surface: ManagedSurface): SurfaceHandle;
   /** Whether a page-level key event belongs to this editor: it targets this
    *  editor (or one of its surfaces), or it targets neither editor and this one
-   *  was used last. Exactly one live manager answers true. */
+   *  was used last. At most one live manager answers true: none does for a key
+   *  pressed in a dialog of the page, or things would open behind it. */
   ownsEvent(e: Event): boolean;
   /** For what closes: the keyboard goes to the text if it was in `from`, on a button of the
    *  editor or nowhere, so that typing goes on where the cursor is. A field that somebody has
@@ -85,8 +86,10 @@ export function createSurfaceManager(root: HTMLElement, focus: () => void, win: 
   active ??= self;
 
   const ownsEvent = (e: Event): boolean => {
-    const owner = live.find((m) => m.contains(e.target)) ?? active;
-    return owner === self;
+    const owner = live.find((m) => m.contains(e.target));
+    if (owner) return owner === self;
+    const dialog = (e.target as Element | null)?.closest?.("dialog, [role=dialog], [role=alertdialog]");
+    return active === self && (!dialog || dialog.contains(root));
   };
 
   const markActive = (e: Event): void => {
