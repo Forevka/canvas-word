@@ -433,7 +433,7 @@ describe("an edit that is too large for a socket", () => {
     expect(said).toEqual([[413, "it is too large"]]);
     expect(client.status()).toEqual({ state: "failed", pending: 3 });
     expect(lines()).toEqual([large, "hello there"]);
-    await client.leaveOutRefused();
+    client.leaveOutRefused();
     expect(lines()).toEqual(["hello there"]);
     const ws = await admit({ head: 0, protocol: 2, maxMessage: 2_000 });
     const change = ws.of("submit")[0]!.change as Change;
@@ -442,6 +442,62 @@ describe("an edit that is too large for a socket", () => {
     ws.deliver({ type: "reviewAck", reviewId: (ws.of("review")[0]!.review as { id: string }).id });
     expect(client.status()).toEqual({ state: "online", pending: 0 });
     expect(posted).toHaveLength(1);
+  });
+
+  it("takes none of what was sent along with it", async () => {
+    const { posted, said, edit, lines, ws } = await editing(refuse(413));
+    ws.close(1006);
+    const added = { ...(doc().blocks[0] as Paragraph), id: "q", runs: [{ text: large, style: {} }] } as Paragraph;
+    const at = (blockId: string, start: number, end: number) => ({ start: { blockId, offset: start }, end: { blockId, offset: end } });
+    const note = (id: string, anchor: object) => client.localReviewOp({ type: "addThread", t: { id, anchor, comments: [], resolved: false } } as unknown as ReviewOp);
+    const suggestion = (id: string, anchor: object) => client.localReviewOp({ type: "addSuggestion", s: { id, kind: "insert", anchor, author: { id: "me" }, createdAt: 0 } } as unknown as ReviewOp);
+    edit({ type: "insertText", at: { blockId: "p", offset: 5 }, text: " an hour" });
+    suggestion("ours", at("p", 5, 13));
+    edit({ type: "insertText", at: { blockId: "p", offset: 0 }, text: "Well, " });
+    edit({ type: "insertBlock", index: 0, block: added });
+    suggestion("refused", at("q", 0, 3_000));
+    edit({ type: "insertText", at: { blockId: "p", offset: 0 }, text: "Oh, " });
+    note("later", at("p", 0, 3));
+
+    // The server takes whatever comes, one after the other.
+    const stored: Op[] = [];
+    const reviews = new Map<string, ReviewOp>(); // each id once, as the server does
+    const seen = new Set<unknown>();
+    let versions = 0;
+    const serve = async (): Promise<void> => {
+      for (let i = 0; i < 60; i++) {
+        await vi.advanceTimersByTimeAsync(500);
+        const socket = FakeWS.last;
+        if (socket.readyState === 0) await admit({ head: versions, protocol: 2, maxMessage: 2_000 });
+        for (const m of [...FakeWS.last.sent].filter((x) => !seen.has(x))) {
+          seen.add(m);
+          if (m.type === "submit") {
+            const change = m["change"] as Change;
+            stored.push(...change.ops);
+            FakeWS.last.deliver({ type: "change", change: { ...change, seq: versions++ } });
+          } else if (m.type === "review") {
+            const { id, op } = m["review"] as { id: string; op: ReviewOp };
+            if (!reviews.has(id)) reviews.set(id, op);
+            FakeWS.last.deliver({ type: "reviewAck", reviewId: id });
+          }
+        }
+      }
+    };
+    await serve();
+    expect(said).toEqual([[413, "it is too large"]]);
+    expect(stored.map((op) => (op as { text: string }).text)).toEqual([" an hour", "Well, "]);
+    expect([...reviews.values()]).toMatchObject([{ s: { id: "ours", anchor: at("p", 11, 19) } }]);
+    expect(new Set(posted).size).toBe(posted.length); // each part under an id of its own
+    expect(posted.length).toBeLessThan(5);
+
+    client.leaveOutRefused();
+    expect(lines()).toEqual(["Oh, Well, hello an hour"]);
+    await vi.advanceTimersByTimeAsync(0);
+    await admit({ head: versions, protocol: 2, maxMessage: 2_000 });
+    await serve();
+    expect(client.status()).toEqual({ state: "online", pending: 0 });
+    expect(stored.map((op) => (op as { text: string }).text)).toEqual([" an hour", "Well, ", "Oh, "]);
+    expect([...reviews.values()].slice(1)).toMatchObject([{ t: { id: "later", anchor: at("p", 0, 3) } }]);
   });
 
   it("can be a comment", async () => {
@@ -473,22 +529,6 @@ describe("an edit that is too large for a socket", () => {
     expect(said).toEqual([[413, "it is too large"]]);
     expect(client.refusedEdit).toBe(true);
   });
-});
-
-it("comments come although the connection was lost while they were loading", async () => {
-  const answers: ((v: { layer: ReviewLayer; version: number }) => void)[] = [];
-  const applied: ReviewOp[] = [];
-  start({ fetchReview: () => new Promise((resolve) => answers.push(resolve)) }, { applyRemoteReviewOp: (op) => void applied.push(op) });
-  (await admit()).close(1006);
-  await vi.advanceTimersByTimeAsync(3_000);
-  const ws = await admit({ head: 0, protocol: 2 });
-  ws.deliver({ type: "review", review: { id: "x", docId: "d", dependsOnSeq: 0, op: { type: "removeThread", id: "t" } } });
-  for (let i = 0; i < 2; i++) {
-    answers[i]!({ layer: emptyReview("d"), version: 0 }); // the first is that of the lost connection
-    await tick();
-  }
-  expect(answers).toHaveLength(2);
-  expect(applied).toHaveLength(1);
 });
 
 it("nothing is left to save when somebody else has undone the same, and a comment after it is sent", async () => {

@@ -156,6 +156,9 @@ proxy with a lower limit. Don't send the same again. `POST /docs/:id/changes` ta
 (`BACKEND_BODY_LIMIT`), and answer 413 above that: then it can't be saved. An editor of version 1
 would send it for ever, so when it comes back it gets 4426.
 
+Nothing of a refused change is stored. If yours holds several edits, as after a time without a
+connection, send them in smaller changes with new ids, until the one that is refused is by itself.
+
 ### Close codes
 
 | Code | Meaning | What to do |
@@ -195,10 +198,19 @@ a client that sends none is taken to speak version 1.
   has everything. Versions stay the same, and its own unsent edits stay on top.
 - **Styles go one at a time** in version 2. An editor of version 1 sends all that it knows
   with `setStylesheet`. A style that somebody else makes at that very moment is lost then. The text keeps its look.
-- **Known limits of version 1:** until it is reloaded, a 0.13 editor shows what is typed right beside
-  the number of a note as part of the number, and drops "allow row to break" and repeated header rows
-  when something changes in such a row. Undoing an edit of a table there can put cells back twice,
-  and an edit of a table there can take away what somebody types in it at that moment.
+- **What a 0.13 editor costs while it is open** in a document that others edit at the same moment. It
+  moves its own edits past those of others by its old rules before it sends them, and the server can't
+  tell the result from what somebody wanted. Text gets lost and cells are doubled more often where
+  all have 0.13; with only 0.14, neither came up in thousands of random sessions.
+  - Somebody types in a table while it changes another cell, a setting of a row or the lines of that table: the
+    typed text is lost.
+  - It undoes an edit of a table that others have changed since: a cell or a word can be there twice.
+  - Somebody types right beside the number of a note: it shows that as part of the number until it is reloaded.
+  - Something changes in a row: "allow row to break" and repeated header rows are gone from it.
+  - It adds a column while somebody adds a row: the new cells can be one row off.
+
+  So once all pages of a host have the new editor, set [`minProtocol: 2`](DEPLOY.md#closing-tabs-with-an-old-editor).
+  Tabs that are still old are then told to reload.
 - **Update the server first,** then the editor. An editor that finds an older server in
   `ready` must not send it anything that version doesn't know.
 

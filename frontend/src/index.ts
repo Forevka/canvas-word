@@ -606,6 +606,8 @@ export interface EditorOptions {
   onChangeRecorded?: ChangeSink;
   /** Fires whenever the local selection/caret moves (for presence broadcast). */
   onSelectionChange?: (selection: DocSelection | null) => void;
+  /** Fires when what is searched for has been counted again, as after an edit. */
+  onSearchChange?: (state: SearchState) => void;
   /** Request the host's styled hyperlink editor for the current selection (the
    *  same popover the ribbon/context-toolbar use). Lets the right-click menu open
    *  it instead of a native prompt(). `currentUrl` is the existing link, or null
@@ -2818,6 +2820,8 @@ export function createEditor(
       return scopes.length > 0 ? scopes.flatMap((sc) => selectionRects(tree, range, sc)) : selectionRects(tree, range);
     });
     paint.setSearchRects(rects);
+    matchIndex = Math.min(matchIndex, matches.length - 1);
+    options.onSearchChange?.(searchState());
   };
 
   const searchState = (): SearchState => ({ index: matchIndex + 1, total: matches.length });

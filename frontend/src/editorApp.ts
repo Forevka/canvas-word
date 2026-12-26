@@ -9,7 +9,7 @@ import { createFeatures, type Feature } from "./features";
 import { lazyDialog, loadDialogsAhead } from "./ui/lazyDialog";
 import { offersCopy, onlineBadge } from "./sync/onlineBadge";
 import { SyncClient } from "./sync/SyncClient";
-import { createEditor, type CurrentFormat, type Editor, type EditMode, type InspectorProbe } from "./index";
+import { createEditor, type CurrentFormat, type Editor, type EditMode, type InspectorProbe, type SearchState } from "./index";
 import type { Command } from "./editor/state";
 import type { CommentDraft } from "./editor/commentController";
 import type { ShapeDash } from "@cw/shared";
@@ -651,6 +651,7 @@ const isAutoformatOn = (rule: AutoformatRule): boolean => {
   return autoformat !== false && (autoformat[rule] ?? isOnByDefault(rule));
 };
 const takesCitations = (): boolean => !sync || sync.serverProtocol >= 2;
+let showMatches: (state: SearchState) => void = () => {};
 const editorOpts = {
   takesCitations,
   takesStyles: () => !sync || sync.serverProtocol >= 2,
@@ -753,6 +754,7 @@ const editorOpts = {
     refreshDevPanel();
     mailMergeChanged();
   },
+  onSearchChange: (state: SearchState) => showMatches(state),
   onZoomChange: (z: number) => {
     if (!applyingFit) autoFit = false; // a manual zoom (controls / Ctrl+wheel) exits fit-width mode
     syncZoom(z);
@@ -991,9 +993,12 @@ const connectSync = (docId: string, startVersion: number, cursor?: string, share
         const mode = editor.getMode();
         editor.setMode("view");
         if (s.refusedEdit && code !== 403 && code !== 404) {
-          unsavedNotice = showNotice(`Your last change can't be saved: ${message}. Nothing after it is saved either. Download a copy to keep it all, or undo that change to go on with the rest.`, "warning", 0, {
+          unsavedNotice = showNotice(`One of your changes can't be saved: ${message}. Nothing after it is saved either. Download a copy to keep it all, or undo that change to go on with the rest.`, "warning", 0, {
             "Download a copy": () => void exportBlob("docx", "keep").then((copy) => downloadBlob(copy, `${currentDocBaseName()}.docx`), () => showNotice("This document couldn't be exported.", "warning")),
-            "Undo that change": () => void s.leaveOutRefused().then(() => editor.setMode(mode)),
+            "Undo that change": () => {
+              s.leaveOutRefused();
+              editor.setMode(mode);
+            },
           });
         } else showNotice(`This document is no longer connected: ${message}. Download a copy to keep unsaved changes.`, "warning", 0);
       } else if (op) {
@@ -6816,7 +6821,7 @@ if (!readonly) {
   counter.setAttribute("aria-live", "polite"); // announce the match count to AT (L6)
   counter.setAttribute("aria-label", "Match count");
   bar.appendChild(counter);
-  const update = (s: { index: number; total: number }): void => {
+  const update = showMatches = (s: SearchState): void => {
     counter.textContent = s.total > 0 ? `${s.index}/${s.total}` : findInput.value ? "No matches" : "";
   };
   // Match-case / whole-word toggles (editor.search already accepts these).

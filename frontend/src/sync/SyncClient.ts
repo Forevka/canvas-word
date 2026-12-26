@@ -30,14 +30,12 @@
 
 import {
   applyOps,
-  placeBlocks,
   applyReviewOp,
   currentSiteId,
   freshId,
   mapReviewAnchorsAll,
   mappersOn,
   mapReviewOpAnchors,
-  transformBoth,
   wireOps,
   PROTOCOL_VERSION,
   WS_CLOSE,
@@ -55,6 +53,7 @@ import {
 } from "@cw/shared";
 import type { ReviewOpEnvelope } from "../index";
 import { rightsIn, type DocumentRights, type DocumentRole } from "./collab";
+import { opsOf, pastOthers, placeEdits, undoing, type Edit } from "./edits";
 
 export interface SyncEditor {
   /** The document as shown: every local edit applied. */
@@ -167,6 +166,8 @@ interface OutboundReview {
   env: ReviewOpEnvelope;
   /** The last local edit it builds on is: on the server / in flight / in the buffer. */
   after: "confirmed" | "inflight" | "buffer";
+  /** The number of that edit. */
+  edit: number;
   sentOn?: WebSocket;
 }
 
@@ -207,10 +208,11 @@ export class SyncClient {
   private version: number;
   /** The server's document at `version`. */
   private confirmed: Document;
-  private inflight: { id: string; ops: Op[]; sentOn?: WebSocket } | null = null;
-  private buffer: Op[] = [];
-  /** Local edits since the last ack, for the pending count: [in flight, queued]. */
-  private edits: [number, number] = [0, 0];
+  private inflight: { id: string; edits: Edit[]; sentOn?: WebSocket } | null = null;
+  private buffer: Edit[] = [];
+  private lastEdit = 0;
+  /** How many edits may be sent as one change: fewer after one with several was refused. */
+  private together = Infinity;
   private readonly opts: SyncClientOptions;
 
   private state: ConnectionState = "connecting";
@@ -291,7 +293,7 @@ export class SyncClient {
     const tries = this.state === "failed" ? 0 : Math.max(0, ...this.failures.values());
     return {
       state: this.state,
-      pending: this.edits[0] + this.edits[1] + this.outboundReview.size,
+      pending: (this.inflight?.edits.length ?? 0) + this.buffer.length + this.outboundReview.size,
       // Later it may not even let us in, so the tries to connect count as well.
       ...(tries > 0 ? { unsaved: Math.max(tries, this.attempts) < LONG_UNSAVED ? "briefly" : "long" } : {}),
     };
@@ -443,6 +445,7 @@ export class SyncClient {
       this.notify();
       this.reloadReview();
     } else if (msg.changeId && msg.changeId === this.inflight?.id) {
+      if (code !== 401 && code !== 403 && code !== 404 && this.divide()) return;
       // Everything after this edit builds on it, so this document can no longer be
       // synchronised.
       const ws = this.ws;
@@ -453,22 +456,41 @@ export class SyncClient {
     }
   }
 
+  /** A change with several edits was refused, and nothing of it is stored. Most of them are
+   *  sound: send them in smaller parts, until the one that is refused is by itself. */
+  private divide(): boolean {
+    const { id, edits: all } = this.inflight!;
+    const edits = all.filter((e) => e.ops.length > 0);
+    if (edits.length < 2) return false;
+    this.moveAnchors("inflight", applyOps(this.confirmed, opsOf(edits)), opsOf(this.buffer));
+    for (const o of this.outboundReview.values()) if (o.after === "inflight") o.after = "buffer";
+    this.together = edits.length >> 1;
+    this.buffer = [...edits, ...this.buffer];
+    this.inflight = null;
+    this.settled(id);
+    this.stopAckTimer();
+    this.flush();
+    this.notify();
+    return true;
+  }
+
   /** Go on as if the refused edit had been undone at once: what came after it stays, but for
    *  what was done to what it had put in. */
-  async leaveOutRefused(): Promise<void> {
-    const { leaveOut } = await import("./leaveOut");
+  leaveOutRefused(): void {
     if (!this.refusedEdit || !this.inflight || this.destroyed) return;
-    const { id, ops } = this.inflight;
-    const { rest, via } = leaveOut(this.confirmed, ops, this.buffer);
+    const { id } = this.inflight;
+    const ops = opsOf(this.inflight.edits);
+    const back = undoing(this.confirmed, ops);
+    const [moved, via] = pastOthers(this.buffer, back);
+    const rest = placeEdits(this.confirmed, moved);
     for (const [key, o] of this.outboundReview) {
       // Suggestions that it made, accepted or rejected are as they were. Comments stay.
       if (o.after === "inflight" && /Suggestion/.test(o.env.op.type)) this.outboundReview.delete(key);
     }
-    this.moveAnchors("inflight", applyOps(this.confirmed, ops), leaveOut(this.confirmed, ops, []).via);
+    this.moveAnchors("inflight", applyOps(this.confirmed, ops), back);
     this.moveAnchors("buffer", null, via);
     this.settled(id);
     this.inflight = null;
-    this.edits[0] = 0;
     this.buffer = rest;
     for (const o of this.outboundReview.values()) if (o.after === "inflight") this.settleReview(o, "confirmed");
     if (rest.length === 0) this.bufferGone();
@@ -663,10 +685,10 @@ export class SyncClient {
 
   /** Our in-flight change took its place in the log. */
   private onAck(change: Change): void {
-    const expected = JSON.stringify(wireOps(this.inflight!.ops));
+    const expected = JSON.stringify(wireOps(opsOf(this.inflight!.edits)));
     this.settled(change.id);
     this.inflight = null;
-    this.edits[0] = 0;
+    this.together *= 2;
     this.stopAckTimer();
     this.confirm(change);
     // The server rebased it as we did, so the user already sees the result. If not
@@ -681,17 +703,17 @@ export class SyncClient {
   private onRemoteChange(change: Change): void {
     // The buffer was made on top of the in-flight ops, so it meets the remote change
     // as those ops leave it.
-    const [inflight, pastInflight] = transformBoth(this.inflight?.ops ?? [], change.ops, "right");
-    const [buffer, via] = transformBoth(this.buffer, pastInflight, "right");
+    const [inflight, pastInflight] = pastOthers(this.inflight?.edits ?? [], change.ops);
+    const [buffer, via] = pastOthers(this.buffer, pastInflight);
     if (this.outboundReview.size > 0) {
-      const sent = applyOps(this.confirmed, this.inflight?.ops ?? []);
+      const sent = applyOps(this.confirmed, opsOf(this.inflight?.edits));
       this.moveAnchors("inflight", sent, pastInflight);
-      this.moveAnchors("buffer", applyOps(sent, this.buffer), via);
+      this.moveAnchors("buffer", applyOps(sent, opsOf(this.buffer)), via);
     }
     this.confirm(change);
-    const placed = placeBlocks(this.confirmed, inflight);
-    if (this.inflight) this.inflight.ops = placed;
-    this.buffer = placeBlocks(applyOps(this.confirmed, placed), buffer);
+    const placed = placeEdits(this.confirmed, inflight);
+    if (this.inflight) this.inflight.edits = placed;
+    this.buffer = placeEdits(applyOps(this.confirmed, opsOf(placed)), buffer).filter((e) => e.ops.length > 0);
     if (this.buffer.length === 0) this.bufferGone();
     this.show(via);
     this.shareConfirmed();
@@ -701,7 +723,6 @@ export class SyncClient {
   /** A remote change can leave nothing of our queued edits (it deleted what they
    *  deleted, or put back what they put back). Then there is nothing to wait for either. */
   private bufferGone(): void {
-    this.edits[1] = 0;
     for (const o of this.outboundReview.values()) if (o.after === "buffer") this.settleReview(o, this.inflight ? "inflight" : "confirmed");
     this.notify();
   }
@@ -720,7 +741,7 @@ export class SyncClient {
   }
 
   private pendingOps(): Op[] {
-    return [...(this.inflight?.ops ?? []), ...this.buffer];
+    return [...opsOf(this.inflight?.edits), ...opsOf(this.buffer)];
   }
 
   private show(via: Op[]): void {
@@ -740,8 +761,7 @@ export class SyncClient {
     if (ops.length === 0) return;
     // A comment waiting on the buffer will be sent after all of it.
     this.moveAnchors("buffer", null, ops);
-    this.buffer.push(...ops);
-    this.edits[1]++;
+    this.buffer.push({ no: ++this.lastEdit, ops: [...ops] });
     this.flush();
     this.notify();
   }
@@ -752,10 +772,17 @@ export class SyncClient {
 
   private flush(): void {
     if (this.inflight || this.buffer.length === 0 || !this.canSend) return;
-    this.inflight = { id: freshId(), ops: this.buffer };
-    this.edits = [this.edits[1], 0];
-    this.buffer = [];
-    for (const o of this.outboundReview.values()) if (o.after === "buffer") o.after = "inflight";
+    const edits = this.buffer.slice(0, this.together);
+    const later = this.buffer.slice(this.together);
+    const next = later[0]?.no ?? Infinity;
+    this.inflight = { id: freshId(), edits };
+    this.buffer = later;
+    for (const o of this.outboundReview.values()) if (o.after === "buffer" && o.edit < next) o.after = "inflight";
+    if (later.length > 0) {
+      // Their anchors are in the document with all edits, and now go without the later ones.
+      const sent = applyOps(this.confirmed, opsOf(edits));
+      this.moveAnchors("inflight", applyOps(sent, opsOf(later)), undoing(sent, opsOf(later)));
+    }
     this.transmit();
   }
 
@@ -767,7 +794,7 @@ export class SyncClient {
       // An upload takes time: read the ops and version as they are now.
       if (!ws || this.ws !== ws || this.inflight?.id !== id || !this.canSend || this.inflight.sentOn === ws) return;
       this.inflight.sentOn = ws;
-      const ops = wireOps(this.inflight.ops);
+      const ops = wireOps(opsOf(this.inflight.edits));
       const change: Change = {
         id,
         docId: this.opts.docId,
@@ -784,7 +811,7 @@ export class SyncClient {
       ws.send(text);
       this.ackTimer = setTimeout(() => ws.close(), ACK_TIMEOUT_MS + text.length / SLOW_LINE);
     };
-    const upload = this.opts.media?.upload(this.inflight!.ops);
+    const upload = this.opts.media?.upload(opsOf(this.inflight!.edits));
     if (!upload) return send();
     upload.then(send, (e: unknown) => {
       console.warn("[collab] image upload failed", e);
@@ -809,7 +836,7 @@ export class SyncClient {
   localReviewOp(op: ReviewOp): void {
     const id = freshId();
     const env: ReviewOpEnvelope = { id, op, dependsOnSeq: this.version, ...(this.opts.user ? { author: this.opts.user } : {}) };
-    const o: OutboundReview = { env, after: this.buffer.length > 0 ? "buffer" : this.inflight ? "inflight" : "confirmed" };
+    const o: OutboundReview = { env, edit: this.lastEdit, after: this.buffer.length > 0 ? "buffer" : this.inflight ? "inflight" : "confirmed" };
     this.outboundReview.set(id, o);
     this.transmitReview(o);
     this.notify();
@@ -873,25 +900,22 @@ export class SyncClient {
     try {
       let { layer, version } = await this.opts.fetchReview!();
       if (version > this.version) await this.catchUp();
-      if (this.ws === ws) {
-        if (version > this.version) return;
-        layer = mapReviewAnchorsAll(soundReview(layer), this.since(version));
-        for (const { env, after } of [...this.storedWhileLoading, ...this.outboundReview.values()]) {
-          const since = after === "confirmed" ? this.since(env.dependsOnSeq)
-            : after === "inflight" ? mappersOn(applyOps(this.confirmed, this.inflight?.ops ?? []), this.buffer).mappers : [];
-          layer = applyReviewOp(layer, mapReviewOpAnchors(env.op, ...since)).layer;
-        }
-        this.opts.editor.seedReview(layer);
+      if (this.ws !== ws || version > this.version) return;
+      layer = mapReviewAnchorsAll(soundReview(layer), this.since(version));
+      for (const { env, after } of [...this.storedWhileLoading, ...this.outboundReview.values()]) {
+        const since = after === "confirmed" ? this.since(env.dependsOnSeq)
+          : after === "inflight" ? mappersOn(applyOps(this.confirmed, opsOf(this.inflight?.edits)), opsOf(this.buffer)).mappers : [];
+        layer = applyReviewOp(layer, mapReviewOpAnchors(env.op, ...since)).layer;
       }
+      this.opts.editor.seedReview(layer);
     } catch (e) {
       console.error("[collab] comments could not be loaded", e);
     } finally {
       this.storedWhileLoading = [];
       this.loadingReview = false;
     }
-    // A connection that came meanwhile has asked for them in vain, or will ask once it is let in.
-    if (this.ws !== ws && (!this.admitted || this.catchingUp)) return;
-    if (this.ws !== ws || this.comments !== comments) return this.loadReview();
+    if (this.ws !== ws) return; // the next connection loads them
+    if (this.comments !== comments) return this.loadReview();
     this.reviewReady = true;
     this.drainReview();
   }

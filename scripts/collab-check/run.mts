@@ -30,7 +30,7 @@ setTimeout(() => {
 const { chromium } = createRequire(new URL("../../frontend/package.json", import.meta.url))("playwright") as typeof import("playwright");
 const secret = "x".repeat(32);
 /** Why the server refuses what one person sends, such as a limit that a host has set. */
-const refusals: { review?: { by: string; why: string } | undefined; change?: { by: string; why: string } | undefined } = {};
+const refusals: { review?: { by: string; why: string } | undefined; change?: { by: string; why: string; with?: string } | undefined } = {};
 const { appendReviewOp, appendChange } = MemoryChangeStore.prototype;
 const refuse = (what: { by: string; why: string } | undefined, by: string | undefined): void => {
   if (what?.by === by && what) throw Object.assign(new Error(what.why), { statusCode: 429 });
@@ -40,7 +40,7 @@ MemoryChangeStore.prototype.appendReviewOp = async function (docId, env) {
   return appendReviewOp.call(this, docId, env);
 };
 MemoryChangeStore.prototype.appendChange = async function (docId, change) {
-  refuse(refusals.change, change.userId);
+  if (JSON.stringify(change.ops).includes(refusals.change?.with ?? "")) refuse(refusals.change, change.userId);
   return appendChange.call(this, docId, change);
 };
 const store = new MemoryChangeStore();
@@ -474,17 +474,29 @@ try {
 
   await step("an edit that is refused can be undone, and the rest is saved", async () => {
     const page = await open("cy", docId);
-    refusals.change = { by: "cy", why: "the document is too large" };
-    await type(page, " CY-TOO-MUCH");
+    refusals.change = { by: "cy", why: "the document is too large", with: "CY-TOO-MUCH" };
+    await page.context().setOffline(true);
+    await type(page, " CY-OFFLINE");
+    await page.keyboard.insertText(" CY-TOO-MUCH");
+    await page.keyboard.type(" CY-AFTER");
+    await page.context().setOffline(false);
     const notice = page.locator('[role="status"]', { hasText: "the document is too large" });
     await until("the message", () => notice.isVisible());
+    await until("ada has what came before it", async () => (await text(ada)).includes(" CY-OFFLINE"));
     refusals.change = undefined;
     await notice.getByRole("button", { name: "Undo that change" }).click();
     await until("the connection is back", async () => ((await pending(page)) as { state: string }).state === "online");
     assert(!(await notice.isVisible()), "the message is still there");
     await type(page, " CY-LATER");
-    await until("ada has it", async () => (await text(ada)).includes(" CY-LATER"));
+    await until("ada has it", async () => (await text(ada)).includes(" CY-OFFLINE CY-AFTER CY-LATER"));
     await until("both have the same", async () => (await text(ada)) === (await text(page)));
+
+    await page.keyboard.press("Control+f");
+    await page.getByRole("textbox", { name: "Find" }).fill("CY-LATER");
+    const found = page.getByLabel("Match count");
+    await until("one is found", async () => (await found.innerText()) === "1/1");
+    await type(ada, " CY-LATER");
+    await until("another is counted without searching again", async () => (await found.innerText()) === "1/2");
     await page.context().close();
   });
 
@@ -495,7 +507,7 @@ try {
     await type(page, " CY-TOO-MUCH");
     const notice = page.locator('[role="status"]', { hasText: "the document is too large" });
     await until("the message", () => notice.isVisible());
-    assert.match(await notice.innerText(), /last change can't be saved.*Download a copy/);
+    assert.match(await notice.innerText(), /One of your changes can't be saved.*Download a copy/);
     const last = (await pending(page)) as { state: string; pending: number };
     assert.equal(last.state, "failed");
     assert(last.pending > 0, "the host can't tell that something is unsaved");
