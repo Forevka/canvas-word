@@ -8,7 +8,7 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { WebSocket } from "ws";
-import { MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, WS_CLOSE, WS_MSG, type Change, type ReviewOpEnvelope, type UserInfo } from "@cw/shared";
+import { PROTOCOL_VERSION, WS_CLOSE, WS_MSG, type Change, type ReviewOpEnvelope, type UserInfo } from "@cw/shared";
 import { allows, lacks, type Credential, type Principal, type Role } from "../auth/access";
 import { WS_HEARTBEAT_MS } from "../config";
 import type { AppContext } from "../context";
@@ -28,7 +28,7 @@ const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 /** How long a connection may stay unauthenticated. */
 const HELLO_TIMEOUT_MS = 10_000;
 
-export function registerWsRoutes(app: FastifyInstance, { store: rootStore, access, bcast, documents, emit, report, recheckMs }: AppContext): void {
+export function registerWsRoutes(app: FastifyInstance, { store: rootStore, access, bcast, documents, emit, report, recheckMs, minProtocol }: AppContext): void {
   app.get("/ws", { websocket: true, schema: { hide: true } }, (socket: WebSocket, req: FastifyRequest) => {
     const docId = (req.query as { doc?: string }).doc;
     if (!docId) return socket.close(1008, "missing ?doc");
@@ -131,8 +131,9 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
 
     const handle = async (msg: Inbound): Promise<void> => {
       // Editors from before there was a version say nothing, and are version 1.
-      if (msg.type === WS_MSG.Hello && (msg.protocol ?? 1) < MIN_PROTOCOL_VERSION) {
-        return socket.close(WS_CLOSE.UpgradeRequired, "this editor is too old for the server");
+      if (msg.type === WS_MSG.Hello && (msg.protocol ?? 1) < minProtocol) {
+        // Shown to the user, in the middle of a sentence.
+        return socket.close(WS_CLOSE.UpgradeRequired, "this tab has an old version of the editor, and reloading the page gets the new one");
       }
       if (msg.type === WS_MSG.Hello && msg.siteId && !me) await authenticate(msg.token);
       else if (msg.type === WS_MSG.Auth) return authenticate(msg.token);

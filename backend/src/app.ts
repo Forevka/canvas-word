@@ -5,6 +5,7 @@
 // The store assigns each change its canonical seq; that is the single source of order.
 // Reconstructing a version is base snapshot + replay (shared).
 import type { Server } from "node:http";
+import { MIN_PROTOCOL_VERSION, PROTOCOL_VERSION } from "@cw/shared";
 import cors, { type FastifyCorsOptions } from "@fastify/cors";
 import websocket from "@fastify/websocket";
 import Fastify, { type FastifyInstance } from "fastify";
@@ -13,7 +14,7 @@ import { Access, type Authorize, type Restrict } from "./auth/access";
 import { authorizerFromEnv } from "./auth/docToken";
 import { Cursors } from "./auth/cursor";
 import { ExportLinks } from "./auth/exportLink";
-import { BODY_LIMIT, WS_MAX_PAYLOAD } from "./config";
+import { BODY_LIMIT, CLOSE_GRACE_MS, WS_MAX_PAYLOAD } from "./config";
 import type { AppContext } from "./context";
 import { emitter, type ServerEventListener } from "./events";
 import { corsOptions } from "./plugins/cors";
@@ -64,6 +65,9 @@ export interface AppOptions {
    *  `restrict`, so that revoking it reaches whoever is connected. Default a minute, or
    *  AUTH_RECHECK_MS; 0 for never, if your tokens work only once. */
   recheckMs?: number;
+  /** The oldest version of the protocol an editor may speak (docs/PROTOCOL.md). Tabs with an
+   *  older one are told to reload. Default 1, or MIN_PROTOCOL: all of them. */
+  minProtocol?: number;
   /** Told what happens: metering, audit, analytics. */
   onEvent?: ServerEventListener;
   /** Told what went wrong on the server's side, for error tracking. It is logged as well.
@@ -98,6 +102,11 @@ export async function createApp(store: ChangeStore, opts: AppOptions = {}): Prom
   const admin = creds ? new AdminAuth(creds) : null;
   const access = new Access(store, opts.authorize !== undefined ? opts.authorize : authorizerFromEnv(env), admin, links, opts.restrict);
 
+  const minProtocol = opts.minProtocol ?? Number(env.MIN_PROTOCOL || MIN_PROTOCOL_VERSION);
+  if (!Number.isInteger(minProtocol) || minProtocol < MIN_PROTOCOL_VERSION || minProtocol > PROTOCOL_VERSION) {
+    throw new Error(`minProtocol (or MIN_PROTOCOL) must be a whole number from ${MIN_PROTOCOL_VERSION} to ${PROTOCOL_VERSION}`);
+  }
+
   const report = reporter(opts.onError);
   const fetcher = opts.fetch ?? fetch;
   const dispatcher = new WebhookDispatcher(store, links, fetcher, {
@@ -112,7 +121,7 @@ export async function createApp(store: ChangeStore, opts: AppOptions = {}): Prom
     onSessionEnd: (docId, end) => void dispatcher.onSessionEnded(docId, end),
   });
   const documents = new Documents(store, bcast, dispatcher);
-  const ctx: AppContext = { store, access, cursors: new Cursors(linkSecret), bcast, documents, dispatcher, emit: emitter(opts.onEvent, report), report, fetch: fetcher, recheckMs: opts.recheckMs ?? Number(env.AUTH_RECHECK_MS ?? 60_000) };
+  const ctx: AppContext = { store, access, cursors: new Cursors(linkSecret), bcast, documents, dispatcher, emit: emitter(opts.onEvent, report), report, fetch: fetcher, recheckMs: opts.recheckMs ?? Number(env.AUTH_RECHECK_MS ?? 60_000), minProtocol };
 
   const app = Fastify({
     bodyLimit: BODY_LIMIT,
@@ -146,6 +155,12 @@ export async function createApp(store: ChangeStore, opts: AppOptions = {}): Prom
     // What is still being stored has to reach the other processes too.
     await bcast.close(() => documents.idle());
     await dispatcher.close();
+    // Browsers open connections ahead and may never use them, which Node doesn't count as idle,
+    // and a sleeping tab doesn't answer. Closing would wait for both.
+    setTimeout(() => {
+      app.server.closeAllConnections();
+      for (const ws of app.websocketServer.clients) ws.terminate();
+    }, CLOSE_GRACE_MS).unref();
   });
 
   await app.ready();

@@ -113,6 +113,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   `crossReference()` with `"number"` and `"position"`.
 
 - **Version history** is under File too, and hosts can open it with `showHistory()`.
+- Server: **`minProtocol`** (`MIN_PROTOCOL`) closes tabs that still have an old editor, with a message to reload. Leave it at
+  1 until all of your editors are updated ([DEPLOY.md](docs/DEPLOY.md#closing-tabs-with-an-old-editor)).
 
 ### Changed
 - The toolbar has a **References** tab (table of contents and notes, which were under Insert) and a **Review** tab.
@@ -318,6 +320,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   of more than 268 million pixels is left out, and can't be inserted. A PDF has an empty frame for a PNG whose data unpacks to more
   than its pixels, or can't be read: with one the export ran out of memory or never ended. Very many line breaks in a paragraph,
   or empty sections, no longer stop a file from opening.
+- The server stops within seconds of storing the last edit. It waited for browser connections that were never used, and up to 30
+  seconds for a sleeping tab, so it could be killed instead. Requests still running after five seconds are cut off.
 
 ## [0.13.0] — 2026-12-25
 

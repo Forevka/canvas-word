@@ -18,3 +18,6 @@ export const WS_MAX_PAYLOAD = Number(process.env.WS_MAX_PAYLOAD ?? 16 * 1024 * 1
 
 /** How often to check that quiet connections are still there. */
 export const WS_HEARTBEAT_MS = Number(process.env.WS_HEARTBEAT_MS ?? 30_000);
+
+/** How long connections may take to end when the server stops, once everything is stored. */
+export const CLOSE_GRACE_MS = 5000;

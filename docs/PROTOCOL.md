@@ -128,7 +128,8 @@ a client that sends none is taken to speak version 1.
 
 - **Servers support older clients.** People keep a tab open for days, and embedders update
   the editor when it suits them. A server refuses a client only below its
-  `MIN_PROTOCOL_VERSION`, with close code 4426.
+  `MIN_PROTOCOL_VERSION`, or the [`minProtocol`](DEPLOY.md#closing-tabs-with-an-old-editor) that
+  its host has set, with close code 4426.
 - **A new version is needed** for a change that an older peer would get wrong: a new
   operation type, a different meaning for a field, a different result from rewriting
   operations. A new optional field or message that can be ignored needs none.
