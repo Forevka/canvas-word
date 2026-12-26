@@ -157,7 +157,7 @@ import {
   pageSetupAt,
 } from "./editor/commands";
 import { setHeadingNumberingCmd, updateCaptionListCmd, updateCaptionListsCmd } from "./editor/referenceCommands";
-import { headingNumberingOf, isHiddenBookmark, isPageLayout, listMarkers, settledWith, shownSuggestions } from "@cw/shared";
+import { headingNumberingOf, isHiddenBookmark, isPageLayout, isRemoval, listMarkers, settledWith, shownSuggestions } from "@cw/shared";
 import { defaultStylesheet, styleById, styleType } from "@cw/shared";
 import { bulletListDefinition, defaultListDefinition, numberListDefinition, paragraphsOf, textOfRuns } from "@cw/shared";
 import { blockById, containerListOf, locateParagraph } from "@cw/shared";
@@ -4690,7 +4690,7 @@ if (toolbar) {
         const top = el("div", "cw-sug-top");
         const kind = el("div", "cw-sug-kind");
         const dot = el("span", "cw-dot");
-        const verb = s.kind === "insert" ? "Insertion" : s.kind === "delete" ? "Deletion" : settledWith(review, s).some(isPageLayout) ? "Page layout" : "Formatting";
+        const verb = s.kind === "insert" ? "Insertion" : s.kind === "delete" ? "Deletion" : settledWith(review, s).some(isPageLayout) ? "Page layout" : isRemoval(s) ? "Deletion" : "Formatting";
         kind.append(dot, document.createTextNode(verb));
         const meta = el("div", "cw-sug-meta");
         meta.textContent = `${authorName(s.author)} · ${timeAgo(s.createdAt)}`;

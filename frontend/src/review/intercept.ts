@@ -215,8 +215,10 @@ function mkStructural(op: Op, review: ReviewLayer, doc: Document, author: UserIn
   const extra: Partial<Suggestion> = { structural };
   if (groupId !== undefined) extra.groupId = groupId;
   // Degenerate point anchor on the block; paint uses a block-level change-bar. For a merge
-  // it is the seam, so that rejecting it later divides the paragraph in the right place.
-  const seam = op.type === "mergeParagraphs" && inverse.type === "splitParagraph" ? inverse.at.offset : 0;
+  // it is the seam, so that rejecting it later divides the paragraph in the right place. For
+  // what stood behind a paragraph it is the end of that.
+  const before = was === "after" ? blockById(done.doc, blockId) : undefined;
+  const seam = op.type === "mergeParagraphs" && inverse.type === "splitParagraph" ? inverse.at.offset : before ? textOfRuns(before.runs).length : 0;
   if (op.type === "mergeParagraphs") structural.seam = true;
   return mkSuggestion("structural", blockId, seam, seam, author, now, extra);
 }

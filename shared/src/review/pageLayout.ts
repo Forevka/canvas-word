@@ -5,7 +5,7 @@
 import type { Document, Paragraph, ParaStyle, SectionPatch } from "../model/document";
 import { applyOp, type Op, type SectionGeometry } from "../model/ops";
 import type { DocPosition } from "../model/position";
-import { blockById, textOfRuns } from "../model/text";
+import { blockById, blockIndexOf, textOfRuns } from "../model/text";
 import { wireOps } from "../shareOps";
 import type { StructuralChange, Suggestion } from "./model";
 
@@ -82,11 +82,17 @@ export function pageLayoutChanges(doc: Document, op: Op): { change: StructuralCh
 /** Whether it changes sections, page setup or breaks. */
 export const isPageLayout = (s: Suggestion): boolean => !!s.structural && changeOf(s.structural) !== null;
 
+/** The paragraph that has the end of the one that a record is about: of those that had it, the
+ *  last in the document. */
+export const endOf = (doc: Document, { blockId, ends = [] }: StructuralChange): string =>
+  ends.reduce((last, id) => (blockIndexOf(doc, id) > blockIndexOf(doc, last) ? id : last), blockId);
+
 /** The paragraph that a record's break is at now: when a paragraph is divided or joined, its
  *  end, where the anchor is, takes the break along. */
 function holderOf(doc: Document, s: Suggestion, { of, to }: Change): Paragraph | undefined {
   const own = blockById(doc, s.structural!.blockId);
-  if (of === "start" || !to) return own;
+  if (of === "start") return own;
+  if (!to) return blockById(doc, endOf(doc, s.structural!));
   const moved = blockById(doc, s.anchor.start.blockId);
   const [here, there] = [flat(own?.style.sectionBreak), flat(moved?.style.sectionBreak)];
   return there && !same(here, to) && (same(there, to) || (own && !here)) ? moved : own;

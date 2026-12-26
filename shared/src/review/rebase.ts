@@ -59,13 +59,26 @@ function withRanges(s: Suggestion, ranges: readonly ReviewAnchor[]): Suggestion 
   return { ...rest, anchor: { start, end: parts.at(-1)?.end ?? start }, ...(parts.length > 1 ? { parts } : {}) };
 }
 
+/** What went from the end of a paragraph, or from behind it, is put back at its end. Divided or
+ *  joined, the paragraph has that in another one: this keeps which it can be. */
+function withItsEnd(s: Suggestion, { start }: ReviewAnchor, mapPosition: MapPosition): Suggestion["structural"] {
+  const { structural, anchor: { start: was } } = s;
+  const went = structural?.was === "after" || (structural?.op.type === "setParaStyle" && !structural.op.patch.sectionBreak);
+  if (!structural || !went || structural.seam === false || was.offset === 0 || start.blockId === was.blockId) return structural;
+  const first = mapPosition({ blockId: was.blockId, offset: 0 });
+  const along = start.offset > 0 && (first.blockId === was.blockId || (first.blockId === start.blockId && start.offset - first.offset === was.offset));
+  if (!along) return { ...structural, seam: false };
+  const { blockId, ends = [] } = structural;
+  return [blockId, ...ends].includes(start.blockId) ? structural : { ...structural, ends: [...ends, start.blockId] };
+}
+
 /** Through ONE op. What is typed within a suggestion or right behind it is part of it only if the
  *  op says so: accepting a deletion must not take what somebody wrote instead. */
 export function mapSuggestion(s: Suggestion, mapPosition: MapPosition): Suggestion {
   if (s.kind !== "insert" && s.kind !== "delete") {
     // Text typed on has the same look, and a change of the look takes none away.
     const anchor = mapReviewAnchor(s.anchor, mapPosition);
-    return anchor === s.anchor ? s : { ...s, anchor };
+    return anchor === s.anchor ? s : { ...s, anchor, ...(s.structural ? { structural: withItsEnd(s, anchor, mapPosition)! } : {}) };
   }
   const { inserted } = mapPosition;
   const grows = s.kind === "insert" && !s.exact && inserted?.suggestion === undefined;

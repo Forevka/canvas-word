@@ -139,6 +139,35 @@ describe("suggested changes of sections and breaks", () => {
     }
   });
 
+  // What somebody else does to the text right before it, and what the document is then.
+  const three = (): Document => ({ section: PAGE, blocks: [p("a", "Alpha one"), p("c", "Gamma two"), p("d", "Delta three", { sectionBreak: { type: "nextPage", props: LANDSCAPE } }), p("e", "Epsilon"), p("f", "Zeta end")] });
+  const twice = [deleteBackward(), deleteBackward()];
+  const mine: [string, Command[], ReturnType<typeof sel>][] = [
+    ["Enter at the end of a section", [splitParagraph()], sel("d", 11)],
+    ["a section break removed", [deleteBackward()], sel("e", 0)],
+    ["a section break removed, and the paragraphs joined", twice, sel("e", 0)],
+    ["a deletion across a section break", [deleteBackward()], sel("d", 5, "f", 0)],
+    ["the last section removed", [() => ({ ops: [{ type: "removeBlock", blockId: "e" }, { type: "removeBlock", blockId: "f" }], selectionAfter: null, origin: "command" })], sel("a", 0)],
+  ];
+  const theirs: [string, Command, ReturnType<typeof sel>, string][] = [
+    ["Enter in the paragraph", splitParagraph(), sel("d", 3), "Alpha one/Gamma two/Del/ta three=/Epsilon/Zeta end"],
+    ["Enter at its start", splitParagraph(), sel("d", 0), "Alpha one/Gamma two//Delta three=/Epsilon/Zeta end"],
+    ["Enter in the one before", splitParagraph(), sel("c", 3), "Alpha one/Gam/ma two/Delta three=/Epsilon/Zeta end"],
+    ["the paragraph joined to the one before", deleteBackward(), sel("d", 0), "Alpha one/Gamma twoDelta three=/Epsilon/Zeta end"],
+    ["text typed at its end", insertText("!"), sel("d", 11), "Alpha one/Gamma two/Delta three!=/Epsilon/Zeta end"],
+  ];
+  it.each(mine.flatMap(([m, commands, at]) => theirs.map(([t, command, there, want]) => [m, t, commands, at, command, there, want] as const)))(
+    "%s, then by somebody else %s: rejected, all is in its place", (_m, _t, commands, at, command, there, want) => {
+      const editor = new Suggesting(three());
+      for (const c of commands) {
+        editor.selection = at;
+        expect(editor.run(c)).toBe(true);
+      }
+      editor.apply(command({ doc: editor.doc, selection: there } as Parameters<Command>[0])!.ops);
+      const now = bakeReview(editor.doc, editor.review, "reject").blocks as Paragraph[];
+      expect(now.map((b) => b.runs.map((r) => r.text).join("") + (b.style.sectionBreak ? "=" : "")).join("/")).toBe(want);
+    });
+
   it("bring a removed paragraph back without one's own new text in it", () => {
     const editor = suggested(report(), insertText("new "), sel("b", 2));
     editor.selection = sel("a", 3, "c", 3);

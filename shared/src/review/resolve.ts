@@ -16,7 +16,7 @@ import { blockById, blockExists, blockIndexOf, containerListOf, locateParagraph,
 import { columnTakenBack } from "../transformTables";
 import { rangesOf, type ReviewAnchor, type ReviewLayer, type Suggestion } from "./model";
 import { applyReviewOp, type ReviewOp } from "./ops";
-import { isPageLayout, pageLayoutRejectOps, pageLayoutStays, withoutRejected } from "./pageLayout";
+import { endOf, isPageLayout, pageLayoutRejectOps, pageLayoutStays, withoutRejected } from "./pageLayout";
 import { rebaseReview } from "./rebase";
 
 export interface Resolution {
@@ -77,8 +77,8 @@ export function structuralRejectOps(doc: Document, s: Suggestion, was = doc): Op
   let ops: Op[] = pageLayoutRejectOps(doc, s) ?? [inverse];
   if (op.type === "mergeParagraphs" && inverse.type === "splitParagraph") {
     // Divide it where it was joined, even if the text before that has changed.
-    // It may have been joined with one before it, too.
-    const moved = s.anchor.start.offset > 0 && !blockExists(doc, inverse.at.blockId);
+    // It may have been joined with one before it, too, or divided before that place.
+    const moved = s.anchor.start.offset > 0 && blockIndexOf(doc, s.anchor.start.blockId) > blockIndexOf(doc, inverse.at.blockId);
     const split = seam && (moved || s.anchor.start.blockId === inverse.at.blockId) ? { ...inverse, at: s.anchor.start } : inverse;
     // The section that ended with the second one looks as it does by now: joining them gave
     // its end to the first.
@@ -97,7 +97,8 @@ export function structuralRejectOps(doc: Document, s: Suggestion, was = doc): Op
       if (ends ? had !== ends : had && !blockById(was, before.id)?.style.sectionBreak) ops.push(...wireOps([{ type: "setParaStyle", blockId: before.id, patch: { sectionBreak: ends } }]));
     }
   } else if (op.type === "removeBlock" && inverse.type === "insertBlock" && s.structural.was) {
-    const next = containerOf(doc, blockExists(doc, s.structural.blockId) ? s.structural.blockId : s.anchor.start.blockId);
+    const by = endOf(doc, s.structural);
+    const next = containerOf(doc, blockExists(doc, by) ? by : s.anchor.start.blockId);
     if (next && next.where === (inverse.where ?? "body")) ops = [{ ...inverse, index: next.index + (s.structural.was === "after" ? 1 : 0) }];
   } else if (op.type === "insertTableRow" && inverse.type === "removeTableRow") {
     const ids = new Set(op.row.cells.flatMap((c) => paragraphIds(c.blocks)));
@@ -123,26 +124,45 @@ export function structuralRejectOps(doc: Document, s: Suggestion, was = doc): Op
 
 const drop = (id: string): ReviewOp => ({ type: "removeSuggestion", id });
 
-/** What is accepted or rejected together with a suggestion: a change of sections or page setup
- *  is only whole with everything that was done to the structure in the same step. */
+/** Whether it takes paragraphs, rows or columns away, or the break between two paragraphs. */
+export const isRemoval = (s: Suggestion): boolean => ["mergeParagraphs", "removeBlock", "removeTableRow", "removeTableColumn"].includes(s.structural?.op.type ?? "");
+
+/** The step that a suggestion was made in. Those of one step used to have only the time in common,
+ *  which says nothing for what comes from Word: there it is the same for a whole minute. */
+const stepOf = (s: Suggestion): string => s.groupId ?? (s.author.id.startsWith("word:") ? s.id : `${s.author.id} ${s.createdAt}`);
+
+/** What is accepted or rejected together has the same name. A change of sections or page setup is
+ *  only whole with everything that was done to the structure in the same step, and a deletion
+ *  with all that it took: put back one by one, paragraphs can come in another order. */
+function wholes(review: ReviewLayer): (s: Suggestion) => string {
+  const [pages, deletions] = [isPageLayout, isRemoval].map((is) => new Set(review.suggestions.filter(is).map(stepOf))) as [Set<string>, Set<string>];
+  return (s) => {
+    const step = stepOf(s);
+    const ofPages = s.kind === "structural" && pages.has(step);
+    return ofPages || (deletions.has(step) && (s.kind === "delete" || isRemoval(s))) ? step : s.id;
+  };
+}
+
+/** What is accepted or rejected together with a suggestion. */
 export function settledWith(review: ReviewLayer, s: Suggestion): Suggestion[] {
-  if (s.kind !== "structural" || s.groupId === undefined) return [s];
-  const group = review.suggestions.filter((x) => x.kind === "structural" && x.groupId === s.groupId);
-  return group.some(isPageLayout) ? group : [s];
+  const group = review.suggestions.filter((x) => stepOf(x) === stepOf(s));
+  const whole = wholes({ ...review, suggestions: group });
+  return group.filter((x) => whole(x) === whole(s));
 }
 
 /** The suggestions to show somebody: one for what is settled together, and none about a block
  *  that is gone, as when somebody deleted what another had inserted. */
 export function shownSuggestions(doc: Document, review: ReviewLayer): Suggestion[] {
-  const whole = new Set(review.suggestions.filter(isPageLayout).map((s) => s.groupId));
+  const whole = wholes(review);
   const seen = new Set<string>();
   return review.suggestions.filter((s) => {
-    if (!s.structural) return true;
-    const { op, blockId } = s.structural;
-    const stays = pageLayoutStays(doc, s) ?? (op.type === "removeBlock" || (op.type === "mergeParagraphs" && s.anchor.start.offset > 0) || blockExists(doc, blockId));
-    if (!stays) return false;
-    if (s.groupId === undefined || !whole.has(s.groupId)) return true;
-    return !seen.has(s.groupId) && !!seen.add(s.groupId);
+    if (s.structural) {
+      const { op, blockId } = s.structural;
+      const stays = pageLayoutStays(doc, s) ?? (op.type === "removeBlock" || (op.type === "mergeParagraphs" && s.anchor.start.offset > 0) || blockExists(doc, blockId));
+      if (!stays) return false;
+    }
+    const name = whole(s);
+    return !seen.has(name) && !!seen.add(name);
   });
 }
 

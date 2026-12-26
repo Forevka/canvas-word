@@ -266,7 +266,8 @@ Per-op rewrite rules:
   its subject is now. For a column, the inverse holds the whole table as it was: reject
   takes only the column from it (`columnTakenBack`). The record hangs
   on `blockId` (the created or merged block, the host table, or what is next to a removed
-  block, with `was` for the side). It stays when that block goes, since rejecting another
+  block, with `was` for the side; `ends` has the paragraphs that got its end since, by being
+  divided or joined, so that rejecting puts a break or a paragraph back there). It stays when that block goes, since rejecting another
   suggestion can bring the block back; until then `shownSuggestions` leaves it out. Paint marks
   it with a block-level change-bar (no text range to highlight). The author's own new text in a
   removed block goes for good, as when deleting it.
@@ -285,10 +286,17 @@ the newest first. In another order, single suggestions that build on each other 
 paragraph divided elsewhere or a break behind; so can typing between two joins of the
 same paragraph that is then deleted. `pageLayout.test.ts` holds the first to random edits.
 
+**One deletion is one suggestion.** Deleting from one paragraph to another makes a record for each
+piece of text, each paragraph and each join. `settledWith` accepts and rejects them as one, and the
+Review pane shows one card: put back one at a time, the paragraphs could come in another order.
+What was typed instead stays a suggestion of its own. Records stored without a `groupId` go
+together by author and time. Those read from a .docx don't, since Word's times are too coarse,
+so there each paragraph has its card.
+
 **Multi-op transactions (paste, cross-paragraph delete)** are decomposed: each op
 routes through the SAME per-op logic against a *running* doc + review, and all
-records from one transaction share a `groupId` so the whole action
-accepts/rejects as a unit (cases in §8). Coordinate drift is handled as the commit
+records from one transaction share a `groupId`, by which `settledWith` knows what belongs
+together (cases in §8). Coordinate drift is handled as the commit
 pipeline does: ops apply in sequence, and each already-emitted record's anchor
 rebases forward through the later ops' position-mappers. A record is never rebased
 through the op that created it — its anchor is already in that op's
