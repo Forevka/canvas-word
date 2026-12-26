@@ -70,6 +70,26 @@ export function wordsOf(para: Pick<Paragraph, "runs">, language: string): Word[]
   return words;
 }
 
+/** A paragraph with blanks for what is suggested to go, which would be read as one word with what
+ *  is there instead of it. A word that only loses letters in the middle isn't looked at. */
+export function withoutDeleted(para: Paragraph, deleted: readonly { start: number; end: number }[]): Paragraph {
+  const text = textOfRuns(para.runs);
+  const letter = (at: number): boolean => /[\p{L}\p{M}]/u.test(text.charAt(at));
+  let end = 0;
+  return {
+    ...para,
+    runs: para.runs.map((r) => {
+      const start = end;
+      end += r.text.length;
+      return deleted.reduce((run, d) => {
+        const [from, to] = [Math.max(d.start - start, 0), Math.min(d.end - start, r.text.length)];
+        if (from >= to) return run;
+        return { ...run, text: run.text.slice(0, from) + (letter(d.start - 1) && letter(d.end) ? "0" : " ").repeat(to - from) + run.text.slice(to) };
+      }, r);
+    }),
+  };
+}
+
 export interface SpellingDeps {
   paragraph(blockId: string): Paragraph | undefined;
   /** The place of the caret, if there is one: the word being typed isn't marked yet. */

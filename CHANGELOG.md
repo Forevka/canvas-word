@@ -233,6 +233,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
     look at it works as before: two servers can then take a reply to a thread that is just being deleted
 
 ### Fixed
+- **Enter after a page break no longer starts another page.** After Ctrl+Enter every new paragraph had a page break of its own.
+  The same goes for a column break, for pasting several lines there, and for a picture or table put into that paragraph.
 - **A Word file that is opened and saved keeps its pages in Word.** Many moved: a report of 81 pages had 90 after
   correcting one letter, and its table of contents was wrong. What was lost, or came back a little different: indents and tabs of
   lists, padding, lines and widths of tables and their rows, the size of empty lines, line spacing to the last digit, "Keep with
@@ -264,6 +266,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   They don't count as words, and Find, copying and the PDF leave them out. A deleted column is still a line in the margin.
 - **How paragraphs look can be suggested**: style, alignment, indents, spacing and lists. A rejected heading used to stay a
   heading, with only its text as before. In a .docx these are Word's own tracked changes, both ways.
+- **The Review pane shows the text of an insertion**, says of a note that it is one and what it says, and lists suggestions in the
+  order of the text. Before, an insertion and a deleted note had an empty card, and rows and joined paragraphs came last.
+- The spelling check reads a word that is suggested to go and the one suggested instead as two, and no longer marks them as one wrong word.
 - **A suggestion that deletes a whole paragraph, table, row or column says so, with the deleted text.** The Review pane called it
   "Formatting" and showed no text. A short line in the margin marks the place. New and joined paragraphs, rows, columns and
   pictures have their own names, too.
@@ -274,13 +279,38 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Replace got stuck on the first match while suggesting**, so "Buyer" became "ClientClient". Find and Replace now pass over text
   that is suggested as deleted, and Replace goes on behind what it has put in.
 - Ctrl+Delete and Ctrl+Backspace delete a word. They did nothing.
+- **Paragraphs and sections moved while suggesting were gone in Word**, whether the change was accepted or rejected there, and opened
+  here again the text was doubled. A saved .docx now has them at both places, as Word's own moves where it can show them so, and
+  a page break that came or went with a suggestion is tracked too. That also holds where several people moved, divided and joined
+  the same text one after the other, and for rows, tables and pictures that one added and another deleted.
+- **Pictures, text boxes and equations added or deleted while suggesting** are tracked in a saved .docx, and read from one. A deleted
+  picture was back in Word as if nobody had touched it, and rejecting an added one there left an empty paragraph, as did a pasted table
+  and several pasted paragraphs.
+- **Where paragraphs were joined or divided while suggesting**, Word gave the text the format of the wrong one: a heading whose Enter was
+  rejected became plain text. The format is tracked with it now. So are page breaks and column breaks, which stayed in Word when
+  rejected, and what was added or deleted at the very end of the document no longer leaves an empty paragraph.
+- **A suggested heading that is rejected in Word** kept the heading's font, size and colour. Bold, red or other words in it had the
+  wrong look as well; Word gets those wrong on its own, so they are in the .docx as deleted and added. Text whose look was changed
+  twice went back to the one in between.
+- **Rejecting a suggested move puts the text back between the same two paragraphs** as before, also when paragraphs in front of it were
+  added, divided or deleted since. It went by the number of its place, so it could end up in the middle of other text.
+- A paragraph moved within a suggestion was taken for a new one: when its style was changed after that, rejecting didn't give the old one back.
+- Two rows deleted by two people beside a merged cell came back from Word as one. If a deleted row has the beginning of a cell that is
+  merged over more rows, Word deletes the cell's text with it when that is accepted; saving warns about it (`review-merged-cells`).
+- **Links added, changed or removed while suggesting** stayed in Word when rejected there. The old text is now in the .docx as deleted and
+  the new as added, which is right either way.
+- **Formulas added or deleted in a line** are tracked in a saved .docx: rejected in Word, an added one stayed. One that somebody added or
+  deleted in Word is a suggestion here too; it was taken for normal content without a word.
 - Chinese, Arabic and Hebrew text could keep the line breaks of the font that the browser shows until its own has come, so its
   lines and pages differed from the PDF and from what others saw. It is measured anew when its font is there.
 - **₴ was missing in PDFs with Times New Roman and Cambria**, and so were other characters that a font lacks. Text after one could
   overlap. They now come from another of our fonts, the same one on screen, in the browser's PDF and in the server's. What none
   has is a □, and `character-missing` among the warnings of the export says which; the editor tells people.
+- **Word's tick bullet ✔ was missing in PDFs**, with ✗ ❖ ➢, Roman numerals like Ⅳ and others. A small font (23 kB) has them now. ✅ and ❌ look
+  like ✔ and ✘, also on screen, instead of the computer's coloured ones.
 - **Ukrainian, Russian and Greek in Cambria and Georgia** were never bold or italic in PDFs, and lines ended elsewhere than on screen,
   where the computer's own font was used. Both take Times New Roman now, so such documents can break lines differently than before.
+  Our Cambria and Georgia have no Cyrillic of their own. Word's have, so lines can still end elsewhere than in Word.
 - Soft hyphens inside a line were printed as hyphens in PDFs.
 - Rejecting several suggestions that delete and divide the same paragraphs puts the text back where it was.
 - **Deleted paragraphs came back in the wrong order** when a suggestion that deletes several was rejected, and so did the PDF, print
@@ -306,6 +336,10 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Suggestions in a paragraph, table row or column that is deleted come back with it.** After undoing or rejecting the deletion,
   text that was only suggested in there was normal text, and rejecting everything left it in the document. The same is true in Word.
   When a suggestion covers such text and other text, too, a decision about it is for the text on the page; the rest stays suggested.
+- **Comments and bookmarks are on their words again when deleted text comes back**, by undo, redo or refusing a suggested
+  deletion, for everybody, whoever undoes it and whatever others typed meanwhile. The text came back whole, but a comment on it
+  stood at the next paragraph or in the middle of the words, without its highlight. Update the server for this. Redoing a
+  comment also puts it where its words are now.
 - **Footnotes and endnotes have the right numbers again whenever one goes, comes or moves**: with Backspace, cut, paste, a moved page,
   undo, or a suggestion that is accepted or rejected. Only the menus did that. They are right as well when two people add or delete
   notes at the same moment.
@@ -333,7 +367,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **A page moved in "Organize Pages" keeps what others type on it.** Before, the page went to its new place as it was for the
   person who moved it, and undoing the move brought back the old text, too. When two people moved the same page, it was there
   twice. Comments and bookmarks on it now stay on it, and a suggested move is accepted or rejected as a whole. `moveBlock` of
-  the `DocumentEditor` does the same.
+  the `DocumentEditor` does the same. The page also stays
+  in one piece when somebody divides a paragraph on it at that moment.
 - **The settings of a table row stay**: its height, "Repeat as header row" and "Keep row together". Before, typing a letter
   into the row took them away, and so did shading, borders, merging, a picture in a cell, and adding or deleting a column.
 - **Fields in headers and footers are kept.** Opening and saving a Word file turned all but page numbers into plain text: chapter
@@ -432,6 +467,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   `acceptSuggestion` and the like. The server refused it anyway.
 - Undoing a rejected insertion, or an accepted deletion, brings back the suggestion, not only its text.
 - Text copied from a PDF's table of contents had each page number before its entry.
+- **Copied text has suggestions as made.** A price that somebody suggested to change from 1500 to 1800 was copied as "15001800".
+- **Copied text is in Word what it is here.** Selecting all of a document with a footnote lost every heading, list and table; now footnotes and endnotes come along, and Word takes them for notes. Numbered headings stay headings with their numbers, a list goes on with the right one, "1.1" and "a)" stay as they are, and a list that begins at a deeper level has no empty items above. A table of contents has its page numbers. Headings and lists in table cells are kept, and so are tables that a selection begins or ends in. Hidden text isn't copied. As plain text, lists have their numbers, too.
 - Copying more than a paragraph lost tables, pictures, lists and headings. Dropping a file on the page made the browser leave it.
 - The list buttons turn off a list with a numbering or bullet of its own, instead of giving it the default one.
 - Enter in the link dialog replaced the selected text with a new paragraph instead of making the link. A bare domain gets

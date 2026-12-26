@@ -296,7 +296,8 @@ class Session {
       const head = await this.store.getHead(this.docId);
       const done = this.editors.every((e) => {
         const { state, pending } = e.sync.status();
-        return state === "online" && pending === 0 && e.sync.getVersion() === head;
+        // Online comes first, then the comments and suggestions are fetched.
+        return state === "online" && pending === 0 && e.sync.getVersion() === head && e.sync["reviewReady"];
       });
       if (done) {
         await sleep(40); // let the last review broadcasts land

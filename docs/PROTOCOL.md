@@ -52,7 +52,9 @@ rows count as new, and the later of two replaces the earlier. When two people me
 cells at the same time, the later one's cells stay, with the text of both.
 
 Known limits: when two people merge the same cells and both undo it at once, a word can be there
-twice, or stay though it was undone. Pasting over a cell replaces what somebody types in it at that
+twice, or stay though it was undone. When somebody joins two paragraphs while another person moves
+the page that one of them is on, the joined paragraph can stay behind, also when joining them undoes
+an Enter. No text is lost. Pasting over a cell replaces what somebody types in it at that
 moment. `insertTableColumn` and `removeTableColumn` count the cells of each row, without those that a cell
 of an earlier row covers, and `insertTableRow` doesn't make a cell go on through the new row: that is
 how they were released. So where cells are merged, the editor and the `DocumentEditor` send a
@@ -72,6 +74,9 @@ nor is a block that somebody puts between the moved ones at that moment.
 place of others that are moved or inserted at the same time. A version that doesn't know these
 fields gets the same blocks, but its bookmarks on a moved block go to the next one until it loads
 the document again.
+
+An `insertRuns` with `back` puts text back that was deleted: comments and bookmarks that were on it
+are on it again ([REVIEW.md](REVIEW.md#51-anchor-rebasing--mirror-rebasebookmarks)). Set it only when undoing a `deleteRange`.
 
 Comments and suggestions are a separate layer with its own list of operations. Each says
 which version its positions refer to (`dependsOnSeq`). If that is an old one, the server moves

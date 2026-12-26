@@ -108,10 +108,28 @@ export interface Comment {
 
 export type ThreadStatus = "open" | "resolved";
 
+/** A place in text that is gone. */
+export interface LostPlace {
+  /** The paragraph that was removed, or text in it was. */
+  block: string;
+  /** So many characters were deleted: `offset` is in those. */
+  cut?: number;
+  offset: number;
+  /** How many characters around it are known, before and after, and their checksums. */
+  near?: [before: number, sum: number, after: number, sum: number];
+}
+
+export interface LostPlaces {
+  start?: LostPlace[];
+  end?: LostPlace[];
+}
+
 export interface CommentThread {
   id: string;
   /** Highlighted span; start === end ⇒ point comment. */
   anchor: ReviewAnchor;
+  /** Where its ends were in text that is gone, the oldest first (see ./places). */
+  lost?: LostPlaces;
   status: ThreadStatus;
   /** Ordered; comments[0] is the root, the rest are replies. */
   comments: Comment[];

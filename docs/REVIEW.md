@@ -124,6 +124,7 @@ export interface Comment {
 export interface CommentThread {
   id: string;
   anchor: ReviewAnchor;       // highlighted span; start===end ⇒ point comment
+  lost?: LostPlaces;          // where its ends were in text that is gone (§5.1)
   status: "open" | "resolved";
   comments: Comment[];        // ordered; comments[0] is the root
 }
@@ -201,6 +202,23 @@ remote OT edits. After rebasing, run the **GC pass** (`review/rebase.ts`): drop
 zero-length deletion suggestions (their text got removed by a real edit), and
 relocate comment anchors whose block was removed to the neighbor position
 `mapPosition` returned (bookmarks collapse this way on `removeBlock`, ops.ts:543).
+
+**A comment returns to its words with the text.** A position alone doesn't know them any more: when its
+text is deleted, both ends come together, and with its paragraph it goes to the neighbour. So a
+`MapPosition` also says which op it is of and what reverses that (`edit`), and `mapPlace`
+(`review/places.ts`) notes in `lost` where an end was: in which paragraph, how far into it or into
+what was deleted, and checksums of up to eight characters around, no text. The note is used up when
+the same text is put back: by an `insertRuns` with `back`, which only undoing a deletion makes, or by
+any op that brings the paragraph. If somebody changed the text on one side of the place meanwhile, the
+other side is enough. It doesn't matter who undoes or refuses the deletion, or what was
+typed meanwhile. Everybody goes through the same log, so clients, the stored layer and those who
+come later get the same. Bookmarks do the same, with `lost` in their range.
+
+- An op that was on its way while others deleted its text on the server before the last checkpoint is
+  moved without the text around being known; then the length of what was deleted has to be the same.
+- When two people delete overlapping text at the same moment and only one undoes it, a comment
+  can be on a part of the words that came back.
+- An older editor shows such a comment at a point until it loads the document again.
 
 **Text typed right behind a suggestion, or within it, is no part of it.** Moved like a bookmark, a
 suggestion would take it in: delete "30 days", type "60 days" behind it, and accepting the deletion
@@ -284,7 +302,7 @@ Per-op rewrite rules:
   suggestion can bring the block back; until then `shownSuggestions` leaves it out. Paint marks
   it with a block-level change-bar (no text range to highlight). A removed block isn't in the
   document, but the page shows it (§5.3); a removed column only has a short line in the margin. `suggestionCards`
-  (`review/describe.ts`) gives the Review pane its text from the inverse, and a name for each card. Suggestions
+  (`review/describe.ts`) gives the Review pane its text from the inverse, a name for each card, and their order. Suggestions
   in the text of a removed block, row or column stay in the layer with their anchors, hidden
   (`shownSuggestions`), and are there again once rejecting or undoing brings the text back. Where one
   also covers text on the page, accept and reject settle that part and leave the rest. Settling ends
@@ -510,6 +528,18 @@ pattern. `view` reuses the existing readonly chrome-hiding path.
   - *Export* (`exportReview.ts`): put structural deletions back, since a Word file still has them;
     put bookmarks where the suggestions and comments are; write that; turn the bookmarks into
     `w:ins`, `w:del`, `w:rPrChange` and comments.
+    What was moved has the same id at both places, so the copy at the new place gets other ids, and its
+    own footnotes, before the old one is put back. It is a `w:moveFrom` and `w:moveTo` only while both
+    have the same text: refusing a move in Word keeps what was done to the text at the new place.
+    There are no bookmarks at a picture, text box or equation, so a paragraph stands in front of it to
+    hold one, in both directions. What Word can't track is written as accepted, with a warning: it must
+    never come back into the document without a mark.
+    Of paragraphs that become one, Word keeps the format of the last, and the editor that of the first.
+    So the last gets the format it should have, and the old one as `w:pPrChange`. Nor can Word remove
+    the end of the last paragraph: when that came or went, the end of the one before is marked instead.
+    A changed link is written as text that was deleted and added. Never track only the field around it:
+    Word removes the text with it when that is refused.
+    All of this was tried in Word itself; `word.ts` knows about text only.
   - What Word would give for accept-all and reject-all is worked out from the XML alone in
     `word.ts`, and the tests hold both sides to it.
 

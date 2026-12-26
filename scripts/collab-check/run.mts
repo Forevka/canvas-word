@@ -727,6 +727,60 @@ try {
     await until("the same at another writer's", async () => (await text(cy)) === before && (await sources(cy)).length === 0);
   });
 
+  await step("a comment is on its words again when deleted text comes back", async () => {
+    type At = { blockId: string; offset: number };
+    const words = (p: Page): Promise<string> => p.evaluate(async () => {
+      const { anchor } = ((await (window as any).editor.getReview()).threads as { anchor: { start: At; end: At }; comments: { body: { text: string }[] }[] }[])
+        .find((t) => t.comments[0]!.body[0]!.text === "Not four?") ?? {};
+      if (!anchor) return "no comment";
+      const block = (await (window as any).editor.whenReady()).getDocument().blocks.find((b: any) => b.id === anchor.start.blockId);
+      const all = (block?.runs ?? []).map((r: any) => r.text).join("");
+      return anchor.end.blockId === anchor.start.blockId ? all.slice(anchor.start.offset, anchor.end.offset) : "in several paragraphs";
+    });
+    const all = (what: string, line: string, on: string, pages = [ada, cy]): Promise<void> =>
+      until(what, async () => (await Promise.all(pages.map(async (p) => (await text(p)).includes(line) && (await words(p)) === on))).every(Boolean));
+    const press = async (...keys: string[]): Promise<void> => {
+      for (const key of keys) await ada.keyboard.press(key);
+    };
+    const remove = async (): Promise<void> => {
+      await ada.waitForTimeout(1_100); // or it is undone in one go
+      await clickText(ada);
+      await press("Control+End", ...Array<string>(4).fill("ArrowLeft"), ...Array<string>(22).fill("Shift+ArrowLeft"), "Delete");
+    };
+    const lines = "one two\n> three four\nfive six";
+    await clickText(ada);
+    await press("Control+End");
+    await ada.keyboard.type("\none two\nthree four\nfive six");
+    await press("ArrowUp", "Home", ...Array<string>(5).fill("Shift+ArrowRight"));
+    await ada.evaluate(() => (window as any).editor.addComment([{ text: "Not four?" }]));
+    await all("the comment", "three four", "three");
+    await press("Control+z");
+    await all("no comment", "three four", "no comment");
+    await clickText(cy);
+    for (const key of ["Control+End", "ArrowUp", "Home", ">", "Space"]) await cy.keyboard.press(key);
+    await until("text before the words", async () => (await text(ada)).includes(lines));
+    await press("Control+y");
+    await all("the comment redone", lines, "three");
+    await remove();
+    await all("the text gone", "one six", "");
+    await type(cy, " MEANWHILE");
+    await until("somebody's text", async () => (await text(ada)).includes("MEANWHILE"));
+    await press("Control+z");
+    await all("the deletion undone", lines, "three");
+    await press("Control+y");
+    await all("it redone", "one six", "");
+    await press("Control+z");
+    await ada.evaluate(() => (window as any).editor.setMode("suggest"));
+    await remove();
+    await until("the suggested deletion", () => cy.evaluate(async () => (await (window as any).editor.getReview()).suggestions.length > 0));
+    await cy.evaluate(() => (window as any).editor.rejectAllSuggestions());
+    await all("it refused", lines, "three");
+    const late = await open("cy", docId);
+    await all("the same for who opens it now", lines, "three", [late]);
+    await late.context().close();
+    await ada.evaluate(() => (window as any).editor.setMode("edit"));
+  });
+
   await step("the session outlives its tokens", async () => {
     await new Promise((r) => setTimeout(r, Math.max(0, started + 2.5 * TOKEN_SECONDS * 1000 - Date.now())));
     await type(cy, " STILL HERE");
