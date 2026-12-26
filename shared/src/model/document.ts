@@ -1349,4 +1349,6 @@ export interface BookmarkRange {
   /** All of the paragraph `start` is in, whatever its text becomes. `end` is only for older
    *  versions, which drop this: it stays where the paragraph ended when the range was made. */
   whole?: true;
+  /** Where its ends were in text that is gone, as for a comment. */
+  lost?: import("../review/model").LostPlaces;
 }

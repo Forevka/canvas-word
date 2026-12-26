@@ -119,7 +119,8 @@ function normalizeCrop(c: NonNullable<ImageBlock["crop"]>): NonNullable<ImageBlo
 export type Op =
   /** `suggestion` is the id of the suggested insertion that the text is part of. */
   | { type: "insertText"; at: DocPosition; text: string; style?: CharStyle; suggestion?: string }
-  | { type: "insertRuns"; at: DocPosition; runs: Run[]; suggestion?: string }
+  /** `back`: undoing puts text back that was deleted here, and what was on it returns. */
+  | { type: "insertRuns"; at: DocPosition; runs: Run[]; suggestion?: string; back?: true }
   | { type: "deleteRange"; blockId: string; start: number; end: number }
   /** Restyle a paragraph by writing its runs. With `range`, only that stretch: this is
    *  what a restyle becomes when its paragraph has meanwhile been merged. */
@@ -257,8 +258,9 @@ export interface Inserted {
   length: number;
   suggestion?: string;
 }
-/** Where positions go. Of inserted text a suggestion has to know more: whether it is part of it. */
-export type MapPosition = ((pos: DocPosition) => DocPosition) & { inserted?: Inserted };
+/** Where positions go. Of inserted text a suggestion has to know more: whether it is part of it.
+ *  And a comment, what went or came back; without the inverse, only where. */
+export type MapPosition = ((pos: DocPosition) => DocPosition) & { inserted?: Inserted; edit?: { op: Op; inverse?: Op } };
 
 export function insertedBy(op: Op): Inserted | null {
   if (op.type !== "insertText" && op.type !== "insertRuns") return null;
@@ -774,7 +776,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       const len = op.end - op.start;
       return {
         doc: replaceParagraphAt(doc, loc, bump(block, runs)),
-        inverse: { type: "insertRuns", at: { blockId: block.id, offset: op.start }, runs: removed },
+        inverse: { type: "insertRuns", at: { blockId: block.id, offset: op.start }, runs: removed, back: true },
         mapPosition: (p) => {
           if (p.blockId !== block.id || p.offset <= op.start) return p;
           return { blockId: p.blockId, offset: p.offset >= op.end ? p.offset - len : op.start };
@@ -793,7 +795,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
         return {
           doc: replaceParagraphAt(doc, loc, bump(block, runs)),
           inverse: length === 0
-            ? { type: "insertRuns", at: { blockId: block.id, offset: start }, runs: was }
+            ? { type: "insertRuns", at: { blockId: block.id, offset: start }, runs: was, back: true }
             : { type: "setRuns", blockId: block.id, runs: was, range: { start, end: start + length } },
           mapPosition: (p) => (p.blockId === block.id ? { ...p, offset: pastRange(p.offset, op.range!, length) } : p),
           dirtyBlockIds: [block.id],

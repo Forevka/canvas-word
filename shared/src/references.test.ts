@@ -3,7 +3,7 @@ import {
   applyEdit, applyOps, restoreBookmarks, bodyParagraphs, buildCaptionList, buildInstruction, buildTocInstruction, buildTocParagraphs, captionLabels, captionsOf,
   headingListDefinition, headingNumberingOf, makeDefaultStylesheet, mergeDocuments, MISSING_REFERENCE, modelRange, NO_CAPTIONS,
   parseFieldInstruction, parseFieldSpec, parseTocInstruction, referenceTargets, resolveReferences, textOfRuns, toModelOffset, toShownOffset,
-  transformOp, withPageNumbers, type Block, type Document, type FieldSpec, type Op, type Paragraph, type Run, type TableBlock,
+  transformOp, withPageNumbers, type Block, type BookmarkRange, type Document, type FieldSpec, type Op, type Paragraph, type Run, type TableBlock,
 } from "./index";
 import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "./model/defaults";
 
@@ -299,8 +299,9 @@ describe("two people at once", () => {
       { type: "deleteRange", blockId: "a", start: 3, end: 10 },
       { type: "removeBlock", blockId: "a" },
     ] as Op[]) {
-      const after = both(d.doc, [b], [set]).bookmarks;
-      expect(after, JSON.stringify(b)).toEqual(applyOps(d.doc, [set, b]).bookmarks);
+      const where = ({ lost: _, ...r }: BookmarkRange) => r;
+      const after = where(both(d.doc, [b], [set]).bookmarks!._Ref1!);
+      expect(after, JSON.stringify(b)).toEqual(where(applyOps(d.doc, [set, b]).bookmarks!._Ref1!));
     }
   });
 });

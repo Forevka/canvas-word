@@ -8,10 +8,11 @@
 
 import { changeOps, orderBySeq, type Change } from "./change";
 import type { BookmarkRange, Document } from "./model/document";
-import { applyOp, type ApplyResult, type Op } from "./model/ops";
+import { applyOp, type ApplyResult, type MapPosition, type Op } from "./model/ops";
 import type { DocPosition } from "./model/position";
 import { locateParagraph } from "./model/text";
 import { isHiddenBookmark } from "./captions";
+import { mapPlace } from "./review/places";
 import { deserializeDocument, type SerializedDocument } from "./persist/serialize";
 
 /** Where a bookmark that a cross-reference uses goes. Unlike other places it doesn't move
@@ -31,17 +32,19 @@ function rebaseHidden(doc: Document, r: BookmarkRange, map: (p: DocPosition) => 
 }
 
 /** Move bookmark ranges along with an edit. */
-export function rebaseBookmarks(doc: Document, mapPosition: (p: DocPosition) => DocPosition, op?: Op): Document {
+export function rebaseBookmarks(doc: Document, mapPosition: MapPosition, op?: Op): Document {
   if (!doc.bookmarks) return doc;
   const next: Record<string, BookmarkRange> = {};
   let changed = false;
   for (const [name, r] of Object.entries(doc.bookmarks)) {
-    const { start, end } = isHiddenBookmark(name)
+    const mapped = isHiddenBookmark(name)
       ? rebaseHidden(doc, r, mapPosition, op?.type === "mergeParagraphs")
       : { start: mapPosition(r.start), end: mapPosition(r.end) };
-    changed ||=
+    const { anchor: { start, end }, lost } = r.whole ? { anchor: mapped } : mapPlace({ anchor: r, ...(r.lost ? { lost: r.lost } : {}) }, mapPosition, mapped);
+    changed ||= lost !== r.lost ||
       start.blockId !== r.start.blockId || start.offset !== r.start.offset || end.blockId !== r.end.blockId || end.offset !== r.end.offset;
-    next[name] = { ...r, start, end };
+    const { lost: _, ...rest } = r;
+    next[name] = { ...rest, start, end, ...(lost ? { lost } : {}) };
   }
   return changed ? { ...doc, bookmarks: next } : doc;
 }
@@ -51,7 +54,9 @@ export function rebaseBookmarks(doc: Document, mapPosition: (p: DocPosition) => 
  *  text back doesn't tell where they were. */
 export function restoreBookmarks(before: Document, res: ApplyResult): Op[] {
   if (!before.bookmarks || res.doc.bookmarks === before.bookmarks || res.inverse.type === "setBookmark" || res.inverse.type === "setDocument") return [];
-  const after = tryApplyEdit(res.doc, res.inverse)?.doc.bookmarks ?? {};
+  // As a server that doesn't know `lost` has it.
+  const back = applyOp(res.doc, res.inverse);
+  const after = rebaseBookmarks(back.doc, (p) => back.mapPosition(p), res.inverse).bookmarks ?? {};
   const same = (a: DocPosition, b: DocPosition): boolean => a.blockId === b.blockId && a.offset === b.offset;
   return Object.entries(before.bookmarks).flatMap(([name, range]): Op[] => {
     const now = after[name];
@@ -62,7 +67,9 @@ export function restoreBookmarks(before: Document, res: ApplyResult): Op[] {
 /** Apply one op and carry the bookmarks along. Throws if the op does not fit. */
 export function applyEdit(doc: Document, op: Op): ApplyResult {
   const res = applyOp(doc, op);
-  return { ...res, doc: rebaseBookmarks(res.doc, res.mapPosition, op) };
+  const { inserted } = res.mapPosition;
+  const mapPosition = Object.assign((p: DocPosition) => res.mapPosition(p), { ...(inserted ? { inserted } : {}), edit: { op, inverse: res.inverse } });
+  return { ...res, doc: rebaseBookmarks(res.doc, mapPosition, op), mapPosition };
 }
 
 /** Apply an op from the shared log, or return null if it no longer fits.
@@ -76,6 +83,18 @@ export function tryApplyEdit(doc: Document, op: Op): ApplyResult | null {
   } catch {
     return null;
   }
+}
+
+/** Apply ops from the log, for where they lead what is anchored in the text. */
+export function mappersOn(doc: Document, ops: readonly Op[]): { doc: Document; mappers: MapPosition[] } {
+  const mappers: MapPosition[] = [];
+  for (const op of ops) {
+    const res = tryApplyEdit(doc, op);
+    if (!res) continue;
+    doc = res.doc;
+    mappers.push(res.mapPosition);
+  }
+  return { doc, mappers };
 }
 
 /** Fold a flat op stream onto a document (in the given order), skipping ops that
