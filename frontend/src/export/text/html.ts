@@ -25,7 +25,7 @@ const px = (n: number): string => `${Math.round(n * 100) / 100}px`;
 /** Values come from files, so only what can't leave the declaration gets through. */
 const color = (c: string): string => (/^[#\w]+$|^(rgb|hsl)a?\([\d.,%\s/]+\)$/.test(c) ? c : "inherit");
 const font = (f: string): string => (/^[\p{L}\p{N}\s"',._-]+$/u.test(f) ? f : "inherit");
-const border = (b: CellBorder | undefined): string => (b ? `${px(b.widthPx)} ${{ single: "solid", double: "double", dashed: "dashed", dotted: "dotted" }[b.style ?? "single"]} ${color(b.color)}` : "none");
+const border = (b: CellBorder | undefined): string => (b ? `${px(Math.max(0.5, b.widthPx))} ${{ single: "solid", double: "double", dashed: "dashed", dotted: "dotted" }[b.style ?? "single"]} ${color(b.color)}` : "none");
 
 export function documentToHtml(doc: Document, options: HtmlOptions): string {
   return new Page(doc, options).write();

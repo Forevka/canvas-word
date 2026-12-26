@@ -13,7 +13,7 @@ import { CARRIED_OBJECT } from "./model/carried";
 import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "./model/defaults";
 import type {
   Block, BookmarkRange, CellBorder, CellBorders, CellMargin, CharStyle, ColumnEntry, CustomBlock, Document, EquationBlock, FieldDef, FieldSpec, ImageBlock,
-  LineNumbering, PageBorderEdge, PageBorders, Paragraph, ParaBorders, ParaStyle, PictureWatermark, RowProps, Run, RunLang, SdtProps, SectionPatch, SectionProps,
+  LineNumbering, ObjectSpacing, PageBorderEdge, PageBorders, Paragraph, ParaBorders, ParaStyle, PictureWatermark, RowProps, Run, RunLang, SdtProps, SectionPatch, SectionProps,
   ShapeBlock, ShapeFill, ShapeGroup, ShapeGroupChild, ShapePath, ShapePathSegment, ShapeStroke, TableBlock, TableBorders, TableCell, TableCondOverrides, TableRow,
   TabStop, TextWatermark, TocEntryRef,
 } from "./model/document";
@@ -243,7 +243,7 @@ const section = shape<SectionProps>(geometryRules, { pageWidthPx: always(816), p
 
 const paraRules: Rules<ParaStyle> = {
   carried, align: word, direction: word, lineHeight: size, lineRule: word, lineHeightPx: size, spaceBeforePx: size, spaceAfterPx: size, spaceBeforeAuto: flag, spaceAfterAuto: flag,
-  indentFirstLinePx: size, indentLeftPx: size, indentRightPx: size, keepWithNext: flag, keepLinesTogether: flag, contextualSpacing: flag, pageBreakBefore: flag,
+  indentFirstLinePx: size, indentLeftPx: size, indentRightPx: size, keepWithNext: flag, keepLinesTogether: flag, contextualSpacing: flag, pageBreakBefore: flag, pageBreakOnly: word, markShown: flag,
   list: shape<NonNullable<ParaStyle["list"]>>({ listId: name, level: number }, { listId: none, level: zero }), listCleared: flag, namedStyle: text, outlineLevel: number,
   sectionBreak: shape<NonNullable<ParaStyle["sectionBreak"]>>({ type: word, props: sectionPatch }, { type: always("nextPage"), props: always({}) }), columnBreakBefore: flag,
   tocEntry: shape<TocEntryRef>({ targetId: text, level: number, tocId: name, number: text }, { targetId: none, level: always(1) }),
@@ -260,6 +260,13 @@ const paraPatch = shape<Partial<ParaStyle>>(paraRules, {});
 
 const own = { id: text, revision: number, fieldId: name, sdtPath: path };
 const newOwn = { id: newId, revision: zero };
+const spacing = shape<ObjectSpacing>(
+  {
+    spaceBeforePx: size, spaceAfterPx: size, lineHeight: size, lineRule: word, lineHeightPx: size, spaceBeforeAuto: flag, spaceAfterAuto: flag,
+    fontFamily: text, fontSizePx: size, effectAbovePx: size, effectBelowPx: size,
+  },
+  { spaceBeforePx: zero, spaceAfterPx: zero },
+);
 const noRuns = always<Run[]>([{ text: "", style: DEFAULT_CHAR_STYLE }]);
 const paragraph = shape<Paragraph>(
   { ...own, kind: word, runs: (v, found) => { const good = runs(v, found); return good?.length === 0 ? noRuns() : good; }, style: paraStyle, paraId: text, textId: text },
@@ -273,7 +280,7 @@ const anchor = shape<NonNullable<ImageBlock["anchor"]>>(
 );
 const drawingId = shape<NonNullable<ImageBlock["drawingId"]>>({ anchorId: text, editId: text }, {});
 const image = shape<ImageBlock>(
-  { ...own, kind: word, src: text, mediaId: text, externalSrc: text, widthPx: size, heightPx: size, crop: sides, alt: text, align: word, rotation: size, wrap: word, anchor, drawingId },
+  { ...own, carried, spacing, kind: word, src: text, mediaId: text, externalSrc: text, widthPx: size, heightPx: size, crop: sides, alt: text, align: word, rotation: size, wrap: word, anchor, drawingId },
   { ...newOwn, kind: always("image"), src: none, widthPx: always(1), heightPx: always(1), align: always("left") },
 );
 
@@ -304,7 +311,7 @@ const group: Rule<ShapeGroup> = shape<ShapeGroup>(
   { children: always([]), childOffsetXPx: zero, childOffsetYPx: zero, childExtentXPx: always(1), childExtentYPx: always(1) },
 );
 const shapes: Rule<ShapeBlock> = shape<ShapeBlock>(
-  { ...own, kind: word, geometry, group, fill, stroke, text: orBroken(shapeText), widthPx: size, heightPx: size, alt: text, align: word, rotation: size, wrap: word, anchor, drawingId },
+  { ...own, carried, spacing, kind: word, geometry, group, fill, stroke, text: orBroken(shapeText), widthPx: size, heightPx: size, alt: text, align: word, rotation: size, wrap: word, anchor, drawingId },
   { ...newOwn, kind: always("shape"), geometry: always({ preset: "rect" }), widthPx: always(1), heightPx: always(1), align: always("left") },
 );
 
@@ -343,12 +350,12 @@ const carriedObject = shape<CarriedObject>(
   { label: text, alt: text, widthPx: size, heightPx: size, align: word, xml: text, parts: carriedParts },
   { label: none, widthPx: always(1), heightPx: always(1), align: always("left"), xml: none, parts: always({}) },
 );
-const custom = shape<CustomBlock>({ ...own, kind: word, customType: text, data: anything }, { ...newOwn, kind: always("custom"), customType: none, data: always(null) });
+const custom = shape<CustomBlock>({ ...own, spacing, kind: word, customType: text, data: anything }, { ...newOwn, kind: always("custom"), customType: none, data: always(null) });
 
 const block: Rule<Block> = deeper(either<Block>("kind", {
   paragraph, image, table, shape: shapes,
   equation: shape<EquationBlock>(
-    { ...own, kind: word, equation, align: word, scale: size },
+    { ...own, spacing, kind: word, equation, align: word, scale: size },
     { ...newOwn, kind: always("equation"), equation: always<MathEquation>({ root: { type: "row", children: [] }, display: true }) },
   ),
   // What it holds is the host's, unless it came from a Word file.
@@ -440,7 +447,7 @@ const document = shape<Document>(
   {
     parts: list(carriedPart), carried, section, blocks, watermark, stylesheet, lists: map(listDefinition), tableStyles, footnotes: notes, endnotes: notes, sdts: map(contentControl),
     bookmarks: map(bookmark), tocInstruction: text, tocAnchorBlockId: text, tocs: map(shape<{ instruction: string }>({ instruction: text }, { instruction: none })), fields: map(fieldDef),
-    defaultTabStopPx: size, compatSettings: list(shape<{ name: string; uri: string; val: string }>({ name: text, uri: text, val: text }, { name: none, uri: none, val: none })),
+    defaultTabStopPx: size, sumParagraphSpacing: flag, compatSettings: list(shape<{ name: string; uri: string; val: string }>({ name: text, uri: text, val: text }, { name: none, uri: none, val: none })),
     docId: text, wordGoal: number, sources: ofCitations, citationSettings,
   },
   {

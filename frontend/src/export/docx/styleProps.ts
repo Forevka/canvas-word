@@ -3,7 +3,7 @@
 // each w:* element into a patch field, so absent elements stay absent.
 
 import { carriedXml } from "./carry";
-import { paraBorderSpacePx, type CellBorders, type CharStyle, type ParaStyle, type TableCond, type TableCondProps, type TableStyle, type TabStop } from "@cw/shared";
+import { paraBorderSpacePx, type CellBorders, type CharStyle, type ObjectSpacing, type ParaStyle, type TableCond, type TableCondProps, type TableStyle, type TabStop } from "@cw/shared";
 import { multiplierToLine, pxToHalfPoints, pxToTwips } from "../units";
 import { borderEdgeXml, HIGHLIGHT_NAME, hexColor as hex, JC, TAB_LEADER, TAB_VAL } from "./mappings";
 import { orderChildren, PPR_ORDER, RPR_ORDER, STYLE_ORDER, TBLPR_ORDER } from "./schemaOrder";
@@ -118,7 +118,7 @@ export function runPropsXml(s: CharStyle): string {
     children.push(el("w:highlight", { "w:val": "none" }), shdClearXml());
   }
   if (s.verticalAlign) children.push(el("w:vertAlign", { "w:val": s.verticalAlign === "super" ? "superscript" : "subscript" }));
-  else if (s.footnoteRef || s.endnoteRef) children.push(el("w:vertAlign", { "w:val": "baseline" })); // else it is read as raised
+  else if (s.footnoteRef || s.endnoteRef || s.charStyleId) children.push(el("w:vertAlign", { "w:val": "baseline" })); // else it is read as raised
   children.push(...runEffectsXml(s));
   // Emit an explicit OFF (w:val="0") so an imported w:rtl="0" round-trips and can
   // still clear an inherited RTL run style; undefined stays absent.
@@ -126,6 +126,41 @@ export function runPropsXml(s: CharStyle): string {
   else if (s.rtl === false) children.push(el("w:rtl", { "w:val": "0" }));
   // Word enforces CT_RPr's xsd:sequence — sort to schema order (issue #180).
   return el("w:rPr", undefined, orderChildren(children, RPR_ORDER).join(""));
+}
+
+/** w:spacing of a paragraph. */
+function spacingXml(style: ParaStyle | (ObjectSpacing & { lineHeight: number })): string {
+  // Fixed (exact/atLeast) spacing emits w:line in twips, but only with a height —
+  // a rule without lineHeightPx would serialize w:line="0"; fall back to the
+  // multiplier (240ths, lineRule="auto") instead.
+  const fixed = style.lineRule !== undefined && style.lineHeightPx !== undefined;
+  const attrs: Record<string, string | number> = {
+    "w:before": pxToTwips(style.spaceBeforePx),
+    "w:after": pxToTwips(style.spaceAfterPx),
+    "w:line": fixed ? pxToTwips(style.lineHeightPx!) : multiplierToLine(style.lineHeight),
+    "w:lineRule": fixed ? style.lineRule! : "auto",
+  };
+  // Auto-spacing (issue #160): re-emit the autospacing attributes; Word ignores the
+  // explicit before/after when these are on, but we emit both (as Word does).
+  if (style.spaceBeforeAuto) attrs["w:beforeAutospacing"] = "1";
+  if (style.spaceAfterAuto) attrs["w:afterAutospacing"] = "1";
+  return el("w:spacing", attrs);
+}
+
+/** w:spacing of the paragraph that holds an object. It is always written, or Word would take
+ *  the spacing of its default style, which we don't show (#198). */
+export const objectSpacingXml = (spacing: ObjectSpacing | undefined): string =>
+  spacingXml({ spaceBeforePx: 0, spaceAfterPx: 0, ...spacing, lineHeight: spacing?.lineHeight ?? 1 });
+
+/** A paragraph that holds a w:drawing and nothing else. */
+export function objectParagraphXml(spacing: ObjectSpacing | undefined, align: "left" | "center" | "right", drawing: string): string {
+  // Word takes the height of the line from the run, or in old files from the paragraph's mark.
+  const font =
+    spacing?.fontFamily !== undefined && spacing.fontSizePx !== undefined
+      ? partialRPrXml({ fontFamily: spacing.fontFamily, fontSizePx: spacing.fontSizePx })
+      : "";
+  // w:spacing, w:jc, w:rPr is their order in CT_PPr.
+  return el("w:p", undefined, el("w:pPr", undefined, objectSpacingXml(spacing) + el("w:jc", { "w:val": align }) + font) + el("w:r", undefined, font + drawing));
 }
 
 // The spacing/indent/jc/tabs core shared by every full pPr: returned as a LIST of
@@ -141,21 +176,7 @@ export function paraCoreXml(style: ParaStyle): string[] {
   // RTL); undefined stays absent.
   if (style.direction === "rtl") c.push(el("w:bidi"));
   else if (style.direction === "ltr") c.push(el("w:bidi", { "w:val": "0" }));
-  // Fixed (exact/atLeast) spacing emits w:line in twips, but only with a height —
-  // a rule without lineHeightPx would serialize w:line="0"; fall back to the
-  // multiplier (240ths, lineRule="auto") instead.
-  const fixed = style.lineRule !== undefined && style.lineHeightPx !== undefined;
-  const spacingAttrs: Record<string, string | number> = {
-    "w:before": pxToTwips(style.spaceBeforePx),
-    "w:after": pxToTwips(style.spaceAfterPx),
-    "w:line": fixed ? pxToTwips(style.lineHeightPx!) : multiplierToLine(style.lineHeight),
-    "w:lineRule": fixed ? style.lineRule! : "auto",
-  };
-  // Auto-spacing (issue #160): re-emit the autospacing attributes; Word ignores the
-  // explicit before/after when these are on, but we emit both (as Word does).
-  if (style.spaceBeforeAuto) spacingAttrs["w:beforeAutospacing"] = "1";
-  if (style.spaceAfterAuto) spacingAttrs["w:afterAutospacing"] = "1";
-  c.push(el("w:spacing", spacingAttrs));
+  c.push(spacingXml(style));
   const ind: Record<string, number> = {};
   if (style.indentLeftPx) ind["w:left"] = pxToTwips(style.indentLeftPx);
   if (style.indentRightPx) ind["w:right"] = pxToTwips(style.indentRightPx);
@@ -255,8 +276,8 @@ export function partialPPrXml(p: Partial<ParaStyle>, list?: StyleList): string {
   if (Object.keys(ind).length > 0) out.push(el("w:ind", ind));
   if (p.contextualSpacing === true) out.push(el("w:contextualSpacing"));
   else if (p.contextualSpacing === false) out.push(el("w:contextualSpacing", { "w:val": "0" }));
-  if (p.keepWithNext) out.push(el("w:keepNext"));
-  if (p.keepLinesTogether) out.push(el("w:keepLines"));
+  if (p.keepWithNext !== undefined) out.push(el("w:keepNext", p.keepWithNext ? undefined : { "w:val": "0" }));
+  if (p.keepLinesTogether !== undefined) out.push(el("w:keepLines", p.keepLinesTogether ? undefined : { "w:val": "0" }));
   // Minor paragraph props (issue #62) — see documentXml.pPrXml. In a style patch
   // `false` is a real override, so emit each on/off element whenever it is DEFINED
   // (false → w:val="0") to keep the style contract lossless.
@@ -316,7 +337,7 @@ function tblStylePrXml(cond: TableCond, props: TableCondProps): string {
 
 /** One table style. Base (wholeTable) → rPr/pPr + tblPr(borders/shd/band sizes);
  *  each other condition → a w:tblStylePr. */
-export function tableStyleXml(style: TableStyle): string {
+export function tableStyleXml(style: TableStyle, isDefault = false): string {
   const base = style.conds.wholeTable ?? {};
   const tblPrKids: string[] = [];
   if (style.rowBandSize !== undefined) tblPrKids.push(el("w:tblStyleRowBandSize", { "w:val": style.rowBandSize }));
@@ -338,5 +359,5 @@ export function tableStyleXml(style: TableStyle): string {
     tblPr,
     ...conds,
   ].filter((x) => x !== "");
-  return el("w:style", { "w:type": "table", "w:styleId": style.id }, orderChildren(body, STYLE_ORDER).join(""));
+  return el("w:style", { "w:type": "table", "w:styleId": style.id, ...(isDefault ? { "w:default": "1" } : {}) }, orderChildren(body, STYLE_ORDER).join(""));
 }

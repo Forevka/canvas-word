@@ -3,7 +3,7 @@
 import {
   BIBLIOGRAPHY_BLOCK, CARRIED_OBJECT, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE,
   type Block, type CellBorder, type CharStyle, type CustomBlock, type Document, type EquationBlock, type FieldDef, type ImageBlock, type ListLevel, type MathEquation, type MathNode,
-  type NamedStyle, type Op, type Paragraph, type ParaStyle, type ReviewLayer, type SdtProps, type Suggestion, type SectionPatch, type SectionProps, type ShapeBlock, type TableBlock, type TableCell, type TableStyle, type Watermark,
+  type NamedStyle, type ObjectSpacing, type Op, type Paragraph, type ParaStyle, type ReviewLayer, type SdtProps, type Suggestion, type SectionPatch, type SectionProps, type ShapeBlock, type TableBlock, type TableCell, type TableStyle, type Watermark,
 } from "@cw/shared";
 
 const border: Required<CellBorder> = { color: "#112233", widthPx: 1, style: "double", spacePx: 2 };
@@ -32,7 +32,7 @@ const paragraph = (id: string, runs: Paragraph["runs"], style: Partial<ParaStyle
 
 const para: Required<Omit<ParaStyle, "sectionBreak" | "tocEntry">> = {
   ...DEFAULT_PARA_STYLE, carried: { "w:framePr": "<w:framePr/>" }, direction: "ltr", lineRule: "atLeast", lineHeightPx: 20, spaceBeforeAuto: false, spaceAfterAuto: false, indentFirstLinePx: 5, indentLeftPx: 10,
-  indentRightPx: 5, keepWithNext: true, keepLinesTogether: true, contextualSpacing: true, pageBreakBefore: false, list: { listId: "list", level: 1 }, listCleared: false, namedStyle: "Heading1", outlineLevel: 1,
+  indentRightPx: 5, keepWithNext: true, keepLinesTogether: true, contextualSpacing: true, pageBreakBefore: false, pageBreakOnly: "line", markShown: false, list: { listId: "list", level: 1 }, listCleared: false, namedStyle: "Heading1", outlineLevel: 1,
   columnBreakBefore: false, tabStops: [{ posPx: 100, align: "right", leader: "dot", cleared: false }], borders: { top: border, right: border, bottom: border, left: border, between: border },
   bordersCleared: false, shading: "#eeeeee", shadingCleared: false, widowControl: true, suppressLineNumbers: false, textAlignment: "center", mirrorIndents: false, adjustRightInd: true, snapToGrid: true,
   suppressAutoHyphens: true, kinsoku: true, overflowPunct: true, wordWrap: true, topLinePunct: false, autoSpaceDE: true, autoSpaceDN: true,
@@ -41,9 +41,12 @@ const para: Required<Omit<ParaStyle, "sectionBreak" | "tocEntry">> = {
 const anchor: Required<NonNullable<ImageBlock["anchor"]>> = { behind: false, offsetXPx: 5, offsetYPx: 5, relFromH: "margin", relFromV: "paragraph", decorative: false, z: 1 };
 const drawingId = { anchorId: "00000001", editId: "00000002" };
 export const PIXEL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+const spacing: Required<ObjectSpacing> = {
+  spaceBeforePx: 5, spaceAfterPx: 5, lineHeight: 1.5, lineRule: "atLeast", lineHeightPx: 20, spaceBeforeAuto: false, spaceAfterAuto: false, fontFamily: "Arial", fontSizePx: 12, effectAbovePx: 1, effectBelowPx: 1,
+};
 const image: Required<ImageBlock> = {
   ...own("image"), kind: "image", src: PIXEL, mediaId: "m1", externalSrc: "https://example.com/a.png", widthPx: 40, heightPx: 30, crop: { left: 0.1, top: 0, right: 0, bottom: 0 }, alt: "A dot",
-  align: "center", rotation: 10, wrap: "square", anchor, drawingId,
+  align: "center", rotation: 10, wrap: "square", anchor, drawingId, spacing, carried: { "wp:align": "center" },
 };
 const shape = (id: string): ShapeBlock => ({ kind: "shape", id, revision: 0, geometry: { preset: "ellipse" }, widthPx: 20, heightPx: 20, align: "left" });
 const shapes: Required<ShapeBlock> = {
@@ -56,7 +59,7 @@ const shapes: Required<ShapeBlock> = {
     children: [{ xPx: 1, yPx: 1, shape: { ...shape("child"), fill: { none: true }, stroke: { none: true } } }], childOffsetXPx: 0, childOffsetYPx: 0, childExtentXPx: 50, childExtentYPx: 50,
   },
   fill: { color: "#ff0000" }, stroke: { color: "#00ff00", widthPt: 1, dash: "dash" }, text: { blocks: [paragraph("boxed", [run("In a box")])] }, widthPx: 100, heightPx: 60, alt: "A box", align: "left",
-  rotation: 5, wrap: "square", anchor, drawingId,
+  rotation: 5, wrap: "square", anchor, drawingId, spacing, carried: { "wp:align": "left" },
 };
 
 const cell = (id: string, more: Partial<TableCell> = {}): TableCell => ({ id, blocks: [paragraph(`${id}-text`, [run(id)])], ...more });
@@ -74,9 +77,9 @@ const table: Required<TableBlock> = {
   defaultBorders: { top: border, right: border, bottom: border, left: border, insideH: border, insideV: border }, defaultShading: "#fafafa", defaultCellMargin: { top: 1, right: 2, bottom: 1, left: 2 },
   styleId: "Grid", condOverrides: { firstRow: true, lastRow: false, firstCol: true, lastCol: false, bandRows: true, bandCols: false },
 };
-const equations: Required<EquationBlock> = { ...own("equation"), kind: "equation", equation: { ...equation, display: true }, align: "center", scale: 1.2 };
+const equations: Required<EquationBlock> = { ...own("equation"), kind: "equation", equation: { ...equation, display: true }, align: "center", scale: 1.2, spacing };
 const custom: Required<CustomBlock> = {
-  ...own("custom"), kind: "custom", customType: CARRIED_OBJECT,
+  ...own("custom"), kind: "custom", customType: CARRIED_OBJECT, spacing,
   data: {
     label: "Chart", alt: "A chart", widthPx: 50, heightPx: 40, align: "left", xml: '<w:drawing r:id="rId1"/>',
     parts: { rId1: { path: "charts/chart1.xml", contentType: "application/xml", relType: "chart", text: "<c/>", base64: "AA==", parts: {} } },
@@ -141,7 +144,7 @@ export const everyPlace = (): Document => {
     bookmarks: { _Ref1: { start: { blockId: "heading", offset: 0 }, end: { blockId: "heading", offset: 7 }, whole: true }, _Ref2: { start: { blockId: "special", offset: 0 }, end: { blockId: "special", offset: 4 } } },
     tocInstruction: ' TOC \\o "1-3" ', tocAnchorBlockId: "contents", tocs: { figures: { instruction: ' TOC \\c "Figure" ' } },
     fields: { ...Object.fromEntries(inText.map((type) => [type, def(type, type as keyof typeof specs)])), page: def("page", "PAGE"), pages: def("pages", "NUMPAGES"), custom: { id: "custom", instruction: " MINE ", name: "MINE", kind: "custom", data: ["AA==", ""], startsBefore: true, endsAfter: true } },
-    defaultTabStopPx: 48, compatSettings: [{ name: "compatibilityMode", uri: "http://schemas.microsoft.com/office/word", val: "15" }], docId: "00000001", wordGoal: 500,
+    defaultTabStopPx: 48, sumParagraphSpacing: true, compatSettings: [{ name: "compatibilityMode", uri: "http://schemas.microsoft.com/office/word", val: "15" }], docId: "00000001", wordGoal: 500,
     sources: {
       Doe: {
         tag: "Doe", type: "chapter", title: "On rivers", author: [{ family: "Doe", given: "Ann", suffix: "Jr." }], editor: [{ literal: "The Editors" }], translator: [{ family: "Roe", given: "Bo" }], containerTitle: "Waters",
@@ -158,7 +161,7 @@ const suggested = (id: string, more: Partial<Suggestion>): Suggestion => ({
   id, kind: "insert", anchor: { start: { blockId: "heading", offset: 1 }, end: { blockId: "heading", offset: 4 } }, author: { id: "u1", firstName: "Ada", lastName: "L" }, createdAt: 1, ...more,
 });
 const structural = (id: string, blockId: string, op: Op, inverse: Op): Suggestion =>
-  suggested(id, { kind: "structural", anchor: { start: { blockId, offset: 0 }, end: { blockId, offset: 0 } }, structural: { op, inverse, blockId, order: 1, seam: false, was: "before" } });
+  suggested(id, { kind: "structural", anchor: { start: { blockId, offset: 0 }, end: { blockId, offset: 0 } }, structural: { op, inverse, blockId, order: 1, seam: false, was: "before", ends: ["heading"] } });
 const row = { cells: [cell("r1"), cell("r2", { blocks: [{ ...image, id: "in-row" }] })] };
 
 /** Comments and suggestions on that document. */
@@ -166,7 +169,9 @@ export const everyReview = (): ReviewLayer =>
   structuredClone<ReviewLayer>({
     docId: "d", baseVersion: 0,
     suggestions: [
-      suggested("s1", { groupId: "g" }), suggested("s2", { kind: "delete" }), suggested("s3", { kind: "format", patch: { bold: true }, inverse: { bold: false }, inverseUnset: ["link"] }),
+      suggested("s1", { groupId: "g", exact: true }),
+      suggested("s2", { kind: "delete", exact: true, parts: [[1, 2], [3, 4]].map(([from, to]) => ({ start: { blockId: "heading", offset: from! }, end: { blockId: "heading", offset: to! } })) }),
+      suggested("s3", { kind: "format", patch: { bold: true }, inverse: { bold: false }, inverseUnset: ["link"] }),
       structural("s4", "image", { type: "insertBlock", index: 4, block: image }, { type: "removeBlock", blockId: "image" }),
       structural("s5", "last", { type: "removeBlock", blockId: "gone" }, { type: "insertBlock", index: 12, block: { ...table, id: "gone", rows: [row] } }),
       structural("s6", "table", { type: "removeTableRow", tableId: "table", rowIndex: 2 }, { type: "insertTableRow", tableId: "table", rowIndex: 2, row }),
