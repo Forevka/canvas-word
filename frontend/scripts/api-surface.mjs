@@ -107,7 +107,7 @@ if (process.argv.includes("--update")) {
   writeFileSync(snapshotPath, current);
   console.log(`api-surface.txt: ${lines.length} entries`);
 } else {
-  const saved = new Set(readFileSync(snapshotPath, "utf8").trim().split("\n"));
+  const saved = new Set(readFileSync(snapshotPath, "utf8").trim().split(/\r?\n/));
   const now = new Set(lines);
   for (const l of saved) if (!now.has(l)) problems.push(`removed or changed: ${l}`);
   for (const l of now) if (!saved.has(l)) problems.push(`added: ${l}`);
