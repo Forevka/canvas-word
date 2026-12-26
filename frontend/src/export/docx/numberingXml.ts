@@ -24,8 +24,8 @@ function levelXml(lvl: ListLevel, i: number, styleId: string | undefined, sheet:
   // since got other numbers would number it twice.
   const kept = carriedXml(lvl.carried, "lvl");
   const pStyle = kept.find((x) => x.startsWith("<w:pStyle"));
-  const known = pStyle !== undefined && sheet?.styles.some((s) => pStyle.includes(`w:val="${s.id}"`));
-  c.push(...kept.filter((x) => x !== pStyle || (!known && styleId === undefined)));
+  const elsewhere = pStyle !== undefined && sheet?.styles.some((s) => s.para.list && pStyle.includes(`w:val="${s.id}"`));
+  c.push(...kept.filter((x) => x !== pStyle || (!elsewhere && styleId === undefined)));
   if (styleId !== undefined) c.push(el("w:pStyle", { "w:val": styleId }));
   return el("w:lvl", { "w:ilvl": i }, orderChildren(c, LVL_ORDER).join(""));
 }

@@ -3876,6 +3876,7 @@ export function createEditor(
         })(),
         sep,
         item("Borders & Shading…", () => openTableProperties(), { icon: ICONS.borders }),
+        ...(loc?.kind === "cell" && loc.where === "body" ? captionItem(doc.blocks[loc.bi]!.id) : []),
         // Quick cell vAlign + row toggles (issue #86); the dialog has the full set.
         (() => {
           const captured = cellSelection ?? singleCellAtCaret();
