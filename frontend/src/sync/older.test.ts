@@ -1,12 +1,8 @@
 // What the server makes of edits from the released editor 0.13.0, which moved them past somebody
 // else's before it sent them, and what both have then.
 import { expect, it } from "vitest";
-import * as Released from "../../test-fixtures/released/editor-0.13.0.mjs";
-import type { Document, TableCell, TableRow } from "./model/document";
-import type { Op } from "./model/ops";
-import { forOlderEditors } from "./older";
-import { applyOps } from "./replay";
-import { placeBlocks } from "./shareOps";
+import * as Released from "../../../test-fixtures/released/editor-0.13.0.mjs";
+import { applyOps, forOlderEditors, placeBlocks, type Document, type Op, type TableCell, type TableRow } from "@cw/shared";
 
 const cell = (id: string, more: Partial<TableCell> = {}): TableCell => ({ id, blocks: [{ kind: "paragraph", id: `p${id}`, revision: 0, runs: [], style: {} }], ...more }) as unknown as TableCell;
 const row = (...cells: (string | TableCell)[]): TableRow => ({ cells: cells.map((c) => (typeof c === "string" ? cell(c) : c)) });
