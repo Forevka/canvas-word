@@ -209,7 +209,7 @@ export function settledWith(review: ReviewLayer, s: Suggestion): Suggestion[] {
 }
 
 /** The suggestions to show somebody: one for what is settled together, and none about a block
- *  that is gone, as when somebody deleted what another had inserted. */
+ *  or text that is gone, as when somebody deleted what another had inserted. */
 export function shownSuggestions(doc: Document, review: ReviewLayer): Suggestion[] {
   const whole = wholes(review);
   const seen = new Set<string>();
@@ -218,7 +218,7 @@ export function shownSuggestions(doc: Document, review: ReviewLayer): Suggestion
       const { op, blockId } = s.structural;
       const stays = pageLayoutStays(doc, s) ?? (op.type === "removeBlock" || (op.type === "mergeParagraphs" && s.anchor.start.offset > 0) || blockExists(doc, blockId));
       if (!stays) return false;
-    }
+    } else if (!rangesOf(s).some((r) => locateParagraph(doc, r.start.blockId))) return false;
     const name = whole(s);
     return !seen.has(name) && !!seen.add(name);
   });
@@ -310,7 +310,8 @@ function settle(doc: Document, review: ReviewLayer, which: readonly Suggestion[]
   let last: { doc: Document; groupId?: string | undefined } = { doc };
   const moves = movesIn(which);
   const onTheWay = new Map<string, Block>();
-  const texts = new Map(structural.length > 0 ? [...formats, ...text].map((s) => [s.id, anchoredText(doc, s)]) : []);
+  // One that is gone comes back with the same text.
+  const texts = new Map(structural.length > 0 ? [...formats, ...text].filter((s) => rangesOf(s).every((r) => locateParagraph(doc, r.start.blockId))).map((s) => [s.id, anchoredText(doc, s)]) : []);
   const ops: Op[] = [];
   const reviewOps: ReviewOp[] = [];
   for (const s of [...structural, ...formats, ...text]) {

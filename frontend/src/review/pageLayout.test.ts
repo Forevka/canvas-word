@@ -140,7 +140,7 @@ describe("suggested changes of sections and breaks", () => {
       expect(now.map((b) => b.runs.map((r) => r.text).join("") + (b.style.sectionBreak ? "=" : "")).join("/")).toBe(want);
     });
 
-  it("bring a removed paragraph back without one's own new text in it", () => {
+  it("bring a removed paragraph back without the text that was suggested in it", () => {
     const editor = suggested(report(), insertText("new "), sel("b", 2));
     editor.selection = sel("a", 3, "c", 3);
     editor.run(deleteBackward());

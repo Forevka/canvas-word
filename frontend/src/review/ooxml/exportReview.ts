@@ -168,6 +168,7 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
     if (s.kind === "structural") continue;
     const pieces = rangesOf(s).flatMap((r) => stretches(r) ?? [undefined]);
     if (!pieces.every((x) => x !== undefined)) {
+      if (!rangesOf(s).some((r) => locateParagraph(doc, r.start.blockId))) continue; // its text is gone
       warn("review-outside-body", "Tracked changes in headers, footers and notes can't be shown in Word, and were left as they are.");
       continue;
     }

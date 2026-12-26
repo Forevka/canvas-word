@@ -72,6 +72,10 @@ function withItsEnd(s: Suggestion, { start }: ReviewAnchor, mapPosition: MapPosi
   return [blockId, ...ends].includes(start.blockId) ? structural : { ...structural, ends: [...ends, start.blockId] };
 }
 
+/** Whether a range's paragraph, or the row or column it is in, was removed. */
+const isGone = (r: ReviewAnchor, now: readonly ReviewAnchor[]): boolean =>
+  now.length === 1 && now[0]!.start.blockId !== r.start.blockId && r.start.blockId === r.end.blockId && isCollapsedAnchor(now[0]!) && !isCollapsedAnchor(r);
+
 /** Through ONE op. What is typed within a suggestion or right behind it is part of it only if the
  *  op says so: accepting a deletion must not take what somebody wrote instead. */
 export function mapSuggestion(s: Suggestion, mapPosition: MapPosition): Suggestion {
@@ -83,7 +87,10 @@ export function mapSuggestion(s: Suggestion, mapPosition: MapPosition): Suggesti
   // Text typed on has the same look, and a change of the look takes none away.
   const grows = s.kind === "format" || (s.kind === "insert" && !s.exact && inserted?.suggestion === undefined);
   const before = rangesOf(s);
-  const ranges = before.flatMap((r) => (inserted && !grows ? without(r, inserted, mapPosition) : divided(r, mapPosition)));
+  const ranges = before.flatMap((r) => {
+    const now = inserted && !grows ? without(r, inserted, mapPosition) : divided(r, mapPosition);
+    return isGone(r, now) ? [r] : now; // it can come back, and then this is about the same text
+  });
   if (inserted?.suggestion === s.id) ranges.push({ start: inserted.at, end: { ...inserted.at, offset: inserted.at.offset + inserted.length } });
   return ranges.length === before.length && ranges.every((r, i) => r === before[i]) ? s : withRanges(s, ranges);
 }
