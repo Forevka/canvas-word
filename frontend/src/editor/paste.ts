@@ -19,7 +19,7 @@ import {
   parseFieldInstruction,
   parseFieldSpec,
   resolveStyle,
-  styleAtRuns,
+  typingStyleAt,
   textOfRuns,
   type Block,
   type CharStyle,
@@ -102,7 +102,7 @@ function listDefinition(levels: PastedLevel[], doc: Document): ListDefinition {
 
 /** What a run at the caret looks like, without what belongs to one place only. */
 function plainStyle(style: CharStyle): CharStyle {
-  const { link: _l, footnoteRef: _f, endnoteRef: _e, fieldId: _i, equation: _q, ...rest } = style;
+  const { link: _l, fieldId: _i, ...rest } = style;
   return rest;
 }
 
@@ -206,7 +206,7 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
     });
 
     fieldOps.forEach(add);
-    const hereStyle = plainStyle({ ...(styleAtRuns(here.runs, at.offset) ?? DEFAULT_CHAR_STYLE), ...state.pendingStyle });
+    const hereStyle = plainStyle({ ...(typingStyleAt(here.runs, at.offset) ?? DEFAULT_CHAR_STYLE), ...state.pendingStyle });
     if (pasted.inline && only?.kind === "text") {
       const runs = runsOf(only, hereStyle).filter((r) => r.text !== "");
       if (runs.length === 0) return null;

@@ -352,10 +352,8 @@ export function insertCrossReferenceCmd(target: ReferenceTarget, form: Reference
     const { doc } = state;
     const base = withSelectionDeleted(state);
     if (!base) return null;
-    const inherited = fieldBaseStyle(doc, base.at.blockId, base.at.offset);
-    if (!inherited) return null;
-    const { footnoteRef: _, endnoteRef: __, equation: ___, symbol: ____, ...style } = inherited;
-    if (inherited.footnoteRef || inherited.endnoteRef) delete style.verticalAlign;
+    const style = fieldBaseStyle(doc, base.at.blockId, base.at.offset);
+    if (!style) return null;
 
     const ops = [...base.ops];
     let name = target.bookmark;

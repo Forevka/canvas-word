@@ -30,6 +30,7 @@ import { BAND_CONTAINERS } from "./document";
 import type { MathEquation } from "./math";
 import { sdtPathEq } from "./sdt";
 import { DEFAULT_CHAR_STYLE } from "./defaults";
+import { besideMark, isMark, isNewMark, noteOf, partMarkRuns } from "./marks";
 import type { DocPosition } from "./position";
 import {
   locateParagraph,
@@ -258,6 +259,7 @@ export function styleEq(a: CharStyle, b: CharStyle): boolean {
     !!a.smallCaps === !!b.smallCaps &&
     a.link === b.link &&
     a.footnoteRef === b.footnoteRef && // adjacent refs must never merge into one run
+    a.endnoteRef === b.endnoteRef &&
     sdtPathEq(a.sdtPath, b.sdtPath) && // content-control boundaries (incl. nesting) survive normalization
     a.fieldId === b.fieldId && // inline-field boundaries survive normalization
     a.equation === b.equation && // inline equations are atomic — never merge (reference identity)
@@ -303,7 +305,7 @@ function runBorderEq(a: CharStyle["runBorder"], b: CharStyle["runBorder"]): bool
  *  empty run so the paragraph mark still carries a style (Word behavior). */
 export function normalizeRuns(runs: Run[], fallback: CharStyle): Run[] {
   const nonEmpty = runs.filter((r) => r.text.length > 0);
-  if (nonEmpty.length === 0) return [{ text: "", style: runs[0]?.style ?? fallback }];
+  if (nonEmpty.length === 0) return [{ text: "", style: besideMark(runs[0]?.style ?? fallback, [], 0) }];
   const out: Run[] = [{ ...nonEmpty[0]! }];
   for (let i = 1; i < nonEmpty.length; i++) {
     const r = nonEmpty[i]!;
@@ -339,7 +341,7 @@ export function sliceRuns(runs: Run[], start: number, end: number): Run[] {
 }
 
 function fallbackStyle(runs: Run[], offset: number): CharStyle {
-  return styleAtRuns(runs, offset) ?? { ...DEFAULT_CHAR_STYLE };
+  return besideMark(styleAtRuns(runs, offset) ?? { ...DEFAULT_CHAR_STYLE }, runs, offset);
 }
 
 /** Text of these is written anew by the program the field belongs to, or by us. */
@@ -356,10 +358,15 @@ function besideCitation(doc: Document, runs: Run[], offset: number, given: CharS
   return beside;
 }
 
-/** A restyle doesn't make text part of a citation: an editor that doesn't know `besideCitation`
- *  writes back what was typed beside one as if it were. */
+/** The style for text typed beside a mark (marks.ts), which must not become part of it. One that
+ *  is new comes as text too. */
+const besideMarks = (doc: Document, runs: Run[], offset: number, text: string, given: CharStyle | undefined): CharStyle | undefined =>
+  !given || !isMark(given) || isNewMark(doc, runs, text, given) ? given : besideMark(given, runs, offset);
+
+/** A restyle doesn't make text part of a citation or of a note's number: an editor that doesn't
+ *  know `besideCitation` and `besideMarks` writes back what was typed beside one as if it were. */
 function restyled(doc: Document, was: Run[], now: Run[]): Run[] {
-  const cited = (r: Run): string | undefined => (isCited(doc, r.style.fieldId) ? r.style.fieldId : undefined);
+  const cited = (r: Run): string | undefined => (isCited(doc, r.style.fieldId) ? `field ${r.style.fieldId}` : noteOf(r.style));
   if (!now.some(cited) || textOfRuns(was) !== textOfRuns(now)) return now;
   const before = new Set(was.map(cited));
   const out: Run[] = [];
@@ -376,7 +383,8 @@ function restyled(doc: Document, was: Run[], now: Run[]): Run[] {
     while (at < end) {
       while (start + was[i]!.text.length <= at) start += was[i++]!.text.length;
       const to = Math.min(end, start + was[i]!.text.length);
-      const { fieldId: _, ...beside } = r.style;
+      const { fieldId: _, ...unfielded } = r.style;
+      const beside = noteOf(r.style) === id ? besideMark(r.style, now, at) : unfielded;
       const outside = cited(was[i]!) !== id;
       changed ||= outside;
       out.push({ text: r.text.slice(r.text.length - (end - at), r.text.length - (end - to)), style: outside ? beside : r.style });
@@ -446,6 +454,10 @@ export function mapTextInRuns(
 // applyOp
 
 const identity = (p: DocPosition): DocPosition => p;
+
+/** Where `offset` is after `length` characters have taken the place of a range. */
+export const pastRange = (offset: number, { start, end }: { start: number; end: number }, length: number): number =>
+  offset >= end ? offset + length - (end - start) : offset > start ? Math.min(offset, start + length) : offset;
 
 /** Content ops accept ANY paragraph (top-level or table cell). */
 function mustLocate(doc: Document, blockId: string): { loc: ParaLocation; block: Paragraph } {
@@ -679,7 +691,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
   switch (op.type) {
     case "insertText": {
       const { loc, block } = mustLocate(doc, op.at.blockId);
-      const runs = insertTextInRuns(block.runs, op.at.offset, op.text, besideCitation(doc, block.runs, op.at.offset, op.style));
+      const runs = insertTextInRuns(block.runs, op.at.offset, op.text, besideMarks(doc, block.runs, op.at.offset, op.text, besideCitation(doc, block.runs, op.at.offset, op.style)));
       const len = op.text.length;
       return {
         doc: replaceParagraphAt(doc, loc, bump(block, runs)),
@@ -695,7 +707,8 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
     case "insertRuns": {
       const { loc, block } = mustLocate(doc, op.at.blockId);
       const len = textOfRuns(op.runs).length;
-      const runs = insertRunsInRuns(block.runs, op.at.offset, op.runs);
+      const beside = noteOf(styleOfCharAt(block.runs, op.at.offset - 1)) ?? noteOf(styleOfCharAt(block.runs, op.at.offset));
+      const runs = insertRunsInRuns(block.runs, op.at.offset, partMarkRuns(op.runs, beside));
       return {
         doc: replaceParagraphAt(doc, loc, bump(block, runs)),
         inverse: { type: "deleteRange", blockId: block.id, start: op.at.offset, end: op.at.offset + len },
@@ -727,23 +740,22 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       const { loc, block } = mustLocate(doc, op.blockId);
       if (op.range) {
         const { start, end } = op.range;
-        const runs = insertRunsInRuns(deleteInRuns(block.runs, start, end), start, restyled(doc, sliceRuns(block.runs, start, end), op.runs));
+        const was = sliceRuns(block.runs, start, end);
+        const runs = insertRunsInRuns(deleteInRuns(block.runs, start, end), start, partMarkRuns(restyled(doc, was, op.runs)));
+        const length = textOfRuns(op.runs).length;
         return {
           doc: replaceParagraphAt(doc, loc, bump(block, runs)),
-          inverse: {
-            type: "setRuns",
-            blockId: block.id,
-            runs: sliceRuns(block.runs, start, end),
-            range: { start, end: start + textOfRuns(op.runs).length },
-          },
-          mapPosition: identity,
+          inverse: length === 0
+            ? { type: "insertRuns", at: { blockId: block.id, offset: start }, runs: was }
+            : { type: "setRuns", blockId: block.id, runs: was, range: { start, end: start + length } },
+          mapPosition: (p) => (p.blockId === block.id ? { ...p, offset: pastRange(p.offset, op.range!, length) } : p),
           dirtyBlockIds: [block.id],
         };
       }
       return {
-        doc: replaceParagraphAt(doc, loc, bump(block, restyled(doc, block.runs, op.runs))),
+        doc: replaceParagraphAt(doc, loc, bump(block, partMarkRuns(restyled(doc, block.runs, op.runs)))),
         inverse: { type: "setRuns", blockId: block.id, runs: block.runs },
-        mapPosition: identity, // callers use setRuns for length-preserving restyles
+        mapPosition: identity, // without a range, callers use setRuns for length-preserving restyles
         dirtyBlockIds: [block.id],
       };
     }

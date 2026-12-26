@@ -156,6 +156,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Typed text could disappear for everybody**, without a word about it. It took two people who joined the same two
   paragraphs, each into the other, before they saw each other's change; what one of them typed next was dropped. Rare on a
   good connection, less so on a slow one. Update the editor and the server together: both work this out.
+- **Text typed right after the number of a footnote or endnote is no longer lost.** It became part of the number: the next note
+  put in above overwrote it, deleting the note deleted it, and the Word file didn't have it. The same went for text after a formula
+  or a symbol. Documents that have such text get it back when they are opened or exported; what is stored stays as it is.
 - **Fields in headers and footers are kept.** Opening and saving a Word file turned all but page numbers into plain text: chapter
   names, dates, file names, references, merge fields. A file saved with 0.13.0 or before has lost them; insert them again there.
 - A table row that is taller than a page continues on the next page, line by line in all its cells. Before, the rest of

@@ -12,7 +12,7 @@ import { isCollapsed, colorForId, userDisplayName, freshId, DEFAULT_CHAR_STYLE }
 import type { ResolvedBehavior, ResolvedTheme } from "./config";
 import { INDENT_STEP_PX, ZOOM_STEP } from "./uiConstants";
 import { adoptDocument, applyEdit, canCite, completeOp, definitionOps, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op } from "@cw/shared";
-import { bandParagraphIds, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, headingLevels, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
+import { bandParagraphIds, partMarks, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, headingLevels, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
 import { displayDocument, isBibliography, isDerivedField, isHiddenBookmark, isHostField, itemsOf, sourcesOf, type BibliographyData } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
 import { createLayoutEngine, type LayoutEngine } from "./layout/engine";
@@ -803,7 +803,7 @@ export function createEditor(
   // into it. Anchors ride mapPosition exactly like bookmarks (rebaseReviewLayer).
   let review: ReviewLayer = options.review ?? emptyReview(options.docId ?? "local", recorder.head());
 
-  let doc = initialDoc;
+  let doc = partMarks(initialDoc);
   let tree: LayoutTree = engine.layout(doc);
   let selection: DocSelection | null = null;
   let cellSelection: CellSelection | null = null; // rectangular table-cell selection
@@ -2077,7 +2077,7 @@ export function createEditor(
     }
     if (!selection) return;
     const block = blockById(doc, selection.focus.blockId);
-    const inherited = block ? styleAtRuns(block.runs, selection.focus.offset) : undefined;
+    const inherited = block ? typingStyleAt(block.runs, selection.focus.offset) : undefined;
     const effective = { ...(inherited ?? {}), ...(pendingStyle ?? {}) } as Partial<CharStyle>;
     pendingStyle = { ...(pendingStyle ?? {}), [key]: !effective[key] };
     mirror.announce(`${key} ${pendingStyle[key] ? "on" : "off"}`);
@@ -2637,7 +2637,7 @@ export function createEditor(
     }
     if (!selection) return;
     const block = blockById(doc, selection.focus.blockId);
-    const char = block ? styleAtRuns(block.runs, selection.focus.offset) : undefined;
+    const char = block ? typingStyleAt(block.runs, selection.focus.offset) : undefined;
     if (!block || !char) return;
     const { namedStyle: _ns, list: _list, ...para } = block.style;
     painter = { char: { ...char }, para, sticky };
@@ -2976,7 +2976,7 @@ export function createEditor(
   };
   const caretStyle = (): Partial<CharStyle> => {
     const block = selection && blockById(doc, selection.focus.blockId);
-    return { ...(block ? styleAtRuns(block.runs, selection!.focus.offset) : {}), ...(pendingStyle ?? {}) };
+    return { ...(block ? typingStyleAt(block.runs, selection!.focus.offset) : {}), ...(pendingStyle ?? {}) };
   };
   const stepFontSize = (direction: 1 | -1, by: "point" | "preset"): void => {
     if (selection && !isCollapsed(selection)) dispatch(stepFontSizeCmd(direction, by));
@@ -4803,7 +4803,7 @@ export function createEditor(
     currentFormat(): CurrentFormat {
       const focus = selection?.focus;
       const block = focus ? blockById(doc, focus.blockId) : undefined;
-      const char = block && focus ? styleAtRuns(block.runs, focus.offset) : undefined;
+      const char = block && focus ? typingStyleAt(block.runs, focus.offset) : undefined;
       const effective = { ...(char ?? {}), ...(pendingStyle ?? {}) };
       const list = block?.style.list;
       let listKind: CurrentFormat["listKind"] = null;

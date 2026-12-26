@@ -3,7 +3,7 @@
 // content-addressed images between clients. Reuses @cw/shared serialization and the
 // session media store.
 
-import { collectMediaIds, forEachReviewImage, serializeDocument, type Change, type Document, type ImageBlock, type Op, type ReviewLayer, type UserInfo } from "@cw/shared";
+import { collectMediaIds, forEachReviewImage, partMarks, serializeDocument, type Change, type Document, type ImageBlock, type Op, type ReviewLayer, type UserInfo } from "@cw/shared";
 import { mediaStore, mediaUrl, rehydrateDocMedia } from "../media/store";
 import type { Backend } from "./backend";
 import { uuid } from "../app/uuid";
@@ -112,7 +112,7 @@ export async function loadCollabDocument(
     await downloadMedia(backend, docId, missing);
     rehydrateDocMedia(payload.doc); // fill the blanks we just fetched
   }
-  return { doc: payload.doc, version: payload.version, role: payload.role ?? "write", rights: rightsIn(payload), cursor: payload.cursor };
+  return { doc: partMarks(payload.doc), version: payload.version, role: payload.role ?? "write", rights: rightsIn(payload), cursor: payload.cursor };
 }
 
 /** The changes committed since `version`, in order. `cursor` came with the document, and
