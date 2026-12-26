@@ -132,14 +132,15 @@ export class Access {
 
   /** onRequest hook for what only a server-side credential may do, whatever a user's
    *  role in the document. */
-  backendOnly = async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
+  backendMay = (role: Role) => async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const p = await this.resolveBackend(req);
     if (!p) return void (await reply.code(401).send({ error: "needs an API key" }));
     // `restrict` may have left it less than an API key normally has.
     const { id } = req.params as { id?: string };
-    if (!allows(p, "write") || (p.docId !== "*" && p.docId !== id)) return void (await reply.code(403).send({ error: "not allowed" }));
+    if (!allows(p, role) || (p.docId !== "*" && p.docId !== id)) return void (await reply.code(403).send({ error: "not allowed" }));
     req.principal = p;
   };
+  backendOnly = this.backendMay("write");
 
   /** onRequest hook (so it runs before the body is read) for `/docs/:id/…`: 401 without a valid credential, 403 when it does
    *  not cover this document or action, 404 when the document is not in its

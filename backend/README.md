@@ -67,7 +67,7 @@ plugins in the `configure` option; hooks added there also run for the server's r
 | `onEvent` | Nothing: it tells you about sessions, documents, exports and images |
 | `onError` | Nothing: it tells you what failed on the server's side, for error tracking |
 | `fetch` | How webhooks and fonts are fetched. Pass `publicFetch` if strangers choose the URLs |
-| `admin`, `linkSecret`, `publicUrl`, `cors`, `docs`, `trustProxy`, `sessionEndMs` | The settings of the same meaning in env.example |
+| `admin`, `linkSecret`, `publicUrl`, `cors`, `docs`, `trustProxy`, `sessionEndMs`, `suggestionQuietMs` | The settings of the same meaning in env.example |
 
 The store decides where documents are kept. `new PgChangeStore(pool, { media: new S3MediaStorage({ … }) })`
 keeps images in object storage. `MemoryChangeStore` forgets everything when the process
@@ -87,6 +87,73 @@ curl -X POST http://localhost:8787/docs -H "X-API-Key: cwk_…" -H "content-type
 ```
 
 Then open it in the editor with that `docId`. `POST /upload` makes one from a Word file.
+
+`POST /docs/:id/copy` makes one from another: text, styles, settings, headers, sources, fonts and
+images, but no history. Everything in the body is optional:
+
+```json
+{ "docId": "…", "title": "Offer for Bob", "version": 12, "tracked": "accept", "comments": false, "createdBy": "u1" }
+```
+
+`tracked` says what becomes of suggestions: `keep` (default), `accept` or `reject`. Comments stay
+behind unless you ask for them. The images stay when the original is deleted. In your own code,
+`copyDocument(store, id, options)` does the same.
+
+## Ask about documents
+
+| | | Needs |
+|---|---|---|
+| `GET /docs/:id/text` | `{ docId, version, text, words, truncated }`, for a search index. A line for each paragraph and table row, tabs between cells, notes at the end; no hidden text, headers or footers. Counts what is suggested as accepted, or with `?tracked=reject` as rejected. `?max=` limits the characters | `read` |
+| `GET /docs/:id/info` | Title, creator, size in bytes (snapshots, changes, images), versions, last change and who made it, open connections | an API key |
+| `POST /docs/info` | The same for up to 200 documents: `{ "ids": ["…"] }` gives `{ "documents": […] }`, without those that don't exist | an API key |
+
+The text of a document that hasn't changed comes from memory, so asking again is cheap.
+
+## Webhooks
+
+Add one in the dashboard or with `POST /admin/webhooks` (`{ "url", "secret", "events" }`). It gets the
+events it lists, or all of them, those of later versions included, with `["*"]`. Without `events` it
+gets `document.session_ended` only. `PATCH /admin/webhooks/:id` changes them.
+
+| Event | When |
+|---|---|
+| `document.session_ended` | The last person left. With download links |
+| `comment.created` | A new thread |
+| `comment.replied` | A reply |
+| `comment.resolved`, `comment.reopened` | |
+| `comment.mention` | A new comment mentions somebody. Sent besides `comment.created` or `comment.replied` |
+| `suggestion.created` | Somebody made suggestions, and has stopped |
+| `suggestion.resolved` | Somebody accepted or rejected suggestions, and has stopped |
+
+An event about a comment says whom to tell:
+
+```json
+{
+  "id": "5f0c…", "event": "comment.replied", "docId": "7c0e…", "title": "Offer", "createdBy": "u1",
+  "threadId": "t1", "commentId": "c2",
+  "by": { "id": "u2", "name": "Bob" },
+  "text": "Is this still right?", "quote": "due in May",
+  "participants": ["u1"], "mentions": [],
+  "ts": 1790000000000
+}
+```
+
+- `participants` are the ids of those who had written in the thread before, `by` possibly among them.
+  `mentions` are the ids of those the new comment mentions. The client names them, so check that they may open the document.
+- `quote` is the passage the thread is about. It ends after 500 characters and `text` after 2000, with "…". When a thread is resolved or
+  reopened, `text` and `commentId` are those of its first comment.
+- `id` and `name` in `by` are empty if nobody is known: a request with an API key that names no author.
+- `comment.mention` has the same fields, but `mentions` has whole people (`id`, `firstName`, `lastName`),
+  and there are `author` and `body`, the text in full.
+
+Suggestions are counted, not listed: `{ id, event, docId, title, createdBy, by, count, authors, ts }`.
+`authors` are the ids of those whose suggestions they are. The event comes when the person in `by` has
+left the document alone for two minutes (`SUGGESTION_QUIET_MS`), or when the session ends. What they
+took back in the meantime isn't counted. It doesn't say whether suggestions were accepted or rejected.
+
+Verify a request with its `X-CW-Signature` header: `sha256=` and the HMAC-SHA256 of the body with your
+secret, in hex. A request that fails is tried again, so an event can arrive twice: remember the `id`.
+However many servers you run, each event comes from one of them.
 
 ## Namespaces
 

@@ -84,6 +84,7 @@ const ROUTES: Array<[string, () => string, "read" | "comment" | "write", (() => 
   ["GET", () => `/docs/${docId}/changes`, "read"],
   ["GET", () => `/docs/${docId}/document`, "read"],
   ["GET", () => `/docs/${docId}/review`, "read"],
+  ["GET", () => `/docs/${docId}/text`, "read"],
   ["GET", () => `/docs/${docId}/activity`, "read"],
   ["GET", () => `/docs/${docId}/export.docx`, "read"],
   ["GET", () => `/docs/${docId}/export.pdf`, "read"],
@@ -127,7 +128,7 @@ describe("routes that must have a guard", () => {
         seen.push(path);
       }
     }
-    expect(seen.length).toBe(ROUTES.length + 3); // + POST /docs, and the two for the backend only
+    expect(seen.length).toBe(ROUTES.length + 6); // + creating and copying, and the four for the backend only
     // The hash-only image routes exist on an open server only.
     expect((await call("GET", `/media/${imageHash}`, token())).status).toBe(404);
   });
@@ -400,6 +401,60 @@ describe("comment authorship", () => {
     // Claiming someone else wrote a brand new comment does not work.
     expect((await post("bea", "write", thread("t-new", "ada"))).status).toBe(200);
     expect((await store.getReviewOps(docId)).at(-1)).toMatchObject({ op: { t: { comments: [{ author: { id: "bea" } }] } } });
+  });
+});
+
+describe("guests", () => {
+  const guest = (n: string, over: object = {}): string => token({ sub: `guest:${n}`, name: "", role: "comment", ...over });
+  const post = (tok: string, op: ReviewOpEnvelope["op"], id = docId) => call("POST", `/docs/${id}/review/ops`, tok, { dependsOnSeq: 0, op });
+
+  it("are told apart by their id, not by their name", async () => {
+    expect((await post(guest("1"), thread("t-g", "ada").op)).status).toBe(200);
+    expect((await store.getReviewOps(docId)).at(-1)).toMatchObject({ author: { id: "guest:1", firstName: "" }, op: { t: { comments: [{ author: { id: "guest:1", firstName: "" } }] } } });
+    const reword: ReviewOpEnvelope["op"] = { type: "editComment", threadId: "t-g", commentId: "t-g-c", body: [] };
+    expect((await post(guest("2"), reword)).status).toBe(403);
+    expect((await post(guest("1"), reword)).status).toBe(200);
+  });
+
+  it("can't touch the comments a document was created with", async () => {
+    const { t } = thread("t-file", "word:Zoe").op as Extract<ReviewOpEnvelope["op"], { type: "addThread" }>;
+    const { docId: id } = await store.createDocument(serializeDocument(text("hello")), { review: { docId: "", baseVersion: 0, suggestions: [], threads: [t] } });
+    const tok = guest("1", { doc: id });
+    const ops: ReviewOpEnvelope["op"][] = [
+      { type: "editComment", threadId: "t-file", commentId: "t-file-c", body: [] },
+      { type: "removeComment", threadId: "t-file", commentId: "t-file-c" },
+      { type: "removeThread", id: "t-file" },
+      { type: "addThread", t },
+    ];
+    for (const op of ops) expect((await post(tok, op, id)).status, op.type).toBe(403);
+    // Somebody who may delete it, and then undoes that, doesn't become its author.
+    const writer = token({ doc: id, sub: "bea" });
+    expect((await post(writer, ops[2]!, id)).status).toBe(200);
+    expect((await post(writer, ops[3]!, id)).status).toBe(200);
+    expect((await store.getReviewOps(id)).at(-1)).toMatchObject({ op: { t: { comments: [{ author: { id: "word:Zoe" } }] } } });
+  });
+
+  it("don't fill the list of users, unless they get to write", async () => {
+    const known: string[] = [];
+    const upsert = store.upsertUser.bind(store);
+    store.upsertUser = async (u) => (known.push(u.id), upsert(u));
+    try {
+      const visit = async (tok: string) => {
+        const c = await connect(docId);
+        c.hello(tok);
+        await c.next(WS_MSG.Ready);
+        return c;
+      };
+      const promoted = await visit(guest("3"));
+      const reader = await visit(guest("4", { role: "read" }));
+      const writer = await visit(token({ sub: "bea" }));
+      await expect.poll(() => known).toEqual(["bea"]);
+      promoted.send({ type: WS_MSG.Auth, token: guest("3", { role: "write" }) });
+      await expect.poll(() => known).toEqual(["bea", "guest:3"]);
+      for (const c of [promoted, reader, writer]) c.ws.close();
+    } finally {
+      store.upsertUser = upsert;
+    }
   });
 });
 

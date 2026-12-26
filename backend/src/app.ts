@@ -52,6 +52,9 @@ export interface AppOptions {
   rooms?: Rooms;
   /** How long after the last person left a session counts as over. */
   sessionEndMs?: number;
+  /** How long somebody has to leave suggestions alone before webhooks are told of theirs, if
+   *  the session doesn't end first. Default two minutes, or SUGGESTION_QUIET_MS. */
+  suggestionQuietMs?: number;
   /** How often the credential of an open socket is checked again, by `authorize` and
    *  `restrict`, so that revoking it reaches whoever is connected. Default a minute, or
    *  AUTH_RECHECK_MS; 0 for never, if your tokens work only once. */
@@ -92,14 +95,17 @@ export async function createApp(store: ChangeStore, opts: AppOptions = {}): Prom
 
   const report = reporter(opts.onError);
   const fetcher = opts.fetch ?? fetch;
-  const dispatcher = new WebhookDispatcher(store, links, fetcher);
+  const dispatcher = new WebhookDispatcher(store, links, fetcher, {
+    report,
+    suggestionQuietMs: opts.suggestionQuietMs ?? Number(env.SUGGESTION_QUIET_MS ?? 120_000),
+  });
   const bcast = new Broadcaster({
     report,
     ...(opts.rooms ? { rooms: opts.rooms } : {}),
     sessionEndMs: opts.sessionEndMs ?? Number(env.SESSION_END_DEBOUNCE_MS ?? 8000),
     onSessionEnd: (docId, end) => void dispatcher.onSessionEnded(docId, end),
   });
-  const documents = new Documents(store, bcast);
+  const documents = new Documents(store, bcast, dispatcher);
   const ctx: AppContext = { store, access, bcast, documents, dispatcher, emit: emitter(opts.onEvent, report), report, fetch: fetcher, recheckMs: opts.recheckMs ?? Number(env.AUTH_RECHECK_MS ?? 60_000) };
 
   const app = Fastify({
@@ -131,6 +137,7 @@ export async function createApp(store: ChangeStore, opts: AppOptions = {}): Prom
   // Finish what was accepted before the process goes away. Clients reconnect, and
   // resend whatever was not confirmed.
   app.addHook("preClose", async () => {
+    dispatcher.close();
     // What is still being stored has to reach the other processes too.
     await bcast.close(() => documents.idle());
   });

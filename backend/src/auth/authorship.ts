@@ -1,6 +1,6 @@
 // Attribution for writes that come with a verified identity: the client's claims
 // about who wrote something are replaced, not trusted.
-import { applyReviewOp, emptyReview, type Change, type Comment, type ReviewOp, type ReviewOpEnvelope, type Suggestion } from "@cw/shared";
+import { applyReviewOp, emptyReview, type Change, type Comment, type ReviewLayer, type ReviewOp, type ReviewOpEnvelope } from "@cw/shared";
 import type { ChangeStore } from "../store/ChangeStore";
 import { allows, type Principal } from "./access";
 
@@ -9,12 +9,13 @@ export class ForbiddenError extends Error {
   readonly statusCode = 403;
 }
 
-/** Everything the log says was written, by id, as last edited, whether or not it has
- *  been removed since; and the overlay as it stands. */
-function recall(docId: string, log: ReviewOpEnvelope[]) {
-  const suggestions = new Map<string, Suggestion>();
-  const comments = new Map<string, Comment>();
-  let layer = emptyReview(docId);
+/** Everything that was ever written, by id, as last edited, whether or not it has been
+ *  removed since; and the overlay as it stands. `first` is what the document was created
+ *  with: comments of a Word file, or of the document it is a copy of. */
+function recall(docId: string, first: ReviewLayer | undefined, log: ReviewOpEnvelope[]) {
+  let layer = first ?? emptyReview(docId);
+  const suggestions = new Map(layer.suggestions.map((s) => [s.id, s]));
+  const comments = new Map(layer.threads.flatMap((t) => t.comments).map((c) => [c.id, c]));
   const keep = (c: Comment): void => {
     const known = comments.get(c.id);
     if (!known || known.author.id === c.author.id) comments.set(c.id, c);
@@ -56,7 +57,9 @@ export async function authoriseReviewOp(
   // no look at the log.
   const claims = op.type === "addSuggestion" ? [op.s.author] : op.type === "addComment" ? [op.c.author] : op.type === "addThread" ? op.t.comments.map((c) => c.author) : [];
   const simple = canWrite && op.type !== "editComment" && claims.every((c) => c?.id === user.id);
-  const known = recall(docId, simple ? [] : await store.getReviewOps(docId));
+  const known = simple
+    ? recall(docId, undefined, [])
+    : recall(docId, (await store.getReviewSnapshot(docId, 0))?.layer, await store.getReviewOps(docId));
 
   const mine = (c: Comment | undefined): boolean => !c || c.author.id === user.id;
   /** A comment being added. Undoing a removal re-adds what somebody else wrote: that
