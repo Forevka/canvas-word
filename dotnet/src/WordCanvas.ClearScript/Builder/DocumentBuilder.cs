@@ -199,7 +199,8 @@ public sealed class DocumentBuilder : StoryBuilderBase<DocumentBuilder>
         return this;
     }
 
-    /// <summary>End the current section and start a new one on the next page.</summary>
+    /// <summary>End the current section and start a new one. The options are those of the section
+    /// that ends here; the last section's are in <c>PageSetup</c>.</summary>
     public DocumentBuilder SectionBreak(SectionBreakOptions? opts = null)
     {
         if (opts is not null) JsScope.InvokeMethod("sectionBreak", opts.ToJs(Engine));

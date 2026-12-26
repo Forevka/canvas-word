@@ -237,6 +237,16 @@ b.paragraph("Title").withStyle("Title")
   .paragraph("References");
 ```
 
+Roman page numbers in front of the text, and arabic ones from 1 after it:
+
+```ts
+b.footer((s) => s.paragraph("").pageField())
+  .pageSetup({ pageNumberStart: 1 })                  // the last section: the text
+  .paragraph("Preface").tableOfContents()
+  .sectionBreak({ pageNumberStart: 1, footer: (s) => s.paragraph("").pageField("roman") })  // the front
+  .paragraph("Introduction").withStyle("Heading1");
+```
+
 ### Custom styles, list definitions & table-style presets
 
 `style({ id, name, basedOn, char, para })` registers a named style (apply with `.withStyle(id)`);

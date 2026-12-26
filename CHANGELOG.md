@@ -25,6 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Column breaks are saved to `.docx`.
+- A header or footer of a section's own is saved. Before, it was lost, and Word refused the file when the document had none.
+- Roman and letter page numbers in headers and footers stay so when a `.docx` is opened.
+- "Keep with next" works in table rows, as in Word: a row stays with the next one when the first paragraph of its first
+  cell says so.
+- A page or section break next to a table of contents is no longer repeated on every entry (builder), and stays when the
+  table is updated.
 - In a Word file, a section with no header of its own before the first header no longer gets an empty line for one.
 
 ## [0.13.0] — 2026-12-25
