@@ -7,7 +7,7 @@
 
 import { describe, expect, it } from "vitest";
 import { parse, isElementNode, type TNode } from "txml/txml";
-import type { MathEquation } from "@cw/shared";
+import { mathToPlainText, type MathEquation } from "@cw/shared";
 import { serializeMathml } from "./serialize";
 import { parseMathml } from "./parse";
 import { mathmlToOmml } from "./toOmml";
@@ -188,6 +188,28 @@ describe("OMML -> AST -> OMML round-trip (import then re-export)", () => {
     );
     expect(root.children[0]).toMatchObject({ type: "ident", text: "x" });
     expect(root.children[1]).toMatchObject({ type: "number", text: "2" });
+  });
+
+  it("takes what was typed in one go apart, as Word shows it", () => {
+    const run = (text: string, rPr = "") => ommlToMathml(firstEl(`<m:oMath><m:r>${rPr}<m:t xml:space="preserve">${text}</m:t></m:r></m:oMath>`)).children;
+    expect(run("2ab+1.5=x")).toEqual([
+      { type: "number", text: "2" }, { type: "ident", text: "a" }, { type: "ident", text: "b" }, { type: "op", text: "+" },
+      { type: "number", text: "1.5" }, { type: "op", text: "=" }, { type: "ident", text: "x" },
+    ]);
+    // Upright letters are a name, and normal text stays whole, with its spaces.
+    expect(run("sin", '<m:rPr><m:sty m:val="p"/></m:rPr>')).toEqual([{ type: "ident", text: "sin", variant: "normal" }]);
+    expect(run("if x > 0", "<m:rPr><m:nor/></m:rPr>")).toEqual([{ type: "text", text: "if x > 0" }]);
+  });
+
+  it("keeps normal text, and names of several letters upright", () => {
+    const again = (mathml: string) => ommlToMathml(firstEl(ommlOf(mathml))).children;
+    expect(again("<math><mtext>if x &gt; 0</mtext></math>")).toEqual([{ type: "text", text: "if x > 0" }]);
+    expect(again("<math><mi>rank</mi></math>")).toEqual([{ type: "ident", text: "rank", variant: "normal" }]);
+  });
+
+  it("shows a fraction in one line with its stroke", () => {
+    const [n] = ommlToMathml(firstEl('<m:oMath><m:f><m:fPr><m:type m:val="lin"/></m:fPr><m:num><m:r><m:t>a</m:t></m:r></m:num><m:den><m:r><m:t>b</m:t></m:r></m:den></m:f></m:oMath>')).children;
+    expect(mathToPlainText(n!)).toBe("a/b");
   });
 
   it("classifies operator characters as operators", () => {

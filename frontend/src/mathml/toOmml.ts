@@ -109,7 +109,8 @@ function nodeXml(n: MathNode, look: string): string {
     case "row":
       return n.children.map((c) => nodeXml(c, look)).join("");
     case "ident": {
-      const { sty, scr } = runPropsFor(n.variant);
+      // A name of several letters stands upright, unless it says otherwise.
+      const { sty, scr } = runPropsFor(n.variant ?? ([...n.text].length > 1 ? "normal" : undefined));
       return runXml(look, n.text, sty, scr);
     }
     case "number": {
@@ -122,8 +123,9 @@ function nodeXml(n: MathNode, look: string): string {
       return runXml(look, n.text, sty, scr, true);
     }
     case "op":
-    case "text":
       return runXml(look, n.text, "p");
+    case "text":
+      return el("m:r", undefined, el("m:rPr", undefined, el("m:nor")) + look + el("m:t", { "xml:space": "preserve" }, escapeText(n.text)));
     case "space":
       return spaceRunXml(look, n.widthEm);
     case "frac": {

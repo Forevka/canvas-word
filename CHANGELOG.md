@@ -177,6 +177,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   look: one that you make here has 16.5 pt and had that of the text in Word, also after you had resized it. From a file it is read
   where Word looks, and without a size an equation is as large as the text of its paragraph; it always had 16.5 pt. Those in a file saved by an earlier
   version are now as large here as they were in Word all the time, but one that was resized keeps its size.
+- **Formulas typed in Word look here as there.** Word keeps what is typed in one go together, such as "2a+b", and its letters stood upright here,
+  without space around the signs. A fraction in one line has its stroke, and normal text in a formula stays that when saved.
 - **A page number in a list of figures, or a date, keeps its look when Word updates it.** It took that of the default style. Lines with
   fields in text smaller than usual, as in tables of contents, were also higher in Word than here.
 - **An empty paragraph that ends a section stays on the page before it when that is full**, as in Word. It made an empty page.
