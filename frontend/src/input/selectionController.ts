@@ -10,7 +10,7 @@
 
 import type { CharStyle, Document, ImageBlock, Paragraph } from "@cw/shared";
 import type { DocPosition, DocSelection } from "@cw/shared";
-import { displayDocument, isCollapsed, type StruckText } from "@cw/shared";
+import { isCollapsed } from "@cw/shared";
 import {
   words,
   blockById,
@@ -22,7 +22,6 @@ import {
   nextWordEnd,
   type BandName,
 } from "@cw/shared";
-import { findTableById } from "../editor/commands";
 import { keyMatches } from "../commands";
 import type { LayoutTree } from "../layout/layoutTree";
 import {
@@ -47,7 +46,6 @@ import {
 } from "../layout/geometry";
 import type { ColumnGuide, RowGuide, PagePoint } from "../paint/renderer";
 import type { CellSelection } from "../editor/state";
-import { rangeToClipboard, tableRectToClipboard } from "./clipboard";
 import { inField } from "./keymap";
 
 /** Unit nudge direction (x, y in document px, y-down) per arrow key — the E2
@@ -63,12 +61,10 @@ export interface SelectionControllerDeps {
   container: HTMLElement;
   getTree(): LayoutTree;
   getDoc(): Document;
-  /** What is suggested to go. */
-  getStruck(): StruckText | undefined;
   getSelection(): DocSelection | null;
   setSelection(sel: DocSelection | null): void;
-  /** The active rectangular table-cell selection, if any (for copy/cut). */
-  getCellSelection(): CellSelection | null;
+  /** What copying the selection puts on the clipboard, or null if nothing is selected. */
+  getClipboard(): { html: string; text: string } | null;
   /** Set (or clear) the rectangular table-cell selection during a cross-cell drag. */
   setCellSelection(sel: CellSelection | null): void;
   clientToPage(clientX: number, clientY: number): PagePoint | null;
@@ -935,33 +931,10 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
   // ---- copy / cut (text/html + text/plain flavors) -------------------------
 
   const writeSelectionToClipboard = (ev: ClipboardEvent): boolean => {
-    // A rectangular cell selection serializes the whole grid rectangle as an
-    // HTML table + tab-separated text, ahead of any (stale) text selection.
-    const cell = deps.getCellSelection();
-    if (cell) {
-      const { doc } = displayDocument(deps.getDoc(), deps.getStruck());
-      const found = findTableById(doc, cell.tableId);
-      if (found) {
-        const { html, text } = tableRectToClipboard(found.table, {
-          r0: cell.anchor.row,
-          c0: cell.anchor.col,
-          r1: cell.focus.row,
-          c1: cell.focus.col,
-        }, doc);
-        ev.clipboardData?.setData("text/html", html);
-        ev.clipboardData?.setData("text/plain", text);
-        ev.preventDefault();
-        return true;
-      }
-    }
-    const sel = deps.getSelection();
-    if (!sel || isCollapsed(sel)) return false;
-    const tree = deps.getTree();
-    const cmp = comparePositions(tree, sel.anchor, sel.focus, scope());
-    const [from, to] = cmp <= 0 ? [sel.anchor, sel.focus] : [sel.focus, sel.anchor];
-    const { html, text } = rangeToClipboard(deps.getDoc(), paragraphs(), from, to, deps.getStruck());
-    ev.clipboardData?.setData("text/html", html);
-    ev.clipboardData?.setData("text/plain", text);
+    const copied = deps.getClipboard();
+    if (!copied) return false;
+    ev.clipboardData?.setData("text/html", copied.html);
+    ev.clipboardData?.setData("text/plain", copied.text);
     ev.preventDefault();
     return true;
   };

@@ -7,7 +7,7 @@ import { createSpelling, withoutDeleted, type SpellcheckOptions, type Word } fro
 import { createSurfaceManager, type SurfaceManager } from "./ui/surfaceManager";
 import type { Block, CharStyle, Document, EmphasisMark, ImageBlock, Paragraph, ParaStyle, ShapeBlock, ShapePreset, TableBlock, UnderlineStyle } from "@cw/shared";
 import { isInCell, joinLines, parseTocInstruction } from "@cw/shared";
-import type { DocPosition, DocSelection, UserInfo } from "@cw/shared";
+import type { CommentThread, DocPosition, DocSelection, UserInfo } from "@cw/shared";
 import { isCollapsed, colorForId, userDisplayName, freshId, DEFAULT_CHAR_STYLE } from "@cw/shared";
 import type { ResolvedBehavior, ResolvedTheme } from "./config";
 import { INDENT_STEP_PX, ZOOM_STEP } from "./uiConstants";
@@ -56,7 +56,7 @@ import { createObjectFrame } from "./input/objectController";
 import { bandRegionRect, createBandHoverController } from "./input/bandHoverController";
 import { clipOf, createImeProxy, type Clip } from "./input/imeProxy";
 import { createKeymapHandler, inField, type StyleKey } from "./input/keymap";
-import { rangeToClipboard, tableRectToClipboard, type DocFragment } from "./input/clipboard";
+import { copyCells, copyRange, type DocFragment } from "./input/clipboard";
 import { parsePasted, type Pasted } from "./input/pasteHtml";
 import { storeImage, storePasted } from "./input/pasteImages";
 import { insertPasted, pastedImages, plainLines, plainTable } from "./editor/paste";
@@ -2453,10 +2453,16 @@ export function createEditor(
     const before = doc;
     entry.inverseOps = onlyOwnEdits(before, entry.inverseOps, entry.ops);
     const suggestions = new Map(review.suggestions.map((s) => [s.id, s]));
+    const threads = new Map(review.threads.map((t) => [t.id, t]));
+    const placed = (t: CommentThread): CommentThread => {
+      const now = threads.get(t.id);
+      return now ? { ...now, status: t.status, comments: t.comments } : t;
+    };
     const { applied, inverses, cut } = runOps(keepingCited(before, entry.inverseOps), true);
     entry.ops = inverses;
-    // Doing it again brings the suggestions back as they are now, with what was typed on.
-    const made = (entry.reviewOps ?? []).map((op) => (op.type === "addSuggestion" ? { ...op, s: suggestions.get(op.s.id) ?? op.s } : op));
+    // Doing it again brings the suggestions back as they are now, with what was typed on, and
+    // comments where they are now.
+    const made = (entry.reviewOps ?? []).map((op) => (op.type === "addSuggestion" ? { ...op, s: suggestions.get(op.s.id) ?? op.s } : op.type === "addThread" ? { ...op, t: placed(op.t) } : op));
     entry.reviewOps = [...cut(made), ...made];
     if (inverses.some((op) => op.type === "setSource")) entry.citing = citingNow(doc.fields);
     // Undo is a real forward edit in history terms — record the inverse ops it
@@ -3014,10 +3020,9 @@ export function createEditor(
     container,
     getTree: () => tree,
     getDoc: () => doc,
-    getStruck: () => struckText(review),
     getSelection: () => selection,
     setSelection,
-    getCellSelection: () => cellSelection,
+    getClipboard: () => clipboardPayload(),
     setCellSelection,
     clientToPage: (x, y) => paint.clientToPage(x, y),
     getGridSpacing: () => paint.getGridSpacing(),
@@ -3204,19 +3209,11 @@ export function createEditor(
   // serializes as an HTML table + tab-separated text; otherwise the text range.
   const clipboardPayload = (): { html: string; text: string } | null => {
     if (cellSelection) {
-      const { doc: shown } = displayDocument(doc, struckText(review));
-      const found = findTableById(shown, cellSelection.tableId);
-      if (!found) return null;
-      return tableRectToClipboard(found.table, {
-        r0: cellSelection.anchor.row,
-        c0: cellSelection.anchor.col,
-        r1: cellSelection.focus.row,
-        c1: cellSelection.focus.col,
-      }, shown);
+      const { tableId, anchor: a, focus: f } = cellSelection;
+      return copyCells(doc, review, tableId, { r0: a.row, c0: a.col, r1: f.row, c1: f.col });
     }
     const o = orderedSelection();
-    if (!o) return null;
-    return rangeToClipboard(doc, paragraphsOf(doc), o[0], o[1], struckText(review));
+    return o && copyRange(doc, review, o[0], o[1]);
   };
 
   const copySelection = async (): Promise<void> => {

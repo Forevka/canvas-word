@@ -9,6 +9,7 @@ import type { Inserted, MapPosition, Op } from "../model/ops";
 import { mappersOf } from "../transform";
 import type { ReviewAnchor, ReviewLayer, Suggestion } from "./model";
 import { isCollapsedAnchor, rangesOf } from "./model";
+import { mapThread } from "./places";
 
 /** Through ONE op. (Through several at once, the character that a range ends with may be
  *  gone while its position still leads somewhere.) */
@@ -142,7 +143,7 @@ export function mapReviewAnchors(layer: ReviewLayer, mapPosition: MapPosition): 
   return {
     ...layer,
     suggestions: layer.suggestions.map((s) => mapSuggestion(s, mapPosition)),
-    threads: layer.threads.map((t) => ({ ...t, anchor: mapReviewAnchor(t.anchor, mapPosition) })),
+    threads: layer.threads.map((t) => mapThread(t, mapPosition)),
   };
 }
 
@@ -152,10 +153,7 @@ export function mapReviewAnchorsAll(layer: ReviewLayer, mappers: readonly MapPos
   return {
     ...layer,
     suggestions: layer.suggestions.map((s) => mappers.reduce(mapSuggestion, s)),
-    threads: layer.threads.map((t) => {
-      const anchor = mappers.reduce(mapReviewAnchor, t.anchor);
-      return anchor === t.anchor ? t : { ...t, anchor };
-    }),
+    threads: layer.threads.map((t) => mappers.reduce(mapThread, t)),
   };
 }
 

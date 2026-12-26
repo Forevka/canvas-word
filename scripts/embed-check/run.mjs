@@ -244,6 +244,41 @@ try {
     }
   });
 
+  await step("the contents say what a heading will say, in the document, in files and after a decision", async () => {
+    const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+    const by = 'w:author="Ada Lovelace" w:date="2026-03-01T10:00:00Z"';
+    const file = zipSync(Object.fromEntries(Object.entries({
+      "[Content_Types].xml": '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
+      "word/document.xml": `<w:document ${W}><w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/><w:outlineLvl w:val="0"/></w:pPr><w:r><w:t xml:space="preserve">The </w:t></w:r><w:del w:id="1" ${by}><w:r><w:delText>old</w:delText></w:r></w:del><w:ins w:id="2" ${by}><w:r><w:t>new</w:t></w:r></w:ins></w:p><w:p><w:r><w:t>Text</w:t></w:r></w:p></w:body></w:document>`,
+    }).map(([k, v]) => [k, strToU8(v)])));
+    const seen = await page.evaluate(async (bytes) => {
+      const w = new WordCanvas({ container: document.getElementById("b") });
+      await w.openDocx(new Uint8Array(bytes).buffer);
+      let h = await w.whenReady();
+      const contents = () => h.getDocument().blocks.filter((b) => b.style?.tocEntry).map((b) => b.runs.map((r) => r.text).join("")).join("|");
+      const press = (title) => [...document.querySelectorAll("#b button")].find((b) => b.title.startsWith(title)).click();
+      press("Insert / update table of contents");
+      const said = [contents()];
+      h.rejectAllSuggestions();
+      said.push(contents());
+      press("Recalculate TOC page numbers");
+      said.push(contents());
+      press("Undo");
+      press("Undo");
+      said.push(contents(), h.getReview().suggestions.length);
+      const files = [];
+      for (const tracked of [undefined, "accept"]) files.push(await (await w.exportDocx({ tracked })).arrayBuffer());
+      for (const f of files) {
+        await w.openDocx(f);
+        h = await w.whenReady();
+        said.push(contents());
+      }
+      w.destroy();
+      return said;
+    }, [...file]);
+    assert.deepEqual(seen, ["The new", "The new", "The old", "The new", 2, "The old", "The new"]);
+  });
+
   await step("suggestions can't be accepted or rejected while viewing", async () => {
     const seen = await page.evaluate(async (bytes) => {
       const w = new WordCanvas({ container: document.getElementById("b") });

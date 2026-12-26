@@ -218,6 +218,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   doing so after "Accept all". Now the contents, cross-references and lists of figures say what will be there once all is
   accepted, as in Word; a file or print without the suggestions has its headings as they are there. "Recalculate TOC page
   numbers" updates the text of the contents too. Words suggested to go aren't counted any more.
+- **Enter after a page break no longer starts another page.** After Ctrl+Enter every new paragraph had a page break of its own.
+  The same goes for a column break, for pasting several lines there, and for a picture or table put into that paragraph.
 - **A Word file that is opened and saved keeps its pages in Word.** Many moved: a report of 81 pages had 90 after
   correcting one letter, and its table of contents was wrong. What was lost, or came back a little different: indents and tabs of
   lists, padding, lines and widths of tables and their rows, the size of empty lines, line spacing to the last digit, "Keep with
@@ -286,6 +288,10 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Suggestions in a paragraph, table row or column that is deleted come back with it.** After undoing or rejecting the deletion,
   text that was only suggested in there was normal text, and rejecting everything left it in the document. The same is true in Word.
   When a suggestion covers such text and other text, too, a decision about it is for the text on the page; the rest stays suggested.
+- **Comments and bookmarks are on their words again when deleted text comes back**, by undo, redo or refusing a suggested
+  deletion, for everybody, whoever undoes it and whatever others typed meanwhile. The text came back whole, but a comment on it
+  stood at the next paragraph or in the middle of the words, without its highlight. Update the server for this. Redoing a
+  comment also puts it where its words are now.
 - **Footnotes and endnotes have the right numbers again whenever one goes, comes or moves**: with Backspace, cut, paste, a moved page,
   undo, or a suggestion that is accepted or rejected. Only the menus did that. They are right as well when two people add or delete
   notes at the same moment.
@@ -412,6 +418,7 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   `acceptSuggestion` and the like. The server refused it anyway.
 - Undoing a rejected insertion, or an accepted deletion, brings back the suggestion, not only its text.
 - Text copied from a PDF's table of contents had each page number before its entry.
+- **Copied text has suggestions as made.** A price that somebody suggested to change from 1500 to 1800 was copied as "15001800".
 - Copying more than a paragraph lost tables, pictures, lists and headings. Dropping a file on the page made the browser leave it.
 - The list buttons turn off a list with a numbering or bullet of its own, instead of giving it the default one.
 - Enter in the link dialog replaced the selected text with a new paragraph instead of making the link. A bare domain gets

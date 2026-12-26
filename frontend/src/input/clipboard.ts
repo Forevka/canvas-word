@@ -3,11 +3,12 @@
 // the HTML flavor is what makes paste into real Word / Google Docs keep styles.
 // Paste is in pasteHtml.ts.
 
-import type { Block, BookmarkRange, CustomBlock, Document, GridRect, ListNumberFormat, ParaStyle, Paragraph, Run, TableBlock, StruckText } from "@cw/shared";
+import type { Block, BookmarkRange, CustomBlock, Document, GridRect, ListNumberFormat, ParaStyle, Paragraph, ReviewLayer, Run, TableBlock } from "@cw/shared";
 import type { DocPosition } from "@cw/shared";
-import { blockById, buildTableGrid, bytesToBase64, citationItems, containerBlocks, containerOf, displayDocument, isAddinField, isHiddenBookmark, normalizeRect, paragraphsOf, sliceRuns, sourcesOf, toShownOffset } from "@cw/shared";
+import { bakeSuggestions, bandParagraphIds, blockById, buildTableGrid, bytesToBase64, citationItems, containerBlocks, containerOf, displayDocument, isAddinField, isCollapsed, isHiddenBookmark, isHiddenParagraph, normalizeRect, paragraphsOf, shapeTextParagraphIds, sliceRuns, sourcesOf, toShownOffset } from "@cw/shared";
 import { textOfRuns } from "@cw/shared";
 import { headingLevelOf } from "../a11y/mirror";
+import { findTableById } from "../editor/commands";
 import { mediaStore } from "../media/store";
 import type { PasteTarget } from "./pasteHtml";
 
@@ -22,6 +23,28 @@ export interface DocFragment {
   blocks: FragmentBlock[];
   /** True for a partial single paragraph (inline paste, no paragraph breaks). */
   inline: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// What is copied. Suggestions count as made: a struck word isn't part of the text any more,
+// and elsewhere nothing would say so.
+
+/** The clipboard flavors of the text between two places. */
+export function copyRange(model: Document, review: ReviewLayer, start: DocPosition, end: DocPosition): { html: string; text: string } {
+  const made = bakeSuggestions(model, review, "accept");
+  let [doc, from, to] = [made.doc, made.mapPosition(start), made.mapPosition(end)];
+  if (isCollapsed({ anchor: from, focus: to })) [doc, from, to] = [model, start, end]; // only struck words are selected, so they are meant
+  // A selection in the body passes over text boxes, headers and footers.
+  const [boxes, bands] = [shapeTextParagraphIds(doc), bandParagraphIds(doc)];
+  const paras = paragraphsOf(doc).filter((p) => boxes.has(p.id) === boxes.has(from.blockId) && bands.has(p.id) === bands.has(from.blockId) && !isHiddenParagraph(p));
+  return rangeToClipboard(doc, paras, from, to);
+}
+
+/** The clipboard flavors of a rectangle of cells. */
+export function copyCells(model: Document, review: ReviewLayer, tableId: string, rect: GridRect): { html: string; text: string } | null {
+  const { doc } = displayDocument(bakeSuggestions(model, review, "accept").doc);
+  const found = findTableById(doc, tableId);
+  return found && tableRectToClipboard(found.table, rect, doc);
 }
 
 // ---------------------------------------------------------------------------
@@ -213,8 +236,8 @@ function blocksToHtml(doc: Document, blocks: Block[], targets: ReadonlyMap<strin
 
 /** The clipboard flavors of what is selected, as it reads. `paras` is the story's paragraph
  *  list; the places are in the model. */
-export function rangeToClipboard(model: Document, paras: Paragraph[], from: DocPosition, to: DocPosition, struck?: StruckText): { html: string; text: string } {
-  const { doc, ranges, entries } = displayDocument(model, struck);
+export function rangeToClipboard(model: Document, paras: Paragraph[], from: DocPosition, to: DocPosition): { html: string; text: string } {
+  const { doc, ranges, entries } = displayDocument(model);
   if (doc !== model) {
     const now = new Map(paragraphsOf(doc).map((p) => [p.id, p]));
     paras = paras.map((p) => now.get(p.id) ?? p);

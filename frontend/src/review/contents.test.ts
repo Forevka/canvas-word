@@ -10,6 +10,7 @@ import {
 import { applyNamedStyle, deleteBackward, insertText, insertTocCmd, splitParagraph, updateTocFieldCmd } from "../editor/commands";
 import { insertCaptionCmd, insertCaptionListCmd, insertCrossReferenceCmd } from "../editor/referenceCommands";
 import type { Command } from "../editor/state";
+import { copyRange } from "../input/clipboard";
 import { runExport } from "./ooxml/exportReview";
 import { Suggesting } from "./test-suggesting";
 
@@ -91,6 +92,17 @@ describe("a table of contents", () => {
     expect(contents(w.doc)[0]).toMatch(/struckhead.*freshhead|freshhead.*struckhead/);
     expect(contents(bakeReview(w.doc, w.review, "reject"))[0]).toBe("1 Heading struckhead");
     expect(contents(bakeReview(w.doc, w.review, "accept"))[0]).toBe("1 Heading freshhead");
+  });
+
+  it.each([["words replaced", "Heading freshhead"], ["another level", "Heading struckhead"]] as const)("is copied whole with %s", (name, says) => {
+    const w = new Writer(paper());
+    w.select("start", 0);
+    w.plainly(insertTocCmd());
+    EDITS[name]!(w);
+    const [one, two] = w.doc.blocks.filter((b) => b.kind === "paragraph" && b.style.tocEntry);
+    const copied = copyRange(w.doc, w.review, { blockId: one!.id, offset: 0 }, { blockId: one!.id, offset: text(one!).length });
+    expect(copied.text).toBe(says);
+    expect(copyRange(w.doc, w.review, { blockId: one!.id, offset: 0 }, { blockId: two!.id, offset: 6 }).text).toBe(`${says}\nSecond`);
   });
 
   it("keeps a line that somebody wrote", () => {

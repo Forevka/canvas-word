@@ -453,13 +453,14 @@ export function contentsOps(doc: Document, views: readonly Document[]): Op[] {
     } else if (line.level !== level && all.some((v) => v.get(targetId)?.level === level)) {
       const fresh = { ...entry(line), id: e.id };
       keepTocBreaks([e], [fresh]);
-      ops.push({ type: "removeBlock", blockId: e.id }, { type: "insertBlock", index: order.indexOf(e.id), block: fresh });
+      const unset = (Object.keys(e.style) as (keyof ParaStyle)[]).filter((k) => fresh.style[k] === undefined);
+      ops.push({ type: "setParaStyle", blockId: e.id, patch: fresh.style, unset }, { type: "setRuns", blockId: e.id, runs: fresh.runs, range: { start: 0, end: stored.length } });
       place.set(targetId, fresh);
     } else {
       place.set(targetId, e);
       if (label === oneSpace(line.text)) continue;
       const { style } = sliceRuns(e.runs, from, stored.length)[0] ?? e.runs[0]!;
-      ops.push({ type: "deleteRange", blockId: e.id, start: from, end: stored.length }, { type: "insertText", at: { blockId: e.id, offset: from }, text: line.text, style });
+      ops.push({ type: "setRuns", blockId: e.id, runs: [{ text: line.text, style }], range: { start: from, end: stored.length } });
     }
   }
   if (!follow) return ops;

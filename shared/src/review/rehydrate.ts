@@ -10,11 +10,12 @@ import type { MapPosition as Mapper } from "../model/ops";
 import { deserializeDocument, type SerializedDocument } from "../persist/serialize";
 import type { Document } from "../model/document";
 import type { Change } from "../change";
-import { emptyReview, type ReviewAnchor, type ReviewLayer } from "./model";
+import { emptyReview, type ReviewLayer } from "./model";
 import { applyReviewOps, type ReviewOp, type ReviewOpEnvelope } from "./ops";
-import { gcReviewLayer, mapReviewAnchor, mapReviewAnchorsAll, mapSuggestion, untangled } from "./rebase";
+import { mapThread } from "./places";
+import { gcReviewLayer, mapReviewAnchorsAll, mapSuggestion, untangled } from "./rebase";
 import { byParagraph } from "./resolve";
-import { tryApplyEdit } from "../replay";
+import { mappersOn } from "../replay";
 import { soundDocument, soundReview, soundReviewOp } from "../sound";
 
 /** Map the anchors embedded in a single review op through the mappers of core ops, in their
@@ -25,12 +26,11 @@ export function mapReviewOpAnchors(op: ReviewOp, ...ms: Mapper[]): ReviewOp {
 }
 
 function mapThrough(op: ReviewOp, ms: readonly Mapper[]): ReviewOp {
-  const mapAnchor = (a: ReviewAnchor): ReviewAnchor => ms.reduce(mapReviewAnchor, a);
   switch (op.type) {
     case "addSuggestion":
       return { ...op, s: ms.reduce(mapSuggestion, op.s) };
     case "addThread":
-      return { ...op, t: { ...op.t, anchor: mapAnchor(op.t.anchor) } };
+      return { ...op, t: ms.reduce(mapThread, op.t) };
     case "growSuggestion":
       return { ...op, end: ms.reduce((p, m) => m(p), op.end) };
     default:
@@ -69,12 +69,9 @@ export function replayWithReview(
   let then = doc; // at the checkpoint
   for (const ch of changes) {
     starts.push(mappers.length);
-    for (const op of ch.ops) {
-      const res = tryApplyEdit(doc, op);
-      if (!res) continue;
-      doc = res.doc;
-      mappers.push(res.mapPosition);
-    }
+    const through = mappersOn(doc, ch.ops);
+    doc = through.doc;
+    for (const m of through.mappers) mappers.push(m); // there can be too many for one call
     if (checkpoint && baseVersion + starts.length <= checkpoint.version) then = doc;
   }
   const head = baseVersion + changes.length;
