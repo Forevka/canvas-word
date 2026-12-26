@@ -122,6 +122,9 @@ export interface SyncClientOptions {
   /** Notified on every applied remote change (e.g. activity panel). */
   onRemote?: ((change: Change) => void) | undefined;
   onStatus?: ((status: ConnectionStatus) => void) | undefined;
+  /** False: the comments and suggestions couldn't be loaded, though we are connected, so the
+   *  overlay lacks some. It is tried again until this says true. */
+  onReviewLoaded?: ((loaded: boolean) => void) | undefined;
   /** The server granted this role (on connect, and again after a token refresh). */
   onRole?: ((role: DocumentRole, rights: DocumentRights) => void) | undefined;
   /** The server refused the connection or an edit (state becomes "failed"), or this
@@ -166,6 +169,8 @@ const RECENT_CHANGES = 500;
 const PRESENCE_THROTTLE_MS = 80;
 const BACKOFF_BASE_MS = 500;
 const BACKOFF_MAX_MS = 30_000;
+/** Longer each time, with jitter, so a server restart isn't followed by every client at the same instant. */
+const pauseBefore = (attempt: number): number => Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** (attempt - 1)) * (0.5 + Math.random() / 2);
 /** Failed attempts before "reconnecting" is honestly "offline". */
 const OFFLINE_AFTER = 4;
 /** A socket can look open long after the network is gone. No answer to an edit for
@@ -223,6 +228,9 @@ export class SyncClient {
   private reviewBuffer: ReviewOpEnvelope[] = [];
   private reviewReady: boolean;
   private loadingReview = false;
+  private reviewTimer: ReturnType<typeof setTimeout> | null = null;
+  /** How often in a row the overlay couldn't be loaded. */
+  private reviewTries = 0;
   /** Whether the server lets us have comments; unknown until it says so. */
   private comments: boolean | undefined;
   private storedWhileLoading: OutboundReview[] = [];
@@ -305,8 +313,8 @@ export class SyncClient {
     this.held = [];
     this.catchingUp = false;
     if (this.opts.fetchReview && this.state !== "connecting") this.reviewReady = false;
-    for (const t of [this.renewTimer, this.ackTimer]) if (t) clearTimeout(t);
-    this.renewTimer = this.ackTimer = null;
+    for (const t of [this.renewTimer, this.ackTimer, this.reviewTimer]) if (t) clearTimeout(t);
+    this.renewTimer = this.ackTimer = this.reviewTimer = null;
     for (const siteId of [...this.peers.keys()]) this.removePeer(siteId);
     if (this.destroyed) return;
     if (code === WS_CLOSE.Forbidden || code === WS_CLOSE.NotFound || code === WS_CLOSE.UpgradeRequired) return this.fail(code, reason);
@@ -324,9 +332,7 @@ export class SyncClient {
     if (this.destroyed) return;
     this.attempts++;
     this.setState(this.attempts > OFFLINE_AFTER ? "offline" : "reconnecting");
-    // Jitter, so a server restart isn't followed by every client at the same instant.
-    const ceiling = Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** (this.attempts - 1));
-    this.retryTimer = setTimeout(() => void this.open(renewToken), ceiling * (0.5 + Math.random() / 2));
+    this.retryTimer = setTimeout(() => void this.open(renewToken), pauseBefore(this.attempts));
   }
 
   private sendMsg(msg: object): void {
@@ -755,7 +761,10 @@ export class SyncClient {
    *  the fetched overlay does no harm. */
   private async loadReview(): Promise<void> {
     if (this.loadingReview) return;
+    if (this.reviewTimer) clearTimeout(this.reviewTimer);
+    this.reviewTimer = null;
     this.loadingReview = true;
+    let loaded = false;
     const [ws, comments] = [this.ws, this.comments];
     try {
       let { layer, version } = await this.opts.fetchReview!();
@@ -768,6 +777,7 @@ export class SyncClient {
         layer = applyReviewOp(layer, mapReviewOpAnchors(env.op, ...since)).layer;
       }
       this.opts.editor.seedReview(layer);
+      loaded = true;
     } catch (e) {
       console.error("[collab] comments could not be loaded", e);
     } finally {
@@ -778,6 +788,13 @@ export class SyncClient {
     }
     if (this.ws !== ws) return;
     if (this.comments !== comments) return this.loadReview();
+    if (!loaded) {
+      this.reviewTimer = setTimeout(() => void this.loadReview(), pauseBefore(++this.reviewTries));
+      this.opts.onReviewLoaded?.(false);
+      return;
+    }
+    if (this.reviewTries > 0) this.opts.onReviewLoaded?.(true);
+    this.reviewTries = 0;
     this.reviewReady = true;
     this.drainReview();
   }
@@ -812,7 +829,7 @@ export class SyncClient {
   destroy(): void {
     this.destroyed = true;
     this.listeners.abort();
-    for (const t of [this.presenceTimer, this.retryTimer, this.renewTimer, this.ackTimer]) if (t) clearTimeout(t);
+    for (const t of [this.presenceTimer, this.retryTimer, this.renewTimer, this.ackTimer, this.reviewTimer]) if (t) clearTimeout(t);
     const ws = this.ws;
     this.ws = null;
     ws?.close();

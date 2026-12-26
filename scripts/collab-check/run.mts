@@ -226,6 +226,22 @@ try {
     await bob.context().close();
   });
 
+  await step("comments that can't be loaded are not said to be none, and come by themselves", async () => {
+    let down = true;
+    const bob = await open("bob", docId, (page) => page.route("**/review", (r) => (down ? r.fulfill({ status: 503, body: "{}" }) : r.continue())));
+    await bob.locator('.rib-tab[data-ribbon-tab="review"]').click();
+    await bob.locator('button[title^="Review pane"]').click();
+    await bob.locator(".cw-review-tab-comments").click();
+    const pane = bob.locator(".cw-review-body");
+    await pane.getByText("can't be loaded right now").waitFor();
+    assert.doesNotMatch((await pane.textContent())!, /No comments/);
+    if (process.env.SHOTS) await bob.screenshot({ path: `${process.env.SHOTS}/comments-missing.png` });
+    down = false;
+    await pane.getByText("Looks good to me").waitFor();
+    assert.doesNotMatch((await pane.textContent())!, /can't be loaded/);
+    await bob.context().close();
+  });
+
   await step("a stranger gets an empty page and events, not somebody's document", async () => {
     const eve = await open("eve", docId);
     const seen = (await events(eve)).map((e) => e.event);

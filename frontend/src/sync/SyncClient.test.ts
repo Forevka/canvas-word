@@ -409,6 +409,37 @@ describe("comments", () => {
     expect(seeded).toEqual([["t1"]]);
   });
 
+  it("are asked for again, with longer pauses, when they can't be loaded, and nobody is told that there are none", async () => {
+    const told: boolean[] = [];
+    const seeded: string[][] = [];
+    const applied: ReviewOp[] = [];
+    let down = true;
+    const fetchReview = vi.fn(async () => {
+      if (down) throw new Error("/review: 503");
+      return { layer: { ...emptyReview("d"), threads: [{ id: "t" }] as never[] }, version: 0 };
+    });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const random = vi.spyOn(Math, "random").mockReturnValue(1);
+    start({ fetchReview, onReviewLoaded: (loaded) => told.push(loaded) }, { seedReview: (l) => seeded.push(l.threads.map((t) => t.id)), applyRemoteReviewOp: (op) => applied.push(op) });
+    const ws = await admit();
+    expect([fetchReview.mock.calls.length, told, client.status().state]).toEqual([1, [false], "online"]);
+    ws.deliver({ type: "review", review: { op: { type: "removeThread", id: "x" }, dependsOnSeq: 0 } });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(fetchReview).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(fetchReview).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchReview).toHaveBeenCalledTimes(3);
+    expect([seeded, applied]).toEqual([[], []]);
+    down = false;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect([seeded, applied.length, told.at(-1)]).toEqual([[["t"]], 1, true]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetchReview).toHaveBeenCalledTimes(4);
+    logged.mockRestore();
+    random.mockRestore();
+  });
+
   it("that come after the connection dropped don't bring it up to date before the next one", async () => {
     let answer: () => void = () => {};
     start({

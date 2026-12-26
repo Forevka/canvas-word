@@ -896,6 +896,9 @@ const takeBack = (docId: string, op: ReviewOp, status: number, message: string):
   runtime.onEvent?.({ type: "refused", docId, status, message, what, ...(settled ? { text: ownText, settled } : {}) });
 };
 
+/** The comments and suggestions of a shared document couldn't be loaded, which is tried again. */
+let reviewMissing = false;
+
 /** Edits made while a document is being shared, i.e. after its snapshot was taken. */
 let unshared: Op[] | null = null;
 
@@ -947,6 +950,10 @@ const connectSync = (docId: string, startVersion: number, cursor?: string, share
     onStatus: (status) => {
       runtime.onEvent?.({ type: "connectionChanged", ...status });
       refreshSaveState();
+    },
+    onReviewLoaded: (loaded) => {
+      reviewMissing = !loaded;
+      refreshReview();
     },
     onRole: (role, may) => {
       setRights(may);
@@ -4702,7 +4709,7 @@ if (toolbar) {
     const renderSuggestions = (review: ReturnType<typeof editor.getReview>): void => {
       const shown = suggestionCards(editor.getDocument(), review);
       if (shown.length === 0) {
-        body.append(emptyState("✦", (accessOpts().allowedModes ?? runtime.allowedModes)?.includes("suggest") ?? true
+        if (!reviewMissing) body.append(emptyState("✦", (accessOpts().allowedModes ?? runtime.allowedModes)?.includes("suggest") ?? true
           ? "No suggestions yet. Switch the mode to Suggesting and edit — your changes become tracked proposals here."
           : "No suggestions yet. When somebody suggests a change to the text, you see it here."));
         return;
@@ -4771,7 +4778,7 @@ if (toolbar) {
 
     const renderComments = (review: ReturnType<typeof editor.getReview>): void => {
       if (review.threads.length === 0) {
-        body.append(emptyState("💬", mayComment()
+        if (!reviewMissing) body.append(emptyState("💬", mayComment()
           ? "No comments yet. Select text in the document and choose Review ▸ New comment to start a discussion."
           : "No comments yet."));
         return;
@@ -4853,14 +4860,20 @@ if (toolbar) {
     const build = (): void => {
       const review = editor.getReview();
       if (!rights.comments) activeTab = "suggestions";
-      sugPill.textContent = String(shownSuggestions(editor.getDocument(), review).length);
-      comPill.textContent = String(review.threads.filter((t) => t.status === "open").length);
+      sugPill.textContent = reviewMissing ? "?" : String(shownSuggestions(editor.getDocument(), review).length);
+      comPill.textContent = reviewMissing ? "?" : String(review.threads.filter((t) => t.status === "open").length);
       tabSug.classList.toggle("active", activeTab === "suggestions");
       tabCom.classList.toggle("active", activeTab === "comments");
       const typing = body.querySelector<HTMLTextAreaElement>("textarea:focus");
       const caret = typing && ([typing.selectionStart, typing.selectionEnd] as const);
       const { scrollTop } = body;
       body.textContent = "";
+      if (reviewMissing) {
+        const missing = el("div", "cw-review-missing");
+        missing.setAttribute("role", "status");
+        missing.textContent = `${rights.comments ? "Comments and suggestions" : "Suggestions"} can't be loaded right now, so some may be missing here. The editor keeps trying.`;
+        body.append(missing);
+      }
       if (activeTab === "suggestions") renderSuggestions(review);
       else renderComments(review);
       body.scrollTop = scrollTop;
