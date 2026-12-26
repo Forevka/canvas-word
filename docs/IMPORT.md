@@ -221,7 +221,8 @@ rich headers, the importer seam already collects the data (the IR keeps it; only
    complex/simple `PAGE`/`NUMPAGES` fields → `{page}`/`{pages}` tokens (header/footer only —
    body fields keep their cached result text). A field that Word doesn't have, such as a citation
    of Zotero (`ADDIN …`), stays a field everywhere: its runs carry `CharStyle.fieldId`, and if it
-   takes several paragraphs, their blocks `Block.fieldId` as well.
+   takes several paragraphs, their blocks `Block.fieldId` as well. The saved field goes from its first
+   to its last text, with what somebody wrote between, which the program it belongs to replaces.
 4. ✅ **Numbering, hyperlinks, highlight, super/subscript** — `numbering.xml` →
    `Document.lists` + `ParaStyle.list` (real list model, paint-only markers, indent
    de-duplication, Symbol/Wingdings bullet normalization); external/anchor hyperlinks →

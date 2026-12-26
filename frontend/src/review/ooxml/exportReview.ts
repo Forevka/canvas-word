@@ -582,6 +582,8 @@ function formattingIn(root: XmlEl, marks: Mark[], prefix: string): Looks {
   return { text: out, paragraphs };
 }
 
+type Side = "ins" | "del";
+type Sides = Record<Side, Mark | undefined>;
 class Marker {
   private readonly ours: Bookmarks;
   private readonly begun = new Set<number>();
@@ -598,15 +600,96 @@ class Marker {
     return this.ours.found;
   }
   run(): void {
+    this.fields();
     this.body.children = this.blocks(this.body.children);
+  }
+
+  /** What the beginning and the end of a field are in: only what all that it says came or went
+   *  with, or one of them would be gone without the other. */
+  private readonly ends = new Map<XmlEl, Sides>();
+  private fields(): void {
+    interface Para { p: XmlEl; before: Para | undefined; says: Sides[]; joins: Record<Side, XmlEl[]> }
+    interface Field { from: Para | undefined; ends: XmlEl[]; says: Sides[]; separated: boolean }
+    const active = new Set<number>();
+    const open: Field[] = [];
+    const several: { from: Para; to: Para; whole: Sides }[] = [];
+    const run = (r: XmlEl, row: Mark | undefined, para: Para | undefined): void => {
+      const sides = this.sides(row, active);
+      const type = attrOf(child(r, "w:fldChar"), "w:fldCharType");
+      if (type === "begin") open.push({ from: para, ends: [], says: [], separated: false });
+      const field = open.at(-1);
+      if (type === undefined && (!field || field.separated)) {
+        for (const f of [...open, ...(para ? [para] : [])]) f.says.push(sides);
+        return;
+      }
+      if (!field) return;
+      field.ends.push(r);
+      if (type === "separate") field.separated = true;
+      if (type !== "end") return;
+      open.pop();
+      const says = field.says.length > 0 ? field.says : [sides];
+      const all = (side: Side): boolean => says.every((s) => s[side]);
+      const at = (s: Sides): Sides => ({ ins: all("ins") ? s.ins : undefined, del: all("del") ? s.del : undefined });
+      for (const x of field.ends) this.ends.set(x, at(x === r ? says.at(-1)! : says[0]!));
+      // One in the instruction of another is a part of that.
+      const outer = open.at(-1);
+      if (outer && !outer.separated) outer.ends.push(...field.ends);
+      if (field.from && para && field.from !== para) several.push({ from: field.from, to: para, whole: at(says[0]!) });
+    };
+    const walk = (nodes: XmlEl[], row: Mark | undefined, para: Para | undefined): void => {
+      let before: Para | undefined;
+      for (const n of nodes) {
+        const k = this.ours.number(n);
+        const kind = k === undefined ? undefined : this.marks[k]!.kind;
+        if (k !== undefined && (kind === "ins" || kind === "del")) {
+          if (n.tagName === "w:bookmarkStart") active.add(k);
+          else active.delete(k);
+        } else if (para && (kind === "joinIns" || kind === "joinDel")) para.joins[kind === "joinIns" ? "ins" : "del"].push(n);
+        else if (n.tagName === "w:r") run(n, row, para);
+        else if (n.tagName === "w:p") {
+          before = { p: n, before, says: [], joins: { ins: [], del: [] } };
+          walk(elsOf(n), row, before);
+        } else if (n.tagName === "w:tbl") {
+          before = undefined;
+          let whole: Mark | undefined;
+          for (const tr of elsOf(n).filter((c) => c.tagName === "w:tr")) {
+            const mark = row ?? whole ?? this.markOfRow(tr);
+            if (mark?.kind.startsWith("table")) whole = mark;
+            walk(elsOf(tr), mark, undefined);
+          }
+        } else walk(elsOf(n), row, para);
+      }
+    };
+    walk(elsOf(this.body), undefined, undefined);
+    // The last paragraph of a field that stays has its end. If that paragraph came or went, it did
+    // so with the end of the one before it, or the field would go on into the next.
+    for (const { from, to, whole } of several) {
+      for (const side of ["ins", "del"] as const) {
+        if (whole[side]) continue;
+        const gone: Para[] = [];
+        let p: Para | undefined = to;
+        for (; p && p !== from && p.joins[side].length > 0 && p.says.every((s) => s[side]); p = p.before) gone.unshift(p);
+        if (!p || p.joins[side].length > 0) continue;
+        for (const q of gone) {
+          const join = q.joins[side];
+          q.p.children = q.p.children.filter((c) => !isEl(c) || !join.includes(c));
+          q.before!.p.children.push(...join);
+          [q.joins[side], q.before!.joins[side]] = [[], join];
+          // Word moves whole paragraphs only.
+          const { move } = this.marks[this.ours.number(join[0]!)!]!;
+          if (move !== undefined) for (const m of this.marks) if (m.move === move) delete m.move;
+        }
+      }
+    }
   }
 
   private by(m: Mark): Record<string, string> {
     return { "w:id": String(this.nextId++), "w:author": userDisplayName(m.author), ...(m.at > 0 ? { "w:date": wordDate(m.at) } : {}) };
   }
-  private active(kind: Kind): number | undefined {
-    for (const n of this.open) if (this.marks[n]!.kind === kind) return n;
-    return undefined;
+  /** What text here came and went with. */
+  private sides(row: Mark | undefined, open: ReadonlySet<number> = this.open): Sides {
+    const active = (kind: Side): Mark | undefined => [...open].map((n) => this.marks[n]!).find((m) => m.kind === kind);
+    return { ins: row?.kind.endsWith("Ins") ? row : active("ins"), del: row?.kind.endsWith("Del") ? row : active("del") };
   }
 
   private bookmark(node: XmlEl, n: number, points: Mark[]): XmlChild[] {
@@ -714,16 +797,11 @@ class Marker {
       if (child(rPr, "w:rPrChange")) this.overlaps = true;
       else rPr.children.push(make("w:rPrChange", this.by(this.marks[n]!), [make("w:rPr", {}, look?.rPr ? [...look.rPr.children] : [])]));
     }
-    const { ins, del } = this.sides(row);
+    const { ins, del } = this.ends.get(r) ?? this.sides(row);
     if (del && !del.move) for (const c of elsOf(r)) c.tagName = { "w:t": "w:delText", "w:instrText": "w:delInstrText" }[c.tagName] ?? c.tagName;
     this.within(r, out, { ins, del });
   }
-  /** What says that something came or went here. */
-  private sides(row: Mark | undefined): { ins: Mark | undefined; del: Mark | undefined } {
-    const [came, went] = [this.active("ins"), this.active("del")].map((n) => (n === undefined ? undefined : this.marks[n]));
-    return { ins: row?.kind.endsWith("Ins") ? row : came, del: row?.kind.endsWith("Del") ? row : went };
-  }
-  private within(node: XmlEl, out: XmlChild[], { ins, del }: { ins: Mark | undefined; del: Mark | undefined }): void {
+  private within(node: XmlEl, out: XmlChild[], { ins, del }: Sides): void {
     let into = out;
     for (const [tag, m] of [[ins?.move ? "w:moveTo" : "w:ins", ins], [del?.move ? "w:moveFrom" : "w:del", del]] as const) {
       if (!m) continue;

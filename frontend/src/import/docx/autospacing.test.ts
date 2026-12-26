@@ -10,7 +10,7 @@ import { strFromU8, unzipSync } from "fflate";
 import { AUTO_PARA_SPACING_PX, type Document, type Paragraph } from "@cw/shared";
 import { describe, expect, it } from "vitest";
 import { writeDocx } from "../../export/docx/writeDocx";
-import { simpleDocx } from "./fixture";
+import { CONTENT_TYPES_XML, documentXml, makeDocx, simpleDocx } from "./fixture";
 import { runImport } from "./pipeline";
 
 const para = (b: unknown): Paragraph => {
@@ -53,5 +53,25 @@ describe("paragraph auto-spacing (issue #160)", () => {
     expect(s.spaceBeforeAuto).toBe(true);
     expect(s.spaceAfterAuto).toBe(true);
     expect(s.spaceBeforePx).toBe(AUTO_PARA_SPACING_PX);
+  });
+
+  it("counts for nothing with w:doNotUseHTMLParagraphAutoSpacing, which is kept", () => {
+    const spacing = `<w:p><w:pPr><w:spacing w:before="120" w:after="240" w:beforeAutospacing="1" w:afterAutospacing="1"/></w:pPr><w:r><w:t>auto</w:t></w:r></w:p>`;
+    const file = (settings: string): Uint8Array =>
+      makeDocx({
+        "[Content_Types].xml": CONTENT_TYPES_XML,
+        "word/document.xml": documentXml(spacing),
+        "word/settings.xml": `<?xml version="1.0"?><w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:compat>${settings}</w:compat></w:settings>`,
+      });
+    const first = runImport(file("<w:doNotUseHTMLParagraphAutoSpacing/>")).doc;
+    for (const d of [first, runImport(writeDocx(first).bytes).doc]) {
+      expect(d.sumParagraphSpacing).toBe(true);
+      const s = para(d.blocks[0]).style;
+      expect([s.spaceBeforePx, s.spaceAfterPx, s.spaceBeforeAuto, s.spaceAfterAuto]).toEqual([8, 16, true, true]);
+    }
+    const off = runImport(file(`<w:doNotUseHTMLParagraphAutoSpacing w:val="0"/>`)).doc;
+    expect(off.sumParagraphSpacing).toBeUndefined();
+    expect(para(off.blocks[0]).style.spaceBeforePx).toBe(AUTO_PARA_SPACING_PX);
+    expect(strFromU8(unzipSync(writeDocx(off).bytes)["word/settings.xml"]!)).not.toContain("AutoSpacing");
   });
 });

@@ -44,6 +44,21 @@ const undoAll = (doc: Document, inverses: Op[]): Document => {
   return d;
 };
 
+describe("a paragraph that is only a page break", () => {
+  const broken = (id: string): Paragraph => ({ ...para(id), runs: [{ text: "", style: { ...RUN_STYLE } }], style: { ...BASE_PARA, pageBreakBefore: true, pageBreakOnly: "line" } });
+
+  it("ends a group, and the next begins after it", () => {
+    expect(groupStartIndices(docOf(para("a"), broken("x"), para("b"), broken("y"), para("c", { pageBreak: true })))).toEqual([0, 2, 4]);
+  });
+
+  it("moves with its page, and what lands after it needs no other break", () => {
+    const doc = docOf(para("a"), broken("x"), para("b"), broken("y"), para("c"));
+    const moved = applyAll(doc, reorderPageGroupsOps(doc, "b", "y", "a")).doc;
+    expect(ids(moved)).toEqual(["b", "y", "a", "x", "c"]);
+    expect(moved.blocks.map((b) => (b as Paragraph).style.pageBreakBefore === true)).toEqual([false, true, false, true, false]);
+  });
+});
+
 describe("computePageGroups — boundaries", () => {
   it("a document with no hard breaks is one group", () => {
     const doc = docOf(para("A"), para("B"), para("C"));

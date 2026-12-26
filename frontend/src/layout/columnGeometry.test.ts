@@ -8,7 +8,7 @@ import { caretRect, hitTest, positionOnAdjacentLine } from "./geometry";
 import { computePageGroups, groupStartIndices, reorderPageGroupsOps } from "./pageGroups";
 
 const CHAR: CharStyle = { fontFamily: "Georgia, serif", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#000000" };
-const PARA: ParaStyle = { align: "left", lineHeight: 1, spaceBeforePx: 0, spaceAfterPx: 0, indentFirstLinePx: 0, indentLeftPx: 0 };
+const PARA: ParaStyle = { align: "left", lineHeight: 1, lineRule: "exact", lineHeightPx: 20, spaceBeforePx: 0, spaceAfterPx: 0, indentFirstLinePx: 0, indentLeftPx: 0 };
 const p = (id: string, text: string, props?: SectionPatch, type: "continuous" | "nextPage" = "nextPage"): Paragraph => ({
   kind: "paragraph", id, revision: 0, runs: [{ text, style: { ...CHAR } }], style: { ...PARA, ...(props ? { sectionBreak: { type, props } } : {}) },
 });

@@ -10,7 +10,7 @@
 // cascade picks the most-specific source that DEFINES the edge, even to suppress.
 
 import { paraBorderSpacePx, type CellBorder, type CellBorders, type ParaBorders, type TableBorders } from "@cw/shared";
-import type { IRBorders, IRParaBorders, IRRawBorder } from "./types";
+import type { IRBorders, IRCellMargin, IRParaBorders, IRRawBorder } from "./types";
 import { round2 } from "./units";
 import { attr, el, numAttr, type XmlNode } from "./xml";
 
@@ -155,9 +155,10 @@ export function runBorderFromIR(raw: IRRawBorder | undefined): CellBorder | unde
 
 function toCellBorder(raw: IRRawBorder | undefined): CellBorder | undefined {
   if (!raw || raw.val === "nil" || raw.val === "none") return undefined;
-  // w:sz is eighths of a point: px = sz/8 pt × 96/72 = sz/6. Hairlines clamp up
-  // so a 2-eighths (0.25pt) rule stays visible at 96dpi.
-  const widthPx = round2(Math.max(0.5, (raw.sizeEighthPt ?? 4) / 6));
+  // w:sz is eighths of a point: px = sz/8 pt × 96/72 = sz/6. Rows and paragraphs are higher
+  // by exactly that in Word: with 0 not at all, though a hairline is drawn. The painters see
+  // to it that a thin line stays visible.
+  const widthPx = round2((raw.sizeEighthPt ?? 4) / 6);
   const color = !raw.color || raw.color === "auto" ? "#000000" : `#${raw.color.toLowerCase()}`;
   const border: CellBorder = { color, widthPx };
   const style = mapBorderStyle(raw.val);
@@ -170,4 +171,21 @@ function mapBorderStyle(val: string): NonNullable<CellBorder["style"]> {
   if (/dash/i.test(val)) return "dashed";
   if (/dot/i.test(val)) return "dotted";
   return "single"; // single, thick, wave, 3D variants → a plain line
+}
+
+/** w:tcMar / w:tblCellMar → per-side twips. Each side is a <w:top w:w=".."/> etc.
+ *  Returns undefined when no side is present so the cascade can fall through. */
+export function decodeCellMargin(node: XmlNode | undefined): IRCellMargin | undefined {
+  if (!node) return undefined;
+  const side = (name: string): number | undefined => numAttr(el(node, name), "w:w");
+  const m: IRCellMargin = {};
+  const top = side("w:top");
+  if (top !== undefined) m.top = top;
+  const right = side("w:right");
+  if (right !== undefined) m.right = right;
+  const bottom = side("w:bottom");
+  if (bottom !== undefined) m.bottom = bottom;
+  const left = side("w:left");
+  if (left !== undefined) m.left = left;
+  return Object.keys(m).length > 0 ? m : undefined;
 }

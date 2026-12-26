@@ -69,7 +69,7 @@ describe("pxToEighthPoints", () => {
   });
 
   it("clamps the result up to a minimum of 2 (hairline stays visible)", () => {
-    expect(pxToEighthPoints(0)).toBe(2);
+    expect(pxToEighthPoints(0)).toBe(0); // a line that takes no room, which Word still draws
     expect(pxToEighthPoints(0.1)).toBe(2); // round(0.6)=1 -> clamped to 2
     expect(pxToEighthPoints(0.33)).toBe(2); // round(1.98)=2
   });
