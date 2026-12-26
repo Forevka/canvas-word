@@ -22,14 +22,15 @@ export { effectiveSection, resolveSections } from "@cw/shared";
 import { countListItem, markerText, pageNumberText, type ListDefinition, type ListLevel } from "@cw/shared";
 import type { InlineFragment, LayoutTree, LineBox, Page, PlacedBlock, PlacedImage, PlacedShape, PlacedWatermark } from "./layoutTree";
 import { dividesWord, PrepareCache, prepareRunSegment, setActiveCjkFallback, setActiveArabicFallback, setActiveHebrewFallback, applyCjkLocale, type PreparedSegment } from "./prepareCache";
-import { charStyleToFont, fontMetrics, measureTextWidth } from "./metrics";
+import { charStyleToFont, measureTextWidth } from "./metrics";
 import { placeWatermark } from "./watermark";
 import { widthScale, PARA_DECOR_OUTSET_PX } from "../paint/paintStyle";
 import { baseLevelFor, effectiveAlign, hasRtlChars, levelsFor, visualOrder } from "./bidi";
 import { setActiveFontRegistry, type CustomFontRegistry } from "../fonts/customRegistry";
 import { equationBox, EQUATION_DISPLAY_PX } from "./math/equationLayout";
 import type { MathBox } from "./math/mathBox";
-import { MATH_FONT_FAMILY } from "../fonts/clones";
+import { firstFamilyToken, MATH_FONT_FAMILY } from "../fonts/clones";
+import { naturalHeight } from "../fonts/naturalHeights";
 
 /** Display equations are typeset with the bundled math font (STIX Two Math). The
  *  block's `scale` (drag-to-resize, default 1) rides on the font size, so the whole
@@ -293,6 +294,7 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
   // re-breaks ONE paragraph; every other block's lines are reused as-is and
   // re-layout degenerates to the pagination walk (pure arithmetic).
   const linesCache: WidthCache<LineBox[]> = new Map();
+  let listsMeasured: Document["lists"];
   // How many widths of a block the caches keep: columns of different widths ask for each.
   let widthsKept = 2;
 
@@ -396,6 +398,12 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
       // past the last explicit stop advances by this interval (Word's behavior).
       activeDefaultTabStopPx = doc.defaultTabStopPx && doc.defaultTabStopPx > 0 ? doc.defaultTabStopPx : DEFAULT_TAB_STOP_PX;
       activeLists = doc.lists ?? {};
+      if (doc.lists !== listsMeasured) {
+        // A number or bullet counts in the height of its line.
+        linesCache.clear();
+        tableCache.clear();
+        listsMeasured = doc.lists;
+      }
       activeJoins = new Map();
       activeSpaces = new Map();
       const mode = Number(doc.compatSettings?.find((c) => c.name === "compatibilityMode")?.val ?? 12);
@@ -511,8 +519,7 @@ interface RawFrag {
 interface BrokenLine {
   frags: RawFrag[]; // fragments with line-LOCAL x (no alignment applied)
   width: number;
-  height: number;
-  ascent: number;
+  extent: Extent;
   end: RichInlineCursor;
   /** It ends within a word, or is wider than it may be: nothing before that fits. */
   cut: boolean;
@@ -534,25 +541,93 @@ function isHiddenLayoutSkip(p: Paragraph): boolean {
   return isHiddenParagraph(p) && !p.style.sectionBreak && !p.style.pageBreakBefore;
 }
 
-/** Line-box height for ONE line, honoring fixed line spacing (docx w:lineRule).
- *  "exact" pins the box to `lineHeightPx` (taller glyphs clip); "atLeast" floors
- *  it there but lets a taller line grow; "auto" (the default) scales the dominant
- *  font size by the multiplier. `natural` is the line's glyph height (ascent +
- *  descent of its tallest run). */
-function lineBoxHeight(style: ParaStyle, fontSizePx: number, natural: number): number {
-  if (style.lineRule === "exact") return style.lineHeightPx ?? natural;
-  if (style.lineRule === "atLeast") return Math.max(natural, style.lineHeightPx ?? 0);
-  return Math.max(natural, style.lineHeight * fontSizePx);
+/** What the text of a line takes above and below its baseline, and its highest font, from
+ *  which a line spacing adds its part. As in Word a font is as high as the one that the
+ *  document names (see naturalHeight), and spaces and tabs don't count beside other text. */
+interface Extent {
+  above: number;
+  below: number;
+  font: number;
 }
 
-/** Default line metrics for a fragment-less line (empty paragraph / segment). */
-function emptyLineMetrics(p: Paragraph, style: CharStyle | undefined): { height: number; ascent: number } {
-  const fontSize = style?.fontSizePx ?? 16;
-  const m = style ? fontMetrics(charStyleToFont(style)) : { ascent: fontSize * 0.8, descent: fontSize * 0.2 };
-  const natural = m.ascent + m.descent;
-  const height = lineBoxHeight(p.style, fontSize, natural);
-  return { height, ascent: (height - natural) / 2 + m.ascent };
+const NO_EXTENT: Extent = { above: 0, below: 0, font: 0 };
+
+const highest = (a: Extent, b: Extent): Extent => ({
+  above: Math.max(a.above, b.above),
+  below: Math.max(a.below, b.below),
+  font: Math.max(a.font, b.font),
+});
+
+/** A line spacing below single takes its part of the font's height away from each thing in
+ *  the line, but nothing of what a picture or a raised text has more than that. */
+const spacingCut = (p: ParaStyle): number =>
+  p.lineRule === undefined ? Math.max(0, 1 - p.lineHeight) : 0;
+
+function textExtent(p: ParaStyle, style: CharStyle, text = ""): Extent {
+  const { ascent, descent } = naturalHeight(firstFamilyToken(style.fontFamily), text);
+  const raise = style.positionPx ?? 0;
+  const size = style.fontSizePx;
+  const cut = spacingCut(p) * size;
+  return {
+    above: Math.max(0, ascent * size + raise) - cut * ascent,
+    below: Math.max(0, descent * size - raise) - cut * descent,
+    font: (ascent + descent) * size,
+  };
 }
+
+/** Word's lines are as high as this for the letters of an equation (Cambria Math). */
+const EQUATION_HEIGHT = { ascent: 1.036, descent: 0.26 };
+
+function equationExtent(p: ParaStyle, box: { ascent: number; descent: number }, size: number): Extent {
+  const { ascent, descent } = EQUATION_HEIGHT;
+  const cut = spacingCut(p) * size;
+  return {
+    above: Math.max(box.ascent, ascent * size) - cut * ascent,
+    below: Math.max(box.descent, descent * size) - cut * descent,
+    font: (ascent + descent) * size,
+  };
+}
+
+/** The look of a paragraph's number or bullet. */
+const markerStyleOf = (p: Paragraph, level: ListLevel): CharStyle | undefined => {
+  const base = p.runs[0]?.style;
+  return base && { ...base, ...(level.markerStyle ?? {}) };
+};
+
+/** What the number or bullet takes, which stands in the paragraph's first line. In Word that
+ *  is only what it has above the baseline. */
+function markerExtent(p: Paragraph): Extent {
+  const level = listLevelIn(activeLists, p.style);
+  const style = level && (level.format !== "bullet" || level.bulletChar) ? markerStyleOf(p, level) : undefined;
+  return style ? { ...NO_EXTENT, above: textExtent(p.style, style).above } : NO_EXTENT;
+}
+
+/** The box of a line, as Word makes it (w:spacing's w:line and w:lineRule). "auto": the line
+ *  spacing times the font's height, what is more than single below the text. "atLeast": what
+ *  it lacks is added above. "exact": that height, whatever is in it, four fifths of it above
+ *  the baseline. */
+function lineBoxOf(p: ParaStyle, { above, below, font }: Extent): { height: number; ascent: number; leading?: number } {
+  const natural = above + below;
+  if (p.lineRule === "exact") {
+    const height = p.lineHeightPx ?? natural;
+    return { height, ascent: height * 0.8 };
+  }
+  if (p.lineRule === "atLeast") {
+    const height = Math.max(natural, p.lineHeightPx ?? 0);
+    return { height, ascent: height - below };
+  }
+  const leading = Math.max(0, p.lineHeight - 1) * font;
+  return { height: natural + leading, ascent: above, ...(leading > 0 ? { leading } : {}) };
+}
+
+/** What must fit on the page of a line: the leading below its text may reach past the end. */
+const neededHeight = (line: { height: number; leading?: number }): number => line.height - (line.leading ?? 0);
+
+/** What a line without text takes (an empty paragraph, or between two line breaks). */
+const emptyExtent = (p: Paragraph, style: CharStyle | undefined): Extent =>
+  textExtent(p.style, style ?? ({ fontFamily: "serif", fontSizePx: 16 } as CharStyle));
+
+const BLANK = /^[ \t]*$/;
 
 /** The widest line that ends where Word would end it, which isn't at every place that pretext
  *  offers. Only a word that is wider than the line is cut. */
@@ -587,9 +662,7 @@ function breakNextLine(
 
   const frags: RawFrag[] = [];
   let x = 0;
-  let maxAscent = 0;
-  let maxDescent = 0;
-  let maxFontSize = 0;
+  let extent = NO_EXTENT;
 
   for (const f of line.fragments) {
     x += f.gapBefore;
@@ -598,9 +671,7 @@ function breakNextLine(
     // sentinel font), and the box rides on the fragment for paint/geometry.
     if (run.style.equation) {
       const box = equationBox(run.style.equation, MATH_FONT_FAMILY, run.style.fontSizePx);
-      maxAscent = Math.max(maxAscent, box.ascent);
-      maxDescent = Math.max(maxDescent, box.descent);
-      maxFontSize = Math.max(maxFontSize, run.style.fontSizePx);
+      extent = highest(extent, equationExtent(p.style, box, run.style.fontSizePx));
       const m = mapFragmentToRun(run.text, runCursors[f.itemIndex]!, f.text);
       runCursors[f.itemIndex] = m.end;
       frags.push({
@@ -621,10 +692,7 @@ function breakNextLine(
       x += f.occupiedWidth;
       continue;
     }
-    const fm = fontMetrics(charStyleToFont(run.style));
-    maxAscent = Math.max(maxAscent, fm.ascent);
-    maxDescent = Math.max(maxDescent, fm.descent);
-    maxFontSize = Math.max(maxFontSize, run.style.fontSizePx);
+    if (!BLANK.test(f.text)) extent = highest(extent, textExtent(p.style, run.tall ?? run.style, f.text));
     // Character width scaling (w:w): pretext measures the natural advance; the run
     // occupies that × the scale, so reserve the scaled width here and advance by it.
     // scale === 1 (the common case) leaves occupiedWidth byte-identical.
@@ -647,40 +715,8 @@ function breakNextLine(
     x += occupied;
   }
 
-  if (maxFontSize === 0) {
-    const style = p.runs[0]?.style;
-    if (style) {
-      const fm = fontMetrics(charStyleToFont(style));
-      maxAscent = fm.ascent;
-      maxDescent = fm.descent;
-      maxFontSize = style.fontSizePx;
-    }
-  }
-
-  const natural = maxAscent + maxDescent;
-  const height = lineBoxHeight(p.style, maxFontSize, natural);
-  return { frags, width: line.width, height, ascent: lineBaseline(p.style.textAlignment, height, maxAscent, maxDescent), end: line.end, cut: range.end.graphemeIndex > 0 || endsInWord(seg, range) || range.width > maxWidth + 0.01 };
-}
-
-/** Baseline offset from the line-box top for the line's shared baseline, per the
- *  paragraph's w:textAlignment. "baseline"/absent and "center" both center the
- *  natural text block via half-leading (Word's default); "top"/"bottom" hug the
- *  respective edge of a tall line box. Mixed-size runs still share one baseline —
- *  this shifts that baseline within the box rather than aligning each run's edge. */
-function lineBaseline(
-  textAlignment: ParaStyle["textAlignment"],
-  height: number,
-  maxAscent: number,
-  maxDescent: number,
-): number {
-  switch (textAlignment) {
-    case "top":
-      return maxAscent;
-    case "bottom":
-      return height - maxDescent;
-    default:
-      return (height - (maxAscent + maxDescent)) / 2 + maxAscent; // center / baseline
-  }
+  if (extent.font === 0) extent = emptyExtent(p, seg.endStyle ?? p.runs[0]?.style);
+  return { frags, width: line.width, extent, end: line.end, cut: range.end.graphemeIndex > 0 || endsInWord(seg, range) || range.width > maxWidth + 0.01 };
 }
 
 interface RawLine {
@@ -690,6 +726,7 @@ interface RawLine {
   lineMaxWidth: number;
   height: number;
   ascent: number;
+  leading?: number;
   lastOfSegment: boolean;
   emptyOffset?: number;
   leaders?: LineBox["leaders"];
@@ -740,6 +777,7 @@ function layoutTabbedSegment(
   segStart: number,
   contentWidth: number,
   firstIndent: number,
+  marker: Extent,
 ): RawLine[] {
   // Split runs at "\t" into pieces, tracking each piece's global start offset
   // (the "\t" itself occupies one offset — caret can land between pieces).
@@ -787,24 +825,19 @@ function layoutTabbedSegment(
   let curLeaders: NonNullable<RawLine["leaders"]> = [];
   let curArrows: NonNullable<RawLine["tabArrows"]> = [];
   let curX = firstIndent;
-  let maxH = 0;
-  let maxA = 0;
+  let extent = NO_EXTENT;
   let hasTab = false;
   let lineStart = segStart;
 
   const flush = (isLast: boolean): void => {
-    if (maxH === 0 && baseStyle) {
-      const fm = fontMetrics(charStyleToFont(baseStyle));
-      maxH = lineBoxHeight(p.style, baseStyle.fontSizePx, fm.ascent + fm.descent);
-      maxA = (maxH - (fm.ascent + fm.descent)) / 2 + fm.ascent;
-    }
+    if (extent.font === 0) extent = emptyExtent(p, baseStyle);
+    if (out.length === 0) extent = highest(extent, marker);
     out.push({
       frags: curFrags,
       width: curX,
       indent: 0, // fragment x is already absolute (tab/indent baked in)
       lineMaxWidth: contentWidth,
-      height: maxH,
-      ascent: maxA,
+      ...lineBoxOf(p.style, extent),
       // A tab-positioned line stays ragged (its manual x must not be re-justified);
       // pure wrapped continuation lines justify normally when the paragraph does.
       lastOfSegment: isLast || hasTab,
@@ -817,8 +850,7 @@ function layoutTabbedSegment(
     curLeaders = [];
     curArrows = [];
     curX = 0;
-    maxH = 0;
-    maxA = 0;
+    extent = NO_EXTENT;
     hasTab = false;
   };
 
@@ -896,8 +928,7 @@ function layoutTabbedSegment(
         curFrags.push(rf);
       }
       curX = shift + bl.width;
-      maxH = Math.max(maxH, bl.height);
-      maxA = Math.max(maxA, bl.ascent);
+      extent = highest(extent, bl.extent);
       bl = breakNextLine(p, pseg, Math.max(24, contentWidth), bl.end, runStarts, runCursors);
       if (bl) flush(false); // previous line complete; this piece wrapped to a new line
     }
@@ -1077,6 +1108,7 @@ function paragraphLines(p: Paragraph, contentWidth: number, cache: PrepareCache)
   const raw: RawLine[] = [];
 
   let first = true; // first line of the PARAGRAPH (first-line indent)
+  const marker = markerExtent(p);
   // Index of the last raw line each segment contributed — the segment boundary
   // where a formatting mark lands (¶ for the paragraph's end, ↵ for a soft break
   // between segments). Set after every segment so each one always has an entry.
@@ -1087,7 +1119,7 @@ function paragraphLines(p: Paragraph, contentWidth: number, cache: PrepareCache)
     // pretext collapse path would otherwise eat the tabs). Dormant unless run
     // text actually carries "\t".
     if (seg.runs.some((r) => r.text.includes("\t"))) {
-      raw.push(...layoutTabbedSegment(p, seg.runs, seg.startOffset, contentWidth, first ? p.style.indentFirstLinePx : 0));
+      raw.push(...layoutTabbedSegment(p, seg.runs, seg.startOffset, contentWidth, first ? p.style.indentFirstLinePx : 0, first ? marker : NO_EXTENT));
       first = false;
       segLastLine[si] = raw.length - 1;
       continue;
@@ -1108,8 +1140,7 @@ function paragraphLines(p: Paragraph, contentWidth: number, cache: PrepareCache)
         width: bl.width,
         indent,
         lineMaxWidth,
-        height: bl.height,
-        ascent: bl.ascent,
+        ...lineBoxOf(p.style, first ? highest(bl.extent, marker) : bl.extent),
         lastOfSegment: false,
       });
       cursor = bl.end;
@@ -1120,14 +1151,13 @@ function paragraphLines(p: Paragraph, contentWidth: number, cache: PrepareCache)
     if (!produced) {
       // Empty segment ("\v" at paragraph end, or "\v\v"): a blank line the
       // caret can land on — its offset is the segment start.
-      const m = emptyLineMetrics(p, seg.endStyle);
+      const extent = emptyExtent(p, seg.endStyle);
       raw.push({
         frags: [],
         width: 0,
         indent: 0,
         lineMaxWidth: contentWidth,
-        height: m.height,
-        ascent: m.ascent,
+        ...lineBoxOf(p.style, first ? highest(extent, marker) : extent),
         lastOfSegment: true,
         emptyOffset: seg.startOffset,
       });
@@ -1176,6 +1206,7 @@ function paragraphLines(p: Paragraph, contentWidth: number, cache: PrepareCache)
     else if (align === "justify" && !rl.lastOfSegment) justifyLine(rl.frags, slack);
     for (const rf of rl.frags) rf.frag.x += startX;
     const box: LineBox = { y, height: rl.height, ascent: rl.ascent, fragments: rl.frags.map((rf) => rf.frag) };
+    if (rl.leading !== undefined) box.leading = rl.leading;
     if (rl.emptyOffset !== undefined) box.emptyOffset = rl.emptyOffset;
     if (rl.leaders && rl.leaders.length > 0) {
       box.leaders = rl.leaders.map((l) => ({ ...l, x1: l.x1 + startX, x2: l.x2 + startX }));
@@ -1396,11 +1427,11 @@ function layoutDocument(
     const lvl = item.own;
     const text = markerText(item.def, item.level, item.numbers);
     if (text.length === 0) return;
-    const baseStyle = p.runs[0]?.style;
-    if (!baseStyle) return;
+    const style = markerStyleOf(p, lvl);
+    if (!style) return;
     markers.set(p.id, {
       text,
-      style: { ...baseStyle, ...(lvl.markerStyle ?? {}) },
+      style,
       hangingPx: lvl.hangingPx,
     });
   };
@@ -1818,7 +1849,7 @@ function layoutDocument(
     let fit = 0;
     let yy = y;
     const bottom = bottomY();
-    while (from + fit < lines.length && yy + lines[from + fit]!.height <= bottom) {
+    while (from + fit < lines.length && yy + neededHeight(lines[from + fit]!) <= bottom) {
       yy += lines[from + fit]!.height;
       fit++;
     }
@@ -1883,7 +1914,7 @@ function layoutDocument(
       if (measures.length === 0) return take;
       let chunkH = 0;
       for (let k = i; k < i + take; k++) chunkH += lines[k]!.height;
-      const fits = y + chunkH <= bottomWith(H);
+      const fits = y + chunkH - (lines[i + take - 1]!.leading ?? 0) <= bottomWith(H);
       if (fits || (take === 1 && !colHasContent())) {
         // Commit (overflow rather than loop when even one line can't co-fit
         // in an empty column — the note may then collide; Word splits notes,
@@ -1935,7 +1966,7 @@ function layoutDocument(
     // normally, like Word).
     if (block.style.keepLinesTogether === true) {
       while (colHasContent()) {
-        const total = totalHeight(lines);
+        const total = neededTotal(lines);
         if (y + total <= bottomY() || total > fullHeight) break;
         newPage();
         if (unequal && colWidth !== width) {
@@ -1989,6 +2020,7 @@ function layoutDocument(
     for (const l of lines) h += l.height;
     return h;
   };
+  const neededTotal = (lines: LineBox[]): number => totalHeight(lines) - (lines.at(-1)?.leading ?? 0);
 
   // Active floats on the CURRENT page (wrap:'square' images/shapes). Cleared on
   // page break — floats never cross pages. A "center" float (a centered square-wrap
@@ -2198,6 +2230,7 @@ function layoutDocument(
     const segments = getPrepared(p);
     const levels = paragraphLevels(p);
     const palign = effectiveAlign(p.style.align, p.style.direction);
+    const markerIn = markerExtent(p);
     let first = true;
     let lineIdx = 0;
     let placed: PlacedBlock | null = null;
@@ -2214,8 +2247,7 @@ function layoutDocument(
 
     const pushLine = (
       frags: RawFrag[],
-      height: number,
-      ascent: number,
+      line: ReturnType<typeof lineBoxOf>,
       emptyOffset?: number,
     ): void => {
       if (placed === null) {
@@ -2240,10 +2272,10 @@ function layoutDocument(
         }
         page.blocks.push(placed);
       }
-      const box: LineBox = { y: y - placed.y, height, ascent, fragments: frags.map((rf) => rf.frag) };
+      const box: LineBox = { y: y - placed.y, ...line, fragments: frags.map((rf) => rf.frag) };
       if (emptyOffset !== undefined) box.emptyOffset = emptyOffset;
       placed.lines.push(box);
-      y += height;
+      y += line.height;
       lineIdx++;
     };
 
@@ -2291,12 +2323,13 @@ function layoutDocument(
               runCursors,
             )
           : null;
-        const lineHeight = Math.max(bl.height, right?.height ?? 0);
-        const lineAscent = Math.max(bl.ascent, right?.ascent ?? 0);
+        let extent = right ? highest(bl.extent, right.extent) : bl.extent;
+        if (first) extent = highest(extent, markerIn);
+        const line = lineBoxOf(p.style, extent);
         const refs: [string, string][] = [];
         if (hasNotes) for (const rf of right ? [...bl.frags, ...right.frags] : bl.frags) addRef(refs, rf.frag);
         const notes = refs.length > 0 ? measureNotes(refs) : null;
-        if (y + lineHeight > bottomWith(notes?.H ?? 0) && colHasContent()) {
+        if (y + neededHeight(line) > bottomWith(notes?.H ?? 0) && colHasContent()) {
           for (let k = 0; k < runCursors.length; k++) runCursors[k] = snapshot[k]!;
           decorateFloat();
           newPage(); // floats cleared; the line re-breaks at full width
@@ -2340,20 +2373,21 @@ function layoutDocument(
           if (justifyPrev) justifyLine(justifyPrev.frags, justifyPrev.slack);
           justifyPrev = right ? null : { frags: bl.frags, slack };
         }
-        pushLine(frags, lineHeight, lineAscent);
+        pushLine(frags, line);
         cursor = right ? right.end : bl.end;
         first = false;
         produced = true;
       }
 
       if (!produced) {
-        const m = emptyLineMetrics(p, seg.endStyle);
-        if (y + m.height > bottomY() && colHasContent()) {
+        const extent = emptyExtent(p, seg.endStyle);
+        const line = lineBoxOf(p.style, first ? highest(extent, markerIn) : extent);
+        if (y + neededHeight(line) > bottomY() && colHasContent()) {
           decorateFloat();
           newPage();
           placed = null;
         }
-        pushLine([], m.height, m.ascent, seg.startOffset);
+        pushLine([], line, seg.startOffset);
         first = false;
       }
     }
@@ -2526,7 +2560,7 @@ function layoutDocument(
       if (inChain || m2.block.style.keepLinesTogether === true) {
         // Chain member (or keep-lines paragraph): must fit WHOLE.
         const h = totalHeight(m2Lines);
-        if (yy + h > bottomY()) {
+        if (yy + neededTotal(m2Lines) > bottomY()) {
           ok = false;
           break;
         }
@@ -2540,7 +2574,7 @@ function layoutDocument(
       // Bridge through it (fit it whole) to the real next block.
       if (measured[k + 1] !== undefined && m2.block.runs.every((r) => r.text.trim().length === 0)) {
         const h = totalHeight(m2Lines);
-        if (yy + h > bottomY()) {
+        if (yy + neededTotal(m2Lines) > bottomY()) {
           ok = false;
           break;
         }
@@ -2550,7 +2584,7 @@ function layoutDocument(
       // Chain terminator: needs its orphan/widow-legal first take.
       let fit = 0;
       let fy = yy;
-      while (fit < m2Lines.length && fy + m2Lines[fit]!.height <= bottomY()) {
+      while (fit < m2Lines.length && fy + neededHeight(m2Lines[fit]!) <= bottomY()) {
         fy += m2Lines[fit]!.height;
         fit++;
       }
@@ -2595,7 +2629,7 @@ function layoutDocument(
     // An object and the caption under it stay on one page, if one page can hold both.
     const below = measured[bi + 1];
     if (atomicKind(m) && m.kind !== "para" && below?.kind === "para" && isCaptionStyle(doc, below.block.style.namedStyle)) {
-      const both = ATOMIC_GAP + m.height + ATOMIC_GAP + spaceOf(below.block).over + totalHeight(below.lines);
+      const both = ATOMIC_GAP + m.height + ATOMIC_GAP + spaceOf(below.block).over + neededTotal(below.lines);
       if (y + both > bottomY() && both <= contentBottom - contentTop && colHasContent()) newPage();
     }
 
@@ -2913,7 +2947,7 @@ function layoutDocument(
           // Gate on the page already holding content — never bump the first note
           // off a fresh page (whose `ey` is past the top only because of the rule),
           // which would strand a blank separator-only page.
-          if (ey + spaceOf(p).over + totalHeight(lines) > epage.contentBottomPx && epage.blocks.length > 0) {
+          if (ey + spaceOf(p).over + neededTotal(lines) > epage.contentBottomPx && epage.blocks.length > 0) {
             newEndnotePage();
             ey = epage.contentTopPx;
           }

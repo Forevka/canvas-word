@@ -115,6 +115,13 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Version history** is under File too, and hosts can open it with `showHistory()`.
 
 ### Changed
+- **Existing documents get other line and page breaks: lines are now as high as in Word.** They were mostly too low,
+  by how much depending on the font and the line spacing, and a spacing below single did nothing. So a page held other lines than in
+  Word. A line is now as high as Word makes it for the font that the document names, also where another one is drawn in its place
+  (Verdana, Segoe UI, Aptos, Consolas and others), times the line spacing. What a spacing adds is below the text, and may
+  reach past the end of the page; "at least" adds above the text; "exactly" has the text at the same place in every font.
+  Superscripts count with their full size, raised text with where it stands, bullets with their own font, and spaces and tabs not at all.
+  All of it is measured in Word. The editor, the PDF and the server do the same.
 - **The space between two paragraphs is the larger of the space after the first and the space before the second**, as in
   Word. Up to now it was both together, so pages can hold more than before. In a `.docx` with "Don't use HTML paragraph
   auto spacing" it stays both, and the setting is kept (`sumParagraphSpacing`). Automatic space is 14 pt, and none between
@@ -164,6 +171,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
     look at it works as before: two servers can then take a reply to a thread that is just being deleted
 
 ### Fixed
+- Word files that don't say which paragraph style is the default, such as those of OnlyOffice, get the style named "Normal" for
+  it, as in Word. Their text had the wrong font, line spacing and paragraph spacing.
 - **Sections, page setup and breaks can be suggested.** While suggesting, these were changed right away: rejecting an Enter at
   the end of a landscape section lost the section with its header, also in PDF and print before anybody had decided, and a
   rejected section break stayed. Now rejecting gives the document as it was. The Review pane calls them "Page layout".

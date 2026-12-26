@@ -104,12 +104,9 @@ export const SINGLE_FACE_FILES: Record<string, string> = {
 };
 
 // Per-clone vertical metrics as a fraction of font size (ascent, descent above/
-// below the baseline). Used by fontMetrics so line heights are computed the SAME
-// way in the editor and both exporters — otherwise the browser's canvas
-// fontBoundingBox (editor) and fontkit's tables (export) disagree by a hair and
-// pagination drifts by a page. Values measured from the browser's canvas
-// fontBoundingBox at 16px (an exact multiple here), so the editor's appearance is
-// unchanged while the export now matches it on every platform.
+// below the baseline), for the letters of equations and watermarks (fontMetrics).
+// How high a line of text is says naturalHeights.ts. They are baked in because the
+// browser's canvas (editor) and fontkit's tables (export) disagree by a hair.
 export const CLONE_METRICS: Record<string, { ascent: number; descent: number }> = {
   Carlito: { ascent: 0.9375, descent: 0.25 },
   Caladea: { ascent: 0.9375, descent: 0.25 },

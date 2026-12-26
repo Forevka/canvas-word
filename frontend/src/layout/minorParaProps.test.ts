@@ -56,24 +56,12 @@ describe("widowControl drives the orphan/widow split rule", () => {
   });
 });
 
-describe("textAlignment shifts the line baseline within a tall line box", () => {
-  // lineHeight 2 makes the line box twice the natural text height, so the baseline
-  // has room to move; "top" rides high, "bottom" low, "center"/"baseline" in between.
-  const ascentFor = (v?: ParaStyle["textAlignment"]): number => {
-    const p = para("hello world", v ? { lineHeight: 2, textAlignment: v } : { lineHeight: 2 });
-    return firstLineAscent(layout(doc([p])), p.id);
-  };
-
-  it("orders top < center < bottom", () => {
-    const top = ascentFor("top");
-    const center = ascentFor("center");
-    const bottom = ascentFor("bottom");
-    expect(top).toBeLessThan(center);
-    expect(center).toBeLessThan(bottom);
-  });
-
-  it("treats baseline (and absent) as the centered default", () => {
-    expect(ascentFor("baseline")).toBe(ascentFor(undefined));
-    expect(ascentFor("baseline")).toBe(ascentFor("center"));
+describe("textAlignment", () => {
+  it("doesn't move a line whose text is all of one size, as in Word", () => {
+    const ascentFor = (textAlignment?: ParaStyle["textAlignment"]): number => {
+      const p = para("hello world", { lineHeight: 2, ...(textAlignment ? { textAlignment } : {}) });
+      return firstLineAscent(layout(doc([p])), p.id);
+    };
+    for (const v of ["top", "center", "bottom", "baseline"] as const) expect(ascentFor(v), v).toBe(ascentFor());
   });
 });

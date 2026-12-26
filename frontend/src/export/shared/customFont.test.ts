@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs";
 import PDFDocument from "pdfkit";
 import { beforeAll, describe, expect, it } from "vitest";
 import { charStyleToFont, fontMetrics, measureTextWidth } from "../../layout/metrics";
+import { naturalHeight } from "../../fonts/naturalHeights";
 import {
   __resetCustomFonts,
   customFontFileName,
@@ -81,5 +82,6 @@ describe("custom font export parity", () => {
       ascent: Math.round(SIZING.ascent * 20),
       descent: Math.round(SIZING.descent * 20),
     });
+    expect(naturalHeight(FAMILY)).toEqual(SIZING);
   });
 });

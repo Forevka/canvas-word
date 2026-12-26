@@ -344,10 +344,9 @@ export interface ParaStyle {
   /** Exclude this paragraph from line numbering (OOXML w:suppressLineNumbers).
    *  Round-trips; no layout effect here (line numbers aren't rendered). Absent = off. */
   suppressLineNumbers?: boolean;
-  /** Vertical alignment of the glyphs on each line within its line box (OOXML
-   *  w:textAlignment): "top"/"center"/"bottom" hug the respective edge of a tall
-   *  line, "baseline" (Word's default, == absent) rides the shared baseline. Most
-   *  visible with extra line spacing or mixed font sizes. Honored by the engine. */
+  /** How text of different sizes is aligned within a line (OOXML w:textAlignment). Kept for
+   *  Word; here all text of a line stands on one baseline. A line of one size looks the same
+   *  with each of them. */
   textAlignment?: "top" | "center" | "bottom" | "baseline";
   /** Symmetric (mirrored) indents for facing-page layouts (OOXML w:mirrorIndents):
    *  start/end indents swap on verso pages. Round-trips; visible only under mirrored

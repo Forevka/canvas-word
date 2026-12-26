@@ -129,7 +129,7 @@ w:pPr
 ├─ w:spacing ............................. ✅ before/after/line/lineRule + before/afterAutospacing (#160); between two paragraphs the larger counts
 ├─ w:ind ................................. ✅ left/right/firstLine/hanging (+ start/end)
 ├─ w:jc (alignment) ....................... ✅ incl. start/end/both/distribute aliases
-├─ w:textAlignment (vertical in line) ..... ✅ textAlignment
+├─ w:textAlignment (vertical in line) ..... ⚠️ textAlignment (kept; sizes that differ in a line stay on one baseline)
 ├─ w:outlineLvl ........................... ✅ outlineLevel (drives TOC/heading detection)
 ├─ w:bidi (RTL paragraph) ................. ✅ direction (explicit w:bidi="0" kept)
 ├─ w:sectPr (section on paragraph) ........ ✅ see Sections

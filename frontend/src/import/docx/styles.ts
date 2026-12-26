@@ -151,6 +151,10 @@ export function parseStylesXml(xmlText: string, warnings: WarningSink): StylesDa
       data.defaultParaStyleId = id;
     }
   }
+  // Files of other programs (OnlyOffice) don't always say which one is the default. Word then
+  // takes the one with this name.
+  const normal = [...data.styles.values()].find((x) => x.type === "paragraph" && x.name?.toLowerCase() === "normal");
+  if (data.defaultParaStyleId === undefined && normal) data.defaultParaStyleId = normal.id;
   return data;
 }
 

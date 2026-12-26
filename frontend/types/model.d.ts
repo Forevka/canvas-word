@@ -160,7 +160,7 @@ export interface ParaStyle {
   /** False = a single line may stand alone at the top or bottom of a page. */
   widowControl?: boolean;
   suppressLineNumbers?: boolean;
-  /** Where the text stands in a line that is taller than it. Absent = "baseline". */
+  /** How text of different sizes is aligned within a line. Kept for Word; here it stands on one baseline. */
   textAlignment?: "top" | "center" | "bottom" | "baseline";
   // The following are kept for Word and change nothing in the layout.
   mirrorIndents?: boolean;
