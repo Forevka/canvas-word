@@ -170,6 +170,8 @@ export class CustomFontRegistry {
    *  mint new objects). Replaced wholesale whenever the family set changes, since
    *  adding a family can re-route tokens that previously fell back to a clone. */
   charFontCache = new WeakMap<object, string>();
+  /** The families that text was measured or painted with, by the name they are rendered under. */
+  readonly used = new Set<string>();
 
   constructor(faceKeyPrefix = "") {
     this.faceKeyPrefix = faceKeyPrefix;

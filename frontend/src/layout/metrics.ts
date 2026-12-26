@@ -62,6 +62,7 @@ export function charStyleToFont(s: CharStyle): string {
   // — no dependency on system fonts. The model keeps the original family.
   const family = cloneFamilyFor(firstFamilyToken(s.fontFamily)).clone;
   const font = `${italic}${weight} ${size}px ${family}`;
+  activeFontRegistry().used.add(family);
   cache.set(s, font);
   return font;
 }

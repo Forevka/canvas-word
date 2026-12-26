@@ -24,6 +24,7 @@ import { fontsProgress } from "./app/loadProgress";
 import { uuid } from "./app/uuid";
 import { toolbarFonts } from "./fonts/clones";
 import { createFontRegistry, normalizeFamily } from "./fonts/customRegistry";
+import { forgetWidths } from "./layout/prepareCache";
 import type { CompareResult, EditorHandle, TextFormat, TrackedExport, WordCanvasRuntime } from "./app/runtime";
 import { buildShell } from "./app/shell";
 import { ensureWordCanvasStyles } from "./ui/styles";
@@ -771,6 +772,13 @@ const unregisterMediaRetention = registerMediaRetention(() => {
   return ids;
 });
 
+/** Lay out again with a font that has just arrived. Most documents don't use it, and keep what
+ *  they have. */
+const fontArrived = (family: string): void => {
+  if (fontRegistry.used.has(family)) editor.refreshFonts();
+  else forgetWidths(); // another editor on this page may have measured with it
+};
+
 // When the bundled CJK fallback is active, load it lazily (it's multi-MB; blocking
 // first paint on it would penalize Latin-only documents) and re-lay-out once it
 // arrives so CJK widths re-measure against the bundled face instead of the browser's
@@ -781,7 +789,7 @@ if (config.cjk.fallbackFont === CJK_FONT_FAMILY) {
     // The fetch is uncancellable; if the editor was destroyed while it was in
     // flight, skip — refreshFonts() would touch a torn-down editor/root.
     if (!ok || teardown.signal.aborted) return;
-    editor.refreshFonts();
+    fontArrived(CJK_FONT_FAMILY);
   });
 }
 
@@ -792,7 +800,7 @@ if (config.cjk.fallbackFont === CJK_FONT_FAMILY) {
 if (config.cjk.arabicFallbackFont === ARABIC_FONT_FAMILY) {
   void loadArabicFallbackFont().then((ok) => {
     if (!ok || teardown.signal.aborted) return;
-    editor.refreshFonts();
+    fontArrived(ARABIC_FONT_FAMILY);
   });
 }
 
@@ -801,7 +809,7 @@ if (config.cjk.arabicFallbackFont === ARABIC_FONT_FAMILY) {
 if (config.cjk.hebrewFallbackFont === HEBREW_FONT_FAMILY) {
   void loadHebrewFallbackFont().then((ok) => {
     if (!ok || teardown.signal.aborted) return;
-    editor.refreshFonts();
+    fontArrived(HEBREW_FONT_FAMILY);
   });
 }
 

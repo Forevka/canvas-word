@@ -163,6 +163,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   the end of a landscape section lost the section with its header, also in PDF and print before anybody had decided, and a
   rejected section break stayed. Now rejecting gives the document as it was. The Review pane calls them "Page layout".
   What can't be suggested, such as the alignment of a paragraph, is still changed right away, and the editor says so.
+- Chinese, Arabic and Hebrew text on a slow connection kept the line breaks of the font that the browser had shown first, until
+  the page was loaded again, so lines and pages could differ from the PDF. It is laid out anew when its font has come.
 - Rejecting several suggestions that delete and divide the same paragraphs puts the text back where it was.
 - **Deleted paragraphs came back in the wrong order** when a suggestion that deletes several was rejected, and so did the PDF, print
   and Word show them before anybody had decided. This also puts right what is stored already.

@@ -189,6 +189,7 @@ import {
   type ReviewOp,
   type ReviewOpEnvelope,
 } from "@cw/shared";
+import { forgetWidths } from "./layout/prepareCache";
 import { intercept } from "./review/intercept";
 import { decorate } from "./review/decorate";
 import { resolveDecorations, type DecorationSpec } from "./decorations";
@@ -4898,6 +4899,7 @@ export function createEditor(
      *  fallback), so widths re-measure against the now-available face instead of the
      *  browser's interim system substitute. */
     refreshFonts(): void {
+      forgetWidths();
       engine.reset();
       relayout();
       // Re-measure every geometry-dependent overlay against the new layout (mirror
