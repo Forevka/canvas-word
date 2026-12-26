@@ -6,7 +6,7 @@ import { mediaIdsOf, mediaStore, mediaUrl, pruneOrphanMedia, registerMediaBytes,
 import { AuthError, Backend, BackendError } from "./sync/backend";
 import { createVersionHistory } from "./ui/versionHistory";
 import { createFeatures, type Feature } from "./features";
-import { lazyDialog } from "./ui/lazyDialog";
+import { lazyDialog, loadDialogsAhead } from "./ui/lazyDialog";
 import { onlineBadge } from "./sync/onlineBadge";
 import { SyncClient } from "./sync/SyncClient";
 import { createEditor, type CurrentFormat, type Editor, type EditMode, type InspectorProbe } from "./index";
@@ -14,7 +14,6 @@ import type { Command } from "./editor/state";
 import type { CommentDraft } from "./editor/commentController";
 import type { ShapeDash } from "@cw/shared";
 import { createLayoutEngine } from "./layout/engine";
-import { sampleDoc } from "./model/sampleDoc";
 import { stressDoc } from "./model/stressDoc";
 import { importDocx, type ImportResult, type ImportPhase } from "./import/docx/importDocx";
 import { exportDocument, type ExportFormat, type ExportWarning } from "./export/exportDocument";
@@ -35,13 +34,12 @@ import { createFloatingFormatBar } from "./ui/floatingFormatBar";
 import { createContextToolbarManager } from "./ui/contextToolbar";
 import { createSurfaceManager, type SurfaceHandle } from "./ui/surfaceManager";
 import { showInputDialog } from "./ui/inputDialog";
-import { showSettingsDialog, type SettingsGroup } from "./ui/settingsDialog";
+import type { SettingsGroup } from "./ui/settingsDialog";
 import { linkFromField } from "./editor/links";
 import { readPref, writePref } from "./ui/prefs";
 import { isOnByDefault, type AutoformatRule } from "./editor/autoformat";
 import { languagesOf, proofingOf, setProofing, type Ranges } from "./editor/proofing";
-import { showCommandPalette, type PaletteCommand } from "./ui/commandPalette";
-import { showShortcutsCheatsheet } from "./ui/shortcutsCheatsheet";
+import type { PaletteCommand } from "./ui/commandPalette";
 import { KEYMAP_ENTRIES } from "./input/keymap";
 import { createImageContextToolbar } from "./ui/imageContextToolbar";
 import { createShapeContextToolbar } from "./ui/shapeContextToolbar";
@@ -62,16 +60,15 @@ import type { FloatingToolbarButtonSpec, ToolbarContext } from "./config";
 import type { StyleManagerHandle } from "./ui/styleManager";
 import type { DevPanelHandle } from "./ui/devPanel";
 import type { PageLayoutHandle } from "./ui/pageLayout";
-import { showShapeSizePosition, type ShapeSizePositionHandle } from "./ui/shapeSizePosition";
+import type { ShapeSizePositionHandle } from "./ui/shapeSizePosition";
 import type { OrganizePagesHandle } from "./ui/organizePages";
-import { showParagraphDialog, type ParagraphDialogHandle } from "./ui/paragraphDialog";
+import type { ParagraphDialogHandle } from "./ui/paragraphDialog";
 // The equation editor pulls in the whole LaTeX toolchain (parser + serializer +
 // symbol tables, several hundred KB of source) and the symbol picker — both are
 // click-driven dialogs, so they load lazily (same pattern as the WebMCP polyfill
 // and agent chat) and stay out of the initial editor chunk. Types are erased at
 // runtime, so the type-only import below costs nothing.
 import type { SymbolPickerHandle } from "./ui/symbolPicker";
-import { showFontDialog } from "./ui/fontDialog";
 import { downloadMedia, fetchChanges, loadCollabDocument, loadCollabReview, localiseOps, mediaIdsInOps, portableOps, publishDocument, uploadMedia, type DocumentRights, type DocumentRole } from "./sync/collab";
 import { attachMentionAutocomplete } from "./review/mentions";
 import { struckIn, unstruck } from "./review/struck";
@@ -173,6 +170,13 @@ const withPageLayout = lazyDialog(() => import("./ui/pageLayout"));
 const withWatermarkDialog = lazyDialog(() => import("./ui/watermarkDialog"));
 const withOrganizePages = lazyDialog(() => import("./ui/organizePages"));
 const withDevPanel = lazyDialog(() => import("./ui/devPanel"));
+// Small ones that are asked for from the keyboard or a menu; fetched when the browser is idle.
+const withFontDialog = lazyDialog(() => import("./ui/fontDialog"), true);
+const withParagraphDialog = lazyDialog(() => import("./ui/paragraphDialog"), true);
+const withSettingsDialog = lazyDialog(() => import("./ui/settingsDialog"), true);
+const withShortcutsCheatsheet = lazyDialog(() => import("./ui/shortcutsCheatsheet"), true);
+const withCommandPalette = lazyDialog(() => import("./ui/commandPalette"), true);
+const withShapeSizePosition = lazyDialog(() => import("./ui/shapeSizePosition"), true);
 
 // Dev hook for in-browser verification (break-rule scans, perf probes, and the
 // snapshot/replay round-trip). Assigned near the end of mountEditorApp.
@@ -365,10 +369,13 @@ export async function mountEditorApp(runtime: WordCanvasRuntime): Promise<void> 
       const cmds = (runtime.commands ?? [])
         .filter((c) => c.keybinding && c.label)
         .map((c) => ({ chord: (Array.isArray(c.keybinding) ? c.keybinding[0] : c.keybinding) as string, label: c.label as string }));
-      showShortcutsCheatsheet(surfaces, [
-        { title: "Review", items: fromHost.spellcheck ? KEYMAP_ENTRIES.filter((e) => e.group === "Review") : [] },
-        { title: "Commands", items: cmds },
-      ], (e) => e.when === "citations" && !features.on("citations"));
+      withShortcutsCheatsheet(({ showShortcutsCheatsheet }) => {
+        if (teardown.signal.aborted) return;
+        showShortcutsCheatsheet(surfaces, [
+          { title: "Review", items: fromHost.spellcheck ? KEYMAP_ENTRIES.filter((e) => e.group === "Review") : [] },
+          { title: "Commands", items: cmds },
+        ], (e) => e.when === "citations" && !features.on("citations"));
+      });
     },
     { signal: teardown.signal },
   );
@@ -436,6 +443,13 @@ let rights: DocumentRights = { history: true, comments: true };
 /** Came with the document; see fetchChanges. */
 let collabCursor: string | undefined;
 let doc: Document;
+/** For when there is nothing else to show: US Letter with 1in margins. */
+const blankDoc = (): Document => {
+  const blank: Document = { section: { pageWidthPx: 816, pageHeightPx: 1056, marginPx: { top: 96, right: 96, bottom: 96, left: 96 } }, stylesheet: config.stylesheet, compatSettings: WORD_COMPAT, blocks: [] };
+  blank.blocks.push(emptyParagraphFor(blank, freshId()));
+  return blank;
+};
+let sampleDoc: (() => Document) | undefined;
 if (collabId !== null && backend) {
   const busy = (loading = showBusy("Loading shared document…"));
   try {
@@ -462,14 +476,20 @@ if (collabId !== null && backend) {
     shareLink = null;
     access = "none";
     setCollabParam(null);
-    const { pageWidthPx, pageHeightPx, marginPx } = sampleDoc().section;
-    doc = { section: { pageWidthPx, pageHeightPx, marginPx }, stylesheet: config.stylesheet, compatSettings: WORD_COMPAT, blocks: [] };
-    doc.blocks.push(emptyParagraphFor(doc, freshId()));
+    doc = blankDoc();
   } finally {
     busy.done();
   }
 } else {
-  doc = sampleDoc();
+  // Only a page with no document of its own shows the example, so it is loaded for that alone.
+  try {
+    ({ sampleDoc } = await import("./model/sampleDoc"));
+    doc = sampleDoc();
+  } catch (e) {
+    console.warn("[wordcanvas] failed to load the example document:", e);
+    showNotice("The example document could not be loaded. Reload the page to try again.");
+    doc = blankDoc();
+  }
 }
 // Nothing below waits for anything, so from here on the mount runs to its end.
 if (runtime.signal?.aborted) return;
@@ -2242,7 +2262,8 @@ if (toolbar) {
   /** Open the Font dialog seeded from the caret's effective style; Apply routes
    *  the edited patch through setCharStyle (one undoable edit over the selection,
    *  or the pending typing-style when the caret is collapsed). */
-  const openFontDialog = (): void => {
+  const openFontDialog = (): void => withFontDialog(({ showFontDialog }) => {
+    if (teardown.signal.aborted) return;
     const f = editor.currentFormat();
     showFontDialog({
       surfaces,
@@ -2269,7 +2290,7 @@ if (toolbar) {
         editor.focus();
       },
     });
-  };
+  });
 
   const downloadText = (format: TextFormat): void =>
     void exportText(format).then(
@@ -2494,7 +2515,9 @@ if (toolbar) {
         ],
       });
     }
-    showSettingsDialog({ surfaces, groups });
+    withSettingsDialog(({ showSettingsDialog }) => {
+      if (!teardown.signal.aborted) showSettingsDialog({ surfaces, groups });
+    });
   };
   // Every row is individually gated, so "enabled" alone can still leave nothing to
   // show — with the Theme row held back by THEME_UI_READY, `settings.chrome: false`
@@ -2698,7 +2721,8 @@ if (toolbar) {
   // = one undo step (the dialog commits a single setParaProps patch).
   let paraDlg: ParagraphDialogHandle | null = null;
   teardown.signal.addEventListener("abort", () => paraDlg?.close(), { once: true });
-  const openParagraphDialog = (): void => {
+  const openParagraphDialog = (): void => withParagraphDialog(({ showParagraphDialog }) => {
+    if (teardown.signal.aborted) return;
     const ps = editor.currentParaStyle();
     if (!ps) return;
     paraDlg?.close();
@@ -2726,7 +2750,7 @@ if (toolbar) {
     );
     // Let replaceDocument() tear this dialog down if the editor is rebuilt while it's open.
     closeParaDialog = () => { paraDlg?.close(); paraDlg = null; closeParaDialog = () => {}; };
-  };
+  });
   const spacingBtn = btn(ICONS.lineSpacing, "Line spacing", () => {}, true);
   spacingBtn.addEventListener("click", () =>
     menuUnder(
@@ -2780,7 +2804,10 @@ if (toolbar) {
   openShapeSizePosition = (): void => {
     if (sizePosDlg) { sizePosDlg.close(); sizePosDlg = null; return; }
     if (!editor.getSelectedShape()) return;
-    sizePosDlg = showShapeSizePosition({ surfaces, editor, onClose: () => { sizePosDlg = null; } });
+    withShapeSizePosition(({ showShapeSizePosition }) => {
+      if (teardown.signal.aborted || sizePosDlg || !editor.getSelectedShape()) return;
+      sizePosDlg = showShapeSizePosition({ surfaces, editor, onClose: () => { sizePosDlg = null; } });
+    });
   };
   // "Show only styles in use" filter. Since import now keeps every defined style
   // (so authored styles round-trip), a heavy imported doc can crowd the gallery —
@@ -5659,6 +5686,11 @@ if (toolbar) {
   // ---- Command palette (Ctrl/Cmd+Shift+P, or Alt+Q as in Word) — every ribbon command reachable by name.
   // Gathers the live ribbon controls (enabled buttons only) plus any embedder
   // commands, so all ~145 actions are one keystroke away (critique Move 1).
+  function openPalette(): void {
+    withCommandPalette(({ showCommandPalette }) => {
+      if (!teardown.signal.aborted) showCommandPalette(gatherPaletteCommands(), surfaces);
+    });
+  }
   const gatherPaletteCommands = (): PaletteCommand[] => {
     const out: PaletteCommand[] = [];
     const seen = new Set<string>();
@@ -5685,7 +5717,7 @@ if (toolbar) {
       const asked = (ctrl && e.shiftKey && !e.altKey && keyMatches("p", e)) || (e.altKey && !ctrl && !e.shiftKey && !isMac && keyMatches("q", e));
       if (e.defaultPrevented || !asked || !surfaces.ownsEvent(e)) return;
       e.preventDefault();
-      showCommandPalette(gatherPaletteCommands(), surfaces);
+      openPalette();
     },
     { signal: teardown.signal },
   );
@@ -5765,7 +5797,7 @@ if (toolbar) {
         { kind: "item", label: "Caption…", feature: "captions", onClick: () => editor.openCaptionDialog() },
         { kind: "item", label: "Cross-reference…", feature: "captions", onClick: () => editor.openCrossReferenceDialog() },
         { kind: "sep" },
-        { kind: "item", label: "More commands…", onClick: () => showCommandPalette(gatherPaletteCommands(), surfaces) },
+        { kind: "item", label: "More commands…", onClick: () => openPalette() },
       ];
       menuUnder(insertBtn, features.menu(entries));
     });
@@ -5776,7 +5808,7 @@ if (toolbar) {
     moreBtn.title = "More commands (Ctrl+Shift+P)";
     moreBtn.setAttribute("aria-label", "More commands");
     moreBtn.addEventListener("mousedown", (ev) => ev.preventDefault());
-    moreBtn.addEventListener("click", () => showCommandPalette(gatherPaletteCommands(), surfaces));
+    moreBtn.addEventListener("click", () => openPalette());
     bar.appendChild(moreBtn);
 
     identRow.insertBefore(bar, headerReview); // between quick-access and the mode controls
@@ -6888,6 +6920,7 @@ if (!readonly) {
 // editor's change log, compare). Last-mounted instance wins the global.
 const persist = { serializeDocument, deserializeDocument, reconstruct, rehydrateDocMedia, mediaStore };
 window.__cw = { doc, tree, engine, editor, createLayoutEngine, sampleDoc, stressDoc, persist, share: goOnlineWithCurrentDoc };
+loadDialogsAhead();
 
 // Hand the wrapper a control surface for the mounted editor.
 // Disposer for the WebMCP agent tools (set below when runtime.agentTools is on).

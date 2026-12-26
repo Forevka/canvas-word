@@ -1,5 +1,6 @@
 // Stateless headless render: raw .docx (empty TOC field + headings) → PDF, with the
 // TOC entries built from the headings and footer page numbers computed by layout.
+import { inflateSync } from "node:zlib";
 import { strToU8, zipSync } from "fflate";
 import { describe, expect, it } from "vitest";
 import { renderPdfFromDocx } from "./serverExport";
@@ -47,6 +48,17 @@ describe("renderPdfFromDocx", () => {
   it("accepts TocOptions without throwing", async () => {
     const out = await renderPdfFromDocx(docxOf(EMPTY_TOC + heading("_Toc1", "Only")), { title: { text: "Contents" } });
     expect(isPdf(out)).toBe(true);
+  });
+
+  // What one document leaves behind in the font cache isn't used for the other kind of text.
+  it.each([["AVATAWA", [0, 2, 0, 2]], ["TAVAWAT", [2, 0, 2, 0]]])("kerns the words of a document that asks for it, whatever came before: %s", async (word, kern) => {
+    for (const size of kern) {
+      const pdf = Buffer.from(await renderPdfFromDocx(docxOf(`<w:p><w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:kern w:val="${size}"/></w:rPr><w:t>${word}</w:t></w:r></w:p>`)));
+      const at = pdf.indexOf("stream\n");
+      const shown = [...inflateSync(pdf.subarray(at + 7)).toString("latin1").matchAll(/\[(<[^\]]*)\] TJ/g)].map(([, s]) => s!.replace(/<[^>]*>/g, "").trim());
+      expect(shown).toHaveLength(1);
+      expect(shown[0]!.split(/\s+/).some((n) => Number(n) !== 0)).toBe(size > 0);
+    }
   });
 
   it("renders Chinese text via the bundled CJK fallback (no config)", async () => {
