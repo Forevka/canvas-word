@@ -294,6 +294,14 @@ describe("lists of captions", () => {
     expect(doc.tocs?.[tocId]).toBeUndefined();
   });
 
+  it("are told of by an operation of their own, which leaves the contents alone", () => {
+    const instructions = (doc: Document, cmd: Command): Op[] => cmd(at(doc, "p"))!.ops.filter((o) => o.type === "setTocInstruction" || o.type === "setTocList");
+    const doc = run(start(), insertCaptionListCmd("Figure"), "p");
+    const tocId = Object.keys(doc.tocs!)[0]!;
+    expect(instructions(start(), insertCaptionListCmd("Figure"))).toEqual([{ type: "setTocList", tocId: expect.any(String), instruction: ' TOC \\h \\z \\c "Figure" ' }]);
+    expect(instructions(doc, removeCaptionListCmd(tocId))).toEqual([{ type: "setTocList", tocId, instruction: null }]);
+  });
+
   it("say so when there is nothing to list", () => {
     const doc = run(start(), insertCaptionListCmd("Equation"), "p");
     expect(entries(doc)).toEqual(["No captions found."]);

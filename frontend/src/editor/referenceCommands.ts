@@ -216,7 +216,7 @@ export function insertCaptionListCmd(label: string): Command {
     const entries = buildCaptionList(doc, tocId, instruction);
     return tr(
       [
-        { type: "setTocInstruction", instruction, tocId },
+        { type: "setTocList", tocId, instruction },
         ...entries.map((block, k): Op => ({ type: "insertBlock", index: index + k, block })),
       ],
       caret(entries[0]!.id, 0),
@@ -283,7 +283,7 @@ export function removeCaptionListCmd(tocId: string): Command {
     if (entries.length === 0) return null;
     const ops: Op[] = [
       ...entries.map(({ block }): Op => ({ type: "removeBlock", blockId: block.id })),
-      { type: "setTocInstruction", instruction: null, tocId },
+      { type: "setTocList", tocId, instruction: null },
     ];
     const next = doc.blocks[entries[entries.length - 1]!.index + 1] ?? doc.blocks[entries[0]!.index - 1];
     return tr(ops, next?.kind === "paragraph" ? caret(next.id, 0) : null, "command");
@@ -320,11 +320,12 @@ function referenceRange(doc: Doc, target: ReferenceTarget, form: ReferenceForm):
     const bracket = text[caption.numberStart - 1] === "(" && text[caption.numberEnd] === ")" ? 1 : 0;
     return at(0, caption.numberEnd + bracket);
   }
-  return { ...at(0, 0), whole: true };
+  return { ...at(0, textOfRuns(bodyParagraphs(doc).find((p) => p.id === target.blockId)?.runs ?? []).length), whole: true };
 }
 
 const sameRange = (a: BookmarkRange, b: BookmarkRange): boolean =>
-  a.start.blockId === b.start.blockId && a.end.blockId === b.end.blockId && a.start.offset === b.start.offset && a.end.offset === b.end.offset && a.whole === b.whole;
+  a.start.blockId === b.start.blockId && a.whole === b.whole &&
+  (a.whole === true || (a.end.blockId === b.end.blockId && a.start.offset === b.start.offset && a.end.offset === b.end.offset));
 
 function referenceSpec(target: ReferenceTarget, form: ReferenceForm, bookmark: string): FieldSpec {
   if (form === "page") return { type: "PAGEREF", bookmark };

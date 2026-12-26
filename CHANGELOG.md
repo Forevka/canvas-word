@@ -86,7 +86,7 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
 - `# ` at the start of a line no longer makes a heading unless it is turned on in Settings or `behavior.autoformat`.
 - Enter at the end of a heading or title goes on with normal text.
 - The **command palette** opens with Ctrl+Shift+P or Alt+Q: Ctrl+K is for links now.
-- The collaboration protocol is version 2, for the operation `setWordGoal`. Update the server before the editor.
+- The collaboration protocol is version 2, for the operations `setWordGoal` and `setTocList`. Update the server before the editor.
 - The toolbar has a **References** tab (table of contents and notes, which were under Insert) and a **Review** tab.
 - What is typed right before or after a field isn't part of the field any more.
 - Server: `POST /admin/webhooks` refuses events that don't exist, and `PATCH /admin/webhooks/:id` can change `events`.

@@ -175,6 +175,17 @@ describe("cross-references", () => {
     expect(read(back).find((t) => t.startsWith("See"))).toContain("Figure 2: Bridge");
   });
 
+  it("show the same after an older version has written their instruction", async () => {
+    let doc = run(document(para("h", "Methods", "Heading1"), para("z", "See ")), setHeadingNumberingCmd("decimal"));
+    doc = run(doc, insertCrossReferenceCmd(find(doc, "Methods"), "number"), "z", 4);
+    const [id, def] = Object.entries(doc.fields!)[0]!;
+    const spec = def.spec as { bookmark: string };
+    doc = applyOps(doc, [{ type: "setField", id, def: { ...def, instruction: ` REF ${spec.bookmark} \\h ` } }]);
+    const { bytes, part } = await exported(doc);
+    expect(fieldsIn(part("document"))[0]![0]).toMatch(/^REF _Ref\S+ .*\\[nrw]/);
+    expect(read(runImport(bytes).doc)).toEqual(read(doc));
+  });
+
   it("to what isn't there keep the text that they came with", () => {
     const f = (instr: string, result: string): string =>
       `<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> ${instr} </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>${result}</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>`;

@@ -270,8 +270,7 @@ function transformBookmark(a: OpOf<"setBookmark">, b: Op): Op[] {
   if (!a.range) return [a];
   const start = mapPositionThrough(a.range.start, [b]);
   if (a.range.whole) {
-    const at = { blockId: start.blockId, offset: 0 };
-    return [{ ...a, range: { start: at, end: at, whole: true } }];
+    return [{ ...a, range: { start: { blockId: start.blockId, offset: 0 }, end: mapPositionThrough(a.range.end, [b]), whole: true } }];
   }
   const hidden = isHiddenBookmark(a.name) && a.range.end.offset > (a.range.end.blockId === a.range.start.blockId ? a.range.start.offset : 0);
   const end = hidden ? (shiftPos(a.range.end, b, "left") ?? a.range.end) : mapPositionThrough(a.range.end, [b]);
@@ -311,11 +310,12 @@ function slotOf(op: Op): string | null {
     case "setStylesheet":
     case "setTableStyleSheet":
     case "setSectionProps":
+    case "setTocInstruction":
     case "setWordGoal":
     case "setDocument":
       return "";
-    case "setTocInstruction":
-      return op.tocId ?? "";
+    case "setTocList":
+      return op.tocId;
     default:
       return null;
   }

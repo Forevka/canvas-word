@@ -1237,6 +1237,7 @@ export interface Document {
 export interface BookmarkRange {
   start: DocPosition;
   end: DocPosition;
-  /** All of the paragraph `start` is in, whatever its text becomes. Both offsets are 0. */
+  /** All of the paragraph `start` is in, whatever its text becomes. `end` is only for older
+   *  versions, which drop this: it stays where the paragraph ended when the range was made. */
   whole?: true;
 }

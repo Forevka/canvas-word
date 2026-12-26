@@ -156,8 +156,10 @@ export type Op =
   | { type: "setEndnote"; noteId: string; paras: Paragraph[] | null }
   | { type: "setSdtProps"; id: string; props: SdtProps | null }
   | { type: "setField"; id: string; def: FieldDef | null }
-  /** With `tocId`, of that list in `Document.tocs` instead of the table of contents. */
-  | { type: "setTocInstruction"; instruction: string | null; tocId?: string }
+  | { type: "setTocInstruction"; instruction: string | null }
+  /** Of a further list, such as one of figures (`Document.tocs`). An operation of its own:
+   *  a version that doesn't know it has to leave it, not take it for the table of contents. */
+  | { type: "setTocList"; tocId: string; instruction: string | null }
   | { type: "setWordGoal"; words: number | null }
   | { type: "setBookmark"; name: string; range: BookmarkRange | null }
   | { type: "setDocument"; doc: Document };
@@ -1473,17 +1475,6 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
     }
 
     case "setTocInstruction": {
-      if (op.tocId !== undefined) {
-        const { [op.tocId]: old, ...others } = doc.tocs ?? {};
-        const { tocs: _, ...rest } = doc;
-        const tocs = op.instruction !== null ? { ...others, [op.tocId]: { instruction: op.instruction } } : others;
-        return {
-          doc: Object.keys(tocs).length > 0 ? { ...rest, tocs } : rest,
-          inverse: { ...op, instruction: old?.instruction ?? null },
-          mapPosition: identity,
-          dirtyBlockIds: [],
-        };
-      }
       const old = doc.tocInstruction ?? null;
       const next = { ...doc };
       if (op.instruction !== null) next.tocInstruction = op.instruction;
@@ -1493,6 +1484,18 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
         inverse: { type: "setTocInstruction", instruction: old },
         mapPosition: identity,
         dirtyBlockIds: [], // entries are regenerated via insert/removeBlock ops in the same tx
+      };
+    }
+
+    case "setTocList": {
+      const { [op.tocId]: old, ...others } = doc.tocs ?? {};
+      const { tocs: _, ...rest } = doc;
+      const tocs = op.instruction !== null ? { ...others, [op.tocId]: { instruction: op.instruction } } : others;
+      return {
+        doc: Object.keys(tocs).length > 0 ? { ...rest, tocs } : rest,
+        inverse: { ...op, instruction: old?.instruction ?? null },
+        mapPosition: identity,
+        dirtyBlockIds: [],
       };
     }
 
