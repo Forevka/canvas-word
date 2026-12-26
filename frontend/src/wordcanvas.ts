@@ -10,7 +10,7 @@
 // instances can coexist on one page (class-scoped chrome, per-instance runtime).
 
 import type { SpellcheckOptions } from "./spellcheck/spellcheck";
-import type { AgentToolsOptions, EditMode, EditorHandle, ExportDocxOptions, FieldResolver, Participant, SaveEvent, SaveFormat, SaveHandler, TrackedExport, WordCanvasEvent, WordCanvasRuntime, WordCanvasViewOptions } from "./app/runtime";
+import type { AgentToolsOptions, EditMode, EditorHandle, ExportDocxOptions, FieldResolver, Participant, SaveEvent, SaveFormat, SaveHandler, TextFormat, TrackedExport, WordCanvasEvent, WordCanvasRuntime, WordCanvasViewOptions } from "./app/runtime";
 import type { ChildContent, ChildDocument, ChildEditorHandle, ChildRenderOptions, FieldResolveRequest, FieldResult } from "./index";
 import type { Document, Fragment, ReviewLayer, UserInfo } from "@cw/shared";
 import type { ChromePreset, CjkConfig, ContextToolbarSpec, CustomFontDef, CustomFontFaces, DefaultStyleOverrides, EditorBehavior, EditorTheme, FloatingToolbarButtonSpec, FloatingToolbarConfig, FloatingToolbarItem, FloatingToolbarOptions, FontsConfig, ToolbarContext } from "./config";
@@ -374,6 +374,13 @@ export class WordCanvas {
   /** Export the current document to a PDF Blob (see `exportDocx`). */
   async exportPdf(): Promise<Blob> {
     return (await this.ready).exportPdf();
+  }
+
+  /** Export the current document as plain text ("txt"), Markdown ("md") or one web page with
+   *  its styles and pictures in it ("html"), without suggestions. Markdown leaves pictures
+   *  out but for their description. */
+  async exportText(format: TextFormat): Promise<Blob> {
+    return (await this.ready).exportText(format);
   }
 
   /** Open the browser's print dialog on the PDF. In Firefox and Safari the PDF opens in a new

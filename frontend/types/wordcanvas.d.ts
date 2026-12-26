@@ -848,6 +848,9 @@ export interface WordCanvasViewOptions {
    *  embedder ships its own export/save pipeline (e.g. via `onSave` or the
    *  `exportDocx()` method) and doesn't want the built-in button. */
   exportDocx?: boolean;
+  /** Show File ▸ Export ▸ More: a web page, Markdown or plain text, as a download. By default
+   *  shown if one of the two buttons above is. */
+  exportText?: boolean;
   /** File ▸ Print and Ctrl+P. Default true. Set false to leave printing to your own UI (the
    *  `print()` method keeps working) or Ctrl+P to the browser. */
   print?: boolean;
@@ -1005,6 +1008,8 @@ export interface WordCanvasEventMap {
 }
 
 /** Handle resolved once the editor is mounted (via `whenReady()`). */
+/** What `exportText` can write. */
+export type TextFormat = "txt" | "md" | "html";
 /** What an export does with suggestions: see EditorHandle.exportDocx. */
 export type TrackedExport = "reject" | "accept" | "keep";
 export interface ExportDocxOptions {
@@ -1029,6 +1034,10 @@ export interface EditorHandle {
   exportDocx(options?: ExportDocxOptions): Promise<Blob>;
   /** Export the current document to a PDF Blob (see `exportDocx`). */
   exportPdf(): Promise<Blob>;
+  /** Export the current document as plain text ("txt"), Markdown ("md") or one web page with
+   *  its styles and pictures in it ("html"), without suggestions. Markdown leaves pictures
+   *  out but for their description. */
+  exportText(format: TextFormat): Promise<Blob>;
   /** Open the browser's print dialog on the PDF. In Firefox and Safari the PDF opens in a new
    *  tab instead, so call it from a click. */
   print(): Promise<void>;
@@ -1106,6 +1115,10 @@ export declare class WordCanvas {
   exportDocx(options?: ExportDocxOptions): Promise<Blob>;
   /** Export the current document to a PDF Blob (see `exportDocx`). */
   exportPdf(): Promise<Blob>;
+  /** Export the current document as plain text ("txt"), Markdown ("md") or one web page with
+   *  its styles and pictures in it ("html"), without suggestions. Markdown leaves pictures
+   *  out but for their description. */
+  exportText(format: TextFormat): Promise<Blob>;
   /** Open the browser's print dialog on the PDF. In Firefox and Safari the PDF opens in a new
    *  tab instead, so call it from a click. */
   print(): Promise<void>;

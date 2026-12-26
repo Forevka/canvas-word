@@ -19,7 +19,7 @@ import { ARABIC_FONT_FAMILY, CJK_FONT_FAMILY, HEBREW_FONT_FAMILY } from "./fonts
 import { fontsProgress } from "./app/loadProgress";
 import { toolbarFonts } from "./fonts/clones";
 import { createFontRegistry, normalizeFamily } from "./fonts/customRegistry";
-import type { EditorHandle, TrackedExport, WordCanvasRuntime } from "./app/runtime";
+import type { EditorHandle, TextFormat, TrackedExport, WordCanvasRuntime } from "./app/runtime";
 import { buildShell } from "./app/shell";
 import { ensureWordCanvasStyles } from "./ui/styles";
 import { showContextMenu, type MenuEntry } from "./ui/contextMenu";
@@ -1018,6 +1018,11 @@ const exportBlob = async (format: ExportFormat, tracked?: TrackedExport): Promis
   return blobFor(format, bytes);
 };
 
+const exportText = async (format: TextFormat): Promise<Blob> => {
+  const { exportText: write } = await import("./export/text");
+  return write(bakeReview(editor.getDocument(), editor.getReview(), "reject"), format, currentDocBaseName(), document.documentElement.lang);
+};
+
 /** The print dialog, on the PDF. Rejects if the document can't be exported. */
 const print = async (): Promise<void> => {
   const busy = showBusy("Preparing to print…");
@@ -1959,6 +1964,27 @@ if (toolbar) {
    *  destination (host onSave or download), false when it failed — errors are
    *  reported here, not thrown, so callers that re-baseline saved state (the Ctrl+S
    *  indicator) can tell a real save from a swallowed failure. */
+  const download = (blob: Blob, extension: string): void => {
+    const url = URL.createObjectURL(blob);
+    const a = el("a");
+    a.href = url;
+    a.download = `${currentDocBaseName()}.${extension}`;
+    // Attach before clicking: a detached <a download> is navigated-to (not
+    // downloaded) in some browsers/headless, which reloads the page.
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  const downloadText = (format: TextFormat): void =>
+    void exportText(format).then(
+      (blob) => download(blob, format),
+      (e) => {
+        console.error(`[export-${format}] failed`, e);
+        showNotice("This document couldn't be exported.", "warning");
+      },
+    );
   const exportAs = async (format: ExportFormat): Promise<boolean> => {
     // Rendering (especially PDF) can take a few seconds; show the busy overlay so
     // the app doesn't look hung. Dropped before any onSave dialog / download so it
@@ -1987,17 +2013,7 @@ if (toolbar) {
         await runtime.onSave({ blob, bytes, format, warnings });
         return true;
       }
-      const url = URL.createObjectURL(blob);
-      const a = el("a");
-      a.href = url;
-      a.download = `${currentDocBaseName()}.${format}`;
-      // Attach before clicking: a detached <a download> is navigated-to (not
-      // downloaded) in some browsers/headless, which reloads the page.
-      a.style.display = "none";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      download(blob, format);
       return true;
     } catch (err) {
       console.error(`[export-${format}] failed`, err);
@@ -2071,10 +2087,28 @@ if (toolbar) {
   // exportDocx()/exportPdf() handle methods). Skip the group entirely if both off.
   const showExportPdf = runtime.view?.exportPdf ?? true;
   const showExportDocx = runtime.view?.exportDocx ?? true;
-  if (showExportPdf || showExportDocx) {
+  const showExportText = runtime.view?.exportText ?? (showExportPdf || showExportDocx);
+  if (showExportPdf || showExportDocx || showExportText) {
     group(fileTab, "Export");
     if (showExportPdf) txtBtn("PDF", "Export to PDF", () => void exportAs("pdf"), "font-size:11px;font-weight:600;");
     if (showExportDocx) txtBtn("DOCX", toolbarExport === "keep" ? "Export to .docx, with suggestions and comments" : "Export to .docx", () => void exportAs("docx"), "font-size:11px;font-weight:600;");
+    if (showExportText) {
+      const more = txtBtn(
+        "More",
+        "Export as a web page, Markdown or plain text",
+        () =>
+          openPop(
+            more,
+            menu([
+              { label: "Web page (.html)", onClick: () => downloadText("html") },
+              { label: "Markdown (.md)", onClick: () => downloadText("md") },
+              { label: "Plain text (.txt)", onClick: () => downloadText("txt") },
+            ]),
+          ),
+        "font-size:11px;font-weight:600;",
+        true,
+      );
+    }
   }
   if (showPrint) {
     group(fileTab, "Print");
@@ -6156,6 +6190,7 @@ const handle: EditorHandle = {
   openDocx: (file) => openDocxFile(file),
   exportDocx: (options) => exportBlob("docx", options?.tracked),
   exportPdf: () => exportBlob("pdf"),
+  exportText,
   print,
   share: () => goOnlineWithCurrentDoc(),
   getDocId: () => collabId,

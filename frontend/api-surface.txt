@@ -159,6 +159,7 @@
 . interface EditorHandle.destroy
 . interface EditorHandle.exportDocx
 . interface EditorHandle.exportPdf
+. interface EditorHandle.exportText
 . interface EditorHandle.getDocId
 . interface EditorHandle.getDocument
 . interface EditorHandle.getKnownUsers
@@ -272,6 +273,7 @@
 . interface RibbonActionContext.emit
 . interface RibbonActionContext.exportDocx
 . interface RibbonActionContext.exportPdf
+. interface RibbonActionContext.exportText
 . interface RibbonActionContext.getDocId
 . interface RibbonActionContext.getDocument
 . interface RibbonActionContext.getKnownUsers
@@ -365,6 +367,7 @@
 . interface Suggestion.patch?
 . interface Suggestion.structural?
 . type SuggestionKind
+. type TextFormat
 . type ThreadStatus
 . interface ToolbarContext
 . interface ToolbarContext.format
@@ -386,6 +389,7 @@
 . class WordCanvas.destroy
 . class WordCanvas.exportDocx
 . class WordCanvas.exportPdf
+. class WordCanvas.exportText
 . class WordCanvas.getDocId
 . class WordCanvas.getKnownUsers
 . class WordCanvas.getMode
@@ -457,6 +461,7 @@
 . interface WordCanvasViewOptions.bookmarks?
 . interface WordCanvasViewOptions.exportDocx?
 . interface WordCanvasViewOptions.exportPdf?
+. interface WordCanvasViewOptions.exportText?
 . interface WordCanvasViewOptions.formattingMarks?
 . interface WordCanvasViewOptions.grid?
 . interface WordCanvasViewOptions.gridSpacingPx?

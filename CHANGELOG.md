@@ -26,6 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and lists there were. Each change is a step of undo of its own, which gives back what was typed, and has a switch in
   Settings; `behavior.autoformat` sets what is on at first. `3)` starts a list at 3. Raised ordinals (1st) are off.
 
+- **Export as a web page, Markdown or plain text**: File ▸ Export ▸ More, and `exportText("html" | "md" | "txt")`. The web page is
+  one file with its styles, pictures and equations in it. Markdown has footnotes, tables and equations as LaTeX, and a
+  picture's description in its place. `view.exportText: false` removes the button.
+
 ### Changed
 - `# ` at the start of a line no longer makes a heading unless it is turned on in Settings or `behavior.autoformat`.
 - Enter at the end of a heading or title goes on with normal text.

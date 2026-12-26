@@ -111,6 +111,14 @@ and notes. The export's `warnings` say so, which `onSave` receives. A PDF shows 
   };
   ```
 
+- **`exportText("html" | "md" | "txt")`** (also File ▸ Export ▸ More) resolves to a `Blob` with the text as it is without
+  suggestions. All three have the numbers of lists and put footnotes and endnotes at the end; none has headers, footers or
+  page breaks. The web page is one file: CSS, pictures as `data:` addresses and equations as MathML are in it, and it asks
+  for nothing. Markdown is CommonMark with tables, `[^1]` notes and `$…$`; underline, sub- and superscript are HTML tags in
+  it, merged cells become empty ones, and of a picture only its description is written, because Markdown can only point at
+  files. Plain text has tabs between cells and a byte order mark. Text boxes are written where they are anchored, and other
+  shapes, charts and custom blocks are left out. The download from the menu doesn't go to `onSave`.
+
 - **`print()`** (also File ▸ Print and Ctrl+P, in read-only mode too) makes the PDF and opens the browser's
   print dialog on it, in a hidden frame. Firefox and Safari don't allow that, so there the PDF opens in a new
   tab: call `print()` straight from a click, or the browser blocks the tab. A Content-Security-Policy needs
@@ -138,7 +146,8 @@ available for fully custom flows.
 
 To **hide the built-in buttons** entirely (an embedder driving export from its own
 UI), set `view.exportPdf: false` and/or `view.exportDocx: false` — the Export group
-disappears when both are off, while `exportDocx()` / `exportPdf()` keep working.
+disappears when both are off, while `exportDocx()` / `exportPdf()` / `exportText()` keep
+working. `view.exportText` shows or hides "More" on its own.
 
 ## Bundling
 
