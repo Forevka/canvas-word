@@ -37,7 +37,7 @@ describe("merge fields in a .docx", () => {
   it("are fields of Word's, also in headers, notes and conditions", () => {
     const { bytes } = writeDocx(letter());
     const body = part(bytes, "document.xml");
-    expect(body).toContain(' MERGEFIELD First_Name \\* MERGEFORMAT </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>');
+    expect(body).toMatch(/ MERGEFIELD First_Name \\\* MERGEFORMAT <\/w:instrText><\/w:r><w:r>(?:(?!<w:r>).)*<w:fldChar w:fldCharType="separate"\/><\/w:r>/);
     expect(body).toContain("«First Name»");
     expect(part(bytes, "header1.xml")).toContain(" MERGEFIELD Company ");
     expect(part(bytes, "footnotes.xml")).toContain(" MERGEFIELD First_Name ");

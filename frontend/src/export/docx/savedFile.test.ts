@@ -175,8 +175,9 @@ describe("what Word refused or showed otherwise", () => {
 
     it.each([
       ["two paragraphs", control(DROP, p(run("One")) + p(run("two")))],
-      ["a table", control(DROP, "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>")],
+      ["a table", control(DROP, "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/><w:gridCol/></w:tblGrid><w:tr><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl>")],
       ["a link", p(control(DROP, `<w:hyperlink w:anchor="x">${run("One")}</w:hyperlink>`))],
+      ["an equation", p(control(DROP, `${run("x")}<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>y</m:t></m:r></m:oMath>`))],
       ["a link in one that only has a binding", p(control("", `<w:hyperlink w:anchor="x">${run("One")}</w:hyperlink>`))],
       ["a control", p(control(DROP, control("<w:text/>", run("One"))))],
       ["a bookmark in a paragraph", control(DROP, p(`<w:bookmarkStart w:id="1" w:name="b"/>${run("One")}<w:bookmarkEnd w:id="1"/>`))],
@@ -203,7 +204,7 @@ describe("what Word refused or showed otherwise", () => {
       expect(none).toEqual(["comments-in-controls"]);
       const [around, warned] = await saved(control(DROP, p(run("One"))));
       expect(around).not.toContain("<w:dropDownList>");
-      expect(warned).toEqual(["control-kind"]);
+      expect(warned).toEqual(["control-as-rich-text"]);
     });
   });
 

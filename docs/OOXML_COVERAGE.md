@@ -55,7 +55,7 @@ w:rPr
 ├─ w:color ................................ ✅ @w:val + @w:themeColor/@w:themeTint/@w:themeShade
 ├─ w:spacing (char tracking) .............. ✅ letterSpacingPx
 ├─ w:w (width scaling %) .................. ✅ widthScalePct
-├─ w:kern (kerning threshold) ............. ✅ kerningMinPx; text without it isn't kerned and has no ligatures, as in Word (w14:ligatures isn't drawn)
+├─ w:kern (kerning threshold) ............. ✅ kerningMinPx, on in new documents; text without it isn't kerned and has no ligatures, as in Word (w14:ligatures isn't drawn)
 ├─ w:position (baseline shift) ............ ✅ positionPx
 ├─ w:sz ................................... ✅ fontSizePx
 ├─ w:szCs (complex-script size) ........... ⚠️ export emits (= w:sz); import ignores a divergent value
@@ -90,7 +90,7 @@ w:r
 ├─ w:noBreakHyphen ........................ ⚠️ treated as a normal hyphen
 ├─ w:softHyphen ........................... ⚠️ dropped (invisible)
 ├─ w:ptab (absolute-position tab) ......... ❌
-├─ w:ruby (phonetic guide) ................ ❌
+├─ w:ruby (phonetic guide) ................ ⚠️ in brackets behind its text, with a warning
 ├─ w:object (OLE) ......................... 🚫 out of scope
 └─ w:pict (legacy VML) ..................... ✅ picture (v:imagedata) + drawn shape/text box → ShapeBlock (import-only; #218)
 ```
@@ -187,7 +187,7 @@ w:tbl
    ├─ w:tcBorders ....................... ⚠️ (as w:tblBorders — @space/@themeColor dropped)
    ├─ w:shd ............................. ✅
    ├─ w:tcMar ........................... ✅
-   ├─ w:tcW (dxa/pct) ................... ✅ with fixed columns before the grid; approximate in autofit tables that are too wide
+   ├─ w:tcW (dxa/pct) ................... ✅ with fixed columns before the grid; with autofit what the cell wants, its longest word at least, and in percent its share of the table
    ├─ w:vAlign (center/bottom) .......... ✅ (top = default)
    ├─ w:textDirection ................... ✅
    ├─ w:noWrap .......................... ✅
@@ -329,13 +329,16 @@ w:sdtPr
 ├─ w:id ................................ ⚠️ fresh internal id minted (original not kept)
 ├─ w:placeholder (docPart ref) ......... ❌ (only the showingPlcHdr flag kept)
 ├─ w:dataBinding ....................... 📦
-│  A control for text, a choice, a date or with a binding that holds more than the text of one paragraph is written
-│  without these, as rich text: Word refuses the file otherwise (`export/docx/controls.ts`)
 ├─ w:picture ........................... ❌ (treated as richText)
 ├─ w:group ............................. ❌ (unwrapped)
 ├─ w:citation / w:bibliography ......... ✅ see Sources and citations
 └─ w:richText/docPartObj/equation ...... ❌ (default richText / unwrap)
 ```
+
+Word doesn't open a file in which one for plain text, a choice, a date or a box to tick, or one with a `w:dataBinding`, has
+more than one paragraph, another control, a picture, a note, a comment or a bookmark around some of its text in it, nor (but
+for boxes) a link, a field, an equation or a symbol. Such a control is written as rich text without its binding, with a warning (`control-as-rich-text`). Long tags and names, controls in one another and repeated
+ids don't matter to it.
 
 ---
 
@@ -464,9 +467,10 @@ w:pict → …                                  (import-only → DrawingML on re
 
 ```
 m:oMath (inline) ........................ ✅ CharStyle.equation (MathML AST)
-m:oMathPara (display) ................... ✅ EquationBlock, wrapped in a w:p (#193); w:pPr/w:spacing of that ↔ EquationBlock.spacing
+m:oMathPara (display) ................... ✅ EquationBlock, wrapped in a w:p (#193); w:pPr/w:spacing of that ↔ EquationBlock.spacing. Beside text, a tab, a list number, or in an inline control or link it is inline, as in Word
+m:eqArr (& and #) ....................... ✅ MathMatrix.equations: "aligned" | "numbered" (the number stands behind the equation, not at the margin)
 m:oMathParaPr/m:jc (alignment) .......... ✅ EquationBlock.align
-display equation size (drag-to-resize) .. ✅ EquationBlock.scale ↔ w:p/w:pPr/w:rPr/w:sz
+size of an equation ..................... ✅ EquationBlock.scale (display), fontSizePx (inline) ↔ w:sz of every m:r and m:ctrlPr; none = that of the paragraph's style, as in Word
 ```
 
 ---

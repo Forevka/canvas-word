@@ -139,11 +139,18 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Letters are as far apart as in Word.** Word kerns text only where the file asks for it (`w:kern`, "Kerning at/above" in the
   font dialog), and draws no ligatures. Here every text was kerned, so pairs such as "AV" and "To" were closer together, lines up to 6 pt
   narrower than in Word, and some ended at another word. Now `kerningMinPx` decides, in the editor, in PDFs and on a server alike.
+  Where text is kerned, that goes on across a space (". A", " T" and " W" in Arial and Times New Roman), which lines didn't count on.
+  New documents have it on, like those of Word, in the editor, `blankDocument()` and the builder's default styles; with a `stylesheet` of
+  your own, set `kerningMinPx: 1.33` in its default style for it. Text that isn't kerned says so in the `.docx` where its styles are.
   Custom fonts in WOFF files keep their kerning. A `.docx` made here now names its document defaults, though they are empty: without them
   a new Word used its own, kerned the text, and ended some lines at another word than here.
 - **A line no longer ends at a space beside a non-breaking space**, as in Word, before it or after.
 - **Several spaces in a row, and those at the start of a paragraph, take their room**, as in Word. They were drawn as one space
   and none. At the end of a line spaces still take no room.
+- **The caret follows a space or a tab that you type at the end of a line.** It stood still until the next letter came, as if nothing had been typed.
+  As in Word it goes on into the margin when the line is full or aligned to the right. The End key, a click behind the text and
+  a selection reach the last of these spaces, and formatting marks show them. In an empty paragraph that is centred or aligned to the right, the caret
+  stands where the text will begin, and not on the left. A line of the layout tree has these places in `trail`.
 - **Justified text reaches the right edge.** Its lines ended one gap short of it, since the space at the end of the line was given its part
   of the room. And as in Word, a line of justified text gets one more word when its spaces need to give no more than a quarter of their
   width for it, and less than half of what they would gain without it. Only in files of Word 2013 and later (compatibility mode 15).
@@ -161,7 +168,17 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   AutoFit; it was as wide as the text here, and saving gave it fixed columns, in which Word could cut off a picture. A line that a cell lacks
   though the table has one there stays away after saving. In files of Word 2010 and before (compatibility mode below 15), and in those that name no mode, a table's indent
   is that of its text, so its edge lies further left by the margin of the first cell, and it is written so as well.
+  A column with AutoFit is never narrower than its longest word, unless the longest words don't fit on the page together: then each column gives up
+  the same part. Words were cut into letters there. Cells with widths in percent make the table as wide as one of them needs for
+  its share, where they always filled the page, and the columns without a width share what is left. Text of several formats no longer
+  wraps in a column that is exactly as wide.
   `preferredWidth` can be more than 100 %, and in percent it also counts with AutoFit to Window, which sets it back when chosen in the menu.
+- **Equations have the same size here and in Word.** What was written to a `.docx` didn't say how large an equation is, or said it where Word doesn't
+  look: one that you make here has 16.5 pt and had that of the text in Word, also after you had resized it. From a file it is read
+  where Word looks, and without a size an equation is as large as the text of its paragraph; it always had 16.5 pt. Those in a file saved by an earlier
+  version are now as large here as they were in Word all the time, but one that was resized keeps its size.
+- **A page number in a list of figures, or a date, keeps its look when Word updates it.** It took that of the default style. Lines with
+  fields in text smaller than usual, as in tables of contents, were also higher in Word than here.
 - **An empty paragraph that ends a section stays on the page before it when that is full**, as in Word. It made an empty page.
 - **The space between two paragraphs is the larger of the space after the first and the space before the second**, as in
   Word. Up to now it was both together, so pages can hold more than before. In a `.docx` with "Don't use HTML paragraph
@@ -216,15 +233,26 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 ### Fixed
 - **Enter after a page break no longer starts another page.** After Ctrl+Enter every new paragraph had a page break of its own.
   The same goes for a column break, for pasting several lines there, and for a picture or table put into that paragraph.
+  "Page break before" isn't repeated either, whether it comes from a Word file or from a style.
 - **A Word file that is opened and saved keeps its pages in Word.** Many moved: a report of 81 pages had 90 after
   correcting one letter, and its table of contents was wrong. What was lost, or came back a little different: indents and tabs of
   lists, padding, lines and widths of tables and their rows, the size of empty lines, line spacing to the last digit, "Keep with
   next" where a style says it and the text doesn't, where a page or section break stands in its paragraph, how text runs
   around a picture and where that hangs, and Word's compatibility settings. A picture beside the text no longer divides its paragraph.
+- Word opens every file with content controls that we save. It refused those in which one for plain text, a choice, a date or a
+  checkbox had several paragraphs, a picture, a note, a comment or a field in it, as other programs write them. Such a
+  control is saved as rich text now, and the export's warnings say so. The same goes for one that is bound to data. Nor did Word
+  open a file with a comment on a paragraph that has such a control.
+- Nothing is lost beside a formula any more. Of a paragraph with a display formula only the first formula was read; its text, the number of the formula, its bookmarks and other formulas were gone, without a warning. As in Word, the formula has a line of its own where nothing else is on that line, and is in the text elsewhere. Numbers after `#` in an equation array, and the places where equations are aligned, are kept.
+- Text is read wherever it stands in a Word file: in table rows and cells with a content control around them (a control around a cell is kept, inside of it), in custom XML, in text that was moved or has a direction of its own, behind phonetic guides, in tables in text boxes and in MACROBUTTON fields. All of it was lost silently. Where text still can't be shown, a warning says so: in cells that are merged with the one above, in WordArt, in old equation fields and in fields without an end.
+- Saving a Word file warns when somebody's own text stands inside a reference list of Zotero, Mendeley, EndNote or a similar program, which replaces it when it next refreshes the list.
+- A paragraph that makes room for a footnote no longer leaves a single line of itself at the top of the next page.
+- Page numbers in headers and footers have the size and the font of the text around them in Word.
+- A turned picture or shape in line with the text has room for its corners, as in Word. In saved files Word no longer cuts them off.
+- SVG pictures show in Word. They were saved as PNG files, which Word shows as an empty frame; files saved so are read rightly now.
+- Page numbers that start anew are read also from files of programs that write this apart from the numbers' format.
 - **Word called some files damaged that were saved here.** Those with the short document id that some programs write (`w14:docId`),
-  with a link in a footnote or an endnote, and with form fields (content controls): when a comment was on their paragraph, or
-  when one for plain text, a date or a choice held more than Word lets it, such as a link, a picture or a second paragraph.
-  Such a field is one for any text in the saved file. Documents that are stored already are written right from now on.
+  and those with a link in a footnote or an endnote. Documents that are stored already are written right from now on.
 - A paragraph that switches off the automatic spacing of its style (`w:beforeAutospacing="0"`) has no 14 px of space more after
   saving. Nor does one whose automatic space was changed here.
 - What Word reads in spite of its own schema is written as that says: one `w:rFonts` in a style, and the order in
@@ -258,6 +286,28 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Replace got stuck on the first match while suggesting**, so "Buyer" became "ClientClient". Find and Replace now pass over text
   that is suggested as deleted, and Replace goes on behind what it has put in.
 - Ctrl+Delete and Ctrl+Backspace delete a word. They did nothing.
+- **Paragraphs and sections moved while suggesting were gone in Word**, whether the change was accepted or rejected there, and opened
+  here again the text was doubled. A saved .docx now has them at both places, as Word's own moves where it can show them so, and
+  a page break that came or went with a suggestion is tracked too. That also holds where several people moved, divided and joined
+  the same text one after the other, and for rows, tables and pictures that one added and another deleted.
+- **Pictures, text boxes and equations added or deleted while suggesting** are tracked in a saved .docx, and read from one. A deleted
+  picture was back in Word as if nobody had touched it, and rejecting an added one there left an empty paragraph, as did a pasted table
+  and several pasted paragraphs.
+- **Where paragraphs were joined or divided while suggesting**, Word gave the text the format of the wrong one: a heading whose Enter was
+  rejected became plain text. The format is tracked with it now. So are page breaks and column breaks, which stayed in Word when
+  rejected, and what was added or deleted at the very end of the document no longer leaves an empty paragraph.
+- **A suggested heading that is rejected in Word** kept the heading's font, size and colour. Bold, red or other words in it had the
+  wrong look as well; Word gets those wrong on its own, so they are in the .docx as deleted and added. Text whose look was changed
+  twice went back to the one in between.
+- **Rejecting a suggested move puts the text back between the same two paragraphs** as before, also when paragraphs in front of it were
+  added, divided or deleted since. It went by the number of its place, so it could end up in the middle of other text.
+- A paragraph moved within a suggestion was taken for a new one: when its style was changed after that, rejecting didn't give the old one back.
+- Two rows deleted by two people beside a merged cell came back from Word as one. If a deleted row has the beginning of a cell that is
+  merged over more rows, Word deletes the cell's text with it when that is accepted; saving warns about it (`review-merged-cells`).
+- **Links added, changed or removed while suggesting** stayed in Word when rejected there. The old text is now in the .docx as deleted and
+  the new as added, which is right either way.
+- **Formulas added or deleted in a line** are tracked in a saved .docx: rejected in Word, an added one stayed. One that somebody added or
+  deleted in Word is a suggestion here too; it was taken for normal content without a word.
 - Chinese, Arabic and Hebrew text could keep the line breaks of the font that the browser shows until its own has come, so its
   lines and pages differed from the PDF and from what others saw. It is measured anew when its font is there.
 - **₴ was missing in PDFs with Times New Roman and Cambria**, and so were other characters that a font lacks. Text after one could

@@ -9,7 +9,6 @@ import { WarningSink } from "../warnings";
 import { soundWatermark, watermarkSize } from "../../layout/watermark";
 import { watermarkRunXml } from "./watermarkXml";
 import { buildDocumentXml, type AddBandPart, type ExportBookmarkMark, type PartCtx } from "./documentXml";
-import { hasKinds, soundControls } from "./controls";
 import { contentTypesXml, CT } from "./contentTypes";
 import { footnotesXml } from "./footnotesXml";
 import { endnotesXml } from "./endnotesXml";
@@ -20,11 +19,10 @@ import { numberingXml } from "./numberingXml";
 import { REL, RelManager, relsXml } from "./relationships";
 import { settingsXml } from "./settingsXml";
 import { partsWithSources } from "./sourcesXml";
-import { stylesXml } from "./stylesXml";
+import { stylesKern, stylesXml } from "./stylesXml";
 import { OWN_PARTS, PartWriter } from "./carry";
 import { setAutoIgnored } from "./styleProps";
 import { pagesInWord } from "./wordPages";
-import { parsePart, writePart } from "../../review/ooxml/xml";
 import { bodyRoom, eachTable, hasOwnWidth, textWidth } from "../../import/docx/tableWidth";
 
 export function writeDocx(
@@ -127,6 +125,7 @@ export function writeDocx(
   const evenAndOdd = sectionsHaveEvenBands(doc);
   const said = doc.compatSettings?.find((c) => c.name === "compatibilityMode")?.val;
   const mode = { value: Number(said ?? 12), said: said !== undefined };
+  const kerned = stylesKern(doc.stylesheet);
   const room = bodyRoom(doc);
   const emptyToc = doc.tocInstruction !== undefined && !doc.blocks.some((b) => b.kind === "paragraph" && b.style.tocEntry && b.style.tocEntry.tocId === undefined)
     ? doc.blocks.find((b) => b.kind === "paragraph" && b.id === doc.tocAnchorBlockId)
@@ -152,6 +151,7 @@ export function writeDocx(
     noteIds: noteNumbers(doc.footnotes, doc.endnotes),
     parts: carriedParts,
     mode,
+    kerned,
     tableRoom: tableRoom(doc.blocks, (i) => (columnOfTable?.get(doc.blocks[i]!.id) ?? 0) * 15 || room(i)),
     evenAndOdd,
     ...(doc.watermark ? { watermark: { even: evenAndOdd, notOnFirst: !!doc.watermark.notOnFirst } } : {}),
@@ -202,6 +202,7 @@ export function writeDocx(
       parts: carriedParts,
       ...(bandFields ? { fields: bandFields } : {}),
       mode,
+      kerned,
       tableRoom: tableRoom(blocks, () => textWidth(section)),
       fieldTokens: true, // {page}/{pages} -> live PAGE/NUMPAGES fields in bands
       citing,
@@ -276,13 +277,6 @@ export function writeDocx(
   // Package-level parts.
   parts["[Content_Types].xml"] = contentTypesXml(overrides, [...new Map([...bodyMedia.extensions(), ...imageTypes])]);
   parts["_rels/.rels"] = relsXml(packageRels.list());
-
-  for (const [name, content] of Object.entries(parts)) {
-    if (typeof content !== "string" || !/^word\/(?:document|header\d+|footer\d+|footnotes|endnotes)\.xml$/.test(name) || !hasKinds(content)) continue;
-    const root = parsePart(content, name);
-    soundControls(root, (control) => warnings.warn("control-kind", control));
-    parts[name] = writePart(root);
-  }
 
   const zippable: Zippable = {};
   for (const [name, content] of Object.entries(parts)) {

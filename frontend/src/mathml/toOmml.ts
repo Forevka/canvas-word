@@ -5,13 +5,14 @@
 // The `m:` namespace must be declared on the document root (see WML_NS in
 // export/docx/xmlWrite.ts) for the produced markup to be valid.
 
-import type { MathEquation, MathNode, MathVariant } from "@cw/shared";
+import { isEmptyMathRow, type MathEquation, type MathNode, type MathVariant } from "@cw/shared";
 import { el, escapeText } from "../export/docx/xmlWrite";
 
 /** Serialize an equation to OMML. Inline math -> `m:oMath`; display math ->
- *  `m:oMathPara` wrapping it (Word's block-equation container). */
-export function mathmlToOmml(eq: MathEquation): string {
-  const oMath = el("m:oMath", undefined, eq.root.children.map(nodeXml).join(""));
+ *  `m:oMathPara` wrapping it (Word's block-equation container). `look`: the `w:rPr` of its
+ *  letters. Word needs it on each of them, and for the bars, signs and distances on what holds them. */
+export function mathmlToOmml(eq: MathEquation, look = ""): string {
+  const oMath = el("m:oMath", undefined, eq.root.children.map((n) => nodeXml(n, look)).join(""));
   return eq.display ? el("m:oMathPara", undefined, oMath) : oMath;
 }
 
@@ -62,26 +63,30 @@ const needsPreserve = (s: string): boolean => /^\s|\s$|\s\s/.test(s) || s.includ
  *  order) and the `m:t` text. The math-run default is italic, so `m:sty="i"` is
  *  normally omitted; `forceSty` keeps it when italic is non-default (e.g. an
  *  upright-by-default number explicitly styled italic). */
-function runXml(content: string, sty: Sty, scr?: Scr, forceSty = false): string {
+function runXml(look: string, content: string, sty: Sty, scr?: Scr, forceSty = false): string {
   const scrEl = scr ? el("m:scr", { "m:val": scr }) : "";
   const styEl = sty === "i" && !forceSty ? "" : el("m:sty", { "m:val": sty });
   const inner = scrEl + styEl;
   const rPr = inner ? el("m:rPr", undefined, inner) : "";
   const t = el("m:t", needsPreserve(content) ? { "xml:space": "preserve" } : undefined, escapeText(content));
-  return el("m:r", undefined, rPr + t);
+  return el("m:r", undefined, rPr + look + t);
 }
 
 /** Approximate an `mspace` width (ems) as a run of literal spaces — OMML has no
  *  `mspace`. ~0.25em per space; negative/zero widths emit nothing. */
-function spaceRunXml(widthEm: number | undefined): string {
+function spaceRunXml(look: string, widthEm: number | undefined): string {
   const em = widthEm ?? 0.25;
   if (em <= 0) return "";
   const n = Math.max(1, Math.round(em / 0.25));
-  return runXml(" ".repeat(n), "p");
+  return runXml(look, " ".repeat(n), "p");
 }
 
 /** `m:e`/`m:num`/… operand wrapper holding a node's serialized content. */
-const wrap = (tag: string, n: MathNode): string => el(tag, undefined, nodeXml(n));
+const wrapIn = (look: string) => (tag: string, n: MathNode): string => el(tag, undefined, nodeXml(n, look));
+
+/** The properties of a structure (`m:fPr`, …), with the look of its own signs at the end. */
+const propsXml = (tag: string, look: string, inner = ""): string =>
+  inner || look ? el(tag, undefined, inner + (look && el("m:ctrlPr", undefined, look))) : "";
 
 /** First textual char of a node (for accent chars). */
 function firstChar(n: MathNode): string {
@@ -98,48 +103,49 @@ function firstChar(n: MathNode): string {
   }
 }
 
-function nodeXml(n: MathNode): string {
+function nodeXml(n: MathNode, look: string): string {
+  const wrap = wrapIn(look);
   switch (n.type) {
     case "row":
-      return n.children.map(nodeXml).join("");
+      return n.children.map((c) => nodeXml(c, look)).join("");
     case "ident": {
       const { sty, scr } = runPropsFor(n.variant);
-      return runXml(n.text, sty, scr);
+      return runXml(look, n.text, sty, scr);
     }
     case "number": {
       // Numbers are upright/plain by default; a `variant` selects an alphanumeric
       // style (blackboard-bold, monospace, …) — same run props as identifiers.
       // `forceSty` emits an explicit `m:sty="i"` so an italic digit isn't dropped
       // back to a plain one (italic is the run default, not the number default).
-      if (!n.variant) return runXml(n.text, "p");
+      if (!n.variant) return runXml(look, n.text, "p");
       const { sty, scr } = runPropsFor(n.variant);
-      return runXml(n.text, sty, scr, true);
+      return runXml(look, n.text, sty, scr, true);
     }
     case "op":
     case "text":
-      return runXml(n.text, "p");
+      return runXml(look, n.text, "p");
     case "space":
-      return spaceRunXml(n.widthEm);
+      return spaceRunXml(look, n.widthEm);
     case "frac": {
       const type = n.thickness === "0" ? "noBar" : n.bevelled ? "skw" : undefined;
-      const fPr = type ? el("m:fPr", undefined, el("m:type", { "m:val": type })) : "";
+      const fPr = propsXml("m:fPr", look, type ? el("m:type", { "m:val": type }) : "");
       return el("m:f", undefined, fPr + wrap("m:num", n.num) + wrap("m:den", n.den));
     }
     case "script": {
       if (n.sub && n.sup)
-        return el("m:sSubSup", undefined, wrap("m:e", n.base) + wrap("m:sub", n.sub) + wrap("m:sup", n.sup));
-      if (n.sup) return el("m:sSup", undefined, wrap("m:e", n.base) + wrap("m:sup", n.sup));
-      return el("m:sSub", undefined, wrap("m:e", n.base) + wrap("m:sub", n.sub!));
+        return el("m:sSubSup", undefined, propsXml("m:sSubSupPr", look) + wrap("m:e", n.base) + wrap("m:sub", n.sub) + wrap("m:sup", n.sup));
+      if (n.sup) return el("m:sSup", undefined, propsXml("m:sSupPr", look) + wrap("m:e", n.base) + wrap("m:sup", n.sup));
+      return el("m:sSub", undefined, propsXml("m:sSubPr", look) + wrap("m:e", n.base) + wrap("m:sub", n.sub!));
     }
     case "radical": {
-      const radPr = n.index ? "" : el("m:radPr", undefined, el("m:degHide", { "m:val": "1" }));
+      const radPr = propsXml("m:radPr", look, n.index ? "" : el("m:degHide", { "m:val": "1" }));
       const deg = n.index ? wrap("m:deg", n.index) : el("m:deg");
       return el("m:rad", undefined, radPr + deg + wrap("m:e", n.radicand));
     }
     case "fenced": {
-      const dPr = el(
+      const dPr = propsXml(
         "m:dPr",
-        undefined,
+        look,
         el("m:begChr", { "m:val": n.open }) +
           (n.separators !== undefined ? el("m:sepChr", { "m:val": n.separators }) : "") +
           el("m:endChr", { "m:val": n.close }),
@@ -148,22 +154,22 @@ function nodeXml(n: MathNode): string {
     }
     case "limit": {
       if (n.over && n.accent && !n.under) {
-        const accPr = el("m:accPr", undefined, el("m:chr", { "m:val": firstChar(n.over) || "̂" }));
+        const accPr = propsXml("m:accPr", look, el("m:chr", { "m:val": firstChar(n.over) || "̂" }));
         return el("m:acc", undefined, accPr + wrap("m:e", n.base));
       }
       const lower = n.under
-        ? el("m:limLow", undefined, wrap("m:e", n.base) + wrap("m:lim", n.under))
+        ? el("m:limLow", undefined, propsXml("m:limLowPr", look) + wrap("m:e", n.base) + wrap("m:lim", n.under))
         : undefined;
       if (n.over) {
         const e = lower ? el("m:e", undefined, lower) : wrap("m:e", n.base);
-        return el("m:limUpp", undefined, e + wrap("m:lim", n.over));
+        return el("m:limUpp", undefined, propsXml("m:limUppPr", look) + e + wrap("m:lim", n.over));
       }
       return lower ?? wrap("m:e", n.base);
     }
     case "nary": {
-      const naryPr = el(
+      const naryPr = propsXml(
         "m:naryPr",
-        undefined,
+        look,
         el("m:chr", { "m:val": n.op }) +
           (n.sub ? "" : el("m:subHide", { "m:val": "1" })) +
           (n.sup ? "" : el("m:supHide", { "m:val": "1" })),
@@ -173,10 +179,20 @@ function nodeXml(n: MathNode): string {
       return el("m:nary", undefined, naryPr + sub + sup + wrap("m:e", n.body));
     }
     case "matrix":
+      if (n.equations) {
+        const numbered = n.equations === "numbered";
+        const mark = (c: string): string => runXml(look, c, "p");
+        return el("m:eqArr", undefined, propsXml("m:eqArrPr", look, numbered ? el("m:maxDist", { "m:val": "1" }) : "") + n.rows.map((row) => {
+          const cells = numbered ? row.slice(0, -1) : [...row];
+          while (cells.length > 1 && isEmptyMathRow(cells.at(-1)!)) cells.pop();
+          const number = numbered && row.length > 0 ? nodeXml(row.at(-1)!, look) : "";
+          return el("m:e", undefined, cells.map((c) => nodeXml(c, look)).join(mark("&")) + (number ? mark("#") + number : ""));
+        }).join(""));
+      }
       return el(
         "m:m",
         undefined,
-        n.rows
+        propsXml("m:mPr", look) + n.rows
           .map((row) => el("m:mr", undefined, row.map((c) => wrap("m:e", c)).join("")))
           .join(""),
       );
@@ -184,10 +200,10 @@ function nodeXml(n: MathNode): string {
       // Preserve the invisible-spacing wrapper: `m:phant` keeps the child's
       // dimensions while painting nothing (`m:show` off). Without this the
       // phantom flattens to its visible child on a docx round-trip.
-      const phantPr = el("m:phantPr", undefined, el("m:show", { "m:val": "0" }));
+      const phantPr = propsXml("m:phantPr", look, el("m:show", { "m:val": "0" }));
       return el("m:phant", undefined, phantPr + wrap("m:e", n.child));
     }
     case "unknown":
-      return n.omml ?? runXml("?", "p");
+      return n.omml ?? runXml(look, "?", "p");
   }
 }

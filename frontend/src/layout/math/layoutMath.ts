@@ -3,7 +3,7 @@
 // exporter, and unit tests alike. Geometry follows classic TeX rules; the
 // constants come from the provider (TeX defaults today, STIX MATH table later).
 
-import type { MathNode } from "@cw/shared";
+import type { MathMatrix, MathNode } from "@cw/shared";
 import { boxHeight, emptyBox, hbox, type MathBox, overlayCentered, ruleBox, shiftBox, spaceBox } from "./mathBox";
 import type { MathFont } from "./mathFont";
 import { styledMathText } from "./mathAlpha";
@@ -68,7 +68,7 @@ export function layoutMathNode(n: MathNode, ctx: MathLayoutCtx): MathBox {
     case "nary":
       return naryBox(n, ctx);
     case "matrix":
-      return matrixBox(n.rows, ctx);
+      return matrixBox(n, ctx);
     case "phantom": {
       const b = layoutMathNode(n.child, ctx);
       return { ...emptyBox(), width: b.width, ascent: b.ascent, descent: b.descent };
@@ -427,9 +427,10 @@ function naryBox(n: Extract<MathNode, { type: "nary" }>, ctx: MathLayoutCtx): Ma
 
 // ── Matrices ─────────────────────────────────────────────────────────────────
 
-function matrixBox(rows: MathNode[][], ctx: MathLayoutCtx): MathBox {
+function matrixBox({ rows, colAlign, equations }: MathMatrix, ctx: MathLayoutCtx): MathBox {
   const c = ctx.font.constants(ctx.style.sizePx);
-  const colGap = 2 * c.thickSpace;
+  // Two columns of an equation meet at its sign; the next two, and its number, stand off.
+  const gapAfter = (j: number): number => (!equations ? 2 * c.thickSpace : colAlign?.[j] === "right" && colAlign[j + 1] === "left" ? 0 : 2 * ctx.style.sizePx);
   const rowGap = c.thinSpace * 3;
   if (rows.length === 0) return emptyBox();
   const cells = rows.map((r) => r.map((cell) => layoutMathNode(cell, ctx)));
@@ -455,12 +456,12 @@ function matrixBox(rows: MathNode[][], ctx: MathLayoutCtx): MathBox {
     let x = 0;
     for (let j = 0; j < nCols; j++) {
       const b = cells[i]![j];
-      if (b) parts.push(shiftBox(slideX(center(b, colW[j]!), x), 0, baseline));
-      x += colW[j]! + colGap;
+      if (b) parts.push(shiftBox(slideX(colAlign?.[j] === "left" ? b : colAlign?.[j] === "right" ? slideX(b, colW[j]! - b.width) : center(b, colW[j]!), x), 0, baseline));
+      x += colW[j]! + gapAfter(j);
     }
     y += h.ascent + h.descent + rowGap;
   }
-  const width = colW.reduce((s, w) => s + w, 0) + colGap * (nCols - 1);
+  const width = colW.reduce((s, w, j) => s + w + (j > 0 ? gapAfter(j - 1) : 0), 0);
   const merged = overlayCentered(parts, "left");
   return { ...merged, width };
 }
