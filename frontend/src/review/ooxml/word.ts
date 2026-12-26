@@ -26,9 +26,9 @@ export function wordText(documentXml: string, how: "accept" | "reject"): string[
         out.push(open);
         open = "";
       } else if (c.tagName === "w:tbl") {
-        flush();
-        for (const tr of elsOf(c).filter((r) => r.tagName === "w:tr")) {
-          if (gone.some((t) => child(child(tr, "w:trPr"), t))) continue;
+        const rows = elsOf(c).filter((r) => r.tagName === "w:tr" && !gone.some((t) => child(child(r, "w:trPr"), t)));
+        if (rows.length > 0) flush(); // if it is gone, the paragraph goes on behind it
+        for (const tr of rows) {
           for (const tc of elsOf(tr).filter((x) => x.tagName === "w:tc")) out.push(...story(tc));
         }
       } else if (c.tagName === "w:sdt" || c.tagName === "w:sdtContent") out.push(...story(c));

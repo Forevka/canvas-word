@@ -271,6 +271,8 @@ export interface PagePoint {
  *  comment highlight, margin change-bar). x/y/width/height are page-local. */
 export interface ReviewDecoBox extends Rect {
   color: string;
+  /** The end of a paragraph without text, shown as "¶". */
+  end?: boolean;
 }
 
 /** A comment marker drawn in the right margin; threadId drives hit-testing. */
@@ -1013,7 +1015,12 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     for (const r of reviewDecos.inserts) {
       if (r.pageIndex !== page.index) continue;
       ctx.fillStyle = r.color;
-      ctx.fillRect(r.x, r.y + r.height - 2, r.width, 1.6); // underline at the baseline
+      const width = r.end ? r.height * 0.45 : r.width;
+      if (r.end) {
+        ctx.font = `${Math.round(r.height * 0.7)}px sans-serif`;
+        ctx.fillText("¶", r.x + 1, r.y + r.height * 0.78);
+      }
+      ctx.fillRect(r.x, r.y + r.height - 2, width, 1.6); // underline at the baseline
     }
     for (const r of reviewDecos.deletes) {
       if (r.pageIndex !== page.index) continue;
@@ -1554,6 +1561,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         (ctx as CanvasRenderingContext2D & { wordSpacing: string }).wordSpacing = "0px";
         ctx.fillText(block.marker.text, block.marker.x, markerBaseline);
       }
+      if (block.marker.struck) strikeMarker(ctx, block, block.marker.struck);
     }
     // TOC decoration — paint-only page number + dot leader on its line.
     if (block.toc) {
@@ -1746,6 +1754,17 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     if (block.struck) strikeOut(ctx, block, block.struck.color);
   }
 
+  /** A line through the number or bullet of a list item. */
+  function strikeMarker(ctx: CanvasRenderingContext2D, { marker, lines, y }: PlacedBlock, color: string): void {
+    const line = lines[0];
+    if (!marker || !line) return;
+    ctx.save();
+    ctx.font = charStyleToFont(marker.style);
+    ctx.fillStyle = color;
+    ctx.fillRect(marker.x, y + line.y + line.height / 2 - 0.8, ctx.measureText(marker.text).width, 1.6);
+    ctx.restore();
+  }
+
   function strikeOut(ctx: CanvasRenderingContext2D, block: PlacedBlock, color: string): void {
     for (const row of block.table?.rows ?? []) for (const { blocks, rotation: rot } of row.cells) {
       ctx.save();
@@ -1770,6 +1789,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       ctx.lineTo(x, bottom);
       ctx.stroke();
     }
+    strikeMarker(ctx, block, color);
     let any = false;
     for (const line of block.lines) {
       if (line.fragments.length === 0) continue;
@@ -1806,6 +1826,14 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         ctx.fill();
       }
     }
+    // And of the spaces behind the text, for as long as they have room.
+    line.trail?.slice(1).forEach(({ x }, i) => {
+      const before = line.trail![i]!.x;
+      if (Math.abs(x - before) < 1 || line.tabArrows?.some((a) => Math.min(x, before) < a.x2 && Math.max(x, before) > a.x1)) return;
+      ctx.beginPath();
+      ctx.arc(block.x + (before + x) / 2, midY, Math.max(0.6, Math.min(1.4, line.ascent / 16)), 0, Math.PI * 2);
+      ctx.fill();
+    });
 
     // Tab arrows — a "→" spanning the gap the tab opened, on the baseline.
     if (line.tabArrows) {
@@ -1821,7 +1849,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     // Paragraph end (¶) or manual line break (↵), just past the last glyph.
     if (line.paragraphEnd || line.lineBreak) {
       const lastFrag = line.fragments[line.fragments.length - 1];
-      const endX = lastFrag ? block.x + lastFrag.x + lastFrag.width : block.x;
+      const endX = block.x + (line.trail?.at(-1)!.x ?? (lastFrag ? lastFrag.x + lastFrag.width : 0));
       const glyphSize = Math.round(line.ascent * 0.95);
       ctx.font = `${glyphSize}px sans-serif`;
       ctx.fillText(line.paragraphEnd ? "¶" : "↵", endX + 1, baselineY);

@@ -54,6 +54,24 @@ describe("widowControl drives the orphan/widow split rule", () => {
     // With the rule off, the first line stays on page 1 and the rest flows over.
     expect(pagesOf(tree, tgt.id)).toEqual([0, 1]);
   });
+
+  it("also holds when the lines make room for a note", () => {
+    // Room for all three lines of it, but only for two with the note of the second.
+    const noted = (style: Partial<ParaStyle> = {}): Paragraph => {
+      const p = para("", style);
+      const text = (t: string) => ({ text: t, style: { ...CHAR } });
+      return { ...p, runs: [text(`${"lorem ".repeat(16)}`), { text: "1", style: { ...CHAR, footnoteRef: "fn" } }, text(" lorem".repeat(12))] };
+    };
+    const linesOn = (rows: number, tgt: Paragraph): number[] => {
+      const tree = layout({ ...doc([...Array.from({ length: rows }, (_, i) => para(`f${i}`)), tgt]), footnotes: { fn: [para("Note")] } });
+      return tree.pages.map((pg) => pg.blocks.filter((b) => b.blockId === tgt.id).reduce((k, b) => k + b.lines.length, 0));
+    };
+    const splits = Array.from({ length: 8 }, (_, k) => capacity - k - 1).map((rows) => [linesOn(rows, noted()), linesOn(rows, noted({ widowControl: false }))] as const);
+    expect(splits.map(([on]) => on.join())).not.toContain("2,1");
+    expect(splits.map(([, off]) => off.join())).toContain("2,1");
+    expect(splits.map(([on]) => on.join())).toContain("0,3");
+    expect(splits.map(([on]) => on.join())).toContain("3");
+  });
 });
 
 describe("textAlignment", () => {

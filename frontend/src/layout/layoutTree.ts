@@ -44,6 +44,10 @@ export interface LineBox {
   /** Caret offset a fragment-less line represents (empty paragraph: 0; empty
    *  soft-break segment: the segment's start offset). Geometry indexes it. */
   emptyOffset?: number;
+  /** Where the caret stands at the line's end when spaces or a tab follow its text, which are
+   *  no fragments: before the first of them, and after each (x is block-relative). As in Word
+   *  they reach into the margin, for half an inch. On an empty line, where its text will begin. */
+  trail?: { offset: number; x: number }[];
   /** Tab leaders (dot/dash/underscore fills) to paint in the gap a tab opened.
    *  x is block-relative (alignment already applied); paint draws on the baseline. */
   leaders?: { x1: number; x2: number; kind: TabLeader; color: string; fontSizePx: number }[];
@@ -207,7 +211,7 @@ export interface PlacedBlock {
   lines: LineBox[];
   /** List marker ("•", "3.", "b)") — paint-only, drawn in the hanging indent on
    *  the first line. Never measured: markers cannot change line breaking. */
-  marker?: { text: string; style: CharStyle; x: number };
+  marker?: { text: string; style: CharStyle; x: number; /** The colour to strike it through in. */ struck?: string };
   /** TOC entry decoration: the target's page number right-aligned at numX with
    *  a dot leader, on line `lineIndex` of this chunk. Paint-only — resolved in
    *  an engine post-pass from the final page map, so it is never stale.

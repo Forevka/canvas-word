@@ -68,8 +68,9 @@ export function restoreBookmarks(before: Document, res: ApplyResult): Op[] {
 /** Apply one op and carry the bookmarks along. Throws if the op does not fit. */
 export function applyEdit(doc: Document, op: Op): ApplyResult {
   const res = applyOp(doc, op);
-  const { inserted } = res.mapPosition;
-  const mapPosition = Object.assign((p: DocPosition) => res.mapPosition(p), { ...(inserted ? { inserted } : {}), edit: { op, inverse: res.inverse } });
+  const { mapPosition: moved } = res; // `res` in the function would keep the whole document in memory for every edit
+  const { inserted } = moved;
+  const mapPosition = Object.assign((p: DocPosition) => moved(p), { ...(inserted ? { inserted } : {}), edit: { op, inverse: res.inverse } });
   return { ...res, doc: rebaseBookmarks(res.doc, mapPosition, op), mapPosition };
 }
 

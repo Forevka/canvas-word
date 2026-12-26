@@ -428,7 +428,7 @@ interface ParsedSettings {
   sumParagraphSpacing?: boolean;
   /** w:compat/w:splitPgBreakAndParaMark. */
   splitPageBreakAndMark?: boolean;
-  /** w15:docId — the document's persistent identity GUID, preserved verbatim. */
+  /** The document's persistent id: w15:docId, or w14:docId. */
   docId?: string;
   /** Our own document variable, for `Document.wordGoal`. */
   wordGoal?: number;
@@ -462,8 +462,7 @@ function parseSettings(settingsXml: string): ParsedSettings {
   }
   const carried = carrySettings(root);
   if (carried) out.carried = carried;
-  // w15:docId (Office 2013+) — a GUID Word keeps stable across edits. Parsers see it
-  // under either the w15 or (older) w14 namespace; accept both, prefer w15.
+  // Word keeps it across edits: a GUID in w15:docId (Office 2013+), 8 hex digits in w14:docId.
   const docId15 = el(root, "w15:docId");
   const docId14 = el(root, "w14:docId");
   const docId = (docId15 && attr(docId15, "w15:val")) ?? (docId14 && attr(docId14, "w14:val"));

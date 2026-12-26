@@ -28,7 +28,7 @@ const isProp = (n: TNode): boolean => local(n.tagName).endsWith("Pr");
 
 /** Map content children to nodes, dropping property elements; result is a row. */
 function rowLike(els: TNode[]): MathRow {
-  return { type: "row", children: els.filter((e) => !isProp(e)).map(nodeFrom) };
+  return { type: "row", children: els.filter((e) => !isProp(e) && local(e.tagName) !== "del" && local(e.tagName) !== "moveFrom").map(nodeFrom) };
 }
 
 /** A wrapper operand (`m:e`/`m:num`/`m:sub`/…) -> its content as a node. */
@@ -267,16 +267,40 @@ function nodeFrom(n: TNode): MathNode {
     case "borderBox":
       return slot(n, "e");
     case "eqArr": {
-      const rows = childEls(n)
-        .filter((c) => local(c.tagName) === "e")
-        .map((e): MathNode[] => [rowLike(childEls(e))]);
-      return { type: "matrix", rows };
+      const rows = childEls(n).filter((c) => local(c.tagName) === "e").map((e) => equationCells(childEls(e)));
+      const numbered = rows.some((r) => r.number);
+      const columns = Math.max(0, ...rows.map((r) => r.cells.length));
+      return {
+        type: "matrix",
+        rows: rows.map(({ cells, number }) => [...cells, ...(numbered ? [...Array.from({ length: columns - cells.length }, emptyMathRow), number ?? emptyMathRow()] : [])]),
+        ...(columns > 1 || numbered ? { colAlign: [...Array.from({ length: columns }, (_, i) => (columns === 1 ? "center" as const : i % 2 ? "left" as const : "right" as const)), ...(numbered ? ["right" as const] : [])] } : {}),
+        equations: numbered ? "numbered" : "aligned",
+      };
     }
     case "m":
       return matrixFrom(n);
     default:
       return childEls(n).length ? rowLike(childEls(n)) : { type: "unknown" };
   }
+}
+
+/** One equation of an `m:eqArr`, whose text has `&` where it is aligned, and its number after `#`. */
+function equationCells(els: TNode[]): { cells: MathRow[]; number?: MathRow } {
+  const cells: TNode[][] = [[]];
+  let number: TNode[] | undefined;
+  for (const e of els) {
+    const text = local(e.tagName) === "r" ? runText(e) : "";
+    if (!/[&#]/.test(text)) {
+      (number ?? cells.at(-1)!).push(e);
+      continue;
+    }
+    for (const part of text.split(/([&#])/)) {
+      if (part === "#" && !number) number = [];
+      else if (part === "&" && !number) cells.push([]);
+      else if (part) (number ?? cells.at(-1)!).push({ ...e, children: [...e.children.filter((c) => typeof c !== "string" && local(c.tagName) !== "t"), { tagName: "m:t", attributes: {}, children: [part] }] });
+    }
+  }
+  return { cells: cells.map(rowLike), ...(number ? { number: rowLike(number) } : {}) };
 }
 
 function matrixFrom(n: TNode): MathMatrix {
