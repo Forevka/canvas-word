@@ -232,6 +232,12 @@ describe("balancing", () => {
     expect(on(page, [heading])[0]!.x).toBe(on(page, b)[0]!.x);
   });
 
+  it("places everything when a chain of kept paragraphs is too tall for a column", () => {
+    const part = [...lines(3), ...Array.from({ length: 3 }, () => wordy(73, { keepWithNext: true })), wordy(41), para("end")];
+    const d = doc([...section([para("Title")]), ...section(part, { columns: { count: 3, gapPx: 18 } }, "continuous"), para("tail")], { breakType: "continuous" });
+    check(d, layout(d));
+  });
+
   it("doesn't make columns longer to keep their last line with the next section", () => {
     const middle = [...lines(5), para("last", { keepWithNext: true })];
     const { page } = between(middle);
@@ -380,7 +386,11 @@ describe("notes, numbers and headers of a page with several sections", () => {
         const part: Block[] = [];
         for (let i = 0, k = 1 + random(14); i < k; i++) {
           const kind = random(12);
-          if (kind === 0) part.push(table(1 + random(9)));
+          if (kind === 0) {
+            const t = table(1 + random(9));
+            for (const r of t.rows) if (random(3) === 0) (r.cells[0]!.blocks[0] as Paragraph).style.keepWithNext = true;
+            part.push(t);
+          }
           else if (kind === 1 && Object.keys(footnotes).length < 6) {
             const id = `n${round}_${s}_${i}`;
             footnotes[id] = [wordy(1 + random(40))];

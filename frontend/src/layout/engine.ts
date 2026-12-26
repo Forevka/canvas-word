@@ -1520,8 +1520,10 @@ function layoutDocument(
   const balance = (end: number): void => {
     const from = pageMark!;
     const last = page.index;
+    const full = Math.ceil(contentBottom - regionTop);
     const fits = (height: number): boolean => {
-      limit = { page: last, height };
+      // At full height nothing is cut short: that is the layout there was, which fits.
+      limit = { page: last, height: height < full ? height : Infinity };
       backTo(from);
       for (let bi = from.bi; bi < end; bi++) {
         placeTracked(bi);
@@ -1530,7 +1532,7 @@ function layoutDocument(
       return true;
     };
     let low = 0;
-    let high = Math.ceil(contentBottom - regionTop);
+    let high = full;
     while (high - low > 1) {
       const middle = Math.floor((low + high) / 2);
       if (fits(middle)) high = middle;
@@ -2139,7 +2141,14 @@ function layoutDocument(
 
   /** Tables split at ROW boundaries across pages (Word behavior). At least one
    *  row per chunk; a lone row taller than the page overflows in place. */
-  const placeTableChunked = (m: Measured & { kind: "table" }): void => {
+  /** Whether a row stays with the next one: as in Word, the first paragraph of its first
+   *  cell decides. */
+  const keepsNextRow = (row: TableBlock["rows"][number] | undefined): boolean => {
+    const first = row?.cells[0]?.blocks[0];
+    return first?.kind === "paragraph" && first.style.keepWithNext === true;
+  };
+
+  const placeTableChunked = (m: Measured & { kind: "table" }, bi: number): void => {
     // A vertical merge can't survive a row-boundary split — the rowSpan cell (and
     // usually the header row it shares) live only in the first chunk, leaving the
     // continuation page with an empty column. So a merged table that fits on a
@@ -2191,6 +2200,20 @@ function layoutDocument(
         yy += m.rows[ri + fit]!.height;
         fit++;
       }
+      // Don't part a kept row from the next one, or a kept last row from the text below,
+      // unless they are too tall even for an empty column.
+      const whole = (n: number): number => {
+        let k = n;
+        if (k > 0 && ri + k === m.rows.length && keepsNextRow(m.block.rows[ri + k - 1])) {
+          const next = measured[bi + 1];
+          const flows = next && measuredDoc[bi + 1]! <= sections[secIdx]!.endBlock && !(next.kind === "para" && next.block.style.pageBreakBefore);
+          const bottom = m.rows.slice(ri).reduce((s, r) => s + r.height, y + topUsed);
+          if (flows && !chainFits(bi, bottom + (atomicKind(next) ? 0 : ATOMIC_GAP))) k--;
+        }
+        while (k > 0 && ri + k < m.rows.length && keepsNextRow(m.block.rows[ri + k - 1])) k--;
+        return k > 0 || colHasContent() ? k : n;
+      };
+      fit = whole(fit);
       if (fit === 0) {
         if (colHasContent()) {
           newPage();
@@ -2214,7 +2237,7 @@ function layoutDocument(
           pendingNotesH = H;
           break;
         }
-        fit--;
+        fit = whole(fit - 1);
         if (fit === 0) break; // even one row + its notes overflow → next page
       }
       if (fit === 0) {
@@ -2246,13 +2269,10 @@ function layoutDocument(
     cur.block.style.contextualSpacing === true &&
     cur.block.style.namedStyle === adj.block.style.namedStyle;
 
-  /** Keep-with-next: whether this paragraph fits here together with the keep-CHAIN
-   *  hanging off it (each keepWithNext member must fit WHOLE, and the first non-keep
+  /** Keep-with-next: whether the keep-CHAIN hanging off block `bi` fits below `yy`, where
+   *  that block and its gap end (each keepWithNext member must fit WHOLE, and the first non-keep
    *  successor must keep ≥ its orphan/widow take — mirroring placeParagraph's rules). */
-  const chainFits = (bi: number, lines: LineBox[], gapAfter: number): boolean => {
-    // Mirror the contextual-spacing suppression the real placement applies, so
-    // a same-style contextual run isn't over-measured and broken when it fits.
-    let yy = y + totalHeight(lines) + gapAfter;
+  const chainFits = (bi: number, yy: number): boolean => {
     let ok = yy <= bottomY();
     for (let k = bi + 1; ok; k++) {
       const m2 = measured[k];
@@ -2260,10 +2280,17 @@ function layoutDocument(
       // Columns that end together must not grow for what comes below them.
       if (colCount > 1 && measuredDoc[k]! > sections[secIdx]!.endBlock) break;
       if (m2.kind !== "para") {
-        // Atomic chain end: images need to fit entirely; tables only their
-        // first row (they chunk at row boundaries).
-        const firstUnit = m2.kind === "table" ? (m2.rows[0]?.height ?? m2.height) : m2.height;
-        if (yy + ATOMIC_GAP + firstUnit > bottomY()) ok = false;
+        // Atomic chain end: images need to fit entirely; tables only their first
+        // row and those it is kept with (they chunk at row boundaries).
+        if (!atomicKind(measured[k - 1])) yy += ATOMIC_GAP;
+        if (m2.kind !== "table" || m2.rows.length === 0) {
+          ok = yy + m2.height <= bottomY();
+          break;
+        }
+        let r = 0;
+        do yy += m2.rows[r]!.height;
+        while (keepsNextRow(m2.block.rows[r++]) && r < m2.rows.length);
+        ok = yy <= bottomY();
         break;
       }
       const m2Lines = unequal ? getLines(m2.block, textWidthOf(m2.block)) : m2.lines;
@@ -2375,7 +2402,7 @@ function layoutDocument(
       // Tables don't flow beside floats the way text does — drop below any float
       // still active at y so the grid never overlaps a floated image.
       for (const f of floats) if (f.bottom > y) y = f.bottom;
-      placeTableChunked(m);
+      placeTableChunked(m, bi);
       if (!nextAtomic) y += ATOMIC_GAP;
       return;
     }
@@ -2408,7 +2435,9 @@ function layoutDocument(
 
     // If the block fits here but the chain that hangs off it doesn't, break before it.
     if (block.style.keepWithNext === true && measured[bi + 1] !== undefined) {
-      while (colHasContent() && !chainFits(bi, lines, suppressAfter ? 0 : block.style.spaceAfterPx)) {
+      // Mirror the contextual-spacing suppression the real placement applies, so
+      // a same-style contextual run isn't over-measured and broken when it fits.
+      while (colHasContent() && !chainFits(bi, y + totalHeight(lines) + (suppressAfter ? 0 : block.style.spaceAfterPx))) {
         newPage();
         if (unequal) lines = getLines(block, textWidthOf(block));
       }
