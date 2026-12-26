@@ -85,7 +85,7 @@ export const api = {
   revokeToken: (id: string) => req(`/admin/tokens/${id}`, { method: "DELETE" }).then(() => undefined),
   upload: (file: File, user?: { id: string; firstName: string; lastName: string }) => {
     const headers = new Headers();
-    headers.set("x-filename", file.name);
+    headers.set("x-filename", encodeURIComponent(file.name)); // a header holds only Latin letters
     if (user) headers.set("x-user", JSON.stringify(user));
     return req("/upload", { method: "POST", headers, body: file }).then(json<UploadResult>);
   },
@@ -94,10 +94,10 @@ export const api = {
 /** Download an export. A plain link would not carry the admin's credential. */
 export async function download(docId: string, fmt: "docx" | "pdf"): Promise<void> {
   const res = await req(`/docs/${docId}/export.${fmt}`);
-  const name = /filename="([^"]+)"/.exec(res.headers.get("content-disposition") ?? "")?.[1] ?? `${docId}.${fmt}`;
+  const name = /filename\*=UTF-8''(\S+)/.exec(res.headers.get("content-disposition") ?? "")?.[1];
   const a = document.createElement("a");
   a.href = URL.createObjectURL(await res.blob());
-  a.download = name;
+  a.download = name ? decodeURIComponent(name) : `${docId}.${fmt}`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
 }

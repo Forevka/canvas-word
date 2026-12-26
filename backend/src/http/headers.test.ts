@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { headerStr, safeParseUser, sanitizeFilename } from "./headers";
+import { attachment, filenameHeader, headerStr, safeParseUser, sanitizeFilename } from "./headers";
 
 describe("headerStr", () => {
   it("returns the value unchanged for a single string", () => {
@@ -91,7 +91,38 @@ describe("sanitizeFilename", () => {
     expect(sanitizeFilename("My Report 2026")).toBe("My Report 2026");
   });
 
-  it("replaces hyphens too (they are inside the forbidden char class)", () => {
-    expect(sanitizeFilename("2026-06-24")).toBe("2026_06_24");
+  it("keeps hyphens", () => {
+    expect(sanitizeFilename("2026-06-24")).toBe("2026-06-24");
+  });
+
+  it("replaces newlines and other control characters", () => {
+    expect(sanitizeFilename("Plan\r\nX-Evil: 1\t")).toBe("Plan_X-Evil_ 1_");
+  });
+
+  it("doesn't cut an emoji in half", () => {
+    expect(sanitizeFilename("x".repeat(119) + "🎓🎓")).toBe("x".repeat(119) + "🎓");
+  });
+});
+
+describe("attachment", () => {
+  it("gives any name in full, and a plain one next to it", () => {
+    const header = attachment("Łódź Їжак 山 🎓.docx");
+    expect(header).toMatch(/^[\x20-\x7e]+$/);
+    expect(header).toContain('filename="_odz _ _ _.docx"');
+    expect(decodeURIComponent(header.split("filename*=UTF-8''")[1]!)).toBe("Łódź Їжак 山 🎓.docx");
+  });
+
+  it("escapes what the encoded form doesn't allow", () => {
+    expect(attachment("Bob's (final)*.pdf")).toContain("filename*=UTF-8''Bob%27s%20%28final%29%2A.pdf");
+  });
+});
+
+describe("filenameHeader", () => {
+  it("reads encoded names, raw UTF-8 and names with a percent sign", () => {
+    expect(filenameHeader(encodeURIComponent("Звіт.docx"))).toBe("Звіт.docx");
+    expect(filenameHeader(Buffer.from("Звіт.docx").toString("latin1"))).toBe("Звіт.docx");
+    expect(filenameHeader("50% done.docx")).toBe("50% done.docx");
+    expect(filenameHeader("report.docx")).toBe("report.docx");
+    expect(filenameHeader(undefined)).toBeUndefined();
   });
 });

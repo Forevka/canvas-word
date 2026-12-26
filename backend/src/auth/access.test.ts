@@ -180,6 +180,15 @@ describe("server-side credentials", () => {
 });
 
 describe("an export", () => {
+  it("can have any title", async () => {
+    const title = 'Łódź "Їжак"\n山 🎓';
+    const { docId: id } = await store.createDocument(serializeDocument(text("x")), { title });
+    for (const format of ["docx", "pdf"]) {
+      const res = await call("GET", `/docs/${id}/export.${format}`, token({ doc: id }));
+      expect(res.status).toBe(200);
+      expect(decodeURIComponent(res.headers.get("content-disposition")!.split("filename*=UTF-8''")[1]!)).toBe(`Łódź _Їжак_山 🎓.${format}`);
+    }
+  });
   it("says what could not be written, by code", async () => {
     const image = { kind: "image", id: "i", revision: 0, src: "", mediaId: "f".repeat(64), widthPx: 10, heightPx: 10, align: "left" } as const;
     const doc = text("x");
