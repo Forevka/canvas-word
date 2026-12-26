@@ -64,15 +64,16 @@ import { parseOoxmlFragment } from "./import/docx/fragment";
 import { mediaUrl, registerMediaBytes } from "./media/store";
 import { importDocx } from "./import/docx/importDocx";
 import { showContextMenu, type ContextMenuHandle, type MenuEntry } from "./ui/contextMenu";
-import { createFeatures, type Feature, type Features } from "./features";
+import { createFeatures, isReference, type Feature, type Features } from "./features";
 import { lazyDialog } from "./ui/lazyDialog";
 import { showSdtInspector, type SdtInspectorData, type SdtInspectorHandle } from "./ui/sdtInspector";
-import { isReference, showFieldConstructor } from "./ui/fieldConstructor";
+import type { FieldConstructorOptions } from "./ui/fieldConstructor";
 import { showInputDialog } from "./ui/inputDialog";
 // Lazy: the equation editor carries the LaTeX toolchain — load it on the
 // context-menu click, not in the core editor chunk (see editorApp.ts).
 const withEquationEditor = lazyDialog(() => import("./ui/equationEditor"));
 // So are other large dialogs that are opened now and then.
+const withFieldConstructor = lazyDialog(() => import("./ui/fieldConstructor"));
 const withReferenceDialogs = lazyDialog(() => import("./ui/referenceDialogs"));
 const withStyleManager = lazyDialog(() => import("./ui/styleManager"));
 const withTableProperties = lazyDialog(() => import("./ui/tableProperties"));
@@ -3283,8 +3284,9 @@ export function createEditor(
   /** Open the field constructor with its result preview rendered by a child
    *  document (the field's result in the document's real font, not plain text). */
   const openFieldConstructor = (
-    config: Pick<Parameters<typeof showFieldConstructor>[0], "initial" | "baseStyle" | "references" | "onApply">,
-  ): void => {
+    config: Pick<FieldConstructorOptions, "initial" | "baseStyle" | "references" | "onApply">,
+  ): void => withFieldConstructor(({ showFieldConstructor }) => {
+    if (destroyed) return;
     const child = createChildDocument({ getStyleContext, makeEditor: makeChildEditor });
     showFieldConstructor({
       surfaces,
@@ -3293,7 +3295,7 @@ export function createEditor(
       renderResult: (host, runs) => child.render(host, { kind: "runs", runs }),
       onClose: () => child.destroy(),
     });
-  };
+  });
   /** Layout-backed PAGEREF page resolver (REF text resolves purely in the command).
    *  Threaded into insert/edit/update so a cross-reference shows a real page. */
   const crossRefResolvers = (): CrossRefResolvers => ({
