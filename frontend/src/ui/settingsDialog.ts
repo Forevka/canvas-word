@@ -29,6 +29,9 @@ const CSS = `
 .cw-set-row{display:flex;flex-direction:column;gap:6px;}
 .cw-set-row-lab{font-size:13px;font-weight:600;color:#3c4043;}
 .cw-set-row-hint{font-size:11.5px;color:#80868b;margin-top:-2px;}
+.cw-set-row.beside{display:grid;grid-template-columns:1fr auto;column-gap:12px;row-gap:2px;}
+.cw-set-row.beside .cw-set-seg{grid-column:2;grid-row:1/span 2;align-self:center;}
+.cw-set-row.beside .cw-set-seg-btn{min-width:44px;padding:4px 10px;}
 .cw-set-seg{display:inline-flex;align-self:flex-start;border:1px solid #d0d4d9;border-radius:8px;overflow:hidden;background:#f6f7f8;}
 .cw-set-seg-btn{border:none;background:transparent;font:inherit;font-size:12.5px;color:#3c4043;cursor:pointer;padding:6px 14px;
   border-right:1px solid #e1e3e6;min-width:88px;}
@@ -59,6 +62,8 @@ export interface SettingsSegmentedRow {
   label: string;
   /** Optional one-line description under the label. */
   hint?: string;
+  /** The choice stands beside the text, for a list of many small ones. */
+  beside?: boolean;
   options: { value: string; label: string }[];
   /** Current value (read to seed + refresh the pressed state). */
   get: () => string;
@@ -90,7 +95,7 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
 /** Build one segmented control; returns its element and a refresh() that re-reads
  *  `row.get()` and repaints the pressed state (so a live change elsewhere reflects). */
 function segmented(row: SettingsSegmentedRow): { wrap: HTMLElement; refresh: () => void } {
-  const wrap = el("div", "cw-set-row");
+  const wrap = el("div", `cw-set-row${row.beside ? " beside" : ""}`);
   wrap.append(el("div", "cw-set-row-lab", row.label));
   if (row.hint) wrap.append(el("div", "cw-set-row-hint", row.hint));
   const seg = el("div", "cw-set-seg");

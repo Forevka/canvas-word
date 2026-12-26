@@ -9,6 +9,16 @@
 . interface AuthTokenRequest
 . interface AuthTokenRequest.create
 . interface AuthTokenRequest.docId
+. interface AutoformatConfig
+. interface AutoformatConfig.dashes?
+. interface AutoformatConfig.fractions?
+. interface AutoformatConfig.headings?
+. interface AutoformatConfig.lines?
+. interface AutoformatConfig.links?
+. interface AutoformatConfig.lists?
+. interface AutoformatConfig.ordinals?
+. interface AutoformatConfig.quotes?
+. interface AutoformatConfig.symbols?
 . interface BadgeDecoration
 . interface BadgeDecoration.at
 . interface BadgeDecoration.color
@@ -129,6 +139,7 @@
 . interface Document.wordGoal?
 . type EditMode
 . interface EditorBehavior
+. interface EditorBehavior.autoformat?
 . interface EditorBehavior.gridSpacingPx?
 . interface EditorBehavior.indentStepPx?
 . interface EditorBehavior.zoomMax?

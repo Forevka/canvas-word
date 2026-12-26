@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { applyOp, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, defaultStylesheet, textOfRuns, type Document, type Paragraph, type Run } from "@cw/shared";
-import { applyHeading, cycleCase, insertLink, setLinkCmd, stepFontSize, steppedFontSize } from "./commands";
+import { applyHeading, cycleCase, insertLink, setLinkCmd, splitParagraph, stepFontSize, steppedFontSize } from "./commands";
 import type { Command } from "./state";
 
 const run = (text: string, fontSizePx = 16): Run => ({ text, style: { ...DEFAULT_CHAR_STYLE, fontSizePx } });
@@ -22,6 +22,20 @@ describe("cycleCase", () => {
   it("takes the word at a caret, and keeps the caret", () => {
     expect(steps("a fine day", 4, 4)).toEqual(["a Fine day", "a FINE day", "a fine day"]);
     expect(cycleCase()({ doc: docOf(run("a fine day")), selection: selection(4, 4) })!.selectionAfter).toEqual(selection(4, 4));
+  });
+});
+
+describe("Enter after a heading", () => {
+  const split = (name: string, offset: number): Document => {
+    const doc = docOf(run("Plan"));
+    const heading = after(doc, 0, 0, applyHeading(1));
+    return after(name === "heading" ? heading : doc, offset, offset, splitParagraph());
+  };
+  const styles = (doc: Document) => doc.blocks.map((b) => [(b as Paragraph).style.namedStyle, (b as Paragraph).runs[0]!.style.bold]);
+  it("goes on with plain text at its end only", () => {
+    expect(styles(split("heading", 4))).toEqual([["Heading1", true], [defaultStylesheet().defaultStyleId, false]]);
+    expect(styles(split("heading", 2))).toEqual([["Heading1", true], ["Heading1", true]]);
+    expect(styles(split("text", 4))[1]).toEqual([undefined, false]);
   });
 });
 

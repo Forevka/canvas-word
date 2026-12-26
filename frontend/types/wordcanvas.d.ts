@@ -184,6 +184,31 @@ export interface EditorBehavior {
   indentStepPx?: number;
   /** Default drawing-grid spacing in px (view.gridSpacingPx still overrides). Default 24. */
   gridSpacingPx?: number;
+  /** What the editor may change while somebody types; each is a step of undo of its own.
+   *  `false` for nothing. The user can choose otherwise in Settings. */
+  autoformat?: AutoformatConfig | false;
+}
+
+/** On unless said otherwise, except `ordinals` and `headings`. */
+export interface AutoformatConfig {
+  /** Straight quotes become curly ones. */
+  quotes?: boolean;
+  /** `--` becomes a dash. */
+  dashes?: boolean;
+  /** `(c)`, `(r)`, `(tm)` and `->` become ©, ®, ™ and →. */
+  symbols?: boolean;
+  /** `1/2`, `1/4` and `3/4` become ½, ¼ and ¾. */
+  fractions?: boolean;
+  /** The letters of `1st` are raised. Default false. */
+  ordinals?: boolean;
+  /** Web and e-mail addresses become links. */
+  links?: boolean;
+  /** `- `, `* ` and `1. ` start a list. */
+  lists?: boolean;
+  /** `# ` to `###### ` make a heading. Default false. */
+  headings?: boolean;
+  /** `---` and Enter draw a line. */
+  lines?: boolean;
 }
 
 // ===== Custom fonts (see WordCanvasOptions.fonts) ===========================

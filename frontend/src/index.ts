@@ -6,7 +6,7 @@ import { describeCaretMove, type CaretPlace } from "./a11y/caret";
 import { createSpelling, type SpellcheckOptions, type Word } from "./spellcheck/spellcheck";
 import { createSurfaceManager, type SurfaceManager } from "./ui/surfaceManager";
 import type { Block, CharStyle, Document, EmphasisMark, ImageBlock, Paragraph, ParaStyle, ShapeBlock, ShapePreset, TableBlock, UnderlineStyle } from "@cw/shared";
-import { BAND_CONTAINERS, defaultStylesheet, isInCell, parseTocInstruction, styleById, styleType } from "@cw/shared";
+import { BAND_CONTAINERS, isInCell, parseTocInstruction } from "@cw/shared";
 import type { DocPosition, DocSelection, UserInfo } from "@cw/shared";
 import { isCollapsed, colorForId, userDisplayName, freshId, DEFAULT_CHAR_STYLE } from "@cw/shared";
 import type { ResolvedBehavior, ResolvedTheme } from "./config";
@@ -55,6 +55,7 @@ import { parsePasted, type Pasted } from "./input/pasteHtml";
 import { storeImage, storePasted } from "./input/pasteImages";
 import { insertPasted, pastedImages, plainLines, plainTable } from "./editor/paste";
 import { linkOf } from "./editor/links";
+import { autoformat, isOnByDefault, type AutoformatRule } from "./editor/autoformat";
 import { parseOoxmlFragment } from "./import/docx/fragment";
 import { mediaUrl, registerMediaBytes } from "./media/store";
 import { importDocx } from "./import/docx/importDocx";
@@ -116,7 +117,6 @@ import {
   setCellsShadingCmd,
   removeContentControl,
   wrapImageInContentControl,
-  replaceBackAndInsert,
   replaceSdtContent,
   replaceSdtBlockSpan,
   replaceSdtCellContent,
@@ -155,7 +155,6 @@ import {
   setTableColFractionsCmd,
   setTableWidthModeCmd,
   splitParagraph,
-  applyNamedStyle,
   toggleCharStyle,
   toggleList,
   toggleSdtCheckbox,
@@ -595,6 +594,8 @@ export interface EditorOptions {
   onFocusToolbar?: () => void;
   /** Fires when the mode changes (picker / setMode). */
   onModeChanged?: (mode: EditMode) => void;
+  /** Whether the editor may do this by itself while somebody types; asked every time. */
+  autoformat?: (rule: AutoformatRule) => boolean;
   /** Something that the user should know, such as a picture that could not be pasted. */
   onNotice?: (message: string) => void;
   /** Resolve a custom field's content from the host (e.g. its backend). Invoked by
@@ -2374,7 +2375,9 @@ export function createEditor(
 
   // ---- AutoCorrect (typographic) -------------------------------------------
 
-  const autoCorrect = { quotes: true, dashes: true, symbols: true };
+  const isAutoformatOn = options.autoformat ?? isOnByDefault;
+  // These change the paragraph, which a control in it can't.
+  const STRUCTURAL: ReadonlySet<AutoformatRule> = new Set(["lists", "headings", "lines"]);
 
   // ---- Content controls (SDT): popups, typing rules ------------------------
 
@@ -2410,58 +2413,9 @@ export function createEditor(
         return;
       }
     }
-    if (data.length === 1 && selection && isCollapsed(selection)) {
-      const block = blockById(doc, selection.focus.blockId);
-      const prev = block ? textOfRuns(block.runs).slice(0, selection.focus.offset) : "";
-      if (autoCorrect.quotes && (data === '"' || data === "'")) {
-        const before = prev.slice(-1);
-        const open = before === "" || /[\s([{‘“—-]/.test(before);
-        dispatch(insertText(data === '"' ? (open ? "“" : "”") : open ? "‘" : "’"));
-        return;
-      }
-      if (autoCorrect.dashes && data === "-" && prev.endsWith("-") && !prev.endsWith("--")) {
-        dispatch(replaceBackAndInsert(1, "—")); // -- → em dash
-        return;
-      }
-      if (autoCorrect.symbols && data === ")") {
-        if (/\(c$/i.test(prev)) return dispatch(replaceBackAndInsert(2, "©"));
-        if (/\(r$/i.test(prev)) return dispatch(replaceBackAndInsert(2, "®"));
-        if (/\(tm$/i.test(prev)) return dispatch(replaceBackAndInsert(3, "™"));
-      }
-    }
-    // Markdown-style input rules on a space at the paragraph start (S4): a prefix
-    // that IS the whole text before the caret converts the block — "#"/"##"/"###…"
-    // → Heading 1..6, "-"/"*" → bullet list, "1."/"1)" → numbered list. The prefix
-    // is deleted and the space is swallowed. Heading rules only fire when that
-    // heading style exists, so nothing is stripped without a conversion.
-    if (data === " " && !sdt && selection && isCollapsed(selection)) {
-      const block = blockById(doc, selection.focus.blockId);
-      if (block && block.kind === "paragraph") {
-        const prev = textOfRuns(block.runs).slice(0, selection.focus.offset);
-        const sheet = doc.stylesheet ?? defaultStylesheet();
-        const h = /^(#{1,6})$/.exec(prev);
-        // styleById spans every style type, so a document defining a CHARACTER
-        // style named Heading1 would otherwise have "# " strip the prefix and
-        // apply it as a paragraph style.
-        const headingStyle = h ? styleById(sheet, `Heading${h[1]!.length}`) : undefined;
-        if (h && headingStyle && styleType(headingStyle) === "paragraph") {
-          dispatch(replaceBackAndInsert(prev.length, ""));
-          dispatch(applyNamedStyle(`Heading${h[1]!.length}`));
-          return;
-        }
-        if (prev === "-" || prev === "*") {
-          dispatch(replaceBackAndInsert(prev.length, ""));
-          dispatch(toggleList("bullet"));
-          return;
-        }
-        if (/^\d+[.)]$/.test(prev)) {
-          dispatch(replaceBackAndInsert(prev.length, ""));
-          dispatch(toggleList("decimal"));
-          return;
-        }
-      }
-    }
+    const typing = data.length === 1 && selection && isCollapsed(selection);
     dispatch(insertText(data));
+    if (typing && selection) dispatch(autoformat(data, selection.focus, (rule) => isAutoformatOn(rule) && (!sdt || !STRUCTURAL.has(rule))));
   };
 
   // ---- Format painter --------------------------------------------------------
@@ -2722,7 +2676,9 @@ export function createEditor(
       // stays inside the control — see splitParagraph / the splitParagraph op.
       const focus = selection?.focus;
       if (focus && inlineSdtAtPosition(doc, focus)) return;
+      const at = selection && isCollapsed(selection) ? selection.focus : null;
       dispatch(splitParagraph());
+      if (at) dispatch(autoformat("\n", at, isAutoformatOn));
     },
     onPaste: (clip) => pasteClip(clip),
     onCompositionStart,

@@ -30,6 +30,7 @@ import { showInputDialog } from "./ui/inputDialog";
 import { showSettingsDialog, type SettingsGroup } from "./ui/settingsDialog";
 import { linkFromField } from "./editor/links";
 import { readPref, writePref } from "./ui/prefs";
+import { isOnByDefault, type AutoformatRule } from "./editor/autoformat";
 import { showCommandPalette, type PaletteCommand } from "./ui/commandPalette";
 import { showShortcutsCheatsheet } from "./ui/shortcutsCheatsheet";
 import { createImageContextToolbar } from "./ui/imageContextToolbar";
@@ -140,7 +141,7 @@ import {
   pageSetupAt,
 } from "./editor/commands";
 import { defaultStylesheet, styleById, styleType } from "@cw/shared";
-import { bulletListDefinition, numberListDefinition, paragraphsOf, textOfRuns } from "@cw/shared";
+import { bulletListDefinition, defaultListDefinition, numberListDefinition, paragraphsOf, textOfRuns } from "@cw/shared";
 import { containerListOf, locateParagraph } from "@cw/shared";
 import type { RowProps, TableBlock, TableCell } from "@cw/shared";
 import { ICONS } from "./ui/icons";
@@ -569,6 +570,14 @@ let focusToolbar: () => void = () => {};
 // start with what was set last.
 const fromHost = { knownUsers: runtime.knownUsers ?? [], spellcheck: runtime.spellcheck ?? null };
 const hostOpts = () => ({ knownUsers: fromHost.knownUsers, ...(fromHost.spellcheck ? { spellcheck: fromHost.spellcheck } : {}) });
+// The host says what is on; what the user chose in Settings counts more.
+const autoformatPref = (rule: AutoformatRule): string => `cw:pref:autoformat.${rule}`;
+const isAutoformatOn = (rule: AutoformatRule): boolean => {
+  const chosen = config.settings.enabled ? readPref(autoformatPref(rule), ["on", "off"]) : null;
+  if (chosen) return chosen === "on";
+  const { autoformat } = config.behavior;
+  return autoformat !== false && (autoformat[rule] ?? isOnByDefault(rule));
+};
 const editorOpts = {
   surfaces,
   engine,
@@ -576,6 +585,7 @@ const editorOpts = {
   readonly,
   theme: config.theme,
   behavior: config.behavior,
+  autoformat: isAutoformatOn,
   isHostShortcut: (ev: KeyboardEvent) => hostShortcuts.bindings.some((b) => chordMatches(b.chord, ev, isMac)),
   ...(!readonly && (runtime.view?.toolbar ?? true) ? { onFocusToolbar: () => focusToolbar() } : {}),
   // Right-click "Size & Position…" on a selected shape routes here (B2).
@@ -2112,12 +2122,40 @@ if (toolbar) {
       });
     }
     if (appearance.length > 0) groups.push({ title: "Appearance", rows: appearance });
+    if (!readonly) {
+      const row = (rule: AutoformatRule, label: string, hint: string): SettingsGroup["rows"][number] => ({
+        id: `autoformat.${rule}`,
+        label,
+        hint,
+        beside: true,
+        options: [
+          { value: "on", label: "On" },
+          { value: "off", label: "Off" },
+        ],
+        get: () => (isAutoformatOn(rule) ? "on" : "off"),
+        set: (v) => writePref(autoformatPref(rule), v),
+      });
+      groups.push({
+        title: "While you type",
+        rows: [
+          row("quotes", "Curly quotes", "\"Straight\" quotes become “curly” ones."),
+          row("dashes", "Dashes", "Two hyphens become a dash (—)."),
+          row("symbols", "Symbols", "(c), (r), (tm) and -> become ©, ®, ™ and →."),
+          row("fractions", "Fractions", "1/2, 1/4 and 3/4 become ½, ¼ and ¾."),
+          row("ordinals", "Ordinals", "The letters of 1st, 2nd and 3rd are raised."),
+          row("links", "Links", "Web and e-mail addresses become links."),
+          row("lists", "Lists", "A line that starts with a hyphen, a star or 1. becomes a list."),
+          row("headings", "Headings", "A line that starts with # or ## becomes a heading."),
+          row("lines", "Lines", "Three hyphens and Enter draw a line across the page."),
+        ],
+      });
+    }
     showSettingsDialog({ surfaces, groups });
   };
   // Every row is individually gated, so "enabled" alone can still leave nothing to
   // show — with the Theme row held back by THEME_UI_READY, `settings.chrome: false`
   // empties the dialog. Don't offer a button that opens a blank surface.
-  if (config.settings.enabled && (themeUiOffered || config.settings.chrome)) {
+  if (config.settings.enabled && (themeUiOffered || config.settings.chrome || !readonly)) {
     group(fileTab, "Settings");
     // Title is plain "Settings" so the command palette (which harvests the ribbon by
     // button title) lists it as exactly "Settings" — the required reach under the
@@ -2273,14 +2311,14 @@ if (toolbar) {
   const paraRow = groupRows(home, "Paragraph");
   paraRow();
   listSplit(ICONS.bullets, "Bulleted list", () => toggleList("bullet"), (f) => f.listKind === "bullet", [
-    { label: "•   Filled circle", cmd: () => toggleList("bullet") },
+    { label: "•   Filled circle", cmd: () => applyListStyleCmd(defaultListDefinition("bullet")) },
     { label: "◦   Hollow circle", cmd: () => applyListStyleCmd(bulletListDefinition("bullets-circle", "◦")) },
     { label: "▪   Filled square", cmd: () => applyListStyleCmd(bulletListDefinition("bullets-square", "▪")) },
     { label: "–   Dash", cmd: () => applyListStyleCmd(bulletListDefinition("bullets-dash", "–")) },
     { label: "➤   Arrow", cmd: () => applyListStyleCmd(bulletListDefinition("bullets-arrow", "➤")) },
   ]);
   listSplit(ICONS.numbering, "Numbered list (Tab/Shift+Tab change level)", () => toggleList("decimal"), (f) => f.listKind === "number", [
-    { label: "1.   Decimal", cmd: () => toggleList("decimal") },
+    { label: "1.   Decimal", cmd: () => applyListStyleCmd(defaultListDefinition("decimal")) },
     { label: "1)   Decimal, parenthesis", cmd: () => applyListStyleCmd(numberListDefinition("numbers-paren", "decimal", ")")) },
     { label: "a.   Lower letter", cmd: () => applyListStyleCmd(numberListDefinition("numbers-lalpha", "lowerLetter", ".")) },
     { label: "A.   Upper letter", cmd: () => applyListStyleCmd(numberListDefinition("numbers-ualpha", "upperLetter", ".")) },

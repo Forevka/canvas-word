@@ -371,6 +371,16 @@ export function deleteForward(): Command {
   };
 }
 
+/** Enter at the end of a heading or title goes on with plain text. */
+function textAfterHeading(state: EditorState, block: Paragraph, offset: number): { para: ParaStyle; char: CharStyle } | null {
+  const sheet = sheetOf(state);
+  const style = block.style.namedStyle ? styleById(sheet, block.style.namedStyle) : undefined;
+  const length = textOfRuns(block.runs).length;
+  if (!style || length === 0 || offset < length || !/^(heading ?\d|title|subtitle)$/i.test(style.name) || block.style.list) return null;
+  const { char, para } = resolveStyle(sheet, sheet.defaultStyleId);
+  return { para: { ...DEFAULT_PARA_STYLE, ...para, namedStyle: sheet.defaultStyleId }, char: { ...DEFAULT_CHAR_STYLE, ...char } };
+}
+
 export function splitParagraph(): Command {
   return (state) => {
     const base = withSelectionDeleted(state);
@@ -393,12 +403,15 @@ export function splitParagraph(): Command {
     // block-level SDT keeps the new paragraph in the control (carry its sdtPath).
     const splitBlock = blockById(state.doc, base.at.blockId);
     const newBlockId = freshBlockId();
+    const text = base.ops.length === 0 && splitBlock ? textAfterHeading(state, splitBlock, base.at.offset) : null;
     base.ops.push({
       type: "splitParagraph",
       at: base.at,
       newBlockId,
+      ...(text ? { newStyle: text.para } : {}),
       ...(splitBlock?.sdtPath?.length ? { newSdtPath: splitBlock.sdtPath } : {}),
     });
+    if (text) base.ops.push({ type: "setRuns", blockId: newBlockId, runs: [{ text: "", style: text.char }] });
     return tr(base.ops, caret(newBlockId, 0), "command");
   };
 }
@@ -432,13 +445,13 @@ function selectedTopLevelParagraphs(state: EditorState): Paragraph[] {
 
 /** Toggle the covered paragraphs into (or out of) the list `listId`, materializing
  *  its definition on first use. Shared by the bullet / numbered / multilevel buttons. */
-function toggleListById(listId: string, makeDef: () => ListDefinition): Command {
+function toggleListById(listId: string, makeDef: () => ListDefinition, isIn = (p: Paragraph, _doc: EditorState["doc"]): boolean => p.style.list?.listId === listId): Command {
   return (state) => {
     const sel = state.selection;
     if (!sel) return null;
     const paragraphs = selectedTopLevelParagraphs(state);
     if (paragraphs.length === 0) return null;
-    const allIn = paragraphs.every((p) => p.style.list?.listId === listId);
+    const allIn = paragraphs.every((p) => isIn(p, state.doc));
     const ops: Op[] = [];
     if (!allIn && !state.doc.lists?.[listId]) {
       ops.push({ type: "setListDefinition", listId, def: makeDef() });
@@ -458,7 +471,12 @@ function toggleListById(listId: string, makeDef: () => ListDefinition): Command 
 
 export function toggleList(kind: "bullet" | "decimal"): Command {
   const listId = kind === "bullet" ? DEFAULT_BULLET_LIST_ID : DEFAULT_NUMBER_LIST_ID;
-  return toggleListById(listId, () => defaultListDefinition(kind));
+  // Any list of that kind is one to turn off, such as one that starts at another number.
+  return toggleListById(listId, () => defaultListDefinition(kind), (p, doc) => {
+    const { list } = p.style;
+    const format = list && doc.lists?.[list.listId]?.levels[list.level]?.format;
+    return format ? (format === "bullet") === (kind === "bullet") : list?.listId === listId;
+  });
 }
 
 /** Apply a SPECIFIC list style (bullet glyph / number format) from the list
@@ -3581,24 +3599,6 @@ export function setLinkCmd(url: string | null): Command {
 /** Put linked text at the caret, or in place of the selection. */
 export function insertLink(text: string, url: string): Command {
   return (state) => insertText(text, "command")({ ...state, pendingStyle: { ...state.pendingStyle, link: url } });
-}
-
-/** AutoCorrect helper: replace N chars before the collapsed caret + insert. */
-export function replaceBackAndInsert(deleteCount: number, text: string): Command {
-  return (state) => {
-    const sel = state.selection;
-    if (!sel || !isCollapsed(sel) || sel.focus.offset < deleteCount) return null;
-    const { blockId, offset } = sel.focus;
-    const at = offset - deleteCount;
-    return tr(
-      [
-        { type: "deleteRange", blockId, start: at, end: offset },
-        { type: "insertText", at: { blockId, offset: at }, text },
-      ],
-      caret(blockId, at + text.length),
-      "typing", // coalesces with the keystroke that triggered it
-    );
-  };
 }
 
 /** Paragraph-property patch (line spacing, indents...) over covered paragraphs. */

@@ -22,14 +22,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   step of undo. Cells of a spreadsheet go into the cells of a table, an address over selected text makes it a link, and
   Ctrl+Shift+V or the context menu paste without formatting. Pictures can be pasted and dropped; one that the clipboard only
   has the address of is left out, with a notice, because the editor makes no request to other sites.
+- **While you type**: `->`, fractions, addresses that become links, and `---` with Enter for a line, next to the quotes, dashes, signs
+  and lists there were. Each change is a step of undo of its own, which gives back what was typed, and has a switch in
+  Settings; `behavior.autoformat` sets what is on at first. `3)` starts a list at 3. Raised ordinals (1st) are off.
 
 ### Changed
+- `# ` at the start of a line no longer makes a heading unless it is turned on in Settings or `behavior.autoformat`.
+- Enter at the end of a heading or title goes on with normal text.
 - The **command palette** opens with Ctrl+Shift+P or Alt+Q: Ctrl+K is for links now.
 - The collaboration protocol is version 2, for the operation `setWordGoal`. Update the server before the editor.
 - The toolbar has a **References** tab (table of contents and notes, which were under Insert) and a **Review** tab.
 
 ### Fixed
 - Copying more than a paragraph lost tables, pictures, lists and headings. Dropping a file on the page made the browser leave it.
+- The list buttons turn off a list with a numbering or bullet of its own, instead of giving it the default one.
 - Enter in the link dialog replaced the selected text with a new paragraph instead of making the link. A bare domain gets
   `https://`, and a caret in a link changes or removes the whole of it.
 - Exporting from the server works whatever letters the title has: it failed for titles with letters outside Latin-1, an
