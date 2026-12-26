@@ -6,6 +6,7 @@
 // stay balanced and only a placeholder box is drawn.
 import { describe, expect, it } from "vitest";
 import type { PlacedBlock } from "../../layout/layoutTree";
+import { pngHeader } from "../../import/docx/fixture";
 import { paintBlock, type PaintCtx } from "./paintBlock";
 
 /** A minimal pdfkit stand-in that records the graphics ops we care about and throws
@@ -69,5 +70,20 @@ describe("PDF image crop — clip never leaks on a decode error", () => {
     expect(ops.indexOf("restore")).toBeGreaterThan(ops.indexOf("image"));
     // A placeholder box is still drawn (rect + fill) after the clip is restored.
     expect(ops).toContain("fill");
+  });
+});
+
+describe("PDF image with too many pixels", () => {
+  it("is a frame and a warning, and isn't decoded", () => {
+    const drawn = (bytes: Uint8Array): string[] => {
+      const { doc, ops } = makeRecordingDoc();
+      const ctx: PaintCtx = { doc, font: () => "Arimo-Regular.ttf", image: () => bytes, warn: (code) => ops.push(code) };
+      paintBlock(ctx, croppedImageBlock());
+      return ops.filter((op) => op === "image" || op.startsWith("image-"));
+    };
+    expect(drawn(pngHeader(60_000, 60_000))).toEqual(["image-format-unsupported"]);
+    expect(drawn(pngHeader(16_000, 12_000))).toEqual(["image", "image-format-unsupported"]);
+    // With transparency pdfkit takes it apart, which needs twice as much.
+    expect(drawn(pngHeader(16_000, 12_000, 6))).toEqual(["image-format-unsupported"]);
   });
 });

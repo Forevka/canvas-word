@@ -7,6 +7,8 @@ import type { BandContainer, Block, Document, FieldDef, SectionPatch, SectionPro
 import { foldRegistries, reconcileSource } from "../model/merge";
 import { freshId } from "../ids";
 import { buildInstruction } from "../fieldEval";
+import { displayDocument } from "../display";
+import { mapDocument } from "./fill";
 import { isDerivedField } from "../references";
 
 /** `letters` are made of one document by fillDocument. */
@@ -26,7 +28,8 @@ export function combineLetters(letters: Iterable<Document>): Document | undefine
     return props;
   };
 
-  for (const letter of letters) {
+  for (const each of letters) {
+    const letter = withCitationsAsText(each);
     common ??= letter.section;
     simple &&= !letter.blocks.some((b) => b.kind === "paragraph" && b.style.sectionBreak);
     for (const key of BAND_CONTAINERS) if (letter.section[key] !== common[key]) personal.add(key);
@@ -63,6 +66,19 @@ export function combineLetters(letters: Iterable<Document>): Document | undefine
   for (const { props, keys } of inherited) for (const key of keys) if (!personal.has(key)) delete props[key];
   if (simple) for (const props of [section, ...inherited.map((i) => i.props)]) for (const key of BAND_CONTAINERS) if (props[key]) props[key] = countOwnPages(props[key]);
   return { ...all, blocks, section };
+}
+
+/** Each letter numbers and lists its own sources. Nothing says so of a part of a document, here
+ *  or in Word, so in all of them together that is text. */
+function withCitationsAsText(letter: Document): Document {
+  const cites = (id: string | undefined): boolean => id !== undefined && letter.fields?.[id]?.spec?.type === "CITATION";
+  const { doc, entries } = displayDocument(letter);
+  if (entries.size === 0 && !Object.keys(letter.fields ?? {}).some(cites)) return letter;
+  const out = mapDocument(doc, (p) => (p.runs.some((r) => cites(r.style.fieldId))
+    ? { ...p, runs: p.runs.map((r) => (cites(r.style.fieldId) ? { ...r, style: { ...r.style, fieldId: undefined } } : r)) }
+    : p));
+  out.fields = Object.fromEntries(Object.entries(letter.fields ?? {}).filter(([id]) => !cites(id)));
+  return out;
 }
 
 /** The captions of a letter count from 1, not on from those of the letter before. */

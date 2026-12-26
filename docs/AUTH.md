@@ -123,7 +123,8 @@ public link that is often too much. Two claims leave it out:
   editor was given. Edits still arrive live, so what is removed while somebody has the
   document open, they have seen. The editor hides the version history, the activity and
   "Compare with an earlier version". Notes, fields and content controls of removed text are
-  left out of the document as well.
+  left out of the document as well. So are sources that only removed citations cite, unless
+  the bibliography lists all sources.
 - **`comments: false`** leaves comments out of the document, its exports and what arrives
   live. Suggestions stay, including the text they would delete, since the document can't be
   read without them. To keep those back too, give out an export instead.

@@ -5,9 +5,9 @@
 // Built as plain model data (the same Document the editor/exporter/collab consume).
 
 import type {
-  BookmarkRange, CellBorder, CellMargin, CharStyle, Document, EquationBlock, FieldDef, FieldSpec, ImageBlock, ParaStyle, Paragraph, RowProps, Run, SdtProps, ShapeBlock, ShapeFill, ShapePath, ShapePreset, ShapeStroke, TableBlock, TableCell,
+  Block, BookmarkRange, CellBorder, CellMargin, CharStyle, CitationItem, Document, EquationBlock, FieldDef, FieldSpec, ImageBlock, ParaStyle, Paragraph, RowProps, Run, SdtProps, ShapeBlock, ShapeFill, ShapePath, ShapePreset, ShapeStroke, Source, TableBlock, TableCell,
 } from "@cw/shared";
-import { buildInstruction, buildTocParagraphs, captionNumberSpec, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, defaultStylesheet, evaluateIf, formatFieldDate, numberedEquation, withCaptionStyle } from "@cw/shared";
+import { BIBLIOGRAPHY_BLOCK, buildInstruction, buildTocParagraphs, captionNumberSpec, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, defaultStylesheet, evaluateIf, formatFieldDate, numberedEquation, withCaptionStyle } from "@cw/shared";
 import { defaultListDefinition, DEFAULT_BULLET_LIST_ID, DEFAULT_NUMBER_LIST_ID } from "@cw/shared";
 import { parseMathml } from "../mathml/parse";
 
@@ -33,6 +33,14 @@ const fieldRun = (spec: FieldSpec, text: string, patch: Partial<CharStyle> = {})
   const fid = `fld${fldN++}`;
   fields[fid] = { id: fid, instruction: buildInstruction(spec), name: spec.type, kind: "builtin", spec };
   return { text, style: { ...BODY, ...patch, fieldId: fid } };
+};
+const citation = (...items: CitationItem[]): Run => fieldRun({ type: "CITATION", items }, "(citation)");
+const sources: Record<string, Source> = {
+  Marsh2021: {
+    tag: "Marsh2021", type: "article", title: "How long documents get written", author: [{ family: "Marsh", given: "Elena" }, { family: "Oduya", given: "Tobias" }],
+    containerTitle: "Journal of Invented Studies", year: "2021", volume: "14", issue: "2", pages: "101–118",
+  },
+  Halloran2018: { tag: "Halloran2018", type: "book", title: "The patient page: Writing for people who read", author: [{ family: "Halloran", given: "Ruth" }], publisher: "Harbour Press", year: "2018" },
 };
 const pageField = (): Run => fieldRun({ type: "PAGE" }, "{page}");
 const dateField = (fmt: string): Run => fieldRun({ type: "DATE", format: fmt }, formatFieldDate(new Date(), fmt));
@@ -483,7 +491,7 @@ export function sampleDoc(): Document {
 
   const richHeading = heading("Rich text, lists & images", 1);
 
-  const bodyBlocks: (Paragraph | TableBlock | ImageBlock | EquationBlock | ShapeBlock)[] = [
+  const bodyBlocks: Block[] = [
     fieldsHeading,
     fieldsPara,
     para([
@@ -863,6 +871,19 @@ export function sampleDoc(): Document {
     ], { spaceBeforePx: 6 }),
     ...captionsDemo(),
     // --- Fixed line spacing (w:lineRule exact/atLeast) -------------------------
+    // --- Sources, citations and the list of sources (CITATION, BIBLIOGRAPHY) ----
+    heading("Sources & citations", 1),
+    para([
+      run("Sources live in the document (References ▸ Sources), and are cited in the text "),
+      citation({ tag: "Marsh2021", locator: "104" }),
+      run(", several at once if need be "),
+      citation({ tag: "Halloran2018" }, { tag: "Marsh2021" }),
+      run(". Where the sentence names them, as in Halloran "),
+      citation({ tag: "Halloran2018", suppressAuthor: true }),
+      run(", the citation leaves the author out. Another citation style rewrites all of them, and the list below follows by itself."),
+    ], { spaceAfterPx: 8 }),
+    heading("References", 2),
+    { kind: "custom", id: id(), revision: 0, customType: BIBLIOGRAPHY_BLOCK, data: {} },
     heading("Fixed line spacing", 1),
     para([
       run("Line spacing is usually a "),
@@ -951,6 +972,8 @@ export function sampleDoc(): Document {
     },
     blocks,
     fields,
+    sources,
+    citationSettings: { style: "apa" },
     sdts,
     footnotes,
     endnotes,

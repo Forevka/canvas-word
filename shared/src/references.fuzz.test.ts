@@ -2,7 +2,7 @@
 // it is, the document can be read, and that takes no longer than its size allows.
 import { describe, expect, it } from "vitest";
 import {
-  buildTocParagraphs, captionLabels, captionsOf, getListItems, listMarkers, makeDefaultStylesheet, markerText, parseFieldInstruction, parseFieldSpec,
+  buildTocParagraphs, captionLabels, captionsOf, displayDocument, getListItems, listMarkers, makeDefaultStylesheet, markerText, paragraphsOf, parseFieldInstruction, parseFieldSpec,
   referenceTargets, resolveReferences, textOfRuns, withPageNumbers, type Block, type Document, type FieldSpec, type ListDefinition, type Paragraph, type Run,
 } from "./index";
 import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "./model/defaults";
@@ -136,6 +136,33 @@ describe("the work for a document", () => {
     const blocks = [para("c", [["f", "1"], "x".repeat(100_000)]), ...ids.map((id) => para(`e-${id}`, ["?"], { tocEntry: { targetId: "c", level: 1, tocId: "t" } }))];
     const d = document(blocks, { f: { type: "SEQ", label: "Figure" } }, { tocs: { t: { instruction: ' TOC \\c "Figure" ' } } });
     within(limit, () => readAll(d));
+  });
+});
+
+describe("citations and lists of sources", () => {
+  const long = { tag: "A", type: "book", title: "T", year: "2020" };
+  const shownIn = (doc: Document): number => paragraphsOf(displayDocument(doc).doc).reduce((n, p) => n + textOfRuns(p.runs).length, 0);
+  const citing = (times: number, more: object = {}): Document =>
+    document(Array.from({ length: times }, (_, i) => para(`p${i}`, [["f", "?"]])), { f: { type: "CITATION", items: [{ tag: "A", prefix: "x".repeat(4000) }] } }, { sources: { A: long }, ...more });
+
+  it("show no more than the document allows, however often one is there", () => {
+    within(3000, () => {
+      const [some, more] = [shownIn(citing(2000)), shownIn(citing(4000))];
+      expect(some).toBeLessThan(250_000);
+      expect(more - some).toBeLessThan(50_000);
+      expect(line(citing(4000), 0)).toContain("xxxx");
+      expect(line(citing(4000), 3999)).toBe("?");
+    });
+  });
+  it("write out the sources once, and again while there is room", () => {
+    const sources = Object.fromEntries(Array.from({ length: 1000 }, (_, i) => [`t${i}`, { ...long, tag: `t${i}`, title: `Title ${i} ${"y".repeat(100)}` }]));
+    const lists = (n: number): Block[] => Array.from({ length: n }, (_, i): Block => ({ kind: "custom", id: `l${i}`, revision: 0, customType: "wordcanvas:bibliography", data: { all: true } }));
+    within(3000, () => {
+      const one = shownIn(document(lists(1), {}, { sources }));
+      expect(one).toBeGreaterThan(100_000);
+      expect(shownIn(document(lists(2), {}, { sources }))).toBe(2 * one);
+      expect(shownIn(document(lists(2000), {}, { sources }))).toBeLessThan(one + 200_000 + 2000 * 50);
+    });
   });
 });
 

@@ -146,7 +146,7 @@ function buildIndex(
       }
       return;
     }
-    if (block.image) return; // images carry no lines
+    if (block.image || block.derived) return; // images carry no lines, and derived ones no caret
     if (!blockOrder.has(block.blockId)) blockOrder.set(block.blockId, blockOrder.size);
     let list = byBlock.get(block.blockId);
     if (!list) {
@@ -939,10 +939,12 @@ export function hitTestCustom(tree: LayoutTree, pageIndex: number, x: number, y:
   let hit: ObjectHit | null = null;
   const scan = (blocks: PlacedBlock[]): void => {
     for (const block of blocks) {
-      if (block.custom) {
-        const { width, height } = block.custom;
-        if (x >= block.x && x <= block.x + width && y >= block.y && y <= block.y + height) {
-          hit = { blockId: block.blockId, rect: { pageIndex, x: block.x, y: block.y, width, height } };
+      const box = block.custom ?? block.derived;
+      if (box) {
+        const { width, height } = box;
+        const left = block.derived?.x ?? block.x;
+        if (x >= left && x <= left + width && y >= block.y && y <= block.y + height) {
+          hit = { blockId: block.blockId, rect: { pageIndex, x: left, y: block.y, width, height } };
         }
       }
       if (block.table) for (const row of block.table.rows) for (const cell of row.cells) scan(cell.blocks);
@@ -1038,6 +1040,13 @@ export function objectRect(tree: LayoutTree, blockId: string): Rect | null {
           rect = { pageIndex: page.index, x: block.x, y: block.y, width: block.custom.width, height: block.custom.height };
           return;
         }
+        if (block.derived && block.blockId === blockId) {
+          const x = Math.min(rect?.x ?? Infinity, block.derived.x);
+          const y = Math.min(rect?.y ?? Infinity, block.y);
+          const right = Math.max(rect ? rect.x + rect.width : 0, block.derived.x + block.derived.width);
+          const bottom = Math.max(rect ? rect.y + rect.height : 0, block.y + block.derived.height);
+          rect = { pageIndex: page.index, x, y, width: right - x, height: bottom - y };
+        }
         if (block.table) for (const row of block.table.rows) for (const cell of row.cells) scan(cell.blocks);
       }
     };
@@ -1078,7 +1087,7 @@ export function listSelectableObjects(tree: LayoutTree): string[] {
   };
   const scan = (blocks: PlacedBlock[]): void => {
     for (const block of blocks) {
-      if (block.image || block.shape || block.equation || block.custom) push(block.blockId);
+      if (block.image || block.shape || block.equation || block.custom || block.derived) push(block.blockId);
       if (block.table) for (const row of block.table.rows) for (const cell of row.cells) scan(cell.blocks);
     }
   };

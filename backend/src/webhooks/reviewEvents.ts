@@ -1,7 +1,7 @@
 // What an op on comments or suggestions means to people. The op alone doesn't tell: undoing
 // a deletion adds a comment again, and two people can resolve the same thread. So it is
 // looked at together with everything that came before it.
-import { applyReviewOp, emptyReview, WEBHOOK_EVENT, type Comment, type ReviewLayer, type Suggestion, type UserInfo, type WebhookEvent } from "@cw/shared";
+import { applyReviewOps, emptyReview, WEBHOOK_EVENT, type Comment, type ReviewLayer, type Suggestion, type UserInfo, type WebhookEvent } from "@cw/shared";
 import type { ReviewBatch, StoredReviewOp } from "../store/ChangeStore";
 
 export interface CommentEvent {
@@ -19,10 +19,10 @@ export interface CommentEvent {
 export function commentEvent(first: ReviewLayer | undefined, log: readonly StoredReviewOp[], id: string): CommentEvent | null {
   const at = log.findIndex((e) => e.id === id);
   if (at < 0) return null;
-  let layer = first ?? emptyReview("");
-  const known = new Set(layer.threads.flatMap((t) => t.comments.map((c) => c.id)));
-  for (const { op } of log.slice(0, at)) {
-    layer = applyReviewOp(layer, op).layer;
+  const before = log.slice(0, at);
+  const layer = applyReviewOps(first ?? emptyReview(""), before.map((e) => e.op));
+  const known = new Set((first?.threads ?? []).flatMap((t) => t.comments.map((c) => c.id)));
+  for (const { op } of before) {
     if (op.type === "addComment") known.add(op.c.id);
     else if (op.type === "addThread") for (const c of op.t.comments) known.add(c.id);
   }

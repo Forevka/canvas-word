@@ -4,7 +4,7 @@ import { WEBHOOK_EVENT, type ReviewOpEnvelope } from "@cw/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ExportLinks } from "../auth/exportLink";
 import { MemoryChangeStore } from "../store/memoryStore";
-import { WebhookDispatcher } from "./dispatcher";
+import { WebhookDispatcher, type MayDeliver } from "./dispatcher";
 
 const START = new Date("2026-03-02T10:00:00Z").getTime();
 const S = 1000;
@@ -35,21 +35,21 @@ const setup = async (answer: (call: Call, nth: number) => Answer = () => 200) =>
       void a.then(resolve);
     });
   }) as typeof fetch;
-  const serve = (): WebhookDispatcher => {
-    const d = new WebhookDispatcher(store, new ExportLinks("l".repeat(32), "http://cw.example"), send, { report: (_, e) => void errors.push(e) });
+  const serve = (mayDeliver?: MayDeliver): WebhookDispatcher => {
+    const d = new WebhookDispatcher(store, new ExportLinks("l".repeat(32), "http://cw.example"), send, { report: (_, e) => void errors.push(e), ...(mayDeliver ? { mayDeliver } : {}) });
     dispatchers.push(d);
     return d;
   };
-  const hook = (host = "a.example") => store.createWebhook({ url: `https://${host}/`, secret: "s", events: [WEBHOOK_EVENT.CommentCreated] });
+  const hook = (host = "a.example", namespace = "default") => store.scoped(namespace).createWebhook({ url: `https://${host}/`, secret: "s", events: [WEBHOOK_EVENT.CommentCreated] });
   /** Somebody comments; resolves once the first try is over. */
-  const comment = async (d: WebhookDispatcher, n = 1): Promise<void> => {
+  const comment = async (d: WebhookDispatcher, n = 1, id = docId, namespace = "default"): Promise<void> => {
     const at = { blockId: "p", offset: 0 };
     const author = { id: "bea", firstName: "Bea", lastName: "" };
     const env: ReviewOpEnvelope = { id: `r${n}`, author, dependsOnSeq: 0, op: { type: "addThread", t: { id: `t${n}`, status: "open", anchor: { start: at, end: at }, comments: [{ id: `c${n}`, author, body: [], createdAt: 1 }] } } };
-    await store.appendReviewOp(docId, env);
-    await d.onReviewOp(docId, "default", env);
+    await store.scoped(namespace).appendReviewOp(id, env);
+    await d.onReviewOp(id, namespace, env);
   };
-  return { store, calls, errors, serve, hook, comment, log: () => store.listDeliveries() };
+  return { store, docId, calls, errors, serve, hook, comment, log: () => store.listDeliveries() };
 };
 /** Within the moment that a try may come after it was due. */
 const about = (seconds: number[]) => seconds.map((s) => expect.closeTo(s, 0));
@@ -118,6 +118,17 @@ describe("a delivery that fails", () => {
     expect(errors).toEqual([]);
   });
 
+  it.each(["in the trash", "deleted for good"])("isn't tried again when the document is %s", async (where) => {
+    const { store, docId, calls, serve, hook, comment, log, errors } = await setup(() => 500);
+    await hook();
+    await comment(serve());
+    await (where === "in the trash" ? store.setTrashed(docId, true) : store.deleteDocument(docId));
+    await vi.advanceTimersByTimeAsync(60 * MIN);
+    expect(calls).toHaveLength(1);
+    expect(await log()).toMatchObject([{ status: "failed", attempts: 1, retryAt: null }]);
+    expect(errors).toEqual([]);
+  });
+
   it("isn't tried again by itself after somebody sent it again by hand", async () => {
     const { calls, serve, hook, comment, log } = await setup((_, n) => (n === 1 ? 500 : 200));
     await hook();
@@ -129,7 +140,77 @@ describe("a delivery that fails", () => {
   });
 });
 
+describe("a host that has a say", () => {
+  const heldBack = { status: "failed", responseCode: null, retryAt: null, lastError: "not sent: webhooks are held back here" };
+
+  it("is asked before every call, and what it says no to isn't sent later", async () => {
+    const asked: string[] = [];
+    let may = true;
+    const { calls, serve, hook, comment, log, errors } = await setup((_, n) => (n === 1 ? 503 : 200));
+    await hook();
+    const d = serve(async (namespace) => (asked.push(namespace), may));
+    await comment(d, 1);
+    may = false;
+    await vi.advanceTimersByTimeAsync(2 * S);
+    await comment(d, 2);
+    expect(calls).toHaveLength(1);
+    expect((await log()).sort((a, b) => b.attempts - a.attempts)).toMatchObject([{ ...heldBack, attempts: 1 }, { ...heldBack, attempts: 0 }]);
+    expect(await d.sendTest("default", (await log())[0]!.webhookId)).toMatchObject(heldBack);
+    may = true;
+    await vi.advanceTimersByTimeAsync(60 * MIN);
+    expect(calls).toHaveLength(1);
+    // By hand it can still be sent.
+    const second = (await log()).find((x) => x.attempts === 0 && x.event !== "webhook.test" && x.docId !== null)!;
+    expect(await d.resend("default", second.id)).toMatchObject({ status: "success" });
+    expect(new Set(asked)).toEqual(new Set(["default"]));
+    expect(asked).toHaveLength(5);
+    expect(errors).toEqual([]);
+  });
+
+  it.each<[string, () => Promise<boolean>]>([
+    ["fails", () => Promise.reject(new Error("the directory is away"))],
+    ["doesn't answer", () => new Promise(() => {})],
+  ])("and %s for a while makes it wait, without counting that as a try", async (_what, ask) => {
+    let away = true;
+    const { calls, serve, hook, comment, log, errors } = await setup();
+    await hook();
+    const said = comment(serve(() => (away ? ask() : true)));
+    await vi.advanceTimersByTimeAsync(10 * MIN);
+    await said;
+    expect(calls).toHaveLength(0);
+    expect(await log()).toMatchObject([{ status: "failed", attempts: 0, retryAt: expect.any(Number) as number }]);
+    expect(errors.length).toBeGreaterThan(5);
+    away = false;
+    await vi.advanceTimersByTimeAsync(2 * MIN);
+    expect(calls).toHaveLength(1);
+    expect(await log()).toMatchObject([{ status: "success", attempts: 1 }]);
+  });
+});
+
 describe("deliveries that wait", () => {
+  it.each([20, 40])("don't hold up another customer, though %i webhooks of one never answer", { timeout: 60_000 }, async (count) => {
+    const theirs: number[] = [];
+    let [open, most] = [0, 0];
+    const { store, serve, hook, comment } = await setup(({ host, at }) => {
+      if (host === "other.example") return theirs.push(at) === 1 ? 503 : 200;
+      most = Math.max(most, ++open);
+      return new Promise((r) => setTimeout(() => (open--, r(new Response(null, { status: 504 }))), 14 * S));
+    });
+    const { docId } = await store.scoped("other").createDocument({ version: 1, doc: { section: {}, blocks: [] } } as never);
+    for (let i = 0; i < count; i++) await hook(`slow${i}.example`);
+    await hook("other.example", "other");
+    const d = serve();
+    for (let n = 0; n < 144; n++) {
+      void comment(d, n);
+      if (n === 120) void comment(d, 0, docId, "other");
+      await vi.advanceTimersByTimeAsync(5 * S);
+    }
+    await Promise.all([d.close(), vi.advanceTimersByTimeAsync(20 * S)]);
+    expect(theirs).toHaveLength(2);
+    expect(theirs[1]! - theirs[0]!).toBeLessThan(2 * S);
+    expect(most).toBeLessThanOrEqual(3 * count + 20); // the first tries of three comments, and what one customer may have again
+  });
+
   it("don't hold up others, and go out a few at a time for each webhook", async () => {
     let open = 0;
     let most = 0;

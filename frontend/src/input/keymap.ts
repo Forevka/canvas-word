@@ -23,10 +23,12 @@ export interface KeymapDeps {
   indent(direction: 1 | -1): void;
   editLink(): void;
   comment(): void;
+  cite(): void;
   spelling(): void;
   /** False in view mode, where the browser keeps the keys that would edit. */
   canEdit(): boolean;
   canComment(): boolean;
+  canCite(): boolean;
   canCheckSpelling(): boolean;
   /** Has the host bound a command of its own to these keys? It keeps them, except for the
    *  first few shortcuts, which always belonged to the editor. */
@@ -42,7 +44,7 @@ interface Shortcut {
   run(deps: KeymapDeps): void;
   /** Works even if the host uses the keys. */
   ours?: true;
-  when?: "comment" | "spelling";
+  when?: "comment" | "spelling" | "citations";
 }
 
 const heading = (level: number): Shortcut => ({ chord: `Ctrl+Alt+${level}`, label: `Heading ${level}`, group: "Paragraph", run: (d) => d.dispatch(applyHeading(level)) });
@@ -82,6 +84,7 @@ export const KEYMAP_ENTRIES: readonly Shortcut[] = [
   { chord: "Ctrl+Alt+F", label: "Footnote", group: "Insert", run: (d) => d.dispatch(insertFootnoteCmd()) },
   { chord: "Ctrl+Alt+D", label: "Endnote", group: "Insert", run: (d) => d.dispatch(insertEndnoteCmd()) },
   { chord: "Ctrl+Alt+M", label: "Comment", group: "Insert", when: "comment", run: (d) => d.comment() },
+  { chord: "Ctrl+Alt+C", label: "Citation", group: "Insert", when: "citations", run: (d) => d.cite() },
   { chord: "F7", label: "Next spelling mistake", group: "Review", when: "spelling", run: (d) => d.spelling() },
   { chord: "Ctrl+Z", label: "Undo", group: "History", ours: true, run: (d) => d.undo() },
   { chord: "Ctrl+Shift+Z", also: "Ctrl+Y", label: "Redo", group: "History", ours: true, run: (d) => d.redo() },
@@ -123,7 +126,7 @@ export function createKeymapHandler(deps: KeymapDeps): (ev: KeyboardEvent) => vo
     if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !/^F\d/.test(ev.key)) return; // typing
     const s = KEYMAP_ENTRIES.find((e) => pressed(e.chord, ev) || (e.also !== undefined && pressed(e.also, ev)));
     if (!s || (!s.ours && deps.isHostShortcut?.(ev))) return;
-    const may = s.when === "comment" ? deps.canComment() : s.when === "spelling" ? deps.canCheckSpelling() : deps.canEdit();
+    const may = s.when === "comment" ? deps.canComment() : s.when === "spelling" ? deps.canCheckSpelling() : s.when === "citations" ? deps.canCite() : deps.canEdit();
     if (s.group !== "History" && !may) return;
     s.run(deps);
     ev.preventDefault(); // also stops the proxy's beforeinput, for Enter

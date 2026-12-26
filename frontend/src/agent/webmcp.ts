@@ -7,7 +7,7 @@
 // module only registers tools, so it stays trivially testable with a fake context.
 
 import type { CharStyle, Document, DocSelection, Fragment, ParaStyle } from "@cw/shared";
-import { blockById, blockIndexOf, DEFAULT_CHAR_STYLE, paragraphsOf, textOfBlock, textOfRuns } from "@cw/shared";
+import { blockById, blockIndexOf, DEFAULT_CHAR_STYLE, displayDocument, paragraphsOf, textOfBlock, textOfRuns } from "@cw/shared";
 import type { Editor } from "../index";
 import { dumpLayout, type LayoutDumpOptions } from "./layoutDump";
 
@@ -78,7 +78,7 @@ function searchOpts(args: Record<string, unknown>): { matchCase?: boolean; whole
 
 /** Plain text of the whole body (one line per paragraph, incl. table cells). */
 function documentText(doc: Document): string {
-  return paragraphsOf(doc)
+  return paragraphsOf(displayDocument(doc).doc)
     .map((p) => textOfRuns(p.runs))
     .join("\n");
 }

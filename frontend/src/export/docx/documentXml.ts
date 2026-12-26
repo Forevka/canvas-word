@@ -26,7 +26,9 @@ import type {
   TableCell,
   TableCondOverrides,
 } from "@cw/shared";
-import { buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, PAGE_NUMBER_FORMATS, parseTocInstruction, soundSection, splitMergeFields } from "@cw/shared";
+import type { BibliographyData, DerivedCitations, Document, FieldSpec } from "@cw/shared";
+import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, isBibliography, itemsOf, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, soundSection, splitMergeFields } from "@cw/shared";
+import { CITED_ONLY } from "../../import/docx/sources";
 import { pxToEighthPoints, pxToEmu, pxToHalfPoints, pxToTwips } from "../units";
 import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
 import { borderEdgeXml, hexColor as hex } from "./mappings";
@@ -52,6 +54,8 @@ export interface PartCtx {
   sectPr?: (sectionBreak: NonNullable<ParaStyle["sectionBreak"]>) => string;
   /** The header and footer parts in force, by kind and type. */
   bandRefs?: Map<string, string>;
+  /** Even pages have headers and footers of their own somewhere, and so everywhere in Word. */
+  evenAndOdd?: boolean;
   /** The document has a watermark, which every section's headers must hold; `even`: even
    *  pages have headers of their own. */
   watermark?: { even: boolean; notOnFirst: boolean };
@@ -61,7 +65,7 @@ export interface PartCtx {
   media: MediaManager;
   warn: (code: string, detail?: string) => void;
   sdts: Record<string, SdtProps>;
-  /** Doc-wide unique ids for w:bookmarkStart / w:footnoteReference fallbacks. */
+  /** Doc-wide unique ids for w:bookmarkStart fallbacks. */
   nextId: () => number;
   /** model blockId -> bookmark start/end markers anchored there (body + bands).
    *  `id` pairs a start with its end; `offset` is the UTF-16 position in the
@@ -102,6 +106,8 @@ export interface PartCtx {
    *  sharing a `fieldId` is re-emitted as the field's complex region (begin /
    *  instrText / separate … end), wrapping the result blocks. */
   fields?: Record<string, FieldDef>;
+  /** What citations and lists of sources say. */
+  citing: { doc: Document; derived: DerivedCitations };
   /** Where parts go that are only passed on. */
   parts?: PartWriter;
 }
@@ -182,6 +188,7 @@ function singleRun(run: Run, ctx: PartCtx): string {
     // it round-trips as a real Word symbol rather than a stray Private-Use char.
     return el("w:r", undefined, rPr + el("w:sym", { "w:font": s.symbol.font, "w:char": s.symbol.char }));
   }
+  // A mark whose note is gone is left out: Word calls a file with one damaged.
   if (s.footnoteRef) {
     const docxId = ctx.noteIds?.get(s.footnoteRef); // Word doesn't open a file with a reference to nothing
     return docxId === undefined ? "" : el("w:r", undefined, rPr + el("w:footnoteReference", { "w:id": docxId }));
@@ -249,6 +256,11 @@ function fieldRunsXml(runs: Run[], ctx: PartCtx): string {
       let j = i;
       const seg: Run[] = [];
       while (j < runs.length && runs[j]!.style.fieldId === fid) seg.push(runs[j++]!);
+      if (def.spec?.type === "CITATION") {
+        out += citationXml(def, def.spec, seg, ctx);
+        i = j;
+        continue;
+      }
       const isToken = def.spec?.type === "PAGE" || def.spec?.type === "NUMPAGES";
       const result = seg.map((r) => el("w:r", undefined, rPrXml(r.style) + (isToken ? "" : runContent(r.text)))).join("");
       // An older version of the editor, asked to update a field, leaves out what it shows.
@@ -262,6 +274,39 @@ function fieldRunsXml(runs: Run[], ctx: PartCtx): string {
     }
   }
   return out;
+}
+
+/** A content control of Word's own kind, which has an id and says what it is. */
+function wordControl(kind: "w:citation" | "w:bibliography", content: string, ctx: PartCtx, tag?: string): string {
+  let id = "";
+  do id = el("w:id", { "w:val": 700_000_000 + ctx.nextId() });
+  while (ctx.seenDrawingIds.has(id));
+  ctx.seenDrawingIds.add(id);
+  return el("w:sdt", undefined, el("w:sdtPr", undefined, (tag ? el("w:tag", { "w:val": tag }) : "") + id + el(kind)) + el("w:sdtContent", undefined, content));
+}
+
+/** A citation as Word has it: a field in a control, with what it says now as its result. */
+function citationXml(def: FieldDef, spec: Extract<FieldSpec, { type: "CITATION" }>, kept: Run[], ctx: PartCtx): string {
+  const result = kept.map((r) => el("w:r", undefined, rPrXml(r.style) + runContent(r.text))).join("");
+  const cited = itemsOf(spec);
+  // What a file said is kept for as long as it cites the same.
+  const was = parseFieldSpec(parseFieldInstruction(def.instruction), kept[0]!.style);
+  const same = was?.type === "CITATION" && JSON.stringify(was.items) === JSON.stringify(cited) && def.instruction !== buildInstruction(spec);
+  // Without the author Word puts the title there, unless told not to. MLA has only the title then.
+  const mla = ctx.citing.derived.style === "mla";
+  const items = cited.map((it) => (it.suppressAuthor ? { ...it, suppressTitle: !mla || !!it.locator } : it));
+  const instruction = same ? def.instruction : buildInstruction({ ...spec, items });
+  return wordControl("w:citation", fldRun("begin") + instrRun(instruction) + fldRun("separate") + result + fldRun("end"), ctx);
+}
+
+/** The list of sources, likewise. */
+function bibliographyXml(block: CustomBlock, ctx: PartCtx): string {
+  const { doc, derived } = ctx.citing;
+  const entries = bibliographyParagraphs(doc, block, derived).map((p) => paragraphXml(p, ctx));
+  const lcid = derived.language?.startsWith("uk") ? " \\l 1058 " : "";
+  entries[0] = injectAfterPPr(entries[0]!, fldRun("begin") + instrRun(` BIBLIOGRAPHY ${lcid}`) + fldRun("separate"));
+  entries.push(injectBeforePClose(entries.pop()!, fldRun("end")));
+  return wordControl("w:bibliography", entries.join(""), ctx, (block.data as BibliographyData | undefined)?.all ? undefined : CITED_ONLY);
 }
 
 function sdtPrXml(props: SdtProps | undefined, ctx: PartCtx): string {
@@ -373,8 +418,10 @@ const bookmarkEl = (m: ExportBookmarkMark): string =>
 
 const COLUMN_BREAK = el("w:r", undefined, el("w:br", { "w:type": "column" }));
 
+const isEmptyParagraph = (p: Paragraph): boolean => p.runs.every((r) => r.text.length === 0) && !p.runs.some((r) => r.style.footnoteRef);
+
 function paragraphXml(p: Paragraph, ctx: PartCtx): string {
-  const isEmpty = p.runs.every((r) => r.text.length === 0) && !p.runs.some((r) => r.style.footnoteRef);
+  const isEmpty = isEmptyParagraph(p);
   const markRun = isEmpty && p.runs[0] ? p.runs[0].style : undefined;
   const pPr = pPrXml(p.style, ctx, markRun) + (ctx.lead?.blockId === p.id ? ctx.lead.xml : "") + (p.style.columnBreakBefore ? COLUMN_BREAK : "");
   const runs = isEmpty ? [] : p.runs;
@@ -732,6 +779,7 @@ function customBlockXml(block: CustomBlock, ctx: PartCtx): string {
     ctx.warn("object-dropped", "a chart or diagram");
     return el("w:p");
   }
+  if (isBibliography(block) && ctx.citing) return bibliographyXml(block, ctx);
   const type = getBlockType(block.customType);
   if (type?.toOOXML) {
     try {
@@ -1411,7 +1459,10 @@ export function sectPrXml(
   // A non-body sectPr (on a paragraph) always carries its break type. The body
   // sectPr omits w:type for the default (nextPage) but emits an even/odd parity
   // start when the final section requests one.
-  if (!isBody || breakType !== "nextPage") c.push(el("w:type", { "w:val": breakType }));
+  const column = c.findIndex((x) => x.startsWith("<w:type"));
+  const nextColumn = column >= 0 ? c.splice(column, 1) : [];
+  if (breakType === "nextPage" && nextColumn.length > 0) c.push(...nextColumn);
+  else if (!isBody || breakType !== "nextPage") c.push(el("w:type", { "w:val": breakType }));
   // Word enforces CT_SectPr's xsd:sequence — the pushes above group header/footer
   // refs, sizing, borders and w:type by concern; sort to the schema order before
   // emitting (w:type precedes w:pgSz, w:titlePg trails w:cols, …) (issue #180).
@@ -1438,8 +1489,8 @@ export function buildDocumentXml(
         if (ended.some((e) => e[kind])) full[kind] = NO_BAND;
         else delete full[kind];
       }
-      if (!full[`${kind}Even`] && ended.some((e) => e[`${kind}Even`])) full[`${kind}Even`] = full[kind] ?? NO_BAND;
-      if (!full[`${kind}First`] && (full.headerFirst || full.footerFirst) && ended.some((e) => e[`${kind}First`])) full[`${kind}First`] = full[kind] ?? NO_BAND;
+      if (!full[`${kind}Even`] && ((ctx.evenAndOdd && full[kind]) || ended.some((e) => e[`${kind}Even`]))) full[`${kind}Even`] = full[kind] ?? NO_BAND;
+      if (!full[`${kind}First`] && (full.headerFirst || full.footerFirst) && (full[kind] || ended.some((e) => e[`${kind}First`]))) full[`${kind}First`] = full[kind] ?? NO_BAND;
     }
     if (ctx.watermark) {
       full.header ??= NO_BAND;
@@ -1457,7 +1508,19 @@ export function buildDocumentXml(
       return sectPrXml(inFull(props.carried ? { ...own, carried: props.carried } : own), ctx, addBand, false, type);
     },
   };
-  const body = emitBlocks(blocks, 0, ctx) + sectPrXml(inFull(section), ctx, addBand, true, section.breakType ?? "nextPage");
+  // Word gives an empty paragraph no room if a continuous section comes after it. Here it has
+  // a line, and has one there too if the break is in a paragraph of its own.
+  const breaks = blocks.flatMap((b) => (b.kind === "paragraph" && b.style.sectionBreak ? [b.style.sectionBreak.type] : []));
+  let at = 0;
+  const written = blocks.flatMap((b, i): Block[] => {
+    if (b.kind !== "paragraph" || !b.style.sectionBreak) return [b];
+    const next = breaks[++at] ?? section.breakType;
+    const before = blocks[i - 1];
+    if (next !== "continuous" || before?.kind !== "paragraph" || before.style.sectionBreak || !isEmptyParagraph(b) || b.sdtPath || b.fieldId || b.style.tocEntry) return [b];
+    const { sectionBreak, ...style } = b.style;
+    return [{ ...b, style }, { kind: "paragraph", id: `${b.id}-break`, revision: 0, runs: [], style: { align: "left", lineHeight: 1, spaceBeforePx: 0, spaceAfterPx: 0, indentFirstLinePx: 0, indentLeftPx: 0, sectionBreak } }];
+  });
+  const body = emitBlocks(written, 0, ctx) + sectPrXml(inFull(section), ctx, addBand, true, section.breakType ?? "nextPage");
   // w:background is document-global (one element, first child of w:document);
   // read the page color only from the body section. Word needs
   // <w:displayBackgroundShape/> in settings.xml to actually paint it.

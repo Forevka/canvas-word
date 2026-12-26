@@ -7,6 +7,7 @@
 // correctly. This is the inverse of shared/persist/serialize, which strips srcs.
 
 import { forEachImage, MemoryMediaStore, mediaIdForBytes, type Document } from "@cw/shared";
+import { isHuge } from "./imageSize";
 
 const store = new MemoryMediaStore();
 // mediaId -> blob: URL, live for this session. Avoids minting a second URL for
@@ -33,12 +34,13 @@ export function bindMediaUrl(mediaId: string, url: string): void {
 }
 
 /** A live blob: URL for a mediaId, or undefined if the bytes aren't in the store
- *  (e.g. a snapshot referencing media that hasn't been fetched yet). */
+ *  (e.g. a snapshot referencing media that hasn't been fetched yet) or would fill the
+ *  memory when they are decoded. */
 export function mediaUrl(mediaId: string): string | undefined {
   const cached = urlCache.get(mediaId);
   if (cached) return cached;
   const blob = store.get(mediaId);
-  if (!blob) return undefined;
+  if (!blob || isHuge(blob.bytes)) return undefined;
   // Copy into a fresh ArrayBuffer-backed view (satisfies BlobPart's
   // ArrayBufferView<ArrayBuffer> and detaches from any shared backing buffer).
   const url = URL.createObjectURL(new Blob([new Uint8Array(blob.bytes)], { type: blob.mime }));

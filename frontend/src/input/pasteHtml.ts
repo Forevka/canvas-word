@@ -2,7 +2,7 @@
 // of our model. Nothing here depends on the document it goes into: editor/paste.ts gives
 // the pieces its styles, lists and ids.
 
-import { isHiddenBookmark, levelIndentPx, type CharStyle, type ListNumberFormat, type ParaStyle } from "@cw/shared";
+import { cleanSource, isHiddenBookmark, levelIndentPx, type CharStyle, type ListNumberFormat, type ParaStyle, type Source } from "@cw/shared";
 
 export interface PastedRun {
   text: string;
@@ -55,7 +55,13 @@ export interface PastedTable {
   widthsPx?: number[];
 }
 
-export type PastedBlock = PastedText | PastedImage | PastedTable;
+/** A list of sources, which is made from what is cited where it goes. */
+export interface PastedBibliography {
+  kind: "bibliography";
+  all: boolean;
+}
+
+export type PastedBlock = PastedText | PastedImage | PastedTable | PastedBibliography;
 
 export interface PastedLevel {
   format: ListNumberFormat;
@@ -70,6 +76,8 @@ export interface Pasted {
   lists: PastedLevel[][];
   /** The instructions of the fields that runs belong to, by their `fieldId`. */
   fields?: Record<string, string>;
+  /** What the citations among them refer to. */
+  sources?: Source[];
   /** A piece of a line, which goes into the paragraph at the caret. */
   inline: boolean;
   /** Pictures that the clipboard only gives an address of. */
@@ -273,6 +281,7 @@ class Reader {
   readonly lists: PastedLevel[][] = [];
   missingImages = 0;
   private readonly fields: Record<string, string> = {};
+  private readonly sources: Source[] = [];
   private out: PastedBlock[] = [];
   private runs: PastedRun[] = [];
   /** Whether the text of `runs` ends with a blank or a break. */
@@ -292,7 +301,7 @@ class Reader {
     this.end();
     const only = this.out.length === 1 ? this.out[0]! : null;
     const inline = only?.kind === "text" && !only.named && !only.list && !only.para.borders;
-    return { blocks: this.out, lists: this.lists, ...(Object.keys(this.fields).length > 0 ? { fields: this.fields } : {}), inline, missingImages: this.missingImages };
+    return { blocks: this.out, lists: this.lists, ...(Object.keys(this.fields).length > 0 ? { fields: this.fields } : {}), ...(this.sources.length > 0 ? { sources: this.sources } : {}), inline, missingImages: this.missingImages };
   }
 
   private css(el: HtmlNode): Css {
@@ -370,6 +379,12 @@ class Reader {
     }
     if (tag === "IMG") return this.image(attr("src"), attr, css);
     if (tag === "TABLE") return this.table(node, style, attr);
+    const list = attr("data-cw-bibliography");
+    if (list) {
+      this.end();
+      this.out.push({ kind: "bibliography", all: (parsed(list) as { all?: unknown } | null)?.all === true });
+      return;
+    }
     const tabs = Number(css.get("mso-tab-count"));
     if (tabs > 0) return this.push("\t".repeat(Math.min(tabs, 100)), style);
 
@@ -387,6 +402,8 @@ class Reader {
     if (bar > 0) {
       inner.fieldId = field.slice(0, bar);
       this.fields[inner.fieldId] = field.slice(bar + 1);
+      const sources = parsed(attr("data-cw-sources"));
+      if (Array.isArray(sources)) this.sources.push(...sources.flatMap((s) => cleanSource(s) ?? []));
     }
     const keep = css.has("white-space") ? /^pre|break-spaces/.test(css.get("white-space")!) : pre || tag === "PRE";
 
@@ -581,7 +598,7 @@ class Reader {
     this.children(node, charOf(node.nodeName.toUpperCase(), css, style, null), false);
     this.end();
     // A table in a cell becomes its lines.
-    const blocks = this.out.flatMap((b) => (b.kind === "table" ? b.rows.flatMap((r) => r.flatMap((c) => c.blocks)) : [b]));
+    const blocks = this.out.flatMap((b) => (b.kind === "table" ? b.rows.flatMap((r) => r.flatMap((c) => c.blocks)) : b.kind === "bibliography" ? [] : [b]));
     this.out = outside.out;
     this.open = outside.open;
     this.lastList = null;
@@ -618,6 +635,14 @@ function headingStyle(style: Partial<CharStyle>): Partial<CharStyle> {
 }
 
 /** Anybody can write to the clipboard, so this may be anything. */
+function parsed(json: string): unknown {
+  try {
+    return json ? JSON.parse(json) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function parseTargets(json: string): PasteTarget[] | undefined {
   if (!json) return undefined;
   try {

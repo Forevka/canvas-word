@@ -9,12 +9,14 @@ import { insertPasted, plainTable } from "./editor/paste";
 import { documentToHtml } from "./export/text/html";
 import { documentToMarkdown } from "./export/text/markdown";
 import { documentToText } from "./export/text/plain";
+import { CONTENT_TYPES_XML, documentXml, drawingXml, makeDocx, pngHeader, REL_TYPES, relsXml, simpleDocx } from "./import/docx/fixture";
 import { runImport } from "./import/docx/pipeline";
 import { rangeToClipboard } from "./input/clipboard";
 import { readPasted, type Pasted } from "./input/pasteHtml";
 import { pasteCells, listOf } from "./mailMerge/list";
 import { toShown } from "./mailMerge/ruleDialog";
 import { readXlsx } from "./mailMerge/xlsx";
+import { runImport as runReviewed } from "./review/ooxml/importReview";
 
 /** What it gives, if that takes no more than three seconds. */
 const quick = <T>(f: () => T): T => {
@@ -59,6 +61,36 @@ describe("a Word document", () => {
     expect(cells(ragged!).slice(0, 3)).toEqual([500, 2, 2]);
     const [short] = read(`<w:tbl><w:tr>${cell().repeat(4)}</w:tr><w:tr>${cell()}</w:tr></w:tbl><w:p/>`);
     expect(cells(short!)).toEqual([4, 4]);
+  });
+
+  it("may have very many blocks, and empty sections", () => {
+    expect(read(`<w:p><w:r>${"<w:br/>".repeat(200_000)}</w:r></w:p>`).length).toBeGreaterThan(0);
+    expect(read("<w:p><w:pPr><w:sectPr/></w:pPr></w:p>".repeat(40_000))).toHaveLength(40_000);
+  });
+
+  it("is refused when it would fill the memory", () => {
+    // 100 kB in a file.
+    const paragraphs = "<w:p/>".repeat(5_000_000);
+    expect(() => read(paragraphs)).toThrow("too much in it");
+    // Tracked changes are read once more, next to the document.
+    const reviewed = `${"<w:p/>".repeat(100_000)}<w:p><w:ins w:id="1" w:author="A"><w:r><w:t>x</w:t></w:r></w:ins></w:p>`;
+    const file = simpleDocx(reviewed);
+    expect(runImport(file, undefined, { limits: { heap: 100_000_000 } }).doc.blocks.length).toBeGreaterThan(100_000);
+    expect(() => runReviewed(file, undefined, { limits: { heap: 100_000_000 } })).toThrow("too much in it");
+    expect(runReviewed(file, undefined, { limits: { heap: 200_000_000 } }).doc.blocks.length).toBeGreaterThan(100_000);
+  });
+
+  it("is opened without a picture that would fill the memory", () => {
+    const file = makeDocx({
+      "[Content_Types].xml": CONTENT_TYPES_XML,
+      "word/document.xml": documentXml(`<w:p><w:r>${drawingXml("rId1", 100, 100)}</w:r></w:p><w:p><w:r>${drawingXml("rId2", 100, 100)}</w:r></w:p>`),
+      "word/_rels/document.xml.rels": relsXml([{ id: "rId1", type: REL_TYPES.image, target: "media/a.png" }, { id: "rId2", type: REL_TYPES.image, target: "media/b.png" }]),
+      "word/media/a.png": pngHeader(60_000, 60_000),
+      "word/media/b.png": pngHeader(16_320, 12_240),
+    });
+    const { media, warnings } = runImport(file, undefined, { collectMediaBytes: true });
+    expect(media.map((m) => m.bytes)).toEqual([pngHeader(16_320, 12_240)]);
+    expect(warnings.map((w) => w.code)).toContain("media-too-large");
   });
 });
 

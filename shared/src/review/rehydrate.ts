@@ -8,9 +8,10 @@
 
 import type { DocPosition } from "../model/position";
 import { deserializeDocument, type SerializedDocument } from "../persist/serialize";
+import type { Document } from "../model/document";
 import type { Change } from "../change";
 import { emptyReview, type ReviewAnchor, type ReviewLayer } from "./model";
-import { applyReviewOp, type ReviewOp, type ReviewOpEnvelope } from "./ops";
+import { applyReviewOps, type ReviewOp, type ReviewOpEnvelope } from "./ops";
 import { gcReviewLayer, mapReviewAnchor, mapReviewAnchorsAll } from "./rebase";
 import { tryApplyEdit } from "../replay";
 import { soundReview, soundReviewOp } from "../sound";
@@ -21,6 +22,10 @@ type Mapper = (p: DocPosition) => DocPosition;
  *  order. Ops with no positional payload (removeSuggestion, addComment, setThreadStatus, …)
  *  pass through. */
 export function mapReviewOpAnchors(op: ReviewOp, ...ms: Mapper[]): ReviewOp {
+  return mapThrough(op, ms);
+}
+
+function mapThrough(op: ReviewOp, ms: readonly Mapper[]): ReviewOp {
   const mapAnchor = (a: ReviewAnchor): ReviewAnchor => ms.reduce(mapReviewAnchor, a);
   switch (op.type) {
     case "addSuggestion":
@@ -44,33 +49,45 @@ export function rehydrateReview(
   reviewOps: readonly ReviewOpEnvelope[],
   checkpoint?: { layer: ReviewLayer; version: number },
 ): ReviewLayer {
+  return replayWithReview(docId, base, baseVersion, changes, reviewOps, checkpoint).review;
+}
+
+/** rehydrateReview, and the document it replayed for that. */
+export function replayWithReview(
+  docId: string,
+  base: SerializedDocument,
+  baseVersion: number,
+  changes: readonly Change[],
+  reviewOps: readonly ReviewOpEnvelope[],
+  checkpoint?: { layer: ReviewLayer; version: number },
+): { doc: Document; review: ReviewLayer } {
   // The position-mappers of each change's ops, in seq order (index i = the change
   // at seq baseVersion + i). Built by replaying the log over the base snapshot —
   // the same fold reconstruct() does, but capturing each op's mapPosition.
   let doc = deserializeDocument(base);
-  const mappers: Mapper[][] = [];
+  const mappers: Mapper[] = [];
+  const starts: number[] = []; // where those of each change begin
   for (const ch of changes) {
-    const ms: Mapper[] = [];
+    starts.push(mappers.length);
     for (const op of ch.ops) {
       const res = tryApplyEdit(doc, op);
       if (!res) continue;
       doc = res.doc;
-      ms.push(res.mapPosition);
+      mappers.push(res.mapPosition);
     }
-    mappers.push(ms);
   }
   const head = baseVersion + changes.length;
 
   // What leads from version D to head (changes D..head-1).
-  const forward = (D: number): Mapper[] => mappers.slice(Math.max(0, Math.min(D, head) - baseVersion)).flat();
+  const forward = (D: number): Mapper[] => mappers.slice(starts[Math.max(0, D - baseVersion)] ?? mappers.length);
 
-  let layer = checkpoint
+  const layer = checkpoint
     ? { ...mapReviewAnchorsAll(soundReview(checkpoint.layer), forward(checkpoint.version)), docId, baseVersion: head }
     : emptyReview(docId, head);
-  for (const env of reviewOps) {
+  const ops = reviewOps.flatMap((env) => {
     const op = soundReviewOp(env.op);
-    if (op) layer = applyReviewOp(layer, mapReviewOpAnchors(op, ...forward(env.dependsOnSeq))).layer;
-  }
+    return op ? [mapThrough(op, forward(env.dependsOnSeq))] : [];
+  });
   // Drop suggestions whose text was removed by later edits (collapsed anchors).
-  return gcReviewLayer(layer);
+  return { doc, review: gcReviewLayer(applyReviewOps(layer, ops)) };
 }

@@ -82,6 +82,22 @@ var builder = engine.NewBuilder(new CreateOptions { PageSize = PageSizeName.Lett
         .Text(", and a ")
         .Text("hyperlink", new CharStyle { Link = "https://forevka.dev", Color = "#0b57d0", Underline = true })
         .Text("."))
+    // Sources, citations and the list of sources (Word keeps all three live).
+    .Sources(
+        new Source
+        {
+            Tag = "Marsh2021", Type = SourceType.Article, Title = "How long documents get written", Author = [new SourceName { Family = "Marsh", Given = "Elena" }, new SourceName { Family = "Oduya", Given = "Tobias" }],
+            ContainerTitle = "Journal of Invented Studies", Year = "2021", Volume = "14", Issue = "2", Pages = "101–118",
+        },
+        new Source { Tag = "Halloran2018", Type = SourceType.Book, Title = "The patient page", Author = [new SourceName { Family = "Halloran", Given = "Ruth" }], Publisher = "Harbour Press", Year = "2018" })
+    .CitationStyle(CitationStyle.Apa)
+    .Paragraph(p => p
+        .Text("Sources are cited in the text ")
+        .Citation(new CitationItem { Tag = "Marsh2021", Locator = "104" })
+        .Text(", several at once if need be ")
+        .Citation("Marsh2021", "Halloran2018")
+        .Text(", and the list of sources follows by itself."))
+    .Bibliography()
     // Cross-references + in-document links give the bookmark above a consumer.
     .Paragraph(p => p
         .Text("Cross-reference — the bookmark above is referable: ")

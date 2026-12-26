@@ -13,7 +13,7 @@ import type { ResolvedBehavior, ResolvedTheme } from "./config";
 import { INDENT_STEP_PX, ZOOM_STEP } from "./uiConstants";
 import { soundDocument, soundReview, adoptDocument, applyEdit, completeOp, definitionOps, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op } from "@cw/shared";
 import { bandParagraphIds, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
-import { isDerivedField, isHiddenBookmark, resolveReferences } from "@cw/shared";
+import { displayDocument, isBibliography, isDerivedField, isHiddenBookmark, sourcesOf, type BibliographyData } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
 import { createLayoutEngine, type LayoutEngine } from "./layout/engine";
 import {
@@ -64,18 +64,20 @@ import { parseOoxmlFragment } from "./import/docx/fragment";
 import { mediaUrl, registerMediaBytes } from "./media/store";
 import { importDocx } from "./import/docx/importDocx";
 import { showContextMenu, type ContextMenuHandle, type MenuEntry } from "./ui/contextMenu";
-import { createFeatures, type Feature, type Features } from "./features";
+import { createFeatures, isReference, type Feature, type Features } from "./features";
 import { lazyDialog } from "./ui/lazyDialog";
 import { showSdtInspector, type SdtInspectorData, type SdtInspectorHandle } from "./ui/sdtInspector";
-import { isReference, showFieldConstructor } from "./ui/fieldConstructor";
+import type { FieldConstructorOptions } from "./ui/fieldConstructor";
 import { showInputDialog } from "./ui/inputDialog";
 // Lazy: the equation editor carries the LaTeX toolchain — load it on the
 // context-menu click, not in the core editor chunk (see editorApp.ts).
 const withEquationEditor = lazyDialog(() => import("./ui/equationEditor"));
 // So are other large dialogs that are opened now and then.
+const withFieldConstructor = lazyDialog(() => import("./ui/fieldConstructor"));
 const withReferenceDialogs = lazyDialog(() => import("./ui/referenceDialogs"));
 const withStyleManager = lazyDialog(() => import("./ui/styleManager"));
 const withTableProperties = lazyDialog(() => import("./ui/tableProperties"));
+const withCitationDialogs = lazyDialog(() => import("./ui/citations"));
 import { captionSuggestion, equationHasNumber, numberEquationCmd, removeCaptionListCmd, updateCaptionListCmd } from "./editor/referenceCommands";
 import { showTocProperties } from "./ui/tocProperties";
 import type { StyleManagerHandle } from "./ui/styleManager";
@@ -169,6 +171,9 @@ import {
   setRowPropsCmd,
   setTablePropsAtSelectionCmd,
 } from "./editor/commands";
+import { citationAtPosition, insertBibliographyCmd, outsideCitations, removeCitationCmd, setBibliographyCmd, withStyle } from "./editor/citations";
+import type { CitedAtCaret } from "./ui/citationContextToolbar";
+import { firstStyle, type CitationEnv, type CitationsOptions } from "./ui/citations/host";
 import type { SdtType } from "@cw/shared";
 import { ICONS } from "./ui/icons";
 import type { CellSelection, Command, EditMode, EditorState, Transaction } from "./editor/state";
@@ -448,6 +453,14 @@ export interface Editor {
   /** The footnote/endnote whose marker sits at the caret, or null. Drives the
    *  footnote/endnote context toolbar. */
   noteAtCaret(): { kind: "footnote" | "endnote"; id: string } | null;
+  /** The citation beside the caret, or the list of sources that is selected. */
+  citedAtCaret(): CitedAtCaret | null;
+  getSelectedBlockRect(): { left: number; top: number; width: number; height: number } | null;
+  /** Open the box that cites sources at the caret, or that edits a citation. */
+  openCitation(fieldId?: string): void;
+  /** Open the document's sources, or one of them. */
+  openSources(tag?: string): void;
+  insertBibliography(): void;
   /** Move the caret into a note's body (first paragraph) and scroll it into view.
    *  No-op if the note has no body. */
   goToNote(kind: "footnote" | "endnote", id: string): void;
@@ -602,6 +615,12 @@ export interface EditorOptions {
   knownUsers?: UserInfo[];
   /** Where spelling is checked. Without it there is no spellcheck. */
   spellcheck?: SpellcheckOptions;
+  /** Where sources come from besides the document, and the styles to cite them in. */
+  citations?: CitationsOptions;
+  /** Whether what brings sources can be sent on: an older server doesn't know the operations. */
+  takesCitations?: () => boolean;
+  /** Whether others write in the document too, and it can have what this editor isn't given. */
+  shared?: () => boolean;
   /** Seed the review overlay (e.g. a layer loaded from the backend). */
   review?: ReviewLayer;
   /** Fires after the review overlay changes (suggestion/comment added, resolved,
@@ -798,7 +817,7 @@ export function createEditor(
   let activeShapeText: string | null = null;
   paint.setTree(tree);
 
-  const state = (): EditorState => ({ doc, selection, cellSelection, pendingStyle });
+  const state = (): EditorState => ({ doc, selection, cellSelection, pendingStyle, ...(options.shared?.() ? { shared: true } : {}) });
   /** Page index a placed shape currently lives on (for its edit scope). */
   const shapePageIndex = (shapeId: string): number => {
     for (const page of tree.pages) {
@@ -1156,7 +1175,7 @@ export function createEditor(
           ),
         )
       : blockLevelFieldRects(id);
-    paint.setFieldAdornment({ rects, label: def.name });
+    paint.setFieldAdornment({ rects, label: def.spec?.type === "CITATION" ? "Citation" : def.name });
   };
 
   /** Pixel rects for the active cell selection, normalized to whole merged cells. */
@@ -1244,6 +1263,7 @@ export function createEditor(
 
   const notifyChange = (): void => {
     options.onChange?.();
+    for (const fn of citationWatchers) fn();
   };
 
   // ---- remote collaborator presence (live carets) -------------------------
@@ -1300,6 +1320,7 @@ export function createEditor(
         }
       }
     }
+    if (next) next = outsideCitations(doc, next, selection?.focus ?? null);
     selection = next;
     cellSelection = null; // a text caret/selection supersedes a cell selection
     pendingStyle = null; // moving the caret drops the pending typing style
@@ -2221,7 +2242,10 @@ export function createEditor(
       // Mirror the core edit into the document-history log (empty for a pure
       // deletion-suggestion; the recorder no-ops on empty ops). Before the review
       // ops, whose anchors already count on it.
-      recorder.record(applied, trn.origin as ChangeOrigin, trn.selectionAfter, Date.now());
+      // A source whose citations were all deleted isn't with everybody.
+      const cites = (op: Op): boolean => op.type === "setField" || op.type === "setCustomBlockData" || (op.type === "insertBlock" && isBibliography(op.block));
+      const sources = before.sources && applied.some(cites) ? definitionOps(before, applied) : [];
+      recorder.record([...sources, ...applied], trn.origin as ChangeOrigin, trn.selectionAfter, Date.now());
     }
     // Review ops apply AFTER core ops, so their anchors are in post-core coords.
     const reviewInverses: ReviewOp[] = [];
@@ -2264,6 +2288,46 @@ export function createEditor(
   const dispatch = (cmd: Command): void => {
     const trn = cmd(state());
     if (trn) commit(trn);
+  };
+
+  // ---- citing ---------------------------------------------------------------
+  const citationWatchers = new Set<() => void>();
+  const citationEnv: CitationEnv = {
+    surfaces,
+    host: options.citations ?? {},
+    state: () => {
+      const s = state();
+      const style = firstStyle(options.citations ?? {}, s.doc);
+      return style ? { ...s, doc: { ...s.doc, citationSettings: { style } } } : s;
+    },
+    dispatch: (cmd) => dispatch(withStyle(cmd, firstStyle(options.citations ?? {}, doc))),
+    insert: (cmd) => features.using("citations", () => doc, () => citationEnv.dispatch(cmd)),
+    suggesting: () => mode === "suggest",
+    focus: () => proxy.focus(),
+    watch: (fn, signal) => {
+      citationWatchers.add(fn);
+      signal.addEventListener("abort", () => citationWatchers.delete(fn), { once: true });
+    },
+  };
+  const takesCitations = (tell = false): boolean => {
+    const takes = options.takesCitations?.() ?? true;
+    if (!takes && tell) options.onNotice?.("The server has to be updated before sources can be cited in this document.", "info");
+    return takes;
+  };
+  const withCitations: typeof withCitationDialogs = (use) => {
+    if (mode !== "view" && takesCitations(true)) withCitationDialogs(use);
+  };
+  const openCitation = (fieldId?: string): void => withCitations((ui) => ui.showCitationBox(citationEnv, fieldId));
+  const openSources = (tag?: string): void => withCitations((ui) => ui.showSources(citationEnv, tag));
+  const insertBibliography = (): void => {
+    if (takesCitations(true)) citationEnv.insert(insertBibliographyCmd());
+  };
+  const citedAtCaret = (): CitedAtCaret | null => {
+    const list = selectedObject ? doc.blocks.find((b) => b.id === selectedObject) : undefined;
+    if (list && isBibliography(list)) return { kind: "bibliography", blockId: list.id, all: (list.data as BibliographyData).all === true };
+    const at = selection && !selectedObject ? citationAtPosition(doc, selection.focus) : null;
+    const [one, more] = at?.items ?? [];
+    return at ? { kind: "citation", fieldId: at.fieldId, tag: one && !more && sourcesOf(doc).has(one.tag) ? one.tag : undefined } : null;
   };
 
   /** undo/redo bypass commit(), so they need their own gate: in view mode only what a
@@ -2928,6 +2992,8 @@ export function createEditor(
     },
     editLink: () => editLink(selection && linkAtPosition(doc, selection.focus)),
     comment: () => startComment(),
+    cite: () => openCitation(),
+    canCite: () => mode !== "view" && features.on("citations") && takesCitations(),
     spelling: () => void nextMistake(),
     canCheckSpelling: () => mode !== "view" && spelling.options !== null,
     canEdit: () => mode !== "view",
@@ -2978,7 +3044,7 @@ export function createEditor(
   // serializes as an HTML table + tab-separated text; otherwise the text range.
   const clipboardPayload = (): { html: string; text: string } | null => {
     if (cellSelection) {
-      const { doc: shown } = resolveReferences(doc);
+      const { doc: shown } = displayDocument(doc);
       const found = findTableById(shown, cellSelection.tableId);
       if (!found) return null;
       return tableRectToClipboard(found.table, {
@@ -3014,7 +3080,7 @@ export function createEditor(
   };
 
   const paste = (pasted: Pasted, plain = false): void => {
-    dispatch(insertPasted(pasted, { plain, maxImageWidthPx: contentWidth() }));
+    dispatch(insertPasted(pasted, { citations: takesCitations(), plain, maxImageWidthPx: contentWidth() }));
   };
 
   const pastePlain = (text: string): void => {
@@ -3288,8 +3354,9 @@ export function createEditor(
   /** Open the field constructor with its result preview rendered by a child
    *  document (the field's result in the document's real font, not plain text). */
   const openFieldConstructor = (
-    config: Pick<Parameters<typeof showFieldConstructor>[0], "initial" | "baseStyle" | "references" | "onApply">,
-  ): void => {
+    config: Pick<FieldConstructorOptions, "initial" | "baseStyle" | "references" | "onApply">,
+  ): void => withFieldConstructor(({ showFieldConstructor }) => {
+    if (destroyed) return;
     const child = createChildDocument({ getStyleContext, makeEditor: makeChildEditor });
     showFieldConstructor({
       surfaces,
@@ -3298,7 +3365,7 @@ export function createEditor(
       renderResult: (host, runs) => child.render(host, { kind: "runs", runs }),
       onClose: () => child.destroy(),
     });
-  };
+  });
   /** Layout-backed PAGEREF page resolver (REF text resolves purely in the command).
    *  Threaded into insert/edit/update so a cross-reference shows a real page. */
   const crossRefResolvers = (): CrossRefResolvers => ({
@@ -3588,6 +3655,10 @@ export function createEditor(
         sep,
         item("Comment", () => startComment(), { icon: ICONS.comment, disabled: !hasSel }),
       ];
+      const cited = citedAtCaret();
+      if (cited?.kind === "citation") {
+        m.push(sep, item("Edit citation…", () => openCitation(cited.fieldId), { feature: "citations" }), item("Remove citation", () => dispatch(removeCitationCmd(cited.fieldId)), { danger: true }));
+      }
       if (url) m.push(sep, item("Open Hyperlink", () => window.open(url, "_blank", "noopener"), { icon: ICONS.link }));
       return m;
     }
@@ -3707,7 +3778,20 @@ export function createEditor(
     };
     const inlineFieldId = focus ? fieldAtPosition(doc, focus) : null;
     const inlineFieldDef = inlineFieldId ? doc.fields?.[inlineFieldId] : undefined;
-    if (isMergeField(inlineFieldDef)) {
+    const cited = citedAtCaret();
+    if (cited) {
+      entries.push(sep);
+      if (cited.kind === "citation") {
+        entries.push(item("Edit citation…", () => openCitation(cited.fieldId), { feature: "citations" }));
+        if (cited.tag) entries.push(item("Open source…", () => openSources(cited.tag), { feature: "citations" }));
+        entries.push(item("Remove citation", () => dispatch(removeCitationCmd(cited.fieldId)), { danger: true }));
+      } else {
+        entries.push(
+          item(cited.all ? "List only cited sources" : "List all sources", () => dispatch(setBibliographyCmd(cited.blockId, !cited.all)), { feature: "citations" }),
+          item("Sources…", () => openSources(), { feature: "citations" }),
+        );
+      }
+    } else if (isMergeField(inlineFieldDef)) {
       // Filled in for each recipient: nothing here to set or to update.
     } else if (focus && inlineFieldDef?.kind === "builtin" && inlineFieldDef.spec) {
       const def = inlineFieldDef;
@@ -4944,6 +5028,14 @@ export function createEditor(
     },
     noteAtCaret: (): { kind: "footnote" | "endnote"; id: string } | null =>
       selection ? noteAtPosition(doc, selection.focus) : null,
+    citedAtCaret,
+    openCitation,
+    openSources,
+    insertBibliography,
+    getSelectedBlockRect: (): { left: number; top: number; width: number; height: number } | null => {
+      const r = selectedObject ? objectRect(tree, selectedObject) : null;
+      return r ? pageRectToClient(r.pageIndex, r.x, r.y, r.width, r.height) : null;
+    },
     goToNote: (kind: "footnote" | "endnote", id: string): void => {
       // Note bodies are real, indexed page blocks (no story scope), so revealing one
       // is the same set-selection + ensureVisible dance as revealBlock.

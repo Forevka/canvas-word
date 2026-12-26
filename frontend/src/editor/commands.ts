@@ -82,7 +82,7 @@ export function renameBookmarkCmd(oldName: string, newName: string): Command {
 }
 
 /** Order a selection by document position (model order, no layout needed). */
-function orderedRange(state: EditorState, sel: DocSelection): [DocPosition, DocPosition] {
+export function orderedRange(state: EditorState, sel: DocSelection): [DocPosition, DocPosition] {
   const ai = blockIndexOf(state.doc, sel.anchor.blockId);
   const fi = blockIndexOf(state.doc, sel.focus.blockId);
   if (ai < fi || (ai === fi && sel.anchor.offset <= sel.focus.offset)) {
@@ -209,7 +209,6 @@ export function insertFragment(fragment: DocFragment): Command {
     const ops = base.ops;
     const at = base.at;
     const first = fragment.blocks[0]!;
-
     if (fragment.inline) {
       const len = textOfRuns(first.runs).length;
       if (len === 0) return null;
@@ -425,12 +424,12 @@ export function deleteForward(): Command {
   };
 }
 
-/** Enter at the end of a heading or title goes on with plain text. */
+/** Enter at the end of a heading, title or caption goes on with plain text, also where headings are numbered. */
 function textAfterHeading(state: EditorState, block: Paragraph, offset: number): { para: ParaStyle; char: CharStyle } | null {
   const sheet = sheetOf(state);
   const style = block.style.namedStyle ? styleById(sheet, block.style.namedStyle) : undefined;
   const length = textOfRuns(block.runs).length;
-  if (!style || length === 0 || offset < length || !/^(heading ?\d|title|subtitle)$/i.test(style.name) || block.style.list) return null;
+  if (!style || length === 0 || offset < length || !/^(heading ?\d|title|subtitle|caption)$/i.test(style.name)) return null;
   const { char, para } = resolveStyle(sheet, sheet.defaultStyleId);
   return { para: { ...DEFAULT_PARA_STYLE, ...para, namedStyle: sheet.defaultStyleId }, char: { ...DEFAULT_CHAR_STYLE, ...char } };
 }

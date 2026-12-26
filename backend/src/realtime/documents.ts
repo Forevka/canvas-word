@@ -3,11 +3,11 @@
 // order the store gave them.
 import { randomUUID } from "node:crypto";
 import type { WebSocket } from "ws";
-import { isPossibleOp, type Change, type ReviewOpEnvelope } from "@cw/shared";
+import { blockExists, isPossibleOp, locateParagraph, mappersOf, mapReviewOpAnchors, type Change, type ReviewOpEnvelope } from "@cw/shared";
 import type { Principal } from "../auth/access";
-import { authoriseChange, authoriseReviewOp, mediaIdsIn } from "../auth/authorship";
+import { authoriseChange, authoriseReviewOp, DeletedError, mediaIdsIn } from "../auth/authorship";
 import type { ChangeStore } from "../store/ChangeStore";
-import { maybeCheckpoint } from "../store/history";
+import { checkpoint, CHECKPOINT_EVERY, CHECKPOINT_OPS, loadDocument } from "../store/history";
 import type { WebhookDispatcher } from "../webhooks/dispatcher";
 import type { Broadcaster } from "./Broadcaster";
 
@@ -35,9 +35,14 @@ function validate(change: Change): void {
   if (!ok) throw new RefusedError(400, "malformed change");
 }
 
+/** Documents whose last checkpoint is remembered. For others only the regular ones count. */
+const REMEMBERED = 1_000;
+
 export class Documents {
-  /** The last queued work per document. */
+  /** The last queued work per document, for its changes and for its comments. */
   private readonly queues = new Map<string, Promise<unknown>>();
+  /** Per document, the last checkpoint written here and the ops stored here since. */
+  private readonly since = new Map<string, { version: number; ops: number }>();
 
   constructor(
     private readonly store: ChangeStore,
@@ -62,7 +67,7 @@ export class Documents {
       if (!repeated) {
         this.bcast.publish(p.namespace, docId, accepted);
         this.dispatcher.onChange(docId, p.namespace, accepted.userId);
-        void maybeCheckpoint(store, docId, accepted.seq!);
+        this.countTowardsCheckpoint(store, docId, accepted);
       }
       // Clients of an open server upload images outside any document; connect them here.
       // On a resend too: the first attempt may have failed at exactly this point.
@@ -71,13 +76,32 @@ export class Documents {
     });
   }
 
+  private countTowardsCheckpoint(store: ChangeStore, docId: string, { seq, ops }: Change): void {
+    const { version = 0, ops: before = 0 } = this.since.get(docId) ?? {};
+    const due = before + ops.length >= CHECKPOINT_OPS || (seq! + 1) % CHECKPOINT_EVERY === 0;
+    this.remember(docId, version, due ? 0 : before + ops.length);
+    // Before the next change, or a burst of large ones would be replayed over and over.
+    if (due) void this.inOrder(docId, async () => this.remember(docId, (await checkpoint(store, docId)) ?? version, 0));
+  }
+
+  private remember(docId: string, version: number, ops: number): void {
+    this.since.delete(docId); // so that the first one is the longest untouched
+    this.since.set(docId, { version, ops });
+    if (this.since.size > REMEMBERED) this.since.delete(this.since.keys().next().value!);
+  }
+
   /** Store an op on a comment or suggestion, and tell the room (except the sender, who has
-   *  it) and the webhooks. One that was stored before is not told again. */
-  async review(docId: string, p: Principal, env: ReviewOpEnvelope, sender?: WebSocket): Promise<void> {
+   *  it) and the webhooks. One that was stored before is not told again. One at a time, so
+   *  that nobody replies to a thread that is just being deleted. */
+  review(docId: string, p: Principal, env: ReviewOpEnvelope, sender?: WebSocket): Promise<void> {
+    return this.inOrder(`${docId} review`, () => this.reviewNow(docId, p, env, sender));
+  }
+
+  private async reviewNow(docId: string, p: Principal, env: ReviewOpEnvelope, sender?: WebSocket): Promise<void> {
     if (typeof env.op?.type !== "string" || !isPossibleOp(env.op)) throw new RefusedError(400, "malformed comment or suggestion");
     const store = this.store.scoped(p.namespace);
     const checked = await authoriseReviewOp(store, docId, p, env);
-    const review = checked.id ? checked : { ...checked, id: randomUUID() }; // events refer to it
+    const review = await this.upToDate(store, docId, checked.id ? checked : { ...checked, id: randomUUID() }); // events refer to the id
     const suggestion = /Suggestion$/.test(review.op.type);
     if (suggestion) await this.dispatcher.beforeSuggestion(docId, p.namespace, review);
     if (!(await store.appendReviewOp(docId, review))) return;
@@ -86,14 +110,33 @@ export class Documents {
     else void this.dispatcher.onReviewOp(docId, p.namespace, review);
   }
 
+  /** An op from before the last checkpoint, moved to where its text is now. As it is,
+   *  everybody who opens the document would have to replay all changes since. */
+  private async upToDate(store: ChangeStore, docId: string, env: ReviewOpEnvelope): Promise<ReviewOpEnvelope> {
+    const head = (await store.getHead(docId)) ?? 0;
+    const from = Math.max(Math.min(this.since.get(docId)?.version ?? 0, head), head - (head % CHECKPOINT_EVERY));
+    if (env.dependsOnSeq >= from) return env;
+    let { op } = env;
+    if (op.type !== "addSuggestion" && op.type !== "addThread" && op.type !== "growSuggestion") return { ...env, dependsOnSeq: from };
+    const changes = await store.getChanges(docId, env.dependsOnSeq);
+    for (const m of mappersOf(changes.flatMap((c) => c.ops))) op = mapReviewOpAnchors(op, m) as typeof op;
+    const ends = op.type === "growSuggestion" ? [op.end] : Object.values(op.type === "addThread" ? op.t.anchor : op.s.anchor);
+    const now = await loadDocument(store, docId);
+    if (now && !ends.every((p) => locateParagraph(now.doc, p.blockId) || blockExists(now.doc, p.blockId))) {
+      // A resend was stored while its text was still there.
+      if (!(await store.getReviewOps(docId)).some((known) => known.id === env.id)) throw new DeletedError("The text this belongs to was deleted.");
+    }
+    return { ...env, op, dependsOnSeq: env.dependsOnSeq + changes.length };
+  }
+
   /** Run work on one document at a time. Without this, two changes stored one after
    *  the other could be broadcast the other way round. */
-  private inOrder<T>(docId: string, work: () => Promise<T>): Promise<T> {
-    const run = (this.queues.get(docId) ?? Promise.resolve()).then(work, work);
+  private inOrder<T>(key: string, work: () => Promise<T>): Promise<T> {
+    const run = (this.queues.get(key) ?? Promise.resolve()).then(work, work);
     const settled = run.catch(() => undefined).finally(() => {
-      if (this.queues.get(docId) === settled) this.queues.delete(docId);
+      if (this.queues.get(key) === settled) this.queues.delete(key);
     });
-    this.queues.set(docId, settled);
+    this.queues.set(key, settled);
     return run;
   }
 

@@ -1,6 +1,7 @@
 import { bakeReview, colorForId, configureIds, deserializeDocument, forEachReviewImage, freshId, reconstruct, serializeDocument, DEFAULT_CHAR_STYLE, DOCX_MIME, PDF_MIME, PX_PER_INCH, ptToPx as sharedPtToPx, pxToPt as sharedPxToPt, countableParts, countDocument, countParagraph, countRuns, resolveReferences, sliceRuns, soundDocument, toShownOffset, type Change, type CountOptions, type DocSelection, type Document, type Fragment, type ParaStyle, type Op, type ReviewLayer, type ReviewOp, type TextCounts, WS_CLOSE } from "@cw/shared";
 import { resolveConfig, type ChromePreset } from "./config";
 import { emptyParagraphFor } from "./builder/blockFactory";
+import { isHuge } from "./media/imageSize";
 import { mediaIdsOf, mediaStore, mediaUrl, pruneOrphanMedia, registerMediaBytes, registerMediaRetention, rehydrateDocMedia } from "./media/store";
 import { AuthError, Backend, BackendError } from "./sync/backend";
 import { createVersionHistory } from "./ui/versionHistory";
@@ -47,6 +48,10 @@ import { createLinkContextToolbar } from "./ui/linkContextToolbar";
 import { createTableContextToolbar } from "./ui/tableContextToolbar";
 import { createEquationContextToolbar } from "./ui/equationContextToolbar";
 import { createReviewContextToolbar } from "./ui/reviewContextToolbar";
+import { createCitationContextToolbar } from "./ui/citationContextToolbar";
+import { styleOf, stylesFor } from "./ui/citations/host";
+import { removeCitationCmd, setBibliographyCmd, setCitationStyleCmd } from "./editor/citations";
+import type { CitationStyleId } from "@cw/shared";
 import { createNoteContextToolbar } from "./ui/noteContextToolbar";
 import { createTocContextToolbar } from "./ui/tocContextToolbar";
 import { createListContextToolbar } from "./ui/listContextToolbar";
@@ -361,7 +366,7 @@ export async function mountEditorApp(runtime: WordCanvasRuntime): Promise<void> 
       showShortcutsCheatsheet(surfaces, [
         { title: "Review", items: fromHost.spellcheck ? KEYMAP_ENTRIES.filter((e) => e.group === "Review") : [] },
         { title: "Commands", items: cmds },
-      ]);
+      ], (e) => e.when === "citations" && !features.on("citations"));
     },
     { signal: teardown.signal },
   );
@@ -557,6 +562,7 @@ let refreshInspector: () => void = () => {};
 // state on its compact buttons. No-op unless chrome === "minimal".
 let refreshMinimalBar: () => void = () => {};
 let syncMode: () => void = () => {};
+let syncCiteStyle: () => void = () => {};
 let refreshModes: () => void = () => {}; // which modes may be picked can change with the document
 // Develop-mode Document-tree inspector hooks (assigned when the panel is open;
 // no-ops otherwise, so non-develop mounts pay nothing). refreshDevPanel re-reads
@@ -620,7 +626,10 @@ const isAutoformatOn = (rule: AutoformatRule): boolean => {
   const { autoformat } = config.behavior;
   return autoformat !== false && (autoformat[rule] ?? isOnByDefault(rule));
 };
+const takesCitations = (): boolean => !sync || sync.serverProtocol >= 2;
 const editorOpts = {
+  takesCitations,
+  shared: () => !!sync,
   // An older server doesn't know the operation, and must not be sent it.
   takesCaptionLists: () => !sync || sync.serverProtocol >= 2,
   surfaces,
@@ -639,6 +648,7 @@ const editorOpts = {
   ...(runtime.allowedModes ? { allowedModes: runtime.allowedModes } : {}),
   ...(runtime.user ? { user: runtime.user } : {}),
   ...(runtime.resolveField ? { resolveField: runtime.resolveField } : {}),
+  ...(runtime.citations ? { citations: runtime.citations } : {}),
   ...(collabId !== null ? { docId: collabId } : {}),
   // Right-click "Fill…" / "Outline…" for a selected shape open the SAME shared
   // colour popovers the ribbon and floating toolbar use, anchored to the shape's
@@ -667,6 +677,7 @@ const editorOpts = {
   onModeChanged: (mode: EditMode) => {
     runtime.onEvent?.({ type: "modeChanged", mode });
     syncMode();
+    syncToolbar();
     refreshReview();
     refreshReviewButtons();
   },
@@ -905,6 +916,7 @@ const connectSync = (docId: string, startVersion: number, cursor?: string, share
     onRole: (role, may) => {
       setRights(may);
       setAccess(role);
+      syncToolbar(); // what the server takes is known now
     },
     onRefused: (code, message, op) => {
       if (s.status().state === "failed") {
@@ -2745,6 +2757,7 @@ if (toolbar) {
       if (!file) return;
       void (async () => {
         const bytes = new Uint8Array(await file.arrayBuffer());
+        if (isHuge(bytes)) return showNotice(`"${file.name}" has too many pixels. Make it smaller, and insert it again.`, "warning");
         const mime = file.type || "image/png";
         const mediaId = await registerMediaBytes(bytes, mime);
         const src = mediaUrl(mediaId);
@@ -3073,6 +3086,44 @@ if (toolbar) {
     editor.focus();
   }, "font-size:11px;");
 
+  group(references, "Citations & bibliography", "citations");
+  const mayCite = (): boolean => editor.getMode() !== "view" && takesCitations();
+  const noCiting = "not while viewing, or before the server is updated";
+  enable(bigBtn(ICONS.cite, "Citation", "Insert citation (Ctrl+Alt+C)", () => editor.openCitation()), mayCite, noCiting);
+  const citeRows = el("div", "rib-rows");
+  controls.appendChild(citeRows);
+  const citeRow = (): void => {
+    controls = el("div", "rib-row");
+    citeRows.appendChild(controls);
+  };
+  citeRow();
+  const citeStyle = select("Citation style", 190);
+  citeStyle.setAttribute("aria-label", "Citation style");
+  citeStyle.addEventListener("change", () => {
+    editor.dispatch(setCitationStyleCmd(citeStyle.value as CitationStyleId));
+    editor.focus();
+  });
+  let citeStyleShown: string | undefined;
+  syncCiteStyle = () => {
+    const doc = editor.getDocument();
+    const id = styleOf(runtime.citations ?? {}, doc);
+    citeStyle.disabled = !mayCite();
+    if (id === citeStyleShown) return;
+    citeStyleShown = id;
+    citeStyle.replaceChildren();
+    for (const s of stylesFor(runtime.citations ?? {}, doc)) opt(citeStyle, s.id, s.name);
+    citeStyle.value = id;
+  };
+  citeRow();
+  const wideBtn = (icon: string, label: string, title: string, run: () => void): void => {
+    const b = enable(btn(`${icon}<span>${label}</span>`, title, run), mayCite, noCiting);
+    b.style.cssText = "width:auto;gap:4px;padding:0 6px;";
+  };
+  wideBtn(ICONS.sources, "Sources", "Sources — add, correct, import and export what you cite", () => editor.openSources());
+  wideBtn(ICONS.bibliography, "Bibliography", "Bibliography — insert the list of the sources that are cited, which keeps itself up to date", () => {
+    editor.insertBibliography();
+    editor.focus();
+  });
   // ===== Mailings tab ======================================================
   // One letter to many people. All of it is loaded with the first click.
   const mailingsTab = tab("mailings", "Mailings");
@@ -5492,6 +5543,7 @@ if (toolbar) {
         { kind: "item", label: "Page break", onClick: () => editor.dispatch(insertPageBreak()) },
         { kind: "item", label: "Table of contents", onClick: () => editor.dispatch(insertTocCmd()) },
         { kind: "item", label: "Footnote", onClick: () => editor.dispatch(insertFootnoteCmd()) },
+        { kind: "item", label: "Citation…", feature: "citations", onClick: () => editor.openCitation() },
         { kind: "item", label: "Caption…", feature: "captions", onClick: () => editor.openCaptionDialog() },
         { kind: "item", label: "Cross-reference…", feature: "captions", onClick: () => editor.openCrossReferenceDialog() },
         { kind: "sep" },
@@ -5558,6 +5610,7 @@ if (toolbar) {
   let lastStylesheet = editor.getDocument().stylesheet ?? null;
   let lastUsedSig = ""; // signature of the in-use style set (for the gallery filter)
   syncToolbar = (): void => {
+    syncCiteStyle();
     // A .docx import swaps the whole stylesheet — rebuild the gallery so
     // imported style ids (Heading 1, …) resolve instead of sticking on Normal.
     const sheet = editor.getDocument().stylesheet ?? null;
@@ -6311,6 +6364,29 @@ if (!readonly) {
     }),
   );
 
+  // Citation bar (priority 25) — caret beside a citation, or the list of sources selected.
+  manager.register(
+    createCitationContextToolbar({
+      target: () => (editor.getMode() === "view" || !features.on("citations") ? null : editor.citedAtCaret()),
+      hasRangeSelection: isRangeSelection,
+      anchorRect: (t) => {
+        if (t.kind === "bibliography") return editor.getSelectedBlockRect();
+        const r = editor.getSelectionAnchorRect();
+        return r && { ...r, top: r.top - 14, height: r.height + 14 }; // the tab over a field says what it is
+      },
+      actions: {
+        edit: (id) => editor.openCitation(id),
+        remove: (id) => dispatchFocus(removeCitationCmd(id)),
+        openSource: (tag) => editor.openSources(tag),
+        listAll: (id, all) => dispatchFocus(setBibliographyCmd(id, all)),
+        removeList: () => {
+          editor.deleteSelectedObject();
+          editor.focus();
+        },
+      },
+    }),
+  );
+
   // Footnote/endnote bar (priority 24) — caret on a note reference marker.
   manager.register(
     createNoteContextToolbar({
@@ -6377,6 +6453,8 @@ if (!readonly) {
           { kind: "item", label: "Page break", onClick: insert(insertPageBreak()) },
           { kind: "item", label: "Table of contents", onClick: insert(insertTocCmd()) },
           { kind: "item", label: "Footnote", onClick: insert(insertFootnoteCmd()) },
+          { kind: "item", label: "Citation…", feature: "citations", onClick: () => editor.openCitation() },
+          { kind: "item", label: "Bibliography", feature: "citations", onClick: () => { editor.insertBibliography(); editor.focus(); } },
           { kind: "item", label: "Caption…", feature: "captions", onClick: () => editor.openCaptionDialog() },
           { kind: "item", label: "List of figures…", feature: "captions", onClick: () => editor.openCaptionListDialog() },
           { kind: "item", label: "Cross-reference…", feature: "captions", onClick: () => editor.openCrossReferenceDialog() },

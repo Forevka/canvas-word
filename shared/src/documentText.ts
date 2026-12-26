@@ -2,9 +2,9 @@
 // table, its cells separated by tabs. Text boxes come where they are anchored, footnotes and
 // endnotes at the end. Headers and footers, hidden text and the numbers that point to notes
 // are left out.
-import { isHiddenParagraph } from "./model/text";
+import { isHiddenParagraph, joinLines } from "./model/text";
 import type { Block, Document, Paragraph } from "./model/document";
-import { resolveReferences } from "./references";
+import { displayDocument } from "./display";
 import { bakeReview, type BakeMode } from "./review/bake";
 import type { ReviewLayer } from "./review/model";
 import { countText } from "./wordCount";
@@ -12,7 +12,7 @@ import { countText } from "./wordCount";
 /** `words` are counted the way the editor's status bar does. With `review`, `tracked` says
  *  what becomes of its suggestions. */
 export function documentText(model: Document, review?: ReviewLayer, tracked: BakeMode = "accept"): { text: string; words: number } {
-  const { doc } = resolveReferences(review ? bakeReview(model, review, tracked) : model); // captions and cross-references as they read
+  const { doc } = displayDocument(review ? bakeReview(model, review, tracked) : model); // captions, citations and so on as they read
   const noted = { footnotes: new Set<string>(), endnotes: new Set<string>() };
   const paragraph = (p: Paragraph): string[] => {
     if (isHiddenParagraph(p)) return [];
@@ -24,7 +24,7 @@ export function documentText(model: Document, review?: ReviewLayer, tracked: Bak
       return "";
     });
     // A line break within the paragraph, and what stands for an equation.
-    return [text.join("").replace(/\s*\n\s*/g, " ").replaceAll("\uFFFC", "")];
+    return [joinLines(text.join(""), " ").replaceAll("\uFFFC", "")];
   };
   const lines = (blocks: readonly Block[]): string[] =>
     blocks.flatMap((b) => {

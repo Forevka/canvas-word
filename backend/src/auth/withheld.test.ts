@@ -127,6 +127,46 @@ describe("`history: false`", () => {
     expect(JSON.stringify(await get({}))).toContain("SECRET offer");
   });
 
+  it("leaves out sources that only deleted citations cite, unless they are listed", async () => {
+    const { call, token, store } = await setup();
+    const cite = (id: string, tag: string) => ({ id, name: "CITATION", kind: "builtin", instruction: ` CITATION ${tag} `, spec: { type: "CITATION", items: [{ tag }] } });
+    const source = (tag: string) => ({ tag, type: "book", title: `${tag} title`, author: [{ family: tag }], year: "2020" });
+    const { docId } = await store.createDocument(serializeDocument({
+      section: { pageWidthPx: 816, pageHeightPx: 1056, marginPx: { top: 96, right: 96, bottom: 96, left: 96 } },
+      blocks: [para("p", [["(K)", { fieldId: "f1" }], ["(S)", { fieldId: "f2" }]]), { kind: "custom", id: "list", revision: 0, customType: "wordcanvas:bibliography", data: {} }],
+      fields: { f1: cite("f1", "Kept"), f2: cite("f2", "SECRET") },
+      sources: { Kept: source("Kept"), SECRET: source("SECRET"), Collected: source("Collected") },
+    } as unknown as Document));
+    await store.appendChange(docId, change([{ type: "deleteRange", blockId: "p", start: 3, end: 6 }]));
+    const without = token({ doc: docId, history: false });
+    const read = async (path: string, credential: string): Promise<string> => {
+      const res = await call("GET", `/../${docId}${path}`, credential);
+      expect(res.status).toBe(200);
+      return path.endsWith("x") ? docxText(res) : res.text();
+    };
+    for (const path of ["/document", "/text", "/export.docx"]) {
+      const says = await read(path, without);
+      expect(says, path).toContain("Kept");
+      expect(says, path).not.toContain("SECRET");
+    }
+    expect(await read("/document", token({ doc: docId }))).toContain("SECRET title");
+
+    // Nobody loses what was collected and is not cited yet: not here, nor in a copy or a restored version.
+    const left = [["Kept", "Collected"], ["f1"]];
+    const has = ({ sources, fields }: Document) => [Object.keys(sources!), Object.keys(fields!)];
+    expect(has((JSON.parse(await read("/document", without)) as { doc: Document }).doc)).toEqual(left);
+    const copied = await call("POST", `/../${docId}/copy`, token({ doc: "*", role: "write" }), {});
+    expect(copied.status).toBe(201);
+    expect(has((await loadDocument(store, ((await copied.json()) as { docId: string }).docId))!.doc)).toEqual(left);
+    expect((await call("POST", `/../${docId}/versions/1/restore`, token({ doc: docId, role: "write" }))).status).toBe(200);
+    expect(has((await loadDocument(store, docId))!.doc)).toEqual(left);
+    await store.appendChange(docId, { ...change([{ type: "setSource", tag: "SECRET", source: source("SECRET") }, { type: "setField", id: "f2", def: cite("f2", "SECRET") }] as never), baseVersion: 2 });
+    expect(await read("/document", without)).not.toContain("SECRET");
+
+    await store.appendChange(docId, { ...change([{ type: "setCustomBlockData", blockId: "list", data: { all: true } }]), baseVersion: 3 });
+    for (const path of ["/document", "/text", "/export.docx"]) expect(await read(path, without), path).toContain("SECRET title");
+  });
+
   it("brings a note along with the text that somebody else's undo brings back", async () => {
     const { call, token, writer, store, docId } = await setup();
     const open = async (claims: object): Promise<{ doc: Document; cursor: string }> => (await call("GET", "/document", token(claims))).json() as never;
@@ -183,6 +223,31 @@ describe("`history: false`", () => {
     // It isn't a credential, nor needed by those who may see everything.
     expect(await since(1, cursor, "nonsense")).toBe(401);
     expect(await since(0, undefined, token())).toEqual([0, 1, 2]);
+  });
+
+  it("gives out no cursor, and takes none, if the store doesn't say when a document was created", async () => {
+    const { call, token, docId, root, store } = await setup();
+    const cursors = new Cursors(LINKS);
+    const good = cursors.sign("ns", docId, (await store.getBrief(docId))!.created, 1);
+    const scoped = root.scoped.bind(root);
+    root.scoped = (ns) => {
+      const store = scoped(ns);
+      const brief = store.getBrief.bind(store);
+      store.getBrief = async (id) => {
+        const { created: _, ...rest } = (await brief(id))!;
+        return rest;
+      };
+      return store;
+    };
+    const tok = token({ history: false });
+    const opened = (await (await call("GET", "/document", tok)).json()) as { version: number; cursor?: string };
+    expect(opened).toMatchObject({ version: 1, history: false });
+    expect(opened).not.toHaveProperty("cursor");
+    // Signed all the same, one would be good for the next document of that id too.
+    expect(cursors.sign("ns", docId, undefined, 1)).toBeUndefined();
+    expect((await call("GET", `/changes?since=1&cursor=${good}`, tok)).status).toBe(403);
+    expect((await call("GET", "/changes?since=1", tok)).status).toBe(403);
+    expect((await call("GET", "/changes?since=1", token())).status).toBe(200);
   });
 
   it("gives whoever creates a document a cursor too", async () => {

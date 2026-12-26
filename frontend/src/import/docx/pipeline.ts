@@ -13,6 +13,7 @@ import { buildStylesheet, buildTableStyles, createMapper, mapSdts, type LinkReso
 import { createMediaStore, type MediaStore } from "./media";
 import { parseNumberingXml, EMPTY_NUMBERING } from "./numbering";
 import { findByType, parseRelationships, relsPartFor, type Relationships } from "./relationships";
+import { readSources } from "./sources";
 import { createStyleResolver, parseStylesXml, resolveTableStyle, EMPTY_STYLES } from "./styles";
 import { parseThemeXml, EMPTY_THEME } from "./theme";
 import { attr, el, els, numAttr, onOff, parseXml, rootEl } from "./xml";
@@ -44,7 +45,7 @@ export function runImport(
     : undefined;
 
   progress("unzip", 0);
-  const archive = openArchive(bytes);
+  const archive = openArchive(bytes, opts?.limits);
   progress("unzip", 1);
 
   const contentTypes = archive.text("[Content_Types].xml");
@@ -72,17 +73,13 @@ export function runImport(
   progress("styles", 1);
 
   progress("parse", 0);
-  const ir = parseDocumentXml(documentXml, mainPart, warnings);
+  const sources = readSources(archive, rels);
+  const ir = parseDocumentXml(documentXml, mainPart, warnings, Object.keys(sources.sources).length > 0);
+  // Notes and bands have citations too, and one registry is for all.
+  const fields = ir.fields ?? {};
   progress("parse", 1);
 
   progress("map", 0);
-  // Reference page size for section-break geometry comparison: the document's
-  // own section, falling back to Letter (so an explicit-size mid-doc section
-  // still compares against the implied default).
-  const refPgSize = {
-    w: ir.section?.pageWidthTwips ?? 12240,
-    h: ir.section?.pageHeightTwips ?? 15840,
-  };
   const settingsXml = partByRelType(archive, rels, "settings") ?? archive.text("word/settings.xml");
   const settings: ParsedSettings = settingsXml !== undefined ? parseSettings(settingsXml) : { evenAndOdd: false };
   const bands = inheritedBands(ir.blocks, ir.section, settings.evenAndOdd);
@@ -92,9 +89,8 @@ export function runImport(
     ir.sdts,
     numbering,
     (styleId) => resolveTableStyle(styles, styleId),
-    refPgSize,
-    ir.section ?? undefined,
-    sectionsWithOwnBands(bands, (relId) => storyContent(archive, rels, relId, warnings)),
+    ir.section,
+    [...bands.keys()].filter((props) => props !== null),
   );
   const partReader = new PartReader(archive);
   const mediaStores: MediaStore[] = [];
@@ -107,9 +103,6 @@ export function runImport(
   const blocks = mapper.mapBlocks(ir.blocks, mediaFor(rels), linkResolverFor(rels));
   if (blocks.length === 0) blocks.push(mapper.emptyParagraph()); // caret needs a home
   const section = mapper.mapSection(ir.section);
-  const start = mapper.lastSectionStart();
-  if (start) section.breakType = start;
-  else delete section.breakType;
   // w:background is document-global → the body section's page fill.
   if (ir.pageColorHex) section.pageColorHex = `#${ir.pageColorHex}`;
 
@@ -117,8 +110,6 @@ export function runImport(
   // hyperlinks in a header resolve through header1.xml.rels, not the document's).
   // Their content controls join the document's sdt registry. The first/even
   // variants only apply when Word would use them (w:titlePg / settings evenAndOdd).
-  // One registry for the fields of all parts.
-  const fields = ir.fields ?? {};
   const watermarks = new Map<string, Watermark>();
   const story = (relId: string | undefined): Block[] | undefined => {
     const found: Watermark[] = [];
@@ -248,6 +239,8 @@ export function runImport(
   // Custom (non-built-in) fields captured during the body walk — their result
   // blocks already carry the matching fieldId (see mapToModel).
   if (Object.keys(fields).length > 0) doc.fields = fields;
+  if (Object.keys(sources.sources).length > 0) doc.sources = sources.sources;
+  if (sources.settings) doc.citationSettings = sources.settings;
   settleReferences(doc);
 
   // Document-level settings.xml bits: a non-default tab interval honored at layout,
@@ -258,7 +251,7 @@ export function runImport(
   if (settings.wordGoal !== undefined) doc.wordGoal = settings.wordGoal;
   if (settings.carried) doc.carried = settings.carried;
   partReader.dropped = false; // a drawing's warning is given where it stands
-  const parts = readParts(archive, rels, partReader);
+  const parts = readParts(archive, sources.others, partReader);
   if (parts.length > 0) doc.parts = parts;
   if (partReader.dropped) warnings.add("parts-dropped", "Some of the document's properties or custom XML could not be kept, because they are too large or refer to something that is missing.");
 
@@ -384,43 +377,6 @@ function inheritedBands(blocks: IRBlock[], last: SectionBands | null, evenAndOdd
   for (const b of blocks) if (b.kind === "paragraph" && b.props.sectionBreak) add(b.props, b.props.sectionBands ?? {});
   add(null, last ?? {});
   return out;
-}
-
-/** The sections that would show other headers or footers if they were one with the section
- *  after them: theirs say something else, or the next one opens with a header or footer for
- *  its first page. */
-function sectionsWithOwnBands(bands: Map<IRParaProps | null, Map<BandContainer, string>>, content: (relId: string) => string): Set<IRParaProps> {
-  const shown = [...bands].map(([props, slots]) => ({
-    props,
-    says: BAND_CONTAINERS.map((slot) => content(slots.get(slot) ?? slots.get(defaultOf(slot)) ?? NO_PART)),
-  }));
-  const at = (slot: BandContainer): number => BAND_CONTAINERS.indexOf(slot);
-  const out = new Set<IRParaProps>();
-  shown.forEach(({ props, says }, i) => {
-    const next = shown[i + 1]?.says;
-    if (!props || !next) return;
-    const opens = next[at("headerFirst")] !== next[at("header")] || next[at("footerFirst")] !== next[at("footer")];
-    if (opens || says.some((s, slot) => s !== next[slot])) out.add(props);
-  });
-  return out;
-}
-
-/** What a header or footer part says, to tell whether two are alike. Word and report
- *  generators write one part per section, which then differ in ids and in the page number
- *  that was last shown. One with nothing in it is like none at all. */
-function storyContent(archive: Archive, documentRels: Relationships, relId: string, warnings: WarningSink): string {
-  if (relId === NO_PART) return "";
-  const rel = documentRels.get(relId);
-  const xml = rel && !rel.external ? archive.text(rel.target) : undefined;
-  if (!rel || xml === undefined) {
-    warnings.add("header-missing", "A referenced header/footer part was missing from the archive.");
-    return "";
-  }
-  const partRels = relsOf(archive, rel.target);
-  const plain = xml.replace(/ (?:id|w:id|o:spid|wp14:\w+)="[^"]*"/g, "").replace(/( r:\w+=")([^"]*)"/g, (_, name: string, to: string) => `${name}${partRels.get(to)?.target ?? to}"`);
-  const story = parseHeaderFooterXml(plain, rel.target, new WarningSink());
-  const line = (b: IRBlock): boolean => b.kind !== "paragraph" || b.inlines.length > 0 || Object.values(b.props.borders ?? {}).some((e) => e && e.val !== "none" && e.val !== "nil");
-  return story.some(line) ? JSON.stringify(story) : "";
 }
 
 interface ParsedSettings {

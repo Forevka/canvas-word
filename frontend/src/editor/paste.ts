@@ -2,6 +2,7 @@
 
 import {
   applyOp,
+  BIBLIOGRAPHY_BLOCK,
   blockById,
   buildTableGrid,
   containerBlocks,
@@ -12,6 +13,7 @@ import {
   defaultStylesheet,
   freshId,
   isCollapsed,
+  itemsOf,
   locateParagraph,
   parseFieldInstruction,
   parseFieldSpec,
@@ -21,6 +23,7 @@ import {
   type Block,
   type CharStyle,
   type Container,
+  type CustomBlock,
   type DocPosition,
   type Document,
   type ImageBlock,
@@ -34,6 +37,7 @@ import {
   type TableCell,
 } from "@cw/shared";
 import type { Pasted, PastedBlock, PastedImage, PastedLevel, PastedTable, PastedText } from "../input/pasteHtml";
+import { addSourceOps, citationDef } from "./citations";
 import { headingStyle, withSelectionDeleted } from "./commands";
 import type { Command, EditorState } from "./state";
 import { splitBreakOps } from "./sectionOps";
@@ -101,17 +105,21 @@ function plainStyle(style: CharStyle): CharStyle {
   return rest;
 }
 
-/** Pasted runs of a field are a field of their own, not more of the one they came from. */
-function withOwnFields(pasted: Pasted): { pasted: Pasted; ops: Op[] } {
-  const ops: Op[] = [];
+/** Pasted runs of a field are a field of their own, not more of the one they came from.
+ *  Citations come with their sources, which may have another tag here, or as mere text. */
+function withOwnFields(pasted: Pasted, { doc, shared }: EditorState, citations = true): { pasted: Pasted; ops: Op[] } {
+  const { ops, tags } = addSourceOps(doc, (citations && pasted.sources) || [], shared);
   if (!pasted.fields) return { pasted, ops };
   const ids = new Map<string, string>();
   for (const [old, instruction] of Object.entries(pasted.fields)) {
     const spec = parseFieldSpec(parseFieldInstruction(instruction), DEFAULT_CHAR_STYLE);
-    if (!spec) continue;
+    if (!spec || (spec.type === "CITATION" && !citations)) continue;
     const id = freshId();
     ids.set(old, id);
-    ops.push({ type: "setField", id, def: { id, instruction, name: spec.type, kind: "builtin", spec } });
+    const def = spec.type === "CITATION"
+      ? citationDef(id, itemsOf(spec).map((it) => ({ ...it, tag: tags.get(it.tag) ?? it.tag })), spec.lcid)
+      : { id, instruction, name: spec.type, kind: "builtin" as const, spec };
+    ops.push({ type: "setField", id, def });
   }
   const own = <B extends PastedBlock>(b: B): B => {
     if (b.kind === "table") return { ...b, rows: b.rows.map((r) => r.map((cell) => ({ ...cell, blocks: cell.blocks.map(own) }))) };
@@ -156,11 +164,13 @@ export interface PasteOptions {
   /** New paragraphs look like the one at the caret. */
   plain?: boolean;
   maxImageWidthPx?: number;
+  /** False: citations become mere text. */
+  citations?: boolean;
 }
 
 export function insertPasted(source: Pasted, options: PasteOptions = {}): Command {
   return (state) => {
-    const { pasted, ops: fieldOps } = withOwnFields({ ...source, blocks: source.blocks.flatMap((b) => (b.kind === "table" && isSparse(b) ? asLines(b) : [b])) });
+    const { pasted, ops: fieldOps } = withOwnFields({ ...source, blocks: source.blocks.flatMap((b) => (b.kind === "table" && isSparse(b) ? asLines(b) : [b])) }, state, options.citations);
     const only = pasted.blocks.length === 1 ? pasted.blocks[0]! : null;
     if (only?.kind === "table") {
       const filled = fillCells(state, only, fieldOps);
@@ -247,6 +257,7 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
         ...(b.alt ? { alt: b.alt } : {}),
       };
     };
+    const bibliography = (all: boolean): CustomBlock => ({ kind: "custom", id: freshId(), revision: 0, customType: BIBLIOGRAPHY_BLOCK, data: all ? { all } : {} });
     const width = options.maxImageWidthPx ?? 480;
     const table = (t: PastedTable): TableBlock => {
       const built = t.rows.map((r) => ({
@@ -296,12 +307,12 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
     const blocks = pasted.blocks.flatMap((b): PastedBlock[] => {
       if (top || b.kind === "text") return [b];
       images.push(...imagesIn(b));
-      return b.kind === "table" ? asLines(b) : [];
+      return b.kind === "table" ? asLines(b) : []; // and no list of sources
     });
 
     // Made before the ops for the lists and styles, because it may add styles.
     const known = sheet;
-    const made = blocks.map((b): Block | null => (b.kind === "text" ? paragraph(b) : b.kind === "table" ? table(b) : image(b, width)));
+    const made = blocks.map((b): Block | null => (b.kind === "text" ? paragraph(b) : b.kind === "table" ? table(b) : b.kind === "image" ? image(b, width) : bibliography(b.all)));
     if (sheet !== known) add({ type: "setStylesheet", stylesheet: sheet });
     for (const def of lists) if (!doc.lists?.[def.id]) add({ type: "setListDefinition", listId: def.id, def });
 

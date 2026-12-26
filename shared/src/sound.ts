@@ -7,6 +7,7 @@
 // written that is put right, not what is stored, unless no edit would be possible otherwise
 // (tryApplyEdit). What this version doesn't know is kept.
 
+import type { CitationItem, CitationSettings, Source } from "./citations/types";
 import type { Carried, CarriedObject, CarriedPart } from "./model/carried";
 import { CARRIED_OBJECT } from "./model/carried";
 import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "./model/defaults";
@@ -59,6 +60,9 @@ const size: Rule<number> = (v) => (typeof v !== "number" || Number.isNaN(v) ? un
 const name: Rule<string> = (v) => (typeof v === "string" && !(v in Object.prototype) ? v : undefined);
 /** How many columns or rows a cell covers, at most as many as in a browser. */
 const span: Rule<number> = (v) => (typeof v !== "number" || Number.isNaN(v) ? undefined : Math.min(1000, Math.max(1, Math.floor(v))));
+/** The sources, and what a citation says of them, are put right where they are read
+ *  (citations/clean.ts), which takes a number for text, and any name for a tag. */
+const ofCitations = ((v) => (isRecord(v) ? v : undefined)) as Rule<never>;
 const anything: Rule<NonNullable<unknown>> = (v) => v as NonNullable<unknown>;
 
 const list = <T>(rule: Rule<T>, instead?: (found: Found) => T): Rule<T[]> => (v, found) => {
@@ -392,6 +396,7 @@ const spec = complete(either<FieldSpec>("type", {
   STYLEREF: shape<Spec<"STYLEREF">>({ type: word, level: number, number: yes }, { type: always("STYLEREF"), level: missing }),
   NOTEREF: shape<Spec<"NOTEREF">>({ type: word, bookmark: text, superscript: yes }, { type: always("NOTEREF"), bookmark: missing }),
   MERGEFIELD: shape<Spec<"MERGEFIELD">>({ type: word, name: text }, { type: always("MERGEFIELD"), name: missing }),
+  CITATION: shape<Spec<"CITATION">>({ type: word, items: list<CitationItem>(ofCitations), lcid: text }, { type: always("CITATION"), items: missing }),
 }));
 /** A field that isn't known, or lacks something, shows what is stored for it. */
 const fieldDef = shape<FieldDef>(
@@ -415,13 +420,18 @@ const watermark = either<NonNullable<Document["watermark"]>>("kind", {
   ),
 });
 
+const citationSettings = shape<CitationSettings>(
+  { style: word, word: shape<NonNullable<CitationSettings["word"]>>({ selectedStyle: text, styleName: text, version: text }, { selectedStyle: none }) },
+  { style: always("apa") },
+);
+
 const notes = map(paragraphs);
 const document = shape<Document>(
   {
     parts: list(carriedPart), carried, section, blocks, watermark, stylesheet, lists: map(listDefinition), tableStyles, footnotes: notes, endnotes: notes, sdts: map(contentControl),
     bookmarks: map(bookmark), tocInstruction: text, tocAnchorBlockId: text, tocs: map(shape<{ instruction: string }>({ instruction: text }, { instruction: none })), fields: map(fieldDef),
     defaultTabStopPx: size, compatSettings: list(shape<{ name: string; uri: string; val: string }>({ name: text, uri: text, val: text }, { name: none, uri: none, val: none })),
-    docId: text, wordGoal: number,
+    docId: text, wordGoal: number, sources: ofCitations, citationSettings,
   },
   {
     section: () => ({ pageWidthPx: 816, pageHeightPx: 1056, marginPx: margins() }),
@@ -510,6 +520,8 @@ const ops: { [T in Op["type"]]: Rule<O<T>> } = {
   setEndnote: shape<O<"setEndnote">>({ type: word, noteId: text, paras: orNull(paragraphs) }, { type: missing, noteId: missing, paras: open }),
   setSdtProps: shape<O<"setSdtProps">>({ type: word, id: text, props: orNull(contentControl) }, { type: missing, id: missing, props: open }),
   setField: shape<O<"setField">>({ type: word, id: text, def: orNull(fieldDef) }, { type: missing, id: missing, def: open }),
+  setSource: shape<O<"setSource">>({ type: word, tag: text, source: orNull<Source>(ofCitations) }, { type: missing, tag: missing, source: open }),
+  setCitationSettings: shape<O<"setCitationSettings">>({ type: word, settings: orNull(citationSettings) }, { type: missing, settings: open }),
   setTocInstruction: shape<O<"setTocInstruction">>({ type: word, instruction: orNull(text) }, { type: missing, instruction: open }),
   setTocList: shape<O<"setTocList">>({ type: word, tocId: text, instruction: orNull(text) }, { type: missing, tocId: missing, instruction: open }),
   setWordGoal: shape<O<"setWordGoal">>({ type: word, words: orNull(number) }, { type: missing, words: open }),

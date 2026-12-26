@@ -207,7 +207,7 @@ w:sectPr
 ├─ w:pgBorders (offsetFrom + 4 edges) .... ⚠️ @val/@sz/@space/@color; @themeColor/@frame/@display dropped
 ├─ w:pgNumType .......................... ✅ @start, @fmt decimal/roman/letters (other formats and @chapStyle/@chapSep 📦)
 ├─ w:lnNumType (countBy/start/dist/restart) ✅
-├─ w:type (section break kind) .......... ✅ continuous/nextPage/evenPage/oddPage (a continuous one that changes nothing is dropped)
+├─ w:type (section break kind) .......... ✅ continuous/nextPage/evenPage/oddPage; 📦 nextColumn (laid out as nextPage)
 ├─ w:vAlign (vertical page alignment) .... 📦
 ├─ w:docGrid ............................ 📦
 ├─ w:paperSrc ........................... 📦
@@ -321,8 +321,35 @@ w:sdtPr
 ├─ w:dataBinding ....................... 📦
 ├─ w:picture ........................... ❌ (treated as richText)
 ├─ w:group ............................. ❌ (unwrapped)
-└─ w:richText/citation/bibliography/docPartObj/equation ❌ (default richText / unwrap)
+├─ w:citation / w:bibliography ......... ✅ see Sources and citations
+└─ w:richText/docPartObj/equation ...... ❌ (default richText / unwrap)
 ```
+
+---
+
+## Sources and citations
+
+Read in `import/docx/sources.ts` and `documentParser.ts`, written in `export/docx/sourcesXml.ts` and `documentXml.ts`.
+
+```
+customXml/item*.xml, b:Sources
+├─ @SelectedStyle/@StyleName/@Version .. ✅ → citationSettings; as they were until another style is chosen
+├─ b:Source ............................ ✅ → Document.sources, by b:Tag; b:Guid kept
+│   ├─ b:SourceType .................... ✅ Word's types without one of ours (film, interview, art…) are "other"
+│   ├─ b:Author, b:Editor, b:Translator  ✅ people and b:Corporate; other roles 📦
+│   └─ fields we don't show ............ 📦 with their source
+└─ a second or an empty b:Sources ...... 📦
+CITATION tag \p \v \n \y \t \f \s \m \l  ✅ one citation; in text, notes, headers and footers, in w:sdt or not
+BIBLIOGRAPHY ........................... ✅ the list, worked out by us; without b:Sources it stays text. Word lists uncited sources too when it updates the field
+```
+
+- The part is written once: it is taken out of what is carried as custom XML.
+- Word has no Vancouver and no ДСТУ. Its ISO 690 (numerical) and GOST styles stand in, under our style's name, so the
+  file comes back with the right one. Word shows its own style once its fields are updated.
+- Word knows APA 6 and MLA 7, so there an update also changes a few details ("Reed, Voss, & Lind" for "Reed et al.").
+- Word lists every source of the document when it updates the list. Ours has only the cited ones unless told otherwise;
+  the control's tag (`cited-only`) says so for the way back.
+- Leaving out the author is written with `\n \t`: with `\n` alone Word puts the title in its place.
 
 ---
 
@@ -472,7 +499,7 @@ settings.xml
 w:document/w:background @w:color ........ ✅ page fill (VML/gradient/image fill dropped)
 theme1.xml (font/color scheme) .......... ✅ resolved, and 📦
 Glossary (word/glossary/*) .............. ❌
-Custom XML (customXml/*, w:dataBinding) . 📦
+Custom XML (customXml/*, w:dataBinding) . 📦 (b:Sources ✅)
 docProps/core|app|custom.xml (metadata) . 📦
 webSettings.xml / fontTable.xml ......... 📦 (not with embedded fonts)
 ```

@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { numbered } from "./noteNumber";
+import { noteNumbers, numbered } from "./noteNumber";
+
+describe("the ids of notes", () => {
+  it("stay as they were in the file, and are whole numbers for notes made here", () => {
+    expect([...noteNumbers({ fn2: [], fn_blk1: [], "bldx-1": [], fn7: [] }, { en1: [], en_blk1: [] })]).toEqual([["fn2", 2], ["fn_blk1", 8], ["bldx-1", 9], ["fn7", 7], ["en1", 1], ["en_blk1", 2]]);
+    expect(noteNumbers(undefined).size).toBe(0);
+  });
+});
 
 describe("a note's number", () => {
   const ref = "w:footnoteRef";

@@ -5,6 +5,7 @@
 
 import type { CharStyle, FieldSpec, IfOp, PageNumFmt, Run } from "@cw/shared";
 import { evaluateIf, formatFieldDate, mergeFieldLabel } from "@cw/shared";
+import { isReference } from "../features";
 import { createDialogShell } from "./dialogShell";
 import type { SurfaceManager } from "./surfaceManager";
 
@@ -37,7 +38,6 @@ export interface FieldConstructorHandle {
 /** Captions and what refers to them have dialogs of their own (referenceDialogs.ts). */
 export type ConstructedSpec = Exclude<FieldSpec, { type: "SEQ" | "STYLEREF" | "NOTEREF" }>;
 type FieldType = ConstructedSpec["type"];
-export const isReference = (type: FieldSpec["type"]): boolean => type === "REF" || type === "PAGEREF";
 
 const TYPES: { value: FieldType; label: string }[] = [
   { value: "PAGE", label: "Page number (PAGE)" },
@@ -247,6 +247,8 @@ export function showFieldConstructor(opts: FieldConstructorOptions): FieldConstr
         return [{ text: spec.bookmark || "(no bookmark)", style: { ...opts.baseStyle } }];
       case "PAGEREF":
         return [{ text: spec.bookmark ? "1" : "(no bookmark)", style: { ...opts.baseStyle } }];
+      case "CITATION":
+        return [];
       case "MERGEFIELD":
         return [{ text: mergeFieldLabel(spec.name), style: { ...opts.baseStyle } }];
       default: {

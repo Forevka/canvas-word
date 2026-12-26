@@ -85,6 +85,11 @@
       "types": "./types/generate-toc.d.ts",
       "node": "./dist-node/generate-toc.js",
       "default": "./dist-lib/generate-toc.js"
+    },
+    "./citations": {
+      "types": "./types/citations.d.ts",
+      "node": "./dist-node/citations.js",
+      "default": "./dist-lib/citations.js"
     }
   },
   "publishConfig": {

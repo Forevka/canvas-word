@@ -109,6 +109,7 @@ const specs: { [T in NonNullable<FieldDef["spec"]>["type"]]: Required<Extract<No
   IF: { type: "IF", operandA: "1", op: "=", operandB: "1", trueRuns: [run("yes")], falseRuns: [run("no")] }, REF: { type: "REF", bookmark: "_Ref1", show: "fullNumber" }, PAGEREF: { type: "PAGEREF", bookmark: "_Ref1" },
   SEQ: { type: "SEQ", label: "Figure", numFmt: "Roman", resetLevel: 1, start: 2, repeat: true }, STYLEREF: { type: "STYLEREF", level: 1, number: true }, NOTEREF: { type: "NOTEREF", bookmark: "_Ref2", superscript: true },
   MERGEFIELD: { type: "MERGEFIELD", name: "City" },
+  CITATION: { type: "CITATION", items: [{ tag: "Doe", locator: "12", prefix: "see ", suffix: ", too", suppressAuthor: false, suppressYear: true, suppressTitle: false, volume: "2" }], lcid: "1033" },
 };
 const inText = Object.keys(specs).filter((type) => !/^(PAGE|NUMPAGES)$/.test(type));
 const def = (id: string, type: keyof typeof specs): FieldDef => ({ id, instruction: ` ${type} `, name: type, kind: "builtin", spec: specs[type] });
@@ -140,6 +141,14 @@ export const everyPlace = (): Document => {
     tocInstruction: ' TOC \\o "1-3" ', tocAnchorBlockId: "contents", tocs: { figures: { instruction: ' TOC \\c "Figure" ' } },
     fields: { ...Object.fromEntries(inText.map((type) => [type, def(type, type as keyof typeof specs)])), page: def("page", "PAGE"), pages: def("pages", "NUMPAGES"), custom: { id: "custom", instruction: " MINE ", name: "MINE", kind: "custom" } },
     defaultTabStopPx: 48, compatSettings: [{ name: "compatibilityMode", uri: "http://schemas.microsoft.com/office/word", val: "15" }], docId: "00000001", wordGoal: 500,
+    sources: {
+      Doe: {
+        tag: "Doe", type: "chapter", title: "On rivers", author: [{ family: "Doe", given: "Ann", suffix: "Jr." }], editor: [{ literal: "The Editors" }], translator: [{ family: "Roe", given: "Bo" }], containerTitle: "Waters",
+        publisher: "Press", publisherPlace: "Kyiv", year: "2020", month: 5, day: 4, volume: "2", issue: "3", pages: "10-20", edition: "2nd", DOI: "10.1/x", ISBN: "1", URL: "https://example.com", accessed: { year: "2021", month: 1, day: 2 },
+        number: "7", genre: "Essay", language: "en", guid: "{1}", carried: ["<b:Comments>x</b:Comments>"],
+      },
+    },
+    citationSettings: { style: "apa", word: { selectedStyle: "\\\\APA.XSL", styleName: "APA", version: "6" } },
   };
   return structuredClone(doc);
 };

@@ -504,9 +504,31 @@ try {
       "floating bar: Number this equation",
       "kinds of field: Cross-reference — text (REF)",
       "kinds of field: Cross-reference — page (PAGEREF)",
+      "ribbon: References/Bibliography — insert the list of the sources that are cited, which keeps itself up to date",
+      "ribbon: References/Citation style",
+      "ribbon: References/Insert citation (Ctrl+Alt+C)",
+      "ribbon: References/Sources — add, correct, import and export what you cite",
+      "ribbon: References/group Citations & bibliography",
+      "palette: Bibliography — insert the list of the sources that are cited, which keeps itself up to date",
+      "palette: Insert citation (Ctrl+Alt+C)",
+      "palette: Sources — add, correct, import and export what you cite",
+      "minimal bar: Citation…",
+      "insert menu: Bibliography",
+      "insert menu: Citation…",
+      "right click: Edit citation…",
+      "right click: List all sources",
+      "right click: Open source…",
+      "right click: Sources…",
+      "floating bar: Change the pages, add a source or leave out the author",
+      "floating bar: Also list the sources that the text doesn't cite",
+      "floating bar: Open the document's sources",
+      "floating bar: Remove this citation",
+      "floating bar: Remove this list",
+      "floating bar: See and correct what is known of this source",
+      "shortcuts: Citation",
     ];
     // The list above can't know of a new entry that forgot to say what it belongs to. Its words can.
-    const NAMES = /caption|cross-ref|list of (fig|tab)|number (this|the) (eq|head)|number headings|mail|recipient|letters|compare|watermark/i;
+    const NAMES = /caption|cross-ref|list of (fig|tab)|number (this|the) (eq|head)|number headings|citation|sources|bibliograph|mail|recipient|letters|compare|watermark/i;
     const FEATURES = ["captions", "citations", "watermark", "mailMerge", "compare"];
     const NONE = Object.fromEntries(FEATURES.map((f) => [f, false]));
 
@@ -522,7 +544,9 @@ try {
       const plain = first((x) => x.kind === "paragraph" && !x.style.list && !/Heading/.test(x.style.namedStyle ?? ""));
       const empty = { ...plain, id: "empty", runs: [{ ...plain.runs[0], text: "", style: { ...plain.runs[0].style, fieldId: undefined } }] };
       const field = first((x) => x.kind === "paragraph" && x.runs.some((r) => doc.fields?.[r.style.fieldId]?.spec?.type === "REF"));
-      const blocks = [empty, field, ...["image", "shape", "equation", "table"].map((kind) => first((x) => x.kind === kind))];
+      const cited = first((x) => x.kind === "paragraph" && x.runs.some((r) => doc.fields?.[r.style.fieldId]?.spec?.type === "CITATION"));
+      const list = first((x) => x.customType === "wordcanvas:bibliography");
+      const blocks = [empty, field, cited, list, ...["equation", "image", "shape", "table"].map((kind) => first((x) => x.kind === kind))];
       if (blocks.some((x) => !x)) throw new Error("the sample document has lost a kind of block");
       h.setDocument({ ...doc, section: { ...doc.section, header: undefined, footer: undefined }, blocks });
       await new Promise((r) => setTimeout(r, 500));
@@ -589,13 +613,14 @@ try {
       await focus("b");
       await page.keyboard.press("Shift+F10");
       await page.locator(".cw-menu [role=menuitem]", { hasText: "Insert Field…" }).click();
+      await page.locator(".cw-fc-modal").waitFor(); // it loads when it is first asked for
       found.push(...(await read("kinds of field", ".cw-fc-modal select:first-of-type option")));
       await page.keyboard.press("Escape");
       return [...new Set(found)];
     };
 
     const without = await offered();
-    assert.deepEqual(without.filter((x) => NAMES.test(x) && !/lists of figures/.test(x)), [], "still offered with everything off");
+    assert.deepEqual(without.filter((x) => NAMES.test(x) && !/lists of figures|: Remove citation$/.test(x)), [], "still offered with everything off");
     // What the arrows in the ribbon open, too.
     const dropped = await page.evaluate(async () => {
       const labels = [];
@@ -633,19 +658,21 @@ try {
     assert.deepEqual(await page.evaluate(() => used), ["captions"]);
     await page.keyboard.press("Control+Z");
     await page.keyboard.press("Control+Y");
+    await page.evaluate(() => __cw.editor.insertBibliography());
+    assert.deepEqual(await page.evaluate(() => used), ["captions", "citations"]);
     await page.evaluate(async () => {
       const h = await b.whenReady();
       (await h.compareWith(h.getDocument())).close();
       (await h.compareWith(h.getDocument())).close();
     });
-    assert.deepEqual(await page.evaluate(() => used), ["captions", "compare"]);
+    assert.deepEqual(await page.evaluate(() => used), ["captions", "citations", "compare"]);
     // One that is there can be taken out without the feature, and that isn't using it.
     const watermark = page.locator("#b [data-ribbon-item][title^=Watermark]");
     const inMenu = () => page.locator(".cw-menu [role=menuitem]").allTextContents();
     await page.locator("#b [data-ribbon-tab=layout]").click();
     await watermark.click();
     await page.locator(".cw-menu [role=menuitem]", { hasText: "DRAFT" }).click();
-    assert.deepEqual(await page.evaluate(() => used), ["captions", "compare", "watermark"]);
+    assert.deepEqual(await page.evaluate(() => used), ["captions", "citations", "compare", "watermark"]);
     await page.evaluate(() => b.setFeatures({ watermark: false }));
     await watermark.click();
     assert.deepEqual(await inMenu(), ["Remove watermark"]);

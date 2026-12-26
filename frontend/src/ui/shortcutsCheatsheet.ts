@@ -55,10 +55,10 @@ function keysFor(chord: string): HTMLElement {
 }
 
 /** Show the cheat sheet. `extraGroups` (e.g. embedder commands with keybindings)
- *  are appended after the built-ins. */
-export function showShortcutsCheatsheet(surfaces: SurfaceManager, extraGroups: ShortcutGroup[] = []): void {
+ *  are appended after the built-ins. `off` leaves out what this editor doesn't offer. */
+export function showShortcutsCheatsheet(surfaces: SurfaceManager, extraGroups: ShortcutGroup[] = [], off: (entry: (typeof KEYMAP_ENTRIES)[number]) => boolean = () => false): void {
   const groups: ShortcutGroup[] = [
-    ...(["Formatting", "Paragraph", "Insert", "Breaks", "History"] as const).map((group) => ({ title: group, items: KEYMAP_ENTRIES.filter((e) => e.group === group) })),
+    ...(["Formatting", "Paragraph", "Insert", "Breaks", "History"] as const).map((group) => ({ title: group, items: KEYMAP_ENTRIES.filter((e) => e.group === group && !off(e)) })),
     {
       title: "Clipboard",
       items: [

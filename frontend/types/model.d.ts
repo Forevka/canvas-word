@@ -3,6 +3,8 @@
 // mirrors shared/src/model — the editor, builder, and exporters all consume
 // this same plain-data shape.
 
+import type { CitationItem, CitationStyleId, Source } from "./citations.js";
+
 export interface CharStyle {
   fontFamily: string;
   fontSizePx: number;
@@ -491,7 +493,9 @@ export type FieldSpec =
   /** The number of the footnote or endnote whose reference the bookmark spans. */
   | { type: "NOTEREF"; bookmark: string; superscript?: true }
   /** What a letter says to each recipient: the column `name` of the list of recipients. */
-  | { type: "MERGEFIELD"; name: string };
+  | { type: "MERGEFIELD"; name: string }
+  /** What it says is worked out from `Document.sources`; its runs hold what it said last. */
+  | { type: "CITATION"; items: CitationItem[]; lcid?: string };
 
 /** What a REF shows of its target: the text (default), its list number ("number" as it
  *  stands, "fullNumber" with the numbers above it, "relativeNumber" with those that differ
@@ -584,4 +588,14 @@ export interface Document {
   wordGoal?: number;
   /** Further lists besides the table of contents, such as a list of figures. */
   tocs?: Record<string, { instruction: string }>;
+  /** What the document can cite, by tag. */
+  sources?: Record<string, Source>;
+  /** The style of its citations and lists of sources. */
+  citationSettings?: CitationSettings;
+}
+
+export interface CitationSettings {
+  style: CitationStyleId;
+  /** What a Word file said, written back until another style is chosen. */
+  word?: { selectedStyle: string; styleName?: string; version?: string };
 }

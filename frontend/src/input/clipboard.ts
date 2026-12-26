@@ -3,9 +3,9 @@
 // the HTML flavor is what makes paste into real Word / Google Docs keep styles.
 // Paste is in pasteHtml.ts.
 
-import type { Block, BookmarkRange, Document, GridRect, ListNumberFormat, ParaStyle, Paragraph, Run, TableBlock } from "@cw/shared";
+import type { Block, BookmarkRange, CustomBlock, Document, GridRect, ListNumberFormat, ParaStyle, Paragraph, Run, TableBlock } from "@cw/shared";
 import type { DocPosition } from "@cw/shared";
-import { blockById, buildTableGrid, bytesToBase64, containerBlocks, containerOf, isHiddenBookmark, normalizeRect, paragraphsOf, resolveReferences, sliceRuns, toShownOffset } from "@cw/shared";
+import { blockById, buildTableGrid, bytesToBase64, citationItems, containerBlocks, containerOf, displayDocument, isHiddenBookmark, normalizeRect, paragraphsOf, sliceRuns, sourcesOf, toShownOffset } from "@cw/shared";
 import { textOfRuns } from "@cw/shared";
 import { headingLevelOf } from "../a11y/mirror";
 import { mediaStore } from "../media/store";
@@ -80,9 +80,20 @@ const escapeHtml = (s: string): string =>
 const attribute = (name: string, value: string | undefined): string =>
   value === undefined ? "" : ` ${name}="${escapeHtml(value).replace(/"/g, "&quot;")}"`;
 
-/** What keeps captions and cross-references alive when they are put down elsewhere: the
- *  fields, and what a cross-reference points at. */
-type Fields = Document["fields"];
+/** What keeps captions, cross-references and citations alive when they are put down elsewhere:
+ *  the fields, what a cross-reference points at, and the sources of citations, each with the
+ *  first that cites it. */
+interface Fields {
+  doc: Document | undefined;
+  given: Set<string>;
+}
+const fieldsOf = (doc: Document | undefined): Fields => ({ doc, given: new Set() });
+function sourcesAttribute(fieldId: string | undefined, { doc, given }: Fields): string {
+  const tags = (doc && citationItems(doc, fieldId))?.map((it) => it.tag).filter((t) => sourcesOf(doc!).has(t) && !given.has(t)) ?? [];
+  if (tags.length === 0) return "";
+  tags.forEach((t) => given.add(t));
+  return attribute("data-cw-sources", JSON.stringify([...new Set(tags)].map((t) => ({ ...sourcesOf(doc!).get(t)!, carried: undefined }))));
+}
 const targetsAttribute = (targets: PasteTarget[] | undefined): string => attribute("data-cw-targets", targets?.length ? JSON.stringify(targets) : undefined);
 
 function runToHtml(run: Run, fields: Fields): string {
@@ -102,8 +113,8 @@ function runToHtml(run: Run, fields: Fields): string {
   if (deco.length) css.push(`text-decoration:${deco.join(" ")}`);
   // Soft line breaks ("\v") become <br> inside the span.
   const inner = run.text.split("\v").map(escapeHtml).join("<br>");
-  const field = s.fieldId !== undefined ? fields?.[s.fieldId] : undefined;
-  const span = `<span style="${css.join(";")}"${attribute("data-cw-field", field?.spec && `${field.id}|${field.instruction}`)}>${inner}</span>`;
+  const field = s.fieldId !== undefined ? fields.doc?.fields?.[s.fieldId] : undefined;
+  const span = `<span style="${css.join(";")}"${attribute("data-cw-field", field?.spec && `${field.id}|${field.instruction}`)}${sourcesAttribute(s.fieldId, fields)}>${inner}</span>`;
   return s.link ? `<a${attribute("href", s.link)}>${span}</a>` : span;
 }
 
@@ -113,7 +124,8 @@ const paraCss = (s: ParaStyle): string =>
   `text-align:${s.align};line-height:${s.lineHeight};margin-top:${pt(s.spaceBeforePx)};margin-bottom:${pt(s.spaceAfterPx)}` +
   (s.list ? "" : `;margin-left:${pt(s.indentLeftPx)};text-indent:${pt(s.indentFirstLinePx)}`);
 
-function fragmentToHtml(fragment: DocFragment, fields?: Fields): string {
+function fragmentToHtml(fragment: DocFragment, doc?: Document): string {
+  const fields = fieldsOf(doc);
   const paras = fragment.blocks.map((b) => {
     return `<p style="${paraCss(b.style)}"${targetsAttribute(b.targets)}>${b.runs.map((r) => runToHtml(r, fields)).join("")}</p>`;
   });
@@ -129,14 +141,23 @@ function fragmentToPlainText(fragment: DocFragment): string {
 
 const LIST_TYPES: Partial<Record<ListNumberFormat, string>> = { lowerLetter: "a", upperLetter: "A", lowerRoman: "i", upperRoman: "I" };
 
-function blocksToHtml(doc: Document, blocks: Block[], targets: ReadonlyMap<string, PasteTarget[]>): string {
+/** `lists` has the lists of sources that `blocks` have the entries of. */
+function blocksToHtml(doc: Document, blocks: Block[], targets: ReadonlyMap<string, PasteTarget[]>, lists: ReadonlyMap<string, CustomBlock>): string {
   const out: string[] = [];
+  const fields = fieldsOf(doc);
+  let sources: CustomBlock | undefined;
   let open: { listId: string; tags: string[] } | null = null;
   const closeTo = (depth: number): void => {
     while (open && open.tags.length > depth) out.push(`</li></${open.tags.pop()!}>`);
     if (depth === 0) open = null;
   };
   for (const b of blocks) {
+    const entryOf = lists.get(b.id);
+    if (entryOf !== sources) {
+      closeTo(0);
+      out.push(`${sources ? "</div>" : ""}${entryOf ? `<div${attribute("data-cw-bibliography", JSON.stringify(entryOf.data))}>` : ""}`);
+      sources = entryOf;
+    }
     const list = b.kind === "paragraph" ? b.style.list : undefined;
     if (!list || (open && open.listId !== list.listId)) closeTo(0);
     if (b.kind === "table") {
@@ -146,7 +167,7 @@ function blocksToHtml(doc: Document, blocks: Block[], targets: ReadonlyMap<strin
       if (media) out.push(`<img src="data:${media.mime};base64,${bytesToBase64(media.bytes)}" width="${b.widthPx}" height="${b.heightPx}"${attribute("alt", b.alt ?? "")}>`);
     }
     if (b.kind !== "paragraph") continue;
-    const inner = b.runs.map((r) => runToHtml(r, doc.fields)).join("");
+    const inner = b.runs.map((r) => runToHtml(r, fields)).join("");
     const kept = targetsAttribute(targets.get(b.id));
     if (list) {
       const level = doc.lists?.[list.listId]?.levels[list.level];
@@ -171,13 +192,14 @@ function blocksToHtml(doc: Document, blocks: Block[], targets: ReadonlyMap<strin
     else out.push(`<p${heading === 0 ? ' class="MsoTitle"' : ""} style="${css}"${kept}>${inner || "<br>"}</p>`);
   }
   closeTo(0);
+  if (sources) out.push("</div>");
   return out.join("");
 }
 
 /** The clipboard flavors of what is selected, as it reads. `paras` is the story's paragraph
  *  list; the places are in the model. */
 export function rangeToClipboard(model: Document, paras: Paragraph[], from: DocPosition, to: DocPosition): { html: string; text: string } {
-  const { doc, ranges } = resolveReferences(model);
+  const { doc, ranges, entries } = displayDocument(model);
   if (doc !== model) {
     const now = new Map(paragraphsOf(doc).map((p) => [p.id, p]));
     paras = paras.map((p) => now.get(p.id) ?? p);
@@ -193,7 +215,7 @@ export function rangeToClipboard(model: Document, paras: Paragraph[], from: DocP
     targets.set(id, b.targets);
   });
   const [a, b] = [containerOf(doc, from.blockId), containerOf(doc, to.blockId)];
-  if (fragment.inline || !a || !b || a.where !== b.where || a.index >= b.index) return { html: fragmentToHtml(fragment, doc.fields), text: fragmentToPlainText(fragment) };
+  if (fragment.inline || !a || !b || a.where !== b.where || a.index >= b.index) return { html: fragmentToHtml(fragment, doc), text: fragmentToPlainText(fragment) };
   const blocks = containerBlocks(doc, a.where).slice(a.index, b.index + 1).map((block, i, all): Block => {
     if (block.kind !== "paragraph" || (i > 0 && i < all.length - 1)) return block;
     const [start, end] = i === 0 ? [from.offset, textOfRuns(block.runs).length] : [0, to.offset];
@@ -204,7 +226,8 @@ export function rangeToClipboard(model: Document, paras: Paragraph[], from: DocP
     if (block.kind !== "table") return [];
     return [tableRectToClipboard(block, { r0: 0, c0: 0, r1: block.rows.length - 1, c1: buildTableGrid(block).cols - 1 }).text];
   });
-  return { html: blocksToHtml(doc, blocks, targets), text: text.join("\n") };
+  const lists = new Map([...entries].flatMap(([id, list]) => model.blocks.filter((x): x is CustomBlock => x.id === list && x.kind === "custom").map((x) => [id, x] as const)));
+  return { html: blocksToHtml(doc, blocks, targets, lists), text: text.join("\n") };
 }
 
 // --- rectangular table-cell selection --------------------------------------
@@ -216,7 +239,7 @@ const cellParas = (blocks: Block[]): Paragraph[] => blocks.filter((b): b is Para
 
 function cellToHtml(blocks: Block[], doc: Document | undefined): string {
   const paras = cellParas(blocks).map((p) => ({ ...p, targets: doc && targetsIn(doc, p.id, 0, Infinity) }) as FragmentBlock);
-  return fragmentToHtml({ blocks: paras, inline: false }, doc?.fields);
+  return fragmentToHtml({ blocks: paras, inline: false }, doc);
 }
 
 function cellToPlainText(blocks: Block[]): string {
