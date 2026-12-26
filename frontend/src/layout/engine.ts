@@ -1369,15 +1369,15 @@ function layoutDocument(
     });
     return { paras: out, height };
   };
+  /** Add a fragment's note to `out`, unless it is placed already: [refId, markerText] */
+  const addRef = (out: [string, string][], f: InlineFragment): void => {
+    const id = f.style.footnoteRef;
+    if (id && fns[id] && !placedNotes.has(id) && !out.some(([o]) => o === id)) out.push([id, f.text]);
+  };
   /** New (unplaced) refs inside lines[i..i+take): [refId, markerText][] */
   const refsInLines = (lines: LineBox[], i: number, take: number): [string, string][] => {
     const out: [string, string][] = [];
-    for (let k = i; k < i + take; k++) {
-      for (const f of lines[k]!.fragments) {
-        const id = f.style.footnoteRef;
-        if (id && fns[id] && !placedNotes.has(id) && !out.some(([o]) => o === id)) out.push([id, f.text]);
-      }
-    }
+    for (let k = i; k < i + take; k++) for (const f of lines[k]!.fragments) addRef(out, f);
     return out;
   };
 
@@ -2100,13 +2100,17 @@ function layoutDocument(
           : null;
         const lineHeight = Math.max(bl.height, right?.height ?? 0);
         const lineAscent = Math.max(bl.ascent, right?.ascent ?? 0);
-        if (y + lineHeight > bottomY() && colHasContent()) {
+        const refs: [string, string][] = [];
+        if (hasNotes) for (const rf of right ? [...bl.frags, ...right.frags] : bl.frags) addRef(refs, rf.frag);
+        const notes = refs.length > 0 ? measureNotes(refs) : null;
+        if (y + lineHeight > bottomWith(notes?.H ?? 0) && colHasContent()) {
           for (let k = 0; k < runCursors.length; k++) runCursors[k] = snapshot[k]!;
           decorateFloat();
           newPage(); // floats cleared; the line re-breaks at full width
           placed = null;
           continue;
         }
+        if (notes) commitNotes(notes.measures, notes.H);
         if (levels !== null && bl.frags.length > 0) {
           const r = bidiReorderLine(bl.frags, levels);
           bl.frags = r.frags;

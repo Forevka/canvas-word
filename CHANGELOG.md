@@ -132,6 +132,7 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
   - `getReviewSnapshot` takes a second argument: no overlay of a later version than that
 
 ### Fixed
+- A footnote whose number stands beside a picture is shown.
 - A file that asks for an impossible number of columns, or for impossible margins or page numbers, no longer stops the
   editor or the export.
 - Column breaks are saved to `.docx`.
