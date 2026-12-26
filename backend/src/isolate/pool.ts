@@ -1,6 +1,7 @@
-// Runs imports and exports in processes of their own. A file from a stranger can be made to
-// take forever or to need all memory, by accident or on purpose; here it costs one worker,
-// which is replaced, and everybody else goes on editing.
+// Runs in processes of their own what a document can make slow: imports, exports, folding
+// suggestions into the text, and working out what captions and references say. A file or a
+// document from a stranger can be made to take forever or to need all memory, by accident or
+// on purpose; here it costs one worker, which is replaced, and everybody else goes on editing.
 //
 // Not threads: their memory limit doesn't cover byte arrays, gives way to NODE_OPTIONS, and
 // a thread could read the server's secrets.
@@ -8,12 +9,17 @@ import { fork, type ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import type { CustomFontPayload } from "@forevka/wordcanvas/export";
 import type { runImport } from "@forevka/wordcanvas/import";
-import type { Document, ReviewLayer } from "@cw/shared";
+import type { BakeMode, Document, ReviewLayer, TocOptions } from "@cw/shared";
 
 interface Jobs {
   import: { input: { bytes: Uint8Array; tracked: boolean }; output: ReturnType<typeof runImport> };
-  export: { input: { doc: Document; format: "docx" | "pdf"; images: Record<string, Uint8Array>; fonts: CustomFontPayload | undefined; review?: ReviewLayer | undefined }; output: { bytes: Uint8Array; /** Codes of what could not be written as it is. */ warnings: string[] } };
+  export: { input: { doc: Document; format: "docx" | "pdf"; images: Record<string, Uint8Array>; fonts: CustomFontPayload | undefined; review?: ReviewLayer | undefined; /** Fold `review` in first. */ bake?: BakeMode; /** Fill the table of contents first. */ toc?: TocOptions }; output: { bytes: Uint8Array; /** Codes of what could not be written as it is. */ warnings: string[] } };
+  bake: { input: { doc: Document; review: ReviewLayer; mode: BakeMode }; output: { doc: Document; review: ReviewLayer } };
+  text: { input: { doc: Document; review: ReviewLayer; tracked: BakeMode }; output: { text: string; words: number } };
 }
+
+/** Far more than any text needs. The callers of an index ask often. */
+const TEXT_TIMEOUT_MS = 20_000;
 
 /** The file is the problem, not the server. (With 503 it is neither: too much is going on.) */
 export class FileRefusedError extends Error {
@@ -52,6 +58,14 @@ export class WorkerPool {
   }
   export(input: Jobs["export"]["input"]): Promise<Jobs["export"]["output"]> {
     return this.run("export", input);
+  }
+  /** Accept or reject all suggestions. */
+  async bake(doc: Document, review: ReviewLayer, mode: BakeMode): Promise<Jobs["bake"]["output"]> {
+    return review.suggestions.length === 0 ? { doc, review } : this.run("bake", { doc, review, mode });
+  }
+  /** What a document says, and how many words that is. */
+  text(input: Jobs["text"]["input"]): Promise<Jobs["text"]["output"]> {
+    return this.run("text", input);
   }
 
   private async run<K extends keyof Jobs>(kind: K, input: Jobs[K]["input"]): Promise<Jobs[K]["output"]> {
@@ -96,9 +110,9 @@ export class WorkerPool {
     worker.ref();
     worker.channel?.ref();
     return new Promise<Jobs[K]["output"]>((resolve, reject) => {
-      const timer = setTimeout(() => done(() => reject(new FileRefusedError("this file takes too long to process"))), this.opts.timeoutMs);
-      const onMessage = (m: { output?: Jobs[K]["output"]; error?: string; refused?: boolean }): void =>
-        done(() => (m.error === undefined ? resolve(m.output!) : reject(m.refused ? new JobRefused(m.error, 400) : new JobError(m.error))));
+      const timer = setTimeout(() => done(() => reject(new FileRefusedError("this file takes too long to process"))), kind === "text" ? Math.min(this.opts.timeoutMs, TEXT_TIMEOUT_MS) : this.opts.timeoutMs);
+      const onMessage = (m: { output?: Jobs[K]["output"]; error?: string; refused?: 400 | 422 }): void =>
+        done(() => (m.error === undefined ? resolve(m.output!) : reject(m.refused ? new JobRefused(m.error, m.refused) : new JobError(m.error))));
       const onError = (e: Error): void => done(() => reject(e));
       // Node aborts when its memory runs out, and the system kills whoever takes too much.
       const onExit = (code: number | null, signal: string | null): void => done(() => reject(signal === "SIGABRT" || signal === "SIGKILL" || code === 134
@@ -125,8 +139,8 @@ function rest(worker: ChildProcess): void {
   worker.channel?.unref();
 }
 
-/** The import or export failed, in an orderly way. That is a fault of ours. */
-class JobError extends Error {}
+/** The job failed, in an orderly way. That is a fault of ours, and it would fail again. */
+export class JobError extends Error {}
 /** The importer says that this is not a document it can read. */
 class JobRefused extends FileRefusedError {}
 

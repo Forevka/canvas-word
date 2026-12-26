@@ -481,6 +481,35 @@ try {
     await Promise.all([bob, zoe].map((p) => p.context().close()));
   });
 
+  await step("an undo brings a deleted note back for those who weren't told of it", async () => {
+    const notes = (p: Page): Promise<string[]> => p.evaluate(async () => Object.keys((await (window as any).editor.whenReady()).getDocument().footnotes ?? {}));
+    const before = await text(ada);
+    await clickText(ada);
+    await ada.keyboard.press("End");
+    await ada.keyboard.type(" NOTED");
+    await ada.keyboard.press("Control+Alt+f");
+    await until("a note", async () => (await notes(ada)).length === 1);
+    const noted = await text(ada);
+    await ada.mouse.wheel(0, -5000); // the caret went into the note, at the foot of the page
+    await ada.waitForTimeout(200);
+    await clickText(ada);
+    await ada.keyboard.press("End");
+    await ada.keyboard.press("Shift+Home");
+    await ada.keyboard.press("Delete");
+    await until("the deletion at another writer's", async () => !(await text(cy)).includes("NOTED") && (await badge(ada)) === "Saved");
+    const claims = { sub: "max", name: "Max Doe", doc: docId, role: "read", history: false };
+    const max = await open("vi", docId, (page) =>
+      page.route("**/api/doc-token*", (r) => r.fulfill({ body: signDocToken({ kid: "default", secret }, { ...claims, exp: Math.floor(Date.now() / 1000) + TOKEN_SECONDS }) })),
+    );
+    assert.deepEqual([await notes(max), (await notes(cy)).length], [[], 1]);
+    await ada.keyboard.press("Control+z");
+    await until("the text everywhere", async () => (await text(ada)) === noted && (await text(cy)) === noted && (await text(max)) === noted);
+    assert.deepEqual(await notes(max), await notes(ada));
+    await max.context().close();
+    for (let i = 0; i < 10 && (await text(ada)) !== before; i++) await ada.keyboard.press("Control+z");
+    assert.deepEqual([await text(ada), await notes(ada)], [before, []]);
+  });
+
   await step("the session outlives its tokens", async () => {
     await new Promise((r) => setTimeout(r, Math.max(0, started + 2.5 * TOKEN_SECONDS * 1000 - Date.now())));
     await type(cy, " STILL HERE");

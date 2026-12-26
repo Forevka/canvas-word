@@ -971,7 +971,8 @@ export type IfOp = "=" | "<>" | "<" | ">" | "<=" | ">=";
  *  TOC is NOT here — it keeps its own `tocEntry`/`tocInstruction` path. */
 export type FieldSpec =
   | { type: "PAGE"; numFmt?: PageNumFmt }
-  | { type: "NUMPAGES"; numFmt?: PageNumFmt }
+  /** `ofSection`: those of its section only (SECTIONPAGES). */
+  | { type: "NUMPAGES"; numFmt?: PageNumFmt; ofSection?: true }
   | { type: "DATE"; format: string }
   | { type: "TIME"; format: string }
   | { type: "IF"; operandA: string; op: IfOp; operandB: string; trueRuns: Run[]; falseRuns: Run[] }

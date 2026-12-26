@@ -148,6 +148,9 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
 - The editor starts on plain http too. It stopped without a message, since browsers have no `crypto.randomUUID` there.
 - Server: somebody with the role `comment` could edit and delete comments that came with a Word file.
 - Server: undoing the deletion of a comment sent its `comment.mention` webhook again.
+- Server: exporting a document with thousands of suggestions held up everybody else. Accepting and rejecting them
+  happens in the separate processes now. Titles and version names with a NUL character were answered with 500; control
+  characters are taken out of them. Many comments at once no longer load the document once for each.
 - Word no longer drops the bookmarks of a table of contents, whose page numbers became "Error! Bookmark not defined."
   when it updated them, as on export to PDF. Contents that come after their headings have bookmarks at all.
 - A list set in a paragraph style is written to `.docx`.

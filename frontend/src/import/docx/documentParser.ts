@@ -7,7 +7,7 @@
 
 import { carry, CARRY, carrySection, xmlOf } from "./carry";
 import type { CharStyle, FieldDef, FieldSpec, ShapePath, ShapePathSegment } from "@cw/shared";
-import { evaluateIf, isCustomFieldInstruction, mergeFieldLabel, parseFieldInstruction, parseFieldSpec, splitMergeFields, textOfRuns } from "@cw/shared";
+import { evaluateIf, isCustomFieldInstruction, mergeFieldLabel, pageToken, parseFieldInstruction, parseFieldSpec, splitMergeFields, textOfRuns } from "@cw/shared";
 import { ImportError, WarningSink } from "./types";
 import type {
   BookmarkMarker,
@@ -369,19 +369,17 @@ const BUILTIN_INLINE = new Set(["PAGE", "NUMPAGES", "DATE", "TIME", "IF", "REF",
 const FIELD_SPEC_STYLE: CharStyle = { fontFamily: "", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#000000" };
 
 /** The {page}/{pages} token (with format suffix) the layout substitutes per page. */
-function pageTokenFor(spec: FieldSpec): string {
-  if (spec.type === "NUMPAGES") return "{pages}";
-  if (spec.type === "PAGE") return `{page${spec.numFmt ? `:${spec.numFmt}` : ""}}`;
-  return "";
-}
+const pageTokenFor = (spec: FieldSpec): string => (spec.type === "NUMPAGES" || spec.type === "PAGE" ? pageToken(spec) : "");
 
-/** " PAGE \\* roman \\* MERGEFORMAT " → "{page:roman}". Layout substitutes per page. */
-function fieldToken(instr: string): string | undefined {
-  if (/\bNUMPAGES\b/.test(instr)) return "{pages}"; // before PAGE — substring!
-  if (/\bSECTIONPAGES\b/.test(instr)) return "{sectionpages}";
+/** " PAGE \\* roman \\* MERGEFORMAT " → "{page:roman}". Layout substitutes per page. It gets a
+ *  definition only if the token doesn't say all. */
+function fieldToken(instr: string, ctx: ParseCtx): { text: string; fieldId?: string } | undefined {
+  if (/\bNUMPAGES\b/.test(instr)) return { text: "{pages}" }; // before PAGE — substring!
+  if (/\bSECTIONPAGES\b/.test(instr)) return { text: "{pages}", fieldId: addField(instr, "SECTIONPAGES", { type: "NUMPAGES", ofSection: true }, ctx).id };
   if (/\bPAGE\b/.test(instr)) {
     const spec = parseFieldSpec(parseFieldInstruction(instr), FIELD_SPEC_STYLE);
-    return spec?.type === "PAGE" ? pageTokenFor(spec) : "{page}";
+    if (spec?.type !== "PAGE") return { text: "{page}" };
+    return { text: pageToken(spec), ...(spec.numFmt === "arabic" ? { fieldId: addField(instr, "PAGE", spec, ctx).id } : {}) };
   }
   return undefined;
 }
@@ -447,9 +445,9 @@ function walkInlines(nodes: XmlNode[], out: IRInline[], ctx: ParseCtx, field: Fi
         const instr = attr(node, "w:instr") ?? "";
         const merge = field.depth === 0 ? mergeField(instr, ctx) : undefined;
         const inline = ctx.trackFields && !merge ? inlineField(instr, ctx) : undefined;
-        const token = inline ? pageTokenFor(inline.spec!) : ctx.fieldTokens && !merge ? fieldToken(instr) : undefined;
-        if (token) {
-          out.push({ kind: "run", text: token, props: firstRunProps(node), ...(inline ? { fieldId: inline.id } : {}) });
+        const token = inline ? { text: pageTokenFor(inline.spec!), fieldId: inline.id } : ctx.fieldTokens && !merge ? fieldToken(instr, ctx) : undefined;
+        if (token?.text) {
+          out.push({ kind: "run", props: firstRunProps(node), ...token });
           break;
         }
         if (ctx.trackFields && ctx.fieldTrack.openToc === null && isToc(instr)) ctx.fieldTrack.markToc = { instruction: instr };
@@ -670,8 +668,12 @@ function inlineField(instr: string, ctx: ParseCtx): FieldDef | undefined {
   // which is what both Word and generateTocDocx emit): a bare `_Toc` prefix would also
   // swallow a hand-made bookmark like `_TocNotes` and strip its editable field.
   if ((spec.type === "REF" || spec.type === "PAGEREF") && /^_Toc\d+$/i.test(spec.bookmark)) return undefined;
+  return addField(instr, parsed.name, spec, ctx);
+}
+
+function addField(instruction: string, name: string, spec: FieldSpec, ctx: ParseCtx): FieldDef {
   const id = `field${ctx.fieldTrack.next.n++}`;
-  return (ctx.fieldTrack.registry[id] = { id, instruction: instr, name: parsed.name, kind: "builtin", spec });
+  return (ctx.fieldTrack.registry[id] = { id, instruction, name, kind: "builtin", spec });
 }
 
 function handleFldChar(
@@ -731,9 +733,9 @@ function handleFldChar(
           break;
         }
       }
-      const token = ctx.fieldTokens ? fieldToken(field.instr) : undefined;
+      const token = ctx.fieldTokens ? fieldToken(field.instr, ctx) : undefined;
       if (token) {
-        out.push({ kind: "run", text: token, props: runProps });
+        out.push({ kind: "run", props: runProps, ...token });
         field.suppressResult = true; // the cached result would duplicate the token
       }
       break;
@@ -758,8 +760,8 @@ function handleFldChar(
         if (merge) showMergeField(merge, out, field.separated ? field.resultStart! : out.length, runProps, ctx);
         // Field without a "separate" (no cached result): emit the token now.
         if (!field.suppressResult) {
-          const token = ctx.fieldTokens ? fieldToken(field.instr) : undefined;
-          if (token) out.push({ kind: "run", text: token, props: runProps });
+          const token = ctx.fieldTokens ? fieldToken(field.instr, ctx) : undefined;
+          if (token) out.push({ kind: "run", props: runProps, ...token });
         }
         field.instr = "";
         field.suppressResult = false;

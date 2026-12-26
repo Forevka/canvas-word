@@ -107,7 +107,9 @@ behind unless you ask for them. The images stay when the original is deleted. In
 | `GET /docs/:id/info` | Title, creator, size in bytes (snapshots, changes, images), versions, last change and who made it, open connections | an API key |
 | `POST /docs/info` | The same for up to 200 documents: `{ "ids": ["…"] }` gives `{ "documents": […] }`, without those that don't exist | an API key |
 
-The text of a document that hasn't changed comes from memory, so asking again is cheap.
+The text of a document that hasn't changed comes from memory, so asking again is cheap. An answer of 422 means that
+this version of the document has no text to give, because it takes over 20 seconds to work out or is too long: leave it
+until its version changes. 503 means that the server is busy: try again in a minute.
 
 ## Webhooks
 

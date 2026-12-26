@@ -5,13 +5,13 @@
 // waits in that log to be tried again, by whichever server is there then.
 
 import { createHash, createHmac, randomUUID } from "node:crypto";
-import { ALL_WEBHOOK_EVENTS, rangeText, WEBHOOK_EVENT, type ReviewOpEnvelope, type Suggestion, type UserInfo, type WebhookEvent } from "@cw/shared";
+import { ALL_WEBHOOK_EVENTS, rangeText, WEBHOOK_EVENT, type Document, type ReviewLayer, type ReviewOpEnvelope, type Suggestion, type UserInfo, type WebhookEvent } from "@cw/shared";
 import type { ExportLinks } from "../auth/exportLink";
 import { cut } from "../export/plainText";
 import { logged, type Report } from "../report";
 import { loadWithReview } from "../store/history";
-import type { ChangeStore, ClaimedDelivery, DeliveryOutcome, DeliveryRecord, DocumentActivity, WebhookRecord } from "../store/ChangeStore";
-import { actorOf, commentEvent, suggestionEvents } from "./reviewEvents";
+import type { ChangeStore, ClaimedDelivery, DeliveryOutcome, DeliveryRecord, DocumentActivity, DocumentBrief, WebhookRecord } from "../store/ChangeStore";
+import { actorOf, commentEvent, suggestionEvents, type CommentEvent } from "./reviewEvents";
 
 export const SESSION_ENDED_EVENT = WEBHOOK_EVENT.SessionEnded;
 /** Fired when a comment (or reply) @-mentions one or more users, so a third-party
@@ -56,6 +56,14 @@ const COMMENT_EVENTS: readonly WebhookEvent[] = [
 ];
 /** Ops that name no author, from an API key or an open server. */
 const NOBODY: UserInfo = { id: "", firstName: "", lastName: "" };
+/** Comment ops on one document that are worked out together. */
+interface CommentBatch {
+  envs: ReviewOpEnvelope[];
+  /** Whether the document has been asked for: later ops may not be in what comes. */
+  started: boolean;
+  looked: Promise<void>;
+  told: Promise<void>;
+}
 const suggestingKey = (namespace: string, docId: string, userId: string): string => JSON.stringify([namespace, docId, userId]);
 
 /** What a `Retry-After` header asks for: seconds, or a date. */
@@ -85,6 +93,8 @@ export interface WebhookDispatcherOptions {
 export class WebhookDispatcher {
   /** Who is working on suggestions, by namespace, document and user. */
   private readonly suggesting = new Map<string, { by: UserInfo | null; timer: ReturnType<typeof setTimeout> }>();
+  /** The last batch of comments, by namespace and document. */
+  private readonly commenting = new Map<string, CommentBatch>();
   private readonly report: Report;
   private readonly quietMs: number;
   /** Webhooks that something is being sent to again right now. */
@@ -158,50 +168,79 @@ export class WebhookDispatcher {
   }
 
   /** Tell subscribers what an op that has just been stored, for the first time, did to a
-   *  comment thread. Fire-and-forget; swallows its own errors. */
+   *  comment thread. Fire-and-forget; swallows its own errors. What comes while the document
+   *  is being read for others waits, and is then worked out with one more look at it. */
   onReviewOp(docId: string, namespace: string, env: ReviewOpEnvelope): Promise<void> {
-    return this.track(this.tellComment(docId, namespace, env));
+    if (!env.id || !/^(addThread|addComment|setThreadStatus)$/.test(env.op.type)) return Promise.resolve();
+    const key = JSON.stringify([namespace, docId]);
+    const last = this.commenting.get(key);
+    if (last && !last.started) {
+      last.envs.push(env);
+      return last.told;
+    }
+    const batch = { envs: [env], started: false } as CommentBatch;
+    const work = (async () => {
+      await last?.looked;
+      batch.started = true;
+      return this.lookAtComments(docId, namespace, batch.envs);
+    })();
+    batch.looked = work.then(() => {
+      if (this.commenting.get(key) === batch) this.commenting.delete(key);
+    });
+    batch.told = this.track(work.then((tell) => tell?.()));
+    this.commenting.set(key, batch);
+    return batch.told;
   }
 
-  private async tellComment(docId: string, namespace: string, env: ReviewOpEnvelope): Promise<void> {
-    if (!env.id || !/^(addThread|addComment|setThreadStatus)$/.test(env.op.type)) return;
+  /** What there is to say about these ops; calling the result says it. */
+  private async lookAtComments(docId: string, namespace: string, envs: readonly ReviewOpEnvelope[]): Promise<(() => Promise<void>) | undefined> {
     try {
       const store = this.store.scoped(namespace);
       const hooks = (await store.listWebhooks()).filter((w) => COMMENT_EVENTS.some((e) => wants(w, e)));
       if (hooks.length === 0) return;
       const [first, log] = await Promise.all([store.getReviewSnapshot(docId, 0), store.getReviewOps(docId)]);
-      const what = commentEvent(first?.layer, log, env.id);
-      if (!what) return;
+      const known = envs.flatMap((env) => {
+        const what = commentEvent(first?.layer, log, env.id!);
+        return what ? [{ env, what }] : [];
+      });
+      if (known.length === 0) return;
       const [about, now] = await Promise.all([store.getBrief(docId), loadWithReview(store, docId)]);
       if (!about || !now) return;
-      const { event, threadId, comment, participants } = what;
-      const text = comment.body.map((r) => r.text).join("");
-      const isNew = event === WEBHOOK_EVENT.CommentCreated || event === WEBHOOK_EVENT.CommentReplied;
-      const mentions = isNew ? (comment.mentions ?? []) : [];
-      const anchor = now.review.threads.find((t) => t.id === threadId)?.anchor;
-      const by = env.author ?? (isNew ? comment.author : null);
-      const common = {
-        docId,
-        title: about.title,
-        createdBy: about.createdBy,
-        threadId,
-        commentId: comment.id,
-        by: named(by),
-        text: shorten(text, MAX_TEXT),
-        quote: anchor ? shorten(rangeText(now.doc, { anchor: anchor.start, focus: anchor.end }), MAX_QUOTE) : "",
-        participants,
-        mentions: idsOf(mentions),
-        ts: Date.now(),
-      };
-      const events: [WebhookEvent, object][] = [[event, common]];
-      if (mentions.length > 0) {
-        // `author`, `body` and whole people in `mentions` are what this event has always had.
-        events.push([MENTION_EVENT, { ...common, author: comment.author, body: text, mentions }]);
-      }
-      await Promise.all(events.map(([e, payload]) => this.toAll(store, hooks, docId, e, eventId(e, docId, env.id!), payload)));
+      const said = known.flatMap(({ env, what }) => this.aboutComment(docId, about, now, env, what));
+      return async () => void (await Promise.all(said.map(([event, id, payload]) => this.toAll(store, hooks, docId, event, id, payload))));
     } catch (e) {
       this.report("could not tell webhooks about a comment", e);
     }
+  }
+
+  private aboutComment(
+    docId: string, about: DocumentBrief, now: { doc: Document; review: ReviewLayer }, env: ReviewOpEnvelope, what: CommentEvent,
+  ): [event: WebhookEvent, id: string, payload: object][] {
+    const { event, threadId, comment, participants } = what;
+    const text = comment.body.map((r) => r.text).join("");
+    const isNew = event === WEBHOOK_EVENT.CommentCreated || event === WEBHOOK_EVENT.CommentReplied;
+    const mentions = isNew ? (comment.mentions ?? []) : [];
+    const anchor = now.review.threads.find((t) => t.id === threadId)?.anchor;
+    const by = env.author ?? (isNew ? comment.author : null);
+    const common = {
+      docId,
+      title: about.title,
+      createdBy: about.createdBy,
+      threadId,
+      commentId: comment.id,
+      by: named(by),
+      text: shorten(text, MAX_TEXT),
+      quote: anchor ? shorten(rangeText(now.doc, { anchor: anchor.start, focus: anchor.end }), MAX_QUOTE) : "",
+      participants,
+      mentions: idsOf(mentions),
+      ts: Date.now(),
+    };
+    const events: [WebhookEvent, object][] = [[event, common]];
+    if (mentions.length > 0) {
+      // `author`, `body` and whole people in `mentions` are what this event has always had.
+      events.push([MENTION_EVENT, { ...common, author: comment.author, body: text, mentions }]);
+    }
+    return events.map(([e, payload]) => [e, eventId(e, docId, env.id!), payload]);
   }
 
   /** To be called before an op on a suggestion is stored: whatever comes from now on is

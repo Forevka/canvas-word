@@ -1,5 +1,6 @@
 // Small header / value helpers shared across HTTP routes.
 import type { UserInfo } from "@cw/shared";
+import { cut } from "../export/plainText";
 
 /** First value of a possibly-multi-valued header. */
 export function headerStr(h: string | string[] | undefined): string | undefined {
@@ -18,6 +19,9 @@ export function safeParseUser(raw: string): UserInfo | undefined {
   }
   return undefined;
 }
+
+/** A title or name as it is stored: one line, not too long. Postgres takes no NUL. */
+export const cleanTitle = (title: string): string => cut(title.replace(/\p{Cc}+/gu, " ").trim(), 500);
 
 /** Make a title safe for a file name (no quotes, paths or control characters). */
 export function sanitizeFilename(name: string): string {

@@ -41,9 +41,17 @@ const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", 
 
 const cloneRuns = (runs: Run[]): Run[] => runs.map((r) => ({ text: r.text, style: { ...r.style } }));
 
-/** Token suffix for a page-number format (matches engine.ts `{page:fmt}` grammar); none =
- *  the section's. */
-const numFmtToken = (f: PageNumFmt | undefined): string => (f ? `:${f}` : "");
+/** The token of a page field, as it is stored. It is one that every version of the editor
+ *  knows: an older one shows "{page:arabic}" and "{sectionpages}" just like that, in every
+ *  footer. What the token doesn't say, the field's definition does: see `fullPageToken`. */
+export const pageToken = (spec: Extract<FieldSpec, { type: "PAGE" | "NUMPAGES" }>): string =>
+  spec.type === "NUMPAGES" ? "{pages}" : spec.numFmt && spec.numFmt !== "arabic" ? `{page:${spec.numFmt}}` : "{page}";
+
+/** A stored token with what the definition of its field adds, for layout. */
+export function fullPageToken(text: string, spec: FieldSpec | undefined): string {
+  if (spec?.type === "PAGE" && spec.numFmt === "arabic") return text.replace("{page}", "{page:arabic}");
+  return spec?.type === "NUMPAGES" && spec.ofSection ? text.replace("{pages}", "{sectionpages}") : text;
+}
 
 /** OOXML `\* <fmt>` switch for a page-number format (matches export fieldInstr). */
 const numFmtSwitch = (f: PageNumFmt | undefined): string =>
@@ -134,8 +142,8 @@ export function withMergeValues(spec: Extract<FieldSpec, { type: "IF" }>, valueO
 /** Evaluate a built-in field to its display result. `baseStyle` styles DATE/TIME text. */
 export function evaluateField(spec: FieldSpec, baseStyle: CharStyle, ctx: FieldEvalCtx): FieldEvalResult {
   switch (spec.type) {
-    case "PAGE": return { kind: "token", token: `{page${numFmtToken(spec.numFmt)}}` };
-    case "NUMPAGES": return { kind: "token", token: "{pages}" };
+    case "PAGE":
+    case "NUMPAGES": return { kind: "token", token: pageToken(spec) };
     case "DATE": return { kind: "runs", runs: [{ text: formatFieldDate(ctx.now, spec.format), style: { ...baseStyle } }] };
     case "TIME": return { kind: "runs", runs: [{ text: formatFieldDate(ctx.now, spec.format), style: { ...baseStyle } }] };
     case "IF": return { kind: "runs", runs: evaluateIf(spec) };
@@ -246,7 +254,7 @@ const operand = (text: string): string => (text === "" || (/\s/.test(text) && !/
 export function buildInstruction(spec: FieldSpec): string {
   switch (spec.type) {
     case "PAGE": return ` PAGE${numFmtSwitch(spec.numFmt)} \\* MERGEFORMAT `;
-    case "NUMPAGES": return ` NUMPAGES \\* MERGEFORMAT `;
+    case "NUMPAGES": return ` ${spec.ofSection ? "SECTIONPAGES" : "NUMPAGES"} \\* MERGEFORMAT `;
     case "DATE": return ` DATE \\@ "${spec.format}" `;
     case "TIME": return ` TIME \\@ "${spec.format}" `;
     case "IF": return ` IF ${operand(spec.operandA)} ${spec.op} ${operand(spec.operandB)} "${textOfRuns(spec.trueRuns)}" "${textOfRuns(spec.falseRuns)}" `;

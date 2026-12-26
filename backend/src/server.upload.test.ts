@@ -73,14 +73,14 @@ describe("/upload integration-token auth", () => {
     // Valid token (X-API-Key) → 201 + docId, and the doc is stored.
     const ok = await fetch(url, {
       method: "POST",
-      headers: { "x-api-key": token, "x-filename": "report.docx" },
+      headers: { "x-api-key": token, "x-filename": "re%00port.docx" },
       body: body(),
     });
     expect(ok.status).toBe(201);
     const result = (await ok.json()) as { docId: string };
     expect(result.docId).toBeTruthy();
     const docs = await store.listDocuments();
-    expect(docs.find((d) => d.docId === result.docId)?.title).toBe("report");
+    expect(docs.find((d) => d.docId === result.docId)?.title).toBe("re port"); // Postgres takes no NUL
 
     // The same token also works as a Bearer credential.
     const viaBearer = await fetch(url, {

@@ -134,7 +134,7 @@ export class MemoryChangeStore implements ChangeStore {
 
   async getBrief(docId: string): Promise<DocumentBrief | null> {
     const d = this.doc(docId);
-    return d ? { title: d.title, createdBy: d.createdBy, revision: `${d.nonce}.${d.head}.${this.t.reviewOps.get(docId)?.length ?? 0}` } : null;
+    return d ? { title: d.title, createdBy: d.createdBy, revision: `${d.nonce}.${d.head}.${this.t.reviewOps.get(docId)?.length ?? 0}`, created: d.nonce } : null;
   }
 
   async getDocumentInfo(docIds: string[]): Promise<DocumentInfo[]> {

@@ -6,10 +6,9 @@
 // images map keyed by the same id, pulling bytes from the media table.
 
 import type { ResolvedFontsConfig } from "@forevka/wordcanvas/export";
-import { bakeReview, forEachImage, forEachReviewImage, generateTocIntoDoc, type BakeMode, type ImageSource, type TocOptions } from "@cw/shared";
+import { forEachImage, forEachReviewImage, withoutLeftovers, type BakeMode, type ImageSource, type TocOptions } from "@cw/shared";
 import type { ChangeStore } from "../store/ChangeStore";
 import { loadWithReview } from "../store/history";
-import { withoutLostNotes } from "../store/lostNotes";
 import { files } from "../isolate/pool";
 import { resolveCustomFontBytes } from "./fontCache";
 
@@ -36,16 +35,17 @@ export async function exportDoc(
   const now = await loadWithReview(store, docId);
   if (!now) return null;
   if (without.comments === false) now.review = { ...now.review, threads: [] };
-  if (without.history === false) now.doc = withoutLostNotes(now.doc, now.review);
+  if (without.history === false) now.doc = withoutLeftovers(now.doc, now.review.suggestions);
 
-  // Fold the review overlay into a clean document so the review-blind writer emits
-  // a plain file. Default "reject" = the original baseline (insertions removed,
+  // The worker folds the review overlay into a clean document so the review-blind writer
+  // emits a plain file. Default "reject" = the original baseline (insertions removed,
   // deletions kept); "accept" = the final text. The core writer never sees review.
   const keep = tracked === "keep" && format === "docx";
-  const doc = keep ? now.doc : bakeReview(now.doc, now.review, tracked === "accept" ? "accept" : "reject");
+  const { doc, review } = now;
 
   // Hydrate media: src = mediaId (stable key), bytes pulled from the store.
-  // Including those in what was deleted, which a .docx with tracked changes still has.
+  // Including those in what was deleted, which rejecting brings back and a .docx with
+  // tracked changes still has.
   const mediaIds = new Set<string>();
   const hydrate = (img: ImageSource): void => {
     if (!img.mediaId) return;
@@ -53,7 +53,7 @@ export async function exportDoc(
     mediaIds.add(img.mediaId);
   };
   forEachImage(doc, hydrate);
-  if (keep) forEachReviewImage(now.review, hydrate);
+  forEachReviewImage(review, hydrate);
   const images: Record<string, Uint8Array> = {};
   await Promise.all(
     [...mediaIds].map(async (id) => {
@@ -68,7 +68,7 @@ export async function exportDoc(
   // The document's saved custom-font config (set at create time) — fetched + cached to
   // bytes so server-side layout/embedding matches the editor.
   const fonts = await resolveCustomFontBytes((await store.getFontsConfig(docId)) ?? undefined, fetcher);
-  const { bytes, warnings } = await files.export({ doc, format, images, fonts, ...(keep ? { review: now.review } : {}) });
+  const { bytes, warnings } = await files.export({ doc, format, images, fonts, review, ...(keep ? {} : { bake: tracked === "accept" ? "accept" : "reject" }) });
   return { bytes, warnings, title: await store.getDocumentTitle(docId) };
 }
 
@@ -85,11 +85,9 @@ export async function renderPdfFromDocx(
   fetcher?: typeof fetch,
 ): Promise<Uint8Array> {
   const { doc, media } = await files.import(bytes);
-  // Build the TOC entries in place (no-op when the document has no TOC field).
-  const rendered = doc.tocInstruction !== undefined ? generateTocIntoDoc(doc, tocOpts).doc : doc;
   const images: Record<string, Uint8Array> = {};
   for (const m of media) images[m.src] = m.bytes;
 
   const fonts = await resolveCustomFontBytes(fontsConfig, fetcher);
-  return (await files.export({ doc: rendered, format: "pdf", images, fonts })).bytes;
+  return (await files.export({ doc, format: "pdf", images, fonts, ...(doc.tocInstruction !== undefined ? { toc: tocOpts } : {}) })).bytes;
 }

@@ -150,7 +150,8 @@ export function showFieldConstructor(opts: FieldConstructorOptions): FieldConstr
     sel.value = (init && (init.type === "PAGE" || init.type === "NUMPAGES") && init.numFmt) || (type === "PAGE" ? "" : "arabic");
     sel.addEventListener("change", refresh);
     formHost.append(labelled("Number format", sel));
-    return () => (sel.value ? { type, numFmt: sel.value as PageNumFmt } : { type });
+    const ofSection = type === "NUMPAGES" && init?.type === "NUMPAGES" && init.ofSection ? { ofSection: true as const } : {};
+    return () => ({ type, ...(sel.value ? { numFmt: sel.value as PageNumFmt } : {}), ...ofSection });
   };
 
   const dateForm = (type: "DATE" | "TIME"): (() => ConstructedSpec) => {
