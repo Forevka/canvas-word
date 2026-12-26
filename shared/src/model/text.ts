@@ -256,13 +256,18 @@ export const collectBlockIds = (blocks: Block[], into: Set<string>): void => {
 };
 
 /** Does a block with this id exist anywhere in the document (any kind, any
- *  container, including table cells)? */
+ *  container, including table cells)? Memoized per document identity: at every key
+ *  it is asked for each suggestion. */
+const blockIdCache = new WeakMap<Document, ReadonlySet<string>>();
 export const blockExists = (doc: Document, blockId: string): boolean => {
+  const known = blockIdCache.get(doc);
+  if (known) return known.has(blockId);
   const ids = new Set<string>();
   collectBlockIds(doc.blocks, ids);
   for (const band of BAND_CONTAINERS) collectBlockIds(doc.section[band] ?? [], ids);
   for (const paras of Object.values(doc.footnotes ?? {})) for (const p of paras) ids.add(p.id);
   for (const paras of Object.values(doc.endnotes ?? {})) for (const p of paras) ids.add(p.id);
+  blockIdCache.set(doc, ids);
   return ids.has(blockId);
 };
 
