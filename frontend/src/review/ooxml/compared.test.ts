@@ -1,6 +1,5 @@
 import { compareDocuments, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, everyBlock, textOfRuns, type Block, type CharStyle, type CompareChange, type Document, type Paragraph, type ParaStyle, type Run, type SectionProps, type TableBlock } from "@cw/shared";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
-import { writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { resolveImages } from "../../export/exportDocument";
 import { PNG_1PX } from "../../import/docx/fixture";
@@ -176,8 +175,7 @@ describe("a comparison for Word", () => {
     for (let round = 0; round < 5; round++) {
       const next = edit(a.blocks);
       if (rnd(2)) next.splice(4 + rnd(10), 0, next.splice(20 + rnd(10), 1)[0]!);
-      const { bytes } = await check(a, { ...a, blocks: next });
-      if (process.env.COMPARED_OUT && round === 0) writeFileSync(process.env.COMPARED_OUT, bytes);
+      await check(a, { ...a, blocks: next });
     }
   });
 });

@@ -57,6 +57,8 @@ export interface PartCtx {
    *  `id` pairs a start with its end; `offset` is the UTF-16 position in the
    *  paragraph text where the marker sits. */
   bookmarksByBlock: Map<string, ExportBookmarkMark[]>;
+  /** Model note id ("fn2") -> w:id. Set for the body. */
+  noteIds?: ReadonlyMap<string, number>;
   /** The references to a section's headers and footers. Set for the body. */
   bandRefs?: (s: SectionProps | SectionPatch) => string[];
   /** model list id -> Word-valid integer numId (shared with numbering.xml). */
@@ -167,14 +169,12 @@ function singleRun(run: Run, ctx: PartCtx): string {
     return el("w:r", undefined, rPr + el("w:sym", { "w:font": s.symbol.font, "w:char": s.symbol.char }));
   }
   if (s.footnoteRef) {
-    // model footnoteRef "fn<docxId>" -> w:footnoteReference w:id="<docxId>".
-    const docxId = s.footnoteRef.replace(/^fn/, "");
-    return el("w:r", undefined, rPr + el("w:footnoteReference", { "w:id": docxId }));
+    const docxId = ctx.noteIds?.get(s.footnoteRef); // Word doesn't open a file with a reference to nothing
+    return docxId === undefined ? "" : el("w:r", undefined, rPr + el("w:footnoteReference", { "w:id": docxId }));
   }
   if (s.endnoteRef) {
-    // model endnoteRef "en<docxId>" -> w:endnoteReference w:id="<docxId>".
-    const docxId = s.endnoteRef.replace(/^en/, "");
-    return el("w:r", undefined, rPr + el("w:endnoteReference", { "w:id": docxId }));
+    const docxId = ctx.noteIds?.get(s.endnoteRef);
+    return docxId === undefined ? "" : el("w:r", undefined, rPr + el("w:endnoteReference", { "w:id": docxId }));
   }
   // Page-number tokens -> live PAGE/NUMPAGES fields (header/footer only). Skipped
   // inside hyperlinks (page tokens never live in a link) so the wrapper logic

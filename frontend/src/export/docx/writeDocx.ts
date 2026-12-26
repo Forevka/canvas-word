@@ -10,6 +10,7 @@ import { buildDocumentXml, type AddBandPart, type ExportBookmarkMark, type PartC
 import { contentTypesXml, CT } from "./contentTypes";
 import { footnotesXml } from "./footnotesXml";
 import { endnotesXml } from "./endnotesXml";
+import { noteNumbers } from "./noteNumber";
 import { headerFooterXml } from "./headerFooterXml";
 import { MediaManager } from "./mediaPack";
 import { numberingXml } from "./numberingXml";
@@ -111,6 +112,7 @@ export function writeDocx(
     ...(doc.tocInstruction ? { tocInstruction: doc.tocInstruction } : {}),
     ...(doc.fields ? { fields: doc.fields } : {}),
     ensureTocBookmark,
+    noteIds: noteNumbers(doc.footnotes, doc.endnotes),
     parts: carriedParts,
   };
 

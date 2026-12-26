@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which every difference is a tracked change.
 
 ### Fixed
+- Word couldn't open a .docx with a footnote or endnote that was added in the editor or by the builder.
 - Headers and footers of a section in the middle of a document were missing in a saved .docx.
 - A saved .docx with suggestions in a heading could have a table of contents that pointed nowhere.
 
