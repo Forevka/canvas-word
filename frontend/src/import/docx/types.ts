@@ -656,6 +656,8 @@ export interface IRTable {
    *  `preferredWidthTwips` = absolute dxa; `preferredWidthPct` = 0..100 percent. */
   preferredWidthTwips?: number;
   preferredWidthPct?: number;
+  /** Fixed columns and no width: the table is as wide as its columns. */
+  asWideAsColumns?: true;
   /** w:tblPr/w:jc → table alignment within the content width (→ TableBlock.align). */
   align?: "left" | "center" | "right";
   /** w:tblPr/w:tblInd preferred indent in twips (dxa) (→ TableBlock.indentPx). */
@@ -681,7 +683,7 @@ export interface IRTable {
    *  (issue #150): a CSS fill, `null` for a present-but-empty w:shd (a table-level
    *  clear of a fill inherited from the table style), or absent (inherit). */
   shd?: string | null;
-  /** w:tblPr/w:tblCellMar — table-wide cell-margin default (twips), the base each
+  /** w:tblPr/w:tblCellMar — table-wide cell-margin default (twips) over that of the table style, the base each
    *  cell's own w:tcMar overrides per side. */
   cellMarginTwips?: IRCellMargin;
   /** Custom-field result membership — mapped onto Block.fieldId. */

@@ -177,15 +177,10 @@ function mapBorderStyle(val: string): NonNullable<CellBorder["style"]> {
  *  Returns undefined when no side is present so the cascade can fall through. */
 export function decodeCellMargin(node: XmlNode | undefined): IRCellMargin | undefined {
   if (!node) return undefined;
-  const side = (name: string): number | undefined => numAttr(el(node, name), "w:w");
   const m: IRCellMargin = {};
-  const top = side("w:top");
-  if (top !== undefined) m.top = top;
-  const right = side("w:right");
-  if (right !== undefined) m.right = right;
-  const bottom = side("w:bottom");
-  if (bottom !== undefined) m.bottom = bottom;
-  const left = side("w:left");
-  if (left !== undefined) m.left = left;
+  for (const [side, ...names] of [["top", "w:top"], ["right", "w:right", "w:end"], ["bottom", "w:bottom"], ["left", "w:left", "w:start"]] as const) {
+    const width = names.map((name) => numAttr(el(node, name), "w:w")).find((w) => w !== undefined);
+    if (width !== undefined) m[side] = width;
+  }
   return Object.keys(m).length > 0 ? m : undefined;
 }
