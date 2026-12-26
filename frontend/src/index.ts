@@ -171,7 +171,7 @@ import {
   setRowPropsCmd,
   setTablePropsAtSelectionCmd,
 } from "./editor/commands";
-import { citationAtPosition, citationsWithoutSource, insertBibliographyCmd, keepingCited, outsideCitations, removeCitationCmd, setBibliographyCmd, withStyle } from "./editor/citations";
+import { citationAtPosition, citationsWithoutSource, citingNow, insertBibliographyCmd, keepingCited, onlyOwnEdits, outsideCitations, removeCitationCmd, setBibliographyCmd, withStyle } from "./editor/citations";
 import type { CitedAtCaret } from "./ui/citationContextToolbar";
 import { firstStyle, type CitationEnv, type CitationsOptions } from "./ui/citations/host";
 import type { SdtType } from "@cw/shared";
@@ -2354,8 +2354,10 @@ export function createEditor(
     const entry = undoMgr.popUndo();
     if (!entry) return;
     const before = doc;
+    entry.inverseOps = onlyOwnEdits(before, entry.inverseOps, entry.ops);
     const { applied, inverses } = runOps(keepingCited(before, entry.inverseOps), true);
     entry.ops = inverses;
+    if (inverses.some((op) => op.type === "setSource")) entry.citing = citingNow(doc.fields);
     // Undo is a real forward edit in history terms — record the inverse ops it
     // applied so the log faithfully replays the same end state. The notes and fields of
     // text that comes back were still here, but not with everybody.
@@ -2374,7 +2376,8 @@ export function createEditor(
     const entry = undoMgr.popRedo();
     if (!entry) return;
     const before = doc;
-    const { applied, inverses } = runOps(entry.ops, true);
+    entry.ops = onlyOwnEdits(before, entry.ops, entry.inverseOps);
+    const { applied, inverses } = runOps(keepingCited(before, entry.ops, entry.citing), true);
     entry.inverseOps = inverses;
     recorder.record([...definitionOps(before, [applied, entry.reviewOps]), ...applied], "redo", entry.selectionAfter, Date.now());
     if (entry.reviewOps?.length) {
