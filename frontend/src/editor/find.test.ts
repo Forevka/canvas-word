@@ -34,6 +34,11 @@ describe("findMatches", () => {
     expect([at("road"), at("oslo"), at("road oslo"), at("road\voslo")]).toEqual([[8], [13], [], [8]]);
   });
 
+  it("passes over text that is suggested as deleted", () => {
+    const struck = (id: string) => (id === "a" ? [{ start: 6, end: 8 }] : id === "cell" ? [{ start: 6, end: 9 }] : []);
+    expect(findMatches(doc, { q: "report", matchCase: false, wholeWord: false }, undefined, struck).map((m) => `${m.blockId}:${m.start}`)).toEqual(["a:15", "cell:0", "h:7", "hf:0", "note:8"]);
+  });
+
   it("minds case and whole words when asked", () => {
     expect(find("report", { wholeWord: true })).not.toContain("a:15-21");
     expect(find("REPORT", { matchCase: true })).toEqual(["cell:0-6"]);

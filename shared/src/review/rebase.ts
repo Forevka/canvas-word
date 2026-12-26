@@ -63,7 +63,7 @@ export function withRanges(s: Suggestion, ranges: readonly ReviewAnchor[]): Sugg
  *  joined, the paragraph has that in another one: this keeps which it can be. */
 function withItsEnd(s: Suggestion, { start }: ReviewAnchor, mapPosition: MapPosition): Suggestion["structural"] {
   const { structural, anchor: { start: was } } = s;
-  const went = structural?.was === "after" || (structural?.op.type === "setParaStyle" && !structural.op.patch.sectionBreak);
+  const went = structural?.was === "after" || (structural?.op.type === "setParaStyle" && structural.op.unset?.includes("sectionBreak"));
   if (!structural || !went || structural.seam === false || was.offset === 0 || start.blockId === was.blockId) return structural;
   const first = mapPosition({ blockId: was.blockId, offset: 0 });
   const along = start.offset > 0 && (first.blockId === was.blockId || (first.blockId === start.blockId && start.offset - first.offset === was.offset));

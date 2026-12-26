@@ -194,6 +194,7 @@ import {
   type ReviewOpEnvelope,
 } from "@cw/shared";
 import { intercept, unsuggested } from "./review/intercept";
+import { struckIn } from "./review/struck";
 import { decorate } from "./review/decorate";
 import { resolveDecorations, type DecorationSpec } from "./decorations";
 import { acceptSuggestion, rejectSuggestion, acceptAllSuggestions, rejectAllSuggestions, settledWith, shownSuggestions, type Resolution } from "@cw/shared";
@@ -822,7 +823,7 @@ export function createEditor(
   let activeShapeText: string | null = null;
   paint.setTree(tree);
 
-  const state = (): EditorState => ({ doc, selection, cellSelection, pendingStyle, ...(options.shared?.() ? { shared: true } : {}) });
+  const state = (): EditorState => ({ doc, selection, cellSelection, pendingStyle, ...(options.shared?.() ? { shared: true } : {}), ...(mode === "suggest" ? { review } : {}) });
   /** Page index a placed shape currently lives on (for its edit scope). */
   const shapePageIndex = (shapeId: string): number => {
     for (const page of tree.pages) {
@@ -2308,7 +2309,7 @@ export function createEditor(
       commitCore(r.core, r.reviewOps);
       if (r.untracked && !toldUntracked) {
         toldUntracked = true;
-        options.onNotice?.("This can't be suggested, so the change was made right away. That goes for formatting of paragraphs, tables and objects too.");
+        options.onNotice?.("This can't be suggested, so the change was made right away. That goes for formatting of tables and objects too.");
       }
       return;
     }
@@ -2573,6 +2574,9 @@ export function createEditor(
     else if (op.type === "addSuggestion") decided.delete(op.s.id);
     notifyReviewChanged();
     refreshReviewDecorations();
+    if (!searchQuery) return;
+    runSearch(); // what somebody has struck isn't found
+    paintSearch();
   };
 
   const dropReviewOp = (op: ReviewOp): void => {
@@ -2720,7 +2724,7 @@ export function createEditor(
   let matchIndex = -1;
 
   const runSearch = (): void => {
-    matches = searchQuery ? findMatches(doc, searchQuery, (p) => isPlaced(p.id)) : [];
+    matches = searchQuery ? findMatches(doc, searchQuery, (p) => isPlaced(p.id), (id) => struckIn(review, id)) : [];
   };
 
   const paintSearch = (): void => {
@@ -2784,10 +2788,13 @@ export function createEditor(
   });
   const searchReplaceCurrent: Editor["searchReplaceCurrent"] = (replacement) => {
     if (matchIndex < 0 || !matches[matchIndex]) return searchState();
-    if (hasWorkedOutText(matches[matchIndex]!)) { gotoMatch(matchIndex + 1); return searchState(); }
-    dispatch(replaceMatchTr(matches[matchIndex]!, replacement));
-    // afterMutation re-ran the search; land on the match now nearest that spot
-    if (matches.length > 0) gotoMatch(Math.min(matchIndex, matches.length - 1));
+    const from = matchIndex;
+    const { blockId, start } = matches[from]!;
+    if (hasWorkedOutText(matches[from]!)) { gotoMatch(from + 1); return searchState(); }
+    dispatch(replaceMatchTr(matches[from]!, replacement));
+    // afterMutation re-ran the search; go on behind what was put in, which may hold the same word
+    const next = matches.findIndex((m, i) => i >= from && (m.blockId !== blockId || m.start >= start + replacement.length));
+    gotoMatch(Math.max(next, 0));
     return searchState();
   };
 
@@ -2891,13 +2898,13 @@ export function createEditor(
     readonly,
     hasToolbar: !!options.onFocusToolbar,
     onInsertText: (text) => insertWithAutoCorrect(text),
-    onDeleteBackward: () => {
+    onDeleteBackward: (by) => {
       if (sdtBlocksEdit()) return;
-      dispatch(deleteBackward());
+      dispatch(deleteBackward(by));
     },
-    onDeleteForward: () => {
+    onDeleteForward: (by) => {
       if (sdtBlocksEdit()) return;
-      dispatch(deleteForward());
+      dispatch(deleteForward(by));
     },
     onSplitParagraph: () => {
       // Only INLINE controls block Enter (they can't span a paragraph break).

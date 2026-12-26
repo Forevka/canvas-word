@@ -2,16 +2,16 @@
 // the document as it was, accepting everything the one that the same edits give directly.
 import { describe, expect, it } from "vitest";
 import {
-  acceptSuggestion, applyEdit, applyReviewOps, bakeReview, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, emptyReview, rebaseReview, rejectSuggestion, shownSuggestions, structuralRejectOps, wireOps,
-  type Document, type Op, type Paragraph, type ReviewLayer, type SectionPatch, type UserInfo,
+  applyEdit, bakeReview, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, emptyReview, rejectSuggestion, shownSuggestions, structuralRejectOps,
+  type Document, type Paragraph, type SectionPatch,
 } from "@cw/shared";
 import {
   applyPageSetup, deleteBackward, deleteForward, insertColumnBreak, insertPageBreak, insertSectionBreak, insertText, pageSetupAt, setAlignment, setColumnsCmd, splitParagraph, type SectionScope,
 } from "../editor/commands";
 import type { Command } from "../editor/state";
 import { intercept } from "./intercept";
+import { ME, Suggesting } from "./test-suggesting";
 
-const ME: UserInfo = { id: "u", firstName: "Ann", lastName: "Doe" };
 const PAGE = { pageWidthPx: 816, pageHeightPx: 1056, marginPx: { top: 96, right: 96, bottom: 96, left: 96 } };
 const p = (id: string, text = id, more: Partial<Paragraph["style"]> = {}): Paragraph =>
   ({ kind: "paragraph", id, revision: 0, runs: [{ text, style: DEFAULT_CHAR_STYLE }], style: { ...DEFAULT_PARA_STYLE, ...more } });
@@ -23,34 +23,6 @@ const sel = (a: string, i: number, b = a, j = i) => ({ anchor: { blockId: a, off
 const plain = (doc: Document): unknown =>
   JSON.parse(JSON.stringify(doc, (k, v: unknown) => (k === "revision" || ((k === "pageBreakBefore" || k === "columnBreakBefore") && v === false) ? undefined : v)));
 
-/** An editor that suggests; what it stores and sends goes through JSON. */
-class Suggesting {
-  review: ReviewLayer = emptyReview("d");
-  selection = sel("a", 0);
-  private now = 1;
-  constructor(public doc: Document) {}
-  apply(ops: readonly Op[]): void {
-    for (const op of wireOps(ops)) {
-      const done = applyEdit(this.doc, JSON.parse(JSON.stringify(op)) as Op);
-      this.doc = done.doc;
-      this.review = rebaseReview(this.review, done.mapPosition);
-    }
-  }
-  run(command: Command): boolean {
-    const t = command({ doc: this.doc, selection: this.selection } as Parameters<Command>[0]);
-    if (!t) return false;
-    const r = intercept(t, this.review, this.doc, ME, this.now++);
-    this.apply(r.core.ops);
-    this.review = applyReviewOps(this.review, JSON.parse(JSON.stringify(r.reviewOps)) as typeof r.reviewOps);
-    if (t.selectionAfter) this.selection = t.selectionAfter;
-    return true;
-  }
-  settle(id: string, how: typeof acceptSuggestion): void {
-    const r = how(this.doc, this.review, id)!;
-    this.apply(r.ops);
-    this.review = applyReviewOps(this.review, r.reviewOps);
-  }
-}
 const suggested = (doc: Document, command: Command, at: ReturnType<typeof sel>): Suggesting => {
   const editor = new Suggesting(doc);
   editor.selection = at;
@@ -178,7 +150,9 @@ describe("suggested changes of sections and breaks", () => {
   it("say when something can't be suggested", () => {
     const untracked = (command: Command, at: ReturnType<typeof sel>, review = emptyReview("d"), doc = report()): boolean | undefined =>
       intercept(command({ doc, selection: at } as Parameters<Command>[0])!, review, doc, ME, 1).untracked;
-    expect(untracked(setAlignment("center"), sel("a", 0))).toBe(true);
+    const wider: Command = () => ({ ops: [{ type: "setTableProps", blockId: "t", patch: { indentPx: 8 } }], selectionAfter: null, origin: "command" });
+    expect(untracked(wider, sel("a", 0))).toBe(true);
+    expect(untracked(setAlignment("center"), sel("a", 0))).toBeUndefined();
     for (const [name, command, at] of COMMANDS) expect(untracked(command, at), name).toBeUndefined();
     // Going on in one's own suggestion makes no new one, but is part of it.
     const { doc, review } = suggested(report(), insertText("new"), sel("a", 0));

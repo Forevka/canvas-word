@@ -17,7 +17,7 @@ import { sameContent } from "../transform";
 import { columnTakenBack } from "../transformTables";
 import { rangesOf, type ReviewAnchor, type ReviewLayer, type Suggestion } from "./model";
 import { applyReviewOp, type ReviewOp } from "./ops";
-import { endOf, isPageLayout, pageLayoutRejectOps, pageLayoutStays, withoutRejected } from "./pageLayout";
+import { endOf, isPageLayout, isParagraphLook, pageLayoutRejectOps, pageLayoutStays, withoutRejected } from "./pageLayout";
 import { rebaseReview, withRanges } from "./rebase";
 
 export interface Resolution {
@@ -26,7 +26,7 @@ export interface Resolution {
 }
 
 /** A range by paragraphs: it can be in several, once somebody divided the one it was in. */
-function stretches(doc: Document, { start, end }: ReviewAnchor): { p: Paragraph; from: number; to: number }[] {
+export function stretches(doc: Document, { start, end }: ReviewAnchor): { p: Paragraph; from: number; to: number }[] {
   const around = blocksAround(doc, start.blockId);
   const [i, j] = [start.blockId, end.blockId].map((id) => around.findIndex((b) => b.id === id)) as [number, number];
   if (i < 0 || j < 0) return [];
@@ -176,7 +176,7 @@ function movesIn(suggestions: readonly Suggestion[]): Set<Suggestion> {
 }
 
 /** Whether it takes paragraphs, rows or columns away, or the break between two paragraphs. */
-export const isRemoval = (s: Suggestion): boolean => ["mergeParagraphs", "removeBlock", "removeTableRow", "removeTableColumn"].includes(s.structural?.op.type ?? "");
+const isRemoval = (s: Suggestion): boolean => ["mergeParagraphs", "removeBlock", "removeTableRow", "removeTableColumn"].includes(s.structural?.op.type ?? "");
 
 /** The step that a suggestion was made in. Those of one step used to have only the time in common,
  *  which says nothing for what comes from Word: there it is the same for a whole minute. */
@@ -184,15 +184,20 @@ const stepOf = (s: Suggestion): string => s.groupId ?? (s.author.id.startsWith("
 
 /** What is accepted or rejected together has the same name. A change of sections or page setup, or
  *  a move, is only whole with everything that was done to the structure in the same step, and a
- *  deletion with all that it took: put back one by one, paragraphs can come in another order. */
-function wholes(review: ReviewLayer): (s: Suggestion) => string {
+ *  deletion with all that it took: put back one by one, paragraphs can come in another order.
+ *  What one step did to the look of a paragraph and its text, as making it a heading does, is
+ *  one change. */
+export function wholes(review: ReviewLayer): (s: Suggestion) => string {
   const steps = (of: readonly Suggestion[]): Set<string> => new Set(of.map(stepOf));
   const pages = steps([...review.suggestions.filter(isPageLayout), ...movesIn(review.suggestions)]);
   const deletions = steps(review.suggestions.filter(isRemoval));
+  const lookOf = (s: Suggestion): string | undefined => (s.kind === "format" ? s.anchor.start.blockId : isParagraphLook(s) ? s.structural!.blockId : undefined);
+  const withPages = new Set(review.suggestions.filter((s) => pages.has(stepOf(s)) && isParagraphLook(s)).map((s) => `${stepOf(s)} ${lookOf(s)}`));
   return (s) => {
-    const step = stepOf(s);
-    const ofPages = s.kind === "structural" && pages.has(step);
-    return ofPages || (deletions.has(step) && (s.kind === "delete" || isRemoval(s))) ? step : s.id;
+    const [step, look] = [stepOf(s), lookOf(s)];
+    if (pages.has(step) && (s.kind === "structural" || withPages.has(`${step} ${look}`))) return step;
+    if (deletions.has(step) && (s.kind === "delete" || isRemoval(s))) return step;
+    return look === undefined || s.groupId === undefined ? s.id : `${step} ${look}`;
   };
 }
 
@@ -288,9 +293,11 @@ function settle(doc: Document, review: ReviewLayer, which: readonly Suggestion[]
   // text records keeps block indices/identities the text anchors reference valid
   // (a structural reject can re-add or remove whole blocks).
   const structural = newestFirst(which);
+  // FORMATS newest first too: each knows how the text looked right before it.
+  const formats = which.filter((s) => s.kind === "format").reverse().sort((a, b) => b.createdAt - a.createdAt);
   // TEXT records back-to-front in document order so earlier ranges stay valid as
   // later ones collapse.
-  const text = which.filter((s) => s.kind !== "structural").sort((a, b) => orderKey(doc, b) - orderKey(doc, a));
+  const text = which.filter((s) => s.kind === "insert" || s.kind === "delete").sort((a, b) => orderKey(doc, b) - orderKey(doc, a));
 
   // Resolve against a RUNNING doc + review: each resolution's core ops are applied
   // to the running doc and the remaining record anchors are rebased through them
@@ -303,10 +310,10 @@ function settle(doc: Document, review: ReviewLayer, which: readonly Suggestion[]
   let last: { doc: Document; groupId?: string | undefined } = { doc };
   const moves = movesIn(which);
   const onTheWay = new Map<string, Block>();
-  const texts = new Map(structural.length > 0 ? text.map((s) => [s.id, anchoredText(doc, s)]) : []);
+  const texts = new Map(structural.length > 0 ? [...formats, ...text].map((s) => [s.id, anchoredText(doc, s)]) : []);
   const ops: Op[] = [];
   const reviewOps: ReviewOp[] = [];
-  for (const s of [...structural, ...text]) {
+  for (const s of [...structural, ...formats, ...text]) {
     const { id, groupId } = s;
     const was = groupId !== undefined && groupId === last.groupId ? last.doc : runDoc;
     last = { doc: runDoc, groupId };

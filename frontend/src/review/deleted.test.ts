@@ -1,0 +1,79 @@
+// What a card says about a suggestion, and the mark where something was deleted.
+import "../layout/test-canvas-setup";
+import { describe, expect, it } from "vitest";
+import {
+  blankDocument, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, describeSuggestions, suggestionCards,
+  type Block, type Document, type Paragraph, type TableBlock,
+} from "@cw/shared";
+import { deleteBackward, deleteTableCmd, deleteTableColumnCmd, deleteTableRowCmd, insertText, setAlignment, splitParagraph } from "../editor/commands";
+import type { Command } from "../editor/state";
+import { createLayoutEngine } from "../layout/engine";
+import { decorate } from "./decorate";
+import { Suggesting } from "./test-suggesting";
+
+const p = (id: string, text: string, note?: string): Paragraph => ({
+  kind: "paragraph", id, revision: 0, style: DEFAULT_PARA_STYLE,
+  runs: [{ text, style: DEFAULT_CHAR_STYLE }, ...(note ? [{ text: "1", style: { ...DEFAULT_CHAR_STYLE, footnoteRef: note } }] : [])],
+});
+const table = (id: string, rows: string[][]): TableBlock => ({
+  kind: "table", id, revision: 0, rows: rows.map((r) => ({ cells: r.map((t) => ({ id: `c${t}`, blocks: [p(t, t)] })) })),
+});
+const suggest = (blocks: Block[], from: [string, number], to: [string, number], ...commands: Command[]): Suggesting => {
+  const e = new Suggesting({ ...blankDocument(), blocks } as Document);
+  e.selection = { anchor: { blockId: from[0], offset: from[1] }, focus: { blockId: to[0], offset: to[1] } };
+  for (const c of commands) expect(e.run(c)).toBe(true);
+  return e;
+};
+const cards = (e: Suggesting): string[] => suggestionCards(e.doc, e.review).map((c) => (c.deleted ? `${c.title}: ${c.deleted}` : c.title));
+
+describe("the card of a suggestion", () => {
+  const contract = (): Block[] => [p("a", "Price and terms"), p("b", "The seller pays all taxes.", "n"), table("t", [["Fee", "10"], ["Fine", "20"]]), p("c", "Law of Norway")];
+
+  it("says which paragraphs and tables a deletion took", () => {
+    const e = suggest(contract(), ["a", 5], ["c", 3], deleteBackward());
+    expect(cards(e)).toEqual(["Deletion: and terms\nThe seller pays all taxes.\nFee\t10\nFine\t20\nLaw"]);
+  });
+
+  it("puts what goes together in the order of the document", () => {
+    const e = suggest(contract(), ["a", 5], ["c", 3], deleteBackward());
+    expect(describeSuggestions(e.doc, e.review.suggestions)).toEqual({ title: "Deletion", deleted: "and terms\nThe seller pays all taxes.\nFee\t10\nFine\t20\nLaw" });
+    const end = suggest(contract(), ["a", 5], ["c", 0], deleteBackward());
+    expect(describeSuggestions(end.doc, end.review.suggestions).deleted).toBe("and terms\nThe seller pays all taxes.\nFee\t10\nFine\t20");
+    const start = suggest(contract(), ["a", 15], ["c", 3], deleteBackward());
+    expect(describeSuggestions(start.doc, start.review.suggestions).deleted).toBe("The seller pays all taxes.\nFee\t10\nFine\t20\nLaw");
+    const top = suggest(contract(), ["a", 0], ["c", 3], deleteBackward());
+    expect(describeSuggestions(top.doc, top.review.suggestions).deleted).toBe("Price and terms\nThe seller pays all taxes.\nFee\t10\nFine\t20\nLaw");
+  });
+
+  it("says what was deleted of a table", () => {
+    const rows = [["Fee", "10"], ["Fine", "20"]];
+    expect(cards(suggest([table("t", rows), p("z", "end")], ["Fine", 0], ["Fine", 0], deleteTableRowCmd()))).toEqual(["Deleted row: Fine\t20"]);
+    expect(cards(suggest([table("t", rows), p("z", "end")], ["20", 0], ["20", 0], deleteTableColumnCmd()))).toEqual(["Deleted column: 10\n20"]);
+    expect(cards(suggest([table("t", rows), p("z", "end")], ["20", 0], ["20", 0], deleteTableCmd()))).toEqual(["Deleted table: Fee\t10\nFine\t20"]);
+  });
+
+  it("has the right name", () => {
+    expect(cards(suggest([p("a", "One two")], ["a", 3], ["a", 3], splitParagraph()))).toEqual(["New paragraph"]);
+    expect(cards(suggest([p("a", "One two")], ["a", 3], ["a", 3], insertText("x")))).toEqual(["Insertion"]);
+    expect(cards(suggest([p("a", "One two")], ["a", 3], ["a", 3], setAlignment("right")))).toEqual(["Formatting"]);
+    expect(cards(suggest([p("a", "One"), p("b", ""), p("c", "Two")], ["a", 3], ["c", 0], deleteBackward()))).toEqual(["Deletion"]);
+    expect(cards(suggest([p("a", "One"), p("b", "Two")], ["b", 0], ["b", 0], deleteBackward()))).toEqual(["Joined paragraphs"]);
+  });
+});
+
+it("marks the place of a deleted block, and not the block beside it", () => {
+  const marks = (blocks: Block[], id: string) => {
+    const e = suggest(blocks, [id, 0], [id, 0], deleteTableCmd());
+    const tree = createLayoutEngine().layout(e.doc);
+    const { changeBars } = decorate(e.review, tree);
+    expect(changeBars).toHaveLength(1);
+    return { bar: changeBars[0]!, blocks: tree.pages[0]!.blocks };
+  };
+  const t = table("t", [["Fee", "10"]]);
+  const between = marks([p("a", "Before"), t, p("b", "Behind")], "Fee");
+  expect(between.bar.height).toBeLessThan(4);
+  expect(Math.abs(between.bar.y - between.blocks[1]!.y)).toBeLessThan(3);
+  const last = marks([p("a", "Before"), t], "Fee");
+  const a = last.blocks[0]!;
+  expect(Math.abs(last.bar.y - (a.y + a.lines.at(-1)!.y + a.lines.at(-1)!.height))).toBeLessThan(3);
+});
