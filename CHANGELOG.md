@@ -328,7 +328,11 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   than its pixels, or can't be read: with one the export ran out of memory or never ended. Very many line breaks in a paragraph,
   or empty sections, no longer stop a file from opening.
 - The server stops within seconds of storing the last edit. It waited for browser connections that were never used, and up to 30
-  seconds for a sleeping tab, so it could be killed instead. Requests still running after five seconds are cut off.
+  seconds for a sleeping tab, so it could be killed instead. A request that is still running, such as a long PDF, gets 20 seconds.
+- The server answers 400 to an edit, comment or suggestion that can never be stored: Postgres refuses its content, or our own
+  code fails on it each time. It said 500, as when the database is away, so an editor sent it again and again, and nothing
+  written after it was saved. One for a document that was just deleted gets 404. What was stored already is confirmed when it
+  is sent again, also if the sender may only read by now.
 
 ## [0.13.0] — 2026-12-25
 
