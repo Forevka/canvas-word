@@ -2,13 +2,23 @@ import { describe, expect, it } from "vitest";
 import type { Document, SectionProps, TableBlock, TableCell } from "@cw/shared";
 import { applyOp } from "@cw/shared";
 import {
+  deleteBackward,
+  deleteImage,
+  deleteTableColumnCmd,
+  insertImageInCell,
   insertTableColumnCmd,
   insertTableRowCmd,
+  insertText,
+  mergeCellsCmd,
+  setCellsBordersCmd,
+  setCellsShadingCmd,
   setCellTextDirectionCmd,
   setCellVAlignCmd,
   setRowHeightAtSelectionCmd,
   setRowPropsCmd,
   setTablePropsAtSelectionCmd,
+  splitParagraph,
+  unmergeCellCmd,
 } from "./commands";
 import type { CellSelection, Command, EditorState } from "./state";
 
@@ -197,6 +207,41 @@ describe("setTablePropsAtSelectionCmd", () => {
     expect((cleared.blocks[0] as TableBlock).defaultShading).toBeUndefined();
     expect((cleared.blocks[0] as TableBlock).defaultBorders).toBeUndefined();
     expect((cleared.blocks[0] as TableBlock).defaultCellMargin).toBeUndefined();
+  });
+});
+
+describe("the settings of a row", () => {
+  const first = { height: { value: 60, rule: "atLeast" as const }, repeatHeader: true };
+  const table = (): TableBlock => {
+    const t = grid2x2();
+    t.rows[0]!.props = first;
+    t.rows[1]!.props = { cantSplit: true };
+    return t;
+  };
+  const image = { kind: "image", id: "img", revision: 0, src: "data:,", widthPx: 9, heightPx: 9, align: "center" } as const;
+  const at = sel("t1", [0, 0], [0, 1]);
+  const changes: [string, Command, (CellSelection | undefined)?, ((t: TableBlock) => void)?][] = [
+    ["typing", insertText("x")],
+    ["a new paragraph", splitParagraph()],
+    ["a new column", insertTableColumnCmd("right")],
+    ["a deleted column", deleteTableColumnCmd()],
+    ["shading", setCellsShadingCmd("#ff0"), at],
+    ["borders", setCellsBordersCmd({ widthPx: 1, color: "#000", style: "single" } as never, { top: true }), at],
+    ["merged cells", mergeCellsCmd(), at],
+    ["cells that are no longer merged", unmergeCellCmd(), undefined, (t) => void (t.rows[0]!.cells = [{ ...t.rows[0]!.cells[0]!, colSpan: 2 }])],
+    ["a picture", insertImageInCell("data:,", 9, 9)],
+    ["a deleted picture", deleteImage("img"), undefined, (t) => void t.rows[0]!.cells[1]!.blocks.push(image)],
+    ["a picture deleted with Backspace", deleteBackward(), undefined, (t) => void t.rows[0]!.cells[0]!.blocks.unshift(image)],
+  ];
+  it.each(changes)("stay with %s", (_, cmd, cellSelection = undefined, prepare = () => {}) => {
+    const t = table();
+    prepare(t);
+    const ci = t.rows[0]!.cells[0]!.blocks.findIndex((b) => b.kind === "paragraph");
+    const caret = { blockId: t.rows[0]!.cells[0]!.blocks[ci]!.id, offset: 0 };
+    const state = { doc: docWith(t), selection: { anchor: caret, focus: caret }, cellSelection: cellSelection ?? null };
+    const { doc, undo } = applyWithUndo(state, cmd);
+    expect(doc).not.toEqual(state.doc);
+    for (const d of [doc, undo()]) expect(tableOf(d).rows.map((r) => r.props)).toEqual([first, { cantSplit: true }]);
   });
 });
 

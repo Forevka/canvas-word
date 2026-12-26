@@ -181,6 +181,13 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Text typed right after the number of a footnote or endnote is no longer lost.** It became part of the number: the next note
   put in above overwrote it, deleting the note deleted it, and the Word file didn't have it. The same went for text after a formula
   or a symbol. Documents that have such text get it back when they are opened or exported; what is stored stays as it is.
+- **Changing a table no longer brings back its old text.** Shading, borders, merging, pasting cells, a picture in a cell, and
+  undoing a new or deleted column put the whole table back as it was for the person who did it. What others had typed in it
+  was gone for everybody, and so was one's own text after rejecting a suggested column. Now only what was changed changes, and
+  two people can change the same table at once. A row and a column added at the same time no longer leave a cell missing, and
+  a row, column or block that two people deleted and both put back is there once. Update the editor and the server together.
+- **The settings of a table row stay**: its height, "Repeat as header row" and "Keep row together". Before, typing a letter
+  into the row took them away, and so did shading, borders, merging, a picture in a cell, and adding or deleting a column.
 - **Fields in headers and footers are kept.** Opening and saving a Word file turned all but page numbers into plain text: chapter
   names, dates, file names, references, merge fields. A file saved with 0.13.0 or before has lost them; insert them again there.
 - A table row that is taller than a page continues on the next page, line by line in all its cells. Before, the rest of

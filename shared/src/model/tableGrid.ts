@@ -25,6 +25,8 @@ export interface GridSlot {
 export interface TableGrid {
   rows: number;
   cols: number;
+  /** The rows it was made from, for what they have besides cells. */
+  source: readonly TableRow[];
   /** slots[gridRow][gridCol] — undefined only for a malformed (ragged) table. */
   slots: (GridSlot | undefined)[][];
 }
@@ -46,7 +48,8 @@ export function buildTableGrid(t: TableBlock): TableGrid {
       while (col < cols && slots[ri]![col] !== undefined) col++;
       if (col >= cols) break; // ragged overflow — drop the rest
       const colSpan = Math.max(1, cell.colSpan ?? 1);
-      const rowSpan = Math.max(1, cell.rowSpan ?? 1);
+      // Rows it reached into may have been deleted.
+      const rowSpan = Math.min(rows - ri, Math.max(1, cell.rowSpan ?? 1));
       const slot: GridSlot = { cell, ri, ci, originRow: ri, originCol: col, rowSpan, colSpan };
       for (let r = 0; r < rowSpan && ri + r < rows; r++) {
         for (let c = 0; c < colSpan && col + c < cols; c++) {
@@ -56,7 +59,7 @@ export function buildTableGrid(t: TableBlock): TableGrid {
       col += colSpan;
     }
   }
-  return { rows, cols, slots };
+  return { rows, cols, source: t.rows, slots };
 }
 
 /** A rectangular block of grid coordinates (inclusive on both ends). */
@@ -143,7 +146,7 @@ export function mergeRows(grid: TableGrid, rect: GridRect, merged: TableCell): T
         cells.push(s.cell);
       }
     }
-    out.push({ cells });
+    out.push({ ...grid.source[r]!, cells });
   }
   return out;
 }
@@ -170,7 +173,7 @@ export function unmergeRows(
         cells.push(s.cell);
       }
     }
-    out.push({ cells });
+    out.push({ ...grid.source[r]!, cells });
   }
   return out;
 }
@@ -187,7 +190,7 @@ export function rebuildRows(grid: TableGrid, mapCell: (cell: TableCell, slot: Gr
       if (!s || s.originRow !== r || s.originCol !== c) continue;
       cells.push(mapCell(s.cell, s));
     }
-    out.push({ cells });
+    out.push({ ...grid.source[r]!, cells });
   }
   return out;
 }
