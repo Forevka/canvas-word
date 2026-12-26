@@ -1966,7 +1966,7 @@ function layoutDocument(
   /** Reserve footnote space for the new refs in lines[i..i+take), shrinking
    *  `take` until the chunk and its notes co-fit on this page. Mutates the
    *  reservation state when it commits. */
-  const fitChunkWithNotes = (lines: LineBox[], i: number, take: number): number => {
+  const fitChunkWithNotes = (lines: LineBox[], i: number, take: number, widow: boolean, starts: boolean): number => {
     for (;;) {
       if (take <= 0) return take;
       const refs = refsInLines(lines, i, take);
@@ -1984,6 +1984,11 @@ function layoutDocument(
         return take;
       }
       take--;
+      // The rules about single lines hold for what is left, unless nothing would be.
+      let kept = take;
+      if (widow && lines.length - i - kept === 1) kept -= WIDOW_MIN - 1;
+      if (widow && starts && kept < ORPHAN_MIN) kept = 0;
+      if (kept > 0 || colHasContent()) take = kept;
     }
   };
 
@@ -2059,7 +2064,7 @@ function layoutDocument(
 
       // Footnotes referenced by the chunk reserve page-bottom space; the chunk
       // shrinks until both co-fit (a smaller chunk references fewer notes).
-      if (take > 0 && hasNotes) take = fitChunkWithNotes(lines, i, take);
+      if (take > 0 && hasNotes) take = fitChunkWithNotes(lines, i, take, block.style.widowControl !== false, before + i === 0);
 
       if (take > 0) {
         placeRun(block, lines, i, take, before);
