@@ -8,12 +8,13 @@ import { readPasted } from "../input/pasteHtml";
 import { dom } from "../input/test-dom";
 import { intercept } from "../review/intercept";
 import {
-  addSourcesCmd, bibliographyOf, citationAtPosition, citationCounts, editCitationCmd, editSourceCmd, insertBibliographyCmd,
-  insertCitationCmd, mergeSourcesCmd, outsideCitations, previewCitation, removeCitationCmd, removeSourcesCmd, setBibliographyCmd, setCitationStyleCmd,
+  addSourceOps, addSourcesCmd, bibliographyOf, citationAtPosition, citationCounts, citationsWithoutSource, citeInsteadCmd, editCitationCmd, editSourceCmd, insertBibliographyCmd,
+  insertCitationCmd, keepingCited, mergeSourcesCmd, missingSources, outsideCitations, previewCitation, removeCitationCmd, removeSourcesCmd, setBibliographyCmd, setCitationStyleCmd,
   suggestCitationCmd, withStyle,
 } from "./citations";
 import { deleteBackward, deleteForward, insertText, splitParagraph } from "./commands";
 import { insertPasted } from "./paste";
+import { UndoManager } from "./undo";
 import { setRangeGeometryOps } from "./sectionOps";
 import type { Command, EditorState } from "./state";
 
@@ -264,9 +265,72 @@ describe("sources", () => {
 
     b.run(() => ({ ops: acceptSuggestion(doc, { ...emptyReview("d", 0), suggestions }, suggestions[0]!.id)!.ops, selection: null, selectionAfter: null, origin: "command" }) as never);
     const given = withoutLeftovers(b.state.doc);
-    expect(given).not.toHaveProperty("sources");
+    expect(given.sources).toEqual(doc.sources); // it was there before it was cited
     const back = b.undos.at(-1)!.ops;
-    expect(applyOps(given, [...definitionOps(b.state.doc, back), ...back]).sources).toEqual(doc.sources);
+    const came = { A: { ...source("A"), withCitation: true } };
+    const [then, now] = [{ ...doc, sources: came }, { ...b.state.doc, sources: came }];
+    expect(withoutLeftovers(then, suggestions).sources).toEqual(came);
+    expect(withoutLeftovers(now)).not.toHaveProperty("sources");
+    expect(applyOps(withoutLeftovers(now), [...definitionOps(now, back), ...back]).sources).toEqual(came);
+  });
+
+  it("are the document's own once somebody adds them, and as deleted as their citation else", () => {
+    const b = new Bench([para("p", "x")], []);
+    b.at("p", 1).run(insertCitationCmd(cites("A"), [source("A")]));
+    expect(b.state.doc.sources!["A"]).toHaveProperty("withCitation", true);
+    b.run(addSourcesCmd([source("other tag", { title: "On A", author: [{ family: "A", given: "Ann" }] })]));
+    expect(b.state.doc.sources).toEqual({ A: source("A") });
+    expect(b.shown).toEqual(["x[1]"]);
+    b.run(insertCitationCmd(cites("A"), [source("A")]));
+    expect(b.state.doc.sources).toEqual({ A: source("A") });
+    b.run(addSourcesCmd([source("B")]));
+    expect(b.state.doc.sources!["B"]).not.toHaveProperty("withCitation");
+  });
+
+  it("are kept apart when they only look alike", () => {
+    const [x, y] = ["2145-VIII", "1774-VIII"].map((number): Source => ({ tag: "", type: "law", title: "Про внесення змін", year: "2017", number }));
+    const b = new Bench([para("p", "xy")], [], "ieee", { sources: {} });
+    b.at("p", 1).run(insertCitationCmd([{ tag: "" }], [x!])).at("p", 5).run(insertCitationCmd([{ tag: "" }], [y!]));
+    expect(b.shown).toEqual(["x[1]y[2]"]);
+    expect(Object.values(b.state.doc.sources!).map((s) => s.number)).toEqual(["2145-VIII", "1774-VIII"]);
+    expect(addSourceOps(blankDocument(), [x!, y!]).added).toBe(2);
+    expect(addSourceOps(b.state.doc, [x!, y!]).added).toBe(0);
+  });
+
+  it("take what was changed in the form, and leave what somebody else corrected meanwhile", () => {
+    const opened = source("A", { edition: "2" });
+    const b = new Bench([para("p", "x")], [], "apa", { sources: { A: opened } });
+    b.run(editSourceCmd("A", { ...opened, year: "1998", DOI: "10.1/x" }, opened));
+    const { edition: _, ...rest } = opened;
+    b.run(editSourceCmd("A", { ...rest, publisher: "Oxford" }, opened));
+    expect(b.state.doc.sources).toEqual({ A: { ...rest, year: "1998", DOI: "10.1/x", publisher: "Oxford" } });
+  });
+
+  it.each<[string, CitationStyleId, number]>([["another style since", "apa", 0], ["numbers that moved on", "ieee", 11]])("leave each of several citations in a paragraph as it reads: %s", (_what, style, others) => {
+    const text = "First claim here, second claim there, the third is this one.";
+    const b = new Bench([para("p", text), para("q", "")], Array.from({ length: 12 }, (_, i) => `S${i}`));
+    for (const before of [" here", " there", " this"]) b.at("p", b.shown[0]!.indexOf(before)).run(insertCitationCmd(cites("S11")));
+    for (let i = 0; i < others; i++) b.at("p", 0).run(insertCitationCmd(cites(`S${i}`)));
+    if (style !== "ieee") b.run(setCitationStyleCmd(style));
+    const before = b.shown;
+    b.run(removeSourcesCmd(["S11"]));
+    expect(b.shown).toEqual(before);
+    b.undo();
+    expect(b.shown).toEqual(before);
+  });
+
+  it("are missed where they are cited and gone, and can be replaced by the one they became", () => {
+    for (const [cmd, became] of [[removeSourcesCmd(["B"]), undefined], [mergeSourcesCmd([["A", "B"]], [source("A")]), "A"], [editSourceCmd("B", source("New")), "New"]] as const) {
+      const b = new Bench([para("p", "xy")], ["A", "B"], "apa");
+      const change = cmd(b.state)!;
+      // Somebody cites it at the same moment.
+      b.at("p", 1).run(insertCitationCmd(cites("B"))).run(() => change);
+      expect(missingSources(b.state.doc)).toEqual([{ tag: "B", count: 1, ...(became ? { became: b.state.doc.sources![became] } : {}) }]);
+      expect(citationsWithoutSource(b.state.doc)).toMatchObject([{ blockId: "p", start: 1, end: 10 }]);
+      b.run(citeInsteadCmd("B", became ?? "A"));
+      expect([missingSources(b.state.doc), citationsWithoutSource(b.state.doc)]).toEqual([[], []]);
+      expect(b.shown).toEqual([`x(${became ?? "A"}, 2020)y`]);
+    }
   });
 
   it("are merged with their citations", () => {
@@ -275,6 +339,103 @@ describe("sources", () => {
     b.run(mergeSourcesCmd([["A", "B"]], [source("A", { publisher: "North" })]));
     expect(b.shown).toEqual(["x(A, 2020)"]);
     expect(Object.keys(b.state.doc.sources!)).toEqual(["A"]);
+  });
+});
+
+describe("sources that several people work with", () => {
+  /** An editor in a shared document: what it sends, and what undo sends. */
+  class Site {
+    undos = new UndoManager();
+    time = 0;
+    constructor(public doc: Document) {}
+    private apply(ops: Op[]): Op[] {
+      const inverses: Op[] = [];
+      for (const op of ops) {
+        const r = applyOp(this.doc, op);
+        inverses.unshift(r.inverse);
+        this.doc = r.doc;
+      }
+      return inverses;
+    }
+    run(cmd: Command, blockId = "p", offset = 1): Op[] {
+      const change = cmd({ doc: this.doc, selection: at(blockId, offset), shared: true });
+      if (!change) return [];
+      const along = definitionOps(this.doc, change.ops);
+      const inverseOps = this.apply(change.ops);
+      this.undos.record({ ops: change.ops, inverseOps, selectionBefore: null, selectionAfter: null, origin: "command", time: (this.time += 5000) });
+      return [...along, ...change.ops];
+    }
+    undo(): Op[] {
+      const entry = this.undos.popUndo();
+      if (!entry) return [];
+      const ops = keepingCited(this.doc, entry.inverseOps);
+      const along = definitionOps(this.doc, ops);
+      entry.ops = this.apply(ops);
+      return [...along, ...ops];
+    }
+    remote(ops: Op[]): void {
+      this.doc = applyOps(this.doc, ops);
+      this.undos.rebase(ops);
+    }
+    get shown(): string {
+      return displayDocument(this.doc).doc.blocks.map((b) => (b.kind === "paragraph" ? textOfRuns(b.runs) : b.kind)).join("\n");
+    }
+  }
+  const start = (): Document => ({ ...blankDocument(), blocks: [para("p", "One two"), para("q", "Three four")], citationSettings: { style: "apa" } });
+
+  it("keeps a source that somebody else cites by now when its citation is undone", () => {
+    const [anna, ben] = [new Site(start()), new Site(start())];
+    ben.remote(anna.run(insertCitationCmd(cites("A"), [source("A")])));
+    const [tag] = Object.keys(ben.doc.sources!);
+    anna.remote(ben.run(insertCitationCmd(cites(tag!)), "q", 5));
+    ben.remote(anna.undo());
+    for (const site of [anna, ben]) {
+      expect(site.shown).toBe("One two\nThree(A, 2020) four");
+      expect(missingSources(site.doc)).toEqual([]);
+    }
+    // Nobody else cites it: then it goes with its citation.
+    const alone = new Site(start());
+    alone.run(insertCitationCmd(cites("A"), [source("A")]));
+    alone.undo();
+    expect(alone.doc).not.toHaveProperty("sources");
+  });
+
+  it("shows the same to a reader who comes at any moment, and gives them no source of a deleted citation", () => {
+    let n = 5;
+    const random = (most: number): number => (n = (n * 48271) % 2147483647) % most;
+    for (let round = 0; round < 120; round++) {
+      const writer = new Site(start());
+      writer.run(insertBibliographyCmd(), "q", 3);
+      writer.run(addSourcesCmd([source("A"), source("B"), source("B2", { title: "On B", author: [{ family: "B", given: "Ann" }], volume: "9" })]));
+      let reader = withoutLeftovers(writer.doc);
+      for (let i = 0; i < 14; i++) {
+        const tags = Object.keys(writer.doc.sources ?? {});
+        const [tag, other] = [tags[random(tags.length)]!, tags[random(tags.length)]!];
+        const placed = [...citationCounts(writer.doc).keys()].length ? paragraphsOf(writer.doc).flatMap((p) => p.runs.flatMap((r) => r.style.fieldId ?? [])) : [];
+        const field = placed[random(placed.length || 1)];
+        const now = tag && writer.doc.sources![tag]!;
+        const steps: (() => Op[])[] = [
+          () => writer.run(insertCitationCmd(cites("new"), [source(`N${round}x${i}`)])),
+          () => (tag ? writer.run(insertCitationCmd(cites(tag)), random(2) ? "p" : "q", random(3)) : []),
+          () => (field ? writer.run(removeCitationCmd(field)) : []),
+          () => (field ? writer.run(removeCitationCmd(field)) : []),
+          () => (field && tag ? writer.run(editCitationCmd(field, cites(tag))) : []),
+          () => (tag && tag !== other ? writer.run(mergeSourcesCmd([[tag, other]], [writer.doc.sources![tag]!])) : []),
+          () => (now ? writer.run(editSourceCmd(tag, { ...now, publisher: `P${i}` }, now)) : []),
+          () => (tag ? writer.run(removeSourcesCmd([tag])) : []),
+          () => writer.undo(),
+        ];
+        reader = applyOps(reader, steps[random(steps.length)]!());
+        expect(new Site(reader).shown).toBe(writer.shown);
+        const fresh = withoutLeftovers(writer.doc);
+        expect(new Site(fresh).shown).toBe(writer.shown);
+        const cited = citationCounts(writer.doc);
+        expect(Object.values(fresh.sources ?? {}).filter((s) => s.withCitation && !cited.has(s.tag))).toEqual([]);
+        // What somebody added is never held back.
+        for (const s of Object.values(writer.doc.sources ?? {})) if (!s.withCitation) expect(fresh.sources).toHaveProperty([s.tag]);
+        if (random(3) === 0) reader = fresh;
+      }
+    }
   });
 });
 
@@ -303,6 +464,13 @@ describe("copying citations", () => {
     expect(b.shown).toEqual(["y[1]x[2]y[1]"]);
     expect(Object.keys(b.state.doc.sources!)).toEqual(["A", "B"]);
     expect(citationCounts(b.state.doc).get("B")).toBe(2);
+  });
+
+  it("brings along what a Word file says besides", () => {
+    const more = ["<b:Medium>CD</b:Medium>"];
+    const b = new Bench([para("p", "x")], [], "ieee", { sources: { A: source("A", { carried: more }) } }).at("p", 1).run(insertCitationCmd(cites("A")));
+    const other = new Bench([para("q", "")], [], "apa", { sources: {} }).run(insertPasted(copy(b, 0, 4).pasted));
+    expect(other.state.doc.sources!["A"]).toEqual({ ...source("A"), carried: more, withCitation: true });
   });
 
   it("copies a list of sources as text for others, and as a list for this editor", () => {

@@ -123,8 +123,13 @@ public link that is often too much. Two claims leave it out:
   editor was given. Edits still arrive live, so what is removed while somebody has the
   document open, they have seen. The editor hides the version history, the activity and
   "Compare with an earlier version". Notes, fields and content controls of removed text are
-  left out of the document as well. So are sources that only removed citations cite, unless
-  the bibliography lists all sources.
+  left out of the document as well. So is a source that came with a citation once no text
+  cites it, unless the bibliography lists all sources. Sources that somebody added under
+  "Sources", imported or brought in with a file are always there, cited or not. Three things
+  show such a left-out source after all: correcting, merging or deleting it, which arrives
+  live like any edit; bringing back an earlier version, which keeps every source; and a
+  writer without the history who cites it by its tag or lists all sources, since everybody
+  has to see the same list.
 - **`comments: false`** leaves comments out of the document, its exports and what arrives
   live. Suggestions stay, including the text they would delete, since the document can't be
   read without them. To keep those back too, give out an export instead.

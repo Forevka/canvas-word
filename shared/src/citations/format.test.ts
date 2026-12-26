@@ -381,3 +381,19 @@ describe("the list", () => {
     expect(text.some((s) => s.link)).toBe(false);
   });
 });
+
+describe("authors of whom a list names only the first", () => {
+  it.each<[CitationStyleId, string, string]>([
+    ["apa", "(Smith et al., 2020)", "Smith, A., et al. (2020)"],
+    ["mla", "(Smith et al.)", "Smith, Ann, et al. "],
+    ["chicago", "(Smith et al. 2020)", "Smith, Ann, et al. 2020."],
+    ["harvard", "(Smith *et al.*, 2020)", "Smith, A., et al. (2020)"],
+    ["ieee", "[1]", "A. Smith et al., "],
+    ["vancouver", "(1)", "Smith A, et al. "],
+    ["dstu", "[1]", "Sleep / A. Smith et al."],
+  ])("are and others in %s", (style, cited, listed) => {
+    const s = source("article", { author: "Smith, Ann; =others", title: "Sleep", year: "2020", containerTitle: "J" });
+    expect(cite(style, { x: s }, "x")).toBe(cited);
+    expect(entry(style, s).startsWith(listed)).toBe(true);
+  });
+});

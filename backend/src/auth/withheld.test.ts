@@ -127,7 +127,7 @@ describe("`history: false`", () => {
     expect(JSON.stringify(await get({}))).toContain("SECRET offer");
   });
 
-  it("leaves out sources that only deleted citations cite, unless they are listed", async () => {
+  it("leaves out sources that came with a citation since deleted, unless they are listed", async () => {
     const { call, token, store } = await setup();
     const cite = (id: string, tag: string) => ({ id, name: "CITATION", kind: "builtin", instruction: ` CITATION ${tag} `, spec: { type: "CITATION", items: [{ tag }] } });
     const source = (tag: string) => ({ tag, type: "book", title: `${tag} title`, author: [{ family: tag }], year: "2020" });
@@ -135,7 +135,7 @@ describe("`history: false`", () => {
       section: { pageWidthPx: 816, pageHeightPx: 1056, marginPx: { top: 96, right: 96, bottom: 96, left: 96 } },
       blocks: [para("p", [["(K)", { fieldId: "f1" }], ["(S)", { fieldId: "f2" }]]), { kind: "custom", id: "list", revision: 0, customType: "wordcanvas:bibliography", data: {} }],
       fields: { f1: cite("f1", "Kept"), f2: cite("f2", "SECRET") },
-      sources: { Kept: source("Kept"), SECRET: source("SECRET"), Collected: source("Collected") },
+      sources: { Kept: source("Kept"), SECRET: { ...source("SECRET"), withCitation: true }, Collected: source("Collected") },
     } as unknown as Document));
     await store.appendChange(docId, change([{ type: "deleteRange", blockId: "p", start: 3, end: 6 }]));
     const without = token({ doc: docId, history: false });
@@ -152,19 +152,41 @@ describe("`history: false`", () => {
     expect(await read("/document", token({ doc: docId }))).toContain("SECRET title");
 
     // Nobody loses what was collected and is not cited yet: not here, nor in a copy or a restored version.
-    const left = [["Kept", "Collected"], ["f1"]];
+    // Whoever may see the history loses nothing at all.
+    const [left, all] = [[["Kept", "Collected"], ["f1"]], [["Kept", "SECRET", "Collected"], ["f1"]]];
     const has = ({ sources, fields }: Document) => [Object.keys(sources!), Object.keys(fields!)];
     expect(has((JSON.parse(await read("/document", without)) as { doc: Document }).doc)).toEqual(left);
-    const copied = await call("POST", `/../${docId}/copy`, token({ doc: "*", role: "write" }), {});
-    expect(copied.status).toBe(201);
-    expect(has((await loadDocument(store, ((await copied.json()) as { docId: string }).docId))!.doc)).toEqual(left);
+    for (const [claims, expected] of [[{}, all], [{ history: false }, left]] as const) {
+      const copied = await call("POST", `/../${docId}/copy`, token({ doc: "*", role: "write", ...claims }), {});
+      expect(copied.status).toBe(201);
+      expect(has((await loadDocument(store, ((await copied.json()) as { docId: string }).docId))!.doc)).toEqual(expected);
+    }
     expect((await call("POST", `/../${docId}/versions/1/restore`, token({ doc: docId, role: "write" }))).status).toBe(200);
-    expect(has((await loadDocument(store, docId))!.doc)).toEqual(left);
-    await store.appendChange(docId, { ...change([{ type: "setSource", tag: "SECRET", source: source("SECRET") }, { type: "setField", id: "f2", def: cite("f2", "SECRET") }] as never), baseVersion: 2 });
+    expect(has((await loadDocument(store, docId))!.doc)).toEqual(all);
     expect(await read("/document", without)).not.toContain("SECRET");
 
-    await store.appendChange(docId, { ...change([{ type: "setCustomBlockData", blockId: "list", data: { all: true } }]), baseVersion: 3 });
+    await store.appendChange(docId, { ...change([{ type: "setCustomBlockData", blockId: "list", data: { all: true } }]), baseVersion: 2 });
     for (const path of ["/document", "/text", "/export.docx"]) expect(await read(path, without), path).toContain("SECRET title");
+  });
+
+  it("sends everybody a source that somebody without the history lists or cites", async () => {
+    const source = { tag: "SECRET", type: "book", title: "SECRET title", withCitation: true };
+    const cite = { id: "g", name: "CITATION", kind: "builtin", instruction: " CITATION SECRET ", spec: { type: "CITATION", items: [{ tag: "SECRET" }] } };
+    for (const op of [{ type: "setCustomBlockData", blockId: "list", data: { all: true } }, { type: "setField", id: "g", def: cite }] as unknown as Op[]) {
+      const { call, token, store } = await setup();
+      const { docId } = await store.createDocument(serializeDocument({
+        section: { pageWidthPx: 816, pageHeightPx: 1056, marginPx: { top: 96, right: 96, bottom: 96, left: 96 } },
+        blocks: [para("p", [["(?)", { fieldId: "g" }]]), { kind: "custom", id: "list", revision: 0, customType: "wordcanvas:bibliography", data: {} }], sources: { SECRET: source },
+      } as unknown as Document));
+      const open = async (): Promise<{ doc: Document; cursor: string; version: number }> => (await call("GET", `/../${docId}/document`, token({ doc: docId, history: false }))).json() as never;
+      const vi = await open();
+      expect(vi.doc).not.toHaveProperty("sources");
+      expect((await call("POST", `/../${docId}/changes`, token({ doc: docId, role: "write", history: false }), { ...change([op]), baseVersion: 0 })).status).toBe(200);
+      const { changes } = (await (await call("GET", `/../${docId}/changes?since=0&cursor=${vi.cursor}`, token({ doc: docId, history: false }))).json()) as { changes: Change[] };
+      const now = (await open()).doc;
+      expect(now.sources).toEqual({ SECRET: source });
+      expect(applyOps(vi.doc, changes.flatMap((c) => c.ops))).toEqual(now);
+    }
   });
 
   it("brings a note along with the text that somebody else's undo brings back", async () => {

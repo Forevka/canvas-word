@@ -19,6 +19,7 @@ import {
   itemsOf,
   makeTag,
   newBibliography,
+  paragraphsOf,
   plainText,
   resolveStyle,
   sharedTag,
@@ -100,8 +101,9 @@ export function outsideCitations(doc: Document, sel: DocSelection, from: DocPosi
 /** Ops that put sources into the document, each under a tag of its own, and what their tags
  *  became. One that is there already is not added again. In a document that is `shared`,
  *  "Smith2020" can be the tag of another one that somebody adds at this moment, or that the
- *  server keeps back since no text cites it (withoutLeftovers). */
-export function addSourceOps(doc: Document, sources: readonly Source[], shared = false): { ops: Op[]; tags: Map<string, string>; added: number } {
+ *  server keeps back since no text cites it (withoutLeftovers). `withCitation`: they come with
+ *  one, not for themselves. */
+export function addSourceOps(doc: Document, sources: readonly Source[], shared = false, withCitation = false): { ops: Op[]; tags: Map<string, string>; added: number } {
   const ops: Op[] = [];
   const tags = new Map<string, string>();
   const known = new Map(sourcesOf(doc));
@@ -109,11 +111,18 @@ export function addSourceOps(doc: Document, sources: readonly Source[], shared =
   for (const s of known.values()) works.add(s, s);
   let added = 0;
   for (const s of sources) {
-    const same = works.find(s);
+    const same = works.take(s);
     const tag = same?.tag ?? makeTag(s, known, shared ? sharedTag(s) : s.tag);
     tags.set(s.tag, tag);
-    if (same) continue;
-    const source = { ...s, tag };
+    if (same) {
+      const { withCitation: only, ...source } = known.get(tag)!;
+      if (only && !withCitation) {
+        known.set(tag, source);
+        ops.push({ type: "setSource", tag, source });
+      }
+      continue;
+    }
+    const source = { ...s, tag, ...(withCitation ? { withCitation } : {}) };
     known.set(tag, source);
     works.add(source, source);
     ops.push({ type: "setSource", tag, source });
@@ -144,12 +153,23 @@ function retagOps(doc: Document, tags: ReadonlyMap<string, string>): Op[] {
   });
 }
 
-/** Changes a source. Its tag can change too, and its citations follow. */
-export function editSourceCmd(tag: string, source: Source): Command {
+/** Changes a source: what differs in `edited` from `opened`, since somebody else can have
+ *  corrected the rest meanwhile. Its tag can change too, and its citations follow. */
+export function editSourceCmd(tag: string, edited: Source, opened?: Source): Command {
   return (state) => {
     const others = new Map(sourcesOf(state.doc));
+    const now = opened && others.get(tag);
+    const source = now ? { ...now } : edited;
+    if (now) {
+      for (const k of new Set([...Object.keys(opened), ...Object.keys(edited)]) as Set<keyof Source>) {
+        if (JSON.stringify(opened[k]) === JSON.stringify(edited[k])) continue;
+        if (edited[k] === undefined) delete source[k];
+        else Object.assign(source, { [k]: edited[k] });
+      }
+    }
     others.delete(tag);
     const next = { ...source, tag: source.tag === tag ? tag : makeTag(source, others, source.tag) };
+    if (next.tag !== tag) next.formerTags = [...(source.formerTags ?? []), tag];
     const ops: Op[] = next.tag === tag ? [] : [{ type: "setSource", tag, source: null }];
     ops.push({ type: "setSource", tag: next.tag, source: next });
     if (next.tag !== tag) ops.push(...retagOps(state.doc, new Map([[tag, next.tag]])));
@@ -169,20 +189,22 @@ export function removeSourcesCmd(tags: readonly string[]): Command {
 /** Writes into the text what citations say now, where that is all that will be left of them. */
 function freezeOps(doc: Document, gone: readonly string[]): Op[] {
   const derived = deriveCitations(doc);
-  return Object.values(doc.fields ?? {}).flatMap((def): Op[] => {
+  const changes = Object.values(doc.fields ?? {}).flatMap((def) => {
     if (def.spec?.type !== "CITATION" || itemsOf(def.spec).some((it) => sourcesOf(doc).has(it.tag) && !gone.includes(it.tag))) return [];
     const says = derived.citation(def.id);
     if (!says) return [];
-    return findFieldRanges(doc, def.id).flatMap((r): Op[] => {
+    return findFieldRanges(doc, def.id).flatMap((r) => {
       const block = blockById(doc, r.blockId)!;
       const style = styleAtRuns(block.runs, r.start + 1)!;
       if (textOfRuns(block.runs).slice(r.start, r.end) === plainText(says)) return [];
-      return [
-        { type: "deleteRange", blockId: r.blockId, start: r.start, end: r.end },
-        { type: "insertRuns", at: { blockId: r.blockId, offset: r.start }, runs: [{ text: plainText(says), style }] },
-      ];
+      return [{ ...r, runs: [{ text: plainText(says), style }] }];
     });
   });
+  // From the last to the first, or one would move those after it.
+  return changes.sort((a, b) => b.start - a.start).flatMap(({ blockId, start, end, runs }): Op[] => [
+    { type: "deleteRange", blockId, start, end },
+    { type: "insertRuns", at: { blockId, offset: start }, runs },
+  ]);
 }
 
 /** Makes one source of several; every citation of the others follows. */
@@ -192,7 +214,8 @@ export function mergeSourcesCmd(groups: readonly (readonly string[])[], merged: 
     const ops: Op[] = [];
     groups.forEach((group, i) => {
       const keep = group[0]!;
-      ops.push({ type: "setSource", tag: keep, source: { ...merged[i]!, tag: keep } });
+      const were = [...new Set(group.flatMap((t) => [t, ...(sourcesOf(state.doc).get(t)?.formerTags ?? [])]))].filter((t) => t !== keep);
+      ops.push({ type: "setSource", tag: keep, source: { ...merged[i]!, tag: keep, formerTags: were } });
       for (const tag of group.slice(1)) {
         tags.set(tag, keep);
         ops.push({ type: "setSource", tag, source: null });
@@ -203,6 +226,15 @@ export function mergeSourcesCmd(groups: readonly (readonly string[])[], merged: 
   };
 }
 
+/** Ops that undo something, without taking away a source that somebody cites by now. */
+export function keepingCited(doc: Document, ops: Op[]): Op[] {
+  if (!ops.some((op) => op.type === "setSource" && !op.source)) return ops;
+  const fields = { ...doc.fields };
+  for (const op of ops) if (op.type === "setField") Object.assign(fields, { [op.id]: op.def });
+  const cited = new Set(Object.values(fields).flatMap((def) => (def?.spec?.type === "CITATION" ? itemsOf(def.spec).map((it) => it.tag) : [])));
+  return ops.filter((op) => op.type !== "setSource" || op.source || !cited.has(op.tag));
+}
+
 /** How often each source is cited. */
 export function citationCounts(doc: Document): Map<string, number> {
   const counts = new Map<string, number>();
@@ -211,6 +243,29 @@ export function citationCounts(doc: Document): Map<string, number> {
   }
   return counts;
 }
+
+/** Tags that are cited and that no source has: it was deleted, or the file came without it.
+ *  With how often each is cited, and the source it was merged into, if it was. */
+export function missingSources(doc: Document): { tag: string; count: number; became?: Source }[] {
+  const now = new Map([...sourcesOf(doc).values()].flatMap((s) => (s.formerTags ?? []).map((t) => [t, s])));
+  return [...citationCounts(doc)].filter(([tag]) => !sourcesOf(doc).has(tag)).map(([tag, count]) => {
+    const became = now.get(tag);
+    return { tag, count, ...(became ? { became } : {}) };
+  });
+}
+
+/** Where such citations are in the text. */
+export function citationsWithoutSource(doc: Document): CitationAt[] {
+  const isLost = (items: readonly CitationItem[]): boolean => items.some((it) => !sourcesOf(doc).has(it.tag));
+  if (!Object.values(doc.fields ?? {}).some((def) => def.spec?.type === "CITATION" && isLost(itemsOf(def.spec)))) return [];
+  return paragraphsOf(doc).flatMap((p) => citationsIn(doc, p).filter((c) => isLost(c.items)));
+}
+
+/** Citations of `tag` cite another source from now on. */
+export const citeInsteadCmd = (tag: string, other: string): Command => (state) => {
+  const ops = retagOps(state.doc, new Map([[tag, other]]));
+  return ops.length ? tr(ops, state.selection, "command") : null;
+};
 
 // ---------------------------------------------------------------------------
 // Citations
@@ -235,7 +290,7 @@ export function insertCitationCmd(items: readonly CitationItem[], sources: reado
     const at = orderedRange(state, state.selection)[1];
     const block = blockById(state.doc, at.blockId);
     if (!block) return null;
-    const add = addSourceOps(state.doc, sources, state.shared);
+    const add = addSourceOps(state.doc, sources, state.shared, true);
     const cited = items.map((it) => ({ ...it, tag: add.tags.get(it.tag) ?? it.tag }));
     const { fieldId: _, footnoteRef, endnoteRef, link: __, ...style } = styleAtRuns(block.runs, at.offset) ?? bodyStyle(state.doc);
     if (footnoteRef !== undefined || endnoteRef !== undefined) delete style.verticalAlign;
@@ -256,7 +311,7 @@ export function editCitationCmd(fieldId: string, items: readonly CitationItem[],
     const def = state.doc.fields?.[fieldId];
     if (def?.spec?.type !== "CITATION") return null;
     if (items.length === 0) return removeCitationCmd(fieldId)(state);
-    const add = addSourceOps(state.doc, sources, state.shared);
+    const add = addSourceOps(state.doc, sources, state.shared, true);
     const cited = items.map((it) => ({ ...it, tag: add.tags.get(it.tag) ?? it.tag }));
     return tr([...add.ops, { type: "setField", id: fieldId, def: citationDef(fieldId, cited, def.spec.lcid) }], state.selection, "command");
   };

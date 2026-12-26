@@ -16,7 +16,8 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
   what is cited. Both follow by themselves when text, sources or the style change, also with several people writing.
   Copied into another document, citations bring their sources along. Seven styles: APA 7, MLA 9, Chicago
   (author-date), Harvard, IEEE, Vancouver and ДСТУ 8302:2015. "Sources" adds, edits, merges and deletes them, and
-  imports BibTeX, RIS and CSL-JSON. In a .docx they are Word's own sources, citations and bibliography, both ways.
+  imports BibTeX, RIS and CSL-JSON. A citation whose source is gone is underlined in red, and "Sources" lets you
+  choose another for it. In a .docx they are Word's own sources, citations and bibliography, both ways.
 - **The chapter's name in headers and footers**: double-click one, right-click, Insert Field ▸ Chapter name. Each page shows its own, or
   its number, as Word's STYLEREF does, on screen, in print and in the PDF. `chapterField()` in the builder,
   `ChapterField()` in .NET. Where a name takes two lines, all pages of the section leave room for them.
