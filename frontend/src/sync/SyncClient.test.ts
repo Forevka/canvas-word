@@ -1,6 +1,6 @@
 // The connection state machine, against a scripted socket and a fake clock. Whether
 // collaborators converge is tested with real ones: backend/integration.
-import { emptyReview, PROTOCOL_VERSION, WS_CLOSE, type Change, type CommentThread, type Document, type Op, type Paragraph, type ReviewLayer, type ReviewOp } from "@cw/shared";
+import { applyEdit, emptyReview, mappersOn, mapReviewAnchorsAll, PROTOCOL_VERSION, WS_CLOSE, type Change, type CommentThread, type Document, type Op, type Paragraph, type ReviewLayer, type ReviewOp } from "@cw/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { onlineBadge } from "./onlineBadge";
 import { SyncClient, type ConnectionStatus, type SyncClientOptions, type SyncEditor } from "./SyncClient";
@@ -341,6 +341,23 @@ describe("being refused", () => {
 });
 
 describe("comments", () => {
+  it("on text that is deleted here know their words, for when it comes back", async () => {
+    const got: ReviewOp[] = [];
+    let shown = doc();
+    start({}, { getDocument: () => shown, applyRemote: (next) => (shown = next), applyRemoteReviewOp: (op) => got.push(op) });
+    const ws = await admit();
+    const cut: Op = { type: "deleteRange", blockId: "p", start: 0, end: 5 };
+    const { doc: without, inverse } = applyEdit(shown, cut);
+    client.localEdit([cut]);
+    shown = without;
+    const at = (offset: number) => ({ blockId: "p", offset });
+    ws.deliver({ type: "review", review: { id: "r", dependsOnSeq: 0, op: { type: "addThread", t: { id: "t", status: "open", anchor: { start: at(1), end: at(3) }, comments: [] } } } });
+    const [op] = got as [Extract<ReviewOp, { type: "addThread" }>];
+    expect(op.t.anchor).toEqual({ start: at(0), end: at(0) });
+    const layer = { ...emptyReview("d"), threads: [op.t] };
+    expect(mapReviewAnchorsAll(layer, mappersOn(without, [inverse]).mappers).threads[0]).toEqual({ ...op.t, anchor: { start: at(1), end: at(3) }, lost: undefined });
+  });
+
   const thread = { type: "removeThread", id: "t" } as const;
   const sentId = (ws: FakeWS): string => (ws.of("review").at(-1)!.review as { id: string }).id;
 

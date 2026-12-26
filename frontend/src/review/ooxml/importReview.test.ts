@@ -141,7 +141,8 @@ describe("tracked changes from Word", () => {
     for (const tracked of [true, false]) {
       const { doc } = runImport(docx(body), undefined, { tracked, collectMediaBytes: true });
       // It is in the paragraph that remains.
-      expect(doc.bookmarks).toEqual({ _cwrev_99: { start: { blockId: doc.blocks[0]!.id, offset: 1 }, end: { blockId: doc.blocks[0]!.id, offset: 7 } } });
+      expect(Object.keys(doc.bookmarks!)).toEqual(["_cwrev_99"]);
+      expect(doc.bookmarks!._cwrev_99).toMatchObject({ start: { blockId: doc.blocks[0]!.id, offset: 1 }, end: { blockId: doc.blocks[0]!.id, offset: 7 } });
     }
   });
 

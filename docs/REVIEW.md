@@ -124,6 +124,7 @@ export interface Comment {
 export interface CommentThread {
   id: string;
   anchor: ReviewAnchor;       // highlighted span; start===end ⇒ point comment
+  lost?: LostPlaces;          // where its ends were in text that is gone (§5.1)
   status: "open" | "resolved";
   comments: Comment[];        // ordered; comments[0] is the root
 }
@@ -201,6 +202,23 @@ remote OT edits. After rebasing, run the **GC pass** (`review/rebase.ts`): drop
 zero-length deletion suggestions (their text got removed by a real edit), and
 relocate comment anchors whose block was removed to the neighbor position
 `mapPosition` returned (bookmarks collapse this way on `removeBlock`, ops.ts:543).
+
+**A comment returns to its words with the text.** A position alone doesn't know them any more: when its
+text is deleted, both ends come together, and with its paragraph it goes to the neighbour. So a
+`MapPosition` also says which op it is of and what reverses that (`edit`), and `mapPlace`
+(`review/places.ts`) notes in `lost` where an end was: in which paragraph, how far into it or into
+what was deleted, and checksums of up to eight characters around, no text. The note is used up when
+the same text is put back: by an `insertRuns` with `back`, which only undoing a deletion makes, or by
+any op that brings the paragraph. If somebody changed the text on one side of the place meanwhile, the
+other side is enough. It doesn't matter who undoes or refuses the deletion, or what was
+typed meanwhile. Everybody goes through the same log, so clients, the stored layer and those who
+come later get the same. Bookmarks do the same, with `lost` in their range.
+
+- An op that was on its way while others deleted its text on the server before the last checkpoint is
+  moved without the text around being known; then the length of what was deleted has to be the same.
+- When two people delete overlapping text at the same moment and only one undoes it, a comment
+  can be on a part of the words that came back.
+- An older editor shows such a comment at a point until it loads the document again.
 
 **Text typed right behind a suggestion, or within it, is no part of it.** Moved like a bookmark, a
 suggestion would take it in: delete "30 days", type "60 days" behind it, and accepting the deletion
