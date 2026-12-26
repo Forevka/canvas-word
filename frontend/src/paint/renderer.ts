@@ -271,6 +271,8 @@ export interface PagePoint {
  *  comment highlight, margin change-bar). x/y/width/height are page-local. */
 export interface ReviewDecoBox extends Rect {
   color: string;
+  /** The end of a paragraph without text, shown as "¶". */
+  end?: boolean;
 }
 
 /** A comment marker drawn in the right margin; threadId drives hit-testing. */
@@ -1013,7 +1015,12 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     for (const r of reviewDecos.inserts) {
       if (r.pageIndex !== page.index) continue;
       ctx.fillStyle = r.color;
-      ctx.fillRect(r.x, r.y + r.height - 2, r.width, 1.6); // underline at the baseline
+      const width = r.end ? r.height * 0.45 : r.width;
+      if (r.end) {
+        ctx.font = `${Math.round(r.height * 0.7)}px sans-serif`;
+        ctx.fillText("¶", r.x + 1, r.y + r.height * 0.78);
+      }
+      ctx.fillRect(r.x, r.y + r.height - 2, width, 1.6); // underline at the baseline
     }
     for (const r of reviewDecos.deletes) {
       if (r.pageIndex !== page.index) continue;

@@ -49,18 +49,28 @@ interface Shown {
 
 const cellsOf = (rows: readonly TableRow[]): TableCell[] => rows.flatMap((r) => r.cells);
 
+/** The cells of the row that a suggestion has taken out, as they were. */
+function takenBy({ structural }: Suggestion): readonly TableCell[] {
+  const { op, inverse } = structural!;
+  if (inverse.type === "insertTableRow") return inverse.row.cells;
+  return (op.type === "setTableStructure" && inverse.type === "setTableStructure" && op.change?.row && inverse.rows[op.change.row.index]?.cells) || [];
+}
+
 /** The rows of a table with those that are deleted, or none if one can't tell them apart. */
 function rowsWith(before: TableBlock, now: TableBlock, which: readonly Suggestion[]): ShownRow[] {
   const here = new Set(cellsOf(now.rows).map((c) => c.id));
   const were = new Set(cellsOf(before.rows).map((c) => c.id));
   if (here.has(undefined as never) || here.size !== cellsOf(now.rows).length || [...here].some((id) => !were.has(id))) return [];
-  const by = (id: string): Suggestion => which.find(({ structural: x }) =>
-    x!.inverse.type === "insertTableRow" ? x!.inverse.row.cells.some((c) => c.id === id)
-      : x!.inverse.type === "setTableStructure" && x!.op.type === "setTableStructure" && cellsOf(x!.inverse.rows).some((c) => c.id === id) && !cellsOf(x!.op.rows).some((c) => c.id === id)) ?? which[0]!;
+  const took = which.map((s) => ({ s, ids: new Set(takenBy(s).map((c) => c.id)) }));
+  // A cell over several rows can go later than the row that it begins in.
+  const by = (gone: readonly string[]): Suggestion => {
+    const count = (ids: ReadonlySet<string>): number => gone.filter((id) => ids.has(id)).length;
+    return took.reduce((a, b) => (count(b.ids) > count(a.ids) ? b : a)).s;
+  };
   const rows = before.rows.map((row): ShownRow => {
-    const gone = row.cells.find((c) => !here.has(c.id));
-    if (!gone) return { row };
-    const s = by(gone.id);
+    const gone = row.cells.map((c) => c.id).filter((id) => !here.has(id));
+    if (gone.length === 0) return { row };
+    const s = by(gone);
     const cells = row.cells.map((c) => (here.has(c.id) ? c : { ...c, blocks: c.blocks.map((b) => onlyToSee(b, `~${s.id}~`)) }));
     return { s, row: { ...row, cells } };
   });

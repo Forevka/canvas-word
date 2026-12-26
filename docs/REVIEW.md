@@ -358,7 +358,8 @@ paint.setReviewDecorations(decorate(review, tree, scope()));
 - **insertion** → colored underline on covered fragments (author color);
 - **deletion** → colored strikethrough on covered fragments;
 - **comment** → highlight band under the span + a margin gutter pin;
-- **change bar** → a vertical rule in the margin for any line a suggestion touches.
+- **change bar** → a vertical rule in the margin for any line a suggestion touches;
+- **new table row** → a bar beside that row, its text underlined, and an underlined "¶" in its empty cells.
 
 These are **paint-only** and metric-neutral (underline/strike/highlight don't
 change line breaking), so a suggestion triggers repaint, not relayout — like

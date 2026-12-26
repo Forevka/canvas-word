@@ -3,10 +3,10 @@ import "../layout/test-canvas-setup";
 
 import { describe, expect, it } from "vitest";
 import {
-  acceptSuggestion, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, rejectSuggestion, textOfRuns,
+  acceptSuggestion, colorForId, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, rejectSuggestion, textOfRuns,
   type Block, type Document, type Paragraph, type ParaStyle, type TableBlock,
 } from "@cw/shared";
-import { deleteBackward, deleteTableRowCmd, insertText } from "../editor/commands";
+import { deleteBackward, deleteTableRowCmd, insertTableRowCmd, insertText } from "../editor/commands";
 import { createLayoutEngine } from "../layout/engine";
 import { caretRect, hitTest, hitTestCell, hitTestRowBoundary, positionOnAdjacentLine, selectionRects, struckAt } from "../layout/geometry";
 import type { LayoutTree, PlacedBlock } from "../layout/layoutTree";
@@ -193,6 +193,64 @@ describe("what suggestions have deleted", () => {
       s.settle(s.review.suggestions.find((x) => x.structural)!.id, acceptSuggestion);
       expect(cells(s.tree)).toEqual(["a2", "b2", "c2", "a3", "b3!", "c3"]);
       expect(s.tree.pages[0]!.struck).toBeUndefined();
+    });
+
+    it("are each in the colour of who deleted them, one after the other", () => {
+      const s = new Shown(three());
+      s.select(["b1", 0]).run(deleteTableRowCmd());
+      s.by = { id: "v", firstName: "Bea", lastName: "Roe" };
+      s.select(["b2", 0]).run(deleteTableRowCmd());
+      const { tree } = s;
+      expect(cells(tree)).toEqual(["-a1", "-b1", "-c1", "-a2", "-b2", "-c2", "a3", "b3", "c3"]);
+      expect(tree.pages[0]!.struck!.map((b) => b.struck!.color)).toEqual(["u", "v"].map(colorForId));
+      expect(numbers(tree)).toEqual(numbers(s.engine.layout(s.doc)));
+    });
+
+    it("are of the right suggestion where a cell goes with the last of its rows", () => {
+      const s = new Shown(docOf([p("a", "over"), grid("t", [[["a1"], ["b1"], ["c1"]], [["a2", 2], ["b2"], ["c2"]], [["b3"], ["c3"]]]), p("b", "under")]));
+      s.select(["b2", 0]).run(deleteTableRowCmd());
+      s.by = { id: "v", firstName: "Bea", lastName: "Roe" };
+      s.select(["b3", 0]).run(deleteTableRowCmd());
+      const { tree } = s;
+      expect(cells(tree)).toEqual(["a1", "b1", "c1", "-a2", "-b2", "-c2", "-b3", "-c3"]);
+      expect(tree.pages[0]!.struck!.map((b) => b.struck!.color)).toEqual(["u", "v"].map(colorForId));
+    });
+
+    it("stay a header that is on every page, and a row that is on two", () => {
+      const long = "word ".repeat(1500);
+      const t = grid("t", [[["a1"], ["b1"], ["c1"]], [["a2"], ["b2"], ["c2"]], [["a3"], ["b3"], ["c3"]]]);
+      t.rows[0]!.props = { repeatHeader: true };
+      (t.rows[1]!.cells[1]!.blocks[0] as Paragraph).runs[0]!.text = long;
+      const struck = (id: string): [LayoutTree, string[]] => {
+        const s = new Shown(docOf([p("a", "over"), t, p("b", "under")]));
+        const before = s.engine.layout(s.doc).pages.length;
+        s.select([id, 0]).run(deleteTableRowCmd());
+        const { tree } = s;
+        expect(tree.pages).toHaveLength(before);
+        expect(before).toBeGreaterThan(2);
+        return [tree, tree.pages.map((page) => (page.struck ?? []).map((b) => b.table!.rows[0]!.cells[0]!.originRow).join())];
+      };
+      const [, header] = struck("b1");
+      expect(header.slice(0, 3)).toEqual(["0", "0", "0"]);
+      const [tree, row] = struck("b2");
+      expect(row.slice(0, 3)).toEqual(["1", "1", "1"]);
+      expect(tree.pages[1]!.blocks.map((b) => b.table!.rows.map((r) => r.cells[0]!.originRow))).toEqual([[0]]);
+    });
+
+    it("are marked where they are new, and what is in them", () => {
+      const s = new Shown(three());
+      s.select(["b1", 0]).run(insertTableRowCmd("below"));
+      const row = (s.doc.blocks[1] as TableBlock).rows[1]!;
+      const deco = () => decorate(s.review, s.tree);
+      const placed = () => s.tree.pages[0]!.blocks[1]!.table!.rows[1]!;
+      expect(deco().changeBars.map((b) => [b.y, b.height])).toEqual([[placed().y, placed().height]]);
+      expect(deco().inserts.map((b) => b.end)).toEqual([true, true, true]);
+      s.by = { id: "v", firstName: "Bea", lastName: "Roe" };
+      s.select([row.cells[0]!.blocks[0]!.id, 0]).run(insertText("new"));
+      expect(deco().inserts.map((b) => [b.end ?? false, b.color])).toEqual([[false, colorForId("u")], [true, colorForId("u")], [true, colorForId("u")], [false, colorForId("v")]]);
+      s.select(["b1", 0]).run(deleteTableRowCmd());
+      expect(cells(s.tree).slice(0, 5)).toEqual(["-a1", "-b1", "-c1", "new", ""]);
+      expect(deco().changeBars).toHaveLength(3);
     });
 
     it("are shown with cells over several rows, over pages, in any order", () => {
