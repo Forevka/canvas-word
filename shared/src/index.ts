@@ -45,3 +45,4 @@ export * from "./transform";
 export * from "./review";
 export * from "./shareOps";
 export * from "./compare";
+export * from "./mailMerge";

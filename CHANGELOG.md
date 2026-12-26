@@ -12,10 +12,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   paragraphs and formatting. Review ▸ Compare takes a Word file or an earlier version, the version history has
   "Compare with now", and hosts have `compareWith()`. The result is a view of its own, and can be saved as a Word file in
   which every difference is a tracked change.
+- **Mail merge fields**: `MERGEFIELD` fields of a Word file, also within conditions, headers and notes, are shown as
+  «Name» on a light background and written back as fields. `mergeField()` in the builder and `MergeField()` in .NET.
 
 ### Fixed
 - Word couldn't open a .docx with a footnote or endnote that was added in the editor or by the builder.
-- Headers and footers of a section in the middle of a document were missing in a saved .docx.
+- In a saved .docx, a section in the middle of a document had no headers and footers, and the page size and margins of
+  an empty Word document unless it had its own.
+- A line break within a paragraph (Shift+Enter) made a .docx that Word couldn't open.
 - A saved .docx with suggestions in a heading could have a table of contents that pointed nowhere.
 
 ### Changed

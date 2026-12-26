@@ -964,7 +964,9 @@ export type FieldSpec =
   /** A cross-reference to a bookmark: REF shows the bookmarked text, PAGEREF its
    *  page number. `bookmark` is the target name (also a `#`-anchor link target). */
   | { type: "REF"; bookmark: string }
-  | { type: "PAGEREF"; bookmark: string };
+  | { type: "PAGEREF"; bookmark: string }
+  /** What a letter says to each recipient: the column `name` of the list of recipients. */
+  | { type: "MERGEFIELD"; name: string };
 
 /** A generic OOXML field tracked in the model: its verbatim instruction plus a
  *  classification. CUSTOM (host-resolvable) fields and the BUILT-IN fields the

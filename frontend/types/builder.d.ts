@@ -292,6 +292,8 @@ export declare class ParagraphBuilder<P extends StoryBuilder> {
   customField(instruction: string, resultText: string): this;
   /** A conditional (IF) field — branch text by comparing two operands. */
   ifField(operandA: string, op: "=" | "<>" | "<" | "<=" | ">" | ">=", operandB: string, ifTrue: string, ifFalse: string): this;
+  /** What a letter says to each recipient: the column `name` of the list of recipients. */
+  mergeField(name: string): this;
   /** A cross-reference to a bookmark (REF, or PAGEREF when `pageRef`). */
   crossReference(bookmarkName: string, opts?: { kind?: "ref" | "pageRef" }): this;
   // ---- bookmarks + notes ----

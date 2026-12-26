@@ -4,7 +4,7 @@
 // the FieldSpec into ops (insertFieldCmd / editFieldCmd). Pure presentation.
 
 import type { CharStyle, FieldSpec, IfOp, PageNumFmt, Run } from "@cw/shared";
-import { evaluateIf, formatFieldDate } from "@cw/shared";
+import { evaluateIf, formatFieldDate, mergeFieldLabel } from "@cw/shared";
 import { createDialogShell } from "./dialogShell";
 import type { SurfaceManager } from "./surfaceManager";
 
@@ -240,6 +240,8 @@ export function showFieldConstructor(opts: FieldConstructorOptions): FieldConstr
         return [{ text: spec.bookmark || "(no bookmark)", style: { ...opts.baseStyle } }];
       case "PAGEREF":
         return [{ text: spec.bookmark ? "1" : "(no bookmark)", style: { ...opts.baseStyle } }];
+      case "MERGEFIELD":
+        return [{ text: mergeFieldLabel(spec.name), style: { ...opts.baseStyle } }];
       default: {
         const runs = evaluateIf(spec);
         return runs.length ? runs : [{ text: "(empty)", style: { ...opts.baseStyle } }];

@@ -378,6 +378,10 @@ public sealed class ParagraphBuilder
         return this;
     }
 
+    /// <summary>A mail merge field: what a letter says to each recipient, from the column
+    /// <paramref name="name"/> of the list of recipients.</summary>
+    public ParagraphBuilder MergeField(string name) { _js.InvokeMethod("mergeField", name); return this; }
+
     /// <summary>A cross-reference to a bookmark as a REF/PAGEREF field.</summary>
     /// <param name="pageRef">true → PAGEREF (the target's page number); false → REF (its text).</param>
     public ParagraphBuilder CrossReference(string bookmarkName, bool pageRef = false)

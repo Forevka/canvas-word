@@ -287,9 +287,11 @@ Recognized as first-class field objects:
 ├─ DATE / TIME ......................... ✅
 ├─ IF .................................. ✅
 ├─ TOC ................................. ✅ (instruction + PAGEREF/HYPERLINK anchors → TOC entries)
+├─ MERGEFIELD .......................... ✅ (shown as «Name»; also within IF, filled in by the Mailings tab)
+├─ SECTIONPAGES ........................ ✅ ({sectionpages} token in headers/footers)
 ├─ REF / PAGEREF (cross-reference) ..... ✅ (bookmark cross-refs — REF text, PAGEREF page; `_Toc…` anchors stay TOC entries)
 └─ HYPERLINK \l ........................ ✅ (anchor extraction; the "#name" in-document link the hyperlink UI writes)
-Other instructions (AUTHOR, FILENAME, SEQ, STYLEREF, MERGEFIELD, …):
+Other instructions (AUTHOR, FILENAME, SEQ, STYLEREF, …):
    → generic "custom field" IF the host registers it (isCustomFieldInstruction),
      ELSE the cached result is imported as static text.  ⚠️ not individually modeled
 ```

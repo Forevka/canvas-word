@@ -1182,7 +1182,7 @@ export function editFieldCmd(fieldId: string, spec: FieldSpec, resolvers?: Cross
 export function updateFieldCmd(fieldId: string, resolvers?: CrossRefResolvers): Command {
   return (state) => {
     const def = state.doc.fields?.[fieldId];
-    if (!def?.spec || def.spec.type === "PAGE" || def.spec.type === "NUMPAGES") return null;
+    if (!def?.spec || def.spec.type === "PAGE" || def.spec.type === "NUMPAGES" || def.spec.type === "MERGEFIELD") return null;
     return editFieldCmd(fieldId, def.spec, resolvers)(state);
   };
 }

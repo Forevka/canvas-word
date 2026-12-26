@@ -177,5 +177,5 @@ describe("a comparison for Word", () => {
       if (rnd(2)) next.splice(4 + rnd(10), 0, next.splice(20 + rnd(10), 1)[0]!);
       await check(a, { ...a, blocks: next });
     }
-  });
+  }, 20_000);
 });

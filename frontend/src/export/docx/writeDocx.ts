@@ -3,7 +3,7 @@
 // caller (blob: URLs resolve only on the main thread).
 
 import { strToU8, zipSync, type Zippable } from "fflate";
-import type { Block, Document } from "@cw/shared";
+import { isMergeField, type Block, type Document } from "@cw/shared";
 import type { ExportResult, ImageBytes } from "../types";
 import { WarningSink } from "../warnings";
 import { buildDocumentXml, type AddBandPart, type ExportBookmarkMark, type PartCtx } from "./documentXml";
@@ -116,6 +116,9 @@ export function writeDocx(
     parts: carriedParts,
   };
 
+  // Of the fields in a header or footer, page numbers are written by their tokens.
+  const mergeFields = doc.fields && Object.fromEntries(Object.entries(doc.fields).filter(([, def]) => isMergeField(def)));
+
   // Header/footer part factory — each band part gets its own rels + media.
   let bandCounter = 0;
   const addBand: AddBandPart = (blocks: Block[], kind: "header" | "footer"): string => {
@@ -134,6 +137,7 @@ export function writeDocx(
       seenParaIds, // same set — paraIds are unique across body + bands
       seenDrawingIds, // same set — drawing ids are unique across body + bands
       parts: carriedParts,
+      ...(mergeFields ? { fields: mergeFields } : {}),
       fieldTokens: true, // {page}/{pages} -> live PAGE/NUMPAGES fields in bands
     };
     parts[`word/${file}`] = headerFooterXml(blocks, kind, bandCtx);

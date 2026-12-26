@@ -7,7 +7,7 @@
 
 import { carry, CARRY, carrySection, xmlOf } from "./carry";
 import type { CharStyle, FieldDef, FieldSpec, ShapePath, ShapePathSegment } from "@cw/shared";
-import { isCustomFieldInstruction, parseFieldInstruction, parseFieldSpec } from "@cw/shared";
+import { isCustomFieldInstruction, mergeFieldLabel, NESTED_MERGE_FIELD, parseFieldInstruction, parseFieldSpec } from "@cw/shared";
 import { ImportError, WarningSink } from "./types";
 import type {
   BandRefs,
@@ -92,7 +92,8 @@ interface FieldTrack {
   registry: Record<string, FieldDef>;
 }
 
-const newFieldTrack = (): FieldTrack => ({ depth: 0, topInstr: "", openId: null, markBlock: null, next: { n: 0 }, registry: {} });
+/** `registry`: the fields of the document so far, when a further part is read. */
+const newFieldTrack = (registry: Record<string, FieldDef> = {}): FieldTrack => ({ depth: 0, topInstr: "", openId: null, markBlock: null, next: { n: Object.keys(registry).length }, registry });
 
 /** Open a custom field if the just-completed top-level instruction is a non-built-in
  *  one (idempotent — only the first call per field, e.g. at `separate`, opens it). */
@@ -150,13 +151,14 @@ export function parseHeaderFooterXml(
   partName: string,
   warnings: WarningSink,
   sdts: Record<string, IRSdtProps> = {},
+  fields: Record<string, FieldDef> = {},
 ): IRBlock[] {
   const nodes = parseXml(xmlText, partName);
   const root = rootEl(nodes, "w:hdr") ?? rootEl(nodes, "w:ftr");
   if (!root) {
     throw new ImportError("MALFORMED_XML", `${partName} has no w:hdr/w:ftr root.`);
   }
-  const ctx: ParseCtx = { warnings, namespaces: namespacesOf(root), fieldTokens: true, sdts, nextSdt: { n: Object.keys(sdts).length }, blockSdtStack: [], inlineSdtStack: [], pendingBookmarks: [], currentBookmarks: null, pendingMarkers: [], currentMarkers: null, trackFields: false, fieldTrack: newFieldTrack() };
+  const ctx: ParseCtx = { warnings, namespaces: namespacesOf(root), fieldTokens: true, sdts, nextSdt: { n: Object.keys(sdts).length }, blockSdtStack: [], inlineSdtStack: [], pendingBookmarks: [], currentBookmarks: null, pendingMarkers: [], currentMarkers: null, trackFields: false, fieldTrack: newFieldTrack(fields) };
   const blocks: IRBlock[] = [];
   walkBlocks(children(root), blocks, ctx);
   return blocks;
@@ -325,6 +327,8 @@ function parseParagraph(p: XmlNode, ctx: ParseCtx): IRParagraph {
 interface FieldState {
   depth: number;
   instr: string;
+  /** The instruction of the outermost field is complete. */
+  separated?: boolean;
   /** True between "separate" and "end" when the field became a token — the
    *  cached result runs must not ALSO be emitted. */
   suppressResult: boolean;
@@ -359,6 +363,7 @@ function pageTokenFor(spec: FieldSpec): string {
 /** " PAGE \\* MERGEFORMAT " → "{page}". Layout substitutes per page. */
 function fieldToken(instr: string): string | undefined {
   if (/\bNUMPAGES\b/.test(instr)) return "{pages}"; // before PAGE — substring!
+  if (/\bSECTIONPAGES\b/.test(instr)) return "{sectionpages}";
   if (/\bPAGE\b/.test(instr)) return "{page}";
   return undefined;
 }
@@ -422,7 +427,9 @@ function walkInlines(nodes: XmlNode[], out: IRInline[], ctx: ParseCtx, field: Fi
         if (token) {
           out.push({ kind: "run", text: token, props: firstRunProps(node) });
         } else {
-          walkInlines(children(node), out, ctx, field); // cached result runs
+          const id = field.depth === 0 ? mergeField(instr, ctx) : undefined;
+          walkInlines(children(node), out, ctx, id ? { ...field, resultFieldId: id } : field); // cached result runs
+          if (id) showMergeField(id, out, firstRunProps(node), ctx);
         }
         break;
       }
@@ -606,6 +613,26 @@ function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState)
   }
 }
 
+/** Registers a field that is different for each recipient of a letter. It is one wherever it
+ *  stands, also in a header, a note or a text box. */
+function mergeField(instruction: string, ctx: ParseCtx): string | undefined {
+  const parsed = parseFieldInstruction(instruction);
+  const composed = parsed.name === "ADDRESSBLOCK" || parsed.name === "GREETINGLINE";
+  if (!composed && parsed.name !== "MERGEFIELD" && (parsed.name !== "IF" || instruction.search(NESTED_MERGE_FIELD) < 0)) return undefined;
+  const spec = parseFieldSpec(parsed, FIELD_SPEC_STYLE);
+  if (!composed && !spec) return undefined;
+  const id = `field${ctx.fieldTrack.next.n++}`;
+  ctx.fieldTrack.registry[id] = { id, instruction, name: parsed.name, kind: "builtin", ...(spec ? { spec } : {}) };
+  return id;
+}
+
+/** A merge field that shows nothing yet shows its name. */
+function showMergeField(id: string, out: IRInline[], props: IRRunProps, ctx: ParseCtx): void {
+  const { spec } = ctx.fieldTrack.registry[id]!;
+  if (spec?.type !== "MERGEFIELD" || out.some((x) => x.kind === "run" && x.fieldId === id)) return;
+  out.push({ kind: "run", text: mergeFieldLabel(spec.name), props, fieldId: id });
+}
+
 function handleFldChar(
   node: XmlNode,
   runProps: IRRunProps,
@@ -617,8 +644,10 @@ function handleFldChar(
   switch (attr(node, "w:fldCharType")) {
     case "begin":
       field.depth++;
+      if (field.depth > 1 && !field.separated) field.instr += "{";
       if (field.depth === 1) {
         field.instr = "";
+        field.separated = false;
         field.suppressResult = false;
         field.pagerefAnchor = undefined;
         field.resultFieldId = undefined;
@@ -635,7 +664,15 @@ function handleFldChar(
       // Custom field's instruction is complete by `separate` — open it now so its
       // result blocks (which follow) get tagged with the field id.
       if (ctx.trackFields && ft.depth === 1) decideCustomField(ctx);
-      if (field.depth !== 1) break;
+      if (field.depth !== 1) {
+        // What a field in the instruction of another one said isn't text of the document.
+        if (!field.separated) field.suppressResult = true;
+        break;
+      }
+      field.separated = true;
+      field.suppressResult = false;
+      field.resultFieldId = mergeField(field.instr, ctx);
+      if (field.resultFieldId) break;
       // Built-in inline field → a field object (body only; bands keep the token
       // path below for back-compat). PAGE/NUMPAGES emit a tagged {page}/{pages}
       // token; DATE/TIME/IF keep their cached result runs, tagged via resultFieldId.
@@ -680,7 +717,13 @@ function handleFldChar(
         ft.depth--;
       }
       if (field.depth > 0) field.depth--;
+      if (field.depth > 0 && !field.separated) {
+        field.instr += "}";
+        field.suppressResult = false;
+      }
       if (field.depth === 0) {
+        const merge = field.separated ? field.resultFieldId : mergeField(field.instr, ctx);
+        if (merge) showMergeField(merge, out, runProps, ctx);
         // Field without a "separate" (no cached result): emit the token now.
         if (!field.suppressResult) {
           const token = ctx.fieldTokens ? fieldToken(field.instr) : undefined;
@@ -1745,6 +1788,7 @@ export function parseFootnotesXml(
   partName: string,
   warnings: WarningSink,
   sdts: Record<string, IRSdtProps> = {},
+  fields: Record<string, FieldDef> = {},
 ): Map<string, IRBlock[]> {
   const out = new Map<string, IRBlock[]>();
   const root = rootEl(parseXml(xmlText, partName), "w:footnotes");
@@ -1762,7 +1806,7 @@ export function parseFootnotesXml(
     pendingMarkers: [],
     currentMarkers: null,
     trackFields: false,
-    fieldTrack: newFieldTrack(),
+    fieldTrack: newFieldTrack(fields),
   };
   for (const note of els(root, "w:footnote")) {
     const fnId = attr(note, "w:id");
@@ -1789,6 +1833,7 @@ export function parseEndnotesXml(
   partName: string,
   warnings: WarningSink,
   sdts: Record<string, IRSdtProps> = {},
+  fields: Record<string, FieldDef> = {},
 ): Map<string, IRBlock[]> {
   const out = new Map<string, IRBlock[]>();
   const root = rootEl(parseXml(xmlText, partName), "w:endnotes");
@@ -1806,7 +1851,7 @@ export function parseEndnotesXml(
     pendingMarkers: [],
     currentMarkers: null,
     trackFields: false,
-    fieldTrack: newFieldTrack(),
+    fieldTrack: newFieldTrack(fields),
   };
   for (const note of els(root, "w:endnote")) {
     const enId = attr(note, "w:id");

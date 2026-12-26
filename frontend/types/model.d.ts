@@ -461,7 +461,9 @@ export type FieldSpec =
   | { type: "IF"; operandA: string; op: IfOp; operandB: string; trueRuns: Run[]; falseRuns: Run[] }
   /** A cross-reference to a bookmark: REF shows the bookmarked text, PAGEREF its page. */
   | { type: "REF"; bookmark: string }
-  | { type: "PAGEREF"; bookmark: string };
+  | { type: "PAGEREF"; bookmark: string }
+  /** What a letter says to each recipient: the column `name` of the list of recipients. */
+  | { type: "MERGEFIELD"; name: string };
 
 /** A generic OOXML field tracked in the model (custom host-resolved + built-in).
  *  Its result is the blocks/runs carrying its `id` as `fieldId`. */

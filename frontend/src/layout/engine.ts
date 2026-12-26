@@ -11,7 +11,7 @@ import {
 } from "@chenglou/pretext/rich-inline";
 import type { Block, CharStyle, CustomBlock, Document, EquationBlock, ImageBlock, LineNumbering, Paragraph, ParaStyle, Run, SectionBreakType, SectionProps, ShapeBlock, TableBlock, TableCell, TabStop } from "@cw/shared";
 import { getBlockType } from "../blockRegistry";
-import { effectiveFractions, isHiddenParagraph, resolveSections } from "@cw/shared";
+import { effectiveFractions, isHiddenParagraph, isMergeField, resolveSections } from "@cw/shared";
 // Section resolution moved to the shared model core; re-export so existing
 // importers of these from "./engine" (and the layout tests) keep working.
 export { effectiveSection, resolveSections } from "@cw/shared";
@@ -226,13 +226,14 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
     pageCount: number,
     bandCache: PrepareCache,
     rawMode: boolean,
+    sectionPages: number,
   ): { placed: PlacedBlock[]; height: number } => {
-    if (hasVolatileToken(blocks)) return layoutBand(blocks, width, originX, pageNum, pageCount, bandCache, rawMode);
-    const key = `${idOfBandArray(blocks)}|${width}|${originX}|${pageNum}|${pageCount}|${rawMode ? 1 : 0}`;
+    if (hasVolatileToken(blocks)) return layoutBand(blocks, width, originX, pageNum, pageCount, bandCache, rawMode, sectionPages);
+    const key = `${idOfBandArray(blocks)}|${width}|${originX}|${pageNum}|${pageCount}|${sectionPages}|${rawMode ? 1 : 0}`;
     touchedBands?.add(key);
     const hit = bandLayoutCache.get(key);
     if (hit) return hit;
-    const res = layoutBand(blocks, width, originX, pageNum, pageCount, bandCache, rawMode);
+    const res = layoutBand(blocks, width, originX, pageNum, pageCount, bandCache, rawMode, sectionPages);
     bandLayoutCache.set(key, res);
     return res;
   };
@@ -1028,6 +1029,7 @@ function layoutDocument(
     pageCount: number,
     bandCache: PrepareCache,
     rawMode: boolean,
+    sectionPages: number,
   ) => { placed: PlacedBlock[]; height: number } = layoutBand,
 ): LayoutTree {
   // Tall bands PUSH the content box (Word): a header taller than its margin
@@ -2558,6 +2560,8 @@ function layoutDocument(
 
   if (pageSections.some((s) => BAND_KEYS.some((k) => s[k]))) {
     const bandCache = new PrepareCache();
+    const sectionPages = new Map<SectionProps, number>();
+    for (const s of pageSections) sectionPages.set(s, (sectionPages.get(s) ?? 0) + 1);
     for (const pg of pages) {
       const ps = pageSections[pg.index]!;
       const cw = ps.pageWidthPx - ps.marginPx.left - ps.marginPx.right;
@@ -2568,7 +2572,7 @@ function layoutDocument(
       const header = pickBand(ps, "header", firstOfSection, even);
       if (header) {
         const raw = rawBand === "header";
-        const band = layoutBandCached(header.blocks, cw, cx, pageNum, pages.length, bandCache, raw);
+        const band = layoutBandCached(header.blocks, cw, cx, pageNum, pages.length, bandCache, raw, sectionPages.get(ps)!);
         const y0 = headerBandTop(ps, band.height);
         pg.header = band.placed.map((b) => shiftPlaced(b, y0));
         pg.headerSource = header.source;
@@ -2576,7 +2580,7 @@ function layoutDocument(
       const footer = pickBand(ps, "footer", firstOfSection, even);
       if (footer) {
         const raw = rawBand === "footer";
-        const band = layoutBandCached(footer.blocks, cw, cx, pageNum, pages.length, bandCache, raw);
+        const band = layoutBandCached(footer.blocks, cw, cx, pageNum, pages.length, bandCache, raw, sectionPages.get(ps)!);
         const y0 = footerBandTop(ps, band.height);
         pg.footer = band.placed.map((b) => shiftPlaced(b, y0));
         pg.footerSource = footer.source;
@@ -2584,8 +2588,10 @@ function layoutDocument(
     }
   }
 
+  const mergeFields = Object.values(doc.fields ?? {}).filter(isMergeField).map((def) => def.id);
   return {
     pages,
+    ...(mergeFields.length > 0 ? { mergeFields: new Set(mergeFields) } : {}),
     pageWidthPx: doc.section.pageWidthPx,
     pageHeightPx: doc.section.pageHeightPx,
     marginPx: doc.section.marginPx,
@@ -2606,10 +2612,11 @@ function formatPageNumber(n: number, fmt: string | undefined): string {
   }
 }
 
-function substituteTokens(s: string, page: number, pages: number): string {
+function substituteTokens(s: string, page: number, pages: number, sectionPages = pages): string {
   return s
     .replace(/\{page(?::(roman|Roman|alpha|Alpha))?\}/g, (_, fmt: string | undefined) => formatPageNumber(page, fmt))
     .replace(/\{pages\}/g, String(pages))
+    .replace(/\{sectionpages\}/g, String(sectionPages))
     .replace(/\{date\}/g, () => new Date().toLocaleDateString())
     .replace(/\{time\}/g, () => new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
 }
@@ -2629,13 +2636,13 @@ function blockTexts(blocks: Block[]): string[] {
   return out;
 }
 
-function substituteBlock(b: Block, page: number, pages: number): Block {
+function substituteBlock(b: Block, page: number, pages: number, sectionPages: number): Block {
   const subPara = (p: Paragraph): Paragraph => {
     if (!p.runs.some((r) => r.text.includes("{"))) return p;
     return {
       ...p,
-      id: `${p.id}@p${page}`, // per-page identity keeps the band prepare-cache honest
-      runs: p.runs.map((r) => ({ ...r, text: substituteTokens(r.text, page, pages) })),
+      id: `${p.id}@p${page}/${sectionPages}`, // per-page identity keeps the band prepare-cache honest
+      runs: p.runs.map((r) => ({ ...r, text: substituteTokens(r.text, page, pages, sectionPages) })),
     };
   };
   if (b.kind === "paragraph") return subPara(b);
@@ -2661,12 +2668,13 @@ function layoutBand(
   pageCount: number,
   bandCache: PrepareCache,
   rawMode: boolean,
+  sectionPages = pageCount,
 ): { placed: PlacedBlock[]; height: number } {
   const getBandLines = (p: Paragraph, w: number): LineBox[] => paragraphLines(p, w, bandCache);
   const placed: PlacedBlock[] = [];
   let y = 0;
   for (const original of blocks) {
-    const b = rawMode ? original : substituteBlock(original, pageNum, pageCount);
+    const b = rawMode ? original : substituteBlock(original, pageNum, pageCount, sectionPages);
     if (b.kind === "paragraph") {
       y += b.style.spaceBeforePx;
       const lines = getBandLines(b, width);

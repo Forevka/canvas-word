@@ -10,6 +10,7 @@ import {
 import type { ListDefinition } from "../model/lists";
 import { foldRegistries, reconcileSource } from "../model/merge";
 import { gridColumnCount, normalizeRuns, sliceRuns } from "../model/ops";
+import { effectiveSection } from "../model/sections";
 import { align, bagOf, columnsOf, describeBlock, describeRow, sharedWords, textOfBlocks, textOfRow, type Alignable } from "./align";
 import type { Pair } from "./sequence";
 import { sameProps, styleChange } from "./styles";
@@ -161,7 +162,9 @@ class Comparer {
     }
     this.close();
     this.where = where;
-    if (!sameProps(a, b, [...BAND_CONTAINERS, "carried"])) this.other("pageSetup", at ?? "");
+    // What a section doesn't say, it has from the document's.
+    const full = at === undefined ? [a, b] : [effectiveSection(this.before.section, a), effectiveSection(this.b.sourceSection, b)];
+    if (!sameProps(full[0]!, full[1]!, [...BAND_CONTAINERS, "carried"])) this.other("pageSetup", at ?? "");
     return out;
   }
 

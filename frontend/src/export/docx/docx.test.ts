@@ -684,7 +684,7 @@ describe("DOCX export — round trip", () => {
       kind: "paragraph", id: text, revision: 0, runs: [{ text, style: { ...DEFAULT_CHAR_STYLE } }],
       style: { ...DEFAULT_PARA_STYLE, ...(props ? { sectionBreak: { type: "nextPage" as const, props } } : {}) },
     });
-    const section = { pageWidthPx: 816, pageHeightPx: 1056, marginPx: { top: 96, right: 96, bottom: 96, left: 96 }, header: [line("last")] };
+    const section = { pageWidthPx: 794, pageHeightPx: 1123, marginPx: { top: 96, right: 96, bottom: 96, left: 96 }, header: [line("last")] };
     const { bytes } = writeDocx({ section, blocks: [line("a", { header: [line("first")], footer: [line("foot")] }), line("b", {}), line("c")] });
     const parts = unzipSync(bytes);
     const rels = strFromU8(parts["word/_rels/document.xml.rels"]!);
@@ -693,6 +693,7 @@ describe("DOCX export — round trip", () => {
       return `${kind}: ${strFromU8(parts[`word/${target}`]!).replace(/<[^>]+>/g, "").trim()}`;
     }));
     expect(bands).toEqual([["header: first", "footer: foot"], ["header: last", "footer: "], ["header: last", "footer: "]]);
+    expect(strFromU8(parts["word/document.xml"]!).match(/<w:pgSz w:w="11910" w:h="16845"\/><w:pgMar w:top="1440"/g)).toHaveLength(3);
   });
 
   it("produces an archive the importer reads without error", () => {

@@ -160,7 +160,7 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
 
 // ---- 3. from bookmarks to Word's markup -----------------------------------------------------
 
-const RUN_TEXT: Record<string, (n: XmlEl) => number> = { "w:t": (n) => n.children.join("").length, "w:tab": () => 1, "w:sym": () => 1, "w:footnoteReference": () => 1, "w:endnoteReference": () => 1 };
+const RUN_TEXT: Record<string, (n: XmlEl) => number> = { "w:t": (n) => n.children.join("").length, "w:tab": () => 1, "w:br": () => 1, "w:sym": () => 1, "w:footnoteReference": () => 1, "w:endnoteReference": () => 1 };
 const lengthOfRun = (r: XmlEl): number => elsOf(r).reduce((n, c) => n + (RUN_TEXT[c.tagName]?.(c) ?? 0), 0);
 
 function rewrite(bytes: Uint8Array, before: Uint8Array | undefined, marks: Mark[], prefix: string, warn: Warn): Uint8Array {

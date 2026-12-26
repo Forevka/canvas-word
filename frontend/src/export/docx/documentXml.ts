@@ -27,7 +27,7 @@ import type {
   TableCell,
   TableCondOverrides,
 } from "@cw/shared";
-import { inRange, parseTocInstruction } from "@cw/shared";
+import { effectiveSection, inRange, NESTED_MERGE_FIELD, parseTocInstruction } from "@cw/shared";
 import { pxToEighthPoints, pxToEmu, pxToHalfPoints, pxToTwips } from "../units";
 import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
 import { borderEdgeXml, hexColor as hex } from "./mappings";
@@ -59,6 +59,8 @@ export interface PartCtx {
   bookmarksByBlock: Map<string, ExportBookmarkMark[]>;
   /** Model note id ("fn2") -> w:id. Set for the body. */
   noteIds?: ReadonlyMap<string, number>;
+  /** The document's section, which the others have what they don't say from. Set for the body. */
+  section?: SectionProps;
   /** The references to a section's headers and footers. Set for the body. */
   bandRefs?: (s: SectionProps | SectionPatch) => string[];
   /** model list id -> Word-valid integer numId (shared with numbering.xml). */
@@ -100,12 +102,12 @@ export interface PartCtx {
 /** w:t / w:tab content for a run's text. */
 function runContent(text: string): string {
   if (text.length === 0) return "";
-  const parts = text.split("\t");
   let out = "";
-  parts.forEach((piece, i) => {
-    if (i > 0) out += el("w:tab");
-    if (piece.length > 0) out += textEl(piece);
-  });
+  for (const piece of text.split(/([\t\v])/)) {
+    if (piece === "\t") out += el("w:tab");
+    else if (piece === "\v") out += el("w:br"); // Shift+Enter
+    else if (piece.length > 0) out += textEl(piece);
+  }
   return out;
 }
 
@@ -113,12 +115,13 @@ function runContent(text: string): string {
 // {pages}). On export they become live PAGE/NUMPAGES fields — the inverse of the
 // importer's fieldToken (documentParser.ts) — so a re-rendered footer shows the real
 // page number instead of literal "{page}" text.
-const PAGE_TOKEN_RE = /\{(page(?::(?:roman|Roman|alpha|Alpha))?|pages)\}/g;
-const PAGE_TOKEN_TEST = /\{(?:page(?::(?:roman|Roman|alpha|Alpha))?|pages)\}/;
+const PAGE_TOKEN_RE = /\{(page(?::(?:roman|Roman|alpha|Alpha))?|pages|sectionpages)\}/g;
+const PAGE_TOKEN_TEST = /\{(?:page(?::(?:roman|Roman|alpha|Alpha))?|pages|sectionpages)\}/;
 
 /** OOXML field instruction for a page-number token. */
 function fieldInstr(token: string): string {
   if (token === "pages") return " NUMPAGES \\* MERGEFORMAT ";
+  if (token === "sectionpages") return " SECTIONPAGES \\* MERGEFORMAT ";
   const fmt = token.includes(":") ? token.slice(token.indexOf(":") + 1) : undefined;
   const sw =
     fmt === "roman" ? " \\* roman"
@@ -237,7 +240,7 @@ function fieldRunsXml(runs: Run[], ctx: PartCtx): string {
       while (j < runs.length && runs[j]!.style.fieldId === fid) seg.push(runs[j++]!);
       const isToken = def.spec?.type === "PAGE" || def.spec?.type === "NUMPAGES";
       const result = seg.map((r) => el("w:r", undefined, rPrXml(r.style) + (isToken ? "" : runContent(r.text)))).join("");
-      out += fldRun("begin") + instrRun(def.instruction) + fldRun("separate") + result + fldRun("end");
+      out += fldRun("begin") + instrXml(def.instruction) + fldRun("separate") + result + fldRun("end");
       i = j;
     } else {
       out += singleRun(runs[i]!, ctx);
@@ -342,7 +345,11 @@ function pPrXml(style: ParaStyle, ctx: PartCtx, markRun?: CharStyle): string {
   c.push(...carriedXml(style.carried, "pPr"));
 
   // A mid-document section break rides the paragraph that ENDS the section.
-  if (style.sectionBreak) c.push(sectPrXml(style.sectionBreak.props, ctx, false, style.sectionBreak.type));
+  // In the file it has to say all of its layout: Word doesn't take it from another section.
+  if (style.sectionBreak) {
+    const { type, props } = style.sectionBreak;
+    c.push(sectPrXml(ctx.section ? { ...effectiveSection(ctx.section, props), ...(props.carried ? { carried: props.carried } : {}) } : props, ctx, false, type));
+  }
 
   // Word enforces CT_PPr's xsd:sequence — the pushes above are in a convenient
   // (grouped) order; sort to the schema order before emitting (issue #180).
@@ -819,6 +826,9 @@ const fldRun = (type: "begin" | "separate" | "end"): string =>
   el("w:r", undefined, el("w:fldChar", { "w:fldCharType": type }));
 const instrRun = (instr: string): string =>
   el("w:r", undefined, el("w:instrText", { "xml:space": "preserve" }, escapeText(instr)));
+/** An instruction with merge fields in it, which are fields of their own. */
+const instrXml = (instr: string): string =>
+  instr.split(NESTED_MERGE_FIELD).map((part, i) => (i % 2 ? fldRun("begin") + instrRun(` ${part} `) + fldRun("end") : part && instrRun(part))).join("");
 
 /** A `PAGEREF <anchor> \h` field whose cached result is `numText` (the page). */
 function pagerefFieldXml(anchor: string, numText: string, rPr: string): string {
@@ -1384,6 +1394,7 @@ export function buildDocumentXml(
   ctx: PartCtx,
   addBand: AddBandPart,
 ): string {
+  ctx.section = section;
   ctx.bandRefs = bandRefsOf(section, addBand);
   const body = emitBlocks(blocks, 0, ctx) + sectPrXml(section, ctx, true, section.breakType ?? "nextPage");
   // w:background is document-global (one element, first child of w:document);
