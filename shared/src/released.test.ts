@@ -6,7 +6,7 @@ import type { BookmarkRange, Document, Paragraph } from "./model/document";
 import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "./model/defaults";
 import { applyOp, type Op } from "./model/ops";
 import { applyOps } from "./replay";
-import { resolveReferences } from "./references";
+import { MISSING_REFERENCE, resolveReferences } from "./references";
 import { textOfRuns } from "./model/text";
 import { MIN_PROTOCOL_VERSION, PROTOCOL_VERSION } from "./protocol";
 
@@ -81,12 +81,13 @@ describe("a version that has been released", () => {
     }
   });
 
+  const setup: Op[] = [
+    { type: "setField", id: "f", def: { id: "f", name: "REF", kind: "builtin", instruction: " REF _Ref1 \\h ", spec: { type: "REF", bookmark: "_Ref1" } } },
+    { type: "setBookmark", name: "_Ref1", range: { start: { blockId: "a", offset: 0 }, end: { blockId: "a", offset: 12 }, whole: true } },
+  ];
+  const reads = (doc: Document): string => textOfRuns((resolveReferences(doc).doc.blocks.find((b) => b.id === "b") as Paragraph).runs);
+
   it("keeps cross-references whole when it stores the document", () => {
-    const setup: Op[] = [
-      { type: "setField", id: "f", def: { id: "f", name: "REF", kind: "builtin", instruction: " REF _Ref1 \\h ", spec: { type: "REF", bookmark: "_Ref1" } } },
-      { type: "setBookmark", name: "_Ref1", range: { start: { blockId: "a", offset: 0 }, end: { blockId: "a", offset: 12 }, whole: true } },
-    ];
-    const reads = (doc: Document): string => textOfRuns((resolveReferences(doc).doc.blocks.find((b) => b.id === "b") as Paragraph).runs);
     for (const edits of [
       [], [{ type: "insertText", at: { blockId: "b", offset: 0 }, text: "x" }], [{ type: "insertText", at: { blockId: "a", offset: 5 }, text: "xyz" }],
       [{ type: "deleteRange", blockId: "a", start: 2, end: 5 }], [{ type: "insertText", at: { blockId: "a", offset: 12 }, text: " to it" }],
@@ -100,5 +101,20 @@ describe("a version that has been released", () => {
     // One that this version has moved first. Moving its start, the older one forgets that it is whole.
     const moved = applyOps(document(), [...setup, { type: "insertText", at: { blockId: "a", offset: 5 }, text: "xyz" }]);
     expect(reads(released(moved, [{ type: "insertText", at: { blockId: "a", offset: 0 }, text: "-" }]))).toBe("Introxyzduction");
+  });
+
+  it("moves them with the text, as any bookmark, once it has forgotten that they are whole", () => {
+    const insert = (offset: number, text: string): Op => ({ type: "insertText", at: { blockId: "a", offset }, text });
+    const remove = (start: number, end: number): Op => ({ type: "deleteRange", blockId: "a", start, end });
+    for (const [ops, text] of [
+      [[insert(0, "An "), insert(15, " to it")], "Introduction to it"], [[insert(0, "An "), remove(8, 15)], "Intro"],
+      [[insert(0, "An "), remove(0, 5)], "troduction"], [[insert(0, "An "), insert(8, "-")], "Intro-duction"],
+      // A paragraph without text has nothing to refer to.
+      [[remove(0, 12)], MISSING_REFERENCE],
+    ] as [Op[], string][]) {
+      expect(reads(released(document(), [...setup, ...ops])), JSON.stringify(ops)).toBe(text);
+    }
+    // For this version it is all of the paragraph, also when that was empty for a while.
+    expect(reads(applyOps(document(), [...setup, remove(0, 12), insert(0, "Preface")]))).toBe("Preface");
   });
 });

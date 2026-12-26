@@ -175,6 +175,17 @@ describe("cross-references", () => {
     expect(read(back).find((t) => t.startsWith("See"))).toContain("Figure 2: Bridge");
   });
 
+  it("lead to all of their paragraph as it is now, whatever end is stored", async () => {
+    let doc = document(para("h", "Methods", "Heading1"), para("z", "See "));
+    doc = run(doc, insertCrossReferenceCmd(find(doc, "Methods"), "text"), "z", 4);
+    const [name, range] = Object.entries(doc.bookmarks!)[0]!;
+    for (const end of [range.end, range.start, { blockId: "h", offset: 3 }, { blockId: "z", offset: 2 }, { blockId: "gone", offset: 9 }]) {
+      const { bytes, part } = await exported({ ...doc, bookmarks: { [name]: { ...range, end } } });
+      expect(part("document"), JSON.stringify(end)).toMatch(new RegExp(`w:name="${name}"/>(<w:r>(?:(?!</?w:p>).)*)Methods</w:t></w:r><w:bookmarkEnd`));
+      expect(read(runImport(bytes).doc)).toEqual(["Methods", "See Methods"]);
+    }
+  });
+
   it("show the same after an older version has written their instruction", async () => {
     let doc = run(document(para("h", "Methods", "Heading1"), para("z", "See ")), setHeadingNumberingCmd("decimal"));
     doc = run(doc, insertCrossReferenceCmd(find(doc, "Methods"), "number"), "z", 4);
