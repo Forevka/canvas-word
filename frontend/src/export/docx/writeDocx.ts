@@ -20,7 +20,6 @@ import { REL, RelManager, relsXml } from "./relationships";
 import { settingsXml } from "./settingsXml";
 import { partsWithSources } from "./sourcesXml";
 import { stylesXml } from "./stylesXml";
-import { APP_PATH, APP_XML, APPLICATION } from "../../import/docx/carry";
 import { OWN_PARTS, PartWriter } from "./carry";
 
 export function writeDocx(
@@ -241,14 +240,9 @@ export function writeDocx(
   const packageRels = new RelManager();
   packageRels.add(REL.officeDocument, "word/document.xml");
   for (const part of partsWithSources(doc)) {
-    const path = carriedParts.add(part.path === APP_PATH && part.text ? { ...part, text: part.text.replace(/(<(?:\w+:)?Application>)[^<]*/, `$1${APPLICATION}`) } : part);
+    const path = carriedParts.add(part);
     if (path) (path.startsWith("docProps/") ? packageRels : bodyRels).add(part.relType, `/${path}`);
     else warnings.warn("part-dropped", part.path);
-  }
-  if (!(APP_PATH in parts)) {
-    parts[APP_PATH] = APP_XML;
-    overrides.push([`/${APP_PATH}`, CT.app]);
-    packageRels.add(REL.app, APP_PATH);
   }
 
   // Body media + rels (after all rels are registered).

@@ -45,7 +45,6 @@ import type { ListDefinition, ListLevel, ListNumberFormat } from "@cw/shared";
 import type { TableCond, TableCondProps, TableStyle } from "@cw/shared";
 import { AUTO_PARA_SPACING_PX, HIGHLIGHT_HEX, normalizeRuns, textOfRuns } from "@cw/shared";
 import { cellBordersFromIR, paraBordersFromIR, resolveCellBorders, runBorderFromIR, tableBordersFromIR, type BorderSources, type CellPosition } from "./borders";
-import { APPLICATION } from "./carry";
 import type { MediaStore } from "./media";
 import type { NumberingData } from "./numbering";
 import type { ResolvedTableStyle, StyleResolver, StylesData } from "./styles";
@@ -70,11 +69,6 @@ import { emuToPx, halfPointsToPx, marginTwipsToPx, round2, round4, twipsToPx } f
 
 /** Word's w:header and w:footer when a section has none. */
 const DEFAULT_BAND_DISTANCE_PX = 48;
-/** So many sections alike in a row aren't somebody's chapters any more. One more than in the
- *  longest run of the real reports this was tried with: Word starts a page for each of those. */
-const LONG_RUN = 13;
-/** What wrote a file (docProps/app.xml), if somebody writes in it. */
-const EDITORS = new RegExp(`^(?:${APPLICATION}|Microsoft)`);
 
 const PAGE_BORDER_STYLES = new Set(["single", "double", "dashed", "dotted", "thick", "none"]);
 
@@ -213,12 +207,9 @@ export function createMapper(
   sdts: Record<string, IRSdtProps> = {},
   numbering: NumberingData = new Map(),
   tableStyle: (styleId: string) => ResolvedTableStyle = () => ({}),
-  /** The last section, and the paragraphs that end the others, each with whether pages would
-   *  show other headers or footers if it were one with the next. */
+  /** The last section, and the paragraphs that end the others. */
   lastSection: IRSection | null = null,
-  endsOfSections: ReadonlyMap<IRParaProps, boolean> = new Map(),
-  /** The program that wrote the file. */
-  application = "",
+  endsOfSections: readonly IRParaProps[] = [],
 ): Mapper {
   // Import-distinct id prefix: commands.ts mints `n…`, sampleDoc `b…`.
   let nextId = 0;
@@ -332,9 +323,8 @@ export function createMapper(
       ...(p.sectionBreak === "continuous" ? { breakType: p.sectionBreak } : p.sectionBreakType ? { breakType: p.sectionBreakType } : {}),
     });
   const last = mapSection(lastSection);
-  const ends = [...endsOfSections.keys()];
-  const sections = [...ends.map(sectionOf), last];
-  const indexOf = new Map(ends.map((p, i) => [p, i]));
+  const sections = [...endsOfSections.map(sectionOf), last];
+  const indexOf = new Map(endsOfSections.map((p, i) => [p, i]));
 
   /** A section other than the last. What it leaves out would be that of the last one here, and
    *  isn't in Word. */
@@ -345,19 +335,6 @@ export function createMapper(
     ...(last.headerDistancePx !== undefined && own.headerDistancePx === undefined ? { headerDistancePx: DEFAULT_BAND_DISTANCE_PX } : {}),
     ...(last.footerDistancePx !== undefined && own.footerDistancePx === undefined ? { footerDistancePx: DEFAULT_BAND_DISTANCE_PX } : {}),
   });
-
-  // Report generators end a section after every subsection, all of them alike, which may
-  // leave half of every page empty. Those flow, each with a new page only where a title follows. It
-  // is a guess, so it is made for long runs only, and not in files from an editor, where
-  // somebody may have wanted every one of them, or a mail merge wrote a letter into each.
-  const flowing = new Set<IRParaProps>();
-  if (!EDITORS.test(application)) {
-    const says = sections.map((s) => (s.breakType || s.pageNumberStart !== undefined ? undefined : JSON.stringify(s)));
-    for (let from = 0, to = 0; from < sections.length; from = to = to + 1) {
-      while (says[from] !== undefined && says[to + 1] === says[from] && !endsOfSections.get(ends[to]!)) to++;
-      if (to - from + 1 >= LONG_RUN) for (const p of ends.slice(from, to)) flowing.add(p);
-    }
-  }
 
   const lastParagraphOf = (mapped: Block[]): Paragraph | undefined => {
     for (let i = mapped.length - 1; i >= 0; i--) if (mapped[i]!.kind === "paragraph") return mapped[i] as Paragraph;
@@ -372,50 +349,7 @@ export function createMapper(
 
   const mapBlocks = (blocks: IRBlock[], media: MediaStore, resolveLink: LinkResolver = NO_LINKS): Block[] => {
     const out: Block[] = [];
-    // A paragraph carrying w:sectPr ends a section (OOXML: its props, the type of the break
-    // included, describe the section ending there) and becomes a ParaStyle.sectionBreak, but
-    // for those of a generated report that flow (see `flowing`): the next one then starts a
-    // page only if it opens with a heading (a real chapter boundary).
-    let pending = false;
-    // The first section break ends the title/cover page, which always
-    // stands alone — force it even though its new section (the Letter of
-    // Transmittal) opens with an address rather than a heading. Gated on the cover
-    // actually holding content (its title image/text), so a leading bare section
-    // break with nothing before it still flows.
-    let pendingForce = false;
-    let seenSection = false;
-    let coverHasContent = false;
-    const hasRealContent = (bs: Block[]): boolean =>
-      bs.some((b) => b.kind !== "paragraph" || b.runs.some((r) => r.text.trim().length > 0 && !r.style.hidden));
-
-    // Looking PAST blank/hidden lead-in paragraphs, does the section beginning
-    // after `afterIndex` open with a real section title? These generated reports
-    // format titles directly (bold/centered) rather than with a Heading style, so
-    // isHeading misses them — but Word always bookmarks a section title for its
-    // TOC (_Toc<n> targets, or the TOC's own _Part_TOC anchor). A titled section
-    // starts a new page (Word's Next Page break); plain continuing body text
-    // after a footer-only break flows. Hidden-anchor paragraphs (w:vanish text,
-    // dropped on import) are skipped here via the IR's vanish flag.
-    // What was skipped once isn't looked at again: a file can have thousands of empty sections.
-    let [skippedFrom, skippedTo] = [0, 0];
-    const isHeadingLedSection = (afterIndex: number): boolean => {
-      const from = afterIndex + 1;
-      if (from < skippedFrom || from > skippedTo) skippedFrom = skippedTo = from;
-      for (let i = skippedTo; i < blocks.length; skippedTo = ++i) {
-        const b = blocks[i]!;
-        if (b.kind !== "paragraph") return false; // opens with a table/image, not a title
-        const visible = b.inlines.some(
-          (inl) => inl.kind === "run" && inl.text.trim().length > 0 && !inl.props.vanish,
-        );
-        if (!visible) continue; // blank line or hidden anchor — keep looking
-        if (resolver.isHeading(b.props.styleId)) return true;
-        return (b.bookmarks ?? []).some((n) => /toc/i.test(n));
-      }
-      return false;
-    };
-
-    for (let bi = 0; bi < blocks.length; bi++) {
-      const irBlock = blocks[bi]!;
+    for (const irBlock of blocks) {
       const mapped: Block[] =
         irBlock.kind === "paragraph"
           ? mapParagraph(irBlock, media, resolveLink)
@@ -441,57 +375,27 @@ export function createMapper(
         tocBlocks.set(irBlock.tocField, ids);
       }
 
-      // Resolve a pending (same-geometry) section break against this block.
-      // Blank/hidden lead-in paragraphs are skipped so the break lands on the
-      // section's first VISIBLE line (the title), not an empty anchor above it.
-      if (pending && mapped.length > 0) {
-        const first = mapped[0]!;
-        // Hidden runs count as blank — a w:vanish anchor paragraph is invisible.
-        const empty = first.kind === "paragraph" && first.runs.every((r) => r.text.length === 0 || r.style.hidden);
-        if (!empty) {
-          const heading = irBlock.kind === "paragraph" && resolver.isHeading(irBlock.props.styleId);
-          if (heading || pendingForce) {
-            if (first.kind === "paragraph") first.style.pageBreakBefore = true;
-            else mapped.unshift({ ...emptyParagraph(), style: { ...documentPara, pageBreakBefore: true } });
-          }
-          pending = false;
-          pendingForce = false;
-        }
-        // empty paragraph: keep pending and look past it for the real section start
-      }
-
       const index = irBlock.kind === "paragraph" ? indexOf.get(irBlock.props) : undefined;
       if (irBlock.kind === "paragraph" && index !== undefined) {
-        const { props } = irBlock;
-        pending = flowing.has(props);
-        if (pending) {
-          // Break out of the section when it's the cover→body boundary OR the new
-          // section opens with a real title (heading style / TOC-bookmarked) —
-          // Word's Next Page behavior for titled sections (TOC, Flood Map, …).
-          pendingForce = (!seenSection && coverHasContent) || isHeadingLedSection(bi);
-        } else {
-          // sectionBreak sits on the paragraph that ENDS the section (engine pages at the
-          // next block).
-          let carrier = lastParagraphOf(mapped);
-          // An empty paragraph in front of a continuous section takes no room in Word, but
-          // does here.
-          const before = out[out.length - 1];
-          if (sections[index + 1]!.breakType === "continuous" && application !== APPLICATION && before?.kind === "paragraph" && !before.style.sectionBreak && mapped.length === 1 && carrier === mapped[0] && holdsNothing(irBlock)) {
-            carrier = before;
-            mapped.length = 0;
-          }
-          if (!carrier) {
-            carrier = emptyParagraph();
-            mapped.push(carrier);
-          }
-          const patch = patchOf(sections[index]!);
-          carrier.style.sectionBreak = { type: sections[index]!.breakType ?? "nextPage", props: patch };
-          keptSections.push({ props, patch });
+        // OOXML: the w:sectPr of a paragraph, the type of the break included, describes the
+        // section that ends there. So does sectionBreak (engine pages at the next block).
+        let carrier = lastParagraphOf(mapped);
+        // An empty paragraph in front of a continuous section takes no room in Word, but
+        // does here.
+        const before = out[out.length - 1];
+        if (sections[index + 1]!.breakType === "continuous" && before?.kind === "paragraph" && !before.style.sectionBreak && mapped.length === 1 && carrier === mapped[0] && holdsNothing(irBlock)) {
+          carrier = before;
+          mapped.length = 0;
         }
-        seenSection = true;
+        if (!carrier) {
+          carrier = emptyParagraph();
+          mapped.push(carrier);
+        }
+        const patch = patchOf(sections[index]!);
+        carrier.style.sectionBreak = { type: sections[index]!.breakType ?? "nextPage", props: patch };
+        keptSections.push({ props: irBlock.props, patch });
       }
       for (const m of mapped) out.push(m);
-      if (!seenSection) coverHasContent ||= hasRealContent(mapped);
     }
     keepHeadingWithFollowingFigure(out);
     return out;

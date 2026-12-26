@@ -418,8 +418,10 @@ const bookmarkEl = (m: ExportBookmarkMark): string =>
 
 const COLUMN_BREAK = el("w:r", undefined, el("w:br", { "w:type": "column" }));
 
+const isEmptyParagraph = (p: Paragraph): boolean => p.runs.every((r) => r.text.length === 0) && !p.runs.some((r) => r.style.footnoteRef);
+
 function paragraphXml(p: Paragraph, ctx: PartCtx): string {
-  const isEmpty = p.runs.every((r) => r.text.length === 0) && !p.runs.some((r) => r.style.footnoteRef);
+  const isEmpty = isEmptyParagraph(p);
   const markRun = isEmpty && p.runs[0] ? p.runs[0].style : undefined;
   const pPr = pPrXml(p.style, ctx, markRun) + (ctx.lead?.blockId === p.id ? ctx.lead.xml : "") + (p.style.columnBreakBefore ? COLUMN_BREAK : "");
   const runs = isEmpty ? [] : p.runs;
@@ -1506,7 +1508,19 @@ export function buildDocumentXml(
       return sectPrXml(inFull(props.carried ? { ...own, carried: props.carried } : own), ctx, addBand, false, type);
     },
   };
-  const body = emitBlocks(blocks, 0, ctx) + sectPrXml(inFull(section), ctx, addBand, true, section.breakType ?? "nextPage");
+  // Word gives an empty paragraph no room if a continuous section comes after it. Here it has
+  // a line, and has one there too if the break is in a paragraph of its own.
+  const breaks = blocks.flatMap((b) => (b.kind === "paragraph" && b.style.sectionBreak ? [b.style.sectionBreak.type] : []));
+  let at = 0;
+  const written = blocks.flatMap((b, i): Block[] => {
+    if (b.kind !== "paragraph" || !b.style.sectionBreak) return [b];
+    const next = breaks[++at] ?? section.breakType;
+    const before = blocks[i - 1];
+    if (next !== "continuous" || before?.kind !== "paragraph" || before.style.sectionBreak || !isEmptyParagraph(b) || b.sdtPath || b.fieldId || b.style.tocEntry) return [b];
+    const { sectionBreak, ...style } = b.style;
+    return [{ ...b, style }, { kind: "paragraph", id: `${b.id}-break`, revision: 0, runs: [], style: { align: "left", lineHeight: 1, spaceBeforePx: 0, spaceAfterPx: 0, indentFirstLinePx: 0, indentLeftPx: 0, sectionBreak } }];
+  });
+  const body = emitBlocks(written, 0, ctx) + sectPrXml(inFull(section), ctx, addBand, true, section.breakType ?? "nextPage");
   // w:background is document-global (one element, first child of w:document);
   // read the page color only from the body section. Word needs
   // <w:displayBackgroundShape/> in settings.xml to actually paint it.

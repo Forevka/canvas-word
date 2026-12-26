@@ -500,7 +500,7 @@ w:document/w:background @w:color ........ ✅ page fill (VML/gradient/image fill
 theme1.xml (font/color scheme) .......... ✅ resolved, and 📦
 Glossary (word/glossary/*) .............. ❌
 Custom XML (customXml/*, w:dataBinding) . 📦 (b:Sources ✅)
-docProps/core|app|custom.xml (metadata) . 📦 (Application is ours)
+docProps/core|app|custom.xml (metadata) . 📦
 webSettings.xml / fontTable.xml ......... 📦 (not with embedded fonts)
 ```
 
