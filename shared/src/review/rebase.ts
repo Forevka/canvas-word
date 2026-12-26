@@ -17,6 +17,7 @@ type MapPosition = (p: DocPosition) => DocPosition;
  *  gone while its position still leads somewhere.) */
 export function mapReviewAnchor(a: ReviewAnchor, mapPosition: MapPosition): ReviewAnchor {
   const [start, end] = [mapPosition(a.start), mapPosition(a.end)];
+  if (start === a.start && end === a.end) return a;
   // Divide a paragraph right where a range ends, and that position goes to the new
   // paragraph. The range doesn't: it ends after its last character, wherever that is.
   if (start.blockId !== end.blockId && end.offset === 0 && a.start.blockId === a.end.blockId && a.end.offset > a.start.offset) {
@@ -39,9 +40,12 @@ export function mapReviewAnchors(layer: ReviewLayer, mapPosition: MapPosition): 
 /** Fold a sequence of mapPositions over the layer (late-join / batch fast-forward
  *  of anchors through core ops the receiver applied since baseVersion). */
 export function mapReviewAnchorsAll(layer: ReviewLayer, mappers: readonly MapPosition[]): ReviewLayer {
-  let l = layer;
-  for (const m of mappers) l = mapReviewAnchors(l, m);
-  return l;
+  const map = <T extends { anchor: ReviewAnchor }>(r: T): T => {
+    let { anchor } = r;
+    for (const m of mappers) anchor = mapReviewAnchor(anchor, m);
+    return anchor === r.anchor ? r : { ...r, anchor };
+  };
+  return { ...layer, suggestions: layer.suggestions.map(map), threads: layer.threads.map(map) };
 }
 
 /** Drop dead suggestions: a suggestion whose anchor collapsed to a point means

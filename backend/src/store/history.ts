@@ -4,7 +4,7 @@
 import {
   applyChanges,
   deserializeDocument,
-  rehydrateReview,
+  replayWithReview,
   serializeDocument,
   type Document,
   type ReviewLayer,
@@ -44,9 +44,9 @@ export async function loadWithReview(
   if (!snap) return null;
   const changes = await store.getChanges(docId, snap.version, version);
   if (version !== undefined && snap.version + changes.length < version) return null;
-  const review = rehydrateReview(docId, snap.snapshot, snap.version, changes, ops, checkpoint ?? undefined);
+  const { doc, review } = replayWithReview(docId, snap.snapshot, snap.version, changes, ops, checkpoint ?? undefined);
   return {
-    doc: applyChanges(deserializeDocument(snap.snapshot), changes),
+    doc,
     version: snap.version + changes.length,
     review,
     lastReviewOp: ops.at(-1)?.serial ?? checkpoint?.lastOp ?? 0,
