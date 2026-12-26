@@ -11,6 +11,10 @@ Upgrading a server needs `migrate`, which only adds a table and columns: a 0.13 
 It doesn't show what is new in documents, such as watermarks and sources, and a copy that it makes lacks them ([DEPLOY.md](docs/DEPLOY.md#going-back-to-an-earlier-server-version)).
 
 ### Added
+- **Japanese and Traditional Chinese are no longer boxes in a PDF.** A second part of Noto Sans SC (6,603 characters,
+  about 1.5 MB compressed) is fetched only for a document that has one of them; other documents fetch nothing more.
+  Japanese is drawn with the Chinese shapes of its characters. Korean still needs a font of yours, and is warned about.
+  The package and its font budget grow by this file.
 - **Sources, citations and bibliographies.** Under **References**, "Citation" (Ctrl+Alt+C) finds a source by a word or
   two and cites it, with pages, words around it, several sources at once, or without the author. Right beside a
   citation it adds to that one: "(Smith, 2020; Jones, 2021)". "Bibliography" lists

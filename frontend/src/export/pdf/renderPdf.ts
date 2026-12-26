@@ -14,7 +14,7 @@ import type { LayoutTree, PlacedBlock } from "../../layout/layoutTree";
 import type { LayoutEngineOptions } from "../../layout/engine";
 import type { ExportResult, ImageBytes } from "../types";
 import { WarningSink } from "../warnings";
-import { installMeasureHost } from "../shared/measureHost";
+import { installMeasureHost, loadCjkFor } from "../shared/measureHost";
 import { languageOf } from "../shared/language";
 import { headlineOf, propertiesOf, type DocumentProperties } from "../shared/properties";
 import { resolveFont, registerCustomFontBytes, clearCustomFontBytes, type ResolvedFont } from "../shared/fontRegistry";
@@ -138,6 +138,7 @@ async function renderPdfInner(docs: Iterable<Document>, opts: RenderPdfOptions, 
   let done = 0;
   for (; !next.done; next = rest.next()) {
     const doc = next.value;
+    if (opts.cjk?.cjkFallback !== "") await loadCjkFor(doc);
     pages += drawDocument(pdf, doc, engine.layout(doc), { pages, letter: done, images, warnings, fontName, textSegments });
     await opts.onDocument?.(++done);
   }

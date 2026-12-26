@@ -1,7 +1,7 @@
 // Letters as a file, made in a worker of their own so that they can be called off.
 
 import type { Document } from "@cw/shared";
-import { bundledFonts, hasRenderableCustomBlock, newExportWorker, resolveFonts, resolveImages } from "../export/exportDocument";
+import { bundledFonts, cjkMoreFor, hasRenderableCustomBlock, newExportWorker, resolveFonts, resolveImages } from "../export/exportDocument";
 import type { ExportFormat, ExportResult, FromExportWorker, LettersJob, ToExportWorker } from "../export/types";
 import type { ResolvedFontsConfig } from "../fonts/customRegistry";
 
@@ -28,6 +28,7 @@ export async function exportLetters(doc: Document, format: ExportFormat, job: Le
     });
   }
   const { bundled } = await bundledFonts();
+  const more = o.cjk?.fallbackFont === "" ? {} : await cjkMoreFor(bundled, [doc, job]);
   o.signal.throwIfAborted();
   const worker = newExportWorker();
   try {
@@ -40,7 +41,7 @@ export async function exportLetters(doc: Document, format: ExportFormat, job: Le
         else if (msg.type === "done") resolve({ bytes: msg.bytes, warnings: msg.warnings });
         else if (msg.type === "error") reject(new Error(msg.message));
       };
-      const msg: ToExportWorker = { id: 0, doc, format, images, bundled, letters: job, ...(fonts ? { fonts } : {}), ...(o.cjk ? { cjk: o.cjk } : {}) };
+      const msg: ToExportWorker = { id: 0, doc, format, images, bundled: { ...bundled, ...more }, letters: job, ...(fonts ? { fonts } : {}), ...(o.cjk ? { cjk: o.cjk } : {}) };
       worker.postMessage(msg);
     });
   } finally {
