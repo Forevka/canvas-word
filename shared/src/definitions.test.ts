@@ -44,6 +44,15 @@ describe("definitions that nothing points to", () => {
     expect(ids(withoutLeftovers(doc, [{ structural: { inverse } }])).footnotes).toEqual(["n", "old"]);
   });
 
+  it("are told apart however far notes lead to notes", () => {
+    const n = 20_000;
+    const footnotes = Object.fromEntries(Array.from({ length: n }, (_, i) => [`n${i}`, [para(`p${i}`, [["more", { footnoteRef: `n${i + 1}` }]])]]));
+    const doc = { section: {}, blocks: [para("a", [["1", { footnoteRef: "n1" }]])], footnotes } as unknown as Document;
+    expect(Object.keys(withoutLeftovers(doc).footnotes!)).toHaveLength(n - 1);
+    const all = definitionOps({ ...doc, blocks: [] }, [{ type: "insertBlock", index: 0, block: doc.blocks[0]! }]);
+    expect(all).toHaveLength(n - 1);
+  });
+
   it("don't hide behind names that every object has", () => {
     const doc = { ...full(), blocks: [para("a", [["x", { fieldId: "constructor", footnoteRef: "__proto__" }]])] };
     expect(definitionOps({ ...doc, blocks: [] }, doc.blocks)).toEqual([]);
