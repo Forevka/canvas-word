@@ -70,14 +70,15 @@ export function columnsOfCells(ir: IRTable, count: number, margins: number): num
   const least = margins + 20;
   if (percent) {
     let left = whole;
-    widths = widths.map((w) => {
-      const got = Math.min(w, left);
-      left -= got;
-      return got;
+    const got = widths.map((w) => {
+      const part = Math.min(w, left);
+      left -= part;
+      return part;
     });
-    const narrow = widths.filter((w) => w < least);
-    const give = (narrow.length * least - sum(narrow)) / Math.max(1, count - narrow.length);
-    widths = widths.map((w) => (w < least ? least : Math.max(least, w - give)));
+    const short = got.map((w, c) => w < widths[c]! - 1 && w < least);
+    const lacking = got.map((w, c) => (short[c] ? least - w : 0));
+    const give = sum(lacking) / Math.max(1, short.filter((s) => !s).length);
+    widths = got.map((w, c) => (short[c] ? least : w <= least ? w : Math.max(least, w - give)));
   } else if (!ir.asWideAsColumns && sum(widths) > whole && whole > count * least) {
     const over = widths.map((w) => Math.max(0, w - least));
     const part = (whole - count * least) / sum(over);

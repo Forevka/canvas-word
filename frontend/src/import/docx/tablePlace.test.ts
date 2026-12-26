@@ -107,6 +107,12 @@ describe("the columns of a table with fixed ones", () => {
     expectEdges(file(table(whole, grid, ["4000", "", "2000", "1000"])), [0, 200.4, 317.7, 417.8, 468]);
   });
 
+  it("keep the narrow ones that only cells over several columns have", () => {
+    const cells = (spans: number[]): string => `<w:tr>${spans.map((s) => `<w:tc><w:tcPr><w:tcW w:w="2500" w:type="pct"/><w:gridSpan w:val="${s}"/></w:tcPr><w:p><w:r><w:t>x</w:t></w:r></w:p></w:tc>`).join("")}</w:tr>`;
+    const xml = table(whole, [4660, 20, 4680]).replace(/<w:tr>.*<\/w:tr>/, cells([1, 2]) + cells([2, 1]));
+    expect(tableIn(file(xml)).colFractions!.map((f) => Math.round(f * 9360))).toEqual([4660, 20, 4680]);
+  });
+
   it("take their percentages from the left, until there is no more", () => {
     expectEdges(file(table(whole, grid, ["2000%", "1500%", "1000%", "1000%"])), [0, 187.2, 327.5, 421.1, 468]);
     expectEdges(file(table(whole, grid, ["2000%", "2000%", "2000%", "2000%"])), [0, 183.3, 366.4, 456.1, 468]);
@@ -116,6 +122,11 @@ describe("the columns of a table with fixed ones", () => {
 
 describe("the columns of a table that fits itself to the window", () => {
   const grid = [2340, 2340, 2340, 2340];
+  it("are as wide as their cells say, however long the text in them is", () => {
+    const xml = table(width(5000, "pct"), [2340, 3510, 3510], ["1250%", "1875%", "1875%"]).replace(/<w:t>x<\/w:t>(?!.*<w:t>)/, `<w:t>${"long text ".repeat(40)}</w:t>`);
+    expectEdges(file(xml), [0, 117, 292.5, 468]);
+  });
+
   it("share its width when their cells want less, or more than there is", () => {
     expectEdges(file(table(width(5000, "pct"), grid, ["2000", "2000", "2000", "2000"])), [0, 117, 234, 351, 468]);
     expect(edges(file(table(width(5000, "pct"), grid, ["2000%", "2000%", "2000%", "2000%"]))).at(-1)).toBeCloseTo(468, 0);

@@ -3762,8 +3762,9 @@ function cellMinMax(
   if (pref) {
     // abs: px is literal. pct: px holds the fraction (0..1) of the table width,
     // resolved against the available width (close enough; the exact table width
-    // is circular with the solve). As in Word it is what the cell wants, and not the least.
-    max = Math.max(max, pref.type === "pct" ? pref.px * available : pref.px);
+    // is circular with the solve). As in Word it is what the cell wants, however long its
+    // text is, and not the least.
+    max = Math.max(min, pref.type === "pct" ? pref.px * available : pref.px);
   }
   return { min, max };
 }
