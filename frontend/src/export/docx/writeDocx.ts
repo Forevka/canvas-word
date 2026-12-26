@@ -10,6 +10,7 @@ import { buildDocumentXml, type AddBandPart, type ExportBookmarkMark, type PartC
 import { contentTypesXml, CT } from "./contentTypes";
 import { footnotesXml } from "./footnotesXml";
 import { endnotesXml } from "./endnotesXml";
+import { noteDocxIds } from "./noteNumber";
 import { headerFooterXml } from "./headerFooterXml";
 import { MediaManager } from "./mediaPack";
 import { numberingXml } from "./numberingXml";
@@ -98,12 +99,14 @@ export function writeDocx(
   const seenParaIds = new Set<string>();
   const seenDrawingIds = new Set<string>();
   const citing = displayDocument(doc) ? { doc, derived: deriveCitations(doc) } : undefined;
+  const noteIds = new Map([...noteDocxIds(doc.footnotes, "fn"), ...noteDocxIds(doc.endnotes, "en")]);
   const bodyCtx: PartCtx = {
     rels: bodyRels,
     media: bodyMedia,
     warn: (c, d) => warnings.warn(c, d),
     sdts,
     nextId,
+    noteIds,
     bookmarksByBlock,
     listIdMap,
     seenParaIds,
@@ -129,6 +132,7 @@ export function writeDocx(
       warn: (c, d) => warnings.warn(c, d),
       sdts,
       nextId,
+      noteIds,
       bookmarksByBlock, // same map — band block ids resolve here, so band bookmarks export
       listIdMap,
       seenParaIds, // same set — paraIds are unique across body + bands

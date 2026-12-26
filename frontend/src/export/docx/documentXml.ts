@@ -53,8 +53,10 @@ export interface PartCtx {
   media: MediaManager;
   warn: (code: string, detail?: string) => void;
   sdts: Record<string, SdtProps>;
-  /** Doc-wide unique ids for w:bookmarkStart / w:footnoteReference fallbacks. */
+  /** Doc-wide unique ids for w:bookmarkStart fallbacks. */
   nextId: () => number;
+  /** Footnote or endnote id -> its w:id. */
+  noteIds: Map<string, number>;
   /** model blockId -> bookmark start/end markers anchored there (body + bands).
    *  `id` pairs a start with its end; `offset` is the UTF-16 position in the
    *  paragraph text where the marker sits. */
@@ -168,15 +170,14 @@ function singleRun(run: Run, ctx: PartCtx): string {
     // it round-trips as a real Word symbol rather than a stray Private-Use char.
     return el("w:r", undefined, rPr + el("w:sym", { "w:font": s.symbol.font, "w:char": s.symbol.char }));
   }
+  // A mark whose note is gone is left out: Word calls a file with one damaged.
   if (s.footnoteRef) {
-    // model footnoteRef "fn<docxId>" -> w:footnoteReference w:id="<docxId>".
-    const docxId = s.footnoteRef.replace(/^fn/, "");
-    return el("w:r", undefined, rPr + el("w:footnoteReference", { "w:id": docxId }));
+    const docxId = ctx.noteIds.get(s.footnoteRef);
+    return docxId === undefined ? "" : el("w:r", undefined, rPr + el("w:footnoteReference", { "w:id": docxId }));
   }
   if (s.endnoteRef) {
-    // model endnoteRef "en<docxId>" -> w:endnoteReference w:id="<docxId>".
-    const docxId = s.endnoteRef.replace(/^en/, "");
-    return el("w:r", undefined, rPr + el("w:endnoteReference", { "w:id": docxId }));
+    const docxId = ctx.noteIds.get(s.endnoteRef);
+    return docxId === undefined ? "" : el("w:r", undefined, rPr + el("w:endnoteReference", { "w:id": docxId }));
   }
   // Page-number tokens -> live PAGE/NUMPAGES fields (header/footer only). Skipped
   // inside hyperlinks (page tokens never live in a link) so the wrapper logic
