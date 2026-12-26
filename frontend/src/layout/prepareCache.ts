@@ -12,8 +12,10 @@
 import {
   prepareRichInline,
   type PreparedRichInline,
+  type RichInlineCursor,
   type RichInlineItem,
 } from "@chenglou/pretext/rich-inline";
+import { prepareWithSegments } from "@chenglou/pretext";
 import { clearAnalysisCaches, isCJK, setAnalysisLocale } from "@chenglou/pretext/analysis";
 import type { CharStyle, Paragraph, Run } from "@cw/shared";
 import { charStyleToFont, measureTextWidth } from "./metrics";
@@ -176,6 +178,9 @@ export interface PreparedSegment {
   runs: Run[];
   /** Global UTF-16 offset of the segment start within the paragraph text. */
   startOffset: number;
+  /** By run: whether it goes on in the word before it, so that no line may end between the two.
+   *  Absent when no word is made of several runs. */
+  joined?: boolean[];
 }
 
 interface Entry {
@@ -236,6 +241,62 @@ function toItems(runs: Run[]): RichInlineItem[] {
     if (!run.style.hidden && run.style.letterSpacingPx !== undefined) item.letterSpacing = run.style.letterSpacingPx;
     return item;
   });
+}
+
+const SPACE = /[ \t\n\f\r]/;
+const DASH = /[-\u2010\u2012-\u2014\u200b]$/;
+const NO_SPACES = /[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff]|\p{Extended_Pictographic}/u; // Thai, Lao, Burmese and Khmer, and emoji
+
+/** Whether a line may end within a word, at a place where pretext allows it: as in Word only
+ *  after a dash, and in scripts without spaces between words. */
+function mayDivide(before: string, after: string): boolean {
+  if (before.endsWith("\u2011") || after.startsWith("\u2011")) return false; // a non-breaking hyphen
+  const near = before.slice(-2) + after.slice(0, 2);
+  return DASH.test(before) || hasCjk(near) || NO_SPACES.test(near);
+}
+
+/** pretext takes every run for a text of its own, and may end a line after each: tell which
+ *  of them go on in the word before. */
+function joinedRuns(runs: Run[], items: RichInlineItem[]): boolean[] | undefined {
+  const joined = items.map(() => false);
+  let word = ""; // since the last space
+  let borders: { item: number; at: number }[] = [];
+  const settle = (): void => {
+    let ends: Set<number> | undefined; // where pretext would divide the word
+    const divides = (at: number): boolean => {
+      if (!mayDivide(word.slice(0, at), word.slice(at))) return false;
+      let end = 0;
+      ends ??= new Set(prepareWithSegments(word, items[0]!.font).segments.map((s) => (end += s.length)));
+      return ends.has(at);
+    };
+    for (const { item, at } of borders) joined[item] = runs[item]!.style.footnoteRef !== undefined || !divides(at);
+    borders = [];
+  };
+  items.forEach((it, item) => {
+    const text = it.break === "never" ? "x" : it.text; // an equation is like a word
+    if (text.length === 0) return;
+    if (word.length > 0 && !SPACE.test(text[0]!)) borders.push({ item, at: word.length });
+    const parts = text.split(SPACE);
+    word += parts[0]!;
+    if (parts.length === 1) return;
+    settle();
+    word = parts.at(-1)!;
+  });
+  settle();
+  return joined.includes(true) ? joined : undefined;
+}
+
+/** What pretext has of the runs. Its types don't tell; the version is pinned (see /pretext-patch). */
+interface Flow { items: { sourceItemIndex: number; prepared: { segments: string[]; kinds: string[] } }[] }
+
+/** Whether a line that ends at `end` would divide a word that Word doesn't. */
+export function dividesWord({ prepared, joined }: PreparedSegment, end: RichInlineCursor): boolean {
+  const item = (prepared as unknown as Flow).items[end.itemIndex];
+  if (!item) return false;
+  const i = end.segmentIndex;
+  if (i === 0) return joined?.[item.sourceItemIndex] ?? false;
+  const { segments, kinds } = item.prepared;
+  return kinds[i - 1] === "text" && kinds[i] === "text" && !mayDivide(segments[i - 1]!, segments[i]!);
 }
 
 // ---------------------------------------------------------------------------
@@ -320,9 +381,15 @@ export function applyCaseTransforms(runs: Run[]): Run[] {
 /** Prepare an arbitrary run list AND return the (case- + CJK-split) run list it was
  *  prepared from. Callers that map pretext itemIndex/offsets back to runs MUST use
  *  the returned `runs` (not the originals) — splitting changes the item count. */
-export function prepareRunSegment(runs: Run[]): { prepared: PreparedRichInline; runs: Run[] } {
+export function prepareRunSegment(runs: Run[]): Omit<PreparedSegment, "startOffset"> {
   const split = scriptSplitRuns(applyCaseTransforms(runs));
-  return { prepared: prepareRichInline(toItems(split)), runs: split };
+  const items = toItems(split);
+  const joined = joinedRuns(split, items);
+  // A soft hyphen between two runs of a word doesn't divide it in Word, and isn't shown.
+  items.forEach((it, i) => {
+    if (joined?.[i + 1] && it.text.endsWith("\u00ad")) it.text = it.text.slice(0, -1);
+  });
+  return { prepared: prepareRichInline(items), runs: split, ...(joined ? { joined } : {}) };
 }
 
 /** Prepare an arbitrary run list (used for tab-stop pieces, which are laid out

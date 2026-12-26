@@ -26,8 +26,8 @@ import type {
   TableCell,
   TableCondOverrides,
 } from "@cw/shared";
-import type { BibliographyData, DerivedCitations, Document, FieldSpec } from "@cw/shared";
-import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, isBibliography, itemsOf, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, soundSection, splitMergeFields } from "@cw/shared";
+import type { BibliographyData, CitationItem, DerivedCitations, Document, FieldSpec } from "@cw/shared";
+import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, isBibliography, isForeignField, isHostField, itemsOf, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, soundSection, splitMergeFields, splitRunsAt, textOfRuns } from "@cw/shared";
 import { CITED_ONLY } from "../../import/docx/sources";
 import { pxToEighthPoints, pxToEmu, pxToHalfPoints, pxToTwips } from "../units";
 import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
@@ -50,6 +50,8 @@ export interface ExportBookmarkMark {
 }
 
 export interface PartCtx {
+  /** Where fields of several blocks begin and end (regionEdges). */
+  edges?: Map<Block, Edge[]>;
   /** w:sectPr of a section that ends inside the body. */
   sectPr?: (sectionBreak: NonNullable<ParaStyle["sectionBreak"]>) => string;
   /** The header and footer parts in force, by kind and type. */
@@ -168,6 +170,8 @@ function runBodyWithFields(text: string, rPr: string): string {
 }
 
 function singleRun(run: Run, ctx: PartCtx): string {
+  const edge = EDGES.get(run);
+  if (edge !== undefined) return edge;
   const s = run.style;
   // Inline equation: the run is a single U+FFFC carrying MathML; emit inline OMML
   // (m:oMath, a valid sibling of w:r in the paragraph) instead of a text run. A
@@ -261,13 +265,15 @@ function fieldRunsXml(runs: Run[], ctx: PartCtx): string {
         i = j;
         continue;
       }
-      const empty = !!ctx.fieldTokens && !def.spec && seg.length === 1 && seg[0]!.text === " " && !!seg[0]!.style.hidden; // see closeKept
+      const empty = !def.spec && seg.length === 1 && seg[0]!.text === " " && !!seg[0]!.style.hidden; // see closeKept
       const isToken = empty || def.spec?.type === "PAGE" || def.spec?.type === "NUMPAGES" || (!!ctx.fieldTokens && seg.some((r) => PAGE_TOKEN_TEST.test(r.text)));
-      const result = seg.map((r) => el("w:r", undefined, rPrXml(r.style) + (isToken ? "" : runContent(r.text)))).join("");
+      const foreign = !isToken && isForeignField(def);
+      const result = seg.map((r) => (foreign ? singleRun(r, ctx) : el("w:r", undefined, rPrXml(r.style) + (isToken ? "" : runContent(r.text))))).join("");
       // An older version of the editor, asked to update a field, leaves out what it shows.
       const { spec } = def;
       const instruction = spec?.type === "REF" && spec.show && !/\\[nrwp]\b/i.test(def.instruction) ? buildInstruction(spec) : def.instruction;
-      out += fldRun("begin") + (ctx.fieldTokens && !spec ? nestedXml(instruction) : instrXml(instruction)) + fldRun("separate") + result + fldRun("end");
+      const begin = isForeignField(def) ? beginXml(def) : fldRun("begin") + (ctx.fieldTokens && !spec ? nestedXml(instruction) : instrXml(instruction)) + fldRun("separate");
+      out += begin + result + fldRun("end");
       i = j;
     } else {
       out += singleRun(runs[i]!, ctx);
@@ -292,7 +298,8 @@ function citationXml(def: FieldDef, spec: Extract<FieldSpec, { type: "CITATION" 
   const cited = itemsOf(spec);
   // What a file said is kept for as long as it cites the same.
   const was = parseFieldSpec(parseFieldInstruction(def.instruction), kept[0]!.style);
-  const same = was?.type === "CITATION" && JSON.stringify(was.items) === JSON.stringify(cited) && def.instruction !== buildInstruction(spec);
+  const said = (items: readonly CitationItem[]): string => JSON.stringify(items.map((it) => Object.entries(it).filter(([, v]) => v !== undefined).sort(([a], [b]) => (a < b ? -1 : 1))));
+  const same = was?.type === "CITATION" && said(was.items) === said(cited) && def.instruction !== buildInstruction(spec);
   // Without the author Word puts the title there, unless told not to. MLA has only the title then.
   const mla = ctx.citing.derived.style === "mla";
   const items = cited.map((it) => (it.suppressAuthor ? { ...it, suppressTitle: !mla || !!it.locator } : it));
@@ -425,7 +432,7 @@ function paragraphXml(p: Paragraph, ctx: PartCtx): string {
   const isEmpty = isEmptyParagraph(p);
   const markRun = isEmpty && p.runs[0] ? p.runs[0].style : undefined;
   const pPr = pPrXml(p.style, ctx, markRun) + (ctx.lead?.blockId === p.id ? ctx.lead.xml : "") + (p.style.columnBreakBefore ? COLUMN_BREAK : "");
-  const runs = isEmpty ? [] : p.runs;
+  const runs = withEdges(isEmpty ? [] : p.runs, ctx.edges?.get(p));
   const marks = ctx.bookmarksByBlock.get(p.id);
   const pAttrs = paraIdAttrs(p, ctx);
 
@@ -836,6 +843,7 @@ function equationParagraphXml(block: EquationBlock, ctx: PartCtx): string {
  *  dispatch in `emitLeafBlocks`, so block sdt is the OUTER wrapper of any field
  *  region or TOC at the same location. */
 export function emitBlocks(blocks: Block[], depth: number, ctx: PartCtx): string {
+  if (depth === 0) ctx = { ...ctx, edges: regionEdges(blocks, ctx) };
   let out = "";
   let i = 0;
   while (i < blocks.length) {
@@ -867,16 +875,18 @@ function emitLeafBlocks(blocks: Block[], ctx: PartCtx): string {
       while (i < blocks.length && isTocEntry(blocks[i]!) && (blocks[i] as Paragraph).style.tocEntry!.tocId === tocId) group.push(blocks[i++] as Paragraph);
       i--;
       parts.push(tocFieldXml(group, ctx));
-    } else if (b.fieldId && ctx.fields?.[b.fieldId]) {
-      const id = b.fieldId;
-      const group: Block[] = [];
-      while (i < blocks.length && blocks[i]!.fieldId === id) group.push(blocks[i++]!);
-      i--;
-      parts.push(fieldRegionXml(group, ctx));
     } else {
       const next = blocks[i + 1];
       const captioned = next?.kind === "paragraph" && next.style.namedStyle !== undefined && !!ctx.captionStyles?.has(next.style.namedStyle);
-      parts.push(captioned ? keptWithNextXml(b, ctx) : blockXml(b, ctx));
+      const xml = captioned ? keptWithNextXml(b, ctx) : blockXml(b, ctx);
+      // The beginning and the end of a field must be in a paragraph. Beside a table or a picture
+      // they get one of their own, which is read as part of the field again.
+      const edges = (b as Block).kind === "paragraph" ? undefined : ctx.edges?.get(b);
+      const own = (end: boolean): string => {
+        const xmls = (edges ?? []).filter((e) => !!e.end === end).map((e) => e.xml);
+        return xmls.length > 0 ? el("w:p", undefined, xmls.join("")) : "";
+      };
+      parts.push(own(false) + xml + own(true));
     }
   }
   return parts.join("");
@@ -905,6 +915,24 @@ const fldRun = (type: "begin" | "separate" | "end"): string =>
   el("w:r", undefined, el("w:fldChar", { "w:fldCharType": type }));
 const instrRun = (instr: string): string =>
   el("w:r", undefined, el("w:instrText", { "xml:space": "preserve" }, escapeText(instr)));
+/** All of a field that is only kept but its result and its end. */
+function beginXml(def: FieldDef): string {
+  const data = Array.isArray(def.data) ? def.data : [];
+  let n = 0;
+  const begin = (): string => {
+    const held = data[n++];
+    return typeof held === "string" && /^[A-Za-z0-9+/=\s]+$/.test(held)
+      ? el("w:r", undefined, el("w:fldChar", { "w:fldCharType": "begin" }, el("w:fldData", { "xml:space": "preserve" }, held)))
+      : fldRun("begin");
+  };
+  // What an add-in says is often JSON, which has braces of its own.
+  const inside = /^\s*ADDIN\b/i.test(def.instruction) ? /\{(\s*ADDIN\s[^{}]*)\}/i : undefined;
+  const own = begin();
+  const code = inside
+    ? def.instruction.split(inside).map((part, i) => (i % 2 ? begin() + instrRun(part) + fldRun("end") : part && instrRun(part))).join("")
+    : nestedXml(def.instruction);
+  return own + code + fldRun("separate");
+}
 /** An instruction with merge fields in it, which are fields of their own. */
 const instrXml = (instr: string): string =>
   splitMergeFields(instr).map((part, i) => (i % 2 ? fldRun("begin") + instrRun(` ${part} `) + fldRun("end") : part && instrRun(part))).join("");
@@ -975,11 +1003,125 @@ function tocFieldXml(entries: Paragraph[], ctx: PartCtx): string {
 }
 
 // ---------------------------------------------------------------------------
-// Generic custom field. A run of contiguous blocks sharing a `fieldId` is the
-// result region of a host-defined field (Document.fields). On export we wrap it
-// in a real complex field — the begin/instrText/separate ride the FIRST result
-// paragraph, the end rides the LAST — so it re-imports as the same field and the
-// host can refresh it. The verbatim instruction is re-emitted unchanged.
+// Fields whose result is blocks (Document.fields of the kind "custom"): a bibliography of
+// Zotero, or what the host works out. The runs say where one begins and ends, and nothing
+// beyond that is written into it: whoever it belongs to replaces all that it holds.
+
+interface Edge {
+  offset: number;
+  xml: string;
+  end?: boolean;
+}
+/** The beginning or end of a field, among the runs of a paragraph. */
+const EDGES = new WeakMap<Run, string>();
+
+function withEdges(runs: Run[], edges: readonly Edge[] | undefined): Run[] {
+  if (!edges) return runs;
+  const out: Run[] = [];
+  let [rest, at] = [runs, 0];
+  // The end of one field comes before the beginning of the next.
+  for (const { offset, xml } of [...edges].sort((a, b) => a.offset - b.offset || Number(!!b.end) - Number(!!a.end))) {
+    const [head, tail] = splitRunsAt(rest, offset - at);
+    out.push(...head);
+    // It goes into the content controls that go on across it.
+    const [before, after] = [out.at(-1)?.style.sdtPath ?? [], tail[0]?.style.sdtPath ?? []];
+    const differs = before.findIndex((id, i) => after[i] !== id);
+    const run: Run = { text: "", style: { ...DEFAULT_CHAR_STYLE, sdtPath: differs < 0 ? before : before.slice(0, differs) } };
+    EDGES.set(run, xml);
+    out.push(run);
+    [rest, at] = [tail, offset];
+  }
+  return [...out, ...rest];
+}
+
+const lengthOf = (p: Paragraph): number => p.runs.reduce((n, r) => n + r.text.length, 0);
+
+/** Where in a paragraph the first and the last text of a field is. */
+function taggedIn(b: Block, id: string): { from: number; to: number } | undefined {
+  if (b.kind !== "paragraph") return undefined;
+  let found: { from: number; to: number } | undefined;
+  let at = 0;
+  for (const r of b.runs) {
+    const end = at + r.text.length;
+    if (r.style.fieldId === id && r.text) found = { from: found?.from ?? at, to: end };
+    at = end;
+  }
+  return found;
+}
+
+function regionEdges(blocks: readonly Block[], ctx: PartCtx): Map<Block, Edge[]> {
+  const out = new Map<Block, Edge[]>();
+  const put = (b: Block, edge: Edge): void => void out.set(b, [...(out.get(b) ?? []), edge]);
+  const isEmpty = (b: Block | undefined): boolean => b?.kind === "paragraph" && isEmptyParagraph(b) && !b.style.tocEntry;
+  const ids = new Set(blocks.flatMap((b) => [b.fieldId, ...(b.kind === "paragraph" ? b.runs.map((r) => r.style.fieldId) : [])]));
+  for (const id of ids) {
+    const def = id !== undefined ? ctx.fields?.[id] : undefined;
+    if (id === undefined || def?.kind !== "custom") continue;
+    const host = isHostField(def.instruction);
+    const begins = beginXml(def);
+    const ends = fldRun("end");
+    const tagged = blocks.map((b) => taggedIn(b, id));
+    if (!tagged.some(Boolean)) {
+      for (let i = 0; i < blocks.length; i++) {
+        if (blocks[i]!.fieldId !== id) continue;
+        const first = i;
+        while (blocks[i + 1]?.fieldId === id) i++;
+        const [a, z] = [blocks[first]!, blocks[i]!];
+        if (host) {
+          put(a, { offset: 0, xml: begins });
+          put(z, { offset: z.kind === "paragraph" ? lengthOf(z) : 0, xml: ends, end: true });
+          continue;
+        }
+        // Earlier versions kept only which paragraph it was in.
+        const at = first === i && a.kind === "paragraph" ? placeOf(def, a) : undefined;
+        if (!at) continue;
+        put(a, { offset: at.from, xml: begins });
+        put(a, { offset: at.to, xml: ends, end: true });
+      }
+      continue;
+    }
+    // A picture or a table is all in the field.
+    const holds = blocks.map((b, i) => !!tagged[i] || (b.fieldId === id && b.kind !== "paragraph"));
+    for (let i = holds.indexOf(true); i >= 0; i = host ? holds.indexOf(true, i + 1) : -1) {
+      let first = i;
+      for (let next = i + 1; next < blocks.length && (holds[next] || isEmpty(blocks[next])); next++) if (holds[next]) i = next;
+      let last = i;
+      while (def.startsBefore && blocks[first - 1]?.fieldId === id && isEmpty(blocks[first - 1])) first--;
+      while (blocks[last + 1]?.fieldId === id && isEmpty(blocks[last + 1])) last++;
+      const [a, z] = [blocks[first]!, blocks[last]!];
+      const [before, after] = [blocks[first - 1], blocks[last + 1]];
+      if ([a, z].some(isTocEntry)) continue;
+      const from = tagged[first]?.from ?? 0;
+      const to = tagged[last]?.to ?? 0;
+      if (def.startsBefore && from === 0 && before?.kind === "paragraph" && !before.style.tocEntry) put(before, { offset: lengthOf(before), xml: begins });
+      else put(a, { offset: from, xml: begins });
+      if (def.endsAfter && (z.kind !== "paragraph" || to === lengthOf(z)) && after?.kind === "paragraph" && !after.style.tocEntry) put(after, { offset: 0, xml: ends, end: true });
+      else put(z, { offset: to, xml: ends, end: true });
+    }
+  }
+  return out;
+}
+
+/** The place of a citation of Zotero, Mendeley or EndNote of which only the paragraph is
+ *  known: the code of the field says what it showed. */
+function placeOf(def: FieldDef, p: Paragraph): { from: number; to: number } | undefined {
+  const plain = (xml: string): string => xml.replace(/<[^>]*>/g, "").replace(/&(lt|gt|quot|apos|amp);/g, (_, e: string) => ({ lt: "<", gt: ">", quot: '"', apos: "'", amp: "&" })[e]!);
+  let shown: unknown = /<DisplayText>(.*?)<\/DisplayText>/s.exec(def.instruction)?.[1];
+  if (typeof shown === "string") shown = plain(shown);
+  else {
+    try {
+      const said = JSON.parse(def.instruction.slice(def.instruction.indexOf("{"), def.instruction.lastIndexOf("}") + 1)) as { properties?: { plainCitation?: unknown }; mendeley?: { plainTextFormattedCitation?: unknown } } | null;
+      shown = said?.properties?.plainCitation ?? said?.mendeley?.plainTextFormattedCitation;
+    } catch {
+      return undefined;
+    }
+  }
+  // A number alone could be any number.
+  if (typeof shown !== "string" || !/[^\p{L}\p{N}]/u.test(shown.trim())) return undefined;
+  const text = textOfRuns(p.runs);
+  const from = text.indexOf(shown);
+  return from >= 0 && text.indexOf(shown, from + 1) < 0 ? { from, to: from + shown.length } : undefined;
+}
 
 /** Insert `frag` immediately after the paragraph's w:pPr (before its first run),
  *  so field begin/instr/separate lead the paragraph content. */
@@ -996,24 +1138,6 @@ function injectAfterPPr(pXml: string, frag: string): string {
 function injectBeforePClose(pXml: string, frag: string): string {
   const at = pXml.lastIndexOf("</w:p>");
   return at >= 0 ? pXml.slice(0, at) + frag + pXml.slice(at) : pXml + frag;
-}
-
-function fieldRegionXml(blocks: Block[], ctx: PartCtx): string {
-  const def = ctx.fields?.[blocks[0]!.fieldId!];
-  const prefix = fldRun("begin") + instrRun(def?.instruction ?? " ") + fldRun("separate");
-  const suffix = fldRun("end");
-  const rendered = blocks.map((b) => blockXml(b, ctx));
-  // The field boundary runs must live inside a paragraph; if the first/last result
-  // block is a table/image, carry the boundary on a synthetic empty paragraph
-  // (which re-imports as part of the field, so a later round-trip is stable).
-  let head = "";
-  let tail = "";
-  if (blocks[0]!.kind === "paragraph") rendered[0] = injectAfterPPr(rendered[0]!, prefix);
-  else head = el("w:p", undefined, prefix);
-  const last = rendered.length - 1;
-  if (blocks[last]!.kind === "paragraph") rendered[last] = injectBeforePClose(rendered[last]!, suffix);
-  else tail = el("w:p", undefined, suffix);
-  return head + rendered.join("") + tail;
 }
 
 function imageParagraphXml(img: Extract<Block, { kind: "image" }>, ctx: PartCtx): string {

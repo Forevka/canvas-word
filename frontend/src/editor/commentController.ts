@@ -18,6 +18,8 @@ export interface CommentDraft {
   range: { start: DocPosition; end: DocPosition };
   /** Why it is a draft again, if it was sent before. */
   why?: string | undefined;
+  /** The user has sent it again, or has done away with it. */
+  onSettled?: (() => void) | undefined;
 }
 
 export interface CommentControllerDeps {
@@ -63,18 +65,19 @@ export function createCommentController(deps: CommentControllerDeps): CommentCon
   } = deps;
 
   let bubble: HTMLDivElement | null = null;
-  let draft: { range: CommentDraft["range"]; why?: string | undefined; ta: HTMLTextAreaElement; mentions: MentionAutocomplete } | null = null;
+  let draft: { from: CommentDraft; range: CommentDraft["range"]; ta: HTMLTextAreaElement; mentions: MentionAutocomplete } | null = null;
   let chip: HTMLButtonElement | null = null;
 
-  const closeComposer = (): void => {
+  const closeComposer = (settled = true): void => {
     draft?.mentions.destroy();
+    if (settled) draft?.from.onSettled?.();
     bubble?.remove();
     bubble = draft = null;
   };
   const takeDraft = (): CommentDraft | null => {
     const text = draft?.ta.value.trim();
-    const taken = draft && text ? { text, mentions: draft.mentions.getMentions(), range: draft.range, why: draft.why } : null;
-    closeComposer();
+    const taken = draft && text ? { ...draft.from, text, mentions: draft.mentions.getMentions(), range: draft.range } : null;
+    closeComposer(!taken);
     return taken;
   };
   const hideChip = (): void => {
@@ -162,7 +165,7 @@ export function createCommentController(deps: CommentControllerDeps): CommentCon
     el.append(actions);
     container.appendChild(el);
     bubble = el;
-    draft = { range: d.range, why: d.why, ta, mentions };
+    draft = { from: d, range: d.range, ta, mentions };
 
     ta.addEventListener("input", () => {
       submit.disabled = ta.value.trim().length === 0;
@@ -171,6 +174,7 @@ export function createCommentController(deps: CommentControllerDeps): CommentCon
       const written = takeDraft();
       if (!written) return;
       addComment([{ text: written.text, style }], written.mentions ?? [], written.range);
+      written.onSettled?.();
       focusProxy();
     };
     ta.addEventListener("keydown", (e) => {

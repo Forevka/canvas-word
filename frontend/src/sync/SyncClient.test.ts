@@ -118,6 +118,21 @@ describe("connecting", () => {
     expect(client.status().pending).toBe(0); // it never confirms these, so don't wait
   });
 
+  it("keeps a change that comes before the ready message, even one newer than that says", async () => {
+    const { refused, text } = start({ startVersion: 5 });
+    await tick();
+    FakeWS.last.open();
+    FakeWS.last.deliver({ type: "change", change: remote(5) });
+    client.setPaused(true);
+    client.setPaused(false);
+    expect(text()).toBe("hello");
+    await admit({ head: 5 });
+    expect(refused).toEqual([]);
+    expect(client.status().state).toBe("online");
+    expect(client.getVersion()).toBe(6);
+    expect(text()).toBe("rhello");
+  });
+
   it("sends the token in the hello, not the URL, and renews it before it expires", async () => {
     const getToken = vi.fn(async (renew: boolean) => (renew ? "fresh" : "first"));
     start({ getToken });
@@ -279,6 +294,49 @@ describe("being refused", () => {
     client.localEdit([type("x")]);
     ws.deliver({ type: "error", code: 500, message: "internal error", changeId: (ws.of("submit")[0]!.change as Change).id });
     expect(client.status()).toEqual({ state: "reconnecting", pending: 1 });
+  });
+
+  /** A server that lets everybody in and fails to store what `fails` names. */
+  const failing = async (fails: "submit" | "review"): Promise<{ tries: number; seconds: number }> => {
+    const before = Date.now();
+    let tries = 0;
+    for (let ws = FakeWS.last; ; ws = FakeWS.last) {
+      const [msg] = ws.of(fails) as [Record<"change" | "review", { id: string }>];
+      tries++;
+      ws.deliver({ type: "error", code: 500, message: "internal error", ...(fails === "submit" ? { changeId: msg.change.id } : { reviewId: msg.review.id }) });
+      if (ws.readyState !== 3 || client.status().state === "failed") return { tries, seconds: (Date.now() - before) / 1000 };
+      while (FakeWS.last === ws) await vi.advanceTimersByTimeAsync(1_000);
+      await admit();
+    }
+  };
+
+  it("stops when the server keeps failing to store an edit, and keeps that", async () => {
+    const said: unknown[] = [];
+    start({ onRefused: (...why) => said.push(why) });
+    await admit();
+    client.localEdit([type("x")]);
+    const { tries, seconds } = await failing("submit");
+    expect(tries).toBe(15);
+    expect(seconds).toBeGreaterThan(120);
+    expect(client.status()).toEqual({ state: "failed", pending: 1 });
+    expect(said).toEqual([[500, "the server could not store your last change"]]);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(FakeWS.all).toHaveLength(15);
+  });
+
+  it("hands back a comment that the server keeps failing to store, and goes on", async () => {
+    const said: unknown[] = [];
+    start({ onRefused: (...why) => said.push(why) });
+    await admit();
+    const op: ReviewOp = { type: "removeThread", id: "t" };
+    client.localReviewOp(op);
+    expect((await failing("review")).tries).toBe(15);
+    expect(client.status()).toEqual({ state: "online", pending: 0 });
+    expect(said).toEqual([[500, "the server could not store it", op]]);
+    // Once something is stored, a lost connection is an ordinary one again.
+    FakeWS.last.close(1006);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(FakeWS.all).toHaveLength(16);
   });
 });
 

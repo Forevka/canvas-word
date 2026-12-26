@@ -480,6 +480,7 @@
 . interface WordCanvasEventMap.modeChanged
 . interface WordCanvasEventMap.presence
 . interface WordCanvasEventMap.ready
+. interface WordCanvasEventMap.refused
 . interface WordCanvasEventMap.reviewChanged
 . interface WordCanvasEventMap.shared
 . interface WordCanvasEventMap.userEntered

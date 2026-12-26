@@ -334,13 +334,14 @@ export class MemoryChangeStore implements ChangeStore {
     };
   }
 
-  async appendReviewOp(docId: string, env: ReviewOpEnvelope): Promise<boolean> {
+  async appendReviewOp(docId: string, env: ReviewOpEnvelope, seen?: number): Promise<boolean | null> {
     const d = this.doc(docId);
     if (!d || d.trashedAt !== null) throw new Error(`document ${docId} not found`);
     const log = this.t.reviewOps.get(docId) ?? [];
     this.t.reviewOps.set(docId, log);
     d.updatedAt = Date.now();
     if (env.id !== undefined && log.some((e) => e.id === env.id)) return false;
+    if (seen !== undefined && log.length > seen) return null;
     log.push(env);
     return true;
   }

@@ -460,6 +460,32 @@ describe.runIf(process.env.REDIS_URL)("two servers", () => {
 });
 
 describe("being offline", () => {
+  it("what is typed stays where two people joined the same paragraphs in opposite directions", async () => {
+    const s = new Session(new MemoryChangeStore());
+    const doc = { ...startDoc(), blocks: [para("p0", "Zero. "), para("p", "One. "), para("q", "Two. ")], bookmarks: {} } as Document;
+    s.docId = (await s.store.createDocument(serializeDocument(doc))).docId;
+    await s.start();
+    const [anna, ben] = [await s.join(), await s.join()];
+    await s.settle();
+    const stored = (n: number): Promise<void> => expect.poll(() => s.store.getHead(s.docId)).toBe(n);
+    // What Anna sends arrives, but she gets no answer.
+    const ws = (anna.sync as unknown as { ws: FlakySocket }).ws;
+    ws.onmessage = () => {};
+    ben.edit({ type: "mergeParagraphs", firstBlockId: "p0" });
+    await stored(1);
+    anna.edit({ type: "insertBlock", index: 2, block: para("x", "New. ") }); // before "Two."
+    await stored(2);
+    await expect.poll(() => ben.doc.blocks.map((b) => b.id)).toEqual(["p0", "q", "x"]); // after it for Ben
+    ben.edit({ type: "mergeParagraphs", firstBlockId: "q" });
+    await stored(3);
+    anna.edit({ type: "mergeParagraphs", firstBlockId: "x" });
+    anna.edit(...[..."typed "].map((text, i): Op => ({ type: "insertText", at: { blockId: "x", offset: "New. ".length + i }, text })));
+    ws.kill();
+    await s.settle();
+    const text = allText(await expectSame(s));
+    for (const word of ["New. ", "Two. ", "typed "]) expect(text.split(word), word).toHaveLength(2);
+  });
+
   it("keeps edits and comments, says so, and delivers them later", async () => {
     const s = new Session(new MemoryChangeStore());
     await s.start();

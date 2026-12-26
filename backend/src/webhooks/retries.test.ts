@@ -170,6 +170,8 @@ describe("a host that has a say", () => {
   it.each<[string, () => Promise<boolean>]>([
     ["fails", () => Promise.reject(new Error("the directory is away"))],
     ["doesn't answer", () => new Promise(() => {})],
+    ["knows nothing of the customer", async () => null as unknown as boolean],
+    ["answers with a number", async () => 1 as unknown as boolean],
   ])("and %s for a while makes it wait, without counting that as a try", async (_what, ask) => {
     let away = true;
     const { calls, serve, hook, comment, log, errors } = await setup();

@@ -110,7 +110,8 @@ behind unless you ask for them. The images stay when the original is deleted. In
 
 The text of a document that hasn't changed comes from memory, so asking again is cheap. An answer of 422 means that
 this version of the document has no text to give, because it takes over 20 seconds to work out or is too long: leave it
-until its version changes. 503 means that the server is busy: try again in a minute.
+until its version changes. 503 means that the server is busy, or that it failed once and isn't sure why: try again in a
+minute.
 
 ## Webhooks
 
@@ -174,8 +175,8 @@ Answer with a 2xx within 15 seconds. **If you are away**, it is tried again: aft
 - **To hold back what a suspended customer would get**, pass `mayDeliver: (namespace) => boolean` to `createApp`; it can
   be async. It is asked before every call: the first, later ones, tests, and those sent again by hand. `restrict`
   only sees requests to the server, not these. After `false` the event is dropped: the log says "not sent: webhooks are
-  held back here", nothing sends it later by itself, but `resend` can while its contents are kept. If `mayDeliver` throws or
-  takes over 15 seconds, `onError` hears of it, and the event waits a minute without that counting as a try, for a
+  held back here", nothing sends it later by itself, but `resend` can while its contents are kept. If `mayDeliver` throws,
+  takes over 15 seconds or answers with anything but `true` and `false`, `onError` hears of it, and the event waits a minute without that counting as a try, for a
   day at most. It is called often, so answer from memory.
 - `GET /admin/webhooks/:id/deliveries` and the dashboard show each delivery with the number of tries, how the last
   one went, and when the next is (`retryAt`). `POST /admin/deliveries/:id/resend` sends one again at once.

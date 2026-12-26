@@ -295,9 +295,12 @@ Recognized as first-class field objects:
 ├─ STYLEREF ............................. ✅ \l \n \r \w \p \s; any style, also a heading's name in another language;
 │                                            in a header or footer each page's own. With \t it keeps its last result
 └─ HYPERLINK \l ........................ ✅ (anchor extraction; the "#name" in-document link the hyperlink UI writes)
+Fields that Word doesn't have (isCustomFieldInstruction), wherever they stand:
+├─ ADDIN (Zotero, Mendeley, EndNote) .... 📦 on exactly the text they held, with `w:fldData` and nested fields;
+│                                            one of several paragraphs (a bibliography) with where it begins and ends
+└─ the host's own (`resolveField`) ...... 📦 likewise; "Update Field" replaces what they hold
 Other instructions (AUTHOR, FILENAME, …):
-   → generic "custom field" IF the host registers it (isCustomFieldInstruction),
-     ELSE in a header or footer it stays a field with its last result, and in the text
+   → in a header or footer it stays a field with its last result, and in the text
      the cached result is imported as static text.  ⚠️ not individually modeled
 ```
 
@@ -503,6 +506,7 @@ theme1.xml (font/color scheme) .......... ✅ resolved, and 📦
 Glossary (word/glossary/*) .............. ❌
 Custom XML (customXml/*, w:dataBinding) . 📦 (b:Sources ✅)
 docProps/core|app|custom.xml (metadata) . 📦
+word/webextensions/* (panes of add-ins) .. 📦 Mendeley Cite keeps its settings there
 webSettings.xml / fontTable.xml ......... 📦 (not with embedded fonts)
 ```
 

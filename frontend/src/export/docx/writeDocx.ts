@@ -236,12 +236,13 @@ export function writeDocx(
   overrides.push(["/word/settings.xml", CT.settings]);
   bodyRels.add(REL.settings, "settings.xml");
 
-  // What the document had besides: its properties belong to the package, the rest to it.
+  // What the document had besides: its properties and the panes of add-ins belong to the
+  // package, the rest to it.
   const packageRels = new RelManager();
   packageRels.add(REL.officeDocument, "word/document.xml");
   for (const part of partsWithSources(doc)) {
     const path = carriedParts.add(part);
-    if (path) (path.startsWith("docProps/") ? packageRels : bodyRels).add(part.relType, `/${path}`);
+    if (path) (path.startsWith("docProps/") || /\/webextensiontaskpanes$/.test(part.relType) ? packageRels : bodyRels).add(part.relType, `/${path}`);
     else warnings.warn("part-dropped", part.path);
   }
 
