@@ -4333,7 +4333,7 @@ if (toolbar) {
       const m = /(?:^|\s)heading\s*([1-9])/i.exec(label);
       if (m) return Number(m[1]);
       if (/^\s*title\s*$/i.test(label)) return 0;
-      if (/(?:^|\s)heading(?:\s|$)/i.test(label)) return 1; // "Heading" with no number
+      if (/^\s*heading\s*$/i.test(label)) return 1; // "Heading" with no number, but not "Table heading"
       return null;
     };
     const headingLevel = (styleId: string | undefined): number | null => {

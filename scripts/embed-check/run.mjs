@@ -273,6 +273,30 @@ try {
     assert.deepEqual(copied, ["The new text", "The new text"]);
   });
 
+  await step("cutting hidden text says that it isn't copied", async () => {
+    await page.evaluate(async () => {
+      window.b3 = new WordCanvas({ container: document.getElementById("b") });
+      const doc = (await b3.whenReady()).getDocument();
+      const [p] = doc.blocks;
+      const { style } = p.runs[0];
+      await b3.setDocument({ ...doc, blocks: [{ ...p, runs: [{ text: "Text ", style }, { text: "secret ", style: { ...style, hidden: true } }, { text: "here", style }] }] });
+    });
+    await focus("b");
+    await page.keyboard.press("Control+a");
+    const clip = (type) => page.evaluate((type) => {
+      const clipboardData = new DataTransfer();
+      document.activeElement.dispatchEvent(new ClipboardEvent(type, { clipboardData, bubbles: true, cancelable: true }));
+      return clipboardData.getData("text/plain");
+    }, type);
+    const told = page.getByText("Hidden text was cut as well");
+    assert.equal(await clip("copy"), "Text here");
+    assert.equal(await told.count(), 0);
+    assert.equal(await clip("cut"), "Text here");
+    await told.waitFor();
+    assert.equal(await text("b3"), "");
+    await page.evaluate(() => b3.destroy());
+  });
+
   await step("suggestions can't be accepted or rejected while viewing", async () => {
     const seen = await page.evaluate(async (bytes) => {
       const w = new WordCanvas({ container: document.getElementById("b") });
