@@ -525,7 +525,7 @@ export declare class ParagraphBuilder<P extends StoryBuilder> {
   widowControl(on?: boolean): this;
   /** Leave the paragraph out of line numbering. */
   suppressLineNumbers(on?: boolean): this;
-  /** Where the text stands in a line that is taller than it (default "baseline"). */
+  /** How text of different sizes is aligned within a line, in Word (default "baseline"). */
   textAlignment(v: "top" | "center" | "bottom" | "baseline"): this;
   // Kept for Word, without an effect on the layout here:
   mirrorIndents(on?: boolean): this;

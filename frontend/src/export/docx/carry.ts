@@ -1,13 +1,12 @@
 // Writes back what the importer kept without understanding it (import/docx/carry.ts).
 import { strFromU8 } from "fflate";
 import { base64ToBytes, CARRIED_OBJECT, type Carried, type CarriedObject, type CarriedPart } from "@cw/shared";
-import { CARRY, xmlOf } from "../../import/docx/carry";
+import { CARRY, PLAIN, xmlOf } from "../../import/docx/carry";
 import { parseXml } from "../../import/docx/xml";
 import type { RelManager } from "./relationships";
 import { WML_NS } from "./xmlWrite";
 
-const KNOWN: ReadonlySet<string> = new Set(["w"]);
-const ROOT: ReadonlySet<string> = new Set(Object.keys(WML_NS).map((k) => k.slice("xmlns:".length)));
+const ROOT: ReadonlySet<string> = new Set(Object.keys(WML_NS).flatMap((k) => (k.startsWith("xmlns:") ? [k.slice("xmlns:".length)] : [])));
 
 /** The model may come from anybody who can edit the document, so what it says is XML is read
  *  and written anew: one element, of the kind expected here. */
@@ -22,7 +21,7 @@ function clean(xml: string, tag: string, known: ReadonlySet<string>): string | u
 
 /** The carried elements that may stand here, one string each. */
 export const carriedXml = (carried: Carried | undefined, place: keyof typeof CARRY): string[] =>
-  carried ? CARRY[place].flatMap((tag) => (typeof carried[tag] === "string" ? (clean(carried[tag], tag, KNOWN) ?? []) : [])) : [];
+  carried ? CARRY[place].flatMap((tag) => (typeof carried[tag] === "string" ? (clean(carried[tag], tag, PLAIN) ?? []) : [])) : [];
 
 const NAME = "[^\\s<>/=&'\"!?\\d.-][^\\s<>/=&'\"!?]*";
 const TOKEN = new RegExp(`<!--(?:(?!--)[^])*-->|<\\?[^]*?\\?>|<!\\[CDATA\\[[^]*?\\]\\]>|<(/?)(${NAME})((?:\\s+${NAME}\\s*=\\s*(?:"[^"<]*"|'[^'<]*'))*)\\s*(/?)>`, "g");
@@ -106,7 +105,7 @@ const esc = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;"
 /** What the exporter writes itself. */
 export const OWN_PARTS: ReadonlySet<string> = new Set(["document", "styles", "numbering", "settings", "footnotes", "endnotes", "comments", "commentsExtended"].map((n) => `word/${n}.xml`));
 
-/** A chart or the like, as the paragraph it was in. */
+/** A chart or the like: the drawing that its paragraph has. */
 export function objectXml(data: unknown, { rels, parts: writer, nextId, seenDrawingIds }: { rels: RelManager; parts?: PartWriter; nextId: () => number; seenDrawingIds: Set<string> }): string | undefined {
   if (!writer) return undefined;
   const o = data as CarriedObject;
@@ -125,7 +124,6 @@ export function objectXml(data: unknown, { rels, parts: writer, nextId, seenDraw
   // Each drawing in a document has a number of its own, also after it was copied.
   xml = xml.replace(/(<wp:docPr\b[^>]*?\sid=")[^"]*(")/g, (_, a: string, b: string) => a + nextId() + b);
   xml = xml.replace(/ wp14:anchorId="([^"]*)"/g, (all, id: string) => (seenDrawingIds.has(id) ? "" : (seenDrawingIds.add(id), all)));
-  const jc = o.align === "center" || o.align === "right" ? `<w:pPr><w:jc w:val="${o.align}"/></w:pPr>` : "";
-  return `<w:p>${jc}<w:r>${xml}</w:r></w:p>`;
+  return xml;
 }
 export { CARRIED_OBJECT };

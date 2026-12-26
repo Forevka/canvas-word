@@ -1,12 +1,12 @@
 import { compareDocuments, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, everyBlock, textOfRuns, type Block, type CharStyle, type CompareChange, type Document, type Paragraph, type ParaStyle, type Run, type SectionProps, type TableBlock } from "@cw/shared";
-import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
+import { strFromU8, unzipSync } from "fflate";
 import { describe, expect, it } from "vitest";
 import { resolveImages } from "../../export/exportDocument";
 import { PNG_1PX } from "../../import/docx/fixture";
 import { runImport } from "../../import/docx/pipeline";
 import { sampleDoc } from "../../model/sampleDoc";
 import { runExport } from "./exportReview";
-import { child, elsOf, isEl, make, parsePart, without, writePart, type XmlChild, type XmlEl } from "./xml";
+import { settle } from "./word";
 
 let n = 0;
 const run = (text: string, style: Partial<CharStyle> = {}): Run => ({ text, style: { ...DEFAULT_CHAR_STYLE, ...style } });
@@ -15,66 +15,6 @@ const table = (...rows: string[][]): TableBlock => ({ kind: "table", id: `t${n++
 const image = (src: string): Block => ({ kind: "image", id: `i${n++}`, revision: 0, src, widthPx: 100, heightPx: 80, align: "left" });
 const SECTION: SectionProps = { pageWidthPx: 816, pageHeightPx: 1056, marginPx: { top: 96, right: 96, bottom: 96, left: 96 } };
 const doc = (blocks: Block[], more: Partial<Document> = {}): Document => ({ section: SECTION, blocks, ...more });
-
-/** What Word makes of a file when it accepts or rejects everything, worked out on the XML. */
-function settle(bytes: Uint8Array, how: "accept" | "reject"): Uint8Array {
-  const [gone, stays] = how === "accept" ? [["w:del", "w:moveFrom"], ["w:ins", "w:moveTo"]] : [["w:ins", "w:moveTo"], ["w:del", "w:moveFrom"]];
-  const old = (props: XmlEl | undefined, tag: string): void => {
-    const change = child(props, tag);
-    if (!change) return;
-    if (how === "reject") {
-      const keep = tag === "w:pPrChange" ? elsOf(props!).filter((c) => c.tagName === "w:rPr" || c.tagName === "w:sectPr") : [];
-      props!.children = [...(elsOf(change)[0]?.children ?? []), ...keep];
-    } else without(props!, tag);
-  };
-  const inside = (nodes: XmlChild[]): XmlChild[] => nodes.flatMap((c): XmlChild[] => {
-    if (!isEl(c)) return [c];
-    if (gone.includes(c.tagName) || /^w:move(?:From|To)Range/.test(c.tagName)) return [];
-    if (stays.includes(c.tagName)) return inside(c.children);
-    if (c.tagName === "w:delText") c.tagName = "w:t";
-    if (c.tagName === "w:delInstrText") c.tagName = "w:instrText";
-    if (c.tagName === "w:r") old(child(c, "w:rPr"), "w:rPrChange");
-    c.children = c.tagName === "w:pPr" ? c.children : inside(c.children);
-    return [c];
-  });
-  const story = (nodes: XmlChild[]): XmlChild[] => {
-    const out: XmlChild[] = [];
-    let open: XmlChild[] = [];
-    for (const c of nodes) {
-      if (!isEl(c)) { out.push(c); continue; }
-      if (c.tagName === "w:p") {
-        const pPr = child(c, "w:pPr");
-        const mark = child(pPr, "w:rPr");
-        const ends = elsOf(mark ?? make("")).some((x) => gone.includes(x.tagName));
-        const content = inside(c.children.filter((x) => x !== pPr));
-        if (ends) { open.push(...content); continue; }
-        old(pPr, "w:pPrChange");
-        if (mark) without(mark, "w:ins", "w:del", "w:moveFrom", "w:moveTo");
-        c.children = [...(pPr ? [pPr] : []), ...open, ...content];
-        open = [];
-      } else if (c.tagName === "w:tbl") {
-        c.children = c.children.filter((r) => !isEl(r) || r.tagName !== "w:tr" || !elsOf(child(r, "w:trPr") ?? make("")).some((x) => gone.includes(x.tagName)));
-        for (const tr of elsOf(c)) without(child(tr, "w:trPr") ?? make(""), "w:ins", "w:del");
-        for (const tr of elsOf(c).filter((x) => x.tagName === "w:tr")) for (const tc of elsOf(tr).filter((x) => x.tagName === "w:tc")) tc.children = story(tc.children);
-        if (!elsOf(c).some((x) => x.tagName === "w:tr")) continue;
-      } else if (c.tagName === "w:sdt" || c.tagName === "w:sdtContent") c.children = story(c.children);
-      out.push(c);
-    }
-    expect(open.filter((x) => isEl(x) && x.tagName === "w:r")).toEqual([]);
-    return out;
-  };
-  const parts = unzipSync(bytes);
-  for (const name of Object.keys(parts)) {
-    if (!/^word\/(document|header\d*|footer\d*|footnotes|endnotes)\.xml$/.test(name)) continue;
-    const root = parsePart(strFromU8(parts[name]!), name);
-    const top = elsOf(root).find((e) => !e.tagName.startsWith("?"))!;
-    for (const s of name.includes("document") ? elsOf(top).filter((e) => e.tagName === "w:body") : name.includes("notes") ? elsOf(top) : [top]) s.children = story(s.children);
-    const text = writePart(root);
-    expect(text).not.toMatch(/w:(?:ins|del|moveFrom|moveTo|delText|rPrChange|pPrChange)\b/);
-    parts[name] = strToU8(text);
-  }
-  return zipSync(parts);
-}
 
 const IMAGES = { red: PNG_1PX, blue: Uint8Array.from([...PNG_1PX, 0]) };
 /** Without the table of contents, which is made from the rest and has no tracked changes. */
