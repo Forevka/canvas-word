@@ -3,17 +3,17 @@ import "../layout/test-canvas-setup";
 
 import { describe, expect, it } from "vitest";
 import {
-  acceptSuggestion, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, rejectSuggestion, textOfRuns,
+  acceptSuggestion, colorForId, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, deletedBlocks, displayDocument, rejectSuggestion, rowTakenFrom, textOfRuns, withDeleted,
   type Block, type Document, type Paragraph, type ParaStyle, type TableBlock,
 } from "@cw/shared";
-import { deleteBackward, deleteTableRowCmd, insertText } from "../editor/commands";
+import { deleteBackward, deleteTableRowCmd, insertTable, insertTableRowCmd, insertText, splitParagraph } from "../editor/commands";
 import { createLayoutEngine } from "../layout/engine";
-import { caretRect, hitTest, hitTestCell, hitTestRowBoundary, positionOnAdjacentLine, selectionRects, struckAt } from "../layout/geometry";
+import { caretRect, hitTest, hitTestCell, hitTestRowBoundary, isWithin, lineEdges, positionOnAdjacentLine, selectionRects, struckAt } from "../layout/geometry";
 import type { LayoutTree, PlacedBlock } from "../layout/layoutTree";
 import { pageOfBlockMap } from "../recalc/recalcToc";
 import { decorate } from "./decorate";
 import { createDeletedView } from "./deletedView";
-import { Suggesting } from "./test-suggesting";
+import { ME, Suggesting } from "./test-suggesting";
 
 const p = (id: string, text: string, style: Partial<ParaStyle> = {}): Paragraph =>
   ({ kind: "paragraph", id, revision: 0, runs: [{ text, style: { ...DEFAULT_CHAR_STYLE } }], style: { ...DEFAULT_PARA_STYLE, ...style } });
@@ -67,6 +67,33 @@ describe("what suggestions have deleted", () => {
     expect(parts[1]!.lines[0]!.fragments[0]!.startOffset).toBe("Alpha one".length);
   });
 
+  it("has the caret at a join where typing goes, and arrow keys get past it", () => {
+    for (const [second, passed] of [["Beta two", 1], ["", undefined]] as const) {
+      const s = new Shown(docOf([p("a", "Alpha one"), p("b", second), p("c", "Gamma three")])).select(["b", 0]);
+      s.run(deleteBackward());
+      const seam = { blockId: "a", offset: 9 };
+      expect(s.selection!.focus).toEqual(seam);
+      const [first, next] = s.tree.pages[0]!.blocks as [PlacedBlock, PlacedBlock];
+      const end = first.lines[0]!.fragments.at(-1)!;
+      expect(caretRect(s.tree, seam)).toMatchObject({ x: first.x + end.x + end.width, y: first.y });
+      expect(lineEdges(s.tree, { blockId: "a", offset: 3 })!.end).toEqual(seam);
+      expect(lineEdges(s.tree, seam)).toEqual({ home: { blockId: "a", offset: 0 }, end: seam });
+      expect(hitTest(s.tree, 0, 590, first.y + 2)).toEqual(seam);
+      const move = (from: number | [string, number], way: "up" | "down") => {
+        const [blockId, offset] = typeof from === "number" ? ["a", from] as const : from;
+        const { position } = positionOnAdjacentLine(s.tree, { blockId, offset }, way, 50)!;
+        return [position.blockId, position.offset];
+      };
+      expect(move(0, "down")).toEqual(passed ? ["a", 9 + passed] : ["c", 0]);
+      expect(move(["c", 0], "up")).toEqual(passed ? ["a", 9 + passed] : ["a", 0]);
+      if (passed) expect([move(10, "down"), move(10, "up")]).toEqual([["c", 0], ["a", 0]]);
+      s.run(insertText("!"));
+      expect(read(s.tree)).toBe(`Alpha one!/${second}/Gamma three`);
+      expect(caretRect(s.tree, s.selection!.focus)!.y).toBe(first.y);
+      expect(next.y).toBeGreaterThan(first.y);
+    }
+  });
+
   it("goes when it is accepted, and is back when it is rejected", () => {
     const [yes, no] = [new Shown(five()), new Shown(five())];
     for (const [s, how] of [[yes, acceptSuggestion], [no, rejectSuggestion]] as const) {
@@ -115,6 +142,39 @@ describe("what suggestions have deleted", () => {
     expect(live.at(-1)).toBe(without.at(-1));
   });
 
+  it("has the number it had in a list, as in Word", () => {
+    const list = (id: string): Paragraph => p(id, id, { list: { listId: "l", level: 0 } });
+    const names = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven"];
+    const s = new Shown(docOf(names.map(list), { lists: { l: { id: "l", levels: [{ format: "decimal", text: "%1.", start: 1, indentLeftPx: 24, hangingPx: 24 }] } } as never }));
+    const remove = (id: string): void => void s.run(() => ({ ops: [{ type: "removeBlock", blockId: id }], selectionAfter: null, origin: "command" }));
+    s.select(["three", 5]).run(splitParagraph());
+    s.run(insertText("new"));
+    for (const id of ["two", "four", "five", "ten"]) remove(id);
+    s.join("seven");
+    // Before an item it is the item that gets another name.
+    s.select(["nine", 0]).run(splitParagraph());
+    s.select(["nine", 0]).run(insertText("before"));
+    const nine = s.doc.blocks.find((b) => b.kind === "paragraph" && textOfRuns(b.runs) === "nine")!;
+    remove(nine.id);
+    const shown = s.tree.pages.flatMap((page) => [...page.blocks, ...(page.struck ?? [])].sort((a, b) => a.y - b.y)).map((b) => `${b.struck || b.marker!.struck ? "-" : ""}${b.marker!.text} ${linesOf(b)}`);
+    expect(shown).toEqual(["1. one", "-2. two", "2. three", "3. new", "-4. four", "-5. five", "4. six", "5. seven", "-8. eight", "6. before", "-9. nine", "-10. ten", "7. eleven"]);
+    expect(s.engine.layout(s.doc).pages.flatMap((page) => page.blocks).map((b) => b.marker!.text)).toEqual(["1.", "2.", "3.", "4.", "5.", "6.", "7."]);
+  });
+
+  it("leaves the number in a list to the first of the joined items that has text left", () => {
+    const list = (id: string): Paragraph => p(id, id, { list: { listId: "l", level: 0 } });
+    const s = new Shown(docOf(["one", "two", "three", "four"].map(list), { lists: { l: { id: "l", levels: [{ format: "decimal", text: "%1.", start: 1, indentLeftPx: 24, hangingPx: 24 }] } } as never }));
+    const items = (): string[] => s.tree.pages[0]!.blocks.map((b) => `${b.marker!.struck ? "-" : ""}${b.marker!.text} ${linesOf(b)}`);
+    s.cut(["two", 0], ["three", 0]);
+    expect(items()).toEqual(["1. one", "-2. two", "2. three", "3. four"]);
+    s.cut(["two", 3], ["two", 6]);
+    expect(items()).toEqual(["1. one", "-2. two", "2. three", "3. four"]);
+    expect(s.view.changed(s.doc, s.review)).toBe(false);
+    s.review = { ...s.review, suggestions: s.review.suggestions.filter((x) => x.kind !== "delete") };
+    expect(s.view.changed(s.doc, s.review)).toBe(true);
+    expect(items()).toEqual(["1. one", "2. two", "-3. three", "3. four"]);
+  });
+
   it("isn't found by the caret, a selection, or anything that reads the pages", () => {
     const s = new Shown(five()).cut(["a", 5], ["d", 5]);
     const { tree } = s;
@@ -138,9 +198,9 @@ describe("what suggestions have deleted", () => {
     const s = new Shown(docOf([p("a", "First line"), p("b", "gone"), p("c", "last line")])).cut(["a", 10], ["c", 0]);
     const { tree } = s;
     const move = (offset: number, way: "up" | "down", x: number): number => positionOnAdjacentLine(tree, { blockId: "a", offset }, way, x)!.position.offset;
-    expect(move(15, "up", 500)).toBe(9); // the end is where "last line" begins
-    expect(caretRect(tree, { blockId: "a", offset: 9 })!.y).toBe(tree.pages[0]!.blocks[0]!.y);
-    expect(move(3, "down", 50)).toBe(10);
+    expect(move(15, "up", 500)).toBe(10); // the end is where "last line" begins
+    expect(caretRect(tree, { blockId: "a", offset: 10 })!.y).toBe(tree.pages[0]!.blocks[0]!.y);
+    expect(move(3, "down", 50)).toBe(11);
   });
 
   it("is a suggestion to click on, with a bar beside it", () => {
@@ -195,6 +255,82 @@ describe("what suggestions have deleted", () => {
       expect(s.tree.pages[0]!.struck).toBeUndefined();
     });
 
+    it("are each in the colour of who deleted them, one after the other", () => {
+      const s = new Shown(three());
+      s.select(["b1", 0]).run(deleteTableRowCmd());
+      s.by = { id: "v", firstName: "Bea", lastName: "Roe" };
+      s.select(["b2", 0]).run(deleteTableRowCmd());
+      const { tree } = s;
+      expect(cells(tree)).toEqual(["-a1", "-b1", "-c1", "-a2", "-b2", "-c2", "a3", "b3", "c3"]);
+      expect(tree.pages[0]!.struck!.map((b) => b.struck!.color)).toEqual(["u", "v"].map(colorForId));
+      expect(numbers(tree)).toEqual(numbers(s.engine.layout(s.doc)));
+    });
+
+    it("are of the right suggestion where a cell goes with the last of its rows", () => {
+      const s = new Shown(docOf([p("a", "over"), grid("t", [[["a1"], ["b1"], ["c1"]], [["a2", 2], ["b2"], ["c2"]], [["b3"], ["c3"]]]), p("b", "under")]));
+      s.select(["b2", 0]).run(deleteTableRowCmd());
+      s.by = { id: "v", firstName: "Bea", lastName: "Roe" };
+      s.select(["b3", 0]).run(deleteTableRowCmd());
+      const { tree } = s;
+      expect(cells(tree)).toEqual(["a1", "b1", "c1", "-a2", "-b2", "-c2", "-b3", "-c3"]);
+      expect(tree.pages[0]!.struck!.map((b) => b.struck!.color)).toEqual(["u", "v"].map(colorForId));
+    });
+
+    it("stay a header that is on every page, and a row that is on two", () => {
+      const long = "word ".repeat(1500);
+      const t = grid("t", [[["a1"], ["b1"], ["c1"]], [["a2"], ["b2"], ["c2"]], [["a3"], ["b3"], ["c3"]]]);
+      t.rows[0]!.props = { repeatHeader: true };
+      (t.rows[1]!.cells[1]!.blocks[0] as Paragraph).runs[0]!.text = long;
+      const struck = (id: string): [LayoutTree, string[]] => {
+        const s = new Shown(docOf([p("a", "over"), t, p("b", "under")]));
+        const before = s.engine.layout(s.doc).pages.length;
+        s.select([id, 0]).run(deleteTableRowCmd());
+        const { tree } = s;
+        expect(tree.pages).toHaveLength(before);
+        expect(before).toBeGreaterThan(2);
+        return [tree, tree.pages.map((page) => (page.struck ?? []).map((b) => b.table!.rows[0]!.cells[0]!.originRow).join())];
+      };
+      const [, header] = struck("b1");
+      expect(header.slice(0, 3)).toEqual(["0", "0", "0"]);
+      const [tree, row] = struck("b2");
+      expect(row.slice(0, 3)).toEqual(["1", "1", "1"]);
+      expect(tree.pages[1]!.blocks.map((b) => b.table!.rows.map((r) => r.cells[0]!.originRow))).toEqual([[0]]);
+    });
+
+    it("are marked where they are new, and what is in them", () => {
+      const s = new Shown(three());
+      s.select(["b1", 0]).run(insertTableRowCmd("below"));
+      const row = (s.doc.blocks[1] as TableBlock).rows[1]!;
+      const deco = () => decorate(s.review, s.tree);
+      const placed = () => s.tree.pages[0]!.blocks[1]!.table!.rows[1]!;
+      expect(deco().changeBars.map((b) => [b.y, b.height])).toEqual([[placed().y, placed().height]]);
+      expect(deco().inserts.map((b) => b.end)).toEqual([true, true, true]);
+      s.by = { id: "v", firstName: "Bea", lastName: "Roe" };
+      s.select([row.cells[0]!.blocks[0]!.id, 0]).run(insertText("new"));
+      expect(deco().inserts.map((b) => [b.end ?? false, b.color])).toEqual([[false, colorForId("u")], [true, colorForId("u")], [true, colorForId("u")], [false, colorForId("v")]]);
+      s.select(["b1", 0]).run(deleteTableRowCmd());
+      expect(cells(s.tree).slice(0, 5)).toEqual(["-a1", "-b1", "-c1", "new", ""]);
+      expect(deco().changeBars).toHaveLength(3);
+    });
+
+    it("are marked in a whole table that is new, on each of its pages", () => {
+      const s = new Shown(docOf([p("a", "over"), p("b", "under")]));
+      s.select(["a", 4]).run(insertTable(40, 2));
+      const { rows } = s.doc.blocks.find((b) => b.kind === "table") as TableBlock;
+      const deco = () => decorate(s.review, s.tree);
+      const { pages } = s.tree;
+      expect(pages.length).toBeGreaterThan(1);
+      expect(deco().changeBars.map((b) => [b.pageIndex, b.y, b.height])).toEqual(expect.arrayContaining(pages.map((page) => {
+        const { y, table: t } = page.blocks.find((b) => b.table)!;
+        return [page.index, y, t!.height];
+      })));
+      expect(deco().inserts).toHaveLength(80);
+      expect(deco().inserts.every((b) => b.end)).toBe(true);
+      s.select([rows[0]!.cells[0]!.blocks[0]!.id, 0]).run(insertText("new"));
+      expect(deco().inserts.filter((b) => !b.end)).not.toHaveLength(0);
+      expect(deco().inserts.filter((b) => b.end)).toHaveLength(79);
+    });
+
     it("are shown with cells over several rows, over pages, in any order", () => {
       let seed = 11;
       const random = (n: number): number => (seed = (seed * 48271) % 2147483647) % n;
@@ -243,4 +379,95 @@ describe("what suggestions have deleted", () => {
       }
     }
   });
+
+  it("leaves the text apart that is still there when a joined paragraph is divided", () => {
+    const three = (): Shown => new Shown(docOf([p("a", "Alpha one"), p("b", "Beta two"), p("c", "Gamma three")]));
+    const enter = (s: Shown, offset: number): string => {
+      s.select(["a", offset]).run(splitParagraph());
+      return read(s.tree);
+    };
+    expect(enter(three().cut(["a", 6], ["c", 6]), 5)).toBe("Alpha/ one/-Beta two-/Gamma three");
+    expect(enter(three().cut(["a", 9], ["b", 0]), 9)).toBe("Alpha one//Beta two/Gamma three");
+    expect(enter(three().cut(["a", 9], ["b", 0]), 13)).toBe("Alpha one/Beta/ two/Gamma three");
+  });
+
+  it("names all of a joined paragraph alike, as spelling marks and menus go by that", () => {
+    const s = new Shown(docOf([p("a", "Alpha one"), p("b", "Beta two")])).cut(["a", 9], ["b", 0]);
+    expect(s.tree.pages[0]!.blocks.map((b) => b.lines.flatMap((l) => l.fragments.map((f) => f.blockId)))).toEqual([["a"], ["a"]]);
+  });
+
+  it("isn't at the caret when it is a row far away", () => {
+    const s = new Shown(docOf([p("a", "over"), table("t", [[p("x", "in it")]]), p("b", "under")]));
+    s.select(["x", 0]).run(deleteTableRowCmd());
+    const { anchor } = s.review.suggestions[0]!;
+    const start = { blockId: "a", offset: 0 };
+    expect(isWithin(s.tree, start, anchor)).toBe(false);
+    expect(isWithin(s.tree, start, { start, end: { blockId: "b", offset: 1 } })).toBe(true);
+  });
+
+  it("doesn't hide what is typed in its table", () => {
+    const cell = (id: string, more: Block[] = []): { id: string; blocks: Block[] } => ({ id, blocks: [p(`${id}1`, `${id} one`), p(`${id}2`, `${id} two`), ...more] });
+    const sources = { kind: "custom", id: "list", revision: 0, customType: "wordcanvas:bibliography", data: { all: true } } as unknown as Block;
+    for (const more of [[], [sources]]) {
+      const table = { kind: "table", id: "t", revision: 0, colFractions: [1], rows: [cell("x", more), cell("y"), cell("z")].map((c) => ({ cells: [c] })) } as unknown as TableBlock;
+      const s = new Shown(docOf([p("a", "over"), table, p("b", "under")], { sources: { S: { tag: "S", type: "book", title: "A book", year: "2020" } } } as never));
+      const type = (id: string, text: string): void => {
+        void s.tree;
+        s.select([id, 1]).run(insertText(text));
+        expect(read(s.tree), text).toContain(text);
+      };
+      s.select(["y1", 0]).run(deleteTableRowCmd());
+      type("x1", "first");
+      s.cut(["z1", 5], ["z2", 0]);
+      type("x2", "second");
+      type("z1", "third");
+    }
+  });
+
+  it("is where rejecting puts it, and all else is there once, whatever is done to it", () => {
+    let seed = 5;
+    const random = (n: number): number => (seed = (seed * 48271) % 2147483647) % n;
+    const parasOf = (blocks: readonly Block[]): Paragraph[][] => {
+      const cells = blocks.flatMap((b) => (b.kind === "table" ? b.rows.flatMap((r) => r.cells.flatMap((c) => parasOf(c.blocks))) : []));
+      return [blocks.filter((b): b is Paragraph => b.kind === "paragraph"), ...cells];
+    };
+    const textsIn = (blocks: readonly Block[]): string =>
+      blocks.map((b) => (b.kind === "paragraph" ? textOfRuns(b.runs) : b.kind === "table" ? `<${b.rows.map((r) => r.cells.map((c) => textsIn(c.blocks)).join("|")).join("||")}>` : b.kind)).join("/");
+    const rows = (id: string): TableBlock => ({
+      kind: "table", id, revision: 0, colFractions: [0.5, 0.5],
+      rows: [0, 1, 2].map((r) => ({ cells: [0, 1].map((c) => ({ id: `${id}-${r}${c}`, blocks: [p(`${id}x${r}${c}`, `in ${r}${c}`), p(`${id}y${r}${c}`, `and ${r}${c}`)] })) })),
+    }) as unknown as TableBlock;
+    for (let round = 0; round < 80; round++) {
+      const s = new Shown(docOf(Array.from({ length: 8 }, (_, i) => (i % 4 === 2 ? rows(`t${i}`) : i === 5 ? picture("i") : p(`p${i}`, i === 7 ? "" : `word${i} text${i}`)))));
+      const place = (list: readonly Paragraph[]): [string, number] => {
+        const x = list[random(list.length)]!;
+        return [x.id, random(textOfRuns(x.runs).length + 1)];
+      };
+      for (let step = 0; step < 9; step++) {
+        const lists = parasOf(s.doc.blocks).filter((x) => x.length > 0);
+        const list = lists[random(2) === 0 ? 0 : random(lists.length)]!;
+        const what = random(9);
+        const { suggestions } = s.review;
+        s.by = random(4) === 0 ? { id: "v", firstName: "Bea", lastName: "Roe" } : ME;
+        if (what < 3) {
+          const [a, b] = [place(list), place(list)].sort((x, y) => list.findIndex((q) => q.id === x[0]) - list.findIndex((q) => q.id === y[0]) || x[1] - y[1]);
+          s.cut(a!, b!);
+        } else if (what === 3) s.select(place(list)).run(splitParagraph());
+        else if (what === 4) s.select(place(lists.at(-1)!)).run(deleteTableRowCmd());
+        else if (what < 7 || suggestions.length === 0) s.select(place(list)).run(insertText("typed"));
+        else s.settle(suggestions[random(suggestions.length)]!.id, what === 7 ? acceptSuggestion : rejectSuggestion);
+
+        const name = `round ${round}, step ${step}`;
+        const { tree } = s;
+        const anew = createLayoutEngine();
+        expect(read(tree), name).toBe(read(anew.layout(s.doc, undefined, { arrange: createDeletedView().of(s.doc, s.review) })));
+        const live = (on: LayoutTree): string => on.pages.flatMap((page) => page.blocks.flatMap((b) => [b, ...(b.table?.rows ?? []).flatMap((r) => r.cells.flatMap((c) => c.blocks))])).map(linesOf).join("").replace(/\s/g, "");
+        expect(live(tree), name).toBe(live(anew.layout(s.doc)));
+        const taken = new Set([...deletedBlocks(s.doc, s.review).values(), ...s.review.suggestions.filter((x) => rowTakenFrom(x) !== undefined)]);
+        const shown = displayDocument(s.doc);
+        const arranged = createDeletedView().of(s.doc, s.review)?.(shown).doc ?? shown.doc;
+        expect(textsIn(arranged.blocks), name).toBe(textsIn(withDeleted(s.doc, s.review, [...taken]).blocks));
+      }
+    }
+  }, 30_000);
 });

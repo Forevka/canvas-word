@@ -79,7 +79,28 @@ export const SETTINGS_ORDER = [
   "w:bookFoldPrinting", "w:bookFoldPrintingSheets", "w:drawingGridHorizontalSpacing", "w:drawingGridVerticalSpacing",
   "w:displayHorizontalDrawingGridEvery", "w:displayVerticalDrawingGridEvery", "w:noPunctuationKerning", "w:characterSpacingControl",
   "w:strictFirstAndLastChars", "w:updateFields", "w:footnotePr", "w:endnotePr", "w:compat", "w:docVars", "w:themeFontLang", "w:clrSchemeMapping", "w:doNotAutoCompressPictures",
-  "w:decimalSymbol", "w:listSeparator", "w15:docId",
+  "w:decimalSymbol", "w:listSeparator", "w14:docId", "w15:docId",
+] as const;
+
+/** CT_Compat. */
+export const COMPAT_ORDER = [
+  "w:useSingleBorderforContiguousCells", "w:wpJustification", "w:noTabHangInd", "w:noLeading", "w:spaceForUL",
+  "w:noColumnBalance", "w:balanceSingleByteDoubleByteWidth", "w:noExtraLineSpacing", "w:doNotLeaveBackslashAlone",
+  "w:ulTrailSpace", "w:doNotExpandShiftReturn", "w:spacingInWholePoints", "w:lineWrapLikeWord6",
+  "w:printBodyTextBeforeHeader", "w:printColBlack", "w:wpSpaceWidth", "w:showBreaksInFrames", "w:subFontBySize",
+  "w:suppressBottomSpacing", "w:suppressTopSpacing", "w:suppressSpacingAtTopOfPage", "w:suppressTopSpacingWP",
+  "w:suppressSpBfAfterPgBrk", "w:swapBordersFacingPages", "w:convMailMergeEsc", "w:truncateFontHeightsLikeWP6",
+  "w:mwSmallCaps", "w:usePrinterMetrics", "w:doNotSuppressParagraphBorders", "w:wrapTrailSpaces",
+  "w:footnoteLayoutLikeWW8", "w:shapeLayoutLikeWW8", "w:alignTablesRowByRow", "w:forgetLastTabAlignment",
+  "w:adjustLineHeightInTable", "w:autoSpaceLikeWord95", "w:noSpaceRaiseLower", "w:doNotUseHTMLParagraphAutoSpacing",
+  "w:layoutRawTableWidth", "w:layoutTableRowsApart", "w:useWord97LineBreakRules", "w:doNotBreakWrappedTables",
+  "w:doNotSnapToGridInCell", "w:selectFldWithFirstOrLastChar", "w:applyBreakingRules", "w:doNotWrapTextWithPunct",
+  "w:doNotUseEastAsianBreakRules", "w:useWord2002TableStyleRules", "w:growAutofit", "w:useFELayout",
+  "w:useNormalStyleForList", "w:doNotUseIndentAsNumberingTabStop", "w:useAltKinsokuLineBreakRules",
+  "w:allowSpaceOfSameStyleInTable", "w:doNotSuppressIndentation", "w:doNotAutofitConstrainedTables",
+  "w:autofitToFirstFixedWidthCell", "w:underlineTabInNumList", "w:displayHangulFixedWidth",
+  "w:splitPgBreakAndParaMark", "w:doNotVertAlignCellWithSp", "w:doNotBreakConstrainedForcedTable",
+  "w:doNotVertAlignInTxbx", "w:useAnsiKerningPairs", "w:cachedColBalance", "w:compatSetting",
 ] as const;
 
 /** CT_TcPr — table-cell properties (w:tcPr). */
