@@ -48,6 +48,13 @@ export interface ExportBookmarkMark {
 export interface PartCtx {
   /** w:sectPr of a section that ends inside the body. */
   sectPr?: (sectionBreak: NonNullable<ParaStyle["sectionBreak"]>) => string;
+  /** The header and footer parts in force, by kind and type. */
+  bandRefs?: Map<string, string>;
+  /** The document has a watermark, which every section's headers must hold; `even`: even
+   *  pages have headers of their own. */
+  watermark?: { even: boolean; notOnFirst: boolean };
+  /** What a paragraph begins with. */
+  lead?: { blockId: string; xml: string };
   rels: RelManager;
   media: MediaManager;
   warn: (code: string, detail?: string) => void;
@@ -356,7 +363,7 @@ const bookmarkEl = (m: ExportBookmarkMark): string =>
 function paragraphXml(p: Paragraph, ctx: PartCtx): string {
   const isEmpty = p.runs.every((r) => r.text.length === 0) && !p.runs.some((r) => r.style.footnoteRef);
   const markRun = isEmpty && p.runs[0] ? p.runs[0].style : undefined;
-  const pPr = pPrXml(p.style, ctx, markRun);
+  const pPr = pPrXml(p.style, ctx, markRun) + (ctx.lead?.blockId === p.id ? ctx.lead.xml : "");
   const runs = isEmpty ? [] : p.runs;
   const marks = ctx.bookmarksByBlock.get(p.id);
   const pAttrs = paraIdAttrs(p, ctx);
@@ -1258,8 +1265,9 @@ function shapeParagraphXml(shape: Extract<Block, { kind: "shape" }>, ctx: PartCt
 /** A header or footer with nothing in it. */
 const NO_BAND: Block[] = [{ kind: "paragraph", id: "empty-band", revision: 0, runs: [{ text: "", style: DEFAULT_CHAR_STYLE }], style: DEFAULT_PARA_STYLE }];
 
-/** Band reference + part registration callback: returns the new relationship id. */
-export type AddBandPart = (blocks: Block[], kind: "header" | "footer") => string;
+/** Band reference + part registration callback: returns the relationship id. With
+ *  `watermarked`, the part gets the watermark, in the size for that section. */
+export type AddBandPart = (blocks: Block[], kind: "header" | "footer", watermarked?: SectionProps) => string;
 
 /** w:pgBorders — page border box. style maps 1:1 to OOXML @w:val; w:space is in
  *  points (clamped 0-31 per the schema). */
@@ -1300,7 +1308,12 @@ export function sectPrXml(
   // Header/footer references (default/first/even).
   const band = (blocks: Block[] | undefined, kind: "header" | "footer", type: string): void => {
     if (!blocks) return;
-    const id = addBand(blocks, kind);
+    const marked = ctx.watermark && kind === "header" && !(type === "first" && ctx.watermark.notOnFirst);
+    const id = addBand(blocks, kind, marked ? s : undefined);
+    // One that is the previous section's is left out: Word calls it "linked to previous",
+    // and would make a copy of a part that is named twice.
+    if (ctx.bandRefs?.get(kind + type) === id) return;
+    ctx.bandRefs?.set(kind + type, id);
     c.push(el(`w:${kind}Reference`, { "w:type": type, "r:id": id }));
   };
   band(s.header, "header", "default");
@@ -1383,12 +1396,19 @@ export function buildDocumentXml(
     for (const kind of ["header", "footer"] as const) {
       if (!full[kind] && ended.some((e) => e[kind])) full[kind] = NO_BAND;
       if (!full[`${kind}Even`] && ended.some((e) => e[`${kind}Even`])) full[`${kind}Even`] = full[kind] ?? NO_BAND;
+      if (!full[`${kind}First`] && (full.headerFirst || full.footerFirst) && ended.some((e) => e[`${kind}First`])) full[`${kind}First`] = full[kind] ?? NO_BAND;
+    }
+    if (ctx.watermark) {
+      full.header ??= NO_BAND;
+      if (full.footerFirst) full.headerFirst ??= full.header;
+      if (ctx.watermark.even) full.headerEven ??= full.header;
     }
     ended.push(full);
     return full;
   };
   ctx = {
     ...ctx,
+    bandRefs: new Map(),
     sectPr: ({ type, props }) => {
       const own = effectiveSection(section, props);
       return sectPrXml(inFull(props.carried ? { ...own, carried: props.carried } : own), ctx, addBand, false, type);

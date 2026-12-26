@@ -770,6 +770,12 @@ export interface BandRefs {
   even?: string;
 }
 
+/** A watermark found in a header (Word's own, known by the shape's name). */
+export type IRWatermark = { widthEmu: number; heightEmu: number } & (
+  | { kind: "text"; text: string; fontFamily?: string; fontSizeEmu?: number; bold: boolean; italic: boolean; color?: string; opacity: number; rotated: boolean }
+  | { kind: "picture"; relId: string; washout: boolean }
+);
+
 /** What a w:sectPr says about its headers and footers. A reference it leaves out is the
  *  one of the section before. */
 export interface SectionBands {

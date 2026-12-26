@@ -102,14 +102,28 @@ describe("headers of several sections", () => {
     expect(own(again(doc))).toEqual(["h1", "f1", "h2", undefined]);
   });
 
-  it("are written for every section, sharing a part", () => {
+  it("are written once, the later sections being linked to the one before", () => {
     const doc = DocumentBuilder.create().header((s) => void s.paragraph("Report")).paragraph("a").sectionBreak().paragraph("b").sectionBreak({ columns: { count: 2 }, breakType: "continuous" }).paragraph("c").build();
     const parts = partsOf(doc);
     const refs = [...parts["word/document.xml"]!.matchAll(/<w:headerReference [^>]*r:id="([^"]*)"/g)].map((m) => m[1]);
-    expect(refs).toHaveLength(3);
-    expect(new Set(refs).size).toBe(1);
+    expect(refs).toHaveLength(1);
     expect(refs[0]).not.toBe("");
     expect(Object.keys(parts).filter((k) => /header\d+\.xml$/.test(k))).toHaveLength(1);
+      const back = again(doc);
+    expect(back.blocks.some((x) => (x as Paragraph).style.sectionBreak?.props.header)).toBe(false);
+    expect(back.section.header!.map(textOf)).toEqual(["Report"]);
+  });
+
+  it("keep a first page's footer from bringing back the first header of a section before", () => {
+    const doc = DocumentBuilder.create()
+      .header((s) => void s.paragraph("Usual"))
+      .footer((s) => void s.paragraph("Last"), { variant: "first" })
+      .paragraph("a")
+      .sectionBreak({ headerFirst: (s) => void s.paragraph("Cover"), orientation: "landscape" })
+      .paragraph("b")
+      .build();
+    const back = again(doc);
+    expect((back.section.headerFirst ?? back.section.header)!.map(textOf)).toEqual(["Usual"]);
   });
 
   it("don't reach sections that have none", () => {

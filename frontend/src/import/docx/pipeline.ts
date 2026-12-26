@@ -2,8 +2,9 @@
 // footer parts) → IR → Document. Pure (no worker/DOM references) so the whole
 // pipeline runs under vitest in Node; worker.ts is just transport around this.
 
-import type { Block, BandContainer, Paragraph } from "@cw/shared";
-import { BAND_CONTAINERS, markImportedTocEntries } from "@cw/shared";
+import type { Block, BandContainer, Paragraph, SectionProps, TextWatermark, Watermark } from "@cw/shared";
+import { BAND_CONTAINERS, markImportedTocEntries, textOfRuns } from "@cw/shared";
+import { watermarkSize } from "../../layout/watermark";
 import type { Carried } from "@cw/shared";
 import { carry, CARRY, PartReader, readParts } from "./carry";
 import { findMainDocumentPart } from "./contentTypes";
@@ -17,7 +18,7 @@ import { parseThemeXml, EMPTY_THEME } from "./theme";
 import { attr, el, els, numAttr, onOff, parseXml, rootEl } from "./xml";
 import { round2, twipsToPx } from "./units";
 import { openArchive, type Archive } from "./zip";
-import { ImportError, WarningSink, type BandRefs, type ImportMedia, type ImportPhase, type ImportResult, type IRBlock, type IRParaProps, type IRSdtProps, type MediaCollector, type RunImportOpts, type SectionBands } from "./types";
+import { ImportError, WarningSink, type BandRefs, type ImportMedia, type ImportPhase, type ImportResult, type IRBlock, type IRParaProps, type IRSdtProps, type IRWatermark, type MediaCollector, type RunImportOpts, type SectionBands } from "./types";
 
 export function runImport(
   bytes: Uint8Array,
@@ -115,10 +116,18 @@ export function runImport(
   const settingsXml = partByRelType(archive, rels, "settings") ?? archive.text("word/settings.xml");
   const settings: ParsedSettings = settingsXml !== undefined ? parseSettings(settingsXml) : { evenAndOdd: false };
   const evenAndOdd = settings.evenAndOdd;
-  const story = (relId: string | undefined): Block[] | undefined => mapStory(archive, rels, relId, mapper, mediaFor, warnings, ir.sdts);
+  const watermarks = new Map<string, Watermark>();
+  const story = (relId: string | undefined): Block[] | undefined => {
+    const found: Watermark[] = [];
+    const story = mapStory(archive, rels, relId, mapper, mediaFor, warnings, ir.sdts, section, found);
+    if (!found[0]) return story;
+    watermarks.set(relId!, found[0]);
+    const [first, ...more] = story ?? [];
+    return more.length === 0 && first?.kind === "paragraph" && textOfRuns(first.runs) === "" ? undefined : story;
+  };
   const bands = inheritedBands(ir.blocks, ir.section, evenAndOdd);
   for (const [slot, relId] of bands.get(null)!) {
-    const blocks = story(relId);
+    const blocks = story(relId) ?? (watermarks.has(relId) && section[defaultOf(slot)] ? [mapper.emptyParagraph()] : undefined);
     if (blocks) section[slot] = blocks;
   }
   // A page has the header and footer of the section that starts it; one it doesn't have
@@ -126,10 +135,14 @@ export function runImport(
   for (const { props, patch } of mapper.keptSections()) {
     const own = bands.get(props)!;
     for (const slot of BAND_CONTAINERS) {
-      const relId = own.get(slot) ?? (/First|Even/.test(slot) ? own.get(slot.replace(/First|Even/, "") as BandContainer) : undefined);
-      if (section[slot] ? relId !== bands.get(null)!.get(slot) : own.get(slot)) patch[slot] = story(relId) ?? [mapper.emptyParagraph()];
+      const relId = own.get(slot) ?? (/First|Even/.test(slot) ? own.get(defaultOf(slot)) : undefined);
+      if (section[slot] ? relId === bands.get(null)!.get(slot) : !own.get(slot)) continue;
+      const blocks = story(relId);
+      if (blocks || section[slot] || !watermarks.has(relId!) || (patch[defaultOf(slot)] ?? section[defaultOf(slot)])) patch[slot] = blocks ?? [mapper.emptyParagraph()];
     }
   }
+
+  const watermark = documentWatermark([...mapper.keptSections().map((s) => s.props), null].map((props) => bands.get(props)!), watermarks, warnings);
 
   // Footnotes: map the bodies of the notes actually referenced (in document
   // order, so numbering matches). Each note's own rels resolve its media/links.
@@ -187,6 +200,7 @@ export function runImport(
   progress("map", 1);
 
   const doc: ImportResult["doc"] = { section, blocks };
+  if (watermark) doc.watermark = watermark;
   if (Object.keys(footnotes).length > 0) doc.footnotes = footnotes;
   if (Object.keys(endnotes).length > 0) doc.endnotes = endnotes;
   const sdts = mapSdts(ir.sdts);
@@ -246,6 +260,8 @@ function mapStory(
   mediaFor: (rels: Relationships) => MediaStore,
   warnings: WarningSink,
   sdts: Record<string, IRSdtProps>,
+  section: SectionProps,
+  watermarks: Watermark[],
 ): Block[] | undefined {
   if (!relId) return undefined;
   const rel = documentRels.get(relId);
@@ -255,9 +271,56 @@ function mapStory(
     return undefined;
   }
   const partRels = relsOf(archive, rel.target);
-  const ir = parseHeaderFooterXml(xml, rel.target, warnings, sdts);
-  const blocks = mapper.mapBlocks(ir, mediaFor(partRels), linkResolverFor(partRels));
+  const found: IRWatermark[] = [];
+  const ir = parseHeaderFooterXml(xml, rel.target, warnings, sdts, found);
+  const media = mediaFor(partRels);
+  const blocks = mapper.mapBlocks(ir, media, linkResolverFor(partRels));
+  for (const w of found) {
+    const mapped = mapWatermark(w, section, media);
+    if (mapped) watermarks.push(mapped);
+  }
   return blocks.length > 0 ? blocks : undefined;
+}
+
+const defaultOf = (slot: BandContainer): BandContainer => slot.replace(/First|Even/, "") as BandContainer;
+
+const emuToPx = (emu: number): number => Math.round((emu / 9525) * 100) / 100;
+
+function mapWatermark(w: IRWatermark, section: SectionProps, media: MediaStore): Watermark | undefined {
+  const [widthPx, heightPx] = [emuToPx(w.widthEmu), emuToPx(w.heightEmu)];
+  if (w.kind === "picture") {
+    const src = media.resolve(w.relId);
+    return src ? { kind: "picture", src, widthPx, heightPx, ...(w.washout ? { washout: true } : {}) } : undefined;
+  }
+  const out: TextWatermark = {
+    kind: "text",
+    text: w.text,
+    fontFamily: w.fontFamily ?? "Calibri",
+    color: w.color ?? "#c0c0c0",
+    ...(w.bold ? { bold: true } : {}),
+    ...(w.italic ? { italic: true } : {}),
+    // Word writes 1pt for a text that is as large as fits.
+    ...(w.fontSizeEmu && w.fontSizeEmu > 12700 ? { fontSizePx: emuToPx(w.fontSizeEmu) } : {}),
+    ...(w.rotated ? { diagonal: true } : {}),
+    ...(w.opacity < 1 ? { semitransparent: true } : {}),
+  };
+  const usual = watermarkSize(out, section);
+  const near = (a: number, b: number): boolean => Math.abs(a - b) <= 0.04 * b;
+  return !widthPx || !heightPx || (near(widthPx, usual.width) && near(heightPx, usual.height)) ? out : { ...out, widthPx, heightPx };
+}
+
+/** The document's watermark, from those of its headers (`sections`: the header parts of each
+ *  section). */
+function documentWatermark(sections: Map<BandContainer, string>[], found: Map<string, Watermark>, warnings: WarningSink): Watermark | undefined {
+  const of = (slots: Map<BandContainer, string>, slot: BandContainer): Watermark | undefined => found.get(slots.get(slot) ?? "");
+  const all = [...sections].reverse().flatMap((s) => (["header", "headerEven", "headerFirst"] as const).map((slot) => of(s, slot)));
+  const watermark = all.find((w) => w);
+  if (!watermark) return undefined;
+  if (sections.some((s) => !of(s, "header"))) {
+    warnings.add("watermark-everywhere", "A watermark that was on some pages only is shown on every page.");
+  }
+  const first = sections.filter((s) => s.has("headerFirst"));
+  return first.length > 0 && first.every((s) => !of(s, "headerFirst")) ? { ...watermark, notOnFirst: true } : watermark;
 }
 
 /** Every section's header and footer parts by slot, keyed by the props of the paragraph that
@@ -274,8 +337,8 @@ function inheritedBands(blocks: IRBlock[], last: SectionBands | null, evenAndOdd
     const slots = new Map<BandContainer, string>();
     for (const [kind, refs] of [["header", header], ["footer", footer]] as const) {
       if (refs.default) slots.set(kind, refs.default);
-      if (own.titlePg && refs.first) slots.set(`${kind}First`, refs.first);
-      if (evenAndOdd && refs.even) slots.set(`${kind}Even`, refs.even);
+      if (own.titlePg && refs.first && refs.first !== refs.default) slots.set(`${kind}First`, refs.first);
+      if (evenAndOdd && refs.even && refs.even !== refs.default) slots.set(`${kind}Even`, refs.even);
     }
     out.set(key, slots);
   };
