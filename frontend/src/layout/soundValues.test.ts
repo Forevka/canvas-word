@@ -53,6 +53,11 @@ describe("a section with impossible numbers", () => {
     expect(44 * columns!.gapPx).toBeLessThan(624);
   });
 
+  it("writes a page number in digits that would be endless in Roman ones", () => {
+    const d = between({ pageNumberStart: 1e11, pageNumberFormat: "roman" });
+    expect(createLayoutEngine().layout({ ...d, blocks: d.blocks.slice(1) }).pages[0]!.label).toBe("2147483647");
+  });
+
   it("shows plain page numbers for a format that doesn't exist", () => {
     for (const pageNumberFormat of ["constructor", "zz"] as unknown as PageNumFmt[]) {
       const d = between({ pageNumberStart: 7, pageNumberFormat });

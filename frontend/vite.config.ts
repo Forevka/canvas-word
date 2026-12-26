@@ -96,6 +96,15 @@ export default defineConfig(({ mode }) => {
           },
         },
         {
+          // Only the zlib polyfill asks for it, and for no more than these.
+          name: "small-assert-in-workers",
+          enforce: "pre" as const,
+          load(id: string) {
+            if (!/[\\/]assert[\\/]build[\\/]assert\.js$/.test(id)) return null;
+            return "const ok = (v, m) => { if (!v) throw new Error(m || 'assertion failed'); }; module.exports = ok; ok.ok = ok; ok.equal = (a, b, m) => ok(a == b, m);";
+          },
+        },
+        {
           // Vite leaves the whitespace in a library, so that apps can still shake it. Nothing shakes a worker.
           name: "no-whitespace-in-workers",
           // After Vite's own minifying, which would write it back.

@@ -613,6 +613,7 @@ try {
       await focus("b");
       await page.keyboard.press("Shift+F10");
       await page.locator(".cw-menu [role=menuitem]", { hasText: "Insert Field…" }).click();
+      await page.locator(".cw-fc-modal").waitFor(); // it loads when it is first asked for
       found.push(...(await read("kinds of field", ".cw-fc-modal select:first-of-type option")));
       await page.keyboard.press("Escape");
       return [...new Set(found)];
