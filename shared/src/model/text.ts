@@ -452,6 +452,15 @@ export function styleAtRuns(runs: Run[], offset: number): CharStyle | undefined 
   return runs[0]?.style;
 }
 
+/** The style for what is typed at `offset`: as styleAtRuns, but after a field or before it
+ *  text isn't part of the field. */
+export function typingStyleAt(runs: Run[], offset: number): CharStyle | undefined {
+  const style = styleAtRuns(runs, offset);
+  if (style?.fieldId === undefined || (offset > 0 && styleOfCharAt(runs, offset)?.fieldId === style.fieldId)) return style;
+  const { fieldId: _, ...plain } = style;
+  return plain;
+}
+
 /** Style of the character AT `index` (the run covering it), or undefined when out
  *  of range. Distinct from styleAtRuns (which returns the char BEFORE a caret
  *  offset): use this to inspect a specific character, e.g. an inline-equation
