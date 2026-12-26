@@ -6936,6 +6936,7 @@ const handle: EditorHandle = {
     for (const el of detachables) el.remove(); // body-level floats (find bar, image bar, …)
     sync?.destroy();
     editor.destroy();
+    if ((window.__cw as { editor?: unknown } | undefined)?.editor === editor) delete window.__cw;
     shell.root.remove();
   },
 };

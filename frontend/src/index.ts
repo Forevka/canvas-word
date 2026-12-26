@@ -786,6 +786,8 @@ export function createEditor(
   let mode: EditMode = options.mode ?? (options.readonly ? "view" : "edit");
   const allowedModes = options.allowedModes;
   // Editors nested in this one (previews, style samples) share its surfaces.
+  /** They listen to the page, which would keep this editor in memory after it is destroyed. */
+  const children = new Set<ChildDocument>();
   const makeChildEditor: typeof createEditor = (host, childDoc, o) => createEditor(host, childDoc, { ...o, surfaces });
   const readonly = mode === "view";
   // Multiplicative zoom step (toolbar +/- and Ctrl+wheel) — per-instance.
@@ -2712,7 +2714,8 @@ export function createEditor(
     dispatch,
     focusProxy: () => proxy.focus(),
   });
-  container.addEventListener("mousedown", () => sdtPopupCtl.close());
+  const closeSdtPopup = (): void => sdtPopupCtl.close();
+  container.addEventListener("mousedown", closeSdtPopup);
 
   const insertWithAutoCorrect = (data: string): void => {
     const sdt = sdtAtCaret();
@@ -4764,15 +4767,12 @@ export function createEditor(
 
   // Ctrl/Cmd + wheel zooms (Word/browser convention), anchored on the cursor so
   // the point under the pointer stays put across the zoom.
-  container.addEventListener(
-    "wheel",
-    (ev: WheelEvent) => {
-      if (!ev.ctrlKey && !ev.metaKey) return;
-      ev.preventDefault();
-      applyZoom(paint.getZoom() * (ev.deltaY < 0 ? zoomStep : 1 / zoomStep), ev.clientY);
-    },
-    { passive: false },
-  );
+  const onWheel = (ev: WheelEvent): void => {
+    if (!ev.ctrlKey && !ev.metaKey) return;
+    ev.preventDefault();
+    applyZoom(paint.getZoom() * (ev.deltaY < 0 ? zoomStep : 1 / zoomStep), ev.clientY);
+  };
+  container.addEventListener("wheel", onWheel, { passive: false });
 
   // Soft keyboard: when it opens, the VISUAL viewport shrinks but the document's
   // native scroll doesn't know the caret is now behind it. On a visualViewport
@@ -4874,13 +4874,22 @@ export function createEditor(
     },
     getDocumentPages: ownPages,
     getStyleContext,
-    createChild: (): ChildDocument =>
-      createChildDocument({
+    createChild: (): ChildDocument => {
+      const child = createChildDocument({
         getStyleContext,
         makeEditor: makeChildEditor,
         ...(options.theme ? { theme: options.theme } : {}),
         ...(options.behavior ? { behavior: options.behavior } : {}),
-      }),
+      });
+      children.add(child);
+      return {
+        ...child,
+        destroy: () => {
+          children.delete(child);
+          child.destroy();
+        },
+      };
+    },
     getSelectedObject(): string | null {
       return selectedObject;
     },
@@ -5242,11 +5251,14 @@ export function createEditor(
     canRedo: (): boolean => mayReplay(undoMgr.nextRedo) && undoMgr.canRedo,
     destroy(): void {
       destroyed = true;
+      for (const child of children) child.destroy();
       cancelFormatPainter();
       searchClear();
       closeContextMenu();
       sdtInspector?.close();
       tableProps?.close();
+      container.removeEventListener("mousedown", closeSdtPopup);
+      container.removeEventListener("wheel", onWheel);
       container.removeEventListener("keydown", keymapHandler);
       container.removeEventListener("keydown", onCropKeyCapture, true);
       container.removeEventListener("contextmenu", onContextMenu);

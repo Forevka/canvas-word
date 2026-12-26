@@ -26,10 +26,11 @@ export interface A11yMirror {
 
 // sr-only: present for assistive tech, invisible and layout-neutral. Pinned to
 // the origin at 1px + clip (the broadly-supported idiom) so it never adds scroll
-// height. `user-select:none` keeps it out of mouse selections.
+// height. `user-select:none` keeps it out of mouse selections. `nowrap`: 1px wide, every
+// word would be a line of its own, which in a long document takes 70 ms after each Enter.
 const SR_ONLY =
   "position:absolute;top:0;left:0;width:1px;height:1px;margin:0;padding:0;overflow:hidden;" +
-  "clip:rect(0,0,0,0);white-space:normal;pointer-events:none;user-select:none;color:#000;";
+  "clip:rect(0,0,0,0);white-space:nowrap;pointer-events:none;user-select:none;color:#000;";
 
 const SYNC_AFTER_MS = 120;
 const NAME_CAP = 80; // cap a selection announcement so it isn't a paragraph long
