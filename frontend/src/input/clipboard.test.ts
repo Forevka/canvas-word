@@ -30,7 +30,7 @@ describe("tableRectToClipboard", () => {
     const t = table([[cell("A"), cell("B")], [cell("C"), cell("D")]]);
     const { html, text } = tableRectToClipboard(t, { r0: 0, c0: 0, r1: 1, c1: 1 }, blankDocument());
     expect(text).toBe("A\tB\nC\tD");
-    expect(html.startsWith("<table>")).toBe(true);
+    expect(html.startsWith("<table ")).toBe(true);
     expect((html.match(/<tr>/g) ?? []).length).toBe(2);
     expect((html.match(/<td/g) ?? []).length).toBe(4);
     expect(html).toContain("A");
@@ -65,7 +65,7 @@ describe("rangeToClipboard", () => {
 
   it("keeps headings, nested lists and tables", () => {
     const { html, text } = rangeToClipboard(doc, paras, { blockId: paras[0]!.id, offset: 1 }, { blockId: paras.at(-1)!.id, offset: 3 });
-    const bare = html.replace(/ style="[^"]*"/g, "").replace(/<\/?span>/g, "");
+    const bare = html.replace(/ style="[^"]*"/g, "").replace(/<\/?span>|<col>/g, "");
     expect(bare).toBe("<h1>op</h1><ul><li>a<ul><ul><li>b</li></ul></ul></li><li>c</li></ul><table><tr><td><p>x</p></td><td><p>y</p></td></tr></table><p>The</p>");
     expect(text).toBe("op\n• a\n    ▪ b\n• c\nx\ty\nThe");
   });
@@ -85,7 +85,7 @@ describe("what others read", () => {
   const docOf = (blocks: Block[], more: Partial<Document> = {}): Document => ({ ...blankDocument(), stylesheet: defaultStylesheet(), lists, blocks, ...more });
   const copy = (doc: Document, from: Paragraph, to: Paragraph, start = 0, end = to.runs.map((r) => r.text).join("").length) => {
     const { html, text } = copyRange(doc, emptyReview("d"), { blockId: from.id, offset: start }, { blockId: to.id, offset: end });
-    return { html, text, bare: html.replace(/<style>.*?<\/style>/, "").replace(/ (style|href|name|id|align|size|width)="[^"]*"/g, "").replace(/<\/?span>/g, "").replace(/&nbsp;/g, " ") };
+    return { html, text, bare: html.replace(/<style>.*?<\/style>/, "").replace(/ (style|href|name|id|align|size|width)="[^"]*"/g, "").replace(/<\/?span>|<col>/g, "").replace(/&nbsp;/g, " ") };
   };
 
   it("keeps everything when the selection goes on into the notes, which come at the end", () => {
@@ -141,6 +141,33 @@ describe("what others read", () => {
     expect(copy(doc, a, b).text).toBe("1. a 2. b\t3\nc\t4");
     expect(copy(doc, head, a).bare).toBe("<ol><li>a</li><li>b</li></ol>");
     expect(copy(doc, doc.blocks[0] as Paragraph, a, 3).bare).toBe("<p>ore</p><table><tr><td><p>1</p></td><td><p>2</p></td></tr><tr><td><ol><li>a</li><li>b</li></ol></td><td><p>3</p></td></tr></table>");
+  });
+
+  it("draws a table as it is drawn here", () => {
+    const line = { color: "#0f5661", widthPx: 2 };
+    const t: TableBlock = {
+      ...table([[cell("a", { shading: "#ffdd00", borders: { bottom: line }, margin: { top: 4, right: 8, bottom: 4, left: 0 } }), cell("b", { vAlign: "center" })], [cell("c"), cell("d", { borders: {} })]]),
+      align: "center", colFractions: [0.25, 0.75], preferredWidth: { type: "px", value: 400 },
+    };
+    t.rows[1]!.props = { height: { value: 80, rule: "exact" } };
+    const doc = docOf([para("Before"), t, para("End")]);
+    const { html } = copy(doc, doc.blocks[0] as Paragraph, doc.blocks[2] as Paragraph);
+    const styles = [...html.matchAll(/<(?:table|col|tr|td) style="([^"]*)"/g)].map((m) => m[1]);
+    const grid = "border-top:0.75pt solid #bfbfbf;border-right:0.75pt solid #bfbfbf;border-bottom:0.75pt solid #bfbfbf;border-left:0.75pt solid #bfbfbf";
+    expect(html).toContain('<div align="center"><table');
+    expect(styles).toEqual([
+      "border-collapse:collapse;width:300pt", "width:75pt", "width:225pt",
+      "vertical-align:top;background:#ffdd00;border-top:none;border-right:none;border-bottom:1.5pt solid #0f5661;border-left:none;padding:3pt 6pt 3pt 0pt;width:75pt",
+      `vertical-align:top;vertical-align:middle;${grid};padding:0pt 5.4pt 0pt 5.4pt;width:225pt`,
+      "height:60pt;mso-height-rule:exactly",
+      `vertical-align:top;${grid};padding:0pt 5.4pt 0pt 5.4pt;width:75pt`,
+      "vertical-align:top;border-top:none;border-right:none;border-bottom:none;border-left:none;padding:0pt 5.4pt 0pt 5.4pt;width:225pt",
+    ]);
+    const read = readPasted(dom(html), html)!.blocks[1]!;
+    expect(read.kind === "table" && read.widthsPx?.map(Math.round)).toEqual([100, 300]);
+    // A part of it is as wide as that part, and one that fits its text has no width.
+    expect(copyCells(doc, emptyReview("d"), "tbl", { r0: 0, c0: 1, r1: 1, c1: 1 })!.html).toContain('<table style="border-collapse:collapse;width:225pt"><col style="width:225pt"><tr>');
+    expect(copyCells({ ...doc, blocks: [{ ...t, widthMode: "autofitContents" }] }, emptyReview("d"), "tbl", { r0: 0, c0: 0, r1: 1, c1: 1 })!.html).not.toMatch(/<col|;width/);
   });
 
   it("has the page numbers of the contents, and nothing that is hidden", () => {

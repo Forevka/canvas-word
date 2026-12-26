@@ -3,13 +3,14 @@
 // the HTML flavor is what makes paste into real Word / Google Docs keep styles.
 // Paste is in pasteHtml.ts.
 
-import type { Block, BookmarkRange, CharStyle, CustomBlock, Document, GridRect, GridSlot, ListDefinition, ListLevel, ListNumberFormat, ParaStyle, Paragraph, ReviewLayer, Run, TableBlock, TableRow } from "@cw/shared";
+import type { Block, BookmarkRange, CellBorder, CellBorders, CharStyle, CustomBlock, Document, GridRect, GridSlot, ListDefinition, ListLevel, ListNumberFormat, ParaStyle, Paragraph, ReviewLayer, Run, TableBlock, TableRow } from "@cw/shared";
 import type { DocPosition } from "@cw/shared";
 import { BAND_CONTAINERS, bakeSuggestions, bandParagraphIds, blockById, bodyParagraphs, buildTableGrid, bytesToBase64, citationItems, containerBlocks, DEFAULT_CHAR_STYLE, displayDocument, headingLevels, isAddinField, isCollapsed, isHiddenBookmark, isHiddenParagraph, markerPattern, markerText, normalizeRect, paragraphsOf, shapeTextParagraphIds, sliceRuns, sourcesOf, toShownOffset } from "@cw/shared";
 import { textOfRuns } from "@cw/shared";
 import { headingLevelOf } from "../a11y/mirror";
 import { findTableById } from "../editor/commands";
-import { read, type Marker, type Note, type Reading } from "../export/text/common";
+import { cellCss, read, type Marker, type Note, type Reading } from "../export/text/common";
+import { bodyRoom, columnWidths, DEFAULT_CELL_MARGIN, eachTable, textWidth } from "../import/docx/tableWidth";
 import { mediaStore } from "../media/store";
 import type { PasteTarget } from "./pasteHtml";
 
@@ -130,6 +131,8 @@ interface Copied {
   /** The notes that it refers to. */
   notes: Set<Note>;
   numbering: Numbering[];
+  /** How wide the columns of each table are, in px. */
+  widths: ReadonlyMap<string, number[]>;
 }
 
 /** `blocks` is what is copied, `story` the text that it is from, for the numbers of lists. */
@@ -145,7 +148,11 @@ function copied(doc: Document, blocks: Block[], story: Block[] = doc.blocks, fro
   const here = lengths(bodyParagraphs({ ...doc, blocks }));
   const all = here.size > 0 ? lengths(paragraphsOf(doc)) : here;
   const whole = new Set([...here].filter(([id, n]) => n === all.get(id)).map(([id]) => id));
-  return { doc, from, given: new Set(), whole, lists, reading: read({ ...doc, blocks: story }), headingLevel: headingLevels(doc), notes: new Set(), numbering: [] };
+  const widths = new Map<string, number[]>();
+  eachTable(story, story === doc.blocks ? bodyRoom(doc) : () => textWidth(doc.section), (t, room) => {
+    if (t.widthMode !== "autofitContents") widths.set(t.id, columnWidths(t, room).widths.map((w) => w / 15));
+  });
+  return { doc, from, given: new Set(), whole, lists, reading: read({ ...doc, blocks: story }), headingLevel: headingLevels(doc), notes: new Set(), numbering: [], widths };
 }
 function sourcesAttribute(fieldId: string | undefined, { doc, given }: Copied): string {
   const tags = citationItems(doc, fieldId)?.map((it) => it.tag).filter((t) => sourcesOf(doc).has(t) && !given.has(t)) ?? [];
@@ -218,8 +225,9 @@ function notesToHtml(c: Copied): string {
     .join("");
 }
 
-// Lengths in points, which pasteHtml.ts takes as the spacing of a printed page.
-const pt = (px: number): string => `${Math.round(px * 7.5) / 10}pt`;
+// Lengths in points, which pasteHtml.ts takes as the spacing of a printed page, and which Word
+// doesn't round down as it does the pixels of a line.
+const pt = (px: number): string => `${Math.round(px * 75) / 100}pt`;
 const paraCss = (s: ParaStyle): string =>
   `text-align:${s.align};line-height:${s.lineHeight};margin-top:${pt(s.spaceBeforePx)};margin-bottom:${pt(s.spaceAfterPx)}` +
   (s.list ? "" : `;margin-left:${pt(s.indentLeftPx)};text-indent:${pt(s.indentFirstLinePx)}`);
@@ -406,13 +414,31 @@ function cellsIn(table: TableBlock, rect: GridRect): (GridSlot | null | undefine
   );
 }
 
+const LINE: CellBorder = { color: "#bfbfbf", widthPx: 1 };
+/** What a cell that says nothing of its lines is drawn with. */
+const GRID: CellBorders = { top: LINE, right: LINE, bottom: LINE, left: LINE };
+
 function tableToHtml(table: TableBlock, rect: GridRect, c: Copied): string {
+  const { r0, c0, c1 } = normalizeRect(buildTableGrid(table), rect);
+  const widths = c.widths.get(table.id);
+  const wide = (from: number, to: number): string[] => (widths ? [`width:${pt(widths.slice(from, to).reduce((a, b) => a + b, 0))}`] : []);
   const cell = (s: GridSlot | undefined): string => {
     if (!s) return "<td></td>";
     const span = (name: string, n: number): string => attribute(name, n > 1 ? `${n}` : undefined);
-    return `<td${span("colspan", s.colSpan)}${span("rowspan", s.rowSpan)}>${blocksToHtml(s.cell.blocks, c)}</td>`;
+    const { margin = DEFAULT_CELL_MARGIN, borders = GRID } = s.cell;
+    const padding = (["top", "right", "bottom", "left"] as const).map((side) => pt(margin[side])).join(" ");
+    const css = ["vertical-align:top", ...cellCss({ ...s.cell, borders }, pt), `padding:${padding}`, ...wide(s.originCol, s.originCol + s.colSpan)];
+    return `<td${span("colspan", s.colSpan)}${span("rowspan", s.rowSpan)} style="${css.join(";")}">${blocksToHtml(s.cell.blocks, c)}</td>`;
   };
-  return `<table>${cellsIn(table, rect).map((row) => `<tr>${row.flatMap((s) => (s === null ? [] : [cell(s)])).join("")}</tr>`).join("")}</table>`;
+  const rows = cellsIn(table, rect).map((row, i) => {
+    const height = table.rows[r0 + i]!.props?.height;
+    const css = height && `height:${pt(height.value)}${height.rule === "exact" ? ";mso-height-rule:exactly" : ""}`;
+    return `<tr${attribute("style", css)}>${row.flatMap((s) => (s === null ? [] : [cell(s)])).join("")}</tr>`;
+  });
+  const cols = widths?.slice(c0, c1 + 1).map((_, i) => `<col style="${wide(c0 + i, c0 + i + 1).join("")}">`) ?? [];
+  const css = ["border-collapse:collapse", ...wide(c0, c1 + 1), ...(table.indentPx ? [`margin-left:${pt(table.indentPx)}`] : [])];
+  const html = `<table${table.bidiVisual ? ' dir="rtl"' : ""} style="${css.join(";")}">${cols.join("")}${rows.join("")}</table>`;
+  return table.align && table.align !== "left" ? `<div align="${table.align}">${html}</div>` : html;
 }
 
 /** A line for each row, also of a cell with several paragraphs, and a tab for each column. */
