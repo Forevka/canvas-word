@@ -51,6 +51,9 @@ export interface StructuralChange {
   seam?: boolean;
   /** For a removed block: it was before or after the block that the anchor is in. */
   was?: "before" | "after";
+  /** For a deleted table row: the ids of the cells above and below each place in it. It comes
+   *  back between them, whatever rows and columns there are by then. */
+  beside?: { above?: string[]; below?: string[] };
 }
 
 export interface Suggestion {

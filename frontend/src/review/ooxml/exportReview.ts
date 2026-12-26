@@ -99,7 +99,7 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
 
   // Newest first, as when rejecting them.
   const structural = newestFirst(review.suggestions);
-  const removes = (s: Suggestion): boolean => ["mergeParagraphs", "removeBlock", "removeTableRow"].includes(s.structural!.op.type);
+  const removes = (s: Suggestion): boolean => ["mergeParagraphs", "removeBlock", "removeTableRow"].includes(s.structural!.op.type) || (s.structural!.op.type === "setTableStructure" && s.structural!.op.change?.row?.back === false);
   const undoneWith = new Set(structural.filter(removes).flatMap((s) => (s.groupId ? [s.groupId] : [])));
   const divides = new Set(structural.flatMap((s) => (s.structural!.op.type === "splitParagraph" && s.groupId ? [s.groupId] : [])));
   for (const { id } of structural) {
@@ -138,6 +138,10 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
       else unsupported();
     } else if (op.type === "insertTableRow") spot("rowIns", op.row.cells.flatMap((c) => c.blocks).map(firstParagraph).find((p) => p)?.id);
     else if (op.type === "removeTableRow" && inverse.type === "insertTableRow") spot("rowDel", inverse.row.cells.flatMap((c) => c.blocks).map(firstParagraph).find((p) => p)?.id);
+    else if (op.type === "setTableStructure" && inverse.type === "setTableStructure" && op.change?.row) {
+      const { index, back } = op.change.row;
+      spot(back ? "rowIns" : "rowDel", (back ? op : inverse).rows[index]?.cells.flatMap((c) => c.blocks).map(firstParagraph).find((p) => p)?.id);
+    }
     // That the first half no longer ends the section follows from the division.
     else if (op.type !== "setParaStyle" || (isPageLayout(s) && !(s.groupId && (undoneWith.has(s.groupId) || (divides.has(s.groupId) && Object.keys(op.patch).length === 0))))) unsupported();
   }

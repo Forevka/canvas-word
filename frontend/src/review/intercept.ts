@@ -46,6 +46,7 @@ import {
   type StructuralChange,
   type Suggestion,
   type UserInfo,
+  besideRow,
   containerOf,
   freshId,
   isParagraphLook,
@@ -177,6 +178,8 @@ function structuralBlockId(op: Op): string | null {
     case "insertTableColumn":
     case "removeTableColumn":
       return op.tableId;
+    case "setTableStructure":
+      return op.change?.row || op.change?.column ? op.tableId : null; // merging and dividing aren't suggestions
     default:
       return null;
   }
@@ -211,7 +214,7 @@ function mkStructural(op: Op, review: ReviewLayer, doc: Document, author: UserIn
     blockId = done.mapPosition(pos(blockId, 0)).blockId;
     was = (containerOf(done.doc, blockId)?.index ?? 0) < inverse.index ? "after" : "before";
   }
-  const structural: StructuralChange = { op, inverse, blockId, ...(was ? { was } : {}) };
+  const structural: StructuralChange = { op, inverse, blockId, ...(was ? { was } : {}), ...besideRow(doc, op) };
   const extra: Partial<Suggestion> = { structural };
   if (groupId !== undefined) extra.groupId = groupId;
   // Degenerate point anchor on the block; paint uses a block-level change-bar. For a merge
@@ -302,7 +305,8 @@ function interceptOne(op: Op, review: ReviewLayer, doc: Document, author: UserIn
     case "insertTableRow":
     case "removeTableRow":
     case "insertTableColumn":
-    case "removeTableColumn": {
+    case "removeTableColumn":
+    case "setTableStructure": {
       // Structural edits stay in core (the doc stays live) and are tracked as a
       // structural suggestion carrying the op + its exact inverse. Reject
       // re-applies the inverse; accept just drops the record.

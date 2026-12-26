@@ -205,6 +205,12 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   was gone for everybody, and so was one's own text after rejecting a suggested column. Now only what was changed changes, and
   two people can change the same table at once. A row and a column added at the same time no longer leave a cell missing, and
   a row, column or block that two people deleted and both put back is there once. Update the editor and the server together.
+- **Rows and columns come and go beside merged cells as they should.** Deleting a row or column that a merged cell goes through
+  makes the cell smaller, and a new one there makes it larger; before, the table got a gap, or the wrong cell was deleted. A
+  cell that begins in the deleted row or column stays, with its text. A row below a merged cell comes after all of it, and is divided like the row
+  that it was added to. The same in suggestions, which Word gets and gives back, and in `insertTableRowAt` and `deleteColumnByHeader` of the `DocumentEditor`.
+- A deleted row whose suggestion is rejected comes back with each cell in its column, also when columns were added or deleted meanwhile.
+- A row that was added or deleted with Word's tracked changes in the middle of a merged cell is a suggestion here, too. Before, it was accepted.
 - **A page moved in "Organize Pages" keeps what others type on it.** Before, the page went to its new place as it was for the
   person who moved it, and undoing the move brought back the old text, too. When two people moved the same page, it was there
   twice. Comments and bookmarks on it now stay on it, and a suggested move is accepted or rejected as a whole. `moveBlock` of

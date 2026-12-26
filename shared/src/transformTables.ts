@@ -7,9 +7,10 @@
 // get the text of both.
 
 import type { Block, Document, Paragraph, TableBlock, TableCell, TableRow } from "./model/document";
-import { applyOp, effectiveFractions, gridColumnCount, type CellPatch, type Op, type TableChange } from "./model/ops";
+import { applyOp, effectiveFractions, type CellPatch, type Op, type TableChange } from "./model/ops";
 import { joinOf, missingCell, rowChange, tableChange } from "./model/tableChange";
 import { buildTableGrid, type TableGrid } from "./model/tableGrid";
+import { emptyLike, linesOf, withLine, withoutLine, type Axis, type Line } from "./model/tableLines";
 import { textOfRuns } from "./model/text";
 import { transformOp, transformOps, type Side } from "./transform";
 
@@ -71,67 +72,94 @@ const forRow = (ops: readonly Op[], index: number): Op[] =>
     return "rowIndex" in op ? (op.rowIndex === index ? [{ ...op, rowIndex: 0 }] : []) : [op];
   });
 
-/** The rows of `table` when somebody else has deleted the one at `index`, which doesn't take
- *  the text of other rows along that was merged into a cell of it. Undefined if none was. */
-function withoutRow({ rows, change }: Structure, index: number): TableRow[] | undefined {
-  const merged = new Set(Object.values(change?.into ?? {}));
-  if (!rows[index + 1] && !rows[index - 1]) return undefined;
-  const { slots } = buildTableGrid({ rows } as TableBlock);
-  const tall = [...new Set(slots[index] ?? [])].filter((s) => s && s.rowSpan > 1 && merged.has(s.cell.id));
-  if (tall.length === 0) return undefined;
-  const next = rows.map((r) => [...r.cells]);
-  for (const s of tall) {
-    const { rowSpan: _, ...cell } = s!.cell;
-    const shorter = s!.rowSpan > 2 ? { ...cell, rowSpan: s!.rowSpan - 1 } : cell;
-    if (s!.originRow < index) next[s!.originRow] = next[s!.originRow]!.map((c) => (c === s!.cell ? shorter : c));
-    else {
-      const right = slots[index + 1]!.find((x, col) => x && col > s!.originCol && x.originRow === index + 1);
-      next[index + 1]!.splice(right ? next[index + 1]!.indexOf(right.cell) : next[index + 1]!.length, 0, shorter);
-    }
+type LineOp = OpOf<"insertTableRow" | "removeTableRow" | "insertTableColumn" | "removeTableColumn">;
+const isLineOp = (op: Op): op is LineOp => op.type === "insertTableRow" || op.type === "removeTableRow" || op.type === "insertTableColumn" || op.type === "removeTableColumn";
+const axisOf = (op: LineOp): Axis => ("rowIndex" in op ? "row" : "column");
+const indexOf = (op: LineOp): number => ("rowIndex" in op ? op.rowIndex : op.colIndex);
+
+/** The row or column that rows were changed for, as an op. */
+function lineOp({ tableId, rows, change }: Structure): LineOp | null {
+  if (change?.row) {
+    const { index: rowIndex, back } = change.row;
+    return back ? { type: "insertTableRow", tableId, rowIndex, row: rows[rowIndex] ?? { cells: [] } } : { type: "removeTableRow", tableId, rowIndex };
   }
-  return rows.map((row, i) => ({ ...row, cells: next[i]! })).filter((_, i) => i !== index);
-}
-
-/** The cell of `row` that a column goes through. */
-export function cellAt(row: TableRow, index: number): TableCell | undefined {
-  let col = 0;
-  return row.cells.find((c) => (col += c.colSpan ?? 1) > index);
-}
-
-/** The column that undoing an insertion or a deletion takes away or puts back, as an op. */
-function columnOp({ tableId, rows, change }: Structure): Op | null {
   if (!change?.column) return null;
   const { index, id, back } = change.column;
   if (!back) return { type: "removeTableColumn", tableId, colIndex: index };
-  const cells = rows.map((row) => cellAt(row, index) ?? missingCell(row, index, [{ id, blocks: [] }]));
-  return { type: "insertTableColumn", tableId, colIndex: index, cells };
+  const line = linesOf(rows, "column")[index];
+  return { type: "insertTableColumn", tableId, colIndex: index, cells: rows.map((row, r) => line?.[r] ?? missingCell(row, index, [{ id, blocks: [] }])) };
 }
 
-/** Take the column of `by` away from other rows, or put it back. `past`: what else was done
- *  to these rows, which may have moved it. */
-function withColumn(target: Rows, by: Structure, past: Op[]): Rows {
-  const now = editedRows(by.tableId, target, past);
-  if (!by.change!.column!.back) return now;
-  // Where it goes through a merged cell, that is still there and only gets as wide again.
-  const there = target.rows.map((row, i) => {
-    const id = by.rows[i] && cellAt(by.rows[i]!, by.change!.column!.index)?.id;
-    return row.cells.find((c) => c.id === id);
+/** `line` without what is in the table already: a cell that had been deleted, but that somebody
+ *  else had merged into another one, which has its text. */
+function besidesLine(line: Readonly<Line>, rows: readonly TableRow[]): Line {
+  const cells = rows.flatMap((r) => r.cells);
+  const [ids, blocks] = [new Set(cells.map((c) => c.id)), new Set(cells.flatMap((c) => c.blocks.map((b) => b.id)))];
+  const made = new Map<TableCell, TableCell>();
+  return line.map((cell) => {
+    if (!cell || ids.has(cell.id) || !cell.blocks.some((b) => blocks.has(b.id))) return cell;
+    const left = cell.blocks.filter((b) => !blocks.has(b.id));
+    if (!made.has(cell)) made.set(cell, { ...cell, blocks: left.length > 0 ? left : emptyLike(cell, cell.id).blocks });
+    return made.get(cell);
   });
-  if (!there.some((c) => c)) return now;
-  const rows = now.rows.map((row, i) => (there[i] ? target.rows[i]! : row));
-  const grid = buildTableGrid({ rows } as TableBlock);
-  const width = now.colFractions?.length ?? grid.cols;
+}
+
+/** The cell that a new row or column has in each place, as far as merged cells leave room. */
+function lineIn(op: OpOf<"insertTableRow" | "insertTableColumn">, rows: readonly TableRow[]): Line {
+  if (op.type === "insertTableColumn") return op.cells;
+  const cells = op.row.cells.flatMap((c) => Array.from({ length: c.colSpan ?? 1 }, () => c));
+  const lines = linesOf(rows, "row");
+  const [above, below] = [lines[op.rowIndex - 1], lines[op.rowIndex]];
+  if (!above || !below || cells.length >= above.length) return cells;
+  return above.map((c, i) => (c && c === below[i] ? undefined : cells.shift()));
+}
+
+const shapeOf = (rows: readonly TableRow[]): string => JSON.stringify(rows.map((r) => r.cells.map((c) => [c.id, c.colSpan ?? 1, c.rowSpan ?? 1])));
+
+const isMerged = (c: TableCell): boolean => (c.colSpan ?? 1) > 1 || (c.rowSpan ?? 1) > 1;
+
+/** What takes a row or column out of a table, or puts one in, also where a merged cell is in the
+ *  way: `op` itself if that gives the right table, or else all rows as they are then. An op for a
+ *  column counts the cells in each row, so where some are merged, two at once don't fit together. */
+export function lineOpFor(table: Rows & { id: string }, op: LineOp): LineOp | Structure {
+  const [axis, index] = [axisOf(op), indexOf(op)];
+  const plain = edited<TableBlock>({ kind: "table", revision: 0, ...table }, op);
+  if (plain.rows === table.rows) return op; // there is no such row, or it is the only one
+  const adds = op.type === "insertTableRow" || op.type === "insertTableColumn";
+  const id = op.type === "insertTableColumn" ? (op.cells[0]?.id ?? `${index}`) : op.type === "insertTableRow" ? (op.row.cells[0]?.id ?? `${index}`) : (linesOf(table.rows, axis)[index]?.find((c) => c)?.id ?? "");
+  const rows = adds ? withLine(table.rows, axis, index, besidesLine(lineIn(op, table.rows), table.rows), id, op.type === "insertTableRow" ? op.row.props : undefined) : withoutLine(table.rows, axis, index);
+  if (shapeOf(rows) === shapeOf(plain.rows) && (axis === "row" || !table.rows.some((r) => r.cells.some(isMerged)))) return op;
   return {
-    ...now,
-    rows: rows.map((row, i) => (there[i] && grid.slots[i]!.filter((s) => s).length < width ? { ...row, cells: row.cells.map((c) => (c === there[i] ? { ...c, colSpan: (c.colSpan ?? 1) + 1 } : c)) } : row)),
+    type: "setTableStructure", tableId: table.id, rows, ...(plain.colFractions ? { colFractions: plain.colFractions } : {}),
+    change: axis === "row" ? { row: { index, back: adds } } : { column: { index, id, back: adds } },
   };
+}
+
+/** The rows of `target` with the row or column that `by` took out or put in. */
+function withLineOf(target: Structure, by: Structure, side: Side): Rows {
+  const op = lineOp(by)!;
+  const [now] = pastStructure(op, target, side);
+  if (!now || !isLineOp(now)) return target; // it is gone already
+  const [axis, was, index] = [axisOf(op), indexOf(op), indexOf(now)];
+  const { colFractions } = axis === "column" ? editedRows(by.tableId, target, [now]) : target;
+  const rest = colFractions ? { colFractions } : {};
+  if (op.type === "removeTableRow" || op.type === "removeTableColumn") return { rows: linesOf(target.rows, axis).length > 1 ? withoutLine(target.rows, axis, index) : target.rows, ...rest };
+  // As long as the lines of `target`, which has a row less if this is a column, or one more.
+  let line = linesOf(by.rows, axis)[was] ?? [];
+  const other = lineOp(target);
+  if (other && axisOf(other) !== axis) {
+    const i = indexOf(other);
+    line = other.type === "insertTableRow" || other.type === "insertTableColumn" ? spliced<Line[number]>(line, i, 0, undefined) : spliced(line, i, 1);
+  }
+  const name = by.change!.column?.id || line.find((c) => c)?.id || `${was}`;
+  return { rows: withLine(target.rows, axis, index, besidesLine(line, target.rows), name, axis === "row" ? by.rows[was]?.props : undefined), ...rest };
 }
 
 /** `op` after rows were rearranged. */
 function pastStructure(op: Op, by: Structure, side: Side): Op[] {
   if (by.change?.joins?.length) return transformOps([op], by.change.joins, side);
-  const column = tableOf(op) === by.tableId ? columnOp(by) : null;
-  return column ? transformOp(op, column, side) : [op];
+  const line = tableOf(op) === by.tableId ? lineOp(by) : null;
+  return line ? transformOp(op, line, side) : [op];
 }
 
 /** What is still new in rows once somebody else's edit is made in them. */
@@ -148,11 +176,16 @@ function changeAfter(change: TableChange, tableId: string, by: Op, side: Side): 
     if (moved && "colIndex" in moved) now.column = { ...change.column, index: moved.colIndex };
     else delete now.column;
   }
+  if (change.row) {
+    const [moved] = transformOp({ type: change.row.back ? "insertTableRow" : "removeTableRow", tableId, rowIndex: change.row.index, row: { cells: [] } } as Op, by, side);
+    if (moved && "rowIndex" in moved) now.row = { ...change.row, index: moved.rowIndex };
+    else delete now.row;
+  }
   return now;
 }
 
 /** Can what is new be put into other rows? */
-const isPart = (change: TableChange | undefined): boolean => !!change && !change.into && !change.column;
+const isPart = (change: TableChange | undefined): boolean => !!change && !change.into && !change.column && !change.row;
 
 /** What `change` has besides what `other` changes too. */
 function without(change: TableChange, other: TableChange | undefined): TableChange {
@@ -212,21 +245,41 @@ function put(change: TableChange, from: readonly TableRow[], target: readonly Ta
     });
     return cells.every((c, i) => c === row.cells[i]) ? row : { ...row, cells };
   });
-  return change.added === undefined ? rows : [...rows, ...from.slice(change.added)];
+  // Behind them can be rows that somebody else added, which are there already.
+  return change.added === undefined ? rows : [...rows, ...from.slice(change.added).filter((r) => !r.cells.some((c) => lists.has(c.id)))];
 }
 
-/** Both put back the same column, which both had deleted. It is there already, so all that
- *  is left to do is what it has in it. Undefined if they aren't about the same one. */
-function sameColumn(a: Structure, b: Structure, side: Side): Op[] | undefined {
-  if (!a.change?.column?.back || !b.change?.column?.back) return undefined;
-  const [mine, theirs] = [a, b].map((op) => (columnOp(op) as OpOf<"insertTableColumn">).cells) as [TableCell[], TableCell[]];
-  const isNarrow = (c: TableCell): boolean => (c.colSpan ?? 1) === 1;
-  const own = new Map(mine.filter(isNarrow).map((c) => [c.id, c]));
-  if (!theirs.some((c) => isNarrow(c) && own.has(c.id))) return undefined;
-  if (side === "left") return [];
-  const rows = b.rows.map((row) => ({ ...row, cells: row.cells.map((c) => own.get(c.id) ?? c) }));
+/** An empty cell for a place where there was none (missingCell, withLine). */
+const isFiller = (c: TableCell): boolean => c.id.includes("+");
+
+/** `last`, the cells of a row or table by their places, but with those of `first` where it only
+ *  has an empty one instead: that person had no more than that when putting them back. */
+function withCellsOf(first: readonly Line[], last: readonly Line[]): Map<TableCell, TableCell> {
+  const there = new Set(last.flat().map((c) => c?.id));
+  const now = new Map<TableCell, TableCell>();
+  last.forEach((line, r) => line.forEach((c, i) => {
+    const other = first.length === last.length && first[r]!.length === line.length ? first[r]![i] : undefined;
+    if (c && other && isFiller(c) && !isFiller(other) && !isMerged(c) && !isMerged(other) && !there.has(other.id)) now.set(c, other);
+  }));
+  return now;
+}
+
+/** Both put back the same row or column, which both had deleted: it is as the later has it.
+ *  Undefined if they aren't about the same one. */
+function sameLine(a: Structure, b: Structure, side: Side): Op[] | undefined {
+  const [mine, theirs] = [a, b].map((op) => {
+    const line = lineOp(op);
+    if (line?.type !== "insertTableRow" && line?.type !== "insertTableColumn") return undefined;
+    const alone = (c: TableCell): boolean => ((line.type === "insertTableRow" ? c.rowSpan : c.colSpan) ?? 1) === 1;
+    return { axis: axisOf(line), ids: new Set((linesOf(op.rows, axisOf(line))[indexOf(line)] ?? []).flatMap((c) => (c && alone(c) ? [c.id] : []))) };
+  });
+  if (!mine || !theirs || mine.axis !== theirs.axis || ![...theirs.ids].some((id) => mine.ids.has(id))) return undefined;
+  const [first, last] = side === "right" ? [b, a] : [a, b];
+  const back = withCellsOf(linesOf(first.rows, "row"), linesOf(last.rows, "row"));
+  if (last === b && back.size === 0) return [];
+  const rows = last.rows.map((row) => (row.cells.some((c) => back.has(c)) ? { ...row, cells: row.cells.map((c) => back.get(c) ?? c) } : row));
   const change = tableChange(b.rows, rows);
-  return change && Object.keys(change).length > 0 ? [{ type: "setTableStructure", tableId: a.tableId, rows, change, ...(b.colFractions ? { colFractions: b.colFractions } : {}) }] : [];
+  return change && Object.keys(change).length === 0 ? [] : [{ type: "setTableStructure", tableId: a.tableId, rows, ...(change ? { change } : {}), ...(last.colFractions ? { colFractions: last.colFractions } : {}) }];
 }
 
 /** `last` with the text that it doesn't know of: both rearranged the cells, and what is in
@@ -268,34 +321,46 @@ function withTextOf(first: Structure, last: Structure): Structure {
 
 /** Two that carry the whole table: the rows with both, and what is new in `a`. */
 function bothStructures(a: Structure, b: Structure, side: Side): Op[] {
-  const same = sameColumn(a, b, side);
+  const same = sameLine(a, b, side);
   if (same) return same;
   const [first, last] = side === "right" ? [b, a] : [a, b];
   let now: Rows;
-  if (isPart(last.change)) now = { ...first, rows: put(last.change!, last.rows, first.rows, first.change, true) };
-  else if (last.change?.column) now = withColumn(first, last, pastStructure(columnOp(last)!, first, "right"));
-  else if (isPart(first.change)) now = { ...last, rows: put(first.change!, first.rows, last.rows, last.change, false) };
-  else if (first.change?.column) now = withColumn(last, first, pastStructure(columnOp(first)!, last, "left"));
+  /** What is new in `part`, in the rows of `other`; rows that came with it get its new column, too. */
+  const putInto = (part: Structure, other: Structure, partSide: Side): Rows => {
+    const line = part.change!.added === undefined ? null : lineOp(other);
+    const [change, from] = line ? [changeAfter(part.change!, a.tableId, line, partSide), withLineOf(part, other, otherSide(partSide)).rows] : [part.change!, part.rows];
+    return { ...other, rows: put(change, from, other.rows, other.change, partSide === "right") };
+  };
+  if (isPart(last.change)) now = putInto(last, first, "right");
+  else if (lineOp(last)) now = withLineOf(first, last, "right");
+  else if (isPart(first.change)) now = putInto(first, last, "left");
+  else if (lineOp(first)) now = withLineOf(last, first, "left");
   else {
     const both = withTextOf(first, last);
     return side === "right" ? [both] : both.rows === last.rows ? [] : [both];
   }
   let change = a.change;
-  const by = columnOp(b);
+  const by = lineOp(b);
   if (change && by) change = changeAfter(change, a.tableId, by, side);
   if (change && side === "left") change = without(change, b.change);
-  if (change?.added !== undefined && b.change?.added !== undefined && side === "right") change = { ...change, added: change.added + b.rows.length - b.change.added };
+  if (change?.added !== undefined) {
+    // They are at the end, before those of whoever is later.
+    const behind = side === "left" && isPart(b.change) && b.change!.added !== undefined ? b.rows.length - b.change!.added : 0;
+    change = { ...change, added: now.rows.length - behind - (a.rows.length - a.change!.added!) };
+  }
   const { colFractions: _f, change: _c, ...op } = a;
   return [{ ...op, rows: now.rows, ...(now.colFractions ? { colFractions: now.colFractions } : {}), ...(change ? { change } : {}) }];
 }
 
 /** The rows of `table` with what `row` changes in one of them. */
 function withRow(row: Row, table: Structure, rowIsLast: boolean): TableRow[] {
-  const i = row.rowIndex;
+  const [now] = pastStructure({ type: "setRowHeight", tableId: row.tableId, rowIndex: row.rowIndex, height: null }, table, "right");
+  const i = now && "rowIndex" in now ? now.rowIndex : -1;
   const theirs = table.rows[i];
-  if (!theirs) return table.rows;
-  const column = columnOp(table);
-  const own = column ? withColumn({ rows: [row.row] }, { ...table, rows: [theirs] }, forRow([column], i)).rows[0]! : row.row;
+  // A cell of a row that is gone can be in the next one.
+  if (!theirs) return isPart(row.change) ? put(row.change!, [row.row], table.rows, table.change, rowIsLast) : table.rows;
+  const line = lineOp(table);
+  const own = line && axisOf(line) === "column" ? editedRows(table.tableId, { rows: [row.row] }, forRow([line], i)).rows[0]! : row.row;
   if (isPart(row.change)) {
     const change = rowIsLast ? row.change! : without(row.change!, table.change);
     const rows = put(change, [own], table.rows, table.change, rowIsLast);
@@ -337,7 +402,7 @@ function sound(op: Op): Op {
   const ok = isRecord(c) && orNone(c.cells, (v) => isRecord(v) && Object.values(v).every(isRecord)) && orNone(c.props, isRecord) && orNone(c.into, isRecord)
     && orNone(c.blocks, (v) => Array.isArray(v) && v.every((id) => typeof id === "string")) && orNone(c.added, (v) => Number.isInteger(v) && (v as number) >= 0)
     && orNone(c.joins, (v) => Array.isArray(v) && v.every((j) => isRecord(j) && j.type === "mergeParagraphs" && typeof j.firstBlockId === "string" && isRecord(j.second) && typeof j.second.blockId === "string" && Number.isInteger(j.second.offset) && Number.isInteger(j.second.length)))
-    && orNone(c.column, (v) => isRecord(v) && Number.isInteger(v.index) && typeof v.id === "string");
+    && orNone(c.column, (v) => isRecord(v) && Number.isInteger(v.index) && typeof v.id === "string") && orNone(c.row, (v) => isRecord(v) && Number.isInteger(v.index));
   if (ok) return op;
   const { change: _, ...rest } = op;
   return rest;
@@ -373,30 +438,30 @@ function workedIn(a: Op, b: Op, side: Side): Op[] | null {
     const block = a.block?.kind === "table" ? edited(a.block, b) : a.block;
     return block === a.block ? null : [{ ...a, block }];
   }
-  if (b.type === "setTableStructure" && a.type === "removeTableRow" && a.tableId === b.tableId) {
-    const rows = withoutRow(b, a.rowIndex);
-    const plain = spliced(b.rows, a.rowIndex, 1);
-    const moved = (rows ?? []).flatMap((row, rowIndex): Op[] => (row.cells.some((c, i) => c !== plain[rowIndex]!.cells[i]) ? [{ type: "setTableRow", tableId: a.tableId, rowIndex, row }] : []));
-    return [a, ...moved];
-  }
   if (b.type === "setTableStructure" && !isCarrier(a)) {
-    const past = pastStructure(a, b, side).map((op) => (tableOf(op) === b.tableId ? besides(op, b.rows) : op));
+    const past = pastStructure(a, b, side).map((op) => (tableOf(op) !== b.tableId ? op : isLineOp(op) ? lineOpFor({ ...b, id: b.tableId }, besides(op, b.rows) as LineOp) : besides(op, b.rows)));
     return past.length === 1 && past[0] === a ? null : past;
   }
   if (a.type === "setTableStructure") {
     if (b.type === "removeBlock" && b.blockId === a.tableId) return b.moved ? [a] : [];
     const by = pastStructure(b, a, otherSide(side));
-    const left = b.type === "removeTableRow" && b.tableId === a.tableId ? withoutRow(a, b.rowIndex) : undefined;
-    const now = left ? { ...a, rows: left } : editedRows(a.tableId, a, by);
+    const now = by.reduce<Rows>((rows, op) => {
+      const fits = isLineOp(op) && op.tableId === a.tableId ? lineOpFor({ ...rows, id: a.tableId }, besides(op, rows.rows) as LineOp) : op;
+      return fits.type === "setTableStructure" ? fits : editedRows(a.tableId, rows, [fits]);
+    }, a);
     if (now.rows === a.rows && now.colFractions === a.colFractions && !a.change?.joins && tableOf(b) !== a.tableId) return [a];
     const { colFractions: _, ...op } = a;
     return [{ ...op, rows: now.rows, ...(now.colFractions ? { colFractions: now.colFractions } : {}), ...(a.change ? { change: changeAfter(a.change, a.tableId, b, side) } : {}) }];
   }
   if (tableOf(b) === null && blockOf(b) === null) return null;
-  if (a.type === "insertTableRow" && b.type === "insertTableRow" && a.tableId === b.tableId && a.row.cells[0] && a.row.cells[0].id === b.row.cells[0]?.id) {
-    // Both put back the row that both had deleted.
-    const change = side === "right" ? rowChange(b.row, a.row) : {};
-    return change && Object.keys(change).length === 0 ? [] : [{ type: "setTableRow", tableId: a.tableId, rowIndex: b.rowIndex, row: a.row, ...(change ? { change } : {}) }];
+  if (a.type === "insertTableRow" && b.type === "insertTableRow" && a.tableId === b.tableId && a.row.cells.some((c) => (c.rowSpan ?? 1) === 1 && b.row.cells.some((x) => x.id === c.id && (x.rowSpan ?? 1) === 1))) {
+    // Both put back the row that both had deleted: as the later has it, but where that has only
+    // an empty cell in the place of one that had gone, with that one.
+    const [first, last] = side === "right" ? [b.row, a.row] : [a.row, b.row];
+    const back = withCellsOf([first.cells], [last.cells]);
+    const row = back.size > 0 ? { ...last, cells: last.cells.map((c) => back.get(c) ?? c) } : last;
+    const change = row === b.row ? {} : rowChange(b.row, row);
+    return change && Object.keys(change).length === 0 ? [] : [{ type: "setTableRow", tableId: a.tableId, rowIndex: b.rowIndex, row, ...(change ? { change } : {}) }];
   }
   if (a.type === "setTableRow" || a.type === "insertTableRow") {
     if (tableOf(b) !== null && tableOf(b) !== a.tableId) return null;
@@ -420,44 +485,66 @@ function workedIn(a: Op, b: Op, side: Side): Op[] | null {
 
 const isEven = (fractions: readonly number[]): boolean => fractions.every((f) => Math.abs(f - fractions[0]!) < 1e-9);
 
-/** What takes back an old change of the columns (`inverse` is from when it was made): the
- *  column goes from the table as it is now, or comes back to it, and all else stays. Null if
- *  that is so already. */
-export function columnTakenBack(table: TableBlock, op: OpOf<"insertTableColumn" | "removeTableColumn">, inverse: Structure): Op | null {
-  const startOf = (row: TableRow, cell: TableCell): number => row.cells.slice(0, row.cells.indexOf(cell)).reduce((n, c) => n + (c.colSpan ?? 1), 0);
-  const make = (index: number, id: string, back: boolean, { rows, colFractions }: Rows): Op =>
-    ({ type: "setTableStructure", tableId: table.id, rows, ...(colFractions ? { colFractions } : {}), change: { column: { index, id, back } } });
-  if (op.type === "insertTableColumn") {
-    const own = new Set(op.cells.map((c) => c.id));
-    for (const row of table.rows) {
-      const cell = row.cells.find((c) => own.has(c.id) || c.id.startsWith(`${op.cells[0]?.id}+`));
-      if (!cell || gridColumnCount(table) === 1) continue;
-      const index = startOf(row, cell);
-      const { rows, colFractions } = editedRows(table.id, table, [{ type: "removeTableColumn", tableId: table.id, colIndex: index }]);
-      return make(index, cell.id, false, { rows, ...(colFractions && (inverse.colFractions || !isEven(colFractions)) ? { colFractions } : {}) });
-    }
-    return null;
+/** What takes back an old change of the rows or columns (`inverse` is from when it was made): the
+ *  row or column goes from the table as it is now, or comes back to it, and all else stays. Null
+ *  if that is so already. */
+export function lineTakenBack(table: TableBlock, op: OpOf<"insertTableColumn" | "removeTableColumn"> | Structure, inverse: Structure): Op | null {
+  const made = op.type === "setTableStructure" ? lineOp(op) : op;
+  if (!made) return null;
+  const [axis, was] = [axisOf(made), indexOf(made)];
+  const lines = linesOf(table.rows, axis);
+  const has = (line: Readonly<Line> | undefined, ids: ReadonlySet<string>): boolean => !!line?.some((c) => c && ids.has(c.id));
+  const whole = ({ rows, colFractions }: Rows, change: TableChange): Op => ({
+    type: "setTableStructure", tableId: table.id, rows,
+    ...(colFractions && (inverse.colFractions || !isEven(colFractions)) ? { colFractions } : {}), change,
+  });
+  const idsOf = (rows: readonly TableRow[]): Set<string> => new Set(rows.flatMap((r) => r.cells.map((c) => c.id)));
+  if (made.type === "insertTableColumn" || made.type === "insertTableRow") {
+    const before = idsOf(inverse.rows);
+    const cells = made.type === "insertTableColumn" ? made.cells : (op as Structure).rows[was]?.cells ?? [];
+    const ids = new Set(cells.map((c) => c.id).filter((id) => !before.has(id)));
+    const name = cells[0]?.id;
+    // A row that came back since can have one of its cells in another column.
+    const own = lines.map((l) => new Set(l.filter((c) => c && (ids.has(c.id) || c.id.startsWith(`${name}+`)))).size);
+    const index = own.indexOf(Math.max(...own));
+    if (!own[index] || lines.length === 1) return null;
+    const rows = withoutLine(table.rows, axis, index);
+    if (axis === "row") return whole({ ...table, rows }, { row: { index, back: false } });
+    const { colFractions } = editedRows(table.id, table, [{ type: "removeTableColumn", tableId: table.id, colIndex: index }]);
+    return whole({ rows, ...(colFractions ? { colFractions } : {}) }, { column: { index, id: lines[index]!.find((c) => c && ids.has(c.id))?.id ?? "", back: false } });
   }
-  const now = new Map(table.rows.flatMap((r) => r.cells.map((c) => [c.id, { row: r, cell: c }] as const)));
-  const old = table.rows.map((row) => inverse.rows.find((r) => r.cells.some((c) => row.cells.some((x) => x.id === c.id))) ?? { cells: [] });
-  const gone = old.map((row) => cellAt(row, op.colIndex));
-  const dropped = gone.filter((c) => c && (c.colSpan ?? 1) === 1);
-  if (dropped.length === 0 || dropped.some((c) => now.has(c!.id))) return null;
+  const now = idsOf(table.rows);
+  const old = linesOf(inverse.rows, axis);
+  const alone = new Set((old[was] ?? []).filter((c): c is TableCell => !!c && !old[was - 1]?.includes(c) && !old[was + 1]?.includes(c)));
+  if (!old[was] || [...alone].some((c) => now.has(c.id))) return null;
+  if (alone.size === 0 && old.length === lines.length) return null; // only merged cells went through it
   // Next to what it was next to.
-  let index: number | undefined;
-  for (const [i, row] of old.entries()) {
-    const at = dropped.includes(gone[i]) ? row.cells.indexOf(gone[i]!) : -1;
-    const before = row.cells.slice(0, Math.max(at, 0)).reverse().map((c) => now.get(c.id)).find((x) => x?.row === table.rows[i]);
-    const after = at < 0 ? undefined : row.cells.slice(at + 1).map((c) => now.get(c.id)).find((x) => x?.row === table.rows[i]);
-    if (before) index = startOf(before.row, before.cell) + (before.cell.colSpan ?? 1);
-    else if (after) index = startOf(after.row, after.cell);
-    if (index !== undefined) break;
-  }
-  index ??= Math.min(op.colIndex, gridColumnCount(table));
-  const id = dropped[0]!.id;
-  const by: Structure = { type: "setTableStructure", tableId: table.id, rows: old, change: { column: { index: op.colIndex, id, back: true } } };
-  const back = withColumn(table, by, [{ ...(columnOp(by) as OpOf<"insertTableColumn">), colIndex: index }]);
-  const width = effectiveFractions({ ...table, rows: inverse.rows, colFractions: inverse.colFractions ?? [] })[op.colIndex] ?? 0;
+  const beside = (from: number, step: 1 | -1): number => {
+    for (let k = from; old[k]; k += step) {
+      const ids = new Set(old[k]!.flatMap((c) => (c && !old[was]!.includes(c) ? [c.id] : [])));
+      const at = lines.flatMap((l, i) => (has(l, ids) ? [i] : []));
+      if (at.length > 0) return step < 0 ? at.at(-1)! + 1 : at[0]!;
+    }
+    return -1;
+  };
+  const [after, before] = [beside(was - 1, -1), beside(was + 1, 1)];
+  const index = after >= 0 ? after : before >= 0 ? before : Math.min(was, lines.length);
+  // Its cells, for the rows or columns that there are the other way by now.
+  const across: Axis = axis === "row" ? "column" : "row";
+  const [then, today] = [linesOf(inverse.rows, across), linesOf(table.rows, across)];
+  const taken = new Set<number>();
+  const line = today.map((l): Line[number] => {
+    const ids = new Set(l.map((c) => c?.id));
+    const shared = then.map((t, i) => (taken.has(i) ? 0 : t.filter((c) => c && ids.has(c.id)).length));
+    const best = shared.indexOf(Math.max(0, ...shared));
+    if (!shared[best]) return undefined;
+    taken.add(best);
+    return then[best]![was];
+  });
+  const id = [...alone][0]?.id ?? line.find((c) => c)?.id ?? "";
+  const rows = withLine(table.rows, axis, index, besidesLine(line, table.rows), id || `${was}`, axis === "row" ? inverse.rows[was]?.props : undefined);
+  if (axis === "row") return whole({ ...table, rows }, { row: { index, back: true } });
+  const width = effectiveFractions({ ...table, rows: inverse.rows, colFractions: inverse.colFractions ?? [] })[was] ?? 0;
   const colFractions = spliced(effectiveFractions(table).map((f) => f * (1 - width)), index, 0, width);
-  return make(index, id, true, { rows: back.rows, ...(inverse.colFractions || !isEven(colFractions) ? { colFractions } : {}) });
+  return whole({ rows, colFractions }, { column: { index, id, back: true } });
 }

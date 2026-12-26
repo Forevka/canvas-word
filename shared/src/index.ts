@@ -23,6 +23,7 @@ export * from "./model/merge";
 export * from "./model/sdt";
 export * from "./model/math";
 export * from "./model/tableGrid";
+export { linesOf } from "./model/tableLines";
 export * from "./model/highlight";
 
 // Collaboration foundations: unique ids, content-addressed media, document <->
@@ -45,6 +46,7 @@ export * from "./citations";
 export * from "./citations/derive";
 export * from "./replay";
 export * from "./transform";
+export { lineOpFor } from "./transformTables";
 
 // Review layer (track changes + comments) — an isomorphic OVERLAY extension. A
 // sibling of ./model, never imported by it, so the OOXML-faithful core stays

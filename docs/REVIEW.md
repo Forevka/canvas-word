@@ -271,7 +271,10 @@ Per-op rewrite rules:
   blockId}}`. The exact inverse is harvested from `applyOp` at intercept time.
   Accept drops the record; reject re-applies the stored inverse, at the place where
   its subject is now. For a column, the inverse holds the whole table as it was: reject
-  takes only the column from it (`columnTakenBack`). The record hangs
+  takes only the column from it (`lineTakenBack`). So it is for a row where a merged cell is in the
+  way: that is a `setTableStructure` whose `change` names the row (PROTOCOL.md). Merging and
+  dividing cells isn't recorded. A deleted row has the ids of the cells above and below it
+  (`beside`), so it comes back between them, each cell in its column. The record hangs
   on `blockId` (the created or merged block, the host table, or what is next to a removed
   block, with `was` for the side). It stays when that block goes, since rejecting another
   suggestion can bring the block back; until then `shownSuggestions` leaves it out. Paint marks

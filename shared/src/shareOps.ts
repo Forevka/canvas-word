@@ -20,7 +20,7 @@ export function completeOp(doc: Document, op: Op): Op {
 }
 
 function withChange<T extends Extract<Op, { type: "setTableRow" | "setTableStructure" }>>(doc: Document, op: T): T {
-  if (op.change?.column) return op; // undoing says that; it doesn't show
+  if (op.change?.column || op.change?.row) return op; // whoever makes it says that; it doesn't show
   const rows = tableById(doc, op.tableId)?.rows ?? [];
   const row = op.type === "setTableRow" ? rows[op.rowIndex] : undefined;
   const change: TableChange | undefined = op.type === "setTableStructure" ? tableChange(rows, op.rows) : row && rowChange(row, op.row);

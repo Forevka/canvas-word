@@ -5,7 +5,7 @@ import {
   acceptSuggestion, applyOp, bakeReview, blankDocument, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, rejectSuggestion, shownSuggestions, textOfRuns,
   type Block, type CharStyle, type Document, type Paragraph, type TableBlock,
 } from "@cw/shared";
-import { adjustIndentCmd, applyHeading, changeCaseCmd, clearCharFormatting, deleteBackward, deleteForward, deleteNoteCmd, insertText, setAlignment, setCharStyle, splitParagraph, toggleList } from "../editor/commands";
+import { adjustIndentCmd, applyHeading, changeCaseCmd, clearCharFormatting, deleteBackward, deleteForward, deleteNoteCmd, deleteTableRowCmd, insertText, setAlignment, setCharStyle, splitParagraph, toggleList } from "../editor/commands";
 import { insertPasted } from "../editor/paste";
 import type { Command } from "../editor/state";
 import { struckIn } from "./struck";
@@ -184,6 +184,16 @@ it("a deleted note stays until that is accepted", () => {
   expect(texts(settled(e, "reject").blocks)).toEqual(["noted1 here"]);
   expect(texts(settled(e, "accept").blocks)).toEqual(["noted here"]);
   expect(e.run(deleteNoteCmd("footnote", "f"))).toBe(false);
+});
+
+it("a row whose deletion is rejected comes back with each cell in its column, whatever columns there are by then", () => {
+  const cell = (id: string) => ({ id: `c${id}`, blocks: [p(id, id)] });
+  const doc = docOf({ kind: "table", id: "t", revision: 0, rows: ["a", "b", "c"].map((r) => ({ cells: [cell(`${r}1`), cell(`${r}2`), cell(`${r}3`)] })) }, p("end", "end"));
+  const e = after(doc, sel("b1", 0), deleteTableRowCmd());
+  const [suggested] = e.review.suggestions;
+  e.apply([{ type: "removeTableColumn", tableId: "t", colIndex: 1 }, { type: "insertTableColumn", tableId: "t", colIndex: 0, cells: [cell("x"), cell("y")] }]);
+  e.settle(suggested!.id, rejectSuggestion);
+  expect(texts(e.doc.blocks)).toEqual(["x", "a1", "a3", "", "b1", "b3", "y", "c1", "c3", "end"]);
 });
 
 describe("pasting over cells", () => {

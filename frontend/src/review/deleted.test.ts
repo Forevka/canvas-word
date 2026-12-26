@@ -5,7 +5,7 @@ import {
   blankDocument, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, describeSuggestions, suggestionCards,
   type Block, type Document, type Paragraph, type TableBlock,
 } from "@cw/shared";
-import { deleteBackward, deleteTableCmd, deleteTableColumnCmd, deleteTableRowCmd, insertText, setAlignment, splitParagraph } from "../editor/commands";
+import { deleteBackward, deleteTableCmd, deleteTableColumnCmd, deleteTableRowCmd, insertTableColumnCmd, insertTableRowCmd, insertText, setAlignment, splitParagraph } from "../editor/commands";
 import type { Command } from "../editor/state";
 import { createLayoutEngine } from "../layout/engine";
 import { decorate } from "./decorate";
@@ -50,6 +50,18 @@ describe("the card of a suggestion", () => {
     expect(cards(suggest([table("t", rows), p("z", "end")], ["Fine", 0], ["Fine", 0], deleteTableRowCmd()))).toEqual(["Deleted row: Fine\t20"]);
     expect(cards(suggest([table("t", rows), p("z", "end")], ["20", 0], ["20", 0], deleteTableColumnCmd()))).toEqual(["Deleted column: 10\n20"]);
     expect(cards(suggest([table("t", rows), p("z", "end")], ["20", 0], ["20", 0], deleteTableCmd()))).toEqual(["Deleted table: Fee\t10\nFine\t20"]);
+  });
+
+  it("says it beside a merged cell, too, but not what that has, since it stays", () => {
+    const merged = (): Block[] => [{
+      ...table("t", [["Tall", "b1"], ["b2"], ["a3", "b3"]]), rows: table("t", [["Tall", "b1"], ["b2"], ["a3", "b3"]]).rows.map((r, i) => (i === 0 ? { ...r, cells: [{ ...r.cells[0]!, rowSpan: 2 }, r.cells[1]!] } : r)),
+    }, p("z", "end")];
+    const at = (id: string, command: Command): string[] => cards(suggest(merged(), [id, 0], [id, 0], command));
+    expect(at("b1", deleteTableRowCmd())).toEqual(["Deleted row: b1"]);
+    expect(at("b2", deleteTableRowCmd())).toEqual(["Deleted row: b2"]);
+    expect(at("b2", deleteTableColumnCmd())).toEqual(["Deleted column: b1\nb2\nb3"]);
+    expect(at("b2", insertTableRowCmd("above"))).toEqual(["New row"]);
+    expect(at("Tall", insertTableColumnCmd("right"))).toEqual(["New column"]);
   });
 
   it("has the right name", () => {

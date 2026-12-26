@@ -1,9 +1,9 @@
-import { applyEdit, applyOp, applyReviewOp, bakeReview, configureIds, emptyReview, rebaseReview, shownSuggestions, textOfRuns, type Block, type DocSelection, type Document, type Op, type Paragraph, type ReviewLayer } from "@cw/shared";
+import { applyEdit, applyOp, applyReviewOp, bakeReview, configureIds, emptyReview, rebaseReview, shownSuggestions, textOfRuns, type Block, type DocSelection, type Document, type Op, type Paragraph, type ReviewLayer, type TableBlock } from "@cw/shared";
 import { strFromU8, unzipSync } from "fflate";
 import { writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { CONTENT_TYPES_XML, documentXml, makeDocx } from "../../import/docx/fixture";
-import { adjustIndentCmd, applyHeading, deleteBackward, insertFragment, insertSectionBreak, setAlignment, toggleList } from "../../editor/commands";
+import { adjustIndentCmd, applyHeading, deleteBackward, deleteTableRowCmd, insertFragment, insertSectionBreak, insertTableRowCmd, setAlignment, toggleList } from "../../editor/commands";
 import type { Command } from "../../editor/state";
 import { sampleDoc } from "../../model/sampleDoc";
 import { intercept } from "../intercept";
@@ -81,6 +81,38 @@ describe("tracked changes for Word", () => {
       const { xml } = await save({ doc, review });
       expect(both({ doc, review })[1]).toEqual(texts(first.blocks));
       expect([wordText(xml, "accept"), wordText(xml, "reject")]).toEqual(both({ doc, review }));
+    });
+  });
+
+  describe("of rows where a cell is merged over several", () => {
+    const tc = (text: string, tcPr = ""): string => `<w:tc>${tcPr ? `<w:tcPr>${tcPr}</w:tcPr>` : ""}${p(text ? r(text) : "")}</w:tc>`;
+    const tr = (...cells: string[]): string => `<w:tr>${cells.join("")}</w:tr>`;
+    const [begins, goesOn] = ['<w:vMerge w:val="restart"/>', "<w:vMerge/>"];
+    // "tall" is over the first three rows, "wide" over two columns of the last.
+    const file = documentXml(p(r("Before.")) + `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>${
+      tr(tc("tall", begins), tc("b1"), tc("c1")) + tr(tc("", goesOn), tc("b2"), tc("c2")) + tr(tc("", goesOn), tc("b3"), tc("c3")) + tr(tc("a4"), tc("wide", '<w:gridSpan w:val="2"/>'))
+    }</w:tbl>` + p(r("End.")));
+    const edits: [string, string, Command, string[]][] = [
+      ["the row in the middle deleted", "b2", deleteTableRowCmd(), ["tall", "b1", "c1", "b3", "c3", "a4", "wide"]],
+      ["the row where it begins deleted", "b1", deleteTableRowCmd(), ["tall", "b2", "c2", "b3", "c3", "a4", "wide"]],
+      ["a row added within it", "b2", insertTableRowCmd("below"), ["tall", "b1", "c1", "b2", "c2", "", "", "b3", "c3", "a4", "wide"]],
+      ["a row added below the wide one", "wide", insertTableRowCmd("below"), ["tall", "b1", "c1", "b2", "c2", "b3", "c3", "a4", "wide", "", ""]],
+    ];
+    it.each(edits)("%s", async (name, at, command, accepted) => {
+      const first = open(makeDocx({ "[Content_Types].xml": CONTENT_TYPES_XML, "word/document.xml": file })).doc;
+      const all = (first.blocks[1] as TableBlock).rows.flatMap((x) => x.cells.flatMap((c) => c.blocks)) as Paragraph[];
+      const caret = { blockId: all.find((x) => textOfRuns(x.runs) === at)!.id, offset: 0 };
+      const res = intercept(command({ doc: first, selection: { anchor: caret, focus: caret } } as Parameters<Command>[0])!, emptyReview("d"), first, { id: "ada", firstName: "Ada", lastName: "Lovelace" }, 1);
+      const doc = res.core.ops.reduce((d, op) => applyEdit(d, op).doc, first);
+      const review = res.reviewOps.reduce((l, op) => applyReviewOp(l, op).layer, emptyReview("d"));
+      expect(both({ doc, review })).toEqual([["Before.", ...accepted, "End."], texts(first.blocks)]);
+      const { bytes, xml, warnings } = await save({ doc, review });
+      expect(warnings.filter((w) => w.startsWith("review"))).toEqual([]);
+      const again = open(bytes);
+      expect(both(again)).toEqual(both({ doc, review }));
+      expect(again.review.suggestions).toHaveLength(1);
+      expect(wordText(xml, "reject").filter(Boolean)).toEqual(texts(first.blocks));
+      if (!name.includes("begins")) expect(wordText(xml, "accept").filter(Boolean)).toEqual(["Before.", ...accepted.filter(Boolean), "End."]);
     });
   });
 
