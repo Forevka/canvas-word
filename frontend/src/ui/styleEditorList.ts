@@ -44,6 +44,7 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: 
 const field = (label: string, control: HTMLElement): HTMLElement => {
   const w = el("div", "cw-le-field");
   w.append(el("label", undefined, label), control);
+  w.querySelector("input, select")?.setAttribute("aria-label", label);
   return w;
 };
 const option = (sel: HTMLSelectElement, value: string, label: string): void => {

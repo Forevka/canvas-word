@@ -359,6 +359,7 @@ const CSS = `
 .outline-chevron:hover { background: #e6e4e2; color: #323130; }
 .outline-chevron.leaf { visibility: hidden; }
 .outline-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.outline-label:focus-visible, .cw-swatches button:focus-visible, .cw-grid .cell:focus-visible { outline: 2px solid #2b579a; outline-offset: -2px; }
 .outline-page { flex: 0 0 auto; color: #a19f9d; font-size: 11px; font-variant-numeric: tabular-nums; padding-left: 6px; }
 /* Level styling (O4): weight/size/colour differentiate H1..H3+, not just indent. */
 .outline-item.lvl-0 .outline-label, .outline-item.lvl-1 .outline-label { font-weight: 600; font-size: 13px; color: #201f1e; }
@@ -598,6 +599,7 @@ const CSS = `
 /* inline reply editor inside a thread */
 .cw-reply-box { display: none; gap: 8px; margin-top: 8px; }
 .cw-reply-box.open { display: flex; }
+.cw-reply-box textarea:focus { box-shadow: 0 0 0 1px #2b579a; }
 .cw-draft-why { color: #b3261e; font-size: 12px; line-height: 1.4; margin-top: 6px; }
 .cw-comment-bubble .cw-draft-why { margin-top: 0; }
 

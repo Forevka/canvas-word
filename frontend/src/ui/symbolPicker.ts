@@ -7,8 +7,10 @@
 
 import { injectCssOnce } from "./styles";
 import { makeFloatingDialog } from "./floatingDialog";
+import type { SurfaceManager } from "./surfaceManager";
 
 export interface SymbolPickerOptions {
+  surfaces: SurfaceManager;
   /** Called with the symbol font and the UPPER-CASE hex code point (e.g. "F0E0")
    *  when the user clicks a glyph. */
   onPick: (font: string, charHex: string) => void;
@@ -93,6 +95,8 @@ export function showSymbolPicker(opts: SymbolPickerOptions): SymbolPickerHandle 
   backdrop.style.cssText = "position:fixed;inset:0;z-index:1001;";
   const modal = document.createElement("div");
   modal.className = "cw-symp";
+  modal.setAttribute("role", "dialog");
+  modal.setAttribute("aria-label", "Insert symbol");
   // Keep canvas selection/focus from being stolen when interacting with the panel.
   modal.addEventListener("mousedown", (e) => e.stopPropagation());
 
@@ -143,6 +147,7 @@ export function showSymbolPicker(opts: SymbolPickerOptions): SymbolPickerHandle 
   modal.append(head, body);
   backdrop.appendChild(modal);
   document.body.appendChild(backdrop);
+  const surface = opts.surfaces.open({ el: backdrop, close: () => close(), kind: "dialog" });
 
   const pick = (font: string, char: string): void => {
     opts.onPick(font, char);
@@ -183,11 +188,11 @@ export function showSymbolPicker(opts: SymbolPickerOptions): SymbolPickerHandle 
     if (closed) return;
     closed = true;
     ac.abort();
+    surface.release();
     backdrop.remove();
     opts.onClose?.();
   };
   x.addEventListener("click", close);
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); }, { signal: ac.signal, capture: true });
 
   renderRecent(readRecent());
   renderGrid();

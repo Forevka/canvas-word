@@ -63,23 +63,21 @@ export function showCommandPalette(commands: PaletteCommand[], surfaces: Surface
   box.append(input, list);
   backdrop.append(box);
   // Clicking the dim backdrop (outside the box) closes it.
-  backdrop.addEventListener("mousedown", (e) => { if (e.target === backdrop) close(); });
+  backdrop.addEventListener("mousedown", (e) => {
+    if (e.target !== backdrop) return;
+    e.preventDefault(); // or the press takes the focus from the text again
+    close();
+  });
   document.body.appendChild(backdrop);
 
-  // Dismissing without running a command has to hand focus back: the palette's
-  // input takes it from the editor's IME proxy, and closing would otherwise leave
-  // it on <body>, where the next keystroke goes nowhere. A command that runs does
-  // its own focusing, so only the dismiss path restores.
-  const returnFocus = document.activeElement as HTMLElement | null;
   let surface: SurfaceHandle | null = null;
   let closed = false;
-  const close = (opts: { restoreFocus?: boolean } = {}): void => {
+  const close = (): void => {
     if (closed) return;
     closed = true;
     if (activePaletteClose.get(surfaces) === close) activePaletteClose.delete(surfaces);
     surface?.release();
     backdrop.remove();
-    if (opts.restoreFocus !== false && returnFocus?.isConnected) returnFocus.focus();
   };
   activePaletteClose.set(surfaces, close);
   surface = surfaces.open({ el: backdrop, close, kind: "overlay" });
@@ -133,11 +131,8 @@ export function showCommandPalette(commands: PaletteCommand[], surfaces: Surface
   };
 
   const runAt = (i: number): void => {
-    const cmd = filtered[i];
-    // The command decides where focus belongs (a dialog it opens, the canvas);
-    // restoring first would steal it back.
-    close({ restoreFocus: !cmd });
-    cmd?.run();
+    close(); // first, because a dialog that the command opens takes the focus
+    filtered[i]?.run();
   };
 
   input.addEventListener("input", render);

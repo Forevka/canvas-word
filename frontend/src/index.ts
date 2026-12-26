@@ -650,6 +650,8 @@ export interface EditorOptions {
   autoformat?: (rule: AutoformatRule) => boolean;
   /** Something that the user should know, such as a picture that could not be pasted. */
   onNotice?: (message: string, kind?: "info") => void;
+  /** Show the thread and put the keyboard where a reply is written. */
+  onReply?: (threadId: string) => void;
   /** Resolve a custom field's content from the host (e.g. its backend). Invoked by
    *  the "Update Field" context-menu action for a non-built-in field; the result is
    *  imported and spliced in as the field's new result. Absent ⇒ no refresh. */
@@ -758,7 +760,7 @@ export function createEditor(
   options: EditorOptions = {},
 ): Editor {
   const engine = options.engine ?? createLayoutEngine();
-  const surfaces = options.surfaces ?? createSurfaceManager(container);
+  const surfaces = options.surfaces ?? createSurfaceManager(container, () => proxy.focus());
   const features = options.features ?? createFeatures();
   let destroyed = false; // a dialog may still be loading
   // Editor mode. "view" short-circuits the mutation pipeline (commit/undo/redo)
@@ -3641,7 +3643,7 @@ export function createEditor(
     refreshSelectionVisuals();
   };
 
-  const buildContextEntries = (pt: { pageIndex: number; x: number; y: number }): MenuEntry[] => {
+  const buildContextEntries = (pt: { pageIndex: number; x: number; y: number }, byKey: boolean): MenuEntry[] => {
     const item = (
       label: string,
       onClick: () => void,
@@ -3650,6 +3652,8 @@ export function createEditor(
     const sep: MenuEntry = { kind: "sep" };
 
     const hasSel = (!!selection && !isCollapsed(selection)) || !!cellSelection;
+    const thread = options.onReply && review.threads.find((t) => t.status === "open" && caretIn(t.anchor));
+    const reply = thread ? [item("Reply to Comment", () => options.onReply!(thread.id))] : [];
 
     // View-only (checked dynamically so a runtime switch to view mode applies):
     // only the non-mutating actions (copy text, follow a link).
@@ -3659,6 +3663,7 @@ export function createEditor(
         item("Copy", () => void copySelection(), { shortcut: "Ctrl+C", disabled: !hasSel }),
       ];
       if (url) ro.push(sep, item("Open Hyperlink", () => window.open(url, "_blank", "noopener"), { icon: ICONS.link }));
+      if (options.commentOnly) ro.push(...reply);
       return ro;
     }
 
@@ -3673,6 +3678,7 @@ export function createEditor(
         item("Copy", () => void copySelection(), { shortcut: "Ctrl+C", disabled: !hasSel }),
         sep,
         item("Comment", () => startComment(), { icon: ICONS.comment, disabled: !hasSel }),
+        ...reply,
       ];
       const cited = citedAtCaret();
       if (cited?.kind === "citation") {
@@ -3701,7 +3707,8 @@ export function createEditor(
     const imgSdtChain = imgId ? objectSdtChain(imgId) : [];
     const sdtId = imgId ? imgSdtChain[imgSdtChain.length - 1] ?? null : focus ? sdtAtPosition(doc, focus) : null;
     const linkUrl = linkAt(tree, pt.pageIndex, pt.x, pt.y, scope());
-    const band = bandAtPoint(pt);
+    // The keyboard can't point at a header or footer: it is offered those of the page.
+    const bands = (byKey ? [0, Infinity] : [pt.y]).flatMap((y) => bandAtPoint({ pageIndex: pt.pageIndex, y }) ?? []);
 
     const entries: MenuEntry[] = [];
 
@@ -3717,7 +3724,7 @@ export function createEditor(
     );
 
     // Comment on the selection (edit mode has no floating chip — suggest mode does).
-    entries.push(sep, item("Comment", () => startComment(), { icon: ICONS.comment, disabled: !hasSel }));
+    entries.push(sep, item("Comment", () => startComment(), { icon: ICONS.comment, disabled: !hasSel }), ...reply);
 
     // Styles — open the manager, seeded to the caret paragraph's style.
     {
@@ -3871,6 +3878,7 @@ export function createEditor(
           item("Edit Equation…", () =>
             withEquationEditor(({ showEquationEditor, equationToMathmlString }) =>
               showEquationEditor({
+                surfaces,
                 editing: true,
                 initialDisplay: true, // a display-equation block
                 initialMathml: equationToMathmlString(blk.equation),
@@ -3908,6 +3916,7 @@ export function createEditor(
           item("Edit Equation…", () =>
             withEquationEditor(({ showEquationEditor, equationToMathmlString }) =>
               showEquationEditor({
+                surfaces,
                 editing: true,
                 initialDisplay: false, // an inline equation — don't flip it to display
                 initialMathml: equationToMathmlString(equation),
@@ -4251,11 +4260,8 @@ export function createEditor(
     // Header/footer band.
     if (activeStory) {
       entries.push(sep, item("Close Header/Footer", () => setStory(null)));
-    } else if (band) {
-      entries.push(
-        sep,
-        item(`Edit ${band === "header" ? "Header" : "Footer"}`, () => setStory({ band, pageIndex: pt.pageIndex })),
-      );
+    } else if (bands.length > 0) {
+      entries.push(sep, ...bands.map((band) => item(`Edit ${band === "header" ? "Header" : "Footer"}`, () => editBand(band, pt.pageIndex))));
     }
 
     return entries;
@@ -4494,7 +4500,7 @@ export function createEditor(
       refreshSelectionVisuals();
     }
 
-    const entries = buildContextEntries(pt);
+    const entries = buildContextEntries(pt, byKey);
     const show = (spellingEntries: MenuEntry[]): void => {
       const focus = contextMenu?.isOpen() ? contextMenu.hasFocus() : byKey;
       contextMenu?.close();
@@ -4521,26 +4527,27 @@ export function createEditor(
   };
   container.addEventListener("keydown", onCropKeyCapture, true);
 
+  /** Open a header or footer with the caret at its start, to type right away. */
+  const editBand = (band: "header" | "footer", pageIndex: number): void => {
+    setStory({ band, pageIndex }); // also hides the hover affordance (see setStory)
+    // hitTest in the now-active story scope, at the band's top-left, resolves
+    // to the first line's start offset.
+    const pg = tree.pages[pageIndex];
+    if (pg) {
+      const rect = bandRegionRect(pg, band);
+      const pos = hitTest(tree, pageIndex, rect.x + 1, rect.y + 1, scope());
+      if (pos) setSelection({ anchor: pos, focus: pos });
+    }
+    proxy.focus();
+  };
+
   // Header/footer hover affordance: pointing at a header/footer margin band
   // outlines the band area and offers an "Edit" button (a discoverable path into
   // band-edit mode alongside the preserved double-click). Pure DOM overlay.
   const bandHover = createBandHoverController({
     getPageElement: (i) => paint.getPageElement(i),
     getZoom: () => paint.getZoom(),
-    onEdit: (band, pageIndex) => {
-      setStory({ band, pageIndex }); // also hides the affordance (see setStory)
-      // Parity with the double-click path: drop a caret at the band's start so
-      // the user can type immediately (setStory alone leaves the selection null).
-      // hitTest in the now-active story scope, at the band's top-left, resolves
-      // to the first line's start offset.
-      const pg = tree.pages[pageIndex];
-      if (pg) {
-        const rect = bandRegionRect(pg, band);
-        const pos = hitTest(tree, pageIndex, rect.x + 1, rect.y + 1, scope());
-        if (pos) setSelection({ anchor: pos, focus: pos });
-      }
-      proxy.focus();
-    },
+    onEdit: editBand,
   });
   const updateBandHover = (clientX: number, clientY: number, buttons: number): void => {
     // Idle pointer only, and never while a band is already open (the story-edit
@@ -5006,6 +5013,7 @@ export function createEditor(
       const blk = eq;
       withEquationEditor(({ showEquationEditor, equationToMathmlString }) =>
         showEquationEditor({
+          surfaces,
           editing: true,
           initialDisplay: true,
           initialMathml: equationToMathmlString(blk.equation),
