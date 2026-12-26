@@ -12,7 +12,7 @@ import {
 } from "@chenglou/pretext/rich-inline";
 import type { Block, CharStyle, CustomBlock, Document, EquationBlock, ImageBlock, LineNumbering, PageNumFmt, Paragraph, ParaStyle, Run, SectionBreakType, SectionProps, ShapeBlock, TableBlock, TableCell, TabStop } from "@cw/shared";
 import { getBlockType } from "../blockRegistry";
-import { continuesPage, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, resolveSections, sameSheet, sliceRuns } from "@cw/shared";
+import { AUTO_PARA_SPACING_PX, continuesPage, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, resolveSections, sameSheet, sliceRuns } from "@cw/shared";
 import { displayDocument, isCaptionStyle, modelRange, paraBorderSpacePx, toModelOffset, type References, type ShownRange } from "@cw/shared";
 import { pagedBands, type PagedBands } from "./pageReferences";
 import { placeLists } from "./derivedText";
@@ -82,6 +82,45 @@ const listLevelIn = (lists: NonNullable<Document["lists"]>, style: ParaStyle): L
  *  Set like the lists. */
 let activeJoins = new Map<string, { above?: true; below?: true }>();
 
+/** By block id: the space over and under each paragraph, without its borders. Set like the lists. */
+let activeSpaces = new Map<string, { over: number; under: number }>();
+/** Whether the space after a paragraph and the space before the next are added up, and
+ *  whether a paragraph that begins a page by itself keeps its space before there. */
+let activeSpacing = { sum: false, atPageBreak: true };
+
+/** Word's automatic space between paragraphs: 14 pt. */
+const AUTO_SPACE_PX = (14 * 96) / 72;
+
+/** Notes the space around the paragraphs of a story, and of the cells of its tables. As in
+ *  Word it is the larger of the space after one and the space before the next. */
+function spaceParagraphs(blocks: Block[], inCell = false): void {
+  // What floats isn't between two paragraphs.
+  const flow = blocks.filter((b) => !((b.kind === "image" || b.kind === "shape") && (b.anchor || b.wrap === "square")) && !(b.kind === "paragraph" && isHiddenLayoutSkip(b)));
+  const listed = (b: Block | undefined): boolean => b?.kind === "paragraph" && b.style.list !== undefined;
+  // One that was given another space since is no longer automatic.
+  const auto = (on: boolean | undefined, px: number): boolean => !activeSpacing.sum && on === true && px === AUTO_PARA_SPACING_PX;
+  const after = (p: Paragraph, next: Block | undefined): number => {
+    if (!auto(p.style.spaceAfterAuto, p.style.spaceAfterPx)) return p.style.spaceAfterPx;
+    return (listed(p) && listed(next)) || (inCell && !next && !listed(p)) ? 0 : AUTO_SPACE_PX;
+  };
+  const before = (p: Paragraph, prev: Block | undefined): number => {
+    if (!auto(p.style.spaceBeforeAuto, p.style.spaceBeforePx)) return p.style.spaceBeforePx;
+    return !prev || (listed(p) && listed(prev)) ? 0 : AUTO_SPACE_PX;
+  };
+  flow.forEach((b, i) => {
+    if (b.kind === "table") for (const row of b.rows) for (const cell of row.cells) spaceParagraphs(cell.blocks, true);
+    if (b.kind !== "paragraph") return;
+    const prev = flow[i - 1];
+    const next = flow[i + 1];
+    // Contextual spacing (w:contextualSpacing): none on the side of a paragraph of the same style.
+    const tight = (other: Block | undefined): boolean => b.style.contextualSpacing === true && other?.kind === "paragraph" && other.style.namedStyle === b.style.namedStyle;
+    const covered = prev?.kind === "paragraph" && !activeSpacing.sum ? after(prev, b) : 0;
+    activeSpaces.set(b.id, { over: tight(prev) ? 0 : Math.max(0, before(b, prev) - covered), under: tight(next) ? 0 : after(b, next) });
+  });
+}
+
+const spaceOf = (p: Paragraph): { over: number; under: number } => activeSpaces.get(p.id) ?? { over: p.style.spaceBeforePx, under: p.style.spaceAfterPx };
+
 /** Whether two neighbours share one box, as in Word: the same borders between the same edges. */
 function sharesBox(a: Paragraph, b: Paragraph): boolean {
   const boxed = (p: Paragraph): boolean => p.style.borders !== undefined || p.style.shading !== undefined;
@@ -146,9 +185,9 @@ function paraBorderReserveBottom(p: Paragraph): number {
   return paraDecorPad(p.style).bottom;
 }
 
-/** The space before and after a paragraph of a cell, a header or a footer, borders included. */
-const spaceAbove = (p: Paragraph): number => p.style.spaceBeforePx + paraBorderReserveTop(p);
-const spaceBelow = (p: Paragraph): number => p.style.spaceAfterPx + paraBorderReserveBottom(p);
+/** The space over and under a paragraph of a cell, a header or a footer, borders included. */
+const spaceAbove = (p: Paragraph): number => spaceOf(p).over + paraBorderReserveTop(p);
+const spaceBelow = (p: Paragraph): number => spaceOf(p).under + paraBorderReserveBottom(p);
 
 /** Gives a placed paragraph, or the part of it on one page, its fill (w:shd) and its borders
  *  (w:pBdr), which are only painted. `boxWidth` is the content width between the paragraph's
@@ -156,7 +195,7 @@ const spaceBelow = (p: Paragraph): number => p.style.spaceAfterPx + paraBorderRe
  *  also covers the space `above` and `below` it. Where it goes on, on this page or the next, it
  *  is open. Shared by every paragraph-placement path (body flow, floats, table cells, bands,
  *  footnotes) so borders/shading render consistently everywhere a paragraph lands. */
-function decorate(placed: PlacedBlock, p: Paragraph, boxWidth: number, height: number, above = p.style.spaceBeforePx, below = p.style.spaceAfterPx): void {
+function decorate(placed: PlacedBlock, p: Paragraph, boxWidth: number, height: number, above = spaceOf(p).over, below = spaceOf(p).under): void {
   const { borders, shading } = p.style;
   if (!borders && !shading) return;
   const join = activeJoins.get(p.id);
@@ -358,12 +397,16 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
       activeDefaultTabStopPx = doc.defaultTabStopPx && doc.defaultTabStopPx > 0 ? doc.defaultTabStopPx : DEFAULT_TAB_STOP_PX;
       activeLists = doc.lists ?? {};
       activeJoins = new Map();
+      activeSpaces = new Map();
+      const mode = Number(doc.compatSettings?.find((c) => c.name === "compatibilityMode")?.val ?? 12);
+      activeSpacing = { sum: doc.sumParagraphSpacing === true, atPageBreak: mode < 15 };
       const rawBand = options?.rawBand ?? null;
       // Caption numbers, cross-references and citations are laid out as they read now, not as stored.
       const display = displayDocument(doc);
       doc = display.doc;
       const paged = display.pages && pagedBands(display.pages);
       joinBoxes(doc.blocks);
+      spaceParagraphs(doc.blocks);
       widthsKept = resolveSections(doc).reduce((n, s) => Math.max(n, s.props.columns?.cols?.length ?? 0), 2);
       touched = rawBand === null ? new Set<string>() : null;
       touchedBands = rawBand === null ? new Set<string>() : null;
@@ -1499,9 +1542,10 @@ function layoutDocument(
     if (!paras || paras.length === 0) return null;
     const w = Math.max(40, noteWidth - FN_INDENT);
     let height = 0;
+    spaceParagraphs(paras);
     const out = paras.map((p) => {
       const lines = getLines(p, w);
-      height += p.style.spaceBeforePx + totalHeight(lines) + p.style.spaceAfterPx;
+      height += spaceOf(p).over + totalHeight(lines) + spaceOf(p).under;
       return { p, lines };
     });
     return { paras: out, height };
@@ -1787,10 +1831,16 @@ function layoutDocument(
   const measureNotes = (refs: [string, string][]): { H: number; measures: [string, string, NoteMeasure][] } => {
     let H = pageNotes[page.index]!.length === 0 ? FN_SEP : 0;
     const measures: [string, string, NoteMeasure][] = [];
+    let above = fns[pageNotes[page.index]!.at(-1) ?? ""];
     for (const [id, numText] of refs) {
       const m = noteMeasure(id);
       if (m) {
-        H += m.height;
+        // The space before it is measured from the note above it.
+        const first = m.paras[0]!.p;
+        const alone = spaceOf(first).over;
+        if (above) spaceParagraphs([above[above.length - 1]!, first]);
+        H += m.height + spaceOf(first).over - alone;
+        above = fns[id];
         measures.push([id, numText, m]);
       }
     }
@@ -2444,17 +2494,6 @@ function layoutDocument(
     }
   };
 
-  // Contextual spacing (docx w:contextualSpacing): a paragraph flagged with it
-  // drops its before/after spacing against an adjacent SAME-STYLE paragraph
-  // (Word's list-style default), so a run of same-style paragraphs sits tight
-  // while the run's outer edges keep their spacing. True when `cur` is such a
-  // paragraph sitting flush against same-named-style paragraph `adj`.
-  const csSuppresses = (cur: Measured | undefined, adj: Measured | undefined): boolean =>
-    cur?.kind === "para" &&
-    adj?.kind === "para" &&
-    cur.block.style.contextualSpacing === true &&
-    cur.block.style.namedStyle === adj.block.style.namedStyle;
-
   /** Keep-with-next: whether the keep-CHAIN hanging off block `bi` fits below `yy`, where
    *  that block and its gap end (each keepWithNext member must fit WHOLE, and the first non-keep
    *  successor must keep ≥ its orphan/widow take — mirroring placeParagraph's rules). */
@@ -2482,8 +2521,8 @@ function layoutDocument(
         break;
       }
       const m2Lines = unequal ? getLines(m2.block, textWidthOf(m2.block)) : m2.lines;
-      if (!csSuppresses(m2, measured[k - 1])) yy += m2.block.style.spaceBeforePx;
-      const afterGap = csSuppresses(m2, measured[k + 1]) ? 0 : m2.block.style.spaceAfterPx;
+      const { over, under: afterGap } = spaceOf(m2.block);
+      yy += over;
       const inChain = m2.block.style.keepWithNext === true && measured[k + 1] !== undefined;
       if (inChain || m2.block.style.keepLinesTogether === true) {
         // Chain member (or keep-lines paragraph): must fit WHOLE.
@@ -2557,7 +2596,7 @@ function layoutDocument(
     // An object and the caption under it stay on one page, if one page can hold both.
     const below = measured[bi + 1];
     if (atomicKind(m) && m.kind !== "para" && below?.kind === "para" && isCaptionStyle(doc, below.block.style.namedStyle)) {
-      const both = ATOMIC_GAP + m.height + ATOMIC_GAP + below.block.style.spaceBeforePx + totalHeight(below.lines);
+      const both = ATOMIC_GAP + m.height + ATOMIC_GAP + spaceOf(below.block).over + totalHeight(below.lines);
       if (y + both > bottomY() && both <= contentBottom - contentTop && colHasContent()) newPage();
     }
 
@@ -2614,14 +2653,12 @@ function layoutDocument(
     const { block } = m;
     let lines = m.lines;
     // Page break = fresh PAGE (even from column 2); column break = next column.
-    if (block.style.pageBreakBefore === true && (page.blocks.length > 0 || colIdx > 0)) hardPage();
+    ({ over: spaceOver, under: spaceUnder } = spaceOf(block));
+    if (block.style.pageBreakBefore === true && (page.blocks.length > 0 || colIdx > 0)) {
+      hardPage();
+      if (!activeSpacing.atPageBreak) spaceOver = 0;
+    }
     else if (block.style.columnBreakBefore === true && page.blocks.length > colStartCount) newPage();
-    // Contextual spacing: suppress this paragraph's outer spacing against an
-    // adjacent same-style paragraph (see csSuppresses).
-    const suppressBefore = csSuppresses(m, measured[bi - 1]);
-    const suppressAfter = csSuppresses(m, measured[bi + 1]);
-    spaceOver = suppressBefore ? 0 : block.style.spaceBeforePx;
-    spaceUnder = suppressAfter ? 0 : block.style.spaceAfterPx;
     spaceOn = page;
     spaceIn = colIdx;
     y += spaceOver;
@@ -2792,12 +2829,13 @@ function layoutDocument(
     pg.footnoteRuleY = ny + 4;
     ny += FN_SEP;
     const nx = ps.marginPx.left;
-    for (const id of ids) {
-      const m = noteMeasure(id);
+    const measures = ids.map((id) => [id, noteMeasure(id)] as const);
+    spaceParagraphs(ids.flatMap((id) => fns[id] ?? []));
+    for (const [id, m] of measures) {
       if (!m) continue;
       let first = true;
       for (const np of m.paras) {
-        ny += np.p.style.spaceBeforePx;
+        ny += spaceOf(np.p).over;
         const placed: PlacedBlock = {
           blockId: np.p.id,
           x: nx + FN_INDENT,
@@ -2816,7 +2854,7 @@ function layoutDocument(
           totalHeight(np.lines),
         );
         pg.blocks.push(placed);
-        ny += totalHeight(np.lines) + np.p.style.spaceAfterPx;
+        ny += totalHeight(np.lines) + spaceOf(np.p).under;
       }
     }
   }
@@ -2867,6 +2905,7 @@ function layoutDocument(
       let ey = epage.contentTopPx;
       epage.endnoteRuleY = ey + 4;
       ey += FN_SEP;
+      spaceParagraphs(enRefs.flatMap(([id]) => ens[id]!));
       for (const [id, numText] of enRefs) {
         let first = true;
         for (const p of ens[id]!) {
@@ -2875,11 +2914,11 @@ function layoutDocument(
           // Gate on the page already holding content — never bump the first note
           // off a fresh page (whose `ey` is past the top only because of the rule),
           // which would strand a blank separator-only page.
-          if (ey + p.style.spaceBeforePx + totalHeight(lines) > epage.contentBottomPx && epage.blocks.length > 0) {
+          if (ey + spaceOf(p).over + totalHeight(lines) > epage.contentBottomPx && epage.blocks.length > 0) {
             newEndnotePage();
             ey = epage.contentTopPx;
           }
-          ey += p.style.spaceBeforePx;
+          ey += spaceOf(p).over;
           const placed: PlacedBlock = {
             blockId: p.id,
             x: enx + FN_INDENT,
@@ -2898,7 +2937,7 @@ function layoutDocument(
             totalHeight(lines),
           );
           epage.blocks.push(placed);
-          ey += totalHeight(lines) + p.style.spaceAfterPx;
+          ey += totalHeight(lines) + spaceOf(p).under;
         }
       }
     }
@@ -3217,6 +3256,7 @@ function substituteBlock(b: Block, page: PageNumber, pages: number, sectionPages
     const id = `${p.id}@p${page.number}-${page.label}/${sectionPages}`; // per-page identity keeps the band prepare-cache honest
     const join = activeJoins.get(p.id);
     if (join) activeJoins.set(id, join);
+    activeSpaces.set(id, spaceOf(p));
     return {
       ...p,
       id,
@@ -3253,6 +3293,7 @@ function layoutBand(
   const placed: PlacedBlock[] = [];
   let y = 0;
   joinBoxes(blocks);
+  spaceParagraphs(blocks);
   for (const original of blocks) {
     const b = rawMode ? original : substituteBlock(original, page, pageCount, sectionPages, fields);
     if (b.kind === "paragraph") {
@@ -3978,7 +4019,7 @@ function divideCell(mc: MeasuredCell, room: number, o: DivideOptions): { head: M
         break;
       }
       used += spaceBelow(it.block);
-      end = used - it.block.style.spaceAfterPx;
+      end = used - spaceOf(it.block).under;
       continue;
     }
     if ((it.kind === "image" || it.kind === "shape") && it.block.anchor) {

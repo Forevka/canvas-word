@@ -115,6 +115,11 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Version history** is under File too, and hosts can open it with `showHistory()`.
 
 ### Changed
+- **The space between two paragraphs is the larger of the space after the first and the space before the second**, as in
+  Word. Up to now it was both together, so pages can hold more than before. In a `.docx` with "Don't use HTML paragraph
+  auto spacing" it stays both, and the setting is kept (`sumParagraphSpacing`). Automatic space is 14 pt, and none between
+  the items of a list or at the edges of a cell. Contextual spacing works in table cells, headers and footers too. A
+  paragraph with "page break before" has no space above it in documents of Word 2013 and later.
 - The toolbar has a **References** tab (table of contents and notes, which were under Insert) and a **Review** tab.
 - The ribbon item `insert.pages.section-break-next-page` is now `insert.pages.section-break`, a menu.
 - **Word files keep every section**, when they are opened and when they are saved: how it starts, its page size, margins,

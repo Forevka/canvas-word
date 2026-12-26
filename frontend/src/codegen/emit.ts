@@ -291,6 +291,7 @@ class Emitter {
     if (d.tocInstruction !== undefined) this.report("document", "tocInstruction", d.tocInstruction, "table of contents; reconstruct via .tableOfContents() (not yet automated)");
     for (const [id, toc] of Object.entries(d.tocs ?? {})) this.report("document", `tocs.${id}`, toc.instruction, "list of captions; reconstruct via .listOfCaptions() (not yet automated)");
     if (d.compatSettings !== undefined) this.report("document", "compatSettings", d.compatSettings, "settings.xml compatibility triples; no builder method");
+    if (d.sumParagraphSpacing) this.report("document", "sumParagraphSpacing", true, "settings.xml compatibility setting; no builder method");
     if (d.docId !== undefined) this.report("document", "docId", d.docId, "persistent w15:docId; no builder method");
   }
 

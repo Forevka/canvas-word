@@ -411,8 +411,8 @@ export interface ParaBorders {
 
 /** Baked approximation of Word's "automatic" paragraph spacing (OOXML
  *  w:beforeAutospacing/@w:afterAutospacing — issue #160): the before/after px used
- *  when autospacing is on. Word computes it per context and collapses HTML-style;
- *  we bake a flat ~1-line value so autospaced paragraphs don't collapse to 0. Shared
+ *  when autospacing is on. The layout takes this value for Word's own, which depends on what
+ *  is around the paragraph; any other was set since, and counts as it is. Shared
  *  by the importer (bake) and the builder (author) so they stay in agreement. */
 export const AUTO_PARA_SPACING_PX = 14;
 
@@ -1296,6 +1296,9 @@ export interface Document {
    *  (the modern `name`/`uri`/`val` triples Word emits, e.g. compatibilityMode).
    *  Preserved verbatim so a Word→edit→Word cycle keeps them. Absent = none. */
   compatSettings?: { name: string; uri: string; val: string }[];
+  /** The space after a paragraph and the space before the next are added up (settings.xml
+   *  w:doNotUseHTMLParagraphAutoSpacing). Absent = the larger of the two counts. */
+  sumParagraphSpacing?: boolean;
   /** Persistent document identity GUID (OOXML settings.xml w15:docId, e.g.
    *  "{2E7A3C41-...}"). Word writes it once and keeps it stable across edits; some
    *  co-authoring/merge features key off it. Preserved verbatim from import and

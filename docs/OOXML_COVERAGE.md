@@ -122,7 +122,7 @@ w:pPr
 ├─ w:pBdr (all edges + between) ........... ✅ borders with w:space, one box for neighbours that have the same; empty w:pBdr = explicit clear (#153)
 ├─ w:shd (paragraph shading) .............. ✅ shading; empty w:shd = explicit clear (#147)
 ├─ w:tabs ................................. ✅ pos/val/leader; "clear" kept (#154); "bar" skipped ⚠️
-├─ w:spacing ............................. ✅ before/after/line/lineRule + before/afterAutospacing (#160)
+├─ w:spacing ............................. ✅ before/after/line/lineRule + before/afterAutospacing (#160); between two paragraphs the larger counts
 ├─ w:ind ................................. ✅ left/right/firstLine/hanging (+ start/end)
 ├─ w:jc (alignment) ....................... ✅ incl. start/end/both/distribute aliases
 ├─ w:textAlignment (vertical in line) ..... ✅ textAlignment
@@ -500,6 +500,7 @@ settings.xml
 ├─ w:evenAndOddHeaders ................... ✅
 ├─ w:defaultTabStop .................... ✅ (non-default only)
 ├─ w:compat/w:compatSetting ............ ✅ (round-tripped verbatim)
+├─ w:compat/w:doNotUseHTMLParagraphAutoSpacing ✅ sumParagraphSpacing (space after and before added up)
 ├─ w15:docId (accepts w14:docId too) ... ✅ (document identity GUID, round-tripped verbatim)
 ├─ w:zoom/w:documentProtection/hyphenation/w:docVars/w:themeFontLang … 📦
 │  └─ w:docVar WordCanvas.WordGoal ...... ✅ (the goal for the word count; Word keeps it)

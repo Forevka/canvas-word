@@ -1373,6 +1373,13 @@ function mapParaPatch(props: IRParaProps): Partial<ParaStyle> {
   return out;
 }
 
+/** Whether automatic space replaces a paragraph's own in the document being imported. Not with
+ *  w:doNotUseHTMLParagraphAutoSpacing. Set at the start of an import, which never awaits. */
+let autoSpacing = true;
+export const setAutoSpacing = (on: boolean): void => {
+  autoSpacing = on;
+};
+
 /** Shared paragraph-property mapping for full ParaStyle and partial style-gallery
  *  patches — mirrors applyRunProps for w:rPr. The full mapper layers defaults +
  *  its three extra fields (pageBreakBefore/outlineLevel/namedStyle) on top. */
@@ -1389,14 +1396,14 @@ function applyParaProps(out: Partial<ParaStyle>, props: IRParaProps): void {
   if (props.spaceAfterTwips !== undefined) out.spaceAfterPx = round2(twipsToPx(props.spaceAfterTwips));
   // Auto-spacing (issue #160): bake a concrete approximation into the px field (Word
   // ignores the explicit value when autospacing is on) and keep the flag for export.
-  // A per-context auto value + HTML-style margin collapsing are not reproduced.
+  // The layout works out what it comes to.
   if (props.spaceBeforeAuto !== undefined) {
     out.spaceBeforeAuto = props.spaceBeforeAuto;
-    if (props.spaceBeforeAuto) out.spaceBeforePx = AUTO_PARA_SPACING_PX;
+    if (props.spaceBeforeAuto && autoSpacing) out.spaceBeforePx = AUTO_PARA_SPACING_PX;
   }
   if (props.spaceAfterAuto !== undefined) {
     out.spaceAfterAuto = props.spaceAfterAuto;
-    if (props.spaceAfterAuto) out.spaceAfterPx = AUTO_PARA_SPACING_PX;
+    if (props.spaceAfterAuto && autoSpacing) out.spaceAfterPx = AUTO_PARA_SPACING_PX;
   }
   if (props.indentLeftTwips !== undefined) out.indentLeftPx = round2(twipsToPx(props.indentLeftTwips));
   if (props.indentRightTwips !== undefined) out.indentRightPx = round2(twipsToPx(props.indentRightTwips));

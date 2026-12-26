@@ -759,6 +759,8 @@ export interface Document {
   fields?: Record<string, FieldDef>;
   /** Distance of the tab stops after a paragraph's own, px. Absent = 48. */
   defaultTabStopPx?: number;
+  /** Add the space after a paragraph to the space before the next (Word's "Don't use HTML paragraph auto spacing"). Absent = the larger of the two. */
+  sumParagraphSpacing?: boolean;
   /** Content-control properties keyed by sdt id (runs/blocks carry membership via sdtPath). */
   sdts?: Record<string, SdtProps>;
   /** Bookmark name → character range. */

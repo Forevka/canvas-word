@@ -158,6 +158,7 @@
 . interface Document.section
 . interface Document.sources?
 . interface Document.stylesheet?
+. interface Document.sumParagraphSpacing?
 . interface Document.tableStyles?
 . interface Document.tocAnchorBlockId?
 . interface Document.tocInstruction?
@@ -650,6 +651,7 @@
 ./builder interface Document.section
 ./builder interface Document.sources?
 ./builder interface Document.stylesheet?
+./builder interface Document.sumParagraphSpacing?
 ./builder interface Document.tableStyles?
 ./builder interface Document.tocAnchorBlockId?
 ./builder interface Document.tocInstruction?
@@ -1095,6 +1097,7 @@
 ./codegen interface Document.section
 ./codegen interface Document.sources?
 ./codegen interface Document.stylesheet?
+./codegen interface Document.sumParagraphSpacing?
 ./codegen interface Document.tableStyles?
 ./codegen interface Document.tocAnchorBlockId?
 ./codegen interface Document.tocInstruction?
@@ -1194,6 +1197,7 @@
 ./query interface Document.section
 ./query interface Document.sources?
 ./query interface Document.stylesheet?
+./query interface Document.sumParagraphSpacing?
 ./query interface Document.tableStyles?
 ./query interface Document.tocAnchorBlockId?
 ./query interface Document.tocInstruction?
@@ -1519,6 +1523,7 @@
 ./import interface Document.section
 ./import interface Document.sources?
 ./import interface Document.stylesheet?
+./import interface Document.sumParagraphSpacing?
 ./import interface Document.tableStyles?
 ./import interface Document.tocAnchorBlockId?
 ./import interface Document.tocInstruction?
@@ -1583,6 +1588,7 @@
 ./export interface Document.section
 ./export interface Document.sources?
 ./export interface Document.stylesheet?
+./export interface Document.sumParagraphSpacing?
 ./export interface Document.tableStyles?
 ./export interface Document.tocAnchorBlockId?
 ./export interface Document.tocInstruction?
@@ -1634,6 +1640,7 @@
 ./recalc-docx interface Document.section
 ./recalc-docx interface Document.sources?
 ./recalc-docx interface Document.stylesheet?
+./recalc-docx interface Document.sumParagraphSpacing?
 ./recalc-docx interface Document.tableStyles?
 ./recalc-docx interface Document.tocAnchorBlockId?
 ./recalc-docx interface Document.tocInstruction?

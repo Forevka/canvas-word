@@ -68,7 +68,7 @@ const HOLDS_MORE: {
 } = {
   text: { noProof: "checks the spelling there" },
   tocEntry: { tocId: "shows it with its page; updating the contents there takes the list away (undo brings it back)", number: "shows the stored text" },
-  document: { watermark: "not shown, and kept", tocs: "kept", wordGoal: "kept", sources: "kept, and a .docx saved there lacks them", citationSettings: "kept" },
+  document: { watermark: "not shown, and kept", tocs: "kept", wordGoal: "kept", sumParagraphSpacing: "kept; the spaces are added up there in every document", sources: "kept, and a .docx saved there lacks them", citationSettings: "kept" },
   // setSectionProps names it: an older server would leave it out, so the editor doesn't offer it there.
   section: { pageNumberFormat: "shows 1, 2, 3; its page setup sends no format, which keeps it" },
   bookmark: { whole: "lost once it moves the start: see below" },
