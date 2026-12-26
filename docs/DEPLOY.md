@@ -102,7 +102,8 @@ Importing, exporting, working out a document's text and accepting or rejecting a
 separate processes, `EXPORT_CONCURRENCY` (2) at a time, so that a damaged or malicious file can't hold up or bring down
 the server. A text may take 20 seconds. A file is refused when it takes longer than `FILE_JOB_TIMEOUT_MS`
 (60000), needs more memory than `FILE_JOB_MEMORY_MB` (1024), or unpacks to more than `FILE_MAX_UNPACKED_MB`
-(300). The answer is 422 then, with the reason. `FILE_JOB_MEMORY_MB` limits JavaScript's heap. Images and unpacked files are held outside of it, so a process can
+(300). The answer is 422 then, with the reason. For a very long text the memory is what counts: 1024 MB are enough for about 66 MB
+of text and formatting (`word/document.xml` in the file, unpacked), and a higher `FILE_JOB_MEMORY_MB` allows more. It limits JavaScript's heap. Images and unpacked files are held outside of it, so a process can
 take that much more: count on `FILE_JOB_MEMORY_MB` plus twice `FILE_MAX_UNPACKED_MB` for each, next to the server. Where
 the machine can't have that, set a memory limit on the container too.
 
