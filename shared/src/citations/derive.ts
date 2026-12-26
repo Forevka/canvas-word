@@ -12,7 +12,7 @@ import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "../model/defaults";
 import type { Block, CharStyle, CustomBlock, Document, Paragraph, ParaStyle, Run } from "../model/document";
 import { BAND_CONTAINERS } from "../model/document";
 import { defaultStylesheet, resolveStyle, type NamedStyle, type Stylesheet } from "../model/stylesheet";
-import { itemsOf, knownStyle, sourcesOf } from "./clean";
+import { hash, itemsOf, knownStyle, sourcesOf } from "./clean";
 import { bibliographyHeading, formatterOf, type CitationFormatter } from "./format";
 import { plain } from "./text";
 import type { BibliographyEntry, CitationItem, CitationStyleId, RichText } from "./types";
@@ -25,7 +25,7 @@ export interface BibliographyData {
   all?: boolean;
 }
 export const isBibliography = (b: Block): b is CustomBlock => b.kind === "custom" && b.customType === BIBLIOGRAPHY_BLOCK;
-const listsAll = (b: CustomBlock): boolean => (b.data as BibliographyData | undefined)?.all === true;
+export const listsAll = (b: Pick<CustomBlock, "data">): boolean => (b.data as BibliographyData | undefined)?.all === true;
 
 /** The citation that a run belongs to. */
 export const citationItems = (doc: Document, fieldId: string | undefined): readonly CitationItem[] | undefined => {
@@ -195,11 +195,6 @@ export function deriveCitations(doc: Document): DerivedCitations {
 export const richRuns = (text: RichText, style: CharStyle, links = true): Run[] =>
   text.map((s) => ({ text: s.text, style: { ...style, italic: style.italic !== (s.italic === true), ...(links && s.link ? { link: s.link } : {}) } }));
 
-const hash = (text: string): number => {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
-  return h >>> 0;
-};
 /** Layout keeps what it measured by a paragraph's revision, so what is shown counts as well. */
 export const revisionWith = (revision: number, shown: string): number => (revision % 0x100000) * 0x100000000 + hash(shown);
 

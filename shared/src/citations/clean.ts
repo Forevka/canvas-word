@@ -13,6 +13,12 @@ const MAX_FIELD = 5000;
 export const own = <T>(table: Readonly<Record<string, T>> | undefined, key: string): T | undefined =>
   table && Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined;
 
+export const hash = (text: string): number => {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
+  return h >>> 0;
+};
+
 /** Cut to size, and never through the middle of a character. */
 export const clip = (text: string, most: number): string => (text.length > most ? `${text.slice(0, most - 1).replace(/[\uD800-\uDBFF]$/, "")}…` : text);
 

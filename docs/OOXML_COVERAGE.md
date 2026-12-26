@@ -340,7 +340,7 @@ customXml/item*.xml, b:Sources
 │   └─ fields we don't show ............ 📦 with their source
 └─ a second or an empty b:Sources ...... 📦
 CITATION tag \p \v \n \y \t \f \s \m \l  ✅ one citation; in text, notes, headers and footers, in w:sdt or not
-BIBLIOGRAPHY ........................... ✅ the list, worked out by us; without b:Sources it stays text
+BIBLIOGRAPHY ........................... ✅ the list, worked out by us; without b:Sources it stays text. Word lists uncited sources too when it updates the field
 ```
 
 - The part is written once: it is taken out of what is carried as custom XML.

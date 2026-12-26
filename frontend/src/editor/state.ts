@@ -26,6 +26,8 @@ export interface EditorState {
   /** Style toggled at a collapsed caret — applied to the NEXT typed text and
    *  dropped when the caret moves (Word behavior). */
   pendingStyle?: Partial<CharStyle> | null;
+  /** Others write in the document too, and it can have sources that aren't in `doc`. */
+  shared?: boolean;
 }
 
 export type TransactionOrigin =

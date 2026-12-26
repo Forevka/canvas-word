@@ -619,6 +619,8 @@ export interface EditorOptions {
   citations?: CitationsOptions;
   /** Whether what brings sources can be sent on: an older server doesn't know the operations. */
   takesCitations?: () => boolean;
+  /** Whether others write in the document too, and it can have what this editor isn't given. */
+  shared?: () => boolean;
   /** Seed the review overlay (e.g. a layer loaded from the backend). */
   review?: ReviewLayer;
   /** Fires after the review overlay changes (suggestion/comment added, resolved,
@@ -815,7 +817,7 @@ export function createEditor(
   let activeShapeText: string | null = null;
   paint.setTree(tree);
 
-  const state = (): EditorState => ({ doc, selection, cellSelection, pendingStyle });
+  const state = (): EditorState => ({ doc, selection, cellSelection, pendingStyle, ...(options.shared?.() ? { shared: true } : {}) });
   /** Page index a placed shape currently lives on (for its edit scope). */
   const shapePageIndex = (shapeId: string): number => {
     for (const page of tree.pages) {
@@ -2240,7 +2242,10 @@ export function createEditor(
       // Mirror the core edit into the document-history log (empty for a pure
       // deletion-suggestion; the recorder no-ops on empty ops). Before the review
       // ops, whose anchors already count on it.
-      recorder.record(applied, trn.origin as ChangeOrigin, trn.selectionAfter, Date.now());
+      // A source whose citations were all deleted isn't with everybody.
+      const cites = (op: Op): boolean => op.type === "setField" || op.type === "setCustomBlockData" || (op.type === "insertBlock" && isBibliography(op.block));
+      const sources = before.sources && applied.some(cites) ? definitionOps(before, applied) : [];
+      recorder.record([...sources, ...applied], trn.origin as ChangeOrigin, trn.selectionAfter, Date.now());
     }
     // Review ops apply AFTER core ops, so their anchors are in post-core coords.
     const reviewInverses: ReviewOp[] = [];

@@ -218,6 +218,20 @@ describe("sources", () => {
     expect(Object.keys(b.state.doc.sources!)).toEqual(["A", "A-2", "Lee2019"]);
   });
 
+  it("don't take the tag of one that others have, in a document that is shared", () => {
+    const [mine, theirs] = [source("", { title: "Mine" }), source("", { title: "Theirs" })].map((s) => {
+      const b = new Bench([para("p", "x")], [], "apa");
+      b.state = { ...b.state, shared: true };
+      b.at("p", 1).run(insertCitationCmd(cites(""), [s]));
+      const [tag] = Object.keys(b.state.doc.sources!);
+      expect(citationCounts(b.state.doc)).toEqual(new Map([[tag, 1]]));
+      b.run(addSourcesCmd([source("", { title: "Third" })]));
+      expect(Object.keys(b.state.doc.sources!)).toHaveLength(2);
+      return tag;
+    });
+    expect(mine).not.toBe(theirs);
+  });
+
   it("can change their tag, and citations follow", () => {
     const b = new Bench([para("p", "x")], ["A"], "apa");
     b.at("p", 1).run(insertCitationCmd(cites("A"))).run(editSourceCmd("A", source("Renamed", { year: "1999" })));

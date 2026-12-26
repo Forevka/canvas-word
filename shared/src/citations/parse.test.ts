@@ -3,7 +3,7 @@ import { parseBibtex, toBibtex } from "./bibtex";
 import { parseCslJson, toCslJson } from "./csljson";
 import { parseRis } from "./ris";
 import { duplicateSources, matchesSource, mergeSources, parseSources, readSources } from "./sources";
-import { makeTag } from "./tags";
+import { makeTag, sharedTag } from "./tags";
 import type { Source } from "./types";
 
 describe("BibTeX", () => {
@@ -145,5 +145,13 @@ describe("a list of sources", () => {
     expect(makeTag({ ...a, tag: "" }, new Set(["Smith2020"]))).toBe("Smith2020-2");
     expect(makeTag({ tag: "", type: "book", title: "The origin", author: [{ family: "Іваненко" }], year: "2001" }, new Set())).toBe("Іваненко2001");
     expect(makeTag({ tag: "", type: "book" }, new Set(), 'a "b" \\c')).toBe("abc");
+  });
+  it("gives one work the same tag everywhere, and two works never one, where others add sources too", () => {
+    const tag = sharedTag({ ...a, tag: "" });
+    expect(tag).toMatch(/^Smith2020-[0-9a-z]{7}$/);
+    expect(sharedTag({ ...a, tag })).toBe(tag);
+    expect(sharedTag({ ...a, tag: "", title: "Another one" })).not.toBe(tag);
+    const long = [{ ...a, tag: "x".repeat(90) }, { ...a, tag: "x".repeat(90), title: "Another one" }].map(sharedTag);
+    expect(new Set(long.map((t) => makeTag(a, new Set(), t))).size).toBe(2);
   });
 });

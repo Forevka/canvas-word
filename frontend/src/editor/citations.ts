@@ -21,6 +21,7 @@ import {
   newBibliography,
   plainText,
   resolveStyle,
+  sharedTag,
   sourcesOf,
   styleAtRuns,
   textOfRuns,
@@ -97,8 +98,10 @@ export function outsideCitations(doc: Document, sel: DocSelection, from: DocPosi
 // Sources
 
 /** Ops that put sources into the document, each under a tag of its own, and what their tags
- *  became. One that is there already is not added again. */
-export function addSourceOps(doc: Document, sources: readonly Source[]): { ops: Op[]; tags: Map<string, string>; added: number } {
+ *  became. One that is there already is not added again. In a document that is `shared`,
+ *  "Smith2020" can be the tag of another one that somebody adds at this moment, or that the
+ *  server keeps back since no text cites it (withoutLeftovers). */
+export function addSourceOps(doc: Document, sources: readonly Source[], shared = false): { ops: Op[]; tags: Map<string, string>; added: number } {
   const ops: Op[] = [];
   const tags = new Map<string, string>();
   const known = new Map(sourcesOf(doc));
@@ -107,7 +110,7 @@ export function addSourceOps(doc: Document, sources: readonly Source[]): { ops: 
   let added = 0;
   for (const s of sources) {
     const same = works.find(s);
-    const tag = same?.tag ?? makeTag(s, known, s.tag);
+    const tag = same?.tag ?? makeTag(s, known, shared ? sharedTag(s) : s.tag);
     tags.set(s.tag, tag);
     if (same) continue;
     const source = { ...s, tag };
@@ -121,7 +124,7 @@ export function addSourceOps(doc: Document, sources: readonly Source[]): { ops: 
 
 export function addSourcesCmd(sources: readonly Source[]): Command {
   return (state) => {
-    const { ops } = addSourceOps(state.doc, sources);
+    const { ops } = addSourceOps(state.doc, sources, state.shared);
     return ops.length ? tr(ops, state.selection, "command") : null;
   };
 }
@@ -232,7 +235,7 @@ export function insertCitationCmd(items: readonly CitationItem[], sources: reado
     const at = orderedRange(state, state.selection)[1];
     const block = blockById(state.doc, at.blockId);
     if (!block) return null;
-    const add = addSourceOps(state.doc, sources);
+    const add = addSourceOps(state.doc, sources, state.shared);
     const cited = items.map((it) => ({ ...it, tag: add.tags.get(it.tag) ?? it.tag }));
     const { fieldId: _, footnoteRef, endnoteRef, link: __, ...style } = styleAtRuns(block.runs, at.offset) ?? bodyStyle(state.doc);
     if (footnoteRef !== undefined || endnoteRef !== undefined) delete style.verticalAlign;
@@ -253,7 +256,7 @@ export function editCitationCmd(fieldId: string, items: readonly CitationItem[],
     const def = state.doc.fields?.[fieldId];
     if (def?.spec?.type !== "CITATION") return null;
     if (items.length === 0) return removeCitationCmd(fieldId)(state);
-    const add = addSourceOps(state.doc, sources);
+    const add = addSourceOps(state.doc, sources, state.shared);
     const cited = items.map((it) => ({ ...it, tag: add.tags.get(it.tag) ?? it.tag }));
     return tr([...add.ops, { type: "setField", id: fieldId, def: citationDef(fieldId, cited, def.spec.lcid) }], state.selection, "command");
   };
