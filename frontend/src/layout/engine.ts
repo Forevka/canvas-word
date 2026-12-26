@@ -705,9 +705,10 @@ function noteMark(text: string, p: Paragraph): NoteMark {
   return { text, style, width: measureTextWidth(text, charStyleToFont(style)) + space };
 }
 
-/** Where it stands: before the first letter, or after it in text from right to left. */
+/** Where it stands: before the first letter, or after it in text from right to left. If a tab
+ *  comes between them, where the line begins. */
 function noteMarkX(mark: NoteMark, x: number, line: LineBox | undefined, p: Paragraph, width: number): number {
-  const at = line?.fragments ?? [];
+  const at = textOfRuns(p.runs).startsWith("\t") ? [] : (line?.fragments ?? []);
   if (baseLevelFor(p.style.direction) === 1) return x + (at.length > 0 ? Math.max(...at.map((f) => f.x + f.width)) + mark.width : width) - measureTextWidth(mark.text, charStyleToFont(mark.style));
   return x + (at.length > 0 ? Math.min(...at.map((f) => f.x)) - mark.width : p.style.indentFirstLinePx);
 }
@@ -2906,7 +2907,9 @@ function layoutDocument(
       if (chunk.notes) commitNotes(chunk.notes);
       if (repeat) {
         // Repeated header band — its own contiguous placed block at logical rows 0..
-        page.blocks.push(placeTable(m.block, headerRows, m.colWidths, colX() + m.xOffset, y, m.tableWidth, 0, cellListCtx));
+        const header = placeTable(m.block, headerRows, m.colWidths, colX() + m.xOffset, y, m.tableWidth, 0, cellListCtx);
+        header.table!.repeated = true;
+        page.blocks.push(header);
         y += headerHeight;
       }
       page.blocks.push(placeTable(m.block, chunk.head, m.colWidths, colX() + m.xOffset, y, m.tableWidth, ri, cellListCtx));

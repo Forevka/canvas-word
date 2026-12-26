@@ -197,6 +197,8 @@ export interface PlacedTable {
    *  Column boundary hit-testing mirrors the boundary x about the grid so the
    *  grips line up with the visible separators. */
   bidiVisual?: boolean;
+  /** These are the header rows once more, above what goes on here. */
+  repeated?: true;
 }
 
 export interface Struck {

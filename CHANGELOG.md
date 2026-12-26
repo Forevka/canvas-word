@@ -184,7 +184,7 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   lines on both; before, the text with its number moved. Above the notes is one line of the default style. On a page with footnotes
   the line spacing of the last line and the space after it have to fit, too. Endnotes begin right below the text and no longer at the bottom of the page or on
   one of their own, and go on over as many pages as they need. In the `.docx` a note's number looks like its text, with a space after it, and endnotes are counted 1, 2, 3 as
-  here: Word showed i, ii, iii.
+  here: Word showed i, ii, iii. An indent of the note's own stays, and with a tab after the number that stands where the line begins.
 - **Entries of a table of contents are as wide as in Word**: they ended half an inch before the page number and took more lines. If the last line
   leaves no room for the number, that stands on a line of its own.
 - **Table rows go on on the next page, as in Word**, if something of every cell fits on the first. Up to now only rows taller than a page

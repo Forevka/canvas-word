@@ -152,6 +152,7 @@ export function writeDocx(
     kerned,
     tableRoom: tableRoom(doc.blocks, (i) => (columnOfTable?.get(doc.blocks[i]!.id) ?? 0) * 15 || room(i)),
     evenAndOdd,
+    ownEndnotes: !doc.carried && Object.keys(doc.endnotes ?? {}).length > 0,
     ...(doc.watermark ? { watermark: { even: evenAndOdd, notOnFirst: !!doc.watermark.notOnFirst } } : {}),
   };
 
@@ -251,7 +252,6 @@ export function writeDocx(
     ...(doc.compatSettings ? { compatSettings: doc.compatSettings } : {}),
     ...(doc.sumParagraphSpacing ? { sumParagraphSpacing: true } : {}),
     ...(doc.docId ? { docId: doc.docId } : {}),
-    endnotes: Object.keys(doc.endnotes ?? {}).length > 0,
     ...(doc.wordGoal !== undefined ? { wordGoal: doc.wordGoal } : {}),
     ...(doc.carried ? { carried: doc.carried } : {}),
   });

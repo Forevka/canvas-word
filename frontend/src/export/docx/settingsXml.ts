@@ -20,8 +20,6 @@ export interface SettingsXmlOptions {
   sumParagraphSpacing?: boolean;
   /** w15:docId GUID to re-emit verbatim (declares the w15 namespace). */
   docId?: string;
-  /** The document has endnotes. */
-  endnotes?: boolean;
   /** A goal for the number of words, as a document variable. */
   wordGoal?: number;
   /** What the model doesn't know (see carry.ts). */
@@ -66,8 +64,6 @@ export function settingsXml(opts: SettingsXmlOptions): string {
     defaultTabStopPx !== undefined ? el("w:defaultTabStop", { "w:val": Math.round(pxToTwips(defaultTabStopPx)) }) : "",
     opts.evenAndOdd ? el("w:evenAndOddHeaders") : "",
     compat,
-    // Word counts them i, ii, iii if nothing is said. A file that came without it keeps its look.
-    opts.endnotes && !opts.carried ? el("w:endnotePr", undefined, el("w:numFmt", { "w:val": "decimal" })) : "",
     docId !== undefined ? el("w15:docId", { "w15:val": docId }) : "",
     ...carried.filter((x) => !x.startsWith("<w:compat>")),
   ].filter((x) => x !== "");

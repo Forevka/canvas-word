@@ -41,6 +41,17 @@ describe("a footnote", () => {
     expect([noteLines(tree), textLines(tree)]).toEqual([[0, 4], [40, 10]]);
   });
 
+  it("has its number where the line begins if a tab comes after it, and else right before the text", () => {
+    const marked = (text: string, style: Partial<ParaStyle>): { mark: number; first: number } => {
+      const placed = layout([para("p", "x", {}, { footnoteRef: "n" })], { footnotes: { n: [para("note", text, style)] } }).pages[0]!.blocks.find((b) => b.blockId === "note")!;
+      return { mark: placed.marker!.x, first: Math.min(...placed.lines[0]!.fragments.map((f) => f.x)) + placed.x };
+    };
+    const hanging = { indentLeftPx: 24, indentFirstLinePx: -24 };
+    expect(marked("\tNote", hanging)).toEqual({ mark: 96, first: 120 });
+    expect(marked(" Note", hanging).mark).toBe(96);
+    expect(marked("\tNote", {})).toEqual({ mark: 96, first: 144 });
+  });
+
   it("that is longer than a page fills the ones it needs, and the text goes on above its end", () => {
     const tree = layout(text(60, 19), { footnotes: { n: note(120) } });
     expect(noteLines(tree).reduce((a, b) => a + b)).toBe(120);
