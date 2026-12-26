@@ -3,7 +3,7 @@
 // as it is, and what has no field in it is shared with the result.
 
 import { evaluateIf, withMergeValues, formatFieldDate, parseFieldSpec } from "../fieldEval";
-import { NESTED_MERGE_FIELD, parseFieldInstruction, type ParsedFieldInstruction } from "../fields";
+import { parseFieldInstruction, splitMergeFields, type ParsedFieldInstruction } from "../fields";
 import { BAND_CONTAINERS } from "../model/document";
 import type { Block, CharStyle, Document, FieldDef, Paragraph, Run, SectionPatch, ShapeBlock, TableBlock } from "../model/document";
 import type { DocPosition } from "../model/position";
@@ -11,9 +11,9 @@ import { mergeKey } from "./recipients";
 
 /** The names of the columns that a field asks for. */
 function namesIn(def: FieldDef): string[] {
-  if (def.spec?.type === "MERGEFIELD") return [def.spec.name];
-  if (def.spec?.type !== "IF") return [];
-  return [...def.instruction.matchAll(NESTED_MERGE_FIELD)].map((m) => parseFieldInstruction(m[1]!).args[0] ?? "");
+  if (def.spec?.type === "MERGEFIELD") return typeof def.spec.name === "string" ? [def.spec.name] : [];
+  if (def.spec?.type !== "IF" || typeof def.instruction !== "string") return [];
+  return splitMergeFields(def.instruction).flatMap((part, i) => (i % 2 ? [parseFieldInstruction(part).args[0] ?? ""] : []));
 }
 
 /** A field that is different for each recipient. */
@@ -55,10 +55,10 @@ const CASES: Record<string, (text: string) => string> = {
 
 /** `\# "$ #,##0.00"`: the number of decimals, a mark for thousands and what is around it. */
 function formatNumber(value: string, picture: string): string {
-  const parts = /^([^#0]*)([#0,. ]*[#0])(.*)$/s.exec(picture);
+  const parts = /^([^#0]*)([#0](?:[#0,. ]*[#0])?)(.*)$/s.exec(picture);
   const n = Number(value.replace(/[\s,](?=\d{3}(?:\D|$))/g, ""));
   if (!parts || value.trim() === "" || !Number.isFinite(n)) return value;
-  const decimals = /\.([#0]*)$/.exec(parts[2]!)?.[1]!.length ?? 0;
+  const decimals = Math.min(20, /\.([#0]*)$/.exec(parts[2]!)?.[1]!.length ?? 0); // no browser writes more
   return parts[1]! + n.toLocaleString("en-US", { minimumFractionDigits: decimals, maximumFractionDigits: decimals, useGrouping: parts[2]!.includes(",") }) + parts[3]!;
 }
 
@@ -210,7 +210,7 @@ function blockIds(doc: Document): Set<string> {
 /** The document with every paragraph of it changed by `fn`, or gone (null) if another one is
  *  left beside it. What stays the same is the same object; what holds a change is `step`
  *  revisions on. */
-function mapDocument(doc: Document, fn: (p: Paragraph) => Paragraph | null, step = 1): Document {
+export function mapDocument(doc: Document, fn: (p: Paragraph) => Paragraph | null, step = 1): Document {
   const list = <T extends Block>(blocks: T[]): T[] => {
     const out: T[] = [];
     let changed = false;

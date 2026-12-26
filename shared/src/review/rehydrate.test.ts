@@ -22,6 +22,13 @@ const sug = (id: string, s: number, e: number): Suggestion => ({ id, kind: "dele
 const env = (op: ReviewOpEnvelope["op"], dependsOnSeq: number): ReviewOpEnvelope => ({ op, dependsOnSeq, author: alice });
 
 describe("rehydrateReview — fast-forward anchors to head", () => {
+  it("follows an anchor through one change with very many ops", () => {
+    const n = 150_000;
+    const ops = Array.from({ length: n }, (): Op => ({ type: "insertText", at: pos(0), text: "x" }));
+    const layer = rehydrateReview("d", snap(docOf(para("p", "Hello world"))), 0, [change(0, ops)], [env({ type: "addThread", t: thread("t1", 6, 11) }, 0)]);
+    expect(layer.threads[0]!.anchor).toEqual({ start: pos(n + 6), end: pos(n + 11) });
+  }, 30_000);
+
   it("maps a comment authored BEFORE later edits forward to head", () => {
     const base = snap(docOf(para("p", "Hello world")));
     // seq0 inserts "XX" at offset 0 → head text "XXHello world".

@@ -460,6 +460,37 @@ try {
     assert.deepEqual(opened, { scrolled: 0, fits: true });
   });
 
+  await step("a ribbon without room for a group has a button for it, and its menus work by keyboard", async () => {
+    await page.evaluate(async () => {
+      const host = document.getElementById("b");
+      host.style.width = "1000px";
+      window.b = new WordCanvas({ container: host });
+      await b.whenReady();
+    });
+    const ribbon = page.locator("#b .rib-panel.active");
+    const fold = ribbon.locator(".rib-fold", { hasText: "Editing" });
+    await fold.waitFor();
+    assert(await ribbon.evaluate((e) => e.scrollWidth <= e.clientWidth), "something is cut off");
+    const find = ribbon.getByTitle("Find & replace (Ctrl+F)");
+    assert.equal(await find.isVisible(), false);
+    await fold.press("Enter");
+    assert(await find.evaluate((e) => e === document.activeElement));
+    await page.keyboard.press("Escape");
+    assert.equal(await find.isVisible(), false);
+    await ribbon.getByTitle("Line spacing").press("Enter");
+    const row = page.locator(".cw-menu [role=menuitem]:focus");
+    assert.equal(await row.locator(".cw-menu-lbl").textContent(), "1.0");
+    await page.waitForTimeout(50); // a menu listens for keys a moment after it opens
+    await page.keyboard.press("ArrowDown");
+    assert.equal(await row.locator(".cw-menu-lbl").textContent(), "1.15");
+    await page.keyboard.press("Escape");
+    assert.equal(await page.locator(".cw-menu").count(), 0);
+    await page.evaluate(() => { document.getElementById("b").style.width = "1400px"; });
+    await find.waitFor();
+    assert.equal(await page.evaluate(() => b.showHistory()), false, "offline there is no history");
+    await page.evaluate(() => { b.destroy(); document.getElementById("b").style.width = ""; });
+  });
+
   await step("features that the host leaves out are offered nowhere, and the others everywhere", async () => {
     // All that is offered for making one of these, by where it is found. Whoever adds a way adds it here.
     const REMOVABLE = [
@@ -504,9 +535,31 @@ try {
       "floating bar: Number this equation",
       "kinds of field: Cross-reference — text (REF)",
       "kinds of field: Cross-reference — page (PAGEREF)",
+      "ribbon: References/Bibliography — insert the list of the sources that are cited, which keeps itself up to date",
+      "ribbon: References/Citation style",
+      "ribbon: References/Insert citation (Ctrl+Alt+C)",
+      "ribbon: References/Sources — add, correct, import and export what you cite",
+      "ribbon: References/group Citations & bibliography",
+      "palette: Bibliography — insert the list of the sources that are cited, which keeps itself up to date",
+      "palette: Insert citation (Ctrl+Alt+C)",
+      "palette: Sources — add, correct, import and export what you cite",
+      "minimal bar: Citation…",
+      "insert menu: Bibliography",
+      "insert menu: Citation…",
+      "right click: Edit citation…",
+      "right click: List all sources",
+      "right click: Open source…",
+      "right click: Sources…",
+      "floating bar: Change the pages, add a source or leave out the author",
+      "floating bar: Also list the sources that the text doesn't cite",
+      "floating bar: Open the document's sources",
+      "floating bar: Remove this citation",
+      "floating bar: Remove this list",
+      "floating bar: See and correct what is known of this source",
+      "shortcuts: Citation",
     ];
     // The list above can't know of a new entry that forgot to say what it belongs to. Its words can.
-    const NAMES = /caption|cross-ref|list of (fig|tab)|number (this|the) (eq|head)|number headings|mail|recipient|letters|compare|watermark/i;
+    const NAMES = /caption|cross-ref|list of (fig|tab)|number (this|the) (eq|head)|number headings|citation|sources|bibliograph|mail|recipient|letters|compare|watermark/i;
     const FEATURES = ["captions", "citations", "watermark", "mailMerge", "compare"];
     const NONE = Object.fromEntries(FEATURES.map((f) => [f, false]));
 
@@ -522,7 +575,9 @@ try {
       const plain = first((x) => x.kind === "paragraph" && !x.style.list && !/Heading/.test(x.style.namedStyle ?? ""));
       const empty = { ...plain, id: "empty", runs: [{ ...plain.runs[0], text: "", style: { ...plain.runs[0].style, fieldId: undefined } }] };
       const field = first((x) => x.kind === "paragraph" && x.runs.some((r) => doc.fields?.[r.style.fieldId]?.spec?.type === "REF"));
-      const blocks = [empty, field, ...["image", "shape", "equation", "table"].map((kind) => first((x) => x.kind === kind))];
+      const cited = first((x) => x.kind === "paragraph" && x.runs.some((r) => doc.fields?.[r.style.fieldId]?.spec?.type === "CITATION"));
+      const list = first((x) => x.customType === "wordcanvas:bibliography");
+      const blocks = [empty, field, cited, list, ...["equation", "image", "shape", "table"].map((kind) => first((x) => x.kind === kind))];
       if (blocks.some((x) => !x)) throw new Error("the sample document has lost a kind of block");
       h.setDocument({ ...doc, section: { ...doc.section, header: undefined, footer: undefined }, blocks });
       await new Promise((r) => setTimeout(r, 500));
@@ -589,13 +644,14 @@ try {
       await focus("b");
       await page.keyboard.press("Shift+F10");
       await page.locator(".cw-menu [role=menuitem]", { hasText: "Insert Field…" }).click();
+      await page.locator(".cw-fc-modal").waitFor(); // it loads when it is first asked for
       found.push(...(await read("kinds of field", ".cw-fc-modal select:first-of-type option")));
       await page.keyboard.press("Escape");
       return [...new Set(found)];
     };
 
     const without = await offered();
-    assert.deepEqual(without.filter((x) => NAMES.test(x) && !/lists of figures/.test(x)), [], "still offered with everything off");
+    assert.deepEqual(without.filter((x) => NAMES.test(x) && !/lists of figures|: Remove citation$/.test(x)), [], "still offered with everything off");
     // What the arrows in the ribbon open, too.
     const dropped = await page.evaluate(async () => {
       const labels = [];
@@ -633,19 +689,21 @@ try {
     assert.deepEqual(await page.evaluate(() => used), ["captions"]);
     await page.keyboard.press("Control+Z");
     await page.keyboard.press("Control+Y");
+    await page.evaluate(() => __cw.editor.insertBibliography());
+    assert.deepEqual(await page.evaluate(() => used), ["captions", "citations"]);
     await page.evaluate(async () => {
       const h = await b.whenReady();
       (await h.compareWith(h.getDocument())).close();
       (await h.compareWith(h.getDocument())).close();
     });
-    assert.deepEqual(await page.evaluate(() => used), ["captions", "compare"]);
+    assert.deepEqual(await page.evaluate(() => used), ["captions", "citations", "compare"]);
     // One that is there can be taken out without the feature, and that isn't using it.
     const watermark = page.locator("#b [data-ribbon-item][title^=Watermark]");
     const inMenu = () => page.locator(".cw-menu [role=menuitem]").allTextContents();
     await page.locator("#b [data-ribbon-tab=layout]").click();
     await watermark.click();
     await page.locator(".cw-menu [role=menuitem]", { hasText: "DRAFT" }).click();
-    assert.deepEqual(await page.evaluate(() => used), ["captions", "compare", "watermark"]);
+    assert.deepEqual(await page.evaluate(() => used), ["captions", "citations", "compare", "watermark"]);
     await page.evaluate(() => b.setFeatures({ watermark: false }));
     await watermark.click();
     assert.deepEqual(await inMenu(), ["Remove watermark"]);
@@ -690,6 +748,8 @@ try {
       }, [`${origin}/api`, compare]);
       await online.locator(".cw-versions-row").click();
       await online.locator(".cw-ver-foot button", { hasText: "Restore this version" }).waitFor();
+      assert.equal(await online.evaluate(() => v.showHistory()), true);
+      assert.equal(await online.getByTitle("Save (Ctrl+S)").isVisible(), false, "the server saves by itself");
       assert.equal(await online.locator(".cw-ver-foot button", { hasText: "Compare with now" }).count(), compare ? 1 : 0);
       await online.evaluate(() => v.destroy());
     }

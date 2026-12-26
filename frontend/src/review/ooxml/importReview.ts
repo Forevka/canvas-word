@@ -16,7 +16,8 @@ import {
 import { runImport as importPlain } from "../../import/docx/pipeline";
 import { findByType, parseRelationships, relsPartFor } from "../../import/docx/relationships";
 import { findMainDocumentPart } from "../../import/docx/contentTypes";
-import { openArchive, type Archive } from "../../import/docx/zip";
+import { heapFor } from "../../import/docx/xml";
+import { MAX_HEAP, openArchive, type Archive } from "../../import/docx/zip";
 import type { ImportPhase, ImportResult, RunImportOpts } from "../../import/docx/types";
 import { attrOf, child, elsOf, find, freePrefix, has, isEl, make, parsePart, without, writePart, type XmlChild, type XmlEl } from "./xml";
 
@@ -33,7 +34,7 @@ const REVIEWED = /<w:(?:ins|del|moveFrom|moveTo|rPrChange|pPrChange|sectPrChange
 /** The importer, for documents that may have been reviewed. */
 export function runImport(bytes: Uint8Array, onProgress?: (phase: ImportPhase, pct: number) => void, opts: ReviewedImportOpts = {}): ImportResult {
   const { tracked = false, ...rest } = opts;
-  const archive = openArchive(bytes);
+  const archive = openArchive(bytes, rest.limits);
   const types = archive.text("[Content_Types].xml");
   const part = (types !== undefined ? findMainDocumentPart(types) : undefined) ?? "word/document.xml";
   const xml = archive.text(part);
@@ -52,7 +53,9 @@ export function runImport(bytes: Uint8Array, onProgress?: (phase: ImportPhase, p
   const root = parsePart(xml, part);
   const { prefix, idBase } = names(root);
   const marks = new Rewriter(warn, prefix, idBase).document(root);
-  const result = importPlain(bytes, onProgress, { ...rest, rewrite: (name, text) => (name === part ? writePart(root) : text) });
+  // What is read here stays in memory while the importer reads it once more.
+  const limits = { ...rest.limits, heap: (rest.limits?.heap ?? MAX_HEAP) - heapFor(xml) };
+  const result = importPlain(bytes, onProgress, { ...rest, limits, rewrite: (name, text) => (name === part ? writePart(root) : text) });
   const { doc, review } = build(result.doc, marks, prefix, readComments(archive, part), warn);
   if (tracked) return { ...result, doc, review, warnings: [...result.warnings, ...listed(warnings)] };
 

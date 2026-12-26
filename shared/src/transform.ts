@@ -204,6 +204,10 @@ function transformMerge(a: OpOf<"mergeParagraphs">, b: Op, side: Side): Op[] {
     // Into another paragraph, but ours was first: take it back out and merge it here.
     return [unmerge(b.firstBlockId, b.second), a];
   }
+  if (b.type === "mergeParagraphs" && b.second?.blockId === a.firstBlockId && b.firstBlockId === second.blockId) {
+    // The same two the other way round: who made `a` saw them in another order.
+    return side === "right" ? [] : [unmerge(b.firstBlockId, b.second), a];
+  }
   if (b.type === "mergeParagraphs" && b.second && b.firstBlockId === a.firstBlockId) {
     // Both append to one paragraph: the "left" text comes first.
     const theirs = b.second;
@@ -279,8 +283,7 @@ function transformBookmark(a: OpOf<"setBookmark">, b: Op): Op[] {
   if (!a.range) return [a];
   const start = mapPositionThrough(a.range.start, [b]);
   if (a.range.whole) {
-    const at = { blockId: start.blockId, offset: 0 };
-    return [{ ...a, range: { start: at, end: at, whole: true } }];
+    return [{ ...a, range: { start: { blockId: start.blockId, offset: 0 }, end: mapPositionThrough(a.range.end, [b]), whole: true } }];
   }
   const hidden = isHiddenBookmark(a.name) && a.range.end.offset > (a.range.end.blockId === a.range.start.blockId ? a.range.start.offset : 0);
   const end = hidden ? (shiftPos(a.range.end, b, "left") ?? a.range.end) : mapPositionThrough(a.range.end, [b]);
@@ -315,17 +318,21 @@ function slotOf(op: Op): string | null {
     case "setSdtProps":
     case "setField":
       return op.id;
+    case "setSource":
+      return op.tag;
     case "setBookmark":
       return op.name;
     case "setStylesheet":
     case "setTableStyleSheet":
     case "setSectionProps":
+    case "setCitationSettings":
+    case "setTocInstruction":
     case "setWatermark":
     case "setWordGoal":
     case "setDocument":
       return "";
-    case "setTocInstruction":
-      return op.tocId ?? "";
+    case "setTocList":
+      return op.tocId;
     default:
       return null;
   }
@@ -335,7 +342,9 @@ function slotOf(op: Op): string | null {
 export function transformOp(a: Op, b: Op, side: Side): Op[] {
   if (side === "left" && a.type === b.type) {
     const slot = slotOf(a);
-    if (slot !== null && slot === slotOf(b)) return [];
+    // A source that is only sent along takes the place of none.
+    const yields = a.type === "setSource" && b.type === "setSource" && a.source && !a.lost && b.lost;
+    if (slot !== null && slot === slotOf(b) && !yields) return [];
   }
   switch (a.type) {
     case "splitParagraph":

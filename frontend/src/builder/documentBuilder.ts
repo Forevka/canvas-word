@@ -8,8 +8,8 @@
 // stays usable afterwards (rebuild-on-data-change just calls the author's
 // function again with fresh data).
 
-import type { BandContainer, Block, Document, HeadingNumbering, LineNumbering, ListLevel, ListNumberFormat, NamedStyle, PageNumFmt, SectionBreakType, SectionPatch, SectionProps, Stylesheet, TableStyle, TextWatermark, TocOptions, TocSwitches } from "@cw/shared";
-import { buildCaptionList, buildTocInstruction, bulletListDefinition, defaultStylesheet, generateTocIntoDoc, HEADING_LIST_ID, keepTocBreaks, multilevelListDefinition, numberListDefinition, sequenceName, styleById, withNumberedHeadings } from "@cw/shared";
+import type { BandContainer, Block, CitationStyleId, Document, HeadingNumbering, LineNumbering, ListLevel, ListNumberFormat, NamedStyle, PageNumFmt, SectionBreakType, SectionPatch, SectionProps, Source, Stylesheet, TableStyle, TextWatermark, TocOptions, TocSwitches } from "@cw/shared";
+import { BAND_CONTAINERS, buildCaptionList, buildTocInstruction, bulletListDefinition, citedTags, cleanSource, defaultStylesheet, deriveCitations, everyBlock, generateTocIntoDoc, HEADING_LIST_ID, keepTocBreaks, makeTag, multilevelListDefinition, newBibliography, numberListDefinition, paragraphsOf, parseSources, plainText, resolveReferences, sequenceName, sourcesOf, styleById, withNumberedHeadings } from "@cw/shared";
 import { PLAIN_WATERMARK } from "../layout/watermark";
 import { BuilderContext, type BuilderWarning } from "./blockFactory";
 import { StoryBuilder } from "./storyBuilder";
@@ -89,6 +89,13 @@ export interface SectionBreakOptions {
   footerFirst?: (s: StoryBuilder) => void;
   headerEven?: (s: StoryBuilder) => void;
   footerEven?: (s: StoryBuilder) => void;
+}
+
+export interface BibliographyOptions {
+  /** Also list the sources that nothing cites. */
+  all?: boolean;
+  /** Its text; false for none. Default: "References", "Works cited"…, as the style has it. */
+  heading?: string | false;
 }
 
 /** How to build a custom list definition for .listDefinition(id, spec). */
@@ -308,6 +315,40 @@ export class DocumentBuilder extends StoryBuilder {
     return this;
   }
 
+  /** Add sources that .citation() refers to by their tag. Text is read as BibTeX, RIS or
+   *  CSL-JSON, as reference managers export it. A source without a tag gets one ("Smith2020"). */
+  sources(sources: Source | readonly Source[] | string): this {
+    const all = (this.ctx.doc.sources ??= {});
+    const used = { has: (tag: string): boolean => Object.prototype.hasOwnProperty.call(all, tag) };
+    for (const s of typeof sources === "string" ? parseSources(sources) : Array.isArray(sources) ? (sources as readonly Source[]) : [sources as Source]) {
+      const source = cleanSource(s);
+      if (!source) this.ctx.warn("source-empty", ".sources() — a source without a title, an author or an address was left out.");
+      else {
+        const tag = source.tag || makeTag(source, used);
+        all[tag] = { ...source, tag };
+      }
+    }
+    return this;
+  }
+
+  /** How sources are cited and listed (default "apa"). */
+  citationStyle(style: CitationStyleId): this {
+    this.ctx.doc.citationSettings = { style };
+    return this;
+  }
+
+  /** Insert the list of sources, under a heading in the document's language. It lists what is
+   *  cited, also after this call, and follows when that changes. Set .citationStyle() first,
+   *  since the heading goes by it. */
+  bibliography(opts: BibliographyOptions = {}): this {
+    const { stylesheet, heading, list } = newBibliography(this.ctx.doc, opts.all ?? false, () => this.ctx.ids.next());
+    if (stylesheet) this.ctx.doc.stylesheet = stylesheet;
+    if (typeof opts.heading === "string") heading.runs[0]!.text = opts.heading;
+    if (opts.heading !== false) this.push(heading);
+    this.push(list);
+    return this;
+  }
+
   /** Insert a list of the captions with this label (a "list of figures"), with their page
    *  numbers. Like tableOfContents() it is filled in at build(), and there can be one of
    *  each label. Of `opts`, those about levels other than 1 have no effect. */
@@ -383,6 +424,17 @@ export class DocumentBuilder extends StoryBuilder {
   build(): Document {
     this.flushPendingPageBreak();
     let doc = structuredClone(this.ctx.doc);
+    // What citations say is worked out when they are shown; whoever reads the text finds it too.
+    const cited = deriveCitations(doc);
+    for (const p of doc.fields ? paragraphsOf(doc) : []) {
+      for (const r of p.runs) {
+        const says = r.style.fieldId ? cited.citation(r.style.fieldId) : undefined;
+        if (says) r.text = plainText(says);
+      }
+    }
+    for (const tag of citedTags(doc)) {
+      if (!sourcesOf(doc).has(tag)) this.ctx.warn(`source-missing:${tag}`, `.citation("${tag}") — there is no source with this tag.`);
+    }
     // Resolve a requested TOC against the FINAL set of headings (splices entries
     // at the anchor + replaces it). Runs on the clone, so the live doc keeps the
     // anchor and a second build() regenerates cleanly (idempotent).
@@ -393,6 +445,14 @@ export class DocumentBuilder extends StoryBuilder {
       const entries = buildCaptionList(doc, tocId, doc.tocs![tocId]!.instruction, opts);
       // A new document, as what one shows is remembered (resolveReferences).
       doc = { ...doc, blocks: doc.blocks.flatMap((b) => (b.kind === "paragraph" && b.style.tocEntry?.tocId === tocId ? (keepTocBreaks([b], entries), entries) : [b])) };
+    }
+    // Likewise the names of chapters.
+    const named = new Set(Object.values(doc.fields ?? {}).flatMap((f) => (f.spec?.type === "STYLEREF" && !f.spec.number ? [f.id] : [])));
+    if (named.size > 0) {
+      const { shown } = resolveReferences({ ...doc });
+      for (const b of everyBlock([...doc.blocks, ...BAND_CONTAINERS.flatMap((k) => doc.section[k] ?? [])])) {
+        if (b.kind === "paragraph") for (const r of b.runs) if (named.has(r.style.fieldId ?? "")) r.text = shown.get(r.style.fieldId!) || r.text;
+      }
     }
     // The caret-home guard goes on the SNAPSHOT — building an empty document
     // must not leave a stray paragraph in the builder's live block list.

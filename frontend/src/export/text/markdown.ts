@@ -39,7 +39,7 @@ function blocksToMarkdown(doc: Document, blocks: Block[], reading: Reading): Par
     const marker = reading.markers.get(b.id);
     if (isContents(b)) {
       const level = b.style.tocEntry!.level;
-      return [{ text: `${"  ".repeat(Math.max(0, level - 1))}- ${inline(withoutPageNumber(visibleRuns(b)).map((r) => ({ ...r, style: { ...r.style, link: undefined } })), reading)}`, item: "contents" }];
+      return [{ text: `${"  ".repeat(Math.min(8, Math.max(0, level - 1)))}- ${inline(withoutPageNumber(visibleRuns(b)).map((r) => ({ ...r, style: { ...r.style, link: undefined } })), reading)}`, item: "contents" }];
     }
     const text = inline(visibleRuns(b), reading);
     const heading = headingLevelOf(doc, b.style.namedStyle);
@@ -134,8 +134,9 @@ function pieces(runs: Run[], reading: Reading, base: { bold?: boolean }, linked:
 
 function dress(text: string, look: Look): string {
   // Signs have to touch the word, so spaces go outside.
-  const [, before, core, after] = /^([\s\v]*)([\s\S]*?)([\s\v]*)$/.exec(text)!;
-  const breaks = (s: string): string => s.replace(/ *\v/g, "\\\n");
+  const core = text.trim();
+  const start = text.length - text.trimStart().length;
+  const breaks = (s: string): string => s.replace(/ +\v?|\v/g, (blank) => (blank.endsWith("\v") ? "\\\n" : blank));
   if (!core) return breaks(text);
   let out: string;
   if (look.code) {
@@ -147,5 +148,5 @@ function dress(text: string, look: Look): string {
   if (look.strike) out = `~~${out}~~`;
   if (look.italic) out = `*${out}*`;
   if (look.bold) out = `**${out}**`;
-  return breaks(before!) + out + breaks(after!);
+  return breaks(text.slice(0, start)) + out + breaks(text.slice(start + core.length));
 }

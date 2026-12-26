@@ -177,7 +177,7 @@ Node-only dependency, so the browser worker never touches `fs`.
   layout/page count is the same.
 - **Symbol/decorative fonts** (e.g. Symbol, Wingdings) fall back → `font-substituted`.
 - **Watermarks** are written as Word's own, into every header (one is added where there is none), so "Remove Watermark"
-  in Word finds them. A header that is the same as the previous section's is left out, which Word reads as linked to it.
+  in Word finds them. A header that says the same as the previous section's is left out, which Word reads as linked to it.
 - **Browser PDF runtime** is verified end-to-end via Playwright (loads the editor,
   exports, checks page count & image colorspaces); the Node path is fully
   test-covered. DOCX is pure-JS and identical in both.

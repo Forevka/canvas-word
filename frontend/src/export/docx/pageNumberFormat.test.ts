@@ -4,7 +4,7 @@ import "../../layout/test-canvas-setup";
 
 import { describe, expect, it } from "vitest";
 import { strFromU8, unzipSync } from "fflate";
-import { applyOp, type Document, type Paragraph } from "@cw/shared";
+import { applyOp, textOfRuns, type Document, type Paragraph } from "@cw/shared";
 import { DocumentBuilder } from "../../builder";
 import { emitBuilderCode } from "../../codegen";
 import { applyPageSetup, insertSectionBreak, pageSetupAt } from "../../editor/commands";
@@ -64,8 +64,8 @@ describe("page numbers in the format of the section", () => {
 
   it("keep two sections apart that differ in nothing else", () => {
     const { doc } = runImport(file(p(r("a"), num('w:fmt="upperRoman"')) + p(r("b"), num('w:fmt="upperRoman"')) + p(r("c")) + num('w:fmt="decimal"')));
-    expect(doc.blocks.map((b) => !!(b as Paragraph).style.sectionBreak)).toEqual([false, true, false]);
-    expect(footers(doc)).toEqual(["I", "2"]);
+    expect(doc.blocks.map((b) => !!(b as Paragraph).style.sectionBreak)).toEqual([true, true, false]);
+    expect(footers(doc)).toEqual(["I", "II", "3"]);
     expect(xmlOf(doc)).toContain('<w:pgNumType w:fmt="decimal"/>');
   });
 
@@ -74,10 +74,20 @@ describe("page numbers in the format of the section", () => {
     const { doc } = runImport(own);
     expect(footers(doc)).toEqual(["iv/4/D"]);
     expect(footers(again(doc))).toEqual(["iv/4/D"]);
+    // An older version shows any other token as it is, in every footer.
+    for (const d of [doc, again(doc)]) expect(textOfRuns((d.section.footer![0] as Paragraph).runs)).toBe("{page}/{page}/{page:Alpha}");
     const text = runImport(file(p(r("see ") + field("PAGE", "9") + r(" and ") + field("PAGE \\* Arabic", "9")) + num('w:fmt="lowerRoman" w:start="4"'))).doc;
     const line = (d: Document): string => layout(d).pages[0]!.blocks[0]!.lines[0]!.fragments.map((f) => f.text).join("").replace(/\s/g, "");
     expect(line(text)).toBe("seeivand4");
     expect(line(again(text))).toBe("seeivand4");
+  });
+
+  it("count the pages of the section, stored as something that an older version can show", () => {
+    const { doc } = runImport(file(p(r("a"), num('w:start="1"')) + p(r("b")) + p(r("c"), next) + num('w:start="5"'), field("PAGE", "9") + r("/") + field("SECTIONPAGES", "9") + r("/") + field("NUMPAGES", "9")));
+    for (const d of [doc, again(doc)]) {
+      expect(footers(d)).toEqual(["1/1/3", "5/2/3", "6/2/3"]);
+      expect(textOfRuns((d.section.footer![0] as Paragraph).runs)).toBe("{page}/{pages}/{pages}");
+    }
   });
 
   it("leave formats alone that aren't known", () => {

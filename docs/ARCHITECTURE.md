@@ -110,6 +110,26 @@ for each block:  lines = linesOf(block, contentWidth)
 - **Line-level breaking** is what makes this Word-like: a 200-line paragraph spans pages
   mid-paragraph, which contenteditable-based editors struggle to do honestly.
 
+### Citations are worked out, not written
+
+What a citation says ("[7]") and the list of sources depend on the whole document, so neither is stored as text
+(`shared/src/citations/derive.ts`). A citation is a field that holds its sources, and the list is one block.
+`resolveReferences(doc)` puts in what citations say, as it does with caption numbers and cross-references, and
+`displayDocument(doc)` also writes lists of sources out as paragraphs. Layout lays that out and puts the offsets of the
+lines back into the model's. Copying, text export and the word count read the same.
+
+Commands never rewrite other citations. If they did, two people citing at the same moment would each rewrite what the
+other had, and their texts would end up different or doubled. This way they agree as soon as they have the same
+citations, and undo, deleting text and accepting a suggestion need nothing more. The text in a citation's runs is what
+it said when it was made. It is shown if its source is missing, and code that reads only text finds it: use
+`displayText` or `displayDocument` for what the reader sees.
+
+Read sources with `sourcesOf(doc)` and what a citation cites with `itemsOf(spec)` or `citationItems(doc, fieldId)`, not
+from `doc.sources` and `spec.items`: a file or another editor can put anything there. They leave out what is no source and
+cut a field at 5,000 characters. What citations, references and further lists of
+sources show is bounded by the size of the document (`MIN_WORK`): beyond that a citation shows its stored text, as does one of
+more than 20,000 characters, and a list only says that the first has the same.
+
 ### Incrementality
 
 - Ops mark blocks dirty. Re-layout starts at the **first dirty block's page** and walks

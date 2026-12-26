@@ -2,7 +2,7 @@
 // of our model. Nothing here depends on the document it goes into: editor/paste.ts gives
 // the pieces its styles, lists and ids.
 
-import { isHiddenBookmark, levelIndentPx, type CharStyle, type ListNumberFormat, type ParaStyle } from "@cw/shared";
+import { cleanSource, isHiddenBookmark, levelIndentPx, type CharStyle, type ListNumberFormat, type ParaStyle, type Source } from "@cw/shared";
 
 export interface PastedRun {
   text: string;
@@ -55,7 +55,13 @@ export interface PastedTable {
   widthsPx?: number[];
 }
 
-export type PastedBlock = PastedText | PastedImage | PastedTable;
+/** A list of sources, which is made from what is cited where it goes. */
+export interface PastedBibliography {
+  kind: "bibliography";
+  all: boolean;
+}
+
+export type PastedBlock = PastedText | PastedImage | PastedTable | PastedBibliography;
 
 export interface PastedLevel {
   format: ListNumberFormat;
@@ -70,6 +76,8 @@ export interface Pasted {
   lists: PastedLevel[][];
   /** The instructions of the fields that runs belong to, by their `fieldId`. */
   fields?: Record<string, string>;
+  /** What the citations among them refer to. */
+  sources?: Source[];
   /** A piece of a line, which goes into the paragraph at the caret. */
   inline: boolean;
   /** Pictures that the clipboard only gives an address of. */
@@ -93,7 +101,7 @@ type Css = Map<string, string>;
 const PX: Record<string, number> = { px: 1, pt: 4 / 3, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, pc: 16 };
 
 function lengthPx(value: string | undefined): number | null {
-  const m = /^\s*(-?\d*\.?\d+)(px|pt|in|cm|mm|pc)?\s*$/i.exec(value ?? "");
+  const m = /^\s*(-?(?:\d+(?:\.\d+)?|\.\d+))(px|pt|in|cm|mm|pc)?\s*$/i.exec(value ?? "");
   if (!m) return null;
   const n = Number(m[1]);
   return m[2] ? n * PX[m[2].toLowerCase()]! : n === 0 ? 0 : null;
@@ -125,36 +133,67 @@ function tooLight(hex: string): boolean {
   return 0.299 * r! + 0.587 * g! + 0.114 * b! > 215;
 }
 
+/** Longer than anything that is read here, such as a picture in the background. */
+const MAX_VALUE = 1000;
+
 function declarations(text: string, into: Css = new Map()): Css {
-  // A semicolon in quotes or in url(...) doesn't end a declaration.
-  for (const d of text.match(/(?:[^;"'(]|"[^"]*"|'[^']*'|\([^)]*\)|["'(])+/g) ?? []) {
+  const add = (d: string): void => {
     const at = d.indexOf(":");
-    if (at > 0) into.set(d.slice(0, at).trim().toLowerCase(), d.slice(at + 1).replace(/!important/i, "").trim());
+    if (at > 0 && d.length - at <= MAX_VALUE) into.set(d.slice(0, at).trim().toLowerCase(), d.slice(at + 1).replace(/!important/i, "").trim());
+  };
+  // A semicolon in quotes or in url(...) doesn't end a declaration. A quotation mark or
+  // bracket that nothing closes is a character.
+  const closing: Record<string, [sign: string, last: number]> = { '"': ['"', text.lastIndexOf('"')], "'": ["'", text.lastIndexOf("'")], "(": [")", text.lastIndexOf(")")] };
+  const sign = /[;"'(]/g;
+  let from = 0;
+  for (let m; (m = sign.exec(text)); ) {
+    const close = closing[m[0]];
+    if (!close) {
+      add(text.slice(from, m.index));
+      from = m.index + 1;
+    } else if (close[1] > m.index) sign.lastIndex = text.indexOf(close[0], m.index + 1) + 1;
   }
+  add(text.slice(from));
   return into;
 }
 
+/** What `Reader` asks of a style sheet. A rule goes for thousands of elements, so the rest isn't kept. */
+const USED = new Set([
+  "background", "background-color", "break-before", "color", "direction", "display", "font-family", "font-size", "font-style", "font-weight",
+  "list-style-type", "margin", "margin-bottom", "margin-left", "margin-top", "mso-element", "mso-hide", "mso-highlight", "mso-list", "mso-tab-count",
+  "page-break-before", "text-align", "text-decoration", "text-decoration-line", "text-indent", "vertical-align", "white-space", "width", "height",
+]);
+
 interface Sheet {
   /** By "tag", ".class" and "tag.class", in lower case. */
-  rules: Map<string, string>;
+  rules: Map<string, Css>;
   /** Word's lists, by "l0:level1". */
   levels: Map<string, Css>;
 }
 
 function readSheet(css: string): Sheet {
   const sheet: Sheet = { rules: new Map(), levels: new Map() };
-  const text = css.replace(/\/\*[\s\S]*?\*\/|<!--|-->/g, "");
-  for (const m of text.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-    const selector = m[1]!.trim();
-    const level = /^@list\s+(l\d+:level\d+)$/i.exec(selector);
-    if (level) sheet.levels.set(level[1]!.toLowerCase(), declarations(m[2]!));
-    if (selector.startsWith("@")) continue;
-    for (const part of selector.split(",")) {
-      const key = part.trim().toLowerCase();
-      if (/^[a-z0-9]*(\.[\w-]+)?$/.test(key)) sheet.rules.set(key, `${sheet.rules.get(key) ?? ""};${m[2]!}`);
-    }
+  const text = css.replace(/\/\*[\s\S]*?(?:\*\/|$)|<!--|-->/g, "");
+  let [selector, from] = ["", 0];
+  for (const { 0: brace, index } of text.matchAll(/[{}]/g)) {
+    const part = text.slice(from, index);
+    from = index + 1;
+    if (brace === "}" && selector) readRule(sheet, selector, part);
+    selector = brace === "{" ? part.trim() : "";
   }
   return sheet;
+}
+
+function readRule(sheet: Sheet, selector: string, body: string): void {
+  const css = declarations(body);
+  const level = /^@list\s+(l\d+:level\d+)$/i.exec(selector);
+  if (level) sheet.levels.set(level[1]!.toLowerCase(), css);
+  if (selector.startsWith("@")) return;
+  const used = [...css].filter(([name]) => USED.has(name));
+  for (const part of selector.split(",")) {
+    const key = part.trim().toLowerCase();
+    if (/^[a-z0-9]*(\.[\w-]+)?$/.test(key)) sheet.rules.set(key, new Map([...(sheet.rules.get(key) ?? []), ...used]));
+  }
 }
 
 const fontOf = (value: string): string | null => {
@@ -242,14 +281,18 @@ class Reader {
   readonly lists: PastedLevel[][] = [];
   missingImages = 0;
   private readonly fields: Record<string, string> = {};
+  private readonly sources: Source[] = [];
   private out: PastedBlock[] = [];
   private runs: PastedRun[] = [];
+  /** Whether the text of `runs` ends with a blank or a break. */
+  private afterBlank = false;
   /** What the next paragraph that ends is. */
   private next: Omit<PastedText, "kind" | "runs"> = { para: {} };
   private wordLists = new Map<string, number>();
   /** The HTML list that ended last, for one that goes on with `start`. */
   private lastList: { list: number; level: number; at: number } | null = null;
   private breakBefore = false;
+  private readonly markers = new Map<HtmlNode, string>();
 
   constructor(private readonly sheet: Sheet, private readonly office: boolean) {}
 
@@ -258,13 +301,13 @@ class Reader {
     this.end();
     const only = this.out.length === 1 ? this.out[0]! : null;
     const inline = only?.kind === "text" && !only.named && !only.list && !only.para.borders;
-    return { blocks: this.out, lists: this.lists, ...(Object.keys(this.fields).length > 0 ? { fields: this.fields } : {}), inline, missingImages: this.missingImages };
+    return { blocks: this.out, lists: this.lists, ...(Object.keys(this.fields).length > 0 ? { fields: this.fields } : {}), ...(this.sources.length > 0 ? { sources: this.sources } : {}), inline, missingImages: this.missingImages };
   }
 
   private css(el: HtmlNode): Css {
     const tag = el.nodeName.toLowerCase();
     const out: Css = new Map();
-    const add = (key: string): void => void declarations(this.sheet.rules.get(key) ?? "", out);
+    const add = (key: string): void => this.sheet.rules.get(key)?.forEach((value, name) => out.set(name, value));
     add(tag);
     for (const name of (el.getAttribute?.("class") ?? "").toLowerCase().split(/\s+/).filter(Boolean)) {
       add(`.${name}`);
@@ -274,6 +317,7 @@ class Reader {
   }
 
   private push(text: string, style: Partial<CharStyle>): void {
+    this.afterBlank = /[ \v]$/.test(text.slice(-1));
     const last = this.runs.at(-1);
     if (last && last.style === style) last.text += text;
     else this.runs.push({ text, style });
@@ -297,7 +341,9 @@ class Reader {
       return;
     }
     // A break at the end of a paragraph doesn't show in a browser.
-    last.text = last.text.replace(/ *\v?$/, "");
+    let length = last.text.length - (last.text.endsWith("\v") ? 1 : 0);
+    while (last.text[length - 1] === " ") length--;
+    last.text = last.text.slice(0, length);
     this.out.push({ kind: "text", runs: runs.filter((r) => r.text !== ""), ...next });
   }
 
@@ -308,8 +354,7 @@ class Reader {
   private text(value: string, style: Partial<CharStyle>, pre: boolean): void {
     if (pre) return this.push(value.replace(/\r\n?|\n/g, "\v"), style);
     const text = value.replace(/[ \t\r\n\f]+/g, " ");
-    const before = this.runs.at(-1)?.text;
-    const cut = before === undefined || /[ \v]$/.test(before) ? text.replace(/^ /, "") : text;
+    const cut = this.runs.length === 0 || this.afterBlank ? text.replace(/^ /, "") : text;
     if (cut) this.push(cut, style);
   }
 
@@ -334,8 +379,14 @@ class Reader {
     }
     if (tag === "IMG") return this.image(attr("src"), attr, css);
     if (tag === "TABLE") return this.table(node, style, attr);
+    const list = attr("data-cw-bibliography");
+    if (list) {
+      this.end();
+      this.out.push({ kind: "bibliography", all: (parsed(list) as { all?: unknown } | null)?.all === true });
+      return;
+    }
     const tabs = Number(css.get("mso-tab-count"));
-    if (tabs > 0) return this.push("\t".repeat(tabs), style);
+    if (tabs > 0) return this.push("\t".repeat(Math.min(tabs, 100)), style);
 
     const href = tag === "A" ? attr("href").trim() : "";
     // Word links to notes and comments by places in the file that don't come along.
@@ -351,6 +402,8 @@ class Reader {
     if (bar > 0) {
       inner.fieldId = field.slice(0, bar);
       this.fields[inner.fieldId] = field.slice(bar + 1);
+      const sources = parsed(attr("data-cw-sources"));
+      if (Array.isArray(sources)) this.sources.push(...sources.flatMap((s) => cleanSource(s) ?? []));
     }
     const keep = css.has("white-space") ? /^pre|break-spaces/.test(css.get("white-space")!) : pre || tag === "PRE";
 
@@ -401,7 +454,7 @@ class Reader {
       const key = `${mso[1]} ${mso[3] ?? ""}`.toLowerCase();
       let list = this.wordLists.get(key);
       if (list === undefined) {
-        list = this.lists.push([]) - 1;
+        list = this.newList();
         this.wordLists.set(key, list);
       }
       this.lists[list]![level] ??= wordLevel(this.sheet.levels.get(`${mso[1]}:level${mso[2]}`.toLowerCase()), this.marker(node), level);
@@ -415,6 +468,11 @@ class Reader {
 
   /** The bullet or number that Word writes out for programs without lists. */
   private marker(node: HtmlNode): string {
+    let found = this.markers.get(node);
+    if (found === undefined) this.markers.set(node, (found = this.findMarker(node)));
+    return found;
+  }
+  private findMarker(node: HtmlNode): string {
     for (const child of Array.from(node.childNodes)) {
       if (child.nodeType !== 1) continue;
       if (this.css(child).get("mso-list")?.toLowerCase() === "ignore") return child.textContent ?? "";
@@ -422,6 +480,11 @@ class Reader {
       if (inside) return inside;
     }
     return "";
+  }
+
+  /** Each is an op, which copies the lists that there are. What comes after so many goes on in the last. */
+  private newList(): number {
+    return this.lists.length < MAX_LISTS ? this.lists.push([]) - 1 : MAX_LISTS - 1;
   }
 
   private open: { list: number; level: number } | null = null;
@@ -444,7 +507,7 @@ class Reader {
       last?.at === this.out.length &&
       (level > 0 || start > 1 || tag === "UL") &&
       (this.lists[last.list]![level]?.format ?? spec.format) === spec.format;
-    const list = outer?.list ?? (goesOn ? last.list : this.lists.push([]) - 1);
+    const list = outer?.list ?? (goesOn ? last.list : this.newList());
     this.lists[list]![level] ??= spec;
     this.open = { list, level };
     for (const item of items) {
@@ -512,13 +575,14 @@ class Reader {
       const px = lengthPx(this.css(n).get("width")) ?? Number.parseFloat(/%/.test(n.getAttribute?.("width") ?? "%") ? "" : n.getAttribute!("width")!);
       return px > 0 ? px : null;
     };
-    let widths: (number | null)[] = cols.flatMap((c) => Array.from({ length: Number(c.getAttribute?.("span")) || 1 }, () => width(c)));
     const out = rows.map((row) => {
       const rowStyle = charOf("TR", this.css(row), base, null);
       return cellsOf(row).map((c) => this.cell(c, rowStyle));
     });
-    const count = Math.max(...out.map((r) => r.reduce((n, c) => n + (c.colSpan ?? 1), 0)));
-    if (widths.length !== count) widths = cellsOf(rows[0]!).map(width);
+    const count = out.reduce((most, r) => Math.max(most, r.reduce((n, c) => n + (c.colSpan ?? 1), 0)), 0);
+    const spans = cols.map((c) => spanOf(c.getAttribute?.("span")));
+    const fits = count <= MAX_SPAN && spans.reduce((n, span) => n + span, 0) === count;
+    const widths = fits ? cols.flatMap((c, i) => new Array<number | null>(spans[i]!).fill(width(c))) : cellsOf(rows[0]!).map(width);
     const known = widths.length === count && widths.every((w) => w !== null);
     this.out.push({ kind: "table", rows: out, ...(known ? { widthsPx: widths as number[] } : {}) });
   }
@@ -534,13 +598,13 @@ class Reader {
     this.children(node, charOf(node.nodeName.toUpperCase(), css, style, null), false);
     this.end();
     // A table in a cell becomes its lines.
-    const blocks = this.out.flatMap((b) => (b.kind === "table" ? b.rows.flatMap((r) => r.flatMap((c) => c.blocks)) : [b]));
+    const blocks = this.out.flatMap((b) => (b.kind === "table" ? b.rows.flatMap((r) => r.flatMap((c) => c.blocks)) : b.kind === "bibliography" ? [] : [b]));
     this.out = outside.out;
     this.open = outside.open;
     this.lastList = null;
     if (align) for (const b of blocks) if (b.kind === "text") b.para.align ??= align;
     const cell: PastedCell = { blocks };
-    const [colSpan, rowSpan] = [Number(attr("colspan")), Number(attr("rowspan"))];
+    const [colSpan, rowSpan] = [spanOf(attr("colspan")), spanOf(attr("rowspan"), MAX_ROWS)];
     if (colSpan > 1) cell.colSpan = colSpan;
     if (rowSpan > 1) cell.rowSpan = rowSpan;
     const shading = cssColor(css.get("background-color") ?? css.get("background") ?? attr("bgcolor"));
@@ -552,6 +616,11 @@ class Reader {
     return cell;
   }
 }
+
+const MAX_LISTS = 1000;
+/** As many columns and rows as a cell can have in a browser. */
+const [MAX_SPAN, MAX_ROWS] = [1000, 65534];
+const spanOf = (value: string | null | undefined, max = MAX_SPAN): number => Math.min(max, Math.max(1, Math.floor(Number(value)) || 1));
 
 function headingStyle(style: Partial<CharStyle>): Partial<CharStyle> {
   const { italic, underline, strikethrough, verticalAlign, link, fieldId } = style;
@@ -566,6 +635,14 @@ function headingStyle(style: Partial<CharStyle>): Partial<CharStyle> {
 }
 
 /** Anybody can write to the clipboard, so this may be anything. */
+function parsed(json: string): unknown {
+  try {
+    return json ? JSON.parse(json) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function parseTargets(json: string): PasteTarget[] | undefined {
   if (!json) return undefined;
   try {

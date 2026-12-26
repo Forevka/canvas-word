@@ -12,9 +12,12 @@
 // verbatim instruction stays the export source of truth (unknown switches survive).
 
 import type { CharStyle, FieldSpec, IfOp, PageNumFmt, RefShow, Run } from "./model/document";
-import { NESTED_MERGE_FIELD, parseFieldInstruction, type ParsedFieldInstruction } from "./fields";
+import { parseFieldInstruction, splitMergeFields, type ParsedFieldInstruction } from "./fields";
 import { wordFieldName } from "./mailMerge/recipients";
+import { isDerivedField } from "./references";
 import { textOfRuns } from "./model/text";
+import { itemsOf } from "./citations/clean";
+import type { CitationItem } from "./citations/types";
 
 export interface FieldEvalCtx {
   /** "Now" for DATE/TIME — passed in so evaluation stays pure/deterministic. */
@@ -27,6 +30,9 @@ export interface FieldEvalCtx {
    *  layout, so only the editor/render layers supply it; absent → "?" placeholder
    *  (refreshed with Update Field once layout is available). */
   pageRef?: (bookmark: string) => number | string | undefined;
+  /** What a citation says, which depends on the other sources and citations. Absent → the
+   *  tags of its sources. */
+  citation?: (items: readonly CitationItem[]) => string | undefined;
   /** What a SEQ, STYLEREF, REF or NOTEREF shows where it stands (resolveReferences). */
   shown?: string;
 }
@@ -40,9 +46,17 @@ const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", 
 
 const cloneRuns = (runs: Run[]): Run[] => runs.map((r) => ({ text: r.text, style: { ...r.style } }));
 
-/** Token suffix for a page-number format (matches engine.ts `{page:fmt}` grammar); none =
- *  the section's. */
-const numFmtToken = (f: PageNumFmt | undefined): string => (f ? `:${f}` : "");
+/** The token of a page field, as it is stored. It is one that every version of the editor
+ *  knows: an older one shows "{page:arabic}" and "{sectionpages}" just like that, in every
+ *  footer. What the token doesn't say, the field's definition does: see `fullPageToken`. */
+export const pageToken = (spec: Extract<FieldSpec, { type: "PAGE" | "NUMPAGES" }>): string =>
+  spec.type === "NUMPAGES" ? "{pages}" : spec.numFmt && spec.numFmt !== "arabic" ? `{page:${spec.numFmt}}` : "{page}";
+
+/** A stored token with what the definition of its field adds, for layout. */
+export function fullPageToken(text: string, spec: FieldSpec | undefined): string {
+  if (spec?.type === "PAGE" && spec.numFmt === "arabic") return text.replace("{page}", "{page:arabic}");
+  return spec?.type === "NUMPAGES" && spec.ofSection ? text.replace("{pages}", "{sectionpages}") : text;
+}
 
 /** OOXML `\* <fmt>` switch for a page-number format (matches export fieldInstr). */
 const numFmtSwitch = (f: PageNumFmt | undefined): string =>
@@ -125,7 +139,7 @@ export const mergeFieldLabel = (name: string): string => `«${name.replace(/_/g,
 
 /** An IF whose nested merge fields say what `valueOf` gives for their instruction. */
 export function withMergeValues(spec: Extract<FieldSpec, { type: "IF" }>, valueOf: (field: ParsedFieldInstruction) => string): Extract<FieldSpec, { type: "IF" }> {
-  const fill = (text: string): string => text.replace(NESTED_MERGE_FIELD, (_, field: string) => valueOf(parseFieldInstruction(field)));
+  const fill = (text: string): string => splitMergeFields(text).map((part, i) => (i % 2 ? valueOf(parseFieldInstruction(part)) : part)).join("");
   const runs = (rs: Run[]): Run[] => rs.map((r) => ({ ...r, text: fill(r.text) }));
   return { ...spec, operandA: fill(spec.operandA), operandB: fill(spec.operandB), trueRuns: runs(spec.trueRuns), falseRuns: runs(spec.falseRuns) };
 }
@@ -133,8 +147,8 @@ export function withMergeValues(spec: Extract<FieldSpec, { type: "IF" }>, valueO
 /** Evaluate a built-in field to its display result. `baseStyle` styles DATE/TIME text. */
 export function evaluateField(spec: FieldSpec, baseStyle: CharStyle, ctx: FieldEvalCtx): FieldEvalResult {
   switch (spec.type) {
-    case "PAGE": return { kind: "token", token: `{page${numFmtToken(spec.numFmt)}}` };
-    case "NUMPAGES": return { kind: "token", token: "{pages}" };
+    case "PAGE":
+    case "NUMPAGES": return { kind: "token", token: pageToken(spec) };
     case "DATE": return { kind: "runs", runs: [{ text: formatFieldDate(ctx.now, spec.format), style: { ...baseStyle } }] };
     case "TIME": return { kind: "runs", runs: [{ text: formatFieldDate(ctx.now, spec.format), style: { ...baseStyle } }] };
     case "IF": return { kind: "runs", runs: evaluateIf(spec) };
@@ -147,6 +161,8 @@ export function evaluateField(spec: FieldSpec, baseStyle: CharStyle, ctx: FieldE
       const page = ctx.pageRef?.(spec.bookmark);
       return { kind: "runs", runs: [{ text: page != null ? String(page) : "?", style: { ...baseStyle } }] };
     }
+    case "CITATION":
+      return { kind: "runs", runs: [{ text: ctx.citation?.(itemsOf(spec)) ?? `(${itemsOf(spec).map((i) => i.tag).join("; ")})`, style: { ...baseStyle } }] };
   }
 }
 
@@ -216,23 +232,36 @@ export function parseFieldSpec(parsed: ParsedFieldInstruction, baseStyle: CharSt
       if (!label || label.startsWith("\\") || (next !== undefined && !next.startsWith("\\"))) return undefined;
       if (hasSwitch(parsed.raw, "h") || hasOtherFormat(parsed.raw)) return undefined;
       const [numFmt, resetLevel, start] = [numFmtFromInstr(parsed.raw), numberSwitch(parsed.raw, "s"), numberSwitch(parsed.raw, "r")];
-      return {
+      const spec: FieldSpec = {
         type: "SEQ", label,
         ...(numFmt && numFmt !== "arabic" ? { numFmt } : {}),
         ...(resetLevel !== undefined ? { resetLevel } : {}),
         ...(start !== undefined ? { start } : {}),
         ...(hasSwitch(parsed.raw, "c") ? { repeat: true as const } : {}),
       };
+      return isDerivedField(spec) ? spec : undefined; // its numbers may be out of all bounds
     }
     case "STYLEREF": {
-      const level = Number(parsed.args[0]?.match(/^(?:heading\s*)?([1-9])$/i)?.[1]);
-      if (!level || hasOtherFormat(parsed.raw) || ["l", "n", "p", "r", "t", "w"].some((s) => hasSwitch(parsed.raw, s))) return undefined;
-      return hasSwitch(parsed.raw, "s") ? { type: "STYLEREF", level, number: true } : { type: "STYLEREF", level };
+      const [name] = parsed.args;
+      if (!name || name.startsWith("\\")) return undefined;
+      const level = Number(name.match(/^(?:heading\s*)?([1-9])$/i)?.[1] ?? 0);
+      const show = REF_SHOW.filter(([letter]) => hasSwitch(parsed.raw, letter)).map(([, s]) => s);
+      const number = hasSwitch(parsed.raw, "s");
+      if (hasOtherFormat(parsed.raw) || hasSwitch(parsed.raw, "t") || show.length + (number ? 1 : 0) > 1) return undefined;
+      const spec: FieldSpec = {
+        type: "STYLEREF", level,
+        ...(level ? {} : { style: name }),
+        ...(number ? { number: true as const } : {}),
+        ...(show[0] ? { show: show[0] } : {}),
+        ...(hasSwitch(parsed.raw, "l") ? { last: true as const } : {}),
+      };
+      return isDerivedField(spec) ? spec : undefined;
     }
     case "MERGEFIELD": {
       const name = parsed.args[0];
       return name && !name.startsWith("\\") ? { type: "MERGEFIELD", name } : undefined;
     }
+    case "CITATION": return parseCitation(parsed.args);
     default: return undefined;
   }
 }
@@ -244,7 +273,7 @@ const operand = (text: string): string => (text === "" || (/\s/.test(text) && !/
 export function buildInstruction(spec: FieldSpec): string {
   switch (spec.type) {
     case "PAGE": return ` PAGE${numFmtSwitch(spec.numFmt)} \\* MERGEFORMAT `;
-    case "NUMPAGES": return ` NUMPAGES \\* MERGEFORMAT `;
+    case "NUMPAGES": return ` ${spec.ofSection ? "SECTIONPAGES" : "NUMPAGES"} \\* MERGEFORMAT `;
     case "DATE": return ` DATE \\@ "${spec.format}" `;
     case "TIME": return ` TIME \\@ "${spec.format}" `;
     case "IF": return ` IF ${operand(spec.operandA)} ${spec.op} ${operand(spec.operandB)} "${textOfRuns(spec.trueRuns)}" "${textOfRuns(spec.falseRuns)}" `;
@@ -256,10 +285,62 @@ export function buildInstruction(spec: FieldSpec): string {
     case "SEQ":
       return ` SEQ ${spec.label}${spec.repeat ? " \\c" : ""} ${(numFmtSwitch(spec.numFmt) || " \\* ARABIC").trim()}` +
         `${spec.start !== undefined ? ` \\r ${spec.start}` : ""}${spec.resetLevel !== undefined ? ` \\s ${spec.resetLevel}` : ""} `;
-    case "STYLEREF": return spec.number ? ` STYLEREF ${spec.level} \\s ` : ` STYLEREF "Heading ${spec.level}" `;
+    case "STYLEREF": {
+      const letter = spec.number ? "s" : REF_SHOW.find(([, s]) => s === spec.show)?.[0];
+      // A heading by its number: its name is another in a Word of another language.
+      const style = spec.level || `"${(spec.style ?? "").replace(/["\\]/g, "")}"`;
+      return ` STYLEREF ${style}${letter ? ` \\${letter}` : ""}${spec.last ? " \\l" : ""} `;
+    }
     case "PAGEREF": return ` PAGEREF ${spec.bookmark} \\h `;
     case "MERGEFIELD": return ` MERGEFIELD ${wordFieldName(spec.name)} \\* MERGEFORMAT `;
+    case "CITATION": {
+      const items = itemsOf(spec).map((it, i) => {
+        const says = [["\\f", it.prefix && `${it.prefix} `], ["\\s", it.suffix && `, ${it.suffix}`], ["\\p", it.locator], ["\\v", it.volume]] as const;
+        const texts = says.flatMap(([sw, v]) => (v ? [` ${sw} ${quote(v)}`] : [])).join("");
+        const flags = `${it.suppressAuthor ? " \\n" : ""}${it.suppressTitle ? " \\t" : ""}${it.suppressYear ? " \\y" : ""}`;
+        // Word reads the language once, with the first source.
+        return `${i ? "\\m " : ""}${/\s/.test(it.tag) ? quote(it.tag) : it.tag}${texts}${flags}${i ? "" : ` \\l ${spec.lcid ?? "1033"}`}`;
+      });
+      return ` CITATION ${items.join(" ")} `;
+    }
   }
+}
+
+/** A field's text can't hold its own quotation mark. */
+const quote = (text: string): string => (/[\s"\\]/.test(text) ? `"${text.replace(/"/g, "”").replace(/\\/g, "/")}"` : text);
+
+/** ` CITATION Smith2020 \p 12 \l 1033 \m Other2019 \n `: switches belong to the source before
+ *  them. */
+function parseCitation(args: readonly string[]): FieldSpec | undefined {
+  const items: CitationItem[] = [];
+  let lcid: string | undefined;
+  let it: CitationItem | undefined;
+  const add = (tag: string | undefined): void => {
+    if (tag) items.push((it = { tag }));
+  };
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    const sw = /^\\([a-z*@#])$/i.exec(a)?.[1]?.toLowerCase();
+    if (!sw) {
+      if (!it) add(a);
+      continue;
+    }
+    if (sw === "n" && it) it.suppressAuthor = true;
+    else if (sw === "y" && it) it.suppressYear = true;
+    else if (sw === "t" && it) it.suppressTitle = true;
+    else if ("mlpvfs*@#".includes(sw)) {
+      const v = args[++i];
+      if (sw === "m") add(v);
+      else if (sw === "l") lcid = v;
+      else if (it && v?.trim()) {
+        if (sw === "p") it.locator = v;
+        else if (sw === "v") it.volume = v;
+        else if (sw === "f") it.prefix = v.trim();
+        else if (sw === "s") it.suffix = v.trim().replace(/^,\s*/, "");
+      }
+    }
+  }
+  return items.length ? { type: "CITATION", items, ...(lcid ? { lcid } : {}) } : undefined;
 }
 
 /** Convenience: build a field name from a spec (uppercased keyword). */

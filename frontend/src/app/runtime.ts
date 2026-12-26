@@ -4,6 +4,7 @@
 // per-call value (no module singleton), so multiple editors coexist on one page.
 
 import type { SpellcheckOptions } from "../spellcheck/spellcheck";
+import type { CitationsOptions } from "../ui/citations/host";
 import type { GetAuthToken } from "../sync/backend";
 import type { ConnectionState } from "../sync/SyncClient";
 import type { CompareChange, DocSelection, Document, Fragment, ReviewLayer, UserInfo } from "@cw/shared";
@@ -173,6 +174,9 @@ export interface EditorHandle {
    *  the older version, the other the newer. The document stays as it is; suggestions in either
    *  count as accepted. Resolves when the result is shown. */
   compareWith(other: Document | ArrayBuffer | File): Promise<CompareResult>;
+  /** Open the version history beside the document (online, with the toolbar). False if there is none, or if
+   *  the user may not see it. */
+  showHistory(): boolean;
   /** Publish the current document and resolve its shareable link (online only). */
   share(): Promise<string>;
   getDocId(): string | null;
@@ -261,6 +265,7 @@ export interface WordCanvasRuntime {
   /** Users that can be @-mentioned in comments (embedder-supplied roster). */
   knownUsers?: UserInfo[] | undefined;
   spellcheck?: SpellcheckOptions | undefined;
+  citations?: CitationsOptions | undefined;
   /** Called once the editor is mounted and ready. */
   onReady?: ((handle: EditorHandle) => void) | undefined;
   /** First-load progress sink (JS-chunk download + font fetch). Lets the embedder

@@ -4,6 +4,7 @@
 
 import { runImport } from "../../review/ooxml/importReview";
 import { ImportError, type FromWorker, type ToWorker } from "./types";
+import { tooMuch } from "./zip";
 
 interface WorkerScope {
   postMessage(message: FromWorker): void;
@@ -19,7 +20,9 @@ ctx.onmessage = (e: MessageEvent<ToWorker>) => {
       ctx.postMessage({ id, type: "progress", phase, pct });
     }, { ...(tracked ? { tracked } : {}) });
     ctx.postMessage({ id, type: "done", result });
-  } catch (err) {
+  } catch (e) {
+    // What was read has no room on its way to the page.
+    const err = e instanceof DOMException && e.name === "DataCloneError" ? tooMuch() : e;
     if (err instanceof ImportError) {
       ctx.postMessage({ id, type: "error", code: err.code, message: err.message });
     } else {

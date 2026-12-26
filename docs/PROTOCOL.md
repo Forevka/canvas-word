@@ -20,7 +20,8 @@ An operation whose target no longer exists does nothing. Every client and the se
 must agree on this, because it is what makes the result the same for everyone.
 
 Comments and suggestions are a separate layer with its own list of operations. Each says
-which version its positions refer to (`dependsOnSeq`).
+which version its positions refer to (`dependsOnSeq`). If that is an old one, the server moves
+them to a newer one before it stores the operation, or refuses it with 409 if their text is gone.
 
 ## Opening a document
 
@@ -98,7 +99,7 @@ a client that sends none is taken to speak version 1.
 
 | Version | New in it |
 | --- | --- |
-| 2 | The operation `setWordGoal`. |
+| 2 | The operations `setWordGoal`, `setTocList`, `setWatermark`, `setSource` and `setCitationSettings`. A `setBookmark` is rewritten for edits that came first, as positions are; when a paragraph is split as somebody gives it a section break, that stays with the second half only. |
 
 - **Servers support older clients.** People keep a tab open for days, and embedders update
   the editor when it suits them. A server refuses a client only below its
@@ -106,6 +107,9 @@ a client that sends none is taken to speak version 1.
 - **A new version is needed** for a change that an older peer would get wrong: a new
   operation type, a different meaning for a field, a different result from rewriting
   operations. A new optional field or message that can be ignored needs none.
+- **What an operation does to something new needs a new operation.** An older peer leaves an
+  operation that it doesn't know, but carries out one that it knows without looking at new
+  fields. Stored documents and logs keep both for good.
 - **Update the server first,** then the editor. An editor that finds an older server in
   `ready` must not send it anything that version doesn't know.
 

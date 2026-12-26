@@ -2,8 +2,10 @@
 // Hand-written so the published types stay small, self-contained, and stable
 // regardless of internal refactors — no dependency on internal workspace types.
 
+import type { CitationStyleId, Source } from "./citations.js";
 import type { Block, CharStyle, DocPosition, Document, ParaStyle, Run } from "./model.js";
 
+export type { CitationStyleId, Source } from "./citations.js";
 export type { Document } from "./model.js";
 
 /** Caller-supplied identity, used for change attribution and presence. */
@@ -727,6 +729,9 @@ export interface WordCanvasOptions {
    *  embedders that don't opt in. Connect an agent via the WebMCP browser
    *  extension / Chrome DevTools MCP. */
   agentTools?: boolean | AgentToolsOptions;
+  /** Where sources come from and how they are cited, besides what the document holds.
+   *  Citing works without it. */
+  citations?: CitationsOptions;
   /** Initial view-chrome state — what the reader sees on open (rulers, grid,
    *  panels, ribbon, status bar, the Export buttons, zoom). Omit any field to keep
    *  its default. See WordCanvasViewOptions. */
@@ -764,12 +769,12 @@ export interface WordCanvasOptions {
    *  document already has stays, and can be deleted. All are on by default. `captions` is captions,
    *  their lists, cross-references, equation numbers and heading numbers; `mailMerge` is the
    *  Mailings tab; `compare` is Review ▸ Compare and "Compare with now" of the version history;
-   *  `watermark` is Layout ▸ Watermark, which only removes one then.
-   *  `citations` has no effect yet. Your own calls, such as `compareWith()`, work
+   *  `citations` is sources, citations and bibliographies; `watermark` is Layout ▸ Watermark, which
+   *  only removes one then. Your own calls, such as `compareWith()`, work
    *  all the same. Change it later with `setFeatures`. */
   features?: FeatureOptions;
-  /** Somebody used one of these features: put in a caption, list, cross-reference, number or
-   *  watermark, finished letters, or opened a comparison. Called at most once for each while this editor
+  /** Somebody used one of these features: put in a caption, list, cross-reference, number,
+   *  citation, bibliography or watermark, finished letters, or opened a comparison. Called at most once for each while this editor
    *  lives, and never for undo, an opened file or what others do. */
   onFeatureUsed?: (feature: Feature) => void;
   /** Track first-load progress so you can show a loader while the big chunks
@@ -888,6 +893,23 @@ export interface LoadProgress {
    *  count. Informational: use `percent` for a progress bar. */
   loaded: number;
   total: number;
+}
+
+/** What the host gives for citing sources (see WordCanvasOptions.citations). */
+export interface CitationsOptions {
+  /** Finds sources by a DOI, an ISBN, an arXiv id, a web address or a title. The editor makes no
+   *  request of its own: without this, it does not offer to look a source up. */
+  lookup?: (query: string) => Promise<Source[]>;
+  /** The user's own sources, which the host keeps for all of their documents: to cite from, and
+   *  to save a document's sources to. */
+  library?: {
+    list(query?: string): Promise<Source[]>;
+    add(source: Source): Promise<void>;
+  };
+  /** The citation styles to choose from. All of them if left out. */
+  styles?: CitationStyleId[];
+  /** The style of a document that cites nothing yet. Default: "apa". */
+  defaultStyle?: CitationStyleId;
 }
 
 /** Opt-in WebMCP agent tooling (see WordCanvasOptions.agentTools). */
@@ -1096,6 +1118,9 @@ export interface EditorHandle {
    *  the older version, the other the newer. The document stays as it is; suggestions in either
    *  count as accepted. Resolves when the result is shown. */
   compareWith(other: Document | ArrayBuffer | File): Promise<CompareResult>;
+  /** Open the version history beside the document (online, with the toolbar), for a menu of your
+   *  own. False if there is none, or if the user may not see it. */
+  showHistory(): boolean;
   /** Publish the current document and resolve its shareable link (online only). */
   share(): Promise<string>;
   getDocId(): string | null;
@@ -1183,6 +1208,9 @@ export declare class WordCanvas {
    *  the older version, the other the newer. The document stays as it is; suggestions in either
    *  count as accepted. Resolves when the result is shown. */
   compareWith(other: Document | ArrayBuffer | File): Promise<CompareResult>;
+  /** Open the version history beside the document (online, with the toolbar), for a menu of your
+   *  own. False if there is none, or if the user may not see it. */
+  showHistory(): Promise<boolean>;
   /** Replace the open document with a programmatically-built one (e.g. a
    *  DocumentBuilder result). The input is cloned. Like openDocx, this starts a
    *  NEW document: undo history and any live collab session are dropped (the

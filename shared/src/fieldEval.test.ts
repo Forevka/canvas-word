@@ -70,7 +70,7 @@ describe("spec ⇄ instruction round-trip", () => {
 
   it("PAGE with plain numbers whatever the section's are", () => {
     expect(round({ type: "PAGE", numFmt: "arabic" })).toEqual({ type: "PAGE", numFmt: "arabic" });
-    expect(evaluateField({ type: "PAGE", numFmt: "arabic" }, CHAR, ctx)).toEqual({ kind: "token", token: "{page:arabic}" });
+    expect(evaluateField({ type: "PAGE", numFmt: "arabic" }, CHAR, ctx)).toEqual({ kind: "token", token: "{page}" }); // an older version doesn't know {page:arabic}
   });
 
   it("PAGE with roman format", () => {

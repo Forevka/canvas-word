@@ -72,8 +72,9 @@ export function columnsMenu(editor: LayoutMenuEditor, more: () => void): MenuEnt
   ];
 }
 
-/** `add` puts one in; `custom` opens the dialog for a text or picture of one's own. */
-export function watermarkMenu(editor: LayoutMenuEditor, add: (cmd: Command) => void, custom: () => void): MenuEntry[] {
+/** `add` puts one in; `custom` opens the dialog for a text or picture of one's own. Nothing
+ *  can be chosen if the server doesn't know watermarks (`known`): it would lose them. */
+export function watermarkMenu(editor: LayoutMenuEditor, add: (cmd: Command) => void, custom: () => void, known: boolean): MenuEntry[] {
   const now = editor.getDocument().watermark;
   const set = (watermark: Watermark) => () => {
     add(setWatermarkCmd(watermark));
@@ -82,16 +83,17 @@ export function watermarkMenu(editor: LayoutMenuEditor, add: (cmd: Command) => v
   const ready = ["DRAFT", "CONFIDENTIAL"];
   const current = now?.kind === "text" && ready.includes(now.text) ? now.text : null;
   return [
-    { kind: "header", label: "Behind the text of every page" },
+    { kind: "header", label: known ? "Behind the text of every page" : "Not available on this server yet" },
     ...ready.map((text): MenuEntry => ({
       kind: "item",
       label: text,
       feature: "watermark",
+      disabled: !known,
       ...(current === text ? { shortcut: "✓" } : {}),
       onClick: set({ kind: "text", text, ...PLAIN_WATERMARK, ...(now?.notOnFirst ? { notOnFirst: true } : {}) }),
     })),
-    { kind: "item", label: "Custom watermark…", feature: "watermark", ...(now && !current ? { shortcut: "✓" } : {}), onClick: custom },
+    { kind: "item", label: "Custom watermark…", feature: "watermark", disabled: !known, ...(now && !current ? { shortcut: "✓" } : {}), onClick: custom },
     { kind: "sep" },
-    { kind: "item", label: "Remove watermark", disabled: !now, onClick: () => { editor.dispatch(setWatermarkCmd(null)); editor.focus(); } },
+    { kind: "item", label: "Remove watermark", disabled: !now || !known, onClick: () => { editor.dispatch(setWatermarkCmd(null)); editor.focus(); } },
   ];
 }

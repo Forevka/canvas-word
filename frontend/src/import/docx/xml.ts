@@ -24,6 +24,22 @@ export function parseXml(text: string, partName: string): XmlNode[] {
   }
 }
 
+/** About how many bytes of memory it takes to read this and make a document of it, or a bit
+ *  more. Text is cheap and elements aren't: 20 MB of `<w:p/>`, which a zip has in 30 kB, need
+ *  more than a gigabyte. Measured with files of one kind of element each. */
+export function heapFor(xml: string): number {
+  let bytes = xml.length * 3;
+  for (let i = xml.indexOf("<"); i >= 0; i = xml.indexOf("<", i + 1)) {
+    if (xml.charCodeAt(i + 1) === SLASH) continue;
+    bytes += 300;
+    // Each makes a block, a cell or a field.
+    if (xml.startsWith("w:", i + 1) && /^(?:p|br|cr|tc|fldSimple)[\s/>]/.test(xml.slice(i + 3, i + 13))) bytes += 300;
+  }
+  for (let i = xml.indexOf("="); i >= 0; i = xml.indexOf("=", i + 1)) if (/["']/.test(xml.charAt(i + 1))) bytes += 100;
+  return bytes;
+}
+const SLASH = 47;
+
 /** Top-level element by qualified name (skips the XML declaration / PIs). */
 export function rootEl(nodes: XmlNode[], tagName: string): XmlNode | undefined {
   return nodes.find((n) => n.tagName === tagName);

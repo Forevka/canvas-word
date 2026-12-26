@@ -123,17 +123,27 @@ public link that is often too much. Two claims leave it out:
   earlier version answer 403, and so does `/changes` for anything before the version the
   editor was given. Edits still arrive live, so what is removed while somebody has the
   document open, they have seen. The editor hides the version history, the activity and
-  "Compare with an earlier version".
+  "Compare with an earlier version". Notes, fields and content controls of removed text are
+  left out of the document as well. So is a source that came with a citation once no text
+  cites it, unless the bibliography lists all sources. Sources that somebody added under
+  "Sources", imported or brought in with a file are always there, cited or not. Three things
+  show such a left-out source after all: correcting, merging or deleting it, which arrives
+  live like any edit; bringing back an earlier version, which keeps every source; and a
+  writer without the history who cites it by its tag or lists all sources, since everybody
+  has to see the same list.
 - **`comments: false`** leaves comments out of the document, its exports and what arrives
   live. Suggestions stay, including the text they would delete, since the document can't be
   read without them. To keep those back too, give out an export instead.
 - Without a claim, or with `true`, everything is as before. Any other value, or
   `comments: false` with a role above `read`, makes the token invalid.
 - **Upgrade every server before you use them.** One that doesn't know the claims ignores them.
-  An editor of an earlier version can't catch up after a lost connection with `history: false`.
+  Give `history: false` only to people whose editor is this version too: an earlier one that
+  lost its connection asks for what it missed, is refused, and asks again without end. With
+  an editor of an earlier version, undoing a deletion also brings back text without its note.
 - An image that was removed can still be fetched by whoever knows its hash.
 
 `authorize` and `restrict` can set `history` and `comments` on what they return.
+`GET /docs/:id/info` then says nothing about the last change and the named versions.
 What a token withholds, `restrict` can't give back. With `comments: false` the role counts as `read`.
 
 ## Guests

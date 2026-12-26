@@ -1,6 +1,7 @@
 import { bakeReview, colorForId, configureIds, deserializeDocument, forEachReviewImage, freshId, reconstruct, serializeDocument, DEFAULT_CHAR_STYLE, DOCX_MIME, PDF_MIME, PX_PER_INCH, ptToPx as sharedPtToPx, pxToPt as sharedPxToPt, countableParts, countDocument, countParagraph, countRuns, resolveReferences, sliceRuns, toShownOffset, type Change, type CountOptions, type DocSelection, type Document, type Fragment, type ParaStyle, type Op, type ReviewLayer, type ReviewOp, type TextCounts, WS_CLOSE } from "@cw/shared";
 import { resolveConfig, type ChromePreset } from "./config";
 import { emptyParagraphFor } from "./builder/blockFactory";
+import { isHuge } from "./media/imageSize";
 import { mediaIdsOf, mediaStore, mediaUrl, pruneOrphanMedia, registerMediaBytes, registerMediaRetention, rehydrateDocMedia } from "./media/store";
 import { AuthError, Backend, BackendError } from "./sync/backend";
 import { createVersionHistory } from "./ui/versionHistory";
@@ -47,6 +48,10 @@ import { createLinkContextToolbar } from "./ui/linkContextToolbar";
 import { createTableContextToolbar } from "./ui/tableContextToolbar";
 import { createEquationContextToolbar } from "./ui/equationContextToolbar";
 import { createReviewContextToolbar } from "./ui/reviewContextToolbar";
+import { createCitationContextToolbar } from "./ui/citationContextToolbar";
+import { styleOf, stylesFor } from "./ui/citations/host";
+import { removeCitationCmd, setBibliographyCmd, setCitationStyleCmd } from "./editor/citations";
+import type { CitationStyleId } from "@cw/shared";
 import { createNoteContextToolbar } from "./ui/noteContextToolbar";
 import { createTocContextToolbar } from "./ui/tocContextToolbar";
 import { createListContextToolbar } from "./ui/listContextToolbar";
@@ -361,7 +366,7 @@ export async function mountEditorApp(runtime: WordCanvasRuntime): Promise<void> 
       showShortcutsCheatsheet(surfaces, [
         { title: "Review", items: fromHost.spellcheck ? KEYMAP_ENTRIES.filter((e) => e.group === "Review") : [] },
         { title: "Commands", items: cmds },
-      ]);
+      ], (e) => e.when === "citations" && !features.on("citations"));
     },
     { signal: teardown.signal },
   );
@@ -557,6 +562,7 @@ let refreshInspector: () => void = () => {};
 // state on its compact buttons. No-op unless chrome === "minimal".
 let refreshMinimalBar: () => void = () => {};
 let syncMode: () => void = () => {};
+let syncCiteStyle: () => void = () => {};
 let refreshModes: () => void = () => {}; // which modes may be picked can change with the document
 // Develop-mode Document-tree inspector hooks (assigned when the panel is open;
 // no-ops otherwise, so non-develop mounts pay nothing). refreshDevPanel re-reads
@@ -620,7 +626,12 @@ const isAutoformatOn = (rule: AutoformatRule): boolean => {
   const { autoformat } = config.behavior;
   return autoformat !== false && (autoformat[rule] ?? isOnByDefault(rule));
 };
+const takesCitations = (): boolean => !sync || sync.serverProtocol >= 2;
 const editorOpts = {
+  takesCitations,
+  shared: () => !!sync,
+  // An older server doesn't know the operation, and must not be sent it.
+  takesCaptionLists: () => !sync || sync.serverProtocol >= 2,
   surfaces,
   features,
   engine,
@@ -637,6 +648,7 @@ const editorOpts = {
   ...(runtime.allowedModes ? { allowedModes: runtime.allowedModes } : {}),
   ...(runtime.user ? { user: runtime.user } : {}),
   ...(runtime.resolveField ? { resolveField: runtime.resolveField } : {}),
+  ...(runtime.citations ? { citations: runtime.citations } : {}),
   ...(collabId !== null ? { docId: collabId } : {}),
   // Right-click "Fill…" / "Outline…" for a selected shape open the SAME shared
   // colour popovers the ribbon and floating toolbar use, anchored to the shape's
@@ -665,6 +677,7 @@ const editorOpts = {
   onModeChanged: (mode: EditMode) => {
     runtime.onEvent?.({ type: "modeChanged", mode });
     syncMode();
+    syncToolbar();
     refreshReview();
     refreshReviewButtons();
   },
@@ -911,6 +924,7 @@ const connectSync = (docId: string, startVersion: number, cursor?: string, share
     onRole: (role, may) => {
       setRights(may);
       setAccess(role);
+      syncToolbar(); // what the server takes is known now
     },
     onRefused: (code, message, op) => {
       if (s.status().state === "failed") {
@@ -944,6 +958,8 @@ window.addEventListener(
 let showShareDialog: (link: string) => void = () => {};
 // Assigned by the activity panel block; toggles the who/when/what-kind drawer.
 let toggleActivity: () => void = () => {};
+/** Open that drawer. False if there is no history, or not for this user. */
+let showHistory: () => boolean = () => false;
 // Assigned there too: an old version of a document that is no longer open.
 let closeVersionPreview: () => void = () => {};
 let showVersions: () => void = () => {};
@@ -1320,6 +1336,68 @@ if (toolbar) {
     return p;
   };
 
+  // What doesn't fit beside the others is under one button with the name of its group, from the
+  // right, as in Word. A narrower editor has one row that scrolls instead (`compact`).
+  let openGroup: HTMLElement | null = null;
+  const closeGroup = (): void => {
+    openGroup?.classList.remove("open");
+    openGroup?.querySelector(":scope > .rib-fold")?.setAttribute("aria-expanded", "false");
+    openGroup = null;
+  };
+  const foldGroups = (): void => {
+    closeGroup();
+    const panel = bodies.querySelector<HTMLElement>(".rib-panel.active");
+    if (!panel?.clientWidth) return;
+    const groups = [...panel.querySelectorAll<HTMLElement>(":scope > .rib-group")];
+    for (const g of groups) g.classList.remove("folded");
+    if (getComputedStyle(panel).overflowX !== "visible") return; // it scrolls
+    for (const g of groups.reverse()) {
+      if (panel.scrollWidth <= panel.clientWidth) return;
+      if (reach(g).length < 2) continue; // no narrower with a button of its own
+      if (!g.querySelector(":scope > .rib-fold")) g.append(foldButton(g));
+      g.classList.add("folded");
+    }
+  };
+  const foldButton = (g: HTMLElement): HTMLButtonElement => {
+    const name = g.querySelector(".rib-label")!.textContent ?? "";
+    const b = el("button", "rib-btn rib-big rib-fold");
+    const cap = el("span", "big-cap");
+    cap.textContent = name;
+    cap.insertAdjacentHTML("beforeend", CARET);
+    b.innerHTML = g.querySelector("svg:not(.caret)")?.outerHTML ?? "";
+    b.append(cap);
+    b.title = name;
+    b.setAttribute("aria-expanded", "false");
+    b.addEventListener("mousedown", (e) => e.preventDefault()); // the document keeps the focus
+    b.addEventListener("click", (e) => {
+      const again = openGroup === g;
+      closeGroup();
+      if (again) return;
+      openGroup = g;
+      g.classList.add("open");
+      b.setAttribute("aria-expanded", "true");
+      const content = g.querySelector<HTMLElement>(":scope > :is(.rib-controls, .rib-rows)")!;
+      content.style.right = "";
+      if (content.getBoundingClientRect().right > bodies.getBoundingClientRect().right) content.style.right = "0";
+      if (e.detail === 0) reach(content)[0]?.focus(); // by keyboard
+    });
+    return b;
+  };
+  // It closes with a choice, a click beside it or Escape. A menu that opens from it stays.
+  bodies.addEventListener("click", (e) => {
+    const b = (e.target as Element).closest("button");
+    if (openGroup && b && !b.classList.contains("rib-fold") && !b.querySelector(".caret")) closeGroup();
+  });
+  for (const type of ["mousedown", "focusin"] as const) {
+    document.addEventListener(type, (e) => {
+      const at = e.target as Element;
+      if (openGroup && !openGroup.contains(at) && !(type === "focusin" && at.closest(".cw-menu, .cw-pop"))) closeGroup();
+    }, { capture: true, signal: teardown.signal });
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") closeGroup();
+  }, { signal: teardown.signal });
+
   // `controls` is the container the btn/select helpers append into; group() and
   // row() retarget it as the ribbon is built.
   let controls: HTMLElement = el("div");
@@ -1551,26 +1629,12 @@ if (toolbar) {
     }, 0);
     return pop;
   };
-  /** A simple vertical menu of labelled actions; `current` marks the active row. */
-  const menu = (
-    items: { label: string; sample?: string; current?: boolean; onClick: () => void }[],
-  ): HTMLElement => {
-    const m = el("div", "cw-menu");
-    for (const it of items) {
-      const b = el("button");
-      const check = el("span", "check");
-      check.textContent = it.current ? "✓" : "";
-      const lbl = el("span");
-      lbl.textContent = it.label;
-      if (it.sample) lbl.className = "sample";
-      b.append(check, lbl);
-      b.addEventListener("click", () => {
-        closePop();
-        it.onClick();
-      });
-      m.appendChild(b);
-    }
-    return m;
+  /** The rows of a menu; `current` ticks the one that is in use. */
+  const menu = (items: { label: string; current?: boolean; onClick: () => void }[]): MenuEntry[] =>
+    items.map(({ current, ...it }) => ({ kind: "item", ...it, ...(current ? { shortcut: "✓" } : {}) }));
+  const menuUnder = (b: HTMLElement, entries: MenuEntry[]): void => {
+    const r = b.offsetParent ? b.getBoundingClientRect() : editor.getSelectionAnchorRect(); // hidden: the command palette
+    showContextMenu(r?.left ?? 120, (r ? r.top + r.height : 90) + 2, entries);
   };
 
   // Word colour palette: greys, then a standard-colour row set.
@@ -1838,7 +1902,7 @@ if (toolbar) {
     more.innerHTML = CARET;
     more.addEventListener("mousedown", (e) => e.preventDefault());
     more.addEventListener("click", () =>
-      openPop(
+      menuUnder(
         more,
         menu(
           styles.map((s) => ({
@@ -2252,7 +2316,7 @@ if (toolbar) {
         "More",
         "Export as a web page, Markdown or plain text",
         () =>
-          openPop(
+          menuUnder(
             more,
             menu([
               { label: "Web page (.html)", onClick: () => downloadText("html") },
@@ -2268,6 +2332,10 @@ if (toolbar) {
   if (showPrint) {
     group(fileTab, "Print");
     btn(ICONS.print, "Print (Ctrl+P)", printFromUi);
+  }
+  if (online) {
+    group(fileTab, "History");
+    btn(ICONS.activity, "Version history", () => showHistory()).classList.add("cw-history-btn");
   }
   group(fileTab, "Undo");
   btn(ICONS.undo, "Undo (Ctrl+Z)", () => editor.undo());
@@ -2440,7 +2508,7 @@ if (toolbar) {
   ];
   const caseBtn = txtBtn("Aa", "Change case (Shift+F3)", () => {}, "font-weight:600;", true);
   caseBtn.addEventListener("click", () =>
-    openPop(
+    menuUnder(
       caseBtn,
       menu(
         CASES.map((c) => ({
@@ -2575,7 +2643,7 @@ if (toolbar) {
   };
   const spacingBtn = btn(ICONS.lineSpacing, "Line spacing", () => {}, true);
   spacingBtn.addEventListener("click", () =>
-    openPop(
+    menuUnder(
       spacingBtn,
       menu([
         ...SPACINGS.map((s) => ({
@@ -2729,10 +2797,6 @@ if (toolbar) {
     editor.dispatch(insertPageBreak());
     editor.focus();
   });
-  const menuUnder = (b: HTMLElement, entries: MenuEntry[]): void => {
-    const r = b.offsetParent ? b.getBoundingClientRect() : editor.getSelectionAnchorRect(); // hidden: the command palette
-    showContextMenu(r?.left ?? 120, (r ? r.top + r.height : 90) + 2, entries);
-  };
   const breakBtn = btn(ICONS.sectionBreak, "Section break", () => menuUnder(breakBtn, sectionBreakMenu(editor)), true);
   group(insert, "Tables");
   const insTableBtn = btn(ICONS.table, "Insert table", () => {}, true);
@@ -2751,6 +2815,7 @@ if (toolbar) {
       if (!file) return;
       void (async () => {
         const bytes = new Uint8Array(await file.arrayBuffer());
+        if (isHuge(bytes)) return showNotice(`"${file.name}" has too many pixels. Make it smaller, and insert it again.`, "warning");
         const mime = file.type || "image/png";
         const mediaId = await registerMediaBytes(bytes, mime);
         const src = mediaUrl(mediaId);
@@ -3001,10 +3066,12 @@ if (toolbar) {
   // ===== Layout tab ========================================================
   const layout = tab("layout", "Layout");
   group(layout, "Page Setup");
+  // It knows neither watermarks nor the format of page numbers, and would lose them.
+  const isOldServer = (): boolean => sync !== null && sync.serverProtocol < 2;
   const openPageLayout = (columns: boolean): void => {
     if (pageLayoutDlg) { pageLayoutDlg.close(); pageLayoutDlg = null; return; }
     withPageLayout(({ showPageLayout }) => {
-      if (!teardown.signal.aborted) pageLayoutDlg = showPageLayout({ surfaces, editor, columns, onClose: () => { pageLayoutDlg = null; } });
+      if (!teardown.signal.aborted) pageLayoutDlg = showPageLayout({ surfaces, editor, columns, oldServer: isOldServer(), onClose: () => { pageLayoutDlg = null; } });
     });
   };
   btn(ICONS.pageSetup, "Page layout (size, orientation, margins, columns, header/footer distance, page color & borders)", () => openPageLayout(false));
@@ -3025,7 +3092,7 @@ if (toolbar) {
       });
     });
   };
-  const watermarkBtn = featured("watermark", btn(ICONS.watermark, "Watermark (text or a picture behind the text of every page)", () => menuUnder(watermarkBtn, features.menu(watermarkMenu(editor, useWatermark, openWatermarkDialog))), true), () => !!editor.getDocument().watermark);
+  const watermarkBtn = featured("watermark", btn(ICONS.watermark, "Watermark (text or a picture behind the text of every page)", () => menuUnder(watermarkBtn, features.menu(watermarkMenu(editor, useWatermark, openWatermarkDialog, !isOldServer()))), true), () => !!editor.getDocument().watermark);
   if (config.organizePages) {
     group(layout, "Pages");
     btn(ICONS.organizePages, "Organize pages — drag page thumbnails to reorder whole sections (never splits content)", () => openOrganize());
@@ -3056,7 +3123,7 @@ if (toolbar) {
         editor.focus();
       },
     });
-    openPop(numberHeadingsBtn, menu([
+    menuUnder(numberHeadingsBtn, menu([
       way("No numbers", "none"),
       way("1,  1.1,  1.1.1", "decimal"),
       way("I.,  A.,  1.", "outline"),
@@ -3077,6 +3144,44 @@ if (toolbar) {
     editor.focus();
   }, "font-size:11px;");
 
+  group(references, "Citations & bibliography", "citations");
+  const mayCite = (): boolean => editor.getMode() !== "view" && takesCitations();
+  const noCiting = "not while viewing, or before the server is updated";
+  enable(bigBtn(ICONS.cite, "Citation", "Insert citation (Ctrl+Alt+C)", () => editor.openCitation()), mayCite, noCiting);
+  const citeRows = el("div", "rib-rows");
+  controls.appendChild(citeRows);
+  const citeRow = (): void => {
+    controls = el("div", "rib-row");
+    citeRows.appendChild(controls);
+  };
+  citeRow();
+  const citeStyle = select("Citation style", 190);
+  citeStyle.setAttribute("aria-label", "Citation style");
+  citeStyle.addEventListener("change", () => {
+    editor.dispatch(setCitationStyleCmd(citeStyle.value as CitationStyleId));
+    editor.focus();
+  });
+  let citeStyleShown: string | undefined;
+  syncCiteStyle = () => {
+    const doc = editor.getDocument();
+    const id = styleOf(runtime.citations ?? {}, doc);
+    citeStyle.disabled = !mayCite();
+    if (id === citeStyleShown) return;
+    citeStyleShown = id;
+    citeStyle.replaceChildren();
+    for (const s of stylesFor(runtime.citations ?? {}, doc)) opt(citeStyle, s.id, s.name);
+    citeStyle.value = id;
+  };
+  citeRow();
+  const wideBtn = (icon: string, label: string, title: string, run: () => void): void => {
+    const b = enable(btn(`${icon}<span>${label}</span>`, title, run), mayCite, noCiting);
+    b.style.cssText = "width:auto;gap:4px;padding:0 6px;";
+  };
+  wideBtn(ICONS.sources, "Sources", "Sources — add, correct, import and export what you cite", () => editor.openSources());
+  wideBtn(ICONS.bibliography, "Bibliography", "Bibliography — insert the list of the sources that are cited, which keeps itself up to date", () => {
+    editor.insertBibliography();
+    editor.focus();
+  });
   // ===== Mailings tab ======================================================
   // One letter to many people. All of it is loaded with the first click.
   const mailingsTab = tab("mailings", "Mailings");
@@ -3084,7 +3189,7 @@ if (toolbar) {
   const withMailings = (use: (m: Mailings) => void) => (): void => {
     loadingMailings ??= import("./mailMerge/mailings").then(({ createMailings }) => createMailings({
       root: shell.root, surfaces, editor: () => editor, mount: mountReadonly, document: () => bakeReview(editor.getDocument(), editor.getReview(), "reject"), name: currentDocBaseName,
-      openMenu: (items) => void openPop(mergeFieldBtn, menu(items)),
+      openMenu: (items) => menuUnder(mergeFieldBtn, menu(items)),
       fonts: config.fonts, cjk: config.cjk, notice: (text) => showNotice(text, "info"),
       save: (letters, name) => { downloadBlob(letters, name); features.used("mailMerge"); },
     })).catch((e: unknown) => {
@@ -3184,7 +3289,7 @@ if (toolbar) {
   };
   const compareBtn = bigBtn(ICONS.compare, "Compare", "Compare — see what is different in another version of this document", () => {
     if (!collabId || !rights.history) return compareFile();
-    openPop(compareBtn, menu([
+    menuUnder(compareBtn, menu([
       { label: "With a Word file…", onClick: compareFile },
       { label: "With an earlier version…", onClick: () => showVersions() },
     ]));
@@ -3212,22 +3317,21 @@ if (toolbar) {
     const pref = tbl?.preferredWidth;
     const curAlign = tbl?.align ?? "left";
     const fit = (text: string, mode: "fixed" | "autofitContents" | "autofitWindow") => ({
-      label: cur === mode ? `${text}  ✓` : text,
+      label: text, current: cur === mode,
       onClick: () => { editor.dispatch(setTableWidthModeAtSelectionCmd(mode)); editor.focus(); },
     });
     const widthItem = (text: string, value: number | null) => ({
-      label:
-        (value === null ? !pref : pref?.type === "pct" && Math.round(pref.value) === value) ? `${text}  ✓` : text,
+      label: text, current: value === null ? !pref : pref?.type === "pct" && Math.round(pref.value) === value,
       onClick: () => {
         editor.dispatch(setTablePreferredWidthAtSelectionCmd(value === null ? null : { type: "pct", value }));
         editor.focus();
       },
     });
     const alignItem = (text: string, a: "left" | "center" | "right") => ({
-      label: curAlign === a ? `${text}  ✓` : text,
+      label: text, current: curAlign === a,
       onClick: () => { editor.dispatch(setTableAlignAtSelectionCmd(a)); editor.focus(); },
     });
-    openPop(
+    menuUnder(
       autofitBtn,
       menu([
         fit("AutoFit to Contents", "autofitContents"),
@@ -3403,7 +3507,7 @@ if (toolbar) {
       if (getComputedStyle(b).display === "none") continue; // contextual, or not for this person
       items.push({ label: b.textContent ?? id, onClick: () => showTab(id) });
     }
-    openPop(tabOverflowBtn, menu(items));
+    menuUnder(tabOverflowBtn, menu(items));
   });
   tabsBar.appendChild(tabOverflowBtn); // row 2 (tabs) — its own overflow control
   identRow.appendChild(headerReview); // row 1, right side (margin-left:auto pins it)
@@ -3546,6 +3650,9 @@ if (toolbar) {
       else if (lastDownloadAt != null) { cls = "clean"; text = `Copy downloaded ${fmtTime(lastDownloadAt)}`; tip = "A .docx copy was downloaded. The live document still isn't connected to storage."; }
       else { cls = "clean"; text = "Not saved"; tip = "This document isn't connected to storage. Press Ctrl+S to download a .docx copy."; }
     }
+    // The server saves by itself, and pressing it would do nothing but when that fails: then
+    // it downloads a copy.
+    saveQat.classList.toggle("cw-off", saveTarget === "online" && !["offline", "failed"].includes(sync!.status().state));
     saveDot.className = "cw-save-dot " + cls;
     saveText.textContent = text;
     saveWrap.title = tip;
@@ -3603,7 +3710,6 @@ if (toolbar) {
     { signal: teardown.signal },
   );
   applyTitle();
-  refreshSaveState();
 
   // ---- Quick-access toolbar: undo / redo / save, always visible on any tab ---
   // Undo & Redo are the two most-used commands in any editor; burying them in
@@ -3624,7 +3730,8 @@ if (toolbar) {
   };
   const undoQat = qatBtn(ICONS.undo, "Undo (Ctrl+Z)", () => editor.undo());
   const redoQat = qatBtn(ICONS.redo, "Redo (Ctrl+Y)", () => editor.redo());
-  qatBtn(ICONS.save, "Save (Ctrl+S)", () => void triggerSave());
+  const saveQat = qatBtn(ICONS.save, "Save (Ctrl+S)", () => void triggerSave());
+  refreshSaveState();
   identRow.insertBefore(qat, headerReview); // identity row: right after the title/save cluster
   // Grey undo/redo when the stack is empty (kept live via syncQat, below).
   syncQat = (): void => {
@@ -3649,7 +3756,7 @@ if (toolbar) {
     ahead.style.cssText =
       "flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;padding:10px 12px;border-bottom:1px solid #e1dfdd;font-weight:600;color:#323130;";
     const atitle = el("span");
-    atitle.textContent = "Activity";
+    atitle.textContent = "Version history";
     const aclose = el("button");
     aclose.textContent = "×";
     aclose.style.cssText = "border:none;background:transparent;font-size:18px;cursor:pointer;color:#605e5c;";
@@ -3776,8 +3883,12 @@ if (toolbar) {
       }
     };
     aclose.addEventListener("click", () => toggleActivity());
-    showVersions = (): void => {
+    showHistory = (): boolean => {
       if (!open) toggleActivity();
+      return open;
+    };
+    showVersions = (): void => {
+      showHistory();
       showNotice("Pick a version or an edit in the list, then “Compare with now”.", "info");
     };
     closeHistory = (): void => {
@@ -4449,7 +4560,7 @@ if (toolbar) {
     const body = el("div", "cw-review-body");
     reviewEl.append(head, tabs, body);
 
-    let activeTab: "suggestions" | "comments" = "suggestions";
+    let activeTab: "suggestions" | "comments" = access === "comment" && rights.comments ? "comments" : "suggestions";
     /** Replies that aren't sent yet, by thread: the pane is drawn anew at every change. */
     const replies = new Map<string, ReplyDraft>();
     const dropReply = (threadId: string): void => {
@@ -4469,7 +4580,9 @@ if (toolbar) {
 
     const renderSuggestions = (review: ReturnType<typeof editor.getReview>): void => {
       if (review.suggestions.length === 0) {
-        body.append(emptyState("✦", "No suggestions yet. Switch the mode to Suggesting and edit — your changes become tracked proposals here."));
+        body.append(emptyState("✦", (accessOpts().allowedModes ?? runtime.allowedModes)?.includes("suggest") ?? true
+          ? "No suggestions yet. Switch the mode to Suggesting and edit — your changes become tracked proposals here."
+          : "No suggestions yet. When somebody suggests a change to the text, you see it here."));
         return;
       }
       // Nobody settles them who can't change the text.
@@ -4531,7 +4644,9 @@ if (toolbar) {
 
     const renderComments = (review: ReturnType<typeof editor.getReview>): void => {
       if (review.threads.length === 0) {
-        body.append(emptyState("💬", "No comments yet. Select text in the document and click 💬 in the toolbar to start a discussion."));
+        body.append(emptyState("💬", mayComment()
+          ? "No comments yet. Select text in the document and choose Review ▸ New comment to start a discussion."
+          : "No comments yet."));
         return;
       }
       for (const t of review.threads) {
@@ -5164,6 +5279,7 @@ if (toolbar) {
     toolbar.classList.toggle("collapsed", v);
     collapseBtn.innerHTML = chevron(!v);
     collapseBtn.title = v ? "Pin the ribbon" : "Collapse the ribbon (Ctrl+F1)";
+    foldGroups(); // now with a width
   };
   collapseBtn.addEventListener("click", () => setCollapsed(!toolbar.classList.contains("collapsed")));
   window.addEventListener("keydown", (e) => {
@@ -5362,6 +5478,7 @@ if (toolbar) {
       const on = toolbar.classList.contains("compact");
       if (!on && w < COMPACT_ON) toolbar.classList.add("compact");
       else if (on && w >= COMPACT_OFF) toolbar.classList.remove("compact");
+      foldGroups();
       // Auto-collapse the outline when it and the page can't share the width
       // (R1/R4). Remembered, so it reopens once there's room — unless the user
       // toggled it manually in between (which clears the flag).
@@ -5501,6 +5618,7 @@ if (toolbar) {
         { kind: "item", label: "Page break", onClick: () => editor.dispatch(insertPageBreak()) },
         { kind: "item", label: "Table of contents", onClick: () => editor.dispatch(insertTocCmd()) },
         { kind: "item", label: "Footnote", onClick: () => editor.dispatch(insertFootnoteCmd()) },
+        { kind: "item", label: "Citation…", feature: "citations", onClick: () => editor.openCitation() },
         { kind: "item", label: "Caption…", feature: "captions", onClick: () => editor.openCaptionDialog() },
         { kind: "item", label: "Cross-reference…", feature: "captions", onClick: () => editor.openCrossReferenceDialog() },
         { kind: "sep" },
@@ -5567,6 +5685,7 @@ if (toolbar) {
   let lastStylesheet = editor.getDocument().stylesheet ?? null;
   let lastUsedSig = ""; // signature of the in-use style set (for the gallery filter)
   syncToolbar = (): void => {
+    syncCiteStyle();
     // A .docx import swaps the whole stylesheet — rebuild the gallery so
     // imported style ids (Heading 1, …) resolve instead of sticking on Normal.
     const sheet = editor.getDocument().stylesheet ?? null;
@@ -6320,6 +6439,29 @@ if (!readonly) {
     }),
   );
 
+  // Citation bar (priority 25) — caret beside a citation, or the list of sources selected.
+  manager.register(
+    createCitationContextToolbar({
+      target: () => (editor.getMode() === "view" || !features.on("citations") ? null : editor.citedAtCaret()),
+      hasRangeSelection: isRangeSelection,
+      anchorRect: (t) => {
+        if (t.kind === "bibliography") return editor.getSelectedBlockRect();
+        const r = editor.getSelectionAnchorRect();
+        return r && { ...r, top: r.top - 14, height: r.height + 14 }; // the tab over a field says what it is
+      },
+      actions: {
+        edit: (id) => editor.openCitation(id),
+        remove: (id) => dispatchFocus(removeCitationCmd(id)),
+        openSource: (tag) => editor.openSources(tag),
+        listAll: (id, all) => dispatchFocus(setBibliographyCmd(id, all)),
+        removeList: () => {
+          editor.deleteSelectedObject();
+          editor.focus();
+        },
+      },
+    }),
+  );
+
   // Footnote/endnote bar (priority 24) — caret on a note reference marker.
   manager.register(
     createNoteContextToolbar({
@@ -6386,6 +6528,8 @@ if (!readonly) {
           { kind: "item", label: "Page break", onClick: insert(insertPageBreak()) },
           { kind: "item", label: "Table of contents", onClick: insert(insertTocCmd()) },
           { kind: "item", label: "Footnote", onClick: insert(insertFootnoteCmd()) },
+          { kind: "item", label: "Citation…", feature: "citations", onClick: () => editor.openCitation() },
+          { kind: "item", label: "Bibliography", feature: "citations", onClick: () => { editor.insertBibliography(); editor.focus(); } },
           { kind: "item", label: "Caption…", feature: "captions", onClick: () => editor.openCaptionDialog() },
           { kind: "item", label: "List of figures…", feature: "captions", onClick: () => editor.openCaptionListDialog() },
           { kind: "item", label: "Cross-reference…", feature: "captions", onClick: () => editor.openCrossReferenceDialog() },
@@ -6611,6 +6755,7 @@ const handle: EditorHandle = {
   exportText,
   print,
   compareWith: (other) => compareWith(other),
+  showHistory: () => showHistory(),
   share: () => goOnlineWithCurrentDoc(),
   getDocId: () => collabId,
   getShareLink: () => shareLink,

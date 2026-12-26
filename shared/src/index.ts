@@ -38,7 +38,10 @@ export * from "./wordCount";
 export * from "./fields";
 export * from "./fieldEval";
 export * from "./references";
+export * from "./display";
 export * from "./captions";
+export * from "./citations";
+export * from "./citations/derive";
 export * from "./replay";
 export * from "./transform";
 
@@ -47,5 +50,7 @@ export * from "./transform";
 // unaware of review. See shared/src/review and REVIEW.md.
 export * from "./review";
 export * from "./shareOps";
+export * from "./definitions";
+export * from "./documentText";
 export * from "./compare";
 export * from "./mailMerge";

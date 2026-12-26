@@ -971,7 +971,8 @@ export type IfOp = "=" | "<>" | "<" | ">" | "<=" | ">=";
  *  TOC is NOT here — it keeps its own `tocEntry`/`tocInstruction` path. */
 export type FieldSpec =
   | { type: "PAGE"; numFmt?: PageNumFmt }
-  | { type: "NUMPAGES"; numFmt?: PageNumFmt }
+  /** `ofSection`: those of its section only (SECTIONPAGES). */
+  | { type: "NUMPAGES"; numFmt?: PageNumFmt; ofSection?: true }
   | { type: "DATE"; format: string }
   | { type: "TIME"; format: string }
   | { type: "IF"; operandA: string; op: IfOp; operandB: string; trueRuns: Run[]; falseRuns: Run[] }
@@ -983,12 +984,19 @@ export type FieldSpec =
    *  starts again after each heading of that level, `start` at that number; `repeat`
    *  gives the last number again. See references.ts for how these get their text. */
   | { type: "SEQ"; label: string; numFmt?: PageNumFmt; resetLevel?: number; start?: number; repeat?: true }
-  /** The last heading of a level before here: its text, or with `number` its number. */
-  | { type: "STYLEREF"; level: number; number?: true }
+  /** The last heading of a level before here: its text, with `number` only the digits of its
+   *  number ("2" for "Chapter 2"), or what `show` says. In a header or footer the first one
+   *  on the page, or with `last` the last, and the one before the page if it has none.
+   *  With `level` 0 any paragraph or text in the style named `style`. */
+  | { type: "STYLEREF"; level: number; style?: string; number?: true; show?: RefShow; last?: true }
   /** The number of the footnote or endnote whose reference the bookmark spans. */
   | { type: "NOTEREF"; bookmark: string; superscript?: true }
   /** What a letter says to each recipient: the column `name` of the list of recipients. */
-  | { type: "MERGEFIELD"; name: string };
+  | { type: "MERGEFIELD"; name: string }
+  /** A citation of sources of the document. What it shows is worked out from all of them
+   *  (citations/derive.ts); the text of its runs is only what it last said. `lcid` is Word's
+   *  number of the language. */
+  | { type: "CITATION"; items: import("../citations/types").CitationItem[]; lcid?: string };
 
 /** What a REF shows of its target: the text (default), its list number ("number" as it
  *  stands, "fullNumber" with the numbers above it, "relativeNumber" with those that differ
@@ -1000,7 +1008,9 @@ export type RefShow = "number" | "fullNumber" | "relativeNumber" | "position";
  *  editor understands (PAGE/NUMPAGES/DATE/TIME/IF) are both tracked this way; TOC
  *  keeps its own `tocEntry`/`tocInstruction` path. The field's result is the
  *  contiguous run of BLOCKS carrying its `id` as `Block.fieldId` (region fields)
- *  OR the contiguous RUNS carrying it as `CharStyle.fieldId` (inline fields). */
+ *  OR the contiguous RUNS carrying it as `CharStyle.fieldId` (inline fields). In a region
+ *  the runs carry it too, from where the field begins to where it ends: the first and the
+ *  last paragraph may have other text. */
 export interface FieldDef {
   id: string;
   /** Verbatim w:instrText (e.g. ` MYCHART "sales-2026" `, ` PAGE \* roman `), re-emitted on export. */
@@ -1011,6 +1021,13 @@ export interface FieldDef {
   /** Parsed spec for built-in fields the editor understands; absent for opaque
    *  custom (host-resolved) fields and built-ins we only round-trip verbatim. */
   spec?: FieldSpec;
+  /** What the field's beginning holds besides the instruction (w:fldData, base64), and after
+   *  it the same of each field within the instruction. EndNote keeps its citations there. */
+  data?: string[];
+  /** A result of several paragraphs begins with the end of the paragraph before it. */
+  startsBefore?: true;
+  /** It ends only at the start of the paragraph after it. */
+  endsAfter?: true;
 }
 
 /** The six margin-band stories: default header/footer plus the Word variants
@@ -1258,6 +1275,10 @@ export interface Document {
    *  region as a real complex field; the editor refreshes it via `resolveField`.
    *  Absent when the document has no custom fields. */
   fields?: Record<string, FieldDef>;
+  /** The sources that citations refer to, by tag. */
+  sources?: Record<string, import("../citations/types").Source>;
+  /** How they are cited. Absent = the default style. */
+  citationSettings?: import("../citations/types").CitationSettings;
   /** Default tab interval in px (OOXML settings.xml w:defaultTabStop, twips→px).
    *  A `\t` running past the last explicit tab stop advances to the next multiple
    *  of this. Absent = the engine's Word-matching default (0.5in = 48px). */
@@ -1280,6 +1301,7 @@ export interface Document {
 export interface BookmarkRange {
   start: DocPosition;
   end: DocPosition;
-  /** All of the paragraph `start` is in, whatever its text becomes. Both offsets are 0. */
+  /** All of the paragraph `start` is in, whatever its text becomes. `end` is only for older
+   *  versions, which drop this: it stays where the paragraph ended when the range was made. */
   whole?: true;
 }

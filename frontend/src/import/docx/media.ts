@@ -7,6 +7,7 @@
 
 import type { CarriedPart } from "@cw/shared";
 import { PartReader } from "./carry";
+import { isHuge } from "../../media/imageSize";
 import type { Relationships } from "./relationships";
 import { WarningSink, type MediaCollector } from "./types";
 import type { Archive } from "./zip";
@@ -94,17 +95,16 @@ export function createMediaStore(
         const bytes = archive.part(rel.target);
         if (!bytes) {
           warnings.add("media-missing", "An image reference had no matching relationship — skipped.");
+        } else if (isHuge(bytes)) {
+          warnings.add("media-too-large", "Some images have too many pixels to be shown, and were left out.");
         } else {
-          // Copy into a fresh buffer: `bytes` may be a view into the archive's
-          // big backing buffer, and Blob([view]) would retain all of it.
-          const copy = new Uint8Array(bytes);
           if (collect) {
             // Node/backend path: hand the bytes to the collector (which the
             // caller content-addresses) and use the synthetic src it returns —
             // no blob: URL (createObjectURL isn't reliably available off-browser).
-            url = collect.add(copy, contentType);
+            url = collect.add(bytes, contentType);
           } else {
-            url = URL.createObjectURL(new Blob([copy], { type: contentType }));
+            url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: contentType }));
             created.push(url);
           }
         }

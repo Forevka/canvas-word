@@ -11,12 +11,14 @@ import {
 } from "@chenglou/pretext/rich-inline";
 import type { Block, CharStyle, CustomBlock, Document, EquationBlock, ImageBlock, LineNumbering, PageNumFmt, Paragraph, ParaStyle, Run, SectionBreakType, SectionProps, ShapeBlock, TableBlock, TableCell, TabStop } from "@cw/shared";
 import { getBlockType } from "../blockRegistry";
-import { continuesPage, effectiveFractions, isHiddenParagraph, isMergeField, resolveSections, sameSheet, sliceRuns } from "@cw/shared";
-import { isCaptionStyle, modelRange, resolveReferences, toModelOffset, type References, type ShownRange } from "@cw/shared";
+import { continuesPage, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, resolveSections, sameSheet, sliceRuns } from "@cw/shared";
+import { displayDocument, isCaptionStyle, modelRange, toModelOffset, type References, type ShownRange } from "@cw/shared";
+import { pagedBands, type PagedBands } from "./pageReferences";
+import { placeLists } from "./derivedText";
 // Section resolution moved to the shared model core; re-export so existing
 // importers of these from "./engine" (and the layout tests) keep working.
 export { effectiveSection, resolveSections } from "@cw/shared";
-import { markerText, pageNumberText, type ListDefinition, type ListLevel } from "@cw/shared";
+import { countListItem, markerText, pageNumberText, type ListDefinition, type ListLevel } from "@cw/shared";
 import type { InlineFragment, LayoutTree, LineBox, Page, PlacedBlock, PlacedImage, PlacedShape, PlacedWatermark } from "./layoutTree";
 import { PrepareCache, prepareRunSegment, setActiveCjkFallback, setActiveArabicFallback, setActiveHebrewFallback, applyCjkLocale, type PreparedSegment } from "./prepareCache";
 import { charStyleToFont, fontMetrics, measureTextWidth } from "./metrics";
@@ -148,6 +150,21 @@ export interface LayoutEngineOptions {
   hebrewFallback?: string | null;
 }
 
+/** What was worked out for a block at each of the widths last asked for. */
+type WidthCache<T> = Map<string, { revision: number; widths: Map<number, T> }>;
+
+function atWidth<T>(cache: WidthCache<T>, block: Paragraph | TableBlock, width: number, keep: number, make: () => T): T {
+  let hit = cache.get(block.id);
+  if (hit?.revision !== block.revision) cache.set(block.id, (hit = { revision: block.revision, widths: new Map() }));
+  let value = hit.widths.get(width);
+  if (value === undefined) {
+    value = make();
+    if (hit.widths.size >= keep) hit.widths.delete(hit.widths.keys().next().value!);
+    hit.widths.set(width, value);
+  }
+  return value;
+}
+
 /** @param fontRegistry custom-font registry to make active for this engine's layout
  *  passes (editor mount / export job). Omit to leave the active registry untouched
  *  (tests + recalc paths that use the process-default global).
@@ -161,8 +178,9 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
   // Second cache tier: LineBox[] per (block revision, width). A keystroke
   // re-breaks ONE paragraph; every other block's lines are reused as-is and
   // re-layout degenerates to the pagination walk (pure arithmetic).
-  // (`other` is the width before this one: columns of different widths ask for both.)
-  const linesCache = new Map<string, { revision: number; width: number; lines: LineBox[]; other?: { width: number; lines: LineBox[] } }>();
+  const linesCache: WidthCache<LineBox[]> = new Map();
+  // How many widths of a block the caches keep: columns of different widths ask for each.
+  let widthsKept = 2;
 
   // Third cache tier: the full measureTable result per (table revision, width).
   // measureTable re-walks every cell (1191 cells / ~9ms on a 98-page report) on
@@ -171,7 +189,7 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
   // table.revision (replaceParagraphAt/replaceCellBlocks/replaceTable all do), and
   // the result is position-independent (placement assigns page coords afterwards),
   // so an unchanged table at the same width reuses its measurement verbatim.
-  const tableCache = new Map<string, { revision: number; width: number; measured: ReturnType<typeof measureTable>; other?: { width: number; measured: ReturnType<typeof measureTable> } }>();
+  const tableCache: WidthCache<ReturnType<typeof measureTable>> = new Map();
 
   // Ids visited during the current FULL layout (null during a partial rawBand
   // pass, which only touches one band and must not evict the rest). After a full
@@ -180,13 +198,7 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
 
   const getLines = (p: Paragraph, width: number): LineBox[] => {
     touched?.add(p.id);
-    const hit = linesCache.get(p.id);
-    const current = hit && hit.revision === p.revision ? hit : undefined;
-    if (current?.width === width) return current.lines;
-    if (current?.other?.width === width) return current.other.lines;
-    const lines = paragraphLines(p, width, prepCache);
-    linesCache.set(p.id, { revision: p.revision, width, lines, ...(current ? { other: { width: current.width, lines: current.lines } } : {}) });
-    return lines;
+    return atWidth(linesCache, p, width, widthsKept, () => paragraphLines(p, width, prepCache));
   };
 
   // Memoized top-level table measurement (body flow only; nested/band tables stay
@@ -199,13 +211,7 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
     listCtx: CellListCtx,
   ): ReturnType<typeof measureTable> => {
     touched?.add(t.id);
-    const hit = tableCache.get(t.id);
-    const current = hit && hit.revision === t.revision ? hit : undefined;
-    if (current?.width === width) return current.measured;
-    if (current?.other?.width === width) return current.other.measured;
-    const measured = measureTable(t, width, getLinesF, listCtx);
-    tableCache.set(t.id, { revision: t.revision, width, measured, ...(current ? { other: { width: current.width, measured: current.measured } } : {}) });
-    return measured;
+    return atWidth(tableCache, t, width, widthsKept, () => measureTable(t, width, getLinesF, listCtx));
   };
 
   // Fourth cache tier: per-page header/footer layout. On a 98-page report this is
@@ -247,13 +253,14 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
     bandCache: PrepareCache,
     rawMode: boolean,
     sectionPages: number,
+    fields: Document["fields"], // not in the key: a field is changed together with its text
   ): { placed: PlacedBlock[]; height: number } => {
-    if (hasVolatileToken(blocks)) return layoutBand(blocks, width, originX, page, pageCount, bandCache, rawMode, sectionPages);
+    if (hasVolatileToken(blocks)) return layoutBand(blocks, width, originX, page, pageCount, bandCache, rawMode, sectionPages, fields);
     const key = `${idOfBandArray(blocks)}|${width}|${originX}|${page.number}:${page.label}|${pageCount}|${sectionPages}|${rawMode ? 1 : 0}`;
     touchedBands?.add(key);
     const hit = bandLayoutCache.get(key);
     if (hit) return hit;
-    const res = layoutBand(blocks, width, originX, page, pageCount, bandCache, rawMode, sectionPages);
+    const res = layoutBand(blocks, width, originX, page, pageCount, bandCache, rawMode, sectionPages, fields);
     bandLayoutCache.set(key, res);
     return res;
   };
@@ -275,16 +282,18 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
       // past the last explicit stop advances by this interval (Word's behavior).
       activeDefaultTabStopPx = doc.defaultTabStopPx && doc.defaultTabStopPx > 0 ? doc.defaultTabStopPx : DEFAULT_TAB_STOP_PX;
       const rawBand = options?.rawBand ?? null;
-      // Caption numbers and cross-references are laid out as they read now, not as stored.
-      const references = resolveReferences(doc);
-      doc = references.doc;
+      // Caption numbers, cross-references and citations are laid out as they read now, not as stored.
+      const display = displayDocument(doc);
+      doc = display.doc;
+      const paged = display.pages && pagedBands(display.pages);
+      widthsKept = resolveSections(doc).reduce((n, s) => Math.max(n, s.props.columns?.cols?.length ?? 0), 2);
       touched = rawBand === null ? new Set<string>() : null;
       touchedBands = rawBand === null ? new Set<string>() : null;
       try {
         const tree = layoutDocument(doc, getLines, (p) => {
           touched?.add(p.id);
           return prepCache.get(p);
-        }, rawBand, getMeasuredTable, getBandLayout);
+        }, rawBand, getMeasuredTable, getBandLayout, paged);
         if (touched) {
           for (const id of linesCache.keys()) if (!touched.has(id)) linesCache.delete(id);
           for (const id of tableCache.keys()) if (!touched.has(id)) tableCache.delete(id);
@@ -293,7 +302,8 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
         if (touchedBands) {
           for (const k of bandLayoutCache.keys()) if (!touchedBands.has(k)) bandLayoutCache.delete(k);
         }
-        if (references.ranges.size > 0) toModelOffsets(tree, references.ranges);
+        if (display.ranges.size > 0 || paged) toModelOffsets(tree, display.ranges, paged);
+        if (display.entries.size > 0) placeLists(tree, display.entries);
         return tree;
       } finally {
         touched = null;
@@ -1054,7 +1064,9 @@ function layoutDocument(
     bandCache: PrepareCache,
     rawMode: boolean,
     sectionPages: number,
+    fields: Document["fields"],
   ) => { placed: PlacedBlock[]; height: number } = layoutBand,
+  paged?: PagedBands,
 ): LayoutTree {
   // Tall bands PUSH the content box (Word): a header taller than its margin
   // moves contentTop down; a tall footer raises contentBottom. Heights are
@@ -1069,18 +1081,20 @@ function layoutDocument(
     if (hit) return hit;
     let top = s.marginPx.top;
     let bottom = s.pageHeightPx - s.marginPx.bottom;
-    const headers = [s.header, s.headerFirst, s.headerEven].filter((b): b is Block[] => !!b);
-    const footers = [s.footer, s.footerFirst, s.footerEven].filter((b): b is Block[] => !!b);
+    const all = (bands: (Block[] | undefined)[]): Block[][] => bands.flatMap((b) => (!b ? [] : paged ? paged.tallest(b, sections, s) : [b]));
+    const headers = all([s.header, s.headerFirst, s.headerEven]);
+    const footers = all([s.footer, s.footerFirst, s.footerEven]);
     if (headers.length > 0 || footers.length > 0) {
       bandProbeCache ??= new PrepareCache();
       const cw = s.pageWidthPx - s.marginPx.left - s.marginPx.right;
       const cx = s.marginPx.left;
-      const heightOf = (blocks: Block[]): number =>
-        layoutBand(blocks, cw, cx, PROBE_PAGE, 999, bandProbeCache!, false).height;
+      const probe = (blocks: Block[]): { placed: PlacedBlock[]; height: number } =>
+        layoutBandCached(blocks, cw, cx, PROBE_PAGE, 999, bandProbeCache!, false, 999, undefined);
+      const heightOf = (blocks: Block[]): number => probe(blocks).height;
       // Height from the band's FIRST visible row to its bottom — leading blank
       // lines don't need exclusive body space (they overlap the body's blank tail).
       const bandVisibleHeight = (blocks: Block[]): number => {
-        const band = layoutBand(blocks, cw, cx, PROBE_PAGE, 999, bandProbeCache!, false);
+        const band = probe(blocks);
         for (const pb of band.placed) {
           const visible =
             !!pb.table ||
@@ -1183,7 +1197,7 @@ function layoutDocument(
     const ref = p.style.list;
     if (!ref) return null;
     const def: ListDefinition | undefined = lists[ref.listId];
-    if (!def) return null;
+    if (!def?.levels) return null;
     return def.levels[Math.min(ref.level, def.levels.length - 1)] ?? null;
   };
   // Indents are mirrored for RTL paragraphs: the "start" indent (left + list) moves
@@ -1203,15 +1217,10 @@ function layoutDocument(
   // columns, the numbering pass can't know which column the paragraph lands in.
   const markers = new Map<string, { text: string; style: CharStyle; hangingPx: number }>();
   const numberParagraph = (p: Paragraph): void => {
-    const ref = p.style.list;
-    const lvl = listLevelOf(p);
-    if (!ref || !lvl) return;
-    const def = lists[ref.listId]!;
-    const stack = counters.get(ref.listId) ?? [];
-    stack[ref.level] = (stack[ref.level] ?? lvl.start - 1) + 1;
-    stack.length = ref.level + 1; // incrementing a level resets all deeper ones
-    counters.set(ref.listId, stack);
-    const text = markerText(def, ref.level, stack);
+    const item = countListItem(counters, lists, p.style.list);
+    if (!item) return;
+    const lvl = item.own;
+    const text = markerText(item.def, item.level, item.numbers);
     if (text.length === 0) return;
     const baseStyle = p.runs[0]?.style;
     if (!baseStyle) return;
@@ -1707,18 +1716,29 @@ function layoutDocument(
     }
   };
 
-  /** The rest of a paragraph, from line `i` on, broken for a column of another width. */
+  let cut = false; // the lines from `linesFrom` are not all there are
+
+  /** The rest of a paragraph, from line `i` on, broken for a column of another width: as
+   *  many lines as fill this column at least, for the next one may have yet another. */
   const linesFrom = (block: Paragraph, lines: LineBox[], i: number): LineBox[] => {
+    cut = false;
     const line = lines[i]!;
     const at = line.fragments.length > 0 ? Math.min(...line.fragments.map((f) => f.startOffset)) : (line.emptyOffset ?? 0);
     if (at === 0) return getLines(block, textWidthOf(block));
-    const rest: Paragraph = {
-      ...block,
-      id: `${block.id}@${at}`,
-      runs: sliceRuns(block.runs, at, Infinity),
-      style: { ...block.style, indentFirstLinePx: 0 },
-    };
-    return getLines(rest, textWidthOf(block)).map((l) => ({
+    const style = { ...block.style, indentFirstLinePx: 0 };
+    const column = Math.max(fullHeight, contentBottom - contentTop);
+    let rest: LineBox[] = [];
+    for (let size = 4000; ; size *= 4) {
+      const runs = sliceRuns(block.runs, at, at + size);
+      rest = getLines({ ...block, id: `${block.id}@${at}+${size}`, runs, style }, textWidthOf(block));
+      cut = runs.reduce((n, r) => n + r.text.length, 0) >= size;
+      if (!cut) break;
+      // The last lines would be others if the text went on, and two more than fit have to
+      // be left for the rules about single lines.
+      rest = rest.slice(0, -2);
+      if (totalHeight(rest.slice(0, -2)) >= column) break;
+    }
+    return rest.map((l) => ({
       ...l,
       ...(l.emptyOffset !== undefined ? { emptyOffset: l.emptyOffset + at } : {}),
       fragments: l.fragments.map((f) => ({ ...f, blockId: block.id, startOffset: f.startOffset + at, endOffset: f.endOffset + at })),
@@ -1729,6 +1749,7 @@ function layoutDocument(
     // No closures here or in placeEntry: they would slow down every paragraph.
     let before = 0;
     let width = colWidth; // `lines` are broken for this width
+    cut = false;
     let i = 0;
     // keep-lines-together: a paragraph that would split moves WHOLE to the
     // next column/page — unless it can't fit on an empty one (then it splits
@@ -1775,7 +1796,7 @@ function layoutDocument(
       }
       if (i >= lines.length) return;
       newPage();
-      if (unequal && colWidth !== width) {
+      if (unequal && (cut || colWidth !== width)) {
         width = colWidth;
         lines = linesFrom(block, lines, i);
         before += i;
@@ -2802,11 +2823,11 @@ function layoutDocument(
       if (fid === undefined) return false;
       const def = fieldDefs[fid];
       const t = def && def.kind === "builtin" ? def.spec?.type : undefined;
-      return t === "PAGE" || t === "NUMPAGES" || (t === "PAGEREF" && doc.bookmarks?.[(def!.spec as { bookmark: string }).bookmark] !== undefined);
+      return t === "PAGE" || t === "NUMPAGES" || (t === "PAGEREF" && doc.bookmarks?.[(def!.spec as { bookmark: string }).bookmark]?.start != null);
     };
     const pageFieldText = (frag: InlineFragment, page: PageNumber): string => {
       const spec = fieldDefs[frag.style.fieldId!]!.spec!;
-      if (spec.type !== "PAGEREF") return substituteTokens(frag.text, page, pages.length);
+      if (spec.type !== "PAGEREF") return substituteTokens(fullPageToken(frag.text, spec), page, pages.length);
       const at = pageOfPlace(doc.bookmarks![spec.bookmark]!.start);
       return at ?? frag.text;
     };
@@ -2910,6 +2931,7 @@ function layoutDocument(
     const bandCache = new PrepareCache();
     const sectionPages = new Map<SectionProps, number>();
     for (const s of pageSections) sectionPages.set(s, (sectionPages.get(s) ?? 0) + 1);
+    paged?.place(pages);
     for (const pg of pages) {
       const ps = pageSections[pg.index]!;
       const cw = ps.pageWidthPx - ps.marginPx.left - ps.marginPx.right;
@@ -2919,7 +2941,7 @@ function layoutDocument(
       const header = pickBand(ps, "header", firstOfSection, even);
       if (header) {
         const raw = rawBand === "header";
-        const band = layoutBandCached(header.blocks, cw, cx, pg, pages.length, bandCache, raw, sectionPages.get(ps)!);
+        const band = layoutBandCached(paged?.on(pg, "header", header.blocks) ?? header.blocks, cw, cx, pg, pages.length, bandCache, raw, sectionPages.get(ps)!, doc.fields);
         const y0 = headerBandTop(ps, band.height);
         pg.header = band.placed.map((b) => shiftPlaced(b, y0));
         pg.headerSource = header.source;
@@ -2927,7 +2949,7 @@ function layoutDocument(
       const footer = pickBand(ps, "footer", firstOfSection, even);
       if (footer) {
         const raw = rawBand === "footer";
-        const band = layoutBandCached(footer.blocks, cw, cx, pg, pages.length, bandCache, raw, sectionPages.get(ps)!);
+        const band = layoutBandCached(paged?.on(pg, "footer", footer.blocks) ?? footer.blocks, cw, cx, pg, pages.length, bandCache, raw, sectionPages.get(ps)!, doc.fields);
         const y0 = footerBandTop(ps, band.height);
         pg.footer = band.placed.map((b) => shiftPlaced(b, y0));
         pg.footerSource = footer.source;
@@ -2949,9 +2971,9 @@ function layoutDocument(
   return {
     pages,
     ...(mergeFields.length > 0 ? { mergeFields: new Set(mergeFields) } : {}),
-    pageWidthPx: doc.section.pageWidthPx,
-    pageHeightPx: doc.section.pageHeightPx,
-    marginPx: doc.section.marginPx,
+    pageWidthPx: sections.at(-1)!.props.pageWidthPx,
+    pageHeightPx: sections.at(-1)!.props.pageHeightPx,
+    marginPx: sections.at(-1)!.props.marginPx,
   };
 }
 
@@ -2959,16 +2981,16 @@ function layoutDocument(
  *  places in the model: give the fragments of paragraphs that differ the model's offsets.
  *  What shows a worked-out text counts as one piece, as a page number does. The lines may
  *  be in a cache, so they are copied. */
-function toModelOffsets(tree: LayoutTree, ranges: References["ranges"]): void {
+function toModelOffsets(tree: LayoutTree, ranges: References["ranges"], paged?: PagedBands): void {
   const fragment = (f: InlineFragment, differ: ShownRange[]): InlineFragment => {
     const { start, end, inRange } = modelRange(differ, f.startOffset, f.endOffset);
     if (!inRange) return { ...f, startOffset: start, endOffset: end };
     const offsetMap = Array.from({ length: f.text.length + 1 }, (_, i) => (i === f.text.length ? end - start : 0));
     return { ...f, startOffset: start, endOffset: end, offsetMap };
   };
-  const visit = (blocks: PlacedBlock[] | undefined): void => {
+  const visit = (blocks: PlacedBlock[] | undefined, shown = ranges): void => {
     for (const b of blocks ?? []) {
-      const differ = ranges.get(b.blockId);
+      const differ = shown.get(b.blockId);
       if (differ) {
         b.lines = b.lines.map((line) => ({
           ...line,
@@ -2976,11 +2998,15 @@ function toModelOffsets(tree: LayoutTree, ranges: References["ranges"]): void {
           ...(line.emptyOffset !== undefined ? { emptyOffset: toModelOffset(differ, line.emptyOffset) } : {}),
         }));
       }
-      if (b.table) for (const row of b.table.rows) for (const cell of row.cells) visit(cell.blocks);
-      if (b.shape?.text) visit(b.shape.text.blocks);
+      if (b.table) for (const row of b.table.rows) for (const cell of row.cells) visit(cell.blocks, shown);
+      if (b.shape?.text) visit(b.shape.text.blocks, shown);
     }
   };
-  for (const page of tree.pages) for (const blocks of [page.blocks, page.header, page.footer]) visit(blocks);
+  for (const page of tree.pages) {
+    visit(page.blocks);
+    visit(page.header, paged?.ranges(page, "header"));
+    visit(page.footer, paged?.ranges(page, "footer"));
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -3014,13 +3040,13 @@ function blockTexts(blocks: Block[]): string[] {
   return out;
 }
 
-function substituteBlock(b: Block, page: PageNumber, pages: number, sectionPages: number): Block {
+function substituteBlock(b: Block, page: PageNumber, pages: number, sectionPages: number, fields: Document["fields"]): Block {
   const subPara = (p: Paragraph): Paragraph => {
     if (!p.runs.some((r) => r.text.includes("{"))) return p;
     return {
       ...p,
       id: `${p.id}@p${page.number}-${page.label}/${sectionPages}`, // per-page identity keeps the band prepare-cache honest
-      runs: p.runs.map((r) => ({ ...r, text: substituteTokens(r.text, page, pages, sectionPages) })),
+      runs: p.runs.map((r) => ({ ...r, text: substituteTokens(r.style.fieldId ? fullPageToken(r.text, fields?.[r.style.fieldId]?.spec) : r.text, page, pages, sectionPages) })),
     };
   };
   if (b.kind === "paragraph") return subPara(b);
@@ -3047,12 +3073,13 @@ function layoutBand(
   bandCache: PrepareCache,
   rawMode: boolean,
   sectionPages = pageCount,
+  fields?: Document["fields"],
 ): { placed: PlacedBlock[]; height: number } {
   const getBandLines = (p: Paragraph, w: number): LineBox[] => paragraphLines(p, w, bandCache);
   const placed: PlacedBlock[] = [];
   let y = 0;
   for (const original of blocks) {
-    const b = rawMode ? original : substituteBlock(original, page, pageCount, sectionPages);
+    const b = rawMode ? original : substituteBlock(original, page, pageCount, sectionPages, fields);
     if (b.kind === "paragraph") {
       y += b.style.spaceBeforePx;
       const lines = getBandLines(b, width);

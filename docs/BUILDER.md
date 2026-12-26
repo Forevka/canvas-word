@@ -147,12 +147,13 @@ DocumentBuilder.fromTemplate(docx, opts?: { keepBody, idSeed })  // async (the o
 .align(a) .spacing({ before, after, lineHeight }) .indent({ left, right, firstLine })
 .keepWithNext() .end()
 // inline fields (tagged result run + registered FieldDef):
-.field(spec) .pageField(numFmt?) .numPagesField(numFmt?) .dateField(fmt?) .timeField(fmt?)
+.field(spec) .pageField(numFmt?) .numPagesField(numFmt?) .chapterField(level?, { number?, last? }) .dateField(fmt?) .timeField(fmt?)
 .ifField(a, op, b, ifTrue, ifFalse) .customField(instr, resultText, { name? })
 .crossReference(bookmarkName, { kind: "ref" | "pageRef" | "number" | "position" }) .mergeField(name)
 // inline content controls (SDT):
 .contentControl(props, text) .richTextControl(t) .plainTextControl(t) .checkbox(checked)
 .dropDown(sel, items) .comboBox(sel, items) .dateControl(t, fmt?)
+.citation(tag | [tag | { tag, locator?, prefix?, suffix?, suppressAuthor? }, …])
 // inline notes + bookmarks:
 .footnote(text | (s => …))           // auto-numbered marker + note body
 .bookmark(name, text)                // bookmark exactly the appended run
@@ -162,6 +163,8 @@ DocumentBuilder.fromTemplate(docx, opts?: { keepBody, idSeed })  // async (the o
 .pageSetup({ pageSize, orientation, margins, columns, headerDistancePx, footerDistancePx, pageNumberStart, breakType })
 .watermark(text | { text, fontFamily?, fontSizePx?, color?, diagonal?, … } | { src, widthPx, heightPx, washout? })  // behind every page
 .tableOfContents({ maxLevel?, hyperlink?, title?, leader?, levels? })  // resolved at build()
+.sources(source | [source, …] | bibtexRisOrCslJsonText) .citationStyle("apa" | "mla" | …)
+.bibliography({ all?, heading? })  // lists what is cited, also after this call
 .listOfCaptions(label, { leader?, … })  // a list of figures; resolved at build()
 .numberHeadings("decimal" | "outline" | "chapter")  // number Heading 1–9 (call before them)
 .sectionBreak({ pageSize?, orientation?, margins?, columns?, pageNumberStart?, pageNumberFormat?, breakType?, header?, footer?, … })
@@ -224,6 +227,18 @@ headings, so headings added *after* the call are still included. Mark headings w
 `.withStyle("Heading1")` (or an outline level). The entries are live (page numbers resolve
 at layout) and round-trip to `.docx` as a real `TOC` field.
 
+### Sources & citations
+
+```ts
+b.sources(bibtexText)                       // or Source objects
+ .citationStyle("ieee")
+ .paragraph("Rivers are slow ").citation({ tag: "reed2021", locator: "12" }).text(".")
+ .end().bibliography()
+```
+
+Citations are numbered and the list is made from the whole document, whatever the order of the calls. They stay live in
+the editor and in Word. A tag without a source gives a warning (`source-missing:<tag>`).
+
 ### Captions & what refers to them
 
 ```ts
@@ -268,6 +283,17 @@ b.footer((s) => s.paragraph("").pageField())
 ```
 
 A page number given a format itself, `pageField("arabic")`, keeps it in any section.
+
+The name of the chapter in the header, on each page its own:
+
+```ts
+b.header((s) => s.paragraph("").chapterField())       // the first "Heading 1" on the page, else the last before it
+b.header((s) => s.paragraph("").chapterField(1, { number: true }).text(" ").chapterField(2, { last: true }))
+b.header((s) => s.paragraph("").field({ type: "STYLEREF", level: 0, style: "Part Title" }))  // a style of your own, by name
+```
+
+A page before the first chapter has the name of that one, as in Word. All pages of a section leave room for the
+longest name in it.
 
 ### Custom styles, list definitions & table-style presets
 

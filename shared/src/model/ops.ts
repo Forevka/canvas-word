@@ -24,6 +24,8 @@ import type {
   TableRow,
   Watermark,
 } from "./document";
+import { isForeignField } from "../fields";
+import { own } from "../citations/clean";
 import { BAND_CONTAINERS } from "./document";
 import type { MathEquation } from "./math";
 import { sdtPathEq } from "./sdt";
@@ -34,6 +36,7 @@ import {
   paragraphAt,
   replaceParagraphAt,
   styleAtRuns,
+  styleOfCharAt,
   textOfRuns,
   type ParaLocation,
 } from "./text";
@@ -158,8 +161,14 @@ export type Op =
   | { type: "setEndnote"; noteId: string; paras: Paragraph[] | null }
   | { type: "setSdtProps"; id: string; props: SdtProps | null }
   | { type: "setField"; id: string; def: FieldDef | null }
-  /** With `tocId`, of that list in `Document.tocs` instead of the table of contents. */
-  | { type: "setTocInstruction"; instruction: string | null; tocId?: string }
+  /** `lost`: it is sent along for those who don't have it (definitionOps). Where there is one
+   *  under this tag, that one stays. */
+  | { type: "setSource"; tag: string; source: import("../citations/types").Source | null; lost?: true }
+  | { type: "setCitationSettings"; settings: import("../citations/types").CitationSettings | null }
+  | { type: "setTocInstruction"; instruction: string | null }
+  /** Of a further list, such as one of figures (`Document.tocs`). An operation of its own:
+   *  a version that doesn't know it has to leave it, not take it for the table of contents. */
+  | { type: "setTocList"; tocId: string; instruction: string | null }
   | { type: "setWordGoal"; words: number | null }
   | { type: "setBookmark"; name: string; range: BookmarkRange | null }
   | { type: "setDocument"; doc: Document };
@@ -331,6 +340,50 @@ export function sliceRuns(runs: Run[], start: number, end: number): Run[] {
 
 function fallbackStyle(runs: Run[], offset: number): CharStyle {
   return styleAtRuns(runs, offset) ?? { ...DEFAULT_CHAR_STYLE };
+}
+
+/** Text of these is written anew by the program the field belongs to, or by us. */
+const isCited = (doc: Document, id: string | undefined): boolean =>
+  id !== undefined && (doc.fields?.[id]?.spec?.type === "CITATION" || isForeignField(doc.fields?.[id]));
+
+/** The style for text typed at the edge of a citation, which must not become part of it. */
+function besideCitation(doc: Document, runs: Run[], offset: number, given: CharStyle | undefined): CharStyle | undefined {
+  const style = given ?? styleAtRuns(runs, offset);
+  const id = style?.fieldId;
+  if (!style || !isCited(doc, id)) return given;
+  if (offset > 0 && styleOfCharAt(runs, offset - 1)?.fieldId === id && styleOfCharAt(runs, offset)?.fieldId === id) return given;
+  const { fieldId: _, ...beside } = style;
+  return beside;
+}
+
+/** A restyle doesn't make text part of a citation: an editor that doesn't know `besideCitation`
+ *  writes back what was typed beside one as if it were. */
+function restyled(doc: Document, was: Run[], now: Run[]): Run[] {
+  const cited = (r: Run): string | undefined => (isCited(doc, r.style.fieldId) ? r.style.fieldId : undefined);
+  if (!now.some(cited) || textOfRuns(was) !== textOfRuns(now)) return now;
+  const before = new Set(was.map(cited));
+  const out: Run[] = [];
+  let changed = false;
+  let [at, i, start] = [0, 0, 0]; // where was[i] starts
+  for (const r of now) {
+    const end = at + r.text.length;
+    const id = cited(r);
+    if (id === undefined || !before.has(id)) {
+      out.push(r);
+      at = end;
+      continue;
+    }
+    while (at < end) {
+      while (start + was[i]!.text.length <= at) start += was[i++]!.text.length;
+      const to = Math.min(end, start + was[i]!.text.length);
+      const { fieldId: _, ...beside } = r.style;
+      const outside = cited(was[i]!) !== id;
+      changed ||= outside;
+      out.push({ text: r.text.slice(r.text.length - (end - at), r.text.length - (end - to)), style: outside ? beside : r.style });
+      at = to;
+    }
+  }
+  return changed ? normalizeRuns(out, out[0]!.style) : now;
 }
 
 export function insertTextInRuns(runs: Run[], offset: number, text: string, style?: CharStyle): Run[] {
@@ -626,7 +679,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
   switch (op.type) {
     case "insertText": {
       const { loc, block } = mustLocate(doc, op.at.blockId);
-      const runs = insertTextInRuns(block.runs, op.at.offset, op.text, op.style);
+      const runs = insertTextInRuns(block.runs, op.at.offset, op.text, besideCitation(doc, block.runs, op.at.offset, op.style));
       const len = op.text.length;
       return {
         doc: replaceParagraphAt(doc, loc, bump(block, runs)),
@@ -674,7 +727,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       const { loc, block } = mustLocate(doc, op.blockId);
       if (op.range) {
         const { start, end } = op.range;
-        const runs = insertRunsInRuns(deleteInRuns(block.runs, start, end), start, op.runs);
+        const runs = insertRunsInRuns(deleteInRuns(block.runs, start, end), start, restyled(doc, sliceRuns(block.runs, start, end), op.runs));
         return {
           doc: replaceParagraphAt(doc, loc, bump(block, runs)),
           inverse: {
@@ -688,7 +741,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
         };
       }
       return {
-        doc: replaceParagraphAt(doc, loc, bump(block, op.runs)),
+        doc: replaceParagraphAt(doc, loc, bump(block, restyled(doc, block.runs, op.runs))),
         inverse: { type: "setRuns", blockId: block.id, runs: block.runs },
         mapPosition: identity, // callers use setRuns for length-preserving restyles
         dirtyBlockIds: [block.id],
@@ -1490,18 +1543,33 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       };
     }
 
+    case "setSource": {
+      const old = own(doc.sources, op.tag) ?? null;
+      if (op.lost && old) return { doc, inverse: op, mapPosition: identity, dirtyBlockIds: [] };
+      const sources = op.source ? { ...doc.sources, [op.tag]: op.source } : { ...doc.sources };
+      if (!op.source) delete sources[op.tag];
+      const { sources: _, ...rest } = doc;
+      return {
+        doc: Object.keys(sources).length > 0 ? { ...rest, sources } : rest,
+        inverse: { type: "setSource", tag: op.tag, source: old },
+        mapPosition: identity,
+        dirtyBlockIds: [], // what citations show follows at layout
+      };
+    }
+
+    case "setCitationSettings": {
+      const next = { ...doc };
+      if (op.settings) next.citationSettings = op.settings;
+      else delete next.citationSettings;
+      return {
+        doc: next,
+        inverse: { type: "setCitationSettings", settings: doc.citationSettings ?? null },
+        mapPosition: identity,
+        dirtyBlockIds: [],
+      };
+    }
+
     case "setTocInstruction": {
-      if (op.tocId !== undefined) {
-        const { [op.tocId]: old, ...others } = doc.tocs ?? {};
-        const { tocs: _, ...rest } = doc;
-        const tocs = op.instruction !== null ? { ...others, [op.tocId]: { instruction: op.instruction } } : others;
-        return {
-          doc: Object.keys(tocs).length > 0 ? { ...rest, tocs } : rest,
-          inverse: { ...op, instruction: old?.instruction ?? null },
-          mapPosition: identity,
-          dirtyBlockIds: [],
-        };
-      }
       const old = doc.tocInstruction ?? null;
       const next = { ...doc };
       if (op.instruction !== null) next.tocInstruction = op.instruction;
@@ -1511,6 +1579,18 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
         inverse: { type: "setTocInstruction", instruction: old },
         mapPosition: identity,
         dirtyBlockIds: [], // entries are regenerated via insert/removeBlock ops in the same tx
+      };
+    }
+
+    case "setTocList": {
+      const { [op.tocId]: old, ...others } = doc.tocs ?? {};
+      const { tocs: _, ...rest } = doc;
+      const tocs = op.instruction !== null ? { ...others, [op.tocId]: { instruction: op.instruction } } : others;
+      return {
+        doc: Object.keys(tocs).length > 0 ? { ...rest, tocs } : rest,
+        inverse: { ...op, instruction: old?.instruction ?? null },
+        mapPosition: identity,
+        dirtyBlockIds: [],
       };
     }
 

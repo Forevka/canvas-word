@@ -168,6 +168,54 @@ describe.each(kinds)("the API for hosts with %s", (_name, enabled, make) => {
     expect((await call("POST", `/docs/${docId}/copy`, { version: 3 })).status).toBe(404);
   });
 
+  it.runIf(enabled)("takes nothing else from the request for a copy", async () => {
+    const { store, call } = await setup();
+    const { docId } = await store.createDocument(serializeDocument(document([para("p", "Hello")])), { title: "T" });
+    const ceo = { id: "ceo", firstName: "The", lastName: "CEO" };
+    const forged = talk("t", anchor("p", 0, 5));
+    const res = await call("POST", `/docs/${docId}/copy`, {
+      review: review({ threads: [{ ...forged, comments: [{ ...forged.comments[0]!, author: ceo }] }] }),
+      fontsConfig: { nonsense: true }, media: ["f".repeat(64)], user: { id: "bob", firstName: "Bob", lastName: "", role: "admin" },
+    });
+    expect(res.status).toBe(201);
+    const copy = res.body.docId as unknown as string;
+    expect((await call("GET", `/docs/${copy}/review`)).body.layer).toMatchObject({ threads: [], suggestions: [] });
+    expect(await store.getFontsConfig(copy)).toBeNull();
+    expect(await store.documentHasMedia(copy, "f".repeat(64))).toBe(false);
+    expect((await store.getBrief(copy))!.createdBy).toBe("bob");
+  });
+
+  it.runIf(enabled)("stores titles and names without control characters", async () => {
+    const { store, call } = await setup();
+    const title = " a\u0000b\n\u0085c\u007f ";
+    const made = await call("POST", "/docs", { title });
+    expect(made.status).toBe(201);
+    const docId = made.body.docId as unknown as string;
+    expect(await store.getDocumentTitle(docId)).toBe("a b c");
+    const copy = await call("POST", `/docs/${docId}/copy`, { title });
+    expect(await store.getDocumentTitle(copy.body.docId as unknown as string)).toBe("a b c");
+    expect(await call("POST", `/docs/${docId}/versions`, { name: title })).toMatchObject({ status: 201, body: { name: "a b c" } });
+    expect((await call("POST", `/docs/${docId}/versions`, { name: "\u0000" })).status).toBe(400);
+    // Nothing but such characters is no title.
+    expect(await store.getDocumentTitle((await call("POST", "/docs", { title: "\u0000" })).body.docId as unknown as string)).toBeNull();
+    expect(await store.getDocumentTitle((await call("POST", `/docs/${docId}/copy`, { title: "\u0000" })).body.docId as unknown as string)).toBe("a b c");
+  });
+
+  it.runIf(enabled)("gives a cursor for one document, not for the next one with its id", async () => {
+    const { store, call, token } = await setup({ restrict: (p) => (p.user ? { ...p, history: false } : p) });
+    const make = (text: string) => store.createDocument(serializeDocument(document([para("p", text)])), { docId });
+    const docId = randomUUID();
+    await make("First");
+    const reader = token(docId, "read");
+    const { cursor } = (await call("GET", `/docs/${docId}/document`, undefined, reader)).body;
+    const catchUp = async (): Promise<number> => (await call("GET", `/docs/${docId}/changes?since=0&cursor=${encodeURIComponent(cursor as unknown as string)}`, undefined, reader)).status;
+    expect(await catchUp()).toBe(200);
+    await store.deleteDocument(docId);
+    expect(await catchUp()).toBe(404);
+    await make("Second");
+    expect(await catchUp()).toBe(403);
+  });
+
   it.runIf(enabled)("lets only those copy who may read the one and create the other", async () => {
     const { root, ns, store, call, token } = await setup();
     const { docId } = await store.createDocument(serializeDocument(document([para("p", "x")])));
@@ -195,6 +243,17 @@ describe.each(kinds)("the API for hosts with %s", (_name, enabled, make) => {
     const ask = async (credential: string): Promise<number> =>
       (await own.app.inject({ method: "POST", url: `/docs/${docId}/copy`, headers: { authorization: `Bearer ${credential}` }, payload: { docId: randomUUID() } })).statusCode;
     expect([await ask("may"), await ask("may not")]).toEqual([201, 403]);
+  });
+
+  it.runIf(enabled)("doesn't say who edited last where the history is withheld", async () => {
+    const { store, call } = await setup({ restrict: (p) => ({ ...p, history: false }) });
+    const { docId } = await store.createDocument(serializeDocument(document([para("p", "x")])), { title: "One" });
+    await store.appendChange(docId, change("c1", 0, [{ type: "insertText", at: { blockId: "p", offset: 0 }, text: "y" }]));
+    const { body } = await call("GET", `/docs/${docId}/info`);
+    expect(body).toMatchObject({ title: "One", version: 1, connections: 0 });
+    expect(body).not.toHaveProperty("lastChange");
+    expect(body).not.toHaveProperty("namedVersions");
+    expect((await call("POST", "/docs/info", { ids: [docId] })).body.documents).toEqual([body]);
   });
 
   it.runIf(enabled)("says how big documents are and who was there last, to backends only", async () => {

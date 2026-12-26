@@ -1,6 +1,8 @@
 // The words of a paragraph, and which of them are the same in two versions of it.
 
 import type { CharStyle, FieldDef, Paragraph, Run } from "../model/document";
+import { itemsOf } from "../citations/clean";
+import { buildInstruction } from "../fieldEval";
 import { isDerivedField } from "../references";
 import { common, numbered } from "./sequence";
 
@@ -55,6 +57,9 @@ function atomKey(style: CharStyle, text: string, keys: TokenKeys): string {
   if (style.endnoteRef !== undefined) return keys.note("endnote", style.endnoteRef);
   if (style.fieldId !== undefined) {
     const def = keys.field(style.fieldId);
+    // A file says more of a citation than what it cites: its language, and that no title takes the author's place.
+    const spec = def?.spec;
+    if (spec?.type === "CITATION") return `field${buildInstruction({ type: spec.type, items: itemsOf(spec).map((it) => (it.suppressAuthor ? { ...it, suppressTitle: false } : it)) })}`;
     const code = def?.instruction.trim().replace(/\s+/g, " ") ?? "";
     return isComputed(def) ? `field ${code}` : `field ${code} ${text}`;
   }
@@ -102,18 +107,28 @@ const lengthOf = (tokens: Token[]): number => tokens.reduce((n, t) => n + (t.tex
 /** "The seller shall" → "A buyer may" has two spaces in common. Say it as one change: what is
  *  the same between two changes goes with them if it is no longer than either. */
 function readable(hunks: Hunk[]): Hunk[] {
-  const out = hunks.slice();
-  for (let k = 1; k < out.length - 1; k++) {
-    const [left, mid, right] = [out[k - 1]!, out[k]!, out[k + 1]!];
-    if (!mid.same || left.same || right.same || mid.a.some((t) => t.mark)) continue;
-    const size = (h: Hunk): number => Math.max(lengthOf(h.a), lengthOf(h.b));
-    const spare = lengthOf(mid.a);
-    // Next to a plain addition or removal even a space matters: "a b" → "a new b".
-    const bothSides = (left.a.length + right.a.length > 0) && (left.b.length + right.b.length > 0);
-    if (!bothSides || spare > size(left) || spare > size(right)) continue;
-    if (spare > 0 && !(left.a.length && left.b.length && right.a.length && right.b.length)) continue;
-    out.splice(k - 1, 3, { same: false, a: [...left.a, ...mid.a, ...right.a], b: [...left.b, ...mid.b, ...right.b] });
-    k = Math.max(0, k - 2);
+  const out = hunks.slice(0, 1);
+  let lengths = hunks[0] ? [lengthOf(hunks[0].a), lengthOf(hunks[0].b)] as const : [0, 0] as const; // of the last one in `out`
+  for (let k = 1; k < hunks.length; k++) {
+    const [left, mid, right] = [out.at(-1)!, hunks[k]!, hunks[k + 1]];
+    if (right && mid.same && !left.same && !right.same && !mid.a.some((t) => t.mark)) {
+      const after = [lengthOf(right.a), lengthOf(right.b)] as const;
+      const [spare, other] = [lengthOf(mid.a), lengthOf(mid.b)];
+      // Next to a plain addition or removal even a space matters: "a b" → "a new b".
+      const bothSides = (left.a.length + right.a.length > 0) && (left.b.length + right.b.length > 0);
+      const full = left.a.length > 0 && left.b.length > 0 && right.a.length > 0 && right.b.length > 0;
+      if (bothSides && spare <= Math.max(...lengths) && spare <= Math.max(...after) && (spare === 0 || full)) {
+        for (const h of [mid, right]) {
+          for (const t of h.a) left.a.push(t);
+          for (const t of h.b) left.b.push(t);
+        }
+        lengths = [lengths[0] + spare + after[0], lengths[1] + other + after[1]];
+        k++;
+        continue;
+      }
+    }
+    out.push(mid);
+    lengths = [lengthOf(mid.a), lengthOf(mid.b)];
   }
   // A new word comes with the space after it, not with the one before.
   for (let k = 0; k < out.length - 1; k++) {

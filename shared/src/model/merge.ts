@@ -40,6 +40,11 @@ import type { DocPosition } from "./position";
 import type { NamedStyle, Stylesheet } from "./stylesheet";
 import type { TableStyle } from "./tableStyles";
 import { normSdtPath } from "./sdt";
+import { itemsOf, sourcesOf } from "../citations/clean";
+import { Works } from "../citations/sources";
+import { makeTag } from "../citations/tags";
+import type { Source } from "../citations/types";
+import { buildInstruction } from "../fieldEval";
 import { freshId } from "../ids";
 import { freshReferenceName, isHiddenBookmark } from "../captions";
 
@@ -116,6 +121,7 @@ interface Ctx {
   fields: ReadonlyMap<string, string>;
   footnotes: ReadonlyMap<string, string>;
   endnotes: ReadonlyMap<string, string>;
+  sources: ReadonlyMap<string, string>;
   tocs: ReadonlyMap<string, string>;
   bookmarks: ReadonlyMap<string, string>;
 }
@@ -257,7 +263,27 @@ function cloneField(def: FieldDef, newId: string, ctx: Ctx): FieldDef {
       out.spec = { ...out.spec, bookmark };
     }
   }
+  if (out.spec?.type === "CITATION" && itemsOf(out.spec).some((it) => ctx.sources.has(it.tag))) {
+    out.spec = { ...out.spec, items: itemsOf(out.spec).map((it) => ({ ...it, tag: remap(ctx.sources, it.tag) })) };
+    out.instruction = buildInstruction(out.spec);
+  }
   return out;
+}
+
+/** Sources of both, one for each work: the source's tag is kept unless the destination has
+ *  another work under it. */
+function mergeSourceLists(dest: Document, source: Document, map: Map<string, string>): NonNullable<Document["sources"]> {
+  const [out, works] = [new Map(sourcesOf(dest)), new Works<Source>()];
+  for (const s of out.values()) works.add(s, s);
+  for (const s of sourcesOf(source).values()) {
+    const same = works.take(s);
+    const tag = same?.tag ?? makeTag(s, out, s.tag);
+    if (tag !== s.tag) map.set(s.tag, tag);
+    const { withCitation: only, ...known } = out.get(tag) ?? s;
+    if (!same) out.set(tag, { ...s, tag });
+    else if (only && !s.withCitation) out.set(tag, known);
+  }
+  return Object.fromEntries(out);
 }
 
 function cloneSection(section: SectionProps, ctx: Ctx): SectionProps {
@@ -416,6 +442,9 @@ export interface Reconciled {
   footnotes: NonNullable<Document["footnotes"]>;
   endnotes: NonNullable<Document["endnotes"]>;
   bookmarks: NonNullable<Document["bookmarks"]>;
+  /** What citations refer to, and the source's way to cite where the destination has none. */
+  sources: NonNullable<Document["sources"]>;
+  citationSettings: Document["citationSettings"];
   tocs: NonNullable<Document["tocs"]>;
   /** The source's body blocks, cloned through the new id maps (ready to place). */
   sourceBlocks: Block[];
@@ -474,12 +503,16 @@ export function reconcileSource(dest: Document, source: Document, opts: MergeOpt
   const mergedEndnotes: Record<string, Paragraph[]> = { ...(dest.endnotes ?? {}) };
   mergeKeyed(dest.endnotes, source.endnotes, endnoteIdMap);
 
+  const sourceTagMap = new Map<string, string>();
+  const mergedSources = mergeSourceLists(dest, source, sourceTagMap);
+
   const tocIdMap = new Map<string, string>();
   const mergedTocs = mergeKeyed(dest.tocs, source.tocs, tocIdMap);
   for (const [oldId, newId] of tocIdMap) mergedTocs[newId] = source.tocs![oldId]!;
 
   const bookmarkNameMap = new Map<string, string>();
   const ctx: Ctx = {
+    sources: sourceTagMap,
     tocs: tocIdMap, bookmarks: bookmarkNameMap,
     blocks: blockIdMap, styles: styleIdMap, lists: listIdMap, tableStyles: tableStyleIdMap,
     sdts: sdtIdMap, fields: fieldIdMap, footnotes: footnoteIdMap, endnotes: endnoteIdMap,
@@ -522,6 +555,8 @@ export function reconcileSource(dest: Document, source: Document, opts: MergeOpt
     footnotes: mergedFootnotes,
     endnotes: mergedEndnotes,
     bookmarks: mergedBookmarks,
+    sources: mergedSources,
+    citationSettings: dest.citationSettings ?? source.citationSettings,
     tocs: mergedTocs,
     sourceBlocks: source.blocks.map((b) => cloneBlock(b, ctx)),
     sourceSection: cloneSection(source.section, ctx),
@@ -550,6 +585,8 @@ export function foldRegistries(dest: Document, r: Reconciled, section: SectionPr
   if (Object.keys(r.footnotes).length) doc.footnotes = r.footnotes;
   if (Object.keys(r.endnotes).length) doc.endnotes = r.endnotes;
   if (Object.keys(r.sdts).length) doc.sdts = r.sdts;
+  if (Object.keys(r.sources).length) doc.sources = r.sources;
+  if (r.citationSettings) doc.citationSettings = r.citationSettings;
   if (Object.keys(r.bookmarks).length) doc.bookmarks = r.bookmarks;
   if (Object.keys(r.tocs).length) doc.tocs = r.tocs;
   if (Object.keys(r.fields).length) doc.fields = r.fields;

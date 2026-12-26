@@ -460,6 +460,32 @@ describe.runIf(process.env.REDIS_URL)("two servers", () => {
 });
 
 describe("being offline", () => {
+  it("what is typed stays where two people joined the same paragraphs in opposite directions", async () => {
+    const s = new Session(new MemoryChangeStore());
+    const doc = { ...startDoc(), blocks: [para("p0", "Zero. "), para("p", "One. "), para("q", "Two. ")], bookmarks: {} } as Document;
+    s.docId = (await s.store.createDocument(serializeDocument(doc))).docId;
+    await s.start();
+    const [anna, ben] = [await s.join(), await s.join()];
+    await s.settle();
+    const stored = (n: number): Promise<void> => expect.poll(() => s.store.getHead(s.docId)).toBe(n);
+    // What Anna sends arrives, but she gets no answer.
+    const ws = (anna.sync as unknown as { ws: FlakySocket }).ws;
+    ws.onmessage = () => {};
+    ben.edit({ type: "mergeParagraphs", firstBlockId: "p0" });
+    await stored(1);
+    anna.edit({ type: "insertBlock", index: 2, block: para("x", "New. ") }); // before "Two."
+    await stored(2);
+    await expect.poll(() => ben.doc.blocks.map((b) => b.id)).toEqual(["p0", "q", "x"]); // after it for Ben
+    ben.edit({ type: "mergeParagraphs", firstBlockId: "q" });
+    await stored(3);
+    anna.edit({ type: "mergeParagraphs", firstBlockId: "x" });
+    anna.edit(...[..."typed "].map((text, i): Op => ({ type: "insertText", at: { blockId: "x", offset: "New. ".length + i }, text })));
+    ws.kill();
+    await s.settle();
+    const text = allText(await expectSame(s));
+    for (const word of ["New. ", "Two. ", "typed "]) expect(text.split(word), word).toHaveLength(2);
+  });
+
   it("keeps edits and comments, says so, and delivers them later", async () => {
     const s = new Session(new MemoryChangeStore());
     await s.start();
@@ -468,12 +494,28 @@ describe("being offline", () => {
     dropRate = 1; // nothing gets through
     a.edit({ type: "insertText", at: { blockId: "a", offset: 0 }, text: "offline " });
     a.comment({ type: "addThread", t: { id: "t1", status: "open", anchor: { start: { blockId: "a", offset: 0 }, end: { blockId: "a", offset: 7 } }, comments: [] } });
-    await sleep(30);
-    expect(a.sync.status()).toMatchObject({ state: "reconnecting", pending: 2 });
+    await expect.poll(() => a.sync.status()).toMatchObject({ state: "reconnecting", pending: 2 });
     dropRate = 0;
     await s.settle();
     expect(allText(b.doc)).toContain("offline The first");
     expect(b.review.threads).toHaveLength(1);
+    expect(a.sync.status()).toEqual({ state: "online", pending: 0 });
+  }, 20_000);
+
+  it("a reply to a comment that was deleted meanwhile comes back to its author", async () => {
+    const s = new Session(new MemoryChangeStore());
+    await s.start();
+    const [a, b] = [await s.join(), await s.join()];
+    await s.settle();
+    a.comment({ type: "addThread", t: { id: "t1", status: "open", anchor: { start: { blockId: "a", offset: 0 }, end: { blockId: "a", offset: 3 } }, comments: [] } });
+    await s.settle();
+    (a.sync as unknown as { ws: FlakySocket }).ws.kill();
+    b.comment({ type: "removeThread", id: "t1" });
+    await expect.poll(async () => (await s.store.getReviewOps(s.docId)).length).toBe(2);
+    a.comment({ type: "addComment", threadId: "t1", c: { id: "c1", author: { id: "ann", firstName: "Ann", lastName: "" }, body: [{ text: "Wait", style: S }], createdAt: 1 } });
+    await s.settle();
+    expect(a.refused).toEqual(["409 This comment was deleted."]);
+    expect([a.review.threads, b.review.threads]).toEqual([[], []]);
     expect(a.sync.status()).toEqual({ state: "online", pending: 0 });
   }, 20_000);
 
@@ -503,7 +545,7 @@ describe("long histories", () => {
       });
       await store.appendReviewOp(docId, { id: "r", dependsOnSeq: 0, op: { type: "addThread", t: { id: "t", status: "open", anchor: { start: { blockId: "a", offset: 4 }, end: { blockId: "a", offset: 9 } }, comments: [] } } });
       for (let i = 0; i < total; i++) await app.inject({ method: "POST", url: `/docs/${docId}/changes`, payload: insert(i) });
-      await sleep(20);
+      await expect.poll(async () => (await store.getReviewSnapshot(docId))?.version).toBe(CHECKPOINT_EVERY * 3);
       let read = 0;
       const counted = store.getChanges.bind(store);
       store.getChanges = async (...args) => {
@@ -534,8 +576,7 @@ describe("long histories", () => {
       await add(0, { type: "insertText", at: { blockId: "b", offset: 0 }, text: "zz " });
       await add(1, { type: "removeBlock", blockId: "a" });
       for (let i = 2; i < CHECKPOINT_EVERY; i++) await add(i, { type: "insertText", at: { blockId: "b", offset: 0 }, text: "x" });
-      await sleep(20);
-      expect(await store.getReviewSnapshot(docId)).toMatchObject({ version: CHECKPOINT_EVERY });
+      await expect.poll(() => store.getReviewSnapshot(docId)).toMatchObject({ version: CHECKPOINT_EVERY });
       const at = (blockId: string, from: number, to: number) => ({ start: { blockId, offset: from }, end: { blockId, offset: to } });
       await store.appendReviewOp(docId, { id: "1", dependsOnSeq: 0, op: { type: "addThread", t: { id: "t", status: "open", anchor: at("b", 2, 8), comments: [] } } });
       await store.appendReviewOp(docId, { id: "2", dependsOnSeq: 0, op: { type: "addThread", t: { id: "gone", status: "open", anchor: at("a", 0, 3), comments: [] } } });

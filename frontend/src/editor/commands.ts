@@ -3,7 +3,7 @@
 
 import type { Block, CellBorder, CellBorders, CharStyle, EquationBlock, FieldDef, FieldSpec, GridSlot, ImageBlock, MathEquation, ParaStyle, Paragraph, Run, RowProps, SdtProps, SectionBreakType, SdtType, ShapeBlock, ShapeGroupChild, ShapePreset, ShapeTextBody, TableBlock, TableCell, TableGrid, TableRow, TableStyle, TocOptions, TocSwitches, Watermark } from "@cw/shared";
 import { bakeTableStyleRows, DEFAULT_TBL_LOOK, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "@cw/shared";
-import { buildTocParagraphs, keepTocBreaks, buildTocInstruction, buildInstruction, evaluateField, applyOps, isDerivedField, isMergeField, resolveReferences } from "@cw/shared";
+import { buildTocParagraphs, keepTocBreaks, buildTocInstruction, buildInstruction, evaluateField, applyOps, isDerivedField, isForeignField, isMergeField, resolveReferences } from "@cw/shared";
 import type { BookmarkRange, DocPosition, DocSelection, GridRect } from "@cw/shared";
 import { isCollapsed, BAND_CONTAINERS } from "@cw/shared";
 import type { ImagePropsPatch, Op, SectionGeometry, ShapePropsPatch, TablePropsPatch } from "@cw/shared";
@@ -82,7 +82,7 @@ export function renameBookmarkCmd(oldName: string, newName: string): Command {
 }
 
 /** Order a selection by document position (model order, no layout needed). */
-function orderedRange(state: EditorState, sel: DocSelection): [DocPosition, DocPosition] {
+export function orderedRange(state: EditorState, sel: DocSelection): [DocPosition, DocPosition] {
   const ai = blockIndexOf(state.doc, sel.anchor.blockId);
   const fi = blockIndexOf(state.doc, sel.focus.blockId);
   if (ai < fi || (ai === fi && sel.anchor.offset <= sel.focus.offset)) {
@@ -91,9 +91,9 @@ function orderedRange(state: EditorState, sel: DocSelection): [DocPosition, DocP
   return [sel.focus, sel.anchor];
 }
 
-/** Is the text of this field worked out (references.ts) or different in each letter (a merge
- *  field)? Then it is one piece for typing: what is typed into it would be lost. */
-const isOnePiece = (def: FieldDef | undefined): boolean => isDerivedField(def?.spec) || isMergeField(def);
+/** Is the text of this field worked out (references.ts), different in each letter (a merge
+ *  field) or written by another program (Zotero)? Then it is one piece for typing: what is typed into it would be lost. */
+const isOnePiece = (def: FieldDef | undefined): boolean => isDerivedField(def?.spec) || isMergeField(def) || (def?.kind === "builtin" && isForeignField(def));
 
 /** The field of that kind a place is inside of. */
 function wholeFieldAround(doc: EditorState["doc"], at: DocPosition): { start: number; end: number } | null {
@@ -209,7 +209,6 @@ export function insertFragment(fragment: DocFragment): Command {
     const ops = base.ops;
     const at = base.at;
     const first = fragment.blocks[0]!;
-
     if (fragment.inline) {
       const len = textOfRuns(first.runs).length;
       if (len === 0) return null;
@@ -425,12 +424,12 @@ export function deleteForward(): Command {
   };
 }
 
-/** Enter at the end of a heading or title goes on with plain text. */
+/** Enter at the end of a heading, title or caption goes on with plain text, also where headings are numbered. */
 function textAfterHeading(state: EditorState, block: Paragraph, offset: number): { para: ParaStyle; char: CharStyle } | null {
   const sheet = sheetOf(state);
   const style = block.style.namedStyle ? styleById(sheet, block.style.namedStyle) : undefined;
   const length = textOfRuns(block.runs).length;
-  if (!style || length === 0 || offset < length || !/^(heading ?\d|title|subtitle)$/i.test(style.name) || block.style.list) return null;
+  if (!style || length === 0 || offset < length || !/^(heading ?\d|title|subtitle|caption)$/i.test(style.name)) return null;
   const { char, para } = resolveStyle(sheet, sheet.defaultStyleId);
   return { para: { ...DEFAULT_PARA_STYLE, ...para, namedStyle: sheet.defaultStyleId }, char: { ...DEFAULT_CHAR_STYLE, ...char } };
 }
@@ -901,21 +900,45 @@ export function fieldAtBlock(
   return null;
 }
 
-/** Replace a custom field's result region with `blocks` (re-stamped with the
- *  fieldId, fresh ids so they never collide with the originals). The field's
- *  Document.fields entry is untouched, so the instruction round-trips. */
+/** Replace a custom field's result with `blocks` (re-stamped with the fieldId, fresh ids so
+ *  they never collide with the originals). Text before and after the field in its first and
+ *  last paragraph stays. The instruction is untouched, so it round-trips. */
 export function replaceFieldResultCmd(fieldId: string, blocks: Block[]): Command {
   return (state) => {
+    const only = blocks[0];
+    if (!only) return null;
     const all = state.doc.blocks;
-    const lo = all.findIndex((b) => b.fieldId === fieldId);
+    const def = state.doc.fields?.[fieldId];
+    const ranges = findFieldRanges(state.doc, fieldId);
+    const tag = (runs: Run[]): Run[] => runs.map((r) => ({ ...r, style: { ...r.style, fieldId } }));
+    if (def?.kind === "builtin") {
+      const at = ranges[0];
+      if (!at) return null;
+      if (blocks.length === 1 && only.kind === "paragraph") {
+        const { blockId, start, end } = at;
+        const ops: Op[] = [{ type: "deleteRange", blockId, start, end }, { type: "insertRuns", at: { blockId, offset: start }, runs: tag(only.runs) }];
+        return tr(ops, caret(blockId, start + runsTextLen(only.runs)), "command");
+      }
+      if (ranges.length > 1) return null;
+    }
+    const holds = (b: Block | undefined): boolean => !!b && (b.fieldId === fieldId || ranges.some((r) => r.blockId === b.id));
+    const lo = all.findIndex(holds);
     if (lo < 0) return null;
     let hi = lo;
-    while (hi + 1 < all.length && all[hi + 1]!.fieldId === fieldId) hi++;
-    const fresh: Block[] = blocks.map((b) => ({ ...b, id: freshBlockId(), fieldId }));
-    if (fresh.length === 0) return null;
+    while (holds(all[hi + 1])) hi++;
+    const [first, last] = [all[lo]!, all[hi]!];
+    const from = ranges.find((r) => r.blockId === first.id)?.start ?? 0;
+    const to = ranges.filter((r) => r.blockId === last.id).at(-1)?.end;
     const ops: Op[] = [];
-    for (let i = hi; i >= lo; i--) ops.push({ type: "removeBlock", blockId: all[i]!.id });
-    fresh.forEach((b, k) => ops.push({ type: "insertBlock", index: lo + k, block: b }));
+    if (last.kind === "paragraph" && to !== undefined && to < runsTextLen(last.runs)) {
+      ops.push({ type: "splitParagraph", at: { blockId: last.id, offset: to }, newBlockId: freshBlockId() }, ...splitBreakOps(last));
+    }
+    if (from > 0) ops.push({ type: "deleteRange", blockId: first.id, start: from, end: lo === hi ? to! : runsTextLen((first as Paragraph).runs) });
+    const index = from > 0 ? lo + 1 : lo;
+    for (let i = hi; i >= index; i--) ops.push({ type: "removeBlock", blockId: all[i]!.id });
+    if (def?.kind === "builtin") ops.push({ type: "setField", id: fieldId, def: { ...def, kind: "custom" } });
+    const fresh = blocks.map((b): Block => ({ ...(b.kind === "paragraph" ? { ...b, runs: tag(b.runs) } : b), id: freshBlockId(), fieldId }));
+    fresh.forEach((block, k) => ops.push({ type: "insertBlock", index: index + k, block }));
     return tr(ops, caret(fresh[0]!.id, 0), "command");
   };
 }

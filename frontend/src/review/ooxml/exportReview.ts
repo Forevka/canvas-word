@@ -14,6 +14,8 @@ import { runExport as exportPlain, type CjkExportConfig } from "../../export/pip
 import type { ExportFormat, ExportResult, ExportWarning, ImageBytes } from "../../export/types";
 import type { CustomFontPayload } from "../../fonts/customRegistry";
 import { prepareCompared, type Compared } from "./compared";
+// For headless use, next to the export: what can take long on a large document.
+export { bakeSuggestions, documentText, generateTocIntoDoc } from "@cw/shared";
 import { attrOf, child, elsOf, find, freePrefix, isEl, make, parsePart, writePart, type XmlChild, type XmlEl } from "./xml";
 
 /** Like the exporter's, and with `review` a .docx has it as tracked changes and comments. So
@@ -339,7 +341,7 @@ class Marker {
       if (n !== undefined) out.push(...this.bookmark(node as XmlEl, n, points));
       else if (isEl(node) && node.tagName === "w:r") this.text(node, out, row);
       else {
-        if (isEl(node) && ["w:hyperlink", "w:fldSimple", "w:smartTag"].includes(node.tagName)) node.children = this.inlines(node.children, points, row);
+        if (isEl(node) && ["w:hyperlink", "w:fldSimple", "w:smartTag", "w:sdt", "w:sdtContent"].includes(node.tagName)) node.children = this.inlines(node.children, points, row);
         out.push(node);
       }
     }

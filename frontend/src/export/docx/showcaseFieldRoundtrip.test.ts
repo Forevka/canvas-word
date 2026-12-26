@@ -27,12 +27,13 @@ describe("showcase field objects round-trip", () => {
     // The showcase has 3×DATE, 4×PAGE, 1×IF (body inline, inside table cells, and
     // in the CJK/RTL section's bidi table cell + RTL field paragraph), plus a
     // REF/PAGEREF cross-reference pair pointing at the "sample" bookmark, and the
-    // numbers of three captions with four references to them.
+    // numbers of three captions with four references to them. The header names the chapter.
     expect(want).toEqual([
+      "builtin:CITATION", "builtin:CITATION", "builtin:CITATION",
       "builtin:DATE", "builtin:DATE", "builtin:DATE", "builtin:IF",
       "builtin:PAGE", "builtin:PAGE", "builtin:PAGE", "builtin:PAGE",
       "builtin:PAGEREF", "builtin:PAGEREF", "builtin:REF", "builtin:REF", "builtin:REF", "builtin:REF",
-      "builtin:SEQ", "builtin:SEQ", "builtin:SEQ",
+      "builtin:SEQ", "builtin:SEQ", "builtin:SEQ", "builtin:STYLEREF",
     ]);
 
     const r1 = runImport((await runExport(orig, "docx")).bytes).doc;

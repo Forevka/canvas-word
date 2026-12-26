@@ -371,6 +371,18 @@ public sealed class ParagraphBuilder
     // ---- inline fields ----
     public ParagraphBuilder PageField() { _js.InvokeMethod("pageField"); return this; }
     public ParagraphBuilder NumPagesField() { _js.InvokeMethod("numPagesField"); return this; }
+    /// <summary>The name of the chapter: in a header or footer that of each page, elsewhere the last one before.</summary>
+    /// <param name="level">The level of the heading that a chapter starts with.</param>
+    /// <param name="number">true → its number instead of its name.</param>
+    /// <param name="last">true → the last chapter that starts on a page, not the first.</param>
+    public ParagraphBuilder ChapterField(int level = 1, bool number = false, bool last = false)
+    {
+        var opts = Js.Obj(_engine);
+        Js.Set(opts, "number", number);
+        Js.Set(opts, "last", last);
+        _js.InvokeMethod("chapterField", level, opts);
+        return this;
+    }
     public ParagraphBuilder DateField(string format = "M/d/yyyy") { _js.InvokeMethod("dateField", format); return this; }
     public ParagraphBuilder TimeField(string format = "h:mm AM/PM") { _js.InvokeMethod("timeField", format); return this; }
 
@@ -386,6 +398,17 @@ public sealed class ParagraphBuilder
     public ParagraphBuilder IfField(string operandA, string op, string operandB, string ifTrue, string ifFalse)
     {
         _js.InvokeMethod("ifField", operandA, op, operandB, ifTrue, ifFalse);
+        return this;
+    }
+
+    /// <summary>Cite one or several sources of the document by their tags. What it says follows
+    /// the document's citation style.</summary>
+    public ParagraphBuilder Citation(params string[] tags) => Citation(tags.Select(t => new CitationItem { Tag = t }).ToArray());
+
+    /// <summary>Cite sources with pages and words around them.</summary>
+    public ParagraphBuilder Citation(params CitationItem[] items)
+    {
+        _js.InvokeMethod("citation", Js.ToArray(_engine, items.Select(i => (object?)i.ToJs(_engine))));
         return this;
     }
 

@@ -11,6 +11,9 @@
 
 import type { CellBorders, CellMargin, CharStyle, Document, NamedStyle, PageNumFmt, ParaBorders, ParaStyle, SdtProps, SectionBreakType, ShapeFill, ShapePath, ShapePreset, ShapeStroke, Stylesheet, TableCondOverrides, TableStyle, TabStop, TextWatermark } from "./model.js";
 
+import type { CitationItem, CitationStyleId, Source } from "./citations.js";
+
+export type { CitationItem, CitationStyleId, Source } from "./citations.js";
 export type { Block, CharStyle, Document, NamedStyle, ParaStyle, Stylesheet, TableCondOverrides, TableStyle, TabStop } from "./model.js";
 
 // ---------------------------------------------------------------------------
@@ -346,10 +349,17 @@ export declare class ParagraphBuilder<P extends StoryBuilder> {
   pageField(numFmt?: PageNumFmt): this;
   /** The total page count (NUMPAGES field), resolved at layout. */
   numPagesField(numFmt?: PageNumFmt): this;
+  /** The name of the chapter: in a header or footer that of each page, elsewhere the last one
+   *  before. `level` is that of the heading a chapter starts with (default 1). `number` gives
+   *  its number instead, and `last` the last that starts on a page, not the first. */
+  chapterField(level?: number, opts?: { number?: boolean; last?: boolean; style?: Partial<CharStyle> }): this;
   /** A DATE field with a Word/.NET-style format (default "M/d/yyyy"). */
   dateField(format?: string): this;
   /** A TIME field with a Word/.NET-style format (default "h:mm AM/PM"). */
   timeField(format?: string): this;
+  /** Cite one or several sources of the document (see DocumentBuilder.sources) by their tags,
+   *  or with pages and words around them. What it says follows the document's citation style. */
+  citation(items: string | CitationItem | readonly (string | CitationItem)[], opts?: { style?: Partial<CharStyle> }): this;
   /** A custom (host-resolved) field: verbatim instruction + cached result text. */
   customField(instruction: string, resultText: string): this;
   /** A conditional (IF) field — branch text by comparing two operands. */
@@ -442,6 +452,13 @@ export declare class RowBuilder {
 /** Root of the fluent builder. Produces the same plain-data Document the
  *  editor renders (WordCanvas.setDocument) and the exporters write. build()
  *  returns a deep clone; the builder stays usable afterwards. */
+export interface BibliographyOptions {
+  /** Also list the sources that nothing cites. */
+  all?: boolean;
+  /** Its text; false for none. Default: "References", "Works cited"…, as the style has it. */
+  heading?: string | false;
+}
+
 export declare class DocumentBuilder extends StoryBuilder {
   /** Start from a blank document (default stylesheet, US Letter, 1in margins). */
   static create(opts?: CreateOptions): DocumentBuilder;
@@ -465,6 +482,15 @@ export declare class DocumentBuilder extends StoryBuilder {
   /** Register (or override) a REAL table style (OOXML w:style[type=table]) with
    *  conditional bands. Reference it via .table(rows, { styleId: def.id }). */
   tableStyle(def: TableStyle): this;
+  /** Add sources that .citation() refers to by their tag. Text is read as BibTeX, RIS or
+   *  CSL-JSON, as reference managers export it. A source without a tag gets one ("Smith2020"). */
+  sources(sources: Source | readonly Source[] | string): this;
+  /** How sources are cited and listed (default "apa"). */
+  citationStyle(style: CitationStyleId): this;
+  /** Insert the list of sources, under a heading in the document's language. It lists what is
+   *  cited, also after this call, and follows when that changes. Set .citationStyle() first,
+   *  since the heading goes by it. */
+  bibliography(opts?: BibliographyOptions): this;
   /** Set how many words the document should get; the editor shows it next to the word
    *  count. Non-positive values are ignored. */
   wordGoal(words: number): this;

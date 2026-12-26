@@ -10,6 +10,7 @@
 // instances can coexist on one page (class-scoped chrome, per-instance runtime).
 
 import type { SpellcheckOptions } from "./spellcheck/spellcheck";
+import type { CitationsOptions } from "./ui/citations/host";
 import type { AgentToolsOptions, CompareResult, EditMode, EditorHandle, ExportDocxOptions, FieldResolver, Participant, SaveEvent, SaveFormat, SaveHandler, TextFormat, TrackedExport, WordCanvasEvent, WordCanvasRuntime, WordCanvasViewOptions } from "./app/runtime";
 import type { ChildContent, ChildDocument, ChildEditorHandle, ChildRenderOptions, FieldResolveRequest, FieldResult } from "./index";
 import type { CompareChange, Document, Fragment, ReviewLayer, UserInfo } from "@cw/shared";
@@ -102,6 +103,10 @@ export interface WordCanvasOptions {
    *  so no text leaves the page unless you send it somewhere. Change it later with
    *  `setSpellcheck`. */
   spellcheck?: SpellcheckOptions;
+  /** Citing sources: find them by a DOI or a title (`lookup`), take them from a library that
+   *  you keep for the user (`library`), and which styles there are. All of it is optional; the
+   *  editor itself makes no requests. */
+  citations?: CitationsOptions;
   /** Resolve a custom (developer-defined) field's content from your backend. When
    *  provided, right-clicking a custom field in the document offers "Update Field
    *  (<name>)"; this callback receives the field's name + verbatim instruction and
@@ -200,12 +205,12 @@ export interface WordCanvasOptions {
    *  document already has stays, and can be deleted. All are on by default. `captions` is captions,
    *  their lists, cross-references, equation numbers and heading numbers; `mailMerge` is the
    *  Mailings tab; `compare` is Review ▸ Compare and "Compare with now" of the version history;
-   *  `watermark` is Layout ▸ Watermark, which only removes one then.
-   *  `citations` has no effect yet. Your own calls, such as `compareWith()`, work
+   *  `citations` is sources, citations and bibliographies; `watermark` is Layout ▸ Watermark, which
+   *  only removes one then. Your own calls, such as `compareWith()`, work
    *  all the same. Change it later with `setFeatures`. */
   features?: FeatureOptions;
-  /** Somebody used one of these features: put in a caption, list, cross-reference, number or
-   *  watermark, finished letters, or opened a comparison. Called at most once for each while this editor
+  /** Somebody used one of these features: put in a caption, list, cross-reference, number,
+   *  citation, bibliography or watermark, finished letters, or opened a comparison. Called at most once for each while this editor
    *  lives, and never for undo, an opened file or what others do. */
   onFeatureUsed?: (feature: Feature) => void;
   /** Register custom commands and (optionally) bind keyboard shortcuts to them —
@@ -284,6 +289,7 @@ export class WordCanvas {
         allowedModes: opts.allowedModes,
         knownUsers: opts.knownUsers,
         spellcheck: opts.spellcheck,
+        citations: opts.citations,
         resolveField: opts.resolveField,
         agentTools: opts.agentTools,
         view: opts.view,
@@ -419,6 +425,12 @@ export class WordCanvas {
    *  count as accepted. Resolves when the result is shown. */
   async compareWith(other: Document | ArrayBuffer | File): Promise<CompareResult> {
     return (await this.ready).compareWith(other);
+  }
+
+  /** Open the version history beside the document (online, with the toolbar), for a menu of your own.
+   *  Resolves to false if there is none, or if the user may not see it. */
+  async showHistory(): Promise<boolean> {
+    return (await this.ready).showHistory();
   }
 
   /** Replace the open document with a programmatically-built one (e.g. a

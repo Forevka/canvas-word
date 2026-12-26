@@ -3,10 +3,10 @@
 // caller (blob: URLs resolve only on the main thread).
 
 import { strToU8, zipSync, type Zippable } from "fflate";
-import { isCaptionStyle, isMergeField, resolveReferences, textOfRuns, withPageNumbers, type Block, type Document } from "@cw/shared";
+import { deriveCitations, fullPageToken, isCaptionStyle, resolveReferences, textOfRuns, withPageNumbers, type Block, type Document } from "@cw/shared";
 import type { ExportResult, ImageBytes } from "../types";
 import { WarningSink } from "../warnings";
-import { watermarkSize } from "../../layout/watermark";
+import { soundWatermark, watermarkSize } from "../../layout/watermark";
 import { watermarkRunXml } from "./watermarkXml";
 import { buildDocumentXml, type AddBandPart, type ExportBookmarkMark, type PartCtx } from "./documentXml";
 import { contentTypesXml, CT } from "./contentTypes";
@@ -18,6 +18,7 @@ import { MediaManager } from "./mediaPack";
 import { numberingXml } from "./numberingXml";
 import { REL, RelManager, relsXml } from "./relationships";
 import { settingsXml } from "./settingsXml";
+import { partsWithSources } from "./sourcesXml";
 import { stylesXml } from "./stylesXml";
 import { OWN_PARTS, PartWriter } from "./carry";
 
@@ -66,7 +67,7 @@ export function writeDocx(
   const bmNameByBlock = new Map<string, string>();
   for (const [name, range] of Object.entries(doc.bookmarks ?? {})) {
     let start = range.whole ? { ...range.start, offset: 0 } : range.start;
-    let end = range.whole ? { ...range.end, offset: paraIds.get(range.end.blockId) ?? range.end.offset } : range.end;
+    let end = range.whole ? { ...range.start, offset: paraIds.get(range.start.blockId) ?? 0 } : range.end;
     const [from, to] = [orderOf.get(start.blockId), orderOf.get(end.blockId)];
     // Word has no use for half a bookmark. One turned around, as by moving paragraphs, is turned back.
     if ((from === undefined) !== (to === undefined)) continue;
@@ -113,6 +114,7 @@ export function writeDocx(
   // Shared across body + all header/footer parts — paraIds/drawing ids are unique per document.
   const seenParaIds = new Set<string>();
   const seenDrawingIds = new Set<string>();
+  const citing = { doc, derived: deriveCitations(doc) };
   const evenAndOdd = sectionsHaveEvenBands(doc);
   const bodyCtx: PartCtx = {
     rels: bodyRels,
@@ -129,26 +131,28 @@ export function writeDocx(
     ...(doc.tocs ? { tocs: doc.tocs } : {}),
     captionStyles: new Set(doc.stylesheet?.styles.filter((s) => isCaptionStyle(doc, s.id)).map((s) => s.id)),
     ...(doc.fields ? { fields: doc.fields } : {}),
+    citing,
     ensureTocBookmark,
     noteIds: noteNumbers(doc.footnotes, doc.endnotes),
     parts: carriedParts,
+    evenAndOdd,
     ...(doc.watermark ? { watermark: { even: evenAndOdd, notOnFirst: !!doc.watermark.notOnFirst } } : {}),
   };
 
-  // Of the fields in a header or footer, page numbers are written by their tokens.
-  const mergeFields = doc.fields && Object.fromEntries(Object.entries(doc.fields).filter(([, def]) => isMergeField(def)));
+  // In a header or footer page numbers are written by their tokens, unless those don't say all.
+  const bandFields = doc.fields && Object.fromEntries(Object.entries(doc.fields).filter(([, def]) => (def?.spec?.type !== "PAGE" && def?.spec?.type !== "NUMPAGES") || fullPageToken("{page}{pages}", def.spec) !== "{page}{pages}"));
 
   // Header/footer part factory — each band part gets its own rels + media.
-  // Sections that have the same story refer to one part.
+  // Sections that have the same story, but for the ids of its blocks, refer to one part.
   let bandCounter = 0;
   const imageTypes = new Map<string, string>();
-  const bandIds = new Map<string, Map<Block[], string>>();
+  const bandIds = new Map<string, string>();
+  const mark = doc.watermark && soundWatermark(doc.watermark);
   const addBand: AddBandPart = (blocks, kind, watermarked) => {
-    const key = kind + (watermarked && doc.watermark?.kind === "text" ? JSON.stringify(watermarkSize(doc.watermark, watermarked)) : !!watermarked);
-    const known = bandIds.get(key) ?? new Map<Block[], string>();
-    bandIds.set(key, known);
-    const id = known.get(blocks) ?? newBand(blocks, kind, watermarked);
-    known.set(blocks, id);
+    const says = JSON.stringify(blocks, (k, v: unknown) => (k === "revision" || (k === "id" && !bookmarksByBlock.has(v as string)) ? undefined : v));
+    const key = kind + (watermarked && mark?.kind === "text" ? JSON.stringify(watermarkSize(mark, watermarked)) : !!watermarked) + says;
+    const id = bandIds.get(key) ?? newBand(blocks, kind, watermarked);
+    bandIds.set(key, id);
     return id;
   };
   const newBand: AddBandPart = (blocks, kind, watermarked) => {
@@ -167,14 +171,15 @@ export function writeDocx(
       seenParaIds, // same set — paraIds are unique across body + bands
       seenDrawingIds, // same set — drawing ids are unique across body + bands
       parts: carriedParts,
-      ...(mergeFields ? { fields: mergeFields } : {}),
+      ...(bandFields ? { fields: bandFields } : {}),
       fieldTokens: true, // {page}/{pages} -> live PAGE/NUMPAGES fields in bands
+      citing,
     };
     let watermark: string | undefined;
-    if (watermarked && doc.watermark) {
-      const target = doc.watermark.kind === "picture" ? bandMedia.resolve(doc.watermark.src) : null;
-      if (doc.watermark.kind === "picture" && !target) warnings.warn("image-unresolved", doc.watermark.src);
-      else watermark = watermarkRunXml(doc.watermark, watermarked, idx, target ? bandRels.add(REL.image, target) : undefined);
+    if (watermarked && mark) {
+      const target = mark.kind === "picture" ? bandMedia.resolve(mark.src) : null;
+      if (mark.kind === "picture" && !target) warnings.warn("image-unresolved", mark.src);
+      else watermark = watermarkRunXml(mark, watermarked, idx, target ? bandRels.add(REL.image, target) : undefined);
     }
     parts[`word/${file}`] = headerFooterXml(blocks, kind, bandCtx, watermark);
     overrides.push([`/word/${file}`, kind === "header" ? CT.header : CT.footer]);
@@ -231,12 +236,13 @@ export function writeDocx(
   overrides.push(["/word/settings.xml", CT.settings]);
   bodyRels.add(REL.settings, "settings.xml");
 
-  // What the document had besides: its properties belong to the package, the rest to it.
+  // What the document had besides: its properties and the panes of add-ins belong to the
+  // package, the rest to it.
   const packageRels = new RelManager();
   packageRels.add(REL.officeDocument, "word/document.xml");
-  for (const part of doc.parts ?? []) {
+  for (const part of partsWithSources(doc)) {
     const path = carriedParts.add(part);
-    if (path) (path.startsWith("docProps/") ? packageRels : bodyRels).add(part.relType, `/${path}`);
+    if (path) (path.startsWith("docProps/") || /\/webextensiontaskpanes$/.test(part.relType) ? packageRels : bodyRels).add(part.relType, `/${path}`);
     else warnings.warn("part-dropped", part.path);
   }
 

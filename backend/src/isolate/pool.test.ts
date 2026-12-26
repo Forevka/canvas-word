@@ -1,6 +1,7 @@
 import { blankDocument, type Document } from "@cw/shared";
+import { strToU8, zipSync } from "fflate";
 import { afterAll, describe, expect, it } from "vitest";
-import { FileRefusedError, unpackedSize, WorkerPool } from "./pool";
+import { FileRefusedError, WorkerPool } from "./pool";
 
 const pools: WorkerPool[] = [];
 const make = (over: Partial<{ size: number; timeoutMs: number; memoryMb: number; maxUnpackedMb: number; queue: number }> = {}): WorkerPool => {
@@ -19,16 +20,12 @@ const doc = (paragraphs = 1): Document => {
 const job = (d: Document, format: "docx" | "pdf" = "docx") => ({ doc: d, format, images: {}, fonts: undefined });
 const magic = ({ bytes }: { bytes: Uint8Array }): string => String.fromCharCode(...bytes.subarray(0, 2));
 
-/** A ZIP whose directory says its one file is this large. */
-function claims(size: number): Uint8Array {
-  const v = new DataView(new ArrayBuffer(46 + 1 + 22));
-  v.setUint32(0, 0x02014b50, true);
-  v.setUint32(24, size, true);
-  v.setUint16(28, 1, true);
-  v.setUint32(47, 0x06054b50, true);
-  v.setUint16(47 + 10, 1, true);
-  return new Uint8Array(v.buffer);
-}
+/** A Word document with this in it. */
+const word = (body: string): Uint8Array =>
+  zipSync({
+    "[Content_Types].xml": strToU8("<Types/>"),
+    "word/document.xml": strToU8(`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body}</w:body></w:document>`),
+  });
 
 describe("the file workers", () => {
   it("read and write files, several at a time and more than fit", async () => {
@@ -36,7 +33,21 @@ describe("the file workers", () => {
     const made = await Promise.all(Array.from({ length: 6 }, (_, i) => pool.export(job(doc(3), i % 2 ? "pdf" : "docx"))));
     expect(made.map((m) => magic(m))).toEqual(["PK", "%P", "PK", "%P", "PK", "%P"]);
     expect((await pool.import(made[0]!.bytes)).doc.blocks).toHaveLength(3);
-    expect(unpackedSize(made[0]!.bytes)).toBeGreaterThan(1000);
+  });
+
+  it("work out texts and fold in suggestions", async () => {
+    const pool = make();
+    const at = { start: { blockId: "p0", offset: 0 }, end: { blockId: "p0", offset: 10 } };
+    const review = { docId: "", baseVersion: 0, threads: [], suggestions: [{ id: "s", kind: "delete" as const, anchor: at, author: { id: "a", firstName: "A", lastName: "" }, createdAt: 1 }] };
+    expect(await pool.text({ doc: doc(), review, tracked: "accept" })).toEqual({ text: "0 with some words in it.", words: 6 });
+    expect((await pool.text({ doc: doc(), review, tracked: "reject" })).words).toBe(7);
+    const left = await pool.bake(doc(), review, "accept");
+    expect([left.doc.blocks[0], left.review.suggestions]).toMatchObject([{ runs: [{ text: "0 with some words in it." }] }, []]);
+    // More than the server would want to hold.
+    const long = doc();
+    (long.blocks[0] as { runs: { text: string }[] }).runs[0]!.text = "x".repeat(33 * 1024 * 1024);
+    await expect(pool.text({ doc: long, review: { ...review, suggestions: [] }, tracked: "accept" })).rejects.toMatchObject({ statusCode: 422, message: expect.stringContaining("too much text") });
+    expect((await pool.text({ doc: doc(), review, tracked: "accept" })).words).toBe(6);
   });
 
   it("report what can't be read, and go on", async () => {
@@ -49,22 +60,23 @@ describe("the file workers", () => {
     expect(magic(await pool.export(job(doc())))).toBe("PK");
   });
 
-  it("don't unpack what would fill the memory", async () => {
+  it("refuse what would fill the memory, and go on", async () => {
     const pool = make({ maxUnpackedMb: 1 });
-    await expect(pool.import(claims(2 ** 31))).rejects.toMatchObject({ statusCode: 413 });
-    expect([unpackedSize(new Uint8Array()), unpackedSize(new Uint8Array(100)), unpackedSize(claims(5))]).toEqual([0, 0, 5]);
-  });
+    const text = word(`<w:p><w:r><w:t>${"word ".repeat(400_000)}</w:t></w:r></w:p>`);
+    expect(text.length).toBeLessThan(20_000);
+    await expect(pool.import(text)).rejects.toMatchObject({ statusCode: 422, message: expect.stringContaining("too large") });
+    const small = make();
+    // 60 kB, which took more than a gigabyte.
+    await expect(small.import(word("<w:p/>".repeat(4_000_000)))).rejects.toMatchObject({ statusCode: 422, message: expect.stringContaining("too much") });
+    expect((await small.import(word("<w:p/>".repeat(300_000)))).doc.blocks).toHaveLength(300_000);
+  }, 60_000);
 
-  it("don't believe a ZIP that gives two numbers of files", async () => {
-    const zip = Uint8Array.from((await make().export(job(doc()))).bytes);
-    const honest = unpackedSize(zip);
-    expect(honest).toBeGreaterThan(1000);
+  it("don't believe what a ZIP says about its sizes", async () => {
+    const zip = word(`<w:p><w:r><w:t>${"word ".repeat(400_000)}</w:t></w:r></w:p>`);
     const v = new DataView(zip.buffer, zip.byteOffset);
-    for (const [here, all] of [[9, 1], [1, 9], [0, 0]]) {
-      v.setUint16(zip.length - 22 + 8, here!, true);
-      v.setUint16(zip.length - 22 + 10, all!, true);
-      expect(unpackedSize(zip)).toBe(honest);
-    }
+    for (let at = v.getUint32(zip.length - 6, true); v.getUint32(at, true) === 0x02014b50; at += 46 + v.getUint16(at + 28, true)) v.setUint32(at + 24, 100, true);
+    await expect(make({ maxUnpackedMb: 1 }).import(zip)).rejects.toMatchObject({ statusCode: 422 });
+    expect((await make().import(zip)).doc.blocks).toMatchObject([{ runs: [{ text: expect.stringMatching(/^(word ){400000}$/) }] }]);
   });
 
   it("are stopped when they take too long or need too much, and others are not affected", async () => {

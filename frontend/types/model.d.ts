@@ -3,6 +3,8 @@
 // mirrors shared/src/model — the editor, builder, and exporters all consume
 // this same plain-data shape.
 
+import type { CitationItem, CitationStyleId, Source } from "./citations.js";
+
 export interface CharStyle {
   fontFamily: string;
   fontSizePx: number;
@@ -486,12 +488,17 @@ export type FieldSpec =
    *  starts again after each heading of that level, `start` at that number; `repeat`
    *  gives the last number again. */
   | { type: "SEQ"; label: string; numFmt?: PageNumFmt; resetLevel?: number; start?: number; repeat?: true }
-  /** The last heading of a level before here: its text, or with `number` its number. */
-  | { type: "STYLEREF"; level: number; number?: true }
+  /** The last heading of a level before here: its text, with `number` only the digits of its
+   *  number ("2" for "Chapter 2"), or what `show` says. In a header or footer the first one
+   *  on the page, or with `last` the last, and the one before the page if it has none.
+   *  With `level` 0 any paragraph or text in the style named `style`. */
+  | { type: "STYLEREF"; level: number; style?: string; number?: true; show?: RefShow; last?: true }
   /** The number of the footnote or endnote whose reference the bookmark spans. */
   | { type: "NOTEREF"; bookmark: string; superscript?: true }
   /** What a letter says to each recipient: the column `name` of the list of recipients. */
-  | { type: "MERGEFIELD"; name: string };
+  | { type: "MERGEFIELD"; name: string }
+  /** What it says is worked out from `Document.sources`; its runs hold what it said last. */
+  | { type: "CITATION"; items: CitationItem[]; lcid?: string };
 
 /** What a REF shows of its target: the text (default), its list number ("number" as it
  *  stands, "fullNumber" with the numbers above it, "relativeNumber" with those that differ
@@ -584,4 +591,14 @@ export interface Document {
   wordGoal?: number;
   /** Further lists besides the table of contents, such as a list of figures. */
   tocs?: Record<string, { instruction: string }>;
+  /** What the document can cite, by tag. */
+  sources?: Record<string, Source>;
+  /** The style of its citations and lists of sources. */
+  citationSettings?: CitationSettings;
+}
+
+export interface CitationSettings {
+  style: CitationStyleId;
+  /** What a Word file said, written back until another style is chosen. */
+  word?: { selectedStyle: string; styleName?: string; version?: string };
 }
