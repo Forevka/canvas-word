@@ -30,15 +30,23 @@ export async function loadDocument(store: ChangeStore, docId: string, version?: 
 }
 
 /** The document and its comments + suggestions, anchored to the same version. For an
- *  earlier `version` they are as they were then, going by the version each was made on. */
+ *  earlier `version` they are as they were then, going by the version each was made on.
+ *  `upTo` leaves out what came after that op without changing the text, as accepting an
+ *  insertion does. Text and formatting that somebody suggests are stored before the
+ *  suggestion, so if the text has them, it still counts. */
 export async function loadWithReview(
   store: ChangeStore,
   docId: string,
   version?: number,
+  upTo = Infinity,
 ): Promise<(LoadedDocument & { review: ReviewLayer; lastReviewOp: number }) | null> {
-  const last = await store.getReviewSnapshot(docId, version);
+  let last = await store.getReviewSnapshot(docId, version);
+  if (version && last && last.lastOp > upTo) last = await store.getReviewSnapshot(docId, version - 1);
   // Review ops first: each refers to a change that is stored before it.
-  const ops = (await store.getReviewOps(docId, last?.lastOp)).filter((op) => version === undefined || op.dependsOnSeq <= version);
+  const ops = (await store.getReviewOps(docId, last?.lastOp)).filter(
+    ({ serial, op, dependsOnSeq }) =>
+      (version === undefined || dependsOnSeq <= version) && (serial <= upTo || (op.type === "addSuggestion" && op.s.kind !== "delete")),
+  );
   // Start from a snapshot that is no newer than anything an anchor refers to.
   let from = last?.version ?? 0;
   for (const op of ops) from = Math.min(from, op.dependsOnSeq);

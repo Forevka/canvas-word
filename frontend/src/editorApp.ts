@@ -934,7 +934,7 @@ const connectSync = (docId: string, startVersion: number, cursor?: string, share
     onUserLeave: (siteId, user) => runtime.onEvent?.({ type: "userLeave", siteId, user }),
     onPresence: (participants) => runtime.onEvent?.({ type: "presence", participants }),
     onRemote: (change: Change) => {
-      for (const l of remoteChangeListeners) l(change);
+      for (const l of [...remoteChangeListeners]) l(change);
     },
     onStatus: (status) => {
       runtime.onEvent?.({ type: "connectionChanged", ...status });
@@ -3848,8 +3848,17 @@ if (toolbar) {
       signal: teardown.signal,
       timeAgo,
       compareWithNow: (old, title) => void showComparison({ doc: old, name: title }, documentNow()).catch(reportCompare),
-      mountPreview: (host, old) => {
-        const e = createEditor(host, old, { engine: newEngine(), paintOptions: { fontRegistry }, surfaces, readonly: true, theme: config.theme, behavior: config.behavior });
+      restored: (version, takeBack) => {
+        if (sync?.getVersion() === version) return editor.restored(takeBack);
+        const arrived = ({ seq }: Change): void => {
+          if (seq === undefined || seq + 1 < version) return;
+          remoteChangeListeners.splice(remoteChangeListeners.indexOf(arrived), 1);
+          if (seq + 1 === version) editor.restored(takeBack);
+        };
+        if ((sync?.getVersion() ?? version) < version) remoteChangeListeners.push(arrived);
+      },
+      mountPreview: (host, old, review) => {
+        const e = createEditor(host, old, { review, engine: newEngine(), paintOptions: { fontRegistry }, surfaces, readonly: true, theme: config.theme, behavior: config.behavior });
         return () => e.destroy();
       },
       loadImages: async (old) => {

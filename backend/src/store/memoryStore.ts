@@ -68,7 +68,7 @@ class Tables {
   readonly reviewSnapshots = new Map<string, ReviewSnapshotRecord[]>();
   /** Per document and user: the last review op its suggestion events have covered. */
   readonly reviewBatches = new Map<string, Map<string, number>>();
-  readonly versions = new Map<string, VersionRecord[]>();
+  readonly versions = new Map<string, (VersionRecord & { lastOp: number })[]>();
 }
 
 export class MemoryChangeStore implements ChangeStore {
@@ -216,6 +216,15 @@ export class MemoryChangeStore implements ChangeStore {
     d.head = seq + 1;
     d.updatedAt = Date.now();
     return stored;
+  }
+
+  async appendWithReview(docId: string, change: Change, review: ReviewOpEnvelope[], seen: number): Promise<Change | null> {
+    const d = this.doc(docId);
+    if (!d || d.trashedAt !== null) throw new RefusedError(404, "document not found");
+    const log = this.t.reviewOps.get(docId) ?? [];
+    if (change.baseVersion !== d.head || log.length > seen) return null;
+    this.t.reviewOps.set(docId, [...log, ...review]);
+    return this.appendChange(docId, change);
   }
 
   async getHead(docId: string): Promise<number | null> {
@@ -384,7 +393,13 @@ export class MemoryChangeStore implements ChangeStore {
   }
 
   async listVersions(docId: string): Promise<VersionRecord[]> {
-    return this.doc(docId) ? [...(this.t.versions.get(docId) ?? [])].reverse().sort((a, b) => b.version - a.version) : [];
+    const versions = this.doc(docId) ? (this.t.versions.get(docId) ?? []) : [];
+    return versions.map(({ lastOp: _, ...v }) => v).reverse().sort((a, b) => b.version - a.version);
+  }
+
+  async lastOpWhenNamed(docId: string, id: string, version: number): Promise<number | null> {
+    const versions = this.doc(docId) ? (this.t.versions.get(docId) ?? []) : [];
+    return versions.find((v) => v.id === id && v.version === version)?.lastOp ?? null;
   }
 
   async createVersion(docId: string, input: { version: number; name: string; createdBy?: string }): Promise<VersionRecord> {
@@ -399,7 +414,7 @@ export class MemoryChangeStore implements ChangeStore {
       lastName: u?.lastName ?? "",
       createdAt: Date.now(),
     };
-    this.t.versions.set(docId, [...(this.t.versions.get(docId) ?? []), rec]);
+    this.t.versions.set(docId, [...(this.t.versions.get(docId) ?? []), { ...rec, lastOp: this.t.reviewOps.get(docId)?.length ?? 0 }]);
     return rec;
   }
 

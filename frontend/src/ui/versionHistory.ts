@@ -2,7 +2,7 @@
 // old one, and restore it. Restoring adds a change on top, so it can itself be undone
 // by restoring what came before. Lives in the Activity panel.
 
-import type { Document } from "@cw/shared";
+import { bakeReview, emptyReview, type Document, type ReviewLayer, type Suggestion } from "@cw/shared";
 import type { Backend } from "../sync/backend";
 import { createDialogShell } from "./dialogShell";
 import { showInputDialog } from "./inputDialog";
@@ -24,12 +24,14 @@ const DIALOG_CSS = `
 .cw-ver-head h2{flex:1;margin:0;font-size:15px;}
 .cw-ver-x{border:none;background:transparent;font-size:20px;cursor:pointer;color:#605e5c;}
 .cw-ver-body{flex:1;min-height:0;position:relative;overflow:auto;background:#e8eaed;}
-.cw-ver-foot{display:flex;justify-content:flex-end;gap:8px;padding:10px 16px;border-top:1px solid #ececec;}
+.cw-ver-foot{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:10px 16px;border-top:1px solid #ececec;}
+.cw-ver-note{flex:1;color:#8a4b00;}
 .cw-ver-foot button{height:30px;padding:0 14px;border:1px solid #d0d4d9;border-radius:6px;background:#fff;cursor:pointer;font:inherit;}
 .cw-ver-foot button.primary{border-color:#1a73e8;background:#1a73e8;color:#fff;}
 .cw-ver-foot button:disabled{opacity:.5;cursor:default;}`;
 
 interface Version {
+  id: string;
   version: number;
   name: string;
   firstName: string;
@@ -45,8 +47,11 @@ export interface VersionHistoryDeps {
   /** Whether the user may name and restore versions. */
   canWrite(): boolean;
   timeAgo(ts: number): string;
-  /** Show a document read-only in `host`. Returns a function that removes it. */
-  mountPreview(host: HTMLElement, doc: Document): () => void;
+  /** Show a document read-only in `host`, with these suggestions. Returns a function that
+   *  removes it. */
+  mountPreview(host: HTMLElement, doc: Document, review: ReviewLayer): () => void;
+  /** The server has made this newest version, for this user, from an old one. */
+  restored(version: number, takeBack: (changed: boolean) => void): void;
   /** Show what is different between an old version and the document as it is. */
   compareWithNow(old: Document, title: string): void;
   /** Whether to offer that. */
@@ -61,8 +66,8 @@ export interface VersionHistoryDeps {
 export interface VersionHistory {
   el: HTMLElement;
   refresh(): Promise<void>;
-  /** Open the document as it was after `version` changes. */
-  preview(version: number, title: string): Promise<void>;
+  /** Open the document as it was after `version` changes, or when somebody named it. */
+  preview(version: number, title: string, named?: string): Promise<void>;
   /** Close an open preview: its document is no longer the one in the editor. */
   closePreview(): void;
 }
@@ -125,7 +130,7 @@ export function createVersionHistory(d: VersionHistoryDeps): VersionHistory {
         when.className = "when";
         when.textContent = `${`${v.firstName} ${v.lastName}`.trim()} ${d.timeAgo(v.createdAt)}`.trim();
         row.append(name, when);
-        row.addEventListener("click", () => void preview(v.version, v.name));
+        row.addEventListener("click", () => void preview(v.version, v.name, v.id));
         return row;
       }),
     );
@@ -141,13 +146,23 @@ export function createVersionHistory(d: VersionHistoryDeps): VersionHistory {
   const closePreview = (): void => open?.close();
   d.signal.addEventListener("abort", closePreview, { once: true });
 
-  const preview = async (version: number, title: string): Promise<void> => {
+  const restoreVersion = async (path: string, docId: string | null): Promise<void> => {
+    const { version } = await request<{ version: number }>(path, { method: "POST" }, docId);
+    d.restored(version, (changed) => {
+      if (changed) return d.onError("Others have edited the document since you restored that version. To go back, open an earlier one in the history.");
+      request(`/versions/${version - 1}/restore`, { method: "POST" }, docId).catch((e: unknown) => report("Could not undo this", e));
+    });
+  };
+
+  const preview = async (version: number, title: string, named?: string): Promise<void> => {
     // What is previewed is what gets restored, even if the editor moves on.
     const docId = d.docId();
     const current = (): boolean => !d.signal.aborted && d.docId() === docId;
+    const which = named ? `?named=${encodeURIComponent(named)}` : "";
     let doc: Document;
+    let suggestions: Suggestion[] | undefined; // a 0.13 server doesn't say
     try {
-      ({ doc } = await request<{ doc: Document }>(`/versions/${version}/document`, undefined, docId));
+      ({ doc, suggestions } = await request<{ doc: Document; suggestions?: Suggestion[] }>(`/versions/${version}/document${which}`, undefined, docId));
       await d.loadImages(doc);
     } catch (e) {
       if (current()) report("Could not open this version", e);
@@ -167,14 +182,21 @@ export function createVersionHistory(d: VersionHistoryDeps): VersionHistory {
       },
     });
     open = shell;
-    unmount = d.mountPreview(shell.body, doc);
+    const review = { ...emptyReview(docId ?? ""), suggestions: suggestions ?? [] };
+    unmount = d.mountPreview(shell.body, doc, review);
+    if (!suggestions) {
+      const note = document.createElement("div");
+      note.className = "cw-ver-note";
+      note.textContent = "This server doesn't tell what was only suggested. If there were suggestions, the text has both the old and the new words, also when you restore it.";
+      shell.foot.append(note);
+    }
     if (d.canCompare()) {
       const compare = document.createElement("button");
       compare.textContent = "Compare with now";
       compare.title = "See what has changed since then";
       compare.addEventListener("click", () => {
         shell.close();
-        d.compareWithNow(doc, title);
+        d.compareWithNow(bakeReview(doc, review, "accept"), title);
       });
       shell.foot.append(compare);
     }
@@ -182,10 +204,10 @@ export function createVersionHistory(d: VersionHistoryDeps): VersionHistory {
     const restore = document.createElement("button");
     restore.className = "primary";
     restore.textContent = "Restore this version";
-    restore.title = "The current text stays in the history and can be restored too";
+    restore.title = "Its suggestions are open again. The current text stays in the history and can be restored too";
     restore.addEventListener("click", () => {
       restore.disabled = true;
-      request(`/versions/${version}/restore`, { method: "POST" }, docId).then(
+      restoreVersion(`/versions/${version}/restore${which}`, docId).then(
         () => shell.close(),
         (e: unknown) => {
           restore.disabled = false;

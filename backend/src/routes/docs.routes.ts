@@ -624,6 +624,10 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
     properties: { id: docIdParam.properties.id, version: { type: "integer", minimum: 0 } },
     required: ["id", "version"],
   } as const;
+  const namedQuery = {
+    type: "object",
+    properties: { named: { type: "string", format: "uuid", description: "id of the named version that is meant: it tells what had been suggested when it was named" } },
+  } as const;
   app.get(
     "/docs/:id/versions/:version/document",
     {
@@ -631,15 +635,20 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
       schema: {
         tags: ["docs"],
         summary: "The document as it was at a version",
+        description: "`suggestions` are the ones that were open then. Without them the text has both what they insert and what they delete.",
         params: versionParam,
+        querystring: namedQuery,
         response: { 200: freeObject, 404: { $ref: "Error#" } },
       },
     },
     async (req, reply) => {
       const { id, version } = req.params as { id: string; version: number };
-      const then = await loadDocument(rootStore.scoped(req.principal.namespace), id, version);
+      const { named } = req.query as { named?: string };
+      const store = rootStore.scoped(req.principal.namespace);
+      const upTo = named === undefined ? undefined : await store.lastOpWhenNamed(id, named, version);
+      const then = upTo === null ? null : await loadWithReview(store, id, version, upTo);
       if (!then) return reply.code(404).send({ error: "no such version" });
-      return { docId: id, version, doc: then.doc };
+      return { docId: id, version, doc: then.doc, suggestions: then.review.suggestions };
     },
   );
   app.post(
@@ -649,29 +658,19 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
       schema: {
         tags: ["docs"],
         summary: "Make the document what it was at a version",
-        description: "Adds a new change on top; nothing is removed from the history, so a restore can itself be undone.",
+        description:
+          "Its suggestions are open again, and later ones go; comments stay. Adds a new change on top; nothing is removed from " +
+          "the history, so a restore can itself be undone.",
         params: versionParam,
+        querystring: namedQuery,
         response: { 200: freeObject, 404: { $ref: "Error#" } },
       },
     },
     async (req, reply) => {
       const { id, version } = req.params as { id: string; version: number };
-      const store = rootStore.scoped(req.principal.namespace);
-      const [then, now] = await Promise.all([loadDocument(store, id, version), loadWithReview(store, id)]);
-      if (!then || !now) return reply.code(404).send({ error: "no such version" });
-      // Everybody who has the document open gets all of it, also who may not see its history.
-      // To lose a source would be worse than to show one.
-      const doc = withoutLeftovers(then.doc, now.review.suggestions, true);
-      const { change } = await documents.submit(id, req.principal, {
-        id: randomUUID(),
-        docId: id,
-        baseVersion: (await store.getHead(id))!,
-        siteId: "server",
-        origin: "command",
-        ts: Date.now(),
-        ops: [{ type: "setDocument", doc: serializeDocument(doc).doc }],
-      });
-      return { docId: id, restored: version, version: change.seq! + 1 };
+      const restored = await documents.restore(id, req.principal, version, (req.query as { named?: string }).named);
+      if (!restored) return reply.code(404).send({ error: "no such version" });
+      return { docId: id, restored: version, version: restored.version };
     },
   );
 

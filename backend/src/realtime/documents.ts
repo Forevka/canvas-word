@@ -3,11 +3,14 @@
 // order the store gave them.
 import { randomUUID } from "node:crypto";
 import type { WebSocket } from "ws";
-import { blockExists, canCite, definitionOps, isPossibleOp, locateParagraph, mappersOf, mapReviewOpAnchors, placeBlocks, transformOps, type Change, type ReviewOpEnvelope } from "@cw/shared";
+import {
+  blockExists, canCite, definitionOps, isPossibleOp, locateParagraph, mappersOf, mapReviewAnchor, mapReviewOpAnchors, placeBlocks, serializeDocument,
+  transformOps, tryApplyEdit, withoutLeftovers, type Change, type Op, type ReviewLayer, type ReviewOp, type ReviewOpEnvelope,
+} from "@cw/shared";
 import { allows, type Principal } from "../auth/access";
 import { authoriseChange, authoriseReviewOp, DeletedError, ForbiddenError, mediaIdsIn } from "../auth/authorship";
 import type { ChangeStore } from "../store/ChangeStore";
-import { checkpoint, CHECKPOINT_EVERY, CHECKPOINT_OPS, loadDocument } from "../store/history";
+import { checkpoint, CHECKPOINT_EVERY, CHECKPOINT_OPS, loadDocument, loadWithReview, type LoadedDocument } from "../store/history";
 import { RefusedError, StoreFailures } from "../store/refused";
 import { storable } from "../store/storable";
 import { logged, type Report } from "../report";
@@ -31,7 +34,34 @@ const REMEMBERED = 1_000;
 /** How many changes a late comment is moved past before others get their turn. */
 const STRETCH = 100;
 
+/** The siteId of a restored version. */
+const RESTORED = "server";
+
 const failures = new StoreFailures();
+
+/** What makes the suggestions of `now` those of `then`, and puts every comment where its words
+ *  are in that version. `since` are the edits in between. */
+function reviewBack(then: LoadedDocument & { review: ReviewLayer }, now: ReviewLayer, since: readonly Op[]): ReviewOp[] {
+  const [wanted, present] = [then.review, now].map((l) => new Map(l.suggestions.map((s) => [s.id, JSON.stringify(s)])));
+  const known = new Map(then.review.threads.map((t) => [t.id, t.anchor]));
+  let { doc } = then;
+  const inverses: Op[] = [];
+  for (const op of since) {
+    const res = tryApplyEdit(doc, op);
+    if (!res) continue;
+    doc = res.doc;
+    inverses.push(res.inverse);
+  }
+  const back = mappersOf(inverses.reverse());
+  return [
+    ...now.suggestions.filter((s) => !wanted!.has(s.id)).map(({ id }): ReviewOp => ({ type: "removeSuggestion", id })),
+    ...then.review.suggestions.filter((s) => present!.get(s.id) !== wanted!.get(s.id)).map((s): ReviewOp => ({ type: "addSuggestion", s })),
+    ...now.threads.flatMap((t): ReviewOp[] => {
+      const anchor = known.get(t.id) ?? back.reduce(mapReviewAnchor, t.anchor);
+      return JSON.stringify(anchor) === JSON.stringify(t.anchor) ? [] : [{ type: "addThread", t: { ...t, anchor } }];
+    }),
+  ];
+}
 
 export class Documents {
   /** The last queued work per document, for its changes and for its comments. */
@@ -114,6 +144,46 @@ export class Documents {
     });
   }
 
+  /** Make the document what it was at a version, with the suggestions there were then: the text
+   *  alone doesn't tell what is only suggested. Comments stay. `named` is the id of the named
+   *  version that is meant. Null if there is no such version. */
+  async restore(docId: string, p: Principal, version: number, named?: string): Promise<{ version: number } | null> {
+    const store = failures.watch(this.store.scoped(p.namespace));
+    try {
+      return await this.inOrder(docId, () => this.inOrder(`${docId} review`, () => this.restoreNow(store, docId, p, version, named)));
+    } catch (e) {
+      throw failures.refusal(e) ?? e;
+    }
+  }
+
+  private async restoreNow(store: ChangeStore, docId: string, p: Principal, version: number, named?: string): Promise<{ version: number } | null> {
+    const upTo = named === undefined ? undefined : await store.lastOpWhenNamed(docId, named, version);
+    if (upTo === null) return null;
+    const [then, now] = await Promise.all([loadWithReview(store, docId, version, upTo), loadWithReview(store, docId)]);
+    if (!then || !now) return null;
+    // Everybody who has the document open gets all of it, also who may not see its history.
+    // To lose a source would be worse than to show one.
+    const doc = withoutLeftovers(then.doc, then.review.suggestions, true);
+    const change = authoriseChange(p, {
+      id: randomUUID(), docId, baseVersion: now.version, siteId: RESTORED, origin: "command", ts: Date.now(),
+      ops: [{ type: "setDocument", doc: serializeDocument(doc).doc }],
+    });
+    const since = (await store.getChanges(docId, version, now.version)).flatMap((c) => c.ops);
+    const review = reviewBack(then, now.review, since).map(
+      (op): ReviewOpEnvelope => ({ id: randomUUID(), op, dependsOnSeq: now.version + 1, ...(p.user ? { author: p.user } : {}) }),
+    );
+    const suggestion = review.find(({ op }) => /Suggestion$/.test(op.type));
+    if (suggestion) await this.dispatcher.beforeSuggestion(docId, p.namespace, suggestion);
+    const stored = await store.appendWithReview(docId, change, review, now.lastReviewOp);
+    if (!stored) return this.restoreNow(store, docId, p, version, named); // another process was faster
+    this.bcast.publish(p.namespace, docId, stored);
+    for (const env of review) this.bcast.publishReview(p.namespace, docId, env);
+    this.dispatcher.onChange(docId, p.namespace, stored.userId);
+    if (suggestion) this.dispatcher.onSuggestion(docId, p.namespace, suggestion);
+    this.countTowardsCheckpoint(store, docId, stored);
+    return { version: stored.seq! + 1 };
+  }
+
   /** The change on top of the newest version, if it has new blocks and others have changed the
    *  document meanwhile. Only the document tells at which index their neighbours are now. */
   private async placed(store: ChangeStore, docId: string, change: Change): Promise<Change> {
@@ -160,7 +230,9 @@ export class Documents {
     // Somebody who was away for a day may have many of these, and each takes a while. Nobody
     // else waits for that, and only one of a document is worked on.
     if (!(op.dependsOnSeq >= (await this.recent(store, docId)))) {
-      op = await this.inOrder(`${docId} late`, async () => this.upToDate(store, docId, (await authoriseReviewOp(store, docId, p, op)).env));
+      const moved = await this.inOrder(`${docId} late`, async () => this.upToDate(store, docId, (await authoriseReviewOp(store, docId, p, op)).env));
+      if (!moved) return;
+      op = moved;
     }
     return this.inOrder(`${docId} review`, () => this.reviewNow(store, docId, p, op, sender));
   }
@@ -168,6 +240,7 @@ export class Documents {
   private async reviewNow(store: ChangeStore, docId: string, p: Principal, env: ReviewOpEnvelope, sender?: WebSocket): Promise<void> {
     const { env: checked, seen } = await authoriseReviewOp(store, docId, p, env);
     const review = await this.upToDate(store, docId, checked);
+    if (!review) return;
     const suggestion = /Suggestion$/.test(review.op.type);
     if (suggestion) await this.dispatcher.beforeSuggestion(docId, p.namespace, review);
     const stored = await store.appendReviewOp(docId, review, seen);
@@ -179,8 +252,14 @@ export class Documents {
   }
 
   /** An op from before the last checkpoint, moved to where its text is now. As it is,
-   *  everybody who opens the document would have to replay all changes since. */
-  private async upToDate(store: ChangeStore, docId: string, env: ReviewOpEnvelope): Promise<ReviewOpEnvelope> {
+   *  everybody who opens the document would have to replay all changes since. Null if there is
+   *  nothing left to do: accepting a suggestion must not touch the one that a restored version
+   *  has brought back meanwhile, along with its text. */
+  private async upToDate(store: ChangeStore, docId: string, env: ReviewOpEnvelope): Promise<ReviewOpEnvelope | null> {
+    if (/Suggestion$/.test(env.op.type) && (await this.restoredSince(store, docId, env.dependsOnSeq))) {
+      if (env.op.type === "addSuggestion") throw new DeletedError("An earlier version was restored meanwhile.");
+      return null;
+    }
     const from = await this.recent(store, docId);
     if (env.dependsOnSeq >= from) return env;
     let { op } = env;
@@ -199,6 +278,15 @@ export class Documents {
       if (!(await store.getReviewOps(docId)).some((known) => known.id === env.id)) throw new DeletedError("The text this belongs to was deleted.");
     }
     return { ...env, op, dependsOnSeq: at };
+  }
+
+  private async restoredSince(store: ChangeStore, docId: string, version: number): Promise<boolean> {
+    const head = (await store.getHead(docId)) ?? 0;
+    for (let at = version; at < head; at += STRETCH) {
+      const changes = await store.getChanges(docId, at, at + STRETCH);
+      if (changes.some((c) => c.siteId === RESTORED && c.ops.some((op) => op.type === "setDocument"))) return true;
+    }
+    return false;
   }
 
   /** The version of the last checkpoint, as far as is known here. */

@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { serializeDocument, textOfRuns, type CommentThread, type Document, type Op, type Paragraph, type ReviewOp, type ReviewOpEnvelope } from "@cw/shared";
+import { serializeDocument, textOfRuns, type CommentThread, type Document, type Op, type Paragraph, type ReviewOp, type ReviewOpEnvelope, type Suggestion } from "@cw/shared";
 import { createApp } from "../app";
 import type { Principal } from "../auth/access";
 import type { ChangeStore } from "../store/ChangeStore";
-import { CHECKPOINT_OPS, loadWithReview } from "../store/history";
+import { checkpoint, CHECKPOINT_OPS, loadWithReview } from "../store/history";
 import { MemoryChangeStore } from "../store/memoryStore";
 import type { WebhookDispatcher } from "../webhooks/dispatcher";
 import type { Broadcaster } from "./Broadcaster";
@@ -79,6 +79,125 @@ describe("a new block", () => {
     expect(res.statusCode).toBe(200);
     expect((await store.getChanges(docId, 1))[0]!.ops).toEqual([{ ...op, index: 3 }]);
     expect((await loadWithReview(store, docId))!.doc.blocks.map((b) => b.id)).toEqual(["a", "a2", "b", "new"]);
+  });
+});
+
+describe("restoring a version", () => {
+  const anchor = (blockId: string, from: number, to: number) => ({ start: { blockId, offset: from }, end: { blockId, offset: to } });
+  const mark = (id: string, kind: "insert" | "delete", at: CommentThread["anchor"]): Suggestion => ({ id, kind, anchor: at, exact: true, author: { id: "ann", firstName: "Ann", lastName: "" }, createdAt: 1 });
+  const first = (doc: Document): string => textOfRuns((doc.blocks[0] as Paragraph).runs);
+
+  /** "first" is to become "third", as a suggestion. */
+  const suggested = async () => {
+    const s = await setup();
+    const { app } = await createApp(s.store, { authorize: null });
+    closing.push(() => app.close());
+    await s.change([{ type: "insertText", at: { blockId: "a", offset: 9 }, text: "third" }]);
+    await s.review("i", { type: "addSuggestion", s: mark("in", "insert", anchor("a", 9, 14)) }, 1);
+    await s.review("d", { type: "addSuggestion", s: mark("out", "delete", anchor("a", 4, 9)) }, 1);
+    const call = async (method: "GET" | "POST", path: string, payload?: object) => app.inject({ method, url: `/docs/${s.docId}/versions${path}`, ...(payload ? { payload } : {}) });
+    const name = async (): Promise<string> => ((await call("POST", "", { name: "v" })).json() as { id: string }).id;
+    const now = async () => {
+      const { doc, review } = (await loadWithReview(s.store, s.docId))!;
+      return { text: first(doc), open: review.suggestions.map((x) => [x.id, x.anchor.start.offset, x.anchor.end.offset]).sort(), threads: review.threads.map((t) => [t.id, t.anchor.start.offset, t.anchor.end.offset]) };
+    };
+    /** What "Accept all" sends: the edit, and then the suggestions that are settled. */
+    const accept = async (version: number): Promise<void> => {
+      await s.change([{ type: "deleteRange", blockId: "a", start: 4, end: 9 }]);
+      for (const id of ["in", "out"]) await s.review(`${id} accepted`, { type: "removeSuggestion", id }, version + 1);
+    };
+    return { ...s, call, name, now, accept };
+  };
+  const both = { text: "The firstthird paragraph", open: [["in", 9, 14], ["out", 4, 9]] };
+
+  it("brings its suggestions back, open, and can be taken back the same way", async () => {
+    const { call, name, now, accept } = await suggested();
+    const id = await name();
+    await accept(1);
+    expect(await now()).toEqual({ text: "The third paragraph", open: [], threads: [] });
+    const shown = (await call("GET", `/1/document?named=${id}`)).json() as { doc: Document; suggestions: Suggestion[] };
+    expect([first(shown.doc), shown.suggestions.map((s) => s.id).sort()]).toEqual([both.text, ["in", "out"]]);
+
+    expect((await call("POST", `/1/restore?named=${id}`)).json()).toMatchObject({ restored: 1, version: 3 });
+    expect(await now()).toEqual({ ...both, threads: [] });
+    await call("POST", "/2/restore");
+    expect(await now()).toEqual({ text: "The third paragraph", open: [], threads: [] });
+  });
+
+  it("does so for a version nobody named, and for an editor that doesn't say which one it means", async () => {
+    const { call, now, accept } = await suggested();
+    await accept(1);
+    await call("POST", "/1/restore");
+    expect(await now()).toEqual({ ...both, threads: [] });
+  });
+
+  it("knows what was open when it was named, though accepting an insertion changes no text", async () => {
+    const { call, name, now, review } = await suggested();
+    const before = await name();
+    await review("accepted", { type: "removeSuggestion", id: "in" }, 1);
+    await review("another", { type: "addSuggestion", s: mark("more", "delete", anchor("a", 0, 3)) }, 1);
+    const after = await name();
+    await call("POST", `/1/restore?named=${before}`);
+    expect(await now()).toEqual({ ...both, threads: [] });
+    await call("POST", `/1/restore?named=${after}`);
+    expect((await now()).open).toEqual([["more", 0, 3], ["out", 4, 9]]);
+    expect((await call("POST", `/0/restore?named=${after}`)).statusCode).toBe(404);
+  });
+
+  it("counts text as suggested if it was named before its suggestion arrived", async () => {
+    const { call, name, now, change, review } = await suggested();
+    await change([{ type: "insertText", at: { blockId: "a", offset: 0 }, text: "Now " }]);
+    const id = await name();
+    await review("late", { type: "addSuggestion", s: mark("now", "insert", anchor("a", 0, 4)) }, 2);
+    await change([typed]);
+    await call("POST", `/2/restore?named=${id}`);
+    expect((await now()).open).toEqual([["in", 13, 18], ["now", 0, 4], ["out", 8, 13]]);
+  });
+
+  it("removes later suggestions, and keeps every comment, on the words it is about", async () => {
+    const { call, now, change, review, accept } = await suggested();
+    await review("t1", { type: "addThread", t: thread("old", "a", 15, 24) }, 1); // "paragraph"
+    await accept(1);
+    await review("t2", { type: "addThread", t: thread("new", "a", 10, 19) }, 2); // the same, by now
+    await review("t3", { type: "addComment", threadId: "old", c: { ...thread("reply", "a", 0, 0).comments[0]! } }, 2);
+    await change([{ type: "insertText", at: { blockId: "a", offset: 0 }, text: "So " }]);
+    await review("later", { type: "addSuggestion", s: mark("later", "insert", anchor("a", 0, 3)) }, 3);
+    await call("POST", "/1/restore");
+    expect(await now()).toEqual({ ...both, threads: [["old", 15, 24], ["new", 15, 24]] });
+  });
+
+  it("isn't undone by somebody's \"Accept all\" from before it that arrives late", async () => {
+    const { call, now, change, review } = await suggested();
+    await change([{ type: "deleteRange", blockId: "a", start: 4, end: 9 }]);
+    await call("POST", "/1/restore");
+    for (const id of ["in", "out"]) expect((await review(`${id} accepted`, { type: "removeSuggestion", id }, 2)).statusCode).toBeLessThan(300);
+    expect((await review("on what is gone", { type: "addSuggestion", s: mark("x", "delete", anchor("a", 0, 3)) }, 2)).statusCode).toBe(409);
+    expect(await now()).toEqual({ ...both, threads: [] });
+    await review("now", { type: "removeSuggestion", id: "in" }, 3);
+    expect((await now()).open).toEqual([["out", 4, 9]]);
+  });
+
+  it("starts over if another server stores something meanwhile", async () => {
+    const { store, docId, call, now, accept } = await suggested();
+    await accept(1);
+    const append = store.appendWithReview.bind(store);
+    store.appendWithReview = async (...args) => {
+      store.appendWithReview = append;
+      await store.appendReviewOp(docId, { id: "other", op: { type: "addThread", t: thread("t", "a", 0, 3) }, dependsOnSeq: 2 });
+      return append(...args);
+    };
+    expect((await call("POST", "/1/restore")).json()).toMatchObject({ version: 3 });
+    expect(await now()).toEqual({ ...both, threads: [["t", 0, 3]] });
+  });
+
+  it("works across a checkpoint made at that version", async () => {
+    const { store, docId, call, name, now, review, accept } = await suggested();
+    const id = await name();
+    await review("accepted", { type: "removeSuggestion", id: "in" }, 1);
+    await checkpoint(store, docId);
+    await accept(1);
+    await call("POST", `/1/restore?named=${id}`);
+    expect(await now()).toEqual({ ...both, threads: [] });
   });
 });
 

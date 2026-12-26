@@ -630,6 +630,65 @@ try {
     await mode(ada, "edit");
   });
 
+  await step("a restored version brings its suggestions back, for everybody, and Ctrl+Z takes that back", async () => {
+    const both = async (): Promise<string[]> =>
+      Promise.all([ada, cy].map(async (p) => JSON.stringify([await text(p), await p.evaluate(async () => ((await (window as any).editor.getReview()).suggestions as { id: string }[]).map((s) => s.id).sort())])));
+    const all = (what: string, want: string): Promise<void> => until(what, async () => (await both()).every((s) => s === want));
+    const mode = (m: string): Promise<unknown> => ada.evaluate((x) => (window as any).editor.setMode(x), m);
+    await mode("suggest");
+    await clickText(ada);
+    await ada.keyboard.press("End");
+    for (let i = 0; i < 5; i++) await ada.keyboard.press("Shift+ArrowLeft");
+    await ada.keyboard.type("other");
+    await until("two suggestions", async () => (await both()).every((s, _, [first]) => s === first && JSON.parse(s)[1].length === 2));
+    const [undecided] = (await both()) as [string];
+    if (!(await ada.locator(".cw-versions").isVisible())) {
+      await ada.locator('.rib-tab[data-ribbon-tab="view"]').click();
+      await ada.locator('button[title^="Activity"]').click();
+    }
+    await ada.locator(".cw-versions button", { hasText: "Name this version" }).click();
+    await ada.locator(".cw-input-modal input").fill("To decide on");
+    await ada.locator(".cw-input-modal button", { hasText: "Save" }).click();
+    const row = ada.locator(".cw-versions-row", { hasText: "To decide on" });
+    await row.waitFor();
+    await ada.evaluate(() => (window as any).editor.acceptAllSuggestions());
+    await until("nothing left to decide", async () => (await both()).every((s) => JSON.parse(s)[1].length === 0));
+    const [accepted] = (await both()) as [string];
+
+    await row.click();
+    await ada.locator(".cw-ver-modal button", { hasText: "Compare" }).click();
+    await ada.getByText("Both documents say the same").waitFor(); // as they do once all is accepted
+    await ada.locator(".cw-cmp button", { hasText: "Close" }).click();
+    await row.click();
+    await ada.locator(".cw-ver-modal canvas").first().waitFor();
+    assert.equal(await ada.locator(".cw-ver-note").count(), 0);
+    if (process.env.SHOTS) await ada.screenshot({ path: `${process.env.SHOTS}/version-suggestions.png` });
+    await ada.locator(".cw-ver-modal button", { hasText: "Restore" }).click();
+    await all("the suggestions open again", undecided);
+    await ada.locator(".cw-ver-modal").waitFor({ state: "detached" });
+    if (process.env.SHOTS) await ada.screenshot({ path: `${process.env.SHOTS}/restored-suggestions.png` });
+    const late = await open("bob", docId);
+    await until("the same for somebody who comes later", async () => (await late.evaluate(async () => (await (window as any).editor.getReview()).suggestions.length)) === 2);
+    await late.context().close();
+    await clickText(ada);
+    await ada.keyboard.press("Control+z");
+    await all("the accepted text again", accepted);
+    await ada.keyboard.press("Control+z"); // what came before was made in another text
+    await row.click();
+    await ada.locator(".cw-ver-modal button", { hasText: "Restore" }).click();
+    await all("the suggestions open once more", undecided);
+    await type(cy, "Z");
+    await until("somebody else's letter", async () => (await both()).every((s, _, [first]) => s === first && s !== undecided));
+    const [edited] = (await both()) as [string];
+    await clickText(ada);
+    await ada.keyboard.press("Control+z");
+    await ada.getByText("Others have edited the document since").click();
+    await all("their letter still there", edited);
+    await mode("edit");
+    await ada.evaluate(() => (window as any).editor.rejectAllSuggestions());
+    await until("nothing left to decide", async () => (await both()).every((s) => JSON.parse(s)[1].length === 0));
+  });
+
   await step("a source comes with its citation, also for those who weren't told of it", async () => {
     const sources = (p: Page): Promise<string[]> => p.evaluate(async () => Object.values<any>((await (window as any).editor.whenReady()).getDocument().sources ?? {}).map((s) => s.title).sort());
     const cite = async (choose: () => Promise<void>): Promise<void> => {

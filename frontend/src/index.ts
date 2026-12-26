@@ -509,6 +509,9 @@ export interface Editor {
    *  `via` is that edit as ops on the current document, for moving the caret, comments
    *  and undo history along. Not recorded, and not undoable here. */
   applyRemote(next: Document, via: Op[]): void;
+  /** A version was restored for this user, and nothing has changed since. `takeBack` undoes
+   *  that (see UndoEntry). */
+  restored(takeBack: (changed: boolean) => void): void;
   /** Upsert a remote collaborator's caret (rebased through edits, rendered with
    *  their name). `selection` null hides their caret. */
   setPeerPresence(siteId: string, user: UserInfo | undefined, selection: DocSelection | null): void;
@@ -2385,6 +2388,12 @@ export function createEditor(
 
   const undo = (): void => {
     if (!mayReplay(undoMgr.nextUndo)) return;
+    const { takeBack, foreign } = undoMgr.nextUndo ?? {};
+    if (takeBack) {
+      const changed = (foreign?.length ?? 0) > 0;
+      if (!changed) undoMgr.clear();
+      return takeBack(changed);
+    }
     const entry = undoMgr.popUndo();
     if (!entry) return;
     const before = doc;
@@ -2433,10 +2442,16 @@ export function createEditor(
       rebaseReviewLayer(res.mapPosition); // remote insert shifts everyone's pins
       if (sel) sel = { ...sel, anchor: res.mapPosition(sel.anchor), focus: res.mapPosition(sel.focus) };
     }
-    undoMgr.rebase(via);
+    if (via.some((op) => op.type === "setDocument")) undoMgr.clear();
+    else undoMgr.rebase(via);
     doc = adoptDocument(before, soundDocument(next));
     if (via.length > 0) notifyReviewChanged();
     if (doc !== before || via.length > 0) afterMutation(fitSelection(sel));
+  };
+
+  const restored = (takeBack: (changed: boolean) => void): void => {
+    undoMgr.record({ ops: [], inverseOps: [], selectionBefore: null, selectionAfter: null, origin: "command", time: Date.now(), takeBack });
+    notifyChange();
   };
 
   // ---- review actions (track changes + comments) --------------------------
@@ -4838,6 +4853,7 @@ export function createEditor(
       return recorder.head();
     },
     applyRemote,
+    restored,
     setPeerPresence,
     removePeer,
     isReadonly: (): boolean => mode === "view",

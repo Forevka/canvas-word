@@ -77,6 +77,11 @@ Comments and suggestions are a separate layer with its own list of operations. E
 which version its positions refer to (`dependsOnSeq`). If that is an old one, the server moves
 them to a newer one before it stores the operation, or refuses it with 409 if their text is gone.
 
+Restoring a version is a `setDocument` whose `siteId` is `server`, followed by the operations that
+open its suggestions again, remove later ones, and put comments where their words are in it. All of
+that is stored together. What somebody did to a suggestion before that and arrives after it is
+dropped, and a new suggestion refused with 409.
+
 ## Opening a document
 
 1. `GET /docs/:id/document` returns `{ doc, version, role, cursor }`, and `history: false` or

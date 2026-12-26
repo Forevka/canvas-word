@@ -45,6 +45,15 @@ const ins = (offset: number, text: string, blockId = "p"): Op => ({ type: "inser
 const del = (start: number, end: number, blockId = "p"): Op => ({ type: "deleteRange", blockId, start, end });
 
 describe("undo next to collaborators", () => {
+  it("has nothing to undo or redo once the whole document was replaced", () => {
+    const e = new Editor();
+    e.edit(ins(3, "ME"));
+    e.edit(ins(5, "!"));
+    e.undo();
+    e.undoMgr.clear();
+    expect([e.undoMgr.canUndo, e.undoMgr.canRedo]).toEqual([false, false]);
+  });
+
   it("undoes your own text, not what moved into its place", () => {
     const e = new Editor();
     e.edit(ins(3, "ME"));

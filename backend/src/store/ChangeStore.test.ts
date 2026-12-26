@@ -84,6 +84,28 @@ describe.runIf(dbUp)("PgChangeStore (integration)", () => {
     expect(await count()).toBe(before);
   });
 
+  it("stores a change and what it does to suggestions together, and only on what the caller has seen", async () => {
+    const { docId } = await store.createDocument(serializeDocument(doc("Hello")));
+    docIds.push(docId);
+    const op = (id: string) => ({ id, op: { type: "removeSuggestion" as const, id }, dependsOnSeq: 1, author: { id: "ann", firstName: "Ann", lastName: "" } });
+    expect(await store.appendWithReview(docId, insert(0, "a", crypto.randomUUID()), [op("1"), op("2")], 0)).toMatchObject({ seq: 0 });
+    const [one, two] = await store.getReviewOps(docId);
+    expect([one, two]).toMatchObject([{ id: "1", op: op("1").op, dependsOnSeq: 1, author: { id: "ann" } }, { id: "2" }]);
+
+    const named = await store.createVersion(docId, { version: 1, name: "v" });
+    await store.appendReviewOp(docId, op("3"));
+    const next = { ...insert(0, "b", crypto.randomUUID()), baseVersion: 1 };
+    expect(await store.appendWithReview(docId, next, [op("4")], two!.serial)).toBeNull();
+    const third = (await store.getReviewOps(docId))[2]!.serial;
+    expect(await store.appendWithReview(docId, { ...next, baseVersion: 0 }, [op("4")], third)).toBeNull();
+    await expect(store.appendWithReview(docId, next, [op("3")], third)).rejects.toThrow(); // an id that is taken
+    expect([await store.getHead(docId), (await store.getReviewOps(docId)).length]).toEqual([1, 3]);
+
+    expect(await store.lastOpWhenNamed(docId, named.id, 1)).toBe(two!.serial);
+    expect(await store.lastOpWhenNamed(docId, named.id, 0)).toBeNull();
+    expect(await store.scoped("other").lastOpWhenNamed(docId, named.id, 1)).toBeNull();
+  });
+
   it("appendChange is idempotent on change.id", async () => {
     const base = serializeDocument(doc("x"));
     const { docId } = await store.createDocument(base);
