@@ -4755,7 +4755,10 @@ if (toolbar) {
         replyTa.addEventListener("keydown", (e) => {
           if (e.defaultPrevented) return; // for the list of names
           if (e.key === "Escape") editor.focus();
-          else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) replySend.click();
+          else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+            e.preventDefault(); // the document has the focus by then, and would take it as a page break
+            replySend.click();
+          }
         });
         const replySend = mkBtn("cw-btn cw-btn-primary cw-btn-sm", "Reply", () => {
           const v = replyTa.value.trim();

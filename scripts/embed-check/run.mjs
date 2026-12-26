@@ -642,7 +642,10 @@ try {
     await keys("Enter", ..."Qh");
     await page.locator("#b [role=treeitem]").filter({ hasText: `Qh${heading}` }).waitFor({ timeout: 5000 });
 
-    await keys("Control+Home", "Shift+End", "Control+Alt+m", ..."One", "Control+Enter", "Control+Home", "ArrowRight", "Shift+F10", ..."reply", "Enter");
+    const [title] = await blocks();
+    await keys("Control+Home", "Shift+End", "Control+Alt+m", ..."Oe", "ArrowLeft", "n", "Control+Enter");
+    assert.equal((await blocks())[0], title, "sending a comment changed the text");
+    await keys("Control+Home", "ArrowRight", "Shift+F10", ..."reply", "Enter");
     assert.equal(await at(), "Reply…", "the menu key didn't lead to the reply");
     await keys(..."Two", "Control+Enter", ..."Qt");
     assert.deepEqual(await page.evaluate(() => h.getReview().threads[0].comments.map((c) => c.body.map((r) => r.text).join(""))), ["One", "Two"]);
@@ -802,6 +805,7 @@ try {
         await page.waitForSelector(selector, { state: "detached" });
       };
       await press("/", "insert menu", ".cw-menu .cw-menu-lbl");
+      await page.keyboard.press("Backspace"); // Escape leaves the "/"
       await press("Control+Shift+P", "palette", ".cw-palette-item .lbl");
       await press("Control+/", "shortcuts", ".cw-keys-row .lbl");
       await focus("b");
