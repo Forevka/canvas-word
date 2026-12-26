@@ -207,6 +207,8 @@ export interface TableChange {
   joins?: Extract<Op, { type: "mergeParagraphs" }>[];
   /** A column went or came back. `id` is of a cell in it. */
   column?: { index: number; id: string; back: boolean };
+  /** A row went or came, where a merged cell had to change with it. */
+  row?: { index: number; back: boolean };
 }
 
 /** The paragraph a merge does away with. Edits made to it meanwhile can only follow
@@ -1395,14 +1397,14 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       const oldIds = new Set(
         block.rows.flatMap((r) => r.cells.flatMap((c) => c.blocks.map((p) => p.id))),
       );
-      const fallback = firstParagraphInRows(op.rows);
+      const { column, row } = op.change ?? {};
+      const fallback = (row && firstParagraphInRows(op.rows.slice(row.index))) ?? firstParagraphInRows(op.rows);
       const next: TableBlock = { ...block, rows: op.rows };
       if (op.colFractions) next.colFractions = op.colFractions;
       else delete next.colFractions;
       const inverse: Op = { type: "setTableStructure", tableId: op.tableId, rows: block.rows };
       if (block.colFractions) inverse.colFractions = block.colFractions;
-      const column = op.change?.column;
-      Object.assign(inverse, withChange(column ? { column: { ...column, back: !column.back } } : tableChange(op.rows, block.rows)));
+      Object.assign(inverse, withChange(column ? { column: { ...column, back: !column.back } } : row ? { row: { ...row, back: !row.back } } : tableChange(op.rows, block.rows)));
       return {
         doc: replaceTable(doc, where, bi, next),
         inverse,

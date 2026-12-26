@@ -55,7 +55,7 @@ w:rPr
 ├─ w:color ................................ ✅ @w:val + @w:themeColor/@w:themeTint/@w:themeShade
 ├─ w:spacing (char tracking) .............. ✅ letterSpacingPx
 ├─ w:w (width scaling %) .................. ✅ widthScalePct
-├─ w:kern (kerning threshold) ............. ✅ kerningMinPx
+├─ w:kern (kerning threshold) ............. ✅ kerningMinPx; text without it isn't kerned and has no ligatures, as in Word (w14:ligatures isn't drawn)
 ├─ w:position (baseline shift) ............ ✅ positionPx
 ├─ w:sz ................................... ✅ fontSizePx
 ├─ w:szCs (complex-script size) ........... ⚠️ export emits (= w:sz); import ignores a divergent value
@@ -160,11 +160,11 @@ w:tbl
 │  ├─ w:tblLook (first/last row/col, bands) ✅
 │  ├─ w:tblBorders ....................... ⚠️ @val/@sz/@color per edge; @space/@themeColor dropped
 │  ├─ w:shd .............................. ✅
-│  ├─ w:tblCellMar ....................... ✅ (top/right/bottom/left @w:w)
-│  ├─ w:tblLayout (@w:type) .............. ✅
-│  ├─ w:tblW (@w:type dxa/pct, @w:w) ..... ✅
+│  ├─ w:tblCellMar ....................... ✅ (top/right/bottom/left/start/end @w:w), also of the table style; "Normal Table" has Word's own
+│  ├─ w:tblLayout (@w:type) .............. ✅ none, and no width: autofit
+│  ├─ w:tblW (@w:type dxa/pct, @w:w) ..... ✅ also wider than the text; none with fixed columns: that of the grid
 │  ├─ w:jc (table alignment) ............. ✅
-│  ├─ w:tblInd (dxa) ..................... ✅
+│  ├─ w:tblInd (dxa) ..................... ✅ also of the table style; below compatibility mode 15 the indent of the text
 │  ├─ w:bidiVisual ....................... ✅
 │  ├─ w:tblOverlap ....................... ✅
 │  ├─ w:tblCaption ....................... ✅
@@ -187,7 +187,7 @@ w:tbl
    ├─ w:tcBorders ....................... ⚠️ (as w:tblBorders — @space/@themeColor dropped)
    ├─ w:shd ............................. ✅
    ├─ w:tcMar ........................... ✅
-   ├─ w:tcW (dxa/pct) ................... ✅
+   ├─ w:tcW (dxa/pct) ................... ✅ with fixed columns before the grid; approximate in autofit tables that are too wide
    ├─ w:vAlign (center/bottom) .......... ✅ (top = default)
    ├─ w:textDirection ................... ✅
    ├─ w:noWrap .......................... ✅
@@ -487,7 +487,7 @@ w:footnotePr / w:endnotePr (numFmt/start/restart/pos) ❌
 w:bookmarkStart / w:bookmarkEnd ......... ✅ block + inline (offsets); _GoBack/_Toc filtered
 w:ins / w:del (text, line break) ........ ✅ suggestions with author and date, both ways ¹
 w:ins / w:del (paragraph mark) .......... ✅ structural suggestions ¹
-w:ins / w:del (table row, whole table) .. ✅ structural suggestions ¹
+w:ins / w:del (table row, whole table) .. ✅ structural suggestions ¹ (accepting a deleted row in Word also drops the text of a merged cell that begins in it; here it stays)
 w:rPrChange (run formatting) ............ ✅ format suggestions ¹
 w:moveFrom / w:moveTo ................... ⚠️ a deletion and an insertion; the link between them is lost ¹ (written by Compare)
 w:comment* / w:commentRange* ............ ✅ threads with replies and resolved state, both ways ¹

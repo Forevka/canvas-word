@@ -7,7 +7,8 @@
 //     charStyleToFont also emits verbatim for a registered custom family).
 // Call (and await) before the first layout.
 
-import { ARABIC_FONT_FAMILY, ARABIC_FONT_FILE, CJK_FONT_FAMILY, CJK_FONT_FILE, CLONE_FAMILIES, FONT_STYLES, HEBREW_FONT_FAMILY, HEBREW_FONT_FILE } from "../../fonts/clones";
+import { ARABIC_FONT_FAMILY, ARABIC_FONT_FILE, CJK_FONT_FAMILY, CJK_FONT_FILE, CLONE_FAMILIES, FONT_STYLES, HEBREW_FONT_FAMILY, HEBREW_FONT_FILE, KERNED } from "../../fonts/clones";
+import { KERNED_ONLY, PLAIN, withoutFeatures } from "../../fonts/features";
 import {
   CUSTOM_FONT_STYLES,
   faceUrlForStyle,
@@ -23,6 +24,14 @@ const STYLE_ATTRS: Record<string, { weight: string; style: string }> = {
   Italic: { weight: "400", style: "italic" },
   BoldItalic: { weight: "700", style: "italic" },
 };
+
+/** The two faces of a font: without kerning, as Word sets text, and with it (see features.ts). */
+function facesOf(family: string, bytes: Uint8Array<ArrayBuffer>, a: { weight: string; style: string }): FontFace[] {
+  return [
+    new FontFace(family, withoutFeatures(bytes, PLAIN), a),
+    new FontFace(family + KERNED, withoutFeatures(bytes, KERNED_ONLY), a),
+  ];
+}
 
 let builtinStarted: Promise<void> | null = null;
 // Per-face memoization (keyed by family∥style∥url) so a SECOND editor instance with
@@ -173,10 +182,7 @@ function loadBuiltins(onProgress?: (loaded: number, total: number) => void): Pro
         return bytes;
       }),
     );
-    const faces = specs.map((s, i) => {
-      const a = STYLE_ATTRS[s.style]!;
-      return new FontFace(s.fam, buffers[i]!, { weight: a.weight, style: a.style });
-    });
+    const faces = specs.flatMap((s, i) => facesOf(s.fam, buffers[i]!, STYLE_ATTRS[s.style]!));
     await Promise.all(faces.map((f) => f.load()));
     for (const f of faces) (document as Document & { fonts: FontFaceSet }).fonts.add(f);
   })();
@@ -209,9 +215,10 @@ function loadCustomFace(family: string, style: FontStyleName, url: string): Prom
         // style's weight/style. A missing optional face reuses the regular URL, so
         // the browser paints regular glyphs for it — matching the exporter, which
         // also resolves a missing style to the custom Regular (deterministic parity).
-        const face = new FontFace(family, buf, { weight: a.weight, style: a.style });
-        await face.load();
-        (document as Document & { fonts: FontFaceSet }).fonts.add(face);
+        for (const face of facesOf(family, new Uint8Array(buf), a)) {
+          await face.load();
+          (document as Document & { fonts: FontFaceSet }).fonts.add(face);
+        }
         return true;
       } catch (e) {
         // Don't hard-fail the editor for one bad URL — the canvas falls back to the

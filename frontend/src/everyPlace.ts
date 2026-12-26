@@ -137,6 +137,7 @@ export const everyPlace = (): Document => {
       { ...custom, id: "sources", customType: BIBLIOGRAPHY_BLOCK, data: { all: true } },
       paragraph("break", [run("The section ends")], { sectionBreak: { type: "evenPage", props: patch } }),
       paragraph("last", [run("Last words")]),
+      { kind: "table", id: "auto", revision: 0, widthMode: "autofitContents", rows: [{ cells: [cell("auto1"), cell("auto2")] }] }, // no widths
     ],
     watermark: TEXT_WATERMARK, stylesheet: { styles: [{ id: "Normal", name: "Normal", char: {}, para: {} }, heading, { id: "Strong", name: "Strong", type: "character", char: { bold: true }, para: {} }], defaultStyleId: "Normal", carried: { "w:latentStyles": "<w:latentStyles/>" } },
     lists: { list: { id: "list", levels: [level, level], carried: { "w:multiLevelType": "<w:multiLevelType/>" } } }, tableStyles: { Grid: tableStyle },
@@ -161,7 +162,7 @@ const suggested = (id: string, more: Partial<Suggestion>): Suggestion => ({
   id, kind: "insert", anchor: { start: { blockId: "heading", offset: 1 }, end: { blockId: "heading", offset: 4 } }, author: { id: "u1", firstName: "Ada", lastName: "L" }, createdAt: 1, ...more,
 });
 const structural = (id: string, blockId: string, op: Op, inverse: Op): Suggestion =>
-  suggested(id, { kind: "structural", anchor: { start: { blockId, offset: 0 }, end: { blockId, offset: 0 } }, structural: { op, inverse, blockId, order: 1, seam: false, was: "before", ends: ["heading"] } });
+  suggested(id, { kind: "structural", anchor: { start: { blockId, offset: 0 }, end: { blockId, offset: 0 } }, structural: { op, inverse, blockId, order: 1, seam: false, was: "before", beside: { above: ["c"], below: ["c"] }, ends: ["heading"] } });
 const row = { cells: [cell("r1"), cell("r2", { blocks: [{ ...image, id: "in-row" }] })] };
 
 /** Comments and suggestions on that document. */
@@ -177,6 +178,7 @@ export const everyReview = (): ReviewLayer =>
       structural("s6", "table", { type: "removeTableRow", tableId: "table", rowIndex: 2 }, { type: "insertTableRow", tableId: "table", rowIndex: 2, row }),
       structural("s7", "table", { type: "removeTableColumn", tableId: "table", colIndex: 2 }, { type: "insertTableColumn", tableId: "table", colIndex: 2, cells: row.cells, fractions: [0.3, 0.3, 0.4] }),
       structural("s8", "last", { type: "splitParagraph", at: { blockId: "break", offset: 3 }, newBlockId: "last" }, { type: "mergeParagraphs", firstBlockId: "break" }),
+      structural("s9", "table", { type: "setTableStructure", tableId: "table", rows: [table.rows[0]!], change: { row: { index: 1, back: false } } }, { type: "setTableStructure", tableId: "table", rows: table.rows, change: { row: { index: 1, back: true } } }),
     ],
     threads: [{
       id: "t1", anchor: { start: { blockId: "last", offset: 0 }, end: { blockId: "last", offset: 4 } }, status: "open",

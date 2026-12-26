@@ -408,7 +408,7 @@ export declare class ParagraphBuilder<P extends StoryBuilder> {
     positionPx?: number;
     /** Width of the letters in percent, 1 to 600. */
     widthScalePct?: number;
-    /** Kerning from this font size on. */
+    /** Kerning from this font size on; none without it, as in Word. */
     kerningMinPx?: number;
     emphasisMark?: EmphasisMark;
     outline?: boolean;

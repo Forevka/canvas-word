@@ -7,6 +7,7 @@
 import {
   layoutNextRichInlineLineRange,
   materializeRichInlineLineRange,
+  type RichInlineLine,
   type RichInlineCursor,
   type RichInlineLineRange,
 } from "@chenglou/pretext/rich-inline";
@@ -21,7 +22,7 @@ import { placeLists } from "./derivedText";
 export { effectiveSection, resolveSections } from "@cw/shared";
 import { countListItem, markerText, pageNumberText, type ListDefinition, type ListLevel } from "@cw/shared";
 import type { InlineFragment, LayoutTree, LineBox, Page, PlacedBlock, PlacedImage, PlacedShape, PlacedWatermark } from "./layoutTree";
-import { dividesWord, PrepareCache, prepareRunSegment, setActiveCjkFallback, setActiveArabicFallback, setActiveHebrewFallback, applyCjkLocale, type PreparedSegment } from "./prepareCache";
+import { dividesWord, PrepareCache, prepareRunSegment, setActiveCjkFallback, setActiveArabicFallback, setActiveHebrewFallback, applyCjkLocale, type PreparedSegment, type Spaces } from "./prepareCache";
 import { charStyleToFont, measureTextWidth } from "./metrics";
 import { placeWatermark } from "./watermark";
 import { widthScale, PARA_DECOR_OUTSET_PX } from "../paint/paintStyle";
@@ -89,6 +90,12 @@ let activeSpaces = new Map<string, { over: number; under: number }>();
 /** Whether the space after a paragraph and the space before the next are added up, and
  *  whether a paragraph that begins a page by itself keeps its space before there. */
 let activeSpacing = { sum: false, atPageBreak: true };
+
+/** Whether the spaces of a justified line may become narrower: in Word from version 15 of a file on. */
+let activeSqueeze = false;
+/** The document says that it is one of Word 2010 or before: a table's width in percent doesn't count
+ *  the margins of its outer cells, which stand out from the text. */
+let activeStandOut = false;
 
 /** Word's automatic space between paragraphs: 14 pt. */
 const AUTO_SPACE_PX = (14 * 96) / 72;
@@ -356,7 +363,7 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
     listCtx: CellListCtx,
   ): ReturnType<typeof measureTable> => {
     touched?.add(t.id);
-    return atWidth(tableCache, t, width, widthsKept, () => measureTable(t, width, getLinesF, listCtx));
+    return atWidth(tableCache, t, width, widthsKept, () => measureTable(t, width, getLinesF, listCtx, activeStandOut));
   };
 
   // Fourth cache tier: per-page header/footer layout. On a 98-page report this is
@@ -427,20 +434,24 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
       // past the last explicit stop advances by this interval (Word's behavior).
       activeDefaultTabStopPx = doc.defaultTabStopPx && doc.defaultTabStopPx > 0 ? doc.defaultTabStopPx : DEFAULT_TAB_STOP_PX;
       activeLists = doc.lists ?? {};
-      if (doc.lists !== listsMeasured) {
+      // Caption numbers, cross-references and citations are laid out as they read now, not as stored.
+      const display = displayDocument(doc);
+      const said = display.doc.compatSettings?.find((c) => c.name === "compatibilityMode")?.val;
+      const mode = Number(said ?? 12);
+      const standOut = said !== undefined && mode < 15;
+      if (doc.lists !== listsMeasured || activeSqueeze !== mode >= 15 || activeStandOut !== standOut) {
         // A number or bullet counts in the height of its line.
         linesCache.clear();
         tableCache.clear();
         listsMeasured = doc.lists;
       }
+      activeSqueeze = mode >= 15;
+      activeStandOut = standOut;
       activeJoins = new Map();
       activeSpaces = new Map();
+      activeSpacing = { sum: display.doc.sumParagraphSpacing === true, atPageBreak: mode < 15 };
       const rawBand = options?.rawBand ?? null;
-      // Caption numbers, cross-references and citations are laid out as they read now, not as stored.
-      const display = displayDocument(doc);
       doc = display.doc;
-      const mode = Number(doc.compatSettings?.find((c) => c.name === "compatibilityMode")?.val ?? 12);
-      activeSpacing = { sum: doc.sumParagraphSpacing === true, atPageBreak: mode < 15 };
       const paged = display.pages && pagedBands(display.pages);
       joinBoxes(doc.blocks);
       spaceParagraphs(doc.blocks, "page");
@@ -542,7 +553,7 @@ interface RawFrag {
   frag: InlineFragment;
   hadGap: boolean; // eaten separator whitespace preceded this fragment
   gap: number; // width (px) of that separator gap — needed to rebuild x after bidi reorder
-  spaces: number; // U+0020 count inside the fragment text
+  spaces: number; // U+0020 count inside the fragment text, but for those at the end of the line
 }
 
 interface BrokenLine {
@@ -552,6 +563,8 @@ interface BrokenLine {
   end: RichInlineCursor;
   /** It ends within a word, or is wider than it may be: nothing before that fits. */
   cut: boolean;
+  /** It is a little too wide: its spaces are to become narrower. */
+  squeezed?: boolean;
 }
 
 function segRunOffsets(runs: Run[], base: number): number[] {
@@ -566,6 +579,10 @@ function segRunOffsets(runs: Run[], base: number): number[] {
 
 /** Whether a paragraph goes to a new page, and isn't the last line of the one before it. */
 const startsPage = (p: Paragraph): boolean => p.style.pageBreakBefore === true && !isPageBreakOnly(p);
+
+/** An empty paragraph that ends a section. As in Word it doesn't begin a page: it stays on the one
+ *  that the section's text ends on, even when that is full. */
+const endsSection = (p: Paragraph): boolean => p.style.sectionBreak !== undefined && p.runs.every((r) => BLANK.test(r.text));
 
 /** A fully-hidden paragraph takes ZERO space — unless it carries a structural
  *  break, which we keep so the break isn't lost. */
@@ -603,6 +620,15 @@ const exactSize = (px: number): number => {
   const exact = Math.round(px * 1.5) / 1.5;
   return Math.abs(exact - px) < 0.006 ? exact : px;
 };
+
+/** A length as it is in Word, in twentieths of a point: 20 pt are kept as 26.67 px. */
+const exactLength = (px: number): number => {
+  const exact = Math.round(px * 15) / 15;
+  return Math.abs(exact - px) < 0.006 ? exact : px;
+};
+
+/** How far (px) rounded lengths may take text past the end of a page that it fills in Word. */
+const ROUNDING = 0.1;
 
 function textExtent(p: ParaStyle, style: CharStyle, text = ""): Extent {
   const { ascent, descent } = naturalHeight(firstFamilyToken(style.fontFamily), text);
@@ -650,11 +676,11 @@ function markerExtent(p: Paragraph): Extent {
 function lineBoxOf(p: LineSpacing, { above, below, font }: Extent): { height: number; ascent: number; leading?: number } {
   const natural = above + below;
   if (p.lineRule === "exact") {
-    const height = p.lineHeightPx ?? natural;
+    const height = p.lineHeightPx !== undefined ? exactLength(p.lineHeightPx) : natural;
     return { height, ascent: height * 0.8 };
   }
   if (p.lineRule === "atLeast") {
-    const height = Math.max(natural, p.lineHeightPx ?? 0);
+    const height = Math.max(natural, exactLength(p.lineHeightPx ?? 0));
     return { height, ascent: height - below };
   }
   const leading = Math.max(0, p.lineHeight - 1) * font;
@@ -720,7 +746,52 @@ function nextLineRange(seg: PreparedSegment, maxWidth: number, cursor: RichInlin
 const endsInWord = (seg: PreparedSegment, { end, fragments }: RichInlineLineRange): boolean =>
   end.graphemeIndex > 0 ? fragments.length > 1 : dividesWord(seg, end);
 
-/** Break ONE line of a SEGMENT at maxWidth. Mutates runCursors (snapshot before
+/** Spaces that pretext didn't lay out, from `x` on. */
+function spaceFrags(p: Paragraph, seg: PreparedSegment, spaces: Spaces[], runStarts: number[], x: number): RawFrag[] {
+  return spaces.map(({ run, start, end, width }) => {
+    const { text, style } = seg.runs[run]!;
+    x += width;
+    return {
+      frag: { blockId: p.id, startOffset: runStarts[run]! + start, endOffset: runStarts[run]! + end, text: text.slice(start, end), style, x: x - width, width },
+      hadGap: false,
+      gap: 0,
+      spaces: end - start,
+    };
+  });
+}
+
+/** The spaces that justifying a line changes: how many they are and how wide together. */
+function innerSpaces(seg: PreparedSegment, line: RichInlineLine): { count: number; width: number; last: number } {
+  let [count, width, last] = [0, 0, 0];
+  line.fragments.forEach((f, i) => {
+    const { style } = seg.runs[f.itemIndex]!;
+    last = measureTextWidth(" ", charStyleToFont(style)) + (style.letterSpacingPx ?? 0);
+    const own = countSpaces(i === line.fragments.length - 1 ? f.text.trimEnd() : f.text);
+    if (f.gapBefore > 0) count += seg.spaces?.get(f.itemIndex)?.reduce((n, s) => n + s.end - s.start, 0) ?? 1;
+    count += own;
+    width += f.gapBefore + own * last;
+  });
+  return { count, width, last };
+}
+
+/** A line of justified text with more on it than fits, as Word does when that changes its spaces
+ *  less: each gives up to a quarter of its width, and at most half of what it would gain when the
+ *  line ended where it fits. */
+function squeezedLine(seg: PreparedSegment, maxWidth: number, cursor: RichInlineCursor | undefined, fitting: RichInlineLine): RichInlineLine | null {
+  const inner = innerSpaces(seg, fitting);
+  for (let width = maxWidth + (inner.width + inner.last) / 4; ; ) {
+    const range = nextLineRange(seg, width, cursor);
+    if (!range || range.width <= Math.max(maxWidth, fitting.width) || range.end.graphemeIndex > 0) return null;
+    const line = materializeRichInlineLineRange(seg.prepared, range);
+    const spaces = innerSpaces(seg, line);
+    const less = range.width - maxWidth;
+    if (less <= spaces.width / 4 + 0.01 && 2 * less * inner.count <= (maxWidth - fitting.width) * spaces.count) return line;
+    width = range.width - 0.1;
+  }
+}
+
+/** Break ONE line of a SEGMENT at maxWidth. With `squeeze` a justified line may be a little
+ *  wider, see squeezedLine. Mutates runCursors (snapshot before
  *  calling if the line might be rejected and re-broken at another width). */
 function breakNextLine(
   p: Paragraph,
@@ -729,16 +800,27 @@ function breakNextLine(
   cursor: RichInlineCursor | undefined,
   runStarts: number[],
   runCursors: number[],
+  squeeze = false,
 ): BrokenLine | null {
+  // The spaces at the start are no part of what pretext lays out.
+  const lead = (cursor === undefined && seg.lead) || [];
+  const leadWidth = lead.reduce((sum, s) => sum + s.width, 0);
+  maxWidth = Math.max(1, maxWidth - leadWidth);
   const range = nextLineRange(seg, maxWidth, cursor);
   if (range === null) return null;
-  const line = materializeRichInlineLineRange(seg.prepared, range);
+  const fitting = materializeRichInlineLineRange(seg.prepared, range);
+  const squeezed = squeeze ? squeezedLine(seg, maxWidth, cursor, fitting) : null;
+  const line = squeezed ?? fitting;
 
-  const frags: RawFrag[] = [];
-  let x = 0;
+  // As in Word, justifying doesn't stretch the spaces at the start.
+  const frags: RawFrag[] = spaceFrags(p, seg, lead, runStarts, 0).map((rf) => ({ ...rf, spaces: 0 }));
+  let x = leadWidth;
   let extent = NO_EXTENT;
 
   for (const f of line.fragments) {
+    const spaces = f.gapBefore > 0 ? seg.spaces?.get(f.itemIndex) : undefined;
+    if (spaces) frags.push(...spaceFrags(p, seg, spaces, runStarts, x));
+    const gap = spaces ? 0 : f.gapBefore;
     x += f.gapBefore;
     const run = seg.runs[f.itemIndex]!;
     // Inline equation: the math box drives the line's vertical metrics (not the
@@ -759,8 +841,8 @@ function breakNextLine(
           width: f.occupiedWidth,
           equation: box,
         },
-        hadGap: f.gapBefore > 0,
-        gap: f.gapBefore,
+        hadGap: gap > 0,
+        gap,
         spaces: 0,
       });
       x += f.occupiedWidth;
@@ -784,13 +866,15 @@ function breakNextLine(
         width: occupied,
       };
       if (m.map) frag.offsetMap = m.map;
-      frags.push({ frag, hadGap: f.gapBefore > 0, gap: f.gapBefore, spaces: countSpaces(f.text) });
+      frags.push({ frag, hadGap: gap > 0, gap, spaces: countSpaces(f.text) });
     }
     x += occupied;
   }
 
+  const last = frags.at(-1);
+  if (last) last.spaces = countSpaces(last.frag.text.trimEnd());
   if (extent.font === 0) extent = emptyExtent(p, seg.endStyle ?? p.runs[0]?.style);
-  return { frags, width: line.width, extent, end: line.end, cut: range.end.graphemeIndex > 0 || endsInWord(seg, range) || range.width > maxWidth + 0.01 };
+  return { frags, width: leadWidth + line.width, extent, end: line.end, ...(squeezed ? { squeezed: true, cut: false } : { cut: range.end.graphemeIndex > 0 || endsInWord(seg, range) || range.width > maxWidth + 0.01 }) };
 }
 
 interface RawLine {
@@ -807,6 +891,7 @@ interface RawLine {
   tabArrows?: LineBox["tabArrows"];
   paragraphEnd?: boolean;
   lineBreak?: boolean;
+  squeezed?: boolean;
   /** Tab-stop line with absolute fragment x baked in — never bidi-reordered. */
   tabbed?: boolean;
 }
@@ -901,6 +986,7 @@ function layoutTabbedSegment(
   let curX = firstIndent;
   let extent = NO_EXTENT;
   let hasTab = false;
+  let squeezed = false;
   let lineStart = segStart;
 
   const flush = (isLast: boolean): void => {
@@ -916,6 +1002,7 @@ function layoutTabbedSegment(
       // pure wrapped continuation lines justify normally when the paragraph does.
       lastOfSegment: isLast || hasTab,
       ...(hasTab ? { tabbed: true } : {}),
+      ...(squeezed && !hasTab ? { squeezed } : {}),
       ...(curFrags.length === 0 && lineStart > 0 ? { emptyOffset: lineStart } : {}),
       ...(curLeaders.length > 0 ? { leaders: curLeaders } : {}),
       ...(curArrows.length > 0 ? { tabArrows: curArrows } : {}),
@@ -926,6 +1013,7 @@ function layoutTabbedSegment(
     curX = 0;
     extent = NO_EXTENT;
     hasTab = false;
+    squeezed = false;
   };
 
   pieces.forEach((pc, i) => {
@@ -1003,8 +1091,15 @@ function layoutTabbedSegment(
       }
       curX = shift + bl.width;
       extent = highest(extent, bl.extent);
-      bl = breakNextLine(p, pseg, Math.max(24, contentWidth), bl.end, runStarts, runCursors);
+      squeezed = bl.squeezed === true;
+      bl = breakNextLine(p, pseg, Math.max(24, contentWidth), bl.end, runStarts, runCursors, mayBeSqueezed(p));
       if (bl) flush(false); // previous line complete; this piece wrapped to a new line
+    }
+    if (i === pieces.length - 1) return;
+    // The spaces before a tab take their room.
+    for (const rf of spaceFrags(p, pseg, prep.trail ?? [], runStarts, curX)) {
+      curFrags.push(rf);
+      curX += rf.frag.width;
     }
   });
 
@@ -1014,10 +1109,10 @@ function layoutTabbedSegment(
 
 /** Justify a line: distribute `slack` px across every inter-word space (painted
  *  via ctx.wordSpacing, so the fragment stays ONE fillText) and every eaten
- *  inter-fragment gap. Mutates each fragment's x / width / wordSpacing in place;
+ *  inter-fragment gap. A squeezed line gives instead of getting. Mutates each fragment's x / width / wordSpacing in place;
  *  the caller applies any left-edge offset (indent / float box) separately. */
-function justifyLine(frags: RawFrag[], slack: number): void {
-  if (slack <= 0) return;
+function justifyLine(frags: RawFrag[], slack: number, squeezed = false): void {
+  if (slack <= 0 && !squeezed) return;
   const totalGaps = frags.reduce((s, rf) => s + rf.spaces + (rf.hadGap ? 1 : 0), 0);
   if (totalGaps <= 0) return;
   const extra = slack / totalGaps;
@@ -1089,6 +1184,7 @@ function splitFragByLevel(rf: RawFrag, levels: Int8Array): RawFrag[] {
   const font = charStyleToFont(frag.style);
   const fullW = measureTextWidth(frag.text, font) || frag.width;
   const out: RawFrag[] = [];
+  let spaces = rf.spaces;
   for (let k = 0; k < bounds.length - 1; k++) {
     const a = bounds[k]!;
     const b = bounds[k + 1]!;
@@ -1097,10 +1193,12 @@ function splitFragByLevel(rf: RawFrag, levels: Int8Array): RawFrag[] {
     // width (pretext's occupiedWidth includes letter-spacing this measure omits).
     // Guard fullW===0 (zero-width control/combining runs) so we never emit NaN.
     const w = fullW > 0 ? (measureTextWidth(sub, font) / fullW) * frag.width : 0;
+    const own = Math.min(spaces, countSpaces(sub));
+    spaces -= own;
     out.push({
       hadGap: k === 0 ? rf.hadGap : false,
       gap: k === 0 ? rf.gap : 0,
-      spaces: countSpaces(sub),
+      spaces: own,
       frag: {
         ...frag,
         text: sub,
@@ -1169,6 +1267,8 @@ function mirrorTabbedLineRtl(rl: RawLine, levels: Int8Array | null, contentWidth
   if (rl.tabArrows) rl.tabArrows = rl.tabArrows.map((a) => ({ x1: contentWidth - a.x2, x2: contentWidth - a.x1 }));
 }
 
+const mayBeSqueezed = (p: Paragraph): boolean => activeSqueeze && p.style.align === "justify";
+
 function paragraphLines(p: Paragraph, contentWidth: number, cache: PrepareCache): LineBox[] {
   const segments = cache.get(p);
   const lines: LineBox[] = [];
@@ -1207,9 +1307,10 @@ function paragraphLines(p: Paragraph, contentWidth: number, cache: PrepareCache)
     for (;;) {
       const indent = first ? p.style.indentFirstLinePx : 0;
       const lineMaxWidth = contentWidth - indent;
-      const bl = breakNextLine(p, seg, lineMaxWidth, cursor, runStarts, runCursors);
+      const bl = breakNextLine(p, seg, lineMaxWidth, cursor, runStarts, runCursors, mayBeSqueezed(p));
       if (bl === null) break;
       raw.push({
+        ...(bl.squeezed ? { squeezed: true } : {}),
         frags: bl.frags,
         width: bl.width,
         indent,
@@ -1277,7 +1378,7 @@ function paragraphLines(p: Paragraph, contentWidth: number, cache: PrepareCache)
     else if (align === "right") startX += slack;
     // Justify works on the VISUAL fragment order (bidi reorder already ran), so it
     // distributes slack across the line's gaps edge-to-edge regardless of direction.
-    else if (align === "justify" && !rl.lastOfSegment) justifyLine(rl.frags, slack);
+    else if (align === "justify" && (rl.squeezed || !rl.lastOfSegment)) justifyLine(rl.frags, slack, rl.squeezed);
     for (const rf of rl.frags) rf.frag.x += startX;
     const box: LineBox = { y, height: rl.height, ascent: rl.ascent, fragments: rl.frags.map((rf) => rf.frag) };
     if (rl.leading !== undefined) box.leading = rl.leading;
@@ -1612,7 +1713,7 @@ function layoutDocument(
   // The bottom that columns of equal height must keep to (see `balance`).
   let limitY = Infinity;
   /** The lowest y for text once `more` px of notes are added. */
-  const bottomWith = (more: number): number => Math.min(contentBottom - Math.max(reserved + more, ahead), limitY);
+  const bottomWith = (more: number): number => Math.min(contentBottom + ROUNDING - Math.max(reserved + more, ahead), limitY);
   const bottomY = (): number => bottomWith(0);
   const placedNotes = new Set<string>();
   const pageNotes: string[][] = [[]];
@@ -2368,6 +2469,7 @@ function layoutDocument(
           cursor,
           runStarts,
           runCursors,
+          mayBeSqueezed(p) && !box.right,
         );
         if (bl === null) break;
         y = top;
@@ -2433,7 +2535,8 @@ function layoutDocument(
         // and flushes any buffered line — it's now confirmed non-last.
         if (palign === "justify") {
           if (justifyPrev) justifyLine(justifyPrev.frags, justifyPrev.slack);
-          justifyPrev = right ? null : { frags: bl.frags, slack };
+          justifyPrev = right || bl.squeezed ? null : { frags: bl.frags, slack };
+          if (bl.squeezed) justifyLine(bl.frags, slack, true);
         }
         pushLine(frags, line);
         cursor = right ? right.end : bl.end;
@@ -2596,7 +2699,7 @@ function layoutDocument(
     let ok = yy <= bottomY();
     for (let k = bi + 1; ok; k++) {
       const m2 = measured[k];
-      if (m2 === undefined) break;
+      if (m2 === undefined || (m2.kind === "para" && endsSection(m2.block))) break;
       // Columns that end together must not grow for what comes below them.
       if (colCount > 1 && measuredDoc[k]! > sections[secIdx]!.endBlock) break;
       if (m2.kind !== "para") {
@@ -2717,8 +2820,10 @@ function layoutDocument(
     else if (block.style.columnBreakBefore === true && page.blocks.length > colStartCount) newPage();
     spaceOn = page;
     spaceIn = colIdx;
-    if (block.style.pageBreakOnly === "end" && isPageBreakOnly(block)) {
+    const full = limitY === Infinity && endsSection(block) && y + spaceOver + neededTotal(lines) > bottomY() && colHasContent();
+    if (full || (block.style.pageBreakOnly === "end" && isPageBreakOnly(block))) {
       const under = y;
+      y = Math.min(y, bottomY());
       placeParagraph(block, lines.map((l) => ({ ...l, height: 0 })));
       y = under;
       return;
@@ -3393,7 +3498,7 @@ function layoutBand(
       placed.push({ blockId: b.id, x, y: y + line.top, firstLineIndex: 0, lines: [], shape: placedShapeOf(b) });
       y += line.height + spaceOf(b).under;
     } else {
-      const m = measureTable(b, width, getBandLines, EMPTY_LIST_CTX);
+      const m = measureTable(b, width, getBandLines, EMPTY_LIST_CTX, activeStandOut);
       placed.push(placeTable(b, m.rows, m.colWidths, originX + m.xOffset, y, m.tableWidth, 0, EMPTY_LIST_CTX));
       y += m.height;
     }
@@ -3508,6 +3613,22 @@ function shiftPlaced(p: PlacedBlock, dy: number): PlacedBlock {
 const DEFAULT_CELL_MARGIN = { top: 0, right: 7.2, bottom: 0, left: 7.2 } as const;
 const cellMargin = (c: TableCell): { top: number; right: number; bottom: number; left: number } =>
   c.margin ?? DEFAULT_CELL_MARGIN;
+
+/** The margins above and below the content in every row. As in Word, the cells of a row share the
+ *  largest that one of them has, or a merged cell that reaches into the row. */
+export const rowMargins = (t: TableBlock): { top: number; bottom: number }[] => {
+  const all = t.rows.map(() => ({ top: 0, bottom: 0 }));
+  t.rows.forEach((row, ri) => {
+    for (const cell of row.cells) {
+      const { top, bottom } = cellMargin(cell);
+      for (const m of all.slice(ri, ri + Math.max(1, cell.rowSpan ?? 1))) {
+        m.top = Math.max(m.top, top);
+        m.bottom = Math.max(m.bottom, bottom);
+      }
+    }
+  });
+  return all;
+};
 
 // ---------------------------------------------------------------------------
 // Autofit (content-driven) column sizing — only exercised when a table's
@@ -3641,10 +3762,9 @@ function cellMinMax(
   if (pref) {
     // abs: px is literal. pct: px holds the fraction (0..1) of the table width,
     // resolved against the available width (close enough; the exact table width
-    // is circular with the solve).
-    const prefPx = pref.type === "pct" ? pref.px * available : pref.px;
-    if (prefPx > min) min = prefPx;
-    if (prefPx > max) max = prefPx;
+    // is circular with the solve). As in Word it is what the cell wants, however long its
+    // text is, and not the least.
+    max = Math.max(min, pref.type === "pct" ? pref.px * available : pref.px);
   }
   return { min, max };
 }
@@ -3749,7 +3869,11 @@ type MeasuredCellItem =
 interface MeasuredCell {
   cell: TableCell;
   items: MeasuredCellItem[];
+  /** With `top` and `bottom`. */
   height: number;
+  /** The margins above and below the content: as in Word, the largest of the cells in the row. */
+  top: number;
+  bottom: number;
   /** Rendered width — colSpan cells cover several columns. */
   width: number;
   /** First grid column this cell occupies (accounts for rowspan holes above). */
@@ -3776,8 +3900,10 @@ interface MeasuredRow {
   under: number;
   /** The height without what a merged cell needs that ends in it. */
   own: number;
-  /** The least height the document sets (w:trHeight), with the line above. 0 without one. */
+  /** The least height the document sets (w:trHeight), with the line above and the margins. 0 without one. */
   min: number;
+  /** The margins above and below the content of its cells. */
+  margins: number;
 }
 
 /** Vertical-text rotation a cell's w:textDirection requests, or null for the
@@ -3819,21 +3945,25 @@ function measureTable(
   contentWidth: number,
   getLines: (p: Paragraph, width: number) => LineBox[],
   listCtx: CellListCtx,
+  standOut = false,
 ): { rows: MeasuredRow[]; colWidths: number[]; height: number; tableWidth: number; xOffset: number } {
   const mode = t.widthMode ?? "fixed";
+  const outer = standOut && t.rows[0]?.cells.length ? { left: cellMargin(t.rows[0].cells[0]!).left, right: cellMargin(t.rows[0].cells.at(-1)!).right } : { left: 0, right: 0 };
+  const whole = contentWidth + (t.preferredWidth?.type === "pct" || mode !== "fixed" ? outer.left + outer.right : 0);
   let colWidths: number[];
   if (mode === "fixed") {
     const fracs = effectiveFractions(t);
     // A preferred width shrinks the whole grid (columns keep their proportions);
     // absent, the table spans the full content width as it historically did.
-    const target = resolveTableWidth(t.preferredWidth, contentWidth, fracs.length);
+    const target = resolveTableWidth(t.preferredWidth, whole, fracs.length);
     colWidths = fracs.map((f) => f * target);
   } else {
     // Content-driven: measure each cell's min/max, solve the grid, THEN run the
     // existing height pass below at the solved widths (two passes over the cells;
     // the expensive prepared segments are cached so only re-breaks repeat).
-    const perCol = autofitColMinMax(t, listCtx, getLines, contentWidth);
-    colWidths = solveColumns(perCol, contentWidth, mode);
+    const available = mode === "autofitWindow" && t.preferredWidth?.type === "pct" ? resolveTableWidth(t.preferredWidth, whole, 1) : whole;
+    const perCol = autofitColMinMax(t, listCtx, getLines, available);
+    colWidths = solveColumns(perCol, available, mode);
   }
   const ncols = colWidths.length;
 
@@ -3842,12 +3972,13 @@ function measureTable(
   // right past it (HTML-table column assignment). With no rowSpan anywhere this
   // reduces exactly to the old left-to-right placement.
   const rowsRemaining = new Array<number>(ncols).fill(0);
-  const rows: MeasuredRow[] = t.rows.map((row) => {
+  const rows: MeasuredRow[] = t.rows.map((row, ri) => {
     let col = 0;
     const cells: MeasuredCell[] = row.cells.map((cell) => {
       while (col < ncols && rowsRemaining[col]! > 0) col++;
       const span = Math.max(1, cell.colSpan ?? 1);
-      const rowSpan = Math.max(1, cell.rowSpan ?? 1);
+      // No more rows than there are, or its text would wait for one to go on in.
+      const rowSpan = Math.min(t.rows.length - ri, Math.max(1, cell.rowSpan ?? 1));
       const colStart = col;
       let width = 0;
       for (let k = 0; k < span; k++) width += colWidths[col + k] ?? colWidths[ncols - 1] ?? 40;
@@ -3888,7 +4019,7 @@ function measureTable(
           flow = Math.max(flow, m.tableWidth);
           return { kind: "table", block: b, ...m };
         });
-        return { cell, items: rotItems, height: flow + mgn.top + mgn.bottom, width, colStart, rowSpan, rot };
+        return { cell, items: rotItems, height: flow, top: 0, bottom: 0, width, colStart, rowSpan, rot };
       }
       let h = 0;
       const items: MeasuredCellItem[] = cell.blocks.map((b, i) => {
@@ -3926,17 +4057,23 @@ function measureTable(
         if (b.kind === "custom") return { kind: "custom", block: b, width: innerWidth, height: measureCustom(b, innerWidth), line };
         return { kind: b.kind, block: b, width: b.widthPx * scale, height: b.heightPx * scale, line } as MeasuredCellItem;
       });
-      return { cell, items, height: h + mgn.top + mgn.bottom, width, colStart, rowSpan };
+      return { cell, items, height: h, top: 0, bottom: 0, width, colStart, rowSpan };
     });
     for (let c = 0; c < ncols; c++) if (rowsRemaining[c]! > 0) rowsRemaining[c]!--;
-    return { cells, height: 0, line: 0, drawn: 0, under: 0, own: 0, min: 0 };
+    return { cells, height: 0, line: 0, drawn: 0, under: 0, own: 0, min: 0, margins: 0 };
   });
   // The lines between the rows make them higher: the thickest of a row's cells, or of those above.
-  const own = rows.map((r) => Math.max(0, ...r.cells.map(({ cell }) => lineThickness(cell.borders?.top))));
+  // A cell's own upper line lies above its margin; that of a cell above lies in the margins.
+  const own = new Array<number>(rows.length).fill(0);
   const above = new Array<number>(rows.length + 1).fill(0);
+  const margins = rowMargins(t);
+  const inset = new Array<number>(rows.length).fill(0);
   rows.forEach((r, ri) => {
     for (const { cell, rowSpan } of r.cells) {
+      const line = lineThickness(cell.borders?.top);
       const end = Math.min(rows.length, ri + rowSpan);
+      own[ri] = Math.max(own[ri]!, line);
+      inset[ri] = Math.max(inset[ri]!, line + cellMargin(cell).top);
       above[end] = Math.max(above[end]!, lineThickness(cell.borders?.bottom));
     }
   });
@@ -3944,17 +4081,24 @@ function measureTable(
 
   // Row heights: single-row cells fix their row; a rowspan cell only forces extra
   // height (added to its last row) when its content exceeds the rows it covers.
-  // Fixed/min row height (w:trHeight): "atLeast" grows the row to the height floor;
+  // Fixed/min row height (w:trHeight): "atLeast" is the least height between the margins;
   // "exact" pins it (content taller than the box is clipped at paint), and has the line
-  // above in it. Applied before the rowspan-overflow pass so a forced-tall row counts
+  // above and the upper margin in it, but not the lower one. Applied before the rowspan-overflow pass so a forced-tall row counts
   // toward a span.
   rows.forEach((r, ri) => {
-    const set = t.rows[ri]!.props?.height;
+    const { height } = t.rows[ri]!.props ?? {};
+    const set = height && { ...height, value: exactLength(height.value) };
     r.drawn = lines[ri]!;
-    // What only the cells above have as their lower line lies in the top margin here, as in Word.
-    r.line = r.drawn - Math.min(r.drawn - own[ri]!, ...r.cells.map((c) => cellMargin(c.cell).top));
+    const { top, bottom } = margins[ri]!;
+    r.line = Math.max(above[ri]!, inset[ri]!, top) - top;
     r.under = lines[ri + 1]!;
-    r.min = !set ? 0 : set.rule === "exact" ? set.value : set.value + r.line;
+    r.margins = top + bottom;
+    for (const c of r.cells) {
+      c.top = top;
+      c.bottom = margins[Math.min(rows.length, ri + c.rowSpan) - 1]!.bottom;
+      c.height += c.top + c.bottom;
+    }
+    r.min = !set ? 0 : set.rule === "exact" ? set.value + bottom : r.line + set.value + r.margins;
     r.height = r.own = set?.rule === "exact" ? r.min : Math.max(r.min, r.line + Math.max(0, ...r.cells.filter((c) => c.rowSpan === 1).map((c) => c.height)));
   });
   stretchForMerged(rows);
@@ -3964,16 +4108,18 @@ function measureTable(
   // exactly the box (window).
   const tableWidth =
     mode === "fixed" && !t.preferredWidth ? contentWidth : colWidths.reduce((s, w) => s + w, 0);
-  // Alignment only has room to act when the table is narrower than its band — true
-  // for a preferred width OR AutoFit-to-Contents; a full-width table never shifts.
-  // A table indent (w:tblInd) shifts the whole table right on TOP of that, like a
-  // paragraph's left indent (issue #61).
-  const xOffset = tableAlignOffset(t.align, contentWidth, tableWidth) + (t.indentPx ?? 0);
+  // As in Word, a table that is wider than its band stands out on both sides when it is
+  // centred, and on the left when it is right-aligned. A table indent (w:tblInd) shifts the
+  // whole table right, like a paragraph's left indent (issue #61).
+  const xOffset = tableAlignOffset(t.align, contentWidth, tableWidth) + (t.align === "right" ? outer.right : 0) + (t.indentPx ?? 0);
   return { rows, colWidths, height: tableHeight(rows), tableWidth, xOffset };
 }
 
-/** Resolve a table's preferred total width to px, clamped to a sane floor and the
- *  available content width. Absent preference → the full content width. */
+/** The widest table in Word: 22 inches. */
+const MAX_TABLE_PX = 2112;
+
+/** Resolve a table's preferred total width to px, clamped to a sane floor and what Word
+ *  allows. Absent preference → the full content width. */
 function resolveTableWidth(
   pref: TableBlock["preferredWidth"],
   contentWidth: number,
@@ -3982,7 +4128,7 @@ function resolveTableWidth(
   if (!pref) return contentWidth;
   const raw = pref.type === "pct" ? (pref.value / 100) * contentWidth : pref.value;
   const floor = Math.min(contentWidth, Math.max(1, ncols) * 24); // never below ~24px/col
-  return Math.max(floor, Math.min(contentWidth, raw));
+  return Math.max(floor, Math.min(MAX_TABLE_PX, raw));
 }
 
 /** Horizontal shift of a table within its band for the given alignment. */
@@ -3992,7 +4138,6 @@ function tableAlignOffset(
   tableWidth: number,
 ): number {
   const slack = contentWidth - tableWidth;
-  if (slack <= 0) return 0;
   return align === "center" ? slack / 2 : align === "right" ? slack : 0;
 }
 
@@ -4038,8 +4183,7 @@ interface DivideOptions {
 
 /** Divide a cell so that the first part is at most `room` tall. `took`: it has content. */
 function divideCell(mc: MeasuredCell, room: number, o: DivideOptions): { head: MeasuredCell; tail: MeasuredCell; took: boolean } {
-  const mgn = cellMargin(mc.cell);
-  const around = mgn.top + mgn.bottom;
+  const around = mc.top + mc.bottom;
   const nothing = { ...mc, items: [], height: around };
   if (mc.height <= room || mc.items.length === 0) return { head: mc, tail: nothing, took: mc.items.length > 0 };
   if (mc.rot) {
@@ -4048,11 +4192,11 @@ function divideCell(mc: MeasuredCell, room: number, o: DivideOptions): { head: M
     const items = mc.items.map((it) => (it.kind === "para" ? { ...it, lines: o.getLines(it.block, Math.max(8, room - around - it.block.style.indentLeftPx - (it.block.style.indentRightPx ?? 0))) } : it));
     return { head: { ...mc, items, height: room }, tail: nothing, took: true };
   }
-  const limit = room - mgn.bottom;
+  const limit = room - mc.bottom;
   const head: MeasuredCellItem[] = [];
   let rest = mc.items;
-  let used = mgn.top; // with the space after the last paragraph, which may be cut
-  let end = mgn.top; // without it
+  let used = mc.top; // with the space after the last paragraph, which may be cut
+  let end = mc.top; // without it
   let took = false;
   while (rest.length > 0) {
     const it = rest[0]!;
@@ -4121,8 +4265,8 @@ function divideCell(mc: MeasuredCell, room: number, o: DivideOptions): { head: M
     rest = rest.slice(1);
   }
   return {
-    head: { ...mc, items: head, height: Math.max(end, Math.min(used, limit)) + mgn.bottom },
-    tail: rest.length > 0 ? { ...mc, items: rest, height: mc.height - (used - mgn.top) } : nothing,
+    head: { ...mc, items: head, height: Math.max(end, Math.min(used, limit)) + mc.bottom },
+    tail: rest.length > 0 ? { ...mc, items: rest, height: mc.height - (used - mc.top) } : nothing,
     took,
   };
 }
@@ -4167,8 +4311,8 @@ function divideRows(rows: MeasuredRow[], first: number, n: number, room: number 
   const cells = [...(row ? tails : [...next.cells, ...tails])].sort((a, b) => a.colStart - b.colStart);
   rest[0] = { ...next, cells };
   if (row) {
-    head.push({ cells: own.map((c) => ({ ...c.head, part: true })), height, line: row.line, drawn: row.drawn, under: row.under, own: height, min: height });
-    const min = next.min > height ? next.min - height + row.line : 0;
+    head.push({ cells: own.map((c) => ({ ...c.head, part: true })), height, line: row.line, drawn: row.drawn, under: row.under, own: height, min: height, margins: row.margins });
+    const min = next.min > height ? next.min - height + row.line + row.margins : 0;
     rest[0] = { ...next, cells: cells.map((c) => ({ ...c, part: true })), own: min, min };
   }
   if (moved) {
@@ -4229,10 +4373,10 @@ function placeTable(
         // lines. paint/geometry map local→page via translate(origin)+rotate(angle):
         //   tbRl (CW)  anchors the TOP-RIGHT inner corner, stacking lines leftward;
         //   btLr (CCW) anchors the BOTTOM-LEFT corner, stacking lines rightward.
-        const innerH = contentHeight - mgn.top - mgn.bottom;
+        const innerH = contentHeight - mc.top - mc.bottom;
         const angle = cellRotAngle(mc.rot);
         const originX = mc.rot === "cw" ? cx + mgn.left + innerWidth : cx + mgn.left;
-        const originY = mc.rot === "cw" ? contentY + mgn.top : contentY + mgn.top + innerH;
+        const originY = mc.rot === "cw" ? contentY + mc.top : contentY + mc.top + innerH;
         let ly = 0; // local stack axis (→ page width after rotation)
         for (const it of mc.items) {
           const { over, under } = it.kind === "table" ? { over: 0, under: 0 } : spaceOf(it.block);
@@ -4311,12 +4455,12 @@ function placeTable(
       }
       // Vertical alignment: by default content hugs the top. For center/bottom,
       // offset the whole block stack by the slack between the content height
-      // (mc.height already folds in the cell margins) and the cell's painted box,
+      // (mc.height already folds in the margins) and the cell's painted box,
       // which is taller when the row is forced up by a sibling or a rowSpan.
       const vAlign = mc.cell.vAlign;
       const vSlack = vAlign === "center" || vAlign === "bottom" ? Math.max(0, contentHeight - mc.height) : 0;
       const vOffset = vAlign === "center" ? vSlack / 2 : vAlign === "bottom" ? vSlack : 0;
-      let py = contentY + mgn.top + vOffset;
+      let py = contentY + mc.top + vOffset;
       for (const it of mc.items) {
         const { over, under } = it.kind === "table" ? { over: 0, under: 0 } : spaceOf(it.block);
         if (it.kind === "para") {
@@ -4364,14 +4508,14 @@ function placeTable(
             blocks.push({
               blockId: it.block.id,
               x: cx + mgn.left + anchor.offsetXPx,
-              y: contentY + mgn.top + anchor.offsetYPx,
+              y: contentY + mc.top + anchor.offsetYPx,
               firstLineIndex: 0,
               lines: [],
               image: placedImage,
             });
             continue;
           }
-          const innerH = contentHeight - mgn.top - mgn.bottom;
+          const innerH = contentHeight - mc.top - mc.bottom;
           py += over;
           // A lone photo in a cell taller than it fits (e.g. a rowSpan comp-photo
           // column) is filled object-fit:cover — scaled to cover the cell box,
@@ -4381,7 +4525,7 @@ function placeTable(
             const w = it.block.widthPx * scale;
             const h = it.block.heightPx * scale;
             const ix0 = cx + mgn.left;
-            const iy0 = contentY + mgn.top;
+            const iy0 = contentY + mc.top;
             blocks.push({
               blockId: it.block.id,
               x: ix0 + (innerWidth - w) / 2,
@@ -4443,7 +4587,7 @@ function placeTable(
             blocks.push({
               blockId: it.block.id,
               x: cx + mgn.left + sAnchor.offsetXPx,
-              y: contentY + mgn.top + sAnchor.offsetYPx,
+              y: contentY + mc.top + sAnchor.offsetYPx,
               firstLineIndex: 0,
               lines: [],
               shape: ps,

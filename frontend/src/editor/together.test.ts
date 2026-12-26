@@ -1,10 +1,10 @@
 // Three people in one table, or moving pages, with the editor's own commands and undo, in every
 // order in which their edits can meet (as shared/src/transform.orders.test.ts, which has no undo).
 import {
-  acceptSuggestion, applyOps, applyReviewOp, bakeReview, byParagraph, completeOp, emptyReview, gridColumnCount, mapReviewAnchors, placeBlocks, rejectAllSuggestions, rejectSuggestion, restoreBookmarks, shownSuggestions, textOfRuns, transformBoth, transformOps, tryApplyEdit, untangled, wireOps,
+  acceptSuggestion, applyOps, applyReviewOp, bakeReview, buildTableGrid, byParagraph, cellsInRect, completeOp, emptyReview, gridColumnCount, mapReviewAnchors, mergeRows, placeBlocks, rejectAllSuggestions, rejectSuggestion, restoreBookmarks, shownSuggestions, textOfRuns, transformBoth, transformOps, tryApplyEdit, untangled, wireOps,
   type Block, type Document, type Op, type Paragraph, type ReviewLayer, type ReviewOp, type Suggestion, type TableBlock, type TableCell,
 } from "@cw/shared";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { intercept } from "../review/intercept";
 import { computePageGroups } from "../layout/pageGroups";
 import {
@@ -35,6 +35,19 @@ const start = (): Document => ({
     para("z", "After."),
   ],
 });
+/** With a cell over three rows, one over two rows and columns, and one over two columns. */
+const startMerged = (): Document => {
+  const doc = start();
+  const table = doc.blocks[1] as TableBlock;
+  let { rows } = table;
+  for (const [r0, c0, r1, c1] of [[0, 0, 2, 0], [1, 2, 2, 3], [4, 1, 4, 2]] as const) {
+    const grid = buildTableGrid({ ...table, rows });
+    const all = cellsInRect(grid, { r0, c0, r1, c1 }).map((s) => s.cell);
+    const { colSpan: _c, rowSpan: _r, ...first } = all[0]!;
+    rows = mergeRows(grid, { r0, c0, r1, c1 }, { ...first, blocks: all.flatMap((c) => c.blocks), ...(c1 > c0 ? { colSpan: c1 - c0 + 1 } : {}), ...(r1 > r0 ? { rowSpan: r1 - r0 + 1 } : {}) });
+  }
+  return { ...doc, blocks: [doc.blocks[0]!, { ...table, rows }, doc.blocks[2]!] };
+};
 const tableIn = (d: Document): TableBlock | undefined => d.blocks.find((b): b is TableBlock => b.kind === "table");
 const paragraphs = (blocks: readonly Block[]): Paragraph[] => blocks.flatMap((b) => (b.kind === "paragraph" ? [b] : b.kind === "table" ? b.rows.flatMap((r) => r.cells.flatMap((c) => paragraphs(c.blocks))) : []));
 const textIn = (d: Document): string => paragraphs(d.blocks).map((p) => textOfRuns(p.runs)).join("\n");
@@ -166,9 +179,10 @@ const paste = (text: string): Command => {
 };
 
 /** Without `deleting`, every word has to be there in the end. */
-function session(seed: number, { deleting = false, merging = false, suggesting = false }): string[] {
+function session(seed: number, { deleting = false, merging = false, suggesting = false, suggestsDeleting = false, from = start }): string[] {
   const rng = random(seed);
-  const { log, people, settle } = meet(["x", "y", "z"]);
+  const { log, people, settle } = meet(["x", "y", "z"], from());
+  suggesting ||= suggestsDeleting;
   if (suggesting) people[0]!.suggesting = true;
   const typed = new Map<string, { gone: boolean }>();
   const words = new Map<Person, ({ gone: boolean } | null)[]>(people.map((p) => [p, []]));
@@ -189,8 +203,9 @@ function session(seed: number, { deleting = false, merging = false, suggesting =
     const what = rng(deleting ? 23 : 19);
     const did = (ok: boolean, word: { gone: boolean } | null = null): void => void (ok && mark.push(word));
     if (suggesting && who === people[0]) {
-      // Only adds rows and columns, and takes all of them back now and then.
-      if (what < 14) did(who.does(what % 2 ? insertTableRowCmd("below") : insertTableColumnCmd("right"), p.id));
+      // Only adds rows and columns, or deletes some too, and takes all of it back now and then.
+      if (suggestsDeleting && what > 6 && what < 14) did((what % 2 ? table.rows.length > 3 : gridColumnCount(table) > 2) && who.does(what % 2 ? deleteTableRowCmd() : deleteTableColumnCmd(), p.id));
+      else if (what < 14) did(who.does(what % 2 ? insertTableRowCmd("below") : insertTableColumnCmd("right"), p.id));
       else who.rejectsAll();
       return;
     }
@@ -238,17 +253,25 @@ function session(seed: number, { deleting = false, merging = false, suggesting =
   const bad: string[] = [];
   for (const p of people) if (JSON.stringify(content(p.doc)) !== JSON.stringify(content(log.doc))) bad.push(`${p.name} sees something else`);
   const all = textIn(log.doc);
-  for (const [word, { gone }] of typed) {
+  // What somebody writes in a row while another deletes it is gone.
+  for (const [word, { gone }] of suggestsDeleting ? [] : typed) {
     const times = all.split(word).length - 1;
     // Undoing two merges of the same cells at once may leave a word twice, or one that was undone.
     if (merging ? times === 0 && !gone && !deleting : deleting ? times > 1 : times !== (gone ? 0 : 1)) bad.push(`${word} is there ${times} times${gone ? ", though undone" : ""}`);
   }
   const cellIds = tableIn(log.doc)?.rows.flatMap((r) => r.cells.map((c) => c.id)) ?? [];
-  if (cellIds.some((id) => people[0]!.suggested.has(id.split("+")[0]!))) bad.push("a suggested row or column is still there");
+  // Undoing one's own deletion of a suggested column brings that back, also after it was rejected.
+  if (!deleting && cellIds.some((id) => people[0]!.suggested.has(suggestsDeleting ? id : id.split("+")[0]!))) bad.push("a suggested row or column is still there");
+  const end = tableIn(log.doc);
+  const grid = end && buildTableGrid(end);
+  if (grid && (grid.slots.some((r) => r.some((c) => !c)) || end.rows.flatMap((r) => r.cells).reduce((n, c) => n + (c.colSpan ?? 1) * (c.rowSpan ?? 1), 0) !== grid.rows * grid.cols)) bad.push("a cell is missing, or too large");
   const ids = paragraphs(log.doc.blocks).map((p) => p.id);
   if (!merging && new Set(ids).size !== ids.length) bad.push("a paragraph is there twice");
   return bad.map((b) => `seed ${seed}: ${b}`);
 }
+
+// Each test keeps the thread busy for seconds, and between two of them the runner wants to hear from it.
+afterEach(() => new Promise((done) => setTimeout(done)));
 
 describe("three people in one table", () => {
   const seeds = Array.from({ length: 200 }, (_, i) => i + 1);
@@ -256,6 +279,8 @@ describe("three people in one table", () => {
   it("lose no word when they merge and divide cells", () => expect(seeds.flatMap((s) => session(s, { merging: true }))).toEqual([]), 60_000);
   it("have nothing twice when rows and columns are deleted, and undone, and done again", () => expect(seeds.flatMap((s) => session(s, { deleting: true }))).toEqual([]), 60_000);
   it("have every word when suggested rows and columns are rejected", () => expect(seeds.flatMap((s) => session(s, { suggesting: true }))).toEqual([]), 60_000);
+  it.each([{}, { merging: true }, { deleting: true }, { suggesting: true }, { suggestsDeleting: true }, { suggestsDeleting: true, deleting: true }, { deleting: true, merging: true }])("are as well off where cells are merged from the start (%o)", (how) => expect(seeds.slice(0, 60).flatMap((s) => session(s, { ...how, from: startMerged }))).toEqual([]), 60_000);
+  it.each([{}, { deleting: true }])("have no cell twice or missing when suggested deletions are rejected (%o)", (how) => expect(seeds.slice(0, 60).flatMap((s) => session(s, { ...how, suggestsDeleting: true }))).toEqual([]), 60_000);
   it("see the same with all of that", () => expect(seeds.flatMap((s) => session(s, { deleting: true, merging: true }))).toEqual([]), 60_000);
 });
 

@@ -51,6 +51,7 @@ import { carriedAnchor } from "./anchor";
 import { HOLDS, indentXml, listPlace, LOOSE, NOT_DEFAULT, SYMBOL_BULLETS } from "./carry";
 import type { MediaStore } from "./media";
 import type { NumberingData } from "./numbering";
+import { carriedGrid, columnsOfCells } from "./tableWidth";
 import type { ResolvedTableStyle, StyleResolver, StylesData, TableLayer, TableLayers } from "./styles";
 import type {
   IRBlock,
@@ -187,6 +188,8 @@ export interface Mapper {
   keptSections(): { props: IRParaProps; patch: SectionPatch }[];
   /** The `TOC` fields in order: verbatim instruction, and the blocks of their results. */
   tocFields(): { instruction: string; blockIds: string[] }[];
+  /** The ids of tables without a width, which are as wide as their columns. */
+  asWideAsColumns: ReadonlySet<string>;
 }
 
 /** Cell/table/table-style shading cascade pick (issue #150): return the first
@@ -208,6 +211,9 @@ export function createMapper(
   /** The last section, and the paragraphs that end the others. */
   lastSection: IRSection | null = null,
   endsOfSections: readonly IRParaProps[] = [],
+  tableIndent: (styleId: string | undefined) => number | undefined = () => undefined,
+  /** Before Word 2013 a table's indent is where its text begins, and not its edge. */
+  indentOfText = false,
 ): Mapper {
   // Import-distinct id prefix: commands.ts mints `n…`, sampleDoc `b…`.
   let nextId = 0;
@@ -219,6 +225,7 @@ export function createMapper(
 
   // Bookmark markers resolved to model positions, keyed by w:id; paired into
   // ranges in bookmarks(). Start carries the name; end may live in a later block.
+  const asWideAsColumns = new Set<string>();
   const bookmarkStarts = new Map<string, { name: string; pos: DocPosition }>();
   const bookmarkEnds = new Map<string, DocPosition>();
 
@@ -1098,14 +1105,21 @@ export function createMapper(
     // Always emit colFractions of the true width: dropped continuation cells mean
     // a row's cell count no longer equals the column count, so the layout engine
     // can't infer the column count from cells.length anymore.
-    table.colFractions = columnFractions(ir.colWidthsTwips, width);
+    const ofStyle = tableLayers(ir.styleId, {}, 0, 0, 1, 1).marginTwips;
+    const { left, right } = { ...ofStyle, ...ir.cellMarginTwips };
+    const columns = columnsOfCells(ir, width, left + right);
+    if (columns) table.carried = { ...table.carried, ...carriedGrid(columns) };
+    table.colFractions = columnFractions(columns ?? ir.colWidthsTwips, width);
     if (ir.widthMode && ir.widthMode !== "fixed") table.widthMode = ir.widthMode;
+    if (ir.asWideAsColumns) asWideAsColumns.add(table.id);
     if (ir.preferredWidthTwips) table.preferredWidth = { type: "px", value: round2(twipsToPx(ir.preferredWidthTwips)) };
     else if (ir.preferredWidthPct) table.preferredWidth = { type: "pct", value: ir.preferredWidthPct };
     if (ir.align && ir.align !== "left") table.align = ir.align;
     // Minor & advanced table props (issue #61): indent + RTL column order drive
     // layout; overlap/caption/description round-trip as metadata.
-    if (ir.indentTwips) table.indentPx = round2(twipsToPx(ir.indentTwips));
+    const indent = ir.indentTwips ?? tableIndent(ir.styleId);
+    if (indent !== undefined && indentOfText && !inCell && !table.align) table.indentPx = round2(twipsToPx(indent) - (rows[0]?.cells[0]?.margin?.left ?? twipsToPx(left)));
+    else if (indent) table.indentPx = round2(twipsToPx(indent));
     if (ir.bidiVisual) table.bidiVisual = true;
     if (ir.overlap) table.overlap = ir.overlap;
     if (ir.caption) table.caption = ir.caption;
@@ -1121,7 +1135,6 @@ export function createMapper(
     else if (ir.bordersSpecified) table.defaultBorders = {};
     if (ir.shd) table.defaultShading = ir.shd;
     if (ir.cellMarginTwips) {
-      const ofStyle = tableLayers(ir.styleId, {}, 0, 0, 1, 1).marginTwips;
       table.defaultCellMargin = marginTwipsToPx({ ...ofStyle, ...ir.cellMarginTwips });
     }
     return table;
@@ -1152,6 +1165,7 @@ export function createMapper(
   }
 
   return {
+    asWideAsColumns,
     mapBlocks,
     mapSection,
     emptyParagraph,

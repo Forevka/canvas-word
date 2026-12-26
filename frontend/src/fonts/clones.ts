@@ -5,6 +5,7 @@
 // keeps the original family names; only rendering/measuring/embedding map to a
 // clone. See src/export/shared/fonts/LICENSES.md.
 
+import type { CharStyle } from "@cw/shared";
 import { customFontFor, customMetrics, isRegistrableFontDef, type CustomFontDef } from "./customRegistry";
 
 // "TimesNewRoman" is the genuine Microsoft Times New Roman (bundled at the user's
@@ -130,11 +131,30 @@ export const CLONE_METRICS: Record<string, { ascent: number; descent: number }> 
   NotoSansHebrew: { ascent: 1.068, descent: 0.292 },
 };
 
+/** After the name of a family: its faces that kern (w:kern). See features.ts. */
+export const KERNED = " Kerned";
+
+/** Whether Word kerns this text: only from a size on, if one is given. */
+const kerns = (s: CharStyle): boolean => (s.kerningMinPx ?? 0) > 0 && s.fontSizePx > s.kerningMinPx! - 0.05;
+
+/** The first family of a style, by the name of the faces that draw it. */
+export function drawnFamily(s: CharStyle): string {
+  const family = firstFamilyToken(s.fontFamily);
+  return kerns(s) ? family + KERNED : family;
+}
+
+/** The name of a style's faces in the browser. The fallback faces of scripts are there only once. */
+export function faceFamily(s: CharStyle): string {
+  const { clone } = cloneFamilyFor(firstFamilyToken(s.fontFamily));
+  return kerns(s) && (customFontFor(clone) || (CLONE_FAMILIES as readonly string[]).includes(clone)) ? clone + KERNED : clone;
+}
+
 /** Resolve one CSS-stack family token to the face family the editor/exporters
  *  render with. A registered custom font resolves to ITSELF (no clone, no
  *  substitution) and shadows a built-in of the same name; otherwise it maps to the
  *  bundled clone (or the Arimo fallback). */
-export function cloneFamilyFor(family: string): { clone: string; substituted: boolean } {
+export function cloneFamilyFor(name: string): { clone: string; substituted: boolean } {
+  const family = name.endsWith(KERNED) ? name.slice(0, -KERNED.length) : name;
   const custom = customFontFor(family);
   if (custom) return { clone: custom.family, substituted: false };
   const key = family.trim().toLowerCase().replace(/^["']|["']$/g, "");

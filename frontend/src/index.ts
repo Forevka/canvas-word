@@ -15,7 +15,7 @@ import { soundDocument, soundReview, adoptDocument, applyEdit, canCite, complete
 import { bandParagraphIds, partMarks, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, headingLevels, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
 import { displayDocument, isBibliography, isDerivedField, isHiddenBookmark, isHostField, itemsOf, sourcesOf, type BibliographyData } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
-import { createLayoutEngine, type LayoutEngine } from "./layout/engine";
+import { createLayoutEngine, rowMargins, type LayoutEngine } from "./layout/engine";
 import {
   caretRect,
   documentEdges,
@@ -1984,7 +1984,9 @@ export function createEditor(
     // "atLeast" (#76), where layout still floors the row at its content height.
     const oldHeight = row.props?.height ?? null;
     const rule: "atLeast" | "exact" = oldHeight?.rule ?? "atLeast";
-    const baseHeight = hit.y - hit.rowTop; // currently rendered row height (doc px)
+    // The rendered height (doc px), without the margins that aren't in the height of a row.
+    const { top, bottom } = rowMargins(table)[hit.rowIndex]!;
+    const baseHeight = hit.y - hit.rowTop - bottom - (rule === "exact" ? 0 : top);
     const startY = ev.clientY;
     const zoom = paint.getZoom() || 1; // client px → doc px (zoom-correct, unlike a raw delta)
     const MIN_ROW_PX = 4;

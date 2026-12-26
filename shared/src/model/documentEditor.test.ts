@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { CharStyle, Document, Paragraph, Run, SdtProps, SectionProps } from "./document";
 import { DocumentEditor } from "./documentEditor";
+import { linesOf } from "./tableLines";
 import { getParagraphs, sdtText, textOf } from "./query";
 
 const CHAR: CharStyle = { fontFamily: "Georgia", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#000" };
@@ -550,6 +551,17 @@ describe("DocumentEditor — table row/column edits", () => {
     const t = ed.doc.blocks[0] as import("./document").TableBlock;
     expect(t.rows[0]!.cells).toHaveLength(1);
     expect(textOf(t.rows[0]!.cells[0]!.blocks[0] as Paragraph)).toBe("Name");
+  });
+
+  it("does both beside a cell that is merged over several rows", () => {
+    const t = table2("t", [["Name", "Age"], ["Ada", "36"], ["x", "40"]]);
+    const rows = t.rows.map((r, i) => (i === 1 ? { ...r, cells: [{ ...r.cells[0]!, rowSpan: 2 }, r.cells[1]!] } : i === 2 ? { ...r, cells: [r.cells[1]!] } : r));
+    const ed = new DocumentEditor({ section: section(), blocks: [{ ...t, rows }] });
+    const texts = (): string[][] => linesOf((ed.doc.blocks[0] as import("./document").TableBlock).rows, "row").map((l) => l.map((c) => textOf(c!.blocks[0] as Paragraph)));
+    ed.insertTableRowAt("t", 2, ["Bob", "50"]);
+    expect(texts()).toEqual([["Name", "Age"], ["Ada", "36"], ["Ada", "50"], ["Ada", "40"]]);
+    ed.deleteColumnByHeader("t", "Name");
+    expect(texts()).toEqual([["Age"], ["36"], ["50"], ["40"]]);
   });
 
   it("throws for an unknown header", () => {

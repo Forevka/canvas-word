@@ -15,6 +15,7 @@ const inBlocks = (blocks: readonly Block[], fn: (img: ImageBlock) => void): void
 const inOp = (op: Op, fn: (img: ImageBlock) => void): void => {
   if (op.type === "insertBlock") inBlocks([op.block], fn);
   else if (op.type === "insertTableColumn") for (const cell of op.cells) inBlocks(cell.blocks, fn);
+  else if (op.type === "setTableStructure") for (const row of op.rows) for (const cell of row.cells) inBlocks(cell.blocks, fn);
   else if (op.type === "insertTableRow") for (const cell of op.row.cells) inBlocks(cell.blocks, fn);
 };
 

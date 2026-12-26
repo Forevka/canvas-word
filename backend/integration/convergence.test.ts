@@ -528,6 +528,13 @@ describe("being offline", () => {
     s.docId = (await s.store.createDocument(serializeDocument(doc))).docId;
     await s.start();
     const [anna, ben] = [await s.join(), await s.join()];
+    // An editor from before 0.14 doesn't say what a new block is next to.
+    const send = anna.sync.localEdit.bind(anna.sync);
+    anna.sync.localEdit = (ops) => send(ops.map((op) => {
+      if (op.type !== "insertBlock") return op;
+      const { after: _, before: __, ...older } = op;
+      return older;
+    }));
     await s.settle();
     const stored = (n: number): Promise<void> => expect.poll(() => s.store.getHead(s.docId)).toBe(n);
     // What Anna sends arrives, but she gets no answer.
