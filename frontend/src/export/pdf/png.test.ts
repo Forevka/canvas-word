@@ -45,9 +45,23 @@ describe("a PNG that is taken apart for a PDF", () => {
   });
 
   it("isn't when its data can't be unpacked", async () => {
-    for (const data of [deflateSync(new Uint8Array(500)).subarray(0, 6), Uint8Array.of(0x78, 0x9c, 7, 7, 7, 7, 7, 7)]) {
+    const whole = deflateSync(new Uint8Array(5 * 45));
+    const changed = (at: number): Uint8Array => whole.map((byte, i) => (i === (at + whole.length) % whole.length ? byte ^ 1 : byte));
+    // Cut short, not packed at all, a wrong beginning, a wrong or missing checksum, and the right one after a wrong one.
+    for (const data of [whole.subarray(0, 6), Uint8Array.of(0x78, 0x9c, 7, 7, 7, 7, 7, 7), changed(0), changed(-1), whole.subarray(0, -4), Buffer.concat([changed(-1), whole.subarray(-4)])]) {
       expect((await pdfOf(png(header(11, 5, 8, 6), ["IDAT", data], END))).warnings.map((w) => w.code)).toEqual(["image-format-unsupported"]);
     }
+  });
+
+  it("is a frame and a warning when a row is damaged, or when pdfkit would misread it", async () => {
+    const rows = (last: number): Chunk => ["IDAT", deflateSync(Uint8Array.from(Array.from({ length: 5 }, (_, row) => [row === 4 ? last : row, ...new Array<number>(44).fill(200)]).flat()))];
+    expect((await pdfOf(png(header(11, 5, 8, 6), rows(4), END))).warnings).toEqual([]);
+    expect((await pdfOf(png(header(11, 5, 8, 6), rows(5), END))).warnings.map((w) => w.code)).toEqual(["image-format-unsupported"]);
+    const narrow = png(header(4, 1, 8, 2, 1), ["IDAT", deflateSync(Uint8Array.of(0, 9, 9, 9, 0, 9, 9, 9, 0, 9, 9, 9, 9, 9, 9))], END);
+    expect((await pdfOf(narrow)).warnings.map((w) => w.code)).toEqual(["image-format-unsupported"]);
+    // From 5 by 5 on a picture has all seven passes.
+    const passes = [[1, 1], [1, 1], [2, 1], [1, 2], [3, 1], [2, 3], [5, 2]].flatMap(([across, down]) => Array.from({ length: down! }, (_, i) => [i, ...new Array<number>(across! * 3).fill(200)]).flat());
+    expect((await pdfOf(png(header(5, 5, 8, 2, 1), ["IDAT", deflateSync(Uint8Array.from(passes))], END))).warnings).toEqual([]);
   });
 
   it("can't hide its real size", () => {
@@ -61,6 +75,7 @@ describe("a PNG that is taken apart for a PDF", () => {
       [["tEXt", [...header(1, 1, 8, 6)[1]]], large, zeros(5)],
       [header(1, 1, 255, 6), zeros(5)],
       [header(1, 1, 8, 7), zeros(5)],
+      [header(9, 9, 8, 6, 2), zeros(5)],
     ] as Chunk[][]) {
       expect(() => checkPng(png(...chunks, END))).toThrow("not a PNG");
     }

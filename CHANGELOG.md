@@ -270,8 +270,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - A small .docx that unpacks to gigabytes, or holds more than the memory can take, is refused with a message, and with 422
   by a server (413 before). It ended the import. `runImport` takes `limits`, and its error has the code `TOO_LARGE`. A picture
   of more than 268 million pixels is left out, and can't be inserted. A PDF has an empty frame for a PNG whose data unpacks to more
-  than its pixels, or can't be unpacked, which ended the export. Very many line breaks in a paragraph, or empty sections, no
-  longer stop a file from opening.
+  than its pixels, or can't be read: with one the export ran out of memory or never ended. Very many line breaks in a paragraph,
+  or empty sections, no longer stop a file from opening.
 
 ## [0.13.0] — 2026-12-25
 
