@@ -1,11 +1,16 @@
 // The cells of the first sheet of an Excel workbook, as Excel shows them.
 
+import { MAX_RECIPIENT_FIELDS } from "@cw/shared";
 import { openArchive } from "../import/docx/zip";
 import { ImportError } from "../import/docx/types";
 import { attrOf, child, elsOf, parsePart, type XmlEl } from "../review/ooxml/xml";
 
-/** As many as Word takes. */
-const MAX_COLUMNS = 255;
+/** A small file can unpack to gigabytes, and ten thousand cells can share one long text. This
+ *  is a list of some 80,000 people with 20 columns, in bytes of XML and in letters. */
+const [MAX_UNPACKED, MAX_LETTERS] = [64_000_000, 64_000_000];
+/** Excel takes no longer format. */
+const MAX_FORMAT = 255;
+const tooLarge = (): Error => new Error("This workbook is too large. Copy the recipients into a workbook of their own.");
 
 /** Formats that a workbook names by number only. */
 const BUILT_IN: Record<number, string> = {
@@ -15,15 +20,23 @@ const BUILT_IN: Record<number, string> = {
 };
 
 export function readXlsx(bytes: Uint8Array, locale?: string): string[][] {
-  let zip: ReturnType<typeof openArchive>;
-  try {
-    zip = openArchive(bytes);
-  } catch (e) {
-    throw new Error(e instanceof ImportError && e.code === "ENCRYPTED" ? "This workbook has a password, or is of an old kind (.xls). Save it as .xlsx without a password." : "This is not an Excel workbook (.xlsx).");
-  }
+  let [unpacked, letters] = [0, 0];
+  known.clear();
+  const unpack = (name: string): string | undefined => {
+    try {
+      return openArchive(bytes, (f) => {
+        if (f.name !== name) return false;
+        unpacked += Math.max(f.size, f.originalSize);
+        return unpacked <= MAX_UNPACKED;
+      }).text(name);
+    } catch (e) {
+      throw new Error(e instanceof ImportError && e.code === "ENCRYPTED" ? "This workbook has a password, or is of an old kind (.xls). Save it as .xlsx without a password." : "This is not an Excel workbook (.xlsx).");
+    }
+  };
   // Some programs put a prefix before every name.
   const part = (name: string): XmlEl | undefined => {
-    const text = zip.text(name);
+    const text = unpack(name);
+    if (unpacked > MAX_UNPACKED) throw tooLarge();
     return text === undefined ? undefined : elsOf(parsePart(text.replace(/(<\/?)\w+:/g, "$1"), name)).find((n) => !n.tagName.startsWith("?"));
   };
   const book = part("xl/workbook.xml");
@@ -36,7 +49,7 @@ export function readXlsx(bytes: Uint8Array, locale?: string): string[][] {
 
   const strings = named(part("xl/sharedStrings.xml"), "si").map(stringOf);
   const styles = part("xl/styles.xml");
-  const custom = new Map(named(child(styles, "numFmts"), "numFmt").map((f) => [Number(attrOf(f, "numFmtId")), attrOf(f, "formatCode") ?? "General"]));
+  const custom = new Map(named(child(styles, "numFmts"), "numFmt").map((f) => [Number(attrOf(f, "numFmtId")), (attrOf(f, "formatCode") ?? "General").slice(0, MAX_FORMAT)]));
   const formats = named(child(styles, "cellXfs"), "xf").map((xf) => {
     const id = Number(attrOf(xf, "numFmtId") ?? 0);
     return custom.get(id) ?? BUILT_IN[id] ?? "General";
@@ -59,7 +72,9 @@ export function readXlsx(bytes: Uint8Array, locale?: string): string[][] {
     const cells: string[] = [];
     named(row, "c").forEach((c, i) => {
       const at = columnOf(attrOf(c, "r")) ?? i;
-      if (at < MAX_COLUMNS) cells[at] = valueOf(c);
+      if (at >= MAX_RECIPIENT_FIELDS) return;
+      cells[at] = valueOf(c);
+      if ((letters += cells[at]!.length) > MAX_LETTERS) throw tooLarge();
     });
     return Array.from(cells, (cell) => cell ?? "");
   });
@@ -87,15 +102,22 @@ export interface NumberFormatOptions {
 /** What a part of a number format is: a text as it is, or a sign with a meaning. */
 type Token = { text: string } | { sign: string };
 
+/** The sections of a format. A sheet has few formats and many cells. */
+const known = new Map<string, { section: string; tokens: Token[] }[]>();
+function sectionsOf(code: string): { section: string; tokens: Token[] }[] {
+  let sections = known.get(code);
+  if (!sections) known.set(code, (sections = splitSections(code).map((section) => ({ section, tokens: tokensOf(section) }))));
+  return sections;
+}
+
 export function formatNumber(value: number, code: string, o: NumberFormatOptions = {}): string {
   if (!Number.isFinite(value)) return "";
-  const sections = splitSections(code);
+  const sections = sectionsOf(code);
   // Positive; negative; zero. A negative number with a section of its own has no minus.
   const own = sections.length > 1 && value < 0;
-  const section = own ? sections[1]! : sections.length > 2 && value === 0 ? sections[2]! : sections[0]!;
+  const { section, tokens } = own ? sections[1]! : sections.length > 2 && value === 0 ? sections[2]! : sections[0]!;
   const n = own ? -value : value;
   const locale = /\[\$-(0*409)\]/.test(section) ? "en-US" : o.locale;
-  const tokens = tokensOf(section);
   if (tokens.some((t) => "sign" in t && /^(\[?[ymdhs]|date|time|longdate)/i.test(t.sign))) return formatDate(n, tokens, { ...o, locale });
   const digits = tokens.filter((t): t is { sign: string } => "sign" in t).map((t) => t.sign).join("");
   // Not a pattern for numbers, or a fraction.
@@ -135,8 +157,17 @@ function tokensOf(section: string): Token[] {
   return out;
 }
 
+// One takes longer to make than a thousand numbers to write.
+const numberFormats = new Map<string, Intl.NumberFormat>();
+function numberFormat(locale: string | undefined, options: Intl.NumberFormatOptions): Intl.NumberFormat {
+  const key = JSON.stringify([locale, options]);
+  let format = numberFormats.get(key);
+  if (!format) numberFormats.set(key, (format = new Intl.NumberFormat(locale, options)));
+  return format;
+}
+
 const general = (n: number, locale: string | undefined): string =>
-  new Intl.NumberFormat(locale, { useGrouping: false, maximumSignificantDigits: Math.abs(n) >= 1e11 ? 15 : 11, numberingSystem: "latn" }).format(n);
+  numberFormat(locale, { useGrouping: false, maximumSignificantDigits: Math.abs(n) >= 1e11 ? 15 : 11, numberingSystem: "latn" }).format(n);
 
 function formatDigits(value: number, tokens: Token[], digits: string, locale: string | undefined): string {
   const percent = digits.split("%").length - 1;
@@ -150,9 +181,9 @@ function formatDigits(value: number, tokens: Token[], digits: string, locale: st
     power = Math.floor(Math.log10(n));
     n /= 10 ** power;
   }
-  const places = fraction.replace(/[^0#?]/g, "");
+  const places = fraction.replace(/[^0#?]/g, "").slice(0, 20); // no browser writes more
   const least = places.replace(/#+$/, "").length;
-  const shown = new Intl.NumberFormat(locale, {
+  const shown = numberFormat(locale, {
     minimumIntegerDigits: Math.max(1, Math.min(21, whole.replace(/[^0]/g, "").length)),
     minimumFractionDigits: least,
     maximumFractionDigits: places.length,
@@ -181,12 +212,22 @@ function formatDigits(value: number, tokens: Token[], digits: string, locale: st
   return (signs + tokens.map((t, i) => ("text" in t ? t.text : i === first ? number : t.sign === "%" ? "%" : "")).join("")).trim();
 }
 
+/** The day after the last one that Excel knows. */
+const AFTER_9999 = 2958466;
+const dateFormats = new Map<string, Intl.DateTimeFormat>();
+function dateFormat(locale: string | undefined, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+  const key = JSON.stringify([locale, options]);
+  let format = dateFormats.get(key);
+  if (!format) dateFormats.set(key, (format = new Intl.DateTimeFormat(locale, { timeZone: "UTC", calendar: "gregory", numberingSystem: "latn", ...options })));
+  return format;
+}
+
 function formatDate(serial: number, tokens: Token[], o: NumberFormatOptions): string {
-  if (serial < 0) return general(serial, o.locale);
+  if (serial < 0 || serial >= AFTER_9999) return general(serial, o.locale);
   // Excel counts a 29 February 1900, which there was not.
   const days = o.from1904 ? serial + 1462 : serial < 60 ? serial + 1 : serial;
   const at = new Date(Math.round((days - 25569) * 86400) * 1000);
-  const intl = (options: Intl.DateTimeFormatOptions): string => new Intl.DateTimeFormat(o.locale, { timeZone: "UTC", calendar: "gregory", numberingSystem: "latn", ...options }).format(at);
+  const intl = (options: Intl.DateTimeFormatOptions): string => dateFormat(o.locale, options).format(at);
   const seconds = Math.round(serial * 86400);
   const pad = (n: number, length: number): string => String(n).padStart(length, "0");
   const noon = tokens.some((t) => "sign" in t && /^A/i.test(t.sign));
@@ -229,4 +270,4 @@ function formatDate(serial: number, tokens: Token[], o: NumberFormatOptions): st
 
 /** The month as it is after a day, which in some languages is another form of the word. */
 const monthWithDay = (locale: string | undefined, at: Date): string | undefined =>
-  new Intl.DateTimeFormat(locale, { timeZone: "UTC", calendar: "gregory", day: "numeric", month: "long" }).formatToParts(at).find((p) => p.type === "month")?.value;
+  dateFormat(locale, { day: "numeric", month: "long" }).formatToParts(at).find((p) => p.type === "month")?.value;

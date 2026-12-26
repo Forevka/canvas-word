@@ -156,6 +156,7 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
   on the page, nor does a thread stay resolved for only one person.
 - A reply being written survives what others do meanwhile, and a comment stays with the text it was begun on. Who can only
   read is no longer offered Reply and Resolve, which did nothing.
+- A .docx with a table cell that says it covers a billion columns ended the tab or the import worker.
 
 ## [0.13.0] — 2026-12-25
 

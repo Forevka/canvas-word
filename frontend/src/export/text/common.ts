@@ -76,7 +76,11 @@ export const isRule = (p: Paragraph): boolean => p.style.borders?.bottom !== und
 /** An entry of a table of contents without its page number, which means nothing without pages. */
 export const isContents = (p: Paragraph): boolean => p.style.tocEntry !== undefined;
 export function withoutPageNumber(runs: Run[]): Run[] {
-  const at = runs.map((r) => r.text).join("").search(/\t[\divxlcIVXLC]*\s*$/);
+  const all = runs.map((r) => r.text).join("");
+  const end = all.trimEnd().length;
+  let number = end;
+  while (/[\divxlc]/i.test(all.charAt(number - 1))) number--;
+  const at = number < end && all[number - 1] === "\t" ? number - 1 : all.indexOf("\t", end);
   if (at < 0) return runs;
   let left = at;
   return runs.flatMap((r) => {
