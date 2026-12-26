@@ -375,3 +375,11 @@ export function cellBorderDash(style: string | undefined, w: number): number[] {
 }
 /** Offset of the inner stroke of a "double" border. */
 export const doubleBorderGap = (w: number): number => w + 1;
+
+const TICKS: Record<string, string> = { "\u2705": "#1e8e3e", "\u274c": "#d93025" };
+
+/** Text in the pieces that are drawn in one colour. ✅ and ❌ are green and red whatever colour
+ *  the text has, as people know them; the fonts have them in one colour only. The spaces behind one
+ *  stay with it: Chrome doesn't widen those of a justified line in text that begins with one. */
+export const inColors = (text: string): { text: string; color?: string }[] =>
+  /[\u2705\u274c]/.test(text) ? text.split(/([\u2705\u274c][ \u00a0]*)/).filter((t) => t !== "").map((t) => ({ text: t, ...(TICKS[t[0]!] ? { color: TICKS[t[0]!] } : {}) })) : [{ text }];

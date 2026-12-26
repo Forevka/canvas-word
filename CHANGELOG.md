@@ -258,7 +258,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   overlap. They now come from another of our fonts, the same one on screen, in the browser's PDF and in the server's. What none
   has is a □, and `character-missing` among the warnings of the export says which; the editor tells people.
 - **Word's tick bullet ✔ was missing in PDFs**, with ✗ ❖ ➢, Roman numerals like Ⅳ and others. A small font (23 kB) has them now. ✅ and ❌ look
-  like ✔ and ✘, also on screen, instead of the computer's coloured ones.
+  like ✔ and ✘ in green and red, on screen and in PDFs, instead of the computer's own.
+- In justified lines of PDFs, spaces next to text in a stand-in font were lost, and figures with a narrow or non-breaking space,
+  like 12 500 and 30 %, were printed on top of each other.
 - **Ukrainian, Russian and Greek in Cambria and Georgia** were never bold or italic in PDFs, and lines ended elsewhere than on screen,
   where the computer's own font was used. Both take Times New Roman now, so such documents can break lines differently than before.
   Our Cambria and Georgia have no Cyrillic of their own. Word's have, so lines can still end elsewhere than in Word.

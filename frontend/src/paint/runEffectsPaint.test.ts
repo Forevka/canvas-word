@@ -4,7 +4,7 @@
 // rules. Pure math — they pin paint behavior without a canvas.
 import { describe, expect, it } from "vitest";
 import type { CharStyle } from "@cw/shared";
-import { doubleStrikeOffsets, runVerticalShift, verticalShift, widthScale } from "./paintStyle";
+import { doubleStrikeOffsets, inColors, runVerticalShift, verticalShift, widthScale } from "./paintStyle";
 
 const CHAR: CharStyle = { fontFamily: "Georgia, serif", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#202124" };
 
@@ -36,6 +36,16 @@ describe("widthScale — w:w character scaling", () => {
 
   it("ignores a non-positive percentage", () => {
     expect(widthScale({ ...CHAR, widthScalePct: 0 })).toBe(1);
+  });
+});
+
+describe("inColors", () => {
+  it("has a green and a red tick, and leaves everything else in the text's colour", () => {
+    expect(inColors("a \u2714 b")).toEqual([{ text: "a \u2714 b" }]);
+    const parts = inColors("\u2705 done \u274c\u274c no");
+    expect(parts.map((p) => p.text)).toEqual(["\u2705 ", "done ", "\u274c", "\u274c ", "no"]);
+    expect(parts.map((p) => p.color !== undefined)).toEqual([true, false, true, true, false]);
+    expect(parts[0]!.color).not.toBe(parts[2]!.color);
   });
 });
 

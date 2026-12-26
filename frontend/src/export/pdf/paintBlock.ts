@@ -37,6 +37,7 @@ import {
   doubleStrikeOffsets,
   bulletShapeFor,
   paraDecorBox,
+  inColors,
 } from "../../paint/paintStyle";
 import type { RunPaint, BulletShape } from "../../paint/paintStyle";
 import { getBlockType } from "../../blockRegistry";
@@ -100,7 +101,7 @@ export interface PaintCtx {
     family: string,
     bold: boolean,
     italic: boolean,
-  ) => Array<{ text: string; pdfkitName: string; widthAt: (sizePx: number) => number }>;
+  ) => Array<{ text: string; pdfkitName: string; widthAt: (sizePx: number) => number; /** A space that stays as wide as it is in a justified line. */ fixed?: boolean }>;
   /** Image bytes for a src, or undefined if unresolved/unsupported. */
   image: (src: string) => Uint8Array | undefined;
   warn: (code: string, detail?: string) => void;
@@ -110,13 +111,25 @@ export interface PaintCtx {
   destName?: (ref: { blockId?: string; anchor?: string }) => string | undefined;
 }
 
+/** With word spacing pdfkit takes text apart at every kind of space, leaves out those at both ends,
+ *  and puts one ordinary one between any two words. So all others are drawn by themselves. */
+const ODD_SPACES = /(^[ \u00a0]+|[ \u00a0]*[^\S \u00a0]\s*|[ \u00a0]{2,}|[ \u00a0]+$)/;
+/** How many spaces a justified line widens in it, as a canvas does. */
+const widened = (text: string): number => text.split(/[ \u00a0]/).length - 1;
+
 /** Draw text on one line. What the face lacks comes from its stand-ins (see segmentByFace), as it was measured. */
 function drawText(ctx: PaintCtx, text: string, family: string, s: { bold?: boolean; italic?: boolean }, sizePx: number, color: string, x: number, baselineY: number, wordSpacing = 0): void {
-  const segs = ctx.textSegments?.(text, family, !!s.bold, !!s.italic) ?? [{ text, pdfkitName: ctx.font(family, !!s.bold, !!s.italic), widthAt: () => 0 }];
+  const segs = ctx.textSegments?.(text, family, !!s.bold, !!s.italic) ?? [{ text, pdfkitName: ctx.font(family, !!s.bold, !!s.italic), widthAt: () => 0, fixed: false }];
   for (const seg of segs) {
-    ctx.doc.font(seg.pdfkitName).fontSize(sizePx).fillColor(color).text(seg.text, x, baselineY, { lineBreak: false, baseline: "alphabetic", wordSpacing });
-    // pdfkit adds the word spacing to every U+0020.
-    x += seg.widthAt(sizePx) + (wordSpacing ? seg.text.split(" ").length - 1 : 0) * wordSpacing;
+    let at = x;
+    for (const piece of inColors(seg.text)) {
+      for (const part of wordSpacing ? piece.text.split(ODD_SPACES).filter((t) => t !== "") : [piece.text]) {
+        const odd = /^\s/.test(part);
+        ctx.doc.font(seg.pdfkitName).fontSize(sizePx).fillColor(piece.color ?? color).text(part, at, baselineY, { lineBreak: false, baseline: "alphabetic", wordSpacing: odd ? 0 : wordSpacing });
+        if (part !== seg.text) at += ctx.doc.widthOfString(part) + widened(part) * wordSpacing;
+      }
+    }
+    x += seg.widthAt(sizePx) + (seg.fixed ? 0 : widened(seg.text) * wordSpacing);
   }
 }
 

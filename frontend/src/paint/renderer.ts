@@ -45,6 +45,7 @@ import {
   bulletShapeFor,
   paraDecorBox,
   resolveShapePaint,
+  inColors,
 } from "./paintStyle";
 import type { RunPaint, BulletShape } from "./paintStyle";
 import type { UnderlineStyle } from "@cw/shared";
@@ -1653,7 +1654,14 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
           ctx.scale(wScale, 1);
           ctx.translate(-x, 0);
         }
-        ctx.fillText(frag.text, anchorX, baselineY + vShift);
+        const pieces = inColors(frag.text);
+        let along = 0;
+        for (const piece of pieces) {
+          ctx.fillStyle = piece.color ?? rp.color;
+          ctx.fillText(piece.text, rtl ? anchorX - along : anchorX + along, baselineY + vShift);
+          if (pieces.length > 1) along += ctx.measureText(piece.text).width;
+        }
+        ctx.fillStyle = rp.color;
         if (wScale !== 1) ctx.restore();
 
         const th = decorationThickness(s.fontSizePx);
