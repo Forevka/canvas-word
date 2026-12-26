@@ -38,6 +38,7 @@ import {
   type Run,
   type Source,
 } from "@cw/shared";
+import { splitBreakOps } from "./sectionOps";
 import { caret, findFieldRanges, orderedRange, tr } from "./commands";
 import type { Command, EditorState } from "./state";
 
@@ -333,16 +334,17 @@ export function insertBibliographyCmd(all = false): Command {
     const empty = here?.kind === "paragraph" && textOfRuns(here.runs) === "" && !here.style.list;
     const index = here ? (empty ? bi : bi + 1) : doc.blocks.length;
     ops.push({ type: "insertBlock", index, block: heading }, { type: "insertBlock", index: index + 1, block: list });
-    // The caret needs somewhere to go on writing.
-    const after = doc.blocks[index];
+    // The caret needs somewhere to go on writing. What follows the end of a section is in the next one.
+    const ends = !empty && here?.kind === "paragraph" ? here.style.sectionBreak : undefined;
+    const after = ends ? undefined : doc.blocks[index];
     if (after?.kind === "paragraph") return tr(ops, caret(after.id, 0), "command");
     const sheet = stylesheet ?? doc.stylesheet ?? defaultStylesheet();
     const plain = resolveStyle(sheet, sheet.defaultStyleId);
     const next: Paragraph = {
       kind: "paragraph", id: freshId(), revision: 0, runs: [{ text: "", style: { ...DEFAULT_CHAR_STYLE, ...plain.char } }],
-      style: { ...DEFAULT_PARA_STYLE, ...plain.para, namedStyle: sheet.defaultStyleId },
+      style: { ...DEFAULT_PARA_STYLE, ...plain.para, namedStyle: sheet.defaultStyleId, ...(ends ? { sectionBreak: ends } : {}) },
     };
-    ops.push({ type: "insertBlock", index: index + 2, block: next });
+    ops.push({ type: "insertBlock", index: index + 2, block: next }, ...splitBreakOps(here));
     return tr(ops, caret(next.id, 0), "command");
   };
 }

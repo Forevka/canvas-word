@@ -130,3 +130,33 @@ describe("what isn't a source, a citation or a style", () => {
     expect(tree.pages.length).toBeLessThan(2000);
   }, 60_000);
 });
+
+describe("a list of sources in a section of its own", () => {
+  const tags = Array.from({ length: 9 }, (_, i) => `Author${i}`);
+  const ending = (id: string, says: string, props: object): Paragraph => ({ ...para(id, run(says)), style: { ...DEFAULT_PARA_STYLE, sectionBreak: { type: "continuous", props } } });
+
+  it("fills two columns, with the text after it below both, and is one block for the caret", async () => {
+    const { createLayoutEngine, hitTestCustom, objectRect } = await load();
+    const cited = para("p", ...tags.map((_, i) => cite(`f${i}`)));
+    const doc = make([cited, ending("a", "Above", {}), list(), ending("z", "", { columns: { count: 2, gapPx: 24 } }), para("q", run("Below"))], tags.map((t, i) => field(`f${i}`, { tag: t })), tags, "apa", { section: { ...blankDocument().section, breakType: "continuous" } });
+    const engine = createLayoutEngine();
+    const tree = engine.layout(doc);
+    const entries = placed(tree, "bib");
+    const columns = [...new Set(entries.map((b) => Math.round(b.x)))];
+    expect(tree.pages).toHaveLength(1);
+    expect(columns).toHaveLength(2);
+    expect(entries.map(text).join("|")).toMatch(/Author0.*Author4.*Author8/);
+    const bottom = Math.max(...entries.map((b) => b.y + b.lines.reduce((h, l) => h + l.height, 0)));
+    expect(placed(tree, "q")[0]!.y).toBeGreaterThanOrEqual(bottom - 1);
+    // A click takes the entry in its own column, and the frame goes around both.
+    const pieces = columns.map((x) => hitTestCustom(tree, 0, x + 60, entries[0]!.y + 4)!);
+    expect(pieces.map((p) => p.blockId)).toEqual(["bib", "bib"]);
+    expect(pieces[0]!.rect.x + pieces[0]!.rect.width).toBeLessThan(pieces[1]!.rect.x);
+    const frame = objectRect(tree, "bib")!;
+    expect(frame.x + frame.width).toBeCloseTo(pieces[1]!.rect.x + pieces[1]!.rect.width);
+    expect(frame.y + frame.height).toBeCloseTo(bottom);
+    // The same when only the text of the page changes.
+    const more = { ...doc, blocks: [{ ...cited, revision: 1, runs: [run("Longer "), ...cited.runs] }, ...doc.blocks.slice(1)] };
+    expect(placed(engine.layout(more), "bib").map((b) => [b.x, b.y, text(b)])).toEqual(placed(createLayoutEngine().layout(more), "bib").map((b) => [b.x, b.y, text(b)]));
+  });
+});

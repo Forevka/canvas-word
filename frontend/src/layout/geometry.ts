@@ -1044,7 +1044,8 @@ export function objectRect(tree: LayoutTree, blockId: string): Rect | null {
           const x = Math.min(rect?.x ?? Infinity, block.derived.x);
           const y = Math.min(rect?.y ?? Infinity, block.y);
           const right = Math.max(rect ? rect.x + rect.width : 0, block.derived.x + block.derived.width);
-          rect = { pageIndex: page.index, x, y, width: right - x, height: block.y + block.derived.height - y };
+          const bottom = Math.max(rect ? rect.y + rect.height : 0, block.y + block.derived.height);
+          rect = { pageIndex: page.index, x, y, width: right - x, height: bottom - y };
         }
         if (block.table) for (const row of block.table.rows) for (const cell of row.cells) scan(cell.blocks);
       }

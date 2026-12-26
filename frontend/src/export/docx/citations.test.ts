@@ -3,13 +3,14 @@
 import { describe, expect, it } from "vitest";
 import { strFromU8, unzipSync } from "fflate";
 import {
-  bakeReview, BIBLIOGRAPHY_BLOCK, blankDocument, buildInstruction, emptyReview, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, displayDocument, isBibliography, textOfRuns,
+  bakeReview, BIBLIOGRAPHY_BLOCK, blankDocument, buildInstruction, emptyReview, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, displayDocument, isBibliography, resolveSections, textOfRuns,
   type Block, type CitationItem, type Document, type FieldDef, type Paragraph, type Run, type Source,
 } from "@cw/shared";
 import { CONTENT_TYPES_XML, makeDocx, REL_TYPES, relsXml } from "../../import/docx/fixture";
 import { runImport } from "../../import/docx/pipeline";
 import { runExport } from "../../review/ooxml/exportReview";
 import { runImport as runReviewImport } from "../../review/ooxml/importReview";
+import { exportText } from "../text";
 import { writeDocx } from "./writeDocx";
 
 const NS = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
@@ -291,5 +292,46 @@ describe("a file that nobody wrote by hand", () => {
         expect(says(back)).toHaveLength(says(odd).length);
       }
     }
+  });
+});
+
+describe("a list of sources and the sections", () => {
+  const make = (): Document => {
+    const { doc } = runImport(wordFile());
+    const at = doc.blocks.findIndex(isBibliography);
+    const p = (id: string, text: string, style: object = {}): Paragraph => ({ kind: "paragraph", id, revision: 0, runs: [{ text, style: DEFAULT_CHAR_STYLE }], style: { ...DEFAULT_PARA_STYLE, ...style } });
+    const ending = (columns?: { count: number; gapPx: number }): object => ({ sectionBreak: { type: "continuous", props: columns ? { columns } : {} } });
+    return { ...doc, blocks: [...doc.blocks.slice(0, at), p("a", "Above", ending()), doc.blocks[at]!, p("z", "", ending({ count: 2, gapPx: 24 })), ...doc.blocks.slice(at + 1)] };
+  };
+
+  it("keeps its columns, and stays a list", () => {
+    const doc = make();
+    const back = runImport(writeDocx(doc).bytes).doc;
+    expect(says(back)).toEqual(says(doc));
+    const at = back.blocks.findIndex(isBibliography);
+    const own = resolveSections(back).find((s) => at >= s.startBlock && at <= s.endBlock)!;
+    expect(own.props.columns?.count).toBe(2);
+    expect(resolveSections(back)).toHaveLength(3);
+  });
+
+  it("that its last entry ends isn't lost: the list is text then", () => {
+    const xml = strFromU8(unzipSync(wordFile())["word/document.xml"]!);
+    const files = Object.fromEntries(Object.entries(unzipSync(wordFile())).map(([k, v]) => [k, strFromU8(v)]));
+    const last = `<w:p>${fld("end")}</w:p>`;
+    expect(xml).toContain(last);
+    const { doc } = runImport(makeDocx({ ...files, "word/document.xml": xml.replace(last, `<w:p><w:pPr><w:sectPr><w:type w:val="continuous"/><w:pgSz w:w="12240" w:h="15840"/><w:cols w:num="2" w:space="360"/></w:sectPr></w:pPr>${fld("end")}</w:p>`) }));
+    expect(resolveSections(doc)[0]!.props.columns?.count).toBe(2);
+    expect(says(doc).join()).toContain("River Council. (2021).");
+    expect(says(doc).at(-1)).toBe("After");
+  });
+
+  it("names pages the way their section does", async () => {
+    const doc = make();
+    const fields = { ...doc.fields, pg: { id: "pg", name: "PAGEREF", kind: "builtin", instruction: " PAGEREF there ", spec: { type: "PAGEREF", bookmark: "there" } } as FieldDef };
+    const at: Paragraph = { kind: "paragraph", id: "pp", revision: 0, runs: [{ text: "?", style: { ...DEFAULT_CHAR_STYLE, fieldId: "pg" } }], style: DEFAULT_PARA_STYLE };
+    const withPage = { ...doc, fields, blocks: [at, ...doc.blocks], bookmarks: { there: { start: { blockId: "a", offset: 0 }, end: { blockId: "a", offset: 1 } } } };
+    const text = await (await exportText(withPage, "txt", "t", new Map([["a", "iv"]]))).text();
+    expect(text.split("\n")[0]!.replace("\r", "")).toContain("iv");
+    expect(text).toContain("River Council");
   });
 });

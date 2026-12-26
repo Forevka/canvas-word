@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  applyOp, blankDocument, blockById, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, displayDocument, paragraphsOf, textOfRuns,
+  applyOp, blankDocument, blockById, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, displayDocument, paragraphsOf, resolveSections, textOfRuns,
   type Block, type CitationItem, type CitationStyleId, type Document, type Op, type Paragraph, type Run, type Source,
 } from "@cw/shared";
 import { rangeToClipboard } from "../input/clipboard";
@@ -13,6 +13,7 @@ import {
 } from "./citations";
 import { deleteBackward, deleteForward, insertText, splitParagraph } from "./commands";
 import { insertPasted } from "./paste";
+import { setRangeGeometryOps } from "./sectionOps";
 import type { Command, EditorState } from "./state";
 
 const source = (tag: string, more: Partial<Source> = {}): Source => ({ tag, type: "book", title: `On ${tag}`, author: [{ family: tag, given: "Ann" }], year: "2020", ...more });
@@ -302,5 +303,36 @@ describe("a server that doesn't know sources yet", () => {
     expect(change.ops.map((op) => op.type)).not.toContain("setSource");
     expect(change.ops.map((op) => op.type)).not.toContain("setField");
     expect(to.run(() => change).shown[0]).toBe("See (Zed, 2020)");
+  });
+});
+
+describe("a list of sources and the sections", () => {
+  const ends = (p: Paragraph): Paragraph => ({ ...p, style: { ...p.style, sectionBreak: { type: "continuous", props: { columns: { count: 2, gapPx: 24 } } } } });
+  const breaks = (b: Bench): (string | undefined)[] => b.state.doc.blocks.map((x) => (x.kind === "paragraph" ? x.style.sectionBreak?.type : undefined));
+
+  it("stays in the section that the caret is in, also in its last paragraph", () => {
+    const b = new Bench([ends(para("p", "Text")), para("q", "Next")], ["A"]);
+    b.at("p", 4).run(insertBibliographyCmd());
+    expect(b.state.doc.blocks.map((x) => x.kind)).toEqual(["paragraph", "paragraph", "custom", "paragraph", "paragraph"]);
+    expect(breaks(b)).toEqual([undefined, undefined, undefined, "continuous", undefined]);
+    b.undo();
+    expect(breaks(b)).toEqual(["continuous", undefined]);
+    // An empty last paragraph stays after it.
+    const e = new Bench([para("p", "Text"), ends(para("e", "")), para("q", "Next")], ["A"]);
+    e.at("e", 0).run(insertBibliographyCmd());
+    expect(breaks(e)).toEqual([undefined, undefined, undefined, "continuous", undefined]);
+  });
+
+  it("can be put in columns", () => {
+    const b = new Bench([para("p", "Text"), para("q", "Next")], ["A"]);
+    b.at("p", 4).run(insertBibliographyCmd());
+    const { doc } = b.state;
+    const at = doc.blocks.findIndex((x) => x.kind === "custom");
+    b.run(() => ({ ops: setRangeGeometryOps(doc, at, at, () => ({ columns: { count: 2, gapPx: 24 } })), selectionAfter: null, origin: "command" }));
+    const sections = resolveSections(b.state.doc);
+    const now = b.state.doc.blocks.findIndex((x) => x.kind === "custom");
+    const own = sections.find((s) => now >= s.startBlock && now <= s.endBlock)!;
+    expect(own.props.columns?.count).toBe(2);
+    expect(sections.filter((s) => s.props.columns?.count === 2)).toHaveLength(1);
   });
 });
