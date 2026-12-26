@@ -191,6 +191,8 @@ export interface StyleResolver {
    *  w:name is "Heading 1".."Heading 9". Such a paragraph is kept with a
    *  figure that follows it. */
   isHeading(pStyleId: string | undefined): boolean;
+  /** Is there such a style in the file? */
+  has(styleId: string | undefined): boolean;
 }
 
 /** Toggle properties per §17.7.3 — XOR across hierarchy levels.
@@ -278,6 +280,7 @@ export function createStyleResolver(data: StylesData, theme: Theme): StyleResolv
       const isHeadingLabel = (s: string | undefined): boolean => s !== undefined && /(^|\s)heading(\s|\d|$)/i.test(s);
       return chainOf(pStyleId).some((def) => isHeadingLabel(def.name) || isHeadingLabel(def.id));
     },
+    has: (styleId) => styleId !== undefined && data.styles.has(styleId),
   };
 
   function translateTheme(props: IRRunProps): IRRunProps {

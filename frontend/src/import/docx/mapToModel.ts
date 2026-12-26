@@ -98,13 +98,12 @@ function irPageBordersToModel(b: IRPageBorders): PageBorders {
   const edge = (e: IRPageBorders["top"]): PageBorderEdge | undefined => {
     if (!e) return undefined;
     const style = (PAGE_BORDER_STYLES.has(e.style) ? e.style : "single") as PageBorderEdge["style"];
-    const out: PageBorderEdge = {
+    return {
       style,
       widthPx: e.sz !== undefined ? round2(e.sz / 6) : 1, // w:sz is eighth-points
       color: !e.color || e.color === "auto" ? "#000000" : `#${e.color}`,
+      spacePx: round2(((e.space ?? 0) * 96) / 72), // w:space is points
     };
-    if (e.space !== undefined) out.spacePx = round2((e.space * 96) / 72); // w:space is points
-    return out;
   };
   const out: PageBorders = { offsetFrom: b.offsetFrom ?? "page" };
   const top = edge(b.top);
@@ -822,6 +821,9 @@ export function createMapper(
     return shape;
   }
 
+  /** A note's number stands where the file says; if it says nothing, it is raised. */
+  const raised = (props: IRRunProps): boolean => props.vertAlign === undefined && !resolver.has(props.styleId);
+
   function mapRun(rawText: string, effective: IRRunProps, resolveLink: LinkResolver, sdtPath?: string[], fieldId?: string): Run {
     // "\t" is preserved — the layout engine positions it at the paragraph's tab
     // stops (or the default interval); no flattening to spaces.
@@ -839,13 +841,13 @@ export function createMapper(
       // numbers are sequential in document order, matching the editor's convention.
       text = footnoteNumber(effective.footnoteId);
       style.footnoteRef = `fn${effective.footnoteId}`;
-      style.verticalAlign = "super";
+      if (raised(effective)) style.verticalAlign = "super";
     }
     if (effective.endnoteId !== undefined) {
       // Same as footnotes, but the engine paints these at the document end.
       text = endnoteNumber(effective.endnoteId);
       style.endnoteRef = `en${effective.endnoteId}`;
-      style.verticalAlign = "super";
+      if (raised(effective)) style.verticalAlign = "super";
     }
     if (sdtPath && sdtPath.length > 0) {
       style.sdtPath = sdtPath;

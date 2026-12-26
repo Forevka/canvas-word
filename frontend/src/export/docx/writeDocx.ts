@@ -152,9 +152,11 @@ export function writeDocx(
   let bandCounter = 0;
   const imageTypes = new Map<string, string>();
   const bandIds = new Map<string, string>();
+  const saidBy = new WeakMap<Block[], string>();
   const mark = doc.watermark && soundWatermark(doc.watermark);
   const addBand: AddBandPart = (blocks, kind, section, watermarked) => {
-    const says = JSON.stringify(blocks, (k, v: unknown) => (k === "revision" || (k === "id" && !bookmarksByBlock.has(v as string)) ? undefined : v));
+    const says = saidBy.get(blocks) ?? JSON.stringify(blocks, (k, v: unknown) => (k === "revision" || (k === "id" && !bookmarksByBlock.has(v as string)) ? undefined : v));
+    saidBy.set(blocks, says);
     const size = watermarked && mark?.kind === "text" ? JSON.stringify(watermarkSize(mark, section)) : watermarked;
     // A table is as wide as the page of its section lets it be, unless its file has said how wide.
     const width = blocks.some((b) => b.kind === "table" && !hasOwnWidth(b)) ? Math.round(textWidth(section)) : "";

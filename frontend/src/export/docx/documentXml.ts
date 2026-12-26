@@ -28,6 +28,7 @@ import type {
 } from "@cw/shared";
 import type { BibliographyData, CitationItem, DerivedCitations, Document, FieldSpec } from "@cw/shared";
 import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, isBibliography, isForeignField, isHostField, itemsOf, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, soundSection, splitMergeFields, splitRunsAt, textOfRuns } from "@cw/shared";
+import { PAGE_BORDER_DEFAULT_SPACE } from "../../paint/paintStyle";
 import { CITED_ONLY } from "../../import/docx/sources";
 import { pxToEighthPoints, pxToEmu, pxToHalfPoints, pxToTwips } from "../units";
 import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
@@ -1513,7 +1514,7 @@ export type AddBandPart = (blocks: Block[], kind: "header" | "footer", section: 
 function pgBordersXml(b: import("@cw/shared").PageBorders): string {
   const edge = (name: string, e: import("@cw/shared").PageBorderEdge | undefined): string => {
     if (!e || e.style === "none") return "";
-    const spacePt = Math.min(31, Math.max(0, Math.round((e.spacePx ?? 0) * (72 / 96))));
+    const spacePt = Math.min(31, Math.max(0, Math.round((e.spacePx ?? PAGE_BORDER_DEFAULT_SPACE) * (72 / 96))));
     return el("w:" + name, {
       "w:val": e.style,
       "w:sz": pxToEighthPoints(e.widthPx),

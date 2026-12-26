@@ -127,12 +127,19 @@ export function runImport(
   // A page has the header and footer of the section that starts it; one it doesn't have
   // itself, but the last section does, is written down as having nothing in it, which takes
   // no room, unlike an empty paragraph.
+  // Many sections can have the same one. They share what it says: nothing edits it in place,
+  // and it is never the last section's, which people type in.
+  const shared = new Map<string | undefined, Block[] | undefined>();
+  const sharedStory = (relId: string | undefined): Block[] | undefined => {
+    if (!shared.has(relId)) shared.set(relId, story(relId));
+    return shared.get(relId);
+  };
   for (const { props, patch } of mapper.keptSections()) {
     const own = bands.get(props)!;
     for (const slot of BAND_CONTAINERS) {
       const relId = own.get(slot) ?? (/First|Even/.test(slot) ? own.get(defaultOf(slot)) : undefined);
       if (section[slot] ? relId === bands.get(null)!.get(slot) : !own.get(slot)) continue;
-      const blocks = story(relId);
+      const blocks = sharedStory(relId);
       if (blocks || section[slot] || !watermarks.has(relId!) || (patch[defaultOf(slot)] ?? section[defaultOf(slot)])) patch[slot] = blocks ?? [];
     }
   }

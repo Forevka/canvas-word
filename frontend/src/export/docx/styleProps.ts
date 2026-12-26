@@ -118,6 +118,7 @@ export function runPropsXml(s: CharStyle): string {
     children.push(el("w:highlight", { "w:val": "none" }), shdClearXml());
   }
   if (s.verticalAlign) children.push(el("w:vertAlign", { "w:val": s.verticalAlign === "super" ? "superscript" : "subscript" }));
+  else if (s.footnoteRef || s.endnoteRef) children.push(el("w:vertAlign", { "w:val": "baseline" })); // else it is read as raised
   children.push(...runEffectsXml(s));
   // Emit an explicit OFF (w:val="0") so an imported w:rtl="0" round-trips and can
   // still clear an inherited RTL run style; undefined stays absent.
