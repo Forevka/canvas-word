@@ -222,6 +222,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - The page numbers in a table of contents stay those of Word when the file is saved, until something that moves them is
   written before them. Before, they became those of our pages. A table of contents that isn't filled yet stays one.
 - New documents open in today's Word, not in the compatibility mode of 2007. An opened file keeps the mode it has.
+- **Backspace, Delete, Enter, typing, cutting and pasting work with every selection in a table.** With several paragraphs
+  of a cell, a text box or a footnote selected, or text from outside a table into it, they did nothing. With several
+  cells, Delete empties them all, and typing replaces what is in the first, as in Word.
 - The rows of a table that have lines or padding of their own in a Word file are shown with them.
 - Word files that don't say which paragraph style is the default, such as those of OnlyOffice, get the style named "Normal" for
   it, as in Word. Their text had the wrong font, line spacing and paragraph spacing.

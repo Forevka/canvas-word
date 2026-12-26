@@ -99,6 +99,7 @@ import {
   insertText,
   deleteBackward,
   deleteForward,
+  deleteToType,
   deleteImage,
   removeBlockObject,
   findTableById,
@@ -2741,7 +2742,7 @@ export function createEditor(
         return;
       }
     }
-    const typing = data.length === 1 && selection && isCollapsed(selection);
+    const typing = data.length === 1 && selection && isCollapsed(selection) && !cellSelection;
     dispatch(insertText(data));
     if (typing && selection) dispatch(autoformat(data, selection.focus, (rule) => isAutoformatOn(rule) && (!sdt || !STRUCTURAL.has(rule))));
   };
@@ -2908,7 +2909,7 @@ export function createEditor(
 
   const onCompositionStart = (): void => {
     // A range selection is consumed by the composition (undoable, like typing over it).
-    if (selection && !isCollapsed(selection)) dispatch(deleteBackward());
+    if (cellSelection || (selection && !isCollapsed(selection))) dispatch(deleteToType());
     transient = selection ? { at: selection.focus, len: 0 } : null;
   };
 

@@ -392,6 +392,9 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
 /** Cells of a spreadsheet pasted into a table go into its cells, from the caret on, with
  *  rows added at the end as needed. Null if they don't fit. */
 function fillCells(state: EditorState, from: PastedTable, fieldOps: Op[]): ReturnType<Command> {
+  // Over selected cells, from the first of them on.
+  const first = state.cellSelection && withSelectionDeleted(state)?.at;
+  if (first) state = { ...state, cellSelection: null, selection: { anchor: first, focus: first } };
   const sel = state.selection;
   const loc = sel ? locateParagraph(state.doc, sel.focus.blockId) : null;
   if (!sel || loc?.kind !== "cell" || (!isCollapsed(sel) && sel.anchor.blockId !== sel.focus.blockId)) return null;
