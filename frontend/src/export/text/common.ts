@@ -1,13 +1,16 @@
 // What the plain text, Markdown and web page of a document have in common.
 
-import { countListItem, markerText, textOfRuns, type Block, type Document, type ListNumberFormat, type Paragraph, type Run, type ShapeBlock } from "@cw/shared";
+import { countListItem, markerText, textOfRuns, type Block, type Document, type ListDefinition, type ListNumberFormat, type Paragraph, type Run, type ShapeBlock } from "@cw/shared";
 
 export interface Marker {
   text: string;
   format: ListNumberFormat;
   number: number;
+  /** The number of every level above it, and its own. */
+  numbers: number[];
   level: number;
   listId: string;
+  def: ListDefinition;
 }
 
 export interface Note {
@@ -48,7 +51,7 @@ export function read(doc: Document): Reading {
     const item = countListItem(counters, doc.lists, p.style.list);
     if (item) {
       const { def, level, own, numbers } = item;
-      markers.set(p.id, { text: markerText(def, level, numbers), format: own.format, number: numbers[level]!, level, listId: p.style.list!.listId });
+      markers.set(p.id, { text: markerText(def, level, numbers), format: own.format, number: numbers[level]!, numbers: numbers.slice(), level, listId: p.style.list!.listId, def });
     }
     for (const { style } of p.runs) {
       const kind = style.footnoteRef ? "footnote" : style.endnoteRef ? "endnote" : null;

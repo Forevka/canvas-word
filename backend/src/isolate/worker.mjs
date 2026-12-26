@@ -20,9 +20,9 @@ const jobs = {
     const { bytes, warnings } = await runExport(doc, format, images, fonts, undefined, bake ? undefined : review);
     return { bytes, warnings: warnings.map((w) => w.code) };
   },
-  bake: (input) => {
-    const { doc, review } = bakeSuggestions(input.doc, input.review, input.mode);
-    return { doc, review }; // it gives a function too, which can't be sent
+  bake: ({ doc, review, mode }) => {
+    const { doc: baked, review: left } = bakeSuggestions(doc, review, mode);
+    return { doc: baked, review: left }; // what else it gives can't be sent
   },
   text: ({ doc, review, tracked }) => {
     const said = documentText(doc, review, tracked);
