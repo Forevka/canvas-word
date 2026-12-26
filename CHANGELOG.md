@@ -137,7 +137,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Letters are as far apart as in Word.** Word kerns text only where the file asks for it (`w:kern`, "Kerning at/above" in the
   font dialog), and draws no ligatures. Here every text was kerned, so pairs such as "AV" and "To" were closer together, lines up to 6 pt
   narrower than in Word, and some ended at another word. Now `kerningMinPx` decides, in the editor, in PDFs and on a server alike.
-  Custom fonts in WOFF files keep their kerning.
+  Custom fonts in WOFF files keep their kerning. A `.docx` made here now names its document defaults, though they are empty: without them
+  a new Word used its own, kerned the text, and ended some lines at another word than here.
 - **A line no longer ends at a space beside a non-breaking space**, as in Word, before it or after.
 - **Several spaces in a row, and those at the start of a paragraph, take their room**, as in Word. They were drawn as one space
   and none. At the end of a line spaces still take no room.

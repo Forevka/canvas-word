@@ -207,14 +207,10 @@ export function writeDocx(
   // Body — also resolves mid-document section bands (writes their parts too).
   parts["word/document.xml"] = buildDocumentXml(doc.blocks, doc.section, bodyCtx, addBand);
 
-  // styles.xml — paragraph/character styles plus table styles.
-  const hasNamed = !!doc.stylesheet && doc.stylesheet.styles.length > 0;
-  const hasTableStyles = !!doc.tableStyles && Object.keys(doc.tableStyles).length > 0;
-  if (hasNamed || hasTableStyles) {
-    parts["word/styles.xml"] = stylesXml(doc.stylesheet, doc.tableStyles, doc.lists, listIdMap);
-    overrides.push(["/word/styles.xml", CT.styles]);
-    bodyRels.add(REL.styles, "styles.xml");
-  }
+  // styles.xml — paragraph/character styles plus table styles. Also without any, for the defaults.
+  parts["word/styles.xml"] = stylesXml(doc.stylesheet, doc.tableStyles, doc.lists, listIdMap);
+  overrides.push(["/word/styles.xml", CT.styles]);
+  bodyRels.add(REL.styles, "styles.xml");
 
   // numbering.xml
   if (doc.lists && Object.keys(doc.lists).length > 0) {

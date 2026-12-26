@@ -7,6 +7,21 @@ import type { CharStyle, Document, Paragraph, SectionProps, TableBlock, TableSty
 import { numberListDefinition, styleType } from "@cw/shared";
 import { runImport } from "../../import/docx/pipeline";
 import { writeDocx } from "./writeDocx";
+import { strFromU8, unzipSync } from "fflate";
+
+describe("the defaults of a document", () => {
+  const defaults = (doc: Document): string[] => strFromU8(unzipSync(writeDocx(doc).bytes)["word/styles.xml"]!).match(/<w:docDefaults>.*?<\/w:docDefaults>/g) ?? [];
+  const plain: Document = { section: { pageWidthPx: 816, pageHeightPx: 1056, marginPx: { top: 96, right: 96, bottom: 96, left: 96 } }, blocks: [] };
+
+  it("are always written, as Word has others in every version, and once", () => {
+    const none = "<w:docDefaults><w:rPrDefault><w:rPr/></w:rPrDefault><w:pPrDefault><w:pPr/></w:pPrDefault></w:docDefaults>";
+    expect(defaults(plain)).toEqual([none]);
+    expect(defaults(runImport(writeDocx(plain).bytes).doc)).toEqual([none]);
+    const own = '<w:docDefaults><w:rPrDefault><w:rPr><w:kern w:val="2"/></w:rPr></w:rPrDefault></w:docDefaults>';
+    expect(defaults({ ...plain, stylesheet: { styles: [], carried: { "w:docDefaults": own } } as unknown as NonNullable<Document["stylesheet"]> })).toEqual([own]);
+  });
+});
+
 
 const CHAR: CharStyle = { fontFamily: "Georgia, serif", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#202124" };
 const PARA = { align: "left" as const, lineHeight: 1.5, spaceBeforePx: 0, spaceAfterPx: 0, indentFirstLinePx: 0, indentLeftPx: 0 };

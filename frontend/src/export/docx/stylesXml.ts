@@ -29,8 +29,13 @@ export function stylesXml(
     })
     .join("");
   const tables = Object.values(tableStyles ?? {}).map(tableStyleXml).join("");
-  return XML_DECL + el("w:styles", WML_NS, carriedXml(sheet?.carried, "styles").join("") + named + tables);
+  const carried = carriedXml(sheet?.carried, "styles").join("");
+  return XML_DECL + el("w:styles", WML_NS, (carried.includes("<w:docDefaults") ? "" : NO_DEFAULTS) + carried + named + tables);
 }
+
+/** Without these Word takes the defaults of its own version, and newer ones kern the text, so that
+ *  its lines end elsewhere than here. */
+export const NO_DEFAULTS = "<w:docDefaults><w:rPrDefault><w:rPr/></w:rPrDefault><w:pPrDefault><w:pPr/></w:pPrDefault></w:docDefaults>";
 
 function numbered(ref: { listId: string; level: number }, lists?: Record<string, ListDefinition>, listIdMap?: ReadonlyMap<string, number>): StyleList | undefined {
   const numId = listIdMap?.get(ref.listId);
