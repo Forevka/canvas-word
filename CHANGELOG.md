@@ -127,6 +127,10 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   version stored, such a field is written only if its code says which words it was, and otherwise left out: cite again there.
   What EndNote and Mendeley Cite keep in the file besides is kept too. A field of yours (`resolveField`) within a sentence
   can be updated now, and the sentence stays.
+- **Line breaks in Word files stay line breaks** (Shift+Enter). Opening a file made a paragraph of each line, so addresses,
+  poems and list items lost their indents and spacing, and the next save had them as paragraphs. Fields and tracked
+  changes with a line break stay whole too. Documents that are stored already stay as they are. The warning
+  `soft-breaks` is gone.
 - **Word's own list of sources** keeps its placeholders and a style that the editor doesn't have, which is shown as APA here.
 - **Page borders** made here have the same distance from the edge in Word. They were at the very edge of the sheet there.
 - **Notes**: two endnotes at the same place stay two; the second was lost. A note's number that isn't raised in the Word file isn't here either.
@@ -203,6 +207,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - A heading whose number was taken off doesn't get it back when the `.docx` is opened again. In the builder,
   `clearList()` after `withStyle("Heading1")` makes one without a number, such as "Contents" or "Preface"; that of a
   bibliography never has one.
+- An empty line between two line breaks is as high as they are, not as the first text of the paragraph.
+- The text for search has a space for a line break. Before, the words on both sides were one.
 - A header for the first page or for even pages only no longer takes the footer off those pages in the saved `.docx`.
 - A header or footer of a section's own is saved. Before, it was lost, and Word refused the file when the document had none.
 - Roman and letter page numbers in headers and footers stay so when a `.docx` is opened.

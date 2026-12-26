@@ -271,34 +271,13 @@ class Rewriter {
     const change = child(rPr, "w:rPrChange");
     without(rPr ?? r, "w:rPrChange", "w:ins", "w:del", "w:moveFrom", "w:moveTo");
 
-    // A line break is a paragraph break in the model, so one that came or went is handled
-    // like a paragraph mark. The mark goes right before it.
-    const by = inside.at(-1);
-    const pieces: XmlChild[] = [];
-    const lineBreak = (c: XmlChild): boolean => isEl(c) && (c.tagName === "w:cr" || (c.tagName === "w:br" && ["textWrapping", undefined].includes(attrOf(c, "w:type"))));
-    if (by && r.children.some(lineBreak)) {
-      let part: XmlChild[] = [];
-      const flush = (): void => {
-        if (part.length) pieces.push(make("w:r", r.attributes as Record<string, string>, [...(rPr ? [rPr] : []), ...part]));
-        part = [];
-      };
-      for (const c of r.children) {
-        if (c === rPr) continue;
-        if (lineBreak(c)) {
-          flush();
-          if (this.row !== "went") for (const n of inside) pieces.push(...this.point(n.tagName === "w:del" || n.tagName === "w:moveFrom" ? "joinDel" : "joinIns", n));
-        }
-        part.push(c);
-      }
-      flush();
-    } else pieces.push(r);
-    if (!change || this.row) return [...out, ...pieces];
+    if (!change || this.row) return [...out, r];
 
     const before = child(change, "w:rPr");
     const probe = { style, before: before && make("w:rPr", {}, before.children), after: rPr && make("w:rPr", {}, [...rPr.children]) };
     const key = JSON.stringify(probe);
     this.probes.set(key, probe);
-    return [...out, ...this.around("format", change, pieces, key)];
+    return [...out, ...this.around("format", change, [r], key)];
   }
 
   // ---- tables ----

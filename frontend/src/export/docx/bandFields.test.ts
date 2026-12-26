@@ -93,7 +93,7 @@ describe("the fields of a header", () => {
 
   it("stay text if they take more than a paragraph, or have a picture's place in them", async () => {
     const two = `<w:p>${mark("begin")}${instr(" DOCPROPERTY Address ")}${mark("separate")}${run("One Street")}</w:p><w:p>${run("Some Town")}${mark("end")}</w:p>`;
-    const broken = `<w:p>${field("DOCPROPERTY Address", `${run("One Street")}<w:r><w:br/></w:r>${run("Some Town")}`)}${field("AUTHOR", run("Ann"))}</w:p>`;
+    const broken = `<w:p>${field("DOCPROPERTY Address", `${run("One Street")}<w:r><w:br w:type="page"/></w:r>${run("Some Town")}`)}${field("AUTHOR", run("Ann"))}</w:p>`;
     for (const [header, fields] of [[two, []], [broken, [["AUTHOR", "Ann"]]]] as const) {
       const { doc } = runImport(withHeader(header));
       expect(headerText(doc).join(" ")).toContain("One Street");
@@ -102,9 +102,15 @@ describe("the fields of a header", () => {
     }
   });
 
+  it("can take several lines", async () => {
+    const { doc } = runImport(withHeader(`<w:p>${field("DOCPROPERTY Address", `${run("One Street")}<w:r><w:br/></w:r>${run("Some Town")}`)}</w:p>`));
+    expect(headerText(doc)).toEqual(["One Street\vSome Town"]);
+    expect(bandsOf(await saved(doc)).header1).toEqual([["DOCPROPERTY Address", "One StreetSome Town"]]);
+  });
+
   it("have ids of their own, whatever was let go before them", () => {
     const body = `<w:p>${field("DATE", run("1/1/2026"))}</w:p>`;
-    const { doc } = runImport(withHeader(`<w:p>${field("QUOTE a", `${run("a")}<w:r><w:br/></w:r>`)}${field("AUTHOR", run("Ann"))}${field("TITLE", run("T"))}</w:p>`, body));
+    const { doc } = runImport(withHeader(`<w:p>${field("QUOTE a", `${run("a")}<w:r><w:br w:type="page"/></w:r>`)}${field("AUTHOR", run("Ann"))}${field("TITLE", run("T"))}</w:p>`, body));
     expect(Object.values(doc.fields!).map((f) => f.name)).toEqual(["DATE", "AUTHOR", "TITLE"]);
     const used = [...doc.blocks, ...doc.section.header!].flatMap((b) => (b as Paragraph).runs.map((r) => r.style.fieldId).filter(Boolean));
     expect(used.map((id) => doc.fields![id!]!.name)).toEqual(["DATE", "AUTHOR", "TITLE"]);

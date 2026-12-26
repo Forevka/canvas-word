@@ -4380,7 +4380,7 @@ if (toolbar) {
         if (b.kind !== "paragraph") return;
         const level = headingLevel(b.style.namedStyle);
         if (level === null) return;
-        const text = b.runs.map((r) => r.text).join("").trim();
+        const text = b.runs.map((r) => r.text).join("").replace(/\v/g, " ").trim();
         if (text === "") return; // skip empty heading-styled paragraphs (structural artifacts)
         const number = numbers.get(b.id);
         collected.push({ id: b.id, index, level, text: number ? `${number} ${text}` : text });

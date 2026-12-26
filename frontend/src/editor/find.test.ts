@@ -28,6 +28,12 @@ describe("findMatches", () => {
     expect(find("")).toEqual([]);
   });
 
+  it("finds words beside a line break, but as in Word nothing across it", () => {
+    const lines: Document = { ...blank, blocks: [p("a", "Harbour Road\vOslo")] };
+    const at = (q: string): number[] => findMatches(lines, { q, matchCase: false, wholeWord: true }).map((m) => m.start);
+    expect([at("road"), at("oslo"), at("road oslo"), at("road\voslo")]).toEqual([[8], [13], [], [8]]);
+  });
+
   it("minds case and whole words when asked", () => {
     expect(find("report", { wholeWord: true })).not.toContain("a:15-21");
     expect(find("REPORT", { matchCase: true })).toEqual(["cell:0-6"]);

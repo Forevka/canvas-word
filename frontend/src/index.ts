@@ -3381,7 +3381,7 @@ export function createEditor(
     const first: (string | undefined)[] = [];
     for (const { runs, style } of paragraphsOf(doc)) {
       const level = levelOf(style.namedStyle);
-      if (level) first[level - 1] ||= textOfRuns(runs);
+      if (level) first[level - 1] ||= textOfRuns(runs).replace(/\v/g, " ");
     }
     return first;
   };
