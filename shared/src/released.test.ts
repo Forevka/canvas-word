@@ -2,7 +2,7 @@
 // a tab open for days, and a server may be older than the editor. Both keep on applying the
 // operations of a document, and an older server stores what comes out.
 import { describe, expect, it } from "vitest";
-import type { BookmarkRange, CharStyle, Document, FieldDef, FieldSpec, Paragraph, SectionBreakType, SectionPatch, SectionProps, TocEntryRef } from "./model/document";
+import type { BookmarkRange, CharStyle, CustomBlock, Document, EquationBlock, FieldDef, FieldSpec, ImageBlock, Paragraph, SectionBreakType, SectionPatch, SectionProps, ShapeBlock, TocEntryRef } from "./model/document";
 import { evaluateField } from "./fieldEval";
 import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "./model/defaults";
 import { applyOp, type Op, type SectionGeometry } from "./model/ops";
@@ -35,7 +35,9 @@ const LATER: Record<Exclude<Op["type"], keyof Version1>, number> = { setWordGoal
 
 /** Fields that an operation of version 1 has got since. There may be none: a version that
  *  doesn't know the field carries the operation out without it, and gets something else. */
-type NewFields = { [T in keyof Version1]: Exclude<keyof Extract<Op, { type: T }>, "type" | Version1[T][number]> }[keyof Version1];
+type NewFields = { [T in keyof Version1]: Exclude<keyof Extract<Op, { type: T }>, "type" | Version1[T][number] | OnlyForRebasing> }[keyof Version1];
+/** Carrying the operation out doesn't need these: they tell the server how to fit it to others. */
+type OnlyForRebasing = "change";
 const noNewFields: [NewFields] extends [never] ? true : NewFields = true;
 
 /** What a document can hold since version 1, by where it is, and what an older version makes
@@ -44,6 +46,7 @@ const noNewFields: [NewFields] extends [never] ? true : NewFields = true;
 interface Released {
   text: "fontFamily" | "fontFamilyComplexScript" | "fontFamilyEastAsia" | "lang" | "fontSizePx" | "bold" | "italic" | "underline" | "underlineStyle" | "underlineColor" | "strikethrough" | "color" | "hidden" | "letterSpacingPx" | "highlightColor" | "highlightCleared" | "verticalAlign" | "link" | "footnoteRef" | "endnoteRef" | "sdtPath" | "fieldId" | "charStyleId" | "equation" | "rtl" | "doubleStrikethrough" | "positionPx" | "kerningMinPx" | "widthScalePct" | "emphasisMark" | "outline" | "shadow" | "emboss" | "imprint" | "runBorder" | "fitTextPx" | "caps" | "smallCaps" | "snapToGrid" | "symbol";
   tocEntry: "targetId" | "level";
+  object: "kind" | "id" | "revision" | "src" | "mediaId" | "externalSrc" | "widthPx" | "heightPx" | "crop" | "alt" | "align" | "rotation" | "wrap" | "anchor" | "fieldId" | "sdtPath" | "drawingId" | "geometry" | "group" | "fill" | "stroke" | "text" | "equation" | "scale" | "customType" | "data";
   document: "section" | "blocks" | "stylesheet" | "lists" | "tableStyles" | "footnotes" | "endnotes" | "sdts" | "bookmarks" | "tocInstruction" | "tocAnchorBlockId" | "fields" | "defaultTabStopPx" | "compatSettings" | "docId" | "parts" | "carried";
   section: "carried" | "pageWidthPx" | "pageHeightPx" | "marginPx" | "columns" | "pageNumberStart" | "pageColorHex" | "pageBorders" | "headerDistancePx" | "footerDistancePx" | "lineNumbering" | "breakType" | "header" | "footer" | "headerFirst" | "headerEven" | "footerFirst" | "footerEven";
   bookmark: "start" | "end";
@@ -53,10 +56,12 @@ interface Released {
   reference: "type" | "bookmark";
   definition: "id" | "instruction" | "name" | "kind" | "spec";
 }
+type ObjectField = keyof ImageBlock | keyof ShapeBlock | keyof EquationBlock | keyof CustomBlock;
 type Field<T extends FieldSpec["type"]> = keyof Extract<FieldSpec, { type: T }>;
 const HOLDS_MORE: {
   text: Record<Exclude<keyof CharStyle, Released["text"]>, string>;
   tocEntry: Record<Exclude<keyof TocEntryRef, Released["tocEntry"]>, string>;
+  object: Record<Exclude<ObjectField, Released["object"]>, string>;
   document: Record<Exclude<keyof Document, Released["document"]>, string>;
   section: Record<Exclude<keyof SectionProps | keyof SectionPatch | keyof SectionGeometry, Released["section"]>, string>;
   bookmark: Record<Exclude<keyof BookmarkRange, Released["bookmark"]>, string>;
@@ -68,7 +73,8 @@ const HOLDS_MORE: {
 } = {
   text: { noProof: "checks the spelling there" },
   tocEntry: { tocId: "shows it with its page; updating the contents there takes the list away (undo brings it back)", number: "shows the stored text" },
-  document: { watermark: "not shown, and kept", tocs: "kept", wordGoal: "kept", sources: "kept, and a .docx saved there lacks them", citationSettings: "kept" },
+  object: { carried: "kept, and a .docx saved there lacks it", spacing: "kept; the object has 9 pt above and below there, as all have, and a .docx saved there says none" },
+  document: { watermark: "not shown, and kept", tocs: "kept", wordGoal: "kept", sumParagraphSpacing: "kept; the spaces are added up there in every document", sources: "kept, and a .docx saved there lacks them", citationSettings: "kept" },
   // setSectionProps names it: an older server would leave it out, so the editor doesn't offer it there.
   section: { pageNumberFormat: "shows 1, 2, 3; its page setup sends no format, which keeps it" },
   bookmark: { whole: "lost once it moves the start: see below" },

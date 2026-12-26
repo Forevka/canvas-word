@@ -16,6 +16,8 @@ export interface SettingsXmlOptions {
   defaultTabStopPx?: number;
   /** w:compat/w:compatSetting triples to re-emit verbatim. */
   compatSettings?: { name: string; uri: string; val: string }[];
+  /** w:doNotUseHTMLParagraphAutoSpacing. */
+  sumParagraphSpacing?: boolean;
   /** w15:docId GUID to re-emit verbatim (declares the w15 namespace). */
   docId?: string;
   /** A goal for the number of words, as a document variable. */
@@ -37,11 +39,11 @@ export function settingsXml(opts: SettingsXmlOptions): string {
   const carried = carriedXml(opts.carried, "settings");
   const switches = carried.find((x) => x.startsWith("<w:compat>"))?.slice("<w:compat>".length, -"</w:compat>".length) ?? "";
   const compat =
-    compatSettings.length > 0 || switches
+    compatSettings.length > 0 || switches || opts.sumParagraphSpacing
       ? el(
           "w:compat",
           undefined,
-          switches + compatSettings
+          switches + (opts.sumParagraphSpacing ? el("w:doNotUseHTMLParagraphAutoSpacing") : "") + compatSettings
             .map((c) => el("w:compatSetting", { "w:name": c.name, "w:uri": c.uri, "w:val": c.val }))
             .join(""),
         )

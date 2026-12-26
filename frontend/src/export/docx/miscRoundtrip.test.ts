@@ -144,8 +144,8 @@ describe("inline image paragraph spacing", () => {
   const inlineImage = (): ImageBlock => ({ kind: "image", id: "img0", revision: 0, src: "img1", widthPx: 150, heightPx: 110, align: "left" });
 
   it("pins the image paragraph to zero before/after and single (auto) line spacing", () => {
-    // The editor lays an image out at exactly heightPx with no paragraph spacing, so
-    // consecutive images render flush. Without an explicit spacing override the image
+    // The editor lays an image without spacing out at exactly heightPx, so consecutive
+    // images render flush. Without an explicit spacing override the image
     // w:p inherits Normal's space-after + line multiplier and Word opens an unclickable
     // gap around the image; pinning it keeps Word flush with the canvas.
     const doc: Document = { section: SECTION, blocks: [inlineImage()] };

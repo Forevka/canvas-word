@@ -1,11 +1,11 @@
 // Commands: pure (state) -> Transaction | null. The keymap, the IME proxy, and
 // (later) toolbar buttons all dispatch through these.
 
-import type { Block, CellBorder, CellBorders, CharStyle, EquationBlock, FieldDef, FieldSpec, GridSlot, ImageBlock, MathEquation, ParaStyle, Paragraph, Run, RowProps, SdtProps, SectionBreakType, SdtType, ShapeBlock, ShapeGroupChild, ShapePreset, ShapeTextBody, TableBlock, TableCell, TableGrid, TableRow, TableStyle, TocOptions, TocSwitches, Watermark } from "@cw/shared";
+import type { Block, CellBorder, CellBorders, CharStyle, EquationBlock, FieldDef, FieldSpec, ImageBlock, MathEquation, ParaStyle, Paragraph, Run, RowProps, SdtProps, SectionBreakType, SdtType, ShapeBlock, ShapeGroupChild, ShapePreset, ShapeTextBody, TableBlock, TableCell, TableRow, TableStyle, TocOptions, TocSwitches, Watermark } from "@cw/shared";
 import { bakeTableStyleRows, DEFAULT_TBL_LOOK, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "@cw/shared";
-import { buildTocParagraphs, keepTocBreaks, buildTocInstruction, buildInstruction, evaluateField, applyOps, isDerivedField, isForeignField, isMergeField, resolveReferences } from "@cw/shared";
+import { buildTocParagraphs, keepTocBreaks, sameContent, buildTocInstruction, buildInstruction, evaluateField, applyOps, isDerivedField, isForeignField, isMergeField, resolveReferences } from "@cw/shared";
 import type { BookmarkRange, DocPosition, DocSelection, GridRect } from "@cw/shared";
-import { isCollapsed, BAND_CONTAINERS } from "@cw/shared";
+import { insertedSpacing, isCollapsed, BAND_CONTAINERS } from "@cw/shared";
 import type { ImagePropsPatch, Op, SectionGeometry, ShapePropsPatch, TablePropsPatch } from "@cw/shared";
 import { applyOp, sliceRuns, applyStylePatchToRuns, mapTextInRuns, splitRunsAt, normalizeRuns, ptToPx, pxToPt, containerOf, containerBlocks, containerListOf, locateImage, locateEquation, locateShape, locateBlock, freshId } from "@cw/shared";
 import { inSdt, innermostSdtId, pushSdt, removeSdt, ancestryThrough } from "@cw/shared";
@@ -300,7 +300,7 @@ export function deleteBackward(): Command {
           const cells = row.cells.slice();
           cells[loc.ci] = { ...cell, blocks: cell.blocks.filter((b) => b.id !== prevBlock.id) };
           return tr(
-            [{ type: "setTableRow", tableId: table.id, rowIndex: loc.ri, row: { cells } }],
+            [{ type: "setTableRow", tableId: table.id, rowIndex: loc.ri, row: { ...row, cells } }],
             caret(blockId, 0),
             "command",
           );
@@ -394,7 +394,7 @@ export function deleteForward(): Command {
           const cells = row.cells.slice();
           cells[loc.ci] = { ...cell, blocks: cell.blocks.filter((b) => b.id !== nextBlock.id) };
           return tr(
-            [{ type: "setTableRow", tableId: table.id, rowIndex: loc.ri, row: { cells } }],
+            [{ type: "setTableRow", tableId: table.id, rowIndex: loc.ri, row: { ...row, cells } }],
             caret(blockId, offset),
             "command",
           );
@@ -787,6 +787,42 @@ function tocEntryBlocks(doc: EditorState["doc"]): Paragraph[] {
   return out;
 }
 
+/** The ops that make the entries `old` of a list into `fresh`, which begin at `index` if
+ *  there are none yet. An entry that stays as it is isn't touched, and a new one has an id
+ *  that is the same for everybody: of two people who update at once, both add that one. */
+export function replaceEntriesOps(doc: EditorState["doc"], old: Paragraph[], fresh: Paragraph[], list: string, index: number): { ops: Op[]; firstId: string } {
+  let next = old[0] ? doc.blocks.indexOf(old[0]) : index;
+  // What has come apart is put together again.
+  const together = old.filter((b, i) => doc.blocks[next + i] === b);
+  const kept = new Map<Paragraph, Paragraph>();
+  let from = 0;
+  for (const p of fresh) {
+    const at = together.findIndex((was, i) => i >= from && was.style.tocEntry?.targetId === p.style.tocEntry?.targetId && sameContent(was, p));
+    if (at < 0) continue;
+    kept.set(p, together[at]!);
+    from = at + 1;
+  }
+  const stay = new Set(kept.values());
+  const gone = new Set<Block>(old.filter((b) => !stay.has(b)));
+  const taken = new Set(doc.blocks.map((b) => b.id));
+  const ops: Op[] = [...gone].map((b) => ({ type: "removeBlock", blockId: b.id }));
+  const ids = fresh.map((p) => {
+    const was = kept.get(p);
+    if (was) {
+      next++;
+      return was.id;
+    }
+    const target = p.style.tocEntry?.targetId ?? "title";
+    let id = `${list}-${target}`;
+    // Not that of the entry it replaces either: a suggestion to do so tells them apart by it.
+    for (let n = 2; taken.has(id); n++) id = `${list}-${n}-${target}`;
+    taken.add(id);
+    ops.push({ type: "insertBlock", index: next++, block: { ...p, id } });
+    return id;
+  });
+  return { ops, firstId: ids[0]! };
+}
+
 /** Insert a TOC at the caret, or REGENERATE the existing one (Word's F9). When
  *  regenerating WITHOUT an explicit look, the existing TOC's title presence and
  *  per-level styling are preserved (same fix as the "Update Field (TOC)" context
@@ -800,20 +836,12 @@ export function insertTocCmd(opts?: TocOptions): Command {
     const fresh = buildTocParagraphs(state.doc, effectiveOpts);
     if (fresh.length <= 1) return null; // no headings -> nothing to list
     keepTocBreaks(existing, fresh);
-    const ops: Op[] = [];
-    let insertIndex: number;
-    if (existing.length > 0) {
-      insertIndex = state.doc.blocks.findIndex((b) => b.id === existing[0]!.id);
-      for (const b of existing) ops.push({ type: "removeBlock", blockId: b.id });
-    } else {
-      const sel = state.selection;
-      const loc = sel ? locateParagraph(state.doc, sel.focus.blockId) : null;
-      insertIndex =
-        loc && (loc.kind === "top" || (loc.kind === "cell" && loc.where === "body")) ? loc.bi : 0;
-    }
-    fresh.forEach((p, k) => ops.push({ type: "insertBlock", index: insertIndex + k, block: p }));
-    const first = fresh[0]!;
-    return tr(ops, caret(first.id, 0), "command");
+    const sel = state.selection;
+    const loc = sel ? locateParagraph(state.doc, sel.focus.blockId) : null;
+    const insertIndex =
+      loc && (loc.kind === "top" || (loc.kind === "cell" && loc.where === "body")) ? loc.bi : 0;
+    const { ops, firstId } = replaceEntriesOps(state.doc, existing, fresh, "toc", insertIndex);
+    return ops.length > 0 ? tr(ops, caret(firstId, 0), "command") : null;
   };
 }
 
@@ -1958,7 +1986,9 @@ function insertBlockAtCaret(state: EditorState, makeBlock: () => Block): Transac
   const blocks = state.doc.blocks;
   const bi = blocks.findIndex((b) => b.id === at.blockId);
   if (bi < 0) return null; // inside a cell
-  const block = makeBlock();
+  let block = makeBlock();
+  const here = blocks[bi]!;
+  if (here.kind === "paragraph" && block.kind !== "table" && block.kind !== "paragraph" && block.kind !== "custom") block = { ...block, ...insertedSpacing(here) };
 
   // A2 guard: never split a field/TOC/SDT — insert past the end of the region.
   const regionKey = protectedBlockKey(state.doc, blocks[bi]!) ?? caretInlineFieldKey(blocks[bi]!, at.offset);
@@ -2443,7 +2473,8 @@ export function mergeCellsCmd(): Command {
     const grid = buildTableGrid(range.table);
     const rect = normalizeRect(grid, range.rect);
     if (rect.r0 === rect.r1 && rect.c0 === rect.c1) return null; // single cell — nothing to merge
-    const topLeft = grid.slots[rect.r0]![rect.c0]!.cell;
+    const topLeft = grid.slots[rect.r0]![rect.c0]?.cell;
+    if (!topLeft) return null; // a row that is too short
     const colSpan = rect.c1 - rect.c0 + 1;
     const rowSpan = rect.r1 - rect.r0 + 1;
     const merged: TableCell = {
@@ -3043,7 +3074,7 @@ export function removeBlockObject(blockId: string): Command {
       cells[loc.ci] = { ...cell, blocks: cell.blocks.filter((b) => b.id !== blockId) };
       const caretPara = firstCellPara(cells[loc.ci]);
       return tr(
-        [{ type: "setTableRow", tableId: table.id, rowIndex: loc.ri, row: { cells } }],
+        [{ type: "setTableRow", tableId: table.id, rowIndex: loc.ri, row: { ...row, cells } }],
         caretPara ? caret(caretPara.id, 0) : state.selection,
         "command",
       );
@@ -3066,7 +3097,7 @@ export function deleteImage(blockId: string): Command {
       cells[loc.ci] = { ...cell, blocks: cell.blocks.filter((b) => b.id !== blockId) };
       const caretPara = firstCellPara(cells[loc.ci]);
       return tr(
-        [{ type: "setTableRow", tableId: table.id, rowIndex: loc.ri, row: { cells } }],
+        [{ type: "setTableRow", tableId: table.id, rowIndex: loc.ri, row: { ...row, cells } }],
         caretPara ? caret(caretPara.id, 0) : state.selection,
         "command",
       );
@@ -3094,6 +3125,7 @@ export function insertImageInCell(src: string, widthPx: number, heightPx: number
       widthPx,
       heightPx,
       align: "center",
+      ...insertedSpacing(cell.blocks[loc.pi] as Paragraph),
     };
     // Content address so the bytes survive serialize/export (see insertImage).
     if (mediaId) img.mediaId = mediaId;
@@ -3102,7 +3134,7 @@ export function insertImageInCell(src: string, widthPx: number, heightPx: number
     const cells = row.cells.slice();
     cells[loc.ci] = { ...cell, blocks };
     return tr(
-      [{ type: "setTableRow", tableId: table.id, rowIndex: loc.ri, row: { cells } }],
+      [{ type: "setTableRow", tableId: table.id, rowIndex: loc.ri, row: { ...row, cells } }],
       sel,
       "command",
     );
@@ -3194,20 +3226,6 @@ export function tableAtSelection(state: EditorState): TableBlock | null {
 // (issue #86). All reuse the existing setTableStructure / setRowHeight / a single
 // new setTableProps op, applied over the captured selection with free undo.
 
-/** rebuildRows that carries each source row's `props` across (the shared helper
- *  emits `{ cells }` only). Cell-property edits must NOT drop a row's height /
- *  cant-split / repeat-header. Grid rows map 1:1 to table rows. */
-function rebuildRowsKeepProps(
-  table: TableBlock,
-  grid: TableGrid,
-  mapCell: (cell: TableCell, slot: GridSlot) => TableCell,
-): TableRow[] {
-  return rebuildRows(grid, mapCell).map((row, ri) => {
-    const props = table.rows[ri]?.props;
-    return props ? { ...row, props } : row;
-  });
-}
-
 /** The grid rectangle to act on: an explicit `override` / live cell-selection /
  *  straddling text selection (via cellRangeFromState), else the single cell at
  *  the caret. */
@@ -3251,7 +3269,7 @@ export function setCellVAlignCmd(
     const rect = normalizeRect(grid, found.rect);
     let changed = false;
     const clear = vAlign === null || vAlign === "top";
-    const rows = rebuildRowsKeepProps(found.table, grid, (cell, s) => {
+    const rows = rebuildRows(grid, (cell, s) => {
       if (s.originRow < rect.r0 || s.originRow > rect.r1 || s.originCol < rect.c0 || s.originCol > rect.c1) return cell;
       if (clear) {
         if (cell.vAlign === undefined) return cell;
@@ -3281,7 +3299,7 @@ export function setCellTextDirectionCmd(
     const rect = normalizeRect(grid, found.rect);
     let changed = false;
     const clear = dir === null || dir === "lrTb";
-    const rows = rebuildRowsKeepProps(found.table, grid, (cell, s) => {
+    const rows = rebuildRows(grid, (cell, s) => {
       if (s.originRow < rect.r0 || s.originRow > rect.r1 || s.originCol < rect.c0 || s.originCol > rect.c1) return cell;
       if (clear) {
         if (cell.textDirection === undefined) return cell;
@@ -3300,7 +3318,7 @@ export function setCellTextDirectionCmd(
 
 /** Toggle the boolean row props (w:cantSplit / w:tblHeader) on every row the
  *  selection covers. A falsy patch value clears the flag; an empty resulting
- *  `props` object is dropped. Reuses setTableStructure (cells are untouched, so
+ *  `props` object is dropped. One setTableRow per row (cells are untouched, so
  *  carets survive). */
 export function setRowPropsCmd(
   patch: { cantSplit?: boolean; repeatHeader?: boolean },
@@ -3309,9 +3327,9 @@ export function setRowPropsCmd(
   return (state) => {
     const rr = selectedRowRange(state, range);
     if (!rr) return null;
-    let changed = false;
-    const rows = rr.table.rows.map((row, ri) => {
-      if (ri < rr.r0 || ri > rr.r1) return row;
+    const ops: Op[] = [];
+    rr.table.rows.forEach((row, rowIndex) => {
+      if (rowIndex < rr.r0 || rowIndex > rr.r1) return;
       const props: RowProps = { ...(row.props ?? {}) };
       let rowChanged = false;
       for (const key of Object.keys(patch) as (keyof typeof patch)[]) {
@@ -3320,16 +3338,12 @@ export function setRowPropsCmd(
           if (props[key] !== undefined) { delete props[key]; rowChanged = true; }
         } else if (props[key] !== true) { props[key] = true; rowChanged = true; }
       }
-      if (!rowChanged) return row;
-      changed = true;
-      if (Object.keys(props).length === 0) {
-        const { props: _drop, ...rest } = row;
-        return rest;
-      }
-      return { ...row, props };
+      if (!rowChanged) return;
+      const { props: _drop, ...rest } = row;
+      ops.push({ type: "setTableRow", tableId: rr.table.id, rowIndex, row: Object.keys(props).length === 0 ? rest : { ...rest, props } });
     });
-    if (!changed) return null;
-    return tr([structureOp(rr.table, rows)], state.selection, "command");
+    if (ops.length === 0) return null;
+    return tr(ops, state.selection, "command");
   };
 }
 

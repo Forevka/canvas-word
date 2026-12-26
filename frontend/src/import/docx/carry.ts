@@ -177,7 +177,7 @@ export function carrySettings(root: XmlNode): Carried | undefined {
     node.children = node.children.filter((c) => typeof c === "string" || !gone.includes((c as XmlNode).tagName));
     if (node.children.length === 0) root.children = root.children.filter((c) => c !== node);
   };
-  without("w:compat", ["w:compatSetting"]);
+  without("w:compat", ["w:compatSetting", "w:doNotUseHTMLParagraphAutoSpacing"]);
   without("w:footnotePr", ["w:footnote"]);
   without("w:endnotePr", ["w:endnote"]);
   return carry(root, CARRY.settings);

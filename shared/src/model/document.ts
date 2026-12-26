@@ -275,6 +275,12 @@ export interface ParaStyle {
   contextualSpacing?: boolean;
   /** This paragraph starts a new page (Ctrl+Enter; docx w:pageBreakBefore). */
   pageBreakBefore?: boolean;
+  /** It is there only for its `pageBreakBefore`: a page break of Word that nothing comes after
+   *  in its paragraph. While it is empty it ends the page before, as in Word: with a "line" of
+   *  its own, or at the "end" of what is before it in the paragraph, where it takes no room. */
+  pageBreakOnly?: "line" | "end";
+  /** All of its text is hidden, but not its mark, so it takes an empty line, as in Word. */
+  markShown?: boolean;
   /** List membership (docx w:numPr): definition ref + level 0..8.
    *  Explicitly `| undefined` so a setParaStyle patch can REMOVE it. */
   list?: { listId: string; level: number } | undefined;
@@ -344,10 +350,9 @@ export interface ParaStyle {
   /** Exclude this paragraph from line numbering (OOXML w:suppressLineNumbers).
    *  Round-trips; no layout effect here (line numbers aren't rendered). Absent = off. */
   suppressLineNumbers?: boolean;
-  /** Vertical alignment of the glyphs on each line within its line box (OOXML
-   *  w:textAlignment): "top"/"center"/"bottom" hug the respective edge of a tall
-   *  line, "baseline" (Word's default, == absent) rides the shared baseline. Most
-   *  visible with extra line spacing or mixed font sizes. Honored by the engine. */
+  /** How text of different sizes is aligned within a line (OOXML w:textAlignment). Kept for
+   *  Word; here all text of a line stands on one baseline. A line of one size looks the same
+   *  with each of them, unless its height is exact. */
   textAlignment?: "top" | "center" | "bottom" | "baseline";
   /** Symmetric (mirrored) indents for facing-page layouts (OOXML w:mirrorIndents):
    *  start/end indents swap on verso pages. Round-trips; visible only under mirrored
@@ -411,8 +416,8 @@ export interface ParaBorders {
 
 /** Baked approximation of Word's "automatic" paragraph spacing (OOXML
  *  w:beforeAutospacing/@w:afterAutospacing — issue #160): the before/after px used
- *  when autospacing is on. Word computes it per context and collapses HTML-style;
- *  we bake a flat ~1-line value so autospaced paragraphs don't collapse to 0. Shared
+ *  when autospacing is on. The layout takes this value for Word's own, which depends on what
+ *  is around the paragraph; any other was set since, and counts as it is. Shared
  *  by the importer (bake) and the builder (author) so they stay in agreement. */
 export const AUTO_PARA_SPACING_PX = 14;
 
@@ -474,6 +479,22 @@ export interface Paragraph {
   textId?: string | undefined;
 }
 
+/** The space over and under an object that stands on a line of its own, and the spacing of that
+ *  line: in Word those of its paragraph (w:spacing). The fields mean what they do in
+ *  `ParaStyle`; a `lineHeight` that is absent is 1. */
+export interface ObjectSpacing
+  extends Pick<ParaStyle, "spaceBeforePx" | "spaceAfterPx">,
+    Partial<Pick<ParaStyle, "lineHeight" | "lineRule" | "lineHeightPx" | "spaceBeforeAuto" | "spaceAfterAuto">> {
+  /** The font of the object's line. A line spacing adds a part of the font's height, not of the
+   *  object's, and the line of a small picture or shape is as high as the font. Absent = Calibri 11 pt. Not used for equations, which have their own. */
+  fontFamily?: string;
+  fontSizePx?: number;
+  /** How far the object is drawn beyond its box, above and below: a thick outline, a shadow. The
+   *  line has room for it. Absent = 0. */
+  effectAbovePx?: number;
+  effectBelowPx?: number;
+}
+
 export interface ImageBlock {
   kind: "image";
   id: string;
@@ -514,6 +535,8 @@ export interface ImageBlock {
    *  'square': floats at the left/right margin (per align) and following text
    *  flows around it — pretext's per-line maxWidth makes this affordable. */
   wrap?: "block" | "square";
+  /** See ObjectSpacing. Absent = none, and single. */
+  spacing?: ObjectSpacing;
   /** Absolutely-positioned anchored image (DOCX wp:anchor + wp:wrapNone) that
    *  sits BEHIND (behind=true) or in front of the text. Unlike `wrap`, it does
    *  NOT occupy vertical flow space and does NOT reflow surrounding text — it is
@@ -691,6 +714,8 @@ export interface ShapeBlock {
    *  the `relFrom{H,V}` origin. Reuses the ImageBlock.anchor shape verbatim (float +
    *  z-order); mutually exclusive with `wrap`; absent = ordinary flow shape. */
   anchor?: ImageBlock["anchor"];
+  /** See ObjectSpacing. Absent = none, and single. */
+  spacing?: ObjectSpacing;
   /** Word's persistent drawing identity (wp14:anchorId/editId on the
    *  wp:inline|wp:anchor container) — mirror ImageBlock.drawingId. Preserved
    *  verbatim from import and re-emitted (de-duped on export). */
@@ -712,7 +737,7 @@ export interface ShapeBlock {
 export interface CellBorder {
   /** CSS color, e.g. "#000000". */
   color: string;
-  /** Line width in px (OOXML w:sz is eighths of a point → px). */
+  /** Line width in px (OOXML w:sz is eighths of a point → px). 0: a hairline that takes no room. */
   widthPx: number;
   /** Default "single". "none" is expressed by omitting the edge entirely. */
   style?: "single" | "double" | "dashed" | "dotted";
@@ -932,6 +957,8 @@ export interface EquationBlock {
    *  range by the command. Layout measures the equation at `baseSize * scale`;
    *  `.docx` round-trips it as the wrapper paragraph's run font size. */
   scale?: number | undefined;
+  /** See ObjectSpacing. Absent = none, and single. */
+  spacing?: ObjectSpacing;
   /** Field result membership — see Paragraph.fieldId. */
   fieldId?: string | undefined;
   /** Block-level content-control ancestry — see Paragraph.sdtPath. */
@@ -955,6 +982,9 @@ export interface CustomBlock {
   customType: string;
   /** Arbitrary JSON-serializable payload the type's measure/paint consume. */
   data: unknown;
+  /** Of a chart or diagram that is kept from a Word file (CARRIED_OBJECT), see ObjectSpacing.
+   *  Absent = none, and single. */
+  spacing?: ObjectSpacing;
   /** Field result membership — see Paragraph.fieldId. */
   fieldId?: string | undefined;
   /** Block-level content-control ancestry — see Paragraph.sdtPath. */
@@ -1300,6 +1330,9 @@ export interface Document {
    *  (the modern `name`/`uri`/`val` triples Word emits, e.g. compatibilityMode).
    *  Preserved verbatim so a Word→edit→Word cycle keeps them. Absent = none. */
   compatSettings?: { name: string; uri: string; val: string }[];
+  /** The space after a paragraph and the space before the next are added up (settings.xml
+   *  w:doNotUseHTMLParagraphAutoSpacing). Absent = the larger of the two counts. */
+  sumParagraphSpacing?: boolean;
   /** Persistent document identity GUID (OOXML settings.xml w15:docId, e.g.
    *  "{2E7A3C41-...}"). Word writes it once and keeps it stable across edits; some
    *  co-authoring/merge features key off it. Preserved verbatim from import and

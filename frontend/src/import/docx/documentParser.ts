@@ -13,6 +13,7 @@ import type {
   BookmarkMarker,
   IRBlock,
   IRDocument,
+  IRDrawing,
   IRInline,
   IRParagraph,
   IRRunProps,
@@ -294,6 +295,8 @@ function walkBlocks(nodes: XmlNode[], out: IRBlock[], ctx: ParseCtx, citedOnly =
           if (jc) m.align = jc;
           const scale = mathParaScale(node);
           if (scale !== undefined) m.scale = scale;
+          const pPr = el(node, "w:pPr");
+          m.props = pPr ? decodeParaProps(pPr, ctx.warnings) : {};
           ctx.open?.blocks.push(m);
           if (ctx.blockSdtStack.length) m.sdtPath = [...ctx.blockSdtStack];
           out.push(m);
@@ -738,13 +741,15 @@ function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState)
         case "w:drawing": {
           flush();
           const image = parseDrawing(node, ctx);
-          if (image) out.push(image);
+          const effect = el(el(node, "wp:inline") ?? node, "wp:effectExtent");
+          const [above, below] = [numAttr(effect, "t") ?? 0, numAttr(effect, "b") ?? 0];
+          if (image) out.push({ ...image, props, ...(above || below ? { effectEmu: { above, below } } : {}) });
           break;
         }
         case "w:pict": {
           flush();
           const image = parseVmlPict(node, ctx);
-          if (image) out.push(image);
+          if (image) out.push({ ...image, props });
           break;
         }
         case "w:object":
@@ -984,7 +989,7 @@ function symbolGlyph(charHex: string): string {
 const OBJECTS: Record<string, string> = { chart: "Chart", chartex: "Chart", diagram: "SmartArt" };
 
 /** A drawing that isn't understood but can be put back as it was. */
-function parseObject(drawing: XmlNode, container: XmlNode, namespaces: Namespaces): IRInline | undefined {
+function parseObject(drawing: XmlNode, container: XmlNode, namespaces: Namespaces): IRDrawing | undefined {
   const data = findDeep(container, "a:graphicData");
   const label = OBJECTS[(data && attr(data, "uri"))?.split("/").at(-1) ?? ""];
   const found = label && xmlOf(drawing, new Set([...DRAWING_NS, ...namespaces.keys()]));
@@ -999,7 +1004,7 @@ function parseObject(drawing: XmlNode, container: XmlNode, namespaces: Namespace
 
 /** DrawingML: w:drawing → wp:inline|wp:anchor → … → a:blip r:embed. The exact
  *  nesting varies by producer, so the blip is found by deep search. */
-function parseDrawing(drawing: XmlNode, ctx: ParseCtx): IRInline | undefined {
+function parseDrawing(drawing: XmlNode, ctx: ParseCtx): IRDrawing | undefined {
   const anchor = el(drawing, "wp:anchor");
   const container = el(drawing, "wp:inline") ?? anchor;
   if (!container) return undefined;
@@ -1394,7 +1399,7 @@ function applyDrawingIds(shape: Extract<IRInline, { kind: "shape" }>, container:
  *   • a drawn shape / text box — v:rect|v:roundrect|v:oval|v:line|v:shape, mapped
  *     read-only into the SAME `kind:"shape"` IR the DrawingML wps path emits
  *     (export always re-emits modern DrawingML — see parseVmlShape). */
-function parseVmlPict(pict: XmlNode, ctx: ParseCtx): IRInline | undefined {
+function parseVmlPict(pict: XmlNode, ctx: ParseCtx): IRDrawing | undefined {
   const watermark = ctx.watermarks && parseWatermark(pict);
   if (watermark) {
     ctx.watermarks!.push(watermark);

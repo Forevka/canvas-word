@@ -103,6 +103,14 @@ it("a paragraph that no longer begins on a new page doesn't keep the break", () 
   expect(part(doc)).not.toContain('w:type="page"');
 });
 
+it("a paragraph behind a page break begins the page also when its text is gone", () => {
+  const doc = runImport(simpleDocx(`${p("a")}<w:p><w:r><w:br w:type="page"/></w:r><w:r><w:t>b</w:t></w:r></w:p>`)).doc;
+  (doc.blocks[1] as Paragraph).runs[0]!.text = "";
+  const xml = part(doc);
+  expect(xml).toContain("<w:pageBreakBefore/>");
+  expect(xml).not.toContain('w:type="page"');
+});
+
 it("a section without a footer on even pages has none, though a later one has", () => {
   const section = (more: string): string => `<w:sectPr>${more}<w:pgSz w:w="12240" w:h="15840"/></w:sectPr>`;
   const band = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";

@@ -237,7 +237,9 @@ Per-op rewrite rules:
   insert·removeTableRow / insert·removeTableColumn** → applied unchanged (doc
   stays live) and emit `addSuggestion{structural, structural:{op, inverse,
   blockId}}`. The exact inverse is harvested from `applyOp` at intercept time.
-  Accept drops the record; reject re-applies the stored inverse. The record hangs
+  Accept drops the record; reject re-applies the stored inverse, at the place where
+  its subject is now. For a column, the inverse holds the whole table as it was: reject
+  takes only the column from it (`columnTakenBack`). The record hangs
   on `blockId` (the created or merged block, the host table, or what is next to a removed
   block, with `was` for the side). It stays when that block goes, since rejecting another
   suggestion can bring the block back; until then `shownSuggestions` leaves it out. Paint marks
@@ -437,7 +439,8 @@ pattern. `view` reuses the existing readonly chrome-hiding path.
   block-keyed (its degenerate point anchor still rides `mapPosition`) and isn't GC'd: where
   its block is gone it isn't shown (`shownSuggestions`, §5.2).
   `acceptAll`/`rejectAll` resolve structural records newest-first (reverse
-  application order — a paste's split then insert unwinds correctly) before the
+  application order — a paste's split then insert unwinds correctly; of those with one
+  time, as older versions stored them, the later in the list first: `newestFirst`) before the
   positionally-folded text records, against a running doc so structural and text
   rejects compose.
 - **Tracked paste & cross-paragraph delete** — decomposed per-op, bundled under

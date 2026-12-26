@@ -36,6 +36,7 @@ import {
   type Stylesheet,
   type TableBlock,
   type TableCell,
+  insertedSpacing,
 } from "@cw/shared";
 import type { Pasted, PastedBlock, PastedImage, PastedLevel, PastedTable, PastedText } from "../input/pasteHtml";
 import { addSourceOps, citationDef } from "./citations";
@@ -267,6 +268,11 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
         ...(b.alt ? { alt: b.alt } : {}),
       };
     };
+    /** One that isn't in a pasted table has the spacing of the paragraph it is pasted at. */
+    const pictureHere = (b: PastedImage, max: number): ImageBlock | null => {
+      const made = image(b, max);
+      return made && { ...made, ...insertedSpacing(here) };
+    };
     const bibliography = (all: boolean): CustomBlock => ({ kind: "custom", id: freshId(), revision: 0, customType: BIBLIOGRAPHY_BLOCK, data: all ? { all } : {} });
     const width = options.maxImageWidthPx ?? 480;
     const table = (t: PastedTable): TableBlock => {
@@ -322,7 +328,7 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
 
     // Made before the ops for the lists and styles, because it may add styles.
     const known = sheet;
-    const made = blocks.map((b): Block | null => (b.kind === "text" ? paragraph(b) : b.kind === "table" ? table(b) : b.kind === "image" ? image(b, width) : bibliography(b.all)));
+    const made = blocks.map((b): Block | null => (b.kind === "text" ? paragraph(b) : b.kind === "table" ? table(b) : b.kind === "image" ? pictureHere(b, width) : bibliography(b.all)));
     if (sheet !== known) add({ type: "setStylesheet", stylesheet: sheet });
     for (const def of lists) if (!doc.lists?.[def.id]) add({ type: "setListDefinition", listId: def.id, def });
 
@@ -373,7 +379,7 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
     if (cell?.kind === "cell") {
       const t = containerBlocks(doc, cell.where)[cell.bi] as TableBlock;
       const row = t.rows[cell.ri]!;
-      const pictures = images.flatMap((b) => image(b, width / row.cells.length) ?? []);
+      const pictures = images.flatMap((b) => pictureHere(b, width / row.cells.length) ?? []);
       const cells = row.cells.map((c, i) => (i === cell.ci ? { ...c, blocks: [...c.blocks.slice(0, cell.pi + 1), ...pictures, ...c.blocks.slice(cell.pi + 1)] } : c));
       if (pictures.length > 0) add({ type: "setTableRow", tableId: t.id, rowIndex: cell.ri, row: { ...row, cells } });
     }

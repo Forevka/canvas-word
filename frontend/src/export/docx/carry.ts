@@ -105,7 +105,7 @@ const esc = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;"
 /** What the exporter writes itself. */
 export const OWN_PARTS: ReadonlySet<string> = new Set(["document", "styles", "numbering", "settings", "footnotes", "endnotes", "comments", "commentsExtended"].map((n) => `word/${n}.xml`));
 
-/** A chart or the like, as the paragraph it was in. */
+/** A chart or the like: the drawing that its paragraph has. */
 export function objectXml(data: unknown, { rels, parts: writer, nextId, seenDrawingIds }: { rels: RelManager; parts?: PartWriter; nextId: () => number; seenDrawingIds: Set<string> }): string | undefined {
   if (!writer) return undefined;
   const o = data as CarriedObject;
@@ -124,7 +124,6 @@ export function objectXml(data: unknown, { rels, parts: writer, nextId, seenDraw
   // Each drawing in a document has a number of its own, also after it was copied.
   xml = xml.replace(/(<wp:docPr\b[^>]*?\sid=")[^"]*(")/g, (_, a: string, b: string) => a + nextId() + b);
   xml = xml.replace(/ wp14:anchorId="([^"]*)"/g, (all, id: string) => (seenDrawingIds.has(id) ? "" : (seenDrawingIds.add(id), all)));
-  const jc = o.align === "center" || o.align === "right" ? `<w:pPr><w:jc w:val="${o.align}"/></w:pPr>` : "";
-  return `<w:p>${jc}<w:r>${xml}</w:r></w:p>`;
+  return xml;
 }
 export { CARRIED_OBJECT };

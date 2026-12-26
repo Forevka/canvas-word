@@ -219,7 +219,8 @@ export function showParagraphDialog(init: ParagraphDialogInit, cb: ParagraphDial
   pxInput.type = "number";
   pxInput.min = "1";
   pxInput.step = "1";
-  multInput.value = String(init.lineHeight || 1);
+  const shownLineHeight = String(Math.round((init.lineHeight || 1) * 100) / 100);
+  multInput.value = shownLineHeight;
   pxInput.value = String(Math.round(init.lineHeightPx || 16));
   const multLabel = el("label");
   multLabel.append("At", multInput);
@@ -295,7 +296,7 @@ export function showParagraphDialog(init: ParagraphDialogInit, cb: ParagraphDial
 
     const rule = ruleSelect.value as LineSpacingRule;
     if (rule === "auto") {
-      const m = Number(multInput.value);
+      const m = multInput.value === shownLineHeight ? init.lineHeight || 1 : Number(multInput.value);
       if (Number.isFinite(m) && m > 0) patch.lineHeight = m;
       // Clear any fixed rule. `lineRule`/`lineHeightPx` aren't declared `| undefined`,
       // so under exactOptionalPropertyTypes they can't be assigned `undefined` via a

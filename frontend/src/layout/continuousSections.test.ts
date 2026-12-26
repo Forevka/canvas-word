@@ -8,7 +8,7 @@ import { createLayoutEngine } from "./engine";
 import type { LayoutTree, Page, PlacedBlock } from "./layoutTree";
 
 const CHAR: CharStyle = { fontFamily: "Georgia, serif", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#000000" };
-const PARA: ParaStyle = { align: "left", lineHeight: 1, spaceBeforePx: 0, spaceAfterPx: 0, indentFirstLinePx: 0, indentLeftPx: 0 };
+const PARA: ParaStyle = { align: "left", lineHeight: 1, lineRule: "exact", lineHeightPx: 20, spaceBeforePx: 0, spaceAfterPx: 0, indentFirstLinePx: 0, indentLeftPx: 0 };
 // 624 × 864 of text; a line is 20 high and a character 8 wide, so 43 lines of 78 characters.
 const SECTION: SectionProps = { pageWidthPx: 816, pageHeightPx: 1056, marginPx: { top: 96, right: 96, bottom: 96, left: 96 } };
 const TOP = 96;
@@ -373,9 +373,22 @@ describe("notes, numbers and headers of a page with several sections", () => {
     expect(layout(d).pages.map((p) => p.headerSource)).toEqual(["headerFirst", "header", "header"]);
   });
 
-  it("counts on across continuous sections and restarts on the section's first own page", () => {
-    const d = doc([...section(lines(10)), ...lines(110)], { breakType: "continuous", pageNumberStart: 7 });
-    expect(layout(d).pages.map((p) => p.number)).toEqual([1, 7, 8]);
+  // The rule is Word's, from what it shows for 400 documents like these. A page has 43 lines; "-" has none.
+  type Section = [lines: number, type?: SectionBreakType, start?: number];
+  it.each<[string, Section[], string]>([
+    ["counts on across continuous sections", [[10], [80, "continuous"]], "1 2 3"],
+    ["counts the page a continuous section starts on as its first", [[10], [110, "continuous", 7]], "1 8 9"],
+    ["shows the number of the section above there, also with several of them", [[10], [5, "continuous", 7], [5, "continuous", 3], [40, "continuous"], [5, "nextPage"]], "1 4 5"],
+    ["starts at the number on a page of its own", [[43], [50, "continuous", 7]], "1 7 8"],
+    ["leaves a page empty before an even or odd one", [[50], [5, "evenPage"], [5, "evenPage"], [5, "oddPage"]], "1 2 - 4 - 6 7"],
+    ["goes up by one instead when the section starts at the other kind", [[5], [50, "evenPage", 5], [5, "oddPage", 2]], "1 6 7 3"],
+    ["leaves none when the section starts at the right kind", [[50], [5, "evenPage", 2], [5, "oddPage", 1], [5, "oddPage", 1]], "1 2 2 1 1"],
+    ["goes by the numbers shown, not by the sheets", [[5], [5, "nextPage", 2], [5, "evenPage"], [5, "oddPage"]], "1 2 - 4 5"],
+  ])("%s", (_, sections, expected) => {
+    const blocks = sections.flatMap(([count, type, start], i) => (i < sections.length - 1 ? section(lines(count), start === undefined ? {} : { pageNumberStart: start }, type) : lines(count)));
+    const [, breakType, pageNumberStart] = sections.at(-1)!;
+    const d = doc(blocks, { ...(breakType ? { breakType } : {}), ...(pageNumberStart === undefined ? {} : { pageNumberStart }) });
+    expect(layout(d).pages.map((p) => (p.blocks.length ? p.label : "-")).join(" ")).toBe(expected);
   });
 
   it("numbers lines only in the section that asks for it, beside each column", () => {

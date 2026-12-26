@@ -9,7 +9,7 @@ import { dom } from "../input/test-dom";
 import { intercept } from "../review/intercept";
 import {
   addSourceOps, addSourcesCmd, bibliographyOf, citationAtPosition, citationCounts, citationsWithoutSource, citeInsteadCmd, editCitationCmd, editSourceCmd, insertBibliographyCmd,
-  insertCitationCmd, keepingCited, mergeSourcesCmd, missingSources, outsideCitations, previewCitation, removeCitationCmd, removeSourcesCmd, setBibliographyCmd, setCitationStyleCmd,
+  insertCitationCmd, citingNow, keepingCited, mergeSourcesCmd, onlyOwnEdits, missingSources, outsideCitations, previewCitation, removeCitationCmd, removeSourcesCmd, setBibliographyCmd, setCitationStyleCmd,
   suggestCitationCmd, withStyle,
 } from "./citations";
 import { deleteBackward, deleteForward, insertText, splitParagraph } from "./commands";
@@ -382,9 +382,19 @@ describe("sources that several people work with", () => {
     undo(): Op[] {
       const entry = this.undos.popUndo();
       if (!entry) return [];
+      entry.inverseOps = onlyOwnEdits(this.doc, entry.inverseOps, entry.ops);
       const ops = keepingCited(this.doc, entry.inverseOps);
       const along = definitionOps(this.doc, ops);
       entry.ops = this.apply(ops);
+      entry.citing = citingNow(this.doc.fields);
+      return [...along, ...ops];
+    }
+    redo(): Op[] {
+      const entry = this.undos.popRedo()!;
+      entry.ops = onlyOwnEdits(this.doc, entry.ops, entry.inverseOps);
+      const ops = keepingCited(this.doc, entry.ops, entry.citing);
+      const along = definitionOps(this.doc, ops);
+      entry.inverseOps = this.apply(ops);
       return [...along, ...ops];
     }
     remote(ops: Op[]): void {
@@ -412,6 +422,62 @@ describe("sources that several people work with", () => {
     alone.run(insertCitationCmd(cites("A"), [source("A")]));
     alone.undo();
     expect(alone.doc).not.toHaveProperty("sources");
+  });
+
+  it("keeps a source that somebody cites by now when its deletion is done again", () => {
+    const doc = { ...start(), sources: { A: source("A") } };
+    const [anna, ben] = [new Site(doc), new Site(doc)];
+    ben.remote(anna.run(insertCitationCmd(cites("A"))));
+    ben.remote(anna.run(removeSourcesCmd(["A"])));
+    ben.remote(anna.undo());
+    // Her own citation cited it when she deleted it.
+    ben.remote(anna.redo());
+    for (const site of [anna, ben]) expect(site.doc.sources?.A).toBeUndefined();
+    ben.remote(anna.undo());
+    anna.remote(ben.run(insertCitationCmd(cites("A")), "q", 5));
+    ben.remote(anna.redo());
+    for (const site of [anna, ben]) {
+      expect(site.shown).toBe("O(A, 2020)ne two\nThree(A, 2020) four");
+      expect(missingSources(site.doc)).toEqual([]);
+    }
+  });
+
+  it("takes back, and does again, only what one changed in a source", () => {
+    const doc = { ...start(), sources: { A: source("A") } };
+    const edit = (site: Site, tag: string, more: Partial<Source>): Op[] => {
+      const now = site.doc.sources![tag]!;
+      return site.run(editSourceCmd(tag, { ...now, ...more }, now));
+    };
+    const [anna, ben] = [new Site(doc), new Site(doc)];
+    const both = (more: Partial<Source>): void => { for (const site of [anna, ben]) expect(Object.values(site.doc.sources!)).toEqual([{ ...source("A"), ...more }]); };
+    ben.remote(edit(anna, "A", { publisher: "North", title: "On B" }));
+    anna.remote(edit(ben, "A", { year: "1998" }));
+    ben.remote(anna.undo());
+    both({ year: "1998" });
+    anna.remote(edit(ben, "A", { pages: "7" }));
+    ben.remote(anna.redo());
+    both({ year: "1998", pages: "7", publisher: "North", title: "On B" });
+    // What Ben has changed since in the same place is his.
+    anna.remote(edit(ben, "A", { publisher: "South" }));
+    ben.remote(anna.undo());
+    both({ year: "1998", pages: "7", publisher: "South" });
+    // Another tag, and he corrects it under that one.
+    ben.remote(edit(anna, "A", { tag: "Z", title: "On Z" }));
+    anna.remote(edit(ben, "Z", { year: "1999" }));
+    ben.remote(anna.undo());
+    both({ year: "1999", pages: "7", publisher: "South" });
+    ben.remote(anna.redo());
+    both({ tag: "Z", title: "On Z", formerTags: ["A"], year: "1999", pages: "7", publisher: "South" });
+  });
+
+  it("brings back both when a merge is undone, with what was corrected since", () => {
+    const doc = { ...start(), sources: { A: source("A"), B: source("B") } };
+    const [anna, ben] = [new Site(doc), new Site(doc)];
+    ben.remote(anna.run(mergeSourcesCmd([["A", "B"]], [source("A", { publisher: "North" })])));
+    const now = ben.doc.sources!.A!;
+    anna.remote(ben.run(editSourceCmd("A", { ...now, year: "1998" }, now)));
+    ben.remote(anna.undo());
+    for (const site of [anna, ben]) expect(site.doc.sources).toEqual({ A: source("A", { year: "1998" }), B: source("B") });
   });
 
   it("shows the same to a reader who comes at any moment, and gives them no source of a deleted citation", () => {

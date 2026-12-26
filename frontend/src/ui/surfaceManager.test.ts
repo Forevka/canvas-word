@@ -151,6 +151,14 @@ describe("two editors on one page (#260)", () => {
     expect([a.m.ownsEvent(e), b.m.ownsEvent(e)]).toEqual([false, true]);
   });
 
+  it("a key press in a dialog of the page belongs to no editor, unless the editor is in that dialog", () => {
+    const a = editor();
+    const inDialog = (dialog: unknown): Event => fire("keydown", { closest: () => dialog }, "f");
+    expect(a.m.ownsEvent(inDialog(node()))).toBe(false);
+    expect(a.m.ownsEvent(inDialog(a.root))).toBe(true); // the fake node contains itself
+    expect(a.m.ownsEvent(inDialog(null))).toBe(true);
+  });
+
   it("dispose closes its own surfaces, stops listening, and hands ownership over", () => {
     const a = editor();
     const b = editor();

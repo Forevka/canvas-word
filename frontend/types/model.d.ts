@@ -131,6 +131,12 @@ export interface ParaStyle {
   contextualSpacing?: boolean;
   /** This paragraph starts a new page. */
   pageBreakBefore?: boolean;
+  /** It is there only for its `pageBreakBefore`: a page break of Word that nothing comes after
+   *  in its paragraph. While it is empty it ends the page before, as in Word: with a "line" of
+   *  its own, or at the "end" of what is before it in the paragraph, where it takes no room. */
+  pageBreakOnly?: "line" | "end";
+  /** All of its text is hidden, but not its mark, so it takes an empty line, as in Word. */
+  markShown?: boolean;
   /** This paragraph ends a section: how that section began and what it changes from the
    *  document's page setup. The last section is `Document.section`. */
   sectionBreak?: { type: SectionBreakType; props: SectionPatch } | undefined;
@@ -160,7 +166,7 @@ export interface ParaStyle {
   /** False = a single line may stand alone at the top or bottom of a page. */
   widowControl?: boolean;
   suppressLineNumbers?: boolean;
-  /** Where the text stands in a line that is taller than it. Absent = "baseline". */
+  /** How text of different sizes is aligned within a line. Kept for Word; here it stands on one baseline. */
   textAlignment?: "top" | "center" | "bottom" | "baseline";
   // The following are kept for Word and change nothing in the layout.
   mirrorIndents?: boolean;
@@ -214,6 +220,24 @@ export interface Paragraph {
   sdtPath?: string[] | undefined;
 }
 
+/** The space over and under an object on a line of its own, and the spacing of that line, as
+ *  of a paragraph. An absent `lineHeight` is 1. */
+export interface ObjectSpacing {
+  spaceBeforePx: number;
+  spaceAfterPx: number;
+  lineHeight?: number;
+  lineRule?: "exact" | "atLeast";
+  lineHeightPx?: number;
+  spaceBeforeAuto?: boolean;
+  spaceAfterAuto?: boolean;
+  /** The font whose height the line spacing goes by; absent = Calibri 11 pt. */
+  fontFamily?: string;
+  fontSizePx?: number;
+  /** How far the object is drawn beyond its box (an outline, a shadow), which its line has room for. */
+  effectAbovePx?: number;
+  effectBelowPx?: number;
+}
+
 export interface ImageBlock {
   kind: "image";
   id: string;
@@ -231,6 +255,8 @@ export interface ImageBlock {
   rotation?: number;
   /** 'block' (default): own line. 'square': floats per align, text wraps. */
   wrap?: "block" | "square";
+  /** Absent = no space over or under it. */
+  spacing?: ObjectSpacing;
   /** Behind the text or in front of it, which doesn't make room for it. Not with `wrap`. */
   anchor?: DrawingAnchor;
   /** What is cut off each edge, as a fraction of the picture. */
@@ -345,6 +371,8 @@ export interface ShapeBlock {
   rotation?: number;
   /** 'block' (default): own line. 'square': floats per align, text wraps beside. */
   wrap?: "block" | "square";
+  /** Absent = no space over or under it. */
+  spacing?: ObjectSpacing;
   /** Behind the text or in front of it, which doesn't make room for it. Not with `wrap`. */
   anchor?: DrawingAnchor | undefined;
   /** The field it is the result of, a key of Document.fields. */
@@ -496,6 +524,8 @@ export interface EquationBlock {
   /** Uniform size multiplier (drag-to-resize), default 1. Clamped to [0.25, 4].
    *  Round-trips to .docx as the equation paragraph's run font size. */
   scale?: number | undefined;
+  /** Absent = no space over or under it. */
+  spacing?: ObjectSpacing;
   fieldId?: string | undefined;
   sdtPath?: string[] | undefined;
 }
@@ -509,6 +539,8 @@ export interface CustomBlock {
   revision: number;
   customType: string;
   data: unknown;
+  /** Only of a chart or diagram that is kept from a Word file. */
+  spacing?: ObjectSpacing;
   fieldId?: string | undefined;
   sdtPath?: string[] | undefined;
 }
@@ -759,6 +791,8 @@ export interface Document {
   fields?: Record<string, FieldDef>;
   /** Distance of the tab stops after a paragraph's own, px. Absent = 48. */
   defaultTabStopPx?: number;
+  /** Add the space after a paragraph to the space before the next (Word's "Don't use HTML paragraph auto spacing"). Absent = the larger of the two. */
+  sumParagraphSpacing?: boolean;
   /** Content-control properties keyed by sdt id (runs/blocks carry membership via sdtPath). */
   sdts?: Record<string, SdtProps>;
   /** Bookmark name → character range. */

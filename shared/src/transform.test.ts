@@ -77,6 +77,21 @@ describe("transformOp — convergence (TP1)", () => {
   });
 });
 
+describe("two who put in the same block", () => {
+  const s = docOf(para("p", "one"), para("q", "two"));
+  const put = (index: number, block: Paragraph): Op => ({ type: "insertBlock", index, block });
+
+  it("have it once, where the first put it", () => {
+    const { viaA, viaB } = converges(s, put(0, para("m", "moved")), put(2, para("m", "moved")));
+    expect([viaA, viaB]).toEqual(["moved⏎one⏎two", "moved⏎one⏎two"]);
+  });
+
+  it("keep both if they differ, as one can have text that somebody typed", () => {
+    const { viaA, viaB } = converges(s, put(0, para("m", "moved")), put(2, para("m", "moved and typed")));
+    expect([viaA, viaB]).toEqual(["moved⏎one⏎two⏎moved and typed", "moved⏎one⏎two⏎moved and typed"]);
+  });
+});
+
 describe("transformOp — coarse ops are last-writer-wins (identity transform)", () => {
   it("setParaStyle is unchanged by a concurrent op", () => {
     const a: Op = { type: "setParaStyle", blockId: "p", patch: { align: "center" } };

@@ -155,9 +155,10 @@ export function runBorderFromIR(raw: IRRawBorder | undefined): CellBorder | unde
 
 function toCellBorder(raw: IRRawBorder | undefined): CellBorder | undefined {
   if (!raw || raw.val === "nil" || raw.val === "none") return undefined;
-  // w:sz is eighths of a point: px = sz/8 pt × 96/72 = sz/6. Hairlines clamp up
-  // so a 2-eighths (0.25pt) rule stays visible at 96dpi.
-  const widthPx = round2(Math.max(0.5, (raw.sizeEighthPt ?? 4) / 6));
+  // w:sz is eighths of a point: px = sz/8 pt × 96/72 = sz/6. Rows and paragraphs are higher
+  // by exactly that in Word: with 0 not at all, though a hairline is drawn. The painters see
+  // to it that a thin line stays visible.
+  const widthPx = round2((raw.sizeEighthPt ?? 4) / 6);
   const color = !raw.color || raw.color === "auto" ? "#000000" : `#${raw.color.toLowerCase()}`;
   const border: CellBorder = { color, widthPx };
   const style = mapBorderStyle(raw.val);

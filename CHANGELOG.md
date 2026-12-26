@@ -115,6 +115,30 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Version history** is under File too, and hosts can open it with `showHistory()`.
 
 ### Changed
+- **Existing documents get other line and page breaks: lines are now as high as in Word.** They were mostly too low,
+  by how much depending on the font and the line spacing, and a spacing below single did nothing. So a page held other lines than in
+  Word. A line is now as high as Word makes it for the font that the document names, also where another one is drawn in its place
+  (Verdana, Segoe UI, Aptos, Consolas and others), times the line spacing. What a spacing adds is below the text, and may
+  reach past the end of the page; "at least" adds above the text; "exactly" has the text at the same place in every font.
+  Superscripts count with their full size, raised text with where it stands, bullets with their own font, and spaces and tabs not at all.
+  All of it is measured in Word. The editor, the PDF and the server do the same.
+- **Tables and pictures have no space of their own around them any more**: it was 9 pt above and below, and in Word there is
+  none. A picture, shape, equation or chart now has the space before and after and the line spacing of its paragraph, which a
+  `.docx` brings along and gets back (`spacing` of the block). One that you insert has those of the paragraph it is put in at,
+  and none where a program builds it. The lines of a table count in the height of its rows, as in Word, so a table with
+  thick lines is higher than before, and a page can hold other rows. Custom blocks of your own keep their space.
+- **Pages of Word files begin where Word begins them.** A page break in a paragraph of its own ends the page before, instead of
+  leaving an empty line at the top of the next, and is written to the `.docx` as the break it was (`pageBreakOnly`). A header or
+  footer that is higher than its margin takes exactly its own height from the text: it was 4.5 pt more, and empty lines
+  at the top of a footer lay under the text. Hidden text whose paragraph mark isn't hidden leaves an empty line (`markShown`). A
+  small picture or line has a line of at least the height of text, and thick outlines and shadows have their room
+  (`effectAbovePx`, `effectBelowPx`). Space before a paragraph also counts at the top of a column that begins below something else.
+  Line spacing is kept exactly: rounded, it put the end of a page up to 2 pt too low.
+- **The space between two paragraphs is the larger of the space after the first and the space before the second**, as in
+  Word. Up to now it was both together, so pages can hold more than before. In a `.docx` with "Don't use HTML paragraph
+  auto spacing" it stays both, and the setting is kept (`sumParagraphSpacing`). Automatic space is 14 pt, and none between
+  the items of a list or at the edges of a cell. Contextual spacing works in table cells, headers and footers too. A
+  paragraph with "page break before" has no space above it in documents of Word 2013 and later.
 - The toolbar has a **References** tab (table of contents and notes, which were under Insert) and a **Review** tab.
 - The ribbon item `insert.pages.section-break-next-page` is now `insert.pages.section-break`, a menu.
 - **Word files keep every section**, when they are opened and when they are saved: how it starts, its page size, margins,
@@ -168,19 +192,37 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   written before them. Before, they became those of our pages. A table of contents that isn't filled yet stays one.
 - New documents open in today's Word, not in the compatibility mode of 2007. An opened file keeps the mode it has.
 - The rows of a table that have lines or padding of their own in a Word file are shown with them.
+- Word files that don't say which paragraph style is the default, such as those of OnlyOffice, get the style named "Normal" for
+  it, as in Word. Their text had the wrong font, line spacing and paragraph spacing.
 - **Sections, page setup and breaks can be suggested.** While suggesting, these were changed right away: rejecting an Enter at
   the end of a landscape section lost the section with its header, also in PDF and print before anybody had decided, and a
   rejected section break stayed. Now rejecting gives the document as it was. The Review pane calls them "Page layout".
   What can't be suggested, such as the alignment of a paragraph, is still changed right away, and the editor says so.
 - Rejecting several suggestions that delete and divide the same paragraphs puts the text back where it was.
+- **Deleted paragraphs came back in the wrong order** when a suggestion that deletes several was rejected, and so did the PDF, print
+  and Word show them before anybody had decided. This also puts right what is stored already.
+- Accepting or rejecting a suggestion does so for all of its text, also when somebody has divided the paragraph since: the
+  text stayed, and only the mark went.
+- Undo of a change to a source takes back only that, and leaves what somebody else has corrected in it since. Redoing the deletion
+  of a source keeps it if somebody has cited it meanwhile. "№ 5" and "5" are one number when looking for doubles.
 - Ctrl+Enter in a new comment only sends it. It also replaced the commented text with a page break.
 - After accepting or rejecting a suggestion the caret is in the text, also when its paragraph is gone.
+- **Two people who update the contents or a list of figures at the same moment** no longer get every entry twice. An
+  update also leaves the entries alone that are right already, and does nothing if all are. Two people who move the same
+  page at once no longer get it twice either, unless one of them has just changed it.
 - **Typed text could disappear for everybody**, without a word about it. It took two people who joined the same two
   paragraphs, each into the other, before they saw each other's change; what one of them typed next was dropped. Rare on a
   good connection, less so on a slow one. Update the editor and the server together: both work this out.
 - **Text typed right after the number of a footnote or endnote is no longer lost.** It became part of the number: the next note
   put in above overwrote it, deleting the note deleted it, and the Word file didn't have it. The same went for text after a formula
   or a symbol. Documents that have such text get it back when they are opened or exported; what is stored stays as it is.
+- **Changing a table no longer brings back its old text.** Shading, borders, merging, pasting cells, a picture in a cell, and
+  undoing a new or deleted column put the whole table back as it was for the person who did it. What others had typed in it
+  was gone for everybody, and so was one's own text after rejecting a suggested column. Now only what was changed changes, and
+  two people can change the same table at once. A row and a column added at the same time no longer leave a cell missing, and
+  a row, column or block that two people deleted and both put back is there once. Update the editor and the server together.
+- **The settings of a table row stay**: its height, "Repeat as header row" and "Keep row together". Before, typing a letter
+  into the row took them away, and so did shading, borders, merging, a picture in a cell, and adding or deleting a column.
 - **Fields in headers and footers are kept.** Opening and saving a Word file turned all but page numbers into plain text: chapter
   names, dates, file names, references, merge fields. A file saved with 0.13.0 or before has lost them; insert them again there.
 - A table row that is taller than a page continues on the next page, line by line in all its cells. Before, the rest of
@@ -194,6 +236,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   and running out of the margin. Text at a right, centre or decimal tab stays within the margins.
 - Paragraphs that are all set to "Keep with next" no longer take a page each: when they are more than a page together, they
   begin on a new page and then follow each other, as in Word.
+- Page numbers are Word's where a section starts at a number of its own: when it begins in the middle of a page, that page counts as
+  its first. When it is to begin on an even page and starts at an odd number, or the other way round, the number goes up by
+  one, and there is no empty page before it.
 - A footnote whose number stands beside a picture is shown.
 - A file that asks for an impossible number of columns, or for impossible margins or page numbers, no longer stops the
   editor or the export.
@@ -238,7 +283,12 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **After a dialog or a drop-down closes, typing goes on in the text**, however it was closed: before, the keyboard was often
   lost until the next click. A click on a tab of the ribbon, a ruler or the status bar no longer takes it away either.
 - **Keys pressed while writing a comment no longer reach the document.** Ctrl+Enter, which sends it, also put a page break in
-  place of the text commented on, Ctrl+Z undid the document, and the arrow keys moved the caret there.
+  place of the text commented on, Ctrl+X cut that text, Ctrl+Z undid the document, and the arrow keys moved the caret there.
+  A right-click in the box has the browser's menu, to paste and correct.
+- **The Enter that closes a dialog no longer goes on into the text**, where it replaced what was selected, as in the goal of
+  the word count. And Ctrl+F in a dialog of your page no longer opens the search behind it.
+- **Two keys from your page to the text.** Tab first reaches "Skip to the document", and the ribbon is a single Tab stop:
+  the arrow keys go along its tools and between its rows. Before, the text came after more than 70 stops.
 - **More of the editor works without a mouse.** The "/" menu takes the first letters of a name ("/table", Enter), and Escape
   leaves a plain "/". The arrow keys go past the font list, open it, and choose colours, table sizes and headings in the
   navigator. The menu key also replies to a comment, and opens the header or footer of the page. Every dialog takes the
@@ -296,8 +346,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - A .docx with a table cell that says it covers a billion columns ended the tab or the import worker.
 - A small .docx that unpacks to gigabytes, or holds more than the memory can take, is refused with a message, and with 422
   by a server (413 before). It ended the import. `runImport` takes `limits`, and its error has the code `TOO_LARGE`. A picture
-  of more than 268 million pixels is left out, and can't be inserted. Very many line breaks in a paragraph, or empty sections, no
-  longer stop a file from opening.
+  of more than 268 million pixels is left out, and can't be inserted. A PDF has an empty frame for a PNG whose data unpacks to more
+  than its pixels, or can't be read: with one the export ran out of memory or never ended. Very many line breaks in a paragraph,
+  or empty sections, no longer stop a file from opening.
 
 ## [0.13.0] — 2026-12-25
 

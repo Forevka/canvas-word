@@ -17,9 +17,6 @@ async function differences(original: Uint8Array): Promise<string[]> {
   const saved = await runExport(stored, "docx", Object.fromEntries(media.map((m) => [m.src, m.bytes])));
   return [...lookDifferences(original, saved.bytes)].map(([what, { count, example }]) => `${what} (${count}): ${example}`);
 }
-/** The spacing of a paragraph that holds a picture isn't in the model. */
-const known = (d: string): boolean => /^p (?:before|after|line) .*"\ufffc"/.test(d);
-
 const real = (name: string): Uint8Array => new Uint8Array(readFileSync(new URL(`../import/docx/__fixtures__/${name}.docx`, import.meta.url)));
 
 describe("a saved file looks in Word like the one opened", () => {
@@ -27,7 +24,7 @@ describe("a saved file looks in Word like the one opened", () => {
     ...Object.entries(CORPUS),
     ...["real-word-basic", "real-word-chapter-headers"].map((name) => [name, () => real(name)] as const),
   ])("%s", async (_name, make) => {
-    expect((await differences(make())).filter((d) => !known(d))).toEqual([]);
+    expect(await differences(make())).toEqual([]);
   });
 
   for (const file of process.env.FIDELITY_FILES?.split(",") ?? []) it(basename(file), async () => console.log([basename(file), ...(await differences(new Uint8Array(readFileSync(file))))].join("\n   ")));
@@ -82,7 +79,7 @@ describe("a saved file looks in Word like the one opened", () => {
         cell(p(""), '<w:tcBorders><w:left w:val="nil"/></w:tcBorders><w:vMerge/>') + cell(p("g")),
       ]))],
     ["page breaks", file(
-      p("one") + `<w:p>${BREAK}</w:p>` + table("", [cell(p("t"))], 1) + `<w:p><w:pPr><w:spacing w:after="200"/></w:pPr><w:r><w:t>end</w:t></w:r>${BREAK}</w:p>` + p("next") + `<w:p>${BREAK}<w:r><w:t>first</w:t></w:r></w:p>` + `<w:p><w:pPr><w:spacing w:line="240" w:lineRule="auto"/></w:pPr>${BREAK}${picture("inline")}</w:p>` + `<w:p><w:r><w:t>a</w:t></w:r>${BREAK}<w:r><w:t>b</w:t></w:r></w:p>`)],
+      p("one") + `<w:p>${BREAK}</w:p>` + table("", [cell(p("t"))], 1) + `<w:p><w:pPr><w:spacing w:after="200"/></w:pPr><w:r><w:t>end</w:t></w:r>${BREAK}</w:p>` + p("next") + `<w:p>${BREAK}<w:r><w:t>first</w:t></w:r></w:p>` + `<w:p>${BREAK}${picture("inline")}</w:p>` + `<w:p><w:r><w:t>a</w:t></w:r>${BREAK}<w:r><w:t>b</w:t></w:r></w:p>`)],
     ["sections", file(
       p("one") + p("", '<w:sectPr><w:type w:val="continuous"/></w:sectPr>') + table("", [cell(p("t"))], 1) + p("", '<w:sectPr><w:type w:val="continuous"/></w:sectPr>') + `<w:p><w:pPr><w:sectPr><w:type w:val="continuous"/></w:sectPr></w:pPr>${picture("inline")}</w:p>` + p("two"))],
     ["pictures", file(
@@ -94,6 +91,6 @@ describe("a saved file looks in Word like the one opened", () => {
       '<w:style w:type="paragraph" w:styleId="H"><w:name w:val="heading 1"/></w:style><w:style w:type="paragraph" w:styleId="Cap"><w:name w:val="caption"/></w:style>')],
     ["settings", file(p("a"), "", "", `<w:autoHyphenation/><w:defaultTabStop w:val="500"/><w:characterSpacingControl w:val="doNotCompress"/>${COMPAT}`)],
   ])("%s", async (_name, original) => {
-    expect((await differences(original)).filter((d) => !known(d))).toEqual([]);
+    expect(await differences(original)).toEqual([]);
   });
 });

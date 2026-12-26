@@ -6,6 +6,8 @@ import { describe, expect, it } from "vitest";
 import type { Paragraph } from "@cw/shared";
 import { runImport } from "./pipeline";
 import { stylesPartXml, styledDocx } from "./fixture";
+import { parseStylesXml } from "./styles";
+import { WarningSink } from "./types";
 
 // Word-like styles.xml: docDefaults (theme body font, 11pt, 1.08 line), Normal
 // as the w:default paragraph style, Heading1 based on Normal, Strong char style.
@@ -55,6 +57,15 @@ describe("StyleResolver — docDefaults and default style", () => {
     const style = para(r.doc.blocks[0]).style;
     expect(style.spaceAfterPx).toBeCloseTo(10.67, 2); // 160 twips
     expect(style.lineHeight).toBeCloseTo(1.08, 2); // 259/240
+  });
+
+  it("takes the style named Normal for the default when none is marked", () => {
+    const xml = (name: string, more = ""): string => `<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="character" w:styleId="7"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="652"${more}><w:name w:val="${name}"/><w:pPr><w:spacing w:line="218" w:lineRule="auto"/></w:pPr></w:style></w:styles>`;
+    const idOf = (x: string): string | undefined => parseStylesXml(x, new WarningSink()).defaultParaStyleId;
+    expect(idOf(xml("Normal"))).toBe("652");
+    expect(idOf(xml("normal"))).toBe("652");
+    expect(idOf(xml("Body"))).toBeUndefined();
+    expect(idOf(xml("Body", ' w:default="1"'))).toBe("652");
   });
 
   it("applies the w:default paragraph style to paragraphs without pStyle", () => {

@@ -10,7 +10,7 @@ import type { Carried } from "@cw/shared";
 import { carrySettings, PartReader, readParts, WORD_GOAL_VAR } from "./carry";
 import { findMainDocumentPart } from "./contentTypes";
 import { parseDocumentXml, parseEndnotesXml, parseFootnotesXml, parseHeaderFooterXml } from "./documentParser";
-import { buildStylesheet, buildTableStyles, createMapper, mapSdts, type LinkResolver, type Mapper } from "./mapToModel";
+import { buildStylesheet, buildTableStyles, createMapper, mapSdts, setAutoSpacing, setMarkBeforeBreak, setRunSetsLine, type LinkResolver, type Mapper } from "./mapToModel";
 import { createMediaStore, type MediaStore } from "./media";
 import { parseNumberingXml, EMPTY_NUMBERING } from "./numbering";
 import { findByType, parseRelationships, relsPartFor, type Relationships } from "./relationships";
@@ -83,7 +83,11 @@ export function runImport(
   progress("map", 0);
   const settingsXml = partByRelType(archive, rels, "settings") ?? archive.text("word/settings.xml");
   const settings: ParsedSettings = settingsXml !== undefined ? parseSettings(settingsXml) : { evenAndOdd: false };
-  const resolver = createStyleResolver(styles, theme, Number(settings.compatSettings?.find((c) => c.name === "compatibilityMode")?.val ?? 12) < 15);
+  setAutoSpacing(!settings.sumParagraphSpacing);
+  const mode = Number(settings.compatSettings?.find((c) => c.name === "compatibilityMode")?.val ?? 12);
+  setRunSetsLine(mode >= 15);
+  setMarkBeforeBreak(!settings.splitPageBreakAndMark || mode >= 15); // since 2013 Word doesn't heed it
+  const resolver = createStyleResolver(styles, theme, mode < 15);
   const bands = inheritedBands(ir.blocks, ir.section, settings.evenAndOdd);
   const mapper = createMapper(
     warnings,
@@ -266,6 +270,7 @@ export function runImport(
   // and compat triples round-tripped verbatim.
   if (settings.defaultTabStopPx !== undefined) doc.defaultTabStopPx = settings.defaultTabStopPx;
   if (settings.compatSettings) doc.compatSettings = settings.compatSettings;
+  if (settings.sumParagraphSpacing) doc.sumParagraphSpacing = true;
   if (settings.docId) doc.docId = settings.docId;
   if (settings.wordGoal !== undefined) doc.wordGoal = settings.wordGoal;
   if (settings.carried) doc.carried = settings.carried;
@@ -417,6 +422,10 @@ interface ParsedSettings {
   defaultTabStopPx?: number;
   /** w:compat/w:compatSetting triples, round-tripped verbatim. */
   compatSettings?: { name: string; uri: string; val: string }[];
+  /** w:compat/w:doNotUseHTMLParagraphAutoSpacing. */
+  sumParagraphSpacing?: boolean;
+  /** w:compat/w:splitPgBreakAndParaMark. */
+  splitPageBreakAndMark?: boolean;
   /** w15:docId — the document's persistent identity GUID, preserved verbatim. */
   docId?: string;
   /** Our own document variable, for `Document.wordGoal`. */
@@ -446,6 +455,8 @@ function parseSettings(settingsXml: string): ParsedSettings {
       .map((c) => ({ name: attr(c, "w:name") ?? "", uri: attr(c, "w:uri") ?? "", val: attr(c, "w:val") ?? "" }))
       .filter((c) => c.name !== "");
     if (settings.length > 0) out.compatSettings = settings;
+    if (onOff(el(compat, "w:doNotUseHTMLParagraphAutoSpacing"))) out.sumParagraphSpacing = true;
+    if (onOff(el(compat, "w:splitPgBreakAndParaMark"))) out.splitPageBreakAndMark = true;
   }
   const carried = carrySettings(root);
   if (carried) out.carried = carried;

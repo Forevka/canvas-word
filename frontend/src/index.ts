@@ -53,7 +53,7 @@ import { nextReviewStop, reviewStops, wordAt, type ReviewKind, type ReviewStop }
 import { createObjectFrame } from "./input/objectController";
 import { bandRegionRect, createBandHoverController } from "./input/bandHoverController";
 import { clipOf, createImeProxy, type Clip } from "./input/imeProxy";
-import { createKeymapHandler, type StyleKey } from "./input/keymap";
+import { createKeymapHandler, inField, type StyleKey } from "./input/keymap";
 import { rangeToClipboard, tableRectToClipboard, type DocFragment } from "./input/clipboard";
 import { parsePasted, type Pasted } from "./input/pasteHtml";
 import { storeImage, storePasted } from "./input/pasteImages";
@@ -171,7 +171,7 @@ import {
   setRowPropsCmd,
   setTablePropsAtSelectionCmd,
 } from "./editor/commands";
-import { citationAtPosition, citationsWithoutSource, insertBibliographyCmd, keepingCited, outsideCitations, removeCitationCmd, setBibliographyCmd, withStyle } from "./editor/citations";
+import { citationAtPosition, citationsWithoutSource, citingNow, insertBibliographyCmd, keepingCited, onlyOwnEdits, outsideCitations, removeCitationCmd, setBibliographyCmd, withStyle } from "./editor/citations";
 import type { CitedAtCaret } from "./ui/citationContextToolbar";
 import { firstStyle, type CitationEnv, type CitationsOptions } from "./ui/citations/host";
 import type { SdtType } from "@cw/shared";
@@ -2354,8 +2354,10 @@ export function createEditor(
     const entry = undoMgr.popUndo();
     if (!entry) return;
     const before = doc;
+    entry.inverseOps = onlyOwnEdits(before, entry.inverseOps, entry.ops);
     const { applied, inverses } = runOps(keepingCited(before, entry.inverseOps), true);
     entry.ops = inverses;
+    if (inverses.some((op) => op.type === "setSource")) entry.citing = citingNow(doc.fields);
     // Undo is a real forward edit in history terms — record the inverse ops it
     // applied so the log faithfully replays the same end state. The notes and fields of
     // text that comes back were still here, but not with everybody.
@@ -2374,7 +2376,8 @@ export function createEditor(
     const entry = undoMgr.popRedo();
     if (!entry) return;
     const before = doc;
-    const { applied, inverses } = runOps(entry.ops, true);
+    entry.ops = onlyOwnEdits(before, entry.ops, entry.inverseOps);
+    const { applied, inverses } = runOps(keepingCited(before, entry.ops, entry.citing), true);
     entry.inverseOps = inverses;
     recorder.record([...definitionOps(before, [applied, entry.reviewOps]), ...applied], "redo", entry.selectionAfter, Date.now());
     if (entry.reviewOps?.length) {
@@ -3194,13 +3197,15 @@ export function createEditor(
   };
 
   // ---- dropping files and text ----------------------------------------------
+  const textIntoField = (ev: DragEvent): boolean => inField(ev) && !ev.dataTransfer?.types.includes("Files");
   const onDragOver = (ev: DragEvent): void => {
-    if (!ev.dataTransfer) return;
+    if (!ev.dataTransfer || textIntoField(ev)) return;
     // Also where nothing can be dropped: the browser would leave the page for the file.
     ev.preventDefault();
     ev.dataTransfer.dropEffect = mode === "view" ? "none" : "copy";
   };
   const onDrop = (ev: DragEvent): void => {
+    if (textIntoField(ev)) return;
     ev.preventDefault();
     if (mode === "view") return;
     const clip = clipOf(ev.dataTransfer);
@@ -4484,6 +4489,7 @@ export function createEditor(
   container.addEventListener("pointerdown", onMenuPointer, true);
 
   const onContextMenu = (ev: MouseEvent): void => {
+    if (inField(ev)) return; // the browser's own, to paste or correct
     const byKey = menuByKey;
     menuByKey = false;
     const place = byKey && !selectedObject ? selectionAnchorRect() : null;

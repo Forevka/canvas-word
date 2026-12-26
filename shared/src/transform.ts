@@ -12,6 +12,7 @@
 //   text in a paragraph       follows offsets, splits and merges
 //   setRuns (restyling)       replays concurrent typing onto the runs it writes
 //   rows, columns, blocks     indexes shift past concurrent inserts and removals
+//   rows that carry text      get what others did in them (transformTables.ts)
 //   everything else           the later write to the same thing wins
 //
 // An op whose target is gone becomes [] where that is known here, and otherwise
@@ -23,11 +24,12 @@
 // the same document (transform.fuzz.test.ts): sequences are transformed pair by pair,
 // so an inconsistent pair would misplace every edit after it.
 
-import type { Document, Paragraph, Run } from "./model/document";
+import type { Block, Document, Paragraph, Run } from "./model/document";
 import { applyOp, pastRange, sliceRuns, type MergedParagraph, type Op } from "./model/ops";
 import type { DocPosition } from "./model/position";
 import { isHiddenBookmark } from "./captions";
 import { textOfRuns } from "./model/text";
+import { transformTables } from "./transformTables";
 
 export type Side = "left" | "right";
 type OpOf<T extends Op["type"]> = Extract<Op, { type: T }>;
@@ -296,6 +298,29 @@ function transformBookmark(a: OpOf<"setBookmark">, b: Op): Op[] {
   return [{ ...a, range: { start, end } }];
 }
 
+const contentOf = (b: Block): string =>
+  JSON.stringify({ ...b, id: "", revision: 0 }, (_, v: unknown) =>
+    v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v);
+/** Whether two blocks are the same but for their ids. */
+export const sameContent = (a: Block, b: Block): boolean => contentOf(a) === contentOf(b);
+
+const isListEntry = (b: Block): boolean => b.kind === "paragraph" && (b.style.tocEntry !== undefined || b.style.namedStyle === "tocTitle");
+
+/** Two that put in the same block (an entry of the contents that both update, a page that
+ *  both move) put it in once, where the first has it. If they differ, only an entry: the
+ *  other block can have text that somebody has typed. */
+function transformInsertBlock(a: OpOf<"insertBlock">, b: Op, side: Side): Op[] {
+  if (b.type !== "insertBlock") return [a];
+  const together = (b.where ?? "body") === (a.where ?? "body");
+  if (a.block.id === b.block.id) {
+    const same = sameContent(a.block, b.block);
+    if (same || (isListEntry(a.block) && isListEntry(b.block))) {
+      return side === "right" || (same && together && a.index === b.index) ? [] : [{ type: "removeBlock", blockId: b.block.id }, a];
+    }
+  }
+  return [together ? { ...a, index: shiftIndex(a.index, b.index, true, side)! } : a];
+}
+
 /** What an op replaces as a whole, for ops that do. */
 function slotOf(op: Op): string | null {
   switch (op.type) {
@@ -309,9 +334,7 @@ function slotOf(op: Op): string | null {
     case "setTableAlign":
       return op.blockId;
     case "setRowHeight":
-    case "setTableRow":
       return `${op.tableId}:${op.rowIndex}`;
-    case "setTableStructure":
     case "setTableStyleRef":
       return op.tableId;
     case "setListDefinition":
@@ -359,6 +382,8 @@ export function transformOp(a: Op, b: Op, side: Side): Op[] {
     const yields = a.type === "setSource" && b.type === "setSource" && a.source && !a.lost && b.lost;
     if (slot !== null && slot === slotOf(b) && !yields) return [];
   }
+  const inTable = transformTables(a, b, side);
+  if (inTable) return inTable;
   switch (a.type) {
     case "splitParagraph":
       return transformSplit(a, b, side);
@@ -386,10 +411,8 @@ export function transformOp(a: Op, b: Op, side: Side): Op[] {
       return transformBookmark(a, b);
     case "removeBlock":
       return transformRemove(a, b);
-    case "insertBlock": {
-      if (b.type !== "insertBlock" || (b.where ?? "body") !== (a.where ?? "body")) return [a];
-      return [{ ...a, index: shiftIndex(a.index, b.index, true, side)! }];
-    }
+    case "insertBlock":
+      return transformInsertBlock(a, b, side);
     case "insertTableRow":
     case "removeTableRow":
     case "setTableRow":

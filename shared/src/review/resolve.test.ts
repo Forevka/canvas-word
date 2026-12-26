@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Document, Paragraph, SectionProps } from "../model/document";
+import type { Block, Document, Paragraph, SectionProps, TableBlock, TableCell } from "../model/document";
 import { applyOp, type Op } from "../model/ops";
 import { textOfRuns } from "../model/text";
 import type { UserInfo } from "../change";
@@ -11,7 +11,7 @@ const section = (): SectionProps => ({ pageWidthPx: 816, pageHeightPx: 1056, mar
 const CHAR = { fontFamily: "Georgia", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#000" };
 const PARA = { align: "left" as const, lineHeight: 1.2, spaceBeforePx: 0, spaceAfterPx: 0, indentFirstLinePx: 0, indentLeftPx: 0 };
 const para = (id: string, text: string): Paragraph => ({ kind: "paragraph", id, revision: 0, runs: [{ text, style: CHAR }], style: PARA });
-const docOf = (...ps: Paragraph[]): Document => ({ section: section(), blocks: ps });
+const docOf = (...ps: Block[]): Document => ({ section: section(), blocks: ps });
 const alice: UserInfo = { id: "u", firstName: "A", lastName: "A" };
 
 const bodyText = (d: Document): string[] =>
@@ -103,5 +103,79 @@ describe("resolve — structural suggestions", () => {
     const res = rejectAllSuggestions(live, review);
     const restored = applyAll(live, res.ops);
     expect(bodyText(restored)).toEqual(["hello world"]); // fully back to baseline
+  });
+
+  it("puts deleted paragraphs back in their order when all have the same time", () => {
+    let live = docOf(para("a", "A"), para("b", "B"), para("c", "C"), para("d", "D"));
+    const suggestions = ["b", "c"].map((blockId): Suggestion => {
+      const one = trackStructural(live, { type: "removeBlock", blockId }, "d", blockId);
+      live = one.doc;
+      return one.review.suggestions[0]!;
+    });
+    const res = rejectAllSuggestions(live, { ...emptyReview("d"), suggestions });
+    expect(bodyText(applyAll(live, res.ops))).toEqual(["A", "B", "C", "D"]);
+  });
+});
+
+describe("resolve: text whose paragraph was divided since", () => {
+  const live = docOf(para("p", "keep gone"), para("q", "gone"), para("r", "gone keep"));
+  const over = (more: Partial<Suggestion> & Pick<Suggestion, "kind">): ReviewLayer => ({
+    ...emptyReview("d"),
+    suggestions: [{ id: "s1", anchor: { start: { blockId: "p", offset: 5 }, end: { blockId: "r", offset: 4 } }, author: alice, createdAt: 1, ...more }],
+  });
+
+  it("goes from all of them when its deletion is accepted or its insertion rejected", () => {
+    for (const { ops } of [acceptSuggestion(live, over({ kind: "delete" }), "s1")!, rejectSuggestion(live, over({ kind: "insert" }), "s1")!]) {
+      expect(bodyText(applyAll(live, ops))).toEqual(["keep ", "", " keep"]);
+    }
+  });
+
+  it("gets its look back in all of them", () => {
+    const back = applyAll(live, rejectSuggestion(live, over({ kind: "format", patch: { bold: false }, inverse: { bold: true } }), "s1")!.ops);
+    expect(back.blocks.map((b) => (b as Paragraph).runs.map((r) => [r.text, r.style.bold]))).toEqual([[["keep ", false], ["gone", true]], [["gone", true]], [["gone", true], [" keep", false]]]);
+  });
+});
+
+describe("a suggested column in a table that others go on working in", () => {
+  const cell = (id: string, text: string): TableCell => ({ id, blocks: [para(`${id}p`, text)] });
+  const start = (): Document => docOf({ kind: "table", id: "t", revision: 0, colFractions: [0.5, 0.3, 0.2], rows: ["a", "b"].map((r) => ({ cells: [0, 1, 2].map((c) => cell(`${r}${c}`, `${r}${c}`)) })) } as TableBlock);
+  const tableIn = (doc: Document): TableBlock => doc.blocks[0] as TableBlock;
+  const texts = (doc: Document): string[] => tableIn(doc).rows.map((r) => r.cells.map((c) => c.blocks.map((b) => (b.kind === "paragraph" ? textOfRuns(b.runs) : "")).join("/") + ((c.colSpan ?? 1) > 1 ? `x${c.colSpan}` : "")).join(" "));
+  const type = (id: string, text: string): Op => ({ type: "insertText", at: { blockId: `${id}p`, offset: 0 }, text });
+  const row = (id: string, n: number): Op => ({ type: "insertTableRow", tableId: "t", rowIndex: 1, row: { cells: Array.from({ length: n }, (_, c) => cell(`${id}${c}`, `${id}${c}`)) } });
+  const reject = (doc: Document, review: ReviewLayer): Document => applyAll(doc, rejectSuggestion(doc, review, "s1")!.ops);
+  const adding: Op = { type: "insertTableColumn", tableId: "t", colIndex: 1, cells: [cell("n0", "new"), cell("n1", "new")] };
+  const deleting: Op = { type: "removeTableColumn", tableId: "t", colIndex: 1 };
+
+  it("goes without what was typed and added since", () => {
+    const { doc, review } = trackStructural(start(), adding, "n0p");
+    const later = applyAll(doc, [type("a2", "typed "), row("c", 4)]);
+    expect(texts(reject(later, review))).toEqual(["a0 a1 typed a2", "c0 c2 c3", "b0 b1 b2"]);
+    expect(tableIn(reject(doc, review)).colFractions!.map((f) => Math.round(f * 1000) / 1000)).toEqual([0.5, 0.3, 0.2]);
+  });
+
+  it("comes back with what it had, to its neighbours, and leaves the rest", () => {
+    const { doc, review } = trackStructural(start(), deleting, "a0p");
+    expect(tableIn(reject(doc, review))).toMatchObject({ rows: tableIn(start()).rows });
+    expect(tableIn(reject(doc, review)).colFractions!.map((f) => Math.round(f * 1000) / 1000)).toEqual([0.5, 0.3, 0.2]);
+    const later = applyAll(doc, [type("b2", "typed "), row("c", 2), { type: "insertTableColumn", tableId: "t", colIndex: 0, cells: [cell("k0", "k"), cell("k1", "k"), cell("k2", "k")] }]);
+    expect(texts(reject(later, review))).toEqual(["k a0 a1 a2", "k c0  c1", "k b0 b1 typed b2"]);
+  });
+
+  it("only widens a merged cell that it went through", () => {
+    const wide = start();
+    tableIn(wide).rows[0]!.cells.splice(1, 2, { ...cell("a1", "merged"), colSpan: 2 });
+    const { doc, review } = trackStructural(wide, deleting, "a0p");
+    expect(texts(doc)).toEqual(["a0 merged", "b0 b2"]);
+    expect(texts(reject(applyAll(doc, [type("a1", "still ")]), review))).toEqual(["a0 still mergedx2", "b0 b1 b2"]);
+  });
+
+  it("is left alone if somebody has done that already", () => {
+    const added = trackStructural(start(), adding, "n0p");
+    const without = applyAll(added.doc, [{ type: "removeTableColumn", tableId: "t", colIndex: 1 }]);
+    expect(reject(without, added.review)).toBe(without);
+    const { doc, review } = trackStructural(start(), deleting, "a0p");
+    const back = reject(doc, review);
+    expect(reject(back, review)).toBe(back);
   });
 });

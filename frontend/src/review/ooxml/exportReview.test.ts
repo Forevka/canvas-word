@@ -1,13 +1,15 @@
-import { applyOp, applyReviewOp, bakeReview, configureIds, emptyReview, rebaseReview, textOfRuns, type Block, type Document, type Op, type Paragraph, type ReviewLayer } from "@cw/shared";
+import { applyEdit, applyOp, applyReviewOp, bakeReview, configureIds, emptyReview, rebaseReview, textOfRuns, type Block, type DocSelection, type Document, type Op, type Paragraph, type ReviewLayer } from "@cw/shared";
 import { strFromU8, unzipSync } from "fflate";
 import { writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { CONTENT_TYPES_XML, documentXml, makeDocx } from "../../import/docx/fixture";
+import { deleteBackward, insertFragment, insertSectionBreak } from "../../editor/commands";
+import type { Command } from "../../editor/state";
 import { sampleDoc } from "../../model/sampleDoc";
 import { intercept } from "../intercept";
 import { runExport } from "./exportReview";
 import { runImport } from "./importReview";
-import { CASES, del, p, r, wordText } from "./word";
+import { CASES, del, p, r, row, table, wordText } from "./word";
 
 type Reviewed = { doc: Document; review: ReviewLayer };
 const open = (bytes: Uint8Array): Reviewed & { warnings: string[] } => {
@@ -37,6 +39,49 @@ describe("tracked changes for Word", () => {
     expect(summary(again)).toEqual(summary(first));
     expect(both(again)).toEqual(both(first));
     expect(xml).not.toContain("_cwrev_");
+  });
+
+  // Those of one step used to be stored with the same time and nothing else to tell their order.
+  describe.each(["as they are made now", "as they were stored before"])("over several paragraphs, %s", (when) => {
+    const texted = ["Before.", "One text.", "Two text.", "Three text.", "After."];
+    const file = documentXml(texted.map((t) => p(r(t))).join("") + table(...["a", "b", "c", "d"].map((t) => row([r(t), r(`${t}2`)]))) + p(r("End.")));
+    const at = (d: Document, i: number, a: number, j: number, b: number): DocSelection => ({ anchor: { blockId: d.blocks[i]!.id, offset: a }, focus: { blockId: d.blocks[j]!.id, offset: b } });
+    const command = (c: Command, ...where: [number, number, number, number]) => (d: Document): Op[] => c({ doc: d, selection: at(d, ...where) } as Parameters<Command>[0])!.ops;
+    const lines = ["Three text.", "One text.", ""].map((text) => ({ kind: "paragraph", runs: [{ text, style: {} }], style: {} }));
+    const paste = (i: number, offset: number) => (d: Document): Op[] => {
+      const like = d.blocks[0] as Paragraph;
+      const blocks = lines.map((b) => ({ ...b, runs: b.runs.map((x) => ({ ...x, style: like.runs[0]!.style })), style: like.style }));
+      return command(insertFragment({ blocks, inline: false } as never), i, offset, i, offset)(d);
+    };
+    const tableId = (d: Document): string => d.blocks.find((b) => b.kind === "table")!.id;
+    const steps: Record<string, ((d: Document) => Op[])[]> = {
+      "whole paragraphs deleted": [command(deleteBackward(), 1, 0, 4, 0)],
+      "deleted from the middle to the middle": [command(deleteBackward(), 0, 3, 3, 2)],
+      "two deletions": [command(deleteBackward(), 1, 3, 2, 2), command(deleteBackward(), 1, 9, 2, 2)],
+      "deleted within a paragraph that is then deleted": [command(deleteBackward(), 2, 4, 3, 2), command(deleteBackward(), 1, 2, 3, 2)],
+      pasted: [paste(1, 4)],
+      moved: [command(deleteBackward(), 1, 0, 3, 0), paste(2, 0)],
+      "rows deleted": [(d) => [1, 1].map((rowIndex) => ({ type: "removeTableRow", tableId: tableId(d), rowIndex }))],
+      "a table deleted with what is around it": [(d) => [5, 4, 3].map((i) => ({ type: "removeBlock", blockId: d.blocks[i]!.id }))],
+      "a section divided and deleted across": [command(insertSectionBreak("nextPage"), 2, 4, 2, 4), command(deleteBackward(), 1, 2, 4, 3)],
+    };
+    it.each(Object.entries(steps))("%s", async (_name, edits) => {
+      const first = open(makeDocx({ "[Content_Types].xml": CONTENT_TYPES_XML, "word/document.xml": file })).doc;
+      let [doc, review] = [first, emptyReview("d")];
+      for (const [i, edit] of edits.entries()) {
+        const res = intercept({ ops: edit(doc), origin: "command" } as never, review, doc, { id: "ada", firstName: "Ada", lastName: "Lovelace" }, Date.UTC(2026, 5, 1) + i * 1000);
+        for (const op of res.core.ops) {
+          const next = applyEdit(doc, op);
+          doc = next.doc;
+          review = rebaseReview(review, next.mapPosition);
+        }
+        for (const op of res.reviewOps) review = applyReviewOp(review, op).layer;
+      }
+      if (when.endsWith("before")) for (const s of review.suggestions) if (s.structural) { delete s.structural.order; delete s.structural.was; }
+      const { xml } = await save({ doc, review });
+      expect(both({ doc, review })[1]).toEqual(texts(first.blocks));
+      expect([wordText(xml, "accept"), wordText(xml, "reject")]).toEqual(both({ doc, review }));
+    });
   });
 
   it("can be written for what was changed in the editor", async () => {
@@ -69,9 +114,11 @@ describe("tracked changes for Word", () => {
     expect(warnings.filter((w) => w.startsWith("review") || w.startsWith("comments"))).toEqual([]);
     expect(xml).toContain('<w:ins w:id="1000000" w:author="Ada Lovelace" w:date="2026-06-01T');
     const again = open(bytes);
-    // The showcase has things that a file changes by itself, such as numbers in fields.
+    // The showcase has things that a file changes by itself, such as numbers in fields. Those of
+    // pages depend on whether the suggestions take room or are done with.
+    const pageless = (list: string[]): string[] => list.map((t) => t.replace(/\bpage \d+/g, "page #"));
     const saved = async (how: "accept" | "reject"): Promise<string[]> => texts(open((await runExport(bakeReview(doc, review, how), "docx")).bytes).doc.blocks);
-    expect(both(again)).toEqual([await saved("accept"), await saved("reject")]);
+    expect(both(again).map(pageless)).toEqual([pageless(await saved("accept")), pageless(await saved("reject"))]);
     expect(again.review.threads.map((t) => [t.status, t.comments.map((x) => textOfRuns(x.body)), t.anchor.start.offset])).toEqual([["open", ["Line one\nand <two> & more", "reply"], 0], ["resolved", [""], 4]]);
 
     // Formatting goes back to exactly what it was.

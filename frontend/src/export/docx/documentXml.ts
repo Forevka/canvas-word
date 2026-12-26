@@ -11,6 +11,7 @@ import type {
   CellBorders,
   CharStyle,
   CustomBlock,
+  ObjectSpacing,
   EquationBlock,
   FieldDef,
   ImageBlock,
@@ -29,8 +30,8 @@ import type {
   TableCondOverrides,
   TableRow,
 } from "@cw/shared";
-import type { BibliographyData, CitationItem, DerivedCitations, Document, FieldSpec } from "@cw/shared";
-import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, isBibliography, isForeignField, isHostField, itemsOf, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns } from "@cw/shared";
+import type { BibliographyData, CarriedObject, CitationItem, DerivedCitations, Document, FieldSpec } from "@cw/shared";
+import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, isBibliography, isForeignField, isHiddenParagraph, isHostField, isPageBreakOnly, itemsOf, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns } from "@cw/shared";
 import { PAGE_BORDER_DEFAULT_SPACE } from "../../paint/paintStyle";
 import { anchorAsRead, DRAWING_NS } from "../../import/docx/anchor";
 import { HOLDS, indentXml, listPlace, LOOSE, PLAIN, xmlOf } from "../../import/docx/carry";
@@ -42,7 +43,7 @@ import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
 import { borderEdgeXml, hexColor as hex } from "./mappings";
 import { MediaManager } from "./mediaPack";
 import { REL, RelManager } from "./relationships";
-import { paraBordersXml, paraCoreXml, runPropsXml as rPrXml, shdClearXml, shdFillXml } from "./styleProps";
+import { objectParagraphXml, objectSpacingXml, paraBordersXml, paraCoreXml, runPropsXml as rPrXml, shdClearXml, shdFillXml } from "./styleProps";
 import { CARRIED_OBJECT, carriedXml, objectXml, type PartWriter } from "./carry";
 import { orderChildren, PPR_ORDER, SECTPR_ORDER, TBLPR_ORDER, TCPR_ORDER } from "./schemaOrder";
 import { getBlockType } from "../../blockRegistry";
@@ -398,7 +399,7 @@ function listIndentXml(style: ParaStyle, ctx: PartCtx): string | undefined {
   return style.indentLeftPx ? el("w:ind", { "w:left": pxToTwips(level.indentLeftPx + style.indentLeftPx), ...(right ? { "w:right": pxToTwips(right) } : {}) }) : undefined;
 }
 
-function pPrXml(style: ParaStyle, ctx: PartCtx, markRun?: CharStyle): string {
+function pPrXml(style: ParaStyle, ctx: PartCtx, markRun?: CharStyle, breakOnly = false): string {
   const c: string[] = [];
   if (style.namedStyle) c.push(el("w:pStyle", { "w:val": style.namedStyle }));
   if (style.list) {
@@ -409,7 +410,7 @@ function pPrXml(style: ParaStyle, ctx: PartCtx, markRun?: CharStyle): string {
     // paragraph's named style would otherwise provide, so the opt-out round-trips.
     c.push(el("w:numPr", undefined, el("w:numId", { "w:val": 0 })));
   }
-  if (style.pageBreakBefore) c.push(el("w:pageBreakBefore"));
+  if (style.pageBreakBefore && !breakOnly) c.push(el("w:pageBreakBefore"));
   const next = style.keepWithNext && !String(style.carried?.[LOOSE] ?? "").includes("next");
   if (style.keepWithNext !== undefined) c.push(el("w:keepNext", next ? undefined : { "w:val": "0" }));
   if (style.keepLinesTogether !== undefined) c.push(el("w:keepLines", style.keepLinesTogether ? undefined : { "w:val": "0" }));
@@ -469,13 +470,16 @@ const bookmarkEl = (m: ExportBookmarkMark): string =>
     : el("w:bookmarkEnd", { "w:id": m.id });
 
 const COLUMN_BREAK = el("w:r", undefined, el("w:br", { "w:type": "column" }));
+const PAGE_BREAK = el("w:r", undefined, el("w:br", { "w:type": "page" }));
 
 const isEmptyParagraph = (p: Paragraph): boolean => p.runs.every((r) => r.text.length === 0) && !p.runs.some((r) => r.style.footnoteRef);
 
 function paragraphXml(p: Paragraph, ctx: PartCtx): string {
   const isEmpty = isEmptyParagraph(p);
-  const markRun = isEmpty && p.runs[0] ? p.runs[0].style : undefined;
-  const pPr = pPrXml(p.style, ctx, markRun) + (ctx.lead?.blockId === p.id ? ctx.lead.xml : "") + (p.style.columnBreakBefore ? COLUMN_BREAK : "");
+  // The mark of a paragraph whose text is hidden is hidden too, or Word gives it a line.
+  const markRun = (isEmpty || (isHiddenParagraph(p) && !p.style.markShown)) && p.runs[0] ? p.runs[0].style : undefined;
+  const breakOnly = isEmpty && isPageBreakOnly(p);
+  const pPr = pPrXml(p.style, ctx, markRun, breakOnly) + (breakOnly ? PAGE_BREAK : "") + (ctx.lead?.blockId === p.id ? ctx.lead.xml : "") + (p.style.columnBreakBefore ? COLUMN_BREAK : "");
   const runs = withEdges(isEmpty ? [] : p.runs, ctx.edges?.get(p));
   const marks = ctx.bookmarksByBlock.get(p.id);
   const pAttrs = paraIdAttrs(p, ctx);
@@ -559,6 +563,10 @@ function paraIdAttrs(p: Paragraph, ctx: PartCtx): Record<string, string> | undef
   if (p.textId) a["w14:textId"] = p.textId;
   return a;
 }
+
+/** What is drawn beyond an object in line with the text, which has room in its line. */
+const effectXml = (spacing: ObjectSpacing | undefined): string =>
+  spacing?.effectAbovePx || spacing?.effectBelowPx ? el("wp:effectExtent", { l: 0, t: pxToEmu(spacing.effectAbovePx ?? 0), r: 0, b: pxToEmu(spacing.effectBelowPx ?? 0) }) : "";
 
 /** wp14:anchorId/editId attributes for a drawing's wp:inline|wp:anchor, or `{}` when
  *  the drawing has no id or its anchorId was already emitted (drawing ids are
@@ -882,7 +890,10 @@ export function blockXml(block: Block, ctx: PartCtx): string {
 function customBlockXml(block: CustomBlock, ctx: PartCtx): string {
   if (block.customType === CARRIED_OBJECT) {
     const xml = ctx.parts && objectXml(block.data, ctx);
-    if (xml) return xml;
+    if (xml) {
+      const { align } = block.data as CarriedObject;
+      return objectParagraphXml(block.spacing, align === "center" || align === "right" ? align : "left", xml);
+    }
     ctx.warn("object-dropped", "a chart or diagram");
     return el("w:p");
   }
@@ -920,13 +931,14 @@ function equationParagraphXml(block: EquationBlock, ctx: PartCtx): string {
   // A non-default drag-resize scale rides on the equation paragraph's run font size
   // (the math zone sizes with it), so it round-trips as a plain w:pPr/w:rPr/w:sz —
   // schema-valid and read back by the importer (documentParser.walkBlocks). Scale 1
-  // stays absent so unresized equations emit byte-identical XML to before.
+  // stays absent.
   const scale = block.scale ?? 1;
-  let pPr = "";
+  let mark = "";
   if (scale !== 1) {
     const sz = pxToHalfPoints(EQUATION_DISPLAY_PX * scale);
-    pPr = el("w:pPr", undefined, el("w:rPr", undefined, el("w:sz", { "w:val": sz }) + el("w:szCs", { "w:val": sz })));
+    mark = el("w:rPr", undefined, el("w:sz", { "w:val": sz }) + el("w:szCs", { "w:val": sz }));
   }
+  const pPr = el("w:pPr", undefined, objectSpacingXml(block.spacing) + mark);
   // m:oMathPara is NOT a valid child of w:body — Word (and the schema) require a
   // display equation to live inside a paragraph, exactly as Word writes it. The
   // importer reads an m:oMathPara found inside a w:p back to a display EquationBlock
@@ -981,7 +993,8 @@ function emitLeafBlocks(blocks: Block[], ctx: PartCtx): string {
       const next = blocks[i + 1];
       // What floats is in the paragraph that it stands beside, or that would have a line more
       // in front of it. So is a page break that was in it.
-      const breaksInside = p?.style.pageBreakBefore && p.style.carried?.[HOLDS] === "own";
+      // Not once it has text, or none any more: the line in front of the break, or behind it, would be new.
+      const breaksInside = p?.style.pageBreakBefore && p.style.carried?.[HOLDS] === "own" && isEmptyParagraph(p) === (p.style.pageBreakOnly !== undefined);
       const holds = p && isEmptyParagraph(p) && !ctx.edges?.get(b) && !ctx.bookmarksByBlock.has(p.id) && !p.style.columnBreakBefore ? p.style.carried?.[HOLDS] : undefined;
       if (holds === "after" && p!.style.pageBreakBefore && !p!.style.sectionBreak && next && next.kind !== "paragraph" && next.kind !== "table") {
         lead += PAGE_BREAK;
@@ -1017,7 +1030,6 @@ function emitLeafBlocks(blocks: Block[], ctx: PartCtx): string {
   return parts.join("");
 }
 
-const PAGE_BREAK = el("w:r", undefined, el("w:br", { "w:type": "page" }));
 const PARAGRAPH = /^(<w:p(?: [^>]*[^/>])?>)(<w:pPr\/>|<w:pPr>.*?<\/w:pPr>)?/s;
 
 /** Puts runs at the start of a paragraph, or in one of their own if it isn't one. */
@@ -1388,20 +1400,11 @@ function imageParagraphXml(img: Extract<Block, { kind: "image" }>, ctx: PartCtx)
     el(
       "wp:inline",
       { ...idAttrs, distT: 0, distB: 0, distL: 0, distR: 0 },
-      el("wp:extent", { cx, cy }) + el("wp:docPr", { id: ctx.nextId(), name: "image", ...(img.alt ? { descr: img.alt } : {}) }) + graphic,
+      el("wp:extent", { cx, cy }) + effectXml(img.spacing) + el("wp:docPr", { id: ctx.nextId(), name: "image", ...(img.alt ? { descr: img.alt } : {}) }) + graphic,
     ),
   );
   const align = img.align === "center" ? "center" : img.align === "right" ? "right" : "left";
-  // The editor measures an image block at exactly heightPx with NO paragraph
-  // spacing (layout/engine.ts), so consecutive images render flush. Word, though,
-  // applies the default paragraph spacing to the image's w:p — Normal's space-after
-  // plus its line multiplier (e.g. 1.5) inflate the tall image line — opening an
-  // "unclickable" vertical gap the editor never shows (#198). The ImageBlock model
-  // carries no paragraph spacing, so pin the paragraph to zero before/after and
-  // single (auto) line spacing: Word then lays the image out flush, matching canvas.
-  // w:spacing precedes w:jc in the CT_PPr schema sequence.
-  const spacing = el("w:spacing", { "w:before": 0, "w:after": 0, "w:line": 240, "w:lineRule": "auto" });
-  return el("w:p", undefined, el("w:pPr", undefined, spacing + el("w:jc", { "w:val": align })) + el("w:r", undefined, drawing));
+  return objectParagraphXml(img.spacing, align, drawing);
 }
 
 /** EMU per point — a:ln@w (outline width) is in EMU. */
@@ -1597,14 +1600,10 @@ function shapeParagraphXml(shape: Extract<Block, { kind: "shape" }>, ctx: PartCt
     el(
       "wp:inline",
       { ...idAttrs, distT: 0, distB: 0, distL: 0, distR: 0 },
-      el("wp:extent", { cx, cy }) + el("wp:docPr", { id: ctx.nextId(), name: "Shape", ...(shape.alt ? { descr: shape.alt } : {}) }) + graphic,
+      el("wp:extent", { cx, cy }) + effectXml(shape.spacing) + el("wp:docPr", { id: ctx.nextId(), name: "Shape", ...(shape.alt ? { descr: shape.alt } : {}) }) + graphic,
     ),
   );
-  // Pin zero paragraph spacing + single line (like the image path) so Word lays the
-  // shape flush, matching the editor's spacing-free shape block.
-  const align = shape.align === "center" ? "center" : shape.align === "right" ? "right" : "left";
-  const spacing = el("w:spacing", { "w:before": 0, "w:after": 0, "w:line": 240, "w:lineRule": "auto" });
-  return el("w:p", undefined, el("w:pPr", undefined, spacing + el("w:jc", { "w:val": align })) + el("w:r", undefined, drawing));
+  return objectParagraphXml(shape.spacing, shape.align === "center" || shape.align === "right" ? shape.align : "left", drawing);
 }
 
 /** A header or footer with nothing in it. */

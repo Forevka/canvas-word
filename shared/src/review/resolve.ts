@@ -11,8 +11,9 @@
 
 import { applyOp, applyStylePatchToRuns, containerOf, tableById, type Op } from "../model/ops";
 import { completeOp, wireOps } from "../shareOps";
-import type { Block, Document } from "../model/document";
-import { blockById, blockExists, blockIndexOf, containerListOf, locateParagraph } from "../model/text";
+import type { Block, Document, Paragraph } from "../model/document";
+import { blockById, blockExists, blockIndexOf, containerListOf, locateParagraph, textOfRuns } from "../model/text";
+import { columnTakenBack } from "../transformTables";
 import type { ReviewLayer, Suggestion } from "./model";
 import { applyReviewOp, type ReviewOp } from "./ops";
 import { isPageLayout, pageLayoutRejectOps, pageLayoutStays, withoutRejected } from "./pageLayout";
@@ -23,23 +24,23 @@ export interface Resolution {
   reviewOps: ReviewOp[];
 }
 
-/** A real deletion of a suggestion's anchored text. Single-block anchors only
- *  (cross-block deletion suggestions are V2 — they resolve to no destructive op,
- *  just the record drop, leaving the text). */
-function deleteAnchorOp(s: Suggestion): Op[] {
-  const { start, end } = s.anchor;
-  if (start.blockId !== end.blockId || start.offset >= end.offset) return [];
-  return [{ type: "deleteRange", blockId: start.blockId, start: start.offset, end: end.offset }];
+/** Where a suggestion's text is: in several paragraphs, once somebody divided the one it was in. */
+function stretches(doc: Document, { start, end }: Suggestion["anchor"]): { p: Paragraph; from: number; to: number }[] {
+  const around = blocksAround(doc, start.blockId);
+  const [i, j] = [start.blockId, end.blockId].map((id) => around.findIndex((b) => b.id === id)) as [number, number];
+  if (i < 0 || j < 0) return [];
+  return around.slice(i, j + 1).flatMap((p, k) => (p.kind === "paragraph" ? [{ p, from: k === 0 ? start.offset : 0, to: i + k === j ? end.offset : textOfRuns(p.runs).length }] : [])).filter((x) => x.to > x.from);
 }
+
+/** A real deletion of a suggestion's anchored text. The paragraphs stay. */
+const deleteAnchorOp = (doc: Document, s: Suggestion): Op[] =>
+  stretches(doc, s.anchor).map(({ p, from, to }) => ({ type: "deleteRange", blockId: p.id, start: from, end: to }));
 
 /** Re-apply a format suggestion's inverse patch over its anchor (reject). */
 function formatRejectOp(doc: Document, s: Suggestion): Op[] {
-  const { start, end } = s.anchor;
-  if (!s.inverse || start.blockId !== end.blockId || start.offset >= end.offset) return [];
-  const block = blockById(doc, start.blockId);
-  if (!block) return [];
+  if (!s.inverse) return [];
   const inverse = { ...s.inverse, ...Object.fromEntries((s.inverseUnset ?? []).map((k) => [k, undefined])) };
-  return [{ type: "setRuns", blockId: block.id, runs: applyStylePatchToRuns(block.runs, start.offset, end.offset, inverse) }];
+  return stretches(doc, s.anchor).map(({ p, from, to }) => ({ type: "setRuns", blockId: p.id, runs: applyStylePatchToRuns(p.runs, from, to, inverse) }));
 }
 
 /** The paragraphs next to one another that a paragraph is among: a container's, a cell's, a
@@ -106,6 +107,11 @@ export function structuralRejectOps(doc: Document, s: Suggestion, was = doc): Op
   } else if (op.type === "removeTableRow" && inverse.type === "insertTableRow") {
     const rows = tableById(doc, op.tableId)?.rows.length ?? 0;
     ops = [{ ...inverse, rowIndex: Math.min(inverse.rowIndex, rows) }];
+  } else if ((op.type === "insertTableColumn" || op.type === "removeTableColumn") && inverse.type === "setTableStructure") {
+    // The inverse has the whole table with the text from back then.
+    const table = tableById(doc, op.tableId);
+    const back = table && columnTakenBack(table, op, inverse);
+    ops = back ? [back] : [];
   }
   try {
     ops.reduce((d, o) => applyOp(d, o).doc, doc);
@@ -164,18 +170,18 @@ export function rejectSuggestion(doc: Document, review: ReviewLayer, id: string)
 
 type SettleOne = (doc: Document, review: ReviewLayer, id: string, was: Document) => Resolution | null;
 
-function acceptOne(_: Document, review: ReviewLayer, id: string): Resolution | null {
+function acceptOne(doc: Document, review: ReviewLayer, id: string): Resolution | null {
   const s = review.suggestions.find((x) => x.id === id);
   if (!s) return null;
   // structural + format + insert are already applied to the live doc → accept is
   // a pure record drop. Only a tracked DELETE still needs its destructive op.
-  return s.kind === "delete" ? { ops: deleteAnchorOp(s), reviewOps: [drop(id)] } : { ops: [], reviewOps: [drop(id)] };
+  return s.kind === "delete" ? { ops: deleteAnchorOp(doc, s), reviewOps: [drop(id)] } : { ops: [], reviewOps: [drop(id)] };
 }
 
 function rejectOne(doc: Document, review: ReviewLayer, id: string, was: Document): Resolution | null {
   const s = review.suggestions.find((x) => x.id === id);
   if (!s) return null;
-  if (s.kind === "insert") return { ops: deleteAnchorOp(s), reviewOps: [drop(id)] };
+  if (s.kind === "insert") return { ops: deleteAnchorOp(doc, s), reviewOps: [drop(id)] };
   if (s.kind === "format") return { ops: formatRejectOp(doc, s), reviewOps: [drop(id)] };
   if (s.kind === "structural") return { ops: structuralRejectOps(doc, s, was), reviewOps: [drop(id)] };
   return { ops: [], reviewOps: [drop(id)] }; // delete → keep text, drop record
@@ -197,13 +203,18 @@ function orderKey(doc: Document, s: Suggestion): number {
 /** When a structural change was made, to unwind them in reverse. */
 export const madeAt = (s: Suggestion): number => s.structural?.order ?? s.createdAt;
 
+/** The structural ones, the last made first. Those of one step can have the same time: then the
+ *  later in the list is the later. */
+export const newestFirst = (suggestions: readonly Suggestion[]): Suggestion[] =>
+  suggestions.filter((s) => s.kind === "structural" && s.structural).reverse().sort((a, b) => madeAt(b) - madeAt(a));
+
 function settle(doc: Document, review: ReviewLayer, which: readonly Suggestion[], one: SettleOne): Resolution & { doc: Document; left: ReviewLayer } {
   // STRUCTURAL records first, newest-first: each structural op was applied on the
   // post-state of the previous (a paste = split then insert), so its inverse must
   // unwind in reverse creation order — exactly like undo. Doing them before the
   // text records keeps block indices/identities the text anchors reference valid
   // (a structural reject can re-add or remove whole blocks).
-  const structural = which.filter((s) => s.kind === "structural").reverse().sort((a, b) => madeAt(b) - madeAt(a));
+  const structural = newestFirst(which);
   // TEXT records back-to-front in document order so earlier ranges stay valid as
   // later ones collapse.
   const text = which.filter((s) => s.kind !== "structural").sort((a, b) => orderKey(doc, b) - orderKey(doc, a));

@@ -7,7 +7,7 @@ import type { Block, CharStyle, Document, Paragraph, ParaStyle, TableBlock, Tabl
 import { createLayoutEngine } from "./engine";
 
 const CHAR: CharStyle = { fontFamily: "Georgia, serif", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#000000" };
-const PARA: ParaStyle = { align: "left", lineHeight: 1, spaceBeforePx: 0, spaceAfterPx: 0, indentFirstLinePx: 0, indentLeftPx: 0 };
+const PARA: ParaStyle = { align: "left", lineHeight: 1, lineRule: "exact", lineHeightPx: 20, spaceBeforePx: 0, spaceAfterPx: 0, indentFirstLinePx: 0, indentLeftPx: 0 };
 const LINE = 20;
 
 let n = 0;
@@ -35,7 +35,7 @@ function pages(d: Document): string {
 const rowHeight = ((): number => createLayoutEngine().layout(doc([table(rows("."))])).pages[0]!.blocks[0]!.table!.height)();
 /** Filling that leaves room for `rowsLeft` rows (and `linesLeft` lines) but not for one more. */
 const fill = (rowsLeft: number, linesLeft = 0): Block[] => {
-  const used = 864 - 12 - rowsLeft * rowHeight - linesLeft * LINE;
+  const used = 864 - rowsLeft * rowHeight - linesLeft * LINE;
   return [para("L", false, { spaceAfterPx: Math.floor(used - LINE - 5) })];
 };
 
