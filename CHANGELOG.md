@@ -145,6 +145,9 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
   - `getReviewSnapshot` takes a second argument: no overlay of a later version than that
 
 ### Fixed
+- **Typed text could disappear for everybody**, without a word about it. It took two people who joined the same two
+  paragraphs, each into the other, before they saw each other's change; what one of them typed next was dropped. Rare on a
+  good connection, less so on a slow one. Update the editor and the server together: both work this out.
 - **Fields in headers and footers are kept.** Opening and saving a Word file turned all but page numbers into plain text: chapter
   names, dates, file names, references, merge fields. A file saved with 0.13.0 or before has lost them; insert them again there.
 - A file that asks for an impossible number of columns, or for impossible margins or page numbers, no longer stops the
