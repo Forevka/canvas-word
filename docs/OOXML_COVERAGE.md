@@ -487,7 +487,7 @@ w:footnotePr / w:endnotePr (numFmt/start/restart/pos) ❌
 w:bookmarkStart / w:bookmarkEnd ......... ✅ block + inline (offsets); _GoBack/_Toc filtered
 w:ins / w:del (text, line break) ........ ✅ suggestions with author and date, both ways ¹
 w:ins / w:del (paragraph mark) .......... ✅ structural suggestions ¹
-w:ins / w:del (table row, whole table) .. ✅ structural suggestions ¹
+w:ins / w:del (table row, whole table) .. ✅ structural suggestions ¹ (accepting a deleted row in Word also drops the text of a merged cell that begins in it; here it stays)
 w:rPrChange (run formatting) ............ ✅ format suggestions ¹
 w:moveFrom / w:moveTo ................... ⚠️ a deletion and an insertion; the link between them is lost ¹ (written by Compare)
 w:comment* / w:commentRange* ............ ✅ threads with replies and resolved state, both ways ¹

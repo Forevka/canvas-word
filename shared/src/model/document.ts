@@ -79,7 +79,7 @@ export interface CharStyle {
   /** Hyperlink target; linked runs paint blue+underlined, Ctrl+click opens. */
   link?: string | undefined;
   /** Footnote reference: this run IS the marker (its text is the note number,
-   *  kept in sync by the insert command's renumber pass; typically also
+   *  kept right by every edit (`renumberedNotes`); typically also
    *  verticalAlign 'super'). Points into Document.footnotes. */
   footnoteRef?: string | undefined;
   /** Endnote reference: like `footnoteRef`, but the note body lives in

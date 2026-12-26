@@ -3,10 +3,10 @@
 
 import { textOfBlocks, textOfRow } from "../compare/align";
 import { everyBlock } from "../compare/compareDocuments";
-import type { Block, Document, Run } from "../model/document";
+import type { Block, Document, Run, TableRow } from "../model/document";
 import { blockExists, textOfRuns } from "../model/text";
 import { sliceRuns } from "../model/ops";
-import { cellAt } from "../transformTables";
+import { linesOf, type Axis } from "../model/tableLines";
 import { rangesOf, type ReviewLayer, type Suggestion } from "./model";
 import { isPageLayout } from "./pageLayout";
 import { shownSuggestions, stretches, wholes } from "./resolve";
@@ -39,6 +39,7 @@ function titleOf(s: Suggestion): string {
     case "removeTableRow": return "Deleted row";
     case "insertTableColumn": return "New column";
     case "removeTableColumn": return "Deleted column";
+    case "setTableStructure": return op.change?.row ? (op.change.row.back ? "New row" : "Deleted row") : op.change?.column ? (op.change.column.back ? "New column" : "Deleted column") : "Formatting";
     default: return "Formatting";
   }
 }
@@ -56,6 +57,13 @@ function titleOfAll(all: readonly Suggestion[]): string {
 const textOf = (runs: readonly Run[]): string =>
   runs.map((r) => (r.style.footnoteRef || r.style.endnoteRef ? "" : r.text)).join("").replaceAll("\uFFFC", "");
 
+/** What a row or column has of its own: a merged cell that goes on beside it stays. */
+function textOfLine(rows: readonly TableRow[], axis: Axis, index: number): string {
+  const lines = linesOf(rows, axis);
+  const own = new Set((lines[index] ?? []).filter((c) => c && !lines[index - 1]?.includes(c) && !lines[index + 1]?.includes(c)));
+  return [...own].map((c) => textOfBlocks(c!.blocks, textOf)).join(axis === "row" ? "\t" : "\n");
+}
+
 /** What a record took out of the document. */
 function removed({ structural }: Suggestion, alone: boolean): string {
   const { op, inverse } = structural ?? {};
@@ -65,8 +73,11 @@ function removed({ structural }: Suggestion, alone: boolean): string {
   }
   if (op?.type === "removeTableRow" && inverse?.type === "insertTableRow") return textOfRow(inverse.row, textOf);
   if (op?.type === "removeTableColumn" && inverse?.type === "setTableStructure") {
-    const cells = inverse.rows.map((r) => cellAt(r, op.colIndex)).filter((c) => c && (c.colSpan ?? 1) === 1);
-    return cells.map((c) => textOfBlocks(c!.blocks, textOf)).join("\n");
+    return textOfLine(inverse.rows, "column", op.colIndex);
+  }
+  if (op?.type === "setTableStructure" && inverse?.type === "setTableStructure") {
+    const { row, column } = op.change ?? {};
+    return row && !row.back ? textOfLine(inverse.rows, "row", row.index) : column && !column.back ? textOfLine(inverse.rows, "column", column.index) : "";
   }
   return "";
 }
@@ -74,7 +85,9 @@ function removed({ structural }: Suggestion, alone: boolean): string {
 /** What the suggestions delete, in the order in which it is or was in the document. */
 function deletedBy(doc: Document, all: readonly Suggestion[]): string {
   const parts = all.filter((s) => s.kind === "delete").flatMap((s) => rangesOf(s).flatMap((r) => stretches(doc, r)));
-  const gone = all.map((s) => ({ s, text: removed(s, all.length === 1) })).filter((x) => x.text.trim());
+  // What is put in again is only moved.
+  const back = new Set(all.flatMap(({ structural }) => (structural?.op.type === "insertBlock" ? [structural.op.block.id] : [])));
+  const gone = all.filter(({ structural }) => structural?.op.type !== "removeBlock" || !back.has(structural.op.blockId)).map((s) => ({ s, text: removed(s, all.length === 1) })).filter((x) => x.text.trim());
   const texts = parts.map(({ p, from, to }) => ({ id: p.id, at: from, text: textOf(sliceRuns(p.runs, from, to)) }));
   if (texts.length > 0 && gone.length > 0) {
     // Whole paragraphs were between the end of one and the start of another, which are joined now.

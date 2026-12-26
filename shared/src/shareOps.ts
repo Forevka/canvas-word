@@ -2,15 +2,27 @@
 // editor that has caches keyed by the one it is showing.
 
 import type { Document } from "./model/document";
-import { applyOp, tableById, type Op, type TableChange } from "./model/ops";
+import { applyOp, containerBlocks, neighbours, tableById, type Op, type TableChange } from "./model/ops";
 import { rowChange, tableChange } from "./model/tableChange";
+import { applyOps } from "./replay";
 
 /** Fill in what an op leaves to its context, so it can be transformed later without
  *  the document. `doc` is the document the op is about to be applied to. */
 export function completeOp(doc: Document, op: Op): Op {
   if (op.type === "setTableRow" || op.type === "setTableStructure") return withChange(doc, op);
-  if (op.type !== "mergeParagraphs" || op.second) return op;
+  const isBreak = op.type === "setParaStyle" && op.patch.sectionBreak && !op.breakChanges;
+  if (op.type === "insertBlock") return placeBlock(doc, op);
+  const leavesOut = isBreak || (op.type === "mergeParagraphs" && !op.second) || (op.type === "setSectionProps" && !op.changes);
+  if (!leavesOut) return op;
   try {
+    if (op.type === "setSectionProps") {
+      const { inverse } = applyOp(doc, op);
+      return inverse.type === "setSectionProps" && inverse.changes ? { ...op, changes: inverse.changes } : op;
+    }
+    if (isBreak) {
+      const { inverse } = applyOp(doc, op);
+      return inverse.type === "setParaStyle" && inverse.breakChanges ? { ...op, breakChanges: inverse.breakChanges } : op;
+    }
     const merge = applyOp(doc, op);
     // Its inverse, a split, knows the paragraph; and undoing that names it in full.
     return merge.inverse.type === "splitParagraph" ? applyOp(merge.doc, merge.inverse).inverse : op;
@@ -20,12 +32,39 @@ export function completeOp(doc: Document, op: Op): Op {
 }
 
 function withChange<T extends Extract<Op, { type: "setTableRow" | "setTableStructure" }>>(doc: Document, op: T): T {
-  if (op.change?.column) return op; // undoing says that; it doesn't show
+  if (op.change?.column || op.change?.row) return op; // whoever makes it says that; it doesn't show
   const rows = tableById(doc, op.tableId)?.rows ?? [];
   const row = op.type === "setTableRow" ? rows[op.rowIndex] : undefined;
   const change: TableChange | undefined = op.type === "setTableStructure" ? tableChange(rows, op.rows) : row && rowChange(row, op.row);
   const { change: _, ...rest } = op;
   return { ...rest, ...(change ? { change } : {}) } as T;
+}
+
+type InsertBlock = Extract<Op, { type: "insertBlock" }>;
+
+/** The op with its index where its neighbours are now, or if it names none that is there,
+ *  naming those at its index. */
+function placeBlock(doc: Document, op: InsertBlock): InsertBlock {
+  const blocks = containerBlocks(doc, op.where ?? "body");
+  if (!Array.isArray(blocks)) return op;
+  const at = (id: string | null | undefined): number => (typeof id === "string" ? blocks.findIndex((b) => b?.id === id) : -1);
+  const [after, before] = [at(op.after), at(op.before)];
+  const index = after >= 0 ? after + 1 : before >= 0 ? before : op.before === null ? blocks.length : op.after === null ? 0 : op.index;
+  const { after: _, before: __, ...rest } = op;
+  return { ...rest, index, ...neighbours(blocks, index) };
+}
+
+/** `ops`, moved past others and about to be applied to `doc`, with new blocks between the
+ *  same neighbours as before. Transforming can't see to that: a split or merge doesn't say
+ *  how far up it is. */
+export function placeBlocks(doc: Document, ops: Op[]): Op[] {
+  const named = (op: Op): op is InsertBlock => op.type === "insertBlock" && (op.after !== undefined || op.before !== undefined);
+  if (!ops.some(named)) return ops;
+  return ops.map((op) => {
+    const placed = named(op) ? placeBlock(doc, op) : op;
+    doc = applyOps(doc, [placed]);
+    return placed;
+  });
 }
 
 /** Ops whose meaning survives JSON: `undefined` in a style patch means "clear this

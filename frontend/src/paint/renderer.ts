@@ -376,6 +376,8 @@ export interface PaintScheduler {
    *  arrows). Pure overlay over existing geometry — repaint, never relayout. */
   setShowFormattingMarks(show: boolean): void;
   getShowFormattingMarks(): boolean;
+  /** Paint all pages anew, also those whose layout is the same: a font has arrived. */
+  repaint(): void;
   destroy(): void;
 }
 
@@ -2133,6 +2135,8 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     getShowFormattingMarks(): boolean {
       return showFormattingMarks;
     },
+
+    repaint: repaintAllLive,
 
     destroy(): void {
       observer.disconnect();

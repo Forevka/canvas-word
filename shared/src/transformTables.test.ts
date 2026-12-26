@@ -5,10 +5,12 @@ import { describe, expect, it } from "vitest";
 import type { Block, CharStyle, Document, ImageBlock, Paragraph, TableBlock, TableCell, TableRow } from "./model/document";
 import { applyOp, gridColumnCount, type Op } from "./model/ops";
 import { buildTableGrid, mergeRows, unmergeRows } from "./model/tableGrid";
+import { linesOf } from "./model/tableLines";
 import { textOfRuns } from "./model/text";
 import { applyOps } from "./replay";
 import { completeOp } from "./shareOps";
 import { transformBoth, transformOps } from "./transform";
+import { lineOpFor } from "./transformTables";
 
 const S: CharStyle = { fontFamily: "G", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#000" };
 const P = { align: "left" as const, lineHeight: 1.2, spaceBeforePx: 0, spaceAfterPx: 0, indentFirstLinePx: 0, indentLeftPx: 0 };
@@ -24,6 +26,24 @@ const table = (): TableBlock => ({
   })),
 });
 const document = (): Document => ({ section: {}, blocks: [para("a", "before"), table(), para("z", "after")] }) as unknown as Document;
+/** The table with a cell over these rows and columns, and the text of all that were there. */
+function withMerged(r0: number, c0: number, r1: number, c1: number, ...more: Block[]): Document {
+  const doc = document();
+  const t = doc.blocks[1] as TableBlock;
+  const inside = t.rows.slice(r0, r1 + 1).flatMap((r) => r.cells.slice(c0, c1 + 1));
+  const one: TableCell = { ...inside[0]!, blocks: [...inside.flatMap((c) => c.blocks), ...more], ...(c1 > c0 ? { colSpan: c1 - c0 + 1 } : {}), ...(r1 > r0 ? { rowSpan: r1 - r0 + 1 } : {}) };
+  return { ...doc, blocks: [doc.blocks[0]!, { ...t, rows: mergeRows(buildTableGrid(t), { r0, c0, r1, c1 }, one) }, doc.blocks[2]!] };
+}
+const nested: TableBlock = { kind: "table", id: "inner", revision: 0, rows: [{ cells: [cell("i0", para("ip0", "inner"))] }] };
+const starts: [string, () => Document][] = [
+  ["no merged cell", document],
+  ["one over the first two rows", () => withMerged(0, 0, 1, 0)],
+  ["one over the last two rows, with a table in it", () => withMerged(1, 0, 2, 0, nested)],
+  ["one over all rows", () => withMerged(0, 1, 2, 1)],
+  ["one over two rows and columns", () => withMerged(0, 0, 1, 1)],
+  ["one over two rows and columns at the end", () => withMerged(1, 1, 2, 2)],
+  ["one over two columns", () => withMerged(1, 0, 1, 1)],
+];
 const tableIn = (d: Document): TableBlock | undefined => d.blocks.find((b): b is TableBlock => b.kind === "table");
 const blocksIn = (blocks: readonly Block[]): Block[] => blocks.flatMap((b) => (b.kind === "table" ? b.rows.flatMap((r) => r.cells.flatMap((c) => blocksIn(c.blocks))) : [b]));
 const textIn = (d: Document): string => blocksIn(d.blocks).map((b) => (b.kind === "paragraph" ? textOfRuns(b.runs) : "")).join("\n");
@@ -73,16 +93,15 @@ function edits(doc: Document, who: string): Edit[] {
     }
     if (rowIndex < 2) add(`keeps row ${rowIndex} together`, { type: "setTableRow", tableId: "t", rowIndex, row: { ...row, props: { ...row.props, cantSplit: true } } });
     add(`height of row ${rowIndex}`, { type: "setRowHeight", tableId: "t", rowIndex, height: { value: who === "X" ? 10 : 20, rule: "atLeast" } });
-    if (t.rows.length > 1) add(`deletes row ${rowIndex}`, { type: "removeTableRow", tableId: "t", rowIndex });
+    if (t.rows.length > 1) add(`deletes row ${rowIndex}`, lineOpFor(t, { type: "removeTableRow", tableId: "t", rowIndex }));
   });
   const width = gridColumnCount(t);
   for (let i = 0; i <= t.rows.length; i++) {
-    add(`adds a row at ${i}`, { type: "insertTableRow", tableId: "t", rowIndex: i, row: { cells: Array.from({ length: width }, (_, c) => cell(`${who}-r${i}${c}`, para(`${who}-rp${i}${c}`, `<${who}>`))) } });
+    add(`adds a row at ${i}`, lineOpFor(t, { type: "insertTableRow", tableId: "t", rowIndex: i, row: { cells: Array.from({ length: width }, (_, c) => cell(`${who}-r${i}${c}`, para(`${who}-rp${i}${c}`, `<${who}>`))) } }));
   }
-  const isPlain = all.every((c) => (c.rowSpan ?? 1) === 1);
-  for (let i = 0; i <= width && isPlain; i++) {
-    add(`adds a column at ${i}`, { type: "insertTableColumn", tableId: "t", colIndex: i, cells: t.rows.map((_, r) => cell(`${who}-k${r}${i}`, para(`${who}-kp${r}${i}`, `<${who}>`))) });
-    if (i < width && width > 1) add(`deletes column ${i}`, { type: "removeTableColumn", tableId: "t", colIndex: i });
+  for (let i = 0; i <= width; i++) {
+    add(`adds a column at ${i}`, lineOpFor(t, { type: "insertTableColumn", tableId: "t", colIndex: i, cells: t.rows.map((_, r) => cell(`${who}-k${r}${i}`, para(`${who}-kp${r}${i}`, `<${who}>`))) }));
+    if (i < width && width > 1) add(`deletes column ${i}`, lineOpFor(t, { type: "removeTableColumn", tableId: "t", colIndex: i }));
   }
   add("drags a column", { type: "setTableColFractions", blockId: "t", fractions: Array.from({ length: width }, (_, i) => (i === 0 ? 0.6 : 0.4 / (width - 1))) });
 
@@ -118,23 +137,30 @@ function edits(doc: Document, who: string): Edit[] {
 const content = (d: Document): string => JSON.stringify(d.blocks, (k, v: unknown) =>
   k === "revision" || k === "colFractions" ? undefined : k === "runs" ? textOfRuns(v as never) : typeof v === "number" ? Math.round(v * 1e6) / 1e6 : v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v);
 
+/** One cell in every place, and none that reaches out of the table or over another. */
+function isWhole(t: TableBlock): boolean {
+  const { slots, rows, cols } = buildTableGrid(t);
+  return slots.every((r) => r.every((s) => s)) && t.rows.flatMap((r) => r.cells).reduce((n, c) => n + (c.colSpan ?? 1) * (c.rowSpan ?? 1), 0) === rows * cols;
+}
+
 /** Both orders of two edits that were made on `doc`, and what is wrong with the outcome. */
 function check(doc: Document, a: Edit, b: Edit): string | null {
   const [a2, b2] = transformBoth([a.op], [b.op], "right");
   const [viaB, viaA] = [applyOps(applyOps(doc, [b.op]), a2), applyOps(applyOps(doc, [a.op]), b2)];
-  const wrong = (what: string): string => `${what}\n  ${b.name}, then ${a.name}: ${content(viaB)}\n  the other way: ${content(viaA)}`;
+  const [gridB, gridA] = [viaB, viaA].map((d) => linesOf(tableIn(d)?.rows ?? [], "row").map((l) => l.map((c) => c?.id ?? "-").join(" ")).join(" / "));
+  const wrong = (what: string): string => `${what}\n  ${b.name}, then ${a.name}: ${gridB === gridA ? content(viaB) : gridB}\n  the other way: ${gridB === gridA ? content(viaA) : gridA}`;
   if (content(viaA) !== content(viaB)) return wrong("differs");
   const ids = blocksIn(viaB.blocks).map((x) => x.id);
   if (new Set(ids).size !== ids.length) return wrong("something is there twice");
   const t = tableIn(viaB);
   const cellIds = t?.rows.flatMap((r) => r.cells.map((c) => c.id)) ?? [];
   if (new Set(cellIds).size !== cellIds.length) return wrong("a cell is there twice");
-  if (t && !a.rearranges && !b.rearranges && new Set(t.rows.map((r) => r.cells.reduce((n, c) => n + (c.colSpan ?? 1), 0))).size > 1) return wrong("a cell is missing");
+  if (t && !isWhole(t)) return wrong("a cell is missing, or too large");
   return null;
 }
 const report = (bad: string[]): void => expect(bad.length, `${bad.length}, such as\n${bad.slice(0, 3).join("\n")}`).toBe(0);
 
-describe("two people who change a table at the same time", () => {
+describe.each(starts)("two people who change a table at the same time (%s)", (_, document) => {
   const [mine, theirs] = [edits(document(), "X"), edits(document(), "Y")];
   it(`get the same table in either order (${mine.length * theirs.length} pairs)`, () => {
     report(mine.flatMap((a) => theirs.flatMap((b) => check(document(), a, b) ?? [])));
@@ -203,7 +229,25 @@ it("what isn't a change or a row does no harm", () => {
   }
 });
 
-describe("undoing a change of a table", () => {
+it("a row or column that can't be the one that came or went counts as none", () => {
+  const start = (): Document => withMerged(0, 0, 1, 0);
+  const { op } = edits(start(), "X").find((e) => e.name === "deletes row 1")!;
+  const { change, ...plain } = op as Extract<Op, { type: "setTableStructure" }>;
+  expect(change).toEqual({ row: { index: 1, back: false } });
+  const odd = [null, 5, [], {}, { index: 1 }, { index: "1", back: false }, { index: 0.5, back: false }, { index: -1, back: false }, { index: 9, back: false }, { index: 1e9, back: true }];
+  for (const line of odd) for (const axis of ["row", "column"]) {
+    const made = { ...plain, change: { [axis]: line && typeof line === "object" ? { id: "c00", ...line } : line } } as unknown as Op;
+    for (const { name, op: other } of edits(start(), "Y")) for (const side of ["left", "right"] as const) {
+      const [got, expected] = [made, plain].map((mine) => {
+        const [mine2, other2] = transformBoth([mine], [other], side);
+        return [applyOps(applyOps(start(), [other]), mine2), applyOps(applyOps(start(), [mine]), other2)].map(content);
+      });
+      expect(got, `${axis} ${JSON.stringify(line)}, ${name}`).toEqual(expected);
+    }
+  }
+});
+
+describe.each(starts)("undoing a change of a table (%s)", (_, document) => {
   const starts = edits(document(), "X").filter((e) => e.op.type !== "removeBlock");
   it("gives the same in either order with whatever somebody else did since", () => {
     const bad: string[] = [];

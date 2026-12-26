@@ -257,6 +257,14 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Replace got stuck on the first match while suggesting**, so "Buyer" became "ClientClient". Find and Replace now pass over text
   that is suggested as deleted, and Replace goes on behind what it has put in.
 - Ctrl+Delete and Ctrl+Backspace delete a word. They did nothing.
+- Chinese, Arabic and Hebrew text could keep the line breaks of the font that the browser shows until its own has come, so its
+  lines and pages differed from the PDF and from what others saw. It is measured anew when its font is there.
+- **₴ was missing in PDFs with Times New Roman and Cambria**, and so were other characters that a font lacks. Text after one could
+  overlap. They now come from another of our fonts, the same one on screen, in the browser's PDF and in the server's. What none
+  has is a □, and `character-missing` among the warnings of the export says which; the editor tells people.
+- **Ukrainian, Russian and Greek in Cambria and Georgia** were never bold or italic in PDFs, and lines ended elsewhere than on screen,
+  where the computer's own font was used. Both take Times New Roman now, so such documents can break lines differently than before.
+- Soft hyphens inside a line were printed as hyphens in PDFs.
 - Rejecting several suggestions that delete and divide the same paragraphs puts the text back where it was.
 - **Deleted paragraphs came back in the wrong order** when a suggestion that deletes several was rejected, and so did the PDF, print
   and Word show them before anybody had decided. This also puts right what is stored already.
@@ -281,7 +289,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Suggestions in a paragraph, table row or column that is deleted come back with it.** After undoing or rejecting the deletion,
   text that was only suggested in there was normal text, and rejecting everything left it in the document. The same is true in Word.
   When a suggestion covers such text and other text, too, a decision about it is for the text on the page; the rest stays suggested.
-- Footnotes and endnotes have the right numbers after a suggestion with one is accepted or rejected.
+- **Footnotes and endnotes have the right numbers again whenever one goes, comes or moves**: with Backspace, cut, paste, a moved page,
+  undo, or a suggestion that is accepted or rejected. Only the menus did that. They are right as well when two people add or delete
+  notes at the same moment.
 - After accepting or rejecting a suggestion the caret is in the text, also when its paragraph is gone.
 - **Two people who update the contents or a list of figures at the same moment** no longer get every entry twice. An
   update also leaves the entries alone that are right already, and does nothing if all are. Two people who move the same
@@ -297,6 +307,12 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   was gone for everybody, and so was one's own text after rejecting a suggested column. Now only what was changed changes, and
   two people can change the same table at once. A row and a column added at the same time no longer leave a cell missing, and
   a row, column or block that two people deleted and both put back is there once. Update the editor and the server together.
+- **Rows and columns come and go beside merged cells as they should.** Deleting a row or column that a merged cell goes through
+  makes the cell smaller, and a new one there makes it larger; before, the table got a gap, or the wrong cell was deleted. A
+  cell that begins in the deleted row or column stays, with its text. As in Word, "Insert row below" in a cell over several rows adds
+  one under the first of them, and "Delete column" in a cell over several columns deletes them all. The same in suggestions, which Word gets and gives back, and in `insertTableRowAt` and `deleteColumnByHeader` of the `DocumentEditor`.
+- A deleted row whose suggestion is rejected comes back with each cell in its column, also when columns were added or deleted meanwhile.
+- A row that was added or deleted with Word's tracked changes in the middle of a merged cell is a suggestion here, too. Before, it was accepted.
 - **A page moved in "Organize Pages" keeps what others type on it.** Before, the page went to its new place as it was for the
   person who moved it, and undoing the move brought back the old text, too. When two people moved the same page, it was there
   twice. Comments and bookmarks on it now stay on it, and a suggested move is accepted or rejected as a whole. `moveBlock` of
@@ -305,6 +321,15 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   into the row took them away, and so did shading, borders, merging, a picture in a cell, and adding or deleting a column.
 - **Fields in headers and footers are kept.** Opening and saving a Word file turned all but page numbers into plain text: chapter
   names, dates, file names, references, merge fields. A file saved with 0.13.0 or before has lost them; insert them again there.
+- A stored document with something malformed in it, such as an empty place in the list of blocks, a bookmark that points
+  nowhere or text where a number belongs, opens, and can be edited and exported. Before, one such value could keep
+  everybody from opening it. The server refuses operations that lack what they need, or that would do this to a document,
+  and puts a new document or file right before it stores it.
+- Two people who change different things about the same section, such as its margins and its orientation, both keep their
+  change. Undo leaves alone what somebody else changed there since.
+- A new paragraph, picture, table or caption goes where it was put, also when somebody else divides, joins or deletes
+  paragraphs further up at the same moment. So does something deleted that undo puts back.
+- The page border can be taken off a section when the last section of the document has one.
 - A table row that is taller than a page continues on the next page, line by line in all its cells. Before, the rest of
   it was on no page. A row that is kept together begins on a new page first.
 - The text of a tall merged cell went on below the page if the last row of the table had been deleted.
@@ -361,6 +386,11 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - In a Word file, a section with no header of its own before the first header no longer gets an empty line for one.
 - A first page (or even pages) for which a Word file asks for a different header, and has none, is shown without one.
 - The ribbon cuts nothing off in a window that is too narrow for it: the groups at the right become buttons that open them.
+- Before the first click, the ribbon shows the font, size and style that the document begins with, and `currentFormat()` gives them.
+  It said Calibri and no size. A font that the editor doesn't have is shown by its name, no longer as the one before.
+- In a low window, the preview of a citation lay over the list of sources. It is now right below the source that was chosen.
+- The samples in the style gallery were drawn twice, one over the other, and a screen reader read them out.
+- Dialogs no longer say "Enter a name." or "Could not parse" before anybody has typed.
 - **After a dialog or a drop-down closes, typing goes on in the text**, however it was closed: before, the keyboard was often
   lost until the next click. A click on a tab of the ribbon, a ruler or the status bar no longer takes it away either.
 - **Keys pressed while writing a comment no longer reach the document.** Ctrl+Enter, which sends it, also put a page break in
@@ -435,8 +465,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   seconds for a sleeping tab, so it could be killed instead. A request that is still running, such as a long PDF, gets 20 seconds.
 - The server answers 400 to an edit, comment or suggestion that can never be stored: Postgres refuses its content, or our own
   code fails on it each time. It said 500, as when the database is away, so an editor sent it again and again, and nothing
-  written after it was saved. One for a document that was just deleted gets 404. What was stored already is confirmed when it
-  is sent again, also if the sender may only read by now.
+  written after it was saved. If what is stored can't be read, or memory runs out, it still says 500. One for a document that
+  was just deleted gets 404. What was stored already is confirmed when it is sent again, also if the sender may only read by now.
 
 ## [0.13.0] — 2026-12-25
 

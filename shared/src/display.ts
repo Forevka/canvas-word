@@ -4,6 +4,7 @@
 import { bibliographyParagraphs, deriveCitations, isBibliography, revisionWith } from "./citations/derive";
 import type { Block, Document } from "./model/document";
 import { resolveReferences, type References } from "./references";
+import { soundDocument } from "./sound";
 
 export interface DisplayDocument extends References {
   /** The paragraphs of the lists of sources, and the block that each stands for. */
@@ -18,7 +19,8 @@ export function displayDocument(doc: Document): DisplayDocument {
   return d;
 }
 
-function display(model: Document): DisplayDocument {
+function display(given: Document): DisplayDocument {
+  const model = soundDocument(given);
   const references = resolveReferences(model);
   const entries = new Map<string, string>();
   /** The same list again if there is none in it: layout goes by that. */

@@ -3,28 +3,26 @@
 // order the store gave them.
 import { randomUUID } from "node:crypto";
 import type { WebSocket } from "ws";
-import { blockExists, canCite, definitionOps, locateParagraph, mappersOf, mapReviewOpAnchors, type Change, type ReviewOpEnvelope } from "@cw/shared";
+import { blockExists, canCite, definitionOps, isPossibleOp, locateParagraph, mappersOf, mapReviewOpAnchors, placeBlocks, transformOps, type Change, type Document, type ReviewOpEnvelope } from "@cw/shared";
 import { allows, type Principal } from "../auth/access";
 import { authoriseChange, authoriseReviewOp, DeletedError, ForbiddenError, mediaIdsIn } from "../auth/authorship";
 import type { ChangeStore } from "../store/ChangeStore";
 import { checkpoint, CHECKPOINT_EVERY, CHECKPOINT_OPS, loadDocument } from "../store/history";
-import { RefusedError, StoreFailures } from "../store/refused";
+import { RefusedError, StoreFailures, withStored } from "../store/refused";
 import { storable } from "../store/storable";
 import { logged, type Report } from "../report";
 import type { WebhookDispatcher } from "../webhooks/dispatcher";
 import type { Broadcaster } from "./Broadcaster";
 
-/** Reject what could never have come from an editor. Ops are not checked in detail:
- *  one that does not fit the document does nothing (see shared tryApplyEdit). */
+/** Reject what could never have come from an editor, of any version. Whether an op fits the
+ *  document isn't checked: one that doesn't does nothing (see shared tryApplyEdit). */
 function validate(change: Change): void {
   const ok =
     typeof change.id === "string" && change.id.length > 0 && change.id.length <= 200 &&
     typeof change.siteId === "string" &&
     Number.isInteger(change.baseVersion) && change.baseVersion >= 0 &&
     Array.isArray(change.ops) &&
-    change.ops.every((op) => op !== null && typeof op === "object" && typeof op.type === "string") &&
-    // Replaces everything, so a hollow one would leave no document at all.
-    change.ops.every((op) => op.type !== "setDocument" || (Array.isArray(op.doc?.blocks) && typeof op.doc.section === "object"));
+    change.ops.every((op) => op !== null && typeof op === "object" && typeof op.type === "string" && isPossibleOp(op));
   if (!ok) throw new RefusedError(400, "malformed change");
 }
 
@@ -32,6 +30,8 @@ function validate(change: Change): void {
 const REMEMBERED = 1_000;
 /** How many changes a late comment is moved past before others get their turn. */
 const STRETCH = 100;
+
+const NOTHING = { blocks: [] } as unknown as Document;
 
 const failures = new StoreFailures();
 
@@ -89,14 +89,14 @@ export class Documents {
       // need one all the same, as in a list of all sources, everybody has to get it.
       if (p.history === false && change.ops.some(canCite)) {
         const now = await loadDocument(store, docId);
-        const ops = (now ? definitionOps(now.doc, change.ops) : []).filter((op) => op.type === "setSource");
+        const ops = (now ? withStored(() => definitionOps(now.doc, change.ops), () => definitionOps(NOTHING, change.ops)) : []).filter((op) => op.type === "setSource");
         if (now && ops.length > 0) {
           const lost = await store.appendChange(docId, { id: randomUUID(), docId, baseVersion: now.version, siteId: "server", origin: "command", ts: Date.now(), ops });
           this.bcast.publish(p.namespace, docId, lost);
           this.countTowardsCheckpoint(store, docId, lost);
         }
       }
-      const accepted = await store.appendChange(docId, checked);
+      const accepted = await store.appendChange(docId, await this.placed(store, docId, checked));
       const repeated = head !== null && accepted.seq! < head;
       // It is in the log now, so the room hears of it whatever happens next.
       if (!repeated) {
@@ -114,6 +114,17 @@ export class Documents {
       }
       return { change: accepted, repeated };
     });
+  }
+
+  /** The change on top of the newest version, if it has new blocks and others have changed the
+   *  document meanwhile. Only the document tells at which index their neighbours are now. */
+  private async placed(store: ChangeStore, docId: string, change: Change): Promise<Change> {
+    if (!change.ops.some((op) => op.type === "insertBlock")) return change;
+    if (change.baseVersion >= ((await store.getHead(docId)) ?? 0)) return change;
+    const now = await loadDocument(store, docId);
+    if (!now) return change;
+    const since = (await store.getChanges(docId, change.baseVersion, now.version)).flatMap((c) => c.ops);
+    return { ...change, baseVersion: now.version, ops: placeBlocks(now.doc, transformOps(change.ops, since, "right")) };
   }
 
   private countTowardsCheckpoint(store: ChangeStore, docId: string, { seq, ops }: Change): void {
@@ -146,6 +157,7 @@ export class Documents {
 
   private async reviewInTurn(store: ChangeStore, docId: string, p: Principal, env: ReviewOpEnvelope, sender?: WebSocket): Promise<void> {
     if (!allows(p, "comment")) throw new ForbiddenError("your role cannot comment");
+    if (typeof env.op?.type !== "string" || !isPossibleOp(env.op)) throw new RefusedError(400, "malformed comment or suggestion");
     let op = storable(env.id ? env : { ...env, id: randomUUID() }); // events refer to the id
     // Somebody who was away for a day may have many of these, and each takes a while. Nobody
     // else waits for that, and only one of a document is worked on.
@@ -178,7 +190,12 @@ export class Documents {
     let at = env.dependsOnSeq;
     for (let more = true; more; ) {
       const changes = await store.getChanges(docId, at, at + STRETCH);
-      for (const m of mappersOf(changes.flatMap((c) => c.ops))) op = mapReviewOpAnchors(op, m) as typeof op;
+      withStored(
+        () => {
+          for (const m of mappersOf(changes.flatMap((c) => c.ops))) op = mapReviewOpAnchors(op, m) as typeof op;
+        },
+        () => mapReviewOpAnchors(op, ({ blockId, offset }) => ({ blockId, offset })),
+      );
       at += changes.length;
       more = changes.length === STRETCH;
     }

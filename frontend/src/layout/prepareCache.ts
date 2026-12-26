@@ -15,13 +15,13 @@ import {
   type RichInlineCursor,
   type RichInlineItem,
 } from "@chenglou/pretext/rich-inline";
-import { prepareWithSegments } from "@chenglou/pretext";
+import { clearCache, prepareWithSegments } from "@chenglou/pretext";
 import { clearAnalysisCaches, isCJK, setAnalysisLocale } from "@chenglou/pretext/analysis";
 import type { CharStyle, Paragraph, Run } from "@cw/shared";
 import { charStyleToFont, measureTextWidth } from "./metrics";
 import { firstFamilyToken, MATH_FONT_FAMILY } from "../fonts/clones";
 import { EAST_ASIAN_FAMILY, isEastAsianFamily } from "../fonts/naturalHeights";
-import { equationBox } from "./math/equationLayout";
+import { clearEquationBoxes, equationBox } from "./math/equationLayout";
 import { SMALL_CAPS_SCALE, widthScale } from "../paint/paintStyle";
 
 // ---------------------------------------------------------------------------
@@ -74,6 +74,14 @@ export function applyCjkLocale(locale: string | undefined): void {
   clearAnalysisCaches();
   lastLocale = locale;
   lastLocaleApplied = true;
+}
+
+/** Measure everything anew, for when a font has arrived: until then the browser used another
+ *  in its place, and pretext keeps the width of each word by the font's name. It can't forget
+ *  those of one font only. An engine's own caches are dropped with its reset(). */
+export function forgetWidths(): void {
+  clearCache();
+  clearEquationBoxes();
 }
 
 const hasCjk = (text: string): boolean => {

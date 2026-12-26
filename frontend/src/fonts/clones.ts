@@ -149,6 +149,18 @@ export function faceFamily(s: CharStyle): string {
   return kerns(s) && (customFontFor(clone) || (CLONE_FAMILIES as readonly string[]).includes(clone)) ? clone + KERNED : clone;
 }
 
+const WITH_SERIFS = ["TimesNewRoman", "Gelasio", "Caladea", MATH_FONT_FAMILY];
+
+/** The faces that draw what the given one lacks, in this order. The screen and the PDF have to agree on
+ *  them, or lines break differently. Fonts for scripts aren't among them: those are chosen by script. */
+export function standInsFor(face: string): string[] {
+  const kerned = face.endsWith(KERNED);
+  const family = kerned ? face.slice(0, -KERNED.length) : face;
+  return (WITH_SERIFS.includes(family) ? ["TimesNewRoman", "Gelasio", MATH_FONT_FAMILY, "Arimo", "Carlito"] : ["Arimo", MATH_FONT_FAMILY, "Carlito"])
+    .filter((f) => f !== family)
+    .map((f) => (kerned && f !== MATH_FONT_FAMILY ? f + KERNED : f));
+}
+
 /** Resolve one CSS-stack family token to the face family the editor/exporters
  *  render with. A registered custom font resolves to ITSELF (no clone, no
  *  substitution) and shadows a built-in of the same name; otherwise it maps to the
@@ -158,7 +170,7 @@ export function cloneFamilyFor(name: string): { clone: string; substituted: bool
   const custom = customFontFor(family);
   if (custom) return { clone: custom.family, substituted: false };
   const key = family.trim().toLowerCase().replace(/^["']|["']$/g, "");
-  const clone = CLONE_OF[key];
+  const clone = Object.hasOwn(CLONE_OF, key) && CLONE_OF[key];
   return clone ? { clone, substituted: false } : { clone: FALLBACK_CLONE, substituted: true };
 }
 
