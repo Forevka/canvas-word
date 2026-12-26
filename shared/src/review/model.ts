@@ -44,11 +44,13 @@ export interface StructuralChange {
   /** Block whose disappearance kills the record (created/merged/removed block,
    *  or the host table for table ops). */
   blockId: string;
-  /** For changes read from a file: their place in the order in which they build on each
-   *  other. Their dates don't tell. All of them came before any made here. */
+  /** Its place in the order in which changes build on each other. Those read from a file count
+   *  from 0, since their dates don't tell; they came before any made here, which go by time. */
   order?: number;
   /** For a merge: the anchor is where the paragraphs were joined, and travels with it. */
   seam?: boolean;
+  /** For a removed block: it was before or after the block that the anchor is in. */
+  was?: "before" | "after";
 }
 
 export interface Suggestion {

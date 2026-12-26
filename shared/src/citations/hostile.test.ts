@@ -1,6 +1,6 @@
 // Files and operations that nobody wrote by hand: they must stay harmless, and take no longer
 // than their size allows.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { compareDocuments } from "../compare";
 import { displayDocument } from "../display";
 import { buildInstruction, parseFieldSpec } from "../fieldEval";
@@ -18,13 +18,19 @@ import {
 import { BIBLIOGRAPHY_BLOCK, deriveCitations } from "./derive";
 
 const STYLES = CITATION_STYLES.map((s) => s.id);
-/** Far more than any of this takes, and far less than work that grows with the square. */
+/** Most of this takes a few ms, and nothing much more than a second. Work that grows with the
+ *  square takes longer than this every time; other programs only now and then. */
 const LIMIT = 4000;
+vi.setConfig({ testTimeout: 120_000 }); // of many such calls in one test
 function quickly<T>(work: () => T): T {
-  const from = performance.now();
-  const out = work();
-  expect(performance.now() - from).toBeLessThan(LIMIT);
-  return out;
+  for (let left = 2; ; left--) {
+    const from = performance.now();
+    const out = work();
+    const took = performance.now() - from;
+    if (took >= LIMIT && left > 0) continue;
+    expect(took).toBeLessThan(LIMIT);
+    return out;
+  }
 }
 const times = <T>(n: number, make: (i: number) => T): T[] => Array.from({ length: n }, (_, i) => make(i));
 

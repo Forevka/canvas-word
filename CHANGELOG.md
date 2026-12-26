@@ -159,6 +159,13 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
     look at it works as before: two servers can then take a reply to a thread that is just being deleted
 
 ### Fixed
+- **Sections, page setup and breaks can be suggested.** While suggesting, these were changed right away: rejecting an Enter at
+  the end of a landscape section lost the section with its header, also in PDF and print before anybody had decided, and a
+  rejected section break stayed. Now rejecting gives the document as it was. The Review pane calls them "Page layout".
+  What can't be suggested, such as the alignment of a paragraph, is still changed right away, and the editor says so.
+- Rejecting several suggestions that delete and divide the same paragraphs puts the text back where it was.
+- Ctrl+Enter in a new comment only sends it. It also replaced the commented text with a page break.
+- After accepting or rejecting a suggestion the caret is in the text, also when its paragraph is gone.
 - **Typed text could disappear for everybody**, without a word about it. It took two people who joined the same two
   paragraphs, each into the other, before they saw each other's change; what one of them typed next was dropped. Rare on a
   good connection, less so on a slow one. Update the editor and the server together: both work this out.

@@ -7,7 +7,7 @@
 //  3. turn the bookmarks into w:ins, w:del, w:rPrChange and comments.
 import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from "fflate";
 import {
-  applyOp, applyStylePatchToRuns, blockById, madeAt, rebaseReview, structuralRejectOps, textOfRuns, userDisplayName,
+  applyOp, applyStylePatchToRuns, blockById, isPageLayout, madeAt, rebaseReview, structuralRejectOps, textOfRuns, userDisplayName,
   type Block, type BookmarkRange, type CommentThread, type DocPosition, type Document, type Paragraph, type ReviewLayer, type Suggestion, type UserInfo,
 } from "@cw/shared";
 import { runExport as exportPlain, type CjkExportConfig } from "../../export/pipeline";
@@ -72,6 +72,7 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
   const structural = review.suggestions.filter((s) => s.kind === "structural" && s.structural).sort((a, b) => madeAt(b) - madeAt(a));
   const removes = (s: Suggestion): boolean => ["mergeParagraphs", "removeBlock", "removeTableRow"].includes(s.structural!.op.type);
   const undoneWith = new Set(structural.filter(removes).flatMap((s) => (s.groupId ? [s.groupId] : [])));
+  const divides = new Set(structural.flatMap((s) => (s.structural!.op.type === "splitParagraph" && s.groupId ? [s.groupId] : [])));
   for (const { id } of structural) {
     const s = review.suggestions.find((x) => x.id === id);
     if (!s) continue;
@@ -80,8 +81,8 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
       if (blockId === undefined) return unsupported();
       spots.push({ mark: { kind, author: s.author, at: s.createdAt }, blockId, ...(whole ? { whole } : {}) });
     };
-    // How a paragraph looked before it was joined with the next is undone with that.
-    if (removes(s) || (op.type === "setParaStyle" && s.groupId && undoneWith.has(s.groupId))) {
+    // How a paragraph and its section looked before it was joined with the next is undone with that.
+    if (removes(s) || ((op.type === "setParaStyle" || op.type === "setSectionProps") && s.groupId && undoneWith.has(s.groupId))) {
       try {
         for (const back of structuralRejectOps(doc, s)) {
           const next = applyOp(doc, back);
@@ -104,7 +105,8 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
       else unsupported();
     } else if (op.type === "insertTableRow") spot("rowIns", op.row.cells.flatMap((c) => c.blocks).map(firstParagraph).find((p) => p)?.id);
     else if (op.type === "removeTableRow" && inverse.type === "insertTableRow") spot("rowDel", inverse.row.cells.flatMap((c) => c.blocks).map(firstParagraph).find((p) => p)?.id);
-    else if (op.type !== "setParaStyle") unsupported();
+    // That the first half no longer ends the section follows from the division.
+    else if (op.type !== "setParaStyle" || (isPageLayout(s) && !(s.groupId && (undoneWith.has(s.groupId) || (divides.has(s.groupId) && Object.keys(op.patch).length === 0))))) unsupported();
   }
 
   const paragraphs = new Map([...lists(doc.blocks)].flat().flatMap((b) => (b.kind === "paragraph" ? [[b.id, b] as const] : [])));
