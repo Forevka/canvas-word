@@ -2,9 +2,10 @@
 // a tab open for days, and a server may be older than the editor. Both keep on applying the
 // operations of a document, and an older server stores what comes out.
 import { describe, expect, it } from "vitest";
-import type { BookmarkRange, Document, Paragraph } from "./model/document";
+import type { BookmarkRange, CharStyle, Document, FieldSpec, Paragraph, SectionBreakType, SectionPatch, SectionProps, TocEntryRef } from "./model/document";
+import { evaluateField } from "./fieldEval";
 import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "./model/defaults";
-import { applyOp, type Op } from "./model/ops";
+import { applyOp, type Op, type SectionGeometry } from "./model/ops";
 import { applyOps } from "./replay";
 import { MISSING_REFERENCE, resolveReferences } from "./references";
 import { textOfRuns } from "./model/text";
@@ -37,13 +38,56 @@ const LATER: Record<Exclude<Op["type"], keyof Version1>, number> = { setWordGoal
 type NewFields = { [T in keyof Version1]: Exclude<keyof Extract<Op, { type: T }>, "type" | Version1[T][number]> }[keyof Version1];
 const noNewFields: [NewFields] extends [never] ? true : NewFields = true;
 
+/** What a document can hold since version 1, by where it is, and what an older version makes
+ *  of it. It keeps what it doesn't know, so what counts is whether it carries on rightly. Each
+ *  has been looked at: add here only after doing the same (docs/PROTOCOL.md). */
+interface Released {
+  text: "fontFamily" | "fontFamilyComplexScript" | "fontFamilyEastAsia" | "lang" | "fontSizePx" | "bold" | "italic" | "underline" | "underlineStyle" | "underlineColor" | "strikethrough" | "color" | "hidden" | "letterSpacingPx" | "highlightColor" | "highlightCleared" | "verticalAlign" | "link" | "footnoteRef" | "endnoteRef" | "sdtPath" | "fieldId" | "charStyleId" | "equation" | "rtl" | "doubleStrikethrough" | "positionPx" | "kerningMinPx" | "widthScalePct" | "emphasisMark" | "outline" | "shadow" | "emboss" | "imprint" | "runBorder" | "fitTextPx" | "caps" | "smallCaps" | "snapToGrid" | "symbol";
+  tocEntry: "targetId" | "level";
+  document: "section" | "blocks" | "stylesheet" | "lists" | "tableStyles" | "footnotes" | "endnotes" | "sdts" | "bookmarks" | "tocInstruction" | "tocAnchorBlockId" | "fields" | "defaultTabStopPx" | "compatSettings" | "docId" | "parts" | "carried";
+  section: "carried" | "pageWidthPx" | "pageHeightPx" | "marginPx" | "columns" | "pageNumberStart" | "pageColorHex" | "pageBorders" | "headerDistancePx" | "footerDistancePx" | "lineNumbering" | "breakType" | "header" | "footer" | "headerFirst" | "headerEven" | "footerFirst" | "footerEven";
+  bookmark: "start" | "end";
+  breakType: "nextPage" | "evenPage" | "oddPage";
+  field: "PAGE" | "NUMPAGES" | "DATE" | "TIME" | "IF" | "REF" | "PAGEREF";
+  pages: "type" | "numFmt";
+  reference: "type" | "bookmark";
+}
+type Field<T extends FieldSpec["type"]> = keyof Extract<FieldSpec, { type: T }>;
+const HOLDS_MORE: {
+  text: Record<Exclude<keyof CharStyle, Released["text"]>, string>;
+  tocEntry: Record<Exclude<keyof TocEntryRef, Released["tocEntry"]>, string>;
+  document: Record<Exclude<keyof Document, Released["document"]>, string>;
+  section: Record<Exclude<keyof SectionProps | keyof SectionPatch | keyof SectionGeometry, Released["section"]>, string>;
+  bookmark: Record<Exclude<keyof BookmarkRange, Released["bookmark"]>, string>;
+  breakType: Record<Exclude<SectionBreakType, Released["breakType"]>, string>;
+  field: Record<Exclude<FieldSpec["type"], Released["field"]>, string>;
+  pages: Record<Exclude<Field<"PAGE"> | Field<"NUMPAGES">, Released["pages"]>, string>;
+  reference: Record<Exclude<Field<"REF"> | Field<"PAGEREF">, Released["reference"]>, string>;
+} = {
+  text: { noProof: "checks the spelling there" },
+  tocEntry: { tocId: "shows it with its page; updating the contents there takes the list away (undo brings it back)", number: "shows the stored text" },
+  document: { watermark: "not shown, and kept", tocs: "kept", wordGoal: "kept" },
+  // setSectionProps names it: an older server would leave it out, so the editor doesn't offer it there.
+  section: { pageNumberFormat: "shows 1, 2, 3; its page setup sends no format, which keeps it" },
+  bookmark: { whole: "lost once it moves the start: see below" },
+  breakType: { continuous: "starts a new page, and is kept" },
+  field: { SEQ: "shows the stored text", STYLEREF: "shows the stored text", NOTEREF: "shows the stored text", MERGEFIELD: "shows the stored text" },
+  pages: { ofSection: "shows the pages of the document" },
+  reference: { show: "shows the stored text" },
+};
+
+/** The page numbers in text that version 1 fills in. It shows any other as it is. */
+const PAGE_TOKENS = /^\{(page(:(roman|Roman|alpha|Alpha))?|pages)\}$/;
+
 /** Applies operations as version 1 does. */
 function released(doc: Document, ops: readonly Op[]): Document {
   let d = doc;
   for (const op of ops) {
     const known = (VERSION_1 as Record<string, readonly string[]>)[op.type];
     if (!known) continue; // applyOp has no case for it, and what doesn't apply is left out
-    const res = applyOp(d, Object.fromEntries(Object.entries(op).filter(([k]) => k === "type" || known.includes(k))) as Op);
+    const heard = Object.fromEntries(Object.entries(op).filter(([k]) => k === "type" || known.includes(k)));
+    if (op.type === "setSectionProps") heard.geometry = Object.fromEntries(Object.entries(op.geometry).filter(([k]) => !(k in HOLDS_MORE.section)));
+    const res = applyOp(d, heard as Op);
     d = res.doc;
     if (!d.bookmarks) continue;
     const moved = Object.entries(d.bookmarks).map(([name, r]): [string, BookmarkRange] => [name, { start: res.mapPosition(r.start), end: res.mapPosition(r.end) }]);
@@ -63,10 +107,30 @@ const document = (): Document => ({
 describe("a version that has been released", () => {
   it("knows every field of the operations it knows", () => {
     expect(noNewFields).toBe(true);
+    for (const [place, holds] of Object.entries(HOLDS_MORE)) for (const [name, why] of Object.entries(holds)) expect(why, `${place}.${name}`).not.toBe("");
     for (const version of Object.values(LATER)) {
       expect(version).toBeGreaterThan(MIN_PROTOCOL_VERSION);
       expect(version).toBeLessThanOrEqual(PROTOCOL_VERSION);
     }
+  });
+
+  it("can fill in every page number that is stored", () => {
+    const formats = [undefined, "arabic", "roman", "Roman", "alpha", "Alpha"] as const;
+    const specs: FieldSpec[] = [...formats.flatMap((numFmt) => (["PAGE", "NUMPAGES"] as const).map((type) => ({ type, ...(numFmt ? { numFmt } : {}) }))), { type: "NUMPAGES", ofSection: true }];
+    for (const spec of specs) {
+      const shown = evaluateField(spec, DEFAULT_CHAR_STYLE, { now: new Date(0) });
+      expect(shown.kind === "token" && shown.token, JSON.stringify(spec)).toMatch(PAGE_TOKENS);
+    }
+  });
+
+  it("keeps what a section holds since, whatever it changes there itself", () => {
+    const doc: Document = { ...document(), watermark: { kind: "text", text: "DRAFT", fontFamily: "Arial", color: "#c0c0c0" } };
+    doc.section = { ...doc.section, pageNumberFormat: "roman", breakType: "continuous" };
+    const { pageWidthPx, pageHeightPx, marginPx } = doc.section;
+    const none = { pageNumberStart: null, headerDistancePx: null, footerDistancePx: null, pageColorHex: null, pageBorders: null, lineNumbering: null };
+    const columns = { count: 2, gapPx: 20 };
+    const geometry: SectionGeometry = { ...none, pageWidthPx, pageHeightPx, marginPx, columns, breakType: "continuous" };
+    expect(released(doc, [{ type: "setSectionProps", geometry }])).toEqual({ ...doc, section: { ...doc.section, columns } });
   });
 
   it("leaves the operations it doesn't know, and all else as it is", () => {
