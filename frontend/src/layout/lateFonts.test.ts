@@ -71,7 +71,7 @@ it("of kerned text, whose faces have another name, the font itself is noted", ()
 });
 
 it("equations are typeset anew", () => {
-  const equation: MathEquation = { display: false, root: { type: "row", children: [{ type: "ident", text: "x" }] } };
+  const equation: MathEquation = { display: false, root: { type: "row", children: [{ type: "ident", text: "\u0436" }] } }; // Word's widths aren't kept of all letters
   const width = (): number => equationBox(equation, "StixTwoMath", 20).width;
   const before = width();
   widths["StixTwoMath"] = 20;

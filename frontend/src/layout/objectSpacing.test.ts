@@ -278,7 +278,7 @@ describe("a picture on a line of its own", () => {
 });
 
 describe("other objects", () => {
-  const equation = (more: Partial<EquationBlock> = {}): EquationBlock => ({ kind: "equation", id: id(), revision: 0, equation: { ...parseMathml("<math><mi>x</mi><mo>=</mo><mn>1</mn></math>"), display: true }, scale: 2 / 3, ...more });
+  const equation = (more: Partial<EquationBlock> = {}): EquationBlock => ({ kind: "equation", id: id(), revision: 0, equation: { ...parseMathml("<math><mi>x</mi><mo>=</mo><mn>1</mn></math>"), display: true }, scale: 8 / 11, ...more });
 
   it("an equation has a line as high as Word's, and its paragraph's spacing", () => {
     near(height(equation()), 14.08, 0.25);

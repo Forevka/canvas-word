@@ -3,7 +3,7 @@
 // operations of a document, and an older server stores what comes out.
 import { describe, expect, it } from "vitest";
 import type { BookmarkRange, CharStyle, CustomBlock, Document, EquationBlock, FieldDef, FieldSpec, ImageBlock, Paragraph, SectionBreakType, SectionPatch, SectionProps, ShapeBlock, TocEntryRef } from "./model/document";
-import type { MathMatrix } from "./model/math";
+import type { MathMatrix, MathNary } from "./model/math";
 import { evaluateField } from "./fieldEval";
 import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "./model/defaults";
 import { applyOp, type Op, type SectionGeometry } from "./model/ops";
@@ -60,6 +60,7 @@ interface Released {
   reference: "type" | "bookmark";
   definition: "id" | "instruction" | "name" | "kind" | "spec";
   matrix: "type" | "rows" | "colAlign";
+  sum: "type" | "op" | "sub" | "sup" | "body" | "hideOp";
 }
 type ObjectField = keyof ImageBlock | keyof ShapeBlock | keyof EquationBlock | keyof CustomBlock;
 type Field<T extends FieldSpec["type"]> = keyof Extract<FieldSpec, { type: T }>;
@@ -76,6 +77,7 @@ const HOLDS_MORE: {
   reference: Record<Exclude<Field<"REF"> | Field<"PAGEREF">, Released["reference"]>, string>;
   definition: Record<Exclude<keyof FieldDef, Released["definition"]>, string>;
   matrix: Record<Exclude<keyof MathMatrix, Released["matrix"]>, string>;
+  sum: Record<Exclude<keyof MathNary, Released["sum"]>, string>;
 } = {
   text: { noProof: "checks the spelling there" },
   tocEntry: { tocId: "shows it with its page; updating the contents there takes the list away (undo brings it back)", number: "shows the stored text" },
@@ -90,6 +92,7 @@ const HOLDS_MORE: {
   reference: { show: "shows the stored text" },
   definition: { data: "kept, and a .docx saved there lacks it", startsBefore: "a .docx saved there has the field around whole paragraphs, as before", endsAfter: "as startsBefore" },
   matrix: { equations: "shows the parts of the equations in columns, and a .docx saved there has a matrix of them" },
+  sum: { around: "shows the limits of a sum around it and those of an integral beside it, and a .docx saved there says nothing" },
 };
 
 /** The page numbers in text that version 1 fills in. It shows any other as it is. */

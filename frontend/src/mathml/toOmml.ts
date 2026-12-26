@@ -12,7 +12,7 @@ import { el, escapeText } from "../export/docx/xmlWrite";
  *  `m:oMathPara` wrapping it (Word's block-equation container). `look`: the `w:rPr` of its
  *  letters. Word needs it on each of them, and for the bars, signs and distances on what holds them. */
 export function mathmlToOmml(eq: MathEquation, look = ""): string {
-  const oMath = el("m:oMath", undefined, eq.root.children.map((n) => nodeXml(n, look)).join(""));
+  const oMath = el("m:oMath", undefined, nodesXml(eq.root.children, look));
   return eq.display ? el("m:oMathPara", undefined, oMath) : oMath;
 }
 
@@ -73,11 +73,11 @@ function runXml(look: string, content: string, sty: Sty, scr?: Scr, forceSty = f
 }
 
 /** Approximate an `mspace` width (ems) as a run of literal spaces — OMML has no
- *  `mspace`. ~0.25em per space; negative/zero widths emit nothing. */
+ *  `mspace`. 0.22em per space; negative/zero widths emit nothing. */
 function spaceRunXml(look: string, widthEm: number | undefined): string {
   const em = widthEm ?? 0.25;
   if (em <= 0) return "";
-  const n = Math.max(1, Math.round(em / 0.25));
+  const n = Math.max(1, Math.round(em / 0.22));
   return runXml(look, " ".repeat(n), "p");
 }
 
@@ -103,11 +103,25 @@ function firstChar(n: MathNode): string {
   }
 }
 
+/** Nodes beside each other. The sign U+2061 makes a function of the two around it: Word spaces those. */
+function nodesXml(nodes: MathNode[], look: string): string {
+  const wrap = wrapIn(look);
+  const out: string[] = [];
+  for (let i = 0; i < nodes.length; i++) {
+    const [n, sign, of] = [nodes[i]!, nodes[i + 1], nodes[i + 2]];
+    if (sign?.type === "op" && sign.text === "\u2061" && of) {
+      out.push(el("m:func", undefined, propsXml("m:funcPr", look) + wrap("m:fName", n) + wrap("m:e", of)));
+      i += 2;
+    } else if (!(n.type === "op" && n.text === "\u2061")) out.push(nodeXml(n, look));
+  }
+  return out.join("");
+}
+
 function nodeXml(n: MathNode, look: string): string {
   const wrap = wrapIn(look);
   switch (n.type) {
     case "row":
-      return n.children.map((c) => nodeXml(c, look)).join("");
+      return nodesXml(n.children, look);
     case "ident": {
       // A name of several letters stands upright, unless it says otherwise.
       const { sty, scr } = runPropsFor(n.variant ?? ([...n.text].length > 1 ? "normal" : undefined));
@@ -173,6 +187,7 @@ function nodeXml(n: MathNode, look: string): string {
         "m:naryPr",
         look,
         el("m:chr", { "m:val": n.op }) +
+          (n.around === undefined ? "" : el("m:limLoc", { "m:val": n.around ? "undOvr" : "subSup" })) +
           (n.sub ? "" : el("m:subHide", { "m:val": "1" })) +
           (n.sup ? "" : el("m:supHide", { "m:val": "1" })),
       );

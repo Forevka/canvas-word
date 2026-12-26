@@ -179,15 +179,20 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   version are now as large here as they were in Word all the time, but one that was resized keeps its size.
 - **Formulas typed in Word look here as there.** Word keeps what is typed in one go together, such as "2a+b", and its letters stood upright here,
   without space around the signs. A fraction in one line has its stroke, and normal text in a formula stays that when saved.
+- **Formulas take as much room as in Word**, so that lines and pages with them end where Word's do: letters, fractions, roots, sums, integrals,
+  brackets, braces, matrices and the space between them have Word's size and place. A formula with nothing beside it on its line is large and
+  in the middle, also when it is in the text of a paragraph. The numbers of equations written with `#` in Word stand at the margin. A new
+  equation is as large as the text at the caret. Functions such as sin, and limits of a sum or an integral that stand where they usually
+  don't, stay so in a `.docx`.
 - **A page number in a list of figures, or a date, keeps its look when Word updates it.** It took that of the default style. Lines with
   fields in text smaller than usual, as in tables of contents, were also higher in Word than here.
+- **A line between columns is as long as the longest column**, and there is none beside an empty one, as in Word. It went down to the end of
+  the page.
 - **An empty paragraph that ends a section stays on the page before it when that is full**, as in Word. It made an empty page.
 - **The space between two paragraphs is the larger of the space after the first and the space before the second**, as in
   Word. Up to now it was both together, so pages can hold more than before. In a `.docx` with "Don't use HTML paragraph
   auto spacing" it stays both, and the setting is kept (`sumParagraphSpacing`). Automatic space is 14 pt, and none between
   the items of a list or at the edges of a cell. Contextual spacing works in table cells, headers and footers too. A
-- **A line between columns is as long as the longest column**, and there is none beside an empty one, as in Word. It went down to the end of
-  the page.
   paragraph with "page break before" has no space above it in documents of Word 2013 and later.
 - The toolbar has a **References** tab (table of contents and notes, which were under Insert) and a **Review** tab.
 - The ribbon item `insert.pages.section-break-next-page` is now `insert.pages.section-break`, a menu.

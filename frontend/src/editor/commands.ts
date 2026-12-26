@@ -33,6 +33,7 @@ import {
 } from "@cw/shared";
 import type { DocFragment } from "../input/clipboard";
 import { deletePageGroupOps, pinPageBreakBeforeOps, reorderPageGroupsOps } from "../layout/pageGroups";
+import { EQUATION_DISPLAY_PX } from "../layout/math/equationLayout";
 import { struckIn, unstruck } from "../review/struck";
 import type { Command, EditorState, Transaction, TransactionOrigin } from "./state";
 import { columnsOf, holdsOnlyBreak, insertBreakOps, joinedBreakOps, removeBreakOps, secondHalf, sectionGeometryAt, setGeometryOps, setRangeGeometryOps, splitBreakOps, type ColumnPreset } from "./sectionOps";
@@ -2116,16 +2117,20 @@ export function addShapeText(blockId: string, paraId: string): Command {
   };
 }
 
-/** Insert a display equation as its own block at the caret. */
+/** Insert a display equation as its own block at the caret, as large as the text there. */
 export function insertEquation(equation: MathEquation): Command {
-  return (state) =>
-    insertBlockAtCaret(state, (): EquationBlock => ({
+  return (state) => {
+    const at = state.selection?.focus;
+    const size = at && fieldBaseStyle(state.doc, at.blockId, at.offset)?.fontSizePx;
+    return insertBlockAtCaret(state, (): EquationBlock => ({
       kind: "equation",
       id: freshBlockId(),
       revision: 0,
       equation,
       align: "center",
+      ...(size ? { scale: Math.min(EQUATION_SCALE_MAX, Math.max(EQUATION_SCALE_MIN, size / EQUATION_DISPLAY_PX)) } : {}),
     }));
+  };
 }
 
 /** Replace an existing display equation's MathML (the editor's Apply). */

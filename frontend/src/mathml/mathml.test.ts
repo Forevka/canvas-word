@@ -12,6 +12,8 @@ import { serializeMathml } from "./serialize";
 import { parseMathml } from "./parse";
 import { mathmlToOmml } from "./toOmml";
 import { ommlToMathml } from "./fromOmml";
+import { latexToMath } from "./latex";
+import { mathToLatex } from "./toLatex";
 
 /** Re-parse a serialized equation and re-serialize: the canonical form must be a
  *  fixed point (parse∘serialize∘parse == parse). */
@@ -388,5 +390,28 @@ describe("OMML -> AST -> OMML round-trip (import then re-export)", () => {
     const space = root.children.find((c) => c.type === "space") as { widthEm?: number } | undefined;
     expect(space).toBeTruthy();
     expect(space!.widthEm).toBeGreaterThan(0);
+  });
+});
+
+describe("functions and the limits of sums, as Word has them", () => {
+  const roundtrip = (omml: string): string => mathmlToOmml({ root: ommlToMathml(firstEl(`<m:oMath>${omml}</m:oMath>`)), display: false });
+  const run = (t: string, sty = ""): string => `<m:r>${sty && `<m:rPr><m:sty m:val="${sty}"/></m:rPr>`}<m:t>${t}</m:t></m:r>`;
+
+  it("a function stays one, and nobody sees the sign that says it", () => {
+    const func = `<m:func><m:fName>${run("sin", "p")}</m:fName><m:e>${run("x")}</m:e></m:func>`;
+    expect(roundtrip(func)).toContain(func);
+    const root = ommlToMathml(firstEl(`<m:oMath>${func}</m:oMath>`));
+    expect(mathToPlainText(root)).toBe("sinx");
+    expect(serializeMathml({ root, display: false })).toContain("<mo>\u2061</mo>");
+    expect(mathToLatex(root)).toBe("\\sin x");
+    // Written as LaTeX it is the same.
+    expect(mathmlToOmml({ root: latexToMath("\\sin x"), display: false })).toContain(func);
+    expect(mathmlToOmml({ root: latexToMath("\\sin(x)"), display: false })).not.toContain("m:func");
+  });
+
+  it("limits stay around an integral and beside a sum", () => {
+    const nary = (chr: string, at: string): string => `<m:nary><m:naryPr><m:chr m:val="${chr}"/><m:limLoc m:val="${at}"/></m:naryPr><m:sub>${run("a")}</m:sub><m:sup>${run("b")}</m:sup><m:e>${run("x")}</m:e></m:nary>`;
+    for (const [chr, at] of [["∫", "undOvr"], ["∑", "subSup"]] as const) expect(roundtrip(nary(chr, at))).toContain(nary(chr, at));
+    for (const [chr, at] of [["∫", "subSup"], ["∑", "undOvr"]] as const) expect(ommlToMathml(firstEl(`<m:oMath>${nary(chr, at)}</m:oMath>`)).children[0]).not.toHaveProperty("around");
   });
 });

@@ -120,8 +120,8 @@ function runNodes(r: TNode): MathNode[] {
 
 function tokenNode(t: string, sty: string | undefined, scr: string | undefined): MathNode {
   // A whitespace-only run is intentional spacing (we have no other mspace
-  // representation in OMML) — recover it as a `space` node, ~0.25em per space.
-  if (t.length > 0 && /^\s+$/.test(t)) return { type: "space", widthEm: t.length * 0.25 };
+  // representation in OMML) — recover it as a `space` node, 0.22em per space, as wide as Word has it.
+  if (t.length > 0 && /^\s+$/.test(t)) return { type: "space", widthEm: t.length * 0.22 };
   if (/^[0-9]+([.,][0-9]+)?$/.test(t)) {
     // Numbers are upright/plain by default; keep only a non-plain alphanumeric
     // style (blackboard/monospace/bold/…) so ordinary digits stay variant-free.
@@ -214,6 +214,8 @@ function nodeFrom(n: TNode): MathNode {
       const op = (naryPr ? mathVal(naryPr, "chr") : undefined) ?? "∫";
       const subHidden = naryPr ? mathOn(naryPr, "subHide") : false;
       const supHidden = naryPr ? mathOn(naryPr, "supHide") : false;
+      const place = naryPr && mathVal(naryPr, "limLoc");
+      const usual = /[∫-∳⨋-⨜]/.test(op) ? "subSup" : "undOvr";
       const subEl = childByLocal(n, "sub");
       const supEl = childByLocal(n, "sup");
       // An integral with no bounds has empty (or absent) m:sub/m:sup — omit them
@@ -226,6 +228,7 @@ function nodeFrom(n: TNode): MathNode {
         ...(sub ? { sub } : {}),
         ...(sup ? { sup } : {}),
         body: slot(n, "e"),
+        ...(place && place !== usual ? { around: place === "undOvr" } : {}),
       };
     }
     case "limLow": {
@@ -269,7 +272,7 @@ function nodeFrom(n: TNode): MathNode {
         : { type: "limit", base: slot(n, "e"), under: g };
     }
     case "func":
-      return { type: "row", children: [slot(n, "fName"), slot(n, "e")] };
+      return { type: "row", children: [slot(n, "fName"), { type: "op", text: "\u2061" }, slot(n, "e")] };
     case "phant":
       // Invisible-spacing wrapper — recover the phantom so its dimensions
       // survive re-export (inverse of toOmml's `m:phant`).
