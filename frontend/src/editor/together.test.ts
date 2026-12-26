@@ -1,7 +1,7 @@
 // Three people in one table, or moving pages, with the editor's own commands and undo, in every
 // order in which their edits can meet (as shared/src/transform.orders.test.ts, which has no undo).
 import {
-  applyOps, applyReviewOp, completeOp, emptyReview, gridColumnCount, mapReviewAnchors, rejectAllSuggestions, rejectSuggestion, restoreBookmarks, shownSuggestions, textOfRuns, transformBoth, transformOps, tryApplyEdit, wireOps,
+  applyOps, applyReviewOp, bakeReview, completeOp, emptyReview, gridColumnCount, mapReviewAnchors, rejectAllSuggestions, rejectSuggestion, restoreBookmarks, shownSuggestions, textOfRuns, transformBoth, transformOps, tryApplyEdit, wireOps,
   type Block, type Document, type Op, type Paragraph, type ReviewLayer, type ReviewOp, type TableBlock, type TableCell,
 } from "@cw/shared";
 import { describe, expect, it } from "vitest";
@@ -322,6 +322,39 @@ function movingSession(seed: number, suggesting: boolean): string[] {
   if (new Set(ids).size !== ids.length) bad.push("a block is there twice");
   return bad.map((b) => `seed ${seed}: ${b}`);
 }
+
+describe("a suggested move", () => {
+  /** As an editor of version 1 stored it. */
+  const old = (r: ReviewLayer): ReviewLayer => JSON.parse(JSON.stringify(r, (k, v: unknown) => (k === "moved" ? undefined : v))) as ReviewLayer;
+  const range = (first: string, last: string, before: string | null): Command => reorderPageGroupCmd(first, last, before);
+  const cases: [string, Command[], string][] = [
+    ["a paragraph to the front", [range("b0", "b0", "a0")], "b0"],
+    ["a paragraph to the end", [range("b0", "b0", null)], "b0"],
+    ["a table to the front", [range("t", "t", "a0")], "p11"],
+    ["a table to the end", [range("t", "t", null)], "p11"],
+    ["a section over another one", [range("a1", "c1", "a3")], "p11"],
+    ["a section up, and what it went over down", [range("a2", "c2", "a1"), range("a1", "c1", null)], "p11"],
+    ["the same table twice", [range("t", "t", "a0"), range("t", "t", null)], "p11"],
+  ];
+  for (const [name, commands, typedIn] of cases) {
+    it(`of ${name} is rejected with the text as it is now, whoever typed it`, () => {
+      for (const own of [true, false]) for (const stored of [false, true]) {
+        const { people: [x], settle } = meet(["x"], pages());
+        const before = textIn(x!.doc);
+        x!.suggesting = true;
+        for (const c of commands) expect(x!.does(c, "a0")).toBe(true);
+        x!.suggesting = own;
+        expect(x!.does(insertText("XX "), typedIn, 2)).toBe(true);
+        settle();
+        const review = stored ? old(x!.review) : x!.review;
+        const now = own ? before : before.replace(textOfRuns(paragraphs(pages().blocks).find((p) => p.id === typedIn)!.runs), (t) => `${t.slice(0, 2)}XX ${t.slice(2)}`);
+        const baked = bakeReview(x!.doc, review);
+        expect(baked.blocks.map((b) => b.id), `${own} ${stored}`).toEqual(pages().blocks.map((b) => b.id));
+        expect(textIn(baked), `${own} ${stored}`).toBe(now);
+      }
+    });
+  }
+});
 
 describe("three people who move pages", () => {
   const seeds = Array.from({ length: 200 }, (_, i) => i + 1);

@@ -28,6 +28,12 @@ it, so a version that doesn't know the field gets the same document. Without it,
 rows count as new, and the later of two replaces the earlier. When two people merge or divide
 cells at the same time, the later one's cells stay, with the text of both.
 
+Known limits: when two people merge the same cells and both undo it at once, a word can be there
+twice, or stay though it was undone. Pasting over a cell replaces what somebody types in it at that
+moment. Deleting a column beside a cell that is merged over several rows can take the wrong cell,
+and a row added inside a merged area gets too wide: that is how these operations were released.
+Column widths can depend on who was first when two people change columns at once.
+
 A block is moved with a `removeBlock` and an `insertBlock` that both say `moved`. What others do
 in the block meanwhile is worked into the one that is put in again, and comments and bookmarks
 stay on it. If two people move the same block, it goes where the later one puts it; if one of them

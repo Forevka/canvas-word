@@ -13,6 +13,7 @@ import { applyOp, applyStylePatchToRuns, containerOf, tableById, type Op } from 
 import { completeOp, wireOps } from "../shareOps";
 import type { Block, Document, Paragraph } from "../model/document";
 import { blockById, blockExists, blockIndexOf, containerListOf, locateParagraph, textOfRuns } from "../model/text";
+import { sameContent } from "../transform";
 import { columnTakenBack } from "../transformTables";
 import type { ReviewLayer, Suggestion } from "./model";
 import { applyReviewOp, type ReviewOp } from "./ops";
@@ -71,8 +72,8 @@ const paragraphIds = (blocks: readonly Block[]): string[] =>
  *  document as it was right after the change; since then something else may stand at that
  *  place. So what came is looked up by what it is, and if it is gone there is nothing to do.
  *  `was` is the document before the last step, if that belonged together with this.
- *  `onTheWay` keeps the moved blocks as they are now, from taking them out to putting them
- *  back where they were. */
+ *  `onTheWay` is there if it is part of a move: it keeps the blocks as they are now, from
+ *  taking them out to putting them back where they were. */
 export function structuralRejectOps(doc: Document, s: Suggestion, was = doc, onTheWay?: Map<string, Block>): Op[] {
   if (!s.structural) return [];
   const { op, inverse, seam } = s.structural;
@@ -98,13 +99,13 @@ export function structuralRejectOps(doc: Document, s: Suggestion, was = doc, onT
       const [had, ends] = [before.style.sectionBreak, came.style.sectionBreak];
       if (ends ? had !== ends : had && !blockById(was, before.id)?.style.sectionBreak) ops.push(...wireOps([{ type: "setParaStyle", blockId: before.id, patch: { sectionBreak: ends } }]));
     }
-  } else if (onTheWay && op.type === "insertBlock" && op.moved) {
-    const now = doc.blocks.find((b) => b.id === op.block.id);
-    if (now) onTheWay.set(now.id, now);
-    else ops = [];
-  } else if (onTheWay && op.type === "removeBlock" && op.moved && inverse.type === "insertBlock") {
+  } else if (onTheWay && op.type === "insertBlock") {
+    const index = doc.blocks.findIndex((b) => b.id === op.block.id);
+    if (index >= 0) onTheWay.set(op.block.id, doc.blocks[index]!);
+    ops = index >= 0 ? [{ type: "removeBlock", blockId: op.block.id, moved: true, index }] : [];
+  } else if (onTheWay && op.type === "removeBlock" && inverse.type === "insertBlock") {
     const block = onTheWay.get(op.blockId);
-    ops = block ? [{ ...inverse, block }] : [];
+    ops = block ? [{ ...inverse, block, moved: true }] : [];
   } else if (op.type === "removeBlock" && inverse.type === "insertBlock" && s.structural.was) {
     const next = containerOf(doc, blockExists(doc, s.structural.blockId) ? s.structural.blockId : s.anchor.start.blockId);
     if (next && next.where === (inverse.where ?? "body")) ops = [{ ...inverse, index: next.index + (s.structural.was === "after" ? 1 : 0) }];
@@ -132,12 +133,26 @@ export function structuralRejectOps(doc: Document, s: Suggestion, was = doc, onT
 
 const drop = (id: string): ReviewOp => ({ type: "removeSuggestion", id });
 
-/** What is accepted or rejected together with a suggestion: a change of sections or page setup
- *  is only whole with everything that was done to the structure in the same step. */
+/** The records that only move a block: one takes it out, another of the same step puts it in.
+ *  An older editor doesn't say so (`moved`), but then the block is the same in both. */
+function movesIn(suggestions: readonly Suggestion[]): Set<Suggestion> {
+  const moves = new Set<Suggestion>();
+  for (const came of suggestions) {
+    const op = came.structural?.op;
+    if (op?.type !== "insertBlock" || came.groupId === undefined) continue;
+    const went = suggestions.find((s) => s.groupId === came.groupId && s.structural?.op.type === "removeBlock" && s.structural.op.blockId === op.block.id);
+    const inverse = went?.structural?.inverse;
+    if (went && inverse?.type === "insertBlock" && (op.moved || sameContent(op.block, inverse.block))) moves.add(came).add(went);
+  }
+  return moves;
+}
+
+/** What is accepted or rejected together with a suggestion: a change of sections or page setup,
+ *  or a move, is only whole with everything that was done to the structure in the same step. */
 export function settledWith(review: ReviewLayer, s: Suggestion): Suggestion[] {
   if (s.kind !== "structural" || s.groupId === undefined) return [s];
   const group = review.suggestions.filter((x) => x.kind === "structural" && x.groupId === s.groupId);
-  return group.some(isPageLayout) ? group : [s];
+  return group.some(isPageLayout) || movesIn(group).size > 0 ? group : [s];
 }
 
 /** The suggestions to show somebody: one for what is settled together, and none about a block
@@ -177,7 +192,7 @@ export function rejectSuggestion(doc: Document, review: ReviewLayer, id: string)
   return { ops, reviewOps };
 }
 
-type SettleOne = (doc: Document, review: ReviewLayer, id: string, was: Document, onTheWay: Map<string, Block>) => Resolution | null;
+type SettleOne = (doc: Document, review: ReviewLayer, id: string, was: Document, onTheWay?: Map<string, Block>) => Resolution | null;
 
 function acceptOne(doc: Document, review: ReviewLayer, id: string): Resolution | null {
   const s = review.suggestions.find((x) => x.id === id);
@@ -187,7 +202,7 @@ function acceptOne(doc: Document, review: ReviewLayer, id: string): Resolution |
   return s.kind === "delete" ? { ops: deleteAnchorOp(doc, s), reviewOps: [drop(id)] } : { ops: [], reviewOps: [drop(id)] };
 }
 
-function rejectOne(doc: Document, review: ReviewLayer, id: string, was: Document, onTheWay: Map<string, Block>): Resolution | null {
+function rejectOne(doc: Document, review: ReviewLayer, id: string, was: Document, onTheWay?: Map<string, Block>): Resolution | null {
   const s = review.suggestions.find((x) => x.id === id);
   if (!s) return null;
   if (s.kind === "insert") return { ops: deleteAnchorOp(doc, s), reviewOps: [drop(id)] };
@@ -237,13 +252,15 @@ function settle(doc: Document, review: ReviewLayer, which: readonly Suggestion[]
   let runDoc = doc;
   let runReview = review;
   let last: { doc: Document; groupId?: string | undefined } = { doc };
+  const moves = movesIn(which);
   const onTheWay = new Map<string, Block>();
   const ops: Op[] = [];
   const reviewOps: ReviewOp[] = [];
-  for (const { id, groupId } of [...structural, ...text]) {
+  for (const s of [...structural, ...text]) {
+    const { id, groupId } = s;
     const was = groupId !== undefined && groupId === last.groupId ? last.doc : runDoc;
     last = { doc: runDoc, groupId };
-    const r = one(runDoc, runReview, id, was, onTheWay);
+    const r = one(runDoc, runReview, id, was, moves.has(s) ? onTheWay : undefined);
     if (!r) continue;
     for (const op of r.ops) {
       const res = applyOp(runDoc, op);

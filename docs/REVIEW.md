@@ -247,7 +247,13 @@ Per-op rewrite rules:
   removed block goes for good, as when deleting it.
 
 **Moved pages.** Moving a page is one suggestion in the pane, "Page layout" as well. Rejecting it
-moves the blocks back with the text they have by then.
+moves the blocks back with the text they have by then. Where an older editor made the suggestion,
+a move is known by the same block going and coming in one step.
+
+**Known limits when several people work on a table or page at once.** Text typed into a row or
+column at the moment somebody deletes it doesn't come back when that deletion is rejected. When
+somebody divides a paragraph on a page whose move was only suggested, rejecting the move leaves
+the second half at the new place.
 
 **Page layout.** Enter at the end of a section divides the paragraph and moves the break to
 the second half, so only all of it together makes sense: `settledWith` accepts and rejects
