@@ -399,6 +399,12 @@ export function deletedBlocks(doc: Document, review: ReviewLayer): Map<string, S
   return gone;
 }
 
+/** The table that a suggestion has taken a row out of. */
+export function rowTakenFrom({ structural }: Suggestion): string | undefined {
+  const op = structural?.op;
+  return op?.type === "removeTableRow" || (op?.type === "setTableStructure" && op.change?.row?.back === false) ? op.tableId : undefined;
+}
+
 /** The document with that in it again, each where rejecting it would put it back. For showing it. */
 export const withDeleted = (doc: Document, review: ReviewLayer, deletions: readonly Suggestion[]): Document =>
   settle(doc, { ...review, suggestions: [...deletions], threads: [] }, deletions, rejectOne).doc;

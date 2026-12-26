@@ -229,6 +229,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   the end of a landscape section lost the section with its header, also in PDF and print before anybody had decided, and a
   rejected section break stayed. Now rejecting gives the document as it was. The Review pane calls them "Page layout".
   What can't be suggested, such as the borders of a table, is still changed right away, and the editor says so.
+- **Deleted paragraphs, tables, pictures and table rows stay on the page, struck through**, until the deletion is accepted, as in Word.
+  They used to vanish at once, and only the Review pane had their text. Clicking one offers to accept or reject it.
+  They don't count as words, and Find, copying and the PDF leave them out. A deleted column is still a line in the margin.
 - **How paragraphs look can be suggested**: style, alignment, indents, spacing and lists. A rejected heading used to stay a
   heading, with only its text as before. In a .docx these are Word's own tracked changes, both ways.
 - **A suggestion that deletes a whole paragraph, table, row or column says so, with the deleted text.** The Review pane called it

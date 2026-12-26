@@ -29,6 +29,7 @@ import {
   inlineEquationAt,
   hitTestSelectableObject,
   linkAt,
+  placedHeight,
   struckAt,
   objectRect,
   listSelectableObjects,
@@ -1411,8 +1412,11 @@ export function createEditor(
   const goToStop = (stop: ReviewStop): void => {
     if (goTo(stop.start, stop.end, "center")) reviewStop = stop;
   };
+  /** The suggestion whose deleted text or row was clicked, and the selection that this made. */
+  let struckStop: { id: string; at: DocSelection } | null = null;
   /** Its id, while it is still what is selected. */
   const currentStop = (): string | null => {
+    if (struckStop && selection === struckStop.at && review.suggestions.some((s) => s.id === struckStop!.id)) return struckStop.id;
     const at = reviewStop && [...review.suggestions, ...review.threads].find((x) => x.id === reviewStop!.id)?.anchor;
     const same = (a: DocPosition, b: DocPosition): boolean => a.blockId === b.blockId && a.offset === b.offset;
     return at && selection && same(at.start, selection.anchor) && same(at.end, selection.focus) ? reviewStop!.id : null;
@@ -2979,8 +2983,11 @@ export function createEditor(
       const id = struckAt(tree, pageIndex, x, y);
       const s = review.suggestions.find((x) => x.id === id);
       if (!s) return false;
-      reviewStop = { id: s.id, ...s.anchor };
-      setSelection({ anchor: s.anchor.start, focus: s.anchor.end });
+      // What happened to a table is noted at the table, where the caret can't be.
+      const at = blockById(doc, s.anchor.start.blockId) ? s.anchor.start : hitTest(tree, pageIndex, x, y);
+      if (!at) return false;
+      struckStop = { id: s.id, at: { anchor: at, focus: at } };
+      setSelection(struckStop.at);
       return true;
     },
     selectObject,
@@ -5041,7 +5048,10 @@ export function createEditor(
     revealRect: ({ pageIndex, x, y, height }: Rect): void => paint.ensureVisible({ pageIndex, x, y, height }, "center"),
     revealReview: (id: string): void => {
       const anchor = (review.suggestions.find((s) => s.id === id) ?? review.threads.find((t) => t.id === id))?.anchor;
-      if (anchor && blockById(doc, anchor.start.blockId)) goToStop({ id, ...anchor });
+      if (anchor && blockById(doc, anchor.start.blockId)) return goToStop({ id, ...anchor });
+      for (const page of tree.pages) for (const b of page.struck ?? []) {
+        if (b.struck!.id === id) return paint.ensureVisible({ pageIndex: page.index, x: b.x, y: b.y, height: placedHeight(b) }, "center");
+      }
     },
     goToReview,
     settleSuggestion,

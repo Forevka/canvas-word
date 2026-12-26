@@ -6,9 +6,9 @@ import {
   acceptSuggestion, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, rejectSuggestion, textOfRuns,
   type Block, type Document, type Paragraph, type ParaStyle, type TableBlock,
 } from "@cw/shared";
-import { deleteBackward, insertText } from "../editor/commands";
+import { deleteBackward, deleteTableRowCmd, insertText } from "../editor/commands";
 import { createLayoutEngine } from "../layout/engine";
-import { caretRect, hitTest, positionOnAdjacentLine, selectionRects, struckAt } from "../layout/geometry";
+import { caretRect, hitTest, hitTestCell, hitTestRowBoundary, positionOnAdjacentLine, selectionRects, struckAt } from "../layout/geometry";
 import type { LayoutTree, PlacedBlock } from "../layout/layoutTree";
 import { pageOfBlockMap } from "../recalc/recalcToc";
 import { decorate } from "./decorate";
@@ -109,7 +109,7 @@ describe("what suggestions have deleted", () => {
 
   it("isn't counted in lists", () => {
     const list = (id: string): Paragraph => p(id, id, { list: { listId: "l", level: 0 } });
-    const s = new Shown(docOf(["a", "b", "c", "d"].map(list), { lists: { l: { id: "l", levels: [{ format: "decimal", text: "%1.", start: 1, indentPx: 24, hangingPx: 24 }] } } as never })).cut(["b", 0], ["c", 0]);
+    const s = new Shown(docOf(["a", "b", "c", "d"].map(list), { lists: { l: { id: "l", levels: [{ format: "decimal", text: "%1.", start: 1, indentLeftPx: 24, hangingPx: 24 }] } } as never })).cut(["b", 0], ["c", 0]);
     const live = s.tree.pages[0]!.blocks.filter((b) => b.marker).map((b) => b.marker!.text);
     const without = s.engine.layout(s.doc).pages[0]!.blocks.map((b) => b.marker?.text);
     expect(live.at(-1)).toBe(without.at(-1));
@@ -154,6 +154,72 @@ describe("what suggestions have deleted", () => {
     expect(struckAt(tree, 0, page!.blocks[0]!.x + 5, page!.blocks[0]!.y + 5)).toBeNull();
     const { changeBars } = decorate(s.review, tree);
     for (const b of page!.struck!) expect(changeBars.some((r) => r.y <= b.y + 1 && r.y + r.height > b.y)).toBe(true);
+  });
+
+  describe("rows", () => {
+    const grid = (id: string, rows: [string, (number | undefined)?, number?][][]): TableBlock =>
+      ({ kind: "table", id, revision: 0, colFractions: [0.4, 0.3, 0.3], rows: rows.map((r) => ({ cells: r.map(([name, rowSpan, colSpan]) => ({ id: `c-${name}`, blocks: [p(name, name)], ...(rowSpan ? { rowSpan } : {}), ...(colSpan ? { colSpan } : {}) })) })) }) as unknown as TableBlock;
+    const three = (): Document => docOf([p("a", "over"), grid("t", [[["a1"], ["b1"], ["c1"]], [["a2"], ["b2"], ["c2"]], [["a3"], ["b3"], ["c3"]]]), p("b", "under")]);
+    /** Every cell by its number, on the pages of the document itself or on those shown. */
+    const numbers = (tree: LayoutTree): string[] => tree.pages.flatMap((page) => page.blocks.flatMap((b) => (b.table?.rows ?? []).flatMap((r) => r.cells.filter((c) => c.blocks.length > 0).map((c) => `${c.originRow},${c.originCol} ${c.blocks.map(linesOf).join("/")}`)))).sort();
+    /** The names of the cells from top to bottom, with "-" for one that is deleted. */
+    const cells = (tree: LayoutTree): string[] => {
+      const of = (list: readonly PlacedBlock[] | undefined, mark: string): { y: number; x: number; name: string }[] =>
+        (list ?? []).flatMap((b) => (b.table?.rows ?? []).flatMap((r) => r.cells.flatMap((c) => c.blocks.map((x) => ({ y: c.y, x: c.x, name: mark + linesOf(x) })))));
+      return tree.pages.flatMap((page) => [...of(page.blocks, ""), ...of(page.struck, "-")].sort((a, b) => a.y - b.y || a.x - b.x).map((c) => c.name));
+    };
+
+    it("are shown where they were, and the others keep their numbers", () => {
+      const s = new Shown(three());
+      s.select(["b2", 0]).run(deleteTableRowCmd());
+      const { tree } = s;
+      expect(cells(tree)).toEqual(["a1", "b1", "c1", "-a2", "-b2", "-c2", "a3", "b3", "c3"]);
+      expect(numbers(tree)).toEqual(numbers(s.engine.layout(s.doc)));
+      const [page] = tree.pages;
+      const [row] = page!.struck!;
+      expect(struckAt(tree, 0, row!.x + 5, row!.y + 5)).toBe(s.review.suggestions[0]!.id);
+      expect(hitTestCell(tree, 0, row!.x + 5, row!.y + 5)).toBeNull();
+      const last = page!.blocks[1]!.table!.rows.at(-1)!;
+      expect(hitTestCell(tree, 0, row!.x + 5, last.y + 5)).toEqual({ tableId: "t", row: 1, col: 0 });
+      expect(hitTestRowBoundary(tree, 0, row!.x + 5, last.y + last.height)!.rowIndex).toBe(1);
+      expect(decorate(s.review, tree).changeBars).toHaveLength(1);
+    });
+
+    it("go when that is accepted, and what is typed in the others is there", () => {
+      const s = new Shown(three());
+      s.select(["b1", 0]).run(deleteTableRowCmd());
+      s.select(["b3", 2]).run(insertText("!"));
+      expect(cells(s.tree)).toEqual(["-a1", "-b1", "-c1", "a2", "b2", "c2", "a3", "b3!", "c3"]);
+      s.settle(s.review.suggestions.find((x) => x.structural)!.id, acceptSuggestion);
+      expect(cells(s.tree)).toEqual(["a2", "b2", "c2", "a3", "b3!", "c3"]);
+      expect(s.tree.pages[0]!.struck).toBeUndefined();
+    });
+
+    it("are shown with cells over several rows, over pages, in any order", () => {
+      let seed = 11;
+      const random = (n: number): number => (seed = (seed * 48271) % 2147483647) % n;
+      let shown = 0;
+      for (let round = 0; round < 150; round++) {
+        const tall = random(3);
+        const rows: [string, (number | undefined)?, number?][][] = [];
+        for (let r = 0; r < 14; r++) {
+          const start = r % 4 === 1;
+          const inside = r % 4 === 2 || (r % 4 === 3 && tall === 2);
+          rows.push([...(inside ? [] : [[`a${r}`, start ? (tall === 2 ? 3 : 2) : undefined] as [string, number | undefined]]), ...(r % 5 === 3 ? [[`w${r}`, undefined, 2] as [string, undefined, number]] : [[`b${r}`] as [string], [`c${r}`] as [string]])]);
+        }
+        const s = new Shown(docOf([p("a", "over"), grid("t", rows), p("b", "under")]));
+        const before = cells(s.engine.layout(s.doc));
+        for (let step = 0; step < 4; step++) {
+          const live = (s.doc.blocks[1] as TableBlock).rows.flatMap((r) => r.cells.flatMap((c) => c.blocks)).filter((b) => !b.id.startsWith("a"));
+          s.select([live[random(live.length)]!.id, 0]).run(deleteTableRowCmd());
+          const { tree } = s;
+          expect(numbers(tree), `round ${round}, step ${step}`).toEqual(numbers(s.engine.layout(s.doc)));
+          expect(cells(tree).map((x) => x.replace("-", "")), `round ${round}, step ${step}`).toEqual(before);
+          shown += tree.pages.flatMap((page) => page.struck ?? []).length;
+        }
+      }
+      expect(shown).toBeGreaterThan(1000);
+    });
   });
 
   it("reads as it did before, whatever was deleted", () => {

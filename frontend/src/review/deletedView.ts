@@ -1,10 +1,10 @@
-// What suggestions have deleted, where it was: paragraphs, tables and pictures, and paragraphs
-// divided that were joined. It is laid out with the rest and then kept apart (`Page.struck`), so
+// What suggestions have deleted, where it was: paragraphs, tables, pictures and rows, and
+// paragraphs divided that were joined. It is laid out with the rest and then kept apart (`Page.struck`), so
 // that it is painted and nothing else: whatever reads the document or its pages doesn't find it.
 
-import { collectBlockIds, colorForId, deletedBlocks, revisionWith, sliceRuns, textOfRuns, toShownOffset, withDeleted, type Block, type CharStyle, type Document, type Paragraph, type ParaStyle, type ReviewLayer, type Run, type Suggestion } from "@cw/shared";
+import { collectBlockIds, colorForId, deletedBlocks, revisionWith, rowTakenFrom, sliceRuns, textOfRuns, toShownOffset, withDeleted, type Block, type CharStyle, type Document, type Paragraph, type ParaStyle, type ReviewLayer, type Run, type Suggestion, type TableBlock, type TableCell, type TableRow } from "@cw/shared";
 import type { Arrange } from "../layout/engine";
-import type { InlineFragment, LayoutTree, LineBox, PlacedBlock, Struck } from "../layout/layoutTree";
+import type { InlineFragment, LayoutTree, LineBox, PlacedBlock, PlacedTableCell, PlacedTableRow, Struck } from "../layout/layoutTree";
 
 /** Something to show after a block: one that is deleted, or the second of two joined paragraphs. */
 type Item = { s: Suggestion; block: Block } | { s: Suggestion; style: ParaStyle };
@@ -14,6 +14,14 @@ interface Plan {
   after: Map<string, Item[]>;
   /** The tables with such paragraphs. */
   tables: Set<string>;
+  /** Tables with the rows that are deleted. */
+  rows: Map<string, ShownRow[]>;
+}
+
+/** A row that is deleted, or one of the table, whose cells can start higher up among the deleted. */
+interface ShownRow {
+  s?: Suggestion;
+  row: TableRow;
 }
 
 /** Like it was, but without what has a meaning elsewhere: a note would be on the page, and a
@@ -33,11 +41,34 @@ function onlyToSee(block: Block, prefix: string): Block {
   return { ...block, id };
 }
 
-/** What to show after the blocks of a stretch of the document. */
-type Shown = { at: string; item: Item; table?: string }[];
+/** What to show in a stretch of the document. */
+interface Shown {
+  after: { at: string; item: Item; table?: string }[];
+  rows: [string, ShownRow[]][];
+}
 
-function shownIn(before: readonly Block[], from: ReadonlyMap<string, Suggestion>): Shown {
-  const shown: Shown = [];
+const cellsOf = (rows: readonly TableRow[]): TableCell[] => rows.flatMap((r) => r.cells);
+
+/** The rows of a table with those that are deleted, or none if one can't tell them apart. */
+function rowsWith(before: TableBlock, now: TableBlock, which: readonly Suggestion[]): ShownRow[] {
+  const here = new Set(cellsOf(now.rows).map((c) => c.id));
+  const were = new Set(cellsOf(before.rows).map((c) => c.id));
+  if (here.has(undefined as never) || here.size !== cellsOf(now.rows).length || [...here].some((id) => !were.has(id))) return [];
+  const by = (id: string): Suggestion => which.find(({ structural: x }) =>
+    x!.inverse.type === "insertTableRow" ? x!.inverse.row.cells.some((c) => c.id === id)
+      : x!.inverse.type === "setTableStructure" && x!.op.type === "setTableStructure" && cellsOf(x!.inverse.rows).some((c) => c.id === id) && !cellsOf(x!.op.rows).some((c) => c.id === id)) ?? which[0]!;
+  const rows = before.rows.map((row): ShownRow => {
+    const gone = row.cells.find((c) => !here.has(c.id));
+    if (!gone) return { row };
+    const s = by(gone.id);
+    const cells = row.cells.map((c) => (here.has(c.id) ? c : { ...c, blocks: c.blocks.map((b) => onlyToSee(b, `~${s.id}~`)) }));
+    return { s, row: { ...row, cells } };
+  });
+  return rows.filter((r) => !r.s).length === now.rows.length ? rows : [];
+}
+
+function shownIn(before: readonly Block[], from: ReadonlyMap<string, Suggestion>, now: readonly Block[], which: readonly Suggestion[]): Shown {
+  const shown: Shown = { after: [], rows: [] };
   const visit = (blocks: readonly Block[], table?: string): void => {
     let at = "";
     /** The paragraphs that are in the last one of the document. */
@@ -47,13 +78,18 @@ function shownIn(before: readonly Block[], from: ReadonlyMap<string, Suggestion>
       if (!s) {
         at = b.id;
         live = new Set([at]);
-        if (b.kind === "table") for (const row of b.rows) for (const c of row.cells) visit(c.blocks, b.id);
+        if (b.kind !== "table") continue;
+        for (const c of cellsOf(b.rows)) visit(c.blocks, b.id);
+        const taken = which.filter((x) => rowTakenFrom(x) === b.id);
+        const own = taken.length > 0 && now.find((x) => x.id === b.id);
+        const rows = own && own.kind === "table" ? rowsWith(b, own, taken) : [];
+        if (rows.some((r) => r.s)) shown.rows.push([b.id, rows]);
         continue;
       }
       const { op } = s.structural!;
       const joined = op.type === "mergeParagraphs" && b.kind === "paragraph" && live.has(op.firstBlockId);
       if (joined) live.add(b.id);
-      shown.push({ at, item: joined ? { s, style: b.style } : { s, block: onlyToSee(b, `~${s.id}~`) }, ...(table !== undefined ? { table } : {}) });
+      shown.after.push({ at, item: joined ? { s, style: b.style } : { s, block: onlyToSee(b, `~${s.id}~`) }, ...(table !== undefined ? { table } : {}) });
     }
   };
   visit(before);
@@ -62,8 +98,8 @@ function shownIn(before: readonly Block[], from: ReadonlyMap<string, Suggestion>
 
 /** The deletions that depend on one another, each group with the part of the document around it:
  *  what is at another place has nothing to do with them. */
-function groupsOf(doc: Document, from: ReadonlyMap<string, Suggestion>): { which: Suggestion[]; blocks: Block[] }[] {
-  const which = [...new Set(from.values())];
+function groupsOf(doc: Document, all: readonly Suggestion[]): { which: Suggestion[]; blocks: Block[] }[] {
+  const which = [...new Set(all)];
   // Written by an older editor: its place is a number.
   if (which.some(({ structural: x }) => x!.op.type === "removeBlock" && !x!.was)) return [{ which, blocks: doc.blocks }];
   const indexOf = new Map<string, number>();
@@ -81,11 +117,17 @@ function groupsOf(doc: Document, from: ReadonlyMap<string, Suggestion>): { which
     if (op.type === "mergeParagraphs") ids.add(op.firstBlockId);
     if (inverse.type === "splitParagraph") ids.add(inverse.newBlockId).add(inverse.at.blockId);
     if (inverse.type === "insertBlock") collectBlockIds([inverse.block], ids);
+    const table = rowTakenFrom(s);
+    if (table !== undefined) {
+      ids.add(table);
+      const cells = inverse.type === "insertTableRow" ? inverse.row.cells : inverse.type === "setTableStructure" ? cellsOf(inverse.rows) : [];
+      for (const c of cells) collectBlockIds(c.blocks, ids);
+    }
     const names = [...ids];
     const places = names.flatMap((id) => indexOf.get(id) ?? []);
     const at = indexOf.get(blockId);
     // Two at the same gap between blocks, from both sides.
-    if (at !== undefined) names.push(`gap ${at + (op.type === "removeBlock" && was !== "after" && offset === 0 ? 0 : 1)}`);
+    if (at !== undefined && table === undefined) names.push(`gap ${at + (op.type === "removeBlock" && was !== "after" && offset === 0 ? 0 : 1)}`);
     for (const name of names) {
       const other = first.get(name);
       if (other === undefined) first.set(name, i);
@@ -112,6 +154,24 @@ interface Part {
 
 const withRuns = (p: Paragraph, runs: Run[]): Run[] => (runs.length > 0 ? runs : [{ text: "", style: p.runs[0]!.style }]);
 
+const shapeOf = (rows: readonly TableRow[]): string => rows.map((r) => r.cells.map((c) => `${c.id}:${c.colSpan ?? 1}:${c.rowSpan ?? 1}`).join()).join("/");
+
+/** The table as it is now, with its deleted rows. */
+function withRows(table: TableBlock, shown: readonly ShownRow[]): TableBlock {
+  const now = new Map(cellsOf(table.rows).map((c) => [c.id, c]));
+  let at = 0;
+  const rows = shown.map(({ s, row }): TableRow => {
+    const cells = row.cells.map((c): TableCell => {
+      const own = now.get(c.id);
+      if (!own) return c;
+      const { rowSpan: _, ...rest } = own;
+      return { ...rest, ...(c.rowSpan !== undefined ? { rowSpan: c.rowSpan } : {}) };
+    });
+    return s ? { ...row, cells } : { ...table.rows[at++]!, cells };
+  });
+  return { ...table, rows, revision: revisionWith(table.revision, shapeOf(rows) + shown.map((r) => r.s?.id ?? "").join()) };
+}
+
 export interface DeletedView {
   /** For the layout, or undefined if nothing is deleted. */
   of(doc: Document, review: ReviewLayer): Arrange | undefined;
@@ -124,36 +184,45 @@ export function createDeletedView(): DeletedView {
   let made: { ids: string[]; key: unknown[]; plan: Plan; groups: Map<string, { key: unknown[]; shown: Shown }> } | undefined;
 
   const same = (a: readonly unknown[], b: readonly unknown[]): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
-  const keyOf = (suggestions: readonly Suggestion[]): unknown[] => suggestions.flatMap((s): unknown[] => {
-    const { op, inverse } = s.structural ?? {};
-    return op?.type === "removeBlock" || op?.type === "mergeParagraphs" ? [s.id, op, inverse, s.anchor.start.blockId] : [];
-  });
+  const keyOf = (suggestions: readonly Suggestion[], blocks: readonly Block[]): unknown[] => {
+    const tables = new Set<string>();
+    const key = suggestions.flatMap((s): unknown[] => {
+      const { op, inverse } = s.structural ?? {};
+      const table = rowTakenFrom(s);
+      if (table !== undefined) tables.add(table);
+      return table !== undefined || op?.type === "removeBlock" || op?.type === "mergeParagraphs" ? [s.id, op, inverse, s.anchor.start.blockId] : [];
+    });
+    if (tables.size > 0) for (const b of blocks) if (b.kind === "table" && tables.has(b.id)) key.push(shapeOf(b.rows));
+    return key;
+  };
 
   /** Typing doesn't change what is shown where, so it is worked out only when blocks or
    *  suggestions come or go, and then only for what is near them. */
   const planOf = (doc: Document, review: ReviewLayer): Plan | undefined => {
-    const key = keyOf(review.suggestions);
+    const key = keyOf(review.suggestions, doc.blocks);
     if (key.length === 0) return (made = undefined);
     if (!made || made.ids.length !== doc.blocks.length || !same(key, made.key) || doc.blocks.some((b, i) => b.id !== made!.ids[i])) {
       const from = deletedBlocks(doc, review);
-      const plan: Plan = { after: new Map(), tables: new Set() };
+      const all = [...from.values(), ...review.suggestions.filter((s) => rowTakenFrom(s) !== undefined)];
+      const plan: Plan = { after: new Map(), tables: new Set(), rows: new Map() };
       const groups = new Map<string, { key: unknown[]; shown: Shown }>();
-      for (const { which, blocks } of from.size > 0 ? groupsOf(doc, from) : []) {
-        const own = [...keyOf(which), ...blocks.map((b) => b.id)];
+      for (const { which, blocks } of all.length > 0 ? groupsOf(doc, all) : []) {
+        const own = [...keyOf(which, blocks), ...blocks.map((b) => b.id)];
         const name = which[0]!.id;
         const kept = made?.groups.get(name);
-        const group = kept && same(kept.key, own) ? kept : { key: own, shown: shownIn(withDeleted({ ...doc, blocks }, review, which).blocks, from) };
+        const group = kept && same(kept.key, own) ? kept : { key: own, shown: shownIn(withDeleted({ ...doc, blocks }, review, which).blocks, from, blocks, which) };
         groups.set(name, group);
-        for (const { at, item, table } of group.shown) {
+        for (const { at, item, table } of group.shown.after) {
           const items = plan.after.get(at);
           if (items) items.push(item);
           else plan.after.set(at, [item]);
           if (table !== undefined) plan.tables.add(table);
         }
+        for (const [id, rows] of group.shown.rows) plan.rows.set(id, rows);
       }
       made = { ids: doc.blocks.map((b) => b.id), key, plan, groups };
     }
-    return made.plan.after.size > 0 ? made.plan : undefined;
+    return made.plan.after.size + made.plan.rows.size > 0 ? made.plan : undefined;
   };
 
   return {
@@ -205,17 +274,19 @@ export function createDeletedView(): DeletedView {
             const id = entries.get(b.id) ?? b.id;
             const next = blocks[i + 1];
             const items = next && (entries.get(next.id) ?? next.id) === id ? undefined : plan.after.get(id);
+            const more = b.kind === "table" && plan.rows.get(b.id);
+            if (more && b.kind === "table") b = withRows(b, more);
             if (b.kind === "table" && plan.tables.has(b.id)) {
               const rows = b.rows.map((row) => ({ ...row, cells: row.cells.map((c) => ({ ...c, blocks: arranged(c.blocks) })) }));
-              const more = rows.flatMap((r) => r.cells.flatMap((c) => c.blocks.filter((x) => x.id.startsWith("~")).map((x) => `${x.id}@${parts.get(x.id)?.from ?? ""}`)));
-              b = { ...b, rows, revision: revisionWith(b.revision, more.join()) };
+              const cut = rows.flatMap((r) => r.cells.flatMap((c) => c.blocks.filter((x) => parts.has(x.id)).map((x) => `${x.id}@${parts.get(x.id)!.from}`)));
+              b = { ...b, rows, revision: revisionWith(b.revision, cut.join()) };
             }
             if (items) add(items, b.kind === "paragraph" ? divided(b, items) : [b]);
             else out.push(b);
           });
           return out;
         };
-        return { doc: { ...doc, blocks: arranged(doc.blocks) }, uncounted: (id) => id.startsWith("~"), place: (tree) => place(tree, deleted, parts) };
+        return { doc: { ...doc, blocks: arranged(doc.blocks) }, uncounted: (id) => id.startsWith("~"), place: (tree) => place(tree, deleted, parts, new Map([...plan.rows].map(([id, rows]) => [id, rows.map((r) => r.s && struckBy(r.s))]))) };
       };
     },
   };
@@ -234,12 +305,40 @@ function lineFrom(l: LineBox, from: number): LineBox {
   return { ...l, fragments: kept.fragments, ...(l.emptyOffset !== undefined ? { emptyOffset: l.emptyOffset + from } : {}) };
 }
 
+/** Takes the deleted rows out of a table on a page, each to be painted on its own. The others get
+ *  the numbers back that they have in the document. `by` says of each row who deleted it. */
+function rowsApart(b: PlacedBlock, by: readonly (Struck | undefined)[], parts: ReadonlyMap<string, Part>): PlacedBlock[] {
+  const table = b.table!;
+  const number = (row: number): number => by.slice(0, row).filter((s) => !s).length;
+  const [struck, stay]: [PlacedBlock[], PlacedTableRow[]] = [[], []];
+  let above: PlacedTableCell[] = [];
+  for (const row of table.rows) {
+    // A cell that goes on below the deleted row is still there.
+    const isGone = (c: PlacedTableCell): boolean => by[c.originRow] !== undefined && (c.blocks.length === 0 || (c.blocks[0]!.blockId.startsWith("~") && !parts.has(c.blocks[0]!.blockId)));
+    const gone = row.cells.filter(isGone);
+    const own = row.cells.filter((c) => !isGone(c)).map((c) => ({ ...c, originRow: number(c.originRow) }));
+    if (gone.length === 0) {
+      stay.push({ ...row, cells: [...above, ...own].sort((x, y) => x.originCol - y.originCol) });
+      above = [];
+      continue;
+    }
+    above.push(...own);
+    struck.push({ ...b, blockId: gone[0]!.blocks[0]?.blockId ?? "~", table: { ...table, y: row.y, height: row.height, rows: [{ ...row, cells: gone }] }, y: row.y, struck: by[gone[0]!.originRow]! });
+  }
+  const last = stay.at(-1);
+  if (above.length > 0 && last) stay[stay.length - 1] = { ...last, cells: [...last.cells, ...above] };
+  else if (above.length > 0) stay.push({ y: table.y, height: table.height, cells: above });
+  b.firstLineIndex = number(b.firstLineIndex);
+  b.table = { ...table, rows: stay };
+  return struck;
+}
+
 /** Takes what is deleted out of the pages, and gives the parts of a paragraph its name and places. */
-function place(tree: LayoutTree, deleted: ReadonlyMap<string, Struck>, parts: ReadonlyMap<string, Part>): void {
+function place(tree: LayoutTree, deleted: ReadonlyMap<string, Struck>, parts: ReadonlyMap<string, Part>, rows: ReadonlyMap<string, readonly (Struck | undefined)[]>): void {
   const divided = new Set([...parts.values()].map((x) => x.id));
   const last = new Map<string, { chunk: PlacedBlock; lines: number; part: string }>();
   const visit = (blocks: PlacedBlock[]): PlacedBlock[] => blocks.filter((b) => {
-    if (deleted.has(b.blockId)) return false;
+    if (deleted.has(b.blockId) || b.table?.rows.length === 0) return false;
     const part = parts.get(b.blockId);
     if (part || divided.has(b.blockId)) {
       const name = b.blockId;
@@ -258,7 +357,7 @@ function place(tree: LayoutTree, deleted: ReadonlyMap<string, Struck>, parts: Re
     return true;
   });
   for (const page of tree.pages) {
-    const struck = page.blocks.flatMap((b) => (deleted.has(b.blockId) ? [{ ...b, struck: deleted.get(b.blockId)! }] : []));
+    const struck = page.blocks.flatMap((b) => (deleted.has(b.blockId) ? [{ ...b, struck: deleted.get(b.blockId)! }] : rows.has(b.blockId) ? rowsApart(b, rows.get(b.blockId)!, parts) : []));
     page.blocks = visit(page.blocks);
     if (struck.length > 0) page.struck = struck;
   }
