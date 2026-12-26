@@ -771,6 +771,8 @@ export function createEditor(
   let mode: EditMode = options.mode ?? (options.readonly ? "view" : "edit");
   const allowedModes = options.allowedModes;
   // Editors nested in this one (previews, style samples) share its surfaces.
+  /** They listen to the page, which would keep this editor in memory after it is destroyed. */
+  const children = new Set<ChildDocument>();
   const makeChildEditor: typeof createEditor = (host, childDoc, o) => createEditor(host, childDoc, { ...o, surfaces });
   const readonly = mode === "view";
   // Multiplicative zoom step (toolbar +/- and Ctrl+wheel) — per-instance.
@@ -4736,13 +4738,22 @@ export function createEditor(
       return tree;
     },
     getStyleContext,
-    createChild: (): ChildDocument =>
-      createChildDocument({
+    createChild: (): ChildDocument => {
+      const child = createChildDocument({
         getStyleContext,
         makeEditor: makeChildEditor,
         ...(options.theme ? { theme: options.theme } : {}),
         ...(options.behavior ? { behavior: options.behavior } : {}),
-      }),
+      });
+      children.add(child);
+      return {
+        ...child,
+        destroy: () => {
+          children.delete(child);
+          child.destroy();
+        },
+      };
+    },
     getSelectedObject(): string | null {
       return selectedObject;
     },
@@ -5100,6 +5111,7 @@ export function createEditor(
     canRedo: (): boolean => mayReplay(undoMgr.nextRedo) && undoMgr.canRedo,
     destroy(): void {
       destroyed = true;
+      for (const child of children) child.destroy();
       cancelFormatPainter();
       searchClear();
       closeContextMenu();

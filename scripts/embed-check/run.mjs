@@ -472,6 +472,24 @@ try {
     assert((await page.locator("#a canvas").count()) > 0);
   });
 
+  await step("nothing keeps an editor in memory that is destroyed", async () => {
+    await page.evaluate(async () => {
+      const host = document.getElementById("b");
+      const w = new WordCanvas({ container: host });
+      await w.whenReady();
+      await w.insertText("Hello");
+      window.gone = new WeakRef(host.querySelector(".cw-app"));
+      w.destroy();
+    });
+    let kept = true;
+    for (let i = 0; i < 20 && kept; i++) {
+      await new Promise((r) => setTimeout(r, 250));
+      await page.requestGC();
+      kept = await page.evaluate(() => window.gone.deref() !== undefined);
+    }
+    assert(!kept, "the editor is still in memory");
+  });
+
   await step("a narrow pane fits the page and shows the start of the document", async () => {
     const opened = await page.evaluate(async () => {
       const host = document.getElementById("b");
