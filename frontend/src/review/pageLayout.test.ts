@@ -91,6 +91,8 @@ describe("suggested changes of sections and breaks", () => {
     const doc = report();
     const { doc: now, review } = suggested(doc, command, at);
     expect(plain(bakeReview(now, review, "reject"))).toEqual(plain(doc));
+    // A store may give them back in another order.
+    expect(plain(bakeReview(now, { ...review, suggestions: [...review.suggestions].reverse() }, "reject"))).toEqual(plain(doc));
     expect(shape(bakeReview(now, review, "accept"))).toEqual(shape(directly(doc, command, at)));
   });
 
@@ -173,7 +175,8 @@ describe("suggested changes of sections and breaks", () => {
 describe("many suggestions one after the other", () => {
   const random = (seed: number) => () => ((seed = (seed * 48271) % 2147483647) / 2147483647);
   it("are rejected as a whole when text and sections were deleted in between", () => {
-    for (let seed = 1; seed <= 400; seed++) {
+    // The last ones join within a paragraph that is then removed.
+    for (const seed of [...Array.from({ length: 400 }, (_, i) => i + 1), 458, 2328, 2396, 2464]) {
       const r = random(seed);
       const pick = <T,>(of: readonly T[]): T => of[Math.floor(r() * of.length)]!;
       const editor = new Suggesting(report());
