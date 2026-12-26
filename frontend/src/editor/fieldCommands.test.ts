@@ -203,6 +203,22 @@ describe("updateTocFieldCmd (Word F9) preserves the imported TOC look", () => {
     expect(tocEntries[0]!.runs[0]!.style.fontSizePx).toBe(20); // preserved, not the 14px default
   });
 
+  it("updating a table of contents keeps the breaks around it, once", () => {
+    const body =
+      `<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r>` +
+      `<w:r><w:instrText xml:space="preserve"> TOC \\o "1-3" \\h </w:instrText></w:r>` +
+      `<w:r><w:fldChar w:fldCharType="separate"/></w:r></w:p>` +
+      entry("_Toc1", "Chapter One", "3") + entry("_Toc2", "Chapter Two", "5") +
+      head("_Toc1", "Chapter One") + head("_Toc2", "Chapter Two");
+    const doc = runImport(simpleDocx(body)).doc;
+    const entries = (d: typeof doc): Paragraph[] => d.blocks.filter((b): b is Paragraph => b.kind === "paragraph" && !!b.style.tocEntry);
+    entries(doc)[0]!.style.pageBreakBefore = true;
+    entries(doc)[1]!.style.sectionBreak = { type: "nextPage", props: { pageNumberStart: 1 } };
+    const out = entries(apply2({ doc, selection: null }, updateTocFieldCmd()));
+    expect(out.map((p) => !!p.style.pageBreakBefore)).toEqual([true, false]);
+    expect(out.map((p) => p.style.sectionBreak?.props.pageNumberStart)).toEqual([undefined, 1]);
+  });
+
   it("setTocSwitchesCmd persists the new instruction and regenerates honoring the \\o range", () => {
     const headLvl = (anchor: string, label: string, lvl: number): string => {
       const id = anchor.replace(/\D/g, "");

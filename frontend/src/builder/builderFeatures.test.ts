@@ -182,6 +182,17 @@ describe("table of contents", () => {
 });
 
 describe("sections and columns", () => {
+  it("a break before or after a table of contents happens once", () => {
+    const doc = DocumentBuilder.create()
+      .paragraph("Cover").pageBreak().tableOfContents({ title: { text: "Contents" } }).sectionBreak({ pageNumberStart: 1 })
+      .paragraph("One").withStyle("Heading1").paragraph("Two").withStyle("Heading1").paragraph("Three").withStyle("Heading1").build();
+    const entries = doc.blocks.filter((b) => para(b).style.tocEntry);
+    expect(entries).toHaveLength(3);
+    expect(doc.blocks.filter((b) => para(b).style.sectionBreak)).toEqual([entries[2]]);
+    expect(doc.blocks.filter((b) => para(b).style.pageBreakBefore)).toEqual([doc.blocks[1]]);
+    expect(para(doc.blocks[1]).runs[0]!.text).toBe("Contents");
+  });
+
   it("sectionBreak sets the break + column patch on the last paragraph", () => {
     const doc = DocumentBuilder.create()
       .paragraph("section one")

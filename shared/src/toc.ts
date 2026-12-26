@@ -316,6 +316,7 @@ export function buildTocParagraphs(doc: Document, opts: TocOptions = {}): Paragr
     const text = textOfRuns(block.runs).replace(/\v/g, " ").trim();
     if (text.length === 0) continue;
     const { char, para } = tocEntryStyle(opts, level, contentWidthPx, inherit);
+    for (const key of ["sectionBreak", "pageBreakBefore", "columnBreakBefore"] as const) delete para[key]; // of one place, not of every entry
     out.push({
       kind: "paragraph", id: freshId(), revision: 0,
       runs: [{ text, style: char }],
@@ -323,6 +324,17 @@ export function buildTocParagraphs(doc: Document, opts: TocOptions = {}): Paragr
     });
   }
   return out;
+}
+
+/** Give new TOC paragraphs the breaks before and after the ones they replace. */
+export function keepTocBreaks(old: Paragraph[], fresh: Paragraph[]): void {
+  const first = fresh[0];
+  const last = fresh[fresh.length - 1];
+  if (!first || !last) return;
+  if (old[0]?.style.pageBreakBefore) first.style.pageBreakBefore = true;
+  if (old[0]?.style.columnBreakBefore) first.style.columnBreakBefore = true;
+  const end = old.filter((p) => p.style.sectionBreak).at(-1);
+  if (end) last.style.sectionBreak = end.style.sectionBreak;
 }
 
 /** Fill an EMPTY TOC field: build entries from the document's headings and splice
@@ -350,6 +362,7 @@ export function generateTocIntoDoc(
   const headings = fresh.reduce((n, p) => n + (p.style.tocEntry ? 1 : 0), 0);
   if (headings === 0) return { doc, generated: 0, headings: 0 };
 
+  keepTocBreaks([doc.blocks[at] as Paragraph], fresh);
   const blocks = [...doc.blocks];
   blocks.splice(at, 1, ...fresh); // replace the empty TOC field paragraph
   return { doc: { ...doc, blocks }, generated: headings, headings };
