@@ -361,7 +361,7 @@ try {
     await setText("b", "Second.");
     const palettes = page.locator(".cw-palette");
     await clickInto("a");
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press("Control+Shift+P");
     await page.waitForTimeout(50);
     assert.equal(await palettes.count(), 1, "one shortcut must open one palette, not one per editor");
     await page.keyboard.press("Escape");
