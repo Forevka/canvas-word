@@ -132,7 +132,7 @@ function deleteRangeOps(state: EditorState, from: DocPosition, to: DocPosition):
   return ops;
 }
 
-function withSelectionDeleted(
+export function withSelectionDeleted(
   state: EditorState,
 ): { ops: Op[]; at: DocPosition } | null {
   const sel = state.selection;
@@ -3693,18 +3693,27 @@ const HEADING_SIZES_PX = [24, 19, 17, 16, 15, 14];
 export function applyHeading(level: number): Command {
   return (state) => {
     const sheet = sheetOf(state);
-    const id = `Heading${level}`;
-    // A file from another language's Word may call the style "berschrift3".
-    const own = sheet.styles.find((s) => styleType(s) === "paragraph" && (s.id === id || s.name.toLowerCase() === `heading ${level}`));
-    if (own) return applyNamedStyle(own.id)(state);
-    const above = sheet.styles.find((s) => s.id === `Heading${level - 1}`) ?? sheet.styles.find((s) => s.id === "Heading1");
-    return upsertNamedStyle({
-      name: `Heading ${level}`,
-      type: "paragraph",
-      basedOn: above?.id ?? sheet.defaultStyleId,
-      char: { fontSizePx: HEADING_SIZES_PX[level - 1]!, bold: true },
-      para: { spaceBeforePx: 12, spaceAfterPx: 4, keepWithNext: true },
-    })(state);
+    const style = headingStyle(sheet, level);
+    if (sheet.styles.includes(style)) return applyNamedStyle(style.id)(state);
+    const { id: _new, ...spec } = style;
+    return upsertNamedStyle({ ...spec, type: "paragraph" })(state);
+  };
+}
+
+/** The document's style for a heading level, or a new one that isn't in the sheet yet. */
+export function headingStyle(sheet: Stylesheet, level: number): NamedStyle {
+  const id = `Heading${level}`;
+  // A file from another language's Word may call the style "berschrift3".
+  const own = sheet.styles.find((s) => styleType(s) === "paragraph" && (s.id === id || s.name.toLowerCase() === `heading ${level}`));
+  if (own) return own;
+  const above = sheet.styles.find((s) => s.id === `Heading${level - 1}`) ?? sheet.styles.find((s) => s.id === "Heading1");
+  return {
+    id,
+    name: `Heading ${level}`,
+    type: "paragraph",
+    basedOn: above?.id ?? sheet.defaultStyleId,
+    char: { fontSizePx: HEADING_SIZES_PX[level - 1]!, bold: true },
+    para: { spaceBeforePx: 12, spaceAfterPx: 4, keepWithNext: true },
   };
 }
 

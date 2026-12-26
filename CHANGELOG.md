@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (Ctrl+Shift+> and <, Ctrl+] and [), sub- and superscript, strikethrough, case (Shift+F3), clear formatting (Ctrl+Space),
   lists, indents, footnote, endnote, comment, and replace (Ctrl+H). Ctrl+/ lists them. A shortcut of your own `commands` on
   the same keys wins. Headings 3 to 6 are added to the styles when first used.
+- **Paste** makes lists, headings, tables and spacing of what Word, Google Docs, Excel and web pages put on the clipboard, in one
+  step of undo. Cells of a spreadsheet go into the cells of a table, an address over selected text makes it a link, and
+  Ctrl+Shift+V or the context menu paste without formatting. Pictures can be pasted and dropped; one that the clipboard only
+  has the address of is left out, with a notice, because the editor makes no request to other sites.
 
 ### Changed
 - The **command palette** opens with Ctrl+Shift+P or Alt+Q: Ctrl+K is for links now.
@@ -25,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The toolbar has a **References** tab (table of contents and notes, which were under Insert) and a **Review** tab.
 
 ### Fixed
+- Copying more than a paragraph lost tables, pictures, lists and headings. Dropping a file on the page made the browser leave it.
 - Enter in the link dialog replaced the selected text with a new paragraph instead of making the link. A bare domain gets
   `https://`, and a caret in a link changes or removes the whole of it.
 - Exporting from the server works whatever letters the title has: it failed for titles with letters outside Latin-1, an

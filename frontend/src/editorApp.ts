@@ -606,6 +606,7 @@ const editorOpts = {
     runtime.onEvent?.({ type: "reviewChanged", review });
     refreshReview();
   },
+  onNotice: (message: string) => void showNotice(message),
   onModeChanged: (mode: EditMode) => {
     runtime.onEvent?.({ type: "modeChanged", mode });
     syncMode();

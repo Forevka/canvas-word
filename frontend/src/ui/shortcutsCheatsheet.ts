@@ -65,6 +65,7 @@ export function showShortcutsCheatsheet(surfaces: SurfaceManager, extraGroups: S
         { chord: "Ctrl+X", label: "Cut" },
         { chord: "Ctrl+C", label: "Copy" },
         { chord: "Ctrl+V", label: "Paste" },
+        { chord: "Ctrl+Shift+V", label: "Paste without formatting" },
       ],
     },
     {

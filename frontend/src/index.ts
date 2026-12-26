@@ -6,7 +6,7 @@ import { describeCaretMove, type CaretPlace } from "./a11y/caret";
 import { createSpelling, type SpellcheckOptions, type Word } from "./spellcheck/spellcheck";
 import { createSurfaceManager, type SurfaceManager } from "./ui/surfaceManager";
 import type { Block, CharStyle, Document, EmphasisMark, ImageBlock, Paragraph, ParaStyle, ShapeBlock, ShapePreset, TableBlock, UnderlineStyle } from "@cw/shared";
-import { BAND_CONTAINERS, defaultStylesheet, parseTocInstruction, styleById, styleType } from "@cw/shared";
+import { BAND_CONTAINERS, defaultStylesheet, isInCell, parseTocInstruction, styleById, styleType } from "@cw/shared";
 import type { DocPosition, DocSelection, UserInfo } from "@cw/shared";
 import { isCollapsed, colorForId, userDisplayName, freshId, DEFAULT_CHAR_STYLE } from "@cw/shared";
 import type { ResolvedBehavior, ResolvedTheme } from "./config";
@@ -48,9 +48,13 @@ export type { ChildDocument, ChildContent, ChildRenderOptions, ChildEditorHandle
 import { createSelectionController } from "./input/selectionController";
 import { createObjectFrame } from "./input/objectController";
 import { bandRegionRect, createBandHoverController } from "./input/bandHoverController";
-import { createImeProxy } from "./input/imeProxy";
+import { clipOf, createImeProxy, type Clip } from "./input/imeProxy";
 import { createKeymapHandler, type StyleKey } from "./input/keymap";
-import { extractFragment, fragmentToHtml, fragmentToPlainText, htmlToFragment, tableRectToClipboard, type DocFragment } from "./input/clipboard";
+import { rangeToClipboard, tableRectToClipboard, type DocFragment } from "./input/clipboard";
+import { parsePasted, type Pasted } from "./input/pasteHtml";
+import { storeImage, storePasted } from "./input/pasteImages";
+import { insertPasted, pastedImages, plainLines, plainTable } from "./editor/paste";
+import { linkOf } from "./editor/links";
 import { parseOoxmlFragment } from "./import/docx/fragment";
 import { mediaUrl, registerMediaBytes } from "./media/store";
 import { importDocx } from "./import/docx/importDocx";
@@ -87,7 +91,6 @@ import {
   fieldAtPosition,
   insertContentControl,
   insertText,
-  insertFragment,
   deleteBackward,
   deleteForward,
   deleteImage,
@@ -592,6 +595,8 @@ export interface EditorOptions {
   onFocusToolbar?: () => void;
   /** Fires when the mode changes (picker / setMode). */
   onModeChanged?: (mode: EditMode) => void;
+  /** Something that the user should know, such as a picture that could not be pasted. */
+  onNotice?: (message: string) => void;
   /** Resolve a custom field's content from the host (e.g. its backend). Invoked by
    *  the "Update Field" context-menu action for a non-built-in field; the result is
    *  imported and spliced in as the field's new result. Absent ⇒ no refresh. */
@@ -2719,24 +2724,7 @@ export function createEditor(
       if (focus && inlineSdtAtPosition(doc, focus)) return;
       dispatch(splitParagraph());
     },
-    onPaste: ({ html, text }) => {
-      if (sdtBlocksEdit()) return;
-      if (html) {
-        const fragment = htmlToFragment(html);
-        if (fragment) {
-          dispatch(insertFragment(fragment));
-          return;
-        }
-      }
-      if (!text) return;
-      // Plain text: insert through insertText so it inherits the caret style.
-      const parts = text.replace(/\r\n?/g, "\n").split("\n");
-      dispatch(insertText(parts[0] ?? "", "paste"));
-      for (let i = 1; i < parts.length; i++) {
-        dispatch(splitParagraph());
-        if (parts[i]!.length > 0) dispatch(insertText(parts[i]!, "paste"));
-      }
-    },
+    onPaste: (clip) => pasteClip(clip),
     onCompositionStart,
     onCompositionUpdate,
     onCompositionEnd,
@@ -2948,8 +2936,7 @@ export function createEditor(
     }
     const o = orderedSelection();
     if (!o) return null;
-    const fragment = extractFragment(paragraphsOf(doc), o[0], o[1]);
-    return { html: fragmentToHtml(fragment), text: fragmentToPlainText(fragment) };
+    return rangeToClipboard(doc, paragraphsOf(doc), o[0], o[1]);
   };
 
   const copySelection = async (): Promise<void> => {
@@ -2972,43 +2959,118 @@ export function createEditor(
     }
   };
 
-  const pasteText = (text: string): void => {
-    const parts = text.replace(/\r\n?/g, "\n").split("\n");
-    dispatch(insertText(parts[0] ?? "", "paste"));
-    for (let i = 1; i < parts.length; i++) {
-      dispatch(splitParagraph());
-      if (parts[i]!.length > 0) dispatch(insertText(parts[i]!, "paste"));
-    }
+  const paste = (pasted: Pasted, plain = false): void => {
+    dispatch(insertPasted(pasted, { plain, maxImageWidthPx: contentWidth() }));
   };
 
-  const pasteFromClipboard = async (): Promise<void> => {
+  const pastePlain = (text: string): void => {
+    const focus = selection?.focus;
+    const table = focus && isInCell(doc, focus.blockId) ? plainTable(text) : null;
+    if (table) return paste({ blocks: [table], lists: [], inline: false, missingImages: 0 });
+    // A control within a line can't hold a second one.
+    const oneLine = focus && inlineSdtAtPosition(doc, focus);
+    const blocks = plainLines(oneLine ? text.replace(/\s*[\r\n]+\s*/g, " ") : text);
+    paste({ blocks, lists: [], inline: blocks.length === 1, missingImages: 0 }, true);
+  };
+
+  /** Insert picture files at the caret. */
+  const insertImageFiles = async (files: Blob[]): Promise<void> => {
+    if (mode === "view" || sdtBlocksEdit()) return;
+    const read = await Promise.allSettled(files.map(storeImage));
+    const blocks = read.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+    if (blocks.length < files.length) options.onNotice?.("A picture could not be opened. PNG, JPEG, GIF, WebP and SVG work everywhere.");
+    if (blocks.length > 0) paste({ blocks, lists: [], inline: false, missingImages: 0 });
+  };
+
+  const pasteClip = (clip: Clip, plain = false): void => {
+    if (mode === "view" || sdtBlocksEdit()) return;
+    const { text } = clip;
+    if (cellSelection) {
+      const table = findTableById(doc, cellSelection.tableId)?.table;
+      const { anchor: a, focus: f } = cellSelection;
+      const cell = table && buildTableGrid(table).slots[Math.min(a.row, f.row)]?.[Math.min(a.col, f.col)]?.cell;
+      const first = cell?.blocks.find((b) => b.kind === "paragraph");
+      if (!first) return;
+      setCellSelection(null);
+      const at = { blockId: first.id, offset: 0 };
+      setSelection({ anchor: at, focus: at });
+    }
+    const url = text ? linkOf(text.trim()) : null;
+    if (url && !plain && selection && !isCollapsed(selection) && selection.anchor.blockId === selection.focus.blockId) return dispatch(setLinkCmd(url));
+
+    const pasted = !plain && clip.html ? parsePasted(clip.html) : null;
+    const pictures = plain ? [] : clip.files.filter((f) => f.type.startsWith("image/"));
+    // A picture copied in a browser comes both as itself and as HTML with its address;
+    // cells copied in Excel come both as a table and as a picture of it.
+    if (pictures.length > 0 && !text?.trim() && !pasted?.blocks.some((b) => b.kind !== "image")) return void insertImageFiles(pictures);
+    if (!pasted || (selection && inlineSdtAtPosition(doc, selection.focus))) {
+      if (text) pastePlain(text);
+      return;
+    }
+    const tell = (missing: number): void => {
+      if (missing > 0) options.onNotice?.(missing === 1 ? "A picture was left out. Copy the picture itself to paste it." : `${missing} pictures were left out. Copy a picture itself to paste it.`);
+    };
+    const images = pastedImages(pasted);
+    if (images.length === 0) {
+      paste(pasted);
+      tell(pasted.missingImages);
+      return;
+    }
+    void storePasted(images).then((unreadable) => {
+      paste(pasted);
+      tell(pasted.missingImages + unreadable);
+    });
+  };
+
+  const pasteFromClipboard = async (plain = false): Promise<void> => {
     if (sdtBlocksEdit()) return;
+    const clip: Clip = { html: null, text: null, files: [] };
     try {
-      const items = await navigator.clipboard.read();
+      // Without this a browser takes Word's lists and styles out of the HTML.
+      const items = await (navigator.clipboard.read as (o?: { unsanitized: string[] }) => Promise<ClipboardItems>)({ unsanitized: ["text/html"] }).catch(() =>
+        navigator.clipboard.read(),
+      );
       for (const it of items) {
-        if (it.types.includes("text/html")) {
-          const html = await (await it.getType("text/html")).text();
-          const frag = htmlToFragment(html);
-          if (frag) {
-            dispatch(insertFragment(frag));
-            return;
-          }
-        }
-      }
-      for (const it of items) {
-        if (it.types.includes("text/plain")) {
-          pasteText(await (await it.getType("text/plain")).text());
-          return;
+        for (const type of it.types) {
+          const blob = await it.getType(type);
+          if (type === "text/html") clip.html = await blob.text();
+          else if (type === "text/plain") clip.text = await blob.text();
+          else if (type.startsWith("image/")) clip.files.push(new File([blob], "picture", { type }));
         }
       }
     } catch {
       try {
-        pasteText(await navigator.clipboard.readText());
+        clip.text = await navigator.clipboard.readText();
       } catch {
-        /* clipboard read blocked */
+        return; // clipboard read blocked
       }
     }
+    pasteClip(clip, plain);
   };
+
+  // ---- dropping files and text ----------------------------------------------
+  const onDragOver = (ev: DragEvent): void => {
+    if (!ev.dataTransfer) return;
+    // Also where nothing can be dropped: the browser would leave the page for the file.
+    ev.preventDefault();
+    ev.dataTransfer.dropEffect = mode === "view" ? "none" : "copy";
+  };
+  const onDrop = (ev: DragEvent): void => {
+    ev.preventDefault();
+    if (mode === "view") return;
+    const clip = clipOf(ev.dataTransfer);
+    const pt = paint.clientToPage(ev.clientX, ev.clientY);
+    const at = pt ? hitTest(tree, pt.pageIndex, pt.x, pt.y, scope()) : null;
+    if (at) setSelection({ anchor: at, focus: at });
+    proxy.focus();
+    if (clip.files.length > 0) {
+      const pictures = clip.files.filter((f) => f.type.startsWith("image/"));
+      if (pictures.length < clip.files.length) options.onNotice?.("Only pictures can be dropped into the document.");
+      if (pictures.length > 0) void insertImageFiles(pictures);
+    } else pasteClip(clip);
+  };
+  container.addEventListener("dragover", onDragOver);
+  container.addEventListener("drop", onDrop);
 
   // ---- contextual right-click menu -----------------------------------------
   // Composition matrix (sections concatenated, only present targets emitted):
@@ -3154,7 +3216,7 @@ export function createEditor(
     });
   };
   /** A one-empty-run fragment carrying the control's base style — used when the
-   *  user clears the editable content entirely (htmlToFragment returns null). */
+   *  user clears the editable content entirely (there are no paragraphs then). */
   const emptyFragmentLike = (id: string): DocFragment => {
     const r = findSdtRanges(doc, id)[0];
     const block = r ? blockById(doc, r.blockId) : undefined;
@@ -3500,6 +3562,7 @@ export function createEditor(
       }),
       item("Copy", () => void copySelection(), { shortcut: "Ctrl+C", disabled: !hasSel }),
       item("Paste", () => void pasteFromClipboard(), { shortcut: "Ctrl+V", disabled: sdtBlocksEdit() }),
+      item("Paste without formatting", () => void pasteFromClipboard(true), { shortcut: "Ctrl+Shift+V", disabled: sdtBlocksEdit() }),
     );
 
     // Comment on the selection (edit mode has no floating chip — suggest mode does).
@@ -4766,6 +4829,8 @@ export function createEditor(
       spelling.destroy();
       mirror.destroy();
       proxy.destroy();
+      container.removeEventListener("dragover", onDragOver);
+      container.removeEventListener("drop", onDrop);
       paint.destroy();
     },
   };
