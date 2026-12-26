@@ -552,12 +552,30 @@ function drawingIdAttrs(drawingId: { anchorId?: string; editId?: string } | unde
 // ---------------------------------------------------------------------------
 // Tables
 
-function bordersXml(tag: string, b: CellBorders | TableBorders): string {
+type CellSide = "top" | "left" | "bottom" | "right";
+
+/** The sides on which a cell has no line though its table draws one there, as after removing it or in a
+ *  row with lines of its own. The file has to say so. A table style shows through on such sides. */
+function sidesWithoutLine(table: TableBlock, cell: TableCell, row: number, col: number, colCount: number): CellSide[] {
+  const b = cell.borders;
+  const d = table.defaultBorders;
+  if (!b || !d || table.styleId) return [];
+  const drawn = {
+    top: row === 0 ? d.top : d.insideH,
+    left: col === 0 ? d.left : d.insideV,
+    bottom: row + (cell.rowSpan ?? 1) >= table.rows.length ? d.bottom : d.insideH,
+    right: col + (cell.colSpan ?? 1) >= colCount ? d.right : d.insideV,
+  };
+  return (["top", "left", "bottom", "right"] as const).filter((side) => drawn[side] && !b[side]);
+}
+
+function bordersXml(tag: string, b: CellBorders | TableBorders, without: readonly CellSide[] = []): string {
   // CT_TblBorders / CT_TcBorders share the top/left/bottom/right prefix; the two
   // interior edges (insideH/insideV) follow and exist only on table-level borders.
   const inside = b as TableBorders;
+  const side = (name: CellSide): string => (without.includes(name) ? el("w:" + name, { "w:val": "nil" }) : borderEdgeXml(name, b[name]));
   const inner =
-    borderEdgeXml("top", b.top) + borderEdgeXml("left", b.left) + borderEdgeXml("bottom", b.bottom) + borderEdgeXml("right", b.right) +
+    side("top") + side("left") + side("bottom") + side("right") +
     borderEdgeXml("insideH", inside.insideH) + borderEdgeXml("insideV", inside.insideV);
   // Always emit the element when a borders object is present, even with no edges:
   // an empty <w:tcBorders/> is the author's explicit "no borders", which the
@@ -567,7 +585,7 @@ function bordersXml(tag: string, b: CellBorders | TableBorders): string {
 }
 
 /** `width`: in twips, instead of what the cell says about itself. */
-function cellXml(cell: TableCell, ctx: PartCtx, vMergeRestart = false, width?: number): string {
+function cellXml(cell: TableCell, ctx: PartCtx, without: readonly CellSide[], vMergeRestart = false, width?: number): string {
   const pr: string[] = [];
   // w:tcW preferred width (precedes w:gridSpan per CT_TcPr). pct: px holds the
   // 0..1 fraction of the table width → fiftieths of a percent.
@@ -589,7 +607,7 @@ function cellXml(cell: TableCell, ctx: PartCtx, vMergeRestart = false, width?: n
   // w:shd so a cell "No Color" over a shaded table/table-style survives round-trip.
   if (cell.shading) pr.push(shdFillXml(cell.shading));
   else if (cell.shadingCleared) pr.push(shdClearXml());
-  if (cell.borders) pr.push(bordersXml("w:tcBorders", cell.borders));
+  if (cell.borders) pr.push(bordersXml("w:tcBorders", cell.borders, without));
   // w:noWrap (CT_OnOff) precedes w:tcMar per CT_TcPr.
   if (cell.noWrap) pr.push(el("w:noWrap"));
   // Cell padding (w:tcMar). The importer resolves every side onto cell.margin, so
@@ -626,6 +644,7 @@ interface PendingMerge {
   remaining: number;
   span: number;
   borders: CellBorders | undefined;
+  without: readonly CellSide[];
 }
 
 /** A synthesized w:vMerge="continue" cell for one band of an open vertical merge.
@@ -643,7 +662,8 @@ function continueCellXml(m: PendingMerge): string {
     if (m.borders.left) b.left = m.borders.left;
     if (m.borders.right) b.right = m.borders.right;
     if (isFinalBand && m.borders.bottom) b.bottom = m.borders.bottom;
-    if (b.left || b.right || b.bottom) pr.push(bordersXml("w:tcBorders", b));
+    const without = m.without.filter((side) => side !== "top" && (side !== "bottom" || isFinalBand));
+    if (b.left || b.right || b.bottom || without.length > 0) pr.push(bordersXml("w:tcBorders", b, without));
   }
   return el("w:tc", undefined, el("w:tcPr", undefined, orderChildren(pr, TCPR_ORDER).join("")) + el("w:p"));
 }
@@ -699,18 +719,19 @@ function tableXml(table: TableBlock, ctx: PartCtx): string {
   };
 
   const rowsXml: string[] = [];
-  for (const row of table.rows) {
+  for (const [ri, row] of table.rows.entries()) {
     let col = 0;
     const out: string[] = [];
     for (const cell of row.cells) {
       // Continue cells for merges still spanning down from a row above.
       col = emitContinues(col, out);
       const span = cell.colSpan ?? 1;
+      const without = sidesWithoutLine(table, cell, ri, col, colCount);
       if (cell.rowSpan && cell.rowSpan > 1) {
-        out.push(cellXml(cell, ctx, true, widthAt(col, span)));
-        pending[col] = { remaining: cell.rowSpan - 1, span, borders: cell.borders };
+        out.push(cellXml(cell, ctx, without, true, widthAt(col, span)));
+        pending[col] = { remaining: cell.rowSpan - 1, span, borders: cell.borders, without };
       } else {
-        out.push(cellXml(cell, ctx, false, widthAt(col, span)));
+        out.push(cellXml(cell, ctx, without, false, widthAt(col, span)));
       }
       col += span;
     }
