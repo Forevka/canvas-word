@@ -44,7 +44,7 @@ describe("applyReviewOps", () => {
         case 0: return { type: "addSuggestion", s: sug(s, "insert", i, i + 2) };
         case 1: return { type: "removeSuggestion", id: s };
         case 2: return { type: "growSuggestion", id: s, end: pos("q", i) };
-        case 3: return { type: "addThread", t: thread(t, cmt(c, `${i}`)) };
+        case 3: return { type: "addThread", t: thread(t, cmt(c, `${i}`), ...(i % 3 ? [] : [cmt("c0", "between"), { ...cmt(c, "same id"), createdAt: 2 }])) };
         case 4: return { type: "removeThread", id: t };
         case 5: return { type: "removeComment", threadId: t, commentId: c };
         case 6: return { type: "editComment", threadId: t, commentId: c, body: cmt(c, `edited ${i}`).body };
@@ -55,6 +55,7 @@ describe("applyReviewOps", () => {
     for (let run = 0; run < 200; run++) {
       const ops = Array.from({ length: 40 }, (_, i) => one(i));
       const start = applyReviewOps(emptyReview("d"), ops.splice(0, 10));
+      if (run % 2) start.suggestions.push(...start.suggestions.slice(0, 2).map((s) => ({ ...s, createdAt: 2 })));
       expect(applyReviewOps(start, ops)).toEqual(ops.reduce((l, op) => applyReviewOp(l, op).layer, start));
     }
   });
