@@ -327,8 +327,11 @@ function resolve(doc: Document): References {
   for (const notes of [doc.footnotes, doc.endnotes]) for (const id in notes) walk(notes[id]!);
   // Sections that have the same header share it. Those with a STYLEREF read otherwise on each page.
   const bands = new Map<Block[], Place[]>();
-  const sections = resolveSections(doc);
-  for (const { props, startBlock, endBlock } of sections) {
+  const named = Object.values(doc.fields ?? {}).some((f) => f?.spec?.type === "STYLEREF");
+  const sections = named ? resolveSections(doc) : []; // where they begin matters only for those
+  const withBands = named ? sections : [...doc.blocks.flatMap((b) => (b.kind === "paragraph" && b.style.sectionBreak ? [b.style.sectionBreak.props] : [])), doc.section]
+    .map((props) => ({ props, startBlock: 0, endBlock: 0 }));
+  for (const { props, startBlock, endBlock } of withBands) {
     for (const band of BAND_CONTAINERS) {
       const blocks = props[band];
       if (!blocks || bands.has(blocks)) continue;

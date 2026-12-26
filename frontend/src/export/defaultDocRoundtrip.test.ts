@@ -169,7 +169,7 @@ describe("default showcase doc: export → open → export fidelity", () => {
       shapes: 34,
       footnotes: 1,
       endnotes: 1,
-      fields: 20,
+      fields: 21,
       sdts: 13,
       bookmarks: 24,
     });
