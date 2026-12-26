@@ -946,6 +946,7 @@ const replaceDocument = (next: typeof doc): void => {
   refreshRuler();
   refreshVRuler();
   refreshModes();
+  refreshReviewButtons();
   resetSaveBaseline(); // fresh editor ⇒ change head is back at 0; re-baseline "clean"
   window.__cw = { doc, tree: undefined, engine, editor, createLayoutEngine, sampleDoc, stressDoc, persist };
 };
@@ -2911,7 +2912,7 @@ if (toolbar) {
   refreshReviewButtons = (): void => {
     const { suggestions, threads } = editor.getReview();
     const viewing = editor.getMode() === "view";
-    newCommentBtn.disabled = viewing;
+    newCommentBtn.disabled = viewing && access !== "comment";
     languageBtn.disabled = viewing;
     spellingBtn.disabled = viewing || !fromHost.spellcheck;
     spellingBtn.style.display = fromHost.spellcheck ? "" : "none";
