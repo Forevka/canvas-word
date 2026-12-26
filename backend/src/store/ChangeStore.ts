@@ -9,7 +9,7 @@
 // different store without touching the server.
 
 import type { Pool } from "pg";
-import { SNAPSHOT_VERSION, transformOps, type Change, type Op, type ReviewLayer, type ReviewOpEnvelope, type SerializedDocument, type UserInfo } from "@cw/shared";
+import { PROTOCOL_VERSION, SNAPSHOT_VERSION, transformOps, type Change, type Op, type ReviewLayer, type ReviewOpEnvelope, type SerializedDocument, type UserInfo } from "@cw/shared";
 import type { ResolvedFontsConfig } from "@forevka/wordcanvas/export";
 import { mediaKey, type MediaStorage } from "../media/MediaStorage";
 
@@ -298,9 +298,13 @@ export interface ChangeStore {
   /** The namespace an active token belongs to, or null if the hash matches none.
    *  Looks across namespaces (the token is what selects one); touches last_used_at. */
   verifyApiToken(tokenHash: string): Promise<string | null>;
-  /** Newest snapshot (base or checkpoint), optionally none later than `atMost`. */
+  /** Newest snapshot (base or checkpoint), optionally none later than `atMost`. Leaves out
+   *  checkpoints by a server with a lower PROTOCOL_VERSION that ran on the same data after the
+   *  upgrade: it doesn't know all edits, and they are missing there. The same goes for
+   *  getReviewSnapshot. Version 0 always counts. */
   getSnapshot(docId: string, atMost?: number): Promise<DocSnapshotRecord | null>;
-  /** Store the document as it is at `version`. A no-op if that version has one. */
+  /** Store the document as it is at `version`. A no-op if that version has one, unless it is
+   *  one that getSnapshot leaves out: that is replaced. */
   putSnapshot(docId: string, version: number, snapshot: SerializedDocument): Promise<void>;
   /** Changes with sinceSeq <= seq (< beforeSeq), in seq order. */
   getChanges(docId: string, sinceSeq: number, beforeSeq?: number): Promise<Change[]>;
@@ -404,13 +408,14 @@ export class PgChangeStore implements ChangeStore {
           );
       if (docId && row.rows.length === 0) throw new DocumentExistsError(docId);
       const id = row.rows[0]!.id;
-      await client.query("INSERT INTO snapshots (doc_id, version, doc) VALUES ($1, 0, $2)", [
+      await client.query("INSERT INTO snapshots (doc_id, version, doc, protocol) VALUES ($1, 0, $2, $3)", [
         id,
         JSON.stringify(base.doc),
+        PROTOCOL_VERSION,
       ]);
       await client.query("INSERT INTO document_media (doc_id, hash) SELECT $1, unnest($2::text[]) ON CONFLICT DO NOTHING", [id, media]);
       // Together with the text: a document that keeps deleted words makes no sense without it.
-      if (review) await client.query("INSERT INTO review_snapshots (doc_id, version, last_op, layer) VALUES ($1, 0, 0, $2)", [id, JSON.stringify({ ...review, docId: id })]);
+      if (review) await client.query("INSERT INTO review_snapshots (doc_id, version, last_op, layer, protocol) VALUES ($1, 0, 0, $2, $3)", [id, JSON.stringify({ ...review, docId: id }), PROTOCOL_VERSION]);
       await client.query("COMMIT");
       return { docId: id, version: 0 };
     } catch (e) {
@@ -423,8 +428,8 @@ export class PgChangeStore implements ChangeStore {
 
   async getSnapshot(docId: string, atMost?: number): Promise<DocSnapshotRecord | null> {
     const res = await this.pool.query<{ version: string; doc: unknown }>(
-      "SELECT version, doc FROM snapshots WHERE doc_id IN (SELECT id FROM documents WHERE id = $1 AND namespace = $2) AND ($3::bigint IS NULL OR version <= $3) ORDER BY version DESC LIMIT 1",
-      [docId, this.namespace, atMost ?? null],
+      "SELECT version, doc FROM snapshots WHERE doc_id IN (SELECT id FROM documents WHERE id = $1 AND namespace = $2) AND ($3::bigint IS NULL OR version <= $3) AND (protocol >= $4 OR version = 0) ORDER BY version DESC LIMIT 1",
+      [docId, this.namespace, atMost ?? null, PROTOCOL_VERSION],
     );
     if ((res.rowCount ?? 0) === 0) return null;
     const r = res.rows[0]!;
@@ -437,10 +442,11 @@ export class PgChangeStore implements ChangeStore {
 
   async putSnapshot(docId: string, version: number, snapshot: SerializedDocument): Promise<void> {
     await this.pool.query(
-      `INSERT INTO snapshots (doc_id, version, doc)
-       SELECT id, $3, $4 FROM documents WHERE id = $1 AND namespace = $2
-       ON CONFLICT DO NOTHING`,
-      [docId, this.namespace, version, JSON.stringify(snapshot.doc)],
+      `INSERT INTO snapshots AS old (doc_id, version, doc, protocol)
+       SELECT id, $3, $4, $5 FROM documents WHERE id = $1 AND namespace = $2
+       ON CONFLICT (doc_id, version) DO UPDATE SET doc = excluded.doc, protocol = excluded.protocol, created_at = now()
+        WHERE old.version > 0 AND coalesce(old.protocol, 0) < excluded.protocol`,
+      [docId, this.namespace, version, JSON.stringify(snapshot.doc), PROTOCOL_VERSION],
     );
   }
 
@@ -712,8 +718,9 @@ export class PgChangeStore implements ChangeStore {
     const res = await this.pool.query<{ version: string; last_op: string; layer: ReviewLayer }>(
       `SELECT version, last_op, layer FROM review_snapshots
         WHERE doc_id IN (SELECT id FROM documents WHERE id = $1 AND namespace = $2) AND ($3::bigint IS NULL OR version <= $3)
+          AND (protocol >= $4 OR version = 0)
         ORDER BY version DESC LIMIT 1`,
-      [docId, this.namespace, atMost ?? null],
+      [docId, this.namespace, atMost ?? null, PROTOCOL_VERSION],
     );
     const r = res.rows[0];
     return r ? { version: Number(r.version), lastOp: Number(r.last_op), layer: r.layer } : null;
@@ -721,10 +728,11 @@ export class PgChangeStore implements ChangeStore {
 
   async putReviewSnapshot(docId: string, rec: ReviewSnapshotRecord): Promise<void> {
     await this.pool.query(
-      `INSERT INTO review_snapshots (doc_id, version, last_op, layer)
-       SELECT id, $3, $4, $5 FROM documents WHERE id = $1 AND namespace = $2
-       ON CONFLICT DO NOTHING`,
-      [docId, this.namespace, rec.version, rec.lastOp, JSON.stringify(rec.layer)],
+      `INSERT INTO review_snapshots AS old (doc_id, version, last_op, layer, protocol)
+       SELECT id, $3, $4, $5, $6 FROM documents WHERE id = $1 AND namespace = $2
+       ON CONFLICT (doc_id, version) DO UPDATE SET last_op = excluded.last_op, layer = excluded.layer, protocol = excluded.protocol, created_at = now()
+        WHERE old.version > 0 AND coalesce(old.protocol, 0) < excluded.protocol`,
+      [docId, this.namespace, rec.version, rec.lastOp, JSON.stringify(rec.layer), PROTOCOL_VERSION],
     );
   }
 

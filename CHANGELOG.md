@@ -7,7 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13 server runs on the same database, so you can go back.
+Upgrading a server needs `migrate`, which only adds a table and columns: a 0.13 server runs on the same database, so you can go back.
+It doesn't show what is new in documents, such as watermarks and sources, and a copy that it makes lacks them ([DEPLOY.md](docs/DEPLOY.md#going-back-to-an-earlier-server-version)).
 
 ### Added
 - **Sources, citations and bibliographies.** Under **References**, "Citation" (Ctrl+Alt+C) finds a source by a word or
@@ -133,6 +134,10 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
     history have to open the document again after a lost connection
   - `recordDelivery` gets `retryInMs`: when to try again, or null. Delivery records have a `retryAt`
   - `getReviewSnapshot` takes a second argument: no overlay of a later version than that
+  - note the `PROTOCOL_VERSION` with each snapshot and overlay you store. If an older server can run on the same data after
+    the upgrade, `getSnapshot` and `getReviewSnapshot` have to leave out what it stores from then on, except version 0, and
+    `putSnapshot` and `putReviewSnapshot` have to replace it. Otherwise the watermarks, sources and goals that it doesn't
+    know are lost
 
 ### Fixed
 - **Fields in headers and footers are kept.** Opening and saving a Word file turned all but page numbers into plain text: chapter
