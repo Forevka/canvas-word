@@ -161,7 +161,11 @@ export class UndoManager {
     // Putting text back puts its bookmarks back as well. One that somebody else has moved or
     // deleted since stays as they left it.
     const taken = new Set(foreign.flatMap((op) => (op.type === "setBookmark" ? [op.name] : [])));
-    const own = taken.size > 0 ? ops.filter((op) => op.type !== "setBookmark" || !taken.has(op.name)) : ops;
+    // So does a box, a choice or another control that somebody else has filled in since. Put back
+    // beside what is in it now, the old text would be there twice.
+    const filled = new Set(foreign.flatMap((op) => (op.type === "setSdtProps" ? [op.id] : [])));
+    const stays = !entry.reviewOps?.length && entry.ops.length === 3 && entry.ops.every((op) => ["deleteRange", "insertText", "insertRuns", "setSdtProps"].includes(op.type)) && entry.ops.some((op) => op.type === "setSdtProps" && filled.has(op.id));
+    const own = stays ? [] : taken.size > 0 ? ops.filter((op) => op.type !== "setBookmark" || !taken.has(op.name)) : ops;
     const [mine, theirs] = transformBoth(own, foreign, "right");
     const below = stack[stack.length - 1];
     if (below && theirs.length > 0) below.foreign = [...(below.foreign ?? []), ...theirs];
