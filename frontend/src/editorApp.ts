@@ -509,6 +509,8 @@ let refreshBookmarks: () => void = () => {};
 let toggleBookmarks: () => void = () => {};
 let refreshReview: () => void = () => {};
 let toggleReview: () => void = () => {};
+let showReview: (tab: "suggestions" | "comments") => void = () => {};
+let refreshReviewButtons: () => void = () => {};
 // Inspector (Move 2): a right-docked, selection-aware property sheet. Forward-
 // declared so the header button and the selection/change hooks can drive it.
 let toggleInspector: () => void = () => {};
@@ -615,11 +617,13 @@ const editorOpts = {
   onReviewChanged: (review: ReviewLayer) => {
     runtime.onEvent?.({ type: "reviewChanged", review });
     refreshReview();
+    refreshReviewButtons();
   },
   onNotice: (message: string) => void showNotice(message),
   onModeChanged: (mode: EditMode) => {
     runtime.onEvent?.({ type: "modeChanged", mode });
     syncMode();
+    refreshReviewButtons();
   },
   onReviewOpRecorded: (op: ReviewOp) => sync?.localReviewOp(op),
   onPreview: (active: boolean) => sync?.setPaused(active),
@@ -2880,7 +2884,34 @@ if (toolbar) {
   // ===== Review tab ========================================================
   const reviewTab = tab("review", "Review");
   group(reviewTab, "Comments");
-  btn(ICONS.comment, "Review pane — comments and suggestions", () => toggleReview());
+  const newCommentBtn = btn(ICONS.commentAdd, "New comment (Ctrl+Alt+M)", () => editor.startComment());
+  const goToComment = (direction: 1 | -1) => (): void => {
+    showReview("comments"); // where what it says can be read
+    editor.goToReview("comment", direction);
+    editor.focus();
+  };
+  const commentBtns = [btn(ICONS.commentPrev, "Previous comment", goToComment(-1)), btn(ICONS.commentNext, "Next comment", goToComment(1))];
+  btn(ICONS.reviewPane, "Review pane — comments and suggestions", () => toggleReview());
+  group(reviewTab, "Suggestions");
+  const settle = (accept: boolean) => (): void => {
+    editor.settleSuggestion(accept);
+    editor.focus();
+  };
+  const settleBtns = [btn(ICONS.suggestionAccept, "Accept and go to the next suggestion", settle(true)), btn(ICONS.suggestionReject, "Reject and go to the next suggestion", settle(false))];
+  const goToSuggestion = (direction: 1 | -1) => (): void => {
+    editor.goToReview("suggestion", direction);
+    editor.focus();
+  };
+  const suggestionBtns = [btn(ICONS.suggestionPrev, "Previous suggestion", goToSuggestion(-1)), btn(ICONS.suggestionNext, "Next suggestion", goToSuggestion(1))];
+  refreshReviewButtons = (): void => {
+    const { suggestions, threads } = editor.getReview();
+    const viewing = editor.getMode() === "view";
+    newCommentBtn.disabled = viewing;
+    for (const b of commentBtns) b.disabled = !threads.some((t) => t.status === "open");
+    for (const b of suggestionBtns) b.disabled = suggestions.length === 0;
+    for (const b of settleBtns) b.disabled = viewing || suggestions.length === 0;
+  };
+  refreshReviewButtons();
   group(reviewTab, "Proofing");
   btn(ICONS.wordCount, "Word count", () => openWordCount());
 
@@ -4276,6 +4307,11 @@ if (toolbar) {
       if (v) build();
     };
     toggleReview = (): void => setOpen(!open);
+    showReview = (tab): void => {
+      if (open && activeTab === tab) return;
+      activeTab = tab;
+      setOpen(true);
+    };
     refreshReview = (): void => {
       if (open) build();
     };

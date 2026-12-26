@@ -48,6 +48,7 @@ import { createPaintLayer, type RemoteCaret, type PaintLayerOptions } from "./pa
 import { createChildDocument, type ChildDocument, type StyleContext } from "./child/childDocument";
 export type { ChildDocument, ChildContent, ChildRenderOptions, ChildEditorHandle, StyleContext } from "./child/childDocument";
 import { createSelectionController } from "./input/selectionController";
+import { nextReviewStop, reviewStops, wordAt, type ReviewKind, type ReviewStop } from "./editor/reviewStops";
 import { createObjectFrame } from "./input/objectController";
 import { bandRegionRect, createBandHoverController } from "./input/bandHoverController";
 import { clipOf, createImeProxy, type Clip } from "./input/imeProxy";
@@ -509,6 +510,11 @@ export interface Editor {
   seedReview(layer: ReviewLayer): void;
   /** Scroll to and select a suggestion or comment thread by id (panel "go to"). */
   revealReview(id: string): void;
+  /** Go to the next or previous open comment or suggestion, round the document. */
+  goToReview(kind: ReviewKind, direction: 1 | -1): void;
+  /** Accept or reject the suggestion at the caret, and go to the next one. With none at the
+   *  caret it only goes there. */
+  settleSuggestion(accept: boolean): void;
   acceptSuggestion(id: string): void;
   rejectSuggestion(id: string): void;
   acceptAllSuggestions(): void;
@@ -523,8 +529,8 @@ export interface Editor {
    *  point comment). `body` is a rich fragment; `mentions` are tagged users.
    *  Returns the new thread id, or null if there's no selection. */
   addComment(body: Fragment, mentions?: UserInfo[]): string | null;
-  /** Open the floating comment composer anchored to the current selection
-   *  (Google-Docs-style bubble). No-op in view mode or with no selection. */
+  /** Open the floating comment composer anchored to the current selection, or the word at the
+   *  caret (Google-Docs-style bubble). No-op in view mode. */
   startComment(): void;
   replyToComment(threadId: string, body: Fragment, mentions?: UserInfo[]): void;
   resolveThread(threadId: string, resolved?: boolean): void;
@@ -1328,6 +1334,34 @@ export function createEditor(
     const rect = caretRect(tree, from, scope());
     if (rect) paint.ensureVisible(rect, align);
     return true;
+  };
+
+  /** The comment or suggestion somebody went to last. Several can be at one place. */
+  let reviewStop: ReviewStop | null = null;
+  const goToStop = (stop: ReviewStop): void => {
+    if (goTo(stop.start, stop.end, "center")) reviewStop = stop;
+  };
+  /** Its id, while it is still what is selected. */
+  const currentStop = (): string | null => {
+    const at = reviewStop && [...review.suggestions, ...review.threads].find((x) => x.id === reviewStop!.id)?.anchor;
+    const same = (a: DocPosition, b: DocPosition): boolean => a.blockId === b.blockId && a.offset === b.offset;
+    return at && selection && same(at.start, selection.anchor) && same(at.end, selection.focus) ? reviewStop!.id : null;
+  };
+  const goToReview = (kind: ReviewKind, direction: 1 | -1): void => {
+    const range = orderedSelectionRange();
+    const stops = reviewStops(doc, review, kind).filter((s) => isPlaced(s.start.blockId));
+    const current = stops.find((s) => s.id === currentStop());
+    const next = nextReviewStop(doc, stops, current?.id ?? (direction > 0 ? range?.end : range?.start) ?? null, direction);
+    if (next) goToStop(next);
+  };
+  const settleSuggestion = (accept: boolean): void => {
+    if (mode === "view") return;
+    const here = review.suggestions.find((s) => s.id === currentStop())?.id ?? suggestionAtCaret()?.id;
+    if (!here) return goToReview("suggestion", 1);
+    const next = nextReviewStop(doc, reviewStops(doc, review, "suggestion").filter((s) => isPlaced(s.start.blockId)), here, 1)?.id;
+    commitResolution((accept ? acceptSuggestion : rejectSuggestion)(doc, review, here));
+    const after = reviewStops(doc, review, "suggestion").find((s) => s.id === next);
+    if (after) goToStop(after);
   };
 
   // ---- object selection (images): frame, resize, alignment, delete --------
@@ -2141,6 +2175,7 @@ export function createEditor(
   const commitCore = (trn: Transaction, reviewOps: ReviewOp[]): void => {
     const selectionBefore = selection;
     const before = doc;
+    const suggestionsBefore = review.suggestions;
     const { applied, inverses } = runOps(trn.ops);
     // A preview always reverts itself with another transient edit before the real one
     // is committed; back at the start means it is over.
@@ -2157,7 +2192,12 @@ export function createEditor(
     }
     // Review ops apply AFTER core ops, so their anchors are in post-core coords.
     const reviewInverses: ReviewOp[] = [];
-    for (const rop of reviewOps) reviewInverses.unshift(applyLocalReviewOp(rop));
+    for (const rop of reviewOps) {
+      const inverse = applyLocalReviewOp(rop);
+      // The edit may have taken a suggestion's text, and the suggestion with it.
+      const s = rop.type === "removeSuggestion" ? suggestionsBefore.find((x) => x.id === rop.id) : undefined;
+      reviewInverses.unshift(s ? { type: "addSuggestion", s } : inverse);
+    }
     if (trn.origin !== "transient" && (trn.ops.length > 0 || reviewOps.length > 0)) {
       undoMgr.record({
         ops: applied,
@@ -2271,6 +2311,10 @@ export function createEditor(
     refreshReviewDecorations();
   };
 
+  const caretIn = (a: { start: DocPosition; end: DocPosition }): boolean =>
+    selection !== null && comparePositions(tree, a.start, selection.focus, scope()) <= 0 && comparePositions(tree, selection.focus, a.end, scope()) <= 0;
+  const suggestionAtCaret = () => review.suggestions.find((s) => caretIn(s.anchor));
+
   const commitResolution = (r: Resolution | null): void => {
     if (!r) return;
     commitCore({ ops: r.ops, selectionAfter: selection, origin: "command" }, r.reviewOps);
@@ -2345,8 +2389,20 @@ export function createEditor(
     addComment,
     focusProxy: () => proxy.focus(),
   });
-  // Public: open the composer directly (kept for API parity).
-  const startComment = comments.openComposer;
+  const startComment = (): void => {
+    if (mode === "view" && !options.commentOnly) return;
+    if (selection && isCollapsed(selection) && !selectedObject) {
+      const { blockId, offset } = selection.focus;
+      const para = blockById(doc, blockId);
+      const word = para && wordAt(textOfRuns(para.runs), offset);
+      if (word) {
+        setSelection({ anchor: { blockId, offset: word.start }, focus: { blockId, offset: word.end } });
+        refreshSelectionVisuals();
+      }
+    }
+    if (!selection || isCollapsed(selection) || cellSelection) return options.onNotice?.("Select the text to comment on first.");
+    comments.openComposer();
+  };
   // The chip refresh is forward-declared (called from refreshSelectionVisuals + setMode).
   updateCommentAffordance = comments.updateAffordance;
 
@@ -4596,8 +4652,10 @@ export function createEditor(
     },
     revealReview: (id: string): void => {
       const anchor = (review.suggestions.find((s) => s.id === id) ?? review.threads.find((t) => t.id === id))?.anchor;
-      if (anchor && blockById(doc, anchor.start.blockId)) goTo(anchor.start, anchor.end, "center");
+      if (anchor && blockById(doc, anchor.start.blockId)) goToStop({ id, ...anchor });
     },
+    goToReview,
+    settleSuggestion,
     selectAll: (): void => {
       const paras = doc.blocks.filter((b): b is import("@cw/shared").Paragraph => b.kind === "paragraph");
       const first = paras[0];
@@ -4686,12 +4744,9 @@ export function createEditor(
       return b?.kind === "paragraph" && textOfRuns(b.runs).length === 0;
     },
     reviewAtCaret: (): { kind: "comment" | "suggestion"; id: string; resolved?: boolean } | null => {
-      if (!selection) return null;
-      const caret = selection.focus;
-      const inAnchor = (a: { start: DocPosition; end: DocPosition }): boolean =>
-        comparePositions(tree, a.start, caret, scope()) <= 0 && comparePositions(tree, caret, a.end, scope()) <= 0;
-      for (const s of review.suggestions) if (inAnchor(s.anchor)) return { kind: "suggestion", id: s.id };
-      for (const t of review.threads) if (inAnchor(t.anchor)) return { kind: "comment", id: t.id, resolved: t.status === "resolved" };
+      const suggestion = suggestionAtCaret();
+      if (suggestion) return { kind: "suggestion", id: suggestion.id };
+      for (const t of review.threads) if (caretIn(t.anchor)) return { kind: "comment", id: t.id, resolved: t.status === "resolved" };
       return null;
     },
     noteAtCaret: (): { kind: "footnote" | "endnote"; id: string } | null =>
