@@ -5,6 +5,7 @@
 // The store assigns each change its canonical seq; that is the single source of order.
 // Reconstructing a version is base snapshot + replay (shared).
 import type { Server } from "node:http";
+import type { Socket } from "node:net";
 import { MIN_PROTOCOL_VERSION, PROTOCOL_VERSION } from "@cw/shared";
 import cors, { type FastifyCorsOptions } from "@fastify/cors";
 import websocket from "@fastify/websocket";
@@ -14,7 +15,7 @@ import { Access, type Authorize, type Restrict } from "./auth/access";
 import { authorizerFromEnv } from "./auth/docToken";
 import { Cursors } from "./auth/cursor";
 import { ExportLinks } from "./auth/exportLink";
-import { BODY_LIMIT, CLOSE_GRACE_MS, WS_MAX_PAYLOAD } from "./config";
+import { BODY_LIMIT, CLOSE_GRACE_MS, CLOSE_LIMIT_MS, WS_MAX_PAYLOAD } from "./config";
 import type { AppContext } from "./context";
 import { emitter, type ServerEventListener } from "./events";
 import { corsOptions } from "./plugins/cors";
@@ -120,7 +121,7 @@ export async function createApp(store: ChangeStore, opts: AppOptions = {}): Prom
     sessionEndMs: opts.sessionEndMs ?? Number(env.SESSION_END_DEBOUNCE_MS ?? 8000),
     onSessionEnd: (docId, end) => void dispatcher.onSessionEnded(docId, end),
   });
-  const documents = new Documents(store, bcast, dispatcher);
+  const documents = new Documents(store, bcast, dispatcher, report);
   const ctx: AppContext = { store, access, cursors: new Cursors(linkSecret), bcast, documents, dispatcher, emit: emitter(opts.onEvent, report), report, fetch: fetcher, recheckMs: opts.recheckMs ?? Number(env.AUTH_RECHECK_MS ?? 60_000), minProtocol };
 
   const app = Fastify({
@@ -158,9 +159,25 @@ export async function createApp(store: ChangeStore, opts: AppOptions = {}): Prom
     // Browsers open connections ahead and may never use them, which Node doesn't count as idle,
     // and a sleeping tab doesn't answer. Closing would wait for both.
     setTimeout(() => {
-      app.server.closeAllConnections();
-      for (const ws of app.websocketServer.clients) ws.terminate();
+      closing = true;
+      for (const c of connections) if (!busy.has(c)) c.destroy();
     }, CLOSE_GRACE_MS).unref();
+    setTimeout(() => connections.forEach((c) => c.destroy()), CLOSE_LIMIT_MS).unref();
+  });
+  const connections = new Set<Socket>();
+  /** Those with a request that is being answered. WebSockets don't count. */
+  const busy = new Set<Socket>();
+  let closing = false;
+  app.server.on("connection", (c) => {
+    connections.add(c);
+    c.once("close", () => connections.delete(c));
+  });
+  app.server.on("request", ({ socket: c }, res) => {
+    busy.add(c);
+    res.once("close", () => {
+      busy.delete(c);
+      if (closing) c.destroySoon();
+    });
   });
 
   await app.ready();

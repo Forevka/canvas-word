@@ -20,4 +20,7 @@ export const WS_MAX_PAYLOAD = Number(process.env.WS_MAX_PAYLOAD ?? 16 * 1024 * 1
 export const WS_HEARTBEAT_MS = Number(process.env.WS_HEARTBEAT_MS ?? 30_000);
 
 /** How long connections may take to end when the server stops, once everything is stored. */
-export const CLOSE_GRACE_MS = 5000;
+export const CLOSE_GRACE_MS = 5_000;
+/** The same for those with a request that is still being answered, such as a long PDF. Docker
+ *  and others kill a process after a while, often 30 seconds. */
+export const CLOSE_LIMIT_MS = 20_000;

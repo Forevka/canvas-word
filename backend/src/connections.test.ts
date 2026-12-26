@@ -20,7 +20,7 @@ const start = async (opts: AppOptions = {}) => {
   const { app } = await createApp(store, { authorize: () => ({ namespace: "default", role: "write", docId }), ...opts });
   closing.push(() => app.close());
   await app.listen({ port: 0, host: "127.0.0.1" });
-  return { app, docId, port: (app.server.address() as AddressInfo).port };
+  return { app, store, docId, port: (app.server.address() as AddressInfo).port };
 };
 
 it("a server stops although a connection was never used and a tab doesn't answer", async () => {
@@ -39,6 +39,21 @@ it("a server stops although a connection was never used and a tab doesn't answer
   const from = Date.now();
   await app.close();
   expect(Date.now() - from).toBeLessThan(8000);
+}, 15_000);
+
+it("a request that is running when the server stops is answered", async () => {
+  const { app, store, docId, port } = await start({ authorize: null });
+  const versions = store.listVersions.bind(store);
+  store.listVersions = async (id) => {
+    await new Promise((done) => setTimeout(done, 6500));
+    return versions(id);
+  };
+  const answer = fetch(`http://127.0.0.1:${port}/docs/${docId}/versions`);
+  await new Promise((done) => setTimeout(done, 200));
+  const from = Date.now();
+  await app.close();
+  expect(Date.now() - from).toBeLessThan(8000);
+  expect((await answer).status).toBe(200);
 }, 15_000);
 
 it("an editor older than minProtocol is told to reload, and others are let in", async () => {
