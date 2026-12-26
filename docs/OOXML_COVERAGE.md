@@ -461,6 +461,7 @@ settings.xml
 ├─ w:compat/w:compatSetting ............ ✅ (round-tripped verbatim)
 ├─ w15:docId (accepts w14:docId too) ... ✅ (document identity GUID, round-tripped verbatim)
 ├─ w:zoom/w:documentProtection/hyphenation/w:docVars/w:themeFontLang … 📦
+│  └─ w:docVar WordCanvas.WordGoal ...... ✅ (the goal for the word count; Word keeps it)
 └─ w:proofState/w:trackRevisions/w:mailMerge … ❌
 w:document/w:background @w:color ........ ✅ page fill (VML/gradient/image fill dropped)
 theme1.xml (font/color scheme) .......... ✅ resolved, and 📦

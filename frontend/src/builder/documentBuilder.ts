@@ -192,6 +192,13 @@ export class DocumentBuilder extends StoryBuilder {
     return this;
   }
 
+  /** Set how many words the document should get; the editor shows it next to the word
+   *  count. Non-positive values are ignored. */
+  wordGoal(words: number): this {
+    if (words > 0) this.ctx.doc.wordGoal = Math.round(words);
+    return this;
+  }
+
   /** Register (or override) a named style. Register BEFORE applying it —
    *  withStyle() resolves at call time, not at build(). */
   style(def: NamedStyle): this {

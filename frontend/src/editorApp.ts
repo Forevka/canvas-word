@@ -1,4 +1,4 @@
-import { bakeReview, colorForId, configureIds, deserializeDocument, forEachReviewImage, freshId, reconstruct, serializeDocument, DEFAULT_CHAR_STYLE, DOCX_MIME, PDF_MIME, PX_PER_INCH, ptToPx as sharedPtToPx, pxToPt as sharedPxToPt, type Change, type DocSelection, type Document, type Fragment, type ParaStyle, type Op, type ReviewLayer, type ReviewOp, WS_CLOSE } from "@cw/shared";
+import { bakeReview, colorForId, configureIds, deserializeDocument, forEachReviewImage, freshId, reconstruct, serializeDocument, DEFAULT_CHAR_STYLE, DOCX_MIME, PDF_MIME, PX_PER_INCH, ptToPx as sharedPtToPx, pxToPt as sharedPxToPt, countableParts, countDocument, countParagraph, countRuns, sliceRuns, type Change, type CountOptions, type DocSelection, type Document, type Fragment, type ParaStyle, type Op, type ReviewLayer, type ReviewOp, type TextCounts, WS_CLOSE } from "@cw/shared";
 import { resolveConfig, type ChromePreset } from "./config";
 import { emptyParagraphFor } from "./builder/blockFactory";
 import { mediaIdsOf, mediaStore, mediaUrl, pruneOrphanMedia, registerMediaBytes, registerMediaRetention, rehydrateDocMedia } from "./media/store";
@@ -8,7 +8,7 @@ import { onlineBadge } from "./sync/onlineBadge";
 import { SyncClient } from "./sync/SyncClient";
 import { createEditor, type CurrentFormat, type EditMode, type InspectorProbe } from "./index";
 import type { Command } from "./editor/state";
-import type { Paragraph, ShapeDash } from "@cw/shared";
+import type { ShapeDash } from "@cw/shared";
 import { createLayoutEngine } from "./layout/engine";
 import { sampleDoc } from "./model/sampleDoc";
 import { stressDoc } from "./model/stressDoc";
@@ -124,6 +124,7 @@ import {
   insertPageBreak,
   insertSectionBreak,
   insertTocCmd,
+  setWordGoal,
   reorderPageGroupCmd,
   updateTocFieldCmd,
   insertFootnoteCmd,
@@ -468,6 +469,9 @@ let syncToolbar: () => void = () => {};
 let syncZoom: (zoom: number) => void = () => {};
 let refreshOutline: () => void = () => {};
 let refreshStatus: () => void = () => {};
+/** The words of the selection, for the status bar and an open Word count dialog. */
+let refreshSelectedWords: () => void = () => {};
+let openWordCount: () => void = () => {};
 // Document-identity / save-state chrome (top-left of the ribbon). Forward-
 // declared like the refreshers above so replaceDocument() / onChange (defined
 // before the toolbar block builds the widget) can drive them; they stay no-ops
@@ -609,6 +613,7 @@ const editorOpts = {
     // Coalesced (rAF) because this fires continuously during a drag and refresh reads
     // layout; onChange stays synchronous for typing/caret immediacy.
     scheduleRefreshContextToolbars();
+    refreshSelectedWords();
     refreshInspector();
     refreshMinimalBar();
     refreshDevPanel();
@@ -2761,6 +2766,8 @@ if (toolbar) {
   const reviewTab = tab("review", "Review");
   group(reviewTab, "Comments");
   btn(ICONS.comment, "Review pane — comments and suggestions", () => toggleReview());
+  group(reviewTab, "Proofing");
+  btn(ICONS.wordCount, "Word count", () => openWordCount());
 
   // ===== Table Tools — contextual tab (only while the caret is in a table) ==
   const tableTab = tab("table", "Table Tools", undefined, (f) => f.inTable);
@@ -5141,7 +5148,12 @@ if (toolbar) {
       return s;
     };
     const pageItem = item(left);
-    const wordItem = item(left);
+    const wordItem = document.createElement("button");
+    wordItem.type = "button";
+    wordItem.className = "sb-item sb-words";
+    wordItem.title = "Word count";
+    wordItem.addEventListener("click", () => openWordCount());
+    left.append(wordItem);
 
     const zBtn = (label: string, title: string, onClick: () => void): void => {
       const b = document.createElement("button");
@@ -5186,27 +5198,92 @@ if (toolbar) {
       pageItem.textContent = `Page ${Math.min(current, pageCount)} of ${pageCount}`;
     };
 
-    // This runs at every key. A paragraph that wasn't edited is the same object as before, so
-    // only the edited one is counted again.
-    const counts = new WeakMap<Paragraph, { chars: number; words: number }>();
-    const counted = (p: Paragraph): { chars: number; words: number } => {
-      let n = counts.get(p);
-      if (!n) {
-        const t = textOfRuns(p.runs);
-        counts.set(p, (n = { chars: t.length, words: t.match(/\S+/g)?.length ?? 0 }));
+    // What to count is this person's choice, for every document.
+    const COUNTED = { notes: false, headersFooters: false, tables: true, captions: true, bibliography: true };
+    let countOptions: CountOptions = Object.fromEntries(
+      Object.entries(COUNTED).map(([part, byDefault]) => {
+        const chosen = readPref(`cw:pref:count.${part}`, ["yes", "no"]);
+        return [part, chosen === null ? byDefault : chosen === "yes"];
+      }),
+    );
+    let countDialog: { refresh(): void; close(): void } | null = null;
+    let total = 0;
+
+    const selectedCounts = (): TextCounts | null => {
+      const ranges = editor.getSelectedRanges().filter((r) => r.end > r.start);
+      if (ranges.length === 0) return null;
+      const sum: TextCounts = { words: 0, chars: 0, charsNoSpaces: 0, paragraphs: 0 };
+      for (const { para, start, end } of ranges) {
+        const whole = start === 0 && end >= textOfRuns(para.runs).length;
+        const n = whole ? countParagraph(para) : countRuns(sliceRuns(para.runs, start, end));
+        for (const k of ["words", "chars", "charsNoSpaces", "paragraphs"] as const) sum[k] += n[k];
       }
-      return n;
+      return sum;
+    };
+    const showWords = (): void => {
+      const n = (words: number): string => words.toLocaleString("en-US");
+      const goal = editor.getDocument().wordGoal;
+      const selected = selectedCounts();
+      wordItem.textContent = `${selected ? `${n(selected.words)} of ` : ""}${n(total)}${goal && !selected ? ` of ${n(goal)}` : ""} word${total === 1 && !goal ? "" : "s"}`;
+      if (goal) {
+        const line = document.createElement("span");
+        line.className = "sb-goal";
+        const done = document.createElement("i");
+        done.style.width = `${Math.min(100, (total / goal) * 100)}%`;
+        line.append(done);
+        wordItem.append(line);
+      }
+      wordItem.title = goal ? `Word count: ${Math.floor((total / goal) * 100)}% of the goal of ${n(goal)} words` : "Word count";
+      countDialog?.refresh();
+    };
+    // A drag over text moves the selection many times in a frame.
+    let selectedFrame = 0;
+    refreshSelectedWords = (): void => {
+      selectedFrame ||= requestAnimationFrame(() => {
+        selectedFrame = 0;
+        if (!teardown.signal.aborted) showWords();
+      });
+    };
+    let countOpening = false;
+    openWordCount = (): void => {
+      if (countDialog) return countDialog.close();
+      if (countOpening) return;
+      countOpening = true;
+      void import("./ui/wordCount").then(({ showWordCount, countLines }) => {
+        countOpening = false;
+        if (teardown.signal.aborted) return;
+        // An older server doesn't know the operation that sets a goal.
+        const maySetGoal = !readonly && editor.getMode() !== "view" && (!sync || sync.serverProtocol >= 2);
+        countDialog = showWordCount({
+          surfaces,
+          counts: () => {
+            const [d, tree] = [editor.getDocument(), editor.getLayoutTree()];
+            const selected = selectedCounts();
+            return {
+              document: { ...countDocument(d, countOptions), ...countLines(tree, d, countOptions) },
+              selection: selected && { ...selected, ...countLines(tree, d, countOptions, editor.getSelectedRanges()) },
+            };
+          },
+          parts: countableParts(editor.getDocument()),
+          options: countOptions,
+          onOptions: (next) => {
+            countOptions = next;
+            for (const [part, on] of Object.entries(next)) writePref(`cw:pref:count.${part}`, on ? "yes" : "no");
+            refreshStatus();
+          },
+          goal: () => editor.getDocument().wordGoal,
+          setGoal: maySetGoal ? (words) => editor.dispatch(setWordGoal(words)) : undefined,
+          onClose: () => {
+            countDialog = null;
+            editor.focus();
+          },
+        });
+      });
     };
     refreshStatus = (): void => {
       pageCount = editor.getLayoutInfo().pageCount;
-      let chars = 0;
-      let words = 0;
-      for (const p of paragraphsOf(editor.getDocument())) {
-        const n = counted(p);
-        chars += n.chars;
-        words += n.words;
-      }
-      wordItem.textContent = `${words} word${words === 1 ? "" : "s"} · ${chars} character${chars === 1 ? "" : "s"}`;
+      total = countDocument(editor.getDocument(), countOptions).words;
+      showWords();
       const pct = Math.round(editor.getZoom() * 100);
       slider.value = String(Math.min(300, Math.max(50, pct)));
       zLabel.textContent = `${pct}%`;

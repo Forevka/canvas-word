@@ -510,4 +510,6 @@ export interface Document {
   /** Block id of the paragraph holding the (empty/placeholder) `TOC` field, captured
    *  on import so a headless render can build the entries at the right spot. */
   tocAnchorBlockId?: string;
+  /** How many words the document should get, shown next to its word count. */
+  wordGoal?: number;
 }

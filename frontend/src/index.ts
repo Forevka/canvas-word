@@ -12,7 +12,7 @@ import { isCollapsed, colorForId, userDisplayName, freshId, DEFAULT_CHAR_STYLE }
 import type { ResolvedBehavior, ResolvedTheme } from "./config";
 import { ZOOM_STEP } from "./uiConstants";
 import { adoptDocument, applyEdit, completeOp, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op } from "@cw/shared";
-import { bandParagraphs, blockById, buildTableGrid, containerListOf, gridOriginOfCell, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, styleAtRuns, styleOfCharAt, textOfRuns } from "@cw/shared";
+import { bandParagraphIds, bandParagraphs, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
 import { createLayoutEngine, type LayoutEngine } from "./layout/engine";
 import {
@@ -281,6 +281,8 @@ export interface Editor {
   focus(): void;
   getDocument(): Document;
   getSelection(): DocSelection | null;
+  /** The selected text by paragraph, also when table cells are selected. Empty for a caret. */
+  getSelectedRanges(): { para: Paragraph; start: number; end: number }[];
   /** Move the caret/selection programmatically (null clears it). Unlike
    *  revealBlock/revealBookmark this does NOT scroll — it just sets the anchor so
    *  a following command (insert/format) targets the range. Used by agent tools. */
@@ -2844,6 +2846,33 @@ export function createEditor(
     return cmp <= 0 ? [selection.anchor, selection.focus] : [selection.focus, selection.anchor];
   };
 
+  const selectedRanges = (): { para: Paragraph; start: number; end: number }[] => {
+    const whole = (para: Paragraph) => ({ para, start: 0, end: textOfRuns(para.runs).length });
+    if (cellSelection) {
+      const found = findTableById(doc, cellSelection.tableId);
+      if (!found) return [];
+      const grid = buildTableGrid(found.table);
+      const { anchor: a, focus: f } = cellSelection;
+      const r = normalizeRect(grid, { r0: a.row, c0: a.col, r1: f.row, c1: f.col });
+      const cells = new Set(grid.slots.slice(r.r0, r.r1 + 1).flatMap((row) => row.slice(r.c0, r.c1 + 1).map((s) => s?.cell)));
+      return [...cells].flatMap((c) => c?.blocks ?? []).flatMap((b) => (b.kind === "paragraph" ? [whole(b)] : []));
+    }
+    const o = orderedSelection();
+    if (!o) return [];
+    const [from, to] = [blockIndexOf(doc, o[0].blockId), blockIndexOf(doc, o[1].blockId)];
+    if (from < 0 || to < from) return [];
+    // A selection in the body passes over text boxes, headers and footers.
+    const [boxes, bands] = [shapeTextParagraphIds(doc), bandParagraphIds(doc)];
+    const [inBox, inBand] = [boxes.has(o[0].blockId), bands.has(o[0].blockId)];
+    return paragraphsOf(doc)
+      .slice(from, to + 1)
+      .filter((p) => boxes.has(p.id) === inBox && bands.has(p.id) === inBand)
+      .map((p) => {
+        const { para, start, end } = whole(p);
+        return { para, start: p.id === o[0].blockId ? o[0].offset : start, end: p.id === o[1].blockId ? o[1].offset : end };
+      });
+  };
+
   // The clipboard flavors for the active selection: a rectangular cell selection
   // serializes as an HTML table + tab-separated text; otherwise the text range.
   const clipboardPayload = (): { html: string; text: string } | null => {
@@ -4293,6 +4322,7 @@ export function createEditor(
     getDocument(): Document {
       return doc;
     },
+    getSelectedRanges: selectedRanges,
     getSelection(): DocSelection | null {
       return selection;
     },

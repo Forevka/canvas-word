@@ -253,6 +253,7 @@ class Emitter {
     const w = this.writer;
     const d = this.doc;
     if (d.defaultTabStopPx !== undefined) w.line(`b.defaultTabStop(${lit(d.defaultTabStopPx)});`);
+    if (d.wordGoal !== undefined) w.line(`b.wordGoal(${lit(d.wordGoal)});`);
     for (const [id, def] of Object.entries(d.lists ?? {})) {
       w.line(`b.listDefinition(${lit(id)}, ${lit({ levels: def.levels }, "  ")});`);
     }

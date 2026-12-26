@@ -182,6 +182,7 @@ export function writeDocx(
     ...(doc.defaultTabStopPx !== undefined ? { defaultTabStopPx: doc.defaultTabStopPx } : {}),
     ...(doc.compatSettings ? { compatSettings: doc.compatSettings } : {}),
     ...(doc.docId ? { docId: doc.docId } : {}),
+    ...(doc.wordGoal !== undefined ? { wordGoal: doc.wordGoal } : {}),
     ...(doc.carried ? { carried: doc.carried } : {}),
   });
   overrides.push(["/word/settings.xml", CT.settings]);

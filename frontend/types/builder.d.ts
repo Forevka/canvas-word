@@ -390,6 +390,9 @@ export declare class DocumentBuilder extends StoryBuilder {
   /** Register (or override) a REAL table style (OOXML w:style[type=table]) with
    *  conditional bands. Reference it via .table(rows, { styleId: def.id }). */
   tableStyle(def: TableStyle): this;
+  /** Set how many words the document should get; the editor shows it next to the word
+   *  count. Non-positive values are ignored. */
+  wordGoal(words: number): this;
   /** Snapshot the document: deep clone, guaranteed at least one paragraph. */
   build(): Document;
 }

@@ -144,6 +144,11 @@ function withSelectionDeleted(
   return { ops, at: from };
 }
 
+/** How many words the document should get; null for no goal. */
+export const setWordGoal =
+  (words: number | null): Command =>
+  (s) => ((s.doc.wordGoal ?? null) === words ? null : tr([{ type: "setWordGoal", words }], s.selection, "command"));
+
 const tr = (ops: Op[], selectionAfter: DocSelection | null, origin: TransactionOrigin): Transaction => ({
   ops,
   selectionAfter,

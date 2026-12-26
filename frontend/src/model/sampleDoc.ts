@@ -917,6 +917,7 @@ export function sampleDoc(): Document {
     // Document-level default tab interval (w:defaultTabStop) — 0.75in instead of the
     // engine's 0.5in fallback, so the tab-stop demo above visibly honors it (#63).
     defaultTabStopPx: 72,
+    wordGoal: 5000,
   };
   return doc;
 }

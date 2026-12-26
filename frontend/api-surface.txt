@@ -126,6 +126,7 @@
 . interface Document.tableStyles?
 . interface Document.tocAnchorBlockId?
 . interface Document.tocInstruction?
+. interface Document.wordGoal?
 . type EditMode
 . interface EditorBehavior
 . interface EditorBehavior.gridSpacingPx?
@@ -511,6 +512,7 @@
 ./builder interface Document.tableStyles?
 ./builder interface Document.tocAnchorBlockId?
 ./builder interface Document.tocInstruction?
+./builder interface Document.wordGoal?
 ./builder class DocumentBuilder
 ./builder class DocumentBuilder.build
 ./builder class DocumentBuilder.bulletList
@@ -530,6 +532,7 @@
 ./builder class DocumentBuilder.table
 ./builder class DocumentBuilder.tableStyle
 ./builder class DocumentBuilder.warnings
+./builder class DocumentBuilder.wordGoal
 ./builder interface EquationOptions
 ./builder interface EquationOptions.align?
 ./builder interface EquationOptions.scale?
@@ -763,6 +766,7 @@
 ./codegen interface Document.tableStyles?
 ./codegen interface Document.tocAnchorBlockId?
 ./codegen interface Document.tocInstruction?
+./codegen interface Document.wordGoal?
 ./codegen interface DocxCodegenResult
 ./codegen interface DocxCodegenResult.code
 ./codegen interface DocxCodegenResult.importWarnings
@@ -831,6 +835,7 @@
 ./query interface Document.tableStyles?
 ./query interface Document.tocAnchorBlockId?
 ./query interface Document.tocInstruction?
+./query interface Document.wordGoal?
 ./query class DocumentEditor
 ./query class DocumentEditor.append
 ./query class DocumentEditor.canRedo
@@ -1103,6 +1108,7 @@
 ./import interface Document.tableStyles?
 ./import interface Document.tocAnchorBlockId?
 ./import interface Document.tocInstruction?
+./import interface Document.wordGoal?
 ./import interface ImportMedia
 ./import interface ImportMedia.bytes
 ./import interface ImportMedia.mime
@@ -1155,6 +1161,7 @@
 ./export interface Document.tableStyles?
 ./export interface Document.tocAnchorBlockId?
 ./export interface Document.tocInstruction?
+./export interface Document.wordGoal?
 ./export type ExportFormat
 ./export interface ExportResult
 ./export interface ExportResult.bytes
@@ -1195,6 +1202,7 @@
 ./recalc-docx interface Document.tableStyles?
 ./recalc-docx interface Document.tocAnchorBlockId?
 ./recalc-docx interface Document.tocInstruction?
+./recalc-docx interface Document.wordGoal?
 ./recalc-docx interface PatchResult
 ./recalc-docx interface PatchResult.bytes
 ./recalc-docx interface PatchResult.changed

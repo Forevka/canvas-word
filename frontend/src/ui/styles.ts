@@ -653,6 +653,13 @@ const CSS = `
 .cw-statusbar .sb-left, .cw-statusbar .sb-right { display: flex; align-items: center; gap: 16px; }
 .cw-statusbar .sb-right { gap: 8px; }
 .cw-statusbar .sb-item { white-space: nowrap; }
+.cw-statusbar button.sb-words {
+  position: relative; height: 20px; padding: 0 6px; margin: 0 -6px; border: none; border-radius: 3px;
+  background: transparent; color: inherit; font: inherit; cursor: pointer;
+}
+.cw-statusbar button.sb-words:hover { background: rgba(255,255,255,0.18); }
+.cw-statusbar .sb-goal { position: absolute; left: 6px; right: 6px; bottom: 0; height: 2px; border-radius: 1px; background: rgba(255,255,255,0.3); overflow: hidden; }
+.cw-statusbar .sb-goal > i { display: block; height: 100%; background: #fff; }
 .cw-statusbar .sb-sep { width: 1px; height: 14px; background: rgba(255,255,255,0.35); }
 .cw-statusbar button.sb-btn {
   background: transparent; border: none; color: #fff; cursor: pointer; font-size: 15px;

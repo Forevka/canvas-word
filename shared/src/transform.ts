@@ -298,6 +298,7 @@ function slotOf(op: Op): string | null {
     case "setTableStyleSheet":
     case "setSectionProps":
     case "setTocInstruction":
+    case "setWordGoal":
     case "setDocument":
       return "";
     default:

@@ -157,6 +157,7 @@ export type Op =
   | { type: "setSdtProps"; id: string; props: SdtProps | null }
   | { type: "setField"; id: string; def: FieldDef | null }
   | { type: "setTocInstruction"; instruction: string | null }
+  | { type: "setWordGoal"; words: number | null }
   | { type: "setBookmark"; name: string; range: BookmarkRange | null }
   | { type: "setDocument"; doc: Document };
 
@@ -1479,6 +1480,16 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
         inverse: { type: "setTocInstruction", instruction: old },
         mapPosition: identity,
         dirtyBlockIds: [], // entries are regenerated via insert/removeBlock ops in the same tx
+      };
+    }
+
+    case "setWordGoal": {
+      const { wordGoal: old, ...rest } = doc;
+      return {
+        doc: op.words === null ? rest : { ...rest, wordGoal: op.words },
+        inverse: { type: "setWordGoal", words: old ?? null },
+        mapPosition: identity,
+        dirtyBlockIds: [],
       };
     }
 
