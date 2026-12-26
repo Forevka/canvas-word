@@ -12,6 +12,7 @@ import type { Pool } from "pg";
 import { PROTOCOL_VERSION, SNAPSHOT_VERSION, transformOps, type Change, type Op, type ReviewLayer, type ReviewOpEnvelope, type SerializedDocument, type UserInfo } from "@cw/shared";
 import type { ResolvedFontsConfig } from "@forevka/wordcanvas/export";
 import { mediaKey, type MediaStorage } from "../media/MediaStorage";
+import { ours, RefusedError } from "./refused";
 import { toJson } from "./storable";
 
 export type { ResolvedFontsConfig } from "@forevka/wordcanvas/export";
@@ -471,7 +472,7 @@ export class PgChangeStore implements ChangeStore {
         "SELECT head_version FROM documents WHERE id = $1 AND namespace = $2 AND deleted_at IS NULL FOR UPDATE",
         [docId, this.namespace],
       );
-      if ((doc.rowCount ?? 0) === 0) throw new Error(`document ${docId} not found`);
+      if ((doc.rowCount ?? 0) === 0) throw new RefusedError(404, "document not found");
       // Idempotency: a re-submitted change (same id) returns the stored one.
       const existing = await client.query(
         `SELECT ${CHANGE_COLS} FROM changes WHERE doc_id = $1 AND change_id = $2`,
@@ -493,7 +494,7 @@ export class PgChangeStore implements ChangeStore {
           [docId, change.baseVersion, seq],
         );
         const against = concurrent.rows.flatMap((r) => r.ops);
-        ops = transformOps(change.ops, against, "right");
+        ops = ours(() => transformOps(change.ops, against, "right"));
       }
 
       await client.query(
@@ -686,7 +687,7 @@ export class PgChangeStore implements ChangeStore {
       // Otherwise a checkpoint could see op 8 before op 7 is there, and record that it
       // has everything up to 8.
       const doc = await client.query("UPDATE documents SET updated_at = now() WHERE id = $1 AND namespace = $2 AND deleted_at IS NULL", [docId, this.namespace]);
-      if (doc.rowCount === 0) throw new Error(`document ${docId} not found`);
+      if (doc.rowCount === 0) throw new RefusedError(404, "document not found");
       const res = await client.query<{ id: string }>(
         `INSERT INTO review_ops (doc_id, op, depends_on_seq, author_id, op_id) VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (doc_id, op_id) DO NOTHING RETURNING id`,

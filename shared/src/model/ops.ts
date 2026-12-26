@@ -29,6 +29,7 @@ import { own } from "../citations/clean";
 import { BAND_CONTAINERS } from "./document";
 import type { MathEquation } from "./math";
 import { sdtPathEq } from "./sdt";
+import { missingCell, rowChange, tableChange } from "./tableChange";
 import { DEFAULT_CHAR_STYLE } from "./defaults";
 import { besideMark, isMark, isNewMark, noteOf, partMarkRuns } from "./marks";
 import type { DocPosition } from "./position";
@@ -116,8 +117,9 @@ function normalizeCrop(c: NonNullable<ImageBlock["crop"]>): NonNullable<ImageBlo
 }
 
 export type Op =
-  | { type: "insertText"; at: DocPosition; text: string; style?: CharStyle }
-  | { type: "insertRuns"; at: DocPosition; runs: Run[] }
+  /** `suggestion` is the id of the suggested insertion that the text is part of. */
+  | { type: "insertText"; at: DocPosition; text: string; style?: CharStyle; suggestion?: string }
+  | { type: "insertRuns"; at: DocPosition; runs: Run[]; suggestion?: string }
   | { type: "deleteRange"; blockId: string; start: number; end: number }
   /** Restyle a paragraph by writing its runs. With `range`, only that stretch: this is
    *  what a restyle becomes when its paragraph has meanwhile been merged. */
@@ -127,20 +129,26 @@ export type Op =
   | { type: "setParaStyle"; blockId: string; patch: Partial<ParaStyle>; unset?: (keyof ParaStyle)[] }
   /** `tailAfter` places the new paragraph after that sibling instead of right after the
    *  first half: undoing a merge puts back a paragraph that was further down. */
-  | { type: "splitParagraph"; at: DocPosition; newBlockId: string; newStyle?: ParaStyle; newSdtPath?: string[]; tailAfter?: string }
+  | { type: "splitParagraph"; at: DocPosition; newBlockId: string; newStyle?: ParaStyle; newSdtPath?: string[]; tailAfter?: string; index?: number }
   /** Without `second`, merges whatever paragraph comes next. Commands leave it out;
    *  completeOp() fills it in before the op is shared. */
   | { type: "mergeParagraphs"; firstBlockId: string; second?: MergedParagraph }
-  | { type: "insertBlock"; index: number; block: Block; where?: Container }
-  | { type: "removeBlock"; blockId: string }
+  /** `moved`: the two together move a block. What others do in it meanwhile, and the comments
+   *  and bookmarks on it, go with it. `index` is where it was, and in a split where the
+   *  divided block is, for those who move or insert blocks at the same time. */
+  | { type: "insertBlock"; index: number; block: Block; where?: Container; moved?: true }
+  | { type: "removeBlock"; blockId: string; moved?: true; index?: number }
   | { type: "setImageProps"; blockId: string; patch: ImagePropsPatch }
   | { type: "setShapeProps"; blockId: string; patch: ShapePropsPatch }
   | { type: "setEquation"; blockId: string; equation: MathEquation }
   | { type: "setEquationAlign"; blockId: string; align: "left" | "center" | "right" }
   | { type: "setEquationScale"; blockId: string; scale: number }
   | { type: "setCustomBlockData"; blockId: string; data: unknown }
-  | { type: "setTableRow"; tableId: string; rowIndex: number; row: TableRow }
-  | { type: "setTableStructure"; tableId: string; rows: TableRow[]; colFractions?: number[] }
+  /** This and the next carry text that others may be changing. `change` says what of it is new,
+   *  so that both can be kept (transformTables.ts); applying them doesn't need it. completeOp()
+   *  fills it in. Without it, all of it counts as new. */
+  | { type: "setTableRow"; tableId: string; rowIndex: number; row: TableRow; change?: TableChange }
+  | { type: "setTableStructure"; tableId: string; rows: TableRow[]; colFractions?: number[]; change?: TableChange }
   | { type: "setTableStyleRef"; tableId: string; styleId: string | null; condOverrides?: import("./document").TableCondOverrides | null }
   | { type: "setTableColFractions"; blockId: string; fractions: number[] }
   | { type: "setTableWidthMode"; blockId: string; mode: TableBlock["widthMode"] }
@@ -173,6 +181,26 @@ export type Op =
   | { type: "setWordGoal"; words: number | null }
   | { type: "setBookmark"; name: string; range: BookmarkRange | null }
   | { type: "setDocument"; doc: Document };
+
+/** Null takes a property away. */
+export type CellPatch = { [K in Exclude<keyof TableCell, "id" | "blocks" | "colSpan" | "rowSpan">]?: TableCell[K] | null };
+
+export interface TableChange {
+  /** Properties of cells, by the cells' ids. */
+  cells?: Record<string, CellPatch>;
+  /** The blocks in cells that came, went or changed. */
+  blocks?: string[];
+  /** The rows from this one on came at the end. */
+  added?: number;
+  /** Properties of the row (setTableRow). */
+  props?: { [K in keyof RowProps]?: RowProps[K] | null };
+  /** Cells were merged or divided: which cell is now in the place of one that is gone, and
+   *  where the text of paragraphs that went with it is now. */
+  into?: Record<string, string>;
+  joins?: Extract<Op, { type: "mergeParagraphs" }>[];
+  /** A column went or came back. `id` is of a cell in it. */
+  column?: { index: number; id: string; back: boolean };
+}
 
 /** The paragraph a merge does away with. Edits made to it meanwhile can only follow
  *  its text if the op says where that went. */
@@ -221,11 +249,26 @@ export interface SectionGeometry {
  *  (default header/footer + first/even variants). */
 export type Container = "body" | BandContainer;
 
+/** Text that an op puts in. */
+export interface Inserted {
+  at: DocPosition;
+  length: number;
+  suggestion?: string;
+}
+/** Where positions go. Of inserted text a suggestion has to know more: whether it is part of it. */
+export type MapPosition = ((pos: DocPosition) => DocPosition) & { inserted?: Inserted };
+
+export function insertedBy(op: Op): Inserted | null {
+  if (op.type !== "insertText" && op.type !== "insertRuns") return null;
+  const length = op.type === "insertText" ? op.text.length : textOfRuns(op.runs).length;
+  return { at: op.at, length, ...(op.suggestion !== undefined ? { suggestion: op.suggestion } : {}) };
+}
+
 export interface ApplyResult {
   doc: Document;
   inverse: Op;
   /** Remaps any stored position across this edit (selection, bookmarks). */
-  mapPosition(pos: DocPosition): DocPosition;
+  mapPosition: MapPosition;
   dirtyBlockIds: string[];
 }
 
@@ -519,7 +562,7 @@ function replaceCellBlocks(
   const blocks = containerBlocks(doc, where).slice();
   const table = blocks[bi] as TableBlock;
   const rows = table.rows.slice();
-  const row = { cells: rows[ri]!.cells.slice() };
+  const row = { ...rows[ri]!, cells: rows[ri]!.cells.slice() };
   row.cells[ci] = { ...row.cells[ci]!, blocks: cellBlocks };
   rows[ri] = row;
   blocks[bi] = { ...table, rows, revision: table.revision + 1 };
@@ -683,6 +726,8 @@ export function effectiveFractions(t: TableBlock): number[] {
   return Array.from({ length: n }, () => 1 / n);
 }
 
+const withChange = (change: TableChange | undefined): { change?: TableChange } => (change ? { change } : {});
+
 function bump(block: Paragraph, runs: Run[]): Paragraph {
   return { ...block, runs, revision: block.revision + 1 };
 }
@@ -696,10 +741,10 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       return {
         doc: replaceParagraphAt(doc, loc, bump(block, runs)),
         inverse: { type: "deleteRange", blockId: block.id, start: op.at.offset, end: op.at.offset + len },
-        mapPosition: (p) =>
+        mapPosition: Object.assign((p: DocPosition) =>
           p.blockId === block.id && p.offset >= op.at.offset
             ? { blockId: p.blockId, offset: p.offset + len }
-            : p,
+            : p, { inserted: insertedBy(op)! }),
         dirtyBlockIds: [block.id],
       };
     }
@@ -712,10 +757,10 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       return {
         doc: replaceParagraphAt(doc, loc, bump(block, runs)),
         inverse: { type: "deleteRange", blockId: block.id, start: op.at.offset, end: op.at.offset + len },
-        mapPosition: (p) =>
+        mapPosition: Object.assign((p: DocPosition) =>
           p.blockId === block.id && p.offset >= op.at.offset
             ? { blockId: p.blockId, offset: p.offset + len }
-            : p,
+            : p, { inserted: insertedBy(op)! }),
         dirtyBlockIds: [block.id],
       };
     }
@@ -942,7 +987,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       blocks.splice(op.index, 0, op.block);
       return {
         doc: withContainerBlocks(doc, where, blocks),
-        inverse: { type: "removeBlock", blockId: op.block.id },
+        inverse: { type: "removeBlock", blockId: op.block.id, ...(op.moved ? { moved: true, index: op.index } : {}) },
         mapPosition: identity,
         dirtyBlockIds: [op.block.id],
       };
@@ -957,9 +1002,9 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       const neighbor = blocks[Math.min(found.index, blocks.length - 1)];
       return {
         doc: withContainerBlocks(doc, found.where, blocks),
-        inverse: { type: "insertBlock", index: found.index, block, where: found.where },
+        inverse: { type: "insertBlock", index: found.index, block, where: found.where, ...(op.moved ? { moved: true } : {}) },
         mapPosition: (p) =>
-          p.blockId === op.blockId && neighbor
+          p.blockId === op.blockId && neighbor && !op.moved
             ? { blockId: neighbor.id, offset: 0 }
             : p,
         dirtyBlockIds: [op.blockId],
@@ -1235,7 +1280,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       const fallback = firstParagraphInRows([op.row]);
       return {
         doc: replaceTable(doc, where, bi, { ...block, rows }),
-        inverse: { type: "setTableRow", tableId: op.tableId, rowIndex: op.rowIndex, row: old },
+        inverse: { type: "setTableRow", tableId: op.tableId, rowIndex: op.rowIndex, row: old, ...withChange(rowChange(op.row, old)) },
         mapPosition: (p) => {
           if (!removedIds.has(p.blockId)) return p;
           // position survives if its paragraph still exists in the new row
@@ -1332,6 +1377,8 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       else delete next.colFractions;
       const inverse: Op = { type: "setTableStructure", tableId: op.tableId, rows: block.rows };
       if (block.colFractions) inverse.colFractions = block.colFractions;
+      const column = op.change?.column;
+      Object.assign(inverse, withChange(column ? { column: { ...column, back: !column.back } } : tableChange(op.rows, block.rows)));
       return {
         doc: replaceTable(doc, where, bi, next),
         inverse,
@@ -1348,7 +1395,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
 
     case "insertTableColumn": {
       const { where, bi, block } = mustTable(doc, op.tableId);
-      const snapshot: Op = { type: "setTableStructure", tableId: op.tableId, rows: block.rows };
+      const snapshot: Op = { type: "setTableStructure", tableId: op.tableId, rows: block.rows, change: { column: { index: op.colIndex, id: op.cells[0]?.id ?? "", back: false } } };
       if (block.colFractions) snapshot.colFractions = block.colFractions;
       // Span-aware: a merged cell covering the insertion point grows by one
       // column instead of having a new cell slotted into its middle.
@@ -1362,8 +1409,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
             cells.push({ ...cell, colSpan: span + 1 });
             inserted = true;
           } else if (!inserted && op.colIndex === col) {
-            const fresh = op.cells[ri];
-            if (fresh) cells.push(fresh);
+            cells.push(op.cells[ri] ?? missingCell(row, op.colIndex, op.cells));
             cells.push(cell);
             inserted = true;
           } else {
@@ -1372,10 +1418,9 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
           col += span;
         }
         if (!inserted) {
-          const fresh = op.cells[ri];
-          if (fresh) cells.push(fresh); // append at the right edge
+          cells.push(op.cells[ri] ?? missingCell(row, op.colIndex, op.cells)); // append at the right edge
         }
-        return { cells };
+        return { ...row, cells };
       });
       let fractions = op.fractions;
       if (!fractions) {
@@ -1666,10 +1711,11 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
 
     case "removeTableColumn": {
       const { where, bi, block } = mustTable(doc, op.tableId);
-      const snapshot: Op = { type: "setTableStructure", tableId: op.tableId, rows: block.rows };
+      const snapshot: Extract<Op, { type: "setTableStructure" }> = { type: "setTableStructure", tableId: op.tableId, rows: block.rows };
       if (block.colFractions) snapshot.colFractions = block.colFractions;
       const oldFractions = effectiveFractions(block);
       const removedIds = new Set<string>();
+      let gone = "";
       // Span-aware: a merged cell covering the removed column shrinks; an
       // unmerged cell at that column is dropped.
       const rows = block.rows.map((row) => {
@@ -1684,6 +1730,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
               else delete shrunk.colSpan;
               cells.push(shrunk);
             } else {
+              gone ||= cell.id;
               for (const p of cell.blocks) removedIds.add(p.id);
             }
           } else {
@@ -1691,8 +1738,9 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
           }
           col += span;
         }
-        return { cells };
+        return { ...row, cells };
       });
+      snapshot.change = { column: { index: op.colIndex, id: gone, back: true } };
       const rest = oldFractions.filter((_, i) => i !== op.colIndex);
       const sum = rest.reduce((s, f) => s + f, 0) || 1;
       const fractions = rest.map((f) => f / sum);

@@ -959,11 +959,11 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
   };
 
   const onCopy = (ev: ClipboardEvent): void => {
-    writeSelectionToClipboard(ev);
+    if (!inField(ev)) writeSelectionToClipboard(ev);
   };
 
   const onCut = (ev: ClipboardEvent): void => {
-    if (writeSelectionToClipboard(ev)) deps.onDeleteSelection();
+    if (!inField(ev) && writeSelectionToClipboard(ev)) deps.onDeleteSelection();
   };
 
   container.addEventListener("mousedown", onMouseDown);

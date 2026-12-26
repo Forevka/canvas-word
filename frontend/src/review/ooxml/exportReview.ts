@@ -7,7 +7,7 @@
 //  3. turn the bookmarks into w:ins, w:del, w:rPrChange and comments.
 import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from "fflate";
 import {
-  applyOp, applyStylePatchToRuns, blockById, insertRunsInRuns, isPageLayout, locateParagraph, madeAt, newestFirst, paragraphAt, rebaseReview, replaceParagraphAt, sliceRuns, structuralRejectOps, textOfRuns, userDisplayName,
+  applyOp, applyStylePatchToRuns, blockById, byParagraph, insertRunsInRuns, isPageLayout, isParagraphLook, locateParagraph, madeAt, newestFirst, paragraphAt, rangesOf, rebaseReview, replaceParagraphAt, sliceRuns, statesBefore, structuralRejectOps, textOfRuns, userDisplayName,
   type Block, type BookmarkRange, type CharStyle, type CommentThread, type DocPosition, type Document, type Op, type Paragraph, type ParaStyle, type ReviewLayer, type Suggestion, type UserInfo,
 } from "@cw/shared";
 import { runExport as exportPlain, type CjkExportConfig } from "../../export/pipeline";
@@ -127,8 +127,17 @@ function withOtherIds(b: Block, doc: Document, other: () => string): { block: Bl
   return { block: copy(b), ids, notes };
 }
 
-function prepare(shown: Document, review: ReviewLayer, warn: Warn): Plan {
+/** A suggestion or thread with its places moved by `to`. */
+function placed<T extends { anchor: BookmarkRange; parts?: BookmarkRange[] }>(x: T, to: (r: BookmarkRange) => BookmarkRange): T {
+  return { ...x, anchor: to(x.anchor), ...(x.parts ? { parts: x.parts.map(to) } : {}) };
+}
+const paragraphIdsIn = (b: Block): string[] => (b.kind === "paragraph" ? [b.id] : b.kind === "table" ? b.rows.flatMap((r) => r.cells.flatMap((c) => c.blocks.flatMap(paragraphIdsIn))) : []);
+
+function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
   let doc = shown;
+  let review = byParagraph(shown, given);
+  /** How it was before each change: there others don't stand in between, as they do here. */
+  const states = statesBefore(shown, review);
   const names = Object.keys(doc.bookmarks ?? {});
   const prefix = freePrefix((p) => names.some((n) => n.startsWith(p)));
   const marks: Mark[] = [];
@@ -159,26 +168,56 @@ function prepare(shown: Document, review: ReviewLayer, warn: Warn): Plan {
       blocks: doc.blocks.map((b, i) => (i === at ? block : b)),
       ...(doc.bookmarks ? { bookmarks: Object.fromEntries(Object.entries(doc.bookmarks).map(([name, r]) => [name, range(r)])) } : {}),
     };
-    review = { ...review, suggestions: review.suggestions.map((s) => ({ ...s, anchor: range(s.anchor) })), threads: review.threads.map((t) => ({ ...t, anchor: range(t.anchor) })) };
+    // What was done to the structure before is about the old place, see putBack().
+    review = { ...review, suggestions: review.suggestions.map((s) => (s.kind === "structural" ? s : placed(s, range))), threads: review.threads.map((t) => placed(t, range)) };
     for (const s of spots) s.blockId = ids.get(s.blockId) ?? s.blockId;
     for (const [from, to] of ids) if (looked.has(from)) (looked.set(to, looked.get(from)!), looked.delete(from));
     if (passed.delete(id)) passed.add(ids.get(id)!);
     return ids.get(id);
   };
-  const makeRoomFor = (id: string): void => {
+  let older = 0;
+  /** Put a removed block back where it was, as it was then. False if nobody knows where. */
+  const putBack = (s: Suggestion, id: string): boolean => {
+    let then = states.get(s.id);
+    const index = then?.doc.blocks.findIndex((b) => b.id === id) ?? -1;
+    if (!then || index < 0) return false;
     const now = rename(id);
-    const came = spots.find((s) => s.blockId === now && s.whole && s.mark.kind === "joinIns");
+    const came = spots.find((x) => x.blockId === now && x.whole && x.mark.kind === "joinIns");
     if (came) moves.set(id, came);
+    const own = new Set(paragraphIdsIn(then.doc.blocks[index]!));
+    const here = (r: BookmarkRange): boolean => own.has(r.start.blockId);
+    // What was written in it since is only at the new place.
+    const since = (o: Suggestion): boolean => now !== undefined && o.createdAt > s.createdAt;
+    for (const { id: later } of then.review.suggestions.filter((o) => o.kind === "insert" && since(o) && rangesOf(o).some(here))) {
+      for (const { start, end } of [...rangesOf(then.review.suggestions.find((o) => o.id === later)!)].filter(here).reverse()) {
+        const next = applyOp(then.doc, { type: "deleteRange", blockId: start.blockId, start: start.offset, end: end.offset });
+        then = { doc: next.doc, review: rebaseReview(then.review, next.mapPosition) };
+      }
+    }
+    const next = then.doc.blocks.slice(index + 1).map((b) => doc.blocks.findIndex((x) => x.id === b.id)).find((i) => i >= 0);
+    doc = applyOp(doc, { type: "insertBlock", index: next ?? doc.blocks.length, block: then.doc.blocks[index]!, where: "body" }).doc;
+    const places = new Map(then.review.suggestions.filter((o) => o.kind === "structural" && here(o.anchor)).map((o) => [o.id, o.anchor]));
+    // The rest is at both places, as the text is.
+    const again = now === undefined ? [] : then.review.suggestions.flatMap((o): Suggestion[] => {
+      const [first, ...others] = o.kind === "structural" || (o.kind === "delete" && since(o)) ? [] : rangesOf(o).filter(here);
+      if (!first) return [];
+      const { parts: _parts, ...rest } = o;
+      return [{ ...rest, id: `${prefix}older${older++}`, anchor: { start: first.start, end: (others.at(-1) ?? first).end }, ...(others.length > 0 ? { parts: [first, ...others] } : {}) }];
+    });
+    review = { ...review, suggestions: [...review.suggestions.map((o) => (places.has(o.id) ? { ...o, anchor: places.get(o.id)! } : o)), ...again] };
+    return true;
   };
   /** How paragraphs looked before, where that was another way. */
   const looked = new Map<string, ParaStyle>();
   const noteLook = (blockId: string, { author, at }: Pick<Mark, "author" | "at">): void => {
     if (!spots.some((x) => x.blockId === blockId && x.mark.kind === "paraFormat")) spots.push({ mark: { kind: "paraFormat", author, at }, blockId });
   };
-  /** Whether a paragraph begins a page is part of its look in Word. */
+  /** How a paragraph looks, and in Word whether it begins a page is part of that. */
   const lookOf = (s: Suggestion): boolean => {
-    const { op } = s.structural!;
-    const block = isStart(op) ? blockById(doc, op.blockId) : undefined;
+    const { op, blockId } = s.structural!;
+    // With a paragraph that was divided or joined, its look is undone with that.
+    const alone = !s.groupId || !(undoneWith.has(s.groupId) || divides.has(s.groupId));
+    const block = isStart(op) || (isParagraphLook(s) && alone) ? blockById(doc, blockId) : undefined;
     if (!block) return false;
     const was: Document = { ...doc, blocks: [{ ...block, style: looked.get(block.id) ?? block.style }] };
     const back = structuralRejectOps(was, s).reduce((d, o) => applyOp(d, o).doc, was);
@@ -191,7 +230,7 @@ function prepare(shown: Document, review: ReviewLayer, warn: Warn): Plan {
       if (had) doc = withStyles(doc, new Map([[block.id, { ...block.style, columnBreakBefore: true }]]));
     }
     looked.set(block.id, lookingLike({ ...old, columnBreakBefore: had || has }, old));
-    if (!old.pageBreakBefore !== !block.style.pageBreakBefore) noteLook(block.id, by);
+    if (!sameLook(lookingLike(block.style, old), block.style)) noteLook(block.id, by);
     return true;
   };
   /** What says that a paragraph came, for those that were moved, by what they are called. */
@@ -234,13 +273,8 @@ function prepare(shown: Document, review: ReviewLayer, warn: Warn): Plan {
       const added = structural.find((o) => o.structural!.op.type === "insertBlock" && o.structural!.op.block.id === op.blockId && madeAt(o) < madeAt(s!) && o.author.id === s!.author.id);
       if (added) {
         passing.add(added.id);
-        makeRoomFor(op.blockId);
-        try {
-          for (const back of structuralRejectOps(doc, s)) doc = applyOp(doc, back).doc;
-          passed.add(op.blockId); // by this name others find their places
-        } catch {
-          unsupported();
-        }
+        if (putBack(s, op.blockId)) passed.add(op.blockId); // by this name others find their places
+        else unsupported();
         continue;
       }
     }
@@ -249,9 +283,8 @@ function prepare(shown: Document, review: ReviewLayer, warn: Warn): Plan {
       const gone = op.type === "removeBlock" && inverse.type === "insertBlock" ? inverse.block : undefined;
       // Back in the document without a mark, it would be there for good.
       if (gone && !firstParagraph(gone) && !isOwnParagraph(gone)) { unsupported(); continue; }
-      if (op.type === "removeBlock") makeRoomFor(op.blockId);
       try {
-        for (const back of structuralRejectOps(doc, s)) {
+        for (const back of op.type === "removeBlock" && putBack(s, op.blockId) ? [] : structuralRejectOps(doc, s)) {
           const next = applyOp(doc, back);
           follow(doc, next.mapPosition);
           doc = next.doc;
@@ -380,9 +413,7 @@ function prepare(shown: Document, review: ReviewLayer, warn: Warn): Plan {
   for (const s of review.suggestions.filter((x) => x.kind === "format" && changesLink(x))) {
     const all = [...lists(doc.blocks)].flat().filter((b): b is Paragraph => b.kind === "paragraph");
     const piecesOf = (id: string): { p: Paragraph; from: number; to: number }[] => {
-      const { start, end } = review.suggestions.find((x) => x.id === id)!.anchor;
-      const [i, j] = [start, end].map((at) => all.findIndex((p) => p.id === at.blockId));
-      return i! < 0 || j! < 0 ? [] : all.slice(i, j! + 1).map((p, k, some) => ({ p, from: k === 0 ? start.offset : 0, to: k === some.length - 1 ? end.offset : textOfRuns(p.runs).length }));
+      return rangesOf(review.suggestions.find((x) => x.id === id)!).flatMap(({ start, end }) => all.filter((p) => p.id === start.blockId).map((p) => ({ p, from: start.offset, to: end.offset })));
     };
     const within = (kind: Suggestion["kind"], p: Paragraph): { x: Suggestion; from: number; to: number }[] =>
       review.suggestions.filter((x) => x.kind === kind).flatMap((x) => piecesOf(x.id).filter((q) => q.p === p).map(({ from, to }) => ({ x, from, to })));
@@ -404,7 +435,7 @@ function prepare(shown: Document, review: ReviewLayer, warn: Warn): Plan {
         const range = <T extends { start: DocPosition; end: DocPosition }>(r: T, whole: boolean): T => ({ ...r, start: further(r.start, whole), end: further(r.end, whole || r.end.blockId !== r.start.blockId || r.end.offset > r.start.offset) });
         doc = applyOp(doc, { type: "setRuns", blockId: p.id, runs: insertRunsInRuns(blockById(doc, p.id)!.runs, a, old) }).doc;
         if (doc.bookmarks) doc = { ...doc, bookmarks: Object.fromEntries(Object.entries(doc.bookmarks).map(([name, r]) => [name, range(r, true)])) };
-        review = { ...review, suggestions: review.suggestions.map((x) => ({ ...x, anchor: range(x.anchor, false) })), threads: review.threads.map((t) => ({ ...t, anchor: range(t.anchor, true) })) };
+        review = { ...review, suggestions: review.suggestions.map((x) => placed(x, (r) => range(r, false))), threads: review.threads.map((t) => placed(t, (r) => range(r, true))) };
         for (const t of twice) if (t.blockId === p.id && t.from >= a) (t.from += length, t.to += length);
         const by = { author: s.author, at: s.createdAt };
         twice.push({ mark: { kind: "del", ...by }, blockId: p.id, from: a, to: b }, { mark: { kind: "ins", ...by }, blockId: p.id, from: b, to: b + length });
@@ -435,12 +466,12 @@ function prepare(shown: Document, review: ReviewLayer, warn: Warn): Plan {
   };
   const inControl = (p: Paragraph): boolean => p.runs.some((r) => r.style.sdtPath?.length);
 
-  let before: Document | undefined;
-  if (looked.size > 0) before = withStyles(doc, looked);
+  let before = looked.size > 0 ? withStyles(doc, looked) : undefined;
   for (const s of review.suggestions) {
     if (s.kind === "structural" || asText.has(s.id)) continue;
-    const pieces = stretches(s.anchor);
-    if (!pieces) {
+    const pieces = rangesOf(s).flatMap((r) => stretches(r) ?? [undefined]);
+    if (!pieces.every((x) => x !== undefined)) {
+      if (!rangesOf(s).some((r) => locateParagraph(doc, r.start.blockId))) continue; // its text is gone
       warn("review-outside-body", "Tracked changes in headers, footers and notes can't be shown in Word, and were left as they are.");
       continue;
     }

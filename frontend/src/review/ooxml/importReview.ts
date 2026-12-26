@@ -10,7 +10,7 @@
 // way with a bookmark at the spot. The suggestion for one holds the operation and its
 // inverse, taken from really applying it, as when somebody makes the change in the editor.
 import {
-  applyEdit, applyOp, bakeReview, completeOp, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, freshId, rebaseReview, textOfRuns, wireOps,
+  applyEdit, applyOp, bakeReview, completeOp, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, freshId, layoutChanges, rebaseReview, textOfRuns, wireOps,
   type Block, type CharStyle, type Comment, type CommentThread, type DocPosition, type Document, type Op, type Paragraph, type ParaStyle, type ReviewLayer, type Run, type Suggestion, type TableBlock, type UserInfo,
 } from "@cw/shared";
 import { runImport as importPlain } from "../../import/docx/pipeline";
@@ -76,6 +76,8 @@ interface Mark {
   /** For a comment, Word's id of it. For formatting, which probes show before and after. A probe
    *  of a paragraph's format is "was" and the number of the mark that is about it. */
   ref?: string;
+  /** What is one change with others: the look of a paragraph and of its text. */
+  group?: string;
 }
 /** Names and ids for our bookmarks that none in the document has. */
 function names(root: XmlEl): { prefix: string; idBase: number } {
@@ -153,10 +155,8 @@ const ASIDE = ["w:pPr", "w:bookmarkStart", "w:bookmarkEnd", "w:proofErr", "w:com
 
 class Rewriter {
   readonly marks: Mark[] = [];
-  private readonly probes = new Map<string, { style: string | undefined; before: XmlEl | undefined; after: XmlEl | undefined }>();
-  /** How paragraphs looked, by the mark that is about it. */
-  private readonly looked = new Map<number, XmlEl>();
-  private inTable = false;
+  /** Paragraph and run properties. */
+  private readonly probes = new Map<string, Record<"before" | "after", [pPr: XmlEl | undefined, rPr: XmlEl | undefined]>>();
   private readonly ranged = new Set<string>();
   private readonly openComments = new Map<string, number>();
   /** Whether we are in a table row that came or went, and what happens in it is part of that. */
@@ -169,20 +169,13 @@ class Rewriter {
     wholeEquations(body, () => this.warn("review-equations", EQUATIONS));
     this.findRanges(body);
     body.children = this.blocks(body.children);
-    // What a run looked like before its formatting changed depends on styles and themes, so
+    // What a run or paragraph looked like before that changed depends on styles and themes, so
     // the importer has to say: it gets a paragraph for each, which build() takes out again.
     const probes = [...this.probes].flatMap(([key, p]) => (["before", "after"] as const).map((which) => {
       const n = this.add({ kind: "format", author: userOf(undefined), at: 0, ref: `${which} ${key}` });
-      return make("w:p", {}, [
-        ...(p.style ? [make("w:pPr", {}, [make("w:pStyle", { "w:val": p.style })])] : []),
-        this.start(n), make("w:r", {}, [...(p[which] ? [p[which]!] : []), make("w:t", {}, ["x"])]), this.end(n),
-      ]);
+      const [pPr, rPr] = p[which];
+      return make("w:p", {}, [...(pPr ? [pPr] : []), this.start(n), make("w:r", {}, [...(rPr ? [rPr] : []), make("w:t", {}, ["x"])]), this.end(n)]);
     }));
-    for (const [about, was] of this.looked) {
-      const n = this.add({ kind: "paraFormat", author: userOf(undefined), at: 0, ref: `was ${about}` });
-      without(was, "w:rPr", "w:sectPr");
-      probes.push(make("w:p", {}, [was, this.start(n), make("w:r", {}, [make("w:t", {}, ["x"])]), this.end(n)]));
-    }
     const last = body.children.findIndex((c) => isEl(c) && c.tagName === "w:sectPr");
     body.children.splice(last < 0 ? body.children.length : last, 0, ...probes);
     return this.marks;
@@ -197,8 +190,8 @@ class Rewriter {
     const n = this.add({ kind, author: userOf(attrOf(by, "w:author")), at: timeOf(attrOf(by, "w:date")) });
     return [this.start(n), this.end(n)];
   }
-  private around(kind: Kind, by: XmlEl, content: XmlChild[], ref?: string): XmlChild[] {
-    const n = this.add({ kind, author: userOf(attrOf(by, "w:author")), at: timeOf(attrOf(by, "w:date")), ...(ref !== undefined ? { ref } : {}) });
+  private around(kind: Kind, by: XmlEl, content: XmlChild[], ref?: string, group?: string): XmlChild[] {
+    const n = this.add({ kind, author: userOf(attrOf(by, "w:author")), at: timeOf(attrOf(by, "w:date")), ...(ref !== undefined ? { ref } : {}), ...(group ? { group } : {}) });
     return [this.start(n), ...content, this.end(n)];
   }
 
@@ -275,15 +268,17 @@ class Rewriter {
   private paragraph(p: XmlEl): XmlEl {
     const pPr = child(p, "w:pPr");
     const style = attrOf(child(pPr, "w:pStyle"), "w:val");
+    const change = this.row ? undefined : child(pPr, "w:pPrChange");
+    this.restyled = change && { by: change, style: attrOf(child(child(change, "w:pPr"), "w:pStyle"), "w:val"), group: freshId() };
     p.children = this.inlines(p.children, style);
     if (!pPr) return p;
-    const change = child(pPr, "w:pPrChange");
-    // In a table it depends on that too how a paragraph looks.
-    const was = this.inTable ? undefined : child(change, "w:pPr");
-    if (was) {
+    if (change) {
+      const look = (from: XmlEl | undefined): XmlEl => make("w:pPr", {}, elsOf(from ?? pPr).filter((c) => !["w:rPr", "w:sectPr", "w:pPrChange"].includes(c.tagName)));
+      const key = this.probe({ before: [look(child(change, "w:pPr") ?? make("w:pPr")), undefined], after: [look(pPr), undefined] });
+      const inner = p.children.filter((c) => c !== pPr);
+      p.children = [pPr, ...this.around("paraFormat", change, inner, key, this.restyled!.group)];
       without(pPr, "w:pPrChange");
-      p.children.push(...this.point("paraFormat", change));
-      this.looked.set(this.marks.length - 1, was);
+      this.restyled = undefined;
     }
     this.properties(pPr, "paragraph");
     const sectPr = child(pPr, "w:sectPr");
@@ -297,6 +292,14 @@ class Rewriter {
     if (went && this.row !== "went") p.children.push(...this.point("joinDel", went));
     without(mark, "w:ins", "w:del", "w:moveFrom", "w:moveTo", "w:rPrChange");
     return p;
+  }
+
+  /** In a paragraph whose look changed: with another style its text looked otherwise too. */
+  private restyled: { by: XmlEl; style: string | undefined; group: string } | undefined;
+  private probe(p: Record<"before" | "after", [pPr: XmlEl | undefined, rPr: XmlEl | undefined]>): string {
+    const key = JSON.stringify(p);
+    this.probes.set(key, p);
+    return key;
   }
 
   private inlines(nodes: XmlChild[], style: string | undefined, inside: XmlEl[] = []): XmlChild[] {
@@ -360,13 +363,15 @@ class Rewriter {
     const change = child(rPr, "w:rPrChange");
     without(rPr ?? r, "w:rPrChange", "w:ins", "w:del", "w:moveFrom", "w:moveTo");
 
-    if (!change || this.row) return [...out, r];
+    const { restyled } = this;
+    const by = change ?? (restyled && restyled.style !== style ? restyled.by : undefined);
+    if (!by || this.row) return [...out, r];
 
-    const before = child(change, "w:rPr");
-    const probe = { style, before: before && make("w:rPr", {}, before.children), after: rPr && make("w:rPr", {}, [...rPr.children]) };
-    const key = JSON.stringify(probe);
-    this.probes.set(key, probe);
-    return [...out, ...this.around("format", change, [r], key)];
+    const styled = (id: string | undefined): XmlEl | undefined => (id ? make("w:pPr", {}, [make("w:pStyle", { "w:val": id })]) : undefined);
+    const [now, before] = [rPr && make("w:rPr", {}, [...rPr.children]), child(change, "w:rPr")];
+    const key = this.probe({ before: [styled(restyled ? restyled.style : style), change ? before && make("w:rPr", {}, before.children) : now], after: [styled(style), now] });
+    const together = restyled && attrOf(restyled.by, "w:author") === attrOf(by, "w:author") ? restyled.group : undefined;
+    return [...out, ...this.around("format", by, [r], key, together)];
   }
 
   // ---- tables ----
@@ -389,11 +394,10 @@ class Rewriter {
       for (const tc of elsOf(tr).filter((c) => c.tagName === "w:tc")) {
         const tcPr = child(tc, "w:tcPr");
         if (tcPr) this.properties(tcPr, "table");
-        const [outer, deep] = [this.row, this.inTable];
-        this.inTable = true;
+        const outer = this.row;
         this.row = outer === "went" || went ? "went" : (outer ?? (came ? "came" : undefined));
         tc.children = this.blocks(tc.children);
-        [this.row, this.inTable] = [outer, deep];
+        this.row = outer;
       }
       const by = went ?? came;
       if (!by || (whole && i > 0) || this.row === "went" || (this.row === "came" && !went)) continue;
@@ -494,16 +498,14 @@ function build(imported: Document, marks: Mark[], prefix: string, comments: Map<
   const others = Object.entries(doc.bookmarks ?? {}).filter(([name, range]) => !name.startsWith(prefix) || (at.set(Number(name.slice(prefix.length)), range), false));
   if (others.length) doc.bookmarks = Object.fromEntries(others);
   else delete doc.bookmarks;
-  const looks = new Map<string, CharStyle>();
-  const paraLooks = new Map<number, ParaStyle>();
+  const looks = new Map<string, Paragraph>();
   const probes = new Set<string>();
   for (const [n, m] of marks.entries()) {
-    const which = /^(?:before|after|was) /.exec(m.kind === "format" || m.kind === "paraFormat" ? (m.ref ?? "") : "");
+    const which = m.kind === "format" ? /^(?:before|after) /.exec(m.ref!) : null;
     const id = at.get(n)?.start.blockId;
     if (!which || id === undefined) continue;
     const p = doc.blocks.find((b): b is Paragraph => b.id === id && b.kind === "paragraph");
-    if (p && m.kind === "paraFormat") paraLooks.set(Number(m.ref!.slice(4)), p.style);
-    else if (p?.runs[0]) looks.set(m.ref!, p.runs[0].style);
+    if (p?.runs[0]) looks.set(m.ref!, p);
     probes.add(id);
     at.delete(n);
   }
@@ -548,7 +550,7 @@ function build(imported: Document, marks: Mark[], prefix: string, comments: Map<
     if (!range || !(m.kind === "ins" || m.kind === "del" || m.kind === "format")) continue;
     let extra: Partial<Suggestion> = {};
     if (m.kind === "format") {
-      const [before, after] = [looks.get(`before ${m.ref}`), looks.get(`after ${m.ref}`)];
+      const [before, after] = [looks.get(`before ${m.ref}`)?.runs[0]!.style, looks.get(`after ${m.ref}`)?.runs[0]!.style];
       if (!before || !after) continue;
       const changed = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter((k) => JSON.stringify(before[k as keyof CharStyle]) !== JSON.stringify(after[k as keyof CharStyle]));
       if (changed.length === 0) continue;
@@ -557,7 +559,7 @@ function build(imported: Document, marks: Mark[], prefix: string, comments: Map<
       extra = { patch: only(after), inverse: only(before), ...(cleared.length ? { inverseUnset: cleared } : {}) };
     }
     const pieces = stretches(range);
-    const groupId = pieces.length > 1 ? freshId() : undefined;
+    const groupId = m.group ?? (pieces.length > 1 ? freshId() : undefined);
     for (const { blockId, from, to } of pieces) {
       const kind = { ins: "insert", del: "delete", format: "format" }[m.kind] as Suggestion["kind"];
       const last = latest[kind];
@@ -565,7 +567,7 @@ function build(imported: Document, marks: Mark[], prefix: string, comments: Map<
         last.anchor = { ...last.anchor, end: { blockId, offset: to } };
         continue;
       }
-      latest[kind] = { id: freshId(), kind, anchor: { start: { blockId, offset: from }, end: { blockId, offset: to } }, author: m.author, createdAt: m.at, ...extra, ...(groupId ? { groupId } : {}) };
+      latest[kind] = { id: freshId(), kind, anchor: { start: { blockId, offset: from }, end: { blockId, offset: to } }, author: m.author, createdAt: m.at, ...extra, ...(kind === "format" ? {} : { exact: true }), ...(groupId ? { groupId } : {}) };
       review.suggestions.push(latest[kind]!);
     }
   }
@@ -595,7 +597,7 @@ function build(imported: Document, marks: Mark[], prefix: string, comments: Map<
   // Structure. The document in the file has everything: what came and what went. Going
   // back from there over what came tells how to reject it; going on over what went leads
   // to the document as the editor shows it.
-  const spots = [...at].map(([n, r]) => ({ m: marks[n]!, n, id: r.end.blockId })).filter((s) => /^(?:join|row|table|next|para|column)/.test(s.m.kind)).sort((a, b) => (place.get(b.id) ?? 0) - (place.get(a.id) ?? 0));
+  const spots = [...at].map(([n, r]) => ({ m: marks[n]!, id: r.end.blockId })).filter((s) => /^(?:join|row|table|next|column)/.test(s.m.kind)).sort((a, b) => (place.get(b.id) ?? 0) - (place.get(a.id) ?? 0));
   const structural = (m: Mark, op: Op, inverse: Op, blockId: string, groupId: string, point: DocPosition = { blockId, offset: 0 }): Suggestion => ({
     id: freshId(), kind: "structural", anchor: { start: point, end: point }, author: m.author, createdAt: m.at, structural: { op: wireOps([op])[0]!, inverse: wireOps([inverse])[0]!, blockId, ...(op.type === "mergeParagraphs" ? { seam: true } : {}) }, groupId,
   });
@@ -607,36 +609,40 @@ function build(imported: Document, marks: Mark[], prefix: string, comments: Map<
   };
   const lost = (): void => warn("review-paragraph-marks", "Some added or removed paragraph breaks could not be tracked, and were accepted as they are.");
 
-  /** What comes after what came or went: in Word it gets the format of both. */
-  const joined = new Set<string>();
-  for (const { m, id } of spots) {
-    const spot = /^(?:join|table|next)/.test(m.kind) ? siblings(doc, m.kind.startsWith("table") ? (rowOf(doc.blocks, id)?.table.id ?? id) : id) : undefined;
-    const after = spot?.list[spot.index + 1];
-    if (after) joined.add(after.id);
+  // How paragraphs look is undone before what came, which goes by that.
+  const looked: Suggestion[] = [];
+  let past = doc;
+  for (const [n, m] of marks.entries()) {
+    const range = m.kind === "paraFormat" ? at.get(n) : undefined;
+    const [before, after] = [looks.get(`before ${m.ref}`), looks.get(`after ${m.ref}`)];
+    if (!range || !before || !after) continue;
+    const [back, again] = [restyle("", after.style, before.style), restyle("", before.style, after.style)];
+    if (!back || !again) continue;
+    const [i, j] = [range.start.blockId, range.end.blockId].map((id) => byPlace.findIndex((b) => b.id === id)) as [number, number];
+    for (const { id } of i < 0 ? [] : byPlace.slice(i, j + 1)) {
+      past = applyOp(past, { ...back, blockId: id }).doc;
+      for (const { change } of layoutChanges(past, { ...again, blockId: id })) looked.push(structural(m, change.op, change.inverse, id, m.group!));
+    }
   }
-  /** How a paragraph looks changes with the one before it, so they are decided together. */
-  const looksOf = new Map<string, Suggestion[]>();
-  const together = (id: string, groupId: string): void => looksOf.get(id)?.forEach((s) => (s.groupId = groupId));
-  const note = (id: string, s: Suggestion): Suggestion => (looksOf.set(id, [...(looksOf.get(id) ?? []), s]), s);
+
+  /** With a paragraph that is joined with the one before it, its look is decided too. */
+  const together = (id: string, groupId: string): void => {
+    const groups = new Set(looked.filter((s) => s.structural!.blockId === id).map((s) => s.groupId));
+    for (const s of [...looked, ...review.suggestions]) if (s.groupId !== undefined && groups.has(s.groupId)) s.groupId = groupId;
+  };
 
   const came: Suggestion[][] = [];
-  let past = doc;
-  for (const { m, n, id } of spots) {
+  for (const { m, id } of spots) {
     const group = freshId();
     const spot = siblings(past, id);
     const own = spot?.list[spot.index];
-    if ((m.kind === "paraFormat" || m.kind === "columnIns") && own?.kind === "paragraph") {
-      const { columnBreakBefore, ...others } = own.style;
-      const was = m.kind === "columnIns" ? others : paraLooks.get(n);
-      const { sectionBreak: _none, ...look } = was ?? {};
-      const target = { ...look, ...(own.style.sectionBreak ? { sectionBreak: own.style.sectionBreak } : {}), ...(m.kind === "paraFormat" && columnBreakBefore ? { columnBreakBefore } : {}) } as ParaStyle;
-      const op = was && restyle(id, own.style, target);
-      const onlyStart = op && [...Object.keys(op.patch), ...(op.unset ?? [])].every((k) => k === "pageBreakBefore" || k === "columnBreakBefore");
-      if (op && (onlyStart || joined.has(id))) {
-        const back = applyOp(past, op);
-        came.push([note(id, structural(m, back.inverse, op, id, group))]);
-        past = back.doc;
-      } else if (op) warn("review-paragraph-format", "Tracked changes of paragraph formatting were accepted.");
+    if (m.kind === "columnIns" && own?.kind === "paragraph") {
+      const { columnBreakBefore: _none, ...without } = own.style;
+      const op = restyle(id, own.style, without);
+      if (!op) continue;
+      const back = applyOp(past, op);
+      came.push([structural(m, back.inverse, op, id, group)]);
+      past = back.doc;
       continue;
     }
     if (m.kind === "joinIns" && spot) {
@@ -706,7 +712,7 @@ function build(imported: Document, marks: Mark[], prefix: string, comments: Map<
     if (m.kind === "columnDel" && own?.kind === "paragraph") {
       const { columnBreakBefore: _none, ...without } = own.style;
       const op = restyle(id, own.style, without);
-      if (op) went.push(note(id, structural(m, op, step(op), id, group)));
+      if (op) went.push(structural(m, op, step(op), id, group));
     }
     if (m.kind === "nextDel") {
       const op: Op = { type: "removeBlock", blockId: id };
@@ -724,7 +730,7 @@ function build(imported: Document, marks: Mark[], prefix: string, comments: Map<
       went.push(structural(m, op, step(op), neighbour, group));
     }
   }
-  const inOneOrder = [...came.reverse().flat(), ...went];
+  const inOneOrder = [...came.reverse().flat(), ...looked, ...went];
   inOneOrder.forEach((s, i) => (s.structural!.order = i));
   review.suggestions.push(...inOneOrder);
   return { doc, review };

@@ -53,7 +53,7 @@ import { nextReviewStop, reviewStops, wordAt, type ReviewKind, type ReviewStop }
 import { createObjectFrame } from "./input/objectController";
 import { bandRegionRect, createBandHoverController } from "./input/bandHoverController";
 import { clipOf, createImeProxy, type Clip } from "./input/imeProxy";
-import { createKeymapHandler, type StyleKey } from "./input/keymap";
+import { createKeymapHandler, inField, type StyleKey } from "./input/keymap";
 import { rangeToClipboard, tableRectToClipboard, type DocFragment } from "./input/clipboard";
 import { parsePasted, type Pasted } from "./input/pasteHtml";
 import { storeImage, storePasted } from "./input/pasteImages";
@@ -182,17 +182,22 @@ import { ChangeRecorder, type ChangeSink } from "./sync/changeRecorder";
 import type { Change, ChangeOrigin } from "@cw/shared";
 import {
   applyReviewOp,
+  byParagraph,
+  cutBy,
   emptyReview,
+  rangesOf,
   rebaseReview,
+  untangled,
   type Fragment,
   type ReviewLayer,
   type ReviewOp,
   type ReviewOpEnvelope,
 } from "@cw/shared";
-import { intercept } from "./review/intercept";
+import { intercept, unsuggested } from "./review/intercept";
+import { struckIn } from "./review/struck";
 import { decorate } from "./review/decorate";
 import { resolveDecorations, type DecorationSpec } from "./decorations";
-import { acceptSuggestion, rejectSuggestion, acceptAllSuggestions, rejectAllSuggestions, shownSuggestions, type Resolution } from "@cw/shared";
+import { acceptSuggestion, rejectSuggestion, acceptAllSuggestions, rejectAllSuggestions, settledWith, shownSuggestions, type Resolution } from "@cw/shared";
 
 /** Editor mode: edit (normal), suggest (edits become tracked-change records), or
  *  view (read-only — every mutation is a no-op; the old `readonly:true`).
@@ -802,7 +807,7 @@ export function createEditor(
   const recorder = new ChangeRecorder(options.docId ?? "local", options.onChangeRecorded);
   // Review overlay (track changes + comments) — a SIBLING of `doc`, never folded
   // into it. Anchors ride mapPosition exactly like bookmarks (rebaseReviewLayer).
-  let review: ReviewLayer = options.review ?? emptyReview(options.docId ?? "local", recorder.head());
+  let review: ReviewLayer = options.review ? untangled(byParagraph(initialDoc, options.review)) : emptyReview(options.docId ?? "local", recorder.head());
 
   let doc = partMarks(initialDoc);
   let tree: LayoutTree = engine.layout(doc);
@@ -818,7 +823,7 @@ export function createEditor(
   let activeShapeText: string | null = null;
   paint.setTree(tree);
 
-  const state = (): EditorState => ({ doc, selection, cellSelection, pendingStyle, ...(options.shared?.() ? { shared: true } : {}) });
+  const state = (): EditorState => ({ doc, selection, cellSelection, pendingStyle, ...(options.shared?.() ? { shared: true } : {}), ...(mode === "suggest" ? { review } : {}) });
   /** Page index a placed shape currently lives on (for its edit scope). */
   const shapePageIndex = (shapeId: string): number => {
     for (const page of tree.pages) {
@@ -2109,6 +2114,7 @@ export function createEditor(
   const applyLocalReviewOp = (op: ReviewOp): ReviewOp => {
     const res = applyReviewOp(review, op);
     review = res.layer;
+    if (previewReview) previewReview = applyReviewOp(previewReview, op).layer;
     options.onReviewOpRecorded?.(op);
     return res.inverse;
   };
@@ -2147,12 +2153,14 @@ export function createEditor(
 
   /** Apply local ops. Returns them as recorded (completed so they can be shared) and
    *  the ops that reverse them. `lenient` skips one whose target is gone, which can
-   *  only happen when undoing around a collaborator's edit. */
-  const runOps = (ops: Op[], lenient = false): { applied: Op[]; inverses: Op[] } => {
+   *  only happen when undoing around a collaborator's edit. `cut` gives the suggestions that
+   *  they took text from, but for those that the action restores by itself. */
+  const runOps = (ops: Op[], lenient = false): { applied: Op[]; inverses: Op[]; cut: (but: ReviewOp[]) => ReviewOp[] } => {
+    const reviewBefore = review;
     const applied: Op[] = [];
     const inverses: Op[] = [];
     for (const raw of ops) {
-      const op = completeOp(doc, raw);
+      const op = unsuggested(completeOp(doc, raw), review, reviewAuthor().id);
       const res = lenient ? tryApplyEdit(doc, op) : applyEdit(doc, op);
       if (!res) continue;
       inverses.unshift(res.inverse, ...restoreBookmarks(doc, res));
@@ -2161,11 +2169,19 @@ export function createEditor(
       rebaseReviewLayer(res.mapPosition); // suggestion/comment anchors travel too
       applied.push(op);
     }
-    return { applied, inverses };
+    const reviewAfter = review;
+    const cut = (but: ReviewOp[]): ReviewOp[] => {
+      const known = new Set(but.flatMap((op) => (op.type === "removeSuggestion" ? [op.id] : op.type === "addSuggestion" ? [op.s.id] : [])));
+      const suggestions = reviewBefore.suggestions.filter((s) => !known.has(s.id));
+      return cutBy({ ...reviewBefore, suggestions }, reviewAfter, applied, inverses).map((s) => ({ type: "addSuggestion", s }));
+    };
+    return { applied, inverses, cut };
   };
 
   /** The document without the preview currently shown, or null when none is. */
   let previewBase: Document | null = null;
+  /** The suggestions and comments that go with it: a preview takes text away and puts it back. */
+  let previewReview: ReviewLayer | null = null;
   const setPreviewBase = (base: Document | null): void => {
     const was = previewBase !== null;
     previewBase = base;
@@ -2231,7 +2247,8 @@ export function createEditor(
     const selectionBefore = selection;
     const before = doc;
     const suggestionsBefore = review.suggestions;
-    const { applied, inverses } = runOps(trn.ops);
+    if (trn.origin === "transient") previewReview ??= review;
+    const { applied, inverses, cut } = runOps(trn.ops);
     // A preview always reverts itself with another transient edit before the real one
     // is committed; back at the start means it is over.
     let previewAfter: Document | null = null;
@@ -2239,6 +2256,7 @@ export function createEditor(
       const base = previewBase ?? before;
       if (adoptDocument(base, doc) !== base) previewAfter = base;
       if (previewAfter) setPreviewBase(previewAfter);
+      else review = previewReview!;
     } else {
       // Mirror the core edit into the document-history log (empty for a pure
       // deletion-suggestion; the recorder no-ops on empty ops). Before the review
@@ -2248,11 +2266,12 @@ export function createEditor(
       recorder.record([...sources, ...applied], trn.origin as ChangeOrigin, trn.selectionAfter, Date.now());
     }
     // Review ops apply AFTER core ops, so their anchors are in post-core coords.
-    const reviewInverses: ReviewOp[] = [];
+    const reviewInverses: ReviewOp[] = trn.origin === "transient" ? [] : cut(reviewOps);
     for (const rop of reviewOps) {
       const inverse = applyLocalReviewOp(rop);
       // The edit may have taken a suggestion's text, and the suggestion with it.
-      const s = rop.type === "removeSuggestion" ? suggestionsBefore.find((x) => x.id === rop.id) : undefined;
+      const id = rop.type === "removeSuggestion" ? rop.id : rop.type === "addSuggestion" ? rop.s.id : undefined;
+      const s = id === undefined ? undefined : suggestionsBefore.find((x) => x.id === id);
       reviewInverses.unshift(s ? { type: "addSuggestion", s } : inverse);
     }
     if (trn.origin !== "transient" && (trn.ops.length > 0 || reviewOps.length > 0)) {
@@ -2271,7 +2290,10 @@ export function createEditor(
     afterMutation(trn.selectionAfter, trn.origin === "transient");
     // Last, with the caret in place: collaborators' edits held back by the preview
     // arrive in this call, and move the caret along.
-    if (!previewAfter) setPreviewBase(null);
+    if (!previewAfter) {
+      previewReview = null;
+      setPreviewBase(null);
+    }
   };
 
   /** When the last suggestion was made; one of the next step is later. */
@@ -2287,7 +2309,7 @@ export function createEditor(
       commitCore(r.core, r.reviewOps);
       if (r.untracked && !toldUntracked) {
         toldUntracked = true;
-        options.onNotice?.("This can't be suggested, so the change was made right away. That goes for formatting of paragraphs, tables and objects too.");
+        options.onNotice?.("This can't be suggested, so the change was made right away. That goes for formatting of tables and objects too.");
       }
       return;
     }
@@ -2349,14 +2371,28 @@ export function createEditor(
   const mayReplay = (entry: UndoEntry | undefined): boolean =>
     mode !== "view" || (options.commentOnly === true && entry !== undefined && entry.ops.length === 0);
 
+  /** Suggestions that somebody else has accepted or rejected. */
+  const decided = new Set<string>();
+  /** Review ops of an undo or redo. One of the suggestions that the edit cut comes back only
+   *  as long as nobody decided on it; what the action itself made or settled always does. */
+  const replayReview = (ops: ReviewOp[] = [], opposite: ReviewOp[] = []): void => {
+    const own = new Set(opposite.flatMap((op) => (op.type === "removeSuggestion" ? [op.id] : [])));
+    for (const op of ops) if (op.type !== "addSuggestion" || own.has(op.s.id) || !decided.has(op.s.id)) applyLocalReviewOp(op);
+    if (ops.length > 0) notifyReviewChanged();
+  };
+
   const undo = (): void => {
     if (!mayReplay(undoMgr.nextUndo)) return;
     const entry = undoMgr.popUndo();
     if (!entry) return;
     const before = doc;
     entry.inverseOps = onlyOwnEdits(before, entry.inverseOps, entry.ops);
-    const { applied, inverses } = runOps(keepingCited(before, entry.inverseOps), true);
+    const suggestions = new Map(review.suggestions.map((s) => [s.id, s]));
+    const { applied, inverses, cut } = runOps(keepingCited(before, entry.inverseOps), true);
     entry.ops = inverses;
+    // Doing it again brings the suggestions back as they are now, with what was typed on.
+    const made = (entry.reviewOps ?? []).map((op) => (op.type === "addSuggestion" ? { ...op, s: suggestions.get(op.s.id) ?? op.s } : op));
+    entry.reviewOps = [...cut(made), ...made];
     if (inverses.some((op) => op.type === "setSource")) entry.citing = citingNow(doc.fields);
     // Undo is a real forward edit in history terms — record the inverse ops it
     // applied so the log faithfully replays the same end state. The notes and fields of
@@ -2364,10 +2400,9 @@ export function createEditor(
     recorder.record([...definitionOps(before, [applied, entry.reviewInverses]), ...applied], "undo", entry.selectionBefore, Date.now());
     // Review inverses AFTER the text inverses, so anchors are valid when records
     // are restored (reverse application order — they were unshifted on record).
-    if (entry.reviewInverses?.length) {
-      for (const rop of entry.reviewInverses) applyLocalReviewOp(rop);
-      notifyReviewChanged();
-    }
+    // What somebody else deleted and brought back is theirs, and stays: still as a suggestion.
+    const left = new Set(review.suggestions.flatMap((s) => (s.kind === "insert" ? [s.id] : [])));
+    replayReview(entry.reviewInverses?.filter((op) => op.type !== "removeSuggestion" || !left.has(op.id)), entry.reviewOps);
     afterMutation(fitSelection(entry.selectionBefore));
   };
 
@@ -2380,10 +2415,7 @@ export function createEditor(
     const { applied, inverses } = runOps(keepingCited(before, entry.ops, entry.citing), true);
     entry.inverseOps = inverses;
     recorder.record([...definitionOps(before, [applied, entry.reviewOps]), ...applied], "redo", entry.selectionAfter, Date.now());
-    if (entry.reviewOps?.length) {
-      for (const rop of entry.reviewOps) applyLocalReviewOp(rop);
-      notifyReviewChanged();
-    }
+    replayReview(entry.reviewOps, entry.reviewInverses);
     afterMutation(fitSelection(entry.selectionAfter));
   };
 
@@ -2429,7 +2461,10 @@ export function createEditor(
 
   const caretIn = (a: { start: DocPosition; end: DocPosition }): boolean =>
     selection !== null && comparePositions(tree, a.start, selection.focus, scope()) <= 0 && comparePositions(tree, selection.focus, a.end, scope()) <= 0;
-  const suggestionAtCaret = () => shownSuggestions(doc, review).find((s) => caretIn(s.anchor));
+  const suggestionAtCaret = () => {
+    const here = new Set(review.suggestions.filter((s) => rangesOf(s).some(caretIn)).flatMap((s) => settledWith(review, s)));
+    return shownSuggestions(doc, review).find((s) => here.has(s));
+  };
 
   const commitResolution = (r: Resolution | null): void => {
     if (!r || mode === "view") return; // it changes the text
@@ -2534,8 +2569,14 @@ export function createEditor(
 
   const applyRemoteReviewOp = (op: ReviewOp): void => {
     review = applyReviewOp(review, op).layer;
+    if (previewReview) previewReview = applyReviewOp(previewReview, op).layer;
+    if (op.type === "removeSuggestion") decided.add(op.id);
+    else if (op.type === "addSuggestion") decided.delete(op.s.id);
     notifyReviewChanged();
     refreshReviewDecorations();
+    if (!searchQuery) return;
+    runSearch(); // what somebody has struck isn't found
+    paintSearch();
   };
 
   const dropReviewOp = (op: ReviewOp): void => {
@@ -2547,7 +2588,7 @@ export function createEditor(
   };
 
   const seedReview = (layer: ReviewLayer): void => {
-    review = layer;
+    review = untangled(byParagraph(doc, layer));
     notifyReviewChanged();
     refreshReviewDecorations();
   };
@@ -2683,7 +2724,7 @@ export function createEditor(
   let matchIndex = -1;
 
   const runSearch = (): void => {
-    matches = searchQuery ? findMatches(doc, searchQuery, (p) => isPlaced(p.id)) : [];
+    matches = searchQuery ? findMatches(doc, searchQuery, (p) => isPlaced(p.id), (id) => struckIn(review, id)) : [];
   };
 
   const paintSearch = (): void => {
@@ -2747,10 +2788,13 @@ export function createEditor(
   });
   const searchReplaceCurrent: Editor["searchReplaceCurrent"] = (replacement) => {
     if (matchIndex < 0 || !matches[matchIndex]) return searchState();
-    if (hasWorkedOutText(matches[matchIndex]!)) { gotoMatch(matchIndex + 1); return searchState(); }
-    dispatch(replaceMatchTr(matches[matchIndex]!, replacement));
-    // afterMutation re-ran the search; land on the match now nearest that spot
-    if (matches.length > 0) gotoMatch(Math.min(matchIndex, matches.length - 1));
+    const from = matchIndex;
+    const { blockId, start } = matches[from]!;
+    if (hasWorkedOutText(matches[from]!)) { gotoMatch(from + 1); return searchState(); }
+    dispatch(replaceMatchTr(matches[from]!, replacement));
+    // afterMutation re-ran the search; go on behind what was put in, which may hold the same word
+    const next = matches.findIndex((m, i) => i >= from && (m.blockId !== blockId || m.start >= start + replacement.length));
+    gotoMatch(Math.max(next, 0));
     return searchState();
   };
 
@@ -2854,13 +2898,13 @@ export function createEditor(
     readonly,
     hasToolbar: !!options.onFocusToolbar,
     onInsertText: (text) => insertWithAutoCorrect(text),
-    onDeleteBackward: () => {
+    onDeleteBackward: (by) => {
       if (sdtBlocksEdit()) return;
-      dispatch(deleteBackward());
+      dispatch(deleteBackward(by));
     },
-    onDeleteForward: () => {
+    onDeleteForward: (by) => {
       if (sdtBlocksEdit()) return;
-      dispatch(deleteForward());
+      dispatch(deleteForward(by));
     },
     onSplitParagraph: () => {
       // Only INLINE controls block Enter (they can't span a paragraph break).
@@ -3197,13 +3241,15 @@ export function createEditor(
   };
 
   // ---- dropping files and text ----------------------------------------------
+  const textIntoField = (ev: DragEvent): boolean => inField(ev) && !ev.dataTransfer?.types.includes("Files");
   const onDragOver = (ev: DragEvent): void => {
-    if (!ev.dataTransfer) return;
+    if (!ev.dataTransfer || textIntoField(ev)) return;
     // Also where nothing can be dropped: the browser would leave the page for the file.
     ev.preventDefault();
     ev.dataTransfer.dropEffect = mode === "view" ? "none" : "copy";
   };
   const onDrop = (ev: DragEvent): void => {
+    if (textIntoField(ev)) return;
     ev.preventDefault();
     if (mode === "view") return;
     const clip = clipOf(ev.dataTransfer);
@@ -4487,6 +4533,7 @@ export function createEditor(
   container.addEventListener("pointerdown", onMenuPointer, true);
 
   const onContextMenu = (ev: MouseEvent): void => {
+    if (inField(ev)) return; // the browser's own, to paste or correct
     const byKey = menuByKey;
     menuByKey = false;
     const place = byKey && !selectedObject ? selectionAnchorRect() : null;

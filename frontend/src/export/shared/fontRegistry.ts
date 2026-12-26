@@ -31,7 +31,19 @@ function toBuffer(bytes: Uint8Array): Buffer {
  *  fonts so an export honors the config it was called with. */
 export function registerFont(file: string, bytes: Uint8Array, overwrite = false): void {
   if (loaded.has(file) && !overwrite) return;
-  loaded.set(file, { bytes, font: fontkit.create(toBuffer(bytes)) as Font });
+  const font = fontkit.create(toBuffer(bytes)) as Font;
+  if (unpackedSize(font) > MAX_UNPACKED) throw new Error("The font is too large when it is unpacked.");
+  loaded.set(file, { bytes, font });
+}
+
+/** Several times the largest fonts there are. */
+const MAX_UNPACKED = 200_000_000;
+
+/** What the tables of a WOFF say they unpack to: fontkit makes room for that when it reads one. */
+function unpackedSize(font: Font): number {
+  const { type, directory } = font as unknown as { type: string; directory?: { tables: Record<string, { length: number; transformLength?: number | null }> } };
+  if (!type.startsWith("WOFF")) return 0;
+  return Object.values(directory?.tables ?? {}).reduce((n, t) => n + Math.max(t.length, t.transformLength ?? 0), 0);
 }
 
 /** Register the fetched bytes of custom faces (keyed by the ACTIVE registry's

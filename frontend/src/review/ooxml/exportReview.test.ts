@@ -1,9 +1,9 @@
-import { applyEdit, applyOp, applyReviewOp, bakeReview, configureIds, emptyReview, rebaseReview, textOfRuns, type Block, type DocSelection, type Document, type Op, type Paragraph, type ReviewLayer } from "@cw/shared";
+import { applyEdit, applyOp, applyReviewOp, bakeReview, configureIds, emptyReview, rebaseReview, shownSuggestions, textOfRuns, type Block, type DocSelection, type Document, type Op, type Paragraph, type ReviewLayer } from "@cw/shared";
 import { strFromU8, unzipSync } from "fflate";
 import { writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { CONTENT_TYPES_XML, documentXml, makeDocx } from "../../import/docx/fixture";
-import { deleteBackward, insertColumnBreak, insertEquation, insertFragment, insertImage, insertInlineEquation, insertPageBreak, insertSectionBreak, insertTable, insertTextBox, reorderPageGroupCmd, setCharStyle, splitParagraph } from "../../editor/commands";
+import { adjustIndentCmd, applyHeading, deleteBackward, insertColumnBreak, insertEquation, insertFragment, insertImage, insertInlineEquation, insertPageBreak, insertSectionBreak, insertTable, insertTextBox, reorderPageGroupCmd, setAlignment, setCharStyle, splitParagraph, toggleList } from "../../editor/commands";
 import type { Command } from "../../editor/state";
 import { sampleDoc } from "../../model/sampleDoc";
 import { intercept } from "../intercept";
@@ -339,6 +339,25 @@ describe("tracked changes for Word", () => {
     expect(reject(again).runs.map((x) => [x.text, x.style.bold, x.style.highlightColor])).toEqual(reject({ doc, review }).runs.map((x) => [x.text, x.style.bold, x.style.highlightColor]));
   });
 
+  it("of how paragraphs look are Word's own, and one change with their text", async () => {
+    const first = open(makeDocx({ "[Content_Types].xml": CONTENT_TYPES_XML, "word/document.xml": documentXml(p(r("Terms ") + r("and", "<w:b/>")) + p(r("second"), "", '<w:jc w:val="right"/>') + p(r("third")) + p(r("end"))) })).doc;
+    let [doc, review] = [first, emptyReview("d")];
+    const on = (i: number): DocSelection => ({ anchor: { blockId: first.blocks[i]!.id, offset: 0 }, focus: { blockId: first.blocks[i]!.id, offset: 0 } });
+    for (const [i, [command, block]] of ([[applyHeading(1), 0], [setAlignment("center"), 1], [adjustIndentCmd(48), 1], [toggleList("bullet"), 2]] as const).entries()) {
+      const res = intercept(command({ doc, selection: on(block), review } as Parameters<Command>[0])!, review, doc, { id: "ada", firstName: "Ada", lastName: "" }, i + 1);
+      for (const op of res.core.ops) doc = applyEdit(doc, op).doc;
+      for (const op of res.reviewOps) review = applyReviewOp(review, op).layer;
+    }
+    const { bytes, xml, warnings } = await save({ doc, review });
+    expect(warnings).toEqual([]);
+    expect(xml.match(/<w:pPrChange /g)).toHaveLength(3); // what one paragraph went through is one change there
+    const again = open(bytes);
+    const looks = (d: Document): unknown[] => d.blocks.map((b) => b.kind === "paragraph" && [b.style.namedStyle ?? "Normal", b.style.align, b.style.indentLeftPx, !!b.style.list, b.style.outlineLevel, b.runs.map((x) => [x.text, x.style.bold, Math.round(x.style.fontSizePx)])]);
+    for (const how of ["accept", "reject"] as const) expect(looks(bakeReview(again.doc, again.review, how)), how).toEqual(looks(bakeReview(doc, review, how)));
+    expect(looks(bakeReview(again.doc, again.review, "reject"))).toEqual(looks(first));
+    expect(shownSuggestions(again.doc, again.review)).toHaveLength(3);
+  });
+
   it("can be in a paragraph that was divided since", async () => {
     const o = open(makeDocx({ "[Content_Types].xml": CONTENT_TYPES_XML, "word/document.xml": documentXml(p(r("one ") + del("two three") + r(" four"))) }));
     const split = applyOp(o.doc, { type: "splitParagraph", at: { blockId: o.doc.blocks[0]!.id, offset: 7 }, newBlockId: "half" });
@@ -363,8 +382,10 @@ describe("tracked changes for Word", () => {
     const doc = sampleDoc();
     const entry = doc.blocks.find((x): x is Paragraph => x.kind === "paragraph" && !!x.style.tocEntry)!;
     const control = doc.blocks.find((x): x is Paragraph => x.kind === "paragraph" && x.runs.some((run) => run.style.sdtPath))!;
+    const inNote = { ...entry, id: "in a note" };
+    doc.footnotes = { ...doc.footnotes, n: [inNote] };
     const review = emptyReview("d");
-    for (const [i, blockId] of [entry.id, control.id, "gone"].entries()) review.suggestions.push({ id: `s${i}`, kind: "insert", author: { id: "a", firstName: "A", lastName: "" }, createdAt: 1, anchor: { start: { blockId, offset: 0 }, end: { blockId, offset: 2 } } });
+    for (const [i, blockId] of [entry.id, control.id, inNote.id].entries()) review.suggestions.push({ id: `s${i}`, kind: "insert", author: { id: "a", firstName: "A", lastName: "" }, createdAt: 1, anchor: { start: { blockId, offset: 0 }, end: { blockId, offset: 2 } } });
     const at = { blockId: control.id, offset: 0 };
     review.threads.push({ id: "t", status: "open", anchor: { start: at, end: at }, comments: [{ id: "c", author: { id: "a", firstName: "A", lastName: "" }, createdAt: 1, body: [] }] });
     expect((await save({ doc, review })).warnings).toEqual(expect.arrayContaining(["review-generated", "review-in-controls", "comments-in-controls", "review-outside-body"]));

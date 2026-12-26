@@ -102,7 +102,8 @@ Importing, exporting, working out a document's text and accepting or rejecting a
 separate processes, `EXPORT_CONCURRENCY` (2) at a time, so that a damaged or malicious file can't hold up or bring down
 the server. A text may take 20 seconds. A file is refused when it takes longer than `FILE_JOB_TIMEOUT_MS`
 (60000), needs more memory than `FILE_JOB_MEMORY_MB` (1024), or unpacks to more than `FILE_MAX_UNPACKED_MB`
-(300). The answer is 422 then, with the reason. `FILE_JOB_MEMORY_MB` limits JavaScript's heap. Images and unpacked files are held outside of it, so a process can
+(300). The answer is 422 then, with the reason. For a very long text the memory is what counts: 1024 MB are enough for about 66 MB
+of text and formatting (`word/document.xml` in the file, unpacked), and a higher `FILE_JOB_MEMORY_MB` allows more. It limits JavaScript's heap. Images and unpacked files are held outside of it, so a process can
 take that much more: count on `FILE_JOB_MEMORY_MB` plus twice `FILE_MAX_UNPACKED_MB` for each, next to the server. Where
 the machine can't have that, set a memory limit on the container too.
 
@@ -128,6 +129,25 @@ This lists the documents that an old server created after the upgrade, copies am
 ```sql
 SELECT doc_id FROM snapshots WHERE version = 0 AND protocol IS NULL;
 ```
+
+### Closing tabs with an old editor
+
+A tab that was opened before the upgrade keeps its old editor until somebody reloads it. It
+can go on working, but when several people change the same table or move the same page, words
+can get lost while one of them has a 0.13 editor. To end that:
+
+1. Upgrade the server.
+2. Update the editor in every app that connects to it.
+3. Set `MIN_PROTOCOL=2` (or the option `minProtocol`) and restart the server.
+
+Old tabs then become read-only and ask for a reload. What somebody had not sent yet stays in
+the tab, and they can download a copy; reloading loses it, and the browser asks first. So wait a day or
+two before step 3: most tabs are reloaded by then. If an app still has the old editor, a reload doesn't help and
+nobody can edit there, so leave the setting at 1 until all are updated. It concerns
+editors only, not calls of the HTTP API. The server doesn't start with a number above its own
+version of the protocol, so lower it before you go back to an older server.
+
+### Editors from before 0.13
 
 Update the editor in your app at the same time. An editor from before 0.13 works with this
 server, but if somebody there rejects a formatting change that came from a Word file, the

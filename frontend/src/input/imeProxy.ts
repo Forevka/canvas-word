@@ -32,8 +32,8 @@ export interface ImeProxyDeps {
   /** Whether Alt+F10 has a toolbar to go to. */
   hasToolbar?: boolean;
   onInsertText(text: string): void;
-  onDeleteBackward(): void;
-  onDeleteForward(): void;
+  onDeleteBackward(by?: "word"): void;
+  onDeleteForward(by?: "word"): void;
   onSplitParagraph(): void;
   onPaste(payload: Clip): void;
   onCompositionStart(): void;
@@ -108,7 +108,17 @@ export function createImeProxy(container: HTMLElement, deps: ImeProxyDeps): ImeP
     sel.addRange(r);
   };
 
+  // A key that closes a dialog, as Enter does, gives the focus back before the browser is done
+  // with it. It would end up here, in place of what is selected.
+  let pressedElsewhere = false;
+  const onKey = (ev: KeyboardEvent): void => {
+    if (!ev.repeat) pressedElsewhere = ev.type === "keydown" && ev.target !== el; // held down, it is still the same key
+  };
+  window.addEventListener("keydown", onKey, true);
+  window.addEventListener("keyup", onKey, true);
+
   const onBeforeInput = (ev: InputEvent): void => {
+    if (pressedElsewhere) return ev.preventDefault();
     // All real edits are prevented below, so the sentinel never actually changes;
     // re-pin the caret after each handled key (skipped during composition).
     if (coarse) queueMicrotask(seed);
@@ -127,13 +137,15 @@ export function createImeProxy(container: HTMLElement, deps: ImeProxyDeps): ImeP
         deps.onInsertText("\v");
         return;
       case "deleteContentBackward":
+      case "deleteWordBackward":
         if (composing) return; // IME deletions arrive via compositionupdate
         ev.preventDefault();
-        deps.onDeleteBackward();
+        deps.onDeleteBackward(ev.inputType === "deleteWordBackward" ? "word" : undefined);
         return;
       case "deleteContentForward":
+      case "deleteWordForward":
         ev.preventDefault();
-        deps.onDeleteForward();
+        deps.onDeleteForward(ev.inputType === "deleteWordForward" ? "word" : undefined);
         return;
       case "insertFromPaste": {
         ev.preventDefault();
@@ -192,6 +204,8 @@ export function createImeProxy(container: HTMLElement, deps: ImeProxyDeps): ImeP
       el.style.height = `${Math.max(height, 12)}px`;
     },
     destroy(): void {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("keyup", onKey, true);
       el.remove();
     },
   };
