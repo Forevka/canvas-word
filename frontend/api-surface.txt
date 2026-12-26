@@ -1246,6 +1246,9 @@
 ./export interface ResolvedFontsConfig
 ./export interface ResolvedFontsConfig.disableBuiltin
 ./export interface ResolvedFontsConfig.fonts
+./export function bakeSuggestions
+./export function documentText
+./export function generateTocIntoDoc
 ./export function runExport
 ./export/measure function installMeasureHost
 ./spellcheck interface LocalDictionary

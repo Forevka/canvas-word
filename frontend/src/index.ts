@@ -11,7 +11,7 @@ import type { DocPosition, DocSelection, UserInfo } from "@cw/shared";
 import { isCollapsed, colorForId, userDisplayName, freshId, DEFAULT_CHAR_STYLE } from "@cw/shared";
 import type { ResolvedBehavior, ResolvedTheme } from "./config";
 import { INDENT_STEP_PX, ZOOM_STEP } from "./uiConstants";
-import { adoptDocument, applyEdit, completeOp, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op } from "@cw/shared";
+import { adoptDocument, applyEdit, completeOp, definitionOps, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op } from "@cw/shared";
 import { bandParagraphIds, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
 import { isDerivedField, isHiddenBookmark, resolveReferences } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
@@ -2262,11 +2262,13 @@ export function createEditor(
     if (!mayReplay(undoMgr.nextUndo)) return;
     const entry = undoMgr.popUndo();
     if (!entry) return;
+    const before = doc;
     const { applied, inverses } = runOps(entry.inverseOps, true);
     entry.ops = inverses;
     // Undo is a real forward edit in history terms — record the inverse ops it
-    // applied so the log faithfully replays the same end state.
-    recorder.record(applied, "undo", entry.selectionBefore, Date.now());
+    // applied so the log faithfully replays the same end state. The notes and fields of
+    // text that comes back were still here, but not with everybody.
+    recorder.record([...definitionOps(before, [applied, entry.reviewInverses]), ...applied], "undo", entry.selectionBefore, Date.now());
     // Review inverses AFTER the text inverses, so anchors are valid when records
     // are restored (reverse application order — they were unshifted on record).
     if (entry.reviewInverses?.length) {
@@ -2280,9 +2282,10 @@ export function createEditor(
     if (!mayReplay(undoMgr.nextRedo)) return;
     const entry = undoMgr.popRedo();
     if (!entry) return;
+    const before = doc;
     const { applied, inverses } = runOps(entry.ops, true);
     entry.inverseOps = inverses;
-    recorder.record(applied, "redo", entry.selectionAfter, Date.now());
+    recorder.record([...definitionOps(before, [applied, entry.reviewOps]), ...applied], "redo", entry.selectionAfter, Date.now());
     if (entry.reviewOps?.length) {
       for (const rop of entry.reviewOps) applyLocalReviewOp(rop);
       notifyReviewChanged();

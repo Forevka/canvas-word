@@ -1,5 +1,5 @@
 import { applyOps, transformBoth, type Document, type Op, type Paragraph } from "@cw/shared";
-import { applyEdit } from "@cw/shared";
+import { applyEdit, restoreBookmarks } from "@cw/shared";
 import { describe, expect, it } from "vitest";
 import { UndoManager } from "./undo";
 
@@ -18,8 +18,8 @@ class Editor {
     const inverses: Op[] = [];
     for (const op of ops) {
       const r = applyEdit(this.doc, op);
+      inverses.unshift(r.inverse, ...restoreBookmarks(this.doc, r));
       this.doc = r.doc;
-      inverses.unshift(r.inverse);
     }
     return inverses;
   }
@@ -91,6 +91,37 @@ describe("undo next to collaborators", () => {
     e.edit(ins(1, "x"));
     e.remote(ins(0, "them "));
     expect(e.undoMgr.popUndo()!.selectionBefore!.anchor).toEqual({ blockId: "p", offset: 6 });
+  });
+
+  describe("puts bookmarks back with their text", () => {
+    const place = (blockId: string, start: number, end: number) => ({ start: { blockId, offset: start }, end: { blockId, offset: end } });
+    const marked = (): Editor => {
+      const e = new Editor();
+      e.doc = { ...e.doc, bookmarks: { price: place("p", 1, 2), other: place("p", 0, 3) } };
+      e.edit(del(0, 3));
+      expect(e.doc.bookmarks!.price).toEqual(place("p", 0, 0));
+      return e;
+    };
+    it("where they were", () => {
+      const e = marked();
+      e.remote(ins(0, "them "));
+      e.undo();
+      expect(e.doc.bookmarks).toEqual({ price: place("p", 6, 7), other: place("p", 5, 8) });
+    });
+    it.each([["deleted", null], ["moved", place("q", 0, 2)]])("but not one that somebody has %s since", (_how, range) => {
+      const e = marked();
+      e.remote({ type: "setBookmark", name: "price", range });
+      e.edit(ins(0, "1", "q")); // the undo of this one passes theirs on
+      const theirs = e.doc.bookmarks!.price;
+      e.undo();
+      e.undo();
+      expect(e.text()).toBe("abc|xyz");
+      expect(e.doc.bookmarks!.price).toEqual(range ?? undefined);
+      expect(e.doc.bookmarks!.other).toEqual(place("p", 0, 3));
+      e.redo();
+      e.redo();
+      expect(e.doc.bookmarks!.price).toEqual(theirs);
+    });
   });
 
   it("does nothing to an entry when nobody else edited", () => {
