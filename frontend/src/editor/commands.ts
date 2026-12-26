@@ -15,6 +15,8 @@ import {
   blockById,
   blockIndexOf,
   bodyParagraphs,
+  noteRefsIn,
+  numberOps,
   isHiddenParagraph,
   isInCell,
   locateParagraph,
@@ -31,6 +33,7 @@ import {
 } from "@cw/shared";
 import type { DocFragment } from "../input/clipboard";
 import { deletePageGroupOps, pinPageBreakBeforeOps, reorderPageGroupsOps } from "../layout/pageGroups";
+import { struckIn, unstruck } from "../review/struck";
 import type { Command, EditorState, Transaction, TransactionOrigin } from "./state";
 import { columnsOf, holdsOnlyBreak, insertBreakOps, joinedBreakOps, removeBreakOps, sectionGeometryAt, setGeometryOps, setRangeGeometryOps, splitBreakOps, type ColumnPreset } from "./sectionOps";
 
@@ -266,7 +269,31 @@ function wholeFieldEnding(doc: EditorState["doc"], blockId: string, offset: numb
   return findFieldRanges(doc, id).find((r) => r.blockId === blockId && r.start < offset && offset <= r.end);
 }
 
-export function deleteBackward(): Command {
+/** Where deleting begins in a paragraph, and the furthest it goes: text that is struck already,
+ *  while suggesting, is passed over. */
+function besideStruck(state: EditorState, { blockId, offset }: DocPosition, forward: boolean): { offset: number; limit: number } {
+  const struck = struckIn(state.review, blockId);
+  const over = struck.find((s) => (forward ? s.start <= offset && offset < s.end : s.start < offset && offset <= s.end));
+  const from = over ? (forward ? over.end : over.start) : offset;
+  const next = forward ? struck.find((s) => s.start > from)?.start : struck.filter((s) => s.end < from).at(-1)?.end;
+  return { offset: from, limit: next ?? (forward ? Infinity : 0) };
+}
+
+/** From a place to the start of the word before it, or over the word after it and the blanks behind
+ *  that, as Word does. */
+function wordBeside(text: string, offset: number, forward: boolean): number {
+  const from = forward ? offset : text.slice(0, offset).trimEnd().length;
+  let to = from;
+  for (const s of words.segment(text)) {
+    const end = s.index + s.segment.length;
+    if (forward ? s.index <= from && from < end : s.index < from && from <= end) to = forward ? end : s.index;
+  }
+  if (!forward) return to;
+  if (/^\s/.test(text.slice(from))) to = from;
+  return to + /^\s*/.exec(text.slice(to))![0].length;
+}
+
+export function deleteBackward(by: "letter" | "word" = "letter"): Command {
   return (state) => {
     const sel = state.selection;
     if (!sel) return null;
@@ -274,7 +301,13 @@ export function deleteBackward(): Command {
       const base = withSelectionDeleted(state)!;
       return tr(base.ops, caret(base.at.blockId, base.at.offset), "typing");
     }
-    const { blockId, offset } = sel.focus;
+    const { blockId } = sel.focus;
+    const { offset, limit } = besideStruck(state, sel.focus, false);
+    if (offset > 0 && by === "word") {
+      const start = Math.max(limit, wordBeside(textOfBlock(state.doc, blockId), offset, false));
+      const ops = deleteRangeOps(state, { blockId, offset: start }, { blockId, offset })!;
+      return tr(ops, caret(blockId, wholeFieldAround(state.doc, { blockId, offset: start })?.start ?? start), "typing");
+    }
     if (offset > 0) {
       let start = prevGrapheme(textOfBlock(state.doc, blockId), offset);
       const field = wholeFieldEnding(state.doc, blockId, offset);
@@ -367,7 +400,7 @@ export function deleteBackward(): Command {
   };
 }
 
-export function deleteForward(): Command {
+export function deleteForward(by: "letter" | "word" = "letter"): Command {
   return (state) => {
     const sel = state.selection;
     if (!sel) return null;
@@ -375,12 +408,15 @@ export function deleteForward(): Command {
       const base = withSelectionDeleted(state)!;
       return tr(base.ops, caret(base.at.blockId, base.at.offset), "typing");
     }
-    const { blockId, offset } = sel.focus;
+    const { blockId } = sel.focus;
+    const { offset, limit } = besideStruck(state, sel.focus, true);
     const text = textOfBlock(state.doc, blockId);
     if (offset < text.length) {
-      const field = wholeFieldEnding(state.doc, blockId, offset + 1);
-      const start = field?.start ?? offset;
-      return tr([{ type: "deleteRange", blockId, start, end: field?.end ?? nextGrapheme(text, offset) }], caret(blockId, start), "typing");
+      const field = by === "letter" ? wholeFieldEnding(state.doc, blockId, offset + 1) : undefined;
+      const [from, to] = [field?.start ?? offset, field?.end ?? (by === "word" ? Math.min(limit, wordBeside(text, offset, true)) : nextGrapheme(text, offset))];
+      const ops: Op[] = by === "word" ? deleteRangeOps(state, { blockId, offset: from }, { blockId, offset: to })! : [{ type: "deleteRange", blockId, start: from, end: to }];
+      const [{ start, end }] = ops as [Extract<Op, { type: "deleteRange" }>];
+      return { ...tr(ops, caret(blockId, start), "typing"), selectionIfKept: caret(blockId, end) };
     }
     const found = containerOf(state.doc, blockId);
     if (!found) {
@@ -1698,47 +1734,6 @@ export function removeContentControl(id: string, deleteContents: boolean): Comma
 // later ref in the same transaction, so model text and the page-bottom note
 // markers (which echo the ref text) can never disagree.
 
-/** A note reference marker's location: its host paragraph, run, start
- *  offset within the paragraph, and the note id it points at. */
-interface NoteRefAt {
-  para: Paragraph;
-  run: Run;
-  offset: number;
-  id: string;
-}
-
-/** Every footnote/endnote reference of one kind in document order, walking body
- *  AND table-cell paragraphs so numbering stays correct wherever a ref lives.
- *  Shared by the insert commands (renumber-on-insert) and `deleteNoteCmd`
- *  (renumber-on-delete). Callers that need document ORDER of arbitrary blocks
- *  keep `body` around separately for that lookup. */
-function noteRefsIn(body: Paragraph[], refKey: "footnoteRef" | "endnoteRef"): NoteRefAt[] {
-  const refs: NoteRefAt[] = [];
-  body.forEach((para) => {
-    let off = 0;
-    para.runs.forEach((run) => {
-      const id = run.style[refKey];
-      const last = refs.at(-1);
-      if (id && last?.id === id && last.para === para && last.offset + last.run.text.length === off) last.run = { ...last.run, text: last.run.text + run.text }; // one digit is bold
-      else if (id) refs.push({ para, run, offset: off, id });
-      off += run.text.length;
-    });
-  });
-  return refs;
-}
-
-/** Ops that give each note its number, or take the mark away for "". They replace that and nothing
- *  else, so that what somebody types beside it meanwhile stays. The last comes first, as numbers
- *  can get longer. */
-const numberOps = (refs: NoteRefAt[], numberOf: (ref: NoteRefAt, i: number) => string): Op[] =>
-  refs
-    .flatMap((ref, i): Op[] => {
-      const { para, run, offset } = ref;
-      const text = numberOf(ref, i);
-      return text === run.text ? [] : [{ type: "setRuns", blockId: para.id, runs: text === "" ? [] : [{ ...run, text }], range: { start: offset, end: offset + run.text.length } }];
-    })
-    .reverse();
-
 export function insertFootnoteCmd(): Command {
   return (state) => {
     const sel = state.selection;
@@ -1856,6 +1851,11 @@ export function deleteNoteCmd(kind: "footnote" | "endnote", noteId: string): Com
     const target = refs.find((r) => r.id === noteId);
     // Orphan body (marker already gone) — just drop the dangling body.
     if (!target) return tr([noteOp(noteId, null)], state.selection ?? null, "command");
+    if (state.review) {
+      // Suggested, it goes with its mark, as when that is deleted in the text.
+      const [mark] = unstruck({ start: target.offset, end: target.offset + target.run.text.length }, struckIn(state.review, target.para.id));
+      return mark ? tr([{ type: "deleteRange", blockId: target.para.id, ...mark }], caret(target.para.id, mark.start), "command") : null;
+    }
 
     const kept = refs.filter((r) => r.id !== noteId);
     const ops = numberOps(refs, (r) => (r.id === noteId ? "" : String(kept.indexOf(r) + 1)));

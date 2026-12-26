@@ -38,6 +38,7 @@ import {
   type TableCell,
   insertedSpacing,
 } from "@cw/shared";
+import { struckIn, unstruck } from "../review/struck";
 import type { Pasted, PastedBlock, PastedImage, PastedLevel, PastedTable, PastedText } from "../input/pasteHtml";
 import { addSourceOps, citationDef } from "./citations";
 import { headingStyle, withSelectionDeleted } from "./commands";
@@ -399,6 +400,7 @@ function fillCells(state: EditorState, from: PastedTable, fieldOps: Op[]): Retur
   if (table.rows.some((r) => r.cells.some(merged)) || from.rows.some((r) => r.some(merged))) return null;
   if (from.rows.some((r) => loc.ci + r.length > table.rows[0]!.cells.length)) return null;
 
+  if (state.review) return suggestCells(state, table, loc, from, fieldOps);
   const rows = table.rows.slice();
   const placed: Placed[] = [];
   let last = sel.focus;
@@ -412,15 +414,9 @@ function fillCells(state: EditorState, from: PastedTable, fieldOps: Op[]): Retur
         const pasted = source[ci - loc.ci];
         if (!pasted) return c;
         const [like] = emptied(c);
-        const blocks = pasted.blocks.flatMap((b): Paragraph[] => {
-          if (b.kind !== "text") return [];
-          const runs = b.runs.map((r) => {
-            const { fontFamily: _f, fontSizePx: _s, color: _c, ...style } = r.style;
-            return { text: r.text, style: { ...like!.runs[0]!.style, ...style } };
-          });
-          const id = freshId();
-          placed.push({ from: b, at: { blockId: id, offset: 0 } });
-          return [{ ...like!, id, runs, style: { ...like!.style, ...(b.para.align ? { align: b.para.align } : {}) } }];
+        const blocks = cellParagraphs(pasted, like!).map(({ from: b, p }) => {
+          placed.push({ from: b, at: { blockId: p.id, offset: 0 } });
+          return p;
         });
         if (blocks.length === 0) blocks.push(like!);
         last = { blockId: blocks.at(-1)!.id, offset: textOfRuns(blocks.at(-1)!.runs).length };
@@ -430,6 +426,62 @@ function fillCells(state: EditorState, from: PastedTable, fieldOps: Op[]): Retur
   });
   const op: Op = { type: "setTableStructure", tableId: table.id, rows, ...(table.colFractions ? { colFractions: table.colFractions } : {}) };
   const ops = [...fieldOps, op];
+  const after = ops.reduce((d, o) => applyOp(d, o).doc, state.doc);
+  return { ops: [...ops, ...targetOps(state.doc, after, placed)], selectionAfter: { anchor: last, focus: last }, origin: "paste" };
+}
+
+/** The paragraphs that a pasted cell becomes, in the look of the one it goes into. */
+function cellParagraphs(pasted: PastedTable["rows"][number][number], like: Paragraph): { from: PastedText; p: Paragraph }[] {
+  return pasted.blocks.flatMap((b) => {
+    if (b.kind !== "text") return [];
+    const runs = b.runs.map((r) => {
+      const { fontFamily: _f, fontSizePx: _s, color: _c, ...style } = r.style;
+      return { text: r.text, style: { ...like.runs[0]!.style, ...style } };
+    });
+    return [{ from: b, p: { ...like, id: freshId(), runs, style: { ...like.style, ...(b.para.align ? { align: b.para.align } : {}) } } }];
+  });
+}
+
+/** The same while suggesting: what the cells hold is deleted, and what is pasted stands before it. */
+function suggestCells(state: EditorState, table: TableBlock, at: { ri: number; ci: number }, from: PastedTable, fieldOps: Op[]): ReturnType<Command> {
+  const ops = [...fieldOps];
+  const placed: Placed[] = [];
+  let last = state.selection!.focus;
+  from.rows.forEach((source, i) => {
+    const ri = at.ri + i;
+    const row = table.rows[ri];
+    const above = table.rows.at(-1)!;
+    const cells = (row ?? above).cells.map((c, ci): TableCell => {
+      const pasted = source[ci - at.ci];
+      const like = emptied(c)[0]!;
+      const paragraphs = pasted ? cellParagraphs(pasted, like) : [];
+      if (!row) {
+        const blocks = paragraphs.length > 0 ? paragraphs.map(({ p }) => p) : [like];
+        if (pasted) last = { blockId: blocks.at(-1)!.id, offset: textOfRuns(blocks.at(-1)!.runs).length };
+        for (const { from: b, p } of paragraphs) placed.push({ from: b, at: { blockId: p.id, offset: 0 } });
+        return { ...c, id: freshId(), blocks };
+      }
+      const old = c.blocks.filter((b): b is Paragraph => b.kind === "paragraph");
+      if (!pasted || old.length === 0) return c;
+      for (const p of old) {
+        for (const part of unstruck({ start: 0, end: textOfRuns(p.runs).length }, struckIn(state.review, p.id))) ops.push({ type: "deleteRange", blockId: p.id, ...part });
+      }
+      last = { blockId: old[0]!.id, offset: 0 };
+      paragraphs.forEach(({ from: b, p }, k) => {
+        if (k > 0) {
+          ops.push({ type: "splitParagraph", at: last, newBlockId: p.id });
+          last = { blockId: p.id, offset: 0 };
+        }
+        placed.push({ from: b, at: last });
+        const { length } = textOfRuns(p.runs);
+        if (length > 0) ops.push({ type: "insertRuns", at: last, runs: p.runs });
+        if (b.para.align) ops.push({ type: "setParaStyle", blockId: last.blockId, patch: { align: b.para.align } });
+        last = { ...last, offset: length };
+      });
+      return c;
+    });
+    if (!row) ops.push({ type: "insertTableRow", tableId: table.id, rowIndex: ri, row: { ...above, cells } });
+  });
   const after = ops.reduce((d, o) => applyOp(d, o).doc, state.doc);
   return { ops: [...ops, ...targetOps(state.doc, after, placed)], selectionAfter: { anchor: last, focus: last }, origin: "paste" };
 }

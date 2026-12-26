@@ -157,7 +157,7 @@ import {
   pageSetupAt,
 } from "./editor/commands";
 import { setHeadingNumberingCmd, updateCaptionListCmd, updateCaptionListsCmd } from "./editor/referenceCommands";
-import { headingNumberingOf, isHiddenBookmark, isPageLayout, listMarkers, settledWith, shownSuggestions } from "@cw/shared";
+import { headingNumberingOf, isHiddenBookmark, listMarkers, shownSuggestions, suggestionCards } from "@cw/shared";
 import { defaultStylesheet, styleById, styleType, WORD_COMPAT } from "@cw/shared";
 import { bulletListDefinition, defaultListDefinition, numberListDefinition, paragraphsOf, textOfRuns } from "@cw/shared";
 import { blockById, containerListOf, locateParagraph } from "@cw/shared";
@@ -4670,7 +4670,7 @@ if (toolbar) {
     };
 
     const renderSuggestions = (review: ReturnType<typeof editor.getReview>): void => {
-      const shown = shownSuggestions(editor.getDocument(), review);
+      const shown = suggestionCards(editor.getDocument(), review);
       if (shown.length === 0) {
         body.append(emptyState("✦", (accessOpts().allowedModes ?? runtime.allowedModes)?.includes("suggest") ?? true
           ? "No suggestions yet. Switch the mode to Suggesting and edit — your changes become tracked proposals here."
@@ -4685,14 +4685,13 @@ if (toolbar) {
         mkBtn("cw-btn cw-btn-reject cw-btn-sm", "✗ Reject all", () => { editor.rejectAllSuggestions(); editor.focus(); }),
       );
       if (maySettle) body.append(bar);
-      for (const s of shown) {
+      for (const { suggestion: s, title: name, deleted } of shown) {
         const card = el("div", "cw-sug");
         card.style.setProperty("--cw-author", colorForId(s.author.id));
         const top = el("div", "cw-sug-top");
         const kind = el("div", "cw-sug-kind");
         const dot = el("span", "cw-dot");
-        const verb = s.kind === "insert" ? "Insertion" : s.kind === "delete" ? "Deletion" : settledWith(review, s).some(isPageLayout) ? "Page layout" : "Formatting";
-        kind.append(dot, document.createTextNode(verb));
+        kind.append(dot, document.createTextNode(name));
         const meta = el("div", "cw-sug-meta");
         meta.textContent = `${authorName(s.author)} · ${timeAgo(s.createdAt)}`;
         top.append(kind, meta);
@@ -4701,7 +4700,13 @@ if (toolbar) {
           mkBtn("cw-btn cw-btn-accept cw-btn-sm", "✓ Accept", () => { editor.acceptSuggestion(s.id); editor.focus(); }),
           mkBtn("cw-btn cw-btn-reject cw-btn-sm", "✗ Reject", () => { editor.rejectSuggestion(s.id); editor.focus(); }),
         );
-        card.append(top, actions);
+        card.append(top);
+        if (deleted) {
+          const text = el("del", "cw-sug-text");
+          text.textContent = deleted.length > 2000 ? `${deleted.slice(0, 2000)}…` : deleted;
+          card.append(text);
+        }
+        card.append(actions);
         card.addEventListener("click", (e) => {
           if (!(e.target as HTMLElement).closest("button")) editor.revealReview(s.id);
         });

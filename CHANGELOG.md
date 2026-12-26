@@ -113,6 +113,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   `crossReference()` with `"number"` and `"position"`.
 
 - **Version history** is under File too, and hosts can open it with `showHistory()`.
+- Server: **`minProtocol`** (`MIN_PROTOCOL`) closes tabs that still have an old editor, with a message to reload. Leave it at
+  1 until all of your editors are updated ([DEPLOY.md](docs/DEPLOY.md#closing-tabs-with-an-old-editor)).
 
 ### Changed
 - **Existing documents get other line and page breaks: lines are now as high as in Word.** They were mostly too low,
@@ -199,15 +201,44 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Sections, page setup and breaks can be suggested.** While suggesting, these were changed right away: rejecting an Enter at
   the end of a landscape section lost the section with its header, also in PDF and print before anybody had decided, and a
   rejected section break stayed. Now rejecting gives the document as it was. The Review pane calls them "Page layout".
-  What can't be suggested, such as the alignment of a paragraph, is still changed right away, and the editor says so.
+  What can't be suggested, such as the borders of a table, is still changed right away, and the editor says so.
+- **How paragraphs look can be suggested**: style, alignment, indents, spacing and lists. A rejected heading used to stay a
+  heading, with only its text as before. In a .docx these are Word's own tracked changes, both ways.
+- **A suggestion that deletes a whole paragraph, table, row or column says so, with the deleted text.** The Review pane called it
+  "Formatting" and showed no text. A short line in the margin marks the place. New and joined paragraphs, rows, columns and
+  pictures have their own names, too.
+- Changing case, deleting a footnote and pasting over table cells changed the text right away while suggesting. Now they are suggestions.
+- **Rejecting a format gives every word the look back that it had.** Mixed text used to become all like its first letter, also in Word.
+- While suggesting, holding Delete or Backspace went on striking the same letter. Now it goes on to the next, and it is
+  one suggestion.
+- **Replace got stuck on the first match while suggesting**, so "Buyer" became "ClientClient". Find and Replace now pass over text
+  that is suggested as deleted, and Replace goes on behind what it has put in.
+- Ctrl+Delete and Ctrl+Backspace delete a word. They did nothing.
 - Rejecting several suggestions that delete and divide the same paragraphs puts the text back where it was.
 - **Deleted paragraphs came back in the wrong order** when a suggestion that deletes several was rejected, and so did the PDF, print
   and Word show them before anybody had decided. This also puts right what is stored already.
+- **What was typed right behind a suggested deletion was lost** when the deletion was accepted, and it was missing in the final
+  view, the PDF and Word. Suggesting "60 days" for "30 days" was enough, if the new words were typed at the end. The same went for
+  text that somebody else typed behind or within a suggestion, also when an insertion was rejected. Now only typing on in your
+  own suggested insertion is part of it. In documents stored before, words that were suggested there are safe too. Update the server first,
+  then the editor; a tab that is still open from before accepts and rejects as it did, until it is reloaded.
+- Undoing a deletion brings back the suggestions that the text was in, not only the text, and redoing a suggested word covers
+  all of it, not only its first letter.
 - Accepting or rejecting a suggestion does so for all of its text, also when somebody has divided the paragraph since: the
   text stayed, and only the mark went.
 - Undo of a change to a source takes back only that, and leaves what somebody else has corrected in it since. Redoing the deletion
   of a source keeps it if somebody has cited it meanwhile. "№ 5" and "5" are one number when looking for doubles.
 - Ctrl+Enter in a new comment only sends it. It also replaced the commented text with a page break.
+- **Deleting over several paragraphs is one suggestion.** It was up to seven in the Review pane, and rejecting them from the top
+  put the paragraphs in another order. Now they are accepted and rejected as one, also in documents stored before.
+- Rejecting a suggested change at the end of a paragraph, such as a removed section break, joined paragraphs or a deleted section,
+  puts it back in the right place when somebody has pressed Enter in that paragraph since, or joined it to another.
+- Two people who reject the same joined paragraphs at once divide them once. There was an empty paragraph more. Update the
+  server for this.
+- **Suggestions in a paragraph, table row or column that is deleted come back with it.** After undoing or rejecting the deletion,
+  text that was only suggested in there was normal text, and rejecting everything left it in the document. The same is true in Word.
+  When a suggestion covers such text and other text, too, a decision about it is for the text on the page; the rest stays suggested.
+- Footnotes and endnotes have the right numbers after a suggestion with one is accepted or rejected.
 - After accepting or rejecting a suggestion the caret is in the text, also when its paragraph is gone.
 - **Two people who update the contents or a list of figures at the same moment** no longer get every entry twice. An
   update also leaves the entries alone that are right already, and does nothing if all are. Two people who move the same
@@ -223,6 +254,10 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   was gone for everybody, and so was one's own text after rejecting a suggested column. Now only what was changed changes, and
   two people can change the same table at once. A row and a column added at the same time no longer leave a cell missing, and
   a row, column or block that two people deleted and both put back is there once. Update the editor and the server together.
+- **A page moved in "Organize Pages" keeps what others type on it.** Before, the page went to its new place as it was for the
+  person who moved it, and undoing the move brought back the old text, too. When two people moved the same page, it was there
+  twice. Comments and bookmarks on it now stay on it, and a suggested move is accepted or rejected as a whole. `moveBlock` of
+  the `DocumentEditor` does the same.
 - **The settings of a table row stay**: its height, "Repeat as header row" and "Keep row together". Before, typing a letter
   into the row took them away, and so did shading, borders, merging, a picture in a cell, and adding or deleting a column.
 - **Fields in headers and footers are kept.** Opening and saving a Word file turned all but page numbers into plain text: chapter
@@ -353,6 +388,12 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   of more than 268 million pixels is left out, and can't be inserted. A PDF has an empty frame for a PNG whose data unpacks to more
   than its pixels, or can't be read: with one the export ran out of memory or never ended. Very many line breaks in a paragraph,
   or empty sections, no longer stop a file from opening.
+- The server stops within seconds of storing the last edit. It waited for browser connections that were never used, and up to 30
+  seconds for a sleeping tab, so it could be killed instead. A request that is still running, such as a long PDF, gets 20 seconds.
+- The server answers 400 to an edit, comment or suggestion that can never be stored: Postgres refuses its content, or our own
+  code fails on it each time. It said 500, as when the database is away, so an editor sent it again and again, and nothing
+  written after it was saved. One for a document that was just deleted gets 404. What was stored already is confirmed when it
+  is sent again, also if the sender may only read by now.
 
 ## [0.13.0] — 2026-12-25
 

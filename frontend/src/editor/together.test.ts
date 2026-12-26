@@ -1,14 +1,15 @@
-// Three people in one table, with the editor's own commands and undo, in every order in which
-// their edits can meet (as shared/src/transform.orders.test.ts, which has no undo).
+// Three people in one table, or moving pages, with the editor's own commands and undo, in every
+// order in which their edits can meet (as shared/src/transform.orders.test.ts, which has no undo).
 import {
-  applyOps, applyReviewOp, completeOp, emptyReview, gridColumnCount, mapReviewAnchors, rejectAllSuggestions, restoreBookmarks, textOfRuns, transformBoth, transformOps, tryApplyEdit, wireOps,
-  type Block, type Document, type Op, type Paragraph, type ReviewLayer, type ReviewOp, type TableBlock, type TableCell,
+  acceptSuggestion, applyOps, applyReviewOp, bakeReview, byParagraph, completeOp, emptyReview, gridColumnCount, mapReviewAnchors, rejectAllSuggestions, rejectSuggestion, restoreBookmarks, shownSuggestions, textOfRuns, transformBoth, transformOps, tryApplyEdit, untangled, wireOps,
+  type Block, type Document, type Op, type Paragraph, type ReviewLayer, type ReviewOp, type Suggestion, type TableBlock, type TableCell,
 } from "@cw/shared";
 import { describe, expect, it } from "vitest";
 import { intercept } from "../review/intercept";
+import { computePageGroups } from "../layout/pageGroups";
 import {
-  deleteTableColumnCmd, deleteTableRowCmd, insertImageInCell, insertTableColumnCmd, insertTableRowCmd, insertText, mergeCellsCmd, setCellsBordersCmd, setCellsShadingCmd, setCellVAlignCmd,
-  setRowPropsCmd, splitParagraph, unmergeCellCmd,
+  deleteBackward, deleteTableColumnCmd, deleteTableRowCmd, insertImageInCell, insertTableColumnCmd, insertTableRowCmd, insertText, mergeCellsCmd, setCellsBordersCmd, setCellsShadingCmd, setCellVAlignCmd,
+  reorderPageGroupCmd, setRowPropsCmd, splitParagraph, unmergeCellCmd,
 } from "./commands";
 import { insertPasted } from "./paste";
 import type { Command, EditorState } from "./state";
@@ -80,6 +81,9 @@ class Person {
     }
     return { applied, inverses };
   }
+  loads(review: ReviewLayer): void {
+    this.review = untangled(byParagraph(this.doc, review));
+  }
   reviewed(ops: readonly ReviewOp[]): void {
     for (const op of ops) this.review = applyReviewOp(this.review, op).layer;
   }
@@ -148,9 +152,9 @@ class Person {
     return !this.inflight && this.buffer.length === 0 && this.version === this.log.changes.length;
   }
 }
-const meet = (...names: string[]): { log: Log; people: Person[]; settle: () => void } => {
-  const log = new Log(start());
-  const people = names.map((n) => new Person(n, start(), log));
+const meet = (names: string[], doc = start()): { log: Log; people: Person[]; settle: () => void } => {
+  const log = new Log(doc);
+  const people = names.map((n) => new Person(n, doc, log));
   return { log, people, settle: () => { do people.forEach((p) => p.sync()); while (!people.every((p) => p.upToDate)); } };
 };
 
@@ -163,7 +167,7 @@ const paste = (text: string): Command => {
 /** Without `deleting`, every word has to be there in the end. */
 function session(seed: number, { deleting = false, merging = false, suggesting = false }): string[] {
   const rng = random(seed);
-  const { log, people, settle } = meet("x", "y", "z");
+  const { log, people, settle } = meet(["x", "y", "z"]);
   if (suggesting) people[0]!.suggesting = true;
   const typed = new Map<string, { gone: boolean }>();
   const words = new Map<Person, ({ gone: boolean } | null)[]>(people.map((p) => [p, []]));
@@ -252,4 +256,186 @@ describe("three people in one table", () => {
   it("have nothing twice when rows and columns are deleted, and undone, and done again", () => expect(seeds.flatMap((s) => session(s, { deleting: true }))).toEqual([]), 60_000);
   it("have every word when suggested rows and columns are rejected", () => expect(seeds.flatMap((s) => session(s, { suggesting: true }))).toEqual([]), 60_000);
   it("see the same with all of that", () => expect(seeds.flatMap((s) => session(s, { deleting: true, merging: true }))).toEqual([]), 60_000);
+});
+
+const pages = (): Document => ({
+  ...start(),
+  blocks: [0, 1, 2, 3].flatMap((n): Block[] => {
+    const first = para(`a${n}`, `page ${n} begins`);
+    return [n > 0 ? { ...first, style: { ...P, pageBreakBefore: true } } : first, ...(n === 1 ? start().blocks.slice(1, 2) : [para(`b${n}`, `middle of ${n}`)]), para(`c${n}`, `end of ${n}`)];
+  }),
+});
+const moves = (from: number, before: number | null): Command => (state) => {
+  const groups = computePageGroups(state.doc);
+  const page = groups[from];
+  return page ? reorderPageGroupCmd(page.blockIds[0]!, page.blockIds.at(-1)!, before === null ? null : (groups[before]?.blockIds[0] ?? null))(state) : null;
+};
+
+/** People type on pages, divide and join paragraphs, move pages, and undo any of it. */
+function movingSession(seed: number, suggesting: boolean): string[] {
+  const rng = random(seed);
+  const { log, people, settle } = meet(["x", "y", "z"], pages());
+  if (suggesting) people[0]!.suggesting = true;
+  const typed = new Map<string, { gone: boolean }>();
+  const words = new Map<Person, ({ gone: boolean } | null)[]>(people.map((p) => [p, []]));
+  const edit = (who: Person): void => {
+    const mark = words.get(who)!;
+    const did = (ok: boolean, word: { gone: boolean } | null = null): void => void (ok && mark.push(word));
+    const ps = paragraphs(who.doc.blocks);
+    const p = ps[rng(ps.length)]!;
+    const text = textOfRuns(p.runs);
+    const spots = [0, ...[...text.matchAll(/ /g)].map((m) => m.index + 1), text.length];
+    const what = rng(12);
+    const move = (): void => did(who.does(moves(rng(4), rng(5) || null), p.id));
+    if (suggesting && who === people[0]) return what < 9 ? move() : who.rejectsAll();
+    if (what < 5) {
+      const word = { gone: false };
+      typed.set(`w${typed.size}x`, word);
+      did(who.does(insertText(`${[...typed.keys()].at(-1)} `), p.id, spots[rng(spots.length)]), word);
+    } else if (what === 5) did(who.does(splitParagraph(), p.id, spots[rng(spots.length)]));
+    else if (what === 6) did(who.does(deleteBackward(), p.id, 0));
+    else if (what < 10) move();
+    else if (who.undo.canUndo) {
+      const word = mark.pop();
+      if (word) word.gone = true;
+      who.undoes();
+    }
+  };
+  for (let left = 30; left > 0; ) {
+    const who = people[rng(3)]!;
+    const what = rng(12);
+    if (what < 5) {
+      edit(who);
+      left--;
+    } else if (what < 7) who.send();
+    else if (what < 9) who.arrive();
+    else if (what < 11) who.receive();
+    else if (rng(8) === 0) who.sync();
+  }
+  settle();
+  if (suggesting) people[0]!.rejectsAll(), settle();
+  const bad: string[] = [];
+  for (const p of people) if (JSON.stringify(content(p.doc)) !== JSON.stringify(content(log.doc))) bad.push(`${p.name} sees something else`);
+  const all = textIn(log.doc);
+  for (const [word, { gone }] of typed) {
+    const times = all.split(word).length - 1;
+    if (times !== (gone ? 0 : 1)) bad.push(`${word} is there ${times} times${gone ? ", though undone" : ""}`);
+  }
+  const ids = [...log.doc.blocks.filter((b) => b.kind === "table"), ...paragraphs(log.doc.blocks)].map((b) => b.id);
+  if (new Set(ids).size !== ids.length) bad.push("a block is there twice");
+  return bad.map((b) => `seed ${seed}: ${b}`);
+}
+
+describe("a suggested move", () => {
+  /** As an editor of version 1 stored it. */
+  const old = (r: ReviewLayer): ReviewLayer => JSON.parse(JSON.stringify(r, (k, v: unknown) => (k === "moved" ? undefined : v))) as ReviewLayer;
+  const range = (first: string, last: string, before: string | null): Command => reorderPageGroupCmd(first, last, before);
+  const cases: [string, Command[], string][] = [
+    ["a paragraph to the front", [range("b0", "b0", "a0")], "b0"],
+    ["a paragraph to the end", [range("b0", "b0", null)], "b0"],
+    ["a table to the front", [range("t", "t", "a0")], "p11"],
+    ["a table to the end", [range("t", "t", null)], "p11"],
+    ["a section over another one", [range("a1", "c1", "a3")], "p11"],
+    ["a section up, and what it went over down", [range("a2", "c2", "a1"), range("a1", "c1", null)], "p11"],
+    ["the same table twice", [range("t", "t", "a0"), range("t", "t", null)], "p11"],
+  ];
+  for (const [name, commands, typedIn] of cases) {
+    it(`of ${name} is rejected with the text as it is now, whoever typed it`, () => {
+      for (const own of [true, false]) for (const stored of [false, true]) {
+        const { people: [x], settle } = meet(["x"], pages());
+        const before = textIn(x!.doc);
+        x!.suggesting = true;
+        for (const c of commands) expect(x!.does(c, "a0")).toBe(true);
+        x!.suggesting = own;
+        expect(x!.does(insertText("XX "), typedIn, 2)).toBe(true);
+        settle();
+        const review = stored ? old(x!.review) : x!.review;
+        const now = own ? before : before.replace(textOfRuns(paragraphs(pages().blocks).find((p) => p.id === typedIn)!.runs), (t) => `${t.slice(0, 2)}XX ${t.slice(2)}`);
+        const baked = bakeReview(x!.doc, review);
+        expect(baked.blocks.map((b) => b.id), `${own} ${stored}`).toEqual(pages().blocks.map((b) => b.id));
+        expect(textIn(baked), `${own} ${stored}`).toBe(now);
+      }
+    });
+  }
+});
+
+describe("a suggestion in a paragraph that is divided, one half of which is then moved", () => {
+  const run = (text: string, bold: boolean): Paragraph["runs"][number] => ({ text, style: { ...S, bold } });
+  const suggestion = (kind: Suggestion["kind"]): Suggestion => ({
+    id: "s", kind, anchor: { start: { blockId: "b0", offset: 1 }, end: { blockId: "b0", offset: 9 } }, author: { id: "ann", firstName: "Ann", lastName: "" }, createdAt: 1,
+    ...(kind === "format" ? { patch: { bold: true }, inverse: { bold: false } } : kind === "insert" ? { exact: true } : {}),
+  });
+  /** Each paragraph, with what isn't bold in brackets. */
+  const looks = (d: Document): string[] => paragraphs(d.blocks).map((p) => p.runs.filter((r) => r.text).map((r) => (r.style.bold ? r.text : `[${r.text}]`)).join("").replaceAll("][", ""));
+  const halves = { front: ["middle", " of 0"], reject: { insert: ["m", " 0"], delete: ["middle", " of 0"], format: ["m[iddle]", "[ of] 0"] }, accept: { insert: ["middle", " of 0"], delete: ["m", " 0"], format: ["middle", " of 0"] } };
+  for (const kind of ["insert", "delete", "format"] as const) for (const older of [false, true]) {
+    it(`is about its own words only: ${kind}${older ? ", as an older editor stored it" : ""}`, () => {
+      for (const which of [0, 1]) for (const where of ["a0", null]) for (const [name, decide] of [["reject", rejectSuggestion], ["accept", acceptSuggestion]] as const) {
+        const { people: [x] } = meet(["x"], { ...pages(), blocks: pages().blocks.map((b) => (b.kind === "paragraph" ? { ...b, runs: b.runs.map((r) => run(r.text, true)) } : b)) });
+        x!.reviewed([{ type: "addSuggestion", s: suggestion(kind) }]);
+        expect(x!.does(splitParagraph(), "b0", 6)).toBe(true);
+        const ids = ["b0", x!.doc.blocks[2]!.id] as const;
+        if (older) x!.loads({ ...x!.review, suggestions: [{ ...suggestion(kind), anchor: { start: { blockId: ids[0], offset: 1 }, end: { blockId: ids[1], offset: 3 } } }] });
+        expect(x!.does(reorderPageGroupCmd(ids[which]!, ids[which]!, where), "a0")).toBe(true);
+        const expected = looks(x!.doc).map((t) => (halves.front.includes(t) ? halves[name][kind][halves.front.indexOf(t)]! : t));
+        expect(looks(applyOps(x!.doc, decide(x!.doc, x!.review, "s")!.ops)), `${name} ${which} ${where}`).toEqual(expected);
+      }
+    });
+  }
+});
+
+describe("three people who move pages", () => {
+  const seeds = Array.from({ length: 200 }, (_, i) => i + 1);
+  const order = (d: Document): string => d.blocks.map((b) => b.id).join(" ");
+
+  it("have every page in one piece when two move different ones, or divide a paragraph on it", () => {
+    const bad: string[] = [];
+    for (const [from, to, from2, to2] of [0, 1, 2, 3].flatMap((a) => [0, 1, 2, 3, null].flatMap((b) => [0, 1, 2, 3].flatMap((c) => [0, 1, 2, 3, null].map((d) => [a, b, c, d] as const))))) {
+      const { log, people: [x, y], settle } = meet(["x", "y"], pages());
+      if (!x!.does(moves(from, to), "a0")) continue;
+      if (from === from2 ? !y!.does(splitParagraph(), `a${from}`, 5) : !y!.does(moves(from2, to2), "a0")) continue;
+      settle();
+      const is = order(log.doc);
+      for (const n of [0, 1, 2, 3]) if (!new RegExp(`a${n} (\\S+ )?${n === 1 ? "t" : `b${n}`} c${n}`).test(is)) bad.push(`${from} before ${to}, ${from2} before ${to2}: ${is}`);
+    }
+    expect(bad).toEqual([]);
+  });
+
+  it("keep the comments and bookmarks on it, and undoing the move leaves what was typed since", () => {
+    const { log, people: [x, y], settle } = meet(["x", "y"], { ...pages(), bookmarks: { mine: { start: { blockId: "a2", offset: 0 }, end: { blockId: "a2", offset: 4 } } } });
+    const anchor = { start: { blockId: "b2", offset: 0 }, end: { blockId: "b2", offset: 6 } };
+    for (const p of [x!, y!]) p.review = { ...p.review, threads: [{ id: "th", anchor, status: "open", comments: [] }] };
+    x!.does(moves(2, 0), "a0");
+    y!.does(insertText("so "), "b2", 0);
+    settle();
+    expect(order(log.doc)).toMatch(/^a2 b2 c2 a0 /);
+    expect(log.doc.bookmarks!.mine!.start).toEqual({ blockId: "a2", offset: 0 });
+    expect(x!.review.threads[0]!.anchor.end.blockId).toBe("b2");
+    y!.does(insertText("then "), "c2", 0);
+    settle();
+    x!.undoes();
+    settle();
+    expect(order(log.doc)).toBe(order(pages()));
+    expect(textIn(log.doc)).toMatch(/page 2 begins\nso middle of 2\nthen end of 2/);
+  });
+
+  it("reject a suggested move as a whole, with what was typed since", () => {
+    const { log, people: [x, y], settle } = meet(["x", "y"], pages());
+    x!.suggesting = true;
+    x!.does(moves(2, 0), "a0");
+    settle();
+    y!.does(insertText("so "), "b2", 0);
+    settle();
+    expect(shownSuggestions(x!.doc, x!.review)).toHaveLength(1);
+    const { ops, reviewOps } = rejectSuggestion(x!.doc, x!.review, x!.review.suggestions[1]!.id)!;
+    x!.run(ops);
+    x!.reviewed(reviewOps);
+    settle();
+    expect(x!.review.suggestions).toEqual([]);
+    expect(order(log.doc)).toBe(order(pages()));
+    expect(textIn(log.doc)).toContain("so middle of 2");
+  });
+
+  it("have every word once, whoever moves the page that it is typed on", () => expect(seeds.flatMap((s) => movingSession(s, false))).toEqual([]), 60_000);
+  it("have every word when the moves were suggested and are rejected", () => expect(seeds.flatMap((s) => movingSession(s, true))).toEqual([]), 60_000);
 });

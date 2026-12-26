@@ -491,7 +491,8 @@ w:ins / w:del (table row, whole table) .. ✅ structural suggestions ¹
 w:rPrChange (run formatting) ............ ✅ format suggestions ¹
 w:moveFrom / w:moveTo ................... ⚠️ a deletion and an insertion; the link between them is lost ¹ (written by Compare)
 w:comment* / w:commentRange* ............ ✅ threads with replies and resolved state, both ways ¹
-w:pPrChange / w:tblPrChange / w:sectPrChange … ⚠️ accepted, with a warning (w:pPrChange is written by Compare)
+w:pPrChange (paragraph formatting) ...... ✅ structural suggestions, both ways ¹ (accepted in a row that came or went)
+w:tblPrChange / w:sectPrChange … ........ ⚠️ accepted, with a warning
 w:cellIns / w:cellDel / w:cellMerge ..... ⚠️ accepted, with a warning
 w:smartTag .............................. ⚠️ unwrapped
 w:proofErr .............................. ⚠️ ignored

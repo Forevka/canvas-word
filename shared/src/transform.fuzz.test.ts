@@ -113,6 +113,33 @@ describe("transform consistency", () => {
     expect(bad.length, `${bad.length} inconsistent pairs, e.g.\n${bad.slice(0, Number(process.env.SHOW ?? 3)).join("\n")}`).toBe(0);
   });
 
+  it("a page that is moved has what others do on it, in either order", () => {
+    const placeOf = (id: string): number => doc().blocks.findIndex((b) => b.id === id);
+    const move = (ids: string[], index: number): Op[] => [
+      ...[...ids].reverse().map((blockId): Op => ({ type: "removeBlock", blockId, moved: true, index: placeOf(blockId) })),
+      ...ids.map((id, k): Op => ({ type: "insertBlock", index: index + k, block: doc().blocks[placeOf(id)]!, moved: true })),
+    ];
+    const moves = [move(["p", "q"], 1), move(["p", "q"], 2), move(["q"], 0), move(["r", "t"], 0), move(["t"], 1), move(["p"], 3)];
+    const inCell: Op = { type: "insertText", at: at("cell1", 0), text: "Y" };
+    const bad: string[] = [];
+    for (const a of moves) {
+      for (const b of [...bs.map((op) => [op]), ...moves, [inCell]]) {
+        for (const side of ["left", "right"] as const) {
+          const [a2, b2] = transformBoth(a, b, side);
+          const viaB = applyOps(applyOps(doc(), b), a2);
+          const viaA = applyOps(applyOps(doc(), a), b2);
+          const inOrder = moves.includes(b); // of two moves, each knows what the other did to its place
+          const [l, r] = [viaB, viaA].map((d) => (inOrder ? show(d.blocks) : show(d.blocks).split(" ").sort().join(" ")) + showRest(d, b)) as [string, string];
+          const ids = viaB.blocks.map((x) => x.id);
+          // Alone, the edit leaves the same text in the document as with the move.
+          const alone = show(applyOps(doc(), b).blocks).split(" ").sort().join(" ");
+          if (l !== r || new Set(ids).size !== ids.length || show(viaB.blocks).split(" ").sort().join(" ") !== alone) bad.push(`a=${JSON.stringify(a.map((o) => (o.type === "removeBlock" ? o.blockId : "")))} b=${describeOp(b[0]!)} ${side}\n  b,a': ${l}\n  a,b': ${r}`);
+        }
+      }
+    }
+    expect(bad.length, `${bad.length} bad pairs, e.g.\n${bad.slice(0, 3).join("\n")}`).toBe(0);
+  });
+
   it("moves a stored position exactly as applying the op would", () => {
     for (const op of as) {
       const removed = op.type === "removeBlock" ? op.blockId : null;

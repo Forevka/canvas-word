@@ -32,7 +32,7 @@ const tableOf = (op: Op): string | null => ("tableId" in op ? op.tableId : null)
 const holds = (blocks: readonly Block[], id: string): boolean => blocks.some((b) => b.id === id || (b.kind === "table" && b.rows.some((r) => r.cells.some((c) => holds(c.blocks, id)))));
 
 /** A block as it is once somebody else's edit is made in it. */
-function edited<B extends Block>(block: B, op: Op): B {
+export function edited<B extends Block>(block: B, op: Op): B {
   const id = tableOf(op) ?? blockOf(op);
   if (id === null || op.type === "removeBlock" || !holds([block], id)) return block;
   try {
@@ -93,7 +93,7 @@ function withoutRow({ rows, change }: Structure, index: number): TableRow[] | un
 }
 
 /** The cell of `row` that a column goes through. */
-function cellAt(row: TableRow, index: number): TableCell | undefined {
+export function cellAt(row: TableRow, index: number): TableCell | undefined {
   let col = 0;
   return row.cells.find((c) => (col += c.colSpan ?? 1) > index);
 }
@@ -369,6 +369,7 @@ function workedIn(a: Op, b: Op, side: Side): Op[] | null {
     });
   }
   if (a.type === "insertBlock") {
+    if (a.moved) return null; // transformMoved
     const block = a.block?.kind === "table" ? edited(a.block, b) : a.block;
     return block === a.block ? null : [{ ...a, block }];
   }
@@ -383,7 +384,7 @@ function workedIn(a: Op, b: Op, side: Side): Op[] | null {
     return past.length === 1 && past[0] === a ? null : past;
   }
   if (a.type === "setTableStructure") {
-    if (b.type === "removeBlock" && b.blockId === a.tableId) return [];
+    if (b.type === "removeBlock" && b.blockId === a.tableId) return b.moved ? [a] : [];
     const by = pastStructure(b, a, otherSide(side));
     const left = b.type === "removeTableRow" && b.tableId === a.tableId ? withoutRow(a, b.rowIndex) : undefined;
     const now = left ? { ...a, rows: left } : editedRows(a.tableId, a, by);

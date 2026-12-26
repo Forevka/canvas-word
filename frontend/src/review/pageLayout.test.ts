@@ -2,16 +2,16 @@
 // the document as it was, accepting everything the one that the same edits give directly.
 import { describe, expect, it } from "vitest";
 import {
-  acceptSuggestion, applyEdit, applyReviewOps, bakeReview, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, emptyReview, rebaseReview, rejectSuggestion, shownSuggestions, structuralRejectOps, wireOps,
-  type Document, type Op, type Paragraph, type ReviewLayer, type SectionPatch, type UserInfo,
+  applyEdit, applyOps, bakeReview, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, emptyReview, rejectSuggestion, shownSuggestions, structuralRejectOps,
+  type Document, type Paragraph, type SectionPatch,
 } from "@cw/shared";
 import {
-  applyPageSetup, deleteBackward, deleteForward, insertColumnBreak, insertPageBreak, insertSectionBreak, insertText, pageSetupAt, setAlignment, setColumnsCmd, splitParagraph, type SectionScope,
+  applyPageSetup, deleteBackward, deleteForward, insertColumnBreak, insertPageBreak, insertSectionBreak, insertText, pageSetupAt, reorderPageGroupCmd, setAlignment, setColumnsCmd, splitParagraph, type SectionScope,
 } from "../editor/commands";
 import type { Command } from "../editor/state";
 import { intercept } from "./intercept";
+import { ME, Suggesting } from "./test-suggesting";
 
-const ME: UserInfo = { id: "u", firstName: "Ann", lastName: "Doe" };
 const PAGE = { pageWidthPx: 816, pageHeightPx: 1056, marginPx: { top: 96, right: 96, bottom: 96, left: 96 } };
 const p = (id: string, text = id, more: Partial<Paragraph["style"]> = {}): Paragraph =>
   ({ kind: "paragraph", id, revision: 0, runs: [{ text, style: DEFAULT_CHAR_STYLE }], style: { ...DEFAULT_PARA_STYLE, ...more } });
@@ -23,34 +23,6 @@ const sel = (a: string, i: number, b = a, j = i) => ({ anchor: { blockId: a, off
 const plain = (doc: Document): unknown =>
   JSON.parse(JSON.stringify(doc, (k, v: unknown) => (k === "revision" || ((k === "pageBreakBefore" || k === "columnBreakBefore") && v === false) ? undefined : v)));
 
-/** An editor that suggests; what it stores and sends goes through JSON. */
-class Suggesting {
-  review: ReviewLayer = emptyReview("d");
-  selection = sel("a", 0);
-  private now = 1;
-  constructor(public doc: Document) {}
-  apply(ops: readonly Op[]): void {
-    for (const op of wireOps(ops)) {
-      const done = applyEdit(this.doc, JSON.parse(JSON.stringify(op)) as Op);
-      this.doc = done.doc;
-      this.review = rebaseReview(this.review, done.mapPosition);
-    }
-  }
-  run(command: Command): boolean {
-    const t = command({ doc: this.doc, selection: this.selection } as Parameters<Command>[0]);
-    if (!t) return false;
-    const r = intercept(t, this.review, this.doc, ME, this.now++);
-    this.apply(r.core.ops);
-    this.review = applyReviewOps(this.review, JSON.parse(JSON.stringify(r.reviewOps)) as typeof r.reviewOps);
-    if (t.selectionAfter) this.selection = t.selectionAfter;
-    return true;
-  }
-  settle(id: string, how: typeof acceptSuggestion): void {
-    const r = how(this.doc, this.review, id)!;
-    this.apply(r.ops);
-    this.review = applyReviewOps(this.review, r.reviewOps);
-  }
-}
 const suggested = (doc: Document, command: Command, at: ReturnType<typeof sel>): Suggesting => {
   const editor = new Suggesting(doc);
   editor.selection = at;
@@ -139,7 +111,36 @@ describe("suggested changes of sections and breaks", () => {
     }
   });
 
-  it("bring a removed paragraph back without one's own new text in it", () => {
+  // What somebody else does to the text right before it, and what the document is then.
+  const three = (): Document => ({ section: PAGE, blocks: [p("a", "Alpha one"), p("c", "Gamma two"), p("d", "Delta three", { sectionBreak: { type: "nextPage", props: LANDSCAPE } }), p("e", "Epsilon"), p("f", "Zeta end")] });
+  const twice = [deleteBackward(), deleteBackward()];
+  const mine: [string, Command[], ReturnType<typeof sel>][] = [
+    ["Enter at the end of a section", [splitParagraph()], sel("d", 11)],
+    ["a section break removed", [deleteBackward()], sel("e", 0)],
+    ["a section break removed, and the paragraphs joined", twice, sel("e", 0)],
+    ["a deletion across a section break", [deleteBackward()], sel("d", 5, "f", 0)],
+    ["the last section removed", [() => ({ ops: [{ type: "removeBlock", blockId: "e" }, { type: "removeBlock", blockId: "f" }], selectionAfter: null, origin: "command" })], sel("a", 0)],
+  ];
+  const theirs: [string, Command, ReturnType<typeof sel>, string][] = [
+    ["Enter in the paragraph", splitParagraph(), sel("d", 3), "Alpha one/Gamma two/Del/ta three=/Epsilon/Zeta end"],
+    ["Enter at its start", splitParagraph(), sel("d", 0), "Alpha one/Gamma two//Delta three=/Epsilon/Zeta end"],
+    ["Enter in the one before", splitParagraph(), sel("c", 3), "Alpha one/Gam/ma two/Delta three=/Epsilon/Zeta end"],
+    ["the paragraph joined to the one before", deleteBackward(), sel("d", 0), "Alpha one/Gamma twoDelta three=/Epsilon/Zeta end"],
+    ["text typed at its end", insertText("!"), sel("d", 11), "Alpha one/Gamma two/Delta three!=/Epsilon/Zeta end"],
+  ];
+  it.each(mine.flatMap(([m, commands, at]) => theirs.map(([t, command, there, want]) => [m, t, commands, at, command, there, want] as const)))(
+    "%s, then by somebody else %s: rejected, all is in its place", (_m, _t, commands, at, command, there, want) => {
+      const editor = new Suggesting(three());
+      for (const c of commands) {
+        editor.selection = at;
+        expect(editor.run(c)).toBe(true);
+      }
+      editor.apply(command({ doc: editor.doc, selection: there } as Parameters<Command>[0])!.ops);
+      const now = bakeReview(editor.doc, editor.review, "reject").blocks as Paragraph[];
+      expect(now.map((b) => b.runs.map((r) => r.text).join("") + (b.style.sectionBreak ? "=" : "")).join("/")).toBe(want);
+    });
+
+  it("bring a removed paragraph back without the text that was suggested in it", () => {
     const editor = suggested(report(), insertText("new "), sel("b", 2));
     editor.selection = sel("a", 3, "c", 3);
     editor.run(deleteBackward());
@@ -149,7 +150,9 @@ describe("suggested changes of sections and breaks", () => {
   it("say when something can't be suggested", () => {
     const untracked = (command: Command, at: ReturnType<typeof sel>, review = emptyReview("d"), doc = report()): boolean | undefined =>
       intercept(command({ doc, selection: at } as Parameters<Command>[0])!, review, doc, ME, 1).untracked;
-    expect(untracked(setAlignment("center"), sel("a", 0))).toBe(true);
+    const wider: Command = () => ({ ops: [{ type: "setTableProps", blockId: "t", patch: { indentPx: 8 } }], selectionAfter: null, origin: "command" });
+    expect(untracked(wider, sel("a", 0))).toBe(true);
+    expect(untracked(setAlignment("center"), sel("a", 0))).toBeUndefined();
     for (const [name, command, at] of COMMANDS) expect(untracked(command, at), name).toBeUndefined();
     // Going on in one's own suggestion makes no new one, but is part of it.
     const { doc, review } = suggested(report(), insertText("new"), sel("a", 0));
@@ -170,6 +173,15 @@ describe("suggested changes of sections and breaks", () => {
       expect([top(), editor.review.suggestions]).toEqual([96, []]);
     }
   });
+});
+
+it("part of a list of sources that is moved is in the list again when that is refused", () => {
+  const entry = (id: string): Paragraph => ({ ...p(id), fieldId: "f" });
+  const doc: Document = { ...report(), blocks: [p("text"), entry("one"), entry("two"), entry("three"), p("later")], fields: { f: { id: "f", name: "ADDIN", kind: "custom", instruction: " ADDIN ZOTERO_BIBL {} CSL_BIBLIOGRAPHY " } } };
+  const s = suggested(doc, reorderPageGroupCmd("two", "three", "text"), sel("text", 0));
+  const inList = (d: Document): string[] => d.blocks.map((b) => (b.fieldId ? `${b.id} in the list` : b.id));
+  expect(inList(s.doc)).toEqual(["two", "three", "text", "one in the list", "later"]);
+  expect(inList(applyOps(s.doc, rejectSuggestion(s.doc, s.review, s.review.suggestions[0]!.id)!.ops))).toEqual(inList(doc));
 });
 
 describe("many suggestions one after the other", () => {
