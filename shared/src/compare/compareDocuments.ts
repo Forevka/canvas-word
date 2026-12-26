@@ -217,10 +217,12 @@ class Comparer {
     const still = Object.entries(this.before.bookmarks ?? {}).filter(([name]) => !(name in names));
     if (bookmarks.length + still.length > 0) doc.bookmarks = Object.fromEntries([...still, ...bookmarks]);
     // What a caption or a cross-reference says stays as it is in its own version: worked out
-    // here, it would have what came and what went in it.
+    // here, it would have what came and what went in it. In a header it is that of each page.
+    const bands = [...bandsOf(doc.section), ...doc.blocks.flatMap((b) => (b.kind === "paragraph" && b.style.sectionBreak ? bandsOf(b.style.sectionBreak.props) : []))];
+    const inBands = new Set([...everyBlock(bands)].flatMap((b) => (b.kind === "paragraph" ? b.runs.map((r) => r.style.fieldId) : [])));
     for (const [id, def] of Object.entries(doc.fields ?? {})) {
       const { spec, ...rest } = def;
-      if (spec?.type === "SEQ" || (spec?.type === "STYLEREF" && !spec.number) || (spec?.type === "REF" && !spec.show)) doc.fields![id] = rest;
+      if (spec?.type === "SEQ" || (spec?.type === "STYLEREF" && !spec.number && !inBands.has(id)) || (spec?.type === "REF" && !spec.show)) doc.fields![id] = rest;
     }
     const used = { footnote: new Set<string>(), endnote: new Set<string>() };
     for (const b of everyBlock([...doc.blocks, ...bandsOf(doc.section)])) {

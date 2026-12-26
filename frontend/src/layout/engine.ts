@@ -13,6 +13,7 @@ import type { Block, CharStyle, CustomBlock, Document, EquationBlock, ImageBlock
 import { getBlockType } from "../blockRegistry";
 import { continuesPage, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, resolveSections, sameSheet, sliceRuns } from "@cw/shared";
 import { displayDocument, isCaptionStyle, modelRange, toModelOffset, type References, type ShownRange } from "@cw/shared";
+import { pagedBands, type PagedBands } from "./pageReferences";
 import { placeLists } from "./derivedText";
 // Section resolution moved to the shared model core; re-export so existing
 // importers of these from "./engine" (and the layout tests) keep working.
@@ -284,6 +285,7 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
       // Caption numbers, cross-references and citations are laid out as they read now, not as stored.
       const display = displayDocument(doc);
       doc = display.doc;
+      const paged = display.pages && pagedBands(display.pages);
       widthsKept = resolveSections(doc).reduce((n, s) => Math.max(n, s.props.columns?.cols?.length ?? 0), 2);
       touched = rawBand === null ? new Set<string>() : null;
       touchedBands = rawBand === null ? new Set<string>() : null;
@@ -291,7 +293,7 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
         const tree = layoutDocument(doc, getLines, (p) => {
           touched?.add(p.id);
           return prepCache.get(p);
-        }, rawBand, getMeasuredTable, getBandLayout);
+        }, rawBand, getMeasuredTable, getBandLayout, paged);
         if (touched) {
           for (const id of linesCache.keys()) if (!touched.has(id)) linesCache.delete(id);
           for (const id of tableCache.keys()) if (!touched.has(id)) tableCache.delete(id);
@@ -300,7 +302,7 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
         if (touchedBands) {
           for (const k of bandLayoutCache.keys()) if (!touchedBands.has(k)) bandLayoutCache.delete(k);
         }
-        if (display.ranges.size > 0) toModelOffsets(tree, display.ranges);
+        if (display.ranges.size > 0 || paged) toModelOffsets(tree, display.ranges, paged);
         if (display.entries.size > 0) placeLists(tree, display.entries);
         return tree;
       } finally {
@@ -1064,6 +1066,7 @@ function layoutDocument(
     sectionPages: number,
     fields: Document["fields"],
   ) => { placed: PlacedBlock[]; height: number } = layoutBand,
+  paged?: PagedBands,
 ): LayoutTree {
   // Tall bands PUSH the content box (Word): a header taller than its margin
   // moves contentTop down; a tall footer raises contentBottom. Heights are
@@ -1078,18 +1081,20 @@ function layoutDocument(
     if (hit) return hit;
     let top = s.marginPx.top;
     let bottom = s.pageHeightPx - s.marginPx.bottom;
-    const headers = [s.header, s.headerFirst, s.headerEven].filter((b): b is Block[] => !!b);
-    const footers = [s.footer, s.footerFirst, s.footerEven].filter((b): b is Block[] => !!b);
+    const all = (bands: (Block[] | undefined)[]): Block[][] => bands.flatMap((b) => (!b ? [] : paged ? paged.tallest(b, sections, s) : [b]));
+    const headers = all([s.header, s.headerFirst, s.headerEven]);
+    const footers = all([s.footer, s.footerFirst, s.footerEven]);
     if (headers.length > 0 || footers.length > 0) {
       bandProbeCache ??= new PrepareCache();
       const cw = s.pageWidthPx - s.marginPx.left - s.marginPx.right;
       const cx = s.marginPx.left;
-      const heightOf = (blocks: Block[]): number =>
-        layoutBand(blocks, cw, cx, PROBE_PAGE, 999, bandProbeCache!, false).height;
+      const probe = (blocks: Block[]): { placed: PlacedBlock[]; height: number } =>
+        layoutBandCached(blocks, cw, cx, PROBE_PAGE, 999, bandProbeCache!, false, 999, undefined);
+      const heightOf = (blocks: Block[]): number => probe(blocks).height;
       // Height from the band's FIRST visible row to its bottom — leading blank
       // lines don't need exclusive body space (they overlap the body's blank tail).
       const bandVisibleHeight = (blocks: Block[]): number => {
-        const band = layoutBand(blocks, cw, cx, PROBE_PAGE, 999, bandProbeCache!, false);
+        const band = probe(blocks);
         for (const pb of band.placed) {
           const visible =
             !!pb.table ||
@@ -2926,6 +2931,7 @@ function layoutDocument(
     const bandCache = new PrepareCache();
     const sectionPages = new Map<SectionProps, number>();
     for (const s of pageSections) sectionPages.set(s, (sectionPages.get(s) ?? 0) + 1);
+    paged?.place(pages);
     for (const pg of pages) {
       const ps = pageSections[pg.index]!;
       const cw = ps.pageWidthPx - ps.marginPx.left - ps.marginPx.right;
@@ -2935,7 +2941,7 @@ function layoutDocument(
       const header = pickBand(ps, "header", firstOfSection, even);
       if (header) {
         const raw = rawBand === "header";
-        const band = layoutBandCached(header.blocks, cw, cx, pg, pages.length, bandCache, raw, sectionPages.get(ps)!, doc.fields);
+        const band = layoutBandCached(paged?.on(pg, "header", header.blocks) ?? header.blocks, cw, cx, pg, pages.length, bandCache, raw, sectionPages.get(ps)!, doc.fields);
         const y0 = headerBandTop(ps, band.height);
         pg.header = band.placed.map((b) => shiftPlaced(b, y0));
         pg.headerSource = header.source;
@@ -2943,7 +2949,7 @@ function layoutDocument(
       const footer = pickBand(ps, "footer", firstOfSection, even);
       if (footer) {
         const raw = rawBand === "footer";
-        const band = layoutBandCached(footer.blocks, cw, cx, pg, pages.length, bandCache, raw, sectionPages.get(ps)!, doc.fields);
+        const band = layoutBandCached(paged?.on(pg, "footer", footer.blocks) ?? footer.blocks, cw, cx, pg, pages.length, bandCache, raw, sectionPages.get(ps)!, doc.fields);
         const y0 = footerBandTop(ps, band.height);
         pg.footer = band.placed.map((b) => shiftPlaced(b, y0));
         pg.footerSource = footer.source;
@@ -2975,16 +2981,16 @@ function layoutDocument(
  *  places in the model: give the fragments of paragraphs that differ the model's offsets.
  *  What shows a worked-out text counts as one piece, as a page number does. The lines may
  *  be in a cache, so they are copied. */
-function toModelOffsets(tree: LayoutTree, ranges: References["ranges"]): void {
+function toModelOffsets(tree: LayoutTree, ranges: References["ranges"], paged?: PagedBands): void {
   const fragment = (f: InlineFragment, differ: ShownRange[]): InlineFragment => {
     const { start, end, inRange } = modelRange(differ, f.startOffset, f.endOffset);
     if (!inRange) return { ...f, startOffset: start, endOffset: end };
     const offsetMap = Array.from({ length: f.text.length + 1 }, (_, i) => (i === f.text.length ? end - start : 0));
     return { ...f, startOffset: start, endOffset: end, offsetMap };
   };
-  const visit = (blocks: PlacedBlock[] | undefined): void => {
+  const visit = (blocks: PlacedBlock[] | undefined, shown = ranges): void => {
     for (const b of blocks ?? []) {
-      const differ = ranges.get(b.blockId);
+      const differ = shown.get(b.blockId);
       if (differ) {
         b.lines = b.lines.map((line) => ({
           ...line,
@@ -2992,11 +2998,15 @@ function toModelOffsets(tree: LayoutTree, ranges: References["ranges"]): void {
           ...(line.emptyOffset !== undefined ? { emptyOffset: toModelOffset(differ, line.emptyOffset) } : {}),
         }));
       }
-      if (b.table) for (const row of b.table.rows) for (const cell of row.cells) visit(cell.blocks);
-      if (b.shape?.text) visit(b.shape.text.blocks);
+      if (b.table) for (const row of b.table.rows) for (const cell of row.cells) visit(cell.blocks, shown);
+      if (b.shape?.text) visit(b.shape.text.blocks, shown);
     }
   };
-  for (const page of tree.pages) for (const blocks of [page.blocks, page.header, page.footer]) visit(blocks);
+  for (const page of tree.pages) {
+    visit(page.blocks);
+    visit(page.header, paged?.ranges(page, "header"));
+    visit(page.footer, paged?.ranges(page, "footer"));
+  }
 }
 
 // ---------------------------------------------------------------------------

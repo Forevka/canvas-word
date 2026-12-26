@@ -261,12 +261,13 @@ function fieldRunsXml(runs: Run[], ctx: PartCtx): string {
         i = j;
         continue;
       }
-      const isToken = def.spec?.type === "PAGE" || def.spec?.type === "NUMPAGES";
+      const empty = !!ctx.fieldTokens && !def.spec && seg.length === 1 && seg[0]!.text === " " && !!seg[0]!.style.hidden; // see closeKept
+      const isToken = empty || def.spec?.type === "PAGE" || def.spec?.type === "NUMPAGES" || (!!ctx.fieldTokens && seg.some((r) => PAGE_TOKEN_TEST.test(r.text)));
       const result = seg.map((r) => el("w:r", undefined, rPrXml(r.style) + (isToken ? "" : runContent(r.text)))).join("");
       // An older version of the editor, asked to update a field, leaves out what it shows.
       const { spec } = def;
       const instruction = spec?.type === "REF" && spec.show && !/\\[nrwp]\b/i.test(def.instruction) ? buildInstruction(spec) : def.instruction;
-      out += fldRun("begin") + instrXml(instruction) + fldRun("separate") + result + fldRun("end");
+      out += fldRun("begin") + (ctx.fieldTokens && !spec ? nestedXml(instruction) : instrXml(instruction)) + fldRun("separate") + result + fldRun("end");
       i = j;
     } else {
       out += singleRun(runs[i]!, ctx);
@@ -418,8 +419,10 @@ const bookmarkEl = (m: ExportBookmarkMark): string =>
 
 const COLUMN_BREAK = el("w:r", undefined, el("w:br", { "w:type": "column" }));
 
+const isEmptyParagraph = (p: Paragraph): boolean => p.runs.every((r) => r.text.length === 0) && !p.runs.some((r) => r.style.footnoteRef);
+
 function paragraphXml(p: Paragraph, ctx: PartCtx): string {
-  const isEmpty = p.runs.every((r) => r.text.length === 0) && !p.runs.some((r) => r.style.footnoteRef);
+  const isEmpty = isEmptyParagraph(p);
   const markRun = isEmpty && p.runs[0] ? p.runs[0].style : undefined;
   const pPr = pPrXml(p.style, ctx, markRun) + (ctx.lead?.blockId === p.id ? ctx.lead.xml : "") + (p.style.columnBreakBefore ? COLUMN_BREAK : "");
   const runs = isEmpty ? [] : p.runs;
@@ -905,6 +908,24 @@ const instrRun = (instr: string): string =>
 /** An instruction with merge fields in it, which are fields of their own. */
 const instrXml = (instr: string): string =>
   splitMergeFields(instr).map((part, i) => (i % 2 ? fldRun("begin") + instrRun(` ${part} `) + fldRun("end") : part && instrRun(part))).join("");
+
+/** An instruction with any fields in it, as a header's is kept: `IF { PAGE } = 1 "" "{ TITLE }"`. */
+function nestedXml(instr: string): string {
+  let out = "";
+  let at = 0;
+  for (let from = instr.indexOf("{"); from >= 0; from = instr.indexOf("{", at)) {
+    let to = from;
+    for (let depth = 0; to < instr.length; to++) {
+      if (instr[to] === "{") depth++;
+      else if (instr[to] === "}" && --depth === 0) break;
+    }
+    if (to === instr.length) break; // never closed: a character like any other
+    if (from > at) out += instrRun(instr.slice(at, from));
+    out += fldRun("begin") + nestedXml(instr.slice(from + 1, to)) + fldRun("end");
+    at = to + 1;
+  }
+  return at < instr.length ? out + instrRun(instr.slice(at)) : out;
+}
 
 /** A `PAGEREF <anchor> \h` field whose cached result is `numText` (the page). */
 function pagerefFieldXml(anchor: string, numText: string, rPr: string): string {
@@ -1506,7 +1527,19 @@ export function buildDocumentXml(
       return sectPrXml(inFull(props.carried ? { ...own, carried: props.carried } : own), ctx, addBand, false, type);
     },
   };
-  const body = emitBlocks(blocks, 0, ctx) + sectPrXml(inFull(section), ctx, addBand, true, section.breakType ?? "nextPage");
+  // Word gives an empty paragraph no room if a continuous section comes after it. Here it has
+  // a line, and has one there too if the break is in a paragraph of its own.
+  const breaks = blocks.flatMap((b) => (b.kind === "paragraph" && b.style.sectionBreak ? [b.style.sectionBreak.type] : []));
+  let at = 0;
+  const written = blocks.flatMap((b, i): Block[] => {
+    if (b.kind !== "paragraph" || !b.style.sectionBreak) return [b];
+    const next = breaks[++at] ?? section.breakType;
+    const before = blocks[i - 1];
+    if (next !== "continuous" || before?.kind !== "paragraph" || before.style.sectionBreak || !isEmptyParagraph(b) || b.sdtPath || b.fieldId || b.style.tocEntry) return [b];
+    const { sectionBreak, ...style } = b.style;
+    return [{ ...b, style }, { kind: "paragraph", id: `${b.id}-break`, revision: 0, runs: [], style: { align: "left", lineHeight: 1, spaceBeforePx: 0, spaceAfterPx: 0, indentFirstLinePx: 0, indentLeftPx: 0, sectionBreak } }];
+  });
+  const body = emitBlocks(written, 0, ctx) + sectPrXml(inFull(section), ctx, addBand, true, section.breakType ?? "nextPage");
   // w:background is document-global (one element, first child of w:document);
   // read the page color only from the body section. Word needs
   // <w:displayBackgroundShape/> in settings.xml to actually paint it.

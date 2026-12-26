@@ -416,6 +416,13 @@ export class ParagraphBuilder<P extends StoryBuilder> {
     return this.emitField(numFmt ? { type: "NUMPAGES", numFmt } : { type: "NUMPAGES" }, opts);
   }
 
+  /** The name of the chapter: in a header or footer that of each page, elsewhere the last one
+   *  before. `level` is that of the heading a chapter starts with. `number` gives its number
+   *  instead, and `last` the last that starts on a page, not the first. */
+  chapterField(level = 1, opts?: { number?: boolean; last?: boolean; style?: Partial<CharStyle> }): this {
+    return this.emitField({ type: "STYLEREF", level, ...(opts?.number ? { show: "number" } : {}), ...(opts?.last ? { last: true } : {}) }, opts?.style ? { style: opts.style } : undefined);
+  }
+
   dateField(format = "M/d/yyyy", opts?: { now?: Date }): this {
     return this.emitField({ type: "DATE", format }, opts);
   }

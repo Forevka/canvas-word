@@ -32,11 +32,6 @@ export const CARRY = {
   ],
 } as const;
 
-/** Which program wrote a file is said here. */
-export const APP_PATH = "docProps/app.xml";
-export const APPLICATION = "WordCanvas";
-export const APP_XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>${APPLICATION}</Application></Properties>`;
-
 /** The document variable that holds `Document.wordGoal`. */
 export const WORD_GOAL_VAR = "WordCanvas.WordGoal";
 

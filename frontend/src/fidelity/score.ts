@@ -59,10 +59,9 @@ function facts(bytes: Uint8Array): Map<string, number> {
       continue;
     }
     const kind = kindOf(name);
-    // Of parts that are passed on as they are, one fact says enough. Only which program
-    // wrote the file is said anew.
+    // Of parts that are passed on as they are, one fact says enough.
     if (!/^(?:document|styles|numbering|settings|header|footer|footnotes|endnotes)$/.test(kind)) {
-      add(`${kind} (part)\t${name} ${hash(strToU8(strFromU8(data).replace(/^\ufeff?<\?xml[^>]*\?>\s*|<Application>[^<]*<\/Application>/g, "")))}`);
+      add(`${kind} (part)\t${name} ${hash(strToU8(strFromU8(data).replace(/^\ufeff?<\?xml[^>]*\?>\s*/, "")))}`);
       continue;
     }
     let text = "";

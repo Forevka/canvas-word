@@ -203,41 +203,17 @@ describe("StyleResolver — robustness", () => {
   });
 });
 
-describe("StyleResolver — heading-led section breaks", () => {
-  // In a long run of sections that are all alike, one starts a page only when it opens with a
-  // heading (a real chapter boundary) — past the empty/hidden paragraphs the generator inserts
-  // ahead of the heading.
-  const sect = `<w:p><w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:pPr></w:p>`;
-  const run = sect.repeat(13);
-  it("page-breaks a section break that starts a heading section", () => {
-    const r = importStyled(
-      run +
-        `<w:p><w:pPr><w:rPr><w:vanish/></w:rPr></w:pPr><w:r><w:rPr><w:vanish/></w:rPr><w:t>hidden</w:t></w:r></w:p>` +
-        `<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>CHAPTER TWO</w:t></w:r></w:p>`,
-    );
-    const heading = r.doc.blocks.find((b) => para(b).runs.some((run) => run.text === "CHAPTER TWO"))!;
-    expect(para(heading).style.pageBreakBefore).toBe(true);
-  });
-
-  it("flows a section break followed by ordinary content", () => {
-    const r = importStyled(
-      run +
-        `<w:p><w:r><w:t>just more body text</w:t></w:r></w:p>`,
-    );
-    const body = r.doc.blocks.find((b) => para(b).runs.some((run) => run.text === "just more body text"))!;
-    expect(para(body).style.pageBreakBefore).toBeUndefined();
-  });
-
-  it("treats a heading-NAMED custom style (e.g. \"TOC Heading Custom\") as a heading", () => {
+describe("StyleResolver — headings", () => {
+  it("treats a heading-NAMED custom style (e.g. \"TOC Heading Custom\") as a heading, and keeps it with its table", () => {
     const styles = stylesPartXml(
       `<w:style w:type="paragraph" w:styleId="TocH"><w:name w:val="TOC Heading Custom"/></w:style>
        <w:style w:type="paragraph" w:styleId="TocE"><w:name w:val="toc 1"/></w:style>`,
     );
-    const tocTitle = runImport(styledDocx(`${run}<w:p><w:pPr><w:pStyle w:val="TocH"/></w:pPr><w:r><w:t>TABLE OF CONTENTS</w:t></w:r></w:p>`, styles));
-    expect(para(tocTitle.doc.blocks.find((b) => para(b).runs.some((r) => r.text === "TABLE OF CONTENTS"))!).style.pageBreakBefore).toBe(true);
-    // the entry style "toc 1" must NOT count as a heading (entries don't break)
-    const tocEntry = runImport(styledDocx(`${run}<w:p><w:pPr><w:pStyle w:val="TocE"/></w:pPr><w:r><w:t>An entry</w:t></w:r></w:p>`, styles));
-    expect(para(tocEntry.doc.blocks.find((b) => para(b).runs.some((r) => r.text === "An entry"))!).style.pageBreakBefore).toBeUndefined();
+    const kept = (style: string): boolean | undefined =>
+      para(runImport(styledDocx(`<w:p><w:pPr><w:pStyle w:val="${style}"/></w:pPr><w:r><w:t>Title</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>`, styles)).doc.blocks[0]).style.keepWithNext;
+    expect(kept("TocH")).toBe(true);
+    // the entry style "toc 1" must NOT count as a heading
+    expect(kept("TocE")).toBeUndefined();
   });
 });
 

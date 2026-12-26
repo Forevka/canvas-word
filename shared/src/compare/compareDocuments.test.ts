@@ -262,6 +262,18 @@ describe("compareDocuments", () => {
     });
   });
 
+  it("leaves the chapter's name in a header to each page", () => {
+    const named = (word: string): Document => {
+      const spec: FieldSpec = { type: "STYLEREF", level: 1 };
+      const field = (id: string) => ({ [id]: { id, name: "STYLEREF", kind: "builtin" as const, instruction: buildInstruction(spec), spec } });
+      return doc([p("One", { namedStyle: "Heading1" }), p([run(`${word} `), run("One", { fieldId: "text" })])], { fields: { ...field("head"), ...field("text") }, section: { ...SECTION, header: [p([run("One", { fieldId: "head" })])] } });
+    };
+    const { doc: all } = compareDocuments(named("old"), named("new"));
+    const specOf = (b: Block | undefined): unknown => all.fields![(b as Paragraph).runs.find((r) => r.style.fieldId)!.style.fieldId!]!.spec;
+    expect(specOf(all.section.header![0])).toEqual({ type: "STYLEREF", level: 1 });
+    expect(specOf(all.blocks[1])).toBeUndefined();
+  });
+
   it("takes little time for a long document", () => {
     const line = (i: number, x = ""): string => `Clause ${i}. The supplier shall deliver item ${i * 7} to the customer within ${i % 60} days${x} of the order, and the customer shall pay for it.`;
     const lines = Array.from({ length: 6000 }, (_, i) => line(i));

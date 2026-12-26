@@ -3,7 +3,7 @@
 // caller (blob: URLs resolve only on the main thread).
 
 import { strToU8, zipSync, type Zippable } from "fflate";
-import { deriveCitations, fullPageToken, isCaptionStyle, isMergeField, resolveReferences, textOfRuns, withPageNumbers, type Block, type Document } from "@cw/shared";
+import { deriveCitations, fullPageToken, isCaptionStyle, resolveReferences, textOfRuns, withPageNumbers, type Block, type Document } from "@cw/shared";
 import type { ExportResult, ImageBytes } from "../types";
 import { WarningSink } from "../warnings";
 import { soundWatermark, watermarkSize } from "../../layout/watermark";
@@ -20,7 +20,6 @@ import { REL, RelManager, relsXml } from "./relationships";
 import { settingsXml } from "./settingsXml";
 import { partsWithSources } from "./sourcesXml";
 import { stylesXml } from "./stylesXml";
-import { APP_PATH, APP_XML, APPLICATION } from "../../import/docx/carry";
 import { OWN_PARTS, PartWriter } from "./carry";
 
 export function writeDocx(
@@ -140,8 +139,8 @@ export function writeDocx(
     ...(doc.watermark ? { watermark: { even: evenAndOdd, notOnFirst: !!doc.watermark.notOnFirst } } : {}),
   };
 
-  // Of the fields in a header or footer, page numbers are written by their tokens, unless those don't say all.
-  const bandFields = doc.fields && Object.fromEntries(Object.entries(doc.fields).filter(([, def]) => isMergeField(def) || def?.spec?.type === "CITATION" || fullPageToken("{page}{pages}", def?.spec) !== "{page}{pages}"));
+  // In a header or footer page numbers are written by their tokens, unless those don't say all.
+  const bandFields = doc.fields && Object.fromEntries(Object.entries(doc.fields).filter(([, def]) => (def?.spec?.type !== "PAGE" && def?.spec?.type !== "NUMPAGES") || fullPageToken("{page}{pages}", def.spec) !== "{page}{pages}"));
 
   // Header/footer part factory — each band part gets its own rels + media.
   // Sections that have the same story, but for the ids of its blocks, refer to one part.
@@ -241,14 +240,9 @@ export function writeDocx(
   const packageRels = new RelManager();
   packageRels.add(REL.officeDocument, "word/document.xml");
   for (const part of partsWithSources(doc)) {
-    const path = carriedParts.add(part.path === APP_PATH && part.text ? { ...part, text: part.text.replace(/(<(?:\w+:)?Application>)[^<]*/, `$1${APPLICATION}`) } : part);
+    const path = carriedParts.add(part);
     if (path) (path.startsWith("docProps/") ? packageRels : bodyRels).add(part.relType, `/${path}`);
     else warnings.warn("part-dropped", part.path);
-  }
-  if (!(APP_PATH in parts)) {
-    parts[APP_PATH] = APP_XML;
-    overrides.push([`/${APP_PATH}`, CT.app]);
-    packageRels.add(REL.app, APP_PATH);
   }
 
   // Body media + rels (after all rels are registered).

@@ -12,7 +12,7 @@ import { isCollapsed, colorForId, userDisplayName, freshId, DEFAULT_CHAR_STYLE }
 import type { ResolvedBehavior, ResolvedTheme } from "./config";
 import { INDENT_STEP_PX, ZOOM_STEP } from "./uiConstants";
 import { adoptDocument, applyEdit, canCite, completeOp, definitionOps, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op } from "@cw/shared";
-import { bandParagraphIds, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
+import { bandParagraphIds, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, headingLevels, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
 import { displayDocument, isBibliography, isDerivedField, isHiddenBookmark, itemsOf, sourcesOf, type BibliographyData } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
 import { createLayoutEngine, type LayoutEngine } from "./layout/engine";
@@ -2319,7 +2319,12 @@ export function createEditor(
   const withCitations: typeof withCitationDialogs = (use) => {
     if (mode !== "view" && takesCitations(true)) withCitationDialogs(use);
   };
-  const openCitation = (fieldId?: string): void => withCitations((ui) => ui.showCitationBox(citationEnv, fieldId));
+  /** With the caret right beside a citation, another source goes into that one: "(A, 2020; B, 2021)". */
+  const openCitation = (fieldId?: string): void => {
+    const beside = !fieldId && selection && isCollapsed(selection) ? citedAtCaret() : null;
+    if (beside?.kind === "citation") withCitations((ui) => ui.showCitationBox(citationEnv, beside.fieldId, true));
+    else withCitations((ui) => ui.showCitationBox(citationEnv, fieldId));
+  };
   const openSources = (tag?: string): void => withCitations((ui) => ui.showSources(citationEnv, tag));
   const insertBibliography = (): void => {
     if (takesCitations(true)) citationEnv.insert(insertBibliographyCmd());
@@ -3366,10 +3371,20 @@ export function createEditor(
       surfaces,
       ...config,
       bookmarks: Object.keys(doc.bookmarks ?? {}).filter((name) => !isHiddenBookmark(name)).sort((a, b) => a.localeCompare(b)),
+      headings: firstHeadings(),
       renderResult: (host, runs) => child.render(host, { kind: "runs", runs }),
       onClose: () => child.destroy(),
     });
   });
+  const firstHeadings = (): (string | undefined)[] => {
+    const levelOf = headingLevels(doc);
+    const first: (string | undefined)[] = [];
+    for (const { runs, style } of paragraphsOf(doc)) {
+      const level = levelOf(style.namedStyle);
+      if (level) first[level - 1] ||= textOfRuns(runs);
+    }
+    return first;
+  };
   /** Layout-backed PAGEREF page resolver (REF text resolves purely in the command).
    *  Threaded into insert/edit/update so a cross-reference shows a real page. */
   const crossRefResolvers = (): CrossRefResolvers => ({
@@ -3805,7 +3820,7 @@ export function createEditor(
       if (target !== undefined && resolveAnchorTarget(target, null)) {
         entries.push(sep, item("Go to Reference", () => goToAnchor(target, null), { shortcut: "Ctrl+Click" }));
       }
-      if (spec.type !== "SEQ" && spec.type !== "STYLEREF" && spec.type !== "NOTEREF" && (target === undefined || !isHiddenBookmark(target))) {
+      if (spec.type !== "SEQ" && !(spec.type === "STYLEREF" && spec.number) && spec.type !== "NOTEREF" && (target === undefined || !isHiddenBookmark(target))) {
         entries.push(sep, item(`Edit Field (${def.name})…`, () =>
           openFieldConstructor({ initial: spec, baseStyle: caretStyle(f), onApply: (s) => dispatch(editFieldCmd(def.id, s, crossRefResolvers())) }),
         isReference(spec.type) ? { feature: "captions" } : {}));
