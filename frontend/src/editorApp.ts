@@ -10,6 +10,7 @@ import { onlineBadge } from "./sync/onlineBadge";
 import { SyncClient } from "./sync/SyncClient";
 import { createEditor, type CurrentFormat, type Editor, type EditMode, type InspectorProbe } from "./index";
 import type { Command } from "./editor/state";
+import type { CommentDraft } from "./editor/commentController";
 import type { ShapeDash } from "@cw/shared";
 import { createLayoutEngine } from "./layout/engine";
 import { sampleDoc } from "./model/sampleDoc";
@@ -413,6 +414,9 @@ const IMPORT_PHASE_LABEL: Record<ImportPhase, string> = {
 const reportAuthError = (docId: string | null, status: number, message: string): void =>
   runtime.onEvent?.({ type: "authError", docId, status: status === 401 || status === WS_CLOSE.Unauthorized ? 401 : 403, message });
 
+const NOT_SENT = "Your comment was not sent, because you can't comment here now or what it is about is gone.";
+type ReplyDraft = Omit<CommentDraft, "range">;
+
 let collabVersion = 0;
 let sync: SyncClient | null = null;
 /** What the server lets this user do with the open document; "none" when it could
@@ -540,6 +544,8 @@ let toggleBookmarks: () => void = () => {};
 let refreshReview: () => void = () => {};
 let toggleReview: () => void = () => {};
 let showReview: (tab: "suggestions" | "comments") => void = () => {};
+/** Put this into the reply box of a thread. False if it is gone, or a reply is being written. */
+let draftReply: (threadId: string, draft: ReplyDraft) => boolean = () => false;
 let refreshReviewButtons: () => void = () => {};
 // Inspector (Move 2): a right-docked, selection-aware property sheet. Forward-
 // declared so the header button and the selection/change hooks can drive it.
@@ -653,6 +659,7 @@ const editorOpts = {
     refreshReviewButtons();
   },
   onNotice: (message: string, kind?: "info") => void showNotice(message, kind),
+  onCommentLeft: ({ text }: CommentDraft) => void showNotice(NOT_SENT, "warning", 0, text),
   onModeChanged: (mode: EditMode) => {
     runtime.onEvent?.({ type: "modeChanged", mode });
     syncMode();
@@ -804,11 +811,12 @@ const remoteChangeListeners: Array<(change: Change) => void> = [];
 const setAccess = (next: DocumentRole): void => {
   if (next === access) return;
   access = next;
-  const [review, zoom, scrollTop] = [editor.getReview(), editor.getZoom(), app.scrollTop];
+  const [review, zoom, scrollTop, draft] = [editor.getReview(), editor.getZoom(), app.scrollTop, editor.takeCommentDraft()];
   replaceDocument(editor.getDocument());
   editor.seedReview(review);
   editor.setZoom(zoom);
   app.scrollTop = scrollTop;
+  if (draft && !editor.openCommentDraft(draft)) showNotice(NOT_SENT, "warning", 0, draft.text);
   sync?.setPaused(false); // the old editor's preview, if any, went with it
 };
 
@@ -818,6 +826,24 @@ const setRights = (next: DocumentRights): void => {
   showChromeForAccess();
   if (!rights.history) closeHistory();
   refreshReview();
+};
+
+const mayComment = (): boolean => rights.comments && (access === "comment" || (access === "write" && editor.getMode() !== "view"));
+
+/** The server refused a comment, a reply or something done with one. What somebody wrote
+ *  goes back to where they wrote it or, if they can't write there any more, into a notice. */
+const takeBack = (op: ReviewOp, message: string): void => {
+  // As it is now: with what they replied to themselves, at the place where the text is.
+  const thread = op.type === "addThread" ? (editor.getReview().threads.find((t) => t.id === op.t.id) ?? op.t) : null;
+  const written = thread?.comments ?? (op.type === "addComment" ? [op.c] : op.type === "editComment" ? [{ body: op.body, mentions: [] }] : []);
+  const text = written.map((c) => textOfRuns(c.body)).join("\n\n").trim();
+  const draft = { text, mentions: written.flatMap((c) => c.mentions ?? []), why: `Not saved: ${message}` };
+  editor.dropReviewOp(op);
+  const back =
+    text !== "" && mayComment() &&
+    (thread ? editor.openCommentDraft({ ...draft, range: thread.anchor }) : op.type === "addComment" && draftReply(op.threadId, draft));
+  if (text === "" || back) showNotice(draft.why, "warning");
+  else showNotice(draft.why, "warning", 0, text);
 };
 
 /** Edits made while a document is being shared, i.e. after its snapshot was taken. */
@@ -876,10 +902,12 @@ const connectSync = (docId: string, startVersion: number, cursor?: string, share
       setRights(may);
       setAccess(role);
     },
-    onRefused: (code, message) => {
+    onRefused: (code, message, op) => {
       if (s.status().state === "failed") {
         editor.setMode("view");
         showNotice(`This document is no longer connected: ${message}. Download a copy to keep unsaved changes.`, "warning", 0);
+      } else if (op) {
+        takeBack(op, message);
       } else {
         showNotice(`Not saved: ${message}`, "warning");
       }
@@ -4389,6 +4417,8 @@ if (toolbar) {
     reviewEl.append(head, tabs, body);
 
     let activeTab: "suggestions" | "comments" = "suggestions";
+    /** Replies that aren't sent yet, by thread: the pane is drawn anew at every change. */
+    const replies = new Map<string, ReplyDraft>();
 
     const emptyState = (ico: string, text: string): HTMLElement => {
       const e = el("div", "cw-review-empty");
@@ -4488,21 +4518,36 @@ if (toolbar) {
         const replyTa = el("textarea") as HTMLTextAreaElement;
         replyTa.placeholder = "Reply…";
         replyTa.style.cssText = "flex:1 1 auto;resize:none;min-height:34px;border:1px solid #dadce0;border-radius:6px;padding:6px 8px;font:13px/1.4 inherit;outline:none;";
-        const replyMentions = attachMentionAutocomplete(replyTa, () => editor.getKnownUsers());
+        const draft = replies.get(t.id);
+        replyTa.dataset["thread"] = t.id;
+        replyTa.value = draft?.text ?? "";
+        replyBox.classList.toggle("open", draft !== undefined);
+        const replyMentions = attachMentionAutocomplete(replyTa, () => editor.getKnownUsers(), draft?.mentions);
+        replyTa.addEventListener("input", () => {
+          if (replyTa.value.trim()) replies.set(t.id, { text: replyTa.value, mentions: replyMentions.getMentions(), why: draft?.why });
+          else replies.delete(t.id);
+        });
         const replySend = mkBtn("cw-btn cw-btn-primary cw-btn-sm", "Reply", () => {
           const v = replyTa.value.trim();
           if (!v) return;
+          replies.delete(t.id);
           editor.replyToComment(t.id, commentFragment(v), replyMentions.getMentions());
           editor.focus();
         });
         replyBox.append(replyTa, replySend);
+        if (draft?.why) {
+          const why = el("div", "cw-draft-why");
+          why.setAttribute("role", "alert");
+          why.textContent = draft.why;
+          card.append(why);
+        }
         const actions = el("div", "cw-thread-actions");
         if (t.status === "resolved") {
           const tag = el("span", "cw-resolved-tag");
           tag.textContent = "✓ Resolved";
           actions.append(tag);
-          actions.append(mkBtn("cw-btn cw-btn-ghost cw-btn-sm", "Reopen", () => { editor.resolveThread(t.id, false); editor.focus(); }));
-        } else {
+          if (mayComment()) actions.append(mkBtn("cw-btn cw-btn-ghost cw-btn-sm", "Reopen", () => { editor.resolveThread(t.id, false); editor.focus(); }));
+        } else if (mayComment()) {
           actions.append(
             mkBtn("cw-btn cw-btn-ghost cw-btn-sm", "Reply", () => {
               replyBox.classList.add("open");
@@ -4511,7 +4556,8 @@ if (toolbar) {
             mkBtn("cw-btn cw-btn-ghost cw-btn-sm", "Resolve", () => { editor.resolveThread(t.id, true); editor.focus(); }),
           );
         }
-        card.append(replyBox, actions);
+        if (mayComment()) card.append(replyBox);
+        if (actions.childElementCount > 0) card.append(actions);
         card.addEventListener("click", (e) => {
           if (!(e.target as HTMLElement).closest("button, textarea, .cw-reply-box")) editor.revealReview(t.id);
         });
@@ -4526,9 +4572,38 @@ if (toolbar) {
       comPill.textContent = String(review.threads.filter((t) => t.status === "open").length);
       tabSug.classList.toggle("active", activeTab === "suggestions");
       tabCom.classList.toggle("active", activeTab === "comments");
+      const typing = body.querySelector<HTMLTextAreaElement>("textarea:focus");
+      const caret = typing && ([typing.selectionStart, typing.selectionEnd] as const);
+      const { scrollTop } = body;
       body.textContent = "";
       if (activeTab === "suggestions") renderSuggestions(review);
       else renderComments(review);
+      body.scrollTop = scrollTop;
+      const again = typing && replyBoxOf(typing.dataset["thread"]!);
+      if (!again?.value) return;
+      again.focus({ preventScroll: true });
+      again.setSelectionRange(...caret!);
+    };
+    const replyBoxOf = (threadId: string): HTMLTextAreaElement | undefined =>
+      [...body.querySelectorAll<HTMLTextAreaElement>("textarea")].find((ta) => ta.dataset["thread"] === threadId);
+    draftReply = (threadId, draft): boolean => {
+      if (replies.has(threadId) || !editor.getReview().threads.some((t) => t.id === threadId)) return false;
+      replies.set(threadId, draft);
+      showReview("comments");
+      build();
+      // Not scrollIntoView, which also scrolls what the pane is still sliding into.
+      const top = replyBoxOf(threadId)!.getBoundingClientRect().top - body.getBoundingClientRect().top;
+      if (top < 0 || top > body.clientHeight - 60) body.scrollTop += top - body.clientHeight / 2;
+      return true;
+    };
+    /** Replies that can't be sent any more. */
+    const handBack = (): void => {
+      const { threads } = editor.getReview();
+      for (const [id, { text, why }] of replies) {
+        if (mayComment() && threads.some((t) => t.id === id)) continue;
+        replies.delete(id);
+        showNotice(why ?? NOT_SENT, "warning", 0, text);
+      }
     };
     tabSug.addEventListener("click", () => { activeTab = "suggestions"; build(); });
     tabCom.addEventListener("click", () => { activeTab = "comments"; build(); });
@@ -4547,6 +4622,7 @@ if (toolbar) {
       setOpen(true);
     };
     refreshReview = (): void => {
+      if (replies.size > 0) queueMicrotask(handBack); // once the review layer is whole again, if it is being replaced
       if (open) build();
     };
     if (runtime.view?.reviewPane) setOpen(true); // closed by default; embedder can open it

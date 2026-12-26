@@ -123,6 +123,11 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
 - Word no longer drops the bookmarks of a table of contents, whose page numbers became "Error! Bookmark not defined."
   when it updated them, as on export to PDF. Contents that come after their headings have bookmarks at all.
 - A list set in a paragraph style is written to `.docx`.
+- A comment or reply that the server refuses isn't lost: it is back where it was written, with the reason, to be sent again.
+  Who may not comment any more finds the text in a message that stays, with "Copy text". The refused comment no longer stays
+  on the page, nor does a thread stay resolved for only one person.
+- A reply being written survives what others do meanwhile, and a comment stays with the text it was begun on. Who can only
+  read is no longer offered Reply and Resolve, which did nothing.
 
 ## [0.13.0] — 2026-12-25
 

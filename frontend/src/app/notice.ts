@@ -31,8 +31,10 @@ function ensureHost(): HTMLDivElement {
 }
 
 /** Show a toast that auto-dismisses after `timeoutMs` (0 = sticky until clicked).
+ *  `keep` is something of the user's that is nowhere else now: it is shown, with buttons
+ *  to copy it and to close the toast, which a click elsewhere doesn't do then.
  *  Returns a dismiss function. */
-export function showNotice(message: string, kind: NoticeKind = "warning", timeoutMs = 8000): () => void {
+export function showNotice(message: string, kind: NoticeKind = "warning", timeoutMs = 8000, keep?: string): () => void {
   const c = COLORS[kind];
   const card = document.createElement("div");
   Object.assign(card.style, {
@@ -47,10 +49,10 @@ export function showNotice(message: string, kind: NoticeKind = "warning", timeou
     color: "#e7ebf0",
     font: "13px/1.45 -apple-system, Segoe UI, Roboto, sans-serif",
     boxShadow: "0 6px 24px rgba(0,0,0,0.28)",
-    cursor: "pointer",
+    cursor: keep === undefined ? "pointer" : "auto",
   } satisfies Partial<CSSStyleDeclaration>);
   card.setAttribute("role", "status");
-  card.title = "Dismiss";
+  if (keep === undefined) card.title = "Dismiss";
 
   const icon = document.createElement("span");
   icon.textContent = c.icon;
@@ -75,7 +77,39 @@ export function showNotice(message: string, kind: NoticeKind = "warning", timeou
       host = undefined;
     }
   };
-  card.addEventListener("click", dismiss);
+  if (keep === undefined) card.addEventListener("click", dismiss);
+  else text.append(...keptText(keep, dismiss));
   if (timeoutMs > 0) setTimeout(dismiss, timeoutMs);
   return dismiss;
+}
+
+function keptText(kept: string, close: () => void): HTMLElement[] {
+  const quote = document.createElement("div");
+  quote.textContent = kept;
+  Object.assign(quote.style, {
+    margin: "8px 0",
+    padding: "6px 8px",
+    maxHeight: "30vh",
+    overflow: "auto",
+    whiteSpace: "pre-wrap",
+    overflowWrap: "anywhere",
+    userSelect: "text",
+    background: "rgba(255,255,255,0.08)",
+    borderRadius: "4px",
+  } satisfies Partial<CSSStyleDeclaration>);
+  const button = (label: string, onClick: () => void): HTMLButtonElement => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = label;
+    b.style.cssText = "font:inherit;color:inherit;background:transparent;border:1px solid #6b7486;border-radius:4px;padding:3px 10px;margin-right:8px;cursor:pointer;";
+    b.addEventListener("click", onClick);
+    return b;
+  };
+  const copy = button("Copy text", () => {
+    // Not every page may use the clipboard; selected, the text is one key away.
+    const select = (): void => getSelection()?.selectAllChildren(quote);
+    if (!navigator.clipboard) return select();
+    navigator.clipboard.writeText(kept).then(() => (copy.textContent = "Copied"), select);
+  });
+  return [quote, copy, button("Close", close)];
 }
