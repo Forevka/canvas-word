@@ -877,6 +877,52 @@ function breakNextLine(
   return { frags, width: leadWidth + line.width, extent, end: line.end, ...(squeezed ? { squeezed: true, cut: false } : { cut: range.end.graphemeIndex > 0 || endsInWord(seg, range) || range.width > maxWidth + 0.01 }) };
 }
 
+/** The lines of a paragraph with the part of it that each is in, and how far its text can reach. */
+interface EndedLine { box: LineBox; seg: PreparedSegment; left: number; right: number }
+
+/** How far beyond the margin spaces take the caret. In Word they do without an end, also off the page. */
+const TRAIL_BEYOND = 48;
+
+/** Give the lines the places of the caret behind their text (LineBox.trail). */
+function setTrails(p: Paragraph, lines: EndedLine[]): void {
+  const rtl = baseLevelFor(p.style.direction) === 1;
+  const align = effectiveAlign(p.style.align, p.style.direction);
+  const offsets = lines.map(({ box, seg }) => ({
+    seg,
+    start: box.fragments.length > 0 ? Math.min(...box.fragments.map((f) => f.startOffset)) : (box.emptyOffset ?? seg.startOffset),
+    end: box.fragments.length > 0 ? Math.max(...box.fragments.map((f) => f.endOffset)) : (box.emptyOffset ?? seg.startOffset),
+  }));
+  lines.forEach(({ box, seg, left, right }, i) => {
+    const start = offsets[i]!.end;
+    const next = offsets[i + 1];
+    // The place before the next line's text is on that line.
+    const end = next?.seg === seg ? next.start - 1 : seg.startOffset + seg.runs.reduce((n, r) => n + r.text.length, 0);
+    const empty = box.fragments.length === 0;
+    let x = empty
+      ? align === "center" ? (left + right) / 2 : (align === "right") !== rtl ? (rtl ? left : right) : rtl ? right : left
+      : rtl ? Math.min(...box.fragments.map((f) => f.x)) : Math.max(...box.fragments.map((f) => f.x + f.width));
+    if (end <= start && !(empty && x !== 0)) return;
+    box.trail = [{ offset: start, x }];
+    let at = seg.startOffset;
+    for (const { text, style } of seg.runs) {
+      const from = Math.max(0, start - at);
+      const to = Math.min(text.length, end - at);
+      if (from < to) {
+        const space = style.hidden ? 0 : (measureTextWidth(" ", charStyleToFont(style)) + (style.letterSpacingPx ?? 0)) * widthScale(style);
+        for (let k = from; k < to; k++) {
+          if (text[k] === " ") x = rtl ? Math.min(x, Math.max(left - TRAIL_BEYOND, x - space)) : Math.max(x, Math.min(right + TRAIL_BEYOND, x + space));
+          else if (text[k] === "\t") {
+            const ends = (box.tabArrows ?? []).map((a) => (rtl ? a.x1 : a.x2)).filter((to) => (rtl ? to < x - 0.01 : to > x + 0.01));
+            if (ends.length > 0) x = rtl ? Math.max(...ends) : Math.min(...ends);
+          }
+          box.trail.push({ offset: at + k + 1, x });
+        }
+      }
+      at += text.length;
+    }
+  });
+}
+
 interface RawLine {
   frags: RawFrag[];
   width: number;
@@ -1356,6 +1402,7 @@ function paragraphLines(p: Paragraph, contentWidth: number, cache: PrepareCache)
   const align = effectiveAlign(p.style.align, dir);
   const rtlBase = baseLevelFor(dir) === 1;
   let y = 0;
+  const ended: EndedLine[] = [];
   for (const rl of raw) {
     // Tabbed lines bake absolute x at tab stops, so the generic edge-to-edge bidi
     // reorder (which discards those x positions) can't run on them. An RTL paragraph
@@ -1392,8 +1439,10 @@ function paragraphLines(p: Paragraph, contentWidth: number, cache: PrepareCache)
     if (rl.paragraphEnd) box.paragraphEnd = true;
     if (rl.lineBreak) box.lineBreak = true;
     lines.push(box);
+    ended.push({ box, seg: segments[segLastLine.findIndex((last) => last >= ended.length)]!, left: rl.indent, right: rl.indent + rl.lineMaxWidth });
     y += rl.height;
   }
+  setTrails(p, ended);
 
   return lines;
 }
@@ -2113,6 +2162,7 @@ function layoutDocument(
     return rest.map((l) => ({
       ...l,
       ...(l.emptyOffset !== undefined ? { emptyOffset: l.emptyOffset + at } : {}),
+      ...(l.trail ? { trail: l.trail.map((t) => ({ ...t, offset: t.offset + at })) } : {}),
       fragments: l.fragments.map((f) => ({ ...f, blockId: block.id, startOffset: f.startOffset + at, endOffset: f.endOffset + at })),
     }));
   };
@@ -2407,9 +2457,12 @@ function layoutDocument(
       }
     };
 
+    const ended: EndedLine[] = [];
     const pushLine = (
       frags: RawFrag[],
       line: ReturnType<typeof lineBoxOf>,
+      seg: PreparedSegment,
+      right: number,
       emptyOffset?: number,
     ): void => {
       if (placed === null) {
@@ -2438,6 +2491,7 @@ function layoutDocument(
       const box: LineBox = { y: y - placed.y, ...line, fragments: frags.map((rf) => rf.frag) };
       if (emptyOffset !== undefined) box.emptyOffset = emptyOffset;
       placed.lines.push(box);
+      ended.push({ box, seg, left: 0, right });
       y += line.height;
       lineIdx++;
     };
@@ -2538,7 +2592,8 @@ function layoutDocument(
           justifyPrev = right || bl.squeezed ? null : { frags: bl.frags, slack };
           if (bl.squeezed) justifyLine(bl.frags, slack, true);
         }
-        pushLine(frags, line);
+        const end = box.right ?? box;
+        pushLine(frags, line, seg, end.x0 - colX() - indentOf(p) + end.width - rightIndentOf(p));
         cursor = right ? right.end : bl.end;
         first = false;
         produced = true;
@@ -2552,12 +2607,13 @@ function layoutDocument(
           newPage();
           placed = null;
         }
-        pushLine([], line, seg.startOffset);
+        pushLine([], line, seg, colWidth - indentOf(p) - rightIndentOf(p), seg.startOffset);
         first = false;
       }
     }
     const end = (placed as PlacedBlock | null)?.lines.at(-1);
     if (end) end.paragraphEnd = true;
+    setTrails(p, ended);
     decorateFloat();
   };
 
@@ -3363,6 +3419,7 @@ function toModelOffsets(tree: LayoutTree, ranges: References["ranges"], paged?: 
           ...line,
           fragments: line.fragments.map((f) => fragment(f, differ)),
           ...(line.emptyOffset !== undefined ? { emptyOffset: toModelOffset(differ, line.emptyOffset) } : {}),
+          ...(line.trail ? { trail: line.trail.map((t) => ({ ...t, offset: toModelOffset(differ, t.offset) })) } : {}),
         }));
       }
       if (b.table) for (const row of b.table.rows) for (const cell of row.cells) visit(cell.blocks, shown);

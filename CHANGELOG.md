@@ -146,6 +146,10 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **A line no longer ends at a space beside a non-breaking space**, as in Word, before it or after.
 - **Several spaces in a row, and those at the start of a paragraph, take their room**, as in Word. They were drawn as one space
   and none. At the end of a line spaces still take no room.
+- **The caret follows a space or a tab that you type at the end of a line.** It stood still until the next letter came, as if nothing had been typed.
+  As in Word it goes on into the margin when the line is full or aligned to the right. The End key, a click behind the text and
+  a selection reach the last of these spaces, and formatting marks show them. In an empty paragraph that is centred or aligned to the right, the caret
+  stands where the text will begin, and not on the left. A line of the layout tree has these places in `trail`.
 - **Justified text reaches the right edge.** Its lines ended one gap short of it, since the space at the end of the line was given its part
   of the room. And as in Word, a line of justified text gets one more word when its spaces need to give no more than a quarter of their
   width for it, and less than half of what they would gain without it. Only in files of Word 2013 and later (compatibility mode 15).
