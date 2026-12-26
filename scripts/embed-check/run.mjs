@@ -568,6 +568,65 @@ try {
     await page.evaluate(() => b.destroy());
   });
 
+  await step("what a mouse can do in menus, lists and comments, the keyboard can too", async () => {
+    await page.evaluate(async () => {
+      window.b = new WordCanvas({ container: document.getElementById("b") });
+      window.h = await b.whenReady();
+    });
+    const text = page.locator("#b").getByLabel("Document editor");
+    const keys = async (...list) => { for (const k of list) { await page.keyboard.press(k); await page.waitForTimeout(50); } };
+    const at = () => page.evaluate(() => { const a = document.activeElement; return a.getAttribute("aria-label") || a.title || a.placeholder || a.textContent; });
+    const blocks = () => page.evaluate(() => h.getDocument().blocks.slice(0, 3).map((x) => (x.kind === "paragraph" ? x.runs.map((r) => r.text).join("") : x.kind)));
+    const press = async (tab, title) => {
+      await page.locator(`#b [data-ribbon-tab=${tab}]`).click();
+      await page.locator("#b .rib-panel.active").getByTitle(title, { exact: true }).focus();
+      await keys("Enter");
+    };
+
+    await text.focus();
+    await keys("Control+Home", "End", "Enter", "/", "Escape");
+    assert.equal((await blocks())[1], "/", "a plain / can't be typed");
+    await keys("Backspace", "/", ..."table", "Enter");
+    assert.equal((await blocks())[2], "table", "/table made no table");
+    await keys("Control+z");
+
+    await page.locator("#b").getByTitle("Font family").focus();
+    await keys("ArrowRight");
+    assert.equal(await at(), "Font size (pt)", "the arrows don't go past the font list");
+    await page.locator("#b").getByTitle("Font family").focus();
+    const font = await page.evaluate(() => document.activeElement.value);
+    await keys("ArrowDown");
+    assert.deepEqual(await page.evaluate(() => [document.activeElement.value, document.activeElement.title]), [font, "Font family"], "an arrow chose a font");
+    await keys("Escape");
+
+    await press("insert", "Insert table");
+    await keys("ArrowRight", "ArrowDown", "ArrowDown");
+    assert.equal(await at(), "2 × 3 table");
+    await keys("Escape");
+    await press("insert", "Insert symbol or special character");
+    await page.locator("[role=dialog]").waitFor();
+    await page.waitForTimeout(50);
+    assert(await page.evaluate(() => !!document.activeElement.closest("[role=dialog]")), "a dialog didn't take the keyboard");
+    await keys("Escape");
+
+    await page.locator("#b .cw-outline-filter input").focus();
+    await keys("Tab", "ArrowDown");
+    const heading = await at();
+    await keys("Enter", ..."Qh");
+    await page.locator("#b [role=treeitem]").filter({ hasText: `Qh${heading}` }).waitFor({ timeout: 5000 });
+
+    await keys("Control+Home", "Shift+End", "Control+Alt+m", ..."One", "Control+Enter", "Control+Home", "ArrowRight", "Shift+F10", ..."reply", "Enter");
+    assert.equal(await at(), "Reply…", "the menu key didn't lead to the reply");
+    await keys(..."Two", "Control+Enter", ..."Qt");
+    assert.deepEqual(await page.evaluate(() => h.getReview().threads[0].comments.map((c) => c.body.map((r) => r.text).join(""))), ["One", "Two"]);
+    assert.match((await blocks())[0], /Qt/, "typing didn't go on after the reply");
+
+    await keys("Shift+F10", ..."edit h", "Enter", ..."Qhead", "Escape", ..."Qb");
+    assert(await page.evaluate(() => JSON.stringify(h.getDocument().section.header).includes("Qhead")), "the menu key didn't open the header");
+    assert.match((await blocks())[0], /Qb/, "Escape didn't lead back to the text");
+    await page.evaluate(() => b.destroy());
+  });
+
   await step("features that the host leaves out are offered nowhere, and the others everywhere", async () => {
     // All that is offered for making one of these, by where it is found. Whoever adds a way adds it here.
     const REMOVABLE = [

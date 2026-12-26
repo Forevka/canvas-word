@@ -137,6 +137,14 @@ export function createSurfaceManager(root: HTMLElement, focus: () => void, win: 
       stack.push(surface);
       active = self;
       restack();
+      // A dialog takes the keyboard, also one that doesn't say where to.
+      if (surface.kind === "dialog") {
+        setTimeout(() => {
+          if (!stack.includes(surface) || surface.el.contains(document.activeElement)) return;
+          const controls = [...surface.el.querySelectorAll<HTMLElement>("input, select, textarea, button, [tabindex='0']")].filter((c) => c.offsetParent && !c.matches(":disabled"));
+          (controls.find((c) => c.textContent !== "×") ?? controls[0])?.focus();
+        }, 0);
+      }
       return {
         release(): void {
           const i = stack.indexOf(surface);

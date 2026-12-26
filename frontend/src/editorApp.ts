@@ -27,7 +27,7 @@ import { createFontRegistry, normalizeFamily } from "./fonts/customRegistry";
 import type { CompareResult, EditorHandle, TextFormat, TrackedExport, WordCanvasRuntime } from "./app/runtime";
 import { buildShell } from "./app/shell";
 import { ensureWordCanvasStyles } from "./ui/styles";
-import { showContextMenu, type MenuEntry } from "./ui/contextMenu";
+import { pressedByKey, showContextMenu, type MenuEntry } from "./ui/contextMenu";
 import { columnsMenu, sectionBreakMenu, watermarkMenu } from "./ui/layoutMenus";
 import { caretRect, columnAt } from "./layout/geometry";
 import { createFloatingFormatBar } from "./ui/floatingFormatBar";
@@ -553,6 +553,7 @@ let toggleReview: () => void = () => {};
 let showReview: (tab: "suggestions" | "comments") => void = () => {};
 /** Put this into the reply box of a thread. False if it is gone, or a reply is being written. */
 let draftReply: (threadId: string, draft: ReplyDraft) => boolean = () => false;
+let replyTo: (threadId: string) => void = () => {};
 let refreshReviewButtons: () => void = () => {};
 // Inspector (Move 2): a right-docked, selection-aware property sheet. Forward-
 // declared so the header button and the selection/change hooks can drive it.
@@ -673,6 +674,7 @@ const editorOpts = {
     refreshReviewButtons();
   },
   onNotice: (message: string, kind?: "info") => void showNotice(message, kind),
+  onReply: (threadId: string) => replyTo(threadId),
   onCommentLeft: ({ text, onSettled }: CommentDraft) => void showNotice(NOT_SENT, "warning", 0, text, onSettled),
   onModeChanged: (mode: EditMode) => {
     runtime.onEvent?.({ type: "modeChanged", mode });
@@ -1294,6 +1296,7 @@ if (toolbar) {
   };
   toolbar.setAttribute("role", "toolbar");
   toolbar.setAttribute("aria-label", "Editing tools");
+  toolbar.setAttribute("aria-description", "The arrow keys go along the tools. Escape goes to the document.");
   toolbar.addEventListener("keydown", (e) => {
     const from = e.target as HTMLElement;
     if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -1302,8 +1305,14 @@ if (toolbar) {
       editor.focus();
       return;
     }
-    if (from.tagName !== "BUTTON") return; // a field needs its arrow keys
+    const list = from instanceof HTMLSelectElement ? from : null;
+    if (from.tagName !== "BUTTON" && !list) return; // a field needs its arrow keys
     let to: HTMLElement | undefined;
+    if (list && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      e.preventDefault(); // it would take the next value at once, and leave for the text
+      list.showPicker();
+      return;
+    }
     if (e.key === "ArrowDown" && tabScroll.contains(from)) {
       const id = [...tabButtons].find(([, b]) => b === from)?.[0];
       if (id) showTab(id); // also the active one: the ribbon may be folded up
@@ -1641,6 +1650,7 @@ if (toolbar) {
     if (pr.right > window.innerWidth - 6) pop.style.left = `${Math.round(window.innerWidth - pr.width - 6)}px`;
     if (pr.bottom > window.innerHeight - 6) pop.style.top = `${Math.round(aTop - pr.height - 3)}px`;
     activePop = pop;
+    if (pressedByKey()) pop.querySelector<HTMLElement>("button, input, select, [tabindex='0']")?.focus();
     setTimeout(() => {
       document.addEventListener("mousedown", onDocDown, true);
       document.addEventListener("keydown", onPopKey, true);
@@ -1652,7 +1662,10 @@ if (toolbar) {
     items.map(({ current, ...it }) => ({ kind: "item", ...it, ...(current ? { shortcut: "✓" } : {}) }));
   const menuUnder = (b: HTMLElement, entries: MenuEntry[]): void => {
     const r = b.offsetParent ? b.getBoundingClientRect() : editor.getSelectionAnchorRect(); // hidden: the command palette
-    showContextMenu(r?.left ?? 120, (r ? r.top + r.height : 90) + 2, entries, { onClose: surfaces.focusText });
+    showContextMenu(r?.left ?? 120, (r ? r.top + r.height : 90) + 2, entries, {
+      focus: pressedByKey() || b.contains(document.activeElement), // by key, but it had to load first
+      onClose: surfaces.focusText,
+    });
   };
 
   // Word colour palette: greys, then a standard-colour row set.
@@ -1688,6 +1701,30 @@ if (toolbar) {
     colorPicker.onchange = () => onPick(colorPicker.value);
     colorPicker.click();
   };
+  /** Makes `cells` one stop for Tab: the arrows go along them, Home and End to the ends. */
+  const arrowKeys = (cells: HTMLElement[], cols: number): void => {
+    const go = (i: number): void => {
+      const j = Math.max(0, Math.min(cells.length - 1, i));
+      cells.forEach((c, k) => (c.tabIndex = k === j ? 0 : -1));
+      cells[j]!.focus();
+    };
+    cells.forEach((c, i) => {
+      c.tabIndex = i === 0 ? 0 : -1;
+      c.addEventListener("keydown", (ev: KeyboardEvent) => {
+        switch (ev.key) {
+          case "ArrowRight": go(i + 1); break;
+          case "ArrowLeft": go(i - 1); break;
+          case "ArrowDown": go(i + cols); break;
+          case "ArrowUp": go(i - cols); break;
+          case "Home": go(0); break;
+          case "End": go(cells.length - 1); break;
+          case "Enter": case " ": c.click(); break;
+          default: return; // let other keys (Escape, Tab) bubble to the popover
+        }
+        ev.preventDefault();
+      });
+    });
+  };
   /** A swatch grid over `colors`; each click closes the popover then calls `pick`. */
   const swatchGrid = (colors: string[], pick: (c: string) => void): HTMLElement => {
     const grid = el("div", "cw-swatches");
@@ -1701,6 +1738,7 @@ if (toolbar) {
       });
       grid.appendChild(s);
     }
+    arrowKeys([...grid.children] as HTMLElement[], 6);
     return grid;
   };
   /** Append a labelled swatch row (theme / recent colours) to `wrap`. */
@@ -1956,10 +1994,15 @@ if (toolbar) {
       const row: HTMLElement[] = [];
       for (let c = 0; c < COLS; c++) {
         const cell = el("div", "cell");
-        cell.addEventListener("mouseenter", () => {
+        const size = `${c + 1} × ${r + 1} table`;
+        cell.setAttribute("role", "button");
+        cell.setAttribute("aria-label", size);
+        const show = (): void => {
           highlight(r, c);
-          label.textContent = `${c + 1} × ${r + 1} table`;
-        });
+          label.textContent = size;
+        };
+        cell.addEventListener("mouseenter", show);
+        cell.addEventListener("focus", show);
         cell.addEventListener("click", () => {
           closePop();
           editor.dispatch(insertTable(r + 1, c + 1));
@@ -1970,6 +2013,7 @@ if (toolbar) {
       }
       cells.push(row);
     }
+    arrowKeys(cells.flat(), COLS);
     wrap.append(grid, label);
     openPop(anchor, wrap);
   };
@@ -2011,17 +2055,10 @@ if (toolbar) {
     ];
     const RECENT_KEY = "cw-shape-recent";
     // Keyboard-operable gallery (E1): every cell across every section is a
-    // role="button" in ONE roving-tabindex list — arrows move focus (Home/End jump
-    // to the ends), Enter/Space activate — so the whole gallery is a single Tab stop.
+    // role="button", and the whole gallery is a single Tab stop.
     const cellEls: HTMLElement[] = [];
-    const focusCell = (i: number): void => {
-      const j = Math.max(0, Math.min(cellEls.length - 1, i));
-      cellEls.forEach((c, k) => (c.tabIndex = k === j ? 0 : -1));
-      cellEls[j]!.focus();
-    };
     const buildCell = (id: string): HTMLElement => {
       const it = items[id]!;
-      const i = cellEls.length;
       const c = el("div", "cell");
       c.style.width = "28px";
       c.style.height = "28px";
@@ -2029,25 +2066,10 @@ if (toolbar) {
       c.title = it.name;
       c.setAttribute("role", "button");
       c.setAttribute("aria-label", it.name);
-      c.tabIndex = i === 0 ? 0 : -1; // roving: only the first cell starts tabbable
       const show = (): void => { label.textContent = it.name; };
-      const activate = (): void => { pushRecent(RECENT_KEY, id, 8); closePop(); it.insert(); };
       c.addEventListener("mouseenter", show);
       c.addEventListener("focus", show);
-      c.addEventListener("click", activate);
-      c.addEventListener("keydown", (ev: KeyboardEvent) => {
-        switch (ev.key) {
-          case "ArrowRight": focusCell(i + 1); break;
-          case "ArrowLeft": focusCell(i - 1); break;
-          case "ArrowDown": focusCell(i + COLS); break;
-          case "ArrowUp": focusCell(i - COLS); break;
-          case "Home": focusCell(0); break;
-          case "End": focusCell(cellEls.length - 1); break;
-          case "Enter": case " ": activate(); break;
-          default: return; // let other keys (Escape, Tab) bubble to the popover
-        }
-        ev.preventDefault();
-      });
+      c.addEventListener("click", () => { pushRecent(RECENT_KEY, id, 8); closePop(); it.insert(); });
       cellEls.push(c);
       return c;
     };
@@ -2065,6 +2087,7 @@ if (toolbar) {
     const recent = readRecent(RECENT_KEY, 8).filter((id) => id in items);
     if (recent.length) section("Recently used", recent);
     for (const c of categories) section(c.title, c.ids);
+    arrowKeys(cellEls, COLS);
     wrap.append(label);
     openPop(anchor, wrap);
     // Move focus into the gallery so the arrows/Enter drive it straight away (the
@@ -3968,6 +3991,8 @@ if (toolbar) {
     filterInput.setAttribute("aria-label", "Filter headings");
     filterWrap.appendChild(filterInput);
     const list = el("div", "cw-outline-list");
+    list.setAttribute("role", "tree");
+    list.setAttribute("aria-label", "Headings");
     headingsPanel.append(filterWrap, list);
     // Rail tabs.
     const NAV_LABELS: Record<string, string> = { headings: "Headings", pages: "Pages", objects: "Objects", styles: "Styles", marks: "Marks" };
@@ -4344,6 +4369,7 @@ if (toolbar) {
         row.style.paddingLeft = `${6 + e.level * 12}px`;
         const chev = el("button", "outline-chevron");
         chev.setAttribute("aria-hidden", "true");
+        chev.tabIndex = -1; // the arrow keys on the label do the same
         if (hasChildren(i) && !q) {
           const isCol = collapsed.has(e.id);
           chev.textContent = isCol ? "▸" : "▾";
@@ -4361,6 +4387,16 @@ if (toolbar) {
         const label = el("span", "outline-label");
         label.textContent = e.text;
         label.title = e.text; // full text on hover — truncation is never unrecoverable (O5)
+        label.setAttribute("role", "treeitem");
+        label.setAttribute("aria-level", String(e.level + 1));
+        if (hasChildren(i) && !q) label.setAttribute("aria-expanded", String(!collapsed.has(e.id)));
+        label.addEventListener("keydown", (ev) => {
+          if (label.getAttribute("aria-expanded") !== (ev.key === "ArrowRight" ? "false" : ev.key === "ArrowLeft" ? "true" : "")) return;
+          ev.preventDefault();
+          ev.stopImmediatePropagation(); // not on to the next heading
+          chev.click();
+          rows.get(e.id)?.querySelector<HTMLElement>(".outline-label")?.focus();
+        });
         const page = el("span", "outline-page");
         row.append(chev, label, page);
         row.addEventListener("mousedown", (ev) => ev.preventDefault());
@@ -4392,6 +4428,7 @@ if (toolbar) {
         pageSpans.set(e.id, page);
         list.appendChild(row);
       });
+      arrowKeys([...list.querySelectorAll<HTMLElement>(".outline-label")], 1);
     };
 
     const build = (): void => {
@@ -4706,6 +4743,11 @@ if (toolbar) {
           if (replyTa.value.trim()) replies.set(t.id, { text: replyTa.value, mentions: replyMentions.getMentions(), why: draft?.why, onSettled: draft?.onSettled });
           else dropReply(t.id);
         });
+        replyTa.addEventListener("keydown", (e) => {
+          if (e.defaultPrevented) return; // for the list of names
+          if (e.key === "Escape") editor.focus();
+          else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) replySend.click();
+        });
         const replySend = mkBtn("cw-btn cw-btn-primary cw-btn-sm", "Reply", () => {
           const v = replyTa.value.trim();
           if (!v) return;
@@ -4729,10 +4771,7 @@ if (toolbar) {
           if (mayComment()) actions.append(mkBtn("cw-btn cw-btn-ghost cw-btn-sm", "Reopen", () => { editor.resolveThread(t.id, false); editor.focus(); }));
         } else if (mayComment()) {
           actions.append(
-            mkBtn("cw-btn cw-btn-ghost cw-btn-sm", "Reply", () => {
-              replyBox.classList.add("open");
-              replyTa.focus();
-            }),
+            mkBtn("cw-btn cw-btn-ghost cw-btn-sm", "Reply", () => replyTo(t.id)),
             mkBtn("cw-btn cw-btn-ghost cw-btn-sm", "Resolve", () => { editor.resolveThread(t.id, true); editor.focus(); }),
           );
         }
@@ -4766,6 +4805,12 @@ if (toolbar) {
     };
     const replyBoxOf = (threadId: string): HTMLTextAreaElement | undefined =>
       [...body.querySelectorAll<HTMLTextAreaElement>("textarea")].find((ta) => ta.dataset["thread"] === threadId);
+    replyTo = (threadId): void => {
+      showReview("comments");
+      const box = replyBoxOf(threadId);
+      box?.parentElement!.classList.add("open");
+      box?.focus();
+    };
     draftReply = (threadId, draft): boolean => {
       if (replies.has(threadId) || !editor.getReview().threads.some((t) => t.id === threadId)) return false;
       replies.set(threadId, draft);
@@ -6539,7 +6584,7 @@ if (!readonly) {
 
   // Empty-paragraph insert menu (priority 16) — Notion-style ＋ on an empty line.
   // Reusable so both the ＋ chip and the "/" keyboard shortcut (S4) open it.
-  const openInsertMenuAt = (clientX: number, clientY: number): void => {
+  const openInsertMenuAt = (clientX: number, clientY: number, slash = false): void => {
     {
         const insert = (cmd: Command): (() => void) => () => dispatchFocus(cmd);
         const entries: MenuEntry[] = [
@@ -6580,7 +6625,8 @@ if (!readonly) {
             ],
           },
         ];
-        showContextMenu(clientX, clientY, features.menu(entries));
+        // Without a choice, the "/" was only that.
+        showContextMenu(clientX, clientY, features.menu(entries), slash ? { focus: true, onClose: (_, chosen) => { if (!chosen) dispatchFocus(insertTextCmd("/")); } } : {});
     }
   };
   manager.register(
@@ -6604,7 +6650,7 @@ if (!readonly) {
     if (!editor.caretInEmptyParagraph()) return;
     e.preventDefault();
     const r = editor.getSelectionAnchorRect();
-    if (r) openInsertMenuAt(r.left, r.top + r.height + 4);
+    if (r) openInsertMenuAt(r.left, r.top + r.height + 4, true);
   });
 
   for (const spec of config.contextToolbars) {

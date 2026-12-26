@@ -206,7 +206,7 @@ export function advanceVisibleStop(
 
 export function createSelectionController(deps: SelectionControllerDeps): SelectionController {
   const { container } = deps;
-  container.tabIndex = 0;
+  container.tabIndex = -1; // Tab goes to the text in it, which says what it is
   container.style.outline = "none";
   container.style.cursor = "text";
 

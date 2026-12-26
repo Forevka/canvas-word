@@ -185,6 +185,10 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - The ribbon cuts nothing off in a window that is too narrow for it: the groups at the right become buttons that open them.
 - **After a dialog or a drop-down closes, typing goes on in the text**, however it was closed: before, the keyboard was often
   lost until the next click. A click on a tab of the ribbon, a ruler or the status bar no longer takes it away either.
+- **More of the editor works without a mouse.** The "/" menu takes the first letters of a name ("/table", Enter), and Escape
+  leaves a plain "/". The arrow keys go past the font list, open it, and choose colours, table sizes and headings in the
+  navigator. The menu key also replies to a comment, and opens the header or footer of the page. Every dialog takes the
+  keyboard when it opens. Ctrl+/ lists how to get around.
 - The ribbon's drop-down menus work with the arrow keys and Escape, and a screen reader hears that they are menus.
 - "Save" isn't offered while the server saves by itself, only when that fails, to download a copy. Hosts with an `onSave`
   keep it.
