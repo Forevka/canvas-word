@@ -92,6 +92,9 @@ export interface WordCanvasViewOptions {
    *  embedder ships its own export/save pipeline (e.g. via `onSave` or the
    *  `exportDocx()` handle method) and doesn't want the built-in button. */
   exportDocx?: boolean;
+  /** File ▸ Print and Ctrl+P. Default true. Set false to leave printing to your own UI (the
+   *  `print()` method keeps working) or Ctrl+P to the browser. */
+  print?: boolean;
   /** Initial presentational zoom (1 = 100%, clamped to [0.25, 5]). Default 1. */
   zoom?: number;
 }
@@ -142,6 +145,9 @@ export interface EditorHandle {
   exportDocx(options?: ExportDocxOptions): Promise<Blob>;
   /** Export the current document to a PDF Blob. */
   exportPdf(): Promise<Blob>;
+  /** Open the browser's print dialog on the PDF. In Firefox and Safari the PDF opens in a new
+   *  tab instead, so call it from a click. */
+  print(): Promise<void>;
   /** Publish the current document and resolve its shareable link (online only). */
   share(): Promise<string>;
   getDocId(): string | null;

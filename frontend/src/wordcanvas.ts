@@ -376,6 +376,13 @@ export class WordCanvas {
     return (await this.ready).exportPdf();
   }
 
+  /** Open the browser's print dialog on the PDF. In Firefox and Safari the PDF opens in a new
+   *  tab instead, so call it from a click. */
+  print(): Promise<void> {
+    // Not after another await when the editor is there: opening a tab must follow the click.
+    return this.handle ? this.handle.print() : this.ready.then((h) => h.print());
+  }
+
   /** Replace the open document with a programmatically-built one (e.g. a
    *  DocumentBuilder result). The input is cloned. Like openDocx, this starts
    *  a NEW document: undo history and any live collab session are dropped

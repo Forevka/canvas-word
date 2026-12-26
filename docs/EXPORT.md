@@ -111,6 +111,12 @@ and notes. The export's `warnings` say so, which `onSave` receives. A PDF shows 
   };
   ```
 
+- **`print()`** (also File ▸ Print and Ctrl+P, in read-only mode too) makes the PDF and opens the browser's
+  print dialog on it, in a hidden frame. Firefox and Safari don't allow that, so there the PDF opens in a new
+  tab: call `print()` straight from a click, or the browser blocks the tab. A Content-Security-Policy needs
+  `frame-src blob:` for the frame; without it the tab is used. `view.print: false` removes the button and the
+  shortcut.
+
 - **`onSave`** constructor option. When set, the toolbar's **Export (PDF / DOCX)**
   buttons hand the produced file to your callback (`SaveEvent`: `blob`, raw
   `bytes`, `format`, export `warnings`) instead of triggering a browser download.

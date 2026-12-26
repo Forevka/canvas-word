@@ -78,6 +78,7 @@ export function showShortcutsCheatsheet(surfaces: SurfaceManager, extraGroups: S
       title: "Application",
       items: [
         { chord: "Ctrl+S", label: "Save" },
+        { chord: "Ctrl+P", label: "Print" },
         { chord: "Ctrl+F", label: "Find & replace" },
         { chord: "Ctrl+K", label: "Command palette" },
         { chord: "Ctrl+/", label: "Keyboard shortcuts" },

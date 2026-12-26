@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Word count, for pages, words, characters, paragraphs and lines, for what to count, and to set a **goal**, which is saved
   in the document (`Document.wordGoal`, `wordGoal()` in the builder) and drawn as a line in the status bar. Chinese and
   Japanese are counted by character, as in Word. Notes, headers and footers are no longer counted unless you ask.
+- **Print**: File ▸ Print and Ctrl+P open the print dialog on the PDF, also in read-only mode, and `print()` does so from your
+  code. `view.print: false` turns the first two off.
 
 ### Changed
 - The collaboration protocol is version 2, for the operation `setWordGoal`. Update the server before the editor.

@@ -59,6 +59,7 @@ import { showFontDialog } from "./ui/fontDialog";
 import { downloadMedia, fetchChanges, loadCollabDocument, loadCollabReview, localiseOps, mediaIdsInOps, portableOps, publishDocument, uploadMedia, type DocumentRole } from "./sync/collab";
 import { attachMentionAutocomplete } from "./review/mentions";
 import { showBusy } from "./app/busyOverlay";
+import { forgetPrinted, printPdf } from "./app/printPdf";
 import { showNotice } from "./app/notice";
 import { emitBuilderCode } from "./codegen/emit";
 // Ribbon/toolbar command set + style helpers + icons — the chrome, not the core.
@@ -998,6 +999,33 @@ const exportBlob = async (format: ExportFormat, tracked?: TrackedExport): Promis
   const { bytes } = await exportReviewed(format, tracked);
   return blobFor(format, bytes);
 };
+
+/** The print dialog, on the PDF. Rejects if the document can't be exported. */
+const print = async (): Promise<void> => {
+  const busy = showBusy("Preparing to print…");
+  try {
+    if (!(await printPdf(() => exportBlob("pdf")))) showNotice("Your browser blocked the tab for printing. Allow pop-ups for this page and try again.", "warning");
+  } finally {
+    busy.done();
+  }
+};
+const showPrint = runtime.view?.print ?? true;
+const printFromUi = (): void => void print().catch((e) => {
+  console.error("[print] failed", e);
+  showNotice("This document couldn't be prepared for printing.", "warning");
+});
+teardown.signal.addEventListener("abort", forgetPrinted);
+if (showPrint) {
+  window.addEventListener(
+    "keydown",
+    (e) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || !keyMatches("p", e) || !surfaces.ownsEvent(e)) return;
+      e.preventDefault();
+      if (!e.repeat) printFromUi();
+    },
+    { signal: teardown.signal },
+  );
+}
 
 // ---- demo toolbar (app chrome, not editor core) ----------------------------
 
@@ -2025,6 +2053,10 @@ if (toolbar) {
     group(fileTab, "Export");
     if (showExportPdf) txtBtn("PDF", "Export to PDF", () => void exportAs("pdf"), "font-size:11px;font-weight:600;");
     if (showExportDocx) txtBtn("DOCX", toolbarExport === "keep" ? "Export to .docx, with suggestions and comments" : "Export to .docx", () => void exportAs("docx"), "font-size:11px;font-weight:600;");
+  }
+  if (showPrint) {
+    group(fileTab, "Print");
+    btn(ICONS.print, "Print (Ctrl+P)", printFromUi);
   }
   group(fileTab, "Undo");
   btn(ICONS.undo, "Undo (Ctrl+Z)", () => editor.undo());
@@ -6053,6 +6085,7 @@ const handle: EditorHandle = {
   openDocx: (file) => openDocxFile(file),
   exportDocx: (options) => exportBlob("docx", options?.tracked),
   exportPdf: () => exportBlob("pdf"),
+  print,
   share: () => goOnlineWithCurrentDoc(),
   getDocId: () => collabId,
   getShareLink: () => shareLink,
