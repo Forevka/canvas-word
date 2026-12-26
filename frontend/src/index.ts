@@ -4902,6 +4902,7 @@ export function createEditor(
       forgetWidths();
       engine.reset();
       relayout();
+      paint.repaint();
       // Re-measure every geometry-dependent overlay against the new layout (mirror
       // afterMutation's overlay pass), so review pins, search highlights, peer
       // carets, and the object frame don't keep stale positions until the next edit.
