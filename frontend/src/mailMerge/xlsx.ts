@@ -1,7 +1,7 @@
 // The cells of the first sheet of an Excel workbook, as Excel shows them.
 
 import { MAX_RECIPIENT_FIELDS } from "@cw/shared";
-import { openArchive } from "../import/docx/zip";
+import { openArchive, type Archive } from "../import/docx/zip";
 import { ImportError } from "../import/docx/types";
 import { attrOf, child, elsOf, parsePart, type XmlEl } from "../review/ooxml/xml";
 
@@ -20,23 +20,21 @@ const BUILT_IN: Record<number, string> = {
 };
 
 export function readXlsx(bytes: Uint8Array, locale?: string): string[][] {
-  let [unpacked, letters] = [0, 0];
+  let letters = 0;
+  let archive: Archive | undefined;
   known.clear();
   const unpack = (name: string): string | undefined => {
     try {
-      return openArchive(bytes, (f) => {
-        if (f.name !== name) return false;
-        unpacked += Math.max(f.size, f.originalSize);
-        return unpacked <= MAX_UNPACKED;
-      }).text(name);
+      return (archive ??= openArchive(bytes, { unpacked: MAX_UNPACKED })).text(name);
     } catch (e) {
-      throw new Error(e instanceof ImportError && e.code === "ENCRYPTED" ? "This workbook has a password, or is of an old kind (.xls). Save it as .xlsx without a password." : "This is not an Excel workbook (.xlsx).");
+      const code = e instanceof ImportError ? e.code : undefined;
+      if (code === "TOO_LARGE") throw tooLarge();
+      throw new Error(code === "ENCRYPTED" ? "This workbook has a password, or is of an old kind (.xls). Save it as .xlsx without a password." : "This is not an Excel workbook (.xlsx).");
     }
   };
   // Some programs put a prefix before every name.
   const part = (name: string): XmlEl | undefined => {
     const text = unpack(name);
-    if (unpacked > MAX_UNPACKED) throw tooLarge();
     return text === undefined ? undefined : elsOf(parsePart(text.replace(/(<\/?)\w+:/g, "$1"), name)).find((n) => !n.tagName.startsWith("?"));
   };
   const book = part("xl/workbook.xml");

@@ -1,6 +1,7 @@
 // Pictures from the clipboard or dropped files, on their way into the media store.
 
 import { base64ToBytes } from "@cw/shared";
+import { isHuge } from "../media/imageSize";
 import { mediaUrl, registerMediaBytes } from "../media/store";
 import type { PastedImage } from "./pasteHtml";
 
@@ -21,6 +22,7 @@ async function decode(blob: Blob): Promise<HTMLImageElement> {
 
 /** The stored picture; rejects for something that the browser can't show. */
 export async function storeImage(blob: Blob): Promise<PastedImage & { mediaId: string; widthPx: number; heightPx: number }> {
+  if (isHuge(new Uint8Array(await blob.arrayBuffer()))) throw new Error("too many pixels");
   const img = await decode(blob);
   const [widthPx, heightPx] = [img.naturalWidth || 300, img.naturalHeight || 150];
   let kept = blob;

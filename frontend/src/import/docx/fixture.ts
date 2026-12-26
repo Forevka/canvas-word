@@ -33,6 +33,16 @@ export const PNG_1PX = Uint8Array.from(
   (c) => c.charCodeAt(0),
 );
 
+/** The start of a PNG, which says how large it is. */
+export function pngHeader(width: number, height: number, colourType = 2): Uint8Array {
+  const png = PNG_1PX.slice(0, 33);
+  const v = new DataView(png.buffer);
+  v.setUint32(16, width);
+  v.setUint32(20, height);
+  png[25] = colourType;
+  return png;
+}
+
 export function headerPartXml(content: string): string {
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${content}</w:hdr>`;

@@ -1213,6 +1213,9 @@
 ./import interface Document.tocs?
 ./import interface Document.watermark?
 ./import interface Document.wordGoal?
+./import interface ImportLimits
+./import interface ImportLimits.heap?
+./import interface ImportLimits.unpacked?
 ./import interface ImportMedia
 ./import interface ImportMedia.bytes
 ./import interface ImportMedia.mime
@@ -1234,6 +1237,7 @@
 ./import interface ReviewLayer.threads
 ./import interface RunImportOpts
 ./import interface RunImportOpts.collectMediaBytes?
+./import interface RunImportOpts.limits?
 ./import interface RunImportOpts.onProgress?
 ./import interface RunImportOpts.tracked?
 ./import function runImport

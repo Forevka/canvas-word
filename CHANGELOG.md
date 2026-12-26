@@ -157,6 +157,10 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
 - A reply being written survives what others do meanwhile, and a comment stays with the text it was begun on. Who can only
   read is no longer offered Reply and Resolve, which did nothing.
 - A .docx with a table cell that says it covers a billion columns ended the tab or the import worker.
+- A small .docx that unpacks to gigabytes, or holds more than the memory can take, is refused with a message, and with 422
+  by a server (413 before). It ended the import. `runImport` takes `limits`, and its error has the code `TOO_LARGE`. A picture
+  of more than 268 million pixels is left out, and can't be inserted. Very many line breaks in a paragraph, or empty sections, no
+  longer stop a file from opening.
 
 ## [0.13.0] — 2026-12-25
 

@@ -5,7 +5,7 @@ import type { SurfaceManager } from "../ui/surfaceManager";
 import { button, input, make, openDialog, select } from "./dom";
 import { pasteCells, readFile, readPasted, readText, tidy, type RecipientList } from "./list";
 
-/** Rows that are there at once; the rest comes with a button. */
+/** Rows that are there at once; the rest comes with a button, below them or above. */
 const PAGE = 100;
 
 const ENCODINGS: [TextEncoding, string][] = [
@@ -84,7 +84,7 @@ export function openRecipientsDialog(d: RecipientsDialogDeps): void {
     const l = list!;
     error.textContent = "";
     let filter = "";
-    let limit = PAGE;
+    let [first, limit] = [0, PAGE];
     const count = make("span");
     count.setAttribute("aria-live", "polite");
     const all = input("checkbox", "A letter for all in the list");
@@ -93,6 +93,15 @@ export function openRecipientsDialog(d: RecipientsDialogDeps): void {
     const more = button("", () => {
       limit += PAGE * 5;
       draw();
+    });
+    const earlier = button("", () => {
+      const from = Math.max(0, first - PAGE * 5);
+      limit += first - from;
+      first = from;
+      // The rows that were there stay where they are.
+      const below = grid.scrollHeight - grid.scrollTop;
+      draw();
+      grid.scrollTop = grid.scrollHeight - below;
     });
     const matching = (): number[] => l.rows.flatMap((row, i) => (!filter || row.some((c) => c.toLowerCase().includes(filter)) ? [i] : []));
     const changed = (): void => {
@@ -129,7 +138,7 @@ export function openRecipientsDialog(d: RecipientsDialogDeps): void {
     const draw = (): void => {
       head.replaceChildren(make("th", "", all), ...l.fields.map((name, c) => make("th", "", cell(`Name of field ${c + 1}`, name, -1, c, (v) => (l.fields[c] = v)))));
       const shown = matching();
-      rows.replaceChildren(...shown.slice(0, limit).map((r) => {
+      rows.replaceChildren(...shown.slice(first, first + limit).map((r) => {
         const tick = input("checkbox", `A letter for recipient ${r + 1}`);
         tick.checked = l.on[r]!;
         const tr = make("tr", l.on[r] ? "" : "off", make("td", "", tick), ...l.fields.map((name, c) => make("td", "", cell(`${name || `Field ${c + 1}`}, recipient ${r + 1}`, l.rows[r]![c] ?? "", r, c, (v) => (l.rows[r]![c] = v)))));
@@ -141,15 +150,19 @@ export function openRecipientsDialog(d: RecipientsDialogDeps): void {
         });
         return tr;
       }));
-      more.hidden = shown.length <= limit;
-      more.textContent = `Show more (${shown.length - limit})`;
+      more.hidden = shown.length <= first + limit;
+      more.textContent = `Show more (${shown.length - first - limit})`;
+      earlier.hidden = first === 0;
+      earlier.textContent = `Show earlier ones (${first})`;
       changed();
     };
     const addRow = (): void => {
       l.rows.push(l.fields.map(() => ""));
       l.on.push(true);
       if (filter) search.value = filter = "";
-      limit = Math.max(limit, l.rows.length);
+      // The end of a long list, not all of it.
+      if (l.rows.length > first + limit + 1) [first, limit] = [l.rows.length - PAGE, PAGE];
+      else limit = Math.max(limit, l.rows.length - first);
       draw();
     };
     all.addEventListener("change", () => {
@@ -161,10 +174,10 @@ export function openRecipientsDialog(d: RecipientsDialogDeps): void {
     search.className = "cw-mm-grow";
     search.addEventListener("input", () => {
       filter = search.value.trim().toLowerCase();
-      limit = PAGE;
+      [first, limit] = [0, PAGE];
       draw();
     });
-    const grid = make("div", "cw-mm-grid", make("table", "", make("thead", "", head), rows), more);
+    const grid = make("div", "cw-mm-grid", earlier, make("table", "", make("thead", "", head), rows), more);
     const encoding = l.file && select("Letters look wrong? Read the file as", ENCODINGS, l.file.encoding);
     encoding?.addEventListener("change", () => void load(() => readText(l.file!.bytes, encoding.value)));
     shell.body.replaceChildren(

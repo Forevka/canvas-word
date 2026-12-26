@@ -5,7 +5,7 @@ import { installMeasureHost } from "@forevka/wordcanvas/export/measure";
 import { runImport } from "@forevka/wordcanvas/import";
 
 const jobs = {
-  import: ({ bytes, tracked }) => runImport(bytes, undefined, { collectMediaBytes: true, tracked }),
+  import: ({ bytes, tracked, limits }) => runImport(bytes, undefined, { collectMediaBytes: true, tracked, limits }),
   export: async ({ doc, format, images, fonts, review }) => {
     await installMeasureHost();
     const { bytes, warnings } = await runExport(doc, format, images, fonts, undefined, review);
@@ -19,7 +19,7 @@ process.on("message", async ({ kind, input }) => {
     answer = { output: await jobs[kind](input) };
   } catch (e) {
     // An ImportError is about the file. Anything else is about us.
-    answer = { error: e instanceof Error ? e.message : String(e), refused: e?.name === "ImportError" };
+    answer = { error: e instanceof Error ? e.message : String(e), ...(e?.name === "ImportError" ? { refused: e.code === "TOO_LARGE" ? 422 : 400 } : {}) };
   }
   process.send(answer);
 });
