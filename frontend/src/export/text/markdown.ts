@@ -64,6 +64,7 @@ function table(t: TableBlock, reading: Reading): string {
       return cellText(slot.cell.blocks, reading);
     }),
   );
+  if (rows.length === 0) return "";
   const line = (cells: string[]): string => `| ${cells.join(" | ")} |`;
   return [line(rows[0]!), line(rows[0]!.map(() => "---")), ...rows.slice(1).map(line)].join("\n");
 }

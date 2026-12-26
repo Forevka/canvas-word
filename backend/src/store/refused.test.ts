@@ -22,7 +22,7 @@ const ann = { id: "ann", firstName: "Ann", lastName: "" };
 const style = { fontFamily: "Arial", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#000" };
 const at = { blockId: "a", offset: 0 };
 const type = (text: string): Op => ({ type: "insertText", at, text });
-/** Moving it past what others wrote fails in our own code. */
+/** It says no place. */
 const broken = { type: "insertText", text: "x" } as unknown as Op;
 
 async function world(store: ChangeStore, opts: AppOptions = {}) {
@@ -97,16 +97,17 @@ const kinds: Array<[string, boolean, () => ChangeStore]> = [
   ["PgChangeStore", dbUp, () => new PgChangeStore(pool)],
 ];
 describe.each(kinds)("%s", (_name, enabled, make) => {
-  it.runIf(enabled)("an edit or a comment that our own code fails on is refused", async () => {
+  it.runIf(enabled)("an edit or a comment that is malformed, or that our own code fails on, is refused", async () => {
     const store = make();
-    const { docId, reports, change, post, send } = await world(store);
+    const { docId, reports, change, comment, post, send } = await world(store);
     await post("changes", change(0, [type("one")]));
-    expect(await post("changes", change(0, [type("two"), broken]))).toEqual(refused);
+    expect(await post("changes", change(0, [type("two"), broken]))).toEqual([400, "malformed change"]);
     expect(await send({ change: change(0, [broken]) })).toMatchObject({ code: 400 });
-    expect(await post("review/ops", { id: "r", dependsOnSeq: 0 })).toEqual(refused);
-    const deep = JSON.stringify(change(0, [{ ...type("x"), style: "deep" } as never])).replace('"deep"', "[".repeat(20_000) + "]".repeat(20_000));
-    expect(await post("changes", deep)).toEqual(refused);
-    expect(reports).toHaveLength(4);
+    expect(await post("review/ops", { id: "r", dependsOnSeq: 0 })).toEqual([400, "malformed comment or suggestion"]);
+    const deep = (what: object): string => JSON.stringify(what).replace('"deep"', "[".repeat(20_000) + "]".repeat(20_000));
+    expect(await post("changes", deep(change(0, [{ ...type("x"), style: "deep" } as never])))).toEqual(refused);
+    expect(await post("review/ops", deep(comment({ more: "deep" })))).toEqual(refused);
+    expect(reports).toHaveLength(2);
     expect([await store.getHead(docId), await store.getReviewOps(docId)]).toEqual([1, []]);
   });
 

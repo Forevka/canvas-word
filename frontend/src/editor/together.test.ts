@@ -1,7 +1,7 @@
 // Three people in one table, or moving pages, with the editor's own commands and undo, in every
 // order in which their edits can meet (as shared/src/transform.orders.test.ts, which has no undo).
 import {
-  acceptSuggestion, applyOps, applyReviewOp, bakeReview, buildTableGrid, byParagraph, cellsInRect, completeOp, emptyReview, gridColumnCount, mapReviewAnchors, mergeRows, rejectAllSuggestions, rejectSuggestion, restoreBookmarks, shownSuggestions, textOfRuns, transformBoth, transformOps, tryApplyEdit, untangled, wireOps,
+  acceptSuggestion, applyOps, applyReviewOp, bakeReview, buildTableGrid, byParagraph, cellsInRect, completeOp, emptyReview, gridColumnCount, mapReviewAnchors, mergeRows, placeBlocks, rejectAllSuggestions, rejectSuggestion, restoreBookmarks, shownSuggestions, textOfRuns, transformBoth, transformOps, tryApplyEdit, untangled, wireOps,
   type Block, type Document, type Op, type Paragraph, type ReviewLayer, type ReviewOp, type Suggestion, type TableBlock, type TableCell,
 } from "@cw/shared";
 import { afterEach, describe, expect, it } from "vitest";
@@ -59,7 +59,7 @@ class Log {
   constructor(public doc: Document) {}
   take(b: Batch): void {
     if (this.changes.some((c) => c.id === b.id)) return;
-    const ops = transformOps(b.ops, this.changes.slice(b.base).flatMap((c) => c.ops), "right");
+    const ops = placeBlocks(this.doc, transformOps(b.ops, this.changes.slice(b.base).flatMap((c) => c.ops), "right"));
     this.changes.push({ ...b, ops });
     this.doc = applyOps(this.doc, ops);
   }
@@ -144,15 +144,16 @@ class Person {
     const change = this.log.changes[this.version];
     if (!change) return;
     this.version++;
+    this.confirmed = applyOps(this.confirmed, change.ops);
     if (this.inflight?.id === change.id) this.inflight = null;
     else {
       const [inflight, past] = transformBoth(this.inflight?.ops ?? [], change.ops, "right");
-      if (this.inflight) this.inflight.ops = inflight;
       const [buffer, via] = transformBoth(this.buffer, past, "right");
-      this.buffer = buffer;
+      const placed = placeBlocks(this.confirmed, [...inflight, ...buffer]);
+      if (this.inflight) this.inflight.ops = placed.slice(0, inflight.length);
+      this.buffer = placed.slice(inflight.length);
       this.undo.rebase(via);
     }
-    this.confirmed = applyOps(this.confirmed, change.ops);
     this.doc = applyOps(this.confirmed, [...(this.inflight?.ops ?? []), ...this.buffer]);
   }
   sync(): void {

@@ -68,6 +68,20 @@ describe("two servers on one database", () => {
   });
 });
 
+describe("a new block", () => {
+  it("is stored with the index that its neighbours have by now, which is all that older editors go by", async () => {
+    const { store, docId, change } = await setup();
+    const { app } = await createApp(store, { authorize: null });
+    closing.push(() => app.close());
+    await change([{ type: "splitParagraph", at: { blockId: "a", offset: 4 }, newBlockId: "a2" }]);
+    const op: Op = { type: "insertBlock", index: 2, block: para("new", "New"), after: "b", before: null };
+    const res = await app.inject({ method: "POST", url: `/docs/${docId}/changes`, payload: { id: "late", docId, baseVersion: 0, siteId: "t", origin: "command", ts: 1, ops: [op] } });
+    expect(res.statusCode).toBe(200);
+    expect((await store.getChanges(docId, 1))[0]!.ops).toEqual([{ ...op, index: 3 }]);
+    expect((await loadWithReview(store, docId))!.doc.blocks.map((b) => b.id)).toEqual(["a", "a2", "b", "new"]);
+  });
+});
+
 describe("checkpoints", () => {
   it("come sooner when changes are large", async () => {
     const { store, docId, change, checkpointed } = await setup();

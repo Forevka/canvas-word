@@ -344,8 +344,10 @@ async function expectSame(s: Session): Promise<Document> {
   for (const e of s.editors) {
     expect(e.refused).toEqual([]);
     expect(content(e.doc)).toEqual(content(server.doc));
-    // Nobody sends a number: each works out the same ones, without a gap.
-    const numbers = paragraphs(resolveReferences(e.doc).doc.blocks)
+    // Nobody sends a number: each works out the same ones, without a gap. An emptied paragraph
+    // can keep the mark of one that was there.
+    const emptied = new Set(paragraphs(e.doc.blocks).filter((p) => textOfRuns(p.runs) === "").map((p) => p.id));
+    const numbers = paragraphs(resolveReferences(e.doc).doc.blocks).filter((p) => !emptied.has(p.id))
       .flatMap((p) => p.runs).filter((r) => r.style.fieldId !== undefined).map((r) => r.text);
     expect(numbers).toEqual(numbers.map((_, i) => String(i + 1)));
   }
@@ -526,6 +528,13 @@ describe("being offline", () => {
     s.docId = (await s.store.createDocument(serializeDocument(doc))).docId;
     await s.start();
     const [anna, ben] = [await s.join(), await s.join()];
+    // An editor from before 0.14 doesn't say what a new block is next to.
+    const send = anna.sync.localEdit.bind(anna.sync);
+    anna.sync.localEdit = (ops) => send(ops.map((op) => {
+      if (op.type !== "insertBlock") return op;
+      const { after: _, before: __, ...older } = op;
+      return older;
+    }));
     await s.settle();
     const stored = (n: number): Promise<void> => expect.poll(() => s.store.getHead(s.docId)).toBe(n);
     // What Anna sends arrives, but she gets no answer.

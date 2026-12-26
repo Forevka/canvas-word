@@ -244,6 +244,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Replace got stuck on the first match while suggesting**, so "Buyer" became "ClientClient". Find and Replace now pass over text
   that is suggested as deleted, and Replace goes on behind what it has put in.
 - Ctrl+Delete and Ctrl+Backspace delete a word. They did nothing.
+- Chinese, Arabic and Hebrew text could keep the line breaks of the font that the browser shows until its own has come, so its
+  lines and pages differed from the PDF and from what others saw. It is measured anew when its font is there.
 - Rejecting several suggestions that delete and divide the same paragraphs puts the text back where it was.
 - **Deleted paragraphs came back in the wrong order** when a suggestion that deletes several was rejected, and so did the PDF, print
   and Word show them before anybody had decided. This also puts right what is stored already.
@@ -268,7 +270,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Suggestions in a paragraph, table row or column that is deleted come back with it.** After undoing or rejecting the deletion,
   text that was only suggested in there was normal text, and rejecting everything left it in the document. The same is true in Word.
   When a suggestion covers such text and other text, too, a decision about it is for the text on the page; the rest stays suggested.
-- Footnotes and endnotes have the right numbers after a suggestion with one is accepted or rejected.
+- **Footnotes and endnotes have the right numbers again whenever one goes, comes or moves**: with Backspace, cut, paste, a moved page,
+  undo, or a suggestion that is accepted or rejected. Only the menus did that. They are right as well when two people add or delete
+  notes at the same moment.
 - After accepting or rejecting a suggestion the caret is in the text, also when its paragraph is gone.
 - **Two people who update the contents or a list of figures at the same moment** no longer get every entry twice. An
   update also leaves the entries alone that are right already, and does nothing if all are. Two people who move the same
@@ -298,6 +302,15 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   into the row took them away, and so did shading, borders, merging, a picture in a cell, and adding or deleting a column.
 - **Fields in headers and footers are kept.** Opening and saving a Word file turned all but page numbers into plain text: chapter
   names, dates, file names, references, merge fields. A file saved with 0.13.0 or before has lost them; insert them again there.
+- A stored document with something malformed in it, such as an empty place in the list of blocks, a bookmark that points
+  nowhere or text where a number belongs, opens, and can be edited and exported. Before, one such value could keep
+  everybody from opening it. The server refuses operations that lack what they need, or that would do this to a document,
+  and puts a new document or file right before it stores it.
+- Two people who change different things about the same section, such as its margins and its orientation, both keep their
+  change. Undo leaves alone what somebody else changed there since.
+- A new paragraph, picture, table or caption goes where it was put, also when somebody else divides, joins or deletes
+  paragraphs further up at the same moment. So does something deleted that undo puts back.
+- The page border can be taken off a section when the last section of the document has one.
 - A table row that is taller than a page continues on the next page, line by line in all its cells. Before, the rest of
   it was on no page. A row that is kept together begins on a new page first.
 - The text of a tall merged cell went on below the page if the last row of the table had been deleted.
@@ -354,6 +367,11 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - In a Word file, a section with no header of its own before the first header no longer gets an empty line for one.
 - A first page (or even pages) for which a Word file asks for a different header, and has none, is shown without one.
 - The ribbon cuts nothing off in a window that is too narrow for it: the groups at the right become buttons that open them.
+- Before the first click, the ribbon shows the font, size and style that the document begins with, and `currentFormat()` gives them.
+  It said Calibri and no size. A font that the editor doesn't have is shown by its name, no longer as the one before.
+- In a low window, the preview of a citation lay over the list of sources. It is now right below the source that was chosen.
+- The samples in the style gallery were drawn twice, one over the other, and a screen reader read them out.
+- Dialogs no longer say "Enter a name." or "Could not parse" before anybody has typed.
 - **After a dialog or a drop-down closes, typing goes on in the text**, however it was closed: before, the keyboard was often
   lost until the next click. A click on a tab of the ribbon, a ruler or the status bar no longer takes it away either.
 - **Keys pressed while writing a comment no longer reach the document.** Ctrl+Enter, which sends it, also put a page break in

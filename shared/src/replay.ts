@@ -13,6 +13,7 @@ import type { DocPosition } from "./model/position";
 import { locateParagraph } from "./model/text";
 import { isHiddenBookmark } from "./captions";
 import { deserializeDocument, type SerializedDocument } from "./persist/serialize";
+import { soundDocument } from "./sound";
 
 /** Where a bookmark that a cross-reference uses goes. Unlike other places it doesn't move
  *  to a neighbour when its paragraph is removed: it stays, pointing at nothing, so that the
@@ -74,7 +75,12 @@ export function tryApplyEdit(doc: Document, op: Op): ApplyResult | null {
   try {
     return applyEdit(doc, op);
   } catch {
-    return null;
+    // Something malformed in the document can be in the way of every edit. People see it put
+    // right, so what they do there must not be lost. Versions before protocol 2 dropped such
+    // an edit, and a log doesn't say who wrote it; but their editors didn't send what they
+    // couldn't apply themselves, and the server no longer takes what does this to a document.
+    const sound = soundDocument(doc);
+    return sound === doc ? null : tryApplyEdit(sound, op);
   }
 }
 

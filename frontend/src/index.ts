@@ -11,7 +11,7 @@ import type { DocPosition, DocSelection, UserInfo } from "@cw/shared";
 import { isCollapsed, colorForId, userDisplayName, freshId, DEFAULT_CHAR_STYLE } from "@cw/shared";
 import type { ResolvedBehavior, ResolvedTheme } from "./config";
 import { INDENT_STEP_PX, ZOOM_STEP } from "./uiConstants";
-import { adoptDocument, applyEdit, canCite, completeOp, definitionOps, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op } from "@cw/shared";
+import { soundDocument, soundReview, adoptDocument, applyEdit, canCite, completeOp, definitionOps, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op, mapPositionThrough, renumberedNotes, withNotes } from "@cw/shared";
 import { bandParagraphIds, partMarks, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, headingLevels, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
 import { displayDocument, isBibliography, isDerivedField, isHiddenBookmark, isHostField, itemsOf, sourcesOf, type BibliographyData } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
@@ -195,6 +195,7 @@ import {
   type ReviewOp,
   type ReviewOpEnvelope,
 } from "@cw/shared";
+import { forgetWidths } from "./layout/prepareCache";
 import { intercept, unsuggested } from "./review/intercept";
 import { struckIn } from "./review/struck";
 import { decorate } from "./review/decorate";
@@ -209,6 +210,8 @@ export type { EditMode };
 
 export type { ReviewOpEnvelope };
 
+/** The formatting at the caret. Before there is one, that of the document's beginning, where
+ *  the first caret goes. */
 export interface CurrentFormat {
   styleId: string | null;
   fontFamily: string | null;
@@ -813,9 +816,9 @@ export function createEditor(
   const recorder = new ChangeRecorder(options.docId ?? "local", options.onChangeRecorded);
   // Review overlay (track changes + comments) — a SIBLING of `doc`, never folded
   // into it. Anchors ride mapPosition exactly like bookmarks (rebaseReviewLayer).
-  let review: ReviewLayer = options.review ? untangled(byParagraph(initialDoc, options.review)) : emptyReview(options.docId ?? "local", recorder.head());
+  let review: ReviewLayer = options.review ? untangled(byParagraph(soundDocument(initialDoc), soundReview(options.review))) : emptyReview(options.docId ?? "local", recorder.head());
 
-  let doc = partMarks(initialDoc);
+  let doc = partMarks(soundDocument(initialDoc));
   const deletedView = createDeletedView();
   let tree: LayoutTree = engine.layout(doc, undefined, { arrange: deletedView.of(doc, review) });
   let selection: DocSelection | null = null;
@@ -2177,23 +2180,37 @@ export function createEditor(
     return true;
   };
 
+  const movedBy = (ops: Op[], sel: DocSelection | null): DocSelection | null =>
+    sel && { ...sel, anchor: mapPositionThrough(sel.anchor, ops), focus: mapPositionThrough(sel.focus, ops) };
+
+  /** Whether this editor has put in or taken out a note. */
+  let changedNotes = false;
+
   /** Apply local ops. Returns them as recorded (completed so they can be shared) and
    *  the ops that reverse them. `lenient` skips one whose target is gone, which can
    *  only happen when undoing around a collaborator's edit. `cut` gives the suggestions that
-   *  they took text from, but for those that the action restores by itself. */
-  const runOps = (ops: Op[], lenient = false): { applied: Op[]; inverses: Op[]; cut: (but: ReviewOp[]) => ReviewOp[] } => {
-    const reviewBefore = review;
+   *  they took text from, but for those that the action restores by itself. The last of `applied`,
+   *  `numbered`, give the notes their numbers. */
+  const runOps = (ops: Op[], lenient = false, preview = false): { applied: Op[]; inverses: Op[]; cut: (but: ReviewOp[]) => ReviewOp[]; numbered: Op[] } => {
+    const [before, reviewBefore] = [doc, review];
     const applied: Op[] = [];
     const inverses: Op[] = [];
-    for (const raw of ops) {
+    const run = (raw: Op): void => {
       const op = unsuggested(completeOp(doc, raw), review, reviewAuthor().id);
       const res = lenient ? tryApplyEdit(doc, op) : applyEdit(doc, op);
-      if (!res) continue;
+      if (!res) return;
       inverses.unshift(res.inverse, ...restoreBookmarks(doc, res));
       doc = res.doc; // bookmarks included
       rebasePeers(res.mapPosition); // keep peer carets aligned with the edited text
       rebaseReviewLayer(res.mapPosition); // suggestion/comment anchors travel too
       applied.push(op);
+    };
+    ops.forEach(run);
+    let numbered: Op[] = [];
+    if (!preview && (before.footnotes ?? before.endnotes ?? doc.footnotes ?? doc.endnotes) && withNotes([...applied, ...inverses])) {
+      changedNotes = true;
+      numbered = renumberedNotes(before, doc);
+      numbered.forEach(run);
     }
     const reviewAfter = review;
     const cut = (but: ReviewOp[]): ReviewOp[] => {
@@ -2201,7 +2218,7 @@ export function createEditor(
       const suggestions = reviewBefore.suggestions.filter((s) => !known.has(s.id));
       return cutBy({ ...reviewBefore, suggestions }, reviewAfter, applied, inverses).map((s) => ({ type: "addSuggestion", s }));
     };
-    return { applied, inverses, cut };
+    return { applied, inverses, cut, numbered };
   };
 
   /** The document without the preview currently shown, or null when none is. */
@@ -2274,7 +2291,8 @@ export function createEditor(
     const before = doc;
     const suggestionsBefore = review.suggestions;
     if (trn.origin === "transient") previewReview ??= review;
-    const { applied, inverses, cut } = runOps(trn.ops);
+    const { applied, inverses, cut, numbered } = runOps(trn.ops, false, trn.origin === "transient");
+    const selectionAfter = movedBy(numbered, trn.selectionAfter);
     // A preview always reverts itself with another transient edit before the real one
     // is committed; back at the start means it is over.
     let previewAfter: Document | null = null;
@@ -2289,7 +2307,7 @@ export function createEditor(
       // ops, whose anchors already count on it.
       // A source whose citations were all deleted isn't with everybody.
       const sources = before.sources && applied.some(canCite) ? definitionOps(before, applied) : [];
-      recorder.record([...sources, ...applied], trn.origin as ChangeOrigin, trn.selectionAfter, Date.now());
+      recorder.record([...sources, ...applied], trn.origin as ChangeOrigin, selectionAfter, Date.now());
     }
     // Review ops apply AFTER core ops, so their anchors are in post-core coords.
     const reviewInverses: ReviewOp[] = trn.origin === "transient" ? [] : cut(reviewOps);
@@ -2307,13 +2325,13 @@ export function createEditor(
         reviewOps,
         reviewInverses,
         selectionBefore,
-        selectionAfter: trn.selectionAfter,
+        selectionAfter,
         origin: trn.origin,
         time: Date.now(),
       });
     }
     if (reviewOps.length > 0) notifyReviewChanged();
-    afterMutation(trn.selectionAfter, trn.origin === "transient");
+    afterMutation(selectionAfter, trn.origin === "transient");
     // Last, with the caret in place: collaborators' edits held back by the preview
     // arrive in this call, and move the caret along.
     if (!previewAfter) {
@@ -2458,7 +2476,16 @@ export function createEditor(
       if (sel) sel = { ...sel, anchor: res.mapPosition(sel.anchor), focus: res.mapPosition(sel.focus) };
     }
     undoMgr.rebase(via);
-    doc = adoptDocument(before, next);
+    doc = adoptDocument(before, soundDocument(next));
+    // Of two who changed notes at once, each has numbered them without the other's.
+    if (changedNotes && mode !== "view" && via.some((op) => op.type !== "insertText" || withNotes([op]))) {
+      const { applied } = runOps(renumberedNotes(undefined, doc));
+      sel = movedBy(applied, sel);
+      if (applied.length > 0) {
+        undoMgr.rebase(applied);
+        recorder.record(applied, "command", sel, Date.now());
+      }
+    }
     if (via.length > 0) notifyReviewChanged();
     if (doc !== before || via.length > 0) afterMutation(fitSelection(sel));
   };
@@ -2616,7 +2643,7 @@ export function createEditor(
   };
 
   const seedReview = (layer: ReviewLayer): void => {
-    review = untangled(byParagraph(doc, layer));
+    review = untangled(byParagraph(doc, soundReview(layer)));
     notifyReviewChanged();
     refreshReviewDecorations();
   };
@@ -4914,8 +4941,9 @@ export function createEditor(
     stepFontSize,
     currentFormat(): CurrentFormat {
       const focus = selection?.focus;
-      const block = focus ? blockById(doc, focus.blockId) : undefined;
-      const char = block && focus ? typingStyleAt(block.runs, focus.offset) : undefined;
+      const at = focus ?? (selectedObject || activeStory ? undefined : documentEdges(tree)?.start);
+      const block = at ? blockById(doc, at.blockId) : undefined;
+      const char = block && at ? typingStyleAt(block.runs, at.offset) : undefined;
       const effective = { ...(char ?? {}), ...(pendingStyle ?? {}) };
       const list = block?.style.list;
       let listKind: CurrentFormat["listKind"] = null;
@@ -4983,8 +5011,10 @@ export function createEditor(
      *  fallback), so widths re-measure against the now-available face instead of the
      *  browser's interim system substitute. */
     refreshFonts(): void {
+      forgetWidths();
       engine.reset();
       relayout();
+      paint.repaint();
       // Re-measure every geometry-dependent overlay against the new layout (mirror
       // afterMutation's overlay pass), so review pins, search highlights, peer
       // carets, and the object frame don't keep stale positions until the next edit.

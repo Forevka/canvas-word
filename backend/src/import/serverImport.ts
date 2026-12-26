@@ -7,7 +7,7 @@
 // the bytes into the media table (same sha256 the client uses) and swap each
 // block's src for its mediaId — the portable handle serializeDocument keeps.
 
-import { forEachImage, forEachReviewImage, mediaIdForBytes, serializeDocument, type ImageSource, type ReviewLayer, type UserInfo } from "@cw/shared";
+import { forEachImage, forEachReviewImage, mediaIdForBytes, serializeDocument, soundDocument, type ImageSource, type ReviewLayer, type UserInfo } from "@cw/shared";
 import { cleanTitle } from "../http/headers";
 import { files } from "../isolate/pool";
 import type { ChangeStore } from "../store/ChangeStore";
@@ -50,7 +50,7 @@ export async function parseAndStore(
   if (result.review) forEachReviewImage(result.review as ReviewLayer, file);
 
   if (user) await store.upsertUser(user);
-  const snapshot = serializeDocument(result.doc);
+  const snapshot = serializeDocument(soundDocument(result.doc));
   const title = filename ? cleanTitle(stripExt(filename)) : undefined;
   const review = result.review as ReviewLayer | undefined; // the package's own types leave some of it open
   const created = await store.createDocument(snapshot, {

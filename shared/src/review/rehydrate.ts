@@ -15,6 +15,7 @@ import { applyReviewOps, type ReviewOp, type ReviewOpEnvelope } from "./ops";
 import { gcReviewLayer, mapReviewAnchor, mapReviewAnchorsAll, mapSuggestion, untangled } from "./rebase";
 import { byParagraph } from "./resolve";
 import { tryApplyEdit } from "../replay";
+import { soundDocument, soundReview, soundReviewOp } from "../sound";
 
 /** Map the anchors embedded in a single review op through the mappers of core ops, in their
  *  order. Ops with no positional payload (removeSuggestion, addComment, setThreadStatus, …)
@@ -82,9 +83,12 @@ export function replayWithReview(
   const forward = (D: number): Mapper[] => mappers.slice(starts[Math.max(0, D - baseVersion)] ?? mappers.length);
 
   const layer = checkpoint
-    ? { ...mapReviewAnchorsAll(untangled(byParagraph(then, checkpoint.layer)), forward(checkpoint.version)), docId, baseVersion: head }
+    ? { ...mapReviewAnchorsAll(untangled(byParagraph(soundDocument(then), soundReview(checkpoint.layer))), forward(checkpoint.version)), docId, baseVersion: head }
     : emptyReview(docId, head);
-  const ops = reviewOps.map((env) => mapThrough(env.op, forward(env.dependsOnSeq)));
+  const ops = reviewOps.flatMap((env) => {
+    const op = soundReviewOp(env.op);
+    return op ? [mapThrough(op, forward(env.dependsOnSeq))] : [];
+  });
   // Drop suggestions whose text was removed by later edits (collapsed anchors).
   return { doc, review: gcReviewLayer(applyReviewOps(layer, ops)) };
 }

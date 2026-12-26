@@ -266,17 +266,10 @@ const CSS = `
 }
 .style-card:hover { border-color: #2b579a; }
 .style-card.active { border-color: #2b579a; box-shadow: inset 0 0 0 1px #2b579a; background: #eef3fb; }
-/* position: relative + a fixed box so the canvas sample (rendered async by the
-   child document) can overlay a plain-text fallback — no flash of blank rows
-   before the canvas paints (critique V5). */
 .style-card .preview {
-  position: relative; width: 70px; height: 24px; overflow: hidden;
+  width: 70px; height: 24px; overflow: hidden;
   display: flex; align-items: center; justify-content: center;
-  font-size: 13px; line-height: 1; color: #323130;
 }
-/* the child-document canvas host sets an inline position:relative, so override
-   it (!important beats the inline style) to overlay the text fallback. */
-.style-card .preview > div { position: absolute !important; inset: 0; }
 .style-card .name { font-size: 10px; color: #605e5c; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 72px; }
 
 /* work area: optional outline drawer + ruler + the scrolling page canvas.
@@ -876,7 +869,6 @@ const CSS = `
 :root[data-theme="dark"] .rib-gallery { background: #2a2c30; border-color: #4a4a4a; }
 :root[data-theme="dark"] .style-card { background: #26282c; border-color: #3a3a3a; }
 :root[data-theme="dark"] .style-card .name { color: #9aa0a6; }
-:root[data-theme="dark"] .style-card .preview { color: #e6e6e6; }
 /* Status bar */
 :root[data-theme="dark"] .cw-statusbar { background: #17181b; color: #d0d0d0; }
 /* Outline pane */
