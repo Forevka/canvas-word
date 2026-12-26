@@ -3857,6 +3857,12 @@ if (toolbar) {
     const panels = el("div", "cw-nav-panels");
     content.append(head, panels);
     outlineEl.append(rail, content);
+    /** What is typed next goes there, wherever the focus was. */
+    const goToBlock = (id: string): void => {
+      editor.revealBlock(id);
+      editor.focus();
+    };
+
     const mkPanel = (id: string): HTMLElement => {
       const p = el("div", "cw-nav-panel");
       p.dataset["nav"] = id;
@@ -3925,7 +3931,7 @@ if (toolbar) {
         lbl.textContent = `${l} ${counts[l]}`;
         row.appendChild(lbl);
         row.addEventListener("mousedown", (e) => e.preventDefault());
-        row.addEventListener("click", () => editor.revealBlock(b.id));
+        row.addEventListener("click", () => goToBlock(b.id));
         objectsPanel.appendChild(row);
         n++;
       }
@@ -3964,7 +3970,7 @@ if (toolbar) {
         row.appendChild(lbl);
         const target = firstBlockOnPage.get(p);
         row.addEventListener("mousedown", (e) => e.preventDefault());
-        if (target) row.addEventListener("click", () => editor.revealBlock(target));
+        if (target) row.addEventListener("click", () => goToBlock(target));
         pagesPanel.appendChild(row);
       }
     };
@@ -4273,7 +4279,7 @@ if (toolbar) {
         const page = el("span", "outline-page");
         row.append(chev, label, page);
         row.addEventListener("mousedown", (ev) => ev.preventDefault());
-        row.addEventListener("click", () => editor.revealBlock(e.id));
+        row.addEventListener("click", () => goToBlock(e.id));
         // Drag-to-reorder this heading's section.
         row.draggable = true;
         row.addEventListener("dragstart", (ev) => {
@@ -4390,7 +4396,10 @@ if (toolbar) {
         go.textContent = name;
         go.title = `Go to "${name}"`;
         go.addEventListener("mousedown", (e) => e.preventDefault());
-        go.addEventListener("click", () => editor.revealBookmark(name));
+        go.addEventListener("click", () => {
+          editor.revealBookmark(name);
+          editor.focus();
+        });
         const iconBtn = (glyph: string, tip: string, onClick: () => void): HTMLButtonElement => {
           const b = el("button");
           b.textContent = glyph;

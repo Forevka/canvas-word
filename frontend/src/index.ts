@@ -4895,9 +4895,8 @@ export function createEditor(
     },
     revealBlock: (blockId: string): void => {
       if (!blockById(doc, blockId)) return;
-      setSelection({ anchor: { blockId, offset: 0 }, focus: { blockId, offset: 0 } });
-      const rect = caretRect(tree, { blockId, offset: 0 });
-      if (rect) paint.ensureVisible(rect, "center");
+      const start = { blockId, offset: 0 };
+      if (!goTo(start, start, "center")) setSelection({ anchor: start, focus: start });
     },
     getBlockPage: (blockId: string): number | null => {
       const rect = caretRect(tree, { blockId, offset: 0 });
@@ -4906,10 +4905,8 @@ export function createEditor(
     revealBookmark: (name: string): void => {
       const range = doc.bookmarks?.[name];
       if (!range || !blockById(doc, range.start.blockId)) return;
-      const rect = caretRect(tree, range.start, scope());
-      if (!rect) return; // anchored in hidden/unplaced content — nothing to show
-      setSelection({ anchor: range.start, focus: range.whole ? { ...range.start, offset: textOfRuns(blockById(doc, range.start.blockId)!.runs).length } : range.end });
-      paint.ensureVisible(rect, "center");
+      // Nothing to show if it is in hidden content.
+      goTo(range.start, range.whole ? { ...range.start, offset: textOfRuns(blockById(doc, range.start.blockId)!.runs).length } : range.end, "center");
     },
     drawReview: (draw: (tree: LayoutTree) => ReviewDecorations): void => {
       reviewDrawing = draw;
