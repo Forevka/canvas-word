@@ -206,9 +206,10 @@ export function runImport(
   const marked = new Set<string>();
   for (const b of doc.blocks) if (b.kind === "paragraph" && b.style.tocEntry) marked.add(b.id);
   if (toc && !toc.blockIds.some((id) => marked.has(id))) doc.tocAnchorBlockId = toc.blockIds[0]!;
+  const byId = new Map(others.length > 0 ? doc.blocks.map((b) => [b.id, b]) : []);
   for (const { blockIds } of others) {
     // One that had nothing to list says so in a paragraph that is in no way an entry.
-    const first = doc.blocks.find((b) => b.id === blockIds[0]);
+    const first = byId.get(blockIds[0]!);
     if (first?.kind !== "paragraph" || blockIds.some((id) => marked.has(id))) continue;
     first.style.tocEntry = { targetId: "", level: 1, tocId: tocIds.get(first.id)! };
   }

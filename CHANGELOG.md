@@ -123,6 +123,7 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
 - Word no longer drops the bookmarks of a table of contents, whose page numbers became "Error! Bookmark not defined."
   when it updated them, as on export to PDF. Contents that come after their headings have bookmarks at all.
 - A list set in a paragraph style is written to `.docx`.
+- A .docx with a table cell that says it covers a billion columns ended the tab or the import worker.
 
 ## [0.13.0] — 2026-12-25
 

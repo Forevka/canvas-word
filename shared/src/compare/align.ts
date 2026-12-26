@@ -20,6 +20,8 @@ export interface Alignable {
 const ALIKE = 0.5;
 /** Pairs to weigh; beyond that only what is the same counts. */
 const WEIGH_LIMIT = 200_000;
+/** And words to look up for that. */
+const WORDS_LIMIT = 40_000_000;
 
 export function bagOf(text: string): { words: Map<string, number>; size: number } {
   const words = new Map<string, number>();
@@ -54,6 +56,13 @@ export function align(a: readonly Alignable[], b: readonly Alignable[]): Pair[] 
   const [ka, kb] = numbered(a.map((x) => x.key), b.map((x) => x.key)) as [Int32Array, Int32Array];
   const out: Pair[] = [];
   const same = (i: number, j: number): boolean => ka[i] === kb[j];
+  const words = (list: readonly Alignable[], from: number, to: number): number => {
+    let n = 0;
+    for (let i = from; i < to; i++) n += list[i]!.words.size;
+    return n;
+  };
+  const canWeigh = (a0: number, a1: number, b0: number, b1: number): boolean =>
+    (a1 - a0) * (b1 - b0) <= WEIGH_LIMIT && Math.min((b1 - b0) * words(a, a0, a1), (a1 - a0) * words(b, b0, b1)) <= WORDS_LIMIT;
   const within = (a0: number, a1: number, b0: number, b1: number, divide: boolean): void => {
     while (a0 < a1 && b0 < b1 && same(a0, b0)) out.push([a0++, b0++]);
     let tail = 0;
@@ -69,11 +78,11 @@ export function align(a: readonly Alignable[], b: readonly Alignable[]): Pair[] 
           [i, j] = [ai + 1, bi + 1];
         }
         within(i, aEnd, j, bEnd, true);
-      } else if ((aEnd - a0) * (bEnd - b0) <= WEIGH_LIMIT) weigh(a, a0, aEnd, b, b0, bEnd, same, out);
+      } else if (canWeigh(a0, aEnd, b0, bEnd)) weigh(a, a0, aEnd, b, b0, bEnd, same, out);
       else {
         let [i, j] = [a0, b0];
         const step = (ai: number, bi: number): void => {
-          if ((ai - i) * (bi - j) <= WEIGH_LIMIT) weigh(a, i, ai, b, j, bi, same, out);
+          if (canWeigh(i, ai, j, bi)) weigh(a, i, ai, b, j, bi, same, out);
           [i, j] = [ai + 1, bi + 1];
         };
         for (const [ai, bi] of common(ka.subarray(a0, aEnd), kb.subarray(b0, bEnd))) {

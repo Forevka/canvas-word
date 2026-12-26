@@ -10,6 +10,9 @@ export interface Recipients {
   rows: string[][];
 }
 
+/** As many columns as Word takes. The rest is left out. */
+export const MAX_RECIPIENT_FIELDS = 255;
+
 export type TextEncoding = "utf-8" | "utf-16le" | "utf-16be" | "windows-1251" | "windows-1252";
 
 /** What a text file is most likely written in. Files without a mark of their own that aren't
@@ -104,14 +107,16 @@ const clean = (cell: string): string => cell.replace(/\r\n?/g, "\n").replace(/[\
 
 /** Recipients from cells whose first row that isn't empty names the columns. */
 export function toRecipients(cells: readonly (readonly string[])[]): Recipients {
-  const all = cells.map((row) => row.map(clean)).filter((row) => row.some((cell) => cell !== ""));
+  const all = cells.map((row) => row.slice(0, MAX_RECIPIENT_FIELDS).map(clean)).filter((row) => row.some((cell) => cell !== ""));
   const [head = [], ...rows] = all;
-  const width = Math.max(0, ...all.map((row) => row.length));
+  const width = all.reduce((most, row) => Math.max(most, row.length), 0);
   const used = Array.from({ length: width }, (_, i) => i).filter((i) => head[i] || rows.some((row) => row[i]));
   const taken = new Set<string>();
   const unique = (name: string): string => {
+    // Word looks at the first 40 characters only, so the number has to be among them.
+    const start = name.slice(0, 30).replace(/[\s\uD800-\uDBFF]$/, "");
     for (let n = 1; ; n++) {
-      const tried = n === 1 ? name : `${name} ${n}`;
+      const tried = n === 1 ? name : `${start} ${n}`;
       const key = mergeKey(tried);
       if (taken.has(key)) continue;
       taken.add(key);

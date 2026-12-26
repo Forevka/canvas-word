@@ -69,6 +69,14 @@ const asLines = (t: PastedTable): PastedText[] =>
     ]),
   }));
 
+/** Whether a table is nearly all gaps, which would be filled with empty cells: one row of
+ *  thousands of cells above thousands of rows with one makes millions. */
+function isSparse(t: PastedTable): boolean {
+  const cells = t.rows.reduce((n, r) => n + r.length, 0);
+  const cols = t.rows.reduce((most, r) => Math.max(most, r.reduce((n, c) => n + (c.colSpan ?? 1), 0)), 0);
+  return cols * t.rows.length > 10_000 + 10 * cells;
+}
+
 function listDefinition(levels: PastedLevel[], doc: Document): ListDefinition {
   const bullets = defaultListDefinition("bullet");
   if (levels.every((l) => l === undefined || (l.format === "bullet" && !l.bulletChar))) {
@@ -151,7 +159,7 @@ export interface PasteOptions {
 
 export function insertPasted(source: Pasted, options: PasteOptions = {}): Command {
   return (state) => {
-    const { pasted, ops: fieldOps } = withOwnFields(source);
+    const { pasted, ops: fieldOps } = withOwnFields({ ...source, blocks: source.blocks.flatMap((b) => (b.kind === "table" && isSparse(b) ? asLines(b) : [b])) });
     const only = pasted.blocks.length === 1 ? pasted.blocks[0]! : null;
     if (only?.kind === "table") {
       const filled = fillCells(state, only, fieldOps);
@@ -276,10 +284,11 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
 
     // Only the text itself, a header and a footer hold tables and pictures.
     const top: Container | null = loc.kind === "top" ? "body" : loc.kind === "band" ? loc.band : null;
+    let index = -1; // of the paragraph after what is pasted
     const insertBefore = (id: string, block: Block): void => {
       if (!top) return;
-      const index = containerBlocks(doc, top).findIndex((x) => x.id === id);
-      add({ type: "insertBlock", index, block, where: top });
+      if (index < 0) index = containerBlocks(doc, top).findIndex((x) => x.id === id);
+      add({ type: "insertBlock", index: index++, block, where: top });
     };
     const images: PastedImage[] = [];
     const blocks = pasted.blocks.flatMap((b): PastedBlock[] => {

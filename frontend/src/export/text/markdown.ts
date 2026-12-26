@@ -134,8 +134,9 @@ function pieces(runs: Run[], reading: Reading, base: { bold?: boolean }, linked:
 
 function dress(text: string, look: Look): string {
   // Signs have to touch the word, so spaces go outside.
-  const [, before, core, after] = /^([\s\v]*)([\s\S]*?)([\s\v]*)$/.exec(text)!;
-  const breaks = (s: string): string => s.replace(/ *\v/g, "\\\n");
+  const core = text.trim();
+  const start = text.length - text.trimStart().length;
+  const breaks = (s: string): string => s.replace(/ +\v?|\v/g, (blank) => (blank.endsWith("\v") ? "\\\n" : blank));
   if (!core) return breaks(text);
   let out: string;
   if (look.code) {
@@ -147,5 +148,5 @@ function dress(text: string, look: Look): string {
   if (look.strike) out = `~~${out}~~`;
   if (look.italic) out = `*${out}*`;
   if (look.bold) out = `**${out}**`;
-  return breaks(before!) + out + breaks(after!);
+  return breaks(text.slice(0, start)) + out + breaks(text.slice(start + core.length));
 }

@@ -472,7 +472,8 @@ export function createMapper(
       if (irBlock.kind === "paragraph" && irBlock.tocField && mapped.length > 0) {
         const paras = mapped.filter((b) => b.kind === "paragraph");
         const ids = tocBlocks.get(irBlock.tocField) ?? [];
-        tocBlocks.set(irBlock.tocField, [...ids, ...(paras.length > 0 ? paras : mapped).map((b) => b.id)]);
+        for (const b of paras.length > 0 ? paras : mapped) ids.push(b.id);
+        tocBlocks.set(irBlock.tocField, ids);
       }
 
       // Resolve a pending (same-geometry) section break against this block.
@@ -1116,11 +1117,13 @@ export function createMapper(
         col += span;
       }
       // Genuinely short row (not rowspan holes): pad the trailing columns.
+      // More than a table in Word has are one cell: thousands of rows would make millions.
+      const span = width - col > 100 ? width - col : 1;
       while (col < width) {
-        const cell: TableCell = { id: id(), blocks: [emptyParagraph()] };
-        placed.push({ cell, ir: null, startRow: ri, startCol: col, colSpan: 1 });
+        const cell: TableCell = { id: id(), blocks: [emptyParagraph()], ...(span > 1 ? { colSpan: span } : {}) };
+        placed.push({ cell, ir: null, startRow: ri, startCol: col, colSpan: span });
         owner[col] = cell;
-        col += 1;
+        col += span;
       }
       return placed;
     });
