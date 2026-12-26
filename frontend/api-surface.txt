@@ -9,6 +9,16 @@
 . interface AuthTokenRequest
 . interface AuthTokenRequest.create
 . interface AuthTokenRequest.docId
+. interface AutoformatConfig
+. interface AutoformatConfig.dashes?
+. interface AutoformatConfig.fractions?
+. interface AutoformatConfig.headings?
+. interface AutoformatConfig.lines?
+. interface AutoformatConfig.links?
+. interface AutoformatConfig.lists?
+. interface AutoformatConfig.ordinals?
+. interface AutoformatConfig.quotes?
+. interface AutoformatConfig.symbols?
 . interface BadgeDecoration
 . interface BadgeDecoration.at
 . interface BadgeDecoration.color
@@ -141,8 +151,10 @@
 . interface Document.tocAnchorBlockId?
 . interface Document.tocInstruction?
 . interface Document.tocs?
+. interface Document.wordGoal?
 . type EditMode
 . interface EditorBehavior
+. interface EditorBehavior.autoformat?
 . interface EditorBehavior.gridSpacingPx?
 . interface EditorBehavior.indentStepPx?
 . interface EditorBehavior.zoomMax?
@@ -163,6 +175,7 @@
 . interface EditorHandle.destroy
 . interface EditorHandle.exportDocx
 . interface EditorHandle.exportPdf
+. interface EditorHandle.exportText
 . interface EditorHandle.getDocId
 . interface EditorHandle.getDocument
 . interface EditorHandle.getKnownUsers
@@ -173,6 +186,7 @@
 . interface EditorHandle.insertText
 . interface EditorHandle.invalidateDecorations
 . interface EditorHandle.openDocx
+. interface EditorHandle.print
 . interface EditorHandle.rejectAllSuggestions
 . interface EditorHandle.rejectSuggestion
 . interface EditorHandle.replyToComment
@@ -276,6 +290,7 @@
 . interface RibbonActionContext.emit
 . interface RibbonActionContext.exportDocx
 . interface RibbonActionContext.exportPdf
+. interface RibbonActionContext.exportText
 . interface RibbonActionContext.getDocId
 . interface RibbonActionContext.getDocument
 . interface RibbonActionContext.getKnownUsers
@@ -286,6 +301,7 @@
 . interface RibbonActionContext.insertText
 . interface RibbonActionContext.invalidateDecorations
 . interface RibbonActionContext.openDocx
+. interface RibbonActionContext.print
 . interface RibbonActionContext.registerCleanup
 . interface RibbonActionContext.rejectAllSuggestions
 . interface RibbonActionContext.rejectSuggestion
@@ -368,6 +384,7 @@
 . interface Suggestion.patch?
 . interface Suggestion.structural?
 . type SuggestionKind
+. type TextFormat
 . type ThreadStatus
 . interface ToolbarContext
 . interface ToolbarContext.format
@@ -390,6 +407,7 @@
 . class WordCanvas.destroy
 . class WordCanvas.exportDocx
 . class WordCanvas.exportPdf
+. class WordCanvas.exportText
 . class WordCanvas.getDocId
 . class WordCanvas.getKnownUsers
 . class WordCanvas.getMode
@@ -400,6 +418,7 @@
 . class WordCanvas.off
 . class WordCanvas.on
 . class WordCanvas.openDocx
+. class WordCanvas.print
 . class WordCanvas.rejectAllSuggestions
 . class WordCanvas.rejectSuggestion
 . class WordCanvas.replyToComment
@@ -460,10 +479,12 @@
 . interface WordCanvasViewOptions.bookmarks?
 . interface WordCanvasViewOptions.exportDocx?
 . interface WordCanvasViewOptions.exportPdf?
+. interface WordCanvasViewOptions.exportText?
 . interface WordCanvasViewOptions.formattingMarks?
 . interface WordCanvasViewOptions.grid?
 . interface WordCanvasViewOptions.gridSpacingPx?
 . interface WordCanvasViewOptions.outline?
+. interface WordCanvasViewOptions.print?
 . interface WordCanvasViewOptions.reviewPane?
 . interface WordCanvasViewOptions.ribbonCollapsed?
 . interface WordCanvasViewOptions.ruler?
@@ -514,6 +535,7 @@
 ./builder interface CharStyle.italic
 ./builder interface CharStyle.letterSpacingPx?
 ./builder interface CharStyle.link?
+./builder interface CharStyle.noProof?
 ./builder interface CharStyle.rtl?
 ./builder interface CharStyle.sdtPath?
 ./builder interface CharStyle.smallCaps?
@@ -537,6 +559,7 @@
 ./builder interface Document.tocAnchorBlockId?
 ./builder interface Document.tocInstruction?
 ./builder interface Document.tocs?
+./builder interface Document.wordGoal?
 ./builder class DocumentBuilder
 ./builder class DocumentBuilder.build
 ./builder class DocumentBuilder.bulletList
@@ -559,6 +582,7 @@
 ./builder class DocumentBuilder.table
 ./builder class DocumentBuilder.tableStyle
 ./builder class DocumentBuilder.warnings
+./builder class DocumentBuilder.wordGoal
 ./builder interface EquationOptions
 ./builder interface EquationOptions.align?
 ./builder interface EquationOptions.bookmark?
@@ -669,6 +693,7 @@
 ./builder class ParagraphBuilder.listItem
 ./builder class ParagraphBuilder.listOfCaptions
 ./builder class ParagraphBuilder.mergeField
+./builder class ParagraphBuilder.noProof
 ./builder class ParagraphBuilder.numPagesField
 ./builder class ParagraphBuilder.numberHeadings
 ./builder class ParagraphBuilder.numberedList
@@ -801,6 +826,7 @@
 ./codegen interface Document.tocAnchorBlockId?
 ./codegen interface Document.tocInstruction?
 ./codegen interface Document.tocs?
+./codegen interface Document.wordGoal?
 ./codegen interface DocxCodegenResult
 ./codegen interface DocxCodegenResult.code
 ./codegen interface DocxCodegenResult.importWarnings
@@ -845,6 +871,7 @@
 ./query interface CharStyle.italic
 ./query interface CharStyle.letterSpacingPx?
 ./query interface CharStyle.link?
+./query interface CharStyle.noProof?
 ./query interface CharStyle.rtl?
 ./query interface CharStyle.sdtPath?
 ./query interface CharStyle.smallCaps?
@@ -871,6 +898,7 @@
 ./query interface Document.tocAnchorBlockId?
 ./query interface Document.tocInstruction?
 ./query interface Document.tocs?
+./query interface Document.wordGoal?
 ./query class DocumentEditor
 ./query class DocumentEditor.append
 ./query class DocumentEditor.canRedo
@@ -1144,6 +1172,7 @@
 ./import interface Document.tocAnchorBlockId?
 ./import interface Document.tocInstruction?
 ./import interface Document.tocs?
+./import interface Document.wordGoal?
 ./import interface ImportMedia
 ./import interface ImportMedia.bytes
 ./import interface ImportMedia.mime
@@ -1197,6 +1226,7 @@
 ./export interface Document.tocAnchorBlockId?
 ./export interface Document.tocInstruction?
 ./export interface Document.tocs?
+./export interface Document.wordGoal?
 ./export type ExportFormat
 ./export interface ExportResult
 ./export interface ExportResult.bytes
@@ -1238,6 +1268,7 @@
 ./recalc-docx interface Document.tocAnchorBlockId?
 ./recalc-docx interface Document.tocInstruction?
 ./recalc-docx interface Document.tocs?
+./recalc-docx interface Document.wordGoal?
 ./recalc-docx interface PatchResult
 ./recalc-docx interface PatchResult.bytes
 ./recalc-docx interface PatchResult.changed

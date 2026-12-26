@@ -286,6 +286,8 @@ export declare class ParagraphBuilder<P extends StoryBuilder> {
   link(url: string): this;
   /** Force this run's text to a right-to-left embedding (OOXML w:rtl). */
   rtl(on?: boolean): this;
+  /** Leave the run out of spellcheck. */
+  noProof(on?: boolean): this;
   /** Apply a registered character style: bakes its formatting onto the runs AND
    *  sets the w:rStyle reference. Unknown ids are ignored with a warning. */
   charStyle(id: string): this;
@@ -426,6 +428,9 @@ export declare class DocumentBuilder extends StoryBuilder {
   /** Register (or override) a REAL table style (OOXML w:style[type=table]) with
    *  conditional bands. Reference it via .table(rows, { styleId: def.id }). */
   tableStyle(def: TableStyle): this;
+  /** Set how many words the document should get; the editor shows it next to the word
+   *  count. Non-positive values are ignored. */
+  wordGoal(words: number): this;
   /** Insert a list of the captions with this label (default "Figure") and their pages; it is
    *  filled in at build(), and there can be one of each label. */
   listOfCaptions(label?: string, opts?: CaptionListOptions): this;

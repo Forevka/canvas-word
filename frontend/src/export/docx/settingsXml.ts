@@ -4,6 +4,7 @@
 
 import type { Carried } from "@cw/shared";
 import { pxToTwips } from "../units";
+import { WORD_GOAL_VAR } from "../../import/docx/carry";
 import { carriedXml } from "./carry";
 import { orderChildren, SETTINGS_ORDER } from "./schemaOrder";
 import { el, WML_NS, XML_DECL } from "./xmlWrite";
@@ -17,6 +18,8 @@ export interface SettingsXmlOptions {
   compatSettings?: { name: string; uri: string; val: string }[];
   /** w15:docId GUID to re-emit verbatim (declares the w15 namespace). */
   docId?: string;
+  /** A goal for the number of words, as a document variable. */
+  wordGoal?: number;
   /** What the model doesn't know (see carry.ts). */
   carried?: Carried;
 }
@@ -45,13 +48,21 @@ export function settingsXml(opts: SettingsXmlOptions): string {
   // CT_Settings is an xsd:sequence; Word rejects out-of-order children (issue #180).
   // w15:docId (Office 2013+) rides at the end via the w15 extension; the namespace +
   // mc:Ignorable are declared on the root below.
+  const carried = carriedXml(opts.carried, "settings");
+  if (opts.wordGoal !== undefined && opts.wordGoal > 0) {
+    // The document may have variables of its own, and there is one element for all of them.
+    const goal = el("w:docVar", { "w:name": WORD_GOAL_VAR, "w:val": Math.round(opts.wordGoal) });
+    const at = carried.findIndex((x) => x.startsWith("<w:docVars>"));
+    if (at >= 0) carried[at] = carried[at]!.replace("</w:docVars>", `${goal}</w:docVars>`);
+    else carried.push(el("w:docVars", undefined, goal));
+  }
   const children = [
     opts.displayBackgroundShape ? el("w:displayBackgroundShape") : "",
     defaultTabStopPx !== undefined ? el("w:defaultTabStop", { "w:val": Math.round(pxToTwips(defaultTabStopPx)) }) : "",
     opts.evenAndOdd ? el("w:evenAndOddHeaders") : "",
     compat,
     docId !== undefined ? el("w15:docId", { "w15:val": docId }) : "",
-    ...carriedXml(opts.carried, "settings"),
+    ...carried,
   ].filter((x) => x !== "");
   const body = orderChildren(children, SETTINGS_ORDER).join("");
   const ns = {

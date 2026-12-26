@@ -128,6 +128,7 @@ export interface SyncClientOptions {
 }
 
 interface ServerMsg {
+  protocol?: number;
   type: string;
   change?: Change;
   review?: ReviewOpEnvelope;
@@ -183,6 +184,8 @@ export class SyncClient {
   private admitted = false;
   /** The server is new enough to confirm review ops. */
   private confirmsReview = false;
+  /** What the server speaks. An older one must not be sent what it doesn't know. */
+  serverProtocol = 1;
   private attempts = 0;
   private refusedTokens = 0;
   private destroyed = false;
@@ -320,6 +323,7 @@ export class SyncClient {
     switch (msg.type) {
       case WS_MSG.Ready:
         this.confirmsReview = true;
+        this.serverProtocol = msg.protocol ?? 1;
         if (msg.role) this.opts.onRole?.(msg.role);
         this.scheduleRenewal(msg.expiresAt);
         this.onAdmitted(msg.head);

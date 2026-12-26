@@ -122,6 +122,8 @@ export function decodeRunProps(rPr: XmlNode): IRRunProps {
   if (emboss !== undefined) props.emboss = emboss;
   const imprint = onOff(bag.get("w:imprint"));
   if (imprint !== undefined) props.imprint = imprint;
+  const noProof = onOff(bag.get("w:noProof"));
+  if (noProof !== undefined) props.noProof = noProof;
   const snapToGrid = onOff(bag.get("w:snapToGrid"));
   if (snapToGrid !== undefined) props.snapToGrid = snapToGrid;
   // w:lang — proofing language (issue #168). Round-trip only; keep whichever of the

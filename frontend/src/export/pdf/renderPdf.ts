@@ -15,6 +15,8 @@ import type { LayoutEngineOptions } from "../../layout/engine";
 import type { ExportResult, ImageBytes } from "../types";
 import { WarningSink } from "../warnings";
 import { installMeasureHost } from "../shared/measureHost";
+import { languageOf } from "../shared/language";
+import { headlineOf, propertiesOf, type DocumentProperties } from "../shared/properties";
 import { resolveFont, registerCustomFontBytes, clearCustomFontBytes } from "../shared/fontRegistry";
 import {
   createFontRegistry,
@@ -43,6 +45,8 @@ export interface RenderPdfOptions {
    *  the layout engine (re-asserted per pass), so concurrent renders never share CJK
    *  state. Absent / empty `cjkFallback` = no CJK fallback. */
   cjk?: LayoutEngineOptions;
+  /** For documents that have no title of their own. */
+  title?: string;
   /** Called after each document of several. */
   onDocument?: (done: number) => void | Promise<void>;
 }
@@ -61,7 +65,8 @@ interface OutlineItemOptions {
  *  make the registry active, then render. The registry's bytes are dropped (and the
  *  process default restored) in finally. */
 export async function renderPdf(doc: Document, opts: RenderPdfOptions = {}): Promise<ExportResult> {
-  return renderPdfOf([doc], opts);
+  const title = headlineOf(doc);
+  return renderPdfOf([doc], { ...(title ? { title } : {}), ...opts });
 }
 
 /** Several documents one after the other in one file, each with its own page numbers. */
@@ -96,7 +101,14 @@ async function renderPdfInner(docs: Iterable<Document>, opts: RenderPdfOptions, 
   // font:false skips pdfkit's eager Helvetica.afm load (a Node `fs` read that
   // throws in the browser worker, where fs is unavailable) — we always register
   // and select bundled fonts before drawing any text.
-  const pdf = new PDFDocument({ autoFirstPage: false, compress: true, font: false } as unknown as ConstructorParameters<
+  const rest = docs[Symbol.iterator]();
+  let next = rest.next();
+  // The first speaks for all: letters are made of one document.
+  const { author, subject, keywords, title = opts.title } = next.done ? {} as DocumentProperties : propertiesOf(next.value);
+  const lang = next.done ? undefined : languageOf(next.value);
+  const info = { ...(title ? { Title: title } : {}), ...(author ? { Author: author } : {}), ...(subject ? { Subject: subject } : {}), ...(keywords ? { Keywords: keywords } : {}) };
+  const about = { info, displayTitle: title !== undefined, ...(lang ? { lang } : {}) };
+  const pdf = new PDFDocument({ autoFirstPage: false, compress: true, font: false, ...about } as unknown as ConstructorParameters<
     typeof PDFDocument
   >[0]);
   const bytesPromise = collect(pdf);
@@ -114,7 +126,8 @@ async function renderPdfInner(docs: Iterable<Document>, opts: RenderPdfOptions, 
 
   let pages = 0;
   let done = 0;
-  for (const doc of docs) {
+  for (; !next.done; next = rest.next()) {
+    const doc = next.value;
     pages += drawDocument(pdf, doc, engine.layout(doc), { pages, letter: done, images, warnings, registered, fontName });
     await opts.onDocument?.(++done);
   }

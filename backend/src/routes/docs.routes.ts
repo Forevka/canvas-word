@@ -20,7 +20,7 @@ import { loadDocument, loadWithReview } from "../store/history";
 import { cut, DocumentTexts } from "../export/plainText";
 import { exportDoc } from "../export/serverExport";
 import { normalizeFontsConfig } from "../export/fontsConfig";
-import { sanitizeFilename } from "../http/headers";
+import { attachment, sanitizeFilename } from "../http/headers";
 import { allows, type Principal } from "../auth/access";
 import { mediaIdsIn } from "../auth/authorship";
 
@@ -667,7 +667,7 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
     const mime = format === "pdf" ? PDF_MIME : DOCX_MIME;
     return reply
       .code(200)
-      .header("content-disposition", `attachment; filename="${filename}"`)
+      .header("content-disposition", attachment(filename))
       .type(mime)
       // What could not be written as it is in the document. Codes only, no content.
       .headers(exported.warnings.length > 0 ? { "x-export-warnings": exported.warnings.join(",") } : {})

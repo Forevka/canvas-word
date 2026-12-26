@@ -159,11 +159,11 @@ describe("default showcase doc: export → open → export fidelity", () => {
     const doc1 = runImport((await runExport(doc0, "docx", await resolveImages(doc0))).bytes).doc;
     expect(fingerprint(doc1)).toEqual({
       paras: 348,
-      runs: 529, // two more than once: a highlight in a colour Word has no name for stays, as shading
+      runs: 531, // two more than once: a highlight in a colour Word has no name for stays, as shading
       tables: 12,
       cells: 206,
       images: 7,
-      chars: 25616,
+      chars: 25671,
       sectionBreaks: 2,
       equations: 6,
       shapes: 34,

@@ -2,10 +2,13 @@ import { describe, expect, it } from "vitest";
 import type { Document, Paragraph } from "@cw/shared";
 import { applyOp, fillDocument, textOfRuns } from "@cw/shared";
 import { runImport } from "../import/docx/pipeline";
-import { copiedFragment } from "../input/clipboard";
+import { rangeToClipboard } from "../input/clipboard";
+import { readPasted } from "../input/pasteHtml";
+import { dom } from "../input/test-dom";
 import { CONTENT_TYPES_XML, documentXml, drawingXml, makeDocx, PNG_1PX, REL_TYPES, relsXml, simpleDocx, styledDocx, stylesPartXml } from "../import/docx/fixture";
 import { parseOoxmlFragment } from "../import/docx/fragment";
-import { deleteBackward, deleteForward, editFieldCmd, fieldAtBlock, insertFieldCmd, insertFragment, insertText, insertTocCmd, replaceFieldResultCmd, setTocSwitchesCmd, updateTocFieldCmd } from "./commands";
+import { deleteBackward, deleteForward, editFieldCmd, fieldAtBlock, insertFieldCmd, insertText, insertTocCmd, replaceFieldResultCmd, setTocSwitchesCmd, updateTocFieldCmd } from "./commands";
+import { insertPasted } from "./paste";
 import type { EditorState } from "./state";
 
 const fld = (t: string): string => `<w:r><w:fldChar w:fldCharType="${t}"/></w:r>`;
@@ -290,8 +293,8 @@ describe("insertFieldCmd / editFieldCmd (inline built-in fields)", () => {
     });
 
     it("is still one after it was copied", () => {
-      const fragment = copiedFragment(doc, [para0(doc)], { blockId: id, offset: 4 }, { blockId: id, offset: end });
-      const pasted = apply(at(0), insertFragment(fragment));
+      const { html } = rangeToClipboard(doc, [para0(doc)], { blockId: id, offset: 4 }, { blockId: id, offset: end });
+      const pasted = apply(at(0), insertPasted(readPasted(dom(html), html)!));
       expect(parts(pasted)).toEqual([["o", false], ["«First Name»", true], ["Hello", false], ["«First Name»", true]]);
       expect(textOfRuns(para0(fillDocument(pasted, ["First Name"], ["Ada"])).runs)).toBe("oAdaHelloAda");
       expect(new Set(para0(pasted).runs.flatMap((r) => r.style.fieldId ?? [])).size).toBe(2);

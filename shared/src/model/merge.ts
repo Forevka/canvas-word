@@ -558,6 +558,7 @@ export function foldRegistries(dest: Document, r: Reconciled, section: SectionPr
   if (dest.defaultTabStopPx !== undefined) doc.defaultTabStopPx = dest.defaultTabStopPx;
   if (dest.compatSettings) doc.compatSettings = dest.compatSettings;
   if (dest.docId !== undefined) doc.docId = dest.docId;
+  if (dest.wordGoal !== undefined) doc.wordGoal = dest.wordGoal;
   if (dest.carried) doc.carried = dest.carried;
   if (dest.parts) doc.parts = dest.parts;
   return doc;

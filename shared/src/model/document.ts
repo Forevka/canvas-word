@@ -44,6 +44,9 @@ export interface CharStyle {
    *  Round-trip only; no layout/paint effect. Absent = inherit. `| undefined` so a
    *  patch can strip it. See {@link RunLang}. */
   lang?: RunLang | undefined;
+  /** Leave this text out of spellcheck (OOXML w:noProof): names, code. `| undefined` so a
+   *  patch can strip it. */
+  noProof?: boolean | undefined;
   fontSizePx: number;
   bold: boolean;
   italic: boolean;
@@ -1226,6 +1229,9 @@ export interface Document {
    *  re-emitted (declaring the w15 namespace) so a Word→edit→Word cycle keeps it.
    *  Absent = the document had none (we don't mint one). */
   docId?: string;
+  /** How many words the document should get, shown next to its word count. A document
+   *  variable (w:docVar) in a .docx, which Word keeps but doesn't show. */
+  wordGoal?: number;
 }
 
 export interface BookmarkRange {

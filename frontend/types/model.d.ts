@@ -42,6 +42,8 @@ export interface CharStyle {
   /** Small-capitals display (OOXML w:smallCaps) — letters render uppercased, with the
    *  originally-lowercase ones drawn smaller. Takes precedence over `caps`. */
   smallCaps?: boolean | undefined;
+  /** Left out of spellcheck (OOXML w:noProof). */
+  noProof?: boolean | undefined;
 }
 
 export interface TabStop {
@@ -527,6 +529,8 @@ export interface Document {
   /** Block id of the paragraph holding the (empty/placeholder) `TOC` field, captured
    *  on import so a headless render can build the entries at the right spot. */
   tocAnchorBlockId?: string;
+  /** How many words the document should get, shown next to its word count. */
+  wordGoal?: number;
   /** Further lists besides the table of contents, such as a list of figures. */
   tocs?: Record<string, { instruction: string }>;
 }

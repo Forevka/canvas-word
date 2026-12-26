@@ -48,6 +48,7 @@ var builder = engine.NewBuilder(new CreateOptions { PageSize = PageSizeName.Lett
     // Document-level default tab interval (w:defaultTabStop) — 0.75in instead of the
     // engine's 0.5in fallback (#63); the tab-stop demo below visibly honors it.
     .DefaultTabStop(72)
+    .WordGoal(5000)
 
     // Title + subtitle + Table of Contents.
     .Paragraph("canvas-word", p => p.Align(TextAlign.Center).Font("Arial, sans-serif").FontSize(32).Bold().Color(Ink))

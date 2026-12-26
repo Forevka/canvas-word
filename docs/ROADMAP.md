@@ -43,8 +43,8 @@ Conventions:
   - Tests: Playwright
 
 - [x] **AutoCorrect (typographic)**
-  - Hook before `insertText`, triggered on word delimiters: straight→curly quotes (by left context), `--`→—, `(c)`→©, `(tm)`→™, optional capitalize-after-period (default off). Extra ops ride the same typing transaction, so they coalesce into one undo step.
-  - Tests: Playwright
+  - [`autoformat.ts`](../frontend/src/editor/autoformat.ts) looks at what stands before the caret after a key went in: quotes, dashes, signs, fractions, links, lists, lines. The change is a transaction of its own, so undo gives back what was typed. Switches in Settings, defaults from `behavior.autoformat`.
+  - Tests: [`autoformat.test.ts`](../frontend/src/editor/autoformat.test.ts)
 
 - [x] **Soft line break (Shift+Enter)**
   - Model: a `"\v"` sentinel inside run text = hard line break within the paragraph (1 UTF-16 unit, no caret/backspace special-casing). Engine: `paragraphLines` splits runs into `\v`-delimited segments, lays out each as its own pretext prepare+break; a `\v`-terminated line counts as paragraph-last (ragged under justify). Export/import: `w:br`; HTML clipboard `<br>` both ways.

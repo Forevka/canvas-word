@@ -51,6 +51,12 @@ describe("compareDocuments", () => {
     expect(changes(texts("One.", "", "Two."), texts("One.", "", "Two."))).toEqual([]);
   });
 
+  it("leaves out what is only for the writer: the goal for the word count, and what isn't spell-checked", () => {
+    expect(changes(doc([p("One.")], { wordGoal: 500 }), doc([p("One.")], { wordGoal: 800 }))).toEqual([]);
+    const { changes: found } = compareDocuments(doc([p("One.")]), doc([p([run("One.", { noProof: true })])]));
+    expect(found).toEqual([]);
+  });
+
   it("says which words and numbers changed", () => {
     expect(changes(texts("The fee is 1,500.00 euro a month."), texts("The fee is 1,750.00 euro a month."))).toEqual(['replace "1,500.00" "1,750.00"']);
     expect(changes(texts("30 days after delivery"), texts("14 days after delivery"))).toEqual(['replace "30" "14"']);

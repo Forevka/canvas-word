@@ -1,4 +1,4 @@
-import { isCollapsed, bakeReview, colorForId, configureIds, deserializeDocument, forEachReviewImage, freshId, reconstruct, serializeDocument, DEFAULT_CHAR_STYLE, DOCX_MIME, PDF_MIME, PX_PER_INCH, ptToPx as sharedPtToPx, pxToPt as sharedPxToPt, type Change, type DocSelection, type Document, type Fragment, type ParaStyle, type Op, type ReviewLayer, type ReviewOp, WS_CLOSE } from "@cw/shared";
+import { bakeReview, colorForId, configureIds, deserializeDocument, forEachReviewImage, freshId, reconstruct, serializeDocument, DEFAULT_CHAR_STYLE, DOCX_MIME, PDF_MIME, PX_PER_INCH, ptToPx as sharedPtToPx, pxToPt as sharedPxToPt, countableParts, countDocument, countParagraph, countRuns, resolveReferences, sliceRuns, toShownOffset, type Change, type CountOptions, type DocSelection, type Document, type Fragment, type ParaStyle, type Op, type ReviewLayer, type ReviewOp, type TextCounts, WS_CLOSE } from "@cw/shared";
 import { resolveConfig, type ChromePreset } from "./config";
 import { emptyParagraphFor } from "./builder/blockFactory";
 import { mediaIdsOf, mediaStore, mediaUrl, pruneOrphanMedia, registerMediaBytes, registerMediaRetention, rehydrateDocMedia } from "./media/store";
@@ -8,7 +8,7 @@ import { onlineBadge } from "./sync/onlineBadge";
 import { SyncClient } from "./sync/SyncClient";
 import { createEditor, type CurrentFormat, type Editor, type EditMode, type InspectorProbe } from "./index";
 import type { Command } from "./editor/state";
-import type { Paragraph, ShapeDash } from "@cw/shared";
+import type { ShapeDash } from "@cw/shared";
 import { createLayoutEngine } from "./layout/engine";
 import { sampleDoc } from "./model/sampleDoc";
 import { stressDoc } from "./model/stressDoc";
@@ -20,7 +20,7 @@ import { fontsProgress } from "./app/loadProgress";
 import { uuid } from "./app/uuid";
 import { toolbarFonts } from "./fonts/clones";
 import { createFontRegistry, normalizeFamily } from "./fonts/customRegistry";
-import type { CompareResult, EditorHandle, TrackedExport, WordCanvasRuntime } from "./app/runtime";
+import type { CompareResult, EditorHandle, TextFormat, TrackedExport, WordCanvasRuntime } from "./app/runtime";
 import { buildShell } from "./app/shell";
 import { ensureWordCanvasStyles } from "./ui/styles";
 import { showContextMenu, type MenuEntry } from "./ui/contextMenu";
@@ -29,9 +29,13 @@ import { createContextToolbarManager } from "./ui/contextToolbar";
 import { createSurfaceManager, type SurfaceHandle } from "./ui/surfaceManager";
 import { showInputDialog } from "./ui/inputDialog";
 import { showSettingsDialog, type SettingsGroup } from "./ui/settingsDialog";
+import { linkFromField } from "./editor/links";
 import { readPref, writePref } from "./ui/prefs";
+import { isOnByDefault, type AutoformatRule } from "./editor/autoformat";
+import { languagesOf, proofingOf, setProofing, type Ranges } from "./editor/proofing";
 import { showCommandPalette, type PaletteCommand } from "./ui/commandPalette";
 import { showShortcutsCheatsheet } from "./ui/shortcutsCheatsheet";
+import { KEYMAP_ENTRIES } from "./input/keymap";
 import { createImageContextToolbar } from "./ui/imageContextToolbar";
 import { createShapeContextToolbar } from "./ui/shapeContextToolbar";
 import { createLinkContextToolbar } from "./ui/linkContextToolbar";
@@ -60,8 +64,10 @@ import { showFontDialog } from "./ui/fontDialog";
 import { downloadMedia, fetchChanges, loadCollabDocument, loadCollabReview, localiseOps, mediaIdsInOps, portableOps, publishDocument, uploadMedia, type DocumentRole } from "./sync/collab";
 import { attachMentionAutocomplete } from "./review/mentions";
 import { showBusy } from "./app/busyOverlay";
+import { forgetPrinted, printPdf } from "./app/printPdf";
 import { showNotice } from "./app/notice";
 import { downloadBlob } from "./app/download";
+import { pageOfBlockMap } from "./recalc/recalcToc";
 import type { Version } from "./compare/openComparison";
 import type { Mailings } from "./mailMerge/mailings";
 import { emitBuilderCode } from "./codegen/emit";
@@ -125,9 +131,11 @@ import {
   clearCharFormatting,
   type CaseMode,
   setLinkCmd,
+  insertLink,
   insertPageBreak,
   insertSectionBreak,
   insertTocCmd,
+  setWordGoal,
   reorderPageGroupCmd,
   updateTocFieldCmd,
   insertFootnoteCmd,
@@ -142,8 +150,8 @@ import {
 import { numberEquationCmd, setHeadingNumberingCmd, updateCaptionListCmd, updateCaptionListsCmd } from "./editor/referenceCommands";
 import { headingNumberingOf, isHiddenBookmark, listMarkers } from "@cw/shared";
 import { defaultStylesheet, styleById, styleType } from "@cw/shared";
-import { bulletListDefinition, numberListDefinition, paragraphsOf, textOfRuns } from "@cw/shared";
-import { containerListOf, locateParagraph } from "@cw/shared";
+import { bulletListDefinition, defaultListDefinition, numberListDefinition, paragraphsOf, textOfRuns } from "@cw/shared";
+import { blockById, containerListOf, locateParagraph } from "@cw/shared";
 import type { RowProps, TableBlock, TableCell } from "@cw/shared";
 import { ICONS } from "./ui/icons";
 import { readRecent, pushRecent } from "./ui/recentList";
@@ -339,7 +347,10 @@ export async function mountEditorApp(runtime: WordCanvasRuntime): Promise<void> 
       const cmds = (runtime.commands ?? [])
         .filter((c) => c.keybinding && c.label)
         .map((c) => ({ chord: (Array.isArray(c.keybinding) ? c.keybinding[0] : c.keybinding) as string, label: c.label as string }));
-      showShortcutsCheatsheet(surfaces, cmds.length ? [{ title: "Commands", items: cmds }] : []);
+      showShortcutsCheatsheet(surfaces, [
+        { title: "Review", items: fromHost.spellcheck ? KEYMAP_ENTRIES.filter((e) => e.group === "Review") : [] },
+        { title: "Commands", items: cmds },
+      ]);
     },
     { signal: teardown.signal },
   );
@@ -478,6 +489,9 @@ let mailMergeChanged: () => void = () => {};
 let syncZoom: (zoom: number) => void = () => {};
 let refreshOutline: () => void = () => {};
 let refreshStatus: () => void = () => {};
+/** The words of the selection, for the status bar and an open Word count dialog. */
+let refreshSelectedWords: () => void = () => {};
+let openWordCount: () => void = () => {};
 // Document-identity / save-state chrome (top-left of the ribbon). Forward-
 // declared like the refreshers above so replaceDocument() / onChange (defined
 // before the toolbar block builds the widget) can drive them; they stay no-ops
@@ -511,6 +525,8 @@ let refreshBookmarks: () => void = () => {};
 let toggleBookmarks: () => void = () => {};
 let refreshReview: () => void = () => {};
 let toggleReview: () => void = () => {};
+let showReview: (tab: "suggestions" | "comments") => void = () => {};
+let refreshReviewButtons: () => void = () => {};
 // Inspector (Move 2): a right-docked, selection-aware property sheet. Forward-
 // declared so the header button and the selection/change hooks can drive it.
 let toggleInspector: () => void = () => {};
@@ -543,6 +559,10 @@ let ribbonCtx: RibbonActionContext | null = null;
 // editor handle + ribbonCtx are built; used by handle.runCommand and the custom
 // keybinding listener.
 const commandRegistry = new Map<string, EditorCommand>();
+// Resolve "Mod" to the concrete platform modifier (⌘ on macOS, Ctrl elsewhere)
+// for both conflict detection and matching.
+const isMac = typeof navigator !== "undefined" && /Mac|iP(hone|ad|od)/.test(navigator.platform || navigator.userAgent || "");
+const hostShortcuts = resolveCommandBindings(runtime.commands ?? [], isMac);
 const runRegisteredCommand = (id: string): boolean => {
   const cmd = commandRegistry.get(id);
   if (!cmd || !ribbonCtx) return false;
@@ -568,6 +588,14 @@ let focusToolbar: () => void = () => {};
 // start with what was set last.
 const fromHost = { knownUsers: runtime.knownUsers ?? [], spellcheck: runtime.spellcheck ?? null };
 const hostOpts = () => ({ knownUsers: fromHost.knownUsers, ...(fromHost.spellcheck ? { spellcheck: fromHost.spellcheck } : {}) });
+// The host says what is on; what the user chose in Settings counts more.
+const autoformatPref = (rule: AutoformatRule): string => `cw:pref:autoformat.${rule}`;
+const isAutoformatOn = (rule: AutoformatRule): boolean => {
+  const chosen = config.settings.enabled ? readPref(autoformatPref(rule), ["on", "off"]) : null;
+  if (chosen) return chosen === "on";
+  const { autoformat } = config.behavior;
+  return autoformat !== false && (autoformat[rule] ?? isOnByDefault(rule));
+};
 const editorOpts = {
   surfaces,
   engine,
@@ -575,6 +603,8 @@ const editorOpts = {
   readonly,
   theme: config.theme,
   behavior: config.behavior,
+  autoformat: isAutoformatOn,
+  isHostShortcut: (ev: KeyboardEvent) => hostShortcuts.bindings.some((b) => chordMatches(b.chord, ev, isMac)),
   ...(!readonly && (runtime.view?.toolbar ?? true) ? { onFocusToolbar: () => focusToolbar() } : {}),
   // Right-click "Size & Position…" on a selected shape routes here (B2).
   onEditShapeSizePosition: () => openShapeSizePosition(),
@@ -603,10 +633,14 @@ const editorOpts = {
   onReviewChanged: (review: ReviewLayer) => {
     runtime.onEvent?.({ type: "reviewChanged", review });
     refreshReview();
+    refreshReviewButtons();
   },
+  onNotice: (message: string, kind?: "info") => void showNotice(message, kind),
   onModeChanged: (mode: EditMode) => {
     runtime.onEvent?.({ type: "modeChanged", mode });
     syncMode();
+    refreshReview();
+    refreshReviewButtons();
   },
   onReviewOpRecorded: (op: ReviewOp) => sync?.localReviewOp(op),
   onPreview: (active: boolean) => sync?.setPaused(active),
@@ -619,6 +653,7 @@ const editorOpts = {
     // Coalesced (rAF) because this fires continuously during a drag and refresh reads
     // layout; onChange stays synchronous for typing/caret immediacy.
     scheduleRefreshContextToolbars();
+    refreshSelectedWords();
     refreshInspector();
     refreshMinimalBar();
     refreshDevPanel();
@@ -928,6 +963,7 @@ const replaceDocument = (next: typeof doc): void => {
   refreshRuler();
   refreshVRuler();
   refreshModes();
+  refreshReviewButtons();
   resetSaveBaseline(); // fresh editor ⇒ change head is back at 0; re-baseline "clean"
   window.__cw = { doc, tree: undefined, engine, editor, createLayoutEngine, sampleDoc, stressDoc, persist };
 };
@@ -1008,6 +1044,38 @@ const exportBlob = async (format: ExportFormat, tracked?: TrackedExport): Promis
   const { bytes } = await exportReviewed(format, tracked);
   return blobFor(format, bytes);
 };
+
+const exportText = async (format: TextFormat): Promise<Blob> => {
+  const { exportText: write } = await import("./export/text");
+  return write(bakeReview(editor.getDocument(), editor.getReview(), "reject"), format, currentDocBaseName(), pageOfBlockMap(editor.getLayoutTree()), document.documentElement.lang);
+};
+
+/** The print dialog, on the PDF. Rejects if the document can't be exported. */
+const print = async (): Promise<void> => {
+  const busy = showBusy("Preparing to print…");
+  try {
+    if (!(await printPdf(() => exportBlob("pdf")))) showNotice("Your browser blocked the tab for printing. Allow pop-ups for this page and try again.", "warning");
+  } finally {
+    busy.done();
+  }
+};
+const showPrint = runtime.view?.print ?? true;
+const printFromUi = (): void => void print().catch((e) => {
+  console.error("[print] failed", e);
+  showNotice("This document couldn't be prepared for printing.", "warning");
+});
+teardown.signal.addEventListener("abort", forgetPrinted);
+if (showPrint) {
+  window.addEventListener(
+    "keydown",
+    (e) => {
+      if (e.defaultPrevented || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || !keyMatches("p", e) || !surfaces.ownsEvent(e)) return;
+      e.preventDefault();
+      if (!e.repeat) printFromUi();
+    },
+    { signal: teardown.signal },
+  );
+}
 
 // ---- comparing with another version ----------------------------------------
 
@@ -1901,15 +1969,19 @@ if (toolbar) {
     const doApply = (): void => {
       const target = mode === "doc"
         ? (bmSel.value ? `#${bmSel.value}` : null)
-        : (input.value.trim() === "" ? null : input.value.trim());
+        : (input.value.trim() === "" ? null : linkFromField(input.value.trim()));
       if (mode === "doc" && bookmarks.length === 0) return;
       closePop();
-      editor.dispatch(setLinkCmd(target));
+      // Between words there is no text to link, so the address becomes the text.
+      editor.dispatch((s) => setLinkCmd(target)(s) ?? (target ? insertLink(mode === "doc" ? bmSel.value : input.value.trim(), target)(s) : null));
       editor.focus();
     };
     apply.addEventListener("click", doApply);
     input.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") doApply();
+      if (e.key === "Enter") {
+        e.preventDefault(); // the document has the focus by then, and would take it as a new paragraph
+        doApply();
+      }
       e.stopPropagation();
     });
     row.append(remove, apply);
@@ -1954,6 +2026,14 @@ if (toolbar) {
     });
   };
 
+  const downloadText = (format: TextFormat): void =>
+    void exportText(format).then(
+      (blob) => downloadBlob(blob, `${currentDocBaseName()}.${format}`),
+      (e) => {
+        console.error(`[export-${format}] failed`, e);
+        showNotice("This document couldn't be exported.", "warning");
+      },
+    );
   /** Runs the export pipeline. Resolves true when the bytes reached their
    *  destination (host onSave or download), false when it failed — errors are
    *  reported here, not thrown, so callers that re-baseline saved state (the Ctrl+S
@@ -2060,10 +2140,32 @@ if (toolbar) {
   // exportDocx()/exportPdf() handle methods). Skip the group entirely if both off.
   const showExportPdf = runtime.view?.exportPdf ?? true;
   const showExportDocx = runtime.view?.exportDocx ?? true;
-  if (showExportPdf || showExportDocx) {
+  const showExportText = runtime.view?.exportText ?? (showExportPdf || showExportDocx);
+  if (showExportPdf || showExportDocx || showExportText) {
     group(fileTab, "Export");
     if (showExportPdf) txtBtn("PDF", "Export to PDF", () => void exportAs("pdf"), "font-size:11px;font-weight:600;");
     if (showExportDocx) txtBtn("DOCX", toolbarExport === "keep" ? "Export to .docx, with suggestions and comments" : "Export to .docx", () => void exportAs("docx"), "font-size:11px;font-weight:600;");
+    if (showExportText) {
+      const more = txtBtn(
+        "More",
+        "Export as a web page, Markdown or plain text",
+        () =>
+          openPop(
+            more,
+            menu([
+              { label: "Web page (.html)", onClick: () => downloadText("html") },
+              { label: "Markdown (.md)", onClick: () => downloadText("md") },
+              { label: "Plain text (.txt)", onClick: () => downloadText("txt") },
+            ]),
+          ),
+        "font-size:11px;font-weight:600;",
+        true,
+      );
+    }
+  }
+  if (showPrint) {
+    group(fileTab, "Print");
+    btn(ICONS.print, "Print (Ctrl+P)", printFromUi);
   }
   group(fileTab, "Undo");
   btn(ICONS.undo, "Undo (Ctrl+Z)", () => editor.undo());
@@ -2074,7 +2176,7 @@ if (toolbar) {
   // commands and so were homeless (theme had no in-UI control at all; the chrome
   // preset was embedder-only). Word's "File ▸ Options" convention, minus a top-level
   // ribbon tab. One dialog structured as groups, so future prefs slot in without a
-  // redesign. The File-tab button below is harvested into the Ctrl+K palette, which
+  // redesign. The File-tab button below is harvested into the command palette, which
   // is how it stays reachable under the minimal chrome (which has no File tab).
   const openSettings = (): void => {
     const groups: SettingsGroup[] = [];
@@ -2107,12 +2209,40 @@ if (toolbar) {
       });
     }
     if (appearance.length > 0) groups.push({ title: "Appearance", rows: appearance });
+    if (!readonly) {
+      const row = (rule: AutoformatRule, label: string, hint: string): SettingsGroup["rows"][number] => ({
+        id: `autoformat.${rule}`,
+        label,
+        hint,
+        beside: true,
+        options: [
+          { value: "on", label: "On" },
+          { value: "off", label: "Off" },
+        ],
+        get: () => (isAutoformatOn(rule) ? "on" : "off"),
+        set: (v) => writePref(autoformatPref(rule), v),
+      });
+      groups.push({
+        title: "While you type",
+        rows: [
+          row("quotes", "Curly quotes", "\"Straight\" quotes become “curly” ones."),
+          row("dashes", "Dashes", "Two hyphens become a dash (—)."),
+          row("symbols", "Symbols", "(c), (r), (tm) and -> become ©, ®, ™ and →."),
+          row("fractions", "Fractions", "1/2, 1/4 and 3/4 become ½, ¼ and ¾."),
+          row("ordinals", "Ordinals", "The letters of 1st, 2nd and 3rd are raised."),
+          row("links", "Links", "Web and e-mail addresses become links."),
+          row("lists", "Lists", "A line that starts with a hyphen, a star or 1. becomes a list."),
+          row("headings", "Headings", "A line that starts with # or ## becomes a heading."),
+          row("lines", "Lines", "Three hyphens and Enter draw a line across the page."),
+        ],
+      });
+    }
     showSettingsDialog({ surfaces, groups });
   };
   // Every row is individually gated, so "enabled" alone can still leave nothing to
   // show — with the Theme row held back by THEME_UI_READY, `settings.chrome: false`
   // empties the dialog. Don't offer a button that opens a blank surface.
-  if (config.settings.enabled && (themeUiOffered || config.settings.chrome)) {
+  if (config.settings.enabled && (themeUiOffered || config.settings.chrome || !readonly)) {
     group(fileTab, "Settings");
     // Title is plain "Settings" so the command palette (which harvests the ribbon by
     // button title) lists it as exactly "Settings" — the required reach under the
@@ -2197,9 +2327,8 @@ if (toolbar) {
   sizeWrap.append(sizeInput, sizeCaret);
   controls.appendChild(sizeWrap);
   ribRegister(sizeWrap, "font-size");
-  const curPt = (): number => pxToPt(editor.currentFormat().fontSizePx ?? 16);
-  txtBtn("A", "Grow font", () => setSizePt(curPt() + 1), "font-size:15px;font-weight:600;");
-  txtBtn("A", "Shrink font", () => setSizePt(curPt() - 1), "font-size:10px;font-weight:600;");
+  txtBtn("A", "Grow font (Ctrl+Shift+>)", () => editor.stepFontSize(1, "preset"), "font-size:15px;font-weight:600;");
+  txtBtn("A", "Shrink font (Ctrl+Shift+<)", () => editor.stepFontSize(-1, "preset"), "font-size:10px;font-weight:600;");
   const CASES: { label: string; mode: CaseMode }[] = [
     { label: "Sentence case", mode: "sentence" },
     { label: "lowercase", mode: "lower" },
@@ -2207,7 +2336,7 @@ if (toolbar) {
     { label: "Capitalize Each Word", mode: "title" },
     { label: "tOGGLE cASE", mode: "toggle" },
   ];
-  const caseBtn = txtBtn("Aa", "Change case", () => {}, "font-weight:600;", true);
+  const caseBtn = txtBtn("Aa", "Change case (Shift+F3)", () => {}, "font-weight:600;", true);
   caseBtn.addEventListener("click", () =>
     openPop(
       caseBtn,
@@ -2232,9 +2361,9 @@ if (toolbar) {
   toggle(txtBtn("B", "Bold (Ctrl+B)", () => editor.toggleStyle("bold"), "font-weight:700;"), (f) => f.bold);
   toggle(txtBtn("I", "Italic (Ctrl+I)", () => editor.toggleStyle("italic"), "font-style:italic;font-family:Georgia,serif;"), (f) => f.italic);
   toggle(txtBtn("U", "Underline (Ctrl+U)", () => editor.toggleStyle("underline"), "text-decoration:underline;"), (f) => f.underline);
-  toggle(txtBtn("ab", "Strikethrough", () => editor.toggleStyle("strikethrough"), "text-decoration:line-through;"), (f) => f.strikethrough);
-  toggle(txtBtn("x²", "Superscript", () => editor.dispatch(toggleVerticalAlign("super"))), (f) => f.superscript);
-  toggle(txtBtn("x₂", "Subscript", () => editor.dispatch(toggleVerticalAlign("sub"))), (f) => f.subscript);
+  toggle(txtBtn("ab", "Strikethrough (Ctrl+Shift+X)", () => editor.toggleStyle("strikethrough"), "text-decoration:line-through;"), (f) => f.strikethrough);
+  toggle(txtBtn("x²", "Superscript (Ctrl+Shift+=)", () => editor.dispatch(toggleVerticalAlign("super"))), (f) => f.superscript);
+  toggle(txtBtn("x₂", "Subscript (Ctrl+=)", () => editor.dispatch(toggleVerticalAlign("sub"))), (f) => f.subscript);
   toggle(txtBtn("AB", "All caps", () => editor.toggleStyle("caps"), "font-size:11px;font-weight:600;letter-spacing:.5px;"), (f) => f.caps);
   toggle(txtBtn("Ab", "Small caps", () => editor.toggleStyle("smallCaps"), "font-variant:small-caps;font-size:12px;font-weight:600;"), (f) => f.smallCaps);
   toggle(txtBtn("ab", "Double strikethrough", () => editor.toggleStyle("doubleStrikethrough"), "text-decoration:line-through double;"), (f) => f.doubleStrikethrough);
@@ -2269,14 +2398,14 @@ if (toolbar) {
   const paraRow = groupRows(home, "Paragraph");
   paraRow();
   listSplit(ICONS.bullets, "Bulleted list", () => toggleList("bullet"), (f) => f.listKind === "bullet", [
-    { label: "•   Filled circle", cmd: () => toggleList("bullet") },
+    { label: "•   Filled circle", cmd: () => applyListStyleCmd(defaultListDefinition("bullet")) },
     { label: "◦   Hollow circle", cmd: () => applyListStyleCmd(bulletListDefinition("bullets-circle", "◦")) },
     { label: "▪   Filled square", cmd: () => applyListStyleCmd(bulletListDefinition("bullets-square", "▪")) },
     { label: "–   Dash", cmd: () => applyListStyleCmd(bulletListDefinition("bullets-dash", "–")) },
     { label: "➤   Arrow", cmd: () => applyListStyleCmd(bulletListDefinition("bullets-arrow", "➤")) },
   ]);
   listSplit(ICONS.numbering, "Numbered list (Tab/Shift+Tab change level)", () => toggleList("decimal"), (f) => f.listKind === "number", [
-    { label: "1.   Decimal", cmd: () => toggleList("decimal") },
+    { label: "1.   Decimal", cmd: () => applyListStyleCmd(defaultListDefinition("decimal")) },
     { label: "1)   Decimal, parenthesis", cmd: () => applyListStyleCmd(numberListDefinition("numbers-paren", "decimal", ")")) },
     { label: "a.   Lower letter", cmd: () => applyListStyleCmd(numberListDefinition("numbers-lalpha", "lowerLetter", ".")) },
     { label: "A.   Upper letter", cmd: () => applyListStyleCmd(numberListDefinition("numbers-ualpha", "upperLetter", ".")) },
@@ -2285,15 +2414,15 @@ if (toolbar) {
   ]);
   btn(ICONS.multilevel, "Multilevel list (1, 1.1, 1.1.1 — Tab / Shift+Tab change level)", () => editor.dispatch(toggleMultilevelList()));
   sep();
-  btn(ICONS.indentDecrease, "Decrease indent", () => editor.dispatch(adjustIndentCmd(-config.behavior.indentStepPx)));
-  btn(ICONS.indentIncrease, "Increase indent", () => editor.dispatch(adjustIndentCmd(config.behavior.indentStepPx)));
+  btn(ICONS.indentDecrease, "Decrease indent (Ctrl+Shift+M)", () => editor.dispatch(adjustIndentCmd(-config.behavior.indentStepPx)));
+  btn(ICONS.indentIncrease, "Increase indent (Ctrl+M)", () => editor.dispatch(adjustIndentCmd(config.behavior.indentStepPx)));
   marksToggleBtn();
 
   paraRow();
-  toggle(btn(ICONS.alignLeft, "Align left", () => editor.align("left")), (f) => f.align === "left");
-  toggle(btn(ICONS.alignCenter, "Center", () => editor.align("center")), (f) => f.align === "center");
-  toggle(btn(ICONS.alignRight, "Align right", () => editor.align("right")), (f) => f.align === "right");
-  toggle(btn(ICONS.alignJustify, "Justify", () => editor.align("justify")), (f) => f.align === "justify");
+  toggle(btn(ICONS.alignLeft, "Align left (Ctrl+L)", () => editor.align("left")), (f) => f.align === "left");
+  toggle(btn(ICONS.alignCenter, "Center (Ctrl+E)", () => editor.align("center")), (f) => f.align === "center");
+  toggle(btn(ICONS.alignRight, "Align right (Ctrl+R)", () => editor.align("right")), (f) => f.align === "right");
+  toggle(btn(ICONS.alignJustify, "Justify (Ctrl+J)", () => editor.align("justify")), (f) => f.align === "justify");
   sep();
   // Paragraph writing direction (OOXML w:bidi). RTL right-aligns + reorders.
   toggle(txtBtn("LTR", "Left-to-right paragraph", () => editor.dispatch(setDirection("ltr"))), (f) => f.direction !== "rtl");
@@ -2810,11 +2939,11 @@ if (toolbar) {
   btn(ICONS.captionList, "List of figures, tables or equations…", () => editor.openCaptionListDialog());
   btn(ICONS.crossReference, "Cross-reference to a heading, figure, table, note or bookmark…", () => editor.openCrossReferenceDialog());
   group(references, "Notes");
-  txtBtn("ab¹", "Insert footnote", () => {
+  txtBtn("ab¹", "Insert footnote (Ctrl+Alt+F)", () => {
     editor.dispatch(insertFootnoteCmd());
     editor.focus();
   }, "font-size:11px;");
-  txtBtn("abⁱ", "Insert endnote", () => {
+  txtBtn("abⁱ", "Insert endnote (Ctrl+Alt+D)", () => {
     editor.dispatch(insertEndnoteCmd());
     editor.focus();
   }, "font-size:11px;");
@@ -2851,12 +2980,67 @@ if (toolbar) {
   // ===== Review tab ========================================================
   const reviewTab = tab("review", "Review");
   group(reviewTab, "Comments");
-  txtBtn("New comment", "New comment on the selected text", () => {
-    const selection = editor.getSelection();
-    if (!selection || isCollapsed(selection)) showNotice("Select the text you want to comment on first.", "info");
-    else editor.startComment();
-  });
-  btn(ICONS.comment, "Review pane — comments and suggestions", () => toggleReview());
+  const newCommentBtn = txtBtn("New comment", "New comment (Ctrl+Alt+M)", () => editor.startComment());
+  const goToComment = (direction: 1 | -1) => (): void => {
+    showReview("comments"); // where what it says can be read
+    editor.goToReview("comment", direction);
+    editor.focus();
+  };
+  const commentBtns = [btn(ICONS.commentPrev, "Previous comment", goToComment(-1)), btn(ICONS.commentNext, "Next comment", goToComment(1))];
+  btn(ICONS.reviewPane, "Review pane — comments and suggestions", () => toggleReview());
+  group(reviewTab, "Suggestions");
+  const settle = (accept: boolean) => (): void => {
+    editor.settleSuggestion(accept);
+    editor.focus();
+  };
+  const settleBtns = [btn(ICONS.suggestionAccept, "Accept and go to the next suggestion", settle(true)), btn(ICONS.suggestionReject, "Reject and go to the next suggestion", settle(false))];
+  const goToSuggestion = (direction: 1 | -1) => (): void => {
+    editor.goToReview("suggestion", direction);
+    editor.focus();
+  };
+  const suggestionBtns = [btn(ICONS.suggestionPrev, "Previous suggestion", goToSuggestion(-1)), btn(ICONS.suggestionNext, "Next suggestion", goToSuggestion(1))];
+  refreshReviewButtons = (): void => {
+    const { suggestions, threads } = editor.getReview();
+    const viewing = editor.getMode() === "view";
+    newCommentBtn.disabled = viewing && access !== "comment";
+    languageBtn.disabled = viewing;
+    spellingBtn.disabled = viewing || !fromHost.spellcheck;
+    // Neither is for someone who may only comment.
+    languageBtn.style.display = access === "comment" ? "none" : "";
+    spellingBtn.style.display = fromHost.spellcheck && access !== "comment" ? "" : "none";
+    for (const b of commentBtns) b.disabled = !threads.some((t) => t.status === "open");
+    for (const b of suggestionBtns) b.disabled = suggestions.length === 0;
+    for (const b of settleBtns) b.disabled = viewing || suggestions.length === 0;
+  };
+  group(reviewTab, "Proofing");
+  /** What is selected, or else the caret's paragraph. */
+  const proofingRanges = (): Ranges => {
+    const ranges = editor.getSelectedRanges().filter((r) => r.end > r.start);
+    if (ranges.length > 0) return ranges;
+    const caret = editor.getSelection()?.focus;
+    const para = caret && blockById(editor.getDocument(), caret.blockId);
+    return para ? [{ para, start: 0, end: Infinity }] : [];
+  };
+  const openLanguage = (): void => {
+    const current = proofingOf(proofingRanges());
+    if (!current) return void showNotice("Select the text to set the language of first.");
+    void import("./ui/languageDialog").then(({ showLanguageDialog }) => {
+      if (teardown.signal.aborted) return;
+      showLanguageDialog({
+        surfaces,
+        current,
+        selected: editor.getSelectedRanges().some((r) => r.end > r.start),
+        likely: [...languagesOf(editor.getDocument()), ...navigator.languages.filter((l) => l.includes("-")), "en-US", "en-GB"],
+        spellcheck: fromHost.spellcheck !== null,
+        onApply: (change) => editor.dispatch(setProofing(proofingRanges(), change)),
+        onClose: () => editor.focus(),
+      });
+    });
+  };
+  const spellingBtn = btn(ICONS.spelling, "Spelling — go to the next mistake (F7)", () => editor.nextMistake());
+  const languageBtn = btn(ICONS.language, "Language of the text", () => openLanguage());
+  btn(ICONS.wordCount, "Word count", () => openWordCount());
+  refreshReviewButtons();
   group(reviewTab, "Compare");
   const compareFile = (): void => {
     const input = el("input");
@@ -4146,12 +4330,14 @@ if (toolbar) {
         body.append(emptyState("✦", "No suggestions yet. Switch the mode to Suggesting and edit — your changes become tracked proposals here."));
         return;
       }
+      // Nobody settles them who can't change the text.
+      const maySettle = editor.getMode() !== "view";
       const bar = el("div", "cw-review-actions");
-      bar.append(
+      if (maySettle) bar.append(
         mkBtn("cw-btn cw-btn-accept cw-btn-sm", "✓ Accept all", () => { editor.acceptAllSuggestions(); editor.focus(); }),
         mkBtn("cw-btn cw-btn-reject cw-btn-sm", "✗ Reject all", () => { editor.rejectAllSuggestions(); editor.focus(); }),
       );
-      body.append(bar);
+      if (maySettle) body.append(bar);
       for (const s of review.suggestions) {
         const card = el("div", "cw-sug");
         card.style.setProperty("--cw-author", colorForId(s.author.id));
@@ -4164,7 +4350,7 @@ if (toolbar) {
         meta.textContent = `${authorName(s.author)} · ${timeAgo(s.createdAt)}`;
         top.append(kind, meta);
         const actions = el("div", "cw-sug-actions");
-        actions.append(
+        if (maySettle) actions.append(
           mkBtn("cw-btn cw-btn-accept cw-btn-sm", "✓ Accept", () => { editor.acceptSuggestion(s.id); editor.focus(); }),
           mkBtn("cw-btn cw-btn-reject cw-btn-sm", "✗ Reject", () => { editor.rejectSuggestion(s.id); editor.focus(); }),
         );
@@ -4279,6 +4465,11 @@ if (toolbar) {
       if (v) build();
     };
     toggleReview = (): void => setOpen(!open);
+    showReview = (tab): void => {
+      if (open && activeTab === tab) return;
+      activeTab = tab;
+      setOpen(true);
+    };
     refreshReview = (): void => {
       if (open) build();
     };
@@ -5013,7 +5204,7 @@ if (toolbar) {
   // After showTab (which re-pins), honor the embedder's initial collapsed choice.
   if (runtime.view?.ribbonCollapsed) setCollapsed(true);
 
-  // ---- Command palette (Ctrl/Cmd+K) — every ribbon command reachable by name.
+  // ---- Command palette (Ctrl/Cmd+Shift+P, or Alt+Q as in Word) — every ribbon command reachable by name.
   // Gathers the live ribbon controls (enabled buttons only) plus any embedder
   // commands, so all ~145 actions are one keystroke away (critique Move 1).
   const gatherPaletteCommands = (): PaletteCommand[] => {
@@ -5037,7 +5228,9 @@ if (toolbar) {
   window.addEventListener(
     "keydown",
     (e) => {
-      if (!(e.ctrlKey || e.metaKey) || e.altKey || !keyMatches("k", e) || !surfaces.ownsEvent(e)) return;
+      const ctrl = e.ctrlKey || e.metaKey;
+      const asked = (ctrl && e.shiftKey && !e.altKey && keyMatches("p", e)) || (e.altKey && !ctrl && !e.shiftKey && !isMac && keyMatches("q", e));
+      if (e.defaultPrevented || !asked || !surfaces.ownsEvent(e)) return;
       e.preventDefault();
       showCommandPalette(gatherPaletteCommands(), surfaces);
     },
@@ -5127,7 +5320,7 @@ if (toolbar) {
 
     const moreBtn = el("button", "cw-minibar-btn");
     moreBtn.innerHTML = `<span style="font-size:18px;line-height:1">⋯</span>`;
-    moreBtn.title = "More commands (Ctrl+K)";
+    moreBtn.title = "More commands (Ctrl+Shift+P)";
     moreBtn.setAttribute("aria-label", "More commands");
     moreBtn.addEventListener("mousedown", (ev) => ev.preventDefault());
     moreBtn.addEventListener("click", () => showCommandPalette(gatherPaletteCommands(), surfaces));
@@ -5268,7 +5461,12 @@ if (toolbar) {
       return s;
     };
     const pageItem = item(left);
-    const wordItem = item(left);
+    const wordItem = document.createElement("button");
+    wordItem.type = "button";
+    wordItem.className = "sb-item sb-words";
+    wordItem.title = "Word count";
+    wordItem.addEventListener("click", () => openWordCount());
+    left.append(wordItem);
 
     const zBtn = (label: string, title: string, onClick: () => void): void => {
       const b = document.createElement("button");
@@ -5313,27 +5511,95 @@ if (toolbar) {
       pageItem.textContent = `Page ${Math.min(current, pageCount)} of ${pageCount}`;
     };
 
-    // This runs at every key. A paragraph that wasn't edited is the same object as before, so
-    // only the edited one is counted again.
-    const counts = new WeakMap<Paragraph, { chars: number; words: number }>();
-    const counted = (p: Paragraph): { chars: number; words: number } => {
-      let n = counts.get(p);
-      if (!n) {
-        const t = textOfRuns(p.runs);
-        counts.set(p, (n = { chars: t.length, words: t.match(/\S+/g)?.length ?? 0 }));
+    // What to count is this person's choice, for every document.
+    const COUNTED = { notes: false, headersFooters: false, tables: true, captions: true, bibliography: true };
+    let countOptions: CountOptions = Object.fromEntries(
+      Object.entries(COUNTED).map(([part, byDefault]) => {
+        const chosen = readPref(`cw:pref:count.${part}`, ["yes", "no"]);
+        return [part, chosen === null ? byDefault : chosen === "yes"];
+      }),
+    );
+    let countDialog: { refresh(): void; close(): void } | null = null;
+    let total = 0;
+
+    const selectedCounts = (): TextCounts | null => {
+      const ranges = editor.getSelectedRanges().filter((r) => r.end > r.start);
+      if (ranges.length === 0) return null;
+      const sum: TextCounts = { words: 0, chars: 0, charsNoSpaces: 0, paragraphs: 0 };
+      const { doc: shown, ranges: differ } = resolveReferences(editor.getDocument());
+      for (const range of ranges) {
+        const para = blockById(shown, range.para.id) ?? range.para;
+        const [start, end] = [toShownOffset(differ.get(para.id), range.start), toShownOffset(differ.get(para.id), range.end)];
+        const whole = start === 0 && end >= textOfRuns(para.runs).length;
+        const n = whole ? countParagraph(para) : countRuns(sliceRuns(para.runs, start, end));
+        for (const k of ["words", "chars", "charsNoSpaces", "paragraphs"] as const) sum[k] += n[k];
       }
-      return n;
+      return sum;
+    };
+    const showWords = (): void => {
+      const n = (words: number): string => words.toLocaleString("en-US");
+      const goal = editor.getDocument().wordGoal;
+      const selected = selectedCounts();
+      wordItem.textContent = `${selected ? `${n(selected.words)} of ` : ""}${n(total)}${goal && !selected ? ` of ${n(goal)}` : ""} word${total === 1 && !goal ? "" : "s"}`;
+      if (goal) {
+        const line = document.createElement("span");
+        line.className = "sb-goal";
+        const done = document.createElement("i");
+        done.style.width = `${Math.min(100, (total / goal) * 100)}%`;
+        line.append(done);
+        wordItem.append(line);
+      }
+      wordItem.title = goal ? `Word count: ${Math.floor((total / goal) * 100)}% of the goal of ${n(goal)} words` : "Word count";
+      countDialog?.refresh();
+    };
+    // A drag over text moves the selection many times in a frame.
+    let selectedFrame = 0;
+    refreshSelectedWords = (): void => {
+      selectedFrame ||= requestAnimationFrame(() => {
+        selectedFrame = 0;
+        if (!teardown.signal.aborted) showWords();
+      });
+    };
+    let countOpening = false;
+    openWordCount = (): void => {
+      if (countDialog) return countDialog.close();
+      if (countOpening) return;
+      countOpening = true;
+      void import("./ui/wordCount").then(({ showWordCount, countLines }) => {
+        countOpening = false;
+        if (teardown.signal.aborted) return;
+        // An older server doesn't know the operation that sets a goal.
+        const maySetGoal = !readonly && editor.getMode() !== "view" && (!sync || sync.serverProtocol >= 2);
+        countDialog = showWordCount({
+          surfaces,
+          counts: () => {
+            const [d, tree] = [editor.getDocument(), editor.getLayoutTree()];
+            const selected = selectedCounts();
+            return {
+              document: { ...countDocument(d, countOptions), ...countLines(tree, d, countOptions) },
+              selection: selected && { ...selected, ...countLines(tree, d, countOptions, editor.getSelectedRanges()) },
+            };
+          },
+          parts: countableParts(editor.getDocument()),
+          options: countOptions,
+          onOptions: (next) => {
+            countOptions = next;
+            for (const [part, on] of Object.entries(next)) writePref(`cw:pref:count.${part}`, on ? "yes" : "no");
+            refreshStatus();
+          },
+          goal: () => editor.getDocument().wordGoal,
+          setGoal: maySetGoal ? (words) => editor.dispatch(setWordGoal(words)) : undefined,
+          onClose: () => {
+            countDialog = null;
+            editor.focus();
+          },
+        });
+      });
     };
     refreshStatus = (): void => {
       pageCount = editor.getLayoutInfo().pageCount;
-      let chars = 0;
-      let words = 0;
-      for (const p of paragraphsOf(editor.getDocument())) {
-        const n = counted(p);
-        chars += n.chars;
-        words += n.words;
-      }
-      wordItem.textContent = `${words} word${words === 1 ? "" : "s"} · ${chars} character${chars === 1 ? "" : "s"}`;
+      total = countDocument(editor.getDocument(), countOptions).words;
+      showWords();
       const pct = Math.round(editor.getZoom() * 100);
       slider.value = String(Math.min(300, Math.max(50, pct)));
       zLabel.textContent = `${pct}%`;
@@ -5991,7 +6257,7 @@ if (!readonly) {
   const bar = document.createElement("div");
   bar.className = "cw-float-panel";
   bar.style.cssText =
-    "position:fixed;top:46px;right:24px;display:none;gap:4px;align-items:center;" +
+    "position:fixed;top:46px;right:24px;display:none;gap:4px;align-items:center;flex-wrap:wrap;max-width:calc(100vw - 48px);box-sizing:border-box;" +
     "background:#fff;border:1px solid #dadce0;border-radius:8px;padding:6px 8px;" +
     "box-shadow:0 2px 8px rgba(0,0,0,.18);z-index:10;font-size:13px;";
   const mkInput = (placeholder: string, width: number): HTMLInputElement => {
@@ -6054,15 +6320,22 @@ if (!readonly) {
   mkBtn("‹", "Previous (Shift+Enter)", () => update(editor.searchNav(-1)));
   mkBtn("›", "Next (Enter)", () => update(editor.searchNav(1)));
   // Replace is an edit — only in editable mode. Find/navigate stay for the viewer.
+  let replaceInput: HTMLInputElement | null = null;
+  const replaceParts: HTMLElement[] = [];
   if (!readonly) {
-    const replaceInput = mkInput("Replace", 120);
-    mkBtn("Replace", "Replace current", () => update(editor.searchReplaceCurrent(replaceInput.value)));
-    mkBtn("All", "Replace all", () => {
-      const n = editor.searchReplaceAll(replaceInput.value);
-      update(editor.search(findInput.value, { matchCase, wholeWord }));
-      counter.textContent += ` (${n} replaced)`;
-    });
+    const replaceWith = (replaceInput = mkInput("Replace", 120));
+    replaceParts.push(
+      replaceWith,
+      mkBtn("Replace", "Replace current", () => update(editor.searchReplaceCurrent(replaceWith.value))),
+      mkBtn("All", "Replace all", () => {
+        const n = editor.searchReplaceAll(replaceWith.value);
+        update(editor.search(findInput.value, { matchCase, wholeWord }));
+        counter.textContent += ` (${n} replaced)`;
+      }),
+    );
   }
+  // ⌘H hides the app on a Mac.
+  const isReplaceKey = (ev: KeyboardEvent): boolean => (ev.ctrlKey || (ev.metaKey && ev.shiftKey)) && !ev.altKey && keyMatches("h", ev);
   let findSurface: SurfaceHandle | null = null;
   const close = (): void => {
     bar.style.display = "none";
@@ -6078,6 +6351,7 @@ if (!readonly) {
   openFind = (): void => {
     const wasOpen = bar.style.display === "flex";
     bar.style.display = "flex";
+    for (const part of replaceParts) part.hidden = editor.getMode() === "view";
     findInput.select();
     findInput.focus();
     reSearch();
@@ -6088,7 +6362,13 @@ if (!readonly) {
 
   findInput.addEventListener("input", reSearch);
   bar.addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter") {
+    if (ev.key === "F3") {
+      update(editor.searchNav(ev.shiftKey ? -1 : 1));
+      ev.preventDefault();
+    } else if (isReplaceKey(ev) && replaceInput) {
+      ev.preventDefault();
+      replaceInput.focus();
+    } else if (ev.key === "Enter" && ev.target instanceof HTMLInputElement) {
       update(editor.searchNav(ev.shiftKey ? -1 : 1));
       ev.preventDefault();
     }
@@ -6096,9 +6376,20 @@ if (!readonly) {
     ev.stopPropagation(); // typing in the bar never reaches the editor keymap
   });
   window.addEventListener("keydown", (ev) => {
-    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && keyMatches("f", ev) && surfaces.ownsEvent(ev)) { // !altKey: AltGr is Ctrl+Alt
+    if (!surfaces.ownsEvent(ev)) return;
+    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && keyMatches("f", ev)) { // !altKey: AltGr is Ctrl+Alt
       ev.preventDefault();
       openFind();
+    } else if (ev.defaultPrevented) {
+      return; // the host's own shortcut
+    } else if (isReplaceKey(ev) && replaceInput) {
+      ev.preventDefault();
+      openFind();
+      if (findInput.value) replaceInput.focus();
+    } else if (ev.key === "F3" && !ev.shiftKey && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
+      ev.preventDefault();
+      if (bar.style.display === "flex") update(editor.searchNav(1));
+      else openFind();
     }
   }, { signal: teardown.signal });
 }
@@ -6120,6 +6411,8 @@ const handle: EditorHandle = {
   openDocx: (file) => openDocxFile(file),
   exportDocx: (options) => exportBlob("docx", options?.tracked),
   exportPdf: () => exportBlob("pdf"),
+  exportText,
+  print,
   compareWith: (other) => compareWith(other),
   share: () => goOnlineWithCurrentDoc(),
   getDocId: () => collabId,
@@ -6131,7 +6424,10 @@ const handle: EditorHandle = {
   getReview: () => editor.getReview(),
   getKnownUsers: () => editor.getKnownUsers(),
   setKnownUsers: (users) => editor.setKnownUsers((fromHost.knownUsers = users)),
-  setSpellcheck: (spellcheck) => editor.setSpellcheck((fromHost.spellcheck = spellcheck)),
+  setSpellcheck: (spellcheck) => {
+    editor.setSpellcheck((fromHost.spellcheck = spellcheck));
+    refreshReviewButtons();
+  },
   acceptSuggestion: (id) => editor.acceptSuggestion(id),
   rejectSuggestion: (id) => editor.rejectSuggestion(id),
   acceptAllSuggestions: () => editor.acceptAllSuggestions(),
@@ -6174,7 +6470,7 @@ ribbonCtx = {
 // is bound on the SAME element earlier (during createEditor), so it fires first
 // and calls preventDefault for its chords; we skip anything already handled
 // (ev.defaultPrevented) so custom bindings can never clobber Ctrl+B/I/U/Z/Y or
-// Ctrl+Enter. Listener is tied to teardown.signal, so destroy() removes it.
+// Ctrl+Enter. The editor's other shortcuts step aside for them (isHostShortcut). Listener is tied to teardown.signal, so destroy() removes it.
 if (runtime.commands?.length) {
   for (const cmd of runtime.commands) {
     if (commandRegistry.has(cmd.id)) {
@@ -6183,10 +6479,7 @@ if (runtime.commands?.length) {
     }
     commandRegistry.set(cmd.id, cmd);
   }
-  // Resolve "Mod" to the concrete platform modifier (⌘ on macOS, Ctrl elsewhere)
-  // for both conflict detection and matching.
-  const isMac = typeof navigator !== "undefined" && /Mac|iP(hone|ad|od)/.test(navigator.platform || navigator.userAgent || "");
-  const { bindings, conflicts, duplicateIds } = resolveCommandBindings(runtime.commands, isMac);
+  const { bindings, conflicts, duplicateIds } = hostShortcuts;
   for (const c of conflicts)
     console.warn(`[canvas-word] commands: keybinding "${c.raw}" for "${c.commandId}" is already bound to "${c.heldBy}" — ignored`);
   for (const id of duplicateIds)

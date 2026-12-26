@@ -1,0 +1,597 @@
+// What a clipboard holds, as HTML from Word, Google Docs, Excel or a web page, in terms
+// of our model. Nothing here depends on the document it goes into: editor/paste.ts gives
+// the pieces its styles, lists and ids.
+
+import { isHiddenBookmark, levelIndentPx, type CharStyle, type ListNumberFormat, type ParaStyle } from "@cw/shared";
+
+export interface PastedRun {
+  text: string;
+  /** Only what the source says; the rest comes from the place it is pasted at. */
+  style: Partial<CharStyle>;
+}
+
+/** What a cross-reference points at (offsets in the text of its paragraph). */
+export interface PasteTarget {
+  name: string;
+  start: number;
+  end: number;
+  whole?: true;
+}
+
+export interface PastedText {
+  kind: "text";
+  runs: PastedRun[];
+  /** From a document of ours, as are `Pasted.fields`. */
+  targets?: PasteTarget[];
+  /** "heading 1" to "heading 6", "title" or "subtitle". */
+  named?: string;
+  /** `list` is an index into `Pasted.lists`. */
+  list?: { list: number; level: number };
+  para: Partial<ParaStyle>;
+}
+
+export interface PastedImage {
+  kind: "image";
+  /** A data URL; `loadPastedImages` turns it into a stored image. */
+  src: string;
+  mediaId?: string;
+  widthPx?: number;
+  heightPx?: number;
+  alt?: string;
+}
+
+export interface PastedCell {
+  blocks: (PastedText | PastedImage)[];
+  colSpan?: number;
+  rowSpan?: number;
+  shading?: string;
+  vAlign?: "center" | "bottom";
+}
+
+export interface PastedTable {
+  kind: "table";
+  rows: PastedCell[][];
+  /** Column widths, if the source gives all of them. */
+  widthsPx?: number[];
+}
+
+export type PastedBlock = PastedText | PastedImage | PastedTable;
+
+export interface PastedLevel {
+  format: ListNumberFormat;
+  /** Word's pattern, such as "%1)". */
+  text?: string;
+  bulletChar?: string;
+  start?: number;
+}
+
+export interface Pasted {
+  blocks: PastedBlock[];
+  lists: PastedLevel[][];
+  /** The instructions of the fields that runs belong to, by their `fieldId`. */
+  fields?: Record<string, string>;
+  /** A piece of a line, which goes into the paragraph at the caret. */
+  inline: boolean;
+  /** Pictures that the clipboard only gives an address of. */
+  missingImages: number;
+}
+
+/** The part of the DOM that this needs, so that it can be tested without a browser. */
+export interface HtmlNode {
+  nodeType: number;
+  nodeName: string;
+  textContent: string | null;
+  childNodes: ArrayLike<HtmlNode>;
+  getAttribute?(name: string): string | null;
+}
+
+type Css = Map<string, string>;
+
+// ---------------------------------------------------------------------------
+// CSS
+
+const PX: Record<string, number> = { px: 1, pt: 4 / 3, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, pc: 16 };
+
+function lengthPx(value: string | undefined): number | null {
+  const m = /^\s*(-?\d*\.?\d+)(px|pt|in|cm|mm|pc)?\s*$/i.exec(value ?? "");
+  if (!m) return null;
+  const n = Number(m[1]);
+  return m[2] ? n * PX[m[2].toLowerCase()]! : n === 0 ? 0 : null;
+}
+
+const NAMED: Record<string, string> = {
+  black: "#000000", white: "#ffffff", red: "#ff0000", green: "#008000", blue: "#0000ff", yellow: "#ffff00",
+  gray: "#808080", grey: "#808080", silver: "#c0c0c0", maroon: "#800000", navy: "#000080", purple: "#800080",
+  teal: "#008080", olive: "#808000", lime: "#00ff00", aqua: "#00ffff", cyan: "#00ffff", fuchsia: "#ff00ff",
+  magenta: "#ff00ff", orange: "#ffa500",
+};
+
+/** A CSS colour as #rrggbb; null for one that is transparent, automatic or unknown. */
+function cssColor(value: string | undefined): string | null {
+  const v = (value ?? "").trim().toLowerCase();
+  const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})\b/.exec(v)?.[1];
+  if (hex) return `#${hex.length === 3 ? [...hex].map((c) => c + c).join("") : hex}`;
+  const rgb = /^rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)(?:[\s,/]+([\d.]+)(%?))?\s*\)/.exec(v);
+  if (rgb) {
+    if (rgb[4] !== undefined && Number(rgb[4]) === 0) return null;
+    return `#${[rgb[1], rgb[2], rgb[3]].map((n) => Math.min(255, Number(n)).toString(16).padStart(2, "0")).join("")}`;
+  }
+  return NAMED[/^[a-z]+/.exec(v)?.[0] ?? ""] ?? null;
+}
+
+/** Whether text of this colour would be hard to read on a white page. */
+function tooLight(hex: string): boolean {
+  const [r, g, b] = [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16));
+  return 0.299 * r! + 0.587 * g! + 0.114 * b! > 215;
+}
+
+function declarations(text: string, into: Css = new Map()): Css {
+  // A semicolon in quotes or in url(...) doesn't end a declaration.
+  for (const d of text.match(/(?:[^;"'(]|"[^"]*"|'[^']*'|\([^)]*\)|["'(])+/g) ?? []) {
+    const at = d.indexOf(":");
+    if (at > 0) into.set(d.slice(0, at).trim().toLowerCase(), d.slice(at + 1).replace(/!important/i, "").trim());
+  }
+  return into;
+}
+
+interface Sheet {
+  /** By "tag", ".class" and "tag.class", in lower case. */
+  rules: Map<string, string>;
+  /** Word's lists, by "l0:level1". */
+  levels: Map<string, Css>;
+}
+
+function readSheet(css: string): Sheet {
+  const sheet: Sheet = { rules: new Map(), levels: new Map() };
+  const text = css.replace(/\/\*[\s\S]*?\*\/|<!--|-->/g, "");
+  for (const m of text.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+    const selector = m[1]!.trim();
+    const level = /^@list\s+(l\d+:level\d+)$/i.exec(selector);
+    if (level) sheet.levels.set(level[1]!.toLowerCase(), declarations(m[2]!));
+    if (selector.startsWith("@")) continue;
+    for (const part of selector.split(",")) {
+      const key = part.trim().toLowerCase();
+      if (/^[a-z0-9]*(\.[\w-]+)?$/.test(key)) sheet.rules.set(key, `${sheet.rules.get(key) ?? ""};${m[2]!}`);
+    }
+  }
+  return sheet;
+}
+
+const fontOf = (value: string): string | null => {
+  const families = value.split(",").map((f) => f.trim()).filter(Boolean);
+  // The fonts of a system's own interface have no name that means something elsewhere.
+  const at = families.findIndex((f) => !/^["']?(-|system-ui|ui-|BlinkMac|inherit|initial|unset|var\(|sans-serif|serif|monospace|cursive|fantasy)/i.test(f));
+  return at < 0 ? null : families.slice(at).join(", ");
+};
+
+/** `outer` with what this element says about its text. */
+function charOf(tag: string, css: Css, outer: Partial<CharStyle>, link: string | null): Partial<CharStyle> {
+  const out = { ...outer };
+  if (tag === "B" || tag === "STRONG" || tag === "TH") out.bold = true;
+  if (tag === "I" || tag === "EM" || tag === "CITE") out.italic = true;
+  if (tag === "U" || tag === "INS") out.underline = true;
+  if (tag === "S" || tag === "STRIKE" || tag === "DEL") out.strikethrough = true;
+  if (tag === "CODE" || tag === "PRE" || tag === "KBD" || tag === "SAMP") out.fontFamily = "Consolas, monospace";
+  if (tag === "SUP") out.verticalAlign = "super";
+  if (tag === "SUB") out.verticalAlign = "sub";
+  if (tag === "MARK") out.highlightColor = "#ffff00";
+  if (link) out.link = link;
+
+  const weight = css.get("font-weight");
+  if (weight) out.bold = /^bold/.test(weight) || Number(weight) >= 600;
+  const slant = css.get("font-style");
+  if (slant) out.italic = /^(italic|oblique)/.test(slant);
+  const decoration = `${css.get("text-decoration") ?? ""} ${css.get("text-decoration-line") ?? ""}`;
+  if (/underline/.test(decoration)) out.underline = true;
+  if (/line-through/.test(decoration)) out.strikethrough = true;
+  const vertical = css.get("vertical-align");
+  if (vertical === "super" || vertical === "sub") out.verticalAlign = vertical;
+  const font = fontOf(css.get("font-family") ?? "");
+  if (font) out.fontFamily = font;
+  const size = lengthPx(css.get("font-size"));
+  if (size) out.fontSizePx = Math.min(96, Math.max(6, size));
+  const color = cssColor(css.get("color"));
+  if (color) out.color = color;
+  if (INLINE.has(tag)) {
+    const mark = cssColor(css.get("mso-highlight") ?? css.get("background-color") ?? css.get("background"));
+    if (mark && mark !== "#ffffff") out.highlightColor = mark;
+  }
+  return out;
+}
+
+const INLINE = new Set(["SPAN", "FONT", "MARK", "B", "I", "U", "STRONG", "EM", "A", "CODE"]);
+
+// ---------------------------------------------------------------------------
+// Blocks
+
+const BLOCKS = new Set([
+  "P", "DIV", "H1", "H2", "H3", "H4", "H5", "H6", "LI", "UL", "OL", "BLOCKQUOTE", "PRE", "ARTICLE", "SECTION", "HEADER",
+  "FOOTER", "MAIN", "ASIDE", "NAV", "ADDRESS", "DL", "DT", "DD", "FIGURE", "FIGCAPTION", "DETAILS", "SUMMARY", "FORM", "CENTER",
+]);
+const SKIPPED = new Set(["STYLE", "SCRIPT", "HEAD", "TITLE", "META", "LINK", "NOSCRIPT", "TEMPLATE", "SVG", "MATH", "IFRAME", "OBJECT", "BUTTON", "SELECT", "INPUT", "TEXTAREA"]);
+
+const CSS_FORMATS: Record<string, ListNumberFormat> = {
+  "lower-alpha": "lowerLetter", "lower-latin": "lowerLetter", "upper-alpha": "upperLetter", "upper-latin": "upperLetter",
+  "lower-roman": "lowerRoman", "upper-roman": "upperRoman", a: "lowerLetter", A: "upperLetter", i: "lowerRoman", I: "upperRoman",
+};
+const WORD_FORMATS: Record<string, ListNumberFormat> = {
+  bullet: "bullet", "alpha-lower": "lowerLetter", "alpha-upper": "upperLetter", "roman-lower": "lowerRoman", "roman-upper": "upperRoman",
+};
+
+/** The numbering that a marker such as "a)" or "·" belongs to. */
+function levelOfMarker(marker: string, level: number): PastedLevel {
+  const m = /^\(?(?:(\d+)|([a-z])|([A-Z]))([.)])/.exec(marker.replace(/\s/g, ""));
+  if (!m) return { format: "bullet" };
+  return { format: m[1] ? "decimal" : m[2] ? "lowerLetter" : "upperLetter", text: `%${level + 1}${m[4]!}` };
+}
+
+function wordLevel(css: Css | undefined, marker: string, level: number): PastedLevel {
+  if (!css) return levelOfMarker(marker, level);
+  const format = WORD_FORMATS[css.get("mso-level-number-format") ?? ""] ?? "decimal";
+  const text = (css.get("mso-level-text") ?? "")
+    .replace(/^"|"$/g, "")
+    .replace(/\\([0-9a-f]{4})|\\(.)/gi, (_, hex: string | undefined, char: string | undefined) => (hex ? String.fromCharCode(Number.parseInt(hex, 16)) : char!));
+  if (format === "bullet") return text.length === 1 && text < "\uE000" && text !== "o" ? { format, bulletChar: text } : { format };
+  const start = Number(css.get("mso-level-start-at"));
+  return { format, ...(text.includes("%") ? { text } : {}), ...(start > 1 ? { start } : {}) };
+}
+
+const isBlank = (runs: PastedRun[]): boolean => runs.every((r) => /^[ \u00a0\v]*$/.test(r.text));
+
+class Reader {
+  readonly lists: PastedLevel[][] = [];
+  missingImages = 0;
+  private readonly fields: Record<string, string> = {};
+  private out: PastedBlock[] = [];
+  private runs: PastedRun[] = [];
+  /** What the next paragraph that ends is. */
+  private next: Omit<PastedText, "kind" | "runs"> = { para: {} };
+  private wordLists = new Map<string, number>();
+  /** The HTML list that ended last, for one that goes on with `start`. */
+  private lastList: { list: number; level: number; at: number } | null = null;
+  private breakBefore = false;
+
+  constructor(private readonly sheet: Sheet, private readonly office: boolean) {}
+
+  read(root: HtmlNode): Pasted {
+    this.children(root, {}, false);
+    this.end();
+    const only = this.out.length === 1 ? this.out[0]! : null;
+    const inline = only?.kind === "text" && !only.named && !only.list && !only.para.borders;
+    return { blocks: this.out, lists: this.lists, ...(Object.keys(this.fields).length > 0 ? { fields: this.fields } : {}), inline, missingImages: this.missingImages };
+  }
+
+  private css(el: HtmlNode): Css {
+    const tag = el.nodeName.toLowerCase();
+    const out: Css = new Map();
+    const add = (key: string): void => void declarations(this.sheet.rules.get(key) ?? "", out);
+    add(tag);
+    for (const name of (el.getAttribute?.("class") ?? "").toLowerCase().split(/\s+/).filter(Boolean)) {
+      add(`.${name}`);
+      add(`${tag}.${name}`);
+    }
+    return declarations(el.getAttribute?.("style") ?? "", out);
+  }
+
+  private push(text: string, style: Partial<CharStyle>): void {
+    const last = this.runs.at(-1);
+    if (last && last.style === style) last.text += text;
+    else this.runs.push({ text, style });
+  }
+
+  /** End the paragraph; `keepEmpty` for one that the source has as an empty line. */
+  private end(keepEmpty = false): void {
+    const runs = this.runs;
+    this.runs = [];
+    const { next } = this;
+    this.next = { para: {} };
+    const last = runs.at(-1);
+    if (!last) return;
+    if (this.breakBefore) next.para.pageBreakBefore = true;
+    this.breakBefore = false;
+    if (isBlank(runs)) {
+      const breaks = runs.reduce((n, r) => n + r.text.split("\v").length - 1, 0);
+      for (let i = 0; i < Math.max(breaks, keepEmpty ? 1 : 0); i++) {
+        this.out.push({ kind: "text", runs: [{ text: "", style: last.style }], ...next });
+      }
+      return;
+    }
+    // A break at the end of a paragraph doesn't show in a browser.
+    last.text = last.text.replace(/ *\v?$/, "");
+    this.out.push({ kind: "text", runs: runs.filter((r) => r.text !== ""), ...next });
+  }
+
+  private children(node: HtmlNode, style: Partial<CharStyle>, pre: boolean): void {
+    for (const child of Array.from(node.childNodes)) this.node(child, style, pre);
+  }
+
+  private text(value: string, style: Partial<CharStyle>, pre: boolean): void {
+    if (pre) return this.push(value.replace(/\r\n?|\n/g, "\v"), style);
+    const text = value.replace(/[ \t\r\n\f]+/g, " ");
+    const before = this.runs.at(-1)?.text;
+    const cut = before === undefined || /[ \v]$/.test(before) ? text.replace(/^ /, "") : text;
+    if (cut) this.push(cut, style);
+  }
+
+  private node(node: HtmlNode, style: Partial<CharStyle>, pre: boolean): void {
+    if (node.nodeType === 3) return this.text(node.textContent ?? "", style, pre);
+    if (node.nodeType !== 1) return;
+    const tag = node.nodeName.toUpperCase();
+    const attr = (name: string): string => node.getAttribute?.(name) ?? "";
+    const css = this.css(node);
+    if (SKIPPED.has(tag) || css.get("display") === "none" || css.get("mso-hide") === "all") return;
+    if (css.get("mso-list")?.toLowerCase() === "ignore" || css.get("mso-element") === "comment-list" || /MsoCommentReference/.test(attr("class"))) return;
+    if (/page/.test(css.get("break-before") ?? "") || css.get("page-break-before") === "always") this.breakBefore = true;
+
+    if (tag === "BR") {
+      if (attr("class") === "Apple-interchange-newline" || css.get("page-break-before") === "always") return;
+      return this.push("\v", style);
+    }
+    if (tag === "HR") {
+      this.end();
+      this.out.push({ kind: "text", runs: [{ text: "", style: {} }], para: { borders: { bottom: { color: "#808080", widthPx: 1 } } } });
+      return;
+    }
+    if (tag === "IMG") return this.image(attr("src"), attr, css);
+    if (tag === "TABLE") return this.table(node, style, attr);
+    const tabs = Number(css.get("mso-tab-count"));
+    if (tabs > 0) return this.push("\t".repeat(tabs), style);
+
+    const href = tag === "A" ? attr("href").trim() : "";
+    // Word links to notes and comments by places in the file that don't come along.
+    const link = /^(https?:|mailto:|tel:|ftp:|#(?!_ftn|_edn|_msocom|_Toc))/i.test(href) ? href : null;
+    const inner = charOf(tag, css, style, link);
+    // A link has its own look.
+    if (inner.link) {
+      delete inner.color;
+      delete inner.underline;
+    } else if (inner.color && !inner.highlightColor && tooLight(inner.color)) delete inner.color;
+    const field = attr("data-cw-field");
+    const bar = field.indexOf("|");
+    if (bar > 0) {
+      inner.fieldId = field.slice(0, bar);
+      this.fields[inner.fieldId] = field.slice(bar + 1);
+    }
+    const keep = css.has("white-space") ? /^pre|break-spaces/.test(css.get("white-space")!) : pre || tag === "PRE";
+
+    if (tag === "UL" || tag === "OL") return this.list(node, tag, inner, attr, css);
+    if (!BLOCKS.has(tag)) return this.children(node, inner, keep);
+
+    this.end();
+    this.next = this.paragraph(tag, css, attr, node);
+    const targets = parseTargets(attr("data-cw-targets"));
+    if (targets) this.next.targets = targets;
+    if (this.next.named) {
+      // The document's own heading style decides how it looks.
+      this.children(node, {}, keep);
+      for (const r of this.runs) r.style = headingStyle(r.style);
+    } else this.children(node, inner, keep);
+    this.end(tag === "P" || tag === "LI");
+  }
+
+  private paragraph(tag: string, css: Css, attr: (name: string) => string, node: HtmlNode): Omit<PastedText, "kind" | "runs"> {
+    const para: Partial<ParaStyle> = {};
+    // Excel says "general" where the attribute has the alignment.
+    const said = css.get("text-align") ?? "general";
+    const align = said === "general" ? attr("align").toLowerCase() : said;
+    if (align === "center" || align === "right" || align === "justify") para.align = align;
+    if (attr("dir") === "rtl" || css.get("direction") === "rtl") {
+      para.direction = "rtl";
+      if (para.align === "right") delete para.align; // the start of the line
+    }
+    if (tag === "BLOCKQUOTE") para.indentLeftPx = 40;
+
+    const heading = /^H([1-6])$/.exec(tag)?.[1];
+    const word = /^Mso(Title|Subtitle)$/i.exec(attr("class").split(" ")[0] ?? "")?.[1]?.toLowerCase();
+    const named = heading ? `heading ${heading}` : word;
+    if (named) return { named, para };
+
+    const sides = (css.get("margin") ?? "").split(/\s+/).filter(Boolean);
+    const margin = (side: "top" | "bottom" | "left"): string | undefined =>
+      css.get(`margin-${side}`) ?? (side === "top" ? sides[0] : side === "bottom" ? sides[2] ?? sides[0] : sides[3] ?? sides[1] ?? sides[0]);
+    // Browsers put the spacing of a web page in pixels, which says nothing about a printed one.
+    const printed = (value: string | undefined): number | null => (value && !/px\s*$/.test(value) ? lengthPx(value) : null);
+    const [top, bottom, left, first] = [printed(margin("top")), printed(margin("bottom")), printed(margin("left")), printed(css.get("text-indent"))];
+    if (top !== null) para.spaceBeforePx = Math.max(0, top);
+    if (bottom !== null) para.spaceAfterPx = Math.max(0, bottom);
+
+    const mso = /\b(l\d+)\s+level(\d+)(?:\s+(lfo\d+))?/i.exec(css.get("mso-list") ?? "");
+    if (mso) {
+      const level = Math.min(8, Number(mso[2]) - 1);
+      const key = `${mso[1]} ${mso[3] ?? ""}`.toLowerCase();
+      let list = this.wordLists.get(key);
+      if (list === undefined) {
+        list = this.lists.push([]) - 1;
+        this.wordLists.set(key, list);
+      }
+      this.lists[list]![level] ??= wordLevel(this.sheet.levels.get(`${mso[1]}:level${mso[2]}`.toLowerCase()), this.marker(node), level);
+      return { list: { list, level }, para };
+    }
+
+    if (left && left > 0) para.indentLeftPx = left;
+    if (first) para.indentFirstLinePx = first;
+    return { para };
+  }
+
+  /** The bullet or number that Word writes out for programs without lists. */
+  private marker(node: HtmlNode): string {
+    for (const child of Array.from(node.childNodes)) {
+      if (child.nodeType !== 1) continue;
+      if (this.css(child).get("mso-list")?.toLowerCase() === "ignore") return child.textContent ?? "";
+      const inside = this.marker(child);
+      if (inside) return inside;
+    }
+    return "";
+  }
+
+  private open: { list: number; level: number } | null = null;
+
+  private list(node: HtmlNode, tag: string, style: Partial<CharStyle>, attr: (name: string) => string, css: Css): void {
+    this.end();
+    const items = Array.from(node.childNodes).filter((n) => n.nodeType === 1);
+    const firstItem = items.find((n) => n.nodeName.toUpperCase() === "LI");
+    const itemCss = firstItem ? this.css(firstItem) : new Map<string, string>();
+    const aria = Number(firstItem?.getAttribute?.("aria-level") ?? firstItem?.getAttribute?.("data-aria-level"));
+    const outer = this.open;
+    const level = Math.min(8, aria > 0 ? aria - 1 : outer ? outer.level + 1 : 0);
+    const type = attr("type") || (css.get("list-style-type") ?? itemCss.get("list-style-type") ?? "");
+    const start = Number(attr("start"));
+    const spec: PastedLevel = tag === "UL" ? { format: "bullet" } : { format: CSS_FORMATS[type] ?? "decimal", ...(start > 1 ? { start } : {}) };
+
+    const last = this.lastList;
+    // Word on the web makes a list of every item.
+    const goesOn =
+      last?.at === this.out.length &&
+      (level > 0 || start > 1 || tag === "UL") &&
+      (this.lists[last.list]![level]?.format ?? spec.format) === spec.format;
+    const list = outer?.list ?? (goesOn ? last.list : this.lists.push([]) - 1);
+    this.lists[list]![level] ??= spec;
+    this.open = { list, level };
+    for (const item of items) {
+      if (item.nodeName.toUpperCase() === "LI") this.item(item, style, { list, level });
+      else this.node(item, style, false);
+    }
+    this.end();
+    this.open = outer;
+    this.lastList = { list, level, at: this.out.length };
+  }
+
+  private item(node: HtmlNode, style: Partial<CharStyle>, at: { list: number; level: number }): void {
+    this.end();
+    const from = this.out.length;
+    this.node(node, style, false);
+    // The first paragraph of an item has the bullet, the others stand under it.
+    const mine = this.out.slice(from).filter((b): b is PastedText => b.kind === "text" && !b.list);
+    mine.forEach((b, i) => {
+      if (i === 0) b.list = at;
+      else b.para.indentLeftPx = levelIndentPx(at.level);
+    });
+  }
+
+  private image(src: string, attr: (name: string) => string, css: Css): void {
+    const [widthPx, heightPx] = (["width", "height"] as const).map((side) => {
+      const n = lengthPx(css.get(side)) ?? Number.parseFloat(attr(side));
+      return n > 0 ? n : undefined;
+    });
+    if ((widthPx ?? 9) <= 2 || (heightPx ?? 9) <= 2) return; // a pixel that counts visitors
+    if (!/^data:image\//i.test(src)) {
+      this.missingImages++;
+      return;
+    }
+    const { next } = this;
+    this.end();
+    this.next = { ...next, para: { ...next.para } };
+    const alt = attr("alt").trim();
+    this.out.push({ kind: "image", src, ...(widthPx ? { widthPx } : {}), ...(heightPx ? { heightPx } : {}), ...(alt ? { alt } : {}) });
+  }
+
+  private table(node: HtmlNode, style: Partial<CharStyle>, attr: (name: string) => string): void {
+    this.end();
+    const rows: HtmlNode[] = [];
+    const cols: HtmlNode[] = [];
+    const find = (n: HtmlNode): void => {
+      for (const child of Array.from(n.childNodes)) {
+        const tag = child.nodeName.toUpperCase();
+        if (tag === "TR") rows.push(child);
+        else if (tag === "COL") cols.push(child);
+        else if (/^(THEAD|TBODY|TFOOT|COLGROUP)$/.test(tag)) find(child);
+        else if (tag === "CAPTION") this.node(child, style, false);
+      }
+    };
+    find(node);
+    this.end();
+    const cellsOf = (row: HtmlNode): HtmlNode[] => Array.from(row.childNodes).filter((n) => /^T[DH]$/i.test(n.nodeName));
+    const total = rows.reduce((n, r) => n + cellsOf(r).length, 0);
+    // A page that is laid out with tables isn't a table.
+    if (total <= 1 || /^(presentation|none)$/.test(attr("role"))) {
+      for (const row of rows) for (const c of cellsOf(row)) this.children(c, style, false), this.end();
+      return;
+    }
+    const base = charOf("TABLE", this.css(node), style, null);
+    const width = (n: HtmlNode): number | null => {
+      const px = lengthPx(this.css(n).get("width")) ?? Number.parseFloat(/%/.test(n.getAttribute?.("width") ?? "%") ? "" : n.getAttribute!("width")!);
+      return px > 0 ? px : null;
+    };
+    let widths: (number | null)[] = cols.flatMap((c) => Array.from({ length: Number(c.getAttribute?.("span")) || 1 }, () => width(c)));
+    const out = rows.map((row) => {
+      const rowStyle = charOf("TR", this.css(row), base, null);
+      return cellsOf(row).map((c) => this.cell(c, rowStyle));
+    });
+    const count = Math.max(...out.map((r) => r.reduce((n, c) => n + (c.colSpan ?? 1), 0)));
+    if (widths.length !== count) widths = cellsOf(rows[0]!).map(width);
+    const known = widths.length === count && widths.every((w) => w !== null);
+    this.out.push({ kind: "table", rows: out, ...(known ? { widthsPx: widths as number[] } : {}) });
+  }
+
+  private cell(node: HtmlNode, style: Partial<CharStyle>): PastedCell {
+    const css = this.css(node);
+    const attr = (name: string): string => node.getAttribute?.(name) ?? "";
+    const outside = { out: this.out, open: this.open };
+    this.out = [];
+    this.open = this.lastList = null;
+    this.next = this.paragraph("TD", new Map([...css].filter(([k]) => k === "text-align")), attr, node);
+    const { align } = this.next.para;
+    this.children(node, charOf(node.nodeName.toUpperCase(), css, style, null), false);
+    this.end();
+    // A table in a cell becomes its lines.
+    const blocks = this.out.flatMap((b) => (b.kind === "table" ? b.rows.flatMap((r) => r.flatMap((c) => c.blocks)) : [b]));
+    this.out = outside.out;
+    this.open = outside.open;
+    this.lastList = null;
+    if (align) for (const b of blocks) if (b.kind === "text") b.para.align ??= align;
+    const cell: PastedCell = { blocks };
+    const [colSpan, rowSpan] = [Number(attr("colspan")), Number(attr("rowspan"))];
+    if (colSpan > 1) cell.colSpan = colSpan;
+    if (rowSpan > 1) cell.rowSpan = rowSpan;
+    const shading = cssColor(css.get("background-color") ?? css.get("background") ?? attr("bgcolor"));
+    if (shading && shading !== "#ffffff") cell.shading = shading;
+    const vertical = css.get("vertical-align") ?? attr("valign");
+    if (vertical === "middle") cell.vAlign = "center";
+    // Excel says "bottom" of every cell, which only shows in a tall one.
+    if (vertical === "bottom" && !this.office) cell.vAlign = "bottom";
+    return cell;
+  }
+}
+
+function headingStyle(style: Partial<CharStyle>): Partial<CharStyle> {
+  const { italic, underline, strikethrough, verticalAlign, link, fieldId } = style;
+  return {
+    ...(italic ? { italic } : {}),
+    ...(underline ? { underline } : {}),
+    ...(strikethrough ? { strikethrough } : {}),
+    ...(verticalAlign ? { verticalAlign } : {}),
+    ...(link ? { link } : {}),
+    ...(fieldId ? { fieldId } : {}),
+  };
+}
+
+/** Anybody can write to the clipboard, so this may be anything. */
+function parseTargets(json: string): PasteTarget[] | undefined {
+  if (!json) return undefined;
+  try {
+    const all = JSON.parse(json) as PasteTarget[];
+    const good = all.filter((t) => typeof t.name === "string" && isHiddenBookmark(t.name) && Number.isInteger(t.start) && Number.isInteger(t.end) && t.start >= 0 && t.end > t.start);
+    return good.length > 0 ? good : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function findAll(node: HtmlNode, tag: string, out: HtmlNode[] = []): HtmlNode[] {
+  for (const child of Array.from(node.childNodes)) {
+    if (child.nodeName.toUpperCase() === tag) out.push(child);
+    else findAll(child, tag, out);
+  }
+  return out;
+}
+
+/** `root` is the whole document of the HTML; null if there is nothing in it to paste. */
+export function readPasted(root: HtmlNode, html: string): Pasted | null {
+  const office = /urn:schemas-microsoft-com|class="?Mso/i.test(html);
+  // Only Office describes its text in a style sheet; a browser writes it on the elements.
+  const sheet = readSheet(office ? findAll(root, "STYLE").map((s) => s.textContent ?? "").join("\n") : "");
+  const pasted = new Reader(sheet, office).read(findAll(root, "BODY")[0] ?? root);
+  return pasted.blocks.length > 0 || pasted.missingImages > 0 ? pasted : null;
+}
+
+export const parsePasted = (html: string): Pasted | null => readPasted(new DOMParser().parseFromString(html, "text/html"), html);

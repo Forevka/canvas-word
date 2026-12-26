@@ -4,17 +4,20 @@ import { describe, expect, it } from "vitest";
 import type { Block, Document, EquationBlock, ImageBlock, Op, Paragraph, ReferenceTarget, TableBlock } from "@cw/shared";
 import {
   applyEdit, applyOps, captionsOf, captionTextAfterNumber, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, freshId, headingNumberingOf, listMarkers, makeDefaultStylesheet,
-  MISSING_REFERENCE, referenceTargets, resolveReferences, restoreBookmarks, textOfRuns, transformBoth,
+  MISSING_REFERENCE, paragraphsOf, referenceTargets, resolveReferences, restoreBookmarks, textOfRuns, transformBoth,
 } from "@cw/shared";
 import { createLayoutEngine } from "../layout/engine";
 import type { LayoutTree, PlacedBlock } from "../layout/layoutTree";
 import { parseMathml } from "../mathml/parse";
-import { copiedFragment } from "../input/clipboard";
-import { applyNamedStyle, deleteBackward, deleteForward, insertFragment, insertText, insertTocCmd } from "./commands";
+import { rangeToClipboard } from "../input/clipboard";
+import { readPasted } from "../input/pasteHtml";
+import { dom } from "../input/test-dom";
+import { applyNamedStyle, deleteBackward, deleteForward, insertText, insertTocCmd } from "./commands";
 import {
   captionSuggestion, equationHasNumber, insertCaptionCmd, insertCaptionListCmd, insertCrossReferenceCmd, numberEquationCmd,
   removeCaptionListCmd, setHeadingNumberingCmd, updateCaptionListCmd, updateCaptionListsCmd, type ReferenceForm,
 } from "./referenceCommands";
+import { insertPasted } from "./paste";
 import type { Command, EditorState } from "./state";
 
 const para = (id: string, text: string, style: Partial<Paragraph["style"]> = {}): Paragraph => ({
@@ -211,14 +214,37 @@ describe("cross-references", () => {
     const doc = refer(start(), "A bridge", "labelAndNumber");
     const caption = doc.blocks.find((b): b is Paragraph => b.kind === "paragraph" && textOfRuns(b.runs).includes("A bridge"))!;
     const [from, to] = [{ blockId: caption.id, offset: 0 }, { blockId: caption.id, offset: textOfRuns(caption.runs).length }];
-    const fragment = copiedFragment(doc, doc.blocks.filter((b): b is Paragraph => b.kind === "paragraph"), from, to);
+    const { html, text } = rangeToClipboard(doc, paragraphsOf(doc), from, to);
+    expect(text).toBe("Figure 1: A bridge");
+    const paste = insertPasted(readPasted(dom(html), html)!);
     const cut = applyOps(doc, deleteBackward()({ doc, selection: { anchor: from, focus: to } })!.ops);
     expect(read(cut)[1]).toBe(`See ${MISSING_REFERENCE}.`);
-    const pasted = run(cut, insertFragment(fragment), "z", 3);
+    const pasted = run(cut, paste, "z", 3);
     expect(read(pasted)[1]).toBe("See Figure 1.");
     expect(read(pasted).at(-1)).toBe("endFigure 1: A bridge");
-    const copied = run(doc, insertFragment(fragment), "h", 0);
+    const copied = run(doc, paste, "h", 0);
     expect(read(copied).slice(0, 2)).toEqual(["Figure 1: A bridgeMethod", "See Figure 2."]);
+  });
+
+  it("follow a caption that is moved with other paragraphs, and one in a table", () => {
+    const caption = (d: Document): Paragraph => paragraphsOf(d).find((p) => textOfRuns(p.runs).includes("A bridge"))!;
+    const move = (doc: Document, blocks: number, to: string): string[] => {
+      const all = paragraphsOf(doc);
+      const i = doc.blocks.findIndex((b) => b.kind === "table" || b.id === caption(doc).id);
+      const moved = doc.blocks.slice(i, i + blocks);
+      const inside = all.filter((p) => moved.some((b) => b.id === p.id || (b.kind === "table" && b.rows[0]!.cells[0]!.blocks.includes(p))));
+      const last = inside.at(-1)!;
+      const { html } = rangeToClipboard(doc, all, { blockId: inside[0]!.id, offset: 0 }, { blockId: last.id, offset: textOfRuns(last.runs).length });
+      const cut = applyOps(doc, moved.map((b) => ({ type: "removeBlock", blockId: b.id })));
+      expect(read(cut)[1]).toBe(`See ${MISSING_REFERENCE}.`);
+      return read(run(cut, insertPasted(readPasted(dom(html), html)!), to, 0));
+    };
+    const doc = refer(start(), "A bridge", "labelAndNumber");
+    const i = doc.blocks.indexOf(caption(doc));
+    const beside = { ...doc, blocks: [...doc.blocks.slice(0, i + 1), para("n", "Next"), ...doc.blocks.slice(i + 1)] };
+    expect(move(beside, 2, "h")).toEqual(expect.arrayContaining(["Figure 1: A bridge", "See Figure 1."]));
+    const inTable = { ...doc, blocks: [...doc.blocks.slice(0, i), table("t", [caption(doc)]), para("n", "Next"), ...doc.blocks.slice(i + 1)] };
+    expect(move(inTable, 2, "h")).toEqual(expect.arrayContaining(["Figure 1: A bridge", "See Figure 1."]));
   });
 });
 

@@ -10,7 +10,7 @@
 
 import type { CharStyle, Document, ImageBlock, Paragraph } from "@cw/shared";
 import type { DocPosition, DocSelection } from "@cw/shared";
-import { isCollapsed } from "@cw/shared";
+import { isCollapsed, resolveReferences } from "@cw/shared";
 import {
   words,
   blockById,
@@ -47,7 +47,7 @@ import {
 } from "../layout/geometry";
 import type { ColumnGuide, RowGuide, PagePoint } from "../paint/renderer";
 import type { CellSelection } from "../editor/state";
-import { copiedFragment, fragmentToHtml, fragmentToPlainText, tableRectToClipboard } from "./clipboard";
+import { rangeToClipboard, tableRectToClipboard } from "./clipboard";
 
 /** Unit nudge direction (x, y in document px, y-down) per arrow key — the E2
  *  object-nudge multiplies these by 1px (or 10px with Shift). */
@@ -929,14 +929,15 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
     // HTML table + tab-separated text, ahead of any (stale) text selection.
     const cell = deps.getCellSelection();
     if (cell) {
-      const found = findTableById(deps.getDoc(), cell.tableId);
+      const { doc } = resolveReferences(deps.getDoc());
+      const found = findTableById(doc, cell.tableId);
       if (found) {
         const { html, text } = tableRectToClipboard(found.table, {
           r0: cell.anchor.row,
           c0: cell.anchor.col,
           r1: cell.focus.row,
           c1: cell.focus.col,
-        });
+        }, doc);
         ev.clipboardData?.setData("text/html", html);
         ev.clipboardData?.setData("text/plain", text);
         ev.preventDefault();
@@ -948,9 +949,9 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
     const tree = deps.getTree();
     const cmp = comparePositions(tree, sel.anchor, sel.focus, scope());
     const [from, to] = cmp <= 0 ? [sel.anchor, sel.focus] : [sel.focus, sel.anchor];
-    const fragment = copiedFragment(deps.getDoc(), paragraphs(), from, to);
-    ev.clipboardData?.setData("text/html", fragmentToHtml(fragment));
-    ev.clipboardData?.setData("text/plain", fragmentToPlainText(fragment));
+    const { html, text } = rangeToClipboard(deps.getDoc(), paragraphs(), from, to);
+    ev.clipboardData?.setData("text/html", html);
+    ev.clipboardData?.setData("text/plain", text);
     ev.preventDefault();
     return true;
   };

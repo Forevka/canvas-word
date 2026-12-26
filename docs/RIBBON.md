@@ -110,7 +110,7 @@ customizeRibbon(api) {
 `onClick` receives the editor handle plus macro helpers:
 
 - Everything on the `WordCanvas` handle: `getDocument()`, `setDocument()`,
-  `openDocx()`, `exportDocx()` / `exportPdf()`, `getMode()` / `setMode()`,
+  `openDocx()`, `exportDocx()` / `exportPdf()` / `exportText()`, `getMode()` / `setMode()`,
   `getReview()`, comment methods, `share()`, …
 - `getSelection()` — the current caret/selection (or `null`).
 - `insertText(text)` — insert plain text at the caret.

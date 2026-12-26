@@ -11,6 +11,19 @@
 //   as TRANSIENT model edits outside the undo stack and commits the final text
 //   as one real insert on compositionend.
 
+/** What a paste or a drop brings. */
+export interface Clip {
+  html: string | null;
+  text: string | null;
+  files: File[];
+}
+
+export const clipOf = (data: DataTransfer | null): Clip => ({
+  html: data?.getData("text/html") || null,
+  text: data?.getData("text/plain") || null,
+  files: [...(data?.files ?? [])],
+});
+
 export interface ImeProxyDeps {
   /** View-only mode: keep the proxy focusable (so the copy/keyboard path still
    *  works) but suppress the soft keyboard and announce read-only to AT. The
@@ -22,7 +35,7 @@ export interface ImeProxyDeps {
   onDeleteBackward(): void;
   onDeleteForward(): void;
   onSplitParagraph(): void;
-  onPaste(payload: { html: string | null; text: string | null }): void;
+  onPaste(payload: Clip): void;
   onCompositionStart(): void;
   onCompositionUpdate(data: string): void;
   onCompositionEnd(data: string): void;
@@ -124,10 +137,7 @@ export function createImeProxy(container: HTMLElement, deps: ImeProxyDeps): ImeP
         return;
       case "insertFromPaste": {
         ev.preventDefault();
-        deps.onPaste({
-          html: ev.dataTransfer?.getData("text/html") || null,
-          text: ev.dataTransfer?.getData("text/plain") || null,
-        });
+        deps.onPaste(clipOf(ev.dataTransfer));
         return;
       }
       case "insertCompositionText":
@@ -135,6 +145,12 @@ export function createImeProxy(container: HTMLElement, deps: ImeProxyDeps): ImeP
       default:
         ev.preventDefault(); // never let the proxy accumulate arbitrary edits
     }
+  };
+
+  // The input event above has no files, so it only counts where there is no paste event.
+  const onPaste = (ev: ClipboardEvent): void => {
+    ev.preventDefault();
+    deps.onPaste(clipOf(ev.clipboardData));
   };
 
   const onCompositionStart = (): void => {
@@ -154,6 +170,7 @@ export function createImeProxy(container: HTMLElement, deps: ImeProxyDeps): ImeP
   };
 
   el.addEventListener("beforeinput", onBeforeInput);
+  el.addEventListener("paste", onPaste);
   el.addEventListener("compositionstart", onCompositionStart);
   el.addEventListener("compositionupdate", onCompositionUpdate);
   el.addEventListener("compositionend", onCompositionEnd);

@@ -832,21 +832,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     if (page.header) for (const b of page.header) paintParaFills(ctx, b, page.index);
     if (page.footer) for (const b of page.footer) paintParaFills(ctx, b, page.index);
 
-    // 2a. search-match highlights (over fills, under text)
-    ctx.fillStyle = theme.searchHighlight;
-    for (const r of searchRects) {
-      if (r.pageIndex === page.index) ctx.fillRect(r.x, r.y, r.width, r.height);
-    }
-    // 2b. selection highlights (over fills, under text) — adaptive "difference"
-    // blend so the band stays visible on shaded cells, not just the white page.
-    ctx.save();
-    ctx.globalCompositeOperation = "difference";
-    ctx.globalAlpha = SELECTION_DIFF_ALPHA;
-    ctx.fillStyle = SELECTION_DIFF_COLOR;
-    for (const r of selectionRects) {
-      if (r.pageIndex === page.index) ctx.fillRect(r.x, r.y, r.width, r.height);
-    }
-    ctx.restore();
+    paintHighlights(ctx, (r) => r.pageIndex === page.index);
 
     // 2c. comment highlight bands (under text, author-tinted)
     ctx.globalAlpha = 0.16;
@@ -1325,6 +1311,8 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       ctx.rect(x, y, shape.width, shape.height);
       ctx.clip();
       ctx.beginPath(); // clear the clip rect from the current path
+      // Those of the page are under the shape's fill.
+      if (!(shape.fill && "none" in shape.fill)) paintHighlights(ctx, (r) => r.pageIndex === pageIndex && r.x >= x && r.y >= y && r.x + r.width <= x + shape.width && r.y + r.height <= y + shape.height);
       ctx.save();
       ctx.translate(x + text.offsetX, y + text.offsetY);
       for (const cb of text.blocks) paintBlock(ctx, cb, pageIndex);
@@ -1335,6 +1323,19 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       if (text.overflow) paintShapeTextOverflow(ctx, x, y, shape.width, shape.height);
       ctx.restore();
     }
+  }
+
+  /** 2a and 2b: what search found, and the selection, over fills and under text. The selection
+   *  is an adaptive "difference" blend, so that it stays visible on shaded cells too. */
+  function paintHighlights(ctx: CanvasRenderingContext2D, isHere: (r: Rect) => boolean): void {
+    ctx.fillStyle = theme.searchHighlight;
+    for (const r of searchRects) if (isHere(r)) ctx.fillRect(r.x, r.y, r.width, r.height);
+    ctx.save();
+    ctx.globalCompositeOperation = "difference";
+    ctx.globalAlpha = SELECTION_DIFF_ALPHA;
+    ctx.fillStyle = SELECTION_DIFF_COLOR;
+    for (const r of selectionRects) if (isHere(r)) ctx.fillRect(r.x, r.y, r.width, r.height);
+    ctx.restore();
   }
 
   /** A small "more text below" indicator for a clipped shape text box (F3): a

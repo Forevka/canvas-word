@@ -1,7 +1,7 @@
 // Rectangular table-cell copy: HTML <table> + tab/newline plain text.
 import { describe, it, expect } from "vitest";
-import type { CharStyle, ParaStyle, Paragraph, TableBlock, TableCell } from "@cw/shared";
-import { tableRectToClipboard } from "./clipboard";
+import { defaultListDefinition, defaultStylesheet, type CharStyle, type Document, type ParaStyle, type Paragraph, type TableBlock, type TableCell } from "@cw/shared";
+import { rangeToClipboard, tableRectToClipboard } from "./clipboard";
 
 const CHAR: CharStyle = {
   fontFamily: "Georgia, serif",
@@ -48,5 +48,25 @@ describe("tableRectToClipboard", () => {
     const { text } = tableRectToClipboard(t, { r0: 0, c0: 0, r1: 1, c1: 2 });
     expect(text.split("\n")[0]).toBe("Title\t\tX"); // colspan-2 cell, blank continuation, then X
     expect(text.split("\n")[1]).toBe("a\tb\tc");
+  });
+});
+
+describe("rangeToClipboard", () => {
+  const styled = (text: string, style: Partial<ParaStyle>): Paragraph => ({ ...para(text), style: { ...PARA, ...style } });
+  const item = (text: string, level: number): Paragraph => styled(text, { list: { listId: "bullets", level } });
+  const blocks = [styled("Top", { namedStyle: "Heading1" }), item("a", 0), item("b", 2), item("c", 0), table([[cell("x"), cell("y")]]), para("The end")];
+  const doc = { blocks, section: {}, stylesheet: defaultStylesheet(), lists: { bullets: defaultListDefinition("bullet") } } as unknown as Document;
+  const paras = blocks.filter((b): b is Paragraph => b.kind === "paragraph");
+
+  it("keeps headings, nested lists and tables", () => {
+    const { html, text } = rangeToClipboard(doc, paras, { blockId: paras[0]!.id, offset: 1 }, { blockId: paras.at(-1)!.id, offset: 3 });
+    const bare = html.replace(/ style="[^"]*"/g, "").replace(/<\/?span>/g, "");
+    expect(bare).toBe("<h1>op</h1><ul><li>a<ul><li><ul><li>b</li></ul></li></ul></li><li>c</li></ul><table><tr><td><p>x</p></td><td><p>y</p></td></tr></table><p>The</p>");
+    expect(text).toBe("op\na\nb\nc\nx\ty\nThe");
+  });
+
+  it("is a piece of a line within one paragraph, also in a heading", () => {
+    const at = (offset: number) => ({ blockId: paras[0]!.id, offset });
+    expect(rangeToClipboard(doc, paras, at(0), at(2)).html).toMatch(/^<p /);
   });
 });

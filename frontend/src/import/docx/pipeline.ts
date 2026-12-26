@@ -5,7 +5,7 @@
 import type { Block, BandContainer, Document, FieldDef, Paragraph, SectionProps } from "@cw/shared";
 import { markImportedTocEntries, paragraphsOf, parseTocInstruction, textOfRuns } from "@cw/shared";
 import type { Carried } from "@cw/shared";
-import { carry, CARRY, PartReader, readParts } from "./carry";
+import { carry, CARRY, PartReader, readParts, WORD_GOAL_VAR } from "./carry";
 import { findMainDocumentPart } from "./contentTypes";
 import { parseDocumentXml, parseEndnotesXml, parseFootnotesXml, parseHeaderFooterXml } from "./documentParser";
 import { buildStylesheet, buildTableStyles, createMapper, mapSdts, type LinkResolver, type Mapper } from "./mapToModel";
@@ -223,6 +223,7 @@ export function runImport(
   if (settings.defaultTabStopPx !== undefined) doc.defaultTabStopPx = settings.defaultTabStopPx;
   if (settings.compatSettings) doc.compatSettings = settings.compatSettings;
   if (settings.docId) doc.docId = settings.docId;
+  if (settings.wordGoal !== undefined) doc.wordGoal = settings.wordGoal;
   if (settings.carried) doc.carried = settings.carried;
   partReader.dropped = false; // a drawing's warning is given where it stands
   const parts = readParts(archive, rels, partReader);
@@ -317,6 +318,8 @@ interface ParsedSettings {
   compatSettings?: { name: string; uri: string; val: string }[];
   /** w15:docId — the document's persistent identity GUID, preserved verbatim. */
   docId?: string;
+  /** Our own document variable, for `Document.wordGoal`. */
+  wordGoal?: number;
 }
 
 /** Decode the document-level settings.xml bits the model cares about. */
@@ -324,6 +327,14 @@ function parseSettings(settingsXml: string): ParsedSettings {
   const root = rootEl(parseXml(settingsXml, "settings.xml"), "w:settings");
   if (!root) return { evenAndOdd: false };
   const out: ParsedSettings = { evenAndOdd: !!onOff(el(root, "w:evenAndOddHeaders") ?? el(root, "w:evenAndOddHeadersAndFooters")) };
+  const vars = el(root, "w:docVars");
+  const goal = vars && els(vars, "w:docVar").find((v) => attr(v, "w:name") === WORD_GOAL_VAR);
+  if (vars && goal) {
+    const words = numAttr(goal, "w:val");
+    if (words !== undefined && words > 0) out.wordGoal = Math.round(words);
+    vars.children = vars.children.filter((c) => c !== goal); // the rest is carried
+    if (vars.children.length === 0) root.children = root.children.filter((c) => c !== vars);
+  }
   const carried = carry(root, CARRY.settings);
   if (carried) out.carried = carried;
   const twips = numAttr(el(root, "w:defaultTabStop"), "w:val");

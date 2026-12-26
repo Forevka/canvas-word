@@ -6,7 +6,7 @@
 /** Version of the protocol described in docs/PROTOCOL.md. The editor states its own in
  *  `hello`, and learns the server's from `ready`. Raise it for anything the other side
  *  has to know about; additions that can be ignored need no new version. */
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 /** The oldest editor this server still talks to. */
 export const MIN_PROTOCOL_VERSION = 1;
 

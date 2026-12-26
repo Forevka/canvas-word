@@ -1,4 +1,4 @@
-// Ctrl/Cmd+K command palette (critique "Move 1"). Makes every ribbon command —
+// Command palette, Ctrl/Cmd+Shift+P (critique "Move 1"). Makes every ribbon command —
 // ~145 of them — reachable by name without hunting through tabs, and doubles as
 // keyboard-first discovery. Fed the live list of ribbon controls (label + a run
 // thunk) plus any embedder commands. Registers with the surface manager (row 5)
@@ -38,7 +38,7 @@ const CSS = `
 /** Open the palette over `commands`. Non-blocking; runs the chosen command and
  *  closes. Only one palette at a time. */
 // The palette registers as an "overlay" surface, and overlays coexist by design —
-// so nothing in the surface manager stops a second Ctrl+K stacking another palette
+// so nothing in the surface manager stops a second Ctrl+Shift+P stacking another palette
 // on top of the first. This enforces the one-at-a-time contract above.
 // Keyed by owner, so each editor on the page has its own.
 const activePaletteClose = new WeakMap<SurfaceManager, () => void>();

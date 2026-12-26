@@ -355,7 +355,7 @@ npm run dev:multi      # multiple editors on one page
 - `/?stress=1000` — generate a ~1000-page perf-probe document and log timings.
 - `/?docx=<url>` — fetch and import a .docx.
 - `window.__cw` — dev hook exposing `{ doc, tree, engine, editor, … }`.
-- Keys: Ctrl+B/I/U, Ctrl+Z/Y, Ctrl+Enter (page break), Tab in tables, Esc
+- Keys: Ctrl+/ lists them. Ctrl+B/I/U, Ctrl+Z/Y, Ctrl+Enter (page break), Tab in tables, Esc
   (exit header mode / deselect), Ctrl+A/Home/End, Shift+arrows.
 
 ## Roadmap & status

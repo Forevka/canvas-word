@@ -245,6 +245,8 @@ public sealed class ParagraphBuilder
     /// <summary>Proofing/typographic language (OOXML w:lang — @w:val/@w:eastAsia/@w:bidi), each a
     /// BCP-47 tag. Round-trip only; no layout/paint effect.</summary>
     public ParagraphBuilder Lang(RunLangOptions opts) { _js.InvokeMethod("lang", opts.ToJs(_engine)); return this; }
+    /// <summary>Leave the run out of spellcheck (OOXML w:noProof), such as a name or code.</summary>
+    public ParagraphBuilder NoProof(bool on = true) { _js.InvokeMethod("noProof", on); return this; }
     public ParagraphBuilder Link(string url) { _js.InvokeMethod("link", url); return this; }
     public ParagraphBuilder Superscript(bool on = true) { _js.InvokeMethod("superscript", on); return this; }
     public ParagraphBuilder Subscript(bool on = true) { _js.InvokeMethod("subscript", on); return this; }

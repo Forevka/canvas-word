@@ -2,14 +2,15 @@
 // of a table, its cells separated by tabs. Text boxes come where they are anchored,
 // footnotes and endnotes at the end. Headers and footers, hidden text and the numbers that
 // point to notes are left out.
-import { bakeReview, isHiddenParagraph, type BakeMode, type Block, type Document, type Paragraph } from "@cw/shared";
+import { bakeReview, countText, isHiddenParagraph, resolveReferences, type BakeMode, type Block, type Document, type Paragraph } from "@cw/shared";
 import type { ChangeStore } from "../store/ChangeStore";
 import { loadWithReview } from "../store/history";
 
 /** At most `max` characters, and never half of one. */
 export const cut = (text: string, max: number): string => (text.length <= max ? text : text.slice(0, max).replace(/[\uD800-\uDBFF]$/, ""));
 
-export function plainText(doc: Document): string {
+export function plainText(model: Document): string {
+  const { doc } = resolveReferences(model); // captions and cross-references as they read
   const noted = { footnotes: new Set<string>(), endnotes: new Set<string>() };
   const paragraph = (p: Paragraph): string[] => {
     if (isHiddenParagraph(p)) return [];
@@ -61,7 +62,7 @@ export class DocumentTexts {
     const now = await loadWithReview(store, docId);
     if (!now) return null;
     const text = plainText(bakeReview(now.doc, now.review, tracked));
-    return this.keep(key, { version: now.version, text, words: text.match(/\S+/g)?.length ?? 0, revision });
+    return this.keep(key, { version: now.version, text, words: countText(text).words, revision });
   }
 
   private keep(key: string, entry: DocumentText & { revision: string }): DocumentText {

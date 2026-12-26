@@ -85,8 +85,12 @@ Reconnect after anything else as well, waiting longer each time.
 
 ## Versions of the protocol
 
-`hello` and `ready` each carry the sender's `protocol`. The current version is **1**, and
+`hello` and `ready` each carry the sender's `protocol`. The current version is **2**, and
 a client that sends none is taken to speak version 1.
+
+| Version | New in it |
+| --- | --- |
+| 2 | The operation `setWordGoal`. |
 
 - **Servers support older clients.** People keep a tab open for days, and embedders update
   the editor when it suits them. A server refuses a client only below its

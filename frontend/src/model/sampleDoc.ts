@@ -529,7 +529,7 @@ export function sampleDoc(): Document {
       run("emboss", { emboss: true }), run(", "), run("imprint", { imprint: true }), run(", a "),
       run("bordered", { runBorder: { color: "#1a73e8", widthPx: 1 } }), run(" run, a "),
       run("grid-snap-off", { snapToGrid: false }), run(" run (w:snapToGrid), a "),
-      run("French-tagged", { lang: { val: "fr-FR" } }), run(" run (w:lang), and "),
+      run("French-tagged", { lang: { val: "fr-FR" } }), run(" run (w:lang), a name kept out of spellcheck ("), run("Wordcanvas", { noProof: true }), run(", w:noProof), and "),
       run("fitText", { fitTextPx: 60 }),
       run(" — all round-trip through Word's w:rPr."),
     ]),
@@ -946,6 +946,7 @@ export function sampleDoc(): Document {
     // Document-level default tab interval (w:defaultTabStop) — 0.75in instead of the
     // engine's 0.5in fallback, so the tab-stop demo above visibly honors it (#63).
     defaultTabStopPx: 72,
+    wordGoal: 5000,
   };
   return doc;
 }

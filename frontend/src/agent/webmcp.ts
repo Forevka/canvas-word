@@ -325,6 +325,7 @@ export function registerAgentTools(
       inputSchema: { type: "object", properties: { id: { type: "string", description: "Suggestion id; omit to accept all" } } },
       execute: (args) => {
         const id = str(args.id);
+        if (editor.getMode() === "view") return fail("not in view mode: it changes the text");
         if (id) editor.acceptSuggestion(id);
         else editor.acceptAllSuggestions();
         return ok(id ? `accepted ${id}` : "accepted all");
@@ -337,6 +338,7 @@ export function registerAgentTools(
       inputSchema: { type: "object", properties: { id: { type: "string", description: "Suggestion id; omit to reject all" } } },
       execute: (args) => {
         const id = str(args.id);
+        if (editor.getMode() === "view") return fail("not in view mode: it changes the text");
         if (id) editor.rejectSuggestion(id);
         else editor.rejectAllSuggestions();
         return ok(id ? `rejected ${id}` : "rejected all");

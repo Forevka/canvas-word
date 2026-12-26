@@ -133,6 +133,14 @@ public sealed class DocumentBuilder : StoryBuilderBase<DocumentBuilder>
         return this;
     }
 
+    /// <summary>Set how many words the document should get; the editor shows it next to the
+    /// word count. Non-positive values are ignored.</summary>
+    public DocumentBuilder WordGoal(int words)
+    {
+        JsScope.InvokeMethod("wordGoal", words);
+        return this;
+    }
+
     /// <summary>Register (or override) a REAL table style (OOXML w:style[type=table]) with
     /// conditional bands. Reference it from <c>.Table(rows, new TableOptions { StyleId = def.Id })</c>.</summary>
     public DocumentBuilder TableStyle(TableStyleDef def)

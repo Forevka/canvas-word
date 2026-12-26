@@ -158,6 +158,7 @@ export type Op =
   | { type: "setField"; id: string; def: FieldDef | null }
   /** With `tocId`, of that list in `Document.tocs` instead of the table of contents. */
   | { type: "setTocInstruction"; instruction: string | null; tocId?: string }
+  | { type: "setWordGoal"; words: number | null }
   | { type: "setBookmark"; name: string; range: BookmarkRange | null }
   | { type: "setDocument"; doc: Document };
 
@@ -261,6 +262,7 @@ export function styleEq(a: CharStyle, b: CharStyle): boolean {
     // run must not merge with a plain (default-on) neighbour (issue #161).
     (a.snapToGrid ?? true) === (b.snapToGrid ?? true) &&
     (a.fitTextPx ?? 0) === (b.fitTextPx ?? 0) &&
+    !!a.noProof === !!b.noProof &&
     langEq(a.lang, b.lang) && // proofing language (w:lang) — runs with different tags must not merge
     runBorderEq(a.runBorder, b.runBorder) &&
     symbolEq(a.symbol, b.symbol) // symbol glyphs (w:sym) carry font+codepoint — never merge with text
@@ -1491,6 +1493,16 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
         inverse: { type: "setTocInstruction", instruction: old },
         mapPosition: identity,
         dirtyBlockIds: [], // entries are regenerated via insert/removeBlock ops in the same tx
+      };
+    }
+
+    case "setWordGoal": {
+      const { wordGoal: old, ...rest } = doc;
+      return {
+        doc: op.words === null ? rest : { ...rest, wordGoal: op.words },
+        inverse: { type: "setWordGoal", words: old ?? null },
+        mapPosition: identity,
+        dirtyBlockIds: [],
       };
     }
 
