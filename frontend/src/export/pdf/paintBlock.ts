@@ -88,11 +88,11 @@ export interface PaintCtx {
   /**
    * Split `text` into face-homogeneous segments, registering every face used
    * (including fallbacks) with pdfkit so they are subset-embedded. Returns an
-   * array of `{ text, pdfkitName, font }` tuples; paintLine paints each tuple
+   * array of `{ text, pdfkitName, widthAt }` tuples; drawText paints each tuple
    * in sequence at the right x position.
    *
    * Optional so tests that only exercise non-text paint paths (markers, bullets)
-   * can supply a minimal PaintCtx. When absent, paintLine falls back to a
+   * can supply a minimal PaintCtx. When absent, drawText falls back to a
    * single-segment paint using `ctx.font()`.
    */
   textSegments?: (
@@ -100,7 +100,7 @@ export interface PaintCtx {
     family: string,
     bold: boolean,
     italic: boolean,
-  ) => Array<{ text: string; pdfkitName: string; font: import("fontkit").Font }>;
+  ) => Array<{ text: string; pdfkitName: string; widthAt: (sizePx: number) => number }>;
   /** Image bytes for a src, or undefined if unresolved/unsupported. */
   image: (src: string) => Uint8Array | undefined;
   warn: (code: string, detail?: string) => void;
@@ -110,6 +110,16 @@ export interface PaintCtx {
   destName?: (ref: { blockId?: string; anchor?: string }) => string | undefined;
 }
 
+/** Draw text on one line. What the face lacks comes from its stand-ins (see segmentByFace), as it was measured. */
+function drawText(ctx: PaintCtx, text: string, family: string, s: { bold?: boolean; italic?: boolean }, sizePx: number, color: string, x: number, baselineY: number, wordSpacing = 0): void {
+  const segs = ctx.textSegments?.(text, family, !!s.bold, !!s.italic) ?? [{ text, pdfkitName: ctx.font(family, !!s.bold, !!s.italic), widthAt: () => 0 }];
+  for (const seg of segs) {
+    ctx.doc.font(seg.pdfkitName).fontSize(sizePx).fillColor(color).text(seg.text, x, baselineY, { lineBreak: false, baseline: "alphabetic", wordSpacing });
+    // pdfkit adds the word spacing to every U+0020.
+    x += seg.widthAt(sizePx) + (wordSpacing ? seg.text.split(" ").length - 1 : 0) * wordSpacing;
+  }
+}
+
 const firstFamily = (stack: string): string => (stack.split(",")[0] ?? "sans-serif").trim();
 
 /** Paint a page's margin line numbers (w:lnNumType). Each label is already
@@ -117,16 +127,7 @@ const firstFamily = (stack: string): string => (stack.split(",")[0] ?? "sans-ser
  *  baseline), so this just selects the font and draws — the PDF counterpart of
  *  the canvas renderer's line-number pass. */
 export function paintLineNumbers(ctx: PaintCtx, lineNumbers: NonNullable<Page["lineNumbers"]>): void {
-  const { doc } = ctx;
-  for (const ln of lineNumbers) {
-    const s = ln.style;
-    const name = ctx.font(drawnFamily(s), !!s.bold, !!s.italic);
-    doc
-      .font(name)
-      .fontSize(s.fontSizePx)
-      .fillColor(s.color as string)
-      .text(ln.text, ln.x, ln.baseline, { lineBreak: false, baseline: "alphabetic" });
-  }
+  for (const ln of lineNumbers) drawText(ctx, ln.text, drawnFamily(ln.style), ln.style, ln.style.fontSizePx, ln.style.color as string, ln.x, ln.baseline);
 }
 
 export function paintWatermark(ctx: PaintCtx, w: PlacedWatermark): void {
@@ -229,6 +230,7 @@ export function paintBlock(ctx: PaintCtx, block: PlacedBlock): void {
         block.custom.data,
         (family, bold, italic) => ctx.font(family, bold, italic),
         ctx.warn,
+        ctx.textSegments,
       );
       return;
     }
@@ -293,15 +295,7 @@ export function paintBlock(ctx: PaintCtx, block: PlacedBlock): void {
     if (shape) {
       drawBulletShape(doc, shape, s.color as string);
     } else {
-      const name = ctx.font(drawnFamily(s), !!s.bold, !!s.italic);
-      doc
-        .font(name)
-        .fontSize(s.fontSizePx)
-        .fillColor(s.color as string)
-        .text(block.marker.text, block.marker.x, markerBaseline, {
-          lineBreak: false,
-          baseline: "alphabetic",
-        });
+      drawText(ctx, block.marker.text, drawnFamily(s), s, s.fontSizePx, s.color as string, block.marker.x, markerBaseline);
     }
   }
 
@@ -328,12 +322,7 @@ export function paintBlock(ctx: PaintCtx, block: PlacedBlock): void {
       const baseline = block.y + line.y + line.ascent;
       const s = block.toc.style;
       const color = normalizeLinkBlue(s.color);
-      const name = ctx.font(drawnFamily(s), !!s.bold, !!s.italic);
-      doc
-        .font(name)
-        .fontSize(s.fontSizePx)
-        .fillColor(color)
-        .text(block.toc.numText, block.toc.numX, baseline, { lineBreak: false, baseline: "alphabetic" });
+      drawText(ctx, block.toc.numText, drawnFamily(s), s, s.fontSizePx, color, block.toc.numX, baseline);
       const lastFrag = line.fragments[line.fragments.length - 1];
       const fromX = block.x + (lastFrag ? lastFrag.x + lastFrag.width : 0) + TOC_LEADER_GAP_PX;
       const toX = block.toc.numX - TOC_LEADER_GAP_PX;
@@ -380,10 +369,7 @@ function drawMathBoxPdf(ctx: PaintCtx, box: MathBox, originX: number, baselineY:
   const { doc } = ctx;
   const family = firstFamily(MATH_FONT_FAMILY);
   for (const r of box.rules) doc.rect(originX + r.x, baselineY + r.y, r.w, r.h).fill(color);
-  for (const g of box.glyphs) {
-    const name = ctx.font(family, g.bold, g.italic);
-    doc.font(name).fontSize(g.sizePx).fillColor(color).text(g.text, originX + g.x, baselineY + g.y, { lineBreak: false, baseline: "alphabetic" });
-  }
+  for (const g of box.glyphs) drawText(ctx, g.text, family, g, g.sizePx, color, originX + g.x, baselineY + g.y);
 }
 
 function paintLine(ctx: PaintCtx, block: PlacedBlock, line: LineBox, baselineY: number): void {
@@ -428,51 +414,9 @@ function paintLine(ctx: PaintCtx, block: PlacedBlock, line: LineBox, baselineY: 
     // advance, so stretch the glyphs horizontally about the fragment's left edge.
     const wScale = widthScale(s);
 
-    // Per-glyph fallback: split the fragment text into face-homogeneous segments
-    // so characters the primary face lacks are rendered from a fallback face
-    // (StixTwoMath covers ✓ U+2713, ☒ U+2612, etc.). Both measure (fontkitContext)
-    // and paint use segmentByFace so reserved widths match painted positions.
-    if (ctx.textSegments) {
-      const segs = ctx.textSegments(frag.text, drawnFamily(s), !!s.bold, !!s.italic);
-      // Apply wScale once around all segments — the scale origin is the fragment's
-      // left edge (x) so every segment's logical advance maps to the right visual x.
-      if (wScale !== 1) doc.save().scale(wScale, 1, { origin: [x, baselineY + vShift] });
-      const wordSpacingPx = frag.wordSpacingPx ?? 0;
-      let curX = x;
-      for (const seg of segs) {
-        doc
-          .font(seg.pdfkitName)
-          .fontSize(sizePx)
-          .fillColor(rp.color)
-          .text(seg.text, curX, baselineY + vShift, {
-            lineBreak: false,
-            baseline: "alphabetic",
-            wordSpacing: wordSpacingPx,
-          });
-        // Advance by the glyph run width PLUS pdfkit's per-space wordSpacing, which
-        // it adds to every U+0020 — otherwise a segment containing spaces leaves the
-        // next (fallback) segment shifted too far left.
-        const spaceCount = wordSpacingPx ? (seg.text.match(/ /g)?.length ?? 0) : 0;
-        curX +=
-          seg.font.layout(seg.text).advanceWidth * (sizePx / seg.font.unitsPerEm) +
-          spaceCount * wordSpacingPx;
-      }
-      if (wScale !== 1) doc.restore();
-    } else {
-      // Fallback for minimal PaintCtx (tests that don't supply textSegments).
-      const name = ctx.font(drawnFamily(s), !!s.bold, !!s.italic);
-      if (wScale !== 1) doc.save().scale(wScale, 1, { origin: [x, baselineY + vShift] });
-      doc
-        .font(name)
-        .fontSize(sizePx)
-        .fillColor(rp.color)
-        .text(frag.text, x, baselineY + vShift, {
-          lineBreak: false,
-          baseline: "alphabetic",
-          wordSpacing: frag.wordSpacingPx ?? 0,
-        });
-      if (wScale !== 1) doc.restore();
-    }
+    if (wScale !== 1) doc.save().scale(wScale, 1, { origin: [x, baselineY + vShift] });
+    drawText(ctx, frag.text, drawnFamily(s), s, sizePx, rp.color, x, baselineY + vShift, frag.wordSpacingPx ?? 0);
+    if (wScale !== 1) doc.restore();
 
     const th = decorationThickness(s.fontSizePx);
     if (rp.underline) {

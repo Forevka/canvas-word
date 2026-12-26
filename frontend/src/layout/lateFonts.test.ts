@@ -12,7 +12,7 @@ let widths: Record<string, number> = {};
 const context = (): MeasureContext => ({
   font: "",
   measureText(text) {
-    return { width: text.length * (widths[this.font.split("px ")[1]!] ?? 10), fontBoundingBoxAscent: 10, fontBoundingBoxDescent: 2 };
+    return { width: text.length * (widths[this.font.split("px ")[1]!.split(",")[0]!] ?? 10), fontBoundingBoxAscent: 10, fontBoundingBoxDescent: 2 };
   },
 });
 vi.stubGlobal("OffscreenCanvas", class { getContext = context; });
