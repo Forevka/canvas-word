@@ -99,7 +99,7 @@ async function check(a: Document, b: Document): Promise<{ xml: (part: string) =>
 /** Without the numbers and references that are worked out: until Word updates them, they are
  *  those of the comparison. */
 const ownTexts = (d: Document): string[] => {
-  const workedOut = (id: string | undefined): boolean => id !== undefined && /^(?:SEQ|REF|PAGEREF)$/.test(d.fields?.[id]?.name ?? "");
+  const workedOut = (id: string | undefined): boolean => id !== undefined && /^(?:SEQ|REF|PAGEREF|CITATION)$/.test(d.fields?.[id]?.name ?? "");
   return texts([...everyBlock(d.blocks)].map((b) => (b.kind === "paragraph" ? { ...b, runs: b.runs.filter((r) => !workedOut(r.style.fieldId)) } : b)));
 };
 const texts = (blocks: Block[]): string[] => [...everyBlock(blocks)].flatMap((b) => (b.kind === "paragraph" ? [textOfRuns(b.runs)] : []));
@@ -144,6 +144,19 @@ describe("a comparison for Word", () => {
     expect(heads.match(/<w:del /g)).toHaveLength(2);
     expect(xml("document")).toMatch(/<w:del [^>]*><w:r>(?:(?!<\/w:del>).)*<w:drawing/s);
     expect(xml("document")).toMatch(/<w:ins [^>]*><w:r>(?:(?!<\/w:ins>).)*<w:drawing/s);
+  });
+
+  it("tracks a citation that came, and not the numbers after it", async () => {
+    const cite = (id: string, tag: string) => ({ [id]: { id, name: "CITATION", kind: "builtin", instruction: ` CITATION ${tag} \\l 1033 `, spec: { type: "CITATION", items: [{ tag }] } } }) as Document["fields"];
+    const source = (tag: string) => ({ [tag]: { tag, type: "book" as const, title: `On ${tag}`, author: [{ family: tag }], year: "2020" } });
+    const list: Block = { kind: "custom", id: "list", revision: 0, customType: "wordcanvas:bibliography", data: {} };
+    const last = p([run("Second "), run("[1]", { fieldId: "a" }), run(".")]);
+    const a = doc([p("First."), last, list, p("End.")], { fields: cite("a", "Ash")!, sources: source("Ash"), citationSettings: { style: "ieee" } });
+    const b = doc([p([run("First "), run("[1]", { fieldId: "b" }), run(".")]), last, list, p("End.")], { fields: { ...cite("a", "Ash"), ...cite("b", "Birch") }, sources: { ...source("Ash"), ...source("Birch") }, citationSettings: { style: "ieee" } });
+    const { xml } = await check(a, b);
+    expect(xml("document").split("Second")[1]).not.toContain("<w:ins ");
+    expect(xml("document")).not.toContain("<w:del ");
+    expect(xml("document")).toMatch(/<w:ins (?:(?!<\/w:ins>).)*CITATION Birch/s);
   });
 
   it("says what Word has no tracked change for, and what it took out of content controls", async () => {
