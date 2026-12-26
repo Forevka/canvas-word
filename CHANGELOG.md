@@ -136,6 +136,9 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
   it was on no page. A row that is kept together begins on a new page first.
 - Text beside a picture keeps to the margin when it has an indent and is centred or aligned right, and goes below a
   picture that leaves no room for a few letters.
+- A line no longer ends in the middle of a word where its formatting changes ("Auth|or5"), nor before a closing bracket or
+  full stop in bold, or the number of a note. As in Word, a word is only divided after a hyphen or dash, and in scripts
+  without spaces: no longer at a slash or a bracket within it.
 - A footnote whose number stands beside a picture is shown.
 - A file that asks for an impossible number of columns, or for impossible margins or page numbers, no longer stops the
   editor or the export.

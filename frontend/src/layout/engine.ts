@@ -8,6 +8,7 @@ import {
   layoutNextRichInlineLineRange,
   materializeRichInlineLineRange,
   type RichInlineCursor,
+  type RichInlineLineRange,
 } from "@chenglou/pretext/rich-inline";
 import type { Block, CharStyle, CustomBlock, Document, EquationBlock, ImageBlock, LineNumbering, PageNumFmt, Paragraph, ParaStyle, Run, SectionBreakType, SectionProps, ShapeBlock, TableBlock, TableCell, TabStop } from "@cw/shared";
 import { getBlockType } from "../blockRegistry";
@@ -19,7 +20,7 @@ import { placeLists } from "./derivedText";
 export { effectiveSection, resolveSections } from "@cw/shared";
 import { countListItem, markerText, pageNumberText, type ListDefinition, type ListLevel } from "@cw/shared";
 import type { InlineFragment, LayoutTree, LineBox, Page, PlacedBlock, PlacedImage, PlacedShape, PlacedWatermark } from "./layoutTree";
-import { PrepareCache, prepareRunSegment, setActiveCjkFallback, setActiveArabicFallback, setActiveHebrewFallback, applyCjkLocale, type PreparedSegment } from "./prepareCache";
+import { dividesWord, PrepareCache, prepareRunSegment, setActiveCjkFallback, setActiveArabicFallback, setActiveHebrewFallback, applyCjkLocale, type PreparedSegment } from "./prepareCache";
 import { charStyleToFont, fontMetrics, measureTextWidth } from "./metrics";
 import { placeWatermark } from "./watermark";
 import { widthScale, PARA_BORDER_PAD_PX } from "../paint/paintStyle";
@@ -428,6 +429,23 @@ function emptyLineMetrics(p: Paragraph): { height: number; ascent: number } {
   return { height, ascent: (height - natural) / 2 + m.ascent };
 }
 
+/** The widest line that ends where Word would end it, which isn't at every place that pretext
+ *  offers. Only a word that is wider than the line is cut. */
+function nextLineRange(seg: PreparedSegment, maxWidth: number, cursor: RichInlineCursor | undefined): RichInlineLineRange | null {
+  const range = layoutNextRichInlineLineRange(seg.prepared, maxWidth, cursor);
+  let line = range;
+  while (line && line.fragments.length > 0 && endsInWord(seg, line)) {
+    const last = line.fragments.at(-1)!;
+    const shorter = layoutNextRichInlineLineRange(seg.prepared, line.width - (line.end.graphemeIndex > 0 ? last.occupiedWidth : 0.1), cursor);
+    if (!shorter || shorter.width >= line.width || (shorter.fragments.length === 1 && shorter.end.graphemeIndex > 0)) return range;
+    line = shorter;
+  }
+  return line;
+}
+
+const endsInWord = (seg: PreparedSegment, { end, fragments }: RichInlineLineRange): boolean =>
+  end.graphemeIndex > 0 ? fragments.length > 1 : dividesWord(seg, end);
+
 /** Break ONE line of a SEGMENT at maxWidth. Mutates runCursors (snapshot before
  *  calling if the line might be rejected and re-broken at another width). */
 function breakNextLine(
@@ -438,7 +456,7 @@ function breakNextLine(
   runStarts: number[],
   runCursors: number[],
 ): BrokenLine | null {
-  const range = layoutNextRichInlineLineRange(seg.prepared, maxWidth, cursor);
+  const range = nextLineRange(seg, maxWidth, cursor);
   if (range === null) return null;
   const line = materializeRichInlineLineRange(seg.prepared, range);
 
@@ -694,7 +712,7 @@ function layoutTabbedSegment(
     // overflow opens new full-width lines at the left margin. Use the CJK-split
     // runs the prepare actually saw so itemIndex/offset/cursor stay in sync.
     const prep = prepareRunSegment(pc.runs);
-    const pseg: PreparedSegment = { prepared: prep.prepared, runs: prep.runs, startOffset: pc.start };
+    const pseg: PreparedSegment = { ...prep, startOffset: pc.start };
     const runStarts = segRunOffsets(prep.runs, pc.start);
     const runCursors = prep.runs.map(() => 0);
     let cursor: RichInlineCursor | undefined = undefined;
