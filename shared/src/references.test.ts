@@ -48,6 +48,68 @@ class Doc {
 const reads = (doc: Document): string[] => bodyParagraphs(resolveReferences(doc).doc).map((p) => textOfRuns(p.runs));
 const ref = (bookmark: string, show?: Extract<FieldSpec, { type: "REF" }>["show"]): FieldSpec => ({ type: "REF", bookmark, ...(show ? { show } : {}) });
 
+/** "Chapter 1." and "a)" */
+const headingNumbers = (): NonNullable<Document["lists"]> => ({
+  h: { id: "h", levels: (["Chapter %1.", "%2)"] as const).map((text, i) => ({ format: i ? "lowerLetter" : "decimal", text, start: 1, indentLeftPx: 0, hangingPx: 0 })) },
+});
+
+describe("what a header says of its page", () => {
+  const thesis = (): Doc => {
+    const d = new Doc().add("front", ["front"]).heading("One", 1).add("end", ["end"]).heading("Two", 1).add("z", ["z"]);
+    d.doc.section.header = [d.para("head", ["In ", ["f", { type: "STYLEREF", level: 1 }]])];
+    d.doc.section.footer = [d.para("foot", ["no field"])];
+    return d;
+  };
+  const says = (doc: Document, k: number): Block[] => {
+    const { doc: shown, pages } = resolveReferences(doc);
+    return pages!.read(shown.section.header!, () => k).blocks;
+  };
+
+  it("is that of the first page of its section until the pages are known", () => {
+    const { doc } = thesis();
+    const own = thesis().para("own", ["", ["g", { type: "STYLEREF", level: 1, last: true }]]);
+    doc.fields!.g = { id: "g", name: "STYLEREF", kind: "builtin", instruction: " STYLEREF 1 ", spec: { type: "STYLEREF", level: 1 } };
+    const end = doc.blocks[2] as Paragraph;
+    doc.blocks[2] = { ...end, style: { ...end.style, sectionBreak: { type: "nextPage", props: { header: [own] } } } };
+    const shown = resolveReferences(doc).doc;
+    const [first] = (shown.blocks[2] as Paragraph).style.sectionBreak!.props.header!;
+    expect(textOfRuns((first as Paragraph).runs)).toBe("One");
+    expect(textOfRuns((shown.section.header![0] as Paragraph).runs)).toBe("In Two");
+    expect(doc.blocks[2]).toMatchObject({ style: { sectionBreak: { props: { header: [own] } } } });
+  });
+
+  it("is the same array for the same text, so that a key pressed in the text lays out no header", () => {
+    const { doc } = thesis();
+    const typed = applyOps(doc, [{ type: "insertText", at: { blockId: "z", offset: 1 }, text: "z" }]);
+    for (const k of [0, 1]) expect(says(typed, k)).toBe(says(doc, k));
+    expect(says(doc, 0)).not.toBe(says(doc, 1));
+    expect(resolveReferences(typed).doc.section.header).toBe(resolveReferences(doc).doc.section.header);
+    const renamed = applyOps(doc, [{ type: "insertText", at: { blockId: "Two", offset: 3 }, text: "!" }]);
+    expect(says(renamed, 0)).toBe(says(doc, 0));
+    expect(textOfRuns((says(renamed, 1)[0] as Paragraph).runs)).toBe("In Two!");
+    // No field in it: as it is in the document.
+    expect(resolveReferences(doc).pages!.read(doc.section.footer!, () => 0).blocks).toBe(doc.section.footer);
+  });
+
+  it("is written as Word has it, and read again the same", () => {
+    const parse = (s: string): FieldSpec | undefined => parseFieldSpec(parseFieldInstruction(s), DEFAULT_CHAR_STYLE);
+    for (const spec of [
+      { type: "STYLEREF", level: 1 }, { type: "STYLEREF", level: 1, last: true }, { type: "STYLEREF", level: 2, show: "number" }, { type: "STYLEREF", level: 2, show: "fullNumber", last: true },
+      { type: "STYLEREF", level: 2, show: "relativeNumber" }, { type: "STYLEREF", level: 1, show: "position" }, { type: "STYLEREF", level: 0, style: "Part Title" }, { type: "STYLEREF", level: 0, style: "Titre 1", number: true },
+    ] satisfies FieldSpec[]) expect(parse(buildInstruction(spec)), buildInstruction(spec)).toEqual(spec);
+    expect(buildInstruction({ type: "STYLEREF", level: 1 })).toBe(' STYLEREF "Heading 1" ');
+    expect(parse(" STYLEREF  1 \\n \\l \\* MERGEFORMAT ")).toEqual({ type: "STYLEREF", level: 1, show: "number", last: true });
+  });
+
+  it("says above or below in the text, and numbers as Word has them", () => {
+    const d = new Doc();
+    d.doc.lists = headingNumbers();
+    d.add("a", [["p1", { type: "STYLEREF", level: 1, show: "position" }]]).heading("One", 1).heading("Sub", 2);
+    d.add("b", [["p2", { type: "STYLEREF", level: 1, show: "position" }], " ", ["n", { type: "STYLEREF", level: 2, show: "number" }], " ", ["w", { type: "STYLEREF", level: 2, show: "fullNumber" }]]);
+    expect(reads(d.doc)).toEqual(["below", "One", "Sub", "above a) Chapter 1.a)"]);
+  });
+});
+
 describe("caption numbers", () => {
   it("count in reading order, each label for itself, through tables and text boxes", () => {
     const d = new Doc().figure("a").add("t1", ["Table ", ["nt", { type: "SEQ", label: "Table" }]]);
@@ -199,7 +261,7 @@ describe("cross-references", () => {
     expect(buildInstruction(specs[0]!)).toBe(" SEQ Figure \\* ARABIC ");
     expect(buildInstruction({ type: "SEQ", label: "Figure", resetLevel: 1 })).toBe(" SEQ Figure \\* ARABIC \\s 1 ");
     // What we would get wrong stays what Word made of it.
-    for (const s of ["REF _Ref1 \\r \\p \\h", "SEQ Figure \\h", "SEQ Figure \\* CardText", "SEQ Figure other", "STYLEREF \"My style\"", "REF _Ref1 \\* Upper"]) expect(parse(s), s).toBeUndefined();
+    for (const s of ["REF _Ref1 \\r \\p \\h", "SEQ Figure \\h", "SEQ Figure \\* CardText", "SEQ Figure other", "STYLEREF 1 \\n \\t", "STYLEREF 1 \\n \\w", "STYLEREF \\l", "REF _Ref1 \\* Upper"]) expect(parse(s), s).toBeUndefined();
     expect(parse("REF _Ref1 \\h  \\* MERGEFORMAT ")).toEqual(ref("_Ref1"));
   });
 });
