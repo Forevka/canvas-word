@@ -98,7 +98,7 @@ a client that sends none is taken to speak version 1.
 
 | Version | New in it |
 | --- | --- |
-| 2 | The operations `setWordGoal`, `setTocList` and `setWatermark`. A `setBookmark` is rewritten for edits that came first, as positions are. |
+| 2 | The operations `setWordGoal`, `setTocList` and `setWatermark`. A `setBookmark` is rewritten for edits that came first, as positions are; when a paragraph is split as somebody gives it a section break, that stays with the second half only. |
 
 - **Servers support older clients.** People keep a tab open for days, and embedders update
   the editor when it suits them. A server refuses a client only below its
