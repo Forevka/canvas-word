@@ -20,16 +20,16 @@ const textOf = (tree: LayoutTree): string =>
   tree.pages.flatMap((p) => p.blocks.flatMap((b) => (b.blockId === "a" ? b.lines.flatMap((l) => l.fragments.map((f) => f.text)) : []))).join("");
 
 const VALUES = [undefined, null, NaN, -1, 1.5, 1e10, "", "x", "constructor", "__proto__", {}, []];
-const TYPES = ["SEQ", "STYLEREF", "REF", "NOTEREF", "PAGEREF", "PAGE", "NUMPAGES", "MERGEFIELD", "constructor", undefined, null];
+const TYPES = ["SEQ", "STYLEREF", "REF", "NOTEREF", "PAGEREF", "PAGE", "NUMPAGES", "MERGEFIELD", "CITATION", "constructor", undefined, null];
 
 describe("a document with a malformed field", () => {
   it("is laid out", () => {
     const start = performance.now();
     for (const type of TYPES) {
       for (const v of VALUES) {
-        for (const spec of [v, { type }, { type, label: v, bookmark: v, level: v, name: v }, { type, label: "Figure", bookmark: "_Ref1", level: 1, resetLevel: v, start: v, numFmt: v, show: v }]) {
+        for (const spec of [v, { type }, { type, label: v, bookmark: v, level: v, name: v, items: v }, { type, items: [v, { tag: v }, { tag: "A", locator: v, prefix: v }] }, { type, label: "Figure", bookmark: "_Ref1", level: 1, resetLevel: v, start: v, numFmt: v, show: v }]) {
           for (const bookmark of [undefined, null, {}, { start: v, end: v }, { start: { blockId: v, offset: v }, end: { blockId: "b", offset: v }, whole: v }]) {
-            const doc = document(spec, { bookmarks: { _Ref1: bookmark, x: bookmark } });
+            const doc = document(spec, { bookmarks: { _Ref1: bookmark, x: bookmark }, sources: { A: { tag: "A", type: "book", title: "T" }, x: v } });
             expect(() => createLayoutEngine().layout(doc), JSON.stringify([spec, bookmark])).not.toThrow();
           }
         }
@@ -39,7 +39,7 @@ describe("a document with a malformed field", () => {
   });
 
   it("shows what the field has stored", () => {
-    for (const spec of [{ type: "SEQ" }, { type: "STYLEREF" }, { type: "REF" }, { type: "SEQ", label: "Figure", resetLevel: 1e9 }, { type: "SEQ", label: "Figure", start: 1e10, numFmt: "roman" }]) {
+    for (const spec of [{ type: "SEQ" }, { type: "STYLEREF" }, { type: "REF" }, { type: "CITATION" }, { type: "CITATION", items: [{ tag: "" }] }, { type: "SEQ", label: "Figure", resetLevel: 1e9 }, { type: "SEQ", label: "Figure", start: 1e10, numFmt: "roman" }]) {
       expect(textOf(createLayoutEngine().layout(document(spec))), JSON.stringify(spec)).toBe("Seestored"); // the space between them is no fragment
     }
   });
