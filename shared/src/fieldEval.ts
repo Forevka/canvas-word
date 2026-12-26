@@ -287,7 +287,8 @@ export function buildInstruction(spec: FieldSpec): string {
         `${spec.start !== undefined ? ` \\r ${spec.start}` : ""}${spec.resetLevel !== undefined ? ` \\s ${spec.resetLevel}` : ""} `;
     case "STYLEREF": {
       const letter = spec.number ? "s" : REF_SHOW.find(([, s]) => s === spec.show)?.[0];
-      const style = !spec.level ? `"${(spec.style ?? "").replace(/["\\]/g, "")}"` : letter ? spec.level : `"Heading ${spec.level}"`;
+      // A heading by its number: its name is another in a Word of another language.
+      const style = spec.level || `"${(spec.style ?? "").replace(/["\\]/g, "")}"`;
       return ` STYLEREF ${style}${letter ? ` \\${letter}` : ""}${spec.last ? " \\l" : ""} `;
     }
     case "PAGEREF": return ` PAGEREF ${spec.bookmark} \\h `;

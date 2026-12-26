@@ -97,7 +97,7 @@ describe("what a header says of its page", () => {
       { type: "STYLEREF", level: 1 }, { type: "STYLEREF", level: 1, last: true }, { type: "STYLEREF", level: 2, show: "number" }, { type: "STYLEREF", level: 2, show: "fullNumber", last: true },
       { type: "STYLEREF", level: 2, show: "relativeNumber" }, { type: "STYLEREF", level: 1, show: "position" }, { type: "STYLEREF", level: 0, style: "Part Title" }, { type: "STYLEREF", level: 0, style: "Titre 1", number: true },
     ] satisfies FieldSpec[]) expect(parse(buildInstruction(spec)), buildInstruction(spec)).toEqual(spec);
-    expect(buildInstruction({ type: "STYLEREF", level: 1 })).toBe(' STYLEREF "Heading 1" ');
+    expect(buildInstruction({ type: "STYLEREF", level: 1 })).toBe(" STYLEREF 1 ");
     expect(parse(" STYLEREF  1 \\n \\l \\* MERGEFORMAT ")).toEqual({ type: "STYLEREF", level: 1, show: "number", last: true });
   });
 
