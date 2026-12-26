@@ -12,7 +12,7 @@ import { isCollapsed, colorForId, userDisplayName, freshId, DEFAULT_CHAR_STYLE }
 import type { ResolvedBehavior, ResolvedTheme } from "./config";
 import { ZOOM_STEP } from "./uiConstants";
 import { adoptDocument, applyEdit, completeOp, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op } from "@cw/shared";
-import { bandParagraphs, blockById, buildTableGrid, containerListOf, gridOriginOfCell, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, styleAtRuns, styleOfCharAt, textOfRuns } from "@cw/shared";
+import { bandParagraphs, blockById, buildTableGrid, containerListOf, gridOriginOfCell, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, styleAtRuns, styleOfCharAt, textOfRuns } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
 import { createLayoutEngine, type LayoutEngine } from "./layout/engine";
 import {
@@ -3493,7 +3493,9 @@ export function createEditor(
     };
     const inlineFieldId = focus ? fieldAtPosition(doc, focus) : null;
     const inlineFieldDef = inlineFieldId ? doc.fields?.[inlineFieldId] : undefined;
-    if (focus && inlineFieldDef?.kind === "builtin" && inlineFieldDef.spec) {
+    if (isMergeField(inlineFieldDef)) {
+      // Filled in for each recipient: nothing here to set or to update.
+    } else if (focus && inlineFieldDef?.kind === "builtin" && inlineFieldDef.spec) {
       const def = inlineFieldDef;
       const spec = def.spec!;
       const f = focus;

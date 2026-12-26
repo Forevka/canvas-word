@@ -651,6 +651,7 @@
 ./builder class ParagraphBuilder.link
 ./builder class ParagraphBuilder.list
 ./builder class ParagraphBuilder.listItem
+./builder class ParagraphBuilder.mergeField
 ./builder class ParagraphBuilder.numPagesField
 ./builder class ParagraphBuilder.numberedList
 ./builder class ParagraphBuilder.outlineLevel

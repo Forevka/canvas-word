@@ -12,6 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   paragraphs and formatting. Review ▸ Compare takes a Word file or an earlier version, the version history has
   "Compare with now", and hosts have `compareWith()`. The result is a view of its own, and can be saved as a Word file in
   which every difference is a tracked change.
+- **Mail merge**: the new **Mailings** tab writes one letter to many people. Recipients come from a CSV, TSV or Excel file,
+  from cells copied out of a spreadsheet, or are typed in. Fields and rules ("if Title is empty, then …") go into the
+  text, the preview shows the letter of each recipient without touching the document, and the letters come out as one
+  Word file or PDF with page numbers of their own, or as separate files in a zip. All of it happens on the page: the
+  list is never sent anywhere and isn't saved in the document.
 - **Mail merge fields**: `MERGEFIELD` fields of a Word file, also within conditions, headers and notes, are shown as
   «Name» on a light background and written back as fields. `mergeField()` in the builder and `MergeField()` in .NET.
 
@@ -24,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - The toolbar has a **References** tab (table of contents and notes, which were under Insert) and a **Review** tab.
+- What is typed right before or after a field isn't part of the field any more.
 
 ## [0.13.0] — 2026-12-25
 
