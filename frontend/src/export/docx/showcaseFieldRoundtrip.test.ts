@@ -29,6 +29,7 @@ describe("showcase field objects round-trip", () => {
     // REF/PAGEREF cross-reference pair pointing at the "sample" bookmark, and the
     // numbers of three captions with four references to them.
     expect(want).toEqual([
+      "builtin:CITATION", "builtin:CITATION", "builtin:CITATION",
       "builtin:DATE", "builtin:DATE", "builtin:DATE", "builtin:IF",
       "builtin:PAGE", "builtin:PAGE", "builtin:PAGE", "builtin:PAGE",
       "builtin:PAGEREF", "builtin:PAGEREF", "builtin:REF", "builtin:REF", "builtin:REF", "builtin:REF",

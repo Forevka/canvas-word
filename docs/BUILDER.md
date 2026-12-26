@@ -153,6 +153,7 @@ DocumentBuilder.fromTemplate(docx, opts?: { keepBody, idSeed })  // async (the o
 // inline content controls (SDT):
 .contentControl(props, text) .richTextControl(t) .plainTextControl(t) .checkbox(checked)
 .dropDown(sel, items) .comboBox(sel, items) .dateControl(t, fmt?)
+.citation(tag | [tag | { tag, locator?, prefix?, suffix?, suppressAuthor? }, …])
 // inline notes + bookmarks:
 .footnote(text | (s => …))           // auto-numbered marker + note body
 .bookmark(name, text)                // bookmark exactly the appended run
@@ -162,6 +163,8 @@ DocumentBuilder.fromTemplate(docx, opts?: { keepBody, idSeed })  // async (the o
 .pageSetup({ pageSize, orientation, margins, columns, headerDistancePx, footerDistancePx, pageNumberStart, breakType })
 .watermark(text | { text, fontFamily?, fontSizePx?, color?, diagonal?, … } | { src, widthPx, heightPx, washout? })  // behind every page
 .tableOfContents({ maxLevel?, hyperlink?, title?, leader?, levels? })  // resolved at build()
+.sources(source | [source, …] | bibtexRisOrCslJsonText) .citationStyle("apa" | "mla" | …)
+.bibliography({ all?, heading? })  // lists what is cited, also after this call
 .listOfCaptions(label, { leader?, … })  // a list of figures; resolved at build()
 .numberHeadings("decimal" | "outline" | "chapter")  // number Heading 1–9 (call before them)
 .sectionBreak({ pageSize?, orientation?, margins?, columns?, pageNumberStart?, pageNumberFormat?, breakType?, header?, footer?, … })
@@ -223,6 +226,18 @@ per data-driven rebuild (the documented rebuild model) so numbers don't accumula
 headings, so headings added *after* the call are still included. Mark headings with
 `.withStyle("Heading1")` (or an outline level). The entries are live (page numbers resolve
 at layout) and round-trip to `.docx` as a real `TOC` field.
+
+### Sources & citations
+
+```ts
+b.sources(bibtexText)                       // or Source objects
+ .citationStyle("ieee")
+ .paragraph("Rivers are slow ").citation({ tag: "reed2021", locator: "12" }).text(".")
+ .end().bibliography()
+```
+
+Citations are numbered and the list is made from the whole document, whatever the order of the calls. They stay live in
+the editor and in Word. A tag without a source gives a warning (`source-missing:<tag>`).
 
 ### Captions & what refers to them
 

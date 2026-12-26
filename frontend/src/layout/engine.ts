@@ -12,7 +12,8 @@ import {
 import type { Block, CharStyle, CustomBlock, Document, EquationBlock, ImageBlock, LineNumbering, PageNumFmt, Paragraph, ParaStyle, Run, SectionBreakType, SectionProps, ShapeBlock, TableBlock, TableCell, TabStop } from "@cw/shared";
 import { getBlockType } from "../blockRegistry";
 import { continuesPage, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, resolveSections, sameSheet, sliceRuns } from "@cw/shared";
-import { isCaptionStyle, modelRange, resolveReferences, toModelOffset, type References, type ShownRange } from "@cw/shared";
+import { displayDocument, isCaptionStyle, modelRange, toModelOffset, type References, type ShownRange } from "@cw/shared";
+import { placeLists } from "./derivedText";
 // Section resolution moved to the shared model core; re-export so existing
 // importers of these from "./engine" (and the layout tests) keep working.
 export { effectiveSection, resolveSections } from "@cw/shared";
@@ -280,9 +281,9 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
       // past the last explicit stop advances by this interval (Word's behavior).
       activeDefaultTabStopPx = doc.defaultTabStopPx && doc.defaultTabStopPx > 0 ? doc.defaultTabStopPx : DEFAULT_TAB_STOP_PX;
       const rawBand = options?.rawBand ?? null;
-      // Caption numbers and cross-references are laid out as they read now, not as stored.
-      const references = resolveReferences(doc);
-      doc = references.doc;
+      // Caption numbers, cross-references and citations are laid out as they read now, not as stored.
+      const display = displayDocument(doc);
+      doc = display.doc;
       widthsKept = resolveSections(doc).reduce((n, s) => Math.max(n, s.props.columns?.cols?.length ?? 0), 2);
       touched = rawBand === null ? new Set<string>() : null;
       touchedBands = rawBand === null ? new Set<string>() : null;
@@ -299,7 +300,8 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
         if (touchedBands) {
           for (const k of bandLayoutCache.keys()) if (!touchedBands.has(k)) bandLayoutCache.delete(k);
         }
-        if (references.ranges.size > 0) toModelOffsets(tree, references.ranges);
+        if (display.ranges.size > 0) toModelOffsets(tree, display.ranges);
+        if (display.entries.size > 0) placeLists(tree, display.entries);
         return tree;
       } finally {
         touched = null;

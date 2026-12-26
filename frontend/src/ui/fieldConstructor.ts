@@ -247,6 +247,8 @@ export function showFieldConstructor(opts: FieldConstructorOptions): FieldConstr
         return [{ text: spec.bookmark || "(no bookmark)", style: { ...opts.baseStyle } }];
       case "PAGEREF":
         return [{ text: spec.bookmark ? "1" : "(no bookmark)", style: { ...opts.baseStyle } }];
+      case "CITATION":
+        return [];
       case "MERGEFIELD":
         return [{ text: mergeFieldLabel(spec.name), style: { ...opts.baseStyle } }];
       default: {

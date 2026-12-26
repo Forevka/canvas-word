@@ -82,7 +82,7 @@ export function renameBookmarkCmd(oldName: string, newName: string): Command {
 }
 
 /** Order a selection by document position (model order, no layout needed). */
-function orderedRange(state: EditorState, sel: DocSelection): [DocPosition, DocPosition] {
+export function orderedRange(state: EditorState, sel: DocSelection): [DocPosition, DocPosition] {
   const ai = blockIndexOf(state.doc, sel.anchor.blockId);
   const fi = blockIndexOf(state.doc, sel.focus.blockId);
   if (ai < fi || (ai === fi && sel.anchor.offset <= sel.focus.offset)) {
@@ -209,7 +209,6 @@ export function insertFragment(fragment: DocFragment): Command {
     const ops = base.ops;
     const at = base.at;
     const first = fragment.blocks[0]!;
-
     if (fragment.inline) {
       const len = textOfRuns(first.runs).length;
       if (len === 0) return null;

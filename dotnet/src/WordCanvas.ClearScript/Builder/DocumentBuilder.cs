@@ -210,6 +210,42 @@ public sealed class DocumentBuilder : StoryBuilderBase<DocumentBuilder>
         return this;
     }
 
+    /// <summary>Add sources that <c>.Citation()</c> refers to by their tag. A source without a
+    /// tag gets one ("Smith2020").</summary>
+    public DocumentBuilder Sources(params Source[] sources)
+    {
+        JsScope.InvokeMethod("sources", Js.ToArray(Engine, sources.Select(s => (object?)s.ToJs(Engine))));
+        return this;
+    }
+
+    /// <summary>Add the sources of a BibTeX, RIS or CSL-JSON text, as reference managers export it.</summary>
+    public DocumentBuilder Sources(string text)
+    {
+        JsScope.InvokeMethod("sources", text);
+        return this;
+    }
+
+    /// <summary>How sources are cited and listed (default APA).</summary>
+    public DocumentBuilder CitationStyle(CitationStyle style)
+    {
+        JsScope.InvokeMethod("citationStyle", EnumJs.Citation(style));
+        return this;
+    }
+
+    /// <summary>Insert the list of sources, under a heading in the document's language. It lists
+    /// what is cited, also after this call. Call <see cref="CitationStyle"/> first, since the
+    /// heading goes by it.</summary>
+    /// <param name="all">Also list the sources that nothing cites.</param>
+    /// <param name="heading">Its text; empty for none, null for what the style says ("References").</param>
+    public DocumentBuilder Bibliography(bool all = false, string? heading = null)
+    {
+        var o = Js.Obj(Engine);
+        Js.Set(o, "all", all);
+        if (heading is not null) Js.Set(o, "heading", heading.Length == 0 ? false : heading);
+        JsScope.InvokeMethod("bibliography", o);
+        return this;
+    }
+
     /// <summary>Insert a list of the captions with this label (a "list of figures") and their pages,
     /// filled in at Build(). There can be one of each label.</summary>
     public DocumentBuilder ListOfCaptions(string label = "Figure", TocOptions? opts = null)

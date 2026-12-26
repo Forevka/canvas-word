@@ -4,7 +4,7 @@
 // are left out.
 import { isHiddenParagraph, joinLines } from "./model/text";
 import type { Block, Document, Paragraph } from "./model/document";
-import { resolveReferences } from "./references";
+import { displayDocument } from "./display";
 import { bakeReview, type BakeMode } from "./review/bake";
 import type { ReviewLayer } from "./review/model";
 import { countText } from "./wordCount";
@@ -12,7 +12,7 @@ import { countText } from "./wordCount";
 /** `words` are counted the way the editor's status bar does. With `review`, `tracked` says
  *  what becomes of its suggestions. */
 export function documentText(model: Document, review?: ReviewLayer, tracked: BakeMode = "accept"): { text: string; words: number } {
-  const { doc } = resolveReferences(review ? bakeReview(model, review, tracked) : model); // captions and cross-references as they read
+  const { doc } = displayDocument(review ? bakeReview(model, review, tracked) : model); // captions, citations and so on as they read
   const noted = { footnotes: new Set<string>(), endnotes: new Set<string>() };
   const paragraph = (p: Paragraph): string[] => {
     if (isHiddenParagraph(p)) return [];

@@ -4,7 +4,8 @@
 import type { Block, Document, Paragraph, Run } from "./model/document";
 import type { Stylesheet } from "./model/stylesheet";
 import { BAND_CONTAINERS } from "./model/document";
-import { resolveReferences } from "./references";
+import { isBibliography } from "./citations/derive";
+import { displayDocument } from "./display";
 
 export interface TextCounts {
   words: number;
@@ -105,6 +106,7 @@ const stylesOf = (sheet: Stylesheet | undefined): { captions: Set<string>; bibli
 /** Which part of the body a block belongs to. */
 const partOf = (doc: Document, b: Block): "tables" | "captions" | "bibliography" | null => {
   if (b.fieldId !== undefined && /BIBL/i.test(doc.fields?.[b.fieldId]?.instruction ?? "")) return "bibliography";
+  if (isBibliography(b)) return "bibliography";
   if (b.kind === "table") return "tables";
   if (b.kind !== "paragraph" || b.style.namedStyle === undefined) return null;
   const { captions, bibliography } = stylesOf(doc.stylesheet);
@@ -139,11 +141,11 @@ export function leftOut(doc: Document, options: CountOptions): Set<string> {
 }
 
 export function countDocument(model: Document, options: CountOptions = {}): TextCounts {
-  const { doc } = resolveReferences(model); // captions and cross-references as they read
+  const { doc, entries } = displayDocument(model); // captions, citations and so on as they read
   const total = nothing();
   const addBlocks = (blocks: Block[]): void => {
     for (const b of blocks) {
-      const part = partOf(doc, b);
+      const part = entries.has(b.id) ? "bibliography" : partOf(doc, b);
       if (part && options[part] === false) continue;
       if (b.kind === "paragraph") add(total, countParagraph(b));
       else {

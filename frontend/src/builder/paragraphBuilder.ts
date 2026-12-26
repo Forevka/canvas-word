@@ -8,7 +8,7 @@
 // text() in this scope — "make this paragraph bold" is the dominant authoring
 // intent. Mixed formatting within a paragraph uses text(t, { …patch }).
 
-import type { Block, CellBorder, CharStyle, Document, EmphasisMark, FieldSpec, HeadingNumbering, IfOp, NamedStyle, PageNumFmt, ParaBorders, ParaStyle, Paragraph, Run, RunLang, SdtProps, ShapePreset, TableStyle, TabStop, UnderlineStyle } from "@cw/shared";
+import type { Block, CellBorder, CharStyle, CitationItem, Document, EmphasisMark, FieldSpec, HeadingNumbering, IfOp, NamedStyle, PageNumFmt, ParaBorders, ParaStyle, Paragraph, Run, RunLang, SdtProps, ShapePreset, TableStyle, TabStop, UnderlineStyle } from "@cw/shared";
 import { AUTO_PARA_SPACING_PX, buildInstruction, defaultListDefinition, evaluateField, resolveStyle, styleById, textOfRuns } from "@cw/shared";
 import type { BuilderContext } from "./blockFactory";
 import type { BandOptions, DocumentBuilder, ListDefinitionSpec, PageSetup, SectionBreakOptions, WatermarkOptions } from "./documentBuilder";
@@ -431,6 +431,13 @@ export class ParagraphBuilder<P extends StoryBuilder> {
       type: "IF", operandA, op, operandB,
       trueRuns: [this.ctx.run(ifTrue)], falseRuns: [this.ctx.run(ifFalse)],
     });
+  }
+
+  /** Cite one or several sources of the document (see DocumentBuilder.sources) by their tags,
+   *  or with pages and words around them. What it says follows the document's citation style. */
+  citation(items: string | CitationItem | readonly (string | CitationItem)[], opts?: { style?: Partial<CharStyle> }): this {
+    const list = (Array.isArray(items) ? items : [items]) as readonly (string | CitationItem)[];
+    return this.emitField({ type: "CITATION", items: list.map((it) => (typeof it === "string" ? { tag: it } : { ...it })) }, opts);
   }
 
   /** What a letter says to each recipient: the column `name` of the list of recipients.

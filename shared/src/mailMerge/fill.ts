@@ -210,7 +210,7 @@ function blockIds(doc: Document): Set<string> {
 /** The document with every paragraph of it changed by `fn`, or gone (null) if another one is
  *  left beside it. What stays the same is the same object; what holds a change is `step`
  *  revisions on. */
-function mapDocument(doc: Document, fn: (p: Paragraph) => Paragraph | null, step = 1): Document {
+export function mapDocument(doc: Document, fn: (p: Paragraph) => Paragraph | null, step = 1): Document {
   const list = <T extends Block>(blocks: T[]): T[] => {
     const out: T[] = [];
     let changed = false;

@@ -16,6 +16,8 @@ import { parseFieldInstruction, splitMergeFields, type ParsedFieldInstruction } 
 import { wordFieldName } from "./mailMerge/recipients";
 import { isDerivedField } from "./references";
 import { textOfRuns } from "./model/text";
+import { itemsOf } from "./citations/clean";
+import type { CitationItem } from "./citations/types";
 
 export interface FieldEvalCtx {
   /** "Now" for DATE/TIME — passed in so evaluation stays pure/deterministic. */
@@ -28,6 +30,9 @@ export interface FieldEvalCtx {
    *  layout, so only the editor/render layers supply it; absent → "?" placeholder
    *  (refreshed with Update Field once layout is available). */
   pageRef?: (bookmark: string) => number | string | undefined;
+  /** What a citation says, which depends on the other sources and citations. Absent → the
+   *  tags of its sources. */
+  citation?: (items: readonly CitationItem[]) => string | undefined;
   /** What a SEQ, STYLEREF, REF or NOTEREF shows where it stands (resolveReferences). */
   shown?: string;
 }
@@ -156,6 +161,8 @@ export function evaluateField(spec: FieldSpec, baseStyle: CharStyle, ctx: FieldE
       const page = ctx.pageRef?.(spec.bookmark);
       return { kind: "runs", runs: [{ text: page != null ? String(page) : "?", style: { ...baseStyle } }] };
     }
+    case "CITATION":
+      return { kind: "runs", runs: [{ text: ctx.citation?.(itemsOf(spec)) ?? `(${itemsOf(spec).map((i) => i.tag).join("; ")})`, style: { ...baseStyle } }] };
   }
 }
 
@@ -243,6 +250,7 @@ export function parseFieldSpec(parsed: ParsedFieldInstruction, baseStyle: CharSt
       const name = parsed.args[0];
       return name && !name.startsWith("\\") ? { type: "MERGEFIELD", name } : undefined;
     }
+    case "CITATION": return parseCitation(parsed.args);
     default: return undefined;
   }
 }
@@ -269,7 +277,54 @@ export function buildInstruction(spec: FieldSpec): string {
     case "STYLEREF": return spec.number ? ` STYLEREF ${spec.level} \\s ` : ` STYLEREF "Heading ${spec.level}" `;
     case "PAGEREF": return ` PAGEREF ${spec.bookmark} \\h `;
     case "MERGEFIELD": return ` MERGEFIELD ${wordFieldName(spec.name)} \\* MERGEFORMAT `;
+    case "CITATION": {
+      const items = itemsOf(spec).map((it, i) => {
+        const says = [["\\f", it.prefix && `${it.prefix} `], ["\\s", it.suffix && `, ${it.suffix}`], ["\\p", it.locator], ["\\v", it.volume]] as const;
+        const texts = says.flatMap(([sw, v]) => (v ? [` ${sw} ${quote(v)}`] : [])).join("");
+        const flags = `${it.suppressAuthor ? " \\n" : ""}${it.suppressTitle ? " \\t" : ""}${it.suppressYear ? " \\y" : ""}`;
+        // Word reads the language once, with the first source.
+        return `${i ? "\\m " : ""}${/\s/.test(it.tag) ? quote(it.tag) : it.tag}${texts}${flags}${i ? "" : ` \\l ${spec.lcid ?? "1033"}`}`;
+      });
+      return ` CITATION ${items.join(" ")} `;
+    }
   }
+}
+
+/** A field's text can't hold its own quotation mark. */
+const quote = (text: string): string => (/[\s"\\]/.test(text) ? `"${text.replace(/"/g, "”").replace(/\\/g, "/")}"` : text);
+
+/** ` CITATION Smith2020 \p 12 \l 1033 \m Other2019 \n `: switches belong to the source before
+ *  them. */
+function parseCitation(args: readonly string[]): FieldSpec | undefined {
+  const items: CitationItem[] = [];
+  let lcid: string | undefined;
+  let it: CitationItem | undefined;
+  const add = (tag: string | undefined): void => {
+    if (tag) items.push((it = { tag }));
+  };
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    const sw = /^\\([a-z*@#])$/i.exec(a)?.[1]?.toLowerCase();
+    if (!sw) {
+      if (!it) add(a);
+      continue;
+    }
+    if (sw === "n" && it) it.suppressAuthor = true;
+    else if (sw === "y" && it) it.suppressYear = true;
+    else if (sw === "t" && it) it.suppressTitle = true;
+    else if ("mlpvfs*@#".includes(sw)) {
+      const v = args[++i];
+      if (sw === "m") add(v);
+      else if (sw === "l") lcid = v;
+      else if (it && v?.trim()) {
+        if (sw === "p") it.locator = v;
+        else if (sw === "v") it.volume = v;
+        else if (sw === "f") it.prefix = v.trim();
+        else if (sw === "s") it.suffix = v.trim().replace(/^,\s*/, "");
+      }
+    }
+  }
+  return items.length ? { type: "CITATION", items, ...(lcid ? { lcid } : {}) } : undefined;
 }
 
 /** Convenience: build a field name from a spec (uppercased keyword). */
