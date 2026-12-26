@@ -28,7 +28,7 @@ export function content(doc: Document, review: ReviewLayer): Record<string, stri
   // How a paragraph looks that is joined with another is a part of that.
   const structure = [...groups.values()].map((g) => [...g].filter((x) => g.size === 2 || x !== "setParaStyle").sort().join(" "));
   return {
-    text: text.sort(), structure: structure.sort(), shown: [String(shownSuggestions(doc, review).length)],
+    text: text.sort(), structure: structure.sort(), shown: [String(new Set(shownSuggestions(doc, review).map((s) => s.groupId ?? s.id)).size)],
     accepted: read(bakeReview(doc, review, "accept")), rejected: read(bakeReview(doc, review, "reject")),
     comments: review.threads.map((t) => `${between(t.anchor.start, t.anchor.end)}: ${t.comments.map((c) => c.author.firstName).join()} ${t.status}`).sort(),
     bookmarks: Object.entries(doc.bookmarks ?? {}).map(([name, b]) => `${name}: ${between(b.start, b.end)}`).sort(),

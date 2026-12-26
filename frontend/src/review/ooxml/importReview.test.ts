@@ -2,7 +2,7 @@ import { bakeReview, rejectSuggestion, acceptSuggestion, shownSuggestions, apply
 import { describe, expect, it } from "vitest";
 import { documentXml, makeDocx, CONTENT_TYPES_XML, relsXml } from "../../import/docx/fixture";
 import { runImport } from "./importReview";
-import { by, CASES, del, ins, MARK_DEL, MARK_INS, p, r, row, table, wordText } from "./word";
+import { box, by, CASES, del, ins, MARK_DEL, MARK_INS, p, r, row, table, wordText } from "./word";
 
 const texts = (blocks: Block[]): string[] => blocks.flatMap((b) => (b.kind === "paragraph" ? [textOfRuns(b.runs)] : b.kind === "table" ? b.rows.flatMap((x) => x.cells.flatMap((c) => texts(c.blocks))) : []));
 const docx = (body: string, more: Record<string, string> = {}): Uint8Array => makeDocx({ "[Content_Types].xml": CONTENT_TYPES_XML, "word/document.xml": documentXml(body), ...more });
@@ -197,6 +197,25 @@ describe("tracked changes from Word", () => {
     const cell = back.rows[1]!.cells[0]!.blocks[0] as Paragraph;
     expect([textOfRuns(cell.runs), cell.runs[0]!.style.bold]).toEqual(["c", false]);
     expect(o.warnings).toContain("review-removed-rows");
+  });
+
+  it("of text whose look had changed before it was replaced go back to the first look", () => {
+    const old = `<w:del ${by()}><w:r><w:rPr><w:b/><w:rPrChange ${by()}><w:rPr/></w:rPrChange></w:rPr><w:delText>word</w:delText></w:r></w:del>`;
+    const o = open(p(old + `<w:ins ${by()}>${r("word", "<w:i/>")}</w:ins>`, "", `<w:jc w:val="center"/><w:pPrChange ${by()}><w:pPr/></w:pPrChange>`));
+    const looks = (how: "accept" | "reject"): unknown[] => (bakeReview(o.doc, o.review, how).blocks[0] as Paragraph).runs.filter((x) => x.text).map((x) => [x.text, x.style.bold, x.style.italic]);
+    expect([looks("reject"), looks("accept")]).toEqual([[["word", false, false]], [["word", false, true]]]);
+  });
+
+  it("open where only the paragraph mark behind a picture was added or deleted, and say so", () => {
+    for (const mark of [MARK_DEL, MARK_INS]) {
+      const o = open(p(r("a")) + p(box(p(r("in it"))), mark) + p(r("b")));
+      expect([o.doc.blocks.map((b) => b.kind), o.review.suggestions, o.warnings]).toEqual([["paragraph", "shape", "paragraph"], [], ["review-paragraph-marks"]]);
+    }
+  });
+
+  it("in a text box are accepted, with a warning", () => {
+    const o = open(p(r("a")) + p(box(p(r("in ") + ins("new ") + del("old")))) + p(r("b")));
+    expect([JSON.stringify(o.doc.blocks[1]).match(/"text":"[^"]*"/g)!.join(), o.review.suggestions, o.warnings]).toEqual(['"text":"in new "', [], ["review-outside-body"]]);
   });
 
   it("of formatting that makes no difference here are reported", () => {
