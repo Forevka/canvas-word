@@ -121,8 +121,12 @@ const pressed = (chord: string, ev: KeyboardEvent): boolean => {
   return keyMatches(key, ev); // by position on a keyboard without Latin letters
 };
 
+/** Pressed in a field over the page, such as the box of a comment: not for the document. */
+export const inField = (ev: KeyboardEvent): boolean => (ev.target as Element | null)?.matches?.("input, textarea, select") ?? false;
+
 export function createKeymapHandler(deps: KeymapDeps): (ev: KeyboardEvent) => void {
   return (ev: KeyboardEvent): void => {
+    if (inField(ev)) return;
     if (!ev.ctrlKey && !ev.metaKey && !ev.altKey && !/^F\d/.test(ev.key)) return; // typing
     const s = KEYMAP_ENTRIES.find((e) => pressed(e.chord, ev) || (e.also !== undefined && pressed(e.also, ev)));
     if (!s || (!s.ours && deps.isHostShortcut?.(ev))) return;

@@ -22,10 +22,11 @@ const fire = (type: string, target: unknown, key?: string): Event => {
   return e;
 };
 
+const focus = vi.fn();
 const made: SurfaceManager[] = [];
 const editor = (): { root: FakeNode; m: SurfaceManager } => {
   const root = node();
-  const m = createSurfaceManager(el(root), win);
+  const m = createSurfaceManager(el(root), focus, win);
   made.push(m);
   return { root, m };
 };
@@ -36,12 +37,32 @@ const surface = (m: SurfaceManager, kind: "dialog" | "overlay" = "dialog") => {
   return { n, close };
 };
 const body = node();
+const page = { body, activeElement: body };
+vi.stubGlobal("document", page);
 
 afterEach(() => {
   for (const m of made.splice(0)) m.dispose();
+  page.activeElement = body;
+  focus.mockClear();
 });
 
 describe("one editor", () => {
+  it("gives the keyboard back to the text when a surface closes, unless it is in use elsewhere", () => {
+    const { m } = editor();
+    const first = surface(m);
+    page.activeElement = first.n;
+    first.close();
+    expect(focus).toHaveBeenCalledOnce();
+    const second = surface(m);
+    page.activeElement = node(); // something of the host's
+    second.close();
+    expect(focus).toHaveBeenCalledOnce();
+    surface(m);
+    page.activeElement = body;
+    m.dispose();
+    expect(focus).toHaveBeenCalledOnce();
+  });
+
   it("keeps one dialog open at a time and stacks overlays above it", () => {
     const { m } = editor();
     const first = surface(m);

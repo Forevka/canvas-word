@@ -24,7 +24,7 @@ export function documentText(model: Document, review?: ReviewLayer, tracked: Bak
       return "";
     });
     // A line break within the paragraph, and what stands for an equation.
-    return [joinLines(text.join(""), " ").replaceAll("\uFFFC", "")];
+    return [joinLines(text.join(""), " ", /[\n\v]/).replaceAll("\uFFFC", "")];
   };
   const lines = (blocks: readonly Block[]): string[] =>
     blocks.flatMap((b) => {

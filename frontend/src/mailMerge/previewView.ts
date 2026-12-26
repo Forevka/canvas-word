@@ -91,8 +91,8 @@ export function openPreview(d: PreviewDeps): PreviewView {
   const close = (): void => {
     if (closed) return;
     closed = true;
-    surface.release();
     for (const e of below) e.inert = false;
+    surface.release(); // now that the text can have the focus again
     editor?.destroy();
     view.remove();
     d.onClose();

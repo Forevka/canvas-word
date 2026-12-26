@@ -114,7 +114,7 @@ function openToc(ft: FieldTrack): void {
 }
 
 /** UTF-16 offset accumulated so far in a paragraph's inline list (runs count
- *  their text; a soft break occupies one offset; images contribute nothing). */
+ *  their text; a page or column break occupies one offset; images contribute nothing). */
 function inlineOffset(out: IRInline[]): number {
   let n = 0;
   for (const inl of out) {
@@ -674,7 +674,8 @@ function firstRunProps(container: XmlNode): IRRunProps {
 }
 
 /** A single w:r can hold many content children (w:t, w:tab, w:br, …).
- *  Text accumulates into one IR run; breaks flush and emit a break marker. */
+ *  Text accumulates into one IR run, line breaks included; page and column breaks flush
+ *  and emit a break marker. */
 function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState): void {
   const rPr = el(r, "w:rPr");
   const props = rPr ? decodeRunProps(rPr) : {};
@@ -704,16 +705,15 @@ function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState)
           if (!field.suppressResult) text += "\t"; // policy (fixed spaces) applied in mapToModel
           break;
         case "w:br": {
-          flush();
           const brType = attr(node, "w:type");
-          if (brType === "page") out.push({ kind: "break", page: true });
-          else if (brType === "column") out.push({ kind: "break", column: true });
-          else out.push({ kind: "break" });
+          if (brType === "page" || brType === "column") {
+            flush();
+            out.push({ kind: "break", [brType]: true });
+          } else if (!field.suppressResult) text += "\v";
           break;
         }
         case "w:cr":
-          flush();
-          out.push({ kind: "break" });
+          if (!field.suppressResult) text += "\v";
           break;
         case "w:noBreakHyphen":
           text += "‑";
