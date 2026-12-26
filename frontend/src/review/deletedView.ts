@@ -416,13 +416,13 @@ export function createDeletedView(): DeletedView {
 }
 
 /** Kept with those that the engine keeps: where the letters are is known by the fragment. */
-const later = new WeakMap<InlineFragment[], { from: number; fragments: InlineFragment[] }>();
+const later = new WeakMap<InlineFragment[], { id: string; from: number; fragments: InlineFragment[] }>();
 
 /** A line of a part of a paragraph as one of the whole. */
-function lineFrom(l: LineBox, from: number): LineBox {
+function lineFrom(l: LineBox, { id, from }: Part): LineBox {
   let kept = later.get(l.fragments);
-  if (kept?.from !== from) {
-    kept = { from, fragments: l.fragments.map((f) => ({ ...f, startOffset: f.startOffset + from, endOffset: f.endOffset + from })) };
+  if (kept?.from !== from || kept.id !== id) {
+    kept = { id, from, fragments: l.fragments.map((f) => ({ ...f, blockId: id, startOffset: f.startOffset + from, endOffset: f.endOffset + from })) };
     later.set(l.fragments, kept);
   }
   return { ...l, fragments: kept.fragments, ...(l.emptyOffset !== undefined ? { emptyOffset: l.emptyOffset + from } : {}) };
@@ -473,7 +473,7 @@ function place(tree: LayoutTree, deleted: ReadonlyMap<string, Struck>, parts: Re
         const isNext = before?.part !== name;
         if (isNext && before) before.chunk.joined = part.s;
         b.blockId = id;
-        b.lines = b.lines.map((l) => lineFrom(l, part.from));
+        b.lines = b.lines.map((l) => lineFrom(l, part));
         b.firstLineIndex = before?.lines ?? b.firstLineIndex;
       }
       last.set(id, { chunk: b, lines: b.firstLineIndex + b.lines.length, part: name });

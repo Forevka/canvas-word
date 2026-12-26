@@ -22,6 +22,7 @@ import {
   lineEdges,
   cellRangeRects,
   comparePositions,
+  isWithin,
   hitTest,
   hitTestCell,
   hitTestEquation,
@@ -199,7 +200,7 @@ import {
 import { forgetWidths } from "./layout/prepareCache";
 import { intercept, unsuggested } from "./review/intercept";
 import { struckIn } from "./review/struck";
-import { decorate } from "./review/decorate";
+import { decorate, rowPutBy } from "./review/decorate";
 import { createDeletedView } from "./review/deletedView";
 import { together } from "./review/together";
 import { resolveDecorations, type DecorationSpec } from "./decorations";
@@ -405,7 +406,9 @@ export interface Editor {
    *  navigation). No-op if the block id isn't in the current document. */
   revealBlock(blockId: string): void;
   /** 1-based page number of a block in the CURRENT layout, or null when it isn't
-   *  placed (e.g. not yet laid out). Used for the outline's page-number column. */
+   *  placed (e.g. not yet laid out). Used for the outline's page-number column. It is the page on
+   *  the screen, with what suggestions have deleted, as in `getLayoutInfo()`; `getPages()` and a
+   *  table of contents go by the document without that. */
   getBlockPage(blockId: string): number | null;
   /** Select a bookmark's range and scroll it into view (Bookmarks panel "Go To").
    *  No-op if the bookmark is missing or anchored in hidden/unplaced content. */
@@ -1415,7 +1418,7 @@ export function createEditor(
 
   /** Select a stretch of text wherever it is, entering the header, footer or text box it is in,
    *  and scroll to it. */
-  const goTo = (from: DocPosition, to: DocPosition, align?: "center"): boolean => {
+  const goTo = (from: DocPosition, to: DocPosition, align?: "center", struck?: string): boolean => {
     if (!isPlaced(from.blockId)) return false;
     const scopes = scopesOf(tree, from.blockId);
     // The page that is being looked at rather than the first one with this header.
@@ -1423,7 +1426,9 @@ export function createEditor(
     selectObject(null);
     setStory(at && "band" in at ? at : null);
     activeShapeText = at && "shape" in at ? at.shape : null;
-    setSelection({ anchor: from, focus: to });
+    const chosen = { anchor: from, focus: to };
+    if (struck) struckStop = { id: struck, at: chosen };
+    setSelection(chosen);
     const rect = caretRect(tree, from, scope());
     if (rect) paint.ensureVisible(rect, align);
     return true;
@@ -1431,10 +1436,27 @@ export function createEditor(
 
   /** The comment or suggestion somebody went to last. Several can be at one place. */
   let reviewStop: ReviewStop | null = null;
-  const goToStop = (stop: ReviewStop): void => {
-    if (goTo(stop.start, stop.end, "center")) reviewStop = stop;
+  /** The comments or suggestions somebody can go to. What happened to a table is noted at the
+   *  table, where the caret can't be: those are at the text beside a deleted row, or in a new one. */
+  type PlacedStop = ReviewStop & { atTable?: true; struck?: Rect };
+  const placedStops = (kind: ReviewKind): PlacedStop[] => {
+    const struck = tree.pages.flatMap((page) => (page.struck ?? []).map((b) => ({ id: b.struck!.id, rect: { pageIndex: page.index, x: b.x, y: b.y, width: 0, height: placedHeight(b) } })));
+    return reviewStops<PlacedStop>(doc, review, kind, (id) => {
+      const rank = struck.findIndex((b) => b.id === id);
+      const rect = struck[rank]?.rect;
+      const s = review.suggestions.find((x) => x.id === id)?.structural;
+      const table = doc.blocks.find((b) => b.id === s?.blockId);
+      const cell = ((s && rowPutBy(s.op)) ?? (table?.kind === "table" ? table.rows[0] : undefined))?.cells[0]?.blocks[0]?.id;
+      const at = rect ? hitTest(tree, rect.pageIndex, rect.x, rect.y) : cell ? { blockId: cell, offset: 0 } : null;
+      return at && { id, start: at, end: at, rank, atTable: true, ...(rect ? { struck: rect } : {}) };
+    }).filter((s) => isPlaced(s.start.blockId));
   };
-  /** The suggestion whose deleted text or row was clicked, and the selection that this made. */
+  const goToStop = (stop: PlacedStop): void => {
+    if (!goTo(stop.start, stop.end, "center", stop.atTable && stop.id)) return;
+    if (!stop.atTable) reviewStop = stop;
+    if (stop.struck) paint.ensureVisible(stop.struck, "center");
+  };
+  /** The suggestion whose deleted text or row was clicked or gone to, and the selection that this made. */
   let struckStop: { id: string; at: DocSelection } | null = null;
   /** Its id, while it is still what is selected. */
   const currentStop = (): string | null => {
@@ -1445,7 +1467,7 @@ export function createEditor(
   };
   const goToReview = (kind: ReviewKind, direction: 1 | -1): void => {
     const range = orderedSelectionRange();
-    const stops = reviewStops(doc, review, kind).filter((s) => isPlaced(s.start.blockId));
+    const stops = placedStops(kind);
     const current = stops.find((s) => s.id === currentStop());
     const next = nextReviewStop(doc, stops, current?.id ?? (direction > 0 ? range?.end : range?.start) ?? null, direction);
     if (next) goToStop(next);
@@ -1454,9 +1476,9 @@ export function createEditor(
     if (mode === "view") return;
     const here = review.suggestions.find((s) => s.id === currentStop())?.id ?? suggestionAtCaret()?.id;
     if (!here) return goToReview("suggestion", 1);
-    const next = nextReviewStop(doc, reviewStops(doc, review, "suggestion").filter((s) => isPlaced(s.start.blockId)), here, 1)?.id;
+    const next = nextReviewStop(doc, placedStops("suggestion"), here, 1)?.id;
     commitResolution((accept ? acceptSuggestion : rejectSuggestion)(doc, review, here));
-    const after = reviewStops(doc, review, "suggestion").find((s) => s.id === next);
+    const after = placedStops("suggestion").find((s) => s.id === next);
     if (after) goToStop(after);
   };
 
@@ -2538,7 +2560,7 @@ export function createEditor(
   };
 
   const caretIn = (a: { start: DocPosition; end: DocPosition }): boolean =>
-    selection !== null && comparePositions(tree, a.start, selection.focus, scope()) <= 0 && comparePositions(tree, selection.focus, a.end, scope()) <= 0;
+    selection !== null && isWithin(tree, selection.focus, a, scope());
   const suggestionAtCaret = () => {
     const stop = currentStop();
     const gone = review.suggestions.filter((s) => s.id === stop);
@@ -5099,6 +5121,8 @@ export function createEditor(
     },
     revealRect: ({ pageIndex, x, y, height }: Rect): void => paint.ensureVisible({ pageIndex, x, y, height }, "center"),
     revealReview: (id: string): void => {
+      const stop = [...placedStops("suggestion"), ...placedStops("comment")].find((s) => s.id === id);
+      if (stop) return goToStop(stop);
       const anchor = (review.suggestions.find((s) => s.id === id) ?? review.threads.find((t) => t.id === id))?.anchor;
       if (anchor && blockById(doc, anchor.start.blockId)) return goToStop({ id, ...anchor });
       for (const page of tree.pages) for (const b of page.struck ?? []) {

@@ -342,6 +342,12 @@ export function comparePositions(
   return oa !== ob ? oa - ob : a.offset - b.offset;
 }
 
+/** Whether `pos` is in a stretch of text, or at its edge. Never in one that isn't on the pages. */
+export function isWithin(tree: LayoutTree, pos: DocPosition, { start, end }: { start: DocPosition; end: DocPosition }, scope?: GeoScope): boolean {
+  const order = getIndex(tree, scope).blockOrder;
+  return [pos, start, end].every((p) => order.has(p.blockId)) && comparePositions(tree, start, pos, scope) <= 0 && comparePositions(tree, pos, end, scope) <= 0;
+}
+
 // ---------------------------------------------------------------------------
 // Lazy per-fragment cluster advances
 

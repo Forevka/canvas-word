@@ -273,6 +273,40 @@ try {
     assert.deepEqual(copied, ["The new text", "The new text"]);
   });
 
+  await step("Next goes to deleted rows too, and Accept leaves those alone that are elsewhere", async () => {
+    await page.evaluate(async () => {
+      window.b4 = new WordCanvas({ container: document.getElementById("b") });
+      const h = await b4.whenReady();
+      const doc = h.getDocument();
+      const like = doc.blocks.find((b) => b.kind === "paragraph" && b.runs.length > 0);
+      const p = (id, text) => ({ ...like, id, revision: 0, runs: [{ ...like.runs[0], text }], style: { ...like.style, tocEntry: undefined, list: undefined } });
+      const rows = ["one", "two", "three", "four"].map((name) => ({ cells: [{ id: `c-${name}`, blocks: [p(name, name)] }] }));
+      await b4.setDocument({ ...doc, blocks: [p("first", "Start"), { kind: "table", id: "t", revision: 0, colFractions: [1], rows }, p("last", "End")] });
+      h.setMode("suggest");
+    });
+    const chosen = () => page.evaluate(async () => {
+      const h = await b4.whenReady();
+      const id = h.reviewAtCaret()?.id;
+      return h.getReview().suggestions.find((s) => s.id === id)?.structural?.inverse.row.cells[0].blocks[0].id ?? null;
+    });
+    const caret = (blockId) => page.evaluate(async (id) => (await b4.whenReady()).setSelection({ anchor: { blockId: id, offset: 0 }, focus: { blockId: id, offset: 0 } }), blockId);
+    for (const name of ["three", "one"]) {
+      await caret(name);
+      await page.locator("#b [data-ribbon-tab=table]").click();
+      await page.locator('#b button[title="Delete row"]').locator("visible=true").first().click();
+    }
+    await caret("first");
+    assert.equal(await chosen(), null, "a row is nowhere near the caret");
+    const next = (direction) => page.evaluate(async (d) => (await b4.whenReady()).goToReview("suggestion", d), direction);
+    const seen = [];
+    for (const direction of [1, 1, 1, -1]) {
+      await next(direction);
+      seen.push(await chosen());
+    }
+    assert.deepEqual(seen, ["one", "three", "one", "three"]);
+    await page.evaluate(() => b4.destroy());
+  });
+
   await step("suggestions can't be accepted or rejected while viewing", async () => {
     const seen = await page.evaluate(async (bytes) => {
       const w = new WordCanvas({ container: document.getElementById("b") });

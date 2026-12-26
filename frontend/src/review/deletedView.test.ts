@@ -8,7 +8,7 @@ import {
 } from "@cw/shared";
 import { deleteBackward, deleteTableRowCmd, insertTable, insertTableRowCmd, insertText, splitParagraph } from "../editor/commands";
 import { createLayoutEngine } from "../layout/engine";
-import { caretRect, hitTest, hitTestCell, hitTestRowBoundary, lineEdges, positionOnAdjacentLine, selectionRects, struckAt } from "../layout/geometry";
+import { caretRect, hitTest, hitTestCell, hitTestRowBoundary, isWithin, lineEdges, positionOnAdjacentLine, selectionRects, struckAt } from "../layout/geometry";
 import type { LayoutTree, PlacedBlock } from "../layout/layoutTree";
 import { pageOfBlockMap } from "../recalc/recalcToc";
 import { decorate } from "./decorate";
@@ -389,6 +389,20 @@ describe("what suggestions have deleted", () => {
     expect(enter(three().cut(["a", 6], ["c", 6]), 5)).toBe("Alpha/ one/-Beta two-/Gamma three");
     expect(enter(three().cut(["a", 9], ["b", 0]), 9)).toBe("Alpha one//Beta two/Gamma three");
     expect(enter(three().cut(["a", 9], ["b", 0]), 13)).toBe("Alpha one/Beta/ two/Gamma three");
+  });
+
+  it("names all of a joined paragraph alike, as spelling marks and menus go by that", () => {
+    const s = new Shown(docOf([p("a", "Alpha one"), p("b", "Beta two")])).cut(["a", 9], ["b", 0]);
+    expect(s.tree.pages[0]!.blocks.map((b) => b.lines.flatMap((l) => l.fragments.map((f) => f.blockId)))).toEqual([["a"], ["a"]]);
+  });
+
+  it("isn't at the caret when it is a row far away", () => {
+    const s = new Shown(docOf([p("a", "over"), table("t", [[p("x", "in it")]]), p("b", "under")]));
+    s.select(["x", 0]).run(deleteTableRowCmd());
+    const { anchor } = s.review.suggestions[0]!;
+    const start = { blockId: "a", offset: 0 };
+    expect(isWithin(s.tree, start, anchor)).toBe(false);
+    expect(isWithin(s.tree, start, { start, end: { blockId: "b", offset: 1 } })).toBe(true);
   });
 
   it("doesn't hide what is typed in its table", () => {

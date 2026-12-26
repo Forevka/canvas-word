@@ -396,7 +396,9 @@ struck through where they were, so that nothing moves when they are deleted (`re
 - `getLayoutTree()` is what is on the screen. `getDocumentPages()` is the layout without deleted blocks, for page
   numbers in a table of contents, in exports and in Organize pages.
 - A deleted list item has the number it had before the suggestions, struck through, as in Word, and those
-  after it are numbered as if it were gone. A deleted column isn't shown.
+  after it are numbered as if it were gone. A deleted column isn't shown. Nor are deleted blocks in headers,
+  footers, notes and text boxes, and paragraphs that were joined there aren't shown divided.
+- Records of other people's changes come one by one, and are drawn together (`review/together.ts`).
 
 ### 5.4 Sync — a second, independent channel
 Core ops sync via `SyncClient` (Jupiter/ShareDB). ReviewOps ride a parallel
