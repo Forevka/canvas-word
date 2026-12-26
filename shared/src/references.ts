@@ -18,12 +18,13 @@
 // plain text, and the work is bounded by the size of the document: what goes beyond (see
 // Limits) shows the text that is stored.
 
-import type { Block, Document, FieldSpec, PageNumFmt, Paragraph, Run } from "./model/document";
+import type { Block, Document, FieldSpec, PageNumFmt, Paragraph, RefShow, Run, SectionPatch, SectionProps } from "./model/document";
 import { BAND_CONTAINERS } from "./model/document";
 import { countListItem, formatListNumber, markerPattern, markerText, MAX_LIST_NUMBER, type ListDefinition, type ListNumberFormat } from "./model/lists";
 import { sliceRuns } from "./model/ops";
 import { paragraphsOf, textOfRuns } from "./model/text";
 import type { DocPosition } from "./model/position";
+import { resolveSections } from "./model/sections";
 import { headingLevels, parseTocInstruction } from "./toc";
 import { itemsOf } from "./citations/clean";
 import { deriveCitations, MIN_WORK, richRuns, WORK_PER_CHARACTER } from "./citations/derive";
@@ -49,6 +50,19 @@ export interface References {
   ranges: ReadonlyMap<string, ShownRange[]>;
   /** By field id, what the field shows. */
   shown: ReadonlyMap<string, string>;
+  /** Set if a header or footer names what is on its page (STYLEREF). `doc` has in it what the
+   *  first page of its section would say; what each page says, only the layout knows. */
+  pages?: PageReferences;
+}
+
+export interface PageReferences {
+  /** What the headers and footers look for, in the order of the document: the headings of a
+   *  level, or what is in some style. `offset` is one in `doc`, `section` the index of the
+   *  section that it is in, and `length` that of the text it would show. */
+  targets: readonly (readonly { blockId: string; offset: number; section: number; length: number }[])[];
+  /** A header of `doc` as it reads on a page, and where that differs from the model. `at` says
+   *  which of a target's places its page shows. The same array for the same text. */
+  read(band: Block[], at: (target: number, last: boolean) => number): { blocks: Block[]; ranges: ReadonlyMap<string, ShownRange[]> };
 }
 
 /** A paragraph's place in a list. */
@@ -62,10 +76,20 @@ interface ListPlace {
 interface Place {
   p: Paragraph;
   order: number;
+  /** The index of the block of the body that it is in. */
+  top: number;
   list?: ListPlace;
   fields: Occurrence[];
   /** What a reference to it would show, in order. Made when one is there. */
   pieces?: Piece[];
+}
+
+/** A heading, or a stretch of text in a style, that a STYLEREF can show. */
+interface Found {
+  place: Place;
+  from: number;
+  to: number;
+  text?: string | undefined;
 }
 
 /** Text that can be seen, or a field. */
@@ -84,8 +108,10 @@ interface Occurrence {
   end: number;
   stored: string;
   place: Place;
-  /** How many headings of each level came before (STYLEREF). */
-  headingsBefore?: number;
+  /** Of those that a STYLEREF looks for, how many came before. */
+  foundBefore?: number;
+  /** It is in a header or footer. */
+  inBand?: boolean;
   value?: string;
   rich?: RichText;
   busy?: boolean;
@@ -96,6 +122,8 @@ interface Occurrence {
 const MAX_DEPTH = 30;
 /** The most that one reference shows. */
 const MAX_SHOWN = 20_000;
+/** What a STYLEREF shows ends there, as in Word. */
+const MAX_STYLE_TEXT = 255;
 
 const isName = (name: unknown): boolean => typeof name === "string" && name.length > 0 && name.length <= 255;
 const isIn = (n: unknown, min: number, max: number): boolean => Number.isInteger(n) && (n as number) >= min && (n as number) <= max;
@@ -106,7 +134,7 @@ const isIn = (n: unknown, min: number, max: number): boolean => Number.isInteger
 export function isDerivedField(spec: FieldSpec | undefined): boolean {
   switch (spec?.type) {
     case "SEQ": return isName(spec.label) && (spec.resetLevel === undefined || isIn(spec.resetLevel, 0, 9)) && (spec.start === undefined || isIn(spec.start, 0, MAX_LIST_NUMBER));
-    case "STYLEREF": return isIn(spec.level, 1, 9);
+    case "STYLEREF": return isIn(spec.level, 1, 9) || (spec.level === 0 && isName(spec.style));
     case "REF": case "NOTEREF": case "PAGEREF": return isName(spec.bookmark);
     case "CITATION": return itemsOf(spec).length > 0;
     default: return false;
@@ -118,6 +146,11 @@ const LIST_FORMAT: Record<PageNumFmt, ListNumberFormat> = {
 };
 
 const oneLine = (text: string): string => text.replace(/[\t\v\r\n]+/g, " ").trim();
+/** The level that "Überschrift 1" means. Word writes the names of its own styles in the language
+ *  it runs in, but only into fields: in the file the style is "heading 1". */
+const translatedHeading = (name: string): number =>
+  Number(name.match(/^(?:überschrift|titre|título|titolo|kop|rubrik|overskrift|otsikko|nagłówek|nadpis|címsor|başlık|titlu|заголовок|επικεφαλίδα|見出し|标题|標題|제목)\s*([1-9])$/)?.[1] ?? 0);
+
 const withoutFullStop = (marker: string): string => marker.replace(/[.\s]+$/, "");
 
 // ---------------------------------------------------------------------------
@@ -191,10 +224,33 @@ function resolve(doc: Document): References {
   const numbers = numberedParagraphs(doc);
   const citations = deriveCitations(doc);
   const places = new Map<string, Place>();
-  const headings: Place[][] = []; // by level
+  const headings: Found[][] = []; // by level
+  const byStyle = new Map<string, Found[]>(); // by the id of a style
+  const byName = new Map<string, Found[]>(); // and by its name in small letters, if a field has it
+  for (const id in doc.fields) {
+    const spec = doc.fields[id]?.spec;
+    if (spec?.type === "STYLEREF" && !spec.level && isDerivedField(spec)) byName.set(spec.style!.toLowerCase(), []);
+  }
+  if (byName.size > 0) {
+    for (const s of doc.stylesheet?.styles ?? []) {
+      const all = typeof s?.name === "string" ? byName.get(s.name.toLowerCase()) : undefined;
+      if (all) byStyle.set(s.id, all);
+    }
+    const inUse = new Set(byStyle.values());
+    for (const [name, all] of byName) {
+      const level = translatedHeading(name);
+      if (inUse.has(all)) continue;
+      if (level) byName.set(name, (headings[level] ??= []));
+      else byName.delete(name); // no such style: what is stored stays
+    }
+  }
+  const lookedFor = (spec: Extract<FieldSpec, { type: "STYLEREF" }>): Found[] | undefined =>
+    spec.level ? (headings[spec.level] ??= []) : byName.get(spec.style!.toLowerCase());
   const sequences = new Map<string, { n: number; section: number }>(); // by label
   const headingLevelOf = headingLevels(doc);
   let order = 0;
+  let top = Infinity;
+  let section: { startBlock: number; endBlock: number; places: Place[] } | undefined; // of the header that is read
   let work = MIN_WORK; // that is left
 
   const next = (spec: Extract<FieldSpec, { type: "SEQ" }>): string => {
@@ -209,14 +265,27 @@ function resolve(doc: Document): References {
     return n < 1 ? String(n) : formatListNumber(n, LIST_FORMAT[spec.numFmt ?? "arabic"] ?? "decimal");
   };
 
+  /** Where a STYLEREF looks from. In a header that is the first page of its section: its first
+   *  heading, or else the last one before it. */
+  const beforeHere = (all: Found[]): number => {
+    if (!section) return all.length;
+    const { startBlock, endBlock } = section;
+    const first = firstWhere(all.length, (k) => all[k]!.place.top >= startBlock);
+    return first < all.length && all[first]!.place.top <= endBlock ? first + 1 : first;
+  };
+
   // First the walk in reading order: headings and sequence numbers.
   const visit = (p: Paragraph): void => {
-    const place: Place = { p, order: order++, fields: [] };
-    if (!places.has(p.id)) places.set(p.id, place);
+    const place: Place = { p, order: order++, top, fields: [] };
+    if (!places.has(p.id)) {
+      places.set(p.id, place);
+      if (section) section.places.push(place);
+    }
     const list = numbers.get(p.id);
     if (list) place.list = list;
     const heading = headingLevelOf(p.style.namedStyle);
-    if (heading !== null) (headings[heading] ??= []).push(place);
+    if (heading !== null) (headings[heading] ??= []).push({ place, from: 0, to: Infinity });
+    if (byStyle.size > 0) byStyle.get(p.style.namedStyle ?? doc.stylesheet?.defaultStyleId ?? "")?.push({ place, from: 0, to: Infinity });
 
     let at = 0;
     for (const r of p.runs) {
@@ -230,10 +299,15 @@ function resolve(doc: Document): References {
         } else {
           const field: Occurrence = { id, spec, start: at, end: at + r.text.length, stored: r.text, place };
           if (spec.type === "SEQ") field.value = next(spec);
-          else if (spec.type === "STYLEREF") field.headingsBefore = headings[spec.level]?.length ?? 0;
+          else if (spec.type === "STYLEREF") field.foundBefore = beforeHere(lookedFor(spec) ?? []);
+          if (section) field.inBand = true;
           place.fields.push(field);
         }
       }
+      const inStyle = byStyle.size > 0 && r.style.charStyleId !== undefined && r.text.length > 0 ? byStyle.get(r.style.charStyleId) : undefined;
+      const before = inStyle?.[inStyle.length - 1];
+      if (before?.place === place && before.to === at) before.to += r.text.length;
+      else inStyle?.push({ place, from: at, to: at + r.text.length });
       at += r.text.length;
     }
     work += WORK_PER_CHARACTER * (at + p.runs.length);
@@ -245,9 +319,24 @@ function resolve(doc: Document): References {
       else if (b.kind === "shape" && b.text) walk(b.text.blocks);
     }
   };
-  walk(doc.blocks);
+  doc.blocks.forEach((b, i) => {
+    top = i;
+    walk([b]);
+  });
+  top = Infinity;
   for (const notes of [doc.footnotes, doc.endnotes]) for (const id in notes) walk(notes[id]!);
-  for (const band of BAND_CONTAINERS) walk(doc.section[band] ?? []);
+  // Sections that have the same header share it. Those with a STYLEREF read otherwise on each page.
+  const bands = new Map<Block[], Place[]>();
+  const sections = resolveSections(doc);
+  for (const { props, startBlock, endBlock } of sections) {
+    for (const band of BAND_CONTAINERS) {
+      const blocks = props[band];
+      if (!blocks || bands.has(blocks)) continue;
+      section = { startBlock, endBlock, places: [] };
+      walk(blocks);
+      bands.set(blocks, section.places);
+    }
+  }
 
   const piecesOf = ({ p, fields }: Place): Piece[] => {
     const pieces: Piece[] = [];
@@ -295,13 +384,34 @@ function resolve(doc: Document): References {
     return { place, from: range.start.offset, to: range.end.blockId === range.start.blockId ? range.end.offset : Infinity };
   };
 
+  /** The number of a paragraph as it is referred to from another one. */
+  const numberFrom = (place: Place, list: ListPlace, show: RefShow): string => {
+    if (show === "number") return withoutFullStop(markerText(list.def, list.level, list.counters));
+    let from = 0;
+    if (show === "relativeNumber" && place.list?.def === list.def) {
+      while (from < list.level && place.list.counters[from] === list.counters[from]) from++;
+    }
+    return numberInContext(list, from);
+  };
+  const isBefore = (place: Place, at: number, f: Occurrence): boolean => (place === f.place ? at < f.start : place.order < f.place.order);
+
+  /** What a STYLEREF says of one that it can show. */
+  const ofStyle = (f: Occurrence, spec: Extract<FieldSpec, { type: "STYLEREF" }>, found: Found | undefined): string | undefined => {
+    const list = found?.place.list;
+    if (spec.number) return list ? bareNumber(list) : "0";
+    if (!found) return MISSING_REFERENCE;
+    if (spec.show === "number" || spec.show === "fullNumber" || spec.show === "relativeNumber") return list ? numberFrom(f.place, list, spec.show) : "0";
+    if (spec.show === "position" && !f.inBand) return isBefore(found.place, found.from, f) ? "above" : "below";
+    const text = (found.text ??= textOf(found.place, found.from, found.to));
+    // An empty heading leaves a header empty, as in Word.
+    return text === "" && !f.inBand ? MISSING_REFERENCE : text?.slice(0, MAX_STYLE_TEXT).replace(/[\ud800-\udbff]$/, "");
+  };
+
   const evaluate = (f: Occurrence): string | undefined => {
     const { spec, place } = f;
     if (spec.type === "STYLEREF") {
-      const all = headings[spec.level] ?? [];
-      const heading = all[f.headingsBefore! - 1] ?? all[0];
-      if (spec.number) return heading?.list ? bareNumber(heading.list) : "0";
-      return heading ? textOrMissing(heading) : MISSING_REFERENCE;
+      const all = lookedFor(spec);
+      return all && ofStyle(f, spec, all[f.foundBefore! - 1] ?? all[0]);
     }
     if (spec.type === "CITATION") {
       const says = citations.citation(f.id);
@@ -324,18 +434,9 @@ function resolve(doc: Document): References {
     }
     const text = (): string | undefined => textOrMissing(to.place, to.from, to.to);
     if (spec.show === undefined) return text();
-    if (spec.show === "position") {
-      const before = to.place === place ? to.from < f.start : to.place.order < place.order;
-      return before ? "above" : "below";
-    }
+    if (spec.show === "position") return isBefore(to.place, to.from, f) ? "above" : "below";
     const list = to.place.list;
-    if (!list) return text(); // the target isn't numbered any more
-    if (spec.show === "number") return withoutFullStop(markerText(list.def, list.level, list.counters));
-    let from = 0;
-    if (spec.show === "relativeNumber" && place.list?.def === list.def) {
-      while (from < list.level && place.list.counters[from] === list.counters[from]) from++;
-    }
-    return numberInContext(list, from);
+    return list ? numberFrom(place, list, spec.show) : text(); // not numbered any more
   };
   function valueOf(f: Occurrence): string | undefined {
     if (f.value !== undefined) return f.value;
@@ -359,7 +460,7 @@ function resolve(doc: Document): References {
 
   const ranges = new Map<string, ShownRange[]>();
   const shown = new Map<string, string>();
-  const paragraphs = new Map<string, Paragraph>();
+  const paragraphs = new Map<Paragraph, Paragraph>();
   const lists = new Map(Object.entries(doc.tocs ?? {}).map(([id, t]) => [id, parseTocInstruction(typeof t?.instruction === "string" ? t.instruction : "")]));
   for (const place of places.values()) {
     const { p, fields } = place;
@@ -392,17 +493,69 @@ function resolve(doc: Document): References {
     }
     if (differ.length > 0) {
       ranges.set(p.id, differ);
-      paragraphs.set(p.id, asShown(p, differ));
+      paragraphs.set(p, asShown(p, differ));
     }
   }
-  if (paragraphs.size === 0) return { doc, ranges, shown };
-  return { doc: withParagraphs(doc, paragraphs, ranges), ranges, shown };
+  const out: References = { doc: paragraphs.size === 0 ? doc : withParagraphs(doc, paragraphs, ranges), ranges, shown };
+
+  // What a header says on each page.
+  const targets: Found[][] = [];
+  const fieldsOf = new Map<Block[], { model: Block[]; fields: Occurrence[]; read: Map<string, ReturnType<PageReferences["read"]>> }>();
+  for (const [model, own] of bands) {
+    const fields = own.flatMap((place) => place.fields);
+    const looking = fields.flatMap((f) => (f.spec.type === "STYLEREF" ? lookedFor(f.spec) ?? [] : []));
+    if (looking.length === 0) continue;
+    for (const f of fields) {
+      const all = f.spec.type === "STYLEREF" ? lookedFor(f.spec) : undefined;
+      if (all && !targets.includes(all)) targets.push(all);
+    }
+    const band = { model, fields, read: new Map() };
+    fieldsOf.set(model, band);
+    fieldsOf.set(sameBand(model, replaceParagraphs(model, paragraphs)), band);
+  }
+  if (targets.length === 0) return out;
+  const inBody = targets.map((all) => all.slice(0, firstWhere(all.length, (k) => all[k]!.place.top === Infinity)));
+  out.pages = {
+    targets: inBody.map((all) => all.map((t) => ({
+      blockId: t.place.p.id, offset: toShownOffset(ranges.get(t.place.p.id), t.from),
+      section: firstWhere(sections.length, (k) => sections[k]!.endBlock >= t.place.top),
+      length: (t.text ??= textOf(t.place, t.from, t.to))?.length ?? 0,
+    }))),
+    read(blocks, at) {
+      const band = fieldsOf.get(blocks);
+      if (!band) return { blocks, ranges };
+      const values = band.fields.map((f) => {
+        const all = f.spec.type === "STYLEREF" ? lookedFor(f.spec) : undefined;
+        const target = all ? targets.indexOf(all) : -1;
+        return f.spec.type === "STYLEREF" && target >= 0 ? ofStyle(f, f.spec, inBody[target]![at(target, f.spec.last === true)]) ?? f.stored : valueOf(f);
+      });
+      const key = values.join("\n");
+      let known = band.read.get(key);
+      if (!known) {
+        const here = new Map<string, ShownRange[]>();
+        const now = new Map<Paragraph, Paragraph>();
+        band.fields.forEach((f, i) => {
+          const text = values[i];
+          const rich = f.rich?.some((s) => s.italic) ? f.rich : undefined;
+          if (text === undefined || (text === f.stored && !rich)) return;
+          const { p } = f.place;
+          here.set(p.id, [...(here.get(p.id) ?? []), { start: f.start, end: f.end, text, ...(rich ? { rich } : {}) }]);
+          now.set(p, p);
+        });
+        for (const p of now.keys()) now.set(p, asShown(p, here.get(p.id)!));
+        known = { blocks: sameBand(band.model, replaceParagraphs(band.model, now)), ranges: here };
+        band.read.set(key, known);
+      }
+      return known;
+    },
+  };
+  return out;
 }
 
 /** The document with the page numbers of its page references filled in, for a file: on
  *  screen the layout shows them. */
 export function withPageNumbers(doc: Document, pageOf: (blockId: string) => string | undefined): Document {
-  const paragraphs = new Map<string, Paragraph>();
+  const paragraphs = new Map<Paragraph, Paragraph>();
   const all = new Map<string, ShownRange[]>();
   const pages = new Map<string, string>(); // by field id
   for (const f of Object.values(doc.fields ?? {})) {
@@ -425,7 +578,7 @@ export function withPageNumbers(doc: Document, pageOf: (blockId: string) => stri
     }
     if (ranges.length === 0) continue;
     all.set(p.id, ranges);
-    paragraphs.set(p.id, asShown(p, ranges));
+    paragraphs.set(p, asShown(p, ranges));
   }
   return withParagraphs(doc, paragraphs, all);
 }
@@ -474,50 +627,79 @@ function revisionOf(revision: number, content: (string | number)[]): number {
   return -1 - (((b >>> 0) & 0xfffff) * 0x100000000 + (a >>> 0));
 }
 
-/** The document with other paragraphs, and its bookmarks where they are in those. */
-function withParagraphs(doc: Document, paragraphs: ReadonlyMap<string, Paragraph>, ranges: ReadonlyMap<string, ShownRange[]>): Document {
-  const replace = <B extends Block>(blocks: B[]): B[] => {
-    let out: B[] | undefined;
-    blocks.forEach((b, i) => {
-      const revisions: number[] = [];
-      const inside = <C extends Block>(list: C[]): C[] => {
-        const changed = replace(list);
-        if (changed !== list) changed.forEach((c, k) => c !== list[k] && revisions.push(k, c.revision));
-        return changed;
-      };
-      let now: Block = b;
-      if (b.kind === "paragraph") now = paragraphs.get(b.id) ?? b;
-      else if (b.kind === "table") {
-        const rows = b.rows.map((row, r) => {
-          const cells = row.cells.map((cell, c) => {
-            const content = inside(cell.blocks);
-            if (content === cell.blocks) return cell;
-            revisions.push(r, c);
-            return { ...cell, blocks: content };
-          });
-          return cells.some((c, k) => c !== row.cells[k]) ? { ...row, cells } : row;
+/** The blocks with other paragraphs in them. The same list again if it has none of those. */
+function replaceParagraphs<B extends Block>(blocks: B[], paragraphs: ReadonlyMap<Paragraph, Paragraph>): B[] {
+  let out: B[] | undefined;
+  blocks.forEach((b, i) => {
+    const revisions: number[] = [];
+    const inside = <C extends Block>(list: C[]): C[] => {
+      const changed = replaceParagraphs(list, paragraphs);
+      if (changed !== list) changed.forEach((c, k) => c !== list[k] && revisions.push(k, c.revision));
+      return changed;
+    };
+    let now: Block = b;
+    if (b.kind === "paragraph") now = paragraphs.get(b) ?? b;
+    else if (b.kind === "table") {
+      const rows = b.rows.map((row, r) => {
+        const cells = row.cells.map((cell, c) => {
+          const content = inside(cell.blocks);
+          if (content === cell.blocks) return cell;
+          revisions.push(r, c);
+          return { ...cell, blocks: content };
         });
-        if (revisions.length > 0) now = { ...b, rows, revision: revisionOf(b.revision, revisions) };
-      } else if (b.kind === "shape" && b.text) {
-        const content = inside(b.text.blocks);
-        if (revisions.length > 0) now = { ...b, text: { ...b.text, blocks: content }, revision: revisionOf(b.revision, revisions) };
-      }
-      if (now !== b) (out ??= blocks.slice())[i] = now as B;
-    });
-    return out ?? blocks;
-  };
+        return cells.some((c, k) => c !== row.cells[k]) ? { ...row, cells } : row;
+      });
+      if (revisions.length > 0) now = { ...b, rows, revision: revisionOf(b.revision, revisions) };
+    } else if (b.kind === "shape" && b.text) {
+      const content = inside(b.text.blocks);
+      if (revisions.length > 0) now = { ...b, text: { ...b.text, blocks: content }, revision: revisionOf(b.revision, revisions) };
+    }
+    if (now !== b) (out ??= blocks.slice())[i] = now as B;
+  });
+  return out ?? blocks;
+}
+
+const bandsAsShown = new WeakMap<Block[], Map<string, Block[]>>();
+
+/** The same array each time a header reads the same, as the layout knows a header by it: else
+ *  every key pressed would lay out those of all pages again. */
+function sameBand(model: Block[], shown: Block[]): Block[] {
+  if (shown === model) return model;
+  let known = bandsAsShown.get(model);
+  if (!known) bandsAsShown.set(model, (known = new Map()));
+  const key = shown.map((b) => b.revision).join(" ");
+  const before = known.get(key);
+  if (before) return before;
+  if (known.size >= 2000) known.clear();
+  known.set(key, shown);
+  return shown;
+}
+
+/** The document with other paragraphs, and its bookmarks where they are in those. */
+function withParagraphs(doc: Document, paragraphs: ReadonlyMap<Paragraph, Paragraph>, ranges: ReadonlyMap<string, ShownRange[]>): Document {
+  const replace = <B extends Block>(blocks: B[]): B[] => replaceParagraphs(blocks, paragraphs);
   const notes = (all: Record<string, Paragraph[]>): Record<string, Paragraph[]> =>
     Object.fromEntries(Object.entries(all).map(([id, paras]) => [id, replace(paras)]));
 
   const move = (p: DocPosition): DocPosition => ({ ...p, offset: toShownOffset(ranges.get(p.blockId), p.offset) });
   const bookmarks = doc.bookmarks && Object.fromEntries(Object.entries(doc.bookmarks).map(([name, r]) => [name, r?.start && r.end ? { ...r, start: move(r.start), end: move(r.end) } : r]));
 
-  const section = { ...doc.section };
-  for (const band of BAND_CONTAINERS) if (section[band]) section[band] = replace(section[band]);
+  const withBands = <S extends SectionProps | SectionPatch>(section: S): S => {
+    const now = { ...section };
+    for (const band of BAND_CONTAINERS) if (section[band]) now[band] = sameBand(section[band], replace(section[band]));
+    return BAND_CONTAINERS.some((band) => now[band] !== section[band]) ? now : section;
+  };
+  const blocks = replace(doc.blocks).slice();
+  blocks.forEach((b, i) => {
+    const end = b.kind === "paragraph" ? b.style.sectionBreak : undefined;
+    if (b.kind !== "paragraph" || !end) return;
+    const props = withBands(end.props);
+    if (props !== end.props) blocks[i] = { ...b, style: { ...b.style, sectionBreak: { ...end, props } } };
+  });
   return {
     ...doc,
-    section: BAND_CONTAINERS.some((band) => section[band] !== doc.section[band]) ? section : doc.section,
-    blocks: replace(doc.blocks),
+    section: withBands(doc.section),
+    blocks,
     ...(bookmarks ? { bookmarks } : {}),
     ...(doc.footnotes ? { footnotes: notes(doc.footnotes) } : {}),
     ...(doc.endnotes ? { endnotes: notes(doc.endnotes) } : {}),

@@ -44,8 +44,9 @@ interface ParseCtx {
   /** Declared for the whole part. */
   namespaces: Namespaces;
   /** Header/footer mode: PAGE / NUMPAGES fields become live {page}/{pages}
-   *  tokens (the layout substitutes them per page). In the body, fields keep
-   *  their cached result text — a TOC's "page 5" should stay "5". */
+   *  tokens (the layout substitutes them per page), and every other field is kept
+   *  (keptField). In the body, fields keep their cached result text — a TOC's
+   *  "page 5" should stay "5". */
   fieldTokens: boolean;
   /** Content-control registry filled as w:sdt elements are parsed; shared
    *  across body and band parts so ids never collide. */
@@ -101,7 +102,7 @@ interface FieldTrack {
 }
 
 /** `registry`: the fields of the document so far, when a further part is read. */
-const newFieldTrack = (registry: Record<string, FieldDef> = {}): FieldTrack => ({ depth: 0, topInstr: "", openId: null, markBlock: null, openToc: null, markToc: null, next: { n: Object.keys(registry).length }, registry });
+const newFieldTrack = (registry: Record<string, FieldDef> = {}): FieldTrack => ({ depth: 0, topInstr: "", openId: null, markBlock: null, openToc: null, markToc: null, next: { n: Object.keys(registry).reduce((n, id) => Math.max(n, Number(id.slice(5)) + 1), 0) }, registry });
 
 const isToc = (instr: string): boolean => /^\s*TOC\b/i.test(instr);
 
@@ -384,6 +385,7 @@ function parseParagraph(p: XmlNode, ctx: ParseCtx): IRParagraph {
   // multiple runs; the state lives at paragraph scope.
   const field: FieldState = { depth: 0, instr: "", suppressResult: false };
   walkInlines(children(p), inlines, ctx, field);
+  if (field.kept) letGo(field.kept, inlines, ctx); // it goes on in the next paragraph
   ctx.currentBookmarks = null;
   ctx.currentMarkers = null;
   const para: IRParagraph = { kind: "paragraph", props, inlines };
@@ -416,6 +418,8 @@ interface FieldState {
    *  result we keep (DATE/TIME/IF): the field id stamped on those result runs so
    *  they import as an editable field object. */
   resultFieldId?: string | undefined;
+  /** The field of a header or footer that is open (keptField). */
+  kept?: FieldDef | undefined;
   /** Where its result begins. */
   resultStart?: number;
 }
@@ -433,14 +437,48 @@ const pageTokenFor = (spec: FieldSpec): string => (spec.type === "NUMPAGES" || s
 /** " PAGE \\* roman \\* MERGEFORMAT " → "{page:roman}". Layout substitutes per page. It gets a
  *  definition only if the token doesn't say all. */
 function fieldToken(instr: string, ctx: ParseCtx): { text: string; fieldId?: string } | undefined {
-  if (/\bNUMPAGES\b/.test(instr)) return { text: "{pages}" }; // before PAGE — substring!
-  if (/\bSECTIONPAGES\b/.test(instr)) return { text: "{pages}", fieldId: addField(instr, "SECTIONPAGES", { type: "NUMPAGES", ofSection: true }, ctx).id };
-  if (/\bPAGE\b/.test(instr)) {
-    const spec = parseFieldSpec(parseFieldInstruction(instr), FIELD_SPEC_STYLE);
+  const parsed = parseFieldInstruction(instr);
+  if (parsed.name === "NUMPAGES") return { text: "{pages}" };
+  if (parsed.name === "SECTIONPAGES") return { text: "{pages}", fieldId: addField(instr, "SECTIONPAGES", { type: "NUMPAGES", ofSection: true }, ctx).id };
+  if (parsed.name === "PAGE") {
+    const spec = parseFieldSpec(parsed, FIELD_SPEC_STYLE);
     if (spec?.type !== "PAGE") return { text: "{page}" };
     return { text: pageToken(spec), ...(spec.numFmt === "arabic" ? { fieldId: addField(instr, "PAGE", spec, ctx).id } : {}) };
   }
-  return undefined;
+  // `= { PAGE } - 1` isn't worked out. The number of the page is nearer to it than that of
+  // the page Word saw last.
+  const counted = parsed.name.startsWith("=") ? instr.match(/\{\s*(NUM)?PAGES?\b/) : null;
+  return counted ? { text: counted[1] ? "{pages}" : "{page}", fieldId: addField(instr, "=", undefined, ctx).id } : undefined;
+}
+
+/** Any other field of a header or footer stays one, with what it said last: lost, it would
+ *  say the same for ever in the file that is saved. The list of a TOC and the text of a link
+ *  aren't such fields, nor are those that have more to them than their instruction. */
+function keptField(instr: string, ctx: ParseCtx): FieldDef | undefined {
+  const { name, args } = parseFieldInstruction(instr);
+  if (!name || /^(TOC|INCLUDEPICTURE|FORM\w+)$/.test(name) || (name === "HYPERLINK" && args.some((a) => /^\\l$/i.test(a)))) return undefined;
+  // The numbers of captions are those of the text. What has other fields in it isn't worked out.
+  const spec = name === "SEQ" || instr.includes("{") ? undefined : parseFieldSpec(parseFieldInstruction(instr), FIELD_SPEC_STYLE);
+  return addField(instr, name, spec, ctx);
+}
+
+/** The end of such a field, whose result is `out` from `start` on. */
+function closeKept(def: FieldDef, out: IRInline[], start: number, props: IRRunProps, ctx: ParseCtx): void {
+  const result = out.slice(start);
+  if (def.spec?.type === "STYLEREF") {
+    // One line of text, whatever the chapter's name has in it. If it was empty it may not stay so.
+    const text = result.map((x) => (x.kind === "run" ? x.text : " ")).join("");
+    const first = result.find((x) => x.kind === "run");
+    out.splice(start, result.length, { ...(first ?? { kind: "run", props }), text: text || " ", fieldId: def.id });
+  } else if (result.some((x) => x.kind !== "run")) letGo(def, out, ctx);
+  // A run with no text wouldn't stay: a hidden space holds the place of a result that is empty.
+  else if (!result.some((x) => x.kind === "run" && x.text)) out.push({ kind: "run", text: " ", props: def.spec ? props : { ...props, vanish: true }, fieldId: def.id });
+}
+
+/** Its result takes more than one paragraph, or has pictures: then it is only text. */
+function letGo(def: FieldDef, out: IRInline[], ctx: ParseCtx): void {
+  for (const x of out) if (x.kind === "run" && x.fieldId === def.id) delete x.fieldId;
+  delete ctx.fieldTrack.registry[def.id];
 }
 
 /** The in-document bookmark a TOC entry points at, from its field instruction:
@@ -517,10 +555,12 @@ function walkInlines(nodes: XmlNode[], out: IRInline[], ctx: ParseCtx, field: Fi
         }
         if (ctx.trackFields && ctx.fieldTrack.openToc === null && isToc(instr)) ctx.fieldTrack.markToc = { instruction: instr };
         const outer = field.resultFieldId;
-        if (merge ?? inline) field.resultFieldId = merge ?? inline!.id;
+        const kept = ctx.fieldTokens && !merge && field.depth === 0 ? keptField(instr, ctx) : undefined;
+        if (merge ?? inline ?? kept) field.resultFieldId = merge ?? (inline ?? kept)!.id;
         const start = out.length;
         walkInlines(children(node), out, ctx, field); // cached result runs
         if (merge) showMergeField(merge, out, start, firstRunProps(node), ctx);
+        if (kept) closeKept(kept, out, start, firstRunProps(node), ctx);
         field.resultFieldId = outer;
         break;
       }
@@ -641,7 +681,8 @@ function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState)
           ctx.warnings.add("objects-skipped", "Embedded OLE objects are not imported.");
           break;
         case "w:instrText":
-          if (field.depth > 0) {
+          // Within an instruction Word writes what a field there said last like this too.
+          if (field.depth > 0 && (field.separated || !field.suppressResult)) {
             field.instr += textOf(node);
             // A TOC entry's HYPERLINK/PAGEREF target — remember it so the cached
             // result runs (label + page number) get tagged as in-document links,
@@ -746,9 +787,9 @@ function inlineField(instr: string, ctx: ParseCtx): FieldDef | undefined {
   return addField(instr, parsed.name, spec, ctx);
 }
 
-function addField(instruction: string, name: string, spec: FieldSpec, ctx: ParseCtx): FieldDef {
+function addField(instruction: string, name: string, spec: FieldSpec | undefined, ctx: ParseCtx): FieldDef {
   const id = `field${ctx.fieldTrack.next.n++}`;
-  return (ctx.fieldTrack.registry[id] = { id, instruction, name, kind: "builtin", spec });
+  return (ctx.fieldTrack.registry[id] = { id, instruction, name, kind: "builtin", ...(spec ? { spec } : {}) });
 }
 
 function handleFldChar(
@@ -813,7 +854,7 @@ function handleFldChar(
       if (token) {
         out.push({ kind: "run", props: runProps, ...token });
         field.suppressResult = true; // the cached result would duplicate the token
-      }
+      } else if (ctx.fieldTokens) field.resultFieldId = (field.kept = keptField(field.instr, ctx))?.id;
       break;
     }
     case "end":
@@ -836,9 +877,12 @@ function handleFldChar(
         if (merge) showMergeField(merge, out, field.separated ? field.resultStart! : out.length, runProps, ctx);
         // Field without a "separate" (no cached result): emit the token now.
         if (!field.suppressResult) {
-          const token = ctx.fieldTokens ? fieldToken(field.instr, ctx) : undefined;
+          const token = ctx.fieldTokens && !field.kept && !merge ? fieldToken(field.instr, ctx) : undefined;
           if (token) out.push({ kind: "run", props: runProps, ...token });
+          else if (ctx.fieldTokens && !field.separated && !merge) field.kept = keptField(field.instr, ctx);
+          if (field.kept) closeKept(field.kept, out, field.separated ? field.resultStart! : out.length, runProps, ctx);
         }
+        field.kept = undefined;
         field.instr = "";
         field.suppressResult = false;
         field.pagerefAnchor = undefined;

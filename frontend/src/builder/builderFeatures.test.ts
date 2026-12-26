@@ -4,7 +4,7 @@
 // Pure Node — no DOM. `now` is injected so date/time fields are deterministic.
 
 import { describe, expect, it } from "vitest";
-import type { Document, FieldDef, Paragraph, TableBlock } from "@cw/shared";
+import type { Block, Document, FieldDef, Paragraph, TableBlock } from "@cw/shared";
 import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, formatFieldDate, resolveReferences, textOfRuns } from "@cw/shared";
 import { DocumentBuilder } from "./index";
 
@@ -32,6 +32,20 @@ describe("inline fields", () => {
   it("dateField materializes via the shared formatter (deterministic now)", () => {
     const doc = DocumentBuilder.create().paragraph().dateField("MMMM d, yyyy", { now: NOW }).build();
     expect(para(doc.blocks[0]).runs[0]!.text).toBe(formatFieldDate(NOW, "MMMM d, yyyy"));
+  });
+
+  it("chapterField names the chapter in a header, and stores a name that an older editor can show", () => {
+    const b = DocumentBuilder.create({ idSeed: "chapter" });
+    b.header((s) => s.paragraph("In ").chapterField().text(", ").chapterField(2, { number: true, last: true }));
+    b.paragraph("Rivers").withStyle("Heading1").paragraph("Text.").sectionBreak({ header: (s) => s.paragraph("").chapterField() });
+    b.paragraph("Seas").withStyle("Heading1").paragraph("Here: ").chapterField();
+    const doc = b.build();
+    expect(Object.values(doc.fields!).map((f) => f.instruction).sort()).toEqual([" STYLEREF 1 ", " STYLEREF 1 ", " STYLEREF 1 ", " STYLEREF 2 \\n \\l "]);
+    const texts = (blocks: Block[] | undefined): string[] => blocks!.map((x) => textOfRuns(para(x).runs));
+    expect(texts(doc.section.header)[0]).toMatch(/^In Seas, /);
+    expect(texts(para(doc.blocks[1]).style.sectionBreak!.props.header)).toEqual(["Rivers"]);
+    expect(texts(doc.blocks)).toEqual(["Rivers", "Text.", "Seas", "Here: Seas"]);
+    expect(b.build()).toEqual(doc);
   });
 
   it("ifField materializes the chosen plain-text branch", () => {
