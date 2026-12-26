@@ -13,6 +13,8 @@ interface Conn {
   siteId?: string;
   user?: UserInfo | undefined;
   selection?: unknown;
+  /** False: comments are not for them. */
+  comments: boolean;
   /** Settles when it has entered the room, or failed to. */
   joined: Promise<void>;
   /** What arrived since the roster was asked for. It comes after the roster: an older one
@@ -44,6 +46,12 @@ const parseKey = (key: string): [namespace: string, docId: string] => JSON.parse
  *  nothing), or EVICT with a close code. */
 const EVICT = "!evict";
 
+/** Every review op that isn't clearly about a suggestion. */
+const isAboutComments = (payload: string): boolean => {
+  const msg = JSON.parse(payload) as { type: string; review?: ReviewOpEnvelope };
+  return msg.type === WS_MSG.Review && !/Suggestion$/.test(msg.review?.op.type ?? "");
+};
+
 export class Broadcaster {
   /** This process's sockets by room. */
   private readonly local = new Map<string, Set<WebSocket>>();
@@ -69,14 +77,15 @@ export class Broadcaster {
     this.sweeper.unref();
   }
 
-  /** Once this resolves the socket receives everything sent to the room. */
-  async join(namespace: string, docId: string, ws: WebSocket): Promise<void> {
+  /** Once this resolves the socket receives everything sent to the room, or everything but
+   *  comments. */
+  async join(namespace: string, docId: string, ws: WebSocket, comments = true): Promise<void> {
     const key = roomKey(namespace, docId);
     // The editing session is still alive.
     clearTimeout(this.pendingEnd.get(key));
     this.pendingEnd.delete(key);
 
-    const conn: Conn = { id: randomUUID(), room: key, joined: Promise.resolve() };
+    const conn: Conn = { id: randomUUID(), room: key, comments, joined: Promise.resolve() };
     this.conns.set(ws, conn);
     this.local.set(key, (this.local.get(key) ?? new Set()).add(ws));
     ws.on("close", () => void this.left(ws, conn));
@@ -84,6 +93,12 @@ export class Broadcaster {
     if (!ready) this.subscribed.set(key, (ready = this.rooms.subscribe(key, (m) => this.deliver(key, m))));
     conn.joined = Promise.all([ready, this.rooms.enter(key, conn.id)]).then(() => undefined);
     await conn.joined;
+  }
+
+  /** Whether comments are for this socket has changed. */
+  setComments(ws: WebSocket, comments: boolean): void {
+    const c = this.conns.get(ws);
+    if (c) c.comments = comments;
   }
 
   private async left(ws: WebSocket, conn: Conn): Promise<void> {
@@ -221,11 +236,14 @@ export class Broadcaster {
   private deliver(key: string, message: string): void {
     const cut = message.indexOf("\n");
     const [what, payload] = [message.slice(0, cut), message.slice(cut + 1)];
+    // Decided here rather than by the sender, which can be a server of an earlier version.
+    let aboutComments: boolean | undefined;
     for (const ws of this.local.get(key) ?? []) {
       if (what === EVICT) ws.close(Number(payload), "document deleted");
       else {
         const c = this.conns.get(ws);
         if (c?.id === what || ws.readyState !== ws.OPEN) continue;
+        if (c?.comments === false && (aboutComments ??= isAboutComments(payload))) continue;
         if (c?.held) c.held.push(payload);
         else ws.send(payload);
       }

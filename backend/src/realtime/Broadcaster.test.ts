@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { WS_MSG, type UserInfo } from "@cw/shared";
 import { Broadcaster } from "./Broadcaster";
-import { MemoryRooms } from "./Rooms";
+import { MemoryRooms, type Rooms } from "./Rooms";
+import { RedisRooms } from "./RedisRooms";
 
 // Minimal fake `ws` socket: just enough surface for Broadcaster (readyState/OPEN,
 // a send spy, and a close handler we can fire manually). Cast to the ws type the
@@ -333,5 +334,41 @@ describe("Broadcaster", () => {
       // Nothing to assert beyond "no throw"; advancing timers must be a no-op.
       await vi.advanceTimersByTimeAsync(50);
     });
+  });
+});
+
+describe("a socket that may not have comments", () => {
+  const url = process.env.REDIS_URL;
+  /** Two processes that hear each other, through Redis if there is one. */
+  const pairs: Array<[string, boolean, () => [Rooms, Rooms]]> = [
+    ["memory", true, () => {
+      const both: MemoryRooms[] = [new MemoryRooms(), new MemoryRooms()];
+      for (const r of both) r.send = (room, message) => both.forEach((x) => MemoryRooms.prototype.send.call(x, room, message));
+      return [both[0]!, both[1]!];
+    }],
+    ["Redis", !!url, () => {
+      const prefix = `t-${crypto.randomUUID()}:`;
+      return [new RedisRooms(url!, { prefix }), new RedisRooms(url!, { prefix })];
+    }],
+  ];
+  for (const [name, enabled, make] of pairs) it.runIf(enabled)(`gets everything else, whichever process it comes from (${name})`, async () => {
+    const rooms = make();
+    const [here, there] = rooms.map((r) => new Broadcaster({ rooms: r })) as [Broadcaster, Broadcaster];
+    const [reader, other, sender] = [makeWs(), makeWs(), makeWs()];
+    await here.join("ns", "doc", asWs(reader), false);
+    await here.join("ns", "doc", asWs(other));
+    await there.join("ns", "doc", asWs(sender));
+    const types = (ws: FakeWs): string[] => sentOfType(ws, WS_MSG.Review).map((m) => (m.review as { op: { type: string } }).op.type);
+    for (const b of [here, there]) {
+      for (const type of ["addThread", "addSuggestion", "removeComment", "fromTheFuture", "removeSuggestion"]) {
+        b.publishReview("ns", "doc", { author: bob, dependsOnSeq: 0, op: { type } } as never, asWs(sender));
+      }
+    }
+    await vi.waitFor(() => expect(types(other)).toHaveLength(10));
+    expect(types(reader).sort()).toEqual(["addSuggestion", "addSuggestion", "removeSuggestion", "removeSuggestion"]);
+    here.setComments(asWs(reader), true);
+    there.publishReview("ns", "doc", { author: bob, dependsOnSeq: 0, op: { type: "addThread" } } as never, asWs(sender));
+    await vi.waitFor(() => expect(types(reader)).toContain("addThread"));
+    await Promise.all(rooms.map((r) => r.close()));
   });
 });

@@ -11,6 +11,7 @@ import Fastify, { type FastifyInstance } from "fastify";
 import { AdminAuth, adminFromEnv, type AdminCredentials } from "./admin/auth";
 import { Access, type Authorize, type Restrict } from "./auth/access";
 import { authorizerFromEnv } from "./auth/docToken";
+import { Cursors } from "./auth/cursor";
 import { ExportLinks } from "./auth/exportLink";
 import { BODY_LIMIT, WS_MAX_PAYLOAD } from "./config";
 import type { AppContext } from "./context";
@@ -43,7 +44,8 @@ export interface AppOptions {
   /** Credentials of the admin panel. Defaults to ADMIN_USERNAME and so on; false turns
    *  the admin routes off. */
   admin?: AdminCredentials | false;
-  /** Signs the download links in webhooks. Defaults to EXPORT_LINK_SECRET, else a key
+  /** Signs the download links in webhooks, and what lets somebody without the right to the
+   *  history catch up. The same on every instance. Defaults to EXPORT_LINK_SECRET, else a key
    *  derived from the admin token secret. Give every instance the same one. */
   linkSecret?: string;
   /** Where clients and webhook receivers reach this server. Default PUBLIC_BASE_URL. */
@@ -106,7 +108,7 @@ export async function createApp(store: ChangeStore, opts: AppOptions = {}): Prom
     onSessionEnd: (docId, end) => void dispatcher.onSessionEnded(docId, end),
   });
   const documents = new Documents(store, bcast, dispatcher);
-  const ctx: AppContext = { store, access, bcast, documents, dispatcher, emit: emitter(opts.onEvent, report), report, fetch: fetcher, recheckMs: opts.recheckMs ?? Number(env.AUTH_RECHECK_MS ?? 60_000) };
+  const ctx: AppContext = { store, access, cursors: new Cursors(linkSecret), bcast, documents, dispatcher, emit: emitter(opts.onEvent, report), report, fetch: fetcher, recheckMs: opts.recheckMs ?? Number(env.AUTH_RECHECK_MS ?? 60_000) };
 
   const app = Fastify({
     bodyLimit: BODY_LIMIT,
