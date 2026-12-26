@@ -378,6 +378,17 @@ public sealed class ParagraphBuilder
         return this;
     }
 
+    /// <summary>Cite one or several sources of the document by their tags. What it says follows
+    /// the document's citation style.</summary>
+    public ParagraphBuilder Citation(params string[] tags) => Citation(tags.Select(t => new CitationItem { Tag = t }).ToArray());
+
+    /// <summary>Cite sources with pages and words around them.</summary>
+    public ParagraphBuilder Citation(params CitationItem[] items)
+    {
+        _js.InvokeMethod("citation", Js.ToArray(_engine, items.Select(i => (object?)i.ToJs(_engine))));
+        return this;
+    }
+
     /// <summary>A cross-reference to a bookmark as a REF/PAGEREF field.</summary>
     /// <param name="pageRef">true → PAGEREF (the target's page number); false → REF (its text).</param>
     public ParagraphBuilder CrossReference(string bookmarkName, bool pageRef = false)

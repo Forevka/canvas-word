@@ -31,7 +31,7 @@ import type {
   TableBlock,
   TableCell,
 } from "@cw/shared";
-import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, defaultStylesheet, resolveStyle } from "@cw/shared";
+import { citationItems, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, defaultStylesheet, isBibliography, resolveStyle } from "@cw/shared";
 import { lit } from "./lit";
 
 /** A model field the emitted code could not reproduce through the fluent API.
@@ -253,6 +253,8 @@ class Emitter {
     const w = this.writer;
     const d = this.doc;
     if (d.defaultTabStopPx !== undefined) w.line(`b.defaultTabStop(${lit(d.defaultTabStopPx)});`);
+    if (d.sources && Object.keys(d.sources).length > 0) w.line(`b.sources(${lit(Object.values(d.sources), "  ")});`);
+    if (d.citationSettings) w.line(`b.citationStyle(${lit(d.citationSettings.style)});`);
     for (const [id, def] of Object.entries(d.lists ?? {})) {
       w.line(`b.listDefinition(${lit(id)}, ${lit({ levels: def.levels }, "  ")});`);
     }
@@ -272,7 +274,7 @@ class Emitter {
       w.line(`}${optArg});`);
     }
     // Registries with no fluent reconstruction path in v1 — reported, not dropped.
-    for (const id of Object.keys(d.fields ?? {})) this.report("fields", id, undefined, "inline/region field; reconstruct via .field()/.customField() (not yet automated)");
+    for (const id of Object.keys(d.fields ?? {})) if (!citationItems(d, id)) this.report("fields", id, undefined, "inline/region field; reconstruct via .field()/.customField() (not yet automated)");
     for (const id of Object.keys(d.sdts ?? {})) this.report("sdts", id, undefined, "content control; reconstruct via .contentControl()/.contentControlRange() (not yet automated)");
     for (const id of Object.keys(d.footnotes ?? {})) this.report("footnotes", id, undefined, "footnote body; reconstruct via .footnote() (not yet automated)");
     for (const id of Object.keys(d.endnotes ?? {})) this.report("endnotes", id, undefined, "endnote body; reconstruct via .endnote() (not yet automated)");
@@ -299,7 +301,9 @@ class Emitter {
         this.emitEquation(varName, block, path);
         break;
       case "custom":
-        this.report(path, "custom", (block as { customType?: string }).customType, "custom block; no builder method");
+        // The heading over it is a paragraph like any other.
+        if (isBibliography(block)) this.writer.line(`${varName}.bibliography(${lit({ ...(block.data as { all?: boolean }), heading: false })});`);
+        else this.report(path, "custom", (block as { customType?: string }).customType, "custom block; no builder method");
         break;
     }
   }
@@ -325,6 +329,13 @@ class Emitter {
     for (let i = 0; i < para.runs.length; i++) {
       const run = para.runs[i]!;
       const { patch, dropped } = runPatch(run, base.char);
+      const cited = citationItems(this.doc, run.style.fieldId);
+      if (cited) {
+        // All of its runs together are one citation.
+        if (para.runs[i - 1]?.style.fieldId === run.style.fieldId) continue;
+        chain.push(`citation(${lit(cited, "  ")}${isEmptyRecord(patch) ? "" : `, ${lit({ style: patch }, "  ")}`})`);
+        continue;
+      }
       for (const f of dropped) this.report(`${path}.runs[${i}]`, f, (run.style as unknown as Record<string, unknown>)[f], "registry-backed inline marker; not yet automated");
       chain.push(isEmptyRecord(patch) ? `text(${lit(run.text)})` : `text(${lit(run.text)}, ${lit(patch, "  ")})`);
     }

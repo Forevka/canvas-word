@@ -26,8 +26,9 @@ describe("showcase field objects round-trip", () => {
     const want = fieldTypes(orig);
     // The showcase has 3×DATE, 4×PAGE, 1×IF (body inline, inside table cells, and
     // in the CJK/RTL section's bidi table cell + RTL field paragraph), plus a
-    // REF/PAGEREF cross-reference pair pointing at the "sample" bookmark.
+    // REF/PAGEREF cross-reference pair pointing at the "sample" bookmark, and 3×CITATION.
     expect(want).toEqual([
+      "builtin:CITATION", "builtin:CITATION", "builtin:CITATION",
       "builtin:DATE", "builtin:DATE", "builtin:DATE", "builtin:IF",
       "builtin:PAGE", "builtin:PAGE", "builtin:PAGE", "builtin:PAGE",
       "builtin:PAGEREF", "builtin:REF",

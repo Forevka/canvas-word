@@ -157,20 +157,20 @@ describe("default showcase doc: export → open → export fidelity", () => {
     const doc0 = sampleDoc();
     const doc1 = runImport((await runExport(doc0, "docx", await resolveImages(doc0))).bytes).doc;
     expect(fingerprint(doc1)).toEqual({
-      paras: 339,
-      runs: 506, // two more than once: a highlight in a colour Word has no name for stays, as shading
+      paras: 344,
+      runs: 517, // two more than once: a highlight in a colour Word has no name for stays, as shading
       tables: 11,
       cells: 203,
       images: 5,
-      chars: 25279,
+      chars: 25685,
       sectionBreaks: 2,
       equations: 5,
       shapes: 34,
       footnotes: 1,
       endnotes: 1,
-      fields: 10,
+      fields: 13,
       sdts: 13,
-      bookmarks: 16,
+      bookmarks: 18,
     });
   }, 60_000);
 });

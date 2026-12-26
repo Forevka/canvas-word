@@ -44,6 +44,21 @@ function roundTrip(build: (b: DocumentBuilder) => Document): { uncovered: Return
 }
 
 describe("reverse builder — round-trip fidelity", () => {
+  it("sources, citations and the list of them", () => {
+    const original = DocumentBuilder.create()
+      .sources([{ tag: "Reed2021", type: "book", title: "Slow rivers", author: [{ family: "Reed", given: "Ana" }], year: "2021" }])
+      .citationStyle("ieee")
+      .paragraph("As shown ").citation([{ tag: "Reed2021", locator: "4" }], { style: { bold: true } }).text(".")
+      .end().bibliography({ all: true })
+      .build();
+    const { code, uncovered } = emitBuilderCode(original);
+    const again = runGenerated(code);
+    // A field is known by an id that is new each time.
+    const known = (d: Document): unknown => JSON.parse(JSON.stringify(normalize({ ...d, fields: Object.values(d.fields!) })).replace(/"fieldId":"[^"]*"/g, '"fieldId":""'));
+    expect(known(again)).toEqual(known(original));
+    expect(uncovered).toEqual([]);
+  });
+
   it("plain paragraphs with mixed run formatting", () => {
     const { uncovered } = roundTrip((b) =>
       b

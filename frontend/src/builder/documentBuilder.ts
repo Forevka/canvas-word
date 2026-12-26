@@ -8,8 +8,8 @@
 // stays usable afterwards (rebuild-on-data-change just calls the author's
 // function again with fresh data).
 
-import type { BandContainer, Block, Document, LineNumbering, ListLevel, ListNumberFormat, NamedStyle, SectionBreakType, SectionPatch, SectionProps, Stylesheet, TableStyle, TocOptions, TocSwitches } from "@cw/shared";
-import { buildTocInstruction, bulletListDefinition, defaultStylesheet, generateTocIntoDoc, multilevelListDefinition, numberListDefinition, styleById } from "@cw/shared";
+import type { BandContainer, Block, CitationStyleId, Document, Source, LineNumbering, ListLevel, ListNumberFormat, NamedStyle, SectionBreakType, SectionPatch, SectionProps, Stylesheet, TableStyle, TocOptions, TocSwitches } from "@cw/shared";
+import { citedTags, cleanSource, deriveCitations, makeTag, newBibliography, paragraphsOf, parseSources, plainText, buildTocInstruction, bulletListDefinition, defaultStylesheet, generateTocIntoDoc, multilevelListDefinition, numberListDefinition, styleById } from "@cw/shared";
 import { BuilderContext, type BuilderWarning } from "./blockFactory";
 import { StoryBuilder } from "./storyBuilder";
 import type { TableStylePreset } from "./tableStyles";
@@ -75,6 +75,13 @@ export interface SectionBreakOptions {
   footerFirst?: (s: StoryBuilder) => void;
   headerEven?: (s: StoryBuilder) => void;
   footerEven?: (s: StoryBuilder) => void;
+}
+
+export interface BibliographyOptions {
+  /** Also list the sources that nothing cites. */
+  all?: boolean;
+  /** Its text; false for none. Default: "References", "Works cited"…, as the style has it. */
+  heading?: string | false;
 }
 
 /** How to build a custom list definition for .listDefinition(id, spec). */
@@ -270,6 +277,40 @@ export class DocumentBuilder extends StoryBuilder {
     return this;
   }
 
+  /** Add sources that .citation() refers to by their tag. Text is read as BibTeX, RIS or
+   *  CSL-JSON, as reference managers export it. A source without a tag gets one ("Smith2020"). */
+  sources(sources: Source | readonly Source[] | string): this {
+    const all = (this.ctx.doc.sources ??= {});
+    const used = { has: (tag: string): boolean => tag in all };
+    for (const s of typeof sources === "string" ? parseSources(sources) : Array.isArray(sources) ? (sources as readonly Source[]) : [sources as Source]) {
+      const source = cleanSource(s);
+      if (!source) this.ctx.warn("source-empty", ".sources() — a source without a title, an author or an address was left out.");
+      else {
+        const tag = source.tag || makeTag(source, used);
+        all[tag] = { ...source, tag };
+      }
+    }
+    return this;
+  }
+
+  /** How sources are cited and listed (default "apa"). */
+  citationStyle(style: CitationStyleId): this {
+    this.ctx.doc.citationSettings = { style };
+    return this;
+  }
+
+  /** Insert the list of sources, under a heading in the document's language. It lists what is
+   *  cited, also after this call, and follows when that changes. Set .citationStyle() first,
+   *  since the heading goes by it. */
+  bibliography(opts: BibliographyOptions = {}): this {
+    const { stylesheet, heading, list } = newBibliography(this.ctx.doc, opts.all ?? false, () => this.ctx.ids.next());
+    if (stylesheet) this.ctx.doc.stylesheet = stylesheet;
+    if (typeof opts.heading === "string") heading.runs[0]!.text = opts.heading;
+    if (opts.heading !== false) this.push(heading);
+    this.push(list);
+    return this;
+  }
+
   /** End the current section and start a new one on the next page, with the
    *  given per-section overrides (page size/orientation/margins, newspaper
    *  columns, page-number restart, and its own header/footer bands). */
@@ -324,6 +365,17 @@ export class DocumentBuilder extends StoryBuilder {
     // anchor and a second build() regenerates cleanly (idempotent).
     if (this.tocRequested && doc.tocAnchorBlockId !== undefined) {
       doc = generateTocIntoDoc(doc, this.tocOpts).doc;
+    }
+    // What citations say is worked out when they are shown; whoever reads the text finds it too.
+    const cited = deriveCitations(doc);
+    for (const p of doc.fields ? paragraphsOf(doc) : []) {
+      for (const r of p.runs) {
+        const says = r.style.fieldId ? cited.citation(r.style.fieldId) : undefined;
+        if (says) r.text = plainText(says);
+      }
+    }
+    for (const tag of citedTags(doc)) {
+      if (!doc.sources?.[tag]) this.ctx.warn(`source-missing:${tag}`, `.citation("${tag}") — there is no source with this tag.`);
     }
     // The caret-home guard goes on the SNAPSHOT — building an empty document
     // must not leave a stray paragraph in the builder's live block list.
