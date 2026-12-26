@@ -4,6 +4,8 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import {
   blankDocument,
   DOCX_MIME,
+  forOlderEditors,
+  isKnownTo,
   PDF_MIME,
   serializeDocument,
   soundDocument,
@@ -342,6 +344,7 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
           properties: {
             since: { type: "integer", default: 0, description: "return changes with seq >= since" },
             cursor: { type: "string", description: "from /document, for a token with `history: false`: only changes since that version are returned" },
+            protocol: { type: "integer", default: 1, description: "the version of the protocol that the caller speaks. In 1, operations that came later are left out, and if there were any, the last change ends with the whole document" },
           },
         },
         response: {
@@ -362,14 +365,18 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
       const { id } = req.params as { id: string };
       const { namespace, history } = req.principal;
       const store = rootStore.scoped(namespace);
-      const { since, cursor } = req.query as { since: number; cursor?: string };
+      const { since, cursor, protocol } = req.query as { since: number; cursor?: string; protocol: number };
       if (history === false) {
         const about = await store.getBrief(id);
         const from = about && cursors.verify(namespace, id, about.created, cursor);
         if (from === null || since < from) return reply.code(403).send({ error: NO_HISTORY });
       }
       const changes = await store.getChanges(id, since);
-      return { docId: id, since, changes };
+      if (changes.every((c) => isKnownTo(protocol, c))) return { docId: id, since, changes };
+      const now = await loadWithReview(store, id, since + changes.length);
+      if (!now) throw new Error("the changes are not those of the document");
+      const doc = history === false ? withoutLeftovers(now.doc, now.review.suggestions) : now.doc;
+      return { docId: id, since, changes: forOlderEditors(changes, serializeDocument(doc).doc) };
     },
   );
 

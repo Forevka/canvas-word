@@ -109,6 +109,9 @@ export interface SyncClientOptions {
   /** The editor's overlay is already right for the first connection (the document
    *  was just shared from here), so only fetch it after a reconnect. */
   reviewSeeded?: boolean | undefined;
+  /** Send what is too large for a socket. Resolves with the change as it is stored; throws
+   *  an error with the `status` of the answer. */
+  post?: ((what: Large) => Promise<Change | undefined>) | undefined;
   /** Images travel separately from the ops that place them. */
   media?:
     | {
@@ -135,8 +138,11 @@ export interface SyncClientOptions {
   onPresence?: ((participants: Array<{ siteId: string; user?: UserInfo | undefined }>) => void) | undefined;
 }
 
+export type Large = { change: Change } | { review: ReviewOpEnvelope };
+
 interface ServerMsg {
   protocol?: number;
+  maxMessage?: number;
   type: string;
   change?: Change;
   review?: ReviewOpEnvelope;
@@ -174,6 +180,10 @@ const OFFLINE_AFTER = 4;
 /** A socket can look open long after the network is gone. No answer to an edit for
  *  this long means it is dead. */
 const ACK_TIMEOUT_MS = 15_000;
+/** And as much longer as a slow line takes to send it: 50 bytes a millisecond. */
+const SLOW_LINE = 50;
+/** The largest message that a server takes, in bytes, if it doesn't say. */
+const MAX_MESSAGE = 16 * 1024 * 1024;
 /** The same for a server that doesn't let us in, and doesn't refuse either. */
 const READY_TIMEOUT_MS = 30_000;
 /** Failed tries before something has been unsaved for "long": some three minutes. */
@@ -183,6 +193,14 @@ const LONG_UNSAVED = 12;
 const OLD_SERVER_TRIES = 90;
 /** Renew a token this long before it expires. */
 const RENEW_MARGIN_MS = 30_000;
+
+/** An HTTP request that failed, as the socket would say it. No answer, a token that has run
+ *  out and a limit say nothing about what was sent. */
+const failure = (e: unknown, about: { changeId?: string; reviewId?: string }): ServerMsg => {
+  const status = (e as { status?: number }).status ?? 500;
+  const code = [401, 408, 429].includes(status) ? 500 : status;
+  return { type: WS_MSG.Error, code, message: code === 413 ? "it is too large" : (e as Error).message, ...about };
+};
 
 export class SyncClient {
   private ws: WebSocket | null = null;
@@ -203,6 +221,13 @@ export class SyncClient {
   private confirmsReview = false;
   /** What the server speaks. An older one must not be sent what it doesn't know. */
   serverProtocol = 1;
+  private maxMessage = MAX_MESSAGE;
+  /** The size of the largest message given to this socket. */
+  private largest = 0;
+  /** What is being posted because it is too large for a socket. That goes on when the socket is lost. */
+  private readonly posting = new Set<string>();
+  /** The edit in flight was refused. Without it, everything else could go on. */
+  refusedEdit = false;
   private attempts = 0;
   private refusedTokens = 0;
   private destroyed = false;
@@ -301,6 +326,7 @@ export class SyncClient {
     if (this.destroyed || this.ws || this.state === "failed") return;
     const ws = new WebSocket(`${this.opts.wsUrl}/ws?doc=${encodeURIComponent(this.opts.docId)}`);
     this.ws = ws;
+    this.largest = 0;
     this.readyTimer = setTimeout(() => {
       // Closing a socket that gets no answer can take its time as well.
       if (this.ws !== ws) return;
@@ -320,6 +346,18 @@ export class SyncClient {
   }
 
   private onClose(code: number, reason: string): void {
+    this.reset();
+    if (this.destroyed) return;
+    if (code === WS_CLOSE.Forbidden || code === WS_CLOSE.NotFound || code === WS_CLOSE.UpgradeRequired) return this.fail(code, reason);
+    // An expired token is routine. A brand-new one being refused twice is not.
+    if (code === WS_CLOSE.Unauthorized && ++this.refusedTokens > 1) return this.fail(code, reason);
+    // A message was too large for it, or for something on the way there.
+    if (code === 1009 && this.largest > 0) this.maxMessage = Math.min(this.maxMessage, this.largest - 1);
+    this.scheduleRetry(code === WS_CLOSE.Unauthorized);
+  }
+
+  /** Forget the connection. */
+  private reset(): void {
     this.ws = null;
     this.admitted = false;
     this.held = [];
@@ -328,11 +366,6 @@ export class SyncClient {
     for (const t of [this.renewTimer, this.ackTimer, this.readyTimer]) if (t) clearTimeout(t);
     this.renewTimer = this.ackTimer = this.readyTimer = null;
     for (const siteId of [...this.peers.keys()]) this.removePeer(siteId);
-    if (this.destroyed) return;
-    if (code === WS_CLOSE.Forbidden || code === WS_CLOSE.NotFound || code === WS_CLOSE.UpgradeRequired) return this.fail(code, reason);
-    // An expired token is routine. A brand-new one being refused twice is not.
-    if (code === WS_CLOSE.Unauthorized && ++this.refusedTokens > 1) return this.fail(code, reason);
-    this.scheduleRetry(code === WS_CLOSE.Unauthorized);
   }
 
   private fail(code: number, reason: string): void {
@@ -358,6 +391,7 @@ export class SyncClient {
       case WS_MSG.Ready:
         this.confirmsReview = true;
         this.serverProtocol = msg.protocol ?? 1;
+        if (msg.maxMessage) this.maxMessage = msg.maxMessage;
         if (msg.role) this.opts.onRole?.(msg.role, rightsIn(msg));
         this.scheduleRenewal(msg.expiresAt);
         this.onAdmitted(msg.head);
@@ -412,10 +446,63 @@ export class SyncClient {
       // Everything after this edit builds on it, so this document can no longer be
       // synchronised.
       const ws = this.ws;
-      this.ws = null;
+      this.reset();
       ws?.close();
+      this.refusedEdit = true;
       this.fail(code, message);
     }
+  }
+
+  /** Go on as if the refused edit had been undone at once: what came after it stays, but for
+   *  what was done to what it had put in. */
+  async leaveOutRefused(): Promise<void> {
+    const { leaveOut } = await import("./leaveOut");
+    if (!this.refusedEdit || !this.inflight || this.destroyed) return;
+    const { id, ops } = this.inflight;
+    const { rest, via } = leaveOut(this.confirmed, ops, this.buffer);
+    for (const [key, o] of this.outboundReview) {
+      // Suggestions that it made, accepted or rejected are as they were. Comments stay.
+      if (o.after === "inflight" && /Suggestion/.test(o.env.op.type)) this.outboundReview.delete(key);
+    }
+    this.moveAnchors("inflight", applyOps(this.confirmed, ops), leaveOut(this.confirmed, ops, []).via);
+    this.moveAnchors("buffer", null, via);
+    this.settled(id);
+    this.inflight = null;
+    this.edits[0] = 0;
+    this.buffer = rest;
+    for (const o of this.outboundReview.values()) if (o.after === "inflight") this.settleReview(o, "confirmed");
+    if (rest.length === 0) this.bufferGone();
+    this.show(via);
+    this.shareConfirmed();
+    this.refusedEdit = false;
+    this.attempts = 0;
+    if (this.opts.fetchReview) this.reviewReady = false;
+    this.setState("reconnecting");
+    this.connect();
+  }
+
+  /** The text of a message, unless it is too large for the socket: that is posted. */
+  private fit(msg: { type: string } & Large): string | undefined {
+    const text = JSON.stringify(msg);
+    // A character takes three bytes at most, so most needn't be measured.
+    const bytes = text.length * 3 > this.maxMessage ? new TextEncoder().encode(text).length : text.length;
+    if (bytes > this.maxMessage && this.opts.post) return void this.post(msg);
+    this.largest = Math.max(this.largest, bytes);
+    return text;
+  }
+
+  private async post(what: Large): Promise<void> {
+    const about = "change" in what ? { changeId: what.change.id } : { reviewId: what.review.id! };
+    const id = about.changeId ?? about.reviewId;
+    if (this.posting.has(id)) return;
+    this.posting.add(id);
+    let failed: ServerMsg | undefined;
+    const stored = await this.opts.post!(what).catch((e: unknown) => void (failed = failure(e, about)));
+    this.posting.delete(id);
+    if (this.destroyed || this.state === "failed") return;
+    if (failed) this.onError(failed);
+    else if (about.reviewId) this.reviewStored(about.reviewId);
+    else if (stored && this.admitted) this.receive(stored); // or else catching up brings it
   }
 
   /** No longer sent, so it can't be what keeps failing. */
@@ -605,14 +692,14 @@ export class SyncClient {
     const placed = placeBlocks(this.confirmed, inflight);
     if (this.inflight) this.inflight.ops = placed;
     this.buffer = placeBlocks(applyOps(this.confirmed, placed), buffer);
-    if (buffer.length === 0) this.bufferGone();
+    if (this.buffer.length === 0) this.bufferGone();
     this.show(via);
     this.shareConfirmed();
     this.opts.onRemote?.(change);
   }
 
   /** A remote change can leave nothing of our queued edits (it deleted what they
-   *  deleted). Then there is nothing to wait for either. */
+   *  deleted, or put back what they put back). Then there is nothing to wait for either. */
   private bufferGone(): void {
     this.edits[1] = 0;
     for (const o of this.outboundReview.values()) if (o.after === "buffer") this.settleReview(o, this.inflight ? "inflight" : "confirmed");
@@ -691,15 +778,17 @@ export class SyncClient {
         ts: Date.now(),
         ops: this.opts.media?.toWire(ops) ?? ops,
       };
-      this.sendMsg({ type: WS_MSG.Submit, change });
       if (this.ackTimer) clearTimeout(this.ackTimer);
-      this.ackTimer = setTimeout(() => ws.close(), ACK_TIMEOUT_MS);
+      const text = this.fit({ type: WS_MSG.Submit, change });
+      if (text === undefined) return;
+      ws.send(text);
+      this.ackTimer = setTimeout(() => ws.close(), ACK_TIMEOUT_MS + text.length / SLOW_LINE);
     };
     const upload = this.opts.media?.upload(this.inflight!.ops);
     if (!upload) return send();
     upload.then(send, (e: unknown) => {
       console.warn("[collab] image upload failed", e);
-      if (this.ws === ws) ws?.close(); // retried with everything else on reconnect
+      if (this.ws === ws) this.onError(failure(e, { changeId: id })); // retried on a new connection, or refused
     });
   }
 
@@ -729,7 +818,9 @@ export class SyncClient {
   private transmitReview(o: OutboundReview): void {
     if (o.after !== "confirmed" || !this.canSend || o.sentOn === this.ws) return;
     o.sentOn = this.ws!;
-    this.sendMsg({ type: WS_MSG.Review, review: o.env });
+    const text = this.fit({ type: WS_MSG.Review, review: o.env });
+    if (text === undefined) return;
+    this.ws!.send(text);
     if (!this.confirmsReview) this.outboundReview.delete(o.env.id!);
   }
 

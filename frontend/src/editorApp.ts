@@ -72,7 +72,7 @@ import { showParagraphDialog, type ParagraphDialogHandle } from "./ui/paragraphD
 // runtime, so the type-only import below costs nothing.
 import type { SymbolPickerHandle } from "./ui/symbolPicker";
 import { showFontDialog } from "./ui/fontDialog";
-import { downloadMedia, fetchChanges, loadCollabDocument, loadCollabReview, localiseOps, mediaIdsInOps, portableOps, publishDocument, uploadMedia, type DocumentRights, type DocumentRole } from "./sync/collab";
+import { downloadMedia, fetchChanges, loadCollabDocument, loadCollabReview, localiseOps, mediaIdsInOps, portableOps, postLarge, publishDocument, uploadMedia, type DocumentRights, type DocumentRole } from "./sync/collab";
 import { attachMentionAutocomplete } from "./review/mentions";
 import { showBusy } from "./app/busyOverlay";
 import { forgetPrinted, printPdf } from "./app/printPdf";
@@ -933,6 +933,7 @@ const connectSync = (docId: string, startVersion: number, cursor?: string, share
     ...(b.usesTokens ? { getToken: (renew: boolean) => b.token(docId, { renew }) } : {}),
     fetchChanges: (since) => fetchChanges(b, docId, since, cursor),
     fetchReview: () => loadCollabReview(b, docId),
+    post: (what) => postLarge(b, docId, what),
     reviewSeeded: shared !== undefined,
     media: {
       upload: (ops) => {
@@ -967,8 +968,14 @@ const connectSync = (docId: string, startVersion: number, cursor?: string, share
     },
     onRefused: (code, message, op) => {
       if (s.status().state === "failed") {
+        const mode = editor.getMode();
         editor.setMode("view");
-        showNotice(`This document is no longer connected: ${message}. Download a copy to keep unsaved changes.`, "warning", 0);
+        if (s.refusedEdit && code !== 403 && code !== 404) {
+          unsavedNotice = showNotice(`Your last change can't be saved: ${message}. Nothing after it is saved either. Download a copy to keep it all, or undo that change to go on with the rest.`, "warning", 0, {
+            "Download a copy": () => void exportBlob("docx", "keep").then((copy) => downloadBlob(copy, `${currentDocBaseName()}.docx`), () => showNotice("This document couldn't be exported.", "warning")),
+            "Undo that change": () => void s.leaveOutRefused().then(() => editor.setMode(mode)),
+          });
+        } else showNotice(`This document is no longer connected: ${message}. Download a copy to keep unsaved changes.`, "warning", 0);
       } else if (op) {
         takeBack(docId, op, code, message);
       } else {

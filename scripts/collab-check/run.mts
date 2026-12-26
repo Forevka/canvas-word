@@ -457,6 +457,37 @@ try {
     rights.get(docId)!["bob"] = "comment";
   });
 
+  await step("an edit that is too large for the socket is sent another way", async () => {
+    // To this page everything is.
+    const page = await open("cy", docId, (p) => p.addInitScript(`
+      const { parse } = JSON;
+      JSON.parse = (...args) => { const v = parse(...args); if (v?.type === "ready") v.maxMessage = 50; return v; };
+    `));
+    const posts: string[] = [];
+    page.on("request", (r) => void (r.method() === "POST" && posts.push(new URL(r.url()).pathname)));
+    await type(page, " CY-POSTED");
+    await until("ada has it", async () => (await text(ada)).includes(" CY-POSTED"));
+    await until("nothing is unsaved", async () => ((await pending(page)) as { pending: number }).pending === 0);
+    assert(posts.includes(`/docs/${docId}/changes`), "it wasn't posted");
+    await page.context().close();
+  });
+
+  await step("an edit that is refused can be undone, and the rest is saved", async () => {
+    const page = await open("cy", docId);
+    refusals.change = { by: "cy", why: "the document is too large" };
+    await type(page, " CY-TOO-MUCH");
+    const notice = page.locator('[role="status"]', { hasText: "the document is too large" });
+    await until("the message", () => notice.isVisible());
+    refusals.change = undefined;
+    await notice.getByRole("button", { name: "Undo that change" }).click();
+    await until("the connection is back", async () => ((await pending(page)) as { state: string }).state === "online");
+    assert(!(await notice.isVisible()), "the message is still there");
+    await type(page, " CY-LATER");
+    await until("ada has it", async () => (await text(ada)).includes(" CY-LATER"));
+    await until("both have the same", async () => (await text(ada)) === (await text(page)));
+    await page.context().close();
+  });
+
   await step("an edit that is refused ends the connection, and stays in the document for a copy", async () => {
     const page = await open("cy", docId);
     const before = await text(ada);
@@ -464,7 +495,7 @@ try {
     await type(page, " CY-TOO-MUCH");
     const notice = page.locator('[role="status"]', { hasText: "the document is too large" });
     await until("the message", () => notice.isVisible());
-    assert.match(await notice.innerText(), /no longer connected.*Download a copy/);
+    assert.match(await notice.innerText(), /last change can't be saved.*Download a copy/);
     const last = (await pending(page)) as { state: string; pending: number };
     assert.equal(last.state, "failed");
     assert(last.pending > 0, "the host can't tell that something is unsaved");
@@ -472,14 +503,15 @@ try {
     assert(shown.includes(" CY"), "the refused text is gone");
     await type(page, "NOPE");
     assert.equal(await text(page), shown);
+    await new Promise((r) => setTimeout(r, 9_000));
+    assert(await notice.isVisible(), "the message went away by itself");
     const saved = await page.evaluate(async () => {
       const { editor } = window as any;
       await editor.openDocx(await (await editor.exportDocx()).arrayBuffer());
       return (await editor.whenReady()).getDocument().blocks.map((b: any) => (b.runs ?? []).map((r: any) => r.text).join("")).join("\n");
     });
     assert(saved.includes(shown.split("\n").at(-1)!), "the copy lacks what was refused");
-    await new Promise((r) => setTimeout(r, 9_000));
-    assert(await notice.isVisible(), "the message went away by itself");
+    assert(!(await notice.isVisible()), "the message is about a document that isn't open any more");
     assert.equal(await text(ada), before);
     refusals.change = undefined;
     await page.context().close();

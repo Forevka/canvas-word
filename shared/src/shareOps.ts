@@ -2,8 +2,8 @@
 // editor that has caches keyed by the one it is showing.
 
 import type { CharStyle, Document } from "./model/document";
-import { applyOp, containerBlocks, neighbours, normalizeRuns, sliceRuns, tableById, type Op, type TableChange } from "./model/ops";
-import { rowChange, tableChange } from "./model/tableChange";
+import { applyOp, containerBlocks, gridColumnCount, neighbours, normalizeRuns, sliceRuns, tableById, type Op, type TableChange } from "./model/ops";
+import { missingCell, rowChange, tableChange } from "./model/tableChange";
 import { blockById, blockExists, textOfRuns } from "./model/text";
 import { applyOps } from "./replay";
 import { soundDocument } from "./sound";
@@ -58,8 +58,8 @@ function placeBlock(doc: Document, op: InsertBlock): InsertBlock {
   return { ...rest, index, ...neighbours(blocks, index) };
 }
 
-/** Whether `op` can put in what others put in too. */
-export const putsBack = (op: Op): boolean => op.type === "insertBlock" || op.type === "insertTableRow" || op.type === "insertTableColumn" || (op.type === "splitParagraph" && op.newStyle !== undefined);
+/** Whether `op` can put in what others put in too, or take away the last of what they did. */
+export const putsBack = (op: Op): boolean => op.type === "insertBlock" || op.type === "insertTableRow" || op.type === "insertTableColumn" || op.type === "removeTableColumn" || (op.type === "splitParagraph" && op.newStyle !== undefined);
 
 /** `ops`, moved past others and about to be applied to `doc`, with new blocks between the
  *  same neighbours as before. Transforming can't see to that: a split or merge doesn't say
@@ -79,7 +79,8 @@ export function placeBlocks(doc: Document, ops: Op[]): Op[] {
 }
 
 /** `op`, unless what it puts in is there already: two people can each undo that they deleted it,
- *  or one of them that it was joined with another. */
+ *  or one of them that it was joined with another. Nor the end of a table's only column, which two
+ *  people bring about who each delete one: an older editor would leave rows without cells. */
 export function onlyOnce(doc: Document, op: Op): Op[] {
   try {
     return unlessThere(doc, op);
@@ -97,13 +98,16 @@ function unlessThere(doc: Document, op: Op): Op[] {
     if (!there || textOfRuns(there.runs) !== "" || op.block.kind !== "paragraph" || textOfRuns(op.block.runs) === "") return [];
     return [{ type: "insertRuns", at: { blockId: there.id, offset: 0 }, runs: op.block.runs }]; // it was emptied
   }
-  if (op.type !== "insertTableRow" && op.type !== "insertTableColumn") return [op];
+  if (op.type !== "insertTableRow" && op.type !== "insertTableColumn" && op.type !== "removeTableColumn") return [op];
   const table = tableById(doc, op.tableId);
   if (!table) return [op];
+  if (op.type === "removeTableColumn") return gridColumnCount(table) === 1 ? [] : [op];
   const ids = new Set(table.rows.flatMap((r) => r.cells.map((c) => c.id)));
   const cells = op.type === "insertTableRow" ? op.row.cells : op.cells;
   if (cells.length > 0 && cells.every((c) => ids.has(c.id))) return [];
-  return [lineOpFor(table, besides(op, table.rows) as typeof op)]; // as wide as the table is by now
+  const line = lineOpFor(table, besides(op, table.rows) as typeof op); // as wide as the table is by now
+  // Applying it makes up for cells that it lacks, but not in an older editor.
+  return [line.type === "insertTableColumn" ? { ...line, cells: table.rows.map((row, i) => line.cells[i] ?? missingCell(row, line.colIndex, line.cells)) } : line];
 }
 
 /** A restyle with only the stretch that it changes: whoever styles another part of the

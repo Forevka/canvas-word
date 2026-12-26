@@ -193,8 +193,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - Enter at the end of a heading, title or caption goes on with normal text.
 - The **command palette** opens with Ctrl+Shift+P or Alt+Q: Ctrl+K is for links now.
 - The collaboration protocol is version 2, for the operations `setWordGoal`, `setWatermark`, `setTocList`, `setSource`,
-  `setCitationSettings`, `setStyle` and `setDefaultStyle`. Update the server before the editor. While somebody still has
-  0.13 open, a style made or changed there takes away those made in the new version; the text keeps its look.
+  `setCitationSettings`, `setStyle` and `setDefaultStyle`. Update the server before the editor. A tab that still has
+  0.13 open doesn't know these, so the server gives it the whole document anew after such a change; what was typed there stays.
 - `getAuthToken` has to answer within 30 seconds ([AUTH.md](docs/AUTH.md)). If yours waits for somebody to sign in, return
   `""` and do that on `authError`.
 - What is typed right before or after a field isn't part of the field any more.
@@ -465,7 +465,13 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   and `settled`, a promise that resolves once the user has sent it again, copied or discarded it: wait for it before you
   replace the editor. For a copy of the document with its comments and suggestions, use `exportDocx({ tracked: "keep" })`.
 - **Bold on one word and italic on another** of the same paragraph, by two people at the same time, both stay, and undoing
-  one leaves the other. So do two styles made at once, and undo no longer takes away styles that others made.
+  one leaves the other. So do two styles made at once, and undo no longer takes away styles that others made. On the same
+  words, undoing your bold also takes back what others have set there since.
+- **An edit of more than 16 MB could not be saved, nor anything after it**: undoing the deletion of a column in a table of
+  some thousand rows was enough. The editor sent it again without end and said "Saving…". It takes another way now. One that
+  is too large for the server too, or that the server refuses, comes with a message that offers a copy, or to undo that change
+  and go on with the rest. A tab with 0.13 gets a message as well.
+- "Saving…" no longer stays for ever when two people undo the same thing at the same time.
 - A server that takes the connection and never answers no longer leaves the editor waiting for good: it tries again after 30 seconds, and says
   after a few tries that it is offline. A document of which nothing arrives for 60 seconds gives `loadError`.
 - A closed editor no longer stays in memory. An app that opens one document after another on the same page, without

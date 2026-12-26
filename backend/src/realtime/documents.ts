@@ -118,10 +118,10 @@ export class Documents {
 
   /** The change on top of the newest version, if it puts something in and others have changed the
    *  document meanwhile. Only the document tells at which index the neighbours of a block are now,
-   *  and whether somebody else has put the same back. */
+   *  and whether somebody else has put the same back, or has deleted all other columns. */
   private async placed(store: ChangeStore, docId: string, change: Change): Promise<Change> {
     if (!change.ops.some(putsBack)) return change;
-    if (change.baseVersion >= ((await store.getHead(docId)) ?? 0)) return change;
+    if (change.baseVersion >= ((await store.getHead(docId)) ?? 0) && !change.ops.some((op) => op.type === "removeTableColumn")) return change;
     const now = await loadDocument(store, docId);
     if (!now) return change;
     const since = (await store.getChanges(docId, change.baseVersion, now.version)).flatMap((c) => c.ops);

@@ -56,6 +56,7 @@ export { lineOpFor } from "./transformTables";
 // unaware of review. See shared/src/review and REVIEW.md.
 export * from "./review";
 export * from "./shareOps";
+export * from "./older";
 export * from "./definitions";
 export { isPossibleOp, soundDocument, soundReview, soundReviewOp } from "./sound";
 export * from "./documentText";

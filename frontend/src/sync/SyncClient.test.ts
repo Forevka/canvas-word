@@ -358,6 +358,140 @@ describe("being refused", () => {
   });
 });
 
+describe("an edit that is too large for a socket", () => {
+  const large = "x".repeat(3_000);
+  /** Limits are small here. `answer` says what becomes of what is posted. */
+  const editing = async (answer: (change: Change) => Promise<Change>, more: Partial<SyncClientOptions> = {}, before: Document = doc()) => {
+    let shown = before;
+    const posted: string[] = [];
+    const said: unknown[] = [];
+    const { statuses } = start(
+      { post: async (what) => {
+          posted.push("change" in what ? what.change.id : what.review.id!);
+          return "change" in what ? answer(structuredClone(what.change)) : undefined;
+        }, onRefused: (...why) => said.push(why), ...more },
+      { getDocument: () => shown, applyRemote: (next) => (shown = next) },
+    );
+    const edit = (...ops: Op[]): void => {
+      shown = applyOps(shown, ops);
+      client.localEdit(ops);
+    };
+    const lines = (): string[] => shown.blocks.map((b) => (b as Paragraph).runs.map((r) => r.text).join(""));
+    return { posted, said, statuses, edit, lines, ws: await admit({ head: 0, protocol: 2, maxMessage: 2_000 }) };
+  };
+  const refuse = (status: number) => async (): Promise<Change> => { throw Object.assign(new Error("no"), { status }); };
+
+  it("is posted once, whatever becomes of the connection, and what comes after it is sent then", async () => {
+    let stored!: () => void;
+    const { posted, edit, ws, statuses } = await editing((change) => new Promise((resolve) => (stored = () => resolve({ ...change, seq: 0 }))));
+    edit(type(large));
+    edit(type("y"));
+    await tick();
+    expect(client.status()).toEqual({ state: "online", pending: 2 });
+    await vi.advanceTimersByTimeAsync(60_000); // a slow line isn't a dead one
+    ws.close(1006);
+    await vi.advanceTimersByTimeAsync(1_000);
+    const next = await admit({ head: 0, protocol: 2, maxMessage: 2_000 });
+    expect(posted).toHaveLength(1);
+    stored();
+    await tick();
+    expect(FakeWS.all.flatMap((s) => s.of("submit"))).toHaveLength(1);
+    next.deliver({ type: "change", change: { ...(next.of("submit")[0]!.change as Change), seq: 1 } });
+    expect(client.status()).toEqual({ state: "online", pending: 0 });
+    expect(statuses.some((s) => s.unsaved)).toBe(false);
+  });
+
+  it("is tried again, waiting longer each time, while the server can't take it", async () => {
+    let up = false;
+    const { posted, edit, said } = await editing((change) => (up ? Promise.resolve({ ...change, seq: 0 }) : refuse(503)()));
+    edit(type(large));
+    for (let i = 0; i < 300; i++) {
+      await vi.advanceTimersByTimeAsync(1_000);
+      if (FakeWS.last.readyState === 0) await admit({ head: 0, protocol: 2, maxMessage: 2_000 });
+    }
+    expect(posted.length).toBeGreaterThan(8);
+    expect(posted.length).toBeLessThan(30);
+    expect(new Set(posted).size).toBe(1);
+    expect(client.status()).toMatchObject({ pending: 1, unsaved: "long" });
+    up = true;
+    for (let i = 0; i < 35; i++) {
+      await vi.advanceTimersByTimeAsync(1_000);
+      if (FakeWS.last.readyState === 0) await admit({ head: 0, protocol: 2, maxMessage: 2_000 });
+    }
+    expect(client.status()).toEqual({ state: "online", pending: 0 });
+    expect(said).toEqual([]);
+  });
+
+  it("is not sent again when that is refused, and the rest is saved without it", async () => {
+    const { posted, said, edit, lines } = await editing(refuse(413));
+    const added = { ...(doc().blocks[0] as Paragraph), id: "q", runs: [{ text: large, style: {} }] } as Paragraph;
+    edit({ type: "insertBlock", index: 0, block: added });
+    edit({ type: "insertText", at: { blockId: "p", offset: 5 }, text: " there" });
+    client.localReviewOp({ type: "removeThread", id: "t" });
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(posted).toHaveLength(1);
+    expect(said).toEqual([[413, "it is too large"]]);
+    expect(client.status()).toEqual({ state: "failed", pending: 3 });
+    expect(lines()).toEqual([large, "hello there"]);
+    await client.leaveOutRefused();
+    expect(lines()).toEqual(["hello there"]);
+    const ws = await admit({ head: 0, protocol: 2, maxMessage: 2_000 });
+    const change = ws.of("submit")[0]!.change as Change;
+    expect(change.ops).toMatchObject([{ type: "insertText", text: " there" }]);
+    ws.deliver({ type: "change", change: { ...change, seq: 0 } });
+    ws.deliver({ type: "reviewAck", reviewId: (ws.of("review")[0]!.review as { id: string }).id });
+    expect(client.status()).toEqual({ state: "online", pending: 0 });
+    expect(posted).toHaveLength(1);
+  });
+
+  it("can be a comment", async () => {
+    const { posted } = await editing(refuse(500));
+    client.localReviewOp({ type: "addComment", threadId: "t", c: { id: "c", author: { id: "me", name: "Me" }, createdAt: 0, body: [{ text: large, style: {} as never }] } } as unknown as ReviewOp);
+    await tick();
+    expect(posted).toHaveLength(1);
+    expect(client.status()).toEqual({ state: "online", pending: 0 });
+  });
+
+  it("is found to be so by something on the way that closes the connection", async () => {
+    const { posted, edit, ws } = await editing(async (change) => ({ ...change, seq: 0 }));
+    edit(type("x".repeat(1_000)));
+    expect(ws.of("submit")).toHaveLength(1);
+    ws.close(1009);
+    await vi.advanceTimersByTimeAsync(1_000);
+    const next = await admit({ head: 0, protocol: 2 });
+    expect(next.of("submit")).toEqual([]);
+    expect(posted).toHaveLength(1);
+    expect(client.status()).toEqual({ state: "online", pending: 0 });
+  });
+
+  it("or by a picture that the server doesn't take", async () => {
+    const upload = vi.fn(refuse(413) as () => Promise<never>);
+    const { said, edit } = await editing(refuse(500), { media: { upload, download: () => undefined, toWire: (ops) => ops, fromWire: () => undefined } });
+    edit(type("x"));
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(upload).toHaveBeenCalledTimes(1);
+    expect(said).toEqual([[413, "it is too large"]]);
+    expect(client.refusedEdit).toBe(true);
+  });
+});
+
+it("nothing is left to save when somebody else has undone the same, and a comment after it is sent", async () => {
+  const cell = (id: string) => ({ id, blocks: [{ kind: "paragraph", id: `${id}p`, revision: 0, runs: [{ text: id, style: {} }], style: {} }] });
+  const back = { type: "insertTableColumn", tableId: "t", colIndex: 1, cells: [cell("c1")] } as unknown as Op;
+  let shown = { ...doc(), blocks: [...doc().blocks, { kind: "table", id: "t", revision: 0, colFractions: [1], rows: [{ cells: [cell("c0")] }] }] } as unknown as Document;
+  start({ fetchChanges: async () => [{ ...remote(0), ops: [back] }] }, { getDocument: () => shown, applyRemote: (next) => (shown = next) });
+  const ws = await admit();
+  ws.close(1006);
+  shown = applyOps(shown, [back]);
+  client.localEdit([back]);
+  client.localReviewOp({ type: "removeThread", id: "t" });
+  await vi.advanceTimersByTimeAsync(3_000);
+  const next = await admit({ head: 1, protocol: 2 });
+  await tick();
+  next.deliver({ type: "reviewAck", reviewId: (next.of("review")[0]!.review as { id: string }).id });
+  expect(client.status()).toEqual({ state: "online", pending: 0 });
+});
+
 describe("a database that can be read but not written", () => {
   /** A room whose server can't store anything while `down`. */
   const room = () => {

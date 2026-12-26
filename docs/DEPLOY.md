@@ -133,7 +133,8 @@ SELECT doc_id FROM snapshots WHERE version = 0 AND protocol IS NULL;
 ### Closing tabs with an old editor
 
 A tab that was opened before the upgrade keeps its old editor until somebody reloads it. It
-can go on working, but when several people change the same table or move the same page, words
+can go on working, and the server gives it the whole document anew when somebody uses what it doesn't
+know, such as sources or new styles. But when several people change the same table or move the same page, words
 can get lost while one of them has a 0.13 editor. To end that:
 
 1. Upgrade the server.

@@ -3,10 +3,11 @@
 // content-addressed images between clients. Reuses @cw/shared serialization and the
 // session media store.
 
-import { collectMediaIds, forEachReviewImage, partMarks, serializeDocument, soundDocument, soundReview, type Change, type Document, type ImageBlock, type Op, type ReviewLayer, type UserInfo } from "@cw/shared";
+import { collectMediaIds, forEachReviewImage, partMarks, PROTOCOL_VERSION, serializeDocument, soundDocument, soundReview, type Change, type Document, type ImageBlock, type Op, type ReviewLayer, type UserInfo } from "@cw/shared";
 import { mediaStore, mediaUrl, rehydrateDocMedia } from "../media/store";
 import type { Backend } from "./backend";
 import { uuid } from "../app/uuid";
+import type { Large } from "./SyncClient";
 
 /** Max media transfers in flight at once. They share one HTTP/2 connection and each
  *  costs a roughly fixed server round-trip independent of payload size, so a small
@@ -117,9 +118,21 @@ export async function loadCollabDocument(
 /** The changes committed since `version`, in order. `cursor` came with the document, and
  *  shows a server that keeps the history to itself that we had it at that version. */
 export async function fetchChanges(backend: Backend, docId: string, version: number, cursor?: string): Promise<Change[]> {
-  const query = `since=${version}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`;
+  const query = `since=${version}&protocol=${PROTOCOL_VERSION}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`;
   const res = await backend.request(docId, `/docs/${encodeURIComponent(docId)}/changes?${query}`);
   return ((await res.json()) as { changes: Change[] }).changes;
+}
+
+/** Send an edit or a comment that is too large for a socket. */
+export async function postLarge(backend: Backend, docId: string, what: Large): Promise<Change | undefined> {
+  const [path, body] = "change" in what ? ["changes", what.change] : ["review/ops", what.review];
+  const res = await backend.request(docId, `/docs/${encodeURIComponent(docId)}/${path}`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "content-encoding": "gzip" },
+    body: await gzipText(JSON.stringify(body)),
+    signal: AbortSignal.timeout(MEDIA_TIMEOUT_MS),
+  });
+  return "change" in what ? ((await res.json()) as Change) : undefined;
 }
 
 /** The document's review overlay (track changes + comments), anchored to the
