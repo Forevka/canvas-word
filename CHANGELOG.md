@@ -139,6 +139,8 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
 - A line no longer ends in the middle of a word where its formatting changes ("Auth|or5"), nor before a closing bracket or
   full stop in bold, or the number of a note. As in Word, a word is only divided after a hyphen or dash, and in scripts
   without spaces: no longer at a slash or a bracket within it.
+- Text after a tab near the end of a line goes to the next line together with its tab, instead of being cut within a word
+  and running out of the margin. Text at a right, centre or decimal tab stays within the margins.
 - A footnote whose number stands beside a picture is shown.
 - A file that asks for an impossible number of columns, or for impossible margins or page numbers, no longer stops the
   editor or the export.

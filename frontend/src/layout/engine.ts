@@ -390,6 +390,8 @@ interface BrokenLine {
   height: number;
   ascent: number;
   end: RichInlineCursor;
+  /** It ends within a word, or is wider than it may be: nothing before that fits. */
+  cut: boolean;
 }
 
 function segRunOffsets(runs: Run[], base: number): number[] {
@@ -534,7 +536,7 @@ function breakNextLine(
 
   const natural = maxAscent + maxDescent;
   const height = lineBoxHeight(p.style, maxFontSize, natural);
-  return { frags, width: line.width, height, ascent: lineBaseline(p.style.textAlignment, height, maxAscent, maxDescent), end: line.end };
+  return { frags, width: line.width, height, ascent: lineBaseline(p.style.textAlignment, height, maxAscent, maxDescent), end: line.end, cut: range.end.graphemeIndex > 0 || endsInWord(seg, range) || range.width > maxWidth + 0.01 };
 }
 
 /** Baseline offset from the line-box top for the line's shared baseline, per the
@@ -656,6 +658,7 @@ function layoutTabbedSegment(
   let maxH = 0;
   let maxA = 0;
   let hasTab = false;
+  let lineStart = segStart;
 
   const flush = (isLast: boolean): void => {
     if (maxH === 0 && baseStyle) {
@@ -674,6 +677,7 @@ function layoutTabbedSegment(
       // pure wrapped continuation lines justify normally when the paragraph does.
       lastOfSegment: isLast || hasTab,
       ...(hasTab ? { tabbed: true } : {}),
+      ...(curFrags.length === 0 && lineStart > 0 ? { emptyOffset: lineStart } : {}),
       ...(curLeaders.length > 0 ? { leaders: curLeaders } : {}),
       ...(curArrows.length > 0 ? { tabArrows: curArrows } : {}),
     });
@@ -687,17 +691,48 @@ function layoutTabbedSegment(
   };
 
   pieces.forEach((pc, i) => {
+    // Use the CJK-split runs the prepare actually saw so itemIndex/offset/cursor stay in sync.
+    const prep = prepareRunSegment(pc.runs);
+    const pseg: PreparedSegment = { ...prep, startOffset: pc.start };
+    const runStarts = segRunOffsets(prep.runs, pc.start);
+    const runCursors = prep.runs.map(() => 0);
+    /** The piece's first line, when it has this much room. */
+    const begin = (room: number): BrokenLine | null => {
+      runCursors.fill(0);
+      return breakNextLine(p, pseg, Math.max(1, room), undefined, runStarts, runCursors);
+    };
+    let bl: BrokenLine | null = null;
     // Position this piece at its tab stop (relative to the running x cursor).
-    if (i > 0) {
+    for (let placed = i === 0; !placed; ) {
+      // As in Word, a tab goes to the next line together with the word after it.
+      const begun = curFrags.length > 0 || hasTab;
+      const wrap = (): void => {
+        flush(false);
+        lineStart = pc.start - 1;
+      };
+      if (begun && curX >= contentWidth - 0.5) {
+        wrap();
+        continue;
+      }
       const stop = resolveTabStop(curX, stops, contentWidth);
       const align = stop.align ?? "left";
       const fullW = measureTextWidth(pc.runs.map((r) => r.text).join(""), charStyleToFont(pc.runs[0]?.style ?? baseStyle ?? DEFAULT_DECIMAL_STYLE));
-      const fits = curX + fullW <= contentWidth; // right/center/decimal need the piece on one line
+      const fits = curX + fullW <= contentWidth;
       let targetX = stop.posPx;
-      if (fits && align === "right") targetX = stop.posPx - fullW;
-      else if (fits && align === "center") targetX = stop.posPx - fullW / 2;
-      else if (fits && align === "decimal") targetX = stop.posPx - decimalPrefixWidth(pc.runs);
+      if (align !== "left") {
+        // Of a piece that is too long, the words that fit on this line are aligned.
+        if (!fits) bl = begin(contentWidth - curX);
+        const w = fits ? fullW : (bl?.width ?? 0);
+        targetX -= align === "right" ? w : align === "center" ? w / 2 : decimalPrefixWidth(pc.runs);
+        targetX = Math.min(targetX, contentWidth - w);
+      }
       if (targetX < curX) targetX = curX;
+      if (align === "left" || fits) bl = begin(contentWidth - targetX);
+      const cut = bl?.cut === true;
+      if (cut && begun) {
+        wrap();
+        continue;
+      }
       if ((stop.leader ?? "none") !== "none" && targetX > curX + 1 && baseStyle) {
         curLeaders.push({ x1: curX, x2: targetX, kind: stop.leader ?? "none", color: baseStyle.color, fontSizePx: baseStyle.fontSizePx });
       }
@@ -705,26 +740,23 @@ function layoutTabbedSegment(
       curArrows.push({ x1: curX, x2: Math.max(targetX, curX) });
       curX = targetX;
       hasTab = true;
+      placed = true;
+      if (cut) {
+        // Nor is there room after a tab at the start of a line: the word goes to the line below.
+        const below = begin(Math.max(24, contentWidth));
+        if (!below?.cut || contentWidth - targetX < 24) {
+          curX = Math.min(curX, contentWidth);
+          flush(false);
+          bl = below;
+        } else bl = begin(contentWidth - targetX);
+      }
     }
     if (pc.runs.length === 0) return; // empty piece (e.g. text before a leading tab)
 
-    // Lay the piece out with wrapping: first sub-line continues from curX; any
-    // overflow opens new full-width lines at the left margin. Use the CJK-split
-    // runs the prepare actually saw so itemIndex/offset/cursor stay in sync.
-    const prep = prepareRunSegment(pc.runs);
-    const pseg: PreparedSegment = { ...prep, startOffset: pc.start };
-    const runStarts = segRunOffsets(prep.runs, pc.start);
-    const runCursors = prep.runs.map(() => 0);
-    let cursor: RichInlineCursor | undefined = undefined;
-    let firstSub = true;
-    for (;;) {
-      const maxW = Math.max(24, contentWidth - (firstSub ? curX : 0));
-      const bl = breakNextLine(p, pseg, maxW, cursor, runStarts, runCursors);
-      if (bl === null) break;
-      if (!firstSub) {
-        flush(false); // previous line complete; this piece wrapped to a new line
-      }
-      const shift = firstSub ? curX : 0;
+    // Lay the piece out with wrapping: its first line continues from curX; any
+    // overflow opens new full-width lines at the left margin.
+    bl ??= begin(Math.max(24, contentWidth - curX));
+    for (let shift = curX; bl; shift = 0) {
       for (const rf of bl.frags) {
         rf.frag.x += shift;
         curFrags.push(rf);
@@ -732,8 +764,8 @@ function layoutTabbedSegment(
       curX = shift + bl.width;
       maxH = Math.max(maxH, bl.height);
       maxA = Math.max(maxA, bl.ascent);
-      cursor = bl.end;
-      firstSub = false;
+      bl = breakNextLine(p, pseg, Math.max(24, contentWidth), bl.end, runStarts, runCursors);
+      if (bl) flush(false); // previous line complete; this piece wrapped to a new line
     }
   });
 

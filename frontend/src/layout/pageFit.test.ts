@@ -85,6 +85,38 @@ describe("text beside a picture", () => {
   });
 });
 
+describe("text after a tab", () => {
+  const START = "aaaa bbbb cccc dddd";
+  /** Each line as [offset, from, to] of its pieces, on a page 240 px wide between the margins: 30 letters. */
+  const lines = (text: string, tab?: [number, "left" | "right" | "center" | "decimal"]): [number, number, number][][] => {
+    const style = tab ? { tabStops: [{ posPx: tab[0], align: tab[1], leader: "none" as const }] } : {};
+    const tree = layout(doc([para("p", text, style)], { defaultTabStopPx: 40 }, { pageWidthPx: 432 }));
+    return tree.pages[0]!.blocks[0]!.lines.map((l) => l.fragments.map((f) => [f.startOffset, f.x, f.x + f.width]));
+  };
+
+  // As Word 365 places them.
+  it.each<[string, string, [number, "left" | "right" | "center" | "decimal"] | undefined, [number, number, number][][]]>([
+    ["goes to the next line with its tab when the first word doesn't fit", `${START} eee\tabcdefgh ijkl`, undefined, [[[0, 0, 184]], [[24, 40, 144]]]],
+    ["also after two tabs", `${START} eeee ffff\t\tx y z`, undefined, [[[0, 0, 232]], [[31, 40, 80]]]],
+    ["wraps after the words that fit", `${START}\tab cdefghijkl`, undefined, [[[0, 0, 152], [20, 160, 176]], [[23, 0, 80]]]],
+    ["is cut when the word is wider than the line", "\tabcdefghijklmnopqrstuvwxyzabcdefgh", undefined, [[[1, 40, 240]], [[26, 0, 72]]]],
+    ["goes below a tab stop outside the margin", "aaaa\tleft", [300, "left"], [[[0, 0, 32]], [], [[5, 0, 32]]]],
+    ["is aligned with a right tab as far as it fits", `${START}\tright text here`, [240, "right"], [[[0, 0, 152], [20, 160, 240]], [[31, 0, 32]]]],
+    ["ends at the margin when a right tab is outside", "aaaa\tright", [300, "right"], [[[0, 0, 32], [5, 200, 240]]]],
+    ["is centred within the margins", "aaaa\tcentred text of that size", [200, "center"], [[[0, 0, 32], [5, 40, 240]]]],
+    ["keeps a number's end within the margin", "aaaa\t12.50 and more", [216, "decimal"], [[[0, 0, 32], [5, 128, 240]]]],
+  ])("%s", (_, text, tab, expected) => {
+    expect(lines(text, tab)).toEqual(expected);
+  });
+
+  it("has a place for the caret on a line of tabs", () => {
+    const tree = layout(doc([para("p", `${START} eeee ffff\t\t\t`)], { defaultTabStopPx: 40 }, { pageWidthPx: 432 }));
+    const y = (offset: number): number => caretRect(tree, { blockId: "p", offset })!.y;
+    expect(y(3)).toBe(96);
+    expect(y(32)).toBeGreaterThan(96);
+  });
+});
+
 describe("a table row that is taller than a page", () => {
   /** Paragraphs of a line each. */
   const lines = (id: string, n: number): Paragraph[] => Array.from({ length: n }, (_, i) => para(`${id}${i}`, `${id} line ${i}`, { widowControl: false }));
