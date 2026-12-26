@@ -38,6 +38,7 @@ function ops(who: string): Op[] {
     out.push({ type: "removeBlock", blockId: b });
     out.push({ type: "setParaStyle", blockId: b, patch: { align: who === "X" ? "right" : "center", ...(who === "X" ? { lineHeight: 2 } : { spaceAfterPx: 3 }) } });
   }
+  out.push({ type: "setParaStyle", blockId: "p", patch: { sectionBreak: { type: "continuous", props: { pageWidthPx: who === "X" ? 1 : 2 } }, align: "right" } });
   for (const index of [0, 1, 2]) {
     out.push({ type: "insertBlock", index, block: para(`${who}-b${index}`, who) });
     out.push({ type: "insertTableRow", tableId: "t", rowIndex: index, row: { cells: [{ id: `${who}-c`, blocks: [para(`${who}-cp`, who)] }] } as never });
@@ -52,7 +53,7 @@ const show = (blocks: Block[]): string =>
   blocks
     .map((b) =>
       b.kind === "paragraph"
-        ? `${b.id}[${b.style.align},${b.style.lineHeight},${b.style.spaceAfterPx}]"${[...b.runs].map((r) => (r.style.color === "#000" ? r.text : `<${r.style.color}:${r.text}>`)).join("")}"`
+        ? `${b.id}[${b.style.align},${b.style.lineHeight},${b.style.spaceAfterPx}${b.style.sectionBreak ? ` §${b.style.sectionBreak.props.pageWidthPx}` : ""}]"${[...b.runs].map((r) => (r.style.color === "#000" ? r.text : `<${r.style.color}:${r.text}>`)).join("")}"`
         : `${b.id}{${(b as TableBlock).rows.map((r) => `${JSON.stringify(r.props ?? null)}${r.cells.map((c) => show(c.blocks)).join("|")}`).join(" / ")}}`,
     )
     .join(" ");
