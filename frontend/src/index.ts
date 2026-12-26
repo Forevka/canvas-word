@@ -2428,7 +2428,16 @@ export function createEditor(
 
   const commitResolution = (r: Resolution | null): void => {
     if (!r || mode === "view") return; // it changes the text
-    commitCore({ ops: r.ops, selectionAfter: selection, origin: "command" }, r.reviewOps);
+    // The caret may be in a paragraph that goes.
+    let at = doc;
+    let selectionAfter = selection;
+    for (const op of r.ops) {
+      const res = tryApplyEdit(at, op);
+      if (!res) continue;
+      at = res.doc;
+      if (selectionAfter) selectionAfter = { ...selectionAfter, anchor: res.mapPosition(selectionAfter.anchor), focus: res.mapPosition(selectionAfter.focus) };
+    }
+    commitCore({ ops: r.ops, selectionAfter, origin: "command" }, r.reviewOps);
   };
 
   /** Ordered [start,end] of the current selection (anchor/focus in doc order). */
