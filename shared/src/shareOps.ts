@@ -1,14 +1,16 @@
 // Getting local ops ready to share, and fitting a shared document back into an
 // editor that has caches keyed by the one it is showing.
 
-import type { Document } from "./model/document";
-import { applyOp, containerBlocks, neighbours, tableById, type Op, type TableChange } from "./model/ops";
+import type { CharStyle, Document } from "./model/document";
+import { applyOp, containerBlocks, neighbours, normalizeRuns, sliceRuns, tableById, type Op, type TableChange } from "./model/ops";
 import { rowChange, tableChange } from "./model/tableChange";
+import { blockById, textOfRuns } from "./model/text";
 import { applyOps } from "./replay";
 
 /** Fill in what an op leaves to its context, so it can be transformed later without
  *  the document. `doc` is the document the op is about to be applied to. */
 export function completeOp(doc: Document, op: Op): Op {
+  if (op.type === "setRuns" && !op.range) return onlyRestyled(doc, op);
   if (op.type === "setTableRow" || op.type === "setTableStructure") return withChange(doc, op);
   const isBreak = op.type === "setParaStyle" && op.patch.sectionBreak && !op.breakChanges;
   if (op.type === "insertBlock") return placeBlock(doc, op);
@@ -65,6 +67,33 @@ export function placeBlocks(doc: Document, ops: Op[]): Op[] {
     doc = applyOps(doc, [placed]);
     return placed;
   });
+}
+
+/** A restyle with only the stretch that it changes: whoever styles another part of the
+ *  paragraph at the same time, or since, keeps that. */
+function onlyRestyled(doc: Document, op: Extract<Op, { type: "setRuns" }>): Op {
+  const [was, now] = [blockById(doc, op.blockId)?.runs, op.runs];
+  const text = was ? textOfRuns(was) : "";
+  if (!was || text === "" || text !== textOfRuns(now)) return op;
+  const same = (a: CharStyle, b: CharStyle): boolean => a === b || JSON.stringify(a) === JSON.stringify(b);
+  // Writing a stretch joins neighbours that look the same, also if one is of a character style
+  // and the other isn't. There all has to be written.
+  for (const runs of [was, now]) {
+    const seams = runs.filter((r, i) => r.text !== "" && !(i > 0 && same(runs[i - 1]!.style, r.style)));
+    if (normalizeRuns(runs, runs[0]!.style).length < seams.length) return op;
+  }
+  let [start, end] = [text.length, 0];
+  for (let [at, i, j, a, b] = [0, 0, 0, 0, 0]; at < text.length; ) {
+    // Run i of what was there ends at a, and run j of what is written at b.
+    if (a <= at) a += was[i++]!.text.length;
+    else if (b <= at) b += now[j++]!.text.length;
+    else {
+      const to = Math.min(a, b);
+      if (!same(was[i - 1]!.style, now[j - 1]!.style)) [start, end] = [Math.min(start, at), to];
+      at = to;
+    }
+  }
+  return start < end ? { ...op, runs: sliceRuns(now, start, end), range: { start, end } } : { ...op, runs: [], range: { start: 0, end: 0 } };
 }
 
 /** Ops whose meaning survives JSON: `undefined` in a style patch means "clear this

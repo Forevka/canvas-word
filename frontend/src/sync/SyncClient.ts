@@ -170,6 +170,8 @@ const OFFLINE_AFTER = 4;
 /** A socket can look open long after the network is gone. No answer to an edit for
  *  this long means it is dead. */
 const ACK_TIMEOUT_MS = 15_000;
+/** The same for a server that doesn't let us in, and doesn't refuse either. */
+const READY_TIMEOUT_MS = 30_000;
 /** How often something is sent that the server fails to store: for some three minutes. Then
  *  it is taken for refused, or it would go on for as long as the tab is open. */
 const MAX_TRIES = 15;
@@ -201,6 +203,7 @@ export class SyncClient {
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private renewTimer: ReturnType<typeof setTimeout> | null = null;
   private ackTimer: ReturnType<typeof setTimeout> | null = null;
+  private readyTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly listeners = new AbortController();
 
   /** Live changes that have to wait: for "ready", for a catch-up to finish, or for the editor. */
@@ -286,6 +289,12 @@ export class SyncClient {
     if (this.destroyed || this.ws || this.state === "failed") return;
     const ws = new WebSocket(`${this.opts.wsUrl}/ws?doc=${encodeURIComponent(this.opts.docId)}`);
     this.ws = ws;
+    this.readyTimer = setTimeout(() => {
+      // Closing a socket that gets no answer can take its time as well.
+      if (this.ws !== ws) return;
+      this.onClose(1006, "");
+      ws.close();
+    }, READY_TIMEOUT_MS);
     ws.onopen = () => {
       this.sendMsg({ type: WS_MSG.Hello, protocol: PROTOCOL_VERSION, siteId: currentSiteId(), user: this.opts.user, ...(token ? { token } : {}) });
       if (this.lastSelection) this.localPresence(this.lastSelection);
@@ -304,8 +313,8 @@ export class SyncClient {
     this.held = [];
     this.catchingUp = false;
     if (this.opts.fetchReview && this.state !== "connecting") this.reviewReady = false;
-    for (const t of [this.renewTimer, this.ackTimer]) if (t) clearTimeout(t);
-    this.renewTimer = this.ackTimer = null;
+    for (const t of [this.renewTimer, this.ackTimer, this.readyTimer]) if (t) clearTimeout(t);
+    this.renewTimer = this.ackTimer = this.readyTimer = null;
     for (const siteId of [...this.peers.keys()]) this.removePeer(siteId);
     if (this.destroyed) return;
     if (code === WS_CLOSE.Forbidden || code === WS_CLOSE.NotFound || code === WS_CLOSE.UpgradeRequired) return this.fail(code, reason);
@@ -438,6 +447,8 @@ export class SyncClient {
   private onAdmitted(head: number | undefined): void {
     if (this.admitted) return;
     this.admitted = true;
+    if (this.readyTimer) clearTimeout(this.readyTimer);
+    this.readyTimer = null;
     this.refusedTokens = 0;
     if (head !== undefined && head < this.version) {
       return this.fail(409, "the server has an older version of this document");
@@ -800,7 +811,7 @@ export class SyncClient {
   destroy(): void {
     this.destroyed = true;
     this.listeners.abort();
-    for (const t of [this.presenceTimer, this.retryTimer, this.renewTimer, this.ackTimer]) if (t) clearTimeout(t);
+    for (const t of [this.presenceTimer, this.retryTimer, this.renewTimer, this.ackTimer, this.readyTimer]) if (t) clearTimeout(t);
     const ws = this.ws;
     this.ws = null;
     ws?.close();

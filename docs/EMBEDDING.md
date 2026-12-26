@@ -77,7 +77,8 @@ npm tarball ([`scripts/embed-check`](../scripts/embed-check/run.mjs)).
   `pending` above 0. The document stays on the page. If you offer a copy of it, use
   `exportDocx({ tracked: "keep" })`; without `tracked`, comments and suggestions are left out.
 - **A document that can't be opened** leaves an empty, view-only page and emits
-  `loadError`.
+  `loadError`, also when the server sends nothing for 60 seconds. A slow line is no
+  problem as long as something arrives.
 
 ## Living inside your page
 

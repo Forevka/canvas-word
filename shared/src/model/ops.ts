@@ -30,6 +30,7 @@ import { BAND_CONTAINERS } from "./document";
 import type { MathEquation } from "./math";
 import { sdtPathEq } from "./sdt";
 import { missingCell, rowChange, tableChange } from "./tableChange";
+import { applyStyleOp } from "./styleOps";
 import { DEFAULT_CHAR_STYLE } from "./defaults";
 import { besideMark, isMark, isNewMark, noteOf, partMarkRuns } from "./marks";
 import type { DocPosition } from "./position";
@@ -167,6 +168,10 @@ export type Op =
   | { type: "insertTableColumn"; tableId: string; colIndex: number; cells: TableCell[]; fractions?: number[] }
   | { type: "removeTableColumn"; tableId: string; colIndex: number }
   | { type: "setStylesheet"; stylesheet: import("./stylesheet").Stylesheet }
+  /** Add, change or take away one style (see styleOps.ts). A new one goes at the end, or
+   *  `before` another. `unused`: take it away only if nobody uses it, for undoing. */
+  | { type: "setStyle"; id: string; style: import("./stylesheet").NamedStyle | null; before?: string; unused?: true }
+  | { type: "setDefaultStyle"; id: string }
   | { type: "setTableStyleSheet"; tableStyles: Record<string, import("./tableStyles").TableStyle> }
   | { type: "setListDefinition"; listId: string; def: import("./lists").ListDefinition | null }
   /** `changes` names what it changes, like `breakChanges` in setParaStyle. */
@@ -1472,6 +1477,10 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
         dirtyBlockIds: [], // restyling paragraphs happens via setRuns/setParaStyle ops
       };
     }
+
+    case "setStyle":
+    case "setDefaultStyle":
+      return { ...applyStyleOp(doc, op), mapPosition: identity, dirtyBlockIds: [] }; // as setStylesheet
 
     case "setTableStyleSheet": {
       const old = doc.tableStyles ?? {};

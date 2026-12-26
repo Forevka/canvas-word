@@ -192,8 +192,11 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - `# ` at the start of a line no longer makes a heading unless it is turned on in Settings or `behavior.autoformat`.
 - Enter at the end of a heading, title or caption goes on with normal text.
 - The **command palette** opens with Ctrl+Shift+P or Alt+Q: Ctrl+K is for links now.
-- The collaboration protocol is version 2, for the operations `setWordGoal`, `setWatermark`, `setTocList`, `setSource` and
-  `setCitationSettings`. Update the server before the editor.
+- The collaboration protocol is version 2, for the operations `setWordGoal`, `setWatermark`, `setTocList`, `setSource`,
+  `setCitationSettings`, `setStyle` and `setDefaultStyle`. Update the server before the editor. While somebody still has
+  0.13 open, a style made or changed there takes away those made in the new version; the text keeps its look.
+- `getAuthToken` has to answer within 30 seconds ([AUTH.md](docs/AUTH.md)). If yours waits for somebody to sign in, return
+  `""` and do that on `authError`.
 - What is typed right before or after a field isn't part of the field any more.
 - Server: `POST /admin/webhooks` refuses events that don't exist, and `PATCH /admin/webhooks/:id` can change `events`.
 - Server: people who can only read or comment aren't added to the list of users any more.
@@ -443,6 +446,10 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   on the page, nor does a thread stay resolved for only one person. The new event `refused` tells your app, with the text,
   and `settled`, a promise that resolves once the user has sent it again, copied or discarded it: wait for it before you
   replace the editor. For a copy of the document with its comments and suggestions, use `exportDocx({ tracked: "keep" })`.
+- **Bold on one word and italic on another** of the same paragraph, by two people at the same time, both stay, and undoing
+  one leaves the other. So do two styles made at once, and undo no longer takes away styles that others made.
+- A server that takes the connection and never answers no longer leaves the editor waiting for good: it tries again after 30 seconds, and says
+  after a few tries that it is offline. A document of which nothing arrives for 60 seconds gives `loadError`.
 - A reply being written survives what others do meanwhile, and a comment stays with the text it was begun on. Who can only
   read is no longer offered Reply and Resolve, which did nothing.
 - A .docx with a table cell that says it covers a billion columns ended the tab or the import worker.

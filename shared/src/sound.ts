@@ -527,6 +527,8 @@ const ops: { [T in Op["type"]]: Rule<O<T>> } = {
   insertTableColumn: shape<O<"insertTableColumn">>({ type: word, tableId: text, colIndex: number, cells, fractions: list(size) }, { ...inTable, colIndex: open, cells: missing }),
   removeTableColumn: shape<O<"removeTableColumn">>({ type: word, tableId: text, colIndex: number }, { ...inTable, colIndex: open }),
   setStylesheet: shape<O<"setStylesheet">>({ type: word, stylesheet }, { type: missing, stylesheet: missing }),
+  setStyle: shape<O<"setStyle">>({ type: word, id: text, style: orNull(namedStyle), before: text, unused: yes }, { type: missing, id: missing, style: open }),
+  setDefaultStyle: shape<O<"setDefaultStyle">>({ type: word, id: text }, { type: missing, id: missing }),
   setTableStyleSheet: shape<O<"setTableStyleSheet">>({ type: word, tableStyles }, { type: missing, tableStyles: missing }),
   setListDefinition: shape<O<"setListDefinition">>({ type: word, listId: text, def: orNull(listDefinition) }, { type: missing, listId: missing, def: open }),
   setSectionProps: shape<O<"setSectionProps">>(

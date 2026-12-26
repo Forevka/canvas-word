@@ -154,7 +154,7 @@ a client that sends none is taken to speak version 1.
 
 | Version | New in it |
 | --- | --- |
-| 2 | The operations `setWordGoal`, `setTocList`, `setWatermark`, `setSource` and `setCitationSettings`. A `setBookmark` is rewritten for edits that came first, as positions are; when a paragraph is split as somebody gives it a section break, that stays with the second half only. The runs of a `setRuns` can be longer or shorter than its `range`, as when a note's number goes from 9 to 10, and positions after them move along. Operations that carry rows of a table, or move a block, are rewritten with what others did in it. An `insertText` or `insertRuns` can name the suggested insertion that its text is part of (`suggestion`), and a suggestion can have `parts` and `exact` ([REVIEW.md](REVIEW.md#51-anchor-rebasing--mirror-rebasebookmarks)): text typed beside or within a suggestion is no longer part of it. An older client makes the same document of it; until it is reloaded, accepting or rejecting there takes that text along. |
+| 2 | The operations `setWordGoal`, `setTocList`, `setWatermark`, `setSource`, `setCitationSettings`, `setStyle` and `setDefaultStyle`. A `setBookmark` is rewritten for edits that came first, as positions are; when a paragraph is split as somebody gives it a section break, that stays with the second half only. The runs of a `setRuns` can be longer or shorter than its `range`, as when a note's number goes from 9 to 10, and positions after them move along. Text without a `style` that is inserted at the edge of a `setRuns` with a `range` gets the style it would have had after it, if the `setRuns` keeps the length. Operations that carry rows of a table, or move a block, are rewritten with what others did in it. An `insertText` or `insertRuns` can name the suggested insertion that its text is part of (`suggestion`), and a suggestion can have `parts` and `exact` ([REVIEW.md](REVIEW.md#51-anchor-rebasing--mirror-rebasebookmarks)): text typed beside or within a suggestion is no longer part of it. An older client makes the same document of it; until it is reloaded, accepting or rejecting there takes that text along. |
 
 - **Servers support older clients.** People keep a tab open for days, and embedders update
   the editor when it suits them. A server refuses a client only below its
@@ -166,6 +166,9 @@ a client that sends none is taken to speak version 1.
 - **What an operation does to something new needs a new operation.** An older peer leaves an
   operation that it doesn't know, but carries out one that it knows without looking at new
   fields. Stored documents and logs keep both for good.
+- **Styles go one at a time** in version 2. An editor of version 1 sends all that it knows
+  with `setStylesheet`, and doesn't know those that came by `setStyle`: when somebody makes or
+  changes a style there, they are gone. The text keeps its look.
 - **Update the server first,** then the editor. An editor that finds an older server in
   `ready` must not send it anything that version doesn't know.
 

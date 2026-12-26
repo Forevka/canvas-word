@@ -41,6 +41,10 @@ new WordCanvas({
 The editor calls it when it opens or shares a document, and again before the token
 expires, so tokens can be short-lived without interrupting anyone.
 
+Answer within 30 seconds. After that the editor takes it for a lost connection: opening the
+document fails with `loadError`, and an open one reconnects and asks again. If somebody
+has to sign in first, return `""` and do that on `authError`, instead of waiting for them here.
+
 `create: true` means the user is sharing a document that isn't on the server yet,
 under an id the editor just made up. Record who owns it, then sign for `write`.
 

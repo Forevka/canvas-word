@@ -12,9 +12,7 @@ import { uuid } from "../app/uuid";
  *  costs a roughly fixed server round-trip independent of payload size, so a small
  *  pool collapses N serial round-trips into a few parallel waves. */
 const MEDIA_CONCURRENCY = 6;
-/** Catching up must fail rather than hang, so that it is tried again. */
-const REQUEST_TIMEOUT_MS = 30_000;
-/** The same for one image, which can be large and the line slow. */
+/** For one image, or a document that is sent: they can be large, and the line slow. */
 const MEDIA_TIMEOUT_MS = 120_000;
 
 /** Run `work` over `items`, a few at a time. */
@@ -75,7 +73,7 @@ export async function publishDocument(
   const res = await backend.request(
     chosen ?? "",
     "/docs",
-    { method: "POST", headers: { "content-type": "application/json", "content-encoding": "gzip" }, body },
+    { method: "POST", headers: { "content-type": "application/json", "content-encoding": "gzip" }, body, signal: AbortSignal.timeout(MEDIA_TIMEOUT_MS) },
     { create: true },
   );
   const created = (await res.json()) as { docId: string; version: number; cursor?: string };
@@ -100,7 +98,7 @@ export async function loadCollabDocument(
   backend: Backend,
   docId: string,
 ): Promise<{ doc: Document; version: number; role: DocumentRole; rights: DocumentRights; cursor?: string | undefined }> {
-  const res = await backend.request(docId, `/docs/${encodeURIComponent(docId)}/document`);
+  const res = await backend.request(docId, `/docs/${encodeURIComponent(docId)}/document`, {}, { loads: "document" });
   // `role` is absent on servers that predate permissions.
   const payload = (await res.json()) as { doc: Document; version: number; role?: DocumentRole; cursor?: string } & Partial<DocumentRights>;
   payload.doc = soundDocument(payload.doc);
@@ -120,14 +118,14 @@ export async function loadCollabDocument(
  *  shows a server that keeps the history to itself that we had it at that version. */
 export async function fetchChanges(backend: Backend, docId: string, version: number, cursor?: string): Promise<Change[]> {
   const query = `since=${version}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`;
-  const res = await backend.request(docId, `/docs/${encodeURIComponent(docId)}/changes?${query}`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+  const res = await backend.request(docId, `/docs/${encodeURIComponent(docId)}/changes?${query}`);
   return ((await res.json()) as { changes: Change[] }).changes;
 }
 
 /** The document's review overlay (track changes + comments), anchored to the
  *  server's document at `version`. */
 export async function loadCollabReview(backend: Backend, docId: string): Promise<{ layer: ReviewLayer; version: number }> {
-  const res = await backend.request(docId, `/docs/${encodeURIComponent(docId)}/review`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+  const res = await backend.request(docId, `/docs/${encodeURIComponent(docId)}/review`);
   const loaded = (await res.json()) as { layer: ReviewLayer; version: number };
   loaded.layer = soundReview(loaded.layer);
   // Rejecting a deletion brings its images back, so they are needed too.

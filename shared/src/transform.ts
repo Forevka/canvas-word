@@ -11,6 +11,7 @@
 //
 //   text in a paragraph       follows offsets, splits and merges
 //   setRuns (restyling)       replays concurrent typing onto the runs it writes
+//   styles                    each on its own; one that is only taken away if unused gives way
 //   rows, columns, blocks     indexes shift past concurrent inserts and removals
 //   the setup of a section    each property for itself
 //   rows that carry text      get what others did in them (transformTables.ts)
@@ -28,6 +29,7 @@
 import type { Block, Document, Paragraph, ParaStyle, Run } from "./model/document";
 import { applyOp, insertedBy, pastRange, sliceRuns, type MapPosition, type MergedParagraph, type Op } from "./model/ops";
 import type { DocPosition } from "./model/position";
+import { restyleSheet } from "./model/styleOps";
 import { isHiddenBookmark } from "./captions";
 import { textOfRuns } from "./model/text";
 import { edited, transformTables } from "./transformTables";
@@ -119,7 +121,10 @@ function transformSetRuns(a: OpOf<"setRuns">, b: Op, side: Side): Op[] {
   if (ins) {
     if (ins.at.blockId !== a.blockId) return [a];
     const o = ins.at.offset;
-    if (whole || (start < o && o < end)) {
+    // Text that brings no style takes that of what is before it, or at the start what is after it. Not
+    // of a range that gets another text: what is typed behind the number of a note isn't part of it.
+    const follows = b.type === "insertText" && !b.style && start < end && lengthOf(a.runs) === end - start && (o === end || (o === 0 && start === 0));
+    if (whole || (start < o && o < end) || follows) {
       const runs = editRuns(a.runs, (blockId) => ({ ...(b as OpOf<"insertRuns">), at: { blockId, offset: within(o) } }))[0]!;
       return [{ ...a, runs, ...(whole ? {} : { range: { start, end: end + ins.length } }) }];
     }
@@ -397,6 +402,20 @@ function transformInsertBlock(given: OpOf<"insertBlock">, b: Op, side: Side): Op
   return [next];
 }
 
+/** Styles, one at a time or, from an older editor, all at once. Taking one away because
+ *  nobody uses it gives way to whoever sets it meanwhile. */
+function transformStyles(a: OpOf<"setStyle" | "setDefaultStyle" | "setStylesheet">, b: Op, side: Side): Op[] {
+  if (b.type !== "setStyle" && b.type !== "setDefaultStyle" && b.type !== "setStylesheet") return [a];
+  const id = a.type === "setStyle" ? a.id : undefined;
+  if (a.type === "setStyle" && a.unused) {
+    return (b.type === "setStyle" && b.id === id && b.style) || (b.type === "setStylesheet" && b.stylesheet.styles.some((s) => s.id === id)) ? [] : [a];
+  }
+  if (side === "right" || (b.type === "setStyle" && b.unused)) return [a];
+  if (b.type === "setStylesheet") return [];
+  if (a.type === "setStylesheet") return [{ ...a, stylesheet: restyleSheet(a.stylesheet, b) }];
+  return a.type === b.type && a.id === b.id ? [] : a.type === "setDefaultStyle" && b.type === "setDefaultStyle" ? [] : [a];
+}
+
 /** What an op replaces as a whole, for ops that do. */
 function slotOf(op: Op): string | null {
   switch (op.type) {
@@ -427,7 +446,6 @@ function slotOf(op: Op): string | null {
       return op.tag;
     case "setBookmark":
       return op.name;
-    case "setStylesheet":
     case "setTableStyleSheet":
     case "setCitationSettings":
     case "setTocInstruction":
@@ -486,6 +504,10 @@ export function transformOp(a: Op, b: Op, side: Side): Op[] {
       return transformMerge(a, b, side);
     case "setBookmark":
       return transformBookmark(a, b);
+    case "setStyle":
+    case "setDefaultStyle":
+    case "setStylesheet":
+      return transformStyles(a, b, side);
     case "removeBlock":
       return transformRemove(a, b);
     case "insertBlock":
