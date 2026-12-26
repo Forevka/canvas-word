@@ -146,6 +146,10 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   width for it, and less than half of what they would gain without it. Only in files of Word 2013 and later (compatibility mode 15).
 - **A row with lines of its own** (`w:tblPrEx`) has these and not the table's: lines appeared where Word draws none, and each such
   row was half a point too high.
+- **The cells of a row share the largest margins that one of them has**, above and below, as in Word, so their texts begin at the
+  same height. The least height of a row doesn't include them, and an exact height only the upper one: such rows are higher than
+  before when cells have margins above or below.
+- **An empty paragraph that ends a section stays on the page before it when that is full**, as in Word. It made an empty page.
 - **The space between two paragraphs is the larger of the space after the first and the space before the second**, as in
   Word. Up to now it was both together, so pages can hold more than before. In a `.docx` with "Don't use HTML paragraph
   auto spacing" it stays both, and the setting is kept (`sumParagraphSpacing`). Automatic space is 14 pt, and none between

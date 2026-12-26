@@ -574,6 +574,10 @@ function segRunOffsets(runs: Run[], base: number): number[] {
 /** Whether a paragraph goes to a new page, and isn't the last line of the one before it. */
 const startsPage = (p: Paragraph): boolean => p.style.pageBreakBefore === true && !isPageBreakOnly(p);
 
+/** An empty paragraph that ends a section. As in Word it doesn't begin a page: it stays on the one
+ *  that the section's text ends on, even when that is full. */
+const endsSection = (p: Paragraph): boolean => p.style.sectionBreak !== undefined && p.runs.every((r) => BLANK.test(r.text));
+
 /** A fully-hidden paragraph takes ZERO space — unless it carries a structural
  *  break, which we keep so the break isn't lost. */
 function isHiddenLayoutSkip(p: Paragraph): boolean {
@@ -610,6 +614,15 @@ const exactSize = (px: number): number => {
   const exact = Math.round(px * 1.5) / 1.5;
   return Math.abs(exact - px) < 0.006 ? exact : px;
 };
+
+/** A length as it is in Word, in twentieths of a point: 20 pt are kept as 26.67 px. */
+const exactLength = (px: number): number => {
+  const exact = Math.round(px * 15) / 15;
+  return Math.abs(exact - px) < 0.006 ? exact : px;
+};
+
+/** How far (px) rounded lengths may take text past the end of a page that it fills in Word. */
+const ROUNDING = 0.1;
 
 function textExtent(p: ParaStyle, style: CharStyle, text = ""): Extent {
   const { ascent, descent } = naturalHeight(firstFamilyToken(style.fontFamily), text);
@@ -657,11 +670,11 @@ function markerExtent(p: Paragraph): Extent {
 function lineBoxOf(p: LineSpacing, { above, below, font }: Extent): { height: number; ascent: number; leading?: number } {
   const natural = above + below;
   if (p.lineRule === "exact") {
-    const height = p.lineHeightPx ?? natural;
+    const height = p.lineHeightPx !== undefined ? exactLength(p.lineHeightPx) : natural;
     return { height, ascent: height * 0.8 };
   }
   if (p.lineRule === "atLeast") {
-    const height = Math.max(natural, p.lineHeightPx ?? 0);
+    const height = Math.max(natural, exactLength(p.lineHeightPx ?? 0));
     return { height, ascent: height - below };
   }
   const leading = Math.max(0, p.lineHeight - 1) * font;
@@ -1694,7 +1707,7 @@ function layoutDocument(
   // The bottom that columns of equal height must keep to (see `balance`).
   let limitY = Infinity;
   /** The lowest y for text once `more` px of notes are added. */
-  const bottomWith = (more: number): number => Math.min(contentBottom - Math.max(reserved + more, ahead), limitY);
+  const bottomWith = (more: number): number => Math.min(contentBottom + ROUNDING - Math.max(reserved + more, ahead), limitY);
   const bottomY = (): number => bottomWith(0);
   const placedNotes = new Set<string>();
   const pageNotes: string[][] = [[]];
@@ -2680,7 +2693,7 @@ function layoutDocument(
     let ok = yy <= bottomY();
     for (let k = bi + 1; ok; k++) {
       const m2 = measured[k];
-      if (m2 === undefined) break;
+      if (m2 === undefined || (m2.kind === "para" && endsSection(m2.block))) break;
       // Columns that end together must not grow for what comes below them.
       if (colCount > 1 && measuredDoc[k]! > sections[secIdx]!.endBlock) break;
       if (m2.kind !== "para") {
@@ -2801,8 +2814,10 @@ function layoutDocument(
     else if (block.style.columnBreakBefore === true && page.blocks.length > colStartCount) newPage();
     spaceOn = page;
     spaceIn = colIdx;
-    if (block.style.pageBreakOnly === "end" && isPageBreakOnly(block)) {
+    const full = limitY === Infinity && endsSection(block) && y + spaceOver + neededTotal(lines) > bottomY() && colHasContent();
+    if (full || (block.style.pageBreakOnly === "end" && isPageBreakOnly(block))) {
       const under = y;
+      y = Math.min(y, bottomY());
       placeParagraph(block, lines.map((l) => ({ ...l, height: 0 })));
       y = under;
       return;
@@ -3593,6 +3608,22 @@ const DEFAULT_CELL_MARGIN = { top: 0, right: 7.2, bottom: 0, left: 7.2 } as cons
 const cellMargin = (c: TableCell): { top: number; right: number; bottom: number; left: number } =>
   c.margin ?? DEFAULT_CELL_MARGIN;
 
+/** The margins above and below the content in every row. As in Word, the cells of a row share the
+ *  largest that one of them has, or a merged cell that reaches into the row. */
+export const rowMargins = (t: TableBlock): { top: number; bottom: number }[] => {
+  const all = t.rows.map(() => ({ top: 0, bottom: 0 }));
+  t.rows.forEach((row, ri) => {
+    for (const cell of row.cells) {
+      const { top, bottom } = cellMargin(cell);
+      for (const m of all.slice(ri, ri + Math.max(1, cell.rowSpan ?? 1))) {
+        m.top = Math.max(m.top, top);
+        m.bottom = Math.max(m.bottom, bottom);
+      }
+    }
+  });
+  return all;
+};
+
 // ---------------------------------------------------------------------------
 // Autofit (content-driven) column sizing — only exercised when a table's
 // widthMode is "autofitContents"/"autofitWindow". The fixed path (the default)
@@ -3833,7 +3864,11 @@ type MeasuredCellItem =
 interface MeasuredCell {
   cell: TableCell;
   items: MeasuredCellItem[];
+  /** With `top` and `bottom`. */
   height: number;
+  /** The margins above and below the content: as in Word, the largest of the cells in the row. */
+  top: number;
+  bottom: number;
   /** Rendered width — colSpan cells cover several columns. */
   width: number;
   /** First grid column this cell occupies (accounts for rowspan holes above). */
@@ -3860,8 +3895,10 @@ interface MeasuredRow {
   under: number;
   /** The height without what a merged cell needs that ends in it. */
   own: number;
-  /** The least height the document sets (w:trHeight), with the line above. 0 without one. */
+  /** The least height the document sets (w:trHeight), with the line above and the margins. 0 without one. */
   min: number;
+  /** The margins above and below the content of its cells. */
+  margins: number;
 }
 
 /** Vertical-text rotation a cell's w:textDirection requests, or null for the
@@ -3972,7 +4009,7 @@ function measureTable(
           flow = Math.max(flow, m.tableWidth);
           return { kind: "table", block: b, ...m };
         });
-        return { cell, items: rotItems, height: flow + mgn.top + mgn.bottom, width, colStart, rowSpan, rot };
+        return { cell, items: rotItems, height: flow, top: 0, bottom: 0, width, colStart, rowSpan, rot };
       }
       let h = 0;
       const items: MeasuredCellItem[] = cell.blocks.map((b, i) => {
@@ -4010,17 +4047,23 @@ function measureTable(
         if (b.kind === "custom") return { kind: "custom", block: b, width: innerWidth, height: measureCustom(b, innerWidth), line };
         return { kind: b.kind, block: b, width: b.widthPx * scale, height: b.heightPx * scale, line } as MeasuredCellItem;
       });
-      return { cell, items, height: h + mgn.top + mgn.bottom, width, colStart, rowSpan };
+      return { cell, items, height: h, top: 0, bottom: 0, width, colStart, rowSpan };
     });
     for (let c = 0; c < ncols; c++) if (rowsRemaining[c]! > 0) rowsRemaining[c]!--;
-    return { cells, height: 0, line: 0, drawn: 0, under: 0, own: 0, min: 0 };
+    return { cells, height: 0, line: 0, drawn: 0, under: 0, own: 0, min: 0, margins: 0 };
   });
   // The lines between the rows make them higher: the thickest of a row's cells, or of those above.
-  const own = rows.map((r) => Math.max(0, ...r.cells.map(({ cell }) => lineThickness(cell.borders?.top))));
+  // A cell's own upper line lies above its margin; that of a cell above lies in the margins.
+  const own = new Array<number>(rows.length).fill(0);
   const above = new Array<number>(rows.length + 1).fill(0);
+  const margins = rowMargins(t);
+  const inset = new Array<number>(rows.length).fill(0);
   rows.forEach((r, ri) => {
     for (const { cell, rowSpan } of r.cells) {
+      const line = lineThickness(cell.borders?.top);
       const end = Math.min(rows.length, ri + rowSpan);
+      own[ri] = Math.max(own[ri]!, line);
+      inset[ri] = Math.max(inset[ri]!, line + cellMargin(cell).top);
       above[end] = Math.max(above[end]!, lineThickness(cell.borders?.bottom));
     }
   });
@@ -4028,17 +4071,24 @@ function measureTable(
 
   // Row heights: single-row cells fix their row; a rowspan cell only forces extra
   // height (added to its last row) when its content exceeds the rows it covers.
-  // Fixed/min row height (w:trHeight): "atLeast" grows the row to the height floor;
+  // Fixed/min row height (w:trHeight): "atLeast" is the least height between the margins;
   // "exact" pins it (content taller than the box is clipped at paint), and has the line
-  // above in it. Applied before the rowspan-overflow pass so a forced-tall row counts
+  // above and the upper margin in it, but not the lower one. Applied before the rowspan-overflow pass so a forced-tall row counts
   // toward a span.
   rows.forEach((r, ri) => {
-    const set = t.rows[ri]!.props?.height;
+    const { height } = t.rows[ri]!.props ?? {};
+    const set = height && { ...height, value: exactLength(height.value) };
     r.drawn = lines[ri]!;
-    // What only the cells above have as their lower line lies in the top margin here, as in Word.
-    r.line = r.drawn - Math.min(r.drawn - own[ri]!, ...r.cells.map((c) => cellMargin(c.cell).top));
+    const { top, bottom } = margins[ri]!;
+    r.line = Math.max(above[ri]!, inset[ri]!, top) - top;
     r.under = lines[ri + 1]!;
-    r.min = !set ? 0 : set.rule === "exact" ? set.value : set.value + r.line;
+    r.margins = top + bottom;
+    for (const c of r.cells) {
+      c.top = top;
+      c.bottom = margins[Math.min(rows.length, ri + c.rowSpan) - 1]!.bottom;
+      c.height += c.top + c.bottom;
+    }
+    r.min = !set ? 0 : set.rule === "exact" ? set.value + bottom : r.line + set.value + r.margins;
     r.height = r.own = set?.rule === "exact" ? r.min : Math.max(r.min, r.line + Math.max(0, ...r.cells.filter((c) => c.rowSpan === 1).map((c) => c.height)));
   });
   stretchForMerged(rows);
@@ -4122,8 +4172,7 @@ interface DivideOptions {
 
 /** Divide a cell so that the first part is at most `room` tall. `took`: it has content. */
 function divideCell(mc: MeasuredCell, room: number, o: DivideOptions): { head: MeasuredCell; tail: MeasuredCell; took: boolean } {
-  const mgn = cellMargin(mc.cell);
-  const around = mgn.top + mgn.bottom;
+  const around = mc.top + mc.bottom;
   const nothing = { ...mc, items: [], height: around };
   if (mc.height <= room || mc.items.length === 0) return { head: mc, tail: nothing, took: mc.items.length > 0 };
   if (mc.rot) {
@@ -4132,11 +4181,11 @@ function divideCell(mc: MeasuredCell, room: number, o: DivideOptions): { head: M
     const items = mc.items.map((it) => (it.kind === "para" ? { ...it, lines: o.getLines(it.block, Math.max(8, room - around - it.block.style.indentLeftPx - (it.block.style.indentRightPx ?? 0))) } : it));
     return { head: { ...mc, items, height: room }, tail: nothing, took: true };
   }
-  const limit = room - mgn.bottom;
+  const limit = room - mc.bottom;
   const head: MeasuredCellItem[] = [];
   let rest = mc.items;
-  let used = mgn.top; // with the space after the last paragraph, which may be cut
-  let end = mgn.top; // without it
+  let used = mc.top; // with the space after the last paragraph, which may be cut
+  let end = mc.top; // without it
   let took = false;
   while (rest.length > 0) {
     const it = rest[0]!;
@@ -4205,8 +4254,8 @@ function divideCell(mc: MeasuredCell, room: number, o: DivideOptions): { head: M
     rest = rest.slice(1);
   }
   return {
-    head: { ...mc, items: head, height: Math.max(end, Math.min(used, limit)) + mgn.bottom },
-    tail: rest.length > 0 ? { ...mc, items: rest, height: mc.height - (used - mgn.top) } : nothing,
+    head: { ...mc, items: head, height: Math.max(end, Math.min(used, limit)) + mc.bottom },
+    tail: rest.length > 0 ? { ...mc, items: rest, height: mc.height - (used - mc.top) } : nothing,
     took,
   };
 }
@@ -4251,8 +4300,8 @@ function divideRows(rows: MeasuredRow[], first: number, n: number, room: number 
   const cells = [...(row ? tails : [...next.cells, ...tails])].sort((a, b) => a.colStart - b.colStart);
   rest[0] = { ...next, cells };
   if (row) {
-    head.push({ cells: own.map((c) => ({ ...c.head, part: true })), height, line: row.line, drawn: row.drawn, under: row.under, own: height, min: height });
-    const min = next.min > height ? next.min - height + row.line : 0;
+    head.push({ cells: own.map((c) => ({ ...c.head, part: true })), height, line: row.line, drawn: row.drawn, under: row.under, own: height, min: height, margins: row.margins });
+    const min = next.min > height ? next.min - height + row.line + row.margins : 0;
     rest[0] = { ...next, cells: cells.map((c) => ({ ...c, part: true })), own: min, min };
   }
   if (moved) {
@@ -4313,10 +4362,10 @@ function placeTable(
         // lines. paint/geometry map local→page via translate(origin)+rotate(angle):
         //   tbRl (CW)  anchors the TOP-RIGHT inner corner, stacking lines leftward;
         //   btLr (CCW) anchors the BOTTOM-LEFT corner, stacking lines rightward.
-        const innerH = contentHeight - mgn.top - mgn.bottom;
+        const innerH = contentHeight - mc.top - mc.bottom;
         const angle = cellRotAngle(mc.rot);
         const originX = mc.rot === "cw" ? cx + mgn.left + innerWidth : cx + mgn.left;
-        const originY = mc.rot === "cw" ? contentY + mgn.top : contentY + mgn.top + innerH;
+        const originY = mc.rot === "cw" ? contentY + mc.top : contentY + mc.top + innerH;
         let ly = 0; // local stack axis (→ page width after rotation)
         for (const it of mc.items) {
           const { over, under } = it.kind === "table" ? { over: 0, under: 0 } : spaceOf(it.block);
@@ -4395,12 +4444,12 @@ function placeTable(
       }
       // Vertical alignment: by default content hugs the top. For center/bottom,
       // offset the whole block stack by the slack between the content height
-      // (mc.height already folds in the cell margins) and the cell's painted box,
+      // (mc.height already folds in the margins) and the cell's painted box,
       // which is taller when the row is forced up by a sibling or a rowSpan.
       const vAlign = mc.cell.vAlign;
       const vSlack = vAlign === "center" || vAlign === "bottom" ? Math.max(0, contentHeight - mc.height) : 0;
       const vOffset = vAlign === "center" ? vSlack / 2 : vAlign === "bottom" ? vSlack : 0;
-      let py = contentY + mgn.top + vOffset;
+      let py = contentY + mc.top + vOffset;
       for (const it of mc.items) {
         const { over, under } = it.kind === "table" ? { over: 0, under: 0 } : spaceOf(it.block);
         if (it.kind === "para") {
@@ -4448,14 +4497,14 @@ function placeTable(
             blocks.push({
               blockId: it.block.id,
               x: cx + mgn.left + anchor.offsetXPx,
-              y: contentY + mgn.top + anchor.offsetYPx,
+              y: contentY + mc.top + anchor.offsetYPx,
               firstLineIndex: 0,
               lines: [],
               image: placedImage,
             });
             continue;
           }
-          const innerH = contentHeight - mgn.top - mgn.bottom;
+          const innerH = contentHeight - mc.top - mc.bottom;
           py += over;
           // A lone photo in a cell taller than it fits (e.g. a rowSpan comp-photo
           // column) is filled object-fit:cover — scaled to cover the cell box,
@@ -4465,7 +4514,7 @@ function placeTable(
             const w = it.block.widthPx * scale;
             const h = it.block.heightPx * scale;
             const ix0 = cx + mgn.left;
-            const iy0 = contentY + mgn.top;
+            const iy0 = contentY + mc.top;
             blocks.push({
               blockId: it.block.id,
               x: ix0 + (innerWidth - w) / 2,
@@ -4527,7 +4576,7 @@ function placeTable(
             blocks.push({
               blockId: it.block.id,
               x: cx + mgn.left + sAnchor.offsetXPx,
-              y: contentY + mgn.top + sAnchor.offsetYPx,
+              y: contentY + mc.top + sAnchor.offsetYPx,
               firstLineIndex: 0,
               lines: [],
               shape: ps,

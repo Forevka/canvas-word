@@ -25,6 +25,34 @@ const counts = (tree: LayoutTree): number[] => tree.pages.map((p) => p.blocks.fl
 /** Where the first text of a page begins, in pt from the margin. */
 const top = (tree: LayoutTree, page: number): number => (tree.pages[page]!.blocks.find((b) => b.lines.some((l) => l.fragments.length > 0))!.y - 96) / PX;
 
+describe("an empty paragraph that ends a section", () => {
+  const end = (text = "", type: "nextPage" | "continuous" = "nextPage"): Paragraph => para(text, 0, 0, { sectionBreak: { type, props: {} } });
+
+  it("gets no page of its own when the page before it is full", () => {
+    const table: TableBlock = { kind: "table", id: "t", revision: 0, colFractions: [1], rows: Array.from({ length: 51 }, (_, i) => ({ cells: [{ id: `c${i}`, blocks: lines(1) }] })) };
+    for (const text of ["", " "]) {
+      expect(counts(layout([...lines(51), end(text), ...lines(3)]))).toEqual([51, 3]);
+      expect(layout([table, end(text), ...lines(3)]).pages.length).toBe(2);
+    }
+    expect(counts(layout([...lines(49), end(), ...lines(3)]))).toEqual([49, 3]);
+  });
+
+  it("gets one with text in it, or after another one", () => {
+    expect(counts(layout([...lines(51), end("L"), ...lines(3)]))).toEqual([51, 1, 3]);
+    expect(counts(layout([...lines(51), end(), end(), ...lines(3)]))).toEqual([51, 0, 3]);
+  });
+
+  it("leaves the page to the text that follows on it, or on the next one", () => {
+    const section = { breakType: "continuous" } as Partial<SectionProps>;
+    expect(counts(layout([...lines(51), end(), ...lines(3)], section))).toEqual([51, 3]);
+  });
+
+  it("is a paragraph like any other without the break", () => {
+    expect(counts(layout([...lines(51), para(""), ...lines(3)]))).toEqual([51, 3]);
+    expect(layout([...lines(51), para("")]).pages.length).toBe(2);
+  });
+});
+
 describe("a page break in a paragraph of its own", () => {
   it("leaves its line on the page before, and what follows begins at the top", () => {
     const tree = layout([...lines(3), pageBreak(), ...lines(3)]);
