@@ -477,7 +477,7 @@ const ops: { [T in Op["type"]]: Rule<O<T>> } = {
     },
     { type: missing, firstBlockId: missing },
   ),
-  insertBlock: shape<O<"insertBlock">>({ type: word, index: number, block, where: word }, { type: missing, index: open, block: missing }),
+  insertBlock: shape<O<"insertBlock">>({ type: word, index: number, block, where: word, after: orNull(text), before: orNull(text) }, { type: missing, index: open, block: missing }),
   removeBlock: shape<O<"removeBlock">>({ type: word, blockId: text }, place),
   setImageProps: shape<O<"setImageProps">>(
     {

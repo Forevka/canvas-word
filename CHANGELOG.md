@@ -196,6 +196,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   and puts a new document or file right before it stores it.
 - Two people who change different things about the same section, such as its margins and its orientation, both keep their
   change. Undo leaves alone what somebody else changed there since.
+- A new paragraph, picture, table or caption goes where it was put, also when somebody else divides, joins or deletes
+  paragraphs further up at the same moment. So does something deleted that undo puts back.
 - The page border can be taken off a section when the last section of the document has one.
 - A table row that is taller than a page continues on the next page, line by line in all its cells. Before, the rest of
   it was on no page. A row that is kept together begins on a new page first.

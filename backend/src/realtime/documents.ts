@@ -3,7 +3,7 @@
 // order the store gave them.
 import { randomUUID } from "node:crypto";
 import type { WebSocket } from "ws";
-import { blockExists, canCite, definitionOps, isPossibleOp, locateParagraph, mappersOf, mapReviewOpAnchors, type Change, type ReviewOpEnvelope } from "@cw/shared";
+import { blockExists, canCite, definitionOps, isPossibleOp, locateParagraph, mappersOf, mapReviewOpAnchors, placeBlocks, transformOps, type Change, type ReviewOpEnvelope } from "@cw/shared";
 import type { Principal } from "../auth/access";
 import { authoriseChange, authoriseReviewOp, DeletedError, mediaIdsIn } from "../auth/authorship";
 import type { ChangeStore } from "../store/ChangeStore";
@@ -73,7 +73,7 @@ export class Documents {
           this.countTowardsCheckpoint(store, docId, lost);
         }
       }
-      const accepted = await store.appendChange(docId, checked);
+      const accepted = await store.appendChange(docId, await this.placed(store, docId, checked));
       const repeated = head !== null && accepted.seq! < head;
       // It is in the log now, so the room hears of it whatever happens next.
       if (!repeated) {
@@ -86,6 +86,17 @@ export class Documents {
       if (p.open) await store.linkMedia(docId, mediaIdsIn(change.ops));
       return { change: accepted, repeated };
     });
+  }
+
+  /** The change on top of the newest version, if it has new blocks and others have changed the
+   *  document meanwhile. Only the document tells at which index their neighbours are now. */
+  private async placed(store: ChangeStore, docId: string, change: Change): Promise<Change> {
+    if (!change.ops.some((op) => op.type === "insertBlock")) return change;
+    if (change.baseVersion >= ((await store.getHead(docId)) ?? 0)) return change;
+    const now = await loadDocument(store, docId);
+    if (!now) return change;
+    const since = (await store.getChanges(docId, change.baseVersion, now.version)).flatMap((c) => c.ops);
+    return { ...change, baseVersion: now.version, ops: placeBlocks(now.doc, transformOps(change.ops, since, "right")) };
   }
 
   private countTowardsCheckpoint(store: ChangeStore, docId: string, { seq, ops }: Change): void {

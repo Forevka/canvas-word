@@ -37,6 +37,11 @@ the same section meanwhile. What it stores is the whole record, so a version tha
 the field gets the same document. Without the field, the later record replaces the earlier one.
 `changes` in `setSectionProps` is the same for the last section, whose setup is the document's.
 
+An `insertBlock` names in `after` and `before` the blocks it goes between, with `null` for the start
+and the end. If others have changed the document meanwhile, the server uses them to work out `index`
+anew before it stores the operation. Carrying it out goes by `index` alone. Without the names, a block
+can land beside its place when somebody divides, joins or removes paragraphs further up.
+
 `setTableStructure` and `setTableRow` carry the rows of a table with all the text in them. What
 others did in the table meanwhile is worked into those rows, or carrying the operation out
 would undo it. `change` says what in the rows is new: properties of cells, blocks, added rows,

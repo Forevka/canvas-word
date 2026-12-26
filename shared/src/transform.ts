@@ -341,8 +341,16 @@ const isListEntry = (b: Block): boolean => b.kind === "paragraph" && (b.style.to
 
 /** Two that put in the same block (an entry of the contents that both update, a page that
  *  both move) put it in once, where the first has it. If they differ, only an entry: the
- *  other block can have text that somebody has typed. */
+ *  other block can have text that somebody has typed. The index goes by other insertions
+ *  only; the neighbours say more, see placeBlocks. */
 function transformInsertBlock(a: OpOf<"insertBlock">, b: Op, side: Side): Op[] {
+  const [parted, joined] = b.type === "splitParagraph" && !b.tailAfter ? [b.at.blockId, b.newBlockId] : b.type === "mergeParagraphs" && b.second ? [b.second.blockId, b.firstBlockId] : [];
+  if (parted !== undefined && (a.after === parted || (a.before === parted && b.type === "mergeParagraphs"))) {
+    // The other half may stand further up or down, so the other neighbour tells more.
+    const { after, before, ...rest } = a;
+    const other = after === parted ? { before } : { after };
+    return [Object.values(other)[0] !== undefined ? { ...rest, ...other } : { ...rest, after: joined }];
+  }
   if (b.type !== "insertBlock") return [a];
   const together = (b.where ?? "body") === (a.where ?? "body");
   if (a.block.id === b.block.id) {
@@ -351,7 +359,12 @@ function transformInsertBlock(a: OpOf<"insertBlock">, b: Op, side: Side): Op[] {
       return side === "right" || (same && together && a.index === b.index) ? [] : [{ type: "removeBlock", blockId: b.block.id }, a];
     }
   }
-  return [together ? { ...a, index: shiftIndex(a.index, b.index, true, side)! } : a];
+  if (!together) return [a];
+  const next = { ...a, index: shiftIndex(a.index, b.index, true, side)! };
+  // Two between the same blocks: the "left" one comes first.
+  if (side === "right" && a.after !== undefined && a.after === b.after) next.after = b.block.id;
+  if (side === "left" && a.before !== undefined && a.before === b.before) next.before = b.block.id;
+  return [next];
 }
 
 /** What an op replaces as a whole, for ops that do. */

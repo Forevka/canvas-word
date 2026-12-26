@@ -30,6 +30,7 @@
 
 import {
   applyOps,
+  placeBlocks,
   applyReviewOp,
   currentSiteId,
   freshId,
@@ -568,9 +569,10 @@ export class SyncClient {
     // as those ops leave it.
     const [inflight, pastInflight] = transformBoth(this.inflight?.ops ?? [], change.ops, "right");
     const [buffer, via] = transformBoth(this.buffer, pastInflight, "right");
-    if (this.inflight) this.inflight.ops = inflight;
-    this.buffer = buffer;
     this.confirmed = applyOps(this.confirmed, change.ops);
+    const placed = placeBlocks(this.confirmed, [...inflight, ...buffer]);
+    if (this.inflight) this.inflight.ops = placed.slice(0, inflight.length);
+    this.buffer = placed.slice(inflight.length);
     for (const o of this.outboundReview.values()) {
       if (o.after === "inflight") this.moveAnchors(o, pastInflight);
       else if (o.after === "buffer") this.moveAnchors(o, via);

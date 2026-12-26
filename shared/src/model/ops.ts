@@ -135,7 +135,10 @@ export type Op =
   /** Without `second`, merges whatever paragraph comes next. Commands leave it out;
    *  completeOp() fills it in before the op is shared. */
   | { type: "mergeParagraphs"; firstBlockId: string; second?: MergedParagraph }
-  | { type: "insertBlock"; index: number; block: Block; where?: Container }
+  /** `after` and `before` name the blocks it goes between, null for the start and the end, for
+   *  when others change what is further up (placeBlocks). Applying the op goes by `index` alone,
+   *  as every version does. completeOp() fills them in. */
+  | { type: "insertBlock"; index: number; block: Block; where?: Container; after?: string | null; before?: string | null }
   | { type: "removeBlock"; blockId: string }
   | { type: "setImageProps"; blockId: string; patch: ImagePropsPatch }
   | { type: "setShapeProps"; blockId: string; patch: ShapePropsPatch }
@@ -717,6 +720,13 @@ function bump(block: Paragraph, runs: Run[]): Paragraph {
   return { ...block, runs, revision: block.revision + 1 };
 }
 
+/** The blocks that one at `index` goes between. */
+export const neighbours = (blocks: readonly Block[], index: number): { after?: string | null; before?: string | null } => {
+  const after = index > 0 ? blocks[index - 1]?.id : null;
+  const before = index < blocks.length ? blocks[index]?.id : null;
+  return { ...(after !== undefined ? { after } : {}), ...(before !== undefined ? { before } : {}) };
+};
+
 /** The properties in which two setups of a section differ. */
 function changesOf(was: Record<string, unknown>, now: Record<string, unknown>): string[] {
   const differs = (k: string): boolean => was[k] !== now[k] && JSON.stringify(was[k]) !== JSON.stringify(now[k]);
@@ -997,7 +1007,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       const neighbor = blocks[Math.min(found.index, blocks.length - 1)];
       return {
         doc: withContainerBlocks(doc, found.where, blocks),
-        inverse: { type: "insertBlock", index: found.index, block, where: found.where },
+        inverse: { type: "insertBlock", index: found.index, block, where: found.where, ...neighbours(blocks, found.index) },
         mapPosition: (p) =>
           p.blockId === op.blockId && neighbor
             ? { blockId: neighbor.id, offset: 0 }
