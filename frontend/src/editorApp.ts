@@ -22,7 +22,7 @@ import { loadArabicFallbackFont, loadCjkFallbackFont, loadHebrewFallbackFont, lo
 import { ARABIC_FONT_FAMILY, CJK_FONT_FAMILY, HEBREW_FONT_FAMILY } from "./fonts/clones";
 import { fontsProgress } from "./app/loadProgress";
 import { uuid } from "./app/uuid";
-import { toolbarFonts } from "./fonts/clones";
+import { firstFamilyToken, toolbarFonts } from "./fonts/clones";
 import { createFontRegistry, normalizeFamily } from "./fonts/customRegistry";
 import type { CompareResult, EditorHandle, TextFormat, TrackedExport, WordCanvasRuntime } from "./app/runtime";
 import { buildShell } from "./app/shell";
@@ -1068,6 +1068,7 @@ const replaceDocument = (next: typeof doc): void => {
   refreshVRuler();
   refreshModes();
   refreshReviewButtons();
+  syncToolbar(); // also the style gallery, which draws with the outgoing editor until it's rebuilt
   resetSaveBaseline(); // fresh editor ⇒ change head is back at 0; re-baseline "clean"
   window.__cw = { doc, tree: undefined, engine, editor, createLayoutEngine, sampleDoc, stressDoc, persist };
 };
@@ -2780,7 +2781,6 @@ if (toolbar) {
     c.innerHTML = `<span class="preview"></span><span class="name"></span>`;
     (c.querySelector(".name") as HTMLElement).textContent = isChar ? `${name} ⓐ` : name; // ⓐ marks a character style
     const prev = c.querySelector(".preview") as HTMLElement;
-    prev.textContent = "AaBbCc"; // plain-text fallback shown until the canvas sample paints (V5)
     galleryChild?.render(prev, { kind: "styleSample", styleId: id, sampleText: "AaBbCc" }, { fit: true, widthPx: 70, maxHeightPx: 24 });
     c.addEventListener("mousedown", (e) => e.preventDefault());
     c.addEventListener("click", () => {
@@ -5814,8 +5814,10 @@ if (toolbar) {
       for (const [id, c] of styleCards) c.classList.toggle("active", id === f.styleId);
     }
     if (f.fontFamily) {
-      const match = toolbarFonts(config.fonts).find((x) => x.value.toLowerCase() === f.fontFamily!.toLowerCase());
-      if (match) fontSelect.value = match.value;
+      const inList = (): HTMLOptionElement | undefined => Array.from(fontSelect.options).find((o) => o.value.toLowerCase() === f.fontFamily!.toLowerCase());
+      // The text can have a font that we don't, and is drawn in another. Its name is still the right answer.
+      if (!inList()) opt(fontSelect, f.fontFamily, firstFamilyToken(f.fontFamily));
+      fontSelect.value = inList()!.value;
     }
     if (f.fontSizePx !== null && document.activeElement !== sizeInput) {
       sizeInput.value = String(pxToPt(f.fontSizePx));

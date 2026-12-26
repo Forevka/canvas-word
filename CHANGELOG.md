@@ -353,6 +353,11 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - In a Word file, a section with no header of its own before the first header no longer gets an empty line for one.
 - A first page (or even pages) for which a Word file asks for a different header, and has none, is shown without one.
 - The ribbon cuts nothing off in a window that is too narrow for it: the groups at the right become buttons that open them.
+- Before the first click, the ribbon shows the font, size and style that the document begins with, and `currentFormat()` gives them.
+  It said Calibri and no size. A font that the editor doesn't have is shown by its name, no longer as the one before.
+- In a low window, the preview of a citation lay over the list of sources. It is now right below the source that was chosen.
+- The samples in the style gallery were drawn twice, one over the other, and a screen reader read them out.
+- Dialogs no longer say "Enter a name." or "Could not parse" before anybody has typed.
 - **After a dialog or a drop-down closes, typing goes on in the text**, however it was closed: before, the keyboard was often
   lost until the next click. A click on a tab of the ribbon, a ruler or the status bar no longer takes it away either.
 - **Keys pressed while writing a comment no longer reach the document.** Ctrl+Enter, which sends it, also put a page break in
