@@ -1227,17 +1227,35 @@ function splitFragByLevel(rf: RawFrag, levels: Int8Array): RawFrag[] {
 
 /** Reorder a line's fragments into VISUAL (left-to-right) order per UAX#9 L2 and
  *  rebuild their line-local x. Returns the reordered frags and the new line width.
- *  Pure-LTR lines never reach here (paragraphLevels returns null). */
+ *  Pure-LTR lines never reach here (paragraphLevels returns null). The space before
+ *  a fragment is ordered as a character of its own, with its own level: reordered,
+ *  it needn't be to that fragment's left. */
 function bidiReorderLine(frags: RawFrag[], levels: Int8Array): { frags: RawFrag[]; width: number } {
-  const split: RawFrag[] = [];
-  for (const rf of frags) split.push(...splitFragByLevel(rf, levels));
-  const order = visualOrder(split.map((rf) => rf.frag.level ?? 0));
-  const visual = order.map((i) => split[i]!);
+  const items: { level: number; rf?: RawFrag; gap: number }[] = [];
+  for (const whole of frags) {
+    for (const rf of splitFragByLevel(whole, levels)) {
+      if (rf.gap > 0) items.push({ level: levels[rf.frag.startOffset - 1] ?? 0, gap: rf.gap });
+      items.push({ level: rf.frag.level ?? 0, rf, gap: 0 });
+    }
+  }
+  const visual: RawFrag[] = [];
   let x = 0;
-  for (const rf of visual) {
-    x += rf.gap;
+  let gap = 0;
+  for (const i of visualOrder(items.map((item) => item.level))) {
+    const item = items[i]!;
+    const rf = item.rf;
+    if (!rf) {
+      gap += item.gap;
+      x += item.gap;
+      continue;
+    }
+    // From here on the gap is the one to the fragment's left, as justifying needs it.
+    rf.gap = gap;
+    rf.hadGap = gap > 0;
+    gap = 0;
     rf.frag.x = x;
     x += rf.frag.width;
+    visual.push(rf);
   }
   return { frags: visual, width: x };
 }

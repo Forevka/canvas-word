@@ -110,13 +110,35 @@ export interface PaintCtx {
   destName?: (ref: { blockId?: string; anchor?: string }) => string | undefined;
 }
 
-/** Draw text on one line. What the face lacks comes from its stand-ins (see segmentByFace), as it was measured. */
-function drawText(ctx: PaintCtx, text: string, family: string, s: { bold?: boolean; italic?: boolean }, sizePx: number, color: string, x: number, baselineY: number, wordSpacing = 0): void {
-  const segs = ctx.textSegments?.(text, family, !!s.bold, !!s.italic) ?? [{ text, pdfkitName: ctx.font(family, !!s.bold, !!s.italic), widthAt: () => 0 }];
+const RTL_CHAR = /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/;
+const LTR_LETTER = /(?![\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc])\p{L}/u;
+/** In pairs: each looks like the other of its pair in text read from the right. */
+const MIRRORED = "()[]{}<>\u00ab\u00bb\u2039\u203a";
+const mirrored = (c: string): string => {
+  const i = MIRRORED.indexOf(c);
+  return i < 0 ? c : MIRRORED[i ^ 1]!;
+};
+
+/** Draw text on one line. What the face lacks comes from its stand-ins (see segmentByFace), as it was measured.
+ *  `level` is the bidi embedding level of a fragment in a line that has been reordered. */
+function drawText(ctx: PaintCtx, text: string, family: string, s: { bold?: boolean; italic?: boolean }, sizePx: number, color: string, x: number, baselineY: number, wordSpacing = 0, level = 0): void {
+  // Latin letters in a run marked right-to-left are still read from the left.
+  const rtl = (level & 1) === 1 && !LTR_LETTER.test(text);
+  const segments = (t: string) => ctx.textSegments?.(t, family, !!s.bold, !!s.italic) ?? [{ text: t, pdfkitName: ctx.font(family, !!s.bold, !!s.italic), widthAt: () => 0 }];
+  // pdfkit's own word spacing drops the spaces at the ends and keeps the words in logical order,
+  // so the words are placed here, each with the space after it.
+  const segs = (wordSpacing ? text.match(/[^ ]* |[^ ]+/g)! : [text]).flatMap(segments);
+  if (rtl) segs.reverse();
   for (const seg of segs) {
-    ctx.doc.font(seg.pdfkitName).fontSize(sizePx).fillColor(color).text(seg.text, x, baselineY, { lineBreak: false, baseline: "alphabetic", wordSpacing });
-    // pdfkit adds the word spacing to every U+0020.
-    x += seg.widthAt(sizePx) + (wordSpacing ? seg.text.split(" ").length - 1 : 0) * wordSpacing;
+    // fontkit, which shapes for pdfkit, turns around the glyphs of text in a right-to-left script and
+    // of no other, so brackets or spaces on their own are turned here, and so are numbers that are of
+    // such a script but read from the left. It never mirrors.
+    const turns = RTL_CHAR.test(seg.text);
+    let drawn = rtl ? [...seg.text].map(mirrored).join("") : seg.text;
+    if (turns !== rtl && !(rtl && /\p{N}/u.test(drawn))) drawn = [...drawn].reverse().join("");
+    // Given features, pdfkit lays the text out whole, not word by word in logical order.
+    ctx.doc.font(seg.pdfkitName).fontSize(sizePx).fillColor(color).text(drawn, x, baselineY, { lineBreak: false, baseline: "alphabetic", ...(turns ? { features: [] } : {}) });
+    x += seg.widthAt(sizePx) + (seg.text.split(" ").length - 1) * wordSpacing;
   }
 }
 
@@ -415,7 +437,7 @@ function paintLine(ctx: PaintCtx, block: PlacedBlock, line: LineBox, baselineY: 
     const wScale = widthScale(s);
 
     if (wScale !== 1) doc.save().scale(wScale, 1, { origin: [x, baselineY + vShift] });
-    drawText(ctx, frag.text, drawnFamily(s), s, sizePx, rp.color, x, baselineY + vShift, frag.wordSpacingPx ?? 0);
+    drawText(ctx, frag.text, drawnFamily(s), s, sizePx, rp.color, x, baselineY + vShift, frag.wordSpacingPx ?? 0, frag.level);
     if (wScale !== 1) doc.restore();
 
     const th = decorationThickness(s.fontSizePx);

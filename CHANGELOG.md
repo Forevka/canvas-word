@@ -214,6 +214,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
     look at it works as before: two servers can then take a reply to a thread that is just being deleted
 
 ### Fixed
+- **Right-to-left text keeps the spaces between words**, on screen, in print and in the PDF: one space of a line
+  was lost and the line stood a space away from its margin. In the PDF, words in one stretch of text also stay in
+  their order, brackets face the right way, and numbers in Arabic digits read from the left.
 - **Enter after a page break no longer starts another page.** After Ctrl+Enter every new paragraph had a page break of its own.
   The same goes for a column break, for pasting several lines there, and for a picture or table put into that paragraph.
 - **A Word file that is opened and saved keeps its pages in Word.** Many moved: a report of 81 pages had 90 after
