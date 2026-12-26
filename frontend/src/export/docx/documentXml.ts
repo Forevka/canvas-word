@@ -31,7 +31,7 @@ import type {
   TableRow,
 } from "@cw/shared";
 import type { BibliographyData, CarriedObject, CitationItem, DerivedCitations, Document, FieldSpec } from "@cw/shared";
-import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, isBibliography, isForeignField, isHiddenParagraph, isHostField, isPageBreakOnly, itemsOf, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns } from "@cw/shared";
+import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, isAddinField, isBibliography, isForeignField, isHiddenParagraph, isHostField, isPageBreakOnly, itemsOf, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns } from "@cw/shared";
 import { PAGE_BORDER_DEFAULT_SPACE } from "../../paint/paintStyle";
 import { anchorAsRead, DRAWING_NS } from "../../import/docx/anchor";
 import { HOLDS, indentXml, listPlace, LOOSE, PLAIN, xmlOf } from "../../import/docx/carry";
@@ -1226,6 +1226,8 @@ function taggedIn(b: Block, id: string): { from: number; to: number } | undefine
   return found;
 }
 
+const TEXT_IN_LIST = ["text-in-foreign-list", "Text that somebody wrote inside a reference list of Zotero, Mendeley, EndNote or another program was saved in that list. The program will replace it when it next refreshes the list."] as const;
+
 function regionEdges(blocks: readonly Block[], ctx: PartCtx): Map<Block, Edge[]> {
   const out = new Map<Block, Edge[]>();
   const put = (b: Block, edge: Edge): void => void out.set(b, [...(out.get(b) ?? []), edge]);
@@ -1279,6 +1281,16 @@ function regionEdges(blocks: readonly Block[], ctx: PartCtx): Map<Block, Edge[]>
       if ([a, z].some(isTocEntry)) continue;
       const from = tagged[first]?.from ?? 0;
       const to = tagged[last]?.to ?? 0;
+      const own = (b: Block, k: number): boolean => {
+        if (b.kind !== "paragraph") return b.fieldId !== id;
+        let at = 0;
+        return b.runs.some((r) => {
+          const start = at;
+          at += r.text.length;
+          return r.style.fieldId !== id && /\S/.test(r.text) && (k > first || start >= from) && (k < last || at <= to);
+        });
+      };
+      if (isAddinField(def) && blocks.slice(first, last + 1).some((b, k) => own(b, first + k))) ctx.warn(...TEXT_IN_LIST);
       if (def.startsBefore && from === 0 && before?.kind === "paragraph" && !before.style.tocEntry) put(before, { offset: lengthOf(before), xml: begins });
       else put(a, { offset: from, xml: begins });
       if (def.endsAfter && (z.kind !== "paragraph" || to === lengthOf(z)) && after?.kind === "paragraph" && !after.style.tocEntry) put(after, { offset: 0, xml: ends, end: true });
