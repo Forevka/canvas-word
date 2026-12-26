@@ -188,7 +188,6 @@ describe("a section that continues on the page", () => {
     const page = tree.pages[0]!;
     expect(page.regions!.map((r) => r.top)).toEqual([TOP, TOP + 2 * L, TOP + 6 * L, TOP + 7 * L, TOP + 10 * L]);
     expect(columnBottoms(page, parts[3]!)).toEqual([TOP + 10 * L, TOP + 10 * L, TOP + 10 * L]);
-    expect(page.columnSeparatorsX).toBeUndefined();
     expect(page.columnRules).toEqual([{ x: 96 + 200 + 6, top: TOP + 7 * L, bottom: TOP + 10 * L }, { x: 96 + 412 + 6, top: TOP + 7 * L, bottom: TOP + 10 * L }]);
   });
 

@@ -186,6 +186,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   Word. Up to now it was both together, so pages can hold more than before. In a `.docx` with "Don't use HTML paragraph
   auto spacing" it stays both, and the setting is kept (`sumParagraphSpacing`). Automatic space is 14 pt, and none between
   the items of a list or at the edges of a cell. Contextual spacing works in table cells, headers and footers too. A
+- **A line between columns is as long as the longest column**, and there is none beside an empty one, as in Word. It went down to the end of
+  the page.
   paragraph with "page break before" has no space above it in documents of Word 2013 and later.
 - The toolbar has a **References** tab (table of contents and notes, which were under Insert) and a **Review** tab.
 - The ribbon item `insert.pages.section-break-next-page` is now `insert.pages.section-break`, a menu.

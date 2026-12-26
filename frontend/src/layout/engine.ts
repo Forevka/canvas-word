@@ -1758,7 +1758,6 @@ function layoutDocument(
     };
     if (sec.pageColorHex !== undefined) p.pageColorHex = sec.pageColorHex;
     if (sec.pageBorders !== undefined) p.pageBorders = sec.pageBorders;
-    if (colSeparatorsX.length) p.columnSeparatorsX = colSeparatorsX.slice();
     return p;
   };
 
@@ -1889,8 +1888,6 @@ function layoutDocument(
     else delete page.pageColorHex;
     if (sec.pageBorders !== undefined) page.pageBorders = sec.pageBorders;
     else delete page.pageBorders;
-    if (colSeparatorsX.length) page.columnSeparatorsX = colSeparatorsX.slice();
-    else delete page.columnSeparatorsX;
     pageSections[page.index] = sec;
     pageRegions[page.index] = [regionAt(contentTop, 0)];
     noteWidth = contentWidth;
@@ -3009,11 +3006,11 @@ function layoutDocument(
     const regions = pageRegions[pg.index]!;
     if (regions.length === 1 && regions[0]!.boxes.length === 1) continue;
     pg.regions = regions.map((r, i) => ({ sectionIndex: r.index, top: r.top, bottom: regions[i + 1]?.top ?? pg.contentBottomPx, columns: r.boxes }));
-    if (regions.length === 1) continue;
-    delete pg.columnSeparatorsX;
+    // As in Word: as long as the longest column, and none where nothing is to the right of it.
     const rules = regions.flatMap((r, i) => {
-      const bottom = lowestOf(pg.blocks, r.from, regions[i + 1]?.from);
-      return r.rules.map((x) => ({ x, top: r.top, bottom }));
+      const blocks = pg.blocks.slice(r.from, regions[i + 1]?.from);
+      const bottom = lowestOf(blocks, 0);
+      return r.rules.filter((x) => lowestOf(blocks.filter((b) => b.x > x), 0) > 0).map((x) => ({ x, top: r.top, bottom }));
     });
     if (rules.length > 0) pg.columnRules = rules;
   }
@@ -3147,14 +3144,12 @@ function layoutDocument(
       let epage = pages[pages.length - 1]!;
       const newEndnotePage = (): void => {
         epage = mkPage();
-        delete epage.columnSeparatorsX; // endnotes are a full-width single-column story
         pages.push(epage);
         pageNotes.push([]);
         pageReserved.push(0);
       };
       // Start on a fresh page if the last body page already has content.
       if (epage.blocks.length > 0) newEndnotePage();
-      else delete epage.columnSeparatorsX; // reused last page → drop its column rules too
       let ey = epage.contentTopPx;
       epage.endnoteRuleY = ey + 4;
       ey += FN_SEP;

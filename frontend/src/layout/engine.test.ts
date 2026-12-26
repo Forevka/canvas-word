@@ -756,12 +756,14 @@ describe("engine — columns", () => {
     expect(placedOf(tree, paras.at(-1)!.id)!.pb.x).toBeCloseTo(336, 0); // col 2 at 96 + 200 + 40
   });
 
-  it("emits column separator x positions when sep is set", () => {
-    const tree = layout(doc([para("x")], { columns: { count: 2, gapPx: 24, sep: true } }));
-    const seps = tree.pages[0]!.columnSeparatorsX;
-    expect(seps).toHaveLength(1);
+  it("a line between columns is as long as the longest, and there is none beside an empty column", () => {
+    const rules = (count: number, ...paras: Paragraph[]) => layout(doc(paras, { columns: { count, gapPx: 24, sep: true } })).pages[0]!.columnRules;
+    const next: Paragraph = { ...para("y"), style: { ...PARA, columnBreakBefore: true } };
+    expect(rules(2, para("x"))).toBeUndefined();
+    const line = layout(doc([para("x")])).pages[0]!.blocks[0]!.lines[0]!.height;
     // equal columns: width = (624 - 24)/2 = 300; gap midpoint = 96 + 300 + 12 = 408.
-    expect(seps![0]).toBeCloseTo(408, 0);
+    expect(rules(2, para("x"), para("x"), next)).toEqual([{ x: 408, top: 96, bottom: 96 + 2 * line }]);
+    expect(rules(3, para("x"), next)).toHaveLength(1);
   });
 });
 
