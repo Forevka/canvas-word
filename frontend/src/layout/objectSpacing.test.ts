@@ -52,6 +52,23 @@ describe("a table", () => {
     near(height(table(rowsOf(2, all(line(0.5, "double"))))), 31.36);
   });
 
+  it.each<[string, number, number, number, number]>([
+    ["no margins", 0.75, 0, 0, 42.52],
+    ["lower margins", 0.75, 1, 1, 46.96],
+    ["higher margins", 0.75, 4, 4, 64.96],
+    ["a thick line and lower margins", 3, 1, 1, 53.2],
+    ["a thick line and higher margins", 3, 4, 4, 67.24],
+    ["only top margins", 3, 4, 0, 55.24],
+    ["only bottom margins", 3, 0, 4, 61.24],
+  ])("puts lines that only the cells above them have into the top margin: %s", (_, pt, top, bottom, word) =>
+    near(height(table(rowsOf(3, { borders: { bottom: line(pt) }, margin: { top: top * PX, right: 0, bottom: bottom * PX, left: 0 } }))), word, 0.3));
+
+  it("adds a line of their own to the top margin", () => {
+    const margin = { top: 4 * PX, right: 0, bottom: 4 * PX, left: 0 };
+    near(height(table(rowsOf(3, { borders: { top: line(3) }, margin }))), 73.24);
+    near(height(table(rowsOf(3, { borders: { top: line(3), bottom: line(3) }, margin }))), 76.24);
+  });
+
   it("adds them to the least height of a row, but not to an exact one", () => {
     const rows = (rule: "atLeast" | "exact", pt: number): number => height(table(rowsOf(3, all(line(pt))), { height: { value: 20 * PX, rule } }));
     near(rows("atLeast", 0.5), 61.96);
@@ -146,6 +163,28 @@ describe("a picture on a line of its own", () => {
     ["at least 14 pt", { lineRule: "atLeast", lineHeightPx: 14 * PX }, 50],
     ["at least 70 pt", { lineRule: "atLeast", lineHeightPx: 70 * PX }, 70],
   ])("with a line spacing of %s", (_, more, word) => near(height(picture(spacing(0, 0, more))), word));
+
+  it.each<[string, number, Partial<ObjectSpacing>, number]>([
+    ["3 pt", 3, {}, 13.36],
+    ["12 pt", 12, {}, 13.36],
+    ["16 pt", 16, {}, 16],
+    ["3 pt in 24 pt", 3, { fontFamily: "Calibri", fontSizePx: 24 * PX }, 29.2],
+    ["12 pt times 1.5", 12, { lineHeight: 1.5 }, 20.08],
+    ["12 pt times 2 in 24 pt", 12, { lineHeight: 2, fontFamily: "Calibri", fontSizePx: 24 * PX }, 58.6],
+    ["3 pt, at least 20 pt", 3, { lineRule: "atLeast", lineHeightPx: 20 * PX }, 20],
+  ])("has a line as high as one of text at least, with the picture at its bottom: %s", (_, pt, more, word) => {
+    const small = picture({ heightPx: pt * PX, ...spacing(0, 0, more) });
+    near(height(small), word);
+    const placed = layout([small]).pages[0]!.blocks[0]!;
+    const under = more.lineHeight ? word / more.lineHeight : word;
+    near((placed.y - 96) / PX + pt, under);
+  });
+
+  it.each<[string, number, number, number, number]>([["above", 5, 0, 44.92, 5], ["below", 0, 5, 44.92, 0], ["on both sides", 4, 6, 49.96, 4]])("has room for what is drawn beyond it %s", (_, over, under, word, begins) => {
+    const outlined = picture({ heightPx: 40 * PX, ...spacing(0, 0, { effectAbovePx: over * PX, effectBelowPx: under * PX }) });
+    near(height(outlined), word);
+    near((layout([outlined]).pages[0]!.blocks[0]!.y - 96) / PX, begins);
+  });
 
   it("is cut off by an exact height that is lower, and stands on the bottom of a higher one", () => {
     const at = (pt: number, rule: "exact" | "atLeast") => layout([picture(spacing(0, 0, { lineRule: rule, lineHeightPx: pt * PX }))]).pages[0]!.blocks[0]!;

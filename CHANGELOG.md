@@ -127,6 +127,13 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   `.docx` brings along and gets back (`spacing` of the block). One that you insert has those of the paragraph it is put in at,
   and none where a program builds it. The lines of a table count in the height of its rows, as in Word, so a table with
   thick lines is higher than before, and a page can hold other rows. Custom blocks of your own keep their space.
+- **Pages of Word files begin where Word begins them.** A page break in a paragraph of its own ends the page before, instead of
+  leaving an empty line at the top of the next, and is written to the `.docx` as the break it was (`pageBreakOnly`). A header or
+  footer that is higher than its margin takes exactly its own height from the text: it was 4.5 pt more, and empty lines
+  at the top of a footer lay under the text. Hidden text whose paragraph mark isn't hidden leaves an empty line (`markShown`). A
+  small picture or line has a line of at least the height of text, and thick outlines and shadows have their room
+  (`effectAbovePx`, `effectBelowPx`). Space before a paragraph also counts at the top of a column that begins below something else.
+  Line spacing is kept exactly: rounded, it put the end of a page up to 2 pt too low.
 - **The space between two paragraphs is the larger of the space after the first and the space before the second**, as in
   Word. Up to now it was both together, so pages can hold more than before. In a `.docx` with "Don't use HTML paragraph
   auto spacing" it stays both, and the setting is kept (`sumParagraphSpacing`). Automatic space is 14 pt, and none between

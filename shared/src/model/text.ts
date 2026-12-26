@@ -39,6 +39,11 @@ export const resetParaScanStats = (): void => {
 export const isHiddenParagraph = (p: Paragraph): boolean =>
   p.runs.some((r) => r.text.length > 0) && p.runs.every((r) => r.text.length === 0 || r.style.hidden === true);
 
+/** An empty paragraph that is there only for a page break: it ends the page, and what follows
+ *  begins the next one. */
+export const isPageBreakOnly = (p: Paragraph): boolean =>
+  p.style.pageBreakOnly !== undefined && p.style.pageBreakBefore === true && p.runs.every((r) => r.text.length === 0);
+
 const paragraphsInBlocks = (
   blocks: Block[],
   includeCells: boolean,

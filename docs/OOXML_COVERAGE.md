@@ -50,7 +50,7 @@ w:rPr
 ├─ w:imprint .............................. 🔷 imprint
 ├─ w:noProof .............................. ✅ CharStyle.noProof (left out of spellcheck)
 ├─ w:snapToGrid ........................... 🔷 snapToGrid (inter-character; #161)
-├─ w:vanish ............................... ✅ hidden (preserved, never painted)
+├─ w:vanish ............................... ✅ hidden (preserved, never painted); text that is hidden under a mark that isn't takes an empty line (markShown)
 ├─ w:specVanish ........................... ❌
 ├─ w:color ................................ ✅ @w:val + @w:themeColor/@w:themeTint/@w:themeShade
 ├─ w:spacing (char tracking) .............. ✅ letterSpacingPx
@@ -80,7 +80,7 @@ w:rPr
 w:r
 ├─ w:t (text) ............................. ✅
 ├─ w:tab .................................. ✅ laid out at w:tabs stops
-├─ w:br (@w:type) ......................... ✅ page/column → break; line break → "\v" in the text; @w:clear dropped
+├─ w:br (@w:type) ......................... ✅ page/column → break; line break → "\v" in the text; @w:clear dropped. A page break that nothing follows in its paragraph ends the page before (pageBreakOnly), and is written as w:br again
 ├─ w:cr ................................... ✅ line break, written as w:br
 ├─ w:sym (symbol glyph) ................... ✅ symbol {font,char}; font set so it paints
 ├─ w:drawing (inline/anchor image) ........ ✅ see Drawing section; w:pPr/w:spacing of its paragraph ↔ spacing of the block
@@ -373,6 +373,7 @@ Decoded in `documentParser.ts` (`parseDrawing`, `parseVmlPict`).
 w:drawing → wp:inline / wp:anchor → a:blip @r:embed ✅
 ├─ a:blip @r:link (linked / "Link to File") ✅ (external URL → ImageBlock.externalSrc; export re-emits r:link + TargetMode="External"; local file: paths skipped)
 ├─ wp:extent (@cx/@cy) ................. ✅
+├─ wp:effectExtent (@t/@b) ............. ✅ inline: room in the line (spacing.effectAbovePx/effectBelowPx); @l/@r dropped
 ├─ pic:spPr a:xfrm @rot (rotation) ..... ✅ ImageBlock.rotation (degrees ↔ 60000ths; paint-only, rotates the bitmap about center) (#236)
 ├─ a:srcRect (crop l/t/r/b) ............ ✅
 ├─ wrap: square/tight/through → square . ✅
@@ -505,6 +506,7 @@ settings.xml
 ├─ w:defaultTabStop .................... ✅ (non-default only)
 ├─ w:compat/w:compatSetting ............ ✅ (round-tripped verbatim)
 ├─ w:compat/w:doNotUseHTMLParagraphAutoSpacing ✅ sumParagraphSpacing (space after and before added up)
+├─ w:compat/w:splitPgBreakAndParaMark .. ⚠️ heeded on import below compatibilityMode 15, as in Word; the page break is then written as w:pageBreakBefore
 ├─ w15:docId (accepts w14:docId too) ... ✅ (document identity GUID, round-tripped verbatim)
 ├─ w:zoom/w:documentProtection/hyphenation/w:docVars/w:themeFontLang … 📦
 │  └─ w:docVar WordCanvas.WordGoal ...... ✅ (the goal for the word count; Word keeps it)

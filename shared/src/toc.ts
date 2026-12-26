@@ -275,7 +275,7 @@ export function tocEntryStyle(
       indentLeftPx: (level - 1) * indentStep, ...opts.levels?.[level]?.para,
     };
   }
-  for (const key of ["sectionBreak", "pageBreakBefore", "columnBreakBefore"] as const) delete para[key]; // of one place, not of every entry
+  for (const key of ["sectionBreak", "pageBreakBefore", "pageBreakOnly", "columnBreakBefore", "markShown"] as const) delete para[key]; // of one place, not of every entry
   if (leader !== "none" && contentWidthPx > 0) para.tabStops = [{ posPx: contentWidthPx, align: "right", leader }];
   else delete para.tabStops; // leader:"none" overrides any inherited leader tab
   return { char, para };

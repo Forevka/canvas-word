@@ -11,6 +11,7 @@ import type {
   CellBorders,
   CharStyle,
   CustomBlock,
+  ObjectSpacing,
   EquationBlock,
   FieldDef,
   Paragraph,
@@ -27,7 +28,7 @@ import type {
   TableCondOverrides,
 } from "@cw/shared";
 import type { BibliographyData, CarriedObject, CitationItem, DerivedCitations, Document, FieldSpec } from "@cw/shared";
-import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, isBibliography, isForeignField, isHostField, itemsOf, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, soundSection, splitMergeFields, splitRunsAt, textOfRuns } from "@cw/shared";
+import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, isBibliography, isForeignField, isHiddenParagraph, isHostField, isPageBreakOnly, itemsOf, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, soundSection, splitMergeFields, splitRunsAt, textOfRuns } from "@cw/shared";
 import { PAGE_BORDER_DEFAULT_SPACE } from "../../paint/paintStyle";
 import { CITED_ONLY } from "../../import/docx/sources";
 import { pxToEighthPoints, pxToEmu, pxToHalfPoints, pxToTwips } from "../units";
@@ -366,7 +367,7 @@ function sdtPrXml(props: SdtProps | undefined, ctx: PartCtx): string {
 // ---------------------------------------------------------------------------
 // Paragraphs
 
-function pPrXml(style: ParaStyle, ctx: PartCtx, markRun?: CharStyle): string {
+function pPrXml(style: ParaStyle, ctx: PartCtx, markRun?: CharStyle, breakOnly = false): string {
   const c: string[] = [];
   if (style.namedStyle) c.push(el("w:pStyle", { "w:val": style.namedStyle }));
   if (style.list) {
@@ -377,7 +378,7 @@ function pPrXml(style: ParaStyle, ctx: PartCtx, markRun?: CharStyle): string {
     // paragraph's named style would otherwise provide, so the opt-out round-trips.
     c.push(el("w:numPr", undefined, el("w:numId", { "w:val": 0 })));
   }
-  if (style.pageBreakBefore) c.push(el("w:pageBreakBefore"));
+  if (style.pageBreakBefore && !breakOnly) c.push(el("w:pageBreakBefore"));
   if (style.keepWithNext) c.push(el("w:keepNext"));
   if (style.keepLinesTogether) c.push(el("w:keepLines"));
   // Minor paragraph props (issue #62). Each on/off element is emitted whenever the
@@ -434,13 +435,16 @@ const bookmarkEl = (m: ExportBookmarkMark): string =>
     : el("w:bookmarkEnd", { "w:id": m.id });
 
 const COLUMN_BREAK = el("w:r", undefined, el("w:br", { "w:type": "column" }));
+const PAGE_BREAK = el("w:r", undefined, el("w:br", { "w:type": "page" }));
 
 const isEmptyParagraph = (p: Paragraph): boolean => p.runs.every((r) => r.text.length === 0) && !p.runs.some((r) => r.style.footnoteRef);
 
 function paragraphXml(p: Paragraph, ctx: PartCtx): string {
   const isEmpty = isEmptyParagraph(p);
-  const markRun = isEmpty && p.runs[0] ? p.runs[0].style : undefined;
-  const pPr = pPrXml(p.style, ctx, markRun) + (ctx.lead?.blockId === p.id ? ctx.lead.xml : "") + (p.style.columnBreakBefore ? COLUMN_BREAK : "");
+  // The mark of a paragraph whose text is hidden is hidden too, or Word gives it a line.
+  const markRun = (isEmpty || (isHiddenParagraph(p) && !p.style.markShown)) && p.runs[0] ? p.runs[0].style : undefined;
+  const breakOnly = isEmpty && isPageBreakOnly(p);
+  const pPr = pPrXml(p.style, ctx, markRun, breakOnly) + (breakOnly ? PAGE_BREAK : "") + (ctx.lead?.blockId === p.id ? ctx.lead.xml : "") + (p.style.columnBreakBefore ? COLUMN_BREAK : "");
   const runs = withEdges(isEmpty ? [] : p.runs, ctx.edges?.get(p));
   const marks = ctx.bookmarksByBlock.get(p.id);
   const pAttrs = paraIdAttrs(p, ctx);
@@ -524,6 +528,10 @@ function paraIdAttrs(p: Paragraph, ctx: PartCtx): Record<string, string> | undef
   if (p.textId) a["w14:textId"] = p.textId;
   return a;
 }
+
+/** What is drawn beyond an object in line with the text, which has room in its line. */
+const effectXml = (spacing: ObjectSpacing | undefined): string =>
+  spacing?.effectAbovePx || spacing?.effectBelowPx ? el("wp:effectExtent", { l: 0, t: pxToEmu(spacing.effectAbovePx ?? 0), r: 0, b: pxToEmu(spacing.effectBelowPx ?? 0) }) : "";
 
 /** wp14:anchorId/editId attributes for a drawing's wp:inline|wp:anchor, or `{}` when
  *  the drawing has no id or its anchorId was already emitted (drawing ids are
@@ -1242,7 +1250,7 @@ function imageParagraphXml(img: Extract<Block, { kind: "image" }>, ctx: PartCtx)
     el(
       "wp:inline",
       { ...idAttrs, distT: 0, distB: 0, distL: 0, distR: 0 },
-      el("wp:extent", { cx, cy }) + el("wp:docPr", { id: ctx.nextId(), name: "image", ...(img.alt ? { descr: img.alt } : {}) }) + graphic,
+      el("wp:extent", { cx, cy }) + effectXml(img.spacing) + el("wp:docPr", { id: ctx.nextId(), name: "image", ...(img.alt ? { descr: img.alt } : {}) }) + graphic,
     ),
   );
   const align = img.align === "center" ? "center" : img.align === "right" ? "right" : "left";
@@ -1489,7 +1497,7 @@ function shapeParagraphXml(shape: Extract<Block, { kind: "shape" }>, ctx: PartCt
     el(
       "wp:inline",
       { ...idAttrs, distT: 0, distB: 0, distL: 0, distR: 0 },
-      el("wp:extent", { cx, cy }) + el("wp:docPr", { id: ctx.nextId(), name: "Shape", ...(shape.alt ? { descr: shape.alt } : {}) }) + graphic,
+      el("wp:extent", { cx, cy }) + effectXml(shape.spacing) + el("wp:docPr", { id: ctx.nextId(), name: "Shape", ...(shape.alt ? { descr: shape.alt } : {}) }) + graphic,
     ),
   );
   return objectParagraphXml(shape.spacing, align, drawing);

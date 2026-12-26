@@ -768,11 +768,13 @@
 ./builder interface ParaStyle.lineRule?
 ./builder interface ParaStyle.list?
 ./builder interface ParaStyle.listCleared?
+./builder interface ParaStyle.markShown?
 ./builder interface ParaStyle.mirrorIndents?
 ./builder interface ParaStyle.namedStyle?
 ./builder interface ParaStyle.outlineLevel?
 ./builder interface ParaStyle.overflowPunct?
 ./builder interface ParaStyle.pageBreakBefore?
+./builder interface ParaStyle.pageBreakOnly?
 ./builder interface ParaStyle.sectionBreak?
 ./builder interface ParaStyle.shading?
 ./builder interface ParaStyle.shadingCleared?
@@ -1347,11 +1349,13 @@
 ./query interface ParaStyle.lineRule?
 ./query interface ParaStyle.list?
 ./query interface ParaStyle.listCleared?
+./query interface ParaStyle.markShown?
 ./query interface ParaStyle.mirrorIndents?
 ./query interface ParaStyle.namedStyle?
 ./query interface ParaStyle.outlineLevel?
 ./query interface ParaStyle.overflowPunct?
 ./query interface ParaStyle.pageBreakBefore?
+./query interface ParaStyle.pageBreakOnly?
 ./query interface ParaStyle.sectionBreak?
 ./query interface ParaStyle.shading?
 ./query interface ParaStyle.shadingCleared?

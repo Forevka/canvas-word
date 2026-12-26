@@ -275,6 +275,12 @@ export interface ParaStyle {
   contextualSpacing?: boolean;
   /** This paragraph starts a new page (Ctrl+Enter; docx w:pageBreakBefore). */
   pageBreakBefore?: boolean;
+  /** It is there only for its `pageBreakBefore`: a page break of Word that nothing comes after
+   *  in its paragraph. While it is empty it ends the page before, as in Word: with a "line" of
+   *  its own, or at the "end" of what is before it in the paragraph, where it takes no room. */
+  pageBreakOnly?: "line" | "end";
+  /** All of its text is hidden, but not its mark, so it takes an empty line, as in Word. */
+  markShown?: boolean;
   /** List membership (docx w:numPr): definition ref + level 0..8.
    *  Explicitly `| undefined` so a setParaStyle patch can REMOVE it. */
   list?: { listId: string; level: number } | undefined;
@@ -480,9 +486,13 @@ export interface ObjectSpacing
   extends Pick<ParaStyle, "spaceBeforePx" | "spaceAfterPx">,
     Partial<Pick<ParaStyle, "lineHeight" | "lineRule" | "lineHeightPx" | "spaceBeforeAuto" | "spaceAfterAuto">> {
   /** The font of the object's line. A line spacing adds a part of the font's height, not of the
-   *  object's. Absent = Calibri 11 pt. Not used for equations, which have their own. */
+   *  object's, and the line of a small picture or shape is as high as the font. Absent = Calibri 11 pt. Not used for equations, which have their own. */
   fontFamily?: string;
   fontSizePx?: number;
+  /** How far the object is drawn beyond its box, above and below: a thick outline, a shadow. The
+   *  line has room for it. Absent = 0. */
+  effectAbovePx?: number;
+  effectBelowPx?: number;
 }
 
 export interface ImageBlock {

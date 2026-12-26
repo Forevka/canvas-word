@@ -9,7 +9,7 @@ import type { Carried } from "@cw/shared";
 import { carry, CARRY, PartReader, readParts, WORD_GOAL_VAR } from "./carry";
 import { findMainDocumentPart } from "./contentTypes";
 import { parseDocumentXml, parseEndnotesXml, parseFootnotesXml, parseHeaderFooterXml } from "./documentParser";
-import { buildStylesheet, buildTableStyles, createMapper, mapSdts, setAutoSpacing, type LinkResolver, type Mapper } from "./mapToModel";
+import { buildStylesheet, buildTableStyles, createMapper, mapSdts, setAutoSpacing, setMarkBeforeBreak, setRunSetsLine, type LinkResolver, type Mapper } from "./mapToModel";
 import { createMediaStore, type MediaStore } from "./media";
 import { parseNumberingXml, EMPTY_NUMBERING } from "./numbering";
 import { findByType, parseRelationships, relsPartFor, type Relationships } from "./relationships";
@@ -84,6 +84,9 @@ export function runImport(
   const settingsXml = partByRelType(archive, rels, "settings") ?? archive.text("word/settings.xml");
   const settings: ParsedSettings = settingsXml !== undefined ? parseSettings(settingsXml) : { evenAndOdd: false };
   setAutoSpacing(!settings.sumParagraphSpacing);
+  const mode = Number(settings.compatSettings?.find((c) => c.name === "compatibilityMode")?.val ?? 12);
+  setRunSetsLine(mode >= 15);
+  setMarkBeforeBreak(!settings.splitPageBreakAndMark || mode >= 15); // since 2013 Word doesn't heed it
   const bands = inheritedBands(ir.blocks, ir.section, settings.evenAndOdd);
   const mapper = createMapper(
     warnings,
@@ -414,6 +417,8 @@ interface ParsedSettings {
   compatSettings?: { name: string; uri: string; val: string }[];
   /** w:compat/w:doNotUseHTMLParagraphAutoSpacing. */
   sumParagraphSpacing?: boolean;
+  /** w:compat/w:splitPgBreakAndParaMark. */
+  splitPageBreakAndMark?: boolean;
   /** w15:docId — the document's persistent identity GUID, preserved verbatim. */
   docId?: string;
   /** Our own document variable, for `Document.wordGoal`. */
@@ -446,6 +451,7 @@ function parseSettings(settingsXml: string): ParsedSettings {
       .filter((c) => c.name !== "");
     if (settings.length > 0) out.compatSettings = settings;
     if (onOff(el(compat, "w:doNotUseHTMLParagraphAutoSpacing"))) out.sumParagraphSpacing = true;
+    if (onOff(el(compat, "w:splitPgBreakAndParaMark"))) out.splitPageBreakAndMark = true;
   }
   // w15:docId (Office 2013+) — a GUID Word keeps stable across edits. Parsers see it
   // under either the w15 or (older) w14 namespace; accept both, prefer w15.

@@ -22,6 +22,7 @@ import type {
   PageBorders,
   ParaStyle,
   LineNumbering,
+  ObjectSpacing,
   Paragraph,
   Run,
   SdtProps,
@@ -44,7 +45,7 @@ import type {
 import type { NamedStyle, Stylesheet } from "@cw/shared";
 import type { ListDefinition, ListLevel, ListNumberFormat } from "@cw/shared";
 import type { TableCond, TableCondProps, TableStyle } from "@cw/shared";
-import { AUTO_PARA_SPACING_PX, HIGHLIGHT_HEX, normalizeRuns, objectSpacing, textOfRuns } from "@cw/shared";
+import { AUTO_PARA_SPACING_PX, HIGHLIGHT_HEX, isHiddenParagraph, normalizeRuns, objectSpacing, textOfRuns } from "@cw/shared";
 import { cellBordersFromIR, paraBordersFromIR, resolveCellBorders, runBorderFromIR, tableBordersFromIR, type BorderSources, type CellPosition } from "./borders";
 import type { MediaStore } from "./media";
 import type { NumberingData } from "./numbering";
@@ -467,8 +468,8 @@ export function createMapper(
     // the style cascade) — that's what sizes the empty line in Word.
     const markChar = mapCharStyle(resolver.run(ir.props.styleId, ir.props.markRunProps ?? {}));
     const blocks: Block[] = [];
-    /** Those of them that have a line of their own. */
-    const objects = new Set<Block>();
+    /** Those of them that have a line of their own, with its font and what is drawn beyond them. */
+    const objects = new Map<Block, { line: CharStyle; effect?: Pick<ObjectSpacing, "effectAbovePx" | "effectBelowPx"> }>();
     let runs: Run[] = [];
     let trailingBreak = false;
     // Whether there is something on the line that we are in. A block of its own ends that
@@ -483,19 +484,22 @@ export function createMapper(
       const paraStyle = { ...style };
       if (pendingPageBreak) {
         paraStyle.pageBreakBefore = true;
+        if (paraRuns.length === 0 && markBeforeBreak) paraStyle.pageBreakOnly = blocks.length > 0 ? "end" : "line";
         pendingPageBreak = false;
       }
       if (pendingColumnBreak) {
         paraStyle.columnBreakBefore = true;
         pendingColumnBreak = false;
       }
-      return {
+      const para: Paragraph = {
         kind: "paragraph",
         id: id(),
         revision: 0,
         runs: normalizeRuns(paraRuns, markChar),
         style: paraStyle,
       };
+      if (isHiddenParagraph(para) && markChar.hidden !== true) paraStyle.markShown = true;
+      return para;
     };
     const flushPara = (): void => {
       if (runs.length === 0) return;
@@ -515,7 +519,10 @@ export function createMapper(
       const own = { ...block, ...inResult(inline) };
       blocks.push(own);
       if (!ownLine) return;
-      objects.add(own);
+      // Word before 2013 takes the paragraph mark's, not that of the object's run.
+      const line = runSetsLine && "props" in inline && inline.props ? mapCharStyle(resolver.run(ir.props.styleId, inline.props)) : markChar;
+      const effect = "effectEmu" in inline ? inline.effectEmu : undefined;
+      objects.set(own, { line, ...(effect ? { effect: { effectAbovePx: round2(emuToPx(effect.above)), effectBelowPx: round2(emuToPx(effect.below)) } } : {}) });
       trailingBreak = false;
       lineOpen = true;
     };
@@ -542,7 +549,10 @@ export function createMapper(
           // full-page figure, becomes an entire blank page (the break-only paragraph
           // Word places between a full-page map and the following section).
           flushPara();
-          if (inline.page) pendingPageBreak = true;
+          if (inline.page) {
+            if (pendingPageBreak) blocks.push(paraOf([])); // there is an empty page between two breaks
+            pendingPageBreak = true;
+          }
           if (inline.column) pendingColumnBreak = true;
           trailingBreak = true;
           lineOpen = false;
@@ -607,7 +617,7 @@ export function createMapper(
     parts.forEach((b, i) => {
       const own = { spaceBeforePx: i > 0 ? 0 : style.spaceBeforePx, spaceAfterPx: i < parts.length - 1 ? 0 : style.spaceAfterPx };
       if (b.kind === "paragraph") return void Object.assign(b.style, own);
-      const spacing = objectSpacing({ ...style, ...own }, markChar);
+      const spacing = objectSpacing({ ...style, ...own }, objects.get(b)?.line, "heightPx" in b ? b.heightPx : undefined, objects.get(b)?.effect);
       if (spacing && b.kind !== "table") b.spacing = spacing;
     });
     const paragraphs = blocks.filter((b): b is Paragraph => b.kind === "paragraph");
@@ -1401,13 +1411,27 @@ export const setAutoSpacing = (on: boolean): void => {
   autoSpacing = on;
 };
 
+/** Whether an object's line has the font of its run: not in the compatibility modes of Word
+ *  before 2013. Set as autoSpacing. */
+let runSetsLine = true;
+export const setRunSetsLine = (on: boolean): void => {
+  runSetsLine = on;
+};
+
+/** Whether the mark of a paragraph that ends with a page break stays on the page before it. Not
+ *  with w:splitPgBreakAndParaMark. Set as autoSpacing. */
+let markBeforeBreak = true;
+export const setMarkBeforeBreak = (on: boolean): void => {
+  markBeforeBreak = on;
+};
+
 /** Shared paragraph-property mapping for full ParaStyle and partial style-gallery
  *  patches — mirrors applyRunProps for w:rPr. The full mapper layers defaults +
  *  its three extra fields (pageBreakBefore/outlineLevel/namedStyle) on top. */
 function applyParaProps(out: Partial<ParaStyle>, props: IRParaProps): void {
   if (props.align) out.align = props.align;
   if (props.direction) out.direction = props.direction;
-  if (props.lineHeight !== undefined) out.lineHeight = round2(props.lineHeight);
+  if (props.lineHeight !== undefined) out.lineHeight = round4(props.lineHeight); // 218/240 rounded to 0.91 is a point more on a page
   // "auto" carries a multiplier and clears any fixed rule; exact/atLeast set one.
   if (props.lineRule === "exact" || props.lineRule === "atLeast") {
     out.lineRule = props.lineRule;

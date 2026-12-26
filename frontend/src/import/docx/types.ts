@@ -243,10 +243,14 @@ export type IRInline =
    *  the text of its run. */
   | { kind: "break"; page?: boolean; column?: boolean; fieldId?: string }
   /** A drawing that is only carried: a chart, SmartArt. */
-  | { kind: "object"; label: string; xml: string; alt?: string; widthEmu: number; heightEmu: number; fieldId?: string }
+  | { kind: "object"; label: string; xml: string; alt?: string; widthEmu: number; heightEmu: number; props?: IRRunProps; effectEmu?: { above: number; below: number }; fieldId?: string }
   /** w:drawing / w:pict — becomes a block-level ImageBlock (model has no inline images). */
   | {
       kind: "image";
+      /** Of its run, which sets the height of its line. */
+      props?: IRRunProps;
+      /** wp:effectExtent of what is in line with the text. */
+      effectEmu?: { above: number; below: number };
       fieldId?: string;
       relId: string;
       /** wp:docPr @descr — alternative text. */
@@ -287,6 +291,10 @@ export type IRInline =
    *  presets are still parsed (mapShape maps them to rect + warns). */
   | {
       kind: "shape";
+      /** Of its run, which sets the height of its line. */
+      props?: IRRunProps;
+      /** wp:effectExtent of what is in line with the text. */
+      effectEmu?: { above: number; below: number };
       fieldId?: string;
       /** wp:docPr @descr — alternative text. */
       alt?: string;
@@ -820,3 +828,5 @@ export interface IRDocument {
   /** w:document/w:background @w:color — document-global page fill ("RRGGBB"). */
   pageColorHex?: string;
 }
+
+export type IRDrawing = Extract<IRInline, { kind: "image" | "shape" | "object" }>;

@@ -131,6 +131,12 @@ export interface ParaStyle {
   contextualSpacing?: boolean;
   /** This paragraph starts a new page. */
   pageBreakBefore?: boolean;
+  /** It is there only for its `pageBreakBefore`: a page break of Word that nothing comes after
+   *  in its paragraph. While it is empty it ends the page before, as in Word: with a "line" of
+   *  its own, or at the "end" of what is before it in the paragraph, where it takes no room. */
+  pageBreakOnly?: "line" | "end";
+  /** All of its text is hidden, but not its mark, so it takes an empty line, as in Word. */
+  markShown?: boolean;
   /** This paragraph ends a section: how that section began and what it changes from the
    *  document's page setup. The last section is `Document.section`. */
   sectionBreak?: { type: SectionBreakType; props: SectionPatch } | undefined;
@@ -227,6 +233,9 @@ export interface ObjectSpacing {
   /** The font whose height the line spacing goes by; absent = Calibri 11 pt. */
   fontFamily?: string;
   fontSizePx?: number;
+  /** How far the object is drawn beyond its box (an outline, a shadow), which its line has room for. */
+  effectAbovePx?: number;
+  effectBelowPx?: number;
 }
 
 export interface ImageBlock {

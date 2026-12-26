@@ -12,7 +12,7 @@ import {
 } from "@chenglou/pretext/rich-inline";
 import type { Block, CellBorder, CharStyle, CustomBlock, Document, EquationBlock, ImageBlock, LineNumbering, ObjectSpacing, PageNumFmt, Paragraph, ParaStyle, Run, SectionBreakType, SectionProps, ShapeBlock, TableBlock, TableCell, TabStop } from "@cw/shared";
 import { getBlockType } from "../blockRegistry";
-import { AUTO_PARA_SPACING_PX, CARRIED_OBJECT, continuesPage, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, resolveSections, sameSheet, sliceRuns } from "@cw/shared";
+import { AUTO_PARA_SPACING_PX, CARRIED_OBJECT, continuesPage, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, isPageBreakOnly, resolveSections, sameSheet, sliceRuns } from "@cw/shared";
 import { displayDocument, isCaptionStyle, modelRange, paraBorderSpacePx, toModelOffset, type References, type ShownRange } from "@cw/shared";
 import { pagedBands, type PagedBands } from "./pageReferences";
 import { placeLists } from "./derivedText";
@@ -564,10 +564,13 @@ function segRunOffsets(runs: Run[], base: number): number[] {
   return runStarts;
 }
 
+/** Whether a paragraph goes to a new page, and isn't the last line of the one before it. */
+const startsPage = (p: Paragraph): boolean => p.style.pageBreakBefore === true && !isPageBreakOnly(p);
+
 /** A fully-hidden paragraph takes ZERO space — unless it carries a structural
  *  break, which we keep so the break isn't lost. */
 function isHiddenLayoutSkip(p: Paragraph): boolean {
-  return isHiddenParagraph(p) && !p.style.sectionBreak && !p.style.pageBreakBefore;
+  return isHiddenParagraph(p) && !p.style.markShown && !p.style.sectionBreak && !p.style.pageBreakBefore;
 }
 
 /** What the text of a line takes above and below its baseline, and its highest font, from
@@ -594,10 +597,17 @@ const highest = (a: Extent, b: Extent): Extent => ({
 const spacingCut = (p: LineSpacing): number =>
   p.lineRule === undefined ? Math.max(0, 1 - p.lineHeight) : 0;
 
+/** A font size as it is in Word, in half points: it is kept rounded, 11 pt as 14.67 px, which adds
+ *  up over a page. */
+const exactSize = (px: number): number => {
+  const exact = Math.round(px * 1.5) / 1.5;
+  return Math.abs(exact - px) < 0.006 ? exact : px;
+};
+
 function textExtent(p: ParaStyle, style: CharStyle, text = ""): Extent {
   const { ascent, descent } = naturalHeight(firstFamilyToken(style.fontFamily), text);
   const raise = style.positionPx ?? 0;
-  const size = style.fontSizePx;
+  const size = exactSize(style.fontSizePx);
   const cut = spacingCut(p) * size;
   return {
     above: Math.max(0, ascent * size + raise) - cut * ascent,
@@ -664,17 +674,21 @@ interface ObjectLine {
 /** The line that holds an object with so much above and below its baseline. */
 function objectLine(b: ImageBlock | ShapeBlock | EquationBlock | CustomBlock, above: number, below = 0): ObjectLine {
   const spacing = standsInFlow(b) ? spacingOf(b) : undefined;
-  if (!spacing) return { height: above + below, top: 0 };
-  const p: LineSpacing = { ...spacing, lineHeight: spacing.lineHeight ?? 1 };
-  const { ascent, descent } = b.kind === "equation" ? EQUATION_HEIGHT : naturalHeight(firstFamilyToken(spacing.fontFamily ?? "Calibri"));
+  // The line of a small picture or shape is as high as one of text, with the object at its bottom.
+  const small = standsInFlow(b) && (b.kind === "image" || b.kind === "shape");
+  if (!spacing && !small) return { height: above + below, top: 0 };
+  const p: LineSpacing = { ...spacing, lineHeight: spacing?.lineHeight ?? 1 };
+  const { ascent, descent } = b.kind === "equation" ? EQUATION_HEIGHT : naturalHeight(firstFamilyToken(spacing?.fontFamily ?? "Calibri"));
   // An equation without a size of its own has that of the text in Word.
-  const size = b.kind === "equation" && b.scale !== undefined ? EQUATION_DISPLAY_PX * b.scale : (spacing.fontSizePx ?? OBJECT_FONT_PX);
+  const size = b.kind === "equation" && b.scale !== undefined ? EQUATION_DISPLAY_PX * b.scale : exactSize(spacing?.fontSizePx ?? OBJECT_FONT_PX);
   const cut = spacingCut(p) * size;
+  const { effectAbovePx = 0, effectBelowPx = 0 } = spacing ?? {};
+  above += effectAbovePx + effectBelowPx;
   // The line of an equation is as high as one of text at least.
   const least = b.kind === "equation" ? size : 0;
-  const box = lineBoxOf(p, { above: Math.max(above, least * ascent) - cut * ascent, below: Math.max(below, least * descent) - cut * descent, font: (ascent + descent) * size });
+  const box = lineBoxOf(p, { above: Math.max(above, least * ascent, small ? size * (ascent + descent) : 0) - cut * ascent, below: Math.max(below, least * descent) - cut * descent, font: (ascent + descent) * size });
   const top = box.ascent - above;
-  return { height: box.height, top, ...(box.leading ? { leading: box.leading } : {}), ...(p.lineRule === "exact" && top < 0 ? { cut: true } : {}) };
+  return { height: box.height, top: top + effectAbovePx, ...(box.leading ? { leading: box.leading } : {}), ...(p.lineRule === "exact" && top < 0 ? { cut: true } : {}) };
 }
 
 /** The size of the font in an object's line where it isn't known: 11 pt. */
@@ -1344,7 +1358,6 @@ function layoutDocument(
   // estimated per section by pre-laying each band variant once with
   // representative page numbers (the real per-page band layout happens after
   // the walk — actual heights can only be ≤ the estimate's digit width).
-  const BAND_GAP = 6;
   const bandBoxCache = new Map<SectionProps, { top: number; bottom: number }>();
   let bandProbeCache: PrepareCache | null = null;
   const contentBoxOf = (s: SectionProps): { top: number; bottom: number } => {
@@ -1359,41 +1372,14 @@ function layoutDocument(
       bandProbeCache ??= new PrepareCache();
       const cw = s.pageWidthPx - s.marginPx.left - s.marginPx.right;
       const cx = s.marginPx.left;
-      const probe = (blocks: Block[]): { placed: PlacedBlock[]; height: number } =>
-        layoutBandCached(blocks, cw, cx, PROBE_PAGE, 999, bandProbeCache!, false, 999, undefined);
-      const heightOf = (blocks: Block[]): number => probe(blocks).height;
-      // Height from the band's FIRST visible row to its bottom — leading blank
-      // lines don't need exclusive body space (they overlap the body's blank tail).
-      const bandVisibleHeight = (blocks: Block[]): number => {
-        const band = probe(blocks);
-        for (const pb of band.placed) {
-          const visible =
-            !!pb.table ||
-            !!pb.image ||
-            !!pb.equation ||
-            pb.lines.some((l) => l.fragments.some((f) => f.text.trim().length > 0 || !!f.equation));
-          if (visible) return band.height - pb.y;
-        }
-        return 0;
-      };
+      const heightOf = (blocks: Block[]): number =>
+        layoutBandCached(blocks, cw, cx, PROBE_PAGE, 999, bandProbeCache!, false, 999, undefined).height;
       const headerH = headers.reduce((m, b) => Math.max(m, heightOf(b)), 0);
       if (headerH > 0) {
-        const y0 = headerBandTop(s, headerH);
-        top = Math.max(top, y0 + headerH + BAND_GAP);
+        top = Math.max(top, headerBandTop(s, headerH) + headerH);
       }
       const footerH = footers.reduce((m, b) => Math.max(m, heightOf(b)), 0);
-      if (footerH > 0) {
-        if (s.footerDistancePx !== undefined) {
-          // Anchored footer: reserve down to its first VISIBLE row, not the band
-          // top. Leading blank footer lines may overlap the body's (also blank)
-          // tail — reserving them would strand a trailing blank line on a new page.
-          const footerBottom = s.pageHeightPx - s.footerDistancePx;
-          const visibleH = footers.reduce((m, b) => Math.max(m, bandVisibleHeight(b)), 0);
-          bottom = Math.min(bottom, footerBottom - visibleH);
-        } else {
-          bottom = Math.min(bottom, footerBandTop(s, footerH) - BAND_GAP);
-        }
-      }
+      if (footerH > 0) bottom = Math.min(bottom, footerBandTop(s, footerH));
       bottom = Math.max(bottom, top + 24); // degenerate giant bands: keep a sliver
     }
     const box = { top, bottom };
@@ -1708,7 +1694,8 @@ function layoutDocument(
     if (colIdx + 1 < colCount && page.blocks.length > colStartCount) {
       if (tracked) columnsEnd = Math.max(columnsEnd, lowestOf(page.blocks, colStartCount));
       setColumn(colIdx + 1);
-      y = regionTop;
+      // Where the columns begin at the top of the page, space there is left out, as in Word.
+      y = regionTop + (regionTop > contentTop ? toCome : 0);
       floats = [];
     } else {
       hardPage();
@@ -1880,6 +1867,8 @@ function layoutDocument(
 
   // The space around the paragraph that is being placed; that before it only counts where it began.
   let spaceOver = 0;
+  /** The space over what is about to be placed, until some of it is. */
+  let toCome = 0;
   let spaceUnder = 0;
   let spaceOn: Page | null = null;
   let spaceIn = 0;
@@ -1902,6 +1891,7 @@ function layoutDocument(
       tocPlacements.set(block.id, { chunk: placed, rightEdge: colX() + colWidth, para: block });
     }
     page.blocks.push(placed);
+    toCome = 0;
     let chunkHeight = 0;
     for (let k = from; k < from + count; k++) {
       const line = lines[k]!;
@@ -2342,6 +2332,7 @@ function layoutDocument(
           placed.marker = { text: marker.text, style: marker.style, x: mx };
         }
         page.blocks.push(placed);
+        toCome = 0;
       }
       const box: LineBox = { y: y - placed.y, ...line, fragments: frags.map((rf) => rf.frag) };
       if (emptyOffset !== undefined) box.emptyOffset = emptyOffset;
@@ -2539,7 +2530,7 @@ function layoutDocument(
         let k = n;
         if (k > 0 && ri + k === m.rows.length && keepsNextRow(m.block.rows[ri + k - 1])) {
           const next = measured[bi + 1];
-          const flows = next && measuredDoc[bi + 1]! <= sections[secIdx]!.endBlock && !(next.kind === "para" && next.block.style.pageBreakBefore);
+          const flows = next && measuredDoc[bi + 1]! <= sections[secIdx]!.endBlock && !(next.kind === "para" && startsPage(next.block));
           if (flows && !chainFits(bi, y + topUsed + tableHeight(m.rows.slice(ri)))) k--;
         }
         while (k > 0 && ri + k < m.rows.length && keepsNextRow(m.block.rows[ri + k - 1])) k--;
@@ -2587,6 +2578,7 @@ function layoutDocument(
       }
       page.blocks.push(placeTable(m.block, chunk.head, m.colWidths, colX() + m.xOffset, y, m.tableWidth, ri, cellListCtx));
       y += tableHeight(chunk.head);
+      toCome = 0;
       ri = m.rows.length - chunk.rest.length;
       if (ri < m.rows.length && chunk.rest[0] !== m.rows[ri]) {
         m = { ...m, rows: [...m.rows.slice(0, ri), ...chunk.rest] };
@@ -2626,7 +2618,7 @@ function layoutDocument(
       const m2Lines = unequal ? getLines(m2.block, textWidthOf(m2.block)) : m2.lines;
       const { over, under: afterGap } = spaceOf(m2.block);
       yy += over;
-      const inChain = m2.block.style.keepWithNext === true && measured[k + 1] !== undefined;
+      const inChain = m2.block.style.keepWithNext === true && !isPageBreakOnly(m2.block) && measured[k + 1] !== undefined;
       if (inChain || m2.block.style.keepLinesTogether === true) {
         // Chain member (or keep-lines paragraph): must fit WHOLE.
         const h = totalHeight(m2Lines);
@@ -2682,6 +2674,9 @@ function layoutDocument(
 
   const placeEntry = (bi: number): void => {
     const m = measured[bi]!;
+    const above = measured[bi - 1];
+    const broken = above?.kind === "para" && isPageBreakOnly(above.block);
+    if (broken && (page.blocks.length > 0 || colIdx > 0)) hardPage();
 
     if (m.kind !== "para") {
       if ((m.kind === "image" || m.kind === "shape") && m.block.anchor) {
@@ -2698,6 +2693,7 @@ function layoutDocument(
         if (y + both > bottomY() && both <= contentBottom - contentTop && colHasContent()) newPage();
       }
       y += over;
+      toCome = over;
       // It can't flow beside a float as text does, so it goes below any that is still there, or
       // they would lie on top of each other (#201).
       for (const f of floats) if (f.bottom > y) y = f.bottom;
@@ -2706,6 +2702,7 @@ function layoutDocument(
       else if (m.kind === "equation") placeEquation(m.block, m.box, m.line);
       else if (m.kind === "custom") placeCustom(m.block, m.line);
       else placeTableChunked(m, bi);
+      toCome = 0;
       y += under;
       return;
     }
@@ -2714,14 +2711,20 @@ function layoutDocument(
     let lines = m.lines;
     // Page break = fresh PAGE (even from column 2); column break = next column.
     ({ over: spaceOver, under: spaceUnder } = spaceOf(block));
-    if (block.style.pageBreakBefore === true && (page.blocks.length > 0 || colIdx > 0)) {
-      hardPage();
-      if (!activeSpacing.atPageBreak) spaceOver = 0;
-    }
+    const breaks = startsPage(block) && (page.blocks.length > 0 || colIdx > 0);
+    if (breaks) hardPage();
+    if ((breaks || broken) && !activeSpacing.atPageBreak) spaceOver = 0;
     else if (block.style.columnBreakBefore === true && page.blocks.length > colStartCount) newPage();
     spaceOn = page;
     spaceIn = colIdx;
+    if (block.style.pageBreakOnly === "end" && isPageBreakOnly(block)) {
+      const under = y;
+      placeParagraph(block, lines.map((l) => ({ ...l, height: 0 })));
+      y = under;
+      return;
+    }
     y += spaceOver;
+    toCome = spaceOver;
     while (y >= bottomY() && colHasContent()) newPage();
     if (unequal) lines = getLines(block, textWidthOf(block));
 
@@ -2737,7 +2740,7 @@ function layoutDocument(
     }
 
     // If the block fits here but the chain that hangs off it doesn't, break before it.
-    if (block.style.keepWithNext === true && measured[bi + 1] !== undefined) {
+    if (block.style.keepWithNext === true && !isPageBreakOnly(block) && measured[bi + 1] !== undefined) {
       // Mirror the contextual-spacing suppression the real placement applies, so
       // a same-style contextual run isn't over-measured and broken when it fits.
       while (bi >= flowsUntil && !chainFits(bi, y + totalHeight(lines) + spaceUnder)) {
@@ -3765,8 +3768,10 @@ interface MeasuredRow {
   cells: MeasuredCell[];
   /** With the line above it, as in Word. */
   height: number;
-  /** The thickness of the line above it. */
+  /** The room of the line above it, without what lies in the top margins of the cells. */
   line: number;
+  /** The thickness of that line. */
+  drawn: number;
   /** That of the line below it, which counts where no row follows. */
   under: number;
   /** The height without what a merged cell needs that ends in it. */
@@ -3924,17 +3929,18 @@ function measureTable(
       return { cell, items, height: h + mgn.top + mgn.bottom, width, colStart, rowSpan };
     });
     for (let c = 0; c < ncols; c++) if (rowsRemaining[c]! > 0) rowsRemaining[c]!--;
-    return { cells, height: 0, line: 0, under: 0, own: 0, min: 0 };
+    return { cells, height: 0, line: 0, drawn: 0, under: 0, own: 0, min: 0 };
   });
   // The lines between the rows make them higher: the thickest of a row's cells, or of those above.
-  const lines = new Array<number>(rows.length + 1).fill(0);
+  const own = rows.map((r) => Math.max(0, ...r.cells.map(({ cell }) => lineThickness(cell.borders?.top))));
+  const above = new Array<number>(rows.length + 1).fill(0);
   rows.forEach((r, ri) => {
     for (const { cell, rowSpan } of r.cells) {
       const end = Math.min(rows.length, ri + rowSpan);
-      lines[ri] = Math.max(lines[ri]!, lineThickness(cell.borders?.top));
-      lines[end] = Math.max(lines[end]!, lineThickness(cell.borders?.bottom));
+      above[end] = Math.max(above[end]!, lineThickness(cell.borders?.bottom));
     }
   });
+  const lines = above.map((px, i) => Math.max(px, own[i] ?? 0));
 
   // Row heights: single-row cells fix their row; a rowspan cell only forces extra
   // height (added to its last row) when its content exceeds the rows it covers.
@@ -3944,7 +3950,9 @@ function measureTable(
   // toward a span.
   rows.forEach((r, ri) => {
     const set = t.rows[ri]!.props?.height;
-    r.line = lines[ri]!;
+    r.drawn = lines[ri]!;
+    // What only the cells above have as their lower line lies in the top margin here, as in Word.
+    r.line = r.drawn - Math.min(r.drawn - own[ri]!, ...r.cells.map((c) => cellMargin(c.cell).top));
     r.under = lines[ri + 1]!;
     r.min = !set ? 0 : set.rule === "exact" ? set.value : set.value + r.line;
     r.height = r.own = set?.rule === "exact" ? r.min : Math.max(r.min, r.line + Math.max(0, ...r.cells.filter((c) => c.rowSpan === 1).map((c) => c.height)));
@@ -4159,7 +4167,7 @@ function divideRows(rows: MeasuredRow[], first: number, n: number, room: number 
   const cells = [...(row ? tails : [...next.cells, ...tails])].sort((a, b) => a.colStart - b.colStart);
   rest[0] = { ...next, cells };
   if (row) {
-    head.push({ cells: own.map((c) => ({ ...c.head, part: true })), height, line: row.line, under: row.under, own: height, min: height });
+    head.push({ cells: own.map((c) => ({ ...c.head, part: true })), height, line: row.line, drawn: row.drawn, under: row.under, own: height, min: height });
     const min = next.min > height ? next.min - height + row.line : 0;
     rest[0] = { ...next, cells: cells.map((c) => ({ ...c, part: true })), own: min, min };
   }
@@ -4192,7 +4200,7 @@ function placeTable(
   // Cells meet in the middle of the line between them, where it is painted. The painters
   // move one of an odd width by half a pixel, to be sharp.
   const edge = rowY.map((top, i) => {
-    const line = rows[i]?.line ?? rows.at(-1)?.under ?? 0;
+    const line = rows[i]?.drawn ?? rows.at(-1)?.under ?? 0;
     return top + line / 2 - (Math.round(line) % 2 ? 0.5 : 0);
   });
   // RTL visual column order (w:bidiVisual, issue #61): mirror each cell's left edge
