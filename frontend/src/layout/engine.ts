@@ -22,7 +22,7 @@ import { placeLists } from "./derivedText";
 export { effectiveSection, resolveSections } from "@cw/shared";
 import { countListItem, markerText, pageNumberText, type ListDefinition, type ListLevel } from "@cw/shared";
 import type { InlineFragment, LayoutTree, LineBox, Page, PlacedBlock, PlacedImage, PlacedShape, PlacedWatermark } from "./layoutTree";
-import { dividesWord, PrepareCache, prepareRunSegment, setActiveCjkFallback, setActiveArabicFallback, setActiveHebrewFallback, applyCjkLocale, type PreparedSegment, type Spaces } from "./prepareCache";
+import { dividesWord, longestWord, PrepareCache, prepareRunSegment, setActiveCjkFallback, setActiveArabicFallback, setActiveHebrewFallback, applyCjkLocale, type PreparedSegment, type Spaces } from "./prepareCache";
 import { charStyleToFont, measureTextWidth } from "./metrics";
 import { placeWatermark } from "./watermark";
 import { widthScale, PARA_DECOR_OUTSET_PX } from "../paint/paintStyle";
@@ -348,10 +348,10 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
   // layout we prune both caches to this set, so deleted blocks can't leak.
   let touched: Set<string> | null = null;
 
-  const getLines = (p: Paragraph, width: number): LineBox[] => {
+  const getLines: GetLines = Object.assign((p: Paragraph, width: number): LineBox[] => {
     touched?.add(p.id);
     return atWidth(linesCache, p, width, widthsKept, () => paragraphLines(p, width, prepCache));
-  };
+  }, { longestWord: longestWordIn(prepCache) });
 
   // Memoized top-level table measurement (body flow only; nested/band tables stay
   // direct — their width is derived inside an ancestor solve and their revision may
@@ -359,7 +359,7 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
   const getMeasuredTable = (
     t: TableBlock,
     width: number,
-    getLinesF: (p: Paragraph, w: number) => LineBox[],
+    getLinesF: GetLines,
     listCtx: CellListCtx,
   ): ReturnType<typeof measureTable> => {
     touched?.add(t.id);
@@ -1432,13 +1432,13 @@ function footerBandTop(s: SectionProps, bandHeight: number): number {
 
 function layoutDocument(
   doc: Document,
-  getLines: (p: Paragraph, width: number) => LineBox[],
+  getLines: GetLines,
   getPrepared: (p: Paragraph) => PreparedSegment[],
   rawBand: "header" | "footer" | null,
   measureTableCached: (
     t: TableBlock,
     width: number,
-    getLinesF: (p: Paragraph, w: number) => LineBox[],
+    getLinesF: GetLines,
     listCtx: CellListCtx,
   ) => ReturnType<typeof measureTable> = measureTable,
   layoutBandCached: (
@@ -3446,7 +3446,7 @@ function layoutBand(
   sectionPages = pageCount,
   fields?: Document["fields"],
 ): { placed: PlacedBlock[]; height: number } {
-  const getBandLines = (p: Paragraph, w: number): LineBox[] => paragraphLines(p, w, bandCache);
+  const getBandLines: GetLines = Object.assign((p: Paragraph, w: number) => paragraphLines(p, w, bandCache), { longestWord: longestWordIn(bandCache) });
   const placed: PlacedBlock[] = [];
   let y = 0;
   joinBoxes(blocks);
@@ -3641,7 +3641,22 @@ export const rowMargins = (t: TableBlock): { top: number; bottom: number }[] => 
 interface ColMinMax {
   min: number;
   max: number;
+  /** What of it are the margins of the cells. */
+  pad: number;
+  /** Its part of the table's width, where the document sets one in percent. */
+  share?: number;
 }
+
+/** The parts of a line are added up and taken away again to see whether they fit, which must not
+ *  fail by the last digit where a column is exactly as wide as its text. */
+const FIT = 0.01;
+
+/** The lines of a paragraph at a width, and the least width that no word of it is cut at. */
+interface GetLines {
+  (p: Paragraph, width: number): LineBox[];
+  longestWord(p: Paragraph): number;
+}
+const longestWordIn = (cache: PrepareCache) => (p: Paragraph): number => Math.max(0, ...cache.get(p).map(longestWord)) + FIT;
 
 /** Width pretext lays the paragraph out at when we want it effectively
  *  unwrapped (one line per hard break) — its natural max content width. */
@@ -3659,13 +3674,11 @@ function lineContentWidth(l: LineBox): number {
   return w;
 }
 
-/** Widest laid-out line when the paragraph is broken at `width` (reusing the
- *  cached prepared segments — only the cheap re-break runs). At a huge width this
- *  yields the natural max; at width 1 it yields the widest unbreakable token. */
-function paragraphExtent(p: Paragraph, getLines: (p: Paragraph, w: number) => LineBox[], width: number): number {
+/** The width of the paragraph when nothing wraps. */
+function naturalExtent(p: Paragraph, getLines: GetLines): number {
   let m = 0;
-  for (const l of getLines(p, width)) m = Math.max(m, lineContentWidth(l));
-  return m;
+  for (const l of getLines(p, AUTOFIT_NATURAL_W)) m = Math.max(m, lineContentWidth(l));
+  return m + FIT;
 }
 
 /** Content min/max of one cell BLOCK, in column-width terms (paragraph indents
@@ -3674,14 +3687,14 @@ function paragraphExtent(p: Paragraph, getLines: (p: Paragraph, w: number) => Li
 function blockMinMax(
   b: Block,
   listCtx: CellListCtx,
-  getLines: (p: Paragraph, w: number) => LineBox[],
+  getLines: GetLines,
   available: number,
-): ColMinMax {
+): Pick<ColMinMax, "min" | "max"> {
   if (b.kind === "paragraph") {
     const indent = b.style.indentLeftPx + listCtx.indentOf(b) + (b.style.indentRightPx ?? 0);
     return {
-      min: paragraphExtent(b, getLines, 1) + indent,
-      max: paragraphExtent(b, getLines, AUTOFIT_NATURAL_W) + indent,
+      min: getLines.longestWord(b) + indent,
+      max: naturalExtent(b, getLines) + indent,
     };
   }
   if (b.kind === "image") {
@@ -3701,10 +3714,7 @@ function blockMinMax(
   // column-width demand (like an anchored image).
   if (b.kind === "custom") return { min: 0, max: 0 };
   const cols = autofitColMinMax(b, listCtx, getLines, available);
-  return {
-    min: cols.reduce((s, c) => s + c.min, 0),
-    max: cols.reduce((s, c) => s + c.max, 0),
-  };
+  return { min: cols.reduce((s, c) => s + c.min, 0), max: naturalTableWidth(cols, available) };
 }
 
 /** The line of an object in a cell. `scale`: what it is made smaller by to fit. */
@@ -3716,15 +3726,18 @@ function cellObjectLine(b: ImageBlock | ShapeBlock | EquationBlock | CustomBlock
 }
 
 /** Content min/max of a whole cell: the widest block sets each (cell blocks stack
- *  vertically), plus L/R padding, clamped up to any preferred width (w:tcW). */
+ *  vertically), plus L/R padding. A preferred width (w:tcW) is what the cell wants instead, or
+ *  its share in percent. As in Word it is not the least. */
 function cellMinMax(
   cell: TableCell,
   listCtx: CellListCtx,
-  getLines: (p: Paragraph, w: number) => LineBox[],
+  getLines: GetLines,
   available: number,
 ): ColMinMax {
   const mgn = cellMargin(cell);
   const pad = mgn.left + mgn.right;
+  const pref = cell.preferredWidth;
+  const share = pref?.type === "pct" ? { share: pref.px } : {};
   const rot = cellRotation(cell.textDirection);
   if (rot) {
     // Vertical-text cell: its column demand is the stack of line heights (the page
@@ -3741,13 +3754,8 @@ function cellMinMax(
         cross += over + cellObjectLine(b, available).height + under;
       }
     }
-    let w = cross + pad;
-    const prefR = cell.preferredWidth;
-    if (prefR) {
-      const prefPx = prefR.type === "pct" ? prefR.px * available : prefR.px;
-      if (prefPx > w) w = prefPx;
-    }
-    return { min: w, max: w };
+    const w = Math.max(cross + pad, pref?.type === "abs" ? pref.px : 0);
+    return { min: w, max: w, pad, ...share };
   }
   let min = 0;
   let max = 0;
@@ -3758,15 +3766,8 @@ function cellMinMax(
   }
   min += pad;
   max += pad;
-  const pref = cell.preferredWidth;
-  if (pref) {
-    // abs: px is literal. pct: px holds the fraction (0..1) of the table width,
-    // resolved against the available width (close enough; the exact table width
-    // is circular with the solve). As in Word it is what the cell wants, however long its
-    // text is, and not the least.
-    max = Math.max(min, pref.type === "pct" ? pref.px * available : pref.px);
-  }
-  return { min, max };
+  if (pref?.type === "abs") max = Math.max(min, pref.px);
+  return { min, max, pad, ...share };
 }
 
 /** Push `demand` into a group of columns, growing each proportionally to its
@@ -3787,13 +3788,15 @@ function distributeDemand(arr: number[], cols: number[], demand: number): void {
 function autofitColMinMax(
   t: TableBlock,
   listCtx: CellListCtx,
-  getLines: (p: Paragraph, w: number) => LineBox[],
+  getLines: GetLines,
   available: number,
 ): ColMinMax[] {
   const ncols = effectiveFractions(t).length;
   const colMin = new Array<number>(ncols).fill(0);
   const colMax = new Array<number>(ncols).fill(0);
-  const spans: { colStart: number; cols: number[]; mm: ColMinMax }[] = [];
+  const pads = new Array<number>(ncols).fill(0);
+  const shares = new Array<number>(ncols).fill(0);
+  const spans: { cols: number[]; mm: ColMinMax }[] = [];
   const rowsRemaining = new Array<number>(ncols).fill(0);
   for (const row of t.rows) {
     let col = 0;
@@ -3807,11 +3810,13 @@ function autofitColMinMax(
         if (colStart < ncols) {
           if (mm.min > colMin[colStart]!) colMin[colStart] = mm.min;
           if (mm.max > colMax[colStart]!) colMax[colStart] = mm.max;
+          pads[colStart] = Math.max(pads[colStart]!, mm.pad);
+          shares[colStart] = Math.max(shares[colStart]!, mm.share ?? 0);
         }
       } else {
         const cols: number[] = [];
         for (let k = 0; k < span && colStart + k < ncols; k++) cols.push(colStart + k);
-        if (cols.length > 0) spans.push({ colStart, cols, mm });
+        if (cols.length > 0) spans.push({ cols, mm });
       }
       if (rowSpan > 1) for (let k = 0; k < span && colStart + k < ncols; k++) rowsRemaining[colStart + k] = rowSpan;
       col = colStart + span;
@@ -3823,25 +3828,50 @@ function autofitColMinMax(
   for (const s of spans) {
     distributeDemand(colMin, s.cols, s.mm.min);
     distributeDemand(colMax, s.cols, s.mm.max);
+    // The columns without a share of their own get what the others leave of this one.
+    const open = s.cols.filter((c) => shares[c] === 0);
+    const left = (s.mm.share ?? 0) - s.cols.reduce((sum, c) => sum + shares[c]!, 0);
+    const wide = open.reduce((sum, c) => sum + colMax[c]!, 0);
+    if (left > 0) for (const c of open) shares[c] = left * (wide > 0 ? colMax[c]! / wide : 1 / open.length);
   }
   const out: ColMinMax[] = [];
   for (let c = 0; c < ncols; c++) {
     const min = Math.max(AUTOFIT_MIN_COL, colMin[c]!);
-    out.push({ min, max: Math.max(min, colMax[c]!) });
+    out.push({ min, max: Math.max(min, colMax[c]!), pad: Math.min(min, pads[c]!), ...(shares[c]! > 0 ? { share: shares[c]! } : {}) });
   }
   return out;
+}
+
+/** How wide a table is when nothing wraps: wide enough that every column has its natural width
+ *  with its share, and those without one with what is left. */
+function naturalTableWidth(perCol: ColMinMax[], available: number): number {
+  const rest = perCol.reduce((sum, c) => sum + (c.share ? 0 : c.max), 0);
+  const left = 1 - perCol.reduce((sum, c) => sum + (c.share ?? 0), 0);
+  if (left === 1) return rest;
+  return Math.max(rest === 0 ? 0 : left > 0.001 ? rest / left : available, ...perCol.map((c) => (c.share ? c.max / c.share : 0)));
 }
 
 /** Solve final column widths from per-column min/max and the available width.
  *  CSS automatic-table-layout rules; "autofitWindow" always fills `available`,
  *  "autofitContents" lets the table end up narrower. */
-function solveColumns(perCol: ColMinMax[], available: number, mode: "autofitContents" | "autofitWindow"): number[] {
+function solveColumns(perCol: ColMinMax[], available: number, mode: "autofitContents" | "autofitWindow", room = available): number[] {
   const ncols = perCol.length;
   if (ncols === 0) return [];
   const min = perCol.map((c) => c.min);
   const max = perCol.map((c) => c.max);
   const sumMin = min.reduce((s, v) => s + v, 0);
   const sumMax = max.reduce((s, v) => s + v, 0);
+  if (sumMin >= available) {
+    if (sumMin <= room) return min;
+    // As in Word, words are cut only when they don't fit all together: each column gives up the
+    // same part of what it has besides its margins.
+    const pads = perCol.reduce((s, c) => s + c.pad, 0);
+    return pads < room ? perCol.map((c) => c.pad + ((c.min - c.pad) * (room - pads)) / (sumMin - pads)) : min.map((m) => (m * room) / sumMin);
+  }
+  if (perCol.some((c) => c.share)) {
+    const width = mode === "autofitWindow" ? available : Math.min(available, Math.max(sumMin, naturalTableWidth(perCol, available)));
+    return solveShares(perCol, width);
+  }
   if (sumMax <= available) {
     if (mode === "autofitWindow") {
       const slack = available - sumMax;
@@ -3850,12 +3880,38 @@ function solveColumns(perCol: ColMinMax[], available: number, mode: "autofitCont
     }
     return max.slice();
   }
-  if (sumMin < available) {
-    const slack = available - sumMin;
-    const span = sumMax - sumMin;
-    return min.map((mn, i) => mn + (span > 0 ? slack * ((max[i]! - mn) / span) : slack / ncols));
+  const slack = available - sumMin;
+  const span = sumMax - sumMin;
+  return min.map((mn, i) => mn + (span > 0 ? slack * ((max[i]! - mn) / span) : slack / ncols));
+}
+
+/** Columns with shares of `width`, at least as wide as their longest words. What the shares leave
+ *  is for the others, and without any they take all of it. */
+function solveShares(perCol: ColMinMax[], width: number): number[] {
+  const others = perCol.filter((c) => !c.share);
+  let left = 1;
+  const shares = perCol.map((c) => {
+    const share = Math.min(left, c.share ?? 0);
+    left -= share;
+    return share;
+  });
+  const pinned = new Set<number>();
+  for (;;) {
+    const open = perCol.map((_, i) => i).filter((i) => perCol[i]!.share && !pinned.has(i));
+    const least = others.reduce((sum, c) => sum + c.min, 0);
+    const taken = [...pinned].reduce((sum, i) => sum + perCol[i]!.min, 0);
+    const sum = open.reduce((s, i) => s + shares[i]!, 0);
+    // What the open ones have together: their shares, unless others need or leave more.
+    const all = Math.min(width - taken - least, others.length > 0 ? sum * width : Infinity);
+    const of = (i: number): number => (sum > 0 ? (all * shares[i]!) / sum : 0);
+    const short = open.filter((i) => of(i) < perCol[i]!.min - 0.001);
+    if (short.length > 0) {
+      short.forEach((i) => pinned.add(i));
+      continue;
+    }
+    const rest = solveColumns(others, width - taken - (open.length > 0 ? all : 0), "autofitWindow");
+    return perCol.map((c, i) => (!c.share ? rest.shift()! : pinned.has(i) ? c.min : of(i)));
   }
-  return min.slice(); // overflow: pin to min, content clips/wraps as today
 }
 
 type MeasuredCellItem =
@@ -3943,7 +3999,7 @@ const EMPTY_LIST_CTX: CellListCtx = { indentOf: () => 0, markers: new Map() };
 function measureTable(
   t: TableBlock,
   contentWidth: number,
-  getLines: (p: Paragraph, width: number) => LineBox[],
+  getLines: GetLines,
   listCtx: CellListCtx,
   standOut = false,
 ): { rows: MeasuredRow[]; colWidths: number[]; height: number; tableWidth: number; xOffset: number } {
@@ -3963,7 +4019,7 @@ function measureTable(
     // the expensive prepared segments are cached so only re-breaks repeat).
     const available = mode === "autofitWindow" && t.preferredWidth?.type === "pct" ? resolveTableWidth(t.preferredWidth, whole, 1) : whole;
     const perCol = autofitColMinMax(t, listCtx, getLines, available);
-    colWidths = solveColumns(perCol, available, mode);
+    colWidths = solveColumns(perCol, available, mode, whole);
   }
   const ncols = colWidths.length;
 

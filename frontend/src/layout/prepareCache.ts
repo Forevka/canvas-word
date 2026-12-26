@@ -323,7 +323,7 @@ function joinedRuns(runs: Run[], items: RichInlineItem[]): boolean[] | undefined
 }
 
 /** What pretext has of the runs. Its types don't tell; the version is pinned (see /pretext-patch). */
-interface Flow { items: { sourceItemIndex: number; gapBefore: number; prepared: { segments: string[]; kinds: string[] } }[] }
+interface Flow { items: { sourceItemIndex: number; gapBefore: number; break: string; naturalWidth: number; extraWidth: number; prepared: { segments: string[]; kinds: string[]; lineEndFitAdvances: number[] } }[] }
 
 /** Whether a line that ends at `end` would divide a word that Word doesn't. */
 export function dividesWord({ prepared, joined }: PreparedSegment, end: RichInlineCursor): boolean {
@@ -334,6 +334,28 @@ export function dividesWord({ prepared, joined }: PreparedSegment, end: RichInli
   const { segments, kinds } = item.prepared;
   if (kinds[i - 1] === "space") return tied(segments[i - 2]?.at(-1), segments[i]?.[0]);
   return kinds[i - 1] === "text" && kinds[i] === "text" && !mayDivide(segments[i - 1]!, segments[i]!);
+}
+
+/** How wide the widest part is that no line may end in. */
+export function longestWord(seg: PreparedSegment): number {
+  let longest = 0;
+  let word = 0;
+  (seg.prepared as unknown as Flow).items.forEach(({ sourceItemIndex, gapBefore, prepared, ...item }, itemIndex) => {
+    const goesOn = (segmentIndex: number): boolean => dividesWord(seg, { itemIndex, segmentIndex, graphemeIndex: 0 });
+    word = goesOn(0) ? word + gapBefore : 0;
+    if (item.break === "never") word += item.naturalWidth + item.extraWidth;
+    else {
+      const scale = widthScale(seg.runs[sourceItemIndex]!.style);
+      const { kinds, lineEndFitAdvances } = prepared;
+      kinds.forEach((kind, i) => {
+        if (i > 0 && kind !== "glue" && kinds[i - 1] !== "glue" && !goesOn(i)) word = 0;
+        word += lineEndFitAdvances[i]! * scale;
+        longest = Math.max(longest, word);
+      });
+    }
+    longest = Math.max(longest, word);
+  });
+  return longest;
 }
 
 /** End a run after two spaces and more, so that they are between two items of pretext. */

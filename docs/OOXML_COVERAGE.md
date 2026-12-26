@@ -187,7 +187,7 @@ w:tbl
    ├─ w:tcBorders ....................... ⚠️ (as w:tblBorders — @space/@themeColor dropped)
    ├─ w:shd ............................. ✅
    ├─ w:tcMar ........................... ✅
-   ├─ w:tcW (dxa/pct) ................... ✅ with fixed columns before the grid; approximate in autofit tables that are too wide
+   ├─ w:tcW (dxa/pct) ................... ✅ with fixed columns before the grid; with autofit what the cell wants, its longest word at least, and in percent its share of the table
    ├─ w:vAlign (center/bottom) .......... ✅ (top = default)
    ├─ w:textDirection ................... ✅
    ├─ w:noWrap .......................... ✅

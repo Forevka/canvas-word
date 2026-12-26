@@ -163,6 +163,10 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   AutoFit; it was as wide as the text here, and saving gave it fixed columns, in which Word could cut off a picture. A line that a cell lacks
   though the table has one there stays away after saving. In files of Word 2010 and before (compatibility mode below 15), and in those that name no mode, a table's indent
   is that of its text, so its edge lies further left by the margin of the first cell, and it is written so as well.
+  A column with AutoFit is never narrower than its longest word, unless the longest words don't fit on the page together: then each column gives up
+  the same part. Words were cut into letters there. Cells with widths in percent make the table as wide as one of them needs for
+  its share, where they always filled the page, and the columns without a width share what is left. Text of several formats no longer
+  wraps in a column that is exactly as wide.
   `preferredWidth` can be more than 100 %, and in percent it also counts with AutoFit to Window, which sets it back when chosen in the menu.
 - **An empty paragraph that ends a section stays on the page before it when that is full**, as in Word. It made an empty page.
 - **The space between two paragraphs is the larger of the space after the first and the space before the second**, as in
