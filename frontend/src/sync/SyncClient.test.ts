@@ -678,6 +678,74 @@ describe("a database that can be read but not written", () => {
 });
 
 describe("comments", () => {
+  const threadAt = (start: number, end: number): ReviewOp => ({ type: "addThread", t: { id: "t", status: "open", anchor: { start: { blockId: "p", offset: start }, end: { blockId: "p", offset: end } }, comments: [] } as unknown as CommentThread });
+
+  it("that wait don't have all edits that wait applied again at every key", async () => {
+    let shown = doc();
+    start({}, { getDocument: () => shown });
+    await tick(); // no connection
+    let applied = 0;
+    const edit = (op: Op): void => {
+      shown = applyEdit(shown, op).doc;
+      client.localEdit([op]);
+    };
+    const first = type("x");
+    edit(Object.defineProperty({ ...first }, "type", { enumerable: true, get: () => (applied++, first.type) }));
+    client.localReviewOp(threadAt(1, 3));
+    edit(type("y"));
+    const once = applied;
+    for (let i = 0; i < 100; i++) edit(type("z"));
+    expect(applied).toBe(once);
+    const ws = await admit();
+    ws.deliver({ type: "change", change: { ...(ws.of("submit")[0]!.change as Change), seq: 0 } });
+    await tick();
+    expect((ws.of("review")[0]!.review as { op: ReviewOp }).op).toMatchObject({ t: { anchor: { start: { offset: 102 }, end: { offset: 104 } } } });
+  });
+
+  it("are where they are if all is worked out anew each time, whatever happens meanwhile", async () => {
+    const play = async (seed: number, isAnew: boolean): Promise<unknown> => {
+      const random = (n: number): number => (seed = (seed * 48271) % 2147483647) % n;
+      let shown = doc();
+      let head = 0;
+      start({}, { getDocument: () => shown, applyRemote: (next) => (shown = next) });
+      let ws = await admit();
+      const submitted = (): Change | undefined => ws.of("submit").at(-1)?.change as Change | undefined;
+      let acked: string | undefined;
+      const length = (): number => (shown.blocks[0] as Paragraph).runs.reduce((n, r) => n + r.text.length, 0);
+      for (let i = 0; i < 40; i++) {
+        if (isAnew) (client as unknown as { latest?: unknown }).latest = undefined;
+        const [what, n] = [random(6), length()];
+        if (what === 0 && n > 2) client.localReviewOp(threadAt(random(n - 1), n - 1));
+        else if (what === 1) ws.deliver({ type: "change", change: remote(head++, "rr") });
+        else if (what === 2 && submitted() && submitted()!.id !== acked) {
+          acked = submitted()!.id;
+          ws.deliver({ type: "change", change: { ...submitted(), seq: head++ } });
+        } else {
+          const at = random(n + 1);
+          const op: Op = what > 3 && n > at ? { type: "deleteRange", blockId: "p", start: at, end: Math.min(n, at + 1 + random(4)) } : { type: "insertText", at: { blockId: "p", offset: at }, text: "ab" };
+          const done = applyEdit(shown, op);
+          shown = done.doc;
+          client.localEdit([op]);
+          // Undone at once, what it held is back.
+          if (random(3) === 0) {
+            shown = applyEdit(shown, done.inverse).doc;
+            client.localEdit([done.inverse]);
+          }
+        }
+        await tick();
+        ws = FakeWS.last;
+      }
+      while (submitted() && submitted()!.id !== acked) {
+        acked = submitted()!.id;
+        ws.deliver({ type: "change", change: { ...submitted(), seq: head++ } });
+        await tick();
+      }
+      client.destroy();
+      return [ws.of("review").map((m) => (m.review as { op: ReviewOp }).op), shown];
+    };
+    for (let seed = 1; seed <= 60; seed++) expect(await play(seed, false), `seed ${seed}`).toEqual(await play(seed, true));
+  });
+
   it("on text that is deleted here know their words, for when it comes back", async () => {
     const got: ReviewOp[] = [];
     let shown = doc();

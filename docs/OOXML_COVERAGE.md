@@ -60,7 +60,7 @@ w:rPr
 ├─ w:sz ................................... ✅ fontSizePx
 ├─ w:szCs (complex-script size) ........... ⚠️ export emits (= w:sz); import ignores a divergent value
 ├─ w:highlight ............................ ✅ incl. explicit "none" clear (#155)
-├─ w:shd (character shading) .............. ✅ as a highlight in that colour
+├─ w:shd (character shading) .............. ✅ as a highlight in that colour; the highlight of a style is written as shading
 ├─ w:u (underline) ........................ ✅ @w:val style + @w:color + @w:themeColor
 ├─ w:em (emphasis mark) ................... ✅ emphasisMark
 ├─ w:bdr (run border) ..................... ✅ runBorder (reuses CellBorder)
@@ -126,7 +126,7 @@ w:pPr
 ├─ w:pBdr (all edges + between) ........... ✅ borders with w:space, one box for neighbours that have the same; empty w:pBdr = explicit clear (#153)
 ├─ w:shd (paragraph shading) .............. ✅ shading; empty w:shd = explicit clear (#147)
 ├─ w:tabs ................................. ✅ pos/val/leader; "clear" kept (#154); "bar" skipped ⚠️
-├─ w:spacing ............................. ✅ before/after/line/lineRule + before/afterAutospacing (#160); between two paragraphs the larger counts
+├─ w:spacing ............................. ✅ before/after/line/lineRule + before/afterAutospacing (#160), "0" too; between two paragraphs the larger counts
 ├─ w:ind ................................. ✅ left/right/firstLine/hanging (+ start/end)
 ├─ w:jc (alignment) ....................... ✅ incl. start/end/both/distribute aliases
 ├─ w:textAlignment (vertical in line) ..... ⚠️ textAlignment (kept; sizes that differ in a line stay on one baseline)
@@ -335,9 +335,9 @@ w:sdtPr
 └─ w:richText/docPartObj/equation ...... ❌ (default richText / unwrap)
 ```
 
-Word doesn't open a file in which one for plain text, a choice, a date or a box to tick has more than one paragraph,
-another control, a picture, a note or a comment in it, nor (but for boxes) a link, a field or a symbol. Such a control is
-written as rich text, with a warning (`control-as-rich-text`). Long tags and names, controls in one another and repeated
+Word doesn't open a file in which one for plain text, a choice, a date or a box to tick, or one with a `w:dataBinding`, has
+more than one paragraph, another control, a picture, a note, a comment or a bookmark around some of its text in it, nor (but
+for boxes) a link, a field, an equation or a symbol. Such a control is written as rich text without its binding, with a warning (`control-as-rich-text`). Long tags and names, controls in one another and repeated
 ids don't matter to it.
 
 ---
@@ -515,7 +515,7 @@ settings.xml
 ├─ w:compat/w:compatSetting ............ ✅ (round-tripped verbatim)
 ├─ w:compat/w:doNotUseHTMLParagraphAutoSpacing ✅ sumParagraphSpacing (space after and before added up)
 ├─ w:compat/w:splitPgBreakAndParaMark .. ⚠️ heeded on import below compatibilityMode 15, as in Word; the page break is then written as w:pageBreakBefore
-├─ w15:docId (accepts w14:docId too) ... ✅ (document identity GUID, round-tripped verbatim)
+├─ w15:docId / w14:docId ............... ✅ (document identity: a GUID, or 8 hex digits; one of another form is left out)
 ├─ w:zoom/w:documentProtection/hyphenation/w:docVars/w:themeFontLang … 📦
 │  └─ w:docVar WordCanvas.WordGoal ...... ✅ (the goal for the word count; Word keeps it)
 └─ w:proofState/w:trackRevisions/w:mailMerge … ❌

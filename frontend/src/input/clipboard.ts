@@ -3,13 +3,14 @@
 // the HTML flavor is what makes paste into real Word / Google Docs keep styles.
 // Paste is in pasteHtml.ts.
 
-import type { Block, BookmarkRange, CharStyle, CustomBlock, Document, GridRect, GridSlot, ListDefinition, ListLevel, ListNumberFormat, ParaStyle, Paragraph, ReviewLayer, Run, TableBlock, TableRow } from "@cw/shared";
+import type { Block, BookmarkRange, CellBorder, CellBorders, CharStyle, CustomBlock, Document, GridRect, GridSlot, ListDefinition, ListLevel, ListNumberFormat, ParaStyle, Paragraph, ReviewLayer, Run, TableBlock, TableCell, TableRow } from "@cw/shared";
 import type { DocPosition } from "@cw/shared";
 import { BAND_CONTAINERS, bakeSuggestions, bandParagraphIds, blockById, bodyParagraphs, buildTableGrid, bytesToBase64, citationItems, containerBlocks, DEFAULT_CHAR_STYLE, displayDocument, headingLevels, isAddinField, isCollapsed, isHiddenBookmark, isHiddenParagraph, markerPattern, markerText, normalizeRect, paragraphsOf, shapeTextParagraphIds, sliceRuns, sourcesOf, toShownOffset } from "@cw/shared";
 import { textOfRuns } from "@cw/shared";
 import { headingLevelOf } from "../a11y/mirror";
 import { findTableById } from "../editor/commands";
-import { read, type Marker, type Note, type Reading } from "../export/text/common";
+import { cellCss, read, safeLink, type Marker, type Note, type Reading } from "../export/text/common";
+import { bodyRoom, columnWidths, DEFAULT_CELL_MARGIN, eachTable, textWidth } from "../import/docx/tableWidth";
 import { mediaStore } from "../media/store";
 import type { PasteTarget } from "./pasteHtml";
 
@@ -30,9 +31,16 @@ export interface DocFragment {
 // What is copied. Suggestions count as made: a struck word isn't part of the text any more,
 // and elsewhere nothing would say so.
 
+export interface Flavors {
+  html: string;
+  text: string;
+  /** Hidden text was left out, which cutting takes away all the same. */
+  hidden?: true;
+}
+
 /** The clipboard flavors of the text between two places. `pages` has the page numbers that the
  *  entries of a table of contents show. */
-export function copyRange(model: Document, review: ReviewLayer, start: DocPosition, end: DocPosition, pages?: ReadonlyMap<string, string>): { html: string; text: string } {
+export function copyRange(model: Document, review: ReviewLayer, start: DocPosition, end: DocPosition, pages?: ReadonlyMap<string, string>): Flavors {
   const made = bakeSuggestions(model, review, "accept");
   let [doc, from, to] = [made.doc, made.mapPosition(start), made.mapPosition(end)];
   if (isCollapsed({ anchor: from, focus: to })) [doc, from, to] = [model, start, end]; // only struck words are selected, so they are meant
@@ -43,7 +51,7 @@ export function copyRange(model: Document, review: ReviewLayer, start: DocPositi
 }
 
 /** The clipboard flavors of a rectangle of cells. */
-export function copyCells(model: Document, review: ReviewLayer, tableId: string, rect: GridRect): { html: string; text: string } | null {
+export function copyCells(model: Document, review: ReviewLayer, tableId: string, rect: GridRect): Flavors | null {
   const { doc } = displayDocument(bakeSuggestions(model, review, "accept").doc);
   const found = findTableById(doc, tableId);
   return found && tableRectToClipboard(found.table, rect, doc);
@@ -56,7 +64,9 @@ const hasPlace = (b: Block, at: DocPosition): boolean => b.id === at.blockId || 
 const rowHasPlace = (r: TableRow, at: DocPosition): boolean => r.cells.some((c) => c.blocks.some((b) => hasPlace(b, at)));
 
 /** What is between two places of one text, or up to its end: a part of the first and last
- *  paragraph, and whole rows of a table, unless both are in the same cell. */
+ *  paragraph, and of a table the rows, unless both are in the same cell. The cells before the
+ *  first place and after the last are empty: they aren't marked on the page, and stay when what
+ *  is selected is deleted. */
 function between(blocks: Block[], from: DocPosition | null, to: DocPosition | null): Block[] {
   const first = from ? blocks.findIndex((b) => hasPlace(b, from)) : 0;
   const last = to ? blocks.findIndex((b) => hasPlace(b, to)) : blocks.length - 1;
@@ -65,12 +75,16 @@ function between(blocks: Block[], from: DocPosition | null, to: DocPosition | nu
     const end = i === last - first ? to : null;
     if (b.kind === "paragraph") return [{ ...b, runs: sliceRuns(b.runs, start?.offset ?? 0, end?.offset ?? textOfRuns(b.runs).length) }];
     if (b.kind !== "table" || !(start || end)) return [b];
-    const cell = start && end && b.rows.flatMap((r) => r.cells).find((c) => c.blocks.some((x) => hasPlace(x, start)) && c.blocks.some((x) => hasPlace(x, end)));
-    if (cell) return between(cell.blocks, start, end);
-    const row = (at: DocPosition | null, otherwise: number): number => (at ? b.rows.findIndex((r) => rowHasPlace(r, at)) : otherwise);
+    const cells = b.rows.flatMap((r) => r.cells);
+    const cellOf = (at: DocPosition): TableCell | undefined => cells.find((c) => c.blocks.some((x) => hasPlace(x, at)));
+    const [head, tail] = [start ? cellOf(start) : cells[0], end ? cellOf(end) : cells.at(-1)];
+    if (!head || !tail) return [];
+    if (start && end && head === tail) return between(head.blocks, start, end);
+    const selected = new Map(cells.slice(cells.indexOf(head), cells.indexOf(tail) + 1).map((c) => [c, between(c.blocks, c === head ? start : null, c === tail ? end : null)]));
+    const row = (c: TableCell): number => b.rows.findIndex((r) => r.cells.includes(c));
     const grid = buildTableGrid(b);
-    const { r0, r1 } = normalizeRect(grid, { r0: row(start, 0), c0: 0, r1: row(end, b.rows.length - 1), c1: grid.cols - 1 });
-    return [{ ...b, rows: b.rows.slice(r0, r1 + 1) }];
+    const { r0, r1 } = normalizeRect(grid, { r0: row(head), c0: 0, r1: row(tail), c1: grid.cols - 1 });
+    return [{ ...b, rows: b.rows.slice(r0, r1 + 1).map((r) => ({ ...r, cells: r.cells.map((c) => ({ ...c, blocks: selected.get(c) ?? [] })) })) }];
   });
 }
 
@@ -130,6 +144,10 @@ interface Copied {
   /** The notes that it refers to. */
   notes: Set<Note>;
   numbering: Numbering[];
+  /** How wide the columns of each table are, in px. */
+  widths: ReadonlyMap<string, number[]>;
+  /** See Flavors. */
+  hidden: boolean;
 }
 
 /** `blocks` is what is copied, `story` the text that it is from, for the numbers of lists. */
@@ -145,7 +163,11 @@ function copied(doc: Document, blocks: Block[], story: Block[] = doc.blocks, fro
   const here = lengths(bodyParagraphs({ ...doc, blocks }));
   const all = here.size > 0 ? lengths(paragraphsOf(doc)) : here;
   const whole = new Set([...here].filter(([id, n]) => n === all.get(id)).map(([id]) => id));
-  return { doc, from, given: new Set(), whole, lists, reading: read({ ...doc, blocks: story }), headingLevel: headingLevels(doc), notes: new Set(), numbering: [] };
+  const widths = new Map<string, number[]>();
+  eachTable(story, story === doc.blocks ? bodyRoom(doc) : () => textWidth(doc.section), (t, room) => {
+    if (t.widthMode !== "autofitContents") widths.set(t.id, columnWidths(t, room).widths.map((w) => w / 15));
+  });
+  return { doc, from, given: new Set(), whole, lists, reading: read({ ...doc, blocks: story }), headingLevel: headingLevels(doc), notes: new Set(), numbering: [], widths, hidden: false };
 }
 function sourcesAttribute(fieldId: string | undefined, { doc, given }: Copied): string {
   const tags = citationItems(doc, fieldId)?.map((it) => it.tag).filter((t) => sourcesOf(doc).has(t) && !given.has(t)) ?? [];
@@ -181,15 +203,20 @@ function runToHtml(run: Run, c: Copied): string {
   const inner = escapeHtml(run.text).replace(/\v/g, "<br>").replace(/\t/g, '<span style="mso-tab-count:1">&nbsp;&nbsp; </span>');
   const field = s.fieldId !== undefined ? c.doc.fields?.[s.fieldId] : undefined;
   const lives = field && (field.spec || (isAddinField(field) && (field.kind === "builtin" || c.whole.has(field.id))));
-  const span = `<span style="${charCss(s)}"${attribute("data-cw-field", lives ? `${field.id}|${field.instruction}` : undefined)}${sourcesAttribute(s.fieldId, c)}>${inner}</span>`;
+  const span = `<span${attribute("style", charCss(s))}${attribute("data-cw-field", lives ? `${field.id}|${field.instruction}` : undefined)}${sourcesAttribute(s.fieldId, c)}>${inner}</span>`;
   const note = c.reading.noteOf(run);
   if (note) {
     c.notes.add(note);
     return noteMark(note, "ref", span);
   }
-  return s.link ? `<a${attribute("href", s.link)}>${span}</a>` : span;
+  const link = safeLink(s.link);
+  return link ? `<a${attribute("href", link)}>${span}</a>` : span;
 }
-const innerHtml = (p: Paragraph, c: Copied): string => shownRuns(p.runs).map((r) => runToHtml(r, c)).join("");
+function innerHtml(p: Paragraph, c: Copied): string {
+  const shown = shownRuns(p.runs);
+  if (shown.length < p.runs.length) c.hidden = true;
+  return shown.map((r) => runToHtml(r, c)).join("");
+}
 
 // Notes, in the way that Word writes them and takes them for notes. Elsewhere they are numbers
 // that lead to the note at the end, and back.
@@ -218,8 +245,9 @@ function notesToHtml(c: Copied): string {
     .join("");
 }
 
-// Lengths in points, which pasteHtml.ts takes as the spacing of a printed page.
-const pt = (px: number): string => `${Math.round(px * 7.5) / 10}pt`;
+// Lengths in points, which pasteHtml.ts takes as the spacing of a printed page, and which Word
+// doesn't round down as it does the pixels of a line.
+const pt = (px: number): string => `${Math.round(px * 75) / 100}pt`;
 const paraCss = (s: ParaStyle): string =>
   `text-align:${s.align};line-height:${s.lineHeight};margin-top:${pt(s.spaceBeforePx)};margin-bottom:${pt(s.spaceAfterPx)}` +
   (s.list ? "" : `;margin-left:${pt(s.indentLeftPx)};text-indent:${pt(s.indentFirstLinePx)}`);
@@ -295,7 +323,7 @@ function blocksToHtml(blocks: Block[], c: Copied, mark = ""): string {
       out.push(tableToHtml(b, wholeOf(b), c));
     } else if (b.kind === "image") {
       const media = b.mediaId ? mediaStore().get(b.mediaId) : undefined;
-      if (media) out.push(`<img src="data:${media.mime};base64,${bytesToBase64(media.bytes)}" width="${b.widthPx}" height="${b.heightPx}"${attribute("alt", b.alt ?? "")}>`);
+      if (media) out.push(`<img${attribute("src", `data:${media.mime};base64,${bytesToBase64(media.bytes)}`)} width="${b.widthPx}" height="${b.heightPx}"${attribute("alt", b.alt ?? "")}>`);
     }
     if (b.kind !== "paragraph") continue;
     const inner = mark + innerHtml(b, c);
@@ -314,7 +342,7 @@ function blocksToHtml(blocks: Block[], c: Copied, mark = ""): string {
         open.tags.push({ tag, item: false });
       }
       open.tags[level]!.item = true;
-      out.push(`<li style="${paraCss(b.style)}"${kept}>${inner}`);
+      out.push(`<li${attribute("style", paraCss(b.style))}${kept}>${inner}`);
       continue;
     }
     let [css, number] = [paraCss(b.style), ""];
@@ -322,11 +350,11 @@ function blocksToHtml(blocks: Block[], c: Copied, mark = ""): string {
     if (item?.text) {
       const i = numberingOf(item, c);
       css += `;mso-list:l${i} level${item.level + 1} lfo${i + 1}`;
-      number = `<span style="mso-list:Ignore;${charCss((b.runs[0] ?? { style: DEFAULT_CHAR_STYLE }).style)}">${escapeHtml(item.text)}&nbsp;&nbsp;</span>`;
+      number = `<span${attribute("style", `mso-list:Ignore;${charCss((b.runs[0] ?? { style: DEFAULT_CHAR_STYLE }).style)}`)}>${escapeHtml(item.text)}&nbsp;&nbsp;</span>`;
     }
-    if (heading) out.push(`<h${Math.min(6, heading)} style="${css}"${kept}>${number}${inner}</h${Math.min(6, heading)}>`);
+    if (heading) out.push(`<h${Math.min(6, heading)}${attribute("style", css)}${kept}>${number}${inner}</h${Math.min(6, heading)}>`);
     else if (b.style.borders?.bottom && textOfRuns(b.runs) === "") out.push("<hr>");
-    else out.push(`<p${attribute("class", headingLevelOf(doc, b.style.namedStyle) === 0 ? "MsoTitle" : item ? "MsoListParagraph" : undefined)} style="${css}"${kept}>${number}${inner || "<br>"}</p>`);
+    else out.push(`<p${attribute("class", headingLevelOf(doc, b.style.namedStyle) === 0 ? "MsoTitle" : item ? "MsoListParagraph" : undefined)}${attribute("style", css)}${kept}>${number}${inner || "<br>"}</p>`);
   }
   closeTo(0);
   if (sources) out.push("</div>");
@@ -354,15 +382,15 @@ function lineOf(p: Paragraph, c: Copied): string {
 }
 
 /** Both flavors, with the notes at the end. */
-function flavors(html: string, text: string, c: Copied): { html: string; text: string } {
+function flavors(html: string, text: string, c: Copied): Flavors {
   const notes = notesToHtml(c);
   const lines = c.reading.notes.filter((n) => c.notes.has(n)).map((n) => `[${n.label}] ${blocksToText(n.paragraphs, c)}`);
-  return { html: numberingCss(c) + html + notes, text: [text, ...(lines.length > 0 ? ["", ...lines] : [])].join("\n") };
+  return { html: numberingCss(c) + html + notes, text: [text, ...(lines.length > 0 ? ["", ...lines] : [])].join("\n"), ...(c.hidden ? { hidden: true } : {}) };
 }
 
 /** The clipboard flavors of what is selected, as it reads. `paras` is the story's paragraph
  *  list; the places are in the model. */
-export function rangeToClipboard(model: Document, paras: Paragraph[], from: DocPosition, to: DocPosition, pages?: ReadonlyMap<string, string>): { html: string; text: string } {
+export function rangeToClipboard(model: Document, paras: Paragraph[], from: DocPosition, to: DocPosition, pages?: ReadonlyMap<string, string>): Flavors {
   const { doc, ranges, entries } = displayDocument(model);
   if (doc !== model) {
     const now = new Map(paragraphsOf(doc).map((p) => [p.id, p]));
@@ -370,14 +398,14 @@ export function rangeToClipboard(model: Document, paras: Paragraph[], from: DocP
     [from, to] = [from, to].map((at) => ({ ...at, offset: toShownOffset(ranges.get(at.blockId), at.offset) })) as [DocPosition, DocPosition];
   }
   // A selection that goes on into the notes has all the text up to them, and they come with it.
-  const notes = [...Object.values(doc.footnotes ?? {}), ...Object.values(doc.endnotes ?? {})].flat();
+  const notes = read(doc).notes.flatMap((n) => n.paragraphs);
   const story = [doc.blocks, ...BAND_CONTAINERS.map((where) => containerBlocks(doc, where)), notes].find((all) => all.some((b) => hasPlace(b, from))) ?? paras;
   const blocks = between(story, from, story.some((b) => hasPlace(b, to)) ? to : null);
   const lists = new Map([...entries].flatMap(([id, list]) => model.blocks.filter((x): x is CustomBlock => x.id === list && x.kind === "custom").map((x) => [id, x] as const)));
   const c = copied(doc, blocks, story, from, lists);
   const [only] = blocks;
   if (from.blockId === to.blockId && only?.kind === "paragraph") {
-    return flavors(`<p style="${paraCss(only.style)}"${targetsAttribute(only, c)}>${innerHtml(only, c)}</p>`, lineOf(only, c), c); // a piece of a line
+    return flavors(`<p${attribute("style", paraCss(only.style))}${targetsAttribute(only, c)}>${innerHtml(only, c)}</p>`, lineOf(only, c), c); // a piece of a line
   }
   const shown = blocks.map((b) => {
     const page = pages?.get(b.id);
@@ -406,13 +434,31 @@ function cellsIn(table: TableBlock, rect: GridRect): (GridSlot | null | undefine
   );
 }
 
+const LINE: CellBorder = { color: "#bfbfbf", widthPx: 1 };
+/** What a cell that says nothing of its lines is drawn with. */
+const GRID: CellBorders = { top: LINE, right: LINE, bottom: LINE, left: LINE };
+
 function tableToHtml(table: TableBlock, rect: GridRect, c: Copied): string {
+  const { r0, c0, c1 } = normalizeRect(buildTableGrid(table), rect);
+  const widths = c.widths.get(table.id);
+  const wide = (from: number, to: number): string[] => (widths ? [`width:${pt(widths.slice(from, to).reduce((a, b) => a + b, 0))}`] : []);
   const cell = (s: GridSlot | undefined): string => {
     if (!s) return "<td></td>";
     const span = (name: string, n: number): string => attribute(name, n > 1 ? `${n}` : undefined);
-    return `<td${span("colspan", s.colSpan)}${span("rowspan", s.rowSpan)}>${blocksToHtml(s.cell.blocks, c)}</td>`;
+    const { margin = DEFAULT_CELL_MARGIN, borders = GRID } = s.cell;
+    const padding = (["top", "right", "bottom", "left"] as const).map((side) => pt(margin[side])).join(" ");
+    const css = ["vertical-align:top", ...cellCss({ ...s.cell, borders }, pt), `padding:${padding}`, ...wide(s.originCol, s.originCol + s.colSpan)];
+    return `<td${span("colspan", s.colSpan)}${span("rowspan", s.rowSpan)}${attribute("style", css.join(";"))}>${blocksToHtml(s.cell.blocks, c)}</td>`;
   };
-  return `<table>${cellsIn(table, rect).map((row) => `<tr>${row.flatMap((s) => (s === null ? [] : [cell(s)])).join("")}</tr>`).join("")}</table>`;
+  const rows = cellsIn(table, rect).map((row, i) => {
+    const height = table.rows[r0 + i]!.props?.height;
+    const css = height && `height:${pt(height.value)}${height.rule === "exact" ? ";mso-height-rule:exactly" : ""}`;
+    return `<tr${attribute("style", css)}>${row.flatMap((s) => (s === null ? [] : [cell(s)])).join("")}</tr>`;
+  });
+  const cols = widths?.slice(c0, c1 + 1).map((_, i) => `<col style="${wide(c0 + i, c0 + i + 1).join("")}">`) ?? [];
+  const css = ["border-collapse:collapse", ...wide(c0, c1 + 1), ...(table.indentPx ? [`margin-left:${pt(table.indentPx)}`] : [])];
+  const html = `<table${table.bidiVisual ? ' dir="rtl"' : ""} style="${css.join(";")}">${cols.join("")}${rows.join("")}</table>`;
+  return table.align && table.align !== "left" ? `<div align="${table.align}">${html}</div>` : html;
 }
 
 /** A line for each row, also of a cell with several paragraphs, and a tab for each column. */
@@ -421,7 +467,7 @@ const tableToText = (table: TableBlock, rect: GridRect, c: Copied): string =>
 
 /** The clipboard flavors of a rectangle of a table. `doc` is the document that it is in, as
  *  it reads. */
-export function tableRectToClipboard(table: TableBlock, rect: GridRect, doc: Document): { html: string; text: string } {
+export function tableRectToClipboard(table: TableBlock, rect: GridRect, doc: Document): Flavors {
   const cells = cellsIn(table, rect).flatMap((row) => row.flatMap((s) => (s ? s.cell.blocks : [])));
   const c = copied(doc, cells);
   return flavors(tableToHtml(table, rect, c), tableToText(table, rect, c), c);
