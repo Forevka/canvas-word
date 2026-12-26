@@ -4,20 +4,22 @@ import { CITATION_STYLES, citationItems, deriveCitations, makeTag, matchesSource
 import { editCitationCmd, insertCitationCmd, previewCitation, suggestCitationCmd } from "../../editor/citations";
 import { createDialogShell } from "../dialogShell";
 import { cleanSources, type CitationEnv } from "./host";
-import { button, check, CSS, el, field, link, shortName, sourceRow } from "./parts";
+import { button, check, CSS, el, field, keepCheck, link, shortName, sourceRow } from "./parts";
 import { showSourceForm } from "./sourceForm";
 
-/** `fieldId`: the citation to edit; a new one without it. */
-export function showCitationBox(env: CitationEnv, fieldId?: string): void {
+/** `fieldId`: the citation to edit; a new one without it. `adding`: to put another source into it. */
+export function showCitationBox(env: CitationEnv, fieldId?: string, adding = false): void {
   const doc = (): ReturnType<CitationEnv["state"]>["doc"] => env.state().doc;
   const items: CitationItem[] = fieldId ? (citationItems(doc(), fieldId) ?? []).map((it) => ({ ...it })) : [];
   /** Chosen, but not in the document yet. */
   const coming = new Map<string, Source>();
+  /** Those of them that were looked up or typed in, and may be new to the library. */
+  const fresh = new Set<string>();
   const sourceOf = (tag: string): Source | undefined => coming.get(tag) ?? sourcesOf(doc()).get(tag);
 
   const shell = createDialogShell({ surfaces: env.surfaces, prefix: "cw-cite", cssId: "cw-cite-styles", css: CSS, title: "", onClose: env.focus });
   const { body, foot, titleEl, signal } = shell;
-  const title = fieldId ? "Edit citation" : "Insert citation";
+  const title = adding ? "Add to this citation" : fieldId ? "Edit citation" : "Insert citation";
 
   const chosen = el("div");
   chosen.style.cssText = "display:flex;flex-direction:column;gap:8px;";
@@ -36,6 +38,7 @@ export function showCitationBox(env: CitationEnv, fieldId?: string): void {
   const preview = el("div", "cw-cite-says", el("span", "cw-cite-note", "In the text"), says);
   preview.setAttribute("aria-live", "polite");
   const searchField = field("Source", search);
+  const keep = keepCheck();
 
   const ok = button(fieldId ? "Save" : "Insert", () => apply(), "cw-cite-btn primary");
   const apply = (): void => {
@@ -44,6 +47,9 @@ export function showCitationBox(env: CitationEnv, fieldId?: string): void {
     const sources = [...coming.values()].filter((s) => used.some((it) => it.tag === s.tag));
     if (fieldId) env.dispatch((env.suggesting() ? suggestCitationCmd : editCitationCmd)(fieldId, used, sources));
     else env.insert(insertCitationCmd(used, sources));
+    if (!keep.row.hidden && keep.input.checked) {
+      for (const s of sources) if (fresh.has(s.tag)) env.host.library!.add(s).catch((e: unknown) => console.warn("[wordcanvas] the library didn't take a source:", e));
+    }
     shell.close();
   };
   const trimmed = (it: CitationItem): CitationItem => {
@@ -62,6 +68,7 @@ export function showCitationBox(env: CitationEnv, fieldId?: string): void {
     preview.hidden = items.length === 0;
     says.textContent = text ?? "Click in the text where the citation should go.";
     ok.disabled = !text;
+    keep.row.hidden = !env.host.library || !items.some((it) => fresh.has(it.tag));
   };
 
   /** Which chosen sources show their options. */
@@ -111,10 +118,13 @@ export function showCitationBox(env: CitationEnv, fieldId?: string): void {
     refresh();
   };
 
-  const take = (s: Source): void => {
+  const take = (s: Source, isFresh = false): void => {
     const known = [...sourcesOf(doc()).values(), ...coming.values()].find((k) => sameSource(k, s));
     const tag = known?.tag ?? makeTag(s, { has: (t) => !!sourceOf(t) }, s.tag);
-    if (!known) coming.set(tag, { ...s, tag });
+    if (!known) {
+      coming.set(tag, { ...s, tag });
+      if (isFresh) fresh.add(tag);
+    }
     if (!items.some((it) => it.tag === tag)) {
       const it: CitationItem = { tag };
       items.push(it);
@@ -161,14 +171,14 @@ export function showCitationBox(env: CitationEnv, fieldId?: string): void {
         picks.push({ row, run });
         list.append(row);
       };
-      const section = (head: string, sources: Source[]): void => {
+      const section = (head: string, sources: Source[], isFresh = false): void => {
         if (sources.length === 0) return;
         list.append(el("h3", undefined, head));
-        for (const s of sources.slice(0, 30)) pick(sourceRow(s), () => take(s));
+        for (const s of sources.slice(0, 30)) pick(sourceRow(s), () => take(s, isFresh));
         if (sources.length > 30) list.append(el("div", "cw-cite-note", `${sources.length - 30} more. Type a word to narrow it down.`));
       };
       if (found) {
-        section("Found", found.sources);
+        section("Found", found.sources, true);
         if (found.note) list.append(el("div", "cw-cite-note", found.note));
       }
       section("In this document", own);
@@ -223,17 +233,16 @@ export function showCitationBox(env: CitationEnv, fieldId?: string): void {
 
   const main = (): void => {
     titleEl.textContent = title;
-    body.replaceChildren(chosen, searchField, list, preview);
+    body.replaceChildren(chosen, searchField, list, preview, keep.row);
     foot.replaceChildren(
       link("Add a new source…", () => {
         titleEl.textContent = "New source";
         const { style, language } = deriveCitations(doc());
         showSourceForm(body, foot, {
-          style, ...(language ? { language } : {}), host: env.host, saveLabel: "Use this source", toLibrary: !!env.host.library, onBack: main,
-          onSave: (s, toLibrary) => {
-            if (toLibrary) env.host.library!.add(s).catch((e: unknown) => console.warn("[wordcanvas] the library didn't take a source:", e));
+          style, ...(language ? { language } : {}), host: env.host, saveLabel: "Use this source", toLibrary: false, onBack: main,
+          onSave: (s) => {
             main();
-            take(s);
+            take(s, true);
           },
         }, signal);
       }),
@@ -255,7 +264,7 @@ export function showCitationBox(env: CitationEnv, fieldId?: string): void {
     if (fieldId && !doc().fields?.[fieldId]) shell.close();
     else refresh();
   }, signal);
-  if (items.length === 1) open.add(items[0]!);
+  if (items.length === 1 && !adding) open.add(items[0]!);
   main();
-  if (fieldId) chosen.querySelector("input")?.focus();
+  if (fieldId && !adding) chosen.querySelector("input")?.focus();
 }

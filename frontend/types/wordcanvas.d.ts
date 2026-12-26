@@ -1111,6 +1111,9 @@ export interface EditorHandle {
    *  the older version, the other the newer. The document stays as it is; suggestions in either
    *  count as accepted. Resolves when the result is shown. */
   compareWith(other: Document | ArrayBuffer | File): Promise<CompareResult>;
+  /** Open the version history beside the document (online, with the toolbar), for a menu of your
+   *  own. False if there is none, or if the user may not see it. */
+  showHistory(): boolean;
   /** Publish the current document and resolve its shareable link (online only). */
   share(): Promise<string>;
   getDocId(): string | null;
@@ -1198,6 +1201,9 @@ export declare class WordCanvas {
    *  the older version, the other the newer. The document stays as it is; suggestions in either
    *  count as accepted. Resolves when the result is shown. */
   compareWith(other: Document | ArrayBuffer | File): Promise<CompareResult>;
+  /** Open the version history beside the document (online, with the toolbar), for a menu of your
+   *  own. False if there is none, or if the user may not see it. */
+  showHistory(): Promise<boolean>;
   /** Replace the open document with a programmatically-built one (e.g. a
    *  DocumentBuilder result). The input is cloned. Like openDocx, this starts a
    *  NEW document: undo history and any live collab session are dropped (the

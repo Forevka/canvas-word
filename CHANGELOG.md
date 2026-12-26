@@ -11,7 +11,8 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
 
 ### Added
 - **Sources, citations and bibliographies.** Under **References**, "Citation" (Ctrl+Alt+C) finds a source by a word or
-  two and cites it, with pages, words around it, several sources at once, or without the author. "Bibliography" lists
+  two and cites it, with pages, words around it, several sources at once, or without the author. Right beside a
+  citation it adds to that one: "(Smith, 2020; Jones, 2021)". "Bibliography" lists
   what is cited. Both follow by themselves when text, sources or the style change, also with several people writing.
   Copied into another document, citations bring their sources along. Seven styles: APA 7, MLA 9, Chicago
   (author-date), Harvard, IEEE, Vancouver and ДСТУ 8302:2015. "Sources" adds, edits, merges and deletes them, and
@@ -109,6 +110,8 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
   (JavaScript and .NET): `caption()`, `listOfCaptions()`, `numberHeadings()`, `equation(…, { numbered: true })`, and
   `crossReference()` with `"number"` and `"position"`.
 
+- **Version history** is under File too, and hosts can open it with `showHistory()`.
+
 ### Changed
 - The toolbar has a **References** tab (table of contents and notes, which were under Insert) and a **Review** tab.
 - The ribbon item `insert.pages.section-break-next-page` is now `insert.pages.section-break`, a menu.
@@ -149,6 +152,11 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
   table is updated.
 - In a Word file, a section with no header of its own before the first header no longer gets an empty line for one.
 - A first page (or even pages) for which a Word file asks for a different header, and has none, is shown without one.
+- The ribbon cuts nothing off in a window that is too narrow for it: the groups at the right become buttons that open them.
+- The ribbon's drop-down menus work with the arrow keys and Escape, and a screen reader hears that they are menus.
+- "Save" isn't offered while the server saves by itself, only when that fails, to download a copy. Hosts with an `onSave`
+  keep it.
+- The Review panel no longer tells people who can only comment or read to do what they can't.
 - **Find** looks in headers, footers and text boxes too, and goes there. The bar fits on a phone, its buttons work with Enter, and
   Replace isn't offered in viewing mode. Going to a comment or suggestion works from within a header.
 - Suggestions can't be accepted or rejected while viewing, or by someone who may only comment, in the Review pane or by

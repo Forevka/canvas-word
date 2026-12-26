@@ -420,6 +420,12 @@ export class WordCanvas {
     return (await this.ready).compareWith(other);
   }
 
+  /** Open the version history beside the document (online, with the toolbar), for a menu of your own.
+   *  Resolves to false if there is none, or if the user may not see it. */
+  async showHistory(): Promise<boolean> {
+    return (await this.ready).showHistory();
+  }
+
   /** Replace the open document with a programmatically-built one (e.g. a
    *  DocumentBuilder result). The input is cloned. Like openDocx, this starts
    *  a NEW document: undo history and any live collab session are dropped

@@ -2317,7 +2317,12 @@ export function createEditor(
   const withCitations: typeof withCitationDialogs = (use) => {
     if (mode !== "view" && takesCitations(true)) withCitationDialogs(use);
   };
-  const openCitation = (fieldId?: string): void => withCitations((ui) => ui.showCitationBox(citationEnv, fieldId));
+  /** With the caret right beside a citation, another source goes into that one: "(A, 2020; B, 2021)". */
+  const openCitation = (fieldId?: string): void => {
+    const beside = !fieldId && selection && isCollapsed(selection) ? citedAtCaret() : null;
+    if (beside?.kind === "citation") withCitations((ui) => ui.showCitationBox(citationEnv, beside.fieldId, true));
+    else withCitations((ui) => ui.showCitationBox(citationEnv, fieldId));
+  };
   const openSources = (tag?: string): void => withCitations((ui) => ui.showSources(citationEnv, tag));
   const insertBibliography = (): void => {
     if (takesCitations(true)) citationEnv.insert(insertBibliographyCmd());
