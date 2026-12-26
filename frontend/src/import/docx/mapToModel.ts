@@ -42,15 +42,17 @@ import type {
   TabStop,
   UnderlineStyle,
 } from "@cw/shared";
-import type { NamedStyle, Stylesheet } from "@cw/shared";
+import type { Carried, NamedStyle, Stylesheet } from "@cw/shared";
 import type { ListDefinition, ListLevel, ListNumberFormat } from "@cw/shared";
 import type { TableCond, TableCondProps, TableStyle } from "@cw/shared";
 import { AUTO_PARA_SPACING_PX, HIGHLIGHT_HEX, isHiddenParagraph, normalizeRuns, objectSpacing, textOfRuns } from "@cw/shared";
 import { cellBordersFromIR, mergeBorders, paraBordersFromIR, resolveCellBorders, runBorderFromIR, tableBordersFromIR, type BorderSources, type CellPosition } from "./borders";
+import { carriedAnchor } from "./anchor";
+import { HOLDS, indentXml, listPlace, LOOSE, NOT_DEFAULT, SYMBOL_BULLETS } from "./carry";
 import type { MediaStore } from "./media";
 import type { NumberingData } from "./numbering";
 import { carriedGrid, columnsOfCells } from "./tableWidth";
-import type { ResolvedTableStyle, StyleResolver, StylesData, TableBase } from "./styles";
+import type { ResolvedTableStyle, StyleResolver, StylesData, TableLayer, TableLayers } from "./styles";
 import type {
   IRBlock,
   IRBorders,
@@ -201,21 +203,25 @@ function firstDefinedShd(...layers: (string | null | undefined)[]): string | nul
 
 export function createMapper(
   warnings: WarningSink,
-  resolver: StyleResolver,
+  styles: StyleResolver,
+  tableLayers: TableLayers,
   sdts: Record<string, IRSdtProps> = {},
   numbering: NumberingData = new Map(),
   tableStyle: (styleId: string) => ResolvedTableStyle = () => ({}),
   /** The last section, and the paragraphs that end the others. */
   lastSection: IRSection | null = null,
   endsOfSections: readonly IRParaProps[] = [],
-  /** What a table has from its style. */
-  tableBase: (styleId: string | undefined) => TableBase = () => ({ margin: { top: 0, right: 0, bottom: 0, left: 0 } }),
+  tableIndent: (styleId: string | undefined) => number | undefined = () => undefined,
   /** Before Word 2013 a table's indent is where its text begins, and not its edge. */
   indentOfText = false,
 ): Mapper {
   // Import-distinct id prefix: commands.ts mints `n…`, sampleDoc `b…`.
   let nextId = 0;
   const id = (): string => `i${nextId++}`;
+
+  // In a cell the style of its table counts too.
+  let inCell: TableLayer | undefined;
+  const resolver: StyleResolver = { ...styles, run: (p, direct) => styles.run(p, direct, inCell), para: (direct) => styles.para(direct, inCell) };
 
   // Bookmark markers resolved to model positions, keyed by w:id; paired into
   // ranges in bookmarks(). Start carries the name; end may live in a later block.
@@ -285,10 +291,11 @@ export function createMapper(
   /** Apply list membership to a resolved paragraph style. The engine ADDS the
    *  list level's indent to the paragraph's own (engine.ts ~L446), so subtract
    *  the level indent here to avoid double-counting; the marker hang is handled
-   *  by the level's hangingPx, so zero the paragraph's first-line indent.
+   *  by the level's hangingPx, so zero the paragraph's first-line indent. An indent
+   *  that can't be said so is kept as it was read (see `listPlace`).
    *  Returns the level indent (px) so soft-break continuation lines — which
    *  drop list membership — can restore it and stay aligned under the item. */
-  const applyListMembership = (style: ParaStyle, ref: IRParaProps["list"]): number => {
+  const applyListMembership = (style: ParaStyle, { list: ref, indentLeftTwips: left, indentFirstLineTwips: first }: IRParaProps): number => {
     // Tri-state (issue #152): null = explicit numId=0 removal (opt out of an
     // inherited style list) — record the marker so export re-emits it; undefined =
     // simply not in a list (inherit).
@@ -305,7 +312,12 @@ export function createMapper(
     style.list = { listId: ref.numId, level: ref.level };
     const lvl = def.levels[Math.min(ref.level, def.levels.length - 1)];
     const levelIndentPx = lvl ? lvl.indentLeftPx : 0;
-    style.indentLeftPx = Math.max(0, round2(style.indentLeftPx - levelIndentPx));
+    const added = left === undefined ? 0 : round2(style.indentLeftPx - levelIndentPx);
+    if (added < 0 || (first !== undefined && style.indentFirstLinePx !== -(lvl?.hangingPx ?? 0))) {
+      const px = { indentLeftPx: left === undefined ? levelIndentPx : style.indentLeftPx, indentRightPx: style.indentRightPx ?? 0, indentFirstLinePx: first === undefined ? -(lvl?.hangingPx ?? 0) : style.indentFirstLinePx };
+      style.carried = { ...style.carried, "w:ind": indentXml(px), "w:numPr": listPlace(style.list) };
+    }
+    style.indentLeftPx = Math.max(0, added);
     style.indentFirstLinePx = 0;
     return levelIndentPx;
   };
@@ -387,10 +399,12 @@ export function createMapper(
         const before = out[out.length - 1];
         if (sections[index + 1]!.breakType === "continuous" && before?.kind === "paragraph" && !before.style.sectionBreak && mapped.length === 1 && carrier === mapped[0] && holdsNothing(irBlock)) {
           carrier = before;
+          if (textOfRuns(before.runs) === "") before.style.carried = { ...before.style.carried, [HOLDS]: "folded" };
           mapped.length = 0;
         }
         if (!carrier) {
           carrier = emptyParagraph();
+          if (mapped.length > 0) carrier.style.carried = { [HOLDS]: "before" };
           mapped.push(carrier);
         }
         const patch = patchOf(sections[index]!);
@@ -400,6 +414,9 @@ export function createMapper(
       for (const m of mapped) out.push(m);
     }
     keepHeadingWithFollowingFigure(out);
+    out.forEach((b, i) => {
+      if (b.kind === "paragraph" && i > 0 && out[i - 1]!.kind !== "paragraph" && resolver.isCaption(b.style.namedStyle)) b.style.carried = { ...b.style.carried, [LOOSE]: b.style.carried?.[LOOSE] ? "before next" : "before" };
+    });
     return out;
   };
 
@@ -438,8 +455,11 @@ export function createMapper(
         between.push(b);
       }
       if (figureAt < 0) continue;
-      h.style.keepWithNext = true;
-      for (const cap of between) cap.style.keepWithNext = true;
+      for (const p of [h, ...between]) {
+        if (p.style.keepWithNext) continue;
+        p.style.keepWithNext = true;
+        p.style.carried = { ...p.style.carried, [LOOSE]: "next" };
+      }
     }
   };
 
@@ -465,7 +485,7 @@ export function createMapper(
     const effPara = resolver.para(ir.props);
     const style = mapParaStyle(effPara);
     if (ir.carried) style.carried = ir.carried;
-    const listLevelIndentPx = applyListMembership(style, effPara.list);
+    const listLevelIndentPx = applyListMembership(style, effPara);
     // Empty paragraphs take the paragraph MARK's formatting (w:pPr/w:rPr over
     // the style cascade) — that's what sizes the empty line in Word.
     const markChar = mapCharStyle(resolver.run(ir.props.styleId, ir.props.markRunProps ?? {}));
@@ -510,6 +530,14 @@ export function createMapper(
     };
     /** `ownLine`: false for what floats, and takes no line. */
     const pushBlock = (block: Block, inline: IRInline, ownLine: boolean): void => {
+      // It stands beside the text, whose lines go on: in front of them all here.
+      if (!ownLine && runs.length > 0) {
+        const textAt = blocks.length;
+        if (pendingPageBreak || pendingColumnBreak) blocks.push(paraOf([]));
+        for (const c of cuts) if (c.block === textAt) c.block = blocks.length + 1;
+        blocks.push({ ...block, ...inResult(inline) });
+        return;
+      }
       const last = runs.at(-1);
       if (last?.text.endsWith("\v")) runs[runs.length - 1] = { ...last, text: last.text.slice(0, -1) };
       flushPara();
@@ -611,7 +639,11 @@ export function createMapper(
     // paragraph with no surviving content still occupies vertical space — but an image-only
     // paragraph shouldn't add a stray empty line.
     if (runs.length > 0) flushPara();
-    else if (trailingBreak || blocks.length === 0) blocks.push(paraOf([]));
+    else if (trailingBreak || !lineOpen) blocks.push(paraOf([]));
+    noteHolders(blocks, style.pageBreakBefore === true);
+
+    const kept = objectPPr(style);
+    if (kept) for (const b of blocks) if (b.kind === "image" || b.kind === "shape") b.carried = { ...b.carried, ...kept };
 
     // Spacing belongs to the ORIGINAL paragraph: first split keeps the space
     // before, last keeps the space after, seams between splits hug.
@@ -692,6 +724,7 @@ export function createMapper(
     // Anchored with square/tight wrap → an honest float; the model flows
     // following text around it.
     if (inline.anchored && inline.anchorWrap === "square") image.wrap = "square";
+    if (inline.anchorXml) image.carried = carriedAnchor(inline.anchorXml, image.align);
     // wrapNone anchor → absolutely-positioned behind/in-front image: no flow
     // height, no reflow. Mutually exclusive with `wrap` (parser sets at most one).
     if (inline.anchorFloat) {
@@ -829,6 +862,7 @@ export function createMapper(
     const shape = buildShapeCore(inline, align, media, resolveLink);
     // Anchored square/tight wrap → an honest float (text flows beside it).
     if (inline.anchored && inline.anchorWrap === "square") shape.wrap = "square";
+    if (inline.anchorXml) shape.carried = carriedAnchor(inline.anchorXml, align);
     // wrapNone anchor → absolutely-positioned behind/in-front shape: no flow height,
     // no reflow. Mutually exclusive with `wrap` (parser sets at most one).
     if (inline.anchorFloat) {
@@ -890,7 +924,7 @@ export function createMapper(
       const sdt = sdts[sdtPath[sdtPath.length - 1]!];
       if (sdt?.type === "checkbox" && text.length > 0) {
         text = sdt.checked ? "☒" : "☐";
-        style.fontFamily = DEFAULT_CHAR.fontFamily;
+        if (/^\s*"?(?:Wingdings|Webdings|Symbol)/i.test(style.fontFamily)) style.fontFamily = DEFAULT_CHAR.fontFamily;
       }
     }
     if (fieldId) style.fieldId = fieldId; // inline built-in field result run
@@ -912,6 +946,7 @@ export function createMapper(
     startRow: number;
     startCol: number;
     colSpan: number;
+    gap?: boolean;
   }
 
   /** Collapse the OOXML border/shading cascade onto one placed cell. Borders are
@@ -945,9 +980,15 @@ export function createMapper(
     }
   }
 
-  function mapTable(ir: IRTable, media: MediaStore, resolveLink: LinkResolver, inCell = false): TableBlock {
-    const base = tableBase(ir.styleId);
-    const buildCell = (irCell: IRTableCell): TableCell => {
+  function mapTable(ir: IRTable, media: MediaStore, resolveLink: LinkResolver): TableBlock {
+    // Column count: the widest row by grid columns. Merge-continuation cells are
+    // still present in their rows (each covered row carries a w:vMerge cell), so
+    // every row sums to the full width before we drop them.
+    const width = ir.rows.reduce((most, r) => Math.max(most, r.cells.reduce((s, c) => s + Math.max(1, c.gridSpan), (r.gapBefore ?? 0) + (r.gapAfter ?? 0))), 1);
+
+    const buildCell = (irCell: IRTableCell, row: number, col: number): TableCell => {
+      const around = inCell;
+      const layer = (inCell = tableLayers(ir.styleId, ir.look, row, col, ir.rows.length, width));
       const blocks: Block[] = [];
       for (const b of irCell.blocks) {
         const mapped: Block[] =
@@ -957,17 +998,18 @@ export function createMapper(
               ? [mapEquation(b)]
               : b.kind === "bibliography"
               ? [bibliography(b.all)]
-              : [mapTable(b, media, resolveLink, true)]; // nested table — model renders one level
+              : [mapTable(b, media, resolveLink)]; // nested table — model renders one level
         // Block-level control inside a cell: stamp every produced model block.
         if (b.sdtPath) for (const mb of mapped) mb.sdtPath = b.sdtPath;
         for (const m of mapped) blocks.push(m);
       }
+      inCell = around;
       const cell: TableCell = { id: id(), blocks: blocks.length > 0 ? blocks : [emptyParagraph()] };
       if (irCell.gridSpan > 1) cell.colSpan = irCell.gridSpan;
       // Cell-margin cascade: this cell's w:tcMar over the table's w:tblCellMar
-      // over the table style's, resolved per side (a cell may set only top/bottom).
+      // over that of its style and Word's defaults, resolved per side (a cell may set only top/bottom).
       const side = (s: "top" | "right" | "bottom" | "left"): number =>
-        irCell.marginTwips?.[s] ?? ir.cellMarginTwips?.[s] ?? base.margin[s];
+        irCell.marginTwips?.[s] ?? ir.rows[row]?.cellMarginTwips?.[s] ?? ir.cellMarginTwips?.[s] ?? layer.marginTwips[s];
       cell.margin = marginTwipsToPx({ top: side("top"), right: side("right"), bottom: side("bottom"), left: side("left") });
       if (irCell.preferredWidth) {
         cell.preferredWidth =
@@ -983,11 +1025,6 @@ export function createMapper(
       return cell;
     };
 
-    // Column count: the widest row by grid columns. Merge-continuation cells are
-    // still present in their rows (each covered row carries a w:vMerge cell), so
-    // every row sums to the full width before we drop them.
-    const width = ir.rows.reduce((most, r) => Math.max(most, r.cells.reduce((s, c) => s + Math.max(1, c.gridSpan), 0)), 1);
-
     // owner[col] = the cell currently spanning down into column `col` (HTML
     // rowspan). A w:vMerge="continue" cell is dropped and bumps its owner's
     // rowSpan; the row simply omits a cell for those columns.
@@ -995,6 +1032,15 @@ export function createMapper(
     const placedRows: PlacedCell[][] = ir.rows.map((irRow, ri) => {
       const placed: PlacedCell[] = [];
       let col = 0;
+      // The columns that a row leaves out are a cell without borders here (see `isGap`).
+      const gap = (columns: number | undefined): void => {
+        if (!columns) return;
+        const cell: TableCell = { id: id(), blocks: [emptyParagraph()], borders: {}, ...(columns > 1 ? { colSpan: columns } : {}) };
+        placed.push({ cell, ir: null, startRow: ri, startCol: col, colSpan: columns, gap: true });
+        for (let k = 0; k < columns; k++) owner[col + k] = cell;
+        col += columns;
+      };
+      gap(irRow.gapBefore);
       for (const irCell of irRow.cells) {
         if (col >= width) break; // overflow beyond the declared grid — drop
         const span = Math.max(1, Math.min(irCell.gridSpan, width - col));
@@ -1005,11 +1051,12 @@ export function createMapper(
           col += span; // owner[col..] persists so deeper continuations find it
           continue;
         }
-        const cell = buildCell(irCell);
+        const cell = buildCell(irCell, ri, col);
         placed.push({ cell, ir: irCell, startRow: ri, startCol: col, colSpan: span });
         for (let k = 0; k < span && col + k < width; k++) owner[col + k] = cell;
         col += span;
       }
+      if (irRow.gapAfter && col + irRow.gapAfter <= width) gap(irRow.gapAfter);
       // Genuinely short row (not rowspan holes): pad the trailing columns.
       // More than a table in Word has are one cell: thousands of rows would make millions.
       const span = width - col > 100 ? width - col : 1;
@@ -1032,7 +1079,7 @@ export function createMapper(
       !!ir.borders ||
       !!ir.bordersSpecified ||
       ir.rows.some((r) => r.borders || r.cells.some((c) => c.borders || c.bordersSpecified));
-    for (const row of placedRows) for (const p of row) styleCell(p, ir, styled, hasBorderInfo, width, ir.rows.length);
+    for (const row of placedRows) for (const p of row) if (!p.gap) styleCell(p, ir, styled, hasBorderInfo, width, ir.rows.length);
 
     const rows: TableRow[] = placedRows.map((row, ri) => {
       const out: TableRow = { cells: row.map((p) => p.cell) };
@@ -1058,7 +1105,8 @@ export function createMapper(
     // Always emit colFractions of the true width: dropped continuation cells mean
     // a row's cell count no longer equals the column count, so the layout engine
     // can't infer the column count from cells.length anymore.
-    const { left, right } = { ...base.margin, ...ir.cellMarginTwips };
+    const ofStyle = tableLayers(ir.styleId, {}, 0, 0, 1, 1).marginTwips;
+    const { left, right } = { ...ofStyle, ...ir.cellMarginTwips };
     const columns = columnsOfCells(ir, width, left + right);
     if (columns) table.carried = { ...table.carried, ...carriedGrid(columns) };
     table.colFractions = columnFractions(columns ?? ir.colWidthsTwips, width);
@@ -1069,8 +1117,8 @@ export function createMapper(
     if (ir.align && ir.align !== "left") table.align = ir.align;
     // Minor & advanced table props (issue #61): indent + RTL column order drive
     // layout; overlap/caption/description round-trip as metadata.
-    const indent = ir.indentTwips ?? base.indentTwips;
-    if (indent !== undefined && indentOfText && !inCell && !table.align) table.indentPx = round2(twipsToPx(indent) - (rows[0]?.cells[0]?.margin?.left ?? 0));
+    const indent = ir.indentTwips ?? tableIndent(ir.styleId);
+    if (indent !== undefined && indentOfText && !inCell && !table.align) table.indentPx = round2(twipsToPx(indent) - (rows[0]?.cells[0]?.margin?.left ?? twipsToPx(left)));
     else if (indent) table.indentPx = round2(twipsToPx(indent));
     if (ir.bidiVisual) table.bidiVisual = true;
     if (ir.overlap) table.overlap = ir.overlap;
@@ -1087,13 +1135,7 @@ export function createMapper(
     else if (ir.bordersSpecified) table.defaultBorders = {};
     if (ir.shd) table.defaultShading = ir.shd;
     if (ir.cellMarginTwips) {
-      const m = ir.cellMarginTwips;
-      table.defaultCellMargin = marginTwipsToPx({
-        top: m.top ?? base.margin.top,
-        right: m.right ?? base.margin.right,
-        bottom: m.bottom ?? base.margin.bottom,
-        left: m.left ?? base.margin.left,
-      });
+      table.defaultCellMargin = marginTwipsToPx({ ...ofStyle, ...ir.cellMarginTwips });
     }
     return table;
   }
@@ -1160,25 +1202,36 @@ const NUM_FORMAT_MAP: Record<string, ListNumberFormat> = {
   bullet: "bullet",
 };
 
+/** What a picture's paragraph says besides, for its `carried`. */
+function objectPPr({ keepWithNext, keepLinesTogether, ...indent }: ParaStyle): Carried | undefined {
+  const { indentLeftPx, indentRightPx, indentFirstLinePx } = indent;
+  const out: Carried = {
+    ...(keepWithNext ? { "w:keepNext": "<w:keepNext/>" } : {}),
+    ...(keepLinesTogether ? { "w:keepLines": "<w:keepLines/>" } : {}),
+    ...(indentLeftPx || indentRightPx || indentFirstLinePx ? { "w:ind": indentXml({ indentLeftPx, indentRightPx: indentRightPx ?? 0, indentFirstLinePx }) } : {}),
+  };
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/** Notes where the page breaks of a paragraph were in it. `broken`: it begins on a new page itself. */
+function noteHolders(blocks: readonly Block[], broken: boolean): void {
+  blocks.forEach((b, i) => {
+    if (b.kind !== "paragraph" || !b.style.pageBreakBefore || (broken && i === 0)) return;
+    if (i === 0 && textOfRuns(b.runs) !== "") b.style.carried = { ...b.style.carried, [HOLDS]: "own" };
+    if (textOfRuns(b.runs) !== "") return;
+    const after = blocks[i + 1];
+    if (after?.kind === "paragraph") return;
+    b.style.carried = { ...b.style.carried, [HOLDS]: after ? "after" : i > 0 ? "before" : "own" };
+  });
+}
+
 /** Symbol/Wingdings private-use code points Word uses for bullets → Unicode. */
 function bulletGlyph(glyph: string): string {
   if (glyph.length !== 1) return glyph; // already a real char, or multi-char marker
-  switch (glyph.charCodeAt(0)) {
-    case 0xf0b7: // Symbol  (filled round bullet)
-    case 0x00b7: // middle dot
-      return '•'; // •
-    case 0xf0a7: // Wingdings  (filled square)
-    case 0x00a7:
-      return '▪'; // ▪
-    case 0xf06f: // Wingdings  (open square)
-      return '▫'; // ▫
-    case 0xf0d8: // Wingdings  (arrowhead)
-      return '‣'; // ‣
-    case 0xf0fc: // Wingdings  (check)
-      return '✔'; // ✔
-    default:
-      return glyph;
-  }
+  const code = glyph.charCodeAt(0);
+  if (code === 0x00b7) return "•"; // middle dot
+  if (code === 0x00a7) return "▪";
+  return SYMBOL_BULLETS.find(([n]) => n === code)?.[1] ?? glyph;
 }
 
 function buildListDefinition(ir: IRListDefinition): ListDefinition {
@@ -1199,8 +1252,7 @@ function buildListLevel(ir: IRListDefinition["levels"][number] | undefined, i: n
   const level: ListLevel = {
     format,
     text: format === "bullet" ? "" : ir.lvlText,
-    indentLeftPx: ir.indentLeftTwips !== undefined ? round2(twipsToPx(ir.indentLeftTwips)) : 24 + i * 24,
-    hangingPx: ir.hangingTwips !== undefined ? round2(twipsToPx(ir.hangingTwips)) : 18,
+    ...ir.indent,
     start: ir.start,
   };
   if (format === "bullet") {
@@ -1464,8 +1516,8 @@ function applyParaProps(out: Partial<ParaStyle>, props: IRParaProps): void {
   if (props.indentRightTwips !== undefined) out.indentRightPx = round2(twipsToPx(props.indentRightTwips));
   if (props.indentFirstLineTwips !== undefined)
     out.indentFirstLinePx = round2(twipsToPx(props.indentFirstLineTwips));
-  if (props.keepWithNext) out.keepWithNext = true;
-  if (props.keepLinesTogether) out.keepLinesTogether = true;
+  if (props.keepWithNext !== undefined) out.keepWithNext = props.keepWithNext;
+  if (props.keepLinesTogether !== undefined) out.keepLinesTogether = props.keepLinesTogether;
   // Keep explicit false (w:contextualSpacing w:val="0") so a paragraph/style can
   // clear an inherited `true` through the cascade.
   if (props.contextualSpacing !== undefined) out.contextualSpacing = props.contextualSpacing;
@@ -1588,7 +1640,9 @@ export function buildTableStyles(data: StylesData): Record<string, TableStyle> |
     if (def.basedOnId && include.has(def.basedOnId)) style.basedOn = def.basedOnId;
     if (def.rowBandSize !== undefined) style.rowBandSize = def.rowBandSize;
     if (def.colBandSize !== undefined) style.colBandSize = def.colBandSize;
-    const carried = { ...def.carried, ...def.tableCarried };
+    // One that isn't the default has no say about padding, whatever its name (see `createTableLayers`).
+    const plain = def.name?.toLowerCase() === "normal table" && data.defaultTableStyleId !== id;
+    const carried = { ...def.carried, ...def.tableCarried, ...(plain ? { [NOT_DEFAULT]: "" } : {}) };
     if (Object.keys(carried).length > 0) style.carried = carried;
     out[id] = style;
   }

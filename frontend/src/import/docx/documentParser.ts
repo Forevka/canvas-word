@@ -5,7 +5,7 @@
 // properties during mapping. Everything the parser understands goes into the
 // IR; mapToModel decides what the model can hold.
 
-import { carry, CARRY, carrySection, xmlOf } from "./carry";
+import { carry, CARRY, carryContinued, carryExceptions, carryParagraph, carrySection, xmlOf } from "./carry";
 import type { CharStyle, FieldDef, FieldSpec, ShapePath, ShapePathSegment } from "@cw/shared";
 import { evaluateIf, isCustomFieldInstruction, isHostField, mergeFieldLabel, pageToken, parseFieldInstruction, parseFieldSpec, splitMergeFields, textOfRuns } from "@cw/shared";
 import { ImportError, WarningSink } from "./types";
@@ -26,12 +26,13 @@ import type {
   IRTableRow,
   IRWatermark,
 } from "./types";
-import { decodeBorders, decodeShdFill } from "./borders";
+import { decodeBorders, decodeCellMargin, decodeShdFill } from "./borders";
 import { bandRefs, decodeLineNumbering, decodeParaProps, decodeRunProps, pageNumberFormat } from "./props";
-import { decodeCellMargin, decodeTableIndent } from "./styles";
+import { decodeTableIndent } from "./styles";
+import { DRAWING_NS, keepAnchor, parseAnchorProps } from "./anchor";
 import { attr, children, el, els, findDeep, numAttr, onOff, parseXml, rootEl, textOf, val, type XmlNode } from "./xml";
 import { CITED_ONLY } from "./sources";
-import { carriedGrid } from "./tableWidth";
+import { carriedGrid, tableSize } from "./tableWidth";
 import { halfPointsToPx } from "./units";
 import { ommlToMathml } from "../../mathml/fromOmml";
 import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
@@ -416,7 +417,7 @@ function parseParagraph(p: XmlNode, ctx: ParseCtx): IRParagraph {
   ctx.currentBookmarks = null;
   ctx.currentMarkers = null;
   const para: IRParagraph = { kind: "paragraph", props, inlines };
-  const carried = carry(pPr, CARRY.pPr);
+  const carried = carryParagraph(pPr);
   if (carried) para.carried = carried;
   if (bookmarks.length > 0) para.bookmarks = bookmarks;
   if (markers.length > 0) para.bookmarkMarkers = markers;
@@ -771,6 +772,7 @@ function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState)
           if (ctx.trackFields && ctx.fieldTrack.depth === 1) ctx.fieldTrack.topInstr += textOf(node);
           break;
         case "w:fldChar":
+          flush(); // a run can hold a whole field
           handleFldChar(node, props, out, ctx, field);
           break;
         case "mc:AlternateContent": {
@@ -986,45 +988,7 @@ function symbolGlyph(charHex: string): string {
   return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "�";
 }
 
-/** wp:anchor wrap + float extraction shared by the image and shape drawing paths.
- *  Square/tight/through wrap → the model's "square" float; wrapNone (behind/in-front
- *  of text) → an absolutely-positioned anchor; only topAndBottom/none-without-wrapNone
- *  fall back to block flow (`unsupported`). */
-interface ParsedAnchor {
-  wrap: "square" | "block";
-  align?: "left" | "right" | "center";
-  float?: NonNullable<Extract<IRInline, { kind: "image" }>["anchorFloat"]>;
-  /** True for an anchor whose wrap mode the model can't express (caller may warn). */
-  unsupported: boolean;
-}
-function parseAnchorProps(anchor: XmlNode): ParsedAnchor {
-  const square = el(anchor, "wp:wrapSquare") ?? el(anchor, "wp:wrapTight") ?? el(anchor, "wp:wrapThrough");
-  const wrapNone = el(anchor, "wp:wrapNone");
-  const posH = el(anchor, "wp:positionH");
-  const posV = el(anchor, "wp:positionV");
-  const alignText = posH && el(posH, "wp:align");
-  const alignVal = alignText && textOf(alignText);
-  const result: ParsedAnchor = { wrap: square ? "square" : "block", unsupported: !wrapNone && !square };
-  if (alignVal === "left" || alignVal === "right" || alignVal === "center") result.align = alignVal;
-  if (wrapNone) {
-    const dec = findDeep(anchor, "adec:decorative");
-    const z = numAttr(anchor, "relativeHeight");
-    result.float = {
-      behind: attr(anchor, "behindDoc") === "1",
-      offsetXEmu: posOffsetEmu(posH),
-      offsetYEmu: posOffsetEmu(posV),
-      relFromH: relFromH(posH),
-      relFromV: relFromV(posV),
-      decorative: !!dec && attr(dec, "val") !== "0",
-      ...(z !== undefined ? { z } : {}),
-    };
-  }
-  return result;
-}
-
 const OBJECTS: Record<string, string> = { chart: "Chart", chartex: "Chart", diagram: "SmartArt" };
-/** Prefixes that the exporter declares for the whole document. */
-const DRAWING_NS: ReadonlySet<string> = new Set(["w", "r", "wp", "a", "pic", "w14", "wp14", "mc"]);
 
 /** A drawing that isn't understood but can be put back as it was. */
 function parseObject(drawing: XmlNode, container: XmlNode, namespaces: Namespaces): IRDrawing | undefined {
@@ -1115,6 +1079,8 @@ function parseDrawing(drawing: XmlNode, ctx: ParseCtx): IRDrawing | undefined {
     const ap = parseAnchorProps(anchor);
     image.anchorWrap = ap.wrap;
     if (ap.align) image.anchorAlign = ap.align;
+    const kept = keepAnchor(anchor);
+    if (kept) image.anchorXml = kept;
     if (ap.float) image.anchorFloat = ap.float;
     else if (ap.unsupported) {
       ctx.warnings.add(
@@ -1405,6 +1371,8 @@ function applyShapeAnchor(shape: Extract<IRInline, { kind: "shape" }>, anchor: X
   const ap = parseAnchorProps(anchor);
   shape.anchorWrap = ap.wrap;
   if (ap.align) shape.anchorAlign = ap.align;
+  const kept = keepAnchor(anchor);
+  if (kept) shape.anchorXml = kept;
   if (ap.float) shape.anchorFloat = ap.float;
   else if (ap.unsupported) {
     ctx.warnings.add(
@@ -1425,35 +1393,6 @@ function applyDrawingIds(shape: Extract<IRInline, { kind: "shape" }>, container:
   if (editId) shape.editId = editId;
   const alt = altOf(container);
   if (alt) shape.alt = alt;
-}
-
-/** wp:positionH|V → wp:posOffset (EMU, signed). Absent/non-numeric → 0.
- *  Word wraps wp14 *percentage* positioning in `mc:AlternateContent`, which pushes
- *  the absolute `wp:posOffset` down into `mc:Fallback` — no longer a direct child.
- *  We don't model the percentage (the mc:Choice), so recover the fallback absolute
- *  by descending; within a `wp:positionH|V` the only nested posOffset IS the
- *  fallback, so the deep search is unambiguous. Without this the offset read as 0
- *  and a percent-positioned float snapped to the top-left of its reference. */
-function posOffsetEmu(pos: XmlNode | undefined): number {
-  if (!pos) return 0;
-  const off = el(pos, "wp:posOffset") ?? findDeep(pos, "wp:posOffset");
-  const n = off ? Number(textOf(off).trim()) : NaN;
-  return Number.isFinite(n) ? n : 0;
-}
-
-const REL_FROM_H = new Set(["page", "margin", "column", "leftMargin", "rightMargin", "character"]);
-const REL_FROM_V = new Set(["page", "margin", "paragraph", "line", "topMargin", "bottomMargin"]);
-
-/** wp:positionH/@relativeFrom — OOXML default is "column". Unknown → "column". */
-function relFromH(pos: XmlNode | undefined): NonNullable<Extract<IRInline, { kind: "image" }>["anchorFloat"]>["relFromH"] {
-  const v = pos && attr(pos, "relativeFrom");
-  return v && REL_FROM_H.has(v) ? (v as never) : "column";
-}
-
-/** wp:positionV/@relativeFrom — OOXML default is "paragraph". Unknown → "paragraph". */
-function relFromV(pos: XmlNode | undefined): NonNullable<Extract<IRInline, { kind: "image" }>["anchorFloat"]>["relFromV"] {
-  const v = pos && attr(pos, "relativeFrom");
-  return v && REL_FROM_V.has(v) ? (v as never) : "paragraph";
 }
 
 /** Legacy VML (w:pict), still produced for some content and the only shape markup
@@ -1707,8 +1646,8 @@ function parseVmlShape(pict: XmlNode, ctx: ParseCtx): Extract<IRInline, { kind: 
 // Tables
 
 /** w:trPr → row properties. w:trHeight carries a height (twips) + an hRule
- *  ("auto"/"atLeast"/"exact"); an "auto" rule (or absent) is a pure hint we drop,
- *  keeping only enforceable atLeast/exact heights. w:cantSplit and w:tblHeader are
+ *  ("auto"/"atLeast"/"exact"). Word reads one without a rule as "atLeast", and writes it so;
+ *  "auto" is a pure hint we drop. w:cantSplit and w:tblHeader are
  *  on/off toggles. Returns undefined when no enforceable property is present. */
 function parseRowProps(trPr: XmlNode | undefined): IRTableRow["props"] | undefined {
   if (!trPr) return undefined;
@@ -1716,8 +1655,7 @@ function parseRowProps(trPr: XmlNode | undefined): IRTableRow["props"] | undefin
   const trH = el(trPr, "w:trHeight");
   if (trH) {
     const h = numAttr(trH, "w:val");
-    const rule = attr(trH, "w:hRule");
-    // Only "atLeast"/"exact" pin the height; "auto" (the default) leaves it to content.
+    const rule = attr(trH, "w:hRule") ?? "atLeast";
     if (h !== undefined && h > 0 && (rule === "atLeast" || rule === "exact")) {
       props.heightTwips = h;
       props.heightRule = rule;
@@ -1739,10 +1677,16 @@ function parseTable(tbl: XmlNode, ctx: ParseCtx): IRTable {
     }
     const row: IRTableRow = { cells };
     const props = parseRowProps(el(tr, "w:trPr"));
-    if (props) row.props = props;
     const exceptions = el(tr, "w:tblPrEx");
-    const borders = exceptions && decodeBorders(el(exceptions, "w:tblBorders"));
+    const more = { ...carryContinued(tr), ...carryExceptions(tr, el(tbl, "w:tblPr")) };
+    if (props || Object.keys(more).length > 0) row.props = { ...props, ...(Object.keys(more).length > 0 ? { carried: { ...props?.carried, ...more } } : {}) };
+    const borders = decodeBorders(exceptions && el(exceptions, "w:tblBorders"));
     if (borders) row.borders = borders;
+    const padding = decodeCellMargin(exceptions && el(exceptions, "w:tblCellMar"));
+    if (padding) row.cellMarginTwips = padding;
+    const gap = (tag: string): number => Math.max(0, Math.min(numAttr(el(el(tr, "w:trPr") ?? tr, tag), "w:val") ?? 0, MAX_SPAN));
+    if (gap("w:gridBefore")) row.gapBefore = gap("w:gridBefore");
+    if (gap("w:gridAfter")) row.gapAfter = gap("w:gridAfter");
     rows.push(row);
   }
   const table: IRTable = { kind: "table", rows };
@@ -1755,7 +1699,7 @@ function parseTable(tbl: XmlNode, ctx: ParseCtx): IRTable {
       .filter((w): w is number => w !== undefined && w > 0);
     if (widths.length > 0) {
       table.colWidthsTwips = widths;
-      table.carried = { ...table.carried, ...carriedGrid(widths) };
+      table.carried = { ...table.carried, ...carriedGrid(widths), "w:tblLayout": "<w:tblLayout/>", ...carry(el(tbl, "w:tblPr"), CARRY.tableSize) };
     }
   }
   const tblPr = el(tbl, "w:tblPr");
@@ -1764,14 +1708,16 @@ function parseTable(tbl: XmlNode, ctx: ParseCtx): IRTable {
     if (styleId) table.styleId = styleId;
     const look = el(tblPr, "w:tblLook");
     if (look) {
-      const on = (a: string): boolean => { const v = attr(look, a); return v === "1" || v === "true"; };
+      // Word 2007 has one number for all of them.
+      const bits = parseInt(attr(look, "w:val") ?? "0", 16);
+      const on = (a: string, bit: number): boolean => { const v = attr(look, a); return v === undefined ? (bits & bit) !== 0 : v === "1" || v === "true"; };
       table.look = {
-        firstRow: on("w:firstRow"),
-        lastRow: on("w:lastRow"),
-        firstCol: on("w:firstColumn"),
-        lastCol: on("w:lastColumn"),
-        bandRows: !on("w:noHBand"),
-        bandCols: !on("w:noVBand"),
+        firstRow: on("w:firstRow", 0x20),
+        lastRow: on("w:lastRow", 0x40),
+        firstCol: on("w:firstColumn", 0x80),
+        lastCol: on("w:lastColumn", 0x100),
+        bandRows: !on("w:noHBand", 0x200),
+        bandCols: !on("w:noVBand", 0x400),
       };
     }
     if (el(tblPr, "w:tblBorders")) table.bordersSpecified = true;
@@ -1783,25 +1729,7 @@ function parseTable(tbl: XmlNode, ctx: ParseCtx): IRTable {
     if (shd !== undefined) table.shd = shd;
     const cellMar = decodeCellMargin(el(tblPr, "w:tblCellMar"));
     if (cellMar) table.cellMarginTwips = cellMar;
-    // Column-sizing strategy (w:tblLayout + w:tblW). Without a layout Word fits the
-    // columns to their content too; only a table of a width of its own keeps them here.
-    const layoutEl = el(tblPr, "w:tblLayout");
-    const layoutType = layoutEl ? attr(layoutEl, "w:type") : undefined;
-    const tblW = el(tblPr, "w:tblW");
-    const tblWType = tblW && attr(tblW, "w:type");
-    const tblWVal = tblW ? numAttr(tblW, "w:w") : undefined;
-    const isPct = tblWType === "pct" && (tblWVal ?? 0) > 0;
-    const isDxa = tblWType === "dxa" && (tblWVal ?? 0) > 0;
-    if (layoutType === "autofit" || (layoutType !== "fixed" && !isDxa)) table.widthMode = isPct ? "autofitWindow" : "autofitContents";
-    // A fixed-layout table can still carry an explicit preferred TOTAL width
-    // (w:tblW). Absolute (dxa) widths were previously dropped; capture them — plus a
-    // percentage when the layout is explicitly fixed — so they round-trip.
-    if (!table.widthMode) {
-      if (tblWType === "dxa" && tblWVal !== undefined && tblWVal > 0) table.preferredWidthTwips = tblWVal;
-      else if (isPct && layoutType === "fixed") table.preferredWidthPct = (tblWVal ?? 0) / 50;
-      // Without one, a table with fixed columns is as wide as these.
-      else if (layoutType === "fixed" && table.colWidthsTwips) table.asWideAsColumns = true;
-    } else if (isPct && tblWVal !== 5000) table.preferredWidthPct = (tblWVal ?? 0) / 50;
+    Object.assign(table, tableSize(el(tblPr, "w:tblLayout"), el(tblPr, "w:tblW")));
     // Table-level alignment (w:jc on tblPr — distinct from a paragraph's w:jc).
     const tblJc = el(tblPr, "w:jc");
     const tblJcVal = tblJc ? attr(tblJc, "w:val") : undefined;

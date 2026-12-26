@@ -3,7 +3,8 @@
 // was read, and every other table is written as wide as it is laid out.
 import { buildTableGrid, effectiveFractions, resolveSections, type Block, type Carried, type Document, type SectionProps, type TableBlock, type TableCell } from "@cw/shared";
 import type { IRTable } from "./types";
-import { numAttr, parseXml, rootEl, els, type XmlNode } from "./xml";
+import { round2, twipsToPx } from "./units";
+import { attr, numAttr, parseXml, rootEl, els, type XmlNode } from "./xml";
 
 const GRID = "w:tblGrid";
 /** Padding of a cell that has none of its own, as in the layout. */
@@ -16,15 +17,44 @@ export const carriedGrid = (widths: readonly number[]): Carried => ({
   [GRID]: `<w:tblGrid>${widths.map((w) => `<w:gridCol w:w="${Math.round(w)}"/>`).join("")}</w:tblGrid>`,
 });
 
-function gridOfFile(t: TableBlock): { widths: number[]; room: number } | undefined {
-  const xml = t.carried?.[GRID];
+/** Column-sizing strategy (w:tblLayout + w:tblW). Without a layout Word fits the columns to their
+ *  content too; only a table of a width of its own keeps them here. */
+export function tableSize(layout: XmlNode | undefined, tblW: XmlNode | undefined): Pick<IRTable, "widthMode" | "preferredWidthTwips" | "preferredWidthPct" | "asWideAsColumns"> {
+  const layoutType = layout && attr(layout, "w:type");
+  const type = tblW && attr(tblW, "w:type");
+  const width = numAttr(tblW, "w:w") ?? 0;
+  const isPct = type === "pct" && width > 0;
+  const isDxa = type === "dxa" && width > 0;
+  if (layoutType === "autofit" || (layoutType !== "fixed" && !isDxa)) return { widthMode: isPct ? "autofitWindow" : "autofitContents", ...(isPct && width !== 5000 ? { preferredWidthPct: width / 50 } : {}) };
+  // A fixed-layout table can still carry an explicit preferred TOTAL width: absolute (dxa), or a
+  // percentage when the layout is explicitly fixed. Without one it is as wide as its columns.
+  if (isDxa) return { preferredWidthTwips: width };
+  return isPct ? { preferredWidthPct: width / 50 } : { asWideAsColumns: true };
+}
+
+/** Whether what the file said about the width of the whole table is still so. The model doesn't
+ *  tell a table that is exactly so wide from one that only would like to be. */
+export function sizeAsRead(t: TableBlock): boolean {
+  const layout = kept(t, "w:tblLayout");
+  if (!layout) return false;
+  const { widthMode = "fixed", preferredWidthTwips: twips, preferredWidthPct: pct, asWideAsColumns } = tableSize(layout, kept(t, "w:tblW"));
+  const now = t.preferredWidth;
+  const same = twips ? now?.type === "px" && now.value === round2(twipsToPx(twips)) : pct ? now?.type === "pct" && now.value === pct : !now || (asWideAsColumns === true && now.type === "px" && Math.abs(now.value * TWIPS - sum(gridOfFile(t)?.widths ?? [])) < 1);
+  return same && (t.widthMode ?? "fixed") === widthMode;
+}
+
+function kept(t: TableBlock, tag: string): XmlNode | undefined {
+  const xml = t.carried?.[tag];
   if (typeof xml !== "string") return undefined;
-  let grid: XmlNode | undefined;
   try {
-    grid = rootEl(parseXml(xml, GRID), GRID);
+    return rootEl(parseXml(xml, tag), tag);
   } catch {
     return undefined;
   }
+}
+
+function gridOfFile(t: TableBlock): { widths: number[]; room: number } | undefined {
+  const grid = kept(t, GRID);
   const widths = grid ? els(grid, "w:gridCol").map((c) => numAttr(c, "w:w") ?? 0) : [];
   const room = grid && numAttr(grid, "w:w");
   return room !== undefined && widths.length > 0 && widths.every((w) => w > 0 && w < 32_000) ? { widths, room } : undefined;
@@ -48,7 +78,7 @@ export function columnsOfCells(ir: IRTable, count: number, margins: number): num
   let percent = false;
   const each = (visit: (col: number, span: number, width: number) => void): void => {
     for (const row of ir.rows) {
-      let col = 0;
+      let col = row.gapBefore ?? 0;
       for (const { gridSpan, preferredWidth: w } of row.cells) {
         const span = Math.max(1, gridSpan);
         if (w && col + span <= count) visit(col, span, w.type === "pct" ? w.frac * whole : w.twips);
@@ -102,6 +132,8 @@ export function columnWidths(t: TableBlock, room: number): ColumnWidths {
   const mode = t.widthMode ?? "fixed";
   const file = gridOfFile(t);
   const preferred = mode === "fixed" ? t.preferredWidth : undefined;
+  const agrees = file?.widths.length === fractions.length && file.widths.every((w, i) => Math.abs(w / sum(file.widths) - fractions[i]!) < 0.0006);
+  if (agrees && sizeAsRead(t) && (preferred?.type === "px" || Math.abs(room - file.room) <= 20)) return { widths: file.widths, asRead: true };
   let total = room;
   if (preferred) total = preferred.type === "px" ? preferred.value * TWIPS : (preferred.value / 100) * room;
   else if (file && mode !== "autofitWindow") {
@@ -111,10 +143,7 @@ export function columnWidths(t: TableBlock, room: number): ColumnWidths {
     const filled = Math.abs(was - file.room) <= Math.max(file.room * 0.03, 2 * DEFAULT_CELL_MARGIN.left * TWIPS + 20);
     total = filled && Math.abs(room - file.room) > 20 ? (was * room) / file.room : was;
   }
-  if (file && file.widths.length === fractions.length) {
-    const was = sum(file.widths);
-    if (Math.abs(total - was) <= was * 0.02 && file.widths.every((w, i) => Math.abs(w / was - fractions[i]!) < 0.0006)) return { widths: file.widths, asRead: true };
-  }
+  if (agrees && Math.abs(total - sum(file.widths)) <= sum(file.widths) * 0.02) return { widths: file.widths, asRead: true };
   return { widths: fractions.map((f) => Math.max(1, Math.round(f * total))), asRead: false };
 }
 

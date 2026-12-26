@@ -122,7 +122,8 @@ function withOwnFields(pasted: Pasted, { doc, shared }: EditorState, citations =
       const data = here?.instruction === instruction ? here.data : undefined;
       if (!data && /\{\s*ADDIN EN\.CITE\.DATA/i.test(instruction)) continue;
       ids.set(old, id);
-      ops.push({ type: "setField", id, def: { id, instruction, name: "ADDIN", kind: "builtin", ...(data ? { data } : {}) } });
+      const several = pasted.blocks.filter((b) => b.kind === "text" && b.runs.some((r) => r.style.fieldId === old)).length > 1;
+      ops.push({ type: "setField", id, def: { id, instruction, name: "ADDIN", kind: several ? "custom" : "builtin", ...(data ? { data } : {}) } });
       continue;
     }
     if (!spec || (spec.type === "CITATION" && !citations)) continue;

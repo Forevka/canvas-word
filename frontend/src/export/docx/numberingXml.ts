@@ -4,17 +4,25 @@
 
 import type { ListDefinition, ListLevel, Stylesheet } from "@cw/shared";
 import { pxToTwips } from "../units";
+import { levelIndent, SYMBOL_BULLETS } from "../../import/docx/carry";
+import { parseXml, rootEl } from "../../import/docx/xml";
 import { carriedXml } from "./carry";
 import { LVL_ORDER, orderChildren } from "./schemaOrder";
 import { partialRPrXml } from "./styleProps";
 import { el, WML_NS, XML_DECL } from "./xmlWrite";
 
+/** In a symbol font Word looks a character up by its number there: "•" is another one in Symbol. */
+function symbolOf(bullet: string, font: string | undefined): string {
+  const name = /^\s*(Symbol|Wingdings)\s*(?:,|$)/i.exec(font ?? "")?.[1]?.toLowerCase();
+  const code = name && SYMBOL_BULLETS.find(([, glyph, f]) => glyph === bullet && f === name)?.[0];
+  return code ? String.fromCharCode(code) : bullet;
+}
+
 function levelXml(lvl: ListLevel, i: number, styleId: string | undefined, sheet: Stylesheet | undefined): string {
   const c: string[] = [
     el("w:start", { "w:val": lvl.start }),
     el("w:numFmt", { "w:val": lvl.format === "bullet" ? "bullet" : lvl.format }),
-    el("w:lvlText", { "w:val": lvl.format === "bullet" ? (lvl.bulletChar ?? "") : lvl.text }),
-    el("w:pPr", undefined, el("w:ind", { "w:left": pxToTwips(lvl.indentLeftPx), "w:hanging": pxToTwips(lvl.hangingPx) })),
+    el("w:lvlText", { "w:val": lvl.format === "bullet" ? symbolOf(lvl.bulletChar ?? "", lvl.markerStyle?.fontFamily) : lvl.text }),
   ];
   if (lvl.markerStyle) {
     const rpr = partialRPrXml(lvl.markerStyle);
@@ -22,7 +30,13 @@ function levelXml(lvl: ListLevel, i: number, styleId: string | undefined, sheet:
   }
   // The style and the level name each other. One that the file had for a style that has
   // since got other numbers would number it twice.
-  const kept = carriedXml(lvl.carried, "lvl");
+  const all = carriedXml(lvl.carried, "lvl");
+  // Its tabs and the like hold as long as it hasn't been moved.
+  const pPr = all.find((x) => x.startsWith("<w:pPr"));
+  const kept = all.filter((x) => x !== pPr);
+  const was = pPr !== undefined ? levelIndent(rootEl(parseXml(pPr, "numbering.xml"), "w:pPr"), i) : undefined;
+  if (was?.indentLeftPx === lvl.indentLeftPx && was.hangingPx === lvl.hangingPx) c.push(pPr!);
+  else c.push(el("w:pPr", undefined, el("w:ind", { "w:left": pxToTwips(lvl.indentLeftPx), "w:hanging": pxToTwips(lvl.hangingPx) })));
   const pStyle = kept.find((x) => x.startsWith("<w:pStyle"));
   const elsewhere = pStyle !== undefined && sheet?.styles.some((s) => s.para.list && pStyle.includes(`w:val="${s.id}"`));
   c.push(...kept.filter((x) => x !== pStyle || (!elsewhere && styleId === undefined)));

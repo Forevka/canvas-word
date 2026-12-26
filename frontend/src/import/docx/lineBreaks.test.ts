@@ -40,10 +40,10 @@ describe("line breaks", () => {
     ["on both sides of one", r("above|") + picture + r("|below"), ["above", "image", "below"]],
     ["two of them below one", picture + r("||below"), ["image", "\vbelow"]],
     ["after one at the end", picture + r("|"), ["image", ""]],
-    ["before one that floats", r("one|") + floating + r("two|three"), ["one", "image", "two\vthree"]],
-    ["after one that floats", r("one") + floating + r("|two"), ["one", "image", "two"]],
+    ["before one that floats", r("one|") + floating + r("two|three"), ["image", "one\vtwo\vthree"]],
+    ["after one that floats", r("one") + floating + r("|two"), ["image", "one\vtwo"]],
     ["after one that floats, first of all", floating + r("|two"), ["image", "\vtwo"]],
-    ["before one that floats, at the end", r("one|") + floating, ["one", "image", ""]],
+    ["before one that floats, at the end", r("one|") + floating, ["image", "one\v"]],
   ])("%s", (_name, content, blocks) => {
     expect(says(runImport(docx(p(content))).doc)).toEqual(blocks);
   });

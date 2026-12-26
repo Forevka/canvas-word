@@ -173,7 +173,7 @@ w:tbl
 │  ├─ w:tblStyleRow/ColBandSize .......... ❌ at instance level (✅ on table *styles*)
 │  ├─ w:tblpPr (floating position) ....... 📦
 │  └─ w:tblHeader (on tblPr) ............. ❌
-├─ w:tr → w:tblPrEx ....................... ⚠️ w:tblBorders, kept as the borders of the row's cells
+├─ w:tr → w:tblPrEx (unlike its table) ... ✅ lines and padding, in its cells; the rest 📦
 ├─ w:tr → w:trPr
 │  ├─ w:trHeight (@val + @hRule) ......... ✅ (auto dropped)
 │  ├─ w:cantSplit ....................... ✅

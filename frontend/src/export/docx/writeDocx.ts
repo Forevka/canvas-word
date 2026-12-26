@@ -21,6 +21,7 @@ import { settingsXml } from "./settingsXml";
 import { partsWithSources } from "./sourcesXml";
 import { stylesXml } from "./stylesXml";
 import { OWN_PARTS, PartWriter } from "./carry";
+import { pagesInWord } from "./wordPages";
 import { bodyRoom, eachTable, hasOwnWidth, textWidth } from "../../import/docx/tableWidth";
 
 export function writeDocx(
@@ -31,7 +32,8 @@ export function writeDocx(
   columnOfTable?: ReadonlyMap<string, number>,
 ): ExportResult {
   // What captions, cross-references and lists read now becomes the result of their fields.
-  const doc = withPageNumbers(resolveReferences(partMarks(model)).doc, (id) => tocPages?.get(id));
+  const pageOf = pagesInWord(model, tocPages);
+  const doc = withPageNumbers(resolveReferences(partMarks(model)).doc, pageOf);
   const warnings = new WarningSink();
   const parts: Record<string, string | Uint8Array> = {};
   const overrides: [string, string][] = [["/word/document.xml", CT.document]];
@@ -122,6 +124,9 @@ export function writeDocx(
   const said = doc.compatSettings?.find((c) => c.name === "compatibilityMode")?.val;
   const mode = { value: Number(said ?? 12), said: said !== undefined };
   const room = bodyRoom(doc);
+  const emptyToc = doc.tocInstruction !== undefined && !doc.blocks.some((b) => b.kind === "paragraph" && b.style.tocEntry && b.style.tocEntry.tocId === undefined)
+    ? doc.blocks.find((b) => b.kind === "paragraph" && b.id === doc.tocAnchorBlockId)
+    : undefined;
   const bodyCtx: PartCtx = {
     rels: bodyRels,
     media: bodyMedia,
@@ -132,7 +137,8 @@ export function writeDocx(
     listIdMap,
     seenParaIds,
     seenDrawingIds,
-    ...(tocPages ? { tocPages } : {}),
+    pageOf,
+    ...(emptyToc ? { emptyToc } : {}),
     ...(doc.tocInstruction ? { tocInstruction: doc.tocInstruction } : {}),
     ...(doc.tocs ? { tocs: doc.tocs } : {}),
     captionStyles: new Set(doc.stylesheet?.styles.filter((s) => isCaptionStyle(doc, s.id)).map((s) => s.id)),

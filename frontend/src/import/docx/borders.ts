@@ -10,7 +10,7 @@
 // cascade picks the most-specific source that DEFINES the edge, even to suppress.
 
 import { paraBorderSpacePx, type CellBorder, type CellBorders, type ParaBorders, type TableBorders } from "@cw/shared";
-import type { IRBorders, IRParaBorders, IRRawBorder } from "./types";
+import type { IRBorders, IRCellMargin, IRParaBorders, IRRawBorder } from "./types";
 import { round2 } from "./units";
 import { attr, el, numAttr, type XmlNode } from "./xml";
 
@@ -171,4 +171,16 @@ function mapBorderStyle(val: string): NonNullable<CellBorder["style"]> {
   if (/dash/i.test(val)) return "dashed";
   if (/dot/i.test(val)) return "dotted";
   return "single"; // single, thick, wave, 3D variants → a plain line
+}
+
+/** w:tcMar / w:tblCellMar → per-side twips. Each side is a <w:top w:w=".."/> etc.
+ *  Returns undefined when no side is present so the cascade can fall through. */
+export function decodeCellMargin(node: XmlNode | undefined): IRCellMargin | undefined {
+  if (!node) return undefined;
+  const m: IRCellMargin = {};
+  for (const [side, ...names] of [["top", "w:top"], ["right", "w:right", "w:end"], ["bottom", "w:bottom"], ["left", "w:left", "w:start"]] as const) {
+    const width = names.map((name) => numAttr(el(node, name), "w:w")).find((w) => w !== undefined);
+    if (width !== undefined) m[side] = width;
+  }
+  return Object.keys(m).length > 0 ? m : undefined;
 }

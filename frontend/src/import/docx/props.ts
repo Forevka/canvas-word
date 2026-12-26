@@ -163,6 +163,10 @@ const JC_MAP: Record<string, IRParaProps["align"]> = {
   end: "right",
   both: "justify",
   distribute: "justify",
+  thaiDistribute: "justify",
+  lowKashida: "justify",
+  mediumKashida: "justify",
+  highKashida: "justify",
 };
 
 export function decodeParaProps(pPr: XmlNode, warnings: WarningSink): IRParaProps {

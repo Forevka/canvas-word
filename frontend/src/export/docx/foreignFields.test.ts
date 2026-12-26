@@ -5,13 +5,17 @@ import "../../layout/test-canvas-setup";
 
 import { strFromU8, unzipSync } from "fflate";
 import { describe, expect, it } from "vitest";
-import { applyOps, deserializeDocument, paragraphsOf, serializeDocument, textOfRuns, type Document, type FieldDef, type Op, type Paragraph } from "@cw/shared";
+import { applyOps, deserializeDocument, paragraphsOf, serializeDocument, textOfRuns, type DocPosition, type Document, type FieldDef, type Op, type Paragraph } from "@cw/shared";
 import { deleteBackward, insertText, replaceFieldResultCmd, splitParagraph } from "../../editor/commands";
 import { insertPasted } from "../../editor/paste";
 import type { Command } from "../../editor/state";
 import { CONTENT_TYPES_XML, documentXml, headerPartXml, makeDocx, REL_TYPES, relsXml } from "../../import/docx/fixture";
 import { parseOoxmlFragment } from "../../import/docx/fragment";
 import { runImport } from "../../import/docx/pipeline";
+import { rangeToClipboard } from "../../input/clipboard";
+import { readPasted } from "../../input/pasteHtml";
+import { dom } from "../../input/test-dom";
+import { reorderPageGroupsOps } from "../../layout/pageGroups";
 import { writeDocx } from "./writeDocx";
 
 const xmlText = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -97,6 +101,7 @@ describe("the fields of other programs", () => {
     "in a control": p(`<w:sdt><w:sdtPr><w:alias w:val="Text"/><w:tag w:val="t"/></w:sdtPr><w:sdtContent>${run("Before ")}${field(A, run("(Ray, 2020)"))}${run(" after.")}</w:sdtContent></w:sdt>`),
     "partly in a control": p(run("Before ") + opens(A) + run("(Ray, ") + `<w:sdt><w:sdtPr><w:alias w:val="Year"/></w:sdtPr><w:sdtContent>${run("2020")}</w:sdtContent></w:sdt>` + run(")") + mark("end") + run(" after.")),
     "beside a bookmark": p(`<w:bookmarkStart w:id="1" w:name="here"/>${run("Before ")}${field(A, run("(Ray, 2020)"))}<w:bookmarkEnd w:id="1"/>${run(" after.")}`),
+    "all of it in one run, with the text around it": p(`<w:r><w:t xml:space="preserve">Before </w:t><w:fldChar w:fldCharType="begin"/><w:instrText xml:space="preserve">${xmlText(A)}</w:instrText><w:fldChar w:fldCharType="separate"/><w:t>(Ray, 2020)</w:t><w:fldChar w:fldCharType="end"/><w:t xml:space="preserve"> after.</w:t></w:r>`),
     "a list of sources": p(run("Text.")) + p(opens(LIST) + run("Ray, A. (2020). One.")) + p(run("Sun, B. (2021). Two.")) + p(run("Tao, C. (2022). Three.") + mark("end")) + p(run("After.")),
     "a list in the middle of other text": p(run("Sources: ") + opens(LIST) + run("Ray, A. (2020). One.")) + p("") + p(run("Sun, B. (2021). Two.") + mark("end") + run(" That was all.")),
     "a list that ends in the paragraph after it": p(opens("ADDIN Mendeley Bibliography CSL_BIBLIOGRAPHY ") + run("Ray, A. (2020). One.")) + p(run("Sun, B. (2021). Two.")) + p(mark("end") + run("Conclusions")),
@@ -182,10 +187,36 @@ describe("the fields of other programs", () => {
       expect(bodyOf(after(list, ["Three.", 6, insertText(" mine")]))).toEqual([`${code}One.¶Two.¶Three.`]);
       expect(bodyOf(after(list, ["Three.", 6, splitParagraph()]))).toEqual([`${code}One.¶Two.¶Three.`]);
       expect(bodyOf(after(list, ["Two.", 2, splitParagraph()]))).toEqual([`${code}One.¶Tw¶o.¶Three.`]);
-      // A paragraph of somebody's own within the list ends the field before it. An empty one doesn't.
+      // As in Word, a paragraph of somebody's own within the list is in it: ended there, the entries
+      // after it would be left behind, and be there twice once Zotero has updated the list.
       const between = (text: string): string[] => bodyOf(applyOps(list, [{ type: "insertBlock", index: 1, block: { ...paragraph(opened(p(run(text || "x"))), text || "x"), id: "own", ...(text ? {} : { runs: [] }) } }]));
-      expect(between("Mine")).toEqual([`${code}One.`]);
+      expect(between("Mine")).toEqual([`${code}One.¶Mine¶Two.¶Three.`]);
       expect(between("")).toEqual([`${code}One.¶¶Two.¶Three.`]);
+    });
+
+    it("go with a list that is cut or copied whole, and are only text in a part of it", () => {
+      const list = opened(p(run("Text")) + p(opens(LIST) + run("One.")) + p(run("Two.")) + p(run("Three.") + mark("end")) + p(run("Later")) + p(""));
+      const pasted = (from: [string, number], to: [string, number], cut: boolean): Document => {
+        const [anchor, focus] = [from, to].map(([starts, offset]) => ({ blockId: paragraph(list, starts).id, offset })) as [DocPosition, DocPosition];
+        const { html } = rangeToClipboard(list, paragraphsOf(list), anchor, focus);
+        const left = cut ? applyOps(list, deleteBackward()({ doc: list, selection: { anchor, focus } })!.ops) : list;
+        const at = { blockId: left.blocks.at(-1)!.id, offset: 0 };
+        return applyOps(left, insertPasted(readPasted(dom(html), html)!)({ doc: left, selection: { anchor: at, focus: at } })!.ops);
+      };
+      const whole = `${LIST} = One.¶Two.¶Three.`;
+      const moved = pasted(["One.", 0], ["Three.", 6], true);
+      expect(bodyOf(moved)).toEqual([whole]);
+      expect(bodyOf(runImport(writeDocx(moved).bytes).doc)).toEqual([whole]);
+      expect(moved.blocks.map((b) => textOfRuns((b as Paragraph).runs)).filter(Boolean)).toEqual(["Text", "Later", "One.", "Two.", "Three."]);
+      expect(bodyOf(pasted(["Text", 2], ["Later", 3], false))).toEqual([whole, whole]);
+      expect(bodyOf(pasted(["One.", 0], ["Two.", 4], false))).toEqual([whole]);
+      expect(bodyOf(pasted(["One.", 1], ["Three.", 6], false))).toEqual([whole]);
+    });
+
+    it("hold nothing of what is between, when a page goes that a part of the list is on", () => {
+      const list = opened(p(run("Text")) + p(opens(LIST) + run("One.")) + p(run("Two.")) + p(run("Three.") + mark("end")) + p(run("Later")));
+      const [two, three, text] = ["Two.", "Three.", "Text"].map((starts) => paragraph(list, starts).id) as [string, string, string];
+      expect(bodyOf(applyOps(list, reorderPageGroupsOps(list, two, three, text)))).toEqual([`${LIST} = Two.¶Three.`]);
     });
 
     it("stay with a list when its first or last entry is deleted", () => {

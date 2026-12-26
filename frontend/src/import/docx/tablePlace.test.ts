@@ -54,8 +54,8 @@ describe("the margins of cells", () => {
   };
   const own = (id: string, based = "", tblPr = ""): string => `<w:style w:type="table" w:styleId="${id}"><w:name w:val="${id}"/>${based && `<w:basedOn w:val="${based}"/>`}<w:tblPr>${tblPr}</w:tblPr></w:style>`;
 
-  it("are none without a default table style", () => {
-    expect(margins("")).toEqual([0, 0]);
+  it("are half a point without any table style, and none with one that says nothing", () => {
+    expect(margins("")).toEqual([10, 10]);
     expect(margins(own("A"), '<w:tblStyle w:val="A"/>')).toEqual([0, 0]);
   });
 
@@ -145,7 +145,7 @@ describe("a table whose file names no layout", () => {
   it("isn't given fixed columns by saving, which cut off a picture in a cell of 100 %", () => {
     const bytes = file(table("", [1134], ["5000%"]));
     const again = writeDocx(runImport(bytes).doc).bytes;
-    expect(strFromU8(unzipSync(again)["word/document.xml"]!)).toContain('<w:tblLayout w:type="autofit"/>');
+    expect(strFromU8(unzipSync(again)["word/document.xml"]!)).not.toContain('<w:tblLayout w:type="fixed"/>');
     expectEdges(again, edges(bytes));
   });
 });

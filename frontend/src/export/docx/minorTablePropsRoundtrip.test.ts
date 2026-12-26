@@ -55,8 +55,8 @@ const importPropsDocx = (): Document => {
 describe("minor & advanced table properties — issue #61", () => {
   it("parses tblPr table-level props (tblInd/bidiVisual/tblOverlap/caption/description)", () => {
     const t = tableOf(importPropsDocx());
-    // 720 twips = 0.5in = 48px @96dpi.
-    expect(t.indentPx).toBeCloseTo(48, 1);
+    // 720 twips = 0.5in = 48px @96dpi. The text is there, and the edge half a point before it.
+    expect(t.indentPx).toBeCloseTo(47.33, 1);
     expect(t.bidiVisual).toBe(true);
     expect(t.overlap).toBe("never");
     expect(t.caption).toBe("Cap");

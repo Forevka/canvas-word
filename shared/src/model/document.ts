@@ -564,6 +564,8 @@ export interface ImageBlock {
    *  image never repeats an id. Absent = the drawing had none / a new image.
    *  Invisible marker — no layout effect. */
   drawingId?: { anchorId?: string; editId?: string };
+  /** How it floats in a Word file, where the model doesn't know it (see carried.ts). */
+  carried?: import("./carried").Carried;
 }
 
 /** A DrawingML preset shape (OOXML wps:wsp / a:prstGeom). This is the "like an
@@ -717,6 +719,8 @@ export interface ShapeBlock {
    *  wp:inline|wp:anchor container) — mirror ImageBlock.drawingId. Preserved
    *  verbatim from import and re-emitted (de-duped on export). */
   drawingId?: { anchorId?: string; editId?: string };
+  /** As in ImageBlock: how it floats in a Word file, where the model doesn't know it (see carried.ts). */
+  carried?: import("./carried").Carried;
   /** Field result membership — see Paragraph.fieldId. */
   fieldId?: string | undefined;
   /** Block-level content-control ancestry — see Paragraph.sdtPath. */
