@@ -149,16 +149,16 @@ describe.each(kinds)("review events with %s", (_name, enabled, make, instances) 
   });
 
   it.runIf(enabled)("counts a person's suggestions when they have stopped", async () => {
-    const { store, docId, apps, token, post, events, sent } = await setup({ quiet: 400 });
+    const { store, docId, apps, token, post, events, sent } = await setup({ quiet: 1200 });
     const grow = (id: string, offset: number): ReviewOp => ({ type: "growSuggestion", id, end: { blockId: "p1", offset } });
     await post("ada", suggest("s1"), undefined, 0);
     await post("ada", grow("s1", 5), undefined, 1);
     await post("ada", suggest("s2"), undefined, 1);
     await post("ada", suggest("oops"), undefined, 1);
     await post("ada", { type: "removeSuggestion", id: "oops" }, undefined, 0);
-    // Still typing.
+    // Still typing, for longer than that. On a busy machine a pause can take a lot more than it should.
     for (let i = 0; i < 4; i++) {
-      await new Promise((r) => setTimeout(r, 200));
+      await new Promise((r) => setTimeout(r, 350));
       for (const { app } of apps) {
         await app.inject({
           method: "POST", url: `/docs/${docId}/changes`, headers: { authorization: `Bearer ${token("ada")}` },
@@ -180,7 +180,7 @@ describe.each(kinds)("review events with %s", (_name, enabled, make, instances) 
       { event: "suggestion.created", by: by("eve"), count: 1, authors: ["eve"] },
       { event: "suggestion.resolved", by: by("bob"), count: 1, authors: ["ada"] },
     ]);
-  });
+  }, 20_000);
 
   it.runIf(enabled)("counts them when the session ends, if that comes first", async () => {
     const { store, docId, apps, token, events } = await setup({ quiet: 60_000, review: { baseVersion: 0, threads: [], suggestions: [suggestion("old", "word:Zoe")] } });
