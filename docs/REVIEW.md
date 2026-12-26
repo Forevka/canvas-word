@@ -246,6 +246,9 @@ Per-op rewrite rules:
   it with a block-level change-bar (no text range to highlight). The author's own new text in a
   removed block goes for good, as when deleting it.
 
+**Moved pages.** Moving a page is one suggestion in the pane, "Page layout" as well. Rejecting it
+moves the blocks back with the text they have by then.
+
 **Page layout.** Enter at the end of a section divides the paragraph and moves the break to
 the second half, so only all of it together makes sense: `settledWith` accepts and rejects
 the structural records of such a group as one, and the Review pane shows them as one, "Page

@@ -131,15 +131,18 @@ export type Op =
   | { type: "setParaStyle"; blockId: string; patch: Partial<ParaStyle>; unset?: (keyof ParaStyle)[]; breakChanges?: string[] }
   /** `tailAfter` places the new paragraph after that sibling instead of right after the
    *  first half: undoing a merge puts back a paragraph that was further down. */
-  | { type: "splitParagraph"; at: DocPosition; newBlockId: string; newStyle?: ParaStyle; newSdtPath?: string[]; tailAfter?: string }
+  | { type: "splitParagraph"; at: DocPosition; newBlockId: string; newStyle?: ParaStyle; newSdtPath?: string[]; tailAfter?: string; index?: number }
   /** Without `second`, merges whatever paragraph comes next. Commands leave it out;
    *  completeOp() fills it in before the op is shared. */
   | { type: "mergeParagraphs"; firstBlockId: string; second?: MergedParagraph }
   /** `after` and `before` name the blocks it goes between, null for the start and the end, for
    *  when others change what is further up (placeBlocks). Applying the op goes by `index` alone,
-   *  as every version does. completeOp() fills them in. */
-  | { type: "insertBlock"; index: number; block: Block; where?: Container; after?: string | null; before?: string | null }
-  | { type: "removeBlock"; blockId: string }
+   *  as every version does. completeOp() fills them in.
+   *  `moved`: this and a removeBlock together move a block. What others do in it meanwhile, and
+   *  the comments and bookmarks on it, go with it. There `index` is where it was, and in a split
+   *  where the divided block is, for those who move or insert blocks at the same time. */
+  | { type: "insertBlock"; index: number; block: Block; where?: Container; after?: string | null; before?: string | null; moved?: true }
+  | { type: "removeBlock"; blockId: string; moved?: true; index?: number }
   | { type: "setImageProps"; blockId: string; patch: ImagePropsPatch }
   | { type: "setShapeProps"; blockId: string; patch: ShapePropsPatch }
   | { type: "setEquation"; blockId: string; equation: MathEquation }
@@ -992,7 +995,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       blocks.splice(op.index, 0, op.block);
       return {
         doc: withContainerBlocks(doc, where, blocks),
-        inverse: { type: "removeBlock", blockId: op.block.id },
+        inverse: { type: "removeBlock", blockId: op.block.id, ...(op.moved ? { moved: true, index: op.index } : {}) },
         mapPosition: identity,
         dirtyBlockIds: [op.block.id],
       };
@@ -1007,9 +1010,9 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       const neighbor = blocks[Math.min(found.index, blocks.length - 1)];
       return {
         doc: withContainerBlocks(doc, found.where, blocks),
-        inverse: { type: "insertBlock", index: found.index, block, where: found.where, ...neighbours(blocks, found.index) },
+        inverse: { type: "insertBlock", index: found.index, block, where: found.where, ...neighbours(blocks, found.index), ...(op.moved ? { moved: true } : {}) },
         mapPosition: (p) =>
-          p.blockId === op.blockId && neighbor
+          p.blockId === op.blockId && neighbor && !op.moved
             ? { blockId: neighbor.id, offset: 0 }
             : p,
         dirtyBlockIds: [op.blockId],

@@ -70,8 +70,10 @@ const paragraphIds = (blocks: readonly Block[]): string[] =>
 /** What undoes a change of the structure in this document. The stored inverse says it for the
  *  document as it was right after the change; since then something else may stand at that
  *  place. So what came is looked up by what it is, and if it is gone there is nothing to do.
- *  `was` is the document before the last step, if that belonged together with this. */
-export function structuralRejectOps(doc: Document, s: Suggestion, was = doc): Op[] {
+ *  `was` is the document before the last step, if that belonged together with this.
+ *  `onTheWay` keeps the moved blocks as they are now, from taking them out to putting them
+ *  back where they were. */
+export function structuralRejectOps(doc: Document, s: Suggestion, was = doc, onTheWay?: Map<string, Block>): Op[] {
   if (!s.structural) return [];
   const { op, inverse, seam } = s.structural;
   let ops: Op[] = pageLayoutRejectOps(doc, s) ?? [inverse];
@@ -96,6 +98,13 @@ export function structuralRejectOps(doc: Document, s: Suggestion, was = doc): Op
       const [had, ends] = [before.style.sectionBreak, came.style.sectionBreak];
       if (ends ? had !== ends : had && !blockById(was, before.id)?.style.sectionBreak) ops.push(...wireOps([{ type: "setParaStyle", blockId: before.id, patch: { sectionBreak: ends } }]));
     }
+  } else if (onTheWay && op.type === "insertBlock" && op.moved) {
+    const now = doc.blocks.find((b) => b.id === op.block.id);
+    if (now) onTheWay.set(now.id, now);
+    else ops = [];
+  } else if (onTheWay && op.type === "removeBlock" && op.moved && inverse.type === "insertBlock") {
+    const block = onTheWay.get(op.blockId);
+    ops = block ? [{ ...inverse, block }] : [];
   } else if (op.type === "removeBlock" && inverse.type === "insertBlock" && s.structural.was) {
     const next = containerOf(doc, blockExists(doc, s.structural.blockId) ? s.structural.blockId : s.anchor.start.blockId);
     if (next && next.where === (inverse.where ?? "body")) ops = [{ ...inverse, index: next.index + (s.structural.was === "after" ? 1 : 0) }];
@@ -168,7 +177,7 @@ export function rejectSuggestion(doc: Document, review: ReviewLayer, id: string)
   return { ops, reviewOps };
 }
 
-type SettleOne = (doc: Document, review: ReviewLayer, id: string, was: Document) => Resolution | null;
+type SettleOne = (doc: Document, review: ReviewLayer, id: string, was: Document, onTheWay: Map<string, Block>) => Resolution | null;
 
 function acceptOne(doc: Document, review: ReviewLayer, id: string): Resolution | null {
   const s = review.suggestions.find((x) => x.id === id);
@@ -178,12 +187,12 @@ function acceptOne(doc: Document, review: ReviewLayer, id: string): Resolution |
   return s.kind === "delete" ? { ops: deleteAnchorOp(doc, s), reviewOps: [drop(id)] } : { ops: [], reviewOps: [drop(id)] };
 }
 
-function rejectOne(doc: Document, review: ReviewLayer, id: string, was: Document): Resolution | null {
+function rejectOne(doc: Document, review: ReviewLayer, id: string, was: Document, onTheWay: Map<string, Block>): Resolution | null {
   const s = review.suggestions.find((x) => x.id === id);
   if (!s) return null;
   if (s.kind === "insert") return { ops: deleteAnchorOp(doc, s), reviewOps: [drop(id)] };
   if (s.kind === "format") return { ops: formatRejectOp(doc, s), reviewOps: [drop(id)] };
-  if (s.kind === "structural") return { ops: structuralRejectOps(doc, s, was), reviewOps: [drop(id)] };
+  if (s.kind === "structural") return { ops: structuralRejectOps(doc, s, was, onTheWay), reviewOps: [drop(id)] };
   return { ops: [], reviewOps: [drop(id)] }; // delete → keep text, drop record
 }
 
@@ -228,12 +237,13 @@ function settle(doc: Document, review: ReviewLayer, which: readonly Suggestion[]
   let runDoc = doc;
   let runReview = review;
   let last: { doc: Document; groupId?: string | undefined } = { doc };
+  const onTheWay = new Map<string, Block>();
   const ops: Op[] = [];
   const reviewOps: ReviewOp[] = [];
   for (const { id, groupId } of [...structural, ...text]) {
     const was = groupId !== undefined && groupId === last.groupId ? last.doc : runDoc;
     last = { doc: runDoc, groupId };
-    const r = one(runDoc, runReview, id, was);
+    const r = one(runDoc, runReview, id, was, onTheWay);
     if (!r) continue;
     for (const op of r.ops) {
       const res = applyOp(runDoc, op);

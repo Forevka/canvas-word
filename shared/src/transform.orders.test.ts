@@ -194,6 +194,45 @@ describe("people who edit at the same time", () => {
     }
   });
 
+  it("have a page in one piece when it is moved, whatever others do on it or next to it", () => {
+    const start = body(...[0, 1, 2, 3].flatMap((n) => ["a", "b", "c"].map((x) => para(`${x}${n}`, `${x}${n} text. `))));
+    const move = (n: number, to: number): Op[] => {
+      const ids = ["a", "b", "c"].map((x) => `${x}${n}`);
+      const without = start.blocks.filter((b) => !ids.includes(b.id));
+      const index = to > 3 ? without.length : without.findIndex((b) => b.id === `a${to}`);
+      return [
+        ...[2, 1, 0].map((k): Op => ({ type: "removeBlock", blockId: ids[k]!, moved: true, index: n * 3 + k })),
+        ...ids.map((id, k): Op => ({ type: "insertBlock", index: index + k, block: start.blocks.find((b) => b.id === id)!, moved: true })),
+      ];
+    };
+    const moves = [0, 1, 2, 3].flatMap((n) => [0, 1, 2, 3, 4].filter((to) => to !== n && to !== n + 1).map((to) => move(n, to)));
+    const edits = start.blocks.flatMap((b, i): Op[][] => [
+      [{ type: "splitParagraph", at: { blockId: b.id, offset: 3 }, newBlockId: `${b.id}-half` }],
+      [{ type: "removeBlock", blockId: b.id }],
+      ...(b.id.startsWith("c") ? [] : [[{ type: "mergeParagraphs", firstBlockId: b.id } as Op]]),
+      [{ type: "insertBlock", index: i, block: para("new", "New. ") }],
+    ]);
+    const bad: string[] = [];
+    for (const mine of moves) for (const theirs of [...moves, ...edits]) for (const first of [0, 1]) {
+      // A paragraph that is joined to another one stays where it is.
+      if (theirs[0]!.type === "mergeParagraphs" && mine[0]!.type === "removeBlock" && theirs[0]!.firstBlockId[1] === mine[0]!.blockId[1]) continue;
+      const log = new Log(start);
+      const people = [new Person("anna", start, log), new Person("ben", start, log)];
+      people[0]!.edit(...mine);
+      people[1]!.edit(...theirs);
+      for (const who of [people[first]!, people[1 - first]!]) who.send(), who.arrive();
+      for (const who of people) who.catchUp();
+      const ids = log.doc.blocks.map((b) => b.id);
+      const pages = ids.filter((id) => id !== "new").map((id) => id[1]).join("");
+      const inOrder = [0, 1, 2, 3].every((n) => ids.filter((id) => id[1] === String(n)).join() === ids.filter((id) => id[1] === String(n)).sort().join());
+      const at = ids.indexOf("new");
+      const put = theirs[0]!.type === "insertBlock" ? theirs[0]!.index : -1;
+      if (put >= 0 && first === 0 && ids[at - 1] !== start.blocks[put - 1]?.id && ids[at + 1] !== start.blocks[put]?.id) bad.push(`new, put at ${put}: ${ids.join(" ")}`);
+      if (!/^(?:(.)\1*(?!.*\1))*$/.test(pages) || !inOrder || people.some((who) => textOf(who.doc) !== textOf(log.doc))) bad.push(`${JSON.stringify([mine[0], mine[3], theirs[0], theirs[3]].map((o) => o && { ...o, block: undefined }))} ${first}: ${ids.join(" ")}`);
+    }
+    expect(bad.length, `${bad.length}, e.g.\n${bad.slice(0, 8).join("\n")}`).toBe(0);
+  });
+
   it("get a deleted block back where it was, though somebody pressed Enter further up", () => {
     const start = body(para("a", "One. Two. "), para("b", "Three. "), para("c", "Four. "), para("d", "Five. "));
     const removed = applyEdit(start, { type: "removeBlock", blockId: "c" });

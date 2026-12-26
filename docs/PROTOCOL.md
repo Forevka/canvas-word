@@ -51,6 +51,15 @@ it, so a version that doesn't know the field gets the same document. Without it,
 rows count as new, and the later of two replaces the earlier. When two people merge or divide
 cells at the same time, the later one's cells stay, with the text of both.
 
+A block is moved with a `removeBlock` and an `insertBlock` that both say `moved`. What others do
+in the block meanwhile is worked into the one that is put in again, and comments and bookmarks
+stay on it. If two people move the same block, it goes where the later one puts it; if one of them
+deletes it, it is gone. A paragraph that somebody joins with another one meanwhile is not moved.
+`index` in a `removeBlock` or `splitParagraph` is the place of that block, for finding the right
+place of others that are moved or inserted at the same time. A version that doesn't know these
+fields gets the same blocks, but its bookmarks on a moved block go to the next one until it loads
+the document again.
+
 Comments and suggestions are a separate layer with its own list of operations. Each says
 which version its positions refer to (`dependsOnSeq`). If that is an old one, the server moves
 them to a newer one before it stores the operation, or refuses it with 409 if their text is gone.
@@ -132,7 +141,7 @@ a client that sends none is taken to speak version 1.
 
 | Version | New in it |
 | --- | --- |
-| 2 | The operations `setWordGoal`, `setTocList`, `setWatermark`, `setSource` and `setCitationSettings`. A `setBookmark` is rewritten for edits that came first, as positions are; when a paragraph is split as somebody gives it a section break, that stays with the second half only. The runs of a `setRuns` can be longer or shorter than its `range`, as when a note's number goes from 9 to 10, and positions after them move along. Operations that carry rows of a table are rewritten with what others did in it. |
+| 2 | The operations `setWordGoal`, `setTocList`, `setWatermark`, `setSource` and `setCitationSettings`. A `setBookmark` is rewritten for edits that came first, as positions are; when a paragraph is split as somebody gives it a section break, that stays with the second half only. The runs of a `setRuns` can be longer or shorter than its `range`, as when a note's number goes from 9 to 10, and positions after them move along. Operations that carry rows of a table, or move a block, are rewritten with what others did in it. |
 
 - **Servers support older clients.** People keep a tab open for days, and embedders update
   the editor when it suits them. A server refuses a client only below its

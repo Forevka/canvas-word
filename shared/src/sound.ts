@@ -469,7 +469,7 @@ const ops: { [T in Op["type"]]: Rule<O<T>> } = {
   deleteRange: shape<O<"deleteRange">>({ type: word, blockId: text, start: number, end: number }, { ...place, start: open, end: open }),
   setRuns: shape<O<"setRuns">>({ type: word, blockId: text, runs, range: shape<{ start: number; end: number }>({ start: number, end: number }, { start: open, end: open }) }, { ...place, runs: missing }),
   setParaStyle: shape<O<"setParaStyle">>({ type: word, blockId: text, patch: paraPatch, unset: list(word) as Rule<NonNullable<O<"setParaStyle">["unset"]>>, breakChanges: orBroken(list(text)) }, { ...place, patch: missing }),
-  splitParagraph: shape<O<"splitParagraph">>({ type: word, at: position, newBlockId: text, newStyle: paraStyle, newSdtPath: path, tailAfter: text }, { type: missing, at: missing, newBlockId: missing }),
+  splitParagraph: shape<O<"splitParagraph">>({ type: word, at: position, newBlockId: text, newStyle: paraStyle, newSdtPath: path, tailAfter: text, index: number }, { type: missing, at: missing, newBlockId: missing }),
   mergeParagraphs: shape<O<"mergeParagraphs">>(
     {
       type: word, firstBlockId: text,
@@ -477,8 +477,8 @@ const ops: { [T in Op["type"]]: Rule<O<T>> } = {
     },
     { type: missing, firstBlockId: missing },
   ),
-  insertBlock: shape<O<"insertBlock">>({ type: word, index: number, block, where: word, after: orNull(text), before: orNull(text) }, { type: missing, index: open, block: missing }),
-  removeBlock: shape<O<"removeBlock">>({ type: word, blockId: text }, place),
+  insertBlock: shape<O<"insertBlock">>({ type: word, index: number, block, where: word, after: orNull(text), before: orNull(text), moved: yes }, { type: missing, index: open, block: missing }),
+  removeBlock: shape<O<"removeBlock">>({ type: word, blockId: text, moved: yes, index: number }, place),
   setImageProps: shape<O<"setImageProps">>(
     {
       type: word, blockId: text,

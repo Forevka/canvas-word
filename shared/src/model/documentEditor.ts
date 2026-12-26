@@ -324,8 +324,8 @@ export class DocumentEditor {
     const dest = Math.max(0, Math.min(toIndex, this._doc.blocks.length - 1));
     if (dest === from) return this;
     return this.commit([
-      { type: "removeBlock", blockId },
-      { type: "insertBlock", index: dest, block, where: "body" },
+      { type: "removeBlock", blockId, moved: true, index: from },
+      { type: "insertBlock", index: dest, block, where: "body", moved: true },
     ]);
   }
 
