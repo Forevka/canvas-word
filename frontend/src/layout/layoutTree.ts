@@ -205,7 +205,8 @@ export interface PlacedBlock {
   firstLineIndex: number;
   lines: LineBox[];
   /** List marker ("•", "3.", "b)") — paint-only, drawn in the hanging indent on
-   *  the first line. Never measured: markers cannot change line breaking. */
+   *  the first line. Never measured: markers cannot change line breaking. Or the
+   *  number of a foot- or endnote, which the text of its first line makes room for. */
   marker?: { text: string; style: CharStyle; x: number };
   /** TOC entry decoration: the target's page number right-aligned at numX with
    *  a dot leader, on line `lineIndex` of this chunk. Paint-only — resolved in
@@ -289,7 +290,7 @@ export interface Page {
   columnRules?: { x: number; top: number; bottom: number }[];
   /** Footnote separator rule (present only on pages carrying notes). */
   footnoteRuleY?: number;
-  /** Endnote separator rule (present only on the page where endnotes begin). */
+  /** Endnote separator rule (present only on pages with endnotes). */
   endnoteRuleY?: number;
   /** Margin line numbers (w:lnNumType) — paint-only labels already positioned in
    *  page coords (`x` is the pre-measured left edge; `baseline` the text baseline).

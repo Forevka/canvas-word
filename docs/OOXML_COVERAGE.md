@@ -476,7 +476,7 @@ w:footnote / w:endnote bodies ........... ✅ (separator/continuation pseudo-not
 w:footnoteReference / w:endnoteReference . ✅ (id markers); raised unless its style or w:vertAlign says otherwise
 w:footnoteRef / w:endnoteRef ............ ✅ number painted by engine (marker skipped by design)
 Tables inside notes ..................... ❌ (paragraphs only, warning)
-w:footnotePr / w:endnotePr (numFmt/start/restart/pos) ❌
+w:footnotePr / w:endnotePr (numFmt/start/restart/pos) 📦 shown as 1, 2, 3; a new file says so for endnotes, which Word counts i, ii, iii otherwise
 ```
 
 ---

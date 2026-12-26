@@ -24,6 +24,7 @@ import { parseMathml } from "../mathml/parse";
 import { gridColumnCount, effectiveFractions, defaultListDefinition } from "@cw/shared";
 import { hitTestObject, hitTestSelectableObject, spaceMarkXs } from "./geometry";
 import type { PlacedBlock } from "./layoutTree";
+import { charStyleToFont, measureTextWidth } from "./metrics";
 
 // --- builders -------------------------------------------------------------
 
@@ -848,8 +849,41 @@ describe("engine — endnotes", () => {
     // …and at or after the page the reference landed on (document-end placement).
     const refPage = placedOf(tree, refPara.id)!.page;
     expect(placedNote.page).toBeGreaterThanOrEqual(refPage);
-    // The note carries its number marker (paint-only), hung in the indent.
-    expect(placedNote.pb.marker?.text).toBe("1.");
+    // The note carries its number, raised, right in front of its text and a space (paint-only).
+    const { marker, x, lines } = placedNote.pb;
+    expect(marker).toMatchObject({ text: "1", x, style: { verticalAlign: "super", fontSizePx: CHAR.fontSizePx } });
+    expect(lines[0]!.fragments[0]!.x).toBeCloseTo(measureTextWidth("1", charStyleToFont(marker!.style)) + measureTextWidth(" ", charStyleToFont(CHAR)));
+  });
+
+  it("only the first line of a note makes room for the number, and one from right to left on its right", () => {
+    const text = "word ".repeat(200).trim();
+    for (const style of [{}, { direction: "rtl" as const }, { indentLeftPx: 20, indentFirstLinePx: 10 }, { align: "center" as const }]) {
+      const note = para(text, style);
+      const d: Document = { ...doc([para("text")]), endnotes: { en1: [note] } };
+      (d.blocks[0] as Paragraph).runs.push({ text: "12", style: { ...CHAR, endnoteRef: "en1", verticalAlign: "super" } });
+      const { pb } = placedOf(layout(d), note.id)!;
+      const width = measureTextWidth("12", charStyleToFont(pb.marker!.style));
+      const ends = pb.lines.map((l) => [Math.min(...l.fragments.map((f) => f.x)), Math.max(...l.fragments.map((f) => f.x + f.width))] as const);
+      const gap = measureTextWidth(" ", charStyleToFont(CHAR));
+      const at = pb.marker!.x - pb.x;
+      if (style.direction) {
+        expect(at).toBeCloseTo(ends[0]![1] + gap);
+        expect(at + width).toBeCloseTo(ends[1]![1], 0);
+      } else {
+        expect(at + width + gap).toBeCloseTo(ends[0]![0]);
+        if (style.align !== "center") expect(ends[1]![0]).toBe(0);
+        expect(at).toBeGreaterThanOrEqual(style.indentFirstLinePx ?? 0);
+      }
+    }
+  });
+
+  it("an empty note has its caret after the number", () => {
+    const note = para("");
+    const d: Document = { ...doc([para("text")]), footnotes: { fn1: [note] } };
+    (d.blocks[0] as Paragraph).runs.push({ text: "1", style: { ...CHAR, footnoteRef: "fn1", verticalAlign: "super" } });
+    const { pb } = placedOf(layout(d), note.id)!;
+    expect(pb.marker!.x).toBe(pb.x);
+    expect(pb.lines[0]!.trail?.[0]?.x ?? 0).toBeGreaterThan(8);
   });
 
   it("collects an endnote referenced from inside a table cell", () => {

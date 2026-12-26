@@ -123,6 +123,13 @@ describe("exported OOXML is in strict schema order (issue #180)", () => {
     expect(xml.indexOf("<w:defaultTabStop")).toBeLessThan(xml.indexOf("<w:evenAndOddHeaders"));
   });
 
+  it("settings.xml: endnotes are counted 1, 2, 3 as here, unless a file came without a format, which is i, ii, iii in Word", () => {
+    const noted: Document = { section: SECTION, blocks: [para("x")], endnotes: { n: [para("note")] } };
+    expect(settingsXml(noted)).toContain('<w:endnotePr><w:numFmt w:val="decimal"/></w:endnotePr>');
+    expect(settingsXml({ ...noted, carried: { "w:zoom": '<w:zoom w:percent="100"/>' } })).not.toContain("w:endnotePr");
+    expect(settingsXml({ ...noted, endnotes: {} })).not.toContain("w:endnotePr");
+  });
+
   it("every property block in the real showcase document is schema-ordered", () => {
     // The offline example (doc-editor.forevka.dev/examples/offline) exports exactly
     // this document — the file the issue #180 reporter could not open in Word. Scan

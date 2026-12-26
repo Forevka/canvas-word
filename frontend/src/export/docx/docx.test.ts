@@ -448,18 +448,23 @@ describe("DOCX export — round trip", () => {
     const footnotes =
       `<?xml version="1.0"?><w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">` +
       `<w:footnote w:id="2"><w:p><w:r><w:t>the note</w:t></w:r></w:p></w:footnote></w:footnotes>`;
-    const docx = makeDocx({
+    const docx = (notes: string): Uint8Array => makeDocx({
       "[Content_Types].xml": CONTENT_TYPES_XML,
       "word/document.xml": documentXml(`<w:p><w:r><w:t>body</w:t></w:r><w:r><w:footnoteReference w:id="2"/></w:r></w:p>`),
       "word/_rels/document.xml.rels": relsXml([{ id: "rId1", type: REL_TYPES.footnotes, target: "footnotes.xml" }]),
-      "word/footnotes.xml": footnotes,
+      "word/footnotes.xml": notes,
     });
-    const a = runImport(docx).doc;
+    const a = runImport(docx(footnotes)).doc;
     const b = roundTrip(a);
     const refRun = paras(b)[0]!.runs.find((r) => r.style.footnoteRef);
     expect(refRun).toBeDefined();
     const noteId = refRun!.style.footnoteRef!;
     expect(b.footnotes?.[noteId]?.[0] && text(b.footnotes[noteId][0] as Paragraph)).toBe("the note");
+    // Word writes the number and a space in front, which the editor draws itself: neither is in the text, however often it is saved.
+    for (const raw of ["the note", " the note", "  two"]) {
+      const once = runImport(docx(footnotes.replace("<w:r><w:t>the note", `<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteRef/></w:r><w:r><w:t xml:space="preserve">${raw}`))).doc;
+      for (const d of [once, roundTrip(once)]) expect(text(Object.values(d.footnotes!)[0]![0] as Paragraph)).toBe(raw.replace(/^ (?! )/, ""));
+    }
   });
 
   it("preserves endnotes", () => {

@@ -251,6 +251,7 @@ export function writeDocx(
     ...(doc.compatSettings ? { compatSettings: doc.compatSettings } : {}),
     ...(doc.sumParagraphSpacing ? { sumParagraphSpacing: true } : {}),
     ...(doc.docId ? { docId: doc.docId } : {}),
+    endnotes: Object.keys(doc.endnotes ?? {}).length > 0,
     ...(doc.wordGoal !== undefined ? { wordGoal: doc.wordGoal } : {}),
     ...(doc.carried ? { carried: doc.carried } : {}),
   });

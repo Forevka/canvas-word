@@ -13,7 +13,7 @@ import {
 } from "@chenglou/pretext/rich-inline";
 import type { Block, CellBorder, CharStyle, CustomBlock, Document, EquationBlock, ImageBlock, LineNumbering, ObjectSpacing, PageNumFmt, Paragraph, ParaStyle, Run, SectionBreakType, SectionProps, ShapeBlock, TableBlock, TableCell, TabStop } from "@cw/shared";
 import { getBlockType } from "../blockRegistry";
-import { AUTO_PARA_SPACING_PX, CARRIED_OBJECT, continuesPage, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, isPageBreakOnly, resolveSections, sameSheet, sliceRuns } from "@cw/shared";
+import { AUTO_PARA_SPACING_PX, CARRIED_OBJECT, continuesPage, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, isPageBreakOnly, resolveSections, sameSheet, sliceRuns, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, resolveStyle, textOfRuns } from "@cw/shared";
 import { displayDocument, isCaptionStyle, modelRange, paraBorderSpacePx, toModelOffset, type References, type ShownRange } from "@cw/shared";
 import { pagedBands, type PagedBands } from "./pageReferences";
 import { placeLists } from "./derivedText";
@@ -302,9 +302,9 @@ export interface LayoutEngineOptions {
 }
 
 /** What was worked out for a block at each of the widths last asked for. */
-type WidthCache<T> = Map<string, { revision: number; widths: Map<number, T> }>;
+type WidthCache<T> = Map<string, { revision: number; widths: Map<number | string, T> }>;
 
-function atWidth<T>(cache: WidthCache<T>, block: Paragraph | TableBlock, width: number, keep: number, make: () => T): T {
+function atWidth<T>(cache: WidthCache<T>, block: Paragraph | TableBlock, width: number | string, keep: number, make: () => T): T {
   let hit = cache.get(block.id);
   if (hit?.revision !== block.revision) cache.set(block.id, (hit = { revision: block.revision, widths: new Map() }));
   let value = hit.widths.get(width);
@@ -348,9 +348,9 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
   // layout we prune both caches to this set, so deleted blocks can't leak.
   let touched: Set<string> | null = null;
 
-  const getLines: GetLines = Object.assign((p: Paragraph, width: number): LineBox[] => {
+  const getLines: GetLines = Object.assign((p: Paragraph, width: number, mark?: NoteMark): LineBox[] => {
     touched?.add(p.id);
-    return atWidth(linesCache, p, width, widthsKept, () => paragraphLines(p, width, prepCache));
+    return atWidth(linesCache, p, mark ? `${width} ${mark.width}` : width, widthsKept, () => paragraphLines(p, width, prepCache, mark));
   }, { longestWord: longestWordIn(prepCache) });
 
   // Memoized top-level table measurement (body flow only; nested/band tables stay
@@ -669,6 +669,29 @@ function markerExtent(p: Paragraph): Extent {
   return style ? { ...NO_EXTENT, above: textExtent(p.style, style).above } : NO_EXTENT;
 }
 
+/** The number of a footnote or an endnote. As in Word it is raised, and the note's first line goes on right after it and a space. */
+interface NoteMark {
+  text: string;
+  style: CharStyle;
+  /** Together with the space. */
+  width: number;
+}
+
+function noteMark(text: string, p: Paragraph): NoteMark {
+  const { fontFamily, fontSizePx, color, kerningMinPx } = p.runs[0]?.style ?? DEFAULT_CHAR_STYLE;
+  const own: CharStyle = { fontFamily, fontSizePx, color, bold: false, italic: false, underline: false, strikethrough: false, ...(kerningMinPx === undefined ? {} : { kerningMinPx }) };
+  const style: CharStyle = { ...own, verticalAlign: "super" };
+  const space = /^\s/.test(textOfRuns(p.runs)) ? 0 : measureTextWidth(" ", charStyleToFont(own));
+  return { text, style, width: measureTextWidth(text, charStyleToFont(style)) + space };
+}
+
+/** Where it stands: before the first letter, or after it in text from right to left. */
+function noteMarkX(mark: NoteMark, x: number, line: LineBox | undefined, p: Paragraph, width: number): number {
+  const at = line?.fragments ?? [];
+  if (baseLevelFor(p.style.direction) === 1) return x + (at.length > 0 ? Math.max(...at.map((f) => f.x + f.width)) + mark.width : width) - measureTextWidth(mark.text, charStyleToFont(mark.style));
+  return x + (at.length > 0 ? Math.min(...at.map((f) => f.x)) - mark.width : p.style.indentFirstLinePx);
+}
+
 /** The box of a line, as Word makes it (w:spacing's w:line and w:lineRule). "auto": the line
  *  spacing times the font's height, what is more than single below the text. "atLeast": what
  *  it lacks is added above. "exact": that height, whatever is in it, four fifths of it above
@@ -685,6 +708,17 @@ function lineBoxOf(p: LineSpacing, { above, below, font }: Extent): { height: nu
   }
   const leading = Math.max(0, p.lineHeight - 1) * font;
   return { height: natural + leading, ascent: above, ...(leading > 0 ? { leading } : {}) };
+}
+
+/** How many lines of a paragraph, from line `from` on, fit into `room`, keeping two together where it begins and ends. */
+function linesWithin(p: Paragraph, lines: LineBox[], from: number, room: number): number {
+  let take = 0;
+  let height = 0;
+  while (from + take < lines.length && height + neededHeight(lines[from + take]!) <= room) height += lines[from + take++]!.height;
+  const left = lines.length - from - take;
+  if (left === 0 || p.style.widowControl === false) return take;
+  if (left === 1) take -= WIDOW_MIN - 1;
+  return from === 0 && take < ORPHAN_MIN ? 0 : Math.max(0, take);
 }
 
 /** The line of an object that stands by itself. */
@@ -1314,7 +1348,7 @@ function mirrorTabbedLineRtl(rl: RawLine, levels: Int8Array | null, contentWidth
 
 const mayBeSqueezed = (p: Paragraph): boolean => activeSqueeze && p.style.align === "justify";
 
-function paragraphLines(p: Paragraph, contentWidth: number, cache: PrepareCache): LineBox[] {
+function paragraphLines(p: Paragraph, contentWidth: number, cache: PrepareCache, mark?: NoteMark): LineBox[] {
   const segments = cache.get(p);
   const lines: LineBox[] = [];
   const levels = paragraphLevels(p);
@@ -1327,7 +1361,8 @@ function paragraphLines(p: Paragraph, contentWidth: number, cache: PrepareCache)
   const raw: RawLine[] = [];
 
   let first = true; // first line of the PARAGRAPH (first-line indent)
-  const marker = markerExtent(p);
+  const firstIndent = p.style.indentFirstLinePx + (mark?.width ?? 0);
+  const marker = mark ? { ...NO_EXTENT, above: textExtent(p.style, mark.style).above } : markerExtent(p);
   // Index of the last raw line each segment contributed — the segment boundary
   // where a formatting mark lands (¶ for the paragraph's end, ↵ for a soft break
   // between segments). Set after every segment so each one always has an entry.
@@ -1338,7 +1373,7 @@ function paragraphLines(p: Paragraph, contentWidth: number, cache: PrepareCache)
     // pretext collapse path would otherwise eat the tabs). Dormant unless run
     // text actually carries "\t".
     if (seg.runs.some((r) => r.text.includes("\t"))) {
-      raw.push(...layoutTabbedSegment(p, seg.runs, seg.startOffset, contentWidth, first ? p.style.indentFirstLinePx : 0, first ? marker : NO_EXTENT));
+      raw.push(...layoutTabbedSegment(p, seg.runs, seg.startOffset, contentWidth, first ? firstIndent : 0, first ? marker : NO_EXTENT));
       first = false;
       segLastLine[si] = raw.length - 1;
       continue;
@@ -1350,7 +1385,7 @@ function paragraphLines(p: Paragraph, contentWidth: number, cache: PrepareCache)
     let produced = false;
 
     for (;;) {
-      const indent = first ? p.style.indentFirstLinePx : 0;
+      const indent = first ? firstIndent : 0;
       const lineMaxWidth = contentWidth - indent;
       const bl = breakNextLine(p, seg, lineMaxWidth, cursor, runStarts, runCursors, mayBeSqueezed(p));
       if (bl === null) break;
@@ -1375,8 +1410,8 @@ function paragraphLines(p: Paragraph, contentWidth: number, cache: PrepareCache)
       raw.push({
         frags: [],
         width: 0,
-        indent: 0,
-        lineMaxWidth: contentWidth,
+        indent: first && mark ? mark.width : 0,
+        lineMaxWidth: contentWidth - (first && mark ? mark.width : 0),
         ...lineBoxOf(p.style, first ? highest(extent, marker) : extent),
         lastOfSegment: true,
         emptyOffset: seg.startOffset,
@@ -1420,6 +1455,7 @@ function paragraphLines(p: Paragraph, contentWidth: number, cache: PrepareCache)
     }
     const slack = rl.lineMaxWidth - rl.width;
     let startX = rl.indent;
+    if (mark && rtlBase && lines.length === 0) startX -= mark.width; // the mark is on the right
     if (align === "center") startX += slack / 2;
     else if (align === "right") startX += slack;
     // Justify works on the VISUAL fragment order (bidi reorder already ran), so it
@@ -1748,10 +1784,16 @@ function layoutDocument(
   // ---- footnotes ----------------------------------------------------------
   // A note reserves space at the bottom of the page its REFERENCE lands on:
   // `reserved` shrinks the effective bottom for everything placed after, and
-  // the chunk carrying the ref is shrunk until chunk + notes co-fit (the
-  // greedy version of Word's per-page fixpoint — one pass, deterministic).
-  const FN_SEP = 14; // separator rule + padding above the first note
-  const FN_INDENT = 18; // note text indent; the number marker hangs in it
+  // the chunk carrying the ref is shrunk until chunk + notes co-fit. As in Word
+  // the last note may go on at the bottom of the next page, if it begins here.
+  // The separator stands in a line of its own, in the default style and single-spaced.
+  const separator = ((): { height: number; rule: number } => {
+    const own = doc.stylesheet ? resolveStyle(doc.stylesheet, doc.stylesheet.defaultStyleId).char : {};
+    const style: CharStyle = { ...DEFAULT_CHAR_STYLE, ...own };
+    const { above, below } = textExtent({ ...DEFAULT_PARA_STYLE, lineHeight: 1 }, style);
+    return { height: above + below, rule: above - 0.22 * style.fontSizePx };
+  })();
+  const noteWidthOf = (p: Paragraph, width = noteWidth): number => Math.max(40, width - indentOf(p) - rightIndentOf(p));
   const fns = doc.footnotes ?? {};
   const hasNotes = Object.keys(fns).length > 0;
   let reserved = 0;
@@ -1763,26 +1805,79 @@ function layoutDocument(
   /** The lowest y for text once `more` px of notes are added. */
   const bottomWith = (more: number): number => Math.min(contentBottom + ROUNDING - Math.max(reserved + more, ahead), limitY);
   const bottomY = (): number => bottomWith(0);
+  /** What must fit of a line, and of the space after it. In Word both may only reach past the end
+   *  of a page that has no notes. */
+  const neededOf = (line: { height: number; leading?: number }, under = 0): number =>
+    pageNotes[page.index]!.length > 0 ? line.height + under : neededHeight(line);
   const placedNotes = new Set<string>();
-  const pageNotes: string[][] = [[]];
+  /** Lines of a note, counted through its paragraphs, broken at the page width where it began. */
+  interface NotePart {
+    id: string;
+    text: string;
+    width: number;
+    from: number;
+    to: number;
+  }
+  const pageNotes: NotePart[][] = [[]];
+  let carried: NotePart[] = []; // what goes on at the bottom of the next page
   const pageReserved: number[] = [0];
-  const noteNumbers = new Map<string, string>(); // id -> marker text (the ref run's text)
   interface NoteMeasure {
     paras: { p: Paragraph; lines: LineBox[] }[];
-    height: number;
+    mark: NoteMark;
   }
-  const noteMeasure = (id: string): NoteMeasure | null => {
+  const noteMeasure = (id: string, numText: string, width = noteWidth): NoteMeasure | null => {
     const paras = fns[id];
     if (!paras || paras.length === 0) return null;
-    const w = Math.max(40, noteWidth - FN_INDENT);
-    let height = 0;
+    const mark = noteMark(numText, paras[0]!);
     spaceParagraphs(paras);
-    const out = paras.map((p) => {
-      const lines = getLines(p, w);
-      height += spaceOf(p).over + totalHeight(lines) + spaceOf(p).under;
+    const out = paras.map((p, i) => {
+      const lines = getLines(p, noteWidthOf(p, width), i === 0 ? mark : undefined);
       return { p, lines };
     });
-    return { paras: out, height };
+    return { paras: out, mark };
+  };
+  /** Its lines from `from` up to `to`, by paragraph. */
+  const linesOfPart = (m: NoteMeasure, from: number, to: number): { p: Paragraph; lines: LineBox[]; first: number; over: number; under: number }[] => {
+    let end = 0;
+    return m.paras.flatMap(({ p, lines }) => {
+      const start = end;
+      end += lines.length;
+      const [a, b] = [Math.max(from, start), Math.min(to, end)];
+      return a < b ? [{ p, lines: lines.slice(a - start, b - start), first: a - start, over: a === start ? spaceOf(p).over : 0, under: b === end ? spaceOf(p).under : 0 }] : [];
+    });
+  };
+  const partHeight = (m: NoteMeasure, from: number, to: number): number => linesOfPart(m, from, to).reduce((h, x) => h + x.over + totalHeight(x.lines) + x.under, 0);
+  /** Up to which line a note goes that begins with `from` and has `room`. */
+  const endOfPart = (m: NoteMeasure, from: number, room: number): number => {
+    let end = 0;
+    let left = room;
+    for (const { p, lines } of m.paras) {
+      const start = end;
+      end += lines.length;
+      if (end <= from) continue;
+      const first = Math.max(0, from - start);
+      if (first === 0) left -= spaceOf(p).over;
+      const take = linesWithin(p, lines, first, left);
+      if (first + take < lines.length) return start + first + take;
+      left -= totalHeight(lines.slice(first)) + spaceOf(p).under;
+    }
+    return end;
+  };
+  /** Begin a page with the rest of the notes of the one before. */
+  const carryNotes = (): void => {
+    const parts = carried;
+    carried = [];
+    let room = contentBottom - contentTop - separator.height;
+    for (const part of parts) {
+      const m = noteMeasure(part.id, part.text, part.width);
+      if (!m) continue;
+      const to = carried.length > 0 ? part.from : Math.max(endOfPart(m, part.from, room), pageNotes[page.index]!.length === 0 ? part.from + 1 : 0);
+      if (to < part.to) carried.push({ ...part, from: Math.max(part.from, to) });
+      if (to <= part.from) continue;
+      const height = partHeight(m, part.from, to);
+      commitNotes({ parts: [{ ...part, to }], rest: [], H: height + (reserved === 0 ? separator.height : 0) });
+      room -= height;
+    }
   };
   /** Add a fragment's note to `out`, unless it is placed already: [refId, markerText] */
   const addRef = (out: [string, string][], f: InlineFragment): void => {
@@ -1806,7 +1901,7 @@ function layoutDocument(
   const colX = (): number => colBoxes[colIdx]?.x ?? contentX;
   /** Whether going on to the next column or page can help: not from an empty column of
    *  full height, but always from one that is cut short. */
-  const colHasContent = (): boolean => page.blocks.length > colStartCount || regionTop > contentTop || limitY < Infinity;
+  const colHasContent = (): boolean => page.blocks.length > colStartCount || pageNotes[page.index]!.length > 0 || regionTop > contentTop || limitY < Infinity;
   const setColumn = (i: number): void => {
     colIdx = i;
     colStartCount = page.blocks.length;
@@ -1831,6 +1926,8 @@ function layoutDocument(
     pageReserved.push(0);
     reserved = 0; // footnote reservations are per PAGE (columns share the area)
     ahead = reservedAhead.get(page.index) ?? 0;
+    if (carried.length > 0) carryNotes();
+    if (carried.length > 0) return hardPage(); // they fill this page
     y = regionTop = contentTop; // note: space-before is suppressed at the top of a page (Word behavior)
     limitY = limit?.page === page.index ? regionTop + limit.height : Infinity;
     columnsEnd = textEnd = 0;
@@ -1901,7 +1998,7 @@ function layoutDocument(
   // Both go back to a `Mark` from before the page and place the blocks again.
   interface Mark {
     bi: number; pages: number; blocks: number; y: number; colIdx: number; colStart: number; floats: Float[];
-    reserved: number; notes: number; placed: number; contentTop: number; contentBottom: number; regionTop: number; columnsEnd: number; textEnd: number; flowsUntil: number; regions: Region[];
+    reserved: number; notes: number; placed: number; contentTop: number; contentBottom: number; regionTop: number; columnsEnd: number; textEnd: number; flowsUntil: number; regions: Region[]; carried: NotePart[];
   }
   let tracked = false; // the section may need it
   let pageMark: Mark | null = null; // before the block that started the current page
@@ -1913,7 +2010,7 @@ function layoutDocument(
 
   const markAt = (bi: number): Mark => ({
     bi, pages: pages.length, blocks: page.blocks.length, y, colIdx, colStart: colStartCount, floats: floats.slice(),
-    reserved, notes: pageNotes[page.index]!.length, placed: placedNotes.size, contentTop, contentBottom, regionTop, columnsEnd, textEnd, flowsUntil, regions: pageRegions[page.index]!.slice(),
+    reserved, notes: pageNotes[page.index]!.length, placed: placedNotes.size, contentTop, contentBottom, regionTop, columnsEnd, textEnd, flowsUntil, regions: pageRegions[page.index]!.slice(), carried,
   });
   const backTo = (m: Mark): void => {
     for (const list of [pages, pageSections, pageRegions, pageNotes, pageReserved]) list.length = m.pages;
@@ -1922,7 +2019,7 @@ function layoutDocument(
     pageNotes[page.index]!.length = m.notes;
     pageRegions[page.index] = m.regions.slice();
     if (m.regions.length > 1) startedMidPage.add(m.regions[m.regions.length - 1]!.sec);
-    ({ contentTop, contentBottom, regionTop, columnsEnd, textEnd, flowsUntil, y, reserved } = m);
+    ({ contentTop, contentBottom, regionTop, columnsEnd, textEnd, flowsUntil, y, reserved, carried } = m);
     pageReserved[page.index] = reserved;
     [...placedNotes].slice(m.placed).forEach((id) => placedNotes.delete(id));
     setColumn(m.colIdx);
@@ -2059,43 +2156,62 @@ function layoutDocument(
     let fit = 0;
     let yy = y;
     const bottom = bottomY();
-    while (from + fit < lines.length && yy + neededHeight(lines[from + fit]!) <= bottom) {
+    while (from + fit < lines.length && yy + neededOf(lines[from + fit]!, from + fit === lines.length - 1 ? spaceUnder : 0) <= bottom) {
       yy += lines[from + fit]!.height;
       fit++;
     }
     return fit;
   };
 
-  /** Page-bottom space the given refs' notes need (FN_SEP only when this page
-   *  has no notes yet), paired with the measures to commit. */
-  const measureNotes = (refs: [string, string][]): { H: number; measures: [string, string, NoteMeasure][] } => {
-    let H = pageNotes[page.index]!.length === 0 ? FN_SEP : 0;
-    const measures: [string, string, NoteMeasure][] = [];
-    let above = fns[pageNotes[page.index]!.at(-1) ?? ""];
-    for (const [id, numText] of refs) {
-      const m = noteMeasure(id);
-      if (m) {
-        // The space before it is measured from the note above it.
-        const first = m.paras[0]!.p;
-        const alone = spaceOf(first).over;
-        if (above) spaceParagraphs([above[above.length - 1]!, first]);
-        H += m.height + spaceOf(first).over - alone;
-        above = fns[id];
-        measures.push([id, numText, m]);
-      }
+  /** Notes for the bottom of a page: `parts` stand on this one and take `H` px with what is
+   *  above them, and `rest` goes on on the next. */
+  interface PageNotes {
+    parts: NotePart[];
+    rest: NotePart[];
+    H: number;
+  }
+
+  /** The notes of the given refs, and the separator if they are the first on the page. With
+   *  `room` they get no more than that, and the last goes on on the next page. Null when that
+   *  isn't enough for it to begin here, or the page ends with a note that goes on already. */
+  const measureNotes = (refs: [string, string][], room?: number): PageNotes | null => {
+    const last = pageNotes[page.index]!.at(-1);
+    if (carried.length > 0 && room !== undefined) return null;
+    const notes: PageNotes = { parts: [], rest: [], H: last ? 0 : separator.height };
+    let above = last && fns[last.id];
+    for (const [i, [id, text]] of refs.entries()) {
+      const m = noteMeasure(id, text);
+      if (!m) continue;
+      // The space before it is measured from the note above it.
+      const first = m.paras[0]!.p;
+      if (above) spaceParagraphs([above[above.length - 1]!, first]);
+      above = fns[id];
+      const all = m.paras.reduce((n, p) => n + p.lines.length, 0);
+      const to = room !== undefined && i === refs.length - 1 ? endOfPart(m, 0, room - notes.H) : all;
+      if (to === 0) return null;
+      const part: NotePart = { id, text, width: noteWidth, from: 0, to };
+      notes.parts.push(part);
+      if (to < all) notes.rest.push({ ...part, from: to, to: all });
+      notes.H += partHeight(m, 0, to);
     }
-    return { H, measures };
+    return room !== undefined && notes.H > room + ROUNDING ? null : notes;
   };
 
-  /** Reserve `H` px at this page's bottom and mark the notes placed. */
-  const commitNotes = (measures: [string, string, NoteMeasure][], H: number): void => {
-    for (const [id, numText] of measures) {
-      placedNotes.add(id);
-      pageNotes[page.index]!.push(id);
-      noteNumbers.set(id, numText);
-    }
+  /** Reserve their room at this page's bottom and mark the notes placed. */
+  const commitNotes = ({ parts, rest, H }: PageNotes): void => {
+    for (const part of parts) placedNotes.add(part.id);
+    pageNotes[page.index]!.push(...parts);
+    carried = [...carried, ...rest];
     reserved += H;
     pageReserved[page.index] = reserved;
+  };
+
+  /** The notes of text that ends at `bottom`, if they fit below it. `own`: those of its last line, one of
+   *  which may go on on the next page. */
+  const notesBelow = (bottom: number, refs: [string, string][], own: [string, string][]): PageNotes | null => {
+    const notes = carried.length > 0 ? null : measureNotes(refs);
+    if (!notes || bottom <= bottomWith(notes.H)) return notes;
+    return own.length > 0 && bottom <= bottomY() ? measureNotes(refs, contentBottom + ROUNDING - reserved - bottom) : null;
   };
 
   /** New (unplaced) footnote refs in a set of table rows and the tables in them,
@@ -2113,27 +2229,24 @@ function layoutDocument(
   };
 
   /** Reserve footnote space for the new refs in lines[i..i+take), shrinking
-   *  `take` until the chunk and its notes co-fit on this page. Mutates the
-   *  reservation state when it commits. */
-  const fitChunkWithNotes = (lines: LineBox[], i: number, take: number): number => {
-    for (;;) {
-      if (take <= 0) return take;
-      const refs = refsInLines(lines, i, take);
-      if (refs.length === 0) return take;
-      const { H, measures } = measureNotes(refs);
-      if (measures.length === 0) return take;
-      let chunkH = 0;
-      for (let k = i; k < i + take; k++) chunkH += lines[k]!.height;
-      const fits = y + chunkH - (lines[i + take - 1]!.leading ?? 0) <= bottomWith(H);
-      if (fits || (take === 1 && !colHasContent())) {
-        // Commit (overflow rather than loop when even one line can't co-fit
-        // in an empty column — the note may then collide; Word splits notes,
-        // we don't yet).
-        commitNotes(measures, H);
-        return take;
+   *  `take` until the chunk and its notes co-fit on this page. `mayEnd`: the page may
+   *  end after so many. Mutates the reservation state when it commits. */
+  const fitChunkWithNotes = (lines: LineBox[], i: number, take: number, mayEnd: (take: number) => boolean): number => {
+    for (const strict of [true, false]) {
+      for (let n = take; n > 0; n--) {
+        if (strict && n < take && !mayEnd(n)) continue;
+        const refs = refsInLines(lines, i, n);
+        if (refs.length === 0) return n;
+        const bottom = y + totalHeight(lines.slice(i, i + n)) + (i + n === lines.length ? spaceUnder : 0);
+        const notes = notesBelow(bottom, refs, refsInLines(lines, i + n - 1, 1));
+        if (!notes) continue;
+        commitNotes(notes);
+        return n;
       }
-      take--;
+      if (colHasContent()) return 0;
     }
+    commitNotes(measureNotes(refsInLines(lines, i, 1))!); // no room even on a page of its own
+    return 1;
   };
 
   let cut = false; // the lines from `linesFrom` are not all there are
@@ -2177,7 +2290,7 @@ function layoutDocument(
     // normally, like Word).
     if (block.style.keepLinesTogether === true) {
       while (colHasContent()) {
-        const total = neededTotal(lines);
+        const total = neededTotal(lines, spaceUnder);
         if (y + total <= bottomY() || total > fullHeight) break;
         newPage();
         if (unequal && colWidth !== width) {
@@ -2209,7 +2322,10 @@ function layoutDocument(
 
       // Footnotes referenced by the chunk reserve page-bottom space; the chunk
       // shrinks until both co-fit (a smaller chunk references fewer notes).
-      if (take > 0 && hasNotes) take = fitChunkWithNotes(lines, i, take);
+      if (take > 0 && hasNotes) {
+        const [atStart, strict] = [before + i === 0, block.style.widowControl !== false];
+        take = fitChunkWithNotes(lines, i, take, (n) => !strict || (remaining - n >= WIDOW_MIN && (!atStart || n >= ORPHAN_MIN)));
+      }
 
       if (take > 0) {
         placeRun(block, lines, i, take, before);
@@ -2231,7 +2347,10 @@ function layoutDocument(
     for (const l of lines) h += l.height;
     return h;
   };
-  const neededTotal = (lines: LineBox[]): number => totalHeight(lines) - (lines.at(-1)?.leading ?? 0);
+  const neededTotal = (lines: LineBox[], under: number): number => {
+    const last = lines.at(-1);
+    return last ? totalHeight(lines) - last.height + neededOf(last, under) : 0;
+  };
 
   // Active floats on the CURRENT page (wrap:'square' images/shapes). Cleared on
   // page break — floats never cross pages. A "center" float (a centered square-wrap
@@ -2316,7 +2435,7 @@ function layoutDocument(
 
   const placeImage = (img: ImageBlock, line: ObjectLine): void => {
     if (img.anchor) { placeAnchoredImage(img); return; }
-    while (y + neededHeight(line) > bottomY() && colHasContent()) newPage();
+    while (y + neededOf(line) > bottomY() && colHasContent()) newPage();
     const floating = img.wrap === "square" && img.align !== "center";
     const slack = colWidth - img.widthPx;
     const x =
@@ -2338,7 +2457,7 @@ function layoutDocument(
   };
 
   const placeEquation = (eqb: EquationBlock, box: MathBox, line: ObjectLine): void => {
-    while (y + neededHeight(line) > bottomY() && colHasContent()) newPage();
+    while (y + neededOf(line) > bottomY() && colHasContent()) newPage();
     const align = eqb.align ?? "center";
     const slack = colWidth - box.width;
     const x = colX() + (align === "center" ? slack / 2 : align === "right" ? slack : 0);
@@ -2358,7 +2477,7 @@ function layoutDocument(
   const placeCustom = (cb: CustomBlock, line: ObjectLine): void => {
     const here = (): number => measureCustom(cb, colWidth);
     if (unequal) line = objectLine(cb, here());
-    while (y + neededHeight(line) > bottomY() && colHasContent()) {
+    while (y + neededOf(line) > bottomY() && colHasContent()) {
       newPage();
       if (unequal) line = objectLine(cb, here());
     }
@@ -2415,7 +2534,7 @@ function layoutDocument(
    *  go through placeAnchoredShape instead (issue #217). */
   const placeShape = (sb: ShapeBlock, line: ObjectLine): void => {
     if (sb.anchor) { placeAnchoredShape(sb); return; }
-    while (y + neededHeight(line) > bottomY() && colHasContent()) newPage();
+    while (y + neededOf(line) > bottomY() && colHasContent()) newPage();
     // A square-wrap shape floats at any alignment: left/right hug the margin (text on
     // one side); center sits mid-column with text wrapping on BOTH sides (issue #232).
     const floating = sb.wrap === "square";
@@ -2545,15 +2664,17 @@ function layoutDocument(
         const line = lineBoxOf(p.style, extent);
         const refs: [string, string][] = [];
         if (hasNotes) for (const rf of right ? [...bl.frags, ...right.frags] : bl.frags) addRef(refs, rf.frag);
-        const notes = refs.length > 0 ? measureNotes(refs) : null;
-        if (y + neededHeight(line) > bottomWith(notes?.H ?? 0) && colHasContent()) {
+        const bottom = y + (refs.length > 0 ? line.height : neededOf(line));
+        let notes = refs.length > 0 ? notesBelow(bottom, refs, refs) : null;
+        if ((refs.length > 0 ? !notes : bottom > bottomY()) && colHasContent()) {
           for (let k = 0; k < runCursors.length; k++) runCursors[k] = snapshot[k]!;
           decorateFloat();
           newPage(); // floats cleared; the line re-breaks at full width
           placed = null;
           continue;
         }
-        if (notes) commitNotes(notes.measures, notes.H);
+        if (refs.length > 0) notes ??= measureNotes(refs);
+        if (notes) commitNotes(notes);
         if (levels !== null && bl.frags.length > 0) {
           const r = bidiReorderLine(bl.frags, levels);
           bl.frags = r.frags;
@@ -2601,7 +2722,7 @@ function layoutDocument(
       if (!produced) {
         const extent = emptyExtent(p, seg.endStyle);
         const line = lineBoxOf(p.style, first ? highest(extent, markerIn) : extent);
-        if (y + neededHeight(line) > bottomY() && colHasContent()) {
+        if (y + neededOf(line) > bottomY() && colHasContent()) {
           decorateFloat();
           newPage();
           placed = null;
@@ -2696,16 +2817,16 @@ function layoutDocument(
       };
       /** The next `n` rows, with `part` also what fits of the one after them, and their
        *  notes. Null when that is nothing, or no room is left for the notes. */
-      const cutAt = (n: number, part: boolean, force = false): (Divided & { notes: ReturnType<typeof measureNotes> | null }) | null => {
+      const cutAt = (n: number, part: boolean, force = false): (Divided & { notes: PageNotes | null }) | null => {
         let room = bottomY() - y - topUsed;
         for (;;) {
           const cut = divideRows(m.rows.slice(ri), ri, n, part ? room : null, { full: fullHeight, force, getLines });
           if (!cut) return null;
           const refs = hasNotes ? refsInRows(cut.head) : [];
-          const notes = refs.length > 0 ? measureNotes(refs) : null;
-          if (!notes?.measures.length) return { ...cut, notes: null };
+          if (refs.length === 0) return { ...cut, notes: null };
           const height = tableHeight(cut.head);
-          if (y + topUsed + height <= bottomWith(notes.H) || (force && height > room)) return { ...cut, notes };
+          const notes = notesBelow(y + topUsed + height, refs, refsInRows(cut.head.slice(-1))) ?? (force && height > room ? measureNotes(refs) : null);
+          if (notes) return { ...cut, notes };
           if (!part) return null;
           room = height - 0.5; // one line less
         }
@@ -2728,7 +2849,7 @@ function layoutDocument(
         }
         chunk = cutAt(0, true) ?? cutAt(0, true, true)!;
       }
-      if (chunk.notes) commitNotes(chunk.notes.measures, chunk.notes.H);
+      if (chunk.notes) commitNotes(chunk.notes);
       if (repeat) {
         // Repeated header band — its own contiguous placed block at logical rows 0..
         page.blocks.push(placeTable(m.block, headerRows, m.colWidths, colX() + m.xOffset, y, m.tableWidth, 0, cellListCtx));
@@ -2761,7 +2882,7 @@ function layoutDocument(
         // Atomic chain end: images need to fit entirely; tables only their first
         // row and those it is kept with (they chunk at row boundaries).
         if (m2.kind !== "table") {
-          ok = yy + spaceOf(m2.block).over + neededHeight(m2.line) <= bottomY();
+          ok = yy + spaceOf(m2.block).over + neededOf(m2.line) <= bottomY();
           break;
         }
         if (m2.rows.length === 0) break;
@@ -2780,7 +2901,7 @@ function layoutDocument(
       if (inChain || m2.block.style.keepLinesTogether === true) {
         // Chain member (or keep-lines paragraph): must fit WHOLE.
         const h = totalHeight(m2Lines);
-        if (yy + neededTotal(m2Lines) > bottomY()) {
+        if (yy + neededTotal(m2Lines, afterGap) > bottomY()) {
           ok = false;
           break;
         }
@@ -2794,7 +2915,7 @@ function layoutDocument(
       // Bridge through it (fit it whole) to the real next block.
       if (measured[k + 1] !== undefined && m2.block.runs.every((r) => r.text.trim().length === 0)) {
         const h = totalHeight(m2Lines);
-        if (yy + neededTotal(m2Lines) > bottomY()) {
+        if (yy + neededTotal(m2Lines, afterGap) > bottomY()) {
           ok = false;
           break;
         }
@@ -2804,7 +2925,7 @@ function layoutDocument(
       // Chain terminator: needs its orphan/widow-legal first take.
       let fit = 0;
       let fy = yy;
-      while (fit < m2Lines.length && fy + neededHeight(m2Lines[fit]!) <= bottomY()) {
+      while (fit < m2Lines.length && fy + neededOf(m2Lines[fit]!) <= bottomY()) {
         fy += m2Lines[fit]!.height;
         fit++;
       }
@@ -2847,7 +2968,7 @@ function layoutDocument(
       // An object and the caption under it stay on one page, if one page can hold both.
       const below = measured[bi + 1];
       if (below?.kind === "para" && isCaptionStyle(doc, below.block.style.namedStyle)) {
-        const both = over + (m.kind === "table" ? m.height : m.line.height) + under + spaceOf(below.block).over + neededTotal(below.lines);
+        const both = over + (m.kind === "table" ? m.height : m.line.height) + under + spaceOf(below.block).over + neededTotal(below.lines, spaceOf(below.block).under);
         if (y + both > bottomY() && both <= contentBottom - contentTop && colHasContent()) newPage();
       }
       y += over;
@@ -2875,7 +2996,7 @@ function layoutDocument(
     else if (block.style.columnBreakBefore === true && page.blocks.length > colStartCount) newPage();
     spaceOn = page;
     spaceIn = colIdx;
-    const full = limitY === Infinity && endsSection(block) && y + spaceOver + neededTotal(lines) > bottomY() && colHasContent();
+    const full = limitY === Infinity && endsSection(block) && y + spaceOver + neededTotal(lines, 0) > bottomY() && colHasContent();
     if (full || (block.style.pageBreakOnly === "end" && isPageBreakOnly(block))) {
       const under = y;
       y = Math.min(y, bottomY());
@@ -2961,6 +3082,10 @@ function layoutDocument(
       bi = pageMark!.bi - 1;
     } else if (pages.length !== before.pages) pageMark = before;
   }
+  // Where the text ends, for the endnotes. Columns are followed by a new page.
+  const textEnds = colCount === 1 && page.blocks.length > 0 ? Math.max(y, ...floats.map((f) => f.bottom)) : undefined;
+  const lastTextPage = page;
+  while (carried.length > 0) hardPage();
 
   if (sections.length > 1) {
     const ends = new Map(sections.slice(0, -1).map((s, i) => [doc.blocks[s.endBlock]!.id, sections[i + 1]!.breakType]));
@@ -3041,53 +3166,50 @@ function layoutDocument(
   // rule, inside the space reserved during the walk. Note paragraphs are REAL
   // model paragraphs pushed as page blocks — geometry indexes them, so caret,
   // selection, and typing inside notes work with zero special cases. The
-  // number marker (the ref run's text) is paint-only, hung in the indent.
+  // number marker (the ref run's text) is paint-only, in front of the first line.
   for (const pg of pages) {
-    const ids = pageNotes[pg.index];
-    if (!ids || ids.length === 0) continue;
+    const parts = pageNotes[pg.index];
+    if (!parts || parts.length === 0) continue;
     const ps = pageSections[pg.index]!;
     applySection(ps); // contentWidth/contentBottom for noteMeasure + placement
     noteWidth = contentWidth;
     let ny = contentBottom - pageReserved[pg.index]!;
-    pg.footnoteRuleY = ny + 4;
-    ny += FN_SEP;
+    pg.footnoteRuleY = ny + separator.rule;
+    ny += separator.height;
     const nx = ps.marginPx.left;
-    const measures = ids.map((id) => [id, noteMeasure(id)] as const);
-    spaceParagraphs(ids.flatMap((id) => fns[id] ?? []));
-    for (const [id, m] of measures) {
+    const measures = parts.map((part) => noteMeasure(part.id, part.text, part.width));
+    spaceParagraphs(parts.flatMap((part) => fns[part.id] ?? []));
+    for (const [i, m] of measures.entries()) {
       if (!m) continue;
-      let first = true;
-      for (const np of m.paras) {
-        ny += spaceOf(np.p).over;
+      const { from, to, width } = parts[i]!;
+      for (const np of linesOfPart(m, from, to)) {
+        ny += np.over;
         const placed: PlacedBlock = {
           blockId: np.p.id,
-          x: nx + FN_INDENT,
+          x: nx + indentOf(np.p),
           y: ny,
-          firstLineIndex: 0,
-          lines: np.lines,
+          firstLineIndex: np.first,
+          lines: np.lines.map((l) => ({ ...l, y: l.y - np.lines[0]!.y })),
         };
-        if (first && np.p.runs[0]) {
-          placed.marker = { text: `${noteNumbers.get(id) ?? "•"}.`, style: np.p.runs[0].style, x: nx };
-          first = false;
-        }
+        if (from === 0 && np.p === m.paras[0]!.p) placed.marker = { text: m.mark.text, style: m.mark.style, x: noteMarkX(m.mark, placed.x, np.lines[0], np.p, noteWidthOf(np.p, width)) };
         decorate(
           placed,
           np.p,
-          contentWidth - FN_INDENT - np.p.style.indentLeftPx - (np.p.style.indentRightPx ?? 0),
+          noteWidthOf(np.p, width),
           totalHeight(np.lines),
         );
         pg.blocks.push(placed);
-        ny += totalHeight(np.lines) + spaceOf(np.p).under;
+        ny += totalHeight(np.lines) + np.under;
       }
     }
   }
 
-  // Endnotes: collected at the END of the document, under a separator rule, in
+  // Endnotes: collected right after the END of the text, under a separator rule, in
   // reference order (Word's "end of document" placement — the counterpart to the
   // page-bottom footnote area above). Like footnotes, note paragraphs are REAL
   // model paragraphs pushed as page blocks so caret/selection work; the number
-  // marker (the ref run's text) is paint-only, hung in the indent. Notes flow
-  // onto continuation pages but aren't split across them (matching footnotes).
+  // marker (the ref run's text) is paint-only, in front of the first line. Notes flow
+  // onto continuation pages, and are split like other paragraphs.
   const ens = doc.endnotes ?? {};
   if (Object.keys(ens).length > 0) {
     // References in document order → [noteId, markerText], deduped.
@@ -3112,7 +3234,7 @@ function layoutDocument(
     if (enRefs.length > 0) {
       // Endnotes use the document-end (last) section geometry, single column.
       applySection(sections[sections.length - 1]!.props);
-      const enWidth = Math.max(40, contentWidth - FN_INDENT);
+      noteWidth = contentWidth;
       const enx = sec.marginPx.left;
       let epage = pages[pages.length - 1]!;
       const newEndnotePage = (): void => {
@@ -3122,45 +3244,47 @@ function layoutDocument(
         pageNotes.push([]);
         pageReserved.push(0);
       };
-      // Start on a fresh page if the last body page already has content.
-      if (epage.blocks.length > 0) newEndnotePage();
-      else delete epage.columnSeparatorsX; // reused last page → drop its column rules too
       let ey = epage.contentTopPx;
-      epage.endnoteRuleY = ey + 4;
-      ey += FN_SEP;
+      let bottom = epage.contentBottomPx;
+      if (epage === lastTextPage && textEnds !== undefined) [ey, bottom] = [textEnds, bottom - reserved];
+      else if (epage.blocks.length > 0 || pageNotes[epage.index]!.length > 0) newEndnotePage();
+      else delete epage.columnSeparatorsX; // reused last page → drop its column rules too
+      let begun = false; // the separator is on the page
       spaceParagraphs(enRefs.flatMap(([id]) => ens[id]!));
       for (const [id, numText] of enRefs) {
-        let first = true;
+        const mark = noteMark(numText, ens[id]![0]!);
         for (const p of ens[id]!) {
-          const lines = getLines(p, enWidth);
-          // Page-break before a note paragraph that won't fit (notes aren't split).
-          // Gate on the page already holding content — never bump the first note
-          // off a fresh page (whose `ey` is past the top only because of the rule),
-          // which would strand a blank separator-only page.
-          if (ey + spaceOf(p).over + neededTotal(lines) > epage.contentBottomPx && epage.blocks.length > 0) {
-            newEndnotePage();
-            ey = epage.contentTopPx;
+          const first = p === ens[id]![0];
+          const lines = getLines(p, noteWidthOf(p), first ? mark : undefined);
+          for (let i = 0; i < lines.length; ) {
+            const over = i === 0 ? spaceOf(p).over : 0;
+            const top = ey + (begun ? 0 : separator.height) + over;
+            let take = linesWithin(p, lines, i, bottom + ROUNDING - top);
+            if (take === 0) {
+              if (begun || ey > epage.contentTopPx) {
+                newEndnotePage();
+                [ey, bottom, begun] = [epage.contentTopPx, epage.contentBottomPx, false];
+                continue;
+              }
+              take = 1; // it fits on no page
+            }
+            if (!begun) epage.endnoteRuleY = ey + separator.rule;
+            begun = true;
+            const some = lines.slice(i, i + take);
+            const placed: PlacedBlock = {
+              blockId: p.id,
+              x: enx + indentOf(p),
+              y: top,
+              firstLineIndex: i,
+              lines: some.map((l) => ({ ...l, y: l.y - some[0]!.y })),
+            };
+            if (first && i === 0) placed.marker = { text: mark.text, style: mark.style, x: noteMarkX(mark, placed.x, lines[0], p, noteWidthOf(p)) };
+            decorate(placed, p, noteWidthOf(p), totalHeight(some));
+            epage.blocks.push(placed);
+            ey = top + totalHeight(some);
+            i += take;
           }
-          ey += spaceOf(p).over;
-          const placed: PlacedBlock = {
-            blockId: p.id,
-            x: enx + FN_INDENT,
-            y: ey,
-            firstLineIndex: 0,
-            lines,
-          };
-          if (first && p.runs[0]) {
-            placed.marker = { text: `${numText}.`, style: p.runs[0].style, x: enx };
-            first = false;
-          }
-          decorate(
-            placed,
-            p,
-            contentWidth - FN_INDENT - p.style.indentLeftPx - (p.style.indentRightPx ?? 0),
-            totalHeight(lines),
-          );
-          epage.blocks.push(placed);
-          ey += totalHeight(lines) + spaceOf(p).under;
+          ey += spaceOf(p).under;
         }
       }
     }
@@ -3709,7 +3833,7 @@ const FIT = 0.01;
 
 /** The lines of a paragraph at a width, and the least width that no word of it is cut at. */
 interface GetLines {
-  (p: Paragraph, width: number): LineBox[];
+  (p: Paragraph, width: number, mark?: NoteMark): LineBox[];
   longestWord(p: Paragraph): number;
 }
 const longestWordIn = (cache: PrepareCache) => (p: Paragraph): number => Math.max(0, ...cache.get(p).map(longestWord)) + FIT;

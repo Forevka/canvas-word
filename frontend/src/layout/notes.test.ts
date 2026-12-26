@@ -1,0 +1,89 @@
+// Where Word puts notes that find no room at the end of a page, and what they leave for the text.
+import "./test-canvas-setup";
+
+import { describe, expect, it } from "vitest";
+import type { Block, CharStyle, Document, Paragraph, ParaStyle } from "@cw/shared";
+import { createLayoutEngine } from "./engine";
+import type { LayoutTree } from "./layoutTree";
+
+const CHAR: CharStyle = { fontFamily: "Georgia, serif", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#000000" };
+const PARA: ParaStyle = { align: "left", lineHeight: 1, lineRule: "exact", lineHeightPx: 20, spaceBeforePx: 0, spaceAfterPx: 0, indentFirstLinePx: 0, indentLeftPx: 0 };
+const para = (id: string, text: string, style: Partial<ParaStyle> = {}, more: Partial<CharStyle> = {}): Paragraph => ({
+  kind: "paragraph", id, revision: 0, style: { ...PARA, ...style }, runs: [{ text, style: { ...CHAR } }, ...(Object.keys(more).length ? [{ text: "1", style: { ...CHAR, ...more } }] : [])],
+});
+/** Paragraphs of a line each. `noted` has a number. */
+const text = (n: number, noted: number, kind: "footnoteRef" | "endnoteRef" = "footnoteRef"): Paragraph[] => Array.from({ length: n }, (_, i) => para(`p${i}`, "x", {}, i === noted ? { [kind]: "n" } : {}));
+/** A note of so many lines. */
+const note = (lines: number, style: Partial<ParaStyle> = {}): Paragraph[] => [para("note", Array.from({ length: lines }, () => "w".repeat(70)).join(" "), style)];
+// The page has room for 864 px: 43 lines.
+const layout = (blocks: Block[], more: Partial<Document>): LayoutTree =>
+  createLayoutEngine().layout({ section: { pageWidthPx: 816, pageHeightPx: 1056, marginPx: { top: 96, right: 96, bottom: 96, left: 96 } }, blocks, ...more });
+const noteLines = (tree: LayoutTree): number[] => tree.pages.map((p) => p.blocks.filter((b) => b.blockId === "note").reduce((n, b) => n + b.lines.length, 0));
+const textLines = (tree: LayoutTree): number[] => tree.pages.map((p) => p.blocks.filter((b) => b.blockId !== "note").length);
+
+describe("a footnote", () => {
+  it("goes on at the bottom of the next page if it finds no room below its number", () => {
+    const tree = layout(text(50, 38), { footnotes: { n: note(10) } });
+    expect(noteLines(tree)).toEqual([3, 7]);
+    expect(textLines(tree)).toEqual([39, 11]);
+    for (const page of tree.pages) {
+      const last = page.blocks.filter((b) => b.blockId === "note").at(-1)!;
+      expect(last.y + last.lines.at(-1)!.y + 20).toBeCloseTo(page.contentBottomPx, 0);
+      expect(page.footnoteRuleY).toBeLessThan(page.blocks.find((b) => b.blockId === "note")!.y);
+    }
+    expect(tree.pages[1]!.blocks.find((b) => b.blockId === "note")!.marker).toBeUndefined();
+  });
+
+  it("keeps two lines together on both pages, or moves with its number", () => {
+    expect(noteLines(layout(text(50, 38), { footnotes: { n: note(4) } }))).toEqual([2, 2]);
+    expect(noteLines(layout(text(50, 38), { footnotes: { n: note(4, { widowControl: false }) } }))).toEqual([3, 1]);
+    const tree = layout(text(50, 40), { footnotes: { n: note(4) } });
+    expect([noteLines(tree), textLines(tree)]).toEqual([[0, 4], [40, 10]]);
+  });
+
+  it("that is longer than a page fills the ones it needs, and the text goes on above its end", () => {
+    const tree = layout(text(60, 19), { footnotes: { n: note(120) } });
+    expect(noteLines(tree).reduce((a, b) => a + b)).toBe(120);
+    expect(textLines(tree).slice(0, 3)).toEqual([20, 0, 0]);
+    expect(textLines(tree).reduce((a, b) => a + b)).toBe(60);
+  });
+
+  it("makes the space after a paragraph and between its lines count at the end of the page", () => {
+    const after = (n: number, style: Partial<ParaStyle>, noted: number): number => {
+      const blocks = text(n + 5, noted);
+      blocks[n] = { ...blocks[n]!, style: { ...PARA, ...style } };
+      return textLines(layout(blocks, { footnotes: { n: note(1) } }))[0]!;
+    };
+    // The last of 41 lines ends 6 px above the note, and the last of 43 on a page without one 4 px above its end.
+    expect([after(40, {}, 0), after(40, { spaceAfterPx: 12 }, 0)]).toEqual([41, 40]);
+    expect([after(42, {}, -1), after(42, { spaceAfterPx: 12 }, -1)]).toEqual([43, 43]);
+    const lineHeight = (n: number): Paragraph["style"] => {
+      const { lineRule: _, lineHeightPx: __, ...style } = PARA;
+      return { ...style, lineHeight: n };
+    };
+    const spaced = (n: number, height: number, noted: number): number => {
+      const blocks = text(n + 5, noted);
+      blocks[n] = { ...blocks[n]!, style: lineHeight(height) };
+      return textLines(layout(blocks, { footnotes: { n: note(1) } }))[0]!;
+    };
+    expect([spaced(40, 1, 0), spaced(40, 1.5, 0)]).toEqual([41, 40]);
+    expect([spaced(42, 1, -1), spaced(42, 1.5, -1)]).toEqual([43, 43]);
+  });
+});
+
+describe("an endnote", () => {
+  it("begins right below the text", () => {
+    const [page] = layout(text(5, 0, "endnoteRef"), { endnotes: { n: note(3) } }).pages;
+    const first = page!.blocks.find((b) => b.blockId === "note")!;
+    expect(first.y - (96 + 5 * 20)).toBeGreaterThan(12);
+    expect(first.y - (96 + 5 * 20)).toBeLessThan(24);
+  });
+
+  it("goes on on the next page, with two lines on both", () => {
+    expect(noteLines(layout(text(39, 0, "endnoteRef"), { endnotes: { n: note(10) } }))).toEqual([3, 7]);
+    expect(noteLines(layout(text(39, 0, "endnoteRef"), { endnotes: { n: note(4) } }))).toEqual([2, 2]);
+    const moved = layout(text(41, 0, "endnoteRef"), { endnotes: { n: note(4) } });
+    expect(noteLines(moved)).toEqual([0, 4]);
+    expect(moved.pages.map((p) => p.endnoteRuleY !== undefined)).toEqual([false, true]);
+  });
+});

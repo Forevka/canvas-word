@@ -15,6 +15,12 @@ describe("a note's number", () => {
     expect(numbered("<w:p><w:r/></w:p>", ref)).toMatch(/^<w:p><w:r>.*footnoteRef/);
     expect(numbered("<w:p/>", ref)).toMatch(/^<w:p><w:r>.*footnoteRef.*<\/w:p>$/);
   });
+  it("looks like the text, but raised, and a space follows as in Word", () => {
+    const run = '<w:r><w:rPr><w:rFonts w:ascii="Arial"/><w:b/><w:color w:val="333333"/><w:sz w:val="18"/></w:rPr><w:t>text</w:t></w:r>';
+    const look = '<w:rFonts w:ascii="Arial"/><w:color w:val="333333"/><w:sz w:val="18"/>';
+    expect(numbered(`<w:p>${run}</w:p>`, ref)).toBe(`<w:p><w:r><w:rPr>${look}<w:vertAlign w:val="superscript"/></w:rPr><w:footnoteRef/></w:r><w:r><w:rPr>${look}</w:rPr><w:t xml:space="preserve"> </w:t></w:r>${run}</w:p>`);
+    for (const own of ['<w:t xml:space="preserve"> text</w:t>', "<w:tab/>"]) expect(numbered(`<w:p><w:r>${own}</w:r></w:p>`, ref)).toBe(`<w:p><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteRef/></w:r><w:r>${own}</w:r></w:p>`);
+  });
   it("is found inside a content control, whose properties aren't a paragraph", () => {
     expect(numbered("<w:sdt><w:sdtPr/><w:sdtContent><w:p><w:pPr/><w:r/></w:p></w:sdtContent></w:sdt>", ref)).toMatch(/^<w:sdt><w:sdtPr\/><w:sdtContent><w:p><w:pPr\/><w:r>.*footnoteRef/);
   });

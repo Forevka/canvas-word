@@ -179,6 +179,12 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   version are now as large here as they were in Word all the time, but one that was resized keeps its size.
 - **A page number in a list of figures, or a date, keeps its look when Word updates it.** It took that of the default style, and the
   lines of the list became higher.
+- **Footnotes and endnotes stand where Word puts them**, so pages with notes can hold other lines than before. The number is raised, right in
+  front of the text, without an indent. A footnote that doesn't fit below its number goes on at the bottom of the next page, at least two
+  lines on both; before, the text with its number moved. Above the notes is one line of the default style. On a page with footnotes
+  the line spacing of the last line and the space after it have to fit, too. Endnotes begin right below the text and no longer at the bottom of the page or on
+  one of their own, and go on over as many pages as they need. In the `.docx` a note's number looks like its text, with a space after it, and endnotes are counted 1, 2, 3 as
+  here: Word showed i, ii, iii.
 - **An empty paragraph that ends a section stays on the page before it when that is full**, as in Word. It made an empty page.
 - **The space between two paragraphs is the larger of the space after the first and the space before the second**, as in
   Word. Up to now it was both together, so pages can hold more than before. In a `.docx` with "Don't use HTML paragraph

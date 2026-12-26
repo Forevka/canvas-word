@@ -1549,7 +1549,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         setFont(charStyleToFont(block.marker.style));
         ctx.fillStyle = block.marker.style.color;
         (ctx as CanvasRenderingContext2D & { wordSpacing: string }).wordSpacing = "0px";
-        ctx.fillText(block.marker.text, block.marker.x, markerBaseline);
+        ctx.fillText(block.marker.text, block.marker.x, markerBaseline + runVerticalShift(block.marker.style)); // the number of a note is raised
       }
     }
     // TOC decoration — paint-only page number + dot leader on its line.
