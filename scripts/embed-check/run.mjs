@@ -29,6 +29,34 @@ const npm = (args, cwd) => execFileSync(process.execPath, [npmCli, ...args], { c
 const project = mkdtempSync(join(tmpdir(), "wordcanvas-embed-"));
 let server;
 let browser;
+/** Chromium can lose track of a promise that a script waits for while an editor loads ("Promise
+ *  was collected"), and Playwright then says that the page has navigated. So the page keeps the
+ *  answer, and is asked for it again and again. */
+const askOften = (page) => {
+  const evaluate = page.evaluate.bind(page);
+  let asked = 0;
+  page.evaluate = async (fn, arg) => {
+    const id = ++asked;
+    await evaluate(([id, fn, arg]) => {
+      const answers = (window.answers ??= {});
+      answers[id] = {};
+      answers[id].work = (async () => (0, eval)(`(${fn})`)(arg))().then(
+        (value) => (answers[id].done = { value }),
+        (e) => (answers[id].done = { error: String(e?.stack ?? e) }),
+      );
+    }, [id, String(fn), arg]);
+    for (const end = Date.now() + 60_000; ; await new Promise((r) => setTimeout(r, 20))) {
+      const done = await evaluate((id) => {
+        const { done } = window.answers[id];
+        if (done) delete window.answers[id];
+        return done;
+      }, id);
+      if (done?.error) throw new Error(done.error);
+      if (done) return done.value;
+      if (Date.now() > end) throw new Error(`nothing after 60 s from: ${String(fn).replace(/\s+/g, " ").slice(0, 160)}`);
+    }
+  };
+};
 const step = async (name, fn) => {
   const t = Date.now();
   await fn();
@@ -92,6 +120,7 @@ try {
   const errors = [];
   // For every page, so that the bundled app below is held to the same.
   const watch = async (p) => {
+    askOften(p);
     await p.route("**/*", (route) => {
       const url = route.request().url();
       if (url.startsWith(origin) || /^(data|blob):/.test(url)) return route.continue();
@@ -721,6 +750,7 @@ try {
   await step("the version history offers to compare only if the host wants that", async () => {
     // A server that has one document with one version.
     const online = await browser.newPage();
+    askOften(online);
     online.on("pageerror", (e) => errors.push(String(e)));
     await online.goto(origin);
     await online.waitForFunction(() => window.loaded);

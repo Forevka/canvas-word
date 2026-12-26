@@ -76,12 +76,18 @@ const open = async (who: string, doc?: string, before?: (page: Page) => Promise<
   const loading = new Set<string>();
   page.on("request", (r) => loading.add(r.url()));
   for (const event of ["requestfinished", "requestfailed"] as const) page.on(event, (r) => loading.delete(r.url()));
+  const failed: string[] = [];
+  page.on("requestfailed", (r) => failed.push(`${new Date().toISOString().slice(14, 23)} ${r.method()} ${r.url()}: ${r.failure()?.errorText}`));
   const evaluate = page.evaluate.bind(page) as (fn: unknown, arg?: unknown) => Promise<unknown>;
   page.evaluate = ((fn: unknown, arg?: unknown) =>
     within(30_000, `${who}'s page was asked for ${String(fn).replace(/\s+/g, " ").slice(0, 160)}`, evaluate(fn, arg)).catch(async (e: Error) => {
       if (/^nothing after/.test(e.message)) {
         const other = await within(3_000, "", evaluate(() => 1)).then(() => "answers other questions", () => "answers nothing at all");
         throw new Error(`${e.message}\n  loading: ${[...loading].join(", ") || "nothing"}\n  the page ${other}`);
+      }
+      if (/Failed to fetch/.test(e.message)) {
+        const server = await fetch(`http://127.0.0.1:${port}/`).then((r) => `answers ${r.status}`, (x: Error) => `doesn't answer: ${x.cause ?? x}`);
+        throw new Error(`${e.message}\n  failed: ${failed.join("\n          ") || "no request"}\n  the server ${server}`);
       }
       throw e;
     })) as Page["evaluate"];
