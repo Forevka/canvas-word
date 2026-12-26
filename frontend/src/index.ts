@@ -3214,7 +3214,8 @@ export function createEditor(
       return copyCells(doc, review, tableId, { r0: a.row, c0: a.col, r1: f.row, c1: f.col });
     }
     const o = orderedSelection();
-    return o && copyRange(doc, review, o[0], o[1]);
+    const pages = new Map(tree.pages.flatMap((p) => p.blocks.flatMap((b) => (b.toc ? [[b.blockId, b.toc.numText] as const] : []))));
+    return o && copyRange(doc, review, o[0], o[1], pages);
   };
 
   const copySelection = async (): Promise<void> => {

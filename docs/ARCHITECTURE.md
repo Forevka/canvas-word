@@ -195,6 +195,9 @@ IME candidate windows pop up in the right place).
 
 - **Copy/cut:** serialize selection to `text/html` + `text/plain` via the async Clipboard
   API (the HTML flavor makes paste into real Word/Docs work).
+  It is what is shown: suggestions count as made, and fields, notes and list numbers are
+  text. What HTML has no word for (a numbered heading, "1.1", a footnote) is written as Word
+  writes it, with the number in the text for everybody else.
 - **Paste:** sanitize incoming HTML → whitelist-map to runs/paragraph styles → insert as a
   model fragment. Plain-text fallback always works.
 
