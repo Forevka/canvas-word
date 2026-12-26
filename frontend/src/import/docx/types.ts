@@ -264,6 +264,8 @@ export type IRInline =
       anchorWrap?: "square" | "block";
       /** wp:positionH/wp:align when present. */
       anchorAlign?: "left" | "right" | "center";
+      /** The wp:anchor itself (see `keepAnchor`). */
+      anchorXml?: string;
       /** wp14:anchorId / wp14:editId on the wp:inline|wp:anchor container — Word's
        *  persistent drawing ids, preserved verbatim → ImageBlock.drawingId. */
       anchorId?: string;
@@ -321,6 +323,8 @@ export type IRInline =
       anchorWrap?: "square" | "block";
       /** wp:positionH/wp:align when present. */
       anchorAlign?: "left" | "right" | "center";
+      /** The wp:anchor itself (see `keepAnchor`). */
+      anchorXml?: string;
       /** Set for wrapNone anchors (shape sits behind/in-front of text). Maps to
        *  ShapeBlock.anchor — positioned absolutely, no flow height, no text reflow. */
       anchorFloat?: {
@@ -612,7 +616,13 @@ export interface IRTableCell {
 }
 
 export interface IRTableRow {
+  /** w:gridBefore, w:gridAfter: so many columns are left out at the start and at the end. */
+  gapBefore?: number;
+  gapAfter?: number;
   cells: IRTableCell[];
+  /** w:tblPrEx: its lines and padding, instead of those of the table. */
+  borders?: IRBorders;
+  cellMarginTwips?: IRCellMargin;
   /** w:trPr row properties (→ TableRow.props). `heightTwips`/`heightRule` from
    *  w:trHeight; `cantSplit` from w:cantSplit; `tblHeader` from w:tblHeader. */
   props?: {
@@ -712,8 +722,8 @@ export interface IRListLevel {
   /** Raw w:lvlText w:val — "%1." pattern, or the bullet glyph for bullets. */
   lvlText: string;
   start: number;
-  indentLeftTwips?: number;
-  hangingTwips?: number;
+  /** Where it stands (see `levelIndent`). */
+  indent: { indentLeftPx: number; hangingPx: number };
   /** w:lvl/w:rPr — marker glyph styling (esp. the bullet font). */
   markerRunProps?: IRRunProps;
 }

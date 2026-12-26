@@ -159,6 +159,15 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
     look at it works as before: two servers can then take a reply to a thread that is just being deleted
 
 ### Fixed
+- **A Word file that is opened and saved keeps its pages in Word.** Many moved: a report of 81 pages had 90 after
+  correcting one letter, and its table of contents was wrong. What was lost, or came back a little different: indents and tabs of
+  lists, padding, lines and widths of tables and their rows, the size of empty lines, line spacing to the last digit, "Keep with
+  next" where a style says it and the text doesn't, where a page or section break stands in its paragraph, how text runs
+  around a picture and where that hangs, and Word's compatibility settings. A picture beside the text no longer divides its paragraph.
+- The page numbers in a table of contents stay those of Word when the file is saved, until something that moves them is
+  written before them. Before, they became those of our pages. A table of contents that isn't filled yet stays one.
+- New documents open in today's Word, not in the compatibility mode of 2007. An opened file keeps the mode it has.
+- The rows of a table that have lines or padding of their own in a Word file are shown with them.
 - **Sections, page setup and breaks can be suggested.** While suggesting, these were changed right away: rejecting an Enter at
   the end of a landscape section lost the section with its header, also in PDF and print before anybody had decided, and a
   rejected section break stayed. Now rejecting gives the document as it was. The Review pane calls them "Page layout".

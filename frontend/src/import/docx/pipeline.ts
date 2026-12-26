@@ -3,10 +3,11 @@
 // pipeline runs under vitest in Node; worker.ts is just transport around this.
 
 import type { Block, BandContainer, Document, FieldDef, Paragraph, SectionProps, TextWatermark, Watermark } from "@cw/shared";
-import { BAND_CONTAINERS, effectiveSection, markImportedTocEntries, paragraphsOf, parseTocInstruction, textOfRuns } from "@cw/shared";
+import { BAND_CONTAINERS, effectiveSection, markImportedTocEntries, paragraphsOf, parseTocInstruction, textOfRuns, TOC_ENTRY_NUMBER } from "@cw/shared";
+import { amountBefore, READ_PAGE } from "../../export/docx/wordPages";
 import { watermarkSize } from "../../layout/watermark";
 import type { Carried } from "@cw/shared";
-import { carry, CARRY, PartReader, readParts, WORD_GOAL_VAR } from "./carry";
+import { carrySettings, PartReader, readParts, WORD_GOAL_VAR } from "./carry";
 import { findMainDocumentPart } from "./contentTypes";
 import { parseDocumentXml, parseEndnotesXml, parseFootnotesXml, parseHeaderFooterXml } from "./documentParser";
 import { buildStylesheet, buildTableStyles, createMapper, mapSdts, type LinkResolver, type Mapper } from "./mapToModel";
@@ -15,7 +16,7 @@ import { parseNumberingXml, EMPTY_NUMBERING } from "./numbering";
 import { findByType, parseRelationships, relsPartFor, type Relationships } from "./relationships";
 import { readSources } from "./sources";
 import { keepTableWidths } from "./tableWidth";
-import { createStyleResolver, parseStylesXml, resolveTableStyle, EMPTY_STYLES } from "./styles";
+import { createStyleResolver, createTableLayers, parseStylesXml, resolveTableStyle, EMPTY_STYLES } from "./styles";
 import { parseThemeXml, EMPTY_THEME } from "./theme";
 import { attr, el, els, numAttr, onOff, parseXml, rootEl } from "./xml";
 import { round2, twipsToPx } from "./units";
@@ -68,7 +69,6 @@ export function runImport(
   const styles = stylesXml !== undefined ? parseStylesXml(stylesXml, warnings) : EMPTY_STYLES;
   const themeXml = partByRelType(archive, rels, "theme") ?? archive.text("word/theme/theme1.xml");
   const theme = themeXml !== undefined ? parseThemeXml(themeXml) : EMPTY_THEME;
-  const resolver = createStyleResolver(styles, theme);
   const numberingXml = partByRelType(archive, rels, "numbering") ?? archive.text("word/numbering.xml");
   const numbering = numberingXml !== undefined ? parseNumberingXml(numberingXml) : EMPTY_NUMBERING;
   progress("styles", 1);
@@ -83,10 +83,12 @@ export function runImport(
   progress("map", 0);
   const settingsXml = partByRelType(archive, rels, "settings") ?? archive.text("word/settings.xml");
   const settings: ParsedSettings = settingsXml !== undefined ? parseSettings(settingsXml) : { evenAndOdd: false };
+  const resolver = createStyleResolver(styles, theme, Number(settings.compatSettings?.find((c) => c.name === "compatibilityMode")?.val ?? 12) < 15);
   const bands = inheritedBands(ir.blocks, ir.section, settings.evenAndOdd);
   const mapper = createMapper(
     warnings,
     resolver,
+    createTableLayers(styles),
     ir.sdts,
     numbering,
     (styleId) => resolveTableStyle(styles, styleId),
@@ -138,7 +140,7 @@ export function runImport(
     const own = bands.get(props)!;
     for (const slot of BAND_CONTAINERS) {
       const relId = own.get(slot) ?? (/First|Even/.test(slot) ? own.get(defaultOf(slot)) : undefined);
-      if (section[slot] ? relId === bands.get(null)!.get(slot) : !own.get(slot)) continue;
+      if (section[slot] ? relId === bands.get(null)!.get(slot) : own.get(slot) === undefined) continue;
       const blocks = sharedStory(relId);
       if (blocks || section[slot] || !watermarks.has(relId!) || (patch[defaultOf(slot)] ?? section[defaultOf(slot)])) patch[slot] = blocks ?? [];
     }
@@ -235,9 +237,14 @@ export function runImport(
   const tocIds = new Map(others.flatMap((t, i) => t.blockIds.map((id) => [id, `toc${i + 1}`] as const)));
   if (others.length > 0) doc.tocs = Object.fromEntries(others.map((t, i) => [`toc${i + 1}`, { instruction: t.instruction }]));
   if (toc) doc.tocInstruction = toc.instruction;
+  const pages = new Map(tocFields.length > 0 ? doc.blocks.flatMap((b) => (b.kind === "paragraph" ? [[b.id, TOC_ENTRY_NUMBER.exec(textOfRuns(b.runs))?.[1]] as const] : [])) : []);
   if (tocFields.length > 0) markImportedTocEntries(doc, undefined, tocIds);
   const marked = new Set<string>();
   for (const b of doc.blocks) if (b.kind === "paragraph" && b.style.tocEntry) marked.add(b.id);
+  if (marked.size > 0) {
+    const before = amountBefore(doc);
+    for (const b of doc.blocks) if (b.kind === "paragraph" && marked.has(b.id)) b.style.carried = { ...b.style.carried, [READ_PAGE]: `${pages.get(b.id)} ${before.get(b.style.tocEntry!.targetId) ?? 0}` };
+  }
   if (toc && !toc.blockIds.some((id) => marked.has(id))) doc.tocAnchorBlockId = toc.blockIds[0]!;
   const byId = new Map(others.length > 0 ? doc.blocks.map((b) => [b.id, b]) : []);
   for (const { blockIds } of others) {
@@ -429,8 +436,6 @@ function parseSettings(settingsXml: string): ParsedSettings {
     vars.children = vars.children.filter((c) => c !== goal); // the rest is carried
     if (vars.children.length === 0) root.children = root.children.filter((c) => c !== vars);
   }
-  const carried = carry(root, CARRY.settings);
-  if (carried) out.carried = carried;
   const twips = numAttr(el(root, "w:defaultTabStop"), "w:val");
   // Word's own default is 720 twips; only carry an explicit, non-default value so a
   // plain document keeps the engine's fallback constant (no needless model field).
@@ -442,6 +447,8 @@ function parseSettings(settingsXml: string): ParsedSettings {
       .filter((c) => c.name !== "");
     if (settings.length > 0) out.compatSettings = settings;
   }
+  const carried = carrySettings(root);
+  if (carried) out.carried = carried;
   // w15:docId (Office 2013+) — a GUID Word keeps stable across edits. Parsers see it
   // under either the w15 or (older) w14 namespace; accept both, prefer w15.
   const docId15 = el(root, "w15:docId");

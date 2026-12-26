@@ -34,12 +34,14 @@ export function settingsXml(opts: SettingsXmlOptions): string {
       ? opts.defaultTabStopPx
       : undefined;
   // w:displayBackgroundShape makes Word actually paint w:background (the page color).
+  const carried = carriedXml(opts.carried, "settings");
+  const switches = carried.find((x) => x.startsWith("<w:compat>"))?.slice("<w:compat>".length, -"</w:compat>".length) ?? "";
   const compat =
-    compatSettings.length > 0
+    compatSettings.length > 0 || switches
       ? el(
           "w:compat",
           undefined,
-          compatSettings
+          switches + compatSettings
             .map((c) => el("w:compatSetting", { "w:name": c.name, "w:uri": c.uri, "w:val": c.val }))
             .join(""),
         )
@@ -48,7 +50,6 @@ export function settingsXml(opts: SettingsXmlOptions): string {
   // CT_Settings is an xsd:sequence; Word rejects out-of-order children (issue #180).
   // w15:docId (Office 2013+) rides at the end via the w15 extension; the namespace +
   // mc:Ignorable are declared on the root below.
-  const carried = carriedXml(opts.carried, "settings");
   if (opts.wordGoal !== undefined && opts.wordGoal > 0) {
     // The document may have variables of its own, and there is one element for all of them.
     const goal = el("w:docVar", { "w:name": WORD_GOAL_VAR, "w:val": Math.round(opts.wordGoal) });
@@ -62,7 +63,7 @@ export function settingsXml(opts: SettingsXmlOptions): string {
     opts.evenAndOdd ? el("w:evenAndOddHeaders") : "",
     compat,
     docId !== undefined ? el("w15:docId", { "w15:val": docId }) : "",
-    ...carried,
+    ...carried.filter((x) => !x.startsWith("<w:compat>")),
   ].filter((x) => x !== "");
   const body = orderChildren(children, SETTINGS_ORDER).join("");
   const ns = {

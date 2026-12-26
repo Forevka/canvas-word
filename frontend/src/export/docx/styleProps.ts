@@ -118,7 +118,7 @@ export function runPropsXml(s: CharStyle): string {
     children.push(el("w:highlight", { "w:val": "none" }), shdClearXml());
   }
   if (s.verticalAlign) children.push(el("w:vertAlign", { "w:val": s.verticalAlign === "super" ? "superscript" : "subscript" }));
-  else if (s.footnoteRef || s.endnoteRef) children.push(el("w:vertAlign", { "w:val": "baseline" })); // else it is read as raised
+  else if (s.footnoteRef || s.endnoteRef || s.charStyleId) children.push(el("w:vertAlign", { "w:val": "baseline" })); // else it is read as raised
   children.push(...runEffectsXml(s));
   // Emit an explicit OFF (w:val="0") so an imported w:rtl="0" round-trips and can
   // still clear an inherited RTL run style; undefined stays absent.
@@ -255,8 +255,8 @@ export function partialPPrXml(p: Partial<ParaStyle>, list?: StyleList): string {
   if (Object.keys(ind).length > 0) out.push(el("w:ind", ind));
   if (p.contextualSpacing === true) out.push(el("w:contextualSpacing"));
   else if (p.contextualSpacing === false) out.push(el("w:contextualSpacing", { "w:val": "0" }));
-  if (p.keepWithNext) out.push(el("w:keepNext"));
-  if (p.keepLinesTogether) out.push(el("w:keepLines"));
+  if (p.keepWithNext !== undefined) out.push(el("w:keepNext", p.keepWithNext ? undefined : { "w:val": "0" }));
+  if (p.keepLinesTogether !== undefined) out.push(el("w:keepLines", p.keepLinesTogether ? undefined : { "w:val": "0" }));
   // Minor paragraph props (issue #62) — see documentXml.pPrXml. In a style patch
   // `false` is a real override, so emit each on/off element whenever it is DEFINED
   // (false → w:val="0") to keep the style contract lossless.
@@ -316,7 +316,7 @@ function tblStylePrXml(cond: TableCond, props: TableCondProps): string {
 
 /** One table style. Base (wholeTable) → rPr/pPr + tblPr(borders/shd/band sizes);
  *  each other condition → a w:tblStylePr. */
-export function tableStyleXml(style: TableStyle): string {
+export function tableStyleXml(style: TableStyle, isDefault = false): string {
   const base = style.conds.wholeTable ?? {};
   const tblPrKids: string[] = [];
   if (style.rowBandSize !== undefined) tblPrKids.push(el("w:tblStyleRowBandSize", { "w:val": style.rowBandSize }));
@@ -338,5 +338,5 @@ export function tableStyleXml(style: TableStyle): string {
     tblPr,
     ...conds,
   ].filter((x) => x !== "");
-  return el("w:style", { "w:type": "table", "w:styleId": style.id }, orderChildren(body, STYLE_ORDER).join(""));
+  return el("w:style", { "w:type": "table", "w:styleId": style.id, ...(isDefault ? { "w:default": "1" } : {}) }, orderChildren(body, STYLE_ORDER).join(""));
 }

@@ -13,6 +13,7 @@ import type {
   CustomBlock,
   EquationBlock,
   FieldDef,
+  ImageBlock,
   Paragraph,
   ParaStyle,
   RowProps,
@@ -20,16 +21,22 @@ import type {
   SdtProps,
   SectionProps,
   ShapeGroup,
+  ShapeBlock,
   ShapeGroupChild,
   TableBlock,
   TableBorders,
   TableCell,
   TableCondOverrides,
+  TableRow,
 } from "@cw/shared";
 import type { BibliographyData, CitationItem, DerivedCitations, Document, FieldSpec } from "@cw/shared";
-import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, isBibliography, isForeignField, isHostField, itemsOf, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, soundSection, splitMergeFields, splitRunsAt, textOfRuns } from "@cw/shared";
+import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, isBibliography, isForeignField, isHostField, itemsOf, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns } from "@cw/shared";
 import { PAGE_BORDER_DEFAULT_SPACE } from "../../paint/paintStyle";
+import { anchorAsRead, DRAWING_NS } from "../../import/docx/anchor";
+import { HOLDS, indentXml, listPlace, LOOSE, PLAIN, xmlOf } from "../../import/docx/carry";
 import { CITED_ONLY } from "../../import/docx/sources";
+import { round2, twipsToPx } from "../../import/docx/units";
+import { children, el as childOf, els, numAttr, parseXml, rootEl, type XmlNode } from "../../import/docx/xml";
 import { pxToEighthPoints, pxToEmu, pxToHalfPoints, pxToTwips } from "../units";
 import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
 import { borderEdgeXml, hexColor as hex } from "./mappings";
@@ -39,7 +46,7 @@ import { paraBordersXml, paraCoreXml, runPropsXml as rPrXml, shdClearXml, shdFil
 import { CARRIED_OBJECT, carriedXml, objectXml, type PartWriter } from "./carry";
 import { orderChildren, PPR_ORDER, SECTPR_ORDER, TBLPR_ORDER, TCPR_ORDER } from "./schemaOrder";
 import { getBlockType } from "../../blockRegistry";
-import { columnWidths, DEFAULT_CELL_MARGIN } from "../../import/docx/tableWidth";
+import { columnWidths, DEFAULT_CELL_MARGIN, sizeAsRead } from "../../import/docx/tableWidth";
 import { el, escapeText, textEl, WML_NS, XML_DECL } from "./xmlWrite";
 import { mathmlToOmml } from "../../mathml/toOmml";
 export interface ExportBookmarkMark {
@@ -91,10 +98,11 @@ export interface PartCtx {
    *  body those tokens stay literal text — symmetric with import, which only
    *  tokenizes fields in bands. */
   fieldTokens?: boolean;
-  /** Heading blockId → displayed page number, from a layout pass — the cached
-   *  result baked into each TOC entry's PAGEREF field so a non-updating viewer
-   *  shows correct numbers (Word recomputes on F9 regardless). */
-  tocPages?: Map<string, string>;
+  /** The paragraph that a table of contents shows while it has no entries. */
+  emptyToc?: Block;
+  /** Where a heading is: the cached result baked into each TOC entry's PAGEREF field, so a
+   *  non-updating viewer shows correct numbers (Word recomputes on F9 regardless). */
+  pageOf?: (blockId: string) => string | undefined;
   /** Ensure the heading block has an in-document bookmark (synthesizing one if the
    *  doc has none) and return its name, so a live PAGEREF can point at it. Returns
    *  undefined if the target block doesn't exist (dangling TOC entry). */
@@ -366,6 +374,30 @@ function sdtPrXml(props: SdtProps | undefined, ctx: PartCtx): string {
 // ---------------------------------------------------------------------------
 // Paragraphs
 
+/** The indents, if one that the paragraph's style has isn't there: Word has to be told. */
+function noIndentXml(style: ParaStyle, ctx: PartCtx): string | undefined {
+  const sheet = ctx.citing.doc.stylesheet;
+  const named = sheet && resolveStyle(sheet, style.namedStyle ?? sheet.defaultStyleId).para;
+  if (!named || style.list || (["indentLeftPx", "indentRightPx", "indentFirstLinePx"] as const).every((k) => style[k] || !named[k])) return undefined;
+  return indentXml({ indentLeftPx: style.indentLeftPx, indentRightPx: style.indentRightPx ?? 0, indentFirstLinePx: style.indentFirstLinePx });
+}
+
+/** The w:ind of a paragraph in a list, which counts instead of that of the level: here it is on
+ *  top of it. Undefined if it has none of its own. */
+function listIndentXml(style: ParaStyle, ctx: PartCtx): string | undefined {
+  const levels = style.list && ctx.citing.doc.lists?.[style.list.listId]?.levels;
+  const level = levels?.[Math.min(style.list!.level, levels.length - 1)];
+  if (!level) return undefined;
+  const right = style.indentRightPx ?? 0;
+  if (style.carried?.["w:numPr"] === listPlace(style.list!)) {
+    const [xml] = carriedXml(style.carried, "listIndent");
+    const ind = xml ? rootEl(parseXml(xml, "document.xml"), "w:ind") : undefined;
+    const px = (name: string): number => round2(twipsToPx(numAttr(ind, name) ?? 0));
+    if (ind && Math.max(0, round2(px("w:left") - level.indentLeftPx)) === style.indentLeftPx && px("w:right") === round2(right)) return xml;
+  }
+  return style.indentLeftPx ? el("w:ind", { "w:left": pxToTwips(level.indentLeftPx + style.indentLeftPx), ...(right ? { "w:right": pxToTwips(right) } : {}) }) : undefined;
+}
+
 function pPrXml(style: ParaStyle, ctx: PartCtx, markRun?: CharStyle): string {
   const c: string[] = [];
   if (style.namedStyle) c.push(el("w:pStyle", { "w:val": style.namedStyle }));
@@ -378,8 +410,9 @@ function pPrXml(style: ParaStyle, ctx: PartCtx, markRun?: CharStyle): string {
     c.push(el("w:numPr", undefined, el("w:numId", { "w:val": 0 })));
   }
   if (style.pageBreakBefore) c.push(el("w:pageBreakBefore"));
-  if (style.keepWithNext) c.push(el("w:keepNext"));
-  if (style.keepLinesTogether) c.push(el("w:keepLines"));
+  const next = style.keepWithNext && !String(style.carried?.[LOOSE] ?? "").includes("next");
+  if (style.keepWithNext !== undefined) c.push(el("w:keepNext", next ? undefined : { "w:val": "0" }));
+  if (style.keepLinesTogether !== undefined) c.push(el("w:keepLines", style.keepLinesTogether ? undefined : { "w:val": "0" }));
   // Minor paragraph props (issue #62). Each on/off element is emitted whenever the
   // field is DEFINED (an explicit "0" preserves an OFF that overrides a true value
   // inherited from style.namedStyle); absent stays absent. w:textAlignment is the
@@ -413,12 +446,14 @@ function pPrXml(style: ParaStyle, ctx: PartCtx, markRun?: CharStyle): string {
   // bidi / spacing / indent / contextualSpacing / jc / tabs — shared with the TOC
   // generator. paraCoreXml owns w:bidi (do NOT re-emit it here or the pPr would
   // carry two of them). Its elements are spread in so the whole pPr sorts as one list.
-  c.push(...paraCoreXml(style));
+  const indent = listIndentXml(style, ctx) ?? noIndentXml(style, ctx);
+  const [spread] = style.align === "justify" ? carriedXml(style.carried, "spread") : [];
+  c.push(...paraCoreXml(style).filter((x) => !(indent && x.startsWith("<w:ind ")) && !(spread && x.startsWith("<w:jc "))), ...(indent ? [indent] : []), ...(spread ? [spread] : []));
 
   // The paragraph mark's run props size empty lines on re-import.
   if (markRun) c.push(rPrXml(markRun));
 
-  c.push(...carriedXml(style.carried, "pPr"));
+  c.push(...carriedXml(style.carried, "pPr").filter((x) => !markRun || !x.startsWith("<w:rPr")));
 
   // A mid-document section break rides the paragraph that ENDS the section.
   if (style.sectionBreak && ctx.sectPr) c.push(ctx.sectPr(style.sectionBreak));
@@ -541,12 +576,13 @@ function drawingIdAttrs(drawingId: { anchorId?: string; editId?: string } | unde
 // ---------------------------------------------------------------------------
 // Tables
 
-function bordersXml(tag: string, b: CellBorders | TableBorders): string {
+/** `none`: what isn't there though the table has it. */
+function bordersXml(tag: string, b: CellBorders | TableBorders, none: readonly Side[] = []): string {
   // CT_TblBorders / CT_TcBorders share the top/left/bottom/right prefix; the two
   // interior edges (insideH/insideV) follow and exist only on table-level borders.
   const inside = b as TableBorders;
   const inner =
-    borderEdgeXml("top", b.top) + borderEdgeXml("left", b.left) + borderEdgeXml("bottom", b.bottom) + borderEdgeXml("right", b.right) +
+    (["top", "left", "bottom", "right"] as const).map((e) => (!b[e] && none.includes(e) ? el(`w:${e}`, { "w:val": "nil" }) : borderEdgeXml(e, b[e]))).join("") +
     borderEdgeXml("insideH", inside.insideH) + borderEdgeXml("insideV", inside.insideV);
   // Always emit the element when a borders object is present, even with no edges:
   // an empty <w:tcBorders/> is the author's explicit "no borders", which the
@@ -555,21 +591,19 @@ function bordersXml(tag: string, b: CellBorders | TableBorders): string {
   return el(tag, undefined, inner);
 }
 
+const cellWidthXml = (w: NonNullable<TableCell["preferredWidth"]>, width: number | undefined): string =>
+  width !== undefined
+    ? el("w:tcW", { "w:w": width, "w:type": "dxa" })
+    : w.type === "pct"
+    ? el("w:tcW", { "w:w": Math.round(w.px * 5000), "w:type": "pct" })
+    : el("w:tcW", { "w:w": pxToTwips(w.px), "w:type": "dxa" });
+
 /** `width`: in twips, instead of what the cell says about itself. */
-function cellXml(cell: TableCell, ctx: PartCtx, vMergeRestart = false, width?: number): string {
+function cellXml(cell: TableCell, ctx: PartCtx, vMergeRestart: boolean, width: number | undefined, none: readonly Side[]): string {
   const pr: string[] = [];
   // w:tcW preferred width (precedes w:gridSpan per CT_TcPr). pct: px holds the
   // 0..1 fraction of the table width → fiftieths of a percent.
-  if (cell.preferredWidth) {
-    const w = cell.preferredWidth;
-    pr.push(
-      width !== undefined
-        ? el("w:tcW", { "w:w": width, "w:type": "dxa" })
-        : w.type === "pct"
-        ? el("w:tcW", { "w:w": Math.round(w.px * 5000), "w:type": "pct" })
-        : el("w:tcW", { "w:w": pxToTwips(w.px), "w:type": "dxa" }),
-    );
-  }
+  if (cell.preferredWidth) pr.push(cellWidthXml(cell.preferredWidth, width));
   if (cell.colSpan && cell.colSpan > 1) pr.push(el("w:gridSpan", { "w:val": cell.colSpan }));
   // vMerge restart opens a vertical merge whose continue cells are synthesized in
   // the rows below (see tableXml). gridSpan precedes vMerge per CT_TcPr.
@@ -578,21 +612,13 @@ function cellXml(cell: TableCell, ctx: PartCtx, vMergeRestart = false, width?: n
   // w:shd so a cell "No Color" over a shaded table/table-style survives round-trip.
   if (cell.shading) pr.push(shdFillXml(cell.shading));
   else if (cell.shadingCleared) pr.push(shdClearXml());
-  if (cell.borders) pr.push(bordersXml("w:tcBorders", cell.borders));
+  if (cell.borders) pr.push(bordersXml("w:tcBorders", cell.borders, none));
   // w:noWrap (CT_OnOff) precedes w:tcMar per CT_TcPr.
   if (cell.noWrap) pr.push(el("w:noWrap"));
   // Cell padding (w:tcMar). The importer resolves every side onto cell.margin, so
   // omitting it would re-import as Word's default (0 top/bottom) — silently
   // shrinking every row and drifting page count. Emit all four sides to round-trip.
-  if (cell.margin) {
-    const m = cell.margin;
-    pr.push(el("w:tcMar", undefined,
-      el("w:top", { "w:w": pxToTwips(m.top), "w:type": "dxa" }) +
-      el("w:left", { "w:w": pxToTwips(m.left), "w:type": "dxa" }) +
-      el("w:bottom", { "w:w": pxToTwips(m.bottom), "w:type": "dxa" }) +
-      el("w:right", { "w:w": pxToTwips(m.right), "w:type": "dxa" }),
-    ));
-  }
+  if (cell.margin) pr.push(cellMarginXml("w:tcMar", cell.margin));
   // w:textDirection + w:tcFitText follow w:tcMar and precede w:vAlign per CT_TcPr.
   if (cell.textDirection) pr.push(el("w:textDirection", { "w:val": cell.textDirection }));
   if (cell.fitText) pr.push(el("w:tcFitText"));
@@ -610,43 +636,80 @@ function cellXml(cell: TableCell, ctx: PartCtx, vMergeRestart = false, width?: n
 }
 
 /** An active vertical merge, keyed by its START column: how many continue rows
- *  remain, how many grid columns it spans, and the owner's resolved borders. */
+ *  remain, how many grid columns it spans, and the owner and its width. */
 interface PendingMerge {
   remaining: number;
   span: number;
-  borders: CellBorders | undefined;
+  cell: TableCell;
+  width: number | undefined;
+  none: readonly Side[];
 }
+
+type Side = "top" | "left" | "bottom" | "right";
 
 /** A synthesized w:vMerge="continue" cell for one band of an open vertical merge.
  *  Word renders a merged cell's edges from its constituent cells, NOT the restart
  *  cell alone: the side borders repeat on every band, and the merged region's
  *  bottom is taken from the FINAL continue cell. We mirror the owner's borders
- *  onto each band so Word draws the same box the engine paints from the owner. */
-function continueCellXml(m: PendingMerge): string {
+ *  onto each band so Word draws the same box the engine paints from the owner. Its width
+ *  and padding, and the height of its paragraph, count in Word as those of any cell do:
+ *  they are the owner's, or what the file had there (`read`). */
+function continueCellXml(m: PendingMerge, read: XmlNode | undefined): string {
+  const { borders, preferredWidth, margin } = m.cell;
   const pr: string[] = [];
+  const was = read && childOf(read, "w:tcPr");
+  if (preferredWidth && (!was || m.width !== undefined)) pr.push(cellWidthXml(preferredWidth, m.width));
+  if (was) pr.push(...children(was).filter((c) => c.tagName !== "w:tcW" || m.width === undefined).map((c) => xmlOf(c, PLAIN) ?? ""));
+  else if (margin) pr.push(cellMarginXml("w:tcMar", margin));
   if (m.span > 1) pr.push(el("w:gridSpan", { "w:val": m.span })); // gridSpan precedes vMerge per CT_TcPr
   pr.push(el("w:vMerge", { "w:val": "continue" }));
-  if (m.borders) {
+  if (borders) {
     const isFinalBand = m.remaining === 1; // last continue row owns the merge's bottom edge
     const b: CellBorders = {};
-    if (m.borders.left) b.left = m.borders.left;
-    if (m.borders.right) b.right = m.borders.right;
-    if (isFinalBand && m.borders.bottom) b.bottom = m.borders.bottom;
-    if (b.left || b.right || b.bottom) pr.push(bordersXml("w:tcBorders", b));
+    if (borders.left) b.left = borders.left;
+    if (borders.right) b.right = borders.right;
+    if (isFinalBand && borders.bottom) b.bottom = borders.bottom;
+    const none = m.none.filter((e) => e !== "top" && (e !== "bottom" || isFinalBand));
+    if (b.left || b.right || b.bottom || none.length > 0) pr.push(bordersXml("w:tcBorders", b, none));
   }
-  return el("w:tc", undefined, el("w:tcPr", undefined, orderChildren(pr, TCPR_ORDER).join("")) + el("w:p"));
+  const p = read && childOf(read, "w:p");
+  return el("w:tc", undefined, el("w:tcPr", undefined, orderChildren(pr, TCPR_ORDER).join("")) + ((p && xmlOf(p, PLAIN)) ?? el("w:p")));
+}
+
+/** The continued cells of a row as the file had them, if there are still as many. */
+function continuedAsRead(props: RowProps | undefined, count: number): XmlNode[] | undefined {
+  const [xml] = carriedXml(props?.carried, "continued");
+  const cells = xml ? els(rootEl(parseXml(xml, "document.xml"), "w:tr")!, "w:tc") : [];
+  return cells.length === count ? cells : undefined;
+}
+
+/** Whether a cell stands for the columns that a row leaves out at its start or end, because it
+ *  did when it was read and nothing has been done to it since. */
+function isGap({ cells, props }: TableRow, at: number): boolean {
+  const cell = cells[at];
+  const tag = at === 0 ? "w:gridBefore" : "w:gridAfter";
+  if (!cell || cells.length < 2 || props?.carried?.[tag] === undefined) return false;
+  const [only, ...more] = cell.blocks;
+  return more.length === 0 && only?.kind === "paragraph" && textOfRuns(only.runs) === "" && !cell.rowSpan && !cell.shading && !!cell.borders && Object.keys(cell.borders).length === 0;
 }
 
 /** w:trPr — row properties. w:cantSplit/w:tblHeader are on/off toggles; w:trHeight
  *  carries the height in twips + the hRule. Returns "" when there are no props, so
  *  a plain row emits no w:trPr. */
-function rowPrXml(props: RowProps | undefined): string {
+function rowPrXml(props: RowProps | undefined, gaps: { before: TableCell | undefined; after: TableCell | undefined }): string {
   if (!props) return "";
   const pr: string[] = [];
   if (props.cantSplit) pr.push(el("w:cantSplit"));
   if (props.height) pr.push(el("w:trHeight", { "w:val": pxToTwips(props.height.value), "w:hRule": props.height.rule }));
   if (props.repeatHeader) pr.push(el("w:tblHeader"));
-  pr.push(...carriedXml(props.carried, "trPr")); // these may stand in any order
+  // These may stand in any order.
+  for (const xml of carriedXml(props.carried, "trPr")) {
+    const [, what, side] = /^<w:(grid|w)(Before|After)/.exec(xml) ?? [];
+    const gap = side === "Before" ? gaps.before : gaps.after;
+    if (!what) pr.push(xml);
+    else if (gap && what === "grid") pr.push(el(`w:grid${side}`, { "w:val": gap.colSpan ?? 1 }));
+    else if (gap && props.carried![`w:grid${side}`]!.includes(`"${gap.colSpan ?? 1}"`)) pr.push(xml);
+  }
   return pr.length > 0 ? el("w:trPr", undefined, pr.join("")) : "";
 }
 
@@ -669,6 +732,14 @@ function tableXml(table: TableBlock, ctx: PartCtx): string {
   const widthAt = (col: number, span: number): number | undefined =>
     mode === "fixed" && !asRead ? widths.slice(col, col + span).reduce((a, b) => a + b, 0) : undefined;
 
+  // A cell's lines are all it has here. In Word it has those of the table where it says nothing.
+  const none = ({ borders }: TableCell, row: number, rows: number, col: number, span: number): Side[] => {
+    const of = table.defaultBorders;
+    if (!borders || !of) return [];
+    const theirs = { top: row === 0 ? of.top : of.insideH, bottom: row + rows >= table.rows.length ? of.bottom : of.insideH, left: col === 0 ? of.left : of.insideV, right: col + span >= colCount ? of.right : of.insideV };
+    return (["top", "left", "bottom", "right"] as const).filter((e) => !borders[e] && theirs[e]);
+  };
+
   // Active vertical merges, indexed by their START column (covered columns stay
   // undefined — we emit one gridSpan'd continue cell and skip past them).
   const pending = new Array<PendingMerge | undefined>(colCount).fill(undefined);
@@ -679,7 +750,7 @@ function tableXml(table: TableBlock, ctx: PartCtx): string {
     while (col < colCount) {
       const m = pending[col];
       if (!m || m.remaining <= 0) break;
-      out.push(continueCellXml(m));
+      out.push(continueCellXml(m, continued?.shift()));
       m.remaining--;
       if (m.remaining <= 0) pending[col] = undefined;
       col += m.span;
@@ -688,24 +759,32 @@ function tableXml(table: TableBlock, ctx: PartCtx): string {
   };
 
   const rowsXml: string[] = [];
-  for (const row of table.rows) {
+  let continued: XmlNode[] | undefined;
+  for (const [at, row] of table.rows.entries()) {
+    continued = continuedAsRead(row.props, pending.filter((m) => m && m.remaining > 0).length);
     let col = 0;
     const out: string[] = [];
+    const gaps = { before: isGap(row, 0) ? row.cells[0] : undefined, after: isGap(row, row.cells.length - 1) ? row.cells.at(-1) : undefined };
     for (const cell of row.cells) {
+      if (cell === gaps.before || cell === gaps.after) {
+        col += cell.colSpan ?? 1;
+        continue;
+      }
       // Continue cells for merges still spanning down from a row above.
       col = emitContinues(col, out);
       const span = cell.colSpan ?? 1;
       if (cell.rowSpan && cell.rowSpan > 1) {
-        out.push(cellXml(cell, ctx, true, widthAt(col, span)));
-        pending[col] = { remaining: cell.rowSpan - 1, span, borders: cell.borders };
+        const without = none(cell, at, cell.rowSpan, col, span);
+        out.push(cellXml(cell, ctx, true, widthAt(col, span), without));
+        pending[col] = { remaining: cell.rowSpan - 1, span, cell, width: widthAt(col, span), none: without };
       } else {
-        out.push(cellXml(cell, ctx, false, widthAt(col, span)));
+        out.push(cellXml(cell, ctx, false, widthAt(col, span), none(cell, at, 1, col, span)));
       }
       col += span;
     }
     // Trailing columns still under a span.
     col = emitContinues(col, out);
-    rowsXml.push(el("w:tr", undefined, rowPrXml(row.props) + out.join("")));
+    rowsXml.push(el("w:tr", undefined, carriedXml(row.props?.carried, "exceptions").join("") + rowPrXml(row.props, gaps) + out.join("")));
   }
 
   // w:tblStyle (style reference) must precede the rest of tblPr; w:tblLook records
@@ -720,7 +799,8 @@ function tableXml(table: TableBlock, ctx: PartCtx): string {
   // A preferred TOTAL width is honored only in fixed layout; emit it as the real
   // w:tblW (absolute dxa or percentage) so it round-trips instead of the auto width.
   const pref = mode === "fixed" ? table.preferredWidth : undefined;
-  const tblWEl =
+  const verbatim = asRead && sizeAsRead(table) ? carriedXml(table.carried, "tableSize").filter((x) => x !== "<w:tblLayout/>") : undefined;
+  const tblWEl = verbatim ? "" :
     mode === "autofitWindow"
       ? el("w:tblW", { "w:w": 5000, "w:type": "pct" })
       : pref?.type === "px"
@@ -728,7 +808,7 @@ function tableXml(table: TableBlock, ctx: PartCtx): string {
         : pref?.type === "pct"
           ? el("w:tblW", { "w:w": Math.round(pref.value * 50), "w:type": "pct" })
           : el("w:tblW", { "w:w": 0, "w:type": "auto" });
-  const tblLayoutEl = el("w:tblLayout", { "w:type": mode === "fixed" ? "fixed" : "autofit" });
+  const tblLayoutEl = verbatim ? "" : el("w:tblLayout", { "w:type": mode === "fixed" ? "fixed" : "autofit" });
   // w:jc sits between w:tblW and w:tblLayout in CT_TblPrBase's element order.
   const jcEl = table.align && table.align !== "left" ? el("w:jc", { "w:val": table.align }) : "";
   // Table-level defaults (issue #48): w:tblBorders / w:shd / w:tblCellMar. Per
@@ -740,7 +820,7 @@ function tableXml(table: TableBlock, ctx: PartCtx): string {
   const shdEl = table.defaultShading ? shdFillXml(table.defaultShading) : "";
   // A cell that says nothing has the padding it is laid out with here. In Word it would have none.
   const cellMar = table.defaultCellMargin ?? (table.rows.some((r) => r.cells.some((c) => !c.margin)) ? DEFAULT_CELL_MARGIN : undefined);
-  const cellMarEl = cellMar ? tblCellMarXml(cellMar) : "";
+  const cellMarEl = cellMar ? cellMarginXml("w:tblCellMar", cellMar) : "";
   // Minor & advanced props (issue #61). Per CT_TblPrBase ordering: w:tblOverlap and
   // w:bidiVisual sit right after w:tblStyle (before w:tblW); w:tblInd follows w:jc
   // (before w:tblBorders); w:tblCaption/w:tblDescription are the final children
@@ -751,14 +831,14 @@ function tableXml(table: TableBlock, ctx: PartCtx): string {
   const captionEl = table.caption ? el("w:tblCaption", { "w:val": table.caption }) : "";
   const descEl = table.description ? el("w:tblDescription", { "w:val": table.description }) : "";
   const tblPr = el("w:tblPr", undefined,
-    orderChildren([styleRef, overlapEl, bidiEl, tblWEl, jcEl, tblIndEl, bordersEl, shdEl, tblLayoutEl, cellMarEl, look, captionEl, descEl, ...carriedXml(table.carried, "tblPr")].filter((x) => x !== ""), TBLPR_ORDER).join(""));
+    orderChildren([styleRef, overlapEl, bidiEl, tblWEl, jcEl, tblIndEl, bordersEl, shdEl, tblLayoutEl, cellMarEl, look, captionEl, descEl, ...(verbatim ?? []), ...carriedXml(table.carried, "tblPr")].filter((x) => x !== ""), TBLPR_ORDER).join(""));
   return el("w:tbl", undefined, tblPr + el("w:tblGrid", undefined, grid) + rowsXml.join(""));
 }
 
-/** w:tblCellMar — the table-wide default cell padding (all four sides), mirroring
- *  the per-cell w:tcMar shape. Each cell's own w:tcMar still overrides per side. */
-function tblCellMarXml(m: { top: number; right: number; bottom: number; left: number }): string {
-  return el("w:tblCellMar", undefined,
+/** w:tblCellMar — the table-wide default cell padding (all four sides), and w:tcMar, a cell's
+ *  own, which overrides it per side. */
+function cellMarginXml(tag: "w:tblCellMar" | "w:tcMar", m: { top: number; right: number; bottom: number; left: number }): string {
+  return el(tag, undefined,
     el("w:top", { "w:w": pxToTwips(m.top), "w:type": "dxa" }) +
     el("w:left", { "w:w": pxToTwips(m.left), "w:type": "dxa" }) +
     el("w:bottom", { "w:w": pxToTwips(m.bottom), "w:type": "dxa" }) +
@@ -785,8 +865,13 @@ export function blockXml(block: Block, ctx: PartCtx): string {
   if (block.kind === "table") return tableXml(block, ctx);
   if (block.kind === "equation") return equationParagraphXml(block, ctx);
   if (block.kind === "custom") return customBlockXml(block, ctx);
-  if (block.kind === "shape") return shapeParagraphXml(block, ctx);
-  return imageParagraphXml(block, ctx);
+  const xml = block.kind === "shape" ? shapeParagraphXml(block, ctx) : imageParagraphXml(block, ctx);
+  const said = carriedXml(block.carried, "objectPPr");
+  if (said.length === 0 || !xml.startsWith("<w:p><w:pPr>")) return xml;
+  const isIndent = (s: string): boolean => s.startsWith("<w:ind ");
+  return xml
+    .replace("<w:pPr>", (all) => all + said.filter((s) => !isIndent(s)).join(""))
+    .replace(/<w:spacing [^>]*>/, (all) => all + said.filter(isIndent).join(""));
 }
 
 /** A registered custom block has no native OOXML. If its type supplies `toOOXML`
@@ -881,8 +966,11 @@ export function emitBlocks(blocks: Block[], depth: number, ctx: PartCtx): string
  *  one complex field region; otherwise a plain block. */
 function emitLeafBlocks(blocks: Block[], ctx: PartCtx): string {
   const parts: string[] = [];
+  /** What the next paragraph begins with. */
+  let lead = "";
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i]!;
+    const p = b.kind === "paragraph" ? b : undefined;
     if (isTocEntry(b)) {
       const group: Paragraph[] = [];
       const { tocId } = b.style.tocEntry!;
@@ -891,8 +979,31 @@ function emitLeafBlocks(blocks: Block[], ctx: PartCtx): string {
       parts.push(tocFieldXml(group, ctx));
     } else {
       const next = blocks[i + 1];
-      const captioned = next?.kind === "paragraph" && next.style.namedStyle !== undefined && !!ctx.captionStyles?.has(next.style.namedStyle);
-      const xml = captioned ? keptWithNextXml(b, ctx) : blockXml(b, ctx);
+      // What floats is in the paragraph that it stands beside, or that would have a line more
+      // in front of it. So is a page break that was in it.
+      const breaksInside = p?.style.pageBreakBefore && p.style.carried?.[HOLDS] === "own";
+      const holds = p && isEmptyParagraph(p) && !ctx.edges?.get(b) && !ctx.bookmarksByBlock.has(p.id) && !p.style.columnBreakBefore ? p.style.carried?.[HOLDS] : undefined;
+      if (holds === "after" && p!.style.pageBreakBefore && !p!.style.sectionBreak && next && next.kind !== "paragraph" && next.kind !== "table") {
+        lead += PAGE_BREAK;
+        continue;
+      }
+      if (floats(b) && !ctx.edges?.get(b) && next && (floats(next) || (next.kind === "paragraph" && !isTocEntry(next))) && !ctx.edges?.get(next)) {
+        lead += blockXml(b, ctx).slice("<w:p>".length, -"</w:p>".length);
+        continue;
+      }
+      const before = blocks[i - 1];
+      if (holds === "before" && lead === "" && (p!.style.pageBreakBefore || p!.style.sectionBreak) && before && before.kind !== "table" && !isTocEntry(before) && !ctx.edges?.get(before)) {
+        const joined = atEnd(parts.at(-1), p!.style.pageBreakBefore ? PAGE_BREAK : "", () => (p!.style.sectionBreak && ctx.sectPr ? ctx.sectPr(p!.style.sectionBreak) : ""));
+        if (joined) {
+          // The space after a paragraph went to the last of what it was divided into.
+          parts[parts.length - 1] = (before as Block).kind === "paragraph" ? joined.replace(/ w:after="\d+"/, ` w:after="${pxToTwips(p!.style.spaceAfterPx)}"`) : joined;
+          continue;
+        }
+      }
+      const captioned = next?.kind === "paragraph" && !String(next.style.carried?.[LOOSE] ?? "").includes("before") && next.style.namedStyle !== undefined && !!ctx.captionStyles?.has(next.style.namedStyle);
+      const plain = atStart(breaksInside ? paragraphXml(broken(p), ctx) : captioned ? keptWithNextXml(b, ctx) : blockXml(b, ctx), (breaksInside ? PAGE_BREAK : "") + lead);
+      lead = "";
+      const xml = b === ctx.emptyToc ? atEnd(atStart(plain, fldRun("begin") + instrRun(ctx.tocInstruction!) + fldRun("separate")), fldRun("end"), () => "")! : plain;
       // The beginning and the end of a field must be in a paragraph. Beside a table or a picture
       // they get one of their own, which is read as part of the field again.
       const edges = (b as Block).kind === "paragraph" ? undefined : ctx.edges?.get(b);
@@ -906,6 +1017,29 @@ function emitLeafBlocks(blocks: Block[], ctx: PartCtx): string {
   return parts.join("");
 }
 
+const PAGE_BREAK = el("w:r", undefined, el("w:br", { "w:type": "page" }));
+const PARAGRAPH = /^(<w:p(?: [^>]*[^/>])?>)(<w:pPr\/>|<w:pPr>.*?<\/w:pPr>)?/s;
+
+/** Puts runs at the start of a paragraph, or in one of their own if it isn't one. */
+function atStart(xml: string, runs: string): string {
+  if (runs === "") return xml;
+  return PARAGRAPH.test(xml) ? xml.replace(PARAGRAPH, (all) => all + runs) : el("w:p", undefined, runs) + xml;
+}
+
+/** The same at its end, and a w:sectPr into its properties. */
+function atEnd(xml: string | undefined, runs: string, sectPr: () => string): string | undefined {
+  if (!xml?.endsWith("</w:p>") || !PARAGRAPH.test(xml)) return undefined;
+  const withRuns = xml.slice(0, -"</w:p>".length) + runs + "</w:p>";
+  const end = sectPr();
+  return end === "" ? withRuns : withRuns.replace(PARAGRAPH, (_, open: string, pPr = "") => `${open}<w:pPr>${/^<w:pPr>(.*)<\/w:pPr>$/s.exec(pPr)?.[1] ?? ""}${end}</w:pPr>`);
+}
+
+/** One with its page break in it rather than before it. */
+function broken(p: Paragraph): Paragraph {
+  const { pageBreakBefore: _, ...style } = p.style;
+  return { ...p, style };
+}
+
 /** What a caption follows. The layout keeps the two together by itself; Word has to be told. */
 function keptWithNextXml(b: Block, ctx: PartCtx): string {
   if (b.kind === "paragraph") return blockXml(b, ctx);
@@ -915,6 +1049,7 @@ function keptWithNextXml(b: Block, ctx: PartCtx): string {
     return tableXml({ ...b, rows }, ctx);
   }
   const xml = blockXml(b, ctx);
+  if (xml.startsWith("<w:p><w:pPr><w:keepNext")) return xml;
   if (xml.startsWith("<w:p><w:pPr>")) return xml.replace("<w:pPr>", `<w:pPr>${el("w:keepNext")}`);
   return xml.startsWith("<w:p>") ? xml.replace("<w:p>", `<w:p>${el("w:pPr", undefined, el("w:keepNext"))}`) : xml;
 }
@@ -1005,7 +1140,7 @@ function tocFieldXml(entries: Paragraph[], ctx: PartCtx): string {
       if (i === 0) inner += fldRun("begin") + instrRun(instr) + fldRun("separate");
       let entry = runsXml(p.runs, ctx); // the entry label
       if (anchor && wantNumber) {
-        const numText = ctx.tocPages?.get(targetId) ?? "";
+        const numText = ctx.pageOf?.(targetId) ?? "";
         entry += el("w:r", undefined, rPr + el("w:tab")) + pagerefFieldXml(anchor, numText, rPr);
       }
       if (hyperlink && anchor) entry = el("w:hyperlink", { "w:anchor": anchor, "w:history": "1" }, entry);
@@ -1154,6 +1289,43 @@ function injectBeforePClose(pXml: string, frag: string): string {
   return at >= 0 ? pXml.slice(0, at) + frag + pXml.slice(at) : pXml + frag;
 }
 
+/** A paragraph with a picture or shape that the text flows around, or that lies behind or in
+ *  front of it; undefined for one in the line. It stands where the file said, or else where the
+ *  model says: at the side of its paragraph, or so far from it, z-order included (#217). A
+ *  centered square one floats with text on both sides, as here (#232). */
+function anchorXml(b: ImageBlock | ShapeBlock, name: string, idAttrs: Record<string, string>, graphic: string, ctx: PartCtx): string | undefined {
+  const a = b.anchor;
+  const read = anchorAsRead(b);
+  if (!read && !a && b.wrap !== "square") return undefined;
+  // relativeHeight is an unsigned int in OOXML; clamp the (possibly
+  // negative, from repeated "send to back") z into the valid range.
+  const z = a || !read ? { relativeHeight: Math.max(0, Math.round(a?.z ?? 0)) } : {};
+  const attrs = read
+    ? { ...read.attributes, ...idAttrs, ...z }
+    : { ...idAttrs, distT: 0, distB: 0, distL: a ? 0 : 45720, distR: a ? 0 : 45720, simplePos: 0, ...z, behindDoc: a?.behind ? 1 : 0, locked: 0, layoutInCell: 1, allowOverlap: 1 };
+  const kept = read ? els(read, "wp:effectExtent").concat(children(read).filter((c) => c.tagName.startsWith("wp:wrap"))) : undefined;
+  const places = read && children(read).filter((c) => !kept!.includes(c));
+  const xml = (nodes: XmlNode[]): string => nodes.map((n) => xmlOf(n, DRAWING_NS) ?? "").join("");
+  const place = places
+    ? xml(places)
+    : el("wp:simplePos", { x: 0, y: 0 }) +
+      el("wp:positionH", { relativeFrom: a?.relFromH ?? "margin" }, a ? el("wp:posOffset", undefined, String(pxToEmu(a.offsetXPx))) : el("wp:align", undefined, b.align)) +
+      el("wp:positionV", { relativeFrom: a?.relFromV ?? "paragraph" }, el("wp:posOffset", undefined, String(pxToEmu(a?.offsetYPx ?? 0))));
+  const anchor = el(
+    "wp:anchor",
+    attrs,
+    place +
+      el("wp:extent", { cx: pxToEmu(b.widthPx), cy: pxToEmu(b.heightPx) }) +
+      (kept ? xml(kept) : a ? el("wp:wrapNone") : el("wp:wrapSquare", { wrapText: "bothSides" })) +
+      el("wp:docPr", { id: ctx.nextId(), name, ...(b.alt ? { descr: b.alt } : {}) }) +
+      graphic,
+  );
+  return el("w:p", undefined, el("w:r", undefined, el("w:drawing", undefined, anchor)));
+}
+
+/** Whether it is written by `anchorXml`. */
+const floats = (b: Block | undefined): boolean => (b?.kind === "image" || b?.kind === "shape") && (!!b.anchor || b.wrap === "square" || anchorAsRead(b) !== undefined);
+
 function imageParagraphXml(img: Extract<Block, { kind: "image" }>, ctx: PartCtx): string {
   // Linked ("Link to File") image: no packed bytes — re-emit the external URL as
   // a TargetMode="External" rel referenced by a:blip r:link (see r:embed below).
@@ -1207,30 +1379,8 @@ function imageParagraphXml(img: Extract<Block, { kind: "image" }>, ctx: PartCtx)
     ),
   );
 
-  // Anchored behind/in-front image (wrapNone): re-emit as a wp:anchor so the
-  // absolute position and z-order survive the round-trip (inline would lose them).
-  if (img.anchor) {
-    const a = img.anchor;
-    const anchor = el(
-      "wp:anchor",
-      {
-        ...idAttrs,
-        distT: 0, distB: 0, distL: 0, distR: 0, simplePos: 0,
-        // relativeHeight is an unsigned int in OOXML; clamp the (possibly
-        // negative, from repeated "send to back") z into the valid range.
-        relativeHeight: Math.max(0, Math.round(a.z ?? 0)), behindDoc: a.behind ? 1 : 0, locked: 0,
-        layoutInCell: 1, allowOverlap: 1,
-      },
-      el("wp:simplePos", { x: 0, y: 0 }) +
-        el("wp:positionH", { relativeFrom: a.relFromH }, el("wp:posOffset", undefined, String(pxToEmu(a.offsetXPx)))) +
-        el("wp:positionV", { relativeFrom: a.relFromV }, el("wp:posOffset", undefined, String(pxToEmu(a.offsetYPx)))) +
-        el("wp:extent", { cx, cy }) +
-        el("wp:wrapNone") +
-        el("wp:docPr", { id: ctx.nextId(), name: "image", ...(img.alt ? { descr: img.alt } : {}) }) +
-        graphic,
-    );
-    return el("w:p", undefined, el("w:r", undefined, el("w:drawing", undefined, anchor)));
-  }
+  const floating = anchorXml(img, "image", idAttrs, graphic, ctx);
+  if (floating) return floating;
 
   const drawing = el(
     "w:drawing",
@@ -1438,55 +1588,8 @@ function shapeParagraphXml(shape: Extract<Block, { kind: "shape" }>, ctx: PartCt
     undefined,
     el("a:graphicData", { uri: shape.group ? WPG_URI : WPS_URI }, payload),
   );
-  const align = shape.align === "center" ? "center" : shape.align === "right" ? "right" : "left";
-
-  // Anchored behind/in-front shape (wrapNone): re-emit as a wp:anchor so the absolute
-  // position and z-order survive the round-trip — mirrors the image anchor path (#217).
-  if (shape.anchor) {
-    const a = shape.anchor;
-    const anchor = el(
-      "wp:anchor",
-      {
-        ...idAttrs,
-        distT: 0, distB: 0, distL: 0, distR: 0, simplePos: 0,
-        relativeHeight: Math.max(0, Math.round(a.z ?? 0)), behindDoc: a.behind ? 1 : 0, locked: 0,
-        layoutInCell: 1, allowOverlap: 1,
-      },
-      el("wp:simplePos", { x: 0, y: 0 }) +
-        el("wp:positionH", { relativeFrom: a.relFromH }, el("wp:posOffset", undefined, String(pxToEmu(a.offsetXPx)))) +
-        el("wp:positionV", { relativeFrom: a.relFromV }, el("wp:posOffset", undefined, String(pxToEmu(a.offsetYPx)))) +
-        el("wp:extent", { cx, cy }) +
-        el("wp:wrapNone") +
-        el("wp:docPr", { id: ctx.nextId(), name: "Shape", ...(shape.alt ? { descr: shape.alt } : {}) }) +
-        graphic,
-    );
-    return el("w:p", undefined, el("w:r", undefined, el("w:drawing", undefined, anchor)));
-  }
-
-  // Square-wrapped shape (text flows beside it): a wp:anchor + wp:wrapSquare, aligned
-  // at the margin per `align`. Unlike the image path (which drops square wrap to inline
-  // on export), a square shape round-trips wrap faithfully at any alignment (issue #217
-  // DoD). A CENTER + square shape floats centered with text wrapping on both sides — the
-  // layout engine floats it (engine.ts placeShape) — so it re-imports as wrap:"square"
-  // too, keeping render/export/import in agreement (issue #232).
-  if (shape.wrap === "square") {
-    const anchor = el(
-      "wp:anchor",
-      {
-        ...idAttrs,
-        distT: 0, distB: 0, distL: 45720, distR: 45720, simplePos: 0,
-        relativeHeight: 0, behindDoc: 0, locked: 0, layoutInCell: 1, allowOverlap: 1,
-      },
-      el("wp:simplePos", { x: 0, y: 0 }) +
-        el("wp:positionH", { relativeFrom: "margin" }, el("wp:align", undefined, align)) +
-        el("wp:positionV", { relativeFrom: "paragraph" }, el("wp:posOffset", undefined, "0")) +
-        el("wp:extent", { cx, cy }) +
-        el("wp:wrapSquare", { wrapText: "bothSides" }) +
-        el("wp:docPr", { id: ctx.nextId(), name: "Shape", ...(shape.alt ? { descr: shape.alt } : {}) }) +
-        graphic,
-    );
-    return el("w:p", undefined, el("w:r", undefined, el("w:drawing", undefined, anchor)));
-  }
+  const floating = anchorXml(shape, "Shape", idAttrs, graphic, ctx);
+  if (floating) return floating;
 
   const drawing = el(
     "w:drawing",
@@ -1499,6 +1602,7 @@ function shapeParagraphXml(shape: Extract<Block, { kind: "shape" }>, ctx: PartCt
   );
   // Pin zero paragraph spacing + single line (like the image path) so Word lays the
   // shape flush, matching the editor's spacing-free shape block.
+  const align = shape.align === "center" ? "center" : shape.align === "right" ? "right" : "left";
   const spacing = el("w:spacing", { "w:before": 0, "w:after": 0, "w:line": 240, "w:lineRule": "auto" });
   return el("w:p", undefined, el("w:pPr", undefined, spacing + el("w:jc", { "w:val": align })) + el("w:r", undefined, drawing));
 }
@@ -1673,7 +1777,8 @@ export function buildDocumentXml(
     if (b.kind !== "paragraph" || !b.style.sectionBreak) return [b];
     const next = breaks[++at] ?? section.breakType;
     const before = blocks[i - 1];
-    if (next !== "continuous" || before?.kind !== "paragraph" || before.style.sectionBreak || !isEmptyParagraph(b) || b.sdtPath || b.fieldId || b.style.tocEntry) return [b];
+    const alone = b.style.carried?.[HOLDS] ? b.style.carried[HOLDS] === "folded" : before?.kind === "paragraph" && !before.style.sectionBreak;
+    if (next !== "continuous" || !alone || !isEmptyParagraph(b) || b.sdtPath || b.fieldId || b.style.tocEntry) return [b];
     const { sectionBreak, ...style } = b.style;
     return [{ ...b, style }, { kind: "paragraph", id: `${b.id}-break`, revision: 0, runs: [], style: { align: "left", lineHeight: 1, spaceBeforePx: 0, spaceAfterPx: 0, indentFirstLinePx: 0, indentLeftPx: 0, sectionBreak } }];
   });

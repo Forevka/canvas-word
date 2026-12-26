@@ -54,4 +54,5 @@ export const WML_NS = {
   "xmlns:wp14": "http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing",
   "xmlns:mc": "http://schemas.openxmlformats.org/markup-compatibility/2006",
   "xmlns:m": "http://schemas.openxmlformats.org/officeDocument/2006/math",
+  "mc:Ignorable": "w14 wp14",
 } as const;

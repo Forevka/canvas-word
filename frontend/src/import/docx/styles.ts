@@ -3,7 +3,7 @@
 // style cascade, not direct formatting.
 //
 // Resolution order (ECMA-376 §17.7.2):
-//   docDefaults → paragraph-style basedOn chain → character-style chain → direct
+//   docDefaults → table style and its bands → paragraph-style basedOn chain → character-style chain → direct
 //
 // Within a basedOn chain, properties inherit child-over-parent (plain override).
 // ACROSS the hierarchy levels, *toggle* properties (bold/italic/strike/vanish)
@@ -14,12 +14,12 @@
 // Theme indirections (w:asciiTheme, w:themeColor) are translated to concrete
 // values here, after merging — any layer may carry the reference.
 
-import type { Carried } from "@cw/shared";
+import { activeConds, cellCondFlags, type Carried } from "@cw/shared";
 import { carry, CARRY } from "./carry";
-import { decodeBorders, decodeShdFill, mergeBorders } from "./borders";
+import { decodeBorders, decodeCellMargin, decodeShdFill, mergeBorders } from "./borders";
 import { decodeParaProps, decodeRunProps } from "./props";
 import { applyTintShade, themeColor, themeFont, type Theme } from "./theme";
-import type { IRBorders, IRParaProps, IRRunProps } from "./types";
+import type { IRBorders, IRCellMargin, IRParaProps, IRRunProps, IRTable } from "./types";
 import { WarningSink } from "./types";
 import { attr, el, els, parseXml, rootEl, val } from "./xml";
 
@@ -43,6 +43,8 @@ export interface StyleDef {
   /** Table styles only: each w:tblStylePr conditional band, keyed by its w:type
    *  (firstRow, band1Horz, …) — these map 1:1 to the model's TableCond. */
   tblStylePr?: Record<string, TblCondDef>;
+  /** Table styles only: w:tblPr/w:tblCellMar. */
+  marginTwips?: IRCellMargin;
   /** Table styles only: w:tblStyleRowBandSize / w:tblStyleColBandSize. */
   rowBandSize?: number;
   colBandSize?: number;
@@ -52,8 +54,18 @@ export interface StyleDef {
 export interface TblCondDef {
   rPr: IRRunProps;
   pPr: IRParaProps;
+  marginTwips?: IRCellMargin;
   borders?: IRBorders;
   shd?: string;
+}
+
+/** What a table style says about what is in a cell: between the defaults and the styles of its
+ *  paragraphs. */
+export interface TableLayer {
+  key: string;
+  run: IRRunProps;
+  para: IRParaProps;
+  marginTwips: Required<IRCellMargin>;
 }
 
 /** A table style's borders/shd, with its basedOn chain already collapsed. */
@@ -69,6 +81,8 @@ export interface StylesData {
   /** The w:default="1" paragraph style (usually "Normal") — applies to
    *  paragraphs that carry no w:pStyle at all. */
   defaultParaStyleId?: string;
+  /** The same for tables ("Normal Table"). */
+  defaultTableStyleId?: string;
   /** What the model doesn't know (see carry.ts). */
   carried?: Carried;
 }
@@ -121,6 +135,8 @@ export function parseStylesXml(xmlText: string, warnings: WarningSink): StylesDa
         if (borders) def.tblBorders = borders;
         const shd = decodeShdFill(el(tblPr, "w:shd"));
         if (shd) def.tblShd = shd;
+        const margin = decodeCellMargin(el(tblPr, "w:tblCellMar"));
+        if (margin) def.marginTwips = margin;
         const rowBand = val(tblPr, "w:tblStyleRowBandSize");
         if (rowBand && Number.isFinite(Number(rowBand))) def.rowBandSize = Number(rowBand);
         const colBand = val(tblPr, "w:tblStyleColBandSize");
@@ -141,6 +157,8 @@ export function parseStylesXml(xmlText: string, warnings: WarningSink): StylesDa
         if (cb) cond.borders = cb;
         const cs = tcPr && decodeShdFill(el(tcPr, "w:shd"));
         if (cs) cond.shd = cs;
+        const margin = tcPr && decodeCellMargin(el(tcPr, "w:tcMar"));
+        if (margin) cond.marginTwips = margin;
         conds[condType] = cond;
       }
       if (Object.keys(conds).length > 0) def.tblStylePr = conds;
@@ -150,8 +168,61 @@ export function parseStylesXml(xmlText: string, warnings: WarningSink): StylesDa
     if (type === "paragraph" && (isDefault === "1" || isDefault === "true")) {
       data.defaultParaStyleId = id;
     }
+    if (type === "table" && (isDefault === "1" || isDefault === "true")) data.defaultTableStyleId = id;
   }
+  // Files of other programs (OnlyOffice) don't always say which one is the default. Word then
+  // takes the one with this name. Not so for tables.
+  const normal = [...data.styles.values()].find((x) => x.type === "paragraph" && x.name?.toLowerCase() === "normal");
+  if (data.defaultParaStyleId === undefined && normal) data.defaultParaStyleId = normal.id;
   return data;
+}
+
+/** The padding of cells in Word, in twips, which each table's w:tblCellMar and each cell's
+ *  w:tcMar override per side: with its own table style (TableNormal) and those based on it, with
+ *  other styles, and with none. Measured. Vertical is 0 — a single-line row is only as tall as
+ *  its line. */
+const WORD_PADDING = { top: 0, right: 108, bottom: 0, left: 108 };
+const NO_PADDING = { top: 0, right: 0, bottom: 0, left: 0 };
+const UNSTYLED_PADDING = { top: 0, right: 10, bottom: 0, left: 10 };
+/** Without w:tblLook. */
+const DEFAULT_LOOK = { firstRow: true, firstCol: true, bandRows: true };
+
+/** What the style of a table (or the default one) makes of the cell at a place in it. */
+export type TableLayers = (styleId: string | undefined, look: IRTable["look"], row: number, col: number, rows: number, cols: number) => TableLayer;
+
+export function createTableLayers(data: StylesData): TableLayers {
+  const layers = new Map<string, TableLayer>();
+  return (styleId, look, row, col, rows, cols) => {
+    const chain = styleChain(data, styleId !== undefined && data.styles.has(styleId) ? styleId : data.defaultTableStyleId);
+    const size = (k: "rowBandSize" | "colBandSize"): number => chain.reduce((n, s) => s[k] ?? n, 1);
+    const flags = cellCondFlags(row, col, rows, cols, { ...(look ?? DEFAULT_LOOK), rowBandSize: size("rowBandSize"), colBandSize: size("colBandSize") });
+    const key = `${chain.at(-1)?.id ?? ""} ${JSON.stringify(flags)}`;
+    const known = layers.get(key);
+    if (known) return known;
+    const standard = chain.some((s) => s.id === data.defaultTableStyleId);
+    const layer: TableLayer = { key, run: {}, para: {}, marginTwips: { ...(standard ? WORD_PADDING : chain.length > 0 ? NO_PADDING : UNSTYLED_PADDING) } };
+    const add = (c: { rPr: IRRunProps; pPr: IRParaProps; marginTwips?: IRCellMargin }): void => {
+      layer.run = mergeRun(layer.run, c.rPr);
+      layer.para = mergeProps(layer.para, c.pPr);
+      layer.marginTwips = { ...layer.marginTwips, ...c.marginTwips };
+    };
+    // Word doesn't heed what the default style says about padding.
+    for (const s of chain) add(s.id === data.defaultTableStyleId ? { rPr: s.rPr, pPr: s.pPr } : s);
+    for (const cond of activeConds(flags)) for (const s of chain) if (s.tblStylePr?.[cond]) add(s.tblStylePr[cond]);
+    layers.set(key, layer);
+    return layer;
+  };
+}
+
+/** A style and those it is based on, the root first. */
+function styleChain(data: StylesData, id: string | undefined): StyleDef[] {
+  const chain: StyleDef[] = [];
+  const seen = new Set<string>(); // cycle guard (corrupt files exist)
+  for (let cur = data.styles.get(id ?? ""); cur && !seen.has(cur.id); cur = cur.basedOnId ? data.styles.get(cur.basedOnId) : undefined) {
+    seen.add(cur.id);
+    chain.unshift(cur);
+  }
+  return chain;
 }
 
 /** Collapse a table style's basedOn chain into one borders/shd spec
@@ -184,13 +255,15 @@ export function resolveTableStyle(data: StylesData, styleId: string): ResolvedTa
 
 export interface StyleResolver {
   /** Effective run props: cascade + direct formatting, theme refs translated. */
-  run(pStyleId: string | undefined, direct: IRRunProps): IRRunProps;
+  run(pStyleId: string | undefined, direct: IRRunProps, table?: TableLayer): IRRunProps;
   /** Effective paragraph props: cascade + direct formatting. */
-  para(direct: IRParaProps): IRParaProps;
+  para(direct: IRParaProps, table?: TableLayer): IRParaProps;
   /** True when this style (or a basedOn ancestor) is a built-in heading — its
    *  w:name is "Heading 1".."Heading 9". Such a paragraph is kept with a
    *  figure that follows it. */
   isHeading(pStyleId: string | undefined): boolean;
+  /** True when it is the one for captions, or based on it. */
+  isCaption(pStyleId: string | undefined): boolean;
   /** Is there such a style in the file? */
   has(styleId: string | undefined): boolean;
 }
@@ -199,20 +272,19 @@ export interface StyleResolver {
  *  (underline is NOT a toggle: it's an enumerated value, plain override.) */
 const RUN_TOGGLES = ["bold", "italic", "strikethrough", "vanish", "caps", "smallCaps"] as const;
 
-export function createStyleResolver(data: StylesData, theme: Theme): StyleResolver {
+/** The indent of a list's level replaces that of the styles before it. Without numbers there is none. */
+function withoutIndent({ indentLeftTwips: _, indentFirstLineTwips: __, ...rest }: IRParaProps): IRParaProps {
+  return rest;
+}
+
+/** `oldTables`: before Word 2013, 12 pt and alignment to the left in a paragraph style counted
+ *  as nothing said when the table style said otherwise. */
+export function createStyleResolver(data: StylesData, theme: Theme, oldTables = false): StyleResolver {
   // basedOn chains resolved root→leaf with override semantics, memoized per style.
   const chainRunCache = new Map<string, IRRunProps>();
   const chainParaCache = new Map<string, IRParaProps>();
 
-  const chainOf = (id: string): StyleDef[] => {
-    const chain: StyleDef[] = [];
-    const seen = new Set<string>(); // cycle guard (corrupt files exist)
-    for (let cur = data.styles.get(id); cur && !seen.has(cur.id); cur = cur.basedOnId ? data.styles.get(cur.basedOnId) : undefined) {
-      seen.add(cur.id);
-      chain.unshift(cur); // root first
-    }
-    return chain;
-  };
+  const chainOf = (id: string): StyleDef[] => styleChain(data, id);
 
   const chainRun = (id: string): IRRunProps => {
     let out = chainRunCache.get(id);
@@ -226,7 +298,7 @@ export function createStyleResolver(data: StylesData, theme: Theme): StyleResolv
   const chainPara = (id: string): IRParaProps => {
     let out = chainParaCache.get(id);
     if (!out) {
-      out = chainOf(id).reduce<IRParaProps>((acc, def) => mergeProps(acc, def.pPr), {});
+      out = chainOf(id).reduce<IRParaProps>((acc, def) => mergeProps(def.pPr.list !== undefined ? withoutIndent(acc) : acc, def.pPr), {});
       chainParaCache.set(id, out);
     }
     return out;
@@ -235,36 +307,40 @@ export function createStyleResolver(data: StylesData, theme: Theme): StyleResolv
   // Style-layer run props (no direct formatting) memoized by (pStyle, rStyle) —
   // a 70-page document reuses a handful of combinations thousands of times.
   const layerCache = new Map<string, IRRunProps>();
-  const styleLayerRun = (pStyleId: string | undefined, rStyleId: string | undefined): IRRunProps => {
-    const key = `${pStyleId ?? ""}|${rStyleId ?? ""}`;
+  const styleLayerRun = (pStyleId: string | undefined, rStyleId: string | undefined, table: TableLayer | undefined): IRRunProps => {
+    const key = `${pStyleId ?? ""}|${rStyleId ?? ""}|${table?.key ?? ""}`;
     let out = layerCache.get(key);
     if (out) return out;
 
-    const p = pStyleId ? chainRun(pStyleId) : {};
+    let p = pStyleId ? chainRun(pStyleId) : {};
     const r = rStyleId ? chainRun(rStyleId) : {};
-    out = mergeRun(mergeRun(data.docDefaultsRun, p), r);
+    const t = table?.run ?? {};
+    if (oldTables && t.sizeHalfPoints !== undefined && p.sizeHalfPoints === 24) p = { ...p, sizeHalfPoints: t.sizeHalfPoints };
+    out = mergeRun(mergeRun(mergeRun(data.docDefaultsRun, t), p), r);
 
     // Toggles: XOR across levels, overriding what the plain merge produced.
-    for (const t of RUN_TOGGLES) {
-      if (data.docDefaultsRun[t] === undefined && p[t] === undefined && r[t] === undefined) continue;
-      const base = data.docDefaultsRun[t] ?? false;
-      out[t] = (base !== (p[t] === true)) !== (r[t] === true);
+    for (const k of RUN_TOGGLES) {
+      const said = [data.docDefaultsRun, t, p, r].filter((l) => l[k] !== undefined);
+      if (said.length > 0) out[k] = said.filter((l) => l[k]).length % 2 === 1;
     }
     layerCache.set(key, out);
     return out;
   };
 
   return {
-    run(pStyleId, direct) {
+    run(pStyleId, direct, table) {
       const effectivePid = pStyleId ?? data.defaultParaStyleId;
-      const layer = styleLayerRun(effectivePid, direct.styleId);
+      const layer = styleLayerRun(effectivePid, direct.styleId, table);
       // Direct formatting is absolute — toggles included (§17.7.3 exempts it from XOR).
       return translateTheme(mergeRun(layer, direct));
     },
-    para(direct) {
+    para(direct, table) {
       const pid = direct.styleId ?? data.defaultParaStyleId;
-      const chain = pid ? chainPara(pid) : {};
-      const eff = mergeProps(mergeProps(data.docDefaultsPara, chain), direct);
+      let chain = pid ? chainPara(pid) : {};
+      if (oldTables && table?.para.align && chain.align === "left") chain = { ...chain, align: table.para.align };
+      let eff = table ? mergeProps(data.docDefaultsPara, table.para) : data.docDefaultsPara;
+      eff = mergeProps(chain.list !== undefined ? withoutIndent(eff) : eff, chain);
+      eff = mergeProps(direct.list !== undefined ? withoutIndent(eff) : eff, direct);
       // namedStyle in the model should reflect the document's own reference.
       if (direct.styleId) eff.styleId = direct.styleId;
       else delete eff.styleId;
@@ -280,6 +356,7 @@ export function createStyleResolver(data: StylesData, theme: Theme): StyleResolv
       const isHeadingLabel = (s: string | undefined): boolean => s !== undefined && /(^|\s)heading(\s|\d|$)/i.test(s);
       return chainOf(pStyleId).some((def) => isHeadingLabel(def.name) || isHeadingLabel(def.id));
     },
+    isCaption: (pStyleId) => pStyleId !== undefined && chainOf(pStyleId).some((def) => def.name?.toLowerCase() === "caption"),
     has: (styleId) => styleId !== undefined && data.styles.has(styleId),
   };
 
