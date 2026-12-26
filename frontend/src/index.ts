@@ -56,7 +56,7 @@ import { createObjectFrame } from "./input/objectController";
 import { bandRegionRect, createBandHoverController } from "./input/bandHoverController";
 import { clipOf, createImeProxy, type Clip } from "./input/imeProxy";
 import { createKeymapHandler, inField, type StyleKey } from "./input/keymap";
-import { copyCells, copyRange, type DocFragment } from "./input/clipboard";
+import { copyCells, copyRange, type DocFragment, type Flavors } from "./input/clipboard";
 import { parsePasted, type Pasted } from "./input/pasteHtml";
 import { storeImage, storePasted } from "./input/pasteImages";
 import { insertPasted, pastedImages, plainLines, plainTable } from "./editor/paste";
@@ -3018,7 +3018,7 @@ export function createEditor(
     getDoc: () => doc,
     getSelection: () => selection,
     setSelection,
-    getClipboard: () => clipboardPayload(),
+    getClipboard: (cut) => clipboardPayload(cut),
     setCellSelection,
     clientToPage: (x, y) => paint.clientToPage(x, y),
     getGridSpacing: () => paint.getGridSpacing(),
@@ -3203,18 +3203,22 @@ export function createEditor(
 
   // The clipboard flavors for the active selection: a rectangular cell selection
   // serializes as an HTML table + tab-separated text; otherwise the text range.
-  const clipboardPayload = (): { html: string; text: string } | null => {
+  const clipboardPayload = (cut = false): Flavors | null => {
+    let copied: Flavors | null;
     if (cellSelection) {
       const { tableId, anchor: a, focus: f } = cellSelection;
-      return copyCells(doc, review, tableId, { r0: a.row, c0: a.col, r1: f.row, c1: f.col });
+      copied = copyCells(doc, review, tableId, { r0: a.row, c0: a.col, r1: f.row, c1: f.col });
+    } else {
+      const o = orderedSelection();
+      const pages = new Map(tree.pages.flatMap((p) => p.blocks.flatMap((b) => (b.toc ? [[b.blockId, b.toc.numText] as const] : []))));
+      copied = o && copyRange(doc, review, o[0], o[1], pages);
     }
-    const o = orderedSelection();
-    const pages = new Map(tree.pages.flatMap((p) => p.blocks.flatMap((b) => (b.toc ? [[b.blockId, b.toc.numText] as const] : []))));
-    return o && copyRange(doc, review, o[0], o[1], pages);
+    if (cut && copied?.hidden && mode === "edit" && !sdtBlocksEdit()) options.onNotice?.("Hidden text was cut as well, but it isn't copied. Undo brings it back.");
+    return copied;
   };
 
-  const copySelection = async (): Promise<void> => {
-    const payload = clipboardPayload();
+  const copySelection = async (cut = false): Promise<void> => {
+    const payload = clipboardPayload(cut);
     if (!payload) return;
     const { html, text } = payload;
     try {
@@ -3819,7 +3823,7 @@ export function createEditor(
     if (mode === "suggest") {
       const url = linkAt(tree, pt.pageIndex, pt.x, pt.y, scope());
       const m: MenuEntry[] = [
-        item("Cut", () => void copySelection().then(() => dispatch(deleteBackward())), { shortcut: "Ctrl+X", disabled: !hasSel }),
+        item("Cut", () => void copySelection(true).then(() => dispatch(deleteBackward())), { shortcut: "Ctrl+X", disabled: !hasSel }),
         item("Copy", () => void copySelection(), { shortcut: "Ctrl+C", disabled: !hasSel }),
         sep,
         item("Comment", () => startComment(), { icon: ICONS.comment, disabled: !hasSel }),
@@ -3859,7 +3863,7 @@ export function createEditor(
 
     // Clipboard — always.
     entries.push(
-      item("Cut", () => void copySelection().then(() => dispatch(deleteBackward())), {
+      item("Cut", () => void copySelection(true).then(() => dispatch(deleteBackward())), {
         shortcut: "Ctrl+X",
         disabled: !hasSel || sdtBlocksEdit(),
       }),
@@ -5066,7 +5070,7 @@ export function createEditor(
       void copySelection();
     },
     cut: (): void => {
-      void copySelection();
+      void copySelection(true);
       dispatch(deleteBackward());
     },
     paste: (): void => {

@@ -64,7 +64,7 @@ export interface SelectionControllerDeps {
   getSelection(): DocSelection | null;
   setSelection(sel: DocSelection | null): void;
   /** What copying the selection puts on the clipboard, or null if nothing is selected. */
-  getClipboard(): { html: string; text: string } | null;
+  getClipboard(cut: boolean): { html: string; text: string } | null;
   /** Set (or clear) the rectangular table-cell selection during a cross-cell drag. */
   setCellSelection(sel: CellSelection | null): void;
   clientToPage(clientX: number, clientY: number): PagePoint | null;
@@ -930,8 +930,8 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
 
   // ---- copy / cut (text/html + text/plain flavors) -------------------------
 
-  const writeSelectionToClipboard = (ev: ClipboardEvent): boolean => {
-    const copied = deps.getClipboard();
+  const writeSelectionToClipboard = (ev: ClipboardEvent, cut = false): boolean => {
+    const copied = deps.getClipboard(cut);
     if (!copied) return false;
     ev.clipboardData?.setData("text/html", copied.html);
     ev.clipboardData?.setData("text/plain", copied.text);
@@ -944,7 +944,7 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
   };
 
   const onCut = (ev: ClipboardEvent): void => {
-    if (!inField(ev) && writeSelectionToClipboard(ev)) deps.onDeleteSelection();
+    if (!inField(ev) && writeSelectionToClipboard(ev, true)) deps.onDeleteSelection();
   };
 
   container.addEventListener("mousedown", onMouseDown);
