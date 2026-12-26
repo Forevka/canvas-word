@@ -50,6 +50,13 @@ const serve = async () => {
   return app;
 };
 let app = await serve();
+/** Chromium opens connections in advance, and Node waits for those that were never used. */
+const stop = async (): Promise<void> => {
+  const { server } = app;
+  const closed = app.close();
+  const rest = setTimeout(() => server.closeAllConnections(), 500);
+  await closed.finally(() => clearTimeout(rest));
+};
 const TOKEN_SECONDS = 4;
 /** The host app's own records, to change someone's rights in mid-session. */
 const rights = new Map<string, Record<string, string>>();
@@ -234,7 +241,7 @@ try {
   });
 
   await step("edits made while the server is down arrive once it is back", async () => {
-    await app.close();
+    await stop();
     await until("an honest indicator", async () => /Reconnecting|Offline/.test(await badge(ada)));
     await Promise.all([type(ada, " ada-offline"), type(cy, " cy-offline")]);
     assert.match(await badge(ada), /Reconnecting|Offline/);
@@ -259,6 +266,41 @@ try {
       const [a, c] = await Promise.all([text(ada), text(cy)]);
       return a === c && !a.includes("ADAUNDO") && a.includes("CYKEEPS");
     });
+  });
+
+  await step("formats in one paragraph and new styles, made while the server is down, all stay, and undo takes only one's own", async () => {
+    const look = (p: Page): Promise<string> => p.evaluate(() => {
+      const { blocks, stylesheet } = (window as any).__cw.editor.getDocument();
+      const runs = blocks.find((b: any) => b.id === "one").runs.filter((r: any) => r.style.underline || r.style.italic);
+      return [...runs.map((r: any) => `${r.text}${r.style.underline ? "_" : ""}${r.style.italic ? "/" : ""}`), ...stylesheet.styles.map((s: any) => s.name).filter((n: string) => /^(Ada|Cy)'s$/.test(n)).sort()].join();
+    });
+    const make = async (p: Page, end: boolean, key: string, name: string): Promise<void> => {
+      await clickText(p);
+      await p.evaluate(([end, name]) => {
+        const { editor } = (window as any).__cw;
+        const { stylesheet } = editor.getDocument();
+        const styles = [...stylesheet.styles, { id: name, name, type: "paragraph", char: {}, para: {} }];
+        editor.dispatch((state: any) => ({ ops: [{ type: "setStylesheet", stylesheet: { ...stylesheet, styles } }], selectionAfter: state.selection, origin: "command" }));
+        const length = editor.getDocument().blocks.find((b: any) => b.id === "one").runs.map((r: any) => r.text).join("").length;
+        const [from, to] = end ? [length - 3, length] : [0, 3];
+        editor.setSelection({ anchor: { blockId: "one", offset: from }, focus: { blockId: "one", offset: to } });
+        editor.focus();
+      }, [end, name] as const);
+      await p.keyboard.press(key);
+    };
+    const [first, last] = await ada.evaluate(() => {
+      const t = (window as any).__cw.editor.getDocument().blocks.find((b: any) => b.id === "one").runs.map((r: any) => r.text).join("");
+      return [t.slice(0, 3), t.slice(-3)];
+    });
+    await stop();
+    await until("both to notice", async () => (await Promise.all([ada, cy].map(badge))).every((b) => /Reconnecting|Offline/.test(b)));
+    await make(ada, false, "Control+u", "Ada's");
+    await make(cy, true, "Control+i", "Cy's");
+    app = await serve();
+    await until("both formats and both styles everywhere", async () => (await Promise.all([ada, cy].map(look))).every((l) => l === `${first}_,${last}/,Ada's,Cy's`), 40_000);
+    await ada.keyboard.press("Control+z");
+    await ada.keyboard.press("Control+z");
+    await until("only Cy's", async () => (await Promise.all([ada, cy].map(look))).every((l) => l === `${last}/,Cy's`));
   });
 
   await step("text being composed lands where it was typed, though others edit before it", async () => {
@@ -381,7 +423,7 @@ try {
     const before = await said(ada);
     await until("the comments", async () => (await said(bob)).join() === before.join());
     const thread = (await threads(bob))[0]!.id;
-    await app.close();
+    await stop();
     await until("the lost connection", async () => /Reconnecting|Offline/.test(await badge(bob)));
     await comment(bob, "Written on the train");
     await bob.evaluate((id) => (window as any).editor.replyToComment(id, [{ text: "A reply, too", style: {} }]), thread);
@@ -635,6 +677,6 @@ try {
   throw e;
 } finally {
   host.close();
-  await within(20_000, "closing the browser and the server", Promise.all([browser.close(), app.close()])).catch(console.error);
+  await within(20_000, "closing the browser and the server", Promise.all([browser.close(), stop()])).catch(console.error);
 }
 process.exit(0);
