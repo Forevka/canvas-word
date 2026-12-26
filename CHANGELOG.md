@@ -200,6 +200,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   server for this.
 - **Suggestions in a paragraph, table row or column that is deleted come back with it.** After undoing or rejecting the deletion,
   text that was only suggested in there was normal text, and rejecting everything left it in the document. The same is true in Word.
+  When a suggestion covers such text and other text, too, a decision about it is for the text on the page; the rest stays suggested.
+- Footnotes and endnotes have the right numbers after a suggestion with one is accepted or rejected.
 - After accepting or rejecting a suggestion the caret is in the text, also when its paragraph is gone.
 - **Two people who update the contents or a list of figures at the same moment** no longer get every entry twice. An
   update also leaves the entries alone that are right already, and does nothing if all are. Two people who move the same

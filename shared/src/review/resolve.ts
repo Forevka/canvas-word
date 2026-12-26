@@ -12,6 +12,7 @@
 import { applyOp, applyStylePatchToRuns, containerOf, tableById, type Op } from "../model/ops";
 import { completeOp, wireOps } from "../shareOps";
 import type { Block, Document, Paragraph } from "../model/document";
+import { renumberedNotes } from "../model/notes";
 import { blockById, blockExists, blockIndexOf, containerListOf, locateParagraph, textOfRuns } from "../model/text";
 import { sameContent } from "../transform";
 import { columnTakenBack } from "../transformTables";
@@ -343,6 +344,12 @@ function settle(doc: Document, review: ReviewLayer, which: readonly Suggestion[]
     }
     for (const rop of r.reviewOps) runReview = applyReviewOp(runReview, rop).layer;
     reviewOps.push(...r.reviewOps);
+  }
+  for (const op of renumberedNotes(doc, runDoc)) {
+    const res = applyOp(runDoc, op);
+    runDoc = res.doc;
+    runReview = rebaseReview(runReview, res.mapPosition);
+    ops.push(op);
   }
   return { ops, reviewOps, doc: runDoc, left: runReview };
 }
