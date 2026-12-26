@@ -3,7 +3,7 @@
 // Markers are PAINT-ONLY: they live in the hanging indent and never affect line
 // breaking (matching Word's overlap behavior for very long markers).
 
-import type { CharStyle } from "./document";
+import type { CharStyle, ParaStyle } from "./document";
 
 export type ListNumberFormat =
   | "bullet"
@@ -34,6 +34,45 @@ export interface ListDefinition {
   levels: ListLevel[]; // up to 9 (levels 0..8)
   /** Properties from a Word file that the model doesn't know (see carried.ts). */
   carried?: import("./carried").Carried;
+}
+
+// ---------------------------------------------------------------------------
+// Limits. A document may come from anywhere and say anything, so what it says is held to
+// what a list can have where it is used: a number costs no more for being large.
+
+/** The highest number that Word lets one choose. Above it, all are written in digits. */
+export const MAX_LIST_NUMBER = 32767;
+/** The longest marker, and pattern of one. */
+const MAX_MARKER = 255;
+
+const startOf = (lvl: ListLevel | undefined): number => (Number.isFinite(lvl?.start) ? lvl!.start : 1);
+
+/** The pattern of a level's marker ("%1.%2"). */
+export const markerPattern = (lvl: ListLevel | undefined): string => (typeof lvl?.text === "string" ? lvl.text.slice(0, MAX_MARKER) : "");
+
+/** A paragraph's place in its list. */
+export interface CountedItem {
+  def: ListDefinition;
+  level: number;
+  /** The level's definition: that of the last one if the list has fewer. */
+  own: ListLevel;
+  /** The numbers of this level and those above it. Changed by the next item. */
+  numbers: number[];
+}
+
+/** Count a paragraph, for one who goes through a document in reading order and keeps
+ *  `counters` by list. Undefined if it is in no list that there is. */
+export function countListItem(counters: Map<string, number[]>, lists: Record<string, ListDefinition> | undefined, ref: ParaStyle["list"]): CountedItem | undefined {
+  const def = ref ? lists?.[ref.listId] : undefined;
+  if (!ref || !Array.isArray(def?.levels)) return undefined;
+  const level = Number.isFinite(ref.level) ? Math.min(LIST_LEVELS - 1, Math.max(0, Math.trunc(ref.level))) : 0;
+  const own = def.levels[Math.min(level, def.levels.length - 1)];
+  if (!own) return undefined;
+  const numbers = counters.get(ref.listId) ?? [];
+  numbers[level] = (numbers[level] ?? startOf(own) - 1) + 1;
+  numbers.length = level + 1; // counting a level starts all deeper ones again
+  counters.set(ref.listId, numbers);
+  return { def, level, own, numbers };
 }
 
 // ---------------------------------------------------------------------------
@@ -69,6 +108,7 @@ function toLetter(n: number): string {
 }
 
 export function formatListNumber(n: number, format: ListNumberFormat): string {
+  if (!(n <= MAX_LIST_NUMBER)) return format === "bullet" ? "" : String(n);
   switch (format) {
     case "decimal": return String(n);
     case "lowerLetter": return toLetter(n);
@@ -83,13 +123,12 @@ export function formatListNumber(n: number, format: ListNumberFormat): string {
 export function markerText(def: ListDefinition, level: number, counters: number[]): string {
   const lvl = def.levels[Math.min(level, def.levels.length - 1)];
   if (!lvl) return "";
-  if (lvl.format === "bullet") return lvl.bulletChar ?? DEFAULT_BULLET;
-  return lvl.text.replace(/%(\d)/g, (_, d: string) => {
+  if (lvl.format === "bullet") return typeof lvl.bulletChar === "string" ? lvl.bulletChar.slice(0, MAX_MARKER) : DEFAULT_BULLET;
+  return markerPattern(lvl).replace(/%(\d)/g, (_, d: string) => {
     const k = Number(d) - 1;
     const refLevel = def.levels[Math.min(k, def.levels.length - 1)];
-    const value = counters[k] ?? refLevel?.start ?? 1;
-    return formatListNumber(value, refLevel?.format ?? "decimal");
-  });
+    return formatListNumber(counters[k] ?? startOf(refLevel), refLevel?.format ?? "decimal");
+  }).slice(0, MAX_MARKER);
 }
 
 // ---------------------------------------------------------------------------

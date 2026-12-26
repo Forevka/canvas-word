@@ -14,6 +14,7 @@
 import type { CharStyle, FieldSpec, IfOp, PageNumFmt, RefShow, Run } from "./model/document";
 import { NESTED_MERGE_FIELD, parseFieldInstruction, type ParsedFieldInstruction } from "./fields";
 import { wordFieldName } from "./mailMerge/recipients";
+import { isDerivedField } from "./references";
 import { textOfRuns } from "./model/text";
 
 export interface FieldEvalCtx {
@@ -214,13 +215,14 @@ export function parseFieldSpec(parsed: ParsedFieldInstruction, baseStyle: CharSt
       if (!label || label.startsWith("\\") || (next !== undefined && !next.startsWith("\\"))) return undefined;
       if (hasSwitch(parsed.raw, "h") || hasOtherFormat(parsed.raw)) return undefined;
       const [numFmt, resetLevel, start] = [numFmtFromInstr(parsed.raw), numberSwitch(parsed.raw, "s"), numberSwitch(parsed.raw, "r")];
-      return {
+      const spec: FieldSpec = {
         type: "SEQ", label,
         ...(numFmt ? { numFmt } : {}),
         ...(resetLevel !== undefined ? { resetLevel } : {}),
         ...(start !== undefined ? { start } : {}),
         ...(hasSwitch(parsed.raw, "c") ? { repeat: true as const } : {}),
       };
+      return isDerivedField(spec) ? spec : undefined; // its numbers may be out of all bounds
     }
     case "STYLEREF": {
       const level = Number(parsed.args[0]?.match(/^(?:heading\s*)?([1-9])$/i)?.[1]);

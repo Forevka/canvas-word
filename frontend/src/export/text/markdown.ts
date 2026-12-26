@@ -39,7 +39,7 @@ function blocksToMarkdown(doc: Document, blocks: Block[], reading: Reading): Par
     const marker = reading.markers.get(b.id);
     if (isContents(b)) {
       const level = b.style.tocEntry!.level;
-      return [{ text: `${"  ".repeat(Math.max(0, level - 1))}- ${inline(withoutPageNumber(visibleRuns(b)).map((r) => ({ ...r, style: { ...r.style, link: undefined } })), reading)}`, item: "contents" }];
+      return [{ text: `${"  ".repeat(Math.min(8, Math.max(0, level - 1)))}- ${inline(withoutPageNumber(visibleRuns(b)).map((r) => ({ ...r, style: { ...r.style, link: undefined } })), reading)}`, item: "contents" }];
     }
     const text = inline(visibleRuns(b), reading);
     const heading = headingLevelOf(doc, b.style.namedStyle);
