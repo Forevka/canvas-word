@@ -3,7 +3,7 @@
 // `doc.section`. So a break between two sections shows up in both of them: what ends the
 // upper one, and how the lower one starts.
 
-import type { Block, Document, Op, Paragraph, SectionBreakType, SectionGeometry, SectionPatch } from "@cw/shared";
+import type { Block, Document, Op, Paragraph, ParaStyle, SectionBreakType, SectionGeometry, SectionPatch } from "@cw/shared";
 import { applyOp, BAND_CONTAINERS, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, freshId, textOfRuns } from "@cw/shared";
 
 /** Deep-clone the columns object so per-column `cols` entries are not shared. */
@@ -146,6 +146,13 @@ export function joinedBreakOps(doc: Document, first: number, last: number): Op[]
 
 /** The paragraph at `index` was split in two: the break belongs to the second half. */
 export const splitBreakOps = (b: Block | undefined): Op[] => (endsSection(b) ? [setBreak(b.id, undefined)] : []);
+
+/** For the op that splits `b`: only the first half starts the page or column. */
+export function secondHalf(b: Block | undefined): { newStyle?: ParaStyle } {
+  if (b?.kind !== "paragraph" || !(b.style.pageBreakBefore || b.style.columnBreakBefore)) return {};
+  const { pageBreakBefore: _, pageBreakOnly: __, columnBreakBefore: ___, ...newStyle } = b.style;
+  return { newStyle };
+}
 
 /** A copy of header or footer content that can live beside the original. */
 function freshCopy<T extends Block>(blocks: T[]): T[] {
