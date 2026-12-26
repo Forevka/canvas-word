@@ -873,22 +873,25 @@ export class SyncClient {
     try {
       let { layer, version } = await this.opts.fetchReview!();
       if (version > this.version) await this.catchUp();
-      if (this.ws !== ws || version > this.version) return;
-      layer = mapReviewAnchorsAll(soundReview(layer), this.since(version));
-      for (const { env, after } of [...this.storedWhileLoading, ...this.outboundReview.values()]) {
-        const since = after === "confirmed" ? this.since(env.dependsOnSeq)
-          : after === "inflight" ? mappersOn(applyOps(this.confirmed, this.inflight?.ops ?? []), this.buffer).mappers : [];
-        layer = applyReviewOp(layer, mapReviewOpAnchors(env.op, ...since)).layer;
+      if (this.ws === ws) {
+        if (version > this.version) return;
+        layer = mapReviewAnchorsAll(soundReview(layer), this.since(version));
+        for (const { env, after } of [...this.storedWhileLoading, ...this.outboundReview.values()]) {
+          const since = after === "confirmed" ? this.since(env.dependsOnSeq)
+            : after === "inflight" ? mappersOn(applyOps(this.confirmed, this.inflight?.ops ?? []), this.buffer).mappers : [];
+          layer = applyReviewOp(layer, mapReviewOpAnchors(env.op, ...since)).layer;
+        }
+        this.opts.editor.seedReview(layer);
       }
-      this.opts.editor.seedReview(layer);
     } catch (e) {
       console.error("[collab] comments could not be loaded", e);
     } finally {
       this.storedWhileLoading = [];
       this.loadingReview = false;
     }
-    if (this.ws !== ws) return; // the next connection loads them
-    if (this.comments !== comments) return this.loadReview();
+    // A connection that came meanwhile has asked for them in vain, or will ask once it is let in.
+    if (this.ws !== ws && (!this.admitted || this.catchingUp)) return;
+    if (this.ws !== ws || this.comments !== comments) return this.loadReview();
     this.reviewReady = true;
     this.drainReview();
   }

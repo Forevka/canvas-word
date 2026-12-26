@@ -525,6 +525,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   some thousand rows was enough. The editor sent it again without end and said "Saving…". It takes another way now. One that
   is too large for the server too, or that the server refuses, comes with a message that offers a copy, or to undo that change
   and go on with the rest. A tab with 0.13 gets a message as well.
+- Comments and suggestions of others stayed away for the rest of the session when the connection was lost while they were
+  loading.
 - "Saving…" no longer stays for ever when two people undo the same thing at the same time.
 - A server that takes the connection and never answers no longer leaves the editor waiting for good: it tries again after 30 seconds, and says
   after a few tries that it is offline. A document of which nothing arrives for 60 seconds gives `loadError`.

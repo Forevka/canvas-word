@@ -475,6 +475,22 @@ describe("an edit that is too large for a socket", () => {
   });
 });
 
+it("comments come although the connection was lost while they were loading", async () => {
+  const answers: ((v: { layer: ReviewLayer; version: number }) => void)[] = [];
+  const applied: ReviewOp[] = [];
+  start({ fetchReview: () => new Promise((resolve) => answers.push(resolve)) }, { applyRemoteReviewOp: (op) => void applied.push(op) });
+  (await admit()).close(1006);
+  await vi.advanceTimersByTimeAsync(3_000);
+  const ws = await admit({ head: 0, protocol: 2 });
+  ws.deliver({ type: "review", review: { id: "x", docId: "d", dependsOnSeq: 0, op: { type: "removeThread", id: "t" } } });
+  for (let i = 0; i < 2; i++) {
+    answers[i]!({ layer: emptyReview("d"), version: 0 }); // the first is that of the lost connection
+    await tick();
+  }
+  expect(answers).toHaveLength(2);
+  expect(applied).toHaveLength(1);
+});
+
 it("nothing is left to save when somebody else has undone the same, and a comment after it is sent", async () => {
   const cell = (id: string) => ({ id, blocks: [{ kind: "paragraph", id: `${id}p`, revision: 0, runs: [{ text: id, style: {} }], style: {} }] });
   const back = { type: "insertTableColumn", tableId: "t", colIndex: 1, cells: [cell("c1")] } as unknown as Op;

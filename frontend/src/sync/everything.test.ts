@@ -332,7 +332,7 @@ function session(all: Step[], kind: Kind): Session {
   const everything = paragraphs(log.doc.blocks);
   const blockIds = log.doc.blocks.flatMap((b) => (b.kind === "table" ? [b.id, ...b.rows.flatMap((r) => r.cells.flatMap((c) => [c.id, ...c.blocks.map((x) => x.id)]))] : [b.id]));
   // 0.13 can put one back twice by undoing an edit of a table's cells. Where all have it, that
-  // happens in 150 of 1,500 sessions, and in 9 where one has it.
+  // happens in 150 of 1,500 sessions, and in 1 where one has it.
   if (kind === "mixed" && new Set(blockIds).size !== blockIds.length) return { wrong: wrong.filter((w) => w.startsWith("they see")), jumps: [], edits, said, log };
   if (new Set(blockIds).size !== blockIds.length) wrong.push("a block is there twice");
   // Where two delete the last two columns and one goes on in the table, a row can lack a cell.

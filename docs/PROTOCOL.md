@@ -197,7 +197,8 @@ a client that sends none is taken to speak version 1.
   with `setStylesheet`. A style that somebody else makes at that very moment is lost then. The text keeps its look.
 - **Known limits of version 1:** until it is reloaded, a 0.13 editor shows what is typed right beside
   the number of a note as part of the number, and drops "allow row to break" and repeated header rows
-  when something changes in such a row. Undoing an edit of a table there can put cells back twice.
+  when something changes in such a row. Undoing an edit of a table there can put cells back twice,
+  and an edit of a table there can take away what somebody types in it at that moment.
 - **Update the server first,** then the editor. An editor that finds an older server in
   `ready` must not send it anything that version doesn't know.
 

@@ -1,7 +1,7 @@
 // Getting local ops ready to share, and fitting a shared document back into an
 // editor that has caches keyed by the one it is showing.
 
-import type { CharStyle, Document } from "./model/document";
+import type { CharStyle, Document, TableBlock, TableCell, TableRow } from "./model/document";
 import { applyOp, containerBlocks, gridColumnCount, neighbours, normalizeRuns, sliceRuns, tableById, type Op, type TableChange } from "./model/ops";
 import { missingCell, rowChange, tableChange } from "./model/tableChange";
 import { blockById, blockExists, textOfRuns } from "./model/text";
@@ -58,8 +58,12 @@ function placeBlock(doc: Document, op: InsertBlock): InsertBlock {
   return { ...rest, index, ...neighbours(blocks, index) };
 }
 
+/** What an editor up to 0.13 can get wrong also when it has everybody else's edits: it moves its own
+ *  past them by rules of its own. The document tells which row such an op is about. */
+export const needsTable = (op: Op): boolean => op.type === "insertTableColumn" || op.type === "removeTableColumn" || (op.type === "setTableRow" && !op.change);
+
 /** Whether `op` can put in what others put in too, or take away the last of what they did. */
-export const putsBack = (op: Op): boolean => op.type === "insertBlock" || op.type === "insertTableRow" || op.type === "insertTableColumn" || op.type === "removeTableColumn" || (op.type === "splitParagraph" && op.newStyle !== undefined);
+export const putsBack = (op: Op): boolean => needsTable(op) || op.type === "insertBlock" || op.type === "insertTableRow" || (op.type === "splitParagraph" && op.newStyle !== undefined);
 
 /** `ops`, moved past others and about to be applied to `doc`, with new blocks between the
  *  same neighbours as before. Transforming can't see to that: a split or merge doesn't say
@@ -98,9 +102,10 @@ function unlessThere(doc: Document, op: Op): Op[] {
     if (!there || textOfRuns(there.runs) !== "" || op.block.kind !== "paragraph" || textOfRuns(op.block.runs) === "") return [];
     return [{ type: "insertRuns", at: { blockId: there.id, offset: 0 }, runs: op.block.runs }]; // it was emptied
   }
-  if (op.type !== "insertTableRow" && op.type !== "insertTableColumn" && op.type !== "removeTableColumn") return [op];
+  if (op.type !== "insertTableRow" && op.type !== "setTableRow" && op.type !== "insertTableColumn" && op.type !== "removeTableColumn") return [op];
   const table = tableById(doc, op.tableId);
   if (!table) return [op];
+  if (op.type === "setTableRow") return [op.change ? op : ofItsRow(table, op)];
   if (op.type === "removeTableColumn") return gridColumnCount(table) === 1 ? [] : [op];
   const ids = new Set(table.rows.flatMap((r) => r.cells.map((c) => c.id)));
   const cells = op.type === "insertTableRow" ? op.row.cells : op.cells;
@@ -108,6 +113,21 @@ function unlessThere(doc: Document, op: Op): Op[] {
   const line = lineOpFor(table, besides(op, table.rows) as typeof op); // as wide as the table is by now
   // Applying it makes up for cells that it lacks, but not in an older editor.
   return [line.type === "insertTableColumn" ? { ...line, cells: table.rows.map((row, i) => line.cells[i] ?? missingCell(row, line.colIndex, line.cells)) } : line];
+}
+
+/** A row is written where its cells are by now, and takes none from another row. */
+function ofItsRow(table: TableBlock, op: Extract<Op, { type: "setTableRow" }>): Op {
+  const holds = (row: TableRow | undefined, id: string): boolean => !!row?.cells.some((c) => c.id === id);
+  const shares = (row: TableRow | undefined): boolean => op.row.cells.some((c) => holds(row, c.id));
+  const found = shares(table.rows[op.rowIndex]) ? op.rowIndex : table.rows.findIndex(shares);
+  const rowIndex = found < 0 ? op.rowIndex : found;
+  const now = table.rows[rowIndex];
+  const cells = op.row.cells.flatMap((cell, i): TableCell[] => {
+    if (holds(now, cell.id) || !table.rows.some((row) => holds(row, cell.id))) return [cell];
+    const there = now?.cells[i];
+    return there && !op.row.cells.some((c) => c.id === there.id) ? [there] : [];
+  });
+  return { ...op, rowIndex, row: { ...op.row, cells } };
 }
 
 /** A restyle with only the stretch that it changes: whoever styles another part of the
