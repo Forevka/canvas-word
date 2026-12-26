@@ -287,6 +287,10 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Suggestions in a paragraph, table row or column that is deleted come back with it.** After undoing or rejecting the deletion,
   text that was only suggested in there was normal text, and rejecting everything left it in the document. The same is true in Word.
   When a suggestion covers such text and other text, too, a decision about it is for the text on the page; the rest stays suggested.
+- **Comments and bookmarks are on their words again when deleted text comes back**, by undo, redo or refusing a suggested
+  deletion, for everybody, whoever undoes it and whatever others typed meanwhile. The text came back whole, but a comment on it
+  stood at the next paragraph or in the middle of the words, without its highlight. Update the server for this. Redoing a
+  comment also puts it where its words are now.
 - **Footnotes and endnotes have the right numbers again whenever one goes, comes or moves**: with Backspace, cut, paste, a moved page,
   undo, or a suggestion that is accepted or rejected. Only the menus did that. They are right as well when two people add or delete
   notes at the same moment.

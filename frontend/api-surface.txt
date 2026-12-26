@@ -66,6 +66,7 @@
 . interface CommentThread.anchor
 . interface CommentThread.comments
 . interface CommentThread.id
+. interface CommentThread.lost?
 . interface CommentThread.status
 . interface CompareChange
 . interface CompareChange.after
@@ -1132,6 +1133,7 @@
 ./query interface BookmarkEntry.range
 ./query interface BookmarkRange
 ./query interface BookmarkRange.end
+./query interface BookmarkRange.lost?
 ./query interface BookmarkRange.start
 ./query interface BookmarkRange.whole?
 ./query interface CellRef
