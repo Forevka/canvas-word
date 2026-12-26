@@ -162,7 +162,16 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Sections, page setup and breaks can be suggested.** While suggesting, these were changed right away: rejecting an Enter at
   the end of a landscape section lost the section with its header, also in PDF and print before anybody had decided, and a
   rejected section break stayed. Now rejecting gives the document as it was. The Review pane calls them "Page layout".
-  What can't be suggested, such as the alignment of a paragraph, is still changed right away, and the editor says so.
+  What can't be suggested, such as the borders of a table, is still changed right away, and the editor says so.
+- **How paragraphs look can be suggested**: style, alignment, indents, spacing and lists. A rejected heading used to stay a
+  heading, with only its text as before. In a .docx these are Word's own tracked changes, both ways.
+- Changing case, deleting a footnote and pasting over table cells changed the text right away while suggesting. Now they are suggestions.
+- **Rejecting a format gives every word the look back that it had.** Mixed text used to become all like its first letter, also in Word.
+- While suggesting, holding Delete or Backspace went on striking the same letter. Now it goes on to the next, and it is
+  one suggestion.
+- **Replace got stuck on the first match while suggesting**, so "Buyer" became "ClientClient". Find and Replace now pass over text
+  that is suggested as deleted, and Replace goes on behind what it has put in.
+- Ctrl+Delete and Ctrl+Backspace delete a word. They did nothing.
 - Rejecting several suggestions that delete and divide the same paragraphs puts the text back where it was.
 - **Deleted paragraphs came back in the wrong order** when a suggestion that deletes several was rejected, and so did the PDF, print
   and Word show them before anybody had decided. This also puts right what is stored already.

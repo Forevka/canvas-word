@@ -32,8 +32,8 @@ export interface ImeProxyDeps {
   /** Whether Alt+F10 has a toolbar to go to. */
   hasToolbar?: boolean;
   onInsertText(text: string): void;
-  onDeleteBackward(): void;
-  onDeleteForward(): void;
+  onDeleteBackward(by?: "word"): void;
+  onDeleteForward(by?: "word"): void;
   onSplitParagraph(): void;
   onPaste(payload: Clip): void;
   onCompositionStart(): void;
@@ -127,13 +127,15 @@ export function createImeProxy(container: HTMLElement, deps: ImeProxyDeps): ImeP
         deps.onInsertText("\v");
         return;
       case "deleteContentBackward":
+      case "deleteWordBackward":
         if (composing) return; // IME deletions arrive via compositionupdate
         ev.preventDefault();
-        deps.onDeleteBackward();
+        deps.onDeleteBackward(ev.inputType === "deleteWordBackward" ? "word" : undefined);
         return;
       case "deleteContentForward":
+      case "deleteWordForward":
         ev.preventDefault();
-        deps.onDeleteForward();
+        deps.onDeleteForward(ev.inputType === "deleteWordForward" ? "word" : undefined);
         return;
       case "insertFromPaste": {
         ev.preventDefault();

@@ -18,12 +18,13 @@
 //    shrinks that record (and GC drops it if it collapses) — we just emit the
 //    core delete and add nothing.
 //
-// Tracked (see REVIEW.md §5.2): text insert/delete, style-only setRuns, the
-// structural ops (split/merge/block/table row+column), page setup, section, page and
-// column breaks (setSectionProps and that part of setParaStyle), AND multi-op transactions
+// Tracked (see REVIEW.md §5.2): text insert/delete, style-only setRuns, a change of
+// case, the structural ops (split/merge/block/table row+column), page setup, section,
+// page and column breaks (setSectionProps and that part of setParaStyle), the look of
+// paragraphs (the rest of setParaStyle), AND multi-op transactions
 // — paste and cross-paragraph deletes are decomposed per-op through the same
-// logic and bundled under one groupId. Only non-tracked op kinds (e.g. the rest of
-// setParaStyle, table-structure, props) and ops on missing blocks pass through; `untracked`
+// logic and bundled under one groupId. Only non-tracked op kinds (e.g.
+// table-structure, props) and ops on missing blocks pass through; `untracked`
 // says so when nothing of the transaction was tracked.
 
 import {
@@ -33,6 +34,7 @@ import {
   rebaseReview,
   textOfRuns,
   type CharStyle,
+  type DocPosition,
   type Document,
   type Op,
   type Run,
@@ -43,9 +45,12 @@ import {
   type UserInfo,
   containerOf,
   freshId,
-  pageLayoutChanges,
+  isParagraphLook,
+  layoutChanges,
+  sliceRuns,
 } from "@cw/shared";
 import type { Transaction } from "../editor/state";
+import { struckIn, unstruck, type Stretch } from "./struck";
 
 export interface InterceptResult {
   core: Transaction;
@@ -90,20 +95,8 @@ function extendsAuthorInsert(review: ReviewLayer, blockId: string, offset: numbe
   return authorInsertsIn(review, blockId, authorId).some((iv) => offset > iv.start && offset <= iv.end);
 }
 
-/** Per-character style of run list at UTF-16 index i (the run containing i). */
-function styleAtChar(runs: Run[], i: number): CharStyle | undefined {
-  let cum = 0;
-  for (const r of runs) {
-    const end = cum + r.text.length;
-    if (i >= cum && i < end) return r.style;
-    cum = end;
-  }
-  return runs[runs.length - 1]?.style;
-}
-
 /** The keys whose values differ between two styles, with old (inverse) + new
- *  (patch) values. Approximate for mixed-style ranges (uses the style at the
- *  range start) — exact for the common uniform-format case. */
+ *  (patch) values. */
 function styleDelta(oldS: CharStyle, newS: CharStyle): { patch: Partial<CharStyle>; inverse: Partial<CharStyle> } {
   const patch: Partial<CharStyle> = {};
   const inverse: Partial<CharStyle> = {};
@@ -125,26 +118,34 @@ const unsetIn = (inverse: Partial<CharStyle>): Partial<Suggestion> => {
   return inverseUnset.length ? { inverseUnset } : {};
 };
 
-/** Detect a pure style change (text identical, styles differ) and return the
- *  covered [first,last) range + the style delta, or null if it's a text change. */
-function detectFormat(oldRuns: Run[], newRuns: Run[]): { start: number; end: number; patch: Partial<CharStyle>; inverse: Partial<CharStyle> } | null {
-  if (textOfRuns(oldRuns) !== textOfRuns(newRuns)) return null; // not a pure restyle
-  const len = textOfRuns(oldRuns).length;
-  let first = -1;
-  let last = -1;
-  for (let i = 0; i < len; i++) {
-    const a = styleAtChar(oldRuns, i)!;
-    const b = styleAtChar(newRuns, i)!;
-    if (Object.keys(styleDelta(a, b).patch).length > 0) {
-      if (first < 0) first = i;
-      last = i + 1;
+interface Restyled extends Stretch {
+  patch: Partial<CharStyle>;
+  inverse: Partial<CharStyle>;
+}
+
+/** What a pure style change (text identical, styles differ) did: a stretch for each text that
+ *  changed in the same way, so that rejecting gives every word the look it had. None if it's a
+ *  text change. */
+function restyled(oldRuns: Run[], newRuns: Run[]): Restyled[] {
+  if (textOfRuns(oldRuns) !== textOfRuns(newRuns)) return []; // not a pure restyle
+  const out: Restyled[] = [];
+  let was = "";
+  let [i, j, from, endOfOld, endOfNew] = [0, 0, 0, oldRuns[0]?.text.length ?? 0, newRuns[0]?.text.length ?? 0];
+  while (i < oldRuns.length && j < newRuns.length) {
+    const to = Math.min(endOfOld, endOfNew);
+    const delta = styleDelta(oldRuns[i]!.style, newRuns[j]!.style);
+    if (to > from && Object.keys(delta.patch).length > 0) {
+      const look = JSON.stringify([Object.entries(delta.patch), Object.entries(delta.inverse)]);
+      const last = out.at(-1);
+      if (last?.end === from && look === was) last.end = to;
+      else out.push({ start: from, end: to, ...delta });
+      was = look;
     }
+    from = to;
+    if (endOfOld === to) endOfOld += oldRuns[++i]?.text.length ?? 0;
+    if (endOfNew === to) endOfNew += newRuns[++j]?.text.length ?? 0;
   }
-  if (first < 0) return null; // identical
-  const a = styleAtChar(oldRuns, first)!;
-  const b = styleAtChar(newRuns, first)!;
-  const { patch, inverse } = styleDelta(a, b);
-  return { start: first, end: last, patch, inverse };
+  return out;
 }
 
 function mkSuggestion(kind: Suggestion["kind"], blockId: string, s: number, e: number, author: UserInfo, now: number, extra?: Partial<Suggestion>): Suggestion {
@@ -265,17 +266,25 @@ function interceptOne(op: Op, review: ReviewLayer, doc: Document, author: UserIn
       }
       // Touches original / others' text → non-destructive: drop the core delete,
       // keep the text, mark it deleted.
-      const s = mkSuggestion("delete", blockId, start, end, author, now, grouped);
+      // Going on with a key is one suggestion that grows, not one for each letter.
+      const near = groupId === undefined && review.suggestions.find((x) => x.kind === "delete" && x.author.id === author.id && x.groupId === undefined && now - x.createdAt < 60_000
+        && [x.anchor.start, x.anchor.end].every((p) => p.blockId === blockId) && (x.anchor.end.offset === start || x.anchor.start.offset === end));
+      const s = near ? { ...near, createdAt: now, anchor: { start: pos(blockId, Math.min(start, near.anchor.start.offset)), end: pos(blockId, Math.max(end, near.anchor.end.offset)) } }
+        : mkSuggestion("delete", blockId, start, end, author, now, grouped);
       return { coreOps: [], reviewOps: [{ type: "addSuggestion", s }] };
     }
 
     case "setRuns": {
       const block = blockById(doc, op.blockId);
       if (!block) return { coreOps: [op], reviewOps: [] };
-      const fmt = detectFormat(block.runs, op.runs);
-      if (!fmt) return { coreOps: [op], reviewOps: [] }; // text change (case/sdt) → untracked
-      const s = mkSuggestion("format", op.blockId, fmt.start, fmt.end, author, now, { patch: fmt.patch, inverse: fmt.inverse, ...unsetIn(fmt.inverse), ...grouped });
-      return { coreOps: [op], reviewOps: [{ type: "addSuggestion", s }] };
+      const all = op.range ? [] : restyled(block.runs, op.runs); // text change (sdt, the number of a note) → untracked
+      const together = all.length > 1 ? { groupId: groupId ?? freshId() } : grouped;
+      return {
+        coreOps: [op],
+        reviewOps: all.map(({ start, end, patch, inverse }) => ({
+          type: "addSuggestion", s: mkSuggestion("format", op.blockId, start, end, author, now, { patch, inverse, ...unsetIn(inverse), ...together }),
+        })),
+      };
     }
 
     case "splitParagraph":
@@ -295,17 +304,54 @@ function interceptOne(op: Op, review: ReviewLayer, doc: Document, author: UserIn
     }
 
     case "setParaStyle":
-    case "setSectionProps":
-      return {
-        coreOps: [op],
-        reviewOps: pageLayoutChanges(doc, op).map(({ change, at }) => ({
-          type: "addSuggestion", s: mkSuggestion("structural", at.blockId, at.offset, at.offset, author, now, { structural: change, ...grouped }),
-        })),
-      };
+    case "setSectionProps": {
+      const changes = layoutChanges(doc, op).map(({ change, at }) => mkSuggestion("structural", at.blockId, at.offset, at.offset, author, now, { structural: change, ...grouped }))
+        // A paragraph of one's own that is suggested itself has never looked otherwise.
+        .filter((s) => !isParagraphLook(s) || !madeBy(review, s.structural!.blockId, author.id));
+      return { coreOps: [op], reviewOps: changes.map((s) => ({ type: "addSuggestion", s: changes.length > 1 && !groupId ? { ...s, groupId: changes[0]!.id } : s })) };
+    }
 
     default:
       return { coreOps: [op], reviewOps: [] }; // table-structure, props…: untracked
   }
+}
+
+/** Has this author suggested the paragraph itself? */
+const madeBy = (review: ReviewLayer, blockId: string, authorId: string): boolean =>
+  review.suggestions.some(({ author, structural }) => author.id === authorId
+    && ((structural?.op.type === "splitParagraph" && structural.op.newBlockId === blockId) || (structural?.op.type === "insertBlock" && structural.op.block.id === blockId)));
+
+/** Text in other letters is other text: the words that change are deleted, and written anew before
+ *  that. Null if `op` does something else. `moved` says where a place in the paragraph is then. */
+function recased(op: Op, review: ReviewLayer, doc: Document, authorId: string): { ops: Op[]; moved: (offset: number) => number } | null {
+  const block = op.type === "setRuns" && !op.range ? blockById(doc, op.blockId) : undefined;
+  if (op.type !== "setRuns" || !block) return null;
+  const [was, now] = [textOfRuns(block.runs), textOfRuns(op.runs)];
+  if (was === now || was.length !== now.length || (was.toUpperCase() !== now.toUpperCase() && was.toLowerCase() !== now.toLowerCase())) return null;
+  // The number of a note, a field or a formula would be there twice.
+  const kept: Stretch[] = struckIn(review, block.id);
+  let at = 0;
+  for (const { text, style } of block.runs) {
+    if (style.footnoteRef !== undefined || style.endnoteRef !== undefined || style.fieldId !== undefined || text.includes("\ufffc")) kept.push({ start: at, end: at + text.length });
+    at += text.length;
+  }
+  const changed: Stretch[] = [];
+  for (const part of unstruck({ start: 0, end: was.length }, kept.sort((a, b) => a.start - b.start))) {
+    let near: Stretch | undefined;
+    for (const word of was.slice(part.start, part.end).matchAll(/\S+/g)) {
+      const start = part.start + word.index;
+      const end = start + word[0].length;
+      if (now.slice(start, end) === word[0]) near = undefined;
+      else if (near) near.end = end; // several words in a row are one change
+      else changed.push((near = { start, end }));
+    }
+  }
+  const own = authorInsertsIn(review, block.id, authorId);
+  return {
+    // From the last on, so that the places before stay.
+    ops: [...changed].reverse().flatMap(({ start, end }): Op[] => [{ type: "deleteRange", blockId: block.id, start, end }, { type: "insertRuns", at: pos(block.id, start), runs: sliceRuns(op.runs, start, end) }]),
+    moved: (offset) => changed.reduce((to, { start, end }) => (end < offset && !fullyCovered(start, end, own) ? to + end - start : to), offset),
+  };
 }
 
 /** Rebase an addSuggestion review op's anchor forward through a core op's
@@ -319,11 +365,28 @@ function rebaseReviewOp(rop: ReviewOp, mapPosition: (p: { blockId: string; offse
 
 /** What needs no record: typing on in one's own suggestion, deleting from it, and page setup
  *  that is as it was. */
-const TRACKED: readonly Op["type"][] = ["insertText", "insertRuns", "deleteRange", "setSectionProps"];
+const TRACKED: readonly Op["type"][] = ["insertText", "insertRuns", "deleteRange", "setSectionProps", "setParaStyle"];
+/** What a paragraph's look can need first. */
+const DEFINES: readonly Op["type"][] = ["setListDefinition", "setStylesheet"];
 
 export function intercept(trn: Transaction, review: ReviewLayer, doc: Document, author: UserInfo, now: number): InterceptResult {
-  const r = rewrite(trn, review, doc, author, now);
-  return r.reviewOps.length === 0 && r.core.ops.some((op) => !TRACKED.includes(op.type)) ? { ...r, untracked: true } : r;
+  const r = rewrite(withCaseAsText(trn, review, doc, author.id), review, doc, author, now);
+  const known = trn.ops.some((op) => op.type === "setParaStyle") ? [...TRACKED, ...DEFINES] : TRACKED;
+  return r.reviewOps.length === 0 && r.core.ops.some((op) => !known.includes(op.type)) ? { ...r, untracked: true } : r;
+}
+
+function withCaseAsText(trn: Transaction, review: ReviewLayer, doc: Document, authorId: string): Transaction {
+  const places = new Map<string, (offset: number) => number>();
+  const ops = trn.ops.flatMap((op) => {
+    const r = recased(op, review, doc, authorId);
+    if (!r || op.type !== "setRuns") return [op];
+    places.set(op.blockId, r.moved);
+    return r.ops;
+  });
+  if (places.size === 0) return trn;
+  const moved = ({ blockId, offset }: DocPosition): DocPosition => pos(blockId, places.get(blockId)?.(offset) ?? offset);
+  const sel = trn.selectionAfter;
+  return { ...trn, ops, selectionAfter: sel && { ...sel, anchor: moved(sel.anchor), focus: moved(sel.focus) } };
 }
 
 function rewrite(trn: Transaction, review: ReviewLayer, doc: Document, author: UserInfo, now: number): InterceptResult {
@@ -336,7 +399,8 @@ function rewrite(trn: Transaction, review: ReviewLayer, doc: Document, author: U
     if (rw.reviewOps.length === 0 && rw.coreOps.length === 1 && rw.coreOps[0] === trn.ops[0]) {
       return passThrough(trn); // untracked → unchanged transaction
     }
-    return { core: { ops: rw.coreOps, selectionAfter: trn.selectionAfter, origin: trn.origin }, reviewOps: rw.reviewOps };
+    const stays = rw.coreOps.length === 0 && trn.selectionIfKept;
+    return { core: { ops: rw.coreOps, selectionAfter: stays || trn.selectionAfter, origin: trn.origin }, reviewOps: rw.reviewOps };
   }
 
   // Multi-op (paste, cross-paragraph delete): decompose. Route each op through the

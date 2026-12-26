@@ -4667,13 +4667,14 @@ if (toolbar) {
         mkBtn("cw-btn cw-btn-reject cw-btn-sm", "✗ Reject all", () => { editor.rejectAllSuggestions(); editor.focus(); }),
       );
       if (maySettle) body.append(bar);
+      const ofPages = new Set(review.suggestions.filter(isPageLayout).map((s) => s.groupId ?? s.id));
       for (const s of shown) {
         const card = el("div", "cw-sug");
         card.style.setProperty("--cw-author", colorForId(s.author.id));
         const top = el("div", "cw-sug-top");
         const kind = el("div", "cw-sug-kind");
         const dot = el("span", "cw-dot");
-        const verb = s.kind === "insert" ? "Insertion" : s.kind === "delete" ? "Deletion" : settledWith(review, s).some(isPageLayout) ? "Page layout" : "Formatting";
+        const verb = s.kind === "insert" ? "Insertion" : s.kind === "delete" ? "Deletion" : ofPages.has(s.groupId ?? s.id) && settledWith(review, s).some(isPageLayout) ? "Page layout" : "Formatting";
         kind.append(dot, document.createTextNode(verb));
         const meta = el("div", "cw-sug-meta");
         meta.textContent = `${authorName(s.author)} · ${timeAgo(s.createdAt)}`;

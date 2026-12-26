@@ -224,13 +224,20 @@ Per-op rewrite rules:
     (`deleteRange` kept in `core`) and that insertion record trimmed (you can
     hard-delete what was never original);
   - sub-ranges of original / others' text → **no core op**; emit
-    `addSuggestion{delete}` over them. Caret moves to range start; text stays.
+    `addSuggestion{delete}` over them. Caret moves to range start; text stays. With Delete
+    the caret goes behind it (`selectionIfKept`). Going on with a key makes the record longer
+    instead of adding one for each letter.
 - **char-style (setRuns over a range)** → applied; emit
-  `addSuggestion{format, patch, inverse}`.
+  `addSuggestion{format, patch, inverse}` for each stretch that changed in the same way, so
+  that mixed text gets the look of each word back. They have one `groupId`.
+- **setRuns that only changes case** → the words that change are deleted and written anew in
+  front of that, as two suggestions.
 - **setSectionProps, and a setParaStyle that changes `sectionBreak`, `pageBreakBefore` or
   `columnBreakBefore`** → applied; emit `addSuggestion{structural}` with that part of the op
   and its inverse (`shared/src/review/pageLayout.ts`). See "Page layout" below.
-- **Everything else** (other formatting of paragraphs, tables, objects) → applied and not
+- **The rest of setParaStyle** (style, alignment, indents, spacing, lists, borders) → the same,
+  with a record of its own. None for a paragraph that the author has suggested as well.
+- **Everything else** (formatting of tables, objects) → applied and not
   recorded. If nothing of a transaction was recorded, `intercept` returns `untracked`, and
   the editor says so once each time suggesting is switched on.
 - **splitParagraph / mergeParagraphs / insertBlock / removeBlock /
@@ -257,6 +264,16 @@ Rejecting everything gives the document as it was, and so does rejecting one aft
 the newest first. In another order, single suggestions that build on each other can leave a
 paragraph divided elsewhere or a break behind; so can typing between two joins of the
 same paragraph that is then deleted. `pageLayout.test.ts` holds the first to random edits.
+
+**Formatting.** What one step did to the look of a paragraph and of its text, as making it a
+heading does, is one change: `settledWith` accepts and rejects the records of a group in one
+paragraph together, and the pane shows them as one, "Formatting". As with page layout,
+rejecting leaves what somebody has changed since.
+
+**Struck text** is still in the document, but for keys and Find it is gone (`struckIn`): while
+suggesting, Delete and Backspace pass over it, and in every mode Find and Replace don't find
+it. For the keys, `EditorState.review` is set while suggesting. Commands that would otherwise change text or notes
+in a way that can't be suggested (deleting a note, pasting over cells) look at that too.
 
 **Multi-op transactions (paste, cross-paragraph delete)** are decomposed: each op
 routes through the SAME per-op logic against a *running* doc + review, and all
