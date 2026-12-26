@@ -147,9 +147,11 @@ export function writeDocx(
   let bandCounter = 0;
   const imageTypes = new Map<string, string>();
   const bandIds = new Map<string, string>();
+  const saidBy = new WeakMap<Block[], string>();
   const mark = doc.watermark && soundWatermark(doc.watermark);
   const addBand: AddBandPart = (blocks, kind, watermarked) => {
-    const says = JSON.stringify(blocks, (k, v: unknown) => (k === "revision" || (k === "id" && !bookmarksByBlock.has(v as string)) ? undefined : v));
+    const says = saidBy.get(blocks) ?? JSON.stringify(blocks, (k, v: unknown) => (k === "revision" || (k === "id" && !bookmarksByBlock.has(v as string)) ? undefined : v));
+    saidBy.set(blocks, says);
     const key = kind + (watermarked && mark?.kind === "text" ? JSON.stringify(watermarkSize(mark, watermarked)) : !!watermarked) + says;
     const id = bandIds.get(key) ?? newBand(blocks, kind, watermarked);
     bandIds.set(key, id);
