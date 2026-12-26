@@ -47,6 +47,7 @@ async function problems<T>(whole: T, sound: (v: T) => T, part: number, steps: Re
       if (seen.has(same)) continue;
       seen.add(same);
       if (sound(good) !== good) found.push(`${name}: not put right at once`);
+      await new Promise((r) => setImmediate(r)); // the test runner gives up on a worker that is silent for a minute
       for (const [what, f] of Object.entries(steps)) await step(`${name}: ${what}`, () => f(malformed));
     }
   }
