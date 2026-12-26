@@ -31,6 +31,10 @@ Upgrading a server needs `migrate`, which only adds a table: a 0.13 server runs 
 - **Server: `GET /docs/:id/info`** and `POST /docs/info` tell a backend the size of documents, their versions, the last
   change and how many have them open.
 - [AUTH.md](docs/AUTH.md#guests) says how to let in guests without an account.
+- **Server: readers who see only the present.** The token claims `history: false` and `comments: false` (also for
+  `authorize` and `restrict`) close removed text, versions and activity, and the comments. Until now everybody who may
+  read a document could fetch those. The editor hides what it has no right to. See
+  [AUTH.md](docs/AUTH.md#without-the-history-or-the-comments); upgrade every server and editor before you use them.
 - **Captions.** References ▸ "Insert caption" (also in the menu of a picture, shape or table) numbers a figure, table,
   equation or a label of your own, with the chapter's number if headings have one. "Number This Equation" puts "(1)" at
   the right margin. Numbers are worked out while the page is laid out, so inserting, moving or deleting a caption
