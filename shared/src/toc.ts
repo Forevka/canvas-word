@@ -182,6 +182,10 @@ export function detectTocHeadings(
 // number text — so the number becomes layout-driven (paint decoration), exactly
 // like an editor-created TOC, and export wraps it in a real TOC/PAGEREF field.
 
+/** The tab and page number a contents entry ends in: 12, iv, B. The number is group 1, the
+ *  blanks after it group 3. */
+export const TOC_ENTRY_NUMBER = /\t(\d+|(?=[ivxlc])c{0,3}(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})|(?=[IVXLC])C{0,3}(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})|([a-zA-Z])\2*)(\s*)$/;
+
 /** Mark a document's imported TOC entries as tocEntry and strip their cached page
  *  numbers. Gated by the caller (only when a TOC field exists). Returns the count.
  *  An entry is a body paragraph with a "#anchor" link resolving to a bookmarked
@@ -199,7 +203,7 @@ export function markImportedTocEntries(doc: Document, indentStepPx = 20, tocIds?
     const targetId = doc.bookmarks[anchor]?.start.blockId;
     if (!targetId) continue;
     const full = textOfRuns(b.runs);
-    const m = full.match(/\t\d+\s*$/); // trailing tab + page number
+    const m = full.match(TOC_ENTRY_NUMBER);
     if (!m) continue;
     b.runs = sliceRuns(b.runs, 0, full.length - m[0].length); // drop "\t<number>"
     if (b.runs.length === 0) b.runs = [{ text: "", style: { ...TOC_BASE_CHAR } }];
@@ -271,6 +275,7 @@ export function tocEntryStyle(
       indentLeftPx: (level - 1) * indentStep, ...opts.levels?.[level]?.para,
     };
   }
+  for (const key of ["sectionBreak", "pageBreakBefore", "columnBreakBefore"] as const) delete para[key]; // of one place, not of every entry
   if (leader !== "none" && contentWidthPx > 0) para.tabStops = [{ posPx: contentWidthPx, align: "right", leader }];
   else delete para.tabStops; // leader:"none" overrides any inherited leader tab
   return { char, para };
@@ -371,6 +376,17 @@ export function buildTocParagraphs(doc: Document, opts: TocOptions = {}): Paragr
   return out;
 }
 
+/** Give the new paragraphs of a list the breaks before and after the ones they replace. */
+export function keepTocBreaks(old: Paragraph[], fresh: Paragraph[]): void {
+  const first = fresh[0];
+  const last = fresh[fresh.length - 1];
+  if (!first || !last) return;
+  if (old[0]?.style.pageBreakBefore) first.style.pageBreakBefore = true;
+  if (old[0]?.style.columnBreakBefore) first.style.columnBreakBefore = true;
+  const end = old.filter((p) => p.style.sectionBreak).at(-1);
+  if (end) last.style.sectionBreak = end.style.sectionBreak;
+}
+
 /** Fill an EMPTY TOC field: build entries from the document's headings and splice
  *  them at the captured field location (`doc.tocAnchorBlockId`). Page numbers stay
  *  paint-only — the layout engine resolves them on render. Returns a NEW doc (input
@@ -396,6 +412,7 @@ export function generateTocIntoDoc(
   const headings = fresh.reduce((n, p) => n + (p.style.tocEntry ? 1 : 0), 0);
   if (headings === 0) return { doc, generated: 0, headings: 0 };
 
+  keepTocBreaks([doc.blocks[at] as Paragraph], fresh);
   const blocks = [...doc.blocks];
   blocks.splice(at, 1, ...fresh); // replace the empty TOC field paragraph
   return { doc: { ...doc, blocks }, generated: headings, headings };

@@ -282,6 +282,7 @@ function sectionPropsToPatch(props: SectionProps): SectionPatch {
     columns: props.columns ?? null,
   };
   if (props.pageNumberStart !== undefined) patch.pageNumberStart = props.pageNumberStart;
+  if (props.pageNumberFormat !== undefined) patch.pageNumberFormat = props.pageNumberFormat;
   if (props.pageColorHex !== undefined) patch.pageColorHex = props.pageColorHex;
   if (props.pageBorders !== undefined) patch.pageBorders = props.pageBorders;
   if (props.headerDistancePx !== undefined) patch.headerDistancePx = props.headerDistancePx;
@@ -560,6 +561,7 @@ export function foldRegistries(dest: Document, r: Reconciled, section: SectionPr
   if (dest.docId !== undefined) doc.docId = dest.docId;
   if (dest.wordGoal !== undefined) doc.wordGoal = dest.wordGoal;
   if (dest.carried) doc.carried = dest.carried;
+  if (dest.watermark) doc.watermark = dest.watermark;
   if (dest.parts) doc.parts = dest.parts;
   return doc;
 }

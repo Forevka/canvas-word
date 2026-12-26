@@ -40,7 +40,7 @@ import {
   type Rect,
 } from "./layout/geometry";
 import type { LayoutTree, Page, PlacedBlock } from "./layout/layoutTree";
-import { pageOfBlock } from "./layout/pages";
+import { getPages } from "./layout/pages";
 import { computeTocEdits } from "./recalc/recalcToc";
 import { createSdtPopup } from "./editor/sdtPopup";
 import { findMatches, type FindQuery, type Match } from "./editor/find";
@@ -1205,7 +1205,7 @@ export function createEditor(
     const rect = focus && caretRect(tree, focus, scope());
     const page = rect ? tree.pages[rect.pageIndex] : undefined;
     const marker = focus && focus.blockId !== spokenPlace?.selection?.focus.blockId && blockById(doc, focus.blockId)?.style.list ? page?.blocks.find((b) => b.blockId === focus.blockId)?.marker?.text : undefined;
-    const now: CaretPlace = { doc, selection, line: edges ? { start: edges.home.offset, end: edges.end.offset } : null, page: page?.number ?? null, marker };
+    const now: CaretPlace = { doc, selection, line: edges ? { start: edges.home.offset, end: edges.end.offset } : null, page: page?.label ?? null, marker };
     const was = spokenPlace;
     spokenPlace = now;
     // Only what the user does here: a collaborator's edit moves the text under the caret too.
@@ -3280,7 +3280,7 @@ export function createEditor(
   const crossRefResolvers = (): CrossRefResolvers => ({
     pageRef: (bm) => {
       const start = doc.bookmarks?.[bm]?.start.blockId;
-      return start ? pageOfBlock(doc, start) ?? undefined : undefined;
+      return start ? getPages(doc).find((page) => page.blockIds.includes(start))?.label : undefined;
     },
   });
   /** The innermost content-control id at the caret OR around the selected image —
@@ -3315,8 +3315,8 @@ export function createEditor(
   const bandAtPoint = (pt: { pageIndex: number; y: number }): "header" | "footer" | null => {
     const pg = tree.pages[pt.pageIndex];
     if (!pg) return null;
-    if (pt.y < pg.contentTopPx) return pg.headerSource || doc.section.header ? "header" : null;
-    if (pt.y > pg.contentBottomPx) return pg.footerSource || doc.section.footer ? "footer" : null;
+    if (pt.y < pg.contentTopPx) return (pg.headerSource ? pg.header?.length : doc.section.header) ? "header" : null;
+    if (pt.y > pg.contentBottomPx) return (pg.footerSource ? pg.footer?.length : doc.section.footer) ? "footer" : null;
     return null;
   };
 
@@ -4179,9 +4179,9 @@ export function createEditor(
     state: () => state(),
     dispatch: (cmd: Command) => features.using("captions", () => doc, () => dispatch(cmd)),
     focus: () => proxy.focus(),
-    pageOf: (blockId: string): number | undefined => {
+    pageOf: (blockId: string): string | undefined => {
       const rect = caretRect(tree, { blockId, offset: 0 });
-      return rect ? tree.pages[rect.pageIndex]!.number : undefined;
+      return rect ? tree.pages[rect.pageIndex]!.label : undefined;
     },
   };
   /** Ask for a caption for this object, or for the selected one, or for what the caret is in. */

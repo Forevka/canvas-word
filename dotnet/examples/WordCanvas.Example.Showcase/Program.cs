@@ -542,7 +542,16 @@ var builder = engine.NewBuilder(new CreateOptions { PageSize = PageSizeName.Lett
     // This break ENDS the line-numbered section: its w:type is oddPage and its
     // sectPr carries the w:lnNumType that numbered every line above.
     .SectionBreak(new SectionBreakOptions { BreakType = SectionBreakType.OddPage, LineNumbering = new LineNumbering { CountBy = 1, Restart = LineNumberRestart.NewPage } })
-    .Paragraph("Line numbering is a per-section property, so this closing line — in the final, unnumbered section — has no margin numbers.")
+    // ---- Columns on the same page (continuous sections) ----
+    .Paragraph("Columns in the middle of a page", p => p.WithStyle("Heading1"))
+    .Paragraph("Continuous section breaks let a part of a page have columns of its own, as under the abstract of a paper. The columns below are as long as each other, and the text goes on across the page after them.")
+    .SectionBreak()
+    .Paragraph(Repeat(Lorem, 3), p => p.Align(TextAlign.Justify))
+    .Paragraph(Repeat(Lorem, 2), p => p.Align(TextAlign.Justify))
+    .Paragraph(Repeat(Lorem, 2), p => p.Align(TextAlign.Justify))
+    .SectionBreak(new SectionBreakOptions { BreakType = SectionBreakType.Continuous, Columns = new ColumnsSpec(2, 36) })
+    .PageSetup(new PageSetup { BreakType = SectionBreakType.Continuous })
+    .Paragraph("Line numbering and columns are properties of a section, so this closing line, in the final one, has neither.")
 
     // ---- Header + footer with page fields ----
     .Header(h => h.Paragraph(p => p.Font("Arial, sans-serif").FontSize(11)

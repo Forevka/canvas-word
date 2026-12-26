@@ -238,6 +238,7 @@ class Emitter {
     if (section.headerDistancePx !== undefined) setup.headerDistancePx = section.headerDistancePx;
     if (section.footerDistancePx !== undefined) setup.footerDistancePx = section.footerDistancePx;
     if (section.pageNumberStart !== undefined) setup.pageNumberStart = section.pageNumberStart;
+    if (section.pageNumberFormat !== undefined) setup.pageNumberFormat = section.pageNumberFormat;
     if (section.breakType !== undefined) setup.breakType = section.breakType;
     // NB: the body section's `lineNumbering` is emitted LAST (see emit()), not here —
     // set early it would leak onto every earlier \sectionBreak section, which
@@ -253,6 +254,13 @@ class Emitter {
     const w = this.writer;
     const d = this.doc;
     if (d.defaultTabStopPx !== undefined) w.line(`b.defaultTabStop(${lit(d.defaultTabStopPx)});`);
+    if (d.watermark?.kind === "text") {
+      const { kind, ...mark } = d.watermark;
+      w.line(`b.watermark(${lit({ ...mark, diagonal: !!mark.diagonal, semitransparent: !!mark.semitransparent }, "  ")});`);
+    } else if (d.watermark) {
+      const { kind, mediaId, ...mark } = d.watermark;
+      w.line(`b.watermark(${lit({ ...mark, washout: !!mark.washout }, "  ")});`);
+    }
     if (d.wordGoal !== undefined) w.line(`b.wordGoal(${lit(d.wordGoal)});`);
     for (const [id, def] of Object.entries(d.lists ?? {})) {
       w.line(`b.listDefinition(${lit(id)}, ${lit({ levels: def.levels }, "  ")});`);
@@ -440,6 +448,7 @@ class Emitter {
     if (p.marginPx !== undefined) opts.margins = p.marginPx;
     if (p.columns !== undefined) opts.columns = p.columns === null ? null : { count: p.columns.count, gapPx: p.columns.gapPx };
     if (p.pageNumberStart !== undefined) opts.pageNumberStart = p.pageNumberStart;
+    if (p.pageNumberFormat !== undefined) opts.pageNumberFormat = p.pageNumberFormat;
     if (p.lineNumbering !== undefined) opts.lineNumbering = p.lineNumbering;
     // Band stories on a section break need callbacks — reported for v1.
     for (const band of ["header", "footer", "headerFirst", "footerFirst", "headerEven", "footerEven"] as const) {

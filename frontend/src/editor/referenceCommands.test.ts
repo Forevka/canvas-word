@@ -12,7 +12,7 @@ import { parseMathml } from "../mathml/parse";
 import { rangeToClipboard } from "../input/clipboard";
 import { readPasted } from "../input/pasteHtml";
 import { dom } from "../input/test-dom";
-import { applyNamedStyle, deleteBackward, deleteForward, insertText, insertTocCmd } from "./commands";
+import { applyNamedStyle, deleteBackward, deleteForward, insertText, insertTocCmd, splitParagraph } from "./commands";
 import {
   captionSuggestion, equationHasNumber, insertCaptionCmd, insertCaptionListCmd, insertCrossReferenceCmd, numberEquationCmd,
   removeCaptionListCmd, setHeadingNumberingCmd, updateCaptionListCmd, updateCaptionListsCmd, type ReferenceForm,
@@ -172,7 +172,7 @@ describe("cross-references", () => {
     doc = run(doc, insertCaptionCmd({ label: "Figure", text: "A bridge" }, "i"));
     return run(doc, numberEquationCmd("e"));
   };
-  const refer = (doc: Document, to: string, form: ReferenceForm): Document => run(doc, insertCrossReferenceCmd(find(doc, to), form, () => 7), "p", 4);
+  const refer = (doc: Document, to: string, form: ReferenceForm): Document => run(doc, insertCrossReferenceCmd(find(doc, to), form, () => "7"), "p", 4);
 
   it("read as asked", () => {
     const doc = start();
@@ -389,12 +389,57 @@ describe("layout", () => {
 
   it("shows the page that a page reference points at", () => {
     let doc = document(para("p", "See page "), para("h", "Far", { namedStyle: "Heading1", pageBreakBefore: true }));
-    doc = run(doc, insertCrossReferenceCmd(find(doc, "Far"), "page", () => 1), "p", 9);
+    doc = run(doc, insertCrossReferenceCmd(find(doc, "Far"), "page", () => "1"), "p", 9);
     expect(text(placed(createLayoutEngine().layout(doc)).find((b) => b.blockId === "p")!)).toBe("Seepage2");
+  });
+
+  it("gives page references and lists of captions the number of the page as it is printed", () => {
+    let doc = document(para("p", "See page "), para("e", "", { sectionBreak: { type: "nextPage", props: {} } }), image("i"), para("q", "end", { sectionBreak: { type: "nextPage", props: { pageNumberStart: 4, pageNumberFormat: "roman" } } }), para("z", "last"));
+    doc = run(doc, insertCaptionCmd({ label: "Figure", text: "One" }, "i"));
+    doc = run(doc, insertCaptionListCmd("Figure"), "p");
+    const entry = doc.blocks[0]!.id;
+    doc = run(doc, insertCrossReferenceCmd(find(doc, "One"), "page", () => "iv"), "p", 9);
+    expect(read(doc)[1]).toBe("See page iv");
+    const blocks = placed(createLayoutEngine().layout(doc));
+    expect(text(blocks.find((b) => b.blockId === "p")!)).toBe("Seepageiv");
+    expect(blocks.find((b) => b.blockId === entry)!).toMatchObject({ toc: { numText: "iv" } });
   });
 });
 
 it("captionsOf finds what the commands made", () => {
   const doc = run(document(image("i"), para("p", "")), insertCaptionCmd({ label: "Bar chart", text: "Sales" }, "i"));
   expect(captionsOf(doc, "bar_chart").map((c) => c.text)).toEqual(["Bar chart 1: Sales"]);
+});
+
+describe("where a section ends", () => {
+  const sectionBreak = { type: "nextPage" as const, props: { columns: { count: 2, gapPx: 48 }, pageNumberStart: 4, pageNumberFormat: "roman" as const } };
+  const breaks = (doc: Document): string[] => doc.blocks.flatMap((b) => (b.kind === "paragraph" && b.style.sectionBreak ? [textOfRuns(b.runs)] : []));
+
+  it("puts a caption before the break", () => {
+    const doc = run(document(para("p", "text", { sectionBreak }), para("q", "below")), insertCaptionCmd({ label: "Figure", text: "x" }), "p", 4);
+    expect(read(doc)).toEqual(["text", "Figure 1: x", "below"]);
+    expect(breaks(doc)).toEqual(["Figure 1: x"]);
+  });
+
+  it("starts a paragraph after a heading before the break", () => {
+    const doc = run(document(para("h", "Title", { namedStyle: "Heading1", sectionBreak }), para("q", "below")), splitParagraph(), "h", 5);
+    expect(doc.blocks.map((b) => (b as Paragraph).style.sectionBreak)).toEqual([undefined, sectionBreak, undefined]);
+  });
+
+  it("keeps the break when a list of captions is updated or taken out", () => {
+    let doc = document(para("top", "Figures"), para("p", ""), para("q", "below"), image("i"), para("r", "more"));
+    doc = run(doc, insertCaptionCmd({ label: "Figure", text: "One" }, "i"));
+    doc = run(doc, insertCaptionListCmd("Figure"), "p");
+    const tocId = Object.keys(doc.tocs!)[0]!;
+    doc = { ...doc, blocks: doc.blocks.filter((b) => b.id !== "p").map((b) => (b.kind === "paragraph" && b.style.tocEntry ? { ...b, style: { ...b.style, sectionBreak } } : b)) };
+    doc = run(doc, insertCaptionCmd({ label: "Figure", text: "Two" }, "i"));
+    doc = run(doc, insertCaptionCmd({ label: "Figure", text: "Three" }, "i"));
+    doc = run(doc, updateCaptionListCmd(tocId));
+    expect(read(doc).slice(0, 5)).toEqual(["Figures", "Figure 1: Three", "Figure 2: Two", "Figure 3: One", "below"]);
+    expect(breaks(doc)).toHaveLength(1);
+    expect((doc.blocks[3] as Paragraph).style.sectionBreak).toEqual(sectionBreak);
+    const without = run(doc, removeCaptionListCmd(tocId));
+    expect(read(without).slice(0, 3)).toEqual(["Figures", "", "below"]);
+    expect((without.blocks[1] as Paragraph).style.sectionBreak).toEqual(sectionBreak);
+  });
 });

@@ -10,12 +10,12 @@
 // The caret is a DOM overlay div inside the page placeholder — blinking via CSS
 // animation, so it never triggers a canvas repaint.
 
-import type { LayoutTree, LineBox, Page, PlacedBlock, PlacedShape, PlacedTableCell } from "../layout/layoutTree";
+import type { LayoutTree, LineBox, Page, PlacedBlock, PlacedShape, PlacedTableCell, PlacedWatermark } from "../layout/layoutTree";
 import type { CaretRect, Rect } from "../layout/geometry";
 import { spaceMarkXs } from "../layout/geometry";
 import { BADGE_DOT_RADIUS, BADGE_HEIGHT, EMPTY_DECORATIONS, type ResolvedDecorations } from "../decorations";
 import { getBlockType } from "../blockRegistry";
-import type { CellBorder, CharStyle } from "@cw/shared";
+import type { CellBorder, CharStyle, SectionBreakType } from "@cw/shared";
 import { DEFAULT_CHAR_STYLE } from "@cw/shared";
 import { charStyleToFont } from "../layout/metrics";
 import { paintMathBoxCanvas, paintMathBoxCanvasRaw } from "./paintMath";
@@ -386,6 +386,13 @@ export interface PaintScheduler {
 // glyphs, above cell fills).
 const SELECTION_DIFF_COLOR = "rgb(64, 64, 64)";
 const SELECTION_DIFF_ALPHA = 0.5;
+
+const SECTION_BREAK_LABEL: Record<SectionBreakType, string> = {
+  nextPage: "Section break (next page)",
+  continuous: "Section break (continuous)",
+  evenPage: "Section break (even page)",
+  oddPage: "Section break (odd page)",
+};
 
 // Content-control / field adornment chrome shared geometry. The two adornment
 // blocks differ in colour + rect treatment (SDT strokes a frame, fields fill +
@@ -820,6 +827,8 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     // 1a. page borders (w:pgBorders) — behind content, inset per offsetFrom.
     if (page.pageBorders) paintPageBorders(ctx, page);
 
+    if (page.watermark) paintWatermark(ctx, page.watermark);
+
     // 1b. table cell background fills — the bottom layer, hoisted out of the
     // block painter so the highlight layers below sit ON TOP of them. Otherwise
     // an opaque cell fill (e.g. a blue header) paints over and buries the
@@ -957,6 +966,14 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         ctx.lineTo(sx, page.contentBottomPx);
         ctx.stroke();
       }
+    }
+    for (const rule of page.columnRules ?? []) {
+      ctx.strokeStyle = theme.columnSeparator;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(Math.round(rule.x) + 0.5, rule.top);
+      ctx.lineTo(Math.round(rule.x) + 0.5, rule.bottom);
+      ctx.stroke();
     }
 
     // 3b. footnote / endnote separator rule (1/3 content width, Word style)
@@ -1213,6 +1230,26 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       imageCache.set(src, img);
     }
     return img;
+  }
+
+  function paintWatermark(ctx: CanvasRenderingContext2D, w: PlacedWatermark): void {
+    ctx.save();
+    ctx.globalAlpha = w.opacity;
+    ctx.translate(w.x, w.y);
+    ctx.rotate((w.angle * Math.PI) / 180);
+    if (w.text) {
+      const { text, style, width, ascent, descent } = w.text;
+      ctx.scale(w.width / width, w.height / (ascent + descent));
+      ctx.font = charStyleToFont(style);
+      ctx.fillStyle = style.color;
+      ctx.textBaseline = "alphabetic";
+      ctx.textAlign = "left";
+      ctx.fillText(text, -width / 2, (ascent - descent) / 2);
+    } else if (w.src) {
+      const img = getImage(w.src);
+      if (img.complete && img.naturalWidth > 0) ctx.drawImage(img, -w.width / 2, -w.height / 2, w.width, w.height);
+    }
+    ctx.restore();
   }
 
   // Paint only the table cell background fills for a block tree (recursing into
@@ -1659,6 +1696,32 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     }
   }
 
+  /** The end of a section: a double dotted rule from the text to the edge of its column with
+   *  the kind of break in the middle, cut off where the column ends. */
+  function paintSectionBreak(ctx: CanvasRenderingContext2D, end: NonNullable<PlacedBlock["sectionBreak"]>, from: number, y: number): void {
+    const label = SECTION_BREAK_LABEL[end.type];
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(from, y - 10, Math.max(0, end.right - from), 20);
+    ctx.clip();
+    ctx.font = "11px sans-serif";
+    const w = ctx.measureText(label).width + 12;
+    const x = Math.max(from, (from + end.right - w) / 2);
+    ctx.lineWidth = 1;
+    ctx.setLineDash([1, 2]);
+    for (const [a, b] of [[from, x], [x + w, end.right]] as const) {
+      if (b - a < 4) continue;
+      for (const dy of [-1.5, 1.5]) {
+        ctx.beginPath();
+        ctx.moveTo(a, Math.round(y) + dy);
+        ctx.lineTo(b, Math.round(y) + dy);
+        ctx.stroke();
+      }
+    }
+    ctx.fillText(label, x + 6, y + 4);
+    ctx.restore();
+  }
+
   /** Non-printing marks for one line, drawn on top of its text: a center dot per
    *  space, a "→" in each tab gap, and a "¶"/"↵" at a paragraph end / soft break.
    *  Overlay only — positions come from layout (engine flags + geometry), so paint
@@ -1702,6 +1765,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       const glyphSize = Math.round(line.ascent * 0.95);
       ctx.font = `${glyphSize}px sans-serif`;
       ctx.fillText(line.paragraphEnd ? "¶" : "↵", endX + 1, baselineY);
+      if (block.sectionBreak && line.paragraphEnd) paintSectionBreak(ctx, block.sectionBreak, endX + 1 + glyphSize, midY);
     }
   }
 

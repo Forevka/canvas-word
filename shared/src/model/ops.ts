@@ -22,6 +22,7 @@ import type {
   TableBlock,
   TableCell,
   TableRow,
+  Watermark,
 } from "./document";
 import { BAND_CONTAINERS } from "./document";
 import type { MathEquation } from "./math";
@@ -152,6 +153,7 @@ export type Op =
   | { type: "setListDefinition"; listId: string; def: import("./lists").ListDefinition | null }
   | { type: "setSectionProps"; geometry: SectionGeometry }
   | { type: "setSectionBand"; band: BandContainer; blocks: Block[] | null }
+  | { type: "setWatermark"; watermark: Watermark | null }
   | { type: "setFootnote"; noteId: string; paras: Paragraph[] | null }
   | { type: "setEndnote"; noteId: string; paras: Paragraph[] | null }
   | { type: "setSdtProps"; id: string; props: SdtProps | null }
@@ -189,6 +191,8 @@ export interface SectionGeometry {
   columns: { count: number; gapPx: number; sep?: boolean; cols?: import("./document").ColumnEntry[] } | null;
   /** `null` = continue numbering from the previous section. */
   pageNumberStart: number | null;
+  /** `null` = 1, 2, 3. Absent = as it is (ops of clients that don't know it). */
+  pageNumberFormat?: import("./document").PageNumFmt | null;
   /** `null` = inherit (center band in margin). px from page top to header top. */
   headerDistancePx: number | null;
   /** `null` = inherit (center band in margin). px from page bottom to footer bottom. */
@@ -198,7 +202,8 @@ export interface SectionGeometry {
   /** `null` = no page border. */
   pageBorders: import("./document").PageBorders | null;
   /** OOXML w:sectPr/w:type for the section START. `null` = the default ("nextPage");
-   *  "evenPage"/"oddPage" force the section's first page onto an even/odd page. */
+   *  "evenPage"/"oddPage" force the section's first page onto an even/odd page,
+   *  "continuous" starts it right below the section before it. */
   breakType: import("./document").SectionBreakType | null;
   /** w:sectPr/w:lnNumType — line numbering in the margin. `null` = off. */
   lineNumbering: import("./document").LineNumbering | null;
@@ -1373,6 +1378,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
           ? { ...s.columns, ...(s.columns.cols ? { cols: s.columns.cols.map((c) => ({ ...c })) } : {}) }
           : null,
         pageNumberStart: s.pageNumberStart ?? null,
+        pageNumberFormat: s.pageNumberFormat ?? null,
         headerDistancePx: s.headerDistancePx ?? null,
         footerDistancePx: s.footerDistancePx ?? null,
         pageColorHex: s.pageColorHex ?? null,
@@ -1390,6 +1396,8 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       else delete next.columns;
       if (op.geometry.pageNumberStart !== null) next.pageNumberStart = op.geometry.pageNumberStart;
       else delete next.pageNumberStart;
+      if (op.geometry.pageNumberFormat) next.pageNumberFormat = op.geometry.pageNumberFormat;
+      else if (op.geometry.pageNumberFormat === null) delete next.pageNumberFormat;
       if (op.geometry.headerDistancePx !== null) next.headerDistancePx = op.geometry.headerDistancePx;
       else delete next.headerDistancePx;
       if (op.geometry.footerDistancePx !== null) next.footerDistancePx = op.geometry.footerDistancePx;
@@ -1407,6 +1415,16 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
         inverse: { type: "setSectionProps", geometry: old },
         mapPosition: identity,
         dirtyBlockIds: [], // geometry change → full re-walk; line caches keyed by width
+      };
+    }
+
+    case "setWatermark": {
+      const { watermark, ...rest } = doc;
+      return {
+        doc: op.watermark ? { ...rest, watermark: op.watermark } : rest,
+        inverse: { type: "setWatermark", watermark: watermark ?? null },
+        mapPosition: identity,
+        dirtyBlockIds: [],
       };
     }
 

@@ -7,10 +7,11 @@ import type { BookmarkRange, Op } from "@cw/shared";
 import {
   DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, HEADING_LIST_ID,
   applyOps, bodyParagraphs, buildCaptionList, buildInstruction, buildTocInstruction, captionAt, captionNumberSpec, captionTextAfterNumber,
-  freshId, freshReferenceName, headingStyles, isHiddenBookmark, locateBlock, locateParagraph, numberedEquation,
+  freshId, freshReferenceName, headingStyles, isHiddenBookmark, keepTocBreaks, locateBlock, locateParagraph, numberedEquation,
   resolveReferences, resolveStyle, sequenceName, textOfRuns, withCaptionStyle, withNumberedHeadings,
 } from "@cw/shared";
 import { caret, fieldBaseStyle, sheetOf, tr, withSelectionDeleted } from "./commands";
+import { splitBreakOps } from "./sectionOps";
 import type { Command, EditorState } from "./state";
 
 type Doc = EditorState["doc"];
@@ -131,6 +132,9 @@ export function insertCaptionCmd(opts: CaptionOptions, objectId?: string | null)
     const id = freshId();
     const number = freshId();
     const chapter = freshId();
+    // Under the last paragraph of a section the caption is the last one.
+    const host = object || place.cell ? undefined : (doc.blocks[place.index] as Paragraph);
+    const { sectionBreak } = host?.style ?? {};
     const { chapterLevel } = opts;
     const after = captionTextAfterNumber(opts.text ?? "");
     let end = 0;
@@ -142,9 +146,10 @@ export function insertCaptionCmd(opts: CaptionOptions, objectId?: string | null)
         ...(after ? [{ text: after, style: char }] : []),
       ];
       end = textOfRuns(runs).length;
-      const block: Paragraph = { kind: "paragraph", id, revision: 0, runs, style: para };
+      const block: Paragraph = { kind: "paragraph", id, revision: 0, runs, style: { ...para, ...(sectionBreak ? { sectionBreak } : {}) } };
       return [
         ...before,
+        ...splitBreakOps(host),
         ...(chapterLevel !== undefined ? [setField(chapter, { type: "STYLEREF", level: chapterLevel, number: true })] : []),
         setField(number, captionNumberSpec(label, chapterLevel)),
         insertAt(place, above ? place.index : place.index + 1, block),
@@ -241,6 +246,7 @@ function updateListOps(doc: Doc, tocId: string): Op[] {
     return was.style.tocEntry!.targetId === p.style.tocEntry!.targetId && textOfRuns(was.runs) === textOfRuns(p.runs);
   });
   if (same) return [];
+  keepTocBreaks(old.map(({ block }) => block), fresh);
   return [
     ...old.map(({ block }): Op => ({ type: "removeBlock", blockId: block.id })),
     ...fresh.map((block, k): Op => ({ type: "insertBlock", index: old[0]!.index + k, block })),
@@ -281,10 +287,15 @@ export function removeCaptionListCmd(tocId: string): Command {
     const { doc } = state;
     const entries = entriesOf(doc, tocId);
     if (entries.length === 0) return null;
+    // Where the list ends a section, an empty paragraph is left to end it.
+    const last = entries[entries.length - 1]!.block;
+    const end = last.style.sectionBreak && last;
     const ops: Op[] = [
-      ...entries.map(({ block }): Op => ({ type: "removeBlock", blockId: block.id })),
+      ...entries.filter(({ block }) => block !== end).map(({ block }): Op => ({ type: "removeBlock", blockId: block.id })),
+      ...(end ? [{ type: "setRuns", blockId: end.id, runs: [{ text: "", style: end.runs[0]?.style ?? DEFAULT_CHAR_STYLE }] }, { type: "setParaStyle", blockId: end.id, patch: { tocEntry: undefined } }] satisfies Op[] : []),
       { type: "setTocList", tocId, instruction: null },
     ];
+    if (end) return tr(ops, caret(end.id, 0), "command");
     const next = doc.blocks[entries[entries.length - 1]!.index + 1] ?? doc.blocks[entries[0]!.index - 1];
     return tr(ops, next?.kind === "paragraph" ? caret(next.id, 0) : null, "command");
   };
@@ -336,7 +347,7 @@ function referenceSpec(target: ReferenceTarget, form: ReferenceForm, bookmark: s
 }
 
 /** Insert a cross-reference at the caret. `pageOf` gives the page a paragraph is on now. */
-export function insertCrossReferenceCmd(target: ReferenceTarget, form: ReferenceForm, pageOf?: (blockId: string) => number | undefined): Command {
+export function insertCrossReferenceCmd(target: ReferenceTarget, form: ReferenceForm, pageOf?: (blockId: string) => string | undefined): Command {
   return (state) => {
     const { doc } = state;
     const base = withSelectionDeleted(state);
@@ -362,7 +373,7 @@ export function insertCrossReferenceCmd(target: ReferenceTarget, form: Reference
     const spec = referenceSpec(target, form, name);
     let length = 0;
     const all = withFieldTexts(doc, (shown) => {
-      const text = spec.type === "PAGEREF" ? String(pageOf?.(target.blockId) ?? 1) : shown.get(id);
+      const text = spec.type === "PAGEREF" ? (pageOf?.(target.blockId) ?? "1") : shown.get(id);
       const run = fieldRun(id, style, text || target.text || "1");
       length = run.text.length;
       return [...ops, setField(id, spec), { type: "insertRuns", at: base.at, runs: [run] }];

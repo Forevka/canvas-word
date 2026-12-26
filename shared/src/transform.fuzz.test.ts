@@ -42,6 +42,8 @@ function ops(who: string): Op[] {
     out.push({ type: "removeBlock", blockId: b });
     out.push({ type: "setParaStyle", blockId: b, patch: { align: who === "X" ? "right" : "center", ...(who === "X" ? { lineHeight: 2 } : { spaceAfterPx: 3 }) } });
   }
+  out.push({ type: "setParaStyle", blockId: "p", patch: { sectionBreak: { type: "continuous", props: { pageWidthPx: who === "X" ? 1 : 2 } }, align: "right" } });
+  out.push({ type: "setWatermark", watermark: { kind: "text", text: who, fontFamily: "G", color: "#c0c0c0" } });
   for (const index of [0, 1, 2]) {
     out.push({ type: "insertBlock", index, block: para(`${who}-b${index}`, who) });
     out.push({ type: "insertTableRow", tableId: "t", rowIndex: index, row: { cells: [{ id: `${who}-c`, blocks: [para(`${who}-cp`, who)] }] } as never });
@@ -64,7 +66,7 @@ const show = (blocks: Block[]): string =>
   blocks
     .map((b) =>
       b.kind === "paragraph"
-        ? `${b.id}[${b.style.align},${b.style.lineHeight},${b.style.spaceAfterPx}]"${[...b.runs].map((r) => (r.style.color === "#000" ? r.text : `<${r.style.color}:${r.text}>`)).join("")}"`
+        ? `${b.id}[${b.style.align},${b.style.lineHeight},${b.style.spaceAfterPx}${b.style.sectionBreak ? ` §${b.style.sectionBreak.props.pageWidthPx}` : ""}]"${[...b.runs].map((r) => (r.style.color === "#000" ? r.text : `<${r.style.color}:${r.text}>`)).join("")}"`
         : `${b.id}{${(b as TableBlock).rows.map((r) => `${JSON.stringify(r.props ?? null)}${r.cells.map((c) => show(c.blocks)).join("|")}`).join(" / ")}}`,
     )
     .join(" ");
@@ -99,7 +101,7 @@ describe("transform consistency", () => {
         const [a2, b2] = transformBoth([a], [b], "right");
         const viaB = applyOps(applyOps(doc(), [b]), a2);
         const viaA = applyOps(applyOps(doc(), [a]), b2);
-        let [l, r] = [show(viaB.blocks), show(viaA.blocks)];
+        let [l, r] = [viaB, viaA].map((d) => show(d.blocks) + ("watermark" in d ? ` ~${JSON.stringify(d.watermark)}` : "")) as [string, string];
         if (orderMayDiffer(a, b)) [l, r] = [l, r].map((s) => s.split(" ").sort().join(" ")) as [string, string];
         [l, r] = [l + showRest(viaB, [a, b]), r + showRest(viaA, [a, b])];
         if (l !== r) bad.push(`a=${describeOp(a)}\nb=${describeOp(b)}\n  b,a': ${l}\n  a,b': ${r}`);

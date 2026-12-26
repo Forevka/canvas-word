@@ -20,7 +20,7 @@ export interface ReferenceDialogHost {
   dispatch(cmd: Command): void;
   /** Give the keyboard back to the document. */
   focus(): void;
-  pageOf(blockId: string): number | undefined;
+  pageOf(blockId: string): string | undefined;
 }
 
 const CSS = `

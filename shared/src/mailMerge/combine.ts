@@ -47,11 +47,13 @@ export function combineLetters(letters: Iterable<Document>): Document | undefine
         continue;
       }
       const props = inherit({ ...brk.props }, section);
+      const type = start !== undefined && brk.type === "continuous" ? "nextPage" : brk.type;
       if (start !== undefined) props.pageNumberStart ??= start;
       start = undefined;
-      blocks.push({ ...b, style: { ...b.style, sectionBreak: { ...brk, props } } });
+      blocks.push({ ...b, style: { ...b.style, sectionBreak: { type, props } } });
     }
     last = start === undefined ? section : { ...section, pageNumberStart: section.pageNumberStart ?? start };
+    if (start !== undefined && last.breakType === "continuous") delete last.breakType;
   }
 
   if (!all || !common || !last) return undefined;
@@ -95,6 +97,7 @@ function endSection(blocks: Block[], section: SectionProps, inherit: (props: Sec
   const props = inherit(
     {
       ...(section.pageNumberStart !== undefined ? { pageNumberStart: section.pageNumberStart } : {}),
+      ...(section.pageNumberFormat ? { pageNumberFormat: section.pageNumberFormat } : {}),
       ...(section.lineNumbering ? { lineNumbering: section.lineNumbering } : {}),
       ...(section.carried ? { carried: section.carried } : {}),
     },

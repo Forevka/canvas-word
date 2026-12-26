@@ -26,7 +26,7 @@ export function pageByBookmark(doc: Document, tree: LayoutTree): Record<string, 
   const out: Record<string, string> = {};
   for (const [name, range] of Object.entries(doc.bookmarks ?? {})) {
     const page = pageOfBlock.get(range.start.blockId);
-    if (page !== undefined) out[name] = String(page);
+    if (page !== undefined) out[name] = page;
   }
   return out;
 }
@@ -35,7 +35,7 @@ export interface PatchResult {
   bytes: Uint8Array;
   /** PAGEREF cached numbers rewritten to a new value. */
   changed: number;
-  /** PAGEREF results left untouched because the cached value was non-arabic. */
+  /** PAGEREF results left untouched because their number has a format that isn't known here. */
   skipped: number;
 }
 
@@ -53,7 +53,13 @@ interface Frame {
   replaced: boolean; // we rewrote the number → blank any split remainder
 }
 
-/** Rewrite cached PAGEREF result digits in one document-part XML string. */
+const DIGITS = /^\d+$/;
+/** Whether the cached number of a field may become `num`: letters only where the section
+ *  has them, and none in a field with a format of its own. */
+const canBecome = (cached: string, num: string, instr: string): boolean =>
+  DIGITS.test(num) ? DIGITS.test(cached) : !/\\\*\s*(?!MERGEFORMAT|CHARFORMAT)\w/i.test(instr) && /^\w+$/.test(cached);
+
+/** Rewrite cached PAGEREF results in one document-part XML string. */
 function patchXml(xml: string, pages: Record<string, string>): { xml: string; changed: number; skipped: number } {
   const stack: Frame[] = [];
   let out = "";
@@ -85,14 +91,14 @@ function patchXml(xml: string, pages: Record<string, string>): { xml: string; ch
         if (!top.done) {
           top.done = true;
           const num = pages[top.anchor];
-          if (num !== undefined && /^\d+$/.test(m[4]!)) {
+          if (num !== undefined && canBecome(m[4]!, num, top.instr)) {
             if (m[4] !== num) {
               replacement = m[3]! + num + m[5]!;
               changed++;
               top.replaced = true;
             }
-          } else if (num !== undefined && !/^\d+$/.test(m[4]!.trim()) && m[4]!.trim().length > 0) {
-            skipped++; // non-arabic cached value — leave it (unsupported)
+          } else if (num !== undefined && m[4]!.trim() !== num && !DIGITS.test(m[4]!.trim()) && m[4]!.trim().length > 0) {
+            skipped++;
           }
         } else if (top.replaced && m[4] !== "") {
           // Split number ("1","2"): the full value went into the first run; blank the rest.

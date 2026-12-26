@@ -387,14 +387,14 @@ function resolve(doc: Document): References {
 
 /** The document with the page numbers of its page references filled in, for a file: on
  *  screen the layout shows them. */
-export function withPageNumbers(doc: Document, pageOf: (blockId: string) => number | undefined): Document {
+export function withPageNumbers(doc: Document, pageOf: (blockId: string) => string | undefined): Document {
   const paragraphs = new Map<string, Paragraph>();
   const all = new Map<string, ShownRange[]>();
   const pages = new Map<string, string>(); // by field id
   for (const f of Object.values(doc.fields ?? {})) {
     const at = f?.spec?.type === "PAGEREF" ? doc.bookmarks?.[f.spec.bookmark]?.start?.blockId : undefined;
     const page = at !== undefined ? pageOf(at) : undefined;
-    if (page !== undefined) pages.set(f.id, String(page));
+    if (page !== undefined) pages.set(f.id, page);
   }
   if (pages.size === 0) return doc;
   for (const p of paragraphsOf(doc)) {

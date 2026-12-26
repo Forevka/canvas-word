@@ -692,7 +692,8 @@ describe("DOCX export — round trip", () => {
       const target = new RegExp(`<Relationship [^>]*Id="${id}"[^>]*>`).exec(rels)![0].match(/Target="([^"]+)"/)![1]!;
       return `${kind}: ${strFromU8(parts[`word/${target}`]!).replace(/<[^>]+>/g, "").trim()}`;
     }));
-    expect(bands).toEqual([["header: first", "footer: foot"], ["header: last", "footer: "], ["header: last", "footer: "]]);
+    // The last has none of its own to name: they are those of the section before.
+    expect(bands).toEqual([["header: first", "footer: foot"], ["header: last", "footer: "], []]);
     expect(strFromU8(parts["word/document.xml"]!).match(/<w:pgSz w:w="11910" w:h="16845"\/><w:pgMar w:top="1440"/g)).toHaveLength(3);
   });
 

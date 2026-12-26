@@ -20,6 +20,7 @@ const WHAT: Record<NonNullable<CompareChange["what"]>, string> = {
   objectFormat: "Size, place or look of a picture or shape",
   pageSetup: "Page setup, such as margins or paper size",
   contents: "The table of contents",
+  watermark: "The watermark",
 };
 const OBJECTS: Record<string, string> = { image: "a picture", table: "a table", shape: "a shape", equation: "a formula", custom: "an object" };
 

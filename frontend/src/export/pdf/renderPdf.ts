@@ -25,7 +25,7 @@ import {
   type CustomFontPayload,
   type CustomFontRegistry,
 } from "../../fonts/customRegistry";
-import { paintBlock, paintLineNumbers, type PaintCtx } from "./paintBlock";
+import { paintBlock, paintLineNumbers, paintWatermark, type PaintCtx } from "./paintBlock";
 import { segmentByFace } from "../shared/glyphFallback";
 import {
   COLUMN_SEPARATOR_COLOR,
@@ -235,6 +235,8 @@ function drawDocument(pdf: PDFKit.PDFDocument, doc: Document, tree: LayoutTree, 
       pdf.undash();
     }
 
+    if (page.watermark) paintWatermark(ctx, page.watermark);
+
     for (const block of page.blocks) paintBlock(ctx, block);
 
     // column separator rules (w:cols/@w:sep).
@@ -243,6 +245,10 @@ function drawDocument(pdf: PDFKit.PDFDocument, doc: Document, tree: LayoutTree, 
       for (const x of page.columnSeparatorsX) {
         pdf.moveTo(x + 0.5, page.contentTopPx).lineTo(x + 0.5, page.contentBottomPx).stroke();
       }
+    }
+    for (const rule of page.columnRules ?? []) {
+      pdf.undash().lineWidth(1).strokeColor(COLUMN_SEPARATOR_COLOR);
+      pdf.moveTo(rule.x + 0.5, rule.top).lineTo(rule.x + 0.5, rule.bottom).stroke();
     }
 
     for (const ruleY of [page.footnoteRuleY, page.endnoteRuleY]) {

@@ -162,7 +162,7 @@ api.addButton("myco.macros", {
 
 ## Notes
 
-- **Whole features** (captions, mail merge, compare) are better left out with
+- **Whole features** (captions, watermarks, mail merge, compare) are better left out with
   [`features`](EMBEDDING.md#leaving-features-out), which also reaches menus and the command palette.
 - **Per-instance.** Several editors on one page can have different ribbons; a custom
   button's `onClick` is scoped to its own editor's handle.

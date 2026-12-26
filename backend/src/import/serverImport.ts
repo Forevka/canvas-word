@@ -7,7 +7,7 @@
 // the bytes into the media table (same sha256 the client uses) and swap each
 // block's src for its mediaId — the portable handle serializeDocument keeps.
 
-import { forEachImage, forEachReviewImage, mediaIdForBytes, serializeDocument, type ImageBlock, type ReviewLayer, type UserInfo } from "@cw/shared";
+import { forEachImage, forEachReviewImage, mediaIdForBytes, serializeDocument, type ImageSource, type ReviewLayer, type UserInfo } from "@cw/shared";
 import { files } from "../isolate/pool";
 import type { ChangeStore } from "../store/ChangeStore";
 
@@ -38,7 +38,7 @@ export async function parseAndStore(
     srcToMediaId.set(m.src, hash);
   }
   // Rewrite blocks: synthetic src -> mediaId; serialize then drops the src.
-  const file = (img: ImageBlock): void => {
+  const file = (img: ImageSource): void => {
     const mediaId = srcToMediaId.get(img.src);
     if (mediaId) {
       img.mediaId = mediaId;

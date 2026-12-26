@@ -903,7 +903,7 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
           goalX,
           sc,
         );
-        if (next) applyMove(next, ev.shiftKey, goalX);
+        if (next) applyMove(next.position, ev.shiftKey, next.goalX);
         ev.preventDefault();
         return;
       }

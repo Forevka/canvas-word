@@ -178,7 +178,7 @@ it("writes captions, references to them and their pages, and merge fields as the
     },
     bookmarks: { _Ref1: { start: { blockId: caption.id, offset: 0 }, end: { blockId: caption.id, offset: 8 } } },
   });
-  const out = await (await exportText(d, "txt", "T", new Map([[caption.id, 3]]))).text();
+  const out = await (await exportText(d, "txt", "T", new Map([[caption.id, "3"]]))).text();
   expect(out).toContain("Dear «Name», see Figure 4 on page 3");
   expect(out).toContain("Figure 4: A bridge");
 });

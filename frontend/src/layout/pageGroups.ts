@@ -16,6 +16,7 @@
 // rendered pages belong to each group.
 
 import type { Block, Document, Op, Paragraph } from "@cw/shared";
+import { continuesPage, resolveSections } from "@cw/shared";
 import type { LayoutTree } from "./layoutTree";
 
 export interface PageGroup {
@@ -33,14 +34,21 @@ export interface PageGroup {
 
 const isPara = (b: Block | undefined): b is Paragraph => !!b && b.kind === "paragraph";
 const hasSectionBreak = (b: Block | undefined): boolean => isPara(b) && !!b.style.sectionBreak;
+/** The blocks that end a section and are followed by a new page: a continuous section goes
+ *  on below them instead. */
+const pageEndings = (doc: Document): Set<Block | undefined> => {
+  const sections = resolveSections(doc);
+  return new Set(sections.filter((_, i) => sections[i + 1] && !continuesPage(sections, i + 1)).map((s) => doc.blocks[s.endBlock]));
+};
 const hasPageBreakBefore = (b: Block | undefined): boolean => isPara(b) && b.style.pageBreakBefore === true;
 
 /** The top-level block indices at which a new page group begins. */
 export function groupStartIndices(doc: Document): number[] {
   const starts: number[] = [];
   const blocks = doc.blocks;
+  const ends = pageEndings(doc);
   for (let i = 0; i < blocks.length; i++) {
-    if (i === 0 || hasPageBreakBefore(blocks[i]) || hasSectionBreak(blocks[i - 1])) starts.push(i);
+    if (i === 0 || hasPageBreakBefore(blocks[i]) || ends.has(blocks[i - 1])) starts.push(i);
   }
   return starts;
 }
@@ -125,7 +133,7 @@ function assignPages(tree: LayoutTree, groups: PageGroup[]): void {
  *  effectively-hidden first paragraph that layout-skips and swallows; that
  *  surfaces as a group rendering zero pages, which the "Organize Pages" UI
  *  repairs with a layout-verified pass (pinPageBreakBeforeCmd). */
-function seamBreakOps(byId: Map<string, Block>, ids: string[], requiredStartIds: Set<string>): Op[] {
+function seamBreakOps(ends: Set<Block | undefined>, byId: Map<string, Block>, ids: string[], requiredStartIds: Set<string>): Op[] {
   const posOf = new Map(ids.map((id, i) => [id, i] as const));
   const pin = new Set<string>();
   const strip = new Set<string>();
@@ -137,7 +145,7 @@ function seamBreakOps(byId: Map<string, Block>, ids: string[], requiredStartIds:
       if (isPara(b) && b.style.pageBreakBefore === true) strip.add(id);
       continue;
     }
-    if (hasSectionBreak(byId.get(ids[i - 1]!))) continue; // section break already starts a page
+    if (ends.has(byId.get(ids[i - 1]!))) continue; // section break already starts a page
     if (isPara(b) && b.style.pageBreakBefore === true) continue; // already breaks
     if (isPara(b)) pin.add(id);
   }
@@ -196,14 +204,15 @@ export function reorderPageGroupsOps(doc: Document, firstId: string, lastId: str
   // Boundaries that must still begin a fresh page: the ORIGINAL group starts (so
   // a page stays distinct even if it loses its section-break predecessor), the
   // group starts of the reordered body, and the moved content's first block.
+  const ends = pageEndings(doc);
   const required = new Set<string>(groupStartIndices(doc).map((i) => blocks[i]!.id));
   for (let i = 0; i < resultIds.length; i++) {
     const b = byId.get(resultIds[i]!);
     const prev = i > 0 ? byId.get(resultIds[i - 1]!) : undefined;
-    if (i === 0 || hasPageBreakBefore(b) || hasSectionBreak(prev)) required.add(resultIds[i]!);
+    if (i === 0 || hasPageBreakBefore(b) || ends.has(prev)) required.add(resultIds[i]!);
   }
   required.add(movedIds[0]!);
-  ops.push(...seamBreakOps(byId, resultIds, required));
+  ops.push(...seamBreakOps(ends, byId, resultIds, required));
   return ops;
 }
 

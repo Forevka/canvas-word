@@ -36,6 +36,7 @@ import {
 import type { Pasted, PastedBlock, PastedImage, PastedLevel, PastedTable, PastedText } from "../input/pasteHtml";
 import { headingStyle, withSelectionDeleted } from "./commands";
 import type { Command, EditorState } from "./state";
+import { splitBreakOps } from "./sectionOps";
 
 /** Text without formatting: every line a paragraph that looks like the one at the caret. */
 export function plainLines(text: string): PastedText[] {
@@ -186,6 +187,7 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
       return finish(at.blockId, at.offset + textOfRuns(runs).length);
     }
 
+    const { sectionBreak: _, ...likeHere } = here.style; // a section ends once
     let sheet: Stylesheet = doc.stylesheet ?? defaultStylesheet();
     const lists = pasted.lists.map((levels) => listDefinition(levels, doc));
     const styleOf = (b: PastedText): string => {
@@ -198,7 +200,7 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
       return (b.named && sheet.styles.find((s) => s.name.toLowerCase() === b.named)?.id) || sheet.defaultStyleId;
     };
     const looks = (b: PastedText, inCell = false): { para: ParaStyle; char: CharStyle } => {
-      if (options.plain) return { para: here.style, char: hereStyle };
+      if (options.plain) return { para: likeHere, char: hereStyle };
       const id = styleOf(b);
       const own = resolveStyle(sheet, id);
       const list = b.list && { listId: lists[b.list.list]!.id, level: b.list.level };
@@ -301,6 +303,7 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
     const single = lastIndex === 0 && blocks[0]!.kind === "text";
     const tail = blocks.length === 0 || (single && (!emptyHead || emptyTail)) ? null : freshId();
     if (tail) add({ type: "splitParagraph", at, newBlockId: tail, ...(here.sdtPath?.length ? { newSdtPath: here.sdtPath } : {}) });
+    if (tail) splitBreakOps(here).forEach(add);
     let end = at;
     blocks.forEach((b, i) => {
       const block = made[i];

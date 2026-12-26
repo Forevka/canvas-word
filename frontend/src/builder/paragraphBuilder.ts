@@ -11,7 +11,7 @@
 import type { Block, CellBorder, CharStyle, Document, EmphasisMark, FieldSpec, HeadingNumbering, IfOp, NamedStyle, PageNumFmt, ParaBorders, ParaStyle, Paragraph, Run, RunLang, SdtProps, ShapePreset, TableStyle, TabStop, UnderlineStyle } from "@cw/shared";
 import { AUTO_PARA_SPACING_PX, buildInstruction, defaultListDefinition, evaluateField, resolveStyle, styleById, textOfRuns } from "@cw/shared";
 import type { BuilderContext } from "./blockFactory";
-import type { BandOptions, DocumentBuilder, ListDefinitionSpec, PageSetup, SectionBreakOptions } from "./documentBuilder";
+import type { BandOptions, DocumentBuilder, ListDefinitionSpec, PageSetup, SectionBreakOptions, WatermarkOptions } from "./documentBuilder";
 import { equationFromLatex, equationFromMathml } from "./mathInput";
 import type { CaptionOptions, EquationOptions, ImageOptions, ListItem, ListOptions, ShapeOptions } from "./storyBuilder";
 import { StoryBuilder } from "./storyBuilder";
@@ -893,6 +893,10 @@ export class ParagraphBuilder<P extends StoryBuilder> {
 
   tableOfContents(this: ParagraphBuilder<DocumentBuilder>, opts?: TocOptions): DocumentBuilder {
     return this.parent.tableOfContents(opts);
+  }
+
+  watermark(this: ParagraphBuilder<DocumentBuilder>, content: string | WatermarkOptions): DocumentBuilder {
+    return this.parent.watermark(content);
   }
 
   listOfCaptions(this: ParagraphBuilder<DocumentBuilder>, label?: string, opts?: TocOptions): DocumentBuilder {

@@ -206,7 +206,7 @@ describe("cross-references", () => {
 
 it("keeps bookmarks where they are when page numbers are filled in", () => {
   const d = new Doc().add("a", ["On page ", ["f", { type: "PAGEREF", bookmark: "b" }], ", see there."]).add("b", ["There"]).bookmark("b", "b", 0, 5).bookmark("see", "a", 11, 14);
-  const { blocks, bookmarks } = withPageNumbers(d.doc, () => 121);
+  const { blocks, bookmarks } = withPageNumbers(d.doc, () => "121");
   expect(textOfRuns((blocks[0] as Paragraph).runs).slice(bookmarks!.see!.start.offset, bookmarks!.see!.end.offset)).toBe("see");
 });
 

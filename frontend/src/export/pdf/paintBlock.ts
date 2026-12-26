@@ -6,7 +6,7 @@
 
 import type { CellBorder } from "@cw/shared";
 import { DEFAULT_CHAR_STYLE } from "@cw/shared";
-import type { LineBox, Page, PlacedBlock, PlacedShape, PlacedTableCell } from "../../layout/layoutTree";
+import type { LineBox, Page, PlacedBlock, PlacedShape, PlacedTableCell, PlacedWatermark } from "../../layout/layoutTree";
 import type { MathBox } from "../../layout/math/mathBox";
 import { MATH_FONT_FAMILY } from "../../fonts/clones";
 import {
@@ -125,6 +125,27 @@ export function paintLineNumbers(ctx: PaintCtx, lineNumbers: NonNullable<Page["l
       .fillColor(s.color as string)
       .text(ln.text, ln.x, ln.baseline, { lineBreak: false, baseline: "alphabetic" });
   }
+}
+
+export function paintWatermark(ctx: PaintCtx, w: PlacedWatermark): void {
+  const { doc } = ctx;
+  doc.save().translate(w.x, w.y).rotate(w.angle).opacity(w.opacity);
+  if (w.text) {
+    const { text, style, width, ascent, descent } = w.text;
+    doc.scale(w.width / width, w.height / (ascent + descent));
+    const fragment = { blockId: "", startOffset: 0, endOffset: text.length, text, style, x: -width / 2, width };
+    const line: LineBox = { y: 0, height: ascent + descent, ascent, fragments: [fragment] };
+    paintLine(ctx, { blockId: "", x: 0, y: 0, firstLineIndex: 0, lines: [line] }, line, (ascent - descent) / 2);
+  } else if (w.src) {
+    const bytes = ctx.image(w.src);
+    try {
+      if (bytes) drawImage(doc, toBuffer(bytes), -w.width / 2, -w.height / 2, w.width, w.height);
+      else ctx.warn("image-unresolved", w.src);
+    } catch {
+      ctx.warn("image-format-unsupported", w.src);
+    }
+  }
+  doc.restore();
 }
 
 export function paintBlock(ctx: PaintCtx, block: PlacedBlock): void {

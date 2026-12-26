@@ -23,7 +23,7 @@ const line = (doc: Document, i: number): string => textOfRuns((resolveReferences
 
 /** All that is worked out from a document. */
 function readAll(doc: Document): void {
-  withPageNumbers(resolveReferences(doc).doc, () => 1);
+  withPageNumbers(resolveReferences(doc).doc, () => "1");
   captionsOf(doc);
   captionLabels(doc);
   referenceTargets(doc);
