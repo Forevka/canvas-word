@@ -190,6 +190,7 @@ function buildIndex(
           if (f.endOffset > endOffset) endOffset = f.endOffset;
         }
       }
+      if (line.trail) endOffset = Math.max(endOffset, line.trail.at(-1)!.offset);
       list.push(entries.length);
       part.push(entries.length);
       entries.push({
@@ -342,6 +343,12 @@ export function comparePositions(
   return oa !== ob ? oa - ob : a.offset - b.offset;
 }
 
+/** Whether `pos` is in a stretch of text, or at its edge. Never in one that isn't on the pages. */
+export function isWithin(tree: LayoutTree, pos: DocPosition, { start, end }: { start: DocPosition; end: DocPosition }, scope?: GeoScope): boolean {
+  const order = getIndex(tree, scope).blockOrder;
+  return [pos, start, end].every((p) => order.has(p.blockId)) && comparePositions(tree, start, pos, scope) <= 0 && comparePositions(tree, pos, end, scope) <= 0;
+}
+
 // ---------------------------------------------------------------------------
 // Lazy per-fragment cluster advances
 
@@ -455,6 +462,9 @@ function xAtOffsetBidi(entry: LineEntry, offset: number): number {
 /** X of `offset` within a line, in page coordinates. Clamps into the line. */
 function xAtOffset(entry: LineEntry, offset: number): number {
   const { block, line } = entry;
+  if (line.trail && (line.fragments.length === 0 || offset > line.trail[0]!.offset)) {
+    return block.x + (line.trail.filter((t) => t.offset <= offset).at(-1) ?? line.trail[0]!).x;
+  }
   if (line.fragments.length === 0) return block.x;
   if (isBidiLine(line)) return xAtOffsetBidi(entry, offset);
   const first = line.fragments[0]!;
@@ -524,6 +534,12 @@ function offsetAtXBidi(entry: LineEntry, x: number): number {
 /** Nearest cluster-boundary offset at page-x within a line (rounds to midpoint). */
 function offsetAtX(entry: LineEntry, x: number): number {
   const { block, line } = entry;
+  if (line.trail) {
+    // Behind the text, on either side: the nearest place, and of those at the same the last.
+    const [first, last] = [line.trail[0]!, line.trail.at(-1)!];
+    const [at, way] = [x - block.x, last.x < first.x ? -1 : 1];
+    if ((at - first.x) * way > 0) return line.trail.reduce((best, t) => (Math.abs(t.x - at) <= Math.abs(best.x - at) ? t : best)).offset;
+  }
   if (line.fragments.length === 0) return entry.startOffset;
   if (isBidiLine(line)) return offsetAtXBidi(entry, x);
   const local = x - block.x;
@@ -556,18 +572,24 @@ function offsetAtX(entry: LineEntry, x: number): number {
   return entry.endOffset;
 }
 
-/** The line entry a position renders on (offsets in eaten line-break whitespace
+/** The line entry the caret at a position is on (offsets in eaten line-break whitespace
  *  get previous-line affinity, matching where the text visually ended). */
 function entryOf(idx: TreeIndex, pos: DocPosition): LineEntry | null {
-  const lineIdxs = idx.byBlock.get(pos.blockId);
-  if (!lineIdxs || lineIdxs.length === 0) return null;
-  let chosen = idx.entries[lineIdxs[0]!]!;
-  for (const li of lineIdxs) {
-    const e = idx.entries[li]!;
-    if (e.startOffset <= pos.offset) chosen = e;
-    else break;
+  return idx.entries[caretIndexOf(idx, pos)] ?? null;
+}
+
+/** Where paragraphs that a suggestion joined are shown apart, one place is the end of the first
+ *  and the start of the next. What is typed there goes to the first, so the caret is there. */
+function caretIndexOf(idx: TreeIndex, pos: DocPosition): number {
+  let i = entryIndexOf(idx, pos);
+  if (i < 0) return i;
+  const lineIdxs = idx.byBlock.get(pos.blockId)!;
+  for (let at = lineIdxs.indexOf(i); at > 0; at--) {
+    const before = idx.entries[lineIdxs[at - 1]!]!;
+    if (!before.block.joined || before.block === idx.entries[i]!.block || before.endOffset !== pos.offset) break;
+    i = lineIdxs[at - 1]!;
   }
-  return chosen;
+  return i;
 }
 
 function entryIndexOf(idx: TreeIndex, pos: DocPosition): number {
@@ -787,6 +809,9 @@ export function selectionRects(tree: LayoutTree, sel: DocSelection, scope?: GeoS
         if (x2 <= x1) continue;
         rects.push({ pageIndex: e.pageIndex, x: x1, y, width: x2 - x1, height: e.line.height });
       }
+      const behind = e.line.trail?.filter((t) => t.offset >= lo && t.offset <= hi).map((t) => e.block.x + t.x) ?? [];
+      const [x1, x2] = [Math.min(...behind), Math.max(...behind)];
+      if (x2 > x1) rects.push({ pageIndex: e.pageIndex, x: x1, y, width: x2 - x1, height: e.line.height });
       continue;
     }
     const x1 = i === fromIdx ? xAtOffset(e, from.offset) : xAtOffset(e, e.startOffset);
@@ -833,6 +858,7 @@ export function visualCaretStep(
       consider(offset, xAtOffset(e, offset));
     }
   }
+  for (const t of e.line.trail ?? []) consider(t.offset, e.block.x + t.x);
   return bestOff < 0 ? null : { blockId: e.block.blockId, offset: bestOff };
 }
 
@@ -860,9 +886,13 @@ export function positionOnAdjacentLine(
   scope?: GeoScope,
 ): { position: DocPosition; goalX: number } | null {
   const idx = getIndex(tree, scope);
-  const i = entryIndexOf(idx, pos);
+  const i = caretIndexOf(idx, pos);
   if (i < 0) return null;
-  const e = entryAt(idx, rankOf(idx, i) + (direction === "up" ? -1 : 1));
+  const by = direction === "up" ? -1 : 1;
+  const isElsewhere = (x: LineEntry): boolean => entryOf(idx, { blockId: x.block.blockId, offset: x.startOffset }) !== x;
+  let rank = rankOf(idx, i) + by;
+  let e = entryAt(idx, rank);
+  while (e && e.startOffset === e.endOffset && isElsewhere(e)) e = entryAt(idx, (rank += by));
   if (!e) return null;
   const from = scope ? null : columnOf(tree, idx.entries[i]!);
   const to = scope ? null : columnOf(tree, e);
@@ -878,6 +908,9 @@ export function positionOnAdjacentLine(
     const last = e.line.fragments.reduce((a, b) => (b.endOffset > a.endOffset ? b : a));
     const { boundaries } = clustersOf(last);
     position.offset = last.startOffset + localToModel(last, boundaries[boundaries.length - 2] ?? 0);
+  } else if (position.offset === e.startOffset && isElsewhere(e)) {
+    const first = e.line.fragments.reduce((a, b) => (b.startOffset < a.startOffset ? b : a));
+    position.offset = first.startOffset + localToModel(first, clustersOf(first).boundaries[1] ?? 0);
   }
   return { position, goalX };
 }

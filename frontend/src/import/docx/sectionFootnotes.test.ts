@@ -38,6 +38,10 @@ describe("section columns and page numbering", () => {
     const r = withSect(`<w:cols w:num="3"/>`);
     expect(r.doc.section.columns).toEqual({ count: 3, gapPx: 48 });
   });
+  it("reads where page numbers start from an element of its own, after the one with the format", () => {
+    expect(withSect(`<w:pgNumType w:fmt="lowerRoman"/><w:pgNumType w:start="5"/>`).doc.section).toMatchObject({ pageNumberStart: 5, pageNumberFormat: "roman" });
+  });
+
   it("maps w:pgNumType/@w:start to pageNumberStart", () => {
     const r = withSect(`<w:pgNumType w:start="5"/>`);
     expect(r.doc.section.pageNumberStart).toBe(5);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { blankDocument, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, type Document, type Paragraph, type ReviewLayer } from "@cw/shared";
+import { blankDocument, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, type Document, type Paragraph, type ReviewLayer, type Suggestion } from "@cw/shared";
 import { nextReviewStop, reviewStops, wordAt } from "./reviewStops";
 
 const p = (id: string): Paragraph => ({ kind: "paragraph", id, revision: 0, runs: [{ text: "0123456789", style: DEFAULT_CHAR_STYLE }], style: DEFAULT_PARA_STYLE });
@@ -28,6 +28,14 @@ describe("going through comments and suggestions", () => {
   it("follows the text, without what is resolved or gone", () => {
     expect(stops.map((s) => s.id)).toEqual(["s1", "s2", "s3"]);
     expect(reviewStops(doc, review, "comment").map((s) => s.id)).toEqual(["t2"]);
+  });
+
+  it("stops at a deleted row, though it is noted at the table", () => {
+    const row = (id: string, createdAt: number): Suggestion => ({ id, kind: "structural", anchor: anchor("t", 0, 0), author, createdAt, structural: { op: { type: "removeTableRow", tableId: "t", rowIndex: 1 }, blockId: "t" } }) as unknown as Suggestion;
+    const at = { blockId: "a", offset: 5 };
+    const withTable = { ...doc, blocks: [...doc.blocks, { kind: "table", id: "t", revision: 0, rows: [] }] } as unknown as Document;
+    const all = reviewStops(withTable, { ...review, suggestions: [row("below", 4), row("above", 9000), ...review.suggestions] }, "suggestion", (id) => ({ id, start: at, end: at, rank: id === "above" ? 1 : 2 }));
+    expect(all.map((s) => s.id)).toEqual(["s1", "s2", "above", "below", "s3"]);
   });
 
   it("goes on from the one it is at, also where two start together, and round", () => {

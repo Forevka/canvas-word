@@ -55,12 +55,12 @@ w:rPr
 ├─ w:color ................................ ✅ @w:val + @w:themeColor/@w:themeTint/@w:themeShade
 ├─ w:spacing (char tracking) .............. ✅ letterSpacingPx
 ├─ w:w (width scaling %) .................. ✅ widthScalePct
-├─ w:kern (kerning threshold) ............. ✅ kerningMinPx; text without it isn't kerned and has no ligatures, as in Word (w14:ligatures isn't drawn)
+├─ w:kern (kerning threshold) ............. ✅ kerningMinPx, on in new documents; text without it isn't kerned and has no ligatures, as in Word (w14:ligatures isn't drawn)
 ├─ w:position (baseline shift) ............ ✅ positionPx
 ├─ w:sz ................................... ✅ fontSizePx
 ├─ w:szCs (complex-script size) ........... ⚠️ export emits (= w:sz); import ignores a divergent value
 ├─ w:highlight ............................ ✅ incl. explicit "none" clear (#155)
-├─ w:shd (character shading) .............. ✅ as a highlight in that colour
+├─ w:shd (character shading) .............. ✅ as a highlight in that colour; the highlight of a style is written as shading
 ├─ w:u (underline) ........................ ✅ @w:val style + @w:color + @w:themeColor
 ├─ w:em (emphasis mark) ................... ✅ emphasisMark
 ├─ w:bdr (run border) ..................... ✅ runBorder (reuses CellBorder)
@@ -90,7 +90,7 @@ w:r
 ├─ w:noBreakHyphen ........................ ⚠️ treated as a normal hyphen
 ├─ w:softHyphen ........................... ⚠️ dropped (invisible)
 ├─ w:ptab (absolute-position tab) ......... ❌
-├─ w:ruby (phonetic guide) ................ ❌
+├─ w:ruby (phonetic guide) ................ ⚠️ in brackets behind its text, with a warning
 ├─ w:object (OLE) ......................... 🚫 out of scope
 └─ w:pict (legacy VML) ..................... ✅ picture (v:imagedata) + drawn shape/text box → ShapeBlock (import-only; #218)
 ```
@@ -126,7 +126,7 @@ w:pPr
 ├─ w:pBdr (all edges + between) ........... ✅ borders with w:space, one box for neighbours that have the same; empty w:pBdr = explicit clear (#153)
 ├─ w:shd (paragraph shading) .............. ✅ shading; empty w:shd = explicit clear (#147)
 ├─ w:tabs ................................. ✅ pos/val/leader; "clear" kept (#154); "bar" skipped ⚠️
-├─ w:spacing ............................. ✅ before/after/line/lineRule + before/afterAutospacing (#160); between two paragraphs the larger counts
+├─ w:spacing ............................. ✅ before/after/line/lineRule + before/afterAutospacing (#160), "0" too; between two paragraphs the larger counts
 ├─ w:ind ................................. ✅ left/right/firstLine/hanging (+ start/end)
 ├─ w:jc (alignment) ....................... ✅ incl. start/end/both/distribute aliases
 ├─ w:textAlignment (vertical in line) ..... ⚠️ textAlignment (kept; sizes that differ in a line stay on one baseline)
@@ -187,7 +187,7 @@ w:tbl
    ├─ w:tcBorders ....................... ⚠️ (as w:tblBorders — @space/@themeColor dropped)
    ├─ w:shd ............................. ✅
    ├─ w:tcMar ........................... ✅
-   ├─ w:tcW (dxa/pct) ................... ✅ with fixed columns before the grid; approximate in autofit tables that are too wide
+   ├─ w:tcW (dxa/pct) ................... ✅ with fixed columns before the grid; with autofit what the cell wants, its longest word at least, and in percent its share of the table
    ├─ w:vAlign (center/bottom) .......... ✅ (top = default)
    ├─ w:textDirection ................... ✅
    ├─ w:noWrap .......................... ✅
@@ -335,6 +335,11 @@ w:sdtPr
 └─ w:richText/docPartObj/equation ...... ❌ (default richText / unwrap)
 ```
 
+Word doesn't open a file in which one for plain text, a choice, a date or a box to tick, or one with a `w:dataBinding`, has
+more than one paragraph, another control, a picture, a note, a comment or a bookmark around some of its text in it, nor (but
+for boxes) a link, a field, an equation or a symbol. Such a control is written as rich text without its binding, with a warning (`control-as-rich-text`). Long tags and names, controls in one another and repeated
+ids don't matter to it.
+
 ---
 
 ## Sources and citations
@@ -462,9 +467,10 @@ w:pict → …                                  (import-only → DrawingML on re
 
 ```
 m:oMath (inline) ........................ ✅ CharStyle.equation (MathML AST)
-m:oMathPara (display) ................... ✅ EquationBlock, wrapped in a w:p (#193); w:pPr/w:spacing of that ↔ EquationBlock.spacing
+m:oMathPara (display) ................... ✅ EquationBlock, wrapped in a w:p (#193); w:pPr/w:spacing of that ↔ EquationBlock.spacing. Beside text, a tab, a list number, or in an inline control or link it is inline, as in Word
+m:eqArr (& and #) ....................... ✅ MathMatrix.equations: "aligned" | "numbered" (the number stands behind the equation, not at the margin)
 m:oMathParaPr/m:jc (alignment) .......... ✅ EquationBlock.align
-display equation size (drag-to-resize) .. ✅ EquationBlock.scale ↔ w:p/w:pPr/w:rPr/w:sz
+size of an equation ..................... ✅ EquationBlock.scale (display), fontSizePx (inline) ↔ w:sz of every m:r and m:ctrlPr; none = that of the paragraph's style, as in Word
 ```
 
 ---
@@ -509,7 +515,7 @@ settings.xml
 ├─ w:compat/w:compatSetting ............ ✅ (round-tripped verbatim)
 ├─ w:compat/w:doNotUseHTMLParagraphAutoSpacing ✅ sumParagraphSpacing (space after and before added up)
 ├─ w:compat/w:splitPgBreakAndParaMark .. ⚠️ heeded on import below compatibilityMode 15, as in Word; the page break is then written as w:pageBreakBefore
-├─ w15:docId (accepts w14:docId too) ... ✅ (document identity GUID, round-tripped verbatim)
+├─ w15:docId / w14:docId ............... ✅ (document identity: a GUID, or 8 hex digits; one of another form is left out)
 ├─ w:zoom/w:documentProtection/hyphenation/w:docVars/w:themeFontLang … 📦
 │  └─ w:docVar WordCanvas.WordGoal ...... ✅ (the goal for the word count; Word keeps it)
 └─ w:proofState/w:trackRevisions/w:mailMerge … ❌

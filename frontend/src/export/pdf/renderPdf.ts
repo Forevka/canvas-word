@@ -26,7 +26,7 @@ import {
   type CustomFontRegistry,
 } from "../../fonts/customRegistry";
 import { paintBlock, paintLineNumbers, paintWatermark, type PaintCtx } from "./paintBlock";
-import { segmentByFace, segmentWidth } from "../shared/glyphFallback";
+import { dividedAtKerns, segmentByFace, segmentWidth } from "../shared/glyphFallback";
 import {
   COLUMN_SEPARATOR_COLOR,
   FOOTNOTE_RULE_COLOR,
@@ -128,7 +128,7 @@ async function renderPdfInner(docs: Iterable<Document>, opts: RenderPdfOptions, 
   const textSegments: DrawTo["textSegments"] = (text, family, bold, italic) => {
     const primary = resolveFont(family, bold, italic);
     register(primary, family);
-    return segmentByFace(text, primary).map((seg) => {
+    return segmentByFace(text, primary).flatMap(dividedAtKerns).map((seg) => {
       if (seg.missing) missing.add(seg.missing);
       return { text: seg.text, pdfkitName: register(seg.face, family), widthAt: (sizePx) => segmentWidth(seg, sizePx) };
     });

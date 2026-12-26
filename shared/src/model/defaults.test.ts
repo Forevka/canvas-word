@@ -1,5 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, makeDefaultCharStyle, makeDefaultParaStyle } from "./defaults";
+import { blankDocument } from "./blank";
+import type { Paragraph } from "./document";
 import { defaultStylesheet, makeDefaultStylesheet, styleById } from "./stylesheet";
 
 describe("default typography factories", () => {
@@ -27,6 +29,13 @@ describe("default typography factories", () => {
 describe("makeDefaultStylesheet", () => {
   it("zero-arg reproduces defaultStylesheet() byte-for-byte", () => {
     expect(makeDefaultStylesheet()).toEqual(defaultStylesheet());
+  });
+
+  it("has its text kerned, as Word's new documents", () => {
+    expect(styleById(makeDefaultStylesheet({ fontFamily: "Arial" }), "Normal")!.char.kerningMinPx).toBe(1.33);
+    expect((blankDocument().blocks[0] as Paragraph).runs[0]!.style.kerningMinPx).toBe(1.33);
+    // Not what text without a style falls back to: a file that doesn't ask for it has none.
+    expect(DEFAULT_CHAR_STYLE.kerningMinPx).toBeUndefined();
   });
 
   it("overrides the Normal body font/size/color", () => {

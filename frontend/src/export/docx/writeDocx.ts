@@ -19,8 +19,9 @@ import { numberingXml } from "./numberingXml";
 import { REL, RelManager, relsXml } from "./relationships";
 import { settingsXml } from "./settingsXml";
 import { partsWithSources } from "./sourcesXml";
-import { stylesXml } from "./stylesXml";
+import { stylesKern, stylesXml } from "./stylesXml";
 import { OWN_PARTS, PartWriter } from "./carry";
+import { setAutoIgnored } from "./styleProps";
 import { pagesInWord } from "./wordPages";
 import { bodyRoom, eachTable, hasOwnWidth, textWidth } from "../../import/docx/tableWidth";
 
@@ -34,6 +35,7 @@ export function writeDocx(
   // What captions, cross-references and lists read now becomes the result of their fields.
   const pageOf = pagesInWord(soundDocument(model), tocPages);
   const doc = withPageNumbers(resolveReferences(partMarks(model)).doc, pageOf);
+  setAutoIgnored(doc.sumParagraphSpacing === true);
   const warnings = new WarningSink();
   const parts: Record<string, string | Uint8Array> = {};
   const overrides: [string, string][] = [["/word/document.xml", CT.document]];
@@ -123,6 +125,7 @@ export function writeDocx(
   const evenAndOdd = sectionsHaveEvenBands(doc);
   const said = doc.compatSettings?.find((c) => c.name === "compatibilityMode")?.val;
   const mode = { value: Number(said ?? 12), said: said !== undefined };
+  const kerned = stylesKern(doc.stylesheet);
   const room = bodyRoom(doc);
   const emptyToc = doc.tocInstruction !== undefined && !doc.blocks.some((b) => b.kind === "paragraph" && b.style.tocEntry && b.style.tocEntry.tocId === undefined)
     ? doc.blocks.find((b) => b.kind === "paragraph" && b.id === doc.tocAnchorBlockId)
@@ -148,6 +151,7 @@ export function writeDocx(
     noteIds: noteNumbers(doc.footnotes, doc.endnotes),
     parts: carriedParts,
     mode,
+    kerned,
     tableRoom: tableRoom(doc.blocks, (i) => (columnOfTable?.get(doc.blocks[i]!.id) ?? 0) * 15 || room(i)),
     evenAndOdd,
     ...(doc.watermark ? { watermark: { even: evenAndOdd, notOnFirst: !!doc.watermark.notOnFirst } } : {}),
@@ -174,6 +178,12 @@ export function writeDocx(
     bandIds.set(key, id);
     return id;
   };
+  /** The links and pictures of a part besides the body. */
+  const writeReferences = (file: string, rels: RelManager, media: MediaManager): void => {
+    if (!rels.isEmpty()) parts[`word/_rels/${file}.rels`] = relsXml(rels.list());
+    for (const [path, bytes] of media.parts()) parts[`word/${path}`] = bytes;
+    for (const [ext, type] of media.extensions()) imageTypes.set(ext, type);
+  };
   const newBand: AddBandPart = (blocks, kind, section, watermarked) => {
     const idx = ++bandCounter;
     const file = `${kind}${idx}.xml`;
@@ -192,6 +202,7 @@ export function writeDocx(
       parts: carriedParts,
       ...(bandFields ? { fields: bandFields } : {}),
       mode,
+      kerned,
       tableRoom: tableRoom(blocks, () => textWidth(section)),
       fieldTokens: true, // {page}/{pages} -> live PAGE/NUMPAGES fields in bands
       citing,
@@ -204,9 +215,7 @@ export function writeDocx(
     }
     parts[`word/${file}`] = headerFooterXml(blocks, kind, bandCtx, watermark);
     overrides.push([`/word/${file}`, kind === "header" ? CT.header : CT.footer]);
-    if (!bandRels.isEmpty()) parts[`word/_rels/${file}.rels`] = relsXml(bandRels.list());
-    for (const [path, bytes] of bandMedia.parts()) parts[`word/${path}`] = bytes;
-    for (const [ext, type] of bandMedia.extensions()) imageTypes.set(ext, type);
+    writeReferences(file, bandRels, bandMedia);
     return bodyRels.add(kind === "header" ? REL.header : REL.footer, file);
   };
 
@@ -225,18 +234,15 @@ export function writeDocx(
     bodyRels.add(REL.numbering, "numbering.xml");
   }
 
-  // footnotes.xml
-  if (doc.footnotes && Object.keys(doc.footnotes).length > 0) {
-    parts["word/footnotes.xml"] = footnotesXml(doc.footnotes, bodyCtx);
-    overrides.push(["/word/footnotes.xml", CT.footnotes]);
-    bodyRels.add(REL.footnotes, "footnotes.xml");
-  }
-
-  // endnotes.xml
-  if (doc.endnotes && Object.keys(doc.endnotes).length > 0) {
-    parts["word/endnotes.xml"] = endnotesXml(doc.endnotes, bodyCtx);
-    overrides.push(["/word/endnotes.xml", CT.endnotes]);
-    bodyRels.add(REL.endnotes, "endnotes.xml");
+  // footnotes.xml and endnotes.xml
+  for (const [kind, notesXml] of [["footnotes", footnotesXml], ["endnotes", endnotesXml]] as const) {
+    const notes = doc[kind];
+    if (!notes || Object.keys(notes).length === 0) continue;
+    const [rels, media] = [new RelManager(), new MediaManager(images, place)];
+    parts[`word/${kind}.xml`] = notesXml(notes, { ...bodyCtx, rels, media });
+    writeReferences(`${kind}.xml`, rels, media);
+    overrides.push([`/word/${kind}.xml`, CT[kind]]);
+    bodyRels.add(REL[kind], `${kind}.xml`);
   }
 
   // settings.xml (always — carries the even/odd flag, background-display flag, a

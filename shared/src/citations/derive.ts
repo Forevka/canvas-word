@@ -197,8 +197,9 @@ export function deriveCitations(doc: Document): DerivedCitations {
 export const richRuns = (text: RichText, style: CharStyle, links = true): Run[] =>
   text.map((s) => ({ text: s.text, style: { ...style, italic: style.italic !== (s.italic === true), ...(links && s.link ? { link: s.link } : {}) } }));
 
-/** Layout keeps what it measured by a paragraph's revision, so what is shown counts as well. */
-export const revisionWith = (revision: number, shown: string): number => (revision % 0x100000) * 0x100000000 + hash(shown);
+/** Layout keeps what it measured by a paragraph's revision, so what is shown counts as well. The
+ *  revision can be one of these itself: all of it counts. */
+export const revisionWith = (revision: number, shown: string): number => (hash(`${revision}#${shown}`) & 0xfffff) * 0x100000000 + hash(`${shown}#${revision}`);
 
 const HANGING = 48;
 

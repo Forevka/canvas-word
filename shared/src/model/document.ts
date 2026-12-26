@@ -954,7 +954,7 @@ export interface EquationBlock {
   /** Uniform size multiplier applied to the whole equation, default 1 (the base
    *  display size). Driven by drag-to-resize (like an image), clamped to a sane
    *  range by the command. Layout measures the equation at `baseSize * scale`;
-   *  `.docx` round-trips it as the wrapper paragraph's run font size. */
+   *  `.docx` round-trips it as the font size of the letters. */
   scale?: number | undefined;
   /** See ObjectSpacing. Absent = none, and single. */
   spacing?: ObjectSpacing;
@@ -1332,10 +1332,10 @@ export interface Document {
   /** The space after a paragraph and the space before the next are added up (settings.xml
    *  w:doNotUseHTMLParagraphAutoSpacing). Absent = the larger of the two counts. */
   sumParagraphSpacing?: boolean;
-  /** Persistent document identity GUID (OOXML settings.xml w15:docId, e.g.
-   *  "{2E7A3C41-...}"). Word writes it once and keeps it stable across edits; some
-   *  co-authoring/merge features key off it. Preserved verbatim from import and
-   *  re-emitted (declaring the w15 namespace) so a Word→edit→Word cycle keeps it.
+  /** Persistent document identity (OOXML settings.xml): the GUID of w15:docId, e.g.
+   *  "{2E7A3C41-...}", or the 8 hex digits of w14:docId. Word writes it once and keeps
+   *  it stable across edits; some co-authoring/merge features key off it. Preserved
+   *  verbatim from import and re-emitted in the element that its form belongs to.
    *  Absent = the document had none (we don't mint one). */
   docId?: string;
   /** How many words the document should get, shown next to its word count. A document

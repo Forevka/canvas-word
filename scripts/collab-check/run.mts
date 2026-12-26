@@ -792,6 +792,27 @@ try {
     assert.equal(states.filter((s, i) => s === "reconnecting" && states[i - 1] !== "reconnecting" && states[i - 1] !== "offline").length, 2);
   });
 
+  await step("what somebody deletes in many paragraphs is shown to others in one go", async () => {
+    const lines = 60;
+    await type(ada, Array.from({ length: lines }, (_, i) => `\nline ${i}`).join(""));
+    await until("the lines", async () => (await text(cy)).endsWith(`line ${lines - 1}`));
+    await cy.evaluate(() => {
+      (window as any).shown = 0;
+      (window as any).editor.on("reviewChanged", () => (window as any).shown++);
+    });
+    await ada.evaluate(() => (window as any).editor.setMode("suggest"));
+    for (let i = 1; i < lines; i++) await ada.keyboard.press("Shift+ArrowUp");
+    await ada.keyboard.press("Delete");
+    const left = (p: Page): Promise<number> => p.evaluate(async () => (await (window as any).editor.getReview()).suggestions.length);
+    await until("all that was deleted", async () => (await left(ada)) >= lines && (await left(cy)) === (await left(ada)));
+    await cy.waitForTimeout(200);
+    const shown = await cy.evaluate(() => (window as any).shown as number);
+    if (shown < 1 || shown > lines / 2) throw new Error(`${await left(cy)} records were shown in ${shown} steps`);
+    await ada.evaluate(() => (window as any).editor.acceptAllSuggestions());
+    await until("it accepted", async () => (await left(cy)) === 0 && !(await text(cy)).includes("line 5"));
+    await ada.evaluate(() => (window as any).editor.setMode("edit"));
+  });
+
   assert.deepEqual(errors, []);
   console.log("Collaboration: OK");
 } catch (e) {

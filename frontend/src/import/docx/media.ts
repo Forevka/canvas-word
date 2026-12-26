@@ -5,6 +5,7 @@
 // Each part (document, header1, …) has its OWN rels, so media stores are
 // created per part; the pipeline aggregates the URLs for ImportResult.mediaUrls.
 
+import { strFromU8 } from "fflate";
 import type { CarriedPart } from "@cw/shared";
 import { PartReader } from "./carry";
 import { isHuge } from "../../media/imageSize";
@@ -36,6 +37,9 @@ const CONTENT_TYPES: Record<string, string> = {
   webp: "image/webp",
   svg: "image/svg+xml",
 };
+
+/** Browsers and Word show a picture of any other kind whatever its file is called. */
+export const isSvg = (bytes: Uint8Array): boolean => /^(?:\xEF\xBB\xBF)?\s*<(?:svg|(?:\?xml|!)[^]*<svg)\b/.test(strFromU8(bytes.subarray(0, 4096), true));
 
 export function createMediaStore(
   archive: Archive,
@@ -85,7 +89,7 @@ export function createMediaStore(
 
       let url: string | undefined;
       const ext = rel.target.slice(rel.target.lastIndexOf(".") + 1).toLowerCase();
-      const contentType = CONTENT_TYPES[ext];
+      let contentType = CONTENT_TYPES[ext];
       if (!contentType) {
         warnings.add(
           "media-unsupported",
@@ -98,6 +102,7 @@ export function createMediaStore(
         } else if (isHuge(bytes)) {
           warnings.add("media-too-large", "Some images have too many pixels to be shown, and were left out.");
         } else {
+          if (isSvg(bytes)) contentType = CONTENT_TYPES.svg!;
           if (collect) {
             // Node/backend path: hand the bytes to the collector (which the
             // caller content-addresses) and use the synthetic src it returns —
