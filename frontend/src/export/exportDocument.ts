@@ -45,13 +45,15 @@ let idleTimer: ReturnType<typeof setTimeout> | undefined;
 let nextId = 0;
 const pending = new Map<number, Pending>();
 
+export const newExportWorker = (): Worker => new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
+
 function ensureWorker(): Worker {
   if (idleTimer !== undefined) {
     clearTimeout(idleTimer);
     idleTimer = undefined;
   }
   if (worker) return worker;
-  worker = new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });
+  worker = newExportWorker();
   workerHasFonts = false;
   someFontsMissing = false;
   worker.onmessage = (e: MessageEvent<FromExportWorker>): void => {
@@ -88,7 +90,7 @@ function scheduleIdleTerminate(): void {
 
 /** The bundled fonts' bytes. One that fails to load is left out: the worker says so, and
  *  uses another in its place. */
-async function bundledFonts(): Promise<{ bundled: Record<string, Uint8Array>; complete: boolean }> {
+export async function bundledFonts(): Promise<{ bundled: Record<string, Uint8Array>; complete: boolean }> {
   const files = [...FONT_FILES, ...Object.values(SINGLE_FACE_FILES)];
   const loaded = await Promise.all(files.map(async (f) => [f, await loadBundledFont(f).catch(() => null)] as const));
   const found = loaded.filter((e): e is [string, Uint8Array<ArrayBuffer>] => e[1] !== null);
@@ -122,7 +124,7 @@ function collectImageSrcs(doc: Document): Set<string> {
  *  case where inline (main-thread) export renders more than the worker would.
  *  (An unregistered custom block paints a placeholder either way, so it stays on
  *  the worker.) Walks the body, table cells, and section-break bands. */
-function hasRenderableCustomBlock(doc: Document): boolean {
+export function hasRenderableCustomBlock(doc: Document): boolean {
   let found = false;
   const walk = (blocks: Block[] | undefined): void => {
     if (!blocks || found) return;
@@ -188,7 +190,7 @@ export async function resolveImages(doc: Document, review?: ReviewLayer): Promis
  *  entirely — keeping it would register custom sizing/metrics with no bytes to
  *  embed, so the export would silently fall back to bundled glyphs and desync from
  *  the editor. A missing optional face just falls back to that family's Regular. */
-async function resolveFonts(cfg: ResolvedFontsConfig | undefined): Promise<CustomFontPayload | undefined> {
+export async function resolveFonts(cfg: ResolvedFontsConfig | undefined): Promise<CustomFontPayload | undefined> {
   if (!cfg || cfg.fonts.length === 0) return undefined;
   const cache = new Map<string, Promise<Uint8Array | null>>();
   const fetchBytes = (url: string): Promise<Uint8Array | null> => {

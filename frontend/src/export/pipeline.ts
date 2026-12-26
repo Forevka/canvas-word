@@ -57,14 +57,15 @@ export async function runExport(
   // contaminate. The fallback defaults to the bundled CJK face so a consumer that
   // calls runExport without a cjk config still gets Chinese glyphs (not tofu);
   // `fallbackFont: ""` opts out (the engine treats empty as "no fallback").
-  const cjkOpts: LayoutEngineOptions = {
-    cjkFallback: cjk?.fallbackFont ?? CJK_FONT_FAMILY,
-    arabicFallback: cjk?.arabicFallbackFont ?? ARABIC_FONT_FAMILY,
-    hebrewFallback: cjk?.hebrewFallbackFont ?? HEBREW_FONT_FAMILY,
-    ...(cjk?.locale !== undefined ? { cjkLocale: cjk.locale } : {}),
-  };
-  return runExportInner(doc, format, images, cjkOpts, fonts);
+  return runExportInner(doc, format, images, layoutOptions(cjk), fonts);
 }
+
+export const layoutOptions = (cjk?: CjkExportConfig): LayoutEngineOptions => ({
+  cjkFallback: cjk?.fallbackFont ?? CJK_FONT_FAMILY,
+  arabicFallback: cjk?.arabicFallbackFont ?? ARABIC_FONT_FAMILY,
+  hebrewFallback: cjk?.hebrewFallbackFont ?? HEBREW_FONT_FAMILY,
+  ...(cjk?.locale !== undefined ? { cjkLocale: cjk.locale } : {}),
+});
 
 async function runExportInner(
   doc: Document,
