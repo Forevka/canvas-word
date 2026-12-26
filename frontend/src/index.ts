@@ -207,6 +207,8 @@ export type { EditMode };
 
 export type { ReviewOpEnvelope };
 
+/** The formatting at the caret. Before there is one, that of the document's beginning, where
+ *  the first caret goes. */
 export interface CurrentFormat {
   styleId: string | null;
   fontFamily: string | null;
@@ -4900,8 +4902,9 @@ export function createEditor(
     stepFontSize,
     currentFormat(): CurrentFormat {
       const focus = selection?.focus;
-      const block = focus ? blockById(doc, focus.blockId) : undefined;
-      const char = block && focus ? typingStyleAt(block.runs, focus.offset) : undefined;
+      const at = focus ?? (selectedObject || activeStory ? undefined : documentEdges(tree)?.start);
+      const block = at ? blockById(doc, at.blockId) : undefined;
+      const char = block && at ? typingStyleAt(block.runs, at.offset) : undefined;
       const effective = { ...(char ?? {}), ...(pendingStyle ?? {}) };
       const list = block?.style.list;
       let listKind: CurrentFormat["listKind"] = null;
