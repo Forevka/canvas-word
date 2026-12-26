@@ -1153,6 +1153,10 @@ const exportReviewed = (format: ExportFormat, tracked: TrackedExport = "reject")
 const toolbarExport: TrackedExport = runtime.onSave ? (runtime.saveTracked ?? "reject") : "keep";
 const blobFor = (format: ExportFormat, bytes: Uint8Array): Blob =>
   new Blob([bytes as BlobPart], { type: format === "pdf" ? PDF_MIME : DOCX_MIME });
+const sayWhatIsMissing = (warnings: ExportWarning[]): void => {
+  const missing = warnings.find((w) => w.code === "character-missing")?.detail;
+  if (missing) showNotice(`No font here has these characters, so the PDF shows \u25a1 instead: ${missing}`, "warning");
+};
 /** Export to a Blob — backs the public handle's exportDocx()/exportPdf(). */
 const exportBlob = async (format: ExportFormat, tracked?: TrackedExport): Promise<Blob> => {
   const { bytes } = await exportReviewed(format, tracked);
@@ -1168,7 +1172,12 @@ const exportText = async (format: TextFormat): Promise<Blob> => {
 const print = async (): Promise<void> => {
   const busy = showBusy("Preparing to print…");
   try {
-    if (!(await printPdf(() => exportBlob("pdf")))) showNotice("Your browser blocked the tab for printing. Allow pop-ups for this page and try again.", "warning");
+    const toPrint = async (): Promise<Blob> => {
+      const { bytes, warnings } = await exportReviewed("pdf");
+      sayWhatIsMissing(warnings);
+      return blobFor("pdf", bytes);
+    };
+    if (!(await printPdf(toPrint))) showNotice("Your browser blocked the tab for printing. Allow pop-ups for this page and try again.", "warning");
   } finally {
     busy.done();
   }
@@ -2292,6 +2301,7 @@ if (toolbar) {
           "warning",
         );
       }
+      sayWhatIsMissing(warnings);
       const blob = blobFor(format, bytes);
       // With an embedder onSave hook, hand off the file instead of downloading;
       // the host routes it to its own pipeline (upload, persist, custom download).

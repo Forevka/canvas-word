@@ -17,12 +17,28 @@ export class RefusedError extends Error {
 /** Shown to people, in the middle of a sentence. */
 const impossible = (cause: unknown): RefusedError => new RefusedError(400, "it can't be stored", { cause });
 
-/** Run our own code on what somebody sent. Whatever it throws, it would throw each time. */
-export function ours<T>(work: () => T): T {
+const outOfMemory = (e: unknown): boolean => /memory|allocat|string length|string longer/i.test(String((e as { message?: unknown } | null)?.message));
+
+/** What is stored can't be read. Whoever sends something meanwhile can't help that, and it may
+ *  be put right. */
+export class UnreadableError extends Error {
+  readonly statusCode = 500;
+}
+
+/** Run our own code on what is stored, together with what somebody sent. If it fails, that is
+ *  the fault of what they sent only if `alone`, which leaves out what is stored, fails too. */
+export function withStored<T>(work: () => T, alone: () => unknown = () => undefined): T {
   try {
     return work();
   } catch (e) {
-    throw e instanceof RefusedError ? e : impossible(e);
+    if (!outOfMemory(e)) {
+      try {
+        alone();
+      } catch {
+        throw impossible(e);
+      }
+    }
+    throw new UnreadableError("what is stored can't be read", { cause: e });
   }
 }
 
@@ -56,6 +72,6 @@ export class StoreFailures {
     const status = (e as { statusCode?: unknown } | null)?.statusCode;
     if (typeof status === "number") return status < 500 ? (e as Error) : null;
     if (e && typeof e === "object" && this.seen.has(e)) return refusesContent(e) ? impossible(e) : null;
-    return impossible(e);
+    return outOfMemory(e) ? null : impossible(e);
   }
 }

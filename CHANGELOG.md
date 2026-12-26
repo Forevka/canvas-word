@@ -246,6 +246,12 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - Ctrl+Delete and Ctrl+Backspace delete a word. They did nothing.
 - Chinese, Arabic and Hebrew text could keep the line breaks of the font that the browser shows until its own has come, so its
   lines and pages differed from the PDF and from what others saw. It is measured anew when its font is there.
+- **₴ was missing in PDFs with Times New Roman and Cambria**, and so were other characters that a font lacks. Text after one could
+  overlap. They now come from another of our fonts, the same one on screen, in the browser's PDF and in the server's. What none
+  has is a □, and `character-missing` among the warnings of the export says which; the editor tells people.
+- **Ukrainian, Russian and Greek in Cambria and Georgia** were never bold or italic in PDFs, and lines ended elsewhere than on screen,
+  where the computer's own font was used. Both take Times New Roman now, so such documents can break lines differently than before.
+- Soft hyphens inside a line were printed as hyphens in PDFs.
 - Rejecting several suggestions that delete and divide the same paragraphs puts the text back where it was.
 - **Deleted paragraphs came back in the wrong order** when a suggestion that deletes several was rejected, and so did the PDF, print
   and Word show them before anybody had decided. This also puts right what is stored already.
@@ -446,8 +452,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   seconds for a sleeping tab, so it could be killed instead. A request that is still running, such as a long PDF, gets 20 seconds.
 - The server answers 400 to an edit, comment or suggestion that can never be stored: Postgres refuses its content, or our own
   code fails on it each time. It said 500, as when the database is away, so an editor sent it again and again, and nothing
-  written after it was saved. One for a document that was just deleted gets 404. What was stored already is confirmed when it
-  is sent again, also if the sender may only read by now.
+  written after it was saved. If what is stored can't be read, or memory runs out, it still says 500. One for a document that
+  was just deleted gets 404. What was stored already is confirmed when it is sent again, also if the sender may only read by now.
 
 ## [0.13.0] — 2026-12-25
 
