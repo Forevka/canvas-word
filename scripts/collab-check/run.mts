@@ -10,7 +10,9 @@ import type { Server } from "node:http";
 import type { Page } from "playwright";
 import { createApp } from "../../backend/src/app";
 import { signDocToken, tokenAuthorizer } from "../../backend/src/auth/docToken";
+import { loadDocument } from "../../backend/src/store/history";
 import { MemoryChangeStore } from "../../backend/src/store/memoryStore";
+import { serializeDocument } from "../../shared/src/index";
 // @ts-expect-error — the example is plain JavaScript
 import { createHost } from "../../examples/embed-auth/server.mjs";
 
@@ -597,6 +599,24 @@ try {
     await numbers("only the one that somebody else brought back", "1");
     await backspace(cy, 0);
     await until("the text as it was", async () => (await text(ada)) === before && (await text(cy)) === before);
+  });
+
+  await step("a stored document with something malformed in it opens, and is written in", async () => {
+    const snapshot = serializeDocument((await loadDocument(store, docId))!.doc);
+    snapshot.doc.blocks.splice(1, 0, null as never);
+    Object.assign(snapshot.doc, { bookmarks: { gone: null } });
+    const { docId: malformed } = await store.createDocument(snapshot);
+    rights.set(malformed, { ada: "write", cy: "write" });
+    const [a, b] = [await open("ada", malformed), await open("cy", malformed)];
+    await type(a, " MENDED");
+    await until("the text at the other writer's", async () => (await text(b)).includes("MENDED"));
+    await type(b, " TOO");
+    await until("both at the first one's", async () => (await text(a)).includes("MENDED TOO") && (await badge(a)) === "Saved");
+    await b.reload();
+    await b.waitForFunction(() => "editor" in window);
+    assert.equal(await text(b), await text(a));
+    await a.context().close();
+    await b.context().close();
   });
 
   await step("what is typed beside a suggestion stays, and an undo puts back what an edit cut", async () => {

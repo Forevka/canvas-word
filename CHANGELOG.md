@@ -299,6 +299,15 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   into the row took them away, and so did shading, borders, merging, a picture in a cell, and adding or deleting a column.
 - **Fields in headers and footers are kept.** Opening and saving a Word file turned all but page numbers into plain text: chapter
   names, dates, file names, references, merge fields. A file saved with 0.13.0 or before has lost them; insert them again there.
+- A stored document with something malformed in it, such as an empty place in the list of blocks, a bookmark that points
+  nowhere or text where a number belongs, opens, and can be edited and exported. Before, one such value could keep
+  everybody from opening it. The server refuses operations that lack what they need, or that would do this to a document,
+  and puts a new document or file right before it stores it.
+- Two people who change different things about the same section, such as its margins and its orientation, both keep their
+  change. Undo leaves alone what somebody else changed there since.
+- A new paragraph, picture, table or caption goes where it was put, also when somebody else divides, joins or deletes
+  paragraphs further up at the same moment. So does something deleted that undo puts back.
+- The page border can be taken off a section when the last section of the document has one.
 - A table row that is taller than a page continues on the next page, line by line in all its cells. Before, the rest of
   it was on no page. A row that is kept together begins on a new page first.
 - The text of a tall merged cell went on below the page if the last row of the table had been deleted.

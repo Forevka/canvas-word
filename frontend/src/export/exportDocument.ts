@@ -7,7 +7,7 @@
 // resolve on the main thread) and handed to the worker, which never touches the
 // network or the DOM.
 
-import { forEachReviewImage, type Block, type Document, type ReviewLayer } from "@cw/shared";
+import { forEachReviewImage, soundDocument, soundReview, type Block, type Document, type ReviewLayer } from "@cw/shared";
 import type { ExportFormat, ExportResult, FromExportWorker, ImageBytes, ToExportWorker } from "./types";
 import { hasBlockType } from "../blockRegistry";
 import type { Compared } from "../review/ooxml/compared";
@@ -239,13 +239,14 @@ export async function resolveFonts(cfg: ResolvedFontsConfig | undefined): Promis
  *  embeds exactly that instance's custom faces — the config travels on the call, not
  *  a shared module slot, so two editors with different fonts never cross-export. */
 export async function exportDocument(
-  doc: Document,
+  model: Document,
   format: ExportFormat,
   fontConfig?: ResolvedFontsConfig,
   cjk?: { locale?: string; fallbackFont?: string },
-  review?: ReviewLayer,
+  layer?: ReviewLayer,
   compared?: Compared,
 ): Promise<ExportResult> {
+  const [doc, review] = [soundDocument(model), layer && soundReview(layer)];
   const [{ images, failedExternal }, fonts] = await Promise.all([resolveImages(doc, review), resolveFonts(fontConfig)]);
   let result: ExportResult;
   if (format === "pdf" && hasRenderableCustomBlock(doc)) {

@@ -10,7 +10,7 @@ import { ACCENTS, BIG, GREEK, OPS } from "./latex";
 /** Invert a name→glyph table to glyph→`\name`, keeping the FIRST name as canonical
  *  (table order puts the preferred spelling first, e.g. `leq` before `le`). */
 function invert(table: Record<string, string>): Record<string, string> {
-  const out: Record<string, string> = {};
+  const out: Record<string, string> = Object.create(null); // any text is looked up in it
   for (const [name, glyph] of Object.entries(table)) if (!(glyph in out)) out[glyph] = "\\" + name;
   return out;
 }

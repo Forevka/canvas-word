@@ -1,4 +1,4 @@
-import { bakeReview, colorForId, configureIds, deserializeDocument, forEachReviewImage, freshId, reconstruct, serializeDocument, DEFAULT_CHAR_STYLE, DOCX_MIME, PDF_MIME, PX_PER_INCH, ptToPx as sharedPtToPx, pxToPt as sharedPxToPt, countableParts, countDocument, countParagraph, countRuns, resolveReferences, sliceRuns, toShownOffset, type Change, type CountOptions, type DocSelection, type Document, type Fragment, type ParaStyle, type Op, type ReviewLayer, type ReviewOp, type TextCounts, WS_CLOSE } from "@cw/shared";
+import { bakeReview, colorForId, configureIds, deserializeDocument, forEachReviewImage, freshId, reconstruct, serializeDocument, DEFAULT_CHAR_STYLE, DOCX_MIME, PDF_MIME, PX_PER_INCH, ptToPx as sharedPtToPx, pxToPt as sharedPxToPt, countableParts, countDocument, countParagraph, countRuns, resolveReferences, sliceRuns, soundDocument, toShownOffset, type Change, type CountOptions, type DocSelection, type Document, type Fragment, type ParaStyle, type Op, type ReviewLayer, type ReviewOp, type TextCounts, WS_CLOSE } from "@cw/shared";
 import { resolveConfig, type ChromePreset } from "./config";
 import { emptyParagraphFor } from "./builder/blockFactory";
 import { isHuge } from "./media/imageSize";
@@ -1100,7 +1100,7 @@ const detachCollabSession = (): void => {
 // later caller-side mutations (or a re-used builder) can't alias editor state,
 // and preserve the viewport (zoom + scroll) so live rebuilds don't jump.
 const setDocumentFromApi = (next: Document): void => {
-  const clone = structuredClone(next);
+  const clone = soundDocument(structuredClone(next));
   // A doc with no stylesheet adopts the configured defaults before we mint any
   // empty paragraph from it (a real .docx always brings its own — see config).
   if (!clone.stylesheet) clone.stylesheet = config.stylesheet;

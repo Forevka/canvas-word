@@ -434,7 +434,9 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
       // past the last explicit stop advances by this interval (Word's behavior).
       activeDefaultTabStopPx = doc.defaultTabStopPx && doc.defaultTabStopPx > 0 ? doc.defaultTabStopPx : DEFAULT_TAB_STOP_PX;
       activeLists = doc.lists ?? {};
-      const said = doc.compatSettings?.find((c) => c.name === "compatibilityMode")?.val;
+      // Caption numbers, cross-references and citations are laid out as they read now, not as stored.
+      const display = displayDocument(doc);
+      const said = display.doc.compatSettings?.find((c) => c.name === "compatibilityMode")?.val;
       const mode = Number(said ?? 12);
       const standOut = said !== undefined && mode < 15;
       if (doc.lists !== listsMeasured || activeSqueeze !== mode >= 15 || activeStandOut !== standOut) {
@@ -447,10 +449,8 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
       activeStandOut = standOut;
       activeJoins = new Map();
       activeSpaces = new Map();
-      activeSpacing = { sum: doc.sumParagraphSpacing === true, atPageBreak: mode < 15 };
+      activeSpacing = { sum: display.doc.sumParagraphSpacing === true, atPageBreak: mode < 15 };
       const rawBand = options?.rawBand ?? null;
-      // Caption numbers, cross-references and citations are laid out as they read now, not as stored.
-      const display = displayDocument(doc);
       doc = display.doc;
       const paged = display.pages && pagedBands(display.pages);
       joinBoxes(doc.blocks);
@@ -4287,7 +4287,7 @@ function divideRows(rows: MeasuredRow[], first: number, n: number, room: number 
   let own: ReturnType<typeof divideCell>[] = [];
   if (row) {
     const left = room! - rowsHeight(head) - row.under;
-    if (left <= row.line) return null;
+    if (left <= row.line && !o.force) return null;
     own = row.cells.map((c) => divideCell(c, left - row.line, o));
     const reached = merged.map((m) => divideCell(m.cell, m.above + left, o).head.height - m.above);
     const blank = row.min > 0 && own.every((c) => c.tail.items.length === 0);

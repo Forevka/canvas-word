@@ -8,6 +8,7 @@ import { BAND_CONTAINERS } from "../model/document";
 import type { Block, CharStyle, Document, FieldDef, Paragraph, Run, SectionPatch, ShapeBlock, TableBlock } from "../model/document";
 import type { DocPosition } from "../model/position";
 import { mergeKey } from "./recipients";
+import { soundDocument } from "../sound";
 
 /** The names of the columns that a field asks for. */
 function namesIn(def: FieldDef): string[] {
@@ -23,7 +24,8 @@ export const isMergeField = (def: FieldDef | undefined): boolean => !!def && nam
 const COMPOSED = new Set(["ADDRESSBLOCK", "GREETINGLINE"]);
 
 /** What a document asks of the list of recipients. */
-export function mergeFieldsOf(doc: Document): { names: string[]; composed: boolean } {
+export function mergeFieldsOf(model: Document): { names: string[]; composed: boolean } {
+  const doc = soundDocument(model);
   const used = usedFields(doc);
   const names = new Map<string, string>();
   let composed = false;
@@ -96,7 +98,8 @@ const isObject = (s: CharStyle): boolean => !!(s.footnoteRef || s.endnoteRef || 
 
 /** The document as `row` has it. `n` counts the letters that are made of the same document:
  *  what changes gets a revision of its own, so that a layout engine can be used for all. */
-export function fillDocument(doc: Document, fields: readonly string[], row: readonly string[], n = 0): Document {
+export function fillDocument(model: Document, fields: readonly string[], row: readonly string[], n = 0): Document {
+  const doc = soundDocument(model);
   const values = new Map(fields.map((name, i) => [mergeKey(name), row[i] ?? ""]));
   const results = new Map<string, string>();
   for (const def of Object.values(doc.fields ?? {})) {

@@ -77,6 +77,7 @@ function captionIn(doc: Document, p: Paragraph): Omit<CaptionInfo, "text"> | nul
   let chapter: number | undefined;
   let found: { sequence: string; id: string; start: number; end: number } | undefined;
   for (const r of p.runs) {
+    if (r.text === "") continue; // left by a number that was deleted, or that Enter came after
     const start = at;
     at += r.text.length;
     const id = r.style.fieldId;

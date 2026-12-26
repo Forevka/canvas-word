@@ -158,7 +158,7 @@ export function cloneFamilyFor(name: string): { clone: string; substituted: bool
   const custom = customFontFor(family);
   if (custom) return { clone: custom.family, substituted: false };
   const key = family.trim().toLowerCase().replace(/^["']|["']$/g, "");
-  const clone = CLONE_OF[key];
+  const clone = Object.hasOwn(CLONE_OF, key) && CLONE_OF[key];
   return clone ? { clone, substituted: false } : { clone: FALLBACK_CLONE, substituted: true };
 }
 
