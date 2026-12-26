@@ -2767,7 +2767,7 @@ if (toolbar) {
   // ===== Review tab ========================================================
   const reviewTab = tab("review", "Review");
   group(reviewTab, "Comments");
-  txtBtn("New comment", "Comment on the selected text", () => {
+  txtBtn("New comment", "New comment on the selected text", () => {
     const selection = editor.getSelection();
     if (!selection || isCollapsed(selection)) showNotice("Select the text you want to comment on first.", "info");
     else editor.startComment();
