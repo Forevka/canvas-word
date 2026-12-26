@@ -2,11 +2,11 @@
 // the document as it was, accepting everything the one that the same edits give directly.
 import { describe, expect, it } from "vitest";
 import {
-  applyEdit, bakeReview, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, emptyReview, rejectSuggestion, shownSuggestions, structuralRejectOps,
+  applyEdit, applyOps, bakeReview, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, emptyReview, rejectSuggestion, shownSuggestions, structuralRejectOps,
   type Document, type Paragraph, type SectionPatch,
 } from "@cw/shared";
 import {
-  applyPageSetup, deleteBackward, deleteForward, insertColumnBreak, insertPageBreak, insertSectionBreak, insertText, pageSetupAt, setAlignment, setColumnsCmd, splitParagraph, type SectionScope,
+  applyPageSetup, deleteBackward, deleteForward, insertColumnBreak, insertPageBreak, insertSectionBreak, insertText, pageSetupAt, reorderPageGroupCmd, setAlignment, setColumnsCmd, splitParagraph, type SectionScope,
 } from "../editor/commands";
 import type { Command } from "../editor/state";
 import { intercept } from "./intercept";
@@ -173,6 +173,15 @@ describe("suggested changes of sections and breaks", () => {
       expect([top(), editor.review.suggestions]).toEqual([96, []]);
     }
   });
+});
+
+it("part of a list of sources that is moved is in the list again when that is refused", () => {
+  const entry = (id: string): Paragraph => ({ ...p(id), fieldId: "f" });
+  const doc: Document = { ...report(), blocks: [p("text"), entry("one"), entry("two"), entry("three"), p("later")], fields: { f: { id: "f", name: "ADDIN", kind: "custom", instruction: " ADDIN ZOTERO_BIBL {} CSL_BIBLIOGRAPHY " } } };
+  const s = suggested(doc, reorderPageGroupCmd("two", "three", "text"), sel("text", 0));
+  const inList = (d: Document): string[] => d.blocks.map((b) => (b.fieldId ? `${b.id} in the list` : b.id));
+  expect(inList(s.doc)).toEqual(["two", "three", "text", "one in the list", "later"]);
+  expect(inList(applyOps(s.doc, rejectSuggestion(s.doc, s.review, s.review.suggestions[0]!.id)!.ops))).toEqual(inList(doc));
 });
 
 describe("many suggestions one after the other", () => {

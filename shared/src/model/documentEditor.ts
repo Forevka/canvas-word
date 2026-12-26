@@ -30,7 +30,7 @@ interface Commit {
 /** Structural/positional paragraph-style markers that must NOT be inherited by a
  *  freshly inserted paragraph (they'd conjure a spurious section/page/column
  *  break or a stale TOC entry). */
-const NON_INHERITED_STYLE_KEYS = ["sectionBreak", "pageBreakBefore", "columnBreakBefore", "tocEntry"] as const;
+const NON_INHERITED_STYLE_KEYS = ["sectionBreak", "pageBreakBefore", "pageBreakOnly", "columnBreakBefore", "markShown", "tocEntry"] as const;
 
 export interface InsertParagraphOptions {
   /** Insert before or after the reference block (default "after"). */

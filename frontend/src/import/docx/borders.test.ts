@@ -146,9 +146,9 @@ describe("toCellBorder math (via cellBordersFromIR)", () => {
     });
   });
 
-  it("clamps hairlines up to 0.5px", () => {
-    // 2 eighths = 0.333px -> clamped to 0.5
-    expect(cellBordersFromIR({ top: { val: "single", sizeEighthPt: 2 } })!.top!.widthPx).toBe(0.5);
+  it("keeps the width of thin lines, because rows are higher by just that in Word", () => {
+    expect(cellBordersFromIR({ top: { val: "single", sizeEighthPt: 2 } })!.top!.widthPx).toBe(0.33);
+    expect(cellBordersFromIR({ top: { val: "single", sizeEighthPt: 0 } })!.top!.widthPx).toBe(0);
   });
 
   it("defaults a missing size to 4 eighths (0.67px)", () => {

@@ -154,7 +154,10 @@ export function structuralRejectOps(doc: Document, s: Suggestion, was = doc, onT
     ops = index >= 0 ? [{ type: "removeBlock", blockId: op.block.id, moved: true, index }] : [];
   } else if (onTheWay && op.type === "removeBlock" && inverse.type === "insertBlock") {
     const block = onTheWay.get(op.blockId);
-    ops = block ? [{ ...inverse, block, moved: true }] : [];
+    // Part of a list of sources left it by being moved, and is in it again at its old place.
+    const { fieldId } = inverse.block;
+    const back = block && fieldId !== undefined && block.fieldId === undefined && doc.fields?.[fieldId] ? { ...block, fieldId } : block;
+    ops = back ? [{ ...inverse, block: back, moved: true }] : [];
   } else if (op.type === "removeBlock" && inverse.type === "insertBlock" && s.structural.was) {
     const by = endOf(doc, s.structural);
     const next = containerOf(doc, blockExists(doc, by) ? by : s.anchor.start.blockId);

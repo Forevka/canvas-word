@@ -11,7 +11,7 @@
 // documents and the fallback stylesheet — a loaded .docx keeps its own
 // w:docDefaults / Normal style (the importer bakes those in at import time).
 
-import type { CharStyle, ParaStyle } from "./document";
+import type { CharStyle, Document, ParaStyle } from "./document";
 
 /** Per-instance typography override for the library's built-in defaults. Every
  *  field is optional; omit to keep the built-in value. Drives both the concrete
@@ -59,3 +59,9 @@ export const DEFAULT_CHAR_STYLE: CharStyle = makeDefaultCharStyle();
 
 /** Default paragraph formatting (built-in, no overrides). */
 export const DEFAULT_PARA_STYLE: ParaStyle = makeDefaultParaStyle();
+
+/** A new document says that it is one of today's Word: without this, Word opens it in the mode
+ *  of 2007. What an opened file says about it stays. */
+export const WORD_COMPAT: NonNullable<Document["compatSettings"]> = [
+  ["compatibilityMode", "15"], ["overrideTableStyleFontSizeAndJustification", "1"], ["enableOpenTypeFeatures", "1"], ["doNotFlipMirrorIndents", "1"], ["differentiateMultirowTableHeaders", "1"],
+].map(([name, val]) => ({ name: name!, uri: "http://schemas.microsoft.com/office/word", val: val! }));

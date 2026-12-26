@@ -148,15 +148,29 @@ describe("table cell margins — w:tcMar / w:tblCellMar cascade", () => {
   const mar = (sides: Record<string, number>): string =>
     `<w:tcMar>${Object.entries(sides).map(([s, w]) => `<w:${s} w:w="${w}" w:type="dxa"/>`).join("")}</w:tcMar>`;
 
-  it("falls back to Word defaults (0 vertical, ~7.2px horizontal) when nothing is set", () => {
-    const r = runImport(simpleDocx(`<w:tbl>${grid2}</w:tbl>`));
-    expect(cell(table(r), 0, 0).margin).toEqual({ top: 0, right: 7.2, bottom: 0, left: 7.2 });
+  const styled = (body: string, styles: string): Uint8Array => makeDocx({
+    "[Content_Types].xml": CONTENT_TYPES_XML,
+    "word/document.xml": documentXml(body),
+    "word/_rels/document.xml.rels": relsXml([{ id: "rS", type: REL_TYPES.styles, target: "styles.xml" }]),
+    "word/styles.xml": stylesPartXml(styles),
+  });
+  const normal = `<w:style w:type="table" w:default="1" w:styleId="T"><w:name w:val="Normal Table"/></w:style>`;
+
+  // As measured in Word.
+  it.each([
+    ["the default table style gives 5.4pt at the sides", normal, "", 7.2],
+    ["so does one based on it", normal + `<w:style w:type="table" w:styleId="G"><w:name w:val="Grid"/><w:basedOn w:val="T"/></w:style>`, `<w:tblStyle w:val="G"/>`, 7.2],
+    ["one that isn't based on it gives none", normal + `<w:style w:type="table" w:styleId="G"><w:name w:val="Grid"/></w:style>`, `<w:tblStyle w:val="G"/>`, 0],
+    ["without any table style it is half a point", "", "", 0.67],
+  ])("%s", (_name, styles, tblPr, side) => {
+    const r = runImport(styled(tbl(tblPr, grid2), styles));
+    expect(cell(table(r), 0, 0).margin).toEqual({ top: 0, right: side, bottom: 0, left: side });
   });
 
   it("resolves a cell's w:tcMar per side, defaulting the sides it omits", () => {
     // The report's tables specify only top/bottom = 40 twips (≈2.67px).
     const body = `<w:tr>${C("a", `<w:tcPr>${mar({ top: 40, bottom: 40 })}</w:tcPr>`)}${C("b")}</w:tr>`;
-    const r = runImport(simpleDocx(`<w:tbl>${body}</w:tbl>`));
+    const r = runImport(styled(`<w:tbl>${body}</w:tbl>`, normal));
     expect(cell(table(r), 0, 0).margin).toEqual({ top: 2.67, right: 7.2, bottom: 2.67, left: 7.2 });
   });
 

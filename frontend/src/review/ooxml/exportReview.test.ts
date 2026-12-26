@@ -146,9 +146,11 @@ describe("tracked changes for Word", () => {
     expect(warnings.filter((w) => w.startsWith("review") || w.startsWith("comments"))).toEqual([]);
     expect(xml).toContain('<w:ins w:id="1000000" w:author="Ada Lovelace" w:date="2026-06-01T');
     const again = open(bytes);
-    // The showcase has things that a file changes by itself, such as numbers in fields.
+    // The showcase has things that a file changes by itself, such as numbers in fields. Those of
+    // pages depend on whether the suggestions take room or are done with.
+    const pageless = (list: string[]): string[] => list.map((t) => t.replace(/\bpage \d+/g, "page #"));
     const saved = async (how: "accept" | "reject"): Promise<string[]> => texts(open((await runExport(bakeReview(doc, review, how), "docx")).bytes).doc.blocks);
-    expect(both(again)).toEqual([await saved("accept"), await saved("reject")]);
+    expect(both(again).map(pageless)).toEqual([pageless(await saved("accept")), pageless(await saved("reject"))]);
     expect(again.review.threads.map((t) => [t.status, t.comments.map((x) => textOfRuns(x.body)), t.anchor.start.offset])).toEqual([["open", ["Line one\nand <two> & more", "reply"], 0], ["resolved", [""], 4]]);
 
     // Formatting goes back to exactly what it was.
