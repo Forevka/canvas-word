@@ -8,7 +8,7 @@
 // machinery (that lives in the frontend and is UI-coupled). It is a plain data
 // facade usable from Node, the browser, and — later — the C# bindings.
 
-import type { BandContainer, Block, CharStyle, Document, Paragraph, ParaStyle, Run, SdtProps, TableCell, TableRow } from "./document";
+import type { BandContainer, Block, CharStyle, Document, Paragraph, ParaStyle, Run, SdtProps, TableCell, TableRow, Watermark } from "./document";
 import { resolveSections } from "./sections";
 import { applyOp, applyStylePatchToRuns, containerOf, gridColumnCount, type Op } from "./ops";
 import { findParagraphs, getBlockById, getParagraphById, getSdt, getSdtBlocks, getTableById, textOfCell, walk, type ParagraphMatch } from "./query";
@@ -522,6 +522,11 @@ export class DocumentEditor {
   /** Set (or clear) a section's default header band. See `setSectionBand`. */
   setSectionHeader(sectionIndex: number, blocks: Block[] | null): this {
     return this.setSectionBand(sectionIndex, "header", blocks);
+  }
+
+  /** Put text or a picture behind the text of every page, or take it away with null. */
+  setWatermark(watermark: Watermark | null): this {
+    return this.commit([{ type: "setWatermark", watermark }]);
   }
 
   // --- convenience queries ----------------------------------------------------

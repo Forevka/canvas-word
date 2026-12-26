@@ -234,6 +234,20 @@ export interface PageRegion {
   columns: { x: number; width: number }[];
 }
 
+/** A watermark on a page: a box around its middle (`x`, `y`), turned by `angle` degrees. */
+export interface PlacedWatermark {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  angle: number;
+  opacity: number;
+  /** A picture that fills the box. */
+  src?: string;
+  /** A text, as measured in its style; it is stretched to the box. */
+  text?: { text: string; style: CharStyle; width: number; ascent: number; descent: number };
+}
+
 export interface Page {
   index: number;
   /** Displayed page number (honors section pageNumberStart) — what {page} shows
@@ -254,6 +268,7 @@ export interface Page {
   pageColorHex?: string;
   /** w:pgBorders page border box; absent = no border. */
   pageBorders?: PageBorders;
+  watermark?: PlacedWatermark;
   /** The page's parts, top to bottom. Present when it has columns or more than one section. */
   regions?: PageRegion[];
   /** X positions (page coords) of column separator lines; absent = none. */

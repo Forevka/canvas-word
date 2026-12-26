@@ -22,6 +22,7 @@ import type {
   TableBlock,
   TableCell,
   TableRow,
+  Watermark,
 } from "./document";
 import { BAND_CONTAINERS } from "./document";
 import type { MathEquation } from "./math";
@@ -152,6 +153,7 @@ export type Op =
   | { type: "setListDefinition"; listId: string; def: import("./lists").ListDefinition | null }
   | { type: "setSectionProps"; geometry: SectionGeometry }
   | { type: "setSectionBand"; band: BandContainer; blocks: Block[] | null }
+  | { type: "setWatermark"; watermark: Watermark | null }
   | { type: "setFootnote"; noteId: string; paras: Paragraph[] | null }
   | { type: "setEndnote"; noteId: string; paras: Paragraph[] | null }
   | { type: "setSdtProps"; id: string; props: SdtProps | null }
@@ -1403,6 +1405,16 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
         inverse: { type: "setSectionProps", geometry: old },
         mapPosition: identity,
         dirtyBlockIds: [], // geometry change → full re-walk; line caches keyed by width
+      };
+    }
+
+    case "setWatermark": {
+      const { watermark, ...rest } = doc;
+      return {
+        doc: op.watermark ? { ...rest, watermark: op.watermark } : rest,
+        inverse: { type: "setWatermark", watermark: watermark ?? null },
+        mapPosition: identity,
+        dirtyBlockIds: [],
       };
     }
 

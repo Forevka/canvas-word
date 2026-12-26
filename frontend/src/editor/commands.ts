@@ -1,7 +1,7 @@
 // Commands: pure (state) -> Transaction | null. The keymap, the IME proxy, and
 // (later) toolbar buttons all dispatch through these.
 
-import type { Block, CellBorder, CellBorders, CharStyle, EquationBlock, FieldDef, FieldSpec, GridSlot, ImageBlock, MathEquation, ParaStyle, Paragraph, Run, RowProps, SdtProps, SectionBreakType, SdtType, ShapeBlock, ShapeGroupChild, ShapePreset, ShapeTextBody, TableBlock, TableCell, TableGrid, TableRow, TableStyle, TocOptions, TocSwitches } from "@cw/shared";
+import type { Block, CellBorder, CellBorders, CharStyle, EquationBlock, FieldDef, FieldSpec, GridSlot, ImageBlock, MathEquation, ParaStyle, Paragraph, Run, RowProps, SdtProps, SectionBreakType, SdtType, ShapeBlock, ShapeGroupChild, ShapePreset, ShapeTextBody, TableBlock, TableCell, TableGrid, TableRow, TableStyle, TocOptions, TocSwitches, Watermark } from "@cw/shared";
 import { bakeTableStyleRows, DEFAULT_TBL_LOOK, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "@cw/shared";
 import { buildTocParagraphs, buildTocInstruction, buildInstruction, evaluateField } from "@cw/shared";
 import type { BookmarkRange, DocPosition, DocSelection, GridRect } from "@cw/shared";
@@ -642,6 +642,14 @@ export function setColumnsCmd(preset: ColumnPreset, scope?: SectionScope): Comma
   return (state) => {
     const to = scope ?? (state.selection && !isCollapsed(state.selection) ? "selection" : "section");
     return changeGeometry(to, (g) => ({ columns: columnsOf(preset, g) }))(state);
+  };
+}
+
+/** Put text or a picture behind the text of every page; null takes it away. */
+export function setWatermarkCmd(watermark: Watermark | null): Command {
+  return (state) => {
+    if (JSON.stringify(state.doc.watermark ?? null) === JSON.stringify(watermark)) return null;
+    return tr([{ type: "setWatermark", watermark }], state.selection, "command");
   };
 }
 

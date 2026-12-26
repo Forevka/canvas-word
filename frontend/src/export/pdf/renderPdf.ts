@@ -23,7 +23,7 @@ import {
   type CustomFontPayload,
   type CustomFontRegistry,
 } from "../../fonts/customRegistry";
-import { paintBlock, paintLineNumbers, type PaintCtx } from "./paintBlock";
+import { paintBlock, paintLineNumbers, paintWatermark, type PaintCtx } from "./paintBlock";
 import { segmentByFace } from "../shared/glyphFallback";
 import {
   COLUMN_SEPARATOR_COLOR,
@@ -190,6 +190,8 @@ async function renderPdfInner(doc: Document, opts: RenderPdfOptions, fontReg: Cu
       }
       pdf.undash();
     }
+
+    if (page.watermark) paintWatermark(ctx, page.watermark);
 
     for (const block of page.blocks) paintBlock(ctx, block);
 

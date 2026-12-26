@@ -16,9 +16,10 @@ import { continuesPage, effectiveFractions, isHiddenParagraph, resolveSections, 
 // importers of these from "./engine" (and the layout tests) keep working.
 export { effectiveSection, resolveSections } from "@cw/shared";
 import { formatListNumber, markerText, type ListDefinition, type ListLevel } from "@cw/shared";
-import type { InlineFragment, LayoutTree, LineBox, Page, PlacedBlock, PlacedImage, PlacedShape } from "./layoutTree";
+import type { InlineFragment, LayoutTree, LineBox, Page, PlacedBlock, PlacedImage, PlacedShape, PlacedWatermark } from "./layoutTree";
 import { PrepareCache, prepareRunSegment, setActiveCjkFallback, setActiveArabicFallback, setActiveHebrewFallback, applyCjkLocale, type PreparedSegment } from "./prepareCache";
 import { charStyleToFont, fontMetrics, measureTextWidth } from "./metrics";
+import { placeWatermark } from "./watermark";
 import { widthScale, PARA_BORDER_PAD_PX } from "../paint/paintStyle";
 import { baseLevelFor, effectiveAlign, hasRtlChars, levelsFor, visualOrder } from "./bidi";
 import { setActiveFontRegistry, type CustomFontRegistry } from "../fonts/customRegistry";
@@ -2863,6 +2864,16 @@ function layoutDocument(
         pg.footer = band.placed.map((b) => shiftPlaced(b, y0));
         pg.footerSource = footer.source;
       }
+    }
+  }
+
+  if (doc.watermark) {
+    const placed = new Map<SectionProps, PlacedWatermark>();
+    for (const pg of pages) {
+      if (doc.watermark.notOnFirst && pg.headerSource === "headerFirst") continue;
+      const ps = pageSections[pg.index]!;
+      if (!placed.has(ps)) placed.set(ps, placeWatermark(doc.watermark, ps));
+      pg.watermark = placed.get(ps)!;
     }
   }
 

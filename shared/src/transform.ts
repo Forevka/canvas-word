@@ -306,6 +306,7 @@ function slotOf(op: Op): string | null {
     case "setStylesheet":
     case "setTableStyleSheet":
     case "setSectionProps":
+    case "setWatermark":
     case "setTocInstruction":
     case "setDocument":
       return "";

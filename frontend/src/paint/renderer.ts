@@ -10,7 +10,7 @@
 // The caret is a DOM overlay div inside the page placeholder — blinking via CSS
 // animation, so it never triggers a canvas repaint.
 
-import type { LayoutTree, LineBox, Page, PlacedBlock, PlacedShape, PlacedTableCell } from "../layout/layoutTree";
+import type { LayoutTree, LineBox, Page, PlacedBlock, PlacedShape, PlacedTableCell, PlacedWatermark } from "../layout/layoutTree";
 import type { CaretRect, Rect } from "../layout/geometry";
 import { spaceMarkXs } from "../layout/geometry";
 import { BADGE_DOT_RADIUS, BADGE_HEIGHT, EMPTY_DECORATIONS, type ResolvedDecorations } from "../decorations";
@@ -824,6 +824,8 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     // 1a. page borders (w:pgBorders) — behind content, inset per offsetFrom.
     if (page.pageBorders) paintPageBorders(ctx, page);
 
+    if (page.watermark) paintWatermark(ctx, page.watermark);
+
     // 1b. table cell background fills — the bottom layer, hoisted out of the
     // block painter so the highlight layers below sit ON TOP of them. Otherwise
     // an opaque cell fill (e.g. a blue header) paints over and buries the
@@ -1239,6 +1241,26 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       imageCache.set(src, img);
     }
     return img;
+  }
+
+  function paintWatermark(ctx: CanvasRenderingContext2D, w: PlacedWatermark): void {
+    ctx.save();
+    ctx.globalAlpha = w.opacity;
+    ctx.translate(w.x, w.y);
+    ctx.rotate((w.angle * Math.PI) / 180);
+    if (w.text) {
+      const { text, style, width, ascent, descent } = w.text;
+      ctx.scale(w.width / width, w.height / (ascent + descent));
+      ctx.font = charStyleToFont(style);
+      ctx.fillStyle = style.color;
+      ctx.textBaseline = "alphabetic";
+      ctx.textAlign = "left";
+      ctx.fillText(text, -width / 2, (ascent - descent) / 2);
+    } else if (w.src) {
+      const img = getImage(w.src);
+      if (img.complete && img.naturalWidth > 0) ctx.drawImage(img, -w.width / 2, -w.height / 2, w.width, w.height);
+    }
+    ctx.restore();
   }
 
   // Paint only the table cell background fills for a block tree (recursing into

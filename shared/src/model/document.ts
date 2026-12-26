@@ -1141,6 +1141,40 @@ export interface SectionProps {
   footerEven?: Block[];
 }
 
+/** Text or a picture behind the text of every page. */
+export type Watermark = TextWatermark | PictureWatermark;
+
+export interface TextWatermark {
+  kind: "text";
+  text: string;
+  fontFamily: string;
+  color: string;
+  bold?: boolean;
+  italic?: boolean;
+  /** Absent = as large as the space between the margins allows. */
+  fontSizePx?: number;
+  /** From the lower left to the upper right corner instead of across. */
+  diagonal?: boolean;
+  semitransparent?: boolean;
+  /** The size a Word file stretches the text to, when it isn't the usual one. */
+  widthPx?: number;
+  heightPx?: number;
+  /** Pages with a first-page header have none. */
+  notOnFirst?: boolean;
+}
+
+export interface PictureWatermark {
+  kind: "picture";
+  /** See ImageBlock.src and .mediaId. */
+  src: string;
+  mediaId?: string;
+  widthPx: number;
+  heightPx: number;
+  /** Pale, so that text stays readable on it. */
+  washout?: boolean;
+  notOnFirst?: boolean;
+}
+
 export interface Document {
   /** Files from a .docx that the model doesn't know: its properties, custom XML, theme. */
   parts?: import("./carried").CarriedPart[];
@@ -1148,6 +1182,7 @@ export interface Document {
   carried?: import("./carried").Carried;
   section: SectionProps;
   blocks: Block[];
+  watermark?: Watermark;
   /** Named styles (Word's style gallery) — see model/stylesheet.ts. */
   stylesheet?: import("./stylesheet").Stylesheet;
   /** List definitions keyed by id (docx numId space) — see model/lists.ts. */

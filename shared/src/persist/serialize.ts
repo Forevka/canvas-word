@@ -8,7 +8,7 @@
 // version (see ../replay).
 
 import { BAND_CONTAINERS } from "../model/document";
-import type { Block, Document, ImageBlock } from "../model/document";
+import type { Block, Document, ImageBlock, SectionPatch } from "../model/document";
 
 export const SNAPSHOT_VERSION = 1 as const;
 
@@ -17,23 +17,30 @@ export interface SerializedDocument {
   doc: Document;
 }
 
-function walkImages(blocks: Block[], fn: (img: ImageBlock) => void): void {
+/** What says where a picture's bytes are. */
+export type ImageSource = Pick<ImageBlock, "src" | "mediaId" | "externalSrc">;
+
+function walkImages(blocks: Block[], fn: (img: ImageSource) => void): void {
   for (const b of blocks) {
     if (b.kind === "image") fn(b);
+    else if (b.kind === "paragraph" && b.style.sectionBreak) walkBands(b.style.sectionBreak.props, fn);
     else if (b.kind === "table") {
       for (const row of b.rows) for (const cell of row.cells) walkImages(cell.blocks, fn);
     }
   }
 }
 
-/** Visit every image in the document — body, margin bands, and (recursively)
- *  table cells. Footnotes hold only paragraphs, so they carry no images. */
-export function forEachImage(doc: Document, fn: (img: ImageBlock) => void): void {
+function walkBands(section: SectionPatch, fn: (img: ImageSource) => void): void {
+  for (const band of BAND_CONTAINERS) walkImages(section[band] ?? [], fn);
+}
+
+/** Visit every image in the document — body, margin bands of every section, the
+ *  watermark, and (recursively) table cells. Footnotes hold only paragraphs, so they carry
+ *  no images. */
+export function forEachImage(doc: Document, fn: (img: ImageSource) => void): void {
   walkImages(doc.blocks, fn);
-  for (const band of BAND_CONTAINERS) {
-    const arr = doc.section[band];
-    if (arr) walkImages(arr, fn);
-  }
+  walkBands(doc.section, fn);
+  if (doc.watermark?.kind === "picture") fn(doc.watermark);
 }
 
 /** Every distinct mediaId referenced by the document — the media a snapshot
