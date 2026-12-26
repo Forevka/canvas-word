@@ -185,7 +185,7 @@ function mkStructural(op: Op, review: ReviewLayer, doc: Document, author: UserIn
     // The author's own new text in a removed block goes for good, as when deleting it.
     let upTo = Infinity;
     const id = blockId;
-    const own = op.type === "removeBlock" ? authorInsertsIn(review, id, author.id).sort((a, b) => b.start - a.start) : [];
+    const own = op.type === "removeBlock" && !op.moved ? authorInsertsIn(review, id, author.id).sort((a, b) => b.start - a.start) : [];
     const before = own.reduce((d, { start, end }) => {
       const next = applyOp(d, { type: "deleteRange", blockId: id, start, end: Math.min(end, upTo) }).doc;
       upTo = start;
@@ -197,7 +197,7 @@ function mkStructural(op: Op, review: ReviewLayer, doc: Document, author: UserIn
   }
   const { inverse } = done;
   let was: StructuralChange["was"];
-  if (inverse.type === "insertBlock") {
+  if (inverse.type === "insertBlock" && !inverse.moved) {
     // It hangs on what is next to the removed block.
     blockId = done.mapPosition(pos(blockId, 0)).blockId;
     was = (containerOf(done.doc, blockId)?.index ?? 0) < inverse.index ? "after" : "before";
@@ -215,7 +215,7 @@ function mkStructural(op: Op, review: ReviewLayer, doc: Document, author: UserIn
 /** Where paragraphs were joined within a block that is now removed: the anchor loses that place,
  *  so rejecting goes by the inverse again. */
 function seamsIn(op: Op, review: ReviewLayer, doc: Document): ReviewOp[] {
-  const lost = op.type === "removeBlock" ? review.suggestions.filter((s) => s.structural?.seam && s.anchor.start.blockId === op.blockId) : [];
+  const lost = op.type === "removeBlock" && !op.moved ? review.suggestions.filter((s) => s.structural?.seam && s.anchor.start.blockId === op.blockId) : [];
   return lost.map((s) => {
     const at = applyOp(doc, op).mapPosition(s.anchor.start);
     return { type: "addSuggestion", s: { ...s, anchor: { start: at, end: at }, structural: { ...s.structural!, seam: false } } };

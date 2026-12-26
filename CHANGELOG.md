@@ -186,6 +186,10 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   was gone for everybody, and so was one's own text after rejecting a suggested column. Now only what was changed changes, and
   two people can change the same table at once. A row and a column added at the same time no longer leave a cell missing, and
   a row, column or block that two people deleted and both put back is there once. Update the editor and the server together.
+- **A page moved in "Organize Pages" keeps what others type on it.** Before, the page went to its new place as it was for the
+  person who moved it, and undoing the move brought back the old text, too. When two people moved the same page, it was there
+  twice. Comments and bookmarks on it now stay on it, and a suggested move is accepted or rejected as a whole. `moveBlock` of
+  the `DocumentEditor` does the same.
 - **The settings of a table row stay**: its height, "Repeat as header row" and "Keep row together". Before, typing a letter
   into the row took them away, and so did shading, borders, merging, a picture in a cell, and adding or deleting a column.
 - **Fields in headers and footers are kept.** Opening and saving a Word file turned all but page numbers into plain text: chapter
