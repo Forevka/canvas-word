@@ -4,7 +4,7 @@
 import { randomUUID } from "node:crypto";
 import type { WebSocket } from "ws";
 import {
-  blockExists, canCite, definitionOps, isPossibleOp, locateParagraph, mappersOf, mapReviewAnchor, mapReviewOpAnchors, placeBlocks, serializeDocument,
+  blockExists, canCite, definitionOps, isPossibleOp, locateParagraph, mappersOf, mappersOn, mapReviewAnchors, mapReviewOpAnchors, placeBlocks, serializeDocument,
   transformOps, tryApplyEdit, withoutLeftovers, type Change, type Document, type Op, type ReviewLayer, type ReviewOp, type ReviewOpEnvelope,
 } from "@cw/shared";
 import { allows, type Principal } from "../auth/access";
@@ -46,7 +46,7 @@ const failures = new StoreFailures();
  *  are in that version. `since` are the edits in between. */
 function reviewBack(then: LoadedDocument & { review: ReviewLayer }, now: ReviewLayer, since: readonly Op[]): ReviewOp[] {
   const [wanted, present] = [then.review, now].map((l) => new Map(l.suggestions.map((s) => [s.id, JSON.stringify(s)])));
-  const known = new Map(then.review.threads.map((t) => [t.id, t.anchor]));
+  const known = new Map(then.review.threads.map((t) => [t.id, t]));
   let { doc } = then;
   const inverses: Op[] = [];
   for (const op of since) {
@@ -55,13 +55,13 @@ function reviewBack(then: LoadedDocument & { review: ReviewLayer }, now: ReviewL
     doc = res.doc;
     inverses.push(res.inverse);
   }
-  const back = mappersOf(inverses.reverse());
+  const { threads } = mappersOn(doc, inverses.reverse()).mappers.reduce(mapReviewAnchors, { ...now, suggestions: [] } as ReviewLayer);
   return [
     ...now.suggestions.filter((s) => !wanted!.has(s.id)).map(({ id }): ReviewOp => ({ type: "removeSuggestion", id })),
     ...then.review.suggestions.filter((s) => present!.get(s.id) !== wanted!.get(s.id)).map((s): ReviewOp => ({ type: "addSuggestion", s })),
-    ...now.threads.flatMap((t): ReviewOp[] => {
-      const anchor = known.get(t.id) ?? back.reduce(mapReviewAnchor, t.anchor);
-      return JSON.stringify(anchor) === JSON.stringify(t.anchor) ? [] : [{ type: "addThread", t: { ...t, anchor } }];
+    ...now.threads.flatMap(({ lost: was, ...t }, i): ReviewOp[] => {
+      const { anchor, lost } = known.get(t.id) ?? threads[i]!;
+      return JSON.stringify([anchor, lost]) === JSON.stringify([t.anchor, was]) ? [] : [{ type: "addThread", t: { ...t, anchor, ...(lost ? { lost } : {}) } }];
     }),
   ];
 }
