@@ -1512,13 +1512,22 @@ function layoutDocument(
   // Sections that began below another one, so that the next page isn't their first.
   const startedMidPage = new Set<SectionProps>();
   let noteWidth = 0; // notes are as wide as the page's text, whichever section they come from
+  /** The number of a page that begins in the active section. A section counts from its "start
+   *  at"; when it begins below another one, that page keeps its number but counts as the first. */
+  const numberOf = (index: number): number => {
+    const above = index > 0 ? pageRegions[index - 1]! : [];
+    if (above.at(-1)?.sec !== sec && sec.pageNumberStart !== undefined) return sec.pageNumberStart;
+    const restarted = above.slice(1).filter((r) => r.sec.pageNumberStart !== undefined).at(-1);
+    return 1 + (restarted?.sec.pageNumberStart ?? pages[index - 1]?.number ?? 0);
+  };
+  const pages: Page[] = [];
   const mkPage = (): Page => {
     pageSections.push(sec);
     pageRegions.push([regionAt(contentTop, 0)]);
     noteWidth = contentWidth;
     const p: Page = {
       index: pageSections.length - 1,
-      number: pageSections.length, // provisional; the post-pass sets the real value
+      number: numberOf(pageSections.length - 1),
       label: "",
       blocks: [],
       widthPx: sec.pageWidthPx,
@@ -1533,8 +1542,8 @@ function layoutDocument(
     return p;
   };
 
-  const pages: Page[] = [mkPage()];
-  let page = pages[0]!;
+  let page = mkPage();
+  pages.push(page);
   let y = contentTop;
 
   // TOC entries: last placed chunk per entry block — the page-number
@@ -1649,6 +1658,7 @@ function layoutDocument(
   /** Re-stamp the current (empty) page with the active section's geometry instead
    *  of leaving a blank page when a section starts at a fresh page boundary. */
   const restampEmptyPage = (): void => {
+    page.number = numberOf(page.index);
     page.widthPx = sec.pageWidthPx;
     page.heightPx = sec.pageHeightPx;
     page.marginPx = sec.marginPx;
@@ -1671,9 +1681,9 @@ function layoutDocument(
   /** Section boundary: start the next section's first page. An EMPTY current
    *  page is re-stamped with the new geometry instead of leaving a blank page.
    *  For an evenPage/oddPage break the section's first content page must land on
-   *  an even/odd page number — a blank filler page is inserted when the running
-   *  parity is wrong (Word's behavior). Parity is read off the provisional 1-based
-   *  page number, which equals the printed number absent a pageNumberStart restart. */
+   *  an even/odd page number: a blank filler page is inserted when the running
+   *  number is the other kind, but one that the section starts at goes up by one
+   *  (Word's behavior). */
   const startSectionPage = (breakType: SectionBreakType): void => {
     if (page.blocks.length === 0) restampEmptyPage();
     else hardPage();
@@ -1682,7 +1692,8 @@ function layoutDocument(
       if ((page.number % 2 === 0) !== wantEven) {
         // Current page is the wrong parity: leave it blank (the filler) and push a
         // fresh page (hardPage stamps it from the active section) for the content.
-        hardPage();
+        if (sec.pageNumberStart === undefined) hardPage();
+        else page.number++;
       }
     }
   };
@@ -3013,20 +3024,9 @@ function layoutDocument(
   };
   for (const pg of pages) pg.blocks = reorderAnchoredLayers(pg.blocks);
 
-  // Displayed page numbers: continue counting across sections unless a
-  // section restarts the sequence (Word's "start at"). {page} tokens and the
-  // even/odd band variant pick both read THESE, not the physical index.
-  {
-    let n = 0;
-    for (let i = 0; i < pages.length; i++) {
-      const s = pageSections[i]!;
-      const firstOfSection = i === 0 || pageSections[i - 1] !== s;
-      if (firstOfSection && s.pageNumberStart !== undefined) n = s.pageNumberStart;
-      else n++;
-      pages[i]!.number = n;
-      pages[i]!.label = pageNumberText(n, s.pageNumberFormat);
-    }
-  }
+  // {page} tokens and the even/odd band variant pick both read the displayed
+  // number (`numberOf`), not the physical index.
+  for (const pg of pages) pg.label = pageNumberText(pg.number, pageSections[pg.index]!.pageNumberFormat);
 
   // Inline body PAGE/NUMPAGES fields: their result run carries a {page}/{pages}
   // token (the marker that tells a real field from literal text). The body is

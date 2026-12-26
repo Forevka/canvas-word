@@ -10,7 +10,7 @@ import {
   freshId, freshReferenceName, headingStyles, isHiddenBookmark, keepTocBreaks, locateBlock, locateParagraph, numberedEquation,
   resolveReferences, resolveStyle, sequenceName, textOfRuns, withCaptionStyle, withNumberedHeadings,
 } from "@cw/shared";
-import { caret, fieldBaseStyle, sheetOf, tr, withSelectionDeleted } from "./commands";
+import { caret, fieldBaseStyle, replaceEntriesOps, sheetOf, tr, withSelectionDeleted } from "./commands";
 import { splitBreakOps } from "./sectionOps";
 import type { Command, EditorState } from "./state";
 
@@ -233,11 +233,11 @@ export function insertCaptionListCmd(label: string): Command {
 const entriesOf = (doc: Doc, tocId: string): { block: Paragraph; index: number }[] =>
   doc.blocks.flatMap((block, index) => (block.kind === "paragraph" && block.style.tocEntry?.tocId === tocId ? [{ block, index }] : []));
 
-/** The ops that make a list what it would be if it were inserted now, or none if it is. */
-function updateListOps(doc: Doc, tocId: string): Op[] {
+/** The ops that make a list what it would be if it were inserted now, or null if it is. */
+function updateListOps(doc: Doc, tocId: string): { ops: Op[]; firstId: string } | null {
   const instruction = doc.tocs?.[tocId]?.instruction;
   const old = entriesOf(doc, tocId);
-  if (instruction === undefined || old.length === 0) return [];
+  if (instruction === undefined || old.length === 0) return null;
   const { style, runs } = old[0]!.block;
   const { link: _, fieldId: __, ...char } = runs[0]?.style ?? DEFAULT_CHAR_STYLE;
   const fresh = buildCaptionList(doc, tocId, instruction, { levels: { 1: { char, para: style } } });
@@ -245,21 +245,17 @@ function updateListOps(doc: Doc, tocId: string): Op[] {
     const was = old[i]!.block;
     return was.style.tocEntry!.targetId === p.style.tocEntry!.targetId && textOfRuns(was.runs) === textOfRuns(p.runs);
   });
-  if (same) return [];
-  keepTocBreaks(old.map(({ block }) => block), fresh);
-  return [
-    ...old.map(({ block }): Op => ({ type: "removeBlock", blockId: block.id })),
-    ...fresh.map((block, k): Op => ({ type: "insertBlock", index: old[0]!.index + k, block })),
-  ];
+  if (same) return null;
+  const was = old.map(({ block }) => block);
+  keepTocBreaks(was, fresh);
+  return replaceEntriesOps(doc, was, fresh, tocId, old[0]!.index);
 }
 
 /** Update a list of captions: those that are new come in, those that are gone go. */
 export function updateCaptionListCmd(tocId: string): Command {
   return (state) => {
-    const ops = updateListOps(state.doc, tocId);
-    if (ops.length === 0) return null;
-    const first = ops.find((op) => op.type === "insertBlock");
-    return tr(ops, first ? caret(first.block.id, 0) : state.selection, "command");
+    const update = updateListOps(state.doc, tocId);
+    return update && tr(update.ops, caret(update.firstId, 0), "command");
   };
 }
 
@@ -267,17 +263,19 @@ export function updateCaptionListCmd(tocId: string): Command {
 export function updateCaptionListsCmd(): Command {
   return (state) => {
     const ops: Op[] = [];
+    let first: string | undefined;
     let { doc } = state;
     for (const tocId of Object.keys(doc.tocs ?? {})) {
       const more = updateListOps(doc, tocId);
-      ops.push(...more);
-      doc = applyOps(doc, more);
+      if (!more) continue;
+      ops.push(...more.ops);
+      first ??= more.firstId;
+      doc = applyOps(doc, more.ops);
     }
     if (ops.length === 0) return null;
     // The caret stays where it is, unless its paragraph was one of those replaced.
     const at = state.selection?.focus.blockId;
-    const first = ops.find((op) => op.type === "insertBlock");
-    return tr(ops, (at !== undefined && locateParagraph(doc, at)) || !first ? state.selection : caret(first.block.id, 0), "command");
+    return tr(ops, (at !== undefined && locateParagraph(doc, at)) || first === undefined ? state.selection : caret(first, 0), "command");
   };
 }
 

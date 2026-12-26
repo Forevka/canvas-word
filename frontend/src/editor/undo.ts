@@ -23,6 +23,8 @@ export interface UndoEntry {
   selectionAfter: DocSelection | null;
   origin: TransactionOrigin;
   time: number;
+  /** Which citation cited which source once this was undone, to tell those made since. */
+  citing?: string[];
   /** Collaborators' edits made since this entry reached the top of its stack. They
    *  are worked in when the entry is popped, then passed to the one below. */
   foreign?: Op[];

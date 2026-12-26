@@ -178,8 +178,17 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   rejected section break stayed. Now rejecting gives the document as it was. The Review pane calls them "Page layout".
   What can't be suggested, such as the alignment of a paragraph, is still changed right away, and the editor says so.
 - Rejecting several suggestions that delete and divide the same paragraphs puts the text back where it was.
+- **Deleted paragraphs came back in the wrong order** when a suggestion that deletes several was rejected, and so did the PDF, print
+  and Word show them before anybody had decided. This also puts right what is stored already.
+- Accepting or rejecting a suggestion does so for all of its text, also when somebody has divided the paragraph since: the
+  text stayed, and only the mark went.
+- Undo of a change to a source takes back only that, and leaves what somebody else has corrected in it since. Redoing the deletion
+  of a source keeps it if somebody has cited it meanwhile. "№ 5" and "5" are one number when looking for doubles.
 - Ctrl+Enter in a new comment only sends it. It also replaced the commented text with a page break.
 - After accepting or rejecting a suggestion the caret is in the text, also when its paragraph is gone.
+- **Two people who update the contents or a list of figures at the same moment** no longer get every entry twice. An
+  update also leaves the entries alone that are right already, and does nothing if all are. Two people who move the same
+  page at once no longer get it twice either, unless one of them has just changed it.
 - **Typed text could disappear for everybody**, without a word about it. It took two people who joined the same two
   paragraphs, each into the other, before they saw each other's change; what one of them typed next was dropped. Rare on a
   good connection, less so on a slow one. Update the editor and the server together: both work this out.
@@ -199,6 +208,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   and running out of the margin. Text at a right, centre or decimal tab stays within the margins.
 - Paragraphs that are all set to "Keep with next" no longer take a page each: when they are more than a page together, they
   begin on a new page and then follow each other, as in Word.
+- Page numbers are Word's where a section starts at a number of its own: when it begins in the middle of a page, that page counts as
+  its first. When it is to begin on an even page and starts at an odd number, or the other way round, the number goes up by
+  one, and there is no empty page before it.
 - A footnote whose number stands beside a picture is shown.
 - A file that asks for an impossible number of columns, or for impossible margins or page numbers, no longer stops the
   editor or the export.
@@ -301,8 +313,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - A .docx with a table cell that says it covers a billion columns ended the tab or the import worker.
 - A small .docx that unpacks to gigabytes, or holds more than the memory can take, is refused with a message, and with 422
   by a server (413 before). It ended the import. `runImport` takes `limits`, and its error has the code `TOO_LARGE`. A picture
-  of more than 268 million pixels is left out, and can't be inserted. Very many line breaks in a paragraph, or empty sections, no
-  longer stop a file from opening.
+  of more than 268 million pixels is left out, and can't be inserted. A PDF has an empty frame for a PNG whose data unpacks to more
+  than its pixels, or can't be read: with one the export ran out of memory or never ended. Very many line breaks in a paragraph,
+  or empty sections, no longer stop a file from opening.
 
 ## [0.13.0] — 2026-12-25
 
