@@ -279,8 +279,10 @@ export interface LayoutOptions {
 /** Gives a document to lay out for the one that is shown. */
 export type Arrange = (shown: DisplayDocument) => {
   doc: Document;
-  /** Its number in a list doesn't count for those after it. */
-  uncounted: (blockId: string) => boolean;
+  /** Only shown: its number in a list is the one it had, and doesn't count for those after it. */
+  isGone: (blockId: string) => boolean;
+  /** What is new doesn't count for the numbers that there were. */
+  isNew: (blockId: string) => boolean;
   /** Told where everything is, with offsets in the text as shown. */
   place: (tree: LayoutTree) => void;
 };
@@ -475,7 +477,7 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
         const tree = layoutDocument(doc, getLines, (p) => {
           touched?.add(p.id);
           return prepCache.get(p);
-        }, rawBand, getMeasuredTable, getBandLayout, paged, arranged?.uncounted);
+        }, rawBand, getMeasuredTable, getBandLayout, paged, arranged);
         arranged?.place(tree);
         if (touched) {
           for (const id of linesCache.keys()) if (!touched.has(id)) linesCache.delete(id);
@@ -1525,7 +1527,7 @@ function layoutDocument(
     fields: Document["fields"],
   ) => { placed: PlacedBlock[]; height: number } = layoutBand,
   paged?: PagedBands,
-  uncounted?: (blockId: string) => boolean,
+  arranged?: ReturnType<Arrange>,
 ): LayoutTree {
   // Tall bands PUSH the content box (Word): a header taller than its margin
   // moves contentTop down; a tall footer raises contentBottom. Heights are
@@ -1641,12 +1643,10 @@ function layoutDocument(
   // Marker x is resolved at PLACEMENT time (placed.x - hangingPx) — with
   // columns, the numbering pass can't know which column the paragraph lands in.
   const markers = new Map<string, { text: string; style: CharStyle; hangingPx: number }>();
-  // Those that don't count go on from the last one that does.
-  let aside: Map<string, number[]> | null = null;
+  const countersBefore = new Map<string, number[]>();
   const numberParagraph = (p: Paragraph): void => {
-    if (!uncounted?.(p.id)) aside = null;
-    else aside ??= new Map([...counters].map(([id, numbers]) => [id, [...numbers]]));
-    const item = countListItem(aside ?? counters, lists, p.style.list);
+    const before = arranged && !arranged.isNew(p.id) ? countListItem(countersBefore, lists, p.style.list) : undefined;
+    const item = arranged?.isGone(p.id) ? before : countListItem(counters, lists, p.style.list);
     if (!item) return;
     const lvl = item.own;
     const text = markerText(item.def, item.level, item.numbers);
@@ -4435,9 +4435,9 @@ function divideRows(rows: MeasuredRow[], first: number, n: number, room: number 
     const blank = row.min > 0 && own.every((c) => c.tail.items.length === 0);
     if (!blank && !own.some((c) => c.took) && !reached.some((h) => h > 0)) return null;
     height = Math.max(Math.min(left, row.min), ...own.map((c) => row.line + c.head.height), ...reached);
-    // Its least height doesn't go on in the next page either where the margins alone fill one.
-    const enough = row.min <= height || left <= row.line + row.margins;
-    if (enough && own.every((c) => c.tail.items.length === 0) && merged.every((m, k) => m.i + m.cell.rowSpan > n + 1 || reached[k]! + m.above >= m.cell.height)) {
+    // Only its height would go on, and beside the line and the margins there is no room for that.
+    const stuck = blank && height <= row.line + row.margins;
+    if ((row.min <= height || stuck) && own.every((c) => c.tail.items.length === 0) && merged.every((m, k) => m.i + m.cell.rowSpan > n + 1 || reached[k]! + m.above >= m.cell.height)) {
       return divideRows([...head, { ...row, height }, ...rest.slice(1)], first, n + 1, null, o);
     }
   }

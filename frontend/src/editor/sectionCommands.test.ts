@@ -1,7 +1,7 @@
 // Section breaks and columns as the user changes them: what is broken where, what Backspace,
 // Delete and Enter do at a break, undo, and two people at once.
 import { describe, expect, it } from "vitest";
-import { applyOps, completeOp, textOfRuns, transformBoth, type Block, type Document, type Op, type Paragraph, type SectionPatch, type SectionProps, type TableBlock } from "@cw/shared";
+import { applyOp, applyOps, completeOp, textOfRuns, transformBoth, type Block, type Document, type Op, type Paragraph, type SectionPatch, type SectionProps, type TableBlock } from "@cw/shared";
 import { applyEdit } from "@cw/shared";
 import { applyPageSetup, deleteBackward, deleteForward, insertColumnBreak, insertFragment, insertImage, insertPageBreak, insertSectionBreak, insertText, pageSetupAt, setColumnsCmd, splitParagraph } from "./commands";
 import { insertPasted } from "./paste";
@@ -253,6 +253,60 @@ describe("dividing a paragraph that starts a page", () => {
     const { doc } = run(stateOf(first({ pageBreakBefore: true, align: "center", sectionBreak: { type: "nextPage", props: SECTION } }), at("b", 3)), splitParagraph());
     expect(show(doc)).toBe("a one two|nextPage,1| (nextPage,1)");
     expect((doc.blocks[2] as Paragraph).style.align).toBe("center");
+    expect(starts(doc)).toBe("a page:one two");
+  });
+
+  it("keeps the page setup that somebody else gives the section meanwhile", () => {
+    const ends = { pageBreakBefore: true, sectionBreak: { type: "nextPage", props: SECTION } } as const;
+    const landscape: Command = (s) => applyPageSetup({ ...pageSetupAt(s), pageWidthPx: 1056, pageHeightPx: 816 })(s);
+    const ways: [string, Command, Partial<Paragraph["style"]>, number][] = [
+      ["Enter", splitParagraph(), ends, 3], ["Enter after a heading", splitParagraph(), { ...ends, namedStyle: "Heading1" }, 6],
+      ["page break", insertPageBreak(), ends, 3], ["column break", insertColumnBreak(), ends, 3], ["picture", insertImage("data:,", 9, 9), ends, 3],
+    ];
+    for (const [name, cmd, style, offset] of ways) {
+      const doc: Document = { section: SECTION, blocks: first(style) };
+      const send = (c: Command): Op[] => {
+        let d = doc;
+        return c({ doc, selection: at("b", offset) })!.ops.map((raw) => {
+          const op = completeOp(d, raw);
+          d = applyOp(d, op).doc;
+          return op;
+        });
+      };
+      const content = (ops: Op[]): Block[] => applyOps(doc, ops).blocks.map((b) => ({ ...b, revision: 0 }));
+      const [mine, theirs] = [send(cmd), send(landscape)];
+      for (const side of ["left", "right"] as const) {
+        const [mine2, theirs2] = transformBoth(mine, theirs, side);
+        const one = content([...mine, ...theirs2]);
+        expect(content([...theirs, ...mine2]), name).toEqual(one);
+        const last = one.at(-1) as Paragraph;
+        expect([name, last.style.sectionBreak?.props.pageWidthPx, (one[1] as Paragraph).style.sectionBreak]).toEqual([name, 1056, undefined]);
+        expect(last.style.pageBreakBefore, name).toBe(name === "page break" ? true : undefined);
+        if (name === "Enter after a heading") expect(last.style.namedStyle).not.toBe("Heading1");
+      }
+    }
+  });
+
+  it("doesn't touch the break for a new line, and undo puts everything back", () => {
+    const before: Document = { section: SECTION, blocks: first({ pageBreakBefore: true, pageBreakOnly: "line", sectionBreak: { type: "nextPage", props: SECTION } }) };
+    let doc = before;
+    const back: Op[] = [];
+    for (const op of splitParagraph()({ doc, selection: at("b", 3) })!.ops) {
+      const r = applyEdit(doc, op);
+      back.unshift(r.inverse);
+      doc = r.doc;
+    }
+    expect(starts(doc)).toBe("a page:one two");
+    expect(show(applyOps(doc, back))).toBe(show(before));
+    expect((applyOps(doc, back).blocks[1] as Paragraph).style).toEqual((before.blocks[1] as Paragraph).style);
+    expect(after(insertText("\n"))).toBe("a page:one\ntwo");
+  });
+
+  it("does so in a heading too", () => {
+    const heading = { pageBreakBefore: true, namedStyle: "Heading1" };
+    expect(after(splitParagraph(), 0, heading)).toBe("a page: onetwo");
+    expect(after(splitParagraph(), 3, heading)).toBe("a page:one two");
+    expect(after(splitParagraph(), 6, heading)).toBe("a page:onetwo ");
   });
 });
 

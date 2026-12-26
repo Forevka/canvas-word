@@ -116,11 +116,136 @@ function wholeFieldAround(doc: EditorState["doc"], at: DocPosition): { start: nu
   return range ?? null;
 }
 
+/** A place in a list of blocks that isn't the text, a header or a footer itself: those of a
+ *  cell, a text box or a note. */
+interface Inner {
+  blocks: readonly Block[];
+  /** The index in there. */
+  at: number;
+  table?: TableBlock;
+}
+
+function innerOf(doc: EditorState["doc"], blockId: string): Inner | null {
+  const loc = locateParagraph(doc, blockId);
+  if (loc?.kind === "footnote" || loc?.kind === "endnote") return { blocks: (loc.kind === "footnote" ? doc.footnotes : doc.endnotes)![loc.noteId]!, at: loc.pi };
+  if (loc?.kind !== "cell" && loc?.kind !== "shape") return null;
+  const host = containerBlocks(doc, loc.where)[loc.bi]!;
+  if (loc.kind === "shape") return { blocks: (host as ShapeBlock).text!.blocks, at: loc.pi };
+  const table = host as TableBlock;
+  return { blocks: table.rows[loc.ri]!.cells[loc.ci]!.blocks, at: loc.pi, table };
+}
+
+/** Ops that delete from a place in the paragraph at `fi` up to one in that at `ti`, and join
+ *  the two. A picture in between goes to `objects`, for `withoutObjects`. */
+function joinInside(state: EditorState, blocks: readonly Block[], fi: number, start: number, ti: number, end: number, objects: Set<Block>): Op[] {
+  const ops: Op[] = [];
+  let into: string | null = null;
+  for (let i = fi; i <= ti; i++) {
+    const b = blocks[i]!;
+    if (b.kind !== "paragraph") {
+      if (state.review) into = null;
+      objects.add(b);
+      continue;
+    }
+    if (i > fi && i < ti && isHiddenParagraph(b)) {
+      into = null;
+      continue;
+    }
+    const [from, to] = [i === fi ? start : 0, i === ti ? end : textOfRuns(b.runs).length];
+    if (from < to) ops.push({ type: "deleteRange", blockId: b.id, start: from, end: to });
+    if (into === null) into = b.id;
+    else ops.push({ type: "mergeParagraphs", firstBlockId: into });
+  }
+  return ops;
+}
+
+/** Where the first and the last paragraph are. */
+const endsOf = (blocks: readonly Block[]): [number, number] => {
+  const at = blocks.flatMap((b, i) => (b.kind === "paragraph" ? [i] : []));
+  return [at[0] ?? -1, at.at(-1) ?? -1];
+};
+
+/** Ops that empty a cell, but for its first paragraph. */
+function emptyCell(state: EditorState, { blocks }: TableCell, objects: Set<Block>): Op[] {
+  const [first, last] = endsOf(blocks);
+  if (first < 0) return [];
+  for (const b of blocks) if (b.kind !== "paragraph") objects.add(b);
+  return joinInside(state, blocks, first, 0, last, textOfRuns((blocks[last] as Paragraph).runs).length, objects);
+}
+
+/** `ops`, and before them those that take the objects out of the cells of a table. That can't be
+ *  suggested, so while suggesting they stay. */
+function withoutObjects(state: EditorState, table: TableBlock | undefined, objects: ReadonlySet<Block>, ops: Op[]): Op[] {
+  if (!table || state.review || objects.size === 0) return ops;
+  const rows = table.rows.flatMap((row, rowIndex): Op[] => {
+    if (!row.cells.some((c) => c.blocks.some((b) => objects.has(b)))) return [];
+    return [{ type: "setTableRow", tableId: table.id, rowIndex, row: { ...row, cells: row.cells.map((c) => ({ ...c, blocks: c.blocks.filter((b) => !objects.has(b)) })) } }];
+  });
+  return [...rows, ...ops];
+}
+
+/** From one cell to another, or from the text into a table: what is selected goes, and the cells
+ *  stay, so there is nothing to join. */
+function clearAcross(state: EditorState, from: DocPosition, to: DocPosition): Op[] | null {
+  const [a, z] = [locateParagraph(state.doc, from.blockId), locateParagraph(state.doc, to.blockId)];
+  const storyOf = (loc: typeof a): "body" | (typeof BAND_CONTAINERS)[number] | null => (loc?.kind === "top" ? "body" : loc?.kind === "band" ? loc.band : loc?.kind === "cell" ? loc.where : null);
+  const where = storyOf(a);
+  if (!a || !z || where === null || where !== storyOf(z) || !("bi" in a) || !("bi" in z)) return null;
+  const blocks = containerBlocks(state.doc, where);
+  const ops: Op[] = [];
+  for (let bi = a.bi; bi <= z.bi; bi++) {
+    const b = blocks[bi]!;
+    const [first, last] = [bi === a.bi, bi === z.bi];
+    if (b.kind === "paragraph") {
+      const [start, end] = [first ? from.offset : 0, last ? to.offset : textOfRuns(b.runs).length];
+      if (!first && !last && !isHiddenParagraph(b) && !b.style.sectionBreak) ops.push({ type: "removeBlock", blockId: b.id });
+      else if (start < end && !(isHiddenParagraph(b) && !first && !last)) ops.push({ type: "deleteRange", blockId: b.id, start, end });
+      continue;
+    }
+    if (b.kind !== "table" || (!first && !last)) {
+      ops.push({ type: "removeBlock", blockId: b.id });
+      continue;
+    }
+    const inside: Op[] = [];
+    const objects = new Set<Block>();
+    b.rows.forEach((row, ri) => row.cells.forEach((cell, ci) => {
+      const past = (loc: typeof a): number => (loc.kind === "cell" ? ri - loc.ri || ci - loc.ci : 0);
+      if ((first && past(a) < 0) || (last && past(z) > 0)) return;
+      const [head, tail] = endsOf(cell.blocks);
+      if (first && a.kind === "cell" && past(a) === 0) inside.push(...joinInside(state, cell.blocks, a.pi, from.offset, tail, textOfRuns((cell.blocks[tail] as Paragraph).runs).length, objects));
+      else if (last && z.kind === "cell" && past(z) === 0) inside.push(...joinInside(state, cell.blocks, head, 0, z.pi, to.offset, objects));
+      else inside.push(...emptyCell(state, cell, objects));
+    }));
+    ops.push(...withoutObjects(state, b, objects, inside));
+  }
+  return ops;
+}
+
+/** Ops that empty the selected cells, or as typing does, only the first of them, and where the
+ *  caret is then. */
+function cellsEmptied(state: EditorState, onlyFirst: boolean): { ops: Op[]; at: DocPosition } | null {
+  const range = cellRangeFromState(state);
+  if (!range) return null;
+  const grid = buildTableGrid(range.table);
+  const cells = cellsInRect(grid, normalizeRect(grid, range.rect));
+  const first = cells[0]?.cell.blocks.find((b) => b.kind === "paragraph");
+  if (!first) return null;
+  const own = new Set((onlyFirst ? cells.slice(0, 1) : cells).map((s) => s.cell));
+  const objects = new Set<Block>();
+  const ops = [...own].flatMap((c) => emptyCell(state, c, objects));
+  return { ops: withoutObjects(state, range.table, objects, ops), at: { blockId: first.id, offset: 0 } };
+}
+
+/** What Backspace, Delete and cutting do with a selection. */
+function deleteSelected(state: EditorState): Transaction | null {
+  const base = state.cellSelection ? cellsEmptied(state, false) : withSelectionDeleted(state);
+  return base && tr(base.ops, caret(base.at.blockId, base.at.offset), "typing");
+}
+
 /** Ops that remove the selected range. Cross-block: trim first tail, trim last
  *  head, drop middles (ANY top-level block kind, images and tables included),
  *  merge first+last. Caret lands at the range start.
- *  Returns null for unsupported shapes: ranges that cross a table-cell
- *  boundary cannot be structurally merged. */
+ *  Returns null for a range that isn't in one story. */
 function deleteRangeOps(state: EditorState, from: DocPosition, to: DocPosition): Op[] | null {
   // Part of such a field can't go: the whole field does.
   if (from.blockId !== to.blockId || from.offset !== to.offset) {
@@ -131,8 +256,14 @@ function deleteRangeOps(state: EditorState, from: DocPosition, to: DocPosition):
     if (from.offset === to.offset) return [];
     return [{ type: "deleteRange", blockId: from.blockId, start: from.offset, end: to.offset }];
   }
-  // Cross-paragraph: both ends must be top-level blocks of the SAME container
-  // (body, or one band story) — no merging across cell/story boundaries.
+  // Cross-paragraph: only what is in the same list of blocks is joined, not across cells.
+  const [a, z] = [innerOf(state.doc, from.blockId), innerOf(state.doc, to.blockId)];
+  if (a && z && a.blocks === z.blocks) {
+    const objects = new Set<Block>();
+    const ops = joinInside(state, a.blocks, a.at, from.offset, z.at, to.offset, objects);
+    return withoutObjects(state, a.table, objects, ops);
+  }
+  if (a || z) return clearAcross(state, from, to);
   const fromC = containerOf(state.doc, from.blockId);
   const toC = containerOf(state.doc, to.blockId);
   if (!fromC || !toC || fromC.where !== toC.where) return null;
@@ -167,9 +298,16 @@ function deleteRangeOps(state: EditorState, from: DocPosition, to: DocPosition):
   return ops;
 }
 
+/** The selection before something is written with an input method, which is as typing over it. */
+export const deleteToType = (): Command => (state) => {
+  const base = withSelectionDeleted(state);
+  return base && tr(base.ops, caret(base.at.blockId, base.at.offset), "typing");
+};
+
 export function withSelectionDeleted(
   state: EditorState,
 ): { ops: Op[]; at: DocPosition } | null {
+  if (state.cellSelection) return cellsEmptied(state, true);
   const sel = state.selection;
   if (!sel) return null;
   if (isCollapsed(sel)) {
@@ -232,7 +370,7 @@ export function insertFragment(fragment: DocFragment): Command {
     let tailPtr = freshBlockId();
     const host = blockById(state.doc, at.blockId);
     const hostBreak = host?.style.sectionBreak ? { sectionBreak: undefined } : {}; // ends up on the last piece
-    ops.push({ type: "splitParagraph", at, newBlockId: tailPtr, ...secondHalf(host ?? undefined) }, ...splitBreakOps(host ?? undefined));
+    ops.push({ type: "splitParagraph", at, newBlockId: tailPtr, ...secondHalf(host ?? undefined) }, ...splitBreakOps(host ?? undefined, tailPtr));
     if (textOfRuns(first.runs).length > 0) {
       ops.push({ type: "insertRuns", at, runs: first.runs });
     }
@@ -297,11 +435,8 @@ function wordBeside(text: string, offset: number, forward: boolean): number {
 export function deleteBackward(by: "letter" | "word" = "letter"): Command {
   return (state) => {
     const sel = state.selection;
+    if (state.cellSelection || (sel && !isCollapsed(sel))) return deleteSelected(state);
     if (!sel) return null;
-    if (!isCollapsed(sel)) {
-      const base = withSelectionDeleted(state)!;
-      return tr(base.ops, caret(base.at.blockId, base.at.offset), "typing");
-    }
     const { blockId } = sel.focus;
     const { offset, limit } = besideStruck(state, sel.focus, false);
     if (offset > 0 && by === "word") {
@@ -404,11 +539,8 @@ export function deleteBackward(by: "letter" | "word" = "letter"): Command {
 export function deleteForward(by: "letter" | "word" = "letter"): Command {
   return (state) => {
     const sel = state.selection;
+    if (state.cellSelection || (sel && !isCollapsed(sel))) return deleteSelected(state);
     if (!sel) return null;
-    if (!isCollapsed(sel)) {
-      const base = withSelectionDeleted(state)!;
-      return tr(base.ops, caret(base.at.blockId, base.at.offset), "typing");
-    }
     const { blockId } = sel.focus;
     const { offset, limit } = besideStruck(state, sel.focus, true);
     const text = textOfBlock(state.doc, blockId);
@@ -514,9 +646,13 @@ export function splitParagraph(): Command {
       at: base.at,
       newBlockId,
       ...secondHalf(splitBlock ?? undefined),
-      ...(text ? { newStyle: { ...text.para, ...(splitBlock!.style.sectionBreak ? { sectionBreak: splitBlock!.style.sectionBreak } : {}) } } : {}),
+      ...(text && !splitBlock!.style.sectionBreak ? { newStyle: text.para } : {}),
       ...(splitBlock?.sdtPath?.length ? { newSdtPath: splitBlock.sdtPath } : {}),
-    }, ...splitBreakOps(splitBlock ?? undefined));
+    }, ...splitBreakOps(splitBlock ?? undefined, newBlockId));
+    if (text && splitBlock!.style.sectionBreak) {
+      const { sectionBreak: _, ...heading } = splitBlock!.style;
+      base.ops.push({ type: "setParaStyle", blockId: newBlockId, patch: { ...Object.fromEntries(Object.keys(heading).map((k) => [k, undefined])), ...text.para } });
+    }
     if (text) base.ops.push({ type: "setRuns", blockId: newBlockId, runs: [{ text: "", style: text.char }] });
     return tr(base.ops, caret(newBlockId, 0), "command");
   };
@@ -678,7 +814,7 @@ export function insertSectionBreak(type: SectionBreakType = "nextPage"): Command
     const newBlockId = freshBlockId();
     base.ops.push({ type: "splitParagraph", at: base.at, newBlockId, ...secondHalf(block) });
     let doc = base.ops.reduce((d, op) => applyOp(d, op).doc, state.doc);
-    const head = splitBreakOps(doc.blocks[c.index]);
+    const head = splitBreakOps(doc.blocks[c.index], newBlockId);
     for (const op of head) doc = applyOp(doc, op).doc;
     base.ops.push(...head, ...insertBreakOps(doc, block.id, c.index + 1, type));
     return tr(base.ops, caret(newBlockId, 0), "command");
@@ -1012,7 +1148,8 @@ export function replaceFieldResultCmd(fieldId: string, blocks: Block[]): Command
     const to = ranges.filter((r) => r.blockId === last.id).at(-1)?.end;
     const ops: Op[] = [];
     if (last.kind === "paragraph" && to !== undefined && to < runsTextLen(last.runs)) {
-      ops.push({ type: "splitParagraph", at: { blockId: last.id, offset: to }, newBlockId: freshBlockId(), ...secondHalf(last) }, ...splitBreakOps(last));
+      const newBlockId = freshBlockId();
+      ops.push({ type: "splitParagraph", at: { blockId: last.id, offset: to }, newBlockId, ...secondHalf(last) }, ...splitBreakOps(last, newBlockId));
     }
     if (from > 0) ops.push({ type: "deleteRange", blockId: first.id, start: from, end: lo === hi ? to! : runsTextLen((first as Paragraph).runs) });
     const index = from > 0 ? lo + 1 : lo;
@@ -1875,7 +2012,7 @@ export function insertPageBreak(): Command {
     if (isInCell(state.doc, base.at.blockId)) return null; // no page breaks inside cells
     const newBlockId = freshBlockId();
     const block = blockById(state.doc, base.at.blockId) ?? undefined;
-    base.ops.push({ type: "splitParagraph", at: base.at, newBlockId, ...secondHalf(block) }, ...splitBreakOps(block));
+    base.ops.push({ type: "splitParagraph", at: base.at, newBlockId, ...secondHalf(block) }, ...splitBreakOps(block, newBlockId));
     base.ops.push({ type: "setParaStyle", blockId: newBlockId, patch: { pageBreakBefore: true } });
     return tr(base.ops, caret(newBlockId, 0), "command");
   };
@@ -1890,7 +2027,7 @@ export function insertColumnBreak(): Command {
     if (isInCell(state.doc, base.at.blockId)) return null;
     const newBlockId = freshBlockId();
     const block = blockById(state.doc, base.at.blockId) ?? undefined;
-    base.ops.push({ type: "splitParagraph", at: base.at, newBlockId, ...secondHalf(block) }, ...splitBreakOps(block));
+    base.ops.push({ type: "splitParagraph", at: base.at, newBlockId, ...secondHalf(block) }, ...splitBreakOps(block, newBlockId));
     base.ops.push({ type: "setParaStyle", blockId: newBlockId, patch: { columnBreakBefore: true } });
     return tr(base.ops, caret(newBlockId, 0), "command");
   };
@@ -2010,7 +2147,7 @@ function insertBlockAtCaret(state: EditorState, makeBlock: () => Block): Transac
   const tailId = freshBlockId();
   const ops: Op[] = [
     { type: "splitParagraph", at, newBlockId: tailId, ...secondHalf(blocks[bi]) },
-    ...splitBreakOps(blocks[bi]),
+    ...splitBreakOps(blocks[bi], tailId),
     { type: "insertBlock", index: bi + 1, block },
   ];
   return tr(ops, caret(tailId, 0), "command");

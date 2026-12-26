@@ -341,7 +341,7 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
     const single = lastIndex === 0 && blocks[0]!.kind === "text";
     const tail = blocks.length === 0 || (single && (!emptyHead || emptyTail)) ? null : freshId();
     if (tail) add({ type: "splitParagraph", at, newBlockId: tail, ...secondHalf(here), ...(here.sdtPath?.length ? { newSdtPath: here.sdtPath } : {}) });
-    if (tail) splitBreakOps(here).forEach(add);
+    if (tail) splitBreakOps(here, tail).forEach(add);
     let end = at;
     blocks.forEach((b, i) => {
       const block = made[i];
@@ -392,6 +392,9 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
 /** Cells of a spreadsheet pasted into a table go into its cells, from the caret on, with
  *  rows added at the end as needed. Null if they don't fit. */
 function fillCells(state: EditorState, from: PastedTable, fieldOps: Op[]): ReturnType<Command> {
+  // Over selected cells, from the first of them on.
+  const first = state.cellSelection && withSelectionDeleted(state)?.at;
+  if (first) state = { ...state, cellSelection: null, selection: { anchor: first, focus: first } };
   const sel = state.selection;
   const loc = sel ? locateParagraph(state.doc, sel.focus.blockId) : null;
   if (!sel || loc?.kind !== "cell" || (!isCollapsed(sel) && sel.anchor.blockId !== sel.focus.blockId)) return null;
@@ -469,7 +472,7 @@ function suggestCells(state: EditorState, table: TableBlock, at: { ri: number; c
       last = { blockId: old[0]!.id, offset: 0 };
       paragraphs.forEach(({ from: b, p }, k) => {
         if (k > 0) {
-          ops.push({ type: "splitParagraph", at: last, newBlockId: p.id });
+          ops.push({ type: "splitParagraph", at: last, newBlockId: p.id, ...secondHalf(old[0]) });
           last = { blockId: p.id, offset: 0 };
         }
         placed.push({ from: b, at: last });
