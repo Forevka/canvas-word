@@ -157,7 +157,7 @@ import {
   pageSetupAt,
 } from "./editor/commands";
 import { setHeadingNumberingCmd, updateCaptionListCmd, updateCaptionListsCmd } from "./editor/referenceCommands";
-import { headingNumberingOf, isHiddenBookmark, listMarkers } from "@cw/shared";
+import { headingNumberingOf, isHiddenBookmark, isPageLayout, listMarkers, settledWith, shownSuggestions } from "@cw/shared";
 import { defaultStylesheet, styleById, styleType } from "@cw/shared";
 import { bulletListDefinition, defaultListDefinition, numberListDefinition, paragraphsOf, textOfRuns } from "@cw/shared";
 import { blockById, containerListOf, locateParagraph } from "@cw/shared";
@@ -4567,7 +4567,8 @@ if (toolbar) {
     };
 
     const renderSuggestions = (review: ReturnType<typeof editor.getReview>): void => {
-      if (review.suggestions.length === 0) {
+      const shown = shownSuggestions(editor.getDocument(), review);
+      if (shown.length === 0) {
         body.append(emptyState("✦", (accessOpts().allowedModes ?? runtime.allowedModes)?.includes("suggest") ?? true
           ? "No suggestions yet. Switch the mode to Suggesting and edit — your changes become tracked proposals here."
           : "No suggestions yet. When somebody suggests a change to the text, you see it here."));
@@ -4581,13 +4582,13 @@ if (toolbar) {
         mkBtn("cw-btn cw-btn-reject cw-btn-sm", "✗ Reject all", () => { editor.rejectAllSuggestions(); editor.focus(); }),
       );
       if (maySettle) body.append(bar);
-      for (const s of review.suggestions) {
+      for (const s of shown) {
         const card = el("div", "cw-sug");
         card.style.setProperty("--cw-author", colorForId(s.author.id));
         const top = el("div", "cw-sug-top");
         const kind = el("div", "cw-sug-kind");
         const dot = el("span", "cw-dot");
-        const verb = s.kind === "insert" ? "Insertion" : s.kind === "delete" ? "Deletion" : "Formatting";
+        const verb = s.kind === "insert" ? "Insertion" : s.kind === "delete" ? "Deletion" : settledWith(review, s).some(isPageLayout) ? "Page layout" : "Formatting";
         kind.append(dot, document.createTextNode(verb));
         const meta = el("div", "cw-sug-meta");
         meta.textContent = `${authorName(s.author)} · ${timeAgo(s.createdAt)}`;
@@ -4708,7 +4709,7 @@ if (toolbar) {
     const build = (): void => {
       const review = editor.getReview();
       if (!rights.comments) activeTab = "suggestions";
-      sugPill.textContent = String(review.suggestions.length);
+      sugPill.textContent = String(shownSuggestions(editor.getDocument(), review).length);
       comPill.textContent = String(review.threads.filter((t) => t.status === "open").length);
       tabSug.classList.toggle("active", activeTab === "suggestions");
       tabCom.classList.toggle("active", activeTab === "comments");
