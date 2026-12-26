@@ -2,7 +2,7 @@
 // One hidden canvas, results cached per font string.
 
 import type { CharStyle } from "@cw/shared";
-import { cloneFamilyFor, faceFamily, firstFamilyToken, metricsFor } from "../fonts/clones";
+import { cloneFamilyFor, faceFamily, firstFamilyToken, metricsFor, standInsFor } from "../fonts/clones";
 import { activeFontRegistry } from "../fonts/customRegistry";
 import { SUB_SUPER_SCALE } from "../paint/paintStyle";
 
@@ -60,7 +60,8 @@ export function charStyleToFont(s: CharStyle): string {
   // Render & measure with the bundled metric clone (e.g. Calibri -> Carlito), so
   // the editor, the browser export, and the Node backend all lay out identically
   // — no dependency on system fonts. The model keeps the original family.
-  const font = `${italic}${weight} ${size}px ${faceFamily(s)}`;
+  const face = faceFamily(s);
+  const font = `${italic}${weight} ${size}px ${[face, ...standInsFor(face)].join(", ")}`;
   activeFontRegistry().used.add(cloneFamilyFor(firstFamilyToken(s.fontFamily)).clone); // not the name of its faces: a font arrives with all of them
   cache.set(s, font);
   return font;
@@ -77,7 +78,7 @@ export function measureTextWidth(text: string, font: string): number {
 // Vertical metrics come from baked per-clone ratios (NOT the canvas/fontkit
 // context), so the editor and the exporters compute identical line heights and
 // therefore identical pagination on every platform. charStyleToFont already
-// emits the clone family, so the last token of the font string is it.
+// emits the clone family, first of all; those after it only stand in for it.
 export function fontMetrics(font: string): FontMetrics {
   // Per-registry cache: a custom family's sizing is instance-scoped, so keying on
   // the active registry's cache keeps two editors with the same family name but
@@ -87,7 +88,7 @@ export function fontMetrics(font: string): FontMetrics {
   if (!m) {
     const sizeMatch = /(\d+(?:\.\d+)?)px/.exec(font);
     const size = sizeMatch ? parseFloat(sizeMatch[1]!) : 16;
-    const family = font.slice(font.indexOf("px ") + 3).trim();
+    const family = firstFamilyToken(font.slice(font.indexOf("px ") + 3));
     const r = metricsFor(cloneFamilyFor(family).clone);
     m = { ascent: Math.round(r.ascent * size), descent: Math.round(r.descent * size) };
     metricsCache.set(font, m);

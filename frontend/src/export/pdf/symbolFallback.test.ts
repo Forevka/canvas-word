@@ -106,12 +106,12 @@ describe("segmentByFace — per-glyph fallback segmentation", () => {
     expect(segs[0]!.face.font.hasGlyphForCodePoint(0x2713)).toBe(true);
   });
 
-  it("keeps a trailing variation selector glued to its base symbol (☑️ → one run)", () => {
+  it("leaves out a trailing variation selector (☑️ → one run)", () => {
     const primary = resolveFont("Calibri", false, false);
-    // ☑ U+2611 + VS16 U+FE0F — the selector must not split onto the primary face.
+    // ☑ U+2611 + VS16 U+FE0F — the selector is never drawn, so it needs no face.
     const segs = segmentByFace("☑️", primary);
     expect(segs.length).toBe(1);
-    expect(segs[0]!.text).toBe("☑️");
+    expect(segs[0]!.text).toBe("☑");
     expect(segs[0]!.face.font.hasGlyphForCodePoint(0x2611)).toBe(true);
   });
 });

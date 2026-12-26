@@ -17,7 +17,7 @@ import { WarningSink } from "../warnings";
 import { installMeasureHost } from "../shared/measureHost";
 import { languageOf } from "../shared/language";
 import { headlineOf, propertiesOf, type DocumentProperties } from "../shared/properties";
-import { resolveFont, registerCustomFontBytes, clearCustomFontBytes } from "../shared/fontRegistry";
+import { resolveFont, registerCustomFontBytes, clearCustomFontBytes, type ResolvedFont } from "../shared/fontRegistry";
 import {
   createFontRegistry,
   defaultFontRegistry,
@@ -26,7 +26,7 @@ import {
   type CustomFontRegistry,
 } from "../../fonts/customRegistry";
 import { paintBlock, paintLineNumbers, paintWatermark, type PaintCtx } from "./paintBlock";
-import { segmentByFace } from "../shared/glyphFallback";
+import { segmentByFace, segmentWidth } from "../shared/glyphFallback";
 import {
   COLUMN_SEPARATOR_COLOR,
   FOOTNOTE_RULE_COLOR,
@@ -114,8 +114,7 @@ async function renderPdfInner(docs: Iterable<Document>, opts: RenderPdfOptions, 
   const bytesPromise = collect(pdf);
 
   const registered = new Set<string>();
-  const fontName = (family: string, bold: boolean, italic: boolean): string => {
-    const r = resolveFont(family, bold, italic);
+  const register = (r: ResolvedFont, family: string): string => {
     if (!registered.has(r.file)) {
       pdf.registerFont(r.file, toBuffer(r.bytes));
       registered.add(r.file);
@@ -123,15 +122,26 @@ async function renderPdfInner(docs: Iterable<Document>, opts: RenderPdfOptions, 
     }
     return r.file;
   };
+  const fontName: PaintCtx["font"] = (family, bold, italic) => register(resolveFont(family, bold, italic), family);
+  const missing = new Set<string>();
+  const textSegments: DrawTo["textSegments"] = (text, family, bold, italic) => {
+    const primary = resolveFont(family, bold, italic);
+    register(primary, family);
+    return segmentByFace(text, primary).map((seg) => {
+      if (seg.missing) missing.add(seg.missing);
+      return { text: seg.text, pdfkitName: register(seg.face, family), widthAt: (sizePx) => segmentWidth(seg, sizePx) };
+    });
+  };
 
   let pages = 0;
   let done = 0;
   for (; !next.done; next = rest.next()) {
     const doc = next.value;
-    pages += drawDocument(pdf, doc, engine.layout(doc), { pages, letter: done, images, warnings, registered, fontName });
+    pages += drawDocument(pdf, doc, engine.layout(doc), { pages, letter: done, images, warnings, fontName, textSegments });
     await opts.onDocument?.(++done);
   }
 
+  for (let i = 0; i < missing.size; i++) warnings.warn("character-missing", [...missing].join(" "));
   pdf.end();
   const bytes = await bytesPromise;
   return { bytes, warnings: warnings.list() };
@@ -143,12 +153,12 @@ interface DrawTo {
   letter: number;
   images: ImageBytes;
   warnings: WarningSink;
-  registered: Set<string>;
   fontName: PaintCtx["font"];
+  textSegments: NonNullable<PaintCtx["textSegments"]>;
 }
 
 /** Adds the pages of one document, and says how many. */
-function drawDocument(pdf: PDFKit.PDFDocument, doc: Document, tree: LayoutTree, { pages: before, letter, images, warnings, registered, fontName }: DrawTo): number {
+function drawDocument(pdf: PDFKit.PDFDocument, doc: Document, tree: LayoutTree, { pages: before, letter, images, warnings, fontName, textSegments }: DrawTo): number {
   // --- internal navigation -------------------------------------------------
   // Targets = every bookmark-start block ∪ every TOC entry's heading. Each gets
   // a named destination at its top (keyed by blockId); TOC targets and "#anchor"
@@ -187,24 +197,7 @@ function drawDocument(pdf: PDFKit.PDFDocument, doc: Document, tree: LayoutTree, 
   const ctx: PaintCtx = {
     doc: pdf,
     font: fontName,
-    textSegments: (text, family, bold, italic) => {
-      // Resolve + register the primary face (same logic as fontName).
-      const primary = resolveFont(family, bold, italic);
-      if (!registered.has(primary.file)) {
-        pdf.registerFont(primary.file, toBuffer(primary.bytes));
-        registered.add(primary.file);
-        if (primary.substituted) warnings.warn("font-substituted", family);
-      }
-      // Split by face and register any fallback faces used so they are
-      // subset-embedded in the PDF alongside the primary face.
-      return segmentByFace(text, primary).map((seg) => {
-        if (!registered.has(seg.face.file)) {
-          pdf.registerFont(seg.face.file, toBuffer(seg.face.bytes));
-          registered.add(seg.face.file);
-        }
-        return { text: seg.text, pdfkitName: seg.face.file, font: seg.face.font };
-      });
-    },
+    textSegments,
     image: (src) => images[src],
     warn: (code, detail) => warnings.warn(code, detail),
     destName: (ref) => {
