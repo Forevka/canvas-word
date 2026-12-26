@@ -418,6 +418,7 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Copied text has suggestions as made.** A price that somebody suggested to change from 1500 to 1800 was copied as "15001800".
 - **Copied text is in Word what it is here.** Selecting all of a document with a footnote lost every heading, list and table; now footnotes and endnotes come along, and Word takes them for notes. Numbered headings stay headings with their numbers, a list goes on with the right one, "1.1" and "a)" stay as they are, and a list that begins at a deeper level has no empty items above. A table of contents has its page numbers. Headings and lists in table cells are kept, and so are tables that a selection begins or ends in. Hidden text isn't copied. As plain text, lists have their numbers, too.
 - **Copied tables keep their looks in Word**: lines, shading, column widths, row heights, cell margins, and where the table and its text stand.
+- A paragraph style such as "Table heading" made headings of level 1, in the outline, for screen readers, and in what is saved as a web page or Markdown. Only one that is called just "Heading" does now.
 - Copying more than a paragraph lost tables, pictures, lists and headings. Dropping a file on the page made the browser leave it.
 - The list buttons turn off a list with a numbering or bullet of its own, instead of giving it the default one.
 - Enter in the link dialog replaced the selected text with a new paragraph instead of making the link. A bare domain gets
