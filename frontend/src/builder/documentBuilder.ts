@@ -9,7 +9,7 @@
 // function again with fresh data).
 
 import type { BandContainer, Block, CitationStyleId, Document, HeadingNumbering, LineNumbering, ListLevel, ListNumberFormat, NamedStyle, SectionBreakType, SectionPatch, SectionProps, Source, Stylesheet, TableStyle, TocOptions, TocSwitches } from "@cw/shared";
-import { buildCaptionList, buildTocInstruction, bulletListDefinition, citedTags, cleanSource, defaultStylesheet, deriveCitations, generateTocIntoDoc, HEADING_LIST_ID, makeTag, multilevelListDefinition, newBibliography, numberListDefinition, paragraphsOf, parseSources, plainText, sequenceName, styleById, withNumberedHeadings } from "@cw/shared";
+import { buildCaptionList, buildTocInstruction, bulletListDefinition, citedTags, cleanSource, defaultStylesheet, deriveCitations, generateTocIntoDoc, HEADING_LIST_ID, makeTag, multilevelListDefinition, newBibliography, numberListDefinition, paragraphsOf, parseSources, plainText, sequenceName, sourcesOf, styleById, withNumberedHeadings } from "@cw/shared";
 import { BuilderContext, type BuilderWarning } from "./blockFactory";
 import { StoryBuilder } from "./storyBuilder";
 import type { TableStylePreset } from "./tableStyles";
@@ -290,7 +290,7 @@ export class DocumentBuilder extends StoryBuilder {
    *  CSL-JSON, as reference managers export it. A source without a tag gets one ("Smith2020"). */
   sources(sources: Source | readonly Source[] | string): this {
     const all = (this.ctx.doc.sources ??= {});
-    const used = { has: (tag: string): boolean => tag in all };
+    const used = { has: (tag: string): boolean => Object.prototype.hasOwnProperty.call(all, tag) };
     for (const s of typeof sources === "string" ? parseSources(sources) : Array.isArray(sources) ? (sources as readonly Source[]) : [sources as Source]) {
       const source = cleanSource(s);
       if (!source) this.ctx.warn("source-empty", ".sources() — a source without a title, an author or an address was left out.");
@@ -403,7 +403,7 @@ export class DocumentBuilder extends StoryBuilder {
       }
     }
     for (const tag of citedTags(doc)) {
-      if (!doc.sources?.[tag]) this.ctx.warn(`source-missing:${tag}`, `.citation("${tag}") — there is no source with this tag.`);
+      if (!sourcesOf(doc).has(tag)) this.ctx.warn(`source-missing:${tag}`, `.citation("${tag}") — there is no source with this tag.`);
     }
     // Resolve a requested TOC against the FINAL set of headings (splices entries
     // at the anchor + replaces it). Runs on the clone, so the live doc keeps the

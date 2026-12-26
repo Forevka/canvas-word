@@ -106,3 +106,27 @@ describe("the list of sources on the page", () => {
     expect(caretRect(tree, { blockId: "end", offset: 3 })).not.toBeNull();
   });
 });
+
+describe("what isn't a source, a citation or a style", () => {
+  it("is laid out all the same", async () => {
+    const { createLayoutEngine } = await load();
+    for (const bad of [null, 7, "text", [], [null], {}, { a: 1 }]) {
+      for (const more of [{ sources: bad }, { sources: { Smith: bad } }, { sources: { Smith: { type: bad, title: bad, author: [bad], year: bad } } }, { citationSettings: bad }, { citationSettings: { style: bad } }, { citationSettings: { style: "constructor" } }]) {
+        const doc = { ...make([para("p", run("Before "), cite("f1"), run(" after")), list()], [field("f1", { tag: "Smith" })], ["Smith"]), ...more } as Document;
+        expect(text(placed(createLayoutEngine().layout(doc), "p")[0]!)).toMatch(/^Before[[(].*[\])]after$/);
+      }
+      const doc = make([para("p", cite("f1")), { ...list(), data: bad } as Block], [{ ...field("f1"), spec: { type: "CITATION", items: bad } as unknown as FieldDef["spec"] & object }], ["Smith"]);
+      expect(text(placed(createLayoutEngine().layout(doc), "p")[0]!)).toBe("[?]");
+    }
+  });
+
+  it("takes no longer for list after list of many sources", async () => {
+    const { createLayoutEngine } = await load();
+    const tags = Array.from({ length: 1000 }, (_, i) => `Tag${i}`);
+    const doc = make([...tags.map((t, i) => para(`p${i}`, cite(`f${i}`))), ...tags.map((t) => list(`b${t}`))], tags.map((t, i) => field(`f${i}`, { tag: t })), tags);
+    const from = performance.now();
+    const tree = createLayoutEngine().layout(doc);
+    expect(performance.now() - from).toBeLessThan(20_000);
+    expect(tree.pages.length).toBeLessThan(2000);
+  }, 60_000);
+});

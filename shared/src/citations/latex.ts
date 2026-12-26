@@ -1,5 +1,7 @@
 // LaTeX in BibTeX files: accents and symbols to plain letters, and back.
 
+import { own } from "./clean";
+
 const COMBINING: Record<string, string> = {
   "`": "\u0300", "'": "\u0301", "^": "\u0302", "~": "\u0303", "=": "\u0304", u: "\u0306", ".": "\u0307", '"': "\u0308", r: "\u030A", H: "\u030B", v: "\u030C", d: "\u0323", c: "\u0327", k: "\u0328", b: "\u0331",
 };
@@ -19,7 +21,7 @@ export function decodeLatex(text: string): string {
     // \c{c}, \v s
     .replace(/\\([uvHcdbkr])(?:\s*\{\s*(\\[ij]|\p{L})\s*\}|\s+(\\[ij](?![a-zA-Z])|\p{L}))/gu, (_, m: string, a?: string, b?: string) => accent(m, a ?? b!))
     .replace(/\\(?:emph|textit|textbf|textsc|textrm|texttt|text|mathrm|mbox|url|enquote)\s*(?=\{)/g, "")
-    .replace(/\\([a-zA-Z]+)(?:\{\}|\s+|(?![a-zA-Z]))/g, (all, name: string) => SYMBOLS[name] ?? (/^(it|em|bf|sc|rm|tt)$/.test(name) ? "" : all))
+    .replace(/\\([a-zA-Z]+)(?:\{\}|\s+|(?![a-zA-Z]))/g, (all, name: string) => own(SYMBOLS, name) ?? (/^(it|em|bf|sc|rm|tt)$/.test(name) ? "" : all))
     .replace(/\\([&%$#_{}])/g, (_, c: string) => (c === "{" ? "\uE000" : c === "}" ? "\uE001" : c))
     .replace(/---/g, "—")
     .replace(/--/g, "–")

@@ -98,7 +98,7 @@ a client that sends none is taken to speak version 1.
 
 | Version | New in it |
 | --- | --- |
-| 2 | The operation `setWordGoal`. |
+| 2 | The operations `setWordGoal`, `setSource` and `setCitationSettings`. |
 
 - **Servers support older clients.** People keep a tab open for days, and embedders update
   the editor when it suits them. A server refuses a client only below its

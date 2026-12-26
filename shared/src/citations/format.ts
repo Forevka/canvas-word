@@ -1,10 +1,11 @@
 // Citations in the text, and the list of sources with its order, numbers and year letters.
 // Pure: the same sources, cited in the same order, always read the same.
 
+import { clip, knownStyle, own, tidySources, type SourceMap } from "./clean";
 import { ENTRY } from "./entries";
 import { creators, familyFirstInFull, initials, isOrganisation, isPart, list, surname } from "./names";
 import { isEmpty, italic, joined, plain, rich, shortRange, shortTitle, titleCase, withPageLabel } from "./text";
-import { DEFAULT_CITATION_STYLE, type BibliographyEntry, type CitationItem, type CitationStyleId, type RichText, type Source } from "./types";
+import type { BibliographyEntry, CitationItem, CitationStyleId, RichText, Source } from "./types";
 
 export type Sources = Readonly<Record<string, Source>>;
 
@@ -52,7 +53,7 @@ const NUMBERED: Record<"ieee" | "vancouver" | "dstu", { open: string; close: str
   dstu: { open: "[", close: "]", sep: "; ", each: false, label: (n) => `${n}.` },
 };
 
-const isNumbered = (style: CitationStyleId): style is keyof typeof NUMBERED => style in NUMBERED;
+const isNumbered = (style: CitationStyleId): style is keyof typeof NUMBERED => own(NUMBERED, style) !== undefined;
 
 /** Words come before what follows them, whatever the alphabet; the same for everybody, so not
  *  by the language of the browser. */
@@ -61,12 +62,22 @@ const compare = (a: string, b: string): number => collator.compare(a, b) || (a <
 
 const sortTitle = (s: Source): string => (s.title ?? "").replace(/^(?:an?|the)\s+/i, "");
 
+const underNames = new WeakMap<Source, string[]>();
+/** More names than this aren't compared. */
+const MAX_COMPARED = 100;
+function listedUnder(s: Source): string[] {
+  let names = underNames.get(s);
+  if (!names) {
+    names = creators(s).names.slice(0, MAX_COMPARED).map(familyFirstInFull);
+    if (names.length === 0) names.push(sortTitle(s));
+    underNames.set(s, names);
+  }
+  return names;
+}
+
 /** By author, then year, then title. */
 function compareSources(a: Source, b: Source): number {
-  const as = creators(a).names.map(familyFirstInFull);
-  const bs = creators(b).names.map(familyFirstInFull);
-  if (as.length === 0) as.push(sortTitle(a));
-  if (bs.length === 0) bs.push(sortTitle(b));
+  const [as, bs] = [listedUnder(a), listedUnder(b)];
   for (let i = 0; i < Math.min(as.length, bs.length); i++) {
     const c = compare(as[i]!, bs[i]!);
     if (c) return c;
@@ -87,19 +98,29 @@ const withSuffix = (core: RichText, suffix: string | undefined): RichText => {
 };
 const withPrefix = (core: RichText, prefix: string | undefined): RichText => (prefix?.trim() ? rich(prefix.trim(), " ", core) : core);
 
-export function createCitationFormatter(sources: Sources, options: FormatOptions = {}): CitationFormatter {
-  const style = options.style ?? DEFAULT_CITATION_STYLE;
-  const cited = [...new Set(options.cited ?? Object.keys(sources))].filter((tag) => sources[tag]);
-  const rest = options.all ? Object.values(sources).filter((s) => !cited.includes(s.tag)).sort(compareSources) : [];
+/** What a citation takes over from a source is no longer than this: it is repeated as often as
+ *  the source is cited. */
+const MAX_NAME = 200;
+const MAX_TITLE = 300;
+/** Nor are there more authors in it, however many two works have in common. */
+const MAX_NAMED = 20;
+
+export const createCitationFormatter = (sources: Sources, options: FormatOptions = {}): CitationFormatter => formatterOf(tidySources(sources), options);
+
+export function formatterOf(sources: SourceMap, options: FormatOptions): CitationFormatter {
+  const style = knownStyle(options.style);
+  const cited = new Set(options.cited ?? sources.keys());
+  const listed = [...cited].flatMap((tag) => sources.get(tag) ?? []);
+  const rest = options.all ? [...sources.values()].filter((s) => !cited.has(s.tag)).sort(compareSources) : [];
   const context = options.language ? { language: options.language } : {};
   return isNumbered(style)
-    ? numbered(style, sources, [...cited.map((t) => sources[t]!), ...rest], options.language, context)
-    : named(style, sources, [...cited.map((t) => sources[t]!), ...rest].sort(compareSources), context);
+    ? numbered(style, [...listed, ...rest], options.language, context)
+    : named(style, sources, [...listed, ...rest].sort(compareSources), context);
 }
 
 // ---- numbered ----
 
-function numbered(style: keyof typeof NUMBERED, sources: Sources, listed: Source[], language: string | undefined, context: { language?: string }): CitationFormatter {
+function numbered(style: keyof typeof NUMBERED, listed: Source[], language: string | undefined, context: { language?: string }): CitationFormatter {
   const how = NUMBERED[style];
   const number = new Map(listed.map((s, i) => [s.tag, i + 1]));
   const ukrainian = style === "dstu" && !/^en\b/i.test(language ?? "");
@@ -139,56 +160,88 @@ function numbered(style: keyof typeof NUMBERED, sources: Sources, listed: Source
 
   return {
     citation,
-    bibliography: () => listed.filter((s) => sources[s.tag]).map((s, i) => ({ tag: s.tag, label: how.label(i + 1), text: ENTRY[style](s, { ...context, yearLetter: "" }) })),
+    bibliography: () => listed.map((s, i) => ({ tag: s.tag, label: how.label(i + 1), text: ENTRY[style](s, { ...context, yearLetter: "" }) })),
   };
 }
 
 // ---- by author ----
 
-function named(style: keyof typeof AUTHOR_STYLES, sources: Sources, listed: Source[], context: { language?: string }): CitationFormatter {
+/** The same source is cited many times over. */
+function once(make: (s: Source) => RichText): (s: Source) => RichText {
+  const made = new Map<Source, RichText>();
+  return (s) => {
+    let t = made.get(s);
+    if (!t) made.set(s, (t = make(s)));
+    return t;
+  };
+}
+
+function named(style: keyof typeof AUTHOR_STYLES, sources: SourceMap, listed: Source[], context: { language?: string }): CitationFormatter {
   const how = AUTHOR_STYLES[style];
   const place = new Map(listed.map((s, i) => [s.tag, i]));
-  const namesOf = new Map(listed.map((s) => [s.tag, creators(s).names]));
-  const everyone = (s: Source): string => (namesOf.get(s.tag) ?? creators(s).names).map(familyFirstInFull).join("|").toLowerCase();
-  const names = (s: Source): string[] => (namesOf.get(s.tag) ?? creators(s).names).map(surname);
+  /** As the text names them. */
+  const surnames = new Map(listed.map((s) => [s.tag, creators(s).names.map((n) => clip(surname(n), MAX_NAME))]));
+  const names = (s: Source): string[] => surnames.get(s.tag)!;
+  const firsts = new Map(listed.map((s) => [s.tag, creators(s).names[0]]));
+  const everyone = new Map(listed.map((s) => [s.tag, creators(s).names.map(familyFirstInFull).join("|").toLowerCase()]));
 
   /** Two people of one family name are told apart by their initials. */
   const familyInitials = new Map<string, Set<string>>();
   for (const s of listed) {
-    const first = namesOf.get(s.tag)![0];
+    const first = firsts.get(s.tag);
     if (!first || isOrganisation(first) || !first.given) continue;
     const key = surname(first).toLowerCase();
     familyInitials.set(key, (familyInitials.get(key) ?? new Set()).add(initials(first.given, PLAIN).toLowerCase()));
   }
-  const needsInitials = (s: Source): string => {
-    const first = (namesOf.get(s.tag) ?? creators(s).names)[0];
-    if (!first?.given || isOrganisation(first)) return "";
+  const initialsOf = new Map<string, string>();
+  for (const s of listed) {
+    const first = firsts.get(s.tag);
+    if (!first?.given || isOrganisation(first)) continue;
     const mine = initials(first.given, PLAIN).toLowerCase();
     // "J." and "J. M." are taken for one person who signs in two ways.
-    const others = [...(familyInitials.get(surname(first).toLowerCase()) ?? [])];
-    if (!others.some((o) => !o.startsWith(mine) && !mine.startsWith(o))) return "";
-    return `${initials(first.given, { dot: ".", gap: style === "harvard" ? "" : " ", hyphen: "-" })} `;
-  };
+    for (const o of familyInitials.get(surname(first).toLowerCase()) ?? []) {
+      if (o.startsWith(mine) || mine.startsWith(o)) continue;
+      initialsOf.set(s.tag, clip(`${initials(first.given, { dot: ".", gap: style === "harvard" ? "" : " ", hyphen: "-" })} `, MAX_NAME));
+      break;
+    }
+  }
+  const needsInitials = (s: Source): string => initialsOf.get(s.tag) ?? "";
 
-  const shown = (s: Source, count: number): string => {
+  // How many authors a citation names. Works of one year that begin with the same authors get
+  // the same numbers for these, so it is enough to know whether a number has two groups.
+  const beginnings = new Map<string, { id: number; group: string; shared: boolean }>();
+  const beginningsOf = function* (s: Source): Generator<{ group: string; shared: boolean }> {
     const all = names(s);
-    return count >= all.length ? all.join("|").toLowerCase() : `${all.slice(0, count).join("|").toLowerCase()}|…`;
+    let before = s.year ?? "";
+    for (let n = 1; n < all.length && n <= MAX_NAMED; n++) {
+      const key = `${before}|${all[n - 1]!.toLowerCase()}`;
+      let b = beginnings.get(key);
+      if (!b) beginnings.set(key, (b = { id: beginnings.size, group: everyone.get(s.tag)!, shared: false }));
+      yield b;
+      before = `#${b.id}`;
+    }
   };
+  if (how.expands) {
+    for (const s of listed) if (names(s).length > how.most) for (const b of beginningsOf(s)) b.shared ||= b.group !== everyone.get(s.tag);
+  }
   const countOf = new Map<string, number>();
-  const count = (s: Source): number => {
-    const known = countOf.get(s.tag);
-    if (known !== undefined) return known;
+  for (const s of listed) {
     const all = names(s);
     let n = all.length <= how.most ? all.length : 1;
     if (how.expands && n < all.length) {
-      const rivals = listed.filter((o) => o.tag !== s.tag && o.year === s.year && everyone(o) !== everyone(s) && names(o).length > how.most);
-      while (n < all.length && rivals.some((o) => shown(o, n) === shown(s, n))) n++;
+      for (const b of beginningsOf(s)) {
+        if (!b.shared) break;
+        n++;
+      }
+      n = Math.min(n, MAX_NAMED);
       // "et al." can't stand for one person.
       if (n === all.length - 1) n = all.length;
     }
     countOf.set(s.tag, n);
-    return n;
-  };
+  }
+  const count = (s: Source): number => countOf.get(s.tag)!;
+  /** What it says of the authors, to tell which works look the same. */
+  const shownOf = new Map(listed.map((s) => [s.tag, `${names(s).slice(0, count(s)).join("|").toLowerCase()}${count(s) < names(s).length ? "|…" : ""}`]));
 
   // The letters after a year: works that would otherwise be cited in the same way.
   const letters = new Map<string, string>();
@@ -196,56 +249,58 @@ function named(style: keyof typeof AUTHOR_STYLES, sources: Sources, listed: Sour
     const groups = new Map<string, Source[]>();
     for (const s of listed) {
       if (names(s).length === 0) continue;
-      const key = `${how.expands ? everyone(s) : `${needsInitials(s)}${shown(s, count(s))}`}#${s.year ?? ""}`;
-      groups.set(key, [...(groups.get(key) ?? []), s]);
+      const key = `${how.expands && count(s) < MAX_NAMED ? everyone.get(s.tag) : `${needsInitials(s)}${shownOf.get(s.tag)}`}#${s.year ?? ""}`;
+      const group = groups.get(key);
+      if (group) group.push(s);
+      else groups.set(key, [s]);
     }
     for (const g of groups.values()) if (g.length > 1) g.forEach((s, i) => letters.set(s.tag, letterOf(i)));
   }
 
-  const title = (s: Source): RichText => {
+  const titleOf = once((s: Source): RichText => {
     const cased = style === "harvard" ? (s.title ?? "") : titleCase(s.title ?? "", s.language, context.language);
-    const short = shortTitle(cased) || s.tag;
+    const short = clip(shortTitle(cased) || s.tag, MAX_TITLE);
     const inQuotes = isPart(s) || (s.type === "webpage" && style !== "harvard" && style !== "apa");
     return inQuotes ? rich(style === "harvard" ? `‘${short}’` : `“${short}”`) : italic(short);
-  };
-  const author = (s: Source): RichText => {
+  });
+  const author = once((s: Source): RichText => {
     const all = names(s);
-    if (all.length === 0) return title(s);
+    if (all.length === 0) return titleOf(s);
     const n = count(s);
     const first = needsInitials(s);
     const some = all.slice(0, n).map((x, i) => (i === 0 ? first + x : x));
     return n < all.length ? rich(some.join(", "), n > 1 ? ", " : " ", how.etAl) : rich(list(some, how.and, how.serial));
-  };
+  });
   const year = (s: Source): string => {
     const letter = letters.get(s.tag) ?? "";
-    return s.year ? s.year + letter : `${how.noDate}${letter ? (style === "harvard" ? ` ${letter}` : `-${letter}`) : ""}`;
+    return s.year ? clip(s.year, MAX_NAME) + letter : `${how.noDate}${letter ? (style === "harvard" ? ` ${letter}` : `-${letter}`) : ""}`;
   };
   const worksBy = new Map<string, number>();
-  if (style === "mla") for (const s of listed) worksBy.set(shown(s, count(s)), (worksBy.get(shown(s, count(s))) ?? 0) + 1);
+  if (style === "mla") for (const s of listed) worksBy.set(shownOf.get(s.tag)!, (worksBy.get(shownOf.get(s.tag)!) ?? 0) + 1);
 
   const locator = (it: CitationItem): string => [it.volume ? `vol. ${it.volume}` : "", it.locator?.trim() ? how.locator(it.locator) : ""].filter(Boolean).join(", ");
 
   const mlaItem = (s: Source, it: CitationItem): RichText => {
     const byAuthor = names(s).length > 0;
-    const several = byAuthor && (worksBy.get(shown(s, count(s))) ?? 0) > 1;
+    const several = byAuthor && worksBy.get(shownOf.get(s.tag)!)! > 1;
     const where = locator(it);
     const who = it.suppressAuthor || !byAuthor ? [] : author(s);
     // With the author named in the sentence and no page there must still be something to show.
     // With the author left out too, it is Word's way to say "nothing in its place".
-    const what = ((!it.suppressTitle || it.suppressAuthor) && (several || (!byAuthor && !it.suppressAuthor))) || (who.length === 0 && !where) ? title(s) : [];
+    const what = ((!it.suppressTitle || it.suppressAuthor) && (several || (!byAuthor && !it.suppressAuthor))) || (who.length === 0 && !where) ? titleOf(s) : [];
     return joined(" ", joined(", ", who, what), where);
   };
 
   const citation = (items: readonly CitationItem[]): RichText => {
-    const known = items.filter((it) => sources[it.tag] && place.has(it.tag));
+    const known = items.filter((it) => place.has(it.tag));
     const ordered = [...known];
     const at = (it: CitationItem): number => place.get(it.tag)!;
     if (how.order === "list") ordered.sort((a, b) => at(a) - at(b));
-    else if (how.order === "year") ordered.sort((a, b) => compare(sources[a.tag]!.year ?? "", sources[b.tag]!.year ?? "") || at(a) - at(b));
+    else if (how.order === "year") ordered.sort((a, b) => compare(sources.get(a.tag)!.year ?? "", sources.get(b.tag)!.year ?? "") || at(a) - at(b));
     const out: RichText[] = [];
     let previous: { who: string; open: boolean } | null = null;
     for (const it of ordered) {
-      const s = sources[it.tag]!;
+      const s = sources.get(it.tag)!;
       if (style === "mla") {
         out.push(withPrefix(withSuffix(mlaItem(s, it), it.suffix), it.prefix));
         continue;
@@ -264,7 +319,7 @@ function named(style: keyof typeof AUTHOR_STYLES, sources: Sources, listed: Sour
       }
       previous = { who: plain(who), open: !where && !it.suffix && !!when && !it.suppressAuthor };
     }
-    for (const it of items) if (!known.includes(it)) out.push(rich(it.tag));
+    for (const it of items) if (!place.has(it.tag)) out.push(rich(it.tag));
     return rich("(", joined("; ", ...out), ")");
   };
 
@@ -283,8 +338,7 @@ export const formatBibliography = (sources: Sources, options?: FormatOptions): B
 export function bibliographyHeading(style: CitationStyleId, language?: string): string {
   const lang = language?.slice(0, 2).toLowerCase();
   if (style === "dstu" && lang !== "en") return "Список використаних джерел";
-  if (lang && HEADINGS[lang]) return HEADINGS[lang];
-  return style === "mla" ? "Works Cited" : "References";
+  return own(HEADINGS, lang ?? "") ?? (style === "mla" ? "Works Cited" : "References");
 }
 const HEADINGS: Record<string, string> = {
   uk: "Список використаних джерел",

@@ -292,3 +292,15 @@ describe("copying citations", () => {
     expect(b.shown).toEqual(["[1][2]"]);
   });
 });
+
+describe("a server that doesn't know sources yet", () => {
+  it("is only sent what it knows: a pasted citation becomes text", () => {
+    const from = new Bench([para("a", "See ")], ["Zed"], "apa").at("a", 4).run(insertCitationCmd([{ tag: "Zed" }]));
+    const { html } = rangeToClipboard(from.state.doc, paragraphsOf(from.state.doc), { blockId: "a", offset: 0 }, { blockId: "a", offset: from.caret });
+    const to = new Bench([para("b", "")], [], "apa", { sources: {} });
+    const change = insertPasted(readPasted(dom(html), html)!, { citations: false })(to.state)!;
+    expect(change.ops.map((op) => op.type)).not.toContain("setSource");
+    expect(change.ops.map((op) => op.type)).not.toContain("setField");
+    expect(to.run(() => change).shown[0]).toBe("See (Zed, 2020)");
+  });
+});

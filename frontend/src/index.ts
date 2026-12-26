@@ -13,7 +13,7 @@ import type { ResolvedBehavior, ResolvedTheme } from "./config";
 import { INDENT_STEP_PX, ZOOM_STEP } from "./uiConstants";
 import { adoptDocument, applyEdit, completeOp, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op } from "@cw/shared";
 import { bandParagraphIds, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
-import { displayDocument, isBibliography, isDerivedField, isHiddenBookmark, type BibliographyData } from "@cw/shared";
+import { displayDocument, isBibliography, isDerivedField, isHiddenBookmark, sourcesOf, type BibliographyData } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
 import { createLayoutEngine, type LayoutEngine } from "./layout/engine";
 import {
@@ -609,6 +609,8 @@ export interface EditorOptions {
   spellcheck?: SpellcheckOptions;
   /** Where sources come from besides the document, and the styles to cite them in. */
   citations?: CitationsOptions;
+  /** Whether what brings sources can be sent on: an older server doesn't know the operations. */
+  takesCitations?: () => boolean;
   /** Seed the review overlay (e.g. a layer loaded from the backend). */
   review?: ReviewLayer;
   /** Fires after the review overlay changes (suggestion/comment added, resolved,
@@ -2288,18 +2290,25 @@ export function createEditor(
       signal.addEventListener("abort", () => citationWatchers.delete(fn), { once: true });
     },
   };
+  const takesCitations = (tell = false): boolean => {
+    const takes = options.takesCitations?.() ?? true;
+    if (!takes && tell) options.onNotice?.("The server has to be updated before sources can be cited in this document.", "info");
+    return takes;
+  };
   const withCitations: typeof withCitationDialogs = (use) => {
-    if (mode !== "view") withCitationDialogs(use);
+    if (mode !== "view" && takesCitations(true)) withCitationDialogs(use);
   };
   const openCitation = (fieldId?: string): void => withCitations((ui) => ui.showCitationBox(citationEnv, fieldId));
   const openSources = (tag?: string): void => withCitations((ui) => ui.showSources(citationEnv, tag));
-  const insertBibliography = (): void => citationEnv.insert(insertBibliographyCmd());
+  const insertBibliography = (): void => {
+    if (takesCitations(true)) citationEnv.insert(insertBibliographyCmd());
+  };
   const citedAtCaret = (): CitedAtCaret | null => {
     const list = selectedObject ? doc.blocks.find((b) => b.id === selectedObject) : undefined;
     if (list && isBibliography(list)) return { kind: "bibliography", blockId: list.id, all: (list.data as BibliographyData).all === true };
     const at = selection && !selectedObject ? citationAtPosition(doc, selection.focus) : null;
     const [one, more] = at?.items ?? [];
-    return at ? { kind: "citation", fieldId: at.fieldId, tag: one && !more && doc.sources?.[one.tag] ? one.tag : undefined } : null;
+    return at ? { kind: "citation", fieldId: at.fieldId, tag: one && !more && sourcesOf(doc).has(one.tag) ? one.tag : undefined } : null;
   };
 
   /** undo/redo bypass commit(), so they need their own gate: in view mode only what a
@@ -2952,7 +2961,7 @@ export function createEditor(
     editLink: () => editLink(selection && linkAtPosition(doc, selection.focus)),
     comment: () => startComment(),
     cite: () => openCitation(),
-    canCite: () => mode !== "view" && features.on("citations"),
+    canCite: () => mode !== "view" && features.on("citations") && takesCitations(),
     spelling: () => void nextMistake(),
     canCheckSpelling: () => mode !== "view" && spelling.options !== null,
     canEdit: () => mode !== "view",
@@ -3039,7 +3048,7 @@ export function createEditor(
   };
 
   const paste = (pasted: Pasted, plain = false): void => {
-    dispatch(insertPasted(pasted, { plain, maxImageWidthPx: contentWidth() }));
+    dispatch(insertPasted(pasted, { citations: takesCitations(), plain, maxImageWidthPx: contentWidth() }));
   };
 
   const pastePlain = (text: string): void => {

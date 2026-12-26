@@ -150,6 +150,9 @@ function isPlain(doc: Document): boolean {
   return !doc.blocks.some((b) => b.kind === "paragraph" && b.style.tocEntry?.number !== undefined);
 }
 
+/** All that citations say in one document: many places can show the same long one. */
+const MAX_CITED = 5_000_000;
+
 const cache = new WeakMap<Document, References>();
 
 /** What captions, cross-references and list entries show in this document. Pure, and
@@ -168,6 +171,7 @@ function resolve(doc: Document): References {
   const sequences = new Map<string, { n: number; section: number }>(); // by label
   const headingLevels = new Map<string, number | null>(); // by style
   let order = 0;
+  let room = MAX_CITED; // that is left
 
   const headingLevelOf = (p: Paragraph): number | null => {
     const id = p.style.namedStyle;
@@ -210,7 +214,8 @@ function resolve(doc: Document): References {
           if (spec.type === "SEQ") field.value = next(spec);
           else if (spec.type === "CITATION") {
             const says = citations.citation(id);
-            if (says) [field.rich, field.value] = [says, plain(says)];
+            const text = says && plain(says);
+            if (text && (room -= text.length) >= 0) [field.rich, field.value] = [says, text];
           }
           else if (spec.type === "STYLEREF") field.headingsBefore = headings[spec.level]?.length ?? 0;
           place.fields.push(field);

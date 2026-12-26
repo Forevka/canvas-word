@@ -26,7 +26,7 @@ export function rich(...pieces: Piece[]): RichText {
 }
 
 export const italic = (text: string | undefined): RichText => (text ? [{ text, italic: true }] : []);
-export const isEmpty = (p: Piece): boolean => !p || (typeof p === "string" ? p === "" : Array.isArray(p) ? plain(p) === "" : p.text === "");
+export const isEmpty = (p: Piece): boolean => !p || (typeof p === "string" ? p === "" : Array.isArray(p) ? p.every((s) => !s.text) : p.text === "");
 
 /** The pieces that are there, with `sep` between them. */
 export function joined(sep: string, ...pieces: Piece[]): RichText {
@@ -51,14 +51,16 @@ export const quoted = (title: string, mark: string): string => `“${title}${/[?
 // ---- pages ----
 
 const DASH = "–";
+/** Two page numbers and what is between them, or one alone: a long number is gone through once. */
+const RANGE = /(\d+)(?:–(\d+))?/g;
 
 /** "12-15" with an en dash, and nothing done to "S12" or "chapter 3-a". */
 export const enDash = (pages: string): string => pages.trim().replace(/(\w)\s*(?:-{1,3}|–|—)\s*(?=\w)/g, (m, a: string) => (/[\d ivxlcdm]/i.test(a) ? `${a}${DASH}` : m));
 
 /** How Chicago and MLA shorten the last page: 308–19, 103–4 (Chicago), 103–04 (MLA). */
 export function shortRange(pages: string, how: "chicago" | "mla"): string {
-  return enDash(pages).replace(/(\d+)–(\d+)/g, (all, from: string, to: string) => {
-    if (from.length !== to.length || from.length < 3 || Number(to) <= Number(from)) return all;
+  return enDash(pages).replace(RANGE, (all, from: string, to?: string) => {
+    if (!to || from.length !== to.length || from.length < 3 || Number(to) <= Number(from)) return all;
     let same = 0;
     while (from[same] === to[same]) same++;
     const changed = to.length - same;
@@ -72,8 +74,8 @@ export function shortRange(pages: string, how: "chicago" | "mla"): string {
 /** Vancouver leaves out the digits that repeat: 284-7. */
 export const shortestRange = (pages: string): string =>
   enDash(pages)
-    .replace(/(\d+)–(\d+)/g, (all, from: string, to: string) => {
-      if (from.length !== to.length || Number(to) <= Number(from)) return all;
+    .replace(RANGE, (all, from: string, to?: string) => {
+      if (!to || from.length !== to.length || Number(to) <= Number(from)) return all;
       let same = 0;
       while (from[same] === to[same]) same++;
       return `${from}–${to.slice(same)}`;
@@ -84,7 +86,7 @@ const isPageNumber = (s: string): boolean => /^[a-z]?\d+[a-z]?$|^[ivxlcdm]+$/i.t
 
 /** "12" → "p. 12", "12-15" → "pp. 12–15"; what isn't a page number stays as typed. */
 export function withPageLabel(locator: string, one: string, many: string, range: (p: string) => string = enDash): string {
-  const parts = locator.trim().split(/\s*[,;]\s*|\s*(?:-{1,3}|–|—)\s*/).filter(Boolean);
+  const parts = locator.trim().split(/[,;–—]|-{1,3}/).map((p) => p.trim()).filter(Boolean);
   if (parts.length === 0 || !parts.every(isPageNumber)) return locator.trim();
   return `${parts.length > 1 ? many : one}${range(locator)}`;
 }
@@ -146,6 +148,16 @@ const isEnglish = (text: string, language: string | undefined, documentLanguage:
   return !documentLanguage || /^(en|uk|ru|be|bg|sr|mk|kk|el|he|ar|zh|ja|ko)\b/i.test(documentLanguage);
 };
 
+/** A word without the marks around it. */
+export function bare(word: string, before: RegExp, after = before): string {
+  const chars = [...word];
+  let [from, to] = [0, chars.length];
+  while (from < to && !before.test(chars[from]!)) from++;
+  while (to > from && !after.test(chars[to - 1]!)) to--;
+  return chars.slice(from, to).join("");
+}
+export const WORD = /[\p{L}\p{N}]/u;
+
 const capital = (w: string): string => w.replace(/^([^\p{L}\p{N}]*)(\p{Ll})/u, (_, lead: string, c: string) => lead + c.toUpperCase());
 
 /** Headline capitals, for English titles only: other languages don't use them. */
@@ -160,9 +172,9 @@ export function titleCase(text: string, language?: string, documentLanguage?: st
       const ends = /[:?!.—]["'”’)]*$/.test(w) && !SMALL.has(w.toLowerCase());
       const starts = first || ends || i === last;
       first = ends;
-      const bare = w.toLowerCase().replace(/^[^\p{L}]+|[^\p{L}.]+$/gu, "");
+      const alone = bare(w.toLowerCase(), /\p{L}/u, /[\p{L}.]/u);
       if (/\p{Ll}\p{Lu}/u.test(w)) return w; // iPhone, mRNA
-      if (!starts && SMALL.has(bare)) return /^[^\p{L}]*\p{Lu}\p{Lu}/u.test(w) ? w : w.toLowerCase();
+      if (!starts && SMALL.has(alone)) return /^[^\p{L}]*\p{Lu}\p{Lu}/u.test(w) ? w : w.toLowerCase();
       return w
         .split("-")
         .map((h, n) => (n > 0 && SMALL.has(h.toLowerCase()) ? h : capital(h)))
@@ -182,11 +194,11 @@ export function sentenceCase(text: string, keep: ReadonlySet<string> = new Set()
       if (!/\p{L}/u.test(w)) return w;
       const starts = first;
       first = /[:?!.]["'”’)]*$/.test(w);
-      const bare = w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
-      if (starts || bare === "I" || keep.has(bare)) return w;
+      const alone = bare(w, WORD);
+      if (starts || alone === "I" || keep.has(alone)) return w;
       return w
         .split("-")
-        .map((h) => (/^[^\p{L}]*\p{Lu}[\p{Ll}’']*[^\p{L}]*$/u.test(h) ? h.toLowerCase() : h))
+        .map((h) => (/^[^\p{L}]*\p{Lu}(?:[’']*\p{Ll})*[^\p{L}]*$/u.test(h) ? h.toLowerCase() : h))
         .join("-");
     })
     .join("");

@@ -13,6 +13,7 @@ import {
   defaultStylesheet,
   freshId,
   isCollapsed,
+  itemsOf,
   locateParagraph,
   parseFieldInstruction,
   parseFieldSpec,
@@ -96,18 +97,18 @@ function plainStyle(style: CharStyle): CharStyle {
 }
 
 /** Pasted runs of a field are a field of their own, not more of the one they came from.
- *  Citations come with their sources, which may have another tag here. */
-function withOwnFields(pasted: Pasted, doc: Document): { pasted: Pasted; ops: Op[] } {
-  const { ops, tags } = addSourceOps(doc, pasted.sources ?? []);
+ *  Citations come with their sources, which may have another tag here, or as mere text. */
+function withOwnFields(pasted: Pasted, doc: Document, citations = true): { pasted: Pasted; ops: Op[] } {
+  const { ops, tags } = addSourceOps(doc, (citations && pasted.sources) || []);
   if (!pasted.fields) return { pasted, ops };
   const ids = new Map<string, string>();
   for (const [old, instruction] of Object.entries(pasted.fields)) {
     const spec = parseFieldSpec(parseFieldInstruction(instruction), DEFAULT_CHAR_STYLE);
-    if (!spec) continue;
+    if (!spec || (spec.type === "CITATION" && !citations)) continue;
     const id = freshId();
     ids.set(old, id);
     const def = spec.type === "CITATION"
-      ? citationDef(id, spec.items.map((it) => ({ ...it, tag: tags.get(it.tag) ?? it.tag })), spec.lcid)
+      ? citationDef(id, itemsOf(spec).map((it) => ({ ...it, tag: tags.get(it.tag) ?? it.tag })), spec.lcid)
       : { id, instruction, name: spec.type, kind: "builtin" as const, spec };
     ops.push({ type: "setField", id, def });
   }
@@ -154,11 +155,13 @@ export interface PasteOptions {
   /** New paragraphs look like the one at the caret. */
   plain?: boolean;
   maxImageWidthPx?: number;
+  /** False: citations become mere text. */
+  citations?: boolean;
 }
 
 export function insertPasted(source: Pasted, options: PasteOptions = {}): Command {
   return (state) => {
-    const { pasted, ops: fieldOps } = withOwnFields(source, state.doc);
+    const { pasted, ops: fieldOps } = withOwnFields(source, state.doc, options.citations);
     const only = pasted.blocks.length === 1 ? pasted.blocks[0]! : null;
     if (only?.kind === "table") {
       const filled = fillCells(state, only, fieldOps);

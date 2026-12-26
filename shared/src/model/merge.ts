@@ -40,8 +40,10 @@ import type { DocPosition } from "./position";
 import type { NamedStyle, Stylesheet } from "./stylesheet";
 import type { TableStyle } from "./tableStyles";
 import { normSdtPath } from "./sdt";
-import { sameSource } from "../citations/sources";
+import { itemsOf, sourcesOf } from "../citations/clean";
+import { Works } from "../citations/sources";
 import { makeTag } from "../citations/tags";
+import type { Source } from "../citations/types";
 import { buildInstruction } from "../fieldEval";
 import { freshId } from "../ids";
 import { freshReferenceName, isHiddenBookmark } from "../captions";
@@ -261,8 +263,8 @@ function cloneField(def: FieldDef, newId: string, ctx: Ctx): FieldDef {
       out.spec = { ...out.spec, bookmark };
     }
   }
-  if (out.spec?.type === "CITATION" && out.spec.items.some((it) => ctx.sources.has(it.tag))) {
-    out.spec = { ...out.spec, items: out.spec.items.map((it) => ({ ...it, tag: remap(ctx.sources, it.tag) })) };
+  if (out.spec?.type === "CITATION" && itemsOf(out.spec).some((it) => ctx.sources.has(it.tag))) {
+    out.spec = { ...out.spec, items: itemsOf(out.spec).map((it) => ({ ...it, tag: remap(ctx.sources, it.tag) })) };
     out.instruction = buildInstruction(out.spec);
   }
   return out;
@@ -270,15 +272,16 @@ function cloneField(def: FieldDef, newId: string, ctx: Ctx): FieldDef {
 
 /** Sources of both, one for each work: the source's tag is kept unless the destination has
  *  another work under it. */
-function mergeSourceLists(dest: Document["sources"], source: Document["sources"], map: Map<string, string>): NonNullable<Document["sources"]> {
-  const out = { ...(dest ?? {}) };
-  for (const s of Object.values(source ?? {})) {
-    const same = Object.values(dest ?? {}).find((d) => sameSource(d, s));
-    const tag = same?.tag ?? makeTag(s, { has: (t) => t in out }, s.tag);
+function mergeSourceLists(dest: Document, source: Document, map: Map<string, string>): NonNullable<Document["sources"]> {
+  const [out, works] = [new Map(sourcesOf(dest)), new Works<Source>()];
+  for (const s of out.values()) works.add(s, s);
+  for (const s of sourcesOf(source).values()) {
+    const same = works.find(s);
+    const tag = same?.tag ?? makeTag(s, out, s.tag);
     if (tag !== s.tag) map.set(s.tag, tag);
-    if (!same) out[tag] = { ...s, tag };
+    if (!same) out.set(tag, { ...s, tag });
   }
-  return out;
+  return Object.fromEntries(out);
 }
 
 function cloneSection(section: SectionProps, ctx: Ctx): SectionProps {
@@ -498,7 +501,7 @@ export function reconcileSource(dest: Document, source: Document, opts: MergeOpt
   mergeKeyed(dest.endnotes, source.endnotes, endnoteIdMap);
 
   const sourceTagMap = new Map<string, string>();
-  const mergedSources = mergeSourceLists(dest.sources, source.sources, sourceTagMap);
+  const mergedSources = mergeSourceLists(dest, source, sourceTagMap);
 
   const tocIdMap = new Map<string, string>();
   const mergedTocs = mergeKeyed(dest.tocs, source.tocs, tocIdMap);

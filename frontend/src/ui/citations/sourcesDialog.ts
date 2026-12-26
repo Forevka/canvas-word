@@ -1,5 +1,5 @@
 // "Sources": everything the document can cite, to search, correct, merge, import and export.
-import { deriveCitations, duplicateSources, matchesSource, mergeSources, readSources, sameSource, toBibtex, type CitationStyleId, type Source } from "@cw/shared";
+import { deriveCitations, duplicateSources, matchesSource, mergeSources, readSources, sameSource, sourcesOf, toBibtex, type CitationStyleId, type Source } from "@cw/shared";
 import { addSourceOps, addSourcesCmd, citationCounts, editSourceCmd, mergeSourcesCmd, removeSourcesCmd, setCitationStyleCmd } from "../../editor/citations";
 import { createDialogShell } from "../dialogShell";
 import { cleanSources, stylesFor, type CitationEnv } from "./host";
@@ -12,7 +12,7 @@ const count = (n: number): string => (n === 1 ? "1 source" : `${n} sources`);
 /** `tag`: opens this source to edit. */
 export function showSources(env: CitationEnv, tag?: string): void {
   const doc = (): ReturnType<CitationEnv["state"]>["doc"] => env.state().doc;
-  const sources = (): Source[] => Object.values(doc().sources ?? {});
+  const sources = (): Source[] => [...sourcesOf(doc()).values()];
   const shell = createDialogShell({ surfaces: env.surfaces, prefix: "cw-cite", cssId: "cw-cite-styles", css: CSS, title: "Sources", onClose: env.focus });
   const { body, foot, titleEl, signal, modal } = shell;
   const wasWide = modal.offsetWidth;
@@ -236,7 +236,7 @@ export function showSources(env: CitationEnv, tag?: string): void {
   search.addEventListener("input", draw);
   style.addEventListener("change", () => env.dispatch(setCitationStyleCmd(style.value as CitationStyleId)));
   env.watch(() => redraw?.(), signal);
-  const first = tag ? doc().sources?.[tag] : undefined;
+  const first = tag ? sourcesOf(doc()).get(tag) : undefined;
   if (first) edit(first);
   else main();
 }

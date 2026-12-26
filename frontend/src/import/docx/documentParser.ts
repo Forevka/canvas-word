@@ -207,8 +207,9 @@ function mathParaScale(pNode: XmlNode): number | undefined {
 }
 
 /** Whether the paragraphs from `from` on are a BIBLIOGRAPHY field and nothing else: the index
- *  of its last one, or -1. */
-function bibliographyEnd(nodes: XmlNode[], from: number): number {
+ *  of its last one, or -1. `spare` is how many paragraphs may be read in vain: a broken file can
+ *  begin a list in each that never ends. */
+function bibliographyEnd(nodes: XmlNode[], from: number, spare: { left: number }): number {
   let depth = 0;
   let instr = "";
   let state: "before" | "open" | "done" = "before";
@@ -226,12 +227,16 @@ function bibliographyEnd(nodes: XmlNode[], from: number): number {
     else if ((n.tagName === "w:t" || n.tagName === "w:drawing") && state !== "open") return false;
     return children(n).every(scan);
   };
-  for (let i = from; i < nodes.length; i++) {
+  if (spare.left < 0) return -1;
+  for (let i = from; i < nodes.length; i++, spare.left--) {
     const node = nodes[i]!;
     // A section that ends in it has to stay.
     if (node.tagName === "w:p" && (!scan(node) || findDeep(node, "w:sectPr"))) return -1;
     if (state === "before") return -1;
-    if (state === "done") return i;
+    if (state === "done") {
+      spare.left += i - from;
+      return i;
+    }
   }
   return -1;
 }
@@ -244,10 +249,11 @@ const isBibliographyControl = (sdt: XmlNode): boolean => {
 
 function walkBlocks(nodes: XmlNode[], out: IRBlock[], ctx: ParseCtx, citedOnly = false): void {
   let skipTo = -1;
+  const spare = { left: 20_000 };
   for (const [index, node] of nodes.entries()) {
     if (index <= skipTo) continue;
     if (ctx.sources && node.tagName === "w:p" && ctx.fieldTrack.depth === 0) {
-      const end = bibliographyEnd(nodes, index);
+      const end = bibliographyEnd(nodes, index, spare);
       if (end >= 0) {
         out.push({ kind: "bibliography", all: !citedOnly, ...(ctx.blockSdtStack.length ? { sdtPath: [...ctx.blockSdtStack] } : {}) });
         skipTo = end;

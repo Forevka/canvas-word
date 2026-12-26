@@ -1,5 +1,5 @@
 // Document.sources as the part that Word reads its sources from (import/docx/sources.ts).
-import { citedTags, type CarriedPart, type CitationSettings, type CitationStyleId, type Document, type Source, type SourceName } from "@cw/shared";
+import { citedTags, knownStyle, own, sourcesOf, type CarriedPart, type CitationSettings, type CitationStyleId, type Document, type Source, type SourceName } from "@cw/shared";
 import { BIBLIOGRAPHY_NS, isSourcesPart, readNames, sourceXml, STAND_INS, WORD_TYPES } from "../../import/docx/sources";
 import { children, parseXml } from "../../import/docx/xml";
 import { escapeText, XML_DECL } from "./xmlWrite";
@@ -19,7 +19,7 @@ const WORD_STYLES: Record<CitationStyleId, { selectedStyle: string; styleName: s
 /** Word wants a language with its country. */
 const LOCALES: Record<string, string> = { en: "en-US", uk: "uk-UA", de: "de-DE", fr: "fr-FR", es: "es-ES", it: "it-IT", pl: "pl-PL", pt: "pt-PT", ru: "ru-RU" };
 
-const attribute = (s: string): string => escapeText(s).replace(/"/g, "&quot;");
+const attribute = (s: string): string => escapeText(String(s)).replace(/"/g, "&quot;");
 const tag = (name: string, text: string | number | undefined): string => (text === undefined || text === "" ? "" : `<b:${name}>${escapeText(String(text))}</b:${name}>`);
 
 function names(role: string, list: SourceName[] | undefined): string {
@@ -58,11 +58,11 @@ const carried = (s: Source): { name: string; xml: string; author?: SourceName[] 
     }
   });
 
-function oneSource(s: Source, order: number): string {
+function oneSource(s: Source, order: number | undefined): string {
   const kept = carried(s);
-  const own = kept.find((k) => k.name === "SourceType")?.xml.replace(/<[^>]*>/g, "");
-  const isOwn = own !== undefined && WORD_TYPES.some(([w, t]) => w === own && t === s.type);
-  const wordType = isOwn ? own : s.type === "thesis" ? "Report" : s.type === "standard" || s.type === "law" ? "Misc" : WORD_TYPES.find(([, t]) => t === s.type)![0];
+  const said = kept.find((k) => k.name === "SourceType")?.xml.replace(/<[^>]*>/g, "");
+  const isOwn = said !== undefined && WORD_TYPES.some(([w, t]) => w === said && t === s.type);
+  const wordType = isOwn ? said : s.type === "thesis" ? "Report" : s.type === "standard" || s.type === "law" ? "Misc" : WORD_TYPES.find(([, t]) => t === s.type)![0];
   const container = { chapter: "BookTitle", article: wordType === "ArticleInAPeriodical" ? "PeriodicalTitle" : "JournalName", conference: "ConferenceName", webpage: "InternetSiteTitle" }[s.type as string] ?? "PublicationTitle";
   const publisher = s.type === "thesis" ? "Institution" : s.type === "webpage" ? "ProductionCompany" : "Publisher";
   // A film's director stands in its own place, and not a second time as the author.
@@ -77,25 +77,26 @@ function oneSource(s: Source, order: number): string {
     ["ThesisType", s.type === "thesis" ? (s.genre ?? "Thesis") : s.type === "report" ? s.genre : undefined],
     ["Medium", wordType !== "Misc" ? undefined : s.type === "standard" ? "Standard" : s.type === "law" ? "Law" : undefined],
     ["Type", s.type === "standard" || s.type === "law" ? s.genre : undefined],
-    ["LCID", s.language && (LOCALES[s.language.toLowerCase()] ?? s.language)],
+    ["LCID", s.language && (own(LOCALES, s.language.toLowerCase()) ?? s.language)],
   ];
   const written = new Set(["SourceType", "Author", ...fields.flatMap(([name, v]) => (v === undefined || v === "" ? [] : [name]))]);
   return `<b:Source>${tag("Tag", s.tag)}${tag("SourceType", wordType)}${tag("Guid", s.guid ?? guidOf(s.tag))}${people ? `<b:Author>${people}</b:Author>` : ""}` +
-    `${fields.map(([name, v]) => tag(name, v)).join("")}${kept.filter((k) => !written.has(k.name)).map((k) => k.xml).join("")}${tag("RefOrder", order || undefined)}</b:Source>`;
+    `${fields.map(([name, v]) => tag(name, v)).join("")}${kept.filter((k) => !written.has(k.name)).map((k) => k.xml).join("")}${tag("RefOrder", order)}</b:Source>`;
 }
 
 /** What Word has to be told about the style. */
-const styleOf = (settings: CitationSettings | undefined): { selectedStyle: string; styleName?: string; version?: string } => settings?.word ?? WORD_STYLES[settings?.style ?? "apa"];
+const styleOf = (settings: CitationSettings | undefined): { selectedStyle: string; styleName?: string; version?: string } => 
+  typeof settings?.word?.selectedStyle === "string" ? settings.word : WORD_STYLES[knownStyle(settings?.style)];
 
 /** The document's other parts, with its sources as one of them. */
 export function partsWithSources(doc: Document): readonly CarriedPart[] {
-  const sources = Object.values(doc.sources ?? {});
+  const sources = [...sourcesOf(doc).values()];
   if (sources.length === 0 && !doc.citationSettings) return doc.parts ?? [];
-  const cited = citedTags(doc);
+  const order = new Map(citedTags(doc).map((t, i) => [t, i + 1]));
   const { selectedStyle, styleName, version } = styleOf(doc.citationSettings);
   const text = `${XML_DECL}<b:Sources xmlns:b="${BIBLIOGRAPHY_NS}" xmlns="${BIBLIOGRAPHY_NS}" SelectedStyle="${attribute(selectedStyle)}"` +
     `${styleName ? ` StyleName="${attribute(styleName)}"` : ""}${version ? ` Version="${attribute(version)}"` : ""}>` +
-    `${sources.map((s) => oneSource(s, cited.indexOf(s.tag) + 1)).join("")}</b:Sources>`;
+    `${sources.map((s) => oneSource(s, order.get(s.tag))).join("")}</b:Sources>`;
   const properties = `${XML_DECL}<ds:datastoreItem ds:itemID="${guidOf(text)}" xmlns:ds="http://schemas.openxmlformats.org/officeDocument/2006/customXml">` +
     `<ds:schemaRefs><ds:schemaRef ds:uri="${BIBLIOGRAPHY_NS}"/></ds:schemaRefs></ds:datastoreItem>`;
   const rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/customXml";

@@ -157,6 +157,8 @@ new WordCanvas({
 });
 ```
 
+- In a collaborative document people can cite once the server speaks version 2 of the [protocol](PROTOCOL.md): an older one
+  would lose the sources.
 - A `Source` is close to CSL-JSON. `parseCslJson`, `parseBibtex` and `parseRis` of `@forevka/wordcanvas/citations` make
   one from what most services return, and they run on Node too. `readSources` reads any of the three and also says how
   many entries it left out (`skipped`), because nothing in them names a work.

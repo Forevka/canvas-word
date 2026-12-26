@@ -16,7 +16,13 @@ export function makeTag(s: Source, used: { has(tag: string): boolean }, wanted?:
   const clean = (t: string): string => t.replace(/[^\p{L}\p{N}_:.-]/gu, "").slice(0, 60);
   const first = creators(s).names[0] ?? s.editor?.[0];
   const base = clean(wanted ?? "") || clean(`${first ? surname(first).split(/\s+/)[0]! : (s.title ?? "").split(/\s+/).find((w) => w.length > 3) ?? "Source"}${/\d{4}/.exec(s.year ?? "")?.[0] ?? ""}`) || "Source";
-  let tag = base;
-  for (let i = 2; used.has(tag); i++) tag = `${base}-${i}`;
-  return tag;
+  if (!used.has(base)) return base;
+  // Thousands can want the same one.
+  let next = tried.get(used);
+  if (!next) tried.set(used, (next = new Map()));
+  let i = next.get(base) ?? 2;
+  while (used.has(`${base}-${i}`)) i++;
+  next.set(base, i);
+  return `${base}-${i}`;
 }
+const tried = new WeakMap<object, Map<string, number>>();

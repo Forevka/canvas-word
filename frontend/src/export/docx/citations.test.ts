@@ -213,3 +213,83 @@ describe("a document of ours", () => {
     expect(says(bakeReview(back.doc, back.review!, "reject"))[0]).toBe("So .");
   });
 });
+
+describe("a file that nobody wrote by hand", () => {
+  const quickly = <T>(work: () => T): T => {
+    const from = performance.now();
+    const out = work();
+    expect(performance.now() - from).toBeLessThan(8000);
+    return out;
+  };
+  const times = (n: number, make: (i: number) => string): string => Array.from({ length: n }, (_, i) => make(i)).join("");
+  const root = (inner: string, attrs = ""): string => `<b:Sources ${attrs} xmlns:b="http://schemas.openxmlformats.org/officeDocument/2006/bibliography">${inner}</b:Sources>`;
+  const file = (body: string, sources: string): Uint8Array => {
+    const parts = unzipSync(wordFile(sources));
+    const main = strFromU8(parts["word/document.xml"]!);
+    parts["word/document.xml"] = new TextEncoder().encode(main.replace(/<w:body>.*<\/w:body>/s, () => `<w:body>${body}</w:body>`));
+    return makeDocx(Object.fromEntries(Object.entries(parts).map(([k, v]) => [k, strFromU8(v)])));
+  };
+
+  it("with thousands of sources, citations and authors", () => {
+    const n = 3000;
+    const person = (i: number): string => `<b:Person><b:Last>Family${i}, Jr.</b:Last><b:First>A${i}</b:First></b:Person>`;
+    const sources = times(n, (i) => `<b:Source><b:Tag>${i % 2 ? "Same" : `T${i}`}</b:Tag><b:SourceType>Book</b:SourceType><b:Author><b:Author><b:NameList>${i ? person(i % 7) : times(10_000, person)}</b:NameList></b:Author></b:Author><b:Title>Title ${i}</b:Title><b:Year>2020</b:Year></b:Source>`);
+    const bytes = file(times(n, (i) => `<w:p>${citation(` CITATION T${i} \\l 1033 `, "(?)", 1000 + i)}</w:p>`), root(sources));
+    const { doc } = quickly(() => runImport(bytes));
+    expect(Object.keys(doc.sources!)).toHaveLength(n);
+    const again = quickly(() => writeDocx(doc).bytes);
+    expect(Object.keys(quickly(() => runImport(again)).doc.sources!)).toHaveLength(n);
+  }, 60_000);
+
+  it("with lists that never end, one in another", () => {
+    const open = `<w:p>${fld("begin")}${instr(" BIBLIOGRAPHY ")}${fld("separate")}${t("x")}</w:p>`;
+    const one = root("<b:Source><b:Tag>A</b:Tag><b:Title>T</b:Title></b:Source>");
+    expect(quickly(() => runImport(file(times(8000, () => open), one))).doc.blocks.length).toBeGreaterThan(0);
+    const { doc } = quickly(() => runImport(file(`${times(8000, () => open)}<w:p>${times(8000, () => fld("end"))}${t("after")}</w:p>`, one)));
+    expect(says(doc).join("")).toContain("after");
+  }, 60_000);
+
+  it("with sources that say nothing sensible", () => {
+    const deep = `${"<b:X>".repeat(500)}y${"</b:X>".repeat(500)}`;
+    const odd = [
+      "<b:Source/>", "<b:Source>text</b:Source>", "<b:Other/>", "<b:Source><b:Tag/><b:Title/></b:Source>", `<b:Source><b:Tag>D</b:Tag><b:Title>Deep</b:Title><b:Author>${deep}</b:Author>${deep}</b:Source>`,
+      ...["constructor", "__proto__", "toString"].map((w) => `<b:Source><b:Tag>${w}</b:Tag><b:SourceType>${w}</b:SourceType><b:Title>${w}</b:Title><b:LCID>${w}</b:LCID><b:Month>${w}</b:Month><b:Day>99</b:Day></b:Source>`),
+      "<b:Source><b:Tag>M</b:Tag><b:Title>M</b:Title><b:Year>2020</b:Year><b:Month>99</b:Month><b:Day>-1</b:Day><b:YearAccessed>x</b:YearAccessed><b:MonthAccessed>1e9</b:MonthAccessed></b:Source>",
+    ];
+    const codes = [" CITATION ", " CITATION \\l ", " CITATION \\p 3 ", " CITATION constructor ", " CITATION __proto__ \\m ", ' CITATION " ', " CITATION D \\p ", " CITATION M \\m M \\m M \\q \\zz "];
+    const body = codes.map((c, i) => `<w:p>${citation(c, `(text ${i})`, 900 + i)}</w:p>`).join("");
+    for (const attrs of ["", 'SelectedStyle=""', 'SelectedStyle="constructor"', 'SelectedStyle="\\APA" StyleName="toString"']) {
+      const { doc } = runImport(file(body, root(odd.join(""), attrs)));
+      expect(says(doc).join()).not.toMatch(/undefined|native code|\[object/);
+      expect(says(doc)[0]).toBe("(text 0)");
+      expect(Object.keys(doc.sources!)).toEqual(["D", "constructor", "__proto__", "toString", "M"]);
+      const again = runImport(writeDocx(doc).bytes).doc;
+      expect(says(again)).toEqual(says(doc));
+      expect(Object.keys(again.sources!)).toEqual(Object.keys(doc.sources!));
+    }
+    // Nested deeper than can be read: it stays in the file as it is.
+    const deeper = root(`<b:Source>${"<b:X>".repeat(50_000)}${"</b:X>".repeat(50_000)}</b:Source>`);
+    expect(runImport(file(body, deeper)).doc.sources).toBeUndefined();
+    // What isn't XML at all is no list of sources.
+    for (const broken of ["", "<b:Sources", root("<b:Source>").replace("</b:Sources>", "")]) expect(runImport(file(body, broken || " ")).doc.sources).toBeUndefined();
+  });
+
+  it("with sources, settings and citations of any other kind in the document, by whatever means", () => {
+    const bad: unknown[] = [null, 7, "text", true, [], [null], {}, { a: 1 }];
+    const { doc } = runImport(wordFile());
+    const [id] = Object.keys(doc.fields!);
+    for (const b of bad) {
+      const field = doc.fields![id!]!;
+      for (const other of [
+        { sources: b }, { sources: { Mor19: b } }, { sources: { Mor19: { ...doc.sources!["Mor19"], type: b, title: b, author: b, year: b, month: b, language: b, guid: b, carried: b } } }, { sources: { Mor19: { title: "T", author: [b, { family: b }], carried: [b, "<b:X", "<w:p/>", "<b:A/><b:B/>"] } } },
+        { citationSettings: b }, { citationSettings: { style: b, word: b } }, { citationSettings: { style: "of later", word: { selectedStyle: b, styleName: b } } },
+        { fields: { ...doc.fields, [id!]: { ...field, spec: { type: "CITATION", items: b } } } }, { fields: { ...doc.fields, [id!]: { ...field, spec: { type: "CITATION", items: [b, { tag: "Mor19", locator: b, prefix: b }] } } } },
+      ]) {
+        const odd = { ...doc, ...other } as Document;
+        const back = runImport(writeDocx(odd).bytes).doc;
+        expect(says(back).join()).not.toMatch(/undefined|\[object|NaN/);
+        expect(says(back)).toHaveLength(says(odd).length);
+      }
+    }
+  });
+});

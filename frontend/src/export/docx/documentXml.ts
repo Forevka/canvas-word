@@ -28,7 +28,7 @@ import type {
   TableCondOverrides,
 } from "@cw/shared";
 import type { BibliographyData, DerivedCitations, Document, FieldSpec } from "@cw/shared";
-import { bibliographyParagraphs, buildInstruction, effectiveSection, inRange, isBibliography, NESTED_MERGE_FIELD, parseFieldInstruction, parseFieldSpec, parseTocInstruction } from "@cw/shared";
+import { bibliographyParagraphs, buildInstruction, effectiveSection, inRange, isBibliography, itemsOf, NESTED_MERGE_FIELD, parseFieldInstruction, parseFieldSpec, parseTocInstruction } from "@cw/shared";
 import { CITED_ONLY } from "../../import/docx/sources";
 import { pxToEighthPoints, pxToEmu, pxToHalfPoints, pxToTwips } from "../units";
 import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
@@ -278,12 +278,13 @@ function wordControl(kind: "w:citation" | "w:bibliography", content: string, ctx
 /** A citation as Word has it: a field in a control, with what it says now as its result. */
 function citationXml(def: FieldDef, spec: Extract<FieldSpec, { type: "CITATION" }>, kept: Run[], ctx: PartCtx): string {
   const result = kept.map((r) => el("w:r", undefined, rPrXml(r.style) + runContent(r.text))).join("");
+  const cited = itemsOf(spec);
   // What a file said is kept for as long as it cites the same.
   const was = parseFieldSpec(parseFieldInstruction(def.instruction), kept[0]!.style);
-  const same = was?.type === "CITATION" && JSON.stringify(was.items) === JSON.stringify(spec.items) && def.instruction !== buildInstruction(spec);
+  const same = was?.type === "CITATION" && JSON.stringify(was.items) === JSON.stringify(cited) && def.instruction !== buildInstruction(spec);
   // Without the author Word puts the title there, unless told not to. MLA has only the title then.
   const mla = ctx.citing.derived.style === "mla";
-  const items = spec.items.map((it) => (it.suppressAuthor ? { ...it, suppressTitle: !mla || !!it.locator } : it));
+  const items = cited.map((it) => (it.suppressAuthor ? { ...it, suppressTitle: !mla || !!it.locator } : it));
   const instruction = same ? def.instruction : buildInstruction({ ...spec, items });
   return wordControl("w:citation", fldRun("begin") + instrRun(instruction) + fldRun("separate") + result + fldRun("end"), ctx);
 }

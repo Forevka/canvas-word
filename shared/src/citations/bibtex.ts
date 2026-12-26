@@ -1,8 +1,9 @@
 // BibTeX and BibLaTeX: what reference managers and publishers' "cite this" buttons give out.
 
+import { own } from "./clean";
 import { decodeLatex, dropBraces, encodeLatex } from "./latex";
 import { isSource, makeTag, type ReadSources } from "./tags";
-import { bareDoi, sentenceCase } from "./text";
+import { bare, bareDoi, sentenceCase, WORD } from "./text";
 import type { Source, SourceDate, SourceName, SourceType } from "./types";
 
 const TYPES: Record<string, SourceType> = {
@@ -19,9 +20,19 @@ interface RawEntry {
   fields: Record<string, string>;
 }
 
+/** How much a file can say by naming what it said before: names can be made of names. */
+class Allowance {
+  constructor(private left: number) {}
+  take(length: number): boolean {
+    if (length > this.left) return false;
+    this.left -= length;
+    return true;
+  }
+}
+
 /** Splits a file into entries. What it can't make sense of is skipped, up to the next "@". */
-function readEntries(text: string): RawEntry[] {
-  const strings: Record<string, string> = Object.fromEntries(MONTHS.map((m, i) => [m, String(i + 1)]));
+function readEntries(text: string, repeats: Allowance): RawEntry[] {
+  const strings = new Map(MONTHS.map((m, i) => [m, String(i + 1)]));
   const out: RawEntry[] = [];
   let i = 0;
   const space = (): void => {
@@ -50,7 +61,8 @@ function readEntries(text: string): RawEntry[] {
       else {
         const word = /^[^\s,#{}()"=]+/.exec(text.slice(i, i + 200))?.[0] ?? "";
         i += word.length;
-        v += strings[word.toLowerCase()] ?? word;
+        const named = strings.get(word.toLowerCase());
+        v += named !== undefined && repeats.take(named.length) ? named : word;
       }
       while (/\s/.test(text[i] ?? "")) i++;
       if (text[i] !== "#") return v;
@@ -73,10 +85,10 @@ function readEntries(text: string): RawEntry[] {
     }
     let key = "";
     if (type !== "string") {
-      key = /^[^,})\s]*/.exec(text.slice(i).trimStart())?.[0] ?? "";
+      key = /^[^,})\s]*/.exec(text.slice(i, i + 1000).trimStart())?.[0] ?? "";
       i = text.indexOf(key, i) + key.length;
     }
-    const fields: Record<string, string> = {};
+    const fields = Object.create(null) as Record<string, string>;
     for (;;) {
       space();
       if (i >= text.length || text[i] === end) {
@@ -87,7 +99,7 @@ function readEntries(text: string): RawEntry[] {
       if (!name) break; // a broken entry: the next one starts at its own "@"
       i += name[0].length;
       const v = value();
-      if (type === "string") strings[name[1]!.toLowerCase()] = v;
+      if (type === "string") strings.set(name[1]!.toLowerCase(), v);
       else fields[name[1]!.toLowerCase()] ??= v;
     }
     if (type !== "string") out.push({ type, key, fields });
@@ -145,8 +157,8 @@ function readTitle(value: string | undefined): string | undefined {
   const title = dropBraces(text);
   if (kept.length === 0) return title;
   // Words that mix braces and letters, "{B}ayesian", are kept whole.
-  const whole = text.split(/\s+/).filter((w) => /\{[^{}]*\p{Lu}/u.test(w)).map((w) => dropBraces(w).replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ""));
-  return sentenceCase(title, new Set([...kept.map((w) => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "")), ...whole]));
+  const whole = text.split(/\s+/).filter((w) => /\{[^{}]*\p{Lu}/u.test(w)).map((w) => bare(dropBraces(w), WORD));
+  return sentenceCase(title, new Set([...kept.map((w) => bare(w, WORD)), ...whole]));
 }
 
 export function readDate(text: string | undefined): SourceDate | undefined {
@@ -163,21 +175,34 @@ const LANGUAGES: Record<string, string> = { english: "en", american: "en-US", br
 export const parseBibtex = (text: string): Source[] => readBibtex(text).sources;
 
 export function readBibtex(text: string): ReadSources {
-  const entries = readEntries(text);
+  const repeats = new Allowance(1_000_000 + 4 * text.length);
+  const entries = readEntries(text, repeats);
   const byKey = new Map(entries.map((e) => [e.key.toLowerCase(), e]));
+  /** What a parent gives, and how much that is. */
+  const given = new Map<RawEntry, { fields: Record<string, string>; size: number }>();
+  const from = (parent: RawEntry | undefined): Record<string, string> => {
+    if (!parent) return {};
+    let g = given.get(parent);
+    if (!g) {
+      const { title } = parent.fields;
+      const fields = { ...parent.fields, ...(title ? { booktitle: title } : {}) };
+      given.set(parent, (g = { fields, size: Object.values(fields).reduce((n, v) => n + v.length, 0) }));
+    }
+    return repeats.take(g.size) ? g.fields : {};
+  };
   const used = new Set<string>();
   const out: Source[] = [];
   for (const e of entries) {
     // crossref: a paper takes what it doesn't say from its proceedings.
     const parent = e.fields["crossref"] ? byKey.get(e.fields["crossref"].toLowerCase()) : undefined;
-    const own = e.fields;
-    const inherited = parent ? { ...parent.fields, ...(parent.fields["title"] ? { booktitle: parent.fields["title"] } : {}) } : {};
-    const raw = (...names: string[]): string | undefined => names.map((n) => own[n]).find((v) => v?.trim()) ?? names.map((n) => (n === "title" || n === "author" ? undefined : (inherited as Record<string, string>)[n])).find((v) => v?.trim());
+    const mine = e.fields;
+    const inherited = from(parent);
+    const raw = (...names: string[]): string | undefined => names.map((n) => mine[n]).find((v) => v?.trim()) ?? names.map((n) => (n === "title" || n === "author" ? undefined : own(inherited, n))).find((v) => v?.trim());
     const get = (...names: string[]): string | undefined => {
       const v = raw(...names);
       return v === undefined ? undefined : dropBraces(decodeLatex(v)) || undefined;
     };
-    let type = TYPES[e.type] ?? "other";
+    let type = own(TYPES, e.type) ?? "other";
     const url = raw("url", "howpublished")?.match(/https?:\/\/[^\s{}]+/)?.[0]?.replace(/\\([_%&#~])/g, "$1");
     if (type === "other" && url && !get("journal", "journaltitle", "publisher", "booktitle")) type = "webpage";
     const date = readDate(get("date")) ?? {};
@@ -187,8 +212,8 @@ export function readBibtex(text: string): ReadSources {
     const eprint = get("eprint");
     const arxiv = eprint && /arxiv/i.test(get("archiveprefix", "eprinttype") ?? "") ? eprint : undefined;
     const doi = get("doi") ?? /doi\.org\/(10\.\S+)/i.exec(url ?? "")?.[1];
-    const title = readTitle(own["title"]);
-    const subtitle = readTitle(own["subtitle"]);
+    const title = readTitle(mine["title"]);
+    const subtitle = readTitle(mine["subtitle"]);
     const accessed = readDate(get("urldate", "lastchecked"));
     const genre =
       e.type === "mastersthesis" ? (get("type") ?? "Master's thesis") : e.type === "phdthesis" ? get("type") : get("type")?.replace(/^phdthesis$/i, "PhD thesis").replace(/^mathesis$/i, "Master's thesis");
@@ -213,7 +238,7 @@ export function readBibtex(text: string): ReadSources {
       accessed,
       number: (type === "article" ? get("eid", "articleno") : get("number")) ?? (arxiv ? `arXiv:${arxiv}` : undefined),
       genre,
-      language: ((l) => (l ? (LANGUAGES[l.toLowerCase()] ?? (/^[a-z]{2}(-|$)/i.test(l) ? l : undefined)) : undefined))(get("langid", "language")),
+      language: ((l) => (l ? (own(LANGUAGES, l.toLowerCase()) ?? (/^[a-z]{2}(-|$)/i.test(l) ? l : undefined)) : undefined))(get("langid", "language")),
     };
     const s = { tag: "", type } as Source;
     for (const [k, v] of Object.entries(fields)) if (v !== undefined && v !== "") (s as unknown as Record<string, unknown>)[k] = v;
@@ -233,8 +258,7 @@ export function toBibtex(sources: Iterable<Source>): string {
   const out: string[] = [];
   for (const s of sources) {
     const type = s.type === "thesis" && /master|магіст/i.test(s.genre ?? "") ? "mastersthesis" : TO_BIBTEX[s.type];
-    let key = s.tag.replace(/[^\p{L}\p{N}_:.-]/gu, "") || "source";
-    while (used.has(key)) key += "a";
+    const key = makeTag(s, used, s.tag);
     used.add(key);
     const people = (names: SourceName[] | undefined): string | undefined =>
       names?.map((n) => (n.family ? [n.family, n.suffix, n.given].filter(Boolean).map((p) => encodeLatex(p!)).join(", ") : `{${encodeLatex(n.literal ?? n.given ?? "")}}`)).join(" and ");
@@ -258,7 +282,7 @@ export function toBibtex(sources: Iterable<Source>): string {
       ["number", text(s.type === "article" ? s.issue : s.number)],
       ["issue", text(s.type === "article" ? undefined : s.issue)],
       ["eid", text(s.type === "article" ? s.number : undefined)],
-      ["pages", text(s.pages?.replace(/\s*[–-]+\s*/g, "--"))],
+      ["pages", text(s.pages?.split(/[–-]+/).map((p) => p.trim()).join("--"))],
       ["edition", text(s.edition)],
       ["type", text(s.genre)],
       ["doi", s.DOI ? bareDoi(s.DOI) : undefined],

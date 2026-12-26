@@ -1,6 +1,6 @@
 // "Insert citation": find a source by a word or two, Enter to take it, Enter again to insert.
 // Pages and words around it are optional.
-import { CITATION_STYLES, citationItems, deriveCitations, makeTag, matchesSource, sameSource, type CitationItem, type Source } from "@cw/shared";
+import { CITATION_STYLES, citationItems, deriveCitations, makeTag, matchesSource, sameSource, sourcesOf, type CitationItem, type Source } from "@cw/shared";
 import { editCitationCmd, insertCitationCmd, previewCitation, suggestCitationCmd } from "../../editor/citations";
 import { createDialogShell } from "../dialogShell";
 import { cleanSources, type CitationEnv } from "./host";
@@ -13,7 +13,7 @@ export function showCitationBox(env: CitationEnv, fieldId?: string): void {
   const items: CitationItem[] = fieldId ? (citationItems(doc(), fieldId) ?? []).map((it) => ({ ...it })) : [];
   /** Chosen, but not in the document yet. */
   const coming = new Map<string, Source>();
-  const sourceOf = (tag: string): Source | undefined => coming.get(tag) ?? doc().sources?.[tag];
+  const sourceOf = (tag: string): Source | undefined => coming.get(tag) ?? sourcesOf(doc()).get(tag);
 
   const shell = createDialogShell({ surfaces: env.surfaces, prefix: "cw-cite", cssId: "cw-cite-styles", css: CSS, title: "", onClose: env.focus });
   const { body, foot, titleEl, signal } = shell;
@@ -112,7 +112,7 @@ export function showCitationBox(env: CitationEnv, fieldId?: string): void {
   };
 
   const take = (s: Source): void => {
-    const known = [...Object.values(doc().sources ?? {}), ...coming.values()].find((k) => sameSource(k, s));
+    const known = [...sourcesOf(doc()).values(), ...coming.values()].find((k) => sameSource(k, s));
     const tag = known?.tag ?? makeTag(s, { has: (t) => !!sourceOf(t) }, s.tag);
     if (!known) coming.set(tag, { ...s, tag });
     if (!items.some((it) => it.tag === tag)) {
@@ -147,7 +147,7 @@ export function showCitationBox(env: CitationEnv, fieldId?: string): void {
   const drawList = async (): Promise<void> => {
     const mine = ++round;
     const query = search.value.trim();
-    const own = Object.values(doc().sources ?? {}).filter((s) => !items.some((it) => it.tag === s.tag) && matchesSource(s, query)).sort((a, b) => shortName(a).localeCompare(shortName(b)));
+    const own = [...sourcesOf(doc()).values()].filter((s) => !items.some((it) => it.tag === s.tag) && matchesSource(s, query)).sort((a, b) => shortName(a).localeCompare(shortName(b)));
     const draw = (library: Source[], note = ""): void => {
       picks = [];
       list.replaceChildren();

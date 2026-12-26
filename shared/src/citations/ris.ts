@@ -1,5 +1,6 @@
 // RIS: what library catalogues and databases give out.
 
+import { own } from "./clean";
 import { isSource, makeTag, type ReadSources } from "./tags";
 import { bareDoi } from "./text";
 import type { Source, SourceDate, SourceName, SourceType } from "./types";
@@ -44,7 +45,7 @@ export function readRis(text: string): ReadSources {
       const all = keys.flatMap((k) => f.get(k) ?? []).map(readName);
       return all.length ? all : undefined;
     };
-    const type = TYPES[(get("TY") ?? "").toUpperCase()] ?? "other";
+    const type = own(TYPES, (get("TY") ?? "").toUpperCase()) ?? "other";
     const part = type === "chapter" || type === "conference";
     const from = get("SP");
     const to = get("EP");

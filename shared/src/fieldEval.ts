@@ -15,6 +15,7 @@ import type { CharStyle, FieldSpec, IfOp, PageNumFmt, RefShow, Run } from "./mod
 import { NESTED_MERGE_FIELD, parseFieldInstruction, type ParsedFieldInstruction } from "./fields";
 import { wordFieldName } from "./mailMerge/recipients";
 import { textOfRuns } from "./model/text";
+import { itemsOf } from "./citations/clean";
 import type { CitationItem } from "./citations/types";
 
 export interface FieldEvalCtx {
@@ -151,7 +152,7 @@ export function evaluateField(spec: FieldSpec, baseStyle: CharStyle, ctx: FieldE
       return { kind: "runs", runs: [{ text: page != null ? String(page) : "?", style: { ...baseStyle } }] };
     }
     case "CITATION":
-      return { kind: "runs", runs: [{ text: ctx.citation?.(spec.items) ?? `(${spec.items.map((i) => i.tag).join("; ")})`, style: { ...baseStyle } }] };
+      return { kind: "runs", runs: [{ text: ctx.citation?.(itemsOf(spec)) ?? `(${itemsOf(spec).map((i) => i.tag).join("; ")})`, style: { ...baseStyle } }] };
   }
 }
 
@@ -265,7 +266,7 @@ export function buildInstruction(spec: FieldSpec): string {
     case "PAGEREF": return ` PAGEREF ${spec.bookmark} \\h `;
     case "MERGEFIELD": return ` MERGEFIELD ${wordFieldName(spec.name)} \\* MERGEFORMAT `;
     case "CITATION": {
-      const items = spec.items.map((it, i) => {
+      const items = itemsOf(spec).map((it, i) => {
         const says = [["\\f", it.prefix && `${it.prefix} `], ["\\s", it.suffix && `, ${it.suffix}`], ["\\p", it.locator], ["\\v", it.volume]] as const;
         const texts = says.flatMap(([sw, v]) => (v ? [` ${sw} ${quote(v)}`] : [])).join("");
         const flags = `${it.suppressAuthor ? " \\n" : ""}${it.suppressTitle ? " \\t" : ""}${it.suppressYear ? " \\y" : ""}`;

@@ -1,5 +1,7 @@
 // CSL-JSON: what Zotero and most web services exchange.
 
+import { readDate } from "./bibtex";
+import { own } from "./clean";
 import { isSource, makeTag, type ReadSources } from "./tags";
 import { bareDoi } from "./text";
 import type { Source, SourceDate, SourceName, SourceType } from "./types";
@@ -13,7 +15,7 @@ const FROM: Record<SourceType, string> = {
 };
 
 type Json = Record<string, unknown>;
-const str = (v: unknown): string | undefined => (typeof v === "string" ? v.replace(/<\/?(?:i|b|sup|sub|sc|span)\b[^>]*>/gi, "").trim() || undefined : typeof v === "number" ? String(v) : Array.isArray(v) ? str(v[0]) : undefined);
+const str = (v: unknown): string | undefined => (typeof v === "string" ? v.replace(/<\/?(?:i|b|sup|sub|sc|span)\b[^<>]*>/gi, "").trim() || undefined : typeof v === "number" ? String(v) : Array.isArray(v) && !Array.isArray(v[0]) ? str(v[0]) : undefined);
 
 function names(v: unknown): SourceName[] | undefined {
   if (!Array.isArray(v)) return undefined;
@@ -36,11 +38,10 @@ function date(v: unknown): SourceDate | undefined {
   const parts = Array.isArray(d["date-parts"]) ? (d["date-parts"] as unknown[])[0] : undefined;
   if (Array.isArray(parts) && parts[0] !== null && parts[0] !== undefined) {
     const [, m, day] = parts.map((p) => Number(p));
-    return { year: String(parts[0]), ...(m && m >= 1 && m <= 12 ? { month: m, ...(day ? { day } : {}) } : {}) };
+    return { year: String(parts[0]), ...(m && m >= 1 && m <= 12 ? { month: m, ...(day && day >= 1 && day <= 31 ? { day } : {}) } : {}) };
   }
   const raw = str(d["raw"]) ?? str(d["literal"]);
-  const m = /^(\d{4})(?:-(\d{1,2}))?(?:-(\d{1,2}))?$/.exec(raw ?? "");
-  if (m) return { year: m[1]!, ...(m[2] ? { month: Number(m[2]) } : {}), ...(m[3] ? { day: Number(m[3]) } : {}) };
+  if (/^\d{4}(-\d{1,2}){0,2}$/.test(raw ?? "")) return readDate(raw);
   return raw ? { year: raw } : undefined;
 }
 
@@ -54,7 +55,7 @@ export function readCslJson(text: string): ReadSources {
   const out: Source[] = [];
   for (const it of items as Json[]) {
     if (!it || typeof it !== "object") continue;
-    const type = TYPES[str(it["type"]) ?? ""] ?? "other";
+    const type = own(TYPES, str(it["type"]) ?? "") ?? "other";
     const doi = str(it["DOI"]);
     const container = str(it["container-title"]);
     const number = str(it["number"]) ?? str(it["article-number"]);

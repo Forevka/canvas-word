@@ -1,6 +1,6 @@
 // The sources of a Word document: a part of its custom XML that Word knows by its namespace
 // (b:Sources). They become Document.sources; export/docx/sourcesXml.ts writes them back.
-import { makeTag, type CarriedPart, type CitationSettings, type CitationStyleId, type Source, type SourceName, type SourceType } from "@cw/shared";
+import { makeTag, own, type CarriedPart, type CitationSettings, type CitationStyleId, type Source, type SourceName, type SourceType } from "@cw/shared";
 import type { Relationships } from "./relationships";
 import { attr, children, parseXml, textOf, type XmlNode } from "./xml";
 import type { Archive } from "./zip";
@@ -24,10 +24,10 @@ function rootOf(xml: string): XmlNode | undefined {
 const child = (n: XmlNode, name: string): XmlNode | undefined => children(n).find((c) => local(c.tagName) === name);
 
 const escape = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-/** An element as Word writes it, whatever prefix it came with. */
-export function sourceXml(n: XmlNode): string {
-  const kids = children(n);
-  const inner = kids.length ? kids.map(sourceXml).join("") : escape(textOf(n));
+/** An element as Word writes it, whatever prefix it came with. Word's own are three deep. */
+export function sourceXml(n: XmlNode, depth = 0): string {
+  const kids = depth < 20 ? children(n) : [];
+  const inner = kids.length ? kids.map((k) => sourceXml(k, depth + 1)).join("") : escape(textOf(n));
   return `<b:${local(n.tagName)}>${inner}</b:${local(n.tagName)}>`;
 }
 
@@ -150,7 +150,7 @@ function readSource(node: XmlNode, used: Map<string, Source>): Source | undefine
     take("DayAccessed");
   }
   const lcid = fields.get("LCID");
-  const language = lcid && (LANGUAGES[lcid] ?? (/^[a-z]{2,3}(-|$)/i.test(lcid) ? lcid : undefined));
+  const language = lcid && (own(LANGUAGES, lcid) ?? (/^[a-z]{2,3}(-|$)/i.test(lcid) ? lcid : undefined));
   if (language || lcid === "0") take("LCID");
   set("language", language);
   set("guid", take("Guid"));

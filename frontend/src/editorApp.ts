@@ -617,7 +617,9 @@ const isAutoformatOn = (rule: AutoformatRule): boolean => {
   const { autoformat } = config.behavior;
   return autoformat !== false && (autoformat[rule] ?? isOnByDefault(rule));
 };
+const takesCitations = (): boolean => !sync || sync.serverProtocol >= 2;
 const editorOpts = {
+  takesCitations,
   surfaces,
   features,
   engine,
@@ -882,6 +884,7 @@ const connectSync = (docId: string, startVersion: number, cursor?: string, share
     onRole: (role, may) => {
       setRights(may);
       setAccess(role);
+      syncToolbar(); // what the server takes is known now
     },
     onRefused: (code, message) => {
       if (s.status().state === "failed") {
@@ -3024,8 +3027,9 @@ if (toolbar) {
   }, "font-size:11px;");
 
   group(references, "Citations & bibliography", "citations");
-  const mayCite = (): boolean => editor.getMode() !== "view";
-  enable(bigBtn(ICONS.cite, "Citation", "Insert citation (Ctrl+Alt+C)", () => editor.openCitation()), mayCite, "not while viewing");
+  const mayCite = (): boolean => editor.getMode() !== "view" && takesCitations();
+  const noCiting = "not while viewing, or before the server is updated";
+  enable(bigBtn(ICONS.cite, "Citation", "Insert citation (Ctrl+Alt+C)", () => editor.openCitation()), mayCite, noCiting);
   const citeRows = el("div", "rib-rows");
   controls.appendChild(citeRows);
   const citeRow = (): void => {
@@ -3052,7 +3056,7 @@ if (toolbar) {
   };
   citeRow();
   const wideBtn = (icon: string, label: string, title: string, run: () => void): void => {
-    const b = enable(btn(`${icon}<span>${label}</span>`, title, run), mayCite, "not while viewing");
+    const b = enable(btn(`${icon}<span>${label}</span>`, title, run), mayCite, noCiting);
     b.style.cssText = "width:auto;gap:4px;padding:0 6px;";
   };
   wideBtn(ICONS.sources, "Sources", "Sources — add, correct, import and export what you cite", () => editor.openSources());

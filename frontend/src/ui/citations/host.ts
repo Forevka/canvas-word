@@ -1,5 +1,5 @@
 // What a host can give for citing: see the `citations` option.
-import { CITATION_STYLES, DEFAULT_CITATION_STYLE, cleanSource, type CitationStyleId, type CitationStyleInfo, type Document, type Source } from "@cw/shared";
+import { CITATION_STYLES, cleanSource, knownStyle, sourcesOf, type CitationStyleId, type CitationStyleInfo, type Document, type Source } from "@cw/shared";
 import type { Command, EditorState } from "../../editor/state";
 import type { SurfaceManager } from "../surfaceManager";
 
@@ -34,9 +34,9 @@ export interface CitationEnv {
 
 /** The host's style, for a document that has nothing to cite yet. */
 export const firstStyle = (host: CitationsOptions, doc: Document): CitationStyleId | undefined =>
-  doc.citationSettings || Object.keys(doc.sources ?? {}).length > 0 ? undefined : host.defaultStyle;
+  doc.citationSettings || sourcesOf(doc).size > 0 ? undefined : host.defaultStyle;
 
-export const styleOf = (host: CitationsOptions, doc: Document): CitationStyleId => doc.citationSettings?.style ?? firstStyle(host, doc) ?? DEFAULT_CITATION_STYLE;
+export const styleOf = (host: CitationsOptions, doc: Document): CitationStyleId => knownStyle(doc.citationSettings?.style ?? firstStyle(host, doc));
 
 /** What there is to choose from, with what the document has now. */
 export const stylesFor = (host: CitationsOptions, doc: Document): CitationStyleInfo[] =>

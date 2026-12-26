@@ -152,3 +152,27 @@ describe("putting documents together", () => {
     expect(Object.values(doc.fields!).map((f) => f.instruction)).toContain(" CITATION A-2 \\l 1033 ");
   });
 });
+
+describe("an editor of version 0.13 in the same document", () => {
+  const doc = make([para("p", run("See "), cite("f1"), run("."))], [field("f1", { tag: "A" })], ["A"]);
+  /** It takes what is typed right after a citation for a part of it. */
+  const typed = applyOps(doc, [{ type: "insertText", at: { blockId: "p", offset: 9 }, text: " well" }]);
+  const theirs = (extra: object): Run[] => [run("See "), run("(old) well", { fieldId: "f1", ...extra }), run(".")];
+
+  it("doesn't make text a part of a citation when it formats it", () => {
+    for (const op of [
+      { type: "setRuns", blockId: "p", runs: theirs({ bold: true }) },
+      { type: "setRuns", blockId: "p", runs: theirs({ bold: true }).slice(1, 2), range: { start: 4, end: 14 } },
+    ] as Op[]) {
+      const after = applyOp(typed, op);
+      expect(shown(after.doc)).toEqual(["See [1] well."]);
+      expect((after.doc.blocks[0] as Paragraph).runs.map((r) => [r.text, r.style.fieldId, r.style.bold])).toEqual([["See ", undefined, false], ["(old)", "f1", true], [" well", undefined, true], [".", undefined, false]]);
+      expect(applyOp(after.doc, after.inverse).doc.blocks).toMatchObject([{ runs: (typed.blocks[0] as Paragraph).runs }]);
+    }
+  });
+  it("can still take a citation's text out of it, and undo that", () => {
+    const mere = applyOp(doc, { type: "setRuns", blockId: "p", runs: [run("See (old).")] });
+    expect(shown(mere.doc)).toEqual(["See (old)."]);
+    expect(shown(applyOp(mere.doc, mere.inverse).doc)).toEqual(["See [1]."]);
+  });
+});

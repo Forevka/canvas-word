@@ -8,6 +8,7 @@ import {
   blockById,
   buildInstruction,
   citationItems,
+  citingFields,
   defaultStylesheet,
   DEFAULT_CHAR_STYLE,
   DEFAULT_PARA_STYLE,
@@ -15,13 +16,15 @@ import {
   documentLanguage,
   freshId,
   isBibliography,
+  itemsOf,
   makeTag,
   newBibliography,
   plainText,
   resolveStyle,
-  sameSource,
+  sourcesOf,
   styleAtRuns,
   textOfRuns,
+  Works,
   type Block,
   type CitationItem,
   type CitationStyleId,
@@ -97,15 +100,18 @@ export function outsideCitations(doc: Document, sel: DocSelection, from: DocPosi
 export function addSourceOps(doc: Document, sources: readonly Source[]): { ops: Op[]; tags: Map<string, string>; added: number } {
   const ops: Op[] = [];
   const tags = new Map<string, string>();
-  const known = new Map(Object.entries(doc.sources ?? {}));
+  const known = new Map(sourcesOf(doc));
+  const works = new Works<Source>();
+  for (const s of known.values()) works.add(s, s);
   let added = 0;
   for (const s of sources) {
-    const same = [...known.values()].find((k) => sameSource(k, s));
+    const same = works.find(s);
     const tag = same?.tag ?? makeTag(s, known, s.tag);
     tags.set(s.tag, tag);
     if (same) continue;
     const source = { ...s, tag };
     known.set(tag, source);
+    works.add(source, source);
     ops.push({ type: "setSource", tag, source });
     added++;
   }
@@ -122,21 +128,22 @@ export function addSourcesCmd(sources: readonly Source[]): Command {
 /** Ops that point citations at other sources. */
 function retagOps(doc: Document, tags: ReadonlyMap<string, string>): Op[] {
   return Object.values(doc.fields ?? {}).flatMap((def): Op[] => {
-    if (def.spec?.type !== "CITATION" || !def.spec.items.some((it) => tags.has(it.tag))) return [];
-    const items: CitationItem[] = [];
-    for (const it of def.spec.items) {
+    if (def.spec?.type !== "CITATION" || !itemsOf(def.spec).some((it) => tags.has(it.tag))) return [];
+    const items = new Map<string, CitationItem>();
+    for (const it of itemsOf(def.spec)) {
       const tag = tags.get(it.tag) ?? it.tag;
+      const key = JSON.stringify([tag, it.locator]);
       // Two sources of one citation can turn out to be one.
-      if (!items.some((x) => x.tag === tag && x.locator === it.locator)) items.push({ ...it, tag });
+      if (!items.has(key)) items.set(key, { ...it, tag });
     }
-    return [{ type: "setField", id: def.id, def: citationDef(def.id, items, def.spec.lcid) }];
+    return [{ type: "setField", id: def.id, def: citationDef(def.id, [...items.values()], def.spec.lcid) }];
   });
 }
 
 /** Changes a source. Its tag can change too, and its citations follow. */
 export function editSourceCmd(tag: string, source: Source): Command {
   return (state) => {
-    const others = new Map(Object.entries(state.doc.sources ?? {}));
+    const others = new Map(sourcesOf(state.doc));
     others.delete(tag);
     const next = { ...source, tag: source.tag === tag ? tag : makeTag(source, others, source.tag) };
     const ops: Op[] = next.tag === tag ? [] : [{ type: "setSource", tag, source: null }];
@@ -149,7 +156,7 @@ export function editSourceCmd(tag: string, source: Source): Command {
 /** Citations of a source that is gone keep saying what they said. */
 export function removeSourcesCmd(tags: readonly string[]): Command {
   return (state) => {
-    const gone = tags.filter((t) => state.doc.sources?.[t]);
+    const gone = tags.filter((t) => sourcesOf(state.doc).has(t));
     if (gone.length === 0) return null;
     return tr([...freezeOps(state.doc, gone), ...gone.map((tag): Op => ({ type: "setSource", tag, source: null }))], state.selection, "command");
   };
@@ -159,7 +166,7 @@ export function removeSourcesCmd(tags: readonly string[]): Command {
 function freezeOps(doc: Document, gone: readonly string[]): Op[] {
   const derived = deriveCitations(doc);
   return Object.values(doc.fields ?? {}).flatMap((def): Op[] => {
-    if (def.spec?.type !== "CITATION" || def.spec.items.some((it) => doc.sources?.[it.tag] && !gone.includes(it.tag))) return [];
+    if (def.spec?.type !== "CITATION" || itemsOf(def.spec).some((it) => sourcesOf(doc).has(it.tag) && !gone.includes(it.tag))) return [];
     const says = derived.citation(def.id);
     if (!says) return [];
     return findFieldRanges(doc, def.id).flatMap((r): Op[] => {
@@ -195,9 +202,8 @@ export function mergeSourcesCmd(groups: readonly (readonly string[])[], merged: 
 /** How often each source is cited. */
 export function citationCounts(doc: Document): Map<string, number> {
   const counts = new Map<string, number>();
-  for (const def of Object.values(doc.fields ?? {})) {
-    if (def.spec?.type !== "CITATION" || findFieldRanges(doc, def.id).length === 0) continue;
-    for (const tag of new Set(def.spec.items.map((it) => it.tag))) counts.set(tag, (counts.get(tag) ?? 0) + 1);
+  for (const id of citingFields(doc)) {
+    for (const tag of new Set(citationItems(doc, id)!.map((it) => it.tag))) counts.set(tag, (counts.get(tag) ?? 0) + 1);
   }
   return counts;
 }

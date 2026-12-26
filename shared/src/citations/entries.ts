@@ -32,7 +32,7 @@ function edition(value: string | undefined, word: string): string {
 
 const labelled = (label: string, value: string | undefined): string => (!value ? "" : /^\p{L}{2,}/u.test(value) ? value : `${label}${value}`);
 const pagesLabel = (pages: string | undefined, one: string, many: string, range: (p: string) => string = enDash): string =>
-  !pages ? "" : /\d\s*(-|–|—|,)\s*\w/.test(pages) ? `${many}${range(pages)}` : /^\w*\d+\w*$/.test(pages.trim()) ? `${one}${pages.trim()}` : pages;
+  !pages ? "" : /\d\s*(-|–|—|,)\s*\w/.test(pages) ? `${many}${range(pages)}` : /^\w+$/.test(pages.trim()) && /\d/.test(pages) ? `${one}${pages.trim()}` : pages;
 const sameAs = (s: Source, text: string | undefined): boolean => !!text && creators(s).names.some((n) => surname(n).toLowerCase() === text.toLowerCase());
 const yearOr = (s: Source, none: string, letter: string): string => (s.year ? `${s.year}${letter}` : `${none}${letter ? `-${letter}` : ""}`);
 

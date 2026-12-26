@@ -12,8 +12,10 @@ import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "../model/defaults";
 import type { Block, CharStyle, CustomBlock, Document, Paragraph, ParaStyle, Run } from "../model/document";
 import { BAND_CONTAINERS } from "../model/document";
 import { defaultStylesheet, resolveStyle, type NamedStyle, type Stylesheet } from "../model/stylesheet";
-import { bibliographyHeading, createCitationFormatter, type CitationFormatter } from "./format";
-import { DEFAULT_CITATION_STYLE, type BibliographyEntry, type CitationItem, type CitationStyleId, type RichText } from "./types";
+import { itemsOf, knownStyle, sourcesOf } from "./clean";
+import { bibliographyHeading, formatterOf, type CitationFormatter } from "./format";
+import { plain } from "./text";
+import type { BibliographyEntry, CitationItem, CitationStyleId, RichText } from "./types";
 
 /** The list of sources is a block of its own, which holds only what it should list. */
 export const BIBLIOGRAPHY_BLOCK = "wordcanvas:bibliography";
@@ -28,7 +30,7 @@ const listsAll = (b: CustomBlock): boolean => (b.data as BibliographyData | unde
 /** The citation that a run belongs to. */
 export const citationItems = (doc: Document, fieldId: string | undefined): readonly CitationItem[] | undefined => {
   const spec = fieldId === undefined ? undefined : doc.fields?.[fieldId]?.spec;
-  return spec?.type === "CITATION" ? spec.items : undefined;
+  return spec?.type === "CITATION" ? itemsOf(spec) : undefined;
 };
 
 /** Goes through the document as a reader does: tables and text boxes where they stand, a note
@@ -68,6 +70,13 @@ export function citedTags(doc: Document): string[] {
   return [...tags];
 }
 
+/** The citations that stand in the text, by the ids of their fields. */
+export function citingFields(doc: Document): Set<string> {
+  const ids = new Set<string>();
+  walk(doc, (r) => void (citationItems(doc, r.style.fieldId) && ids.add(r.style.fieldId!)), () => {});
+  return ids;
+}
+
 /** The language most of the text is in, as a tag, or undefined if nothing tells. */
 export function documentLanguage(doc: Document): string | undefined {
   let latin = 0;
@@ -101,6 +110,9 @@ export interface DerivedCitations {
   /** What a citation says, or undefined where its own text has to do: none of its sources is in
    *  the document. */
   citation(fieldId: string | undefined): RichText | undefined;
+  /** Whether this list only says that another has the same: a document can have any number of
+   *  lists, and each of them is as long as its sources. */
+  isRepeat(list: CustomBlock): boolean;
   /** What it would say with these sources. */
   format(items: readonly CitationItem[]): RichText;
   entries: readonly BibliographyEntry[];
@@ -118,34 +130,50 @@ interface Remembered {
 /** A keystroke makes a new document, and leaves its sources and citations as they were. */
 const remembered = new WeakMap<object, Remembered>();
 const byDocument = new WeakMap<Document, DerivedCitations>();
-const NONE = {};
+/** A citation that says more is shown with its own text. */
+const MAX_CITATION = 20_000;
+/** What the lists of a document add up to before the next one is a repeat. */
+const MAX_ENTRIES = 20_000;
+const MAX_ENTRY_TEXT = 4_000_000;
 
 export function deriveCitations(doc: Document): DerivedCitations {
   const known = byDocument.get(doc);
   if (known) return known;
-  const sources = doc.sources ?? NONE;
-  const style = doc.citationSettings?.style ?? DEFAULT_CITATION_STYLE;
+  const sources = sourcesOf(doc);
+  const style = knownStyle(doc.citationSettings?.style);
   const language = documentLanguage(doc);
   const tags = new Set<string>();
   let all = false;
+  const lists: CustomBlock[] = [];
   walk(doc, (r) => citationItems(doc, r.style.fieldId)?.forEach((it) => tags.add(it.tag)), (b) => {
-    if (isBibliography(b) && listsAll(b)) all = true;
+    if (!isBibliography(b)) return;
+    lists.push(b);
+    if (listsAll(b)) all = true;
   });
   const cited = [...tags];
   const key = JSON.stringify([style, language, all, cited]);
   let mine = remembered.get(sources);
   if (mine?.key !== key) {
-    mine = { key, formatter: createCitationFormatter(sources, { style, cited, all, ...(language ? { language } : {}) }), texts: new WeakMap() };
+    mine = { key, formatter: formatterOf(sources, { style, cited, all, ...(language ? { language } : {}) }), texts: new WeakMap() };
     remembered.set(sources, mine);
   }
   const m = mine;
+  let repeats: Set<CustomBlock> | undefined;
   const derived: DerivedCitations = {
     citation(fieldId) {
       const items = citationItems(doc, fieldId);
-      if (!items?.some((it) => doc.sources?.[it.tag])) return undefined;
+      if (!items?.some((it) => sources.has(it.tag))) return undefined;
       const text = m.texts.get(items) ?? m.formatter.citation(items);
       m.texts.set(items, text);
-      return text;
+      return plain(text).length > MAX_CITATION ? undefined : text;
+    },
+    isRepeat(list) {
+      if (!repeats) {
+        const { entries } = derived;
+        const length = entries.reduce((n, e) => n + plain(e.text).length, 0);
+        repeats = new Set(lists.slice(Math.max(1, Math.floor(Math.min(MAX_ENTRIES / entries.length, MAX_ENTRY_TEXT / length)))));
+      }
+      return repeats.has(list);
     },
     format: (items) => m.formatter.citation(items),
     get entries() {
@@ -216,6 +244,7 @@ export function newBibliography(doc: Document, all: boolean, id: () => string): 
 }
 
 const EMPTY_LIST = "Sources you cite will be listed here.";
+const REPEATED_LIST = "The first list of sources has the same.";
 
 /** The paragraphs of a list of sources. */
 export function bibliographyParagraphs(doc: Document, block: CustomBlock, derived: DerivedCitations): Paragraph[] {
@@ -224,6 +253,7 @@ export function bibliographyParagraphs(doc: Document, block: CustomBlock, derive
   const make = (i: number, runs: Run[]): Paragraph => ({
     kind: "paragraph", id: `${block.id}#${i}`, revision: revisionWith(block.revision, JSON.stringify([runs, para])), runs, style: para, ...common,
   });
-  if (derived.entries.length === 0) return [make(0, [{ text: EMPTY_LIST, style: { ...char, color: "#80868b" } }])];
+  const instead = derived.entries.length === 0 ? EMPTY_LIST : derived.isRepeat(block) ? REPEATED_LIST : undefined;
+  if (instead) return [make(0, [{ text: instead, style: { ...char, color: "#80868b" } }])];
   return derived.entries.map((e, i) => make(i, [...(e.label ? [{ text: `${e.label}\t`, style: char }] : []), ...richRuns(e.text, char)]));
 }

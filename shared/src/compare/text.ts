@@ -1,6 +1,7 @@
 // The words of a paragraph, and which of them are the same in two versions of it.
 
 import type { CharStyle, FieldDef, Paragraph, Run } from "../model/document";
+import { itemsOf } from "../citations/clean";
 import { buildInstruction } from "../fieldEval";
 import { isDerivedField } from "../references";
 import { common, numbered } from "./sequence";
@@ -58,7 +59,7 @@ function atomKey(style: CharStyle, text: string, keys: TokenKeys): string {
     const def = keys.field(style.fieldId);
     // A file says more of a citation than what it cites: its language, and that no title takes the author's place.
     const spec = def?.spec;
-    if (spec?.type === "CITATION") return `field${buildInstruction({ type: spec.type, items: spec.items.map((it) => (it.suppressAuthor ? { ...it, suppressTitle: false } : it)) })}`;
+    if (spec?.type === "CITATION") return `field${buildInstruction({ type: spec.type, items: itemsOf(spec).map((it) => (it.suppressAuthor ? { ...it, suppressTitle: false } : it)) })}`;
     const code = def?.instruction.trim().replace(/\s+/g, " ") ?? "";
     return isComputed(def) ? `field ${code}` : `field ${code} ${text}`;
   }

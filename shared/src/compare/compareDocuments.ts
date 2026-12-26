@@ -11,6 +11,7 @@ import type { ListDefinition } from "../model/lists";
 import { foldRegistries, reconcileSource } from "../model/merge";
 import { gridColumnCount, normalizeRuns, sliceRuns } from "../model/ops";
 import { effectiveSection } from "../model/sections";
+import { sourcesOf } from "../citations/clean";
 import { sameSource } from "../citations/sources";
 import { resolveReferences } from "../references";
 import { align, bagOf, columnsOf, describeBlock, describeRow, sharedWords, textOfBlocks, textOfRow, type Alignable } from "./align";
@@ -71,13 +72,13 @@ export function compareDocuments(before: Document, after: Document, opts: Compar
 /** Both are versions of one document: a source that was corrected is still the same source, and
  *  as it is now, like the style to cite in. */
 function withSourcesOf(before: Document, after: Document): Document {
-  const sources = { ...before.sources };
-  for (const [tag, now] of Object.entries(after.sources ?? {})) {
-    const was = sources[tag];
-    if (was && (sameSource(was, now) || was.title === now.title || JSON.stringify(was.author) === JSON.stringify(now.author))) sources[tag] = now;
+  const sources = new Map(sourcesOf(before));
+  for (const [tag, now] of sourcesOf(after)) {
+    const was = sources.get(tag);
+    if (was && (sameSource(was, now) || was.title === now.title || JSON.stringify(was.author) === JSON.stringify(now.author))) sources.set(tag, now);
   }
   const settings = after.citationSettings ?? before.citationSettings;
-  return { ...before, ...(before.sources ? { sources } : {}), ...(settings ? { citationSettings: settings } : {}) };
+  return { ...before, ...(before.sources ? { sources: Object.fromEntries(sources) } : {}), ...(settings ? { citationSettings: settings } : {}) };
 }
 
 const EXCERPT = 400;
