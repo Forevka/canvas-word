@@ -76,7 +76,9 @@ export function tryApplyEdit(doc: Document, op: Op): ApplyResult | null {
     return applyEdit(doc, op);
   } catch {
     // Something malformed in the document can be in the way of every edit. People see it put
-    // right, so what they do there must not be lost.
+    // right, so what they do there must not be lost. Versions before protocol 2 dropped such
+    // an edit, and a log doesn't say who wrote it; but their editors didn't send what they
+    // couldn't apply themselves, and the server no longer takes what does this to a document.
     const sound = soundDocument(doc);
     return sound === doc ? null : tryApplyEdit(sound, op);
   }

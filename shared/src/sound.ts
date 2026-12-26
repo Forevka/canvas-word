@@ -34,6 +34,9 @@ interface Found {
   unnamed: number;
   /** Something is `missing`. */
   lost: boolean;
+  /** Blocks, rows, cells or text aren't what they have to be. Older versions stop at that
+   *  whenever they look for a paragraph, and drop the edit. */
+  broken: boolean;
 }
 
 /** `v` itself if it can stand there, what comes nearest, or undefined for nothing at all. */
@@ -73,7 +76,7 @@ const list = <T>(rule: Rule<T>, instead?: (found: Found) => T): Rule<T[]> => (v,
     const good = rule(item, found);
     if (good !== item || good === undefined) same = false;
     if (good !== undefined) out.push(good);
-    else if (instead) out.push(instead(found));
+    else if (instead) out.push(broken(instead)(found));
   }
   return same ? (v as T[]) : out;
 };
@@ -142,6 +145,12 @@ const missing = (found: Found): never => {
   found.lost = true;
   return undefined as never;
 };
+/** Nor can the document do without this. */
+const broken = <T>(instead: (found: Found) => T) => (found: Found): T => {
+  found.broken = true;
+  return instead(found);
+};
+const orBroken = <T>(rule: Rule<T>): Rule<T> => (v, found) => rule(v, found) ?? broken(() => undefined as never)(found);
 /** What `rule` gives, unless something is `missing`. */
 const complete = <T>(rule: Rule<T>): Rule<T> => (v, found) => {
   const before = found.lost;
@@ -205,8 +214,8 @@ const charStyle = shape<CharStyle>(charRules, {
   fontFamily: always(fontFamily), fontSizePx: always(fontSizePx), bold: no, italic: no, underline: no, strikethrough: no, color: always(color),
 });
 const charPatch = shape<Partial<CharStyle>>(charRules, {});
-const run = shape<Run>({ text, style: charStyle }, { text: none, style: always(DEFAULT_CHAR_STYLE) });
-const runs = list(run);
+const run = shape<Run>({ text, style: charStyle }, { text: broken(none), style: broken(always(DEFAULT_CHAR_STYLE)) });
+const runs = list(run, () => ({ text: "", style: DEFAULT_CHAR_STYLE }));
 
 // ---- blocks ----
 
@@ -254,7 +263,7 @@ const newOwn = { id: newId, revision: zero };
 const noRuns = always<Run[]>([{ text: "", style: DEFAULT_CHAR_STYLE }]);
 const paragraph = shape<Paragraph>(
   { ...own, kind: word, runs: (v, found) => { const good = runs(v, found); return good?.length === 0 ? noRuns() : good; }, style: paraStyle, paraId: text, textId: text },
-  { ...newOwn, kind: always("paragraph"), runs: noRuns, style: always(DEFAULT_PARA_STYLE) },
+  { ...newOwn, kind: always("paragraph"), runs: broken(noRuns), style: always(DEFAULT_PARA_STYLE) },
 );
 const emptyParagraph = (found: Found): Paragraph => ({ kind: "paragraph", id: newId(found), revision: 0, runs: noRuns(), style: DEFAULT_PARA_STYLE });
 
@@ -285,7 +294,7 @@ const geometry = shape<ShapeBlock["geometry"]>(
   { preset: word, adjust: map(size), custom: shape<ShapePath>({ segments: list(segment) }, { segments: always([]) }) },
   { preset: always("rect") },
 );
-const shapeText = shape<NonNullable<ShapeBlock["text"]>>({ blocks: paragraphs }, { blocks: always([]) });
+const shapeText = shape<NonNullable<ShapeBlock["text"]>>({ blocks: paragraphs }, { blocks: broken(always([])) });
 const shapeBlock: Rule<ShapeBlock> = (v, found) => shapes(v, found);
 const group: Rule<ShapeGroup> = shape<ShapeGroup>(
   {
@@ -295,7 +304,7 @@ const group: Rule<ShapeGroup> = shape<ShapeGroup>(
   { children: always([]), childOffsetXPx: zero, childOffsetYPx: zero, childExtentXPx: always(1), childExtentYPx: always(1) },
 );
 const shapes: Rule<ShapeBlock> = shape<ShapeBlock>(
-  { ...own, kind: word, geometry, group, fill, stroke, text: shapeText, widthPx: size, heightPx: size, alt: text, align: word, rotation: size, wrap: word, anchor, drawingId },
+  { ...own, kind: word, geometry, group, fill, stroke, text: orBroken(shapeText), widthPx: size, heightPx: size, alt: text, align: word, rotation: size, wrap: word, anchor, drawingId },
   { ...newOwn, kind: always("shape"), geometry: always({ preset: "rect" }), widthPx: always(1), heightPx: always(1), align: always("left") },
 );
 
@@ -308,22 +317,23 @@ const cell = shape<TableCell>(
     preferredWidth: shape<NonNullable<TableCell["preferredWidth"]>>({ px: size, type: word }, { px: zero, type: always("abs") }),
     vAlign: word, textDirection: word, noWrap: flag, fitText: flag, hideMark: flag,
   },
-  { id: newId, blocks: (found) => [emptyParagraph(found)] },
+  { id: newId, blocks: broken((found) => [emptyParagraph(found)]) },
 );
 const cells = list(cell, (found) => ({ id: newId(found), blocks: [emptyParagraph(found)] }));
 const rowHeight = shape<NonNullable<RowProps["height"]>>({ value: size, rule: word }, { value: zero, rule: always("atLeast") });
 const tableRow = shape<TableRow>(
   { cells, props: shape<RowProps>({ carried, height: rowHeight, cantSplit: flag, repeatHeader: flag }, {}) },
-  { cells: always([]) },
+  { cells: broken(always([])) },
 );
+const tableRows = list(tableRow, always({ cells: [] }));
 const condOverrides = shape<TableCondOverrides>({ firstRow: flag, lastRow: flag, firstCol: flag, lastCol: flag, bandRows: flag, bandCols: flag }, {});
 const tableWidth = shape<NonNullable<TableBlock["preferredWidth"]>>({ type: word, value: size }, { type: always("px"), value: zero });
 const table = shape<TableBlock>(
   {
-    ...own, carried, kind: word, rows: list(tableRow, always({ cells: [] })), colFractions: list(size), widthMode: word, preferredWidth: tableWidth, align: word, indentPx: size,
+    ...own, carried, kind: word, rows: tableRows, colFractions: list(size), widthMode: word, preferredWidth: tableWidth, align: word, indentPx: size,
     bidiVisual: flag, overlap: word, caption: text, description: text, defaultBorders: tableBorders, defaultShading: text, defaultCellMargin: sides, styleId: name, condOverrides,
   },
-  { ...newOwn, kind: always("table"), rows: always([]) },
+  { ...newOwn, kind: always("table"), rows: broken(always([])) },
 );
 
 const carriedPartRules: Rules<CarriedPart> = { path: text, contentType: text, relType: text, text, base64: text, parts: (v, found) => carriedParts(v, found) };
@@ -425,7 +435,7 @@ const citationSettings = shape<CitationSettings>(
   { style: always("apa") },
 );
 
-const notes = map(paragraphs);
+const notes = map(orBroken(paragraphs));
 const document = shape<Document>(
   {
     parts: list(carriedPart), carried, section, blocks, watermark, stylesheet, lists: map(listDefinition), tableStyles, footnotes: notes, endnotes: notes, sdts: map(contentControl),
@@ -434,8 +444,8 @@ const document = shape<Document>(
     docId: text, wordGoal: number, sources: ofCitations, citationSettings,
   },
   {
-    section: () => ({ pageWidthPx: 816, pageHeightPx: 1056, marginPx: margins() }),
-    blocks: (found) => [emptyParagraph(found)],
+    section: broken(() => ({ pageWidthPx: 816, pageHeightPx: 1056, marginPx: margins() })),
+    blocks: broken((found) => [emptyParagraph(found)]),
   },
 );
 
@@ -478,7 +488,7 @@ const ops: { [T in Op["type"]]: Rule<O<T>> } = {
     {
       type: word, blockId: text,
       patch: shape<O<"setShapeProps">["patch"]>(
-        { widthPx: size, heightPx: size, align: word, geometry, fill: orNull(fill), stroke: orNull(stroke), rotation: orNull(size), wrap: orNull(word), anchor: orNull(anchor), text: orNull(shapeText), alt: orNull(text) },
+        { widthPx: size, heightPx: size, align: word, geometry, fill: orNull(fill), stroke: orNull(stroke), rotation: orNull(size), wrap: orNull(word), anchor: orNull(anchor), text: orNull(orBroken(shapeText)), alt: orNull(text) },
         {},
       ),
     },
@@ -489,7 +499,7 @@ const ops: { [T in Op["type"]]: Rule<O<T>> } = {
   setEquationScale: shape<O<"setEquationScale">>({ type: word, blockId: text, scale: size }, { ...place, scale: open }),
   setCustomBlockData: shape<O<"setCustomBlockData">>({ type: word, blockId: text, data: anything }, { ...place, data: open }),
   setTableRow: shape<O<"setTableRow">>({ type: word, tableId: text, rowIndex: number, row: tableRow }, { ...inTable, rowIndex: open, row: missing }),
-  setTableStructure: shape<O<"setTableStructure">>({ type: word, tableId: text, rows: list(tableRow), colFractions: list(size) }, { ...inTable, rows: missing }),
+  setTableStructure: shape<O<"setTableStructure">>({ type: word, tableId: text, rows: tableRows, colFractions: list(size) }, { ...inTable, rows: missing }),
   setTableStyleRef: shape<O<"setTableStyleRef">>({ type: word, tableId: text, styleId: orNull(text), condOverrides: orNull(condOverrides) }, { ...inTable, styleId: open }),
   setTableColFractions: shape<O<"setTableColFractions">>({ type: word, blockId: text, fractions: list(size) }, { ...place, fractions: missing }),
   setTableWidthMode: shape<O<"setTableWidthMode">>({ type: word, blockId: text, mode: word }, { ...place, mode: open }),
@@ -514,10 +524,10 @@ const ops: { [T in Op["type"]]: Rule<O<T>> } = {
     { type: word, geometry: shape<O<"setSectionProps">["geometry"]>(sectionGeometry, { pageWidthPx: open, pageHeightPx: open, marginPx: missing, columns: open, pageNumberStart: open, headerDistancePx: open, footerDistancePx: open, pageColorHex: open, pageBorders: open, breakType: open, lineNumbering: open }) },
     { type: missing, geometry: missing },
   ),
-  setSectionBand: shape<O<"setSectionBand">>({ type: word, band: word, blocks: orNull(blocks) }, { type: missing, band: missing, blocks: open }),
+  setSectionBand: shape<O<"setSectionBand">>({ type: word, band: word, blocks: orNull(orBroken(blocks)) }, { type: missing, band: missing, blocks: open }),
   setWatermark: shape<O<"setWatermark">>({ type: word, watermark: orNull(watermark) }, { type: missing, watermark: open }),
-  setFootnote: shape<O<"setFootnote">>({ type: word, noteId: text, paras: orNull(paragraphs) }, { type: missing, noteId: missing, paras: open }),
-  setEndnote: shape<O<"setEndnote">>({ type: word, noteId: text, paras: orNull(paragraphs) }, { type: missing, noteId: missing, paras: open }),
+  setFootnote: shape<O<"setFootnote">>({ type: word, noteId: text, paras: orNull(orBroken(paragraphs)) }, { type: missing, noteId: missing, paras: open }),
+  setEndnote: shape<O<"setEndnote">>({ type: word, noteId: text, paras: orNull(orBroken(paragraphs)) }, { type: missing, noteId: missing, paras: open }),
   setSdtProps: shape<O<"setSdtProps">>({ type: word, id: text, props: orNull(contentControl) }, { type: missing, id: missing, props: open }),
   setField: shape<O<"setField">>({ type: word, id: text, def: orNull(fieldDef) }, { type: missing, id: missing, def: open }),
   setSource: shape<O<"setSource">>({ type: word, tag: text, source: orNull<Source>(ofCitations) }, { type: missing, tag: missing, source: open }),
@@ -575,15 +585,17 @@ const reviewOp = complete(either<ReviewOp>("type", reviewOps));
 export const soundReviewOp = (v: ReviewOp): ReviewOp | null => reviewOp(v, nothingFound()) ?? null;
 export const soundReview = (layer: ReviewLayer): ReviewLayer => review(layer, nothingFound()) ?? review({}, nothingFound())!;
 
-/** Whether an operation has what it needs. What it carries can be malformed all the same, as an
- *  editor copies that from the document. One of an unknown kind may come from a later version. */
+/** Whether an operation has what it needs, and leaves a document that others can edit. A style
+ *  in it, say, can be malformed all the same, as an editor copies that from the document. One
+ *  of an unknown kind may come from a later version. */
 export function isPossibleOp(v: Op | ReviewOp): boolean {
   const found = nothingFound();
-  const kinds: object = Object.hasOwn(ops, v.type) ? ops : reviewOps;
-  return !Object.hasOwn(kinds, v.type) || ((kinds as Record<string, Rule<unknown>>)[v.type]!(v, found) !== undefined && !found.lost);
+  const isEdit = Object.hasOwn(ops, v.type);
+  const kinds: object = isEdit ? ops : reviewOps;
+  return !Object.hasOwn(kinds, v.type) || ((kinds as Record<string, Rule<unknown>>)[v.type]!(v, found) !== undefined && !found.lost && !(isEdit && found.broken));
 }
 
-const nothingFound = (): Found => ({ depth: 0, unnamed: 0, lost: false });
+const nothingFound = (): Found => ({ depth: 0, unnamed: 0, lost: false, broken: false });
 
 /** The document with everything in it of the type that it has to be, or `doc` itself if that
  *  is so already. */

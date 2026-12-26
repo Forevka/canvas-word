@@ -25,8 +25,10 @@ compares the document puts it right first (`soundDocument`), and so does an oper
 fails because of it, which is then tried once more on the document put right.
 
 The server refuses an operation that lacks what it can't do without, such as an
-`insertText` without a place, and one on comments and suggestions likewise. It accepts
-malformed content inside an operation, because an editor copies that from the document, and
+`insertText` without a place, and one on comments and suggestions likewise. It also refuses
+one whose blocks, rows, cells or runs aren't any, such as `null` in place of a block in a
+cell: older editors could change nothing in the document after it. It accepts other malformed
+content, such as a style without a font, because an editor copies that from the document, and
 types of operations that it doesn't know.
 
 Comments and suggestions are a separate layer with its own list of operations. Each says

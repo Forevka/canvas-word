@@ -51,6 +51,10 @@ describe("something malformed", () => {
     const { store, send } = await setup();
     const { docId } = await store.createDocument(blank);
     for (const op of [{ type: "insertText", at: null, text: "x" }, { type: "insertBlock", index: 0, block: null }, { type: "setDocument", doc: { blocks: [] } }]) expect(await send(docId, op)).toBe(400);
+    // Older versions could make no edit any more.
+    const cell = (blocks: unknown) => ({ type: "insertBlock", index: 0, block: { kind: "table", id: "t", revision: 0, rows: [{ cells: [{ id: "c", blocks }] }] } });
+    for (const op of [cell(null), cell([null]), { type: "setFootnote", noteId: "n", paras: [null] }, { type: "setSectionBand", band: "header", blocks: 5 }]) expect(await send(docId, op)).toBe(400);
+    expect(await send(docId, cell([]))).toBe(200);
     // An editor copies styles out of the document, whatever they are there.
     expect(await send(docId, { type: "insertRuns", at: { blockId: last, offset: 0 }, runs: [{ text: "x", style: {} }] })).toBe(200);
     expect(await send(docId, { type: "ofALaterVersion" })).toBe(200);

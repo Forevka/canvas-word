@@ -29,9 +29,7 @@ function validate(change: Change): void {
     typeof change.siteId === "string" &&
     Number.isInteger(change.baseVersion) && change.baseVersion >= 0 &&
     Array.isArray(change.ops) &&
-    change.ops.every((op) => op !== null && typeof op === "object" && typeof op.type === "string" && isPossibleOp(op)) &&
-    // Replaces everything, so a hollow one would leave no document at all.
-    change.ops.every((op) => op.type !== "setDocument" || (Array.isArray(op.doc?.blocks) && typeof op.doc.section === "object"));
+    change.ops.every((op) => op !== null && typeof op === "object" && typeof op.type === "string" && isPossibleOp(op));
   if (!ok) throw new RefusedError(400, "malformed change");
 }
 
