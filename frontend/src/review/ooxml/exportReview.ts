@@ -364,8 +364,18 @@ function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
       while (kept >= 0 && wholly(list[kept]!)) kept--;
       const keeper = list[kept];
       if (list.slice(kept + 1).some((b) => b.kind === "paragraph" && b.style.sectionBreak)) continue;
-      // A section that is still there keeps its last paragraph, and the next one its own.
-      if (keeper?.kind !== "paragraph" || (keeper.style.sectionBreak && (side === "Ins" || blockById(shown, keeper.id)?.style.sectionBreak))) continue;
+      // A section that is still there keeps its last paragraph, and the next one its own. That one
+      // stays in Word, empty, and is not to begin a page then.
+      if (keeper?.kind !== "paragraph" || (keeper.style.sectionBreak && (side === "Ins" || blockById(shown, keeper.id)?.style.sectionBreak))) {
+        const now = (last as Paragraph).style;
+        const was = looked.get(last.id) ?? now;
+        const { pageBreakBefore, ...empty } = side === "Ins" ? was : now;
+        if (!pageBreakBefore) continue;
+        if (side === "Del") doc = withStyles(doc, new Map([[last.id, empty]]));
+        looked.set(last.id, side === "Ins" ? empty : was);
+        noteLook(last.id, ends[0]!.mark);
+        continue;
+      }
       const joined = goneIn(keeper, side).length > 0; // then it goes on into the last one already
       for (const s of ends) {
         spots.push({ ...s, textOnly: true });
@@ -405,12 +415,14 @@ function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
     if (blockById(doc, s.blockId)?.style.columnBreakBefore && !spots.some((o) => o.blockId === s.blockId && o.mark.kind === kind)) spots.push({ mark: { kind, author: s.mark.author, at: s.mark.at }, blockId: s.blockId });
   }
   // Refuse a move in Word, and what is at the new place goes back, with all that was done to it there.
-  // What was moved on from there by somebody else would stay at the place in between.
+  // What was moved on from there by somebody else would stay at the place in between, what was
+  // written in it at the old one, and with another style its text would keep the new look.
+  const edited = new Set(review.suggestions.filter((s) => s.kind === "insert" || s.kind === "delete" || (s.kind === "format" && changesLink(s))).flatMap((s) => rangesOf(s).map((r) => r.start.blockId)));
   for (const name of new Set(spots.flatMap((s) => s.mark.move ?? []))) {
     const places = spots.filter((s) => s.mark.move === name);
     const [here, there] = places.map((s) => (s.whole && !s.textOnly ? blockById(doc, s.blockId) : undefined));
-    const between = [here, there].some((b) => b && goneIn(b, "Ins").length > 0 && goneIn(b, "Del").length > 0);
-    if (places.length !== 2 || !here || !there || between || textOfRuns(here.runs) !== textOfRuns(there.runs)) for (const s of places) delete s.mark.move;
+    const more = [here, there].some((b) => b && (edited.has(b.id) || (b.kind === "paragraph" && looked.has(b.id) && looked.get(b.id)!.namedStyle !== b.style.namedStyle) || (goneIn(b, "Ins").length > 0 && goneIn(b, "Del").length > 0)));
+    if (places.length !== 2 || !here || !there || more || textOfRuns(here.runs) !== textOfRuns(there.runs)) for (const s of places) delete s.mark.move;
   }
 
   // The writer has no bookmarks at a picture, so one stands in front of it.
@@ -481,7 +493,7 @@ function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
   };
   const inControl = (p: Paragraph): boolean => p.runs.some((r) => r.style.sdtPath?.length);
 
-  let before = looked.size > 0 ? withStyles(doc, looked) : undefined;
+  const earlier: [blockId: string, from: number, to: number, look: ReturnType<typeof formatBefore>][] = [];
   for (const s of review.suggestions) {
     if (s.kind === "structural" || asText.has(s.id)) continue;
     const pieces = rangesOf(s).flatMap((r) => stretches(r) ?? [undefined]);
@@ -499,9 +511,14 @@ function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
       const kind = ({ insert: "ins", delete: "del", format: "format" } as const)[s.kind];
       put({ kind, author: s.author, at: s.createdAt }, { blockId: p.id, offset: from }, { blockId: p.id, offset: to });
       if (kind !== "format") continue;
-      before ??= doc;
-      before = applyOp(before, { type: "setRuns", blockId: p.id, runs: applyStylePatchToRuns(blockById(before, p.id)!.runs, from, to, formatBefore(s)) }).doc;
+      earlier.push([p.id, from, to, formatBefore(s)]);
     }
+  }
+  // The last change is taken back first, as the look before it is what the one before had made.
+  let before = looked.size > 0 ? withStyles(doc, looked) : undefined;
+  for (const [id, from, to, look] of earlier.reverse()) {
+    before ??= doc;
+    before = applyOp(before, { type: "setRuns", blockId: id, runs: applyStylePatchToRuns(blockById(before, id)!.runs, from, to, look) }).doc;
   }
   for (const thread of review.threads) {
     if (thread.comments.length === 0) continue;
@@ -522,8 +539,9 @@ function rewrite(bytes: Uint8Array, before: Uint8Array | undefined, marks: Mark[
   const parts = unzipSync(bytes);
   const old = before ? unzipSync(before) : {};
   const comments = new Comments();
+  const styles = new Styles(parts["word/styles.xml"]);
   const found = new Set<number>();
-  let [ids, overlaps] = [1_000_000, false]; // far from the ids of bookmarks, with which it shares its numbers
+  let [ids, overlaps, unlike] = [1_000_000, false, false]; // far from the ids of bookmarks, with which it shares its numbers
   for (const name of Object.keys(parts).filter((n) => /^word\/(?:document|header\d*|footer\d*|footnotes|endnotes)\.xml$/.test(n))) {
     const text = strFromU8(parts[name]!);
     if (name !== "word/document.xml" && !text.includes(prefix)) continue;
@@ -531,20 +549,91 @@ function rewrite(bytes: Uint8Array, before: Uint8Array | undefined, marks: Mark[
     const looks = old[name] ? formattingIn(parsePart(strFromU8(old[name]), name), marks, prefix) : { text: new Map<number, Look[]>(), paragraphs: new Map<number, XmlChild[]>() };
     const top = find(root, "w:body") ?? elsOf(root).find((e) => !e.tagName.startsWith("?"))!;
     for (const story of /notes\.xml$/.test(name) ? elsOf(top) : [top]) {
-      const marker = new Marker(story, marks, prefix, looks, comments, ids);
+      const marker = new Marker(story, marks, prefix, looks, comments, styles, ids);
       marker.run();
       ids = marker.nextId;
       overlaps ||= marker.overlaps;
+      unlike ||= marker.unlike;
       for (const n of marker.found) found.add(n);
     }
     parts[name] = strToU8(writePart(root));
   }
   comments.write(parts);
   if (overlaps) warn("review-format-overlap", "Where several formatting changes overlap, Word shows them as one.");
+  if (unlike) warn("review-style-objects", "Where a paragraph got another style, rejecting that in Word may leave its notes and pictures in line with other formatting.");
   if (found.size < marks.length) warn("review-generated", "Tracked changes and comments in a table of contents can't be written, because it is generated.");
   const zippable: Zippable = {};
   for (const [name, data] of Object.entries(parts)) zippable[name] = name.startsWith("word/media/") ? [data, { level: 0 }] : data;
   return zipSync(zippable);
+}
+
+const styleOf = (pPr: XmlEl): string | undefined => attrOf(child(pPr, "w:pStyle"), "w:val");
+const OFF = ["0", "false", "none"];
+const TOGGLES = ["w:b", "w:i", "w:caps", "w:smallCaps", "w:strike", "w:dstrike", "w:vanish", "w:emboss", "w:imprint", "w:outline", "w:shadow"];
+/** How text looks by its styles alone. */
+class Styles {
+  private readonly byId = new Map<string, XmlEl>();
+  private normal: string | undefined;
+  private defaults: XmlEl[] = [];
+  constructor(part: Uint8Array | undefined) {
+    const root = part && find(parsePart(strFromU8(part), "word/styles.xml"), "w:styles");
+    const defaults = root && find(root, "w:rPrDefault");
+    this.defaults = elsOf(child(defaults, "w:rPr") ?? make(""));
+    for (const s of root ? elsOf(root).filter((c) => c.tagName === "w:style") : []) {
+      const id = attrOf(s, "w:styleId") ?? "";
+      this.byId.set(id, s);
+      if (attrOf(s, "w:type") === "paragraph" && attrOf(s, "w:default") === "1") this.normal = id;
+    }
+  }
+  private look(id: string | undefined, deep = 0): Map<string, XmlEl> {
+    const style = id === undefined ? undefined : this.byId.get(id);
+    if (!style || deep > 20) return new Map();
+    const own = child(style, "w:rPr");
+    return new Map([...this.look(attrOf(child(style, "w:basedOn"), "w:val"), deep + 1), ...(own ? elsOf(own) : []).map((c) => [c.tagName, c] as const)]);
+  }
+  /** Of a paragraph that got another style, its text says only how it looks beyond that and beyond
+   *  the old one, as Word writes it. If it says all, and all of it is as in the style, Word takes
+   *  the change of the text for none, and when it is rejected the paragraph has the new look.
+   *  Where one of the styles is bold and the other isn't, or so, Word also gets the rest wrong when
+   *  it goes back: a bold word is no longer bold, and a red one is. Such text is there as it was,
+   *  deleted, and as it is, added. False if there is something that can't be there twice. */
+  beyond(p: XmlEl, now: string | undefined, before: string | undefined, nextId: () => string): boolean {
+    if (now === before) return true;
+    let all = true;
+    const [is, was] = [now, before].map((id) => new Map([...this.defaults.map((c) => [c.tagName, c] as const), ...this.look(id ?? this.normal)])) as [Map<string, XmlEl>, Map<string, XmlEl>];
+    const plain = (c: XmlEl): string => (OFF.includes(attrOf(c, "w:val") ?? "") ? "" : JSON.stringify(Object.entries(c.attributes).filter(([k, v]) => k !== "w:val" || !["1", "true"].includes(String(v))).sort()));
+    const alike = TOGGLES.every((k) => [is, was].every((s) => !s.has(k) || plain(s.get(k)!) === "") || (is.has(k) && was.has(k) && plain(is.get(k)!) === plain(was.get(k)!)));
+    const extra = (rPr: XmlEl, style: Map<string, XmlEl>): XmlEl[] => {
+      const named = this.look(attrOf(child(rPr, "w:rStyle"), "w:val")); // what that says goes first
+      return elsOf(rPr).filter((c) => c.tagName !== "w:rPrChange" && (named.has(c.tagName) || plain(c) !== (style.has(c.tagName) ? plain(style.get(c.tagName)!) : "")));
+    };
+    const walk = (n: XmlEl, within?: Side): void => {
+      n.children = n.children.flatMap((r): XmlChild[] => {
+        if (!isEl(r)) return [r];
+        if (r.tagName !== "w:r") {
+          walk(r, ["w:del", "w:moveFrom"].includes(r.tagName) ? "del" : ["w:ins", "w:moveTo"].includes(r.tagName) ? "ins" : within);
+          return [r];
+        }
+        const rPr = child(r, "w:rPr");
+        const change = child(rPr, "w:rPrChange");
+        if (!rPr || !change) return [r];
+        const [next, old] = [extra(rPr, is), extra(child(change, "w:rPr") ?? make("w:rPr"), was)];
+        const like = (look: XmlEl[]): XmlEl => ({ ...r, children: r.children.map((c) => (c === rPr ? make("w:rPr", {}, look) : c)) });
+        if (within) return [like(within === "del" ? elsOf(child(change, "w:rPr") ?? make("w:rPr")) : next)];
+        if (JSON.stringify(next) === JSON.stringify(old)) return [like(next)];
+        const textOnly = elsOf(r).every((c) => c === rPr || ["w:t", "w:tab", "w:br", "w:sym", "w:noBreakHyphen", "w:softHyphen"].includes(c.tagName));
+        if (alike || !textOnly) {
+          all &&= alike;
+          return [like([...next, { ...change, children: [make("w:rPr", {}, old)] }])];
+        }
+        const gone = like(old);
+        gone.children = gone.children.map((c) => (isEl(c) && c.tagName === "w:t" ? { ...c, tagName: "w:delText" } : c));
+        return [make("w:del", { ...(change.attributes as Record<string, string>), "w:id": nextId() }, [gone]), make("w:ins", { ...(change.attributes as Record<string, string>), "w:id": nextId() }, [like(next)])];
+      });
+    };
+    walk(p);
+    return all;
+  }
 }
 
 /** Finds our bookmarks, by their start or their end. */
@@ -609,8 +698,10 @@ class Marker {
   private readonly done = new Map<number, number>();
   /** Whether text has more than one formatting change, of which Word can only show one. */
   overlaps = false;
+  /** Whether what isn't text looked other than its paragraph, before that got another style. */
+  unlike = false;
 
-  constructor(private readonly body: XmlEl, private readonly marks: Mark[], private readonly prefix: string, private readonly looks: Looks, private readonly comments: Comments, public nextId: number) {
+  constructor(private readonly body: XmlEl, private readonly marks: Mark[], private readonly prefix: string, private readonly looks: Looks, private readonly comments: Comments, private readonly styles: Styles, public nextId: number) {
     this.ours = new Bookmarks(body, prefix);
   }
 
@@ -761,7 +852,11 @@ class Marker {
     if (!came && !went && !looked) return undefined;
     let pPr = child(p, "w:pPr");
     if (!pPr) p.children.unshift((pPr = make("w:pPr")));
-    if (looked) pPr.children.push(make("w:pPrChange", this.by(looked), [make("w:pPr", {}, this.looks.paragraphs.get(this.marks.indexOf(looked)) ?? [])]));
+    if (looked) {
+      const old = make("w:pPr", {}, this.looks.paragraphs.get(this.marks.indexOf(looked)) ?? []);
+      this.unlike ||= !this.styles.beyond(p, styleOf(pPr), styleOf(old), () => String(this.nextId++));
+      pPr.children.push(make("w:pPrChange", this.by(looked), [old]));
+    }
     if (!came && !went) return undefined;
     let rPr = child(pPr, "w:rPr");
     if (!rPr) {

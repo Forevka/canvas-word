@@ -270,6 +270,7 @@ class Rewriter {
     const style = attrOf(child(pPr, "w:pStyle"), "w:val");
     const change = this.row ? undefined : child(pPr, "w:pPrChange");
     this.restyled = change && { by: change, style: attrOf(child(child(change, "w:pPr"), "w:pStyle"), "w:val"), group: freshId() };
+    if (change) this.rejoin(p);
     p.children = this.inlines(p.children, style);
     if (!pPr) return p;
     if (change) {
@@ -292,6 +293,24 @@ class Rewriter {
     if (went && this.row !== "went" && this.row !== "both") p.children.push(...this.point("joinDel", went));
     without(mark, "w:ins", "w:del", "w:moveFrom", "w:moveTo", "w:rPrChange");
     return p;
+  }
+
+  /** Where a paragraph got another style, text with a look of its own is written as deleted and
+   *  added, for Word's sake. Here only its look has changed. */
+  private rejoin(n: XmlEl): void {
+    const only = (x: XmlEl | undefined, tag: string): XmlEl | undefined => (x?.tagName === tag && elsOf(x).length === 1 && elsOf(x)[0]!.tagName === "w:r" ? elsOf(x)[0] : undefined);
+    const says = (r: XmlEl): string => JSON.stringify(elsOf(r).filter((c) => c.tagName !== "w:rPr").map((c) => [c.tagName === "w:delText" ? "w:t" : c.tagName, c.tagName === "w:t" || c.tagName === "w:delText" ? c.children.join("") : c.attributes]));
+    const out: XmlChild[] = [];
+    for (const c of n.children) {
+      const last = out.at(-1);
+      const [gone, came] = [last !== undefined && isEl(last) ? only(last, "w:del") : undefined, isEl(c) ? only(c, "w:ins") : undefined];
+      const by = ["w:author", "w:date"].every((k) => isEl(c) && attrOf(c, k) === attrOf(last as XmlEl | undefined, k));
+      if (isEl(c) && c.tagName === "w:hyperlink") this.rejoin(c);
+      if (!gone || !came || !by || says(gone) !== says(came) || child(child(came, "w:rPr"), "w:rPrChange")) { out.push(c); continue; }
+      const change = make("w:rPrChange", { ...((c as XmlEl).attributes as Record<string, string>) }, [make("w:rPr", {}, child(gone, "w:rPr")?.children ?? [])]);
+      out[out.length - 1] = { ...came, children: [make("w:rPr", {}, [...(child(came, "w:rPr")?.children ?? []), change]), ...came.children.filter((x) => !isEl(x) || x.tagName !== "w:rPr")] };
+    }
+    n.children = out;
   }
 
   /** In a paragraph whose look changed: with another style its text looked otherwise too. */

@@ -1,4 +1,4 @@
-import { applyEdit, applyOp, applyReviewOp, bakeReview, configureIds, emptyReview, rebaseReview, shownSuggestions, textOfRuns, type Block, type DocSelection, type Document, type Op, type Paragraph, type ReviewLayer } from "@cw/shared";
+import { applyEdit, applyOp, applyReviewOp, bakeReview, blankDocument, configureIds, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, emptyReview, rebaseReview, shownSuggestions, textOfRuns, type Block, type DocSelection, type Document, type Op, type Paragraph, type ReviewLayer } from "@cw/shared";
 import { strFromU8, unzipSync } from "fflate";
 import { writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
@@ -145,6 +145,79 @@ describe("tracked changes for Word", () => {
       expect(xml).toMatch(/<w:pageBreakBefore\/>(?:(?!<\/w:pPr>).)*<w:pPrChange [^>]*><w:pPr>(?:(?!pageBreakBefore|<\/w:pPr>).)*<\/w:pPr><\/w:pPrChange>/s);
     });
   });
+  describe("paragraphs that got another style", () => {
+    const heading = (i: number, level = 1): Step => (d) => applyHeading(level)({ doc: d, selection: { anchor: { blockId: d.blocks[i]!.id, offset: 0 }, focus: { blockId: d.blocks[i]!.id, offset: 0 } } } as never)!.ops;
+    const looks = (doc: Document): unknown[] => doc.blocks.map((b) => b.kind === "paragraph" && [b.style.namedStyle ?? "Normal", b.runs.map((x) => [x.text, x.style.bold, x.style.color, Math.round(x.style.fontSizePx)])]);
+    const paragraphWith = (xml: string, text: string): string => xml.match(/<w:p>.*?<\/w:p>/gs)!.find((x) => x.includes(text))!;
+    /** Ours: the text looks as its style says, but for what is given. */
+    const plain = (...runs: [text: string, look?: object][]): Document => {
+      const line = (id: string, of: [string, object?][]): Paragraph => ({ id, kind: "paragraph", revision: 0, style: { ...DEFAULT_PARA_STYLE }, runs: of.map(([text, look]) => ({ text, style: { ...DEFAULT_CHAR_STYLE, ...look } })) });
+      return { ...blankDocument(), blocks: [line("p0", runs), ...["One.", "Two.", "Three.", "Four."].map((text, i) => line(`p${i + 1}`, [[text]]))] };
+    };
+    const look = (style: object, i: number, a: number, b: number): Step => (d) => setCharStyle(style)({ doc: d, selection: { anchor: { blockId: d.blocks[i]!.id, offset: a }, focus: { blockId: d.blocks[i]!.id, offset: b } } } as never)!.ops;
+    const [gone, came] = ["<w:del [^>]*><w:r><w:rPr>", "</w:rPr><w:delText[^>]*>and</w:delText></w:r></w:del><w:ins [^>]*><w:r>(?:<w:rPr/>)?<w:t[^>]*>and</w:t></w:r></w:ins>"];
+    const survives = async (doc: Document, ...steps: Step[]): Promise<string> => {
+      const now = suggest(doc, ...steps);
+      expect(looks(bakeReview(now.doc, now.review, "reject"))).toEqual(looks(doc));
+      const { bytes, xml, warnings } = await save(now);
+      expect(warnings).toEqual([]);
+      const again = open(bytes);
+      for (const how of ["accept", "reject"] as const) expect(looks(bakeReview(again.doc, again.review, how)), how).toEqual(looks(bakeReview(now.doc, now.review, how)));
+      return xml;
+    };
+    it("the text says nothing that the style says, or it keeps the new look in Word when that is rejected", async () => {
+      const xml = paragraphWith(await survives(plain(["Terms and more"]), heading(0)), "Terms");
+      expect(xml).toContain("<w:pPrChange ");
+      expect(xml).toMatch(/<w:r>(?:<w:rPr\/>)?<w:t[^>]*>Terms and more<\/w:t><\/w:r>/);
+    });
+    it("words with a look of their own are deleted and added if only one style is bold, since Word would go back to the wrong look", async () => {
+      for (const [own, xmlOf] of [[{ bold: true }, '<w:b w:val="1"/><w:bCs w:val="1"/>'], [{ color: "#ff0000" }, '<w:color w:val="ff0000"/>']] as const) {
+        const xml = paragraphWith(await survives(plain(["Terms "], ["and", own], [" more"]), heading(0)), "Terms");
+        expect(xml).toMatch(new RegExp(gone + xmlOf + came));
+        expect(xml).not.toContain("<w:rPrChange ");
+        expect(xml.match(/<w:delText/g)).toHaveLength(1);
+      }
+    });
+    it("between two bold styles that is an ordinary change", async () => {
+      const heads = suggest(plain(["Terms "], ["and"], [" more"]), heading(0));
+      const doc = bakeReview(heads.doc, heads.review, "accept");
+      const red = suggest(doc, look({ color: "#ff0000" }, 0, 6, 9));
+      const xml = paragraphWith(await survives(bakeReview(red.doc, red.review, "accept"), heading(0, 3)), "Terms");
+      expect(xml).toMatch(/<w:rPrChange [^>]*><w:rPr><w:color w:val="ff0000"\/><\/w:rPr><\/w:rPrChange>/);
+      expect(xml).not.toContain("<w:delText");
+    });
+    it("text that changed its look twice goes back to the first", async () => {
+      const doc = plain(["Terms and more"]);
+      const { xml, warnings } = await save(suggest(doc, look({ color: "#ff0000" }, 0, 0, 5), look({ color: "#00ff00" }, 0, 0, 5)));
+      expect(warnings).toEqual(["review-format-overlap"]);
+      const was = paragraphWith(xml, "Terms").match(/<w:rPrChange [^>]*>(.*?)<\/w:rPrChange>/s)![1]!;
+      expect(was).not.toMatch(/ff0000/);
+      // and a heading of which a part is then written red, to the plain text
+      const mixed = paragraphWith((await save(suggest(doc, heading(0), look({ color: "#ff0000" }, 0, 6, 9)))).xml, "Terms");
+      expect(mixed).toMatch(/<w:del [^>]*><w:r>(?:<w:rPr\/>)?<w:delText[^>]*>and<\/w:delText><\/w:r><\/w:del><w:ins [^>]*><w:r><w:rPr><w:color w:val="ff0000"\/><\/w:rPr>/);
+    });
+    it("moved as well, before or after", async () => {
+      for (const steps of [[heading(1), move(1, 1, 4)], [move(1, 1, 4), heading(3)]]) {
+        const xml = await survives(plain(["Terms"]), ...steps);
+        // Word takes back what is at the new place, which would still look like a heading.
+        expect(xml).not.toContain("<w:moveFrom ");
+      }
+    });
+  });
+  it("moved after somebody wrote in it is no move of Word's, which would keep that when rejected", async () => {
+    const now = suggest(start(five), type(0, "new"), move(0, 0, 3));
+    const { xml } = await save(now);
+    expect(xml).not.toContain("<w:moveFrom ");
+    expect([wordText(xml, "accept"), wordText(xml, "reject")]).toEqual(both(now));
+  });
+  it("the last paragraph, which Word can't remove, begins no page once it went", async () => {
+    const end = `<w:p><w:pPr><w:sectPr><w:pgSz w:w="12240" w:h="15840"/></w:sectPr></w:pPr>${r("ends")}</w:p>`;
+    const { xml } = await save(suggest(start(five + end + p(r("last"), "", "<w:pageBreakBefore/>")), move(6, 6, 0)));
+    const last = xml.slice(xml.lastIndexOf("<w:p>"));
+    expect(last).toMatch(/<w:pPrChange [^>]*><w:pPr>(?:(?!<\/w:pPr>).)*<w:pageBreakBefore\/>/s);
+    expect(last.slice(0, last.indexOf("<w:pPrChange "))).not.toContain("pageBreakBefore");
+  });
+
   describe("moved, divided and joined by several people", () => {
     const six = ["One one.", "Two two.", "Three three."].map((x) => p(r(x))).join("") + table(row([r("a"), r("b")])) + ["Four four.", "Five five.", "Six six."].map((x) => p(r(x))).join("");
     const enter = (i: number, offset: number): Step => (d) => splitParagraph()({ doc: d, selection: caret(d, i, offset) } as never)!.ops;

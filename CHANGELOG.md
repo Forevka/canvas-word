@@ -224,6 +224,10 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Where paragraphs were joined or divided while suggesting**, Word gave the text the format of the wrong one: a heading whose Enter was
   rejected became plain text. The format is tracked with it now. So are page breaks and column breaks, which stayed in Word when
   rejected, and what was added or deleted at the very end of the document no longer leaves an empty paragraph.
+- **A suggested heading that is rejected in Word** kept the heading's font, size and colour. Bold, red or other words in it had the
+  wrong look as well; Word gets those wrong on its own, so they are in the .docx as deleted and added. Text whose look was changed
+  twice went back to the one in between.
+- A paragraph moved within a suggestion was taken for a new one: when its style was changed after that, rejecting didn't give the old one back.
 - **Links added, changed or removed while suggesting** stayed in Word when rejected there. The old text is now in the .docx as deleted and
   the new as added, which is right either way.
 - **Formulas added or deleted in a line** are tracked in a saved .docx: rejected in Word, an added one stayed. One that somebody added or
