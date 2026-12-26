@@ -31,7 +31,7 @@ import type {
   TableBlock,
   TableCell,
 } from "@cw/shared";
-import { citationItems, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, defaultStylesheet, isBibliography, resolveStyle, WORD_COMPAT } from "@cw/shared";
+import { citationItems, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, defaultStylesheet, isBibliography, resolveStyle, soundDocument, WORD_COMPAT } from "@cw/shared";
 import { lit } from "./lit";
 
 /** A model field the emitted code could not reproduce through the fluent API.
@@ -340,7 +340,7 @@ class Emitter {
     for (let i = 0; i < para.runs.length; i++) {
       const run = para.runs[i]!;
       const { patch, dropped } = runPatch(run, base.char);
-      const cited = citationItems(this.doc, run.style.fieldId);
+      const cited = run.text === "" ? undefined : citationItems(this.doc, run.style.fieldId);
       if (cited) {
         // All of its runs together are one citation.
         if (para.runs[i - 1]?.style.fieldId === run.style.fieldId) continue;
@@ -574,7 +574,7 @@ function summarize(v: unknown): unknown {
 
 /** Generate DocumentBuilder TypeScript that reconstructs `doc`. */
 export function emitBuilderCode(doc: Document, opts: CodegenOptions = {}): CodegenResult {
-  const e = new Emitter(doc);
+  const e = new Emitter(soundDocument(doc));
   e.emit(opts);
   return { code: e.writer.toString() + "\n", uncovered: e.uncovered };
 }

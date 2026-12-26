@@ -1,7 +1,8 @@
 // Attribution for writes that come with a verified identity: the client's claims
 // about who wrote something are replaced, not trusted.
-import { applyReviewOps, emptyReview, type Change, type Comment, type ReviewLayer, type ReviewOp, type ReviewOpEnvelope } from "@cw/shared";
+import { applyReviewOps, emptyReview, soundReview, soundReviewOp, type Change, type Comment, type ReviewLayer, type ReviewOp, type ReviewOpEnvelope } from "@cw/shared";
 import type { ChangeStore } from "../store/ChangeStore";
+import { withStored } from "../store/refused";
 import { allows, type Principal } from "./access";
 
 /** Thrown when a role does not cover a write. */
@@ -19,14 +20,16 @@ export class DeletedError extends Error {
  *  removed since; and the overlay as it stands. `first` is what the document was created
  *  with: comments of a Word file, or of the document it is a copy of. */
 function recall(docId: string, first: ReviewLayer | undefined, log: ReviewOpEnvelope[]) {
-  const layer = applyReviewOps(first ?? emptyReview(docId), log.map((env) => env.op));
-  const suggestions = new Map((first?.suggestions ?? []).map((s) => [s.id, s]));
-  const comments = new Map((first?.threads ?? []).flatMap((t) => t.comments).map((c) => [c.id, c]));
+  const start = first ? soundReview(first) : emptyReview(docId);
+  const ops = log.flatMap((env) => soundReviewOp(env.op) ?? []);
+  const layer = applyReviewOps(start, ops);
+  const suggestions = new Map(start.suggestions.map((s) => [s.id, s]));
+  const comments = new Map(start.threads.flatMap((t) => t.comments).map((c) => [c.id, c]));
   const keep = (c: Comment): void => {
     const known = comments.get(c.id);
     if (!known || known.author.id === c.author.id) comments.set(c.id, c);
   };
-  for (const { op } of log) {
+  for (const op of ops) {
     if (op.type === "addSuggestion" && !suggestions.has(op.s.id)) suggestions.set(op.s.id, op.s);
     else if (op.type === "addComment") keep(op.c);
     else if (op.type === "addThread") op.t.comments.forEach(keep);
@@ -58,7 +61,8 @@ export async function authoriseReviewOp(
   const load = async () => {
     const log = await store.getReviewOps(docId);
     seen = { seen: log.at(-1)?.serial ?? 0 };
-    return recall(docId, (await store.getReviewSnapshot(docId, 0))?.layer, log);
+    const first = (await store.getReviewSnapshot(docId, 0))?.layer;
+    return withStored(() => recall(docId, first, log));
   };
   /** Removing what is gone is fine. So is what was stored before and comes again, since the
    *  confirmation got lost, whatever happened to the thread in between. */

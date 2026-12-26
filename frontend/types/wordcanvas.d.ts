@@ -74,6 +74,11 @@ export interface Suggestion {
   kind: SuggestionKind;
   /** Covers text present in the live document. */
   anchor: ReviewAnchor;
+  /** insert and delete only: where its text is, if there is other text between the ends of
+   *  `anchor`, which somebody typed there. */
+  parts?: ReviewAnchor[];
+  /** insert and delete only: text typed right behind it isn't part of it by itself. */
+  exact?: boolean;
   /** Attribution (the embedder owns identity; the layer just presents it). */
   author: UserInfo;
   /** Wall-clock ms; display/sort only. */

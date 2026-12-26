@@ -74,7 +74,7 @@ export interface CharStyle {
   noProof?: boolean | undefined;
   /** Raised (or lowered, if negative) in px, at the same size (OOXML w:position). */
   positionPx?: number | undefined;
-  /** Kerning from this font size on (OOXML w:kern). */
+  /** Kerning from this font size on (OOXML w:kern); none without it, as in Word. */
   kerningMinPx?: number | undefined;
   /** Width of the letters in percent, 1 to 600 (OOXML w:w). */
   widthScalePct?: number | undefined;

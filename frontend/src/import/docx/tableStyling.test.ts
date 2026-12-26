@@ -2,7 +2,9 @@
 // w:tcBorders, with inside/outside selection) collapsed to per-cell specs.
 
 import { describe, expect, it } from "vitest";
+import { strFromU8, unzipSync } from "fflate";
 import type { TableBlock } from "@cw/shared";
+import { writeDocx } from "../../export/docx/writeDocx";
 import { runImport } from "./pipeline";
 import { CONTENT_TYPES_XML, documentXml, makeDocx, REL_TYPES, relsXml, simpleDocx, stylesPartXml } from "./fixture";
 
@@ -55,6 +57,23 @@ describe("table borders — direct w:tblBorders", () => {
       right: { color: "#ff0000", widthPx: 2 },
     });
     expect(cell(t, 1, 1).borders!.top).toBeUndefined();
+  });
+
+  it("gives a row the lines of its own w:tblPrEx, and the table's where it names none", () => {
+    const borders = `<w:tblBorders><w:left w:val="single" w:sz="6"/><w:insideH w:val="single" w:sz="6"/></w:tblBorders>`;
+    const row = (exceptions: string): string => `<w:tr>${exceptions}${C("a")}${C("b")}</w:tr>`;
+    const none = `<w:tblPrEx><w:tblBorders><w:insideH w:val="none" w:sz="0"/></w:tblBorders></w:tblPrEx>`;
+    const line = { color: "#000000", widthPx: 1 };
+    const t = table(runImport(simpleDocx(tbl(borders, row("") + row(none) + row(none) + row("")))));
+    expect(t.rows.map((r) => r.cells[0]!.borders)).toEqual([{ left: line, bottom: line }, { left: line }, { left: line }, { left: line, top: line }]);
+    // And after saving.
+    const saved = writeDocx(runImport(simpleDocx(tbl(borders, row("") + row(none) + row(none) + row("")))).doc).bytes;
+    const xml = strFromU8(unzipSync(saved)["word/document.xml"]!);
+    expect(xml.match(/<w:tcBorders>.*?<\/w:tcBorders>/g)![2]).toMatch(/<w:top w:val="nil"\/>.*<w:bottom w:val="nil"\/>/);
+    expect(table(runImport(saved)).rows.map((r) => r.cells[0]!.borders)).toEqual(t.rows.map((r) => r.cells[0]!.borders));
+    // Without lines of the table as well.
+    const own = none.replace(/"none" w:sz="0"/, `"single" w:sz="6"`);
+    expect(table(runImport(simpleDocx(`<w:tbl>${row(own)}${row("")}</w:tbl>`))).rows.map((r) => r.cells[1]!.borders)).toEqual([{ bottom: line }, {}]);
   });
 
   it("applies interior edges from insideH/insideV", () => {

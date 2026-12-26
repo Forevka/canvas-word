@@ -7,8 +7,8 @@
 //  3. turn the bookmarks into w:ins, w:del, w:rPrChange and comments.
 import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from "fflate";
 import {
-  applyOp, applyStylePatchToRuns, blockById, isPageLayout, newestFirst, rebaseReview, structuralRejectOps, textOfRuns, userDisplayName,
-  type Block, type BookmarkRange, type CommentThread, type DocPosition, type Document, type Paragraph, type ReviewLayer, type Suggestion, type UserInfo,
+  applyOp, applyStylePatchToRuns, blockById, isPageLayout, isParagraphLook, locateParagraph, newestFirst, paragraphAt, rangesOf, rebaseReview, replaceParagraphAt, soundDocument, soundReview, structuralRejectOps, textOfRuns, userDisplayName,
+  type Block, type BookmarkRange, type CommentThread, type DocPosition, type Document, type Paragraph, type ParaStyle, type ReviewLayer, type Suggestion, type UserInfo,
 } from "@cw/shared";
 import { CONTROL_OPENED } from "../../export/docx/documentXml";
 import { runExport as exportPlain, type CjkExportConfig } from "../../export/pipeline";
@@ -22,8 +22,9 @@ import { attrOf, child, elsOf, find, freePrefix, has, isEl, make, parsePart, wit
 /** Like the exporter's, and with `review` a .docx has it as tracked changes and comments. So
  *  it has what a comparison found, with `compared`. */
 export async function runExport(
-  doc: Document, format: ExportFormat, images: ImageBytes = {}, fonts?: CustomFontPayload, cjk?: CjkExportConfig, review?: ReviewLayer, compared?: Compared,
+  model: Document, format: ExportFormat, images: ImageBytes = {}, fonts?: CustomFontPayload, cjk?: CjkExportConfig, layer?: ReviewLayer, compared?: Compared,
 ): Promise<ExportResult> {
+  const [doc, review] = [soundDocument(model), layer && soundReview(layer)];
   if (format !== "docx" || (!compared && (!review || (review.suggestions.length === 0 && review.threads.length === 0)))) return exportPlain(doc, format, images, fonts, cjk);
   const warnings = new Map<string, ExportWarning>();
   const warn = (code: string, detail: string): void => void warnings.set(code, { code, detail, count: (warnings.get(code)?.count ?? 0) + 1 });
@@ -62,6 +63,12 @@ function* lists(blocks: Block[]): Generator<Block[]> {
 const firstParagraph = (b: Block): Paragraph | undefined =>
   b.kind === "paragraph" ? b : b.kind === "table" ? b.rows.flatMap((r) => r.cells.flatMap((c) => c.blocks)).map(firstParagraph).find((p) => p) : undefined;
 
+const withStyles = (doc: Document, styles: ReadonlyMap<string, ParaStyle>): Document =>
+  [...styles].reduce((d, [id, style]) => {
+    const at = locateParagraph(d, id);
+    return at ? replaceParagraphAt(d, at, { ...paragraphAt(d, at), style }) : d;
+  }, doc);
+
 function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
   const names = Object.keys(doc.bookmarks ?? {});
   const prefix = freePrefix((p) => names.some((n) => n.startsWith(p)));
@@ -78,11 +85,23 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
       s.blockId = blockId;
     }
   };
+  /** How paragraphs looked before, where that was another way. */
+  const looked = new Map<string, ParaStyle>();
+  const lookOf = (s: Suggestion): boolean => {
+    const block = isParagraphLook(s) ? blockById(doc, s.structural!.blockId) : undefined;
+    // With a paragraph that was divided or joined, Word goes back to the look of the one that stays.
+    if (!block || (s.groupId && (undoneWith.has(s.groupId) || divides.has(s.groupId)))) return false;
+    const was: Document = { ...doc, blocks: [{ ...block, style: looked.get(block.id) ?? block.style }] };
+    const back = structuralRejectOps(was, s).reduce((d, o) => applyOp(d, o).doc, was);
+    looked.set(block.id, blockById(back, block.id)!.style);
+    if (!spots.some((x) => x.blockId === block.id && x.mark.kind === "paraFormat")) spots.push({ mark: { kind: "paraFormat", author: s.author, at: s.createdAt }, blockId: block.id });
+    return true;
+  };
   const unsupported = (): void => warn("review-structure", "Some tracked changes of the structure can't be shown in Word, and were left as accepted.");
 
   // Newest first, as when rejecting them.
   const structural = newestFirst(review.suggestions);
-  const removes = (s: Suggestion): boolean => ["mergeParagraphs", "removeBlock", "removeTableRow"].includes(s.structural!.op.type);
+  const removes = (s: Suggestion): boolean => ["mergeParagraphs", "removeBlock", "removeTableRow"].includes(s.structural!.op.type) || (s.structural!.op.type === "setTableStructure" && s.structural!.op.change?.row?.back === false);
   const undoneWith = new Set(structural.filter(removes).flatMap((s) => (s.groupId ? [s.groupId] : [])));
   const divides = new Set(structural.flatMap((s) => (s.structural!.op.type === "splitParagraph" && s.groupId ? [s.groupId] : [])));
   for (const { id } of structural) {
@@ -95,6 +114,7 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
       if (blockId === undefined) return unsupported();
       spots.push({ mark: { kind, author: s.author, at: s.createdAt }, blockId, ...(whole ? { whole } : {}) });
     };
+    if (lookOf(s)) continue;
     // How a paragraph and its section looked before it was joined with the next is undone with that.
     if (removes(s) || ((op.type === "setParaStyle" || op.type === "setSectionProps") && s.groupId && undoneWith.has(s.groupId))) {
       try {
@@ -120,6 +140,10 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
       else unsupported();
     } else if (op.type === "insertTableRow") spot("rowIns", op.row.cells.flatMap((c) => c.blocks).map(firstParagraph).find((p) => p)?.id);
     else if (op.type === "removeTableRow" && inverse.type === "insertTableRow") spot("rowDel", inverse.row.cells.flatMap((c) => c.blocks).map(firstParagraph).find((p) => p)?.id);
+    else if (op.type === "setTableStructure" && inverse.type === "setTableStructure" && op.change?.row) {
+      const { index, back } = op.change.row;
+      spot(back ? "rowIns" : "rowDel", (back ? op : inverse).rows[index]?.cells.flatMap((c) => c.blocks).map(firstParagraph).find((p) => p)?.id);
+    }
     // That the first half no longer ends the section follows from the division.
     else if (op.type !== "setParaStyle" || (isPageLayout(s) && !(s.groupId && (undoneWith.has(s.groupId) || (divides.has(s.groupId) && Object.keys(op.patch).length === 0))))) unsupported();
   }
@@ -145,11 +169,12 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
   };
   const inControl = (p: Paragraph): boolean => p.runs.some((r) => r.style.sdtPath?.length);
 
-  let before: Document | undefined;
+  let before = looked.size > 0 ? withStyles(doc, looked) : undefined;
   for (const s of review.suggestions) {
     if (s.kind === "structural") continue;
-    const pieces = stretches(s.anchor);
-    if (!pieces) {
+    const pieces = rangesOf(s).flatMap((r) => stretches(r) ?? [undefined]);
+    if (!pieces.every((x) => x !== undefined)) {
+      if (!rangesOf(s).some((r) => locateParagraph(doc, r.start.blockId))) continue; // its text is gone
       warn("review-outside-body", "Tracked changes in headers, footers and notes can't be shown in Word, and were left as they are.");
       continue;
     }

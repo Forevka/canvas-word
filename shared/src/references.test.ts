@@ -365,6 +365,16 @@ describe("offsets", () => {
     expect([3, 5, 8].map((o) => toModelOffset(ranges, o, true))).toEqual([3, 3, 7]);
     expect([0, 2, 3, 5, 6, 7, 8].map((o) => toShownOffset(ranges, o))).toEqual([0, 2, 6, 8, 8, 8, 9]);
   });
+  it("don't count the empty run that a field leaves behind", () => {
+    const { doc } = new Doc().figure("f", "").add("page", [["p", { type: "PAGEREF", bookmark: "b" }]]).bookmark("b", "f", 0, 3);
+    const after = applyOps(doc, [
+      { type: "splitParagraph", at: { blockId: "f", offset: 8 }, newBlockId: "next" },
+      { type: "splitParagraph", at: { blockId: "page", offset: 1 }, newBlockId: "last" },
+    ]);
+    expect(["next", "last"].map((id) => bodyParagraphs(after).find((p) => p.id === id)!.runs[0])).toMatchObject([{ text: "", style: { fieldId: "n-f" } }, { text: "", style: { fieldId: "p" } }]);
+    expect(captionsOf(after).map((c) => c.paragraph.id)).toEqual(["f"]);
+    expect(bodyParagraphs(withPageNumbers(after, () => "121")).map((p) => textOfRuns(p.runs))).toEqual(["Figure 1", "", "121", ""]);
+  });
   it("give each part of a broken stretch its own place", () => {
     const wide = [{ start: 2, end: 5, text: "123456" }];
     expect(modelRange(wide, 0, 2)).toEqual({ start: 0, end: 2, inRange: false });

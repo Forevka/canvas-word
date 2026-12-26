@@ -208,8 +208,9 @@ export function reorderPageGroupsOps(doc: Document, firstId: string, lastId: str
     return rest as Block;
   };
   const ops: Op[] = [];
-  for (const id of movedIds) ops.push({ type: "removeBlock", blockId: id });
-  movedIds.forEach((id, k) => ops.push({ type: "insertBlock", index: insertPos + k, block: moved(byId.get(id)!), where: "body" }));
+  // The last first, so that undoing puts them back in their order.
+  for (let k = movedIds.length - 1; k >= 0; k--) ops.push({ type: "removeBlock", blockId: movedIds[k]!, moved: true, index: fromI + k });
+  movedIds.forEach((id, k) => ops.push({ type: "insertBlock", index: insertPos + k, block: moved(byId.get(id)!), where: "body", moved: true }));
 
   // Boundaries that must still begin a fresh page: the ORIGINAL group starts (so
   // a page stays distinct even if it loses its section-break predecessor), the

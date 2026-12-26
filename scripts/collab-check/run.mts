@@ -10,7 +10,9 @@ import type { Server } from "node:http";
 import type { Page } from "playwright";
 import { createApp } from "../../backend/src/app";
 import { signDocToken, tokenAuthorizer } from "../../backend/src/auth/docToken";
+import { loadDocument } from "../../backend/src/store/history";
 import { MemoryChangeStore } from "../../backend/src/store/memoryStore";
+import { serializeDocument } from "../../shared/src/index";
 // @ts-expect-error — the example is plain JavaScript
 import { createHost } from "../../examples/embed-auth/server.mjs";
 
@@ -557,6 +559,115 @@ try {
     await max.context().close();
     for (let i = 0; i < 10 && (await text(ada)) !== before; i++) await ada.keyboard.press("Control+z");
     assert.deepEqual([await text(ada), await notes(ada)], [before, []]);
+  });
+
+  await step("notes keep the right numbers when some are deleted, by two at once too", async () => {
+    type Block = { runs?: { text: string; style: { footnoteRef?: string } }[] };
+    const marks = (p: Page): Promise<{ end: number; number: string }[]> =>
+      p.evaluate(async () => ((await (window as any).editor.whenReady()).getDocument().blocks as Block[]).flatMap((b) => {
+        let end = 0;
+        return (b.runs ?? []).flatMap((r) => ((end += r.text.length), r.style.footnoteRef ? [{ end, number: r.text }] : []));
+      }));
+    const numbers = (what: string, want: string): Promise<void> =>
+      until(what, async () => (await Promise.all([ada, cy].map(async (p) => (await marks(p)).map((m) => m.number).join()))).every((n) => n === want));
+    const caret = async (p: Page, offset: number): Promise<void> => {
+      await p.mouse.wheel(0, -5000); // with a new note the caret is at the foot of the page
+      await p.waitForTimeout(200);
+      await clickText(p);
+      for (const key of ["Control+Home", ...Array<string>(offset).fill("ArrowRight")]) await p.keyboard.press(key);
+    };
+    const before = await text(ada);
+    for (const offset of [3, 2, 1, 0]) {
+      await caret(ada, offset);
+      await ada.keyboard.press("Control+Alt+f");
+    }
+    await numbers("four notes", "1,2,3,4");
+    const backspace = async (p: Page, i: number): Promise<void> => {
+      await caret(p, (await marks(p))[i]!.end);
+      await p.keyboard.press("Backspace");
+    };
+    await ada.waitForTimeout(1_100); // or it is undone in one go
+    await backspace(ada, 0);
+    await numbers("one deleted", "1,2,3");
+    await ada.keyboard.press("Control+z");
+    await numbers("it undone", "1,2,3,4");
+    await Promise.all([backspace(ada, 0), backspace(cy, 2)]);
+    await numbers("two deleted at once", "1,2");
+    await Promise.all([ada, cy].map((p) => p.keyboard.press("Control+z")));
+    await numbers("both undone", "1,2,3,4");
+    for (let i = 0; i < 4; i++) await ada.keyboard.press("Control+z"); // one for each note
+    await numbers("only the one that somebody else brought back", "1");
+    await backspace(cy, 0);
+    await until("the text as it was", async () => (await text(ada)) === before && (await text(cy)) === before);
+  });
+
+  await step("a stored document with something malformed in it opens, and is written in", async () => {
+    const snapshot = serializeDocument((await loadDocument(store, docId))!.doc);
+    snapshot.doc.blocks.splice(1, 0, null as never);
+    Object.assign(snapshot.doc, { bookmarks: { gone: null } });
+    const { docId: malformed } = await store.createDocument(snapshot);
+    rights.set(malformed, { ada: "write", cy: "write" });
+    const [a, b] = [await open("ada", malformed), await open("cy", malformed)];
+    await type(a, " MENDED");
+    await until("the text at the other writer's", async () => (await text(b)).includes("MENDED"));
+    await type(b, " TOO");
+    await until("both at the first one's", async () => (await text(a)).includes("MENDED TOO") && (await badge(a)) === "Saved");
+    await b.reload();
+    await b.waitForFunction(() => "editor" in window);
+    assert.equal(await text(b), await text(a));
+    await a.context().close();
+    await b.context().close();
+  });
+
+  await step("what is typed beside a suggestion stays, and an undo puts back what an edit cut", async () => {
+    type Suggested = { kind: string; anchor: Record<"start" | "end", { offset: number }>; parts?: unknown[] };
+    const suggested = (p: Page): Promise<string[]> =>
+      p.evaluate(async () => ((await (window as any).editor.getReview()).suggestions as Suggested[]).map((s) => `${s.kind} ${s.anchor.end.offset - s.anchor.start.offset}${s.parts ? ` in ${s.parts.length}` : ""}`).sort());
+    const all = (what: string, line: string, want: string[]): Promise<void> =>
+      until(what, async () => (await Promise.all([ada, cy].map(async (p) => (await text(p)).split("\n")[0] === line && (await suggested(p)).join() === want.join()))).every(Boolean));
+    const mode = (p: Page, m: string): Promise<unknown> => p.evaluate((x) => (window as any).editor.setMode(x), m);
+    const press = async (p: Page, ...keys: string[]): Promise<void> => {
+      await clickText(p);
+      for (const key of keys) await p.keyboard.press(key);
+    };
+    const pause = (): Promise<void> => ada.waitForTimeout(1_100); // or it is undone in one go
+    const [line] = (await text(ada)).split("\n") as [string];
+    await mode(ada, "suggest");
+    await press(ada, "End", ...Array<string>(5).fill("Shift+ArrowLeft"), "Delete");
+    await all("the deletion", line, ["delete 5"]);
+    await pause();
+    await press(ada, "End");
+    await ada.keyboard.type("words");
+    const both = ["delete 5", "insert 5"];
+    await all("other words behind it", `${line}words`, both);
+    await ada.keyboard.press("Control+z");
+    await all("the typing undone", line, ["delete 5"]);
+    await ada.keyboard.press("Control+y");
+    await all("all of it redone", `${line}words`, both);
+    await press(cy, "End", ...Array<string>(7).fill("ArrowLeft"));
+    await cy.keyboard.type("!!");
+    await all("somebody's text within the deletion", `${line.slice(0, -2)}!!${line.slice(-2)}words`, ["delete 7 in 2", "insert 5"]);
+    await cy.keyboard.press("Control+z");
+    await all("it undone", `${line}words`, both);
+    await press(cy, "End", ...Array<string>(3).fill("ArrowLeft"), ...Array<string>(4).fill("Shift+ArrowLeft"), "Delete");
+    await all("a deletion across both", `${line.slice(0, -2)}rds`, ["delete 3", "insert 3"]);
+    await cy.keyboard.press("Control+z");
+    await all("both as they were", `${line}words`, both);
+    await ada.keyboard.press("Control+z");
+    await all("what somebody else brought back, still suggested", `${line}wo`, ["delete 5", "insert 2"]);
+    await ada.keyboard.press("Control+y");
+    await all("the rest redone", `${line}words`, both);
+    await ada.evaluate(() => (window as any).editor.acceptAllSuggestions());
+    await all("the words after accepting", `${line.slice(0, -5)}words`, []);
+    await ada.keyboard.press("Control+z");
+    await all("the decision undone", `${line}words`, both);
+    await press(cy, "End", ...Array<string>(6).fill("ArrowLeft"), "Backspace");
+    await all("a letter less", `${line.slice(0, -2)}${line.slice(-1)}words`, ["delete 4", "insert 5"]);
+    await ada.evaluate(() => (window as any).editor.rejectAllSuggestions());
+    await all("the old words after refusing", `${line.slice(0, -2)}${line.slice(-1)}`, []);
+    await cy.keyboard.press("Control+z");
+    await all("the letter back, and nothing to decide again", line, []);
+    await mode(ada, "edit");
   });
 
   await step("a source comes with its citation, also for those who weren't told of it", async () => {

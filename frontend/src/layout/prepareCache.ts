@@ -15,14 +15,14 @@ import {
   type RichInlineCursor,
   type RichInlineItem,
 } from "@chenglou/pretext/rich-inline";
-import { prepareWithSegments } from "@chenglou/pretext";
+import { clearCache, prepareWithSegments } from "@chenglou/pretext";
 import { clearAnalysisCaches, isCJK, setAnalysisLocale } from "@chenglou/pretext/analysis";
 import type { CharStyle, Paragraph, Run } from "@cw/shared";
 import { charStyleToFont, measureTextWidth } from "./metrics";
 import { firstFamilyToken, MATH_FONT_FAMILY } from "../fonts/clones";
 import { EAST_ASIAN_FAMILY, isEastAsianFamily } from "../fonts/naturalHeights";
-import { equationBox } from "./math/equationLayout";
-import { SMALL_CAPS_SCALE } from "../paint/paintStyle";
+import { clearEquationBoxes, equationBox } from "./math/equationLayout";
+import { SMALL_CAPS_SCALE, widthScale } from "../paint/paintStyle";
 
 // ---------------------------------------------------------------------------
 // Script-fallback tuning (CJK + Arabic). The fallback families are RE-ASSERTED by
@@ -74,6 +74,14 @@ export function applyCjkLocale(locale: string | undefined): void {
   clearAnalysisCaches();
   lastLocale = locale;
   lastLocaleApplied = true;
+}
+
+/** Measure everything anew, for when a font has arrived: until then the browser used another
+ *  in its place, and pretext keeps the width of each word by the font's name. It can't forget
+ *  those of one font only. An engine's own caches are dropped with its reset(). */
+export function forgetWidths(): void {
+  clearCache();
+  clearEquationBoxes();
 }
 
 const hasCjk = (text: string): boolean => {
@@ -199,7 +207,15 @@ export interface PreparedSegment {
   /** By run: whether it goes on in the word before it, so that no line may end between the two.
    *  Absent when no word is made of several runs. */
   joined?: boolean[];
+  /** Spaces that have a room of their own (see keepSpaces): those before the text, those between
+   *  two runs, by the second, and those after the text. */
+  lead?: Spaces[];
+  spaces?: Map<number, Spaces[]>;
+  trail?: Spaces[];
 }
+
+/** Spaces of a run, by their place in it. */
+export interface Spaces { run: number; start: number; end: number; width: number }
 
 interface Entry {
   revision: number;
@@ -262,6 +278,8 @@ function toItems(runs: Run[]): RichInlineItem[] {
 }
 
 const SPACE = /[ \t\n\f\r]/;
+/** Whether the space between these two is beside a non-breaking one: Word doesn't end a line there either. */
+const tied = (before: string | undefined, after: string | undefined): boolean => before === "\u00a0" || after === "\u00a0";
 const DASH = /[-\u2010\u2012-\u2014\u200b]$/;
 const NO_SPACES = /[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff]|\p{Extended_Pictographic}/u; // Thai, Lao, Burmese and Khmer, and emoji
 
@@ -278,6 +296,8 @@ function mayDivide(before: string, after: string): boolean {
 function joinedRuns(runs: Run[], items: RichInlineItem[]): boolean[] | undefined {
   const joined = items.map(() => false);
   let word = ""; // since the last space
+  let last = ""; // the last character that isn't a space
+  let spaced = false; // whether a space follows it
   let borders: { item: number; at: number }[] = [];
   const settle = (): void => {
     let ends: Set<number> | undefined; // where pretext would divide the word
@@ -293,6 +313,12 @@ function joinedRuns(runs: Run[], items: RichInlineItem[]): boolean[] | undefined
   items.forEach((it, item) => {
     const text = it.break === "never" ? "x" : it.text; // an equation is like a word
     if (text.length === 0) return;
+    const first = text.search(/[^ ]/);
+    joined[item] = (spaced || first > 0) && tied(last, text[first]);
+    let end = text.length;
+    while (end > 0 && text[end - 1] === " ") end--;
+    if (end > 0) last = text[end - 1]!;
+    spaced = end < text.length || (spaced && end === 0);
     if (word.length > 0 && !SPACE.test(text[0]!)) borders.push({ item, at: word.length });
     const parts = text.split(SPACE);
     word += parts[0]!;
@@ -305,7 +331,7 @@ function joinedRuns(runs: Run[], items: RichInlineItem[]): boolean[] | undefined
 }
 
 /** What pretext has of the runs. Its types don't tell; the version is pinned (see /pretext-patch). */
-interface Flow { items: { sourceItemIndex: number; prepared: { segments: string[]; kinds: string[] } }[] }
+interface Flow { items: { sourceItemIndex: number; gapBefore: number; prepared: { segments: string[]; kinds: string[] } }[] }
 
 /** Whether a line that ends at `end` would divide a word that Word doesn't. */
 export function dividesWord({ prepared, joined }: PreparedSegment, end: RichInlineCursor): boolean {
@@ -314,7 +340,48 @@ export function dividesWord({ prepared, joined }: PreparedSegment, end: RichInli
   const i = end.segmentIndex;
   if (i === 0) return joined?.[item.sourceItemIndex] ?? false;
   const { segments, kinds } = item.prepared;
+  if (kinds[i - 1] === "space") return tied(segments[i - 2]?.at(-1), segments[i]?.[0]);
   return kinds[i - 1] === "text" && kinds[i] === "text" && !mayDivide(segments[i - 1]!, segments[i]!);
+}
+
+/** End a run after two spaces and more, so that they are between two items of pretext. */
+const splitAtSpaces = (runs: DisplayRun[]): DisplayRun[] =>
+  runs.some((r) => /  (?=[^ ])/.test(r.text)) ? runs.flatMap((r) => r.text.split(/(?<=  )(?=[^ ])/).map((text) => ({ ...r, text }))) : runs;
+
+/** pretext makes one space of several, and none at the start. In Word each has its room, but for
+ *  those at the end of a line: widen the gaps between its items, and tell what is in them. */
+function keepSpaces(runs: DisplayRun[], items: RichInlineItem[], prepared: PreparedRichInline): Pick<PreparedSegment, "lead" | "spaces" | "trail"> {
+  const flow = new Map((prepared as unknown as Flow).items.map((it) => [it.sourceItemIndex, it]));
+  const out: ReturnType<typeof keepSpaces> = {};
+  let first = true;
+  let before: Omit<Spaces, "width">[] = [];
+  const add = (run: number, start: number, end: number): void => {
+    if (end > start) before.push({ run, start, end });
+  };
+  const measured = (): Spaces[] => before.map((s) => {
+    const { style } = runs[s.run]!;
+    const width = (measureTextWidth(" ", items[s.run]!.font) + (style.letterSpacingPx ?? 0)) * widthScale(style);
+    return { ...s, width: width * (s.end - s.start) };
+  });
+  items.forEach(({ text }, run) => {
+    const start = text.search(/[^ ]/);
+    if (start < 0) return add(run, 0, text.length);
+    add(run, 0, start);
+    const item = flow.get(run);
+    if (item && first && before.length > 0) out.lead = measured();
+    else if (item && before.reduce((n, s) => n + s.end - s.start, 0) > 1) {
+      const spaces = measured();
+      (out.spaces ??= new Map()).set(run, spaces);
+      item.gapBefore = spaces.reduce((sum, s) => sum + s.width, 0);
+    }
+    if (item) first = false;
+    before = [];
+    let end = text.length;
+    while (text[end - 1] === " ") end--;
+    add(run, end, text.length);
+  });
+  if (before.length > 0) out.trail = measured();
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -400,14 +467,15 @@ export function applyCaseTransforms(runs: Run[]): DisplayRun[] {
  *  prepared from. Callers that map pretext itemIndex/offsets back to runs MUST use
  *  the returned `runs` (not the originals) — splitting changes the item count. */
 export function prepareRunSegment(runs: Run[]): Omit<PreparedSegment, "startOffset"> {
-  const split = scriptSplitRuns(applyCaseTransforms(runs));
+  const split = splitAtSpaces(scriptSplitRuns(applyCaseTransforms(runs)));
   const items = toItems(split);
   const joined = joinedRuns(split, items);
   // A soft hyphen between two runs of a word doesn't divide it in Word, and isn't shown.
   items.forEach((it, i) => {
     if (joined?.[i + 1] && it.text.endsWith("\u00ad")) it.text = it.text.slice(0, -1);
   });
-  return { prepared: prepareRichInline(items), runs: split, ...(joined ? { joined } : {}) };
+  const prepared = prepareRichInline(items);
+  return { prepared, runs: split, ...(joined ? { joined } : {}), ...keepSpaces(split, items, prepared) };
 }
 
 /** Prepare an arbitrary run list (used for tab-stop pieces, which are laid out

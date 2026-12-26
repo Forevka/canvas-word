@@ -266,17 +266,10 @@ const CSS = `
 }
 .style-card:hover { border-color: #2b579a; }
 .style-card.active { border-color: #2b579a; box-shadow: inset 0 0 0 1px #2b579a; background: #eef3fb; }
-/* position: relative + a fixed box so the canvas sample (rendered async by the
-   child document) can overlay a plain-text fallback — no flash of blank rows
-   before the canvas paints (critique V5). */
 .style-card .preview {
-  position: relative; width: 70px; height: 24px; overflow: hidden;
+  width: 70px; height: 24px; overflow: hidden;
   display: flex; align-items: center; justify-content: center;
-  font-size: 13px; line-height: 1; color: #323130;
 }
-/* the child-document canvas host sets an inline position:relative, so override
-   it (!important beats the inline style) to overlay the text fallback. */
-.style-card .preview > div { position: absolute !important; inset: 0; }
 .style-card .name { font-size: 10px; color: #605e5c; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 72px; }
 
 /* work area: optional outline drawer + ruler + the scrolling page canvas.
@@ -574,6 +567,7 @@ const CSS = `
 .cw-sug-kind { font-weight: 600; font-size: 12.5px; color: #202124; display: flex; align-items: center; gap: 6px; }
 .cw-sug-kind .cw-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--cw-author, #1a73e8); }
 .cw-sug-meta { margin-left: auto; color: #80868b; font-size: 11.5px; white-space: nowrap; }
+.cw-sug-text { display: block; max-height: 160px; overflow-y: auto; margin-bottom: 8px; color: #5f6368; font-size: 12.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
 .cw-sug-actions { display: flex; gap: 8px; }
 
 /* avatar + comment card */
@@ -875,7 +869,6 @@ const CSS = `
 :root[data-theme="dark"] .rib-gallery { background: #2a2c30; border-color: #4a4a4a; }
 :root[data-theme="dark"] .style-card { background: #26282c; border-color: #3a3a3a; }
 :root[data-theme="dark"] .style-card .name { color: #9aa0a6; }
-:root[data-theme="dark"] .style-card .preview { color: #e6e6e6; }
 /* Status bar */
 :root[data-theme="dark"] .cw-statusbar { background: #17181b; color: #d0d0d0; }
 /* Outline pane */

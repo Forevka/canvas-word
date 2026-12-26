@@ -5,6 +5,7 @@
 import { randomUUID } from "node:crypto";
 import { transformOps, type Change, type ReviewOpEnvelope, type SerializedDocument, type UserInfo } from "@cw/shared";
 import { DEFAULT_NAMESPACE, DocumentExistsError, fullNamespaces } from "./ChangeStore";
+import { RefusedError, withStored } from "./refused";
 import type {
   ApiTokenRecord,
   ChangeStore,
@@ -198,7 +199,7 @@ export class MemoryChangeStore implements ChangeStore {
 
   async appendChange(docId: string, change: Change): Promise<Change> {
     const d = this.doc(docId);
-    if (!d || d.trashedAt !== null) throw new Error(`document ${docId} not found`);
+    if (!d || d.trashedAt !== null) throw new RefusedError(404, "document not found");
     const log = this.t.log.get(docId)!;
     const existing = log.find((c) => c.id === change.id);
     if (existing) return existing;
@@ -208,7 +209,7 @@ export class MemoryChangeStore implements ChangeStore {
       const against = log
         .filter((c) => (c.seq ?? 0) >= change.baseVersion && (c.seq ?? 0) < seq)
         .flatMap((c) => c.ops);
-      ops = transformOps(change.ops, against, "right");
+      ops = withStored(() => transformOps(change.ops, against, "right"), () => transformOps(change.ops, change.ops, "right"));
     }
     const stored: Change = { ...change, ops, seq };
     log.push(stored);
@@ -336,7 +337,7 @@ export class MemoryChangeStore implements ChangeStore {
 
   async appendReviewOp(docId: string, env: ReviewOpEnvelope, seen?: number): Promise<boolean | null> {
     const d = this.doc(docId);
-    if (!d || d.trashedAt !== null) throw new Error(`document ${docId} not found`);
+    if (!d || d.trashedAt !== null) throw new RefusedError(404, "document not found");
     const log = this.t.reviewOps.get(docId) ?? [];
     this.t.reviewOps.set(docId, log);
     d.updatedAt = Date.now();

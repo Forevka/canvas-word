@@ -1,4 +1,4 @@
-import { bakeReview, colorForId, configureIds, deserializeDocument, forEachReviewImage, freshId, reconstruct, serializeDocument, DEFAULT_CHAR_STYLE, DOCX_MIME, PDF_MIME, PX_PER_INCH, ptToPx as sharedPtToPx, pxToPt as sharedPxToPt, countableParts, countDocument, countParagraph, countRuns, resolveReferences, sliceRuns, toShownOffset, type Change, type CountOptions, type DocSelection, type Document, type Fragment, type ParaStyle, type Op, type ReviewLayer, type ReviewOp, type TextCounts, WS_CLOSE } from "@cw/shared";
+import { bakeReview, colorForId, configureIds, deserializeDocument, forEachReviewImage, freshId, reconstruct, serializeDocument, DEFAULT_CHAR_STYLE, DOCX_MIME, PDF_MIME, PX_PER_INCH, ptToPx as sharedPtToPx, pxToPt as sharedPxToPt, countableParts, countDocument, countParagraph, countRuns, resolveReferences, sliceRuns, soundDocument, toShownOffset, type Change, type CountOptions, type DocSelection, type Document, type Fragment, type ParaStyle, type Op, type ReviewLayer, type ReviewOp, type TextCounts, WS_CLOSE } from "@cw/shared";
 import { resolveConfig, type ChromePreset } from "./config";
 import { emptyParagraphFor } from "./builder/blockFactory";
 import { isHuge } from "./media/imageSize";
@@ -22,8 +22,9 @@ import { loadArabicFallbackFont, loadCjkFallbackFont, loadHebrewFallbackFont, lo
 import { ARABIC_FONT_FAMILY, CJK_FONT_FAMILY, HEBREW_FONT_FAMILY } from "./fonts/clones";
 import { fontsProgress } from "./app/loadProgress";
 import { uuid } from "./app/uuid";
-import { toolbarFonts } from "./fonts/clones";
+import { firstFamilyToken, toolbarFonts } from "./fonts/clones";
 import { createFontRegistry, normalizeFamily } from "./fonts/customRegistry";
+import { forgetWidths } from "./layout/prepareCache";
 import type { CompareResult, EditorHandle, TextFormat, TrackedExport, WordCanvasRuntime } from "./app/runtime";
 import { buildShell } from "./app/shell";
 import { ensureWordCanvasStyles } from "./ui/styles";
@@ -157,7 +158,7 @@ import {
   pageSetupAt,
 } from "./editor/commands";
 import { setHeadingNumberingCmd, updateCaptionListCmd, updateCaptionListsCmd } from "./editor/referenceCommands";
-import { headingNumberingOf, isHiddenBookmark, isPageLayout, listMarkers, settledWith, shownSuggestions } from "@cw/shared";
+import { headingNumberingOf, isHiddenBookmark, listMarkers, shownSuggestions, suggestionCards } from "@cw/shared";
 import { defaultStylesheet, styleById, styleType, WORD_COMPAT } from "@cw/shared";
 import { bulletListDefinition, defaultListDefinition, numberListDefinition, paragraphsOf, textOfRuns } from "@cw/shared";
 import { blockById, containerListOf, locateParagraph } from "@cw/shared";
@@ -771,6 +772,13 @@ const unregisterMediaRetention = registerMediaRetention(() => {
   return ids;
 });
 
+/** Lay out again with a font that has just arrived. Most documents don't use it, and keep what
+ *  they have. */
+const fontArrived = (family: string): void => {
+  if (fontRegistry.used.has(family)) editor.refreshFonts();
+  else forgetWidths(); // another editor on this page may have measured with it
+};
+
 // When the bundled CJK fallback is active, load it lazily (it's multi-MB; blocking
 // first paint on it would penalize Latin-only documents) and re-lay-out once it
 // arrives so CJK widths re-measure against the bundled face instead of the browser's
@@ -781,7 +789,7 @@ if (config.cjk.fallbackFont === CJK_FONT_FAMILY) {
     // The fetch is uncancellable; if the editor was destroyed while it was in
     // flight, skip — refreshFonts() would touch a torn-down editor/root.
     if (!ok || teardown.signal.aborted) return;
-    editor.refreshFonts();
+    fontArrived(CJK_FONT_FAMILY);
   });
 }
 
@@ -792,7 +800,7 @@ if (config.cjk.fallbackFont === CJK_FONT_FAMILY) {
 if (config.cjk.arabicFallbackFont === ARABIC_FONT_FAMILY) {
   void loadArabicFallbackFont().then((ok) => {
     if (!ok || teardown.signal.aborted) return;
-    editor.refreshFonts();
+    fontArrived(ARABIC_FONT_FAMILY);
   });
 }
 
@@ -801,7 +809,7 @@ if (config.cjk.arabicFallbackFont === ARABIC_FONT_FAMILY) {
 if (config.cjk.hebrewFallbackFont === HEBREW_FONT_FAMILY) {
   void loadHebrewFallbackFont().then((ok) => {
     if (!ok || teardown.signal.aborted) return;
-    editor.refreshFonts();
+    fontArrived(HEBREW_FONT_FAMILY);
   });
 }
 
@@ -1068,6 +1076,7 @@ const replaceDocument = (next: typeof doc): void => {
   refreshVRuler();
   refreshModes();
   refreshReviewButtons();
+  syncToolbar(); // also the style gallery, which draws with the outgoing editor until it's rebuilt
   resetSaveBaseline(); // fresh editor ⇒ change head is back at 0; re-baseline "clean"
   window.__cw = { doc, tree: undefined, engine, editor, createLayoutEngine, sampleDoc, stressDoc, persist };
 };
@@ -1092,7 +1101,7 @@ const detachCollabSession = (): void => {
 // later caller-side mutations (or a re-used builder) can't alias editor state,
 // and preserve the viewport (zoom + scroll) so live rebuilds don't jump.
 const setDocumentFromApi = (next: Document): void => {
-  const clone = structuredClone(next);
+  const clone = soundDocument(structuredClone(next));
   // A doc with no stylesheet adopts the configured defaults before we mint any
   // empty paragraph from it (a real .docx always brings its own — see config).
   if (!clone.stylesheet) clone.stylesheet = config.stylesheet;
@@ -1144,6 +1153,10 @@ const exportReviewed = (format: ExportFormat, tracked: TrackedExport = "reject")
 const toolbarExport: TrackedExport = runtime.onSave ? (runtime.saveTracked ?? "reject") : "keep";
 const blobFor = (format: ExportFormat, bytes: Uint8Array): Blob =>
   new Blob([bytes as BlobPart], { type: format === "pdf" ? PDF_MIME : DOCX_MIME });
+const sayWhatIsMissing = (warnings: ExportWarning[]): void => {
+  const missing = warnings.find((w) => w.code === "character-missing")?.detail;
+  if (missing) showNotice(`No font here has these characters, so the PDF shows \u25a1 instead: ${missing}`, "warning");
+};
 /** Export to a Blob — backs the public handle's exportDocx()/exportPdf(). */
 const exportBlob = async (format: ExportFormat, tracked?: TrackedExport): Promise<Blob> => {
   const { bytes } = await exportReviewed(format, tracked);
@@ -1152,14 +1165,19 @@ const exportBlob = async (format: ExportFormat, tracked?: TrackedExport): Promis
 
 const exportText = async (format: TextFormat): Promise<Blob> => {
   const { exportText: write } = await import("./export/text");
-  return write(bakeReview(editor.getDocument(), editor.getReview(), "reject"), format, currentDocBaseName(), pageOfBlockMap(editor.getLayoutTree()), document.documentElement.lang);
+  return write(bakeReview(editor.getDocument(), editor.getReview(), "reject"), format, currentDocBaseName(), pageOfBlockMap(editor.getDocumentPages()), document.documentElement.lang);
 };
 
 /** The print dialog, on the PDF. Rejects if the document can't be exported. */
 const print = async (): Promise<void> => {
   const busy = showBusy("Preparing to print…");
   try {
-    if (!(await printPdf(() => exportBlob("pdf")))) showNotice("Your browser blocked the tab for printing. Allow pop-ups for this page and try again.", "warning");
+    const toPrint = async (): Promise<Blob> => {
+      const { bytes, warnings } = await exportReviewed("pdf");
+      sayWhatIsMissing(warnings);
+      return blobFor("pdf", bytes);
+    };
+    if (!(await printPdf(toPrint))) showNotice("Your browser blocked the tab for printing. Allow pop-ups for this page and try again.", "warning");
   } finally {
     busy.done();
   }
@@ -2283,6 +2301,7 @@ if (toolbar) {
           "warning",
         );
       }
+      sayWhatIsMissing(warnings);
       const blob = blobFor(format, bytes);
       // With an embedder onSave hook, hand off the file instead of downloading;
       // the host routes it to its own pipeline (upload, persist, custom download).
@@ -2780,7 +2799,6 @@ if (toolbar) {
     c.innerHTML = `<span class="preview"></span><span class="name"></span>`;
     (c.querySelector(".name") as HTMLElement).textContent = isChar ? `${name} ⓐ` : name; // ⓐ marks a character style
     const prev = c.querySelector(".preview") as HTMLElement;
-    prev.textContent = "AaBbCc"; // plain-text fallback shown until the canvas sample paints (V5)
     galleryChild?.render(prev, { kind: "styleSample", styleId: id, sampleText: "AaBbCc" }, { fit: true, widthPx: 70, maxHeightPx: 24 });
     c.addEventListener("mousedown", (e) => e.preventDefault());
     c.addEventListener("click", () => {
@@ -4046,6 +4064,7 @@ if (toolbar) {
     railBtn("objects", ICONS.shapes, "Objects");
     railBtn("styles", ICONS.styleNew, "Styles");
     railBtn("marks", ICONS.bookmark, "Marks");
+    arrowKeys([...railBtns.values()], 1);
 
     // Objects tab: images / shapes / tables / equations, click to reveal.
     const buildObjects = (): void => {
@@ -4669,7 +4688,7 @@ if (toolbar) {
     };
 
     const renderSuggestions = (review: ReturnType<typeof editor.getReview>): void => {
-      const shown = shownSuggestions(editor.getDocument(), review);
+      const shown = suggestionCards(editor.getDocument(), review);
       if (shown.length === 0) {
         body.append(emptyState("✦", (accessOpts().allowedModes ?? runtime.allowedModes)?.includes("suggest") ?? true
           ? "No suggestions yet. Switch the mode to Suggesting and edit — your changes become tracked proposals here."
@@ -4684,14 +4703,13 @@ if (toolbar) {
         mkBtn("cw-btn cw-btn-reject cw-btn-sm", "✗ Reject all", () => { editor.rejectAllSuggestions(); editor.focus(); }),
       );
       if (maySettle) body.append(bar);
-      for (const s of shown) {
+      for (const { suggestion: s, title: name, deleted } of shown) {
         const card = el("div", "cw-sug");
         card.style.setProperty("--cw-author", colorForId(s.author.id));
         const top = el("div", "cw-sug-top");
         const kind = el("div", "cw-sug-kind");
         const dot = el("span", "cw-dot");
-        const verb = s.kind === "insert" ? "Insertion" : s.kind === "delete" ? "Deletion" : settledWith(review, s).some(isPageLayout) ? "Page layout" : "Formatting";
-        kind.append(dot, document.createTextNode(verb));
+        kind.append(dot, document.createTextNode(name));
         const meta = el("div", "cw-sug-meta");
         meta.textContent = `${authorName(s.author)} · ${timeAgo(s.createdAt)}`;
         top.append(kind, meta);
@@ -4700,7 +4718,13 @@ if (toolbar) {
           mkBtn("cw-btn cw-btn-accept cw-btn-sm", "✓ Accept", () => { editor.acceptSuggestion(s.id); editor.focus(); }),
           mkBtn("cw-btn cw-btn-reject cw-btn-sm", "✗ Reject", () => { editor.rejectSuggestion(s.id); editor.focus(); }),
         );
-        card.append(top, actions);
+        card.append(top);
+        if (deleted) {
+          const text = el("del", "cw-sug-text");
+          text.textContent = deleted.length > 2000 ? `${deleted.slice(0, 2000)}…` : deleted;
+          card.append(text);
+        }
+        card.append(actions);
         card.addEventListener("click", (e) => {
           if (!(e.target as HTMLElement).closest("button")) editor.revealReview(s.id);
         });
@@ -5808,8 +5832,10 @@ if (toolbar) {
       for (const [id, c] of styleCards) c.classList.toggle("active", id === f.styleId);
     }
     if (f.fontFamily) {
-      const match = toolbarFonts(config.fonts).find((x) => x.value.toLowerCase() === f.fontFamily!.toLowerCase());
-      if (match) fontSelect.value = match.value;
+      const inList = (): HTMLOptionElement | undefined => Array.from(fontSelect.options).find((o) => o.value.toLowerCase() === f.fontFamily!.toLowerCase());
+      // The text can have a font that we don't, and is drawn in another. Its name is still the right answer.
+      if (!inList()) opt(fontSelect, f.fontFamily, firstFamilyToken(f.fontFamily));
+      fontSelect.value = inList()!.value;
     }
     if (f.fontSizePx !== null && document.activeElement !== sizeInput) {
       sizeInput.value = String(pxToPt(f.fontSizePx));
@@ -5986,7 +6012,7 @@ if (toolbar) {
         countDialog = showWordCount({
           surfaces,
           counts: () => {
-            const [d, tree] = [editor.getDocument(), editor.getLayoutTree()];
+            const [d, tree] = [editor.getDocument(), editor.getDocumentPages()];
             const selected = selectedCounts();
             return {
               document: { ...countDocument(d, countOptions), ...countLines(tree, d, countOptions) },

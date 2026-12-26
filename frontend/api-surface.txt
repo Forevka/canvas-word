@@ -421,11 +421,13 @@
 . interface Suggestion.anchor
 . interface Suggestion.author
 . interface Suggestion.createdAt
+. interface Suggestion.exact?
 . interface Suggestion.groupId?
 . interface Suggestion.id
 . interface Suggestion.inverse?
 . interface Suggestion.inverseUnset?
 . interface Suggestion.kind
+. interface Suggestion.parts?
 . interface Suggestion.patch?
 . interface Suggestion.structural?
 . type SuggestionKind

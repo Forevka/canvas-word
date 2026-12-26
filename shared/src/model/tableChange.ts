@@ -1,9 +1,9 @@
 // What of the rows that an op carries is new (`TableChange`), and freshly made cells.
 
 import type { Block, Paragraph, RowProps, TableBlock, TableCell, TableRow } from "./document";
-import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "./defaults";
 import type { CellPatch, Op, TableChange } from "./ops";
 import { buildTableGrid } from "./tableGrid";
+import { emptyLike } from "./tableLines";
 import { textOfRuns } from "./text";
 
 const same = (a: unknown, b: unknown): boolean => a === b || JSON.stringify(a) === JSON.stringify(b);
@@ -82,8 +82,5 @@ function mergedCells(from: readonly TableRow[], to: readonly TableRow[]): TableC
  *  added at the same time. Everybody makes the same one. It looks like the one next to it. */
 export function missingCell(row: TableRow, colIndex: number, column: readonly TableCell[]): TableCell {
   const id = `${column[0]?.id ?? colIndex}+${row.cells[0]?.id ?? ""}`;
-  const { colSpan: _c, rowSpan: _r, preferredWidth: _w, blocks = [], ...look } = row.cells[Math.max(0, colIndex - 1)] ?? row.cells.at(-1) ?? ({} as Partial<TableCell>);
-  const like = blocks.find((b): b is Paragraph => b.kind === "paragraph");
-  const empty: Paragraph = { kind: "paragraph", id: `${id}+p`, revision: 0, runs: [{ text: "", style: like?.runs[0]?.style ?? DEFAULT_CHAR_STYLE }], style: like?.style ?? DEFAULT_PARA_STYLE };
-  return { ...look, id, blocks: [empty] };
+  return emptyLike(row.cells[Math.max(0, colIndex - 1)] ?? row.cells.at(-1), id);
 }

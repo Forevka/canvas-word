@@ -376,6 +376,8 @@ export interface PaintScheduler {
    *  arrows). Pure overlay over existing geometry — repaint, never relayout. */
   setShowFormattingMarks(show: boolean): void;
   getShowFormattingMarks(): boolean;
+  /** Paint all pages anew, also those whose layout is the same: a font has arrived. */
+  repaint(): void;
   destroy(): void;
 }
 
@@ -834,10 +836,12 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     // an opaque cell fill (e.g. a blue header) paints over and buries the
     // selection/search highlights drawn before the blocks.
     for (const block of page.blocks) paintCellFills(ctx, block, page.index);
+    for (const block of page.struck ?? []) paintCellFills(ctx, block, page.index);
     if (page.header) for (const b of page.header) paintCellFills(ctx, b, page.index);
     if (page.footer) for (const b of page.footer) paintCellFills(ctx, b, page.index);
     // Paragraph shading (w:shd) — same bottom layer as cell fills.
     for (const block of page.blocks) paintParaFills(ctx, block, page.index);
+    for (const block of page.struck ?? []) paintParaFills(ctx, block, page.index);
     if (page.header) for (const b of page.header) paintParaFills(ctx, b, page.index);
     if (page.footer) for (const b of page.footer) paintParaFills(ctx, b, page.index);
 
@@ -954,6 +958,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     // 3. blocks: text fragments (one fillText each), images, table grids
     ctx.textBaseline = "alphabetic";
     for (const block of page.blocks) paintBlock(ctx, block, page.index);
+    for (const block of page.struck ?? []) paintStruck(ctx, block, page.index);
 
     // 3a. column separator rules (w:cols/@w:sep) — thin vertical lines in gaps.
     if (page.columnSeparatorsX) {
@@ -1676,6 +1681,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         curFont = null; // formatting marks set their own ctx.font
       }
     }
+    if (block.joined) paintStruckEnd(ctx, block, block.joined.color);
     // Paragraph border box (w:pBdr) — drawn over the (already-filled) shading and
     // text, like a cell's edges. `between` is not drawn for a standalone paragraph.
     if (block.paraDecor?.borders) {
@@ -1720,6 +1726,60 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     }
     ctx.fillText(label, x + 6, y + 4);
     ctx.restore();
+  }
+
+  /** The end of a paragraph that is deleted: a struck "¶". */
+  function paintStruckEnd(ctx: CanvasRenderingContext2D, block: PlacedBlock, color: string): void {
+    const line = block.lines[block.lines.length - 1];
+    if (!line) return;
+    const last = line.fragments[line.fragments.length - 1];
+    const x = block.x + (last ? last.x + last.width : 0) + 1;
+    ctx.fillStyle = color;
+    ctx.font = `${Math.round(line.ascent * 0.95)}px sans-serif`;
+    ctx.fillText("¶", x, block.y + line.y + line.ascent);
+    ctx.fillRect(x, block.y + line.y + line.height / 2 - 0.8, line.ascent * 0.6, 1.6);
+  }
+
+  /** Something that a suggestion deleted. */
+  function paintStruck(ctx: CanvasRenderingContext2D, block: PlacedBlock, pageIndex: number): void {
+    paintBlock(ctx, block, pageIndex);
+    if (block.struck) strikeOut(ctx, block, block.struck.color);
+  }
+
+  function strikeOut(ctx: CanvasRenderingContext2D, block: PlacedBlock, color: string): void {
+    for (const row of block.table?.rows ?? []) for (const { blocks, rotation: rot } of row.cells) {
+      ctx.save();
+      if (rot) {
+        ctx.translate(rot.originX, rot.originY);
+        ctx.rotate(rot.angle);
+      }
+      for (const b of blocks) strikeOut(ctx, b, color);
+      ctx.restore();
+    }
+    const object = block.image ?? block.shape ?? block.equation ?? block.custom;
+    if (object) {
+      const { x, y } = block;
+      const [right, bottom] = [x + object.width, y + object.height];
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.6;
+      ctx.strokeRect(x, y, object.width, object.height);
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(right, bottom);
+      ctx.moveTo(right, y);
+      ctx.lineTo(x, bottom);
+      ctx.stroke();
+    }
+    let any = false;
+    for (const line of block.lines) {
+      if (line.fragments.length === 0) continue;
+      any = true;
+      const left = Math.min(...line.fragments.map((f) => f.x));
+      const right = Math.max(...line.fragments.map((f) => f.x + f.width));
+      ctx.fillStyle = color;
+      ctx.fillRect(block.x + left, block.y + line.y + line.height / 2 - 0.8, right - left, 1.6);
+    }
+    if (!any) paintStruckEnd(ctx, block, color);
   }
 
   /** Non-printing marks for one line, drawn on top of its text: a center dot per
@@ -2125,6 +2185,8 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     getShowFormattingMarks(): boolean {
       return showFormattingMarks;
     },
+
+    repaint: repaintAllLive,
 
     destroy(): void {
       observer.disconnect();

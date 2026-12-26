@@ -246,7 +246,7 @@ export const navigableBandParagraphs = (doc: Document, band: BandContainer): Par
  *  image, table) in body + bands, table ids, and paragraph/image ids nested in
  *  table cells. Used by the review layer's structural-suggestion GC, which keys
  *  on whole-block identity rather than a text offset range. */
-const collectBlockIds = (blocks: Block[], into: Set<string>): void => {
+export const collectBlockIds = (blocks: Block[], into: Set<string>): void => {
   for (const b of blocks) {
     into.add(b.id);
     if (b.kind === "table") {

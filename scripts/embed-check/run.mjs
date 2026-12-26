@@ -518,6 +518,42 @@ try {
     await page.evaluate(() => { b.destroy(); document.getElementById("b").style.width = ""; });
   });
 
+  await step("before the first click, the ribbon shows how the document begins", async () => {
+    const shown = await page.evaluate(async () => {
+      window.b = new WordCanvas({ container: document.getElementById("b") });
+      const doc = (await b.whenReady()).getDocument();
+      const p = doc.blocks.find((x) => x.kind === "paragraph" && x.runs.length > 0);
+      const style = { ...p.runs[0].style, fontFamily: "Font Of Theirs", fontSizePx: 28 };
+      await b.setDocument({ ...doc, blocks: [{ ...p, id: "p-b", runs: [{ text: "A title", style }] }] });
+      const font = document.querySelector('#b select[title="Font family"]').selectedOptions[0].textContent;
+      return [font, document.querySelector('#b [title="Font size (pt)"]').value, document.querySelector("#b .style-card").innerText.trim()];
+    });
+    assert.deepEqual(shown, ["Font Of Theirs", "21", "Normal"]); // and a style's sample is only a picture
+    await page.evaluate(() => b.destroy());
+  });
+
+  await step("in a low window, nothing in the citation dialog lies over anything else", async () => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.evaluate(async () => {
+      const book = (i) => ({ tag: `B${i}`, type: "book", title: `Book ${i}`, author: [{ family: "Smith", given: "A." }], year: String(1990 + i) });
+      const list = async () => Array.from({ length: 12 }, (_, i) => book(i));
+      window.b = new WordCanvas({ container: document.getElementById("b"), citations: { library: { list, add: async () => {} }, lookup: async () => [book(40)] } });
+      await b.whenReady();
+    });
+    await focus("b");
+    await page.keyboard.press("Control+Alt+c");
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("combobox").fill("new one");
+    await dialog.getByRole("option", { name: /Look up/ }).click();
+    await dialog.getByRole("option", { name: /Book 40/ }).click();
+    await dialog.getByText("Keep in my library").waitFor();
+    await dialog.getByRole("option", { name: /Book 11/ }).waitFor();
+    const parts = await dialog.locator(".cw-cite-body > :not([hidden])").evaluateAll((all) => all.map((e) => ({ top: e.offsetTop, bottom: e.offsetTop + Math.max(e.offsetHeight, e.scrollHeight) })));
+    assert(parts.length === 5 && parts.every((x, i) => !i || x.top >= parts[i - 1].bottom), JSON.stringify(parts));
+    await page.evaluate(() => b.destroy());
+    await page.setViewportSize({ width: 1300, height: 1450 });
+  });
+
   await step("typing goes on in the text after every dialog and drop-down, however it closes", async () => {
     const lost = await page.evaluate(async () => {
       const host = document.getElementById("b");
@@ -536,6 +572,7 @@ try {
         OK: () => (all("[role=dialog] button.primary").at(-1) ?? all(".cw-menu [role=menuitem]:not(.cw-disabled):not([aria-haspopup]), .cw-pop button")[0])?.click(),
       };
       const lost = [];
+      const complaints = new Set();
       let closed = 0;
       const check = async (what, start) => {
         for (const [how, close] of Object.entries(ways)) {
@@ -545,6 +582,7 @@ try {
           for (let i = 0; i < 20 && !open().length; i++) await wait(15); // it may still have to load
           if (!open().length) return;
           await wait(20); // it takes the keyboard, and listens to it, a moment later
+          if (all('[role=dialog] [aria-invalid=true], [role=dialog] [role=alert]:not(:empty), [role=dialog] [class*="err"]:not(:empty)').length) complaints.add(what);
           close();
           await wait(20);
           if (open().length) continue; // it has no such button, or something to say
@@ -562,9 +600,10 @@ try {
       }
       await check("palette", () => press("P", { ctrlKey: true, shiftKey: true, code: "KeyP" }));
       await check("shortcuts", () => press("/", { ctrlKey: true, code: "Slash" }));
-      return { lost, closed };
+      return { lost, closed, complaints: [...complaints] };
     });
     assert.deepEqual(lost.lost, []);
+    assert.deepEqual(lost.complaints, [], "these find fault before anybody has typed");
     assert(lost.closed > 60, `only ${lost.closed} were closed`); // 86, fewer where they load slowly
 
     // With a real mouse: a press beside it closes some of them, and takes the keyboard along.
@@ -651,6 +690,12 @@ try {
     await page.waitForTimeout(50);
     assert(await page.evaluate(() => !!document.activeElement.closest("[role=dialog]")), "a dialog didn't take the keyboard");
     await keys("Escape");
+
+    await page.locator("#b .cw-nav-tab").first().focus();
+    await keys("ArrowDown", "Enter");
+    assert.equal(await at(), "Pages", "the arrows don't go along the navigator's tabs");
+    await keys("ArrowUp", "Enter", "Tab");
+    assert.equal(await at(), "Close navigator", "the navigator's tabs are more than one Tab stop");
 
     await page.locator("#b .cw-outline-filter input").focus();
     await keys("Tab", "ArrowDown");
