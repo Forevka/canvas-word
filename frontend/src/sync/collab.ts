@@ -6,6 +6,7 @@
 import { collectMediaIds, forEachReviewImage, serializeDocument, type Change, type Document, type ImageBlock, type Op, type ReviewLayer, type UserInfo } from "@cw/shared";
 import { mediaStore, mediaUrl, rehydrateDocMedia } from "../media/store";
 import type { Backend } from "./backend";
+import { uuid } from "../app/uuid";
 
 /** Max media transfers in flight at once. They share one HTTP/2 connection and each
  *  costs a roughly fixed server round-trip independent of payload size, so a small
@@ -69,7 +70,7 @@ export async function publishDocument(
   doc: Document,
   user?: UserInfo,
 ): Promise<{ docId: string; version: number }> {
-  const chosen = backend.usesTokens ? crypto.randomUUID() : undefined;
+  const chosen = backend.usesTokens ? uuid() : undefined;
   const body = await gzipText(JSON.stringify({ snapshot: serializeDocument(doc), docId: chosen, createdBy: user?.id, user }));
   const res = await backend.request(
     chosen ?? "",
