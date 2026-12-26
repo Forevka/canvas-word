@@ -174,31 +174,42 @@ export function applyReviewOp(layer: ReviewLayer, op: ReviewOp): ReviewApplyResu
   }
 }
 
-/** A list whose items are found by id, and changed in place. */
+/** A list whose items are found by id, and changed in place. Nothing keeps a thread from
+ *  coming with two comments of one id, so there can be several. */
 class ById<T extends { id: string }> {
   private readonly items: (T | undefined)[];
-  private readonly at = new Map<string, number>();
+  private readonly at = new Map<string, number[]>();
 
   constructor(items: readonly T[]) {
     this.items = [...items];
-    items.forEach((x, i) => this.at.has(x.id) || this.at.set(x.id, i));
+    items.forEach((x, i) => {
+      const same = this.at.get(x.id);
+      if (same) same.push(i);
+      else this.at.set(x.id, [i]);
+    });
   }
 
+  /** The first, which is also the one that `put` replaces. */
   get(id: string): T | undefined {
-    const i = this.at.get(id);
+    const [i] = this.at.get(id) ?? [];
     return i === undefined ? undefined : this.items[i];
   }
 
   put(x: T): void {
-    const i = this.at.get(x.id) ?? this.items.length;
-    this.at.set(x.id, i);
-    this.items[i] = x;
+    const [i] = this.at.get(x.id) ?? [];
+    if (i !== undefined) this.items[i] = x;
+    else this.at.set(x.id, [this.items.push(x) - 1]);
+  }
+
+  /** Change all of them. False if there is none. */
+  change(id: string, fn: (x: T) => T): boolean {
+    const all = this.at.get(id) ?? [];
+    for (const i of all) this.items[i] = fn(this.items[i]!);
+    return all.length > 0;
   }
 
   delete(id: string): void {
-    const i = this.at.get(id);
-    if (i === undefined) return;
-    this.items[i] = undefined;
+    for (const i of this.at.get(id) ?? []) this.items[i] = undefined;
     this.at.delete(id);
   }
 
@@ -245,12 +256,9 @@ export function applyReviewOps(layer: ReviewLayer, ops: readonly ReviewOp[]): Re
         }
         const own = comments.get(t.id) ?? new ById(t.comments);
         comments.set(t.id, own);
-        if (op.type === "addComment") own.put(op.c);
-        else if (op.type === "removeComment") own.delete(op.commentId);
-        else {
-          const c = own.get(op.commentId);
-          if (c) own.put({ ...c, body: op.body });
-        }
+        if (op.type === "removeComment") own.delete(op.commentId);
+        else if (op.type === "editComment") own.change(op.commentId, (c) => ({ ...c, body: op.body }));
+        else if (!own.change(op.c.id, () => op.c)) own.put(op.c);
       }
     }
   }

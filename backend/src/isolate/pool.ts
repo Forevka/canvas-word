@@ -142,7 +142,7 @@ function rest(worker: ChildProcess): void {
 /** The job failed, in an orderly way. That is a fault of ours, and it would fail again. */
 export class JobError extends Error {}
 /** The importer says that this is not a document it can read. */
-class JobRefused extends FileRefusedError {}
+export class JobRefused extends FileRefusedError {}
 
 /** One for the process: the limits are about the machine. */
 export const files = new WorkerPool();

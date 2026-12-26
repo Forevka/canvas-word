@@ -417,7 +417,9 @@ export class WebhookDispatcher {
     const timer = setTimeout(() => giveUp(new Error("mayDeliver takes too long")), TIMEOUT_MS);
     signal.addEventListener("abort", stopped);
     try {
-      return await Promise.race([this.mayDeliver(namespace), tooLong]);
+      const may: unknown = await Promise.race([this.mayDeliver(namespace), tooLong]);
+      if (typeof may !== "boolean") throw new Error("mayDeliver has to answer true or false");
+      return may;
     } catch (e) {
       if (signal.aborted) throw e;
       this.report("could not ask whether webhooks may be sent", e);
