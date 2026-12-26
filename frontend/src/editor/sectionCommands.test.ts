@@ -1,9 +1,10 @@
 // Section breaks and columns as the user changes them: what is broken where, what Backspace,
 // Delete and Enter do at a break, undo, and two people at once.
 import { describe, expect, it } from "vitest";
-import { applyOps, completeOp, transformBoth, type Block, type Document, type Op, type Paragraph, type SectionPatch, type SectionProps, type TableBlock } from "@cw/shared";
+import { applyOps, completeOp, textOfRuns, transformBoth, type Block, type Document, type Op, type Paragraph, type SectionPatch, type SectionProps, type TableBlock } from "@cw/shared";
 import { applyEdit } from "@cw/shared";
-import { applyPageSetup, deleteBackward, deleteForward, insertFragment, insertPageBreak, insertSectionBreak, insertText, pageSetupAt, setColumnsCmd, splitParagraph } from "./commands";
+import { applyPageSetup, deleteBackward, deleteForward, insertColumnBreak, insertFragment, insertImage, insertPageBreak, insertSectionBreak, insertText, pageSetupAt, setColumnsCmd, splitParagraph } from "./commands";
+import { insertPasted } from "./paste";
 import type { Command, EditorState } from "./state";
 
 const SECTION: SectionProps = { pageWidthPx: 816, pageHeightPx: 1056, marginPx: { top: 96, right: 96, bottom: 96, left: 96 } };
@@ -223,6 +224,35 @@ describe("keys at a break", () => {
   it("pasting paragraphs there doesn't repeat the break", () => {
     const fragment = { inline: false, blocks: ["1", "2", "3"].map((t) => para(`f${t}`, t)) };
     expect(show(run(stateOf(two, at("b", 1), last), insertFragment(fragment)).doc)).toBe("one|nextPage,1| t1 2 3wo|continuous,2| three (continuous,1)");
+  });
+});
+
+describe("dividing a paragraph that starts a page", () => {
+  const starts = (d: Document): string => d.blocks.map((b) => (b.kind !== "paragraph" ? `<${b.kind}>` : `${b.style.pageBreakBefore ? "page:" : ""}${b.style.columnBreakBefore ? "column:" : ""}${textOfRuns(b.runs)}`)).join(" ");
+  const first = (style: Partial<Paragraph["style"]>, text = "onetwo"): Block[] => [para("a"), { ...para("b", text), style: { ...para("b").style, ...style } }];
+  const after = (cmd: Command, offset = 3, style: Partial<Paragraph["style"]> = { pageBreakBefore: true }): string => starts(run(stateOf(first(style), at("b", offset)), cmd).doc);
+
+  it("leaves what comes after it on that page", () => {
+    expect(after(splitParagraph())).toBe("a page:one two");
+    expect(after(splitParagraph(), 6)).toBe("a page:onetwo ");
+    expect(after(splitParagraph(), 0)).toBe("a page: onetwo");
+    expect(after(splitParagraph(), 3, { columnBreakBefore: true })).toBe("a column:one two");
+    expect(after(insertColumnBreak())).toBe("a page:one column:two");
+    expect(after(insertSectionBreak("continuous"))).toBe("a page:one two");
+    expect(after(insertPageBreak(), 3, { columnBreakBefore: true })).toBe("a column:one page:two");
+    expect(after(insertImage("data:,", 9, 9))).toBe("a page:one <image> two");
+    expect(after(insertFragment({ blocks: ["x", "y", "z"].map((text) => ({ kind: "paragraph", runs: [{ text, style: {} }] })) } as never))).toBe("a page:onex y ztwo");
+    expect(after(insertPasted({ blocks: ["x", "y", "z"].map((text) => ({ kind: "text", runs: [{ text, style: {} }], para: {} })), lists: [], inline: false, missingImages: 0 }))).toBe("a page:onex y ztwo");
+  });
+
+  it("goes on below when an empty line is all that there is besides the break", () => {
+    expect(starts(run(stateOf(first({ pageBreakBefore: true, pageBreakOnly: "line" }, ""), at("b")), splitParagraph()).doc)).toBe("a page: ");
+  });
+
+  it("keeps the section that ends there, and the look", () => {
+    const { doc } = run(stateOf(first({ pageBreakBefore: true, align: "center", sectionBreak: { type: "nextPage", props: SECTION } }), at("b", 3)), splitParagraph());
+    expect(show(doc)).toBe("a one two|nextPage,1| (nextPage,1)");
+    expect((doc.blocks[2] as Paragraph).style.align).toBe("center");
   });
 });
 

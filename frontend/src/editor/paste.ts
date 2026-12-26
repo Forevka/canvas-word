@@ -43,7 +43,7 @@ import type { Pasted, PastedBlock, PastedImage, PastedLevel, PastedTable, Pasted
 import { addSourceOps, citationDef } from "./citations";
 import { headingStyle, withSelectionDeleted } from "./commands";
 import type { Command, EditorState } from "./state";
-import { splitBreakOps } from "./sectionOps";
+import { secondHalf, splitBreakOps } from "./sectionOps";
 
 /** Text without formatting: every line a paragraph that looks like the one at the caret. */
 export function plainLines(text: string): PastedText[] {
@@ -340,7 +340,7 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
     // Text joins what stands before its first line and after its last.
     const single = lastIndex === 0 && blocks[0]!.kind === "text";
     const tail = blocks.length === 0 || (single && (!emptyHead || emptyTail)) ? null : freshId();
-    if (tail) add({ type: "splitParagraph", at, newBlockId: tail, ...(here.sdtPath?.length ? { newSdtPath: here.sdtPath } : {}) });
+    if (tail) add({ type: "splitParagraph", at, newBlockId: tail, ...secondHalf(here), ...(here.sdtPath?.length ? { newSdtPath: here.sdtPath } : {}) });
     if (tail) splitBreakOps(here).forEach(add);
     let end = at;
     blocks.forEach((b, i) => {
