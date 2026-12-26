@@ -97,5 +97,8 @@ describe("a version that has been released", () => {
       const later: Op = { type: "insertText", at: { blockId: "a", offset: 3 }, text: "-" };
       expect(reads(applyOps(stored, [later])), JSON.stringify(edits)).toBe(reads(applyOps(document(), [...setup, ...edits, later])));
     }
+    // One that this version has moved first. Moving its start, the older one forgets that it is whole.
+    const moved = applyOps(document(), [...setup, { type: "insertText", at: { blockId: "a", offset: 5 }, text: "xyz" }]);
+    expect(reads(released(moved, [{ type: "insertText", at: { blockId: "a", offset: 0 }, text: "-" }]))).toBe("Introxyzduction");
   });
 });

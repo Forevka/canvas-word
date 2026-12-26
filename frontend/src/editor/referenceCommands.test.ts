@@ -201,6 +201,12 @@ describe("cross-references", () => {
     expect(Object.keys(doc.bookmarks!).every((n) => /^_Ref\d+$/.test(n))).toBe(true);
   });
 
+  it("mark the whole of their target, for older versions with its end", () => {
+    const doc = document(para("h", "Methods", { namedStyle: "Heading1" }), para("p", "See "));
+    const ops = insertCrossReferenceCmd(find(doc, "Methods"), "text")(at(doc, "p", 4))!.ops;
+    expect(ops.find((o) => o.type === "setBookmark")).toMatchObject({ range: { start: { blockId: "h", offset: 0 }, end: { blockId: "h", offset: 7 }, whole: true } });
+  });
+
   it("say so when their target is gone, and come back when it does", () => {
     const doc = refer(start(), "A bridge", "labelAndNumber");
     const caption = doc.blocks.find((b) => b.kind === "paragraph" && textOfRuns(b.runs).includes("A bridge"))!;
