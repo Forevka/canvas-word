@@ -54,7 +54,7 @@ describe("the file workers", () => {
     const pool = make();
     await expect(pool.import(new TextEncoder().encode("not a document"))).rejects.toMatchObject({ statusCode: 400 });
     // Ours, not the file's.
-    const broken = pool.export({ ...job(doc()), doc: null as unknown as Document });
+    const broken = (pool as unknown as { run(kind: string, input: object): Promise<unknown> }).run("no such job", {});
     await expect(broken).rejects.toThrow();
     await expect(broken).rejects.not.toBeInstanceOf(FileRefusedError);
     expect(magic(await pool.export(job(doc())))).toBe("PK");

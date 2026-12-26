@@ -77,6 +77,32 @@ describe("a table", () => {
     near(rows("exact", 3), 62.92);
   });
 
+  const margin = (top: number, bottom: number): Partial<TableCell> => ({ margin: { top: top * PX, right: 0, bottom: bottom * PX, left: 0 } });
+
+  it("gives all cells of a row the largest margins that one of them has", () => {
+    // In Word with lines of 13.8 pt.
+    const word = (pt: number, lines: number): number => pt - lines * (13.8 - TEXT);
+    const row = [cell([para("x")], margin(5, 2)), cell([para("y"), para("y")], margin(1, 10))];
+    near(height(table([row])), word(42.6, 2));
+    const at = layout([table([row])]).pages[0]!.blocks[0]!.table!.rows[0]!.cells.map((c) => (c.blocks[0]!.y - 96) / PX);
+    near(at[0]!, 5);
+    near(at[1]!, 5);
+    // A merged cell gives its own to every row that it reaches into.
+    near(height(table([[cell([para("x")], { rowSpan: 2, ...margin(5, 0) }), cell([para("y")])], [cell([para("y")])]])), word(37.7, 2));
+    // The line of a cell without margin lies in the margin of the other one.
+    near(height(table([[cell([para("x")], margin(3.5, 0)), cell([para("y")], { borders: { top: line(3) }, ...margin(0, 0) })]])), word(17.3, 1));
+  });
+
+  it("has its margins outside the least height of a row, and the upper one inside an exact height", () => {
+    const rows = (rule: "atLeast" | "exact", pt: number, vAlign?: TableCell["vAlign"]) => table(rowsOf(2, { ...margin(3.5, 2), ...(vAlign ? { vAlign } : {}) }), { height: { value: pt * PX, rule } });
+    near(height(rows("atLeast", 60)), 131);
+    near(height(rows("atLeast", 18)), 47);
+    near(height(rows("exact", 40)), 84);
+    const first = (t: TableBlock): number => (layout([t]).pages[0]!.blocks[0]!.table!.rows[0]!.cells[0]!.blocks[0]!.y - 96) / PX;
+    near(first(rows("atLeast", 60, "center")), 3.5 + (60 - TEXT) / 2);
+    near(first(rows("exact", 40, "bottom")), 40 - TEXT);
+  });
+
   it("has no line inside a merged cell", () => {
     const text = [para("m"), para("m"), para("m")];
     near(height(table([[cell(text, { rowSpan: 2, ...all(line(0.5)) }), cell([para("y")], all(line(0.5)))], [cell([para("y")], all(line(0.5)))]])), 41.2);
@@ -188,7 +214,7 @@ describe("a picture on a line of its own", () => {
 
   it("is cut off by an exact height that is lower, and stands on the bottom of a higher one", () => {
     const at = (pt: number, rule: "exact" | "atLeast") => layout([picture(spacing(0, 0, { lineRule: rule, lineHeightPx: pt * PX }))]).pages[0]!.blocks[0]!;
-    expect(at(14, "exact").image!.clip).toMatchObject({ y: 96, height: 14 * PX });
+    expect(at(14, "exact").image!.clip).toMatchObject({ y: 96, height: expect.closeTo(14 * PX, 6) });
     expect(at(70, "atLeast").image!.clip).toBeUndefined();
     near((at(70, "atLeast").y - 96) / PX, 20);
   });

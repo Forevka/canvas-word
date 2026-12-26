@@ -7,7 +7,7 @@
 //  3. turn the bookmarks into w:ins, w:del, w:rPrChange and comments.
 import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from "fflate";
 import {
-  applyOp, applyStylePatchToRuns, blockById, byParagraph, insertRunsInRuns, isPageLayout, isParagraphLook, locateParagraph, newestFirst, paragraphAt, rangesOf, rebaseReview, replaceParagraphAt, sliceRuns, statesBefore, structuralRejectOps, textOfRuns, userDisplayName,
+  applyOp, applyStylePatchToRuns, blockById, byParagraph, insertRunsInRuns, isPageLayout, isParagraphLook, locateParagraph, newestFirst, paragraphAt, rangesOf, rebaseReview, replaceParagraphAt, sliceRuns, soundDocument, soundReview, statesBefore, structuralRejectOps, textOfRuns, userDisplayName,
   type Block, type BookmarkRange, type CharStyle, type CommentThread, type DocPosition, type Document, type Op, type Paragraph, type ParaStyle, type ReviewLayer, type Suggestion, type UserInfo,
 } from "@cw/shared";
 import { runExport as exportPlain, type CjkExportConfig } from "../../export/pipeline";
@@ -21,8 +21,9 @@ import { attrOf, child, elsOf, find, freePrefix, isEl, make, parsePart, writePar
 /** Like the exporter's, and with `review` a .docx has it as tracked changes and comments. So
  *  it has what a comparison found, with `compared`. */
 export async function runExport(
-  doc: Document, format: ExportFormat, images: ImageBytes = {}, fonts?: CustomFontPayload, cjk?: CjkExportConfig, review?: ReviewLayer, compared?: Compared,
+  model: Document, format: ExportFormat, images: ImageBytes = {}, fonts?: CustomFontPayload, cjk?: CjkExportConfig, layer?: ReviewLayer, compared?: Compared,
 ): Promise<ExportResult> {
+  const [doc, review] = [soundDocument(model), layer && soundReview(layer)];
   if (format !== "docx" || (!compared && (!review || (review.suggestions.length === 0 && review.threads.length === 0)))) return exportPlain(doc, format, images, fonts, cjk);
   const warnings = new Map<string, ExportWarning>();
   const warn = (code: string, detail: string): void => void warnings.set(code, { code, detail, count: (warnings.get(code)?.count ?? 0) + 1 });
@@ -257,7 +258,7 @@ function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
 
   // Newest first, as when rejecting them.
   const structural = newestFirst(review.suggestions);
-  const removes = (s: Suggestion): boolean => ["mergeParagraphs", "removeBlock", "removeTableRow"].includes(s.structural!.op.type);
+  const removes = (s: Suggestion): boolean => ["mergeParagraphs", "removeBlock", "removeTableRow"].includes(s.structural!.op.type) || (s.structural!.op.type === "setTableStructure" && s.structural!.op.change?.row?.back === false);
   /** Groups that remove something, and what in them is about paragraphs that were divided after that. */
   const undoneWith = new Set(structural.filter(removes).flatMap((s) => (s.groupId ? [s.groupId] : [])));
   const afterDivision = new Set(structural.filter((s, i) => {
@@ -330,6 +331,10 @@ function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
       else unsupported();
     } else if (op.type === "insertTableRow") spot("rowIns", op.row.cells.flatMap((c) => c.blocks).map(firstParagraph).find((p) => p)?.id);
     else if (op.type === "removeTableRow" && inverse.type === "insertTableRow") spot("rowDel", inverse.row.cells.flatMap((c) => c.blocks).map(firstParagraph).find((p) => p)?.id);
+    else if (op.type === "setTableStructure" && inverse.type === "setTableStructure" && op.change?.row) {
+      const { index, back } = op.change.row;
+      spot(back ? "rowIns" : "rowDel", (back ? op : inverse).rows[index]?.cells.flatMap((c) => c.blocks).map(firstParagraph).find((p) => p)?.id);
+    }
     // That the first half no longer ends the section follows from the division.
     else if (op.type !== "setParaStyle" || (isPageLayout(s) && !undone(s) && !(s.groupId && divides.has(s.groupId) && Object.keys(op.patch).length === 0))) unsupported();
   }

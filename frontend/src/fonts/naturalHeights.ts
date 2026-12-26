@@ -112,7 +112,10 @@ const CYRILLIC = /[\u0400-\u052f]/;
 /** For East Asian text whose font isn't an East Asian one. */
 export const EAST_ASIAN_FAMILY = "SimSun";
 
-const keyOf = (family: string): string => family.trim().toLowerCase().replace(/^["']|["']$/g, "");
+const keyOf = (family: string): string => {
+  const key = family.trim().toLowerCase().replace(/^["']|["']$/g, "");
+  return key in Object.prototype ? "" : key; // "constructor" would find something in the tables
+};
 
 export const isEastAsianFamily = (family: string): boolean => EAST_ASIAN[keyOf(family)] !== undefined;
 

@@ -5,7 +5,8 @@
 
 import * as fontkit from "fontkit";
 import type { Font } from "fontkit";
-import { cloneFamilyFor, FONT_FILES, SINGLE_FACE_FILES } from "../../fonts/clones";
+import { cloneFamilyFor, FONT_FILES, KERNED, SINGLE_FACE_FILES } from "../../fonts/clones";
+import { KERNED_ONLY, PLAIN, withoutFeatures } from "../../fonts/features";
 import {
   activeFontRegistry,
   customFontFor,
@@ -18,6 +19,8 @@ export { FONT_FILES };
 interface LoadedFont {
   bytes: Uint8Array;
   font: Font;
+  /** The same face for text that is kerned, made when it is first asked for. */
+  kerned?: () => LoadedFont;
 }
 
 const loaded = new Map<string, LoadedFont>();
@@ -31,9 +34,18 @@ function toBuffer(bytes: Uint8Array): Buffer {
  *  fonts so an export honors the config it was called with. */
 export function registerFont(file: string, bytes: Uint8Array, overwrite = false): void {
   if (loaded.has(file) && !overwrite) return;
+  if (Object.values(SINGLE_FACE_FILES).includes(file)) {
+    loaded.set(file, read(bytes));
+    return;
+  }
+  let kerned: LoadedFont | undefined;
+  loaded.set(file, { ...read(withoutFeatures(bytes, PLAIN)), kerned: () => (kerned ??= read(withoutFeatures(bytes, KERNED_ONLY))) });
+}
+
+function read(bytes: Uint8Array): LoadedFont {
   const font = fontkit.create(toBuffer(bytes)) as Font;
   if (unpackedSize(font) > MAX_UNPACKED) throw new Error("The font is too large when it is unpacked.");
-  loaded.set(file, { bytes, font });
+  return { bytes, font };
 }
 
 /** Several times the largest fonts there are. */
@@ -75,12 +87,16 @@ export function builtinsRegistered(): boolean {
 }
 
 export interface ResolvedFont {
-  /** Bundled filename — also the pdfkit font registration key. */
+  /** Bundled filename — also the pdfkit font registration key. With KERNED after it for a face that kerns. */
   file: string;
   font: Font;
   bytes: Uint8Array;
   /** True when the requested family had no mapping and the fallback was used. */
   substituted: boolean;
+  /** What was asked for, by the name of the face: decides what draws the characters that this one lacks. */
+  family: string;
+  bold: boolean;
+  italic: boolean;
 }
 
 /** Resolve a requested family+style to a loaded face. A registered custom family
@@ -88,6 +104,11 @@ export interface ResolvedFont {
  *  never substituted; otherwise it maps to the bundled clone (or Arimo). */
 export function resolveFont(family: string, bold: boolean, italic: boolean): ResolvedFont {
   const { clone, substituted } = cloneFamilyFor(family);
+  const face = (file: string, plain: LoadedFont, substituted: boolean): ResolvedFont => {
+    const kerned = family.endsWith(KERNED) ? plain.kerned?.() : undefined;
+    const { font, bytes } = kerned ?? plain;
+    return { file: kerned ? file + KERNED : file, font, bytes, substituted, family: kerned ? clone + KERNED : clone, bold, italic };
+  };
   const style = bold && italic ? "BoldItalic" : bold ? "Bold" : italic ? "Italic" : "Regular";
 
   // Custom font: prefer the exact style, fall back to its own Regular.
@@ -97,8 +118,7 @@ export function resolveFont(family: string, bold: boolean, italic: boolean): Res
     const regularKey = reg.faceKey(clone, "Regular");
     const hit = loaded.get(wantKey) ?? loaded.get(regularKey);
     if (hit) {
-      const file = loaded.has(wantKey) ? wantKey : regularKey;
-      return { file, font: hit.font, bytes: hit.bytes, substituted: false };
+      return face(loaded.has(wantKey) ? wantKey : regularKey, hit, false);
     }
     // Registered as a custom family but its bytes never loaded (e.g. the required
     // Regular face failed to fetch). Don't emit bundled bytes under a custom file
@@ -107,14 +127,14 @@ export function resolveFont(family: string, bold: boolean, italic: boolean): Res
     // reported file/flag are honest.
     const fb = loaded.get("Arimo-Regular.ttf");
     if (!fb) throw new Error("fontRegistry: no fonts loaded — call installMeasureHost() before measuring/exporting");
-    return { file: "Arimo-Regular.ttf", font: fb.font, bytes: fb.bytes, substituted: true };
+    return face("Arimo-Regular.ttf", fb, true);
   }
 
   // Single-face built-ins (math, CJK fallback) ship only a Regular face: every
   // style resolves to it, so bold/italic CJK don't fall through to Arimo (tofu).
   const file = SINGLE_FACE_FILES[clone] ?? `${clone}-${style}.ttf`;
   const hit = loaded.get(file);
-  if (hit) return { file, font: hit.font, bytes: hit.bytes, substituted };
+  if (hit) return face(file, hit, substituted);
   // The requested face isn't loaded (e.g. a broken bundle, or the CJK font failed
   // to register — installMeasureHost warns-and-continues). Fall back to Arimo, but
   // report ITS file + substituted:true so the returned metadata describes the face
@@ -123,5 +143,5 @@ export function resolveFont(family: string, bold: boolean, italic: boolean): Res
   if (!fb) {
     throw new Error("fontRegistry: no fonts loaded — call installMeasureHost() before measuring/exporting");
   }
-  return { file: "Arimo-Regular.ttf", font: fb.font, bytes: fb.bytes, substituted: true };
+  return face("Arimo-Regular.ttf", fb, true);
 }

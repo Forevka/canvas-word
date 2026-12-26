@@ -3,10 +3,9 @@
 // advances of the resolved bundled face; vertical metrics from its font tables.
 //
 // Per-glyph fallback: when the resolved face lacks a codepoint, the advance is
-// taken from the bundled fallback face (StixTwoMath) when it has it — NotoSansSC
-// is intentionally NOT in the chain (CJK is pre-routed via scriptSplitRuns and is
-// opt-out-able). This is the SAME face segmentation the PDF paint path uses, so
-// reserved widths always match painted glyph positions.
+// taken from the face that stands in for it (glyphFallback.ts). This is the SAME
+// face segmentation the PDF paint path uses, so reserved widths always match
+// painted glyph positions.
 //
 // Letter/word spacing are intentionally ignored: pretext folds letterSpacing in
 // arithmetically (RichInlineItem.letterSpacing), and word spacing is a paint-time
@@ -14,7 +13,7 @@
 // also measures pure advances — the engine never relies on the canvas for either.
 
 import { resolveFont, type ResolvedFont } from "./fontRegistry";
-import { segmentByFace } from "./glyphFallback";
+import { segmentByFace, segmentWidth } from "./glyphFallback";
 
 interface ParsedFont {
   resolved: ResolvedFont;
@@ -63,24 +62,9 @@ export class FontkitMeasureContext {
     const { resolved, sizePx } = parseFont(this.font);
     const scale = sizePx / resolved.font.unitsPerEm;
 
-    let width: number;
-    if (text.length === 0) {
-      width = 0;
-    } else {
-      // Split by face so fallback-face advances are used for characters the
-      // primary face lacks — this must agree with the PDF paint path.
-      const segs = segmentByFace(text, resolved);
-      if (segs.length === 1) {
-        // Common case: all characters in one face — single layout call.
-        const seg = segs[0]!;
-        width = seg.face.font.layout(text).advanceWidth * (sizePx / seg.face.font.unitsPerEm);
-      } else {
-        width = 0;
-        for (const seg of segs) {
-          width += seg.face.font.layout(seg.text).advanceWidth * (sizePx / seg.face.font.unitsPerEm);
-        }
-      }
-    }
+    // Split by face so fallback-face advances are used for characters the
+    // primary face lacks — this must agree with the PDF paint path.
+    const width = segmentByFace(text, resolved).reduce((w, seg) => w + segmentWidth(seg, sizePx), 0);
 
     // Vertical metrics always come from the primary face: line height is driven
     // by the run's stated font, not by any fallback glyphs within it.

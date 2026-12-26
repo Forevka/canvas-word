@@ -22,6 +22,7 @@ import type { Block, Document, FieldSpec, PageNumFmt, Paragraph, RefShow, Run, S
 import { BAND_CONTAINERS } from "./model/document";
 import { countListItem, formatListNumber, markerPattern, markerText, MAX_LIST_NUMBER, type ListDefinition, type ListNumberFormat } from "./model/lists";
 import { sliceRuns } from "./model/ops";
+import { soundDocument } from "./sound";
 import { paragraphsOf, textOfRuns } from "./model/text";
 import type { DocPosition } from "./model/position";
 import { resolveSections } from "./model/sections";
@@ -213,10 +214,14 @@ function isPlain(doc: Document): boolean {
 const cache = new WeakMap<Document, References>();
 
 /** What captions, cross-references and list entries show in this document. Pure, and
- *  remembered by document, so asking again costs nothing. */
-export function resolveReferences(doc: Document): References {
-  let r = cache.get(doc);
-  if (!r) cache.set(doc, (r = isPlain(doc) ? { doc, ranges: new Map(), shown: new Map() } : resolve(doc)));
+ *  remembered by document, so asking again costs nothing. What the document may not hold is
+ *  put right first: all that show, write or compare one begin here. */
+export function resolveReferences(model: Document): References {
+  let r = cache.get(model);
+  if (r) return r;
+  const doc = soundDocument(model);
+  r = isPlain(doc) ? { doc, ranges: new Map(), shown: new Map() } : resolve(doc);
+  cache.set(model, r);
   return r;
 }
 
@@ -572,7 +577,7 @@ export function withPageNumbers(doc: Document, pageOf: (blockId: string) => stri
     let at = 0;
     let last: string | undefined;
     for (const r of p.runs) {
-      const text = r.style.fieldId !== undefined ? pages.get(r.style.fieldId) : undefined;
+      const text = r.style.fieldId !== undefined && r.text !== "" ? pages.get(r.style.fieldId) : undefined;
       const end = at + r.text.length;
       if (text !== undefined && last === r.style.fieldId) ranges[ranges.length - 1]!.end = end;
       else if (text !== undefined) ranges.push({ start: at, end, text });

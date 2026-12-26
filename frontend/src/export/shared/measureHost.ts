@@ -15,7 +15,7 @@ import { setMeasureContext } from "../../layout/metrics";
 import { FontkitMeasureContext } from "./fontkitContext";
 import { builtinsRegistered, registerFont } from "./fontRegistry";
 import { loadBundledFont } from "./bundledFonts";
-import { ARABIC_FONT_FILE, CJK_FONT_FILE, FONT_FILES, HEBREW_FONT_FILE, MATH_FONT_FILE } from "../../fonts/clones";
+import { ARABIC_FONT_FILE, CJK_FONT_FILE, FONT_FILES, HEBREW_FONT_FILE, MATH_FONT_FILE, SYMBOL_FONT_FILE } from "../../fonts/clones";
 
 /** Fonts this process was handed: see provideFonts. */
 const provided = new Map<string, Uint8Array>();
@@ -83,6 +83,12 @@ export function installMeasureHost(): Promise<void> {
         registerFont(HEBREW_FONT_FILE, await readFontBytes(HEBREW_FONT_FILE));
       } catch (e) {
         console.warn(`[wordcanvas] Hebrew font ${HEBREW_FONT_FILE} failed to load; Hebrew text will not render correctly`, e);
+      }
+      // The symbols that none of the others has.
+      try {
+        registerFont(SYMBOL_FONT_FILE, await readFontBytes(SYMBOL_FONT_FILE));
+      } catch (e) {
+        console.warn(`[wordcanvas] symbol font ${SYMBOL_FONT_FILE} failed to load; some symbols will be boxes`, e);
       }
     }
     // Route pretext + metrics through the fontkit shim over the bundled clones.

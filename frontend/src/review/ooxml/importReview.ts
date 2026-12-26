@@ -10,7 +10,7 @@
 // way with a bookmark at the spot. The suggestion for one holds the operation and its
 // inverse, taken from really applying it, as when somebody makes the change in the editor.
 import {
-  applyEdit, applyOp, bakeReview, completeOp, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, freshId, layoutChanges, rebaseReview, textOfRuns, wireOps,
+  applyEdit, applyOp, bakeReview, besideRow, completeOp, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, freshId, layoutChanges, lineOpFor, rebaseReview, textOfRuns, wireOps,
   type Block, type CharStyle, type Comment, type CommentThread, type DocPosition, type Document, type Op, type Paragraph, type ParaStyle, type ReviewLayer, type Run, type Suggestion, type TableBlock, type UserInfo,
 } from "@cw/shared";
 import { runImport as importPlain } from "../../import/docx/pipeline";
@@ -421,12 +421,19 @@ class Rewriter {
       }
       // One can have come by one person and gone by another. In a table in a row that came or went
       // that was said already.
-      const p = find(tr, "w:p");
+      // What a cell of an earlier row covers isn't imported, and neither would the mark be.
+      const own = elsOf(tr).find((c) => c.tagName === "w:tc" && !coveredFromAbove(c));
+      const p = find(own ?? tr, "w:p");
       if (came && !this.row && !(whole.came && i > 0)) p?.children.push(...this.point(whole.came ? "tableIns" : "rowIns", came));
       if (went && (!this.row || this.row === "came") && !(whole.went && i > 0)) p?.children.push(...this.point(whole.went ? "tableDel" : "rowDel", went));
     }
     return tbl;
   }
+}
+
+function coveredFromAbove(tc: XmlEl): boolean {
+  const merge = child(child(tc, "w:tcPr"), "w:vMerge");
+  return !!merge && (attrOf(merge, "w:val") ?? "continue") === "continue";
 }
 
 // ---- comments ------------------------------------------------------------------------------
@@ -697,7 +704,7 @@ function build(imported: Document, marks: Mark[], prefix: string, comments: Map<
     }
     const row = /^(?:row|table)Ins$/.test(m.kind) ? rowOf(past.blocks, id) : undefined;
     if (row) {
-      const op: Op = m.kind === "tableIns" || row.table.rows.length === 1 ? { type: "removeBlock", blockId: row.table.id } : { type: "removeTableRow", tableId: row.table.id, rowIndex: row.row };
+      const op: Op = m.kind === "tableIns" || row.table.rows.length === 1 ? { type: "removeBlock", blockId: row.table.id } : lineOpFor(row.table, { type: "removeTableRow", tableId: row.table.id, rowIndex: row.row });
       const back = attempt(past, op);
       if (!back) { lost(); continue; }
       came.push([structural(m, back.inverse, op, row.table.id, group)]);
@@ -744,11 +751,13 @@ function build(imported: Document, marks: Mark[], prefix: string, comments: Map<
     const row = /^(?:row|table)Del$/.test(m.kind) ? rowOf(doc.blocks, id) : undefined;
     if (row) {
       const whole = m.kind === "tableDel" || row.table.rows.length === 1;
-      const op: Op = whole ? { type: "removeBlock", blockId: row.table.id } : { type: "removeTableRow", tableId: row.table.id, rowIndex: row.row };
+      const op: Op = whole ? { type: "removeBlock", blockId: row.table.id } : lineOpFor(row.table, { type: "removeTableRow", tableId: row.table.id, rowIndex: row.row });
       const around = siblings(doc, row.table.id);
       const neighbour = whole ? (around?.list[around.index + 1] ?? around?.list[around.index - 1])?.id : row.table.id;
       if (!neighbour || !attempt(doc, op)) { lost(); continue; }
-      went.push(structural(m, op, step(op), neighbour, group));
+      const beside = besideRow(doc, op);
+      const s = structural(m, op, step(op), neighbour, group);
+      went.push({ ...s, structural: { ...s.structural!, ...beside } });
     }
   }
   const inOneOrder = [...came.reverse().flat(), ...looked, ...went];

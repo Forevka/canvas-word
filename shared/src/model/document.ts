@@ -79,7 +79,7 @@ export interface CharStyle {
   /** Hyperlink target; linked runs paint blue+underlined, Ctrl+click opens. */
   link?: string | undefined;
   /** Footnote reference: this run IS the marker (its text is the note number,
-   *  kept in sync by the insert command's renumber pass; typically also
+   *  kept right by every edit (`renumberedNotes`); typically also
    *  verticalAlign 'super'). Points into Document.footnotes. */
   footnoteRef?: string | undefined;
   /** Endnote reference: like `footnoteRef`, but the note body lives in
@@ -134,9 +134,8 @@ export interface CharStyle {
    *  also shrinks the font) — `positionPx` only shifts, keeping the font size. Paint
    *  adds it on top of any sub/super shift. Absent = on the baseline. */
   positionPx?: number | undefined;
-  /** Kerning threshold in px (OOXML w:kern/@w:val, a min font size): kerning applies
-   *  at/above this size. Preserved for round-trip; no separate paint (the platform
-   *  text shaper already kerns). Absent = no explicit threshold. */
+  /** Kerning threshold in px (OOXML w:kern/@w:val, a min font size): letters are kerned
+   *  at/above this size. Absent or 0 = not kerned, as in Word. */
   kerningMinPx?: number | undefined;
   /** Character width scaling as a percentage (OOXML w:w/@w:val, 1..600; 100 = normal):
    *  horizontally stretches (>100) or condenses (<100) each glyph WITHOUT changing its
@@ -892,10 +891,10 @@ export interface TableBlock {
    *  "autofitContents" lets the table shrink below the content width to fit its
    *  content; "autofitWindow" always fills the available width. */
   widthMode?: "fixed" | "autofitContents" | "autofitWindow";
-  /** Preferred TOTAL table width (OOXML w:tblPr/w:tblW), honored in "fixed" mode
-   *  only. Absent = span the full content width (the historical behavior). `pct` is
-   *  0..100 of the content width; `px` is absolute CSS px. Resolved and clamped to
-   *  [floor, contentWidth] at layout time; the autofit modes ignore it. */
+  /** Preferred TOTAL table width (OOXML w:tblPr/w:tblW). Absent = span the full content
+   *  width (the historical behavior). `pct` is a percentage of the content width, `px`
+   *  is absolute CSS px. A table can be wider than the text, up to 22 inches as in Word.
+   *  "autofitWindow" honors only `pct`, and "autofitContents" ignores it. */
   preferredWidth?: { type: "pct" | "px"; value: number };
   /** Horizontal alignment of the table within the content width (OOXML w:tblPr/w:jc),
    *  applied whenever the table is narrower than the band. Absent = "left". */

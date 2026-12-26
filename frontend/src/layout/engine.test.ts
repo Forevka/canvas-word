@@ -1568,10 +1568,13 @@ describe("engine — autofit tables", () => {
     expect(placed.width).toBeCloseTo(312, 0); // 624 * 0.5
   });
 
-  it("clamps a preferred width wider than the content box back to the content box", () => {
-    const t: TableBlock = { ...table([[cell("a"), cell("b")]]), preferredWidth: { type: "px", value: 5000 } };
-    const placed = placedOf(layout(doc([t])), t.id)!.pb.table!;
-    expect(placed.width).toBeCloseTo(624, 0);
+  it("lets a table be wider than the content box, up to Word's 22 inches", () => {
+    const widthOf = (value: number): number => {
+      const t: TableBlock = { ...table([[cell("a"), cell("b")]]), preferredWidth: { type: "px", value } };
+      return placedOf(layout(doc([t])), t.id)!.pb.table!.width;
+    };
+    expect(widthOf(800)).toBeCloseTo(800, 0);
+    expect(widthOf(5000)).toBeCloseTo(2112, 0);
   });
 
   it("center-aligns a narrow table by offsetting its x within the content band", () => {

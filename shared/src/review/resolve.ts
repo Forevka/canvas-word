@@ -11,12 +11,13 @@
 
 import { applyOp, applyStylePatchToRuns, containerOf, tableById, type Op } from "../model/ops";
 import { completeOp, wireOps } from "../shareOps";
-import type { Block, Document, Paragraph } from "../model/document";
+import type { Block, Document, Paragraph, TableBlock, TableRow } from "../model/document";
 import { renumberedNotes } from "../model/notes";
-import { blockById, blockExists, blockIndexOf, containerListOf, locateParagraph, textOfRuns } from "../model/text";
+import { linesOf } from "../model/tableLines";
+import { blockById, blockExists, blockIndexOf, collectBlockIds, containerListOf, locateParagraph, textOfRuns } from "../model/text";
 import { sameContent } from "../transform";
-import { columnTakenBack } from "../transformTables";
-import { rangesOf, type ReviewAnchor, type ReviewLayer, type Suggestion } from "./model";
+import { lineOpFor, lineTakenBack } from "../transformTables";
+import { rangesOf, type ReviewAnchor, type ReviewLayer, type StructuralChange, type Suggestion } from "./model";
 import { applyReviewOp, type ReviewOp } from "./ops";
 import { endOf, isPageLayout, isParagraphLook, pageLayoutRejectOps, pageLayoutStays, withoutRejected } from "./pageLayout";
 import { rebaseReview, withRanges } from "./rebase";
@@ -95,6 +96,27 @@ function blocksAround(doc: Document, blockId: string): readonly Block[] {
 const paragraphIds = (blocks: readonly Block[]): string[] =>
   blocks.flatMap((b) => (b.kind === "paragraph" ? [b.id] : b.kind === "table" ? b.rows.flatMap((r) => r.cells.flatMap((c) => paragraphIds(c.blocks))) : []));
 
+/** The cells above and below a row that is to be deleted. */
+export function besideRow(doc: Document, op: Op): Pick<StructuralChange, "beside"> {
+  const table = op.type === "removeTableRow" ? tableById(doc, op.tableId) : undefined;
+  if (op.type !== "removeTableRow" || !table) return {};
+  const lines = linesOf(table.rows, "row");
+  const [above, below] = [lines[op.rowIndex - 1], lines[op.rowIndex + 1]].map((l) => l?.map((c) => c?.id ?? ""));
+  return { beside: { ...(above ? { above } : {}), ...(below ? { below } : {}) } };
+}
+
+function rowBack(table: TableBlock, inverse: Extract<Op, { type: "insertTableRow" }>, beside: StructuralChange["beside"]): Op[] {
+  if (!beside) return [lineOpFor(table, { ...inverse, rowIndex: Math.min(inverse.rowIndex, table.rows.length) })];
+  const { above, below } = beside;
+  const like = (ids: string[] | undefined): TableRow[] => (ids ? [{ cells: ids.map((id) => ({ id, blocks: [] })) }] : []);
+  const then = { type: "setTableStructure" as const, tableId: table.id, rows: [...like(above), inverse.row, ...like(below)] };
+  const back = lineTakenBack(table, { ...then, change: { row: { index: above ? 1 : 0, back: false } } }, then);
+  if (back?.type !== "setTableStructure" || !back.change?.row) return [];
+  const rowIndex = back.change.row.index;
+  const op = lineOpFor(table, { type: "insertTableRow", tableId: table.id, rowIndex, row: back.rows[rowIndex]! });
+  return [op.type === "insertTableRow" ? op : back];
+}
+
 /** What undoes a change of the structure in this document. The stored inverse says it for the
  *  document as it was right after the change; since then something else may stand at that
  *  place. So what came is looked up by what it is, and if it is gone there is nothing to do.
@@ -144,14 +166,14 @@ export function structuralRejectOps(doc: Document, s: Suggestion, was = doc, onT
     const ids = new Set(op.row.cells.flatMap((c) => paragraphIds(c.blocks)));
     const table = tableById(doc, op.tableId);
     const rowIndex = table?.rows.findIndex((r) => r.cells.some((c) => paragraphIds(c.blocks).some((id) => ids.has(id)))) ?? -1;
-    ops = rowIndex >= 0 ? [{ ...inverse, rowIndex }] : [];
+    ops = table && rowIndex >= 0 ? [lineOpFor(table, { ...inverse, rowIndex })] : [];
   } else if (op.type === "removeTableRow" && inverse.type === "insertTableRow") {
-    const rows = tableById(doc, op.tableId)?.rows.length ?? 0;
-    ops = [{ ...inverse, rowIndex: Math.min(inverse.rowIndex, rows) }];
-  } else if ((op.type === "insertTableColumn" || op.type === "removeTableColumn") && inverse.type === "setTableStructure") {
+    const table = tableById(doc, op.tableId);
+    ops = table ? rowBack(table, inverse, s.structural.beside) : [];
+  } else if ((op.type === "insertTableColumn" || op.type === "removeTableColumn" || op.type === "setTableStructure") && inverse.type === "setTableStructure") {
     // The inverse has the whole table with the text from back then.
     const table = tableById(doc, op.tableId);
-    const back = table && columnTakenBack(table, op, inverse);
+    const back = table && lineTakenBack(table, op, inverse);
     ops = back ? [back] : [];
   }
   try {
@@ -180,7 +202,11 @@ function movesIn(suggestions: readonly Suggestion[]): Set<Suggestion> {
 }
 
 /** Whether it takes paragraphs, rows or columns away, or the break between two paragraphs. */
-const isRemoval = (s: Suggestion): boolean => ["mergeParagraphs", "removeBlock", "removeTableRow", "removeTableColumn"].includes(s.structural?.op.type ?? "");
+function isRemoval({ structural }: Suggestion): boolean {
+  const op = structural?.op;
+  if (op?.type === "setTableStructure") return (op.change?.row ?? op.change?.column)?.back === false;
+  return ["mergeParagraphs", "removeBlock", "removeTableRow", "removeTableColumn"].includes(op?.type ?? "");
+}
 
 /** The step that a suggestion was made in. Those of one step used to have only the time in common,
  *  which says nothing for what comes from Word: there it is the same for a whole minute. */
@@ -357,6 +383,32 @@ function settle(doc: Document, review: ReviewLayer, which: readonly Suggestion[]
   }
   return { ops, reviewOps, doc: runDoc, left: runReview };
 }
+
+/** What suggestions have taken out of the document: by the block that is gone, removed or joined
+ *  with the one before it. */
+export function deletedBlocks(doc: Document, review: ReviewLayer): Map<string, Suggestion> {
+  const gone = new Map<string, Suggestion>();
+  const structural = review.suggestions.filter((s) => s.structural?.op.type === "removeBlock" || s.structural?.op.type === "mergeParagraphs");
+  if (structural.length === 0) return gone;
+  const [moves, here] = [movesIn(review.suggestions), new Set<string>()];
+  collectBlockIds(doc.blocks, here);
+  for (const s of structural) {
+    const { op, inverse } = s.structural!;
+    const id = op.type === "removeBlock" ? (op.moved || moves.has(s) ? undefined : op.blockId) : inverse.type === "splitParagraph" ? inverse.newBlockId : undefined;
+    if (id !== undefined && !here.has(id)) gone.set(id, s);
+  }
+  return gone;
+}
+
+/** The table that a suggestion has taken a row out of. */
+export function rowTakenFrom({ structural }: Suggestion): string | undefined {
+  const op = structural?.op;
+  return op?.type === "removeTableRow" || (op?.type === "setTableStructure" && op.change?.row?.back === false) ? op.tableId : undefined;
+}
+
+/** The document with that in it again, each where rejecting it would put it back. For showing it. */
+export const withDeleted = (doc: Document, review: ReviewLayer, deletions: readonly Suggestion[]): Document =>
+  settle(doc, { ...review, suggestions: [...deletions], threads: [] }, deletions, rejectOne).doc;
 
 export const acceptAllSuggestions = (doc: Document, review: ReviewLayer): Resolution => {
   const { ops, reviewOps } = settle(doc, review, review.suggestions, acceptOne);

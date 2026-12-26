@@ -176,6 +176,8 @@ Node-only dependency, so the browser worker never touches `fs`.
   *bytes* still differ slightly (pdfkit timestamp + zlib implementation), but the
   layout/page count is the same.
 - **Symbol/decorative fonts** (e.g. Symbol, Wingdings) fall back → `font-substituted`.
+- **Characters that a font lacks** come from its stand-ins, in the order of `standInsFor` in `fonts/clones.ts`. The canvas gets
+  the same list, so lines break alike. What no font has is drawn as □ → `character-missing`, whose `detail` lists the characters.
 - **Watermarks** are written as Word's own, into every header (one is added where there is none), so "Remove Watermark"
   in Word finds them. A header that says the same as the previous section's is left out, which Word reads as linked to it.
 - **Browser PDF runtime** is verified end-to-end via Playwright (loads the editor,

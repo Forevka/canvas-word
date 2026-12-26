@@ -55,8 +55,8 @@ const importPropsDocx = (): Document => {
 describe("minor & advanced table properties — issue #61", () => {
   it("parses tblPr table-level props (tblInd/bidiVisual/tblOverlap/caption/description)", () => {
     const t = tableOf(importPropsDocx());
-    // 720 twips = 0.5in = 48px @96dpi.
-    expect(t.indentPx).toBeCloseTo(48, 1);
+    // 720 twips = 0.5in = 48px @96dpi. The text is there, and the edge half a point before it.
+    expect(t.indentPx).toBeCloseTo(47.33, 1);
     expect(t.bidiVisual).toBe(true);
     expect(t.overlap).toBe("never");
     expect(t.caption).toBe("Cap");
@@ -75,7 +75,9 @@ describe("minor & advanced table properties — issue #61", () => {
     const xml = exportedXml({ section: SECTION, blocks: [mkTable()] });
     expect(xml).toContain('<w:tblOverlap w:val="never"/>');
     expect(xml).toContain("<w:bidiVisual/>");
-    expect(xml).toContain('<w:tblInd w:w="540" w:type="dxa"/>');
+    // 540 and the margin of the first cell: a file without a compatibility mode is one of Word 2007,
+    // where the indent is that of the text.
+    expect(xml).toContain('<w:tblInd w:w="648" w:type="dxa"/>');
     expect(xml).toContain('<w:tblCaption w:val="Leaderboard"/>');
     expect(xml).toContain('<w:tblDescription w:val="Alt text for the table."/>');
     // w:tblOverlap + w:bidiVisual precede w:tblW; w:tblInd precedes w:tblLayout;

@@ -26,7 +26,6 @@ const CSS = `
 .cw-input-foot{display:flex;justify-content:flex-end;gap:8px;padding:8px 14px 12px;}
 .cw-input-foot button{height:30px;padding:0 14px;border-radius:6px;font:inherit;font-size:13px;font-weight:600;cursor:pointer;border:1px solid #c8c6c4;background:#fff;color:#3c4043;}
 .cw-input-foot button.primary{background:#2b579a;border-color:#2b579a;color:#fff;}
-.cw-input-foot button.primary:disabled{opacity:.5;cursor:default;}
 :root[data-theme="dark"] .cw-input-modal{background:#26282c;color:#e6e6e6;border-color:#4a4a4a;}
 :root[data-theme="dark"] .cw-input-head h2{color:#f0f0f0;}
 :root[data-theme="dark"] .cw-input-body label{color:#9aa0a6;}
@@ -68,6 +67,9 @@ export function showInputDialog(o: InputDialogOptions): void {
   if (o.placeholder) input.placeholder = o.placeholder;
   const err = document.createElement("div");
   err.className = "cw-input-err";
+  err.id = `${input.id}-error`;
+  err.setAttribute("role", "alert");
+  input.setAttribute("aria-describedby", err.id);
   shell.body.append(label, input, err);
 
   const cancel = document.createElement("button");
@@ -81,11 +83,14 @@ export function showInputDialog(o: InputDialogOptions): void {
     const msg = o.validate ? o.validate(input.value) : null;
     err.textContent = msg ?? "";
     input.classList.toggle("invalid", !!msg);
-    ok.disabled = !!msg;
+    input.setAttribute("aria-invalid", String(!!msg));
     return msg;
   };
   const submit = (): void => {
-    if (validateNow() !== null) return;
+    if (validateNow() !== null) {
+      input.focus();
+      return;
+    }
     const value = input.value;
     shell.close();
     o.onSubmit(value);
@@ -98,6 +103,5 @@ export function showInputDialog(o: InputDialogOptions): void {
   cancel.addEventListener("click", () => shell.close());
   ok.addEventListener("click", submit);
 
-  validateNow();
   setTimeout(() => { input.focus(); input.select(); }, 0);
 }

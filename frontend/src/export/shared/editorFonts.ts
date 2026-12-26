@@ -7,7 +7,8 @@
 //     charStyleToFont also emits verbatim for a registered custom family).
 // Call (and await) before the first layout.
 
-import { ARABIC_FONT_FAMILY, ARABIC_FONT_FILE, CJK_FONT_FAMILY, CJK_FONT_FILE, CLONE_FAMILIES, FONT_STYLES, HEBREW_FONT_FAMILY, HEBREW_FONT_FILE } from "../../fonts/clones";
+import { ARABIC_FONT_FAMILY, ARABIC_FONT_FILE, CJK_FONT_FAMILY, CJK_FONT_FILE, CLONE_FAMILIES, FONT_STYLES, HEBREW_FONT_FAMILY, HEBREW_FONT_FILE, KERNED, MATH_FONT_FAMILY, MATH_FONT_FILE, SYMBOL_FONT_FAMILY, SYMBOL_FONT_FILE } from "../../fonts/clones";
+import { KERNED_ONLY, PLAIN, withoutFeatures } from "../../fonts/features";
 import {
   CUSTOM_FONT_STYLES,
   faceUrlForStyle,
@@ -23,6 +24,14 @@ const STYLE_ATTRS: Record<string, { weight: string; style: string }> = {
   Italic: { weight: "400", style: "italic" },
   BoldItalic: { weight: "700", style: "italic" },
 };
+
+/** The two faces of a font: without kerning, as Word sets text, and with it (see features.ts). */
+function facesOf(family: string, bytes: Uint8Array<ArrayBuffer>, a: { weight: string; style: string }): FontFace[] {
+  return [
+    new FontFace(family, withoutFeatures(bytes, PLAIN), a),
+    new FontFace(family + KERNED, withoutFeatures(bytes, KERNED_ONLY), a),
+  ];
+}
 
 let builtinStarted: Promise<void> | null = null;
 // Per-face memoization (keyed by family∥style∥url) so a SECOND editor instance with
@@ -42,29 +51,27 @@ export function loadEditorFonts(
   customFonts?: ResolvedFontsConfig,
 ): Promise<Set<string>> {
   if (typeof document === "undefined" || !("fonts" in document)) return Promise.resolve(new Set());
-  // The math font is awaited alongside the clones so it's in document.fonts before
-  // the first paint (no math tofu flash). loadMathFont never rejects (it catches its
-  // own errors), so a CDN/asset failure can't break the clone loading.
-  return Promise.all([loadBuiltins(onProgress), loadCustom(customFonts), loadMathFont()]).then(([, loaded]) => loaded);
+  // The math font and the symbols are awaited alongside the clones so they're in
+  // document.fonts before the first paint (no tofu flash). loadSingleFace never rejects (it
+  // catches its own errors), so a CDN/asset failure can't break the clone loading.
+  return Promise.all([loadBuiltins(onProgress), loadCustom(customFonts), loadMathAndSymbols()]).then(([, loaded]) => loaded);
 }
 
-let mathStarted: Promise<void> | null = null;
+let singleStarted: Promise<unknown> | null = null;
 
-/** Load the bundled STIX Two Math face (single Regular) under family "StixTwoMath".
- *  Defensive: catches its own errors so it can't reject the editor's font loading. */
-function loadMathFont(): Promise<void> {
-  if (mathStarted) return mathStarted;
-  mathStarted = (async () => {
-    try {
-      const buf = await loadBundledFont("StixTwoMath-Regular.ttf");
-      const face = new FontFace("StixTwoMath", buf, { weight: "400", style: "normal" });
-      await face.load();
-      (document as Document & { fonts: FontFaceSet }).fonts.add(face);
-    } catch (e) {
-      console.warn("[wordcanvas] failed to load the math font (StixTwoMath); equations fall back to a clone", e);
-    }
-  })();
-  return mathStarted;
+/** Load STIX Two Math and the symbols that no other font has (a single Regular face each). */
+const loadMathAndSymbols = (): Promise<unknown> =>
+  (singleStarted ??= Promise.all([loadSingleFace(MATH_FONT_FAMILY, MATH_FONT_FILE), loadSingleFace(SYMBOL_FONT_FAMILY, SYMBOL_FONT_FILE)]));
+
+/** Defensive: catches its own errors so it can't reject the editor's font loading. */
+async function loadSingleFace(family: string, file: string): Promise<void> {
+  try {
+    const face = new FontFace(family, await loadBundledFont(file), { weight: "400", style: "normal" });
+    await face.load();
+    (document as Document & { fonts: FontFaceSet }).fonts.add(face);
+  } catch (e) {
+    console.warn(`[wordcanvas] failed to load a bundled font (${family}); what it draws falls back to others`, e);
+  }
 }
 
 let cjkStarted: Promise<boolean> | null = null;
@@ -173,10 +180,7 @@ function loadBuiltins(onProgress?: (loaded: number, total: number) => void): Pro
         return bytes;
       }),
     );
-    const faces = specs.map((s, i) => {
-      const a = STYLE_ATTRS[s.style]!;
-      return new FontFace(s.fam, buffers[i]!, { weight: a.weight, style: a.style });
-    });
+    const faces = specs.flatMap((s, i) => facesOf(s.fam, buffers[i]!, STYLE_ATTRS[s.style]!));
     await Promise.all(faces.map((f) => f.load()));
     for (const f of faces) (document as Document & { fonts: FontFaceSet }).fonts.add(f);
   })();
@@ -209,9 +213,10 @@ function loadCustomFace(family: string, style: FontStyleName, url: string): Prom
         // style's weight/style. A missing optional face reuses the regular URL, so
         // the browser paints regular glyphs for it — matching the exporter, which
         // also resolves a missing style to the custom Regular (deterministic parity).
-        const face = new FontFace(family, buf, { weight: a.weight, style: a.style });
-        await face.load();
-        (document as Document & { fonts: FontFaceSet }).fonts.add(face);
+        for (const face of facesOf(family, new Uint8Array(buf), a)) {
+          await face.load();
+          (document as Document & { fonts: FontFaceSet }).fonts.add(face);
+        }
         return true;
       } catch (e) {
         // Don't hard-fail the editor for one bad URL — the canvas falls back to the

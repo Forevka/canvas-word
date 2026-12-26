@@ -11,6 +11,7 @@ import {
   type ReviewLayer,
 } from "@cw/shared";
 import type { ChangeStore } from "./ChangeStore";
+import { withStored } from "./refused";
 
 export const CHECKPOINT_EVERY = 500;
 export const CHECKPOINT_OPS = 2_000;
@@ -26,7 +27,7 @@ export async function loadDocument(store: ChangeStore, docId: string, version?: 
   if (!snap) return null;
   const changes = await store.getChanges(docId, snap.version, version);
   if (version !== undefined && snap.version + changes.length < version) return null;
-  return { doc: applyChanges(deserializeDocument(snap.snapshot), changes), version: snap.version + changes.length };
+  return { doc: withStored(() => applyChanges(deserializeDocument(snap.snapshot), changes)), version: snap.version + changes.length };
 }
 
 /** The document and its comments + suggestions, anchored to the same version. For an

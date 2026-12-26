@@ -3,7 +3,7 @@
 // the edits that follow it.
 import { describe, expect, it } from "vitest";
 import type { Block, CharStyle, Document, Paragraph, TableBlock } from "./model/document";
-import { applyOp, type Op } from "./model/ops";
+import { applyOp, type Op, type SectionGeometry } from "./model/ops";
 import { applyOps } from "./replay";
 import { completeOp } from "./shareOps";
 import type { DocPosition } from "./model/position";
@@ -12,14 +12,19 @@ import { mapPositionThrough, transformBoth } from "./transform";
 const S: CharStyle = { fontFamily: "G", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#000" };
 const P = { align: "left" as const, lineHeight: 1.2, spaceBeforePx: 0, spaceAfterPx: 0, indentFirstLinePx: 0, indentLeftPx: 0 };
 const para = (id: string, text: string): Paragraph => ({ kind: "paragraph", id, revision: 0, runs: [{ text, style: S }], style: P });
+const SETUP: SectionGeometry = {
+  pageWidthPx: 5, pageHeightPx: 6, marginPx: { top: 1, right: 1, bottom: 1, left: 1 }, columns: { count: 2, gapPx: 3 }, pageNumberStart: null, pageNumberFormat: null,
+  headerDistancePx: null, footerDistancePx: null, pageColorHex: null, pageBorders: null, breakType: null, lineNumbering: null,
+};
 const doc = (): Document =>
   ({
-    section: {},
+    section: applyOp({ section: {} } as Document, { type: "setSectionProps", geometry: SETUP }).doc.section,
     blocks: [
       para("p", "abcd"),
       para("q", "efgh"),
       para("r", "ijkl"),
       { kind: "table", id: "t", revision: 0, rows: [0, 1, 2].map((r) => ({ cells: [{ id: `c${r}`, blocks: [para(`cell${r}`, `row${r}`)] }] })) },
+      { ...para("end", "mnop"), style: { ...P, sectionBreak: { type: "nextPage", props: { pageWidthPx: 5, pageNumberStart: 3 } } } },
     ],
     bookmarks: { mine: { start: at("p", 1), end: at("p", 3) }, _Ref1: { start: at("q", 0), end: at("q", 2) }, _Ref2: { start: at("q", 0), end: at("q", 4), whole: true } },
     tocInstruction: "TOC", tocs: { figures: { instruction: "figures" } },
@@ -44,6 +49,10 @@ function ops(who: string): Op[] {
     out.push({ type: "setParaStyle", blockId: b, patch: { align: who === "X" ? "right" : "center", ...(who === "X" ? { lineHeight: 2 } : { spaceAfterPx: 3 }) } });
   }
   out.push({ type: "setParaStyle", blockId: "p", patch: { sectionBreak: { type: "continuous", props: { pageWidthPx: who === "X" ? 1 : 2 } }, align: "right" } });
+  const setup = (props: object, type = "nextPage"): Op => ({ type: "setParaStyle", blockId: "end", patch: { sectionBreak: { type, props } as never } });
+  const wide = who === "X" ? { pageWidthPx: 9, pageNumberStart: 3, columns: null } : { pageWidthPx: 8, pageNumberStart: 3, headerDistancePx: 4 };
+  out.push(setup(wide), setup({ pageWidthPx: 5 }, who === "X" ? "continuous" : "oddPage"), { type: "setParaStyle", blockId: "end", patch: { sectionBreak: undefined } });
+  out.push({ type: "splitParagraph", at: at("end", 2), newBlockId: `${who}-end` }, { type: "removeBlock", blockId: "end" });
   out.push({ type: "setWatermark", watermark: { kind: "text", text: who, fontFamily: "G", color: "#c0c0c0" } });
   for (const index of [0, 1, 2]) {
     out.push({ type: "insertBlock", index, block: para(`${who}-b${index}`, who) });
@@ -61,7 +70,11 @@ function ops(who: string): Op[] {
     out.push({ type: "setTocInstruction", instruction }, { type: "setWordGoal", words: instruction === null ? null : who.charCodeAt(0) });
     for (const tocId of ["figures", "new"]) out.push({ type: "setTocList", tocId, instruction });
   }
-  return out.map((op) => completeOp(doc(), op));
+  const page = (over: object): Op => ({ type: "setSectionProps", geometry: { ...SETUP, ...over } });
+  const last = page(who === "X" ? { pageWidthPx: 9, columns: null } : { pageWidthPx: 8, headerDistancePx: 4 });
+  out.push(last, page({ pageNumberStart: who === "X" ? 7 : null }), page({}));
+  // Editors from before 0.14 don't say what they change in a section.
+  return [...out.map((op) => completeOp(doc(), op)), setup(wide), last];
 }
 
 /** Adjacent runs that look the same are the same text; where the seam is, is not content. */
@@ -69,7 +82,7 @@ const show = (blocks: Block[]): string =>
   blocks
     .map((b) =>
       b.kind === "paragraph"
-        ? `${b.id}[${b.style.align},${b.style.lineHeight},${b.style.spaceAfterPx}${b.style.sectionBreak ? ` §${b.style.sectionBreak.props.pageWidthPx}` : ""}]"${[...b.runs].map((r) => (r.style.color === "#000" ? r.text : `<${r.style.color}:${r.text}>`)).join("")}"`
+        ? `${b.id}[${b.style.align},${b.style.lineHeight},${b.style.spaceAfterPx}${b.style.sectionBreak ? ` §${b.style.sectionBreak.type}${JSON.stringify(Object.entries(b.style.sectionBreak.props).sort())}` : ""}]"${[...b.runs].map((r) => (r.style.color === "#000" ? r.text : `<${r.style.color}:${r.text}>`)).join("")}"`
         : `${b.id}{${(b as TableBlock).rows.map((r) => `${JSON.stringify(r.props ?? null)}${r.cells.map((c) => show(c.blocks)).join("|")}`).join(" / ")}}`,
     )
     .join(" ");
@@ -84,8 +97,9 @@ const orderMayDiffer = (a: Op, b: Op): boolean =>
  *  with the text, and where text goes in at the edge of what is deleted, the end of a
  *  bookmark is before it or after it, as the order has it. So does a visible bookmark whose
  *  paragraph is removed. All have the same order in the end: that of the log. */
-const showRest = ({ tocInstruction, tocs, wordGoal, bookmarks }: Document, ops: Op[]): string =>
+const showRest = ({ section, tocInstruction, tocs, wordGoal, bookmarks }: Document, ops: Op[]): string =>
   JSON.stringify([
+    Object.entries(section).sort(([a], [b]) => (a < b ? -1 : 1)),
     tocInstruction, wordGoal, Object.entries(tocs ?? {}).sort(([a], [b]) => (a < b ? -1 : 1)),
     Object.entries(bookmarks ?? {})
       .filter(([name]) => ops.some((o) => o.type === "setBookmark" && o.name === name) && (name.startsWith("_") || !ops.some((o) => o.type === "removeBlock")))
@@ -177,7 +191,7 @@ describe("merge", () => {
     const merge = completeOp(nested(), { type: "mergeParagraphs", firstBlockId: "p" });
     const between = applyOps(nested(), [{ type: "insertBlock", index: 1, block: para("new", "N") }, { type: "insertBlock", index: 2, block: para("new2", "N") }]);
     const done = applyOp(between, merge);
-    expect(done.doc.blocks.map((b) => b.id)).toEqual(["p", "new", "new2", "r", "t"]);
+    expect(done.doc.blocks.map((b) => b.id)).toEqual(["p", "new", "new2", "r", "t", "end"]);
     const back = applyOp(done.doc, done.inverse).doc;
     const plain = (d: Document): unknown => JSON.parse(JSON.stringify(d, (k, v: unknown) => (k === "revision" ? undefined : v)));
     expect(plain(back)).toEqual(plain(between));

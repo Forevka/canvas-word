@@ -3,7 +3,7 @@
 // -> incremental layout -> paint + caret + proxy reposition (same frame).
 
 import { describeCaretMove, type CaretPlace } from "./a11y/caret";
-import { createSpelling, type SpellcheckOptions, type Word } from "./spellcheck/spellcheck";
+import { createSpelling, withoutDeleted, type SpellcheckOptions, type Word } from "./spellcheck/spellcheck";
 import { createSurfaceManager, type SurfaceManager } from "./ui/surfaceManager";
 import type { Block, CharStyle, Document, EmphasisMark, ImageBlock, Paragraph, ParaStyle, ShapeBlock, ShapePreset, TableBlock, UnderlineStyle } from "@cw/shared";
 import { isInCell, joinLines, parseTocInstruction } from "@cw/shared";
@@ -11,11 +11,11 @@ import type { DocPosition, DocSelection, UserInfo } from "@cw/shared";
 import { isCollapsed, colorForId, userDisplayName, freshId, DEFAULT_CHAR_STYLE } from "@cw/shared";
 import type { ResolvedBehavior, ResolvedTheme } from "./config";
 import { INDENT_STEP_PX, ZOOM_STEP } from "./uiConstants";
-import { adoptDocument, applyEdit, canCite, completeOp, definitionOps, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op } from "@cw/shared";
+import { soundDocument, soundReview, adoptDocument, applyEdit, canCite, completeOp, definitionOps, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op, mapPositionThrough, renumberedNotes, withNotes } from "@cw/shared";
 import { bandParagraphIds, partMarks, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, headingLevels, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
 import { displayDocument, isBibliography, isDerivedField, isHiddenBookmark, isHostField, itemsOf, sourcesOf, type BibliographyData } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
-import { createLayoutEngine, type LayoutEngine } from "./layout/engine";
+import { createLayoutEngine, rowMargins, type LayoutEngine } from "./layout/engine";
 import {
   caretRect,
   documentEdges,
@@ -29,6 +29,8 @@ import {
   inlineEquationAt,
   hitTestSelectableObject,
   linkAt,
+  placedHeight,
+  struckAt,
   objectRect,
   listSelectableObjects,
   scopesOf,
@@ -193,9 +195,11 @@ import {
   type ReviewOp,
   type ReviewOpEnvelope,
 } from "@cw/shared";
+import { forgetWidths } from "./layout/prepareCache";
 import { intercept, unsuggested } from "./review/intercept";
 import { struckIn } from "./review/struck";
 import { decorate } from "./review/decorate";
+import { createDeletedView } from "./review/deletedView";
 import { resolveDecorations, type DecorationSpec } from "./decorations";
 import { acceptSuggestion, rejectSuggestion, acceptAllSuggestions, rejectAllSuggestions, settledWith, shownSuggestions, type Resolution } from "@cw/shared";
 
@@ -206,6 +210,8 @@ export type { EditMode };
 
 export type { ReviewOpEnvelope };
 
+/** The formatting at the caret. Before there is one, that of the document's beginning, where
+ *  the first caret goes. */
 export interface CurrentFormat {
   styleId: string | null;
   fontFamily: string | null;
@@ -307,6 +313,9 @@ export interface Editor {
    *  page-local geometry). Read-only snapshot for diagnostics/agent inspection of
    *  text placement and rendering. */
   getLayoutTree(): LayoutTree;
+  /** The pages without what suggestions have deleted, which the screen shows struck through:
+   *  for counting, and for page numbers that are kept. */
+  getDocumentPages(): LayoutTree;
   /** A live snapshot of this document's style context (stylesheet, list defs,
    *  content-control + field maps, page section) — what a child document shares. */
   getStyleContext(): StyleContext;
@@ -807,10 +816,11 @@ export function createEditor(
   const recorder = new ChangeRecorder(options.docId ?? "local", options.onChangeRecorded);
   // Review overlay (track changes + comments) — a SIBLING of `doc`, never folded
   // into it. Anchors ride mapPosition exactly like bookmarks (rebaseReviewLayer).
-  let review: ReviewLayer = options.review ? untangled(byParagraph(initialDoc, options.review)) : emptyReview(options.docId ?? "local", recorder.head());
+  let review: ReviewLayer = options.review ? untangled(byParagraph(soundDocument(initialDoc), soundReview(options.review))) : emptyReview(options.docId ?? "local", recorder.head());
 
-  let doc = partMarks(initialDoc);
-  let tree: LayoutTree = engine.layout(doc);
+  let doc = partMarks(soundDocument(initialDoc));
+  const deletedView = createDeletedView();
+  let tree: LayoutTree = engine.layout(doc, undefined, { arrange: deletedView.of(doc, review) });
   let selection: DocSelection | null = null;
   let cellSelection: CellSelection | null = null; // rectangular table-cell selection
   let pendingStyle: Partial<CharStyle> | null = null;
@@ -1251,8 +1261,25 @@ export function createEditor(
     if (message !== null || !selection || !isCollapsed(selection)) mirror.caret(message);
   };
 
+  /** What is suggested to go, by paragraph, in the review it was last asked about. */
+  let deletions: { review: ReviewLayer; in: Map<string, { start: number; end: number }[]> } | null = null;
+  const deletedIn = (blockId: string): { start: number; end: number }[] | undefined => {
+    if (deletions?.review !== review) {
+      deletions = { review, in: new Map() };
+      for (const r of review.suggestions.filter((s) => s.kind === "delete").flatMap(rangesOf)) {
+        const range = { start: r.start.offset, end: r.end.offset };
+        const others = deletions.in.get(r.start.blockId);
+        if (others) others.push(range);
+        else deletions.in.set(r.start.blockId, [range]);
+      }
+    }
+    return deletions.in.get(blockId);
+  };
   const spelling = createSpelling({
-    paragraph: (id) => blockById(doc, id),
+    paragraph: (id) => {
+      const [para, deleted] = [blockById(doc, id), deletedIn(id)];
+      return para && deleted ? withoutDeleted(para, deleted) : para;
+    },
     caret: () => (selection && isCollapsed(selection) ? selection.focus : null),
     repaint: () => paint.invalidatePages(tree.pages.map((p) => p.index)),
     defaultLanguage: () => document.documentElement.lang || navigator.language || "en-US",
@@ -1349,9 +1376,16 @@ export function createEditor(
   // ---- story mode (header/footer band editing) ----------------------------
 
   const relayout = (): void => {
-    tree = engine.layout(doc, undefined, { rawBand: activeStory?.band ?? null });
+    const arrange = reviewDrawing ? undefined : deletedView.of(doc, review);
+    tree = engine.layout(doc, undefined, { rawBand: activeStory?.band ?? null, arrange });
+    ownTree = arrange ? null : tree;
     paint.setTree(tree);
   };
+
+  /** The pages of the document itself: what suggestions deleted takes room on the screen, but
+   *  the page numbers that are stored don't count it. */
+  let ownTree: LayoutTree | null = null;
+  const ownPages = (): LayoutTree => (ownTree ??= engine.layout(doc, undefined, { rawBand: activeStory?.band ?? null }));
 
   const setStory = (next: BandScope | null): void => {
     const changingBand = (activeStory?.band ?? null) !== (next?.band ?? null);
@@ -1398,8 +1432,11 @@ export function createEditor(
   const goToStop = (stop: ReviewStop): void => {
     if (goTo(stop.start, stop.end, "center")) reviewStop = stop;
   };
+  /** The suggestion whose deleted text or row was clicked, and the selection that this made. */
+  let struckStop: { id: string; at: DocSelection } | null = null;
   /** Its id, while it is still what is selected. */
   const currentStop = (): string | null => {
+    if (struckStop && selection === struckStop.at && review.suggestions.some((s) => s.id === struckStop!.id)) return struckStop.id;
     const at = reviewStop && [...review.suggestions, ...review.threads].find((x) => x.id === reviewStop!.id)?.anchor;
     const same = (a: DocPosition, b: DocPosition): boolean => a.blockId === b.blockId && a.offset === b.offset;
     return at && selection && same(at.start, selection.anchor) && same(at.end, selection.focus) ? reviewStop!.id : null;
@@ -1984,7 +2021,9 @@ export function createEditor(
     // "atLeast" (#76), where layout still floors the row at its content height.
     const oldHeight = row.props?.height ?? null;
     const rule: "atLeast" | "exact" = oldHeight?.rule ?? "atLeast";
-    const baseHeight = hit.y - hit.rowTop; // currently rendered row height (doc px)
+    // The rendered height (doc px), without the margins that aren't in the height of a row.
+    const { top, bottom } = rowMargins(table)[hit.rowIndex]!;
+    const baseHeight = hit.y - hit.rowTop - bottom - (rule === "exact" ? 0 : top);
     const startY = ev.clientY;
     const zoom = paint.getZoom() || 1; // client px → doc px (zoom-correct, unlike a raw delta)
     const MIN_ROW_PX = 4;
@@ -2122,8 +2161,15 @@ export function createEditor(
   let reviewDrawing: ((tree: LayoutTree) => ReviewDecorations) | null = null;
 
   /** Recompute + repaint review decorations from the current layer + layout
-   *  tree (metric-neutral → repaint only, like search highlights). */
+   *  tree. Without a new layout, unless other blocks are deleted now. */
   const refreshReviewDecorations = (): void => {
+    if (!reviewDrawing && deletedView.changed(doc, review)) {
+      relayout();
+      refreshSelectionVisuals();
+      refreshObjectFrame();
+      paintRemoteCarets();
+      refreshDecorations();
+    }
     paint.setReviewDecorations(reviewDrawing ? reviewDrawing(tree) : decorate(review, tree, scope()));
   };
 
@@ -2151,23 +2197,37 @@ export function createEditor(
     return true;
   };
 
+  const movedBy = (ops: Op[], sel: DocSelection | null): DocSelection | null =>
+    sel && { ...sel, anchor: mapPositionThrough(sel.anchor, ops), focus: mapPositionThrough(sel.focus, ops) };
+
+  /** Whether this editor has put in or taken out a note. */
+  let changedNotes = false;
+
   /** Apply local ops. Returns them as recorded (completed so they can be shared) and
    *  the ops that reverse them. `lenient` skips one whose target is gone, which can
    *  only happen when undoing around a collaborator's edit. `cut` gives the suggestions that
-   *  they took text from, but for those that the action restores by itself. */
-  const runOps = (ops: Op[], lenient = false): { applied: Op[]; inverses: Op[]; cut: (but: ReviewOp[]) => ReviewOp[] } => {
-    const reviewBefore = review;
+   *  they took text from, but for those that the action restores by itself. The last of `applied`,
+   *  `numbered`, give the notes their numbers. */
+  const runOps = (ops: Op[], lenient = false, preview = false): { applied: Op[]; inverses: Op[]; cut: (but: ReviewOp[]) => ReviewOp[]; numbered: Op[] } => {
+    const [before, reviewBefore] = [doc, review];
     const applied: Op[] = [];
     const inverses: Op[] = [];
-    for (const raw of ops) {
+    const run = (raw: Op): void => {
       const op = unsuggested(completeOp(doc, raw), review, reviewAuthor().id);
       const res = lenient ? tryApplyEdit(doc, op) : applyEdit(doc, op);
-      if (!res) continue;
+      if (!res) return;
       inverses.unshift(res.inverse, ...restoreBookmarks(doc, res));
       doc = res.doc; // bookmarks included
       rebasePeers(res.mapPosition); // keep peer carets aligned with the edited text
       rebaseReviewLayer(res.mapPosition); // suggestion/comment anchors travel too
       applied.push(op);
+    };
+    ops.forEach(run);
+    let numbered: Op[] = [];
+    if (!preview && (before.footnotes ?? before.endnotes ?? doc.footnotes ?? doc.endnotes) && withNotes([...applied, ...inverses])) {
+      changedNotes = true;
+      numbered = renumberedNotes(before, doc);
+      numbered.forEach(run);
     }
     const reviewAfter = review;
     const cut = (but: ReviewOp[]): ReviewOp[] => {
@@ -2175,7 +2235,7 @@ export function createEditor(
       const suggestions = reviewBefore.suggestions.filter((s) => !known.has(s.id));
       return cutBy({ ...reviewBefore, suggestions }, reviewAfter, applied, inverses).map((s) => ({ type: "addSuggestion", s }));
     };
-    return { applied, inverses, cut };
+    return { applied, inverses, cut, numbered };
   };
 
   /** The document without the preview currently shown, or null when none is. */
@@ -2248,7 +2308,8 @@ export function createEditor(
     const before = doc;
     const suggestionsBefore = review.suggestions;
     if (trn.origin === "transient") previewReview ??= review;
-    const { applied, inverses, cut } = runOps(trn.ops);
+    const { applied, inverses, cut, numbered } = runOps(trn.ops, false, trn.origin === "transient");
+    const selectionAfter = movedBy(numbered, trn.selectionAfter);
     // A preview always reverts itself with another transient edit before the real one
     // is committed; back at the start means it is over.
     let previewAfter: Document | null = null;
@@ -2263,7 +2324,7 @@ export function createEditor(
       // ops, whose anchors already count on it.
       // A source whose citations were all deleted isn't with everybody.
       const sources = before.sources && applied.some(canCite) ? definitionOps(before, applied) : [];
-      recorder.record([...sources, ...applied], trn.origin as ChangeOrigin, trn.selectionAfter, Date.now());
+      recorder.record([...sources, ...applied], trn.origin as ChangeOrigin, selectionAfter, Date.now());
     }
     // Review ops apply AFTER core ops, so their anchors are in post-core coords.
     const reviewInverses: ReviewOp[] = trn.origin === "transient" ? [] : cut(reviewOps);
@@ -2281,13 +2342,13 @@ export function createEditor(
         reviewOps,
         reviewInverses,
         selectionBefore,
-        selectionAfter: trn.selectionAfter,
+        selectionAfter,
         origin: trn.origin,
         time: Date.now(),
       });
     }
     if (reviewOps.length > 0) notifyReviewChanged();
-    afterMutation(trn.selectionAfter, trn.origin === "transient");
+    afterMutation(selectionAfter, trn.origin === "transient");
     // Last, with the caret in place: collaborators' edits held back by the preview
     // arrive in this call, and move the caret along.
     if (!previewAfter) {
@@ -2432,7 +2493,16 @@ export function createEditor(
       if (sel) sel = { ...sel, anchor: res.mapPosition(sel.anchor), focus: res.mapPosition(sel.focus) };
     }
     undoMgr.rebase(via);
-    doc = adoptDocument(before, next);
+    doc = adoptDocument(before, soundDocument(next));
+    // Of two who changed notes at once, each has numbered them without the other's.
+    if (changedNotes && mode !== "view" && via.some((op) => op.type !== "insertText" || withNotes([op]))) {
+      const { applied } = runOps(renumberedNotes(undefined, doc));
+      sel = movedBy(applied, sel);
+      if (applied.length > 0) {
+        undoMgr.rebase(applied);
+        recorder.record(applied, "command", sel, Date.now());
+      }
+    }
     if (via.length > 0) notifyReviewChanged();
     if (doc !== before || via.length > 0) afterMutation(fitSelection(sel));
   };
@@ -2462,7 +2532,9 @@ export function createEditor(
   const caretIn = (a: { start: DocPosition; end: DocPosition }): boolean =>
     selection !== null && comparePositions(tree, a.start, selection.focus, scope()) <= 0 && comparePositions(tree, selection.focus, a.end, scope()) <= 0;
   const suggestionAtCaret = () => {
-    const here = new Set(review.suggestions.filter((s) => rangesOf(s).some(caretIn)).flatMap((s) => settledWith(review, s)));
+    const stop = currentStop();
+    const gone = review.suggestions.filter((s) => s.id === stop);
+    const here = new Set((gone.length > 0 ? gone : review.suggestions.filter((s) => rangesOf(s).some(caretIn))).flatMap((s) => settledWith(review, s)));
     return shownSuggestions(doc, review).find((s) => here.has(s));
   };
 
@@ -2588,7 +2660,7 @@ export function createEditor(
   };
 
   const seedReview = (layer: ReviewLayer): void => {
-    review = untangled(byParagraph(doc, layer));
+    review = untangled(byParagraph(doc, soundReview(layer)));
     notifyReviewChanged();
     refreshReviewDecorations();
   };
@@ -2951,6 +3023,17 @@ export function createEditor(
     setStory,
     decorationAt: (x, y) => paint.decorationAt(x, y),
     onDecorationClick: (x, y) => dispatchDecorationClick(x, y),
+    onStruckClick: ({ pageIndex, x, y }) => {
+      const id = struckAt(tree, pageIndex, x, y);
+      const s = review.suggestions.find((x) => x.id === id);
+      if (!s) return false;
+      // What happened to a table is noted at the table, where the caret can't be.
+      const at = blockById(doc, s.anchor.start.blockId) ? s.anchor.start : hitTest(tree, pageIndex, x, y);
+      if (!at) return false;
+      struckStop = { id: s.id, at: { anchor: at, focus: at } };
+      setSelection(struckStop.at);
+      return true;
+    },
     selectObject,
     toggleObjectSelection,
     hasSelectedObject: () => selectedObject !== null,
@@ -4353,7 +4436,7 @@ export function createEditor(
     // The page-number mapping lives in the shared, headless core (also used by the
     // backend recalc route). The editor owns only the dispatch wrapping so the
     // rewrite is undoable and replays to collaborators.
-    const edits = computeTocEdits(doc, tree);
+    const edits = computeTocEdits(doc, ownPages());
     if (edits.length === 0) return 0;
 
     dispatch((state) => {
@@ -4378,8 +4461,9 @@ export function createEditor(
     dispatch: (cmd: Command) => features.using("captions", () => doc, () => dispatch(cmd)),
     focus: () => proxy.focus(),
     pageOf: (blockId: string): string | undefined => {
-      const rect = caretRect(tree, { blockId, offset: 0 });
-      return rect ? tree.pages[rect.pageIndex]!.label : undefined;
+      const pages = ownPages();
+      const rect = caretRect(pages, { blockId, offset: 0 });
+      return rect ? pages.pages[rect.pageIndex]!.label : undefined;
     },
   };
   /** Ask for a caption for this object, or for the selected one, or for what the caret is in. */
@@ -4803,6 +4887,7 @@ export function createEditor(
     getLayoutTree(): LayoutTree {
       return tree;
     },
+    getDocumentPages: ownPages,
     getStyleContext,
     createChild: (): ChildDocument =>
       createChildDocument({
@@ -4873,8 +4958,9 @@ export function createEditor(
     stepFontSize,
     currentFormat(): CurrentFormat {
       const focus = selection?.focus;
-      const block = focus ? blockById(doc, focus.blockId) : undefined;
-      const char = block && focus ? typingStyleAt(block.runs, focus.offset) : undefined;
+      const at = focus ?? (selectedObject || activeStory ? undefined : documentEdges(tree)?.start);
+      const block = at ? blockById(doc, at.blockId) : undefined;
+      const char = block && at ? typingStyleAt(block.runs, at.offset) : undefined;
       const effective = { ...(char ?? {}), ...(pendingStyle ?? {}) };
       const list = block?.style.list;
       let listKind: CurrentFormat["listKind"] = null;
@@ -4942,8 +5028,10 @@ export function createEditor(
      *  fallback), so widths re-measure against the now-available face instead of the
      *  browser's interim system substitute. */
     refreshFonts(): void {
+      forgetWidths();
       engine.reset();
       relayout();
+      paint.repaint();
       // Re-measure every geometry-dependent overlay against the new layout (mirror
       // afterMutation's overlay pass), so review pins, search highlights, peer
       // carets, and the object frame don't keep stale positions until the next edit.
@@ -5007,7 +5095,10 @@ export function createEditor(
     revealRect: ({ pageIndex, x, y, height }: Rect): void => paint.ensureVisible({ pageIndex, x, y, height }, "center"),
     revealReview: (id: string): void => {
       const anchor = (review.suggestions.find((s) => s.id === id) ?? review.threads.find((t) => t.id === id))?.anchor;
-      if (anchor && blockById(doc, anchor.start.blockId)) goToStop({ id, ...anchor });
+      if (anchor && blockById(doc, anchor.start.blockId)) return goToStop({ id, ...anchor });
+      for (const page of tree.pages) for (const b of page.struck ?? []) {
+        if (b.struck!.id === id) return paint.ensureVisible({ pageIndex: page.index, x: b.x, y: b.y, height: placedHeight(b) }, "center");
+      }
     },
     goToReview,
     settleSuggestion,

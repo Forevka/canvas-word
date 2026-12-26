@@ -12,6 +12,7 @@
 //   text in a paragraph       follows offsets, splits and merges
 //   setRuns (restyling)       replays concurrent typing onto the runs it writes
 //   rows, columns, blocks     indexes shift past concurrent inserts and removals
+//   the setup of a section    each property for itself
 //   rows that carry text      get what others did in them (transformTables.ts)
 //   everything else           the later write to the same thing wins
 //
@@ -24,7 +25,7 @@
 // the same document (transform.fuzz.test.ts): sequences are transformed pair by pair,
 // so an inconsistent pair would misplace every edit after it.
 
-import type { Block, Document, Paragraph, Run } from "./model/document";
+import type { Block, Document, Paragraph, ParaStyle, Run } from "./model/document";
 import { applyOp, insertedBy, pastRange, sliceRuns, type MapPosition, type MergedParagraph, type Op } from "./model/ops";
 import type { DocPosition } from "./model/position";
 import { isHiddenBookmark } from "./captions";
@@ -181,7 +182,28 @@ function transformSplit(given: OpOf<"splitParagraph">, b: Op, side: Side): Op[] 
   return [{ ...a, at }];
 }
 
-function transformParaStyle(a: OpOf<"setParaStyle">, b: Op, side: Side): Op[] {
+type ParaStyleOp = OpOf<"setParaStyle">;
+const setsBreak = (op: ParaStyleOp): boolean => "sectionBreak" in op.patch || op.unset?.includes("sectionBreak") === true;
+
+/** The record of `under` with what `over` changes in it. */
+function mergedBreak(under: ParaStyleOp, over: ParaStyleOp): NonNullable<ParaStyle["sectionBreak"]> {
+  const [u, o] = [under.patch.sectionBreak!, over.patch.sectionBreak!];
+  const changed = (k: string): boolean => over.breakChanges!.includes(k);
+  const props = [...Object.entries(u.props ?? {}).filter(([k]) => !changed(k)), ...Object.entries(o.props ?? {}).filter(([k]) => changed(k))];
+  return { type: changed("type") ? o.type : u.type, props: Object.fromEntries(props) };
+}
+
+/** The setup of the last section, likewise. */
+function transformSectionProps(a: OpOf<"setSectionProps">, b: Op, side: Side): Op[] {
+  if (b.type !== "setSectionProps") return [a];
+  const [under, over] = side === "right" ? [b, a] : [a, b];
+  if (!over.changes) return side === "right" ? [a] : [];
+  const geometry = { ...under.geometry, ...Object.fromEntries(Object.entries(over.geometry).filter(([k]) => over.changes!.includes(k))) };
+  const changes = side === "right" ? a.changes : a.changes?.filter((k) => !b.changes!.includes(k));
+  return changes?.length === 0 ? [] : [{ ...a, geometry, ...(changes ? { changes } : {}) }];
+}
+
+function transformParaStyle(a: ParaStyleOp, b: Op, side: Side): Op[] {
   if (b.type === "removeBlock" && b.blockId === a.blockId && !b.moved) return [];
   if (b.type === "mergeParagraphs" && b.second?.blockId === a.blockId) return []; // the first one's style stays
   // Both halves were the paragraph being styled, unless the split chose a style.
@@ -190,8 +212,19 @@ function transformParaStyle(a: OpOf<"setParaStyle">, b: Op, side: Side): Op[] {
     const head: Op = sectionBreak ? { ...a, patch, unset: [...(a.unset ?? []), "sectionBreak"] } : a;
     return [head, { ...a, blockId: b.newBlockId }];
   }
-  if (b.type === "setParaStyle" && b.blockId === a.blockId && side === "left") {
-    const taken = new Set<string>([...Object.keys(b.patch), ...(b.unset ?? [])]);
+  if (b.type === "setParaStyle" && b.blockId === a.blockId) {
+    const taken = new Set<string>(side === "left" ? [...Object.keys(b.patch), ...(b.unset ?? [])] : []);
+    if (setsBreak(a) && setsBreak(b)) {
+      const [mine, theirs] = [a.patch.sectionBreak, b.patch.sectionBreak];
+      const [under, over] = side === "right" ? [b, a] : [a, b];
+      if (mine && theirs && over.breakChanges) {
+        const breakChanges = side === "right" ? a.breakChanges : a.breakChanges?.filter((k) => !b.breakChanges!.includes(k));
+        a = { ...a, patch: { ...a.patch, sectionBreak: mergedBreak(under, over) }, ...(breakChanges ? { breakChanges } : {}) };
+        if (breakChanges?.length !== 0) taken.delete("sectionBreak");
+      } else if (mine && !theirs && a.breakChanges) taken.add("sectionBreak"); // the section is gone
+      else if (theirs && !mine && b.breakChanges) taken.delete("sectionBreak");
+    }
+    if (taken.size === 0) return [a];
     const patch = Object.fromEntries(Object.entries(a.patch).filter(([k]) => !taken.has(k)));
     const unset = a.unset?.filter((k) => !taken.has(k));
     if (Object.keys(patch).length === 0 && !unset?.length) return [];
@@ -323,7 +356,7 @@ function transformMoved(a: OpOf<"insertBlock">, b: Op, side: Side): Op[] | null 
   if (b.type === "mergeParagraphs" && b.second && (b.firstBlockId === id || b.second.blockId === id)) return [];
   if (b.type === "splitParagraph" && b.at.blockId === id) {
     const halves = applyOp({ blocks: [a.block], section: {} } as unknown as Document, b).doc.blocks;
-    return halves.map((block, i) => ({ ...a, index: a.index + i, block }));
+    return halves.map((block, i) => ({ ...a, index: a.index + i, block, ...(i > 0 && a.after !== undefined ? { after: id } : {}) }));
   }
   const block = edited(a.block, b);
   return block === a.block ? null : [{ ...a, block }];
@@ -331,13 +364,20 @@ function transformMoved(a: OpOf<"insertBlock">, b: Op, side: Side): Op[] | null 
 
 /** Two that put in the same block (an entry of the contents that both update, a page that
  *  both move) put it in once, where the first has it. If they differ, only an entry: the
- *  other block can have text that somebody has typed. */
-function transformInsertBlock(a: OpOf<"insertBlock">, b: Op, side: Side): Op[] {
-  const moved = a.moved && transformMoved(a, b, side);
+ *  other block can have text that somebody has typed. The index goes by other insertions
+ *  only; the neighbours say more, see placeBlocks. */
+function transformInsertBlock(given: OpOf<"insertBlock">, b: Op, side: Side): Op[] {
+  const moved = given.moved && transformMoved(given, b, side);
   if (moved) return moved;
-  if (b.type === "removeBlock" || b.type === "splitParagraph") {
-    if (b.index === undefined || b.index >= a.index || (a.where ?? "body") !== "body") return [a];
-    return [{ ...a, index: a.index + (b.type === "removeBlock" ? -1 : 1) }];
+  const by = (b.type === "removeBlock" || b.type === "splitParagraph") && b.index !== undefined && b.index < given.index && (given.where ?? "body") === "body" ? (b.type === "removeBlock" ? -1 : 1) : 0;
+  const a = by ? { ...given, index: given.index + by } : given;
+  const [parted, joined] = b.type === "splitParagraph" && !b.tailAfter ? [b.at.blockId, b.newBlockId] : b.type === "mergeParagraphs" && b.second ? [b.second.blockId, b.firstBlockId] : [];
+  if (parted !== undefined && joined !== undefined && (a.after === parted || (a.before === parted && b.type === "mergeParagraphs"))) {
+    // The other half may stand further up or down, so the other neighbour tells more.
+    const { after, before, ...rest } = a;
+    const other = after === parted ? before : after;
+    if (other === undefined) return [{ ...rest, after: joined }];
+    return [after === parted ? { ...rest, before: other } : { ...rest, after: other }];
   }
   if (b.type !== "insertBlock") return [a];
   const together = (b.where ?? "body") === (a.where ?? "body");
@@ -347,7 +387,14 @@ function transformInsertBlock(a: OpOf<"insertBlock">, b: Op, side: Side): Op[] {
       return side === "right" || (same && together && a.index === b.index) ? [] : [{ type: "removeBlock", blockId: b.block.id }, a];
     }
   }
-  return [together ? { ...a, index: shiftIndex(a.index, b.index, true, side)! } : a];
+  if (!together) return [a];
+  const next = { ...a, index: shiftIndex(a.index, b.index, true, side)! };
+  // One was put next to the block that the other moves: that one goes on without it.
+  if ([a.after, a.before].includes(b.block.id) || [b.after, b.before].includes(a.block.id)) return [next];
+  // Two between the same blocks: the "left" one comes first.
+  if (side === "right" && a.after !== undefined && a.after === b.after) next.after = b.block.id;
+  if (side === "left" && a.before !== undefined && a.before === b.before) next.before = b.block.id;
+  return [next];
 }
 
 /** What an op replaces as a whole, for ops that do. */
@@ -382,7 +429,6 @@ function slotOf(op: Op): string | null {
       return op.name;
     case "setStylesheet":
     case "setTableStyleSheet":
-    case "setSectionProps":
     case "setCitationSettings":
     case "setTocInstruction":
     case "setWatermark":
@@ -418,6 +464,8 @@ export function transformOp(a: Op, b: Op, side: Side): Op[] {
       return transformSplit(a, b, side);
     case "setParaStyle":
       return transformParaStyle(a, b, side);
+    case "setSectionProps":
+      return transformSectionProps(a, b, side);
     case "setImageProps":
     case "setShapeProps":
     case "setTableProps": {
