@@ -199,8 +199,10 @@ describe("tracked changes for Word", () => {
     const doc = sampleDoc();
     const entry = doc.blocks.find((x): x is Paragraph => x.kind === "paragraph" && !!x.style.tocEntry)!;
     const control = doc.blocks.find((x): x is Paragraph => x.kind === "paragraph" && x.runs.some((run) => run.style.sdtPath))!;
+    const inNote = { ...entry, id: "in a note" };
+    doc.footnotes = { ...doc.footnotes, n: [inNote] };
     const review = emptyReview("d");
-    for (const [i, blockId] of [entry.id, control.id, "gone"].entries()) review.suggestions.push({ id: `s${i}`, kind: "insert", author: { id: "a", firstName: "A", lastName: "" }, createdAt: 1, anchor: { start: { blockId, offset: 0 }, end: { blockId, offset: 2 } } });
+    for (const [i, blockId] of [entry.id, control.id, inNote.id].entries()) review.suggestions.push({ id: `s${i}`, kind: "insert", author: { id: "a", firstName: "A", lastName: "" }, createdAt: 1, anchor: { start: { blockId, offset: 0 }, end: { blockId, offset: 2 } } });
     const at = { blockId: control.id, offset: 0 };
     review.threads.push({ id: "t", status: "open", anchor: { start: at, end: at }, comments: [{ id: "c", author: { id: "a", firstName: "A", lastName: "" }, createdAt: 1, body: [] }] });
     expect((await save({ doc, review })).warnings).toEqual(expect.arrayContaining(["review-generated", "review-in-controls", "comments-in-controls", "review-outside-body"]));

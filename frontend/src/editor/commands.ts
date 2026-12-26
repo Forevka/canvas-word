@@ -15,6 +15,8 @@ import {
   blockById,
   blockIndexOf,
   bodyParagraphs,
+  noteRefsIn,
+  numberOps,
   isHiddenParagraph,
   isInCell,
   locateParagraph,
@@ -1731,47 +1733,6 @@ export function removeContentControl(id: string, deleteContents: boolean): Comma
 // Footnotes — the ref run's TEXT is its number; inserting renumbers every
 // later ref in the same transaction, so model text and the page-bottom note
 // markers (which echo the ref text) can never disagree.
-
-/** A note reference marker's location: its host paragraph, run, start
- *  offset within the paragraph, and the note id it points at. */
-interface NoteRefAt {
-  para: Paragraph;
-  run: Run;
-  offset: number;
-  id: string;
-}
-
-/** Every footnote/endnote reference of one kind in document order, walking body
- *  AND table-cell paragraphs so numbering stays correct wherever a ref lives.
- *  Shared by the insert commands (renumber-on-insert) and `deleteNoteCmd`
- *  (renumber-on-delete). Callers that need document ORDER of arbitrary blocks
- *  keep `body` around separately for that lookup. */
-function noteRefsIn(body: Paragraph[], refKey: "footnoteRef" | "endnoteRef"): NoteRefAt[] {
-  const refs: NoteRefAt[] = [];
-  body.forEach((para) => {
-    let off = 0;
-    para.runs.forEach((run) => {
-      const id = run.style[refKey];
-      const last = refs.at(-1);
-      if (id && last?.id === id && last.para === para && last.offset + last.run.text.length === off) last.run = { ...last.run, text: last.run.text + run.text }; // one digit is bold
-      else if (id) refs.push({ para, run, offset: off, id });
-      off += run.text.length;
-    });
-  });
-  return refs;
-}
-
-/** Ops that give each note its number, or take the mark away for "". They replace that and nothing
- *  else, so that what somebody types beside it meanwhile stays. The last comes first, as numbers
- *  can get longer. */
-const numberOps = (refs: NoteRefAt[], numberOf: (ref: NoteRefAt, i: number) => string): Op[] =>
-  refs
-    .flatMap((ref, i): Op[] => {
-      const { para, run, offset } = ref;
-      const text = numberOf(ref, i);
-      return text === run.text ? [] : [{ type: "setRuns", blockId: para.id, runs: text === "" ? [] : [{ ...run, text }], range: { start: offset, end: offset + run.text.length } }];
-    })
-    .reverse();
 
 export function insertFootnoteCmd(): Command {
   return (state) => {

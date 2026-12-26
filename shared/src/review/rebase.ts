@@ -59,18 +59,38 @@ export function withRanges(s: Suggestion, ranges: readonly ReviewAnchor[]): Sugg
   return { ...rest, anchor: { start, end: parts.at(-1)?.end ?? start }, ...(parts.length > 1 ? { parts } : {}) };
 }
 
+/** What went from the end of a paragraph, or from behind it, is put back at its end. Divided or
+ *  joined, the paragraph has that in another one: this keeps which it can be. */
+function withItsEnd(s: Suggestion, { start }: ReviewAnchor, mapPosition: MapPosition): Suggestion["structural"] {
+  const { structural, anchor: { start: was } } = s;
+  const went = structural?.was === "after" || (structural?.op.type === "setParaStyle" && structural.op.unset?.includes("sectionBreak"));
+  if (!structural || !went || structural.seam === false || was.offset === 0 || start.blockId === was.blockId) return structural;
+  const first = mapPosition({ blockId: was.blockId, offset: 0 });
+  const along = start.offset > 0 && (first.blockId === was.blockId || (first.blockId === start.blockId && start.offset - first.offset === was.offset));
+  if (!along) return { ...structural, seam: false };
+  const { blockId, ends = [] } = structural;
+  return [blockId, ...ends].includes(start.blockId) ? structural : { ...structural, ends: [...ends, start.blockId] };
+}
+
+/** Whether a range's paragraph, or the row or column it is in, was removed. */
+const isGone = (r: ReviewAnchor, now: readonly ReviewAnchor[]): boolean =>
+  now.length === 1 && now[0]!.start.blockId !== r.start.blockId && r.start.blockId === r.end.blockId && isCollapsedAnchor(now[0]!) && !isCollapsedAnchor(r);
+
 /** Through ONE op. What is typed within a suggestion or right behind it is part of it only if the
  *  op says so: accepting a deletion must not take what somebody wrote instead. */
 export function mapSuggestion(s: Suggestion, mapPosition: MapPosition): Suggestion {
   if (s.kind === "structural") {
     const anchor = mapReviewAnchor(s.anchor, mapPosition);
-    return anchor === s.anchor ? s : { ...s, anchor };
+    return anchor === s.anchor ? s : { ...s, anchor, ...(s.structural ? { structural: withItsEnd(s, anchor, mapPosition)! } : {}) };
   }
   const { inserted } = mapPosition;
   // Text typed on has the same look, and a change of the look takes none away.
   const grows = s.kind === "format" || (s.kind === "insert" && !s.exact && inserted?.suggestion === undefined);
   const before = rangesOf(s);
-  const ranges = before.flatMap((r) => (inserted && !grows ? without(r, inserted, mapPosition) : divided(r, mapPosition)));
+  const ranges = before.flatMap((r) => {
+    const now = inserted && !grows ? without(r, inserted, mapPosition) : divided(r, mapPosition);
+    return isGone(r, now) ? [r] : now; // it can come back, and then this is about the same text
+  });
   if (inserted?.suggestion === s.id) ranges.push({ start: inserted.at, end: { ...inserted.at, offset: inserted.at.offset + inserted.length } });
   return ranges.length === before.length && ranges.every((r, i) => r === before[i]) ? s : withRanges(s, ranges);
 }

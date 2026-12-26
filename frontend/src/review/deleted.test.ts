@@ -31,7 +31,7 @@ describe("the card of a suggestion", () => {
 
   it("says which paragraphs and tables a deletion took", () => {
     const e = suggest(contract(), ["a", 5], ["c", 3], deleteBackward());
-    expect(cards(e).sort()).toEqual(["Deleted paragraph: The seller pays all taxes.", "Deleted table: Fee\t10\nFine\t20", "Deletion: Law", "Deletion: and terms", "Joined paragraphs"].sort());
+    expect(cards(e)).toEqual(["Deletion: and terms\nThe seller pays all taxes.\nFee\t10\nFine\t20\nLaw"]);
   });
 
   it("puts what goes together in the order of the document", () => {
@@ -68,7 +68,8 @@ describe("the card of a suggestion", () => {
     expect(cards(suggest([p("a", "One two")], ["a", 3], ["a", 3], splitParagraph()))).toEqual(["New paragraph"]);
     expect(cards(suggest([p("a", "One two")], ["a", 3], ["a", 3], insertText("x")))).toEqual(["Insertion"]);
     expect(cards(suggest([p("a", "One two")], ["a", 3], ["a", 3], setAlignment("right")))).toEqual(["Formatting"]);
-    expect(cards(suggest([p("a", "One"), p("b", ""), p("c", "Two")], ["a", 3], ["c", 0], deleteBackward()))).toEqual(["Deleted empty paragraph", "Joined paragraphs"]);
+    expect(cards(suggest([p("a", "One"), p("b", ""), p("c", "Two")], ["a", 3], ["c", 0], deleteBackward()))).toEqual(["Deletion"]);
+    expect(cards(suggest([p("a", "One"), p("b", "Two")], ["b", 0], ["b", 0], deleteBackward()))).toEqual(["Joined paragraphs"]);
   });
 });
 

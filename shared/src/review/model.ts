@@ -47,13 +47,16 @@ export interface StructuralChange {
   /** Its place in the order in which changes build on each other. Those read from a file count
    *  from 0, since their dates don't tell; they came before any made here, which go by time. */
   order?: number;
-  /** For a merge: the anchor is where the paragraphs were joined, and travels with it. */
+  /** For a merge: the anchor is where the paragraphs were joined, and travels with it. False
+   *  once the anchor has lost its place, as when the paragraph was removed. */
   seam?: boolean;
   /** For a removed block: it was before or after the block that the anchor is in. */
   was?: "before" | "after";
   /** For a deleted table row: the ids of the cells above and below each place in it. It comes
    *  back between them, whatever rows and columns there are by then. */
   beside?: { above?: string[]; below?: string[] };
+  /** What went from the end of a paragraph: others that have had that end since. */
+  ends?: string[];
 }
 
 export interface Suggestion {

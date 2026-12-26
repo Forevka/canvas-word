@@ -192,6 +192,16 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - Undo of a change to a source takes back only that, and leaves what somebody else has corrected in it since. Redoing the deletion
   of a source keeps it if somebody has cited it meanwhile. "№ 5" and "5" are one number when looking for doubles.
 - Ctrl+Enter in a new comment only sends it. It also replaced the commented text with a page break.
+- **Deleting over several paragraphs is one suggestion.** It was up to seven in the Review pane, and rejecting them from the top
+  put the paragraphs in another order. Now they are accepted and rejected as one, also in documents stored before.
+- Rejecting a suggested change at the end of a paragraph, such as a removed section break, joined paragraphs or a deleted section,
+  puts it back in the right place when somebody has pressed Enter in that paragraph since, or joined it to another.
+- Two people who reject the same joined paragraphs at once divide them once. There was an empty paragraph more. Update the
+  server for this.
+- **Suggestions in a paragraph, table row or column that is deleted come back with it.** After undoing or rejecting the deletion,
+  text that was only suggested in there was normal text, and rejecting everything left it in the document. The same is true in Word.
+  When a suggestion covers such text and other text, too, a decision about it is for the text on the page; the rest stays suggested.
+- Footnotes and endnotes have the right numbers after a suggestion with one is accepted or rejected.
 - After accepting or rejecting a suggestion the caret is in the text, also when its paragraph is gone.
 - **Two people who update the contents or a list of figures at the same moment** no longer get every entry twice. An
   update also leaves the entries alone that are right already, and does nothing if all are. Two people who move the same

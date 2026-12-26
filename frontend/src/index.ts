@@ -197,7 +197,7 @@ import { intercept, unsuggested } from "./review/intercept";
 import { struckIn } from "./review/struck";
 import { decorate } from "./review/decorate";
 import { resolveDecorations, type DecorationSpec } from "./decorations";
-import { acceptSuggestion, rejectSuggestion, acceptAllSuggestions, rejectAllSuggestions, shownSuggestions, type Resolution } from "@cw/shared";
+import { acceptSuggestion, rejectSuggestion, acceptAllSuggestions, rejectAllSuggestions, settledWith, shownSuggestions, type Resolution } from "@cw/shared";
 
 /** Editor mode: edit (normal), suggest (edits become tracked-change records), or
  *  view (read-only — every mutation is a no-op; the old `readonly:true`).
@@ -2461,7 +2461,10 @@ export function createEditor(
 
   const caretIn = (a: { start: DocPosition; end: DocPosition }): boolean =>
     selection !== null && comparePositions(tree, a.start, selection.focus, scope()) <= 0 && comparePositions(tree, selection.focus, a.end, scope()) <= 0;
-  const suggestionAtCaret = () => shownSuggestions(doc, review).find((s) => rangesOf(s).some(caretIn));
+  const suggestionAtCaret = () => {
+    const here = new Set(review.suggestions.filter((s) => rangesOf(s).some(caretIn)).flatMap((s) => settledWith(review, s)));
+    return shownSuggestions(doc, review).find((s) => here.has(s));
+  };
 
   const commitResolution = (r: Resolution | null): void => {
     if (!r || mode === "view") return; // it changes the text
