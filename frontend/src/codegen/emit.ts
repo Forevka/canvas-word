@@ -255,6 +255,7 @@ class Emitter {
     if (d.defaultTabStopPx !== undefined) w.line(`b.defaultTabStop(${lit(d.defaultTabStopPx)});`);
     if (d.sources && Object.keys(d.sources).length > 0) w.line(`b.sources(${lit(Object.values(d.sources), "  ")});`);
     if (d.citationSettings) w.line(`b.citationStyle(${lit(d.citationSettings.style)});`);
+    if (d.wordGoal !== undefined) w.line(`b.wordGoal(${lit(d.wordGoal)});`);
     for (const [id, def] of Object.entries(d.lists ?? {})) {
       w.line(`b.listDefinition(${lit(id)}, ${lit({ levels: def.levels }, "  ")});`);
     }
@@ -280,6 +281,7 @@ class Emitter {
     for (const id of Object.keys(d.endnotes ?? {})) this.report("endnotes", id, undefined, "endnote body; reconstruct via .endnote() (not yet automated)");
     for (const name of Object.keys(d.bookmarks ?? {})) this.report("bookmarks", name, undefined, "bookmark range; reconstruct via .bookmark()/.bookmarkRange() (not yet automated)");
     if (d.tocInstruction !== undefined) this.report("document", "tocInstruction", d.tocInstruction, "table of contents; reconstruct via .tableOfContents() (not yet automated)");
+    for (const [id, toc] of Object.entries(d.tocs ?? {})) this.report("document", `tocs.${id}`, toc.instruction, "list of captions; reconstruct via .listOfCaptions() (not yet automated)");
     if (d.compatSettings !== undefined) this.report("document", "compatSettings", d.compatSettings, "settings.xml compatibility triples; no builder method");
     if (d.docId !== undefined) this.report("document", "docId", d.docId, "persistent w15:docId; no builder method");
   }

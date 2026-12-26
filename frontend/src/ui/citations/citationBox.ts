@@ -42,7 +42,8 @@ export function showCitationBox(env: CitationEnv, fieldId?: string): void {
     if (ok.disabled) return;
     const used = items.map(trimmed);
     const sources = [...coming.values()].filter((s) => used.some((it) => it.tag === s.tag));
-    env.dispatch(!fieldId ? insertCitationCmd(used, sources) : (env.suggesting() ? suggestCitationCmd : editCitationCmd)(fieldId, used, sources));
+    if (fieldId) env.dispatch((env.suggesting() ? suggestCitationCmd : editCitationCmd)(fieldId, used, sources));
+    else env.insert(insertCitationCmd(used, sources));
     shell.close();
   };
   const trimmed = (it: CitationItem): CitationItem => {

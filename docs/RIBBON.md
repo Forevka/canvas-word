@@ -26,7 +26,7 @@ your config survives editor upgrades. Discover current ids — built-in and cust
 runtime:
 
 ```ts
-api.tabs();            // ["file","home","insert","layout","references","review","table","view", …]
+api.tabs();            // ["file","home","insert","layout","references","mailings","review","table","view", …]
 api.groups("home");    // ["home.clipboard","home.font","home.paragraph","home.styles","home.editing"]
 api.items("home.font"); // ["home.font.bold","home.font.italic", …]
 ```
@@ -110,7 +110,7 @@ customizeRibbon(api) {
 `onClick` receives the editor handle plus macro helpers:
 
 - Everything on the `WordCanvas` handle: `getDocument()`, `setDocument()`,
-  `openDocx()`, `exportDocx()` / `exportPdf()`, `getMode()` / `setMode()`,
+  `openDocx()`, `exportDocx()` / `exportPdf()` / `exportText()`, `getMode()` / `setMode()`,
   `getReview()`, comment methods, `share()`, …
 - `getSelection()` — the current caret/selection (or `null`).
 - `insertText(text)` — insert plain text at the caret.
@@ -162,6 +162,8 @@ api.addButton("myco.macros", {
 
 ## Notes
 
+- **Whole features** (captions, mail merge, compare) are better left out with
+  [`features`](EMBEDDING.md#leaving-features-out), which also reaches menus and the command palette.
 - **Per-instance.** Several editors on one page can have different ribbons; a custom
   button's `onClick` is scoped to its own editor's handle.
 - **Survives document replacement.** The handle in `ctx` always targets the live

@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { defineConfig } from "vite";
+import { defineConfig, transformWithEsbuild } from "vite";
 import { nodePolyfills } from "vite-plugin-node-polyfills";
 
 // The export worker bundles pdfkit, which expects Node globals/builtins
@@ -85,6 +85,17 @@ export default defineConfig(({ mode }) => {
           load(id: string) {
             if (!/[\\/]bundledFonts\.ts$/.test(id)) return null;
             return 'export const loadBundledFont = (file) => Promise.reject(new Error("the page did not send " + file));';
+          },
+        },
+        {
+          // Vite leaves the whitespace in a library, so that apps can still shake it. Nothing shakes a worker.
+          name: "no-whitespace-in-workers",
+          // After Vite's own minifying, which would write it back.
+          async generateBundle(_: unknown, bundle: Record<string, { type: string; code?: string }>) {
+            if (!lib) return;
+            for (const [name, chunk] of Object.entries(bundle)) {
+              if (chunk.type === "chunk") chunk.code = (await transformWithEsbuild(chunk.code!, name, { minifyWhitespace: true, target: "es2022", charset: "utf8", sourcemap: false })).code;
+            }
           },
         },
       ],

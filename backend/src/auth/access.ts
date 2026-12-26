@@ -28,7 +28,16 @@ export interface Principal {
   expiresAt?: number;
   /** Set on an AUTH_MODE=open server: identity is whatever the client says. */
   open?: true;
+  /** False: only the document as it is now, and what happens from then on. No earlier
+   *  versions, removed text or list of who edited. */
+  history?: boolean;
+  /** False: no comments. Suggestions stay, since the text can't be read without them. The
+   *  role counts as "read" then. */
+  comments?: boolean;
 }
+
+/** Whatever isn't clearly a yes is a no: an `authorize` of the host's may be plain JavaScript. */
+const granted = (v: unknown): boolean => v === undefined || v === true;
 
 export interface Credential {
   /** Bearer token, or the token of the socket's hello message. */
@@ -49,7 +58,8 @@ export interface Credential {
 export type Authorize = (credential: Credential) => Promise<Principal | null> | Principal | null;
 
 /** Has the last word on every valid credential, API keys and admin tokens included: pass
- *  the principal on, lessen it, or return null to refuse. Runs for each request, and for
+ *  the principal on, lessen it, or return null to refuse. `history: false` and
+ *  `comments: false` stay, also if what it returns doesn't mention them. Runs for each request, and for
  *  each token a socket presents, and again while the socket is open. To answer something other than 401, throw an error with
  *  a `statusCode`, such as 429. */
 export type Restrict = (principal: Principal, credential: Credential) => Promise<Principal | null> | Principal | null;
@@ -76,6 +86,14 @@ declare module "fastify" {
   }
 }
 
+/** What an editor has to be told it can't have. Silence means that it can. */
+export const lacks = (p: Principal): { history?: false; comments?: false } => ({
+  ...(p.history === false ? { history: false } : {}),
+  ...(p.comments === false ? { comments: false } : {}),
+});
+
+export const NO_HISTORY = "the history of this document is not open to you";
+
 export class Access {
   /** @param authorize null for an open server.
    *  @param admin null for a server without a dashboard. */
@@ -84,8 +102,17 @@ export class Access {
     private readonly authorize: Authorize | null,
     private readonly admin: AdminAuth | null,
     private readonly links: ExportLinks,
-    private readonly restrict: Restrict = (p) => p,
+    private readonly restriction: Restrict = (p) => p,
   ) {}
+
+  private async restrict(p: Principal, c: Credential): Promise<Principal | null> {
+    const had = { history: granted(p.history), comments: granted(p.comments) }; // it may change `p` itself
+    const q = await this.restriction(p, c);
+    if (!q) return null;
+    const [history, comments] = [had.history && granted(q.history), had.comments && granted(q.comments)];
+    if (history && comments) return q;
+    return { ...q, history, comments, role: comments ? q.role : "read" };
+  }
 
   get isOpen(): boolean {
     return this.authorize === null;
@@ -132,19 +159,21 @@ export class Access {
 
   /** onRequest hook for what only a server-side credential may do, whatever a user's
    *  role in the document. */
-  backendOnly = async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
+  backendMay = (role: Role) => async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
     const p = await this.resolveBackend(req);
     if (!p) return void (await reply.code(401).send({ error: "needs an API key" }));
     // `restrict` may have left it less than an API key normally has.
     const { id } = req.params as { id?: string };
-    if (!allows(p, "write") || (p.docId !== "*" && p.docId !== id)) return void (await reply.code(403).send({ error: "not allowed" }));
+    if (!allows(p, role) || (p.docId !== "*" && p.docId !== id)) return void (await reply.code(403).send({ error: "not allowed" }));
     req.principal = p;
   };
+  backendOnly = this.backendMay("write");
 
   /** onRequest hook (so it runs before the body is read) for `/docs/:id/…`: 401 without a valid credential, 403 when it does
    *  not cover this document or action, 404 when the document is not in its
-   *  namespace. `signedLink` also accepts an expiring export link. */
-  guard(role: Role, opts: { signedLink?: boolean } = {}) {
+   *  namespace. `signedLink` also accepts an expiring export link; `past` is for what
+   *  shows how the document used to be. */
+  guard(role: Role, opts: { signedLink?: boolean; past?: boolean } = {}) {
     return async (req: FastifyRequest, reply: FastifyReply): Promise<void> => {
       const { id } = req.params as { id: string };
       const link = opts.signedLink ? this.links.verify(req.url) : null;
@@ -161,6 +190,7 @@ export class Access {
       if (!covers(p)) {
         return void (await reply.code(403).send({ error: "not allowed" }));
       }
+      if (opts.past && p.history === false) return void (await reply.code(403).send({ error: NO_HISTORY }));
       if (!(await this.store.scoped(p.namespace).hasDocument(id))) {
         return void (await reply.code(404).send({ error: "document not found" }));
       }

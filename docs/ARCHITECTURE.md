@@ -114,8 +114,9 @@ for each block:  lines = linesOf(block, contentWidth)
 
 What a citation says ("[7]") and the list of sources depend on the whole document, so neither is stored as text
 (`shared/src/citations/derive.ts`). A citation is a field that holds its sources, and the list is one block.
-`displayDocument(doc)` gives the document as it reads, layout lays that out, and `mapDerivedText` puts the offsets of
-the lines back into the model's. Export writes the same.
+`resolveReferences(doc)` puts in what citations say, as it does with caption numbers and cross-references, and
+`displayDocument(doc)` also writes lists of sources out as paragraphs. Layout lays that out and puts the offsets of the
+lines back into the model's. Copying, text export and the word count read the same.
 
 Commands never rewrite other citations. If they did, two people citing at the same moment would each rewrite what the
 other had, and their texts would end up different or doubled. This way they agree as soon as they have the same

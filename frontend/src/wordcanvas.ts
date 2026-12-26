@@ -11,13 +11,14 @@
 
 import type { SpellcheckOptions } from "./spellcheck/spellcheck";
 import type { CitationsOptions } from "./ui/citations/host";
-import type { AgentToolsOptions, EditMode, EditorHandle, ExportDocxOptions, FieldResolver, Participant, SaveEvent, SaveFormat, SaveHandler, TrackedExport, WordCanvasEvent, WordCanvasRuntime, WordCanvasViewOptions } from "./app/runtime";
+import type { AgentToolsOptions, CompareResult, EditMode, EditorHandle, ExportDocxOptions, FieldResolver, Participant, SaveEvent, SaveFormat, SaveHandler, TextFormat, TrackedExport, WordCanvasEvent, WordCanvasRuntime, WordCanvasViewOptions } from "./app/runtime";
 import type { ChildContent, ChildDocument, ChildEditorHandle, ChildRenderOptions, FieldResolveRequest, FieldResult } from "./index";
-import type { Document, Fragment, ReviewLayer, UserInfo } from "@cw/shared";
+import type { CompareChange, Document, Fragment, ReviewLayer, UserInfo } from "@cw/shared";
 import type { ChromePreset, CjkConfig, ContextToolbarSpec, CustomFontDef, CustomFontFaces, DefaultStyleOverrides, EditorBehavior, EditorTheme, FloatingToolbarButtonSpec, FloatingToolbarConfig, FloatingToolbarItem, FloatingToolbarOptions, FontsConfig, ToolbarContext } from "./config";
 import { darkCanvasTheme } from "./config";
 import type { CustomizeRibbon, RibbonActionContext, RibbonApi, RibbonButtonSpec } from "./ribbon";
 import type { CommandContext, EditorCommand } from "./commands";
+import type { Feature, FeatureOptions } from "./features";
 import type { BadgeDecoration, DecorationSpec, RangeDecoration } from "./decorations";
 import type { AuthTokenRequest, GetAuthToken } from "./sync/backend";
 import type { ConnectionState } from "./sync/SyncClient";
@@ -27,7 +28,7 @@ import { makeFloatingDialog } from "./ui/floatingDialog";
 import type { DocSelection } from "@cw/shared";
 import { BUNDLE_SHARE, type LoadProgress } from "./app/loadProgress";
 
-export type { Document, UserInfo, Participant, EditMode, ReviewLayer, Fragment, FieldResolver, FieldResolveRequest, FieldResult, AgentToolsOptions, LoadProgress, WordCanvasViewOptions, SaveEvent, SaveFormat, SaveHandler };
+export type { Document, UserInfo, Participant, EditMode, ReviewLayer, Fragment, FieldResolver, FieldResolveRequest, FieldResult, AgentToolsOptions, LoadProgress, WordCanvasViewOptions, SaveEvent, SaveFormat, SaveHandler, CompareResult, CompareChange };
 export type { ChildDocument, ChildContent, ChildRenderOptions, ChildEditorHandle };
 export type { EditorTheme, DefaultStyleOverrides, EditorBehavior, FontsConfig, CjkConfig, CustomFontDef, CustomFontFaces };
 export type { FloatingToolbarConfig, FloatingToolbarOptions, FloatingToolbarItem, FloatingToolbarButtonSpec };
@@ -37,6 +38,7 @@ export type { EditorCommand, CommandContext };
 export type { DecorationSpec, RangeDecoration, BadgeDecoration };
 export type { CustomBlockType, CustomBlockBox, CustomBlockMeasureCtx, CustomBlockSize };
 export type { SpellcheckOptions };
+export type { Feature, FeatureOptions };
 export type { AuthTokenRequest, GetAuthToken, ConnectionState };
 export { darkCanvasTheme, makeFloatingDialog, registerBlockType };
 
@@ -95,7 +97,8 @@ export interface WordCanvasOptions {
    *  update it later with `setKnownUsers`. */
   knownUsers?: UserInfo[];
   /** Underline misspelled words, and offer corrections when one is right-clicked. You supply
-   *  the spelling: `check` gets the words of the pages on screen and returns the wrong ones.
+   *  the spelling: `check` gets the words of the pages on screen, or all when
+   *  somebody goes through them with F7, and returns the wrong ones.
    *  For a dictionary in the browser, see `@forevka/wordcanvas/spellcheck`. Off by default,
    *  so no text leaves the page unless you send it somewhere. Change it later with
    *  `setSpellcheck`. */
@@ -198,6 +201,17 @@ export interface WordCanvasOptions {
    *  handle + `getSelection`/`insertText`/`emit`/`registerCleanup`) — for macros,
    *  config popups, and informational popups. */
   customizeRibbon?: CustomizeRibbon;
+  /** Leave whole features out: with `false`, nothing in the editor offers to make one. What a
+   *  document already has stays, and can be deleted. All are on by default. `captions` is captions,
+   *  their lists, cross-references, equation numbers and heading numbers; `mailMerge` is the
+   *  Mailings tab; `compare` is Review ▸ Compare and "Compare with now" of the version history;
+   *  `citations` is sources, citations and bibliographies. `watermark` has no effect yet. Your own calls, such as `compareWith()`, work
+   *  all the same. Change it later with `setFeatures`. */
+  features?: FeatureOptions;
+  /** Somebody used one of these features: put in a caption, list, cross-reference, number,
+   *  citation or bibliography, finished letters, or opened a comparison. Called at most once for each while this editor
+   *  lives, and never for undo, an opened file or what others do. */
+  onFeatureUsed?: (feature: Feature) => void;
   /** Register custom commands and (optionally) bind keyboard shortcuts to them —
    *  the additive, fork-free way to add editor behavior. Each command's `run`
    *  receives the same `CommandContext` (== `RibbonActionContext`) a custom
@@ -282,6 +296,8 @@ export class WordCanvas {
         fonts: opts.fonts,
         cjk: opts.cjk,
         customizeRibbon: opts.customizeRibbon,
+        features: opts.features,
+        onFeatureUsed: opts.onFeatureUsed,
         commands: opts.commands,
         onLoadProgress: opts.onLoadProgress,
         onReady: (h) => {
@@ -382,6 +398,27 @@ export class WordCanvas {
     return (await this.ready).exportPdf();
   }
 
+  /** Export the current document as plain text ("txt"), Markdown ("md") or one web page with
+   *  its styles and pictures in it ("html"), without suggestions. Markdown leaves pictures
+   *  out but for their description. */
+  async exportText(format: TextFormat): Promise<Blob> {
+    return (await this.ready).exportText(format);
+  }
+
+  /** Open the browser's print dialog on the PDF. In Firefox and Safari the PDF opens in a new
+   *  tab instead, so call it from a click. */
+  print(): Promise<void> {
+    // Not after another await when the editor is there: opening a tab must follow the click.
+    return this.handle ? this.handle.print() : this.ready.then((h) => h.print());
+  }
+
+  /** Show what is different in another document, or a Word file, over the editor: this one is
+   *  the older version, the other the newer. The document stays as it is; suggestions in either
+   *  count as accepted. Resolves when the result is shown. */
+  async compareWith(other: Document | ArrayBuffer | File): Promise<CompareResult> {
+    return (await this.ready).compareWith(other);
+  }
+
   /** Replace the open document with a programmatically-built one (e.g. a
    *  DocumentBuilder result). The input is cloned. Like openDocx, this starts
    *  a NEW document: undo history and any live collab session are dropped
@@ -427,6 +464,11 @@ export class WordCanvas {
   /** Turn spellcheck on with another source, or off with null. */
   async setSpellcheck(spellcheck: SpellcheckOptions | null): Promise<void> {
     (await this.ready).setSpellcheck(spellcheck);
+  }
+
+  /** Leave other features out. Replaces what `features` or the last call said. */
+  async setFeatures(features: FeatureOptions): Promise<void> {
+    (await this.ready).setFeatures(features);
   }
 
   async acceptSuggestion(id: string): Promise<void> {

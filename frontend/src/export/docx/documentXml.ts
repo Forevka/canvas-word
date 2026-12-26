@@ -28,7 +28,7 @@ import type {
   TableCondOverrides,
 } from "@cw/shared";
 import type { BibliographyData, DerivedCitations, Document, FieldSpec } from "@cw/shared";
-import { bibliographyParagraphs, buildInstruction, inRange, isBibliography, parseFieldInstruction, parseFieldSpec, parseTocInstruction, richRuns } from "@cw/shared";
+import { bibliographyParagraphs, buildInstruction, effectiveSection, inRange, isBibliography, NESTED_MERGE_FIELD, parseFieldInstruction, parseFieldSpec, parseTocInstruction } from "@cw/shared";
 import { CITED_ONLY } from "../../import/docx/sources";
 import { pxToEighthPoints, pxToEmu, pxToHalfPoints, pxToTwips } from "../units";
 import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
@@ -46,6 +46,8 @@ export interface ExportBookmarkMark {
   name?: string;
   kind: "start" | "end";
   offset: number;
+  /** It starts and ends at the same place. */
+  point?: boolean;
 }
 
 export interface PartCtx {
@@ -55,12 +57,16 @@ export interface PartCtx {
   sdts: Record<string, SdtProps>;
   /** Doc-wide unique ids for w:bookmarkStart fallbacks. */
   nextId: () => number;
-  /** Footnote or endnote id -> its w:id. */
-  noteIds: Map<string, number>;
   /** model blockId -> bookmark start/end markers anchored there (body + bands).
    *  `id` pairs a start with its end; `offset` is the UTF-16 position in the
    *  paragraph text where the marker sits. */
   bookmarksByBlock: Map<string, ExportBookmarkMark[]>;
+  /** Model note id ("fn2") -> w:id. Set for the body. */
+  noteIds?: ReadonlyMap<string, number>;
+  /** The document's section, which the others have what they don't say from. Set for the body. */
+  section?: SectionProps;
+  /** The references to a section's headers and footers. Set for the body. */
+  bandRefs?: (s: SectionProps | SectionPatch) => string[];
   /** model list id -> Word-valid integer numId (shared with numbering.xml). */
   listIdMap: Map<string, number>;
   /** Doc-wide set of already-emitted w14:paraId values. paraIds must be unique per
@@ -86,12 +92,16 @@ export interface PartCtx {
   /** The document's preserved `TOC` field instruction, re-emitted verbatim (and its
    *  switches honored). Absent → a sensible default ` TOC \o "1-3" \h \z \u `. */
   tocInstruction?: string;
+  /** The other lists, by the `tocId` of their entries. */
+  tocs?: Record<string, { instruction: string }>;
+  /** The styles of captions: what stands before one stays on its page. */
+  captionStyles?: ReadonlySet<string>;
   /** Custom (non-built-in) fields keyed by id — a contiguous run of body blocks
    *  sharing a `fieldId` is re-emitted as the field's complex region (begin /
    *  instrText / separate … end), wrapping the result blocks. */
   fields?: Record<string, FieldDef>;
-  /** What citations and lists of sources say, in a document that has any. */
-  citing?: { doc: Document; derived: DerivedCitations };
+  /** What citations and lists of sources say. */
+  citing: { doc: Document; derived: DerivedCitations };
   /** Where parts go that are only passed on. */
   parts?: PartWriter;
 }
@@ -102,12 +112,12 @@ export interface PartCtx {
 /** w:t / w:tab content for a run's text. */
 function runContent(text: string): string {
   if (text.length === 0) return "";
-  const parts = text.split("\t");
   let out = "";
-  parts.forEach((piece, i) => {
-    if (i > 0) out += el("w:tab");
-    if (piece.length > 0) out += textEl(piece);
-  });
+  for (const piece of text.split(/([\t\v])/)) {
+    if (piece === "\t") out += el("w:tab");
+    else if (piece === "\v") out += el("w:br"); // Shift+Enter
+    else if (piece.length > 0) out += textEl(piece);
+  }
   return out;
 }
 
@@ -115,12 +125,13 @@ function runContent(text: string): string {
 // {pages}). On export they become live PAGE/NUMPAGES fields — the inverse of the
 // importer's fieldToken (documentParser.ts) — so a re-rendered footer shows the real
 // page number instead of literal "{page}" text.
-const PAGE_TOKEN_RE = /\{(page(?::(?:roman|Roman|alpha|Alpha))?|pages)\}/g;
-const PAGE_TOKEN_TEST = /\{(?:page(?::(?:roman|Roman|alpha|Alpha))?|pages)\}/;
+const PAGE_TOKEN_RE = /\{(page(?::(?:roman|Roman|alpha|Alpha))?|pages|sectionpages)\}/g;
+const PAGE_TOKEN_TEST = /\{(?:page(?::(?:roman|Roman|alpha|Alpha))?|pages|sectionpages)\}/;
 
 /** OOXML field instruction for a page-number token. */
 function fieldInstr(token: string): string {
   if (token === "pages") return " NUMPAGES \\* MERGEFORMAT ";
+  if (token === "sectionpages") return " SECTIONPAGES \\* MERGEFORMAT ";
   const fmt = token.includes(":") ? token.slice(token.indexOf(":") + 1) : undefined;
   const sw =
     fmt === "roman" ? " \\* roman"
@@ -172,11 +183,11 @@ function singleRun(run: Run, ctx: PartCtx): string {
   }
   // A mark whose note is gone is left out: Word calls a file with one damaged.
   if (s.footnoteRef) {
-    const docxId = ctx.noteIds.get(s.footnoteRef);
+    const docxId = ctx.noteIds?.get(s.footnoteRef); // Word doesn't open a file with a reference to nothing
     return docxId === undefined ? "" : el("w:r", undefined, rPr + el("w:footnoteReference", { "w:id": docxId }));
   }
   if (s.endnoteRef) {
-    const docxId = ctx.noteIds.get(s.endnoteRef);
+    const docxId = ctx.noteIds?.get(s.endnoteRef);
     return docxId === undefined ? "" : el("w:r", undefined, rPr + el("w:endnoteReference", { "w:id": docxId }));
   }
   // Page-number tokens -> live PAGE/NUMPAGES fields (header/footer only). Skipped
@@ -245,7 +256,7 @@ function fieldRunsXml(runs: Run[], ctx: PartCtx): string {
       }
       const isToken = def.spec?.type === "PAGE" || def.spec?.type === "NUMPAGES";
       const result = seg.map((r) => el("w:r", undefined, rPrXml(r.style) + (isToken ? "" : runContent(r.text)))).join("");
-      out += fldRun("begin") + instrRun(def.instruction) + fldRun("separate") + result + fldRun("end");
+      out += fldRun("begin") + instrXml(def.instruction) + fldRun("separate") + result + fldRun("end");
       i = j;
     } else {
       out += singleRun(runs[i]!, ctx);
@@ -266,14 +277,12 @@ function wordControl(kind: "w:citation" | "w:bibliography", content: string, ctx
 
 /** A citation as Word has it: a field in a control, with what it says now as its result. */
 function citationXml(def: FieldDef, spec: Extract<FieldSpec, { type: "CITATION" }>, kept: Run[], ctx: PartCtx): string {
-  const says = ctx.citing?.derived.citation(def.id);
-  const runs = says ? richRuns(says, kept[0]!.style, false) : kept;
-  const result = runs.map((r) => el("w:r", undefined, rPrXml(r.style) + runContent(r.text))).join("");
+  const result = kept.map((r) => el("w:r", undefined, rPrXml(r.style) + runContent(r.text))).join("");
   // What a file said is kept for as long as it cites the same.
   const was = parseFieldSpec(parseFieldInstruction(def.instruction), kept[0]!.style);
   const same = was?.type === "CITATION" && JSON.stringify(was.items) === JSON.stringify(spec.items) && def.instruction !== buildInstruction(spec);
   // Without the author Word puts the title there, unless told not to. MLA has only the title then.
-  const mla = ctx.citing?.derived.style === "mla";
+  const mla = ctx.citing.derived.style === "mla";
   const items = spec.items.map((it) => (it.suppressAuthor ? { ...it, suppressTitle: !mla || !!it.locator } : it));
   const instruction = same ? def.instruction : buildInstruction({ ...spec, items });
   return wordControl("w:citation", fldRun("begin") + instrRun(instruction) + fldRun("separate") + result + fldRun("end"), ctx);
@@ -281,7 +290,7 @@ function citationXml(def: FieldDef, spec: Extract<FieldSpec, { type: "CITATION" 
 
 /** The list of sources, likewise. */
 function bibliographyXml(block: CustomBlock, ctx: PartCtx): string {
-  const { doc, derived } = ctx.citing!;
+  const { doc, derived } = ctx.citing;
   const entries = bibliographyParagraphs(doc, block, derived).map((p) => paragraphXml(p, ctx));
   const lcid = derived.language?.startsWith("uk") ? " \\l 1058 " : "";
   entries[0] = injectAfterPPr(entries[0]!, fldRun("begin") + instrRun(` BIBLIOGRAPHY ${lcid}`) + fldRun("separate"));
@@ -384,7 +393,11 @@ function pPrXml(style: ParaStyle, ctx: PartCtx, markRun?: CharStyle): string {
   c.push(...carriedXml(style.carried, "pPr"));
 
   // A mid-document section break rides the paragraph that ENDS the section.
-  if (style.sectionBreak) c.push(sectPrXml(style.sectionBreak.props, ctx, () => "", false, style.sectionBreak.type));
+  // In the file it has to say all of its layout: Word doesn't take it from another section.
+  if (style.sectionBreak) {
+    const { type, props } = style.sectionBreak;
+    c.push(sectPrXml(ctx.section ? { ...effectiveSection(ctx.section, props), ...(props.carried ? { carried: props.carried } : {}) } : props, ctx, false, type));
+  }
 
   // Word enforces CT_PPr's xsd:sequence — the pushes above are in a convenient
   // (grouped) order; sort to the schema order before emitting (issue #180).
@@ -415,9 +428,11 @@ function paragraphXml(p: Paragraph, ctx: PartCtx): string {
     const post = marks.filter((m) => m.kind === "end").map(bookmarkEl).join("");
     return pre + el("w:p", pAttrs, pPr + runsXml(runs, ctx)) + post;
   }
-  // Offset-aware: emit each run, inserting markers at run boundaries (ends before
-  // starts at a shared offset so a point bookmark nests correctly).
-  const sorted = [...marks].sort((a, b) => a.offset - b.offset || (a.kind === "end" ? -1 : 1));
+  // Offset-aware: emit each run, inserting markers at run boundaries. At a shared offset
+  // what began earlier ends first, and a point bookmark ends last: Word drops one that
+  // ends before it starts.
+  const rank = (m: ExportBookmarkMark): number => (m.kind === "start" ? 1 : m.point ? 2 : 0);
+  const sorted = [...marks].sort((a, b) => a.offset - b.offset || rank(a) - rank(b));
   let body = pPr;
   let cum = 0;
   let mi = 0;
@@ -836,7 +851,8 @@ function emitLeafBlocks(blocks: Block[], ctx: PartCtx): string {
     const b = blocks[i]!;
     if (isTocEntry(b)) {
       const group: Paragraph[] = [];
-      while (i < blocks.length && isTocEntry(blocks[i]!)) group.push(blocks[i++] as Paragraph);
+      const { tocId } = b.style.tocEntry!;
+      while (i < blocks.length && isTocEntry(blocks[i]!) && (blocks[i] as Paragraph).style.tocEntry!.tocId === tocId) group.push(blocks[i++] as Paragraph);
       i--;
       parts.push(tocFieldXml(group, ctx));
     } else if (b.fieldId && ctx.fields?.[b.fieldId]) {
@@ -846,10 +862,25 @@ function emitLeafBlocks(blocks: Block[], ctx: PartCtx): string {
       i--;
       parts.push(fieldRegionXml(group, ctx));
     } else {
-      parts.push(blockXml(b, ctx));
+      const next = blocks[i + 1];
+      const captioned = next?.kind === "paragraph" && next.style.namedStyle !== undefined && !!ctx.captionStyles?.has(next.style.namedStyle);
+      parts.push(captioned ? keptWithNextXml(b, ctx) : blockXml(b, ctx));
     }
   }
   return parts.join("");
+}
+
+/** What a caption follows. The layout keeps the two together by itself; Word has to be told. */
+function keptWithNextXml(b: Block, ctx: PartCtx): string {
+  if (b.kind === "paragraph") return blockXml(b, ctx);
+  if (b.kind === "table") {
+    const keep = (c: Block): Block => (c.kind === "paragraph" ? { ...c, style: { ...c.style, keepWithNext: true } } : c);
+    const rows = b.rows.map((r, i) => (i < b.rows.length - 1 ? r : { ...r, cells: r.cells.map((c) => ({ ...c, blocks: c.blocks.map(keep) })) }));
+    return tableXml({ ...b, rows }, ctx);
+  }
+  const xml = blockXml(b, ctx);
+  if (xml.startsWith("<w:p><w:pPr>")) return xml.replace("<w:pPr>", `<w:pPr>${el("w:keepNext")}`);
+  return xml.startsWith("<w:p>") ? xml.replace("<w:p>", `<w:p>${el("w:pPr", undefined, el("w:keepNext"))}`) : xml;
 }
 
 // ---------------------------------------------------------------------------
@@ -862,6 +893,9 @@ const fldRun = (type: "begin" | "separate" | "end"): string =>
   el("w:r", undefined, el("w:fldChar", { "w:fldCharType": type }));
 const instrRun = (instr: string): string =>
   el("w:r", undefined, el("w:instrText", { "xml:space": "preserve" }, escapeText(instr)));
+/** An instruction with merge fields in it, which are fields of their own. */
+const instrXml = (instr: string): string =>
+  instr.split(NESTED_MERGE_FIELD).map((part, i) => (i % 2 ? fldRun("begin") + instrRun(` ${part} `) + fldRun("end") : part && instrRun(part))).join("");
 
 /** A `PAGEREF <anchor> \h` field whose cached result is `numText` (the page). */
 function pagerefFieldXml(anchor: string, numText: string, rPr: string): string {
@@ -883,9 +917,11 @@ const isTocEntry = (b: Block): b is Paragraph => b.kind === "paragraph" && !!b.s
  *  entries as hyperlinks) and `\n` (omit page numbers for levels). Headings get a
  *  bookmark (synthesized if needed) so the PAGEREF resolves. */
 function tocFieldXml(entries: Paragraph[], ctx: PartCtx): string {
-  const instr = ctx.tocInstruction ?? ' TOC \\o "1-3" \\h \\z \\u ';
+  const { tocId } = entries[0]!.style.tocEntry!;
+  const own = tocId !== undefined ? ctx.tocs?.[tocId]?.instruction : ctx.tocInstruction;
+  const instr = own ?? ' TOC \\o "1-3" \\h \\z \\u ';
   const sw = parseTocInstruction(instr);
-  const hyperlink = sw.hyperlinks || ctx.tocInstruction === undefined; // default TOC is \h
+  const hyperlink = sw.hyperlinks || own === undefined; // default TOC is \h
   return entries
     .map((p, i) => {
       const rPr = p.runs[0] ? rPrXml(p.runs[0].style) : "";
@@ -1333,24 +1369,10 @@ function lnNumTypeXml(ln: import("@cw/shared").LineNumbering): string {
 export function sectPrXml(
   s: SectionProps | SectionPatch,
   ctx: PartCtx,
-  addBand: AddBandPart,
   isBody: boolean,
   breakType: import("@cw/shared").SectionBreakType = "nextPage",
 ): string {
-  const c: string[] = [];
-  // Header/footer references (default/first/even).
-  const band = (blocks: Block[] | undefined, kind: "header" | "footer", type: string): void => {
-    if (!blocks) return;
-    const id = addBand(blocks, kind);
-    c.push(el(`w:${kind}Reference`, { "w:type": type, "r:id": id }));
-  };
-  band(s.header, "header", "default");
-  band(s.headerFirst, "header", "first");
-  band(s.headerEven, "header", "even");
-  band(s.footer, "footer", "default");
-  band(s.footerFirst, "footer", "first");
-  band(s.footerEven, "footer", "even");
-  if (s.headerFirst || s.footerFirst) c.push(el("w:titlePg"));
+  const c: string[] = ctx.bandRefs?.(s) ?? [];
 
   if (s.pageWidthPx !== undefined && s.pageHeightPx !== undefined) {
     // Dimensions are stored already-oriented (landscape = w > h); w:orient is
@@ -1410,13 +1432,40 @@ export interface BuildResult {
   xml: string;
 }
 
+const BAND_REFS = [
+  ["header", "header", "default"], ["headerFirst", "header", "first"], ["headerEven", "header", "even"],
+  ["footer", "footer", "default"], ["footerFirst", "footer", "first"], ["footerEven", "footer", "even"],
+] as const;
+
+/** Header/footer references of one section after the other. Here a section without a header has
+ *  the document's; in Word it has that of the section before, so each names its own. */
+function bandRefsOf(section: SectionProps, addBand: AddBandPart): NonNullable<PartCtx["bandRefs"]> {
+  const written = new Map<Block[], string>();
+  const before = new Set<string>();
+  const none: Block[] = [];
+  return (s) => {
+    const refs = BAND_REFS.flatMap(([key, kind, type]) => {
+      const blocks = s[key] ?? section[key] ?? (before.has(key) ? none : undefined);
+      if (!blocks) return [];
+      before.add(key);
+      const id = (blocks === none ? undefined : written.get(blocks)) ?? addBand(blocks, kind);
+      written.set(blocks, id);
+      return [el(`w:${kind}Reference`, { "w:type": type, "r:id": id })];
+    });
+    const first = s.headerFirst ?? section.headerFirst ?? s.footerFirst ?? section.footerFirst;
+    return first ? [...refs, el("w:titlePg")] : refs;
+  };
+}
+
 export function buildDocumentXml(
   blocks: Block[],
   section: SectionProps,
   ctx: PartCtx,
   addBand: AddBandPart,
 ): string {
-  const body = emitBlocks(blocks, 0, ctx) + sectPrXml(section, ctx, addBand, true, section.breakType ?? "nextPage");
+  ctx.section = section;
+  ctx.bandRefs = bandRefsOf(section, addBand);
+  const body = emitBlocks(blocks, 0, ctx) + sectPrXml(section, ctx, true, section.breakType ?? "nextPage");
   // w:background is document-global (one element, first child of w:document);
   // read the page color only from the body section. Word needs
   // <w:displayBackgroundShape/> in settings.xml to actually paint it.

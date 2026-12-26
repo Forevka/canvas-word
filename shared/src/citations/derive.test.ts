@@ -8,7 +8,9 @@ import { blockById, textOfRuns } from "../model/text";
 import { buildInstruction, parseFieldInstruction, parseFieldSpec } from "../fieldEval";
 import { applyOps } from "../replay";
 import { transformBoth } from "../transform";
-import { BIBLIOGRAPHY_BLOCK, citedTags, deriveCitations, displayDocument, displayText, documentLanguage, modelOffset } from "./derive";
+import { displayDocument } from "../display";
+import { displayText, toModelOffset } from "../references";
+import { BIBLIOGRAPHY_BLOCK, citedTags, deriveCitations, documentLanguage } from "./derive";
 import { plain } from "./text";
 import type { CitationItem, Source } from "./types";
 
@@ -25,19 +27,19 @@ const bibliography = (id = "bib", data: object = {}): Block => ({ kind: "custom"
 const make = (blocks: Block[], fields: FieldDef[], tags: string[], more: Partial<Document> = {}): Document => ({
   ...blankDocument(), blocks, fields: Object.fromEntries(fields.map((f) => [f.id, f])), sources: Object.fromEntries(tags.map((t) => [t, book(t)])), citationSettings: { style: "ieee" }, ...more,
 });
-const shown = (doc: Document): string[] => displayDocument(doc)!.doc.blocks.map((b) => (b.kind === "paragraph" ? textOfRuns(b.runs) : b.kind));
+const shown = (doc: Document): string[] => displayDocument(doc).doc.blocks.map((b) => (b.kind === "paragraph" ? textOfRuns(b.runs) : b.kind));
 
 describe("what citations say", () => {
   it("is numbered by where they stand, and listed", () => {
     const doc = make([para("p", run("One "), cite("f1"), run(", two "), cite("f2"), run(".")), bibliography()], [field("f1", { tag: "Zed" }), field("f2", { tag: "Abe" }, { tag: "Zed" })], ["Abe", "Zed", "Unused"]);
     expect(shown(doc)).toEqual(["One [1], two [1], [2].", "[1]\tA. Zed, On Zed, 2020.", "[2]\tA. Abe, On Abe, 2020."]);
-    expect(displayText(doc, (doc.blocks[0] as Paragraph).runs)).toBe("One [1], two [1], [2].");
+    expect(displayText(doc, doc.blocks[0] as Paragraph)).toBe("One [1], two [1], [2].");
   });
   it("counts notes where they are referred to, and what is in tables", () => {
     const table: Block = { kind: "table", id: "t", revision: 0, colFractions: [1], rows: [{ cells: [{ id: "c", colSpan: 1, rowSpan: 1, blocks: [para("tp", cite("f3"))] }] }] } as unknown as Block;
     const doc = make([para("p", run("A"), run("1", { footnoteRef: "n" }), cite("f1")), table], [field("f1", { tag: "B" }), field("f2", { tag: "A" }), field("f3", { tag: "C" })], ["A", "B", "C"], { footnotes: { n: [para("np", cite("f2"))] } });
     expect(citedTags(doc)).toEqual(["A", "B", "C"]);
-    const d = displayDocument(doc)!;
+    const d = displayDocument(doc);
     expect(textOfRuns(d.doc.footnotes!["n"]![0]!.runs)).toBe("[1]");
     expect(shown(doc)[0]).toBe("A1[2]");
     const inner = (d.doc.blocks[1] as Extract<Block, { kind: "table" }>).rows[0]!.cells[0]!.blocks[0] as Paragraph;
@@ -45,7 +47,7 @@ describe("what citations say", () => {
   });
   it("keeps the text of a citation whose source is gone", () => {
     const doc = make([para("p", cite("f1", "(Lost, 1999)"))], [field("f1", { tag: "Lost" })], ["A"]);
-    expect(displayText(doc, (doc.blocks[0] as Paragraph).runs)).toBe("(Lost, 1999)");
+    expect(displayText(doc, doc.blocks[0] as Paragraph)).toBe("(Lost, 1999)");
   });
   it("lists what isn't cited only when asked", () => {
     const blocks = (data: object): Block[] => [para("p", cite("f1")), bibliography("bib", data)];
@@ -53,11 +55,12 @@ describe("what citations say", () => {
     expect(shown(make(blocks({ all: true }), [field("f1", { tag: "B" })], ["A", "B"]))).toHaveLength(3);
   });
   it("leaves a document without citations alone", () => {
-    expect(displayDocument(blankDocument())).toBeNull();
+    const doc = blankDocument();
+    expect(displayDocument(doc).doc).toBe(doc);
   });
   it("changes a paragraph's revision with what it shows, and only then", () => {
     const doc = make([para("a", run("x"), cite("f1")), para("b", cite("f2"))], [field("f1", { tag: "A" }), field("f2", { tag: "B" })], ["A", "B"]);
-    const before = displayDocument(doc)!.doc.blocks;
+    const before = displayDocument(doc).doc.blocks;
     const typed = displayDocument(applyOp(doc, { type: "insertText", at: { blockId: "a", offset: 0 }, text: "y" }).doc)!.doc.blocks;
     expect(typed[0]!.revision).not.toBe(before[0]!.revision);
     expect(typed[1]!.revision).toBe(before[1]!.revision);
@@ -66,10 +69,9 @@ describe("what citations say", () => {
   });
   it("maps what is shown back to the text", () => {
     const doc = make([para("p", run("ab"), cite("f1", "(old text)"), run("cd"))], [field("f1", { tag: "A" })], ["A"]);
-    const s = displayDocument(doc)!.stretches.get("p")!; // ab[1]cd
-    expect([0, 2, 5, 6, 7].map((o) => modelOffset(s, o))).toEqual([0, 2, 12, 13, 14]);
-    expect(modelOffset(s, 3)).toBeGreaterThan(2);
-    expect(modelOffset(s, 4)).toBeLessThan(12);
+    const s = displayDocument(doc).ranges.get("p"); // ab[1]cd
+    expect([0, 2, 3, 5, 6, 7].map((o) => toModelOffset(s, o))).toEqual([0, 2, 2, 12, 13, 14]);
+    expect(toModelOffset(s, 4, true)).toBe(12);
   });
 });
 
@@ -98,7 +100,7 @@ describe("operations", () => {
   });
   it("change every citation at once with the style", () => {
     const doc = applyOp(base, { type: "setCitationSettings", settings: { style: "apa" } }).doc;
-    expect(displayText(doc, (doc.blocks[0] as Paragraph).runs)).toBe("One (B, 2020) two.");
+    expect(displayText(doc, doc.blocks[0] as Paragraph)).toBe("One (B, 2020) two.");
   });
   it("number rightly for both when two people cite at the same moment", () => {
     const citeAt = (id: string, tag: string, offset: number): Op[] => [
@@ -109,7 +111,7 @@ describe("operations", () => {
     const [mineAfter, theirsAfter] = transformBoth(mine, theirs, "right");
     const one = applyOps(applyOps(base, theirs), mineAfter);
     const other = applyOps(applyOps(base, mine), theirsAfter);
-    const text = (d: Document): string => displayText(d, blockById(d, "p")!.runs);
+    const text = (d: Document): string => displayText(d, blockById(d, "p")!);
     expect(text(one)).toBe("[1]One [2][3] two.");
     expect(text(other)).toBe(text(one));
     expect(deriveCitations(other).entries.map((e) => plain(e.text))).toEqual(deriveCitations(one).entries.map((e) => plain(e.text)));

@@ -76,11 +76,12 @@ npm tarball ([`scripts/embed-check`](../scripts/embed-check/run.mjs)).
   [`fonts/LICENSES.md`](../frontend/src/export/shared/fonts/LICENSES.md) before
   redistributing them.
 
-- **Keyboard.** Alt+F10 goes from the document to the toolbar, Escape goes back. Escape
+- **Keyboard.** With the focus in the document, the editor uses the shortcuts that Ctrl+/ lists, some of which are
+  the browser's (Ctrl+K, Ctrl+R, Ctrl+P). Bind one in `commands` to have it for yourself. Alt+F10 goes from the document to the toolbar, Escape goes back. Escape
   and then Tab leaves the document, for whatever comes next on your page.
 - **Spelling** is up to you: `spellcheck: { check(words, language) }` gets the words on
-  screen and returns the wrong ones. For a dictionary in the browser, serve a pair of
-  Hunspell files (such as those of the npm package `dictionary-en`):
+  screen, or those of the whole document as the user goes through it with F7, and returns
+  the wrong ones. For a dictionary in the browser, serve a pair of Hunspell files (such as those of the npm package `dictionary-en`):
 
   ```ts
   import { localSpellcheck } from "@forevka/wordcanvas/spellcheck";
@@ -97,9 +98,41 @@ npm tarball ([`scripts/embed-check`](../scripts/embed-check/run.mjs)).
   spellcheck.destroy();
   ```
 
-  It suits English and similar languages. Dictionaries of languages with very many word
-  forms, such as Hungarian or Turkish, take it a long time and a lot of memory to read;
-  use a service for those.
+  It is for English; try any other language before you ship it. German and others that write
+  compounds as one word don't work: it takes "Haustür" for a mistake. Dictionaries with very
+  many word forms, such as those of Italian, Portuguese, Hungarian or Turkish, take it too
+  long to read. Use a service for those.
+
+## Leaving features out
+
+`features` takes whole features out of the editor, wherever it offers them: ribbon, minimal bar, "/" and "+" menus,
+context menus, floating bars, command palette, version history. Tabs and groups with nothing left in them go too.
+
+```ts
+const editor = new WordCanvas({
+  container,
+  features: { captions: false, mailMerge: false },
+  onFeatureUsed: (feature) => stats.count(feature),
+});
+await editor.setFeatures({ mailMerge: false }); // later; replaces what was set before
+```
+
+| Key | What it is |
+| --- | --- |
+| `captions` | Captions, lists of figures, cross-references, equation numbers, heading numbers |
+| `mailMerge` | The Mailings tab |
+| `compare` | Review ▸ Compare, and "Compare with now" of the version history |
+| `citations` | Sources, citations, bibliographies |
+| `watermark` | Nothing yet; the name is taken |
+
+- All are on unless they are `false`.
+- **Documents stay as they are.** Captions and citations that are in one are shown, numbered, printed and saved as before.
+  They can be deleted, and lists of them updated.
+- **Your own calls work all the same**: `compareWith()` compares, also with `compare: false`.
+- `onFeatureUsed` says that somebody used a feature: put in a caption, list, cross-reference, number, citation or bibliography, finished
+  letters, or saw a comparison, also one of `compareWith()`. It is called at most once for each while the editor
+  lives, and not for undo, for opened files or for what others do. It is told the name of the feature, nothing else.
+- To move or remove single buttons of the ribbon, see [RIBBON.md](RIBBON.md).
 
 ## Citing sources
 

@@ -8,8 +8,8 @@
 // stays usable afterwards (rebuild-on-data-change just calls the author's
 // function again with fresh data).
 
-import type { BandContainer, Block, CitationStyleId, Document, Source, LineNumbering, ListLevel, ListNumberFormat, NamedStyle, SectionBreakType, SectionPatch, SectionProps, Stylesheet, TableStyle, TocOptions, TocSwitches } from "@cw/shared";
-import { citedTags, cleanSource, deriveCitations, makeTag, newBibliography, paragraphsOf, parseSources, plainText, buildTocInstruction, bulletListDefinition, defaultStylesheet, generateTocIntoDoc, multilevelListDefinition, numberListDefinition, styleById } from "@cw/shared";
+import type { BandContainer, Block, CitationStyleId, Document, HeadingNumbering, LineNumbering, ListLevel, ListNumberFormat, NamedStyle, SectionBreakType, SectionPatch, SectionProps, Source, Stylesheet, TableStyle, TocOptions, TocSwitches } from "@cw/shared";
+import { buildCaptionList, buildTocInstruction, bulletListDefinition, citedTags, cleanSource, defaultStylesheet, deriveCitations, generateTocIntoDoc, HEADING_LIST_ID, makeTag, multilevelListDefinition, newBibliography, numberListDefinition, paragraphsOf, parseSources, plainText, sequenceName, styleById, withNumberedHeadings } from "@cw/shared";
 import { BuilderContext, type BuilderWarning } from "./blockFactory";
 import { StoryBuilder } from "./storyBuilder";
 import type { TableStylePreset } from "./tableStyles";
@@ -125,6 +125,8 @@ export class DocumentBuilder extends StoryBuilder {
 
   /** Set when .tableOfContents() ran — build() splices entries at the anchor. */
   private tocRequested = false;
+  /** By `tocId`, the lists of captions to fill in at build(). */
+  private readonly captionLists = new Map<string, TocOptions>();
   private tocOpts: TocOptions = {};
 
   private constructor(ctx: BuilderContext) {
@@ -196,6 +198,13 @@ export class DocumentBuilder extends StoryBuilder {
    *  the next multiple of this. Non-positive values are ignored. */
   defaultTabStop(px: number): this {
     if (px > 0) this.ctx.doc.defaultTabStopPx = px;
+    return this;
+  }
+
+  /** Set how many words the document should get; the editor shows it next to the word
+   *  count. Non-positive values are ignored. */
+  wordGoal(words: number): this {
+    if (words > 0) this.ctx.doc.wordGoal = Math.round(words);
     return this;
   }
 
@@ -311,6 +320,31 @@ export class DocumentBuilder extends StoryBuilder {
     return this;
   }
 
+  /** Insert a list of the captions with this label (a "list of figures"), with their page
+   *  numbers. Like tableOfContents() it is filled in at build(), and there can be one of
+   *  each label. Of `opts`, those about levels other than 1 have no effect. */
+  listOfCaptions(label = "Figure", opts: TocOptions = {}): this {
+    const tocId = this.ctx.ids.next();
+    const instruction = buildTocInstruction({
+      useOutlineLevels: false, hyperlinks: opts.hyperlink ?? true, hideInWeb: true, captions: { label: sequenceName(label) },
+    });
+    (this.ctx.doc.tocs ??= {})[tocId] = { instruction };
+    this.captionLists.set(tocId, opts);
+    this.push(this.ctx.paragraph([], { tocEntry: { targetId: "", level: 1, tocId } }));
+    return this;
+  }
+
+  /** Number the heading styles as a multilevel list: "decimal" is 1, 1.1, 1.1.1; "outline"
+   *  is I., A., 1.; "chapter" is Chapter 1, 1.1. Call BEFORE adding headings — as with
+   *  .style(), withStyle() takes the style as it is at that time. */
+  numberHeadings(kind: HeadingNumbering = "decimal"): this {
+    const { doc } = this.ctx;
+    const { sheet, def } = withNumberedHeadings({ ...doc, stylesheet: this.ctx.stylesheet() }, kind);
+    doc.stylesheet = sheet;
+    if (def) (doc.lists ??= {})[HEADING_LIST_ID] = def;
+    return this;
+  }
+
   /** End the current section and start a new one on the next page, with the
    *  given per-section overrides (page size/orientation/margins, newspaper
    *  columns, page-number restart, and its own header/footer bands). */
@@ -360,12 +394,6 @@ export class DocumentBuilder extends StoryBuilder {
   build(): Document {
     this.flushPendingPageBreak();
     let doc = structuredClone(this.ctx.doc);
-    // Resolve a requested TOC against the FINAL set of headings (splices entries
-    // at the anchor + replaces it). Runs on the clone, so the live doc keeps the
-    // anchor and a second build() regenerates cleanly (idempotent).
-    if (this.tocRequested && doc.tocAnchorBlockId !== undefined) {
-      doc = generateTocIntoDoc(doc, this.tocOpts).doc;
-    }
     // What citations say is worked out when they are shown; whoever reads the text finds it too.
     const cited = deriveCitations(doc);
     for (const p of doc.fields ? paragraphsOf(doc) : []) {
@@ -376,6 +404,17 @@ export class DocumentBuilder extends StoryBuilder {
     }
     for (const tag of citedTags(doc)) {
       if (!doc.sources?.[tag]) this.ctx.warn(`source-missing:${tag}`, `.citation("${tag}") — there is no source with this tag.`);
+    }
+    // Resolve a requested TOC against the FINAL set of headings (splices entries
+    // at the anchor + replaces it). Runs on the clone, so the live doc keeps the
+    // anchor and a second build() regenerates cleanly (idempotent).
+    if (this.tocRequested && doc.tocAnchorBlockId !== undefined) {
+      doc = generateTocIntoDoc(doc, this.tocOpts).doc;
+    }
+    for (const [tocId, opts] of this.captionLists) {
+      const entries = buildCaptionList(doc, tocId, doc.tocs![tocId]!.instruction, opts);
+      // A new document, as what one shows is remembered (resolveReferences).
+      doc = { ...doc, blocks: doc.blocks.flatMap((b) => (b.kind === "paragraph" && b.style.tocEntry?.tocId === tocId ? entries : [b])) };
     }
     // The caret-home guard goes on the SNAPSHOT — building an empty document
     // must not leave a stray paragraph in the builder's live block list.

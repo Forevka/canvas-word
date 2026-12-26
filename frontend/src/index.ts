@@ -6,14 +6,14 @@ import { describeCaretMove, type CaretPlace } from "./a11y/caret";
 import { createSpelling, type SpellcheckOptions, type Word } from "./spellcheck/spellcheck";
 import { createSurfaceManager, type SurfaceManager } from "./ui/surfaceManager";
 import type { Block, CharStyle, Document, EmphasisMark, ImageBlock, Paragraph, ParaStyle, ShapeBlock, ShapePreset, TableBlock, UnderlineStyle } from "@cw/shared";
-import { BAND_CONTAINERS, defaultStylesheet, parseTocInstruction, styleById, styleType } from "@cw/shared";
+import { isInCell, parseTocInstruction } from "@cw/shared";
 import type { DocPosition, DocSelection, UserInfo } from "@cw/shared";
 import { isCollapsed, colorForId, userDisplayName, freshId, DEFAULT_CHAR_STYLE } from "@cw/shared";
 import type { ResolvedBehavior, ResolvedTheme } from "./config";
-import { ZOOM_STEP } from "./uiConstants";
-import { adoptDocument, applyEdit, completeOp, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op } from "@cw/shared";
-import { citationItems, displayDocument, displayText, isBibliography, modelOffset, type BibliographyData } from "@cw/shared";
-import { bandParagraphs, blockById, buildTableGrid, containerListOf, gridOriginOfCell, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, styleAtRuns, styleOfCharAt, textOfRuns } from "@cw/shared";
+import { INDENT_STEP_PX, ZOOM_STEP } from "./uiConstants";
+import { adoptDocument, applyEdit, completeOp, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op } from "@cw/shared";
+import { bandParagraphIds, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
+import { displayDocument, isBibliography, isDerivedField, isHiddenBookmark, type BibliographyData } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
 import { createLayoutEngine, type LayoutEngine } from "./layout/engine";
 import {
@@ -31,6 +31,7 @@ import {
   linkAt,
   objectRect,
   listSelectableObjects,
+  scopesOf,
   selectionRects,
   type ColumnBoundaryHit,
   type RowBoundaryHit,
@@ -42,42 +43,44 @@ import type { LayoutTree, Page, PlacedBlock } from "./layout/layoutTree";
 import { pageOfBlock } from "./layout/pages";
 import { computeTocEdits } from "./recalc/recalcToc";
 import { createSdtPopup } from "./editor/sdtPopup";
+import { findMatches, type FindQuery, type Match } from "./editor/find";
 import { createCommentController } from "./editor/commentController";
-import { createPaintLayer, type RemoteCaret, type PaintLayerOptions } from "./paint/renderer";
+import { createPaintLayer, type RemoteCaret, type PaintLayerOptions, type ReviewDecorations } from "./paint/renderer";
 import { createChildDocument, type ChildDocument, type StyleContext } from "./child/childDocument";
 export type { ChildDocument, ChildContent, ChildRenderOptions, ChildEditorHandle, StyleContext } from "./child/childDocument";
 import { createSelectionController } from "./input/selectionController";
+import { nextReviewStop, reviewStops, wordAt, type ReviewKind, type ReviewStop } from "./editor/reviewStops";
 import { createObjectFrame } from "./input/objectController";
 import { bandRegionRect, createBandHoverController } from "./input/bandHoverController";
-import { createImeProxy } from "./input/imeProxy";
+import { clipOf, createImeProxy, type Clip } from "./input/imeProxy";
 import { createKeymapHandler, type StyleKey } from "./input/keymap";
-import { extractFragment, fragmentToHtml, fragmentToPlainText, htmlToFragment, tableRectToClipboard, type DocFragment } from "./input/clipboard";
+import { rangeToClipboard, tableRectToClipboard, type DocFragment } from "./input/clipboard";
+import { parsePasted, type Pasted } from "./input/pasteHtml";
+import { storeImage, storePasted } from "./input/pasteImages";
+import { insertPasted, pastedImages, plainLines, plainTable } from "./editor/paste";
+import { linkOf } from "./editor/links";
+import { autoformat, isOnByDefault, type AutoformatRule } from "./editor/autoformat";
 import { parseOoxmlFragment } from "./import/docx/fragment";
 import { mediaUrl, registerMediaBytes } from "./media/store";
 import { importDocx } from "./import/docx/importDocx";
 import { showContextMenu, type ContextMenuHandle, type MenuEntry } from "./ui/contextMenu";
+import { createFeatures, type Feature, type Features } from "./features";
+import { lazyDialog } from "./ui/lazyDialog";
 import { showSdtInspector, type SdtInspectorData, type SdtInspectorHandle } from "./ui/sdtInspector";
-import { showFieldConstructor } from "./ui/fieldConstructor";
+import { isReference, showFieldConstructor } from "./ui/fieldConstructor";
 import { showInputDialog } from "./ui/inputDialog";
 // Lazy: the equation editor carries the LaTeX toolchain — load it on the
-// context-menu click, not in the core editor chunk (see editorApp.ts). Guarded
-// against double-invocation while the chunk loads (two fast clicks must not open
-// two dialogs) and against a failed chunk load (offline embedder).
-let equationEditorLoading = false;
-const withEquationEditor = (use: (mod: typeof import("./ui/equationEditor")) => void): void => {
-  if (equationEditorLoading) return;
-  equationEditorLoading = true;
-  import("./ui/equationEditor")
-    .then(use)
-    .catch((e: unknown) => console.warn("[wordcanvas] failed to load the equation editor:", e))
-    .finally(() => { equationEditorLoading = false; });
-};
-import { citationAtPosition, insertBibliographyCmd, removeCitationCmd, setBibliographyCmd, withStyle } from "./editor/citations";
-import type { CitedAtCaret } from "./ui/citationContextToolbar";
-import { firstStyle, type CitationEnv, type CitationsOptions } from "./ui/citations/host";
+// context-menu click, not in the core editor chunk (see editorApp.ts).
+const withEquationEditor = lazyDialog(() => import("./ui/equationEditor"));
+// So are other large dialogs that are opened now and then.
+const withReferenceDialogs = lazyDialog(() => import("./ui/referenceDialogs"));
+const withStyleManager = lazyDialog(() => import("./ui/styleManager"));
+const withTableProperties = lazyDialog(() => import("./ui/tableProperties"));
+const withCitationDialogs = lazyDialog(() => import("./ui/citations"));
+import { captionSuggestion, equationHasNumber, numberEquationCmd, removeCaptionListCmd, updateCaptionListCmd } from "./editor/referenceCommands";
 import { showTocProperties } from "./ui/tocProperties";
-import { showStyleManager, type StyleManagerHandle } from "./ui/styleManager";
-import { showTableProperties, type BorderStyleName, type CellTextDir, type TablePropertiesHandle } from "./ui/tableProperties";
+import type { StyleManagerHandle } from "./ui/styleManager";
+import type { BorderStyleName, CellTextDir, TablePropertiesHandle } from "./ui/tableProperties";
 import { createA11yMirror, imageName } from "./a11y/mirror";
 import { shapeAccessibleName, describeShapeSelected, describeShapeMoved, describeShapeRotated } from "./a11y/shapeAnnounce";
 import {
@@ -91,7 +94,6 @@ import {
   fieldAtPosition,
   insertContentControl,
   insertText,
-  insertFragment,
   deleteBackward,
   deleteForward,
   deleteImage,
@@ -117,7 +119,6 @@ import {
   setCellsShadingCmd,
   removeContentControl,
   wrapImageInContentControl,
-  replaceBackAndInsert,
   replaceSdtContent,
   replaceSdtBlockSpan,
   replaceSdtCellContent,
@@ -127,6 +128,10 @@ import {
   inlineSdtAtPosition,
   sdtStackAtPosition,
   setAlignment,
+  adjustIndentCmd,
+  steppedFontSize,
+  stepFontSize as stepFontSizeCmd,
+  toggleVerticalAlign,
   setCharStyle as setCharStyleCmd,
   setImageProps,
   setShapeProps,
@@ -152,7 +157,6 @@ import {
   setTableColFractionsCmd,
   setTableWidthModeCmd,
   splitParagraph,
-  applyNamedStyle,
   toggleCharStyle,
   toggleList,
   toggleSdtCheckbox,
@@ -166,7 +170,9 @@ import {
   setRowPropsCmd,
   setTablePropsAtSelectionCmd,
 } from "./editor/commands";
-import { outsideCitations, wholeCitations } from "./editor/citations";
+import { citationAtPosition, insertBibliographyCmd, outsideCitations, removeCitationCmd, setBibliographyCmd, withStyle } from "./editor/citations";
+import type { CitedAtCaret } from "./ui/citationContextToolbar";
+import { firstStyle, type CitationEnv, type CitationsOptions } from "./ui/citations/host";
 import type { SdtType } from "@cw/shared";
 import { ICONS } from "./ui/icons";
 import type { CellSelection, Command, EditMode, EditorState, Transaction } from "./editor/state";
@@ -286,6 +292,8 @@ export interface Editor {
   focus(): void;
   getDocument(): Document;
   getSelection(): DocSelection | null;
+  /** The selected text by paragraph, also when table cells are selected. Empty for a caret. */
+  getSelectedRanges(): { para: Paragraph; start: number; end: number }[];
   /** Move the caret/selection programmatically (null clears it). Unlike
    *  revealBlock/revealBookmark this does NOT scroll — it just sets the anchor so
    *  a following command (insert/format) targets the range. Used by agent tools. */
@@ -330,6 +338,8 @@ export interface Editor {
   setCharStyle(patch: Partial<CharStyle>): void;
   /** Alignment routes to the selected image when one is selected. */
   align(align: ParaStyle["align"]): void;
+  /** The font size a step up or down, by a point or to the next of the usual sizes. */
+  stepFontSize(direction: 1 | -1, by: "point" | "preset"): void;
   /** Formatting at the caret — drives toolbar control state. */
   currentFormat(): CurrentFormat;
   /** The caret paragraph's DIRECT style (what setParaProps patches), or null when
@@ -421,6 +431,16 @@ export interface Editor {
   /** Open the equation editor for the currently selected equation block (no-op if
    *  none). Reuses the same editor the right-click "Edit Equation…" opens. */
   editSelectedEquation(): void;
+  /** Open the dialogs of References ▸ Captions. The caption is for the selected object, or
+   *  for what the caret is in or right after. */
+  openCaptionDialog(): void;
+  openCaptionListDialog(): void;
+  openCrossReferenceDialog(): void;
+  /** The list of captions that the caret is in (a key of `Document.tocs`), or null. */
+  captionListAtCaret(): string | null;
+  /** Can this equation be given a number? Not if it has one, or is in a table. */
+  canNumberEquation(blockId: string): boolean;
+  numberEquation(blockId: string): void;
   /** True when the caret is inside a Table-of-Contents entry paragraph. */
   caretInToc(): boolean;
   /** True when the caret is collapsed in an empty paragraph (drives the Notion-style
@@ -510,6 +530,15 @@ export interface Editor {
   seedReview(layer: ReviewLayer): void;
   /** Scroll to and select a suggestion or comment thread by id (panel "go to"). */
   revealReview(id: string): void;
+  /** Go to the next or previous open comment or suggestion, round the document. */
+  goToReview(kind: ReviewKind, direction: 1 | -1): void;
+  /** Accept or reject the suggestion at the caret, and go to the next one. With none at the
+   *  caret it only goes there. */
+  settleSuggestion(accept: boolean): void;
+  /** Draw this over the pages instead of the review layer: for a view with changes of its own. */
+  drawReview(draw: (tree: LayoutTree) => ReviewDecorations): void;
+  /** Scroll until this part of a page is in the middle. */
+  revealRect(rect: Rect): void;
   acceptSuggestion(id: string): void;
   rejectSuggestion(id: string): void;
   acceptAllSuggestions(): void;
@@ -520,12 +549,14 @@ export interface Editor {
   setKnownUsers(users: UserInfo[]): void;
   /** Turn spellcheck on with these sources, or off with null. */
   setSpellcheck(opts: SpellcheckOptions | null): void;
+  /** Go to the next misspelled word and offer corrections for it. */
+  nextMistake(): void;
   /** Add a comment thread anchored to the current selection (start===end ⇒ a
    *  point comment). `body` is a rich fragment; `mentions` are tagged users.
    *  Returns the new thread id, or null if there's no selection. */
   addComment(body: Fragment, mentions?: UserInfo[]): string | null;
-  /** Open the floating comment composer anchored to the current selection
-   *  (Google-Docs-style bubble). No-op in view mode or with no selection. */
+  /** Open the floating comment composer anchored to the current selection, or the word at the
+   *  caret (Google-Docs-style bubble). No-op in view mode. */
   startComment(): void;
   replyToComment(threadId: string, body: Fragment, mentions?: UserInfo[]): void;
   resolveThread(threadId: string, resolved?: boolean): void;
@@ -592,10 +623,17 @@ export interface EditorOptions {
   /** The editor started (true) or stopped (false) showing something it has not
    *  recorded: text being composed, a border being dragged, a style preview. */
   onPreview?: (active: boolean) => void;
+  /** Has the host bound these keys to a command of its own? It keeps them, except for undo,
+   *  bold and the like. */
+  isHostShortcut?: (ev: KeyboardEvent) => boolean;
   /** Alt+F10: put the keyboard focus on the toolbar. */
   onFocusToolbar?: () => void;
   /** Fires when the mode changes (picker / setMode). */
   onModeChanged?: (mode: EditMode) => void;
+  /** Whether the editor may do this by itself while somebody types; asked every time. */
+  autoformat?: (rule: AutoformatRule) => boolean;
+  /** Something that the user should know, such as a picture that could not be pasted. */
+  onNotice?: (message: string, kind?: "info") => void;
   /** Resolve a custom field's content from the host (e.g. its backend). Invoked by
    *  the "Update Field" context-menu action for a non-built-in field; the result is
    *  imported and spliced in as the field's new result. Absent ⇒ no refresh. */
@@ -628,6 +666,8 @@ export interface EditorOptions {
    *  drawing shape (numeric width/height/rotation/offset). Wired by the app chrome
    *  to `showShapeSizePosition`; when absent, the shape context menu omits the entry. */
   onEditShapeSizePosition?: () => void;
+  /** What the host leaves out, and whom to tell what is used. Absent ⇒ everything is offered. */
+  features?: Features;
 }
 
 /** Request passed to a custom-field resolver. */
@@ -703,6 +743,8 @@ export function createEditor(
 ): Editor {
   const engine = options.engine ?? createLayoutEngine();
   const surfaces = options.surfaces ?? createSurfaceManager(container);
+  const features = options.features ?? createFeatures();
+  let destroyed = false; // a dialog may still be loading
   // Editor mode. "view" short-circuits the mutation pipeline (commit/undo/redo)
   // so the document can be read/selected/copied but never authored; remote ops
   // bypass it. "suggest" routes edits through the review interceptor. `readonly`
@@ -1186,19 +1228,8 @@ export function createEditor(
     if (message !== null || !selection || !isCollapsed(selection)) mirror.caret(message);
   };
 
-  /** Citations hold names and titles that nobody here spelled. */
-  const withoutCitations = new WeakMap<Paragraph, Paragraph>();
-  const proseOf = (p: Paragraph | undefined): Paragraph | undefined => {
-    if (!p || !p.runs.some((r) => citationItems(doc, r.style.fieldId))) return p;
-    let prose = withoutCitations.get(p);
-    if (!prose) {
-      prose = { ...p, runs: p.runs.map((r) => (citationItems(doc, r.style.fieldId) ? { ...r, style: { ...r.style, hidden: true } } : r)) };
-      withoutCitations.set(p, prose);
-    }
-    return prose;
-  };
   const spelling = createSpelling({
-    paragraph: (id) => proseOf(blockById(doc, id)),
+    paragraph: (id) => blockById(doc, id),
     caret: () => (selection && isCollapsed(selection) ? selection.focus : null),
     repaint: () => paint.invalidatePages(tree.pages.map((p) => p.index)),
     defaultLanguage: () => document.documentElement.lang || navigator.language || "en-US",
@@ -1318,6 +1349,53 @@ export function createEditor(
     }
     refreshSelectionVisuals();
     mirror.sync(state());
+  };
+
+  /** Whether a paragraph is on any page. */
+  const isPlaced = (blockId: string): boolean => scopesOf(tree, blockId).length > 0 || caretRect(tree, { blockId, offset: 0 }) !== null;
+
+  /** Select a stretch of text wherever it is, entering the header, footer or text box it is in,
+   *  and scroll to it. */
+  const goTo = (from: DocPosition, to: DocPosition, align?: "center"): boolean => {
+    if (!isPlaced(from.blockId)) return false;
+    const scopes = scopesOf(tree, from.blockId);
+    // The page that is being looked at rather than the first one with this header.
+    const at = scopes.find((sc) => "band" in sc && sc.band === activeStory?.band && sc.pageIndex === activeStory.pageIndex) ?? scopes[0];
+    selectObject(null);
+    setStory(at && "band" in at ? at : null);
+    activeShapeText = at && "shape" in at ? at.shape : null;
+    setSelection({ anchor: from, focus: to });
+    const rect = caretRect(tree, from, scope());
+    if (rect) paint.ensureVisible(rect, align);
+    return true;
+  };
+
+  /** The comment or suggestion somebody went to last. Several can be at one place. */
+  let reviewStop: ReviewStop | null = null;
+  const goToStop = (stop: ReviewStop): void => {
+    if (goTo(stop.start, stop.end, "center")) reviewStop = stop;
+  };
+  /** Its id, while it is still what is selected. */
+  const currentStop = (): string | null => {
+    const at = reviewStop && [...review.suggestions, ...review.threads].find((x) => x.id === reviewStop!.id)?.anchor;
+    const same = (a: DocPosition, b: DocPosition): boolean => a.blockId === b.blockId && a.offset === b.offset;
+    return at && selection && same(at.start, selection.anchor) && same(at.end, selection.focus) ? reviewStop!.id : null;
+  };
+  const goToReview = (kind: ReviewKind, direction: 1 | -1): void => {
+    const range = orderedSelectionRange();
+    const stops = reviewStops(doc, review, kind).filter((s) => isPlaced(s.start.blockId));
+    const current = stops.find((s) => s.id === currentStop());
+    const next = nextReviewStop(doc, stops, current?.id ?? (direction > 0 ? range?.end : range?.start) ?? null, direction);
+    if (next) goToStop(next);
+  };
+  const settleSuggestion = (accept: boolean): void => {
+    if (mode === "view") return;
+    const here = review.suggestions.find((s) => s.id === currentStop())?.id ?? suggestionAtCaret()?.id;
+    if (!here) return goToReview("suggestion", 1);
+    const next = nextReviewStop(doc, reviewStops(doc, review, "suggestion").filter((s) => isPlaced(s.start.blockId)), here, 1)?.id;
+    commitResolution((accept ? acceptSuggestion : rejectSuggestion)(doc, review, here));
+    const after = reviewStops(doc, review, "suggestion").find((s) => s.id === next);
+    if (after) goToStop(after);
   };
 
   // ---- object selection (images): frame, resize, alignment, delete --------
@@ -2016,10 +2094,12 @@ export function createEditor(
     return res.inverse;
   };
 
+  let reviewDrawing: ((tree: LayoutTree) => ReviewDecorations) | null = null;
+
   /** Recompute + repaint review decorations from the current layer + layout
    *  tree (metric-neutral → repaint only, like search highlights). */
   const refreshReviewDecorations = (): void => {
-    paint.setReviewDecorations(decorate(review, tree, scope()));
+    paint.setReviewDecorations(reviewDrawing ? reviewDrawing(tree) : decorate(review, tree, scope()));
   };
 
   /** Recompute + repaint embedder custom decorations against the current layout
@@ -2053,11 +2133,11 @@ export function createEditor(
       const op = completeOp(doc, raw);
       const res = lenient ? tryApplyEdit(doc, op) : applyEdit(doc, op);
       if (!res) continue;
+      inverses.unshift(res.inverse, ...restoreBookmarks(doc, res));
       doc = res.doc; // bookmarks included
       rebasePeers(res.mapPosition); // keep peer carets aligned with the edited text
       rebaseReviewLayer(res.mapPosition); // suggestion/comment anchors travel too
       applied.push(op);
-      inverses.unshift(res.inverse);
     }
     // Structural records are block-keyed (no text range to ride mapPosition), so
     // GC them by block existence once the doc reaches its new shape.
@@ -2131,6 +2211,7 @@ export function createEditor(
   const commitCore = (trn: Transaction, reviewOps: ReviewOp[]): void => {
     const selectionBefore = selection;
     const before = doc;
+    const suggestionsBefore = review.suggestions;
     const { applied, inverses } = runOps(trn.ops);
     // A preview always reverts itself with another transient edit before the real one
     // is committed; back at the start means it is over.
@@ -2147,7 +2228,12 @@ export function createEditor(
     }
     // Review ops apply AFTER core ops, so their anchors are in post-core coords.
     const reviewInverses: ReviewOp[] = [];
-    for (const rop of reviewOps) reviewInverses.unshift(applyLocalReviewOp(rop));
+    for (const rop of reviewOps) {
+      const inverse = applyLocalReviewOp(rop);
+      // The edit may have taken a suggestion's text, and the suggestion with it.
+      const s = rop.type === "removeSuggestion" ? suggestionsBefore.find((x) => x.id === rop.id) : undefined;
+      reviewInverses.unshift(s ? { type: "addSuggestion", s } : inverse);
+    }
     if (trn.origin !== "transient" && (trn.ops.length > 0 || reviewOps.length > 0)) {
       undoMgr.record({
         ops: applied,
@@ -2194,6 +2280,7 @@ export function createEditor(
       return style ? { ...s, doc: { ...s.doc, citationSettings: { style } } } : s;
     },
     dispatch: (cmd) => dispatch(withStyle(cmd, firstStyle(options.citations ?? {}, doc))),
+    insert: (cmd) => features.using("citations", () => doc, () => citationEnv.dispatch(cmd)),
     suggesting: () => mode === "suggest",
     focus: () => proxy.focus(),
     watch: (fn, signal) => {
@@ -2201,18 +2288,12 @@ export function createEditor(
       signal.addEventListener("abort", () => citationWatchers.delete(fn), { once: true });
     },
   };
-  let citationsLoading = false;
-  const withCitations = (use: (ui: typeof import("./ui/citations")) => void): void => {
-    if (mode === "view" || citationsLoading) return;
-    citationsLoading = true;
-    import("./ui/citations")
-      .then(use)
-      .catch((e: unknown) => console.warn("[wordcanvas] failed to load the citation dialogs:", e))
-      .finally(() => { citationsLoading = false; });
+  const withCitations: typeof withCitationDialogs = (use) => {
+    if (mode !== "view") withCitationDialogs(use);
   };
   const openCitation = (fieldId?: string): void => withCitations((ui) => ui.showCitationBox(citationEnv, fieldId));
   const openSources = (tag?: string): void => withCitations((ui) => ui.showSources(citationEnv, tag));
-  const insertBibliography = (): void => citationEnv.dispatch(insertBibliographyCmd());
+  const insertBibliography = (): void => citationEnv.insert(insertBibliographyCmd());
   const citedAtCaret = (): CitedAtCaret | null => {
     const list = selectedObject ? doc.blocks.find((b) => b.id === selectedObject) : undefined;
     if (list && isBibliography(list)) return { kind: "bibliography", blockId: list.id, all: (list.data as BibliographyData).all === true };
@@ -2299,8 +2380,12 @@ export function createEditor(
     refreshReviewDecorations();
   };
 
+  const caretIn = (a: { start: DocPosition; end: DocPosition }): boolean =>
+    selection !== null && comparePositions(tree, a.start, selection.focus, scope()) <= 0 && comparePositions(tree, selection.focus, a.end, scope()) <= 0;
+  const suggestionAtCaret = () => review.suggestions.find((s) => caretIn(s.anchor));
+
   const commitResolution = (r: Resolution | null): void => {
-    if (!r) return;
+    if (!r || mode === "view") return; // it changes the text
     commitCore({ ops: r.ops, selectionAfter: selection, origin: "command" }, r.reviewOps);
   };
 
@@ -2373,8 +2458,20 @@ export function createEditor(
     addComment,
     focusProxy: () => proxy.focus(),
   });
-  // Public: open the composer directly (kept for API parity).
-  const startComment = comments.openComposer;
+  const startComment = (): void => {
+    if (mode === "view" && !options.commentOnly) return;
+    if (selection && isCollapsed(selection) && !selectedObject) {
+      const { blockId, offset } = selection.focus;
+      const para = blockById(doc, blockId);
+      const word = para && wordAt(textOfRuns(para.runs), offset);
+      if (word) {
+        setSelection({ anchor: { blockId, offset: word.start }, focus: { blockId, offset: word.end } });
+        refreshSelectionVisuals();
+      }
+    }
+    if (!selection || isCollapsed(selection) || cellSelection) return options.onNotice?.("Select the text to comment on first.");
+    comments.openComposer();
+  };
   // The chip refresh is forward-declared (called from refreshSelectionVisuals + setMode).
   updateCommentAffordance = comments.updateAffordance;
 
@@ -2424,7 +2521,9 @@ export function createEditor(
 
   // ---- AutoCorrect (typographic) -------------------------------------------
 
-  const autoCorrect = { quotes: true, dashes: true, symbols: true };
+  const isAutoformatOn = options.autoformat ?? isOnByDefault;
+  // These change the paragraph, which a control in it can't.
+  const STRUCTURAL: ReadonlySet<AutoformatRule> = new Set(["lists", "headings", "lines"]);
 
   // ---- Content controls (SDT): popups, typing rules ------------------------
 
@@ -2460,58 +2559,9 @@ export function createEditor(
         return;
       }
     }
-    if (data.length === 1 && selection && isCollapsed(selection)) {
-      const block = blockById(doc, selection.focus.blockId);
-      const prev = block ? textOfRuns(block.runs).slice(0, selection.focus.offset) : "";
-      if (autoCorrect.quotes && (data === '"' || data === "'")) {
-        const before = prev.slice(-1);
-        const open = before === "" || /[\s([{‘“—-]/.test(before);
-        dispatch(insertText(data === '"' ? (open ? "“" : "”") : open ? "‘" : "’"));
-        return;
-      }
-      if (autoCorrect.dashes && data === "-" && prev.endsWith("-") && !prev.endsWith("--")) {
-        dispatch(replaceBackAndInsert(1, "—")); // -- → em dash
-        return;
-      }
-      if (autoCorrect.symbols && data === ")") {
-        if (/\(c$/i.test(prev)) return dispatch(replaceBackAndInsert(2, "©"));
-        if (/\(r$/i.test(prev)) return dispatch(replaceBackAndInsert(2, "®"));
-        if (/\(tm$/i.test(prev)) return dispatch(replaceBackAndInsert(3, "™"));
-      }
-    }
-    // Markdown-style input rules on a space at the paragraph start (S4): a prefix
-    // that IS the whole text before the caret converts the block — "#"/"##"/"###…"
-    // → Heading 1..6, "-"/"*" → bullet list, "1."/"1)" → numbered list. The prefix
-    // is deleted and the space is swallowed. Heading rules only fire when that
-    // heading style exists, so nothing is stripped without a conversion.
-    if (data === " " && !sdt && selection && isCollapsed(selection)) {
-      const block = blockById(doc, selection.focus.blockId);
-      if (block && block.kind === "paragraph") {
-        const prev = textOfRuns(block.runs).slice(0, selection.focus.offset);
-        const sheet = doc.stylesheet ?? defaultStylesheet();
-        const h = /^(#{1,6})$/.exec(prev);
-        // styleById spans every style type, so a document defining a CHARACTER
-        // style named Heading1 would otherwise have "# " strip the prefix and
-        // apply it as a paragraph style.
-        const headingStyle = h ? styleById(sheet, `Heading${h[1]!.length}`) : undefined;
-        if (h && headingStyle && styleType(headingStyle) === "paragraph") {
-          dispatch(replaceBackAndInsert(prev.length, ""));
-          dispatch(applyNamedStyle(`Heading${h[1]!.length}`));
-          return;
-        }
-        if (prev === "-" || prev === "*") {
-          dispatch(replaceBackAndInsert(prev.length, ""));
-          dispatch(toggleList("bullet"));
-          return;
-        }
-        if (/^\d+[.)]$/.test(prev)) {
-          dispatch(replaceBackAndInsert(prev.length, ""));
-          dispatch(toggleList("decimal"));
-          return;
-        }
-      }
-    }
+    const typing = data.length === 1 && selection && isCollapsed(selection);
     dispatch(insertText(data));
+    if (typing && selection) dispatch(autoformat(data, selection.focus, (rule) => isAutoformatOn(rule) && (!sdt || !STRUCTURAL.has(rule))));
   };
 
   // ---- Format painter --------------------------------------------------------
@@ -2559,61 +2609,20 @@ export function createEditor(
 
   // ---- Find & replace ---------------------------------------------------------
 
-  interface Match {
-    blockId: string;
-    start: number;
-    end: number;
-    /** A citation, which can be found but not replaced. */
-    cited?: boolean;
-  }
-  let searchQuery: { q: string; matchCase: boolean; wholeWord: boolean } | null = null;
+  let searchQuery: FindQuery | null = null;
   let matches: Match[] = [];
   let matchIndex = -1;
 
-  const isWordChar = (c: string | undefined): boolean => c !== undefined && /[\p{L}\p{N}]/u.test(c);
-
   const runSearch = (): void => {
-    matches = [];
-    if (!searchQuery || searchQuery.q.length === 0) return;
-    const { q, matchCase, wholeWord } = searchQuery;
-    const display = displayDocument(doc);
-    const needle = matchCase ? q : q.toLowerCase();
-    // Body + cell paragraphs; band stories are excluded (their selection needs
-    // story scope — find lands in the body, like Word's default scope).
-    const bandIds = new Set(
-      BAND_CONTAINERS.flatMap((band) => bandParagraphs(doc, band)).map((p) => p.id),
-    );
-    for (const p of paragraphsOf(doc)) {
-      if (bandIds.has(p.id)) continue;
-      // Citations are found by what they say, and taken whole.
-      const stretches = display?.stretches.get(p.id);
-      const text = stretches ? displayText(doc, p.runs) : textOfRuns(p.runs);
-      const hay = matchCase ? text : text.toLowerCase();
-      let from = 0;
-      for (;;) {
-        const i = hay.indexOf(needle, from);
-        if (i < 0) break;
-        const ok = !wholeWord || (!isWordChar(text[i - 1]) && !isWordChar(text[i + needle.length]));
-        if (ok && stretches) {
-          const start = modelOffset(stretches, i);
-          const end = Math.max(start, modelOffset(stretches, i + needle.length));
-          const cited = stretches.some((s) => i < s.shownEnd && i + needle.length > s.shown);
-          const m = cited ? { blockId: p.id, ...wholeCitations(doc, p.id, start, Math.max(end, start + 1)), cited } : { blockId: p.id, start, end };
-          const last = matches[matches.length - 1];
-          if (!cited || last?.blockId !== p.id || last.end <= m.start) matches.push(m);
-        } else if (ok) matches.push({ blockId: p.id, start: i, end: i + needle.length });
-        from = i + Math.max(1, needle.length);
-      }
-    }
+    matches = searchQuery ? findMatches(doc, searchQuery, (p) => isPlaced(p.id)) : [];
   };
 
   const paintSearch = (): void => {
-    const rects = matches.flatMap((m) =>
-      selectionRects(tree, {
-        anchor: { blockId: m.blockId, offset: m.start },
-        focus: { blockId: m.blockId, offset: m.end },
-      }),
-    );
+    const rects = matches.flatMap((m) => {
+      const range = { anchor: { blockId: m.blockId, offset: m.start }, focus: { blockId: m.blockId, offset: m.end } };
+      const scopes = scopesOf(tree, m.blockId);
+      return scopes.length > 0 ? scopes.flatMap((sc) => selectionRects(tree, range, sc)) : selectionRects(tree, range);
+    });
     paint.setSearchRects(rects);
   };
 
@@ -2626,12 +2635,7 @@ export function createEditor(
     }
     matchIndex = ((i % matches.length) + matches.length) % matches.length;
     const m = matches[matchIndex]!;
-    setSelection({
-      anchor: { blockId: m.blockId, offset: m.start },
-      focus: { blockId: m.blockId, offset: m.end },
-    });
-    const rect = caretRect(tree, { blockId: m.blockId, offset: m.start });
-    if (rect) paint.ensureVisible(rect);
+    goTo({ blockId: m.blockId, offset: m.start }, { blockId: m.blockId, offset: m.end });
   };
 
   const search: Editor["search"] = (query, opts = {}) => {
@@ -2646,6 +2650,17 @@ export function createEditor(
   const searchNav: Editor["searchNav"] = (dir) => {
     if (matches.length > 0) gotoMatch(matchIndex + dir);
     return searchState();
+  };
+
+  /** Is a caption's number or a cross-reference in it? Those follow from the document, and
+   *  to replace their text would be to take them out. */
+  const hasWorkedOutText = (m: Match): boolean => {
+    let at = 0;
+    return (blockById(doc, m.blockId)?.runs ?? []).some((r) => {
+      const start = at;
+      at += r.text.length;
+      return start < m.end && at > m.start && r.style.fieldId !== undefined && isDerivedField(doc.fields?.[r.style.fieldId]?.spec);
+    });
   };
 
   const replaceMatchTr = (m: Match, replacement: string): Command => (state) => ({
@@ -2663,8 +2678,7 @@ export function createEditor(
   });
   const searchReplaceCurrent: Editor["searchReplaceCurrent"] = (replacement) => {
     if (matchIndex < 0 || !matches[matchIndex]) return searchState();
-    // What a citation says can't be typed over: on to the next.
-    if (matches[matchIndex]!.cited) return searchNav(1);
+    if (hasWorkedOutText(matches[matchIndex]!)) { gotoMatch(matchIndex + 1); return searchState(); }
     dispatch(replaceMatchTr(matches[matchIndex]!, replacement));
     // afterMutation re-ran the search; land on the match now nearest that spot
     if (matches.length > 0) gotoMatch(Math.min(matchIndex, matches.length - 1));
@@ -2673,7 +2687,7 @@ export function createEditor(
 
   const searchReplaceAll: Editor["searchReplaceAll"] = (replacement) => {
     // Back-to-front so earlier offsets stay valid — ONE transaction, one undo.
-    const all = matches.filter((m) => !m.cited).reverse();
+    const all = matches.filter((m) => !hasWorkedOutText(m)).reverse();
     const count = all.length;
     if (count === 0) return 0;
     const cmd: Command = () => ({
@@ -2703,7 +2717,7 @@ export function createEditor(
 
   const compositionStyle = (at: DocPosition): CharStyle | undefined => {
     const block = blockById(doc, at.blockId);
-    const inherited = block ? styleAtRuns(block.runs, at.offset) : undefined;
+    const inherited = block ? typingStyleAt(block.runs, at.offset) : undefined;
     return inherited ? { ...inherited, underline: true } : undefined;
   };
 
@@ -2786,26 +2800,11 @@ export function createEditor(
       // stays inside the control — see splitParagraph / the splitParagraph op.
       const focus = selection?.focus;
       if (focus && inlineSdtAtPosition(doc, focus)) return;
+      const at = selection && isCollapsed(selection) ? selection.focus : null;
       dispatch(splitParagraph());
+      if (at) dispatch(autoformat("\n", at, isAutoformatOn));
     },
-    onPaste: ({ html, text }) => {
-      if (sdtBlocksEdit()) return;
-      if (html) {
-        const fragment = htmlToFragment(html);
-        if (fragment) {
-          dispatch(insertFragment(fragment));
-          return;
-        }
-      }
-      if (!text) return;
-      // Plain text: insert through insertText so it inherits the caret style.
-      const parts = text.replace(/\r\n?/g, "\n").split("\n");
-      dispatch(insertText(parts[0] ?? "", "paste"));
-      for (let i = 1; i < parts.length; i++) {
-        dispatch(splitParagraph());
-        if (parts[i]!.length > 0) dispatch(insertText(parts[i]!, "paste"));
-      }
-    },
+    onPaste: (clip) => pasteClip(clip),
     onCompositionStart,
     onCompositionUpdate,
     onCompositionEnd,
@@ -2901,16 +2900,65 @@ export function createEditor(
       const rect = caretRect(tree, { blockId, offset: 0 });
       if (rect) paint.ensureVisible(rect);
     },
-    onAnchorJump: (anchorName: string, fromBlockId: string | null): void => {
-      const target = resolveAnchorTarget(anchorName, fromBlockId);
-      if (!target) return;
-      setSelection({ anchor: { blockId: target, offset: 0 }, focus: { blockId: target, offset: 0 } });
-      const rect = caretRect(tree, { blockId: target, offset: 0 });
-      if (rect) paint.ensureVisible(rect);
-    },
+    onAnchorJump: (anchorName, fromBlockId) => goToAnchor(anchorName, fromBlockId),
   });
 
-  const keymapHandler = createKeymapHandler({ dispatch, undo, redo, toggleStyle });
+  /** Over a selection now, or at a caret for what is typed next. */
+  const setCharStyle = (patch: Partial<CharStyle>): void => {
+    if (selection && !isCollapsed(selection)) {
+      dispatch(setCharStyleCmd(patch));
+      return;
+    }
+    if (!selection) return;
+    pendingStyle = { ...(pendingStyle ?? {}), ...patch }; // applies to next typed text
+    mirror.announce("formatting set for next text");
+    notifyChange(); // keep the ribbon's font/size controls in sync
+  };
+  const align = (align: ParaStyle["align"]): void => {
+    if (selectedObject) {
+      if (align === "justify") return; // objects don't justify
+      if (selectedIsImage()) dispatch(setImageProps(selectedObject, { align }));
+      else if (selectedIsShape()) dispatch(setShapeProps(selectedObject, { align }));
+      else dispatch(setEquationAlignCmd(selectedObject, align)); // display equation
+      return;
+    }
+    dispatch(setAlignment(align));
+  };
+  const caretStyle = (): Partial<CharStyle> => {
+    const block = selection && blockById(doc, selection.focus.blockId);
+    return { ...(block ? styleAtRuns(block.runs, selection!.focus.offset) : {}), ...(pendingStyle ?? {}) };
+  };
+  const stepFontSize = (direction: 1 | -1, by: "point" | "preset"): void => {
+    if (selection && !isCollapsed(selection)) dispatch(stepFontSizeCmd(direction, by));
+    else setCharStyle({ fontSizePx: steppedFontSize(caretStyle().fontSizePx ?? DEFAULT_CHAR_STYLE.fontSizePx, direction, by) });
+  };
+
+  const keymapHandler = createKeymapHandler({
+    dispatch,
+    undo,
+    redo,
+    toggleStyle,
+    setCharStyle,
+    toggleBaseline: (which) => {
+      if (selection && !isCollapsed(selection)) dispatch(toggleVerticalAlign(which));
+      else setCharStyle({ verticalAlign: caretStyle().verticalAlign === which ? undefined : which });
+    },
+    stepFontSize,
+    align,
+    indent: (direction) => {
+      const inList = selection && blockById(doc, selection.focus.blockId)?.style.list;
+      dispatch(inList ? changeListLevel(direction) : adjustIndentCmd(direction * (options.behavior?.indentStepPx ?? INDENT_STEP_PX)));
+    },
+    editLink: () => editLink(selection && linkAtPosition(doc, selection.focus)),
+    comment: () => startComment(),
+    cite: () => openCitation(),
+    canCite: () => mode !== "view" && features.on("citations"),
+    spelling: () => void nextMistake(),
+    canCheckSpelling: () => mode !== "view" && spelling.options !== null,
+    canEdit: () => mode !== "view",
+    canComment: () => mode !== "view" || options.commentOnly === true,
+    ...(options.isHostShortcut ? { isHostShortcut: options.isHostShortcut } : {}),
+  });
   container.addEventListener("keydown", keymapHandler);
 
   // ---- clipboard (context-menu Cut/Copy/Paste) -----------------------------
@@ -2924,23 +2972,50 @@ export function createEditor(
     return cmp <= 0 ? [selection.anchor, selection.focus] : [selection.focus, selection.anchor];
   };
 
+  const selectedRanges = (): { para: Paragraph; start: number; end: number }[] => {
+    const whole = (para: Paragraph) => ({ para, start: 0, end: textOfRuns(para.runs).length });
+    if (cellSelection) {
+      const found = findTableById(doc, cellSelection.tableId);
+      if (!found) return [];
+      const grid = buildTableGrid(found.table);
+      const { anchor: a, focus: f } = cellSelection;
+      const r = normalizeRect(grid, { r0: a.row, c0: a.col, r1: f.row, c1: f.col });
+      const cells = new Set(grid.slots.slice(r.r0, r.r1 + 1).flatMap((row) => row.slice(r.c0, r.c1 + 1).map((s) => s?.cell)));
+      return [...cells].flatMap((c) => c?.blocks ?? []).flatMap((b) => (b.kind === "paragraph" ? [whole(b)] : []));
+    }
+    const o = orderedSelection();
+    if (!o) return [];
+    const [from, to] = [blockIndexOf(doc, o[0].blockId), blockIndexOf(doc, o[1].blockId)];
+    if (from < 0 || to < from) return [];
+    // A selection in the body passes over text boxes, headers and footers.
+    const [boxes, bands] = [shapeTextParagraphIds(doc), bandParagraphIds(doc)];
+    const [inBox, inBand] = [boxes.has(o[0].blockId), bands.has(o[0].blockId)];
+    return paragraphsOf(doc)
+      .slice(from, to + 1)
+      .filter((p) => boxes.has(p.id) === inBox && bands.has(p.id) === inBand)
+      .map((p) => {
+        const { para, start, end } = whole(p);
+        return { para, start: p.id === o[0].blockId ? o[0].offset : start, end: p.id === o[1].blockId ? o[1].offset : end };
+      });
+  };
+
   // The clipboard flavors for the active selection: a rectangular cell selection
   // serializes as an HTML table + tab-separated text; otherwise the text range.
   const clipboardPayload = (): { html: string; text: string } | null => {
     if (cellSelection) {
-      const found = findTableById(displayDocument(doc)?.doc ?? doc, cellSelection.tableId);
+      const { doc: shown } = displayDocument(doc);
+      const found = findTableById(shown, cellSelection.tableId);
       if (!found) return null;
       return tableRectToClipboard(found.table, {
         r0: cellSelection.anchor.row,
         c0: cellSelection.anchor.col,
         r1: cellSelection.focus.row,
         c1: cellSelection.focus.col,
-      });
+      }, shown);
     }
     const o = orderedSelection();
     if (!o) return null;
-    const fragment = extractFragment(paragraphsOf(doc), o[0], o[1], doc);
-    return { html: fragmentToHtml(fragment), text: fragmentToPlainText(fragment) };
+    return rangeToClipboard(doc, paragraphsOf(doc), o[0], o[1]);
   };
 
   const copySelection = async (): Promise<void> => {
@@ -2963,43 +3038,118 @@ export function createEditor(
     }
   };
 
-  const pasteText = (text: string): void => {
-    const parts = text.replace(/\r\n?/g, "\n").split("\n");
-    dispatch(insertText(parts[0] ?? "", "paste"));
-    for (let i = 1; i < parts.length; i++) {
-      dispatch(splitParagraph());
-      if (parts[i]!.length > 0) dispatch(insertText(parts[i]!, "paste"));
-    }
+  const paste = (pasted: Pasted, plain = false): void => {
+    dispatch(insertPasted(pasted, { plain, maxImageWidthPx: contentWidth() }));
   };
 
-  const pasteFromClipboard = async (): Promise<void> => {
+  const pastePlain = (text: string): void => {
+    const focus = selection?.focus;
+    const table = focus && isInCell(doc, focus.blockId) ? plainTable(text) : null;
+    if (table) return paste({ blocks: [table], lists: [], inline: false, missingImages: 0 });
+    // A control within a line can't hold a second one.
+    const oneLine = focus && inlineSdtAtPosition(doc, focus);
+    const blocks = plainLines(oneLine ? text.replace(/\s*[\r\n]+\s*/g, " ") : text);
+    paste({ blocks, lists: [], inline: blocks.length === 1, missingImages: 0 }, true);
+  };
+
+  /** Insert picture files at the caret. */
+  const insertImageFiles = async (files: Blob[]): Promise<void> => {
+    if (mode === "view" || sdtBlocksEdit()) return;
+    const read = await Promise.allSettled(files.map(storeImage));
+    const blocks = read.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+    if (blocks.length < files.length) options.onNotice?.("A picture could not be opened. PNG, JPEG, GIF, WebP and SVG work everywhere.");
+    if (blocks.length > 0) paste({ blocks, lists: [], inline: false, missingImages: 0 });
+  };
+
+  const pasteClip = (clip: Clip, plain = false): void => {
+    if (mode === "view" || sdtBlocksEdit()) return;
+    const { text } = clip;
+    if (cellSelection) {
+      const table = findTableById(doc, cellSelection.tableId)?.table;
+      const { anchor: a, focus: f } = cellSelection;
+      const cell = table && buildTableGrid(table).slots[Math.min(a.row, f.row)]?.[Math.min(a.col, f.col)]?.cell;
+      const first = cell?.blocks.find((b) => b.kind === "paragraph");
+      if (!first) return;
+      setCellSelection(null);
+      const at = { blockId: first.id, offset: 0 };
+      setSelection({ anchor: at, focus: at });
+    }
+    const url = text ? linkOf(text.trim()) : null;
+    if (url && !plain && selection && !isCollapsed(selection) && selection.anchor.blockId === selection.focus.blockId) return dispatch(setLinkCmd(url));
+
+    const pasted = !plain && clip.html ? parsePasted(clip.html) : null;
+    const pictures = plain ? [] : clip.files.filter((f) => f.type.startsWith("image/"));
+    // A picture copied in a browser comes both as itself and as HTML with its address;
+    // cells copied in Excel come both as a table and as a picture of it.
+    if (pictures.length > 0 && !text?.trim() && !pasted?.blocks.some((b) => b.kind !== "image")) return void insertImageFiles(pictures);
+    if (!pasted || (selection && inlineSdtAtPosition(doc, selection.focus))) {
+      if (text) pastePlain(text);
+      return;
+    }
+    const tell = (missing: number): void => {
+      if (missing > 0) options.onNotice?.(missing === 1 ? "A picture was left out. Copy the picture itself to paste it." : `${missing} pictures were left out. Copy a picture itself to paste it.`);
+    };
+    const images = pastedImages(pasted);
+    if (images.length === 0) {
+      paste(pasted);
+      tell(pasted.missingImages);
+      return;
+    }
+    void storePasted(images).then((unreadable) => {
+      paste(pasted);
+      tell(pasted.missingImages + unreadable);
+    });
+  };
+
+  const pasteFromClipboard = async (plain = false): Promise<void> => {
     if (sdtBlocksEdit()) return;
+    const clip: Clip = { html: null, text: null, files: [] };
     try {
-      const items = await navigator.clipboard.read();
+      // Without this a browser takes Word's lists and styles out of the HTML.
+      const items = await (navigator.clipboard.read as (o?: { unsanitized: string[] }) => Promise<ClipboardItems>)({ unsanitized: ["text/html"] }).catch(() =>
+        navigator.clipboard.read(),
+      );
       for (const it of items) {
-        if (it.types.includes("text/html")) {
-          const html = await (await it.getType("text/html")).text();
-          const frag = htmlToFragment(html);
-          if (frag) {
-            dispatch(insertFragment(frag));
-            return;
-          }
-        }
-      }
-      for (const it of items) {
-        if (it.types.includes("text/plain")) {
-          pasteText(await (await it.getType("text/plain")).text());
-          return;
+        for (const type of it.types) {
+          const blob = await it.getType(type);
+          if (type === "text/html") clip.html = await blob.text();
+          else if (type === "text/plain") clip.text = await blob.text();
+          else if (type.startsWith("image/")) clip.files.push(new File([blob], "picture", { type }));
         }
       }
     } catch {
       try {
-        pasteText(await navigator.clipboard.readText());
+        clip.text = await navigator.clipboard.readText();
       } catch {
-        /* clipboard read blocked */
+        return; // clipboard read blocked
       }
     }
+    pasteClip(clip, plain);
   };
+
+  // ---- dropping files and text ----------------------------------------------
+  const onDragOver = (ev: DragEvent): void => {
+    if (!ev.dataTransfer) return;
+    // Also where nothing can be dropped: the browser would leave the page for the file.
+    ev.preventDefault();
+    ev.dataTransfer.dropEffect = mode === "view" ? "none" : "copy";
+  };
+  const onDrop = (ev: DragEvent): void => {
+    ev.preventDefault();
+    if (mode === "view") return;
+    const clip = clipOf(ev.dataTransfer);
+    const pt = paint.clientToPage(ev.clientX, ev.clientY);
+    const at = pt ? hitTest(tree, pt.pageIndex, pt.x, pt.y, scope()) : null;
+    if (at) setSelection({ anchor: at, focus: at });
+    proxy.focus();
+    if (clip.files.length > 0) {
+      const pictures = clip.files.filter((f) => f.type.startsWith("image/"));
+      if (pictures.length < clip.files.length) options.onNotice?.("Only pictures can be dropped into the document.");
+      if (pictures.length > 0) void insertImageFiles(pictures);
+    } else pasteClip(clip);
+  };
+  container.addEventListener("dragover", onDragOver);
+  container.addEventListener("drop", onDrop);
 
   // ---- contextual right-click menu -----------------------------------------
   // Composition matrix (sections concatenated, only present targets emitted):
@@ -3145,7 +3295,7 @@ export function createEditor(
     });
   };
   /** A one-empty-run fragment carrying the control's base style — used when the
-   *  user clears the editable content entirely (htmlToFragment returns null). */
+   *  user clears the editable content entirely (there are no paragraphs then). */
   const emptyFragmentLike = (id: string): DocFragment => {
     const r = findSdtRanges(doc, id)[0];
     const block = r ? blockById(doc, r.blockId) : undefined;
@@ -3163,13 +3313,13 @@ export function createEditor(
   /** Open the field constructor with its result preview rendered by a child
    *  document (the field's result in the document's real font, not plain text). */
   const openFieldConstructor = (
-    config: Pick<Parameters<typeof showFieldConstructor>[0], "initial" | "baseStyle" | "onApply">,
+    config: Pick<Parameters<typeof showFieldConstructor>[0], "initial" | "baseStyle" | "references" | "onApply">,
   ): void => {
     const child = createChildDocument({ getStyleContext, makeEditor: makeChildEditor });
     showFieldConstructor({
       surfaces,
       ...config,
-      bookmarks: Object.keys(doc.bookmarks ?? {}).sort((a, b) => a.localeCompare(b)),
+      bookmarks: Object.keys(doc.bookmarks ?? {}).filter((name) => !isHiddenBookmark(name)).sort((a, b) => a.localeCompare(b)),
       renderResult: (host, runs) => child.render(host, { kind: "runs", runs }),
       onClose: () => child.destroy(),
     });
@@ -3244,16 +3394,19 @@ export function createEditor(
   let styleMgr: StyleManagerHandle | null = null;
   const openStyleManager = (initialSelection?: { kind: "paragraph" | "character" | "list" | "table"; id: string }): void => {
     if (styleMgr) { styleMgr.refresh(); return; }
-    styleMgr = showStyleManager({
-      surfaces,
-      editor: {
-        getDocument: () => doc,
-        dispatch,
-        createChild: () => createChildDocument({ getStyleContext, makeEditor: makeChildEditor }),
-        focus: () => proxy.focus(),
-      },
-      ...(initialSelection ? { initialSelection } : {}),
-      onClose: () => { styleMgr = null; },
+    withStyleManager(({ showStyleManager }) => {
+      if (destroyed) return;
+      styleMgr = showStyleManager({
+        surfaces,
+        editor: {
+          getDocument: () => doc,
+          dispatch,
+          createChild: () => createChildDocument({ getStyleContext, makeEditor: makeChildEditor }),
+          focus: () => proxy.focus(),
+        },
+        ...(initialSelection ? { initialSelection } : {}),
+        onClose: () => { styleMgr = null; },
+      });
     });
   };
 
@@ -3322,7 +3475,8 @@ export function createEditor(
     return { color: e?.color ?? "#000000", widthPx: e?.widthPx ?? 1, style: e?.style ?? "single" };
   };
 
-  const openTableProperties = (): void => {
+  const openTableProperties = (): void => withTableProperties(({ showTableProperties }) => {
+    if (destroyed) return;
     const captured = cellSelection ?? singleCellAtCaret();
     if (!captured) return;
     const found = findTableById(doc, captured.tableId);
@@ -3416,7 +3570,7 @@ export function createEditor(
         },
       },
     );
-  };
+  });
 
   /** Re-assert a cell selection after a property edit that left the grid intact
    *  (afterMutation clears it defensively), so the highlight stays put while the
@@ -3430,7 +3584,7 @@ export function createEditor(
     const item = (
       label: string,
       onClick: () => void,
-      opts: { icon?: string; shortcut?: string; disabled?: boolean; danger?: boolean } = {},
+      opts: { icon?: string; shortcut?: string; disabled?: boolean; danger?: boolean; feature?: Feature } = {},
     ): MenuEntry => ({ kind: "item", label, onClick, ...opts });
     const sep: MenuEntry = { kind: "sep" };
 
@@ -3461,11 +3615,14 @@ export function createEditor(
       ];
       const cited = citedAtCaret();
       if (cited?.kind === "citation") {
-        m.push(sep, item("Edit citation…", () => openCitation(cited.fieldId)), item("Remove citation", () => dispatch(removeCitationCmd(cited.fieldId)), { danger: true }));
+        m.push(sep, item("Edit citation…", () => openCitation(cited.fieldId), { feature: "citations" }), item("Remove citation", () => dispatch(removeCitationCmd(cited.fieldId)), { danger: true }));
       }
       if (url) m.push(sep, item("Open Hyperlink", () => window.open(url, "_blank", "noopener"), { icon: ICONS.link }));
       return m;
     }
+
+    const captionItem = (id: string): MenuEntry[] =>
+      captionSuggestion(state(), id) ? [item("Insert Caption…", () => openCaptionDialog(id), { feature: "captions" })] : [];
 
     const hasCellSel = !!cellSelection;
     const focus = selection?.focus ?? null;
@@ -3495,6 +3652,7 @@ export function createEditor(
       }),
       item("Copy", () => void copySelection(), { shortcut: "Ctrl+C", disabled: !hasSel }),
       item("Paste", () => void pasteFromClipboard(), { shortcut: "Ctrl+V", disabled: sdtBlocksEdit() }),
+      item("Paste without formatting", () => void pasteFromClipboard(true), { shortcut: "Ctrl+Shift+V", disabled: sdtBlocksEdit() }),
     );
 
     // Comment on the selection (edit mode has no floating chip — suggest mode does).
@@ -3519,7 +3677,14 @@ export function createEditor(
     // Field — regenerate a TOC (Word's F9) or refresh a custom field from the host
     // via the resolveField hook (parse its OOXML, splice in as the new result).
     const field = focus ? fieldAtBlock(doc, focus.blockId) : null;
-    if (field?.kind === "toc") {
+    if (field?.kind === "toc" && field.tocId !== undefined) {
+      const { tocId } = field;
+      entries.push(
+        sep,
+        item("Update List", () => dispatch(updateCaptionListCmd(tocId))),
+        item("Delete List", () => dispatch(removeCaptionListCmd(tocId)), { danger: true }),
+      );
+    } else if (field?.kind === "toc") {
       entries.push(
         sep,
         item("Update Field (TOC)", () => dispatch(updateTocFieldCmd())),
@@ -3575,29 +3740,49 @@ export function createEditor(
     if (cited) {
       entries.push(sep);
       if (cited.kind === "citation") {
-        entries.push(item("Edit citation…", () => openCitation(cited.fieldId)));
-        if (cited.tag) entries.push(item("Open source…", () => openSources(cited.tag)));
+        entries.push(item("Edit citation…", () => openCitation(cited.fieldId), { feature: "citations" }));
+        if (cited.tag) entries.push(item("Open source…", () => openSources(cited.tag), { feature: "citations" }));
         entries.push(item("Remove citation", () => dispatch(removeCitationCmd(cited.fieldId)), { danger: true }));
       } else {
         entries.push(
-          item(cited.all ? "List only cited sources" : "List all sources", () => dispatch(setBibliographyCmd(cited.blockId, !cited.all))),
-          item("Sources…", () => openSources()),
+          item(cited.all ? "List only cited sources" : "List all sources", () => dispatch(setBibliographyCmd(cited.blockId, !cited.all)), { feature: "citations" }),
+          item("Sources…", () => openSources(), { feature: "citations" }),
         );
       }
+    } else if (isMergeField(inlineFieldDef)) {
+      // Filled in for each recipient: nothing here to set or to update.
     } else if (focus && inlineFieldDef?.kind === "builtin" && inlineFieldDef.spec) {
       const def = inlineFieldDef;
       const spec = def.spec!;
       const f = focus;
-      entries.push(sep, item(`Edit Field (${def.name})…`, () =>
-        openFieldConstructor({ initial: spec, baseStyle: caretStyle(f), onApply: (s) => dispatch(editFieldCmd(def.id, s, crossRefResolvers())) }),
-      ));
-      if (spec.type !== "PAGE" && spec.type !== "NUMPAGES") {
+      const target = "bookmark" in spec ? spec.bookmark : undefined;
+      if (target !== undefined && resolveAnchorTarget(target, null)) {
+        entries.push(sep, item("Go to Reference", () => goToAnchor(target, null), { shortcut: "Ctrl+Click" }));
+      }
+      if (spec.type !== "SEQ" && spec.type !== "STYLEREF" && spec.type !== "NOTEREF" && (target === undefined || !isHiddenBookmark(target))) {
+        entries.push(sep, item(`Edit Field (${def.name})…`, () =>
+          openFieldConstructor({ initial: spec, baseStyle: caretStyle(f), onApply: (s) => dispatch(editFieldCmd(def.id, s, crossRefResolvers())) }),
+        isReference(spec.type) ? { feature: "captions" } : {}));
+      }
+      if (spec.type !== "PAGE" && spec.type !== "NUMPAGES" && !isDerivedField(spec)) {
         entries.push(item(`Update Field (${def.name})`, () => dispatch(updateFieldCmd(def.id, crossRefResolvers()))));
       }
     } else if (focus) {
-      entries.push(sep, item("Insert Field…", () =>
-        openFieldConstructor({ baseStyle: caretStyle(focus), onApply: (s) => dispatch(insertFieldCmd(s, crossRefResolvers())) }),
-      ));
+      entries.push(
+        sep,
+        item("Insert Field…", () =>
+          openFieldConstructor({
+            baseStyle: caretStyle(focus),
+            references: features.on("captions"),
+            onApply: (s) => {
+              const insert = (): void => dispatch(insertFieldCmd(s, crossRefResolvers()));
+              if (isReference(s.type)) features.using("captions", () => doc, insert);
+              else insert();
+            },
+          }),
+        ),
+        item("Insert Cross-reference…", () => openCrossReferenceDialog(), { feature: "captions" }),
+      );
     }
 
     // Custom block under the pointer — a registered block type. Select it and
@@ -3640,6 +3825,7 @@ export function createEditor(
               { kind: "item", label: "Right", icon: ICONS.alignRight, onClick: () => dispatch(setEquationAlignCmd(blk.id, "right")) },
             ],
           },
+          ...(canNumberEquation(blk.id) ? [item("Number This Equation", () => { selectObject(null); numberEquation(blk.id); }, { feature: "captions" })] : []),
           item("Delete Equation", () => { selectObject(null); dispatch(removeBlockObject(blk.id)); }, { danger: true }),
         );
       }
@@ -3700,6 +3886,7 @@ export function createEditor(
         item("Crop", () => enterCropMode(imgId)),
         ...(locateImage(doc, imgId)?.image.crop ? [item("Reset Crop", () => dispatch(setImageCropCmd(imgId, null)))] : []),
         item("Alt Text…", () => editAltText(imgId)),
+        ...captionItem(imgId),
         item("Bring to Front", () => dispatch(bringImageToFront(imgId))),
         item("Send to Back", () => dispatch(sendImageToBack(imgId))),
         item("Wrap in Content Control", () => dispatch(wrapImageInContentControl(imgId, "richText", { alias: "Text" })), { icon: ICONS.sdtText }),
@@ -3755,6 +3942,7 @@ export function createEditor(
         ...(canGroupSelection() ? [item("Group", () => groupSelectedShapes(), { icon: ICONS.group })] : []),
         ...(locateShape(doc, shapeId)?.block.group ? [item("Ungroup", () => ungroupSelectedShape(), { icon: ICONS.ungroup })] : []),
         item("Alt Text…", () => editAltText(shapeId)),
+        ...captionItem(shapeId),
         item("Bring to Front", () => dispatch(bringShapeToFront(shapeId))),
         item("Send to Back", () => dispatch(sendShapeToBack(shapeId))),
         // Numeric size/position/rotation authoring — only when the host wired the
@@ -3926,6 +4114,7 @@ export function createEditor(
         })(),
         sep,
         item("Borders & Shading…", () => openTableProperties(), { icon: ICONS.borders }),
+        ...(loc?.kind === "cell" && loc.where === "body" ? captionItem(doc.blocks[loc.bi]!.id) : []),
         // Quick cell vAlign + row toggles (issue #86); the dialog has the full set.
         (() => {
           const captured = cellSelection ?? singleCellAtCaret();
@@ -4016,6 +4205,15 @@ export function createEditor(
     return target && blockById(doc, target) ? target : null;
   };
 
+  const goToAnchor = (anchorName: string, fromBlockId: string | null): void => {
+    const target = resolveAnchorTarget(anchorName, fromBlockId);
+    if (!target) return;
+    setSelection({ anchor: { blockId: target, offset: 0 }, focus: { blockId: target, offset: 0 } });
+    const rect = caretRect(tree, { blockId: target, offset: 0 });
+    // With what is above it: a caption is under its picture.
+    if (rect) paint.ensureVisible(rect, isHiddenBookmark(anchorName) ? "center" : undefined);
+  };
+
   /** Imported TOC entries keep their pre-calculated page numbers; this rewrites
    *  each to the target heading's CURRENT page (from the live layout). An entry
    *  is "label <tab> number" with an in-document anchor link to its heading. */
@@ -4041,6 +4239,29 @@ export function createEditor(
     });
     return edits.length;
   };
+
+  const referenceDialogHost = {
+    surfaces,
+    state: () => state(),
+    dispatch: (cmd: Command) => features.using("captions", () => doc, () => dispatch(cmd)),
+    focus: () => proxy.focus(),
+    pageOf: (blockId: string): number | undefined => {
+      const rect = caretRect(tree, { blockId, offset: 0 });
+      return rect ? tree.pages[rect.pageIndex]!.number : undefined;
+    },
+  };
+  /** Ask for a caption for this object, or for the selected one, or for what the caret is in. */
+  const openCaptionDialog = (objectId: string | null = selectedObject): void => {
+    if (mode === "view") return;
+    withReferenceDialogs((d) => d.showCaptionDialog(referenceDialogHost, objectId));
+  };
+  const openCrossReferenceDialog = (): void => {
+    if (mode === "view") return;
+    withReferenceDialogs((d) => d.showCrossReferenceDialog(referenceDialogHost));
+  };
+  const canNumberEquation = (blockId: string): boolean =>
+    features.on("captions") && !equationHasNumber(doc, blockId) && numberEquationCmd(blockId)(state()) !== null;
+  const numberEquation = (blockId: string): void => features.using("captions", () => doc, () => dispatch(numberEquationCmd(blockId)));
 
   const editAltText = (blockId: string): void => {
     const img = locateImage(doc, blockId)?.image;
@@ -4106,6 +4327,72 @@ export function createEditor(
       };
     };
 
+  /** Shows what can be done about a wrong word, and again once there are suggestions. */
+  const offerCorrections = (word: Word & { blockId: string }, para: Paragraph, show: (entries: MenuEntry[]) => void, done: () => void = () => {}): void => {
+    const then = (act: () => void) => (): void => {
+      act();
+      done();
+    };
+    const wrongWord = (suggestions: MenuEntry[]): MenuEntry[] => [
+      ...suggestions,
+      { kind: "sep" },
+      { kind: "item", label: "Ignore All", onClick: then(() => spelling.ignore(word)) },
+      ...(spelling.options?.addWord ? [{ kind: "item", label: "Add to Dictionary", onClick: then(() => void spelling.addWord(word)) } as const] : []),
+      { kind: "sep" },
+    ];
+    const note = (label: string): MenuEntry => ({ kind: "item", label, disabled: true, onClick: () => {} });
+    if (!spelling.options?.suggest) return show(wrongWord([]).slice(1));
+    show(wrongWord([note("Looking for suggestions…")]));
+    const shown = contextMenu;
+    void spelling
+      .suggest(word)
+      .catch(() => [])
+      .then((found) => {
+        if (contextMenu !== shown || !shown?.isOpen()) return;
+        const fix = (s: string): MenuEntry => ({ kind: "item", label: s, onClick: then(() => dispatch(correctWord({ ...word, para }, s))) });
+        show(wrongWord(found.length > 0 ? found.slice(0, 6).map(fix) : [note("No suggestions")]));
+      });
+  };
+
+  let lookingForMistake = false;
+  /** Goes from one wrong word to the next, as each is dealt with. */
+  const nextMistake = async (goingOn = false): Promise<void> => {
+    if (mode === "view" || !spelling.options || lookingForMistake) return;
+    lookingForMistake = true;
+    const paras = paragraphsOf(doc).filter((p) => isPlaced(p.id));
+    const from = orderedSelectionRange()?.end ?? { blockId: paras[0]?.id ?? "", offset: 0 };
+    // At the caret, the word it is in counts too.
+    const start = selection && isCollapsed(selection) ? { ...from, offset: spelling.at(from.blockId, from.offset)?.start ?? from.offset } : from;
+    const editable = (blockId: string, w: Word): boolean => {
+      const para = blockById(doc, blockId);
+      return para !== undefined && isPlaced(blockId) && !isLocked(para, w);
+    };
+    const word = await spelling
+      .next(paras.map((p) => p.id), start, editable)
+      .catch(() => "failed" as const)
+      .finally(() => (lookingForMistake = false));
+    if (word === undefined || (mode as EditMode) === "view") return;
+    if (word === "failed") return options.onNotice?.("Spelling could not be checked. Try again later.");
+    if (!word) return options.onNotice?.(goingOn ? "No more spelling mistakes." : "No spelling mistakes found.", "info");
+    const { blockId } = word;
+    const para = blockById(doc, blockId)!;
+    goTo({ blockId, offset: word.start }, { blockId, offset: word.end }, "center");
+    refreshSelectionVisuals();
+    proxy.focus();
+    const place = selectionAnchorRect();
+    if (!place) return;
+    const goOn = (): void => void nextMistake(true);
+    offerCorrections(
+      word,
+      para,
+      (entries) => {
+        contextMenu?.close();
+        contextMenu = showContextMenu(place.left, place.top + place.height + 4, [...entries, { kind: "item", label: "Next Mistake", onClick: goOn }], { focus: true });
+      },
+      goOn,
+    );
+  };
+
   // The menu key and Shift+F10 make a contextmenu event that says nothing of where it came from.
   let menuByKey = false;
   const onMenuKey = (ev: KeyboardEvent): void => void (menuByKey = ev.key === "ContextMenu" || (ev.key === "F10" && ev.shiftKey));
@@ -4148,32 +4435,14 @@ export function createEditor(
     const show = (spellingEntries: MenuEntry[]): void => {
       const focus = contextMenu?.isOpen() ? contextMenu.hasFocus() : byKey;
       contextMenu?.close();
-      const all = [...spellingEntries, ...entries];
+      const all = features.menu([...spellingEntries, ...entries]);
       if (all.length > 0) contextMenu = showContextMenu(clientX, clientY, all, { focus });
     };
     const caret = selection && isCollapsed(selection) && !selectedObject && mode !== "view" ? selection.focus : null;
     const word = caret && spelling.at(caret.blockId, caret.offset);
     const para = caret && blockById(doc, caret.blockId);
     if (!caret || !word || !para || isLocked(para, word)) return show([]);
-    const wrongWord = (suggestions: MenuEntry[]): MenuEntry[] => [
-      ...suggestions,
-      { kind: "sep" },
-      { kind: "item", label: "Ignore All", onClick: () => spelling.ignore(word) },
-      ...(spelling.options?.addWord ? [{ kind: "item", label: "Add to Dictionary", onClick: () => void spelling.addWord(word) } as const] : []),
-      { kind: "sep" },
-    ];
-    const note = (label: string): MenuEntry => ({ kind: "item", label, disabled: true, onClick: () => {} });
-    if (!spelling.options?.suggest) return show(wrongWord([]).slice(1));
-    show(wrongWord([note("Looking for suggestions…")]));
-    const shown = contextMenu;
-    void spelling
-      .suggest(word)
-      .catch(() => [])
-      .then((found) => {
-        if (contextMenu !== shown || !shown?.isOpen()) return;
-        const fix = (s: string): MenuEntry => ({ kind: "item", label: s, onClick: () => dispatch(correctWord({ ...word, blockId: caret.blockId, para }, s)) });
-        show(wrongWord(found.length > 0 ? found.slice(0, 6).map(fix) : [note("No suggestions")]));
-      });
+    offerCorrections({ ...word, blockId: caret.blockId }, para, show);
   };
   container.addEventListener("contextmenu", onContextMenu);
 
@@ -4390,6 +4659,7 @@ export function createEditor(
     getDocument(): Document {
       return doc;
     },
+    getSelectedRanges: selectedRanges,
     getSelection(): DocSelection | null {
       return selection;
     },
@@ -4450,6 +4720,7 @@ export function createEditor(
     getKnownUsers: (): UserInfo[] => mentionableUsers(),
     setKnownUsers: (users: UserInfo[]): void => { knownUsers = users; },
     setSpellcheck: (opts) => spelling.setOptions(opts),
+    nextMistake: () => void nextMistake(),
     acceptSuggestion: (id: string): void => commitResolution(acceptSuggestion(doc, review, id)),
     rejectSuggestion: (id: string): void => commitResolution(rejectSuggestion(doc, review, id)),
     acceptAllSuggestions: (): void => commitResolution(acceptAllSuggestions(doc, review)),
@@ -4461,16 +4732,8 @@ export function createEditor(
     applyRemoteReviewOp,
     dispatch,
     toggleStyle,
-    setCharStyle(patch: Partial<CharStyle>): void {
-      if (selection && !isCollapsed(selection)) {
-        dispatch(setCharStyleCmd(patch));
-        return;
-      }
-      if (!selection) return;
-      pendingStyle = { ...(pendingStyle ?? {}), ...patch }; // applies to next typed text
-      mirror.announce("formatting set for next text");
-      notifyChange(); // keep the ribbon's font/size controls in sync
-    },
+    setCharStyle,
+    stepFontSize,
     currentFormat(): CurrentFormat {
       const focus = selection?.focus;
       const block = focus ? blockById(doc, focus.blockId) : undefined;
@@ -4533,16 +4796,7 @@ export function createEditor(
       const loc = locateParagraph(doc, focus.blockId);
       return loc ? paragraphAt(doc, loc).style : null;
     },
-    align(align: ParaStyle["align"]): void {
-      if (selectedObject) {
-        if (align === "justify") return; // objects don't justify
-        if (selectedIsImage()) dispatch(setImageProps(selectedObject, { align }));
-        else if (selectedIsShape()) dispatch(setShapeProps(selectedObject, { align }));
-        else dispatch(setEquationAlignCmd(selectedObject, align)); // display equation
-        return;
-      }
-      dispatch(setAlignment(align));
-    },
+    align,
     inspectContentControl: inspectSdtAtCaret,
     activeContentControlId: activeSdtId,
     recalculateToc,
@@ -4609,17 +4863,20 @@ export function createEditor(
       if (!range || !blockById(doc, range.start.blockId)) return;
       const rect = caretRect(tree, range.start, scope());
       if (!rect) return; // anchored in hidden/unplaced content — nothing to show
-      setSelection({ anchor: range.start, focus: range.end });
+      setSelection({ anchor: range.start, focus: range.whole ? { ...range.end, offset: textOfRuns(blockById(doc, range.end.blockId)!.runs).length } : range.end });
       paint.ensureVisible(rect, "center");
     },
+    drawReview: (draw: (tree: LayoutTree) => ReviewDecorations): void => {
+      reviewDrawing = draw;
+      refreshReviewDecorations();
+    },
+    revealRect: ({ pageIndex, x, y, height }: Rect): void => paint.ensureVisible({ pageIndex, x, y, height }, "center"),
     revealReview: (id: string): void => {
       const anchor = (review.suggestions.find((s) => s.id === id) ?? review.threads.find((t) => t.id === id))?.anchor;
-      if (!anchor || !blockById(doc, anchor.start.blockId)) return;
-      const rect = caretRect(tree, anchor.start, scope());
-      if (!rect) return; // anchored in unplaced content
-      setSelection({ anchor: anchor.start, focus: anchor.end });
-      paint.ensureVisible(rect, "center");
+      if (anchor && blockById(doc, anchor.start.blockId)) goToStop({ id, ...anchor });
     },
+    goToReview,
+    settleSuggestion,
     selectAll: (): void => {
       const paras = doc.blocks.filter((b): b is import("@cw/shared").Paragraph => b.kind === "paragraph");
       const first = paras[0];
@@ -4693,6 +4950,15 @@ export function createEditor(
         }),
       );
     },
+    openCaptionDialog: () => openCaptionDialog(),
+    openCaptionListDialog: (): void => {
+      if (mode !== "view") withReferenceDialogs((d) => d.showCaptionListDialog(referenceDialogHost));
+    },
+    openCrossReferenceDialog,
+    captionListAtCaret: (): string | null =>
+      (selection && blockById(doc, selection.focus.blockId)?.style.tocEntry?.tocId) ?? null,
+    canNumberEquation,
+    numberEquation,
     caretInToc: (): boolean => {
       if (!selection) return false;
       const id = selection.focus.blockId;
@@ -4708,12 +4974,9 @@ export function createEditor(
       return b?.kind === "paragraph" && textOfRuns(b.runs).length === 0;
     },
     reviewAtCaret: (): { kind: "comment" | "suggestion"; id: string; resolved?: boolean } | null => {
-      if (!selection) return null;
-      const caret = selection.focus;
-      const inAnchor = (a: { start: DocPosition; end: DocPosition }): boolean =>
-        comparePositions(tree, a.start, caret, scope()) <= 0 && comparePositions(tree, caret, a.end, scope()) <= 0;
-      for (const s of review.suggestions) if (inAnchor(s.anchor)) return { kind: "suggestion", id: s.id };
-      for (const t of review.threads) if (inAnchor(t.anchor)) return { kind: "comment", id: t.id, resolved: t.status === "resolved" };
+      const suggestion = suggestionAtCaret();
+      if (suggestion) return { kind: "suggestion", id: suggestion.id };
+      for (const t of review.threads) if (caretIn(t.anchor)) return { kind: "comment", id: t.id, resolved: t.status === "resolved" };
       return null;
     },
     noteAtCaret: (): { kind: "footnote" | "endnote"; id: string } | null =>
@@ -4765,6 +5028,7 @@ export function createEditor(
     canUndo: (): boolean => mayReplay(undoMgr.nextUndo) && undoMgr.canUndo,
     canRedo: (): boolean => mayReplay(undoMgr.nextRedo) && undoMgr.canRedo,
     destroy(): void {
+      destroyed = true;
       cancelFormatPainter();
       searchClear();
       closeContextMenu();
@@ -4798,6 +5062,8 @@ export function createEditor(
       spelling.destroy();
       mirror.destroy();
       proxy.destroy();
+      container.removeEventListener("dragover", onDragOver);
+      container.removeEventListener("drop", onDrop);
       paint.destroy();
     },
   };

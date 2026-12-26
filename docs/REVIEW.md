@@ -463,6 +463,8 @@ ed.addComment(body: string): string;               // anchors to current selecti
 ed.replyToComment(threadId, body): void;
 ed.resolveThread(threadId, resolved = true): void;
 ed.exportDocx({ tracked?: "reject" | "accept" | "keep" }): Promise<Blob>; // §7; default "reject"
+ed.compareWith(other: Document | ArrayBuffer | File): Promise<CompareResult>; // §10
+//   → { changes: CompareChange[], exportDocx(): Promise<Blob>, close(): void }
 
 // events (added to WordCanvasEventMap)
 ed.on("suggestionAdded",  ({ suggestion }) => …);
@@ -474,3 +476,28 @@ ed.on("modeChanged",      ({ mode }) => …);         // edit | suggest | view
 
 All of it is additive: existing constructor options, events, and the core
 document model are unchanged.
+
+---
+
+## 10. Comparing two documents
+
+Review ▸ Compare, "Compare with now" on an old version, and `ed.compareWith(other)` show what is
+different between two documents. That has no part in the review layer: the result is a document of
+its own, shown read-only over the editor, and nothing in it can be accepted.
+
+- `compareDocuments(before, after)` (`shared/src/compare`) gives one document that has everything of
+  both, a list of `changes` as a person would count them, and `marks` that say what in the document
+  came or went. The model is Word's: text is there or not, and so is the end of each paragraph. Drop
+  what came and the first version is left; drop what went and it is the second. The tests hold it
+  to that with random edits.
+- Paragraphs, rows and notes are paired first, by equal text and then by how many words they share
+  (`align.ts`); then words within a pair (`text.ts`). A paragraph of three words or more that is
+  gone in one place and new in another was moved. Fields whose result changes by itself, such as
+  page numbers and dates, are compared by what they show, not by the number of the day.
+- `frontend/src/compare` runs that in a worker, draws the marks (`draw.ts`), and lists the changes.
+- For Word, `review/ooxml/compared.ts` hands the marks to the same bookmark trick as in §7, in
+  headers, footers and notes as well, with `w:moveFrom`/`w:moveTo` and `w:pPrChange`.
+- What Word has no tracked change for is listed, and left as in the newer version in the file: how a
+  table or a picture looks, page setup, a new table of contents. A table whose number of columns
+  changed counts as one that went and one that came, and so does one with merged cells and other
+  rows. Text in shapes is not compared word by word.

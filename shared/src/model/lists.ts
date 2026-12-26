@@ -111,7 +111,7 @@ const DEFAULT_BULLET = "•";
 const BULLETS = [DEFAULT_BULLET, "◦", "▪"];
 const NUMBER_FORMATS: ListNumberFormat[] = ["decimal", "lowerLetter", "lowerRoman"];
 
-const levelIndentPx = (i: number): number => LIST_INDENT_STEP_PX * (i + 1);
+export const levelIndentPx = (i: number): number => LIST_INDENT_STEP_PX * (i + 1);
 
 export function defaultListDefinition(kind: "bullet" | "decimal"): ListDefinition {
   const levels: ListLevel[] = [];

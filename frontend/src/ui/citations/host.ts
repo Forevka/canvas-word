@@ -23,6 +23,8 @@ export interface CitationEnv {
   host: CitationsOptions;
   state(): EditorState;
   dispatch(cmd: Command): void;
+  /** The same for a new citation or list of sources. */
+  insert(cmd: Command): void;
   /** Changes to the text are only suggested. */
   suggesting(): boolean;
   focus(): void;

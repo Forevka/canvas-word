@@ -5,10 +5,28 @@
 // exactly why it survived, so these tests synthesise non-Latin events explicitly.
 
 import { describe, it, expect, vi } from "vitest";
-import { createKeymapHandler, isCitationChord, type KeymapDeps } from "./keymap";
+import { createKeymapHandler, KEYMAP_ENTRIES, type KeymapDeps } from "./keymap";
 
 function setup() {
-  const deps: KeymapDeps = { dispatch: vi.fn(), undo: vi.fn(), redo: vi.fn(), toggleStyle: vi.fn() };
+  const deps: KeymapDeps = {
+    dispatch: vi.fn(),
+    undo: vi.fn(),
+    redo: vi.fn(),
+    toggleStyle: vi.fn(),
+    setCharStyle: vi.fn(),
+    toggleBaseline: vi.fn(),
+    stepFontSize: vi.fn(),
+    align: vi.fn(),
+    indent: vi.fn(),
+    editLink: vi.fn(),
+    comment: vi.fn(),
+    cite: vi.fn(),
+    spelling: vi.fn(),
+    canEdit: () => true,
+    canComment: () => true,
+    canCite: () => true,
+    canCheckSpelling: () => false,
+  };
   return { handle: createKeymapHandler(deps), deps };
 }
 
@@ -101,21 +119,78 @@ describe("createKeymapHandler does not claim AltGr keystrokes", () => {
   });
 });
 
-describe("isCitationChord (Ctrl+Alt+C)", () => {
-  const press = (key: string, code: string, mods: object, altGr = false): KeyboardEvent =>
-    ({ key, code, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, getModifierState: (m: string) => altGr && m === "AltGraph", ...mods }) as unknown as KeyboardEvent;
-  const ctrlAlt = { ctrlKey: true, altKey: true };
+describe("the shortcuts of a word processor", () => {
+  const ctrl = { ctrlKey: true };
+  const shift = { ctrlKey: true, shiftKey: true };
+  const alt = { ctrlKey: true, altKey: true };
+  /** What a key does: the name of the dependency it calls, and with what. */
+  const does = (e: KeyboardEvent, over: Partial<KeymapDeps> = {}): string => {
+    const { deps } = setup();
+    Object.assign(deps, over);
+    createKeymapHandler(deps)(e);
+    const calls = Object.entries(deps).flatMap(([name, f]) => (vi.isMockFunction(f) ? f.mock.calls.map((args) => (name === "dispatch" ? name : `${name} ${args.join(" ")}`)) : []));
+    expect(vi.mocked(e.preventDefault).mock.calls.length > 0).toBe(calls.length > 0);
+    return calls.join(", ");
+  };
 
-  it("is that key on any layout, and Cmd+Option+C on a Mac", () => {
-    expect(isCitationChord(press("c", "KeyC", ctrlAlt), false)).toBe(true);
-    expect(isCitationChord(press("с", "KeyC", ctrlAlt), false)).toBe(true); // Ukrainian
-    expect(isCitationChord(press("ç", "KeyC", { metaKey: true, altKey: true }), true)).toBe(true);
+  it("align, indent, sizes, baseline, link", () => {
+    expect(does(kev("l", "KeyL", ctrl))).toBe("align left");
+    expect(does(kev("у", "KeyE", ctrl))).toBe("align center");
+    expect(does(kev("m", "KeyM", ctrl))).toBe("indent 1");
+    expect(does(kev("M", "KeyM", shift))).toBe("indent -1");
+    expect(does(kev(">", "Period", shift))).toBe("stepFontSize 1 preset");
+    expect(does(kev("Б", "Comma", shift))).toBe("stepFontSize -1 preset");
+    expect(does(kev("]", "BracketRight", ctrl))).toBe("stepFontSize 1 point");
+    expect(does(kev("=", "Equal", ctrl))).toBe("toggleBaseline sub");
+    expect(does(kev("+", "Equal", shift))).toBe("toggleBaseline super");
+    expect(does(kev("k", "KeyK", ctrl))).toBe("editLink ");
+    expect(does(kev("X", "KeyX", shift))).toBe("toggleStyle strikethrough");
+    expect(does(kev("%", "Digit5", { altKey: true, shiftKey: true }))).toBe("toggleStyle strikethrough");
+    expect(does(kev("m", "KeyM", alt))).toBe("comment ");
+    expect(does(kev("с", "KeyC", alt))).toBe("cite ");
+    expect(does(kev(" ", "Space", ctrl))).toMatch(/^setCharStyle/);
+    expect(does(kev("&", "Digit7", shift))).toBe("dispatch");
   });
 
-  it("leaves AltGr its letters, and other chords alone", () => {
-    expect(isCitationChord(press("ć", "KeyC", ctrlAlt), false)).toBe(false); // Polish
-    expect(isCitationChord(press("c", "KeyC", ctrlAlt, true), false)).toBe(false);
-    expect(isCitationChord(press("c", "KeyC", { ctrlKey: true }), false)).toBe(false);
-    expect(isCitationChord(press("c", "KeyC", { ...ctrlAlt, shiftKey: true }), false)).toBe(false);
+  it("headings by the digit keys, also on a French keyboard and a Mac", () => {
+    expect(does(kev("1", "Digit1", alt))).toBe("dispatch");
+    expect(does(kev("é", "Digit2", alt))).toBe("dispatch");
+    expect(does(kev("™", "Digit2", { metaKey: true, altKey: true }))).toBe("dispatch");
+  });
+
+  it("leaves what AltGr types: German ², Polish ć, French ~, a µ", () => {
+    expect(does(kev("²", "Digit2", alt))).toBe("");
+    expect(does(kev("~", "Digit2", alt))).toBe("");
+    expect(does(kev("µ", "KeyM", alt))).toBe("");
+    expect(does(kev("ć", "KeyC", alt))).toBe("");
+    expect(does(kev("đ", "KeyD", alt))).toBe("");
+    expect(does({ ...kev("1", "Digit1", alt), getModifierState: () => true } as unknown as KeyboardEvent)).toBe("");
+  });
+
+  it("leaves the browser its own keys, and the zoom of a German keyboard", () => {
+    expect(does(kev("R", "KeyR", shift))).toBe("");
+    expect(does(kev("I", "KeyI", shift))).toBe("");
+    expect(does(kev("+", "BracketRight", ctrl))).toBe("");
+  });
+
+  it("does nothing in view mode but what a commenter may", () => {
+    const view = { canEdit: () => false };
+    expect(does(kev("r", "KeyR", ctrl), view)).toBe("");
+    expect(does(kev("m", "KeyM", alt), view)).toBe("comment ");
+    expect(does(kev("m", "KeyM", alt), { ...view, canComment: () => false })).toBe("");
+    expect(does(kev("c", "KeyC", alt), { canCite: () => false })).toBe("");
+    expect(does(kev("F7", "F7"))).toBe(""); // the browser's, without a spellcheck
+    expect(does(kev("F7", "F7"), { canCheckSpelling: () => true })).toBe("spelling ");
+  });
+
+  it("gives way to a shortcut of the host's, except for the first few", () => {
+    const host = { isHostShortcut: () => true };
+    expect(does(kev("k", "KeyK", ctrl), host)).toBe("");
+    expect(does(kev("b", "KeyB", ctrl), host)).toBe("toggleStyle bold");
+  });
+
+  it("never takes the same keys for two things", () => {
+    const chords = KEYMAP_ENTRIES.flatMap((e) => [e.chord, ...(e.also ? [e.also] : [])]);
+    expect(new Set(chords).size).toBe(chords.length);
   });
 });

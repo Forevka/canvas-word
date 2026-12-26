@@ -48,12 +48,15 @@ var builder = engine.NewBuilder(new CreateOptions { PageSize = PageSizeName.Lett
     // Document-level default tab interval (w:defaultTabStop) — 0.75in instead of the
     // engine's 0.5in fallback (#63); the tab-stop demo below visibly honors it.
     .DefaultTabStop(72)
+    .WordGoal(5000)
 
     // Title + subtitle + Table of Contents.
     .Paragraph("canvas-word", p => p.Align(TextAlign.Center).Font("Arial, sans-serif").FontSize(32).Bold().Color(Ink))
     .Paragraph("a canvas-rendered, page-accurate Word editor — rebuilt by the C# builder", p => p.Align(TextAlign.Center).Italic().Color("#5f6368"))
     .Paragraph("Table of Contents", p => p.Bold().FontSize(20).Color(Ink))
     .TableOfContents(new TocOptions { MaxLevel = 2 })
+    .Paragraph("Figures", p => p.Bold().FontSize(20).Color(Ink))
+    .ListOfCaptions("Figure")
 
     // ---- Fields ----
     .Paragraph("Fields", p => p.WithStyle("Heading1"))
@@ -507,6 +510,13 @@ var builder = engine.NewBuilder(new CreateOptions { PageSize = PageSizeName.Lett
         new EquationOptions { Align = EquationAlign.Right })
     .Paragraph("Equations can be drag-resized in the editor; the scale round-trips to .docx:")
     .Equation("E = mc^2", new EquationOptions { Scale = 1.6 })
+    .Paragraph("Numbered equations count through the document, and text can refer to them:")
+    .Equation("a^2 + b^2 = c^2", new EquationOptions { Numbered = true, Bookmark = "pythagoras" })
+    .Paragraph(p => p
+        .Text("As ").CrossReference("pythagoras").Text(" says, and as ").CrossReference("triangle").Text(" shows ")
+        .CrossReference("triangle", ReferenceKind.Position).Text(":"))
+    .Shape(ShapePreset.Triangle, new ShapeOptions { WidthPx = 160, HeightPx = 90, Align = TextAlign.Center })
+    .Caption("Figure", "A triangle", new CaptionOptions { Bookmark = "triangle" })
 
     // ---- Right-to-left / bidirectional ----
     // NOTE: .Direction(Rtl) drives a true bidi (OOXML w:bidi) layout. We demo it with

@@ -198,6 +198,17 @@ describe("losing the connection", () => {
 });
 
 describe("being refused", () => {
+  it("what was missed ends it, rather than asking for it forever", async () => {
+    const fetchChanges = vi.fn(async () => { throw Object.assign(new Error("not open to you"), { status: 403 }); });
+    const { refused } = start({ fetchChanges });
+    await admit({ head: 2 });
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(client.status().state).toBe("failed");
+    expect(refused).toEqual([WS_CLOSE.Forbidden]);
+    expect(fetchChanges).toHaveBeenCalledTimes(1);
+    expect(FakeWS.all).toHaveLength(1);
+  });
+
   it("asks for a new token when the old one expired, and stops if that is refused too", async () => {
     const getToken = vi.fn(async () => "t");
     const { refused } = start({ getToken });
@@ -269,6 +280,41 @@ describe("comments", () => {
     answer({ layer: { docId: "d", baseVersion: 0, suggestions: [], threads: [] }, version: 0 }); // read before it was stored
     await tick();
     expect(seeded.at(-1)!.threads.map((t) => t.id)).toEqual(["mine"]);
+  });
+});
+
+describe("the right to comments and history", () => {
+  it("is told to the app, and the overlay is loaded again when that to comments changes", async () => {
+    const told: unknown[] = [];
+    const seeded: string[][] = [];
+    let threads = [{ id: "t" }];
+    const answers: Array<() => void> = [];
+    const fetchReview = vi.fn(() => {
+      const layer = { docId: "d", baseVersion: 0, suggestions: [], threads: threads as never[] };
+      return new Promise<{ layer: ReviewLayer; version: number }>((r) => answers.push(() => r({ layer, version: 0 })));
+    });
+    start({ fetchReview, onRole: (role, rights) => told.push([role, rights]) }, { seedReview: (l) => seeded.push(l.threads.map((t) => t.id)) });
+    const ws = await admit();
+    // Taken away while the first ones are still on their way.
+    threads = [];
+    ws.deliver({ type: "ready", role: "read", history: false, comments: false, head: 0 });
+    answers[0]!();
+    await tick();
+    answers[1]!();
+    await tick();
+    expect(seeded).toEqual([["t"], []]);
+    ws.deliver({ type: "ready", role: "read", comments: false, head: 0 });
+    await tick();
+    expect(fetchReview).toHaveBeenCalledTimes(2);
+    ws.deliver({ type: "ready", role: "read", head: 0 });
+    await tick();
+    expect(fetchReview).toHaveBeenCalledTimes(3);
+    expect(told).toEqual([
+      ["write", { history: true, comments: true }],
+      ["read", { history: false, comments: false }],
+      ["read", { history: true, comments: false }],
+      ["read", { history: true, comments: true }],
+    ]);
   });
 });
 

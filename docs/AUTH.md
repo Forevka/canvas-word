@@ -59,6 +59,8 @@ A standard JWT signed with HS256, so any JWT library can make one.
 | `exp` | required | Expiry in seconds since 1970, at most 24 hours ahead. A few minutes is plenty |
 | `name` | | Shown on the caret, comments and history. Or `given_name` and `family_name` |
 | `ns` | | Namespace, if you keep several apps or customers apart on one server |
+| `history` | | `false`: only the document as it is now. See [below](#without-the-history-or-the-comments) |
+| `comments` | | `false`: no comments. Only together with the role `read` |
 
 **Node.js**
 
@@ -106,12 +108,62 @@ of each edit and comment from the token, whatever the client claims.
 document until it is accepted, so the server can't tell it from a direct edit. Someone
 with a `write` token and their own client could edit directly.
 
+## Without the history or the comments
+
+A role says what somebody may do, and `read` includes everything there is to see: also text
+that was removed long ago, the names of versions, who edited when, and the comments. For a
+public link that is often too much. Two claims leave it out:
+
+```js
+{ sub: "guest:…", doc: docId, role: "read", history: false, comments: false, exp }
+```
+
+- **`history: false`** goes with any role. Versions, activity, `GET /docs/:id` and copies of an
+  earlier version answer 403, and so does `/changes` for anything before the version the
+  editor was given. Edits still arrive live, so what is removed while somebody has the
+  document open, they have seen. The editor hides the version history, the activity and
+  "Compare with an earlier version".
+- **`comments: false`** leaves comments out of the document, its exports and what arrives
+  live. Suggestions stay, including the text they would delete, since the document can't be
+  read without them. To keep those back too, give out an export instead.
+- Without a claim, or with `true`, everything is as before. Any other value, or
+  `comments: false` with a role above `read`, makes the token invalid.
+- **Upgrade every server before you use them.** One that doesn't know the claims ignores them.
+  An editor of an earlier version can't catch up after a lost connection with `history: false`.
+- An image that was removed can still be fetched by whoever knows its hash.
+
+`authorize` and `restrict` can set `history` and `comments` on what they return.
+What a token withholds, `restrict` can't give back. With `comments: false` the role counts as `read`.
+
+## Guests
+
+Somebody without an account, who came by a public link, gets a token like anyone else. Give
+each their own random `sub` that starts with `guest:`, and keep it with them, in a cookie for example:
+
+```js
+const id = (cookies.guest ??= `guest:${crypto.randomUUID()}`);
+docToken({ id, name: `${askedName || "Guest"} (guest)` }, docId, "comment");
+```
+
+- **The server tells people apart by `sub` only.** Two people with the same one are the same person
+  to it: each can edit and delete what the other wrote. So never use one `sub` for all
+  guests, and never one that a guest can choose.
+- **A name proves nothing.** If guests type their own, one can call themselves "Ada Lovelace". Add
+  something that a guest can't leave out, as above. Without a name they appear as "Anonymous".
+- **Don't let your own users' ids start with `guest:` or `word:`.** The authors in a Word file
+  are `word:` and their name.
+- Someone who loses the cookie comes back as somebody else, and can't edit what they wrote before.
+- Pass the same id and name to the editor as `user`, so that it shows their comments as theirs right away.
+- Any number of guests may have a document open. Those who can only read or comment aren't
+  added to the server's list of users.
+
 ## Your backend talking to the server
 
 Create an API key in the dashboard and send it as `X-API-Key`. It can upload, read,
 export and delete every document in its namespace, so keep it on your backend. Deleting is
 only possible this way: a user's token never allows it, whatever the role. The dashboard's
-own login works the same way.
+own login works the same way, and so do size, versions and open connections of documents
+(`GET /docs/:id/info`, `POST /docs/info`).
 
 ## Several keys, several apps
 
@@ -148,6 +200,8 @@ createApp(store, {
 
 ## Other things worth setting
 
+- **`EXPORT_LINK_SECRET`** (or else `ADMIN_TOKEN_SECRET`) also signs what lets an editor without
+  a right to the history catch up. When it changes, those have to load the document again.
 - **Download links in webhooks** are signed and expire after 24 hours
   (`EXPORT_LINK_TTL_MS`). They work without any other credential until then, but give
   the document without its comments and suggestions: `?tracked=keep` needs a token or key.

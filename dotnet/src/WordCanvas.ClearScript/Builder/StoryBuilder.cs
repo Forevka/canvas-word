@@ -60,6 +60,15 @@ public abstract class StoryBuilderBase<TSelf> where TSelf : StoryBuilderBase<TSe
         return Self;
     }
 
+    /// <summary>Append a caption: "Figure 1: A bridge", in the style "Caption". It is numbered with
+    /// the others that have its label, wherever they are in the document.</summary>
+    public TSelf Caption(string label, string text = "", CaptionOptions? opts = null)
+    {
+        if (opts is not null) JsScope.InvokeMethod("caption", label, text, opts.ToJs(Engine));
+        else JsScope.InvokeMethod("caption", label, text);
+        return Self;
+    }
+
     /// <summary>Data-driven table from a 2D grid of cell text/specs.</summary>
     public TSelf Table(IEnumerable<IEnumerable<CellContent>> rows, TableOptions? opts = null)
     {
@@ -236,6 +245,8 @@ public sealed class ParagraphBuilder
     /// <summary>Proofing/typographic language (OOXML w:lang — @w:val/@w:eastAsia/@w:bidi), each a
     /// BCP-47 tag. Round-trip only; no layout/paint effect.</summary>
     public ParagraphBuilder Lang(RunLangOptions opts) { _js.InvokeMethod("lang", opts.ToJs(_engine)); return this; }
+    /// <summary>Leave the run out of spellcheck (OOXML w:noProof), such as a name or code.</summary>
+    public ParagraphBuilder NoProof(bool on = true) { _js.InvokeMethod("noProof", on); return this; }
     public ParagraphBuilder Link(string url) { _js.InvokeMethod("link", url); return this; }
     public ParagraphBuilder Superscript(bool on = true) { _js.InvokeMethod("superscript", on); return this; }
     public ParagraphBuilder Subscript(bool on = true) { _js.InvokeMethod("subscript", on); return this; }
@@ -389,12 +400,21 @@ public sealed class ParagraphBuilder
         return this;
     }
 
+    /// <summary>A mail merge field: what a letter says to each recipient, from the column
+    /// <paramref name="name"/> of the list of recipients.</summary>
+    public ParagraphBuilder MergeField(string name) { _js.InvokeMethod("mergeField", name); return this; }
+
     /// <summary>A cross-reference to a bookmark as a REF/PAGEREF field.</summary>
     /// <param name="pageRef">true → PAGEREF (the target's page number); false → REF (its text).</param>
-    public ParagraphBuilder CrossReference(string bookmarkName, bool pageRef = false)
+    public ParagraphBuilder CrossReference(string bookmarkName, bool pageRef = false) =>
+        CrossReference(bookmarkName, pageRef ? ReferenceKind.Page : ReferenceKind.Text);
+
+    /// <summary>A cross-reference to a bookmark that shows its text, page, number or position. It
+    /// follows what it refers to.</summary>
+    public ParagraphBuilder CrossReference(string bookmarkName, ReferenceKind kind)
     {
         var opts = Js.Obj(_engine);
-        Js.Set(opts, "kind", pageRef ? "pageRef" : "ref");
+        Js.Set(opts, "kind", EnumJs.Reference(kind));
         _js.InvokeMethod("crossReference", bookmarkName, opts);
         return this;
     }

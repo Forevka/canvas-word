@@ -7,12 +7,13 @@ import type { SpellcheckOptions } from "../spellcheck/spellcheck";
 import type { CitationsOptions } from "../ui/citations/host";
 import type { GetAuthToken } from "../sync/backend";
 import type { ConnectionState } from "../sync/SyncClient";
-import type { DocSelection, Document, Fragment, ReviewLayer, UserInfo } from "@cw/shared";
+import type { CompareChange, DocSelection, Document, Fragment, ReviewLayer, UserInfo } from "@cw/shared";
 import type { ChildDocument, EditMode, FieldResolver } from "../index";
 import type { DecorationSpec } from "../decorations";
 import type { ExportWarning } from "../export/exportDocument";
 import type { ChromePreset, CjkConfig, ContextToolbarSpec, DefaultStyleOverrides, EditorBehavior, EditorTheme, FloatingToolbarConfig, FontsConfig } from "../config";
 import type { CustomizeRibbon } from "../ribbon";
+import type { Feature, FeatureOptions } from "../features";
 import type { EditorCommand } from "../commands";
 import type { LoadProgress } from "./loadProgress";
 
@@ -93,6 +94,12 @@ export interface WordCanvasViewOptions {
    *  embedder ships its own export/save pipeline (e.g. via `onSave` or the
    *  `exportDocx()` handle method) and doesn't want the built-in button. */
   exportDocx?: boolean;
+  /** Show File ▸ Export ▸ More: a web page, Markdown or plain text, as a download. By default
+   *  shown if one of the two buttons above is. */
+  exportText?: boolean;
+  /** File ▸ Print and Ctrl+P. Default true. Set false to leave printing to your own UI (the
+   *  `print()` method keeps working) or Ctrl+P to the browser. */
+  print?: boolean;
   /** Initial presentational zoom (1 = 100%, clamped to [0.25, 5]). Default 1. */
   zoom?: number;
 }
@@ -124,6 +131,18 @@ export interface ExportDocxOptions {
   tracked?: TrackedExport;
 }
 
+/** What `exportText` can write. */
+export type TextFormat = "txt" | "md" | "html";
+
+/** What a comparison found (see `compareWith`). */
+export interface CompareResult {
+  changes: CompareChange[];
+  /** Both versions in one Word file, where every difference is a tracked change. */
+  exportDocx(): Promise<Blob>;
+  /** Close the view, if the user hasn't yet. */
+  close(): void;
+}
+
 export interface EditorHandle {
   getDocument(): Document;
   /** Create a child document sharing this editor's live styles/fonts/theme (see
@@ -143,6 +162,17 @@ export interface EditorHandle {
   exportDocx(options?: ExportDocxOptions): Promise<Blob>;
   /** Export the current document to a PDF Blob. */
   exportPdf(): Promise<Blob>;
+  /** Export the current document as plain text ("txt"), Markdown ("md") or one web page with
+   *  its styles and pictures in it ("html"), without suggestions. Markdown leaves pictures
+   *  out but for their description. */
+  exportText(format: TextFormat): Promise<Blob>;
+  /** Open the browser's print dialog on the PDF. In Firefox and Safari the PDF opens in a new
+   *  tab instead, so call it from a click. */
+  print(): Promise<void>;
+  /** Show what is different in another document, or a Word file, over the editor: this one is
+   *  the older version, the other the newer. The document stays as it is; suggestions in either
+   *  count as accepted. Resolves when the result is shown. */
+  compareWith(other: Document | ArrayBuffer | File): Promise<CompareResult>;
   /** Publish the current document and resolve its shareable link (online only). */
   share(): Promise<string>;
   getDocId(): string | null;
@@ -159,6 +189,8 @@ export interface EditorHandle {
   setKnownUsers(users: UserInfo[]): void;
   /** Turn spellcheck on with another source, or off with null. */
   setSpellcheck(spellcheck: SpellcheckOptions | null): void;
+  /** Leave other features out. Replaces what `features` or the last call said. */
+  setFeatures(features: FeatureOptions): void;
   acceptSuggestion(id: string): void;
   rejectSuggestion(id: string): void;
   acceptAllSuggestions(): void;
@@ -272,6 +304,17 @@ export interface WordCanvasRuntime {
   /** Customize the ribbon: reorder/remove built-ins by id and add custom tabs,
    *  groups, and buttons. Called once at mount with a mutation API. */
   customizeRibbon?: CustomizeRibbon | undefined;
+  /** Leave whole features out: with `false`, nothing in the editor offers to make one. What a
+   *  document already has stays, and can be deleted. All are on by default. `captions` is captions,
+   *  their lists, cross-references, equation numbers and heading numbers; `mailMerge` is the
+   *  Mailings tab; `compare` is Review ▸ Compare and "Compare with now" of the version history.
+   *  `citations` and `watermark` have no effect yet. Your own calls, such as `compareWith()`, work
+   *  all the same. Change it later with `setFeatures`. */
+  features?: FeatureOptions | undefined;
+  /** Somebody used one of these features: put in a caption, list, cross-reference or number,
+   *  finished letters, or opened a comparison. Called at most once for each while this editor
+   *  lives, and never for undo, an opened file or what others do. */
+  onFeatureUsed?: ((feature: Feature) => void) | undefined;
   /** Custom commands + optional keybindings (the command/keymap registry). */
   commands?: EditorCommand[] | undefined;
 }

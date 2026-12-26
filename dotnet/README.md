@@ -263,6 +263,10 @@ var doc = engine.NewBuilder()
 byte[] docx = doc.ExportDocx();   // TOC field already carries live PAGEREF entries + pages
 ```
 
+Captions, lists of them and references to them work the same way: `.Caption("Figure", "A bridge")`,
+`.ListOfCaptions("Figure")`, `.NumberHeadings()`, `.CrossReference(name, ReferenceKind.Number)` and
+`new EquationOptions { Numbered = true }`.
+
 For an explicit, in-memory "Update Fields" on a loaded document (e.g. to materialize an
 empty TOC field's entries from the current headings without a docx round-trip), call
 `UpdateFields` — it returns a new handle:

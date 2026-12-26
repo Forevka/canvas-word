@@ -13,13 +13,13 @@
 
 export type { Block, CharStyle, Document, NamedStyle, ParaStyle, Stylesheet } from "@cw/shared";
 // Model types an author needs to call the new field/SDT/TOC/list methods.
-export type { CitationItem, CitationStyleId, FieldSpec, IfOp, PageNumFmt, SdtProps, SdtType, Source, TocOptions } from "@cw/shared";
+export type { CitationItem, CitationStyleId, FieldSpec, HeadingNumbering, IfOp, PageNumFmt, SdtProps, SdtType, Source, TocOptions } from "@cw/shared";
 export { DocumentBuilder } from "./documentBuilder";
 export type { BandOptions, BibliographyOptions, CreateOptions, ListDefinitionSpec, PageSetup, SectionBreakOptions, TemplateOptions } from "./documentBuilder";
 export { ParagraphBuilder } from "./paragraphBuilder";
 export type { IndentOptions, SpacingOptions } from "./paragraphBuilder";
 export { StoryBuilder } from "./storyBuilder";
-export type { ImageOptions, ListItem, ListOptions } from "./storyBuilder";
+export type { CaptionOptions, EquationOptions, ImageOptions, ListItem, ListOptions } from "./storyBuilder";
 export { RowBuilder, TableBuilder } from "./tableBuilder";
 export type { CellContent, CellOptions, CellSpec, RowOptions, TableOptions } from "./tableBuilder";
 export type { TableStylePreset } from "./tableStyles";

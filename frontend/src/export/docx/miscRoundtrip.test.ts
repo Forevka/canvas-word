@@ -245,6 +245,21 @@ describe("settings.xml — w:defaultTabStop + w:compat", () => {
     expect(out.compatSettings).toEqual([{ name: "compatibilityMode", uri: "http://schemas.microsoft.com/office/word", val: "15" }]);
   });
 
+  it("keeps the goal for the word count as a document variable, next to the file's own", () => {
+    const vars = `<w:docVars><w:docVar w:name="Client" w:val="Aspen"/></w:docVars>`;
+    const doc = runImport(docxWithSettings(vars)).doc;
+    expect(doc.wordGoal).toBeUndefined();
+    const xml = exportedSettingsXml({ ...doc, wordGoal: 20000 });
+    expect(xml.match(/<w:docVars>/g)).toHaveLength(1);
+    expect(xml).toContain('w:name="Client"');
+    const out = roundTrip({ ...doc, wordGoal: 20000 });
+    expect(out.wordGoal).toBe(20000);
+    // Without the goal, only the file's own variable is left.
+    const { wordGoal: _, ...rest } = out;
+    expect(exportedSettingsXml(rest)).toContain(vars);
+    expect(roundTrip({ section: SECTION, blocks: [para([run("hi")])], wordGoal: 900 }).wordGoal).toBe(900);
+  });
+
   it("preserves w15:docId (accepting the w14 variant too)", () => {
     const guid = "{2E7A3C41-9B0D-4F1E-8A2B-1C3D4E5F6071}";
     const r15 = runImport(docxWithSettings(`<w15:docId w15:val="${guid}"/>`)).doc;

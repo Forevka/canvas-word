@@ -7,25 +7,127 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Upgrading a server needs `migrate`, which only adds a table: a 0.13 server runs on the same database, so you can go back.
+
 ### Added
 - **Sources, citations and bibliographies.** Under **References**, "Citation" (Ctrl+Alt+C) finds a source by a word or
   two and cites it, with pages, words around it, several sources at once, or without the author. "Bibliography" lists
   what is cited. Both follow by themselves when text, sources or the style change, also with several people writing.
-  Seven styles: APA 7, MLA 9, Chicago (author-date), Harvard, IEEE, Vancouver and ДСТУ 8302:2015. "Sources" adds, edits,
-  merges and deletes them, and imports BibTeX, RIS and CSL-JSON. In a .docx they are Word's own sources, citations and
-  bibliography, both ways.
+  Copied into another document, citations bring their sources along. Seven styles: APA 7, MLA 9, Chicago
+  (author-date), Harvard, IEEE, Vancouver and ДСТУ 8302:2015. "Sources" adds, edits, merges and deletes them, and
+  imports BibTeX, RIS and CSL-JSON. In a .docx they are Word's own sources, citations and bibliography, both ways.
 - The `citations` option: `lookup` finds a source by a DOI, an ISBN or a title, `library` is a list that you keep for
   the user, and `styles` and `defaultStyle` choose among the styles ([EMBEDDING.md](docs/EMBEDDING.md#citing-sources)).
 - `@forevka/wordcanvas/citations`: the formatter and the BibTeX, RIS and CSL-JSON readers, in the browser and on Node.
 - Builder: `sources()`, `citationStyle()`, `bibliography()` and `citation()`, also in the .NET package.
+- **Word count.** The status bar shows the words, and those of the selection ("120 of 5,400 words"). Click it, or Review ▸
+  Word count, for pages, words, characters, paragraphs and lines, for what to count, and to set a **goal**, which is saved
+  in the document (`Document.wordGoal`, `wordGoal()` in the builder) and drawn as a line in the status bar. Chinese and
+  Japanese are counted by character, as in Word. A list of sources is counted unless you turn that off. Notes, headers and footers are no longer counted unless you ask.
+- **Print**: File ▸ Print and Ctrl+P open the print dialog on the PDF, also in read-only mode, and `print()` does so from your
+  code. `view.print: false` turns the first two off.
+- **Shortcuts from Word**: links (Ctrl+K), alignment (Ctrl+L/E/R/J), headings (Ctrl+Alt+1 to 6, 0 for normal text), font size
+  (Ctrl+Shift+> and <, Ctrl+] and [), sub- and superscript, strikethrough, case (Shift+F3), clear formatting (Ctrl+Space),
+  lists, indents, footnote, endnote, comment, and replace (Ctrl+H). Ctrl+/ lists them. A shortcut of your own `commands` on
+  the same keys wins. Headings 3 to 6 are added to the styles when first used.
+- **Paste** makes lists, headings, tables and spacing of what Word, Google Docs, Excel and web pages put on the clipboard, in one
+  step of undo. Cells of a spreadsheet go into the cells of a table, an address over selected text makes it a link, and
+  Ctrl+Shift+V or the context menu paste without formatting. Pictures can be pasted and dropped; one that the clipboard only
+  has the address of is left out, with a notice, because the editor makes no request to other sites.
+- **While you type**: `->`, fractions, addresses that become links, and `---` with Enter for a line, next to the quotes, dashes, signs
+  and lists there were. Each change is a step of undo of its own, which gives back what was typed, and has a switch in
+  Settings; `behavior.autoformat` sets what is on at first. `3)` starts a list at 3. Raised ordinals (1st) are off.
+- **Leave features out**: `features: { captions: false, citations: false, mailMerge: false, compare: false }` takes them out of the ribbon and of
+  every menu, and `setFeatures()` changes that later. Documents that have them stay as they are. `onFeatureUsed` tells you,
+  once for each, that somebody used one. See [EMBEDDING.md](docs/EMBEDDING.md#leaving-features-out).
+- **Export as a web page, Markdown or plain text**: File ▸ Export ▸ More, and `exportText("html" | "md" | "txt")`. The web page is
+  one file with its styles, pictures and equations in it. Markdown has footnotes, tables and equations as LaTeX, and a
+  picture's description in its place. `view.exportText: false` removes the button.
+- **PDFs have a title, author, subject, keywords and language**, from the Word file or the text.
+- **Going through comments and suggestions**: Review has New comment, which takes the word at the caret if nothing is selected,
+  previous and next for both, and accept or reject and go to the next.
+- **Spelling, from one mistake to the next**: F7, or Review ▸ Proofing ▸ Spelling, goes through the whole document and offers
+  corrections for each. It is there if you gave `spellcheck`, whose `check` then gets words that aren't on screen too.
+- **Language of the text**: Review ▸ Proofing sets it for the selection or the paragraph, for spellcheck, and
+  can keep text out of spellcheck (`CharStyle.noProof`, Word's "Do not check spelling", `noProof()` in the builder).
+- **Compare**: see what is different in another version of a document, with tables, notes, headers and footers, moved
+  paragraphs and formatting. Review ▸ Compare takes a Word file or an earlier version, the version history has
+  "Compare with now", and hosts have `compareWith()`. The result is a view of its own, and can be saved as a Word file in
+  which every difference is a tracked change.
+- **Mail merge**: the new **Mailings** tab writes one letter to many people. Recipients come from a CSV, TSV or Excel file,
+  from cells copied out of a spreadsheet, or are typed in. Fields and rules ("if Title is empty, then …") go into the
+  text, the preview shows the letter of each recipient without touching the document, and the letters come out as one
+  Word file or PDF with page numbers of their own, or as separate files in a zip. All of it happens on the page: the
+  list is never sent anywhere and isn't saved in the document.
+- **Mail merge fields**: `MERGEFIELD` fields of a Word file, also within conditions, headers and notes, are shown as
+  «Name» on a light background and written back as fields. `mergeField()` in the builder and `MergeField()` in .NET.
+- **Server: webhooks about comments and suggestions**: `comment.created`, `comment.replied`, `comment.resolved`,
+  `comment.reopened`, `suggestion.created` and `suggestion.resolved`. They say who did it, in which document and thread,
+  the text and the passage it is about, and who else took part, so that you know whom to notify. Suggestions are
+  counted per person and sent once they have stopped (`suggestionQuietMs`, `SUGGESTION_QUIET_MS`). `"*"` subscribes to
+  every event. Existing webhooks get what they got before. All events have an `id` now, the same each time one is sent.
+- **Server: `GET /docs/:id/text`** gives the plain text and the number of words, for a search index.
+- **Server: `POST /docs/:id/copy`** (`copyDocument()`) makes a new document from an existing one or one of its versions.
+- **Server: `GET /docs/:id/info`** and `POST /docs/info` tell a backend the size of documents, their versions, the last
+  change and how many have them open.
+- [AUTH.md](docs/AUTH.md#guests) says how to let in guests without an account.
+- **Server: readers who see only the present.** The token claims `history: false` and `comments: false` (also for
+  `authorize` and `restrict`) close removed text, versions and activity, and the comments. Until now everybody who may
+  read a document could fetch those. The editor hides what it has no right to. See
+  [AUTH.md](docs/AUTH.md#without-the-history-or-the-comments); upgrade every server and editor before you use them.
+- **Captions.** References ▸ "Insert caption" (also in the menu of a picture, shape or table) numbers a figure, table,
+  equation or a label of your own, with the chapter's number if headings have one. "Number This Equation" puts "(1)" at
+  the right margin. Numbers are worked out while the page is laid out, so inserting, moving or deleting a caption
+  renumbers the rest for everybody at once, and no two people send competing changes.
+- **Lists of figures, tables and equations**, any number of them beside the table of contents, with leader dots, page
+  numbers and Ctrl+click. "Update" in the References tab updates them too.
+- **Cross-references** to headings, numbered items, captions, notes and bookmarks: as text, number, page, or
+  "above/below". They follow what they refer to, and read "[reference not found]" when it is gone.
+- **Numbered headings in one click**: References ▸ "Number headings" (`1, 1.1`, `I., A.` or `Chapter 1, 1.1`).
+- All of these are read from and written to `.docx` as Word's own fields and lists, and are in the `DocumentBuilder`
+  (JavaScript and .NET): `caption()`, `listOfCaptions()`, `numberHeadings()`, `equation(…, { numbered: true })`, and
+  `crossReference()` with `"number"` and `"position"`.
 
 ### Changed
 - The toolbar has a **References** tab (table of contents and notes, which were under Insert) and a **Review** tab.
-- The word count includes the list of sources, as Word's does.
+- `# ` at the start of a line no longer makes a heading unless it is turned on in Settings or `behavior.autoformat`.
+- Enter at the end of a heading or title goes on with normal text.
+- The **command palette** opens with Ctrl+Shift+P or Alt+Q: Ctrl+K is for links now.
+- The collaboration protocol is version 2, for the operation `setWordGoal`. Update the server before the editor.
+- What is typed right before or after a field isn't part of the field any more.
+- Server: `POST /admin/webhooks` refuses events that don't exist, and `PATCH /admin/webhooks/:id` can change `events`.
+- Server: people who can only read or comment aren't added to the list of users any more.
+- Server, for your own code: a `ChangeStore` of your own needs `getBrief`, `getDocumentInfo`, `setWebhookEvents`,
+  `openReviewBatch` and `claimReviewBatches`, and `getReviewSnapshot` takes a version. `WebhookDispatcher.onReviewOp`
+  takes the whole envelope.
 
 ### Fixed
-- A .docx with a footnote or endnote that was made in the editor or by the builder opens in Word. Word called it
-  damaged, because the notes' ids weren't numbers.
+- **Find** looks in headers, footers and text boxes too, and goes there. The bar fits on a phone, its buttons work with Enter, and
+  Replace isn't offered in viewing mode. Going to a comment or suggestion works from within a header.
+- Suggestions can't be accepted or rejected while viewing, or by someone who may only comment, in the Review pane or by
+  `acceptSuggestion` and the like. The server refused it anyway.
+- Undoing a rejected insertion, or an accepted deletion, brings back the suggestion, not only its text.
+- Text copied from a PDF's table of contents had each page number before its entry.
+- Copying more than a paragraph lost tables, pictures, lists and headings. Dropping a file on the page made the browser leave it.
+- The list buttons turn off a list with a numbering or bullet of its own, instead of giving it the default one.
+- Enter in the link dialog replaced the selected text with a new paragraph instead of making the link. A bare domain gets
+  `https://`, and a caret in a link changes or removes the whole of it.
+- Exporting from the server works whatever letters the title has: it failed for titles with letters outside Latin-1, an
+  emoji or a line break. The file keeps its full name (`filename*`), hyphens too. The dashboard can upload such files.
+- Word couldn't open a .docx with a footnote or endnote that was added in the editor or by the builder.
+- In a saved .docx, a section in the middle of a document had no headers and footers, and the page size and margins of
+  an empty Word document unless it had its own.
+- A line break within a paragraph (Shift+Enter) made a .docx that Word couldn't open.
+- A saved .docx with suggestions in a heading could have a table of contents that pointed nowhere.
+- People with the role `comment` get a toolbar with what they can use, not one in which nothing works. **Review** has a
+  **New comment** button. Who can only view or comment no longer gets the floating bars for formatting.
+- The menus of the toolbar have the toolbar's font, on pages with another one of their own too.
+- The editor starts on plain http too. It stopped without a message, since browsers have no `crypto.randomUUID` there.
+- Server: somebody with the role `comment` could edit and delete comments that came with a Word file.
+- Server: undoing the deletion of a comment sent its `comment.mention` webhook again.
+- Word no longer drops the bookmarks of a table of contents, whose page numbers became "Error! Bookmark not defined."
+  when it updated them, as on export to PDF. Contents that come after their headings have bookmarks at all.
+- A list set in a paragraph style is written to `.docx`.
 
 ## [0.13.0] — 2026-12-25
 

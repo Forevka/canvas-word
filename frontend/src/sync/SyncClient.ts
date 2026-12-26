@@ -50,7 +50,7 @@ import {
   type UserInfo,
 } from "@cw/shared";
 import type { ReviewOpEnvelope } from "../index";
-import type { DocumentRole } from "./collab";
+import { rightsIn, type DocumentRights, type DocumentRole } from "./collab";
 
 export interface SyncEditor {
   /** The document as shown: every local edit applied. */
@@ -119,7 +119,7 @@ export interface SyncClientOptions {
   onRemote?: ((change: Change) => void) | undefined;
   onStatus?: ((status: ConnectionStatus) => void) | undefined;
   /** The server granted this role (on connect, and again after a token refresh). */
-  onRole?: ((role: DocumentRole) => void) | undefined;
+  onRole?: ((role: DocumentRole, rights: DocumentRights) => void) | undefined;
   /** The server refused the connection (state becomes "failed") or an edit. */
   onRefused?: ((code: number, message: string) => void) | undefined;
   onUserEntered?: ((siteId: string, user: UserInfo | undefined) => void) | undefined;
@@ -128,6 +128,7 @@ export interface SyncClientOptions {
 }
 
 interface ServerMsg {
+  protocol?: number;
   type: string;
   change?: Change;
   review?: ReviewOpEnvelope;
@@ -136,6 +137,8 @@ interface ServerMsg {
   selection?: DocSelection | null;
   entries?: Array<{ siteId: string; user?: UserInfo; selection?: DocSelection | null }>;
   role?: DocumentRole;
+  history?: boolean;
+  comments?: boolean;
   expiresAt?: number;
   head?: number;
   code?: number;
@@ -183,6 +186,8 @@ export class SyncClient {
   private admitted = false;
   /** The server is new enough to confirm review ops. */
   private confirmsReview = false;
+  /** What the server speaks. An older one must not be sent what it doesn't know. */
+  serverProtocol = 1;
   private attempts = 0;
   private refusedTokens = 0;
   private destroyed = false;
@@ -210,6 +215,8 @@ export class SyncClient {
   private reviewBuffer: ReviewOpEnvelope[] = [];
   private reviewReady: boolean;
   private loadingReview = false;
+  /** Whether the server lets us have comments; unknown until it says so. */
+  private comments: boolean | undefined;
   private storedWhileLoading: OutboundReview[] = [];
   private readonly outboundReview = new Map<string, OutboundReview>();
 
@@ -320,9 +327,11 @@ export class SyncClient {
     switch (msg.type) {
       case WS_MSG.Ready:
         this.confirmsReview = true;
-        if (msg.role) this.opts.onRole?.(msg.role);
+        this.serverProtocol = msg.protocol ?? 1;
+        if (msg.role) this.opts.onRole?.(msg.role, rightsIn(msg));
         this.scheduleRenewal(msg.expiresAt);
         this.onAdmitted(msg.head);
+        this.onComments(rightsIn(msg).comments);
         break;
       case WS_MSG.Roster:
         this.onAdmitted(undefined); // servers that predate Ready
@@ -389,6 +398,15 @@ export class SyncClient {
     }, Math.min(wait, 2 ** 31 - 1));
   }
 
+  /** Comments were taken away or given: the overlay here has too many or too few. */
+  private onComments(comments: boolean): void {
+    const changed = this.comments !== undefined && this.comments !== comments;
+    this.comments = comments;
+    if (!changed || !this.opts.fetchReview) return;
+    this.reviewReady = false;
+    if (!this.catchingUp) void this.loadReview(); // or else the end of that does
+  }
+
   /** In the room: from here on nothing is missed, so close the gap behind us. */
   private onAdmitted(head: number | undefined): void {
     if (this.admitted) return;
@@ -413,7 +431,10 @@ export class SyncClient {
         }
       } catch (e) {
         console.warn("[collab] catch-up failed", e);
-        if (this.ws === ws) ws?.close();
+        if (this.ws !== ws) return;
+        ws?.close();
+        // Refused: what we missed is not for us, and asking again won't change that.
+        if ((e as { status?: number }).status === 403) this.onClose(WS_CLOSE.Forbidden, (e as Error).message);
         return;
       }
     }
@@ -693,7 +714,7 @@ export class SyncClient {
   private async loadReview(): Promise<void> {
     if (this.loadingReview) return;
     this.loadingReview = true;
-    const ws = this.ws;
+    const [ws, comments] = [this.ws, this.comments];
     try {
       let { layer, version } = await this.opts.fetchReview!();
       if (version > this.version) await this.catchUp();
@@ -712,6 +733,7 @@ export class SyncClient {
       this.loadingReview = false;
     }
     if (this.ws !== ws) return; // the next connection loads them
+    if (this.comments !== comments) return this.loadReview();
     this.reviewReady = true;
     this.drainReview();
   }

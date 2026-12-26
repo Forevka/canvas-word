@@ -13,7 +13,6 @@ import type { Block, CharStyle, CustomBlock, Document, Paragraph, ParaStyle, Run
 import { BAND_CONTAINERS } from "../model/document";
 import { defaultStylesheet, resolveStyle, type NamedStyle, type Stylesheet } from "../model/stylesheet";
 import { bibliographyHeading, createCitationFormatter, type CitationFormatter } from "./format";
-import { plain } from "./text";
 import { DEFAULT_CITATION_STYLE, type BibliographyEntry, type CitationItem, type CitationStyleId, type RichText } from "./types";
 
 /** The list of sources is a block of its own, which holds only what it should list. */
@@ -164,74 +163,13 @@ export function deriveCitations(doc: Document): DerivedCitations {
 export const richRuns = (text: RichText, style: CharStyle, links = true): Run[] =>
   text.map((s) => ({ text: s.text, style: { ...style, italic: style.italic !== (s.italic === true), ...(links && s.link ? { link: s.link } : {}) } }));
 
-/** The runs of a paragraph with every citation saying what it should, and where each stretch of
- *  them comes from. Undefined when there is nothing to change. */
-export function displayRuns(runs: readonly Run[], derived: DerivedCitations): { runs: Run[]; stretches: Stretch[] } | undefined {
-  let out: Run[] | undefined;
-  const stretches: Stretch[] = [];
-  let model = 0;
-  let shown = 0;
-  for (let i = 0; i < runs.length; ) {
-    const r = runs[i]!;
-    const text = r.text ? derived.citation(r.style.fieldId) : undefined;
-    let j = i + 1;
-    if (!text) {
-      out?.push(r);
-      model += r.text.length;
-      shown += r.text.length;
-      i = j;
-      continue;
-    }
-    while (j < runs.length && runs[j]!.style.fieldId === r.style.fieldId) j++;
-    out ??= runs.slice(0, i);
-    const length = runs.slice(i, j).reduce((n, x) => n + x.text.length, 0);
-    const says = richRuns(text, r.style, false);
-    out.push(...says);
-    const width = plain(text).length;
-    stretches.push({ shown, shownEnd: shown + width, model, modelEnd: model + length });
-    model += length;
-    shown += width;
-    i = j;
-  }
-  return out && { runs: out, stretches };
-}
-
-/** A citation: where it stands in the text as shown, and in the text of the model. */
-export interface Stretch {
-  shown: number;
-  shownEnd: number;
-  model: number;
-  modelEnd: number;
-}
-
-/** From a place in the text as shown to one in the model. Inside a citation it goes by share,
- *  so that one that runs over two lines is selected on both. */
-export function modelOffset(stretches: readonly Stretch[], shown: number): number {
-  let shift = 0;
-  for (const s of stretches) {
-    if (shown <= s.shown) break;
-    if (shown < s.shownEnd) return s.model + Math.floor(((shown - s.shown) / (s.shownEnd - s.shown)) * (s.modelEnd - s.model));
-    shift = s.modelEnd - s.shownEnd;
-  }
-  return shown + shift;
-}
-
-/** A document as it is to be seen: citations and lists of sources filled in. */
-export interface DisplayDocument {
-  doc: Document;
-  /** By paragraph: the citations in it. */
-  stretches: ReadonlyMap<string, readonly Stretch[]>;
-  /** The paragraphs of a list of sources, and the block they stand for. */
-  entries: ReadonlyMap<string, string>;
-}
-
 const hash = (text: string): number => {
   let h = 0x811c9dc5;
   for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
   return h >>> 0;
 };
 /** Layout keeps what it measured by a paragraph's revision, so what is shown counts as well. */
-const revisionWith = (revision: number, h: number): number => (revision % 0x100000) * 0x100000000 + h;
+export const revisionWith = (revision: number, shown: string): number => (revision % 0x100000) * 0x100000000 + hash(shown);
 
 const HANGING = 48;
 
@@ -284,89 +222,8 @@ export function bibliographyParagraphs(doc: Document, block: CustomBlock, derive
   const { char, para } = bibliographyLook(doc);
   const common = { ...(block.sdtPath ? { sdtPath: block.sdtPath } : {}) };
   const make = (i: number, runs: Run[]): Paragraph => ({
-    kind: "paragraph", id: `${block.id}#${i}`, revision: revisionWith(block.revision, hash(JSON.stringify([runs, para]))), runs, style: para, ...common,
+    kind: "paragraph", id: `${block.id}#${i}`, revision: revisionWith(block.revision, JSON.stringify([runs, para])), runs, style: para, ...common,
   });
   if (derived.entries.length === 0) return [make(0, [{ text: EMPTY_LIST, style: { ...char, color: "#80868b" } }])];
   return derived.entries.map((e, i) => make(i, [...(e.label ? [{ text: `${e.label}\t`, style: char }] : []), ...richRuns(e.text, char)]));
-}
-
-const displays = new WeakMap<Document, DisplayDocument | null>();
-
-/** Null when the document cites nothing, which is most of them. */
-export function displayDocument(doc: Document): DisplayDocument | null {
-  const known = displays.get(doc);
-  if (known !== undefined) return known;
-  const made = makeDisplay(doc);
-  displays.set(doc, made);
-  return made;
-}
-
-function makeDisplay(doc: Document): DisplayDocument | null {
-  const cites = Object.values(doc.fields ?? {}).some((f) => f.spec?.type === "CITATION");
-  const lists = (list: readonly Block[]): boolean => list.some((b) => isBibliography(b) || (b.kind === "table" && b.rows.some((r) => r.cells.some((c) => lists(c.blocks)))));
-  if (!cites && !lists(doc.blocks)) return null;
-  const derived = deriveCitations(doc);
-  const stretches = new Map<string, readonly Stretch[]>();
-  const entries = new Map<string, string>();
-
-  const paragraph = (p: Paragraph): Paragraph => {
-    const shown = cites ? displayRuns(p.runs, derived) : undefined;
-    if (!shown) return p;
-    stretches.set(p.id, shown.stretches);
-    return { ...p, runs: shown.runs, revision: revisionWith(p.revision, hash(JSON.stringify(shown.runs.map((r) => [r.text, r.style.italic])))) };
-  };
-  /** The same list again if nothing in it changed: layout goes by that. */
-  const same = <T>(list: T[], each: (t: T) => T[]): T[] => {
-    let changed = false;
-    const out = list.flatMap((t) => {
-      const n = each(t);
-      if (n.length !== 1 || n[0] !== t) changed = true;
-      return n;
-    });
-    return changed ? out : list;
-  };
-  const block = (b: Block): Block[] => {
-    if (b.kind === "paragraph") return [paragraph(b)];
-    if (isBibliography(b)) {
-      const list = bibliographyParagraphs(doc, b, derived);
-      for (const p of list) entries.set(p.id, b.id);
-      return list;
-    }
-    if (b.kind === "table") {
-      let mark = "";
-      const rows = same(b.rows, (row) => {
-        const cells = same(row.cells, (cell) => {
-          const blocks = same(cell.blocks, block);
-          if (blocks === cell.blocks) return [cell];
-          mark += blocks.map((x) => x.revision).join();
-          return [{ ...cell, blocks }];
-        });
-        return [cells === row.cells ? row : { ...row, cells }];
-      });
-      return [rows === b.rows ? b : { ...b, rows, revision: revisionWith(b.revision, hash(mark)) }];
-    }
-    if (b.kind === "shape" && b.text) {
-      const blocks = same(b.text.blocks, (p) => [paragraph(p)]);
-      return [blocks === b.text.blocks ? b : { ...b, text: { ...b.text, blocks }, revision: revisionWith(b.revision, hash(blocks.map((x) => x.revision).join())) }];
-    }
-    return [b];
-  };
-  const notes = (all: Record<string, Paragraph[]>): Record<string, Paragraph[]> => Object.fromEntries(Object.entries(all).map(([id, list]) => [id, same(list, (p) => [paragraph(p)])]));
-
-  const out: Document = { ...doc, blocks: same(doc.blocks, block) };
-  if (doc.footnotes) out.footnotes = notes(doc.footnotes);
-  if (doc.endnotes) out.endnotes = notes(doc.endnotes);
-  for (const band of BAND_CONTAINERS) {
-    const blocks = doc.section[band];
-    if (!blocks) continue;
-    const shown = same(blocks, block);
-    if (shown !== blocks) out.section = { ...out.section, [band]: shown };
-  }
-  return { doc: out, stretches, entries };
-}
-
-/** The text of runs as a reader sees it. */
-export function displayText(doc: Document, runs: readonly Run[]): string {
-  const shown = doc.fields && runs.some((r) => citationItems(doc, r.style.fieldId)) ? displayRuns(runs, deriveCitations(doc)) : undefined;
-  return (shown?.runs ?? runs).map((r) => r.text).join("");
 }

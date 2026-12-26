@@ -27,20 +27,23 @@ export async function loadDocument(store: ChangeStore, docId: string, version?: 
   return { doc: applyChanges(deserializeDocument(snap.snapshot), changes), version: snap.version + changes.length };
 }
 
-/** The document and its comments + suggestions, anchored to the same version. */
+/** The document and its comments + suggestions, anchored to the same version. For an
+ *  earlier `version` they are as they were then, going by the version each was made on. */
 export async function loadWithReview(
   store: ChangeStore,
   docId: string,
+  version?: number,
 ): Promise<(LoadedDocument & { review: ReviewLayer; lastReviewOp: number }) | null> {
-  const checkpoint = await store.getReviewSnapshot(docId);
+  const checkpoint = await store.getReviewSnapshot(docId, version);
   // Review ops first: each refers to a change that is stored before it.
-  const ops = await store.getReviewOps(docId, checkpoint?.lastOp);
+  const ops = (await store.getReviewOps(docId, checkpoint?.lastOp)).filter((op) => version === undefined || op.dependsOnSeq <= version);
   // Start from a snapshot that is no newer than anything an anchor refers to.
   let from = checkpoint?.version ?? 0;
   for (const op of ops) from = Math.min(from, op.dependsOnSeq);
   const snap = await store.getSnapshot(docId, from);
   if (!snap) return null;
-  const changes = await store.getChanges(docId, snap.version);
+  const changes = await store.getChanges(docId, snap.version, version);
+  if (version !== undefined && snap.version + changes.length < version) return null;
   const review = rehydrateReview(docId, snap.snapshot, snap.version, changes, ops, checkpoint ?? undefined);
   return {
     doc: applyChanges(deserializeDocument(snap.snapshot), changes),

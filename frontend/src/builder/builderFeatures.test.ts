@@ -4,8 +4,8 @@
 // Pure Node — no DOM. `now` is injected so date/time fields are deterministic.
 
 import { describe, expect, it } from "vitest";
-import type { FieldDef, Paragraph, TableBlock } from "@cw/shared";
-import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, formatFieldDate } from "@cw/shared";
+import type { Document, FieldDef, Paragraph, TableBlock } from "@cw/shared";
+import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, formatFieldDate, resolveReferences, textOfRuns } from "@cw/shared";
 import { DocumentBuilder } from "./index";
 
 const para = (b: unknown): Paragraph => b as Paragraph;
@@ -392,5 +392,42 @@ describe("paragraph.effects — minor run typography & effects", () => {
     check({ widthScalePct: 700 }, "effects-width-scale-invalid", "widthScalePct");
     check({ fitTextPx: 0 }, "effects-fit-text-invalid", "fitTextPx");
     check({ fitTextPx: -1 }, "effects-fit-text-invalid", "fitTextPx");
+  });
+});
+
+describe("captions, lists of them and what refers to them", () => {
+  const read = (doc: Document): string[] =>
+    resolveReferences(doc).doc.blocks.flatMap((b) =>
+      b.kind === "paragraph" ? [textOfRuns(b.runs)] : b.kind === "table" ? [b.rows.map((r) => r.cells.flatMap((c) => c.blocks.map((x) => (x.kind === "paragraph" ? textOfRuns(x.runs) : `<${x.kind}>`))).join("|")).join("/")] : [`<${b.kind}>`]);
+  const report = (): Document =>
+    DocumentBuilder.create({ idSeed: "t" })
+      .numberHeadings()
+      .tableOfContents()
+      .listOfCaptions()
+      .listOfCaptions("Table")
+      .paragraph("Methods").withStyle("Heading1")
+      .image("data:image/png;base64,AA", { widthPx: 100, heightPx: 50, align: "center" })
+      .caption("Figure", "A bridge", { chapterLevel: 1, bookmark: "bridge" })
+      .caption("Table", "Costs", { above: true })
+      .table([["a", "b"]])
+      .equation("x^2", { numbered: true, bookmark: "square" })
+      .paragraph("See ").crossReference("bridge").text(", ").crossReference("square").text(" ").crossReference("square", { kind: "position" })
+      .build();
+
+  it("count, list and refer", () => {
+    const doc = report();
+    expect(read(doc)).toEqual([
+      expect.stringMatching(/^1\sMethods$/), "Figure 1-1: A bridge", "Table 1: Costs", "Methods", "<image>", "Figure 1-1: A bridge", "Table 1: Costs", "a|b", "|<equation>|(1)", "See Figure 1-1, (1) above",
+    ]);
+    const caption = doc.blocks.filter((b): b is Paragraph => b.kind === "paragraph" && b.style.namedStyle === "Caption");
+    expect(caption.map((p) => [p.style.align, p.style.keepWithNext ?? false])).toEqual([["center", false], ["left", true]]);
+    expect(doc.stylesheet!.styles.filter((s) => s.name === "caption")).toHaveLength(1);
+  });
+
+  it("can be built twice from one builder, and say so when there is nothing to list", () => {
+    const b = DocumentBuilder.create().listOfCaptions();
+    expect(read(b.build())).toEqual(["No captions found."]);
+    b.caption("Figure", "Late");
+    expect(read(b.build())).toEqual(["Figure 1: Late", "Figure 1: Late"]);
   });
 });

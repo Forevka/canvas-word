@@ -89,17 +89,6 @@ export function outsideCitations(doc: Document, sel: DocSelection, from: DocPosi
   return focus === sel.focus && anchor === sel.anchor ? sel : { ...sel, anchor, focus };
 }
 
-/** A stretch of a paragraph with the citations that it cuts through taken in whole. */
-export function wholeCitations(doc: Document, blockId: string, start: number, end: number): { start: number; end: number } {
-  for (const c of around(doc, { blockId, offset: start })) {
-    if (c.start < end && c.end > start) {
-      start = Math.min(start, c.start);
-      end = Math.max(end, c.end);
-    }
-  }
-  return { start, end };
-}
-
 // ---------------------------------------------------------------------------
 // Sources
 
