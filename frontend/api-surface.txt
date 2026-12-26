@@ -726,6 +726,7 @@
 ./builder class ParagraphBuilder.build
 ./builder class ParagraphBuilder.bulletList
 ./builder class ParagraphBuilder.caption
+./builder class ParagraphBuilder.chapterField
 ./builder class ParagraphBuilder.charStyle
 ./builder class ParagraphBuilder.checkbox
 ./builder class ParagraphBuilder.citation

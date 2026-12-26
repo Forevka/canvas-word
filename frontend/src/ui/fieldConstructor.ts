@@ -21,6 +21,8 @@ export interface FieldConstructorOptions {
   baseStyle: CharStyle;
   /** "now" for the DATE/TIME preview. */
   now?: Date;
+  /** The first heading of each level (index 0: Heading 1), for the preview of a chapter's name. */
+  headings?: readonly (string | undefined)[];
   /** Whether to offer cross-references. Default true. */
   references?: boolean;
   onApply: (spec: FieldSpec) => void;
@@ -36,12 +38,13 @@ export interface FieldConstructorHandle {
 }
 
 /** Captions and what refers to them have dialogs of their own (referenceDialogs.ts). */
-export type ConstructedSpec = Exclude<FieldSpec, { type: "SEQ" | "STYLEREF" | "NOTEREF" }>;
+export type ConstructedSpec = Exclude<FieldSpec, { type: "SEQ" | "NOTEREF" }>;
 type FieldType = ConstructedSpec["type"];
 
 const TYPES: { value: FieldType; label: string }[] = [
   { value: "PAGE", label: "Page number (PAGE)" },
   { value: "NUMPAGES", label: "Total pages (NUMPAGES)" },
+  { value: "STYLEREF", label: "Chapter name (STYLEREF)" },
   { value: "DATE", label: "Date (DATE)" },
   { value: "TIME", label: "Time (TIME)" },
   { value: "IF", label: "Conditional (IF)" },
@@ -87,7 +90,9 @@ const CSS = `
 .cw-fc-btn.primary{border-color:#1a73e8;background:#1a73e8;color:#fff;}
 .cw-fc-btn.primary:hover{background:#1864cc;}
 .cw-fc-btn:disabled{opacity:.5;cursor:not-allowed;}
-.cw-fc-btn.primary:disabled:hover{background:#1a73e8;}`;
+.cw-fc-btn.primary:disabled:hover{background:#1a73e8;}
+@media (max-width:560px){.cw-fc-body{flex-direction:column;overflow:auto;}.cw-fc-left{overflow:visible;}
+  .cw-fc-right{flex:none;border-left:0;border-top:1px solid #e6e8eb;}}`;
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, text?: string): HTMLElementTagNameMap[K] => {
   const e = document.createElement(tag);
@@ -152,6 +157,31 @@ export function showFieldConstructor(opts: FieldConstructorOptions): FieldConstr
     formHost.append(labelled("Number format", sel));
     const ofSection = type === "NUMPAGES" && init?.type === "NUMPAGES" && init.ofSection ? { ofSection: true as const } : {};
     return () => ({ type, ...(sel.value ? { numFmt: sel.value as PageNumFmt } : {}), ...ofSection });
+  };
+
+  const chapterForm = (): (() => ConstructedSpec) => {
+    const init = opts.initial?.type === "STYLEREF" ? opts.initial : undefined;
+    const level = el("select");
+    if (init?.style) level.append(option("0", init.style));
+    for (let i = 1; i <= 9; i++) level.append(option(String(i), `Heading ${i}`));
+    level.value = String(init?.level ?? 1);
+    const show = el("select");
+    show.append(option("", "Its name"), option("number", "Its number"));
+    // What a Word file asks for stays, unless another is chosen.
+    if (init?.show === "fullNumber" || init?.show === "relativeNumber") show.append(option(init.show, "Its full number"));
+    if (init?.show === "position") show.append(option(init.show, "Above or below"));
+    show.value = init?.show ?? "";
+    const which = el("select");
+    which.append(option("", "The first on the page"), option("last", "The last on the page"));
+    which.value = init?.last ? "last" : "";
+    for (const s of [level, show, which]) s.addEventListener("change", refresh);
+    formHost.append(labelled("Chapters start with", level), labelled("Show", show), labelled("If a page has several", which));
+    return () => ({
+      type: "STYLEREF", level: Number(level.value),
+      ...(level.value === "0" ? { style: init!.style! } : {}),
+      ...(show.value ? { show: show.value as NonNullable<Extract<FieldSpec, { type: "STYLEREF" }>["show"]> } : {}),
+      ...(which.value ? { last: true as const } : {}),
+    });
   };
 
   const dateForm = (type: "DATE" | "TIME"): (() => ConstructedSpec) => {
@@ -226,6 +256,7 @@ export function showFieldConstructor(opts: FieldConstructorOptions): FieldConstr
     const type = typeSel.value as FieldType;
     readSpec =
       type === "PAGE" || type === "NUMPAGES" ? numFmtForm(type)
+      : type === "STYLEREF" ? chapterForm()
       : type === "DATE" || type === "TIME" ? dateForm(type)
       : type === "REF" || type === "PAGEREF" ? refForm(type)
       : ifForm();
@@ -240,6 +271,8 @@ export function showFieldConstructor(opts: FieldConstructorOptions): FieldConstr
         return [{ text: "1", style: { ...opts.baseStyle } }];
       case "NUMPAGES":
         return [{ text: "12", style: { ...opts.baseStyle } }];
+      case "STYLEREF":
+        return [{ text: spec.show ? "1" : opts.headings?.[spec.level - 1] || "Name of the chapter", style: { ...opts.baseStyle } }];
       case "DATE":
       case "TIME":
         return [{ text: formatFieldDate(now, spec.format) || "(empty format)", style: { ...opts.baseStyle } }];
@@ -267,6 +300,9 @@ export function showFieldConstructor(opts: FieldConstructorOptions): FieldConstr
     note.textContent =
       spec.type === "PAGE" ? "Live — resolves to the current page per page (i, I, a, A per format)."
       : spec.type === "NUMPAGES" ? "Live — resolves to the document's total page count."
+      : spec.type === "STYLEREF" ? (spec.level > 0 && opts.headings && !opts.headings[spec.level - 1]
+        ? `No text has the style Heading ${spec.level} yet. The name is there once some has.`
+        : "Live — in a header or footer, each page shows its own chapter.")
       : spec.type === "DATE" || spec.type === "TIME" ? "Materialized now; refresh with Update Field."
       : spec.type === "REF" ? "Shows the bookmarked text; refresh with Update Field."
       : spec.type === "PAGEREF" ? "Shows the bookmark's page number; refresh with Update Field."

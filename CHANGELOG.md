@@ -16,6 +16,9 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
   Copied into another document, citations bring their sources along. Seven styles: APA 7, MLA 9, Chicago
   (author-date), Harvard, IEEE, Vancouver and ДСТУ 8302:2015. "Sources" adds, edits, merges and deletes them, and
   imports BibTeX, RIS and CSL-JSON. In a .docx they are Word's own sources, citations and bibliography, both ways.
+- **The chapter's name in headers and footers**: double-click one, right-click, Insert Field ▸ Chapter name. Each page shows its own, or
+  its number, as Word's STYLEREF does, on screen, in print and in the PDF. `chapterField()` in the builder,
+  `ChapterField()` in .NET. Where a name takes two lines, all pages of the section leave room for them.
 - The `citations` option: `lookup` finds a source by a DOI, an ISBN or a title, `library` is a list that you keep for
   the user, and `styles` and `defaultStyle` choose among the styles ([EMBEDDING.md](docs/EMBEDDING.md#citing-sources)).
 - `@forevka/wordcanvas/citations`: the formatter and the BibTeX, RIS and CSL-JSON readers, in the browser and on Node.
@@ -132,6 +135,8 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
   - `getReviewSnapshot` takes a second argument: no overlay of a later version than that
 
 ### Fixed
+- **Fields in headers and footers are kept.** Opening and saving a Word file turned all but page numbers into plain text: chapter
+  names, dates, file names, references, merge fields. A file saved with 0.13.0 or before has lost them; insert them again there.
 - A file that asks for an impossible number of columns, or for impossible margins or page numbers, no longer stops the
   editor or the export.
 - Column breaks are saved to `.docx`.

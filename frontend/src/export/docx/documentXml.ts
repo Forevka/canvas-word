@@ -261,12 +261,13 @@ function fieldRunsXml(runs: Run[], ctx: PartCtx): string {
         i = j;
         continue;
       }
-      const isToken = def.spec?.type === "PAGE" || def.spec?.type === "NUMPAGES";
+      const empty = !!ctx.fieldTokens && !def.spec && seg.length === 1 && seg[0]!.text === " " && !!seg[0]!.style.hidden; // see closeKept
+      const isToken = empty || def.spec?.type === "PAGE" || def.spec?.type === "NUMPAGES" || (!!ctx.fieldTokens && seg.some((r) => PAGE_TOKEN_TEST.test(r.text)));
       const result = seg.map((r) => el("w:r", undefined, rPrXml(r.style) + (isToken ? "" : runContent(r.text)))).join("");
       // An older version of the editor, asked to update a field, leaves out what it shows.
       const { spec } = def;
       const instruction = spec?.type === "REF" && spec.show && !/\\[nrwp]\b/i.test(def.instruction) ? buildInstruction(spec) : def.instruction;
-      out += fldRun("begin") + instrXml(instruction) + fldRun("separate") + result + fldRun("end");
+      out += fldRun("begin") + (ctx.fieldTokens && !spec ? nestedXml(instruction) : instrXml(instruction)) + fldRun("separate") + result + fldRun("end");
       i = j;
     } else {
       out += singleRun(runs[i]!, ctx);
@@ -907,6 +908,24 @@ const instrRun = (instr: string): string =>
 /** An instruction with merge fields in it, which are fields of their own. */
 const instrXml = (instr: string): string =>
   splitMergeFields(instr).map((part, i) => (i % 2 ? fldRun("begin") + instrRun(` ${part} `) + fldRun("end") : part && instrRun(part))).join("");
+
+/** An instruction with any fields in it, as a header's is kept: `IF { PAGE } = 1 "" "{ TITLE }"`. */
+function nestedXml(instr: string): string {
+  let out = "";
+  let at = 0;
+  for (let from = instr.indexOf("{"); from >= 0; from = instr.indexOf("{", at)) {
+    let to = from;
+    for (let depth = 0; to < instr.length; to++) {
+      if (instr[to] === "{") depth++;
+      else if (instr[to] === "}" && --depth === 0) break;
+    }
+    if (to === instr.length) break; // never closed: a character like any other
+    if (from > at) out += instrRun(instr.slice(at, from));
+    out += fldRun("begin") + nestedXml(instr.slice(from + 1, to)) + fldRun("end");
+    at = to + 1;
+  }
+  return at < instr.length ? out + instrRun(instr.slice(at)) : out;
+}
 
 /** A `PAGEREF <anchor> \h` field whose cached result is `numText` (the page). */
 function pagerefFieldXml(anchor: string, numText: string, rPr: string): string {
