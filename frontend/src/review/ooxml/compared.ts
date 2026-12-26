@@ -16,7 +16,7 @@ export interface Compared {
 
 /** What stands in front of a picture to say something about it: the writer has no bookmarks
  *  for those. It is taken out again with the bookmark. */
-const stand = (id: string): Paragraph => ({ kind: "paragraph", id, revision: 0, runs: [{ text: "", style: DEFAULT_CHAR_STYLE }], style: DEFAULT_PARA_STYLE });
+export const stand = (id: string): Paragraph => ({ kind: "paragraph", id, revision: 0, runs: [{ text: "", style: DEFAULT_CHAR_STYLE }], style: DEFAULT_PARA_STYLE });
 
 export function prepareCompared(source: Document, compared: Compared, warn: Warn): Plan {
   const names = Object.keys(source.bookmarks ?? {});

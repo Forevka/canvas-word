@@ -6,7 +6,7 @@
 // IR; mapToModel decides what the model can hold.
 
 import { carry, CARRY, carryContinued, carryExceptions, carryParagraph, carrySection, xmlOf } from "./carry";
-import type { CharStyle, FieldDef, FieldSpec, ShapePath, ShapePathSegment } from "@cw/shared";
+import type { MathRow, CharStyle, FieldDef, FieldSpec, ShapePath, ShapePathSegment } from "@cw/shared";
 import { evaluateIf, isCustomFieldInstruction, isHostField, mergeFieldLabel, pageToken, parseFieldInstruction, parseFieldSpec, splitMergeFields, textOfRuns } from "@cw/shared";
 import { ImportError, WarningSink } from "./types";
 import type {
@@ -27,15 +27,13 @@ import type {
   IRWatermark,
 } from "./types";
 import { decodeBorders, decodeCellMargin, decodeShdFill } from "./borders";
-import { bandRefs, decodeLineNumbering, decodeParaProps, decodeRunProps, pageNumberFormat } from "./props";
+import { bandRefs, decodeLineNumbering, decodeParaProps, decodeRunProps, pageNumberFormat, pageNumberStart } from "./props";
 import { decodeTableIndent } from "./styles";
 import { DRAWING_NS, keepAnchor, parseAnchorProps } from "./anchor";
 import { attr, children, el, els, findDeep, numAttr, onOff, parseXml, rootEl, textOf, val, type XmlNode } from "./xml";
 import { CITED_ONLY } from "./sources";
 import { carriedGrid, tableSize } from "./tableWidth";
-import { halfPointsToPx } from "./units";
 import { ommlToMathml } from "../../mathml/fromOmml";
-import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
 
 type Namespaces = ReadonlyMap<string, string>;
 /** What a part's first element declares, by prefix. */
@@ -191,18 +189,15 @@ function mathParaJc(node: XmlNode): "left" | "center" | "right" | undefined {
   return undefined;
 }
 
-/** Uniform scale of a display equation from its paragraph's run font size
- *  (`w:p/w:pPr/w:rPr/w:sz`, half-points) relative to the base display size — the
- *  inverse of the export in documentXml.equationParagraphXml. Returns undefined
- *  when absent or ≈1 (the default size), so unresized equations carry no field. */
-function mathParaScale(pNode: XmlNode): number | undefined {
-  const pPr = el(pNode, "w:pPr");
-  const rPr = pPr ? el(pPr, "w:rPr") : undefined;
-  const sz = rPr ? el(rPr, "w:sz") : undefined;
-  const hp = sz ? Number(attr(sz, "w:val")) : NaN;
-  if (!Number.isFinite(hp) || hp <= 0) return undefined;
-  const scale = halfPointsToPx(hp) / EQUATION_DISPLAY_PX;
-  return Math.abs(scale - 1) < 0.02 ? undefined : scale;
+/** The size of an equation's letters in half-points, if they have one of their own. `p`: the
+ *  paragraph of a display equation. Its mark had the size in files of ours up to 0.13, where the
+ *  letters say nothing about their look at all; Word doesn't go by it. */
+function mathSize(math: XmlNode, p?: XmlNode): { sizeHalfPoints?: number } {
+  const mark = p && !findDeep(math, "w:rPr") ? el(p, "w:pPr") : undefined;
+  const look = mark && el(mark, "w:rPr");
+  const sz = mark ? look && el(look, "w:sz") : findDeep(math, "w:sz");
+  const size = sz ? Number(attr(sz, "w:val")) : NaN;
+  return size > 0 && Number.isFinite(size) ? { sizeHalfPoints: size } : {};
 }
 
 /** Whether the paragraphs from `from` on are a BIBLIOGRAPHY field and nothing else: the index
@@ -285,24 +280,6 @@ function walkBlocks(nodes: XmlNode[], out: IRBlock[], ctx: ParseCtx, citedOnly =
     if (ctx.trackFields) ctx.fieldTrack.markToc = ctx.fieldTrack.openToc;
     switch (node.tagName) {
       case "w:p": {
-        // A display equation lives inside its own paragraph (<w:p><m:oMathPara/></w:p>)
-        // — how Word stores it and how we export it (issue #193). Read that paragraph
-        // straight to a display EquationBlock, carrying the same field/control metadata
-        // as any other block, rather than a paragraph with a dropped math child.
-        const mathPara = el(node, "m:oMathPara");
-        if (mathPara) {
-          const jc = mathParaJc(mathPara);
-          const m: IRBlock = { kind: "math", root: ommlToMathml(mathPara), display: true };
-          if (jc) m.align = jc;
-          const scale = mathParaScale(node);
-          if (scale !== undefined) m.scale = scale;
-          const pPr = el(node, "w:pPr");
-          m.props = pPr ? decodeParaProps(pPr, ctx.warnings) : {};
-          ctx.open?.blocks.push(m);
-          if (ctx.blockSdtStack.length) m.sdtPath = [...ctx.blockSdtStack];
-          out.push(m);
-          break;
-        }
         const before = ctx.open;
         const p = parseParagraph(node, ctx);
         if (before && before === ctx.open && p.inlines.length === 0) before.blocks.push(p);
@@ -362,16 +339,18 @@ function walkBlocks(nodes: XmlNode[], out: IRBlock[], ctx: ParseCtx, citedOnly =
         break;
       }
       case "m:oMathPara": {
-        // Display (block) equation — convert OMML → MathML AST, carrying alignment
-        // (m:oMathParaPr/m:jc) and the same field/control block metadata as w:p/w:tbl.
-        const jc = mathParaJc(node);
-        const m: IRBlock = { kind: "math", root: ommlToMathml(node), display: true };
-        if (jc) m.align = jc;
-        ctx.open?.blocks.push(m);
-        if (ctx.blockSdtStack.length) m.sdtPath = [...ctx.blockSdtStack];
-        out.push(m);
+        // Word has it in a paragraph.
+        walkBlocks([{ tagName: "w:p", attributes: {}, children: [node] }], out, ctx);
         break;
       }
+      case "w:customXml":
+      case "w:ins":
+      case "w:moveTo":
+        walkBlocks(children(node), out, ctx);
+        break;
+      case "mc:AlternateContent":
+        walkBlocks(alternative(node), out, ctx);
+        break;
       case "w:sectPr":
         break; // handled by the caller
       default:
@@ -405,6 +384,9 @@ function parseParagraph(p: XmlNode, ctx: ParseCtx): IRParagraph {
     Object.assign(field, { depth: 1, separated: true, kept: ctx.open.def, resultFieldId: ctx.open.def.id, resultStart: 0 });
   }
   walkInlines(children(p), inlines, ctx, field);
+  if (field.suppressResult) ctx.warnings.add("field-unclosed", "A field has no end. What stands behind it in its paragraph was left out.");
+  const displayed = el(p, "m:oMathPara");
+  if (displayed) for (const x of inlines) if (x.kind === "mathPara") x.props = { ...mathSize(displayed, p), ...x.props };
   if (field.kept && ctx.open) tagResult(field.kept, inlines, 0);
   else if (field.kept) {
     // It goes on in the next paragraph.
@@ -528,7 +510,7 @@ function tagResult(def: FieldDef, out: IRInline[], start: number): void {
   const control = (x: IRInline | undefined): string => (x?.kind === "run" ? (x.sdtPath ?? []).join() : "");
   for (const x of out.slice(start)) {
     x.fieldId = def.id;
-    if ((x.kind !== "run" && x.kind !== "mathInline") || control(x) !== control(out[start])) def.kind = "custom";
+    if ((x.kind !== "run" && x.kind !== "mathInline" && x.kind !== "mathPara") || control(x) !== control(out[start])) def.kind = "custom";
   }
 }
 
@@ -582,7 +564,7 @@ function walkInlines(nodes: XmlNode[], out: IRInline[], ctx: ParseCtx, field: Fi
             const inline = out[i]!;
             // Runs and inline equations both carry link metadata (math under
             // w:hyperlink is valid OOXML); other inline kinds don't.
-            const props = inline.kind === "run" ? inline.props : inline.kind === "mathInline" ? (inline.props ??= {}) : undefined;
+            const props = inline.kind === "run" ? inline.props : inline.kind === "mathInline" || inline.kind === "mathPara" ? (inline.props ??= {}) : undefined;
             if (!props) continue;
             if (relId) props.linkRelId = relId;
             else if (anchor) props.linkAnchor = anchor;
@@ -639,8 +621,15 @@ function walkInlines(nodes: XmlNode[], out: IRInline[], ctx: ParseCtx, field: Fi
         break;
       }
       case "w:smartTag":
+      case "w:customXml":
+      case "w:dir":
+      case "w:bdo":
       case "w:ins": // accepted tracked insertion
+      case "w:moveTo":
         walkInlines(children(node), out, ctx, field);
+        break;
+      case "mc:AlternateContent":
+        walkInlines(alternative(node), out, ctx, field);
         break;
       case "w:del": // tracked deletion — content is already "deleted"
         break;
@@ -660,13 +649,39 @@ function walkInlines(nodes: XmlNode[], out: IRInline[], ctx: ParseCtx, field: Fi
       }
       case "m:oMath": {
         // Inline equation → a single-U+FFFC run carrying the MathML AST.
-        out.push({ kind: "mathInline", root: ommlToMathml(node) });
+        const [root] = mathRoots([node], ctx);
+        if (root) out.push({ kind: "mathInline", root, props: mathSize(node), ...inControl(ctx), ...(field.resultFieldId ? { fieldId: field.resultFieldId } : {}) });
+        break;
+      }
+      case "m:oMathPara": {
+        const roots = mathRoots(els(node, "m:oMath"), ctx);
+        const align = mathParaJc(node);
+        if (roots.length > 0) out.push({ kind: "mathPara", roots, props: mathSize(node), ...(align ? { align } : {}), ...inControl(ctx), ...(field.resultFieldId ? { fieldId: field.resultFieldId } : {}) });
         break;
       }
       default:
         break; // w:pPr, w:proofErr, comment ranges, …
     }
   }
+}
+
+/** Word wraps newer markup (drawings, groups) in AlternateContent: mc:Choice has the real
+ *  content, mc:Fallback a legacy stand-in. */
+function alternative(node: XmlNode): XmlNode[] {
+  const chosen = el(node, "mc:Choice") ?? el(node, "mc:Fallback");
+  return chosen ? children(chosen) : [];
+}
+
+const inControl = (ctx: ParseCtx): { sdtPath?: string[] } => (ctx.inlineSdtStack.length > 0 ? { sdtPath: [...ctx.inlineSdtStack] } : {});
+
+/** What the formulas say. One that was deleted says nothing. */
+function mathRoots(formulas: XmlNode[], ctx: ParseCtx): MathRow[] {
+  return formulas.flatMap((formula) => {
+    const deleted = findDeep(formula, "w:del");
+    if (deleted || findDeep(formula, "w:ins")) ctx.warnings.add("math-changes", "Tracked changes inside formulas were accepted.");
+    const root = ommlToMathml(formula);
+    return deleted && root.children.length === 0 ? [] : [root];
+  });
 }
 
 /** Props of the first run inside a container — used to style synthesized
@@ -776,10 +791,25 @@ function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState)
           handleFldChar(node, props, out, ctx, field);
           break;
         case "mc:AlternateContent": {
-          // Word wraps newer markup (drawings, groups) in AlternateContent:
-          // mc:Choice carries the real content, mc:Fallback a legacy stand-in.
-          const choice = el(node, "mc:Choice") ?? el(node, "mc:Fallback");
-          if (choice) walkContent(children(choice));
+          walkContent(alternative(node));
+          break;
+        }
+        case "w:r":
+          flush();
+          parseRun(node, out, ctx, field);
+          break;
+        case "w:ruby": {
+          flush();
+          ctx.warnings.add("ruby-in-brackets", "Phonetic guides can't be shown above the text. They stand in brackets behind it.");
+          const [base, guide] = ["w:rubyBase", "w:rt"].map((tag) => children(el(node, tag) ?? node));
+          walkInlines(base!, out, ctx, field);
+          const start = out.length;
+          walkInlines(guide!, out, ctx, field);
+          if (out.length > start) {
+            const bracket = (text: string): IRInline => ({ kind: "run", text, props, ...(field.resultFieldId ? { fieldId: field.resultFieldId } : {}) });
+            out.splice(start, 0, bracket("("));
+            out.push(bracket(")"));
+          }
           break;
         }
         case "w:footnoteReference": {
@@ -957,13 +987,19 @@ function handleFldChar(
           field.kept = undefined;
         }
         const merge = field.separated ? field.resultFieldId : mergeField(field.instr, ctx);
-        if (merge) showMergeField(merge, out, field.separated ? field.resultStart! : out.length, runProps, ctx);
+        const start = field.separated ? field.resultStart! : out.length;
+        if (merge) showMergeField(merge, out, start, runProps, ctx);
+        const button = /^\s*MACROBUTTON\s+\S+\s+(.*\S)/i.exec(field.instr)?.[1];
+        if (out.length === start && !field.suppressResult && !merge) {
+          if (button) out.push({ kind: "run", text: button, props: runProps });
+          else if (/^\s*(?:EQ|SYMBOL|LISTNUM|AUTONUM\w*)\b/i.test(field.instr)) ctx.warnings.add("field-not-shown", "Some fields whose text Word works out itself (old equations, symbols, numbers) can't be shown.");
+        }
         // Field without a "separate" (no cached result): emit the token now.
         if (!field.suppressResult) {
           const token = ctx.fieldTokens && !field.kept && !merge ? fieldToken(field.instr, ctx) : undefined;
           if (token) out.push({ kind: "run", props: runProps, ...token });
           else if (!field.separated && !merge) field.kept = keptField(field.instr, ctx, field.data);
-          if (field.kept) closeKept(field.kept, out, field.separated ? field.resultStart! : out.length, runProps, ctx);
+          if (field.kept) closeKept(field.kept, out, start, runProps, ctx);
         }
         field.kept = undefined;
         field.instr = "";
@@ -1638,7 +1674,7 @@ function parseVmlShape(pict: XmlNode, ctx: ParseCtx): Extract<IRInline, { kind: 
     ctx.blockSdtStack = savedBlockStack;
     ctx.trackFields = savedTrackFields;
     if (blocks.length > 0) shape.text = blocks;
-  }
+  } else if (attr(findDeep(node, "v:textpath") ?? node, "string")) ctx.warnings.add("wordart-text", "The text of WordArt can't be shown.");
   return shape;
 }
 
@@ -1668,12 +1704,23 @@ function parseRowProps(trPr: XmlNode | undefined): IRTableRow["props"] | undefin
   return Object.keys(props).length > 0 ? props : undefined;
 }
 
+/** The rows of a table or the cells of a row, also those in something else, with the content
+ *  controls around them. */
+function partsOf(node: XmlNode, tag: "w:tr" | "w:tc", controls: XmlNode[] = []): { part: XmlNode; controls: XmlNode[] }[] {
+  return children(node).flatMap((c) => {
+    if (c.tagName === tag) return [{ part: c, controls }];
+    if (c.tagName === "w:sdt") return partsOf(el(c, "w:sdtContent") ?? c, tag, [...controls, c]);
+    return c.tagName === "w:customXml" || c.tagName === "w:ins" || c.tagName === "w:moveTo" ? partsOf(c, tag, controls) : [];
+  });
+}
+
 function parseTable(tbl: XmlNode, ctx: ParseCtx): IRTable {
   const rows: IRTableRow[] = [];
-  for (const tr of els(tbl, "w:tr")) {
+  for (const { part: tr, controls } of partsOf(tbl, "w:tr")) {
+    if (controls.length > 0) ctx.warnings.add("sdt-rows", "Content controls around whole table rows were removed. The rows stay.");
     const cells: IRTableCell[] = [];
-    for (const tc of els(tr, "w:tc")) {
-      cells.push(parseCell(tc, ctx));
+    for (const { part: tc, controls } of partsOf(tr, "w:tc")) {
+      cells.push(parseCell(tc, ctx, controls));
     }
     const row: IRTableRow = { cells };
     const props = parseRowProps(el(tr, "w:trPr"));
@@ -1759,7 +1806,7 @@ const MAX_SPAN = 1000;
 
 /** Cell content is a full block story (paragraphs, images, nested tables) —
  *  same walk as the body. */
-function parseCell(tc: XmlNode, ctx: ParseCtx): IRTableCell {
+function parseCell(tc: XmlNode, ctx: ParseCtx, controls: XmlNode[]): IRTableCell {
   const tcPr = el(tc, "w:tcPr");
   const gridSpan = Math.min((tcPr && numAttr(el(tcPr, "w:gridSpan"), "w:val")) ?? 1, MAX_SPAN);
   const vMerge = tcPr && el(tcPr, "w:vMerge");
@@ -1769,8 +1816,15 @@ function parseCell(tc: XmlNode, ctx: ParseCtx): IRTableCell {
   // TABLE is carried on the table block itself, so cell blocks must NOT re-inherit
   // it (that would re-wrap every cell on export). Block controls opened INSIDE the
   // cell still nest normally on this reset stack.
+  // One around the cell goes around its content.
   const savedBlockStack = ctx.blockSdtStack;
-  ctx.blockSdtStack = [];
+  ctx.blockSdtStack = controls.flatMap((control) => {
+    const props = parseSdtPr(el(control, "w:sdtPr"));
+    if (!props) return [];
+    const sdtId = `sdt${ctx.nextSdt.n++}`;
+    ctx.sdts[sdtId] = props;
+    return [sdtId];
+  });
   const blocks = walkStory(children(tc), ctx);
   ctx.blockSdtStack = savedBlockStack;
   const cell: IRTableCell = { blocks, gridSpan, vMergeContinue };
@@ -1944,7 +1998,7 @@ function parseSection(sectPr: XmlNode, warnings: WarningSink): IRSection {
     edge("left");
     if (borders.top || borders.right || borders.bottom || borders.left) section.pageBorders = borders;
   }
-  const pgNumStart = numAttr(el(sectPr, "w:pgNumType"), "w:start");
+  const pgNumStart = pageNumberStart(sectPr);
   if (pgNumStart !== undefined) section.pageNumberStart = pgNumStart;
   const pgNumFormat = pageNumberFormat(sectPr);
   if (pgNumFormat) section.pageNumberFormat = pgNumFormat;

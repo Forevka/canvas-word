@@ -56,7 +56,7 @@ import { createObjectFrame } from "./input/objectController";
 import { bandRegionRect, createBandHoverController } from "./input/bandHoverController";
 import { clipOf, createImeProxy, type Clip } from "./input/imeProxy";
 import { createKeymapHandler, inField, type StyleKey } from "./input/keymap";
-import { copyCells, copyRange, type DocFragment } from "./input/clipboard";
+import { copyCells, copyRange, type DocFragment, type Flavors } from "./input/clipboard";
 import { parsePasted, type Pasted } from "./input/pasteHtml";
 import { storeImage, storePasted } from "./input/pasteImages";
 import { insertPasted, pastedImages, plainLines, plainTable } from "./editor/paste";
@@ -68,7 +68,7 @@ import { importDocx } from "./import/docx/importDocx";
 import { showContextMenu, type ContextMenuHandle, type MenuEntry } from "./ui/contextMenu";
 import { createFeatures, isReference, type Feature, type Features } from "./features";
 import { lazyDialog } from "./ui/lazyDialog";
-import { showSdtInspector, type SdtInspectorData, type SdtInspectorHandle } from "./ui/sdtInspector";
+import type { SdtInspectorData, SdtInspectorHandle } from "./ui/sdtInspector";
 import type { FieldConstructorOptions } from "./ui/fieldConstructor";
 import { showInputDialog } from "./ui/inputDialog";
 // Lazy: the equation editor carries the LaTeX toolchain — load it on the
@@ -80,8 +80,9 @@ const withReferenceDialogs = lazyDialog(() => import("./ui/referenceDialogs"));
 const withStyleManager = lazyDialog(() => import("./ui/styleManager"));
 const withTableProperties = lazyDialog(() => import("./ui/tableProperties"));
 const withCitationDialogs = lazyDialog(() => import("./ui/citations"));
+const withSdtInspector = lazyDialog(() => import("./ui/sdtInspector"), true);
+const withTocProperties = lazyDialog(() => import("./ui/tocProperties"), true);
 import { captionSuggestion, equationHasNumber, numberEquationCmd, removeCaptionListCmd, updateCaptionListCmd } from "./editor/referenceCommands";
-import { showTocProperties } from "./ui/tocProperties";
 import type { StyleManagerHandle } from "./ui/styleManager";
 import type { BorderStyleName, CellTextDir, TablePropertiesHandle } from "./ui/tableProperties";
 import { createA11yMirror, imageName } from "./a11y/mirror";
@@ -3033,7 +3034,7 @@ export function createEditor(
     getDoc: () => doc,
     getSelection: () => selection,
     setSelection,
-    getClipboard: () => clipboardPayload(),
+    getClipboard: (cut) => clipboardPayload(cut),
     setCellSelection,
     clientToPage: (x, y) => paint.clientToPage(x, y),
     getGridSpacing: () => paint.getGridSpacing(),
@@ -3218,18 +3219,22 @@ export function createEditor(
 
   // The clipboard flavors for the active selection: a rectangular cell selection
   // serializes as an HTML table + tab-separated text; otherwise the text range.
-  const clipboardPayload = (): { html: string; text: string } | null => {
+  const clipboardPayload = (cut = false): Flavors | null => {
+    let copied: Flavors | null;
     if (cellSelection) {
       const { tableId, anchor: a, focus: f } = cellSelection;
-      return copyCells(doc, review, tableId, { r0: a.row, c0: a.col, r1: f.row, c1: f.col });
+      copied = copyCells(doc, review, tableId, { r0: a.row, c0: a.col, r1: f.row, c1: f.col });
+    } else {
+      const o = orderedSelection();
+      const pages = new Map(tree.pages.flatMap((p) => p.blocks.flatMap((b) => (b.toc ? [[b.blockId, b.toc.numText] as const] : []))));
+      copied = o && copyRange(doc, review, o[0], o[1], pages);
     }
-    const o = orderedSelection();
-    const pages = new Map(tree.pages.flatMap((p) => p.blocks.flatMap((b) => (b.toc ? [[b.blockId, b.toc.numText] as const] : []))));
-    return o && copyRange(doc, review, o[0], o[1], pages);
+    if (cut && copied?.hidden && mode === "edit" && !sdtBlocksEdit()) options.onNotice?.("Hidden text was cut as well, but it isn't copied. Undo brings it back.");
+    return copied;
   };
 
-  const copySelection = async (): Promise<void> => {
-    const payload = clipboardPayload();
+  const copySelection = async (cut = false): Promise<void> => {
+    const payload = clipboardPayload(cut);
     if (!payload) return;
     const { html, text } = payload;
     try {
@@ -3449,7 +3454,8 @@ export function createEditor(
     const multiBlock = new Set(ranges.map((r) => r.blockId)).size > 1;
     return { id, props, text: s.text, paragraphCount: s.paraCount, charCount: s.charCount, blocks: paras, blockLevel: false, multiBlock };
   };
-  const openSdtInspector = (id: string): void => {
+  const openSdtInspector = (id: string): void => withSdtInspector(({ showSdtInspector }) => {
+    if (destroyed) return;
     const data = sdtInspectorData(id);
     if (!data) return;
     const props = data.props;
@@ -3505,7 +3511,7 @@ export function createEditor(
       onSave: commit,
       onClose: () => child.destroy(),
     });
-  };
+  });
   /** A one-empty-run fragment carrying the control's base style — used when the
    *  user clears the editable content entirely (there are no paragraphs then). */
   const emptyFragmentLike = (id: string): DocFragment => {
@@ -3834,7 +3840,7 @@ export function createEditor(
     if (mode === "suggest") {
       const url = linkAt(tree, pt.pageIndex, pt.x, pt.y, scope());
       const m: MenuEntry[] = [
-        item("Cut", () => void copySelection().then(() => dispatch(deleteBackward())), { shortcut: "Ctrl+X", disabled: !hasSel }),
+        item("Cut", () => void copySelection(true).then(() => dispatch(deleteBackward())), { shortcut: "Ctrl+X", disabled: !hasSel }),
         item("Copy", () => void copySelection(), { shortcut: "Ctrl+C", disabled: !hasSel }),
         sep,
         item("Comment", () => startComment(), { icon: ICONS.comment, disabled: !hasSel }),
@@ -3874,7 +3880,7 @@ export function createEditor(
 
     // Clipboard — always.
     entries.push(
-      item("Cut", () => void copySelection().then(() => dispatch(deleteBackward())), {
+      item("Cut", () => void copySelection(true).then(() => dispatch(deleteBackward())), {
         shortcut: "Ctrl+X",
         disabled: !hasSel || sdtBlocksEdit(),
       }),
@@ -3919,10 +3925,13 @@ export function createEditor(
         sep,
         item("Update Field (TOC)", () => dispatch(updateTocFieldCmd())),
         item("Table of Contents options…", () =>
-          showTocProperties({
-            surfaces,
-            initial: parseTocInstruction(doc.tocInstruction ?? ' TOC \\o "1-3" \\h \\z '),
-            onApply: (sw) => dispatch(setTocSwitchesCmd(sw)),
+          withTocProperties(({ showTocProperties }) => {
+            if (destroyed) return;
+            showTocProperties({
+              surfaces,
+              initial: parseTocInstruction(doc.tocInstruction ?? ' TOC \\o "1-3" \\h \\z '),
+              onApply: (sw) => dispatch(setTocSwitchesCmd(sw)),
+            });
           }),
         ),
       );
@@ -5082,7 +5091,7 @@ export function createEditor(
       void copySelection();
     },
     cut: (): void => {
-      void copySelection();
+      void copySelection(true);
       dispatch(deleteBackward());
     },
     paste: (): void => {

@@ -3,6 +3,7 @@
 // operations of a document, and an older server stores what comes out.
 import { describe, expect, it } from "vitest";
 import type { BookmarkRange, CharStyle, CustomBlock, Document, EquationBlock, FieldDef, FieldSpec, ImageBlock, Paragraph, SectionBreakType, SectionPatch, SectionProps, ShapeBlock, TocEntryRef } from "./model/document";
+import type { MathMatrix } from "./model/math";
 import { evaluateField } from "./fieldEval";
 import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "./model/defaults";
 import { applyOp, type Op, type SectionGeometry } from "./model/ops";
@@ -58,6 +59,7 @@ interface Released {
   pages: "type" | "numFmt";
   reference: "type" | "bookmark";
   definition: "id" | "instruction" | "name" | "kind" | "spec";
+  matrix: "type" | "rows" | "colAlign";
 }
 type ObjectField = keyof ImageBlock | keyof ShapeBlock | keyof EquationBlock | keyof CustomBlock;
 type Field<T extends FieldSpec["type"]> = keyof Extract<FieldSpec, { type: T }>;
@@ -73,6 +75,7 @@ const HOLDS_MORE: {
   pages: Record<Exclude<Field<"PAGE"> | Field<"NUMPAGES">, Released["pages"]>, string>;
   reference: Record<Exclude<Field<"REF"> | Field<"PAGEREF">, Released["reference"]>, string>;
   definition: Record<Exclude<keyof FieldDef, Released["definition"]>, string>;
+  matrix: Record<Exclude<keyof MathMatrix, Released["matrix"]>, string>;
 } = {
   text: { noProof: "checks the spelling there" },
   tocEntry: { tocId: "shows it with its page; updating the contents there takes the list away (undo brings it back)", number: "shows the stored text" },
@@ -86,6 +89,7 @@ const HOLDS_MORE: {
   pages: { ofSection: "shows the pages of the document" },
   reference: { show: "shows the stored text" },
   definition: { data: "kept, and a .docx saved there lacks it", startsBefore: "a .docx saved there has the field around whole paragraphs, as before", endsAfter: "as startsBefore" },
+  matrix: { equations: "shows the parts of the equations in columns, and a .docx saved there has a matrix of them" },
 };
 
 /** The page numbers in text that version 1 fills in. It shows any other as it is. */
