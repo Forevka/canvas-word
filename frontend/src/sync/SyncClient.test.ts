@@ -107,6 +107,24 @@ describe("connecting", () => {
     expect(FakeWS.last.of("submit")).toHaveLength(1);
   });
 
+  it("tries again when the server neither lets it in nor refuses, and says that it is offline", async () => {
+    const { statuses } = start();
+    await tick();
+    for (let i = 1; i <= 5; i++) {
+      const silent = FakeWS.last;
+      silent.open();
+      await vi.advanceTimersByTimeAsync(29_900);
+      expect(silent.readyState).toBe(1);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(silent.readyState).toBe(3);
+      while (FakeWS.last === silent) await vi.advanceTimersByTimeAsync(10);
+    }
+    expect(statuses.map((s) => s.state)).toEqual(["reconnecting", "offline"]);
+    await admit();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(client.status().state).toBe("online");
+  });
+
   it("works with a server that predates the ready message", async () => {
     start();
     await tick();
