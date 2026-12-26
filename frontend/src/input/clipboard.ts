@@ -1,16 +1,21 @@
 // Clipboard bridge.
 // Copy/cut: serialize the selected model fragment to text/html + text/plain —
 // the HTML flavor is what makes paste into real Word / Google Docs keep styles.
-// Paste: whitelist-map incoming HTML onto runs + paragraph styles via DOMParser.
+// Paste is in pasteHtml.ts.
 
-import type { Block, CharStyle, GridRect, ParaStyle, Paragraph, Run, TableBlock } from "@cw/shared";
+import type { Block, Document, GridRect, ListNumberFormat, ParaStyle, Paragraph, Run, TableBlock } from "@cw/shared";
 import type { DocPosition } from "@cw/shared";
-import { buildTableGrid, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, normalizeRect, normalizeRuns, sliceRuns } from "@cw/shared";
+import { blockById, buildTableGrid, bytesToBase64, containerBlocks, containerOf, isHiddenBookmark, normalizeRect, paragraphsOf, resolveReferences, sliceRuns, toShownOffset } from "@cw/shared";
 import { textOfRuns } from "@cw/shared";
+import { headingLevelOf } from "../a11y/mirror";
+import { mediaStore } from "../media/store";
+import type { PasteTarget } from "./pasteHtml";
 
 export interface FragmentBlock {
   runs: Run[];
   style: ParaStyle;
+  /** What cross-references point at in it. */
+  targets?: PasteTarget[];
 }
 
 export interface DocFragment {
@@ -19,14 +24,11 @@ export interface DocFragment {
   inline: boolean;
 }
 
-const DEFAULT_CHAR: CharStyle = DEFAULT_CHAR_STYLE;
-const DEFAULT_PARA: ParaStyle = DEFAULT_PARA_STYLE;
-
 // ---------------------------------------------------------------------------
 // Extraction
 
 /** `paras` is the story's paragraph list (body incl. cells, or one band). */
-export function extractFragment(paras: Paragraph[], from: DocPosition, to: DocPosition): DocFragment {
+function extractFragment(paras: Paragraph[], from: DocPosition, to: DocPosition): DocFragment {
   const blocks = paras;
   const fi = paras.findIndex((b) => b.id === from.blockId);
   const ti = paras.findIndex((b) => b.id === to.blockId);
@@ -44,13 +46,31 @@ export function extractFragment(paras: Paragraph[], from: DocPosition, to: DocPo
   return { blocks: out, inline: out.length === 1 };
 }
 
+/** The hidden bookmarks that are all in this part of a paragraph, counted from its start. */
+function targetsIn(doc: Document, blockId: string, from: number, to: number): PasteTarget[] {
+  const length = textOfRuns(blockById(doc, blockId)?.runs ?? []).length;
+  return Object.entries(doc.bookmarks ?? {}).flatMap(([name, r]) => {
+    if (r.start.blockId !== blockId || r.end.blockId !== blockId || !isHiddenBookmark(name)) return [];
+    const [start, end] = r.whole ? [0, length] : [r.start.offset, r.end.offset];
+    return start >= from && end <= to && end > start ? [{ name, start: start - from, end: end - from, ...(r.whole ? { whole: true as const } : {}) }] : [];
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Serialization (export)
 
 const escapeHtml = (s: string): string =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-function runToHtml(run: Run): string {
+const attribute = (name: string, value: string | undefined): string =>
+  value === undefined ? "" : ` ${name}="${escapeHtml(value).replace(/"/g, "&quot;")}"`;
+
+/** What keeps captions and cross-references alive when they are put down elsewhere: the
+ *  fields, and what a cross-reference points at. */
+type Fields = Document["fields"];
+const targetsAttribute = (targets: PasteTarget[] | undefined): string => attribute("data-cw-targets", targets?.length ? JSON.stringify(targets) : undefined);
+
+function runToHtml(run: Run, fields: Fields): string {
   const s = run.style;
   const css: string[] = [
     `font-family:${s.fontFamily}`,
@@ -67,21 +87,109 @@ function runToHtml(run: Run): string {
   if (deco.length) css.push(`text-decoration:${deco.join(" ")}`);
   // Soft line breaks ("\v") become <br> inside the span.
   const inner = run.text.split("\v").map(escapeHtml).join("<br>");
-  const span = `<span style="${css.join(";")}">${inner}</span>`;
-  return s.link ? `<a href="${escapeHtml(s.link)}">${span}</a>` : span;
+  const field = s.fieldId !== undefined ? fields?.[s.fieldId] : undefined;
+  const span = `<span style="${css.join(";")}"${attribute("data-cw-field", field?.spec && `${field.id}|${field.instruction}`)}>${inner}</span>`;
+  return s.link ? `<a${attribute("href", s.link)}>${span}</a>` : span;
 }
 
-export function fragmentToHtml(fragment: DocFragment): string {
+// Lengths in points, which pasteHtml.ts takes as the spacing of a printed page.
+const pt = (px: number): string => `${Math.round(px * 7.5) / 10}pt`;
+const paraCss = (s: ParaStyle): string =>
+  `text-align:${s.align};line-height:${s.lineHeight};margin-top:${pt(s.spaceBeforePx)};margin-bottom:${pt(s.spaceAfterPx)}` +
+  (s.list ? "" : `;margin-left:${pt(s.indentLeftPx)};text-indent:${pt(s.indentFirstLinePx)}`);
+
+function fragmentToHtml(fragment: DocFragment, fields?: Fields): string {
   const paras = fragment.blocks.map((b) => {
-    const css = `text-align:${b.style.align};line-height:${b.style.lineHeight}`;
-    return `<p style="${css}">${b.runs.map(runToHtml).join("")}</p>`;
+    return `<p style="${paraCss(b.style)}"${targetsAttribute(b.targets)}>${b.runs.map((r) => runToHtml(r, fields)).join("")}</p>`;
   });
   return paras.join("");
 }
 
-export function fragmentToPlainText(fragment: DocFragment): string {
+function fragmentToPlainText(fragment: DocFragment): string {
   // Soft breaks ("\v") read as newlines in plain text.
   return fragment.blocks.map((b) => textOfRuns(b.runs).replace(/\v/g, "\n")).join("\n");
+}
+
+// --- a range of the document ------------------------------------------------
+
+const LIST_TYPES: Partial<Record<ListNumberFormat, string>> = { lowerLetter: "a", upperLetter: "A", lowerRoman: "i", upperRoman: "I" };
+
+function blocksToHtml(doc: Document, blocks: Block[], targets: ReadonlyMap<string, PasteTarget[]>): string {
+  const out: string[] = [];
+  let open: { listId: string; tags: string[] } | null = null;
+  const closeTo = (depth: number): void => {
+    while (open && open.tags.length > depth) out.push(`</li></${open.tags.pop()!}>`);
+    if (depth === 0) open = null;
+  };
+  for (const b of blocks) {
+    const list = b.kind === "paragraph" ? b.style.list : undefined;
+    if (!list || (open && open.listId !== list.listId)) closeTo(0);
+    if (b.kind === "table") {
+      out.push(tableRectToClipboard(b, { r0: 0, c0: 0, r1: b.rows.length - 1, c1: buildTableGrid(b).cols - 1 }, doc).html);
+    } else if (b.kind === "image") {
+      const media = b.mediaId ? mediaStore().get(b.mediaId) : undefined;
+      if (media) out.push(`<img src="data:${media.mime};base64,${bytesToBase64(media.bytes)}" width="${b.widthPx}" height="${b.heightPx}"${attribute("alt", b.alt ?? "")}>`);
+    }
+    if (b.kind !== "paragraph") continue;
+    const inner = b.runs.map((r) => runToHtml(r, doc.fields)).join("");
+    const kept = targetsAttribute(targets.get(b.id));
+    if (list) {
+      const level = doc.lists?.[list.listId]?.levels[list.level];
+      open ??= { listId: list.listId, tags: [] };
+      if (open.tags.length > list.level) {
+        closeTo(list.level + 1);
+        out.push("</li>");
+      }
+      while (open.tags.length <= list.level) {
+        const type = level && LIST_TYPES[level.format];
+        const tag = level?.format === "bullet" ? "ul" : "ol";
+        out.push(`<${tag}${type ? ` type="${type}"` : ""}>${open.tags.length < list.level ? "<li>" : ""}`);
+        open.tags.push(tag);
+      }
+      out.push(`<li style="${paraCss(b.style)}"${kept}>${inner}`);
+      continue;
+    }
+    const heading = headingLevelOf(doc, b.style.namedStyle);
+    const css = paraCss(b.style);
+    if (heading) out.push(`<h${Math.min(6, heading)} style="${css}"${kept}>${inner}</h${Math.min(6, heading)}>`);
+    else if (b.style.borders?.bottom && textOfRuns(b.runs) === "") out.push("<hr>");
+    else out.push(`<p${heading === 0 ? ' class="MsoTitle"' : ""} style="${css}"${kept}>${inner || "<br>"}</p>`);
+  }
+  closeTo(0);
+  return out.join("");
+}
+
+/** The clipboard flavors of what is selected, as it reads. `paras` is the story's paragraph
+ *  list; the places are in the model. */
+export function rangeToClipboard(model: Document, paras: Paragraph[], from: DocPosition, to: DocPosition): { html: string; text: string } {
+  const { doc, ranges } = resolveReferences(model);
+  if (doc !== model) {
+    const now = new Map(paragraphsOf(doc).map((p) => [p.id, p]));
+    paras = paras.map((p) => now.get(p.id) ?? p);
+    [from, to] = [from, to].map((at) => ({ ...at, offset: toShownOffset(ranges.get(at.blockId), at.offset) })) as [DocPosition, DocPosition];
+  }
+  const fragment = extractFragment(paras, from, to);
+  const first = paras.findIndex((p) => p.id === from.blockId);
+  const targets = new Map<string, PasteTarget[]>();
+  fragment.blocks.forEach((b, i) => {
+    const { id } = paras[first + i]!;
+    const start = i === 0 ? from.offset : 0;
+    b.targets = targetsIn(doc, id, start, start + textOfRuns(b.runs).length);
+    targets.set(id, b.targets);
+  });
+  const [a, b] = [containerOf(doc, from.blockId), containerOf(doc, to.blockId)];
+  if (fragment.inline || !a || !b || a.where !== b.where || a.index >= b.index) return { html: fragmentToHtml(fragment, doc.fields), text: fragmentToPlainText(fragment) };
+  const blocks = containerBlocks(doc, a.where).slice(a.index, b.index + 1).map((block, i, all): Block => {
+    if (block.kind !== "paragraph" || (i > 0 && i < all.length - 1)) return block;
+    const [start, end] = i === 0 ? [from.offset, textOfRuns(block.runs).length] : [0, to.offset];
+    return { ...block, runs: sliceRuns(block.runs, start, end) };
+  });
+  const text = blocks.flatMap((block) => {
+    if (block.kind === "paragraph") return [textOfRuns(block.runs).replace(/\v/g, "\n")];
+    if (block.kind !== "table") return [];
+    return [tableRectToClipboard(block, { r0: 0, c0: 0, r1: block.rows.length - 1, c1: buildTableGrid(block).cols - 1 }).text];
+  });
+  return { html: blocksToHtml(doc, blocks, targets), text: text.join("\n") };
 }
 
 // --- rectangular table-cell selection --------------------------------------
@@ -89,11 +197,11 @@ export function fragmentToPlainText(fragment: DocFragment): string {
 // Word / Google Docs / Sheets keeps the grid) plus tab-separated plain text
 // (rows on their own line — the de-facto format spreadsheets parse into cells).
 
-const cellParas = (blocks: Block[]): FragmentBlock[] =>
-  blocks.filter((b): b is Paragraph => b.kind === "paragraph").map((p) => ({ runs: p.runs, style: p.style }));
+const cellParas = (blocks: Block[]): Paragraph[] => blocks.filter((b): b is Paragraph => b.kind === "paragraph");
 
-function cellToHtml(blocks: Block[]): string {
-  return fragmentToHtml({ blocks: cellParas(blocks), inline: false });
+function cellToHtml(blocks: Block[], doc: Document | undefined): string {
+  const paras = cellParas(blocks).map((p) => ({ ...p, targets: doc && targetsIn(doc, p.id, 0, Infinity) }) as FragmentBlock);
+  return fragmentToHtml({ blocks: paras, inline: false }, doc?.fields);
 }
 
 function cellToPlainText(blocks: Block[]): string {
@@ -107,8 +215,9 @@ function cellToPlainText(blocks: Block[]): string {
 
 /** Serialize a (possibly merged-cell-spanning) grid rectangle of a table to the
  *  text/html + text/plain clipboard flavors. `rect` is the raw anchor/focus
- *  rectangle; it is normalized to whole merged cells here. */
-export function tableRectToClipboard(table: TableBlock, rect: GridRect): { html: string; text: string } {
+ *  rectangle; it is normalized to whole merged cells here. `doc` is the document that the
+ *  table is in, as it reads, for its fields and what cross-references point at. */
+export function tableRectToClipboard(table: TableBlock, rect: GridRect, doc?: Document): { html: string; text: string } {
   const grid = buildTableGrid(table);
   const r = normalizeRect(grid, rect);
   const trs: string[] = [];
@@ -124,7 +233,7 @@ export function tableRectToClipboard(table: TableBlock, rect: GridRect): { html:
       if (atOrigin) {
         const cspan = s.colSpan > 1 ? ` colspan="${s.colSpan}"` : "";
         const rspan = s.rowSpan > 1 ? ` rowspan="${s.rowSpan}"` : "";
-        tds.push(`<td${cspan}${rspan}>${cellToHtml(s.cell.blocks)}</td>`);
+        tds.push(`<td${cspan}${rspan}>${cellToHtml(s.cell.blocks, doc)}</td>`);
         cells.push(cellToPlainText(s.cell.blocks));
       } else if (!s) {
         tds.push("<td></td>"); // ragged hole
@@ -137,89 +246,4 @@ export function tableRectToClipboard(table: TableBlock, rect: GridRect): { html:
     lines.push(cells.join("\t"));
   }
   return { html: `<table>${trs.join("")}</table>`, text: lines.join("\n") };
-}
-
-// ---------------------------------------------------------------------------
-// Parsing (import) — whitelist mapping, everything else degrades to plain text
-
-const BLOCK_TAGS = new Set(["P", "DIV", "H1", "H2", "H3", "H4", "H5", "H6", "LI", "BLOCKQUOTE", "TR", "PRE"]);
-
-function parseInlineStyle(el: HTMLElement, base: CharStyle): CharStyle {
-  const out = { ...base };
-  const tag = el.tagName;
-  if (tag === "B" || tag === "STRONG") out.bold = true;
-  if (tag === "I" || tag === "EM") out.italic = true;
-  if (tag === "U") out.underline = true;
-  if (tag === "S" || tag === "STRIKE" || tag === "DEL") out.strikethrough = true;
-  if (tag === "CODE") out.fontFamily = "Consolas, monospace";
-  if (tag === "A") {
-    const href = el.getAttribute("href");
-    if (href) out.link = href;
-  }
-  if (tag === "SUP") out.verticalAlign = "super";
-  if (tag === "SUB") out.verticalAlign = "sub";
-  if (tag === "MARK") out.highlightColor = "#ffeb3b";
-  const st = el.style;
-  if (st.backgroundColor && st.backgroundColor !== "transparent") out.highlightColor = st.backgroundColor;
-  if (st.fontWeight === "bold" || Number(st.fontWeight) >= 600) out.bold = true;
-  if (st.fontWeight === "normal" || (st.fontWeight && Number(st.fontWeight) < 600 && Number(st.fontWeight) > 0)) out.bold = false;
-  if (st.fontStyle === "italic") out.italic = true;
-  if (st.textDecoration.includes("underline") || st.textDecorationLine.includes("underline")) out.underline = true;
-  if (st.textDecoration.includes("line-through") || st.textDecorationLine.includes("line-through")) out.strikethrough = true;
-  if (st.color) out.color = st.color;
-  if (st.fontFamily) out.fontFamily = st.fontFamily;
-  const size = Number.parseFloat(st.fontSize);
-  if (st.fontSize.endsWith("px") && Number.isFinite(size)) out.fontSizePx = Math.min(96, Math.max(6, size));
-  if (tag.match(/^H[1-6]$/)) {
-    out.bold = true;
-    out.fontSizePx = [32, 26, 22, 19, 17, 16][Number(tag[1]) - 1]!;
-  }
-  return out;
-}
-
-export function htmlToFragment(html: string): DocFragment | null {
-  const parsed = new DOMParser().parseFromString(html, "text/html");
-  const blocks: FragmentBlock[] = [];
-  let current: Run[] = [];
-  let currentAlign: ParaStyle["align"] = "left";
-
-  const flush = (): void => {
-    if (current.length === 0) return;
-    blocks.push({
-      runs: normalizeRuns(current, DEFAULT_CHAR),
-      style: { ...DEFAULT_PARA, align: currentAlign },
-    });
-    current = [];
-    currentAlign = "left";
-  };
-
-  const walk = (node: Node, style: CharStyle): void => {
-    if (node.nodeType === Node.TEXT_NODE) {
-      const text = (node.textContent ?? "").replace(/\s+/g, " ");
-      if (text.length > 0 && text !== " ") current.push({ text, style });
-      else if (text === " " && current.length > 0) current.push({ text, style });
-      return;
-    }
-    if (!(node instanceof HTMLElement)) return;
-    if (node.tagName === "BR") {
-      // <br> = soft line break within the paragraph (matches our "\v" export).
-      current.push({ text: "\v", style });
-      return;
-    }
-    if (node.tagName === "STYLE" || node.tagName === "SCRIPT" || node.tagName === "HEAD") return;
-    const isBlock = BLOCK_TAGS.has(node.tagName);
-    if (isBlock) {
-      flush();
-      const ta = node.style.textAlign;
-      if (ta === "center" || ta === "right" || ta === "justify") currentAlign = ta;
-    }
-    const childStyle = parseInlineStyle(node, style);
-    for (const child of Array.from(node.childNodes)) walk(child, childStyle);
-    if (isBlock) flush();
-  };
-
-  walk(parsed.body, DEFAULT_CHAR);
-  flush();
-  if (blocks.length === 0) return null;
-  return { blocks, inline: blocks.length === 1 };
 }

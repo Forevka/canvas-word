@@ -188,8 +188,8 @@ export interface Mapper {
   lastSectionStart(): SectionBreakType | undefined;
   /** The sections before the last one that were kept, for their headers and footers. */
   keptSections(): { props: IRParaProps; patch: SectionPatch }[];
-  /** The first `TOC` field's block id + verbatim instruction, or undefined. */
-  tocField(): { blockId: string; instruction: string } | undefined;
+  /** The `TOC` fields in order: verbatim instruction, and the blocks of their results. */
+  tocFields(): { instruction: string; blockIds: string[] }[];
 }
 
 /** Cell/table/table-style shading cascade pick (issue #150): return the first
@@ -380,7 +380,7 @@ export function createMapper(
 
   // The first TOC field's anchor (block id + instruction), captured as blocks are
   // mapped (a paragraph may split into several blocks, so an ordinal can't find it).
-  let tocAnchor: { blockId: string; instruction: string } | undefined;
+  const tocBlocks = new Map<{ instruction: string }, string[]>();
 
   const mapBlocks = (blocks: IRBlock[], media: MediaStore, resolveLink: LinkResolver = NO_LINKS): Block[] => {
     const out: Block[] = [];
@@ -508,11 +508,12 @@ export function createMapper(
       // Block-level content-control ancestry: stamp every produced model block.
       if (irBlock.sdtPath) for (const b of mapped) b.sdtPath = irBlock.sdtPath;
 
-      // TOC field anchor: record the real model block (first one this paragraph
-      // produced) so a headless render places the built TOC exactly here.
-      if (irBlock.kind === "paragraph" && irBlock.tocField !== undefined && tocAnchor === undefined) {
-        const p = mapped.find((b): b is Paragraph => b.kind === "paragraph") ?? mapped[0];
-        if (p) tocAnchor = { blockId: p.id, instruction: irBlock.tocField };
+      // TOC field anchor: record the real model blocks (paragraphs first) so a headless
+      // render places the built TOC exactly here.
+      if (irBlock.kind === "paragraph" && irBlock.tocField && mapped.length > 0) {
+        const paras = mapped.filter((b) => b.kind === "paragraph");
+        const ids = tocBlocks.get(irBlock.tocField) ?? [];
+        tocBlocks.set(irBlock.tocField, [...ids, ...(paras.length > 0 ? paras : mapped).map((b) => b.id)]);
       }
 
       // Resolve a pending (same-geometry) section break against this block.
@@ -1302,7 +1303,7 @@ export function createMapper(
     endnoteRefs: () => endnoteOrder.map((docxId) => ({ docxId, noteId: `en${docxId}` })),
     lastSectionStart: () => lastStart,
     keptSections: () => keptSections,
-    tocField: () => tocAnchor,
+    tocFields: () => [...tocBlocks].map(([{ instruction }, blockIds]) => ({ instruction, blockIds })),
   };
 }
 
@@ -1510,6 +1511,7 @@ function applyRunProps(style: Partial<CharStyle>, props: IRRunProps): void {
   if (props.emboss !== undefined) style.emboss = props.emboss;
   if (props.imprint !== undefined) style.imprint = props.imprint;
   if (props.snapToGrid !== undefined) style.snapToGrid = props.snapToGrid;
+  if (props.noProof !== undefined) style.noProof = props.noProof;
   if (props.lang) style.lang = props.lang;
   if (props.runBorder) {
     const b = runBorderFromIR(props.runBorder);
@@ -1641,12 +1643,22 @@ function mapMinorParaProps(props: IRParaProps, out: Partial<ParaStyle>): void {
   if (props.autoSpaceDN !== undefined) out.autoSpaceDN = props.autoSpaceDN;
 }
 
+/** A style that numbers its paragraphs. As with a paragraph's own list, the level's indent
+ *  comes on top of the style's here. */
+function numberByStyle(para: Partial<ParaStyle>, ref: NonNullable<ParaStyle["list"]>, list: ListDefinition): void {
+  para.list = ref;
+  const own = round2((para.indentLeftPx ?? 0) - (list.levels[Math.min(ref.level, list.levels.length - 1)]?.indentLeftPx ?? 0));
+  if (own > 0) para.indentLeftPx = own;
+  else delete para.indentLeftPx;
+  delete para.indentFirstLinePx;
+}
+
 /** styles.xml → editor Stylesheet. ALL defined paragraph and character styles
  *  are carried over (not just the ones in use) so a style authored in the editor
  *  survives a save→reopen even before it's applied to any content — matching
  *  Word, which keeps style definitions regardless of use. Display names come from
  *  w:name; generated documents use opaque numeric styleIds. */
-export function buildStylesheet(data: StylesData): Stylesheet | undefined {
+export function buildStylesheet(data: StylesData, lists: Record<string, ListDefinition> = {}): Stylesheet | undefined {
   if (data.styles.size === 0) return undefined;
   const include = new Set<string>();
   for (const def of data.styles.values()) {
@@ -1665,6 +1677,8 @@ export function buildStylesheet(data: StylesData): Stylesheet | undefined {
       char: mapCharPatch(def.rPr),
       para: isChar ? {} : mapParaPatch(def.pPr),
     };
+    const list = !isChar && def.pPr.list ? lists[def.pPr.list.numId] : undefined;
+    if (list) numberByStyle(style.para, { listId: list.id, level: def.pPr.list!.level }, list);
     if (def.carried) style.carried = def.carried;
     // basedOn is kept only when it resolves to an included style of the same kind.
     if (def.basedOnId && include.has(def.basedOnId) && data.styles.get(def.basedOnId)?.type === def.type) {

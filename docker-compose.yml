@@ -97,6 +97,7 @@ services:
       # Public origin used to build the .docx/.pdf download links in webhook payloads.
       PUBLIC_BASE_URL: "${PUBLIC_BASE_URL:-http://localhost:8787}"
       SESSION_END_DEBOUNCE_MS: "${SESSION_END_DEBOUNCE_MS:-8000}"
+      SUGGESTION_QUIET_MS: "${SUGGESTION_QUIET_MS:-120000}"
     expose:
       - "8787"
     depends_on:

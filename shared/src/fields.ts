@@ -41,10 +41,14 @@ export function isBuiltinField(name: string): boolean {
   return BUILTIN_FIELDS.has(name.trim().toUpperCase());
 }
 
+/** A merge field inside the instruction of another field, which Word nests and we keep in
+ *  braces: ` IF { MERGEFIELD Title } = "" "Hello" "Dear { MERGEFIELD Title }" `. */
+export const NESTED_MERGE_FIELD = /\{\s*(MERGEFIELD\s[^{}]*?)\s*\}/gi;
+
 /** Tokenize a field instruction, honoring double-quoted arguments. */
 function tokenizeField(instr: string): string[] {
   const out: string[] = [];
-  const re = /"([^"]*)"|(\S+)/g;
+  const re = /"((?:\{\s*MERGEFIELD\s[^{}]*\}|[^"])*)"|(\{\s*MERGEFIELD\s[^{}]*\}|\S+)/gi;
   let m: RegExpExecArray | null;
   while ((m = re.exec(instr)) !== null) out.push(m[1] !== undefined ? m[1] : m[2]!);
   return out;

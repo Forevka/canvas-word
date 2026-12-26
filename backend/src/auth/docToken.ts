@@ -2,7 +2,7 @@
 // secret it shares with this server. Any JWT library can produce one.
 //
 //   { "sub": "user-7", "name": "Ada Lovelace", "doc": "<docId>", "role": "write",
-//     "exp": 1767000000 }              optional: given_name, family_name, ns
+//     "exp": 1767000000 }              optional: given_name, family_name, ns, history, comments
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { UserInfo } from "@cw/shared";
 import { DEFAULT_NAMESPACE } from "../store/ChangeStore";
@@ -63,12 +63,17 @@ export function verifyDocToken(keys: SigningKey[], token: string, now = Date.now
   const claimed = c.ns === undefined ? undefined : str(c.ns);
   if (claimed === "" || (key.namespace !== undefined && claimed !== undefined && claimed !== key.namespace)) return null;
 
+  // A claim we can't make sense of must not leave open what it was meant to close.
+  for (const v of [c.history, c.comments]) if (v !== undefined && typeof v !== "boolean") return null;
+  if (c.comments === false && c.role !== "read") return null;
+
   const user: UserInfo = {
     id: str(c.sub),
     firstName: str(c.given_name) || str(c.name),
     lastName: str(c.given_name) ? str(c.family_name) : "",
   };
-  return { namespace: key.namespace ?? claimed ?? DEFAULT_NAMESPACE, role: c.role, docId: str(c.doc), user, expiresAt };
+  return { namespace: key.namespace ?? claimed ?? DEFAULT_NAMESPACE, role: c.role, docId: str(c.doc), user, expiresAt,
+    ...(c.history === false ? { history: false } : {}), ...(c.comments === false ? { comments: false } : {}) };
 }
 
 export const tokenAuthorizer =

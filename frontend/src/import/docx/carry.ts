@@ -32,6 +32,9 @@ export const CARRY = {
   ],
 } as const;
 
+/** The document variable that holds `Document.wordGoal`. */
+export const WORD_GOAL_VAR = "WordCanvas.WordGoal";
+
 const escapeText = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const escapeAttr = (s: string): string => escapeText(s).replace(/"/g, "&quot;").replace(/\n/g, "&#10;").replace(/\t/g, "&#9;");
 

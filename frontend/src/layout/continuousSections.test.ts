@@ -259,6 +259,18 @@ describe("balancing", () => {
     expect(on(page, [t])).toHaveLength(1);
   });
 
+  it("keeps a picture and its caption in one column", () => {
+    for (let before = 0; before < 46; before++) {
+      const [pic, caption] = [image(120), para("Figure 1", { namedStyle: "Caption" })];
+      const text = lines(before);
+      const d = doc([...section([para("Title")]), ...section([...text, pic, caption, ...lines(9)], { columns: TWO }, "continuous"), para("Below")], { breakType: "continuous" });
+      const tree = layout(d);
+      check(d, tree);
+      const place = (b: Block): unknown[] => tree.pages.flatMap((p) => on(p, [b]).map((x) => [p.number, x.x]));
+      expect(place(caption), `after ${before} lines`).toEqual(place(pic));
+    }
+  });
+
   it("is as tall as its tallest picture", () => {
     const pictures = [image(300), image(40)];
     const { page } = between(pictures);
@@ -391,6 +403,7 @@ describe("notes, numbers and headers of a page with several sections", () => {
             for (const r of t.rows) if (random(3) === 0) (r.cells[0]!.blocks[0] as Paragraph).style.keepWithNext = true;
             part.push(t);
           }
+          else if (kind === 2) part.push(image(40 + random(200)), para("Figure", { namedStyle: "Caption" }));
           else if (kind === 1 && Object.keys(footnotes).length < 6) {
             const id = `n${round}_${s}_${i}`;
             footnotes[id] = [wordy(1 + random(40))];

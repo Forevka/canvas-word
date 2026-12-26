@@ -10,6 +10,7 @@ import { DEFAULT_CHAR_STYLE } from "./model/defaults";
 import { bodyParagraphs, textOfRuns } from "./model/text";
 import { sliceRuns } from "./model/ops";
 import { freshId } from "./ids";
+import { listMarkers } from "./references";
 
 /** Parsed `TOC` field switches. See ECMA-376 §17.16.5.68. */
 export interface TocSwitches {
@@ -27,6 +28,9 @@ export interface TocSwitches {
   separator?: string;
   /** \z — hide tab/leader/page numbers in Web layout view (display-only). */
   hideInWeb: boolean;
+  /** \c "Figure" — list the captions with this label instead of the headings. With \a
+   *  instead, `textOnly`: without their label and number. */
+  captions?: { label: string; textOnly?: true };
 }
 
 const rangeOf = (s: string | undefined): { from: number; to: number } | undefined => {
@@ -61,6 +65,8 @@ export function parseTocInstruction(instr: string): TocSwitches {
     }
     if (Object.keys(map).length > 0) sw.customStyles = map;
   }
+  const c = instr.match(/\\([ac])\s+(?:"([^"]+)"|([^\s\\]+))/);
+  if (c) sw.captions = { label: (c[2] ?? c[3])!, ...(c[1] === "a" ? { textOnly: true as const } : {}) };
   return sw;
 }
 
@@ -79,6 +85,7 @@ export function buildTocInstruction(sw: TocSwitches): string {
   if (sw.hidePageNumberRange) parts.push(`\\n "${sw.hidePageNumberRange.from}-${sw.hidePageNumberRange.to}"`);
   if (sw.separator !== undefined) parts.push(`\\p "${sw.separator}"`);
   if (sw.hideInWeb) parts.push("\\z");
+  if (sw.captions) parts.push(`\\${sw.captions.textOnly ? "a" : "c"} "${sw.captions.label}"`);
   return ` ${parts.join(" ")} `;
 }
 
@@ -115,9 +122,14 @@ export function tocHeadingLevel(p: Paragraph, doc: Document, sw?: TocSwitches): 
     if (lv) return lv;
   }
   if (p.style.outlineLevel !== undefined) return p.style.outlineLevel + 1;
-  const direct = named?.match(/^heading\s*(\d)$/i);
+  return styleHeadingLevel(named, doc);
+}
+
+/** The level (1-based) of a heading style, by its id or name or one it is based on. */
+export function styleHeadingLevel(styleId: string | undefined, doc: Document): number | null {
+  const direct = styleId?.match(/^heading\s*(\d)$/i);
   if (direct) return Number(direct[1]);
-  const m = styleNameOf(doc, named)?.match(/(?:^|\s)heading\s*(\d)/i);
+  const m = styleNameOf(doc, styleId)?.match(/(?:^|\s)heading\s*(\d)/i);
   return m ? Number(m[1]) : null;
 }
 
@@ -153,9 +165,11 @@ export const TOC_ENTRY_NUMBER = /\t(\d+|(?=[ivxlc])c{0,3}(?:xc|xl|l?x{0,3})(?:ix
 /** Mark a document's imported TOC entries as tocEntry and strip their cached page
  *  numbers. Gated by the caller (only when a TOC field exists). Returns the count.
  *  An entry is a body paragraph with a "#anchor" link resolving to a bookmarked
- *  block plus a trailing "\t<number>"; level is inferred from its left indent. */
-export function markImportedTocEntries(doc: Document, indentStepPx = 20): number {
+ *  block plus a trailing "\t<number>"; level is inferred from its left indent.
+ *  `tocIds` says by block id which entries belong to another list (Document.tocs). */
+export function markImportedTocEntries(doc: Document, indentStepPx = 20, tocIds?: ReadonlyMap<string, string>): number {
   if (!doc.bookmarks) return 0;
+  const markers = listMarkers(doc);
   const contentWidthPx = doc.section.pageWidthPx - doc.section.marginPx.left - doc.section.marginPx.right;
   let count = 0;
   for (const b of doc.blocks) {
@@ -170,7 +184,13 @@ export function markImportedTocEntries(doc: Document, indentStepPx = 20): number
     b.runs = sliceRuns(b.runs, 0, full.length - m[0].length); // drop "\t<number>"
     if (b.runs.length === 0) b.runs = [{ text: "", style: { ...TOC_BASE_CHAR } }];
     const level = Math.min(9, Math.max(1, Math.round((b.style.indentLeftPx || 0) / indentStepPx) + 1));
-    b.style.tocEntry = { targetId, level };
+    const number = markers.get(targetId);
+    const tocId = tocIds?.get(b.id);
+    b.style.tocEntry = {
+      targetId, level,
+      ...(tocId !== undefined ? { tocId } : {}),
+      ...(number && /^\s/.test(full.slice(number.length)) && full.startsWith(number) ? { number } : {}),
+    };
     // Right-aligned dot leader so the painted/exported number aligns (if none set).
     if (!b.style.tabStops?.length && contentWidthPx > 0) {
       b.style.tabStops = [{ posPx: contentWidthPx, align: "right", leader: "dot" }];
@@ -231,6 +251,7 @@ export function tocEntryStyle(
       indentLeftPx: (level - 1) * indentStep, ...opts.levels?.[level]?.para,
     };
   }
+  for (const key of ["sectionBreak", "pageBreakBefore", "columnBreakBefore"] as const) delete para[key]; // of one place, not of every entry
   if (leader !== "none" && contentWidthPx > 0) para.tabStops = [{ posPx: contentWidthPx, align: "right", leader }];
   else delete para.tabStops; // leader:"none" overrides any inherited leader tab
   return { char, para };
@@ -315,22 +336,23 @@ export function buildTocParagraphs(doc: Document, opts: TocOptions = {}): Paragr
     }
   }
 
+  const markers = listMarkers(doc);
   // Scan body AND table-cell paragraphs so headings inside tables are listed.
   for (const { block, level } of detectTocHeadings(doc, sw, maxLevel)) {
     const text = textOfRuns(block.runs).replace(/\v/g, " ").trim();
     if (text.length === 0) continue;
     const { char, para } = tocEntryStyle(opts, level, contentWidthPx, inherit);
-    for (const key of ["sectionBreak", "pageBreakBefore", "columnBreakBefore"] as const) delete para[key]; // of one place, not of every entry
+    const number = markers.get(block.id);
     out.push({
       kind: "paragraph", id: freshId(), revision: 0,
-      runs: [{ text, style: char }],
-      style: { ...para, tocEntry: { targetId: block.id, level } },
+      runs: [{ text: number ? `${number}\u2002${text}` : text, style: char }],
+      style: { ...para, tocEntry: { targetId: block.id, level, ...(number ? { number } : {}) } },
     });
   }
   return out;
 }
 
-/** Give new TOC paragraphs the breaks before and after the ones they replace. */
+/** Give the new paragraphs of a list the breaks before and after the ones they replace. */
 export function keepTocBreaks(old: Paragraph[], fresh: Paragraph[]): void {
   const first = fresh[0];
   const last = fresh[fresh.length - 1];
@@ -355,7 +377,7 @@ export function generateTocIntoDoc(
   opts: TocOptions = {},
 ): { doc: Document; generated: number; headings: number } {
   // Already populated (e.g. a Word/C#-rendered TOC) → keep it as-is.
-  if (doc.blocks.some((b) => b.kind === "paragraph" && b.style.tocEntry)) {
+  if (doc.blocks.some((b) => b.kind === "paragraph" && b.style.tocEntry && b.style.tocEntry.tocId === undefined)) {
     return { doc, generated: 0, headings: 0 };
   }
   if (doc.tocAnchorBlockId === undefined) return { doc, generated: 0, headings: 0 };

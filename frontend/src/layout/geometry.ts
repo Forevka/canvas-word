@@ -5,7 +5,7 @@
 // (WeakMap cache), and per-fragment grapheme-cluster advances are measured lazily
 // with one cached prefix-measureText pass — most fragments are never hit-tested.
 
-import type { DocPosition, DocSelection } from "@cw/shared";
+import type { CharStyle, DocPosition, DocSelection } from "@cw/shared";
 import type { InlineFragment, LayoutTree, LineBox, PageRegion, PlacedBlock, PlacedTableCell } from "./layoutTree";
 import { charStyleToFont } from "./metrics";
 import { widthScale } from "../paint/paintStyle";
@@ -269,6 +269,34 @@ function getIndex(tree: LayoutTree, scope?: GeoScope): TreeIndex {
     perTree.set(key, idx);
   }
   return idx;
+}
+
+const scopesCache = new WeakMap<LayoutTree, Map<string, GeoScope[]>>();
+
+/** The headers, footers and text boxes that show a paragraph: a header does on many pages.
+ *  Nothing for the body's own. */
+export function scopesOf(tree: LayoutTree, blockId: string): readonly GeoScope[] {
+  let map = scopesCache.get(tree);
+  if (!map) {
+    const found = (map = new Map<string, GeoScope[]>());
+    const add = (blocks: readonly PlacedBlock[], scope: GeoScope): void => {
+      for (const b of blocks) {
+        if (b.table) for (const cell of b.table.rows.flatMap((r) => r.cells)) add(cell.blocks, scope);
+        else {
+          const scopes = found.get(b.blockId);
+          if (!scopes) found.set(b.blockId, [scope]);
+          else if (scopes.at(-1) !== scope) scopes.push(scope);
+        }
+      }
+    };
+    for (const page of tree.pages) {
+      if (page.header) add(page.header, { band: "header", pageIndex: page.index });
+      if (page.footer) add(page.footer, { band: "footer", pageIndex: page.index });
+      for (const b of page.blocks) if (b.shape?.text) add(b.shape.text.blocks, { shape: b.blockId, pageIndex: page.index });
+    }
+    scopesCache.set(tree, map);
+  }
+  return map.get(blockId) ?? [];
 }
 
 export function comparePositions(
@@ -1108,6 +1136,7 @@ export function linkAt(
   x: number,
   y: number,
   scope?: GeoScope,
+  linkOf: (style: CharStyle) => string | undefined = (style) => style.link,
 ): string | null {
   const idx = getIndex(tree, scope);
   const span = pageSpan(idx, pageIndex);
@@ -1117,7 +1146,7 @@ export function linkAt(
     if (y < top || y >= top + e.line.height) continue;
     for (const frag of e.line.fragments) {
       const fx = e.block.x + frag.x;
-      if (x >= fx && x <= fx + frag.width) return frag.style.link ?? null;
+      if (x >= fx && x <= fx + frag.width) return linkOf(frag.style) ?? null;
     }
   }
   return null;

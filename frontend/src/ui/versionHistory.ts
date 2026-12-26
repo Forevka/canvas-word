@@ -47,6 +47,8 @@ export interface VersionHistoryDeps {
   timeAgo(ts: number): string;
   /** Show a document read-only in `host`. Returns a function that removes it. */
   mountPreview(host: HTMLElement, doc: Document): () => void;
+  /** Show what is different between an old version and the document as it is. */
+  compareWithNow(old: Document, title: string): void;
   /** Get the images of an old version, which the current one may no longer have. */
   loadImages(doc: Document): Promise<void>;
   onError(message: string): void;
@@ -164,6 +166,14 @@ export function createVersionHistory(d: VersionHistoryDeps): VersionHistory {
     });
     open = shell;
     unmount = d.mountPreview(shell.body, doc);
+    const compare = document.createElement("button");
+    compare.textContent = "Compare with now";
+    compare.title = "See what has changed since then";
+    compare.addEventListener("click", () => {
+      shell.close();
+      d.compareWithNow(doc, title);
+    });
+    shell.foot.append(compare);
     if (!d.canWrite()) return;
     const restore = document.createElement("button");
     restore.className = "primary";

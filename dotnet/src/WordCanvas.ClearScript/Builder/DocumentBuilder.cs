@@ -170,6 +170,14 @@ public sealed class DocumentBuilder : StoryBuilderBase<DocumentBuilder>
         return this;
     }
 
+    /// <summary>Set how many words the document should get; the editor shows it next to the
+    /// word count. Non-positive values are ignored.</summary>
+    public DocumentBuilder WordGoal(int words)
+    {
+        JsScope.InvokeMethod("wordGoal", words);
+        return this;
+    }
+
     /// <summary>Register (or override) a REAL table style (OOXML w:style[type=table]) with
     /// conditional bands. Reference it from <c>.Table(rows, new TableOptions { StyleId = def.Id })</c>.</summary>
     public DocumentBuilder TableStyle(TableStyleDef def)
@@ -199,6 +207,22 @@ public sealed class DocumentBuilder : StoryBuilderBase<DocumentBuilder>
     {
         if (opts is not null) JsScope.InvokeMethod("tableOfContents", opts.ToJs(Engine));
         else JsScope.InvokeMethod("tableOfContents");
+        return this;
+    }
+
+    /// <summary>Insert a list of the captions with this label (a "list of figures") and their pages,
+    /// filled in at Build(). There can be one of each label.</summary>
+    public DocumentBuilder ListOfCaptions(string label = "Figure", TocOptions? opts = null)
+    {
+        if (opts is not null) JsScope.InvokeMethod("listOfCaptions", label, opts.ToJs(Engine));
+        else JsScope.InvokeMethod("listOfCaptions", label);
+        return this;
+    }
+
+    /// <summary>Number the heading styles as a multilevel list. Call BEFORE adding headings.</summary>
+    public DocumentBuilder NumberHeadings(HeadingNumbering kind = HeadingNumbering.Decimal)
+    {
+        JsScope.InvokeMethod("numberHeadings", EnumJs.Headings(kind));
         return this;
     }
 

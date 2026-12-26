@@ -48,7 +48,7 @@ w:rPr
 ├─ w:shadow ............................... 🔷 shadow
 ├─ w:emboss ............................... 🔷 emboss
 ├─ w:imprint .............................. 🔷 imprint
-├─ w:noProof .............................. ❌
+├─ w:noProof .............................. ✅ CharStyle.noProof (left out of spellcheck)
 ├─ w:snapToGrid ........................... 🔷 snapToGrid (inter-character; #161)
 ├─ w:vanish ............................... ✅ hidden (preserved, never painted)
 ├─ w:specVanish ........................... ❌
@@ -201,7 +201,7 @@ Decoded in `documentParser.ts` (`parseSection`) and `props.ts` (mid-document bre
 w:sectPr
 ├─ w:pgSz (@w:w/@w:h) .................... ✅  (@w:orient dropped)
 ├─ w:pgMar (t/r/b/l/header/footer) ...... ✅  (@w:gutter dropped)
-├─ w:headerReference / w:footerReference . ✅ default/first/even (first via titlePg, even via settings)
+├─ w:headerReference / w:footerReference . ✅ default/first/even (first via titlePg, even via settings); written for every section, read from the last one
 ├─ w:titlePg ............................ ✅
 ├─ w:cols (@num/@space/@sep + per-col) ... ✅
 ├─ w:pgBorders (offsetFrom + 4 edges) .... ⚠️ @val/@sz/@space/@color; @themeColor/@frame/@display dropped
@@ -242,7 +242,7 @@ w:numbering
    ├─ w:suff ............................ 📦
    ├─ w:isLgl ........................... 📦
    ├─ w:lvlRestart ...................... 📦
-   ├─ w:pStyle (level-linked style) ..... 📦
+   ├─ w:pStyle (level-linked style) ..... ✅ with w:numPr of the style: numbered headings
    └─ w:legacy .......................... 📦
 w:numStyleLink / w:styleLink ............ ❌ (numStyleLink-only defs skipped)
 ```
@@ -287,9 +287,14 @@ Recognized as first-class field objects:
 ├─ DATE / TIME ......................... ✅
 ├─ IF .................................. ✅
 ├─ TOC ................................. ✅ (instruction + PAGEREF/HYPERLINK anchors → TOC entries)
-├─ REF / PAGEREF (cross-reference) ..... ✅ (bookmark cross-refs — REF text, PAGEREF page; `_Toc…` anchors stay TOC entries)
+├─ MERGEFIELD .......................... ✅ (shown as «Name»; also within IF, filled in by the Mailings tab)
+├─ SECTIONPAGES ........................ ✅ ({sectionpages} token in headers/footers)
+├─ TOC \c (list of figures) ............. ✅ any number of them (`Document.tocs`) beside the table of contents
+├─ REF / PAGEREF / NOTEREF .............. ✅ \h \r \n \p; follow the target; `_Toc…` anchors stay TOC entries
+├─ SEQ (caption number) ................. ✅ \*, \s and \r; numbered at layout. Others (\h, …) import as text
+├─ STYLEREF n \s (chapter number) ....... ✅ of Heading 1–9; another style imports as text
 └─ HYPERLINK \l ........................ ✅ (anchor extraction; the "#name" in-document link the hyperlink UI writes)
-Other instructions (AUTHOR, FILENAME, SEQ, STYLEREF, MERGEFIELD, …):
+Other instructions (AUTHOR, FILENAME, …):
    → generic "custom field" IF the host registers it (isCustomFieldInstruction),
      ELSE the cached result is imported as static text.  ⚠️ not individually modeled
 ```
@@ -443,9 +448,9 @@ w:ins / w:del (text) .................... ✅ suggestions with author and date, 
 w:ins / w:del (paragraph mark, line break) ✅ structural suggestions ¹
 w:ins / w:del (table row, whole table) .. ✅ structural suggestions ¹
 w:rPrChange (run formatting) ............ ✅ format suggestions ¹
-w:moveFrom / w:moveTo ................... ⚠️ a deletion and an insertion; the link between them is lost ¹
+w:moveFrom / w:moveTo ................... ⚠️ a deletion and an insertion; the link between them is lost ¹ (written by Compare)
 w:comment* / w:commentRange* ............ ✅ threads with replies and resolved state, both ways ¹
-w:pPrChange / w:tblPrChange / w:sectPrChange … ⚠️ accepted, with a warning
+w:pPrChange / w:tblPrChange / w:sectPrChange … ⚠️ accepted, with a warning (w:pPrChange is written by Compare)
 w:cellIns / w:cellDel / w:cellMerge ..... ⚠️ accepted, with a warning
 w:smartTag .............................. ⚠️ unwrapped
 w:proofErr .............................. ⚠️ ignored
@@ -462,6 +467,7 @@ settings.xml
 ├─ w:compat/w:compatSetting ............ ✅ (round-tripped verbatim)
 ├─ w15:docId (accepts w14:docId too) ... ✅ (document identity GUID, round-tripped verbatim)
 ├─ w:zoom/w:documentProtection/hyphenation/w:docVars/w:themeFontLang … 📦
+│  └─ w:docVar WordCanvas.WordGoal ...... ✅ (the goal for the word count; Word keeps it)
 └─ w:proofState/w:trackRevisions/w:mailMerge … ❌
 w:document/w:background @w:color ........ ✅ page fill (VML/gradient/image fill dropped)
 theme1.xml (font/color scheme) .......... ✅ resolved, and 📦
@@ -503,7 +509,7 @@ webSettings.xml / fontTable.xml ......... 📦 (not with embedded fonts)
 
 Same class as #161/#167 — candidates for future small PRs:
 
-- Run complex-script pairs read on their own: `w:bCs`, `w:iCs`, divergent `w:szCs`; `w:noProof`.
+- Run complex-script pairs read on their own: `w:bCs`, `w:iCs`, divergent `w:szCs`.
 - Border `@w:space` / `@w:themeColor`; theme colours, which are written as plain ones.
 - Laying out what is only kept 📦: floating tables, the document grid, vertical alignment, drop caps, the gutter.
 

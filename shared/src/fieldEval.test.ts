@@ -99,3 +99,10 @@ describe("spec ⇄ instruction round-trip", () => {
     expect(parseFieldSpec(parseFieldInstruction(' MYCHART "x" '), CHAR)).toBeUndefined();
   });
 });
+
+it("shows the other text of a condition that isn't settled, if this one is empty", () => {
+  const rule = (a: string, yes: string, no: string) => evaluateIf({ type: "IF", operandA: a, op: "=", operandB: "", trueRuns: [{ text: yes, style: CHAR }], falseRuns: [{ text: no, style: CHAR }] }).map((r) => r.text).join("");
+  expect(rule("{ MERGEFIELD Company }", "Sir or Madam", "")).toBe("Sir or Madam");
+  expect(rule("{ MERGEFIELD Company }", "Sir or Madam", "{ MERGEFIELD Company }")).toBe("«Company»");
+  expect(rule("x", "Sir or Madam", "")).toBe("");
+});

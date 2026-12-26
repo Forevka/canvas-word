@@ -177,6 +177,8 @@ export interface IRRunProps {
   imprint?: boolean;
   /** w:snapToGrid — snap glyph advances to the document grid (Word default ON; explicit "0" = off). */
   snapToGrid?: boolean;
+  /** w:noProof — left out of spelling and grammar checks. */
+  noProof?: boolean;
   /** w:lang — proofing language (@w:val/@w:eastAsia/@w:bidi); at least one attr present. */
   lang?: { val?: string; eastAsia?: string; bidi?: string };
   /** w:bdr — raw run border (mapped to a CellBorder in mapToModel). */
@@ -521,10 +523,11 @@ export interface IRParagraph {
   fieldId?: string;
   /** Block-level content-control ancestry (outer→inner) — mapped onto Block.sdtPath. */
   sdtPath?: string[];
-  /** Set when this paragraph holds a `TOC` field — its verbatim instrText. Lets a
-   *  headless render anchor a freshly-built TOC at this exact block (mapToModel
-   *  records the resulting block id), instead of fragile ordinal counting. */
-  tocField?: string;
+  /** Set when this paragraph is in the result of a `TOC` field: the same object for each
+   *  paragraph of one field, with its verbatim instrText. Lets a headless render anchor a
+   *  freshly-built TOC at this exact block (mapToModel records the resulting block ids),
+   *  instead of fragile ordinal counting. */
+  tocField?: { instruction: string };
   /** w14:paraId / w14:textId — Word's persistent paragraph ids, preserved verbatim.
    *  mapToModel puts them on the FIRST model block this paragraph produces. */
   paraId?: string;

@@ -8,8 +8,8 @@
 // stays usable afterwards (rebuild-on-data-change just calls the author's
 // function again with fresh data).
 
-import type { BandContainer, Block, Document, LineNumbering, ListLevel, ListNumberFormat, NamedStyle, PageNumFmt, SectionBreakType, SectionPatch, SectionProps, Stylesheet, TableStyle, TextWatermark, TocOptions, TocSwitches } from "@cw/shared";
-import { buildTocInstruction, bulletListDefinition, defaultStylesheet, generateTocIntoDoc, multilevelListDefinition, numberListDefinition, styleById } from "@cw/shared";
+import type { BandContainer, Block, Document, HeadingNumbering, LineNumbering, ListLevel, ListNumberFormat, NamedStyle, PageNumFmt, SectionBreakType, SectionPatch, SectionProps, Stylesheet, TableStyle, TextWatermark, TocOptions, TocSwitches } from "@cw/shared";
+import { buildCaptionList, buildTocInstruction, bulletListDefinition, defaultStylesheet, generateTocIntoDoc, HEADING_LIST_ID, keepTocBreaks, multilevelListDefinition, numberListDefinition, sequenceName, styleById, withNumberedHeadings } from "@cw/shared";
 import { PLAIN_WATERMARK } from "../layout/watermark";
 import { BuilderContext, type BuilderWarning } from "./blockFactory";
 import { StoryBuilder } from "./storyBuilder";
@@ -132,6 +132,8 @@ export class DocumentBuilder extends StoryBuilder {
 
   /** Set when .tableOfContents() ran — build() splices entries at the anchor. */
   private tocRequested = false;
+  /** By `tocId`, the lists of captions to fill in at build(). */
+  private readonly captionLists = new Map<string, TocOptions>();
   private tocOpts: TocOptions = {};
 
   private constructor(ctx: BuilderContext) {
@@ -221,6 +223,13 @@ export class DocumentBuilder extends StoryBuilder {
     return this;
   }
 
+  /** Set how many words the document should get; the editor shows it next to the word
+   *  count. Non-positive values are ignored. */
+  wordGoal(words: number): this {
+    if (words > 0) this.ctx.doc.wordGoal = Math.round(words);
+    return this;
+  }
+
   /** Register (or override) a named style. Register BEFORE applying it —
    *  withStyle() resolves at call time, not at build(). */
   style(def: NamedStyle): this {
@@ -299,6 +308,31 @@ export class DocumentBuilder extends StoryBuilder {
     return this;
   }
 
+  /** Insert a list of the captions with this label (a "list of figures"), with their page
+   *  numbers. Like tableOfContents() it is filled in at build(), and there can be one of
+   *  each label. Of `opts`, those about levels other than 1 have no effect. */
+  listOfCaptions(label = "Figure", opts: TocOptions = {}): this {
+    const tocId = this.ctx.ids.next();
+    const instruction = buildTocInstruction({
+      useOutlineLevels: false, hyperlinks: opts.hyperlink ?? true, hideInWeb: true, captions: { label: sequenceName(label) },
+    });
+    (this.ctx.doc.tocs ??= {})[tocId] = { instruction };
+    this.captionLists.set(tocId, opts);
+    this.push(this.ctx.paragraph([], { tocEntry: { targetId: "", level: 1, tocId } }));
+    return this;
+  }
+
+  /** Number the heading styles as a multilevel list: "decimal" is 1, 1.1, 1.1.1; "outline"
+   *  is I., A., 1.; "chapter" is Chapter 1, 1.1. Call BEFORE adding headings — as with
+   *  .style(), withStyle() takes the style as it is at that time. */
+  numberHeadings(kind: HeadingNumbering = "decimal"): this {
+    const { doc } = this.ctx;
+    const { sheet, def } = withNumberedHeadings({ ...doc, stylesheet: this.ctx.stylesheet() }, kind);
+    doc.stylesheet = sheet;
+    if (def) (doc.lists ??= {})[HEADING_LIST_ID] = def;
+    return this;
+  }
+
   /** End the current section here: `opts` say how it began and what sets it apart from
    *  the document's page setup (page size/orientation/margins, newspaper columns,
    *  page-number restart, and its own header/footer bands). */
@@ -354,6 +388,11 @@ export class DocumentBuilder extends StoryBuilder {
     // anchor and a second build() regenerates cleanly (idempotent).
     if (this.tocRequested && doc.tocAnchorBlockId !== undefined) {
       doc = generateTocIntoDoc(doc, this.tocOpts).doc;
+    }
+    for (const [tocId, opts] of this.captionLists) {
+      const entries = buildCaptionList(doc, tocId, doc.tocs![tocId]!.instruction, opts);
+      // A new document, as what one shows is remembered (resolveReferences).
+      doc = { ...doc, blocks: doc.blocks.flatMap((b) => (b.kind === "paragraph" && b.style.tocEntry?.tocId === tocId ? (keepTocBreaks([b], entries), entries) : [b])) };
     }
     // The caret-home guard goes on the SNAPSHOT — building an empty document
     // must not leave a stray paragraph in the builder's live block list.

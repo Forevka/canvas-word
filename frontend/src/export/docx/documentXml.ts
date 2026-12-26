@@ -26,7 +26,7 @@ import type {
   TableCell,
   TableCondOverrides,
 } from "@cw/shared";
-import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, PAGE_NUMBER_FORMATS, parseTocInstruction } from "@cw/shared";
+import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, NESTED_MERGE_FIELD, PAGE_NUMBER_FORMATS, parseTocInstruction } from "@cw/shared";
 import { pxToEighthPoints, pxToEmu, pxToHalfPoints, pxToTwips } from "../units";
 import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
 import { borderEdgeXml, hexColor as hex } from "./mappings";
@@ -43,6 +43,8 @@ export interface ExportBookmarkMark {
   name?: string;
   kind: "start" | "end";
   offset: number;
+  /** It starts and ends at the same place. */
+  point?: boolean;
 }
 
 export interface PartCtx {
@@ -65,6 +67,8 @@ export interface PartCtx {
    *  `id` pairs a start with its end; `offset` is the UTF-16 position in the
    *  paragraph text where the marker sits. */
   bookmarksByBlock: Map<string, ExportBookmarkMark[]>;
+  /** Model note id ("fn2") -> w:id. Set for the body. */
+  noteIds?: ReadonlyMap<string, number>;
   /** model list id -> Word-valid integer numId (shared with numbering.xml). */
   listIdMap: Map<string, number>;
   /** Doc-wide set of already-emitted w14:paraId values. paraIds must be unique per
@@ -90,6 +94,10 @@ export interface PartCtx {
   /** The document's preserved `TOC` field instruction, re-emitted verbatim (and its
    *  switches honored). Absent → a sensible default ` TOC \o "1-3" \h \z \u `. */
   tocInstruction?: string;
+  /** The other lists, by the `tocId` of their entries. */
+  tocs?: Record<string, { instruction: string }>;
+  /** The styles of captions: what stands before one stays on its page. */
+  captionStyles?: ReadonlySet<string>;
   /** Custom (non-built-in) fields keyed by id — a contiguous run of body blocks
    *  sharing a `fieldId` is re-emitted as the field's complex region (begin /
    *  instrText / separate … end), wrapping the result blocks. */
@@ -104,12 +112,12 @@ export interface PartCtx {
 /** w:t / w:tab content for a run's text. */
 function runContent(text: string): string {
   if (text.length === 0) return "";
-  const parts = text.split("\t");
   let out = "";
-  parts.forEach((piece, i) => {
-    if (i > 0) out += el("w:tab");
-    if (piece.length > 0) out += textEl(piece);
-  });
+  for (const piece of text.split(/([\t\v])/)) {
+    if (piece === "\t") out += el("w:tab");
+    else if (piece === "\v") out += el("w:br"); // Shift+Enter
+    else if (piece.length > 0) out += textEl(piece);
+  }
   return out;
 }
 
@@ -117,12 +125,13 @@ function runContent(text: string): string {
 // {pages}). On export they become live PAGE/NUMPAGES fields — the inverse of the
 // importer's fieldToken (documentParser.ts) — so a re-rendered footer shows the real
 // page number instead of literal "{page}" text.
-const PAGE_TOKEN_RE = /\{(page(?::(?:arabic|roman|Roman|alpha|Alpha))?|pages)\}/g;
-const PAGE_TOKEN_TEST = /\{(?:page(?::(?:arabic|roman|Roman|alpha|Alpha))?|pages)\}/;
+const PAGE_TOKEN_RE = /\{(page(?::(?:arabic|roman|Roman|alpha|Alpha))?|pages|sectionpages)\}/g;
+const PAGE_TOKEN_TEST = /\{(?:page(?::(?:arabic|roman|Roman|alpha|Alpha))?|pages|sectionpages)\}/;
 
 /** OOXML field instruction for a page-number token. */
 function fieldInstr(token: string): string {
   if (token === "pages") return " NUMPAGES \\* MERGEFORMAT ";
+  if (token === "sectionpages") return " SECTIONPAGES \\* MERGEFORMAT ";
   const fmt = token.includes(":") ? token.slice(token.indexOf(":") + 1) : undefined;
   const sw =
     fmt === "roman" ? " \\* roman"
@@ -174,14 +183,12 @@ function singleRun(run: Run, ctx: PartCtx): string {
     return el("w:r", undefined, rPr + el("w:sym", { "w:font": s.symbol.font, "w:char": s.symbol.char }));
   }
   if (s.footnoteRef) {
-    // model footnoteRef "fn<docxId>" -> w:footnoteReference w:id="<docxId>".
-    const docxId = s.footnoteRef.replace(/^fn/, "");
-    return el("w:r", undefined, rPr + el("w:footnoteReference", { "w:id": docxId }));
+    const docxId = ctx.noteIds?.get(s.footnoteRef); // Word doesn't open a file with a reference to nothing
+    return docxId === undefined ? "" : el("w:r", undefined, rPr + el("w:footnoteReference", { "w:id": docxId }));
   }
   if (s.endnoteRef) {
-    // model endnoteRef "en<docxId>" -> w:endnoteReference w:id="<docxId>".
-    const docxId = s.endnoteRef.replace(/^en/, "");
-    return el("w:r", undefined, rPr + el("w:endnoteReference", { "w:id": docxId }));
+    const docxId = ctx.noteIds?.get(s.endnoteRef);
+    return docxId === undefined ? "" : el("w:r", undefined, rPr + el("w:endnoteReference", { "w:id": docxId }));
   }
   // Page-number tokens -> live PAGE/NUMPAGES fields (header/footer only). Skipped
   // inside hyperlinks (page tokens never live in a link) so the wrapper logic
@@ -244,7 +251,7 @@ function fieldRunsXml(runs: Run[], ctx: PartCtx): string {
       while (j < runs.length && runs[j]!.style.fieldId === fid) seg.push(runs[j++]!);
       const isToken = def.spec?.type === "PAGE" || def.spec?.type === "NUMPAGES";
       const result = seg.map((r) => el("w:r", undefined, rPrXml(r.style) + (isToken ? "" : runContent(r.text)))).join("");
-      out += fldRun("begin") + instrRun(def.instruction) + fldRun("separate") + result + fldRun("end");
+      out += fldRun("begin") + instrXml(def.instruction) + fldRun("separate") + result + fldRun("end");
       i = j;
     } else {
       out += singleRun(runs[i]!, ctx);
@@ -382,9 +389,11 @@ function paragraphXml(p: Paragraph, ctx: PartCtx): string {
     const post = marks.filter((m) => m.kind === "end").map(bookmarkEl).join("");
     return pre + el("w:p", pAttrs, pPr + runsXml(runs, ctx)) + post;
   }
-  // Offset-aware: emit each run, inserting markers at run boundaries (ends before
-  // starts at a shared offset so a point bookmark nests correctly).
-  const sorted = [...marks].sort((a, b) => a.offset - b.offset || (a.kind === "end" ? -1 : 1));
+  // Offset-aware: emit each run, inserting markers at run boundaries. At a shared offset
+  // what began earlier ends first, and a point bookmark ends last: Word drops one that
+  // ends before it starts.
+  const rank = (m: ExportBookmarkMark): number => (m.kind === "start" ? 1 : m.point ? 2 : 0);
+  const sorted = [...marks].sort((a, b) => a.offset - b.offset || rank(a) - rank(b));
   let body = pPr;
   let cum = 0;
   let mi = 0;
@@ -802,7 +811,8 @@ function emitLeafBlocks(blocks: Block[], ctx: PartCtx): string {
     const b = blocks[i]!;
     if (isTocEntry(b)) {
       const group: Paragraph[] = [];
-      while (i < blocks.length && isTocEntry(blocks[i]!)) group.push(blocks[i++] as Paragraph);
+      const { tocId } = b.style.tocEntry!;
+      while (i < blocks.length && isTocEntry(blocks[i]!) && (blocks[i] as Paragraph).style.tocEntry!.tocId === tocId) group.push(blocks[i++] as Paragraph);
       i--;
       parts.push(tocFieldXml(group, ctx));
     } else if (b.fieldId && ctx.fields?.[b.fieldId]) {
@@ -812,10 +822,25 @@ function emitLeafBlocks(blocks: Block[], ctx: PartCtx): string {
       i--;
       parts.push(fieldRegionXml(group, ctx));
     } else {
-      parts.push(blockXml(b, ctx));
+      const next = blocks[i + 1];
+      const captioned = next?.kind === "paragraph" && next.style.namedStyle !== undefined && !!ctx.captionStyles?.has(next.style.namedStyle);
+      parts.push(captioned ? keptWithNextXml(b, ctx) : blockXml(b, ctx));
     }
   }
   return parts.join("");
+}
+
+/** What a caption follows. The layout keeps the two together by itself; Word has to be told. */
+function keptWithNextXml(b: Block, ctx: PartCtx): string {
+  if (b.kind === "paragraph") return blockXml(b, ctx);
+  if (b.kind === "table") {
+    const keep = (c: Block): Block => (c.kind === "paragraph" ? { ...c, style: { ...c.style, keepWithNext: true } } : c);
+    const rows = b.rows.map((r, i) => (i < b.rows.length - 1 ? r : { ...r, cells: r.cells.map((c) => ({ ...c, blocks: c.blocks.map(keep) })) }));
+    return tableXml({ ...b, rows }, ctx);
+  }
+  const xml = blockXml(b, ctx);
+  if (xml.startsWith("<w:p><w:pPr>")) return xml.replace("<w:pPr>", `<w:pPr>${el("w:keepNext")}`);
+  return xml.startsWith("<w:p>") ? xml.replace("<w:p>", `<w:p>${el("w:pPr", undefined, el("w:keepNext"))}`) : xml;
 }
 
 // ---------------------------------------------------------------------------
@@ -828,6 +853,9 @@ const fldRun = (type: "begin" | "separate" | "end"): string =>
   el("w:r", undefined, el("w:fldChar", { "w:fldCharType": type }));
 const instrRun = (instr: string): string =>
   el("w:r", undefined, el("w:instrText", { "xml:space": "preserve" }, escapeText(instr)));
+/** An instruction with merge fields in it, which are fields of their own. */
+const instrXml = (instr: string): string =>
+  instr.split(NESTED_MERGE_FIELD).map((part, i) => (i % 2 ? fldRun("begin") + instrRun(` ${part} `) + fldRun("end") : part && instrRun(part))).join("");
 
 /** A `PAGEREF <anchor> \h` field whose cached result is `numText` (the page). */
 function pagerefFieldXml(anchor: string, numText: string, rPr: string): string {
@@ -849,9 +877,11 @@ const isTocEntry = (b: Block): b is Paragraph => b.kind === "paragraph" && !!b.s
  *  entries as hyperlinks) and `\n` (omit page numbers for levels). Headings get a
  *  bookmark (synthesized if needed) so the PAGEREF resolves. */
 function tocFieldXml(entries: Paragraph[], ctx: PartCtx): string {
-  const instr = ctx.tocInstruction ?? ' TOC \\o "1-3" \\h \\z \\u ';
+  const { tocId } = entries[0]!.style.tocEntry!;
+  const own = tocId !== undefined ? ctx.tocs?.[tocId]?.instruction : ctx.tocInstruction;
+  const instr = own ?? ' TOC \\o "1-3" \\h \\z \\u ';
   const sw = parseTocInstruction(instr);
-  const hyperlink = sw.hyperlinks || ctx.tocInstruction === undefined; // default TOC is \h
+  const hyperlink = sw.hyperlinks || own === undefined; // default TOC is \h
   return entries
     .map((p, i) => {
       const rPr = p.runs[0] ? rPrXml(p.runs[0].style) : "";

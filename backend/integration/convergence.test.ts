@@ -7,7 +7,7 @@
 import type { AddressInfo } from "node:net";
 import type { FastifyInstance } from "fastify";
 import {
-  adoptDocument, applyEdit, applyReviewOp, completeOp, emptyReview, freshId, mapReviewAnchors, serializeDocument, textOfRuns, tryApplyEdit,
+  adoptDocument, applyEdit, applyReviewOp, captionNumberSpec, completeOp, emptyReview, freshId, mapReviewAnchors, resolveReferences, serializeDocument, textOfRuns, tryApplyEdit,
   type Block, type Change, type CharStyle, type Document, type Op, type Paragraph, type ReviewLayer, type ReviewOp, type TableBlock,
 } from "@cw/shared";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -162,6 +162,16 @@ class HeadlessEditor implements SyncEditor {
 // ---- random editing ------------------------------------------------------------
 
 let words = 0;
+/** What the editor sends for a caption. The number is only what this client sees now. */
+function insertCaption(e: HeadlessEditor, index: number): void {
+  const [id, fieldId] = [freshId(), freshId()];
+  const caption: Paragraph = { ...para(id, ""), runs: [{ text: "Figure ", style: S }, { text: "1", style: { ...S, fieldId } }, { text: ": A caption", style: S }] };
+  e.edit(
+    { type: "setField", id: fieldId, def: { id: fieldId, name: "SEQ", kind: "builtin", instruction: "SEQ Figure", spec: captionNumberSpec("Figure") } },
+    { type: "insertBlock", index, block: caption },
+  );
+}
+
 /** One random edit. `keep` leaves out everything that removes text, and returns the
  *  word it typed, if any. */
 function randomEdit(e: HeadlessEditor, rng: Rng, keep: boolean): string | null {
@@ -192,7 +202,8 @@ function randomEdit(e: HeadlessEditor, rng: Rng, keep: boolean): string | null {
     e.edit({ type: "setParaStyle", blockId: p.id, patch: rng.chance(0.5) ? { list: { listId: "l", level: rng.int(3) } } : ({ list: undefined } as never) });
   } else if (roll === 10) {
     const where = e.doc.blocks;
-    e.edit({ type: "insertBlock", index: rng.int(where.length + 1), block: para(freshId(), "new block ") });
+    if (rng.chance(0.5)) insertCaption(e, rng.int(where.length + 1));
+    else e.edit({ type: "insertBlock", index: rng.int(where.length + 1), block: para(freshId(), "new block ") });
   } else if (roll <= 13) {
     const end = rng.pick(spots);
     if (end !== at.offset) e.edit({ type: "deleteRange", blockId: p.id, start: Math.min(at.offset, end), end: Math.max(at.offset, end) });
@@ -332,6 +343,10 @@ async function expectSame(s: Session): Promise<Document> {
   for (const e of s.editors) {
     expect(e.refused).toEqual([]);
     expect(content(e.doc)).toEqual(content(server.doc));
+    // Nobody sends a number: each works out the same ones, without a gap.
+    const numbers = paragraphs(resolveReferences(e.doc).doc.blocks)
+      .flatMap((p) => p.runs).filter((r) => r.style.fieldId !== undefined).map((r) => r.text);
+    expect(numbers).toEqual(numbers.map((_, i) => String(i + 1)));
   }
   return server.doc;
 }

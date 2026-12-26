@@ -1,10 +1,14 @@
-// The one way a change gets into a document, whichever transport brought it: checked,
-// stored, and broadcast in the order the store gave it.
-import type { Change } from "@cw/shared";
+// The one way a change, a comment or a suggestion gets into a document, whichever
+// transport brought it: checked, stored, and broadcast. Changes are broadcast in the
+// order the store gave them.
+import { randomUUID } from "node:crypto";
+import type { WebSocket } from "ws";
+import type { Change, ReviewOpEnvelope } from "@cw/shared";
 import type { Principal } from "../auth/access";
-import { authoriseChange, mediaIdsIn } from "../auth/authorship";
+import { authoriseChange, authoriseReviewOp, mediaIdsIn } from "../auth/authorship";
 import type { ChangeStore } from "../store/ChangeStore";
 import { maybeCheckpoint } from "../store/history";
+import type { WebhookDispatcher } from "../webhooks/dispatcher";
 import type { Broadcaster } from "./Broadcaster";
 
 /** A request the server understood and won't carry out. */
@@ -38,6 +42,7 @@ export class Documents {
   constructor(
     private readonly store: ChangeStore,
     private readonly bcast: Broadcaster,
+    private readonly dispatcher: WebhookDispatcher,
   ) {}
 
   /** Store a change and send it to the room. `repeated` means it was stored before:
@@ -56,6 +61,7 @@ export class Documents {
       // It is in the log now, so the room hears of it whatever happens next.
       if (!repeated) {
         this.bcast.publish(p.namespace, docId, accepted);
+        this.dispatcher.onChange(docId, p.namespace, accepted.userId);
         void maybeCheckpoint(store, docId, accepted.seq!);
       }
       // Clients of an open server upload images outside any document; connect them here.
@@ -63,6 +69,20 @@ export class Documents {
       if (p.open) await store.linkMedia(docId, mediaIdsIn(change.ops));
       return { change: accepted, repeated };
     });
+  }
+
+  /** Store an op on a comment or suggestion, and tell the room (except the sender, who has
+   *  it) and the webhooks. One that was stored before is not told again. */
+  async review(docId: string, p: Principal, env: ReviewOpEnvelope, sender?: WebSocket): Promise<void> {
+    const store = this.store.scoped(p.namespace);
+    const checked = await authoriseReviewOp(store, docId, p, env);
+    const review = checked.id ? checked : { ...checked, id: randomUUID() }; // events refer to it
+    const suggestion = /Suggestion$/.test(review.op.type);
+    if (suggestion) await this.dispatcher.beforeSuggestion(docId, p.namespace, review);
+    if (!(await store.appendReviewOp(docId, review))) return;
+    this.bcast.publishReview(p.namespace, docId, review, sender);
+    if (suggestion) this.dispatcher.onSuggestion(docId, p.namespace, review);
+    else void this.dispatcher.onReviewOp(docId, p.namespace, review);
   }
 
   /** Run work on one document at a time. Without this, two changes stored one after

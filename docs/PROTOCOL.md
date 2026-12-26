@@ -24,10 +24,18 @@ which version its positions refer to (`dependsOnSeq`).
 
 ## Opening a document
 
-1. `GET /docs/:id/document` returns `{ doc, version, role }`.
+1. `GET /docs/:id/document` returns `{ doc, version, role, cursor }`, and `history: false` or
+   `comments: false` if you may not have those.
 2. Connect to `/ws?doc=<id>` and send `hello`.
-3. On `ready`, fetch `GET /docs/:id/changes?since=<version>` if `head` is not your
-   version, then `GET /docs/:id/review`.
+3. On `ready`, fetch `GET /docs/:id/changes?since=<version>&cursor=<cursor>` if `head` is not
+   your version, then `GET /docs/:id/review`.
+
+The cursor stands for the version it came with, and stays valid. With `history: false`,
+`/changes` answers 403 without one, or if `since` is before its version. Keep the first one:
+it is good for every later version too. `POST /docs` returns one as well.
+
+With `comments: false` you get no `review` messages about comments, only those about
+suggestions. When `comments` changes, fetch `/review` again.
 
 From `ready` on, nothing is missed: what happens before it is in the changes you fetch,
 and what happens after it arrives on the socket. The two can overlap; skip any change
@@ -53,7 +61,7 @@ know.
 
 | `type` | Fields | |
 |---|---|---|
-| `ready` | `protocol`, `role`, `head`, `expiresAt?` | You are in. Sent again after `auth`, and when your `role` changes. |
+| `ready` | `protocol`, `role`, `head`, `history?`, `comments?`, `expiresAt?` | You are in. Sent again after `auth`, and when your `role`, `history` or `comments` changes. The latter two are only there when `false`. |
 | `roster` | `entries` | Who else is here, in answer to `hello`. |
 | `change` | `change` | Accepted, with its `seq`. Your own come back too, which is the confirmation. |
 | `review` | `review` | Somebody else's. |
@@ -85,8 +93,12 @@ Reconnect after anything else as well, waiting longer each time.
 
 ## Versions of the protocol
 
-`hello` and `ready` each carry the sender's `protocol`. The current version is **1**, and
+`hello` and `ready` each carry the sender's `protocol`. The current version is **2**, and
 a client that sends none is taken to speak version 1.
+
+| Version | New in it |
+| --- | --- |
+| 2 | The operation `setWordGoal`. |
 
 - **Servers support older clients.** People keep a tab open for days, and embedders update
   the editor when it suits them. A server refuses a client only below its

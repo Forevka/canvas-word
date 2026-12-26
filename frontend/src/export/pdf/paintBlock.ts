@@ -303,7 +303,23 @@ export function paintBlock(ctx: PaintCtx, block: PlacedBlock): void {
     }
   }
 
-  // TOC decoration — page number + dot leader on its line.
+  for (const line of block.lines) {
+    const baselineY = block.y + line.y + line.ascent;
+    if (line.leaders) {
+      for (const ld of line.leaders) {
+        doc.save();
+        doc.lineWidth(leaderWidth(ld.fontSizePx)).strokeColor(normalizeLinkBlue(ld.color));
+        const dash = leaderDash(ld.kind);
+        if (dash.length) doc.dash(dash[0]!, { space: dash[1]! });
+        doc.moveTo(block.x + ld.x1, baselineY).lineTo(block.x + ld.x2, baselineY).stroke();
+        doc.undash().restore();
+      }
+    }
+    paintLine(ctx, block, line, baselineY);
+  }
+
+  // TOC decoration — page number + dot leader on its line, after the text so that it is
+  // copied and read after it.
   if (block.toc) {
     const line = block.lines[block.toc.lineIndex];
     if (line) {
@@ -335,21 +351,6 @@ export function paintBlock(ctx: PaintCtx, block: PlacedBlock): void {
         if (right > block.x) doc.goTo(block.x, block.y + ln.y, right - block.x, ln.height, name);
       }
     }
-  }
-
-  for (const line of block.lines) {
-    const baselineY = block.y + line.y + line.ascent;
-    if (line.leaders) {
-      for (const ld of line.leaders) {
-        doc.save();
-        doc.lineWidth(leaderWidth(ld.fontSizePx)).strokeColor(normalizeLinkBlue(ld.color));
-        const dash = leaderDash(ld.kind);
-        if (dash.length) doc.dash(dash[0]!, { space: dash[1]! });
-        doc.moveTo(block.x + ld.x1, baselineY).lineTo(block.x + ld.x2, baselineY).stroke();
-        doc.undash().restore();
-      }
-    }
-    paintLine(ctx, block, line, baselineY);
   }
 
   // Paragraph border box (w:pBdr) — over the shading and text, like cell edges.

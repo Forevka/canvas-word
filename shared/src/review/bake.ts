@@ -8,6 +8,7 @@
 import { applyEdit } from "../replay";
 import type { Document } from "../model/document";
 import type { ReviewLayer } from "./model";
+import { mapReviewAnchors } from "./rebase";
 import { acceptAllSuggestions, rejectAllSuggestions } from "./resolve";
 
 export type BakeMode = "accept" | "reject";
@@ -16,11 +17,21 @@ export type BakeMode = "accept" | "reject";
  *  reject (default) = remove insertions, keep deletions → the original baseline.
  *  accept = keep insertions, remove deletions → the final text. */
 export function bakeReview(doc: Document, review: ReviewLayer, mode: BakeMode = "reject"): Document {
-  if (review.suggestions.length === 0) return doc;
+  return bakeSuggestions(doc, review, mode).doc;
+}
+
+/** The same, with the review that is left: no suggestions, and the comments on their words. */
+export function bakeSuggestions(doc: Document, review: ReviewLayer, mode: BakeMode): { doc: Document; review: ReviewLayer } {
+  if (review.suggestions.length === 0) return { doc, review };
   const res = mode === "accept" ? acceptAllSuggestions(doc, review) : rejectAllSuggestions(doc, review);
   // resolveAll emits ops back-to-front in document order, so applying them in
   // sequence keeps every op's coordinates valid (later edits don't shift earlier).
   let d = doc;
-  for (const op of res.ops) d = applyEdit(d, op).doc; // bookmarks go along
-  return d;
+  let left: ReviewLayer = { ...review, suggestions: [] };
+  for (const op of res.ops) {
+    const edited = applyEdit(d, op); // bookmarks go along
+    d = edited.doc;
+    left = mapReviewAnchors(left, edited.mapPosition);
+  }
+  return { doc: d, review: left };
 }

@@ -9,9 +9,10 @@
 //
 // This module is DOM-free so its chord parsing/matching/conflict logic is
 // unit-testable; editorApp.ts owns the actual keydown wiring (see the
-// `commands` block there). The built-in editing chords (Ctrl+B/I/U/Z/Y,
+// `commands` block there). The first built-in editing chords (Ctrl+B/I/U/Z/Y,
 // Ctrl+Enter — see input/keymap.ts) always take precedence: the wiring skips a
-// custom binding whenever the event was already handled (defaultPrevented).
+// custom binding whenever the event was already handled (defaultPrevented). The
+// editor's other shortcuts give way to a custom binding.
 
 import type { RibbonActionContext } from "./ribbon";
 

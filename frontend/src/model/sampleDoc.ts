@@ -7,7 +7,7 @@
 import type {
   BookmarkRange, CellBorder, CellMargin, CharStyle, Document, EquationBlock, FieldDef, FieldSpec, ImageBlock, ParaStyle, Paragraph, RowProps, Run, SdtProps, ShapeBlock, ShapeFill, ShapePath, ShapePreset, ShapeStroke, TableBlock, TableCell,
 } from "@cw/shared";
-import { buildInstruction, buildTocParagraphs, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, defaultStylesheet, evaluateIf, formatFieldDate } from "@cw/shared";
+import { buildInstruction, buildTocParagraphs, captionNumberSpec, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, defaultStylesheet, evaluateIf, formatFieldDate, numberedEquation, withCaptionStyle } from "@cw/shared";
 import { defaultListDefinition, DEFAULT_BULLET_LIST_ID, DEFAULT_NUMBER_LIST_ID } from "@cw/shared";
 import { parseMathml } from "../mathml/parse";
 
@@ -356,6 +356,32 @@ const tableDefaultsTable = (): TableBlock => {
   };
 };
 
+/** Captions, a list of them, a numbered equation, and references that follow the numbers. */
+function captionsDemo(): (Paragraph | ImageBlock | TableBlock)[] {
+  const look = { fontSizePx: 12, italic: true, color: "#44546a" };
+  const caption = (text: string): Paragraph =>
+    para([run("Figure ", look), fieldRun(captionNumberSpec("Figure"), "1", look), run(`: ${text}`, look)], { namedStyle: "Caption", align: "center", spaceAfterPx: 13 });
+  const captions = [caption("A gradient"), caption("The same, turned")];
+  const number = para([run("("), fieldRun(captionNumberSpec("Equation"), "1"), run(")")], { spaceBeforePx: 0, spaceAfterPx: 0 });
+  // "Figure 2" and "(1)": the label and number, without the text.
+  const upTo = (p: Paragraph, offset: number): BookmarkRange => ({ start: { blockId: p.id, offset: 0 }, end: { blockId: p.id, offset } });
+  bookmarks["_Ref900000001"] = upTo(captions[1]!, 8);
+  bookmarks["_Ref900000002"] = upTo(number, 3);
+  return [
+    heading("Captions and cross-references", 1),
+    para([
+      run("Captions number themselves, and what refers to them follows: "), fieldRun({ type: "REF", bookmark: "_Ref900000001" }, "Figure 2"),
+      run(" is on page "), fieldRun({ type: "PAGEREF", bookmark: "_Ref900000001" }, "1"), run(", and equation "),
+      fieldRun({ type: "REF", bookmark: "_Ref900000002" }, "(1)"), run(" is "), fieldRun({ type: "REF", bookmark: "_Ref900000002", show: "position" }, "below"),
+      run(". Insert another figure before them and see. All of them are in this list:"),
+    ], { spaceAfterPx: 6 }),
+    ...captions.map((c) => para([run("Figure 1", { fontSizePx: 13 })], { tocEntry: { targetId: c.id, level: 1, tocId: "figures" }, tabStops: [{ posPx: 624, align: "right", leader: "dot" }], spaceAfterPx: 2 })),
+    image(240, 60, "center"), captions[0]!,
+    image(240, 60, "center", undefined, 180), captions[1]!,
+    numberedEquation(eq(MATH_EULER), number, id),
+  ];
+}
+
 // MathML sources for the equations demo (Presentation MathML, the W3C standard).
 const MATH_QUADRATIC =
   "<math><mi>x</mi><mo>=</mo><mfrac><mrow><mo>-</mo><mi>b</mi><mo>±</mo>" +
@@ -503,7 +529,7 @@ export function sampleDoc(): Document {
       run("emboss", { emboss: true }), run(", "), run("imprint", { imprint: true }), run(", a "),
       run("bordered", { runBorder: { color: "#1a73e8", widthPx: 1 } }), run(" run, a "),
       run("grid-snap-off", { snapToGrid: false }), run(" run (w:snapToGrid), a "),
-      run("French-tagged", { lang: { val: "fr-FR" } }), run(" run (w:lang), and "),
+      run("French-tagged", { lang: { val: "fr-FR" } }), run(" run (w:lang), a name kept out of spellcheck ("), run("Wordcanvas", { noProof: true }), run(", w:noProof), and "),
       run("fitText", { fitTextPx: 60 }),
       run(" — all round-trip through Word's w:rPr."),
     ]),
@@ -835,6 +861,7 @@ export function sampleDoc(): Document {
       run("1", { endnoteRef: "en1", verticalAlign: "super", fontSizePx: 11 }),
       run(" — like footnotes, but parked at the document end."),
     ], { spaceBeforePx: 6 }),
+    ...captionsDemo(),
     // --- Fixed line spacing (w:lineRule exact/atLeast) -------------------------
     heading("Fixed line spacing", 1),
     para([
@@ -911,6 +938,7 @@ export function sampleDoc(): Document {
     id: "Callout", name: "Callout", type: "paragraph", basedOn: "Normal",
     char: {}, para: { shading: "#d9ead3", spaceBeforePx: 8, spaceAfterPx: 8 },
   });
+  stylesheet.styles.push(withCaptionStyle(stylesheet).style);
 
   const doc: Document = {
     stylesheet,
@@ -928,9 +956,11 @@ export function sampleDoc(): Document {
     endnotes,
     bookmarks,
     tocInstruction: ' TOC \\o "1-3" \\h \\z ',
+    tocs: { figures: { instruction: ' TOC \\h \\z \\c "Figure" ' } },
     // Document-level default tab interval (w:defaultTabStop) — 0.75in instead of the
     // engine's 0.5in fallback, so the tab-stop demo above visibly honors it (#63).
     defaultTabStopPx: 72,
+    wordGoal: 5000,
   };
   return doc;
 }

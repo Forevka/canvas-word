@@ -2,11 +2,11 @@
 // footer parts) → IR → Document. Pure (no worker/DOM references) so the whole
 // pipeline runs under vitest in Node; worker.ts is just transport around this.
 
-import type { Block, BandContainer, Paragraph, SectionProps, TextWatermark, Watermark } from "@cw/shared";
-import { BAND_CONTAINERS, markImportedTocEntries, textOfRuns } from "@cw/shared";
+import type { Block, BandContainer, Document, FieldDef, Paragraph, SectionProps, TextWatermark, Watermark } from "@cw/shared";
+import { BAND_CONTAINERS, markImportedTocEntries, paragraphsOf, parseTocInstruction, textOfRuns } from "@cw/shared";
 import { watermarkSize } from "../../layout/watermark";
 import type { Carried } from "@cw/shared";
-import { carry, CARRY, PartReader, readParts } from "./carry";
+import { carry, CARRY, PartReader, readParts, WORD_GOAL_VAR } from "./carry";
 import { findMainDocumentPart } from "./contentTypes";
 import { parseDocumentXml, parseEndnotesXml, parseFootnotesXml, parseHeaderFooterXml } from "./documentParser";
 import { buildStylesheet, buildTableStyles, createMapper, mapSdts, type LinkResolver, type Mapper } from "./mapToModel";
@@ -117,10 +117,12 @@ export function runImport(
   // hyperlinks in a header resolve through header1.xml.rels, not the document's).
   // Their content controls join the document's sdt registry. The first/even
   // variants only apply when Word would use them (w:titlePg / settings evenAndOdd).
+  // One registry for the fields of all parts.
+  const fields = ir.fields ?? {};
   const watermarks = new Map<string, Watermark>();
   const story = (relId: string | undefined): Block[] | undefined => {
     const found: Watermark[] = [];
-    const story = mapStory(archive, rels, relId, mapper, mediaFor, warnings, ir.sdts, section, found);
+    const story = mapStory(archive, rels, relId, mapper, mediaFor, warnings, ir.sdts, fields, section, found);
     if (!found[0]) return story;
     watermarks.set(relId!, found[0]);
     const [first, ...more] = story ?? [];
@@ -149,7 +151,7 @@ export function runImport(
   // order, so numbering matches). Each note's own rels resolve its media/links.
   const footnotePart = partNameByRelType(rels, "footnotes") ?? "word/footnotes.xml";
   const footnoteXml = archive.text(footnotePart);
-  const footnoteIR = footnoteXml !== undefined ? parseFootnotesXml(footnoteXml, footnotePart, warnings, ir.sdts) : new Map();
+  const footnoteIR = footnoteXml !== undefined ? parseFootnotesXml(footnoteXml, footnotePart, warnings, ir.sdts, fields) : new Map();
   const footnotes: Record<string, Paragraph[]> = {};
   if (footnoteIR.size > 0) {
     const footRels = relsOf(archive, footnotePart);
@@ -174,7 +176,7 @@ export function runImport(
   // bodies of the notes actually referenced (document order, so numbering matches).
   const endnotePart = partNameByRelType(rels, "endnotes") ?? "word/endnotes.xml";
   const endnoteXml = archive.text(endnotePart);
-  const endnoteIR = endnoteXml !== undefined ? parseEndnotesXml(endnoteXml, endnotePart, warnings, ir.sdts) : new Map();
+  const endnoteIR = endnoteXml !== undefined ? parseEndnotesXml(endnoteXml, endnotePart, warnings, ir.sdts, fields) : new Map();
   // Walk the refs unconditionally so a document with w:endnoteReference markers
   // but no real note bodies (missing part, only pseudo-notes) still surfaces an
   // endnote-missing warning rather than silently dropping doc.endnotes. The note
@@ -212,7 +214,7 @@ export function runImport(
   if (Object.keys(bookmarks).length > 0) doc.bookmarks = bookmarks;
   // Style gallery: ALL defined paragraph/character styles (w:name labels) — so
   // authored-but-unapplied styles survive a round-trip (matches Word).
-  const stylesheet = buildStylesheet(styles);
+  const stylesheet = buildStylesheet(styles, doc.lists);
   if (stylesheet) doc.stylesheet = stylesheet;
   // All defined table styles → Document.tableStyles.
   const tableStyles = buildTableStyles(styles);
@@ -223,22 +225,36 @@ export function runImport(
   // so export round-trips them as a real, F9-refreshable field, not frozen text.
   // When the field has NO entries (e.g. a C# pipeline emitting an empty TOC field),
   // record the field's block (captured at map time, not by ordinal) so a headless
-  // render can BUILD the entries in place.
-  const toc = mapper.tocField();
-  if (toc) {
-    doc.tocInstruction = toc.instruction;
-    if (markImportedTocEntries(doc) === 0) doc.tocAnchorBlockId = toc.blockId;
+  // render can BUILD the entries in place. Lists of figures and further tables of
+  // contents go to `doc.tocs`.
+  const tocFields = mapper.tocFields();
+  const toc = tocFields.find((t) => !parseTocInstruction(t.instruction).captions);
+  const others = tocFields.filter((t) => t !== toc);
+  const tocIds = new Map(others.flatMap((t, i) => t.blockIds.map((id) => [id, `toc${i + 1}`] as const)));
+  if (others.length > 0) doc.tocs = Object.fromEntries(others.map((t, i) => [`toc${i + 1}`, { instruction: t.instruction }]));
+  if (toc) doc.tocInstruction = toc.instruction;
+  if (tocFields.length > 0) markImportedTocEntries(doc, undefined, tocIds);
+  const marked = new Set<string>();
+  for (const b of doc.blocks) if (b.kind === "paragraph" && b.style.tocEntry) marked.add(b.id);
+  if (toc && !toc.blockIds.some((id) => marked.has(id))) doc.tocAnchorBlockId = toc.blockIds[0]!;
+  for (const { blockIds } of others) {
+    // One that had nothing to list says so in a paragraph that is in no way an entry.
+    const first = doc.blocks.find((b) => b.id === blockIds[0]);
+    if (first?.kind !== "paragraph" || blockIds.some((id) => marked.has(id))) continue;
+    first.style.tocEntry = { targetId: "", level: 1, tocId: tocIds.get(first.id)! };
   }
 
   // Custom (non-built-in) fields captured during the body walk — their result
   // blocks already carry the matching fieldId (see mapToModel).
-  if (ir.fields) doc.fields = ir.fields;
+  if (Object.keys(fields).length > 0) doc.fields = fields;
+  settleReferences(doc);
 
   // Document-level settings.xml bits: a non-default tab interval honored at layout,
   // and compat triples round-tripped verbatim.
   if (settings.defaultTabStopPx !== undefined) doc.defaultTabStopPx = settings.defaultTabStopPx;
   if (settings.compatSettings) doc.compatSettings = settings.compatSettings;
   if (settings.docId) doc.docId = settings.docId;
+  if (settings.wordGoal !== undefined) doc.wordGoal = settings.wordGoal;
   if (settings.carried) doc.carried = settings.carried;
   partReader.dropped = false; // a drawing's warning is given where it stands
   const parts = readParts(archive, rels, partReader);
@@ -253,6 +269,23 @@ export function runImport(
   };
 }
 
+/** Cross-references as Word leaves them. It doesn't look at them before it is asked to
+ *  update: one whose target is gone keeps its text, and so it does here. And a bookmark
+ *  around all of a heading or caption means what is there, also when that grows. */
+function settleReferences(doc: Document): void {
+  for (const f of Object.values(doc.fields ?? {})) {
+    if (f.spec && "bookmark" in f.spec && !doc.bookmarks?.[f.spec.bookmark]) delete f.spec;
+  }
+  const paragraphs = new Map(paragraphsOf(doc).map((p) => [p.id, p]));
+  for (const [name, range] of Object.entries(doc.bookmarks ?? {})) {
+    const p = paragraphs.get(range.start.blockId);
+    if (!p || !/^_Ref\d+$/.test(name) || range.start.offset > 0 || range.end.blockId !== p.id || range.end.offset < textOfRuns(p.runs).length) continue;
+    // A caption that is nothing but its number: that is what the bookmark is for.
+    const last = p.runs[p.runs.length - 1]!.style.fieldId;
+    if (range.end.offset > 0 && (last === undefined || doc.fields?.[last]?.spec?.type !== "SEQ")) range.whole = true;
+  }
+}
+
 function mapStory(
   archive: Archive,
   documentRels: Relationships,
@@ -261,6 +294,7 @@ function mapStory(
   mediaFor: (rels: Relationships) => MediaStore,
   warnings: WarningSink,
   sdts: Record<string, IRSdtProps>,
+  fields: Record<string, FieldDef>,
   section: SectionProps,
   watermarks: Watermark[],
 ): Block[] | undefined {
@@ -273,7 +307,7 @@ function mapStory(
   }
   const partRels = relsOf(archive, rel.target);
   const found: IRWatermark[] = [];
-  const ir = parseHeaderFooterXml(xml, rel.target, warnings, sdts, found);
+  const ir = parseHeaderFooterXml(xml, rel.target, warnings, sdts, found, fields);
   const media = mediaFor(partRels);
   const blocks = mapper.mapBlocks(ir, media, linkResolverFor(partRels));
   for (const w of found) {
@@ -400,6 +434,8 @@ interface ParsedSettings {
   compatSettings?: { name: string; uri: string; val: string }[];
   /** w15:docId — the document's persistent identity GUID, preserved verbatim. */
   docId?: string;
+  /** Our own document variable, for `Document.wordGoal`. */
+  wordGoal?: number;
 }
 
 /** Decode the document-level settings.xml bits the model cares about. */
@@ -407,6 +443,14 @@ function parseSettings(settingsXml: string): ParsedSettings {
   const root = rootEl(parseXml(settingsXml, "settings.xml"), "w:settings");
   if (!root) return { evenAndOdd: false };
   const out: ParsedSettings = { evenAndOdd: !!onOff(el(root, "w:evenAndOddHeaders") ?? el(root, "w:evenAndOddHeadersAndFooters")) };
+  const vars = el(root, "w:docVars");
+  const goal = vars && els(vars, "w:docVar").find((v) => attr(v, "w:name") === WORD_GOAL_VAR);
+  if (vars && goal) {
+    const words = numAttr(goal, "w:val");
+    if (words !== undefined && words > 0) out.wordGoal = Math.round(words);
+    vars.children = vars.children.filter((c) => c !== goal); // the rest is carried
+    if (vars.children.length === 0) root.children = root.children.filter((c) => c !== vars);
+  }
   const carried = carry(root, CARRY.settings);
   if (carried) out.carried = carried;
   const twips = numAttr(el(root, "w:defaultTabStop"), "w:val");

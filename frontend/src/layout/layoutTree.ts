@@ -302,4 +302,6 @@ export interface LayoutTree {
   pageWidthPx: number;
   pageHeightPx: number;
   marginPx: { top: number; right: number; bottom: number; left: number };
+  /** The fields that are different for each recipient of a letter: shaded on screen. */
+  mergeFields?: ReadonlySet<string>;
 }

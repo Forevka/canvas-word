@@ -86,6 +86,14 @@ export default defineConfig(({ mode }) => {
             return 'export const loadBundledFont = (file) => Promise.reject(new Error("the page did not send " + file));';
           },
         },
+        {
+          // `import` and `require` get a copy of the same polyfill each otherwise.
+          name: "one-buffer-in-workers",
+          enforce: "pre" as const,
+          load(id: string) {
+            return /[\\/]shims[\\/]buffer[\\/]dist[\\/]index\.cjs$/.test(id) ? 'export * from "./index.js"; export { default } from "./index.js";' : null;
+          },
+        },
       ],
     },
   };

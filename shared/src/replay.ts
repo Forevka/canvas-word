@@ -10,27 +10,60 @@ import { changeOps, orderBySeq, type Change } from "./change";
 import type { BookmarkRange, Document } from "./model/document";
 import { applyOp, type ApplyResult, type Op } from "./model/ops";
 import type { DocPosition } from "./model/position";
+import { locateParagraph } from "./model/text";
+import { isHiddenBookmark } from "./captions";
 import { deserializeDocument, type SerializedDocument } from "./persist/serialize";
 
+/** Where a bookmark that a cross-reference uses goes. Unlike other places it doesn't move
+ *  to a neighbour when its paragraph is removed: it stays, pointing at nothing, so that the
+ *  reference can say so, and finds its paragraph again if that is moved or put back. And
+ *  what is typed right after it isn't part of it: a caption's text isn't its number. */
+function rebaseHidden(doc: Document, r: BookmarkRange, map: (p: DocPosition) => DocPosition, merged: boolean): BookmarkRange {
+  const start = map(r.start);
+  if (!merged && start.blockId !== r.start.blockId && !locateParagraph(doc, r.start.blockId)) return r;
+  if (r.whole) {
+    const at = { blockId: start.blockId, offset: 0 };
+    return { start: at, end: at, whole: true };
+  }
+  const end = map(r.end);
+  if (r.end.offset === 0 || (r.end.blockId === r.start.blockId && r.end.offset === r.start.offset)) return { start, end };
+  const last = map({ blockId: r.end.blockId, offset: r.end.offset - 1 });
+  return { start, end: last.blockId !== end.blockId || last.offset + 1 < end.offset ? { blockId: last.blockId, offset: last.offset + 1 } : end };
+}
+
 /** Move bookmark ranges along with an edit. */
-export function rebaseBookmarks(doc: Document, mapPosition: (p: DocPosition) => DocPosition): Document {
+export function rebaseBookmarks(doc: Document, mapPosition: (p: DocPosition) => DocPosition, op?: Op): Document {
   if (!doc.bookmarks) return doc;
   const next: Record<string, BookmarkRange> = {};
   let changed = false;
   for (const [name, r] of Object.entries(doc.bookmarks)) {
-    const start = mapPosition(r.start);
-    const end = mapPosition(r.end);
+    const { start, end } = isHiddenBookmark(name)
+      ? rebaseHidden(doc, r, mapPosition, op?.type === "mergeParagraphs")
+      : { start: mapPosition(r.start), end: mapPosition(r.end) };
     changed ||=
       start.blockId !== r.start.blockId || start.offset !== r.start.offset || end.blockId !== r.end.blockId || end.offset !== r.end.offset;
-    next[name] = { start, end };
+    next[name] = { ...r, start, end };
   }
   return changed ? { ...doc, bookmarks: next } : doc;
+}
+
+/** What has to follow `res.inverse` for the bookmarks to be again what they were in
+ *  `before`: deleting text brings the ends of a bookmark in it together, and putting the
+ *  text back doesn't tell where they were. */
+export function restoreBookmarks(before: Document, res: ApplyResult): Op[] {
+  if (!before.bookmarks || res.doc.bookmarks === before.bookmarks || res.inverse.type === "setBookmark" || res.inverse.type === "setDocument") return [];
+  const after = tryApplyEdit(res.doc, res.inverse)?.doc.bookmarks ?? {};
+  const same = (a: DocPosition, b: DocPosition): boolean => a.blockId === b.blockId && a.offset === b.offset;
+  return Object.entries(before.bookmarks).flatMap(([name, range]): Op[] => {
+    const now = after[name];
+    return now && same(now.start, range.start) && same(now.end, range.end) ? [] : [{ type: "setBookmark", name, range }];
+  });
 }
 
 /** Apply one op and carry the bookmarks along. Throws if the op does not fit. */
 export function applyEdit(doc: Document, op: Op): ApplyResult {
   const res = applyOp(doc, op);
-  return { ...res, doc: rebaseBookmarks(res.doc, res.mapPosition) };
+  return { ...res, doc: rebaseBookmarks(res.doc, res.mapPosition, op) };
 }
 
 /** Apply an op from the shared log, or return null if it no longer fits.

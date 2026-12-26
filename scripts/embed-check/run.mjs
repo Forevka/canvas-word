@@ -63,7 +63,7 @@ try {
     assert.equal(fonts.length, 28, "one module per font");
     const editor = js.find((f) => f.startsWith("editorApp-"));
     const workers = readdirSync(join(dist, "assets")).filter((f) => f.startsWith("worker-"));
-    assert.equal(workers.length, 3, "each worker is a single file, because bundlers don't split workers by default");
+    assert.equal(workers.length, 4, "each worker is a single file, because bundlers don't split workers by default");
     const actual = {
       tarball: statSync(join(project, filename)).size,
       editorGzip: gz(editor),
@@ -166,10 +166,11 @@ try {
     assert(docx.size > 1000 && pdf.size > 1000);
   });
 
+  let reviewed;
   await step("a document reviewed in Word opens with its changes and comments, and is saved with them", async () => {
     const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
     const by = 'w:id="1" w:author="Ada Lovelace" w:date="2026-03-01T10:00:00Z"';
-    const reviewed = zipSync(Object.fromEntries(Object.entries({
+    reviewed = zipSync(Object.fromEntries(Object.entries({
       "[Content_Types].xml": '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>',
       "word/document.xml": `<w:document ${W}><w:body><w:p><w:r><w:t xml:space="preserve">The </w:t></w:r><w:del ${by}><w:r><w:delText xml:space="preserve">old </w:delText></w:r></w:del><w:ins ${by}><w:r><w:t xml:space="preserve">new </w:t></w:r></w:ins><w:commentRangeStart w:id="7"/><w:r><w:t>text</w:t></w:r><w:commentRangeEnd w:id="7"/><w:r><w:commentReference w:id="7"/></w:r></w:p></w:body></w:document>`,
       "word/comments.xml": `<w:comments ${W}><w:comment w:id="7" w:author="Bob" w:date="2026-03-02T10:00:00Z"><w:p><w:r><w:t>Really?</w:t></w:r></w:p></w:comment></w:comments>`,
@@ -214,6 +215,32 @@ try {
       });
       assert.deepEqual(got, want, `saveTracked: ${saveTracked}`);
     }
+  });
+
+  await step("suggestions can't be accepted or rejected while viewing", async () => {
+    const seen = await page.evaluate(async (bytes) => {
+      const w = new WordCanvas({ container: document.getElementById("b") });
+      await w.openDocx(new Uint8Array(bytes).buffer);
+      const h = await w.whenReady();
+      const count = () => h.getReview().suggestions.length;
+      const { id } = h.getReview().suggestions[0];
+      [...document.querySelectorAll("#b [data-ribbon-group='review.comments'] button")].find((b) => b.title.startsWith("Review pane")).click();
+      const offered = () => [...document.querySelectorAll("#b .cw-btn-accept, #b .cw-btn-reject")].length;
+      const editing = offered();
+      h.setMode("view");
+      const viewing = offered();
+      h.acceptSuggestion(id);
+      h.rejectSuggestion(id);
+      h.acceptAllSuggestions();
+      h.rejectAllSuggestions();
+      const kept = count();
+      h.setMode("edit");
+      h.acceptSuggestion(id);
+      const left = count();
+      w.destroy();
+      return { editing, viewing, kept, left };
+    }, [...reviewed]);
+    assert.deepEqual(seen, { editing: 6, viewing: 0, kept: 2, left: 1 });
   });
 
   await step("misspelled words are found and corrected, from a dictionary in the page", async () => {
@@ -361,7 +388,7 @@ try {
     await setText("b", "Second.");
     const palettes = page.locator(".cw-palette");
     await clickInto("a");
-    await page.keyboard.press("Control+k");
+    await page.keyboard.press("Control+Shift+P");
     await page.waitForTimeout(50);
     assert.equal(await palettes.count(), 1, "one shortcut must open one palette, not one per editor");
     await page.keyboard.press("Escape");

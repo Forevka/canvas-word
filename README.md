@@ -288,7 +288,7 @@ Viewing). In Suggesting mode edits become attributed proposals (author-colored
 underlines for inserts, strikethroughs for deletes, **non-destructive** until
 accepted, with margin change-bars). Comments thread on a range with
 reply/resolve and @-mentions (from an embedder `knownUsers` roster; the backend
-fires a `comment.mention` webhook), a floating composer, and a docked Review
+fires webhooks for these and for comments and suggestions in general), a floating composer, and a docked Review
 pane with Accept/Reject (+ all) and click-to-scroll. Everything syncs in real
 time and rehydrates on join. **Word's tracked changes and comments** are read and
 written, with authors, dates, replies and resolved state. It's an **overlay
@@ -355,7 +355,7 @@ npm run dev:multi      # multiple editors on one page
 - `/?stress=1000` — generate a ~1000-page perf-probe document and log timings.
 - `/?docx=<url>` — fetch and import a .docx.
 - `window.__cw` — dev hook exposing `{ doc, tree, engine, editor, … }`.
-- Keys: Ctrl+B/I/U, Ctrl+Z/Y, Ctrl+Enter (page break), Tab in tables, Esc
+- Keys: Ctrl+/ lists them. Ctrl+B/I/U, Ctrl+Z/Y, Ctrl+Enter (page break), Tab in tables, Esc
   (exit header mode / deselect), Ctrl+A/Home/End, Shift+arrows.
 
 ## Roadmap & status

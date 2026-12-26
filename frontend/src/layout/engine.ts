@@ -11,7 +11,8 @@ import {
 } from "@chenglou/pretext/rich-inline";
 import type { Block, CharStyle, CustomBlock, Document, EquationBlock, ImageBlock, LineNumbering, PageNumFmt, Paragraph, ParaStyle, Run, SectionBreakType, SectionProps, ShapeBlock, TableBlock, TableCell, TabStop } from "@cw/shared";
 import { getBlockType } from "../blockRegistry";
-import { continuesPage, effectiveFractions, isHiddenParagraph, resolveSections, sameSheet, sliceRuns } from "@cw/shared";
+import { continuesPage, effectiveFractions, isHiddenParagraph, isMergeField, resolveSections, sameSheet, sliceRuns } from "@cw/shared";
+import { isCaptionStyle, modelRange, resolveReferences, toModelOffset, type References, type ShownRange } from "@cw/shared";
 // Section resolution moved to the shared model core; re-export so existing
 // importers of these from "./engine" (and the layout tests) keep working.
 export { effectiveSection, resolveSections } from "@cw/shared";
@@ -245,13 +246,14 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
     pageCount: number,
     bandCache: PrepareCache,
     rawMode: boolean,
+    sectionPages: number,
   ): { placed: PlacedBlock[]; height: number } => {
-    if (hasVolatileToken(blocks)) return layoutBand(blocks, width, originX, page, pageCount, bandCache, rawMode);
-    const key = `${idOfBandArray(blocks)}|${width}|${originX}|${page.number}:${page.label}|${pageCount}|${rawMode ? 1 : 0}`;
+    if (hasVolatileToken(blocks)) return layoutBand(blocks, width, originX, page, pageCount, bandCache, rawMode, sectionPages);
+    const key = `${idOfBandArray(blocks)}|${width}|${originX}|${page.number}:${page.label}|${pageCount}|${sectionPages}|${rawMode ? 1 : 0}`;
     touchedBands?.add(key);
     const hit = bandLayoutCache.get(key);
     if (hit) return hit;
-    const res = layoutBand(blocks, width, originX, page, pageCount, bandCache, rawMode);
+    const res = layoutBand(blocks, width, originX, page, pageCount, bandCache, rawMode, sectionPages);
     bandLayoutCache.set(key, res);
     return res;
   };
@@ -273,6 +275,9 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
       // past the last explicit stop advances by this interval (Word's behavior).
       activeDefaultTabStopPx = doc.defaultTabStopPx && doc.defaultTabStopPx > 0 ? doc.defaultTabStopPx : DEFAULT_TAB_STOP_PX;
       const rawBand = options?.rawBand ?? null;
+      // Caption numbers and cross-references are laid out as they read now, not as stored.
+      const references = resolveReferences(doc);
+      doc = references.doc;
       touched = rawBand === null ? new Set<string>() : null;
       touchedBands = rawBand === null ? new Set<string>() : null;
       try {
@@ -288,6 +293,7 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
         if (touchedBands) {
           for (const k of bandLayoutCache.keys()) if (!touchedBands.has(k)) bandLayoutCache.delete(k);
         }
+        if (references.ranges.size > 0) toModelOffsets(tree, references.ranges);
         return tree;
       } finally {
         touched = null;
@@ -1047,6 +1053,7 @@ function layoutDocument(
     pageCount: number,
     bandCache: PrepareCache,
     rawMode: boolean,
+    sectionPages: number,
   ) => { placed: PlacedBlock[]; height: number } = layoutBand,
 ): LayoutTree {
   // Tall bands PUSH the content box (Word): a header taller than its margin
@@ -2358,6 +2365,13 @@ function layoutDocument(
     const prevAtomic = atomicKind(measured[bi - 1]);
     const nextAtomic = atomicKind(measured[bi + 1]);
 
+    // An object and the caption under it stay on one page, if one page can hold both.
+    const below = measured[bi + 1];
+    if (atomicKind(m) && m.kind !== "para" && below?.kind === "para" && isCaptionStyle(doc, below.block.style.namedStyle)) {
+      const both = ATOMIC_GAP + m.height + ATOMIC_GAP + below.block.style.spaceBeforePx + totalHeight(below.lines);
+      if (y + both > bottomY() && both <= contentBottom - contentTop && colHasContent()) newPage();
+    }
+
     if (m.kind === "image") {
       // Out-of-flow anchor: place absolutely, advance nothing, no gap.
       if (m.block.anchor) { placeImage(m.block); return; }
@@ -2763,20 +2777,45 @@ function layoutDocument(
   // cached {page} token survives, so the number re-resolves every pass even when
   // the cache is reused (no relayout, no painter change). Untagged literal "{page}"
   // body text is left alone (fieldId-gated).
+  // PAGEREF (a cross-reference to a page) goes the same way: its run holds the number it
+  // had when it was inserted.
+  let pagesOfBlocks: Map<string, { num: string; from: number }[]> | null = null;
+  const pageOfPlace = (at: { blockId: string; offset: number }): string | undefined => {
+    if (!pagesOfBlocks) {
+      const map = (pagesOfBlocks = new Map<string, { num: string; from: number }[]>());
+      const visit = (blocks: PlacedBlock[], num: string): void => {
+        for (const b of blocks) {
+          const chunks = map.get(b.blockId) ?? [];
+          chunks.push({ num, from: b.lines[0]?.fragments[0]?.startOffset ?? 0 });
+          map.set(b.blockId, chunks);
+          if (b.table) for (const row of b.table.rows) for (const cell of row.cells) visit(cell.blocks, num);
+        }
+      };
+      for (const pg of pages) visit(pg.blocks, pg.label);
+    }
+    const chunks = pagesOfBlocks.get(at.blockId);
+    return (chunks?.filter((c) => c.from <= at.offset).pop() ?? chunks?.[0])?.num;
+  };
   const fieldDefs = doc.fields;
   if (fieldDefs) {
     const isPageNumField = (fid: string | undefined): boolean => {
       if (fid === undefined) return false;
       const def = fieldDefs[fid];
       const t = def && def.kind === "builtin" ? def.spec?.type : undefined;
-      return t === "PAGE" || t === "NUMPAGES";
+      return t === "PAGE" || t === "NUMPAGES" || (t === "PAGEREF" && doc.bookmarks?.[(def!.spec as { bookmark: string }).bookmark] !== undefined);
+    };
+    const pageFieldText = (frag: InlineFragment, page: PageNumber): string => {
+      const spec = fieldDefs[frag.style.fieldId!]!.spec!;
+      if (spec.type !== "PAGEREF") return substituteTokens(frag.text, page, pages.length);
+      const at = pageOfPlace(doc.bookmarks![spec.bookmark]!.start);
+      return at ?? frag.text;
     };
     const resolveLineTokens = (line: LineBox, page: PageNumber): void => {
       let dx = 0;
       for (const frag of line.fragments) {
         if (dx !== 0) frag.x += dx; // close the gap left by an earlier token on this line
         if (!isPageNumField(frag.style.fieldId)) continue;
-        const sub = substituteTokens(frag.text, page, pages.length);
+        const sub = pageFieldText(frag, page);
         if (sub === frag.text) continue;
         const modelLen = frag.endOffset - frag.startOffset;
         const oldWidth = frag.width;
@@ -2869,6 +2908,8 @@ function layoutDocument(
 
   if (pageSections.some((s) => BAND_KEYS.some((k) => s[k]))) {
     const bandCache = new PrepareCache();
+    const sectionPages = new Map<SectionProps, number>();
+    for (const s of pageSections) sectionPages.set(s, (sectionPages.get(s) ?? 0) + 1);
     for (const pg of pages) {
       const ps = pageSections[pg.index]!;
       const cw = ps.pageWidthPx - ps.marginPx.left - ps.marginPx.right;
@@ -2878,7 +2919,7 @@ function layoutDocument(
       const header = pickBand(ps, "header", firstOfSection, even);
       if (header) {
         const raw = rawBand === "header";
-        const band = layoutBandCached(header.blocks, cw, cx, pg, pages.length, bandCache, raw);
+        const band = layoutBandCached(header.blocks, cw, cx, pg, pages.length, bandCache, raw, sectionPages.get(ps)!);
         const y0 = headerBandTop(ps, band.height);
         pg.header = band.placed.map((b) => shiftPlaced(b, y0));
         pg.headerSource = header.source;
@@ -2886,7 +2927,7 @@ function layoutDocument(
       const footer = pickBand(ps, "footer", firstOfSection, even);
       if (footer) {
         const raw = rawBand === "footer";
-        const band = layoutBandCached(footer.blocks, cw, cx, pg, pages.length, bandCache, raw);
+        const band = layoutBandCached(footer.blocks, cw, cx, pg, pages.length, bandCache, raw, sectionPages.get(ps)!);
         const y0 = footerBandTop(ps, band.height);
         pg.footer = band.placed.map((b) => shiftPlaced(b, y0));
         pg.footerSource = footer.source;
@@ -2904,12 +2945,42 @@ function layoutDocument(
     }
   }
 
+  const mergeFields = Object.values(doc.fields ?? {}).filter(isMergeField).map((def) => def.id);
   return {
     pages,
+    ...(mergeFields.length > 0 ? { mergeFields: new Set(mergeFields) } : {}),
     pageWidthPx: doc.section.pageWidthPx,
     pageHeightPx: doc.section.pageHeightPx,
     marginPx: doc.section.marginPx,
   };
+}
+
+/** The tree was laid out from the text as it reads, but carets, selections and marks are
+ *  places in the model: give the fragments of paragraphs that differ the model's offsets.
+ *  What shows a worked-out text counts as one piece, as a page number does. The lines may
+ *  be in a cache, so they are copied. */
+function toModelOffsets(tree: LayoutTree, ranges: References["ranges"]): void {
+  const fragment = (f: InlineFragment, differ: ShownRange[]): InlineFragment => {
+    const { start, end, inRange } = modelRange(differ, f.startOffset, f.endOffset);
+    if (!inRange) return { ...f, startOffset: start, endOffset: end };
+    const offsetMap = Array.from({ length: f.text.length + 1 }, (_, i) => (i === f.text.length ? end - start : 0));
+    return { ...f, startOffset: start, endOffset: end, offsetMap };
+  };
+  const visit = (blocks: PlacedBlock[] | undefined): void => {
+    for (const b of blocks ?? []) {
+      const differ = ranges.get(b.blockId);
+      if (differ) {
+        b.lines = b.lines.map((line) => ({
+          ...line,
+          fragments: line.fragments.map((f) => fragment(f, differ)),
+          ...(line.emptyOffset !== undefined ? { emptyOffset: toModelOffset(differ, line.emptyOffset) } : {}),
+        }));
+      }
+      if (b.table) for (const row of b.table.rows) for (const cell of row.cells) visit(cell.blocks);
+      if (b.shape?.text) visit(b.shape.text.blocks);
+    }
+  };
+  for (const page of tree.pages) for (const blocks of [page.blocks, page.header, page.footer]) visit(blocks);
 }
 
 // ---------------------------------------------------------------------------
@@ -2919,10 +2990,11 @@ function layoutDocument(
 type PageNumber = Pick<Page, "number" | "label">;
 const PROBE_PAGE: PageNumber = { number: 999, label: "999" };
 
-function substituteTokens(s: string, page: PageNumber, pages: number): string {
+function substituteTokens(s: string, page: PageNumber, pages: number, sectionPages = pages): string {
   return s
     .replace(/\{page(?::(arabic|roman|Roman|alpha|Alpha))?\}/g, (_, fmt: PageNumFmt | undefined) => (fmt ? pageNumberText(page.number, fmt) : page.label))
     .replace(/\{pages\}/g, String(pages))
+    .replace(/\{sectionpages\}/g, String(sectionPages))
     .replace(/\{date\}/g, () => new Date().toLocaleDateString())
     .replace(/\{time\}/g, () => new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
 }
@@ -2942,13 +3014,13 @@ function blockTexts(blocks: Block[]): string[] {
   return out;
 }
 
-function substituteBlock(b: Block, page: PageNumber, pages: number): Block {
+function substituteBlock(b: Block, page: PageNumber, pages: number, sectionPages: number): Block {
   const subPara = (p: Paragraph): Paragraph => {
     if (!p.runs.some((r) => r.text.includes("{"))) return p;
     return {
       ...p,
-      id: `${p.id}@p${page.number}-${page.label}`, // per-page identity keeps the band prepare-cache honest
-      runs: p.runs.map((r) => ({ ...r, text: substituteTokens(r.text, page, pages) })),
+      id: `${p.id}@p${page.number}-${page.label}/${sectionPages}`, // per-page identity keeps the band prepare-cache honest
+      runs: p.runs.map((r) => ({ ...r, text: substituteTokens(r.text, page, pages, sectionPages) })),
     };
   };
   if (b.kind === "paragraph") return subPara(b);
@@ -2974,12 +3046,13 @@ function layoutBand(
   pageCount: number,
   bandCache: PrepareCache,
   rawMode: boolean,
+  sectionPages = pageCount,
 ): { placed: PlacedBlock[]; height: number } {
   const getBandLines = (p: Paragraph, w: number): LineBox[] => paragraphLines(p, w, bandCache);
   const placed: PlacedBlock[] = [];
   let y = 0;
   for (const original of blocks) {
-    const b = rawMode ? original : substituteBlock(original, page, pageCount);
+    const b = rawMode ? original : substituteBlock(original, page, pageCount, sectionPages);
     if (b.kind === "paragraph") {
       y += b.style.spaceBeforePx;
       const lines = getBandLines(b, width);
