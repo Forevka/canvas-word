@@ -373,6 +373,8 @@ function transformInsertBlock(given: OpOf<"insertBlock">, b: Op, side: Side): Op
   const a = by ? { ...given, index: given.index + by } : given;
   const [parted, joined] = b.type === "splitParagraph" && !b.tailAfter ? [b.at.blockId, b.newBlockId] : b.type === "mergeParagraphs" && b.second ? [b.second.blockId, b.firstBlockId] : [];
   if (parted !== undefined && joined !== undefined && (a.after === parted || (a.before === parted && b.type === "mergeParagraphs"))) {
+    // The blocks of a page that moves stay behind one another.
+    if (a.moved && a.after === parted) return [{ ...a, after: joined }];
     // The other half may stand further up or down, so the other neighbour tells more.
     const { after, before, ...rest } = a;
     const other = after === parted ? before : after;
