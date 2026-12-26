@@ -20,6 +20,7 @@ import { REL, RelManager, relsXml } from "./relationships";
 import { settingsXml } from "./settingsXml";
 import { partsWithSources } from "./sourcesXml";
 import { stylesXml } from "./stylesXml";
+import { APP_PATH, APP_XML, APPLICATION } from "../../import/docx/carry";
 import { OWN_PARTS, PartWriter } from "./carry";
 
 export function writeDocx(
@@ -135,6 +136,7 @@ export function writeDocx(
     ensureTocBookmark,
     noteIds: noteNumbers(doc.footnotes, doc.endnotes),
     parts: carriedParts,
+    evenAndOdd,
     ...(doc.watermark ? { watermark: { even: evenAndOdd, notOnFirst: !!doc.watermark.notOnFirst } } : {}),
   };
 
@@ -142,17 +144,16 @@ export function writeDocx(
   const bandFields = doc.fields && Object.fromEntries(Object.entries(doc.fields).filter(([, def]) => isMergeField(def) || def?.spec?.type === "CITATION" || fullPageToken("{page}{pages}", def?.spec) !== "{page}{pages}"));
 
   // Header/footer part factory — each band part gets its own rels + media.
-  // Sections that have the same story refer to one part.
+  // Sections that have the same story, but for the ids of its blocks, refer to one part.
   let bandCounter = 0;
   const imageTypes = new Map<string, string>();
-  const bandIds = new Map<string, Map<Block[], string>>();
+  const bandIds = new Map<string, string>();
   const mark = doc.watermark && soundWatermark(doc.watermark);
   const addBand: AddBandPart = (blocks, kind, watermarked) => {
-    const key = kind + (watermarked && mark?.kind === "text" ? JSON.stringify(watermarkSize(mark, watermarked)) : !!watermarked);
-    const known = bandIds.get(key) ?? new Map<Block[], string>();
-    bandIds.set(key, known);
-    const id = known.get(blocks) ?? newBand(blocks, kind, watermarked);
-    known.set(blocks, id);
+    const says = JSON.stringify(blocks, (k, v: unknown) => (k === "revision" || (k === "id" && !bookmarksByBlock.has(v as string)) ? undefined : v));
+    const key = kind + (watermarked && mark?.kind === "text" ? JSON.stringify(watermarkSize(mark, watermarked)) : !!watermarked) + says;
+    const id = bandIds.get(key) ?? newBand(blocks, kind, watermarked);
+    bandIds.set(key, id);
     return id;
   };
   const newBand: AddBandPart = (blocks, kind, watermarked) => {
@@ -240,9 +241,14 @@ export function writeDocx(
   const packageRels = new RelManager();
   packageRels.add(REL.officeDocument, "word/document.xml");
   for (const part of partsWithSources(doc)) {
-    const path = carriedParts.add(part);
+    const path = carriedParts.add(part.path === APP_PATH && part.text ? { ...part, text: part.text.replace(/(<(?:\w+:)?Application>)[^<]*/, `$1${APPLICATION}`) } : part);
     if (path) (path.startsWith("docProps/") ? packageRels : bodyRels).add(part.relType, `/${path}`);
     else warnings.warn("part-dropped", part.path);
+  }
+  if (!(APP_PATH in parts)) {
+    parts[APP_PATH] = APP_XML;
+    overrides.push([`/${APP_PATH}`, CT.app]);
+    packageRels.add(REL.app, APP_PATH);
   }
 
   // Body media + rels (after all rels are registered).

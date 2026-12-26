@@ -15,6 +15,7 @@ export const REL = {
   endnotes: `${BASE}/endnotes`,
   settings: `${BASE}/settings`,
   theme: `${BASE}/theme`,
+  app: `${BASE}/extended-properties`,
   officeDocument: `${BASE}/officeDocument`,
 } as const;
 

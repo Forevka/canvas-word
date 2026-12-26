@@ -64,9 +64,11 @@ describe("continuous sections from Word", () => {
     expect(show(doc)).toBe("a|nextPage,1| b|continuous,2| c (nextPage,1)");
   });
 
-  it("are left out where nothing changes", () => {
+  it("stay on the page where nothing changes", () => {
     const { doc } = runImport(file(p("a", sect(PAGE)) + p("b", sect(CONT + PAGE)) + p("c", sect(CONT + PAGE)) + p("d"), CONT + PAGE));
-    expect(doc.blocks.some((b) => (b as Paragraph).style.sectionBreak)).toBe(false);
+    expect(show(doc)).toBe("a|nextPage,1| b|continuous,1| c|continuous,1| d (continuous,1)");
+    expect(createLayoutEngine().layout(doc).pages).toHaveLength(1);
+    expect(show(again(doc))).toBe(show(doc));
     const two = runImport(file(p("a", sect(PAGE + TWO)) + p("b", sect(CONT + PAGE + TWO)) + p("c"), CONT + PAGE)).doc;
     expect(show(two)).toBe("a|nextPage,2| b|continuous,2| c (continuous,1)");
   });
@@ -199,7 +201,7 @@ describe("headers of several sections", () => {
     const next = (text: string): string => p(text, "<w:pageBreakBefore/>");
 
     it("stay different, with a title page that has none and a chapter linked to the one before", () => {
-      const { doc, warnings } = runImport(
+      const { doc } = runImport(
         file(
           p("A thesis", sect(PAGE)) +
             heading("One") + next("more") + p("", sect(ref("Introduction") + PAGE)) +
@@ -211,7 +213,6 @@ describe("headers of several sections", () => {
       );
       const shown = ["-", "Introduction", "Introduction", "Introduction", "Introduction", "Results", "Results"];
       expect(pages(doc)).toEqual(shown);
-      expect(warnings.map((w) => w.code)).not.toContain("section-bands-flattened");
       const back = again(doc);
       expect(pages(back)).toEqual(shown);
       expect(pages(again(back))).toEqual(shown);
@@ -235,24 +236,24 @@ describe("headers of several sections", () => {
       expect(pages(again(doc))).toEqual(["-", "run"]);
     });
 
-    it("don't break the page when they only say the same in another part, with another number in it", () => {
+    it("don't make a long run of sections differ when they only say the same in another part, with another number in it", () => {
+      const all = Array.from({ length: 14 }, (_, i) => i + 1);
       const numbered = (n: number): string => headerPartXml(`<w:p w:rsidR="00${n}"><w:r><w:t xml:space="preserve">Report </w:t></w:r><w:fldSimple w:instr=" PAGE "><w:r><w:t>${n}</w:t></w:r></w:fldSimple></w:p>`);
       const doc = runImport(
         makeDocx({
           "[Content_Types].xml": CONTENT_TYPES_XML,
-          "word/document.xml": documentXml(`${p("a") + p("b", sect(ref("1") + PAGE)) + p("c", sect(ref("2") + PAGE)) + p("d")}${sect(ref("3") + PAGE)}`),
-          "word/_rels/document.xml.rels": relsXml([1, 2, 3].map((n) => ({ id: `r${n}`, type: REL_TYPES.header, target: `header${n}.xml` }))),
-          ...Object.fromEntries([1, 2, 3].map((n) => [`word/header${n}.xml`, numbered(n)])),
+          "word/document.xml": documentXml(all.map((n) => (n < 14 ? p("a", sect(ref(`${n}`) + PAGE)) : p("end") + sect(ref(`${n}`) + PAGE))).join("")),
+          "word/_rels/document.xml.rels": relsXml(all.map((n) => ({ id: `r${n}`, type: REL_TYPES.header, target: `header${n}.xml` }))),
+          ...Object.fromEntries(all.map((n) => [`word/header${n}.xml`, numbered(n)])),
         }),
       );
       expect(doc.doc.blocks.some((b) => (b as Paragraph).style.sectionBreak)).toBe(false);
-      expect(doc.warnings.map((w) => w.code)).not.toContain("section-bands-flattened");
     });
 
-    it("are those of the next section where it goes on below, with a warning", () => {
-      const { doc, warnings } = runImport(file(p("a", sect(ref("a") + PAGE)) + p("b"), ref("b") + CONT + PAGE, ["a", "b"]));
-      expect(doc.blocks.some((b) => (b as Paragraph).style.sectionBreak)).toBe(false);
-      expect(warnings.map((w) => w.code)).toContain("section-bands-flattened");
+    it("are those of the section that starts the page where the next one goes on below", () => {
+      const { doc } = runImport(file(p("a", sect(ref("a") + PAGE)) + p("b") + next("more"), ref("b") + CONT + PAGE, ["a", "b"]));
+      expect(pages(doc)).toEqual(["a", "b"]);
+      expect(pages(again(doc))).toEqual(["a", "b"]);
     });
   });
 

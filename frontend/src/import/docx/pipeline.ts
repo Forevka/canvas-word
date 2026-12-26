@@ -6,7 +6,7 @@ import type { Block, BandContainer, Document, FieldDef, Paragraph, SectionProps,
 import { BAND_CONTAINERS, markImportedTocEntries, paragraphsOf, parseTocInstruction, textOfRuns } from "@cw/shared";
 import { watermarkSize } from "../../layout/watermark";
 import type { Carried } from "@cw/shared";
-import { carry, CARRY, PartReader, readParts, WORD_GOAL_VAR } from "./carry";
+import { APP_PATH, APP_XML, carry, CARRY, PartReader, readParts, WORD_GOAL_VAR } from "./carry";
 import { findMainDocumentPart } from "./contentTypes";
 import { parseDocumentXml, parseEndnotesXml, parseFootnotesXml, parseHeaderFooterXml } from "./documentParser";
 import { buildStylesheet, buildTableStyles, createMapper, mapSdts, type LinkResolver, type Mapper } from "./mapToModel";
@@ -80,13 +80,6 @@ export function runImport(
   progress("parse", 1);
 
   progress("map", 0);
-  // Reference page size for section-break geometry comparison: the document's
-  // own section, falling back to Letter (so an explicit-size mid-doc section
-  // still compares against the implied default).
-  const refPgSize = {
-    w: ir.section?.pageWidthTwips ?? 12240,
-    h: ir.section?.pageHeightTwips ?? 15840,
-  };
   const settingsXml = partByRelType(archive, rels, "settings") ?? archive.text("word/settings.xml");
   const settings: ParsedSettings = settingsXml !== undefined ? parseSettings(settingsXml) : { evenAndOdd: false };
   const bands = inheritedBands(ir.blocks, ir.section, settings.evenAndOdd);
@@ -96,9 +89,9 @@ export function runImport(
     ir.sdts,
     numbering,
     (styleId) => resolveTableStyle(styles, styleId),
-    refPgSize,
-    ir.section ?? undefined,
+    ir.section,
     sectionsWithOwnBands(bands, (relId) => storyContent(archive, rels, relId, warnings)),
+    /<(?:\w+:)?Application>([^<]*)</.exec(archive.text(APP_PATH) ?? "")?.[1],
   );
   const partReader = new PartReader(archive);
   const mediaStores: MediaStore[] = [];
@@ -111,9 +104,6 @@ export function runImport(
   const blocks = mapper.mapBlocks(ir.blocks, mediaFor(rels), linkResolverFor(rels));
   if (blocks.length === 0) blocks.push(mapper.emptyParagraph()); // caret needs a home
   const section = mapper.mapSection(ir.section);
-  const start = mapper.lastSectionStart();
-  if (start) section.breakType = start;
-  else delete section.breakType;
   // w:background is document-global → the body section's page fill.
   if (ir.pageColorHex) section.pageColorHex = `#${ir.pageColorHex}`;
 
@@ -262,7 +252,7 @@ export function runImport(
   if (settings.wordGoal !== undefined) doc.wordGoal = settings.wordGoal;
   if (settings.carried) doc.carried = settings.carried;
   partReader.dropped = false; // a drawing's warning is given where it stands
-  const parts = readParts(archive, sources.others, partReader);
+  const parts = readParts(archive, sources.others, partReader).filter((p) => p.path !== APP_PATH || p.text !== APP_XML);
   if (parts.length > 0) doc.parts = parts;
   if (partReader.dropped) warnings.add("parts-dropped", "Some of the document's properties or custom XML could not be kept, because they are too large or refer to something that is missing.");
 
@@ -390,21 +380,21 @@ function inheritedBands(blocks: IRBlock[], last: SectionBands | null, evenAndOdd
   return out;
 }
 
-/** The sections that would show other headers or footers if they were one with the section
- *  after them: theirs say something else, or the next one opens with a header or footer for
- *  its first page. */
-function sectionsWithOwnBands(bands: Map<IRParaProps | null, Map<BandContainer, string>>, content: (relId: string) => string): Set<IRParaProps> {
+/** Whether each section but the last would show other headers or footers if it were one with
+ *  the section after it: its own say something else, or the next one opens with a header or
+ *  footer for its first page. */
+function sectionsWithOwnBands(bands: Map<IRParaProps | null, Map<BandContainer, string>>, content: (relId: string) => string): Map<IRParaProps, boolean> {
   const shown = [...bands].map(([props, slots]) => ({
     props,
     says: BAND_CONTAINERS.map((slot) => content(slots.get(slot) ?? slots.get(defaultOf(slot)) ?? NO_PART)),
   }));
   const at = (slot: BandContainer): number => BAND_CONTAINERS.indexOf(slot);
-  const out = new Set<IRParaProps>();
+  const out = new Map<IRParaProps, boolean>();
   shown.forEach(({ props, says }, i) => {
     const next = shown[i + 1]?.says;
     if (!props || !next) return;
     const opens = next[at("headerFirst")] !== next[at("header")] || next[at("footerFirst")] !== next[at("footer")];
-    if (opens || says.some((s, slot) => s !== next[slot])) out.add(props);
+    out.set(props, opens || says.some((s, slot) => s !== next[slot]));
   });
   return out;
 }
