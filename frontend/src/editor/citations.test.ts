@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
-  applyOp, blankDocument, blockById, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, displayDocument, paragraphsOf, resolveSections, textOfRuns,
+  acceptSuggestion, applyOp, applyOps, blankDocument, blockById, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, definitionOps, displayDocument, emptyReview, paragraphsOf, resolveSections, textOfRuns, withoutLeftovers,
   type Block, type CitationItem, type CitationStyleId, type Document, type Op, type Paragraph, type Run, type Source,
 } from "@cw/shared";
 import { rangeToClipboard } from "../input/clipboard";
 import { readPasted } from "../input/pasteHtml";
 import { dom } from "../input/test-dom";
+import { intercept } from "../review/intercept";
 import {
   addSourcesCmd, bibliographyOf, citationAtPosition, citationCounts, editCitationCmd, editSourceCmd, insertBibliographyCmd,
   insertCitationCmd, mergeSourcesCmd, outsideCitations, previewCitation, removeCitationCmd, removeSourcesCmd, setBibliographyCmd, setCitationStyleCmd,
@@ -24,7 +25,7 @@ const at = (blockId: string, offset: number) => ({ anchor: { blockId, offset }, 
 /** Runs commands one after another, as an editor does, and can take each back. */
 class Bench {
   state: EditorState;
-  private undos: { ops: Op[]; selection: EditorState["selection"] }[] = [];
+  undos: { ops: Op[]; selection: EditorState["selection"] }[] = [];
   constructor(blocks: Block[], tags: string[], style: CitationStyleId = "ieee", more: Partial<Document> = {}) {
     const doc = { ...blankDocument(), blocks, sources: Object.fromEntries(tags.map((t) => [t, source(t)])), citationSettings: { style }, ...more };
     this.state = { doc, selection: at(blocks[0]!.id, 0) };
@@ -249,6 +250,23 @@ describe("sources", () => {
     expect(b.shown).toEqual(["x[1]y[2]"]);
     b.undo();
     expect(Object.keys(b.state.doc.sources!)).toEqual(["A", "B"]);
+  });
+
+  it("stay for everybody while the deletion of their citation is only suggested", () => {
+    const b = new Bench([para("p", "x")], ["A"], "apa");
+    b.at("p", 1).run(insertCitationCmd(cites("A")));
+    const { doc } = b.state;
+    const [id] = Object.keys(doc.fields!);
+    const { core, reviewOps } = intercept(removeCitationCmd(id!)(b.state)!, emptyReview("d", 0), doc, { id: "u", firstName: "Ann", lastName: "" }, 1);
+    const suggestions = reviewOps.flatMap((op) => (op.type === "addSuggestion" ? [op.s] : []));
+    expect([core.ops, suggestions.map((s) => s.kind)]).toEqual([[], ["delete"]]);
+    expect(withoutLeftovers(doc, suggestions).sources).toEqual(doc.sources);
+
+    b.run(() => ({ ops: acceptSuggestion(doc, { ...emptyReview("d", 0), suggestions }, suggestions[0]!.id)!.ops, selection: null, selectionAfter: null, origin: "command" }) as never);
+    const given = withoutLeftovers(b.state.doc);
+    expect(given).not.toHaveProperty("sources");
+    const back = b.undos.at(-1)!.ops;
+    expect(applyOps(given, [...definitionOps(b.state.doc, back), ...back]).sources).toEqual(doc.sources);
   });
 
   it("are merged with their citations", () => {
