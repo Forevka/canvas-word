@@ -106,6 +106,8 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
   (JavaScript and .NET): `caption()`, `listOfCaptions()`, `numberHeadings()`, `equation(…, { numbered: true })`, and
   `crossReference()` with `"number"` and `"position"`.
 
+- **Version history** is under File too, and hosts can open it with `showHistory()`.
+
 ### Changed
 - The toolbar has a **References** tab (table of contents and notes, which were under Insert) and a **Review** tab.
 - The ribbon item `insert.pages.section-break-next-page` is now `insert.pages.section-break`, a menu.
@@ -146,6 +148,11 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
   table is updated.
 - In a Word file, a section with no header of its own before the first header no longer gets an empty line for one.
 - A first page (or even pages) for which a Word file asks for a different header, and has none, is shown without one.
+- The ribbon cuts nothing off in a window that is too narrow for it: the groups at the right become buttons that open them.
+- The ribbon's drop-down menus work with the arrow keys and Escape, and a screen reader hears that they are menus.
+- "Save" isn't offered while the server saves by itself, only when that fails, to download a copy. Hosts with an `onSave`
+  keep it.
+- The Review panel no longer tells people who can only comment or read to do what they can't.
 - **Find** looks in headers, footers and text boxes too, and goes there. The bar fits on a phone, its buttons work with Enter, and
   Replace isn't offered in viewing mode. Going to a comment or suggestion works from within a header.
 - Suggestions can't be accepted or rejected while viewing, or by someone who may only comment, in the Review pane or by
