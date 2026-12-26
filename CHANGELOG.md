@@ -117,6 +117,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   1 until all of your editors are updated ([DEPLOY.md](docs/DEPLOY.md#closing-tabs-with-an-old-editor)).
 
 ### Changed
+- **The editor is about 30 kB smaller to download** (gzipped). The example document, which only an editor with no
+  `docId` shows, and the Font, Paragraph, Settings, keyboard shortcuts, Size & Position, contents options and content
+  control windows and the command palette are loaded apart from it; the windows as soon as the browser is idle.
 - **Existing documents get other line and page breaks: lines are now as high as in Word.** They were mostly too low,
   by how much depending on the font and the line spacing, and a spacing below single did nothing. So a page held other lines than in
   Word. A line is now as high as Word makes it for the font that the document names, also where another one is drawn in its place
