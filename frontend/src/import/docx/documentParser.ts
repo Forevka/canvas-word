@@ -1757,6 +1757,9 @@ function parseTable(tbl: XmlNode, ctx: ParseCtx): IRTable {
     const row: IRTableRow = { cells };
     const props = parseRowProps(el(tr, "w:trPr"));
     if (props) row.props = props;
+    const exceptions = el(tr, "w:tblPrEx");
+    const borders = exceptions && decodeBorders(el(exceptions, "w:tblBorders"));
+    if (borders) row.borders = borders;
     rows.push(row);
   }
   const table: IRTable = { kind: "table", rows };

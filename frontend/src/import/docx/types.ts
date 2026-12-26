@@ -621,6 +621,8 @@ export interface IRTableCell {
 
 export interface IRTableRow {
   cells: IRTableCell[];
+  /** w:tblPrEx/w:tblBorders: the lines of this row, where they aren't those of the table. */
+  borders?: IRBorders;
   /** w:trPr row properties (→ TableRow.props). `heightTwips`/`heightRule` from
    *  w:trHeight; `cantSplit` from w:cantSplit; `tblHeader` from w:tblHeader. */
   props?: {

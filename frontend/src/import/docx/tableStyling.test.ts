@@ -57,6 +57,18 @@ describe("table borders — direct w:tblBorders", () => {
     expect(cell(t, 1, 1).borders!.top).toBeUndefined();
   });
 
+  it("gives a row the lines of its own w:tblPrEx, and the table's where it names none", () => {
+    const borders = `<w:tblBorders><w:left w:val="single" w:sz="6"/><w:insideH w:val="single" w:sz="6"/></w:tblBorders>`;
+    const row = (exceptions: string): string => `<w:tr>${exceptions}${C("a")}${C("b")}</w:tr>`;
+    const none = `<w:tblPrEx><w:tblBorders><w:insideH w:val="none" w:sz="0"/></w:tblBorders></w:tblPrEx>`;
+    const line = { color: "#000000", widthPx: 1 };
+    const t = table(runImport(simpleDocx(tbl(borders, row("") + row(none) + row(none) + row("")))));
+    expect(t.rows.map((r) => r.cells[0]!.borders)).toEqual([{ left: line, bottom: line }, { left: line }, { left: line }, { left: line, top: line }]);
+    // Without lines of the table as well.
+    const own = none.replace(/"none" w:sz="0"/, `"single" w:sz="6"`);
+    expect(table(runImport(simpleDocx(`<w:tbl>${row(own)}${row("")}</w:tbl>`))).rows.map((r) => r.cells[1]!.borders)).toEqual([{ bottom: line }, {}]);
+  });
+
   it("applies interior edges from insideH/insideV", () => {
     const borders = `<w:tblBorders><w:insideH w:val="single" w:sz="6"/><w:insideV w:val="single" w:sz="6"/></w:tblBorders>`;
     const r = runImport(simpleDocx(tbl(borders, grid2)));
