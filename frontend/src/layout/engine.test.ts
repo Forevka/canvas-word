@@ -227,8 +227,8 @@ describe("engine — contextual spacing", () => {
     const a = para("a", opts), b = para("b", opts);
     const tree = layout(doc([a, b]));
     const gap = placedOf(tree, b.id)!.pb.y - placedOf(tree, a.id)!.pb.y;
-    // No flag: a.after (20) + b.before (20) on top of the line advance.
-    expect(gap).toBe(lineAdvance() + 40);
+    // No flag: the larger of a.after (20) and b.before (20) on top of the line advance.
+    expect(gap).toBe(lineAdvance() + 20);
   });
 
   it("does not collapse against a paragraph of a different style", () => {
@@ -236,8 +236,8 @@ describe("engine — contextual spacing", () => {
     const b = para("b", { spaceBeforePx: 20, contextualSpacing: true, namedStyle: "Body" });
     const tree = layout(doc([a, b]));
     const gap = placedOf(tree, b.id)!.pb.y - placedOf(tree, a.id)!.pb.y;
-    // Different namedStyle → suppression doesn't apply; both spacings remain.
-    expect(gap).toBe(lineAdvance() + 40);
+    // Different namedStyle → suppression doesn't apply; the space between them remains.
+    expect(gap).toBe(lineAdvance() + 20);
   });
 });
 
@@ -306,7 +306,7 @@ describe("engine — vertical cell merge", () => {
 // --- adjacent-atomic gap --------------------------------------------------
 
 describe("engine — block flow gaps", () => {
-  it("stacks two adjacent tables flush but gaps a table from following text", () => {
+  it("puts no space of its own between tables, or a table and text, as in Word", () => {
     const t1 = table([[cell("a")]]);
     const t2 = table([[cell("b")]]);
     const p = para("after");
@@ -316,8 +316,7 @@ describe("engine — block flow gaps", () => {
     const pp = placedOf(tree, p.id)!.pb;
     // adjacent tables: no gap (t2 starts exactly where t1 ends)
     expect(pt2.y).toBeCloseTo(pt1.y + pt1.height, 1);
-    // table → paragraph: a breathing gap exists
-    expect(pp.y).toBeGreaterThan(pt2.y + pt2.height + 1);
+    expect(pp.y).toBeCloseTo(pt2.y + pt2.height, 1);
   });
 });
 

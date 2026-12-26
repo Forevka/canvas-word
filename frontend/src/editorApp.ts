@@ -158,7 +158,7 @@ import {
 } from "./editor/commands";
 import { setHeadingNumberingCmd, updateCaptionListCmd, updateCaptionListsCmd } from "./editor/referenceCommands";
 import { headingNumberingOf, isHiddenBookmark, isPageLayout, listMarkers, settledWith, shownSuggestions } from "@cw/shared";
-import { defaultStylesheet, styleById, styleType } from "@cw/shared";
+import { defaultStylesheet, styleById, styleType, WORD_COMPAT } from "@cw/shared";
 import { bulletListDefinition, defaultListDefinition, numberListDefinition, paragraphsOf, textOfRuns } from "@cw/shared";
 import { blockById, containerListOf, locateParagraph } from "@cw/shared";
 import type { RowProps, TableBlock, TableCell } from "@cw/shared";
@@ -461,7 +461,7 @@ if (collabId !== null && backend) {
     access = "none";
     setCollabParam(null);
     const { pageWidthPx, pageHeightPx, marginPx } = sampleDoc().section;
-    doc = { section: { pageWidthPx, pageHeightPx, marginPx }, stylesheet: config.stylesheet, blocks: [] };
+    doc = { section: { pageWidthPx, pageHeightPx, marginPx }, stylesheet: config.stylesheet, compatSettings: WORD_COMPAT, blocks: [] };
     doc.blocks.push(emptyParagraphFor(doc, freshId()));
   } finally {
     busy.done();

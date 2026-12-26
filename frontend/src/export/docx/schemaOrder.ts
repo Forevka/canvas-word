@@ -76,8 +76,9 @@ export const SETTINGS_ORDER = [
   "w:view", "w:zoom", "w:displayBackgroundShape", "w:mirrorMargins", "w:gutterAtTop", "w:hideSpellingErrors",
   "w:hideGrammaticalErrors", "w:documentProtection", "w:defaultTabStop", "w:autoHyphenation", "w:consecutiveHyphenLimit",
   "w:hyphenationZone", "w:doNotHyphenateCaps", "w:defaultTableStyle", "w:evenAndOddHeaders", "w:bookFoldRevPrinting",
-  "w:bookFoldPrinting", "w:bookFoldPrintingSheets", "w:noPunctuationKerning", "w:characterSpacingControl",
-  "w:strictFirstAndLastChars", "w:updateFields", "w:compat", "w:docVars", "w:themeFontLang", "w:clrSchemeMapping",
+  "w:bookFoldPrinting", "w:bookFoldPrintingSheets", "w:drawingGridHorizontalSpacing", "w:drawingGridVerticalSpacing",
+  "w:displayHorizontalDrawingGridEvery", "w:displayVerticalDrawingGridEvery", "w:noPunctuationKerning", "w:characterSpacingControl",
+  "w:strictFirstAndLastChars", "w:updateFields", "w:footnotePr", "w:endnotePr", "w:compat", "w:docVars", "w:themeFontLang", "w:clrSchemeMapping", "w:doNotAutoCompressPictures",
   "w:decimalSymbol", "w:listSeparator", "w15:docId",
 ] as const;
 

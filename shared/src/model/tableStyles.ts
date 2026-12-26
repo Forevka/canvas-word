@@ -95,15 +95,8 @@ const COND_ORDER: TableCond[] = [
   "nwCell", "neCell", "swCell", "seCell",
 ];
 
-/** The effective cell props for one cell: layer the table style's applicable
- *  conditions in OOXML precedence order. `direct` (the cell's own formatting)
- *  always wins last. Returns only the cell-level fields (shading/borders/margin
- *  + the cell's content char/para deltas). */
-export function effectiveCellProps(
-  resolved: Partial<Record<TableCond, TableCondProps>>,
-  flags: CellCondFlags,
-  direct?: { shading?: string; shadingCleared?: boolean; borders?: CellBorders; margin?: CellMargin },
-): TableCondProps {
+/** The conditions that apply to a cell, in OOXML precedence order. */
+export function activeConds(flags: CellCondFlags): TableCond[] {
   const active = (cond: TableCond): boolean => {
     switch (cond) {
       case "wholeTable": return true;
@@ -121,9 +114,21 @@ export function effectiveCellProps(
       case "seCell": return !!flags.lastRow && !!flags.lastCol;
     }
   };
+  return COND_ORDER.filter(active);
+}
+
+/** The effective cell props for one cell: layer the table style's applicable
+ *  conditions in OOXML precedence order. `direct` (the cell's own formatting)
+ *  always wins last. Returns only the cell-level fields (shading/borders/margin
+ *  + the cell's content char/para deltas). */
+export function effectiveCellProps(
+  resolved: Partial<Record<TableCond, TableCondProps>>,
+  flags: CellCondFlags,
+  direct?: { shading?: string; shadingCleared?: boolean; borders?: CellBorders; margin?: CellMargin },
+): TableCondProps {
   let out: TableCondProps = {};
-  for (const cond of COND_ORDER) {
-    if (active(cond) && resolved[cond]) out = mergeCond(out, resolved[cond]!);
+  for (const cond of activeConds(flags)) {
+    if (resolved[cond]) out = mergeCond(out, resolved[cond]!);
   }
   if (direct) {
     // A direct cell fill wins over the bands; a direct clear (issue #150) beats a

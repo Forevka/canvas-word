@@ -9,7 +9,7 @@
 // function again with fresh data).
 
 import type { BandContainer, Block, CitationStyleId, Document, HeadingNumbering, LineNumbering, ListLevel, ListNumberFormat, NamedStyle, PageNumFmt, SectionBreakType, SectionPatch, SectionProps, Source, Stylesheet, TableStyle, TextWatermark, TocOptions, TocSwitches } from "@cw/shared";
-import { BAND_CONTAINERS, buildCaptionList, buildTocInstruction, bulletListDefinition, citedTags, cleanSource, defaultStylesheet, deriveCitations, everyBlock, generateTocIntoDoc, HEADING_LIST_ID, keepTocBreaks, makeTag, multilevelListDefinition, newBibliography, numberListDefinition, paragraphsOf, parseSources, plainText, resolveReferences, sequenceName, sourcesOf, styleById, withNumberedHeadings } from "@cw/shared";
+import { BAND_CONTAINERS, buildCaptionList, buildTocInstruction, bulletListDefinition, citedTags, cleanSource, defaultStylesheet, deriveCitations, everyBlock, generateTocIntoDoc, HEADING_LIST_ID, keepTocBreaks, makeTag, multilevelListDefinition, newBibliography, numberListDefinition, paragraphsOf, parseSources, plainText, resolveReferences, sequenceName, sourcesOf, styleById, withNumberedHeadings, WORD_COMPAT } from "@cw/shared";
 import { PLAIN_WATERMARK } from "../layout/watermark";
 import { BuilderContext, type BuilderWarning } from "./blockFactory";
 import { StoryBuilder } from "./storyBuilder";
@@ -123,6 +123,7 @@ export class DocumentBuilder extends StoryBuilder {
       },
       blocks: [],
       stylesheet: opts.stylesheet ?? defaultStylesheet(),
+      compatSettings: WORD_COMPAT,
     };
     return new DocumentBuilder(new BuilderContext(doc, opts.idSeed));
   }

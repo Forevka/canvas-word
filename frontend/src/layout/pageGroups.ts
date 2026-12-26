@@ -1,7 +1,7 @@
 // Page-group model — the safe unit for "reorder pages". A PAGE GROUP is a
 // contiguous range of top-level body blocks delimited by a HARD structural
 // break: a group starts at block 0, at any paragraph carrying pageBreakBefore,
-// or at a section start (the previous block is a paragraph carrying
+// after a paragraph that is only a page break (which ends the page before), or at a section start (the previous block is a paragraph carrying
 // sectionBreak). These are exactly the boundaries the layout engine turns into
 // a forced page break (see engine.ts), so a group seam always coincides with a
 // page boundary and reordering only ever re-sequences WHOLE blocks — it never
@@ -16,7 +16,7 @@
 // rendered pages belong to each group.
 
 import type { Block, Document, Op, Paragraph } from "@cw/shared";
-import { continuesPage, resolveSections } from "@cw/shared";
+import { continuesPage, isAddinField, isPageBreakOnly, resolveSections } from "@cw/shared";
 import type { LayoutTree } from "./layoutTree";
 
 export interface PageGroup {
@@ -40,7 +40,8 @@ const pageEndings = (doc: Document): Set<Block | undefined> => {
   const sections = resolveSections(doc);
   return new Set(sections.filter((_, i) => sections[i + 1] && !continuesPage(sections, i + 1)).map((s) => doc.blocks[s.endBlock]));
 };
-const hasPageBreakBefore = (b: Block | undefined): boolean => isPara(b) && b.style.pageBreakBefore === true;
+const endsPage = (b: Block | undefined): boolean => isPara(b) && isPageBreakOnly(b);
+const hasPageBreakBefore = (b: Block | undefined): boolean => isPara(b) && b.style.pageBreakBefore === true && !endsPage(b);
 
 /** The top-level block indices at which a new page group begins. */
 export function groupStartIndices(doc: Document): number[] {
@@ -48,7 +49,7 @@ export function groupStartIndices(doc: Document): number[] {
   const blocks = doc.blocks;
   const ends = pageEndings(doc);
   for (let i = 0; i < blocks.length; i++) {
-    if (i === 0 || hasPageBreakBefore(blocks[i]) || ends.has(blocks[i - 1])) starts.push(i);
+    if (i === 0 || hasPageBreakBefore(blocks[i]) || endsPage(blocks[i - 1]) || ends.has(blocks[i - 1])) starts.push(i);
   }
   return starts;
 }
@@ -145,7 +146,8 @@ function seamBreakOps(ends: Set<Block | undefined>, byId: Map<string, Block>, id
       if (isPara(b) && b.style.pageBreakBefore === true) strip.add(id);
       continue;
     }
-    if (ends.has(byId.get(ids[i - 1]!))) continue; // section break already starts a page
+    const before = byId.get(ids[i - 1]!);
+    if (ends.has(before) || endsPage(before)) continue; // a section or page break already starts a page
     if (isPara(b) && b.style.pageBreakBefore === true) continue; // already breaks
     if (isPara(b)) pin.add(id);
   }
@@ -197,9 +199,17 @@ export function reorderPageGroupsOps(doc: Document, firstId: string, lastId: str
   resultIds.splice(insertPos, 0, ...movedIds);
   if (resultIds.length === blocks.length && resultIds.every((id, i) => id === blocks[i]!.id)) return []; // unchanged
 
+  // A list of sources of which only a part moves ends there, or all that is between would be in it.
+  const stay = new Set(blocks.flatMap((b) => (movedSet.has(b.id) || !b.fieldId ? [] : [b.fieldId])));
+  const moved = (b: Block): Block => {
+    const def = b.fieldId !== undefined && stay.has(b.fieldId) ? doc.fields?.[b.fieldId] : undefined;
+    if (!def || !isAddinField(def)) return b;
+    const { fieldId: _, ...rest } = b;
+    return rest as Block;
+  };
   const ops: Op[] = [];
   for (const id of movedIds) ops.push({ type: "removeBlock", blockId: id });
-  movedIds.forEach((id, k) => ops.push({ type: "insertBlock", index: insertPos + k, block: byId.get(id)!, where: "body" }));
+  movedIds.forEach((id, k) => ops.push({ type: "insertBlock", index: insertPos + k, block: moved(byId.get(id)!), where: "body" }));
 
   // Boundaries that must still begin a fresh page: the ORIGINAL group starts (so
   // a page stays distinct even if it loses its section-break predecessor), the

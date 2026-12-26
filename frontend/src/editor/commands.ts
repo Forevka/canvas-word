@@ -5,7 +5,7 @@ import type { Block, CellBorder, CellBorders, CharStyle, EquationBlock, FieldDef
 import { bakeTableStyleRows, DEFAULT_TBL_LOOK, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "@cw/shared";
 import { buildTocParagraphs, keepTocBreaks, sameContent, buildTocInstruction, buildInstruction, evaluateField, applyOps, isDerivedField, isForeignField, isMergeField, resolveReferences } from "@cw/shared";
 import type { BookmarkRange, DocPosition, DocSelection, GridRect } from "@cw/shared";
-import { isCollapsed, BAND_CONTAINERS } from "@cw/shared";
+import { insertedSpacing, isCollapsed, BAND_CONTAINERS } from "@cw/shared";
 import type { ImagePropsPatch, Op, SectionGeometry, ShapePropsPatch, TablePropsPatch } from "@cw/shared";
 import { applyOp, sliceRuns, applyStylePatchToRuns, mapTextInRuns, splitRunsAt, normalizeRuns, ptToPx, pxToPt, containerOf, containerBlocks, containerListOf, locateImage, locateEquation, locateShape, locateBlock, freshId } from "@cw/shared";
 import { inSdt, innermostSdtId, pushSdt, removeSdt, ancestryThrough } from "@cw/shared";
@@ -1986,7 +1986,9 @@ function insertBlockAtCaret(state: EditorState, makeBlock: () => Block): Transac
   const blocks = state.doc.blocks;
   const bi = blocks.findIndex((b) => b.id === at.blockId);
   if (bi < 0) return null; // inside a cell
-  const block = makeBlock();
+  let block = makeBlock();
+  const here = blocks[bi]!;
+  if (here.kind === "paragraph" && block.kind !== "table" && block.kind !== "paragraph" && block.kind !== "custom") block = { ...block, ...insertedSpacing(here) };
 
   // A2 guard: never split a field/TOC/SDT — insert past the end of the region.
   const regionKey = protectedBlockKey(state.doc, blocks[bi]!) ?? caretInlineFieldKey(blocks[bi]!, at.offset);
@@ -3123,6 +3125,7 @@ export function insertImageInCell(src: string, widthPx: number, heightPx: number
       widthPx,
       heightPx,
       align: "center",
+      ...insertedSpacing(cell.blocks[loc.pi] as Paragraph),
     };
     // Content address so the bytes survive serialize/export (see insertImage).
     if (mediaId) img.mediaId = mediaId;

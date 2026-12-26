@@ -16,7 +16,7 @@ const NOT_LOOKS: ReadonlySet<string> = new Set<keyof CharStyle | keyof ParaStyle
   "fontFamilyComplexScript", "fontFamilyEastAsia",
   "carried", "tocEntry", "sectionBreak", "outlineLevel", "listCleared", "bordersCleared", "shadingCleared", "highlightCleared",
   "suppressLineNumbers", "mirrorIndents", "adjustRightInd", "suppressAutoHyphens", "kinsoku", "overflowPunct", "wordWrap", "topLinePunct",
-  "autoSpaceDE", "autoSpaceDN", "spaceBeforeAuto", "spaceAfterAuto", "widowControl", "keepWithNext", "keepLinesTogether",
+  "autoSpaceDE", "autoSpaceDN", "spaceBeforeAuto", "spaceAfterAuto", "widowControl", "keepWithNext", "keepLinesTogether", "pageBreakOnly", "markShown",
 ]);
 /** The same for what is inside of those and of other things. */
 const ASIDE: ReadonlySet<string> = new Set(["carried", "z", "decorative"]);
