@@ -1665,25 +1665,17 @@ function layoutDocument(
     pageReserved[page.index] = reserved;
   };
 
-  /** New (unplaced) footnote refs in a set of table rows (one level deep into
-   *  nested tables), document order: [refId, markerText][]. */
-  const refsInRows = (rows: TableBlock["rows"]): [string, string][] => {
+  /** New (unplaced) footnote refs in a set of table rows and the tables in them,
+   *  document order: [refId, markerText][]. */
+  const refsInRows = (rows: MeasuredRow[]): [string, string][] => {
     const out: [string, string][] = [];
-    const visit = (blocks: Block[]): void => {
-      for (const b of blocks) {
-        if (b.kind === "paragraph") {
-          let acc = 0;
-          for (const r of b.runs) {
-            const id = r.style.footnoteRef;
-            if (id && fns[id] && !placedNotes.has(id) && !out.some(([o]) => o === id)) out.push([id, r.text]);
-            acc += r.text.length;
-          }
-        } else if (b.kind === "table") {
-          for (const row of b.rows) for (const cell of row.cells) visit(cell.blocks);
-        }
+    const visit = (rs: MeasuredRow[]): void => {
+      for (const row of rs) for (const cell of row.cells) for (const it of cell.items) {
+        if (it.kind === "para") for (const line of it.lines) for (const f of line.fragments) addRef(out, f);
+        if (it.kind === "table") visit(it.rows);
       }
     };
-    for (const row of rows) for (const cell of row.cells) visit(cell.blocks);
+    visit(rows);
     return out;
   };
 
@@ -2167,8 +2159,6 @@ function layoutDocument(
     decorateFloat();
   };
 
-  /** Tables split at ROW boundaries across pages (Word behavior). At least one
-   *  row per chunk; a lone row taller than the page overflows in place. */
   /** Whether a row stays with the next one: as in Word, the first paragraph of its first
    *  cell decides. */
   const keepsNextRow = (row: TableBlock["rows"][number] | undefined): boolean => {
@@ -2176,20 +2166,31 @@ function layoutDocument(
     return first?.kind === "paragraph" && first.style.keepWithNext === true;
   };
 
+  /** Tables split at ROW boundaries across pages, and within a row that is taller than an
+   *  empty page (see divideRows). */
   const placeTableChunked = (m: Measured & { kind: "table" }, bi: number): void => {
     // A vertical merge can't survive a row-boundary split — the rowSpan cell (and
     // usually the header row it shares) live only in the first chunk, leaving the
     // continuation page with an empty column. So a merged table that fits on a
     // full page moves WHOLE to the next column/page rather than splitting (Word's
-    // effective behavior for these comparable grids). Taller-than-a-page merged
-    // tables still split (unavoidable).
+    // effective behavior for these comparable grids). In a taller-than-a-page merged
+    // table the cell goes on in the next chunk.
     const hasRowSpan = m.block.rows.some((r) => r.cells.some((c) => (c.rowSpan ?? 1) > 1));
     let width = -1;
-    /** Measure the table again when the column has another width than the last. */
+    let divided = false;
+    let all = m.rows; // `m.rows` has the rest of what was divided
+    /** Measure the table again when the column has another width than the last. One that is
+     *  divided within a row or a merged cell has the width of the narrowest column throughout. */
     const refit = (): void => {
-      if (!unequal || colWidth === width) return;
-      width = colWidth;
-      m = { kind: "table", block: m.block, ...measureTableCached(m.block, colWidth, getLines, cellListCtx) };
+      if (!unequal || divided || colWidth === width) return;
+      const measureAt = (w: number): void => {
+        width = w;
+        m = { kind: "table", block: m.block, ...measureTableCached(m.block, w, getLines, cellListCtx) };
+        all = m.rows;
+      };
+      measureAt(colWidth);
+      divided = (hasRowSpan && m.height > fullHeight) || m.rows.some((r) => r.height > fullHeight);
+      if (divided) measureAt(Math.min(...colBoxes.map((b) => b.width)));
     };
     refit();
     while (hasRowSpan && colHasContent() && y + m.height > bottomY() && m.height <= fullHeight) {
@@ -2206,21 +2207,17 @@ function layoutDocument(
     let headerCount = 0;
     while (headerCount < m.rows.length && m.block.rows[headerCount]?.props?.repeatHeader) headerCount++;
     const repeatHeader = headerCount > 0 && headerCount < m.rows.length && !hasRowSpan;
-    // w:cantSplit needs no dedicated branch here: this paginator is ROW-ATOMIC — the
-    // chunk loop below only ever slices at row boundaries (m.rows.slice(ri, ri+fit))
-    // and places whole measured rows, so a row's cells are never broken across a page.
-    // Every row is therefore kept-whole already; `props.cantSplit` round-trips for
-    // fidelity and stays the marker to exclude a row should true intra-row splitting
-    // ever be added. (A row taller than a full empty column still overflows — there is
-    // nowhere to move it — matching the no-cantSplit case.)
+    // Only a row that doesn't fit on an empty page is divided: it begins where it stands, or
+    // with w:cantSplit at the top of the next page. Every other row is kept whole.
     let ri = 0;
+    let bare = false; // the header leaves no room for the next row on this page
     while (ri < m.rows.length) {
       refit();
-      const headerRows = repeatHeader ? m.rows.slice(0, headerCount) : [];
-      const headerHeight = headerRows.reduce((s, r) => s + r.height, 0);
+      const headerRows = repeatHeader ? all.slice(0, headerCount) : [];
+      const headerHeight = rowsHeight(headerRows);
       // Once we are past the original header band, every continuation chunk reserves
       // space for the repeated header at the top.
-      const repeat = repeatHeader && ri >= headerCount;
+      const repeat = repeatHeader && ri >= headerCount && !bare;
       const topUsed = repeat ? headerHeight : 0;
       let fit = 0;
       let yy = y + topUsed;
@@ -2241,47 +2238,54 @@ function layoutDocument(
         while (k > 0 && ri + k < m.rows.length && keepsNextRow(m.block.rows[ri + k - 1])) k--;
         return k > 0 || colHasContent() ? k : n;
       };
-      fit = whole(fit);
-      if (fit === 0) {
+      /** The next `n` rows, with `part` also what fits of the one after them, and their
+       *  notes. Null when that is nothing, or no room is left for the notes. */
+      const cutAt = (n: number, part: boolean, force = false): (Divided & { notes: ReturnType<typeof measureNotes> | null }) | null => {
+        let room = bottomY() - y - topUsed;
+        for (;;) {
+          const cut = divideRows(m.rows.slice(ri), ri, n, part ? room : null, { full: fullHeight, force, getLines });
+          if (!cut) return null;
+          const refs = hasNotes ? refsInRows(cut.head) : [];
+          const notes = refs.length > 0 ? measureNotes(refs) : null;
+          if (!notes?.measures.length) return { ...cut, notes: null };
+          const height = rowsHeight(cut.head);
+          if (y + topUsed + height <= bottomWith(notes.H) || (force && height > room)) return { ...cut, notes };
+          if (!part) return null;
+          room = height - 0.5; // one line less
+        }
+      };
+      let chunk: ReturnType<typeof cutAt> = null;
+      const tall = ri + fit < m.rows.length && all[ri + fit]!.height > fullHeight;
+      if (tall && !(m.block.rows[ri + fit]!.props?.cantSplit && (fit > 0 || colHasContent()))) chunk = cutAt(fit, true);
+      if (!chunk) {
+        fit = whole(fit);
+        while (fit > 0 && !(chunk = cutAt(fit, false))) fit = whole(fit - 1);
+      }
+      if (!chunk) {
         if (colHasContent()) {
           newPage();
           continue;
         }
-        fit = 1; // row taller than an empty column: overflow rather than loop
-      }
-      // Footnote refs inside these rows reserve page-bottom space; shrink the
-      // chunk until rows + notes co-fit (the table analogue of fitChunkWithNotes).
-      let pendingNotes: [string, string, NoteMeasure][] = [];
-      let pendingNotesH = 0;
-      for (;;) {
-        const refs = refsInRows(m.block.rows.slice(ri, ri + fit));
-        if (refs.length === 0) break;
-        const { H, measures } = measureNotes(refs);
-        if (measures.length === 0) break;
-        let chunkH = topUsed;
-        for (let k = ri; k < ri + fit; k++) chunkH += m.rows[k]!.height;
-        if (y + chunkH <= bottomWith(H) || (fit === 1 && !colHasContent())) {
-          pendingNotes = measures;
-          pendingNotesH = H;
-          break;
+        if (repeat) {
+          bare = true;
+          continue;
         }
-        fit = whole(fit - 1);
-        if (fit === 0) break; // even one row + its notes overflow → next page
+        chunk = cutAt(0, true) ?? cutAt(0, true, true)!;
       }
-      if (fit === 0) {
-        newPage();
-        continue;
-      }
-      if (pendingNotes.length > 0) commitNotes(pendingNotes, pendingNotesH);
+      if (chunk.notes) commitNotes(chunk.notes.measures, chunk.notes.H);
       if (repeat) {
         // Repeated header band — its own contiguous placed block at logical rows 0..
         page.blocks.push(placeTable(m.block, headerRows, m.colWidths, colX() + m.xOffset, y, m.tableWidth, 0, cellListCtx));
         y += headerHeight;
       }
-      const chunk = m.rows.slice(ri, ri + fit);
-      page.blocks.push(placeTable(m.block, chunk, m.colWidths, colX() + m.xOffset, y, m.tableWidth, ri, cellListCtx));
-      y += chunk.reduce((s, r) => s + r.height, 0);
-      ri += fit;
+      page.blocks.push(placeTable(m.block, chunk.head, m.colWidths, colX() + m.xOffset, y, m.tableWidth, ri, cellListCtx));
+      y += rowsHeight(chunk.head);
+      ri = m.rows.length - chunk.rest.length;
+      if (ri < m.rows.length && chunk.rest[0] !== m.rows[ri]) {
+        m = { ...m, rows: [...m.rows.slice(0, ri), ...chunk.rest] };
+        divided = true;
+      }
+      bare = false;
       if (ri < m.rows.length) newPage();
     }
   };
@@ -2315,10 +2319,12 @@ function layoutDocument(
           ok = yy + m2.height <= bottomY();
           break;
         }
+        const room = bottomY() - yy;
         let r = 0;
-        do yy += m2.rows[r]!.height;
-        while (keepsNextRow(m2.block.rows[r++]) && r < m2.rows.length);
-        ok = yy <= bottomY();
+        while (r < m2.rows.length - 1 && m2.rows[r]!.height <= fullHeight && keepsNextRow(m2.block.rows[r])) r++;
+        ok = m2.rows[r]!.height > fullHeight
+          ? divideRows(m2.rows, 0, r, room, { full: fullHeight, force: false, getLines }) !== null // it is divided: a part of it will do
+          : rowsHeight(m2.rows.slice(0, r + 1)) <= room;
         break;
       }
       const m2Lines = unequal ? getLines(m2.block, textWidthOf(m2.block)) : m2.lines;
@@ -3456,12 +3462,12 @@ function solveColumns(perCol: ColMinMax[], available: number, mode: "autofitCont
 }
 
 type MeasuredCellItem =
-  | { kind: "para"; block: Paragraph; lines: LineBox[] }
+  | { kind: "para"; block: Paragraph; lines: LineBox[]; from?: number } // `from`: lines of it on the pages before
   | { kind: "image"; block: ImageBlock; width: number; height: number } // scaled to fit the cell
   | { kind: "shape"; block: ShapeBlock; width: number; height: number } // scaled to fit the cell
   | { kind: "equation"; block: EquationBlock; box: MathBox; width: number; height: number }
   | { kind: "custom"; block: CustomBlock; width: number; height: number }
-  | { kind: "table"; block: TableBlock; rows: MeasuredRow[]; colWidths: number[]; height: number; tableWidth: number; xOffset: number };
+  | { kind: "table"; block: TableBlock; rows: MeasuredRow[]; colWidths: number[]; height: number; tableWidth: number; xOffset: number; from?: number }; // `from`: the row that `rows` begins with
 
 interface MeasuredCell {
   cell: TableCell;
@@ -3476,10 +3482,18 @@ interface MeasuredCell {
   /** Vertical text (w:textDirection): the cell's content was laid out UNWRAPPED in
    *  a swapped frame and is painted rotated 90°. Absent = horizontal. */
   rot?: CellRot;
+  /** A merged cell that goes on in a later chunk: the row it began in. */
+  originRow?: number;
+  /** A part of a cell in a row that is divided between pages. */
+  part?: true;
 }
 interface MeasuredRow {
   cells: MeasuredCell[];
   height: number;
+  /** The height without what a merged cell needs that ends in it. */
+  own: number;
+  /** The least height the document sets (w:trHeight), 0 without one. */
+  min: number;
 }
 
 const CELL_BLOCK_GAP = 4; // vertical gap around non-paragraph blocks in cells
@@ -3658,7 +3672,7 @@ function measureTable(
       return { cell, items, height: h + mgn.top + mgn.bottom, width, colStart, rowSpan };
     });
     for (let c = 0; c < ncols; c++) if (rowsRemaining[c]! > 0) rowsRemaining[c]!--;
-    return { cells, height: 0 };
+    return { cells, height: 0, own: 0, min: row.props?.height?.value ?? 0 };
   });
 
   // Row heights: single-row cells fix their row; a rowspan cell only forces extra
@@ -3672,16 +3686,8 @@ function measureTable(
     if (!h) return;
     rowHeight[ri] = h.rule === "exact" ? h.value : Math.max(rowHeight[ri]!, h.value);
   });
-  rows.forEach((r, ri) => {
-    for (const mc of r.cells) {
-      if (mc.rowSpan <= 1) continue;
-      const endR = Math.min(rows.length - 1, ri + mc.rowSpan - 1);
-      let span = 0;
-      for (let rr = ri; rr <= endR; rr++) span += rowHeight[rr]!;
-      if (mc.height > span) rowHeight[endR]! += mc.height - span;
-    }
-  });
-  rows.forEach((r, ri) => (r.height = rowHeight[ri]!));
+  rows.forEach((r, ri) => (r.height = r.own = rowHeight[ri]!));
+  stretchForMerged(rows);
 
   // Fixed tables render at exactly the box width (fractions sum to 1); autofit
   // tables render at the solved column total, which may be narrower (contents) or
@@ -3693,7 +3699,7 @@ function measureTable(
   // A table indent (w:tblInd) shifts the whole table right on TOP of that, like a
   // paragraph's left indent (issue #61).
   const xOffset = tableAlignOffset(t.align, contentWidth, tableWidth) + (t.indentPx ?? 0);
-  return { rows, colWidths, height: rowHeight.reduce((s, h) => s + h, 0), tableWidth, xOffset };
+  return { rows, colWidths, height: rowsHeight(rows), tableWidth, xOffset };
 }
 
 /** Resolve a table's preferred total width to px, clamped to a sane floor and the
@@ -3720,10 +3726,175 @@ function tableAlignOffset(
   return align === "center" ? slack / 2 : align === "right" ? slack : 0;
 }
 
+/** Make the last row of every merged cell tall enough for what the cell has. */
+function stretchForMerged(rows: MeasuredRow[]): void {
+  rows.forEach((r, ri) => {
+    for (const mc of r.cells) {
+      if (mc.rowSpan <= 1) continue;
+      const span = rows.slice(ri, ri + mc.rowSpan);
+      const height = rowsHeight(span);
+      if (mc.height > height) span[span.length - 1]!.height += mc.height - height;
+    }
+  });
+}
+
 function totalLinesHeight(lines: LineBox[]): number {
   let h = 0;
   for (const l of lines) h += l.height;
   return h;
+}
+
+/** The lines of a paragraph in a cell, from the top of the part that is placed. */
+const linesOf = (it: MeasuredCellItem & { kind: "para" }): LineBox[] => {
+  const top = it.from ? it.lines[0]!.y : 0;
+  return top === 0 ? it.lines : it.lines.map((l) => ({ ...l, y: l.y - top }));
+};
+
+const rowsHeight = (rows: readonly MeasuredRow[]): number => rows.reduce((h, r) => h + r.height, 0);
+
+interface Divided { head: MeasuredRow[]; rest: MeasuredRow[] }
+interface DivideOptions {
+  /** What an empty page holds. Only rows of nested tables that are taller are divided. */
+  full: number;
+  /** Take something of every cell, even if it doesn't fit. */
+  force: boolean;
+  getLines: (p: Paragraph, width: number) => LineBox[];
+}
+
+/** Divide a cell so that the first part is at most `room` tall. `took`: it has content. */
+function divideCell(mc: MeasuredCell, room: number, o: DivideOptions): { head: MeasuredCell; tail: MeasuredCell; took: boolean } {
+  const mgn = cellMargin(mc.cell);
+  const around = mgn.top + mgn.bottom;
+  const nothing = { ...mc, items: [], height: around };
+  if (mc.height <= room || mc.items.length === 0) return { head: mc, tail: nothing, took: mc.items.length > 0 };
+  if (mc.rot) {
+    // Vertical text runs down the page and can't go on in the next one: it is wrapped instead.
+    if (!o.force) return { head: nothing, tail: mc, took: false };
+    const items = mc.items.map((it) => (it.kind === "para" ? { ...it, lines: o.getLines(it.block, Math.max(8, room - around - it.block.style.indentLeftPx - (it.block.style.indentRightPx ?? 0))) } : it));
+    return { head: { ...mc, items, height: room }, tail: nothing, took: true };
+  }
+  const limit = room - mgn.bottom;
+  const head: MeasuredCellItem[] = [];
+  let rest = mc.items;
+  let used = mgn.top; // with the space after the last paragraph, which may be cut
+  let end = mgn.top; // without it
+  let took = false;
+  while (rest.length > 0) {
+    const it = rest[0]!;
+    if (it.kind === "para") {
+      const top = used + (it.from ? 0 : it.block.style.spaceBeforePx);
+      let take = 0;
+      let y = top;
+      while (take < it.lines.length && y + it.lines[take]!.height <= limit) y += it.lines[take++]!.height;
+      const fit = take;
+      if (take < it.lines.length && it.block.style.widowControl !== false) {
+        if (it.lines.length - take === 1) take -= WIDOW_MIN - 1;
+        if (!it.from && take < ORPHAN_MIN) take = 0;
+      }
+      if (take <= 0) take = o.force && !took ? Math.max(1, fit) : 0;
+      if (take === 0) break;
+      took = true;
+      const lines = take === it.lines.length ? it.lines : it.lines.slice(0, take);
+      used = end = top + totalLinesHeight(lines);
+      head.push({ ...it, lines });
+      rest = rest.slice(1);
+      if (take < it.lines.length) {
+        rest = [{ ...it, from: (it.from ?? 0) + take, lines: it.lines.slice(take) }, ...rest];
+        break;
+      }
+      used += it.block.style.spaceAfterPx;
+      continue;
+    }
+    if ((it.kind === "image" || it.kind === "shape") && it.block.anchor) {
+      head.push(it);
+      rest = rest.slice(1);
+      continue;
+    }
+    if (it.kind === "table" && used + it.height > limit) {
+      let n = 0;
+      let y = used;
+      while (n < it.rows.length && y + it.rows[n]!.height <= limit) y += it.rows[n++]!.height;
+      const inner = { ...o, full: o.full - around, force: o.force && !took && n === 0 };
+      const part = n < it.rows.length && (it.rows[n]!.height > inner.full || inner.force);
+      const cut = (part ? divideRows(it.rows, it.from ?? 0, n, limit - used, inner) : null) ?? (n > 0 ? divideRows(it.rows, it.from ?? 0, n, null, inner) : null);
+      if (!cut) break;
+      took = true;
+      const height = rowsHeight(cut.head);
+      end = used + height;
+      used = end + CELL_BLOCK_GAP;
+      head.push({ ...it, rows: cut.head, height });
+      rest = rest.slice(1);
+      if (cut.rest.length > 0) {
+        const below = { ...it, rows: cut.rest, height: rowsHeight(cut.rest), from: (it.from ?? 0) + it.rows.length - cut.rest.length };
+        rest = [below, ...rest];
+        used -= CELL_BLOCK_GAP + below.height - (it.height - height); // both parts have the cells' margins
+      }
+      break;
+    }
+    if (used + it.height > limit && !(o.force && !took)) break;
+    took = true;
+    end = used + it.height;
+    used = end + CELL_BLOCK_GAP;
+    head.push(it);
+    rest = rest.slice(1);
+  }
+  return {
+    head: { ...mc, items: head, height: Math.max(end, Math.min(used, limit)) + mgn.bottom },
+    tail: rest.length > 0 ? { ...mc, items: rest, height: mc.height - (used - mgn.top) } : nothing,
+    took,
+  };
+}
+
+/** Divide a table below its first `n` rows, or with a `room` in the row after them, as low as
+ *  all its cells fit above that. Merged cells that reach over the place are divided too, so that
+ *  `head` and `rest` are tables of their own. `first` is the number of rows[0] in the table.
+ *  Null when nothing of the divided row fits. */
+function divideRows(rows: MeasuredRow[], first: number, n: number, room: number | null, o: DivideOptions): Divided | null {
+  const head = rows.slice(0, n);
+  let rest = rows.slice(n);
+  const row = room === null ? undefined : rest[0];
+  if (rest.length === 0 || (!row && !head.some((r, i) => r.cells.some((c) => i + c.rowSpan > n)))) return { head, rest };
+
+  // The merged cells from above, with the height of their rows in `head`.
+  const merged = head.flatMap((r, i) => r.cells.filter((c) => i + c.rowSpan > n).map((cell) => ({ cell, i, above: rowsHeight(head.slice(i)) })));
+  let height = 0; // of the divided row's first part
+  let own: ReturnType<typeof divideCell>[] = [];
+  if (row) {
+    const left = room! - rowsHeight(head);
+    if (left <= 0) return null;
+    own = row.cells.map((c) => divideCell(c, left, o));
+    const reached = merged.map((m) => divideCell(m.cell, m.above + left, o).head.height - m.above);
+    const blank = row.min > 0 && own.every((c) => c.tail.items.length === 0);
+    if (!blank && !own.some((c) => c.took) && !reached.some((h) => h > 0)) return null;
+    height = Math.max(Math.min(left, row.min), ...own.map((c) => c.head.height), ...reached);
+    if (row.min <= height && own.every((c) => c.tail.items.length === 0) && merged.every((m, k) => m.i + m.cell.rowSpan > n + 1 || reached[k]! + m.above >= m.cell.height)) {
+      return divideRows([...head, { ...row, height }, ...rest.slice(1)], first, n + 1, null, o);
+    }
+  }
+
+  const goesOn = (c: MeasuredCell, i: number): MeasuredCell => ({ ...c, rowSpan: c.rowSpan - (n - i), originRow: c.originRow ?? first + i });
+  const tails = own.map((c) => c.tail);
+  let moved = row !== undefined;
+  for (const { cell, i, above } of merged) {
+    const cut = divideCell(cell, above + height, { ...o, force: false });
+    head[i] = { ...head[i]!, cells: head[i]!.cells.map((c) => (c === cell ? cut.head : c)) };
+    tails.push(goesOn(cut.tail, i));
+    moved ||= cut.tail.items.length > 0;
+  }
+  const next = rest[0]!;
+  const cells = [...(row ? tails : [...next.cells, ...tails])].sort((a, b) => a.colStart - b.colStart);
+  rest[0] = { ...next, cells };
+  if (row) {
+    head.push({ cells: own.map((c) => ({ ...c.head, part: true })), height, own: height, min: height });
+    const min = Math.max(0, next.min - height);
+    rest[0] = { ...next, cells: cells.map((c) => ({ ...c, part: true })), own: min, min };
+  }
+  if (moved) {
+    rest[0].own = Math.max(rest[0].own, ...cells.filter((c) => c.rowSpan === 1).map((c) => c.height));
+    rest = rest.map((r) => ({ ...r, height: r.own }));
+    stretchForMerged(rest);
+  }
+  return { head, rest };
 }
 
 function placeTable(
@@ -3775,13 +3946,13 @@ function placeTable(
         let ly = 0; // local stack axis (→ page width after rotation)
         for (const it of mc.items) {
           if (it.kind === "para") {
-            ly += it.block.style.spaceBeforePx;
+            if (!it.from) ly += it.block.style.spaceBeforePx;
             const lx = it.block.style.indentLeftPx + listCtx.indentOf(it.block);
-            const placedPara: PlacedBlock = { blockId: it.block.id, x: lx, y: ly, firstLineIndex: 0, lines: it.lines };
+            const placedPara: PlacedBlock = { blockId: it.block.id, x: lx, y: ly, firstLineIndex: it.from ?? 0, lines: linesOf(it) };
             // Carry list markers and paragraph shading/border the same as the
             // horizontal path — they're painted under the cell's rotation transform,
             // so their local-frame coords map onto the page correctly.
-            const marker = listCtx.markers.get(it.block.id);
+            const marker = it.from ? undefined : listCtx.markers.get(it.block.id);
             if (marker) placedPara.marker = { text: marker.text, style: marker.style, x: Math.max(0, lx - marker.hangingPx) };
             const cellDecor = paraDecorFor(
               it.block.style,
@@ -3824,7 +3995,7 @@ function placeTable(
             blocks.push({ blockId: it.block.id, x: 0, y: ly, firstLineIndex: 0, lines: [], shape: placedShapeOf(it.block, it.width, it.height) });
             ly += it.height + CELL_BLOCK_GAP;
           } else {
-            blocks.push(placeTable(it.block, it.rows, it.colWidths, it.xOffset, ly, it.tableWidth, 0, listCtx));
+            blocks.push(placeTable(it.block, it.rows, it.colWidths, it.xOffset, ly, it.tableWidth, it.from ?? 0, listCtx));
             ly += it.height + CELL_BLOCK_GAP;
           }
         }
@@ -3833,7 +4004,7 @@ function placeTable(
           y: ry,
           width: mc.width,
           height: cellHeight,
-          originRow: firstRowIndex + lr,
+          originRow: mc.originRow ?? firstRowIndex + lr,
           originCol: mc.colStart,
           blocks,
           ...(mc.cell.shading !== undefined ? { shading: mc.cell.shading } : {}),
@@ -3853,7 +4024,7 @@ function placeTable(
       let py = ry + mgn.top + vOffset;
       for (const it of mc.items) {
         if (it.kind === "para") {
-          py += it.block.style.spaceBeforePx;
+          if (!it.from) py += it.block.style.spaceBeforePx;
           // List paragraphs shift right by the list indent; the marker hangs in
           // that indent, clamped so it stays inside the cell's left padding.
           const lx = cx + mgn.left + it.block.style.indentLeftPx + listCtx.indentOf(it.block);
@@ -3861,10 +4032,10 @@ function placeTable(
             blockId: it.block.id,
             x: lx,
             y: py,
-            firstLineIndex: 0,
-            lines: it.lines, // line.y is already block-relative; coords stay consistent
+            firstLineIndex: it.from ?? 0,
+            lines: linesOf(it), // line.y is already block-relative; coords stay consistent
           };
-          const marker = listCtx.markers.get(it.block.id);
+          const marker = it.from ? undefined : listCtx.markers.get(it.block.id);
           if (marker) {
             placedPara.marker = { text: marker.text, style: marker.style, x: Math.max(cx + 1, lx - marker.hangingPx) };
           }
@@ -3908,7 +4079,7 @@ function placeTable(
           // A lone photo in a cell taller than it fits (e.g. a rowSpan comp-photo
           // column) is filled object-fit:cover — scaled to cover the cell box,
           // centered, and clipped — instead of sitting at the top over blank space.
-          if (mc.items.length === 1 && innerH > it.height + 8) {
+          if (mc.items.length === 1 && !mc.part && innerH > it.height + 8) {
             const scale = Math.max(innerWidth / it.block.widthPx, innerH / it.block.heightPx);
             const w = it.block.widthPx * scale;
             const h = it.block.heightPx * scale;
@@ -3986,7 +4157,7 @@ function placeTable(
           py += it.height + CELL_BLOCK_GAP;
         } else {
           // nested table — placed recursively, read-only inner cells
-          blocks.push(placeTable(it.block, it.rows, it.colWidths, cx + mgn.left + it.xOffset, py, it.tableWidth, 0, listCtx));
+          blocks.push(placeTable(it.block, it.rows, it.colWidths, cx + mgn.left + it.xOffset, py, it.tableWidth, it.from ?? 0, listCtx));
           py += it.height + CELL_BLOCK_GAP;
         }
       }
@@ -3995,7 +4166,7 @@ function placeTable(
         y: ry,
         width: mc.width,
         height: cellHeight,
-        originRow: firstRowIndex + lr,
+        originRow: mc.originRow ?? firstRowIndex + lr,
         originCol: mc.colStart,
         blocks,
         ...(mc.cell.shading !== undefined ? { shading: mc.cell.shading } : {}),

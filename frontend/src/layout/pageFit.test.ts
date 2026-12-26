@@ -2,9 +2,11 @@
 import "./test-canvas-setup";
 
 import { describe, expect, it } from "vitest";
-import type { Block, CharStyle, Document, ImageBlock, Paragraph, ParaStyle } from "@cw/shared";
+import type { Block, CharStyle, Document, ImageBlock, Paragraph, ParaStyle, ReviewLayer, TableBlock, TableCell, TableRow } from "@cw/shared";
+import { decorate } from "../review/decorate";
 import { createLayoutEngine } from "./engine";
-import type { LayoutTree, Page, PlacedBlock } from "./layoutTree";
+import { caretRect, comparePositions, documentEdges, hitTest, positionOnAdjacentLine, selectionRects } from "./geometry";
+import type { LayoutTree, Page, PlacedBlock, PlacedTableCell } from "./layoutTree";
 
 const CHAR: CharStyle = { fontFamily: "Georgia, serif", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#000000" };
 const PARA: ParaStyle = { align: "left", lineHeight: 1, spaceBeforePx: 0, spaceAfterPx: 0, indentFirstLinePx: 0, indentLeftPx: 0 };
@@ -14,7 +16,13 @@ const para = (id: string, runs: string | [string, Partial<CharStyle>?][], style:
   kind: "paragraph", id, revision: 0, style: { ...PARA, ...style },
   runs: (typeof runs === "string" ? [[runs] as [string]] : runs).map(([text, s]) => ({ text, style: { ...CHAR, ...s } })),
 });
-const picture = (id: string, widthPx: number, heightPx: number): ImageBlock => ({ kind: "image", id, revision: 0, src: "x", widthPx, heightPx, align: "left", wrap: "square" });
+const image = (id: string, widthPx: number, heightPx: number): ImageBlock => ({ kind: "image", id, revision: 0, src: "x", widthPx, heightPx, align: "left" });
+/** A picture with the text beside it. */
+const picture = (id: string, widthPx: number, heightPx: number): ImageBlock => ({ ...image(id, widthPx, heightPx), wrap: "square" });
+const cell = (blocks: Block[], more: Partial<TableCell> = {}): TableCell => ({ id: `c-${blocks[0]!.id}`, blocks, ...more });
+const table = (id: string, rows: (TableCell[] | TableRow)[], columns = 2): TableBlock => ({
+  kind: "table", id, revision: 0, colFractions: Array.from({ length: columns }, () => 1 / columns), rows: rows.map((r) => (Array.isArray(r) ? { cells: r } : r)),
+});
 const doc = (blocks: Block[], more: Partial<Document> = {}, section: Partial<Document["section"]> = {}): Document => ({
   section: { pageWidthPx: 816, pageHeightPx: 1056, marginPx: { top: 96, right: 96, bottom: 96, left: 96 }, ...section }, blocks, ...more,
 });
@@ -51,5 +59,123 @@ describe("a note whose number stands beside a picture", () => {
     const page = tree.pages[0]!;
     expect(["note1", "note2"].map((id) => placed(page, id).map(textOf))).toEqual([["the first note"], ["the second note"]]);
     expect(page.footnoteRuleY).toBeLessThan(placed(page, "note1")[0]!.y);
+  });
+});
+
+describe("a table row that is taller than a page", () => {
+  /** Paragraphs of a line each. */
+  const lines = (id: string, n: number): Paragraph[] => Array.from({ length: n }, (_, i) => para(`${id}${i}`, `${id} line ${i}`, { widowControl: false }));
+  const cellsOn = (tree: LayoutTree, page: number): PlacedTableCell[] => tree.pages[page]!.blocks.flatMap((b) => b.table?.rows ?? []).flatMap((r) => r.cells);
+  const idsOf = (c: PlacedTableCell): string[] => c.blocks.map((b) => b.blockId);
+
+  it("is divided line by line, in all its cells at once", () => {
+    const tree = layout(doc([table("t", [[cell([para("long", words(260))]), cell(lines("b", 60))]])]));
+    expect(tree.pages).toHaveLength(2);
+    for (const page of [0, 1]) for (const c of cellsOn(tree, page)) {
+      expect(c.y + c.height).toBeLessThanOrEqual(tree.pages[page]!.contentBottomPx + 0.5);
+      for (const b of c.blocks) expect(bottomOf(b)).toBeLessThanOrEqual(c.y + c.height + 0.5);
+    }
+    const parts = [0, 1].map((page) => cellsOn(tree, page)[0]!.blocks[0]!);
+    expect(parts.map(textOf).join("|").replaceAll("|", " ").replace(/ +/g, " ")).toBe(words(260));
+    expect(parts[1]!.firstLineIndex).toBe(parts[0]!.lines.length);
+    expect(parts[1]!.lines[0]!.y).toBe(0);
+    expect([0, 1].flatMap((page) => idsOf(cellsOn(tree, page)[1]!))).toEqual(lines("b", 60).map((p) => p.id));
+  });
+
+  it("has borders and shading on both parts, and begins below the text before it", () => {
+    const line = { style: "single" as const, widthPx: 1, color: "#ff0000" };
+    const look = { shading: "#eeeeee", borders: { top: line, bottom: line, left: line, right: line } };
+    const tree = layout(doc([para("p", "before"), table("t", [[cell(lines("a", 60), look), cell(lines("b", 3), look)]])]));
+    expect(tree.pages[0]!.blocks.map((b) => b.blockId)).toEqual(["p", "t"]);
+    for (const page of [0, 1]) {
+      expect(cellsOn(tree, page)).toHaveLength(2);
+      for (const c of cellsOn(tree, page)) expect(c).toMatchObject(look);
+      const [a, b] = cellsOn(tree, page);
+      expect(b!.height).toBe(a!.height);
+    }
+  });
+
+  it("begins on a new page when it may not break across pages", () => {
+    const tree = layout(doc([para("p", "before"), table("t", [{ cells: [cell(lines("a", 60))], props: { cantSplit: true } }], 1)]));
+    expect(tree.pages.map((page) => page.blocks.map((b) => b.blockId))).toEqual([["p"], ["t"], ["t"]]);
+  });
+
+  it("stays whole when an empty page has room for it", () => {
+    const tree = layout(doc([para("p", "before"), table("t", [[cell(lines("a", 30))], [cell(lines("b", 30))]], 1)]));
+    expect(tree.pages.map((page) => page.blocks.flatMap((b) => b.table?.rows.map((r) => r.cells[0]!.blocks.length) ?? []))).toEqual([[30], [30]]);
+  });
+
+  it("divides merged cells too", () => {
+    const tree = layout(doc([table("t", [[cell(lines("m", 100), { rowSpan: 2 }), cell(lines("a", 60))], [cell(lines("b", 50))]])]));
+    const of = (id: string): string[] => tree.pages.flatMap((_, i) => cellsOn(tree, i).flatMap(idsOf)).filter((x) => x.startsWith(id));
+    expect(of("m")).toEqual(lines("m", 100).map((p) => p.id));
+    expect(of("a")).toEqual(lines("a", 60).map((p) => p.id));
+    expect(of("b")).toEqual(lines("b", 50).map((p) => p.id));
+    for (const page of tree.pages) expect(cellsOn(tree, page.index).find((c) => c.originCol === 0)).toMatchObject({ originRow: 0 });
+  });
+
+  it("divides a nested table, and moves pictures whole", () => {
+    const inner = table("inner", Array.from({ length: 60 }, (_, i) => [cell([para(`i${i}`, `inner ${i}`)])]), 1);
+    const tree = layout(doc([table("t", [[cell([inner]), cell([...lines("b", 40), image("pic", 100, 200), ...lines("c", 10)])]])]));
+    expect(tree.pages).toHaveLength(2);
+    const [rows1, rows2] = [0, 1].map((page) => cellsOn(tree, page)[0]!.blocks[0]!.table!.rows);
+    expect([...rows1!, ...rows2!].flatMap((r) => r.cells.flatMap(idsOf))).toEqual(Array.from({ length: 60 }, (_, i) => `i${i}`));
+    expect(idsOf(cellsOn(tree, 0)[1]!)).toEqual(lines("b", 40).map((p) => p.id));
+    expect(idsOf(cellsOn(tree, 1)[1]!)[0]).toBe("pic");
+  });
+
+  it("has its notes on the page of their numbers", () => {
+    const noted = (id: string, note: string): Paragraph => para(id, [["text"], ["1", { footnoteRef: note }]]);
+    const footnotes = { n1: [para("note1", "first")], n2: [para("note2", "second")] };
+    const tree = layout(doc([table("t", [[cell([noted("x", "n1"), ...lines("a", 60), noted("y", "n2")])]], 1)], { footnotes }));
+    expect(tree.pages.map((page) => ["note1", "note2"].filter((id) => placed(page, id).length > 0))).toEqual([["note1"], ["note2"]]);
+    expect(Math.max(...cellsOn(tree, 0).map((c) => c.y + c.height))).toBeLessThanOrEqual(tree.pages[0]!.footnoteRuleY!);
+  });
+
+  it("repeats the heading above both parts, unless it leaves no room", () => {
+    const headed = (n: number): Document => doc([table("t", [{ cells: [cell(lines("h", n))], props: { repeatHeader: true } }, [cell(lines("a", 60))]], 1)]);
+    const headings = (tree: LayoutTree): number => tree.pages.flatMap((_, i) => cellsOn(tree, i)).filter((c) => idsOf(c)[0] === "h0").length;
+    const some = layout(headed(2));
+    expect([some.pages.length, headings(some)]).toEqual([2, 2]);
+    const full = layout(headed(43));
+    expect([full.pages.length, headings(full)]).toEqual([3, 1]);
+  });
+
+  describe("caret, selection and comments", () => {
+    const tree = layout(doc([para("p", "before"), table("t", [[cell(lines("a", 60)), cell(lines("b", 60))]]), para("q", "after")]));
+    const at = (blockId: string, offset = 0): { blockId: string; offset: number } => ({ blockId, offset });
+    const pageOf = (id: string): number => caretRect(tree, at(id))!.pageIndex;
+
+    it("go through the first cell before the next, over the pages", () => {
+      expect([pageOf("a0"), pageOf("a59"), pageOf("b0"), pageOf("b59")]).toEqual([0, 1, 0, 1]);
+      expect(comparePositions(tree, at("a59"), at("b0"))).toBeLessThan(0);
+      expect(comparePositions(tree, at("b0"), at("a59"))).toBeGreaterThan(0);
+      expect(documentEdges(tree)).toEqual({ start: at("p"), end: at("q", 5) });
+    });
+
+    it("move up and down from one part into the other", () => {
+      const last = lines("a", 60).map((p) => p.id).filter((id) => pageOf(id) === 0).at(-1)!;
+      const next = `a${Number(last.slice(1)) + 1}`;
+      expect(positionOnAdjacentLine(tree, at(last), "down", 0)!.position.blockId).toBe(next);
+      expect(positionOnAdjacentLine(tree, at(next), "up", 0)!.position.blockId).toBe(last);
+      expect(positionOnAdjacentLine(tree, at("a59"), "down", 0)!.position.blockId).toBe("b0");
+    });
+
+    it("mark only the chosen text", () => {
+      const x = caretRect(tree, at("b0"))!.x;
+      const rects = selectionRects(tree, { anchor: at("a58"), focus: at("a59", 4) });
+      expect(rects).toHaveLength(2);
+      expect(rects.every((r) => r.pageIndex === 1 && r.x < x)).toBe(true);
+      const all = selectionRects(tree, { anchor: at("a0"), focus: at("a59", 4) });
+      expect(all).toHaveLength(60);
+      expect(all.every((r) => r.x < x)).toBe(true);
+      const review = { docId: "d", baseVersion: 0, suggestions: [], threads: [{ id: "c", anchor: { start: at("a0"), end: at("a59", 4) }, status: "open", comments: [] }] } as ReviewLayer;
+      expect(decorate(review, tree).comments).toHaveLength(60);
+    });
+
+    it("are put where one clicks in the second part", () => {
+      const { x, y } = caretRect(tree, at("b59"))!;
+      expect(hitTest(tree, 1, x + 1, y + 2)?.blockId).toBe("b59");
+    });
   });
 });
