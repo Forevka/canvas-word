@@ -104,4 +104,34 @@ describe("resolve — structural suggestions", () => {
     const restored = applyAll(live, res.ops);
     expect(bodyText(restored)).toEqual(["hello world"]); // fully back to baseline
   });
+
+  it("puts deleted paragraphs back in their order when all have the same time", () => {
+    let live = docOf(para("a", "A"), para("b", "B"), para("c", "C"), para("d", "D"));
+    const suggestions = ["b", "c"].map((blockId): Suggestion => {
+      const one = trackStructural(live, { type: "removeBlock", blockId }, "d", blockId);
+      live = one.doc;
+      return one.review.suggestions[0]!;
+    });
+    const res = rejectAllSuggestions(live, { ...emptyReview("d"), suggestions });
+    expect(bodyText(applyAll(live, res.ops))).toEqual(["A", "B", "C", "D"]);
+  });
+});
+
+describe("resolve: text whose paragraph was divided since", () => {
+  const live = docOf(para("p", "keep gone"), para("q", "gone"), para("r", "gone keep"));
+  const over = (more: Partial<Suggestion> & Pick<Suggestion, "kind">): ReviewLayer => ({
+    ...emptyReview("d"),
+    suggestions: [{ id: "s1", anchor: { start: { blockId: "p", offset: 5 }, end: { blockId: "r", offset: 4 } }, author: alice, createdAt: 1, ...more }],
+  });
+
+  it("goes from all of them when its deletion is accepted or its insertion rejected", () => {
+    for (const { ops } of [acceptSuggestion(live, over({ kind: "delete" }), "s1")!, rejectSuggestion(live, over({ kind: "insert" }), "s1")!]) {
+      expect(bodyText(applyAll(live, ops))).toEqual(["keep ", "", " keep"]);
+    }
+  });
+
+  it("gets its look back in all of them", () => {
+    const back = applyAll(live, rejectSuggestion(live, over({ kind: "format", patch: { bold: false }, inverse: { bold: true } }), "s1")!.ops);
+    expect(back.blocks.map((b) => (b as Paragraph).runs.map((r) => [r.text, r.style.bold]))).toEqual([[["keep ", false], ["gone", true]], [["gone", true]], [["gone", true], [" keep", false]]]);
+  });
 });

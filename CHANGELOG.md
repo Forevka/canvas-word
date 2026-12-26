@@ -160,6 +160,10 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   rejected section break stayed. Now rejecting gives the document as it was. The Review pane calls them "Page layout".
   What can't be suggested, such as the alignment of a paragraph, is still changed right away, and the editor says so.
 - Rejecting several suggestions that delete and divide the same paragraphs puts the text back where it was.
+- **Deleted paragraphs came back in the wrong order** when a suggestion that deletes several was rejected, and so did the PDF, print
+  and Word show them before anybody had decided. This also puts right what is stored already.
+- Accepting or rejecting a suggestion does so for all of its text, also when somebody has divided the paragraph since: the
+  text stayed, and only the mark went.
 - Ctrl+Enter in a new comment only sends it. It also replaced the commented text with a page break.
 - After accepting or rejecting a suggestion the caret is in the text, also when its paragraph is gone.
 - **Typed text could disappear for everybody**, without a word about it. It took two people who joined the same two
