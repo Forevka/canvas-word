@@ -4,6 +4,7 @@ import { emptyParagraphFor } from "./builder/blockFactory";
 import { mediaIdsOf, mediaStore, mediaUrl, pruneOrphanMedia, registerMediaBytes, registerMediaRetention, rehydrateDocMedia } from "./media/store";
 import { AuthError, Backend, BackendError } from "./sync/backend";
 import { createVersionHistory } from "./ui/versionHistory";
+import { createFeatures, type Feature } from "./features";
 import { lazyDialog } from "./ui/lazyDialog";
 import { onlineBadge } from "./sync/onlineBadge";
 import { SyncClient } from "./sync/SyncClient";
@@ -148,7 +149,7 @@ import {
   applyPageSetup,
   pageSetupAt,
 } from "./editor/commands";
-import { numberEquationCmd, setHeadingNumberingCmd, updateCaptionListCmd, updateCaptionListsCmd } from "./editor/referenceCommands";
+import { setHeadingNumberingCmd, updateCaptionListCmd, updateCaptionListsCmd } from "./editor/referenceCommands";
 import { headingNumberingOf, isHiddenBookmark, listMarkers } from "@cw/shared";
 import { defaultStylesheet, styleById, styleType } from "@cw/shared";
 import { bulletListDefinition, defaultListDefinition, numberListDefinition, paragraphsOf, textOfRuns } from "@cw/shared";
@@ -591,8 +592,10 @@ const runRegisteredCommand = (id: string): boolean => {
 let openShapeSizePosition: () => void = () => {};
 // Assigned with the ribbon.
 let focusToolbar: () => void = () => {};
+let showFeatures: () => void = () => {};
 // What the host can change later. The editor is built anew for each document, and has to
 // start with what was set last.
+const features = createFeatures(runtime.features, runtime.onFeatureUsed);
 const fromHost = { knownUsers: runtime.knownUsers ?? [], spellcheck: runtime.spellcheck ?? null };
 const hostOpts = () => ({ knownUsers: fromHost.knownUsers, ...(fromHost.spellcheck ? { spellcheck: fromHost.spellcheck } : {}) });
 // The host says what is on; what the user chose in Settings counts more.
@@ -605,6 +608,7 @@ const isAutoformatOn = (rule: AutoformatRule): boolean => {
 };
 const editorOpts = {
   surfaces,
+  features,
   engine,
   paintOptions: { fontRegistry },
   readonly,
@@ -1090,7 +1094,7 @@ if (showPrint) {
 const showComparison = async (before: Version, after: Version): Promise<CompareResult> => {
   const { openComparison } = await import("./compare/openComparison");
   teardown.signal.throwIfAborted();
-  return openComparison(
+  const result = await openComparison(
     {
       root: shell.root,
       surfaces,
@@ -1108,6 +1112,8 @@ const showComparison = async (before: Version, after: Version): Promise<CompareR
     before,
     after,
   );
+  features.used("compare");
+  return result;
 };
 /** The document as it would be with every suggestion accepted, which is also how a file is read. */
 const documentNow = (): Version => ({ doc: bakeReview(editor.getDocument(), editor.getReview(), "accept"), name: "this document" });
@@ -1261,20 +1267,22 @@ if (toolbar) {
   // Begin a group: derive its namespaced id, register it, and make it current so
   // subsequent item helpers register under it. `container` is where custom-added
   // buttons land (the group's controls, or the last row for two-row groups).
-  const beginGroup = (panel: HTMLElement, label: string, container: HTMLElement, groupEl: HTMLElement): void => {
+  const beginGroup = (panel: HTMLElement, label: string, container: HTMLElement, groupEl: HTMLElement, feature?: Feature): void => {
+    curFeature = feature;
     const tabId = (panel as HTMLElement).dataset["ribbonPanel"] ?? curTabId;
     curGroupId = ribUniqueId(`${tabId}.${ribSlug(label)}`, ribGroupsById);
     groupEl.dataset["ribbonGroup"] = curGroupId;
     ribGroupsById.set(curGroupId, { tabId, groupEl, container });
   };
-  const group = (panel: HTMLElement, label: string): void => {
+  /** All that is put into it belongs to `feature`. */
+  const group = (panel: HTMLElement, label: string, feature?: Feature): void => {
     const g = el("div", "rib-group");
     controls = el("div", "rib-controls");
     const l = el("div", "rib-label");
     l.textContent = label;
     g.append(controls, l);
     panel.appendChild(g);
-    beginGroup(panel, label, controls, g);
+    beginGroup(panel, label, controls, g, feature);
   };
   /** A group whose controls stack in two rows (Font, Paragraph). Returns a
    *  `row()` that opens a fresh row and points the helpers at it. */
@@ -1398,9 +1406,10 @@ if (toolbar) {
   // set by group()/row(); item helpers call ribRegister as they append.
   let curTabId = "";
   let curGroupId = "";
+  let curFeature: Feature | undefined;
   const ribTabsById = new Map<string, { btn: HTMLButtonElement; panel: HTMLDivElement }>();
   const ribGroupsById = new Map<string, { tabId: string; groupEl: HTMLElement; container: HTMLElement }>();
-  const ribItemsById = new Map<string, { groupId: string; el: HTMLElement }>();
+  const ribItemsById = new Map<string, { groupId: string; el: HTMLElement; feature?: Feature | undefined }>();
   const ribSlug = (s: string): string =>
     s.toLowerCase().replace(/\([^)]*\)/g, " ").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "item";
   const ribUniqueId = (root: string, taken: { has: (k: string) => boolean }): string => {
@@ -1412,8 +1421,32 @@ if (toolbar) {
     if (!curGroupId) return element; // defensive: only ribbon controls register
     const id = ribUniqueId(`${curGroupId}.${ribSlug(base)}`, ribItemsById);
     element.dataset["ribbonItem"] = id;
-    ribItemsById.set(id, { groupId: curGroupId, el: element });
+    ribItemsById.set(id, { groupId: curGroupId, el: element, feature: curFeature });
     return element;
+  };
+  /** A button of its own that belongs to a feature, in a group that doesn't. */
+  const featured = (feature: Feature, b: HTMLButtonElement): HTMLButtonElement => {
+    ribItemsById.get(b.dataset["ribbonItem"]!)!.feature = feature;
+    return b;
+  };
+  // Hides what the host leaves out, then the groups and tabs that have nothing else in them.
+  showFeatures = (): void => {
+    const hide = (el: HTMLElement, off: boolean): void => void el.classList.toggle("cw-off", off);
+    const allOff = (els: Iterable<Element>): boolean => {
+      const list = [...els];
+      return list.length > 0 && list.every((e) => e.classList.contains("cw-off"));
+    };
+    for (const { el, feature } of ribItemsById.values()) hide(el, feature !== undefined && !features.on(feature));
+    for (const { groupEl } of ribGroupsById.values()) hide(groupEl, allOff(groupEl.querySelectorAll("[data-ribbon-item]")));
+    for (const { btn: b, panel } of ribTabsById.values()) {
+      const off = allOff(panel.querySelectorAll(":scope > .rib-group"));
+      hide(b, off);
+      hide(panel, off);
+    }
+    const collapsed = toolbar.classList.contains("collapsed");
+    if (tabsBar.querySelector(".rib-tab.active.cw-off")) showTab("home");
+    setCollapsed(collapsed);
+    applyResponsive(shell.root.getBoundingClientRect().width);
   };
 
   // ---- anchored popovers (palettes, menus, pickers, dialogs) --------------
@@ -2930,11 +2963,16 @@ if (toolbar) {
     console.log(n > 0 ? `[toc] updated ${n} page number${n === 1 ? "" : "s"}` : "[toc] page numbers already current");
     editor.focus();
   });
-  const numberHeadingsBtn = btn(ICONS.numberHeadings, "Number headings", () => {
+  const numberHeadingsBtn = featured("captions", btn(ICONS.numberHeadings, "Number headings", () => {
     const now = headingNumberingOf(editor.getDocument());
     const way = (label: string, kind: Parameters<typeof setHeadingNumberingCmd>[0]) => ({
       label, current: now === kind,
-      onClick: () => { editor.dispatch(setHeadingNumberingCmd(kind)); editor.focus(); },
+      onClick: () => {
+        const number = (): void => editor.dispatch(setHeadingNumberingCmd(kind));
+        if (kind === "none") number();
+        else features.using("captions", () => editor.getDocument(), number);
+        editor.focus();
+      },
     });
     openPop(numberHeadingsBtn, menu([
       way("No numbers", "none"),
@@ -2942,8 +2980,8 @@ if (toolbar) {
       way("I.,  A.,  1.", "outline"),
       way("Chapter 1,  1.1,  1.1.1", "chapter"),
     ]));
-  }, true);
-  group(references, "Captions");
+  }, true));
+  group(references, "Captions", "captions");
   btn(ICONS.caption, "Insert caption — number a picture, table or equation", () => editor.openCaptionDialog());
   btn(ICONS.captionList, "List of figures, tables or equations…", () => editor.openCaptionListDialog());
   btn(ICONS.crossReference, "Cross-reference to a heading, figure, table, note or bookmark…", () => editor.openCrossReferenceDialog());
@@ -2965,7 +3003,8 @@ if (toolbar) {
     loadingMailings ??= import("./mailMerge/mailings").then(({ createMailings }) => createMailings({
       root: shell.root, surfaces, editor: () => editor, mount: mountReadonly, document: () => bakeReview(editor.getDocument(), editor.getReview(), "reject"), name: currentDocBaseName,
       openMenu: (items) => void openPop(mergeFieldBtn, menu(items)),
-      fonts: config.fonts, cjk: config.cjk, notice: (text) => showNotice(text, "info"), save: downloadBlob,
+      fonts: config.fonts, cjk: config.cjk, notice: (text) => showNotice(text, "info"),
+      save: (letters, name) => { downloadBlob(letters, name); features.used("mailMerge"); },
     })).catch((e: unknown) => {
       loadingMailings = undefined; // another click tries again
       throw e;
@@ -2977,12 +3016,12 @@ if (toolbar) {
     }).catch((e: unknown) => showNotice(`Could not open this: ${e instanceof Error ? e.message : String(e)}`, "warning"));
   };
   const canType = (): boolean => editor.getMode() !== "view";
-  group(mailingsTab, "Letters to");
+  group(mailingsTab, "Letters to", "mailMerge");
   bigBtn(ICONS.recipients, "Recipients", "Recipients — the list of people who get a letter", withMailings((m) => m.recipients()));
-  group(mailingsTab, "Write");
+  group(mailingsTab, "Write", "mailMerge");
   const mergeFieldBtn = enable(bigBtn(ICONS.mergeField, "Insert field", "Insert field — a name, an address or anything else from your list", withMailings((m) => m.insertField()), true), canType, "the document can't be changed now");
   enable(bigBtn(ICONS.mergeRule, "Rule", "Rule — words that depend on the recipient", withMailings((m) => m.rule())), canType, "the document can't be changed now");
-  group(mailingsTab, "Finish");
+  group(mailingsTab, "Finish", "mailMerge");
   bigBtn(ICONS.mergePreview, "Preview", "Preview — see the letter of each recipient", withMailings((m) => m.preview()));
   bigBtn(ICONS.mergeFinish, "Finish", "Finish — make the letters as Word or PDF files", withMailings((m) => m.finish()));
 
@@ -3050,7 +3089,7 @@ if (toolbar) {
   const languageBtn = btn(ICONS.language, "Language of the text", () => openLanguage());
   btn(ICONS.wordCount, "Word count", () => openWordCount());
   refreshReviewButtons();
-  group(reviewTab, "Compare");
+  group(reviewTab, "Compare", "compare");
   const compareFile = (): void => {
     const input = el("input");
     input.type = "file";
@@ -3549,6 +3588,7 @@ if (toolbar) {
       backend: backend!,
       docId: () => collabId,
       canWrite: () => access === "write" && !readonly,
+      canCompare: () => features.on("compare"),
       signal: teardown.signal,
       timeAgo,
       compareWithNow: (old, title) => void showComparison({ doc: old, name: title }, documentNow()).catch(reportCompare),
@@ -5209,6 +5249,7 @@ if (toolbar) {
   }
 
   showTab("home");
+  showFeatures();
   // After showTab (which re-pins), honor the embedder's initial collapsed choice.
   if (runtime.view?.ribbonCollapsed) setCollapsed(true);
 
@@ -5220,7 +5261,7 @@ if (toolbar) {
     const seen = new Set<string>();
     for (const [id, item] of ribItemsById) {
       const el = item.el;
-      if (!(el instanceof HTMLButtonElement) || el.disabled) continue;
+      if (!(el instanceof HTMLButtonElement) || el.disabled || el.classList.contains("cw-off")) continue;
       const label = (el.title || el.textContent || "").trim();
       if (!label) continue;
       if (seen.has(label)) continue; // the same command often sits on two tabs
@@ -5317,12 +5358,12 @@ if (toolbar) {
         { kind: "item", label: "Page break", onClick: () => editor.dispatch(insertPageBreak()) },
         { kind: "item", label: "Table of contents", onClick: () => editor.dispatch(insertTocCmd()) },
         { kind: "item", label: "Footnote", onClick: () => editor.dispatch(insertFootnoteCmd()) },
-        { kind: "item", label: "Caption…", onClick: () => editor.openCaptionDialog() },
-        { kind: "item", label: "Cross-reference…", onClick: () => editor.openCrossReferenceDialog() },
+        { kind: "item", label: "Caption…", feature: "captions", onClick: () => editor.openCaptionDialog() },
+        { kind: "item", label: "Cross-reference…", feature: "captions", onClick: () => editor.openCrossReferenceDialog() },
         { kind: "sep" },
         { kind: "item", label: "More commands…", onClick: () => showCommandPalette(gatherPaletteCommands(), surfaces) },
       ];
-      showContextMenu(r.left, r.bottom + 2, entries);
+      showContextMenu(r.left, r.bottom + 2, features.menu(entries));
     });
     bar.appendChild(insertBtn);
 
@@ -6090,7 +6131,7 @@ if (!readonly) {
       anchorRect: () => editor.getSelectedEquationRect(),
       canNumber: () => editor.canNumberEquation(editor.getSelectedObject() ?? ""),
       actions: {
-        number: () => withSelectedObject((id) => dispatchFocus(numberEquationCmd(id))),
+        number: () => withSelectedObject((id) => { editor.numberEquation(id); editor.focus(); }),
         edit: () => editor.editSelectedEquation(), // opens the equation dialog — keep its focus
         alignLeft: () => withSelectedObject((id) => dispatchFocus(setEquationAlignCmd(id, "left"))),
         alignCenter: () => withSelectedObject((id) => dispatchFocus(setEquationAlignCmd(id, "center"))),
@@ -6197,9 +6238,9 @@ if (!readonly) {
           { kind: "item", label: "Page break", onClick: insert(insertPageBreak()) },
           { kind: "item", label: "Table of contents", onClick: insert(insertTocCmd()) },
           { kind: "item", label: "Footnote", onClick: insert(insertFootnoteCmd()) },
-          { kind: "item", label: "Caption…", onClick: () => editor.openCaptionDialog() },
-          { kind: "item", label: "List of figures…", onClick: () => editor.openCaptionListDialog() },
-          { kind: "item", label: "Cross-reference…", onClick: () => editor.openCrossReferenceDialog() },
+          { kind: "item", label: "Caption…", feature: "captions", onClick: () => editor.openCaptionDialog() },
+          { kind: "item", label: "List of figures…", feature: "captions", onClick: () => editor.openCaptionListDialog() },
+          { kind: "item", label: "Cross-reference…", feature: "captions", onClick: () => editor.openCrossReferenceDialog() },
           { kind: "sep" },
           // Shapes were reachable only from the ribbon Insert → shapes popover; surface
           // them in the inline ＋ menu too so inline-menu users can discover them (A4).
@@ -6221,7 +6262,7 @@ if (!readonly) {
             ],
           },
         ];
-        showContextMenu(clientX, clientY, entries);
+        showContextMenu(clientX, clientY, features.menu(entries));
     }
   };
   manager.register(
@@ -6435,6 +6476,11 @@ const handle: EditorHandle = {
   setSpellcheck: (spellcheck) => {
     editor.setSpellcheck((fromHost.spellcheck = spellcheck));
     refreshReviewButtons();
+  },
+  setFeatures: (options) => {
+    features.set(options);
+    showFeatures();
+    refreshContextToolbars();
   },
   acceptSuggestion: (id) => editor.acceptSuggestion(id),
   rejectSuggestion: (id) => editor.rejectSuggestion(id),

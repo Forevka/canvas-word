@@ -266,6 +266,11 @@ export interface DefaultStyleOverrides {
  *  for print fidelity). Spread + tweak it for your own theme. */
 export declare const darkCanvasTheme: EditorTheme;
 
+/** Something the editor can do without (see `WordCanvasOptions.features`). */
+export type Feature = "captions" | "citations" | "watermark" | "mailMerge" | "compare";
+/** Those that are false are left out. */
+export type FeatureOptions = Partial<Record<Feature, boolean>>;
+
 // ===== Ribbon customization (see WordCanvasOptions.customizeRibbon) =========
 
 /** Where to place a tab/group/button relative to an existing one (by id). When
@@ -755,6 +760,17 @@ export interface WordCanvasOptions {
    *  `getSelection`/`insertText`/`emit`/`registerCleanup`) — for macros, config
    *  popups, and informational popups. */
   customizeRibbon?: CustomizeRibbon;
+  /** Leave whole features out: with `false`, nothing in the editor offers to make one. What a
+   *  document already has stays, and can be deleted. All are on by default. `captions` is captions,
+   *  their lists, cross-references, equation numbers and heading numbers; `mailMerge` is the
+   *  Mailings tab; `compare` is Review ▸ Compare and "Compare with now" of the version history.
+   *  `citations` and `watermark` have no effect yet. Your own calls, such as `compareWith()`, work
+   *  all the same. Change it later with `setFeatures`. */
+  features?: FeatureOptions;
+  /** Somebody used one of these features: put in a caption, list, cross-reference or number,
+   *  finished letters, or opened a comparison. Called at most once for each while this editor
+   *  lives, and never for undo, an opened file or what others do. */
+  onFeatureUsed?: (feature: Feature) => void;
   /** Track first-load progress so you can show a loader while the big chunks
    *  stream. Fires for the editor JS chunk download (`phase: "bundle"`,
    *  indeterminate) and the bundled font fetch (`phase: "fonts"`, the dominant
@@ -1093,6 +1109,8 @@ export interface EditorHandle {
   setKnownUsers(users: UserInfo[]): void;
   /** Turn spellcheck on with another source, or off with null. */
   setSpellcheck(spellcheck: SpellcheckOptions | null): void;
+  /** Leave other features out. Replaces what `features` or the last call said. */
+  setFeatures(features: FeatureOptions): void;
   acceptSuggestion(id: string): void;
   rejectSuggestion(id: string): void;
   acceptAllSuggestions(): void;
@@ -1178,6 +1196,8 @@ export declare class WordCanvas {
   setKnownUsers(users: UserInfo[]): Promise<void>;
   /** Turn spellcheck on with another source, or off with null. */
   setSpellcheck(spellcheck: SpellcheckOptions | null): Promise<void>;
+  /** Leave other features out. Replaces what `features` or the last call said. */
+  setFeatures(features: FeatureOptions): Promise<void>;
   acceptSuggestion(id: string): Promise<void>;
   rejectSuggestion(id: string): Promise<void>;
   acceptAllSuggestions(): Promise<void>;

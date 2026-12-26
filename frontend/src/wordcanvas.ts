@@ -17,6 +17,7 @@ import type { ChromePreset, CjkConfig, ContextToolbarSpec, CustomFontDef, Custom
 import { darkCanvasTheme } from "./config";
 import type { CustomizeRibbon, RibbonActionContext, RibbonApi, RibbonButtonSpec } from "./ribbon";
 import type { CommandContext, EditorCommand } from "./commands";
+import type { Feature, FeatureOptions } from "./features";
 import type { BadgeDecoration, DecorationSpec, RangeDecoration } from "./decorations";
 import type { AuthTokenRequest, GetAuthToken } from "./sync/backend";
 import type { ConnectionState } from "./sync/SyncClient";
@@ -36,6 +37,7 @@ export type { EditorCommand, CommandContext };
 export type { DecorationSpec, RangeDecoration, BadgeDecoration };
 export type { CustomBlockType, CustomBlockBox, CustomBlockMeasureCtx, CustomBlockSize };
 export type { SpellcheckOptions };
+export type { Feature, FeatureOptions };
 export type { AuthTokenRequest, GetAuthToken, ConnectionState };
 export { darkCanvasTheme, makeFloatingDialog, registerBlockType };
 
@@ -194,6 +196,17 @@ export interface WordCanvasOptions {
    *  handle + `getSelection`/`insertText`/`emit`/`registerCleanup`) — for macros,
    *  config popups, and informational popups. */
   customizeRibbon?: CustomizeRibbon;
+  /** Leave whole features out: with `false`, nothing in the editor offers to make one. What a
+   *  document already has stays, and can be deleted. All are on by default. `captions` is captions,
+   *  their lists, cross-references, equation numbers and heading numbers; `mailMerge` is the
+   *  Mailings tab; `compare` is Review ▸ Compare and "Compare with now" of the version history.
+   *  `citations` and `watermark` have no effect yet. Your own calls, such as `compareWith()`, work
+   *  all the same. Change it later with `setFeatures`. */
+  features?: FeatureOptions;
+  /** Somebody used one of these features: put in a caption, list, cross-reference or number,
+   *  finished letters, or opened a comparison. Called at most once for each while this editor
+   *  lives, and never for undo, an opened file or what others do. */
+  onFeatureUsed?: (feature: Feature) => void;
   /** Register custom commands and (optionally) bind keyboard shortcuts to them —
    *  the additive, fork-free way to add editor behavior. Each command's `run`
    *  receives the same `CommandContext` (== `RibbonActionContext`) a custom
@@ -277,6 +290,8 @@ export class WordCanvas {
         fonts: opts.fonts,
         cjk: opts.cjk,
         customizeRibbon: opts.customizeRibbon,
+        features: opts.features,
+        onFeatureUsed: opts.onFeatureUsed,
         commands: opts.commands,
         onLoadProgress: opts.onLoadProgress,
         onReady: (h) => {
@@ -443,6 +458,11 @@ export class WordCanvas {
   /** Turn spellcheck on with another source, or off with null. */
   async setSpellcheck(spellcheck: SpellcheckOptions | null): Promise<void> {
     (await this.ready).setSpellcheck(spellcheck);
+  }
+
+  /** Leave other features out. Replaces what `features` or the last call said. */
+  async setFeatures(features: FeatureOptions): Promise<void> {
+    (await this.ready).setFeatures(features);
   }
 
   async acceptSuggestion(id: string): Promise<void> {

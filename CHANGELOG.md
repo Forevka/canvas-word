@@ -27,6 +27,9 @@ Upgrading a server needs `migrate`, which only adds a table: a 0.13 server runs 
 - **While you type**: `->`, fractions, addresses that become links, and `---` with Enter for a line, next to the quotes, dashes, signs
   and lists there were. Each change is a step of undo of its own, which gives back what was typed, and has a switch in
   Settings; `behavior.autoformat` sets what is on at first. `3)` starts a list at 3. Raised ordinals (1st) are off.
+- **Leave features out**: `features: { captions: false, mailMerge: false, compare: false }` takes them out of the ribbon and of
+  every menu, and `setFeatures()` changes that later. Documents that have them stay as they are. `onFeatureUsed` tells you,
+  once for each, that somebody used one. See [EMBEDDING.md](docs/EMBEDDING.md#leaving-features-out).
 - **Export as a web page, Markdown or plain text**: File ▸ Export ▸ More, and `exportText("html" | "md" | "txt")`. The web page is
   one file with its styles, pictures and equations in it. Markdown has footnotes, tables and equations as LaTeX, and a
   picture's description in its place. `view.exportText: false` removes the button.

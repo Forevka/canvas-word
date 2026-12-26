@@ -18,6 +18,8 @@ const CSS = `
   color: #323130;
 }
 
+.cw-off { display: none !important; } /* a feature that the host leaves out */
+
 /* ===== Word-style ribbon ============================================ */
 /* Someone who may only read the document: pages, find and zoom, nothing to edit with. */
 .cw-reader .cw-toolbar, .cw-reader .cw-ruler-row, .cw-reader .cw-vruler { display: none !important; }
