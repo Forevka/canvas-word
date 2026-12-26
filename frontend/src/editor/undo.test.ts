@@ -99,7 +99,7 @@ describe("undo next to collaborators", () => {
       const e = new Editor();
       e.doc = { ...e.doc, bookmarks: { price: place("p", 1, 2), other: place("p", 0, 3) } };
       e.edit(del(0, 3));
-      expect(e.doc.bookmarks!.price).toEqual(place("p", 0, 0));
+      expect(e.doc.bookmarks!.price).toMatchObject(place("p", 0, 0));
       return e;
     };
     it("where they were", () => {

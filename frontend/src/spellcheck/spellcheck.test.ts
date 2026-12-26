@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CharStyle, Paragraph } from "@cw/shared";
 import type { InlineFragment, Page, PlacedBlock } from "../layout/layoutTree";
-import { createSpelling, wordsOf, type SpellcheckOptions } from "./spellcheck";
+import { createSpelling, withoutDeleted, wordsOf, type SpellcheckOptions } from "./spellcheck";
 import { dictionaryFor, ranked } from "./local";
 
 vi.mock("../layout/geometry", () => ({ xWithinFrag: (f: InlineFragment, offset: number) => f.x + (offset - f.startOffset) * 10 }));
@@ -20,6 +20,12 @@ describe("which words are checked", () => {
   });
   it("reads a word that changes its formatting halfway, and gives its place", () => {
     expect(wordsOf(para("p", "so be", ["autiful", { bold: true }]), "en")[1]).toEqual({ start: 3, end: 12, text: "beautiful", language: "en" });
+  });
+  it("reads what is suggested instead of a word by itself, and no word that loses letters in the middle", () => {
+    const p = para("p", "within thirty", ["fourteen", { bold: true }], " days in colour");
+    expect(wordsOf(withoutDeleted(p, [{ start: 7, end: 13 }]), "en")).toEqual([[0, 6, "within"], [13, 21, "fourteen"], [22, 26, "days"], [27, 29, "in"], [30, 36, "colour"]].map(([start, end, text]) => ({ start, end, text, language: "en" })));
+    expect(wordsOf(withoutDeleted(p, [{ start: 34, end: 35 }]), "en").map((w) => w.text)).toEqual(["within", "thirtyfourteen", "days", "in"]);
+    expect(wordsOf(withoutDeleted(p, [{ start: 0, end: 20 }]), "en").map((w) => w.text)).toEqual(["days", "in", "colour"]);
   });
   it("leaves out a word that something hidden is part of", () => {
     expect(texts(para("p", "un", ["secret", { hidden: true }], "seen word"))).toEqual(["word"]);

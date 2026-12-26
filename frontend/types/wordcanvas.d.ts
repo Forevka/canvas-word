@@ -110,6 +110,8 @@ export interface CommentThread {
   id: string;
   /** Highlighted span; `start === end` ⇒ point comment. */
   anchor: ReviewAnchor;
+  /** Where its ends were in text that is deleted, for when that is put back. Keep it as it is. */
+  lost?: unknown;
   status: ThreadStatus;
   /** Ordered; `comments[0]` is the root, the rest are replies. */
   comments: Comment[];
