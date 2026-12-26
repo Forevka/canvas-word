@@ -1,7 +1,7 @@
 // Commands: pure (state) -> Transaction | null. The keymap, the IME proxy, and
 // (later) toolbar buttons all dispatch through these.
 
-import type { Block, CellBorder, CellBorders, CharStyle, EquationBlock, FieldDef, FieldSpec, GridSlot, ImageBlock, MathEquation, ParaStyle, Paragraph, Run, RowProps, SdtProps, SectionBreakType, SdtType, ShapeBlock, ShapeGroupChild, ShapePreset, ShapeTextBody, TableBlock, TableCell, TableGrid, TableRow, TableStyle, TocOptions, TocSwitches, Watermark } from "@cw/shared";
+import type { Block, CellBorder, CellBorders, CharStyle, EquationBlock, FieldDef, FieldSpec, ImageBlock, MathEquation, ParaStyle, Paragraph, Run, RowProps, SdtProps, SectionBreakType, SdtType, ShapeBlock, ShapeGroupChild, ShapePreset, ShapeTextBody, TableBlock, TableCell, TableRow, TableStyle, TocOptions, TocSwitches, Watermark } from "@cw/shared";
 import { bakeTableStyleRows, DEFAULT_TBL_LOOK, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "@cw/shared";
 import { buildTocParagraphs, keepTocBreaks, buildTocInstruction, buildInstruction, evaluateField, applyOps, isDerivedField, isForeignField, isMergeField, resolveReferences } from "@cw/shared";
 import type { BookmarkRange, DocPosition, DocSelection, GridRect } from "@cw/shared";
@@ -292,7 +292,7 @@ export function deleteBackward(): Command {
           const cells = row.cells.slice();
           cells[loc.ci] = { ...cell, blocks: cell.blocks.filter((b) => b.id !== prevBlock.id) };
           return tr(
-            [{ type: "setTableRow", tableId: table.id, rowIndex: loc.ri, row: { cells } }],
+            [{ type: "setTableRow", tableId: table.id, rowIndex: loc.ri, row: { ...row, cells } }],
             caret(blockId, 0),
             "command",
           );
@@ -386,7 +386,7 @@ export function deleteForward(): Command {
           const cells = row.cells.slice();
           cells[loc.ci] = { ...cell, blocks: cell.blocks.filter((b) => b.id !== nextBlock.id) };
           return tr(
-            [{ type: "setTableRow", tableId: table.id, rowIndex: loc.ri, row: { cells } }],
+            [{ type: "setTableRow", tableId: table.id, rowIndex: loc.ri, row: { ...row, cells } }],
             caret(blockId, offset),
             "command",
           );
@@ -3084,7 +3084,7 @@ export function removeBlockObject(blockId: string): Command {
       cells[loc.ci] = { ...cell, blocks: cell.blocks.filter((b) => b.id !== blockId) };
       const caretPara = firstCellPara(cells[loc.ci]);
       return tr(
-        [{ type: "setTableRow", tableId: table.id, rowIndex: loc.ri, row: { cells } }],
+        [{ type: "setTableRow", tableId: table.id, rowIndex: loc.ri, row: { ...row, cells } }],
         caretPara ? caret(caretPara.id, 0) : state.selection,
         "command",
       );
@@ -3107,7 +3107,7 @@ export function deleteImage(blockId: string): Command {
       cells[loc.ci] = { ...cell, blocks: cell.blocks.filter((b) => b.id !== blockId) };
       const caretPara = firstCellPara(cells[loc.ci]);
       return tr(
-        [{ type: "setTableRow", tableId: table.id, rowIndex: loc.ri, row: { cells } }],
+        [{ type: "setTableRow", tableId: table.id, rowIndex: loc.ri, row: { ...row, cells } }],
         caretPara ? caret(caretPara.id, 0) : state.selection,
         "command",
       );
@@ -3143,7 +3143,7 @@ export function insertImageInCell(src: string, widthPx: number, heightPx: number
     const cells = row.cells.slice();
     cells[loc.ci] = { ...cell, blocks };
     return tr(
-      [{ type: "setTableRow", tableId: table.id, rowIndex: loc.ri, row: { cells } }],
+      [{ type: "setTableRow", tableId: table.id, rowIndex: loc.ri, row: { ...row, cells } }],
       sel,
       "command",
     );
@@ -3235,20 +3235,6 @@ export function tableAtSelection(state: EditorState): TableBlock | null {
 // (issue #86). All reuse the existing setTableStructure / setRowHeight / a single
 // new setTableProps op, applied over the captured selection with free undo.
 
-/** rebuildRows that carries each source row's `props` across (the shared helper
- *  emits `{ cells }` only). Cell-property edits must NOT drop a row's height /
- *  cant-split / repeat-header. Grid rows map 1:1 to table rows. */
-function rebuildRowsKeepProps(
-  table: TableBlock,
-  grid: TableGrid,
-  mapCell: (cell: TableCell, slot: GridSlot) => TableCell,
-): TableRow[] {
-  return rebuildRows(grid, mapCell).map((row, ri) => {
-    const props = table.rows[ri]?.props;
-    return props ? { ...row, props } : row;
-  });
-}
-
 /** The grid rectangle to act on: an explicit `override` / live cell-selection /
  *  straddling text selection (via cellRangeFromState), else the single cell at
  *  the caret. */
@@ -3292,7 +3278,7 @@ export function setCellVAlignCmd(
     const rect = normalizeRect(grid, found.rect);
     let changed = false;
     const clear = vAlign === null || vAlign === "top";
-    const rows = rebuildRowsKeepProps(found.table, grid, (cell, s) => {
+    const rows = rebuildRows(grid, (cell, s) => {
       if (s.originRow < rect.r0 || s.originRow > rect.r1 || s.originCol < rect.c0 || s.originCol > rect.c1) return cell;
       if (clear) {
         if (cell.vAlign === undefined) return cell;
@@ -3322,7 +3308,7 @@ export function setCellTextDirectionCmd(
     const rect = normalizeRect(grid, found.rect);
     let changed = false;
     const clear = dir === null || dir === "lrTb";
-    const rows = rebuildRowsKeepProps(found.table, grid, (cell, s) => {
+    const rows = rebuildRows(grid, (cell, s) => {
       if (s.originRow < rect.r0 || s.originRow > rect.r1 || s.originCol < rect.c0 || s.originCol > rect.c1) return cell;
       if (clear) {
         if (cell.textDirection === undefined) return cell;

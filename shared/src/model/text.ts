@@ -385,7 +385,7 @@ export function replaceParagraphAt(doc: Document, loc: ParaLocation, p: Paragrap
   const blocks = containerListOf(doc, loc.where).slice();
   const table = blocks[loc.bi] as Extract<Block, { kind: "table" }>;
   const rows = table.rows.slice();
-  const row = { cells: rows[loc.ri]!.cells.slice() };
+  const row = { ...rows[loc.ri]!, cells: rows[loc.ri]!.cells.slice() };
   const cell = { ...row.cells[loc.ci]!, blocks: row.cells[loc.ci]!.blocks.slice() };
   cell.blocks[loc.pi] = p;
   row.cells[loc.ci] = cell;

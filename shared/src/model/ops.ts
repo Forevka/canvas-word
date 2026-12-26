@@ -507,7 +507,7 @@ function replaceCellBlocks(
   const blocks = containerBlocks(doc, where).slice();
   const table = blocks[bi] as TableBlock;
   const rows = table.rows.slice();
-  const row = { cells: rows[ri]!.cells.slice() };
+  const row = { ...rows[ri]!, cells: rows[ri]!.cells.slice() };
   row.cells[ci] = { ...row.cells[ci]!, blocks: cellBlocks };
   rows[ri] = row;
   blocks[bi] = { ...table, rows, revision: table.revision + 1 };
@@ -1363,7 +1363,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
           const fresh = op.cells[ri];
           if (fresh) cells.push(fresh); // append at the right edge
         }
-        return { cells };
+        return { ...row, cells };
       });
       let fractions = op.fractions;
       if (!fractions) {
@@ -1679,7 +1679,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
           }
           col += span;
         }
-        return { cells };
+        return { ...row, cells };
       });
       const rest = oldFractions.filter((_, i) => i !== op.colIndex);
       const sum = rest.reduce((s, f) => s + f, 0) || 1;
