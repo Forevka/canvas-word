@@ -37,6 +37,18 @@ describe("the spacing of an object's paragraph", () => {
     expect(spacingsOf(open(p(content, `w:before="0"`)).blocks)).toEqual([undefined]);
   });
 
+  it("has the room for the corners of what is turned, or Word cuts them off", async () => {
+    const doc = open(p(PICTURE, SPACED) + p(SHAPE, SPACED));
+    const saved = async (rotation: number): Promise<string[]> => {
+      const { bytes } = await runExport({ ...doc, blocks: doc.blocks.map((b) => (b.kind === "image" || b.kind === "shape" ? { ...b, rotation } : b)) }, "docx", Object.fromEntries(doc.blocks.flatMap((b) => (b.kind === "image" ? [[b.src, PNG_1PX]] : []))));
+      return strFromU8(unzipSync(bytes)["word/document.xml"]!).match(/<wp:effectExtent[^>]*>/g) ?? [];
+    };
+    expect(await saved(0)).toEqual([]);
+    expect(await saved(90)).toEqual([]); // its box lies on its side
+    const corners = '<wp:effectExtent l="48264" t="130094" r="48264" b="130094"/>';
+    expect(await saved(18)).toEqual([corners, corners]);
+  });
+
   it("has the font that a line spacing goes by", () => {
     const [spacing] = spacingsOf(open(p(PICTURE, 'w:line="360"', '<w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:sz w:val="48"/></w:rPr>')).blocks) as ObjectSpacing[];
     expect(spacing).toMatchObject({ lineHeight: 1.5, fontSizePx: 32 });

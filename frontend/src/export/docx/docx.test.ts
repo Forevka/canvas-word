@@ -3,7 +3,7 @@
 // the oracle, so anything the writer mis-encodes shows up as drift.
 
 import { describe, expect, it } from "vitest";
-import { strFromU8, unzipSync } from "fflate";
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, type Block, type CharStyle, type Document, type Paragraph, type SectionPatch, type TableBlock } from "@cw/shared";
 import { pageBorderSegments } from "../../paint/paintStyle";
 import { runImport } from "../../import/docx/pipeline";
@@ -498,6 +498,17 @@ describe("DOCX export — round trip", () => {
     const img = b.blocks.find((bl) => bl.kind === "image");
     expect(img).toBeDefined();
     expect((img as Extract<Block, { kind: "image" }>).widthPx).toBeCloseTo(96, 0);
+  });
+
+  it("saves an SVG picture as one, and knows it by what it is, not by its name", () => {
+    const svg = strToU8('<?xml version="1.0"?>\n<!-- made up -->\n<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"/>');
+    const doc: Document = { section: { pageWidthPx: 816, pageHeightPx: 1056, marginPx: { top: 96, right: 96, bottom: 96, left: 96 } }, blocks: [{ kind: "image", id: "i", revision: 0, src: "blob:svg", widthPx: 9, heightPx: 9, align: "left" }] };
+    const parts = unzipSync(writeDocx(doc, { "blob:svg": svg }).bytes);
+    expect(parts["word/media/image1.svg"]).toEqual(svg);
+    expect(strFromU8(parts["[Content_Types].xml"]!)).toContain('Extension="svg" ContentType="image/svg+xml"');
+    // As it was saved before, with the name of a PNG.
+    const old = zipSync({ ...parts, "word/media/image1.png": svg, "word/_rels/document.xml.rels": strToU8(strFromU8(parts["word/_rels/document.xml.rels"]!).replace("image1.svg", "image1.png")) });
+    expect(runImport(old, undefined, { collectMediaBytes: true }).media.map((x) => x.mime)).toEqual(["image/svg+xml"]);
   });
 
   it("round-trips a behind-text anchored (wrapNone) background image as wp:anchor", () => {

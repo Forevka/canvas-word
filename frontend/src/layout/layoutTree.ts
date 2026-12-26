@@ -44,6 +44,10 @@ export interface LineBox {
   /** Caret offset a fragment-less line represents (empty paragraph: 0; empty
    *  soft-break segment: the segment's start offset). Geometry indexes it. */
   emptyOffset?: number;
+  /** Where the caret stands at the line's end when spaces or a tab follow its text, which are
+   *  no fragments: before the first of them, and after each (x is block-relative). As in Word
+   *  they reach into the margin, for half an inch. On an empty line, where its text will begin. */
+  trail?: { offset: number; x: number }[];
   /** Tab leaders (dot/dash/underscore fills) to paint in the gap a tab opened.
    *  x is block-relative (alignment already applied); paint draws on the baseline. */
   leaders?: { x1: number; x2: number; kind: TabLeader; color: string; fontSizePx: number }[];

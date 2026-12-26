@@ -37,6 +37,10 @@ export function stylesXml(
   return XML_DECL + el("w:styles", WML_NS, (carried.includes("<w:docDefaults") ? "" : NO_DEFAULTS) + carried + named + tables);
 }
 
+/** Its styles have text kerned, so that a run which isn't has to say so. */
+export const stylesKern = (sheet: Stylesheet | undefined): boolean =>
+  !!sheet && (sheet.styles.some((s) => (s.char.kerningMinPx ?? 0) > 0) || carriedXml(sheet.carried, "styles").some((x) => x.includes("<w:kern ")));
+
 /** Without these Word takes the defaults of its own version, and newer ones kern the text, so that
  *  its lines end elsewhere than here. */
 export const NO_DEFAULTS = "<w:docDefaults><w:rPrDefault><w:rPr/></w:rPrDefault><w:pPrDefault><w:pPr/></w:pPrDefault></w:docDefaults>";

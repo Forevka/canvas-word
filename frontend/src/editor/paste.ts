@@ -341,7 +341,7 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
     const single = lastIndex === 0 && blocks[0]!.kind === "text";
     const tail = blocks.length === 0 || (single && (!emptyHead || emptyTail)) ? null : freshId();
     if (tail) add({ type: "splitParagraph", at, newBlockId: tail, ...secondHalf(here), ...(here.sdtPath?.length ? { newSdtPath: here.sdtPath } : {}) });
-    if (tail) splitBreakOps(here).forEach(add);
+    if (tail) splitBreakOps(here, tail).forEach(add);
     let end = at;
     blocks.forEach((b, i) => {
       const block = made[i];
@@ -472,7 +472,7 @@ function suggestCells(state: EditorState, table: TableBlock, at: { ri: number; c
       last = { blockId: old[0]!.id, offset: 0 };
       paragraphs.forEach(({ from: b, p }, k) => {
         if (k > 0) {
-          ops.push({ type: "splitParagraph", at: last, newBlockId: p.id });
+          ops.push({ type: "splitParagraph", at: last, newBlockId: p.id, ...secondHalf(old[0]) });
           last = { blockId: p.id, offset: 0 };
         }
         placed.push({ from: b, at: last });

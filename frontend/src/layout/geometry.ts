@@ -190,6 +190,7 @@ function buildIndex(
           if (f.endOffset > endOffset) endOffset = f.endOffset;
         }
       }
+      if (line.trail) endOffset = Math.max(endOffset, line.trail.at(-1)!.offset);
       list.push(entries.length);
       part.push(entries.length);
       entries.push({
@@ -461,6 +462,9 @@ function xAtOffsetBidi(entry: LineEntry, offset: number): number {
 /** X of `offset` within a line, in page coordinates. Clamps into the line. */
 function xAtOffset(entry: LineEntry, offset: number): number {
   const { block, line } = entry;
+  if (line.trail && (line.fragments.length === 0 || offset > line.trail[0]!.offset)) {
+    return block.x + (line.trail.filter((t) => t.offset <= offset).at(-1) ?? line.trail[0]!).x;
+  }
   if (line.fragments.length === 0) return block.x;
   if (isBidiLine(line)) return xAtOffsetBidi(entry, offset);
   const first = line.fragments[0]!;
@@ -530,6 +534,12 @@ function offsetAtXBidi(entry: LineEntry, x: number): number {
 /** Nearest cluster-boundary offset at page-x within a line (rounds to midpoint). */
 function offsetAtX(entry: LineEntry, x: number): number {
   const { block, line } = entry;
+  if (line.trail) {
+    // Behind the text, on either side: the nearest place, and of those at the same the last.
+    const [first, last] = [line.trail[0]!, line.trail.at(-1)!];
+    const [at, way] = [x - block.x, last.x < first.x ? -1 : 1];
+    if ((at - first.x) * way > 0) return line.trail.reduce((best, t) => (Math.abs(t.x - at) <= Math.abs(best.x - at) ? t : best)).offset;
+  }
   if (line.fragments.length === 0) return entry.startOffset;
   if (isBidiLine(line)) return offsetAtXBidi(entry, x);
   const local = x - block.x;
@@ -799,6 +809,9 @@ export function selectionRects(tree: LayoutTree, sel: DocSelection, scope?: GeoS
         if (x2 <= x1) continue;
         rects.push({ pageIndex: e.pageIndex, x: x1, y, width: x2 - x1, height: e.line.height });
       }
+      const behind = e.line.trail?.filter((t) => t.offset >= lo && t.offset <= hi).map((t) => e.block.x + t.x) ?? [];
+      const [x1, x2] = [Math.min(...behind), Math.max(...behind)];
+      if (x2 > x1) rects.push({ pageIndex: e.pageIndex, x: x1, y, width: x2 - x1, height: e.line.height });
       continue;
     }
     const x1 = i === fromIdx ? xAtOffset(e, from.offset) : xAtOffset(e, e.startOffset);
@@ -845,6 +858,7 @@ export function visualCaretStep(
       consider(offset, xAtOffset(e, offset));
     }
   }
+  for (const t of e.line.trail ?? []) consider(t.offset, e.block.x + t.x);
   return bestOff < 0 ? null : { blockId: e.block.blockId, offset: bestOff };
 }
 
