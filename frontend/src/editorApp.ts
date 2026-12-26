@@ -3063,7 +3063,7 @@ if (toolbar) {
   const openPageLayout = (columns: boolean): void => {
     if (pageLayoutDlg) { pageLayoutDlg.close(); pageLayoutDlg = null; return; }
     withPageLayout(({ showPageLayout }) => {
-      if (!teardown.signal.aborted) pageLayoutDlg = showPageLayout({ surfaces, editor, columns, oldServer: isOldServer(), onClose: () => { pageLayoutDlg = null; } });
+      if (!teardown.signal.aborted) pageLayoutDlg = showPageLayout({ surfaces, editor, columns, oldServer: isOldServer(), onClose: () => { pageLayoutDlg = null; editor.focus(); } });
     });
   };
   btn(ICONS.pageSetup, "Page layout (size, orientation, margins, columns, header/footer distance, page color & borders)", () => openPageLayout(false));

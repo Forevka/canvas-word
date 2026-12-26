@@ -73,7 +73,7 @@ const CSS = `
 .cw-pl-body{display:flex;min-height:0;flex:1 1 auto;}
 .cw-pl-main{flex:1 1 auto;display:flex;flex-direction:column;min-width:0;}
 .cw-pl-tabs{display:flex;gap:2px;padding:8px 12px 0;border-bottom:1px solid #e6e8eb;}
-.cw-pl-tab{border:none;background:transparent;padding:7px 11px;font-size:12px;color:#5f6368;cursor:pointer;border-radius:6px 6px 0 0;border-bottom:2px solid transparent;}
+.cw-pl-tab{border:none;background:transparent;padding:7px 9px;font-size:12px;color:#5f6368;cursor:pointer;border-radius:6px 6px 0 0;border-bottom:2px solid transparent;}
 .cw-pl-tab.active{color:#1a73e8;border-bottom-color:#1a73e8;font-weight:600;}
 .cw-pl-pane{padding:14px 16px;overflow:auto;display:none;flex-direction:column;gap:12px;flex:1 1 auto;}
 .cw-pl-pane.active{display:flex;}
@@ -472,10 +472,12 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
     if (!borderCheck.input.checked) {
       draft.pageBorders = null;
     } else {
+      const space = draft.pageBorders?.top?.spacePx;
       const edge = {
         style: borderStyleSel.value as NonNullable<PageBorders["top"]>["style"],
         widthPx: borderWidthNum.getPx(),
         color: borderColorInput.value,
+        ...(space !== undefined ? { spacePx: space } : {}),
       };
       draft.pageBorders = {
         offsetFrom: offsetSel.value as "page" | "text",

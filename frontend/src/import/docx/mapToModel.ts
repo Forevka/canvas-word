@@ -98,13 +98,12 @@ function irPageBordersToModel(b: IRPageBorders): PageBorders {
   const edge = (e: IRPageBorders["top"]): PageBorderEdge | undefined => {
     if (!e) return undefined;
     const style = (PAGE_BORDER_STYLES.has(e.style) ? e.style : "single") as PageBorderEdge["style"];
-    const out: PageBorderEdge = {
+    return {
       style,
       widthPx: e.sz !== undefined ? round2(e.sz / 6) : 1, // w:sz is eighth-points
       color: !e.color || e.color === "auto" ? "#000000" : `#${e.color}`,
+      spacePx: round2(((e.space ?? 0) * 96) / 72), // w:space is points
     };
-    if (e.space !== undefined) out.spacePx = round2((e.space * 96) / 72); // w:space is points
-    return out;
   };
   const out: PageBorders = { offsetFrom: b.offsetFrom ?? "page" };
   const top = edge(b.top);

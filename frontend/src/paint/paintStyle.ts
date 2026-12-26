@@ -315,7 +315,7 @@ export function paraDecorBox(
 // --- page borders (w:pgBorders) --------------------------------------------
 /** Default offset (px) of a page border from the page edge / text when an edge
  *  omits w:space. ~24pt is Word's typical page-border offset. */
-const PAGE_BORDER_DEFAULT_SPACE = 24;
+export const PAGE_BORDER_DEFAULT_SPACE = 24;
 
 /** One stroked line segment of a page border, in page (px) coords. */
 export interface PageBorderSegment {

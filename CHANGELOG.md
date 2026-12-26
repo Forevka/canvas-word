@@ -126,6 +126,7 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
   What EndNote and Mendeley Cite keep in the file besides is kept too. A field of yours (`resolveField`) within a sentence
   can be updated now, and the sentence stays.
 - **Word's own list of sources** keeps its placeholders and a style that the editor doesn't have, which is shown as APA here.
+- **Page borders** made here have the same distance from the edge in Word. They were at the very edge of the sheet there.
 - **Notes**: two endnotes at the same place stay two; the second was lost. A note's number that isn't raised in the Word file isn't here either.
 - `# ` at the start of a line no longer makes a heading unless it is turned on in Settings or `behavior.autoformat`.
 - Enter at the end of a heading, title or caption goes on with normal text.
