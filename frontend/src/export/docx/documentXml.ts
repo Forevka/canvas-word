@@ -291,7 +291,7 @@ function fieldRunsXml(runs: Run[], ctx: PartCtx): string {
       if ((spec?.type === "REF" || (spec?.type === "STYLEREF" && !spec.number)) && !instruction.includes("\\*")) instruction = `${instruction.trimEnd()} \\* CHARFORMAT `;
       const own = /\\\*\s*CHARFORMAT\b/i.test(instruction) ? rPrXml(seg[0]!.style) : "";
       const begin = isForeignField(def) ? beginXml(def) : fldRun("begin") + (ctx.fieldTokens && !spec ? nestedXml(instruction) : instrXml(instruction, own)) + fldRun("separate");
-      out += begin + result + fldRun("end");
+      out += marksLike(rPrXml(seg[0]!.style), begin + result + fldRun("end"));
       i = j;
     } else {
       out += singleRun(runs[i]!, ctx);
@@ -322,16 +322,18 @@ function citationXml(def: FieldDef, spec: Extract<FieldSpec, { type: "CITATION" 
   const mla = ctx.citing.derived.style === "mla";
   const items = cited.map((it) => (it.suppressAuthor ? { ...it, suppressTitle: !mla || !!it.locator } : it));
   const instruction = same ? def.instruction : buildInstruction({ ...spec, items });
-  return wordControl("w:citation", fldRun("begin") + instrRun(instruction) + fldRun("separate") + result + fldRun("end"), ctx);
+  return wordControl("w:citation", marksLike(rPrXml(kept[0]!.style), fldRun("begin") + instrRun(instruction) + fldRun("separate") + result + fldRun("end")), ctx);
 }
 
 /** The list of sources, likewise. */
 function bibliographyXml(block: CustomBlock, ctx: PartCtx): string {
   const { doc, derived } = ctx.citing;
-  const entries = bibliographyParagraphs(doc, block, derived).map((p) => paragraphXml(p, ctx));
+  const paragraphs = bibliographyParagraphs(doc, block, derived);
+  const entries = paragraphs.map((p) => paragraphXml(p, ctx));
+  const like = (p: Paragraph | undefined, xml: string): string => marksLike(p?.runs[0] ? rPrXml(p.runs[0].style) : "", xml);
   const lcid = derived.language?.startsWith("uk") ? " \\l 1058 " : "";
-  entries[0] = injectAfterPPr(entries[0]!, fldRun("begin") + instrRun(` BIBLIOGRAPHY ${lcid}`) + fldRun("separate"));
-  entries.push(injectBeforePClose(entries.pop()!, fldRun("end")));
+  entries[0] = injectAfterPPr(entries[0]!, like(paragraphs[0], fldRun("begin") + instrRun(` BIBLIOGRAPHY ${lcid}`) + fldRun("separate")));
+  entries.push(injectBeforePClose(entries.pop()!, like(paragraphs.at(-1), fldRun("end"))));
   return wordControl("w:bibliography", entries.join(""), ctx, (block.data as BibliographyData | undefined)?.all ? undefined : CITED_ONLY);
 }
 
@@ -1090,6 +1092,9 @@ function keptWithNextXml(b: Block, ctx: PartCtx): string {
 
 const fldRun = (type: "begin" | "separate" | "end"): string =>
   el("w:r", undefined, el("w:fldChar", { "w:fldCharType": type }));
+/** The marks and the instruction of a field in the format of its text. Without one Word gives
+ *  them that of the paragraph's style, and a line of smaller text becomes as tall as that. */
+const marksLike = (rPr: string, xml: string): string => (rPr ? xml.replace(/<w:r>(?=<w:(?:fldChar|instrText)\b)/g, () => `<w:r>${rPr}`) : xml);
 const instrRun = (instr: string, rPr = ""): string =>
   el("w:r", undefined, rPr + el("w:instrText", { "xml:space": "preserve" }, escapeText(instr)));
 /** All of a field that is only kept but its result and its end. */
@@ -1174,7 +1179,7 @@ function tocFieldXml(entries: Paragraph[], ctx: PartCtx): string {
       if (hyperlink && anchor) entry = el("w:hyperlink", { "w:anchor": anchor, "w:history": "1" }, entry);
       inner += entry;
       if (i === entries.length - 1) inner += fldRun("end");
-      return el("w:p", undefined, pPrXml(p.style, ctx) + inner);
+      return el("w:p", undefined, pPrXml(p.style, ctx) + marksLike(rPr, inner));
     })
     .join("");
 }
@@ -1197,14 +1202,15 @@ function withEdges(runs: Run[], edges: readonly Edge[] | undefined): Run[] {
   const out: Run[] = [];
   let [rest, at] = [runs, 0];
   // The end of one field comes before the beginning of the next.
-  for (const { offset, xml } of [...edges].sort((a, b) => a.offset - b.offset || Number(!!b.end) - Number(!!a.end))) {
+  for (const { offset, xml, end } of [...edges].sort((a, b) => a.offset - b.offset || Number(!!b.end) - Number(!!a.end))) {
     const [head, tail] = splitRunsAt(rest, offset - at);
     out.push(...head);
     // It goes into the content controls that go on across it.
     const [before, after] = [out.at(-1)?.style.sdtPath ?? [], tail[0]?.style.sdtPath ?? []];
     const differs = before.findIndex((id, i) => after[i] !== id);
+    const beside = end ? out.at(-1) : (tail[0] ?? out.at(-1));
     const run: Run = { text: "", style: { ...DEFAULT_CHAR_STYLE, sdtPath: differs < 0 ? before : before.slice(0, differs) } };
-    EDGES.set(run, xml);
+    EDGES.set(run, marksLike(beside ? rPrXml(beside.style) : "", xml));
     out.push(run);
     [rest, at] = [tail, offset];
   }

@@ -42,6 +42,26 @@ describe("live TOC field export", () => {
     await installMeasureHost();
   });
 
+  // In Word the marks count for the height of the line: in Normal's size they made lines of
+  // smaller text too tall, and a table of contents longer than on our pages.
+  it("gives the marks and the instructions the format of the text they stand in", async () => {
+    const small = (p: Paragraph): Paragraph => ({ ...p, runs: p.runs.map((r) => ({ ...r, style: { ...r.style, fontSizePx: 12 } })) });
+    const page = para("p1", "");
+    const doc: Document = {
+      section: SECTION,
+      fields: { d: { id: "d", kind: "builtin", name: "DATE", instruction: ' DATE \\@ "yyyy" ', spec: { type: "DATE", format: "yyyy" } } },
+      blocks: [
+        small(para("t1", "Intro", { tocEntry: { targetId: "h1", level: 1 } })),
+        para("h1", "Intro", { namedStyle: "heading1" }),
+        small({ ...page, runs: [{ text: "Printed in ", style: CHAR }, { text: "2026", style: { ...CHAR, fieldId: "d" } }] }),
+      ],
+    };
+    const xml = strFromU8(unzipSync((await runExport(doc, "docx")).bytes)["word/document.xml"]!);
+    const marks = xml.match(/<w:r>(?:(?!<\/w:r>).)*<w:(?:fldChar|instrText)\b/g)!;
+    expect(marks).toHaveLength(12);
+    for (const mark of marks) expect(mark).toContain('<w:sz w:val="18"/>');
+  });
+
   it("wraps tocEntry paragraphs in a TOC field with PAGEREF + synthesized bookmark", async () => {
     const doc: Document = {
       section: SECTION,
