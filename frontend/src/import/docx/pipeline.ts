@@ -3,7 +3,7 @@
 // pipeline runs under vitest in Node; worker.ts is just transport around this.
 
 import type { Block, BandContainer, Document, FieldDef, Paragraph, SectionProps, TextWatermark, Watermark } from "@cw/shared";
-import { BAND_CONTAINERS, markImportedTocEntries, paragraphsOf, parseTocInstruction, textOfRuns } from "@cw/shared";
+import { BAND_CONTAINERS, effectiveSection, markImportedTocEntries, paragraphsOf, parseTocInstruction, textOfRuns } from "@cw/shared";
 import { watermarkSize } from "../../layout/watermark";
 import type { Carried } from "@cw/shared";
 import { carry, CARRY, PartReader, readParts, WORD_GOAL_VAR } from "./carry";
@@ -14,6 +14,7 @@ import { createMediaStore, type MediaStore } from "./media";
 import { parseNumberingXml, EMPTY_NUMBERING } from "./numbering";
 import { findByType, parseRelationships, relsPartFor, type Relationships } from "./relationships";
 import { readSources } from "./sources";
+import { keepTableWidths } from "./tableWidth";
 import { createStyleResolver, parseStylesXml, resolveTableStyle, EMPTY_STYLES } from "./styles";
 import { parseThemeXml, EMPTY_THEME } from "./theme";
 import { attr, el, els, numAttr, onOff, parseXml, rootEl } from "./xml";
@@ -206,6 +207,9 @@ export function runImport(
 
   const doc: ImportResult["doc"] = { section, blocks };
   if (watermark) doc.watermark = watermark;
+  // The first section that has a header counts, as when it is written: so it comes last here.
+  const stories = [...mapper.keptSections().map(({ patch }) => effectiveSection(section, patch)), section].reverse();
+  keepTableWidths(doc, stories.flatMap((s) => BAND_CONTAINERS.flatMap((slot) => (s[slot] ? [[s[slot], s] as const] : []))));
   if (Object.keys(footnotes).length > 0) doc.footnotes = footnotes;
   if (Object.keys(endnotes).length > 0) doc.endnotes = endnotes;
   const sdts = mapSdts(ir.sdts);

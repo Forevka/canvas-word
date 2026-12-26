@@ -150,7 +150,7 @@ Decoded in `documentParser.ts` (`parseTable`/`parseCell`/`parseRowProps`).
 
 ```
 w:tbl
-├─ w:tblGrid/w:gridCol @w:w ............... ✅ colFractions
+├─ w:tblGrid/w:gridCol @w:w ............... ✅ colFractions, and 📦 as read
 ├─ w:tblPr
 │  ├─ w:tblStyle ......................... ✅
 │  ├─ w:tblLook (first/last row/col, bands) ✅

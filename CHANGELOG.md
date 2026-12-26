@@ -135,6 +135,9 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
 - A file that asks for an impossible number of columns, or for impossible margins or page numbers, no longer stops the
   editor or the export.
 - Column breaks are saved to `.docx`.
+- **Tables are as wide in Word as they are here**: in columns, on landscape pages, in cells of other tables and in headers. All
+  were written 15.9 cm wide, so they ran off the page or stayed too narrow. Their cells have the same padding, too. A table from
+  a Word file keeps its widths to the twip, and after dragging a column Word shows it where it was put.
 - A header or footer of a section's own is saved. Before, it was lost, and Word refused the file when the document had none.
 - Roman and letter page numbers in headers and footers stay so when a `.docx` is opened.
 - "Keep with next" works in table rows, as in Word: a row stays with the next one when the first paragraph of its first
