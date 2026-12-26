@@ -7,7 +7,7 @@ import { AuthError, Backend, BackendError } from "./sync/backend";
 import { createVersionHistory } from "./ui/versionHistory";
 import { createFeatures, type Feature } from "./features";
 import { lazyDialog } from "./ui/lazyDialog";
-import { onlineBadge } from "./sync/onlineBadge";
+import { offersCopy, onlineBadge } from "./sync/onlineBadge";
 import { SyncClient } from "./sync/SyncClient";
 import { createEditor, type CurrentFormat, type Editor, type EditMode, type InspectorProbe } from "./index";
 import type { Command } from "./editor/state";
@@ -900,6 +900,13 @@ const takeBack = (docId: string, op: ReviewOp, status: number, message: string):
 /** Edits made while a document is being shared, i.e. after its snapshot was taken. */
 let unshared: Op[] | null = null;
 
+let unsavedNotice: (() => void) | null = null;
+const closeUnsavedNotice = (): void => {
+  unsavedNotice?.();
+  unsavedNotice = null;
+};
+teardown.signal.addEventListener("abort", closeUnsavedNotice);
+
 // Build a SyncClient for `docId` wired to the current editor + identity + the
 // presence/event callbacks. Used by both the join path and goOnline. `shared` is
 // given by the latter: the document as it was sent to the server.
@@ -946,8 +953,10 @@ const connectSync = (docId: string, startVersion: number, cursor?: string, share
       for (const l of remoteChangeListeners) l(change);
     },
     onStatus: (status) => {
-      runtime.onEvent?.({ type: "connectionChanged", ...status });
+      runtime.onEvent?.({ type: "connectionChanged", state: status.state, pending: status.pending });
       refreshSaveState();
+      if (status.unsaved !== "long") closeUnsavedNotice();
+      else unsavedNotice ??= showNotice("Your changes can't be saved at the moment. The editor keeps trying, so keep this tab open. To be safe, download a copy with the Save button.", "warning", 0);
     },
     onRole: (role, may) => {
       setRights(may);
@@ -1088,6 +1097,7 @@ const replaceDocument = (next: typeof doc): void => {
 const detachCollabSession = (): void => {
   sync?.destroy();
   sync = null;
+  closeUnsavedNotice();
   access = "write"; // a copy of their own
   rights = { history: true, comments: true };
   collabId = null;
@@ -3738,7 +3748,7 @@ if (toolbar) {
     }
     // The server saves by itself, and pressing it would do nothing but when that fails: then
     // it downloads a copy.
-    saveQat.classList.toggle("cw-off", saveTarget === "online" && !["offline", "failed"].includes(sync!.status().state));
+    saveQat.classList.toggle("cw-off", saveTarget === "online" && !offersCopy(sync!.status()));
     saveDot.className = "cw-save-dot " + cls;
     saveText.textContent = text;
     saveWrap.title = tip;
@@ -3767,7 +3777,7 @@ if (toolbar) {
     if (saving) return;
     const saveTarget = saveTargetNow();
     // Online edits save themselves. When they can't, a copy is the way to keep them.
-    if (saveTarget === "online" && !["offline", "failed"].includes(sync!.status().state)) return sync!.retryNow();
+    if (saveTarget === "online" && !offersCopy(sync!.status())) return sync!.retryNow();
     saving = true;
     refreshSaveState();
     try {

@@ -82,6 +82,9 @@ export interface ConnectionStatus {
   state: ConnectionState;
   /** Edits and comments the server has not confirmed yet. */
   pending: number;
+  /** The server failed to store what we sent: a moment ago, or that has gone on for
+   *  minutes. It is sent again until that works. */
+  unsaved?: "briefly" | "long" | undefined;
 }
 
 export interface SyncClientOptions {
@@ -172,9 +175,11 @@ const OFFLINE_AFTER = 4;
 const ACK_TIMEOUT_MS = 15_000;
 /** The same for a server that doesn't let us in, and doesn't refuse either. */
 const READY_TIMEOUT_MS = 30_000;
-/** How often something is sent that the server fails to store: for some three minutes. Then
- *  it is taken for refused, or it would go on for as long as the tab is open. */
-const MAX_TRIES = 15;
+/** Failed tries before something has been unsaved for "long": some three minutes. */
+const LONG_UNSAVED = 12;
+/** Before version 2 a server also said that it failed when it was the edit that can't be
+ *  stored. There it is taken for refused after this many tries, which take half an hour. */
+const OLD_SERVER_TRIES = 90;
 /** Renew a token this long before it expires. */
 const RENEW_MARGIN_MS = 30_000;
 
@@ -257,7 +262,13 @@ export class SyncClient {
   }
 
   status(): ConnectionStatus {
-    return { state: this.state, pending: this.edits[0] + this.edits[1] + this.outboundReview.size };
+    const tries = this.state === "failed" ? 0 : Math.max(0, ...this.failures.values());
+    return {
+      state: this.state,
+      pending: this.edits[0] + this.edits[1] + this.outboundReview.size,
+      // Later it may not even let us in, so the tries to connect count as well.
+      ...(tries > 0 ? { unsaved: Math.max(tries, this.attempts) < LONG_UNSAVED ? "briefly" : "long" } : {}),
+    };
   }
 
   private setState(state: ConnectionState): void {
@@ -267,7 +278,7 @@ export class SyncClient {
 
   private notify(): void {
     const s = this.status();
-    const key = `${s.state}:${s.pending}`;
+    const key = `${s.state}:${s.pending}:${s.unsaved}`;
     if (key === this.lastStatus) return;
     this.lastStatus = key;
     this.opts.onStatus?.(s);
@@ -385,7 +396,7 @@ export class SyncClient {
       // try again on a new connection.
       const tries = (this.failures.get(id) ?? 0) + 1;
       this.failures.set(id, tries);
-      if (tries < MAX_TRIES) return this.ws?.close();
+      if (this.serverProtocol > 1 || tries < OLD_SERVER_TRIES) return this.ws?.close();
       message = msg.reviewId ? "the server could not store it" : "the server could not store your last change";
     }
     if (msg.reviewId) {

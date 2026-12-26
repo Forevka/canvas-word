@@ -436,8 +436,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   where its text is by then. If that text is gone, the answer is 409.
 - An edit by somebody else at the moment a document was opened could stop the connection until the page was loaded again.
 - Text with a NUL character or half an emoji could not be stored in Postgres, and the editor sent it again without end. Such
-  characters are replaced now. Whatever else a server can't store is given up after some three minutes: a comment goes back to
-  where it was written, and for an edit the document is disconnected and offers a copy.
+  characters are replaced now.
+- While a server can't save, for example because its database is full or being moved, the editor says "Not saved. Trying
+  again…" and saves everything by itself once it can, however long that takes. After some three minutes it also offers a copy.
 - Word no longer drops the bookmarks of a table of contents, whose page numbers became "Error! Bookmark not defined."
   when it updated them, as on export to PDF. Contents that come after their headings have bookmarks at all.
 - A list set in a paragraph style is written to `.docx`.

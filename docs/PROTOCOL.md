@@ -131,8 +131,10 @@ Send whatever was not confirmed again, **with the same `id`**. The server stores
 once and confirms a repeat without telling the others again.
 
 An `error` with a code of 500 or above means the server failed: keep the edit and try
-again, waiting longer each time. If the same one keeps failing for minutes while you get
-in, it always will: say so, and let people save their text. Below 500 it refused, and sending the same thing again will not help.
+again, waiting longer each time but no more than half a minute, for as long as it takes. Say
+that it isn't saved, and after some minutes offer people a copy. Below 500 it refused, and
+sending the same thing again will not help: what can never be stored gets a 400. A server of
+version 1 answers 500 to that as well, so there give up after half an hour.
 
 ### Close codes
 
