@@ -28,9 +28,13 @@ export function makeTag(s: Source, used: { has(tag: string): boolean }, wanted?:
 }
 const tried = new WeakMap<object, Map<string, number>>();
 
+/** What isn't about the work itself. */
+const NOT_SAID = new Set<string>(["withCitation", "formerTags", "carried", "guid"] satisfies (keyof Source)[]);
+
 /** A tag that tells the source itself, "Smith2020-0k3f9ab", where others can have tags that
  *  aren't known here: another work by Smith from 2020 gets another one, the same work the same. */
 export function sharedTag({ tag, ...s }: Source): string {
   const base = makeTag({ tag, ...s }, new Set(), tag.replace(/-[0-9a-z]{7}$/, "").slice(0, 50));
-  return `${base}-${hash(JSON.stringify(s)).toString(36).padStart(7, "0")}`;
+  const said = (k: string, v: unknown): unknown => (NOT_SAID.has(k) ? undefined : v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort()) : v);
+  return `${base}-${hash(JSON.stringify(s, said)).toString(36).padStart(7, "0")}`;
 }

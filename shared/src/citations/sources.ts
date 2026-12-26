@@ -33,39 +33,80 @@ function workOf(s: Source): string | undefined {
   const first = creators(s).names[0];
   return title && JSON.stringify([s.type, title, s.year ?? "", squeeze(first && surname(first)), s.edition ?? ""]);
 }
-const doiOf = (s: Source): string => bareDoi(s.DOI!).toLowerCase();
+
+/** What an entry says of its work. Laws of one day can share their title, as volumes do, and
+ *  "Introduction" is in many books: `details` tell them apart. */
+interface Identity {
+  doi?: string | undefined;
+  work: string | undefined;
+  details: (string | undefined)[];
+}
+const isbnOf = (s: Source): string | undefined => {
+  const digits = s.ISBN?.replace(/[\s-]/g, "") ?? "";
+  // The same number, in its short and its long form.
+  return digits.length === 13 ? digits.slice(3, 12) : digits.length === 10 ? digits.slice(0, 9) : squeeze(s.ISBN);
+};
+const identityOf = (s: Source): Identity => ({
+  doi: s.DOI && bareDoi(s.DOI).toLowerCase(),
+  work: workOf(s),
+  details: [
+    ...[s.number, s.volume, s.issue, s.containerTitle, s.pages, creators(s).names.length ? undefined : s.publisher].map(squeeze),
+    isbnOf(s), s.URL?.trim().replace(/^https?:\/\/(www\.)?|\/$/gi, ""), s.month && String(s.month), s.day && String(s.day),
+  ].map((d) => d || undefined),
+});
+const isSame = (a: Identity, b: Identity): boolean =>
+  a.doi && b.doi ? a.doi === b.doi : !!a.work && a.work === b.work && a.details.every((d, i) => !d || !b.details[i] || d === b.details[i]);
 
 /** Whether two entries are one work: the same DOI, or, where one has none, the same title, year
- *  and first author. */
-export function sameSource(a: Source, b: Source): boolean {
-  if (a.DOI && b.DOI) return doiOf(a) === doiOf(b);
-  return !!workOf(a) && workOf(a) === workOf(b);
-}
+ *  and first author, and nothing that tells them apart. To list a work twice does less harm than
+ *  to cite another one. */
+export const sameSource = (a: Source, b: Source): boolean => isSame(identityOf(a), identityOf(b));
 
-/** Finds the same work among many, without comparing each with each. */
+/** Finds the same work among many. */
 export class Works<T> {
-  private readonly byDoi = new Map<string, [number, T]>();
-  private readonly byWork = new Map<string, [number, T]>();
-  private readonly withoutDoi = new Map<string, [number, T]>();
-  private count = 0;
+  private readonly byDoi = new Map<string, Identity & { value: T }>();
+  private readonly byWork = new Map<string, (Identity & { value: T })[]>();
 
   add(s: Source, value: T): void {
-    const entry: [number, T] = [this.count++, value];
-    const put = (map: Map<string, [number, T]>, key: string | undefined): void => {
-      if (key && !map.has(key)) map.set(key, entry);
-    };
-    if (s.DOI) put(this.byDoi, doiOf(s));
-    put(this.byWork, workOf(s));
-    if (!s.DOI) put(this.withoutDoi, workOf(s));
+    const entry = { ...identityOf(s), value };
+    if (entry.doi && !this.byDoi.has(entry.doi)) this.byDoi.set(entry.doi, entry);
+    if (!entry.work) return;
+    const others = this.byWork.get(entry.work);
+    if (others) others.push(entry);
+    else this.byWork.set(entry.work, [entry]);
   }
 
-  /** The first that was added of those that `sameSource` takes for this one. */
+  /** The one that is this work; none if it could be several. */
   find(s: Source): T | undefined {
-    const work = workOf(s) ?? "";
-    if (!s.DOI) return this.byWork.get(work)?.[1];
-    const [a, b] = [this.byDoi.get(doiOf(s)), this.withoutDoi.get(work)];
-    return (a && b ? (a[0] < b[0] ? a : b) : (a ?? b))?.[1];
+    return this.known(identityOf(s))?.value;
   }
+
+  /** The same, for an entry that is then left out. What it says is from then on known of the
+   *  one there is: a book of no volume can't be both the first and the second. */
+  take(s: Source): T | undefined {
+    const id = identityOf(s);
+    const found = this.known(id);
+    if (!found) return undefined;
+    if (id.doi && !found.doi) this.byDoi.set((found.doi = id.doi), found);
+    found.details = found.details.map((d, i) => d ?? id.details[i]);
+    return found.value;
+  }
+
+  private known(id: Identity): (Identity & { value: T }) | undefined {
+    let found = id.doi ? this.byDoi.get(id.doi) : undefined;
+    if (!found && id.work) {
+      const same = (this.byWork.get(id.work) ?? []).filter((k) => isSame(k, id));
+      found = same.length > 1 ? same.find((k) => k.doi === id.doi && k.details.every((d, i) => d === id.details[i])) : same[0];
+    }
+    return found;
+  }
+}
+
+/** The one among `sources` that is the same work. */
+export function findSource(sources: Iterable<Source>, s: Source): Source | undefined {
+  const works = new Works<Source>();
+  for (const k of sources) works.add(k, k);
+  return works.find(s);
 }
 
 /** Groups of two or more that are one work. */
@@ -73,7 +114,7 @@ export function duplicateSources(sources: readonly Source[]): Source[][] {
   const groups: Source[][] = [];
   const works = new Works<Source[]>();
   for (const s of sources) {
-    const g = works.find(s);
+    const g = works.take(s);
     if (g) g.push(s);
     else {
       groups.push([s]);
@@ -84,7 +125,10 @@ export function duplicateSources(sources: readonly Source[]): Source[][] {
 }
 
 /** One source with what each of them knows; the first wins where they differ. */
-export const mergeSources = (group: readonly Source[]): Source => Object.assign({}, ...[...group].reverse()) as Source;
+export function mergeSources(group: readonly Source[]): Source {
+  const { withCitation: _, ...one } = Object.assign({}, ...[...group].reverse()) as Source;
+  return group.every((s) => s.withCitation) ? { ...one, withCitation: true } : one;
+}
 
 /** Every word has to be found, in any field. */
 export function matchesSource(s: Source, query: string): boolean {

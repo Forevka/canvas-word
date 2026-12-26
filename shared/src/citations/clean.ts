@@ -58,6 +58,8 @@ function tidySource(v: Record<string, unknown>, tag: string): Source {
   return out;
 }
 
+const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+
 /** A source from outside (a host, the clipboard) with only what a source has, or null if there
  *  is nothing to it. */
 export function cleanSource(value: unknown): Source | null {
@@ -65,6 +67,9 @@ export function cleanSource(value: unknown): Source | null {
   const v = value as Record<string, unknown>;
   const out = tidySource(v, text(v.tag) ?? "");
   if (out.URL && !/^https?:\/\//i.test(out.URL)) delete out.URL;
+  // XML that the export reads again before it writes it (sourcesXml.ts).
+  const carried = strings(v.carried).filter((x) => x.length <= 4 * MAX_FIELD).slice(0, 100);
+  if (carried.length) out.carried = carried;
   return isSource(out) ? out : null;
 }
 
@@ -97,8 +102,11 @@ export function tidySources(sources: unknown): SourceMap {
       s = tidySource(raw, tag);
       const guid = text(raw.guid);
       if (guid) s.guid = guid;
-      const carried = Array.isArray(raw.carried) ? raw.carried.filter((x): x is string => typeof x === "string") : [];
+      const carried = strings(raw.carried);
       if (carried.length) s.carried = carried;
+      if (raw.withCitation === true) s.withCitation = true;
+      const former = strings(raw.formerTags);
+      if (former.length) s.formerTags = former;
       tidy.set(v as object, s);
     }
     out.set(tag, s);
