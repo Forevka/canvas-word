@@ -11,7 +11,6 @@ import type {
   CellBorders,
   CharStyle,
   CustomBlock,
-  ObjectSpacing,
   EquationBlock,
   FieldDef,
   ImageBlock,
@@ -31,7 +30,7 @@ import type {
   TableRow,
 } from "@cw/shared";
 import type { BibliographyData, CarriedObject, CitationItem, DerivedCitations, Document, FieldSpec } from "@cw/shared";
-import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, isAddinField, isBibliography, isForeignField, isHiddenParagraph, isHostField, isPageBreakOnly, itemsOf, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns } from "@cw/shared";
+import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, isAddinField, isBibliography, isForeignField, isHiddenParagraph, isHostField, isPageBreakOnly, itemsOf, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns, turnedBox } from "@cw/shared";
 import { PAGE_BORDER_DEFAULT_SPACE } from "../../paint/paintStyle";
 import { anchorAsRead, DRAWING_NS } from "../../import/docx/anchor";
 import { HOLDS, indentXml, listPlace, LOOSE, PLAIN, xmlOf } from "../../import/docx/carry";
@@ -164,9 +163,9 @@ function fieldInstr(token: string): string {
   return ` PAGE${sw} \\* MERGEFORMAT `;
 }
 
-/** Serialize a run's text, emitting each page-number token as a w:fldSimple field
- *  (carrying the run's rPr) and the literal segments around it as plain runs. The
- *  field's cached result is an empty run — Word recomputes it, and re-import reads
+/** Serialize a run's text, emitting each page-number token as a field in the run's
+ *  format and the literal segments around it as plain runs. The field has no cached
+ *  result — Word recomputes it, in the format of the marks, and re-import reads
  *  the instruction, not the result. */
 function runBodyWithFields(text: string, rPr: string): string {
   let out = "";
@@ -175,7 +174,7 @@ function runBodyWithFields(text: string, rPr: string): string {
   let m: RegExpExecArray | null;
   while ((m = PAGE_TOKEN_RE.exec(text)) !== null) {
     if (m.index > last) out += el("w:r", undefined, rPr + runContent(text.slice(last, m.index)));
-    out += el("w:fldSimple", { "w:instr": fieldInstr(m[1]!) }, el("w:r", undefined, rPr));
+    out += marksLike(rPr, fldRun("begin") + instrRun(fieldInstr(m[1]!)) + fldRun("separate") + fldRun("end"));
     last = m.index + m[0].length;
   }
   if (last < text.length) out += el("w:r", undefined, rPr + runContent(text.slice(last)));
@@ -583,8 +582,11 @@ function paraIdAttrs(p: Paragraph, ctx: PartCtx): Record<string, string> | undef
 }
 
 /** What is drawn beyond an object in line with the text, which has room in its line. */
-const effectXml = (spacing: ObjectSpacing | undefined): string =>
-  spacing?.effectAbovePx || spacing?.effectBelowPx ? el("wp:effectExtent", { l: 0, t: pxToEmu(spacing.effectAbovePx ?? 0), r: 0, b: pxToEmu(spacing.effectBelowPx ?? 0) }) : "";
+const effectXml = (b: ImageBlock | ShapeBlock): string => {
+  const { overPx, besidePx } = turnedBox(b);
+  const [l, t, below] = [besidePx, Math.max(overPx, b.spacing?.effectAbovePx ?? 0), Math.max(overPx, b.spacing?.effectBelowPx ?? 0)].map(pxToEmu);
+  return l || t || below ? el("wp:effectExtent", { l: l!, t: t!, r: l!, b: below! }) : "";
+};
 
 /** wp14:anchorId/editId attributes for a drawing's wp:inline|wp:anchor, or `{}` when
  *  the drawing has no id or its anchorId was already emitted (drawing ids are
@@ -1443,7 +1445,7 @@ function imageParagraphXml(img: Extract<Block, { kind: "image" }>, ctx: PartCtx)
     el(
       "wp:inline",
       { ...idAttrs, distT: 0, distB: 0, distL: 0, distR: 0 },
-      el("wp:extent", { cx, cy }) + effectXml(img.spacing) + el("wp:docPr", { id: ctx.nextId(), name: "image", ...(img.alt ? { descr: img.alt } : {}) }) + graphic,
+      el("wp:extent", { cx, cy }) + effectXml(img) + el("wp:docPr", { id: ctx.nextId(), name: "image", ...(img.alt ? { descr: img.alt } : {}) }) + graphic,
     ),
   );
   const align = img.align === "center" ? "center" : img.align === "right" ? "right" : "left";
@@ -1643,7 +1645,7 @@ function shapeParagraphXml(shape: Extract<Block, { kind: "shape" }>, ctx: PartCt
     el(
       "wp:inline",
       { ...idAttrs, distT: 0, distB: 0, distL: 0, distR: 0 },
-      el("wp:extent", { cx, cy }) + effectXml(shape.spacing) + el("wp:docPr", { id: ctx.nextId(), name: "Shape", ...(shape.alt ? { descr: shape.alt } : {}) }) + graphic,
+      el("wp:extent", { cx, cy }) + effectXml(shape) + el("wp:docPr", { id: ctx.nextId(), name: "Shape", ...(shape.alt ? { descr: shape.alt } : {}) }) + graphic,
     ),
   );
   return objectParagraphXml(shape.spacing, shape.align === "center" || shape.align === "right" ? shape.align : "left", drawing);

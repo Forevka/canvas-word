@@ -62,6 +62,15 @@ describe("live TOC field export", () => {
     for (const mark of marks) expect(mark).toContain('<w:sz w:val="18"/>');
   });
 
+  it("does so for a page number in a footer, which has no text of its own to take it from", async () => {
+    const small = { ...CHAR, fontSizePx: 12 };
+    const footer = [{ ...para("f", ""), runs: [{ text: "Page {page} of {pages}", style: small }] }];
+    const files = unzipSync((await runExport({ section: { ...SECTION, footer }, blocks: [para("p", "Text")] }, "docx")).bytes);
+    const xml = strFromU8(files[Object.keys(files).find((f) => /^word\/footer\d*\.xml$/.test(f))!]!);
+    expect(xml.match(/<w:r>/g)).toHaveLength(10);
+    expect(xml.match(/<w:r><w:rPr>(?:(?!<\/w:rPr>).)*<w:sz w:val="18"\/>/g)).toHaveLength(10);
+  });
+
   it("wraps tocEntry paragraphs in a TOC field with PAGEREF + synthesized bookmark", async () => {
     const doc: Document = {
       section: SECTION,

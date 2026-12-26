@@ -12,7 +12,7 @@ import {
 } from "@chenglou/pretext/rich-inline";
 import type { Block, CellBorder, CharStyle, CustomBlock, Document, EquationBlock, ImageBlock, LineNumbering, ObjectSpacing, PageNumFmt, Paragraph, ParaStyle, Run, SectionBreakType, SectionProps, ShapeBlock, TableBlock, TableCell, TabStop } from "@cw/shared";
 import { getBlockType } from "../blockRegistry";
-import { AUTO_PARA_SPACING_PX, CARRIED_OBJECT, continuesPage, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, isPageBreakOnly, resolveSections, sameSheet, sliceRuns } from "@cw/shared";
+import { AUTO_PARA_SPACING_PX, CARRIED_OBJECT, continuesPage, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, isPageBreakOnly, resolveSections, sameSheet, sliceRuns, turnedBox } from "@cw/shared";
 import { displayDocument, isCaptionStyle, modelRange, paraBorderSpacePx, toModelOffset, type References, type ShownRange } from "@cw/shared";
 import { pagedBands, type PagedBands } from "./pageReferences";
 import { placeLists } from "./derivedText";
@@ -682,7 +682,14 @@ function objectLine(b: ImageBlock | ShapeBlock | EquationBlock | CustomBlock, ab
   // An equation without a size of its own has that of the text in Word.
   const size = b.kind === "equation" && b.scale !== undefined ? EQUATION_DISPLAY_PX * b.scale : exactSize(spacing?.fontSizePx ?? OBJECT_FONT_PX);
   const cut = spacingCut(p) * size;
-  const { effectAbovePx = 0, effectBelowPx = 0 } = spacing ?? {};
+  let { effectAbovePx = 0, effectBelowPx = 0 } = spacing ?? {};
+  if ((b.kind === "image" || b.kind === "shape") && b.rotation) {
+    const turned = turnedBox(b);
+    const scale = above / (b.heightPx || 1); // smaller in a cell that is too narrow for it
+    const more = ((turned.heightPx - b.heightPx) * scale) / 2;
+    effectAbovePx = more + Math.max(effectAbovePx, turned.overPx * scale);
+    effectBelowPx = more + Math.max(effectBelowPx, turned.overPx * scale);
+  }
   above += effectAbovePx + effectBelowPx;
   // The line of an equation is as high as one of text at least.
   const least = b.kind === "equation" ? size : 0;

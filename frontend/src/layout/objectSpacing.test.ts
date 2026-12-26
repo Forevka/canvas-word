@@ -36,6 +36,23 @@ const height = (...blocks: Block[]): number => {
 };
 const near = (got: number, word: number, by = 0.16): void => expect(Math.abs(got - word), `${got}, in Word ${word}`).toBeLessThan(by);
 
+describe("a turned picture", () => {
+  // 80 by 40 pt, and what Word wrote for how far its corners reach above and below.
+  const turned = (rotation: number, above?: number, below = 0): ImageBlock =>
+    picture({ widthPx: 80 * PX, heightPx: 40 * PX, rotation, ...(above === undefined ? {} : spacing(0, 0, { effectAbovePx: above * PX, effectBelowPx: below * PX })) });
+
+  it.each([[18, 12, 12.5, 64.5], [40, 22.5, 21.5, 84], [50, 4, 4.5, 88.5], [60, 5.5, 6, 91.5], [90, 0, 0, 80], [135, 22.5, 23, 85.5], [180, 0, 0.5, 40.5], [300, 5.5, 6, 91.5]])("by %d degrees has room for its corners", (rotation, above, below, word) => {
+    near(height(turned(rotation, above, below)), word);
+    near(height(turned(rotation)), word, 2.5); // Word makes it up to 2.2 pt more than it is
+  });
+
+  it("is in the middle of its room", () => {
+    const b = turned(90);
+    const placed = layout([b]).pages[0]!.blocks.find((x) => x.blockId === b.id)!;
+    near((placed.y - 96) / PX, 20);
+  });
+});
+
 describe("a table", () => {
   it("has no space of its own around it, only that of the paragraphs beside it", () => {
     near(height(para("p"), table(rowsOf(1)), para("p")), 3 * TEXT);

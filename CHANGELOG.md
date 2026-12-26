@@ -198,6 +198,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - Saving a Word file warns when somebody's own text stands inside a reference list of Zotero, Mendeley, EndNote or a similar program, which replaces it when it next refreshes the list.
 - Tables of contents and lines with fields in text smaller than the document's usual size are as tall in Word as on the page here. Word made them taller.
 - A paragraph that makes room for a footnote no longer leaves a single line of itself at the top of the next page.
+- Page numbers in headers and footers have the size and the font of the text around them in Word.
+- A turned picture or shape in line with the text has room for its corners, as in Word. In saved files Word no longer cuts them off.
 - SVG pictures show in Word. They were saved as PNG files, which Word shows as an empty frame; files saved so are read rightly now.
 - Page numbers that start anew are read also from files of programs that write this apart from the numbers' format.
 - The page numbers in a table of contents stay those of Word when the file is saved, until something that moves them is
