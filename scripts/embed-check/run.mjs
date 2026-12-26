@@ -269,9 +269,10 @@ try {
       const contents = () => h.getDocument().blocks.filter((b) => b.style?.tocEntry).map((b) => b.runs.map((r) => r.text).join("")).join("|");
       const press = (title) => [...document.querySelectorAll("#b button")].find((b) => b.title.startsWith(title)).click();
       press("Insert / update table of contents");
-      const said = [contents()];
+      const pane = () => [...document.querySelectorAll("#b .outline-label")].map((l) => l.textContent).join("|");
+      const said = [contents(), pane()];
       h.rejectAllSuggestions();
-      said.push(contents());
+      said.push(contents(), pane());
       press("Recalculate TOC page numbers");
       said.push(contents());
       press("Undo");
@@ -287,7 +288,7 @@ try {
       w.destroy();
       return said;
     }, [...file]);
-    assert.deepEqual(seen, ["The new", "The new", "The old", "The new", 2, "The old", "The new"]);
+    assert.deepEqual(seen, ["The new", "The new", "The new", "The old", "The old", "The new", 2, "The old", "The new"]);
   });
 
   await step("copied text has suggestions as made, and no comments", async () => {

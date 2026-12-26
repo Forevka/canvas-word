@@ -675,6 +675,7 @@ const editorOpts = {
     refreshReview();
     refreshReviewButtons();
     refreshStatus(); // what is suggested to go isn't counted
+    refreshOutline(); // nor among the headings
   },
   onNotice: (message: string, kind?: "info") => void showNotice(message, kind),
   onReply: (threadId: string) => replyTo(threadId),
@@ -4480,9 +4481,21 @@ if (toolbar) {
 
     const build = (): void => {
       const collected: Entry[] = [];
-      const numbers = listMarkers(editor.getDocument());
-      editor.getDocument().blocks.forEach((b, index) => {
-        if (b.kind !== "paragraph") return;
+      const live = editor.getDocument();
+      const review = editor.getReview();
+      const at = new Map(review.suggestions.length > 0 ? live.blocks.map((b, i) => [b.id, i]) : []);
+      // Only what is to go from headings: the rest is in the text already, and to settle all of
+      // them at every key would be felt.
+      const suggestions = review.suggestions.filter(({ kind, anchor: { start, end } }) => {
+        const [from, to] = [at.get(start.blockId), at.get(end.blockId)];
+        return kind === "delete" && from !== undefined && to !== undefined &&
+          live.blocks.slice(from, to + 1).some((b) => b.kind === "paragraph" && headingLevel(b.style.namedStyle) !== null);
+      });
+      const agreed = bakeReview(live, { ...review, suggestions }, "accept"); // as the contents have them
+      const numbers = listMarkers(agreed);
+      agreed.blocks.forEach((b, i) => {
+        const index = at.size > 0 ? at.get(b.id) : i;
+        if (b.kind !== "paragraph" || index === undefined) return;
         const level = headingLevel(b.style.namedStyle);
         if (level === null) return;
         const text = b.runs.map((r) => r.text).join("").replace(/\v/g, " ").trim();

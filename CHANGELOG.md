@@ -216,8 +216,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 ### Fixed
 - Where a heading had suggestions, the table of contents ran the old and the new words together, also in the PDF, and went on
   doing so after "Accept all". Now the contents, cross-references and lists of figures say what will be there once all is
-  accepted, as in Word; a file or print without the suggestions has its headings as they are there. "Recalculate TOC page
-  numbers" updates the text of the contents too. Words suggested to go aren't counted any more.
+  accepted, as in Word, and so does the Headings pane; a file or print without the suggestions has its headings as they are
+  there. "Recalculate TOC page numbers" updates the text of the contents too. Words suggested to go aren't counted any more.
 - **Enter after a page break no longer starts another page.** After Ctrl+Enter every new paragraph had a page break of its own.
   The same goes for a column break, for pasting several lines there, and for a picture or table put into that paragraph.
 - **A Word file that is opened and saved keeps its pages in Word.** Many moved: a report of 81 pages had 90 after
