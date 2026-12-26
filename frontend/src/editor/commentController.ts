@@ -178,6 +178,8 @@ export function createCommentController(deps: CommentControllerDeps): CommentCon
       focusProxy();
     };
     ta.addEventListener("keydown", (e) => {
+      // The text has the focus again after these, and must not take the same key as its own.
+      if (e.key === "Escape" || e.key === "Enter") e.stopPropagation();
       if (e.key === "Escape") { e.preventDefault(); closeComposer(); focusProxy(); }
       else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send(); }
     });
