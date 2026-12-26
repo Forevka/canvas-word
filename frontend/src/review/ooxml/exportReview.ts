@@ -7,8 +7,8 @@
 //  3. turn the bookmarks into w:ins, w:del, w:rPrChange and comments.
 import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from "fflate";
 import {
-  applyOp, applyStylePatchToRuns, blockById, isPageLayout, locateParagraph, madeAt, newestFirst, paragraphAt, rebaseReview, replaceParagraphAt, structuralRejectOps, textOfRuns, userDisplayName,
-  type Block, type BookmarkRange, type CommentThread, type DocPosition, type Document, type Op, type Paragraph, type ParaStyle, type ReviewLayer, type Suggestion, type UserInfo,
+  applyOp, applyStylePatchToRuns, blockById, insertRunsInRuns, isPageLayout, locateParagraph, madeAt, newestFirst, paragraphAt, rebaseReview, replaceParagraphAt, sliceRuns, structuralRejectOps, textOfRuns, userDisplayName,
+  type Block, type BookmarkRange, type CharStyle, type CommentThread, type DocPosition, type Document, type Op, type Paragraph, type ParaStyle, type ReviewLayer, type Suggestion, type UserInfo,
 } from "@cw/shared";
 import { runExport as exportPlain, type CjkExportConfig } from "../../export/pipeline";
 import type { ExportFormat, ExportResult, ExportWarning, ImageBytes } from "../../export/types";
@@ -81,6 +81,13 @@ const withStyles = (doc: Document, styles: ReadonlyMap<string, ParaStyle>): Docu
     const at = locateParagraph(d, id);
     return at ? replaceParagraphAt(d, at, { ...paragraphAt(d, at), style }) : d;
   }, doc);
+
+/** What undoes a change of formatting. */
+const formatBefore = (s: Suggestion): Partial<CharStyle> => ({ ...s.inverse, ...Object.fromEntries((s.inverseUnset ?? []).map((k) => [k, undefined])) });
+const changesLink = (s: Suggestion): boolean => "link" in { ...s.patch, ...formatBefore(s) };
+/** What is left of a stretch without others. */
+const apart = (from: number, to: number, others: (readonly [number, number])[]): [number, number][] =>
+  others.reduce<[number, number][]>((left, [a, b]) => left.flatMap(([x, y]): [number, number][] => (b <= x || a >= y ? [[x, y]] : ([[x, a], [b, y]] as [number, number][]).filter(([p, q]) => q > p))), to > from ? [[from, to]] : []);
 
 type Notes = Pick<Document, "footnotes" | "endnotes">;
 /** A paragraph that looks like another. What it ends and how it begins isn't in its w:pPr alone. */
@@ -155,6 +162,7 @@ function prepare(shown: Document, review: ReviewLayer, warn: Warn): Plan {
     review = { ...review, suggestions: review.suggestions.map((s) => ({ ...s, anchor: range(s.anchor) })), threads: review.threads.map((t) => ({ ...t, anchor: range(t.anchor) })) };
     for (const s of spots) s.blockId = ids.get(s.blockId) ?? s.blockId;
     for (const [from, to] of ids) if (looked.has(from)) (looked.set(to, looked.get(from)!), looked.delete(from));
+    if (passed.delete(id)) passed.add(ids.get(id)!);
     return ids.get(id);
   };
   const makeRoomFor = (id: string): void => {
@@ -229,9 +237,7 @@ function prepare(shown: Document, review: ReviewLayer, warn: Warn): Plan {
         makeRoomFor(op.blockId);
         try {
           for (const back of structuralRejectOps(doc, s)) doc = applyOp(doc, back).doc;
-          const now = rename(op.blockId);
-          if (now) passed.add(now);
-          else doc = applyOp(doc, op).doc;
+          passed.add(op.blockId); // by this name others find their places
         } catch {
           unsupported();
         }
@@ -287,6 +293,7 @@ function prepare(shown: Document, review: ReviewLayer, warn: Warn): Plan {
 
   for (const id of passed) doc = applyOp(doc, { type: "removeBlock", blockId: id }).doc;
   review = { ...review, suggestions: review.suggestions.filter((s) => !passed.has(s.anchor.start.blockId)) };
+  spots.splice(0, spots.length, ...spots.filter((s) => !passed.has(s.blockId)));
 
   type Side = "Ins" | "Del";
   /** What says that a block and its end came or went. */
@@ -366,6 +373,45 @@ function prepare(shown: Document, review: ReviewLayer, warn: Warn): Plan {
     s.blockId = id;
   }
 
+  // Word can't track what a link leads to, and to track the field around the text would lose the
+  // text when that is refused. So the text is there twice: as it was, deleted, and as it is, added.
+  const asText = new Set<string>();
+  const twice: { mark: Mark; blockId: string; from: number; to: number }[] = [];
+  for (const s of review.suggestions.filter((x) => x.kind === "format" && changesLink(x))) {
+    const all = [...lists(doc.blocks)].flat().filter((b): b is Paragraph => b.kind === "paragraph");
+    const piecesOf = (id: string): { p: Paragraph; from: number; to: number }[] => {
+      const { start, end } = review.suggestions.find((x) => x.id === id)!.anchor;
+      const [i, j] = [start, end].map((at) => all.findIndex((p) => p.id === at.blockId));
+      return i! < 0 || j! < 0 ? [] : all.slice(i, j! + 1).map((p, k, some) => ({ p, from: k === 0 ? start.offset : 0, to: k === some.length - 1 ? end.offset : textOfRuns(p.runs).length }));
+    };
+    const within = (kind: Suggestion["kind"], p: Paragraph): { x: Suggestion; from: number; to: number }[] =>
+      review.suggestions.filter((x) => x.kind === kind).flatMap((x) => piecesOf(x.id).filter((q) => q.p === p).map(({ from, to }) => ({ x, from, to })));
+    const pieces = piecesOf(s.id);
+    if (pieces.length === 0 || pieces.some(({ p }) => p.runs.some((r) => r.style.sdtPath?.length))) continue; // said below
+    asText.add(s.id);
+    // Last first, so that places stay. What was added with the text has no older form.
+    for (const { p, from, to } of pieces.reverse()) {
+      const formats = within("format", p).sort((q, r) => r.x.createdAt - q.x.createdAt);
+      for (const [a, b] of apart(from, to, within("insert", p).map((q) => [q.from, q.to] as const)).reverse()) {
+        const now = sliceRuns(blockById(doc, p.id)!.runs, a, b);
+        if (now.some((r) => r.style.footnoteRef ?? r.style.endnoteRef)) {
+          warn("review-links", "Changed links over a footnote can't be shown in Word, and were left as accepted.");
+          continue;
+        }
+        const old = formats.reduce((runs, q) => (q.to > a && q.from < b ? applyStylePatchToRuns(runs, Math.max(q.from, a) - a, Math.min(q.to, b) - a, formatBefore(q.x)) : runs), now);
+        const length = b - a;
+        const further = (at: DocPosition, stays: boolean): DocPosition => (at.blockId === p.id && (at.offset > a || (at.offset === a && !stays)) ? { ...at, offset: at.offset + length } : at);
+        const range = <T extends { start: DocPosition; end: DocPosition }>(r: T, whole: boolean): T => ({ ...r, start: further(r.start, whole), end: further(r.end, whole || r.end.blockId !== r.start.blockId || r.end.offset > r.start.offset) });
+        doc = applyOp(doc, { type: "setRuns", blockId: p.id, runs: insertRunsInRuns(blockById(doc, p.id)!.runs, a, old) }).doc;
+        if (doc.bookmarks) doc = { ...doc, bookmarks: Object.fromEntries(Object.entries(doc.bookmarks).map(([name, r]) => [name, range(r, true)])) };
+        review = { ...review, suggestions: review.suggestions.map((x) => ({ ...x, anchor: range(x.anchor, false) })), threads: review.threads.map((t) => ({ ...t, anchor: range(t.anchor, true) })) };
+        for (const t of twice) if (t.blockId === p.id && t.from >= a) (t.from += length, t.to += length);
+        const by = { author: s.author, at: s.createdAt };
+        twice.push({ mark: { kind: "del", ...by }, blockId: p.id, from: a, to: b }, { mark: { kind: "ins", ...by }, blockId: p.id, from: b, to: b + length });
+      }
+    }
+  }
+
   const paragraphs = new Map([...lists(doc.blocks)].flat().flatMap((b) => (b.kind === "paragraph" ? [[b.id, b] as const] : [])));
   const lengthOf = (id: string): number => textOfRuns(paragraphs.get(id)!.runs).length;
   const bookmarks: Record<string, BookmarkRange> = { ...doc.bookmarks };
@@ -376,6 +422,8 @@ function prepare(shown: Document, review: ReviewLayer, warn: Warn): Plan {
     if (!textOnly) put(mark, start, start);
     if (whole && lengthOf(blockId) > 0) put({ ...mark, kind: mark.kind === "joinIns" ? "ins" : "del" }, start, { blockId, offset: lengthOf(blockId) });
   }
+
+  for (const { mark, blockId, from, to } of twice) put(mark, { blockId, offset: from }, { blockId, offset: to });
 
   // A change can be in several paragraphs, once somebody divided the one it was in.
   const inOrder = [...paragraphs.values()];
@@ -390,7 +438,7 @@ function prepare(shown: Document, review: ReviewLayer, warn: Warn): Plan {
   let before: Document | undefined;
   if (looked.size > 0) before = withStyles(doc, looked);
   for (const s of review.suggestions) {
-    if (s.kind === "structural") continue;
+    if (s.kind === "structural" || asText.has(s.id)) continue;
     const pieces = stretches(s.anchor);
     if (!pieces) {
       warn("review-outside-body", "Tracked changes in headers, footers and notes can't be shown in Word, and were left as they are.");
@@ -406,8 +454,7 @@ function prepare(shown: Document, review: ReviewLayer, warn: Warn): Plan {
       put({ kind, author: s.author, at: s.createdAt }, { blockId: p.id, offset: from }, { blockId: p.id, offset: to });
       if (kind !== "format") continue;
       before ??= doc;
-      const inverse = { ...s.inverse, ...Object.fromEntries((s.inverseUnset ?? []).map((k) => [k, undefined])) };
-      before = applyOp(before, { type: "setRuns", blockId: p.id, runs: applyStylePatchToRuns(blockById(before, p.id)!.runs, from, to, inverse) }).doc;
+      before = applyOp(before, { type: "setRuns", blockId: p.id, runs: applyStylePatchToRuns(blockById(before, p.id)!.runs, from, to, formatBefore(s)) }).doc;
     }
   }
   for (const thread of review.threads) {

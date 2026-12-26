@@ -432,6 +432,8 @@ pattern. `view` reuses the existing readonly chrome-hiding path.
     Of paragraphs that become one, Word keeps the format of the last, and the editor that of the first.
     So the last gets the format it should have, and the old one as `w:pPrChange`. Nor can Word remove
     the end of the last paragraph: when that came or went, the end of the one before is marked instead.
+    A changed link is written as text that was deleted and added. Never track only the field around it:
+    Word removes the text with it when that is refused.
     All of this was tried in Word itself; `word.ts` knows about text only.
   - What Word would give for accept-all and reject-all is worked out from the XML alone in
     `word.ts`, and the tests hold both sides to it.

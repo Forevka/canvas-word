@@ -3,7 +3,7 @@ import { strFromU8, unzipSync } from "fflate";
 import { writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { CONTENT_TYPES_XML, documentXml, makeDocx } from "../../import/docx/fixture";
-import { deleteBackward, insertColumnBreak, insertEquation, insertFragment, insertImage, insertInlineEquation, insertPageBreak, insertSectionBreak, insertTable, insertTextBox, reorderPageGroupCmd, splitParagraph } from "../../editor/commands";
+import { deleteBackward, insertColumnBreak, insertEquation, insertFragment, insertImage, insertInlineEquation, insertPageBreak, insertSectionBreak, insertTable, insertTextBox, reorderPageGroupCmd, setCharStyle, splitParagraph } from "../../editor/commands";
 import type { Command } from "../../editor/state";
 import { sampleDoc } from "../../model/sampleDoc";
 import { intercept } from "../intercept";
@@ -253,6 +253,50 @@ describe("tracked changes for Word", () => {
       const again = open(bytes);
       expect(looks(bakeReview(again.doc, again.review, "reject"))).toEqual(looks(has));
       expect(looks(bakeReview(again.doc, again.review, "accept"))).toEqual(looks(doc));
+    });
+  });
+  describe("links that were added, changed and removed", () => {
+    /** The text, with what it leads to. */
+    const links = (doc: Document): string[] => doc.blocks.map((b) => (b as Paragraph).runs.reduce((s, x) => s + (x.style.link ? `[${x.text}](${x.style.link})` : x.text), "").replace(/\]\(([^)]*)\)\[([^\]]*)\](?=\(\1\))/g, "$2]"));
+    const link = (i: number, from: number, to: number, url: string | undefined): Step => (d) =>
+      setCharStyle({ link: url } as never)({ doc: d, selection: { anchor: { blockId: d.blocks[i]!.id, offset: from }, focus: { blockId: d.blocks[i]!.id, offset: to } } } as never)!.ops;
+    const plain = (doc: Document, step: Step): Document => step(doc).reduce((d, op) => applyEdit(d, op).doc, doc);
+    const A = "https://a.example/", B = "https://b.example/";
+    const cases: Record<string, [had: boolean, Step[]]> = {
+      "added": [false, [link(1, 1, 3, A)]],
+      "changed": [true, [link(1, 0, 4, B)]],
+      "removed": [true, [link(1, 0, 4, undefined)]],
+      "changed in part": [true, [link(1, 1, 2, B)]],
+      "over text that was added": [false, [type(1, "new"), link(1, 0, 6, A)]],
+      "with text added in it": [false, [link(1, 0, 4, A), type(1, "new")]],
+      "with text deleted in it": [false, [link(1, 0, 4, A), (d) => [{ type: "deleteRange", blockId: d.blocks[1]!.id, start: 1, end: 3 }]]],
+      "in a paragraph that was divided since": [false, [link(1, 0, 4, A), (d) => [{ type: "splitParagraph", at: { blockId: d.blocks[1]!.id, offset: 2 }, newBlockId: "half" }]]],
+      "two in one paragraph": [false, [link(1, 0, 1, A), link(1, 2, 4, B)]],
+    };
+    it.each(Object.entries(cases))("%s", async (_name, [had, steps]) => {
+      const doc = had ? plain(start(five), link(1, 0, 4, A)) : start(five);
+      const now = suggest(doc, ...steps);
+      const { bytes, xml, warnings } = await save(now);
+      expect(warnings).toEqual([]);
+      expect([wordText(xml, "accept"), wordText(xml, "reject")]).toEqual(both(now));
+      const again = open(bytes);
+      expect(links(bakeReview(again.doc, again.review, "reject"))).toEqual(links(doc));
+      expect(links(bakeReview(again.doc, again.review, "accept"))).toEqual(links(bakeReview(now.doc, now.review, "accept")));
+      // Refuse only the field around some text in Word, and the text goes too.
+      for (const change of xml.match(/<w:(ins|del) [^>]*[^/]>.*?<\/w:\1>/gs) ?? []) expect(change).not.toContain("w:fldChar");
+    });
+
+    it("over a footnote stay, as the warning says", async () => {
+      const doc = start(five);
+      const first = doc.blocks[0] as Paragraph;
+      doc.footnotes = { n: [{ ...first, id: "text" }] };
+      doc.blocks = [{ ...first, runs: [...first.runs, { text: "1", style: { ...first.runs[0]!.style, footnoteRef: "n" } }, { ...first.runs[0]!, text: " on" }] }, ...doc.blocks.slice(1)];
+      const review = emptyReview("d");
+      review.suggestions.push({ id: "s", kind: "format", anchor: { start: { blockId: first.id, offset: 0 }, end: { blockId: first.id, offset: 8 } }, author: { id: "ada", firstName: "Ada", lastName: "" }, createdAt: 1, patch: { link: A }, inverse: {}, inverseUnset: ["link"] });
+      const { xml, warnings } = await save({ doc: { ...doc, blocks: doc.blocks.map((b, i) => (i > 0 ? b : { ...first, runs: (b as Paragraph).runs.map((x) => ({ ...x, style: { ...x.style, link: A } })) })) }, review });
+      expect(warnings).toEqual(["review-links"]);
+      expect(xml.match(/<w:footnoteReference /g)).toHaveLength(1);
+      expect(xml).not.toMatch(/<w:(?:ins|del) /);
     });
   });
   it("can be written for what was changed in the editor", async () => {
