@@ -2,7 +2,7 @@
 // WebSocket. The document once said more than it does now, and people talked about it.
 import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
-import { serializeDocument, WS_MSG, type Change, type CommentThread, type Document, type Op, type Paragraph, type ReviewOp } from "@cw/shared";
+import { applyOps, definitionOps, serializeDocument, WS_MSG, type Change, type CommentThread, type Document, type Op, type Paragraph, type ReviewOp } from "@cw/shared";
 import { strFromU8, unzipSync } from "fflate";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
@@ -109,8 +109,50 @@ describe("`history: false`", () => {
     expect(all).not.toHaveProperty("history");
   });
 
+  it("leaves out what deleted fields, content controls and lists said", async () => {
+    const { call, token, store } = await setup();
+    const field = (id: string, says: string) => ({ id, name: "IF", kind: "builtin", instruction: ` IF 1 = 1 "${says}" `, spec: { type: "IF", operandA: "1", op: "=", operandB: "1", trueRuns: [{ text: says, style }], falseRuns: [] } });
+    const { docId } = await store.createDocument(serializeDocument({
+      section: { pageWidthPx: 816, pageHeightPx: 1056, marginPx: { top: 96, right: 96, bottom: 96, left: 96 } },
+      blocks: [para("p", [["Kept", { fieldId: "f1", sdtPath: ["c1"] }], [" offer", { fieldId: "f2", sdtPath: ["c2"] }]])],
+      fields: { f1: field("f1", "Kept"), f2: field("f2", "SECRET offer") },
+      sdts: { c1: { type: "richText", tag: "Kept" }, c2: { type: "richText", tag: "SECRET tag" } },
+      tocs: { l: { instruction: " TOC \\\\c SECRET " } },
+    } as unknown as Document));
+    await store.appendChange(docId, change([{ type: "deleteRange", blockId: "p", start: 4, end: 10 }]));
+    const get = async (claims: object): Promise<{ doc: Document }> => (await call("GET", `/../${docId}/document`, token({ doc: docId, ...claims }))).json() as never;
+    const { doc } = await get({ history: false });
+    expect(JSON.stringify(doc)).not.toContain("SECRET");
+    expect([Object.keys(doc.fields!), Object.keys(doc.sdts!), doc.tocs]).toEqual([["f1"], ["c1"], undefined]);
+    expect(JSON.stringify(await get({}))).toContain("SECRET offer");
+  });
+
+  it("brings a note along with the text that somebody else's undo brings back", async () => {
+    const { call, token, writer, store, docId } = await setup();
+    const open = async (claims: object): Promise<{ doc: Document; cursor: string }> => (await call("GET", "/document", token(claims))).json() as never;
+    const [vi, bea] = [await open({ history: false }), await open({})];
+    expect(vi.doc.footnotes).not.toHaveProperty("f2");
+    const back: Op[] = [{ type: "insertRuns", at: { blockId: "p", offset: 12 }, runs: [{ text: "SECRET", style }, { text: "2", style: { ...style, footnoteRef: "f2" } }] }];
+    // What the editor sends for it.
+    const sent = await call("POST", "/changes", writer, { ...change([...definitionOps(bea.doc, back), ...back]), baseVersion: 1 });
+    expect(sent.status).toBe(200);
+    const { changes } = (await (await call("GET", `/changes?since=1&cursor=${vi.cursor}`, token({ history: false }))).json()) as { changes: Change[] };
+    const now = (await loadDocument(store, docId))!.doc;
+    expect(applyOps(vi.doc, changes.flatMap((c) => c.ops)).footnotes).toEqual(now.footnotes);
+    expect((await open({ history: false })).doc.footnotes).toEqual(now.footnotes);
+  });
+
+  it("restores an earlier version without what had been deleted before it", async () => {
+    const { call, token, writer, connect } = await setup();
+    const vi = await connect(token({ history: false }));
+    expect((await call("POST", "/versions/1/restore", writer)).status).toBe(200);
+    await expect.poll(() => vi.of(WS_MSG.Change).length).toBe(1);
+    expect(JSON.stringify(vi.of(WS_MSG.Change))).not.toMatch(/SECRET|REMOVED/);
+    expect(JSON.stringify(vi.of(WS_MSG.Change))).toContain("A kept note");
+  });
+
   it("lets somebody catch up from the version they were given, and no earlier one", async () => {
-    const { call, token, writer, docId } = await setup();
+    const { call, token, writer, docId, store } = await setup();
     const tok = token({ history: false });
     const { version, cursor } = (await (await call("GET", "/document", tok)).json()) as { version: number; cursor: string };
     await call("POST", "/changes", writer, typed("a"));
@@ -126,13 +168,15 @@ describe("`history: false`", () => {
     expect(await since(-1, cursor)).toBe(403);
 
     const cursors = new Cursors(LINKS); // what another instance has
-    expect(cursors.sign("ns", docId, 1)).toBe(cursor);
-    expect(await since(1, cursors.sign("ns", docId.toUpperCase(), 1))).toEqual([1, 2]);
+    const { created } = (await store.getBrief(docId))!;
+    expect(cursors.sign("ns", docId, created, 1)).toBe(cursor);
+    expect(await since(1, cursors.sign("ns", docId.toUpperCase(), created, 1))).toEqual([1, 2]);
     const forged = [
-      cursors.sign("ns", randomUUID(), 1), // another document
-      cursors.sign("other", docId, 1), // another namespace
-      new Cursors("x".repeat(32)).sign("ns", docId, 1), // another server
-      cursors.sign("ns", docId, 2), // a later version
+      cursors.sign("ns", randomUUID(), created, 1), // another document
+      cursors.sign("ns", docId, "1", 1), // one that had its id
+      cursors.sign("other", docId, created, 1), // another namespace
+      new Cursors("x".repeat(32)).sign("ns", docId, created, 1), // another server
+      cursors.sign("ns", docId, created, 2), // a later version
       cursor.replace(/^1/, "0"), `0${cursor}`.slice(0, -1), "1.", "1", "", "nonsense",
     ];
     for (const c of forged) expect(await since(1, c), c).toBe(403);
