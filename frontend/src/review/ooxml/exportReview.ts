@@ -10,13 +10,14 @@ import {
   applyOp, applyStylePatchToRuns, blockById, isPageLayout, newestFirst, rebaseReview, structuralRejectOps, textOfRuns, userDisplayName,
   type Block, type BookmarkRange, type CommentThread, type DocPosition, type Document, type Paragraph, type ReviewLayer, type Suggestion, type UserInfo,
 } from "@cw/shared";
+import { CONTROL_OPENED } from "../../export/docx/documentXml";
 import { runExport as exportPlain, type CjkExportConfig } from "../../export/pipeline";
 import type { ExportFormat, ExportResult, ExportWarning, ImageBytes } from "../../export/types";
 import type { CustomFontPayload } from "../../fonts/customRegistry";
 import { prepareCompared, type Compared } from "./compared";
 // For headless use, next to the export: what can take long on a large document.
 export { bakeSuggestions, documentText, generateTocIntoDoc } from "@cw/shared";
-import { attrOf, child, elsOf, find, freePrefix, isEl, make, parsePart, writePart, type XmlChild, type XmlEl } from "./xml";
+import { attrOf, child, elsOf, find, freePrefix, has, isEl, make, parsePart, without, writePart, type XmlChild, type XmlEl } from "./xml";
 
 /** Like the exporter's, and with `review` a .docx has it as tracked changes and comments. So
  *  it has what a comparison found, with `compared`. */
@@ -186,7 +187,7 @@ function rewrite(bytes: Uint8Array, before: Uint8Array | undefined, marks: Mark[
   const old = before ? unzipSync(before) : {};
   const comments = new Comments();
   const found = new Set<number>();
-  let [ids, overlaps] = [1_000_000, false]; // far from the ids of bookmarks, with which it shares its numbers
+  let [ids, overlaps, opened] = [1_000_000, false, false]; // far from the ids of bookmarks, with which it shares its numbers
   for (const name of Object.keys(parts).filter((n) => /^word\/(?:document|header\d*|footer\d*|footnotes|endnotes)\.xml$/.test(n))) {
     const text = strFromU8(parts[name]!);
     if (name !== "word/document.xml" && !text.includes(prefix)) continue;
@@ -198,12 +199,14 @@ function rewrite(bytes: Uint8Array, before: Uint8Array | undefined, marks: Mark[
       marker.run();
       ids = marker.nextId;
       overlaps ||= marker.overlaps;
+      opened ||= marker.opened;
       for (const n of marker.found) found.add(n);
     }
     parts[name] = strToU8(writePart(root));
   }
   comments.write(parts);
   if (overlaps) warn("review-format-overlap", "Where several formatting changes overlap, Word shows them as one.");
+  if (opened) warn(...CONTROL_OPENED);
   if (found.size < marks.length) warn("review-generated", "Tracked changes and comments in a table of contents can't be written, because it is generated.");
   const zippable: Zippable = {};
   for (const [name, data] of Object.entries(parts)) zippable[name] = name.startsWith("word/media/") ? [data, { level: 0 }] : data;
@@ -269,6 +272,8 @@ class Marker {
   private readonly done = new Map<number, number>();
   /** Whether text has more than one formatting change, of which Word can only show one. */
   overlaps = false;
+  /** Whether a content control had to become one for any content. */
+  opened = false;
 
   constructor(private readonly body: XmlEl, private readonly marks: Mark[], private readonly prefix: string, private readonly looks: Looks, private readonly comments: Comments, public nextId: number) {
     this.ours = new Bookmarks(body, prefix);
@@ -397,7 +402,15 @@ class Marker {
         if (this.next) return []; // it was only there to say so
         if (move) return this.movedParagraph(node, move);
       } else if (node.tagName === "w:tbl") this.table(node);
-      else if (node.tagName === "w:sdt" || node.tagName === "w:sdtContent") node.children = this.blocks(node.children);
+      else if (node.tagName === "w:sdt" || node.tagName === "w:sdtContent") {
+        node.children = this.blocks(node.children);
+        // Nor does Word open one for plain text and the like with a comment in it.
+        const pr = child(node, "w:sdtPr");
+        if (pr && has(pr, "w:text", "w:dropDownList", "w:comboBox", "w:date", "w14:checkbox") && has(node, "w:commentReference")) {
+          without(pr, "w:text", "w:dropDownList", "w:comboBox", "w:date", "w14:checkbox");
+          this.opened = true;
+        }
+      }
       return [node];
     });
   }

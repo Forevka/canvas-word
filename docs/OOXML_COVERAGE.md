@@ -335,6 +335,11 @@ w:sdtPr
 └─ w:richText/docPartObj/equation ...... ❌ (default richText / unwrap)
 ```
 
+Word doesn't open a file in which one for plain text, a choice, a date or a box to tick has more than one paragraph,
+another control, a picture, a note or a comment in it, nor (but for boxes) a link, a field or a symbol. Such a control is
+written as rich text, with a warning (`control-as-rich-text`). Long tags and names, controls in one another and repeated
+ids don't matter to it.
+
 ---
 
 ## Sources and citations

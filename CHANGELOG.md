@@ -190,6 +190,10 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   lists, padding, lines and widths of tables and their rows, the size of empty lines, line spacing to the last digit, "Keep with
   next" where a style says it and the text doesn't, where a page or section break stands in its paragraph, how text runs
   around a picture and where that hangs, and Word's compatibility settings. A picture beside the text no longer divides its paragraph.
+- Word opens every file with content controls that we save. It refused those in which one for plain text, a choice, a date or a
+  checkbox had several paragraphs, a picture, a note, a comment or a field in it, as other programs write them. Such a
+  control is saved as rich text now, and the export's warnings say so.
+- Page numbers that start anew are read also from files of programs that write this apart from the numbers' format.
 - The page numbers in a table of contents stay those of Word when the file is saved, until something that moves them is
   written before them. Before, they became those of our pages. A table of contents that isn't filled yet stays one.
 - New documents open in today's Word, not in the compatibility mode of 2007. An opened file keeps the mode it has.

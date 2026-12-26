@@ -253,7 +253,7 @@ function nestRunSdt(runs: Run[], depth: number, ctx: PartCtx): string {
       const id = path[depth]!;
       const seg: Run[] = [];
       while (i < runs.length && runs[i]!.style.sdtPath?.[depth] === id) seg.push(runs[i++]!);
-      out += el("w:sdt", undefined, sdtPrXml(ctx.sdts[id], ctx) + el("w:sdtContent", undefined, nestRunSdt(seg, depth + 1, ctx)));
+      out += controlXml(ctx.sdts[id], nestRunSdt(seg, depth + 1, ctx), ctx);
     }
   }
   return out;
@@ -333,6 +333,22 @@ function bibliographyXml(block: CustomBlock, ctx: PartCtx): string {
   entries[0] = injectAfterPPr(entries[0]!, fldRun("begin") + instrRun(` BIBLIOGRAPHY ${lcid}`) + fldRun("separate"));
   entries.push(injectBeforePClose(entries.pop()!, fldRun("end")));
   return wordControl("w:bibliography", entries.join(""), ctx, (block.data as BibliographyData | undefined)?.all ? undefined : CITED_ONLY);
+}
+
+export const CONTROL_OPENED = ["control-as-rich-text", "Content controls that hold more than Word allows in their kind, such as several paragraphs in one for plain text, were written as rich text."] as const;
+
+/** Word doesn't open a file in which a control for a line of text, a choice, a date or a box to
+ *  tick holds more than that (measured in Word, as is what counts as more). Such a control is
+ *  written as one for any content. While it shows its placeholder it may hold anything. */
+function controlXml(props: SdtProps | undefined, content: string, ctx: PartCtx): string {
+  if (props && props.type !== "richText" && !props.placeholder) {
+    const more = props.type === "checkbox" ? /<w:(?:sdt|drawing|pict|object|footnoteReference|endnoteReference)\b/ : /<w:(?:sdt|drawing|pict|object|footnoteReference|endnoteReference|hyperlink|fldSimple|fldChar|sym|ptab)\b/;
+    if (more.test(content) || (content.match(/<w:p[ >/]/g)?.length ?? 0) > 1) {
+      props = { ...props, type: "richText" };
+      ctx.warn(...CONTROL_OPENED);
+    }
+  }
+  return el("w:sdt", undefined, sdtPrXml(props, ctx) + el("w:sdtContent", undefined, content));
 }
 
 function sdtPrXml(props: SdtProps | undefined, ctx: PartCtx): string {
@@ -967,7 +983,7 @@ export function emitBlocks(blocks: Block[], depth: number, ctx: PartCtx): string
       const id = path[depth]!;
       const seg: Block[] = [];
       while (i < blocks.length && blocks[i]!.sdtPath?.[depth] === id) seg.push(blocks[i++]!);
-      out += el("w:sdt", undefined, sdtPrXml(ctx.sdts[id], ctx) + el("w:sdtContent", undefined, emitBlocks(seg, depth + 1, ctx)));
+      out += controlXml(ctx.sdts[id], emitBlocks(seg, depth + 1, ctx), ctx);
     }
   }
   return out;

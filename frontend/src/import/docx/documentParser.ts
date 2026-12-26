@@ -27,7 +27,7 @@ import type {
   IRWatermark,
 } from "./types";
 import { decodeBorders, decodeCellMargin, decodeShdFill } from "./borders";
-import { bandRefs, decodeLineNumbering, decodeParaProps, decodeRunProps, pageNumberFormat } from "./props";
+import { bandRefs, decodeLineNumbering, decodeParaProps, decodeRunProps, pageNumberFormat, pageNumberStart } from "./props";
 import { DRAWING_NS, keepAnchor, parseAnchorProps } from "./anchor";
 import { attr, children, el, els, findDeep, numAttr, onOff, parseXml, rootEl, textOf, val, type XmlNode } from "./xml";
 import { CITED_ONLY } from "./sources";
@@ -1950,7 +1950,7 @@ function parseSection(sectPr: XmlNode, warnings: WarningSink): IRSection {
     edge("left");
     if (borders.top || borders.right || borders.bottom || borders.left) section.pageBorders = borders;
   }
-  const pgNumStart = numAttr(el(sectPr, "w:pgNumType"), "w:start");
+  const pgNumStart = pageNumberStart(sectPr);
   if (pgNumStart !== undefined) section.pageNumberStart = pgNumStart;
   const pgNumFormat = pageNumberFormat(sectPr);
   if (pgNumFormat) section.pageNumberFormat = pgNumFormat;
