@@ -4,7 +4,7 @@
 // geometry.selectionRects (the same range→rects helper selection/search use), so
 // it never measures text and never triggers relayout — a pure repaint feed.
 
-import { colorForId, type ReviewLayer } from "@cw/shared";
+import { colorForId, rangesOf, type ReviewLayer } from "@cw/shared";
 import type { LayoutTree } from "../layout/layoutTree";
 import { caretRect, selectionRects, type GeoScope, type Rect } from "../layout/geometry";
 import type { ReviewDecoBox, ReviewDecorations, ReviewPin } from "../paint/renderer";
@@ -55,7 +55,7 @@ export function decorate(review: ReviewLayer, tree: LayoutTree, scope?: GeoScope
       continue;
     }
     if (collapsed(s.anchor.start, s.anchor.end)) continue;
-    const rects = selectionRects(tree, { anchor: s.anchor.start, focus: s.anchor.end }, scope);
+    const rects = rangesOf(s).flatMap((r) => selectionRects(tree, { anchor: r.start, focus: r.end }, scope));
     if (rects.length === 0) continue;
     const boxes = rects.map((r) => ({ ...r, color }));
     if (s.kind === "insert") inserts.push(...boxes);

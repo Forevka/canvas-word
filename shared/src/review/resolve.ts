@@ -15,7 +15,7 @@ import type { Block, Document, Paragraph } from "../model/document";
 import { blockById, blockExists, blockIndexOf, containerListOf, locateParagraph, textOfRuns } from "../model/text";
 import { sameContent } from "../transform";
 import { columnTakenBack } from "../transformTables";
-import type { ReviewLayer, Suggestion } from "./model";
+import { rangesOf, type ReviewAnchor, type ReviewLayer, type Suggestion } from "./model";
 import { applyReviewOp, type ReviewOp } from "./ops";
 import { isPageLayout, pageLayoutRejectOps, pageLayoutStays, withoutRejected } from "./pageLayout";
 import { rebaseReview } from "./rebase";
@@ -25,17 +25,17 @@ export interface Resolution {
   reviewOps: ReviewOp[];
 }
 
-/** Where a suggestion's text is: in several paragraphs, once somebody divided the one it was in. */
-function stretches(doc: Document, { start, end }: Suggestion["anchor"]): { p: Paragraph; from: number; to: number }[] {
+/** A range by paragraphs: it can be in several, once somebody divided the one it was in. */
+function stretches(doc: Document, { start, end }: ReviewAnchor): { p: Paragraph; from: number; to: number }[] {
   const around = blocksAround(doc, start.blockId);
   const [i, j] = [start.blockId, end.blockId].map((id) => around.findIndex((b) => b.id === id)) as [number, number];
   if (i < 0 || j < 0) return [];
   return around.slice(i, j + 1).flatMap((p, k) => (p.kind === "paragraph" ? [{ p, from: k === 0 ? start.offset : 0, to: i + k === j ? end.offset : textOfRuns(p.runs).length }] : [])).filter((x) => x.to > x.from);
 }
 
-/** A real deletion of a suggestion's anchored text. The paragraphs stay. */
+/** A real deletion of a suggestion's text, from the last to the first. The paragraphs stay. */
 const deleteAnchorOp = (doc: Document, s: Suggestion): Op[] =>
-  stretches(doc, s.anchor).map(({ p, from, to }) => ({ type: "deleteRange", blockId: p.id, start: from, end: to }));
+  rangesOf(s).flatMap((r) => stretches(doc, r)).reverse().map(({ p, from, to }) => ({ type: "deleteRange", blockId: p.id, start: from, end: to }));
 
 const anchoredText = (doc: Document, s: Suggestion): string => stretches(doc, s.anchor).map(({ p, from, to }) => textOfRuns(p.runs).slice(from, to)).join("");
 
