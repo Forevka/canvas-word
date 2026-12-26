@@ -1336,6 +1336,9 @@
 ./citations interface FormatOptions.cited?
 ./citations interface FormatOptions.language?
 ./citations interface FormatOptions.style?
+./citations interface ReadSources
+./citations interface ReadSources.skipped
+./citations interface ReadSources.sources
 ./citations interface RichSpan
 ./citations interface RichSpan.italic?
 ./citations interface RichSpan.link?
@@ -1393,6 +1396,7 @@
 ./citations function parseRis
 ./citations function parseSources
 ./citations function plainText
+./citations function readSources
 ./citations function sameSource
 ./citations function toBibtex
 ./citations function toCslJson

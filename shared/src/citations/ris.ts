@@ -1,6 +1,6 @@
 // RIS: what library catalogues and databases give out.
 
-import { makeTag } from "./tags";
+import { isSource, makeTag, type ReadSources } from "./tags";
 import { bareDoi } from "./text";
 import type { Source, SourceDate, SourceName, SourceType } from "./types";
 
@@ -26,8 +26,11 @@ function readDate(text: string | undefined): SourceDate {
 }
 
 /** Reads a `.ris` file. */
-export function parseRis(text: string): Source[] {
+export const parseRis = (text: string): Source[] => readRis(text).sources;
+
+export function readRis(text: string): ReadSources {
   const out: Source[] = [];
+  let skipped = 0;
   const used = new Set<string>();
   let fields: Map<string, string[]> | null = null;
   let last: string[] | null = null;
@@ -74,7 +77,10 @@ export function parseRis(text: string): Source[] {
     for (const [k, v] of Object.entries(all)) if (v !== undefined && v !== "") (s as unknown as Record<string, unknown>)[k] = v;
     // The title of the whole, where a book repeats its own.
     if (s.containerTitle && s.containerTitle === s.title) delete s.containerTitle;
-    if (!s.title && !s.author) return;
+    if (!isSource(s)) {
+      skipped++;
+      return;
+    }
     s.tag = makeTag(s, used);
     used.add(s.tag);
     out.push(s);
@@ -99,5 +105,5 @@ export function parseRis(text: string): Source[] {
     last = known;
   }
   finish();
-  return out;
+  return { sources: out, skipped };
 }

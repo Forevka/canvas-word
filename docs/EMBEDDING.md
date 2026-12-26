@@ -125,7 +125,8 @@ new WordCanvas({
 ```
 
 - A `Source` is close to CSL-JSON. `parseCslJson`, `parseBibtex` and `parseRis` of `@forevka/wordcanvas/citations` make
-  one from what most services return, and they run on Node too.
+  one from what most services return, and they run on Node too. `readSources` reads any of the three and also says how
+  many entries it left out (`skipped`), because nothing in them names a work.
 - If a promise is rejected, the user reads that it didn't work right now. Tell them more yourself if you can.
 - Sources taken from the library are copied into the document. Changing one there doesn't change the library.
 

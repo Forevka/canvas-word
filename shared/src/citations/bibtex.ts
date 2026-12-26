@@ -1,7 +1,7 @@
 // BibTeX and BibLaTeX: what reference managers and publishers' "cite this" buttons give out.
 
 import { decodeLatex, dropBraces, encodeLatex } from "./latex";
-import { makeTag } from "./tags";
+import { isSource, makeTag, type ReadSources } from "./tags";
 import { bareDoi, sentenceCase } from "./text";
 import type { Source, SourceDate, SourceName, SourceType } from "./types";
 
@@ -160,7 +160,9 @@ export function readDate(text: string | undefined): SourceDate | undefined {
 const LANGUAGES: Record<string, string> = { english: "en", american: "en-US", british: "en-GB", ukrainian: "uk", german: "de", ngerman: "de", french: "fr", spanish: "es", italian: "it", polish: "pl", portuguese: "pt", russian: "ru", dutch: "nl", czech: "cs" };
 
 /** Reads a `.bib` file. Entries it can't read are left out. */
-export function parseBibtex(text: string): Source[] {
+export const parseBibtex = (text: string): Source[] => readBibtex(text).sources;
+
+export function readBibtex(text: string): ReadSources {
   const entries = readEntries(text);
   const byKey = new Map(entries.map((e) => [e.key.toLowerCase(), e]));
   const used = new Set<string>();
@@ -215,12 +217,12 @@ export function parseBibtex(text: string): Source[] {
     };
     const s = { tag: "", type } as Source;
     for (const [k, v] of Object.entries(fields)) if (v !== undefined && v !== "") (s as unknown as Record<string, unknown>)[k] = v;
-    if (!s.title && !s.author && !s.editor) continue;
+    if (!isSource(s)) continue;
     s.tag = makeTag(s, used, e.key);
     used.add(s.tag);
     out.push(s);
   }
-  return out;
+  return { sources: out, skipped: entries.length - out.length };
 }
 
 const TO_BIBTEX: Record<SourceType, string> = { book: "book", chapter: "incollection", article: "article", conference: "inproceedings", thesis: "phdthesis", report: "techreport", webpage: "misc", standard: "misc", law: "misc", other: "misc" };

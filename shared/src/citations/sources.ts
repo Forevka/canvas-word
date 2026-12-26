@@ -1,24 +1,28 @@
 // Whole lists of sources: reading a file of any kind, finding doubles, searching.
 
-import { parseBibtex } from "./bibtex";
-import { parseCslJson } from "./csljson";
+import { readBibtex } from "./bibtex";
+import { readCslJson } from "./csljson";
 import { creators, surname } from "./names";
-import { parseRis } from "./ris";
+import { readRis } from "./ris";
+import { isSource, type ReadSources } from "./tags";
 import { bareDoi } from "./text";
 import { SOURCE_TYPES, type CitationItem, type Source, type SourceDate, type SourceName, type SourceType } from "./types";
 
 /** Reads BibTeX, RIS or CSL-JSON, whichever it is. */
-export function parseSources(text: string): Source[] {
+export const parseSources = (text: string): Source[] => readSources(text).sources;
+
+/** The same, and how many entries were left out because nothing in them names a work. */
+export function readSources(text: string): ReadSources {
   const t = text.replace(/^\uFEFF/, "").trim();
   if (/^[[{]/.test(t)) {
     try {
-      return parseCslJson(t);
+      return readCslJson(t);
     } catch {
-      return [];
+      return { sources: [], skipped: 0 };
     }
   }
-  if (/^\s*TY\s{1,2}-/m.test(t)) return parseRis(t);
-  return parseBibtex(t);
+  if (/^\s*TY\s{1,2}-/m.test(t)) return readRis(t);
+  return readBibtex(t);
 }
 
 const squeeze = (t: string | undefined): string => (t ?? "").toLowerCase().normalize("NFKD").replace(/[^\p{L}\p{N}]+/gu, "");
@@ -90,7 +94,7 @@ export function cleanSource(value: unknown): Source | null {
   Object.assign(out, date(v));
   const seen = v.accessed as Record<string, unknown> | undefined;
   if (seen && typeof seen === "object" && text(seen.year)) out.accessed = { year: text(seen.year)!, ...date(seen) };
-  return out.title || out.author || out.editor || out.URL || out.DOI ? out : null;
+  return isSource(out) ? out : null;
 }
 
 /** The same for what a citation says of its sources. */

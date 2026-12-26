@@ -1,6 +1,6 @@
 // CSL-JSON: what Zotero and most web services exchange.
 
-import { makeTag } from "./tags";
+import { isSource, makeTag, type ReadSources } from "./tags";
 import { bareDoi } from "./text";
 import type { Source, SourceDate, SourceName, SourceType } from "./types";
 
@@ -45,7 +45,9 @@ function date(v: unknown): SourceDate | undefined {
 }
 
 /** Reads CSL-JSON: a list of items, one item, or `{ items: [...] }`. Throws when it isn't JSON. */
-export function parseCslJson(text: string): Source[] {
+export const parseCslJson = (text: string): Source[] => readCslJson(text).sources;
+
+export function readCslJson(text: string): ReadSources {
   const data: unknown = JSON.parse(text);
   const items = Array.isArray(data) ? data : Array.isArray((data as Json | null)?.["items"]) ? ((data as Json)["items"] as unknown[]) : [data];
   const used = new Set<string>();
@@ -63,14 +65,14 @@ export function parseCslJson(text: string): Source[] {
     };
     const s = { tag: "", type } as Source;
     for (const [k, v] of Object.entries(all)) if (v !== undefined) (s as unknown as Record<string, unknown>)[k] = v;
-    if (!s.title && !s.author) continue;
+    if (!isSource(s)) continue;
     // Zotero's ids are addresses, which make no tag.
     const id = str(it["citation-key"]) ?? str(it["id"]);
     s.tag = makeTag(s, used, id && /^[\p{L}][\p{L}\p{N}_:.-]*$/u.test(id) ? id : undefined);
     used.add(s.tag);
     out.push(s);
   }
-  return out;
+  return { sources: out, skipped: items.length - out.length };
 }
 
 const dateParts = (d: SourceDate): Json => (/^\d+$/.test(d.year ?? "") ? { "date-parts": [[Number(d.year), ...(d.month ? [d.month, ...(d.day ? [d.day] : [])] : [])]] } : { literal: d.year });

@@ -141,8 +141,16 @@ export function bibliographyHeading(style: CitationStyleId, language?: string): 
 /** Formatted text without its formatting. */
 export function plainText(text: RichText): string;
 
+export interface ReadSources {
+  sources: Source[];
+  /** How many entries were left out: they had no title, author, editor, DOI or web address. */
+  skipped: number;
+}
+
 /** Reads BibTeX, RIS or CSL-JSON, whichever it is. What can't be read is left out. */
 export function parseSources(text: string): Source[];
+/** The same, and how many entries were left out. */
+export function readSources(text: string): ReadSources;
 export function parseBibtex(text: string): Source[];
 export function parseRis(text: string): Source[];
 export function parseCslJson(text: string): Source[];

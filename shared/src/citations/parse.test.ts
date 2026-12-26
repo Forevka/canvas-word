@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { parseBibtex, toBibtex } from "./bibtex";
 import { parseCslJson, toCslJson } from "./csljson";
 import { parseRis } from "./ris";
-import { duplicateSources, matchesSource, mergeSources, parseSources } from "./sources";
+import { duplicateSources, matchesSource, mergeSources, parseSources, readSources } from "./sources";
 import { makeTag } from "./tags";
 import type { Source } from "./types";
 
@@ -110,6 +110,20 @@ describe("any file", () => {
     expect(parseSources("TY  - BOOK\nTI  - T\nER  - ")[0]!.type).toBe("book");
     expect(parseSources("@book{a, title={T}}")[0]!.tag).toBe("a");
     expect(parseSources("[broken")).toEqual([]);
+  });
+  it("keeps an entry with only a DOI or an address, and counts those with nothing", () => {
+    const files = [
+      "@misc{a, doi={10.5555/a}} @misc{b, url={https://example.org/b}} @misc{c, note={Ask Ann}} @comment{x} @string{y = {z}}",
+      "TY  - JOUR\nDO  - 10.5555/a\nER  - \nTY  - ELEC\nUR  - https://example.org/b\nER  - \nTY  - GEN\nN1  - Ask Ann\nER  - ",
+      JSON.stringify([{ type: "article", DOI: "10.5555/a" }, { type: "webpage", URL: "https://example.org/b" }, { note: "Ask Ann" }]),
+    ];
+    for (const f of files) {
+      const { sources, skipped } = readSources(f);
+      expect(sources.map((s) => s.DOI ?? s.URL)).toEqual(["10.5555/a", "https://example.org/b"]);
+      expect(skipped).toBe(1);
+      expect(parseSources(f)).toEqual(sources);
+    }
+    expect(readSources("[broken")).toEqual({ sources: [], skipped: 0 });
   });
 });
 

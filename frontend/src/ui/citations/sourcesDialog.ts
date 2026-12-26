@@ -1,5 +1,5 @@
 // "Sources": everything the document can cite, to search, correct, merge, import and export.
-import { deriveCitations, duplicateSources, matchesSource, mergeSources, parseSources, sameSource, toBibtex, type CitationStyleId, type Source } from "@cw/shared";
+import { deriveCitations, duplicateSources, matchesSource, mergeSources, readSources, sameSource, toBibtex, type CitationStyleId, type Source } from "@cw/shared";
 import { addSourceOps, addSourcesCmd, citationCounts, editSourceCmd, mergeSourcesCmd, removeSourcesCmd, setCitationStyleCmd } from "../../editor/citations";
 import { createDialogShell } from "../dialogShell";
 import { cleanSources, stylesFor, type CitationEnv } from "./host";
@@ -150,12 +150,14 @@ export function showSources(env: CitationEnv, tag?: string): void {
     }, "cw-cite-btn primary");
     let read: Source[] = [];
     const parse = (): void => {
-      read = text.value.trim() ? parseSources(text.value) : [];
+      const { sources: found, skipped } = readSources(text.value);
+      read = found;
       const { added } = addSourceOps(doc(), read);
       go.disabled = added === 0;
       const same = read.length - added;
-      note.textContent = !text.value.trim() ? "" : read.length === 0 ? "No sources were found in this text. It has to be BibTeX, RIS or CSL-JSON, which every reference manager can export."
-        : `${count(read.length)} found${same ? `, ${same} of them listed already` : ""}.`;
+      note.textContent = !text.value.trim() ? "" : read.length === 0 && skipped ? "Nothing in this list has a title, an author or an address, so there is nothing to import."
+        : read.length === 0 ? "No sources were found in this text. It has to be BibTeX, RIS or CSL-JSON, which every reference manager can export."
+        : `${count(read.length)} found${same ? `, ${same} of them listed already` : ""}.${skipped ? ` ${skipped} more ${skipped > 1 ? "have" : "has"} no title, author or address, and can't be used.` : ""}`;
     };
     const load = async (f: File | undefined): Promise<void> => {
       if (!f) return;
