@@ -9,6 +9,7 @@ export * from "./model/position";
 export * from "./model/text";
 export * from "./model/defaults";
 export * from "./model/stylesheet";
+export { shareStyles } from "./model/styleOps";
 export * from "./model/blank";
 export * from "./model/lists";
 export * from "./model/carried";

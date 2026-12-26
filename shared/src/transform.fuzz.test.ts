@@ -4,6 +4,7 @@
 import { describe, expect, it } from "vitest";
 import type { Block, CharStyle, Document, Paragraph, TableBlock } from "./model/document";
 import { applyOp, type Op } from "./model/ops";
+import type { NamedStyle } from "./model/stylesheet";
 import { applyOps } from "./replay";
 import { completeOp } from "./shareOps";
 import type { DocPosition } from "./model/position";
@@ -23,7 +24,9 @@ const doc = (): Document =>
     ],
     bookmarks: { mine: { start: at("p", 1), end: at("p", 3) }, _Ref1: { start: at("q", 0), end: at("q", 2) }, _Ref2: { start: at("q", 0), end: at("q", 4), whole: true } },
     tocInstruction: "TOC", tocs: { figures: { instruction: "figures" } },
+    stylesheet: { defaultStyleId: "Normal", styles: [named("Normal"), named("Quote"), named("Note")] },
   }) as unknown as Document;
+const named = (id: string, name = id): NamedStyle => ({ id, name, char: {}, para: {} });
 const at = (blockId: string, offset: number): DocPosition => ({ blockId, offset });
 
 /** Every op worth telling apart on that document. `who` keeps new ids distinct. */
@@ -38,6 +41,7 @@ function ops(who: string): Op[] {
     const text = b === "p" ? "abcd" : "efgh";
     out.push({ type: "setRuns", blockId: b, runs: [{ text: text.slice(0, 3), style: { ...S, color: who } }, { text: text.slice(3), style: S }] });
     out.push({ type: "setRuns", blockId: b, runs: [{ text: text.slice(1, 3), style: { ...S, color: who } }], range: { start: 1, end: 3 } });
+    out.push({ type: "setRuns", blockId: b, runs: [{ text: text.slice(2), style: { ...S, color: who } }], range: { start: 2, end: 4 } });
     out.push({ type: "mergeParagraphs", firstBlockId: b });
     out.push({ type: "removeBlock", blockId: b });
     out.push({ type: "setParaStyle", blockId: b, patch: { align: who === "X" ? "right" : "center", ...(who === "X" ? { lineHeight: 2 } : { spaceAfterPx: 3 }) } });
@@ -58,15 +62,23 @@ function ops(who: string): Op[] {
     out.push({ type: "setTocInstruction", instruction }, { type: "setWordGoal", words: instruction === null ? null : who.charCodeAt(0) });
     for (const tocId of ["figures", "new"]) out.push({ type: "setTocList", tocId, instruction });
   }
+  for (const id of ["Quote", "New", `New${who}`]) {
+    out.push({ type: "setStyle", id, style: named(id, who) }, { type: "setStyle", id, style: null }, { type: "setStyle", id, style: null, unused: true });
+  }
+  // Not "Quote": one that is taken away as unused is gone for whoever starts to use it just then.
+  out.push({ type: "setDefaultStyle", id: who === "X" ? "Normal" : "Note" });
+  // All of them, as an older editor sends them.
+  out.push({ type: "setStylesheet", stylesheet: { defaultStyleId: "Normal", styles: [named("Normal"), named("Quote", who), named(`New${who}`)] } });
   return out.map((op) => completeOp(doc(), op));
 }
 
-/** Adjacent runs that look the same are the same text; where the seam is, is not content. */
+/** Adjacent runs that look the same are the same text; where the seam is, is not content, and
+ *  neither is the look of a paragraph without text. */
 const show = (blocks: Block[]): string =>
   blocks
     .map((b) =>
       b.kind === "paragraph"
-        ? `${b.id}[${b.style.align},${b.style.lineHeight},${b.style.spaceAfterPx}${b.style.sectionBreak ? ` §${b.style.sectionBreak.props.pageWidthPx}` : ""}]"${[...b.runs].map((r) => (r.style.color === "#000" ? r.text : `<${r.style.color}:${r.text}>`)).join("")}"`
+        ? `${b.id}[${b.style.align},${b.style.lineHeight},${b.style.spaceAfterPx}${b.style.sectionBreak ? ` §${b.style.sectionBreak.props.pageWidthPx}` : ""}]"${b.runs.filter((r) => r.text !== "").map((r) => (r.style.color === "#000" ? r.text : `<${r.style.color}:${r.text}>`)).join("")}"`
         : `${b.id}{${(b as TableBlock).rows.map((r) => `${JSON.stringify(r.props ?? null)}${r.cells.map((c) => show(c.blocks)).join("|")}`).join(" / ")}}`,
     )
     .join(" ");
@@ -81,8 +93,9 @@ const orderMayDiffer = (a: Op, b: Op): boolean =>
  *  with the text, and where text goes in at the edge of what is deleted, the end of a
  *  bookmark is before it or after it, as the order has it. So does a visible bookmark whose
  *  paragraph is removed. All have the same order in the end: that of the log. */
-const showRest = ({ tocInstruction, tocs, wordGoal, bookmarks }: Document, ops: Op[]): string =>
+const showRest = ({ tocInstruction, tocs, wordGoal, bookmarks, stylesheet }: Document, ops: Op[]): string =>
   JSON.stringify([
+    stylesheet!.defaultStyleId, stylesheet!.styles.map((s) => `${s.id} by ${s.name}`).sort(),
     tocInstruction, wordGoal, Object.entries(tocs ?? {}).sort(([a], [b]) => (a < b ? -1 : 1)),
     Object.entries(bookmarks ?? {})
       .filter(([name]) => ops.some((o) => o.type === "setBookmark" && o.name === name) && (name.startsWith("_") || !ops.some((o) => o.type === "removeBlock")))

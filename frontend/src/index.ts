@@ -11,7 +11,7 @@ import type { DocPosition, DocSelection, UserInfo } from "@cw/shared";
 import { isCollapsed, colorForId, userDisplayName, freshId, DEFAULT_CHAR_STYLE } from "@cw/shared";
 import type { ResolvedBehavior, ResolvedTheme } from "./config";
 import { INDENT_STEP_PX, ZOOM_STEP } from "./uiConstants";
-import { adoptDocument, applyEdit, canCite, completeOp, definitionOps, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op } from "@cw/shared";
+import { adoptDocument, applyEdit, canCite, completeOp, definitionOps, shareStyles, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op } from "@cw/shared";
 import { bandParagraphIds, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, headingLevels, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
 import { displayDocument, isBibliography, isDerivedField, isHiddenBookmark, isHostField, itemsOf, sourcesOf, type BibliographyData } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
@@ -619,6 +619,8 @@ export interface EditorOptions {
   citations?: CitationsOptions;
   /** Whether what brings sources can be sent on: an older server doesn't know the operations. */
   takesCitations?: () => boolean;
+  /** The same for styles one at a time: an older one gets all of them. */
+  takesStyles?: () => boolean;
   /** Whether others write in the document too, and it can have what this editor isn't given. */
   shared?: () => boolean;
   /** Seed the review overlay (e.g. a layer loaded from the backend). */
@@ -2150,16 +2152,17 @@ export function createEditor(
   const runOps = (ops: Op[], lenient = false): { applied: Op[]; inverses: Op[] } => {
     const applied: Op[] = [];
     const inverses: Op[] = [];
-    for (const raw of ops) {
+    const run = (raw: Op): void => {
       const op = completeOp(doc, raw);
       const res = lenient ? tryApplyEdit(doc, op) : applyEdit(doc, op);
-      if (!res) continue;
+      if (!res) return;
       inverses.unshift(res.inverse, ...restoreBookmarks(doc, res));
       doc = res.doc; // bookmarks included
       rebasePeers(res.mapPosition); // keep peer carets aligned with the edited text
       rebaseReviewLayer(res.mapPosition); // suggestion/comment anchors travel too
       applied.push(op);
-    }
+    };
+    for (const op of ops) shareStyles(doc, op, options.takesStyles?.() ?? true).forEach(run);
     // Structural records are block-keyed (no text range to ride mapPosition), so
     // GC them by block existence once the doc reaches its new shape.
     review = gcStructuralReviewLayer(review, doc);
