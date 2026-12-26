@@ -166,6 +166,13 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - Rejecting several suggestions that delete and divide the same paragraphs puts the text back where it was.
 - **Deleted paragraphs came back in the wrong order** when a suggestion that deletes several was rejected, and so did the PDF, print
   and Word show them before anybody had decided. This also puts right what is stored already.
+- **What was typed right behind a suggested deletion was lost** when the deletion was accepted, and it was missing in the final
+  view, the PDF and Word. Suggesting "60 days" for "30 days" was enough, if the new words were typed at the end. The same went for
+  text that somebody else typed behind or within a suggestion, also when an insertion was rejected. Now only typing on in your
+  own suggested insertion is part of it. In documents stored before, words that were suggested there are safe too. Update the server first,
+  then the editor; a tab that is still open from before accepts and rejects as it did, until it is reloaded.
+- Undoing a deletion brings back the suggestions that the text was in, not only the text, and redoing a suggested word covers
+  all of it, not only its first letter.
 - Accepting or rejecting a suggestion does so for all of its text, also when somebody has divided the paragraph since: the
   text stayed, and only the mark went.
 - Undo of a change to a source takes back only that, and leaves what somebody else has corrected in it since. Redoing the deletion

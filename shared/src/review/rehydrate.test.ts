@@ -49,6 +49,13 @@ describe("rehydrateReview — fast-forward anchors to head", () => {
     expect(rehydrateReview("d", base, 0, changes, [], checkpoint).suggestions).toEqual([]);
   });
 
+  it("takes out of a stored deletion what was suggested behind it since", () => {
+    const base = snap(docOf(para("p", "30 days60 days")));
+    const layer = { ...rehydrateReview("d", base, 0, [], []), suggestions: [sug("s1", 0, 14), { ...sug("s2", 7, 14), kind: "insert" as const, createdAt: 2 }] };
+    const after = [change(0, [{ type: "insertText", at: pos(0), text: "in " }])];
+    expect(rehydrateReview("d", base, 0, after, [], { layer, version: 0 }).suggestions.map((s) => s.anchor)).toEqual([{ start: pos(3), end: pos(10) }, { start: pos(10), end: pos(17) }]);
+  });
+
   it("leaves an anchor authored AFTER the edit untouched", () => {
     const base = snap(docOf(para("p", "Hello world")));
     const changes = [change(0, [{ type: "insertText", at: pos(0), text: "XX" }])];

@@ -457,7 +457,7 @@ function build(imported: Document, marks: Mark[], prefix: string, comments: Map<
         last.anchor = { ...last.anchor, end: { blockId, offset: to } };
         continue;
       }
-      latest[kind] = { id: freshId(), kind, anchor: { start: { blockId, offset: from }, end: { blockId, offset: to } }, author: m.author, createdAt: m.at, ...extra, ...(groupId ? { groupId } : {}) };
+      latest[kind] = { id: freshId(), kind, anchor: { start: { blockId, offset: from }, end: { blockId, offset: to } }, author: m.author, createdAt: m.at, ...extra, ...(kind === "format" ? {} : { exact: true }), ...(groupId ? { groupId } : {}) };
       review.suggestions.push(latest[kind]!);
     }
   }
