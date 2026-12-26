@@ -246,6 +246,15 @@ export function rejectSuggestion(doc: Document, review: ReviewLayer, id: string)
   return { ops, reviewOps };
 }
 
+/** The record goes once its text is changed. Text that is gone with its paragraph can come back,
+ *  so that part stays suggested. */
+function dropWithText(doc: Document, s: Suggestion): ReviewOp[] {
+  const ranges = rangesOf(s);
+  const gone = ranges.filter((r) => !locateParagraph(doc, r.start.blockId));
+  if (gone.length === 0) return [drop(s.id)];
+  return gone.length < ranges.length ? [{ type: "addSuggestion", s: withRanges(s, gone) }] : [];
+}
+
 type SettleOne = (doc: Document, review: ReviewLayer, id: string, was: Document, onTheWay?: Map<string, Block>) => Resolution | null;
 
 function acceptOne(doc: Document, review: ReviewLayer, id: string): Resolution | null {
@@ -253,14 +262,14 @@ function acceptOne(doc: Document, review: ReviewLayer, id: string): Resolution |
   if (!s) return null;
   // structural + format + insert are already applied to the live doc → accept is
   // a pure record drop. Only a tracked DELETE still needs its destructive op.
-  return s.kind === "delete" ? { ops: deleteAnchorOp(doc, s), reviewOps: [drop(id)] } : { ops: [], reviewOps: [drop(id)] };
+  return s.kind === "delete" ? { ops: deleteAnchorOp(doc, s), reviewOps: dropWithText(doc, s) } : { ops: [], reviewOps: [drop(id)] };
 }
 
 function rejectOne(doc: Document, review: ReviewLayer, id: string, was: Document, onTheWay?: Map<string, Block>): Resolution | null {
   const s = review.suggestions.find((x) => x.id === id);
   if (!s) return null;
-  if (s.kind === "insert") return { ops: deleteAnchorOp(doc, s), reviewOps: [drop(id)] };
-  if (s.kind === "format") return { ops: formatRejectOp(doc, s), reviewOps: [drop(id)] };
+  if (s.kind === "insert") return { ops: deleteAnchorOp(doc, s), reviewOps: dropWithText(doc, s) };
+  if (s.kind === "format") return { ops: formatRejectOp(doc, s), reviewOps: dropWithText(doc, s) };
   if (s.kind === "structural") return { ops: structuralRejectOps(doc, s, was, onTheWay), reviewOps: [drop(id)] };
   return { ops: [], reviewOps: [drop(id)] }; // delete → keep text, drop record
 }
@@ -314,12 +323,14 @@ function settle(doc: Document, review: ReviewLayer, which: readonly Suggestion[]
   const texts = new Map(structural.length > 0 ? [...formats, ...text].filter((s) => rangesOf(s).every((r) => locateParagraph(doc, r.start.blockId))).map((s) => [s.id, anchoredText(doc, s)]) : []);
   const ops: Op[] = [];
   const reviewOps: ReviewOp[] = [];
+  const all = which.length === review.suggestions.length; // then nothing brings anything back
   for (const s of [...structural, ...formats, ...text]) {
     const { id, groupId } = s;
     const was = groupId !== undefined && groupId === last.groupId ? last.doc : runDoc;
     last = { doc: runDoc, groupId };
     const r = one(runDoc, runReview, id, was, moves.has(s) ? onTheWay : undefined);
     if (!r) continue;
+    if (all) r.reviewOps = [drop(id)];
     // What came back can have other text at that place: then it stays.
     const about = texts.get(id);
     const now = about !== undefined && runReview.suggestions.find((x) => x.id === id);

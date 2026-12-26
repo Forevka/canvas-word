@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { strFromU8, unzipSync } from "fflate";
 import {
-  acceptAllSuggestions, applyEdit, applyReviewOps, bakeReview, blankDocument, blockById, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, emptyReview, rebaseReview, rejectSuggestion, shownSuggestions,
+  acceptAllSuggestions, acceptSuggestion, applyEdit, applyReviewOps, bakeReview, blankDocument, blockById, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, emptyReview, rebaseReview, rejectSuggestion, shownSuggestions,
   type Block, type Document, type Op, type Paragraph, type ReviewLayer, type TableBlock,
 } from "@cw/shared";
 import { deleteBackward, deleteTableCmd, deleteTableColumnCmd, deleteTableRowCmd, insertText, setCharStyle } from "../editor/commands";
@@ -81,4 +81,21 @@ describe("a suggestion in what is then deleted", () => {
     expect([warnings.map((w) => w.code).filter((c) => c !== "image-unresolved"), wordText(xml, "reject")]).toEqual([[], plain(start())]);
     expect(wordText(xml, "accept")).toEqual(plain(bakeReview(s.doc, s.review, "accept")));
   });
+});
+
+it("a deletion in a paragraph that is gone can be decided once that is back", () => {
+  const settle = (s: State, how: typeof acceptSuggestion, id: string): State => {
+    const r = how(s.doc, s.review, id)!;
+    const next = run(s, r.ops);
+    return { ...next, review: applyReviewOps(next.review, r.reviewOps) };
+  };
+  // p2 and p3 become one, and then that goes, too.
+  const one = suggest({ doc: start(), review: emptyReview("d"), undo: [] }, "ann", deleteBackward(), ["p2", 6], ["p3", 5]);
+  const both = suggest(one, "ben", () => ({ ops: [{ type: "removeBlock", blockId: "p2" }], selectionAfter: null, origin: "command" }), ["p2", 0]);
+  const accepted = settle(both, acceptSuggestion, one.review.suggestions[0]!.id);
+  const back = settle(accepted, rejectSuggestion, both.review.suggestions.at(-1)!.id);
+  expect(looks(back.doc.blocks).slice(0, 3)).toEqual(["First one", "Second oneThird one", "text a1|text b1"]);
+  const left = shownSuggestions(back.doc, back.review);
+  expect(left.map((s) => s.kind)).toEqual(["delete", "delete"]);
+  expect(looks(left.reduce((s, { id }) => settle(s, acceptSuggestion, id), back).doc.blocks)[1]).toBe("Second one");
 });
