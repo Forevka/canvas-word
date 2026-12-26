@@ -355,6 +355,24 @@ try {
     await setText("a", before);
   });
 
+  await step("a menu that is replaced as it opens stops listening for keys", async () => {
+    await clickInto("a");
+    const taken = await page.evaluate(async () => {
+      const area = document.querySelector("#a .cw-app");
+      const box = area.getBoundingClientRect();
+      const open = () => area.dispatchEvent(new MouseEvent("contextmenu", { clientX: box.x + box.width / 2, clientY: box.y + 200, bubbles: true, cancelable: true }));
+      open();
+      open();
+      await new Promise((r) => setTimeout(r, 50));
+      const menus = document.querySelectorAll(".cw-menu");
+      if (menus.length !== 1) throw new Error(`${menus.length} menus`);
+      [...menus[0].querySelectorAll("[role=menuitem]")].find((e) => e.textContent.startsWith("Bold")).dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      if (document.querySelector(".cw-menu")) throw new Error("still open");
+      return !document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    });
+    assert(!taken, "a closed menu took the arrow key");
+  });
+
   await step("every side panel can be scrolled to its end", async () => {
     await page.evaluate(async () => {
       const host = document.getElementById("b");
@@ -440,6 +458,242 @@ try {
       return result;
     });
     assert.deepEqual(opened, { scrolled: 0, fits: true });
+  });
+
+  await step("features that the host leaves out are offered nowhere, and the others everywhere", async () => {
+    // All that is offered for making one of these, by where it is found. Whoever adds a way adds it here.
+    const REMOVABLE = [
+      "ribbon: Layout/Watermark (text or a picture behind the text of every page)",
+      "ribbon: References/Number headings",
+      "ribbon: References/group Captions",
+      "ribbon: References/Insert caption — number a picture, table or equation",
+      "ribbon: References/List of figures, tables or equations…",
+      "ribbon: References/Cross-reference to a heading, figure, table, note or bookmark…",
+      "ribbon: tab Mailings",
+      "ribbon: Mailings/group Letters to",
+      "ribbon: Mailings/Recipients — the list of people who get a letter",
+      "ribbon: Mailings/group Write",
+      "ribbon: Mailings/Insert field — a name, an address or anything else from your list",
+      "ribbon: Mailings/Rule — words that depend on the recipient",
+      "ribbon: Mailings/group Finish",
+      "ribbon: Mailings/Preview — see the letter of each recipient",
+      "ribbon: Mailings/Finish — make the letters as Word or PDF files",
+      "ribbon: Review/group Compare",
+      "ribbon: Review/Compare — see what is different in another version of this document",
+      "palette: Watermark (text or a picture behind the text of every page)",
+      "palette: Number headings",
+      "palette: Insert caption — number a picture, table or equation",
+      "palette: List of figures, tables or equations…",
+      "palette: Cross-reference to a heading, figure, table, note or bookmark…",
+      "palette: Recipients — the list of people who get a letter",
+      "palette: Insert field — a name, an address or anything else from your list",
+      "palette: Rule — words that depend on the recipient",
+      "palette: Preview — see the letter of each recipient",
+      "palette: Finish — make the letters as Word or PDF files",
+      "palette: Compare — see what is different in another version of this document",
+      "minimal bar: Caption…",
+      "minimal bar: Cross-reference…",
+      "insert menu: Caption…",
+      "insert menu: List of figures…",
+      "insert menu: Cross-reference…",
+      "right click: Insert Caption…",
+      "right click: Insert Cross-reference…",
+      "right click: Number This Equation",
+      "right click: Edit Field (REF)…",
+      "right click: Edit Field (PAGEREF)…",
+      "floating bar: Number this equation",
+      "kinds of field: Cross-reference — text (REF)",
+      "kinds of field: Cross-reference — page (PAGEREF)",
+    ];
+    // The list above can't know of a new entry that forgot to say what it belongs to. Its words can.
+    const NAMES = /caption|cross-ref|list of (fig|tab)|number (this|the) (eq|head)|number headings|mail|recipient|letters|compare|watermark/i;
+    const FEATURES = ["captions", "citations", "watermark", "mailMerge", "compare"];
+    const NONE = Object.fromEntries(FEATURES.map((f) => [f, false]));
+
+    await page.evaluate(async (features) => {
+      const host = document.getElementById("b");
+      host.style.height = "1400px";
+      window.used = [];
+      window.b = new WordCanvas({ container: host, features, onFeatureUsed: (f) => used.push(f), view: { zoom: 1 } });
+      const h = await b.whenReady();
+      // One of everything that has a menu of its own, on one page.
+      const doc = __cw.sampleDoc();
+      const first = (fits) => doc.blocks.find(fits);
+      const plain = first((x) => x.kind === "paragraph" && !x.style.list && !/Heading/.test(x.style.namedStyle ?? ""));
+      const empty = { ...plain, id: "empty", runs: [{ ...plain.runs[0], text: "", style: { ...plain.runs[0].style, fieldId: undefined } }] };
+      const field = first((x) => x.kind === "paragraph" && x.runs.some((r) => doc.fields?.[r.style.fieldId]?.spec?.type === "REF"));
+      const blocks = [empty, field, ...["image", "shape", "equation", "table"].map((kind) => first((x) => x.kind === kind))];
+      if (blocks.some((x) => !x)) throw new Error("the sample document has lost a kind of block");
+      h.setDocument({ ...doc, section: { ...doc.section, header: undefined, footer: undefined }, blocks });
+      await new Promise((r) => setTimeout(r, 500));
+    }, NONE);
+
+    /** Everything that is offered, as "where: what". */
+    const offered = async () => {
+      const found = await page.evaluate(async () => {
+        const host = document.getElementById("b");
+        const found = new Set();
+        const soon = () => new Promise((r) => setTimeout(r, 20));
+        const shown = (e) => getComputedStyle(e).display !== "none" && e.getClientRects().length > 0;
+        const see = (where, what) => found.add(`${where}: ${what.trim()}`);
+        const readMenu = (where) => {
+          for (const row of document.querySelectorAll(".cw-menu [role=menuitem]")) {
+            see(where, row.querySelector(".cw-menu-lbl").textContent);
+            if (!row.hasAttribute("aria-haspopup")) continue;
+            row.dispatchEvent(new MouseEvent("mouseenter"));
+            for (const e of [...document.querySelectorAll(".cw-menu")].at(-1).querySelectorAll(".cw-menu-lbl")) see(where, e.textContent);
+          }
+        };
+        const closeMenu = async () => { await soon(); window.dispatchEvent(new Event("blur")); };
+
+        for (const tab of host.querySelectorAll("[data-ribbon-tab]")) {
+          if (!shown(tab)) continue;
+          see("ribbon", `tab ${tab.textContent}`);
+          tab.click();
+          for (const g of host.querySelectorAll(".rib-panel.active .rib-group")) if (shown(g)) see("ribbon", `${tab.textContent}/group ${g.querySelector(".rib-label").textContent}`);
+          for (const e of host.querySelectorAll(".rib-panel.active [data-ribbon-item]")) if (shown(e)) see("ribbon", `${tab.textContent}/${e.title || e.dataset.ribbonItem}`);
+        }
+        host.querySelector("[data-ribbon-tab=home]").click();
+        host.querySelector(".cw-minibar-insert").click();
+        readMenu("minimal bar");
+        await closeMenu();
+
+        const area = host.querySelector(".cw-app");
+        const box = area.getBoundingClientRect();
+        for (let y = box.top + 10; y < box.bottom - 10; y += 20) {
+          for (let x = box.left + 60; x < box.right - 30; x += 90) {
+            area.dispatchEvent(new MouseEvent("contextmenu", { clientX: x, clientY: y, bubbles: true, cancelable: true }));
+            readMenu("right click");
+            for (const e of document.querySelectorAll(".cw-ctxbar button")) if (shown(e)) see("floating bar", e.title || e.textContent);
+          }
+          await soon();
+          for (const e of document.querySelectorAll(".cw-ctxbar button")) if (shown(e)) see("floating bar", e.title || e.textContent);
+        }
+        await closeMenu();
+        __cw.editor.setSelection({ anchor: { blockId: "empty", offset: 0 }, focus: { blockId: "empty", offset: 0 } });
+        return [...found];
+      });
+      const read = (where, selector) => page.evaluate(([w, s]) => [...document.querySelectorAll(s)].map((e) => `${w}: ${e.textContent.trim()}`), [where, selector]);
+      const press = async (keys, where, selector) => {
+        await focus("b");
+        await page.keyboard.press(keys);
+        await page.waitForSelector(selector);
+        found.push(...(await read(where, selector)));
+        await page.waitForTimeout(50); // a menu listens for keys a moment after it opens
+        await page.keyboard.press("Escape");
+        await page.waitForSelector(selector, { state: "detached" });
+      };
+      await press("/", "insert menu", ".cw-menu .cw-menu-lbl");
+      await press("Control+Shift+P", "palette", ".cw-palette-item .lbl");
+      await press("Control+/", "shortcuts", ".cw-keys-row .lbl");
+      await focus("b");
+      await page.keyboard.press("Shift+F10");
+      await page.locator(".cw-menu [role=menuitem]", { hasText: "Insert Field…" }).click();
+      found.push(...(await read("kinds of field", ".cw-fc-modal select:first-of-type option")));
+      await page.keyboard.press("Escape");
+      return [...new Set(found)];
+    };
+
+    const without = await offered();
+    assert.deepEqual(without.filter((x) => NAMES.test(x) && !/lists of figures/.test(x)), [], "still offered with everything off");
+    // What the arrows in the ribbon open, too.
+    const dropped = await page.evaluate(async () => {
+      const labels = [];
+      for (const tab of document.querySelectorAll("#b [data-ribbon-tab]")) {
+        if (getComputedStyle(tab).display === "none") continue;
+        tab.click();
+        for (const button of document.querySelectorAll("#b .rib-panel.active button:has(.caret)")) {
+          if (!button.getClientRects().length || button.disabled) continue;
+          button.click();
+          await new Promise((r) => setTimeout(r, 20));
+          labels.push(...[...document.querySelectorAll(".cw-pop button, .cw-menu-lbl")].map((e) => e.title || e.textContent));
+          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+          window.dispatchEvent(new Event("blur"));
+        }
+      }
+      return labels;
+    });
+    assert(dropped.length > 50, "the drop-downs were not read");
+    assert.deepEqual(dropped.filter((x) => NAMES.test(x)), []);
+    await page.evaluate(() => b.setFeatures({}));
+    const all = await offered();
+    assert.deepEqual(REMOVABLE.filter((x) => !all.includes(x)), [], "not offered with everything on");
+    assert.deepEqual(all.filter((x) => !without.includes(x)).sort(), [...REMOVABLE].sort(), "exactly these depend on the features");
+    assert.deepEqual(without.filter((x) => !all.includes(x)), []);
+    for (const where of ["ribbon", "palette", "minimal bar", "insert menu", "right click", "floating bar", "shortcuts", "kinds of field"]) {
+      assert(without.some((x) => x.startsWith(`${where}: `)), `nothing was read from: ${where}`);
+    }
+    assert.deepEqual(await page.evaluate(() => used), [], "opening menus is not using");
+
+    // The host hears of the first of each kind, and not of an undo.
+    await focus("b");
+    await page.keyboard.press("/");
+    await page.locator(".cw-menu [role=menuitem]", { hasText: "List of figures…" }).click();
+    await page.locator(".cw-ref-modal button.primary").click();
+    assert.deepEqual(await page.evaluate(() => used), ["captions"]);
+    await page.keyboard.press("Control+Z");
+    await page.keyboard.press("Control+Y");
+    await page.evaluate(async () => {
+      const h = await b.whenReady();
+      (await h.compareWith(h.getDocument())).close();
+      (await h.compareWith(h.getDocument())).close();
+    });
+    assert.deepEqual(await page.evaluate(() => used), ["captions", "compare"]);
+    // One that is there can be taken out without the feature, and that isn't using it.
+    const watermark = page.locator("#b [data-ribbon-item][title^=Watermark]");
+    const inMenu = () => page.locator(".cw-menu [role=menuitem]").allTextContents();
+    await page.locator("#b [data-ribbon-tab=layout]").click();
+    await watermark.click();
+    await page.locator(".cw-menu [role=menuitem]", { hasText: "DRAFT" }).click();
+    assert.deepEqual(await page.evaluate(() => used), ["captions", "compare", "watermark"]);
+    await page.evaluate(() => b.setFeatures({ watermark: false }));
+    await watermark.click();
+    assert.deepEqual(await inMenu(), ["Remove watermark"]);
+    await page.locator(".cw-menu [role=menuitem]", { hasText: "Remove watermark" }).click();
+    await watermark.waitFor({ state: "hidden" });
+    await page.evaluate(() => b.setFeatures({}));
+    await watermark.waitFor();
+    // While its tab is open, too.
+    await page.locator("#b [data-ribbon-tab=mailings]").click();
+    await page.evaluate(() => b.setFeatures({ mailMerge: false }));
+    assert.equal(await page.locator("#b .rib-tab.active").textContent(), "Home");
+    await page.evaluate(() => { b.destroy(); document.getElementById("b").style.height = ""; });
+  });
+
+  await step("the version history offers to compare only if the host wants that", async () => {
+    // A server that has one document with one version.
+    const online = await browser.newPage();
+    online.on("pageerror", (e) => errors.push(String(e)));
+    await online.goto(origin);
+    await online.waitForFunction(() => window.loaded);
+    const doc = await online.evaluate(async () => {
+      const w = new WordCanvas({ container: document.getElementById("a") });
+      const d = (await w.whenReady()).getDocument();
+      w.destroy();
+      return d;
+    });
+    await online.route(`${origin}/api/**`, (route) => {
+      const path = new URL(route.request().url()).pathname;
+      const json = path.endsWith("/document") ? { doc, version: 0, role: "write" }
+        : path.endsWith("/versions") ? { versions: [{ version: 0, name: "First draft", firstName: "Ada", lastName: "Byron", createdAt: Date.now() }] }
+        : path.endsWith("/review") ? { layer: { suggestions: [], threads: [] }, version: 0 }
+        : { changes: [], activity: [] };
+      return route.fulfill({ json });
+    });
+    await online.routeWebSocket(/\/api\/ws/, (ws) => ws.onMessage((m) => {
+      if (JSON.parse(m).type === "hello") ws.send(JSON.stringify({ type: "ready", protocol: 2, role: "write", head: 0 }));
+    }));
+    for (const compare of [true, false]) {
+      await online.evaluate(async ([backendUrl, on]) => {
+        window.v = new WordCanvas({ container: document.getElementById("a"), backendUrl, docId: "d1", manageUrl: false, view: { activity: true }, features: { compare: on } });
+        await v.whenReady();
+      }, [`${origin}/api`, compare]);
+      await online.locator(".cw-versions-row").click();
+      await online.locator(".cw-ver-foot button", { hasText: "Restore this version" }).waitFor();
+      assert.equal(await online.locator(".cw-ver-foot button", { hasText: "Compare with now" }).count(), compare ? 1 : 0);
+      await online.evaluate(() => v.destroy());
+    }
+    await online.close();
   });
 
   await step("destroy before ready cancels the mount (React StrictMode)", async () => {

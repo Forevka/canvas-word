@@ -20,6 +20,8 @@ export interface FieldConstructorOptions {
   baseStyle: CharStyle;
   /** "now" for the DATE/TIME preview. */
   now?: Date;
+  /** Whether to offer cross-references. Default true. */
+  references?: boolean;
   onApply: (spec: FieldSpec) => void;
   /** Paint the result preview into `host` in the document's real font (via a child
    *  document) instead of plain text. Reuses `host` across refreshes. */
@@ -35,6 +37,7 @@ export interface FieldConstructorHandle {
 /** Captions and what refers to them have dialogs of their own (referenceDialogs.ts). */
 export type ConstructedSpec = Exclude<FieldSpec, { type: "SEQ" | "STYLEREF" | "NOTEREF" }>;
 type FieldType = ConstructedSpec["type"];
+export const isReference = (type: FieldSpec["type"]): boolean => type === "REF" || type === "PAGEREF";
 
 const TYPES: { value: FieldType; label: string }[] = [
   { value: "PAGE", label: "Page number (PAGE)" },
@@ -124,7 +127,7 @@ export function showFieldConstructor(opts: FieldConstructorOptions): FieldConstr
 
   // Type picker
   const typeSel = el("select");
-  for (const t of TYPES) typeSel.append(option(t.value, t.label));
+  for (const t of TYPES) if (opts.references !== false || !isReference(t.value)) typeSel.append(option(t.value, t.label));
   typeSel.value = opts.initial?.type ?? "PAGE";
   left.append(labelled("Field type", typeSel));
 

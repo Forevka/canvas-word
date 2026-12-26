@@ -12,6 +12,7 @@ import type { DecorationSpec } from "../decorations";
 import type { ExportWarning } from "../export/exportDocument";
 import type { ChromePreset, CjkConfig, ContextToolbarSpec, DefaultStyleOverrides, EditorBehavior, EditorTheme, FloatingToolbarConfig, FontsConfig } from "../config";
 import type { CustomizeRibbon } from "../ribbon";
+import type { Feature, FeatureOptions } from "../features";
 import type { EditorCommand } from "../commands";
 import type { LoadProgress } from "./loadProgress";
 
@@ -187,6 +188,8 @@ export interface EditorHandle {
   setKnownUsers(users: UserInfo[]): void;
   /** Turn spellcheck on with another source, or off with null. */
   setSpellcheck(spellcheck: SpellcheckOptions | null): void;
+  /** Leave other features out. Replaces what `features` or the last call said. */
+  setFeatures(features: FeatureOptions): void;
   acceptSuggestion(id: string): void;
   rejectSuggestion(id: string): void;
   acceptAllSuggestions(): void;
@@ -299,6 +302,18 @@ export interface WordCanvasRuntime {
   /** Customize the ribbon: reorder/remove built-ins by id and add custom tabs,
    *  groups, and buttons. Called once at mount with a mutation API. */
   customizeRibbon?: CustomizeRibbon | undefined;
+  /** Leave whole features out: with `false`, nothing in the editor offers to make one. What a
+   *  document already has stays, and can be deleted. All are on by default. `captions` is captions,
+   *  their lists, cross-references, equation numbers and heading numbers; `mailMerge` is the
+   *  Mailings tab; `compare` is Review ▸ Compare and "Compare with now" of the version history;
+   *  `watermark` is Layout ▸ Watermark, which only removes one then.
+   *  `citations` has no effect yet. Your own calls, such as `compareWith()`, work
+   *  all the same. Change it later with `setFeatures`. */
+  features?: FeatureOptions | undefined;
+  /** Somebody used one of these features: put in a caption, list, cross-reference, number or
+   *  watermark, finished letters, or opened a comparison. Called at most once for each while this editor
+   *  lives, and never for undo, an opened file or what others do. */
+  onFeatureUsed?: ((feature: Feature) => void) | undefined;
   /** Custom commands + optional keybindings (the command/keymap registry). */
   commands?: EditorCommand[] | undefined;
 }

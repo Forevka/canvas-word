@@ -72,11 +72,11 @@ export function columnsMenu(editor: LayoutMenuEditor, more: () => void): MenuEnt
   ];
 }
 
-/** `custom` opens the dialog for a text or picture of one's own. */
-export function watermarkMenu(editor: LayoutMenuEditor, custom: () => void): MenuEntry[] {
+/** `add` puts one in; `custom` opens the dialog for a text or picture of one's own. */
+export function watermarkMenu(editor: LayoutMenuEditor, add: (cmd: Command) => void, custom: () => void): MenuEntry[] {
   const now = editor.getDocument().watermark;
-  const set = (watermark: Watermark | null) => () => {
-    editor.dispatch(setWatermarkCmd(watermark));
+  const set = (watermark: Watermark) => () => {
+    add(setWatermarkCmd(watermark));
     editor.focus();
   };
   const ready = ["DRAFT", "CONFIDENTIAL"];
@@ -86,11 +86,12 @@ export function watermarkMenu(editor: LayoutMenuEditor, custom: () => void): Men
     ...ready.map((text): MenuEntry => ({
       kind: "item",
       label: text,
+      feature: "watermark",
       ...(current === text ? { shortcut: "✓" } : {}),
       onClick: set({ kind: "text", text, ...PLAIN_WATERMARK, ...(now?.notOnFirst ? { notOnFirst: true } : {}) }),
     })),
-    { kind: "item", label: "Custom watermark…", ...(now && !current ? { shortcut: "✓" } : {}), onClick: custom },
+    { kind: "item", label: "Custom watermark…", feature: "watermark", ...(now && !current ? { shortcut: "✓" } : {}), onClick: custom },
     { kind: "sep" },
-    { kind: "item", label: "Remove watermark", disabled: !now, onClick: set(null) },
+    { kind: "item", label: "Remove watermark", disabled: !now, onClick: () => { editor.dispatch(setWatermarkCmd(null)); editor.focus(); } },
   ];
 }

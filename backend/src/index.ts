@@ -13,9 +13,9 @@ export type { AdminCredentials } from "./admin/auth";
 
 export {
   DEFAULT_NAMESPACE, DocumentExistsError, PgChangeStore,
-  type ActivityEntry, type ApiTokenRecord, type ChangeStore, type CreateDocumentOptions, type DeliveryRecord,
+  type ActivityEntry, type ApiTokenRecord, type ChangeStore, type CreateDocumentOptions, type ClaimedDelivery, type DeliveryOutcome, type DeliveryRecord,
   type DocumentActivity, type DocumentBrief, type DocumentInfo, type DocumentRef, type DocumentSummary, type ListDocumentsQuery, type MediaRecord,
-  type NamespaceUsage, type PgStoreOptions, type ReviewBatch, type StoredDelivery, type UserSummary, type VersionRecord, type WebhookRecord,
+  type NamespaceUsage, type NewDelivery, type PgStoreOptions, type RetryClaim, type ReviewBatch, type StoredDelivery, type UserSummary, type VersionRecord, type WebhookRecord,
 } from "./store/ChangeStore";
 export { MemoryChangeStore } from "./store/memoryStore";
 export { copyDocument, type CopyOptions } from "./store/copyDocument";

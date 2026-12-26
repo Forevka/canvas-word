@@ -196,6 +196,7 @@
 . interface EditorHandle.setCustomBlockData
 . interface EditorHandle.setDecorations
 . interface EditorHandle.setDocument
+. interface EditorHandle.setFeatures
 . interface EditorHandle.setKnownUsers
 . interface EditorHandle.setMode
 . interface EditorHandle.setSpellcheck
@@ -224,6 +225,8 @@
 . interface ExportWarning.code
 . interface ExportWarning.count
 . interface ExportWarning.detail?
+. type Feature
+. type FeatureOptions
 . interface FieldResolveRequest
 . interface FieldResolveRequest.docId?
 . interface FieldResolveRequest.fieldId
@@ -312,6 +315,7 @@
 . interface RibbonActionContext.setCustomBlockData
 . interface RibbonActionContext.setDecorations
 . interface RibbonActionContext.setDocument
+. interface RibbonActionContext.setFeatures
 . interface RibbonActionContext.setKnownUsers
 . interface RibbonActionContext.setMode
 . interface RibbonActionContext.setSpellcheck
@@ -425,6 +429,7 @@
 . class WordCanvas.replyToComment
 . class WordCanvas.resolveThread
 . class WordCanvas.setDocument
+. class WordCanvas.setFeatures
 . class WordCanvas.setKnownUsers
 . class WordCanvas.setMode
 . class WordCanvas.setSpellcheck
@@ -457,12 +462,14 @@
 . interface WordCanvasOptions.develop?
 . interface WordCanvasOptions.docId?
 . interface WordCanvasOptions.documentTitle?
+. interface WordCanvasOptions.features?
 . interface WordCanvasOptions.floatingToolbar?
 . interface WordCanvasOptions.fonts?
 . interface WordCanvasOptions.getAuthToken?
 . interface WordCanvasOptions.knownUsers?
 . interface WordCanvasOptions.manageUrl?
 . interface WordCanvasOptions.mode?
+. interface WordCanvasOptions.onFeatureUsed?
 . interface WordCanvasOptions.onLoadProgress?
 . interface WordCanvasOptions.onSave?
 . interface WordCanvasOptions.onShareLink?

@@ -152,8 +152,22 @@ left the document alone for two minutes (`SUGGESTION_QUIET_MS`), or when the ses
 took back in the meantime isn't counted. It doesn't say whether suggestions were accepted or rejected.
 
 Verify a request with its `X-CW-Signature` header: `sha256=` and the HMAC-SHA256 of the body with your
-secret, in hex. A request that fails is tried again, so an event can arrive twice: remember the `id`.
-However many servers you run, each event comes from one of them.
+secret, in hex. However many servers you run, each event comes from one of them.
+
+Answer with a 2xx within 15 seconds. **If you are away**, it is tried again: after 1 s, 5 s, 25 s, 2 min and
+10 min, so six times within about 13 minutes.
+
+- That goes for no connection, no answer in time, 408, 429 and 5xx. Anything else is final. A `Retry-After`
+  can make a pause longer, up to 10 minutes. `WEBHOOK_MAX_ATTEMPTS`, `WEBHOOK_BACKOFF_BASE_MS` and
+  `WEBHOOK_BACKOFF_MAX_MS` change the number and the pauses, each five times as long as the one before.
+- **An event can arrive twice**, when your answer got lost. Its `id` and body are the same each time, so remember the `id`.
+- **An event can arrive before an earlier one** that is being tried again. Go by its `ts`, or fetch what is true now.
+- What waits is in the database, not in memory. It survives a restart of this server, and another instance takes
+  over what one left behind. Each instance tries again at most 5 at a time for one webhook and 100 in all;
+  the rest wait their turn and hold up nothing else. After a day they are given up.
+- A webhook that you delete or switch off isn't called any more, nor for an event it no longer lists.
+- `GET /admin/webhooks/:id/deliveries` and the dashboard show each delivery with the number of tries, how the last
+  one went, and when the next is (`retryAt`). `POST /admin/deliveries/:id/resend` sends one again at once.
 
 ## Namespaces
 

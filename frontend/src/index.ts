@@ -64,31 +64,22 @@ import { parseOoxmlFragment } from "./import/docx/fragment";
 import { mediaUrl, registerMediaBytes } from "./media/store";
 import { importDocx } from "./import/docx/importDocx";
 import { showContextMenu, type ContextMenuHandle, type MenuEntry } from "./ui/contextMenu";
+import { createFeatures, type Feature, type Features } from "./features";
+import { lazyDialog } from "./ui/lazyDialog";
 import { showSdtInspector, type SdtInspectorData, type SdtInspectorHandle } from "./ui/sdtInspector";
-import type { FieldConstructorOptions } from "./ui/fieldConstructor";
-import { whenLoaded } from "./ui/whenLoaded";
+import { isReference, showFieldConstructor } from "./ui/fieldConstructor";
 import { showInputDialog } from "./ui/inputDialog";
 // Lazy: the equation editor carries the LaTeX toolchain — load it on the
-// context-menu click, not in the core editor chunk (see editorApp.ts). Guarded
-// against double-invocation while the chunk loads (two fast clicks must not open
-// two dialogs) and against a failed chunk load (offline embedder).
-let equationEditorLoading = false;
-const withEquationEditor = (use: (mod: typeof import("./ui/equationEditor")) => void): void => {
-  if (equationEditorLoading) return;
-  equationEditorLoading = true;
-  import("./ui/equationEditor")
-    .then(use)
-    .catch((e: unknown) => console.warn("[wordcanvas] failed to load the equation editor:", e))
-    .finally(() => { equationEditorLoading = false; });
-};
-// So are the dialogs for captions and cross-references.
-const withReferenceDialogs = (use: (mod: typeof import("./ui/referenceDialogs")) => void): void => {
-  import("./ui/referenceDialogs").then(use).catch((e: unknown) => console.warn("[wordcanvas] failed to load the dialog:", e));
-};
+// context-menu click, not in the core editor chunk (see editorApp.ts).
+const withEquationEditor = lazyDialog(() => import("./ui/equationEditor"));
+// So are other large dialogs that are opened now and then.
+const withReferenceDialogs = lazyDialog(() => import("./ui/referenceDialogs"));
+const withStyleManager = lazyDialog(() => import("./ui/styleManager"));
+const withTableProperties = lazyDialog(() => import("./ui/tableProperties"));
 import { captionSuggestion, equationHasNumber, numberEquationCmd, removeCaptionListCmd, updateCaptionListCmd } from "./editor/referenceCommands";
 import { showTocProperties } from "./ui/tocProperties";
 import type { StyleManagerHandle } from "./ui/styleManager";
-import { showTableProperties, type BorderStyleName, type CellTextDir, type TablePropertiesHandle } from "./ui/tableProperties";
+import type { BorderStyleName, CellTextDir, TablePropertiesHandle } from "./ui/tableProperties";
 import { createA11yMirror, imageName } from "./a11y/mirror";
 import { shapeAccessibleName, describeShapeSelected, describeShapeMoved, describeShapeRotated } from "./a11y/shapeAnnounce";
 import {
@@ -445,6 +436,7 @@ export interface Editor {
   captionListAtCaret(): string | null;
   /** Can this equation be given a number? Not if it has one, or is in a table. */
   canNumberEquation(blockId: string): boolean;
+  numberEquation(blockId: string): void;
   /** True when the caret is inside a Table-of-Contents entry paragraph. */
   caretInToc(): boolean;
   /** True when the caret is collapsed in an empty paragraph (drives the Notion-style
@@ -660,6 +652,8 @@ export interface EditorOptions {
    *  drawing shape (numeric width/height/rotation/offset). Wired by the app chrome
    *  to `showShapeSizePosition`; when absent, the shape context menu omits the entry. */
   onEditShapeSizePosition?: () => void;
+  /** What the host leaves out, and whom to tell what is used. Absent ⇒ everything is offered. */
+  features?: Features;
 }
 
 /** Request passed to a custom-field resolver. */
@@ -735,6 +729,8 @@ export function createEditor(
 ): Editor {
   const engine = options.engine ?? createLayoutEngine();
   const surfaces = options.surfaces ?? createSurfaceManager(container);
+  const features = options.features ?? createFeatures();
+  let destroyed = false; // a dialog may still be loading
   // Editor mode. "view" short-circuits the mutation pipeline (commit/undo/redo)
   // so the document can be read/selected/copied but never authored; remote ops
   // bypass it. "suggest" routes edits through the review interceptor. `readonly`
@@ -3266,8 +3262,8 @@ export function createEditor(
   /** Open the field constructor with its result preview rendered by a child
    *  document (the field's result in the document's real font, not plain text). */
   const openFieldConstructor = (
-    config: Pick<FieldConstructorOptions, "initial" | "baseStyle" | "onApply">,
-  ): void => whenLoaded(import("./ui/fieldConstructor"), ({ showFieldConstructor }) => {
+    config: Pick<Parameters<typeof showFieldConstructor>[0], "initial" | "baseStyle" | "references" | "onApply">,
+  ): void => {
     const child = createChildDocument({ getStyleContext, makeEditor: makeChildEditor });
     showFieldConstructor({
       surfaces,
@@ -3276,7 +3272,7 @@ export function createEditor(
       renderResult: (host, runs) => child.render(host, { kind: "runs", runs }),
       onClose: () => child.destroy(),
     });
-  });
+  };
   /** Layout-backed PAGEREF page resolver (REF text resolves purely in the command).
    *  Threaded into insert/edit/update so a cross-reference shows a real page. */
   const crossRefResolvers = (): CrossRefResolvers => ({
@@ -3346,8 +3342,9 @@ export function createEditor(
 
   let styleMgr: StyleManagerHandle | null = null;
   const openStyleManager = (initialSelection?: { kind: "paragraph" | "character" | "list" | "table"; id: string }): void => {
-    whenLoaded(import("./ui/styleManager"), ({ showStyleManager }) => {
-      if (styleMgr) { styleMgr.refresh(); return; }
+    if (styleMgr) { styleMgr.refresh(); return; }
+    withStyleManager(({ showStyleManager }) => {
+      if (destroyed) return;
       styleMgr = showStyleManager({
         surfaces,
         editor: {
@@ -3427,7 +3424,8 @@ export function createEditor(
     return { color: e?.color ?? "#000000", widthPx: e?.widthPx ?? 1, style: e?.style ?? "single" };
   };
 
-  const openTableProperties = (): void => {
+  const openTableProperties = (): void => withTableProperties(({ showTableProperties }) => {
+    if (destroyed) return;
     const captured = cellSelection ?? singleCellAtCaret();
     if (!captured) return;
     const found = findTableById(doc, captured.tableId);
@@ -3521,7 +3519,7 @@ export function createEditor(
         },
       },
     );
-  };
+  });
 
   /** Re-assert a cell selection after a property edit that left the grid intact
    *  (afterMutation clears it defensively), so the highlight stays put while the
@@ -3535,7 +3533,7 @@ export function createEditor(
     const item = (
       label: string,
       onClick: () => void,
-      opts: { icon?: string; shortcut?: string; disabled?: boolean; danger?: boolean } = {},
+      opts: { icon?: string; shortcut?: string; disabled?: boolean; danger?: boolean; feature?: Feature } = {},
     ): MenuEntry => ({ kind: "item", label, onClick, ...opts });
     const sep: MenuEntry = { kind: "sep" };
 
@@ -3569,7 +3567,7 @@ export function createEditor(
     }
 
     const captionItem = (id: string): MenuEntry[] =>
-      captionSuggestion(state(), id) ? [item("Insert Caption…", () => openCaptionDialog(id))] : [];
+      captionSuggestion(state(), id) ? [item("Insert Caption…", () => openCaptionDialog(id), { feature: "captions" })] : [];
 
     const hasCellSel = !!cellSelection;
     const focus = selection?.focus ?? null;
@@ -3696,7 +3694,7 @@ export function createEditor(
       if (spec.type !== "SEQ" && spec.type !== "STYLEREF" && spec.type !== "NOTEREF" && (target === undefined || !isHiddenBookmark(target))) {
         entries.push(sep, item(`Edit Field (${def.name})…`, () =>
           openFieldConstructor({ initial: spec, baseStyle: caretStyle(f), onApply: (s) => dispatch(editFieldCmd(def.id, s, crossRefResolvers())) }),
-        ));
+        isReference(spec.type) ? { feature: "captions" } : {}));
       }
       if (spec.type !== "PAGE" && spec.type !== "NUMPAGES" && !isDerivedField(spec)) {
         entries.push(item(`Update Field (${def.name})`, () => dispatch(updateFieldCmd(def.id, crossRefResolvers()))));
@@ -3705,9 +3703,17 @@ export function createEditor(
       entries.push(
         sep,
         item("Insert Field…", () =>
-          openFieldConstructor({ baseStyle: caretStyle(focus), onApply: (s) => dispatch(insertFieldCmd(s, crossRefResolvers())) }),
+          openFieldConstructor({
+            baseStyle: caretStyle(focus),
+            references: features.on("captions"),
+            onApply: (s) => {
+              const insert = (): void => dispatch(insertFieldCmd(s, crossRefResolvers()));
+              if (isReference(s.type)) features.using("captions", () => doc, insert);
+              else insert();
+            },
+          }),
         ),
-        item("Insert Cross-reference…", () => openCrossReferenceDialog()),
+        item("Insert Cross-reference…", () => openCrossReferenceDialog(), { feature: "captions" }),
       );
     }
 
@@ -3751,7 +3757,7 @@ export function createEditor(
               { kind: "item", label: "Right", icon: ICONS.alignRight, onClick: () => dispatch(setEquationAlignCmd(blk.id, "right")) },
             ],
           },
-          ...(canNumberEquation(blk.id) ? [item("Number This Equation", () => { selectObject(null); dispatch(numberEquationCmd(blk.id)); })] : []),
+          ...(canNumberEquation(blk.id) ? [item("Number This Equation", () => { selectObject(null); numberEquation(blk.id); }, { feature: "captions" })] : []),
           item("Delete Equation", () => { selectObject(null); dispatch(removeBlockObject(blk.id)); }, { danger: true }),
         );
       }
@@ -4169,7 +4175,7 @@ export function createEditor(
   const referenceDialogHost = {
     surfaces,
     state: () => state(),
-    dispatch: (cmd: Command) => dispatch(cmd),
+    dispatch: (cmd: Command) => features.using("captions", () => doc, () => dispatch(cmd)),
     focus: () => proxy.focus(),
     pageOf: (blockId: string): string | undefined => {
       const rect = caretRect(tree, { blockId, offset: 0 });
@@ -4186,7 +4192,8 @@ export function createEditor(
     withReferenceDialogs((d) => d.showCrossReferenceDialog(referenceDialogHost));
   };
   const canNumberEquation = (blockId: string): boolean =>
-    !equationHasNumber(doc, blockId) && numberEquationCmd(blockId)(state()) !== null;
+    features.on("captions") && !equationHasNumber(doc, blockId) && numberEquationCmd(blockId)(state()) !== null;
+  const numberEquation = (blockId: string): void => features.using("captions", () => doc, () => dispatch(numberEquationCmd(blockId)));
 
   const editAltText = (blockId: string): void => {
     const img = locateImage(doc, blockId)?.image;
@@ -4360,7 +4367,7 @@ export function createEditor(
     const show = (spellingEntries: MenuEntry[]): void => {
       const focus = contextMenu?.isOpen() ? contextMenu.hasFocus() : byKey;
       contextMenu?.close();
-      const all = [...spellingEntries, ...entries];
+      const all = features.menu([...spellingEntries, ...entries]);
       if (all.length > 0) contextMenu = showContextMenu(clientX, clientY, all, { focus });
     };
     const caret = selection && isCollapsed(selection) && !selectedObject && mode !== "view" ? selection.focus : null;
@@ -4883,6 +4890,7 @@ export function createEditor(
     captionListAtCaret: (): string | null =>
       (selection && blockById(doc, selection.focus.blockId)?.style.tocEntry?.tocId) ?? null,
     canNumberEquation,
+    numberEquation,
     caretInToc: (): boolean => {
       if (!selection) return false;
       const id = selection.focus.blockId;
@@ -4944,6 +4952,7 @@ export function createEditor(
     canUndo: (): boolean => mayReplay(undoMgr.nextUndo) && undoMgr.canUndo,
     canRedo: (): boolean => mayReplay(undoMgr.nextRedo) && undoMgr.canRedo,
     destroy(): void {
+      destroyed = true;
       cancelFormatPainter();
       searchClear();
       closeContextMenu();

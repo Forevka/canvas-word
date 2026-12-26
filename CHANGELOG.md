@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Upgrading a server needs `migrate`, which only adds a table: a 0.13 server runs on the same database, so you can go back.
+Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13 server runs on the same database, so you can go back.
 
 ### Added
 - **Columns for part of a page.** A continuous section break starts the next section right below, with its own columns
@@ -39,6 +39,9 @@ Upgrading a server needs `migrate`, which only adds a table: a 0.13 server runs 
 - **While you type**: `->`, fractions, addresses that become links, and `---` with Enter for a line, next to the quotes, dashes, signs
   and lists there were. Each change is a step of undo of its own, which gives back what was typed, and has a switch in
   Settings; `behavior.autoformat` sets what is on at first. `3)` starts a list at 3. Raised ordinals (1st) are off.
+- **Leave features out**: `features: { captions: false, watermark: false, mailMerge: false, compare: false }` takes them out of the ribbon and of
+  every menu, and `setFeatures()` changes that later. Documents that have them stay as they are. `onFeatureUsed` tells you,
+  once for each, that somebody used one. See [EMBEDDING.md](docs/EMBEDDING.md#leaving-features-out).
 - **Export as a web page, Markdown or plain text**: File ▸ Export ▸ More, and `exportText("html" | "md" | "txt")`. The web page is
   one file with its styles, pictures and equations in it. Markdown has footnotes, tables and equations as LaTeX, and a
   picture's description in its place. `view.exportText: false` removes the button.
@@ -69,6 +72,10 @@ Upgrading a server needs `migrate`, which only adds a table: a 0.13 server runs 
 - **Server: `POST /docs/:id/copy`** (`copyDocument()`) makes a new document from an existing one or one of its versions.
 - **Server: `GET /docs/:id/info`** and `POST /docs/info` tell a backend the size of documents, their versions, the last
   change and how many have them open.
+- **Server: webhooks reach a receiver that was away.** One that fails is tried six times within about 13 minutes instead
+  of three times within three seconds, also after a restart of the server. `Retry-After` is honoured, and a 4xx other
+  than 408 and 429 is final. The log of deliveries says when the next try is (`retryAt`). If your `.env` has
+  `WEBHOOK_MAX_ATTEMPTS=3` from the example, remove it. See [the server's README](backend/README.md#webhooks).
 - [AUTH.md](docs/AUTH.md#guests) says how to let in guests without an account.
 - **Server: readers who see only the present.** The token claims `history: false` and `comments: false` (also for
   `authorize` and `restrict`) close removed text, versions and activity, and the comments. Until now everybody who may
@@ -102,8 +109,9 @@ Upgrading a server needs `migrate`, which only adds a table: a 0.13 server runs 
 - Server: `POST /admin/webhooks` refuses events that don't exist, and `PATCH /admin/webhooks/:id` can change `events`.
 - Server: people who can only read or comment aren't added to the list of users any more.
 - Server, for your own code: a `ChangeStore` of your own needs `getBrief`, `getDocumentInfo`, `setWebhookEvents`,
-  `openReviewBatch` and `claimReviewBatches`, and `getReviewSnapshot` takes a version. `WebhookDispatcher.onReviewOp`
-  takes the whole envelope.
+  `openReviewBatch`, `claimReviewBatches`, `updateDelivery` and `claimRetries`, `recordDelivery` takes `retryInMs`, and
+  `getReviewSnapshot` takes a version. `WebhookDispatcher.onReviewOp` takes the whole envelope, and `close` returns a
+  promise.
 
 ### Fixed
 - Column breaks are saved to `.docx`.

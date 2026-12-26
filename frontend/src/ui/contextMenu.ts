@@ -6,6 +6,7 @@
 // destructive styling, optional leading icons. Dismisses on outside-press,
 // Escape, blur, or after an item runs. Clamps inside the viewport.
 
+import type { Feature } from "../features";
 import { injectCssOnce } from "./styles";
 
 export interface MenuItem {
@@ -15,6 +16,8 @@ export interface MenuItem {
   shortcut?: string;
   disabled?: boolean;
   danger?: boolean;
+  /** Not offered by a host that leaves this out (`Features.menu`). */
+  feature?: Feature;
   onClick: () => void;
 }
 
@@ -129,6 +132,7 @@ export function showContextMenu(
 
   // Defer listener attach a tick so the opening right-click doesn't self-close.
   setTimeout(() => {
+    if (!root.isConnected) return; // closed or replaced already
     window.addEventListener("mousedown", onOutside, true);
     window.addEventListener("keydown", onKey, true);
     window.addEventListener("blur", onBlurClose);
