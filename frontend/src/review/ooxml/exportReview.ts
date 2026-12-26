@@ -13,7 +13,7 @@ import {
 import { runExport as exportPlain, type CjkExportConfig } from "../../export/pipeline";
 import type { ExportFormat, ExportResult, ExportWarning, ImageBytes } from "../../export/types";
 import type { CustomFontPayload } from "../../fonts/customRegistry";
-import { prepareCompared, type Compared } from "./compared";
+import { prepareCompared, stand, type Compared } from "./compared";
 // For headless use, next to the export: what can take long on a large document.
 export { bakeSuggestions, documentText, generateTocIntoDoc } from "@cw/shared";
 import { attrOf, child, elsOf, find, freePrefix, isEl, make, parsePart, writePart, type XmlChild, type XmlEl } from "./xml";
@@ -60,6 +60,16 @@ function* lists(blocks: Block[]): Generator<Block[]> {
 }
 const firstParagraph = (b: Block): Paragraph | undefined =>
   b.kind === "paragraph" ? b : b.kind === "table" ? b.rows.flatMap((r) => r.cells.flatMap((c) => c.blocks)).map(firstParagraph).find((p) => p) : undefined;
+
+/** Pictures, text boxes and equations are a paragraph of their own in Word, which can come and go.
+ *  Others can be anything, and so can what is around one in a content control or a field. */
+const isOwnParagraph = (b: Block): boolean => (b.kind === "image" || b.kind === "shape" || b.kind === "equation") && !b.sdtPath?.length && !b.fieldId;
+const inFrontOf = (blocks: Block[], id: string, extra: Block): Block[] =>
+  blocks.flatMap((b): Block[] => {
+    if (b.id === id) return [extra, b];
+    if (b.kind !== "table") return [b];
+    return [{ ...b, rows: b.rows.map((r) => ({ ...r, cells: r.cells.map((c) => ({ ...c, blocks: inFrontOf(c.blocks, id, extra) })) })) }];
+  });
 
 /** Does it only say whether a paragraph begins a page? */
 const isStart = (op: Op): op is Extract<Op, { type: "setParaStyle" }> => {
@@ -158,6 +168,10 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
   const halves = new Map<string, string[]>();
   /** Added and taken out again by the same person: that never was in the document for others. */
   const passing = new Set<string>();
+  const cameWhole = (b: Block): boolean => {
+    const id = b.kind === "table" ? firstParagraph(b)?.id : b.id;
+    return spots.some((s) => s.blockId === id && (s.mark.kind === "tableIns" || s.mark.kind === "nextIns" || (s.mark.kind === "joinIns" && !!s.whole)));
+  };
   const unsupported = (): void => warn("review-structure", "Some tracked changes of the structure can't be shown in Word, and were left as accepted.");
 
   // Newest first, as when rejecting them.
@@ -182,6 +196,9 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
     }
     // How a paragraph and its section looked before it was joined with the next is undone with that.
     if (removes(s) || ((op.type === "setParaStyle" || op.type === "setSectionProps") && s.groupId && undoneWith.has(s.groupId))) {
+      const gone = op.type === "removeBlock" && inverse.type === "insertBlock" ? inverse.block : undefined;
+      // Back in the document without a mark, it would be there for good.
+      if (gone && !firstParagraph(gone) && !isOwnParagraph(gone)) { unsupported(); continue; }
       if (op.type === "removeBlock") makeRoomFor(op.blockId);
       try {
         for (const back of structuralRejectOps(doc, s)) {
@@ -198,7 +215,11 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
     if (op.type === "mergeParagraphs" && inverse.type === "splitParagraph") spot("joinDel", inverse.at.blockId);
     else if (op.type === "splitParagraph") {
       const list = [...lists(doc.blocks)].find((l) => l.some((b) => b.id === op.newBlockId));
-      const half = list?.[list.findIndex((b) => b.id === op.newBlockId) - 1]?.id;
+      // What stands between the halves came later, and brought an end of its own.
+      let at = list ? list.findIndex((b) => b.id === op.newBlockId) - 1 : -1;
+      while (at >= 0 && cameWhole(list![at]!)) at--;
+      const first = list?.[at];
+      const half = first?.kind === "paragraph" ? first.id : undefined;
       spot("joinIns", half);
       if (half !== undefined) halves.set(half, [...(halves.get(half) ?? []), op.newBlockId, ...(halves.get(op.newBlockId) ?? [])]);
     } else if ((op.type === "removeBlock" && inverse.type === "insertBlock") || op.type === "insertBlock") {
@@ -211,11 +232,20 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
         if (to && here && there && textOfRuns(here.runs) === textOfRuns(there.runs)) spots.at(-1)!.mark.move = to.mark.move = `${prefix}move${copies}`;
       }
       else if (block.kind === "table") spot(came ? "tableIns" : "tableDel", firstParagraph(block)?.id);
+      else if (isOwnParagraph(block)) spot(came ? "nextIns" : "nextDel", block.id);
       else unsupported();
     } else if (op.type === "insertTableRow") spot("rowIns", op.row.cells.flatMap((c) => c.blocks).map(firstParagraph).find((p) => p)?.id);
     else if (op.type === "removeTableRow" && inverse.type === "insertTableRow") spot("rowDel", inverse.row.cells.flatMap((c) => c.blocks).map(firstParagraph).find((p) => p)?.id);
     // That the first half no longer ends the section follows from the division.
     else if (op.type !== "setParaStyle" || (isPageLayout(s) && !(s.groupId && (undoneWith.has(s.groupId) || (divides.has(s.groupId) && Object.keys(op.patch).length === 0))))) unsupported();
+  }
+
+  // The writer has no bookmarks at a picture, so one stands in front of it.
+  for (const [i, s] of spots.entries()) {
+    if (!s.mark.kind.startsWith("next")) continue;
+    const id = `${prefix}next${i}`;
+    doc = { ...doc, blocks: inFrontOf(doc.blocks, s.blockId, stand(id)) };
+    s.blockId = id;
   }
 
   const paragraphs = new Map([...lists(doc.blocks)].flat().flatMap((b) => (b.kind === "paragraph" ? [[b.id, b] as const] : [])));
@@ -455,6 +485,7 @@ class Marker {
       const n = isEl(node) ? this.ours.number(node) : undefined;
       if (n !== undefined) out.push(...this.bookmark(node as XmlEl, n, points));
       else if (isEl(node) && node.tagName === "w:r") this.text(node, out, row);
+      else if (isEl(node) && (node.tagName === "m:oMath" || node.tagName === "m:oMathPara")) this.within(node, out, this.sides(row));
       else {
         if (isEl(node) && ["w:hyperlink", "w:fldSimple", "w:smartTag", "w:sdt", "w:sdtContent"].includes(node.tagName)) node.children = this.inlines(node.children, points, row);
         out.push(node);
@@ -475,9 +506,16 @@ class Marker {
       if (child(rPr, "w:rPrChange")) this.overlaps = true;
       else rPr.children.push(make("w:rPrChange", this.by(this.marks[n]!), [make("w:rPr", {}, look?.rPr ? [...look.rPr.children] : [])]));
     }
-    const [came, went] = [this.active("ins"), this.active("del")].map((n) => (n === undefined ? undefined : this.marks[n]));
-    const [ins, del] = [row?.kind.endsWith("Ins") ? row : came, row?.kind.endsWith("Del") ? row : went];
+    const { ins, del } = this.sides(row);
     if (del && !del.move) for (const c of elsOf(r)) c.tagName = { "w:t": "w:delText", "w:instrText": "w:delInstrText" }[c.tagName] ?? c.tagName;
+    this.within(r, out, { ins, del });
+  }
+  /** What says that something came or went here. */
+  private sides(row: Mark | undefined): { ins: Mark | undefined; del: Mark | undefined } {
+    const [came, went] = [this.active("ins"), this.active("del")].map((n) => (n === undefined ? undefined : this.marks[n]));
+    return { ins: row?.kind.endsWith("Ins") ? row : came, del: row?.kind.endsWith("Del") ? row : went };
+  }
+  private within(node: XmlEl, out: XmlChild[], { ins, del }: { ins: Mark | undefined; del: Mark | undefined }): void {
     let into = out;
     for (const [tag, m] of [[ins?.move ? "w:moveTo" : "w:ins", ins], [del?.move ? "w:moveFrom" : "w:del", del]] as const) {
       if (!m) continue;
@@ -489,7 +527,7 @@ class Marker {
       }
       into = box.children;
     }
-    into.push(r);
+    into.push(node);
   }
   private readonly boxes = new WeakMap<XmlEl, Mark>();
 
@@ -516,8 +554,10 @@ class Marker {
     n.children = n.children.flatMap((c): XmlChild[] => {
       const k = isEl(c) ? this.ours.number(c) : undefined;
       if (k !== undefined) return this.bookmark(c as XmlEl, k, []);
-      if (isEl(c) && c.tagName === "w:p") this.paragraph(c, row);
-      else if (isEl(c)) this.everything(c, row);
+      if (isEl(c) && c.tagName === "w:p") {
+        this.paragraph(c, row);
+        if (this.next) return (this.next = undefined), []; // the row says it for all that is in it
+      } else if (isEl(c)) this.everything(c, row);
       return [c];
     });
   }

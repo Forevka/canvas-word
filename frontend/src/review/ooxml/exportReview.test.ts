@@ -3,7 +3,7 @@ import { strFromU8, unzipSync } from "fflate";
 import { writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { CONTENT_TYPES_XML, documentXml, makeDocx } from "../../import/docx/fixture";
-import { deleteBackward, insertFragment, insertSectionBreak, reorderPageGroupCmd } from "../../editor/commands";
+import { deleteBackward, insertEquation, insertFragment, insertImage, insertSectionBreak, insertTable, insertTextBox, reorderPageGroupCmd } from "../../editor/commands";
 import type { Command } from "../../editor/state";
 import { sampleDoc } from "../../model/sampleDoc";
 import { intercept } from "../intercept";
@@ -84,26 +84,27 @@ describe("tracked changes for Word", () => {
     });
   });
 
-  describe("moved while suggesting", () => {
-    const start = (body: string): Document => open(makeDocx({ "[Content_Types].xml": CONTENT_TYPES_XML, "word/document.xml": documentXml(body) })).doc;
-    const five = ["One.", "Two.", "Three.", "Four.", "Five."].map((t) => p(r(t))).join("");
-    type Step = (d: Document) => Op[];
-    const move = (from: number, to: number, before: number | null): Step => (d) =>
-      reorderPageGroupCmd(d.blocks[from]!.id, d.blocks[to]!.id, before === null ? null : d.blocks[before]!.id)({ doc: d, selection: null } as never)!.ops;
-    const type = (i: number, text: string): Step => (d) => [{ type: "insertText", at: { blockId: d.blocks[i]!.id, offset: 1 }, text }];
-    const suggest = (doc: Document, ...steps: Step[]): Reviewed => {
-      let review = emptyReview("d");
-      for (const [i, step] of steps.entries()) {
-        const res = intercept({ ops: step(doc), origin: "command" } as never, review, doc, { id: "ada", firstName: "Ada", lastName: "Lovelace" }, Date.UTC(2026, 5, 1) + i * 1000);
-        for (const op of res.core.ops) {
-          const next = applyEdit(doc, op);
-          doc = next.doc;
-          review = rebaseReview(review, next.mapPosition);
-        }
-        for (const op of res.reviewOps) review = applyReviewOp(review, op).layer;
+  const start = (body: string): Document => open(makeDocx({ "[Content_Types].xml": CONTENT_TYPES_XML, "word/document.xml": documentXml(body) })).doc;
+  const five = ["One.", "Two.", "Three.", "Four.", "Five."].map((t) => p(r(t))).join("");
+  type Step = (d: Document) => Op[];
+  const move = (from: number, to: number, before: number | null): Step => (d) =>
+    reorderPageGroupCmd(d.blocks[from]!.id, d.blocks[to]!.id, before === null ? null : d.blocks[before]!.id)({ doc: d, selection: null } as never)!.ops;
+  const type = (i: number, text: string): Step => (d) => [{ type: "insertText", at: { blockId: d.blocks[i]!.id, offset: 1 }, text }];
+  const suggest = (doc: Document, ...steps: Step[]): Reviewed => {
+    let review = emptyReview("d");
+    for (const [i, step] of steps.entries()) {
+      const res = intercept({ ops: step(doc), origin: "command" } as never, review, doc, { id: "ada", firstName: "Ada", lastName: "Lovelace" }, Date.UTC(2026, 5, 1) + i * 1000);
+      for (const op of res.core.ops) {
+        const next = applyEdit(doc, op);
+        doc = next.doc;
+        review = rebaseReview(review, next.mapPosition);
       }
-      return { doc, review };
-    };
+      for (const op of res.reviewOps) review = applyReviewOp(review, op).layer;
+    }
+    return { doc, review };
+  };
+
+  describe("moved while suggesting", () => {
     const cases: Record<string, [string, Step[], moved: boolean]> = {
       "a paragraph": [five, [move(0, 0, 3)], true],
       "several": [five, [move(1, 2, 0)], true],
@@ -141,6 +142,64 @@ describe("tracked changes for Word", () => {
     it("begins a page as it did, when it is refused", async () => {
       const { xml } = await save(suggest(start(five), move(0, 0, 3)));
       expect(xml).toMatch(/<w:pageBreakBefore\/>(?:(?!<\/w:pPr>).)*<w:pPrChange [^>]*><w:pPr>(?:(?!pageBreakBefore|<\/w:pPr>).)*<\/w:pPr><\/w:pPrChange>/s);
+    });
+  });
+  describe("what is a paragraph of its own in Word", () => {
+    const PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const images = { [PNG]: Uint8Array.from(atob(PNG.split(",")[1]!), (c) => c.charCodeAt(0)) };
+    const row = { type: "mrow", children: [{ type: "mi", text: "x" }] };
+    const equation = { root: row, body: row, display: true } as never;
+    const at = (command: Command, i: number, offset: number): Step => (d) => {
+      const point = { blockId: d.blocks[i]!.id, offset };
+      return command({ doc: d, selection: { anchor: point, focus: point } } as never)!.ops;
+    };
+    const plainly = (doc: Document, ...steps: Step[]): Document => steps.reduce((d, step) => step(d).reduce((x, op) => applyEdit(x, op).doc, d), doc);
+    /** The kinds of blocks, and the text of paragraphs. */
+    const shape = (doc: Document): string[] => doc.blocks.map((b) => (b.kind === "paragraph" ? textOfRuns(b.runs) : `(${b.kind})`));
+    const picture = insertImage(PNG, 10, 10);
+    const objects: Record<string, Command> = { image: picture, shape: insertTextBox("box", "in-box"), equation: insertEquation(equation) };
+    const written = async ({ doc, review }: Reviewed): Promise<{ bytes: Uint8Array; xml: string; warnings: string[] }> => {
+      const { bytes, warnings } = await runExport(doc, "docx", images, undefined, undefined, review);
+      return { bytes, xml: strFromU8(unzipSync(bytes)["word/document.xml"]!), warnings: warnings.map((w) => w.code) };
+    };
+    const survives = async (now: Reviewed, was: Document): Promise<string> => {
+      expect(shape(bakeReview(now.doc, now.review, "reject"))).toEqual(shape(was));
+      const { bytes, xml, warnings } = await written(now);
+      expect(warnings).toEqual([]);
+      const again = open(bytes);
+      expect(again.warnings.filter((w) => w === "review-images" || w === "review-paragraph-marks")).toEqual([]);
+      for (const how of ["accept", "reject"] as const) expect(shape(bakeReview(again.doc, again.review, how))).toEqual(shape(bakeReview(now.doc, now.review, how)));
+      return xml;
+    };
+
+    it.each(Object.entries(objects))("%s: comes and goes", async (kind, insert) => {
+      const doc = start(five);
+      const came = await survives(suggest(doc, at(insert, 1, 2)), doc);
+      expect(came).toMatch(/<w:p>(?:<w:pPr>(?:(?!<\/w:pPr>).)*<w:ins [^>]*\/>(?:(?!<\/w:pPr>).)*<\/w:pPr>)<w:ins [^>]*>(?:<w:r>(?:(?!<\/w:r>).)*<w:drawing>|<m:oMathPara>)/s);
+      const has = plainly(doc, at(insert, 1, 2));
+      const block = has.blocks.find((b) => b.kind === kind)!;
+      const went = await survives(suggest(has, () => [{ type: "removeBlock", blockId: block.id }]), has);
+      expect(went).toMatch(/<w:del [^>]*>(?:<w:r>(?:(?!<\/w:r>).)*<w:drawing>|<m:oMathPara>)/s);
+    });
+
+    it.each<[string, Step[]]>([
+      ["two of them at one place", [at(picture, 1, 2), at(picture, 1, 2)]],
+      ["at the start", [at(picture, 0, 0)]],
+      ["at the end", [at(picture, 4, 5)]],
+      ["a table", [at(insertTable(2, 2), 1, 2)]],
+      ["text around it", [type(1, "new"), at(picture, 1, 3), type(1, "more")]],
+    ])("%s", async (_name, steps) => {
+      const doc = start(five);
+      await survives(suggest(doc, ...steps), doc);
+    });
+
+    it("what Word can't track stays accepted, as the warning says", async () => {
+      const doc = start(five);
+      const custom = { kind: "custom", id: "own", revision: 0, customType: "nobody-knows", data: {} } as unknown as Block;
+      const has = { ...doc, blocks: [doc.blocks[0]!, custom, ...doc.blocks.slice(1)] };
+      const { bytes, warnings } = await written(suggest(has, () => [{ type: "removeBlock", blockId: "own" }]));
+      expect(warnings).toEqual(["review-structure"]); // and not that a block was dropped: it isn't there
+      expect(shape(open(bytes).doc)).toEqual(shape(doc));
     });
   });
   it("can be written for what was changed in the editor", async () => {

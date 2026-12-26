@@ -426,6 +426,9 @@ pattern. `view` reuses the existing readonly chrome-hiding path.
     What was moved has the same id at both places, so the copy at the new place gets other ids, and its
     own footnotes, before the old one is put back. It is a `w:moveFrom` and `w:moveTo` only while both
     have the same text: refusing a move in Word keeps what was done to the text at the new place.
+    There are no bookmarks at a picture, text box or equation, so a paragraph stands in front of it to
+    hold one, in both directions. What Word can't track is written as accepted, with a warning: it must
+    never come back into the document without a mark.
   - What Word would give for accept-all and reject-all is worked out from the XML alone in
     `word.ts`, and the tests hold both sides to it.
 

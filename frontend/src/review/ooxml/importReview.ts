@@ -67,7 +67,8 @@ const listed = (w: Map<string, string>): ImportResult["warnings"] => [...w].map(
 
 // ---- 1. rewriting --------------------------------------------------------------------------
 
-type Kind = "ins" | "del" | "format" | "comment" | "joinIns" | "joinDel" | "rowIns" | "rowDel" | "tableIns" | "tableDel";
+/** "next…": about what comes after the paragraph it is in, which is only there to hold it. */
+type Kind = "ins" | "del" | "format" | "comment" | "joinIns" | "joinDel" | "rowIns" | "rowDel" | "tableIns" | "tableDel" | "nextIns" | "nextDel";
 interface Mark {
   kind: Kind;
   author: UserInfo;
@@ -101,6 +102,14 @@ const timeOf = (date: string | undefined): number => {
   return Number.isFinite(t) ? t : 0;
 };
 const DRAWINGS = ["w:drawing", "w:pict", "w:object", "mc:AlternateContent"];
+
+/** What the importer makes a block of its own from, when a paragraph has nothing else. */
+const isObject = (n: XmlEl): boolean => {
+  if (n.tagName === "m:oMathPara") return true;
+  const inside = n.tagName === "w:r" ? elsOf(n).filter((c) => c.tagName !== "w:rPr") : [];
+  return inside.length === 1 && DRAWINGS.includes(inside[0]!.tagName);
+};
+const ASIDE = ["w:pPr", "w:bookmarkStart", "w:bookmarkEnd", "w:proofErr", "w:commentRangeStart", "w:commentRangeEnd"];
 
 class Rewriter {
   readonly marks: Mark[] = [];
@@ -183,7 +192,7 @@ class Rewriter {
       if (!isEl(node)) return [node];
       const common = this.anywhere(node);
       if (common) return common;
-      if (node.tagName === "w:p") return [this.paragraph(node)];
+      if (node.tagName === "w:p") return [...this.objectOf(node), this.paragraph(node)];
       if (node.tagName === "w:tbl") return [this.table(node)];
       if (node.tagName === "w:sectPr") this.properties(node, "section");
       else if (node.tagName === "w:sdt" || node.tagName === "w:sdtContent" || node.tagName === "w:customXml") node.children = this.blocks(node.children);
@@ -196,6 +205,22 @@ class Rewriter {
     if (!elsOf(node).some((c) => change.includes(c.tagName))) return;
     without(node, ...change);
     this.warn(`review-${what}-format`, { section: "Tracked changes of page settings were accepted.", paragraph: "Tracked changes of paragraph formatting were accepted.", table: "Tracked changes of table formatting and of single cells were accepted." }[what]);
+  }
+
+  /** A picture, text box or equation that came or went with its paragraph: what says so goes in
+   *  front, since it will be no paragraph and has no place for a bookmark. */
+  private objectOf(p: XmlEl): XmlEl[] {
+    if (this.row) return [];
+    const [box, ...others] = elsOf(p).filter((c) => !ASIDE.includes(c.tagName));
+    const tags = ([["w:ins", "w:moveTo"], ["w:del", "w:moveFrom"]] as const).find((t) => box && (t as readonly string[]).includes(box.tagName));
+    const mark = child(child(p, "w:pPr"), "w:rPr");
+    const by = tags && mark && (child(mark, tags[0]) ?? child(mark, tags[1]));
+    const inside = box ? elsOf(box) : [];
+    if (!by || others.length > 0 || inside.length !== 1 || !isObject(inside[0]!)) return [];
+    if (box!.tagName.startsWith("w:move")) this.moved();
+    p.children = p.children.flatMap((c) => (c === box ? box.children : [c]));
+    without(mark, "w:ins", "w:del", "w:moveFrom", "w:moveTo");
+    return [make("w:p", {}, this.point(tags[0] === "w:ins" ? "nextIns" : "nextDel", by))];
   }
 
   private paragraph(p: XmlEl): XmlEl {
@@ -416,6 +441,22 @@ function build(imported: Document, marks: Mark[], prefix: string, comments: Map<
     at.delete(n);
   }
   if (probes.size) doc.blocks = doc.blocks.filter((b) => !probes.has(b.id));
+  // What only said something about the next one goes too.
+  const next = new Map<string, Block | undefined>();
+  for (const list of lists(doc.blocks)) list.forEach((b, i) => next.set(b.id, list[i + 1]));
+  const holders = new Set<string>();
+  for (const [n, m] of marks.entries()) {
+    const holder = m.kind.startsWith("next") ? at.get(n)?.start.blockId : undefined;
+    if (holder === undefined) continue;
+    holders.add(holder);
+    const about = next.get(holder);
+    if (!about) { at.delete(n); continue; }
+    // The importer couldn't make it a block of its own.
+    if (about.kind === "paragraph") m.kind = m.kind === "nextIns" ? "joinIns" : "joinDel";
+    const point = { blockId: about.id, offset: about.kind === "paragraph" ? lengthOf(about) : 0 };
+    at.set(n, { start: point, end: point });
+  }
+  if (holders.size) doc.blocks = withoutBlocks(doc.blocks, holders);
   // Removing a table needs something else to remain, which Word always has after it.
   for (const list of lists(doc.blocks)) {
     const gone = marks.some((m, n) => m.kind === "tableDel" && at.has(n) && list.some((b) => b.kind === "table" && inOrder([b]).some((x) => x.id === at.get(n)!.end.blockId)));
@@ -487,7 +528,7 @@ function build(imported: Document, marks: Mark[], prefix: string, comments: Map<
   // Structure. The document in the file has everything: what came and what went. Going
   // back from there over what came tells how to reject it; going on over what went leads
   // to the document as the editor shows it.
-  const spots = [...at].map(([n, r]) => ({ m: marks[n]!, id: r.end.blockId })).filter((s) => /^(?:join|row|table)/.test(s.m.kind)).sort((a, b) => (place.get(b.id) ?? 0) - (place.get(a.id) ?? 0));
+  const spots = [...at].map(([n, r]) => ({ m: marks[n]!, id: r.end.blockId })).filter((s) => /^(?:join|row|table|next)/.test(s.m.kind)).sort((a, b) => (place.get(b.id) ?? 0) - (place.get(a.id) ?? 0));
   const structural = (m: Mark, op: Op, inverse: Op, blockId: string, groupId: string, point: DocPosition = { blockId, offset: 0 }): Suggestion => ({
     id: freshId(), kind: "structural", anchor: { start: point, end: point }, author: m.author, createdAt: m.at, structural: { op: wireOps([op])[0]!, inverse: wireOps([inverse])[0]!, blockId, ...(op.type === "mergeParagraphs" ? { seam: true } : {}) }, groupId,
   });
@@ -525,6 +566,13 @@ function build(imported: Document, marks: Mark[], prefix: string, comments: Map<
         past = back.doc;
       } else lost();
     }
+    if (m.kind === "nextIns") {
+      const op: Op = { type: "removeBlock", blockId: id };
+      const back = attempt(past, op);
+      if (!back) { lost(); continue; }
+      came.push([structural(m, back.inverse, op, id, group)]);
+      past = back.doc;
+    }
     const row = /^(?:row|table)Ins$/.test(m.kind) ? rowOf(past.blocks, id) : undefined;
     if (row) {
       const op: Op = m.kind === "tableIns" || row.table.rows.length === 1 ? { type: "removeBlock", blockId: row.table.id } : { type: "removeTableRow", tableId: row.table.id, rowIndex: row.row };
@@ -558,6 +606,12 @@ function build(imported: Document, marks: Mark[], prefix: string, comments: Map<
         went.push(structural(m, op, step(op), next.id, group));
       } else lost();
     }
+    if (m.kind === "nextDel") {
+      const op: Op = { type: "removeBlock", blockId: id };
+      const neighbour = (spot?.list[spot.index + 1] ?? spot?.list[spot.index - 1])?.id;
+      if (!neighbour || !attempt(doc, op)) { lost(); continue; }
+      went.push(structural(m, op, step(op), neighbour, group));
+    }
     const row = /^(?:row|table)Del$/.test(m.kind) ? rowOf(doc.blocks, id) : undefined;
     if (row) {
       const whole = m.kind === "tableDel" || row.table.rows.length === 1;
@@ -573,6 +627,9 @@ function build(imported: Document, marks: Mark[], prefix: string, comments: Map<
   review.suggestions.push(...inOneOrder);
   return { doc, review };
 }
+
+const withoutBlocks = (blocks: readonly Block[], gone: ReadonlySet<string>): Block[] =>
+  blocks.filter((b) => !gone.has(b.id)).map((b) => (b.kind === "table" ? { ...b, rows: b.rows.map((r) => ({ ...r, cells: r.cells.map((c) => ({ ...c, blocks: withoutBlocks(c.blocks, gone) })) })) } : b));
 
 const attempt = (doc: Document, op: Op) => {
   try {
