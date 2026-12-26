@@ -120,8 +120,9 @@ export interface SyncClientOptions {
   onStatus?: ((status: ConnectionStatus) => void) | undefined;
   /** The server granted this role (on connect, and again after a token refresh). */
   onRole?: ((role: DocumentRole, rights: DocumentRights) => void) | undefined;
-  /** The server refused the connection (state becomes "failed") or an edit. */
-  onRefused?: ((code: number, message: string) => void) | undefined;
+  /** The server refused the connection or an edit (state becomes "failed"), or this
+   *  review op, which is not sent again. The overlay is loaded anew afterwards. */
+  onRefused?: ((code: number, message: string, op?: ReviewOp) => void) | undefined;
   onUserEntered?: ((siteId: string, user: UserInfo | undefined) => void) | undefined;
   onUserLeave?: ((siteId: string, user: UserInfo | undefined) => void) | undefined;
   onPresence?: ((participants: Array<{ siteId: string; user?: UserInfo | undefined }>) => void) | undefined;
@@ -366,9 +367,11 @@ export class SyncClient {
       this.ws?.close();
     } else if (msg.reviewId) {
       // Refused. Nothing builds on a review op, so drop it and carry on.
+      const op = this.outboundReview.get(msg.reviewId)?.env.op;
       this.outboundReview.delete(msg.reviewId);
       this.notify();
-      this.opts.onRefused?.(code, message);
+      this.opts.onRefused?.(code, message, op);
+      this.reloadReview();
     } else if (msg.changeId && msg.changeId === this.inflight?.id) {
       // Everything after this edit builds on it, so this document can no longer be
       // synchronised.
@@ -402,7 +405,11 @@ export class SyncClient {
   private onComments(comments: boolean): void {
     const changed = this.comments !== undefined && this.comments !== comments;
     this.comments = comments;
-    if (!changed || !this.opts.fetchReview) return;
+    if (changed) this.reloadReview();
+  }
+
+  private reloadReview(): void {
+    if (!this.opts.fetchReview) return;
     this.reviewReady = false;
     if (!this.catchingUp) void this.loadReview(); // or else the end of that does
   }
