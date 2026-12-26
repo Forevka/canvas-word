@@ -1,8 +1,10 @@
+import { setImmediate } from "node:timers/promises";
+
 /** How long to work before others get their turn. */
 const SLICE_MS = 10;
 
 /** Let others have their turn. For a long document, reading or writing it once takes a while. */
-export const pause = (): Promise<void> => new Promise((r) => setImmediate(r));
+export const pause = (): Promise<void> => setImmediate();
 
 /** For long work in small steps: between two of them, `if (turns.due) await turns.next()`. */
 export class Turns {
