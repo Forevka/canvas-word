@@ -7,6 +7,8 @@ import type { AnchorRect } from "./floatingBarPosition";
 export interface TocContextToolbarDeps {
   /** True when the caret is inside a TOC entry. */
   inToc(): boolean;
+  /** True when it is an entry of a list of captions instead. */
+  inCaptionList(): boolean;
   /** True when a non-empty range is selected (defers to the format bar then). */
   hasRangeSelection(): boolean;
   anchorRect(): AnchorRect | null;
@@ -31,6 +33,7 @@ export function createTocContextToolbar(deps: TocContextToolbarDeps): ContextToo
     priority: 22,
     resolve: (): AnchorRect | null => {
       if (deps.hasRangeSelection() || !deps.inToc()) return null;
+      b.textContent = deps.inCaptionList() ? "Update list" : "Update table of contents";
       return deps.anchorRect();
     },
     show: (anchor, viewport) => fb.place(anchor, viewport),

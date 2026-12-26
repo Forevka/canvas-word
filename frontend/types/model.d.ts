@@ -444,6 +444,8 @@ export interface DocSelection {
 export interface BookmarkRange {
   start: DocPosition;
   end: DocPosition;
+  /** All of the paragraph `start` is in, whatever its text becomes. Both offsets are 0. */
+  whole?: true;
 }
 
 /** OOXML page-number / list format (the field `\* <fmt>` switch). */
@@ -460,8 +462,21 @@ export type FieldSpec =
   | { type: "TIME"; format: string }
   | { type: "IF"; operandA: string; op: IfOp; operandB: string; trueRuns: Run[]; falseRuns: Run[] }
   /** A cross-reference to a bookmark: REF shows the bookmarked text, PAGEREF its page. */
-  | { type: "REF"; bookmark: string }
-  | { type: "PAGEREF"; bookmark: string };
+  | { type: "REF"; bookmark: string; show?: RefShow }
+  | { type: "PAGEREF"; bookmark: string }
+  /** The number of a caption: one more than the last with the same `label`. `resetLevel`
+   *  starts again after each heading of that level, `start` at that number; `repeat`
+   *  gives the last number again. */
+  | { type: "SEQ"; label: string; numFmt?: PageNumFmt; resetLevel?: number; start?: number; repeat?: true }
+  /** The last heading of a level before here: its text, or with `number` its number. */
+  | { type: "STYLEREF"; level: number; number?: true }
+  /** The number of the footnote or endnote whose reference the bookmark spans. */
+  | { type: "NOTEREF"; bookmark: string; superscript?: true };
+
+/** What a REF shows of its target: the text (default), its list number ("number" as it
+ *  stands, "fullNumber" with the numbers above it, "relativeNumber" with those that differ
+ *  from here), or whether it is above or below. */
+export type RefShow = "number" | "fullNumber" | "relativeNumber" | "position";
 
 /** A generic OOXML field tracked in the model (custom host-resolved + built-in).
  *  Its result is the blocks/runs carrying its `id` as `fieldId`. */
@@ -510,4 +525,6 @@ export interface Document {
   /** Block id of the paragraph holding the (empty/placeholder) `TOC` field, captured
    *  on import so a headless render can build the entries at the right spot. */
   tocAnchorBlockId?: string;
+  /** Further lists besides the table of contents, such as a list of figures. */
+  tocs?: Record<string, { instruction: string }>;
 }

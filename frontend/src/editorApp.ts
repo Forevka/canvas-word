@@ -135,6 +135,8 @@ import {
   applyPageSetup,
   pageSetupAt,
 } from "./editor/commands";
+import { numberEquationCmd, setHeadingNumberingCmd, updateCaptionListCmd, updateCaptionListsCmd } from "./editor/referenceCommands";
+import { headingNumberingOf, isHiddenBookmark } from "@cw/shared";
 import { defaultStylesheet, styleById, styleType } from "@cw/shared";
 import { bulletListDefinition, numberListDefinition, paragraphsOf, textOfRuns } from "@cw/shared";
 import { containerListOf, locateParagraph } from "@cw/shared";
@@ -1771,7 +1773,7 @@ if (toolbar) {
    *  `url` pre-fills the field; a leading `#` opens the document-anchor mode with
    *  that bookmark selected. */
   const linkDialog = (anchor: HTMLElement, url = ""): void => {
-    const bookmarks = Object.keys(editor.getDocument().bookmarks ?? {}).sort((a, b) => a.localeCompare(b));
+    const bookmarks = Object.keys(editor.getDocument().bookmarks ?? {}).filter((b) => !isHiddenBookmark(b) || url === `#${b}`).sort((a, b) => a.localeCompare(b));
     const startInternal = url.startsWith("#");
     const wrap = el("div", "cw-dialog");
 
@@ -2742,11 +2744,29 @@ if (toolbar) {
     editor.dispatch(insertTocCmd());
     editor.focus();
   });
-  btn(ICONS.tocRefresh, "Recalculate TOC page numbers from the current layout", () => {
+  btn(ICONS.tocRefresh, "Recalculate TOC page numbers from the current layout, and update the lists of figures and tables", () => {
     const n = editor.recalculateToc();
+    editor.dispatch(updateCaptionListsCmd());
     console.log(n > 0 ? `[toc] updated ${n} page number${n === 1 ? "" : "s"}` : "[toc] page numbers already current");
     editor.focus();
   });
+  const numberHeadingsBtn = btn(ICONS.numberHeadings, "Number headings", () => {
+    const now = headingNumberingOf(editor.getDocument());
+    const way = (label: string, kind: Parameters<typeof setHeadingNumberingCmd>[0]) => ({
+      label, current: now === kind,
+      onClick: () => { editor.dispatch(setHeadingNumberingCmd(kind)); editor.focus(); },
+    });
+    openPop(numberHeadingsBtn, menu([
+      way("No numbers", "none"),
+      way("1,  1.1,  1.1.1", "decimal"),
+      way("I.,  A.,  1.", "outline"),
+      way("Chapter 1,  1.1,  1.1.1", "chapter"),
+    ]));
+  }, true);
+  group(references, "Captions");
+  btn(ICONS.caption, "Insert caption — number a picture, table or equation", () => editor.openCaptionDialog());
+  btn(ICONS.captionList, "List of figures, tables or equations…", () => editor.openCaptionListDialog());
+  btn(ICONS.crossReference, "Cross-reference to a heading, figure, table, note or bookmark…", () => editor.openCrossReferenceDialog());
   group(references, "Notes");
   txtBtn("ab¹", "Insert footnote", () => {
     editor.dispatch(insertFootnoteCmd());
@@ -3882,7 +3902,7 @@ if (toolbar) {
     };
 
     const build = (): void => {
-      const names = Object.keys(editor.getDocument().bookmarks ?? {}).sort((a, b) => a.localeCompare(b));
+      const names = Object.keys(editor.getDocument().bookmarks ?? {}).filter((n) => !isHiddenBookmark(n)).sort((a, b) => a.localeCompare(b));
       list.textContent = "";
       if (names.length === 0) {
         const empty = el("div", "outline-empty");
@@ -4991,6 +5011,8 @@ if (toolbar) {
         { kind: "item", label: "Page break", onClick: () => editor.dispatch(insertPageBreak()) },
         { kind: "item", label: "Table of contents", onClick: () => editor.dispatch(insertTocCmd()) },
         { kind: "item", label: "Footnote", onClick: () => editor.dispatch(insertFootnoteCmd()) },
+        { kind: "item", label: "Caption…", onClick: () => editor.openCaptionDialog() },
+        { kind: "item", label: "Cross-reference…", onClick: () => editor.openCrossReferenceDialog() },
         { kind: "sep" },
         { kind: "item", label: "More commands…", onClick: () => showCommandPalette(gatherPaletteCommands(), surfaces) },
       ];
@@ -5681,7 +5703,9 @@ if (!readonly) {
   manager.register(
     createEquationContextToolbar({
       anchorRect: () => editor.getSelectedEquationRect(),
+      canNumber: () => editor.canNumberEquation(editor.getSelectedObject() ?? ""),
       actions: {
+        number: () => withSelectedObject((id) => dispatchFocus(numberEquationCmd(id))),
         edit: () => editor.editSelectedEquation(), // opens the equation dialog — keep its focus
         alignLeft: () => withSelectedObject((id) => dispatchFocus(setEquationAlignCmd(id, "left"))),
         alignCenter: () => withSelectedObject((id) => dispatchFocus(setEquationAlignCmd(id, "center"))),
@@ -5738,6 +5762,7 @@ if (!readonly) {
   manager.register(
     createTocContextToolbar({
       inToc: () => editor.caretInToc(),
+      inCaptionList: () => editor.captionListAtCaret() !== null,
       hasRangeSelection: isRangeSelection,
       anchorRect: () => editor.getSelectionAnchorRect(),
       update: () => {
@@ -5745,7 +5770,8 @@ if (!readonly) {
         // refreshes entry text, preserving the TOC's look. `recalculateToc` alone only
         // rewrites a literal "\t<number>", which imported entries don't carry (their
         // page number is paint-live) — so it would silently do nothing here.
-        editor.dispatch(updateTocFieldCmd());
+        const list = editor.captionListAtCaret();
+        editor.dispatch(list !== null ? updateCaptionListCmd(list) : updateTocFieldCmd());
         editor.focus();
       },
     }),
@@ -5782,6 +5808,9 @@ if (!readonly) {
           { kind: "item", label: "Page break", onClick: insert(insertPageBreak()) },
           { kind: "item", label: "Table of contents", onClick: insert(insertTocCmd()) },
           { kind: "item", label: "Footnote", onClick: insert(insertFootnoteCmd()) },
+          { kind: "item", label: "Caption…", onClick: () => editor.openCaptionDialog() },
+          { kind: "item", label: "List of figures…", onClick: () => editor.openCaptionListDialog() },
+          { kind: "item", label: "Cross-reference…", onClick: () => editor.openCrossReferenceDialog() },
           { kind: "sep" },
           // Shapes were reachable only from the ribbon Insert → shapes popover; surface
           // them in the inline ＋ menu too so inline-menu users can discover them (A4).

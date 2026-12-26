@@ -12,7 +12,7 @@
 
 import type { EditorState } from "../editor/state";
 import type { Block, Document, ImageBlock } from "@cw/shared";
-import { CARRIED_OBJECT, type CarriedObject, isCollapsed, styleById, textOfBlock, textOfRuns } from "@cw/shared";
+import { CARRIED_OBJECT, type CarriedObject, isCollapsed, resolveReferences, styleById, textOfBlock, textOfRuns } from "@cw/shared";
 
 export interface A11yMirror {
   /** Take over the document and selection, after a moment: on a long document this must not
@@ -167,7 +167,7 @@ export function createA11yMirror(proxyEl: HTMLElement): A11yMirror {
    *  hundreds of nodes per keystroke on a large document. */
   const rebuild = (doc: Document): void => {
     const nodes: Node[] = [];
-    describe(doc, doc.blocks, nodes);
+    describe(doc, resolveReferences(doc).doc.blocks, nodes);
     // Structure signature excludes text — a text edit patches in place below.
     const structSig = nodes.map((n) => `${n.role}:${n.blockId ?? ""}:${n.level ?? ""}:${n.role === "table-open" ? (n.text ?? "") : ""}`).join("\n");
     if (structSig === lastStructSig) {

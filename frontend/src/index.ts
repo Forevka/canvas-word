@@ -11,8 +11,9 @@ import type { DocPosition, DocSelection, UserInfo } from "@cw/shared";
 import { isCollapsed, colorForId, userDisplayName, freshId, DEFAULT_CHAR_STYLE } from "@cw/shared";
 import type { ResolvedBehavior, ResolvedTheme } from "./config";
 import { ZOOM_STEP } from "./uiConstants";
-import { adoptDocument, applyEdit, completeOp, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op } from "@cw/shared";
-import { bandParagraphs, blockById, buildTableGrid, containerListOf, gridOriginOfCell, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, styleAtRuns, styleOfCharAt, textOfRuns } from "@cw/shared";
+import { adoptDocument, applyEdit, completeOp, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op } from "@cw/shared";
+import { bandParagraphs, blockById, buildTableGrid, containerListOf, gridOriginOfCell, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
+import { isDerivedField, isHiddenBookmark, resolveReferences, toModelOffset } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
 import { createLayoutEngine, type LayoutEngine } from "./layout/engine";
 import {
@@ -50,7 +51,7 @@ import { createObjectFrame } from "./input/objectController";
 import { bandRegionRect, createBandHoverController } from "./input/bandHoverController";
 import { createImeProxy } from "./input/imeProxy";
 import { createKeymapHandler, type StyleKey } from "./input/keymap";
-import { extractFragment, fragmentToHtml, fragmentToPlainText, htmlToFragment, tableRectToClipboard, type DocFragment } from "./input/clipboard";
+import { copiedFragment, fragmentToHtml, fragmentToPlainText, htmlToFragment, tableRectToClipboard, type DocFragment } from "./input/clipboard";
 import { parseOoxmlFragment } from "./import/docx/fragment";
 import { mediaUrl, registerMediaBytes } from "./media/store";
 import { importDocx } from "./import/docx/importDocx";
@@ -71,6 +72,11 @@ const withEquationEditor = (use: (mod: typeof import("./ui/equationEditor")) => 
     .catch((e: unknown) => console.warn("[wordcanvas] failed to load the equation editor:", e))
     .finally(() => { equationEditorLoading = false; });
 };
+// So are the dialogs for captions and cross-references.
+const withReferenceDialogs = (use: (mod: typeof import("./ui/referenceDialogs")) => void): void => {
+  import("./ui/referenceDialogs").then(use).catch((e: unknown) => console.warn("[wordcanvas] failed to load the dialog:", e));
+};
+import { captionSuggestion, equationHasNumber, numberEquationCmd, removeCaptionListCmd, updateCaptionListCmd } from "./editor/referenceCommands";
 import { showTocProperties } from "./ui/tocProperties";
 import { showStyleManager, type StyleManagerHandle } from "./ui/styleManager";
 import { showTableProperties, type BorderStyleName, type CellTextDir, type TablePropertiesHandle } from "./ui/tableProperties";
@@ -416,6 +422,15 @@ export interface Editor {
   /** Open the equation editor for the currently selected equation block (no-op if
    *  none). Reuses the same editor the right-click "Edit Equation…" opens. */
   editSelectedEquation(): void;
+  /** Open the dialogs of References ▸ Captions. The caption is for the selected object, or
+   *  for what the caret is in or right after. */
+  openCaptionDialog(): void;
+  openCaptionListDialog(): void;
+  openCrossReferenceDialog(): void;
+  /** The list of captions that the caret is in (a key of `Document.tocs`), or null. */
+  captionListAtCaret(): string | null;
+  /** Can this equation be given a number? Not if it has one, or is in a table. */
+  canNumberEquation(blockId: string): boolean;
   /** True when the caret is inside a Table-of-Contents entry paragraph. */
   caretInToc(): boolean;
   /** True when the caret is collapsed in an empty paragraph (drives the Notion-style
@@ -2025,11 +2040,11 @@ export function createEditor(
       const op = completeOp(doc, raw);
       const res = lenient ? tryApplyEdit(doc, op) : applyEdit(doc, op);
       if (!res) continue;
+      inverses.unshift(res.inverse, ...restoreBookmarks(doc, res));
       doc = res.doc; // bookmarks included
       rebasePeers(res.mapPosition); // keep peer carets aligned with the edited text
       rebaseReviewLayer(res.mapPosition); // suggestion/comment anchors travel too
       applied.push(op);
-      inverses.unshift(res.inverse);
     }
     // Structural records are block-keyed (no text range to ride mapPosition), so
     // GC them by block existence once the doc reaches its new shape.
@@ -2514,8 +2529,11 @@ export function createEditor(
     const bandIds = new Set(
       BAND_CONTAINERS.flatMap((band) => bandParagraphs(doc, band)).map((p) => p.id),
     );
-    for (const p of paragraphsOf(doc)) {
+    // What is read is searched; where it is, is a place in the model.
+    const { doc: shown, ranges } = resolveReferences(doc);
+    for (const p of paragraphsOf(shown)) {
       if (bandIds.has(p.id)) continue;
+      const differ = ranges.get(p.id);
       const text = textOfRuns(p.runs);
       const hay = matchCase ? text : text.toLowerCase();
       let from = 0;
@@ -2523,7 +2541,7 @@ export function createEditor(
         const i = hay.indexOf(needle, from);
         if (i < 0) break;
         const ok = !wholeWord || (!isWordChar(text[i - 1]) && !isWordChar(text[i + needle.length]));
-        if (ok) matches.push({ blockId: p.id, start: i, end: i + needle.length });
+        if (ok) matches.push({ blockId: p.id, start: toModelOffset(differ, i), end: toModelOffset(differ, i + needle.length, true) });
         from = i + Math.max(1, needle.length);
       }
     }
@@ -2570,6 +2588,17 @@ export function createEditor(
     return searchState();
   };
 
+  /** Is a caption's number or a cross-reference in it? Those follow from the document, and
+   *  to replace their text would be to take them out. */
+  const hasWorkedOutText = (m: Match): boolean => {
+    let at = 0;
+    return (blockById(doc, m.blockId)?.runs ?? []).some((r) => {
+      const start = at;
+      at += r.text.length;
+      return start < m.end && at > m.start && r.style.fieldId !== undefined && isDerivedField(doc.fields?.[r.style.fieldId]?.spec);
+    });
+  };
+
   const replaceMatchTr = (m: Match, replacement: string): Command => (state) => ({
     ops: [
       { type: "deleteRange", blockId: m.blockId, start: m.start, end: m.end },
@@ -2585,6 +2614,7 @@ export function createEditor(
   });
   const searchReplaceCurrent: Editor["searchReplaceCurrent"] = (replacement) => {
     if (matchIndex < 0 || !matches[matchIndex]) return searchState();
+    if (hasWorkedOutText(matches[matchIndex]!)) { gotoMatch(matchIndex + 1); return searchState(); }
     dispatch(replaceMatchTr(matches[matchIndex]!, replacement));
     // afterMutation re-ran the search; land on the match now nearest that spot
     if (matches.length > 0) gotoMatch(Math.min(matchIndex, matches.length - 1));
@@ -2592,10 +2622,10 @@ export function createEditor(
   };
 
   const searchReplaceAll: Editor["searchReplaceAll"] = (replacement) => {
-    if (matches.length === 0) return 0;
-    const count = matches.length;
     // Back-to-front so earlier offsets stay valid — ONE transaction, one undo.
-    const all = [...matches].reverse();
+    const all = matches.filter((m) => !hasWorkedOutText(m)).reverse();
+    const count = all.length;
+    if (count === 0) return 0;
     const cmd: Command = () => ({
       ops: all.flatMap((m): Op[] => [
         { type: "deleteRange", blockId: m.blockId, start: m.start, end: m.end },
@@ -2623,7 +2653,7 @@ export function createEditor(
 
   const compositionStyle = (at: DocPosition): CharStyle | undefined => {
     const block = blockById(doc, at.blockId);
-    const inherited = block ? styleAtRuns(block.runs, at.offset) : undefined;
+    const inherited = block ? typingStyleAt(block.runs, at.offset) : undefined;
     return inherited ? { ...inherited, underline: true } : undefined;
   };
 
@@ -2821,13 +2851,7 @@ export function createEditor(
       const rect = caretRect(tree, { blockId, offset: 0 });
       if (rect) paint.ensureVisible(rect);
     },
-    onAnchorJump: (anchorName: string, fromBlockId: string | null): void => {
-      const target = resolveAnchorTarget(anchorName, fromBlockId);
-      if (!target) return;
-      setSelection({ anchor: { blockId: target, offset: 0 }, focus: { blockId: target, offset: 0 } });
-      const rect = caretRect(tree, { blockId: target, offset: 0 });
-      if (rect) paint.ensureVisible(rect);
-    },
+    onAnchorJump: (anchorName, fromBlockId) => goToAnchor(anchorName, fromBlockId),
   });
 
   const keymapHandler = createKeymapHandler({ dispatch, undo, redo, toggleStyle });
@@ -2859,7 +2883,7 @@ export function createEditor(
     }
     const o = orderedSelection();
     if (!o) return null;
-    const fragment = extractFragment(paragraphsOf(doc), o[0], o[1]);
+    const fragment = copiedFragment(doc, paragraphsOf(doc), o[0], o[1]);
     return { html: fragmentToHtml(fragment), text: fragmentToPlainText(fragment) };
   };
 
@@ -3089,7 +3113,7 @@ export function createEditor(
     showFieldConstructor({
       surfaces,
       ...config,
-      bookmarks: Object.keys(doc.bookmarks ?? {}).sort((a, b) => a.localeCompare(b)),
+      bookmarks: Object.keys(doc.bookmarks ?? {}).filter((name) => !isHiddenBookmark(name)).sort((a, b) => a.localeCompare(b)),
       renderResult: (host, runs) => child.render(host, { kind: "runs", runs }),
       onClose: () => child.destroy(),
     });
@@ -3383,6 +3407,9 @@ export function createEditor(
       return m;
     }
 
+    const captionItem = (id: string): MenuEntry[] =>
+      captionSuggestion(state(), id) ? [item("Insert Caption…", () => openCaptionDialog(id))] : [];
+
     const hasCellSel = !!cellSelection;
     const focus = selection?.focus ?? null;
     const para = focus ? blockById(doc, focus.blockId) : undefined;
@@ -3435,7 +3462,14 @@ export function createEditor(
     // Field — regenerate a TOC (Word's F9) or refresh a custom field from the host
     // via the resolveField hook (parse its OOXML, splice in as the new result).
     const field = focus ? fieldAtBlock(doc, focus.blockId) : null;
-    if (field?.kind === "toc") {
+    if (field?.kind === "toc" && field.tocId !== undefined) {
+      const { tocId } = field;
+      entries.push(
+        sep,
+        item("Update List", () => dispatch(updateCaptionListCmd(tocId))),
+        item("Delete List", () => dispatch(removeCaptionListCmd(tocId)), { danger: true }),
+      );
+    } else if (field?.kind === "toc") {
       entries.push(
         sep,
         item("Update Field (TOC)", () => dispatch(updateTocFieldCmd())),
@@ -3491,16 +3525,26 @@ export function createEditor(
       const def = inlineFieldDef;
       const spec = def.spec!;
       const f = focus;
-      entries.push(sep, item(`Edit Field (${def.name})…`, () =>
-        openFieldConstructor({ initial: spec, baseStyle: caretStyle(f), onApply: (s) => dispatch(editFieldCmd(def.id, s, crossRefResolvers())) }),
-      ));
-      if (spec.type !== "PAGE" && spec.type !== "NUMPAGES") {
+      const target = "bookmark" in spec ? spec.bookmark : undefined;
+      if (target !== undefined && resolveAnchorTarget(target, null)) {
+        entries.push(sep, item("Go to Reference", () => goToAnchor(target, null), { shortcut: "Ctrl+Click" }));
+      }
+      if (spec.type !== "SEQ" && spec.type !== "STYLEREF" && spec.type !== "NOTEREF" && (target === undefined || !isHiddenBookmark(target))) {
+        entries.push(sep, item(`Edit Field (${def.name})…`, () =>
+          openFieldConstructor({ initial: spec, baseStyle: caretStyle(f), onApply: (s) => dispatch(editFieldCmd(def.id, s, crossRefResolvers())) }),
+        ));
+      }
+      if (spec.type !== "PAGE" && spec.type !== "NUMPAGES" && !isDerivedField(spec)) {
         entries.push(item(`Update Field (${def.name})`, () => dispatch(updateFieldCmd(def.id, crossRefResolvers()))));
       }
     } else if (focus) {
-      entries.push(sep, item("Insert Field…", () =>
-        openFieldConstructor({ baseStyle: caretStyle(focus), onApply: (s) => dispatch(insertFieldCmd(s, crossRefResolvers())) }),
-      ));
+      entries.push(
+        sep,
+        item("Insert Field…", () =>
+          openFieldConstructor({ baseStyle: caretStyle(focus), onApply: (s) => dispatch(insertFieldCmd(s, crossRefResolvers())) }),
+        ),
+        item("Insert Cross-reference…", () => openCrossReferenceDialog()),
+      );
     }
 
     // Custom block under the pointer — a registered block type. Select it and
@@ -3543,6 +3587,7 @@ export function createEditor(
               { kind: "item", label: "Right", icon: ICONS.alignRight, onClick: () => dispatch(setEquationAlignCmd(blk.id, "right")) },
             ],
           },
+          ...(canNumberEquation(blk.id) ? [item("Number This Equation", () => { selectObject(null); dispatch(numberEquationCmd(blk.id)); })] : []),
           item("Delete Equation", () => { selectObject(null); dispatch(removeBlockObject(blk.id)); }, { danger: true }),
         );
       }
@@ -3603,6 +3648,7 @@ export function createEditor(
         item("Crop", () => enterCropMode(imgId)),
         ...(locateImage(doc, imgId)?.image.crop ? [item("Reset Crop", () => dispatch(setImageCropCmd(imgId, null)))] : []),
         item("Alt Text…", () => editAltText(imgId)),
+        ...captionItem(imgId),
         item("Bring to Front", () => dispatch(bringImageToFront(imgId))),
         item("Send to Back", () => dispatch(sendImageToBack(imgId))),
         item("Wrap in Content Control", () => dispatch(wrapImageInContentControl(imgId, "richText", { alias: "Text" })), { icon: ICONS.sdtText }),
@@ -3658,6 +3704,7 @@ export function createEditor(
         ...(canGroupSelection() ? [item("Group", () => groupSelectedShapes(), { icon: ICONS.group })] : []),
         ...(locateShape(doc, shapeId)?.block.group ? [item("Ungroup", () => ungroupSelectedShape(), { icon: ICONS.ungroup })] : []),
         item("Alt Text…", () => editAltText(shapeId)),
+        ...captionItem(shapeId),
         item("Bring to Front", () => dispatch(bringShapeToFront(shapeId))),
         item("Send to Back", () => dispatch(sendShapeToBack(shapeId))),
         // Numeric size/position/rotation authoring — only when the host wired the
@@ -3919,6 +3966,15 @@ export function createEditor(
     return target && blockById(doc, target) ? target : null;
   };
 
+  const goToAnchor = (anchorName: string, fromBlockId: string | null): void => {
+    const target = resolveAnchorTarget(anchorName, fromBlockId);
+    if (!target) return;
+    setSelection({ anchor: { blockId: target, offset: 0 }, focus: { blockId: target, offset: 0 } });
+    const rect = caretRect(tree, { blockId: target, offset: 0 });
+    // With what is above it: a caption is under its picture.
+    if (rect) paint.ensureVisible(rect, isHiddenBookmark(anchorName) ? "center" : undefined);
+  };
+
   /** Imported TOC entries keep their pre-calculated page numbers; this rewrites
    *  each to the target heading's CURRENT page (from the live layout). An entry
    *  is "label <tab> number" with an in-document anchor link to its heading. */
@@ -3944,6 +4000,28 @@ export function createEditor(
     });
     return edits.length;
   };
+
+  const referenceDialogHost = {
+    surfaces,
+    state: () => state(),
+    dispatch: (cmd: Command) => dispatch(cmd),
+    focus: () => proxy.focus(),
+    pageOf: (blockId: string): number | undefined => {
+      const rect = caretRect(tree, { blockId, offset: 0 });
+      return rect ? tree.pages[rect.pageIndex]!.number : undefined;
+    },
+  };
+  /** Ask for a caption for this object, or for the selected one, or for what the caret is in. */
+  const openCaptionDialog = (objectId: string | null = selectedObject): void => {
+    if (mode === "view") return;
+    withReferenceDialogs((d) => d.showCaptionDialog(referenceDialogHost, objectId));
+  };
+  const openCrossReferenceDialog = (): void => {
+    if (mode === "view") return;
+    withReferenceDialogs((d) => d.showCrossReferenceDialog(referenceDialogHost));
+  };
+  const canNumberEquation = (blockId: string): boolean =>
+    !equationHasNumber(doc, blockId) && numberEquationCmd(blockId)(state()) !== null;
 
   const editAltText = (blockId: string): void => {
     const img = locateImage(doc, blockId)?.image;
@@ -4512,7 +4590,7 @@ export function createEditor(
       if (!range || !blockById(doc, range.start.blockId)) return;
       const rect = caretRect(tree, range.start, scope());
       if (!rect) return; // anchored in hidden/unplaced content — nothing to show
-      setSelection({ anchor: range.start, focus: range.end });
+      setSelection({ anchor: range.start, focus: range.whole ? { ...range.end, offset: textOfRuns(blockById(doc, range.end.blockId)!.runs).length } : range.end });
       paint.ensureVisible(rect, "center");
     },
     revealReview: (id: string): void => {
@@ -4596,6 +4674,14 @@ export function createEditor(
         }),
       );
     },
+    openCaptionDialog: () => openCaptionDialog(),
+    openCaptionListDialog: (): void => {
+      if (mode !== "view") withReferenceDialogs((d) => d.showCaptionListDialog(referenceDialogHost));
+    },
+    openCrossReferenceDialog,
+    captionListAtCaret: (): string | null =>
+      (selection && blockById(doc, selection.focus.blockId)?.style.tocEntry?.tocId) ?? null,
+    canNumberEquation,
     caretInToc: (): boolean => {
       if (!selection) return false;
       const id = selection.focus.blockId;
