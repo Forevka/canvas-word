@@ -1153,8 +1153,8 @@ const toolbarExport: TrackedExport = runtime.onSave ? (runtime.saveTracked ?? "r
 const blobFor = (format: ExportFormat, bytes: Uint8Array): Blob =>
   new Blob([bytes as BlobPart], { type: format === "pdf" ? PDF_MIME : DOCX_MIME });
 const sayWhatIsMissing = (warnings: ExportWarning[]): void => {
-  const missing = warnings.find((w) => w.code === "character-missing")?.detail;
-  if (missing) showNotice(`No font here has these characters, so the PDF shows \u25a1 instead: ${missing}`, "warning");
+  const missing = warnings.find((w) => w.code === "character-missing")?.detail?.split(" ");
+  if (missing) showNotice(`No font here has these characters, so the PDF shows \u25a1 instead: ${missing.slice(0, 20).join(" ")}${missing.length > 20 ? " \u2026" : ""}`, "warning");
 };
 /** Export to a Blob — backs the public handle's exportDocx()/exportPdf(). */
 const exportBlob = async (format: ExportFormat, tracked?: TrackedExport): Promise<Blob> => {

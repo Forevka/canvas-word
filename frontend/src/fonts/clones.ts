@@ -64,6 +64,7 @@ export const CLONE_OF: Record<string, string> = {
   notosansarabic: "NotoSansArabic",
   // Noto Sans Hebrew — the bundled Hebrew fallback (single Regular face); identity.
   notosanshebrew: "NotoSansHebrew",
+  dejavusymbols: "DejaVuSymbols",
 };
 
 /** Family name of the bundled math font. Math glyphs render with this face. */
@@ -93,7 +94,12 @@ export const ARABIC_FONT_FILE = "NotoSansArabic-Regular.ttf";
 export const HEBREW_FONT_FAMILY = "NotoSansHebrew";
 export const HEBREW_FONT_FILE = "NotoSansHebrew-Regular.ttf";
 
-/** Built-in faces that ship a single Regular face only (math + CJK + Arabic + Hebrew fallback).
+/** Family name of the symbols that no other bundled font has. Only ever stands in ({@link standInsFor}).
+ *  Made by scripts/build-symbol-font.py. */
+export const SYMBOL_FONT_FAMILY = "DejaVuSymbols";
+export const SYMBOL_FONT_FILE = "DejaVuSymbols-Regular.ttf";
+
+/** Built-in faces that ship a single Regular face only (math + CJK + Arabic + Hebrew fallback + symbols).
  *  Every requested style resolves to this one file — there are no bold/italic faces,
  *  so the renderer/embedder use Regular outlines for all four styles (matching how the
  *  custom-font path falls a missing style back to its Regular). */
@@ -102,6 +108,7 @@ export const SINGLE_FACE_FILES: Record<string, string> = {
   [CJK_FONT_FAMILY]: CJK_FONT_FILE,
   [ARABIC_FONT_FAMILY]: ARABIC_FONT_FILE,
   [HEBREW_FONT_FAMILY]: HEBREW_FONT_FILE,
+  [SYMBOL_FONT_FAMILY]: SYMBOL_FONT_FILE,
 };
 
 // Per-clone vertical metrics as a fraction of font size (ascent, descent above/
@@ -129,6 +136,7 @@ export const CLONE_METRICS: Record<string, { ascent: number; descent: number }> 
   // Noto Sans Hebrew (hhea ascent 1068 / descent 292 at upem 1000). The face's own
   // ratios keep editor + export pagination in lock-step, like the other fallbacks.
   NotoSansHebrew: { ascent: 1.068, descent: 0.292 },
+  DejaVuSymbols: { ascent: 0.928, descent: 0.236 },
 };
 
 /** After the name of a family: its faces that kern (w:kern). See features.ts. */
@@ -156,9 +164,9 @@ const WITH_SERIFS = ["TimesNewRoman", "Gelasio", "Caladea", MATH_FONT_FAMILY];
 export function standInsFor(face: string): string[] {
   const kerned = face.endsWith(KERNED);
   const family = kerned ? face.slice(0, -KERNED.length) : face;
-  return (WITH_SERIFS.includes(family) ? ["TimesNewRoman", "Gelasio", MATH_FONT_FAMILY, "Arimo", "Carlito"] : ["Arimo", MATH_FONT_FAMILY, "Carlito"])
+  return (WITH_SERIFS.includes(family) ? ["TimesNewRoman", "Gelasio", MATH_FONT_FAMILY, "Arimo", "Carlito", SYMBOL_FONT_FAMILY] : ["Arimo", MATH_FONT_FAMILY, "Carlito", SYMBOL_FONT_FAMILY])
     .filter((f) => f !== family)
-    .map((f) => (kerned && f !== MATH_FONT_FAMILY ? f + KERNED : f));
+    .map((f) => (kerned && !SINGLE_FACE_FILES[f] ? f + KERNED : f));
 }
 
 /** Resolve one CSS-stack family token to the face family the editor/exporters
