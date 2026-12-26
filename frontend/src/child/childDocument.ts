@@ -32,6 +32,7 @@ import type {
   TableStyle,
 } from "@cw/shared";
 import { insertImage as insertImageCmd } from "../editor/commands";
+import { isHuge } from "../media/imageSize";
 import type { ResolvedBehavior, ResolvedTheme } from "../config";
 
 /** A block-level rich fragment (paragraph runs + style), mirroring the editor's
@@ -391,6 +392,7 @@ export function createChildDocument(deps: ChildDeps): ChildDocument {
       getDocument: () => ed.getDocument(),
       insertImage: async (bytes, mime, imgOpts): Promise<void> => {
         if (!media) return; // no parent relationships to register into
+        if (isHuge(bytes)) throw new Error("The picture has too many pixels.");
         const mediaId = await media.register(bytes, mime);
         const src = media.resolve(mediaId);
         if (!src) return;

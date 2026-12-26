@@ -36,6 +36,16 @@ export interface RunImportOpts {
    *  document then contains the deleted text too, so use it together with them. Without
    *  this, changes are accepted and comments left out, with a warning. */
   tracked?: boolean;
+  /** Refuse files that need more than this: `runImport` throws an error with the code
+   *  `TOO_LARGE`. Without it, the limits are those of the editor in the browser. */
+  limits?: ImportLimits;
+}
+
+export interface ImportLimits {
+  /** Bytes that may be unpacked. */
+  unpacked?: number;
+  /** Bytes of JavaScript's heap that reading the XML may take, by a careful guess. */
+  heap?: number;
 }
 
 export interface ImportResult {

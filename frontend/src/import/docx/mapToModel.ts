@@ -479,8 +479,12 @@ export function createMapper(
     // starts a new page (Word's Next Page break); plain continuing body text
     // after a footer-only break flows. Hidden-anchor paragraphs (w:vanish text,
     // dropped on import) are skipped here via the IR's vanish flag.
+    // What was skipped once isn't looked at again: a file can have thousands of empty sections.
+    let [skippedFrom, skippedTo] = [0, 0];
     const isHeadingLedSection = (afterIndex: number): boolean => {
-      for (let i = afterIndex + 1; i < blocks.length; i++) {
+      const from = afterIndex + 1;
+      if (from < skippedFrom || from > skippedTo) skippedFrom = skippedTo = from;
+      for (let i = skippedTo; i < blocks.length; skippedTo = ++i) {
         const b = blocks[i]!;
         if (b.kind !== "paragraph") return false; // opens with a table/image, not a title
         const visible = b.inlines.some(
@@ -603,7 +607,7 @@ export function createMapper(
       } else if (!sectionFirstVisible) {
         sectionFirstVisible = firstVisiblePara(mapped) ?? null;
       }
-      out.push(...mapped);
+      for (const m of mapped) out.push(m);
       if (!seenPageSection) coverHasContent ||= hasRealContent(mapped);
     }
     if (keptBreaks > 0) lastStart = startsBelow ? "continuous" : lastStart === "continuous" ? undefined : lastStart;
@@ -1134,7 +1138,7 @@ export function createMapper(
               : [mapTable(b, media, resolveLink)]; // nested table — model renders one level
         // Block-level control inside a cell: stamp every produced model block.
         if (b.sdtPath) for (const mb of mapped) mb.sdtPath = b.sdtPath;
-        blocks.push(...mapped);
+        for (const m of mapped) blocks.push(m);
       }
       const cell: TableCell = { id: id(), blocks: blocks.length > 0 ? blocks : [emptyParagraph()] };
       if (irCell.gridSpan > 1) cell.colSpan = irCell.gridSpan;
@@ -1160,7 +1164,7 @@ export function createMapper(
     // Column count: the widest row by grid columns. Merge-continuation cells are
     // still present in their rows (each covered row carries a w:vMerge cell), so
     // every row sums to the full width before we drop them.
-    const width = Math.max(1, ...ir.rows.map((r) => r.cells.reduce((s, c) => s + Math.max(1, c.gridSpan), 0)));
+    const width = ir.rows.reduce((most, r) => Math.max(most, r.cells.reduce((s, c) => s + Math.max(1, c.gridSpan), 0)), 1);
 
     // owner[col] = the cell currently spanning down into column `col` (HTML
     // rowspan). A w:vMerge="continue" cell is dropped and bumps its owner's

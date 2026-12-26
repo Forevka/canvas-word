@@ -76,12 +76,18 @@ type FromWorker =
   | { id: number; type: "done"; result: ImportResult }                     // structured clone
   | { id: number; type: "error"; code: ImportErrorCode; message: string };
 
-type ImportErrorCode = "NOT_ZIP" | "ENCRYPTED" | "NO_DOCUMENT_PART" | "MALFORMED_XML";
+type ImportErrorCode = "NOT_ZIP" | "ENCRYPTED" | "NO_DOCUMENT_PART" | "MALFORMED_XML" | "TOO_LARGE";
 ```
 
 `ENCRYPTED` detection: a password-protected docx is an OLE compound file, not a zip — sniff
 the `D0 CF 11 E0` magic and report "password-protected files not supported" instead of
 "invalid zip".
+
+`TOO_LARGE`: a few kilobytes can unpack to gigabytes, so `zip.ts` counts what comes out of the zip, whatever the zip says
+about its sizes: at most 1.5 GB in all, 500 MB for one part, and 50,000 parts. Elements need far more memory than text, so
+before XML is parsed `heapFor` in `xml.ts` guesses what it will take, and at most 2 GB are allowed. `limits` in the
+options of `runImport` sets other limits; the server does. Pictures of more than 268 million pixels are left out, with the
+warning `media-too-large` (`media/imageSize.ts`).
 
 ## Pipeline stages
 

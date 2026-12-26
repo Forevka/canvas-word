@@ -12,7 +12,7 @@ const refuse = (statusCode, message) => {
 };
 
 const jobs = {
-  import: ({ bytes, tracked }) => runImport(bytes, undefined, { collectMediaBytes: true, tracked }),
+  import: ({ bytes, tracked, limits }) => runImport(bytes, undefined, { collectMediaBytes: true, tracked, limits }),
   export: async ({ doc: model, format, images, fonts, review, bake, toc }) => {
     await installMeasureHost();
     const plain = bake ? bakeSuggestions(model, review, bake).doc : model;
@@ -33,7 +33,7 @@ process.on("message", async ({ kind, input }) => {
     answer = { output: await jobs[kind](input) };
   } catch (e) {
     // An ImportError is about the file. Anything else is about us.
-    answer = { error: e instanceof Error ? e.message : String(e), refused: e?.name === "ImportError" ? 400 : e?.statusCode };
+    answer = { error: e instanceof Error ? e.message : String(e), refused: e?.name === "ImportError" ? (e.code === "TOO_LARGE" ? 422 : 400) : e?.statusCode };
   }
   process.send(answer);
 });

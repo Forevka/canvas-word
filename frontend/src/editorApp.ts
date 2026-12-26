@@ -1,6 +1,7 @@
 import { bakeReview, colorForId, configureIds, deserializeDocument, forEachReviewImage, freshId, reconstruct, serializeDocument, DEFAULT_CHAR_STYLE, DOCX_MIME, PDF_MIME, PX_PER_INCH, ptToPx as sharedPtToPx, pxToPt as sharedPxToPt, countableParts, countDocument, countParagraph, countRuns, resolveReferences, sliceRuns, toShownOffset, type Change, type CountOptions, type DocSelection, type Document, type Fragment, type ParaStyle, type Op, type ReviewLayer, type ReviewOp, type TextCounts, WS_CLOSE } from "@cw/shared";
 import { resolveConfig, type ChromePreset } from "./config";
 import { emptyParagraphFor } from "./builder/blockFactory";
+import { isHuge } from "./media/imageSize";
 import { mediaIdsOf, mediaStore, mediaUrl, pruneOrphanMedia, registerMediaBytes, registerMediaRetention, rehydrateDocMedia } from "./media/store";
 import { AuthError, Backend, BackendError } from "./sync/backend";
 import { createVersionHistory } from "./ui/versionHistory";
@@ -2755,6 +2756,7 @@ if (toolbar) {
       if (!file) return;
       void (async () => {
         const bytes = new Uint8Array(await file.arrayBuffer());
+        if (isHuge(bytes)) return showNotice(`"${file.name}" has too many pixels. Make it smaller, and insert it again.`, "warning");
         const mime = file.type || "image/png";
         const mediaId = await registerMediaBytes(bytes, mime);
         const src = mediaUrl(mediaId);

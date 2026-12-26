@@ -45,7 +45,7 @@ export function runImport(
     : undefined;
 
   progress("unzip", 0);
-  const archive = openArchive(bytes);
+  const archive = openArchive(bytes, opts?.limits);
   progress("unzip", 1);
 
   const contentTypes = archive.text("[Content_Types].xml");
