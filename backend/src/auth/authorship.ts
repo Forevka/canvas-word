@@ -2,6 +2,7 @@
 // about who wrote something are replaced, not trusted.
 import { applyReviewOps, emptyReview, type Change, type Comment, type ReviewLayer, type ReviewOp, type ReviewOpEnvelope } from "@cw/shared";
 import type { ChangeStore } from "../store/ChangeStore";
+import { withStored } from "../store/refused";
 import { allows, type Principal } from "./access";
 
 /** Thrown when a role does not cover a write. */
@@ -58,7 +59,8 @@ export async function authoriseReviewOp(
   const load = async () => {
     const log = await store.getReviewOps(docId);
     seen = { seen: log.at(-1)?.serial ?? 0 };
-    return recall(docId, (await store.getReviewSnapshot(docId, 0))?.layer, log);
+    const first = (await store.getReviewSnapshot(docId, 0))?.layer;
+    return withStored(() => recall(docId, first, log));
   };
   /** Removing what is gone is fine. So is what was stored before and comes again, since the
    *  confirmation got lost, whatever happened to the thread in between. */

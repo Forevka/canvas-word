@@ -12,7 +12,7 @@ import type { Pool } from "pg";
 import { PROTOCOL_VERSION, SNAPSHOT_VERSION, transformOps, type Change, type Op, type ReviewLayer, type ReviewOpEnvelope, type SerializedDocument, type UserInfo } from "@cw/shared";
 import type { ResolvedFontsConfig } from "@forevka/wordcanvas/export";
 import { mediaKey, type MediaStorage } from "../media/MediaStorage";
-import { ours, RefusedError } from "./refused";
+import { RefusedError, withStored } from "./refused";
 import { toJson } from "./storable";
 
 export type { ResolvedFontsConfig } from "@forevka/wordcanvas/export";
@@ -494,7 +494,7 @@ export class PgChangeStore implements ChangeStore {
           [docId, change.baseVersion, seq],
         );
         const against = concurrent.rows.flatMap((r) => r.ops);
-        ops = ours(() => transformOps(change.ops, against, "right"));
+        ops = withStored(() => transformOps(change.ops, against, "right"), () => transformOps(change.ops, change.ops, "right"));
       }
 
       await client.query(

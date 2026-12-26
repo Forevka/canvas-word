@@ -9,6 +9,7 @@ import type { Role } from "../auth/access";
 import { createPool } from "../db";
 import { PgChangeStore, type ChangeStore } from "./ChangeStore";
 import { MemoryChangeStore } from "./memoryStore";
+import { StoreFailures } from "./refused";
 
 const pool = createPool();
 const dbUp = !process.env.SKIP_DB_TESTS && (await pool.query("SELECT 1").then(() => true, () => false));
@@ -110,6 +111,24 @@ describe.each(kinds)("%s", (_name, enabled, make) => {
     expect([await store.getHead(docId), await store.getReviewOps(docId)]).toEqual([1, []]);
   });
 
+  it.runIf(enabled)("who sends something isn't to blame for what is stored", async () => {
+    const store = make();
+    const { docId, reports, change, comment, post, send } = await world(store);
+    await store.appendChange(docId, change(0, [broken])); // nothing to move it past, so it went in
+    const failed = [500, "internal error"];
+    expect(await post("changes", change(0, [type("fine")]))).toEqual(failed);
+    expect(await send({ change: change(0, [type("fine")]) })).toMatchObject({ code: 500, message: "internal error" });
+    expect(await post("changes", change(0, [broken]))).toEqual(refused);
+    expect(await store.getHead(docId)).toBe(1);
+    const getHead = store.getHead;
+    store.getHead = () => Promise.resolve(500); // so old that a comment on version 0 is moved to now
+    expect(await post("review/ops", comment())).toEqual(failed);
+    expect(await post("review/ops", comment({ op: { type: "addThread", t: { id: "t", status: "open", comments: [] } } }))).toEqual(refused);
+    store.getHead = getHead;
+    expect(reports).toHaveLength(5);
+    expect(await post("changes", change(1, [type("fine")]))).toEqual([200, undefined]);
+  });
+
   it.runIf(enabled)("what was stored is confirmed when it comes again, whatever has changed", async () => {
     const store = make();
     let role: Role = "write";
@@ -132,6 +151,20 @@ describe.each(kinds)("%s", (_name, enabled, make) => {
     expect((await post("changes", change(0, [type("a")])))[0]).toBe(404);
     expect((await post("review/ops", comment()))[0]).toBe(404);
   });
+});
+
+it("a document that can't be read, or too little memory, is not the edit's fault", async () => {
+  const store = new MemoryChangeStore();
+  const { change, comment, post } = await world(store, { authorize: () => ({ namespace: "default", role: "write", docId: "*", user: ann, history: false }) });
+  const snapshot = store.getSnapshot;
+  store.getSnapshot = () => Promise.resolve({ version: 0, snapshot: { version: 1, doc: null } } as never);
+  expect((await post("changes", change(0, [{ type: "setField", id: "f" } as unknown as Op])))[0]).toBe(500);
+  store.getSnapshot = snapshot;
+  store.getReviewOps = () => Promise.resolve([{ id: "x", dependsOnSeq: 0, serial: 1 } as never]);
+  expect((await post("review/ops", comment({ op: { type: "addComment", threadId: "t", c: { id: "c", author: ann, body: [], createdAt: 1 } } })))[0]).toBe(500);
+  const failures = new StoreFailures();
+  for (const m of ["Array buffer allocation failed", "Invalid string length"]) expect(failures.refusal(new RangeError(m))).toBeNull();
+  expect(failures.refusal(new RangeError("Maximum call stack size exceeded"))).toMatchObject({ statusCode: 400 });
 });
 
 it("a store that fails is not the edit's fault", async () => {
