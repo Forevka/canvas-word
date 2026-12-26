@@ -120,6 +120,8 @@ jobs:
       - name: Validate the exported .docx against the OOXML schema (Open XML SDK)
         run: |
           dotnet run -c Release --project tools/OoxmlValidate -- "${{ runner.temp }}/showcase.docx"
+          dotnet run -c Release --project tools/OoxmlValidate -- "${{ runner.temp }}/every-place.docx"
+          dotnet run -c Release --project tools/OoxmlValidate -- "${{ runner.temp }}/every-place-reviewed.docx"
           dotnet run -c Release --project tools/OoxmlValidate -- "${{ runner.temp }}/reviewed.docx"
           for f in "${{ runner.temp }}"/fidelity/*.docx; do dotnet run -c Release --no-build --project tools/OoxmlValidate -- "$f"; done
 

@@ -556,14 +556,17 @@ function paragraphXml(p: Paragraph, ctx: PartCtx): string {
   return el("w:p", pAttrs, body);
 }
 
+/** The form of Word's ids (ST_LongHexNumber). It doesn't open a file with another. */
+export const isLongHex = (id: string | undefined): id is string => id !== undefined && /^[0-9a-f]{8}$/i.test(id);
+
 /** w14:paraId/textId attributes for a paragraph's `<w:p>`, or undefined when the
  *  paragraph has no id or its id was already emitted (paraIds are doc-unique, so a
  *  copy/paste clone must not re-emit a colliding id). Marks the id as seen. */
 function paraIdAttrs(p: Paragraph, ctx: PartCtx): Record<string, string> | undefined {
-  if (!p.paraId || ctx.seenParaIds.has(p.paraId)) return undefined;
+  if (!isLongHex(p.paraId) || ctx.seenParaIds.has(p.paraId)) return undefined;
   ctx.seenParaIds.add(p.paraId);
   const a: Record<string, string> = { "w14:paraId": p.paraId };
-  if (p.textId) a["w14:textId"] = p.textId;
+  if (isLongHex(p.textId)) a["w14:textId"] = p.textId;
   return a;
 }
 
@@ -577,10 +580,10 @@ const effectXml = (spacing: ObjectSpacing | undefined): string =>
  *  it seen. Returns `{}` (not undefined) so it spreads cleanly into an attr literal. */
 function drawingIdAttrs(drawingId: { anchorId?: string; editId?: string } | undefined, ctx: PartCtx): Record<string, string> {
   const anchorId = drawingId?.anchorId;
-  if (!anchorId || ctx.seenDrawingIds.has(anchorId)) return {};
+  if (!isLongHex(anchorId) || ctx.seenDrawingIds.has(anchorId)) return {};
   ctx.seenDrawingIds.add(anchorId);
   const a: Record<string, string> = { "wp14:anchorId": anchorId };
-  if (drawingId?.editId) a["wp14:editId"] = drawingId.editId;
+  if (isLongHex(drawingId?.editId)) a["wp14:editId"] = drawingId.editId;
   return a;
 }
 

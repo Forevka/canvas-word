@@ -221,6 +221,15 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   lists, padding, lines and widths of tables and their rows, the size of empty lines, line spacing to the last digit, "Keep with
   next" where a style says it and the text doesn't, where a page or section break stands in its paragraph, how text runs
   around a picture and where that hangs, and Word's compatibility settings. A picture beside the text no longer divides its paragraph.
+- **Word called some files damaged that were saved here.** Those with the short document id that some programs write (`w14:docId`),
+  with a link in a footnote or an endnote, and with form fields (content controls): when a comment was on their paragraph, or
+  when one for plain text, a date or a choice held more than Word lets it, such as a link, a picture or a second paragraph.
+  Such a field is one for any text in the saved file. Documents that are stored already are written right from now on.
+- A paragraph that switches off the automatic spacing of its style (`w:beforeAutospacing="0"`) has no 14 px of space more after
+  saving. Nor does one whose automatic space was changed here.
+- What Word reads in spite of its own schema is written as that says: one `w:rFonts` in a style, and the order in
+  table styles, compatibility settings and bracketed equations.
+- The highlight of a character style shows in Word, too. It is written as shading: Word leaves out the other there.
 - The page numbers in a table of contents stay those of Word when the file is saved, until something that moves them is
   written before them. Before, they became those of our pages. A table of contents that isn't filled yet stays one.
 - New documents open in today's Word, not in the compatibility mode of 2007. An opened file keeps the mode it has.

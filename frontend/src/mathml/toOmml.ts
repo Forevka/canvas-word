@@ -141,8 +141,8 @@ function nodeXml(n: MathNode): string {
         "m:dPr",
         undefined,
         el("m:begChr", { "m:val": n.open }) +
-          el("m:endChr", { "m:val": n.close }) +
-          (n.separators !== undefined ? el("m:sepChr", { "m:val": n.separators }) : ""),
+          (n.separators !== undefined ? el("m:sepChr", { "m:val": n.separators }) : "") +
+          el("m:endChr", { "m:val": n.close }),
       );
       return el("m:d", undefined, dPr + wrap("m:e", n.child));
     }

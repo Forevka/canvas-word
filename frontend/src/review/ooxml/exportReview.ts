@@ -16,6 +16,7 @@ import type { CustomFontPayload } from "../../fonts/customRegistry";
 import { prepareCompared, type Compared } from "./compared";
 // For headless use, next to the export: what can take long on a large document.
 export { bakeSuggestions, documentText, generateTocIntoDoc } from "@cw/shared";
+import { soundControls } from "../../export/docx/controls";
 import { attrOf, child, elsOf, find, freePrefix, isEl, make, parsePart, writePart, type XmlChild, type XmlEl } from "./xml";
 
 /** Like the exporter's, and with `review` a .docx has it as tracked changes and comments. So
@@ -225,6 +226,7 @@ function rewrite(bytes: Uint8Array, before: Uint8Array | undefined, marks: Mark[
       overlaps ||= marker.overlaps;
       for (const n of marker.found) found.add(n);
     }
+    soundControls(root, () => warn("control-kind", "A form field that has a comment became one for any text, or Word wouldn't open the file."));
     parts[name] = strToU8(writePart(root));
   }
   comments.write(parts);
@@ -410,11 +412,21 @@ class Marker {
     return [];
   }
 
+  /** One that stands beside a paragraph. The mark of a comment has to be in it. */
+  private beside(node: XmlEl, n: number, nodes: XmlChild[]): XmlChild[] {
+    const said = this.bookmark(node, n, []);
+    const before = nodes.slice(0, nodes.indexOf(node)).filter(isEl).filter((c) => c.tagName === "w:p").at(-1);
+    if (!before) return said;
+    const inText = (c: XmlChild): boolean => isEl(c) && c.tagName === "w:r";
+    before.children.push(...said.filter(inText));
+    return said.filter((c) => !inText(c));
+  }
+
   private blocks(nodes: XmlChild[]): XmlChild[] {
     return nodes.flatMap((node): XmlChild[] => {
       if (!isEl(node)) return [node];
       const n = this.ours.number(node);
-      if (n !== undefined) return this.bookmark(node, n, []);
+      if (n !== undefined) return this.beside(node, n, nodes);
       if (node.tagName === "w:p") {
         const about = this.next;
         this.next = undefined;
@@ -523,7 +535,7 @@ class Marker {
   private everything(n: XmlEl, row: Mark): void {
     n.children = n.children.flatMap((c): XmlChild[] => {
       const k = isEl(c) ? this.ours.number(c) : undefined;
-      if (k !== undefined) return this.bookmark(c as XmlEl, k, []);
+      if (k !== undefined) return this.beside(c as XmlEl, k, n.children);
       if (isEl(c) && c.tagName === "w:p") this.paragraph(c, row);
       else if (isEl(c)) this.everything(c, row);
       return [c];

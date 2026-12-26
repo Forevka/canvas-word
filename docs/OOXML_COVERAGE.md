@@ -60,7 +60,7 @@ w:rPr
 ├─ w:sz ................................... ✅ fontSizePx
 ├─ w:szCs (complex-script size) ........... ⚠️ export emits (= w:sz); import ignores a divergent value
 ├─ w:highlight ............................ ✅ incl. explicit "none" clear (#155)
-├─ w:shd (character shading) .............. ✅ as a highlight in that colour
+├─ w:shd (character shading) .............. ✅ as a highlight in that colour; the highlight of a style is written as shading
 ├─ w:u (underline) ........................ ✅ @w:val style + @w:color + @w:themeColor
 ├─ w:em (emphasis mark) ................... ✅ emphasisMark
 ├─ w:bdr (run border) ..................... ✅ runBorder (reuses CellBorder)
@@ -126,7 +126,7 @@ w:pPr
 ├─ w:pBdr (all edges + between) ........... ✅ borders with w:space, one box for neighbours that have the same; empty w:pBdr = explicit clear (#153)
 ├─ w:shd (paragraph shading) .............. ✅ shading; empty w:shd = explicit clear (#147)
 ├─ w:tabs ................................. ✅ pos/val/leader; "clear" kept (#154); "bar" skipped ⚠️
-├─ w:spacing ............................. ✅ before/after/line/lineRule + before/afterAutospacing (#160); between two paragraphs the larger counts
+├─ w:spacing ............................. ✅ before/after/line/lineRule + before/afterAutospacing (#160), "0" too; between two paragraphs the larger counts
 ├─ w:ind ................................. ✅ left/right/firstLine/hanging (+ start/end)
 ├─ w:jc (alignment) ....................... ✅ incl. start/end/both/distribute aliases
 ├─ w:textAlignment (vertical in line) ..... ⚠️ textAlignment (kept; sizes that differ in a line stay on one baseline)
@@ -329,6 +329,8 @@ w:sdtPr
 ├─ w:id ................................ ⚠️ fresh internal id minted (original not kept)
 ├─ w:placeholder (docPart ref) ......... ❌ (only the showingPlcHdr flag kept)
 ├─ w:dataBinding ....................... 📦
+│  A control for text, a choice, a date or with a binding that holds more than the text of one paragraph is written
+│  without these, as rich text: Word refuses the file otherwise (`export/docx/controls.ts`)
 ├─ w:picture ........................... ❌ (treated as richText)
 ├─ w:group ............................. ❌ (unwrapped)
 ├─ w:citation / w:bibliography ......... ✅ see Sources and citations
@@ -509,7 +511,7 @@ settings.xml
 ├─ w:compat/w:compatSetting ............ ✅ (round-tripped verbatim)
 ├─ w:compat/w:doNotUseHTMLParagraphAutoSpacing ✅ sumParagraphSpacing (space after and before added up)
 ├─ w:compat/w:splitPgBreakAndParaMark .. ⚠️ heeded on import below compatibilityMode 15, as in Word; the page break is then written as w:pageBreakBefore
-├─ w15:docId (accepts w14:docId too) ... ✅ (document identity GUID, round-tripped verbatim)
+├─ w15:docId / w14:docId ............... ✅ (document identity: a GUID, or 8 hex digits; one of another form is left out)
 ├─ w:zoom/w:documentProtection/hyphenation/w:docVars/w:themeFontLang … 📦
 │  └─ w:docVar WordCanvas.WordGoal ...... ✅ (the goal for the word count; Word keeps it)
 └─ w:proofState/w:trackRevisions/w:mailMerge … ❌
