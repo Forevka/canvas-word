@@ -148,6 +148,9 @@ export interface MathMatrix {
   type: "matrix";
   rows: MathNode[][];
   colAlign?: ("left" | "center" | "right")[];
+  /** Equations below one another (OMML `m:eqArr`): the columns meet where its `&` are, and
+   *  if "numbered" the last one has the numbers behind its `#`. */
+  equations?: "aligned" | "numbered";
 }
 
 /** Phantom — occupies space but paints nothing (MathML `mphantom`). */

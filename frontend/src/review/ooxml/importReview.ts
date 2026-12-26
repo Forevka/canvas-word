@@ -186,7 +186,7 @@ class Rewriter {
       if (node.tagName === "w:p") return [this.paragraph(node)];
       if (node.tagName === "w:tbl") return [this.table(node)];
       if (node.tagName === "w:sectPr") this.properties(node, "section");
-      else if (node.tagName === "w:sdt" || node.tagName === "w:sdtContent" || node.tagName === "w:customXml") node.children = this.blocks(node.children);
+      else if (node.tagName === "w:sdt" || node.tagName === "w:sdtContent" || node.tagName === "w:customXml" || node.tagName === "w:ins" || node.tagName === "w:moveTo") node.children = this.blocks(node.children);
       return [node];
     });
   }
@@ -235,9 +235,12 @@ class Rewriter {
           if (node.tagName === "w:moveFrom") this.moved();
           if (this.row === "went") return this.inlines(node.children, style, [...inside, node]);
           return this.around("del", node, this.inlines(node.children, style, [...inside, node]));
-        case "w:hyperlink": case "w:smartTag": case "w:sdt": case "w:sdtContent": case "w:fldSimple": case "w:customXml":
+        case "w:hyperlink": case "w:smartTag": case "w:sdt": case "w:sdtContent": case "w:fldSimple": case "w:customXml": case "w:dir": case "w:bdo":
           node.children = this.inlines(node.children, style, inside);
           return [node];
+        case "m:oMathPara":
+          // A block of its own can't be tracked.
+          return inside.length > 0 ? elsOf(node).filter((c) => c.tagName === "m:oMath") : [node];
         case "w:r":
           return this.run(node, style, inside);
         default:
@@ -283,7 +286,7 @@ class Rewriter {
   // ---- tables ----
 
   private table(tbl: XmlEl): XmlEl {
-    const rows = elsOf(tbl).filter((c) => c.tagName === "w:tr");
+    const rows = partsOf(tbl, "w:tr");
     const state = rows.map((tr) => {
       const trPr = child(tr, "w:trPr");
       return { tr, trPr, came: child(trPr, "w:ins"), went: child(trPr, "w:del") };
@@ -297,7 +300,7 @@ class Rewriter {
         this.properties(trPr, "table");
       }
       for (const x of elsOf(tr)) if (x.tagName === "w:tblPrEx") this.properties(x, "table");
-      for (const tc of elsOf(tr).filter((c) => c.tagName === "w:tc")) {
+      for (const tc of partsOf(tr, "w:tc")) {
         const tcPr = child(tc, "w:tcPr");
         if (tcPr) this.properties(tcPr, "table");
         const outer = this.row;
@@ -313,6 +316,10 @@ class Rewriter {
     return tbl;
   }
 }
+
+/** Rows or cells, also those in content controls. */
+const partsOf = (n: XmlEl, tag: string): XmlEl[] =>
+  elsOf(n).flatMap((c) => (c.tagName === tag ? [c] : /^w:(?:sdt|sdtContent|customXml|ins|moveTo)$/.test(c.tagName) ? partsOf(c, tag) : []));
 
 // ---- comments ------------------------------------------------------------------------------
 
@@ -504,6 +511,10 @@ function build(imported: Document, marks: Mark[], prefix: string, comments: Map<
   for (const { m, id } of spots) {
     const group = freshId();
     const spot = siblings(past, id);
+    if (/^join/.test(m.kind) && spot && spot.list[spot.index]!.kind !== "paragraph") {
+      lost(); // a picture or a formula
+      continue;
+    }
     if (m.kind === "joinIns" && spot) {
       const [first, next] = [spot.list[spot.index] as Paragraph, spot.list[spot.index + 1]];
       if (next?.kind === "paragraph") {

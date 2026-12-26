@@ -5,7 +5,7 @@
 // The `m:` namespace must be declared on the document root (see WML_NS in
 // export/docx/xmlWrite.ts) for the produced markup to be valid.
 
-import type { MathEquation, MathNode, MathVariant } from "@cw/shared";
+import { isEmptyMathRow, type MathEquation, type MathNode, type MathVariant } from "@cw/shared";
 import { el, escapeText } from "../export/docx/xmlWrite";
 
 /** Serialize an equation to OMML. Inline math -> `m:oMath`; display math ->
@@ -173,6 +173,16 @@ function nodeXml(n: MathNode): string {
       return el("m:nary", undefined, naryPr + sub + sup + wrap("m:e", n.body));
     }
     case "matrix":
+      if (n.equations) {
+        const numbered = n.equations === "numbered";
+        const mark = (c: string): string => runXml(c, "p");
+        return el("m:eqArr", undefined, (numbered ? el("m:eqArrPr", undefined, el("m:maxDist", { "m:val": "1" })) : "") + n.rows.map((row) => {
+          const cells = numbered ? row.slice(0, -1) : [...row];
+          while (cells.length > 1 && isEmptyMathRow(cells.at(-1)!)) cells.pop();
+          const number = numbered && row.length > 0 ? nodeXml(row.at(-1)!) : "";
+          return el("m:e", undefined, cells.map(nodeXml).join(mark("&")) + (number ? mark("#") + number : ""));
+        }).join(""));
+      }
       return el(
         "m:m",
         undefined,

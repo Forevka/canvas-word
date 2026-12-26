@@ -8,7 +8,7 @@
 //   inline images    → block-level ImageBlock (paragraph splits around it)
 //   images in cells  → ImageBlock inside the cell's block list (incl. anchored/floating)
 
-import { BIBLIOGRAPHY_BLOCK, CARRIED_OBJECT, type CarriedObject } from "@cw/shared";
+import { type MathRow, BIBLIOGRAPHY_BLOCK, CARRIED_OBJECT, type CarriedObject } from "@cw/shared";
 import type {
   Block,
   BookmarkRange,
@@ -361,8 +361,6 @@ export function createMapper(
       const mapped: Block[] =
         irBlock.kind === "paragraph"
           ? mapParagraph(irBlock, media, resolveLink)
-          : irBlock.kind === "math"
-            ? [mapEquation(irBlock)]
             : irBlock.kind === "bibliography"
             ? [bibliography(irBlock.all)]
             : [mapTable(irBlock, media, resolveLink)];
@@ -456,19 +454,6 @@ export function createMapper(
     }
   };
 
-  const mapEquation = (ir: Extract<IRBlock, { kind: "math" }>): EquationBlock => {
-    const spacing = ir.props && objectSpacing(mapParaStyle(resolver.para(ir.props)));
-    return {
-      kind: "equation",
-      id: id(),
-      revision: 0,
-      equation: { root: ir.root, display: ir.display },
-      align: ir.align ?? "center",
-      ...(ir.scale !== undefined ? { scale: ir.scale } : {}),
-      ...(spacing ? { spacing } : {}),
-    };
-  };
-
   // -------------------------------------------------------------------------
   // Paragraphs
 
@@ -484,7 +469,7 @@ export function createMapper(
     const markChar = mapCharStyle(resolver.run(ir.props.styleId, ir.props.markRunProps ?? {}));
     const blocks: Block[] = [];
     /** Those of them that have a line of their own, with its font and what is drawn beyond them. */
-    const objects = new Map<Block, { line: CharStyle; effect?: Pick<ObjectSpacing, "effectAbovePx" | "effectBelowPx"> }>();
+    const objects = new Map<Block, { line?: CharStyle; effect?: Pick<ObjectSpacing, "effectAbovePx" | "effectBelowPx"> }>();
     let runs: Run[] = [];
     let trailingBreak = false;
     // Whether there is something on the line that we are in. A block of its own ends that
@@ -543,9 +528,9 @@ export function createMapper(
       blocks.push(own);
       if (!ownLine) return;
       // Word before 2013 takes the paragraph mark's, not that of the object's run.
-      const line = runSetsLine && "props" in inline && inline.props ? mapCharStyle(resolver.run(ir.props.styleId, inline.props)) : markChar;
+      const line = block.kind === "equation" ? undefined : runSetsLine && "props" in inline && inline.props ? mapCharStyle(resolver.run(ir.props.styleId, inline.props)) : markChar;
       const effect = "effectEmu" in inline ? inline.effectEmu : undefined;
-      objects.set(own, { line, ...(effect ? { effect: { effectAbovePx: round2(emuToPx(effect.above)), effectBelowPx: round2(emuToPx(effect.below)) } } : {}) });
+      objects.set(own, { ...(line ? { line } : {}), ...(effect ? { effect: { effectAbovePx: round2(emuToPx(effect.above)), effectBelowPx: round2(emuToPx(effect.below)) } } : {}) });
       trailingBreak = false;
       lineOpen = true;
     };
@@ -562,9 +547,15 @@ export function createMapper(
       return counted.length;
     };
     const inResult = (x: IRInline): { fieldId?: string } => (x.fieldId !== undefined ? { fieldId: x.fieldId } : {});
-    for (const inline of ir.inlines) {
+    const formula = (root: MathRow, inline: Extract<IRInline, { kind: "mathInline" | "mathPara" }>): Run => {
+      // The props (linkRelId, linkAnchor) of a w:hyperlink around it go through mapRun's resolveLink.
+      const run = mapRun("￼", resolver.run(ir.props.styleId, inline.props ?? {}), resolveLink, inline.sdtPath, inline.fieldId);
+      run.style = { ...run.style, equation: { root, display: false } };
+      return run;
+    };
+    for (const inline of apart(ir.inlines, style.list !== undefined)) {
       cut();
-      switch (inline.kind) {
+      switch (inline?.kind) {
         case "break":
           // A page/column break flushes any preceding text but emits NO empty line
           // of its own — the pending break rides the NEXT emitted paragraph. Pushing
@@ -615,16 +606,18 @@ export function createMapper(
           break;
         }
         case "mathInline": {
-          // Inline equation → a single-U+FFFC run with CharStyle.equation. Pass
-          // the inline props (e.g. linkRelId/linkAnchor from a w:hyperlink) so a
-          // hyperlinked equation keeps its link via mapRun's resolveLink.
-          const eqRun = mapRun("￼", resolver.run(ir.props.styleId, inline.props ?? {}), resolveLink, undefined, inline.fieldId);
-          eqRun.style = { ...eqRun.style, equation: { root: inline.root, display: false } };
-          runs.push(eqRun);
+          // Inline equation → a single-U+FFFC run with CharStyle.equation.
+          runs.push(formula(inline.root, inline));
           trailingBreak = false;
           lineOpen = true;
           break;
         }
+        case "mathPara":
+          for (const root of inline.roots) {
+            const equation: EquationBlock = { kind: "equation", id: id(), revision: 0, equation: { root, display: true }, align: inline.align ?? "center", ...(inline.scale !== undefined ? { scale: inline.scale } : {}) };
+            pushBlock(equation, inline, true);
+          }
+          break;
       }
     }
     cut();
@@ -679,6 +672,44 @@ export function createMapper(
       }
     }
     return blocks;
+  }
+
+  /** Word gives a display formula a line of its own only where nothing else is on that line, and
+   *  else sets it in the line. So these become inline, and of the others the spaces beside them go. */
+  function apart(all: IRInline[], numbered: boolean): (IRInline | undefined)[] {
+    if (!all.some((x) => x.kind === "mathPara")) return all;
+    const out: (IRInline | undefined)[] = [...all];
+    /** The spaces on one side of it, up to the end of the line, or undefined if there is more. */
+    const beside = (i: number, step: 1 | -1): number[] | undefined => {
+      const blank: number[] = [];
+      for (let j = i + step; ; j += step) {
+        const x = all[j];
+        if (!x) return step > 0 || !numbered ? blank : undefined;
+        if (x.kind === "break") return blank;
+        if (x.kind === "mathPara" || (x.kind !== "run" && "anchored" in x && x.anchored)) continue;
+        if (x.kind !== "run" || x.props.footnoteId !== undefined || x.props.endnoteId !== undefined) return undefined;
+        const breaks = x.text.includes("\v");
+        const near = breaks ? x.text.split("\v").at(step > 0 ? 0 : -1)! : x.text;
+        if (/[^ ]/.test(near)) return undefined;
+        if (near) blank.push(j);
+        if (breaks) return blank;
+      }
+    };
+    all.forEach((x, i) => {
+      if (x.kind !== "mathPara") return;
+      const [before, after] = x.props || x.sdtPath ? [] : [beside(i, -1), beside(i, 1)];
+      if (!before || !after) {
+        const { roots, align: _, scale: _s, ...rest } = x;
+        out[i] = { ...rest, kind: "mathInline", root: { type: "row", children: roots.flatMap((r) => r.children) } };
+        return;
+      }
+      for (const j of [...before, ...after]) {
+        const run = out[j] as Extract<IRInline, { kind: "run" }> | undefined;
+        const text = run?.text.replace(j < i ? / +$/ : /^ +/, "");
+        out[j] = run && text ? { ...run, text } : undefined;
+      }
+    });
+    return out;
   }
 
   function mapImage(
@@ -803,14 +834,22 @@ export function createMapper(
       }
     }
     // Text box body (wps:txbx → w:txbxContent). The model text body is a paragraph
-    // flow (like a table cell); map the nested blocks and keep the paragraphs. A
-    // nested table inside a text box is out of scope — drop it with a warning rather
-    // than silently, so the loss is visible.
+    // flow (like a table cell); map the nested blocks and keep the paragraphs. Of a
+    // table those of its cells stay, and a formula stands in a line. The rest is dropped.
     if (parts.text && parts.text.length > 0) {
-      const mapped = mapBlocks(parts.text, media, resolveLink);
+      const flow = (b: Block): Block[] => {
+        if (b.kind === "table") {
+          warnings.add("shape-table-text", "Tables in text boxes aren't supported. Their text stays, one cell below the other.");
+          return b.rows.flatMap((r) => r.cells.flatMap((c) => c.blocks.flatMap(flow)));
+        }
+        if (b.kind !== "equation") return [b];
+        const p = emptyParagraph();
+        return [{ ...p, runs: [{ text: "￼", style: { ...p.runs[0]!.style, equation: { ...b.equation, display: false } } }] }];
+      };
+      const mapped = mapBlocks(parts.text, media, resolveLink).flatMap(flow);
       const paras = mapped.filter((b): b is Paragraph => b.kind === "paragraph");
       if (paras.length < mapped.length) {
-        warnings.add("shape-text-nonpara-dropped", "A text box contained non-paragraph content (e.g. a nested table) that was dropped — only paragraphs are supported.");
+        warnings.add("shape-text-nonpara-dropped", "A text box contained non-paragraph content (e.g. a picture) that was dropped — only paragraphs are supported.");
       }
       if (paras.length > 0) shape.text = { blocks: paras };
     }
@@ -973,6 +1012,9 @@ export function createMapper(
     }
   }
 
+  const saysAnything = (b: IRBlock): boolean =>
+    b.kind === "paragraph" ? b.inlines.some((x) => (x.kind === "run" ? /\S/.test(x.text) : x.kind !== "break")) : b.kind !== "table" || b.rows.some((r) => r.cells.some((c) => c.blocks.some(saysAnything)));
+
   function mapTable(ir: IRTable, media: MediaStore, resolveLink: LinkResolver): TableBlock {
     // Column count: the widest row by grid columns. Merge-continuation cells are
     // still present in their rows (each covered row carries a w:vMerge cell), so
@@ -987,8 +1029,6 @@ export function createMapper(
         const mapped: Block[] =
           b.kind === "paragraph"
             ? mapParagraph(b, media, resolveLink)
-            : b.kind === "math"
-              ? [mapEquation(b)]
               : b.kind === "bibliography"
               ? [bibliography(b.all)]
               : [mapTable(b, media, resolveLink)]; // nested table — model renders one level
@@ -1038,6 +1078,7 @@ export function createMapper(
         if (col >= width) break; // overflow beyond the declared grid — drop
         const span = Math.max(1, Math.min(irCell.gridSpan, width - col));
         if (irCell.vMergeContinue) {
+          if (irCell.blocks.some(saysAnything)) warnings.add("merged-cell-text", "Cells that are merged with the one above them had text, which Word doesn't show either. It was left out.");
           const o = owner[col];
           if (o) o.rowSpan = (o.rowSpan ?? 1) + 1;
           else warnings.add("cell-vmerge-orphan", "A merged-cell continuation had no cell above to extend.");
