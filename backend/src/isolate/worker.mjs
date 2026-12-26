@@ -20,7 +20,10 @@ const jobs = {
     const { bytes, warnings } = await runExport(doc, format, images, fonts, undefined, bake ? undefined : review);
     return { bytes, warnings: warnings.map((w) => w.code) };
   },
-  bake: ({ doc, review, mode }) => bakeSuggestions(doc, review, mode),
+  bake: (input) => {
+    const { doc, review } = bakeSuggestions(input.doc, input.review, input.mode);
+    return { doc, review }; // it gives a function too, which can't be sent
+  },
   text: ({ doc, review, tracked }) => {
     const said = documentText(doc, review, tracked);
     return said.text.length > MAX_TEXT ? refuse(422, "this document has too much text") : said;
