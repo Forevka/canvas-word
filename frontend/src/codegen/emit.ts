@@ -253,6 +253,13 @@ class Emitter {
     const w = this.writer;
     const d = this.doc;
     if (d.defaultTabStopPx !== undefined) w.line(`b.defaultTabStop(${lit(d.defaultTabStopPx)});`);
+    if (d.watermark?.kind === "text") {
+      const { kind, ...mark } = d.watermark;
+      w.line(`b.watermark(${lit({ ...mark, diagonal: !!mark.diagonal, semitransparent: !!mark.semitransparent }, "  ")});`);
+    } else if (d.watermark) {
+      const { kind, mediaId, ...mark } = d.watermark;
+      w.line(`b.watermark(${lit({ ...mark, washout: !!mark.washout }, "  ")});`);
+    }
     for (const [id, def] of Object.entries(d.lists ?? {})) {
       w.line(`b.listDefinition(${lit(id)}, ${lit({ levels: def.levels }, "  ")});`);
     }

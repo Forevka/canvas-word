@@ -8,13 +8,21 @@
 // stays usable afterwards (rebuild-on-data-change just calls the author's
 // function again with fresh data).
 
-import type { BandContainer, Block, Document, LineNumbering, ListLevel, ListNumberFormat, NamedStyle, SectionBreakType, SectionPatch, SectionProps, Stylesheet, TableStyle, TocOptions, TocSwitches } from "@cw/shared";
+import type { BandContainer, Block, Document, LineNumbering, ListLevel, ListNumberFormat, NamedStyle, SectionBreakType, SectionPatch, SectionProps, Stylesheet, TableStyle, TextWatermark, TocOptions, TocSwitches } from "@cw/shared";
 import { buildTocInstruction, bulletListDefinition, defaultStylesheet, generateTocIntoDoc, multilevelListDefinition, numberListDefinition, styleById } from "@cw/shared";
+import { PLAIN_WATERMARK } from "../layout/watermark";
 import { BuilderContext, type BuilderWarning } from "./blockFactory";
 import { StoryBuilder } from "./storyBuilder";
 import type { TableStylePreset } from "./tableStyles";
 import { prepareTemplate } from "./template";
+import { bytesToDataUrl } from "./media";
 import { PAGE_SIZES, type PageSize, type PageSizeName } from "./units";
+
+/** A watermark: text (as Word's "DRAFT" unless told otherwise: grey Calibri, diagonal,
+ *  semi-transparent, as large as fits), or a picture (washed out unless `washout: false`). */
+export type WatermarkOptions =
+  | ({ text: string } & Partial<Omit<TextWatermark, "kind" | "text">>)
+  | { src: string | { data: Uint8Array | ArrayBuffer; mime: string }; widthPx: number; heightPx: number; washout?: boolean; notOnFirst?: boolean };
 
 export interface PageSetup {
   pageSize?: PageSizeName | PageSize;
@@ -183,6 +191,20 @@ export class DocumentBuilder extends StoryBuilder {
     if (setup.pageNumberStart !== undefined) section.pageNumberStart = setup.pageNumberStart;
     if (setup.lineNumbering !== undefined) section.lineNumbering = setup.lineNumbering;
     if (setup.breakType !== undefined) section.breakType = setup.breakType;
+    return this;
+  }
+
+  /** Put text or a picture behind the text of every page. */
+  watermark(content: string | WatermarkOptions): this {
+    const w = typeof content === "string" ? { text: content } : content;
+    if ("text" in w ? w.text.trim() === "" : !(w.widthPx > 0 && w.heightPx > 0)) {
+      this.ctx.warn("watermark-invalid", ".watermark() needs a text, or a picture with positive widthPx and heightPx; watermark skipped.");
+      return this;
+    }
+    this.ctx.doc.watermark =
+      "text" in w
+        ? { kind: "text", ...PLAIN_WATERMARK, ...w }
+        : { kind: "picture", washout: true, ...w, src: typeof w.src === "string" ? w.src : bytesToDataUrl(w.src.data, w.src.mime) };
     return this;
   }
 

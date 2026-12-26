@@ -519,6 +519,37 @@ public sealed record PageSetup
     }
 }
 
+/// <summary>How the text of a watermark looks; by default as Word's "DRAFT".</summary>
+public sealed record WatermarkOptions
+{
+    public string FontFamily { get; init; } = "Calibri";
+    public string Color { get; init; } = "#c0c0c0";
+    public bool Bold { get; init; }
+    public bool Italic { get; init; }
+    /// <summary>Omitted: as large as fits between the margins.</summary>
+    public double? FontSizePx { get; init; }
+    public bool Diagonal { get; init; } = true;
+    public bool Semitransparent { get; init; } = true;
+    /// <summary>Leave out the pages that have a first-page header.</summary>
+    public bool NotOnFirst { get; init; }
+
+    internal ScriptObject ToJs(WordCanvasEngine e, string text)
+    {
+        var o = Js.Obj(e);
+        Js.Set(o, "kind", "text");
+        Js.Set(o, "text", text);
+        Js.Set(o, "fontFamily", FontFamily);
+        Js.Set(o, "color", Color);
+        if (Bold) Js.Set(o, "bold", true);
+        if (Italic) Js.Set(o, "italic", true);
+        if (FontSizePx is { } size) Js.Set(o, "fontSizePx", size);
+        Js.Set(o, "diagonal", Diagonal);
+        Js.Set(o, "semitransparent", Semitransparent);
+        if (NotOnFirst) Js.Set(o, "notOnFirst", true);
+        return o;
+    }
+}
+
 public sealed record SpacingOptions
 {
     public double? Before { get; init; }

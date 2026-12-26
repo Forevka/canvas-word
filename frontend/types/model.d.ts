@@ -503,9 +503,44 @@ export interface SdtProps {
   lockControl?: boolean;
 }
 
+/** Text behind the text of every page. */
+export interface TextWatermark {
+  kind: "text";
+  text: string;
+  fontFamily: string;
+  color: string;
+  bold?: boolean;
+  italic?: boolean;
+  /** Absent = as large as fits between the margins. */
+  fontSizePx?: number;
+  /** Rising from the bottom left to the top right. */
+  diagonal?: boolean;
+  semitransparent?: boolean;
+  /** The box the text is stretched over, when a Word file gives it an unusual one. */
+  widthPx?: number;
+  heightPx?: number;
+  /** Not on pages that have a first-page header. */
+  notOnFirst?: boolean;
+}
+
+/** A picture behind the text of every page. */
+export interface PictureWatermark {
+  kind: "picture";
+  src: string;
+  mediaId?: string;
+  widthPx: number;
+  heightPx: number;
+  /** Pale, so that the text on it can be read. */
+  washout?: boolean;
+  notOnFirst?: boolean;
+}
+
+export type Watermark = TextWatermark | PictureWatermark;
+
 export interface Document {
   section: SectionProps;
   blocks: Block[];
+  watermark?: Watermark;
   stylesheet?: Stylesheet;
   /** List definitions keyed by id. */
   lists?: Record<string, ListDefinition>;

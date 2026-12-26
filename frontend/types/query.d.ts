@@ -23,6 +23,7 @@ import type {
   SdtProps,
   SectionProps,
   TableBlock,
+  Watermark,
 } from "./model.js";
 
 export type {
@@ -45,6 +46,7 @@ export type {
   SdtType,
   SectionProps,
   TableBlock,
+  Watermark,
 } from "./model.js";
 
 // ---------------------------------------------------------------------------
@@ -372,6 +374,8 @@ export declare class DocumentEditor {
   setSectionFooter(sectionIndex: number, blocks: Block[] | null): this;
   /** Set (or clear) a section's default header band. See setSectionBand. */
   setSectionHeader(sectionIndex: number, blocks: Block[] | null): this;
+  /** Put text or a picture behind the text of every page, or take it away with `null`. */
+  setWatermark(watermark: Watermark | null): this;
 
   undo(): boolean;
   redo(): boolean;

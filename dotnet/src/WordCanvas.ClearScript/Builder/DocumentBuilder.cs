@@ -111,6 +111,39 @@ public sealed class DocumentBuilder : StoryBuilderBase<DocumentBuilder>
         return this;
     }
 
+    /// <summary>Put text behind the text of every page, by default as Word's "DRAFT": grey,
+    /// diagonal, semi-transparent and as large as fits.</summary>
+    public DocumentBuilder Watermark(string text, WatermarkOptions? opts = null)
+    {
+        JsScope.InvokeMethod("watermark", (opts ?? new WatermarkOptions()).ToJs(Engine, text));
+        return this;
+    }
+
+    /// <summary>Put a picture (https: or data: URL) behind the text of every page, pale
+    /// unless <paramref name="washout"/> is false.</summary>
+    public DocumentBuilder PictureWatermark(string src, double widthPx, double heightPx, bool washout = true)
+        => AddPictureWatermark(src, widthPx, heightPx, washout);
+
+    /// <summary>Put a picture given as raw bytes behind the text of every page.</summary>
+    public DocumentBuilder PictureWatermark(byte[] data, string mime, double widthPx, double heightPx, bool washout = true)
+    {
+        var src = Js.Obj(Engine);
+        Js.Set(src, "data", Engine.AllocBytes(data));
+        Js.Set(src, "mime", mime);
+        return AddPictureWatermark(src, widthPx, heightPx, washout);
+    }
+
+    private DocumentBuilder AddPictureWatermark(object src, double widthPx, double heightPx, bool washout)
+    {
+        var o = Js.Obj(Engine);
+        Js.Set(o, "src", src);
+        Js.Set(o, "widthPx", widthPx);
+        Js.Set(o, "heightPx", heightPx);
+        Js.Set(o, "washout", washout);
+        JsScope.InvokeMethod("watermark", o);
+        return this;
+    }
+
     /// <summary>Register (or override) a named style — call BEFORE applying it.</summary>
     public DocumentBuilder Style(NamedStyle def)
     {
