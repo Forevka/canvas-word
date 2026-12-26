@@ -424,12 +424,12 @@ export function deleteForward(): Command {
   };
 }
 
-/** Enter at the end of a heading or title goes on with plain text. */
+/** Enter at the end of a heading or title goes on with plain text, also where headings are numbered. */
 function textAfterHeading(state: EditorState, block: Paragraph, offset: number): { para: ParaStyle; char: CharStyle } | null {
   const sheet = sheetOf(state);
   const style = block.style.namedStyle ? styleById(sheet, block.style.namedStyle) : undefined;
   const length = textOfRuns(block.runs).length;
-  if (!style || length === 0 || offset < length || !/^(heading ?\d|title|subtitle)$/i.test(style.name) || block.style.list) return null;
+  if (!style || length === 0 || offset < length || !/^(heading ?\d|title|subtitle)$/i.test(style.name)) return null;
   const { char, para } = resolveStyle(sheet, sheet.defaultStyleId);
   return { para: { ...DEFAULT_PARA_STYLE, ...para, namedStyle: sheet.defaultStyleId }, char: { ...DEFAULT_CHAR_STYLE, ...char } };
 }
