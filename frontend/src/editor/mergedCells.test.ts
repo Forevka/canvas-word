@@ -39,9 +39,11 @@ function expected(rect: Rect, id: string, what: string): string[][] {
   const lines = isRow ? grid : turned(grid);
   const has = lines.map((l) => l.includes(id));
   const first = has.indexOf(true);
-  if (/delete/.test(what)) lines.splice(first, 1);
+  const past = has.lastIndexOf(true) + 1;
+  if (/delete/.test(what)) lines.splice(first, isRow ? 1 : past - first);
   else {
-    const at = /above|left/.test(what) ? first : has.lastIndexOf(true) + 1;
+    let at = /above|left/.test(what) ? first : isRow ? first + 1 : past;
+    while (/below/.test(what) && lines[at]?.every((c, i) => c === lines[at - 1]![i])) at++;
     lines.splice(at, 0, Array.from({ length: N }, (_, i) => (lines[at - 1]?.[i] === "M" && lines[at]?.[i] === "M" ? "M" : "*")));
   }
   return isRow ? lines : turned(lines);
@@ -53,11 +55,21 @@ const commands: [string, () => Command][] = [
 ];
 const cellsOf = (d: Document): string[] => tableOf(d).rows.flatMap((r) => r.cells.map((c) => c.id));
 
+/** How many rows or columns go or come. */
+const count = (rect: Rect, id: string, what: string): number => (what === "delete the column" && id === "M" ? rect.c1 - rect.c0 + 1 : 1);
+
+it("deleting the column in a cell over all columns deletes the table", () => {
+  const doc = docWith({ r0: 1, c0: 0, r1: 1, c1: N - 1 });
+  const at = { blockId: "tM", offset: 0 };
+  const done = deleteTableColumnCmd()({ doc, selection: { anchor: at, focus: at } })!;
+  expect(done.ops.map((op) => op.type)).toEqual(["removeBlock"]);
+});
+
 describe.each(commands)("%s, beside or through a merged cell", (what, command) => {
   const each = (check: (name: string, rect: Rect, doc: Document, id: string) => void): void => {
     for (const rect of rects) {
       const doc = docWith(rect);
-      for (const id of cellsOf(doc)) check(`${JSON.stringify(rect)} from ${id}`, rect, doc, id);
+      for (const id of cellsOf(doc)) if (count(rect, id, what) < N) check(`${JSON.stringify(rect)} from ${id}`, rect, doc, id);
     }
   };
 
@@ -76,7 +88,7 @@ describe.each(commands)("%s, beside or through a merged cell", (what, command) =
       for (const c of tableOf(after).rows.flatMap((r) => r.cells)) if (/^(M|\d\d)$/.test(c.id)) expect(c.blocks[0], name).toEqual(p(`t${c.id}`));
       expect(tableOf(after).colFractions, name).toHaveLength(linesOf(tableOf(after).rows, "column").length);
       expect(tableOf(after).colFractions!.reduce((a, b) => a + b, 0), name).toBeCloseTo(1);
-      expect(done.ops.length, name).toBe(1);
+      expect(done.ops.length, name).toBe(count(rect, id, what));
       const caret = locateParagraph(after, done.selectionAfter!.focus.blockId);
       expect(caret?.kind, name).toBe("cell");
       expect(plain(inverses.reduceRight((d, op) => applyOp(d, op).doc, after)), name).toEqual(plain(doc));
@@ -84,17 +96,18 @@ describe.each(commands)("%s, beside or through a merged cell", (what, command) =
   });
 
   it("can be suggested, and accepted or rejected after more was written", () => {
-    each((name, _, doc, id) => {
+    each((name, rect, doc, id) => {
       const e = new Suggesting(doc);
       e.selection = { anchor: { blockId: `t${id}`, offset: 0 }, focus: { blockId: `t${id}`, offset: 0 } };
       expect(e.run(command()), name).toBe(true);
-      expect(e.review.suggestions, name).toHaveLength(1);
+      expect(e.review.suggestions, name).toHaveLength(count(rect, id, what));
       const { op } = e.review.suggestions[0]!.structural!;
       expect(op.type === "setTableStructure" ? Object.keys(op.change!) : [/row/.test(what) ? "row" : "column"], name).toEqual([/row/.test(what) ? "row" : "column"]);
       const live = cellsOf(e.doc).find((c) => /^(M|\d\d)$/.test(c))!;
       e.apply([{ type: "insertText", at: { blockId: `t${live}`, offset: 0 }, text: "more " }]);
       const [suggested, review, { id: one }] = [e.doc, e.review, e.review.suggestions[0]!];
       e.settle(one, acceptSuggestion);
+      expect(e.review.suggestions, name).toEqual([]);
       expect(plain(e.doc), name).toEqual(plain(suggested));
       Object.assign(e, { doc: suggested, review });
       e.settle(one, rejectSuggestion);

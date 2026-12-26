@@ -7,7 +7,7 @@ import { buildTocParagraphs, keepTocBreaks, sameContent, buildTocInstruction, bu
 import type { BookmarkRange, DocPosition, DocSelection, GridRect, GridSlot } from "@cw/shared";
 import { isCollapsed, BAND_CONTAINERS } from "@cw/shared";
 import type { ImagePropsPatch, Op, SectionGeometry, ShapePropsPatch, TablePropsPatch } from "@cw/shared";
-import { applyOp, sliceRuns, applyStylePatchToRuns, mapTextInRuns, splitRunsAt, normalizeRuns, ptToPx, pxToPt, containerOf, containerBlocks, containerListOf, locateImage, locateEquation, locateShape, locateBlock, freshId } from "@cw/shared";
+import { applyOp, sliceRuns, applyStylePatchToRuns, mapTextInRuns, splitRunsAt, normalizeRuns, ptToPx, pxToPt, containerOf, containerBlocks, containerListOf, locateImage, locateEquation, locateShape, locateBlock, tableById, freshId } from "@cw/shared";
 import { inSdt, innermostSdtId, pushSdt, removeSdt, ancestryThrough } from "@cw/shared";
 import { buildTableGrid, cellsInRect, gridOriginOfCell, lineOpFor, linesOf, mergeRows, normalizeRect, rebuildRows, unmergeRows } from "@cw/shared";
 import type { CellSelection } from "./state";
@@ -2344,18 +2344,23 @@ const emptyCellLike = (proto: TableCell | undefined): TableCell => ({
   ...cloneCellFormat(proto),
 });
 
+/** "Below" is under the first row of a cell that is merged over several, as in Word: the cell
+ *  gets larger. Where every cell goes on there, the row wouldn't show, so it comes after them. */
 export function insertTableRowCmd(side: "above" | "below"): Command {
   return (state) => {
     const ctx = cellContext(state);
     const slot = ctx && slotOf(ctx);
     if (!ctx || !slot) return null;
-    const rowIndex = side === "above" ? slot.originRow : slot.originRow + slot.rowSpan;
-    const proto = linesOf(ctx.table.rows, "row")[side === "above" ? rowIndex : rowIndex - 1]!;
+    const lines = linesOf(ctx.table.rows, "row");
+    let rowIndex = side === "above" ? slot.originRow : slot.originRow + 1;
+    if (side === "below") while (lines[rowIndex]?.every((c, i) => c === lines[rowIndex - 1]![i])) rowIndex++;
+    const [proto, beyond] = side === "above" ? [lines[rowIndex]!, lines[rowIndex - 1]] : [lines[rowIndex - 1]!, lines[rowIndex]];
     const cells = [...new Set(proto)].map((c): TableCell => {
       const colSpan = proto.filter((x) => x === c).length;
       return { ...emptyCellLike(c), ...(colSpan > 1 ? { colSpan } : {}) };
     });
-    const caretCell = cells[[...new Set(proto)].indexOf(slot.cell)]!;
+    const ends = proto.filter((c, i) => c !== beyond?.[i]);
+    const caretCell = cells[[...new Set(proto)].indexOf(ends.includes(slot.cell) ? slot.cell : ends[0])]!;
     return tr(
       [lineOpFor(ctx.table, { type: "insertTableRow", tableId: ctx.table.id, rowIndex, row: { cells } })],
       caret(caretCell.blocks[0]!.id, 0),
@@ -2386,21 +2391,29 @@ function caretAfterTable(state: EditorState, bi: number): DocSelection | null {
   return null;
 }
 
-/** Deletes the row or column in which the caret's cell begins. If the cell goes on beside it, it
- *  stays, with the caret; otherwise the caret goes to the cell before. */
+/** Deletes the row in which the caret's cell begins, or all the columns that it is in, as Word
+ *  does. If the cell goes on in the next row, it stays, with the caret; otherwise the caret goes
+ *  to the cell before. */
 function deleteLine(state: EditorState, axis: "row" | "column"): Transaction | null {
   const ctx = cellContext(state);
   const slot = ctx && slotOf(ctx);
   if (!ctx || !slot) return null;
   const { table } = ctx;
   const lines = linesOf(table.rows, axis);
-  if (lines.length <= 1) return deleteTableCmd()(state);
+  const count = axis === "row" ? 1 : slot.colSpan;
+  if (lines.length <= count) return deleteTableCmd()(state);
   const [index, place] = axis === "row" ? [slot.originRow, slot.originCol] : [slot.originCol, slot.originRow];
-  const beside = lines[index === 0 ? 1 : index - 1]!;
-  const stays = (axis === "row" ? slot.rowSpan : slot.colSpan) > 1;
+  const beside = lines[index === 0 ? count : index - 1]!;
+  const stays = axis === "row" && slot.rowSpan > 1;
   const caretPara = stays ? undefined : (firstCellPara(beside[place]) ?? firstCellPara(beside.find((c) => firstCellPara(c))));
-  const op = axis === "row" ? { type: "removeTableRow" as const, tableId: table.id, rowIndex: index } : { type: "removeTableColumn" as const, tableId: table.id, colIndex: index };
-  return tr([lineOpFor(table, op)], caretPara ? caret(caretPara.id, 0) : state.selection, "command");
+  const ops: Op[] = [];
+  for (let doc = state.doc, left = count; left > 0; left--) {
+    const now = tableById(doc, table.id)!;
+    const op = lineOpFor(now, axis === "row" ? { type: "removeTableRow", tableId: table.id, rowIndex: index } : { type: "removeTableColumn", tableId: table.id, colIndex: index });
+    ops.push(op);
+    doc = applyOp(doc, op).doc;
+  }
+  return tr(ops, caretPara ? caret(caretPara.id, 0) : state.selection, "command");
 }
 
 export function deleteTableRowCmd(): Command {
