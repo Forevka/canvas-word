@@ -12,6 +12,7 @@ import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "../model/defaults";
 import type { Block, CharStyle, CustomBlock, Document, Paragraph, ParaStyle, Run } from "../model/document";
 import { BAND_CONTAINERS } from "../model/document";
 import { defaultStylesheet, resolveStyle, type NamedStyle, type Stylesheet } from "../model/stylesheet";
+import { soundDocument } from "../sound";
 import { hash, itemsOf, knownStyle, sourcesOf } from "./clean";
 import { bibliographyHeading, formatterOf, type CitationFormatter } from "./format";
 import { plain } from "./text";
@@ -66,7 +67,8 @@ function walk(doc: Document, run: (r: Run) => void, custom: (b: CustomBlock) => 
 /** The tags of the cited sources, in the order they are first cited. */
 export function citedTags(doc: Document): string[] {
   const tags = new Set<string>();
-  walk(doc, (r) => citationItems(doc, r.style.fieldId)?.forEach((it) => tags.add(it.tag)), () => {});
+  const sound = soundDocument(doc);
+  walk(sound, (r) => citationItems(sound, r.style.fieldId)?.forEach((it) => tags.add(it.tag)), () => {});
   return [...tags];
 }
 

@@ -1,7 +1,7 @@
 // A document with something in every place that a document has, for tests that put something
 // else there. `Required` sees to it that a new place gets into it.
 import {
-  CARRIED_OBJECT, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE,
+  BIBLIOGRAPHY_BLOCK, CARRIED_OBJECT, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE,
   type Block, type CellBorder, type CharStyle, type CustomBlock, type Document, type EquationBlock, type FieldDef, type ImageBlock, type ListLevel, type MathEquation, type MathNode,
   type NamedStyle, type Op, type Paragraph, type ParaStyle, type ReviewLayer, type SdtProps, type Suggestion, type SectionPatch, type SectionProps, type ShapeBlock, type TableBlock, type TableCell, type TableStyle, type Watermark,
 } from "@cw/shared";
@@ -131,6 +131,7 @@ export const everyPlace = (): Document => {
         ...inText.map((type) => field(type, type)), field("page", "{page}"), field("pages", "{pages}"),
       ]),
       image, shapes, table, equations, custom, { ...custom, id: "own", customType: "chart", data: { any: 1 } },
+      { ...custom, id: "sources", customType: BIBLIOGRAPHY_BLOCK, data: { all: true } },
       paragraph("break", [run("The section ends")], { sectionBreak: { type: "evenPage", props: patch } }),
       paragraph("last", [run("Last words")]),
     ],
@@ -167,7 +168,7 @@ export const everyReview = (): ReviewLayer =>
     suggestions: [
       suggested("s1", { groupId: "g" }), suggested("s2", { kind: "delete" }), suggested("s3", { kind: "format", patch: { bold: true }, inverse: { bold: false }, inverseUnset: ["link"] }),
       structural("s4", "image", { type: "insertBlock", index: 4, block: image }, { type: "removeBlock", blockId: "image" }),
-      structural("s5", "last", { type: "removeBlock", blockId: "gone" }, { type: "insertBlock", index: 11, block: { ...table, id: "gone", rows: [row] } }),
+      structural("s5", "last", { type: "removeBlock", blockId: "gone" }, { type: "insertBlock", index: 12, block: { ...table, id: "gone", rows: [row] } }),
       structural("s6", "table", { type: "removeTableRow", tableId: "table", rowIndex: 2 }, { type: "insertTableRow", tableId: "table", rowIndex: 2, row }),
       structural("s7", "table", { type: "removeTableColumn", tableId: "table", colIndex: 2 }, { type: "insertTableColumn", tableId: "table", colIndex: 2, cells: row.cells, fractions: [0.3, 0.3, 0.4] }),
       structural("s8", "last", { type: "splitParagraph", at: { blockId: "break", offset: 3 }, newBlockId: "last" }, { type: "mergeParagraphs", firstBlockId: "break" }),
