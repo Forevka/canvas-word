@@ -93,6 +93,9 @@ let activeSpacing = { sum: false, atPageBreak: true };
 
 /** Whether the spaces of a justified line may become narrower: in Word from version 15 of a file on. */
 let activeSqueeze = false;
+/** The document says that it is one of Word 2010 or before: a table's width in percent doesn't count
+ *  the margins of its outer cells, which stand out from the text. */
+let activeStandOut = false;
 
 /** Word's automatic space between paragraphs: 14 pt. */
 const AUTO_SPACE_PX = (14 * 96) / 72;
@@ -360,7 +363,7 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
     listCtx: CellListCtx,
   ): ReturnType<typeof measureTable> => {
     touched?.add(t.id);
-    return atWidth(tableCache, t, width, widthsKept, () => measureTable(t, width, getLinesF, listCtx));
+    return atWidth(tableCache, t, width, widthsKept, () => measureTable(t, width, getLinesF, listCtx, activeStandOut));
   };
 
   // Fourth cache tier: per-page header/footer layout. On a 98-page report this is
@@ -431,14 +434,17 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
       // past the last explicit stop advances by this interval (Word's behavior).
       activeDefaultTabStopPx = doc.defaultTabStopPx && doc.defaultTabStopPx > 0 ? doc.defaultTabStopPx : DEFAULT_TAB_STOP_PX;
       activeLists = doc.lists ?? {};
-      const mode = Number(doc.compatSettings?.find((c) => c.name === "compatibilityMode")?.val ?? 12);
-      if (doc.lists !== listsMeasured || activeSqueeze !== mode >= 15) {
+      const said = doc.compatSettings?.find((c) => c.name === "compatibilityMode")?.val;
+      const mode = Number(said ?? 12);
+      const standOut = said !== undefined && mode < 15;
+      if (doc.lists !== listsMeasured || activeSqueeze !== mode >= 15 || activeStandOut !== standOut) {
         // A number or bullet counts in the height of its line.
         linesCache.clear();
         tableCache.clear();
         listsMeasured = doc.lists;
       }
       activeSqueeze = mode >= 15;
+      activeStandOut = standOut;
       activeJoins = new Map();
       activeSpaces = new Map();
       activeSpacing = { sum: doc.sumParagraphSpacing === true, atPageBreak: mode < 15 };
@@ -3492,7 +3498,7 @@ function layoutBand(
       placed.push({ blockId: b.id, x, y: y + line.top, firstLineIndex: 0, lines: [], shape: placedShapeOf(b) });
       y += line.height + spaceOf(b).under;
     } else {
-      const m = measureTable(b, width, getBandLines, EMPTY_LIST_CTX);
+      const m = measureTable(b, width, getBandLines, EMPTY_LIST_CTX, activeStandOut);
       placed.push(placeTable(b, m.rows, m.colWidths, originX + m.xOffset, y, m.tableWidth, 0, EMPTY_LIST_CTX));
       y += m.height;
     }
@@ -3756,10 +3762,8 @@ function cellMinMax(
   if (pref) {
     // abs: px is literal. pct: px holds the fraction (0..1) of the table width,
     // resolved against the available width (close enough; the exact table width
-    // is circular with the solve).
-    const prefPx = pref.type === "pct" ? pref.px * available : pref.px;
-    if (prefPx > min) min = prefPx;
-    if (prefPx > max) max = prefPx;
+    // is circular with the solve). As in Word it is what the cell wants, and not the least.
+    max = Math.max(max, pref.type === "pct" ? pref.px * available : pref.px);
   }
   return { min, max };
 }
@@ -3940,21 +3944,25 @@ function measureTable(
   contentWidth: number,
   getLines: (p: Paragraph, width: number) => LineBox[],
   listCtx: CellListCtx,
+  standOut = false,
 ): { rows: MeasuredRow[]; colWidths: number[]; height: number; tableWidth: number; xOffset: number } {
   const mode = t.widthMode ?? "fixed";
+  const outer = standOut && t.rows[0]?.cells.length ? { left: cellMargin(t.rows[0].cells[0]!).left, right: cellMargin(t.rows[0].cells.at(-1)!).right } : { left: 0, right: 0 };
+  const whole = contentWidth + (t.preferredWidth?.type === "pct" || mode !== "fixed" ? outer.left + outer.right : 0);
   let colWidths: number[];
   if (mode === "fixed") {
     const fracs = effectiveFractions(t);
     // A preferred width shrinks the whole grid (columns keep their proportions);
     // absent, the table spans the full content width as it historically did.
-    const target = resolveTableWidth(t.preferredWidth, contentWidth, fracs.length);
+    const target = resolveTableWidth(t.preferredWidth, whole, fracs.length);
     colWidths = fracs.map((f) => f * target);
   } else {
     // Content-driven: measure each cell's min/max, solve the grid, THEN run the
     // existing height pass below at the solved widths (two passes over the cells;
     // the expensive prepared segments are cached so only re-breaks repeat).
-    const perCol = autofitColMinMax(t, listCtx, getLines, contentWidth);
-    colWidths = solveColumns(perCol, contentWidth, mode);
+    const available = mode === "autofitWindow" && t.preferredWidth?.type === "pct" ? resolveTableWidth(t.preferredWidth, whole, 1) : whole;
+    const perCol = autofitColMinMax(t, listCtx, getLines, available);
+    colWidths = solveColumns(perCol, available, mode);
   }
   const ncols = colWidths.length;
 
@@ -4098,16 +4106,18 @@ function measureTable(
   // exactly the box (window).
   const tableWidth =
     mode === "fixed" && !t.preferredWidth ? contentWidth : colWidths.reduce((s, w) => s + w, 0);
-  // Alignment only has room to act when the table is narrower than its band — true
-  // for a preferred width OR AutoFit-to-Contents; a full-width table never shifts.
-  // A table indent (w:tblInd) shifts the whole table right on TOP of that, like a
-  // paragraph's left indent (issue #61).
-  const xOffset = tableAlignOffset(t.align, contentWidth, tableWidth) + (t.indentPx ?? 0);
+  // As in Word, a table that is wider than its band stands out on both sides when it is
+  // centred, and on the left when it is right-aligned. A table indent (w:tblInd) shifts the
+  // whole table right, like a paragraph's left indent (issue #61).
+  const xOffset = tableAlignOffset(t.align, contentWidth, tableWidth) + (t.align === "right" ? outer.right : 0) + (t.indentPx ?? 0);
   return { rows, colWidths, height: tableHeight(rows), tableWidth, xOffset };
 }
 
-/** Resolve a table's preferred total width to px, clamped to a sane floor and the
- *  available content width. Absent preference → the full content width. */
+/** The widest table in Word: 22 inches. */
+const MAX_TABLE_PX = 2112;
+
+/** Resolve a table's preferred total width to px, clamped to a sane floor and what Word
+ *  allows. Absent preference → the full content width. */
 function resolveTableWidth(
   pref: TableBlock["preferredWidth"],
   contentWidth: number,
@@ -4116,7 +4126,7 @@ function resolveTableWidth(
   if (!pref) return contentWidth;
   const raw = pref.type === "pct" ? (pref.value / 100) * contentWidth : pref.value;
   const floor = Math.min(contentWidth, Math.max(1, ncols) * 24); // never below ~24px/col
-  return Math.max(floor, Math.min(contentWidth, raw));
+  return Math.max(floor, Math.min(MAX_TABLE_PX, raw));
 }
 
 /** Horizontal shift of a table within its band for the given alignment. */
@@ -4126,7 +4136,6 @@ function tableAlignOffset(
   tableWidth: number,
 ): number {
   const slack = contentWidth - tableWidth;
-  if (slack <= 0) return 0;
   return align === "center" ? slack / 2 : align === "right" ? slack : 0;
 }
 

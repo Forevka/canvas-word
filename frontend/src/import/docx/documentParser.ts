@@ -12,7 +12,6 @@ import { ImportError, WarningSink } from "./types";
 import type {
   BookmarkMarker,
   IRBlock,
-  IRCellMargin,
   IRDocument,
   IRDrawing,
   IRInline,
@@ -29,6 +28,7 @@ import type {
 } from "./types";
 import { decodeBorders, decodeShdFill } from "./borders";
 import { bandRefs, decodeLineNumbering, decodeParaProps, decodeRunProps, pageNumberFormat } from "./props";
+import { decodeCellMargin, decodeTableIndent } from "./styles";
 import { attr, children, el, els, findDeep, numAttr, onOff, parseXml, rootEl, textOf, val, type XmlNode } from "./xml";
 import { CITED_ONLY } from "./sources";
 import { carriedGrid } from "./tableWidth";
@@ -1706,23 +1706,6 @@ function parseVmlShape(pict: XmlNode, ctx: ParseCtx): Extract<IRInline, { kind: 
 // ---------------------------------------------------------------------------
 // Tables
 
-/** w:tcMar / w:tblCellMar → per-side twips. Each side is a <w:top w:w=".."/> etc.
- *  Returns undefined when no side is present so the cascade can fall through. */
-function decodeCellMargin(node: XmlNode | undefined): IRCellMargin | undefined {
-  if (!node) return undefined;
-  const side = (name: string): number | undefined => numAttr(el(node, name), "w:w");
-  const m: IRCellMargin = {};
-  const top = side("w:top");
-  if (top !== undefined) m.top = top;
-  const right = side("w:right");
-  if (right !== undefined) m.right = right;
-  const bottom = side("w:bottom");
-  if (bottom !== undefined) m.bottom = bottom;
-  const left = side("w:left");
-  if (left !== undefined) m.left = left;
-  return Object.keys(m).length > 0 ? m : undefined;
-}
-
 /** w:trPr → row properties. w:trHeight carries a height (twips) + an hRule
  *  ("auto"/"atLeast"/"exact"); an "auto" rule (or absent) is a pure hint we drop,
  *  keeping only enforceable atLeast/exact heights. w:cantSplit and w:tblHeader are
@@ -1818,22 +1801,17 @@ function parseTable(tbl: XmlNode, ctx: ParseCtx): IRTable {
     if (!table.widthMode) {
       if (tblWType === "dxa" && tblWVal !== undefined && tblWVal > 0) table.preferredWidthTwips = tblWVal;
       else if (isPct && layoutType === "fixed") table.preferredWidthPct = (tblWVal ?? 0) / 50;
-    }
+      // Without one, a table with fixed columns is as wide as these.
+      else if (layoutType === "fixed" && table.colWidthsTwips) table.asWideAsColumns = true;
+    } else if (isPct && tblWVal !== 5000) table.preferredWidthPct = (tblWVal ?? 0) / 50;
     // Table-level alignment (w:jc on tblPr — distinct from a paragraph's w:jc).
     const tblJc = el(tblPr, "w:jc");
     const tblJcVal = tblJc ? attr(tblJc, "w:val") : undefined;
     if (tblJcVal === "center") table.align = "center";
     else if (tblJcVal === "right" || tblJcVal === "end") table.align = "right";
-    // w:tblInd — table indent from the leading edge. Only dxa (twips) is meaningful
-    // for placement; a 0 or pct/auto indent round-trips as absent.
-    const tblInd = el(tblPr, "w:tblInd");
-    if (tblInd) {
-      const indType = attr(tblInd, "w:type");
-      const indVal = numAttr(tblInd, "w:w");
-      if (indVal !== undefined && indVal !== 0 && (indType === "dxa" || indType === undefined)) {
-        table.indentTwips = indVal;
-      }
-    }
+    // w:tblInd — table indent from the leading edge.
+    const indent = decodeTableIndent(tblPr);
+    if (indent !== undefined) table.indentTwips = indent;
     // w:bidiVisual — RTL visual column order (a CT_OnOff toggle).
     if (onOff(el(tblPr, "w:bidiVisual"))) table.bidiVisual = true;
     // w:tblOverlap — floating-table overlap behavior. "overlap" is Word's default,

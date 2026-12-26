@@ -119,6 +119,8 @@ export function writeDocx(
   const seenDrawingIds = new Set<string>();
   const citing = { doc, derived: deriveCitations(doc) };
   const evenAndOdd = sectionsHaveEvenBands(doc);
+  const said = doc.compatSettings?.find((c) => c.name === "compatibilityMode")?.val;
+  const mode = { value: Number(said ?? 12), said: said !== undefined };
   const room = bodyRoom(doc);
   const bodyCtx: PartCtx = {
     rels: bodyRels,
@@ -139,6 +141,7 @@ export function writeDocx(
     ensureTocBookmark,
     noteIds: noteNumbers(doc.footnotes, doc.endnotes),
     parts: carriedParts,
+    mode,
     tableRoom: tableRoom(doc.blocks, (i) => (columnOfTable?.get(doc.blocks[i]!.id) ?? 0) * 15 || room(i)),
     evenAndOdd,
     ...(doc.watermark ? { watermark: { even: evenAndOdd, notOnFirst: !!doc.watermark.notOnFirst } } : {}),
@@ -182,6 +185,7 @@ export function writeDocx(
       seenDrawingIds, // same set — drawing ids are unique across body + bands
       parts: carriedParts,
       ...(bandFields ? { fields: bandFields } : {}),
+      mode,
       tableRoom: tableRoom(blocks, () => textWidth(section)),
       fieldTokens: true, // {page}/{pages} -> live PAGE/NUMPAGES fields in bands
       citing,

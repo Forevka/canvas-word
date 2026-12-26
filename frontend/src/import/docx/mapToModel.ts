@@ -49,7 +49,8 @@ import { AUTO_PARA_SPACING_PX, HIGHLIGHT_HEX, isHiddenParagraph, normalizeRuns, 
 import { cellBordersFromIR, mergeBorders, paraBordersFromIR, resolveCellBorders, runBorderFromIR, tableBordersFromIR, type BorderSources, type CellPosition } from "./borders";
 import type { MediaStore } from "./media";
 import type { NumberingData } from "./numbering";
-import type { ResolvedTableStyle, StyleResolver, StylesData } from "./styles";
+import { carriedGrid, columnsOfCells } from "./tableWidth";
+import type { ResolvedTableStyle, StyleResolver, StylesData, TableBase } from "./styles";
 import type {
   IRBlock,
   IRBorders,
@@ -157,12 +158,6 @@ const DEFAULT_PARA: ParaStyle = {
   indentLeftPx: 0,
 };
 
-/** Word's default cell margins (TableNormal): 0 top/bottom, 108 twips (~7.2px)
- *  left/right. The base each table's w:tblCellMar and each cell's w:tcMar
- *  override per side. Vertical is intentionally 0 — a single-line row is only as
- *  tall as its line, which is why a symmetric pad makes Word tables too tall. */
-const WORD_CELL_MARGIN_TWIPS = { top: 0, right: 108, bottom: 0, left: 108 } as const;
-
 /** US Letter at 96dpi, 1in margins — matches sampleDoc. */
 const DEFAULT_SECTION: SectionProps = {
   pageWidthPx: 816,
@@ -191,6 +186,8 @@ export interface Mapper {
   keptSections(): { props: IRParaProps; patch: SectionPatch }[];
   /** The `TOC` fields in order: verbatim instruction, and the blocks of their results. */
   tocFields(): { instruction: string; blockIds: string[] }[];
+  /** The ids of tables without a width, which are as wide as their columns. */
+  asWideAsColumns: ReadonlySet<string>;
 }
 
 /** Cell/table/table-style shading cascade pick (issue #150): return the first
@@ -211,6 +208,10 @@ export function createMapper(
   /** The last section, and the paragraphs that end the others. */
   lastSection: IRSection | null = null,
   endsOfSections: readonly IRParaProps[] = [],
+  /** What a table has from its style. */
+  tableBase: (styleId: string | undefined) => TableBase = () => ({ margin: { top: 0, right: 0, bottom: 0, left: 0 } }),
+  /** Before Word 2013 a table's indent is where its text begins, and not its edge. */
+  indentOfText = false,
 ): Mapper {
   // Import-distinct id prefix: commands.ts mints `n…`, sampleDoc `b…`.
   let nextId = 0;
@@ -218,6 +219,7 @@ export function createMapper(
 
   // Bookmark markers resolved to model positions, keyed by w:id; paired into
   // ranges in bookmarks(). Start carries the name; end may live in a later block.
+  const asWideAsColumns = new Set<string>();
   const bookmarkStarts = new Map<string, { name: string; pos: DocPosition }>();
   const bookmarkEnds = new Map<string, DocPosition>();
 
@@ -943,7 +945,8 @@ export function createMapper(
     }
   }
 
-  function mapTable(ir: IRTable, media: MediaStore, resolveLink: LinkResolver): TableBlock {
+  function mapTable(ir: IRTable, media: MediaStore, resolveLink: LinkResolver, inCell = false): TableBlock {
+    const base = tableBase(ir.styleId);
     const buildCell = (irCell: IRTableCell): TableCell => {
       const blocks: Block[] = [];
       for (const b of irCell.blocks) {
@@ -954,7 +957,7 @@ export function createMapper(
               ? [mapEquation(b)]
               : b.kind === "bibliography"
               ? [bibliography(b.all)]
-              : [mapTable(b, media, resolveLink)]; // nested table — model renders one level
+              : [mapTable(b, media, resolveLink, true)]; // nested table — model renders one level
         // Block-level control inside a cell: stamp every produced model block.
         if (b.sdtPath) for (const mb of mapped) mb.sdtPath = b.sdtPath;
         for (const m of mapped) blocks.push(m);
@@ -962,9 +965,9 @@ export function createMapper(
       const cell: TableCell = { id: id(), blocks: blocks.length > 0 ? blocks : [emptyParagraph()] };
       if (irCell.gridSpan > 1) cell.colSpan = irCell.gridSpan;
       // Cell-margin cascade: this cell's w:tcMar over the table's w:tblCellMar
-      // over Word's defaults, resolved per side (a cell may set only top/bottom).
+      // over the table style's, resolved per side (a cell may set only top/bottom).
       const side = (s: "top" | "right" | "bottom" | "left"): number =>
-        irCell.marginTwips?.[s] ?? ir.cellMarginTwips?.[s] ?? WORD_CELL_MARGIN_TWIPS[s];
+        irCell.marginTwips?.[s] ?? ir.cellMarginTwips?.[s] ?? base.margin[s];
       cell.margin = marginTwipsToPx({ top: side("top"), right: side("right"), bottom: side("bottom"), left: side("left") });
       if (irCell.preferredWidth) {
         cell.preferredWidth =
@@ -1055,14 +1058,20 @@ export function createMapper(
     // Always emit colFractions of the true width: dropped continuation cells mean
     // a row's cell count no longer equals the column count, so the layout engine
     // can't infer the column count from cells.length anymore.
-    table.colFractions = columnFractions(ir.colWidthsTwips, width);
+    const { left, right } = { ...base.margin, ...ir.cellMarginTwips };
+    const columns = columnsOfCells(ir, width, left + right);
+    if (columns) table.carried = { ...table.carried, ...carriedGrid(columns) };
+    table.colFractions = columnFractions(columns ?? ir.colWidthsTwips, width);
     if (ir.widthMode && ir.widthMode !== "fixed") table.widthMode = ir.widthMode;
+    if (ir.asWideAsColumns) asWideAsColumns.add(table.id);
     if (ir.preferredWidthTwips) table.preferredWidth = { type: "px", value: round2(twipsToPx(ir.preferredWidthTwips)) };
     else if (ir.preferredWidthPct) table.preferredWidth = { type: "pct", value: ir.preferredWidthPct };
     if (ir.align && ir.align !== "left") table.align = ir.align;
     // Minor & advanced table props (issue #61): indent + RTL column order drive
     // layout; overlap/caption/description round-trip as metadata.
-    if (ir.indentTwips) table.indentPx = round2(twipsToPx(ir.indentTwips));
+    const indent = ir.indentTwips ?? base.indentTwips;
+    if (indent !== undefined && indentOfText && !inCell && !table.align) table.indentPx = round2(twipsToPx(indent) - (rows[0]?.cells[0]?.margin?.left ?? 0));
+    else if (indent) table.indentPx = round2(twipsToPx(indent));
     if (ir.bidiVisual) table.bidiVisual = true;
     if (ir.overlap) table.overlap = ir.overlap;
     if (ir.caption) table.caption = ir.caption;
@@ -1080,10 +1089,10 @@ export function createMapper(
     if (ir.cellMarginTwips) {
       const m = ir.cellMarginTwips;
       table.defaultCellMargin = marginTwipsToPx({
-        top: m.top ?? WORD_CELL_MARGIN_TWIPS.top,
-        right: m.right ?? WORD_CELL_MARGIN_TWIPS.right,
-        bottom: m.bottom ?? WORD_CELL_MARGIN_TWIPS.bottom,
-        left: m.left ?? WORD_CELL_MARGIN_TWIPS.left,
+        top: m.top ?? base.margin.top,
+        right: m.right ?? base.margin.right,
+        bottom: m.bottom ?? base.margin.bottom,
+        left: m.left ?? base.margin.left,
       });
     }
     return table;
@@ -1114,6 +1123,7 @@ export function createMapper(
   }
 
   return {
+    asWideAsColumns,
     mapBlocks,
     mapSection,
     emptyParagraph,

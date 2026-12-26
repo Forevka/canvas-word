@@ -75,7 +75,9 @@ describe("minor & advanced table properties — issue #61", () => {
     const xml = exportedXml({ section: SECTION, blocks: [mkTable()] });
     expect(xml).toContain('<w:tblOverlap w:val="never"/>');
     expect(xml).toContain("<w:bidiVisual/>");
-    expect(xml).toContain('<w:tblInd w:w="540" w:type="dxa"/>');
+    // 540 and the margin of the first cell: a file without a compatibility mode is one of Word 2007,
+    // where the indent is that of the text.
+    expect(xml).toContain('<w:tblInd w:w="648" w:type="dxa"/>');
     expect(xml).toContain('<w:tblCaption w:val="Leaderboard"/>');
     expect(xml).toContain('<w:tblDescription w:val="Alt text for the table."/>');
     // w:tblOverlap + w:bidiVisual precede w:tblW; w:tblInd precedes w:tblLayout;

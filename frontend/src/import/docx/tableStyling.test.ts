@@ -160,16 +160,16 @@ describe("table cell margins — w:tcMar / w:tblCellMar cascade", () => {
   const mar = (sides: Record<string, number>): string =>
     `<w:tcMar>${Object.entries(sides).map(([s, w]) => `<w:${s} w:w="${w}" w:type="dxa"/>`).join("")}</w:tcMar>`;
 
-  it("falls back to Word defaults (0 vertical, ~7.2px horizontal) when nothing is set", () => {
+  it("is 0 where nothing is set and the file has no default table style", () => {
     const r = runImport(simpleDocx(`<w:tbl>${grid2}</w:tbl>`));
-    expect(cell(table(r), 0, 0).margin).toEqual({ top: 0, right: 7.2, bottom: 0, left: 7.2 });
+    expect(cell(table(r), 0, 0).margin).toEqual({ top: 0, right: 0, bottom: 0, left: 0 });
   });
 
   it("resolves a cell's w:tcMar per side, defaulting the sides it omits", () => {
     // The report's tables specify only top/bottom = 40 twips (≈2.67px).
     const body = `<w:tr>${C("a", `<w:tcPr>${mar({ top: 40, bottom: 40 })}</w:tcPr>`)}${C("b")}</w:tr>`;
     const r = runImport(simpleDocx(`<w:tbl>${body}</w:tbl>`));
-    expect(cell(table(r), 0, 0).margin).toEqual({ top: 2.67, right: 7.2, bottom: 2.67, left: 7.2 });
+    expect(cell(table(r), 0, 0).margin).toEqual({ top: 2.67, right: 0, bottom: 2.67, left: 0 });
   });
 
   it("cascades cell w:tcMar over table w:tblCellMar over the default, per side", () => {

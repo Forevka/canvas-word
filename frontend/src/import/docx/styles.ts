@@ -19,9 +19,9 @@ import { carry, CARRY } from "./carry";
 import { decodeBorders, decodeShdFill, mergeBorders } from "./borders";
 import { decodeParaProps, decodeRunProps } from "./props";
 import { applyTintShade, themeColor, themeFont, type Theme } from "./theme";
-import type { IRBorders, IRParaProps, IRRunProps } from "./types";
+import type { IRBorders, IRCellMargin, IRParaProps, IRRunProps } from "./types";
 import { WarningSink } from "./types";
-import { attr, el, els, parseXml, rootEl, val } from "./xml";
+import { attr, el, els, numAttr, parseXml, rootEl, val, type XmlNode } from "./xml";
 
 export interface StyleDef {
   id: string;
@@ -43,6 +43,9 @@ export interface StyleDef {
   /** Table styles only: each w:tblStylePr conditional band, keyed by its w:type
    *  (firstRow, band1Horz, …) — these map 1:1 to the model's TableCond. */
   tblStylePr?: Record<string, TblCondDef>;
+  /** Table styles only: w:tblPr/w:tblCellMar and w:tblPr/w:tblInd. */
+  tblCellMargin?: IRCellMargin;
+  tblIndentTwips?: number;
   /** Table styles only: w:tblStyleRowBandSize / w:tblStyleColBandSize. */
   rowBandSize?: number;
   colBandSize?: number;
@@ -62,6 +65,13 @@ export interface ResolvedTableStyle {
   shd?: string;
 }
 
+/** What a table has before its own properties. */
+export interface TableBase {
+  margin: Required<IRCellMargin>;
+  /** None: nothing says so, which isn't the same as 0 before Word 2013. */
+  indentTwips?: number;
+}
+
 export interface StylesData {
   docDefaultsRun: IRRunProps;
   docDefaultsPara: IRParaProps;
@@ -69,11 +79,32 @@ export interface StylesData {
   /** The w:default="1" paragraph style (usually "Normal") — applies to
    *  paragraphs that carry no w:pStyle at all. */
   defaultParaStyleId?: string;
+  /** The w:default="1" table style, for tables without a w:tblStyle. */
+  defaultTableStyleId?: string;
   /** What the model doesn't know (see carry.ts). */
   carried?: Carried;
 }
 
 export const EMPTY_STYLES: StylesData = { docDefaultsRun: {}, docDefaultsPara: {}, styles: new Map() };
+
+/** w:tcMar / w:tblCellMar → per-side twips. Each side is a <w:top w:w=".."/> etc.
+ *  Returns undefined when no side is present so the cascade can fall through. */
+export function decodeCellMargin(node: XmlNode | undefined): IRCellMargin | undefined {
+  if (!node) return undefined;
+  const m: IRCellMargin = {};
+  for (const [side, ...names] of [["top", "w:top"], ["right", "w:right", "w:end"], ["bottom", "w:bottom"], ["left", "w:left", "w:start"]] as const) {
+    const width = names.map((name) => numAttr(el(node, name), "w:w")).find((w) => w !== undefined);
+    if (width !== undefined) m[side] = width;
+  }
+  return Object.keys(m).length > 0 ? m : undefined;
+}
+
+/** w:tblInd in twips, also 0. One in percent isn't read. */
+export function decodeTableIndent(tblPr: XmlNode): number | undefined {
+  const node = el(tblPr, "w:tblInd");
+  const type = node && attr(node, "w:type");
+  return type === "dxa" || type === undefined ? numAttr(node, "w:w") : undefined;
+}
 
 export function parseStylesXml(xmlText: string, warnings: WarningSink): StylesData {
   const data: StylesData = { docDefaultsRun: {}, docDefaultsPara: {}, styles: new Map() };
@@ -121,6 +152,10 @@ export function parseStylesXml(xmlText: string, warnings: WarningSink): StylesDa
         if (borders) def.tblBorders = borders;
         const shd = decodeShdFill(el(tblPr, "w:shd"));
         if (shd) def.tblShd = shd;
+        const margin = decodeCellMargin(el(tblPr, "w:tblCellMar"));
+        if (margin) def.tblCellMargin = margin;
+        const indent = decodeTableIndent(tblPr);
+        if (indent !== undefined) def.tblIndentTwips = indent;
         const rowBand = val(tblPr, "w:tblStyleRowBandSize");
         if (rowBand && Number.isFinite(Number(rowBand))) def.rowBandSize = Number(rowBand);
         const colBand = val(tblPr, "w:tblStyleColBandSize");
@@ -150,6 +185,7 @@ export function parseStylesXml(xmlText: string, warnings: WarningSink): StylesDa
     if (type === "paragraph" && (isDefault === "1" || isDefault === "true")) {
       data.defaultParaStyleId = id;
     }
+    if (type === "table" && (isDefault === "1" || isDefault === "true")) data.defaultTableStyleId = id;
   }
   // Files of other programs (OnlyOffice) don't always say which one is the default. Word then
   // takes the one with this name.
@@ -158,22 +194,41 @@ export function parseStylesXml(xmlText: string, warnings: WarningSink): StylesDa
   return data;
 }
 
-/** Collapse a table style's basedOn chain into one borders/shd spec
- *  (root → leaf, child overriding per edge). Cycle-guarded. */
-export function resolveTableStyle(data: StylesData, styleId: string): ResolvedTableStyle {
-  let borders: IRBorders | undefined;
-  let shd: string | undefined;
+/** A table style and those it is based on, root first. Cycle-guarded. */
+function tableStyleChain(data: StylesData, styleId: string | undefined): StyleDef[] {
   const seen = new Set<string>();
   const chain: StyleDef[] = [];
   for (
-    let cur = data.styles.get(styleId);
+    let cur = styleId === undefined ? undefined : data.styles.get(styleId);
     cur && !seen.has(cur.id);
     cur = cur.basedOnId ? data.styles.get(cur.basedOnId) : undefined
   ) {
     seen.add(cur.id);
-    chain.unshift(cur); // root first
+    chain.unshift(cur);
   }
-  for (const def of chain) {
+  return chain;
+}
+
+/** The cell margins and the indent of a table's style, or of the default one. The style "Normal
+ *  Table" has Word's own values, whatever the file says; without any style both are missing. */
+export function tableBase(data: StylesData, styleId: string | undefined): TableBase {
+  const base: TableBase = { margin: { top: 0, right: 0, bottom: 0, left: 0 } };
+  const known = styleId !== undefined && data.styles.has(styleId) ? styleId : data.defaultTableStyleId;
+  for (const def of tableStyleChain(data, known)) {
+    const own = def.id === data.defaultTableStyleId && def.name?.toLowerCase() === "normal table";
+    Object.assign(base.margin, own ? { top: 0, right: 108, bottom: 0, left: 108 } : def.tblCellMargin);
+    const indent = own ? 0 : def.tblIndentTwips;
+    if (indent !== undefined) base.indentTwips = indent;
+  }
+  return base;
+}
+
+/** Collapse a table style's basedOn chain into one borders/shd spec
+ *  (root → leaf, child overriding per edge). */
+export function resolveTableStyle(data: StylesData, styleId: string): ResolvedTableStyle {
+  let borders: IRBorders | undefined;
+  let shd: string | undefined;
+  for (const def of tableStyleChain(data, styleId)) {
     borders = mergeBorders(borders, def.tblBorders);
     if (def.tblShd !== undefined) shd = def.tblShd;
   }

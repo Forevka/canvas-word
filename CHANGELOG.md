@@ -149,6 +149,13 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **The cells of a row share the largest margins that one of them has**, above and below, as in Word, so their texts begin at the
   same height. The least height of a row doesn't include them, and an exact height only the upper one: such rows are higher than
   before when cells have margins above or below.
+- **Tables of a `.docx` stand where Word puts them.** The margins of the cells also come from the table's style, and are none where the
+  file has no default table style: here they were always 0.19 cm left and right, so cells had more lines than in Word. A table that is
+  wider than the text stays so, up to 22 inches, and stands out on the right, or on both sides when it is centred: it was
+  made as wide as the text. A table with fixed columns and no width is as wide as these, and in such a table the widths of the cells
+  count before those of the grid. In files of Word 2010 and before (compatibility mode below 15), and in those that name no mode, a table's indent
+  is that of its text, so its edge lies further left by the margin of the first cell, and it is written so as well.
+  `preferredWidth` can be more than 100 %, and in percent it also counts with AutoFit to Window, which sets it back when chosen in the menu.
 - **An empty paragraph that ends a section stays on the page before it when that is full**, as in Word. It made an empty page.
 - **The space between two paragraphs is the larger of the space after the first and the space before the second**, as in
   Word. Up to now it was both together, so pages can hold more than before. In a `.docx` with "Don't use HTML paragraph

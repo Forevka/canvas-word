@@ -887,10 +887,10 @@ export interface TableBlock {
    *  "autofitContents" lets the table shrink below the content width to fit its
    *  content; "autofitWindow" always fills the available width. */
   widthMode?: "fixed" | "autofitContents" | "autofitWindow";
-  /** Preferred TOTAL table width (OOXML w:tblPr/w:tblW), honored in "fixed" mode
-   *  only. Absent = span the full content width (the historical behavior). `pct` is
-   *  0..100 of the content width; `px` is absolute CSS px. Resolved and clamped to
-   *  [floor, contentWidth] at layout time; the autofit modes ignore it. */
+  /** Preferred TOTAL table width (OOXML w:tblPr/w:tblW). Absent = span the full content
+   *  width (the historical behavior). `pct` is a percentage of the content width, `px`
+   *  is absolute CSS px. A table can be wider than the text, up to 22 inches as in Word.
+   *  "autofitWindow" honors only `pct`, and "autofitContents" ignores it. */
   preferredWidth?: { type: "pct" | "px"; value: number };
   /** Horizontal alignment of the table within the content width (OOXML w:tblPr/w:jc),
    *  applied whenever the table is narrower than the band. Absent = "left". */

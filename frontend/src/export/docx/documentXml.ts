@@ -64,6 +64,9 @@ export interface PartCtx {
   /** The document has a watermark, which every section's headers must hold; `even`: even
    *  pages have headers of their own. */
   watermark?: { even: boolean; notOnFirst: boolean };
+  /** The compatibility mode. Before 15 a table's indent is where its text begins, and not its
+   *  edge. `said`: the document says so, and isn't only read as such because it says nothing. */
+  mode: { value: number; said: boolean };
   /** What a paragraph begins with. */
   lead?: { blockId: string; xml: string };
   rels: RelManager;
@@ -612,8 +615,8 @@ function cellXml(cell: TableCell, ctx: PartCtx, vMergeRestart = false, width?: n
   // Word enforces CT_TcPr's xsd:sequence (e.g. w:tcBorders must precede w:shd) —
   // sort to schema order (issue #180).
   const tcPr = el("w:tcPr", undefined, orderChildren(pr, TCPR_ORDER).join(""));
-  // A cell must contain at least one paragraph.
-  const content = cell.blocks.length > 0 ? emitBlocks(cell.blocks, 0, ctx) : el("w:p");
+  // A cell must contain at least one paragraph. A table in it has its edge at its indent in every mode.
+  const content = cell.blocks.length > 0 ? emitBlocks(cell.blocks, 0, { ...ctx, mode: { value: 15, said: true } }) : el("w:p");
   return el("w:tc", undefined, tcPr + content);
 }
 
@@ -727,9 +730,9 @@ function tableXml(table: TableBlock, ctx: PartCtx): string {
   // limitations" in README.md).
   // A preferred TOTAL width is honored only in fixed layout; emit it as the real
   // w:tblW (absolute dxa or percentage) so it round-trips instead of the auto width.
-  const pref = mode === "fixed" ? table.preferredWidth : undefined;
+  const pref = mode === "fixed" || (mode === "autofitWindow" && table.preferredWidth?.type === "pct") ? table.preferredWidth : undefined;
   const tblWEl =
-    mode === "autofitWindow"
+    mode === "autofitWindow" && !pref
       ? el("w:tblW", { "w:w": 5000, "w:type": "pct" })
       : pref?.type === "px"
         ? el("w:tblW", { "w:w": pxToTwips(pref.value), "w:type": "dxa" })
@@ -755,7 +758,9 @@ function tableXml(table: TableBlock, ctx: PartCtx): string {
   // (after w:tblLook).
   const overlapEl = table.overlap ? el("w:tblOverlap", { "w:val": table.overlap }) : "";
   const bidiEl = table.bidiVisual ? el("w:bidiVisual") : "";
-  const tblIndEl = table.indentPx ? el("w:tblInd", { "w:w": pxToTwips(table.indentPx), "w:type": "dxa" }) : "";
+  const ofText = ctx.mode.value < 15 && !jcEl && (table.indentPx !== undefined || ctx.mode.said);
+  const indentPx = (table.indentPx ?? 0) + (ofText ? (table.rows[0]?.cells[0]?.margin ?? cellMar ?? DEFAULT_CELL_MARGIN).left : 0);
+  const tblIndEl = ofText || indentPx ? el("w:tblInd", { "w:w": pxToTwips(indentPx), "w:type": "dxa" }) : "";
   const captionEl = table.caption ? el("w:tblCaption", { "w:val": table.caption }) : "";
   const descEl = table.description ? el("w:tblDescription", { "w:val": table.description }) : "";
   const tblPr = el("w:tblPr", undefined,

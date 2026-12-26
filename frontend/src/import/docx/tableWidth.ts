@@ -2,6 +2,7 @@
 // width and the layout draws them so, but a file says how wide each is: that is kept as it
 // was read, and every other table is written as wide as it is laid out.
 import { buildTableGrid, effectiveFractions, resolveSections, type Block, type Carried, type Document, type SectionProps, type TableBlock, type TableCell } from "@cw/shared";
+import type { IRTable } from "./types";
 import { numAttr, parseXml, rootEl, els, type XmlNode } from "./xml";
 
 const GRID = "w:tblGrid";
@@ -33,6 +34,59 @@ function gridOfFile(t: TableBlock): { widths: number[]; room: number } | undefin
 export const hasOwnWidth = (t: TableBlock): boolean => gridOfFile(t) !== undefined;
 
 const sum = (list: readonly number[]): number => list.reduce((a, b) => a + b, 0);
+
+/** The columns of a table with fixed ones, in twips: in Word the widths of its cells count, and
+ *  the grid only for columns without one. Where they are too wide together, each gives in proportion
+ *  to what it has over its least width, `margins` and a point. Percentages count from the left until
+ *  they make 100; a column after that has its least width, which the others give in equal parts.
+ *  Nothing if the grid says the same. */
+export function columnsOfCells(ir: IRTable, count: number, margins: number): number[] | undefined {
+  const grid = ir.colWidthsTwips;
+  if (grid?.length !== count || (ir.widthMode ?? "fixed") !== "fixed") return undefined;
+  const own = new Array<number>(count).fill(0);
+  const whole = ir.preferredWidthTwips ?? sum(grid);
+  let percent = false;
+  const each = (visit: (col: number, span: number, width: number) => void): void => {
+    for (const row of ir.rows) {
+      let col = 0;
+      for (const { gridSpan, preferredWidth: w } of row.cells) {
+        const span = Math.max(1, gridSpan);
+        if (w && col + span <= count) visit(col, span, w.type === "pct" ? w.frac * whole : w.twips);
+        if (w?.type === "pct") percent = true;
+        col += span;
+      }
+    }
+  };
+  each((col, span, width) => {
+    if (span === 1) own[col] = Math.max(own[col]!, width);
+  });
+  const single = own.slice();
+  each((col, span, width) => {
+    if (span === 1 || single.slice(col, col + span).some((w) => w > 0)) return;
+    const part = sum(grid.slice(col, col + span));
+    for (let c = col; c < col + span; c++) own[c] = Math.max(own[c]!, (width * grid[c]!) / part);
+  });
+  let widths = own.map((w, c) => w || grid[c]!);
+  const least = margins + 20;
+  if (percent) {
+    let left = whole;
+    widths = widths.map((w) => {
+      const got = Math.min(w, left);
+      left -= got;
+      return got;
+    });
+    const narrow = widths.filter((w) => w < least);
+    const give = (narrow.length * least - sum(narrow)) / Math.max(1, count - narrow.length);
+    widths = widths.map((w) => (w < least ? least : Math.max(least, w - give)));
+  } else if (!ir.asWideAsColumns && sum(widths) > whole && whole > count * least) {
+    const over = widths.map((w) => Math.max(0, w - least));
+    const part = (whole - count * least) / sum(over);
+    widths = over.map((w) => least + w * part);
+  }
+  const scale = ir.asWideAsColumns ? 1 : sum(grid) / sum(widths);
+  widths = widths.map((w) => Math.max(1, Math.round(w * scale)));
+  return widths.some((w, c) => Math.abs(w - grid[c]!) > sum(grid) * 0.005) ? widths : undefined;
+}
 
 export interface ColumnWidths {
   /** In twips. */
@@ -110,11 +164,14 @@ export function tablesInUnequalColumns(doc: Document): boolean {
 const MARGIN = JSON.stringify(DEFAULT_CELL_MARGIN);
 
 /** After reading a file: notes at each table how much room it had. Padding that cells have
- *  anyway isn't noted, or a table would differ from itself after saving and opening. */
-export function keepTableWidths(doc: Document, stories: Iterable<readonly [Block[], SectionProps]>): void {
+ *  anyway isn't noted, or a table would differ from itself after saving and opening. Those in
+ *  `asWideAsColumns` get the width of their columns, unless they just fill their room. */
+export function keepTableWidths(doc: Document, stories: Iterable<readonly [Block[], SectionProps]>, asWideAsColumns: ReadonlySet<string>): void {
   const keep = (t: TableBlock, room: number): void => {
     if (JSON.stringify(t.defaultCellMargin) === MARGIN) delete t.defaultCellMargin;
     if (t.carried?.[GRID] !== undefined) t.carried = { ...t.carried, [GRID]: t.carried[GRID].replace(/^<w:tblGrid[^>]*>/, `<w:tblGrid w:w="${Math.round(room)}">`) };
+    const file = asWideAsColumns.has(t.id) ? gridOfFile(t) : undefined;
+    if (file && Math.abs(sum(file.widths) - room) > TWIPS) t.preferredWidth = { type: "px", value: sum(file.widths) / TWIPS };
   };
   eachTable(doc.blocks, bodyRoom(doc), keep);
   for (const [blocks, section] of stories) eachTable(blocks, () => textWidth(section), keep);
