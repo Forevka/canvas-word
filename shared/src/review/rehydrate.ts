@@ -13,6 +13,7 @@ import type { Change } from "../change";
 import { emptyReview, type ReviewAnchor, type ReviewLayer } from "./model";
 import { applyReviewOps, type ReviewOp, type ReviewOpEnvelope } from "./ops";
 import { gcReviewLayer, mapReviewAnchor, mapReviewAnchorsAll, mapSuggestion, untangled } from "./rebase";
+import { byParagraph } from "./resolve";
 import { tryApplyEdit } from "../replay";
 
 /** Map the anchors embedded in a single review op through the mappers of core ops, in their
@@ -64,6 +65,7 @@ export function replayWithReview(
   let doc = deserializeDocument(base);
   const mappers: Mapper[] = [];
   const starts: number[] = []; // where those of each change begin
+  let then = doc; // at the checkpoint
   for (const ch of changes) {
     starts.push(mappers.length);
     for (const op of ch.ops) {
@@ -72,6 +74,7 @@ export function replayWithReview(
       doc = res.doc;
       mappers.push(res.mapPosition);
     }
+    if (checkpoint && baseVersion + starts.length <= checkpoint.version) then = doc;
   }
   const head = baseVersion + changes.length;
 
@@ -79,7 +82,7 @@ export function replayWithReview(
   const forward = (D: number): Mapper[] => mappers.slice(starts[Math.max(0, D - baseVersion)] ?? mappers.length);
 
   const layer = checkpoint
-    ? { ...mapReviewAnchorsAll(untangled(checkpoint.layer), forward(checkpoint.version)), docId, baseVersion: head }
+    ? { ...mapReviewAnchorsAll(untangled(byParagraph(then, checkpoint.layer)), forward(checkpoint.version)), docId, baseVersion: head }
     : emptyReview(docId, head);
   const ops = reviewOps.map((env) => mapThrough(env.op, forward(env.dependsOnSeq)));
   // Drop suggestions whose text was removed by later edits (collapsed anchors).

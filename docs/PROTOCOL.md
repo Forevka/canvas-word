@@ -39,7 +39,8 @@ Column widths can depend on who was first when two people change columns at once
 A block is moved with a `removeBlock` and an `insertBlock` that both say `moved`. What others do
 in the block meanwhile is worked into the one that is put in again, and comments and bookmarks
 stay on it. If two people move the same block, it goes where the later one puts it; if one of them
-deletes it, it is gone. A paragraph that somebody joins with another one meanwhile is not moved.
+deletes it, it is gone. A paragraph that somebody joins with another one meanwhile is not moved,
+nor is a block that somebody puts between the moved ones at that moment.
 `index` in a `removeBlock` or `splitParagraph` is the place of that block, for finding the right
 place of others that are moved or inserted at the same time. A version that doesn't know these
 fields gets the same blocks, but its bookmarks on a moved block go to the next one until it loads
@@ -130,7 +131,8 @@ a client that sends none is taken to speak version 1.
 
 - **Servers support older clients.** People keep a tab open for days, and embedders update
   the editor when it suits them. A server refuses a client only below its
-  `MIN_PROTOCOL_VERSION`, with close code 4426.
+  `MIN_PROTOCOL_VERSION`, or the [`minProtocol`](DEPLOY.md#closing-tabs-with-an-old-editor) that
+  its host has set, with close code 4426.
 - **A new version is needed** for a change that an older peer would get wrong: a new
   operation type, a different meaning for a field, a different result from rewriting
   operations. A new optional field or message that can be ignored needs none.

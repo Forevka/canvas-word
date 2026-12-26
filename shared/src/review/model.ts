@@ -62,8 +62,9 @@ export interface Suggestion {
   kind: SuggestionKind;
   /** Covers text PRESENT in the doc (see the module invariant). */
   anchor: ReviewAnchor;
-  /** insert and delete only: where its text is, if the anchor holds other text as well, which
-   *  somebody typed within it. Two or more, from its start to its end. Read it with `rangesOf`. */
+  /** Where its text is, if the anchor holds other text as well, which somebody typed within it,
+   *  or if its paragraph was divided. Two or more, from its start to its end; not for structural
+   *  ones. Read it with `rangesOf`. */
   parts?: ReviewAnchor[];
   /** insert and delete only: text typed on at its end is part of it only if the op says so.
    *  Editors before protocol 2 don't set this, and count on their insertions to grow. */

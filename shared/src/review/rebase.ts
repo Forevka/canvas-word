@@ -46,7 +46,7 @@ function without(r: ReviewAnchor, { at, length }: Inserted, mapPosition: MapPosi
   return [{ start: r.start, end: at }, { start: { ...at, offset: at.offset + length }, end: mapPosition(r.end) }];
 }
 
-function withRanges(s: Suggestion, ranges: readonly ReviewAnchor[]): Suggestion {
+export function withRanges(s: Suggestion, ranges: readonly ReviewAnchor[]): Suggestion {
   const blocks = [...new Set(ranges.map((r) => r.start.blockId))];
   const parts: ReviewAnchor[] = [];
   for (const r of ranges.filter((x) => !isCollapsedAnchor(x)).sort((a, b) => blocks.indexOf(a.start.blockId) - blocks.indexOf(b.start.blockId) || a.start.offset - b.start.offset)) {
@@ -62,13 +62,13 @@ function withRanges(s: Suggestion, ranges: readonly ReviewAnchor[]): Suggestion 
 /** Through ONE op. What is typed within a suggestion or right behind it is part of it only if the
  *  op says so: accepting a deletion must not take what somebody wrote instead. */
 export function mapSuggestion(s: Suggestion, mapPosition: MapPosition): Suggestion {
-  if (s.kind !== "insert" && s.kind !== "delete") {
-    // Text typed on has the same look, and a change of the look takes none away.
+  if (s.kind === "structural") {
     const anchor = mapReviewAnchor(s.anchor, mapPosition);
     return anchor === s.anchor ? s : { ...s, anchor };
   }
   const { inserted } = mapPosition;
-  const grows = s.kind === "insert" && !s.exact && inserted?.suggestion === undefined;
+  // Text typed on has the same look, and a change of the look takes none away.
+  const grows = s.kind === "format" || (s.kind === "insert" && !s.exact && inserted?.suggestion === undefined);
   const before = rangesOf(s);
   const ranges = before.flatMap((r) => (inserted && !grows ? without(r, inserted, mapPosition) : divided(r, mapPosition)));
   if (inserted?.suggestion === s.id) ranges.push({ start: inserted.at, end: { ...inserted.at, offset: inserted.at.offset + inserted.length } });

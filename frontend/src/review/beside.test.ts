@@ -108,6 +108,37 @@ describe("text beside a suggestion", () => {
     expect([said(texts(bakeReview(again.doc, again.review!, "accept"))), said(texts(bakeReview(again.doc, again.review!, "reject")))]).toEqual([accepted, refused]);
   });
 
+  // What is settled alone, of a suggestion whose paragraph was divided or joined since.
+  const across: Record<string, [(d: Desk) => Desk, string, string[], string[]]> = {
+    "one's own Enter within an insertion": [(d) => d.type("ann", " Or so. Or not.", "30 days|").suggest("ann", splitParagraph(), "Or so.|"), "insert", ["Pay within 30 days Or so.", " Or not."], ["Pay within 30 days", ""]],
+    "somebody's Enter within a deletion": [(d) => cutEnd(d).write(splitParagraph(), "30| days"), "delete", ["Pay within ", ""], ["Pay within 30", " days"]],
+    "a deletion where two paragraphs were joined, once the join was refused": [
+      (d) => {
+        d.write(splitParagraph(), "within |").suggest("ann", deleteBackward(), "|30 days").suggest("ann", deleteBackward(), "within 30");
+        const join = d.review.suggestions.find((s) => s.kind === "structural")!;
+        const res = rejectSuggestion(d.doc, d.review, join.id)!;
+        return d.apply(res.ops, res.reviewOps);
+      }, "delete", ["Pay ", " days"], ["Pay within ", "30 days"]],
+  };
+  it.each(Object.entries(across))("%s: settled alone it is done in both paragraphs", (_name, [edit, kind, accepted, refused]) => {
+    const d = edit(start());
+    const settled = (how: typeof acceptSuggestion): string[] => {
+      const one = Object.assign(new Desk(d.doc), { review: d.review });
+      const id = d.review.suggestions.find((s) => s.kind === kind)!.id;
+      const res = how(one.doc, one.review, id)!;
+      one.apply(res.ops, res.reviewOps);
+      expect(one.review.suggestions.some((s) => s.id === id)).toBe(false);
+      return said(texts(one.doc));
+    };
+    expect([settled(acceptSuggestion), settled(rejectSuggestion)]).toEqual([accepted, refused]);
+  });
+
+  it("bold that is refused goes from both halves of a paragraph divided since", () => {
+    const d = start().suggest("ann", setCharStyle({ bold: true }), "30 days").write(splitParagraph(), "30| days");
+    const res = rejectSuggestion(d.doc, d.review, d.review.suggestions[0]!.id)!;
+    expect(d.apply(res.ops, res.reviewOps).doc.blocks.flatMap((b) => (b as Paragraph).runs.map((x) => x.style.bold))).not.toContain(true);
+  });
+
   it("goes for the number of a note as well", () => {
     const d = cutEnd(start()).write(insertFootnoteCmd(), "30 days|");
     const cited = (doc: Document): number => (doc.blocks[0] as Paragraph).runs.filter((x) => x.style.footnoteRef).length;

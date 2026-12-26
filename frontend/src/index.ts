@@ -182,6 +182,7 @@ import { ChangeRecorder, type ChangeSink } from "./sync/changeRecorder";
 import type { Change, ChangeOrigin } from "@cw/shared";
 import {
   applyReviewOp,
+  byParagraph,
   cutBy,
   emptyReview,
   rangesOf,
@@ -806,7 +807,7 @@ export function createEditor(
   const recorder = new ChangeRecorder(options.docId ?? "local", options.onChangeRecorded);
   // Review overlay (track changes + comments) — a SIBLING of `doc`, never folded
   // into it. Anchors ride mapPosition exactly like bookmarks (rebaseReviewLayer).
-  let review: ReviewLayer = options.review ? untangled(options.review) : emptyReview(options.docId ?? "local", recorder.head());
+  let review: ReviewLayer = options.review ? untangled(byParagraph(initialDoc, options.review)) : emptyReview(options.docId ?? "local", recorder.head());
 
   let doc = partMarks(initialDoc);
   let tree: LayoutTree = engine.layout(doc);
@@ -2584,7 +2585,7 @@ export function createEditor(
   };
 
   const seedReview = (layer: ReviewLayer): void => {
-    review = untangled(layer);
+    review = untangled(byParagraph(doc, layer));
     notifyReviewChanged();
     refreshReviewDecorations();
   };

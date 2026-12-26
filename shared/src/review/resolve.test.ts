@@ -29,6 +29,19 @@ function trackStructural(doc: Document, op: Op, blockId: string, id = "s1", crea
 
 const applyAll = (doc: Document, ops: Op[]): Document => ops.reduce((d, op) => applyOp(d, op).doc, doc);
 
+describe("resolve — text in a block that comes back as it was", () => {
+  it("doesn't take the old letters at the place of new ones", () => {
+    const away = trackStructural(docOf(para("p", "cell11 text")), { type: "removeBlock", blockId: "p" }, "p");
+    const back = trackStructural(away.doc, { type: "insertBlock", index: 0, block: para("p", "another text") }, "p", "s2", 2);
+    const doc = applyAll(back.doc, [{ type: "insertText", at: { blockId: "p", offset: 2 }, text: "XX " }]);
+    const typed: Suggestion = { id: "s3", kind: "insert", anchor: { start: { blockId: "p", offset: 2 }, end: { blockId: "p", offset: 5 } }, author: alice, createdAt: 3 };
+    const review = { ...emptyReview("d"), suggestions: [...away.review.suggestions, ...back.review.suggestions, typed] };
+    const { ops, reviewOps } = rejectAllSuggestions(doc, review);
+    expect(bodyText(applyAll(doc, ops))).toEqual(["cell11 text"]);
+    expect(reviewOps).toHaveLength(3);
+  });
+});
+
 describe("resolve — structural suggestions", () => {
   it("reject a split re-merges the paragraph (restores original structure)", () => {
     const original = docOf(para("p", "hello world"));
