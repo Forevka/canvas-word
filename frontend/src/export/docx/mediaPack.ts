@@ -3,6 +3,7 @@
 // model's ImageBlock.src is the lookup key.
 
 import { isSvg } from "../../import/docx/media";
+import { oldPicture } from "../../media/oldPictures";
 import type { ImageBytes } from "../types";
 
 interface MediaEntry {
@@ -17,6 +18,8 @@ function sniff(bytes: Uint8Array): { ext: string; contentType: string } {
   if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xd8) return { ext: "jpeg", contentType: "image/jpeg" };
   if (bytes.length >= 3 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46)
     return { ext: "gif", contentType: "image/gif" };
+  const old = oldPicture(bytes);
+  if (old) return old;
   if (isSvg(bytes)) return { ext: "svg", contentType: "image/svg+xml" };
   return { ext: "png", contentType: "image/png" }; // best-effort default
 }

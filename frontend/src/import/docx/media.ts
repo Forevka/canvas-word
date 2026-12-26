@@ -9,6 +9,7 @@ import { strFromU8 } from "fflate";
 import type { CarriedPart } from "@cw/shared";
 import { PartReader } from "./carry";
 import { isHuge } from "../../media/imageSize";
+import { oldPicture } from "../../media/oldPictures";
 import type { Relationships } from "./relationships";
 import { WarningSink, type MediaCollector } from "./types";
 import type { Archive } from "./zip";
@@ -26,8 +27,7 @@ export interface MediaStore {
   urls(): string[];
 }
 
-/** Browsers can't decode Windows metafiles (Word loves embedding them) — skip
- *  with a warning rather than producing a broken <img>-equivalent. */
+/** What browsers show. Of other kinds, those that `oldPicture` knows are kept as they are. */
 const CONTENT_TYPES: Record<string, string> = {
   png: "image/png",
   jpg: "image/jpeg",
@@ -89,14 +89,16 @@ export function createMediaStore(
 
       let url: string | undefined;
       const ext = rel.target.slice(rel.target.lastIndexOf(".") + 1).toLowerCase();
-      let contentType = CONTENT_TYPES[ext];
+      const bytes = archive.part(rel.target);
+      const old = bytes && oldPicture(bytes);
+      let contentType = old?.contentType ?? CONTENT_TYPES[ext];
+      if (old) warnings.add("media-kept", "Some pictures are of a kind that can't be shown here, such as EMF or WMF. They stay in the document and are there again in Word.");
       if (!contentType) {
         warnings.add(
           "media-unsupported",
           `Some images use formats browsers can't display (.${ext}, typically metafiles) — skipped.`,
         );
       } else {
-        const bytes = archive.part(rel.target);
         if (!bytes) {
           warnings.add("media-missing", "An image reference had no matching relationship — skipped.");
         } else if (isHuge(bytes)) {
