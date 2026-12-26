@@ -110,10 +110,15 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
 - What is typed right before or after a field isn't part of the field any more.
 - Server: `POST /admin/webhooks` refuses events that don't exist, and `PATCH /admin/webhooks/:id` can change `events`.
 - Server: people who can only read or comment aren't added to the list of users any more.
-- Server, for your own code: a `ChangeStore` of your own needs `getBrief`, `getDocumentInfo`, `setWebhookEvents`,
-  `openReviewBatch`, `claimReviewBatches`, `updateDelivery` and `claimRetries`, `recordDelivery` takes `retryInMs`, and
-  `getReviewSnapshot` takes a version. `getBrief` says when a document was `created`. `WebhookDispatcher.onReviewOp` takes the whole envelope, and `close` returns a
-  promise.
+- Server, for your own code: `WebhookDispatcher.onReviewOp` takes the whole envelope, and `close` returns a promise.
+- Server, if you have a `ChangeStore` of your own, this is all that changed in it since 0.1.0:
+  - new: `getBrief`, `getDocumentInfo`, `setWebhookEvents`, `updateDelivery`, `claimRetries`, `openReviewBatch` and
+    `claimReviewBatches`
+  - `getBrief` returns title, creator, a `revision` that every edit, comment and suggestion changes, and `created`, which
+    tells a document from a deleted one of the same id. `created` may be left out: then people who may not see the
+    history have to open the document again after a lost connection
+  - `recordDelivery` gets `retryInMs`: when to try again, or null. Delivery records have a `retryAt`
+  - `getReviewSnapshot` takes a second argument: no overlay of a later version than that
 
 ### Fixed
 - A file that asks for an impossible number of columns, or for impossible margins or page numbers, no longer stops the

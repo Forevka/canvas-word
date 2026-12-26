@@ -185,6 +185,31 @@ describe("`history: false`", () => {
     expect(await since(0, undefined, token())).toEqual([0, 1, 2]);
   });
 
+  it("gives out no cursor, and takes none, if the store doesn't say when a document was created", async () => {
+    const { call, token, docId, root, store } = await setup();
+    const cursors = new Cursors(LINKS);
+    const good = cursors.sign("ns", docId, (await store.getBrief(docId))!.created, 1);
+    const scoped = root.scoped.bind(root);
+    root.scoped = (ns) => {
+      const store = scoped(ns);
+      const brief = store.getBrief.bind(store);
+      store.getBrief = async (id) => {
+        const { created: _, ...rest } = (await brief(id))!;
+        return rest;
+      };
+      return store;
+    };
+    const tok = token({ history: false });
+    const opened = (await (await call("GET", "/document", tok)).json()) as { version: number; cursor?: string };
+    expect(opened).toMatchObject({ version: 1, history: false });
+    expect(opened).not.toHaveProperty("cursor");
+    // Signed all the same, one would be good for the next document of that id too.
+    expect(cursors.sign("ns", docId, undefined, 1)).toBeUndefined();
+    expect((await call("GET", `/changes?since=1&cursor=${good}`, tok)).status).toBe(403);
+    expect((await call("GET", "/changes?since=1", tok)).status).toBe(403);
+    expect((await call("GET", "/changes?since=1", token())).status).toBe(200);
+  });
+
   it("gives whoever creates a document a cursor too", async () => {
     const { root, token } = await setup();
     const { app } = await createApp(root, { authorize: tokenAuthorizer([KEY]), linkSecret: LINKS });
