@@ -19,6 +19,16 @@ export function objectSpacing(p: ParaStyle, line?: Pick<CharStyle, "fontFamily" 
   };
 }
 
+/** The room of a turned object in its line. Word starts from its box, which from 45 to 135 degrees
+ *  is the one lying on its side, and adds what the corners reach beyond it: `besidePx` left and
+ *  right, `overPx` above and below. */
+export function turnedBox({ widthPx, heightPx, rotation = 0 }: { widthPx: number; heightPx: number; rotation?: number }): { heightPx: number; overPx: number; besidePx: number } {
+  const half = ((rotation % 180) + 180) % 180;
+  const [w, h] = half >= 45 && half < 135 ? [heightPx, widthPx] : [widthPx, heightPx];
+  const [sin, cos] = [Math.sin((half * Math.PI) / 180), Math.abs(Math.cos((half * Math.PI) / 180))];
+  return { heightPx: h, overPx: Math.max(0, (widthPx * sin + heightPx * cos - h) / 2), besidePx: Math.max(0, (widthPx * cos + heightPx * sin - w) / 2) };
+}
+
 /** The spacing of an object that is put in at a paragraph: that of the paragraph, but not an
  *  exact line height, which would cut the object off. */
 export function insertedSpacing(at: { style: ParaStyle; runs: readonly { style: CharStyle }[] }): { spacing?: ObjectSpacing } {

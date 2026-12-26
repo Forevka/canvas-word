@@ -321,10 +321,12 @@ function interceptOne(op: Op, review: ReviewLayer, doc: Document, author: UserIn
   }
 }
 
-/** Has this author suggested the paragraph itself? */
+/** Has this author suggested the paragraph itself? Moving one doesn't make it new. */
 const madeBy = (review: ReviewLayer, blockId: string, authorId: string): boolean =>
-  review.suggestions.some(({ author, structural }) => author.id === authorId
-    && ((structural?.op.type === "splitParagraph" && structural.op.newBlockId === blockId) || (structural?.op.type === "insertBlock" && structural.op.block.id === blockId)));
+  review.suggestions.some(({ author, structural, groupId }) => author.id === authorId
+    && ((structural?.op.type === "splitParagraph" && structural.op.newBlockId === blockId)
+      || (structural?.op.type === "insertBlock" && structural.op.block.id === blockId
+        && !review.suggestions.some((s) => s.groupId === groupId && s.structural?.op.type === "removeBlock" && s.structural.op.blockId === blockId))));
 
 /** Text in other letters is other text: the words that change are deleted, and written anew before
  *  that. Null if `op` does something else. `moved` says where a place in the paragraph is then. */

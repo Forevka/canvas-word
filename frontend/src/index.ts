@@ -68,7 +68,7 @@ import { importDocx } from "./import/docx/importDocx";
 import { showContextMenu, type ContextMenuHandle, type MenuEntry } from "./ui/contextMenu";
 import { createFeatures, isReference, type Feature, type Features } from "./features";
 import { lazyDialog } from "./ui/lazyDialog";
-import { showSdtInspector, type SdtInspectorData, type SdtInspectorHandle } from "./ui/sdtInspector";
+import type { SdtInspectorData, SdtInspectorHandle } from "./ui/sdtInspector";
 import type { FieldConstructorOptions } from "./ui/fieldConstructor";
 import { showInputDialog } from "./ui/inputDialog";
 // Lazy: the equation editor carries the LaTeX toolchain — load it on the
@@ -80,8 +80,9 @@ const withReferenceDialogs = lazyDialog(() => import("./ui/referenceDialogs"));
 const withStyleManager = lazyDialog(() => import("./ui/styleManager"));
 const withTableProperties = lazyDialog(() => import("./ui/tableProperties"));
 const withCitationDialogs = lazyDialog(() => import("./ui/citations"));
+const withSdtInspector = lazyDialog(() => import("./ui/sdtInspector"), true);
+const withTocProperties = lazyDialog(() => import("./ui/tocProperties"), true);
 import { captionSuggestion, equationHasNumber, numberEquationCmd, removeCaptionListCmd, updateCaptionListCmd } from "./editor/referenceCommands";
-import { showTocProperties } from "./ui/tocProperties";
 import type { StyleManagerHandle } from "./ui/styleManager";
 import type { BorderStyleName, CellTextDir, TablePropertiesHandle } from "./ui/tableProperties";
 import { createA11yMirror, imageName } from "./a11y/mirror";
@@ -3439,7 +3440,8 @@ export function createEditor(
     const multiBlock = new Set(ranges.map((r) => r.blockId)).size > 1;
     return { id, props, text: s.text, paragraphCount: s.paraCount, charCount: s.charCount, blocks: paras, blockLevel: false, multiBlock };
   };
-  const openSdtInspector = (id: string): void => {
+  const openSdtInspector = (id: string): void => withSdtInspector(({ showSdtInspector }) => {
+    if (destroyed) return;
     const data = sdtInspectorData(id);
     if (!data) return;
     const props = data.props;
@@ -3495,7 +3497,7 @@ export function createEditor(
       onSave: commit,
       onClose: () => child.destroy(),
     });
-  };
+  });
   /** A one-empty-run fragment carrying the control's base style — used when the
    *  user clears the editable content entirely (there are no paragraphs then). */
   const emptyFragmentLike = (id: string): DocFragment => {
@@ -3909,10 +3911,13 @@ export function createEditor(
         sep,
         item("Update Field (TOC)", () => dispatch(updateTocFieldCmd())),
         item("Table of Contents options…", () =>
-          showTocProperties({
-            surfaces,
-            initial: parseTocInstruction(doc.tocInstruction ?? ' TOC \\o "1-3" \\h \\z '),
-            onApply: (sw) => dispatch(setTocSwitchesCmd(sw)),
+          withTocProperties(({ showTocProperties }) => {
+            if (destroyed) return;
+            showTocProperties({
+              surfaces,
+              initial: parseTocInstruction(doc.tocInstruction ?? ' TOC \\o "1-3" \\h \\z '),
+              onApply: (sw) => dispatch(setTocSwitchesCmd(sw)),
+            });
           }),
         ),
       );

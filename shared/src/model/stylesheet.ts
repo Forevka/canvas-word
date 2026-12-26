@@ -178,12 +178,15 @@ export function paragraphsWithStyle(doc: Document, styleId: string): Paragraph[]
   return paragraphsOf(doc).filter((p) => p.style.namedStyle === styleId);
 }
 
+/** What Word gives its new documents: 1 pt, so all text. */
+const KERNED_FROM = 1.33;
+
 /** The built-in starter stylesheet (Normal + Title/Subtitle/Heading/Quote/Code).
  *  `t` overrides only the LIBRARY defaults — the body (Normal) font/size/color +
  *  line height, and the heading font family. It is used for NEW/blank documents
  *  and as the fallback when a document carries no stylesheet of its own; a loaded
  *  .docx keeps its own w:docDefaults / Normal style (the importer bakes those in).
- *  Zero-arg reproduces the historical default byte-for-byte. */
+ *  Its text is kerned, as in a new document of Word. */
 export function makeDefaultStylesheet(t: EditorTypography = {}): Stylesheet {
   const fontFamily = t.fontFamily ?? "Georgia, serif";
   const fontSizePx = t.fontSizePx ?? 16;
@@ -196,7 +199,7 @@ export function makeDefaultStylesheet(t: EditorTypography = {}): Stylesheet {
       {
         id: "Normal",
         name: "Normal",
-        char: { fontFamily, fontSizePx, bold: false, italic: false, color },
+        char: { fontFamily, fontSizePx, bold: false, italic: false, color, kerningMinPx: KERNED_FROM },
         para: { ...base, align: "left", indentFirstLinePx: 0 },
       },
       {
