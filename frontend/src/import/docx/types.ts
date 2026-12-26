@@ -398,24 +398,20 @@ export interface IRParaProps {
   /** w:numPr — list membership. numId "0" / null = explicitly NOT a list
    *  (overrides an inherited list from the paragraph style). */
   list?: { numId: string; level: number } | null;
-  /** w:pPr/w:sectPr — this paragraph ENDS a section. "page" (nextPage/odd/even)
-   *  implies the following content starts a new page; "continuous" doesn't. */
+  /** w:pPr/w:sectPr — this paragraph ENDS a section, which itself started on a new page
+   *  ("page": nextPage/odd/even) or didn't. */
   sectionBreak?: "page" | "continuous";
-  /** The exact w:sectPr/w:type of the ending section's FOLLOWING section start —
+  /** How the ending section itself starts (w:sectPr/w:type) —
    *  "evenPage"/"oddPage" force its first page onto an even/odd page number.
    *  Absent (or "nextPage") = a plain next-page break. */
   sectionBreakType?: "nextPage" | "evenPage" | "oddPage";
   /** The ending section's w:sectPr/w:lnNumType (line numbering), raw OOXML units. */
   sectionLineNumbering?: IRLineNumbering;
-  /** The ending section's page size (twips), when its w:sectPr declares pgSz.
-   *  A "page" break only forces a new page when this differs from the document's
-   *  page size — geometry-preserving breaks (footer/header switches, which these
-   *  generated reports emit by the dozen) flow instead of leaving half-empty
-   *  pages, matching Word. */
+  /** The ending section's page size (twips), when its w:sectPr declares pgSz. */
   sectionPgSize?: { w: number; h: number };
   /** What the model doesn't know of the ending section (see carry.ts). */
   sectionCarried?: Carried;
-  /** The ending section's margins (twips) — for a SectionPatch when geometry differs. */
+  /** The ending section's margins (twips). */
   sectionMarginTwips?: { top: number; right: number; bottom: number; left: number };
   /** The ending section's newspaper columns (count > 1). */
   sectionColumns?: { count: number; spaceTwips?: number; sep?: boolean; cols?: { wTwips: number; spaceTwips: number }[] };

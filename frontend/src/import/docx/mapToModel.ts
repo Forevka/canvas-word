@@ -25,7 +25,6 @@ import type {
   Run,
   SdtProps,
   RowProps,
-  SectionBreakType,
   SectionPatch,
   SectionProps,
   ShapeBlock,
@@ -42,10 +41,11 @@ import type {
   UnderlineStyle,
 } from "@cw/shared";
 import type { NamedStyle, Stylesheet } from "@cw/shared";
-import type { ListDefinition, ListLevel, ListNumberFormat, PageNumFmt } from "@cw/shared";
+import type { ListDefinition, ListLevel, ListNumberFormat } from "@cw/shared";
 import type { TableCond, TableCondProps, TableStyle } from "@cw/shared";
 import { AUTO_PARA_SPACING_PX, HIGHLIGHT_HEX, normalizeRuns, textOfRuns } from "@cw/shared";
 import { cellBordersFromIR, paraBordersFromIR, resolveCellBorders, runBorderFromIR, tableBordersFromIR, type BorderSources, type CellPosition } from "./borders";
+import { APPLICATION } from "./carry";
 import type { MediaStore } from "./media";
 import type { NumberingData } from "./numbering";
 import type { ResolvedTableStyle, StyleResolver, StylesData } from "./styles";
@@ -67,6 +67,14 @@ import type {
 } from "./types";
 import { WarningSink } from "./types";
 import { emuToPx, halfPointsToPx, marginTwipsToPx, round2, round4, twipsToPx } from "./units";
+
+/** Word's w:header and w:footer when a section has none. */
+const DEFAULT_BAND_DISTANCE_PX = 48;
+/** So many sections alike in a row aren't somebody's chapters any more. One more than in the
+ *  longest run of the real reports this was tried with: Word starts a page for each of those. */
+const LONG_RUN = 13;
+/** What wrote a file (docProps/app.xml), if somebody writes in it. */
+const EDITORS = new RegExp(`^(?:${APPLICATION}|Microsoft)`);
 
 const PAGE_BORDER_STYLES = new Set(["single", "double", "dashed", "dotted", "thick", "none"]);
 
@@ -184,8 +192,6 @@ export interface Mapper {
   /** Endnotes referenced (in document order) — the pipeline maps their bodies
    *  into Document.endnotes. `noteId` is the model key, `docxId` the source id. */
   endnoteRefs(): { docxId: string; noteId: string }[];
-  /** How the document's last section begins, given the breaks that were kept. */
-  lastSectionStart(): SectionBreakType | undefined;
   /** The sections before the last one that were kept, for their headers and footers. */
   keptSections(): { props: IRParaProps; patch: SectionPatch }[];
   /** The `TOC` fields in order: verbatim instruction, and the blocks of their results. */
@@ -207,24 +213,12 @@ export function createMapper(
   sdts: Record<string, IRSdtProps> = {},
   numbering: NumberingData = new Map(),
   tableStyle: (styleId: string) => ResolvedTableStyle = () => ({}),
-  /** The document (body) section's page size in twips — section breaks that
-   *  match it are geometry-preserving and flow rather than forcing a page. */
-  refPgSize?: { w: number; h: number },
-  /** The document (body) section's non-inheriting OWN properties (line numbering,
-   *  page-number restart). The body sectPr describes the LAST section, so it's the
-   *  "following section" for the final in-paragraph break — used to stop those
-   *  properties bleeding backward across a dropped break (see sectionOwnBleeds). */
-  refSectionOwn?: {
-    lineNumbering?: IRLineNumbering | undefined;
-    pageNumberStart?: number | undefined;
-    /** What decides whether a continuous break before it changes anything. */
-    columns?: IRSection["columns"] | undefined;
-    marginTwips?: IRSection["marginTwips"] | undefined;
-    breakType?: IRSection["breakType"] | undefined;
-    pageNumberFormat?: PageNumFmt | undefined;
-  },
-  /** The sections whose headers and footers aren't those of the section after them. */
-  ownBands: ReadonlySet<IRParaProps> = new Set(),
+  /** The last section, and the paragraphs that end the others, each with whether pages would
+   *  show other headers or footers if it were one with the next. */
+  lastSection: IRSection | null = null,
+  endsOfSections: ReadonlyMap<IRParaProps, boolean> = new Map(),
+  /** The program that wrote the file. */
+  application = "",
 ): Mapper {
   // Import-distinct id prefix: commands.ts mints `n…`, sampleDoc `b…`.
   let nextId = 0;
@@ -321,62 +315,55 @@ export function createMapper(
     return levelIndentPx;
   };
 
-  const sectionChangesGeometry = (props: IRParaProps): boolean => {
-    const sz = props.sectionPgSize;
-    return !!sz && !!refPgSize && (sz.w !== refPgSize.w || sz.h !== refPgSize.h);
-  };
+  /** The section that ends at a paragraph, read like the last one. */
+  const sectionOf = (p: IRParaProps): SectionProps =>
+    mapSection({
+      ...(p.sectionPgSize ? { pageWidthTwips: p.sectionPgSize.w, pageHeightTwips: p.sectionPgSize.h } : {}),
+      ...(p.sectionMarginTwips ? { marginTwips: p.sectionMarginTwips } : {}),
+      ...(p.sectionHeaderDistTwips !== undefined ? { headerDistTwips: p.sectionHeaderDistTwips } : {}),
+      ...(p.sectionFooterDistTwips !== undefined ? { footerDistTwips: p.sectionFooterDistTwips } : {}),
+      ...(p.sectionColumns ? { columns: p.sectionColumns } : {}),
+      ...(p.sectionPageNumberStart !== undefined ? { pageNumberStart: p.sectionPageNumberStart } : {}),
+      ...(p.sectionPageNumberFormat ? { pageNumberFormat: p.sectionPageNumberFormat } : {}),
+      ...(p.sectionPgBorders ? { pageBorders: p.sectionPgBorders } : {}),
+      ...(p.sectionLineNumbering ? { lineNumbering: p.sectionLineNumbering } : {}),
+      ...(p.sectionCarried ? { carried: p.sectionCarried } : {}),
+      ...(p.sectionBreak === "continuous" ? { breakType: p.sectionBreak } : p.sectionBreakType ? { breakType: p.sectionBreakType } : {}),
+    });
+  const last = mapSection(lastSection);
+  const ends = [...endsOfSections.keys()];
+  const sections = [...ends.map(sectionOf), last];
+  const indexOf = new Map(ends.map((p, i) => [p, i]));
 
-  /** A section worth its own page+geometry: different page size, newspaper
-   *  columns, or a page-number restart. */
-  const sectionIsDistinct = (props: IRParaProps): boolean =>
-    sectionChangesGeometry(props) ||
-    !!props.sectionColumns ||
-    props.sectionPageNumberStart !== undefined ||
-    !!props.sectionPgBorders ||
-    // An even/odd page-parity break or line numbering is a real, page-breaking
-    // section even when the geometry is identical to the document section.
-    props.sectionBreakType === "evenPage" ||
-    props.sectionBreakType === "oddPage" ||
-    !!props.sectionLineNumbering;
+  /** A section other than the last. What it leaves out would be that of the last one here, and
+   *  isn't in Word. */
+  const patchOf = ({ breakType: _, ...own }: SectionProps): SectionPatch => ({
+    ...own,
+    ...(last.columns && !own.columns ? { columns: null } : {}),
+    ...(last.pageBorders && !own.pageBorders ? { pageBorders: { offsetFrom: "page" } } : {}),
+    ...(last.headerDistancePx !== undefined && own.headerDistancePx === undefined ? { headerDistancePx: DEFAULT_BAND_DISTANCE_PX } : {}),
+    ...(last.footerDistancePx !== undefined && own.footerDistancePx === undefined ? { footerDistancePx: DEFAULT_BAND_DISTANCE_PX } : {}),
+  });
 
-  /** Build a SectionPatch from a section-ending paragraph's geometry/columns. */
-  const buildSectionPatch = (props: IRParaProps): SectionPatch => {
-    const patch: SectionPatch = {};
-    if (props.sectionPgSize) {
-      patch.pageWidthPx = round2(twipsToPx(props.sectionPgSize.w));
-      patch.pageHeightPx = round2(twipsToPx(props.sectionPgSize.h));
+  // Report generators end a section after every subsection, all of them alike, which may
+  // leave half of every page empty. Those flow, each with a new page only where a title follows. It
+  // is a guess, so it is made for long runs only, and not in files from an editor, where
+  // somebody may have wanted every one of them, or a mail merge wrote a letter into each.
+  const flowing = new Set<IRParaProps>();
+  if (!EDITORS.test(application)) {
+    const says = sections.map((s) => (s.breakType || s.pageNumberStart !== undefined ? undefined : JSON.stringify(s)));
+    for (let from = 0, to = 0; from < sections.length; from = to = to + 1) {
+      while (says[from] !== undefined && says[to + 1] === says[from] && !endsOfSections.get(ends[to]!)) to++;
+      if (to - from + 1 >= LONG_RUN) for (const p of ends.slice(from, to)) flowing.add(p);
     }
-    if (props.sectionMarginTwips) {
-      patch.marginPx = marginTwipsToPx(props.sectionMarginTwips);
-    }
-    if (props.sectionColumns) patch.columns = irColumnsToModel(props.sectionColumns);
-    else if (refSectionOwn?.columns) patch.columns = null;
-    if (props.sectionPageNumberStart !== undefined) patch.pageNumberStart = props.sectionPageNumberStart;
-    if (props.sectionPageNumberFormat) patch.pageNumberFormat = props.sectionPageNumberFormat;
-    if (props.sectionHeaderDistTwips !== undefined) patch.headerDistancePx = round2(twipsToPx(props.sectionHeaderDistTwips));
-    if (props.sectionFooterDistTwips !== undefined) patch.footerDistancePx = round2(twipsToPx(props.sectionFooterDistTwips));
-    if (props.sectionPgBorders) patch.pageBorders = irPageBordersToModel(props.sectionPgBorders);
-    if (props.sectionLineNumbering) patch.lineNumbering = irLineNumberingToModel(props.sectionLineNumbering);
-    if (props.sectionCarried) patch.carried = props.sectionCarried;
-    return patch;
-  };
+  }
 
   const lastParagraphOf = (mapped: Block[]): Paragraph | undefined => {
     for (let i = mapped.length - 1; i >= 0; i--) if (mapped[i]!.kind === "paragraph") return mapped[i] as Paragraph;
     return undefined;
   };
 
-  let lastStart = refSectionOwn?.breakType;
   const keptSections: { props: IRParaProps; patch: SectionPatch }[] = [];
-
-  /** Whether the columns, or the side margins of text on the same page, change from a section
-   *  to the next one. */
-  const looksChange = (a: NonNullable<typeof refSectionOwn>, b: NonNullable<typeof refSectionOwn>): boolean => {
-    const columns = (c: IRSection["columns"]): string => JSON.stringify(c ? [c.count, c.spaceTwips ?? 720, c.sep ?? false, c.cols ?? null] : null);
-    if (columns(a.columns) !== columns(b.columns)) return true;
-    const [m, n] = [a.marginTwips, b.marginTwips];
-    return b.breakType === "continuous" && !!m && !!n && (Math.abs(m.left - n.left) > 15 || Math.abs(m.right - n.right) > 15);
-  };
 
   // The first TOC field's anchor (block id + instruction), captured as blocks are
   // mapped (a paragraph may split into several blocks, so an ordinal can't find it).
@@ -384,91 +371,21 @@ export function createMapper(
 
   const mapBlocks = (blocks: IRBlock[], media: MediaStore, resolveLink: LinkResolver = NO_LINKS): Block[] => {
     const out: Block[] = [];
-    // A paragraph carrying w:sectPr ends a section (OOXML: its props describe the
-    // section ending there). A *distinct* section (different geometry/columns/page
-    // numbering) becomes a real ParaStyle.sectionBreak on that paragraph — the
-    // engine pages and applies the geometry. So does one whose headers or footers say
-    // something else than the next section's (`ownBands`), or whose page numbers look different. But generated reports emit a
-    // Next Page break for every subsection (dozens, identical geometry, each with a
-    // footer part of its own that says the same); a spec-literal page break would
-    // strand half of every page, so those FLOW — unless the next section opens with a heading (a real chapter
-    // boundary), which page-breaks. A "continuous" break never breaks the page; it is
-    // kept only where the columns or side margins change (`looksChange`).
+    // A paragraph carrying w:sectPr ends a section (OOXML: its props, the type of the break
+    // included, describe the section ending there) and becomes a ParaStyle.sectionBreak, but
+    // for those of a generated report that flow (see `flowing`): the next one then starts a
+    // page only if it opens with a heading (a real chapter boundary).
     let pending = false;
-    // The first page-type section break ends the title/cover page, which always
+    // The first section break ends the title/cover page, which always
     // stands alone — force it even though its new section (the Letter of
     // Transmittal) opens with an address rather than a heading. Gated on the cover
     // actually holding content (its title image/text), so a leading bare section
     // break with nothing before it still flows.
     let pendingForce = false;
-    let seenPageSection = false;
+    let seenSection = false;
     let coverHasContent = false;
     const hasRealContent = (bs: Block[]): boolean =>
       bs.some((b) => b.kind !== "paragraph" || b.runs.some((r) => r.text.trim().length > 0 && !r.style.hidden));
-
-    // Backward attribution: a w:sectPr describes the section it CLOSES, so whether a
-    // heading starts a new page depends on ITS OWN section's type — the NEXT sectPr,
-    // not the one before it. The forward `pending` above breaks the section AFTER a
-    // page-type break, which silently misses a heading-led page-type section sitting
-    // behind a "continuous" break (e.g. a full-page map between two chapters). We
-    // track where the current section began and its first visible line so, when the
-    // section closes as page-type, the break can land on that title directly.
-    let sectionStartBi = 0;
-    // Set when the section being read goes on below the last break that was kept.
-    let startsBelow = false;
-    let startsPage = false; // …and when it starts a page because of one
-    let keptBreaks = 0;
-    /** The section after the one that ends at each of these blocks. */
-    const following = new Map<number, NonNullable<typeof refSectionOwn>>();
-    for (let i = blocks.length - 1, next = refSectionOwn ?? {}; i >= 0; i--) {
-      const b = blocks[i]!;
-      if (b.kind !== "paragraph" || b.props.sectionBreak === undefined) continue;
-      following.set(i, next);
-      next = { columns: b.props.sectionColumns, marginTwips: b.props.sectionMarginTwips, breakType: b.props.sectionBreak === "continuous" ? "continuous" : undefined, pageNumberFormat: b.props.sectionPageNumberFormat };
-    }
-    let sectionFirstVisible: Paragraph | null = null;
-    const firstVisiblePara = (bs: Block[]): Paragraph | undefined => {
-      for (const b of bs)
-        if (b.kind === "paragraph" && b.runs.some((r) => r.text.trim().length > 0 && !r.style.hidden)) return b;
-      return undefined;
-    };
-
-    // The non-inheriting OWN properties (line numbering, page-number restart) of
-    // the section that FOLLOWS the break ending at `afterIndex`: the next
-    // section-ending paragraph, or this body section when none follows. A
-    // geometry-preserving break is normally dropped and its section flowed into
-    // that following one — but these properties never inherit (see
-    // effectiveSection), so if the following section declares one this section
-    // lacks it would bleed BACKWARD across the merged boundary (e.g. line numbers
-    // appearing on every page before a line-numbered section).
-    //
-    // Only PAGE-type breaks are materialized (a "continuous" break is dropped and
-    // its OWN properties with it), so only a page break's OWN property can actually
-    // bleed backward. Skip continuous breaks here: otherwise a downstream continuous
-    // page-number restart — which we don't even keep — would spuriously force THIS
-    // (geometry-identical) break to materialize and page-break, stranding the next
-    // section's content (e.g. the Effective Age table pushed off the Flood Map page).
-    const nextSectionOwn = (
-      afterIndex: number,
-    ): { lineNumbering?: IRLineNumbering | undefined; pageNumberStart?: number | undefined } => {
-      for (let i = afterIndex + 1; i < blocks.length; i++) {
-        const b = blocks[i]!;
-        if (b.kind === "paragraph" && b.props.sectionBreak === "page") {
-          return { lineNumbering: b.props.sectionLineNumbering, pageNumberStart: b.props.sectionPageNumberStart };
-        }
-      }
-      return { lineNumbering: refSectionOwn?.lineNumbering, pageNumberStart: refSectionOwn?.pageNumberStart };
-    };
-    /** A geometry-preserving break must still be materialized (not flowed) when the
-     *  section it closes differs from the following section in a non-inheriting OWN
-     *  property — otherwise dropping the boundary lets that property bleed backward. */
-    const sectionOwnBleeds = (props: IRParaProps, bi: number): boolean => {
-      const next = nextSectionOwn(bi);
-      return (
-        JSON.stringify(props.sectionLineNumbering ?? null) !== JSON.stringify(next.lineNumbering ?? null) ||
-        (props.sectionPageNumberStart ?? null) !== (next.pageNumberStart ?? null)
-      );
-    };
 
     // Looking PAST blank/hidden lead-in paragraphs, does the section beginning
     // after `afterIndex` open with a real section title? These generated reports
@@ -536,34 +453,23 @@ export function createMapper(
         // empty paragraph: keep pending and look past it for the real section start
       }
 
-      // Does THIS paragraph end a (page-type) section, or one that looks unlike the next?
-      const next = following.get(bi);
-      const changes = irBlock.kind === "paragraph" && !!next && looksChange({ columns: irBlock.props.sectionColumns, marginTwips: irBlock.props.sectionMarginTwips }, next);
-      const bandsChange = irBlock.kind === "paragraph" && ownBands.has(irBlock.props);
-      let keptHere = false;
-      const numbersChange = irBlock.kind === "paragraph" && !!next && irBlock.props.sectionPageNumberFormat !== next.pageNumberFormat;
-      const newPages = (bandsChange || numbersChange) && next?.breakType !== "continuous";
-      if (irBlock.kind === "paragraph" && (irBlock.props.sectionBreak === "page" || changes || newPages)) {
-        const props = irBlock.props;
-        // Break THIS closing section's own title when it's titled — covers the
-        // heading-led page section the forward `pending` misses behind a preceding
-        // "continuous" break (e.g. FLOOD MAP / ZONING sit behind a continuous sectPr,
-        // yet their section closes with a page-type break). Runs for BOTH a
-        // materialized (distinct) and a flowed break: a distinct closing break used to
-        // skip this and stranded the title at the bottom of the previous page. Never
-        // the document's first section (it can't break), nor one behind a break that was
-        // kept: that is on a new page already.
-        if (props.sectionBreak === "page" && !startsPage && sectionStartBi > 0 && sectionFirstVisible && isHeadingLedSection(sectionStartBi - 1)) {
-          sectionFirstVisible.style.pageBreakBefore = true;
-        }
-        if (changes || newPages || sectionIsDistinct(props) || sectionOwnBleeds(props, bi)) {
-          // Apply the section's geometry: sectionBreak sits on the paragraph that
-          // ENDS the section (engine pages at the next block).
-          const below = next?.breakType === "continuous";
+      const index = irBlock.kind === "paragraph" ? indexOf.get(irBlock.props) : undefined;
+      if (irBlock.kind === "paragraph" && index !== undefined) {
+        const { props } = irBlock;
+        pending = flowing.has(props);
+        if (pending) {
+          // Break out of the section when it's the cover→body boundary OR the new
+          // section opens with a real title (heading style / TOC-bookmarked) —
+          // Word's Next Page behavior for titled sections (TOC, Flood Map, …).
+          pendingForce = (!seenSection && coverHasContent) || isHeadingLedSection(bi);
+        } else {
+          // sectionBreak sits on the paragraph that ENDS the section (engine pages at the
+          // next block).
           let carrier = lastParagraphOf(mapped);
-          // An empty paragraph in front of a continuous section takes no room in Word.
+          // An empty paragraph in front of a continuous section takes no room in Word, but
+          // does here.
           const before = out[out.length - 1];
-          if (below && before?.kind === "paragraph" && !before.style.sectionBreak && mapped.length === 1 && carrier === mapped[0] && holdsNothing(irBlock)) {
+          if (sections[index + 1]!.breakType === "continuous" && application !== APPLICATION && before?.kind === "paragraph" && !before.style.sectionBreak && mapped.length === 1 && carrier === mapped[0] && holdsNothing(irBlock)) {
             carrier = before;
             mapped.length = 0;
           }
@@ -571,39 +477,15 @@ export function createMapper(
             carrier = emptyParagraph();
             mapped.push(carrier);
           }
-          const breakType: SectionBreakType = startsBelow ? "continuous" : (props.sectionBreakType ?? "nextPage");
-          const patch = buildSectionPatch(props);
-          carrier.style.sectionBreak = { type: breakType, props: patch };
+          const patch = patchOf(sections[index]!);
+          carrier.style.sectionBreak = { type: sections[index]!.breakType ?? "nextPage", props: patch };
           keptSections.push({ props, patch });
-          startsBelow = below;
-          keptBreaks++;
-          keptHere = true;
-          pending = false;
-        } else {
-          pending = true;
-          // Break out of the section when it's the cover→body boundary OR the new
-          // section opens with a real title (heading style / TOC-bookmarked) —
-          // Word's Next Page behavior for titled sections (TOC, Flood Map, …).
-          pendingForce = (!seenPageSection && coverHasContent) || isHeadingLedSection(bi);
         }
-        if (props.sectionBreak === "page") seenPageSection = true;
-      }
-      if (bandsChange && !keptHere) {
-        warnings.add("section-bands-flattened", "A section that starts in the middle of a page has headers or footers of its own; those of the next section are used for both.");
-      }
-      // Section boundary (page OR continuous): the next block opens a new section, so
-      // reset the title tracker; otherwise remember this section's first visible line.
-      if (irBlock.kind === "paragraph" && irBlock.props.sectionBreak !== undefined) {
-        sectionStartBi = bi + 1;
-        sectionFirstVisible = null;
-        startsPage = keptHere && !startsBelow;
-      } else if (!sectionFirstVisible) {
-        sectionFirstVisible = firstVisiblePara(mapped) ?? null;
+        seenSection = true;
       }
       out.push(...mapped);
-      if (!seenPageSection) coverHasContent ||= hasRealContent(mapped);
+      if (!seenSection) coverHasContent ||= hasRealContent(mapped);
     }
-    if (keptBreaks > 0) lastStart = startsBelow ? "continuous" : lastStart === "continuous" ? undefined : lastStart;
     keepHeadingWithFollowingFigure(out);
     return out;
   };
@@ -1304,7 +1186,6 @@ export function createMapper(
     },
     footnoteRefs: () => footnoteOrder.map((docxId) => ({ docxId, noteId: `fn${docxId}` })),
     endnoteRefs: () => endnoteOrder.map((docxId) => ({ docxId, noteId: `en${docxId}` })),
-    lastSectionStart: () => lastStart,
     keptSections: () => keptSections,
     tocFields: () => [...tocBlocks].map(([{ instruction }, blockIds]) => ({ instruction, blockIds })),
   };

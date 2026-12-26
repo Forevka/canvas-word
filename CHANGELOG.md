@@ -99,10 +99,12 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
 ### Changed
 - The toolbar has a **References** tab (table of contents and notes, which were under Insert) and a **Review** tab.
 - The ribbon item `insert.pages.section-break-next-page` is now `insert.pages.section-break`, a menu.
-- Continuous breaks of a Word file that change the columns or the side margins are kept, so such files look different
-  from before, and as in Word.
-- Chapters of a Word file with headers or footers of their own keep them, when it is opened and when it is saved. Each
-  starts on a new page. Sections that only repeat the same header still run on.
+- **Every section of a Word file is kept**, when it is opened and when it is saved: how it starts, its page size, margins,
+  columns, borders, line and page numbers, headers and footers. Until now many were merged with the last one, so a
+  portrait page could turn landscape and a section break could become a page break or disappear. Such files look
+  different from before, and as in Word. Only 13 or more sections in a row that are alike in everything still run on, as
+  report generators write them, and not in files from Word or from here.
+- A saved `.docx` names WordCanvas as the program that wrote it (`docProps/app.xml`).
 - `# ` at the start of a line no longer makes a heading unless it is turned on in Settings or `behavior.autoformat`.
 - Enter at the end of a heading or title goes on with normal text.
 - The **command palette** opens with Ctrl+Shift+P or Alt+Q: Ctrl+K is for links now.
@@ -119,6 +121,7 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
 - A file that asks for an impossible number of columns, or for impossible margins or page numbers, no longer stops the
   editor or the export.
 - Column breaks are saved to `.docx`.
+- A header for the first page or for even pages only no longer takes the footer off those pages in the saved `.docx`.
 - A header or footer of a section's own is saved. Before, it was lost, and Word refused the file when the document had none.
 - Roman and letter page numbers in headers and footers stay so when a `.docx` is opened.
 - "Keep with next" works in table rows, as in Word: a row stays with the next one when the first paragraph of its first

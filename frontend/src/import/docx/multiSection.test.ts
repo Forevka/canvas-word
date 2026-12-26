@@ -74,15 +74,10 @@ describe("per-section columns & page numbering", () => {
   });
 });
 
-// --- non-inheriting own-properties don't bleed across a dropped break --------
+// --- non-inheriting own-properties don't bleed across a break ----------------
 
 describe("line numbering / page-number restart don't bleed backward", () => {
-  // Line numbering and page-number restart are per-section OWN properties that
-  // never inherit. A geometry-preserving Next Page break is normally dropped and
-  // its content flowed into the FOLLOWING section — but if that section declares
-  // one of these properties, dropping the boundary would let it bleed backward
-  // onto the earlier content (regression: a round-tripped doc showed line numbers
-  // on every page from page 1, not just inside its line-numbered section).
+  // Line numbering and page-number restart are per-section OWN properties that never inherit.
   const numberedFollows = (firstSect: string, secondSect: string) =>
     runImport(
       simpleDocx(
@@ -103,8 +98,6 @@ describe("line numbering / page-number restart don't bleed backward", () => {
       `<w:lnNumType w:countBy="1" w:restart="newPage"/><w:type w:val="nextPage"/>`,
     );
     const breaks = breaksOf(r);
-    // The first break is NOT distinct on its own (same geometry, plain Next Page),
-    // but must survive so the intro keeps its own UNnumbered section.
     expect(breaks).toHaveLength(2);
     expect(breaks[0]!.style.sectionBreak!.props.lineNumbering).toBeUndefined();
     expect(breaks[1]!.style.sectionBreak!.props.lineNumbering).toEqual({ countBy: 1, restart: "newPage" });
@@ -133,14 +126,6 @@ describe("line numbering / page-number restart don't bleed backward", () => {
     const breaks = breaksOf(r);
     expect(breaks).toHaveLength(1);
     expect(breaks[0]!.style.sectionBreak!.props.lineNumbering).toBeUndefined();
-  });
-
-  it("still flows a geometry-preserving break when neither section is numbered", () => {
-    // Guard: the fix must NOT make every plain Next Page break page-breaking —
-    // footer-only breaks with matching own-properties continue to flow.
-    const r = numberedFollows(`<w:type w:val="nextPage"/>`, `<w:type w:val="nextPage"/>`);
-    // Only the body section remains; neither in-paragraph break is materialized.
-    expect(breaksOf(r)).toHaveLength(0);
   });
 });
 

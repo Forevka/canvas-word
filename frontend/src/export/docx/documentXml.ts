@@ -52,6 +52,8 @@ export interface PartCtx {
   sectPr?: (sectionBreak: NonNullable<ParaStyle["sectionBreak"]>) => string;
   /** The header and footer parts in force, by kind and type. */
   bandRefs?: Map<string, string>;
+  /** Even pages have headers and footers of their own somewhere, and so everywhere in Word. */
+  evenAndOdd?: boolean;
   /** The document has a watermark, which every section's headers must hold; `even`: even
    *  pages have headers of their own. */
   watermark?: { even: boolean; notOnFirst: boolean };
@@ -1411,7 +1413,10 @@ export function sectPrXml(
   // A non-body sectPr (on a paragraph) always carries its break type. The body
   // sectPr omits w:type for the default (nextPage) but emits an even/odd parity
   // start when the final section requests one.
-  if (!isBody || breakType !== "nextPage") c.push(el("w:type", { "w:val": breakType }));
+  const column = c.findIndex((x) => x.startsWith("<w:type"));
+  const nextColumn = column >= 0 ? c.splice(column, 1) : [];
+  if (breakType === "nextPage" && nextColumn.length > 0) c.push(...nextColumn);
+  else if (!isBody || breakType !== "nextPage") c.push(el("w:type", { "w:val": breakType }));
   // Word enforces CT_SectPr's xsd:sequence — the pushes above group header/footer
   // refs, sizing, borders and w:type by concern; sort to the schema order before
   // emitting (w:type precedes w:pgSz, w:titlePg trails w:cols, …) (issue #180).
@@ -1438,8 +1443,8 @@ export function buildDocumentXml(
         if (ended.some((e) => e[kind])) full[kind] = NO_BAND;
         else delete full[kind];
       }
-      if (!full[`${kind}Even`] && ended.some((e) => e[`${kind}Even`])) full[`${kind}Even`] = full[kind] ?? NO_BAND;
-      if (!full[`${kind}First`] && (full.headerFirst || full.footerFirst) && ended.some((e) => e[`${kind}First`])) full[`${kind}First`] = full[kind] ?? NO_BAND;
+      if (!full[`${kind}Even`] && ((ctx.evenAndOdd && full[kind]) || ended.some((e) => e[`${kind}Even`]))) full[`${kind}Even`] = full[kind] ?? NO_BAND;
+      if (!full[`${kind}First`] && (full.headerFirst || full.footerFirst) && (full[kind] || ended.some((e) => e[`${kind}First`]))) full[`${kind}First`] = full[kind] ?? NO_BAND;
     }
     if (ctx.watermark) {
       full.header ??= NO_BAND;

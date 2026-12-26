@@ -343,9 +343,6 @@ export function decodeParaProps(pPr: XmlNode, warnings: WarningSink): IRParaProp
   if (sectPr) {
     const carried = carrySection(sectPr);
     if (carried) props.sectionCarried = carried;
-    // Page geometry of non-last sections is still lossy (last wins), but the
-    // page boundary the break implies IS respected via pageBreakBefore — when
-    // the geometry actually changes (mapToModel compares sectionPgSize).
     const sectType = val(sectPr, "w:type");
     props.sectionBreak = sectType === "continuous" ? "continuous" : "page";
     if (sectType === "evenPage" || sectType === "oddPage") props.sectionBreakType = sectType;

@@ -64,8 +64,8 @@ describe("page numbers in the format of the section", () => {
 
   it("keep two sections apart that differ in nothing else", () => {
     const { doc } = runImport(file(p(r("a"), num('w:fmt="upperRoman"')) + p(r("b"), num('w:fmt="upperRoman"')) + p(r("c")) + num('w:fmt="decimal"')));
-    expect(doc.blocks.map((b) => !!(b as Paragraph).style.sectionBreak)).toEqual([false, true, false]);
-    expect(footers(doc)).toEqual(["I", "2"]);
+    expect(doc.blocks.map((b) => !!(b as Paragraph).style.sectionBreak)).toEqual([true, true, false]);
+    expect(footers(doc)).toEqual(["I", "II", "3"]);
     expect(xmlOf(doc)).toContain('<w:pgNumType w:fmt="decimal"/>');
   });
 

@@ -207,7 +207,7 @@ w:sectPr
 ├─ w:pgBorders (offsetFrom + 4 edges) .... ⚠️ @val/@sz/@space/@color; @themeColor/@frame/@display dropped
 ├─ w:pgNumType .......................... ✅ @start, @fmt decimal/roman/letters (other formats and @chapStyle/@chapSep 📦)
 ├─ w:lnNumType (countBy/start/dist/restart) ✅
-├─ w:type (section break kind) .......... ✅ continuous/nextPage/evenPage/oddPage (a continuous one that changes nothing is dropped)
+├─ w:type (section break kind) .......... ✅ continuous/nextPage/evenPage/oddPage; 📦 nextColumn (laid out as nextPage)
 ├─ w:vAlign (vertical page alignment) .... 📦
 ├─ w:docGrid ............................ 📦
 ├─ w:paperSrc ........................... 📦
@@ -473,7 +473,7 @@ w:document/w:background @w:color ........ ✅ page fill (VML/gradient/image fill
 theme1.xml (font/color scheme) .......... ✅ resolved, and 📦
 Glossary (word/glossary/*) .............. ❌
 Custom XML (customXml/*, w:dataBinding) . 📦
-docProps/core|app|custom.xml (metadata) . 📦
+docProps/core|app|custom.xml (metadata) . 📦 (Application is ours)
 webSettings.xml / fontTable.xml ......... 📦 (not with embedded fonts)
 ```
 

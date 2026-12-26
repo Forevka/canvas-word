@@ -11,7 +11,7 @@ export const CARRY = {
   pPr: ["w:framePr", "w:suppressOverlap", "w:textDirection", "w:textboxTightWrap", "w:cnfStyle"],
   tblPr: ["w:tblpPr", "w:tblCellSpacing"],
   trPr: ["w:cnfStyle", "w:jc", "w:tblCellSpacing"],
-  sectPr: ["w:footnotePr", "w:endnotePr", "w:paperSrc", "w:pgNumType", "w:formProt", "w:vAlign", "w:noEndnote", "w:textDirection", "w:bidi", "w:rtlGutter", "w:docGrid"],
+  sectPr: ["w:footnotePr", "w:endnotePr", "w:paperSrc", "w:pgNumType", "w:formProt", "w:vAlign", "w:type", "w:noEndnote", "w:textDirection", "w:bidi", "w:rtlGutter", "w:docGrid"],
   /** Only how wide the gutter is. */
   pgMar: ["w:pgMar"],
   sdtPr: ["w:id", "w:temporary", "w:dataBinding"],
@@ -31,6 +31,11 @@ export const CARRY = {
     "w:strictFirstAndLastChars", "w:updateFields", "w:docVars", "w:themeFontLang", "w:clrSchemeMapping", "w:decimalSymbol", "w:listSeparator",
   ],
 } as const;
+
+/** Which program wrote a file is said here. */
+export const APP_PATH = "docProps/app.xml";
+export const APPLICATION = "WordCanvas";
+export const APP_XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>${APPLICATION}</Application></Properties>`;
 
 /** The document variable that holds `Document.wordGoal`. */
 export const WORD_GOAL_VAR = "WordCanvas.WordGoal";
@@ -143,6 +148,8 @@ export function carrySection(sectPr: XmlNode): Carried | undefined {
   const numbers = carried?.["w:pgNumType"]?.replace(/ w:start="[^"]*"| w:fmt="(?:lower|upper)(?:Roman|Letter)"/g, "");
   if (numbers === "<w:pgNumType/>") delete carried!["w:pgNumType"];
   else if (numbers) carried!["w:pgNumType"] = numbers;
+  // The model has all kinds of break but one.
+  if (!carried?.["w:type"]?.includes('"nextColumn"')) delete carried?.["w:type"];
   // The gutter widens a margin when a document is bound. It isn't laid out.
   const gutter = attr(el(sectPr, "w:pgMar") ?? sectPr, "w:gutter");
   const all = Number(gutter) > 0 ? { ...carried, "w:pgMar": `<w:pgMar w:gutter="${Math.round(Number(gutter))}"/>` } : carried;

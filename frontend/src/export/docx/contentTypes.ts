@@ -11,6 +11,7 @@ const CT = {
   settings: "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml",
   header: "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml",
   footer: "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml",
+  app: "application/vnd.openxmlformats-officedocument.extended-properties+xml",
   theme: "application/vnd.openxmlformats-officedocument.theme+xml",
 } as const;
 
