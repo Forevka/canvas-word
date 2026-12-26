@@ -88,22 +88,51 @@ describe.runIf(dbUp)("PgChangeStore (integration)", () => {
     const { docId } = await store.createDocument(serializeDocument(doc("Hello")));
     docIds.push(docId);
     const op = (id: string) => ({ id, op: { type: "removeSuggestion" as const, id }, dependsOnSeq: 1, author: { id: "ann", firstName: "Ann", lastName: "" } });
-    expect(await store.appendWithReview(docId, insert(0, "a", crypto.randomUUID()), [op("1"), op("2")], 0)).toMatchObject({ seq: 0 });
+    const keep = { name: "Before" };
+    expect(await store.appendWithReview(docId, insert(0, "a", crypto.randomUUID()), [op("1"), op("2")], 0, keep)).toMatchObject({ change: { seq: 0 } });
     const [one, two] = await store.getReviewOps(docId);
     expect([one, two]).toMatchObject([{ id: "1", op: op("1").op, dependsOnSeq: 1, author: { id: "ann" } }, { id: "2" }]);
 
     const named = await store.createVersion(docId, { version: 1, name: "v" });
     await store.appendReviewOp(docId, op("3"));
     const next = { ...insert(0, "b", crypto.randomUUID()), baseVersion: 1 };
-    expect(await store.appendWithReview(docId, next, [op("4")], two!.serial)).toBeNull();
+    expect(await store.appendWithReview(docId, next, [op("4")], two!.serial, keep)).toBeNull();
     const third = (await store.getReviewOps(docId))[2]!.serial;
-    expect(await store.appendWithReview(docId, { ...next, baseVersion: 0 }, [op("4")], third)).toBeNull();
-    await expect(store.appendWithReview(docId, next, [op("3")], third)).rejects.toThrow(); // an id that is taken
+    expect(await store.appendWithReview(docId, { ...next, baseVersion: 0 }, [op("4")], third, keep)).toBeNull();
+    await expect(store.appendWithReview(docId, next, [op("3")], third, keep)).rejects.toThrow(); // an id that is taken
     expect([await store.getHead(docId), (await store.getReviewOps(docId)).length]).toEqual([1, 3]);
+    expect((await store.listVersions(docId)).map((v) => [v.version, v.name])).toEqual([[1, "v"], [0, "Before"]]);
 
-    expect(await store.lastOpWhenNamed(docId, named.id, 1)).toBe(two!.serial);
-    expect(await store.lastOpWhenNamed(docId, named.id, 0)).toBeNull();
-    expect(await store.scoped("other").lastOpWhenNamed(docId, named.id, 1)).toBeNull();
+    expect(await store.getNamedVersion(docId, named.id, 1)).toEqual({ name: "v", lastOp: two!.serial });
+    expect(await store.getNamedVersion(docId, named.id, 0)).toBeNull();
+    expect(await store.scoped("other").getNamedVersion(docId, named.id, 1)).toBeNull();
+  });
+
+  it("knows what was stored when a version was named, whatever the clock says", async () => {
+    const { docId } = await store.createDocument(serializeDocument(doc("Hello")));
+    docIds.push(docId);
+    const op = (id: string) => store.appendReviewOp(docId, { id, op: { type: "removeSuggestion", id }, dependsOnSeq: 0 });
+    // One begins before the naming and is stored after it: its time is the earlier one.
+    const client = await pool.connect();
+    await client.query("BEGIN");
+    await client.query("SELECT 1 FROM documents WHERE id = $1 FOR NO KEY UPDATE", [docId]);
+    const waiting = op("waiting");
+    await expect.poll(async () => (await pool.query("SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE 'UPDATE documents SET updated_at%'")).rowCount).toBeGreaterThan(0);
+    const first = await store.createVersion(docId, { version: 0, name: "first" });
+    await client.query("COMMIT");
+    client.release();
+    await waiting;
+    const second = await store.createVersion(docId, { version: 0, name: "second" });
+    // A clock that was set back, and one time for both.
+    await op("set back");
+    await pool.query("UPDATE review_ops SET created_at = '2020-01-01' WHERE doc_id = $1", [docId]);
+    const [one] = await store.getReviewOps(docId);
+    const last = async (id: string) => (await store.getNamedVersion(docId, id, 0))!.lastOp;
+    expect([await last(first.id), await last(second.id)]).toEqual([0, one!.serial]);
+    // One that a 0.13 server named has only the times.
+    const { rows } = await pool.query<{ id: string }>("INSERT INTO document_versions (doc_id, version, name) VALUES ($1, 0, 'old') RETURNING id", [docId]);
+    await op("later");
+    expect(await last(rows[0]!.id)).toBe((await store.getReviewOps(docId))[1]!.serial);
   });
 
   it("appendChange is idempotent on change.id", async () => {

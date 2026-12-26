@@ -144,6 +144,15 @@ describe("restoring a version", () => {
     expect((await call("POST", `/0/restore?named=${after}`)).statusCode).toBe(404);
   });
 
+  it("counts what was accepted when it was named as accepted, though somebody took that back afterwards", async () => {
+    const { call, name, now, review } = await suggested();
+    await review("accepted", { type: "removeSuggestion", id: "in" }, 1);
+    const id = await name();
+    await review("undone", { type: "addSuggestion", s: mark("in", "insert", anchor("a", 9, 14)) }, 1);
+    await call("POST", `/1/restore?named=${id}`);
+    expect((await now()).open).toEqual([["out", 4, 9]]);
+  });
+
   it("counts text as suggested if it was named before its suggestion arrived", async () => {
     const { call, name, now, change, review } = await suggested();
     await change([{ type: "insertText", at: { blockId: "a", offset: 0 }, text: "Now " }]);
@@ -164,6 +173,53 @@ describe("restoring a version", () => {
     await review("later", { type: "addSuggestion", s: mark("later", "insert", anchor("a", 0, 3)) }, 3);
     await call("POST", "/1/restore");
     expect(await now()).toEqual({ ...both, threads: [["old", 15, 24], ["new", 15, 24]] });
+  });
+
+  it("keeps what there was before as a version, with its suggestions, unless it is one already", async () => {
+    const { call, name, now, change, review, accept } = await suggested();
+    const id = await name();
+    await accept(1);
+    await change([{ type: "insertText", at: { blockId: "a", offset: 0 }, text: "So " }]);
+    await review("later", { type: "addSuggestion", s: mark("later", "insert", anchor("a", 0, 3)) }, 3);
+    await review("strike", { type: "addSuggestion", s: mark("strike", "delete", anchor("a", 3, 6)) }, 3);
+    const names = async () => ((await call("GET", "")).json() as { versions: { id: string; version: number; name: string }[] }).versions;
+    const last = await now();
+    const { before } = (await call("POST", `/1/restore?named=${id}`)).json() as { before: string };
+    expect((await names()).map((v) => [v.version, v.name])).toEqual([[3, "Before restoring \u201cv\u201d"], [1, "v"]]);
+    expect((await names())[0]!.id).toBe(before);
+    expect((await now()).open).toEqual(both.open);
+    await call("POST", `/3/restore?named=${before}`);
+    expect(await now()).toEqual(last);
+    expect(last.open).toEqual([["later", 0, 3], ["strike", 3, 6]]);
+
+    const own = await name();
+    expect((await call("POST", `/1/restore?named=${id}`)).json()).toMatchObject({ before: own });
+    expect((await names()).map((v) => [v.version, v.name])).toEqual([[5, "v"], [4, "Before restoring an earlier version"], [3, "Before restoring \u201cv\u201d"], [1, "v"]]);
+  });
+
+  it.each(["at once", "by its text and then its break"])("brings a paragraph that was deleted %s back with its suggestions, and its comments on their words", async (how) => {
+    const { store, docId, call, name, change, review } = await suggested();
+    await change([{ type: "insertText", at: { blockId: "b", offset: 10 }, text: " new" }]); // "The second new one"
+    await review("bi", { type: "addSuggestion", s: mark("b in", "insert", anchor("b", 10, 14)) }, 2);
+    await review("bo", { type: "addSuggestion", s: mark("b out", "delete", anchor("b", 15, 18)) }, 2);
+    await review("bt", { type: "addThread", t: thread("open", "b", 4, 10) }, 2);
+    await review("br", { type: "addThread", t: thread("resolved", "b", 15, 18) }, 2);
+    await review("bs", { type: "setThreadStatus", threadId: "resolved", status: "resolved" }, 2);
+    const id = await name();
+    const layer = async () => {
+      const { doc, review: r } = (await loadWithReview(store, docId))!;
+      return { blocks: doc.blocks, suggestions: [...r.suggestions].sort((x, y) => (x.id < y.id ? -1 : 1)), threads: r.threads };
+    };
+    const then = await layer();
+    if (how === "at once") await change([{ type: "removeBlock", blockId: "b" }]);
+    else {
+      await change([{ type: "deleteRange", blockId: "b", start: 0, end: 18 }]);
+      await change([{ type: "mergeParagraphs", firstBlockId: "a" } as Op]);
+      expect((await layer()).suggestions.map((s) => s.id)).toEqual(["in", "out"]);
+    }
+    expect((await layer()).blocks).toHaveLength(1);
+    await call("POST", `/2/restore?named=${id}`);
+    expect(await layer()).toEqual(then);
   });
 
   it("isn't undone by somebody's \"Accept all\" from before it that arrives late", async () => {

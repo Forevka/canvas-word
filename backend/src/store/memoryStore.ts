@@ -218,13 +218,17 @@ export class MemoryChangeStore implements ChangeStore {
     return stored;
   }
 
-  async appendWithReview(docId: string, change: Change, review: ReviewOpEnvelope[], seen: number): Promise<Change | null> {
+  async appendWithReview(
+    docId: string, change: Change, review: ReviewOpEnvelope[], seen: number, keep: { name: string; createdBy?: string },
+  ): Promise<{ change: Change; before: string } | null> {
     const d = this.doc(docId);
     if (!d || d.trashedAt !== null) throw new RefusedError(404, "document not found");
     const log = this.t.reviewOps.get(docId) ?? [];
     if (change.baseVersion !== d.head || log.length > seen) return null;
+    const named = this.t.versions.get(docId)?.find((v) => v.version === d.head && v.lastOp === log.length);
+    const { id: before } = named ?? (await this.createVersion(docId, { version: d.head, ...keep }));
     this.t.reviewOps.set(docId, [...log, ...review]);
-    return this.appendChange(docId, change);
+    return { change: await this.appendChange(docId, change), before };
   }
 
   async getHead(docId: string): Promise<number | null> {
@@ -397,9 +401,9 @@ export class MemoryChangeStore implements ChangeStore {
     return versions.map(({ lastOp: _, ...v }) => v).reverse().sort((a, b) => b.version - a.version);
   }
 
-  async lastOpWhenNamed(docId: string, id: string, version: number): Promise<number | null> {
+  async getNamedVersion(docId: string, id: string, version: number): Promise<{ name: string; lastOp: number } | null> {
     const versions = this.doc(docId) ? (this.t.versions.get(docId) ?? []) : [];
-    return versions.find((v) => v.id === id && v.version === version)?.lastOp ?? null;
+    return versions.find((v) => v.id === id && v.version === version) ?? null;
   }
 
   async createVersion(docId: string, input: { version: number; name: string; createdBy?: string }): Promise<VersionRecord> {

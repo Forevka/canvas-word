@@ -706,6 +706,7 @@ try {
     await ada.locator(".cw-ver-modal button", { hasText: "Restore" }).click();
     await all("the suggestions open again", undecided);
     await ada.locator(".cw-ver-modal").waitFor({ state: "detached" });
+    await ada.locator(".cw-versions-row", { hasText: "Before restoring" }).waitFor();
     if (process.env.SHOTS) await ada.screenshot({ path: `${process.env.SHOTS}/restored-suggestions.png` });
     const late = await open("bob", docId);
     await until("the same for somebody who comes later", async () => (await late.evaluate(async () => (await (window as any).editor.getReview()).suggestions.length)) === 2);

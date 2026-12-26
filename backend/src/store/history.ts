@@ -34,7 +34,8 @@ export async function loadDocument(store: ChangeStore, docId: string, version?: 
  *  earlier `version` they are as they were then, going by the version each was made on.
  *  `upTo` leaves out what came after that op without changing the text, as accepting an
  *  insertion does. Text and formatting that somebody suggests are stored before the
- *  suggestion, so if the text has them, it still counts. */
+ *  suggestion, so if the text has them, it still counts, unless it was settled by then and
+ *  only came back later. */
 export async function loadWithReview(
   store: ChangeStore,
   docId: string,
@@ -44,9 +45,12 @@ export async function loadWithReview(
   let last = await store.getReviewSnapshot(docId, version);
   if (version && last && last.lastOp > upTo) last = await store.getReviewSnapshot(docId, version - 1);
   // Review ops first: each refers to a change that is stored before it.
-  const ops = (await store.getReviewOps(docId, last?.lastOp)).filter(
+  const log = await store.getReviewOps(docId, upTo === Infinity ? last?.lastOp : 0);
+  const settled = new Set(log.flatMap(({ serial, op }) => (serial <= upTo && op.type === "removeSuggestion" ? [op.id] : [])));
+  const ops = log.filter(
     ({ serial, op, dependsOnSeq }) =>
-      (version === undefined || dependsOnSeq <= version) && (serial <= upTo || (op.type === "addSuggestion" && op.s.kind !== "delete")),
+      serial > (last?.lastOp ?? 0) && (version === undefined || dependsOnSeq <= version) &&
+      (serial <= upTo || (op.type === "addSuggestion" && op.s.kind !== "delete" && !settled.has(op.s.id))),
   );
   // Start from a snapshot that is no newer than anything an anchor refers to.
   let from = last?.version ?? 0;

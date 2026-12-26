@@ -645,8 +645,8 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
       const { id, version } = req.params as { id: string; version: number };
       const { named } = req.query as { named?: string };
       const store = rootStore.scoped(req.principal.namespace);
-      const upTo = named === undefined ? undefined : await store.lastOpWhenNamed(id, named, version);
-      const then = upTo === null ? null : await loadWithReview(store, id, version, upTo);
+      const meant = named === undefined ? undefined : await store.getNamedVersion(id, named, version);
+      const then = meant === null ? null : await loadWithReview(store, id, version, meant?.lastOp);
       if (!then) return reply.code(404).send({ error: "no such version" });
       return { docId: id, version, doc: then.doc, suggestions: then.review.suggestions };
     },
@@ -660,7 +660,7 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
         summary: "Make the document what it was at a version",
         description:
           "Its suggestions are open again, and later ones go; comments stay. Adds a new change on top; nothing is removed from " +
-          "the history, so a restore can itself be undone.",
+          "the history, so a restore can itself be undone: `before` is the id of a named version of what there was.",
         params: versionParam,
         querystring: namedQuery,
         response: { 200: freeObject, 404: { $ref: "Error#" } },
@@ -670,7 +670,7 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
       const { id, version } = req.params as { id: string; version: number };
       const restored = await documents.restore(id, req.principal, version, (req.query as { named?: string }).named);
       if (!restored) return reply.code(404).send({ error: "no such version" });
-      return { docId: id, restored: version, version: restored.version };
+      return { docId: id, restored: version, ...restored };
     },
   );
 

@@ -313,10 +313,13 @@ export interface ChangeStore {
   /** Append a change: assign the next canonical seq, bump head_version, return
    *  the change with its seq. Idempotent on change.id (re-submits are no-ops). */
   appendChange(docId: string, change: Change): Promise<Change>;
-  /** Append a change together with what it does to comments and suggestions: all of it or
-   *  nothing. Null, and nothing is stored, if there is a newer version than the one it was
-   *  made on, or a review op after `seen`. */
-  appendWithReview(docId: string, change: Change, review: ReviewOpEnvelope[], seen: number): Promise<Change | null>;
+  /** Append a change together with what it does to comments and suggestions, and name the
+   *  version before it, unless that has a name already: all of it or nothing. `before` is the
+   *  id of that named version. Null, and nothing is stored, if there is a newer version than
+   *  the one the change was made on, or a review op after `seen`. */
+  appendWithReview(
+    docId: string, change: Change, review: ReviewOpEnvelope[], seen: number, keep: { name: string; createdBy?: string },
+  ): Promise<{ change: Change; before: string } | null>;
   /** Latest version (number of accepted changes), or null if no such document. */
   getHead(docId: string): Promise<number | null>;
   /** Upsert a caller-supplied user (id + names) for attribution. */
@@ -360,9 +363,9 @@ export interface ChangeStore {
   // ---- named versions -------------------------------------------------------
   /** Newest first. */
   listVersions(docId: string): Promise<VersionRecord[]>;
-  /** The serial of the last review op there was when somebody named this version, or null if
-   *  the document has no version of that id and number. */
-  lastOpWhenNamed(docId: string, id: string, version: number): Promise<number | null>;
+  /** A named version, with the serial of the last review op there was when it was named, or
+   *  null if the document has none of that id and number. */
+  getNamedVersion(docId: string, id: string, version: number): Promise<{ name: string; lastOp: number } | null>;
   createVersion(docId: string, input: { version: number; name: string; createdBy?: string }): Promise<VersionRecord>;
 }
 
@@ -536,7 +539,9 @@ export class PgChangeStore implements ChangeStore {
     await client.query("UPDATE documents SET head_version = $1, updated_at = now() WHERE id = $2", [change.seq + 1, docId]);
   }
 
-  async appendWithReview(docId: string, change: Change, review: ReviewOpEnvelope[], seen: number): Promise<Change | null> {
+  async appendWithReview(
+    docId: string, change: Change, review: ReviewOpEnvelope[], seen: number, keep: { name: string; createdBy?: string },
+  ): Promise<{ change: Change; before: string } | null> {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
@@ -551,6 +556,11 @@ export class PgChangeStore implements ChangeStore {
         await client.query("ROLLBACK");
         return null;
       }
+      const named = await client.query<{ id: string }>("SELECT id FROM document_versions WHERE doc_id = $1 AND version = $2 AND last_op = $3 LIMIT 1", [docId, seq, seen]);
+      const kept = named.rows[0] ?? (await client.query<{ id: string }>(
+        "INSERT INTO document_versions (doc_id, version, name, created_by, last_op) VALUES ($1, $2, $3, $4, $5) RETURNING id",
+        [docId, seq, keep.name, keep.createdBy ?? null, seen],
+      )).rows[0]!;
       const stored = { ...change, seq };
       await this.insertChange(client, docId, stored);
       await client.query(
@@ -559,7 +569,7 @@ export class PgChangeStore implements ChangeStore {
         [docId, toJson(review)],
       );
       await client.query("COMMIT");
-      return stored;
+      return { change: stored, before: kept.id };
     } catch (e) {
       await client.query("ROLLBACK");
       throw e;
@@ -840,21 +850,21 @@ export class PgChangeStore implements ChangeStore {
     return res.rows.map(rowToVersion);
   }
 
-  async lastOpWhenNamed(docId: string, id: string, version: number): Promise<number | null> {
-    const res = await this.pool.query<{ last: string }>(
-      `SELECT coalesce((SELECT max(r.id) FROM review_ops r WHERE r.doc_id = v.doc_id AND r.created_at <= v.created_at), 0) AS last
+  async getNamedVersion(docId: string, id: string, version: number): Promise<{ name: string; lastOp: number } | null> {
+    const res = await this.pool.query<{ name: string; last_op: string }>(
+      `SELECT v.name, coalesce(v.last_op, (SELECT max(r.id) FROM review_ops r WHERE r.doc_id = v.doc_id AND r.created_at <= v.created_at), 0) AS last_op
          FROM document_versions v JOIN documents d ON d.id = v.doc_id
         WHERE v.doc_id = $1 AND d.namespace = $2 AND v.id = $3 AND v.version = $4`,
       [docId, this.namespace, id, version],
     );
-    return res.rows[0] ? Number(res.rows[0].last) : null;
+    return res.rows[0] ? { name: res.rows[0].name, lastOp: Number(res.rows[0].last_op) } : null;
   }
 
   async createVersion(docId: string, input: { version: number; name: string; createdBy?: string }): Promise<VersionRecord> {
     const res = await this.pool.query<VersionRow>(
       `WITH v AS (
-         INSERT INTO document_versions (doc_id, version, name, created_by)
-         SELECT id, $3, $4, $5 FROM documents WHERE id = $1 AND namespace = $2 RETURNING *)
+         INSERT INTO document_versions (doc_id, version, name, created_by, last_op)
+         SELECT id, $3, $4, $5, coalesce((SELECT max(r.id) FROM review_ops r WHERE r.doc_id = documents.id), 0) FROM documents WHERE id = $1 AND namespace = $2 RETURNING *)
        SELECT ${VERSION_COLS} FROM v LEFT JOIN users u ON u.id = v.created_by AND u.namespace = $2`,
       [docId, this.namespace, input.version, input.name, input.createdBy ?? null],
     );

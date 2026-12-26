@@ -217,7 +217,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Restoring a version brings back its suggestions.** After "Accept all", going back to a version from before it left what
   had been inserted and deleted side by side as plain text ("six weeksthree months"), with nothing to say so. Now they are open suggestions
   again, for everybody, also in versions stored by 0.13. Later suggestions go, and comments stay on their words. The preview shows
-  the suggestions, "Compare with now" no longer counts them as changes, and Ctrl+Z takes the restore back. A document that was
+  the suggestions, "Compare with now" no longer counts them as changes, and Ctrl+Z takes the restore back. What there was before
+  a restore is kept as a named version, with its suggestions. A document that was
   already restored this way can be put right by restoring the same version once more.
 - **A Word file that is opened and saved keeps its pages in Word.** Many moved: a report of 81 pages had 90 after
   correcting one letter, and its table of contents was wrong. What was lost, or came back a little different: indents and tabs of

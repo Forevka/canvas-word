@@ -147,10 +147,12 @@ export function createVersionHistory(d: VersionHistoryDeps): VersionHistory {
   d.signal.addEventListener("abort", closePreview, { once: true });
 
   const restoreVersion = async (path: string, docId: string | null): Promise<void> => {
-    const { version } = await request<{ version: number }>(path, { method: "POST" }, docId);
+    const { version, before } = await request<{ version: number; before?: string }>(path, { method: "POST" }, docId);
+    void refresh(); // what there was before is one of them now
     d.restored(version, (changed) => {
       if (changed) return d.onError("Others have edited the document since you restored that version. To go back, open an earlier one in the history.");
-      request(`/versions/${version - 1}/restore`, { method: "POST" }, docId).catch((e: unknown) => report("Could not undo this", e));
+      const which = before ? `?named=${encodeURIComponent(before)}` : "";
+      request(`/versions/${version - 1}/restore${which}`, { method: "POST" }, docId).then(refresh, (e: unknown) => report("Could not undo this", e));
     });
   };
 

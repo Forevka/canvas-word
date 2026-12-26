@@ -115,8 +115,9 @@ writes fail, and it ignores permissions. So before upgrading, back up the databa
 (`pg_dump`). To go back, stop the new server and restore that backup along with the old
 version; edits made in between are lost, so export anything you need first.
 
-Migrations V10 to V12 only add: a table, `review_batches`, a column that says when a webhook is
-tried again, and one that says which version of the protocol a snapshot was written with. A server
+Migrations V10 to V13 only add: a table, `review_batches`, a column that says when a webhook is
+tried again, one that says which version of the protocol a snapshot was written with, and one that
+says which suggestions there were when a version was named. A server
 from 0.13 runs on that database too, so going back to it needs no backup, and both can run during an
 upgrade. It leaves out what it doesn't know: watermarks, word goals, sources, the citation style and
 what a list of figures collects. Whoever opens a document through it doesn't see those, but they

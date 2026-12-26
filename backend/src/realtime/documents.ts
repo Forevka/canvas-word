@@ -36,6 +36,7 @@ const STRETCH = 100;
 
 /** The siteId of a restored version. */
 const RESTORED = "server";
+const BEFORE = "Before restoring";
 
 const NOTHING = { blocks: [] } as unknown as Document;
 
@@ -148,8 +149,9 @@ export class Documents {
 
   /** Make the document what it was at a version, with the suggestions there were then: the text
    *  alone doesn't tell what is only suggested. Comments stay. `named` is the id of the named
-   *  version that is meant. Null if there is no such version. */
-  async restore(docId: string, p: Principal, version: number, named?: string): Promise<{ version: number } | null> {
+   *  version that is meant. What there was before is a named version afterwards, `before`: later
+   *  suggestions are only there. Null if there is no such version. */
+  async restore(docId: string, p: Principal, version: number, named?: string): Promise<{ version: number; before: string } | null> {
     const store = failures.watch(this.store.scoped(p.namespace));
     try {
       return await this.inOrder(docId, () => this.inOrder(`${docId} review`, () => this.restoreNow(store, docId, p, version, named)));
@@ -158,10 +160,10 @@ export class Documents {
     }
   }
 
-  private async restoreNow(store: ChangeStore, docId: string, p: Principal, version: number, named?: string): Promise<{ version: number } | null> {
-    const upTo = named === undefined ? undefined : await store.lastOpWhenNamed(docId, named, version);
-    if (upTo === null) return null;
-    const [then, now] = await Promise.all([loadWithReview(store, docId, version, upTo), loadWithReview(store, docId)]);
+  private async restoreNow(store: ChangeStore, docId: string, p: Principal, version: number, named?: string): Promise<{ version: number; before: string } | null> {
+    const meant = named === undefined ? undefined : await store.getNamedVersion(docId, named, version);
+    if (meant === null) return null;
+    const [then, now] = await Promise.all([loadWithReview(store, docId, version, meant?.lastOp), loadWithReview(store, docId)]);
     if (!then || !now) return null;
     // Everybody who has the document open gets all of it, also who may not see its history.
     // To lose a source would be worse than to show one.
@@ -176,14 +178,19 @@ export class Documents {
     );
     const suggestion = review.find(({ op }) => /Suggestion$/.test(op.type));
     if (suggestion) await this.dispatcher.beforeSuggestion(docId, p.namespace, suggestion);
-    const stored = await store.appendWithReview(docId, change, review, now.lastReviewOp);
-    if (!stored) return this.restoreNow(store, docId, p, version, named); // another process was faster
+    if (p.user) await store.upsertUser(p.user);
+    const done = await store.appendWithReview(docId, change, review, now.lastReviewOp, {
+      name: meant && !meant.name.startsWith(BEFORE) ? `${BEFORE} \u201c${meant.name}\u201d` : `${BEFORE} an earlier version`,
+      ...(p.user ? { createdBy: p.user.id } : {}),
+    });
+    if (!done) return this.restoreNow(store, docId, p, version, named); // another process was faster
+    const { change: stored, before } = done;
     this.bcast.publish(p.namespace, docId, stored);
     for (const env of review) this.bcast.publishReview(p.namespace, docId, env);
     this.dispatcher.onChange(docId, p.namespace, stored.userId);
     if (suggestion) this.dispatcher.onSuggestion(docId, p.namespace, suggestion);
     this.countTowardsCheckpoint(store, docId, stored);
-    return { version: stored.seq! + 1 };
+    return { version: stored.seq! + 1, before };
   }
 
   /** The change on top of the newest version, if it has new blocks and others have changed the
