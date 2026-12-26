@@ -355,6 +355,24 @@ try {
     await setText("a", before);
   });
 
+  await step("a menu that is replaced as it opens stops listening for keys", async () => {
+    await clickInto("a");
+    const taken = await page.evaluate(async () => {
+      const area = document.querySelector("#a .cw-app");
+      const box = area.getBoundingClientRect();
+      const open = () => area.dispatchEvent(new MouseEvent("contextmenu", { clientX: box.x + box.width / 2, clientY: box.y + 200, bubbles: true, cancelable: true }));
+      open();
+      open();
+      await new Promise((r) => setTimeout(r, 50));
+      const menus = document.querySelectorAll(".cw-menu");
+      if (menus.length !== 1) throw new Error(`${menus.length} menus`);
+      [...menus[0].querySelectorAll("[role=menuitem]")].find((e) => e.textContent.startsWith("Bold")).dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      if (document.querySelector(".cw-menu")) throw new Error("still open");
+      return !document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    });
+    assert(!taken, "a closed menu took the arrow key");
+  });
+
   await step("every side panel can be scrolled to its end", async () => {
     await page.evaluate(async () => {
       const host = document.getElementById("b");
