@@ -491,7 +491,7 @@ const isEven = (fractions: readonly number[]): boolean => fractions.every((f) =>
  *  row or column goes from the table as it is now, or comes back to it, and all else stays. Null
  *  if that is so already. */
 export function lineTakenBack(table: TableBlock, op: OpOf<"insertTableColumn" | "removeTableColumn"> | Structure, inverse: Structure): Op | null {
-  const made = op.type === "setTableStructure" ? lineOp(op) : op;
+  const made = op.type === "setTableStructure" ? lineOp(sound(op) as Structure) : op;
   if (!made) return null;
   const [axis, was] = [axisOf(made), indexOf(made)];
   const lines = linesOf(table.rows, axis);
