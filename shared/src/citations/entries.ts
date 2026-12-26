@@ -1,7 +1,7 @@
 // How each style writes a source in the list at the end, after the examples that its guide or
 // university libraries publish. One function a style. In the text it is ./format.
 
-import { creators, familyFirst, familyFirstInFull, familyThenInitials, hasNames, inFull, initialsFirst, isPart, list, medical, surname } from "./names";
+import { creators, familyFirst, familyFirstInFull, familyThenInitials, hasNames, inFull, initialsFirst, isOthers, isPart, list, medical, surname } from "./names";
 import {
   addressOf, bareDoi, dayMonthYear, dotted, doiUrl, enDash, hasDate, italic, joined, linked, monthDayYear, monthName, plain, quoted, rich, sentences, shortRange,
   shortestRange, stop, titleCase, yearMonthDay,
@@ -40,6 +40,7 @@ const yearOr = (s: Source, none: string, letter: string): string => (s.year ? `$
 
 function apaNames(names: readonly SourceName[]): string {
   const all = names.map((n) => familyFirst(n));
+  if (isOthers(names[names.length - 1]) && all.length <= 20) return list(all, "&", "always");
   return all.length > 20 ? `${all.slice(0, 19).join(", ")}, . . . ${all[all.length - 1]!}` : list(all, "&", "always");
 }
 
@@ -96,7 +97,7 @@ const joinPlain = (sep: string, ...parts: (string | undefined)[]): string => par
 function mla(s: Source, c: EntryContext): RichText {
   const cased = (t: string | undefined): string => (t ? titleCase(t, s.language, c.language) : "");
   const { names, editors } = creators(s);
-  const who = names.length > 2 ? `${familyFirstInFull(names[0]!)}, et al.` : names.length === 2 ? `${familyFirstInFull(names[0]!)}, and ${inFull(names[1]!)}` : names.length ? familyFirstInFull(names[0]!) : "";
+  const who = names.length > 2 || isOthers(names[1]) ? `${familyFirstInFull(names[0]!)}, et al.` : names.length === 2 ? `${familyFirstInFull(names[0]!)}, and ${inFull(names[1]!)}` : names.length ? familyFirstInFull(names[0]!) : "";
   const by = who ? stop(editors ? `${who}, ${names.length > 1 ? "editors" : "editor"}` : who) : [];
   const contained = isPart(s) || s.type === "webpage" || (s.type === "other" && !!s.containerTitle);
   const title = contained ? (s.title ? quoted(cased(s.title), ".") : "") : stop(italic(cased(s.title)));
@@ -249,7 +250,7 @@ function ieee(s: Source, c: EntryContext): RichText {
 
 function vancouver(s: Source): RichText {
   const { names, editors } = creators(s);
-  const people = (p: readonly SourceName[]): string => (p.length > 6 ? [...p.slice(0, 6).map(medical), "et al"] : p.map(medical)).join(", ");
+  const people = (p: readonly SourceName[]): string => (p.length > 6 ? [...p.slice(0, 6).map(medical), "et al"] : p.map((n) => (isOthers(n) ? "et al" : medical(n)))).join(", ");
   const by = names.length ? stop(`${people(names)}${editors ? `, editor${names.length > 1 ? "s" : ""}` : ""}`) : "";
   const online = isUrlOnly(s);
   const cited = online && hasDate(s.accessed) ? ` [cited ${yearMonthDay(s.accessed)}]` : "";
@@ -317,9 +318,9 @@ function dstu(s: Source): RichText {
   const w = DSTU[dstuLanguage(s)];
   const { names } = creators({ ...s, editor: [] });
   // Up to three authors stand in front; of more, the first is named after the title.
-  const front = names.length > 0 && names.length < 4;
+  const front = names.length > 0 && names.length < 4 && !isOthers(names[names.length - 1]);
   const by = front ? names.map(familyThenInitials).join(", ") : "";
-  const people = (p: readonly SourceName[]): string => (p.length > 3 ? `${initialsFirst(p[0]!)} ${w.others}` : p.map((n) => initialsFirst(n)).join(", "));
+  const people = (p: readonly SourceName[]): string => (p.length > 3 || isOthers(p[p.length - 1]) ? `${initialsFirst(p[0]!)} ${w.others}` : p.map((n) => initialsFirst(n)).join(", "));
   const eds = hasNames(s.editor) ? `${s.editor.length > 1 ? w.editors : w.editor}${people(s.editor)}` : "";
   const trans = hasNames(s.translator) ? `${w.translator}${people(s.translator)}` : "";
   const behind = (...p: (string | undefined)[]): string => {

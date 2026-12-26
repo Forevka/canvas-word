@@ -277,10 +277,12 @@ function mergeSourceLists(dest: Document, source: Document, map: Map<string, str
   const [out, works] = [new Map(sourcesOf(dest)), new Works<Source>()];
   for (const s of out.values()) works.add(s, s);
   for (const s of sourcesOf(source).values()) {
-    const same = works.find(s);
+    const same = works.take(s);
     const tag = same?.tag ?? makeTag(s, out, s.tag);
     if (tag !== s.tag) map.set(s.tag, tag);
+    const { withCitation: only, ...known } = out.get(tag) ?? s;
     if (!same) out.set(tag, { ...s, tag });
+    else if (only && !s.withCitation) out.set(tag, known);
   }
   return Object.fromEntries(out);
 }

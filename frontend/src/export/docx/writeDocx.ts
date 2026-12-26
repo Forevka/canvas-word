@@ -3,7 +3,7 @@
 // caller (blob: URLs resolve only on the main thread).
 
 import { strToU8, zipSync, type Zippable } from "fflate";
-import { deriveCitations, fullPageToken, isCaptionStyle, isMergeField, resolveReferences, textOfRuns, withPageNumbers, type Block, type Document } from "@cw/shared";
+import { deriveCitations, fullPageToken, isCaptionStyle, resolveReferences, textOfRuns, withPageNumbers, type Block, type Document } from "@cw/shared";
 import type { ExportResult, ImageBytes } from "../types";
 import { WarningSink } from "../warnings";
 import { soundWatermark, watermarkSize } from "../../layout/watermark";
@@ -139,8 +139,8 @@ export function writeDocx(
     ...(doc.watermark ? { watermark: { even: evenAndOdd, notOnFirst: !!doc.watermark.notOnFirst } } : {}),
   };
 
-  // Of the fields in a header or footer, page numbers are written by their tokens, unless those don't say all.
-  const bandFields = doc.fields && Object.fromEntries(Object.entries(doc.fields).filter(([, def]) => isMergeField(def) || def?.spec?.type === "CITATION" || fullPageToken("{page}{pages}", def?.spec) !== "{page}{pages}"));
+  // In a header or footer page numbers are written by their tokens, unless those don't say all.
+  const bandFields = doc.fields && Object.fromEntries(Object.entries(doc.fields).filter(([, def]) => (def?.spec?.type !== "PAGE" && def?.spec?.type !== "NUMPAGES") || fullPageToken("{page}{pages}", def.spec) !== "{page}{pages}"));
 
   // Header/footer part factory — each band part gets its own rels + media.
   // Sections that have the same story, but for the ids of its blocks, refer to one part.
@@ -236,12 +236,13 @@ export function writeDocx(
   overrides.push(["/word/settings.xml", CT.settings]);
   bodyRels.add(REL.settings, "settings.xml");
 
-  // What the document had besides: its properties belong to the package, the rest to it.
+  // What the document had besides: its properties and the panes of add-ins belong to the
+  // package, the rest to it.
   const packageRels = new RelManager();
   packageRels.add(REL.officeDocument, "word/document.xml");
   for (const part of partsWithSources(doc)) {
     const path = carriedParts.add(part);
-    if (path) (path.startsWith("docProps/") ? packageRels : bodyRels).add(part.relType, `/${path}`);
+    if (path) (path.startsWith("docProps/") || /\/webextensiontaskpanes$/.test(part.relType) ? packageRels : bodyRels).add(part.relType, `/${path}`);
     else warnings.warn("part-dropped", part.path);
   }
 

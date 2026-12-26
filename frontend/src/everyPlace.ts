@@ -107,7 +107,7 @@ const control: Required<SdtProps> = {
 const specs: { [T in NonNullable<FieldDef["spec"]>["type"]]: Required<Extract<NonNullable<FieldDef["spec"]>, { type: T }>> } = {
   PAGE: { type: "PAGE", numFmt: "arabic" }, NUMPAGES: { type: "NUMPAGES", numFmt: "arabic", ofSection: true }, DATE: { type: "DATE", format: "yyyy" }, TIME: { type: "TIME", format: "HH:mm" },
   IF: { type: "IF", operandA: "1", op: "=", operandB: "1", trueRuns: [run("yes")], falseRuns: [run("no")] }, REF: { type: "REF", bookmark: "_Ref1", show: "fullNumber" }, PAGEREF: { type: "PAGEREF", bookmark: "_Ref1" },
-  SEQ: { type: "SEQ", label: "Figure", numFmt: "Roman", resetLevel: 1, start: 2, repeat: true }, STYLEREF: { type: "STYLEREF", level: 1, number: true }, NOTEREF: { type: "NOTEREF", bookmark: "_Ref2", superscript: true },
+  SEQ: { type: "SEQ", label: "Figure", numFmt: "Roman", resetLevel: 1, start: 2, repeat: true }, STYLEREF: { type: "STYLEREF", level: 1, style: "heading 1", number: true, show: "number", last: true }, NOTEREF: { type: "NOTEREF", bookmark: "_Ref2", superscript: true },
   MERGEFIELD: { type: "MERGEFIELD", name: "City" },
   CITATION: { type: "CITATION", items: [{ tag: "Doe", locator: "12", prefix: "see ", suffix: ", too", suppressAuthor: false, suppressYear: true, suppressTitle: false, volume: "2" }], lcid: "1033" },
 };
@@ -140,7 +140,7 @@ export const everyPlace = (): Document => {
     footnotes: { fn: [paragraph("fn1", [run("A footnote")])] }, endnotes: { en: [paragraph("en1", [run("An endnote")])] }, sdts: { control },
     bookmarks: { _Ref1: { start: { blockId: "heading", offset: 0 }, end: { blockId: "heading", offset: 7 }, whole: true }, _Ref2: { start: { blockId: "special", offset: 0 }, end: { blockId: "special", offset: 4 } } },
     tocInstruction: ' TOC \\o "1-3" ', tocAnchorBlockId: "contents", tocs: { figures: { instruction: ' TOC \\c "Figure" ' } },
-    fields: { ...Object.fromEntries(inText.map((type) => [type, def(type, type as keyof typeof specs)])), page: def("page", "PAGE"), pages: def("pages", "NUMPAGES"), custom: { id: "custom", instruction: " MINE ", name: "MINE", kind: "custom" } },
+    fields: { ...Object.fromEntries(inText.map((type) => [type, def(type, type as keyof typeof specs)])), page: def("page", "PAGE"), pages: def("pages", "NUMPAGES"), custom: { id: "custom", instruction: " MINE ", name: "MINE", kind: "custom", data: ["AA==", ""], startsBefore: true, endsAfter: true } },
     defaultTabStopPx: 48, compatSettings: [{ name: "compatibilityMode", uri: "http://schemas.microsoft.com/office/word", val: "15" }], docId: "00000001", wordGoal: 500,
     sources: {
       Doe: {

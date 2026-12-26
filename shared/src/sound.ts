@@ -403,14 +403,14 @@ const spec = complete(either<FieldSpec>("type", {
   REF: shape<Spec<"REF">>({ type: word, bookmark: text, show: word }, { type: always("REF"), bookmark: missing }),
   PAGEREF: shape<Spec<"PAGEREF">>({ type: word, bookmark: text }, { type: always("PAGEREF"), bookmark: missing }),
   SEQ: shape<Spec<"SEQ">>({ type: word, label: text, numFmt: word, resetLevel: number, start: number, repeat: yes }, { type: always("SEQ"), label: missing }),
-  STYLEREF: shape<Spec<"STYLEREF">>({ type: word, level: number, number: yes }, { type: always("STYLEREF"), level: missing }),
+  STYLEREF: shape<Spec<"STYLEREF">>({ type: word, level: number, style: text, number: yes, show: word, last: yes }, { type: always("STYLEREF"), level: missing }),
   NOTEREF: shape<Spec<"NOTEREF">>({ type: word, bookmark: text, superscript: yes }, { type: always("NOTEREF"), bookmark: missing }),
   MERGEFIELD: shape<Spec<"MERGEFIELD">>({ type: word, name: text }, { type: always("MERGEFIELD"), name: missing }),
   CITATION: shape<Spec<"CITATION">>({ type: word, items: list<CitationItem>(ofCitations), lcid: text }, { type: always("CITATION"), items: missing }),
 }));
 /** A field that isn't known, or lacks something, shows what is stored for it. */
 const fieldDef = shape<FieldDef>(
-  { id: text, instruction: text, name: text, kind: word, spec },
+  { id: text, instruction: text, name: text, kind: word, spec, data: list((v) => (typeof v === "string" ? v : "")), startsBefore: yes, endsAfter: yes },
   { id: none, instruction: none, name: none, kind: always("custom") },
 );
 
@@ -530,7 +530,7 @@ const ops: { [T in Op["type"]]: Rule<O<T>> } = {
   setEndnote: shape<O<"setEndnote">>({ type: word, noteId: text, paras: orNull(orBroken(paragraphs)) }, { type: missing, noteId: missing, paras: open }),
   setSdtProps: shape<O<"setSdtProps">>({ type: word, id: text, props: orNull(contentControl) }, { type: missing, id: missing, props: open }),
   setField: shape<O<"setField">>({ type: word, id: text, def: orNull(fieldDef) }, { type: missing, id: missing, def: open }),
-  setSource: shape<O<"setSource">>({ type: word, tag: text, source: orNull<Source>(ofCitations) }, { type: missing, tag: missing, source: open }),
+  setSource: shape<O<"setSource">>({ type: word, tag: text, source: orNull<Source>(ofCitations), lost: yes }, { type: missing, tag: missing, source: open }),
   setCitationSettings: shape<O<"setCitationSettings">>({ type: word, settings: orNull(citationSettings) }, { type: missing, settings: open }),
   setTocInstruction: shape<O<"setTocInstruction">>({ type: word, instruction: orNull(text) }, { type: missing, instruction: open }),
   setTocList: shape<O<"setTocList">>({ type: word, tocId: text, instruction: orNull(text) }, { type: missing, tocId: missing, instruction: open }),

@@ -66,12 +66,19 @@ const open = async (who: string, doc?: string, before?: (page: Page) => Promise<
   page.on("pageerror", (e) => errors.push(`${who}: ${String(e)}`));
   await page.goto(`${origin}/?as=${who}${doc ? `&doc=${doc}` : ""}`);
   await page.waitForFunction(() => "editor" in window);
-  await page.evaluate(async () => {
-    const w = window as never as { editor: any; events: unknown[] };
+  await page.evaluate(() => {
+    const w = window as never as { editor: any; events: unknown[]; mounted?: true };
     w.events = [];
-    for (const event of ["connectionChanged", "authError", "loadError"]) w.editor.on(event, (d: object) => w.events.push({ event, ...d }));
-    await w.editor.whenReady();
+    for (const event of ["connectionChanged", "authError", "loadError", "refused"]) w.editor.on(event, ({ settled, ...d }: { settled?: Promise<void> }) => {
+      w.events.push({ event, ...d });
+      void settled?.then(() => w.events.push({ event: "settled", ...d }));
+    });
+    void w.editor.whenReady().then(() => (w.mounted = true));
   });
+  // Asked again and again, not awaited in the page: Chromium can lose track of a promise that
+  // a script waits for while the editor loads ("Promise was collected"), and Playwright then
+  // says that the page has navigated.
+  await until(`${who}'s editor`, () => page.evaluate(() => (window as any).mounted === true));
   return page;
 };
 const events = (p: Page): Promise<Ev[]> => p.evaluate(() => (window as any).events as Ev[]);
@@ -277,6 +284,8 @@ try {
   const threads = (p: Page): Promise<Thread[]> => p.evaluate(async () => (await (window as any).editor.getReview()).threads);
   const said = async (p: Page): Promise<string[]> => (await threads(p)).flatMap((t) => t.comments.map((c) => c.body.map((r) => r.text).join("")));
   const pending = async (p: Page): Promise<unknown> => (await events(p)).filter((e) => e.event === "connectionChanged").at(-1);
+  /** What the host was told about the text that was refused. */
+  const told = async (p: Page, s: string): Promise<string[]> => (await events(p)).filter((e) => e.text === s).map((e) => e.event);
   const kept = (p: Page, s: string) => p.locator('[role="status"]', { hasText: s }).filter({ has: p.getByRole("button", { name: "Copy text" }) });
 
   await step("a comment that is refused comes back as a draft, and can be sent again", async () => {
@@ -289,7 +298,9 @@ try {
     await until("the draft", async () => /too many comments today/.test(await bubble.innerText().catch(() => "")));
     assert.equal(await bubble.locator("textarea").inputValue(), "Is this right?");
     await until("no comment that nobody else has", async () => (await said(bob)).join() === before.join());
-    assert.deepEqual(await pending(bob), { event: "connectionChanged", state: "online", pending: 0 });
+    const [refused, saved] = (await events(bob)).slice(-2);
+    assert.deepEqual(refused, { event: "refused", docId, status: 429, message: "too many comments today", what: "comment", text: "Is this right?" });
+    assert.deepEqual(saved, { event: "connectionChanged", state: "online", pending: 0 }); // only then
     // The text it is about moves on; the draft goes with it.
     const end = await bob.evaluate(async () => {
       const { anchor, focus } = await (window as any).editor.getSelection();
@@ -302,6 +313,7 @@ try {
     refusals.review = undefined;
     await bubble.getByRole("button", { name: "Comment" }).click();
     await until("it at the other end, once", async () => (await said(ada)).join() === [...before, "Is this right?"].join());
+    assert.deepEqual(await told(bob, "Is this right?"), ["refused", "settled"]);
     assert.equal((await threads(ada)).at(-1)!.anchor.end.offset, end + "NEW ".length);
 
     // The same for a reply, though the pane is drawn anew when somebody else comments.
@@ -324,11 +336,13 @@ try {
     await until("the reply at the other end", async () => (await said(ada)).includes("And this? Or that?"));
     assert(!(await said(ada)).includes("And this?"));
     assert.equal(await bob.locator(".cw-reply-box.open").count(), 0);
+    assert.deepEqual(await told(bob, "And this?"), ["refused", "settled"]);
 
     // An answer that is refused is not shown as given.
     refusals.review = { by: "bob", why: "too many comments today" };
     await bob.evaluate((id) => (window as any).editor.resolveThread(id), mine);
     await until("the thread open again", async () => (await threads(bob)).find((t) => t.id === mine)!.status === "open");
+    assert.deepEqual((await events(bob)).filter((e) => e.event === "refused").at(-1), { event: "refused", docId, status: 429, message: "too many comments today", what: "other" });
     refusals.review = undefined;
     await bob.context().close();
   });
@@ -349,13 +363,17 @@ try {
     for (const s of ["Written on the train", "A reply, too", "Not even sent"]) await until(`"${s}" in a message`, () => kept(bob, s).isVisible(), 40_000);
     await until("the comments that the others see", async () => (await said(bob)).join() === before.join());
     assert.deepEqual(await said(ada), before);
+    for (const s of ["Written on the train", "A reply, too"]) assert.deepEqual(await told(bob, s), ["refused"]);
     await bob.context().grantPermissions(["clipboard-read", "clipboard-write"]);
     await kept(bob, "Written on the train").getByRole("button", { name: "Copy text" }).click();
     await until("the copy", async () => (await bob.evaluate(() => navigator.clipboard.readText())) === "Written on the train");
+    await until("word of the copy", async () => (await told(bob, "Written on the train")).includes("settled"));
     await new Promise((r) => setTimeout(r, 9_000)); // longer than an ordinary message stays
     assert(await kept(bob, "A reply, too").isVisible());
     await kept(bob, "A reply, too").getByRole("button", { name: "Close" }).click();
     assert.equal(await kept(bob, "A reply, too").count(), 0);
+    assert.deepEqual(await told(bob, "A reply, too"), ["refused", "settled"]);
+    assert.deepEqual(await told(bob, "Not even sent"), ["refused"]);
     await bob.context().close();
     rights.get(docId)!["bob"] = "comment";
   });
@@ -532,12 +550,11 @@ try {
 
   await step("a source comes with its citation, also for those who weren't told of it", async () => {
     const sources = (p: Page): Promise<string[]> => p.evaluate(async () => Object.values<any>((await (window as any).editor.whenReady()).getDocument().sources ?? {}).map((s) => s.title).sort());
-    const cite = async (word: string): Promise<void> => {
+    const cite = async (choose: () => Promise<void>): Promise<void> => {
       await clickText(ada);
       await ada.keyboard.press("End");
       await ada.keyboard.press("Control+Alt+c");
-      await ada.getByRole("combobox", { name: "Source" }).fill(word);
-      await ada.keyboard.press("Enter");
+      await choose();
       await ada.locator(".cw-cite-chosen").waitFor();
       await ada.keyboard.press("Enter");
       await ada.locator(".cw-cite-modal").waitFor({ state: "detached" });
@@ -546,12 +563,19 @@ try {
     await ada.locator('.rib-tab[data-ribbon-tab="references"]').click();
     await ada.locator('button[title^="Sources"]').click();
     await ada.getByRole("button", { name: "Import…" }).click();
-    await ada.locator(".cw-cite-modal textarea").fill("@book{a, title={On rivers}, author={Doe, Ann}, year={2020}}\n@book{b, title={On lakes}, author={Roe, Bo}, year={2021}}");
+    await ada.locator(".cw-cite-modal textarea").fill("@book{b, title={On lakes}, author={Roe, Bo}, year={2021}}");
     await ada.getByRole("button", { name: "Import", exact: true }).click();
-    await until("the sources at another writer's", async () => (await sources(cy)).length === 2);
+    await until("the sources at another writer's", async () => (await sources(cy)).length === 1);
     await ada.keyboard.press("Escape");
     await ada.locator(".cw-cite-modal").waitFor({ state: "detached" });
-    await cite("rivers");
+    await cite(async () => {
+      await ada.getByText("Add a new source…").click();
+      await ada.getByRole("textbox", { name: "Article title" }).fill("On rivers");
+      await ada.getByText("Add an author").click();
+      await ada.getByRole("textbox", { name: "Last name, author 1" }).fill("Doe");
+      await ada.getByRole("textbox", { name: "Year", exact: true }).fill("2020");
+      await ada.getByRole("button", { name: "Use this source" }).click();
+    });
     const cited = await text(ada);
     assert(cited.includes("(Doe, 2020)"), cited);
     for (const again of [false, true]) {
@@ -564,10 +588,14 @@ try {
       const max = await open("vi", docId, (page) =>
         page.route("**/api/doc-token*", (r) => r.fulfill({ body: signDocToken({ kid: "default", secret }, { ...claims, exp: Math.floor(Date.now() / 1000) + TOKEN_SECONDS }) })),
       );
-      // What was never cited is no secret.
+      // What was imported is no secret, what came with a citation goes with it.
       assert.deepEqual([await sources(max), await sources(cy)], [["On lakes"], ["On lakes", "On rivers"]]);
-      if (again) await cite("rivers");
-      else for (let i = 0; i < 20 && (await text(ada)) !== cited; i++) await ada.keyboard.press("Control+z");
+      if (again) {
+        await cite(async () => {
+          await ada.getByRole("combobox", { name: "Source" }).fill("rivers");
+          await ada.keyboard.press("Enter");
+        });
+      } else for (let i = 0; i < 20 && (await text(ada)) !== cited; i++) await ada.keyboard.press("Control+z");
       await until("the citation everywhere", async () => (await text(max)) === cited && (await text(cy)) === cited);
       assert.deepEqual(await sources(max), ["On lakes", "On rivers"]);
       await max.context().close();

@@ -1,7 +1,7 @@
 // Sources, citations and bibliographies to and from Word. The first fixture is put together as
 // Word writes such a file.
 import { describe, expect, it } from "vitest";
-import { strFromU8, unzipSync } from "fflate";
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import {
   bakeReview, BIBLIOGRAPHY_BLOCK, blankDocument, buildInstruction, emptyReview, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, displayDocument, isBibliography, resolveSections, textOfRuns,
   type Block, type CitationItem, type Document, type FieldDef, type Paragraph, type Run, type Source,
@@ -119,6 +119,57 @@ describe("a file from Word", () => {
     expect(Object.values(again.fields!).map((f) => f.spec)).toEqual(Object.values(doc.fields!).map((f) => f.spec));
   });
 
+  it("keeps sources that say next to nothing: Word's placeholders are cited too", () => {
+    const list = SOURCES.replace("</b:Sources>", "<b:Source><b:Tag>Placeholder1</b:Tag><b:Guid>{0B8B6A31-3333-4C1C-9E11-0F3B1D7C2A03}</b:Guid></b:Source><b:Source><b:Tag>Nor99</b:Tag><b:SourceType>Book</b:SourceType><b:Year>1999</b:Year><b:Publisher>North</b:Publisher></b:Source></b:Sources>");
+    const { doc: d } = runImport(wordFile(list));
+    expect(d.sources!["Placeholder1"]).toMatchObject({ tag: "Placeholder1" });
+    expect(d.sources!["Nor99"]).toEqual({ tag: "Nor99", type: "book", year: "1999", publisher: "North" });
+    expect(Object.keys(runImport(writeDocx(d).bytes).doc.sources!)).toEqual(Object.keys(d.sources!));
+  });
+
+  it("keeps a style that Word has and the editor hasn't", () => {
+    const { doc: d } = runImport(wordFile(SOURCES.replace("\\APASixthEditionOfficeOnline.xsl", "\\BMC-Medicine.xsl").replace('StyleName="APA"', 'StyleName="BMC"')));
+    expect(d.citationSettings).toEqual({ style: "apa", word: { selectedStyle: "\\BMC-Medicine.xsl", styleName: "BMC", version: "6" } });
+    expect(partsOf(d)["customXml/item1.xml"]).toContain('SelectedStyle="\\BMC-Medicine.xsl" StyleName="BMC"');
+  });
+
+  it("cites by name in Word's GOST, and by number in ours", () => {
+    const { doc: d } = runImport(wordFile(SOURCES.replace("\\APASixthEditionOfficeOnline.xsl", "\\GostName.XSL").replace('StyleName="APA"', 'StyleName="GOST - Name Sort"')));
+    expect(says(d)[0]).toContain("Moreau");
+    expect(partsOf(d)["customXml/item1.xml"]).toContain('StyleName="GOST - Name Sort"');
+    expect(runImport(writeDocx({ ...d, citationSettings: { style: "dstu" } }).bytes).doc.citationSettings!.style).toBe("dstu");
+  });
+
+  it("leaves a citation's code alone, whatever the order in it", () => {
+    const code = " CITATION Riv21 \\n \\p 12 ";
+    const file = unzipSync(wordFile());
+    file["word/document.xml"] = strToU8(strFromU8(file["word/document.xml"]!).replace(" CITATION Mor19 \\p 12 \\l 1033 ", code));
+    expect(partsOf(runImport(zipSync(file)).doc)["word/document.xml"]).toContain(`>${code}<`);
+  });
+
+  it("has each source once if the file has its list twice", () => {
+    const file = unzipSync(wordFile());
+    const twice = (list: string): Document => {
+      file["customXml/item2.xml"] = strToU8(list);
+      file["word/_rels/document.xml.rels"] = strToU8(strFromU8(file["word/_rels/document.xml.rels"]!).replace(/<Relationship Id="rId9"[^>]*>/, "").replace("</Relationships>", `<Relationship Id="rId9" Type="${CUSTOM_XML}" Target="../customXml/item2.xml"/></Relationships>`));
+      return runImport(zipSync(file)).doc;
+    };
+    expect(twice(SOURCES).sources).toEqual(doc.sources);
+    expect(twice(SOURCES).parts ?? []).toEqual([]);
+    // Another work by the same tag is another source.
+    const other = twice(SOURCES.replace("0B8B6A31-1111", "0B8B6A31-9999").replace("Wetlands and memory", "Dry land"));
+    expect(Object.values(other.sources!).map((s) => s.title)).toEqual([...Object.values(doc.sources!).map((s) => s.title), "Dry land"]);
+  });
+
+  it("keeps Word's list where an earlier version only carried it, once there are sources of ours", () => {
+    const part = { path: "customXml/item1.xml", contentType: "application/xml", relType: CUSTOM_XML, text: SOURCES };
+    const stored: Document = { ...blankDocument(), parts: [part], sources: { Own1: { tag: "Own1", type: "book", title: "Ours" }, Riv21: { ...doc.sources!["Riv21"]!, title: "Corrected" } } };
+    const back = runImport(writeDocx(stored).bytes).doc;
+    expect(Object.values(back.sources!).map((s) => s.title)).toEqual(["Ours", "Corrected", "Wetlands and memory", "The dry delta"]);
+    expect(back.citationSettings).toEqual(doc.citationSettings);
+    expect(partsOf({ ...stored, sources: {} })["customXml/item1.xml"]).toBe(SOURCES);
+  });
+
   it("keeps an empty list of sources as it was, until there is something in it", () => {
     const empty = runImport(wordFile('<b:Sources SelectedStyle="\\APA.XSL" StyleName="APA" xmlns:b="http://schemas.openxmlformats.org/officeDocument/2006/bibliography"/>')).doc;
     expect(empty.sources).toBeUndefined();
@@ -171,6 +222,19 @@ describe("a document of ours", () => {
       expect(says(again)).toEqual(says(doc));
       expect(Object.values(again.fields!)[0]!.spec).toMatchObject({ items: [{ tag: "Book", locator: "5", prefix: "see" }, { tag: "Act", suffix: "as amended" }] });
     }
+  });
+
+  it("keeps a thesis a thesis, whatever it is called", () => {
+    const kinds = [undefined, "Кваліфікаційна робота магістра", "Master's degree project", "Doctoral dissertation", "Thesis"];
+    const sources = Object.fromEntries(kinds.map((genre, i) => [`T${i}`, { tag: `T${i}`, type: "thesis" as const, title: "On tides", ...(genre ? { genre } : {}) }]));
+    const back = runImport(writeDocx({ ...blankDocument(), sources }).bytes).doc.sources!;
+    expect(Object.values(back).map(({ type, genre }) => [type, genre])).toEqual(kinds.map((genre) => ["thesis", genre]));
+    expect(Object.values(back).every((s) => !s.carried)).toBe(true);
+  });
+
+  it("keeps the ISBN of anything, and what comes after a name", () => {
+    const sources = { R: { tag: "R", type: "report" as const, title: "On tides", ISBN: "978-1-4028-9462-6", author: [{ family: "Ray", given: "Ann", suffix: "3rd" }] } };
+    expect(runImport(writeDocx({ ...blankDocument(), sources }).bytes).doc.sources!["R"]).toMatchObject(sources.R);
   });
 
   it("writes what citations say now, not what was kept with them", () => {

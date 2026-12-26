@@ -1,5 +1,6 @@
 // What the dialogs for citations share: their look, and how a source is shown in a list.
 import { creators, surname, type Source } from "@cw/shared";
+import { readPref, writePref } from "../prefs";
 
 export const CSS = `
 .cw-cite-backdrop{position:fixed;inset:0;z-index:1100;}
@@ -106,6 +107,14 @@ export const check = (label: string, checked: boolean): { row: HTMLLabelElement;
   input.type = "checkbox";
   input.checked = checked;
   return { row: el("label", "cw-cite-check", input, label), input };
+};
+
+/** Ticked until the user unticks it, and as they left it from then on: what is cited once is
+ *  often cited again. */
+export const keepCheck = (): ReturnType<typeof check> => {
+  const keep = check("Keep in my library", readPref("cw-cite-keep", ["no"]) === null);
+  keep.input.addEventListener("change", () => writePref("cw-cite-keep", keep.input.checked ? "yes" : "no"));
+  return keep;
 };
 
 /** "Smith, Jones & Lee (2020)": who and when, to know a source by. */

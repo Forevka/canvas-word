@@ -1,6 +1,6 @@
 // Document.sources as the part that Word reads its sources from (import/docx/sources.ts).
 import { citedTags, knownStyle, own, sourcesOf, type CarriedPart, type CitationSettings, type CitationStyleId, type Document, type Source, type SourceName } from "@cw/shared";
-import { BIBLIOGRAPHY_NS, isSourcesPart, readNames, sourceXml, STAND_INS, WORD_TYPES } from "../../import/docx/sources";
+import { BIBLIOGRAPHY_NS, carriedSources, HAS_ISBN, isSourcesPart, NAMES_A_THESIS, readNames, sourceXml, STAND_INS, WORD_TYPES } from "../../import/docx/sources";
 import { children, parseXml } from "../../import/docx/xml";
 import { escapeText, XML_DECL } from "./xmlWrite";
 
@@ -72,10 +72,10 @@ function oneSource(s: Source, order: number | undefined): string {
   const fields: [string, string | number | undefined][] = [
     ["Title", s.title], [container, s.containerTitle], [publisher, s.publisher], ["City", s.publisherPlace],
     ["Year", s.year], ["Month", s.month], ["Day", s.day], ["Volume", s.volume], ["Issue", s.issue], ["Pages", s.pages], ["Edition", s.edition],
-    ["StandardNumber", s.ISBN ?? s.number], ["DOI", s.DOI], ["URL", s.URL],
+    ["StandardNumber", s.ISBN && !HAS_ISBN.has(s.type) ? `ISBN ${s.ISBN}` : (s.ISBN ?? s.number)], ["DOI", s.DOI], ["URL", s.URL],
     ["YearAccessed", s.accessed?.year], ["MonthAccessed", s.accessed?.month], ["DayAccessed", s.accessed?.day],
-    ["ThesisType", s.type === "thesis" ? (s.genre ?? "Thesis") : s.type === "report" ? s.genre : undefined],
-    ["Medium", wordType !== "Misc" ? undefined : s.type === "standard" ? "Standard" : s.type === "law" ? "Law" : undefined],
+    ["ThesisType", s.type === "thesis" || s.type === "report" ? s.genre : undefined],
+    ["Medium", s.type === "thesis" && !NAMES_A_THESIS.test(s.genre ?? "") ? "Thesis" : wordType !== "Misc" ? undefined : s.type === "standard" ? "Standard" : s.type === "law" ? "Law" : undefined],
     ["Type", s.type === "standard" || s.type === "law" ? s.genre : undefined],
     ["LCID", s.language && (own(LOCALES, s.language.toLowerCase()) ?? s.language)],
   ];
@@ -90,10 +90,12 @@ const styleOf = (settings: CitationSettings | undefined): { selectedStyle: strin
 
 /** The document's other parts, with its sources as one of them. */
 export function partsWithSources(doc: Document): readonly CarriedPart[] {
-  const sources = [...sourcesOf(doc).values()];
-  if (sources.length === 0 && !doc.citationSettings) return doc.parts ?? [];
+  const own = sourcesOf(doc);
+  if (own.size === 0 && !doc.citationSettings) return doc.parts ?? [];
+  const before = carriedSources(doc.parts ?? [], own);
+  const sources = [...own.values(), ...before.sources];
   const order = new Map(citedTags(doc).map((t, i) => [t, i + 1]));
-  const { selectedStyle, styleName, version } = styleOf(doc.citationSettings);
+  const { selectedStyle, styleName, version } = styleOf(doc.citationSettings ?? before.settings);
   const text = `${XML_DECL}<b:Sources xmlns:b="${BIBLIOGRAPHY_NS}" xmlns="${BIBLIOGRAPHY_NS}" SelectedStyle="${attribute(selectedStyle)}"` +
     `${styleName ? ` StyleName="${attribute(styleName)}"` : ""}${version ? ` Version="${attribute(version)}"` : ""}>` +
     `${sources.map((s) => oneSource(s, order.get(s.tag))).join("")}</b:Sources>`;

@@ -292,11 +292,16 @@ Recognized as first-class field objects:
 ├─ TOC \c (list of figures) ............. ✅ any number of them (`Document.tocs`) beside the table of contents
 ├─ REF / PAGEREF / NOTEREF .............. ✅ \h \r \n \p; follow the target; `_Toc…` anchors stay TOC entries
 ├─ SEQ (caption number) ................. ✅ \*, \s and \r; numbered at layout. Others (\h, …) import as text
-├─ STYLEREF n \s (chapter number) ....... ✅ of Heading 1–9; another style imports as text
+├─ STYLEREF ............................. ✅ \l \n \r \w \p \s; any style, also a heading's name in another language;
+│                                            in a header or footer each page's own. With \t it keeps its last result
 └─ HYPERLINK \l ........................ ✅ (anchor extraction; the "#name" in-document link the hyperlink UI writes)
+Fields that Word doesn't have (isCustomFieldInstruction), wherever they stand:
+├─ ADDIN (Zotero, Mendeley, EndNote) .... 📦 on exactly the text they held, with `w:fldData` and nested fields;
+│                                            one of several paragraphs (a bibliography) with where it begins and ends
+└─ the host's own (`resolveField`) ...... 📦 likewise; "Update Field" replaces what they hold
 Other instructions (AUTHOR, FILENAME, …):
-   → generic "custom field" IF the host registers it (isCustomFieldInstruction),
-     ELSE the cached result is imported as static text.  ⚠️ not individually modeled
+   → in a header or footer it stays a field with its last result, and in the text
+     the cached result is imported as static text.  ⚠️ not individually modeled
 ```
 
 ---
@@ -501,6 +506,7 @@ theme1.xml (font/color scheme) .......... ✅ resolved, and 📦
 Glossary (word/glossary/*) .............. ❌
 Custom XML (customXml/*, w:dataBinding) . 📦 (b:Sources ✅)
 docProps/core|app|custom.xml (metadata) . 📦
+word/webextensions/* (panes of add-ins) .. 📦 Mendeley Cite keeps its settings there
 webSettings.xml / fontTable.xml ......... 📦 (not with embedded fonts)
 ```
 

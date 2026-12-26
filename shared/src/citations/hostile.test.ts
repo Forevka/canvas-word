@@ -1,6 +1,6 @@
 // Files and operations that nobody wrote by hand: they must stay harmless, and take no longer
 // than their size allows.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { compareDocuments } from "../compare";
 import { displayDocument } from "../display";
 import { buildInstruction, parseFieldSpec } from "../fieldEval";
@@ -20,6 +20,7 @@ import { BIBLIOGRAPHY_BLOCK, deriveCitations } from "./derive";
 const STYLES = CITATION_STYLES.map((s) => s.id);
 /** Far more than any of this takes, and far less than work that grows with the square. */
 const LIMIT = 4000;
+vi.setConfig({ testTimeout: 20_000 }); // a test does many of them, and other tests run beside it
 function quickly<T>(work: () => T): T {
   const from = performance.now();
   const out = work();

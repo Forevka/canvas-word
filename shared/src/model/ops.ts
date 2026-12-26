@@ -24,6 +24,7 @@ import type {
   TableRow,
   Watermark,
 } from "./document";
+import { isForeignField } from "../fields";
 import { own } from "../citations/clean";
 import { BAND_CONTAINERS } from "./document";
 import type { MathEquation } from "./math";
@@ -163,7 +164,9 @@ export type Op =
   | { type: "setEndnote"; noteId: string; paras: Paragraph[] | null }
   | { type: "setSdtProps"; id: string; props: SdtProps | null }
   | { type: "setField"; id: string; def: FieldDef | null }
-  | { type: "setSource"; tag: string; source: import("../citations/types").Source | null }
+  /** `lost`: it is sent along for those who don't have it (definitionOps). Where there is one
+   *  under this tag, that one stays. */
+  | { type: "setSource"; tag: string; source: import("../citations/types").Source | null; lost?: true }
   | { type: "setCitationSettings"; settings: import("../citations/types").CitationSettings | null }
   | { type: "setTocInstruction"; instruction: string | null }
   /** Of a further list, such as one of figures (`Document.tocs`). An operation of its own:
@@ -342,11 +345,15 @@ function fallbackStyle(runs: Run[], offset: number): CharStyle {
   return styleAtRuns(runs, offset) ?? { ...DEFAULT_CHAR_STYLE };
 }
 
+/** Text of these is written anew by the program the field belongs to, or by us. */
+const isCited = (doc: Document, id: string | undefined): boolean =>
+  id !== undefined && (doc.fields?.[id]?.spec?.type === "CITATION" || isForeignField(doc.fields?.[id]));
+
 /** The style for text typed at the edge of a citation, which must not become part of it. */
 function besideCitation(doc: Document, runs: Run[], offset: number, given: CharStyle | undefined): CharStyle | undefined {
   const style = given ?? styleAtRuns(runs, offset);
   const id = style?.fieldId;
-  if (!style || id === undefined || doc.fields?.[id]?.spec?.type !== "CITATION") return given;
+  if (!style || !isCited(doc, id)) return given;
   if (offset > 0 && styleOfCharAt(runs, offset - 1)?.fieldId === id && styleOfCharAt(runs, offset)?.fieldId === id) return given;
   const { fieldId: _, ...beside } = style;
   return beside;
@@ -355,7 +362,7 @@ function besideCitation(doc: Document, runs: Run[], offset: number, given: CharS
 /** A restyle doesn't make text part of a citation: an editor that doesn't know `besideCitation`
  *  writes back what was typed beside one as if it were. */
 function restyled(doc: Document, was: Run[], now: Run[]): Run[] {
-  const cited = (r: Run): string | undefined => (r.style.fieldId !== undefined && doc.fields?.[r.style.fieldId]?.spec?.type === "CITATION" ? r.style.fieldId : undefined);
+  const cited = (r: Run): string | undefined => (isCited(doc, r.style.fieldId) ? r.style.fieldId : undefined);
   if (!now.some(cited) || textOfRuns(was) !== textOfRuns(now)) return now;
   const before = new Set(was.map(cited));
   const out: Run[] = [];
@@ -1549,6 +1556,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
 
     case "setSource": {
       const old = own(doc.sources, op.tag) ?? null;
+      if (op.lost && old) return { doc, inverse: op, mapPosition: identity, dirtyBlockIds: [] };
       const sources = op.source ? { ...doc.sources, [op.tag]: op.source } : { ...doc.sources };
       if (!op.source) delete sources[op.tag];
       const { sources: _, ...rest } = doc;

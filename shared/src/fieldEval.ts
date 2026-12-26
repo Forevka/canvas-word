@@ -242,9 +242,20 @@ export function parseFieldSpec(parsed: ParsedFieldInstruction, baseStyle: CharSt
       return isDerivedField(spec) ? spec : undefined; // its numbers may be out of all bounds
     }
     case "STYLEREF": {
-      const level = Number(parsed.args[0]?.match(/^(?:heading\s*)?([1-9])$/i)?.[1]);
-      if (!level || hasOtherFormat(parsed.raw) || ["l", "n", "p", "r", "t", "w"].some((s) => hasSwitch(parsed.raw, s))) return undefined;
-      return hasSwitch(parsed.raw, "s") ? { type: "STYLEREF", level, number: true } : { type: "STYLEREF", level };
+      const [name] = parsed.args;
+      if (!name || name.startsWith("\\")) return undefined;
+      const level = Number(name.match(/^(?:heading\s*)?([1-9])$/i)?.[1] ?? 0);
+      const show = REF_SHOW.filter(([letter]) => hasSwitch(parsed.raw, letter)).map(([, s]) => s);
+      const number = hasSwitch(parsed.raw, "s");
+      if (hasOtherFormat(parsed.raw) || hasSwitch(parsed.raw, "t") || show.length + (number ? 1 : 0) > 1) return undefined;
+      const spec: FieldSpec = {
+        type: "STYLEREF", level,
+        ...(level ? {} : { style: name }),
+        ...(number ? { number: true as const } : {}),
+        ...(show[0] ? { show: show[0] } : {}),
+        ...(hasSwitch(parsed.raw, "l") ? { last: true as const } : {}),
+      };
+      return isDerivedField(spec) ? spec : undefined;
     }
     case "MERGEFIELD": {
       const name = parsed.args[0];
@@ -274,7 +285,12 @@ export function buildInstruction(spec: FieldSpec): string {
     case "SEQ":
       return ` SEQ ${spec.label}${spec.repeat ? " \\c" : ""} ${(numFmtSwitch(spec.numFmt) || " \\* ARABIC").trim()}` +
         `${spec.start !== undefined ? ` \\r ${spec.start}` : ""}${spec.resetLevel !== undefined ? ` \\s ${spec.resetLevel}` : ""} `;
-    case "STYLEREF": return spec.number ? ` STYLEREF ${spec.level} \\s ` : ` STYLEREF "Heading ${spec.level}" `;
+    case "STYLEREF": {
+      const letter = spec.number ? "s" : REF_SHOW.find(([, s]) => s === spec.show)?.[0];
+      // A heading by its number: its name is another in a Word of another language.
+      const style = spec.level || `"${(spec.style ?? "").replace(/["\\]/g, "")}"`;
+      return ` STYLEREF ${style}${letter ? ` \\${letter}` : ""}${spec.last ? " \\l" : ""} `;
+    }
     case "PAGEREF": return ` PAGEREF ${spec.bookmark} \\h `;
     case "MERGEFIELD": return ` MERGEFIELD ${wordFieldName(spec.name)} \\* MERGEFORMAT `;
     case "CITATION": {

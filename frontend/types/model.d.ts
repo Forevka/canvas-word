@@ -488,8 +488,11 @@ export type FieldSpec =
    *  starts again after each heading of that level, `start` at that number; `repeat`
    *  gives the last number again. */
   | { type: "SEQ"; label: string; numFmt?: PageNumFmt; resetLevel?: number; start?: number; repeat?: true }
-  /** The last heading of a level before here: its text, or with `number` its number. */
-  | { type: "STYLEREF"; level: number; number?: true }
+  /** The last heading of a level before here: its text, with `number` only the digits of its
+   *  number ("2" for "Chapter 2"), or what `show` says. In a header or footer the first one
+   *  on the page, or with `last` the last, and the one before the page if it has none.
+   *  With `level` 0 any paragraph or text in the style named `style`. */
+  | { type: "STYLEREF"; level: number; style?: string; number?: true; show?: RefShow; last?: true }
   /** The number of the footnote or endnote whose reference the bookmark spans. */
   | { type: "NOTEREF"; bookmark: string; superscript?: true }
   /** What a letter says to each recipient: the column `name` of the list of recipients. */

@@ -984,8 +984,11 @@ export type FieldSpec =
    *  starts again after each heading of that level, `start` at that number; `repeat`
    *  gives the last number again. See references.ts for how these get their text. */
   | { type: "SEQ"; label: string; numFmt?: PageNumFmt; resetLevel?: number; start?: number; repeat?: true }
-  /** The last heading of a level before here: its text, or with `number` its number. */
-  | { type: "STYLEREF"; level: number; number?: true }
+  /** The last heading of a level before here: its text, with `number` only the digits of its
+   *  number ("2" for "Chapter 2"), or what `show` says. In a header or footer the first one
+   *  on the page, or with `last` the last, and the one before the page if it has none.
+   *  With `level` 0 any paragraph or text in the style named `style`. */
+  | { type: "STYLEREF"; level: number; style?: string; number?: true; show?: RefShow; last?: true }
   /** The number of the footnote or endnote whose reference the bookmark spans. */
   | { type: "NOTEREF"; bookmark: string; superscript?: true }
   /** What a letter says to each recipient: the column `name` of the list of recipients. */
@@ -1005,7 +1008,9 @@ export type RefShow = "number" | "fullNumber" | "relativeNumber" | "position";
  *  editor understands (PAGE/NUMPAGES/DATE/TIME/IF) are both tracked this way; TOC
  *  keeps its own `tocEntry`/`tocInstruction` path. The field's result is the
  *  contiguous run of BLOCKS carrying its `id` as `Block.fieldId` (region fields)
- *  OR the contiguous RUNS carrying it as `CharStyle.fieldId` (inline fields). */
+ *  OR the contiguous RUNS carrying it as `CharStyle.fieldId` (inline fields). In a region
+ *  the runs carry it too, from where the field begins to where it ends: the first and the
+ *  last paragraph may have other text. */
 export interface FieldDef {
   id: string;
   /** Verbatim w:instrText (e.g. ` MYCHART "sales-2026" `, ` PAGE \* roman `), re-emitted on export. */
@@ -1016,6 +1021,13 @@ export interface FieldDef {
   /** Parsed spec for built-in fields the editor understands; absent for opaque
    *  custom (host-resolved) fields and built-ins we only round-trip verbatim. */
   spec?: FieldSpec;
+  /** What the field's beginning holds besides the instruction (w:fldData, base64), and after
+   *  it the same of each field within the instruction. EndNote keeps its citations there. */
+  data?: string[];
+  /** A result of several paragraphs begins with the end of the paragraph before it. */
+  startsBefore?: true;
+  /** It ends only at the start of the paragraph after it. */
+  endsAfter?: true;
 }
 
 /** The six margin-band stories: default header/footer plus the Word variants

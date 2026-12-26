@@ -157,7 +157,7 @@ silent drop:
 
 | docx feature | Model gap | Policy (phase 1) |
 |---|---|---|
-| Headers/footers (rich) | `SectionProps.header?: Block[]` — full block stories with `{page}`/`{pages}` tokens in run text | Default variant mapped as a block story (own rels for images); `PAGE`/`NUMPAGES` fields → `{page}`/`{pages}` tokens. First/even variants ignored with warning |
+| Headers/footers (rich) | `SectionProps.header?: Block[]` — full block stories with `{page}`/`{pages}` tokens in run text | Default variant mapped as a block story (own rels for images); `PAGE`/`NUMPAGES` fields → `{page}`/`{pages}` tokens. All other fields stay fields, with their last result where we don't work them out; one that spans paragraphs, or has a picture or a line break in it, becomes text. First/even variants ignored with warning |
 | Images in table cells | — | Faithful: `TableCell.blocks: Block[]` holds images and nested tables |
 | Floating images (`wp:anchor`) | `ImageBlock.wrap` | Square/tight wrap → `wrap: "square"` float with `positionH` alignment; overlap/top-and-bottom wraps demote to block flow with warning |
 | Linked (external) images | — | http(s) targets pass through by URL; `file:` targets skipped with warning |
@@ -219,7 +219,9 @@ rich headers, the importer seam already collects the data (the IR keeps it; only
    unless referenced); external (`TargetMode="External"`) rels kept — linked http(s) images
    pass through by URL. Header/footer parts → `Block[]` stories with their own rels;
    complex/simple `PAGE`/`NUMPAGES` fields → `{page}`/`{pages}` tokens (header/footer only —
-   body fields keep their cached result text).
+   body fields keep their cached result text). A field that Word doesn't have, such as a citation
+   of Zotero (`ADDIN …`), stays a field everywhere: its runs carry `CharStyle.fieldId`, and if it
+   takes several paragraphs, their blocks `Block.fieldId` as well.
 4. ✅ **Numbering, hyperlinks, highlight, super/subscript** — `numbering.xml` →
    `Document.lists` + `ParaStyle.list` (real list model, paint-only markers, indent
    de-duplication, Symbol/Wingdings bullet normalization); external/anchor hyperlinks →
