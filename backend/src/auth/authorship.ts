@@ -1,6 +1,6 @@
 // Attribution for writes that come with a verified identity: the client's claims
 // about who wrote something are replaced, not trusted.
-import { applyReviewOp, emptyReview, type Change, type Comment, type ReviewLayer, type ReviewOp, type ReviewOpEnvelope } from "@cw/shared";
+import { applyReviewOp, emptyReview, soundReview, soundReviewOp, type Change, type Comment, type ReviewLayer, type ReviewOp, type ReviewOpEnvelope } from "@cw/shared";
 import type { ChangeStore } from "../store/ChangeStore";
 import { allows, type Principal } from "./access";
 
@@ -13,14 +13,16 @@ export class ForbiddenError extends Error {
  *  removed since; and the overlay as it stands. `first` is what the document was created
  *  with: comments of a Word file, or of the document it is a copy of. */
 function recall(docId: string, first: ReviewLayer | undefined, log: ReviewOpEnvelope[]) {
-  let layer = first ?? emptyReview(docId);
+  let layer = first ? soundReview(first) : emptyReview(docId);
   const suggestions = new Map(layer.suggestions.map((s) => [s.id, s]));
   const comments = new Map(layer.threads.flatMap((t) => t.comments).map((c) => [c.id, c]));
   const keep = (c: Comment): void => {
     const known = comments.get(c.id);
     if (!known || known.author.id === c.author.id) comments.set(c.id, c);
   };
-  for (const { op } of log) {
+  for (const env of log) {
+    const op = soundReviewOp(env.op);
+    if (!op) continue;
     layer = applyReviewOp(layer, op).layer;
     if (op.type === "addSuggestion" && !suggestions.has(op.s.id)) suggestions.set(op.s.id, op.s);
     else if (op.type === "addComment") keep(op.c);

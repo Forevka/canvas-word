@@ -3,7 +3,7 @@
 // order the store gave them.
 import { randomUUID } from "node:crypto";
 import type { WebSocket } from "ws";
-import type { Change, ReviewOpEnvelope } from "@cw/shared";
+import { isPossibleOp, type Change, type ReviewOpEnvelope } from "@cw/shared";
 import type { Principal } from "../auth/access";
 import { authoriseChange, authoriseReviewOp, mediaIdsIn } from "../auth/authorship";
 import type { ChangeStore } from "../store/ChangeStore";
@@ -21,15 +21,15 @@ export class RefusedError extends Error {
   }
 }
 
-/** Reject what could never have come from an editor. Ops are not checked in detail:
- *  one that does not fit the document does nothing (see shared tryApplyEdit). */
+/** Reject what could never have come from an editor, of any version. Whether an op fits the
+ *  document isn't checked: one that doesn't does nothing (see shared tryApplyEdit). */
 function validate(change: Change): void {
   const ok =
     typeof change.id === "string" && change.id.length > 0 && change.id.length <= 200 &&
     typeof change.siteId === "string" &&
     Number.isInteger(change.baseVersion) && change.baseVersion >= 0 &&
     Array.isArray(change.ops) &&
-    change.ops.every((op) => op !== null && typeof op === "object" && typeof op.type === "string") &&
+    change.ops.every((op) => op !== null && typeof op === "object" && typeof op.type === "string" && isPossibleOp(op)) &&
     // Replaces everything, so a hollow one would leave no document at all.
     change.ops.every((op) => op.type !== "setDocument" || (Array.isArray(op.doc?.blocks) && typeof op.doc.section === "object"));
   if (!ok) throw new RefusedError(400, "malformed change");
@@ -74,6 +74,7 @@ export class Documents {
   /** Store an op on a comment or suggestion, and tell the room (except the sender, who has
    *  it) and the webhooks. One that was stored before is not told again. */
   async review(docId: string, p: Principal, env: ReviewOpEnvelope, sender?: WebSocket): Promise<void> {
+    if (typeof env.op?.type !== "string" || !isPossibleOp(env.op)) throw new RefusedError(400, "malformed comment or suggestion");
     const store = this.store.scoped(p.namespace);
     const checked = await authoriseReviewOp(store, docId, p, env);
     const review = checked.id ? checked : { ...checked, id: randomUUID() }; // events refer to it

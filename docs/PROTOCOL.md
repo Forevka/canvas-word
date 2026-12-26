@@ -19,6 +19,16 @@ version 7 into version 8. The newest version is the `head`.
 An operation whose target no longer exists does nothing. Every client and the server
 must agree on this, because it is what makes the result the same for everyone.
 
+A stored document can hold something malformed, such as `null` in place of a block. It
+stays as it is in the snapshot and in what the server sends. Whoever shows, exports or
+compares the document puts it right first (`soundDocument`), and so does an operation that
+fails because of it, which is then tried once more on the document put right.
+
+The server refuses an operation that lacks what it can't do without, such as an
+`insertText` without a place, and one on comments and suggestions likewise. It accepts
+malformed content inside an operation, because an editor copies that from the document, and
+types of operations that it doesn't know.
+
 Comments and suggestions are a separate layer with its own list of operations. Each says
 which version its positions refer to (`dependsOnSeq`).
 
