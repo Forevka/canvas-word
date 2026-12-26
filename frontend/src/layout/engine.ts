@@ -4435,7 +4435,9 @@ function divideRows(rows: MeasuredRow[], first: number, n: number, room: number 
     const blank = row.min > 0 && own.every((c) => c.tail.items.length === 0);
     if (!blank && !own.some((c) => c.took) && !reached.some((h) => h > 0)) return null;
     height = Math.max(Math.min(left, row.min), ...own.map((c) => row.line + c.head.height), ...reached);
-    if (row.min <= height && own.every((c) => c.tail.items.length === 0) && merged.every((m, k) => m.i + m.cell.rowSpan > n + 1 || reached[k]! + m.above >= m.cell.height)) {
+    // Its least height doesn't go on in the next page either where the margins alone fill one.
+    const enough = row.min <= height || left <= row.line + row.margins;
+    if (enough && own.every((c) => c.tail.items.length === 0) && merged.every((m, k) => m.i + m.cell.rowSpan > n + 1 || reached[k]! + m.above >= m.cell.height)) {
       return divideRows([...head, { ...row, height }, ...rest.slice(1)], first, n + 1, null, o);
     }
   }
