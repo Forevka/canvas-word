@@ -218,10 +218,10 @@ export interface PlacedBlock {
   /** Paragraph shading fill + border box (OOXML w:shd / w:pBdr), painted behind
    *  the text. `width`/`height` are the box extent for THIS placed chunk (a
    *  paragraph split across pages decorates each chunk); `x`/`y` come from the
-   *  block. `pad` is the border-to-text padding the painters expand the box
-   *  outward by (0/absent when there's no border). Absent = no paragraph
+   *  block. `pad` is how far the box reaches out of the text on each side, with the
+   *  lines and the room between them and the text. Absent = no paragraph
    *  background or border. */
-  paraDecor?: { shading?: string; borders?: ParaBorders; width: number; height: number; pad?: number };
+  paraDecor?: { shading?: string; borders?: ParaBorders; width: number; height: number; pad?: { top: number; right: number; bottom: number; left: number } };
   /** The paragraph ends a section: how the next one begins, and the x where its column ends.
    *  Shown with the formatting marks. */
   sectionBreak?: { type: SectionBreakType; right: number };

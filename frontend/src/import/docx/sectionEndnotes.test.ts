@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { Paragraph } from "@cw/shared";
+import { writeDocx } from "../../export/docx/writeDocx";
 import { runImport } from "./pipeline";
 import { CONTENT_TYPES_XML, documentXml, makeDocx, REL_TYPES, relsXml } from "./fixture";
 
@@ -59,6 +60,32 @@ describe("endnotes", () => {
     expect(markers.map((m) => m.text)).toEqual(["1", "2"]);
     expect(markers.map((m) => m.style.endnoteRef)).toEqual(["en2", "en3"]);
     expect(Object.keys(r.doc.endnotes!)).toEqual(["en2", "en3"]);
+  });
+
+  it("keeps two marks side by side apart, with both notes", () => {
+    const read = (doc: ReturnType<typeof runImport>["doc"]): (string | undefined)[][] => para(doc.blocks[0]).runs.map((x) => [x.text, x.style.endnoteRef && doc.endnotes?.[x.style.endnoteRef]?.[0]?.runs.map((r) => r.text).join("").trim()]);
+    const { doc } = runImport(docxWithEndnotes(`<w:p><w:r><w:t>a</w:t></w:r>${ref("2")}${ref("3")}</w:p>`, note("2", "first") + note("3", "second")));
+    expect(read(doc)).toEqual([["a", undefined], ["1", "first"], ["2", "second"]]);
+    expect(read(runImport(writeDocx(doc).bytes).doc)).toEqual(read(doc));
+  });
+
+  it("raises the number unless the file says otherwise, and keeps that", () => {
+    const mark = (rPr: string): string => `<w:r><w:rPr>${rPr}</w:rPr><w:endnoteReference w:id="2"/></w:r>`;
+    const styles = `<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="character" w:styleId="Plain"><w:name w:val="Plain"/></w:style><w:style w:type="character" w:styleId="High"><w:name w:val="High"/><w:rPr><w:vertAlign w:val="superscript"/></w:rPr></w:style></w:styles>`;
+    const at = (rPr: string): (string | undefined)[] => {
+      const { doc } = runImport(makeDocx({
+        "[Content_Types].xml": CONTENT_TYPES_XML,
+        "word/document.xml": documentXml(`<w:p><w:r><w:t>see</w:t></w:r>${mark(rPr)}</w:p>`),
+        "word/_rels/document.xml.rels": relsXml([{ id: "rE", type: REL_TYPES.endnotes, target: "endnotes.xml" }, { id: "rS", type: REL_TYPES.styles, target: "styles.xml" }]),
+        "word/endnotes.xml": `<w:endnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${note("2", "it")}</w:endnotes>`,
+        "word/styles.xml": styles,
+      }));
+      return [doc, runImport(writeDocx(doc).bytes).doc].map((d) => para(d.blocks[0]).runs.find((x) => x.style.endnoteRef)!.style.verticalAlign);
+    };
+    expect(at("")).toEqual(["super", "super"]);
+    expect(at('<w:rStyle w:val="High"/>')).toEqual(["super", "super"]);
+    expect(at('<w:rStyle w:val="Plain"/>')).toEqual([undefined, undefined]);
+    expect(at('<w:rStyle w:val="High"/><w:vertAlign w:val="baseline"/>')).toEqual([undefined, undefined]);
   });
 
   it("ignores separator/continuation pseudo-notes", () => {

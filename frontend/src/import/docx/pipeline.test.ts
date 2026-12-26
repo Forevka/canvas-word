@@ -90,25 +90,27 @@ describe("docx pipeline — lossy policies emit warnings", () => {
     expect(warningCodes(r)).not.toContain("tabs");
   });
 
-  it("splits soft line breaks into paragraphs with hugged spacing", () => {
+  it("keeps a paragraph with line breaks in one piece", () => {
     const r = importBody(
       `<w:p><w:pPr><w:spacing w:before="240" w:after="240"/></w:pPr>` +
-        `<w:r><w:t>line1</w:t><w:br/><w:t>line2</w:t></w:r></w:p>`,
+        `<w:r><w:t>one</w:t><w:br/><w:t>two</w:t><w:cr/><w:t>three</w:t></w:r>` +
+        `<w:r><w:rPr><w:b/></w:rPr><w:br w:type="textWrapping" w:clear="all"/><w:t>four</w:t></w:r></w:p>`,
     );
-    expect(r.doc.blocks).toHaveLength(2);
-    const [p1, p2] = [para(r.doc.blocks[0]), para(r.doc.blocks[1])];
-    expect(p1.runs[0]!.text).toBe("line1");
-    expect(p2.runs[0]!.text).toBe("line2");
-    expect(p1.style.spaceAfterPx).toBe(0); // split halves hug each other
-    expect(p2.style.spaceBeforePx).toBe(0);
-    expect(p2.style.spaceAfterPx).toBe(16); // outer spacing survives on the last
-    expect(warningCodes(r)).toContain("soft-breaks");
+    expect(r.doc.blocks).toHaveLength(1);
+    const p = para(r.doc.blocks[0]);
+    expect(p.runs.map((x) => [x.text, x.style.bold])).toEqual([["one\vtwo\vthree", false], ["\vfour", true]]);
+    expect(p.style).toMatchObject({ spaceBeforePx: 16, spaceAfterPx: 16 });
+    expect(r.warnings).toEqual([]);
   });
 
-  it("preserves empty lines from consecutive and trailing soft breaks", () => {
-    const r = importBody(`<w:p><w:r><w:t>a</w:t><w:br/><w:br/><w:t>b</w:t><w:br/></w:r></w:p>`);
-    const texts = r.doc.blocks.map((b) => para(b).runs.map((x) => x.text).join(""));
-    expect(texts).toEqual(["a", "", "b", ""]);
+  it.each([
+    ["<w:t>a</w:t><w:br/><w:br/><w:t>b</w:t><w:br/>", ["a\v\vb\v"]],
+    ["<w:br/>", ["\v"]],
+    ['<w:t>a</w:t><w:br/><w:br w:type="page"/><w:t>b</w:t>', ["a\v", "b"]],
+    ['<w:br w:type="page"/><w:br/><w:t>b</w:t>', ["\vb"]],
+  ])("keeps the empty lines of %s", (content, texts) => {
+    const r = importBody(`<w:p><w:r>${content}</w:r></w:p>`);
+    expect(r.doc.blocks.map((b) => para(b).runs.map((x) => x.text).join(""))).toEqual(texts);
   });
 
   it("maps w:pageBreakBefore onto ParaStyle.pageBreakBefore", () => {
@@ -123,7 +125,7 @@ describe("docx pipeline — lossy policies emit warnings", () => {
     expect(r.doc.blocks).toHaveLength(2);
     expect(para(r.doc.blocks[0]).style.pageBreakBefore).toBeUndefined();
     expect(para(r.doc.blocks[1]).style.pageBreakBefore).toBe(true);
-    expect(warningCodes(r)).not.toContain("soft-breaks"); // faithful, not lossy
+    expect(r.warnings).toEqual([]); // faithful, not lossy
   });
 
   it("carries a trailing page break on an empty follower paragraph", () => {

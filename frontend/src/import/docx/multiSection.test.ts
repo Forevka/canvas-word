@@ -201,3 +201,24 @@ describe("header/footer variants", () => {
     expect(off.doc.section.footerEven).toBeUndefined();
   });
 });
+
+describe("one header for many sections", () => {
+  it("is read once for them, and apart from the last section's", () => {
+    const sect = (id: string): string => `<w:sectPr><w:headerReference w:type="default" r:id="${id}"/><w:pgSz w:w="12240" w:h="15840"/></w:sectPr>`;
+    const ends = ["rId1", "rId1", "rId2", "rId1"].map((id, i) => `<w:p><w:pPr>${sect(id)}</w:pPr><w:r><w:t>${i}</w:t></w:r></w:p>`);
+    const header = (s: string): string => headerPartXml(`<w:p><w:r><w:t>${s}</w:t></w:r></w:p>`);
+    const { doc } = runImport(makeDocx({
+      "[Content_Types].xml": CONTENT_TYPES_XML,
+      "word/document.xml": documentXml(ends.join("") + sect("rId2")),
+      "word/_rels/document.xml.rels": relsXml([{ id: "rId1", type: REL_TYPES.header, target: "header1.xml" }, { id: "rId2", type: REL_TYPES.header, target: "header2.xml" }]),
+      "word/header1.xml": header("One"),
+      "word/header2.xml": header("Two"),
+    }));
+    const [a, b, same, c] = doc.blocks.map((x) => para(x).style.sectionBreak?.props.header);
+    expect(text(para(a![0]))).toBe("One");
+    expect(b).toBe(a);
+    expect(c).toBe(a);
+    expect(same).toBeUndefined(); // it has the last section's
+    expect(text(para(doc.section.header![0]))).toBe("Two");
+  });
+});

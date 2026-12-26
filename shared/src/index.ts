@@ -7,6 +7,7 @@
 export * from "./model/document";
 export * from "./model/position";
 export * from "./model/text";
+export * from "./model/marks";
 export * from "./model/defaults";
 export * from "./model/stylesheet";
 export * from "./model/blank";

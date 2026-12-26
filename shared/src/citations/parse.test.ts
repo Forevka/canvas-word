@@ -170,6 +170,9 @@ describe("a list of sources", () => {
   it("knows a work that is written in another way", () => {
     const book: Source = { tag: "a", type: "book", title: "Atlas", year: "2020", ISBN: "0-306-40615-2", URL: "http://www.example.org/atlas/", pages: "1–20" };
     expect(sameSource(book, { ...book, ISBN: "978-0-306-40615-7", URL: "https://example.org/atlas", pages: "1-20" })).toBe(true);
+    const law: Source = { tag: "a", type: "law", title: "On education", year: "2017", number: "2145-VIII" };
+    for (const number of ["№ 2145-VIII", "No. 2145-VIII"]) expect(sameSource(law, { ...law, number })).toBe(true);
+    expect(sameSource(law, { ...law, number: "№ 2146-VIII" })).toBe(false);
   });
   it("finds no work twice that `sameSource` tells apart", () => {
     let n = 7;

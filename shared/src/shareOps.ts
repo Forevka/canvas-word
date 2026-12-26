@@ -2,11 +2,13 @@
 // editor that has caches keyed by the one it is showing.
 
 import type { Document } from "./model/document";
-import { applyOp, type Op } from "./model/ops";
+import { applyOp, tableById, type Op, type TableChange } from "./model/ops";
+import { rowChange, tableChange } from "./model/tableChange";
 
 /** Fill in what an op leaves to its context, so it can be transformed later without
  *  the document. `doc` is the document the op is about to be applied to. */
 export function completeOp(doc: Document, op: Op): Op {
+  if (op.type === "setTableRow" || op.type === "setTableStructure") return withChange(doc, op);
   const isBreak = op.type === "setParaStyle" && op.patch.sectionBreak && !op.breakChanges;
   if (!isBreak && (op.type !== "mergeParagraphs" || op.second)) return op;
   try {
@@ -20,6 +22,15 @@ export function completeOp(doc: Document, op: Op): Op {
   } catch {
     return op;
   }
+}
+
+function withChange<T extends Extract<Op, { type: "setTableRow" | "setTableStructure" }>>(doc: Document, op: T): T {
+  if (op.change?.column) return op; // undoing says that; it doesn't show
+  const rows = tableById(doc, op.tableId)?.rows ?? [];
+  const row = op.type === "setTableRow" ? rows[op.rowIndex] : undefined;
+  const change: TableChange | undefined = op.type === "setTableStructure" ? tableChange(rows, op.rows) : row && rowChange(row, op.row);
+  const { change: _, ...rest } = op;
+  return { ...rest, ...(change ? { change } : {}) } as T;
 }
 
 /** Ops whose meaning survives JSON: `undefined` in a style patch means "clear this

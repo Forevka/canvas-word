@@ -43,6 +43,10 @@ describe("a line doesn't end between the runs of a word", () => {
     ["a non-breaking hyphen", ["ab\u2011", bold("cdef"), " next"], [START, "ab\u2011cdef next"]],
     ["a soft hyphen", ["ab\u00ad", bold("cdef"), " next"], [START, "abcdef next"]],
     ["the number of a note", ["abcde", ["1", { footnoteRef: "n" }], " next"], [START, "abcde1 next"]],
+    ["two runs that look the same", ["Auth", "or5 next"], [START, "Author5 next"]],
+    ["a field before text", [["2026", { fieldId: "f" }], "abc next"], [START, "2026abc next"]],
+    ["a field after text", ["abc", ["2026", { fieldId: "f" }], " next"], [START, "abc2026 next"]],
+    ["a field after another", [["abc", { fieldId: "f" }], ["2026", { fieldId: "g" }], ". next"], [START, "abc2026. next"]],
     ["a link", [["example", { link: "https://example.org" }], ". next"], [START, "example. next"]],
     ["small capitals", [["Abcdefg", { smallCaps: true }], " next"], [START, "ABCDEFG next"]],
   ])("%s", (_, pieces, expected) => {

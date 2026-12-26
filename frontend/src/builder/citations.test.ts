@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { displayDocument, textOfRuns, type Block } from "@cw/shared";
+import { displayDocument, listMarkers, textOfRuns, type Block } from "@cw/shared";
+import { writeDocx } from "../export/docx/writeDocx";
+import { runImport } from "../import/docx/pipeline";
 import { DocumentBuilder } from "./index";
 
 const texts = (blocks: Block[]): string[] => blocks.map((b) => (b.kind === "paragraph" ? textOfRuns(b.runs) : `[${b.kind}]`));
@@ -36,6 +38,20 @@ describe("sources and citations", () => {
     expect(texts(doc.blocks)[0]).toBe("Literature");
     expect(texts(doc.blocks)).toContain("A [1] b [2] c [1]");
     expect(texts(displayDocument(doc)!.doc.blocks).join("\n")).toContain("Never");
+  });
+
+  it("has no number before its heading, nor has any heading that is told so", () => {
+    const doc = DocumentBuilder.create()
+      .numberHeadings()
+      .paragraph("Preface").withStyle("Heading1").clearList()
+      .paragraph("Aims").withStyle("Heading1")
+      .end().bibliography()
+      .build();
+    for (const d of [doc, runImport(writeDocx(doc).bytes).doc]) {
+      const marks = listMarkers(d);
+      const headings = d.blocks.flatMap((b) => (b.kind === "paragraph" && b.style.namedStyle === "Heading1" ? [[marks.get(b.id), textOfRuns(b.runs)]] : []));
+      expect(headings).toEqual([[undefined, "Preface"], ["1", "Aims"], [undefined, "References"]]);
+    }
   });
 
   it("gives a source without a tag one, and warns about a tag without a source", () => {

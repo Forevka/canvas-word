@@ -284,6 +284,7 @@ export function decodeParaProps(pPr: XmlNode, warnings: WarningSink): IRParaProp
       if (sz !== undefined) raw.sizeEighthPt = sz;
       const color = attr(e, "w:color");
       if (color) raw.color = color;
+      raw.spacePt = numAttr(e, "w:space") ?? 0;
       borders[key] = raw;
     };
     edge("top", "w:top");

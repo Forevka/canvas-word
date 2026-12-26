@@ -3,16 +3,19 @@ import "../layout/test-canvas-setup";
 import { describe, expect, it } from "vitest";
 import type { Block, Document, EquationBlock, ImageBlock, Op, Paragraph, ReferenceTarget, TableBlock } from "@cw/shared";
 import {
-  applyEdit, applyOps, captionsOf, captionTextAfterNumber, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, freshId, headingNumberingOf, listMarkers, makeDefaultStylesheet,
-  MISSING_REFERENCE, paragraphsOf, referenceTargets, resolveReferences, restoreBookmarks, textOfRuns, transformBoth,
+  applyEdit, applyOps, applyReviewOp, captionsOf, captionTextAfterNumber, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, emptyReview, freshId, headingNumberingOf, listMarkers, makeDefaultStylesheet,
+  MISSING_REFERENCE, paragraphsOf, referenceTargets, rejectAllSuggestions, resolveReferences, restoreBookmarks, textOfRuns, transformBoth,
 } from "@cw/shared";
 import { createLayoutEngine } from "../layout/engine";
 import type { LayoutTree, PlacedBlock } from "../layout/layoutTree";
 import { parseMathml } from "../mathml/parse";
+import { writeDocx } from "../export/docx/writeDocx";
+import { runImport } from "../import/docx/pipeline";
 import { rangeToClipboard } from "../input/clipboard";
 import { readPasted } from "../input/pasteHtml";
 import { dom } from "../input/test-dom";
-import { applyNamedStyle, deleteBackward, deleteForward, insertText, insertTocCmd, splitParagraph } from "./commands";
+import { intercept } from "../review/intercept";
+import { applyNamedStyle, deleteBackward, deleteForward, insertText, insertTocCmd, splitParagraph, toggleList } from "./commands";
 import {
   captionSuggestion, equationHasNumber, insertCaptionCmd, insertCaptionListCmd, insertCrossReferenceCmd, numberEquationCmd,
   removeCaptionListCmd, setHeadingNumberingCmd, updateCaptionListCmd, updateCaptionListsCmd, type ReferenceForm,
@@ -46,6 +49,11 @@ const read = (doc: Document): string[] => {
   const lines = (blocks: Block[]): string[] =>
     blocks.flatMap((b) => (b.kind === "paragraph" ? [textOfRuns(b.runs)] : b.kind === "table" ? b.rows.flatMap((r) => r.cells.flatMap((c) => lines(c.blocks))) : [`<${b.kind}>`]));
   return lines(resolveReferences(doc).doc.blocks);
+};
+/** The entries of the contents and of the lists of captions. */
+const entries = (doc: Document): string[] => {
+  const shown = resolveReferences(doc).doc.blocks;
+  return shown.flatMap((b) => (b.kind === "paragraph" && b.style.tocEntry ? [textOfRuns(b.runs)] : []));
 };
 const find = (doc: Document, text: string): ReferenceTarget => referenceTargets(doc).find((t) => t.text.includes(text))!;
 
@@ -158,8 +166,77 @@ describe("two people at once", () => {
     doc = run(doc, insertCaptionCmd({ label: "Figure", text: "New" }, "i"));
     const tocId = Object.keys(doc.tocs!)[0]!;
     const now = both(doc, ops(updateCaptionListCmd(tocId), "p"), ops(updateCaptionListCmd(tocId), "p"));
-    // Each has put its own entries in; the next update leaves one of each.
-    expect(read(run(now, updateCaptionListCmd(tocId))).filter((l) => l === "Figure 1: New")).toHaveLength(2);
+    expect(entries(now)).toEqual(["Figure 1: New", "Figure 2: Old"]);
+    expect(updateCaptionListCmd(tocId)(at(now, "p"))).toBeNull();
+  });
+
+  describe("update the contents", () => {
+    const heading = (id: string, text: string): Paragraph => para(id, text, { namedStyle: "Heading1" });
+    const start = (): Document => {
+      let doc = run(document(para("top", "Report"), heading("a", "Aims"), para("p", "text"), heading("b", "Costs"), heading("c", "End")), insertTocCmd(), "a");
+      doc = run(doc, insertText("New "), "b");
+      return { ...doc, blocks: [...doc.blocks, heading("d", "Notes")] };
+    };
+    const updated = ["Aims", "New Costs", "End", "Notes"];
+    const titles = (doc: Document): number => doc.blocks.filter((b) => b.kind === "paragraph" && b.style.namedStyle === "tocTitle").length;
+
+    it("both: every entry is there once", () => {
+      const now = both(start(), ops(insertTocCmd(), "p"), ops(insertTocCmd(), "p"));
+      expect([entries(now), titles(now)]).toEqual([updated, 1]);
+      expect(insertTocCmd()(at(now, "p"))).toBeNull();
+    });
+
+    it("both, where every entry came from a file and gets another look", () => {
+      const doc = start();
+      const old = { ...doc, blocks: doc.blocks.map((b) => (b.kind === "paragraph" && b.style.tocEntry ? { ...b, runs: b.runs.map((r) => ({ ...r, style: { ...r.style, link: "#x" } })) } : b)) };
+      const now = both(old, ops(insertTocCmd(), "p"), ops(insertTocCmd(), "p"));
+      expect([entries(now), titles(now)]).toEqual([updated, 1]);
+    });
+
+    it("both, one with a heading that the other hasn't seen", () => {
+      const added = (doc: Document): Op[] => {
+        const more: Op[] = [{ type: "insertBlock", index: doc.blocks.findIndex((x) => x.id === "b"), block: heading("e", "Extra") }];
+        return [...more, ...insertTocCmd()(at(applyOps(doc, more), "p"))!.ops];
+      };
+      const now = both(run(document(heading("a", "Aims"), heading("b", "Costs"), heading("c", "End")), (s) => {
+        const t = insertTocCmd()(s)!;
+        return { ...t, ops: [...t.ops, { type: "insertBlock", index: 7, block: heading("d", "Notes") }] };
+      }), added, ops(insertTocCmd(), "b"));
+      expect(entries(now)).toEqual(["Aims", "Extra", "Costs", "End", "Notes"]);
+    });
+
+    it("both, for the first time, in two places", () => {
+      const doc = document(para("top", "Report"), heading("a", "Aims"), para("p", "text"), heading("b", "Costs"));
+      const now = both(doc, ops(insertTocCmd(), "a"), ops(insertTocCmd(), "b"));
+      expect([entries(now), titles(now)]).toEqual([["Aims", "Costs"], 1]);
+    });
+
+    it("puts entries together again that have come apart", () => {
+      const doc = run(start(), insertTocCmd(), "p");
+      const blocks = [...doc.blocks];
+      const at3 = blocks.findIndex((b) => b.kind === "paragraph" && b.style.tocEntry?.targetId === "c");
+      blocks.splice(at3, 0, para("between", "stray"));
+      const now = run({ ...doc, blocks }, insertTocCmd(), "p");
+      expect(entries(now)).toEqual(updated);
+      expect(read(now).slice(0, 7)).toEqual(["Report", "Table of Contents", ...updated, "stray"]);
+      expect(new Set(now.blocks.map((b) => b.id)).size).toBe(now.blocks.length);
+    });
+
+    it("as a suggestion, which can be rejected", () => {
+      const doc = run(run(start(), insertTocCmd(), "p"), insertText("All "), "b");
+      const { core, reviewOps } = intercept(insertTocCmd()(at(doc, "p"))!, emptyReview("d"), doc, { id: "u", firstName: "Una", lastName: "Reed" }, 1);
+      const suggested = applyOps(doc, core.ops);
+      expect(entries(suggested)).toEqual(["Aims", "All New Costs", "End", "Notes"]);
+      const review = reviewOps.reduce((layer, op) => applyReviewOp(layer, op).layer, emptyReview("d"));
+      expect(applyOps(suggested, rejectAllSuggestions(suggested, review).ops).blocks).toEqual(doc.blocks);
+    });
+
+    it("leaves the entries that are right, and takes out the one whose heading is gone", () => {
+      const doc = run(start(), insertTocCmd(), "p");
+      const { ops: sent, selectionAfter } = insertTocCmd()(at({ ...doc, blocks: doc.blocks.filter((b) => b.id !== "a") }, "p"))!;
+      expect(sent).toEqual([{ type: "removeBlock", blockId: doc.blocks.find((b) => b.kind === "paragraph" && b.style.tocEntry?.targetId === "a")!.id }]);
+      expect(doc.blocks.some((b) => b.id === selectionAfter!.focus.blockId && b.id !== (sent[0] as { blockId: string }).blockId)).toBe(true);
+    });
   });
 });
 
@@ -272,10 +349,6 @@ describe("lists of captions", () => {
     doc = run(doc, insertCaptionCmd({ label: "Figure", text: "One" }, "i"));
     return run(doc, insertCaptionCmd({ label: "Table", text: "Costs" }, "t"));
   };
-  const entries = (doc: Document): string[] => {
-    const shown = resolveReferences(doc).doc.blocks;
-    return shown.flatMap((b) => (b.kind === "paragraph" && b.style.tocEntry ? [textOfRuns(b.runs)] : []));
-  };
 
   it("stand beside the table of contents and each other", () => {
     let doc = run(start(), insertTocCmd(), "h");
@@ -283,7 +356,9 @@ describe("lists of captions", () => {
     doc = run(doc, insertCaptionListCmd("Table"), "p");
     expect(entries(doc)).toEqual(["Intro", "Figure 1: One", "Table 1: Costs"]);
     expect(Object.values(doc.tocs!).map((t) => t.instruction.trim())).toEqual(['TOC \\h \\z \\c "Figure"', 'TOC \\h \\z \\c "Table"']);
-    expect(entries(run(doc, insertTocCmd(), "h"))).toEqual(entries(doc)); // updating the contents leaves them
+    expect(insertTocCmd()(at(doc, "h"))).toBeNull();
+    doc = run(run(doc, insertText("Aims"), "p"), applyNamedStyle("Heading2"), "p");
+    expect(entries(run(doc, insertTocCmd(), "h"))).toEqual(["Intro", "Aims", "Figure 1: One", "Table 1: Costs"]); // updating the contents leaves them
   });
 
   it("follow a caption's text by themselves, and take in new ones when updated", () => {
@@ -342,6 +417,20 @@ describe("numbered headings", () => {
     doc = run(doc, applyNamedStyle("Normal"), "p");
     expect(listMarkers(doc).get("p")).toBeUndefined();
     expect((doc.blocks[2] as Paragraph).style.list).toBeUndefined();
+  });
+
+  it("stay away from a heading that the number was taken off, also in a .docx", () => {
+    let doc = run(start(), setHeadingNumberingCmd("decimal"));
+    doc = run(doc, toggleList("decimal"), "a");
+    expect(numbers(doc)).toEqual(["", "1.1", "1", "1.1"]);
+    doc = run(doc, setHeadingNumberingCmd("chapter"));
+    expect(numbers(doc)[0]).toBe("");
+    const back = runImport(writeDocx(doc).bytes).doc;
+    expect(listMarkers(back).has(back.blocks[0]!.id)).toBe(false);
+    expect(listMarkers(back).has(back.blocks[3]!.id)).toBe(true);
+    // Made a heading again, it has a number again, and goes along with the others.
+    doc = run(run(doc, applyNamedStyle("Heading1"), "a"), setHeadingNumberingCmd("none"));
+    expect(numbers(run(doc, setHeadingNumberingCmd("decimal")))).toEqual(["1", "1.1", "2", "2.1"]);
   });
 
   it("show in the contents", () => {

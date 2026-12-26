@@ -400,7 +400,7 @@ export interface ParaStyle {
 
 /** Resolved per-edge paragraph borders (OOXML w:pBdr). Reuses the table
  *  `CellBorder` value type per edge. An omitted edge draws no line. `between`
- *  is the inter-paragraph rule (drawn like an inner bottom edge). */
+ *  is the rule between neighbours that share a box: the same borders and indents. */
 export interface ParaBorders {
   top?: CellBorder;
   right?: CellBorder;
@@ -420,8 +420,9 @@ export type TabAlign = "left" | "center" | "right" | "decimal";
 export type TabLeader = "none" | "dot" | "dash" | "underscore";
 
 export interface TabStop {
-  /** Position from the start content edge, after the paragraph's start indent —
-   *  the LEFT edge for an LTR paragraph, the RIGHT edge for an RTL (`w:bidi`) one. */
+  /** Position from the start margin (or the edge of the column or cell), whatever the
+   *  paragraph's indent, as in Word — the LEFT one for an LTR paragraph, the RIGHT one
+   *  for an RTL (`w:bidi`) one. */
   posPx: number;
   /** Text alignment at the stop (default "left"). */
   align?: TabAlign;
@@ -463,7 +464,7 @@ export interface Paragraph {
    *  Word assigns and maintains across saves (comment/thread anchoring keys off it).
    *  Preserved verbatim from import and re-emitted so a Word→edit→Word cycle keeps
    *  it. Only ONE model block per source `<w:p>` carries it (a paragraph that splits
-   *  on a soft break gives the id to its first piece); export de-dups so a
+   *  at a page break or an image gives the id to its first piece); export de-dups so a
    *  copy/pasted clone never emits a colliding id. New paragraphs leave it absent
    *  (Word assigns one on its next save). Invisible marker — no layout effect. */
   paraId?: string | undefined;
@@ -711,7 +712,15 @@ export interface CellBorder {
   widthPx: number;
   /** Default "single". "none" is expressed by omitting the edge entirely. */
   style?: "single" | "double" | "dashed" | "dotted";
+  /** Of a paragraph's border: the room between the line and the text (OOXML w:space).
+   *  Default as for a border put on in Word, see `paraBorderSpacePx`. */
+  spacePx?: number;
 }
+
+/** The room between a paragraph's text and its border: 1 pt above and below, 4 pt at the
+ *  sides, where the border doesn't say. */
+export const paraBorderSpacePx = (edge: keyof ParaBorders, border: CellBorder): number =>
+  border.spacePx ?? ((edge === "left" || edge === "right" ? 4 : 1) * 96) / 72;
 
 /** Resolved per-edge borders for a cell. An omitted edge draws no line. */
 export interface CellBorders {

@@ -279,7 +279,7 @@ const connect = async (doc: string, url = base) => {
       const v = get();
       if (v) return v;
       await new Promise<void>((r, reject) => {
-        const t = setTimeout(() => reject(new Error(`timed out; got ${JSON.stringify(msgs)}, closed ${closed}`)), 2000);
+        const t = setTimeout(() => reject(new Error(`timed out; got ${JSON.stringify(msgs)}, closed ${closed}`)), 4000); // the shortest token lives for up to 2 s
         waiters.push(() => (clearTimeout(t), r()));
       });
     }

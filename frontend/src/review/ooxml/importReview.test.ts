@@ -32,6 +32,12 @@ describe("tracked changes from Word", () => {
     expect(JSON.stringify(opened.doc)).not.toContain("_cwrev_");
   });
 
+  it("take a line break for text", () => {
+    const o = open(CASES["line breaks that came and went"]!);
+    expect(o.doc.blocks.map((b) => textOfRuns((b as Paragraph).runs))).toEqual(["a\vb\vcd"]);
+    expect(listed(o)).toEqual(['insert "\vb" Ada', 'delete "\vc" Ada']);
+  });
+
   it("are shown with who made them and when, one for each edit", () => {
     const o = open(p(r("The ") + del("o") + del("ld ") + ins("new ", "Bob") + ins("er ", "Bob", "2026-03-01T10:00:20Z") + r("text.") + ins("!", "Ada Lovelace", "2026-05-01T10:00:00Z")));
     expect(listed(o)).toEqual(['delete "old " Ada', 'insert "new er " Bob', 'insert "!" Ada']);

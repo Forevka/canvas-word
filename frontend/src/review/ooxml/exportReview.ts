@@ -7,7 +7,7 @@
 //  3. turn the bookmarks into w:ins, w:del, w:rPrChange and comments.
 import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from "fflate";
 import {
-  applyOp, applyStylePatchToRuns, blockById, madeAt, rebaseReview, soundDocument, soundReview, structuralRejectOps, textOfRuns, userDisplayName,
+  applyOp, applyStylePatchToRuns, blockById, isPageLayout, newestFirst, rebaseReview, soundDocument, soundReview, structuralRejectOps, textOfRuns, userDisplayName,
   type Block, type BookmarkRange, type CommentThread, type DocPosition, type Document, type Paragraph, type ReviewLayer, type Suggestion, type UserInfo,
 } from "@cw/shared";
 import { runExport as exportPlain, type CjkExportConfig } from "../../export/pipeline";
@@ -66,26 +66,41 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
   const names = Object.keys(doc.bookmarks ?? {});
   const prefix = freePrefix((p) => names.some((n) => n.startsWith(p)));
   const marks: Mark[] = [];
-  const spots: { mark: Mark; blockId: string; whole?: boolean }[] = [];
+  const spots: { mark: Mark; blockId: string; whole?: boolean; textOnly?: boolean }[] = [];
+  /** The mark of a paragraph is at its end: divide it, and the second half has the mark. */
+  const follow = (before: Document, mapPosition: (p: DocPosition) => DocPosition): void => {
+    for (const s of [...spots]) {
+      const block = s.mark.kind.startsWith("join") && !s.textOnly ? blockById(before, s.blockId) : undefined;
+      if (!block) continue;
+      const { blockId } = mapPosition({ blockId: s.blockId, offset: textOfRuns(block.runs).length });
+      if (blockId === s.blockId) continue;
+      if (s.whole) spots.push({ ...s, textOnly: true });
+      s.blockId = blockId;
+    }
+  };
   const unsupported = (): void => warn("review-structure", "Some tracked changes of the structure can't be shown in Word, and were left as accepted.");
 
   // Newest first, as when rejecting them.
-  const structural = review.suggestions.filter((s) => s.kind === "structural" && s.structural).sort((a, b) => madeAt(b) - madeAt(a));
+  const structural = newestFirst(review.suggestions);
   const removes = (s: Suggestion): boolean => ["mergeParagraphs", "removeBlock", "removeTableRow"].includes(s.structural!.op.type);
   const undoneWith = new Set(structural.filter(removes).flatMap((s) => (s.groupId ? [s.groupId] : [])));
+  const divides = new Set(structural.flatMap((s) => (s.structural!.op.type === "splitParagraph" && s.groupId ? [s.groupId] : [])));
   for (const { id } of structural) {
-    const s = review.suggestions.find((x) => x.id === id);
+    let s = review.suggestions.find((x) => x.id === id);
     if (!s) continue;
+    // What was divided stays so here, so the place of a join is where it is in the text now.
+    if (s.structural!.seam && s.structural!.inverse.type === "splitParagraph") s = { ...s, structural: { ...s.structural!, inverse: { ...s.structural!.inverse, at: s.anchor.start } } };
     const { op, inverse } = s.structural!;
     const spot = (kind: Kind, blockId: string | undefined, whole = false): void => {
       if (blockId === undefined) return unsupported();
       spots.push({ mark: { kind, author: s.author, at: s.createdAt }, blockId, ...(whole ? { whole } : {}) });
     };
-    // How a paragraph looked before it was joined with the next is undone with that.
-    if (removes(s) || (op.type === "setParaStyle" && s.groupId && undoneWith.has(s.groupId))) {
+    // How a paragraph and its section looked before it was joined with the next is undone with that.
+    if (removes(s) || ((op.type === "setParaStyle" || op.type === "setSectionProps") && s.groupId && undoneWith.has(s.groupId))) {
       try {
         for (const back of structuralRejectOps(doc, s)) {
           const next = applyOp(doc, back);
+          follow(doc, next.mapPosition);
           doc = next.doc;
           review = rebaseReview(review, next.mapPosition);
         }
@@ -105,17 +120,18 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
       else unsupported();
     } else if (op.type === "insertTableRow") spot("rowIns", op.row.cells.flatMap((c) => c.blocks).map(firstParagraph).find((p) => p)?.id);
     else if (op.type === "removeTableRow" && inverse.type === "insertTableRow") spot("rowDel", inverse.row.cells.flatMap((c) => c.blocks).map(firstParagraph).find((p) => p)?.id);
-    else if (op.type !== "setParaStyle") unsupported();
+    // That the first half no longer ends the section follows from the division.
+    else if (op.type !== "setParaStyle" || (isPageLayout(s) && !(s.groupId && (undoneWith.has(s.groupId) || (divides.has(s.groupId) && Object.keys(op.patch).length === 0))))) unsupported();
   }
 
   const paragraphs = new Map([...lists(doc.blocks)].flat().flatMap((b) => (b.kind === "paragraph" ? [[b.id, b] as const] : [])));
   const lengthOf = (id: string): number => textOfRuns(paragraphs.get(id)!.runs).length;
   const bookmarks: Record<string, BookmarkRange> = { ...doc.bookmarks };
   const put = (mark: Mark, start: DocPosition, end: DocPosition): void => void (bookmarks[prefix + (marks.push(mark) - 1)] = { start, end });
-  for (const { mark, blockId, whole } of spots) {
+  for (const { mark, blockId, whole, textOnly } of spots) {
     if (!paragraphs.has(blockId)) { unsupported(); continue; }
     const start = { blockId, offset: 0 };
-    put(mark, start, start);
+    if (!textOnly) put(mark, start, start);
     if (whole && lengthOf(blockId) > 0) put({ ...mark, kind: mark.kind === "joinIns" ? "ins" : "del" }, start, { blockId, offset: lengthOf(blockId) });
   }
 

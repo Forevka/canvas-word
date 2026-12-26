@@ -127,7 +127,13 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   version stored, such a field is written only if its code says which words it was, and otherwise left out: cite again there.
   What EndNote and Mendeley Cite keep in the file besides is kept too. A field of yours (`resolveField`) within a sentence
   can be updated now, and the sentence stays.
+- **Line breaks in Word files stay line breaks** (Shift+Enter). Opening a file made a paragraph of each line, so addresses,
+  poems and list items lost their indents and spacing, and the next save had them as paragraphs. Fields and tracked
+  changes with a line break stay whole too. Documents that are stored already stay as they are. The warning
+  `soft-breaks` is gone.
 - **Word's own list of sources** keeps its placeholders and a style that the editor doesn't have, which is shown as APA here.
+- **Page borders** made here have the same distance from the edge in Word. They were at the very edge of the sheet there.
+- **Notes**: two endnotes at the same place stay two; the second was lost. A note's number that isn't raised in the Word file isn't here either.
 - `# ` at the start of a line no longer makes a heading unless it is turned on in Settings or `behavior.autoformat`.
 - Enter at the end of a heading, title or caption goes on with normal text.
 - The **command palette** opens with Ctrl+Shift+P or Alt+Q: Ctrl+K is for links now.
@@ -153,9 +159,35 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
     look at it works as before: two servers can then take a reply to a thread that is just being deleted
 
 ### Fixed
+- **Sections, page setup and breaks can be suggested.** While suggesting, these were changed right away: rejecting an Enter at
+  the end of a landscape section lost the section with its header, also in PDF and print before anybody had decided, and a
+  rejected section break stayed. Now rejecting gives the document as it was. The Review pane calls them "Page layout".
+  What can't be suggested, such as the alignment of a paragraph, is still changed right away, and the editor says so.
+- Rejecting several suggestions that delete and divide the same paragraphs puts the text back where it was.
+- **Deleted paragraphs came back in the wrong order** when a suggestion that deletes several was rejected, and so did the PDF, print
+  and Word show them before anybody had decided. This also puts right what is stored already.
+- Accepting or rejecting a suggestion does so for all of its text, also when somebody has divided the paragraph since: the
+  text stayed, and only the mark went.
+- Undo of a change to a source takes back only that, and leaves what somebody else has corrected in it since. Redoing the deletion
+  of a source keeps it if somebody has cited it meanwhile. "№ 5" and "5" are one number when looking for doubles.
+- Ctrl+Enter in a new comment only sends it. It also replaced the commented text with a page break.
+- After accepting or rejecting a suggestion the caret is in the text, also when its paragraph is gone.
+- **Two people who update the contents or a list of figures at the same moment** no longer get every entry twice. An
+  update also leaves the entries alone that are right already, and does nothing if all are. Two people who move the same
+  page at once no longer get it twice either, unless one of them has just changed it.
 - **Typed text could disappear for everybody**, without a word about it. It took two people who joined the same two
   paragraphs, each into the other, before they saw each other's change; what one of them typed next was dropped. Rare on a
   good connection, less so on a slow one. Update the editor and the server together: both work this out.
+- **Text typed right after the number of a footnote or endnote is no longer lost.** It became part of the number: the next note
+  put in above overwrote it, deleting the note deleted it, and the Word file didn't have it. The same went for text after a formula
+  or a symbol. Documents that have such text get it back when they are opened or exported; what is stored stays as it is.
+- **Changing a table no longer brings back its old text.** Shading, borders, merging, pasting cells, a picture in a cell, and
+  undoing a new or deleted column put the whole table back as it was for the person who did it. What others had typed in it
+  was gone for everybody, and so was one's own text after rejecting a suggested column. Now only what was changed changes, and
+  two people can change the same table at once. A row and a column added at the same time no longer leave a cell missing, and
+  a row, column or block that two people deleted and both put back is there once. Update the editor and the server together.
+- **The settings of a table row stay**: its height, "Repeat as header row" and "Keep row together". Before, typing a letter
+  into the row took them away, and so did shading, borders, merging, a picture in a cell, and adding or deleting a column.
 - **Fields in headers and footers are kept.** Opening and saving a Word file turned all but page numbers into plain text: chapter
   names, dates, file names, references, merge fields. A file saved with 0.13.0 or before has lost them; insert them again there.
 - A stored document with something malformed in it, such as an empty place in the list of blocks, a bookmark that points
@@ -176,10 +208,40 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   and running out of the margin. Text at a right, centre or decimal tab stays within the margins.
 - Paragraphs that are all set to "Keep with next" no longer take a page each: when they are more than a page together, they
   begin on a new page and then follow each other, as in Word.
+- Page numbers are Word's where a section starts at a number of its own: when it begins in the middle of a page, that page counts as
+  its first. When it is to begin on an even page and starts at an odd number, or the other way round, the number goes up by
+  one, and there is no empty page before it.
 - A footnote whose number stands beside a picture is shown.
 - A file that asks for an impossible number of columns, or for impossible margins or page numbers, no longer stops the
   editor or the export.
 - Column breaks are saved to `.docx`.
+- **Tables are as wide in Word as they are here**: in columns, on landscape pages, in cells of other tables and in headers. All
+  were written 15.9 cm wide, so they ran off the page or stayed too narrow. Their cells have the same padding, too. A table from
+  a Word file keeps its widths to the twip, and after dragging a column Word shows it where it was put.
+- A cross-reference keeps the look of the text around it when Word updates it. It took the size of the caption or heading.
+- The published types have everything that the builder can do, such as `tableOfContents()`, `listDefinition()`, `field()`,
+  options of rows, and `listCleared` and the other properties of the model that they left out. `shapeGroup()` right after a
+  paragraph no longer throws.
+- Bars, hats, arrows and other accents of an equation stand right over their letters, and a bar is as wide as what is under
+  it. They floated a line above, and made room for that.
+- Tab stops count from the margin, as in Word, and no longer from the paragraph's indent; in a paragraph with a hanging
+  first line the indent is a stop itself. Text after a tab in an indented paragraph moves to where Word has it.
+- The borders of a paragraph lie as far from its text as in Word and take as much room: what the file says is kept
+  (`spacePx` of a border, `w:space`), and a new border has Word's 1 pt above and below and 4 pt at the sides. They took 4 px on
+  every side, also where there was no line, and lost their distance on saving. Borders and shading of a list item or a
+  hanging paragraph begin at its number or first line; in a table cell and a header the lines take room too.
+- Neighbouring paragraphs with the same borders and indents stand in one box, as in Word, and the space between them is
+  filled too. Each had a box of its own. The line for between them (`between`) is drawn, and a box that goes on
+  on the next page is open there.
+- A paragraph of a header or footer wraps within its indents. It ran past the right one, and with a left indent past the
+  margin.
+- After a click on a heading, page, object or bookmark in the navigator, what you type goes there. It went nowhere until
+  you had clicked into the text, or into the navigator's filter.
+- A heading whose number was taken off doesn't get it back when the `.docx` is opened again. In the builder,
+  `clearList()` after `withStyle("Heading1")` makes one without a number, such as "Contents" or "Preface"; that of a
+  bibliography never has one.
+- An empty line between two line breaks is as high as they are, not as the first text of the paragraph.
+- The text for search has a space for a line break. Before, the words on both sides were one.
 - A header for the first page or for even pages only no longer takes the footer off those pages in the saved `.docx`.
 - A header or footer of a section's own is saved. Before, it was lost, and Word refused the file when the document had none.
 - Roman and letter page numbers in headers and footers stay so when a `.docx` is opened.
@@ -190,6 +252,17 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - In a Word file, a section with no header of its own before the first header no longer gets an empty line for one.
 - A first page (or even pages) for which a Word file asks for a different header, and has none, is shown without one.
 - The ribbon cuts nothing off in a window that is too narrow for it: the groups at the right become buttons that open them.
+- **After a dialog or a drop-down closes, typing goes on in the text**, however it was closed: before, the keyboard was often
+  lost until the next click. A click on a tab of the ribbon, a ruler or the status bar no longer takes it away either.
+- **Keys pressed while writing a comment no longer reach the document.** Ctrl+Enter, which sends it, also put a page break in
+  place of the text commented on, Ctrl+X cut that text, Ctrl+Z undid the document, and the arrow keys moved the caret there.
+  A right-click in the box has the browser's menu, to paste and correct.
+- **The Enter that closes a dialog no longer goes on into the text**, where it replaced what was selected, as in the goal of
+  the word count. And Ctrl+F in a dialog of your page no longer opens the search behind it.
+- **More of the editor works without a mouse.** The "/" menu takes the first letters of a name ("/table", Enter), and Escape
+  leaves a plain "/". The arrow keys go past the font list, open it, and choose colours, table sizes and headings in the
+  navigator. The menu key also replies to a comment, and opens the header or footer of the page. Every dialog takes the
+  keyboard when it opens. Ctrl+/ lists how to get around.
 - The ribbon's drop-down menus work with the arrow keys and Escape, and a screen reader hears that they are menus.
 - "Save" isn't offered while the server saves by itself, only when that fails, to download a copy. Hosts with an `onSave`
   keep it.
@@ -243,8 +316,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - A .docx with a table cell that says it covers a billion columns ended the tab or the import worker.
 - A small .docx that unpacks to gigabytes, or holds more than the memory can take, is refused with a message, and with 422
   by a server (413 before). It ended the import. `runImport` takes `limits`, and its error has the code `TOO_LARGE`. A picture
-  of more than 268 million pixels is left out, and can't be inserted. Very many line breaks in a paragraph, or empty sections, no
-  longer stop a file from opening.
+  of more than 268 million pixels is left out, and can't be inserted. A PDF has an empty frame for a PNG whose data unpacks to more
+  than its pixels, or can't be read: with one the export ran out of memory or never ended. Very many line breaks in a paragraph,
+  or empty sections, no longer stop a file from opening.
 
 ## [0.13.0] — 2026-12-25
 

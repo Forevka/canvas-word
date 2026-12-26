@@ -1,4 +1,4 @@
-import { blockIndexOf, type DocPosition, type Document, type ReviewLayer } from "@cw/shared";
+import { blockIndexOf, shownSuggestions, type DocPosition, type Document, type ReviewLayer } from "@cw/shared";
 
 export type ReviewKind = "comment" | "suggestion";
 
@@ -12,7 +12,7 @@ const compare = (doc: Document, a: DocPosition, b: DocPosition): number => block
 
 /** The comments (those not resolved) or suggestions in the order of the text. */
 export function reviewStops(doc: Document, review: ReviewLayer, kind: ReviewKind): ReviewStop[] {
-  const all = kind === "comment" ? review.threads.filter((t) => t.status === "open") : review.suggestions;
+  const all = kind === "comment" ? review.threads.filter((t) => t.status === "open") : shownSuggestions(doc, review);
   return all
     .filter((x) => blockIndexOf(doc, x.anchor.start.blockId) >= 0)
     .map((x) => ({ id: x.id, ...x.anchor }))

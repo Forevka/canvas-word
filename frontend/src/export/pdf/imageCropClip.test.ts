@@ -82,7 +82,8 @@ describe("PDF image with too many pixels", () => {
       return ops.filter((op) => op === "image" || op.startsWith("image-"));
     };
     expect(drawn(pngHeader(60_000, 60_000))).toEqual(["image-format-unsupported"]);
-    expect(drawn(pngHeader(16_000, 12_000))).toEqual(["image", "image-format-unsupported"]);
+    const end = [0, 0, 0, 0, ...[..."IEND"].map((c) => c.charCodeAt(0)), 0, 0, 0, 0];
+    expect(drawn(Uint8Array.from([...pngHeader(16_000, 12_000), ...end]))).toEqual(["image", "image-format-unsupported"]);
     // With transparency pdfkit takes it apart, which needs twice as much.
     expect(drawn(pngHeader(16_000, 12_000, 6))).toEqual(["image-format-unsupported"]);
   });

@@ -60,6 +60,26 @@ describe("w:pBdr border-clear tri-state (issue #153)", () => {
   });
 });
 
+describe("room between a paragraph's border and its text (w:space)", () => {
+  const edges = (space: (edge: string) => string): string =>
+    `<w:pBdr>${["top", "left", "bottom", "right"].map((e) => `<w:${e} w:val="single" w:sz="8" ${space(e)}w:color="FF0000"/>`).join("")}</w:pBdr>`;
+  const open = (pBdr: string): Document => importStyled(`<w:p><w:pPr>${pBdr}</w:pPr><w:r><w:t>x</w:t></w:r></w:p>`);
+  const kept = (d: Document): string[] => [...exportedXml(d).matchAll(/<w:(?:top|left|bottom|right) w:val="single"[^>]*w:space="(\d+)"/g)].map((m) => m[1]!);
+
+  it("is kept from a file", () => {
+    const d = open(edges((e) => `w:space="${e === "bottom" ? 6 : 3}" `));
+    expect(para(d.blocks[0]).style.borders!.bottom!.spacePx).toBe(8);
+    expect(kept(d)).toEqual(["3", "3", "6", "3"]);
+  });
+
+  it("is none where the file doesn't say, and Word's own where the document doesn't", () => {
+    expect(kept(open(edges(() => "")))).toEqual(["0", "0", "0", "0"]);
+    const d = open(edges((e) => `w:space="${e === "left" || e === "right" ? 4 : 1}" `));
+    expect(Object.values(para(d.blocks[0]).style.borders!).every((b) => b.spacePx === undefined)).toBe(true);
+    expect(kept(d)).toEqual(["1", "4", "1", "4"]);
+  });
+});
+
 describe("w:pBdr border-clear export/round-trip (issue #153)", () => {
   it("re-emits an empty w:pBdr for a cleared paragraph under a boxed style", () => {
     const d = importStyled(

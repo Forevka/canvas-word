@@ -23,7 +23,7 @@ import type { DocPosition } from "./model/position";
 import type { NamedStyle, Stylesheet } from "./model/stylesheet";
 import type { TableCondProps, TableStyle } from "./model/tableStyles";
 import type { UserInfo } from "./change";
-import type { Op, SectionGeometry } from "./model/ops";
+import type { Op, SectionGeometry, TableChange } from "./model/ops";
 import type { Comment, CommentThread, ReviewAnchor, ReviewLayer, StructuralChange, Suggestion } from "./review/model";
 import type { ReviewOp } from "./review/ops";
 
@@ -166,7 +166,7 @@ const newId = (found: Found): string => `~${++found.unnamed}`;
 // ---- text ----
 
 const carried: Rule<Carried> = map(text);
-const border = shape<CellBorder>({ color: text, widthPx: size, style: word }, { color: always("#000000"), widthPx: always(1) });
+const border = shape<CellBorder>({ color: text, widthPx: size, style: word, spacePx: size }, { color: always("#000000"), widthPx: always(1) });
 const path = list(name);
 const symbolOf = <K extends string>(key: K) => shape({ font: text, [key]: text } as Rules<{ font: string } & Record<K, string>>, { font: none, [key]: none } as unknown as Needed<{ font: string } & Record<K, string>>);
 
@@ -461,6 +461,8 @@ const sectionGeometry: Rules<SectionGeometry> = {
   pageWidthPx: size, pageHeightPx: size, marginPx: sides, columns: orNull(columns), pageNumberStart: orNull(number), pageNumberFormat: orNull(word), headerDistancePx: orNull(size),
   footerDistancePx: orNull(size), pageColorHex: orNull(text), pageBorders: orNull(pageBorders), breakType: orNull(word), lineNumbering: orNull(lineNumbering),
 };
+/** Looked at where it is read (transformTables.ts), and left out there if it is of no use. */
+const tableChange: Rule<TableChange> = (v) => (isRecord(v) ? v : undefined);
 const ops: { [T in Op["type"]]: Rule<O<T>> } = {
   insertText: shape<O<"insertText">>({ type: word, at: position, text, style: charStyle }, { type: missing, at: missing, text: missing }),
   insertRuns: shape<O<"insertRuns">>({ type: word, at: position, runs }, { type: missing, at: missing, runs: missing }),
@@ -498,8 +500,8 @@ const ops: { [T in Op["type"]]: Rule<O<T>> } = {
   setEquationAlign: shape<O<"setEquationAlign">>({ type: word, blockId: text, align: word }, { ...place, align: open }),
   setEquationScale: shape<O<"setEquationScale">>({ type: word, blockId: text, scale: size }, { ...place, scale: open }),
   setCustomBlockData: shape<O<"setCustomBlockData">>({ type: word, blockId: text, data: anything }, { ...place, data: open }),
-  setTableRow: shape<O<"setTableRow">>({ type: word, tableId: text, rowIndex: number, row: tableRow }, { ...inTable, rowIndex: open, row: missing }),
-  setTableStructure: shape<O<"setTableStructure">>({ type: word, tableId: text, rows: tableRows, colFractions: list(size) }, { ...inTable, rows: missing }),
+  setTableRow: shape<O<"setTableRow">>({ type: word, tableId: text, rowIndex: number, row: tableRow, change: tableChange }, { ...inTable, rowIndex: open, row: missing }),
+  setTableStructure: shape<O<"setTableStructure">>({ type: word, tableId: text, rows: tableRows, colFractions: list(size), change: tableChange }, { ...inTable, rows: missing }),
   setTableStyleRef: shape<O<"setTableStyleRef">>({ type: word, tableId: text, styleId: orNull(text), condOverrides: orNull(condOverrides) }, { ...inTable, styleId: open }),
   setTableColFractions: shape<O<"setTableColFractions">>({ type: word, blockId: text, fractions: list(size) }, { ...place, fractions: missing }),
   setTableWidthMode: shape<O<"setTableWidthMode">>({ type: word, blockId: text, mode: word }, { ...place, mode: open }),
@@ -548,7 +550,7 @@ const user = shape<UserInfo>({ id: text, firstName: text, lastName: text }, { id
 const nobody = always<UserInfo>({ id: "", firstName: "", lastName: "" });
 const range = shape<ReviewAnchor>({ start: position, end: position }, { start: always({ blockId: "", offset: 0 }), end: always({ blockId: "", offset: 0 }) });
 const nowhere = always<ReviewAnchor>({ start: { blockId: "", offset: 0 }, end: { blockId: "", offset: 0 } });
-const structural = complete(shape<StructuralChange>({ op, inverse: op, blockId: text, order: number, seam: flag }, { op: missing, inverse: missing, blockId: missing }));
+const structural = complete(shape<StructuralChange>({ op, inverse: op, blockId: text, order: number, seam: flag, was: word }, { op: missing, inverse: missing, blockId: missing }));
 const comment = shape<Comment>({ id: text, author: user, body: runs, createdAt: number, editedAt: number, mentions: list(user) }, { id: none, author: nobody, body: always([]), createdAt: zero });
 const thread = shape<CommentThread>({ id: text, anchor: range, status: word, comments: list(comment) }, { id: none, anchor: nowhere, status: always("open"), comments: always([]) });
 const suggestions = shape<Suggestion>(

@@ -225,16 +225,40 @@ Per-op rewrite rules:
     hard-delete what was never original);
   - sub-ranges of original / others' text → **no core op**; emit
     `addSuggestion{delete}` over them. Caret moves to range start; text stays.
-- **setParaStyle / char-style (setRuns over a range)** → applied; emit
+- **char-style (setRuns over a range)** → applied; emit
   `addSuggestion{format, patch, inverse}`.
+- **setSectionProps, and a setParaStyle that changes `sectionBreak`, `pageBreakBefore` or
+  `columnBreakBefore`** → applied; emit `addSuggestion{structural}` with that part of the op
+  and its inverse (`shared/src/review/pageLayout.ts`). See "Page layout" below.
+- **Everything else** (other formatting of paragraphs, tables, objects) → applied and not
+  recorded. If nothing of a transaction was recorded, `intercept` returns `untracked`, and
+  the editor says so once each time suggesting is switched on.
 - **splitParagraph / mergeParagraphs / insertBlock / removeBlock /
   insert·removeTableRow / insert·removeTableColumn** → applied unchanged (doc
   stays live) and emit `addSuggestion{structural, structural:{op, inverse,
   blockId}}`. The exact inverse is harvested from `applyOp` at intercept time.
-  Accept drops the record; reject re-applies the stored inverse. The record hangs
-  on `blockId` (the created/merged/removed block, or the host table) and is GC'd
-  when that block no longer exists. Paint marks it with a block-level change-bar
-  (no text range to highlight).
+  Accept drops the record; reject re-applies the stored inverse, at the place where
+  its subject is now. For a column, the inverse holds the whole table as it was: reject
+  takes only the column from it (`columnTakenBack`). The record hangs
+  on `blockId` (the created or merged block, the host table, or what is next to a removed
+  block, with `was` for the side). It stays when that block goes, since rejecting another
+  suggestion can bring the block back; until then `shownSuggestions` leaves it out. Paint marks
+  it with a block-level change-bar (no text range to highlight). The author's own new text in a
+  removed block goes for good, as when deleting it.
+
+**Page layout.** Enter at the end of a section divides the paragraph and moves the break to
+the second half, so only all of it together makes sense: `settledWith` accepts and rejects
+the structural records of such a group as one, and the Review pane shows them as one, "Page
+layout". Rejecting takes back, property by property, what the suggestion changed and nobody
+has changed since; a colleague's new margins stay. A break is where the end of its paragraph is
+now. Rejecting one also takes what it had set out of the later ones (`withoutRejected`), or
+rejecting those would bring it back. An editor of an earlier version applies the stored
+inverses, newest first, which gives the same as long as nobody changed the section meanwhile.
+
+Rejecting everything gives the document as it was, and so does rejecting one after the other,
+the newest first. In another order, single suggestions that build on each other can leave a
+paragraph divided elsewhere or a break behind; so can typing between two joins of the
+same paragraph that is then deleted. `pageLayout.test.ts` holds the first to random edits.
 
 **Multi-op transactions (paste, cross-paragraph delete)** are decomposed: each op
 routes through the SAME per-op logic against a *running* doc + review, and all
@@ -412,10 +436,11 @@ pattern. `view` reuses the existing readonly chrome-hiding path.
   table row/column add/remove (§5.2). A `structural` record carries the applied
   `op` + its exact `inverse` (from `applyOp` at intercept time) + the `blockId` it
   hangs on; accept drops the record, reject re-applies the inverse. It is
-  block-keyed (its degenerate point anchor still rides `mapPosition`) and GC'd by
-  block existence (`gcStructuralReviewLayer`), not by anchor collapse.
+  block-keyed (its degenerate point anchor still rides `mapPosition`) and isn't GC'd: where
+  its block is gone it isn't shown (`shownSuggestions`, §5.2).
   `acceptAll`/`rejectAll` resolve structural records newest-first (reverse
-  application order — a paste's split then insert unwinds correctly) before the
+  application order — a paste's split then insert unwinds correctly; of those with one
+  time, as older versions stored them, the later in the list first: `newestFirst`) before the
   positionally-folded text records, against a running doc so structural and text
   rejects compose.
 - **Tracked paste & cross-paragraph delete** — decomposed per-op, bundled under

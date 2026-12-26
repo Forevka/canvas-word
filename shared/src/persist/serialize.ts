@@ -9,6 +9,7 @@
 
 import { BAND_CONTAINERS } from "../model/document";
 import type { Block, Document, ImageBlock, SectionPatch } from "../model/document";
+import { partMarks } from "../model/marks";
 
 export const SNAPSHOT_VERSION = 1 as const;
 
@@ -80,5 +81,5 @@ export function deserializeDocument(snap: SerializedDocument): Document {
   // Future versions branch on snap.version here. The clone returns a doc whose
   // image `src` is "" (blob-derived) or an inline data: URL; a media resolver
   // fills the blanks from a MediaStore via each image's mediaId (see ./media).
-  return clone(snap.doc);
+  return partMarks(clone(snap.doc));
 }

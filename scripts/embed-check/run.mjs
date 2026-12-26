@@ -154,6 +154,33 @@ try {
     assert.match(await text("a"), /typed/);
   });
 
+  await step("a click in the outline puts the caret there, also from its filter and out of a header", async () => {
+    await page.evaluate(async () => {
+      window.b2 = new WordCanvas({ container: document.getElementById("b") });
+      await b2.whenReady();
+    });
+    const rows = page.locator("#b .outline-item[class*=lvl-]");
+    await rows.first().waitFor();
+    const goes = async (n, mark) => {
+      await rows.nth(n).click();
+      await page.keyboard.type(mark);
+      await rows.filter({ hasText: mark }).waitFor({ timeout: 5000 });
+    };
+    await goes(1, "Qa");
+    await page.locator("#b .cw-outline-filter input").click();
+    await goes(2, "Qb");
+    await rows.first().click();
+    const paper = await page.locator("#b").evaluate((host) => {
+      const r = [...host.querySelectorAll("canvas")].map((c) => c.getBoundingClientRect()).find((c) => c.width > 500 && c.height > 500);
+      return { x: r.x + r.width / 2, y: r.y };
+    });
+    await page.mouse.dblclick(paper.x, paper.y + 48);
+    await page.keyboard.type("Qhead");
+    assert(await page.evaluate(async () => { const { blocks, ...rest } = (await b2.whenReady()).getDocument(); return JSON.stringify(rest).includes("Qhead"); }), "the header wasn't entered");
+    await goes(3, "Qc");
+    await page.evaluate(() => b2.destroy());
+  });
+
   await step("exports DOCX and PDF", async () => {
     const head = (kind) =>
       page.evaluate(async (k) => {
@@ -491,6 +518,165 @@ try {
     await page.evaluate(() => { b.destroy(); document.getElementById("b").style.width = ""; });
   });
 
+  await step("typing goes on in the text after every dialog and drop-down, however it closes", async () => {
+    const lost = await page.evaluate(async () => {
+      const host = document.getElementById("b");
+      window.b = new WordCanvas({ container: host });
+      await b.whenReady();
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const shown = (e) => e.getClientRects().length > 0;
+      const all = (selector) => [...document.querySelectorAll(selector)].filter(shown);
+      const open = () => all(".cw-menu, .cw-pop, .cw-palette, [role=dialog]");
+      const press = (key, more) => (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...more }));
+      const text = host.querySelector('[aria-label="Document editor"]');
+      const ways = {
+        Escape: () => press("Escape"),
+        Cancel: () => all("[role=dialog] button").find((e) => /^(Cancel|Close|Done)$/.test(e.textContent))?.click(),
+        "×": () => all("[role=dialog] button").find((e) => e.textContent === "×")?.click(),
+        OK: () => (all("[role=dialog] button.primary").at(-1) ?? all(".cw-menu [role=menuitem]:not(.cw-disabled):not([aria-haspopup]), .cw-pop button")[0])?.click(),
+      };
+      const lost = [];
+      let closed = 0;
+      const check = async (what, start) => {
+        for (const [how, close] of Object.entries(ways)) {
+          while (open().length) { const n = open().length; press("Escape"); await wait(10); if (open().length === n) throw new Error(`${what} can't be closed with Escape`); }
+          text.focus();
+          start();
+          for (let i = 0; i < 20 && !open().length; i++) await wait(15); // it may still have to load
+          if (!open().length) return;
+          await wait(20); // it takes the keyboard, and listens to it, a moment later
+          close();
+          await wait(20);
+          if (open().length) continue; // it has no such button, or something to say
+          closed++;
+          if (document.activeElement !== text) lost.push(`${what}, ${how}: ${document.activeElement.title || document.activeElement.tagName}`);
+        }
+      };
+      for (const tab of all("#b [data-ribbon-tab]")) {
+        tab.click();
+        for (const button of all("#b .rib-panel.active button[data-ribbon-item], #b .rib-panel.active button:has(> .caret)")) {
+          // Not what asks for a file or makes one, nor what hides a part that is clicked below.
+          if (button.disabled || /^(Open|Export to|Print|Insert image|New comment)|ruler/i.test(button.title)) continue;
+          await check(`${tab.textContent}/${button.title}`, () => { tab.click(); button.focus(); button.click(); });
+        }
+      }
+      await check("palette", () => press("P", { ctrlKey: true, shiftKey: true, code: "KeyP" }));
+      await check("shortcuts", () => press("/", { ctrlKey: true, code: "Slash" }));
+      return { lost, closed };
+    });
+    assert.deepEqual(lost.lost, []);
+    assert(lost.closed > 60, `only ${lost.closed} were closed`); // 86, fewer where they load slowly
+
+    // With a real mouse: a press beside it closes some of them, and takes the keyboard along.
+    const inText = () => page.evaluate(() => document.activeElement === document.querySelector('#b [aria-label="Document editor"]'));
+    const press = async (selector) => {
+      const box = await page.locator(selector).first().boundingBox();
+      await page.mouse.click(box.x + 6, box.y + 6);
+    };
+    for (const [tab, title] of [["home", "Line spacing"], ["insert", "Insert table"], ["insert", "Insert/remove hyperlink"]]) {
+      await press(`#b [data-ribbon-tab=${tab}]`);
+      assert(await inText(), "a tab took the keyboard");
+      await page.locator("#b .rib-panel.active").getByTitle(title).click();
+      await page.locator(".cw-menu, .cw-pop").first().waitFor();
+      await page.waitForTimeout(50); // it listens for the mouse a moment after it opens
+      await press("#b .cw-statusbar");
+      await page.locator(".cw-menu, .cw-pop").first().waitFor({ state: "detached" });
+      assert(await inText(), `${title}: lost by a click beside it`);
+    }
+    await page.keyboard.press("Control+Shift+P");
+    await page.locator(".cw-palette").waitFor();
+    await page.mouse.click(5, 500);
+    await page.locator(".cw-palette").waitFor({ state: "detached" });
+    assert(await inText(), "the command palette: lost by a click beside it");
+    for (const part of [".cw-ruler", ".cw-vruler", '[title="Redo (Ctrl+Y)"]']) {
+      await press(`#b ${part}`);
+      assert(await inText(), `a click on ${part} took the keyboard`);
+    }
+    await page.evaluate(() => b.destroy());
+  });
+
+  await step("what a mouse can do in menus, lists and comments, the keyboard can too", async () => {
+    await page.evaluate(async () => {
+      window.b = new WordCanvas({ container: document.getElementById("b") });
+      window.h = await b.whenReady();
+    });
+    const text = page.locator("#b").getByLabel("Document editor");
+    const keys = async (...list) => { for (const k of list) { await page.keyboard.press(k); await page.waitForTimeout(50); } };
+    const at = () => page.evaluate(() => { const a = document.activeElement; return a.getAttribute("aria-label") || a.title || a.placeholder || a.textContent; });
+    const blocks = () => page.evaluate(() => h.getDocument().blocks.slice(0, 3).map((x) => (x.kind === "paragraph" ? x.runs.map((r) => r.text).join("") : x.kind)));
+    const press = async (tab, title) => {
+      await page.locator(`#b [data-ribbon-tab=${tab}]`).click();
+      await page.locator("#b .rib-panel.active").getByTitle(title, { exact: true }).focus();
+      await keys("Enter");
+    };
+
+    await text.focus();
+    await keys("Control+Home", "End", "Enter", "/", "Escape");
+    assert.equal((await blocks())[1], "/", "a plain / can't be typed");
+    await keys("Backspace", "/", ..."table", "Enter");
+    assert.equal((await blocks())[2], "table", "/table made no table");
+    await keys("Control+z");
+
+    await page.locator("#b").getByTitle("Font family").focus();
+    await keys("ArrowRight");
+    assert.equal(await at(), "Font size (pt)", "the arrows don't go past the font list");
+    await page.locator("#b").getByTitle("Font family").focus();
+    const font = await page.evaluate(() => document.activeElement.value);
+    await keys("ArrowDown");
+    assert.deepEqual(await page.evaluate(() => [document.activeElement.value, document.activeElement.title]), [font, "Font family"], "an arrow chose a font");
+    await keys("Escape");
+
+    await press("insert", "Insert table");
+    await keys("ArrowRight", "ArrowDown", "ArrowDown");
+    assert.equal(await at(), "2 × 3 table");
+    await keys("Escape");
+    await press("insert", "Insert symbol or special character");
+    await page.locator("[role=dialog]").waitFor();
+    await page.waitForTimeout(50);
+    assert(await page.evaluate(() => !!document.activeElement.closest("[role=dialog]")), "a dialog didn't take the keyboard");
+    await keys("Escape");
+
+    await page.locator("#b .cw-outline-filter input").focus();
+    await keys("Tab", "ArrowDown");
+    const heading = await at();
+    await keys("Enter", ..."Qh");
+    await page.locator("#b [role=treeitem]").filter({ hasText: `Qh${heading}` }).waitFor({ timeout: 5000 });
+
+    const [title] = await blocks();
+    await keys("Control+Home", "Shift+End", "Control+Alt+m", ..."Oe", "ArrowLeft", "n");
+    assert.equal(await page.evaluate(() => document.activeElement.value), "One", "an arrow didn't move in the comment");
+    await keys("Control+a", "Control+x");
+    assert.equal(await page.evaluate(() => document.activeElement.value), "", "nothing was cut in the comment");
+    await keys(..."One", "Control+Enter");
+    assert.equal((await blocks())[0], title, "sending a comment changed the text");
+    await keys("Control+Home", "Shift+End");
+    await press("review", "Word count");
+    await page.getByLabel("Goal, in words").fill("500");
+    await keys("Enter");
+    assert.equal((await blocks())[0], title, "the Enter that closed a dialog went on into the text");
+    await page.evaluate(() => {
+      document.body.insertAdjacentHTML("beforeend", "<dialog id=host-dialog><input></dialog>");
+      document.getElementById("host-dialog").showModal();
+    });
+    await keys("Control+f");
+    assert.equal(await page.locator("#b .cw-float-panel:visible, body > .cw-float-panel:visible").count(), 0, "the search opened behind a dialog of the page");
+    await page.evaluate(() => {
+      const dialog = document.getElementById("host-dialog");
+      dialog.close(); // gives the keyboard back to the text
+      dialog.remove();
+    });
+    await keys("Control+Home", "ArrowRight", "Shift+F10", ..."reply", "Enter");
+    assert.equal(await at(), "Reply…", "the menu key didn't lead to the reply");
+    await keys(..."Two", "Control+Enter", ..."Qt");
+    assert.deepEqual(await page.evaluate(() => h.getReview().threads[0].comments.map((c) => c.body.map((r) => r.text).join(""))), ["One", "Two"]);
+    assert.match((await blocks())[0], /Qt/, "typing didn't go on after the reply");
+
+    await keys("Shift+F10", ..."edit h", "Enter", ..."Qhead", "Escape", ..."Qb");
+    assert(await page.evaluate(() => JSON.stringify(h.getDocument().section.header).includes("Qhead")), "the menu key didn't open the header");
+    assert.match((await blocks())[0], /Qb/, "Escape didn't lead back to the text");
+    await page.evaluate(() => b.destroy());
+  });
+
   await step("features that the host leaves out are offered nowhere, and the others everywhere", async () => {
     // All that is offered for making one of these, by where it is found. Whoever adds a way adds it here.
     const REMOVABLE = [
@@ -639,6 +825,7 @@ try {
         await page.waitForSelector(selector, { state: "detached" });
       };
       await press("/", "insert menu", ".cw-menu .cw-menu-lbl");
+      await page.keyboard.press("Backspace"); // Escape leaves the "/"
       await press("Control+Shift+P", "palette", ".cw-palette-item .lbl");
       await press("Control+/", "shortcuts", ".cw-keys-row .lbl");
       await focus("b");

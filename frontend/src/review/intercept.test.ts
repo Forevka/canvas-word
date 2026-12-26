@@ -143,7 +143,7 @@ describe("intercept — structural suggestions", () => {
     }
   });
 
-  it("removeBlock keeps the text in core (no destructive op dropped) and tracks it", () => {
+  it("removeBlock is done in core, and tracked on the block next to it", () => {
     const doc = docOf(para("p", "keep"), para("q", "gone"));
     const t = tr([{ type: "removeBlock", blockId: "q" }], "p", 0);
     const r = intercept(t, emptyReview("d"), doc, alice, 100);
@@ -152,7 +152,8 @@ describe("intercept — structural suggestions", () => {
     const op = r.reviewOps[0]!;
     if (op.type === "addSuggestion") {
       expect(op.s.kind).toBe("structural");
-      expect(op.s.structural?.blockId).toBe("q");
+      expect(op.s.structural?.blockId).toBe("p");
+      expect(op.s.structural?.was).toBe("after");
       expect(op.s.structural?.inverse.type).toBe("insertBlock");
     }
   });

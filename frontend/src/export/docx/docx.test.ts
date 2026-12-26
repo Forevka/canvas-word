@@ -5,6 +5,7 @@
 import { describe, expect, it } from "vitest";
 import { strFromU8, unzipSync } from "fflate";
 import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, type Block, type CharStyle, type Document, type Paragraph, type SectionPatch, type TableBlock } from "@cw/shared";
+import { pageBorderSegments } from "../../paint/paintStyle";
 import { runImport } from "../../import/docx/pipeline";
 import {
   CONTENT_TYPES_XML,
@@ -423,6 +424,8 @@ describe("DOCX export — round trip", () => {
     expect(b.section.pageBorders?.top?.style).toBe("single");
     expect(b.section.pageBorders?.top?.color.toLowerCase()).toBe("#ff0000");
     expect(b.section.pageBorders?.top?.widthPx).toBeCloseTo(2, 1);
+    // One of the editor's own says nothing of its distance: that is the one it is drawn at.
+    expect(pageBorderSegments(b.section.pageBorders!, 816, 1056, b.section.marginPx)).toEqual(pageBorderSegments(a.section.pageBorders, 816, 1056, a.section.marginPx));
   });
 
   it("preserves external and in-document hyperlinks", () => {

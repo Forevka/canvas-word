@@ -25,6 +25,7 @@ import {
   sharedTag,
   sourcesOf,
   styleAtRuns,
+  typingStyleAt,
   textOfRuns,
   Works,
   type Block,
@@ -226,12 +227,40 @@ export function mergeSourcesCmd(groups: readonly (readonly string[])[], merged: 
   };
 }
 
-/** Ops that undo something, without taking away a source that somebody cites by now. */
-export function keepingCited(doc: Document, ops: Op[]): Op[] {
+/** Ops that undo a change of a source, or do it again, for only the properties that it changed:
+ *  somebody else can have corrected the others since, or these. `opposite` are the ops they reverse. */
+export function onlyOwnEdits(doc: Document, ops: Op[], opposite: readonly Op[]): Op[] {
+  const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
+  const goes = (tag: string): boolean => ops.some((op) => op.type === "setSource" && !op.source && op.tag === tag);
+  return ops.map((op) => {
+    if (op.type !== "setSource" || !op.source) return op;
+    const to = op.source;
+    // With another tag it is one source all the same.
+    const from = opposite.flatMap((o) => (o.type === "setSource" && o.source ? [o.source] : []))
+      .find((s) => s.tag === op.tag || (goes(s.tag) && (s.formerTags?.includes(op.tag) || to.formerTags?.includes(s.tag))));
+    const now = from && sourcesOf(doc).get(from.tag);
+    if (!now) return op;
+    const source: Source = { ...now, tag: op.tag };
+    for (const k of new Set([...Object.keys(from), ...Object.keys(to)]) as Set<keyof Source>) {
+      if (k === "tag" || same(from[k], to[k]) || !same(now[k], from[k])) continue;
+      if (to[k] === undefined) delete source[k];
+      else Object.assign(source, { [k]: to[k] });
+    }
+    return { ...op, source };
+  });
+}
+
+/** Which citation cites which source. */
+export const citingNow = (fields: Document["fields"]): string[] =>
+  Object.entries(fields ?? {}).flatMap(([id, def]) => (def?.spec?.type === "CITATION" ? itemsOf(def.spec).map((it) => `${id} ${it.tag}`) : []));
+
+/** Ops that undo something, or do it again, without taking away a source that somebody cites by
+ *  now. Those in `before` cited it when it was deleted. */
+export function keepingCited(doc: Document, ops: Op[], before: readonly string[] = []): Op[] {
   if (!ops.some((op) => op.type === "setSource" && !op.source)) return ops;
   const fields = { ...doc.fields };
   for (const op of ops) if (op.type === "setField") Object.assign(fields, { [op.id]: op.def });
-  const cited = new Set(Object.values(fields).flatMap((def) => (def?.spec?.type === "CITATION" ? itemsOf(def.spec).map((it) => it.tag) : [])));
+  const cited = new Set(citingNow(fields).filter((c) => !before.includes(c)).map((c) => c.slice(c.indexOf(" ") + 1)));
   return ops.filter((op) => op.type !== "setSource" || op.source || !cited.has(op.tag));
 }
 
@@ -292,8 +321,7 @@ export function insertCitationCmd(items: readonly CitationItem[], sources: reado
     if (!block) return null;
     const add = addSourceOps(state.doc, sources, state.shared, true);
     const cited = items.map((it) => ({ ...it, tag: add.tags.get(it.tag) ?? it.tag }));
-    const { fieldId: _, footnoteRef, endnoteRef, link: __, ...style } = styleAtRuns(block.runs, at.offset) ?? bodyStyle(state.doc);
-    if (footnoteRef !== undefined || endnoteRef !== undefined) delete style.verticalAlign;
+    const { fieldId: _, link: __, ...style } = typingStyleAt(block.runs, at.offset) ?? bodyStyle(state.doc);
     const id = freshId();
     const lcid = documentLanguage(state.doc) === "uk" ? "1058" : undefined;
     const ops: Op[] = [...add.ops, { type: "setField", id, def: citationDef(id, cited, lcid) }];

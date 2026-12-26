@@ -6,7 +6,7 @@ import {
   type NamedStyle, type Op, type Paragraph, type ParaStyle, type ReviewLayer, type SdtProps, type Suggestion, type SectionPatch, type SectionProps, type ShapeBlock, type TableBlock, type TableCell, type TableStyle, type Watermark,
 } from "@cw/shared";
 
-const border: Required<CellBorder> = { color: "#112233", widthPx: 1, style: "double" };
+const border: Required<CellBorder> = { color: "#112233", widthPx: 1, style: "double", spacePx: 2 };
 const own = (id: string) => ({ id, revision: 0, fieldId: "custom", sdtPath: ["control"] });
 const say = (text: string): MathNode => ({ type: "ident", text, variant: "bold" });
 const math: { [T in MathNode["type"]]: Required<Extract<MathNode, { type: T }>> } = {
@@ -158,7 +158,7 @@ const suggested = (id: string, more: Partial<Suggestion>): Suggestion => ({
   id, kind: "insert", anchor: { start: { blockId: "heading", offset: 1 }, end: { blockId: "heading", offset: 4 } }, author: { id: "u1", firstName: "Ada", lastName: "L" }, createdAt: 1, ...more,
 });
 const structural = (id: string, blockId: string, op: Op, inverse: Op): Suggestion =>
-  suggested(id, { kind: "structural", anchor: { start: { blockId, offset: 0 }, end: { blockId, offset: 0 } }, structural: { op, inverse, blockId, order: 1, seam: false } });
+  suggested(id, { kind: "structural", anchor: { start: { blockId, offset: 0 }, end: { blockId, offset: 0 } }, structural: { op, inverse, blockId, order: 1, seam: false, was: "before" } });
 const row = { cells: [cell("r1"), cell("r2", { blocks: [{ ...image, id: "in-row" }] })] };
 
 /** Comments and suggestions on that document. */
