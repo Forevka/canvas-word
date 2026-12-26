@@ -34,7 +34,7 @@ export async function runExport(
 }
 
 /** "next…": about the paragraph after the one it is in, which is only there to hold it. */
-type Kind = "ins" | "del" | "format" | "paraFormat" | "comment" | "joinIns" | "joinDel" | "rowIns" | "rowDel" | "tableIns" | "tableDel" | "nextIns" | "nextDel";
+type Kind = "ins" | "del" | "format" | "paraFormat" | "comment" | "joinIns" | "joinDel" | "rowIns" | "rowDel" | "tableIns" | "tableDel" | "nextIns" | "nextDel" | "columnIns" | "columnDel";
 export interface Mark {
   kind: Kind;
   author: UserInfo;
@@ -71,10 +71,10 @@ const inFrontOf = (blocks: Block[], id: string, extra: Block): Block[] =>
     return [{ ...b, rows: b.rows.map((r) => ({ ...r, cells: r.cells.map((c) => ({ ...c, blocks: inFrontOf(c.blocks, id, extra) })) })) }];
   });
 
-/** Does it only say whether a paragraph begins a page? */
+/** Does it only say whether a paragraph begins a page or a column? */
 const isStart = (op: Op): op is Extract<Op, { type: "setParaStyle" }> => {
   const names = op.type === "setParaStyle" ? [...Object.keys(op.patch), ...(op.unset ?? [])] : [];
-  return names.length > 0 && names.every((k) => k === "pageBreakBefore");
+  return names.length > 0 && names.every((k) => k === "pageBreakBefore" || k === "columnBreakBefore");
 };
 const withStyles = (doc: Document, styles: ReadonlyMap<string, ParaStyle>): Document =>
   [...styles].reduce((d, [id, style]) => {
@@ -83,6 +83,14 @@ const withStyles = (doc: Document, styles: ReadonlyMap<string, ParaStyle>): Docu
   }, doc);
 
 type Notes = Pick<Document, "footnotes" | "endnotes">;
+/** A paragraph that looks like another. What it ends and how it begins isn't in its w:pPr alone. */
+function lookingLike(own: ParaStyle, other: ParaStyle): ParaStyle {
+  const { sectionBreak: _end, columnBreakBefore: _start, ...look } = other;
+  return { ...look, ...(own.sectionBreak ? { sectionBreak: own.sectionBreak } : {}), ...(own.columnBreakBefore ? { columnBreakBefore: true } : {}) };
+}
+const sameLook = (a: ParaStyle, b: ParaStyle): boolean =>
+  [...new Set([...Object.keys(a), ...Object.keys(b)])].every((k) => JSON.stringify(a[k as keyof ParaStyle]) === JSON.stringify(b[k as keyof ParaStyle]));
+
 /** A block with other ids, what each of its own became, and its notes: Word can't open a file
  *  in which two places have the same note. */
 function withOtherIds(b: Block, doc: Document, other: () => string): { block: Block; ids: Map<string, string>; notes: Notes } {
@@ -112,7 +120,8 @@ function withOtherIds(b: Block, doc: Document, other: () => string): { block: Bl
   return { block: copy(b), ids, notes };
 }
 
-function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
+function prepare(shown: Document, review: ReviewLayer, warn: Warn): Plan {
+  let doc = shown;
   const names = Object.keys(doc.bookmarks ?? {});
   const prefix = freePrefix((p) => names.some((n) => n.startsWith(p)));
   const marks: Mark[] = [];
@@ -131,9 +140,9 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
   /** A block that was moved is in the document at both places. The one at the new place gets
    *  other ids, with all that is said about it, since what is older is about the old place. */
   let copies = 0;
-  const makeRoomFor = (id: string): void => {
+  const rename = (id: string): string | undefined => {
     const at = doc.blocks.findIndex((b) => b.id === id);
-    if (at < 0) return;
+    if (at < 0) return undefined;
     const { block, ids, notes } = withOtherIds(doc.blocks[at]!, doc, () => `${prefix}copy${copies++}`);
     const there = (p: DocPosition): DocPosition => (ids.has(p.blockId) ? { ...p, blockId: ids.get(p.blockId)! } : p);
     const range = <T extends { start: DocPosition; end: DocPosition }>(r: T): T => ({ ...r, start: there(r.start), end: there(r.end) });
@@ -146,11 +155,18 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
     review = { ...review, suggestions: review.suggestions.map((s) => ({ ...s, anchor: range(s.anchor) })), threads: review.threads.map((t) => ({ ...t, anchor: range(t.anchor) })) };
     for (const s of spots) s.blockId = ids.get(s.blockId) ?? s.blockId;
     for (const [from, to] of ids) if (looked.has(from)) (looked.set(to, looked.get(from)!), looked.delete(from));
-    const came = spots.find((s) => s.blockId === ids.get(id) && s.whole && s.mark.kind === "joinIns");
+    return ids.get(id);
+  };
+  const makeRoomFor = (id: string): void => {
+    const now = rename(id);
+    const came = spots.find((s) => s.blockId === now && s.whole && s.mark.kind === "joinIns");
     if (came) moves.set(id, came);
   };
   /** How paragraphs looked before, where that was another way. */
   const looked = new Map<string, ParaStyle>();
+  const noteLook = (blockId: string, { author, at }: Pick<Mark, "author" | "at">): void => {
+    if (!spots.some((x) => x.blockId === blockId && x.mark.kind === "paraFormat")) spots.push({ mark: { kind: "paraFormat", author, at }, blockId });
+  };
   /** Whether a paragraph begins a page is part of its look in Word. */
   const lookOf = (s: Suggestion): boolean => {
     const { op } = s.structural!;
@@ -158,8 +174,16 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
     if (!block) return false;
     const was: Document = { ...doc, blocks: [{ ...block, style: looked.get(block.id) ?? block.style }] };
     const back = structuralRejectOps(was, s).reduce((d, o) => applyOp(d, o).doc, was);
-    looked.set(block.id, blockById(back, block.id)!.style);
-    if (!spots.some((x) => x.blockId === block.id && x.mark.kind === "paraFormat")) spots.push({ mark: { kind: "paraFormat", author: s.author, at: s.createdAt }, blockId: block.id });
+    const old = blockById(back, block.id)!.style;
+    const by = { author: s.author, at: s.createdAt };
+    // To begin a column is a character in Word.
+    const [had, has] = [old.columnBreakBefore === true, (looked.get(block.id) ?? block.style).columnBreakBefore === true];
+    if (had !== has) {
+      spots.push({ mark: { kind: has ? "columnIns" : "columnDel", ...by }, blockId: block.id });
+      if (had) doc = withStyles(doc, new Map([[block.id, { ...block.style, columnBreakBefore: true }]]));
+    }
+    looked.set(block.id, lookingLike({ ...old, columnBreakBefore: had || has }, old));
+    if (!old.pageBreakBefore !== !block.style.pageBreakBefore) noteLook(block.id, by);
     return true;
   };
   /** What says that a paragraph came, for those that were moved, by what they are called. */
@@ -168,6 +192,8 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
   const halves = new Map<string, string[]>();
   /** Added and taken out again by the same person: that never was in the document for others. */
   const passing = new Set<string>();
+  /** It is put back all the same until the end, since others count their places with it. */
+  const passed = new Set<string>();
   const cameWhole = (b: Block): boolean => {
     const id = b.kind === "table" ? firstParagraph(b)?.id : b.id;
     return spots.some((s) => s.blockId === id && (s.mark.kind === "tableIns" || s.mark.kind === "nextIns" || (s.mark.kind === "joinIns" && !!s.whole)));
@@ -177,7 +203,13 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
   // Newest first, as when rejecting them.
   const structural = newestFirst(review.suggestions);
   const removes = (s: Suggestion): boolean => ["mergeParagraphs", "removeBlock", "removeTableRow"].includes(s.structural!.op.type);
+  /** Groups that remove something, and what in them is about paragraphs that were divided after that. */
   const undoneWith = new Set(structural.filter(removes).flatMap((s) => (s.groupId ? [s.groupId] : [])));
+  const afterDivision = new Set(structural.filter((s, i) => {
+    const before = structural.slice(i + 1).find((o) => o.groupId === s.groupId && (removes(o) || o.structural!.op.type === "splitParagraph"));
+    return s.groupId !== undefined && before?.structural!.op.type === "splitParagraph";
+  }).map((s) => s.id));
+  const undone = (s: Suggestion): boolean => !!s.groupId && undoneWith.has(s.groupId) && !afterDivision.has(s.id);
   const divides = new Set(structural.flatMap((s) => (s.structural!.op.type === "splitParagraph" && s.groupId ? [s.groupId] : [])));
   for (const { id } of structural) {
     let s = review.suggestions.find((x) => x.id === id);
@@ -192,10 +224,22 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
     if (passing.has(s.id) || lookOf(s)) continue;
     if (op.type === "removeBlock") {
       const added = structural.find((o) => o.structural!.op.type === "insertBlock" && o.structural!.op.block.id === op.blockId && madeAt(o) < madeAt(s!) && o.author.id === s!.author.id);
-      if (added) { passing.add(added.id); continue; }
+      if (added) {
+        passing.add(added.id);
+        makeRoomFor(op.blockId);
+        try {
+          for (const back of structuralRejectOps(doc, s)) doc = applyOp(doc, back).doc;
+          const now = rename(op.blockId);
+          if (now) passed.add(now);
+          else doc = applyOp(doc, op).doc;
+        } catch {
+          unsupported();
+        }
+        continue;
+      }
     }
     // How a paragraph and its section looked before it was joined with the next is undone with that.
-    if (removes(s) || ((op.type === "setParaStyle" || op.type === "setSectionProps") && s.groupId && undoneWith.has(s.groupId))) {
+    if (removes(s) || ((op.type === "setParaStyle" || op.type === "setSectionProps") && undone(s))) {
       const gone = op.type === "removeBlock" && inverse.type === "insertBlock" ? inverse.block : undefined;
       // Back in the document without a mark, it would be there for good.
       if (gone && !firstParagraph(gone) && !isOwnParagraph(gone)) { unsupported(); continue; }
@@ -220,6 +264,7 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
       while (at >= 0 && cameWhole(list![at]!)) at--;
       const first = list?.[at];
       const half = first?.kind === "paragraph" ? first.id : undefined;
+      if (half !== undefined && passed.has(half)) { spot("joinIns", op.newBlockId, true); continue; }
       spot("joinIns", half);
       if (half !== undefined) halves.set(half, [...(halves.get(half) ?? []), op.newBlockId, ...(halves.get(op.newBlockId) ?? [])]);
     } else if ((op.type === "removeBlock" && inverse.type === "insertBlock") || op.type === "insertBlock") {
@@ -228,8 +273,8 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
         for (const id of [block.id, ...(came ? (halves.get(block.id) ?? []) : [])]) spot(came ? "joinIns" : "joinDel", id, true);
         const to = came ? undefined : moves.get(block.id);
         const [here, there] = [block.id, to?.blockId ?? ""].map((id) => blockById(doc, id));
-        // Refuse a move in Word, and what is at the new place goes back, with all that was done to it there.
-        if (to && here && there && textOfRuns(here.runs) === textOfRuns(there.runs)) spots.at(-1)!.mark.move = to.mark.move = `${prefix}move${copies}`;
+
+        if (to && here && there) spots.at(-1)!.mark.move = to.mark.move = `${prefix}move${copies}`;
       }
       else if (block.kind === "table") spot(came ? "tableIns" : "tableDel", firstParagraph(block)?.id);
       else if (isOwnParagraph(block)) spot(came ? "nextIns" : "nextDel", block.id);
@@ -237,7 +282,80 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
     } else if (op.type === "insertTableRow") spot("rowIns", op.row.cells.flatMap((c) => c.blocks).map(firstParagraph).find((p) => p)?.id);
     else if (op.type === "removeTableRow" && inverse.type === "insertTableRow") spot("rowDel", inverse.row.cells.flatMap((c) => c.blocks).map(firstParagraph).find((p) => p)?.id);
     // That the first half no longer ends the section follows from the division.
-    else if (op.type !== "setParaStyle" || (isPageLayout(s) && !(s.groupId && (undoneWith.has(s.groupId) || (divides.has(s.groupId) && Object.keys(op.patch).length === 0))))) unsupported();
+    else if (op.type !== "setParaStyle" || (isPageLayout(s) && !undone(s) && !(s.groupId && divides.has(s.groupId) && Object.keys(op.patch).length === 0))) unsupported();
+  }
+
+  for (const id of passed) doc = applyOp(doc, { type: "removeBlock", blockId: id }).doc;
+  review = { ...review, suggestions: review.suggestions.filter((s) => !passed.has(s.anchor.start.blockId)) };
+
+  type Side = "Ins" | "Del";
+  /** What says that a block and its end came or went. */
+  const goneIn = (b: Block, side: Side): typeof spots => {
+    const [id, kind] = b.kind === "paragraph" ? [b.id, "join"] : b.kind === "table" ? [firstParagraph(b)?.id, "table"] : [b.id, "next"];
+    return spots.filter((s) => s.blockId === id && !s.textOnly && s.mark.kind === kind + side);
+  };
+  // After a table at the end Word needs a paragraph. It comes and goes with the table.
+  const end = doc.blocks.at(-1);
+  const withEnd = end?.kind === "table" ? [...goneIn(end, "Ins"), ...goneIn(end, "Del")][0]?.mark : undefined;
+  if (withEnd) {
+    const id = `${prefix}end`;
+    doc = { ...doc, blocks: [...doc.blocks, stand(id)] };
+    spots.push({ mark: { kind: withEnd.kind === "tableIns" ? "joinIns" : "joinDel", author: withEnd.author, at: withEnd.at }, blockId: id, whole: true });
+  }
+  for (const list of lists(doc.blocks)) {
+    // Word can't do without the last paragraph. When that came or went, it is the end of the one before that did.
+    const ends = list.map((b) => ({ came: goneIn(b, "Ins"), went: goneIn(b, "Del") }));
+    const last = list.length - 1;
+    let kept = last;
+    while (kept >= 0 && ends[kept]!.came.length + ends[kept]!.went.length > 0) kept--;
+    const [keeper, stretch] = [list[kept], ends.slice(kept + 1)];
+    const breaks = list.slice(kept + 1).some((b) => b.kind === "paragraph" && b.style.sectionBreak);
+    // A section that is still there keeps its last paragraph, and the next one its own.
+    const ownSection = keeper?.kind === "paragraph" && !!keeper.style.sectionBreak && !!blockById(shown, keeper.id)?.style.sectionBreak;
+    if (kept < last && list[last]!.kind === "paragraph" && keeper?.kind === "paragraph" && !breaks && !ownSection) {
+      const back = (s: (typeof spots)[number], to: number): void => {
+        if (s.whole) spots.push({ ...s, textOnly: true });
+        delete s.whole;
+        s.blockId = list[to]!.id;
+      };
+      // What is between them comes and goes as it is, whatever it is, if it does so together.
+      const together = stretch.every((e) => e.went.length === 0) || (stretch.every((e) => e.came.length === 0));
+      if (together && !(keeper.style.sectionBreak && stretch[0]!.came.length > 0)) for (const s of [...ends[last]!.came, ...ends[last]!.went]) back(s, kept);
+      else if (!keeper.style.sectionBreak && list.slice(kept).every((b) => b.kind === "paragraph")) stretch.forEach((e, i) => [...e.came, ...e.went].forEach((s) => back(s, kept + i)));
+    }
+    // Of paragraphs that become one, Word keeps how the last looks, and we how the first does.
+    for (const side of ["Ins", "Del"] as const) {
+      let by: Mark | undefined;
+      let look: ParaStyle | undefined;
+      for (const b of list) {
+        const gone = goneIn(b, side);
+        if (gone.length > 0) {
+          by ??= gone[0]!.mark;
+          if (b.kind === "paragraph" && !gone.some((s) => s.whole)) look ??= side === "Ins" ? (looked.get(b.id) ?? b.style) : b.style;
+          continue;
+        }
+        if (b.kind === "paragraph" && by && look) {
+          const now = blockById(doc, b.id) as Paragraph;
+          const [is, was] = [now.style, looked.get(b.id) ?? now.style];
+          const [next, old] = side === "Ins" ? [is, lookingLike(was, look)] : [lookingLike(is, look), was];
+          if (!sameLook(next, is)) doc = withStyles(doc, new Map([[b.id, next]]));
+          looked.set(b.id, old);
+          if (!sameLook(next, old)) noteLook(b.id, by);
+        }
+        [by, look] = [undefined, undefined];
+      }
+    }
+  }
+  // The break in front of a paragraph that came or went is no part of its text.
+  for (const s of spots.filter((x) => x.whole && !x.textOnly)) {
+    const kind = s.mark.kind === "joinIns" ? "columnIns" : "columnDel";
+    if (blockById(doc, s.blockId)?.style.columnBreakBefore && !spots.some((o) => o.blockId === s.blockId && o.mark.kind === kind)) spots.push({ mark: { kind, author: s.mark.author, at: s.mark.at }, blockId: s.blockId });
+  }
+  // Refuse a move in Word, and what is at the new place goes back, with all that was done to it there.
+  for (const name of new Set(spots.flatMap((s) => s.mark.move ?? []))) {
+    const places = spots.filter((s) => s.mark.move === name);
+    const [here, there] = places.map((s) => (s.whole && !s.textOnly ? blockById(doc, s.blockId) : undefined));
+    if (places.length !== 2 || !here || !there || textOfRuns(here.runs) !== textOfRuns(there.runs)) for (const s of places) delete s.mark.move;
   }
 
   // The writer has no bookmarks at a picture, so one stands in front of it.
@@ -463,6 +581,7 @@ class Marker {
     this.next = points.find((m) => m.kind === "nextIns" || m.kind === "nextDel");
     const came = row?.kind.endsWith("Ins") ? row : points.find((m) => m.kind === "joinIns");
     const went = row?.kind.endsWith("Del") ? row : points.find((m) => m.kind === "joinDel");
+    for (const m of points) if (m.kind === "columnIns" || m.kind === "columnDel") this.columnBreak(p, m);
     const looked = points.find((m) => m.kind === "paraFormat");
     if (!came && !went && !looked) return undefined;
     let pPr = child(p, "w:pPr");
@@ -477,6 +596,17 @@ class Marker {
     }
     rPr.children.unshift(...(came ? [make(came.move ? "w:moveTo" : "w:ins", this.by(came))] : []), ...(went ? [make(went.move ? "w:moveFrom" : "w:del", this.by(went))] : []));
     return [came, went].find((m) => m?.move);
+  }
+
+  private columnBreak(p: XmlEl, m: Mark): void {
+    const isBreak = (c: XmlChild): boolean => isEl(c) && c.tagName === "w:r" && attrOf(child(c, "w:br"), "w:type") === "column";
+    const wrap = (n: XmlEl): boolean => {
+      const i = n.children.findIndex(isBreak);
+      if (i < 0) return elsOf(n).some((c) => (c.tagName === "w:ins" || c.tagName === "w:del") && wrap(c));
+      n.children[i] = make(m.kind === "columnIns" ? "w:ins" : "w:del", this.by(m), [n.children[i]!]);
+      return true;
+    };
+    wrap(p);
   }
 
   private inlines(nodes: XmlChild[], points: Mark[], row: Mark | undefined): XmlChild[] {

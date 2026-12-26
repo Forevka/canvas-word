@@ -3,7 +3,7 @@ import { strFromU8, unzipSync } from "fflate";
 import { writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { CONTENT_TYPES_XML, documentXml, makeDocx } from "../../import/docx/fixture";
-import { deleteBackward, insertEquation, insertFragment, insertImage, insertInlineEquation, insertSectionBreak, insertTable, insertTextBox, reorderPageGroupCmd } from "../../editor/commands";
+import { deleteBackward, insertColumnBreak, insertEquation, insertFragment, insertImage, insertInlineEquation, insertPageBreak, insertSectionBreak, insertTable, insertTextBox, reorderPageGroupCmd, splitParagraph } from "../../editor/commands";
 import type { Command } from "../../editor/state";
 import { sampleDoc } from "../../model/sampleDoc";
 import { intercept } from "../intercept";
@@ -207,6 +207,52 @@ describe("tracked changes for Word", () => {
       const { bytes, warnings } = await written(suggest(has, () => [{ type: "removeBlock", blockId: "own" }]));
       expect(warnings).toEqual(["review-structure"]); // and not that a block was dropped: it isn't there
       expect(shape(open(bytes).doc)).toEqual(shape(doc));
+    });
+  });
+  describe("where paragraphs are joined and divided", () => {
+    const HEADING = '<w:pStyle w:val="Heading1"/><w:jc w:val="center"/>';
+    const body = p(r("Title"), "", HEADING) + ["One.", "Two.", "Three."].map((t) => p(r(t))).join("");
+    /** Each paragraph with how it looks. */
+    const looks = (doc: Document): string[] =>
+      doc.blocks.map((b) => (b.kind !== "paragraph" ? b.kind : `${textOfRuns(b.runs)} ${b.style.align ?? "left"}${b.style.pageBreakBefore ? " page" : ""}${b.style.columnBreakBefore ? " column" : ""}`));
+    const from = (command: Command, i: number, offset: number, j = i, to = offset): Step => (d) =>
+      command({ doc: d, selection: { anchor: { blockId: d.blocks[i]!.id, offset }, focus: { blockId: d.blocks[j]!.id, offset: to } } } as never)!.ops;
+    const cases: Record<string, Step[]> = {
+      "Enter at the end of a heading": [from(splitParagraph(), 0, 5)],
+      "Enter within one": [from(splitParagraph(), 0, 2)],
+      "a heading joined with the next": [from(deleteBackward(), 1, 0)],
+      "deleted from a heading into the text": [from(deleteBackward(), 0, 2, 2, 2)],
+      "a page break": [from(insertPageBreak(), 1, 2)],
+      "a page break in a heading": [from(insertPageBreak(), 0, 2)],
+      "a column break": [from(insertColumnBreak(), 1, 2)],
+      "joined, then moved": [from(deleteBackward(), 2, 0), move(1, 1, null)],
+      "moved, then deleted with others": [move(2, 2, 1), from(deleteBackward(), 0, 2, 3, 2)],
+      "moved to the end": [move(0, 0, null)],
+      "the last one moved": [move(3, 3, 0)],
+    };
+    // Reading takes the format of the last of what becomes one, as Word does.
+    it.each(Object.entries(cases))("%s", async (_name, steps) => {
+      const doc = start(body);
+      const now = suggest(doc, ...steps);
+      const { bytes, xml, warnings } = await save(now);
+      expect(warnings).toEqual([]);
+      expect(looks(bakeReview(now.doc, now.review, "reject"))).toEqual(looks(doc));
+      const again = open(bytes);
+      for (const how of ["accept", "reject"] as const) expect(looks(bakeReview(again.doc, again.review, how))).toEqual(looks(bakeReview(now.doc, now.review, how)));
+      // Word can't remove the end of the last paragraph.
+      expect(xml.slice(xml.lastIndexOf("<w:p>"))).not.toMatch(/<w:rPr><w:(?:ins|del|moveFrom|moveTo) [^>]*\/>/);
+    });
+
+    it("a column break is a character that came or went", async () => {
+      const doc = start(body);
+      expect((await save(suggest(doc, from(insertColumnBreak(), 1, 2)))).xml).toMatch(/<w:ins [^>]*><w:r><w:br w:type="column"\/><\/w:r><\/w:ins>/);
+      const has: Document = { ...doc, blocks: doc.blocks.map((b, i) => (i === 2 ? { ...b, style: { ...(b as Paragraph).style, columnBreakBefore: true } } as Paragraph : b)) };
+      const gone = suggest(has, () => [{ type: "setParaStyle", blockId: has.blocks[2]!.id, patch: { columnBreakBefore: false } }]);
+      const { bytes, xml } = await save(gone);
+      expect(xml).toMatch(/<w:del [^>]*><w:r><w:br w:type="column"\/><\/w:r><\/w:del>/);
+      const again = open(bytes);
+      expect(looks(bakeReview(again.doc, again.review, "reject"))).toEqual(looks(has));
+      expect(looks(bakeReview(again.doc, again.review, "accept"))).toEqual(looks(doc));
     });
   });
   it("can be written for what was changed in the editor", async () => {

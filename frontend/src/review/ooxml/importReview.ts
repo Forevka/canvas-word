@@ -68,12 +68,13 @@ const listed = (w: Map<string, string>): ImportResult["warnings"] => [...w].map(
 // ---- 1. rewriting --------------------------------------------------------------------------
 
 /** "next…": about what comes after the paragraph it is in, which is only there to hold it. */
-type Kind = "ins" | "del" | "format" | "comment" | "joinIns" | "joinDel" | "rowIns" | "rowDel" | "tableIns" | "tableDel" | "nextIns" | "nextDel";
+type Kind = "ins" | "del" | "format" | "comment" | "joinIns" | "joinDel" | "rowIns" | "rowDel" | "tableIns" | "tableDel" | "nextIns" | "nextDel" | "paraFormat" | "columnIns" | "columnDel";
 interface Mark {
   kind: Kind;
   author: UserInfo;
   at: number;
-  /** For a comment, Word's id of it. For formatting, which probes show before and after. */
+  /** For a comment, Word's id of it. For formatting, which probes show before and after. A probe
+   *  of a paragraph's format is "was" and the number of the mark that is about it. */
   ref?: string;
 }
 /** Names and ids for our bookmarks that none in the document has. */
@@ -142,12 +143,20 @@ function wholeEquations(n: XmlEl, partly: () => void): void {
     return [whole[1], whole[0]].reduce<XmlEl>((inner, by) => (by ? { ...by, children: [inner] } : inner), c);
   });
 }
+/** To begin a column belongs to the paragraph here, and is a character in Word. */
+const isColumnBreak = (change: XmlEl): boolean => {
+  const inside = elsOf(change).flatMap((c) => (c.tagName === "w:r" ? elsOf(c).filter((x) => x.tagName !== "w:rPr") : [c]));
+  return inside.length === 1 && inside[0]!.tagName === "w:br" && attrOf(inside[0], "w:type") === "column";
+};
 const EQUATIONS = "Tracked changes within equations, and of some that are on a line of their own, were accepted.";
 const ASIDE = ["w:pPr", "w:bookmarkStart", "w:bookmarkEnd", "w:proofErr", "w:commentRangeStart", "w:commentRangeEnd"];
 
 class Rewriter {
   readonly marks: Mark[] = [];
   private readonly probes = new Map<string, { style: string | undefined; before: XmlEl | undefined; after: XmlEl | undefined }>();
+  /** How paragraphs looked, by the mark that is about it. */
+  private readonly looked = new Map<number, XmlEl>();
+  private inTable = false;
   private readonly ranged = new Set<string>();
   private readonly openComments = new Map<string, number>();
   /** Whether we are in a table row that came or went, and what happens in it is part of that. */
@@ -169,6 +178,11 @@ class Rewriter {
         this.start(n), make("w:r", {}, [...(p[which] ? [p[which]!] : []), make("w:t", {}, ["x"])]), this.end(n),
       ]);
     }));
+    for (const [about, was] of this.looked) {
+      const n = this.add({ kind: "paraFormat", author: userOf(undefined), at: 0, ref: `was ${about}` });
+      without(was, "w:rPr", "w:sectPr");
+      probes.push(make("w:p", {}, [was, this.start(n), make("w:r", {}, [make("w:t", {}, ["x"])]), this.end(n)]));
+    }
     const last = body.children.findIndex((c) => isEl(c) && c.tagName === "w:sectPr");
     body.children.splice(last < 0 ? body.children.length : last, 0, ...probes);
     return this.marks;
@@ -263,6 +277,14 @@ class Rewriter {
     const style = attrOf(child(pPr, "w:pStyle"), "w:val");
     p.children = this.inlines(p.children, style);
     if (!pPr) return p;
+    const change = child(pPr, "w:pPrChange");
+    // In a table it depends on that too how a paragraph looks.
+    const was = this.inTable ? undefined : child(change, "w:pPr");
+    if (was) {
+      without(pPr, "w:pPrChange");
+      p.children.push(...this.point("paraFormat", change));
+      this.looked.set(this.marks.length - 1, was);
+    }
     this.properties(pPr, "paragraph");
     const sectPr = child(pPr, "w:sectPr");
     if (sectPr) this.properties(sectPr, "section");
@@ -290,11 +312,13 @@ class Rewriter {
           if (this.row === "went") return [];
           if (this.row === "came") return this.inlines(node.children, style, inside);
           if (has(node, ...DRAWINGS)) this.warn("review-images", "Images that were added or removed in tracked changes were accepted as they are.");
+          if (isColumnBreak(node)) return [...node.children, ...this.point("columnIns", node)];
           if (child(node, "m:oMathPara")) this.warn("review-equations", EQUATIONS);
           return this.around("ins", node, this.inlines(node.children, style, [...inside, node]));
         case "w:moveFrom": case "w:del":
           if (node.tagName === "w:moveFrom") this.moved();
           if (this.row === "went") return this.inlines(node.children, style, [...inside, node]);
+          if (isColumnBreak(node)) return [...node.children, ...this.point("columnDel", node)];
           if (child(node, "m:oMathPara")) {
             this.warn("review-equations", EQUATIONS);
             without(node, "m:oMathPara");
@@ -365,10 +389,11 @@ class Rewriter {
       for (const tc of elsOf(tr).filter((c) => c.tagName === "w:tc")) {
         const tcPr = child(tc, "w:tcPr");
         if (tcPr) this.properties(tcPr, "table");
-        const outer = this.row;
+        const [outer, deep] = [this.row, this.inTable];
+        this.inTable = true;
         this.row = outer === "went" || went ? "went" : (outer ?? (came ? "came" : undefined));
         tc.children = this.blocks(tc.children);
-        this.row = outer;
+        [this.row, this.inTable] = [outer, deep];
       }
       const by = went ?? came;
       if (!by || (whole && i > 0) || this.row === "went" || (this.row === "came" && !went)) continue;
@@ -470,13 +495,15 @@ function build(imported: Document, marks: Mark[], prefix: string, comments: Map<
   if (others.length) doc.bookmarks = Object.fromEntries(others);
   else delete doc.bookmarks;
   const looks = new Map<string, CharStyle>();
+  const paraLooks = new Map<number, ParaStyle>();
   const probes = new Set<string>();
   for (const [n, m] of marks.entries()) {
-    const which = m.kind === "format" ? /^(?:before|after) /.exec(m.ref!) : null;
+    const which = /^(?:before|after|was) /.exec(m.kind === "format" || m.kind === "paraFormat" ? (m.ref ?? "") : "");
     const id = at.get(n)?.start.blockId;
     if (!which || id === undefined) continue;
     const p = doc.blocks.find((b): b is Paragraph => b.id === id && b.kind === "paragraph");
-    if (p?.runs[0]) looks.set(m.ref!, p.runs[0].style);
+    if (p && m.kind === "paraFormat") paraLooks.set(Number(m.ref!.slice(4)), p.style);
+    else if (p?.runs[0]) looks.set(m.ref!, p.runs[0].style);
     probes.add(id);
     at.delete(n);
   }
@@ -568,7 +595,7 @@ function build(imported: Document, marks: Mark[], prefix: string, comments: Map<
   // Structure. The document in the file has everything: what came and what went. Going
   // back from there over what came tells how to reject it; going on over what went leads
   // to the document as the editor shows it.
-  const spots = [...at].map(([n, r]) => ({ m: marks[n]!, id: r.end.blockId })).filter((s) => /^(?:join|row|table|next)/.test(s.m.kind)).sort((a, b) => (place.get(b.id) ?? 0) - (place.get(a.id) ?? 0));
+  const spots = [...at].map(([n, r]) => ({ m: marks[n]!, n, id: r.end.blockId })).filter((s) => /^(?:join|row|table|next|para|column)/.test(s.m.kind)).sort((a, b) => (place.get(b.id) ?? 0) - (place.get(a.id) ?? 0));
   const structural = (m: Mark, op: Op, inverse: Op, blockId: string, groupId: string, point: DocPosition = { blockId, offset: 0 }): Suggestion => ({
     id: freshId(), kind: "structural", anchor: { start: point, end: point }, author: m.author, createdAt: m.at, structural: { op: wireOps([op])[0]!, inverse: wireOps([inverse])[0]!, blockId, ...(op.type === "mergeParagraphs" ? { seam: true } : {}) }, groupId,
   });
@@ -580,17 +607,45 @@ function build(imported: Document, marks: Mark[], prefix: string, comments: Map<
   };
   const lost = (): void => warn("review-paragraph-marks", "Some added or removed paragraph breaks could not be tracked, and were accepted as they are.");
 
+  /** What comes after what came or went: in Word it gets the format of both. */
+  const joined = new Set<string>();
+  for (const { m, id } of spots) {
+    const spot = /^(?:join|table|next)/.test(m.kind) ? siblings(doc, m.kind.startsWith("table") ? (rowOf(doc.blocks, id)?.table.id ?? id) : id) : undefined;
+    const after = spot?.list[spot.index + 1];
+    if (after) joined.add(after.id);
+  }
+  /** How a paragraph looks changes with the one before it, so they are decided together. */
+  const looksOf = new Map<string, Suggestion[]>();
+  const together = (id: string, groupId: string): void => looksOf.get(id)?.forEach((s) => (s.groupId = groupId));
+  const note = (id: string, s: Suggestion): Suggestion => (looksOf.set(id, [...(looksOf.get(id) ?? []), s]), s);
+
   const came: Suggestion[][] = [];
   let past = doc;
-  for (const { m, id } of spots) {
+  for (const { m, n, id } of spots) {
     const group = freshId();
     const spot = siblings(past, id);
+    const own = spot?.list[spot.index];
+    if ((m.kind === "paraFormat" || m.kind === "columnIns") && own?.kind === "paragraph") {
+      const { columnBreakBefore, ...others } = own.style;
+      const was = m.kind === "columnIns" ? others : paraLooks.get(n);
+      const { sectionBreak: _none, ...look } = was ?? {};
+      const target = { ...look, ...(own.style.sectionBreak ? { sectionBreak: own.style.sectionBreak } : {}), ...(m.kind === "paraFormat" && columnBreakBefore ? { columnBreakBefore } : {}) } as ParaStyle;
+      const op = was && restyle(id, own.style, target);
+      const onlyStart = op && [...Object.keys(op.patch), ...(op.unset ?? [])].every((k) => k === "pageBreakBefore" || k === "columnBreakBefore");
+      if (op && (onlyStart || joined.has(id))) {
+        const back = applyOp(past, op);
+        came.push([note(id, structural(m, back.inverse, op, id, group))]);
+        past = back.doc;
+      } else if (op) warn("review-paragraph-format", "Tracked changes of paragraph formatting were accepted.");
+      continue;
+    }
     if (m.kind === "joinIns" && spot) {
       const [first, next] = [spot.list[spot.index] as Paragraph, spot.list[spot.index + 1]];
       if (next?.kind === "paragraph") {
         const merge = completeOp(past, { type: "mergeParagraphs", firstBlockId: id });
         const back = applyOp(past, merge);
         const records = [structural(m, back.inverse, merge, next.id, group)];
+        together(next.id, group);
         past = back.doc;
         // In Word the paragraph that stays is the second one, with how it looks.
         const looks = restyle(id, first.style, next.style);
@@ -640,11 +695,18 @@ function build(imported: Document, marks: Mark[], prefix: string, comments: Map<
         const looks = restyle(id, first.style, next.style);
         if (looks) went.push(structural(m, looks, step(looks), id, group));
         const merge = completeOp(doc, { type: "mergeParagraphs", firstBlockId: id });
+        together(next.id, group);
         went.push(structural(m, merge, step(merge), id, group, { blockId: id, offset: lengthOf(first) }));
       } else if (next && wholly(id, "delete")) {
         const op: Op = { type: "removeBlock", blockId: id };
         went.push(structural(m, op, step(op), next.id, group));
       } else lost();
+    }
+    const own = spot?.list[spot.index];
+    if (m.kind === "columnDel" && own?.kind === "paragraph") {
+      const { columnBreakBefore: _none, ...without } = own.style;
+      const op = restyle(id, own.style, without);
+      if (op) went.push(note(id, structural(m, op, step(op), id, group)));
     }
     if (m.kind === "nextDel") {
       const op: Op = { type: "removeBlock", blockId: id };
@@ -680,7 +742,7 @@ const attempt = (doc: Document, op: Op) => {
 };
 
 /** Make a paragraph look like another, or undefined if it does already. */
-function restyle(blockId: string, from: ParaStyle, to: ParaStyle): Op | undefined {
+function restyle(blockId: string, from: ParaStyle, to: ParaStyle): Extract<Op, { type: "setParaStyle" }> | undefined {
   const { sectionBreak: _a, ...now } = from;
   const { sectionBreak: _b, ...then } = to;
   const keys = [...new Set([...Object.keys(now), ...Object.keys(then)])] as (keyof typeof now)[];

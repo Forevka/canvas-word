@@ -429,6 +429,10 @@ pattern. `view` reuses the existing readonly chrome-hiding path.
     There are no bookmarks at a picture, text box or equation, so a paragraph stands in front of it to
     hold one, in both directions. What Word can't track is written as accepted, with a warning: it must
     never come back into the document without a mark.
+    Of paragraphs that become one, Word keeps the format of the last, and the editor that of the first.
+    So the last gets the format it should have, and the old one as `w:pPrChange`. Nor can Word remove
+    the end of the last paragraph: when that came or went, the end of the one before is marked instead.
+    All of this was tried in Word itself; `word.ts` knows about text only.
   - What Word would give for accept-all and reject-all is worked out from the XML alone in
     `word.ts`, and the tests hold both sides to it.
 
