@@ -2,7 +2,7 @@
 // of our model. Nothing here depends on the document it goes into: editor/paste.ts gives
 // the pieces its styles, lists and ids.
 
-import { cleanSource, isHiddenBookmark, levelIndentPx, type CharStyle, type ListNumberFormat, type ParaStyle, type Source } from "@cw/shared";
+import { cleanSource, isHiddenBookmark, levelIndentPx, type CellBorder, type CellBorders, type CharStyle, type ListNumberFormat, type ParaStyle, type Source } from "@cw/shared";
 
 export interface PastedRun {
   text: string;
@@ -46,13 +46,20 @@ export interface PastedCell {
   rowSpan?: number;
   shading?: string;
   vAlign?: "center" | "bottom";
+  /** What every cell has, or none: a source that says nothing of lines leaves them to us. */
+  borders?: CellBorders;
+  widthPx?: number;
+  /** Of the table's width. */
+  widthPercent?: number;
 }
 
 export interface PastedTable {
   kind: "table";
   rows: PastedCell[][];
-  /** Column widths, if the source gives all of them. */
+  /** Column widths, if the source gives all of them; otherwise its cells may tell. */
   widthsPx?: number[];
+  /** Of the text's width, if the source counts that way for the cells as well. */
+  percent?: number;
 }
 
 /** A list of sources, which is made from what is cited where it goes. */
@@ -127,6 +134,55 @@ function cssColor(value: string | undefined): string | null {
   return NAMED[/^[a-z]+/.exec(v)?.[0] ?? ""] ?? null;
 }
 
+const SIDES = ["top", "right", "bottom", "left"] as const;
+const LINE_PARTS = ["style", "width", "color"] as const;
+
+const partsOf = (value: string | undefined): string[] => value?.toLowerCase().match(/[^\s()]+(\([^()]*\))?/g) ?? [];
+
+/** A line such as "solid windowtext .5pt", in any order; undefined for none. The first of each kind counts. */
+function lineOf(parts: string[]): CellBorder | undefined {
+  const kind = parts.find((p) => /^(none|hidden|solid|double|dash|dot|groove|ridge|inset|outset|triple|wave|three-d|thi(n|ck)-)/.test(p));
+  const width = parts.map(lengthPx).find((w) => w !== null) ?? 1;
+  const paint = parts.find((p) => cssColor(p) !== null || /^transparent$|^rgba\(.*[,/]\s*0\)$/.test(p)) ?? "black";
+  const color = cssColor(paint);
+  if (!kind || /^(none|hidden)/.test(kind) || width <= 0 || !color) return undefined;
+  // A double line is as wide as both and the gap between them.
+  if (kind.includes("double")) return { color, widthPx: Math.min(MAX_LINE, width / 3), style: "double" };
+  const style = kind.includes("dash") ? "dashed" : kind.includes("dot") ? "dotted" : undefined;
+  return { color, widthPx: Math.min(MAX_LINE, width), ...(style ? { style } : {}) };
+}
+
+/** The lines of a cell. For other programs, Word makes a line thicker and leaves out one that the cell beside has;
+ *  for itself it writes how it is. */
+function linesOf(css: Css): CellBorders {
+  const out: CellBorders = {};
+  SIDES.forEach((side, i) => {
+    const word = css.get(`mso-border-${side}-alt`) ?? css.get("mso-border-alt");
+    const parts = partsOf(word);
+    if (!word) {
+      // From what is said of this side alone to what is said of all.
+      for (const name of LINE_PARTS) parts.push(...partsOf(css.get(`border-${side}-${name}`)));
+      parts.push(...partsOf(css.get(`border-${side}`)));
+      for (const name of LINE_PARTS) {
+        const all = partsOf(css.get(`border-${name}`));
+        if (all.length > 0) parts.push(all[i] ?? all[i - 2] ?? all[0]!);
+      }
+      parts.push(...partsOf(css.get("border")));
+    }
+    const line = lineOf(parts);
+    if (line) out[side] = line;
+  });
+  return out;
+}
+
+function widthOf(css: Css, attribute: string): { widthPx?: number; widthPercent?: number } {
+  const stated = css.get("width") ?? "";
+  const px = lengthPx(stated) ?? Number.parseFloat(attribute.endsWith("%") ? "" : attribute);
+  if (px > 0) return { widthPx: px };
+  const percent = Number.parseFloat([stated, attribute].find((w) => w.endsWith("%")) ?? "");
+  return percent > 0 ? { widthPercent: percent } : {};
+}
+
 /** Whether text of this colour would be hard to read on a white page. */
 function tooLight(hex: string): boolean {
   const [r, g, b] = [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16));
@@ -135,6 +191,8 @@ function tooLight(hex: string): boolean {
 
 /** Longer than anything that is read here, such as a picture in the background. */
 const MAX_VALUE = 1000;
+/** Word's widest line, 6 points. */
+const MAX_LINE = 8;
 
 function declarations(text: string, into: Css = new Map()): Css {
   const add = (d: string): void => {
@@ -189,7 +247,7 @@ function readRule(sheet: Sheet, selector: string, body: string): void {
   const level = /^@list\s+(l\d+:level\d+)$/i.exec(selector);
   if (level) sheet.levels.set(level[1]!.toLowerCase(), css);
   if (selector.startsWith("@")) return;
-  const used = [...css].filter(([name]) => USED.has(name));
+  const used = [...css].filter(([name]) => USED.has(name) || /^(mso-)?border/.test(name));
   for (const part of selector.split(",")) {
     const key = part.trim().toLowerCase();
     if (/^[a-z0-9]*(\.[\w-]+)?$/.test(key)) sheet.rules.set(key, new Map([...(sheet.rules.get(key) ?? []), ...used]));
@@ -552,10 +610,13 @@ class Reader {
     this.end();
     const rows: HtmlNode[] = [];
     const cols: HtmlNode[] = [];
+    const ruler: HtmlNode[] = [];
     const find = (n: HtmlNode): void => {
       for (const child of Array.from(n.childNodes)) {
         const tag = child.nodeName.toUpperCase();
-        if (tag === "TR") rows.push(child);
+        // Office ends a table whose cells don't line up with an empty row that only has the widths.
+        if (tag === "TR" && child.getAttribute?.("height") === "0" && !child.textContent?.trim()) ruler.push(child);
+        else if (tag === "TR") rows.push(child);
         else if (tag === "COL") cols.push(child);
         else if (/^(THEAD|TBODY|TFOOT|COLGROUP)$/.test(tag)) find(child);
         else if (tag === "CAPTION") this.node(child, style, false);
@@ -564,6 +625,7 @@ class Reader {
     find(node);
     this.end();
     const cellsOf = (row: HtmlNode): HtmlNode[] => Array.from(row.childNodes).filter((n) => /^T[DH]$/i.test(n.nodeName));
+    if (cols.length === 0) cols.push(...ruler.flatMap(cellsOf));
     const total = rows.reduce((n, r) => n + cellsOf(r).length, 0);
     // A page that is laid out with tables isn't a table.
     if (total <= 1 || /^(presentation|none)$/.test(attr("role"))) {
@@ -571,20 +633,27 @@ class Reader {
       return;
     }
     const base = charOf("TABLE", this.css(node), style, null);
-    const width = (n: HtmlNode): number | null => {
-      const px = lengthPx(this.css(n).get("width")) ?? Number.parseFloat(/%/.test(n.getAttribute?.("width") ?? "%") ? "" : n.getAttribute!("width")!);
-      return px > 0 ? px : null;
-    };
     const out = rows.map((row) => {
       const rowStyle = charOf("TR", this.css(row), base, null);
       return cellsOf(row).map((c) => this.cell(c, rowStyle));
     });
+    // A table of Word's without lines says nothing of them.
+    const lined =
+      /^Mso/i.test(attr("class")) ||
+      out.some((r) => r.some((c) => Object.keys(c.borders!).length > 0)) ||
+      rows.some((r) => cellsOf(r).some((c) => /border(-(top|right|bottom|left|style))?:\s*none/i.test(c.getAttribute?.("style") ?? "")));
+    if (!lined) for (const c of out.flat()) delete c.borders;
     const count = out.reduce((most, r) => Math.max(most, r.reduce((n, c) => n + (c.colSpan ?? 1), 0)), 0);
     const spans = cols.map((c) => spanOf(c.getAttribute?.("span")));
     const fits = count <= MAX_SPAN && spans.reduce((n, span) => n + span, 0) === count;
-    const widths = fits ? cols.flatMap((c, i) => new Array<number | null>(spans[i]!).fill(width(c))) : cellsOf(rows[0]!).map(width);
-    const known = widths.length === count && widths.every((w) => w !== null);
-    this.out.push({ kind: "table", rows: out, ...(known ? { widthsPx: widths as number[] } : {}) });
+    const widths = fits ? cols.flatMap((c, i) => new Array<number | undefined>(spans[i]!).fill(widthOf(this.css(c), c.getAttribute?.("width") ?? "").widthPx)) : [];
+    const known = widths.length === count && widths.every((w) => w !== undefined);
+    this.out.push({
+      kind: "table",
+      rows: out,
+      ...(known ? { widthsPx: widths as number[] } : {}),
+      ...(out.flat().every((c) => c.widthPercent) ? { percent: Math.min(100, widthOf(this.css(node), attr("width")).widthPercent ?? 100) } : {}),
+    });
   }
 
   private cell(node: HtmlNode, style: Partial<CharStyle>): PastedCell {
@@ -603,7 +672,7 @@ class Reader {
     this.open = outside.open;
     this.lastList = null;
     if (align) for (const b of blocks) if (b.kind === "text") b.para.align ??= align;
-    const cell: PastedCell = { blocks };
+    const cell: PastedCell = { blocks, borders: linesOf(css), ...widthOf(css, attr("width")) };
     const [colSpan, rowSpan] = [spanOf(attr("colspan")), spanOf(attr("rowspan"), MAX_ROWS)];
     if (colSpan > 1) cell.colSpan = colSpan;
     if (rowSpan > 1) cell.rowSpan = rowSpan;
