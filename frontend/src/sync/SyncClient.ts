@@ -197,7 +197,7 @@ export class SyncClient {
   private ackTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly listeners = new AbortController();
 
-  /** Live changes that have to wait: for a catch-up to finish, or for the editor. */
+  /** Live changes that have to wait: for "ready", for a catch-up to finish, or for the editor. */
   private held: Change[] = [];
   private catchingUp = false;
   private paused = false;
@@ -466,10 +466,12 @@ export class SyncClient {
   private receive(change: Change): void {
     if (change.id === this.inflight?.id) this.stopAckTimer(); // the server is alive
     this.held.push(change);
-    if (!this.catchingUp && !this.paused) this.deliverHeld();
+    this.deliverHeld();
   }
 
   private deliverHeld(): void {
+    // One can come before "ready", and be newer than the head that says.
+    if (!this.admitted || this.catchingUp || this.paused) return;
     for (const c of this.held.splice(0)) this.deliver(c);
   }
 
@@ -480,7 +482,7 @@ export class SyncClient {
     this.paused = paused;
     if (paused) return;
     for (const w of this.resumeWaiters.splice(0)) w();
-    if (!this.catchingUp) this.deliverHeld();
+    this.deliverHeld();
   }
 
   private whenResumed(): Promise<void> | void {
