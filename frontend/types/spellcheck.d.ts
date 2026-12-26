@@ -27,5 +27,7 @@ export interface LocalSpellcheck extends SpellcheckOptions {
   destroy(): void;
 }
 
-/** Create a spellchecker from dictionaries. Files are fetched when first needed. */
+/** Create a spellchecker from dictionaries. Files are fetched when first needed. It is for English:
+ *  it knows no compounds, as German has, and takes too long to read dictionaries with very many word
+ *  forms, such as those of Italian and Portuguese. */
 export declare function localSpellcheck(opts: LocalSpellcheckOptions): LocalSpellcheck;

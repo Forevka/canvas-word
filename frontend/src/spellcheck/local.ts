@@ -6,7 +6,9 @@
 //     dictionaries: { "en-US": { aff: "/dict/en.aff", dic: "/dict/en.dic" } },
 //   }) });
 //
-// It works in a worker: reading a dictionary takes a good part of a second.
+// It works in a worker: reading a dictionary takes a good part of a second. nspell knows no compounds
+// (COMPOUNDBEGIN and the like), so German won't do, and it writes out every form of every word
+// when it reads a dictionary, which takes too long for Italian or Portuguese.
 
 import type { SpellcheckOptions } from "./spellcheck";
 import type { FromSpellWorker, ToSpellWorker } from "./worker";
