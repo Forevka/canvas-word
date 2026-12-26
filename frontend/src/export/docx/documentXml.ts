@@ -31,7 +31,7 @@ import type {
   TableRow,
 } from "@cw/shared";
 import type { BibliographyData, CarriedObject, CitationItem, DerivedCitations, Document, FieldSpec } from "@cw/shared";
-import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, isBibliography, isForeignField, isHiddenParagraph, isHostField, isPageBreakOnly, itemsOf, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns } from "@cw/shared";
+import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, isBibliography, isForeignField, isFormField, isHiddenParagraph, isHostField, isPageBreakOnly, itemsOf, normSdtPath, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns } from "@cw/shared";
 import { PAGE_BORDER_DEFAULT_SPACE } from "../../paint/paintStyle";
 import { anchorAsRead, DRAWING_NS } from "../../import/docx/anchor";
 import { HOLDS, indentXml, listPlace, LOOSE, PLAIN, xmlOf } from "../../import/docx/carry";
@@ -45,6 +45,7 @@ import { MediaManager } from "./mediaPack";
 import { REL, RelManager } from "./relationships";
 import { objectParagraphXml, objectSpacingXml, paraBordersXml, paraCoreXml, runPropsXml as rPrXml, shdClearXml, shdFillXml } from "./styleProps";
 import { CARRIED_OBJECT, carriedXml, objectXml, type PartWriter } from "./carry";
+import { formEdges, formOf, type Form, type FormEdge } from "./formFields";
 import { orderChildren, PPR_ORDER, SECTPR_ORDER, TBLPR_ORDER, TCPR_ORDER } from "./schemaOrder";
 import { getBlockType } from "../../blockRegistry";
 import { columnWidths, DEFAULT_CELL_MARGIN, sizeAsRead } from "../../import/docx/tableWidth";
@@ -483,7 +484,7 @@ function paragraphXml(p: Paragraph, ctx: PartCtx): string {
   const markRun = (isEmpty || (isHiddenParagraph(p) && !p.style.markShown)) && p.runs[0] ? p.runs[0].style : undefined;
   const breakOnly = isEmpty && isPageBreakOnly(p);
   const pPr = pPrXml(p.style, ctx, markRun, breakOnly) + (breakOnly ? PAGE_BREAK : "") + (ctx.lead?.blockId === p.id ? ctx.lead.xml : "") + (p.style.columnBreakBefore ? COLUMN_BREAK : "");
-  const runs = withEdges(isEmpty ? [] : p.runs, ctx.edges?.get(p));
+  const runs = withEdges(isEmpty ? [] : withoutForms(p.runs, ctx), ctx.edges?.get(p));
   const marks = ctx.bookmarksByBlock.get(p.id);
   const pAttrs = paraIdAttrs(p, ctx);
 
@@ -511,6 +512,10 @@ function paragraphXml(p: Paragraph, ctx: PartCtx): string {
   };
   let ri = 0;
   while (ri < runs.length) {
+    if (FORM_ENDS.has(runs[ri]!)) {
+      body += singleRun(runs[ri++]!, ctx);
+      continue;
+    }
     flush(cum);
     // Keep built-in inline fields whole: emit the contiguous fieldId-tagged runs as
     // one complex field (begin/instr/separate/result/end) via fieldRunsXml, exactly
@@ -533,7 +538,7 @@ function paragraphXml(p: Paragraph, ctx: PartCtx): string {
       // adjacent same-style runs coalesce on import). Atomic runs are never split —
       // a marker inside a field (handled above), equation, symbol, note reference,
       // or page-number token flushes at the boundary, which re-imports as one unit.
-      const atomic = !!(run.style.equation || run.style.symbol || run.style.footnoteRef
+      const atomic = EDGES.has(run) || !!(run.style.equation || run.style.symbol || run.style.footnoteRef
         || run.style.endnoteRef || (ctx.fieldTokens && PAGE_TOKEN_TEST.test(run.text)));
       if (!atomic && mi < sorted.length && sorted[mi]!.offset < end) {
         let pos = cum;
@@ -1174,27 +1179,35 @@ function tocFieldXml(entries: Paragraph[], ctx: PartCtx): string {
 // Zotero, or what the host works out. The runs say where one begins and ends, and nothing
 // beyond that is written into it: whoever it belongs to replaces all that it holds.
 
-interface Edge {
-  offset: number;
-  xml: string;
-  end?: boolean;
-}
-/** The beginning or end of a field, among the runs of a paragraph. */
+type Edge = FormEdge;
+/** The beginning or end of a field, among the runs of a paragraph, or all of one. */
 const EDGES = new WeakMap<Run, string>();
+/** The ends of form fields: a bookmark that ends there has all of the field, as in Word. */
+const FORM_ENDS = new WeakSet<Run>();
 
 function withEdges(runs: Run[], edges: readonly Edge[] | undefined): Run[] {
   if (!edges) return runs;
   const out: Run[] = [];
   let [rest, at] = [runs, 0];
   // The end of one field comes before the beginning of the next.
-  for (const { offset, xml } of [...edges].sort((a, b) => a.offset - b.offset || Number(!!b.end) - Number(!!a.end))) {
-    const [head, tail] = splitRunsAt(rest, offset - at);
+  for (const { offset, xml, ofForm, says, controls } of [...edges].sort((a, b) => a.offset - b.offset || Number(!!b.end) - Number(!!a.end))) {
+    const [head, behind] = splitRunsAt(rest, offset - at);
     out.push(...head);
+    if (says) {
+      const [said, tail] = splitRunsAt(behind, says);
+      const whole: Run = { text: textOfRuns(said), style: said[0]!.style };
+      EDGES.set(whole, xml);
+      out.push(whole);
+      [rest, at] = [tail, offset + says];
+      continue;
+    }
+    const tail = behind;
     // It goes into the content controls that go on across it.
     const [before, after] = [out.at(-1)?.style.sdtPath ?? [], tail[0]?.style.sdtPath ?? []];
     const differs = before.findIndex((id, i) => after[i] !== id);
-    const run: Run = { text: "", style: { ...DEFAULT_CHAR_STYLE, sdtPath: differs < 0 ? before : before.slice(0, differs) } };
+    const run: Run = { text: "", style: { ...DEFAULT_CHAR_STYLE, sdtPath: controls ?? (differs < 0 ? before : before.slice(0, differs)) } };
     EDGES.set(run, xml);
+    if (ofForm) FORM_ENDS.add(run);
     out.push(run);
     [rest, at] = [tail, offset];
   }
@@ -1275,7 +1288,29 @@ function regionEdges(blocks: readonly Block[], ctx: PartCtx): Map<Block, Edge[]>
       else put(z, { offset: to, xml: ends, end: true });
     }
   }
+  // A form field is within the others: it ends before them, and begins after them.
+  for (const [b, edges] of formEdges(blocks, (id) => formById(id, ctx), rPrXml, (text) => ctx.warn("form-field-text", text))) {
+    out.set(b, [...edges.filter((e) => e.end), ...(out.get(b) ?? []), ...edges.filter((e) => !e.end)]);
+  }
   return out;
+}
+
+const FORMS = new WeakMap<SdtProps, { form: Form | undefined }>();
+function formById(id: string, ctx: PartCtx): Form | undefined {
+  const props = ctx.sdts[id];
+  if (!props || !isFormField(props)) return undefined;
+  let known = FORMS.get(props);
+  if (!known) FORMS.set(props, (known = { form: formOf(props) }));
+  return known.form;
+}
+
+/** Without the controls that are written as fields. */
+function withoutForms(runs: Run[], ctx: PartCtx): Run[] {
+  return runs.map((r) => {
+    const { sdtPath } = r.style;
+    if (!sdtPath?.some((id) => formById(id, ctx))) return r;
+    return { ...r, style: { ...r.style, sdtPath: normSdtPath(sdtPath.filter((id) => !formById(id, ctx))) } };
+  });
 }
 
 /** The place of a citation of Zotero, Mendeley or EndNote of which only the paragraph is

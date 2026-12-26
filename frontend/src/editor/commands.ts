@@ -8,7 +8,7 @@ import type { BookmarkRange, DocPosition, DocSelection, GridRect, GridSlot } fro
 import { insertedSpacing, isCollapsed, BAND_CONTAINERS } from "@cw/shared";
 import type { ImagePropsPatch, Op, SectionGeometry, ShapePropsPatch, TablePropsPatch } from "@cw/shared";
 import { applyOp, sliceRuns, applyStylePatchToRuns, mapTextInRuns, splitRunsAt, normalizeRuns, ptToPx, pxToPt, containerOf, containerBlocks, containerListOf, locateImage, locateEquation, locateShape, locateBlock, tableById, freshId } from "@cw/shared";
-import { inSdt, innermostSdtId, pushSdt, removeSdt, ancestryThrough } from "@cw/shared";
+import { inSdt, innermostSdtId, isFormField, pushSdt, removeSdt, ancestryThrough, FORM_BLANK } from "@cw/shared";
 import { buildTableGrid, cellsInRect, gridOriginOfCell, lineOpFor, linesOf, mergeRows, normalizeRect, rebuildRows, unmergeRows } from "@cw/shared";
 import type { CellSelection } from "./state";
 import {
@@ -201,12 +201,69 @@ export function insertText(text: string, origin: TransactionOrigin = "typing"): 
     const op: Op = { type: "insertText", at: base.at, text };
     // A pending toggle at a collapsed caret styles the next typed text.
     const block = blockById(state.doc, base.at.blockId);
-    const inherited = block ? typingStyleAt(block.runs, base.at.offset) : undefined;
+    const inherited = block ? besideForm(state.doc, block, typingStyleAt(block.runs, base.at.offset)) : undefined;
     if (inherited && (state.pendingStyle || styleAtRuns(block!.runs, base.at.offset) !== inherited)) {
       op.style = { ...inherited, ...state.pendingStyle };
     }
     base.ops.push(op);
     return tr(base.ops, caret(base.at.blockId, base.at.offset + text.length), origin);
+  };
+}
+
+/** What is typed right beside a box or a choice of a form isn't in it, nor is what is typed in a
+ *  new paragraph after a text field. */
+function besideForm(doc: EditorState["doc"], p: Paragraph, style: CharStyle | undefined): CharStyle | undefined {
+  const id = style && innermostSdtId(style);
+  const props = id !== undefined ? doc.sdts?.[id] : undefined;
+  if (!isFormField(props) || (props!.type === "plainText" && textOfRuns(p.runs))) return style;
+  return { ...style!, sdtPath: removeSdt(style!.sdtPath, id!) };
+}
+
+/** Whether a place is right before or after a box or a choice of a form, and not in it. */
+export function besideFormChoice(doc: EditorState["doc"], pos: DocPosition): boolean {
+  const id = inlineSdtAtPosition(doc, pos);
+  const props = id ? doc.sdts?.[id] : undefined;
+  if (!isFormField(props) || props!.type === "plainText") return false;
+  return findSdtRanges(doc, id!).some((r) => r.blockId === pos.blockId && (r.start === pos.offset || r.end === pos.offset));
+}
+
+/** The text field of a form that is selected whole: what is typed then goes into it. */
+export function selectedFormField(state: Pick<EditorState, "doc" | "selection">): string | null {
+  const { doc, selection } = state;
+  if (!selection || selection.anchor.blockId !== selection.focus.blockId) return null;
+  const [start, end] = [Math.min(selection.anchor.offset, selection.focus.offset), Math.max(selection.anchor.offset, selection.focus.offset)];
+  const style = styleOfCharAt(blockById(doc, selection.focus.blockId)?.runs ?? [], start);
+  const id = style && innermostSdtId(style);
+  const props = id !== undefined ? doc.sdts?.[id] : undefined;
+  if (!isFormField(props) || props!.type !== "plainText" || props!.lockContent) return null;
+  const ranges = findSdtRanges(doc, id!);
+  return ranges.length === 1 && ranges[0]!.start === start && ranges[0]!.end === end ? id! : null;
+}
+
+/** Enter in a form. A text field can have several paragraphs, as in Word. After one that nobody
+ *  has filled in, and beside a box or a choice, the next paragraph begins. Null: not here. */
+export function splitAtFormField(doc: EditorState["doc"], pos: DocPosition): Command | null {
+  const id = inlineSdtAtPosition(doc, pos);
+  const props = id ? doc.sdts?.[id] : undefined;
+  if (!isFormField(props) || props!.lockContent) return null;
+  if (props!.type !== "plainText") return besideFormChoice(doc, pos) ? splitParagraph() : null;
+  const blank = props!.placeholder ? findSdtRanges(doc, id!).find((r) => r.blockId === pos.blockId) : undefined;
+  return blank ? (state) => splitParagraph()({ ...state, selection: caret(blank.blockId, blank.end) }) : splitParagraph();
+}
+
+/** As `command`, but a text field of a form that would lose all its text is empty then, as in
+ *  Word, and isn't gone. */
+export function keepingFormField(command: Command): Command {
+  return (state) => {
+    const done = command(state);
+    const [op] = done?.ops.length === 1 ? done.ops : [];
+    if (op?.type !== "deleteRange") return done;
+    const style = styleOfCharAt(blockById(state.doc, op.blockId)?.runs ?? [], op.start);
+    const id = style && innermostSdtId(style);
+    if (id === undefined || !isFormField(state.doc.sdts?.[id]) || state.doc.sdts![id]!.type !== "plainText") return done;
+    const [all, more] = findSdtRanges(state.doc, id);
+    if (more || all?.start !== op.start || all.end !== op.end) return done;
+    return setSdtContent(id, FORM_BLANK, { placeholder: true })(state);
   };
 }
 
@@ -1500,9 +1557,9 @@ export function setSdtContent(id: string, text: string, patch: Partial<SdtProps>
         type: "insertText",
         at: { blockId: range.blockId, offset: range.start },
         text,
-        style: { ...base, color: props.placeholder ? "#202124" : base.color, sdtPath: path },
+        style: { ...base, color: props.placeholder && !isFormField(props) ? "#202124" : base.color, sdtPath: path },
       },
-      { type: "setSdtProps", id, props: { ...props, ...patch, placeholder: false } },
+      { type: "setSdtProps", id, props: { ...props, placeholder: false, ...patch } },
     ];
     return tr(ops, caret(range.blockId, range.start + text.length), "command");
   };
