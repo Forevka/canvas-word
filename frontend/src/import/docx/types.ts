@@ -10,7 +10,7 @@ import type { Document, FieldDef, MathRow, PageNumFmt, ShapePath, ReviewLayer } 
 
 export type ImportPhase = "unzip" | "styles" | "parse" | "map";
 
-export type ImportErrorCode = "NOT_ZIP" | "ENCRYPTED" | "NO_DOCUMENT_PART" | "MALFORMED_XML";
+export type ImportErrorCode = "NOT_ZIP" | "ENCRYPTED" | "NO_DOCUMENT_PART" | "MALFORMED_XML" | "TOO_LARGE";
 
 export class ImportError extends Error {
   readonly code: ImportErrorCode;
@@ -76,6 +76,15 @@ export interface RunImportOpts {
   /** Change the main document part before it is read. For adapters that handle markup the
    *  importer knows nothing about. */
   rewrite?: (part: string, xml: string) => string;
+  /** Refuse files that need more than this, with the code TOO_LARGE. */
+  limits?: ImportLimits;
+}
+
+export interface ImportLimits {
+  /** Bytes that may be unpacked. */
+  unpacked?: number;
+  /** Bytes of JavaScript's heap that reading the XML may take, by a careful guess. */
+  heap?: number;
 }
 
 // ---------------------------------------------------------------------------

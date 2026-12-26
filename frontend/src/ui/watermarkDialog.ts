@@ -5,6 +5,7 @@ import { setWatermarkCmd } from "../editor/commands";
 import type { Command } from "../editor/state";
 import { firstFamilyToken } from "../fonts/clones";
 import { PLAIN_WATERMARK } from "../layout/watermark";
+import { isHuge } from "../media/imageSize";
 import { mediaUrl, registerMediaBytes } from "../media/store";
 import { createDialogShell, type DialogShell } from "./dialogShell";
 import type { SurfaceManager } from "./surfaceManager";
@@ -160,7 +161,7 @@ export function showWatermarkDialog(opts: WatermarkDialogOptions): DialogShell {
   const load = async (file: File): Promise<void> => {
     const bytes = new Uint8Array(await file.arrayBuffer());
     const mime = file.type || "image/png";
-    const bitmap = await createImageBitmap(new Blob([bytes], { type: mime })).catch(() => null);
+    const bitmap = isHuge(bytes) ? null : await createImageBitmap(new Blob([bytes], { type: mime })).catch(() => null);
     const mediaId = bitmap && (await registerMediaBytes(bytes, mime));
     const src = mediaId && mediaUrl(mediaId);
     if (shell.signal.aborted) return;
