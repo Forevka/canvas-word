@@ -196,6 +196,16 @@ function mergedBreak(under: ParaStyleOp, over: ParaStyleOp): NonNullable<ParaSty
   return { type: changed("type") ? o.type : u.type, props: Object.fromEntries(props) };
 }
 
+/** The setup of the last section, likewise. */
+function transformSectionProps(a: OpOf<"setSectionProps">, b: Op, side: Side): Op[] {
+  if (b.type !== "setSectionProps") return [a];
+  const [under, over] = side === "right" ? [b, a] : [a, b];
+  if (!over.changes) return side === "right" ? [a] : [];
+  const geometry = { ...under.geometry, ...Object.fromEntries(Object.entries(over.geometry).filter(([k]) => over.changes!.includes(k))) };
+  const changes = side === "right" ? a.changes : a.changes?.filter((k) => !b.changes!.includes(k));
+  return changes?.length === 0 ? [] : [{ ...a, geometry, ...(changes ? { changes } : {}) }];
+}
+
 function transformParaStyle(a: ParaStyleOp, b: Op, side: Side): Op[] {
   if (b.type === "removeBlock" && b.blockId === a.blockId) return [];
   if (b.type === "mergeParagraphs" && b.second?.blockId === a.blockId) return []; // the first one's style stays
@@ -376,7 +386,6 @@ function slotOf(op: Op): string | null {
       return op.name;
     case "setStylesheet":
     case "setTableStyleSheet":
-    case "setSectionProps":
     case "setCitationSettings":
     case "setTocInstruction":
     case "setWatermark":
@@ -412,6 +421,8 @@ export function transformOp(a: Op, b: Op, side: Side): Op[] {
       return transformSplit(a, b, side);
     case "setParaStyle":
       return transformParaStyle(a, b, side);
+    case "setSectionProps":
+      return transformSectionProps(a, b, side);
     case "setImageProps":
     case "setShapeProps":
     case "setTableProps": {

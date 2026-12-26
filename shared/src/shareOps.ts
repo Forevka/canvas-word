@@ -10,8 +10,13 @@ import { rowChange, tableChange } from "./model/tableChange";
 export function completeOp(doc: Document, op: Op): Op {
   if (op.type === "setTableRow" || op.type === "setTableStructure") return withChange(doc, op);
   const isBreak = op.type === "setParaStyle" && op.patch.sectionBreak && !op.breakChanges;
-  if (!isBreak && (op.type !== "mergeParagraphs" || op.second)) return op;
+  const leavesOut = isBreak || (op.type === "mergeParagraphs" && !op.second) || (op.type === "setSectionProps" && !op.changes);
+  if (!leavesOut) return op;
   try {
+    if (op.type === "setSectionProps") {
+      const { inverse } = applyOp(doc, op);
+      return inverse.type === "setSectionProps" && inverse.changes ? { ...op, changes: inverse.changes } : op;
+    }
     if (isBreak) {
       const { inverse } = applyOp(doc, op);
       return inverse.type === "setParaStyle" && inverse.breakChanges ? { ...op, breakChanges: inverse.breakChanges } : op;

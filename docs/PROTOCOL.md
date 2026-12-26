@@ -35,6 +35,7 @@ A `setParaStyle` with the record of a section (`sectionBreak`) names in `breakCh
 properties of it the edit changes. The server uses that to keep what somebody else changed in
 the same section meanwhile. What it stores is the whole record, so a version that doesn't know
 the field gets the same document. Without the field, the later record replaces the earlier one.
+`changes` in `setSectionProps` is the same for the last section, whose setup is the document's.
 
 `setTableStructure` and `setTableRow` carry the rows of a table with all the text in them. What
 others did in the table meanwhile is worked into those rows, or carrying the operation out

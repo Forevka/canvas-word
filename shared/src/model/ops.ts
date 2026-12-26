@@ -162,7 +162,8 @@ export type Op =
   | { type: "setStylesheet"; stylesheet: import("./stylesheet").Stylesheet }
   | { type: "setTableStyleSheet"; tableStyles: Record<string, import("./tableStyles").TableStyle> }
   | { type: "setListDefinition"; listId: string; def: import("./lists").ListDefinition | null }
-  | { type: "setSectionProps"; geometry: SectionGeometry }
+  /** `changes` names what it changes, like `breakChanges` in setParaStyle. */
+  | { type: "setSectionProps"; geometry: SectionGeometry; changes?: string[] }
   | { type: "setSectionBand"; band: BandContainer; blocks: Block[] | null }
   | { type: "setWatermark"; watermark: Watermark | null }
   | { type: "setFootnote"; noteId: string; paras: Paragraph[] | null }
@@ -716,13 +717,15 @@ function bump(block: Paragraph, runs: Run[]): Paragraph {
   return { ...block, runs, revision: block.revision + 1 };
 }
 
-/** The properties in which two records of a section differ, its `type` among them. */
-function changesOfBreak(a: ParaStyle["sectionBreak"], b: ParaStyle["sectionBreak"]): { breakChanges?: string[] } {
-  if (!a || !b) return {};
-  const [was, now]: Record<string, unknown>[] = [{ ...a.props, type: a.type }, { ...b.props, type: b.type }];
-  const differs = (k: string): boolean => was![k] !== now![k] && JSON.stringify(was![k]) !== JSON.stringify(now![k]);
-  return { breakChanges: [...new Set([...Object.keys(was!), ...Object.keys(now!)])].filter(differs) };
+/** The properties in which two setups of a section differ. */
+function changesOf(was: Record<string, unknown>, now: Record<string, unknown>): string[] {
+  const differs = (k: string): boolean => was[k] !== now[k] && JSON.stringify(was[k]) !== JSON.stringify(now[k]);
+  return [...new Set([...Object.keys(was), ...Object.keys(now)])].filter(differs);
 }
+
+/** The same for the records of two breaks, `type` among them. */
+const changesOfBreak = (a: ParaStyle["sectionBreak"], b: ParaStyle["sectionBreak"]): { breakChanges?: string[] } =>
+  a && b ? { breakChanges: changesOf({ ...a.props, type: a.type }, { ...b.props, type: b.type }) } : {};
 
 export function applyOp(doc: Document, op: Op): ApplyResult {
   switch (op.type) {
@@ -1512,7 +1515,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       else delete next.lineNumbering;
       return {
         doc: { ...doc, section: next },
-        inverse: { type: "setSectionProps", geometry: old },
+        inverse: { type: "setSectionProps", geometry: old, changes: changesOf({ ...old }, { ...old, ...op.geometry }) },
         mapPosition: identity,
         dirtyBlockIds: [], // geometry change → full re-walk; line caches keyed by width
       };

@@ -281,6 +281,16 @@ describe("two people", () => {
       expect(setup(doc, "a")).toMatchObject({ pageWidthPx: 1056, columns: TWO });
     });
 
+    it("margins and landscape for the last one are both there, and undoing one leaves the other", () => {
+      const narrow: Command = (s) => applyPageSetup({ ...pageSetupAt(s), marginPx: { top: 50, right: 50, bottom: 50, left: 50 } })(s);
+      const doc = inEitherOrder(does(start, "b", narrow).ops, does(start, "b", landscape).ops);
+      expect(setup(doc, "b")).toMatchObject({ pageWidthPx: 1056, marginPx: { top: 50 } });
+      const mine = does(start, "b", narrow);
+      const theirs = does(mine.doc, "b", landscape);
+      const [back] = transformBoth(mine.back, theirs.ops, "right");
+      expect(setup(applyOps(theirs.doc, back), "b")).toMatchObject({ pageWidthPx: 1056, marginPx: { top: 96 } });
+    });
+
     it("undoing the columns leaves the landscape that came later", () => {
       const mine = does(start, "b", columns);
       const theirs = does(mine.doc, "a", landscape);

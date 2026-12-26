@@ -3,7 +3,7 @@
 // the edits that follow it.
 import { describe, expect, it } from "vitest";
 import type { Block, CharStyle, Document, Paragraph, TableBlock } from "./model/document";
-import { applyOp, type Op } from "./model/ops";
+import { applyOp, type Op, type SectionGeometry } from "./model/ops";
 import { applyOps } from "./replay";
 import { completeOp } from "./shareOps";
 import type { DocPosition } from "./model/position";
@@ -12,9 +12,13 @@ import { mapPositionThrough, transformBoth } from "./transform";
 const S: CharStyle = { fontFamily: "G", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#000" };
 const P = { align: "left" as const, lineHeight: 1.2, spaceBeforePx: 0, spaceAfterPx: 0, indentFirstLinePx: 0, indentLeftPx: 0 };
 const para = (id: string, text: string): Paragraph => ({ kind: "paragraph", id, revision: 0, runs: [{ text, style: S }], style: P });
+const SETUP: SectionGeometry = {
+  pageWidthPx: 5, pageHeightPx: 6, marginPx: { top: 1, right: 1, bottom: 1, left: 1 }, columns: { count: 2, gapPx: 3 }, pageNumberStart: null, pageNumberFormat: null,
+  headerDistancePx: null, footerDistancePx: null, pageColorHex: null, pageBorders: null, breakType: null, lineNumbering: null,
+};
 const doc = (): Document =>
   ({
-    section: {},
+    section: applyOp({ section: {} } as Document, { type: "setSectionProps", geometry: SETUP }).doc.section,
     blocks: [
       para("p", "abcd"),
       para("q", "efgh"),
@@ -66,8 +70,11 @@ function ops(who: string): Op[] {
     out.push({ type: "setTocInstruction", instruction }, { type: "setWordGoal", words: instruction === null ? null : who.charCodeAt(0) });
     for (const tocId of ["figures", "new"]) out.push({ type: "setTocList", tocId, instruction });
   }
+  const page = (over: object): Op => ({ type: "setSectionProps", geometry: { ...SETUP, ...over } });
+  const last = page(who === "X" ? { pageWidthPx: 9, columns: null } : { pageWidthPx: 8, headerDistancePx: 4 });
+  out.push(last, page({ pageNumberStart: who === "X" ? 7 : null }), page({}));
   // Editors from before 0.14 don't say what they change in a section.
-  return [...out.map((op) => completeOp(doc(), op)), setup(wide)];
+  return [...out.map((op) => completeOp(doc(), op)), setup(wide), last];
 }
 
 /** Adjacent runs that look the same are the same text; where the seam is, is not content. */
@@ -90,8 +97,9 @@ const orderMayDiffer = (a: Op, b: Op): boolean =>
  *  with the text, and where text goes in at the edge of what is deleted, the end of a
  *  bookmark is before it or after it, as the order has it. So does a visible bookmark whose
  *  paragraph is removed. All have the same order in the end: that of the log. */
-const showRest = ({ tocInstruction, tocs, wordGoal, bookmarks }: Document, ops: Op[]): string =>
+const showRest = ({ section, tocInstruction, tocs, wordGoal, bookmarks }: Document, ops: Op[]): string =>
   JSON.stringify([
+    Object.entries(section).sort(([a], [b]) => (a < b ? -1 : 1)),
     tocInstruction, wordGoal, Object.entries(tocs ?? {}).sort(([a], [b]) => (a < b ? -1 : 1)),
     Object.entries(bookmarks ?? {})
       .filter(([name]) => ops.some((o) => o.type === "setBookmark" && o.name === name) && (name.startsWith("_") || !ops.some((o) => o.type === "removeBlock")))

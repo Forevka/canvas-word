@@ -523,7 +523,7 @@ const ops: { [T in Op["type"]]: Rule<O<T>> } = {
   setTableStyleSheet: shape<O<"setTableStyleSheet">>({ type: word, tableStyles }, { type: missing, tableStyles: missing }),
   setListDefinition: shape<O<"setListDefinition">>({ type: word, listId: text, def: orNull(listDefinition) }, { type: missing, listId: missing, def: open }),
   setSectionProps: shape<O<"setSectionProps">>(
-    { type: word, geometry: shape<O<"setSectionProps">["geometry"]>(sectionGeometry, { pageWidthPx: open, pageHeightPx: open, marginPx: missing, columns: open, pageNumberStart: open, headerDistancePx: open, footerDistancePx: open, pageColorHex: open, pageBorders: open, breakType: open, lineNumbering: open }) },
+    { type: word, geometry: shape<O<"setSectionProps">["geometry"]>(sectionGeometry, { pageWidthPx: open, pageHeightPx: open, marginPx: missing, columns: open, pageNumberStart: open, headerDistancePx: open, footerDistancePx: open, pageColorHex: open, pageBorders: open, breakType: open, lineNumbering: open }), changes: orBroken(list(text)) },
     { type: missing, geometry: missing },
   ),
   setSectionBand: shape<O<"setSectionBand">>({ type: word, band: word, blocks: orNull(orBroken(blocks)) }, { type: missing, band: missing, blocks: open }),
