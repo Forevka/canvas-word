@@ -357,6 +357,8 @@ export interface CellBorder {
   color: string;
   widthPx: number;
   style?: "single" | "double" | "dashed" | "dotted";
+  /** Of a paragraph's border: the room between the line and the text, px. Default 1 pt above and below, 4 pt at the sides. */
+  spacePx?: number;
 }
 
 export interface CellBorders {

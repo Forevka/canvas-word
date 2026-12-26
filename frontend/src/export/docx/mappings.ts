@@ -44,8 +44,8 @@ export interface BorderEdgeSpec {
  *  a model border edge as WordprocessingML, used by every border emitter in
  *  documentXml and styleProps. This exact mapping was previously copy-pasted five
  *  times and is precisely the kind of duplication this module exists to prevent. */
-export function borderEdgeXml(name: string, spec: BorderEdgeSpec | undefined): string {
+export function borderEdgeXml(name: string, spec: BorderEdgeSpec | undefined, spacePt = 0): string {
   if (!spec) return "";
   const val = spec.style === "double" ? "double" : spec.style === "dashed" ? "dashed" : spec.style === "dotted" ? "dotted" : "single";
-  return el("w:" + name, { "w:val": val, "w:sz": pxToEighthPoints(spec.widthPx), "w:space": 0, "w:color": hexColor(spec.color) });
+  return el("w:" + name, { "w:val": val, "w:sz": pxToEighthPoints(spec.widthPx), "w:space": spacePt, "w:color": hexColor(spec.color) });
 }

@@ -119,7 +119,7 @@ w:pPr
 ├─ w:adjustRightInd ....................... 🔷 adjustRightInd
 ├─ w:contextualSpacing .................... ✅ contextualSpacing
 ├─ w:numPr (w:numId + w:ilvl) ............. ✅ list; numId=0 = explicit clear (#152)
-├─ w:pBdr (all edges + between) ........... ✅ borders; empty w:pBdr = explicit clear (#153)
+├─ w:pBdr (all edges + between) ........... ✅ borders with w:space; empty w:pBdr = explicit clear (#153)
 ├─ w:shd (paragraph shading) .............. ✅ shading; empty w:shd = explicit clear (#147)
 ├─ w:tabs ................................. ✅ pos/val/leader; "clear" kept (#154); "bar" skipped ⚠️
 ├─ w:spacing ............................. ✅ before/after/line/lineRule + before/afterAutospacing (#160)

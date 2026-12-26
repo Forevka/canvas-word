@@ -712,7 +712,15 @@ export interface CellBorder {
   widthPx: number;
   /** Default "single". "none" is expressed by omitting the edge entirely. */
   style?: "single" | "double" | "dashed" | "dotted";
+  /** Of a paragraph's border: the room between the line and the text (OOXML w:space).
+   *  Default as for a border put on in Word, see `paraBorderSpacePx`. */
+  spacePx?: number;
 }
+
+/** The room between a paragraph's text and its border: 1 pt above and below, 4 pt at the
+ *  sides, where the border doesn't say. */
+export const paraBorderSpacePx = (edge: keyof ParaBorders, border: CellBorder): number =>
+  border.spacePx ?? ((edge === "left" || edge === "right" ? 4 : 1) * 96) / 72;
 
 /** Resolved per-edge borders for a cell. An omitted edge draws no line. */
 export interface CellBorders {

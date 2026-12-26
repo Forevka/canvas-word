@@ -146,6 +146,10 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
   it. They floated a line above, and made room for that.
 - Tab stops count from the margin, as in Word, and no longer from the paragraph's indent; in a paragraph with a hanging
   first line the indent is a stop itself. Text after a tab in an indented paragraph moves to where Word has it.
+- The borders of a paragraph lie as far from its text as in Word and take as much room: what the file says is kept
+  (`spacePx` of a border, `w:space`), and a new border has Word's 1 pt above and below and 4 pt at the sides. They took 4 px on
+  every side, also where there was no line, and lost their distance on saving. Borders and shading of a list item or a
+  hanging paragraph begin at its number or first line; in a table cell and a header the lines take room too.
 - After a click on a heading, page, object or bookmark in the navigator, what you type goes there. It went nowhere until
   you had clicked into the text, or into the navigator's filter.
 - A heading whose number was taken off doesn't get it back when the `.docx` is opened again. In the builder,

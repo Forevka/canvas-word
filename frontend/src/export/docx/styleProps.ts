@@ -3,7 +3,7 @@
 // each w:* element into a patch field, so absent elements stay absent.
 
 import { carriedXml } from "./carry";
-import type { CellBorders, CharStyle, ParaStyle, TableCond, TableCondProps, TableStyle, TabStop } from "@cw/shared";
+import { paraBorderSpacePx, type CellBorders, type CharStyle, type ParaStyle, type TableCond, type TableCondProps, type TableStyle, type TabStop } from "@cw/shared";
 import { multiplierToLine, pxToHalfPoints, pxToTwips } from "../units";
 import { borderEdgeXml, HIGHLIGHT_NAME, hexColor as hex, JC, TAB_LEADER, TAB_VAL } from "./mappings";
 import { orderChildren, PPR_ORDER, RPR_ORDER, STYLE_ORDER, TBLPR_ORDER } from "./schemaOrder";
@@ -215,12 +215,9 @@ export function partialRPrXml(c: Partial<CharStyle>, more: string[] = []): strin
 // empty" semantics — a paragraph with no borders omits w:pBdr). Shared by the
 // full pPr emitter (documentXml) and the style-patch emitter below.
 export function paraBordersXml(b: NonNullable<ParaStyle["borders"]>): string {
-  const inner =
-    borderEdgeXml("top", b.top) +
-    borderEdgeXml("left", b.left) +
-    borderEdgeXml("bottom", b.bottom) +
-    borderEdgeXml("right", b.right) +
-    borderEdgeXml("between", b.between);
+  const inner = (["top", "left", "bottom", "right", "between"] as const)
+    .map((edge) => borderEdgeXml(edge, b[edge], b[edge] && Math.round(paraBorderSpacePx(edge, b[edge]) * 0.75)))
+    .join("");
   return inner ? el("w:pBdr", undefined, inner) : "";
 }
 
