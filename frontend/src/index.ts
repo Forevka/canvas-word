@@ -64,30 +64,21 @@ import { parseOoxmlFragment } from "./import/docx/fragment";
 import { mediaUrl, registerMediaBytes } from "./media/store";
 import { importDocx } from "./import/docx/importDocx";
 import { showContextMenu, type ContextMenuHandle, type MenuEntry } from "./ui/contextMenu";
+import { lazyDialog } from "./ui/lazyDialog";
 import { showSdtInspector, type SdtInspectorData, type SdtInspectorHandle } from "./ui/sdtInspector";
 import { showFieldConstructor } from "./ui/fieldConstructor";
 import { showInputDialog } from "./ui/inputDialog";
 // Lazy: the equation editor carries the LaTeX toolchain — load it on the
-// context-menu click, not in the core editor chunk (see editorApp.ts). Guarded
-// against double-invocation while the chunk loads (two fast clicks must not open
-// two dialogs) and against a failed chunk load (offline embedder).
-let equationEditorLoading = false;
-const withEquationEditor = (use: (mod: typeof import("./ui/equationEditor")) => void): void => {
-  if (equationEditorLoading) return;
-  equationEditorLoading = true;
-  import("./ui/equationEditor")
-    .then(use)
-    .catch((e: unknown) => console.warn("[wordcanvas] failed to load the equation editor:", e))
-    .finally(() => { equationEditorLoading = false; });
-};
-// So are the dialogs for captions and cross-references.
-const withReferenceDialogs = (use: (mod: typeof import("./ui/referenceDialogs")) => void): void => {
-  import("./ui/referenceDialogs").then(use).catch((e: unknown) => console.warn("[wordcanvas] failed to load the dialog:", e));
-};
+// context-menu click, not in the core editor chunk (see editorApp.ts).
+const withEquationEditor = lazyDialog(() => import("./ui/equationEditor"));
+// So are other large dialogs that are opened now and then.
+const withReferenceDialogs = lazyDialog(() => import("./ui/referenceDialogs"));
+const withStyleManager = lazyDialog(() => import("./ui/styleManager"));
+const withTableProperties = lazyDialog(() => import("./ui/tableProperties"));
 import { captionSuggestion, equationHasNumber, numberEquationCmd, removeCaptionListCmd, updateCaptionListCmd } from "./editor/referenceCommands";
 import { showTocProperties } from "./ui/tocProperties";
-import { showStyleManager, type StyleManagerHandle } from "./ui/styleManager";
-import { showTableProperties, type BorderStyleName, type CellTextDir, type TablePropertiesHandle } from "./ui/tableProperties";
+import type { StyleManagerHandle } from "./ui/styleManager";
+import type { BorderStyleName, CellTextDir, TablePropertiesHandle } from "./ui/tableProperties";
 import { createA11yMirror, imageName } from "./a11y/mirror";
 import { shapeAccessibleName, describeShapeSelected, describeShapeMoved, describeShapeRotated } from "./a11y/shapeAnnounce";
 import {
@@ -734,6 +725,7 @@ export function createEditor(
 ): Editor {
   const engine = options.engine ?? createLayoutEngine();
   const surfaces = options.surfaces ?? createSurfaceManager(container);
+  let destroyed = false; // a dialog may still be loading
   // Editor mode. "view" short-circuits the mutation pipeline (commit/undo/redo)
   // so the document can be read/selected/copied but never authored; remote ops
   // bypass it. "suggest" routes edits through the review interceptor. `readonly`
@@ -3346,16 +3338,19 @@ export function createEditor(
   let styleMgr: StyleManagerHandle | null = null;
   const openStyleManager = (initialSelection?: { kind: "paragraph" | "character" | "list" | "table"; id: string }): void => {
     if (styleMgr) { styleMgr.refresh(); return; }
-    styleMgr = showStyleManager({
-      surfaces,
-      editor: {
-        getDocument: () => doc,
-        dispatch,
-        createChild: () => createChildDocument({ getStyleContext, makeEditor: makeChildEditor }),
-        focus: () => proxy.focus(),
-      },
-      ...(initialSelection ? { initialSelection } : {}),
-      onClose: () => { styleMgr = null; },
+    withStyleManager(({ showStyleManager }) => {
+      if (destroyed) return;
+      styleMgr = showStyleManager({
+        surfaces,
+        editor: {
+          getDocument: () => doc,
+          dispatch,
+          createChild: () => createChildDocument({ getStyleContext, makeEditor: makeChildEditor }),
+          focus: () => proxy.focus(),
+        },
+        ...(initialSelection ? { initialSelection } : {}),
+        onClose: () => { styleMgr = null; },
+      });
     });
   };
 
@@ -3424,7 +3419,8 @@ export function createEditor(
     return { color: e?.color ?? "#000000", widthPx: e?.widthPx ?? 1, style: e?.style ?? "single" };
   };
 
-  const openTableProperties = (): void => {
+  const openTableProperties = (): void => withTableProperties(({ showTableProperties }) => {
+    if (destroyed) return;
     const captured = cellSelection ?? singleCellAtCaret();
     if (!captured) return;
     const found = findTableById(doc, captured.tableId);
@@ -3518,7 +3514,7 @@ export function createEditor(
         },
       },
     );
-  };
+  });
 
   /** Re-assert a cell selection after a property edit that left the grid intact
    *  (afterMutation clears it defensively), so the highlight stays put while the
@@ -4941,6 +4937,7 @@ export function createEditor(
     canUndo: (): boolean => mayReplay(undoMgr.nextUndo) && undoMgr.canUndo,
     canRedo: (): boolean => mayReplay(undoMgr.nextRedo) && undoMgr.canRedo,
     destroy(): void {
+      destroyed = true;
       cancelFormatPainter();
       searchClear();
       closeContextMenu();

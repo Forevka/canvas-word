@@ -4,6 +4,7 @@ import { emptyParagraphFor } from "./builder/blockFactory";
 import { mediaIdsOf, mediaStore, mediaUrl, pruneOrphanMedia, registerMediaBytes, registerMediaRetention, rehydrateDocMedia } from "./media/store";
 import { AuthError, Backend, BackendError } from "./sync/backend";
 import { createVersionHistory } from "./ui/versionHistory";
+import { lazyDialog } from "./ui/lazyDialog";
 import { onlineBadge } from "./sync/onlineBadge";
 import { SyncClient } from "./sync/SyncClient";
 import { createEditor, type CurrentFormat, type Editor, type EditMode, type InspectorProbe } from "./index";
@@ -48,11 +49,11 @@ import { createListContextToolbar } from "./ui/listContextToolbar";
 import { createInsertMenuToolbar } from "./ui/insertMenuToolbar";
 import { createCustomContextToolbar } from "./ui/customContextToolbar";
 import type { FloatingToolbarButtonSpec, ToolbarContext } from "./config";
-import { showStyleManager, type StyleManagerHandle } from "./ui/styleManager";
-import { showDevPanel, type DevPanelHandle } from "./ui/devPanel";
-import { showPageLayout, type PageLayoutHandle } from "./ui/pageLayout";
+import type { StyleManagerHandle } from "./ui/styleManager";
+import type { DevPanelHandle } from "./ui/devPanel";
+import type { PageLayoutHandle } from "./ui/pageLayout";
 import { showShapeSizePosition, type ShapeSizePositionHandle } from "./ui/shapeSizePosition";
-import { showOrganizePages, type OrganizePagesHandle } from "./ui/organizePages";
+import type { OrganizePagesHandle } from "./ui/organizePages";
 import { showParagraphDialog, type ParagraphDialogHandle } from "./ui/paragraphDialog";
 // The equation editor pulls in the whole LaTeX toolchain (parser + serializer +
 // symbol tables, several hundred KB of source) and the symbol picker — both are
@@ -155,6 +156,12 @@ import { blockById, containerListOf, locateParagraph } from "@cw/shared";
 import type { RowProps, TableBlock, TableCell } from "@cw/shared";
 import { ICONS } from "./ui/icons";
 import { readRecent, pushRecent } from "./ui/recentList";
+
+// Large dialogs that are opened now and then.
+const withStyleManager = lazyDialog(() => import("./ui/styleManager"));
+const withPageLayout = lazyDialog(() => import("./ui/pageLayout"));
+const withOrganizePages = lazyDialog(() => import("./ui/organizePages"));
+const withDevPanel = lazyDialog(() => import("./ui/devPanel"));
 
 // Dev hook for in-browser verification (break-rule scans, perf probes, and the
 // snapshot/replay round-trip). Assigned near the end of mountEditorApp.
@@ -2510,6 +2517,12 @@ if (toolbar) {
   let pageLayoutDlg: PageLayoutHandle | null = null;
   let sizePosDlg: ShapeSizePositionHandle | null = null;
   let organizeDlg: OrganizePagesHandle | null = null;
+  const openOrganize = (): void => {
+    if (organizeDlg) { organizeDlg.close(); organizeDlg = null; return; }
+    withOrganizePages(({ showOrganizePages }) => {
+      if (!teardown.signal.aborted) organizeDlg = showOrganizePages({ surfaces, editor, fontRegistry, theme: config.theme, onClose: () => { organizeDlg = null; } });
+    });
+  };
   let symbolPicker: SymbolPickerHandle | null = null;
 
   // Size & Position dialog (B2), shared by the ribbon Shape group and the shape
@@ -2574,11 +2587,14 @@ if (toolbar) {
   });
   const openStyleManager = (sel?: { kind: "paragraph" | "character"; id: string }): void => {
     if (styleMgr) { styleMgr.refresh(); return; }
-    styleMgr = showStyleManager({
-      surfaces,
-      editor,
-      ...(sel ? { initialSelection: sel } : {}),
-      onClose: () => { styleMgr = null; },
+    withStyleManager(({ showStyleManager }) => {
+      if (teardown.signal.aborted) return;
+      styleMgr = showStyleManager({
+        surfaces,
+        editor,
+        ...(sel ? { initialSelection: sel } : {}),
+        onClose: () => { styleMgr = null; },
+      });
     });
   };
   btn(ICONS.styleNew, "Manage styles…", () => {
@@ -2891,20 +2907,13 @@ if (toolbar) {
   group(layout, "Page Setup");
   btn(ICONS.pageSetup, "Page layout (size, orientation, margins, columns, header/footer distance, page color & borders — applies to the caret's section)", () => {
     if (pageLayoutDlg) { pageLayoutDlg.close(); pageLayoutDlg = null; return; }
-    pageLayoutDlg = showPageLayout({ surfaces, editor, onClose: () => { pageLayoutDlg = null; } });
+    withPageLayout(({ showPageLayout }) => {
+      if (!teardown.signal.aborted) pageLayoutDlg = showPageLayout({ surfaces, editor, onClose: () => { pageLayoutDlg = null; } });
+    });
   });
   if (config.organizePages) {
     group(layout, "Pages");
-    btn(ICONS.organizePages, "Organize pages — drag page thumbnails to reorder whole sections (never splits content)", () => {
-      if (organizeDlg) { organizeDlg.close(); organizeDlg = null; return; }
-      organizeDlg = showOrganizePages({
-        surfaces,
-        editor,
-        fontRegistry,
-        theme: config.theme,
-        onClose: () => { organizeDlg = null; },
-      });
-    });
+    btn(ICONS.organizePages, "Organize pages — drag page thumbnails to reorder whole sections (never splits content)", () => openOrganize());
   }
 
   // ===== References tab ====================================================
@@ -3163,6 +3172,10 @@ if (toolbar) {
     group(dev, "Inspect");
     const toggleDevPanel = (): void => {
       if (devPanel) { devPanel.close(); return; } // toggle: a second click closes it
+      withDevPanel(openDevPanel);
+    };
+    const openDevPanel = ({ showDevPanel }: typeof import("./ui/devPanel")): void => {
+      if (teardown.signal.aborted) return;
       devPanel = showDevPanel({
         editor,
         setDocument: (next) => replaceDocument(next),
@@ -3719,11 +3732,6 @@ if (toolbar) {
     railBtn("objects", ICONS.shapes, "Objects");
     railBtn("styles", ICONS.styleNew, "Styles");
     railBtn("marks", ICONS.bookmark, "Marks");
-
-    const openOrganize = (): void => {
-      if (organizeDlg) { organizeDlg.close(); organizeDlg = null; return; }
-      organizeDlg = showOrganizePages({ surfaces, editor, fontRegistry, theme: config.theme, onClose: () => { organizeDlg = null; } });
-    };
 
     // Objects tab: images / shapes / tables / equations, click to reveal.
     const buildObjects = (): void => {
