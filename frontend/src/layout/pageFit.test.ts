@@ -144,6 +144,63 @@ describe("paragraphs that are all kept with the next", () => {
   });
 });
 
+describe("a table row at the end of a page", () => {
+  type Row = TableCell[] | TableRow;
+  /** One paragraph of so many lines. */
+  const long = (id: string, n: number, style: Partial<ParaStyle> = {}): Paragraph => para(id, Array.from({ length: n }, () => "w".repeat(30)).join(" "), style);
+  /** How many lines of each paragraph of the table are on each page, below `before` lines of text. */
+  const parts = (before: number, rows: Row[], above: Block[] = []): Record<string, number>[] =>
+    layout(doc([...Array.from({ length: before }, (_, i) => para(`p${i}`, "x")), ...above, table("t", rows), para("q", "after")])).pages.map((page) => {
+      const n: Record<string, number> = {};
+      for (const b of page.blocks) {
+        if (above.some((a) => a.id === b.blockId)) n[b.blockId] = b.lines.length;
+        for (const r of b.table?.rows ?? []) for (const c of r.cells) for (const x of c.blocks) n[x.blockId] = x.lines.length;
+      }
+      return n;
+    });
+  const row = (props?: TableRow["props"], style: Partial<ParaStyle> = {}): Row => ({ cells: [cell([long("a", 6, style)]), cell([long("b", 1, style)])], ...(props ? { props } : {}) });
+
+  it("is divided where it stands", () => {
+    expect(parts(40, [row()])).toEqual([{ a: 3, b: 1 }, { a: 3 }]);
+    expect(parts(38, [row()])).toEqual([{ a: 4, b: 1 }, { a: 2 }]); // not one line alone
+  });
+
+  it("moves if one of its cells has nothing that fits", () => {
+    expect(parts(42, [row()])).toEqual([{}, { a: 6, b: 1 }]);
+    expect(parts(41, [[cell([long("a", 3)]), cell([long("b", 6)])]])).toEqual([{}, { a: 3, b: 6 }]);
+    expect(parts(42, [row(undefined, { widowControl: false })])).toEqual([{ a: 1, b: 1 }, { a: 5 }]);
+  });
+
+  it("stays whole if it may not break, has an exact height, is a header or stays with the next", () => {
+    const whole = [{}, { a: 6, b: 1 }];
+    expect(parts(40, [row({ cantSplit: true })])).toEqual(whole);
+    expect(parts(40, [row({ height: { value: 120, rule: "exact" } })])).toEqual(whole);
+    expect(parts(40, [row(undefined, { keepLinesTogether: true })])).toEqual(whole);
+    const next: Row = [cell([long("c", 1)]), cell([long("d", 1)])];
+    expect(parts(40, [row({ repeatHeader: true }), next])).toEqual([{}, { a: 6, b: 1, c: 1, d: 1 }]);
+    expect(parts(40, [row(undefined, { keepWithNext: true }), next])).toEqual([{}, { a: 6, b: 1, c: 1, d: 1 }]);
+  });
+
+  it("is divided if there is room for its least height", () => {
+    expect(parts(40, [row({ height: { value: 50, rule: "atLeast" } })])).toEqual([{ a: 3, b: 1 }, { a: 3 }]);
+    expect(parts(40, [row({ height: { value: 70, rule: "atLeast" } })])).toEqual([{}, { a: 6, b: 1 }]);
+  });
+
+  it("holds a heading above the table and the table's header with a part of it", () => {
+    const heading = [para("h", "Heading", { keepWithNext: true })];
+    expect(parts(39, [row()], heading)).toEqual([{ h: 1, a: 3, b: 1 }, { a: 3 }]);
+    expect(parts(41, [row()], heading)).toEqual([{}, { h: 1, a: 6, b: 1 }]);
+    const header: Row = { cells: [cell([long("h", 1)]), cell([long("i", 1)])], props: { repeatHeader: true } };
+    expect(parts(39, [header, row()])).toEqual([{ h: 1, i: 1, a: 3, b: 1 }, { h: 1, i: 1, a: 3 }]);
+    expect(parts(41, [header, row()])).toEqual([{}, { h: 1, i: 1, a: 6, b: 1 }]);
+  });
+
+  it("has the rest of a merged cell on the next page", () => {
+    const merged = (): Row[] => [[cell([long("a", 6)], { rowSpan: 2 }), cell([long("b", 1)])], [cell([long("d", 1)])]];
+    expect(parts(40, merged())).toEqual([{ a: 3, b: 1, d: 1 }, { a: 3 }]);
+  });
+});
+
 describe("a table row that is taller than a page", () => {
   /** Paragraphs of a line each. */
   const lines = (id: string, n: number): Paragraph[] => Array.from({ length: n }, (_, i) => para(`${id}${i}`, `${id} line ${i}`, { widowControl: false }));
@@ -180,11 +237,6 @@ describe("a table row that is taller than a page", () => {
   it("begins on a new page when it may not break across pages", () => {
     const tree = layout(doc([para("p", "before"), table("t", [{ cells: [cell(lines("a", 60))], props: { cantSplit: true } }], 1)]));
     expect(tree.pages.map((page) => page.blocks.map((b) => b.blockId))).toEqual([["p"], ["t"], ["t"]]);
-  });
-
-  it("stays whole when an empty page has room for it", () => {
-    const tree = layout(doc([para("p", "before"), table("t", [[cell(lines("a", 30))], [cell(lines("b", 30))]], 1)]));
-    expect(tree.pages.map((page) => page.blocks.flatMap((b) => b.table?.rows.map((r) => r.cells[0]!.blocks.length) ?? []))).toEqual([[30], [30]]);
   });
 
   it("divides merged cells too", () => {

@@ -2772,15 +2772,22 @@ function layoutDocument(
     return first?.kind === "paragraph" && first.style.keepWithNext === true;
   };
 
-  /** Tables split at ROW boundaries across pages, and within a row that is taller than an
-   *  empty page (see divideRows). */
+  /** How many rows at the top of a table are its header, which is repeated on every page. */
+  const headerRowsOf = (t: TableBlock): number => {
+    const n = t.rows.findIndex((r) => !r.props?.repeatHeader);
+    return n < 0 ? t.rows.length : n;
+  };
+  /** Whether a row that fits on an empty page is divided, as in Word: not a header, one of an
+   *  exact height or one that is kept with the next. Nor here in columns of unequal widths. */
+  const breaksWithin = (t: TableBlock, i: number): boolean => {
+    const { cantSplit, height } = t.rows[i]!.props ?? {};
+    return !unequal && !cantSplit && height?.rule !== "exact" && i >= headerRowsOf(t) && !keepsNextRow(t.rows[i]);
+  };
+
+  /** Tables go on on the next page between two rows or within one (see divideRows). */
   const placeTableChunked = (m: Measured & { kind: "table" }, bi: number): void => {
-    // A vertical merge can't survive a row-boundary split — the rowSpan cell (and
-    // usually the header row it shares) live only in the first chunk, leaving the
-    // continuation page with an empty column. So a merged table that fits on a
-    // full page moves WHOLE to the next column/page rather than splitting (Word's
-    // effective behavior for these comparable grids). In a taller-than-a-page merged
-    // table the cell goes on in the next chunk.
+    // A merged cell goes on in the next chunk. In columns of unequal widths a table with one
+    // moves whole if it fits in a column, for it couldn't be measured again once it is divided.
     const hasRowSpan = m.block.rows.some((r) => r.cells.some((c) => (c.rowSpan ?? 1) > 1));
     let width = -1;
     let divided = false;
@@ -2799,7 +2806,7 @@ function layoutDocument(
       if (divided) measureAt(Math.min(...colBoxes.map((b) => b.width)));
     };
     refit();
-    while (hasRowSpan && colHasContent() && y + m.height > bottomY() && m.height <= fullHeight) {
+    while (hasRowSpan && unequal && colHasContent() && y + m.height > bottomY() && m.height <= fullHeight) {
       newPage();
       refit();
     }
@@ -2807,14 +2814,13 @@ function layoutDocument(
     // re-drawn at the top of every continuation chunk. They appear normally inside
     // the first chunk (rows 0..); on later pages we place them as a SEPARATE table
     // block above the data chunk, which keeps each placed block's rows contiguous
-    // (the invariant geometry/cellRangeRects rely on). Disabled when a vertical
-    // merge is present (a rowSpan can't survive being detached from its band) or
-    // when every row is a header (nothing left to continue).
-    let headerCount = 0;
-    while (headerCount < m.rows.length && m.block.rows[headerCount]?.props?.repeatHeader) headerCount++;
-    const repeatHeader = headerCount > 0 && headerCount < m.rows.length && !hasRowSpan;
-    // Only a row that doesn't fit on an empty page is divided: it begins where it stands, or
-    // with w:cantSplit at the top of the next page. Every other row is kept whole.
+    // (the invariant geometry/cellRangeRects rely on). Disabled when a merged cell of
+    // the header reaches into the rows below it, or when every row is a header
+    // (nothing left to continue).
+    const headerCount = headerRowsOf(m.block);
+    const repeatHeader = headerCount > 0 && headerCount < m.rows.length && !m.block.rows.slice(0, headerCount).some((r, i) => r.cells.some((c) => i + (c.rowSpan ?? 1) > headerCount));
+    // A row is divided where it stands, if something of every cell fits there. One that isn't
+    // (see `breaksWithin`) only is if it doesn't fit on an empty page either.
     let ri = 0;
     let bare = false; // the header leaves no room for the next row on this page
     while (ri < m.rows.length) {
@@ -2840,15 +2846,15 @@ function layoutDocument(
           const flows = next && measuredDoc[bi + 1]! <= sections[secIdx]!.endBlock && !(next.kind === "para" && startsPage(next.block));
           if (flows && !chainFits(bi, y + topUsed + tableHeight(m.rows.slice(ri)))) k--;
         }
-        while (k > 0 && ri + k < m.rows.length && keepsNextRow(m.block.rows[ri + k - 1])) k--;
+        while (k > 0 && ri + k < m.rows.length && (ri + k <= headerCount || keepsNextRow(m.block.rows[ri + k - 1]))) k--;
         return k > 0 || colHasContent() ? k : n;
       };
       /** The next `n` rows, with `part` also what fits of the one after them, and their
        *  notes. Null when that is nothing, or no room is left for the notes. */
-      const cutAt = (n: number, part: boolean, force = false): (Divided & { notes: PageNotes | null }) | null => {
+      const cutAt = (n: number, part: boolean, force = false, every = false): (Divided & { notes: PageNotes | null }) | null => {
         let room = bottomY() - y - topUsed;
         for (;;) {
-          const cut = divideRows(m.rows.slice(ri), ri, n, part ? room : null, { full: fullHeight, force, getLines });
+          const cut = divideRows(m.rows.slice(ri), ri, n, part ? room : null, { full: fullHeight, force, every, getLines });
           if (!cut) return null;
           const refs = hasNotes ? refsInRows(cut.head) : [];
           if (refs.length === 0) return { ...cut, notes: null };
@@ -2860,8 +2866,10 @@ function layoutDocument(
         }
       };
       let chunk: ReturnType<typeof cutAt> = null;
-      const tall = ri + fit < m.rows.length && tableHeight([all[ri + fit]!]) > fullHeight;
-      if (tall && !(m.block.rows[ri + fit]!.props?.cantSplit && (fit > 0 || colHasContent()))) chunk = cutAt(fit, true);
+      if (ri + fit < m.rows.length) {
+        const tall = tableHeight([all[ri + fit]!]) > fullHeight;
+        if (tall ? !(m.block.rows[ri + fit]!.props?.cantSplit && (fit > 0 || colHasContent())) : breaksWithin(m.block, ri + fit)) chunk = cutAt(fit, true, false, !tall);
+      }
       if (!chunk) {
         fit = whole(fit);
         while (fit > 0 && !(chunk = cutAt(fit, false))) fit = whole(fit - 1);
@@ -2916,10 +2924,10 @@ function layoutDocument(
         if (m2.rows.length === 0) break;
         const room = bottomY() - yy;
         let r = 0;
-        while (r < m2.rows.length - 1 && tableHeight([m2.rows[r]!]) <= fullHeight && keepsNextRow(m2.block.rows[r])) r++;
-        ok = tableHeight([m2.rows[r]!]) > fullHeight
-          ? divideRows(m2.rows, 0, r, room, { full: fullHeight, force: false, getLines }) !== null // it is divided: a part of it will do
-          : tableHeight(m2.rows.slice(0, r + 1)) <= room;
+        while (r < m2.rows.length - 1 && tableHeight([m2.rows[r]!]) <= fullHeight && (r < headerRowsOf(m2.block) || keepsNextRow(m2.block.rows[r]))) r++;
+        const tall = tableHeight([m2.rows[r]!]) > fullHeight;
+        ok = !tall && tableHeight(m2.rows.slice(0, r + 1)) <= room
+          || (tall || breaksWithin(m2.block, r)) && divideRows(m2.rows, 0, r, room, { full: fullHeight, force: false, every: !tall, getLines }) !== null; // a part of it will do
         break;
       }
       const m2Lines = unequal ? linesOf(m2.block) : m2.lines;
@@ -4448,6 +4456,8 @@ interface DivideOptions {
   full: number;
   /** Take something of every cell, even if it doesn't fit. */
   force: boolean;
+  /** Only divide the row if something of every cell fits. */
+  every?: boolean;
   getLines: (p: Paragraph, width: number) => LineBox[];
 }
 
@@ -4485,6 +4495,7 @@ function divideCell(mc: MeasuredCell, room: number, o: DivideOptions): { head: M
         if (it.lines.length - take === 1) take -= WIDOW_MIN - 1;
         if (!it.from && take < ORPHAN_MIN) take = 0;
       }
+      if (o.every && take < it.lines.length && it.block.style.keepLinesTogether) take = 0;
       if (take <= 0) take = o.force && !took ? Math.max(1, fit) : 0;
       if (take === 0) break;
       took = true;
@@ -4559,11 +4570,13 @@ function divideRows(rows: MeasuredRow[], first: number, n: number, room: number 
     const left = room! - rowsHeight(head) - row.under;
     if (left <= row.line && !o.force) return null;
     own = row.cells.map((c) => divideCell(c, left - row.line, o));
+    if (o.every && (row.min > left || own.some((c) => !c.took && c.tail.items.length > 0))) return null;
     const reached = merged.map((m) => divideCell(m.cell, m.above + left, o).head.height - m.above);
     const blank = row.min > 0 && own.every((c) => c.tail.items.length === 0);
     if (!blank && !own.some((c) => c.took) && !reached.some((h) => h > 0)) return null;
     height = Math.max(Math.min(left, row.min), ...own.map((c) => row.line + c.head.height), ...reached);
     if (row.min <= height && own.every((c) => c.tail.items.length === 0) && merged.every((m, k) => m.i + m.cell.rowSpan > n + 1 || reached[k]! + m.above >= m.cell.height)) {
+      if (o.every) return null; // only the space under its text doesn't fit
       return divideRows([...head, { ...row, height }, ...rest.slice(1)], first, n + 1, null, o);
     }
   }

@@ -187,6 +187,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   here: Word showed i, ii, iii.
 - **Entries of a table of contents are as wide as in Word**: they ended half an inch before the page number and took more lines. If the last line
   leaves no room for the number, that stands on a line of its own.
+- **Table rows go on on the next page, as in Word**, if something of every cell fits on the first. Up to now only rows taller than a page
+  did, and a table with merged cells moved whole to the next page. Rows with "Allow row to break across pages" off, an exact height, or text kept with the
+  next stay whole, and a table's header no longer stands alone at the end of a page. A heading above a table stays with the first lines of its first row.
 - **An empty paragraph that ends a section stays on the page before it when that is full**, as in Word. It made an empty page.
 - **The space between two paragraphs is the larger of the space after the first and the space before the second**, as in
   Word. Up to now it was both together, so pages can hold more than before. In a `.docx` with "Don't use HTML paragraph
@@ -340,7 +343,7 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   paragraphs further up at the same moment. So does something deleted that undo puts back.
 - The page border can be taken off a section when the last section of the document has one.
 - A table row that is taller than a page continues on the next page, line by line in all its cells. Before, the rest of
-  it was on no page. A row that is kept together begins on a new page first.
+  it was on no page. One that may not break begins on a new page first.
 - The text of a tall merged cell went on below the page if the last row of the table had been deleted.
 - Text beside a picture keeps to the margin when it has an indent and is centred or aligned right, and goes below a
   picture that leaves no room for a few letters.
