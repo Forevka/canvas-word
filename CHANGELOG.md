@@ -116,7 +116,7 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
   report generators write them, and not in files from Word or from here.
 - A saved `.docx` names WordCanvas as the program that wrote it (`docProps/app.xml`).
 - `# ` at the start of a line no longer makes a heading unless it is turned on in Settings or `behavior.autoformat`.
-- Enter at the end of a heading or title goes on with normal text.
+- Enter at the end of a heading, title or caption goes on with normal text.
 - The **command palette** opens with Ctrl+Shift+P or Alt+Q: Ctrl+K is for links now.
 - The collaboration protocol is version 2, for the operations `setWordGoal`, `setWatermark`, `setTocList`, `setSource` and
   `setCitationSettings`. Update the server before the editor.
