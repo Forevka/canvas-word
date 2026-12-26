@@ -12,7 +12,7 @@ import { isCollapsed, colorForId, userDisplayName, freshId, DEFAULT_CHAR_STYLE }
 import type { ResolvedBehavior, ResolvedTheme } from "./config";
 import { INDENT_STEP_PX, ZOOM_STEP } from "./uiConstants";
 import { adoptDocument, applyEdit, canCite, completeOp, definitionOps, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op } from "@cw/shared";
-import { bandParagraphIds, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, headingLevels, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
+import { bandParagraphIds, partMarks, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, headingLevels, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
 import { displayDocument, isBibliography, isDerivedField, isHiddenBookmark, isHostField, itemsOf, sourcesOf, type BibliographyData } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
 import { createLayoutEngine, type LayoutEngine } from "./layout/engine";
@@ -183,7 +183,6 @@ import type { Change, ChangeOrigin } from "@cw/shared";
 import {
   applyReviewOp,
   emptyReview,
-  gcStructuralReviewLayer,
   rebaseReview,
   type Fragment,
   type ReviewLayer,
@@ -193,7 +192,7 @@ import {
 import { intercept } from "./review/intercept";
 import { decorate } from "./review/decorate";
 import { resolveDecorations, type DecorationSpec } from "./decorations";
-import { acceptSuggestion, rejectSuggestion, acceptAllSuggestions, rejectAllSuggestions, type Resolution } from "@cw/shared";
+import { acceptSuggestion, rejectSuggestion, acceptAllSuggestions, rejectAllSuggestions, shownSuggestions, type Resolution } from "@cw/shared";
 
 /** Editor mode: edit (normal), suggest (edits become tracked-change records), or
  *  view (read-only — every mutation is a no-op; the old `readonly:true`).
@@ -650,6 +649,8 @@ export interface EditorOptions {
   autoformat?: (rule: AutoformatRule) => boolean;
   /** Something that the user should know, such as a picture that could not be pasted. */
   onNotice?: (message: string, kind?: "info") => void;
+  /** Show the thread and put the keyboard where a reply is written. */
+  onReply?: (threadId: string) => void;
   /** Resolve a custom field's content from the host (e.g. its backend). Invoked by
    *  the "Update Field" context-menu action for a non-built-in field; the result is
    *  imported and spliced in as the field's new result. Absent ⇒ no refresh. */
@@ -758,7 +759,7 @@ export function createEditor(
   options: EditorOptions = {},
 ): Editor {
   const engine = options.engine ?? createLayoutEngine();
-  const surfaces = options.surfaces ?? createSurfaceManager(container);
+  const surfaces = options.surfaces ?? createSurfaceManager(container, () => proxy.focus());
   const features = options.features ?? createFeatures();
   let destroyed = false; // a dialog may still be loading
   // Editor mode. "view" short-circuits the mutation pipeline (commit/undo/redo)
@@ -803,7 +804,7 @@ export function createEditor(
   // into it. Anchors ride mapPosition exactly like bookmarks (rebaseReviewLayer).
   let review: ReviewLayer = options.review ?? emptyReview(options.docId ?? "local", recorder.head());
 
-  let doc = initialDoc;
+  let doc = partMarks(initialDoc);
   let tree: LayoutTree = engine.layout(doc);
   let selection: DocSelection | null = null;
   let cellSelection: CellSelection | null = null; // rectangular table-cell selection
@@ -2077,7 +2078,7 @@ export function createEditor(
     }
     if (!selection) return;
     const block = blockById(doc, selection.focus.blockId);
-    const inherited = block ? styleAtRuns(block.runs, selection.focus.offset) : undefined;
+    const inherited = block ? typingStyleAt(block.runs, selection.focus.offset) : undefined;
     const effective = { ...(inherited ?? {}), ...(pendingStyle ?? {}) } as Partial<CharStyle>;
     pendingStyle = { ...(pendingStyle ?? {}), [key]: !effective[key] };
     mirror.announce(`${key} ${pendingStyle[key] ? "on" : "off"}`);
@@ -2160,9 +2161,6 @@ export function createEditor(
       rebaseReviewLayer(res.mapPosition); // suggestion/comment anchors travel too
       applied.push(op);
     }
-    // Structural records are block-keyed (no text range to ride mapPosition), so
-    // GC them by block existence once the doc reaches its new shape.
-    review = gcStructuralReviewLayer(review, doc);
     return { applied, inverses };
   };
 
@@ -2276,12 +2274,21 @@ export function createEditor(
     if (!previewAfter) setPreviewBase(null);
   };
 
+  /** When the last suggestion was made; one of the next step is later. */
+  let suggestedAt = 0;
+  /** Said once each time suggesting is switched on. */
+  let toldUntracked = false;
   const commit = (trn: Transaction): void => {
     if (mode === "view") return; // view-only: drop every local mutation
     if (mode === "suggest" && trn.origin !== "transient") {
       // Rewrite destructive edits into non-destructive review records.
-      const r = intercept(trn, review, doc, reviewAuthor(), Date.now());
+      suggestedAt = Math.max(Date.now(), suggestedAt + 1);
+      const r = intercept(trn, review, doc, reviewAuthor(), suggestedAt);
       commitCore(r.core, r.reviewOps);
+      if (r.untracked && !toldUntracked) {
+        toldUntracked = true;
+        options.onNotice?.("This can't be suggested, so the change was made right away. That goes for formatting of paragraphs, tables and objects too.");
+      }
       return;
     }
     commitCore(trn, []);
@@ -2391,7 +2398,6 @@ export function createEditor(
     }
     undoMgr.rebase(via);
     doc = adoptDocument(before, next);
-    review = gcStructuralReviewLayer(review, doc); // remote removeBlock kills its record
     if (via.length > 0) notifyReviewChanged();
     if (doc !== before || via.length > 0) afterMutation(fitSelection(sel));
   };
@@ -2420,11 +2426,20 @@ export function createEditor(
 
   const caretIn = (a: { start: DocPosition; end: DocPosition }): boolean =>
     selection !== null && comparePositions(tree, a.start, selection.focus, scope()) <= 0 && comparePositions(tree, selection.focus, a.end, scope()) <= 0;
-  const suggestionAtCaret = () => review.suggestions.find((s) => caretIn(s.anchor));
+  const suggestionAtCaret = () => shownSuggestions(doc, review).find((s) => caretIn(s.anchor));
 
   const commitResolution = (r: Resolution | null): void => {
     if (!r || mode === "view") return; // it changes the text
-    commitCore({ ops: r.ops, selectionAfter: selection, origin: "command" }, r.reviewOps);
+    // The caret may be in a paragraph that goes.
+    let at = doc;
+    let selectionAfter = selection;
+    for (const op of r.ops) {
+      const res = tryApplyEdit(at, op);
+      if (!res) continue;
+      at = res.doc;
+      if (selectionAfter) selectionAfter = { ...selectionAfter, anchor: res.mapPosition(selectionAfter.anchor), focus: res.mapPosition(selectionAfter.focus) };
+    }
+    commitCore({ ops: r.ops, selectionAfter, origin: "command" }, r.reviewOps);
   };
 
   /** Ordered [start,end] of the current selection (anchor/focus in doc order). */
@@ -2541,6 +2556,7 @@ export function createEditor(
     // editable mode and never outlives it (crop is editing-only, session/UI state).
     if (objectFrame.isCropping()) exitCropMode(true);
     mode = next;
+    toldUntracked = false;
     pendingStyle = null; // clear pending preview on switch
     if (mode !== "suggest") {
       comments.hideChip();
@@ -2637,7 +2653,7 @@ export function createEditor(
     }
     if (!selection) return;
     const block = blockById(doc, selection.focus.blockId);
-    const char = block ? styleAtRuns(block.runs, selection.focus.offset) : undefined;
+    const char = block ? typingStyleAt(block.runs, selection.focus.offset) : undefined;
     if (!block || !char) return;
     const { namedStyle: _ns, list: _list, ...para } = block.style;
     painter = { char: { ...char }, para, sticky };
@@ -2976,7 +2992,7 @@ export function createEditor(
   };
   const caretStyle = (): Partial<CharStyle> => {
     const block = selection && blockById(doc, selection.focus.blockId);
-    return { ...(block ? styleAtRuns(block.runs, selection!.focus.offset) : {}), ...(pendingStyle ?? {}) };
+    return { ...(block ? typingStyleAt(block.runs, selection!.focus.offset) : {}), ...(pendingStyle ?? {}) };
   };
   const stepFontSize = (direction: 1 | -1, by: "point" | "preset"): void => {
     if (selection && !isCollapsed(selection)) dispatch(stepFontSizeCmd(direction, by));
@@ -3381,7 +3397,7 @@ export function createEditor(
     const first: (string | undefined)[] = [];
     for (const { runs, style } of paragraphsOf(doc)) {
       const level = levelOf(style.namedStyle);
-      if (level) first[level - 1] ||= textOfRuns(runs);
+      if (level) first[level - 1] ||= textOfRuns(runs).replace(/\v/g, " ");
     }
     return first;
   };
@@ -3641,7 +3657,7 @@ export function createEditor(
     refreshSelectionVisuals();
   };
 
-  const buildContextEntries = (pt: { pageIndex: number; x: number; y: number }): MenuEntry[] => {
+  const buildContextEntries = (pt: { pageIndex: number; x: number; y: number }, byKey: boolean): MenuEntry[] => {
     const item = (
       label: string,
       onClick: () => void,
@@ -3650,6 +3666,8 @@ export function createEditor(
     const sep: MenuEntry = { kind: "sep" };
 
     const hasSel = (!!selection && !isCollapsed(selection)) || !!cellSelection;
+    const thread = options.onReply && review.threads.find((t) => t.status === "open" && caretIn(t.anchor));
+    const reply = thread ? [item("Reply to Comment", () => options.onReply!(thread.id))] : [];
 
     // View-only (checked dynamically so a runtime switch to view mode applies):
     // only the non-mutating actions (copy text, follow a link).
@@ -3659,6 +3677,7 @@ export function createEditor(
         item("Copy", () => void copySelection(), { shortcut: "Ctrl+C", disabled: !hasSel }),
       ];
       if (url) ro.push(sep, item("Open Hyperlink", () => window.open(url, "_blank", "noopener"), { icon: ICONS.link }));
+      if (options.commentOnly) ro.push(...reply);
       return ro;
     }
 
@@ -3673,6 +3692,7 @@ export function createEditor(
         item("Copy", () => void copySelection(), { shortcut: "Ctrl+C", disabled: !hasSel }),
         sep,
         item("Comment", () => startComment(), { icon: ICONS.comment, disabled: !hasSel }),
+        ...reply,
       ];
       const cited = citedAtCaret();
       if (cited?.kind === "citation") {
@@ -3701,7 +3721,8 @@ export function createEditor(
     const imgSdtChain = imgId ? objectSdtChain(imgId) : [];
     const sdtId = imgId ? imgSdtChain[imgSdtChain.length - 1] ?? null : focus ? sdtAtPosition(doc, focus) : null;
     const linkUrl = linkAt(tree, pt.pageIndex, pt.x, pt.y, scope());
-    const band = bandAtPoint(pt);
+    // The keyboard can't point at a header or footer: it is offered those of the page.
+    const bands = (byKey ? [0, Infinity] : [pt.y]).flatMap((y) => bandAtPoint({ pageIndex: pt.pageIndex, y }) ?? []);
 
     const entries: MenuEntry[] = [];
 
@@ -3717,7 +3738,7 @@ export function createEditor(
     );
 
     // Comment on the selection (edit mode has no floating chip — suggest mode does).
-    entries.push(sep, item("Comment", () => startComment(), { icon: ICONS.comment, disabled: !hasSel }));
+    entries.push(sep, item("Comment", () => startComment(), { icon: ICONS.comment, disabled: !hasSel }), ...reply);
 
     // Styles — open the manager, seeded to the caret paragraph's style.
     {
@@ -3871,6 +3892,7 @@ export function createEditor(
           item("Edit Equation…", () =>
             withEquationEditor(({ showEquationEditor, equationToMathmlString }) =>
               showEquationEditor({
+                surfaces,
                 editing: true,
                 initialDisplay: true, // a display-equation block
                 initialMathml: equationToMathmlString(blk.equation),
@@ -3908,6 +3930,7 @@ export function createEditor(
           item("Edit Equation…", () =>
             withEquationEditor(({ showEquationEditor, equationToMathmlString }) =>
               showEquationEditor({
+                surfaces,
                 editing: true,
                 initialDisplay: false, // an inline equation — don't flip it to display
                 initialMathml: equationToMathmlString(equation),
@@ -4251,11 +4274,8 @@ export function createEditor(
     // Header/footer band.
     if (activeStory) {
       entries.push(sep, item("Close Header/Footer", () => setStory(null)));
-    } else if (band) {
-      entries.push(
-        sep,
-        item(`Edit ${band === "header" ? "Header" : "Footer"}`, () => setStory({ band, pageIndex: pt.pageIndex })),
-      );
+    } else if (bands.length > 0) {
+      entries.push(sep, ...bands.map((band) => item(`Edit ${band === "header" ? "Header" : "Footer"}`, () => editBand(band, pt.pageIndex))));
     }
 
     return entries;
@@ -4494,7 +4514,7 @@ export function createEditor(
       refreshSelectionVisuals();
     }
 
-    const entries = buildContextEntries(pt);
+    const entries = buildContextEntries(pt, byKey);
     const show = (spellingEntries: MenuEntry[]): void => {
       const focus = contextMenu?.isOpen() ? contextMenu.hasFocus() : byKey;
       contextMenu?.close();
@@ -4521,26 +4541,27 @@ export function createEditor(
   };
   container.addEventListener("keydown", onCropKeyCapture, true);
 
+  /** Open a header or footer with the caret at its start, to type right away. */
+  const editBand = (band: "header" | "footer", pageIndex: number): void => {
+    setStory({ band, pageIndex }); // also hides the hover affordance (see setStory)
+    // hitTest in the now-active story scope, at the band's top-left, resolves
+    // to the first line's start offset.
+    const pg = tree.pages[pageIndex];
+    if (pg) {
+      const rect = bandRegionRect(pg, band);
+      const pos = hitTest(tree, pageIndex, rect.x + 1, rect.y + 1, scope());
+      if (pos) setSelection({ anchor: pos, focus: pos });
+    }
+    proxy.focus();
+  };
+
   // Header/footer hover affordance: pointing at a header/footer margin band
   // outlines the band area and offers an "Edit" button (a discoverable path into
   // band-edit mode alongside the preserved double-click). Pure DOM overlay.
   const bandHover = createBandHoverController({
     getPageElement: (i) => paint.getPageElement(i),
     getZoom: () => paint.getZoom(),
-    onEdit: (band, pageIndex) => {
-      setStory({ band, pageIndex }); // also hides the affordance (see setStory)
-      // Parity with the double-click path: drop a caret at the band's start so
-      // the user can type immediately (setStory alone leaves the selection null).
-      // hitTest in the now-active story scope, at the band's top-left, resolves
-      // to the first line's start offset.
-      const pg = tree.pages[pageIndex];
-      if (pg) {
-        const rect = bandRegionRect(pg, band);
-        const pos = hitTest(tree, pageIndex, rect.x + 1, rect.y + 1, scope());
-        if (pos) setSelection({ anchor: pos, focus: pos });
-      }
-      proxy.focus();
-    },
+    onEdit: editBand,
   });
   const updateBandHover = (clientX: number, clientY: number, buttons: number): void => {
     // Idle pointer only, and never while a band is already open (the story-edit
@@ -4803,7 +4824,7 @@ export function createEditor(
     currentFormat(): CurrentFormat {
       const focus = selection?.focus;
       const block = focus ? blockById(doc, focus.blockId) : undefined;
-      const char = block && focus ? styleAtRuns(block.runs, focus.offset) : undefined;
+      const char = block && focus ? typingStyleAt(block.runs, focus.offset) : undefined;
       const effective = { ...(char ?? {}), ...(pendingStyle ?? {}) };
       const list = block?.style.list;
       let listKind: CurrentFormat["listKind"] = null;
@@ -5006,6 +5027,7 @@ export function createEditor(
       const blk = eq;
       withEquationEditor(({ showEquationEditor, equationToMathmlString }) =>
         showEquationEditor({
+          surfaces,
           editing: true,
           initialDisplay: true,
           initialMathml: equationToMathmlString(blk.equation),

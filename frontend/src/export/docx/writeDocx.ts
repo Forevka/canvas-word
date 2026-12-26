@@ -3,7 +3,7 @@
 // caller (blob: URLs resolve only on the main thread).
 
 import { strToU8, zipSync, type Zippable } from "fflate";
-import { deriveCitations, fullPageToken, isCaptionStyle, resolveReferences, textOfRuns, withPageNumbers, type Block, type Document } from "@cw/shared";
+import { deriveCitations, fullPageToken, isCaptionStyle, partMarks, resolveReferences, textOfRuns, withPageNumbers, type Block, type Document } from "@cw/shared";
 import type { ExportResult, ImageBytes } from "../types";
 import { WarningSink } from "../warnings";
 import { soundWatermark, watermarkSize } from "../../layout/watermark";
@@ -31,7 +31,7 @@ export function writeDocx(
   columnOfTable?: ReadonlyMap<string, number>,
 ): ExportResult {
   // What captions, cross-references and lists read now becomes the result of their fields.
-  const doc = withPageNumbers(resolveReferences(model).doc, (id) => tocPages?.get(id));
+  const doc = withPageNumbers(resolveReferences(partMarks(model)).doc, (id) => tocPages?.get(id));
   const warnings = new WarningSink();
   const parts: Record<string, string | Uint8Array> = {};
   const overrides: [string, string][] = [["/word/document.xml", CT.document]];

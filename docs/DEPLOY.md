@@ -121,6 +121,8 @@ upgrade. It leaves out what it doesn't know: watermarks, word goals, sources, th
 what a list of figures collects. Whoever opens a document through it doesn't see those, but they
 stay in the history, and the new server shows them again. Two things keep only what the old server
 knew, so do them again on the new one: a copy of a document, and going back to an earlier version.
+And a line break within a paragraph, which Word files now keep when they are opened, makes a `.docx` that Word can't
+open when a 0.13 server or editor saves it.
 This lists the documents that an old server created after the upgrade, copies among them:
 
 ```sql

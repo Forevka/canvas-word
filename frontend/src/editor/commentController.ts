@@ -4,7 +4,7 @@
 // the host injects live selection/doc/layout/mode getters and the addComment sink.
 
 import type { CharStyle, DocPosition, Document, DocSelection, Fragment, UserInfo } from "@cw/shared";
-import { blockById, colorForId, isCollapsed, styleAtRuns } from "@cw/shared";
+import { blockById, colorForId, isCollapsed, mapReviewAnchor, styleAtRuns } from "@cw/shared";
 import { attachMentionAutocomplete, type MentionAutocomplete } from "../review/mentions";
 import { selectionRects, type CaretRect, type GeoScope } from "../layout/geometry";
 import type { LayoutTree } from "../layout/layoutTree";
@@ -178,6 +178,8 @@ export function createCommentController(deps: CommentControllerDeps): CommentCon
       focusProxy();
     };
     ta.addEventListener("keydown", (e) => {
+      // The text has the focus again after these, and must not take the same key as its own.
+      if (e.key === "Escape" || e.key === "Enter") e.stopPropagation();
       if (e.key === "Escape") { e.preventDefault(); closeComposer(); focusProxy(); }
       else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); send(); }
     });
@@ -187,7 +189,7 @@ export function createCommentController(deps: CommentControllerDeps): CommentCon
   };
 
   const mapDraft = (mapPosition: (p: DocPosition) => DocPosition): void => {
-    if (draft) draft.range = { start: mapPosition(draft.range.start), end: mapPosition(draft.range.end) };
+    if (draft) draft.range = mapReviewAnchor(draft.range, mapPosition);
   };
 
   const updateAffordance = (): void => {

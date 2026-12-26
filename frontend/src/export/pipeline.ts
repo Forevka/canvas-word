@@ -2,7 +2,7 @@
 // Image bytes must already be resolved (the main thread does that; blob: URLs are
 // invalid here).
 
-import type { Block, Document } from "@cw/shared";
+import { partMarks, type Block, type Document } from "@cw/shared";
 import type { ExportFormat, ExportResult, ImageBytes } from "./types";
 import { renderPdf } from "./pdf/renderPdf";
 import { writeDocx } from "./docx/writeDocx";
@@ -74,7 +74,7 @@ export async function runExport(
   // contaminate. The fallback defaults to the bundled CJK face so a consumer that
   // calls runExport without a cjk config still gets Chinese glyphs (not tofu);
   // `fallbackFont: ""` opts out (the engine treats empty as "no fallback").
-  return runExportInner(doc, format, images, layoutOptions(cjk), fonts);
+  return runExportInner(partMarks(doc), format, images, layoutOptions(cjk), fonts);
 }
 
 export const layoutOptions = (cjk?: CjkExportConfig): LayoutEngineOptions => ({

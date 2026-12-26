@@ -1470,6 +1470,15 @@ describe("engine — formatting marks", () => {
     expect(last.lineBreak).toBeFalsy();
   });
 
+  it("makes an empty line as high as the line break that ends it", () => {
+    const run = (text: string, fontSizePx: number) => ({ text, style: { ...CHAR, fontSizePx } });
+    const heights = (runs: Paragraph["runs"]): number[] => linesOf({ ...para(""), runs }).map((l) => Math.round(l.height));
+    const [big, small] = [heights([run("x", 40)])[0], heights([run("x", 10)])[0]];
+    expect(heights([run("Title", 40), run("\v\vtext", 10)])).toEqual([big, small, small]);
+    expect(heights([run("text", 10), run("\v\vTitle", 40)])).toEqual([small, big, big]);
+    expect(heights([run("Title", 40), run("\v", 10)])).toEqual([big, small]);
+  });
+
   it("emits a tab arrow in the gap a tab opened, ending at the positioned piece", () => {
     const p = para("Left\tRight", { tabStops: [{ posPx: 300, align: "right", leader: "dot" }] });
     const line = placedOf(layout(doc([p])), p.id)!.pb.lines[0]!;

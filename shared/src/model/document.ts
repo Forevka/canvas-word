@@ -464,7 +464,7 @@ export interface Paragraph {
    *  Word assigns and maintains across saves (comment/thread anchoring keys off it).
    *  Preserved verbatim from import and re-emitted so a Word→edit→Word cycle keeps
    *  it. Only ONE model block per source `<w:p>` carries it (a paragraph that splits
-   *  on a soft break gives the id to its first piece); export de-dups so a
+   *  at a page break or an image gives the id to its first piece); export de-dups so a
    *  copy/pasted clone never emits a colliding id. New paragraphs leave it absent
    *  (Word assigns one on its next save). Invisible marker — no layout effect. */
   paraId?: string | undefined;

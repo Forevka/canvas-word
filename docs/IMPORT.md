@@ -175,7 +175,7 @@ silent drop:
 | Header/footer variants | `SectionProps.headerFirst/headerEven/footerFirst/footerEven` | Faithful: `first` gated by `w:titlePg`, `even` by settings `w:evenAndOddHeaders` |
 | Watermarks | `Document.watermark` | Word's text and picture watermarks, found in the headers by name (`PowerPlusWaterMarkObject…`, `WordPictureWatermark…`), or unnamed but centred on the margins behind the text. They are taken out of the header. The document has one: when sections differ or some have none, that of the last section with one is used everywhere (`watermark-everywhere` warning) |
 | Column breaks | `ParaStyle.columnBreakBefore` | Faithful: `w:br type="column"` |
-| `w:br` (soft line break) | no soft breaks | Split into a new paragraph with `spaceBefore/After: 0` |
+| `w:br`, `w:cr` (line break) | `"\v"` in the text of a run | Faithful, but for `w:clear`. Beside an image, which is a block here, the break is the end of the block |
 | `w:tab` / `w:tabs` | `ParaStyle.tabStops` | Faithful: `\t` preserved (laid out at stops); `w:tabs` → per-stop posPx/align/leader (clear/bar skipped) |
 | `gridSpan` | — | Faithful: maps to `TableCell.colSpan` (and `w:tblGrid` → `colFractions`) |
 | Table borders | `TableCell.borders` | Faithful: cascade table style → `w:tblBorders` → `w:tcBorders` collapsed per-edge (inside/outside selection; first-definition-wins, `nil` suppresses). Unstyled tables keep the renderer's default grid |

@@ -4,6 +4,7 @@
 
 import type { BandContainer, Block, CharStyle, Document, Paragraph, Run, ShapeBlock } from "./document";
 import { BAND_CONTAINERS } from "./document";
+import { besideMark } from "./marks";
 
 export const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 export const words = new Intl.Segmenter(undefined, { granularity: "word" });
@@ -457,9 +458,10 @@ export function styleAtRuns(runs: Run[], offset: number): CharStyle | undefined 
 }
 
 /** The style for what is typed at `offset`: as styleAtRuns, but after a field or before it
- *  text isn't part of the field. */
+ *  text isn't part of the field, nor of the number of a note, a formula or a symbol. */
 export function typingStyleAt(runs: Run[], offset: number): CharStyle | undefined {
-  const style = styleAtRuns(runs, offset);
+  const at = styleAtRuns(runs, offset);
+  const style = at && besideMark(at, runs, offset);
   if (style?.fieldId === undefined || (offset > 0 && styleOfCharAt(runs, offset)?.fieldId === style.fieldId)) return style;
   const { fieldId: _, ...plain } = style;
   return plain;

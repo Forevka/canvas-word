@@ -76,6 +76,16 @@ export function showShortcutsCheatsheet(surfaces: SurfaceManager, extraGroups: S
       ],
     },
     {
+      title: "Getting around",
+      items: [
+        { chord: "Alt+F10", label: "Go to the ribbon" },
+        { chord: "Shift+F10", label: "Menu for what is at the cursor" },
+        { chord: "F6", label: "Next picture, shape or equation" },
+        { chord: "/", label: "Insert, on an empty line" },
+        { chord: "Escape", label: "Back to the text" },
+      ],
+    },
+    {
       title: "Application",
       items: [
         { chord: "Ctrl+S", label: "Save" },

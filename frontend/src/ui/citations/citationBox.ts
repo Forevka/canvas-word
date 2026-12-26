@@ -1,6 +1,6 @@
 // "Insert citation": find a source by a word or two, Enter to take it, Enter again to insert.
 // Pages and words around it are optional.
-import { CITATION_STYLES, citationItems, deriveCitations, makeTag, matchesSource, sameSource, sourcesOf, type CitationItem, type Source } from "@cw/shared";
+import { CITATION_STYLES, citationItems, deriveCitations, findSource, makeTag, matchesSource, sourcesOf, Works, type CitationItem, type Source } from "@cw/shared";
 import { editCitationCmd, insertCitationCmd, previewCitation, suggestCitationCmd } from "../../editor/citations";
 import { createDialogShell } from "../dialogShell";
 import { cleanSources, type CitationEnv } from "./host";
@@ -119,7 +119,7 @@ export function showCitationBox(env: CitationEnv, fieldId?: string, adding = fal
   };
 
   const take = (s: Source, isFresh = false): void => {
-    const known = [...sourcesOf(doc()).values(), ...coming.values()].find((k) => sameSource(k, s));
+    const known = findSource([...sourcesOf(doc()).values(), ...coming.values()], s);
     const tag = known?.tag ?? makeTag(s, { has: (t) => !!sourceOf(t) }, s.tag);
     if (!known) {
       coming.set(tag, { ...s, tag });
@@ -182,7 +182,9 @@ export function showCitationBox(env: CitationEnv, fieldId?: string, adding = fal
         if (found.note) list.append(el("div", "cw-cite-note", found.note));
       }
       section("In this document", own);
-      section("My library", library.filter((s) => !own.some((o) => sameSource(o, s)) && !items.some((it) => sourceOf(it.tag) && sameSource(sourceOf(it.tag)!, s))));
+      const listed = new Works<Source>();
+      for (const s of [...own, ...items.flatMap((it) => sourceOf(it.tag) ?? [])]) listed.add(s, s);
+      section("My library", library.filter((s) => !listed.find(s)));
       if (note) list.append(el("div", "cw-cite-note", note));
       if (query && env.host.lookup && !found) pick(el("div", "cw-cite-row", el("div", "what", `Look up “${query}”`)), () => void lookUp(query));
       if (picks.length === 0 && !note && items.length === 0) {

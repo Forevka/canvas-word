@@ -25,6 +25,7 @@ import {
   sharedTag,
   sourcesOf,
   styleAtRuns,
+  typingStyleAt,
   textOfRuns,
   Works,
   type Block,
@@ -292,8 +293,7 @@ export function insertCitationCmd(items: readonly CitationItem[], sources: reado
     if (!block) return null;
     const add = addSourceOps(state.doc, sources, state.shared, true);
     const cited = items.map((it) => ({ ...it, tag: add.tags.get(it.tag) ?? it.tag }));
-    const { fieldId: _, footnoteRef, endnoteRef, link: __, ...style } = styleAtRuns(block.runs, at.offset) ?? bodyStyle(state.doc);
-    if (footnoteRef !== undefined || endnoteRef !== undefined) delete style.verticalAlign;
+    const { fieldId: _, link: __, ...style } = typingStyleAt(block.runs, at.offset) ?? bodyStyle(state.doc);
     const id = freshId();
     const lcid = documentLanguage(state.doc) === "uk" ? "1058" : undefined;
     const ops: Op[] = [...add.ops, { type: "setField", id, def: citationDef(id, cited, lcid) }];

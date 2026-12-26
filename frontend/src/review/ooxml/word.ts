@@ -9,7 +9,7 @@ export function wordText(documentXml: string, how: "accept" | "reject"): string[
     if (gone.includes(c.tagName) || c.tagName === "w:pPr") return "";
     if (c.tagName === "w:t" || c.tagName === "w:delText") return c.children.join("");
     if (c.tagName === "w:tab") return "\t";
-    if (c.tagName === "w:br" || c.tagName === "w:cr") return "\n";
+    if (c.tagName === "w:br" || c.tagName === "w:cr") return "\v";
     return text(c);
   }).join("");
   const story = (n: XmlEl): string[] => {
@@ -34,8 +34,7 @@ export function wordText(documentXml: string, how: "accept" | "reject"): string[
     flush();
     return out;
   };
-  // A line break is a paragraph of its own in the editor.
-  return story(find(parsePart(documentXml, "document.xml"), "w:body")!).flatMap((p) => p.split("\n"));
+  return story(find(parsePart(documentXml, "document.xml"), "w:body")!);
 }
 
 // ---- reviewed documents, as Word writes them ----

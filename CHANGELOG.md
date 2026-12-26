@@ -132,6 +132,10 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   version stored, such a field is written only if its code says which words it was, and otherwise left out: cite again there.
   What EndNote and Mendeley Cite keep in the file besides is kept too. A field of yours (`resolveField`) within a sentence
   can be updated now, and the sentence stays.
+- **Line breaks in Word files stay line breaks** (Shift+Enter). Opening a file made a paragraph of each line, so addresses,
+  poems and list items lost their indents and spacing, and the next save had them as paragraphs. Fields and tracked
+  changes with a line break stay whole too. Documents that are stored already stay as they are. The warning
+  `soft-breaks` is gone.
 - **Word's own list of sources** keeps its placeholders and a style that the editor doesn't have, which is shown as APA here.
 - **Page borders** made here have the same distance from the edge in Word. They were at the very edge of the sheet there.
 - **Notes**: two endnotes at the same place stay two; the second was lost. A note's number that isn't raised in the Word file isn't here either.
@@ -160,9 +164,19 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
     look at it works as before: two servers can then take a reply to a thread that is just being deleted
 
 ### Fixed
+- **Sections, page setup and breaks can be suggested.** While suggesting, these were changed right away: rejecting an Enter at
+  the end of a landscape section lost the section with its header, also in PDF and print before anybody had decided, and a
+  rejected section break stayed. Now rejecting gives the document as it was. The Review pane calls them "Page layout".
+  What can't be suggested, such as the alignment of a paragraph, is still changed right away, and the editor says so.
+- Rejecting several suggestions that delete and divide the same paragraphs puts the text back where it was.
+- Ctrl+Enter in a new comment only sends it. It also replaced the commented text with a page break.
+- After accepting or rejecting a suggestion the caret is in the text, also when its paragraph is gone.
 - **Typed text could disappear for everybody**, without a word about it. It took two people who joined the same two
   paragraphs, each into the other, before they saw each other's change; what one of them typed next was dropped. Rare on a
   good connection, less so on a slow one. Update the editor and the server together: both work this out.
+- **Text typed right after the number of a footnote or endnote is no longer lost.** It became part of the number: the next note
+  put in above overwrote it, deleting the note deleted it, and the Word file didn't have it. The same went for text after a formula
+  or a symbol. Documents that have such text get it back when they are opened or exported; what is stored stays as it is.
 - **Fields in headers and footers are kept.** Opening and saving a Word file turned all but page numbers into plain text: chapter
   names, dates, file names, references, merge fields. A file saved with 0.13.0 or before has lost them; insert them again there.
 - A table row that is taller than a page continues on the next page, line by line in all its cells. Before, the rest of
@@ -205,6 +219,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - A heading whose number was taken off doesn't get it back when the `.docx` is opened again. In the builder,
   `clearList()` after `withStyle("Heading1")` makes one without a number, such as "Contents" or "Preface"; that of a
   bibliography never has one.
+- An empty line between two line breaks is as high as they are, not as the first text of the paragraph.
+- The text for search has a space for a line break. Before, the words on both sides were one.
 - A header for the first page or for even pages only no longer takes the footer off those pages in the saved `.docx`.
 - A header or footer of a section's own is saved. Before, it was lost, and Word refused the file when the document had none.
 - Roman and letter page numbers in headers and footers stay so when a `.docx` is opened.
@@ -215,6 +231,14 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - In a Word file, a section with no header of its own before the first header no longer gets an empty line for one.
 - A first page (or even pages) for which a Word file asks for a different header, and has none, is shown without one.
 - The ribbon cuts nothing off in a window that is too narrow for it: the groups at the right become buttons that open them.
+- **After a dialog or a drop-down closes, typing goes on in the text**, however it was closed: before, the keyboard was often
+  lost until the next click. A click on a tab of the ribbon, a ruler or the status bar no longer takes it away either.
+- **Keys pressed while writing a comment no longer reach the document.** Ctrl+Enter, which sends it, also put a page break in
+  place of the text commented on, Ctrl+Z undid the document, and the arrow keys moved the caret there.
+- **More of the editor works without a mouse.** The "/" menu takes the first letters of a name ("/table", Enter), and Escape
+  leaves a plain "/". The arrow keys go past the font list, open it, and choose colours, table sizes and headings in the
+  navigator. The menu key also replies to a comment, and opens the header or footer of the page. Every dialog takes the
+  keyboard when it opens. Ctrl+/ lists how to get around.
 - The ribbon's drop-down menus work with the arrow keys and Escape, and a screen reader hears that they are menus.
 - "Save" isn't offered while the server saves by itself, only when that fails, to download a copy. Hosts with an `onSave`
   keep it.

@@ -442,9 +442,8 @@ export function createMapper(
   // -------------------------------------------------------------------------
   // Paragraphs
 
-  /** One IR paragraph maps to 1..N model blocks: soft breaks split it (the
-   *  model has no intra-paragraph line break), and inline images surface as
-   *  block-level ImageBlocks between the text fragments. */
+  /** One IR paragraph maps to 1..N model blocks: page and column breaks split it, and
+   *  inline images surface as block-level ImageBlocks between the text fragments. */
   function mapParagraph(ir: IRParagraph, media: MediaStore, resolveLink: LinkResolver): Block[] {
     const effPara = resolver.para(ir.props);
     const style = mapParaStyle(effPara);
@@ -456,6 +455,9 @@ export function createMapper(
     const blocks: Block[] = [];
     let runs: Run[] = [];
     let trailingBreak = false;
+    // Whether there is something on the line that we are in. A block of its own ends that
+    // line, so a line break beside one isn't another line.
+    let lineOpen = false;
     // Set by a page/column break; consumed by the NEXT emitted paragraph — what
     // follows the break starts a new page (or newspaper column).
     let pendingPageBreak = false;
@@ -484,6 +486,21 @@ export function createMapper(
       blocks.push(paraOf(runs));
       runs = [];
     };
+    /** `ownLine`: false for what floats, and takes no line. */
+    const pushBlock = (block: Block, inline: IRInline, ownLine: boolean): void => {
+      const last = runs.at(-1);
+      if (last?.text.endsWith("\v")) runs[runs.length - 1] = { ...last, text: last.text.slice(0, -1) };
+      flushPara();
+      // It can't carry a page/column break — give the break a carrier.
+      if (pendingPageBreak || pendingColumnBreak) {
+        blocks.push(paraOf([]));
+        trailingBreak = false;
+      }
+      blocks.push({ ...block, ...inResult(inline) });
+      if (!ownLine) return;
+      trailingBreak = false;
+      lineOpen = true;
+    };
 
     // Where each inline begins in the model: how many blocks are done, and how much text
     // the one after them has. Bookmark markers are found by it (below).
@@ -501,32 +518,20 @@ export function createMapper(
       cut();
       switch (inline.kind) {
         case "break":
-          if (!inline.page && !inline.column) {
-            warnings.add("soft-breaks", "Soft line breaks (Shift+Enter) became paragraph breaks.");
-            // A soft break with nothing before it is an empty visual line ("a\n\nb").
-            if (runs.length > 0) flushPara();
-            else blocks.push({ ...paraOf([]), ...inResult(inline) });
-          } else {
-            // A page/column break flushes any preceding text but emits NO empty line
-            // of its own — the pending break rides the NEXT emitted paragraph. Pushing
-            // a blank "before" line here strands an empty paragraph that, after a
-            // full-page figure, becomes an entire blank page (the break-only paragraph
-            // Word places between a full-page map and the following section).
-            if (runs.length > 0) flushPara();
-            if (inline.page) pendingPageBreak = true;
-            if (inline.column) pendingColumnBreak = true;
-          }
+          // A page/column break flushes any preceding text but emits NO empty line
+          // of its own — the pending break rides the NEXT emitted paragraph. Pushing
+          // a blank "before" line here strands an empty paragraph that, after a
+          // full-page figure, becomes an entire blank page (the break-only paragraph
+          // Word places between a full-page map and the following section).
+          flushPara();
+          if (inline.page) pendingPageBreak = true;
+          if (inline.column) pendingColumnBreak = true;
           trailingBreak = true;
+          lineOpen = false;
           break;
         case "image": {
           const image = mapImage(inline, media, style.align);
-          if (image) {
-            flushPara();
-            // An image can't carry a page/column break — give the break a carrier.
-            if (pendingPageBreak || pendingColumnBreak) blocks.push(paraOf([]));
-            blocks.push({ ...image, ...inResult(inline) });
-            trailingBreak = false;
-          }
+          if (image) pushBlock(image, inline, !inline.anchored);
           break;
         }
         case "object": {
@@ -536,24 +541,15 @@ export function createMapper(
             break;
           }
           warnings.add("object-kept", "Charts and diagrams can't be shown or edited here. They stay in the document and are there again in Word.");
-          flushPara();
-          if (pendingPageBreak || pendingColumnBreak) blocks.push(paraOf([]));
           const { label, xml, alt } = inline;
           const align = style.align === "center" || style.align === "right" ? style.align : "left";
           const data: CarriedObject = { label, xml, parts, align, widthPx: round2(emuToPx(inline.widthEmu)), heightPx: round2(emuToPx(inline.heightEmu)), ...(alt ? { alt } : {}) };
-          blocks.push({ kind: "custom", id: id(), revision: 0, customType: CARRIED_OBJECT, data, ...inResult(inline) });
-          trailingBreak = false;
+          pushBlock({ kind: "custom", id: id(), revision: 0, customType: CARRIED_OBJECT, data }, inline, true);
           break;
         }
         case "shape": {
           const shape = mapShape(inline, style.align, media, resolveLink);
-          if (shape) {
-            flushPara();
-            // A shape can't carry a page/column break — give the break a carrier.
-            if (pendingPageBreak || pendingColumnBreak) blocks.push(paraOf([]));
-            blocks.push({ ...shape, ...inResult(inline) });
-            trailingBreak = false;
-          }
+          if (shape) pushBlock(shape, inline, !inline.anchored);
           break;
         }
         case "run": {
@@ -561,8 +557,10 @@ export function createMapper(
           // Hidden text (w:vanish) is PRESERVED with style.hidden (set via
           // applyRunProps) — never displayed, never caret-reachable, protected
           // from deletion — so a round-trip re-emits it instead of losing it.
-          runs.push(mapRun(inline.text, effective, resolveLink, inline.sdtPath, inline.fieldId));
-          trailingBreak = false;
+          const text = lineOpen && runs.length === 0 && inline.text.startsWith("\v") ? inline.text.slice(1) : inline.text;
+          trailingBreak = inline.text.endsWith("\v");
+          lineOpen = !trailingBreak;
+          if (text || !inline.text) runs.push(mapRun(text, effective, resolveLink, inline.sdtPath, inline.fieldId));
           break;
         }
         case "mathInline": {
@@ -573,17 +571,17 @@ export function createMapper(
           eqRun.style = { ...eqRun.style, equation: { root: inline.root, display: false } };
           runs.push(eqRun);
           trailingBreak = false;
+          lineOpen = true;
           break;
         }
       }
     }
     cut();
-    flushPara();
-
-    // Trailing soft break = an empty line after it. A paragraph with no
-    // surviving content still occupies vertical space — but an image-only
+    // A break at the end = an empty line after it, which text that ends with "\v" has. A
+    // paragraph with no surviving content still occupies vertical space — but an image-only
     // paragraph shouldn't add a stray empty line.
-    if (trailingBreak || blocks.length === 0) blocks.push(paraOf([]));
+    if (runs.length > 0) flushPara();
+    else if (trailingBreak || blocks.length === 0) blocks.push(paraOf([]));
 
     // Spacing belongs to the ORIGINAL paragraph: first split keeps the space
     // before, last keeps the space after, seams between splits hug.
@@ -591,7 +589,7 @@ export function createMapper(
     paragraphs.forEach((p, i) => {
       if (i > 0) p.style.spaceBeforePx = 0;
       if (i < paragraphs.length - 1) p.style.spaceAfterPx = 0;
-      // A soft break inside a list item is the SAME item: only the first split
+      // What follows an image inside a list item is the SAME item: only the first split
       // is numbered. Continuation lines drop list membership (no marker, no
       // counter bump) and restore the level indent so they align under the text.
       if (i > 0 && p.style.list) {
@@ -600,12 +598,12 @@ export function createMapper(
       }
     });
     // w14:paraId/textId belong to the source <w:p> — give them to its FIRST model
-    // paragraph; a soft-break split leaves continuation pieces without an id.
+    // paragraph; a split leaves continuation pieces without an id.
     if (paragraphs[0]) {
       if (ir.paraId) paragraphs[0].paraId = ir.paraId;
       if (ir.textId) paragraphs[0].textId = ir.textId;
     }
-    // Resolve this paragraph's bookmark markers to model positions. A soft break or an
+    // Resolve this paragraph's bookmark markers to model positions. A page break or an
     // image splits a w:p into several blocks, so each marker goes to the one that was being
     // filled at its place in the XML, or to the end of the last when none came after it.
     if (ir.bookmarkMarkers && blocks[0]) {

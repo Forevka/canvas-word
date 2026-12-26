@@ -194,7 +194,8 @@ function singleRun(run: Run, ctx: PartCtx): string {
   if (s.symbol) {
     // Symbol-font glyph: re-emit w:sym (font + hex code point) instead of w:t, so
     // it round-trips as a real Word symbol rather than a stray Private-Use char.
-    return el("w:r", undefined, rPr + el("w:sym", { "w:font": s.symbol.font, "w:char": s.symbol.char }));
+    // The same symbol several times in a row is one run.
+    return el("w:r", undefined, rPr + el("w:sym", { "w:font": s.symbol.font, "w:char": s.symbol.char }).repeat([...run.text].length));
   }
   // A mark whose note is gone is left out: Word calls a file with one damaged.
   if (s.footnoteRef) {
