@@ -11,7 +11,8 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
 
 ### Added
 - **Sources, citations and bibliographies.** Under **References**, "Citation" (Ctrl+Alt+C) finds a source by a word or
-  two and cites it, with pages, words around it, several sources at once, or without the author. "Bibliography" lists
+  two and cites it, with pages, words around it, several sources at once, or without the author. Right beside a
+  citation it adds to that one: "(Smith, 2020; Jones, 2021)". "Bibliography" lists
   what is cited. Both follow by themselves when text, sources or the style change, also with several people writing.
   Copied into another document, citations bring their sources along. Seven styles: APA 7, MLA 9, Chicago
   (author-date), Harvard, IEEE, Vancouver and ДСТУ 8302:2015. "Sources" adds, edits, merges and deletes them, and
