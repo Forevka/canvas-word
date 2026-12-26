@@ -75,7 +75,7 @@ export function showContextMenu(
   clientX: number,
   clientY: number,
   entries: MenuEntry[],
-  { focus = pressedByKey() }: { focus?: boolean } = {},
+  { focus = pressedByKey(), onClose }: { focus?: boolean; onClose?: (menu: HTMLElement) => void } = {},
 ): ContextMenuHandle {
   injectCssOnce("cw-menu-styles", MENU_CSS);
   let submenuEl: HTMLElement | null = null;
@@ -86,7 +86,9 @@ export function showContextMenu(
   placeAt(root, clientX, clientY);
 
   function close(): void {
+    if (!root.isConnected) return;
     if (hasFocus()) before?.focus({ preventScroll: true });
+    onClose?.(root);
     submenuEl?.remove();
     submenuEl = null;
     root.remove();

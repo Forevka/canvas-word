@@ -253,7 +253,7 @@ export async function mountEditorApp(runtime: WordCanvasRuntime): Promise<void> 
   const teardown = new AbortController();
   // This instance's dialogs/overlays and its Escape handling (never shared with
   // another editor on the page). Also decides which editor owns a page-level key.
-  const surfaces = createSurfaceManager(shell.root);
+  const surfaces = createSurfaceManager(shell.root, () => editor.focus());
   // destroy() can come while a document is still loading (the host's token endpoint
   // may take a while). There is no handle yet, so clean up what exists so far.
   let loading: ReturnType<typeof showBusy> | null = null;
@@ -742,6 +742,19 @@ const accessOpts = () =>
   : access === "comment" ? { mode: "view" as const, allowedModes: ["view" as const], commentOnly: true }
   : { mode: "view" as const, allowedModes: ["view" as const] };
 let editor = createEditor(app, doc, { ...editorOpts, ...hostOpts(), ...accessOpts() });
+// A click on the tools, the outline, a ruler or the status bar leaves the keyboard with the
+// text. A finger doesn't call up the keys with it.
+for (const part of [shell.toolbar, shell.outline, shell.ruler, shell.vruler, shell.statusbar]) {
+  const isField = (e: Event): boolean => (e.target as Element).closest("input, textarea, select, a") !== null;
+  part.addEventListener("mousedown", (e) => {
+    if (!isField(e) && !(e.target as Element).closest("[draggable=true]")) e.preventDefault();
+  });
+  // Not "click", which a disabled button doesn't have. It comes before that, so a dialog that
+  // opens can still take the keyboard.
+  part.addEventListener("pointerup", (e) => {
+    if (!isField(e) && (e.pointerType !== "touch" || document.activeElement !== document.body)) editor.focus();
+  });
+}
 
 // Media retention: declare which mediaIds this mount's CURRENT document
 // references (read live at prune time — `doc` is reassigned on replacement).
@@ -1383,7 +1396,7 @@ if (toolbar) {
   for (const type of ["mousedown", "focusin"] as const) {
     document.addEventListener(type, (e) => {
       const at = e.target as Element;
-      if (openGroup && !openGroup.contains(at) && !(type === "focusin" && at.closest(".cw-menu, .cw-pop"))) closeGroup();
+      if (openGroup && !openGroup.contains(at) && !(type === "focusin" && at.closest(".cw-menu, .cw-pop, .cw-app"))) closeGroup();
     }, { capture: true, signal: teardown.signal });
   }
   document.addEventListener("keydown", (e) => {
@@ -1585,6 +1598,7 @@ if (toolbar) {
   let activePop: HTMLElement | null = null;
   const closePop = (): void => {
     if (!activePop) return;
+    surfaces.focusText(activePop);
     activePop.remove();
     activePop = null;
     document.removeEventListener("mousedown", onDocDown, true);
@@ -1626,7 +1640,7 @@ if (toolbar) {
     items.map(({ current, ...it }) => ({ kind: "item", ...it, ...(current ? { shortcut: "✓" } : {}) }));
   const menuUnder = (b: HTMLElement, entries: MenuEntry[]): void => {
     const r = b.offsetParent ? b.getBoundingClientRect() : editor.getSelectionAnchorRect(); // hidden: the command palette
-    showContextMenu(r?.left ?? 120, (r ? r.top + r.height : 90) + 2, entries);
+    showContextMenu(r?.left ?? 120, (r ? r.top + r.height : 90) + 2, entries, { onClose: surfaces.focusText });
   };
 
   // Word colour palette: greys, then a standard-colour row set.
@@ -2268,7 +2282,11 @@ if (toolbar) {
     const row = el("div", "row");
     const closeBtn = el("button");
     closeBtn.textContent = "Close";
-    closeBtn.addEventListener("click", () => back.remove());
+    const close = (): void => {
+      surface.release();
+      back.remove();
+    };
+    closeBtn.addEventListener("click", close);
     const copyBtn = el("button", "primary");
     copyBtn.textContent = "Copy link";
     copyBtn.addEventListener("click", () => {
@@ -2277,12 +2295,15 @@ if (toolbar) {
       setTimeout(() => (copyBtn.textContent = "Copy link"), 1500);
     });
     back.addEventListener("mousedown", (e) => {
-      if (e.target === back) back.remove();
+      if (e.target !== back) return;
+      e.preventDefault(); // or the press takes the focus from the text again
+      close();
     });
     row.append(closeBtn, copyBtn);
     wrap.append(lab, row);
     back.appendChild(wrap);
     document.body.appendChild(back);
+    const surface = surfaces.open({ el: back, close, kind: "dialog" });
     setTimeout(() => input.select(), 0);
   };
 
@@ -2475,7 +2496,6 @@ if (toolbar) {
   sizeCaret.style.cssText = "padding:0 1px;min-width:14px;";
   sizeCaret.addEventListener("mousedown", (e) => e.preventDefault());
   sizeCaret.addEventListener("click", () => {
-    const r = sizeWrap.getBoundingClientRect();
     const entries: MenuEntry[] = SIZE_PRESETS.map((p) => ({
       kind: "item",
       label: String(p),
@@ -2484,7 +2504,7 @@ if (toolbar) {
         setSizePt(p);
       },
     }));
-    showContextMenu(r.left, r.bottom + 2, entries);
+    menuUnder(sizeWrap, entries);
   });
   sizeWrap.append(sizeInput, sizeCaret);
   controls.appendChild(sizeWrap);
@@ -2960,6 +2980,7 @@ if (toolbar) {
       .then(({ showEquationEditor }) => {
         if (teardown.signal.aborted) return;
         showEquationEditor({
+          surfaces,
           onApply: (eq) => {
             editor.dispatch(eq.display ? insertEquation(eq) : insertInlineEquation(eq));
             editor.focus();
@@ -2982,6 +3003,7 @@ if (toolbar) {
       .then(({ showSymbolPicker }) => {
         if (teardown.signal.aborted || symbolPicker) return;
         symbolPicker = showSymbolPicker({
+          surfaces,
           onPick: (font, char) => {
             editor.dispatch(insertSymbolCmd(font, char));
             editor.focus();
@@ -3403,6 +3425,7 @@ if (toolbar) {
           inspectorProbeSink = () => {};
           closeDevPanel = () => {};
           devBtn.classList.remove("active");
+          surfaces.focusText(devBtn);
         },
       });
       refreshDevPanel = () => devPanel?.refresh();
@@ -4156,7 +4179,7 @@ if (toolbar) {
             { kind: "item", label: "Update to match selection", onClick: () => { editor.dispatch(updateStyleToSelection(st.id)); editor.focus(); buildStyles(); } },
             { kind: "item", label: "Rename everywhere…", onClick: () => renameStyle(st.id, st.name) },
           ];
-          showContextMenu(e.clientX, e.clientY, entries);
+          showContextMenu(e.clientX, e.clientY, entries, { onClose: surfaces.focusText });
         });
         listEl.appendChild(card);
       }
@@ -5598,7 +5621,6 @@ if (toolbar) {
     insertBtn.setAttribute("aria-label", "Insert");
     insertBtn.addEventListener("mousedown", (ev) => ev.preventDefault());
     insertBtn.addEventListener("click", () => {
-      const r = insertBtn.getBoundingClientRect();
       const entries: MenuEntry[] = [
         { kind: "item", label: "Table", onClick: () => editor.dispatch(insertTable(3, 3)) },
         { kind: "item", label: "Picture…", onClick: () => pickAndInsertImage() },
@@ -5611,7 +5633,7 @@ if (toolbar) {
         { kind: "sep" },
         { kind: "item", label: "More commands…", onClick: () => showCommandPalette(gatherPaletteCommands(), surfaces) },
       ];
-      showContextMenu(r.left, r.bottom + 2, features.menu(entries));
+      menuUnder(insertBtn, features.menu(entries));
     });
     bar.appendChild(insertBtn);
 

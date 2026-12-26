@@ -45,6 +45,10 @@ export interface SurfaceManager {
    *  editor (or one of its surfaces), or it targets neither editor and this one
    *  was used last. Exactly one live manager answers true. */
   ownsEvent(e: Event): boolean;
+  /** For what closes: the keyboard goes to the text if it was in `from`, on a button of the
+   *  editor or nowhere, so that typing goes on where the cursor is. A field that somebody has
+   *  gone to since keeps it. A surface that is released does this by itself. */
+  focusText(from: HTMLElement): void;
   /** Close every surface and drop all listeners. */
   dispose(): void;
 }
@@ -59,7 +63,8 @@ interface LiveManager {
 const live: LiveManager[] = [];
 let active: LiveManager | null = null;
 
-export function createSurfaceManager(root: HTMLElement, win: EventTarget = window): SurfaceManager {
+/** `focus` puts the keyboard into the text. */
+export function createSurfaceManager(root: HTMLElement, focus: () => void, win: EventTarget = window): SurfaceManager {
   const stack: ManagedSurface[] = [];
   const ac = new AbortController();
 
@@ -117,6 +122,12 @@ export function createSurfaceManager(root: HTMLElement, win: EventTarget = windo
     });
   };
 
+  const focusText = (from: HTMLElement): void => {
+    if (ac.signal.aborted) return;
+    const at = document.activeElement;
+    if (!at || at === document.body || from.contains(at) || (root.contains(at) && !at.matches("input, textarea, select"))) focus();
+  };
+
   return {
     open(surface) {
       if (surface.kind === "dialog") {
@@ -132,10 +143,12 @@ export function createSurfaceManager(root: HTMLElement, win: EventTarget = windo
           if (i < 0) return;
           stack.splice(i, 1);
           restack();
+          focusText(surface.el);
         },
       };
     },
     ownsEvent,
+    focusText,
     dispose(): void {
       ac.abort();
       for (const s of [...stack]) s.close();

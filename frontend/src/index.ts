@@ -758,7 +758,7 @@ export function createEditor(
   options: EditorOptions = {},
 ): Editor {
   const engine = options.engine ?? createLayoutEngine();
-  const surfaces = options.surfaces ?? createSurfaceManager(container);
+  const surfaces = options.surfaces ?? createSurfaceManager(container, () => proxy.focus());
   const features = options.features ?? createFeatures();
   let destroyed = false; // a dialog may still be loading
   // Editor mode. "view" short-circuits the mutation pipeline (commit/undo/redo)
@@ -3865,6 +3865,7 @@ export function createEditor(
           item("Edit Equation…", () =>
             withEquationEditor(({ showEquationEditor, equationToMathmlString }) =>
               showEquationEditor({
+                surfaces,
                 editing: true,
                 initialDisplay: true, // a display-equation block
                 initialMathml: equationToMathmlString(blk.equation),
@@ -3902,6 +3903,7 @@ export function createEditor(
           item("Edit Equation…", () =>
             withEquationEditor(({ showEquationEditor, equationToMathmlString }) =>
               showEquationEditor({
+                surfaces,
                 editing: true,
                 initialDisplay: false, // an inline equation — don't flip it to display
                 initialMathml: equationToMathmlString(equation),
@@ -5003,6 +5005,7 @@ export function createEditor(
       const blk = eq;
       withEquationEditor(({ showEquationEditor, equationToMathmlString }) =>
         showEquationEditor({
+          surfaces,
           editing: true,
           initialDisplay: true,
           initialMathml: equationToMathmlString(blk.equation),
