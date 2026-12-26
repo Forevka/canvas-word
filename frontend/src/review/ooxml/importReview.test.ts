@@ -62,9 +62,10 @@ describe("tracked changes from Word", () => {
       const o = open(p(r("a")) + line("w:ins", MARK_INS) + p(r("b")) + line("w:del", MARK_DEL) + p(r("c")));
       expect(result(o)).toEqual([["a", "equation", "b", "c"], ["a", "b", "equation", "c"]]);
       expect(o.warnings).toEqual([]);
-      // Without the end of its line, it can't be told apart from the paragraph.
+      // Without the end of its line, one that came stays as it is, and one that went is shown in the line.
       const only = open(p(r("a")) + line("w:ins", "") + line("w:del", "") + p(r("c")));
-      expect(kinds(only.doc)).toEqual(["a", "equation", "", "c"]);
+      expect(kinds(only.doc)).toEqual(["a", "equation", "\ufffc", "c"]);
+      expect(listed(only)).toEqual(['delete "\ufffc" Ada']);
       expect(only.warnings).toContain("review-equations");
     });
 

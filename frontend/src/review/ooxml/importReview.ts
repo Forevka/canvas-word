@@ -237,7 +237,7 @@ class Rewriter {
       if (node.tagName === "w:p") return [...this.objectOf(node), this.paragraph(node)];
       if (node.tagName === "w:tbl") return [this.table(node)];
       if (node.tagName === "w:sectPr") this.properties(node, "section");
-      else if (node.tagName === "w:sdt" || node.tagName === "w:sdtContent" || node.tagName === "w:customXml") node.children = this.blocks(node.children);
+      else if (node.tagName === "w:sdt" || node.tagName === "w:sdtContent" || node.tagName === "w:customXml" || node.tagName === "w:ins" || node.tagName === "w:moveTo") node.children = this.blocks(node.children);
       return [node];
     });
   }
@@ -265,12 +265,16 @@ class Rewriter {
     return [make("w:p", {}, this.point(tags[0] === "w:ins" ? "nextIns" : "nextDel", by))];
   }
 
+  /** In a paragraph with one formula and no text beside it. */
+  private lone = false;
+
   private paragraph(p: XmlEl): XmlEl {
     const pPr = child(p, "w:pPr");
     const style = attrOf(child(pPr, "w:pStyle"), "w:val");
     const change = this.row ? undefined : child(pPr, "w:pPrChange");
     this.restyled = change && { by: change, style: attrOf(child(child(change, "w:pPr"), "w:pStyle"), "w:val"), group: freshId() };
     if (change) this.rejoin(p);
+    this.lone = !has(p, "w:t", "w:delText") && elsOf(p).flatMap((c) => [c, ...elsOf(c)]).filter((c) => c.tagName === "m:oMathPara").length === 1;
     p.children = this.inlines(p.children, style);
     if (!pPr) return p;
     if (change) {
@@ -335,20 +339,23 @@ class Rewriter {
           if (this.row) return this.inlines(node.children, style, inside);
           if (has(node, ...DRAWINGS)) this.warn("review-images", "Images that were added or removed in tracked changes were accepted as they are.");
           if (isColumnBreak(node)) return [...node.children, ...this.point("columnIns", node)];
-          if (child(node, "m:oMathPara")) this.warn("review-equations", EQUATIONS);
+          // A formula that is all of its line stays there, and can't be tracked.
+          if (this.lone && child(node, "m:oMathPara")) {
+            this.warn("review-equations", EQUATIONS);
+            return node.children;
+          }
           return this.around("ins", node, this.inlines(node.children, style, [...inside, node]));
         case "w:moveFrom": case "w:del":
           if (node.tagName === "w:moveFrom") this.moved();
           if (this.row === "went" || this.row === "both") return this.inlines(node.children, style, [...inside, node]);
           if (isColumnBreak(node)) return [...node.children, ...this.point("columnDel", node)];
-          if (child(node, "m:oMathPara")) {
-            this.warn("review-equations", EQUATIONS);
-            without(node, "m:oMathPara");
-          }
           return this.around("del", node, this.inlines(node.children, style, [...inside, node]));
-        case "w:hyperlink": case "w:smartTag": case "w:sdt": case "w:sdtContent": case "w:fldSimple": case "w:customXml":
+        case "w:hyperlink": case "w:smartTag": case "w:sdt": case "w:sdtContent": case "w:fldSimple": case "w:customXml": case "w:dir": case "w:bdo":
           node.children = this.inlines(node.children, style, inside);
           return [node];
+        case "m:oMathPara":
+          // In the line it can be tracked.
+          return inside.length > 0 ? elsOf(node).filter((c) => c.tagName === "m:oMath") : [node];
         case "w:r":
           return this.run(node, style, inside);
         default:
@@ -396,7 +403,7 @@ class Rewriter {
   // ---- tables ----
 
   private table(tbl: XmlEl): XmlEl {
-    const rows = elsOf(tbl).filter((c) => c.tagName === "w:tr");
+    const rows = partsOf(tbl, "w:tr");
     const state = rows.map((tr) => {
       const trPr = child(tr, "w:trPr");
       return { tr, trPr, came: child(trPr, "w:ins"), went: child(trPr, "w:del") };
@@ -410,7 +417,7 @@ class Rewriter {
         this.properties(trPr, "table");
       }
       for (const x of elsOf(tr)) if (x.tagName === "w:tblPrEx") this.properties(x, "table");
-      for (const tc of elsOf(tr).filter((c) => c.tagName === "w:tc")) {
+      for (const tc of partsOf(tr, "w:tc")) {
         const tcPr = child(tc, "w:tcPr");
         if (tcPr) this.properties(tcPr, "table");
         const outer = this.row;
@@ -422,7 +429,7 @@ class Rewriter {
       // One can have come by one person and gone by another. In a table in a row that came or went
       // that was said already.
       // What a cell of an earlier row covers isn't imported, and neither would the mark be.
-      const own = elsOf(tr).find((c) => c.tagName === "w:tc" && !coveredFromAbove(c));
+      const own = partsOf(tr, "w:tc").find((c) => !coveredFromAbove(c));
       const p = find(own ?? tr, "w:p");
       if (came && !this.row && !(whole.came && i > 0)) p?.children.push(...this.point(whole.came ? "tableIns" : "rowIns", came));
       if (went && (!this.row || this.row === "came") && !(whole.went && i > 0)) p?.children.push(...this.point(whole.went ? "tableDel" : "rowDel", went));
@@ -430,6 +437,10 @@ class Rewriter {
     return tbl;
   }
 }
+
+/** Rows or cells, also those in content controls. */
+const partsOf = (n: XmlEl, tag: string): XmlEl[] =>
+  elsOf(n).flatMap((c) => (c.tagName === tag ? [c] : /^w:(?:sdt|sdtContent|customXml|ins|moveTo)$/.test(c.tagName) ? partsOf(c, tag) : []));
 
 function coveredFromAbove(tc: XmlEl): boolean {
   const merge = child(child(tc, "w:tcPr"), "w:vMerge");
@@ -671,6 +682,10 @@ function build(imported: Document, marks: Mark[], prefix: string, comments: Map<
       const back = applyOp(past, op);
       came.push([structural(m, back.inverse, op, id, group)]);
       past = back.doc;
+      continue;
+    }
+    if (/^join/.test(m.kind) && own && own.kind !== "paragraph") {
+      lost(); // a picture or a formula
       continue;
     }
     if (m.kind === "joinIns" && spot) {

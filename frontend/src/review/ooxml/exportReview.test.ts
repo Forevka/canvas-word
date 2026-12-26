@@ -1,4 +1,4 @@
-import { applyEdit, applyOp, applyReviewOp, bakeReview, blankDocument, configureIds, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, emptyReview, rebaseReview, rejectSuggestion, shownSuggestions, textOfRuns, type Block, type DocSelection, type Document, type Op, type Paragraph, type ReviewLayer, type TableBlock } from "@cw/shared";
+import { applyEdit, applyOp, applyReviewOp, bakeReview, blankDocument, configureIds, DEFAULT_PARA_STYLE, emptyReview, rebaseReview, rejectSuggestion, shownSuggestions, textOfRuns, type Block, type DocSelection, type Document, type Op, type Paragraph, type ReviewLayer, type TableBlock } from "@cw/shared";
 import { strFromU8, unzipSync } from "fflate";
 import { writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
@@ -168,8 +168,10 @@ describe("tracked changes for Word", () => {
     const paragraphWith = (xml: string, text: string): string => xml.match(/<w:p>.*?<\/w:p>/gs)!.find((x) => x.includes(text))!;
     /** Ours: the text looks as its style says, but for what is given. */
     const plain = (...runs: [text: string, look?: object][]): Document => {
-      const line = (id: string, of: [string, object?][]): Paragraph => ({ id, kind: "paragraph", revision: 0, style: { ...DEFAULT_PARA_STYLE }, runs: of.map(([text, look]) => ({ text, style: { ...DEFAULT_CHAR_STYLE, ...look } })) });
-      return { ...blankDocument(), blocks: [line("p0", runs), ...["One.", "Two.", "Three.", "Four."].map((text, i) => line(`p${i + 1}`, [[text]]))] };
+      const blank = blankDocument();
+      const own = (blank.blocks[0] as Paragraph).runs[0]!.style;
+      const line = (id: string, of: [string, object?][]): Paragraph => ({ id, kind: "paragraph", revision: 0, style: { ...DEFAULT_PARA_STYLE }, runs: of.map(([text, look]) => ({ text, style: { ...own, ...look } })) });
+      return { ...blank, blocks: [line("p0", runs), ...["One.", "Two.", "Three.", "Four."].map((text, i) => line(`p${i + 1}`, [[text]]))] };
     };
     const look = (style: object, i: number, a: number, b: number): Step => (d) => setCharStyle(style)({ doc: d, selection: { anchor: { blockId: d.blocks[i]!.id, offset: a }, focus: { blockId: d.blocks[i]!.id, offset: b } } } as never)!.ops;
     const [gone, came] = ["<w:del [^>]*><w:r><w:rPr>", "</w:rPr><w:delText[^>]*>and</w:delText></w:r></w:del><w:ins [^>]*><w:r>(?:<w:rPr/>)?<w:t[^>]*>and</w:t></w:r></w:ins>"];
