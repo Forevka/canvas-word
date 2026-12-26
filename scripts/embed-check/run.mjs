@@ -60,7 +60,7 @@ try {
     const js = readdirSync(dist).filter((f) => f.endsWith(".js"));
     // Each bundled font sits base64-encoded in a module of its own.
     const fonts = js.filter((f) => /^[A-Z]\w+-(Regular|Bold|Italic|BoldItalic)-/.test(f));
-    assert.equal(fonts.length, 28, "one module per font");
+    assert.equal(fonts.length, 29, "one module per font");
     const editor = js.find((f) => f.startsWith("editorApp-"));
     const workers = readdirSync(join(dist, "assets")).filter((f) => f.startsWith("worker-"));
     assert.equal(workers.length, 4, "each worker is a single file, because bundlers don't split workers by default");
@@ -994,7 +994,17 @@ try {
         window.v = new WordCanvas({ container: document.getElementById("a"), backendUrl, docId: "d1", manageUrl: false, view: { activity: true }, features: { compare: on } });
         await v.whenReady();
       }, [`${origin}/api`, compare]);
+      const hint = online.getByText("Pick a version or an edit in the list");
+      if (compare) {
+        await online.locator(".rib-tab:visible", { hasText: /^Review$/ }).click();
+        for (let i = 0; i < 2; i++) {
+          await online.locator('.cw-toolbar [title^="Compare"]:visible').click();
+          await online.getByText("With an earlier version…").click();
+        }
+        assert.equal(await hint.count(), 1);
+      }
       await online.locator(".cw-versions-row").click();
+      assert.equal(await hint.count(), 0, "what to do stays on the screen after it was done");
       await online.locator(".cw-ver-foot button", { hasText: "Restore this version" }).waitFor();
       assert.equal(await online.evaluate(() => v.showHistory()), true);
       assert.equal(await online.getByTitle("Save (Ctrl+S)").isVisible(), false, "the server saves by itself");

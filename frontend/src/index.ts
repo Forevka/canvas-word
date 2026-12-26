@@ -3,17 +3,17 @@
 // -> incremental layout -> paint + caret + proxy reposition (same frame).
 
 import { describeCaretMove, type CaretPlace } from "./a11y/caret";
-import { createSpelling, type SpellcheckOptions, type Word } from "./spellcheck/spellcheck";
+import { createSpelling, withoutDeleted, type SpellcheckOptions, type Word } from "./spellcheck/spellcheck";
 import { createSurfaceManager, type SurfaceManager } from "./ui/surfaceManager";
 import type { Block, CharStyle, Document, EmphasisMark, ImageBlock, Paragraph, ParaStyle, ShapeBlock, ShapePreset, TableBlock, UnderlineStyle } from "@cw/shared";
 import { isInCell, joinLines, parseTocInstruction } from "@cw/shared";
-import type { DocPosition, DocSelection, UserInfo } from "@cw/shared";
+import type { CommentThread, DocPosition, DocSelection, UserInfo } from "@cw/shared";
 import { isCollapsed, colorForId, userDisplayName, freshId, DEFAULT_CHAR_STYLE } from "@cw/shared";
 import type { ResolvedBehavior, ResolvedTheme } from "./config";
 import { INDENT_STEP_PX, ZOOM_STEP } from "./uiConstants";
 import { soundDocument, soundReview, adoptDocument, applyEdit, canCite, completeOp, definitionOps, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op, mapPositionThrough, renumberedNotes, withNotes } from "@cw/shared";
 import { bandParagraphIds, partMarks, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, headingLevels, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
-import { displayDocument, isBibliography, isDerivedField, isHiddenBookmark, isHostField, itemsOf, sourcesOf, type BibliographyData } from "@cw/shared";
+import { isBibliography, isDerivedField, isHiddenBookmark, isHostField, itemsOf, sourcesOf, type BibliographyData } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
 import { createLayoutEngine, rowMargins, type LayoutEngine } from "./layout/engine";
 import {
@@ -29,6 +29,8 @@ import {
   inlineEquationAt,
   hitTestSelectableObject,
   linkAt,
+  placedHeight,
+  struckAt,
   objectRect,
   listSelectableObjects,
   scopesOf,
@@ -54,7 +56,7 @@ import { createObjectFrame } from "./input/objectController";
 import { bandRegionRect, createBandHoverController } from "./input/bandHoverController";
 import { clipOf, createImeProxy, type Clip } from "./input/imeProxy";
 import { createKeymapHandler, inField, type StyleKey } from "./input/keymap";
-import { rangeToClipboard, tableRectToClipboard, type DocFragment } from "./input/clipboard";
+import { copyCells, copyRange, type DocFragment } from "./input/clipboard";
 import { parsePasted, type Pasted } from "./input/pasteHtml";
 import { storeImage, storePasted } from "./input/pasteImages";
 import { insertPasted, pastedImages, plainLines, plainTable } from "./editor/paste";
@@ -197,6 +199,7 @@ import { forgetWidths } from "./layout/prepareCache";
 import { intercept, unsuggested } from "./review/intercept";
 import { struckIn } from "./review/struck";
 import { decorate } from "./review/decorate";
+import { createDeletedView } from "./review/deletedView";
 import { resolveDecorations, type DecorationSpec } from "./decorations";
 import { acceptSuggestion, rejectSuggestion, acceptAllSuggestions, rejectAllSuggestions, settledWith, shownSuggestions, type Resolution } from "@cw/shared";
 
@@ -310,6 +313,9 @@ export interface Editor {
    *  page-local geometry). Read-only snapshot for diagnostics/agent inspection of
    *  text placement and rendering. */
   getLayoutTree(): LayoutTree;
+  /** The pages without what suggestions have deleted, which the screen shows struck through:
+   *  for counting, and for page numbers that are kept. */
+  getDocumentPages(): LayoutTree;
   /** A live snapshot of this document's style context (stylesheet, list defs,
    *  content-control + field maps, page section) — what a child document shares. */
   getStyleContext(): StyleContext;
@@ -813,7 +819,8 @@ export function createEditor(
   let review: ReviewLayer = options.review ? untangled(byParagraph(soundDocument(initialDoc), soundReview(options.review))) : emptyReview(options.docId ?? "local", recorder.head());
 
   let doc = partMarks(soundDocument(initialDoc));
-  let tree: LayoutTree = engine.layout(doc);
+  const deletedView = createDeletedView();
+  let tree: LayoutTree = engine.layout(doc, undefined, { arrange: deletedView.of(doc, review) });
   let selection: DocSelection | null = null;
   let cellSelection: CellSelection | null = null; // rectangular table-cell selection
   let pendingStyle: Partial<CharStyle> | null = null;
@@ -1254,8 +1261,25 @@ export function createEditor(
     if (message !== null || !selection || !isCollapsed(selection)) mirror.caret(message);
   };
 
+  /** What is suggested to go, by paragraph, in the review it was last asked about. */
+  let deletions: { review: ReviewLayer; in: Map<string, { start: number; end: number }[]> } | null = null;
+  const deletedIn = (blockId: string): { start: number; end: number }[] | undefined => {
+    if (deletions?.review !== review) {
+      deletions = { review, in: new Map() };
+      for (const r of review.suggestions.filter((s) => s.kind === "delete").flatMap(rangesOf)) {
+        const range = { start: r.start.offset, end: r.end.offset };
+        const others = deletions.in.get(r.start.blockId);
+        if (others) others.push(range);
+        else deletions.in.set(r.start.blockId, [range]);
+      }
+    }
+    return deletions.in.get(blockId);
+  };
   const spelling = createSpelling({
-    paragraph: (id) => blockById(doc, id),
+    paragraph: (id) => {
+      const [para, deleted] = [blockById(doc, id), deletedIn(id)];
+      return para && deleted ? withoutDeleted(para, deleted) : para;
+    },
     caret: () => (selection && isCollapsed(selection) ? selection.focus : null),
     repaint: () => paint.invalidatePages(tree.pages.map((p) => p.index)),
     defaultLanguage: () => document.documentElement.lang || navigator.language || "en-US",
@@ -1352,9 +1376,16 @@ export function createEditor(
   // ---- story mode (header/footer band editing) ----------------------------
 
   const relayout = (): void => {
-    tree = engine.layout(doc, undefined, { rawBand: activeStory?.band ?? null });
+    const arrange = reviewDrawing ? undefined : deletedView.of(doc, review);
+    tree = engine.layout(doc, undefined, { rawBand: activeStory?.band ?? null, arrange });
+    ownTree = arrange ? null : tree;
     paint.setTree(tree);
   };
+
+  /** The pages of the document itself: what suggestions deleted takes room on the screen, but
+   *  the page numbers that are stored don't count it. */
+  let ownTree: LayoutTree | null = null;
+  const ownPages = (): LayoutTree => (ownTree ??= engine.layout(doc, undefined, { rawBand: activeStory?.band ?? null }));
 
   const setStory = (next: BandScope | null): void => {
     const changingBand = (activeStory?.band ?? null) !== (next?.band ?? null);
@@ -1401,8 +1432,11 @@ export function createEditor(
   const goToStop = (stop: ReviewStop): void => {
     if (goTo(stop.start, stop.end, "center")) reviewStop = stop;
   };
+  /** The suggestion whose deleted text or row was clicked, and the selection that this made. */
+  let struckStop: { id: string; at: DocSelection } | null = null;
   /** Its id, while it is still what is selected. */
   const currentStop = (): string | null => {
+    if (struckStop && selection === struckStop.at && review.suggestions.some((s) => s.id === struckStop!.id)) return struckStop.id;
     const at = reviewStop && [...review.suggestions, ...review.threads].find((x) => x.id === reviewStop!.id)?.anchor;
     const same = (a: DocPosition, b: DocPosition): boolean => a.blockId === b.blockId && a.offset === b.offset;
     return at && selection && same(at.start, selection.anchor) && same(at.end, selection.focus) ? reviewStop!.id : null;
@@ -2127,8 +2161,15 @@ export function createEditor(
   let reviewDrawing: ((tree: LayoutTree) => ReviewDecorations) | null = null;
 
   /** Recompute + repaint review decorations from the current layer + layout
-   *  tree (metric-neutral → repaint only, like search highlights). */
+   *  tree. Without a new layout, unless other blocks are deleted now. */
   const refreshReviewDecorations = (): void => {
+    if (!reviewDrawing && deletedView.changed(doc, review)) {
+      relayout();
+      refreshSelectionVisuals();
+      refreshObjectFrame();
+      paintRemoteCarets();
+      refreshDecorations();
+    }
     paint.setReviewDecorations(reviewDrawing ? reviewDrawing(tree) : decorate(review, tree, scope()));
   };
 
@@ -2408,10 +2449,16 @@ export function createEditor(
     const before = doc;
     entry.inverseOps = onlyOwnEdits(before, entry.inverseOps, entry.ops);
     const suggestions = new Map(review.suggestions.map((s) => [s.id, s]));
+    const threads = new Map(review.threads.map((t) => [t.id, t]));
+    const placed = (t: CommentThread): CommentThread => {
+      const now = threads.get(t.id);
+      return now ? { ...now, status: t.status, comments: t.comments } : t;
+    };
     const { applied, inverses, cut } = runOps(keepingCited(before, entry.inverseOps), true);
     entry.ops = inverses;
-    // Doing it again brings the suggestions back as they are now, with what was typed on.
-    const made = (entry.reviewOps ?? []).map((op) => (op.type === "addSuggestion" ? { ...op, s: suggestions.get(op.s.id) ?? op.s } : op));
+    // Doing it again brings the suggestions back as they are now, with what was typed on, and
+    // comments where they are now.
+    const made = (entry.reviewOps ?? []).map((op) => (op.type === "addSuggestion" ? { ...op, s: suggestions.get(op.s.id) ?? op.s } : op.type === "addThread" ? { ...op, t: placed(op.t) } : op));
     entry.reviewOps = [...cut(made), ...made];
     if (inverses.some((op) => op.type === "setSource")) entry.citing = citingNow(doc.fields);
     // Undo is a real forward edit in history terms — record the inverse ops it
@@ -2491,7 +2538,9 @@ export function createEditor(
   const caretIn = (a: { start: DocPosition; end: DocPosition }): boolean =>
     selection !== null && comparePositions(tree, a.start, selection.focus, scope()) <= 0 && comparePositions(tree, selection.focus, a.end, scope()) <= 0;
   const suggestionAtCaret = () => {
-    const here = new Set(review.suggestions.filter((s) => rangesOf(s).some(caretIn)).flatMap((s) => settledWith(review, s)));
+    const stop = currentStop();
+    const gone = review.suggestions.filter((s) => s.id === stop);
+    const here = new Set((gone.length > 0 ? gone : review.suggestions.filter((s) => rangesOf(s).some(caretIn))).flatMap((s) => settledWith(review, s)));
     return shownSuggestions(doc, review).find((s) => here.has(s));
   };
 
@@ -2969,7 +3018,7 @@ export function createEditor(
     getDoc: () => doc,
     getSelection: () => selection,
     setSelection,
-    getCellSelection: () => cellSelection,
+    getClipboard: () => clipboardPayload(),
     setCellSelection,
     clientToPage: (x, y) => paint.clientToPage(x, y),
     getGridSpacing: () => paint.getGridSpacing(),
@@ -2980,6 +3029,17 @@ export function createEditor(
     setStory,
     decorationAt: (x, y) => paint.decorationAt(x, y),
     onDecorationClick: (x, y) => dispatchDecorationClick(x, y),
+    onStruckClick: ({ pageIndex, x, y }) => {
+      const id = struckAt(tree, pageIndex, x, y);
+      const s = review.suggestions.find((x) => x.id === id);
+      if (!s) return false;
+      // What happened to a table is noted at the table, where the caret can't be.
+      const at = blockById(doc, s.anchor.start.blockId) ? s.anchor.start : hitTest(tree, pageIndex, x, y);
+      if (!at) return false;
+      struckStop = { id: s.id, at: { anchor: at, focus: at } };
+      setSelection(struckStop.at);
+      return true;
+    },
     selectObject,
     toggleObjectSelection,
     hasSelectedObject: () => selectedObject !== null,
@@ -3145,19 +3205,11 @@ export function createEditor(
   // serializes as an HTML table + tab-separated text; otherwise the text range.
   const clipboardPayload = (): { html: string; text: string } | null => {
     if (cellSelection) {
-      const { doc: shown } = displayDocument(doc);
-      const found = findTableById(shown, cellSelection.tableId);
-      if (!found) return null;
-      return tableRectToClipboard(found.table, {
-        r0: cellSelection.anchor.row,
-        c0: cellSelection.anchor.col,
-        r1: cellSelection.focus.row,
-        c1: cellSelection.focus.col,
-      }, shown);
+      const { tableId, anchor: a, focus: f } = cellSelection;
+      return copyCells(doc, review, tableId, { r0: a.row, c0: a.col, r1: f.row, c1: f.col });
     }
     const o = orderedSelection();
-    if (!o) return null;
-    return rangeToClipboard(doc, paragraphsOf(doc), o[0], o[1]);
+    return o && copyRange(doc, review, o[0], o[1]);
   };
 
   const copySelection = async (): Promise<void> => {
@@ -4382,7 +4434,7 @@ export function createEditor(
     // The page-number mapping lives in the shared, headless core (also used by the
     // backend recalc route). The editor owns only the dispatch wrapping so the
     // rewrite is undoable and replays to collaborators.
-    const edits = computeTocEdits(doc, tree);
+    const edits = computeTocEdits(doc, ownPages());
     if (edits.length === 0) return 0;
 
     dispatch((state) => {
@@ -4407,8 +4459,9 @@ export function createEditor(
     dispatch: (cmd: Command) => features.using("captions", () => doc, () => dispatch(cmd)),
     focus: () => proxy.focus(),
     pageOf: (blockId: string): string | undefined => {
-      const rect = caretRect(tree, { blockId, offset: 0 });
-      return rect ? tree.pages[rect.pageIndex]!.label : undefined;
+      const pages = ownPages();
+      const rect = caretRect(pages, { blockId, offset: 0 });
+      return rect ? pages.pages[rect.pageIndex]!.label : undefined;
     },
   };
   /** Ask for a caption for this object, or for the selected one, or for what the caret is in. */
@@ -4832,6 +4885,7 @@ export function createEditor(
     getLayoutTree(): LayoutTree {
       return tree;
     },
+    getDocumentPages: ownPages,
     getStyleContext,
     createChild: (): ChildDocument =>
       createChildDocument({
@@ -5039,7 +5093,10 @@ export function createEditor(
     revealRect: ({ pageIndex, x, y, height }: Rect): void => paint.ensureVisible({ pageIndex, x, y, height }, "center"),
     revealReview: (id: string): void => {
       const anchor = (review.suggestions.find((s) => s.id === id) ?? review.threads.find((t) => t.id === id))?.anchor;
-      if (anchor && blockById(doc, anchor.start.blockId)) goToStop({ id, ...anchor });
+      if (anchor && blockById(doc, anchor.start.blockId)) return goToStop({ id, ...anchor });
+      for (const page of tree.pages) for (const b of page.struck ?? []) {
+        if (b.struck!.id === id) return paint.ensureVisible({ pageIndex: page.index, x: b.x, y: b.y, height: placedHeight(b) }, "center");
+      }
     },
     goToReview,
     settleSuggestion,

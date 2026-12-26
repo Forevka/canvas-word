@@ -124,6 +124,7 @@ export interface Comment {
 export interface CommentThread {
   id: string;
   anchor: ReviewAnchor;       // highlighted span; start===end ⇒ point comment
+  lost?: LostPlaces;          // where its ends were in text that is gone (§5.1)
   status: "open" | "resolved";
   comments: Comment[];        // ordered; comments[0] is the root
 }
@@ -201,6 +202,23 @@ remote OT edits. After rebasing, run the **GC pass** (`review/rebase.ts`): drop
 zero-length deletion suggestions (their text got removed by a real edit), and
 relocate comment anchors whose block was removed to the neighbor position
 `mapPosition` returned (bookmarks collapse this way on `removeBlock`, ops.ts:543).
+
+**A comment returns to its words with the text.** A position alone doesn't know them any more: when its
+text is deleted, both ends come together, and with its paragraph it goes to the neighbour. So a
+`MapPosition` also says which op it is of and what reverses that (`edit`), and `mapPlace`
+(`review/places.ts`) notes in `lost` where an end was: in which paragraph, how far into it or into
+what was deleted, and checksums of up to eight characters around, no text. The note is used up when
+the same text is put back: by an `insertRuns` with `back`, which only undoing a deletion makes, or by
+any op that brings the paragraph. If somebody changed the text on one side of the place meanwhile, the
+other side is enough. It doesn't matter who undoes or refuses the deletion, or what was
+typed meanwhile. Everybody goes through the same log, so clients, the stored layer and those who
+come later get the same. Bookmarks do the same, with `lost` in their range.
+
+- An op that was on its way while others deleted its text on the server before the last checkpoint is
+  moved without the text around being known; then the length of what was deleted has to be the same.
+- When two people delete overlapping text at the same moment and only one undoes it, a comment
+  can be on a part of the words that came back.
+- An older editor shows such a comment at a point until it loads the document again.
 
 **Text typed right behind a suggestion, or within it, is no part of it.** Moved like a bookmark, a
 suggestion would take it in: delete "30 days", type "60 days" behind it, and accepting the deletion
@@ -282,9 +300,9 @@ Per-op rewrite rules:
   block, with `was` for the side; `ends` has the paragraphs that got its end since, by being
   divided or joined, so that rejecting puts a break or a paragraph back there). It stays when that block goes, since rejecting another
   suggestion can bring the block back; until then `shownSuggestions` leaves it out. Paint marks
-  it with a block-level change-bar (no text range to highlight), and a removed block with a short
-  line in the margin where it was. A removed block isn't on the page: `suggestionCards`
-  (`review/describe.ts`) gives the Review pane its text from the inverse, and a name for each card. Suggestions
+  it with a block-level change-bar (no text range to highlight). A removed block isn't in the
+  document, but the page shows it (§5.3); a removed column only has a short line in the margin. `suggestionCards`
+  (`review/describe.ts`) gives the Review pane its text from the inverse, a name for each card, and their order. Suggestions
   in the text of a removed block, row or column stay in the layer with their anchors, hidden
   (`shownSuggestions`), and are there again once rejecting or undoing brings the text back. Where one
   also covers text on the page, accept and reject settle that part and leave the rest. Settling ends
@@ -363,6 +381,20 @@ paint.setReviewDecorations(decorate(review, tree, scope()));
 These are **paint-only** and metric-neutral (underline/strike/highlight don't
 change line breaking), so a suggestion triggers repaint, not relayout — like
 search highlights. Measurement, pagination, export are untouched.
+
+**Deleted paragraphs, tables, pictures and rows** are not in the document any more, and are shown
+struck through where they were, so that nothing moves when they are deleted (`review/deletedView.ts`):
+- What comes where is worked out by rejecting the deletions in a copy (`withDeleted`), in small
+  groups of blocks that depend on each other. A group is only worked out again when its blocks or
+  records change, so typing doesn't pay for it.
+- The engine lays out the document with copies of the deleted blocks in it (`LayoutOptions.arrange`), and paragraphs
+  that were joined divided again. Then the copies go from `page.blocks` to `page.struck`, and the rest gets
+  the ids, offsets and row numbers of the document. So the caret, selection, Find, copying and
+  counting never meet a deleted block. Only the painter, `decorate` and `struckAt` (clicking one selects its
+  suggestion) read `page.struck`.
+- `getLayoutTree()` is what is on the screen. `getDocumentPages()` is the layout without deleted blocks, for page
+  numbers in a table of contents, in exports and in Organize pages.
+- A deleted list item has no number, and a deleted column isn't shown.
 
 ### 5.4 Sync — a second, independent channel
 Core ops sync via `SyncClient` (Jupiter/ShareDB). ReviewOps ride a parallel

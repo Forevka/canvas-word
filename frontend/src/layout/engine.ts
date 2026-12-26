@@ -14,7 +14,7 @@ import {
 import type { Block, CellBorder, CharStyle, CustomBlock, Document, EquationBlock, ImageBlock, LineNumbering, ObjectSpacing, PageNumFmt, Paragraph, ParaStyle, Run, SectionBreakType, SectionProps, ShapeBlock, TableBlock, TableCell, TabStop } from "@cw/shared";
 import { getBlockType } from "../blockRegistry";
 import { AUTO_PARA_SPACING_PX, CARRIED_OBJECT, continuesPage, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, isPageBreakOnly, resolveSections, sameSheet, sliceRuns, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, resolveStyle, textOfRuns } from "@cw/shared";
-import { displayDocument, isCaptionStyle, modelRange, paraBorderSpacePx, toModelOffset, type References, type ShownRange } from "@cw/shared";
+import { displayDocument, isCaptionStyle, modelRange, paraBorderSpacePx, toModelOffset, type DisplayDocument, type References, type ShownRange } from "@cw/shared";
 import { pagedBands, type PagedBands } from "./pageReferences";
 import { placeLists } from "./derivedText";
 // Section resolution moved to the shared model core; re-export so existing
@@ -271,7 +271,18 @@ export interface LayoutOptions {
   /** Band being story-edited: rendered RAW ({page} tokens literal, real block
    *  ids) so geometry offsets align with the model during editing. */
   rawBand?: "header" | "footer" | null;
+  /** Shows more than there is in the document. */
+  arrange?: Arrange | undefined;
 }
+
+/** Gives a document to lay out for the one that is shown. */
+export type Arrange = (shown: DisplayDocument) => {
+  doc: Document;
+  /** Its number in a list doesn't count for those after it. */
+  uncounted: (blockId: string) => boolean;
+  /** Told where everything is, with offsets in the text as shown. */
+  place: (tree: LayoutTree) => void;
+};
 
 export interface LayoutEngine {
   /** Full or incremental relayout. Pass dirty ids from ApplyResult; omit for full. */
@@ -452,7 +463,8 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
       activeSpaces = new Map();
       activeSpacing = { sum: display.doc.sumParagraphSpacing === true, atPageBreak: mode < 15 };
       const rawBand = options?.rawBand ?? null;
-      doc = display.doc;
+      const arranged = options?.arrange?.(display);
+      doc = arranged?.doc ?? display.doc;
       const paged = display.pages && pagedBands(display.pages);
       joinBoxes(doc.blocks);
       spaceParagraphs(doc.blocks, "page");
@@ -465,10 +477,11 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
           return layoutDocument(doc, getLines, (p) => {
             touched?.add(p.id);
             return prepCache.get(p);
-          }, rawBand, getMeasuredTable, getBandLayout, paged, tocNumbers);
+          }, rawBand, getMeasuredTable, getBandLayout, paged, arranged?.uncounted, tocNumbers);
         };
         let tree = pass();
         for (let again = 0; tocNumbers.moved && again < 2; again++) tree = pass();
+        arranged?.place(tree);
         if (touched) {
           for (const id of tocNumbers.of.keys()) if (!touched.has(id)) tocNumbers.of.delete(id);
           for (const id of linesCache.keys()) if (!touched.has(id)) linesCache.delete(id);
@@ -1550,6 +1563,7 @@ function layoutDocument(
     fields: Document["fields"],
   ) => { placed: PlacedBlock[]; height: number } = layoutBand,
   paged?: PagedBands,
+  uncounted?: (blockId: string) => boolean,
   tocNumbers: TocNumbers = { of: new Map(), moved: false },
 ): LayoutTree {
   // Tall bands PUSH the content box (Word): a header taller than its margin
@@ -1666,8 +1680,12 @@ function layoutDocument(
   // Marker x is resolved at PLACEMENT time (placed.x - hangingPx) — with
   // columns, the numbering pass can't know which column the paragraph lands in.
   const markers = new Map<string, { text: string; style: CharStyle; hangingPx: number }>();
+  // Those that don't count go on from the last one that does.
+  let aside: Map<string, number[]> | null = null;
   const numberParagraph = (p: Paragraph): void => {
-    const item = countListItem(counters, lists, p.style.list);
+    if (!uncounted?.(p.id)) aside = null;
+    else aside ??= new Map([...counters].map(([id, numbers]) => [id, [...numbers]]));
+    const item = countListItem(aside ?? counters, lists, p.style.list);
     if (!item) return;
     const lvl = item.own;
     const text = markerText(item.def, item.level, item.numbers);

@@ -62,21 +62,22 @@ describe("a document with something malformed in it", () => {
     expect(soundReview(review)).toBe(review);
   });
 
-  it("can be shown, stored and exported", async () => {
-    const steps: Record<string, (doc: Document) => unknown> = {
-      layout: (doc) => createLayoutEngine().layout(doc),
-      docx: (doc) => writeDocx(doc, {}),
-      text: (doc) => {
-        const shown = resolveReferences(doc).doc;
-        return [documentToHtml(shown, { title: "" }), documentToMarkdown(shown), documentToText(shown), documentText(doc)];
-      },
-      host: (doc) => [
-        getPages(doc), recalcToc(doc), generateTocIntoDoc(doc), emitBuilderCode(doc), mergeDocuments(doc, blankDocument()), mergeDocuments(blankDocument(), doc), fillDocument(doc, ["City"], ["Oslo"]),
-        compareDocuments(doc, everyPlace()),
-      ],
-      store: (doc) => [serializeDocument(doc), collectMediaIds(doc)],
-    };
-    expect(await problems(everyPlace(), soundDocument, 61, steps)).toEqual([]);
+  // A test for each, as all of them together take longer than one may on a busy computer.
+  const uses: Record<string, (doc: Document) => unknown> = {
+    layout: (doc) => createLayoutEngine().layout(doc),
+    docx: (doc) => writeDocx(doc, {}),
+    text: (doc) => {
+      const shown = resolveReferences(doc).doc;
+      return [documentToHtml(shown, { title: "" }), documentToMarkdown(shown), documentToText(shown), documentText(doc)];
+    },
+    host: (doc) => [
+      getPages(doc), recalcToc(doc), generateTocIntoDoc(doc), emitBuilderCode(doc), mergeDocuments(doc, blankDocument()), mergeDocuments(blankDocument(), doc), fillDocument(doc, ["City"], ["Oslo"]),
+      compareDocuments(doc, everyPlace()),
+    ],
+    store: (doc) => [serializeDocument(doc), collectMediaIds(doc)],
+  };
+  it.each(Object.entries(uses))("can be used all the same: %s", async (name, use) => {
+    expect(await problems(everyPlace(), soundDocument, 61, { [name]: use })).toEqual([]);
   }, ALL ? 3_000_000 : 60_000);
 
   it("can be made into a PDF", async () => {

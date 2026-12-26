@@ -73,6 +73,9 @@ place of others that are moved or inserted at the same time. A version that does
 fields gets the same blocks, but its bookmarks on a moved block go to the next one until it loads
 the document again.
 
+An `insertRuns` with `back` puts text back that was deleted: comments and bookmarks that were on it
+are on it again ([REVIEW.md](REVIEW.md#51-anchor-rebasing--mirror-rebasebookmarks)). Set it only when undoing a `deleteRange`.
+
 Comments and suggestions are a separate layer with its own list of operations. Each says
 which version its positions refer to (`dependsOnSeq`). If that is an old one, the server moves
 them to a newer one before it stores the operation, or refuses it with 409 if their text is gone.

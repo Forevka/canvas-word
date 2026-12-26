@@ -199,6 +199,11 @@ export interface PlacedTable {
   bidiVisual?: boolean;
 }
 
+export interface Struck {
+  id: string;
+  color: string;
+}
+
 export interface PlacedBlock {
   blockId: string;
   x: number; // content-box position on the page
@@ -235,6 +240,10 @@ export interface PlacedBlock {
   /** The paragraph ends a section: how the next one begins, and the x where its column ends.
    *  Shown with the formatting marks. */
   sectionBreak?: { type: SectionBreakType; right: number };
+  /** In `Page.struck`: the suggestion that did it, and its author's colour. */
+  struck?: Struck;
+  /** The last piece of a paragraph that a suggestion joined with the next. */
+  joined?: Struck;
 }
 
 /** A stretch of a page that one section fills: its columns side by side, from `top` to
@@ -270,6 +279,9 @@ export interface Page {
   /** The number as it is printed, in the section's format: "3", "iii", "C". */
   label: string;
   blocks: PlacedBlock[];
+  /** What suggestions have deleted, struck through where it was. It isn't in the document, so
+   *  it is only painted. */
+  struck?: PlacedBlock[];
   /** Per-page dimensions — sections can change page size/margins mid-document,
    *  so paint and hit-testing must read THESE, not the tree-level defaults. */
   widthPx: number;
