@@ -260,6 +260,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **A suggested heading that is rejected in Word** kept the heading's font, size and colour. Bold, red or other words in it had the
   wrong look as well; Word gets those wrong on its own, so they are in the .docx as deleted and added. Text whose look was changed
   twice went back to the one in between.
+- **Rejecting a suggested move puts the text back between the same two paragraphs** as before, also when paragraphs in front of it were
+  added, divided or deleted since. It went by the number of its place, so it could end up in the middle of other text.
 - A paragraph moved within a suggestion was taken for a new one: when its style was changed after that, rejecting didn't give the old one back.
 - Two rows deleted by two people beside a merged cell came back from Word as one. If a deleted row has the beginning of a cell that is
   merged over more rows, Word deletes the cell's text with it when that is accepted; saving warns about it (`review-merged-cells`).

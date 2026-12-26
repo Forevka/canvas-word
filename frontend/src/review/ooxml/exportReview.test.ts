@@ -1,4 +1,4 @@
-import { applyEdit, applyOp, applyReviewOp, bakeReview, blankDocument, configureIds, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, emptyReview, rebaseReview, shownSuggestions, textOfRuns, type Block, type DocSelection, type Document, type Op, type Paragraph, type ReviewLayer, type TableBlock } from "@cw/shared";
+import { applyEdit, applyOp, applyReviewOp, bakeReview, blankDocument, configureIds, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, emptyReview, rebaseReview, rejectSuggestion, shownSuggestions, textOfRuns, type Block, type DocSelection, type Document, type Op, type Paragraph, type ReviewLayer, type TableBlock } from "@cw/shared";
 import { strFromU8, unzipSync } from "fflate";
 import { writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
@@ -104,6 +104,23 @@ describe("tracked changes for Word", () => {
     }
     return { doc, review };
   };
+
+  describe("a move rejected in the editor goes back between the same two paragraphs", () => {
+    const back = ({ doc, review }: Reviewed, id: string): string[] => texts(rejectSuggestion(doc, review, id)!.ops.reduce((d, op) => applyEdit(d, op).doc, doc).blocks);
+    const id = (now: Reviewed): string => now.review.suggestions.find((s) => s.author.id === "Ann")!.id;
+    it.each<[string, Step, Step, string[]]>([
+      ["after an Enter in one before it", move(3, 3, 1), (d) => splitParagraph()({ doc: d, selection: { anchor: { blockId: d.blocks[0]!.id, offset: 2 }, focus: { blockId: d.blocks[0]!.id, offset: 2 } } } as never)!.ops, ["On", "e.", "Two.", "Three.", "Four.", "Five."]],
+      ["after an Enter in the one just before it", move(1, 1, 5), (d) => splitParagraph()({ doc: d, selection: { anchor: { blockId: d.blocks[0]!.id, offset: 2 }, focus: { blockId: d.blocks[0]!.id, offset: 2 } } } as never)!.ops, ["On", "e.", "Two.", "Three.", "Four.", "Five."]],
+      ["after one before it was deleted", move(3, 3, 1), (d) => [{ type: "removeBlock", blockId: d.blocks[0]!.id }], ["Two.", "Three.", "Four.", "Five."]],
+      ["after the next was moved away, too", move(1, 1, 5), (d) => move(1, 1, 0)(d), ["Three.", "One.", "Two.", "Four.", "Five."]],
+      ["several", move(3, 4, 0), (d) => [{ type: "removeBlock", blockId: d.blocks[2]!.id }], ["Two.", "Three.", "Four.", "Five."]],
+    ])("%s", (_name, moved, then, want) => {
+      const doc = start(five + p(r("Six.")));
+      const now = suggestBy(doc, ["Ann", moved], ["Ben", then]);
+      expect(back(now, id(now))).toEqual([...want, "Six."]);
+      expect(both(now)[1]).toEqual(texts(doc.blocks));
+    });
+  });
 
   describe("moved while suggesting", () => {
     const cases: Record<string, [string, Step[], moved: boolean]> = {
