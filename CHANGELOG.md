@@ -547,6 +547,7 @@ afterwards ([DEPLOY.md](docs/DEPLOY.md)).
 - Public API snapshot (`frontend/api-surface.txt`), verified by `npm run typecheck`.
 
 ### Fixed
+- Making everything in a long document bold while suggesting is faster: with 178 pages it took 4.5 seconds, and takes just over 1.
 - Typing in long documents is faster: the status bar counted every word of the document again at each key. With 3,000
   paragraphs a key takes 12 ms instead of 20.
 - **Different headers and footers on even pages** work with files from Word. The setting was read and written under a

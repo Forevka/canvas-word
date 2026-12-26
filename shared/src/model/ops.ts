@@ -272,7 +272,8 @@ export interface Inserted {
 }
 /** Where positions go. Of inserted text a suggestion has to know more: whether it is part of it.
  *  And a comment, what went or came back; without the inverse, only where. */
-export type MapPosition = ((pos: DocPosition) => DocPosition) & { inserted?: Inserted; edit?: { op: Op; inverse?: Op } };
+/** `still`: it leaves every position where it is. */
+export type MapPosition = ((pos: DocPosition) => DocPosition) & { still?: boolean; inserted?: Inserted; edit?: { op: Op; inverse?: Op } };
 
 export function insertedBy(op: Op): Inserted | null {
   if (op.type !== "insertText" && op.type !== "insertRuns") return null;
@@ -512,7 +513,7 @@ export function mapTextInRuns(
 // ---------------------------------------------------------------------------
 // applyOp
 
-const identity = (p: DocPosition): DocPosition => p;
+const identity: MapPosition = Object.assign((p: DocPosition): DocPosition => p, { still: true });
 
 /** Where `offset` is after `length` characters have taken the place of a range. */
 export const pastRange = (offset: number, { start, end }: { start: number; end: number }, length: number): number =>
@@ -826,7 +827,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
           inverse: length === 0
             ? { type: "insertRuns", at: { blockId: block.id, offset: start }, runs: was, back: true }
             : { type: "setRuns", blockId: block.id, runs: was, range: { start, end: start + length } },
-          mapPosition: (p) => (p.blockId === block.id ? { ...p, offset: pastRange(p.offset, op.range!, length) } : p),
+          mapPosition: length === end - start ? identity : (p) => (p.blockId === block.id ? { ...p, offset: pastRange(p.offset, op.range!, length) } : p),
           dirtyBlockIds: [block.id],
         };
       }

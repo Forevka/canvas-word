@@ -427,7 +427,7 @@ function rewrite(trn: Transaction, review: ReviewLayer, doc: Document, author: U
       const res = applyOp(runDoc, cop);
       runDoc = res.doc;
       runReview = rebaseReview(runReview, res.mapPosition);
-      reviewOps = reviewOps.map((r) => rebaseReviewOp(r, res.mapPosition));
+      if (!res.mapPosition.still) reviewOps = reviewOps.map((r) => rebaseReviewOp(r, res.mapPosition));
       coreOps.push(cop);
     }
     // Now stage this op's new records (post-core coords) into both accumulators. They build on
