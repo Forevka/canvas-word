@@ -333,8 +333,10 @@ export interface ChangeStore {
   purgeLeftovers(before: number): Promise<void>;
   // ---- review layer (track changes + comments) ----------------------------
   /** Append a review op to the document's review log (separate from changes).
-   *  Idempotent on env.id: false means it was stored before. */
-  appendReviewOp(docId: string, env: ReviewOpEnvelope): Promise<boolean>;
+   *  Idempotent on env.id: false means it was stored before. With `seen`, the serial of the
+   *  last one the caller knows of, null means that there are newer ones, and that it was not
+   *  stored: another process may just have deleted the thread that this one replies to. */
+  appendReviewOp(docId: string, env: ReviewOpEnvelope, seen?: number): Promise<boolean | null>;
   /** The review op log in append order — fold through applyReviewOp to rebuild
    *  the overlay (a late joiner then fast-forwards anchors to head). `after` skips
    *  the ones up to that serial. */
@@ -675,7 +677,7 @@ export class PgChangeStore implements ChangeStore {
     return { documents: Number(r.documents), mediaBytes: Number(r.media), contentBytes: Number(r.content) };
   }
 
-  async appendReviewOp(docId: string, env: ReviewOpEnvelope): Promise<boolean> {
+  async appendReviewOp(docId: string, env: ReviewOpEnvelope, seen?: number): Promise<boolean | null> {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
@@ -684,11 +686,18 @@ export class PgChangeStore implements ChangeStore {
       // has everything up to 8.
       const doc = await client.query("UPDATE documents SET updated_at = now() WHERE id = $1 AND namespace = $2 AND deleted_at IS NULL", [docId, this.namespace]);
       if (doc.rowCount === 0) throw new Error(`document ${docId} not found`);
-      const res = await client.query(
+      const res = await client.query<{ id: string }>(
         `INSERT INTO review_ops (doc_id, op, depends_on_seq, author_id, op_id) VALUES ($1, $2, $3, $4, $5)
-         ON CONFLICT (doc_id, op_id) DO NOTHING`,
+         ON CONFLICT (doc_id, op_id) DO NOTHING RETURNING id`,
         [docId, JSON.stringify(env.op), env.dependsOnSeq, env.author?.id ?? null, env.id ?? null],
       );
+      if (seen !== undefined && res.rows[0]) {
+        const newer = await client.query("SELECT 1 FROM review_ops WHERE doc_id = $1 AND id > $2 AND id < $3 LIMIT 1", [docId, seen, res.rows[0].id]);
+        if (newer.rows.length > 0) {
+          await client.query("ROLLBACK");
+          return null;
+        }
+      }
       await client.query("COMMIT");
       return (res.rowCount ?? 0) > 0;
     } catch (e) {

@@ -1,8 +1,13 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { serializeDocument, textOfRuns, type CommentThread, type Document, type Op, type Paragraph, type ReviewOp } from "@cw/shared";
+import { serializeDocument, textOfRuns, type CommentThread, type Document, type Op, type Paragraph, type ReviewOp, type ReviewOpEnvelope } from "@cw/shared";
 import { createApp } from "../app";
+import type { Principal } from "../auth/access";
+import type { ChangeStore } from "../store/ChangeStore";
 import { CHECKPOINT_OPS, loadWithReview } from "../store/history";
 import { MemoryChangeStore } from "../store/memoryStore";
+import type { WebhookDispatcher } from "../webhooks/dispatcher";
+import type { Broadcaster } from "./Broadcaster";
+import { Documents } from "./documents";
 
 const style = { fontFamily: "Arial", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#000" };
 const para = (id: string, text: string): Paragraph => ({
@@ -37,6 +42,31 @@ const setup = async () => {
   const checkpointed = async (): Promise<number | undefined> => (await store.getReviewSnapshot(docId))?.version;
   return { store, docId, change, review, checkpointed };
 };
+
+describe("two servers on one database", () => {
+  const who = { namespace: "default", role: "write", docId: "*", open: false } as unknown as Principal;
+  const server = (store: ChangeStore, told: string[]) =>
+    new Documents(store, { publish() {}, publishReview: (_n: string, _d: string, e: ReviewOpEnvelope) => void told.push(e.id!) } as unknown as Broadcaster, { onReviewOp: async () => {} } as unknown as WebhookDispatcher);
+
+  it("don't take a reply to a thread that the other is just deleting", async () => {
+    const { store, docId } = await setup();
+    const told: string[] = [];
+    const [one, other] = [server(store, told), server(store, told)];
+    await one.review(docId, who, { id: "1", op: { type: "addThread", t: thread("t", "a", 0, 3) }, dependsOnSeq: 0 });
+    // Deleted after the other server has looked.
+    const getReviewOps = store.getReviewOps.bind(store);
+    store.getReviewOps = async (...args) => {
+      const seen = await getReviewOps(...args);
+      store.getReviewOps = getReviewOps;
+      await one.review(docId, who, { id: "2", op: { type: "removeThread", id: "t" }, dependsOnSeq: 0 });
+      return seen;
+    };
+    const reply = other.review(docId, who, { id: "3", op: { type: "addComment", threadId: "t", c: thread("r", "a", 0, 3).comments[0]! }, dependsOnSeq: 0 });
+    await expect(reply).rejects.toMatchObject({ statusCode: 409, message: "This comment was deleted." });
+    expect(told).toEqual(["1", "2"]);
+    expect((await store.getReviewOps(docId)).map((e) => e.id)).toEqual(["1", "2"]);
+  });
+});
 
 describe("checkpoints", () => {
   it("come sooner when changes are large", async () => {
@@ -93,6 +123,31 @@ describe("a comment made on a version from before the last checkpoint", () => {
     await store.appendReviewOp(docId, { id: "r1", op, dependsOnSeq: 0 });
     expect((await review("r1", op, 0)).statusCode).toBe(200);
     expect(await store.getReviewOps(docId)).toHaveLength(1);
+  });
+
+  it("keeps nobody waiting who comments on the document as it is, and is moved a stretch at a time", async () => {
+    const s = await setup();
+    for (let i = 0; i < 230; i++) await s.change([typed]);
+    await s.change(Array.from({ length: CHECKPOINT_OPS }, () => typed));
+    await expect.poll(s.checkpointed).toBe(231);
+    let go = (): void => {};
+    const gate = new Promise<void>((resolve) => (go = resolve));
+    const getChanges = s.store.getChanges.bind(s.store);
+    let most = 0;
+    s.store.getChanges = async (docId, from, to) => {
+      if (from < 231) await gate;
+      const changes = await getChanges(docId, from, to);
+      most = Math.max(most, changes.length);
+      return changes;
+    };
+    const late = s.review("late", { type: "addThread", t: thread("t", "a", 4, 9) }, 0);
+    expect((await s.review("now", { type: "addThread", t: thread("u", "a", 0, 3) }, 231)).statusCode).toBe(200);
+    go();
+    expect((await late).statusCode).toBe(200);
+    expect(most).toBe(100);
+    const stored = await s.store.getReviewOps(s.docId);
+    expect(stored.map((e) => [e.id, e.dependsOnSeq])).toEqual([["now", 231], ["late", 231]]);
+    expect(stored[1]!.op).toMatchObject({ t: { anchor: { start: { offset: 4 + 230 + CHECKPOINT_OPS } } } });
   });
 
   it("is left as it is after the checkpoint", async () => {
