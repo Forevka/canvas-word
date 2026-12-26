@@ -383,3 +383,14 @@ const TICKS: Record<string, string> = { "\u2705": "#1e8e3e", "\u274c": "#d93025"
  *  stay with it: Chrome doesn't widen those of a justified line in text that begins with one. */
 export const inColors = (text: string): { text: string; color?: string }[] =>
   /[\u2705\u274c]/.test(text) ? text.split(/([\u2705\u274c][ \u00a0]*)/).filter((t) => t !== "").map((t) => ({ text: t, ...(TICKS[t[0]!] ? { color: TICKS[t[0]!] } : {}) })) : [{ text }];
+
+/** Draw text in `color`, but for its ticks. Right-to-left text goes to the left from `x`. */
+export function fillInColors(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, color: string, rtl = false): void {
+  const pieces = inColors(text);
+  for (const piece of pieces) {
+    ctx.fillStyle = piece.color ?? color;
+    ctx.fillText(piece.text, x, y);
+    if (pieces.length > 1) x += (rtl ? -1 : 1) * ctx.measureText(piece.text).width;
+  }
+  ctx.fillStyle = color;
+}

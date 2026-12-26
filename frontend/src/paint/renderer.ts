@@ -45,7 +45,7 @@ import {
   bulletShapeFor,
   paraDecorBox,
   resolveShapePaint,
-  inColors,
+  fillInColors,
 } from "./paintStyle";
 import type { RunPaint, BulletShape } from "./paintStyle";
 import type { UnderlineStyle } from "@cw/shared";
@@ -1551,9 +1551,8 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         paintBulletShape(ctx, shape, block.marker.style.color);
       } else {
         setFont(charStyleToFont(block.marker.style));
-        ctx.fillStyle = block.marker.style.color;
         (ctx as CanvasRenderingContext2D & { wordSpacing: string }).wordSpacing = "0px";
-        ctx.fillText(block.marker.text, block.marker.x, markerBaseline);
+        fillInColors(ctx, block.marker.text, block.marker.x, markerBaseline, block.marker.style.color);
       }
     }
     // TOC decoration — paint-only page number + dot leader on its line.
@@ -1654,14 +1653,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
           ctx.scale(wScale, 1);
           ctx.translate(-x, 0);
         }
-        const pieces = inColors(frag.text);
-        let along = 0;
-        for (const piece of pieces) {
-          ctx.fillStyle = piece.color ?? rp.color;
-          ctx.fillText(piece.text, rtl ? anchorX - along : anchorX + along, baselineY + vShift);
-          if (pieces.length > 1) along += ctx.measureText(piece.text).width;
-        }
-        ctx.fillStyle = rp.color;
+        fillInColors(ctx, frag.text, anchorX, baselineY + vShift, rp.color, rtl);
         if (wScale !== 1) ctx.restore();
 
         const th = decorationThickness(s.fontSizePx);

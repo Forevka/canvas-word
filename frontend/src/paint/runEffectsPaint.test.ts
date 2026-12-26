@@ -4,7 +4,7 @@
 // rules. Pure math — they pin paint behavior without a canvas.
 import { describe, expect, it } from "vitest";
 import type { CharStyle } from "@cw/shared";
-import { doubleStrikeOffsets, inColors, runVerticalShift, verticalShift, widthScale } from "./paintStyle";
+import { doubleStrikeOffsets, fillInColors, inColors, runVerticalShift, verticalShift, widthScale } from "./paintStyle";
 
 const CHAR: CharStyle = { fontFamily: "Georgia, serif", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#202124" };
 
@@ -46,6 +46,17 @@ describe("inColors", () => {
     expect(parts.map((p) => p.text)).toEqual(["\u2705 ", "done ", "\u274c", "\u274c ", "no"]);
     expect(parts.map((p) => p.color !== undefined)).toEqual([true, false, true, true, false]);
     expect(parts[0]!.color).not.toBe(parts[2]!.color);
+  });
+
+  it("draws the pieces side by side, to the left in right-to-left text, and goes back to the text's colour", () => {
+    for (const rtl of [false, true]) {
+      const drawn: [string, number, string][] = [];
+      const ctx = { fillStyle: "", measureText: (t: string) => ({ width: t.length * 10 }), fillText: (t: string, x: number) => void drawn.push([t, x, ctx.fillStyle]) };
+      fillInColors(ctx as unknown as CanvasRenderingContext2D, "a \u2705 b", 100, 0, "#123456", rtl);
+      expect(drawn.map(([t, x]) => [t, x])).toEqual([["a ", 100], ["\u2705 ", rtl ? 80 : 120], ["b", rtl ? 60 : 140]]);
+      expect(drawn.map(([, , c]) => c === "#123456")).toEqual([true, false, true]);
+      expect(ctx.fillStyle).toBe("#123456");
+    }
   });
 });
 
