@@ -105,6 +105,16 @@ describe("the sources that citations cite", () => {
     expect(tags(withoutLeftovers(citing(true)))).toEqual(["A", "B", "C", "D", "E", "N"]);
   });
 
+  it.each<[string, Op]>([
+    ["a paragraph with a citation", { type: "insertBlock", index: 0, block: para("x", [["(D)", { fieldId: "gone" }]]) }],
+    ["a list that listed them all", { type: "insertBlock", index: 0, block: { ...list(true), id: "second" } as never }],
+  ])("stay when rejecting a suggestion can bring back what needs them: %s", (_what, inverse) => {
+    const doc = citing();
+    const given = withoutLeftovers(doc, [{ id: "s", kind: "structural", structural: { op: { type: "removeBlock", blockId: "x" }, inverse, blockId: "a" } }]);
+    expect(tags(given)).toEqual(["A", "B", "C", "D", "E", "N"]);
+    expect(shown(applyOps(given, [inverse]))).toEqual(shown(applyOps(doc, [inverse])));
+  });
+
   it("come back with their citation", () => {
     const before = citing();
     const { doc, undo } = edit(before, [{ type: "deleteRange", blockId: "a", start: 5, end: 8 }]);
