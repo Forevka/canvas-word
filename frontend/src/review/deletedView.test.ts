@@ -8,7 +8,7 @@ import {
 } from "@cw/shared";
 import { deleteBackward, deleteTableRowCmd, insertTable, insertTableRowCmd, insertText } from "../editor/commands";
 import { createLayoutEngine } from "../layout/engine";
-import { caretRect, hitTest, hitTestCell, hitTestRowBoundary, positionOnAdjacentLine, selectionRects, struckAt } from "../layout/geometry";
+import { caretRect, hitTest, hitTestCell, hitTestRowBoundary, lineEdges, positionOnAdjacentLine, selectionRects, struckAt } from "../layout/geometry";
 import type { LayoutTree, PlacedBlock } from "../layout/layoutTree";
 import { pageOfBlockMap } from "../recalc/recalcToc";
 import { decorate } from "./decorate";
@@ -65,6 +65,33 @@ describe("what suggestions have deleted", () => {
     const parts = s.tree.pages[0]!.blocks;
     expect(parts.map((b) => [b.blockId, b.firstLineIndex, b.joined !== undefined])).toEqual([["a", 0, true], ["a", 1, false]]);
     expect(parts[1]!.lines[0]!.fragments[0]!.startOffset).toBe("Alpha one".length);
+  });
+
+  it("has the caret at a join where typing goes, and arrow keys get past it", () => {
+    for (const [second, passed] of [["Beta two", 1], ["", undefined]] as const) {
+      const s = new Shown(docOf([p("a", "Alpha one"), p("b", second), p("c", "Gamma three")])).select(["b", 0]);
+      s.run(deleteBackward());
+      const seam = { blockId: "a", offset: 9 };
+      expect(s.selection!.focus).toEqual(seam);
+      const [first, next] = s.tree.pages[0]!.blocks as [PlacedBlock, PlacedBlock];
+      const end = first.lines[0]!.fragments.at(-1)!;
+      expect(caretRect(s.tree, seam)).toMatchObject({ x: first.x + end.x + end.width, y: first.y });
+      expect(lineEdges(s.tree, { blockId: "a", offset: 3 })!.end).toEqual(seam);
+      expect(lineEdges(s.tree, seam)).toEqual({ home: { blockId: "a", offset: 0 }, end: seam });
+      expect(hitTest(s.tree, 0, 590, first.y + 2)).toEqual(seam);
+      const move = (from: number | [string, number], way: "up" | "down") => {
+        const [blockId, offset] = typeof from === "number" ? ["a", from] as const : from;
+        const { position } = positionOnAdjacentLine(s.tree, { blockId, offset }, way, 50)!;
+        return [position.blockId, position.offset];
+      };
+      expect(move(0, "down")).toEqual(passed ? ["a", 9 + passed] : ["c", 0]);
+      expect(move(["c", 0], "up")).toEqual(passed ? ["a", 9 + passed] : ["a", 0]);
+      if (passed) expect([move(10, "down"), move(10, "up")]).toEqual([["c", 0], ["a", 0]]);
+      s.run(insertText("!"));
+      expect(read(s.tree)).toBe(`Alpha one!/${second}/Gamma three`);
+      expect(caretRect(s.tree, s.selection!.focus)!.y).toBe(first.y);
+      expect(next.y).toBeGreaterThan(first.y);
+    }
   });
 
   it("goes when it is accepted, and is back when it is rejected", () => {
@@ -138,9 +165,9 @@ describe("what suggestions have deleted", () => {
     const s = new Shown(docOf([p("a", "First line"), p("b", "gone"), p("c", "last line")])).cut(["a", 10], ["c", 0]);
     const { tree } = s;
     const move = (offset: number, way: "up" | "down", x: number): number => positionOnAdjacentLine(tree, { blockId: "a", offset }, way, x)!.position.offset;
-    expect(move(15, "up", 500)).toBe(9); // the end is where "last line" begins
-    expect(caretRect(tree, { blockId: "a", offset: 9 })!.y).toBe(tree.pages[0]!.blocks[0]!.y);
-    expect(move(3, "down", 50)).toBe(10);
+    expect(move(15, "up", 500)).toBe(10); // the end is where "last line" begins
+    expect(caretRect(tree, { blockId: "a", offset: 10 })!.y).toBe(tree.pages[0]!.blocks[0]!.y);
+    expect(move(3, "down", 50)).toBe(11);
   });
 
   it("is a suggestion to click on, with a bar beside it", () => {
