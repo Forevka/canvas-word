@@ -1,7 +1,7 @@
 // The form for one source: the fields that its type has, and how it will be listed.
 import { formatBibliography, plainText, sentenceCase, SOURCE_TYPES, type CitationStyleId, type Source, type SourceName, type SourceType } from "@cw/shared";
 import { cleanSources, type CitationsOptions } from "./host";
-import { button, check, el, field, link } from "./parts";
+import { button, el, field, keepCheck, link } from "./parts";
 
 const TYPES: Record<SourceType, string> = {
   book: "Book", chapter: "Chapter of a book", article: "Journal or newspaper article", conference: "Conference paper", thesis: "Thesis or dissertation",
@@ -86,7 +86,7 @@ export function showSourceForm(body: HTMLElement, foot: HTMLElement, o: SourceFo
   const preview = el("div");
   const error = el("div", "cw-cite-error");
   error.setAttribute("role", "alert");
-  const keep = check("Also keep it in my library", false);
+  const keep = keepCheck();
   keep.row.hidden = !o.toLibrary;
 
   const text = (key: TextKey, label: string): HTMLElement => {
@@ -262,7 +262,7 @@ export function showSourceForm(body: HTMLElement, foot: HTMLElement, o: SourceFo
     }
     if (draft.URL && !/^[a-z][a-z0-9+.-]*:/i.test(draft.URL)) draft.URL = `https://${draft.URL}`;
     leave();
-    o.onSave(draft, keep.input.checked);
+    o.onSave(draft, o.toLibrary && keep.input.checked);
   };
   const leave = (): void => void (body.onkeydown = null);
   const back = (): void => {

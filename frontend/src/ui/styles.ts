@@ -26,7 +26,7 @@ const CSS = `
 /* Someone who may comment but not change the text */
 .cw-commenter :is(.cw-ruler-row, .cw-vruler, .cw-mode-select, .cw-header-inspect, [data-ribbon-group="review.suggestions"], .rib-tab:is([data-ribbon-tab="home"], [data-ribbon-tab="insert"], [data-ribbon-tab="layout"], [data-ribbon-tab="references"], [data-ribbon-tab="mailings"], [data-ribbon-tab="table"], [data-ribbon-tab="picture"], [data-ribbon-tab="shape"])) { display: none !important; }
 /* What the server keeps from this user */
-.cw-no-history .cw-history-btn, .cw-no-comments .cw-review-tab-comments { display: none !important; }
+.cw-no-history :is(.cw-history-btn, [data-ribbon-group="file.history"]), .cw-no-comments .cw-review-tab-comments { display: none !important; }
 .cw-toolbar {
   flex: 0 0 auto; display: flex; flex-direction: column;
   background: #f3f2f1; border-bottom: 1px solid #e1dfdd; user-select: none;
@@ -188,7 +188,7 @@ const CSS = `
 /* --- group: stacked controls + caption, divider on the right --- */
 .rib-group {
   display: flex; flex-direction: column; align-items: center;
-  padding: 5px 7px 3px; position: relative;
+  padding: 5px 7px 3px; position: relative; flex: 0 0 auto;
 }
 .rib-group + .rib-group::before {
   content: ""; position: absolute; left: 0; top: 8px; bottom: 8px;
@@ -198,6 +198,12 @@ const CSS = `
 /* two stacked rows (Font, Paragraph) */
 .rib-rows { display: flex; flex-direction: column; gap: 3px; flex: 1; justify-content: center; }
 .rib-row { display: flex; align-items: center; gap: 2px; }
+/* a group that has no room: its button, and what it opens */
+.rib-group:not(.folded) > .rib-fold, .rib-group.folded:not(.open) > :is(.rib-controls, .rib-rows), .rib-group.folded > .rib-label { display: none !important; }
+.rib-group.folded.open > :is(.rib-controls, .rib-rows) {
+  position: absolute; top: 100%; z-index: 40; min-height: 78px; padding: 6px 8px; white-space: nowrap;
+  background: #fff; border: 1px solid #c8c6c4; border-radius: 6px; box-shadow: 0 6px 20px rgba(0,0,0,0.18);
+}
 .rib-label {
   font-size: 11px; color: #605e5c; padding-top: 3px; white-space: nowrap;
 }
@@ -682,15 +688,7 @@ const CSS = `
   position: fixed; background: #fff; border: 1px solid #c8c6c4; border-radius: 6px;
   box-shadow: 0 4px 18px rgba(0,0,0,0.18); z-index: 50; font: 13px "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; padding: 4px;
 }
-.cw-menu { display: flex; flex-direction: column; min-width: 168px; }
-.cw-menu button {
-  display: flex; align-items: center; gap: 10px; width: 100%; text-align: left;
-  border: none; background: transparent; cursor: pointer; padding: 7px 10px; border-radius: 4px;
-  font: inherit; color: #323130;
-}
-.cw-menu button:hover { background: #f3f2f1; }
-.cw-menu .check { width: 14px; color: #2b579a; }
-.cw-menu .sample { color: #605e5c; }
+
 .cw-pop-title { font-size: 11px; color: #605e5c; padding: 4px 6px 2px; }
 .cw-swatches { display: grid; grid-template-columns: repeat(6, 22px); gap: 4px; padding: 4px 6px; }
 .cw-swatches button { width: 22px; height: 22px; border: 1px solid rgba(0,0,0,0.18); border-radius: 3px; cursor: pointer; padding: 0; }
@@ -900,7 +898,7 @@ const CSS = `
 :root[data-theme="dark"] .cw-review-head, :root[data-theme="dark"] .cw-review-tabs { background: #1e1f22; border-color: #34373c; }
 :root[data-theme="dark"] .cw-float-drawer { background: #1e1f22; border-color: #34373c; color: #d0d0d0; }
 /* Shared popovers / menus / dialogs */
-:root[data-theme="dark"] .cw-pop { background: #26282c; border-color: #4a4a4a; color: #e6e6e6; }
+:root[data-theme="dark"] :is(.cw-pop, .rib-group.open > :is(.rib-controls, .rib-rows)) { background: #26282c; border-color: #4a4a4a; color: #e6e6e6; }
 :root[data-theme="dark"] .cw-menu { background: #26282c; border-color: #4a4a4a; color: #e6e6e6; }
 :root[data-theme="dark"] .cw-dialog input,
 :root[data-theme="dark"] .cw-dialog button { background: #2a2c30; color: #e6e6e6; border-color: #4a4a4a; }
