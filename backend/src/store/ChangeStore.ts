@@ -12,6 +12,7 @@ import type { Pool } from "pg";
 import { PROTOCOL_VERSION, SNAPSHOT_VERSION, transformOps, type Change, type Op, type ReviewLayer, type ReviewOpEnvelope, type SerializedDocument, type UserInfo } from "@cw/shared";
 import type { ResolvedFontsConfig } from "@forevka/wordcanvas/export";
 import { mediaKey, type MediaStorage } from "../media/MediaStorage";
+import { toJson } from "./storable";
 
 export type { ResolvedFontsConfig } from "@forevka/wordcanvas/export";
 
@@ -395,7 +396,7 @@ export class PgChangeStore implements ChangeStore {
     opts: CreateDocumentOptions = {},
   ): Promise<{ docId: string; version: number }> {
     const { docId, createdBy = null, title = null, fontsConfig, media = [], review } = opts;
-    const fonts = fontsConfig ? JSON.stringify(fontsConfig) : null;
+    const fonts = fontsConfig ? toJson(fontsConfig) : null;
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
@@ -412,12 +413,12 @@ export class PgChangeStore implements ChangeStore {
       const id = row.rows[0]!.id;
       await client.query("INSERT INTO snapshots (doc_id, version, doc, protocol) VALUES ($1, 0, $2, $3)", [
         id,
-        JSON.stringify(base.doc),
+        toJson(base.doc),
         PROTOCOL_VERSION,
       ]);
       await client.query("INSERT INTO document_media (doc_id, hash) SELECT $1, unnest($2::text[]) ON CONFLICT DO NOTHING", [id, media]);
       // Together with the text: a document that keeps deleted words makes no sense without it.
-      if (review) await client.query("INSERT INTO review_snapshots (doc_id, version, last_op, layer, protocol) VALUES ($1, 0, 0, $2, $3)", [id, JSON.stringify({ ...review, docId: id }), PROTOCOL_VERSION]);
+      if (review) await client.query("INSERT INTO review_snapshots (doc_id, version, last_op, layer, protocol) VALUES ($1, 0, 0, $2, $3)", [id, toJson({ ...review, docId: id }), PROTOCOL_VERSION]);
       await client.query("COMMIT");
       return { docId: id, version: 0 };
     } catch (e) {
@@ -448,7 +449,7 @@ export class PgChangeStore implements ChangeStore {
        SELECT id, $3, $4, $5 FROM documents WHERE id = $1 AND namespace = $2
        ON CONFLICT (doc_id, version) DO UPDATE SET doc = excluded.doc, protocol = excluded.protocol, created_at = now()
         WHERE old.version > 0 AND coalesce(old.protocol, 0) < excluded.protocol`,
-      [docId, this.namespace, version, JSON.stringify(snapshot.doc), PROTOCOL_VERSION],
+      [docId, this.namespace, version, toJson(snapshot.doc), PROTOCOL_VERSION],
     );
   }
 
@@ -507,8 +508,8 @@ export class PgChangeStore implements ChangeStore {
           change.userId ?? null,
           change.origin,
           change.ts,
-          JSON.stringify(ops),
-          change.selectionAfter != null ? JSON.stringify(change.selectionAfter) : null,
+          toJson(ops),
+          change.selectionAfter != null ? toJson(change.selectionAfter) : null,
         ],
       );
       await client.query("UPDATE documents SET head_version = $1, updated_at = now() WHERE id = $2", [seq + 1, docId]);
@@ -689,7 +690,7 @@ export class PgChangeStore implements ChangeStore {
       const res = await client.query<{ id: string }>(
         `INSERT INTO review_ops (doc_id, op, depends_on_seq, author_id, op_id) VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (doc_id, op_id) DO NOTHING RETURNING id`,
-        [docId, JSON.stringify(env.op), env.dependsOnSeq, env.author?.id ?? null, env.id ?? null],
+        [docId, toJson(env.op), env.dependsOnSeq, env.author?.id ?? null, env.id ?? null],
       );
       if (seen !== undefined && res.rows[0]) {
         const newer = await client.query("SELECT 1 FROM review_ops WHERE doc_id = $1 AND id > $2 AND id < $3 LIMIT 1", [docId, seen, res.rows[0].id]);
@@ -741,7 +742,7 @@ export class PgChangeStore implements ChangeStore {
        SELECT id, $3, $4, $5, $6 FROM documents WHERE id = $1 AND namespace = $2
        ON CONFLICT (doc_id, version) DO UPDATE SET last_op = excluded.last_op, layer = excluded.layer, protocol = excluded.protocol, created_at = now()
         WHERE old.version > 0 AND coalesce(old.protocol, 0) < excluded.protocol`,
-      [docId, this.namespace, rec.version, rec.lastOp, JSON.stringify(rec.layer), PROTOCOL_VERSION],
+      [docId, this.namespace, rec.version, rec.lastOp, toJson(rec.layer), PROTOCOL_VERSION],
     );
   }
 
@@ -932,7 +933,7 @@ export class PgChangeStore implements ChangeStore {
 
   async setFontsConfig(docId: string, cfg: ResolvedFontsConfig | null): Promise<void> {
     await this.pool.query("UPDATE documents SET fonts_config = $1 WHERE id = $2 AND namespace = $3", [
-      cfg ? JSON.stringify(cfg) : null,
+      cfg ? toJson(cfg) : null,
       docId,
       this.namespace,
     ]);

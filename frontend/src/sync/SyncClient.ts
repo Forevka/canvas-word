@@ -167,6 +167,9 @@ const OFFLINE_AFTER = 4;
 /** A socket can look open long after the network is gone. No answer to an edit for
  *  this long means it is dead. */
 const ACK_TIMEOUT_MS = 15_000;
+/** How often something is sent that the server fails to store: for some three minutes. Then
+ *  it is taken for refused, or it would go on for as long as the tab is open. */
+const MAX_TRIES = 15;
 /** Renew a token this long before it expires. */
 const RENEW_MARGIN_MS = 30_000;
 
@@ -220,6 +223,8 @@ export class SyncClient {
   private comments: boolean | undefined;
   private storedWhileLoading: OutboundReview[] = [];
   private readonly outboundReview = new Map<string, OutboundReview>();
+  /** How often the server failed to store an edit or review op of ours, by id. */
+  private readonly failures = new Map<string, number>();
 
   constructor(opts: SyncClientOptions) {
     this.opts = opts;
@@ -360,15 +365,22 @@ export class SyncClient {
   }
 
   private onError(msg: ServerMsg): void {
-    const [code, message] = [msg.code ?? 500, msg.message ?? "refused"];
-    if (code >= 500 && (msg.reviewId || msg.changeId)) {
+    const code = msg.code ?? 500;
+    let message = msg.message ?? "refused";
+    const id = msg.reviewId ?? msg.changeId;
+    if (code >= 500 && id) {
       // The server failed to store it, which says nothing about the edit: keep it, and
       // try again on a new connection.
-      this.ws?.close();
-    } else if (msg.reviewId) {
+      const tries = (this.failures.get(id) ?? 0) + 1;
+      this.failures.set(id, tries);
+      if (tries < MAX_TRIES) return this.ws?.close();
+      message = msg.reviewId ? "the server could not store it" : "the server could not store your last change";
+    }
+    if (msg.reviewId) {
       // Refused. Nothing builds on a review op, so drop it and carry on.
       const op = this.outboundReview.get(msg.reviewId)?.env.op;
       this.outboundReview.delete(msg.reviewId);
+      this.settled(msg.reviewId);
       this.notify();
       this.opts.onRefused?.(code, message, op);
       this.reloadReview();
@@ -380,6 +392,11 @@ export class SyncClient {
       ws?.close();
       this.fail(code, message);
     }
+  }
+
+  /** No longer sent, so it can't be what keeps failing. */
+  private settled(id: string): void {
+    if (this.failures.delete(id) && this.failures.size === 0) this.attempts = 0;
   }
 
   private scheduleRenewal(expiresAt: number | undefined): void {
@@ -451,7 +468,7 @@ export class SyncClient {
     this.deliverHeld();
     await this.incoming;
     if (this.ws !== ws || this.catchingUp) return;
-    this.attempts = 0;
+    this.attempts = Math.max(0, ...this.failures.values()); // or it would be sent twice a second
     this.setState("online");
     // Whatever this socket hasn't been given yet: what earlier ones left unconfirmed,
     // and what came up while we were catching up.
@@ -530,6 +547,7 @@ export class SyncClient {
   /** Our in-flight change took its place in the log. */
   private onAck(change: Change): void {
     const expected = JSON.stringify(wireOps(this.inflight!.ops));
+    this.settled(change.id);
     this.inflight = null;
     this.edits[0] = 0;
     this.stopAckTimer();
@@ -688,6 +706,7 @@ export class SyncClient {
     // An overlay on its way here may have been read before this op was stored.
     if (o && this.loadingReview) this.storedWhileLoading.push(o);
     this.outboundReview.delete(id);
+    this.settled(id);
     this.notify();
   }
 

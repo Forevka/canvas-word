@@ -138,6 +138,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
     the upgrade, `getSnapshot` and `getReviewSnapshot` have to leave out what it stores from then on, except version 0, and
     `putSnapshot` and `putReviewSnapshot` have to replace it. Otherwise the watermarks, sources and goals that it doesn't
     know are lost
+  - `appendReviewOp` gets `seen`, and answers null instead of storing if there are newer ops than that one. One that doesn't
+    look at it works as before: two servers can then take a reply to a thread that is just being deleted
 
 ### Fixed
 - **Fields in headers and footers are kept.** Opening and saving a Word file turned all but page numbers into plain text: chapter
@@ -186,6 +188,10 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   very old version made the document slow to open for everybody, and more than some 125,000 steps in one change kept its
   comments from loading at all. Snapshots are also written after 2,000 steps, and a comment that comes late is stored
   where its text is by then. If that text is gone, the answer is 409.
+- An edit by somebody else at the moment a document was opened could stop the connection until the page was loaded again.
+- Text with a NUL character or half an emoji could not be stored in Postgres, and the editor sent it again without end. Those
+  characters become \uFFFD now. Whatever else a server can't store is given up after some three minutes: a comment goes back to
+  where it was written, and for an edit the document is disconnected and offers a copy.
 - Word no longer drops the bookmarks of a table of contents, whose page numbers became "Error! Bookmark not defined."
   when it updated them, as on export to PDF. Contents that come after their headings have bookmarks at all.
 - A list set in a paragraph style is written to `.docx`.

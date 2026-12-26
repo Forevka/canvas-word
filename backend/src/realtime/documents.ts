@@ -8,6 +8,7 @@ import type { Principal } from "../auth/access";
 import { authoriseChange, authoriseReviewOp, DeletedError, mediaIdsIn } from "../auth/authorship";
 import type { ChangeStore } from "../store/ChangeStore";
 import { checkpoint, CHECKPOINT_EVERY, CHECKPOINT_OPS, loadDocument } from "../store/history";
+import { storable } from "../store/storable";
 import type { WebhookDispatcher } from "../webhooks/dispatcher";
 import type { Broadcaster } from "./Broadcaster";
 
@@ -58,7 +59,7 @@ export class Documents {
     return this.inOrder(docId, async () => {
       validate(change);
       const store = this.store.scoped(p.namespace);
-      const checked = authoriseChange(p, change);
+      const checked = authoriseChange(p, storable(change));
       const head = await store.getHead(docId);
       if (head !== null && change.baseVersion > head) {
         throw new RefusedError(409, "the change was made on a version this server does not have");
@@ -97,7 +98,7 @@ export class Documents {
    *  that nobody replies to a thread that is just being deleted. */
   async review(docId: string, p: Principal, env: ReviewOpEnvelope, sender?: WebSocket): Promise<void> {
     const store = this.store.scoped(p.namespace);
-    let op = env.id ? env : { ...env, id: randomUUID() }; // events refer to the id
+    let op = storable(env.id ? env : { ...env, id: randomUUID() }); // events refer to the id
     // Somebody who was away for a day may have many of these, and each takes a while. Nobody
     // else waits for that, and only one of a document is worked on.
     if (!(op.dependsOnSeq >= (await this.recent(store, docId)))) {
