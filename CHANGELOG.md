@@ -158,6 +158,16 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   good connection, less so on a slow one. Update the editor and the server together: both work this out.
 - **Fields in headers and footers are kept.** Opening and saving a Word file turned all but page numbers into plain text: chapter
   names, dates, file names, references, merge fields. A file saved with 0.13.0 or before has lost them; insert them again there.
+- A table row that is taller than a page continues on the next page, line by line in all its cells. Before, the rest of
+  it was on no page. A row that is kept together begins on a new page first.
+- Text beside a picture keeps to the margin when it has an indent and is centred or aligned right, and goes below a
+  picture that leaves no room for a few letters.
+- A line no longer ends in the middle of a word where its formatting changes ("Auth|or5"), nor before a closing bracket or
+  full stop in bold, or the number of a note. As in Word, a word is only divided after a hyphen or dash, and in scripts
+  without spaces: no longer at a slash or a bracket within it.
+- Text after a tab near the end of a line goes to the next line together with its tab, instead of being cut within a word
+  and running out of the margin. Text at a right, centre or decimal tab stays within the margins.
+- A footnote whose number stands beside a picture is shown.
 - A file that asks for an impossible number of columns, or for impossible margins or page numbers, no longer stops the
   editor or the export.
 - Column breaks are saved to `.docx`.
@@ -216,7 +226,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - A list set in a paragraph style is written to `.docx`.
 - A comment or reply that the server refuses isn't lost: it is back where it was written, with the reason, to be sent again.
   Who may not comment any more finds the text in a message that stays, with "Copy text". The refused comment no longer stays
-  on the page, nor does a thread stay resolved for only one person.
+  on the page, nor does a thread stay resolved for only one person. The new event `refused` tells your app, with the text,
+  and `settled`, a promise that resolves once the user has sent it again, copied or discarded it: wait for it before you
+  replace the editor. For a copy of the document with its comments and suggestions, use `exportDocx({ tracked: "keep" })`.
 - A reply being written survives what others do meanwhile, and a comment stays with the text it was begun on. Who can only
   read is no longer offered Reply and Resolve, which did nothing.
 - A .docx with a table cell that says it covers a billion columns ended the tab or the import worker.
