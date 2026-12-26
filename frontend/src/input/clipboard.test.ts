@@ -174,7 +174,8 @@ describe("what others read", () => {
     const doc = docOf([para("Before"), t, para("End")]);
     const { html } = copy(doc, doc.blocks[0] as Paragraph, doc.blocks[2] as Paragraph);
     const styles = [...html.matchAll(/<(?:table|col|tr|td) style="([^"]*)"/g)].map((m) => m[1]);
-    const grid = "border-top:0.75pt solid #bfbfbf;border-right:0.75pt solid #bfbfbf;border-bottom:0.75pt solid #bfbfbf;border-left:0.75pt solid #bfbfbf";
+    // The table is from a file (a cell says how far its text is from the edge), so the others have no lines.
+    const grid = "border-top:none;border-right:none;border-bottom:none;border-left:none";
     expect(html).toContain('<div align="center"><table');
     expect(styles).toEqual([
       "border-collapse:collapse;width:300pt", "width:75pt", "width:225pt",

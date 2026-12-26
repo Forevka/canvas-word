@@ -178,7 +178,7 @@ silent drop:
 | `w:br`, `w:cr` (line break) | `"\v"` in the text of a run | Faithful, but for `w:clear`. Beside an image, which is a block here, the break is the end of the block |
 | `w:tab` / `w:tabs` | `ParaStyle.tabStops` | Faithful: `\t` preserved (laid out at stops); `w:tabs` → per-stop posPx/align/leader (clear/bar skipped) |
 | `gridSpan` | — | Faithful: maps to `TableCell.colSpan` (and `w:tblGrid` → `colFractions`) |
-| Table borders | `TableCell.borders` | Faithful: cascade table style → `w:tblBorders` → `w:tcBorders` collapsed per-edge (inside/outside selection; first-definition-wins, `nil` suppresses). Unstyled tables keep the renderer's default grid |
+| Table borders | `TableCell.borders` | Faithful: cascade table style → `w:tblBorders` → `w:tcBorders` collapsed per-edge (inside/outside selection; first-definition-wins, `nil` suppresses). A table without lines has none in print and in saved files; the screen marks its cells dotted |
 | Table/cell shading | `TableCell.shading` | Faithful: `w:shd[@w:fill]` (cell over table over style); pattern shading approximated by its color |
 | `vMerge` | `TableCell.rowSpan` | Faithful: continuation cells dropped, the restart cell's `rowSpan` bumped (HTML semantics); `colFractions` always emitted so the layout keeps the column count |
 | Explicit page breaks (`w:br type="page"`, `w:pageBreakBefore`) | — | Faithful: map to `ParaStyle.pageBreakBefore` (inline breaks split the paragraph; the follower carries the break) |

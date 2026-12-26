@@ -30,7 +30,7 @@ import type {
   TableRow,
 } from "@cw/shared";
 import type { BibliographyData, CarriedObject, CitationItem, DerivedCitations, Document, FieldSpec } from "@cw/shared";
-import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, isAddinField, isBibliography, isForeignField, isHiddenParagraph, isHostField, isPageBreakOnly, itemsOf, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns, turnedBox } from "@cw/shared";
+import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, isAddinField, isBibliography, isForeignField, isHiddenParagraph, isHostField, isPageBreakOnly, itemsOf, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns, turnedBox, withTableLines } from "@cw/shared";
 import { PAGE_BORDER_DEFAULT_SPACE } from "../../paint/paintStyle";
 import { anchorAsRead, DRAWING_NS } from "../../import/docx/anchor";
 import { HOLDS, indentXml, listPlace, LOOSE, PLAIN, xmlOf } from "../../import/docx/carry";
@@ -758,7 +758,8 @@ function rowPrXml(props: RowProps | undefined, gaps: { before: TableCell | undef
  *  column would make the importer bump rowSpan once PER column) and the owner's
  *  borders (so Word draws the merged region's sides/bottom rather than its gray
  *  gridlines). */
-function tableXml(table: TableBlock, ctx: PartCtx): string {
+function tableXml(source: TableBlock, ctx: PartCtx): string {
+  const table = withTableLines(source);
   const colCount = Math.max(
     1,
     ...table.rows.map((r) => r.cells.reduce((s, c) => s + (c.colSpan ?? 1), 0)),

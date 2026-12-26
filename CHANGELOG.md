@@ -117,6 +117,11 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   1 until all of your editors are updated ([DEPLOY.md](docs/DEPLOY.md#closing-tabs-with-an-old-editor)).
 
 ### Changed
+- **Tables made here have lines.** A new table has Word's "Table Grid" (half a point, all sides), and so do pasted
+  rows, tables from the builder (`borders: {}` for none) and the example document. Before, the screen showed a light
+  grid and the saved .docx had no lines. Tables made before get the lines too, on screen, in the PDF and when saved.
+- **A table without lines prints without any.** The PDF and print drew light grey ones round its cells. The screen marks
+  such cells with a dotted grid (`theme.grid`, `"transparent"` to hide it).
 - **The editor is about 30 kB smaller to download** (gzipped). The example document, which only an editor with no
   `docId` shows, and the Font, Paragraph, Settings, keyboard shortcuts, Size & Position, contents options and content
   control windows and the command palette are loaded apart from it; the windows as soon as the browser is idle.

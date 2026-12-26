@@ -143,7 +143,7 @@ describe("web page", () => {
     const out = html(
       [
         p([r("T"), r("1", { footnoteRef: "f", verticalAlign: "super" })]),
-        { kind: "table", id: "t", revision: 0, rows: [{ cells: [cell("H", { colSpan: 2 })], props: { repeatHeader: true } }, { cells: [cell("1"), cell("2", { shading: "#ff0000" })] }] },
+        { kind: "table", id: "t", revision: 0, defaultBorders: {}, rows: [{ cells: [cell("H", { colSpan: 2 })], props: { repeatHeader: true } }, { cells: [cell("1"), cell("2", { shading: "#ff0000" })] }] },
       ],
       { footnotes: { f: [p("Why")] } },
     );
