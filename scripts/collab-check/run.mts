@@ -579,6 +579,57 @@ try {
     await b.context().close();
   });
 
+  await step("what is typed beside a suggestion stays, and an undo puts back what an edit cut", async () => {
+    type Suggested = { kind: string; anchor: Record<"start" | "end", { offset: number }>; parts?: unknown[] };
+    const suggested = (p: Page): Promise<string[]> =>
+      p.evaluate(async () => ((await (window as any).editor.getReview()).suggestions as Suggested[]).map((s) => `${s.kind} ${s.anchor.end.offset - s.anchor.start.offset}${s.parts ? ` in ${s.parts.length}` : ""}`).sort());
+    const all = (what: string, line: string, want: string[]): Promise<void> =>
+      until(what, async () => (await Promise.all([ada, cy].map(async (p) => (await text(p)).split("\n")[0] === line && (await suggested(p)).join() === want.join()))).every(Boolean));
+    const mode = (p: Page, m: string): Promise<unknown> => p.evaluate((x) => (window as any).editor.setMode(x), m);
+    const press = async (p: Page, ...keys: string[]): Promise<void> => {
+      await clickText(p);
+      for (const key of keys) await p.keyboard.press(key);
+    };
+    const pause = (): Promise<void> => ada.waitForTimeout(1_100); // or it is undone in one go
+    const [line] = (await text(ada)).split("\n") as [string];
+    await mode(ada, "suggest");
+    await press(ada, "End", ...Array<string>(5).fill("Shift+ArrowLeft"), "Delete");
+    await all("the deletion", line, ["delete 5"]);
+    await pause();
+    await press(ada, "End");
+    await ada.keyboard.type("words");
+    const both = ["delete 5", "insert 5"];
+    await all("other words behind it", `${line}words`, both);
+    await ada.keyboard.press("Control+z");
+    await all("the typing undone", line, ["delete 5"]);
+    await ada.keyboard.press("Control+y");
+    await all("all of it redone", `${line}words`, both);
+    await press(cy, "End", ...Array<string>(7).fill("ArrowLeft"));
+    await cy.keyboard.type("!!");
+    await all("somebody's text within the deletion", `${line.slice(0, -2)}!!${line.slice(-2)}words`, ["delete 7 in 2", "insert 5"]);
+    await cy.keyboard.press("Control+z");
+    await all("it undone", `${line}words`, both);
+    await press(cy, "End", ...Array<string>(3).fill("ArrowLeft"), ...Array<string>(4).fill("Shift+ArrowLeft"), "Delete");
+    await all("a deletion across both", `${line.slice(0, -2)}rds`, ["delete 3", "insert 3"]);
+    await cy.keyboard.press("Control+z");
+    await all("both as they were", `${line}words`, both);
+    await ada.keyboard.press("Control+z");
+    await all("what somebody else brought back, still suggested", `${line}wo`, ["delete 5", "insert 2"]);
+    await ada.keyboard.press("Control+y");
+    await all("the rest redone", `${line}words`, both);
+    await ada.evaluate(() => (window as any).editor.acceptAllSuggestions());
+    await all("the words after accepting", `${line.slice(0, -5)}words`, []);
+    await ada.keyboard.press("Control+z");
+    await all("the decision undone", `${line}words`, both);
+    await press(cy, "End", ...Array<string>(6).fill("ArrowLeft"), "Backspace");
+    await all("a letter less", `${line.slice(0, -2)}${line.slice(-1)}words`, ["delete 4", "insert 5"]);
+    await ada.evaluate(() => (window as any).editor.rejectAllSuggestions());
+    await all("the old words after refusing", `${line.slice(0, -2)}${line.slice(-1)}`, []);
+    await cy.keyboard.press("Control+z");
+    await all("the letter back, and nothing to decide again", line, []);
+    await mode(ada, "edit");
+  });
+
   await step("a source comes with its citation, also for those who weren't told of it", async () => {
     const sources = (p: Page): Promise<string[]> => p.evaluate(async () => Object.values<any>((await (window as any).editor.whenReady()).getDocument().sources ?? {}).map((s) => s.title).sort());
     const cite = async (choose: () => Promise<void>): Promise<void> => {

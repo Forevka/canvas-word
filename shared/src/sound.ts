@@ -464,8 +464,8 @@ const sectionGeometry: Rules<SectionGeometry> = {
 /** Looked at where it is read (transformTables.ts), and left out there if it is of no use. */
 const tableChange: Rule<TableChange> = (v) => (isRecord(v) ? v : undefined);
 const ops: { [T in Op["type"]]: Rule<O<T>> } = {
-  insertText: shape<O<"insertText">>({ type: word, at: position, text, style: charStyle }, { type: missing, at: missing, text: missing }),
-  insertRuns: shape<O<"insertRuns">>({ type: word, at: position, runs }, { type: missing, at: missing, runs: missing }),
+  insertText: shape<O<"insertText">>({ type: word, at: position, text, style: charStyle, suggestion: text }, { type: missing, at: missing, text: missing }),
+  insertRuns: shape<O<"insertRuns">>({ type: word, at: position, runs, suggestion: text }, { type: missing, at: missing, runs: missing }),
   deleteRange: shape<O<"deleteRange">>({ type: word, blockId: text, start: number, end: number }, { ...place, start: open, end: open }),
   setRuns: shape<O<"setRuns">>({ type: word, blockId: text, runs, range: shape<{ start: number; end: number }>({ start: number, end: number }, { start: open, end: open }) }, { ...place, runs: missing }),
   setParaStyle: shape<O<"setParaStyle">>({ type: word, blockId: text, patch: paraPatch, unset: list(word) as Rule<NonNullable<O<"setParaStyle">["unset"]>>, breakChanges: orBroken(list(text)) }, { ...place, patch: missing }),
@@ -550,12 +550,12 @@ const user = shape<UserInfo>({ id: text, firstName: text, lastName: text }, { id
 const nobody = always<UserInfo>({ id: "", firstName: "", lastName: "" });
 const range = shape<ReviewAnchor>({ start: position, end: position }, { start: always({ blockId: "", offset: 0 }), end: always({ blockId: "", offset: 0 }) });
 const nowhere = always<ReviewAnchor>({ start: { blockId: "", offset: 0 }, end: { blockId: "", offset: 0 } });
-const structural = complete(shape<StructuralChange>({ op, inverse: op, blockId: text, order: number, seam: flag, was: word }, { op: missing, inverse: missing, blockId: missing }));
+const structural = complete(shape<StructuralChange>({ op, inverse: op, blockId: text, order: number, seam: flag, was: word, ends: list(text) }, { op: missing, inverse: missing, blockId: missing }));
 const comment = shape<Comment>({ id: text, author: user, body: runs, createdAt: number, editedAt: number, mentions: list(user) }, { id: none, author: nobody, body: always([]), createdAt: zero });
 const thread = shape<CommentThread>({ id: text, anchor: range, status: word, comments: list(comment) }, { id: none, anchor: nowhere, status: always("open"), comments: always([]) });
 const suggestions = shape<Suggestion>(
   {
-    id: text, kind: word, anchor: range, author: user, createdAt: number, patch: charPatch, inverse: charPatch,
+    id: text, kind: word, anchor: range, parts: list(range), exact: flag, author: user, createdAt: number, patch: charPatch, inverse: charPatch,
     inverseUnset: list(word) as Rule<NonNullable<Suggestion["inverseUnset"]>>, structural, groupId: text,
   },
   { id: none, kind: always("format"), anchor: nowhere, author: nobody, createdAt: zero },

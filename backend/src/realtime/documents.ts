@@ -4,23 +4,15 @@
 import { randomUUID } from "node:crypto";
 import type { WebSocket } from "ws";
 import { blockExists, canCite, definitionOps, isPossibleOp, locateParagraph, mappersOf, mapReviewOpAnchors, placeBlocks, transformOps, type Change, type ReviewOpEnvelope } from "@cw/shared";
-import type { Principal } from "../auth/access";
-import { authoriseChange, authoriseReviewOp, DeletedError, mediaIdsIn } from "../auth/authorship";
+import { allows, type Principal } from "../auth/access";
+import { authoriseChange, authoriseReviewOp, DeletedError, ForbiddenError, mediaIdsIn } from "../auth/authorship";
 import type { ChangeStore } from "../store/ChangeStore";
 import { checkpoint, CHECKPOINT_EVERY, CHECKPOINT_OPS, loadDocument } from "../store/history";
+import { RefusedError, StoreFailures } from "../store/refused";
 import { storable } from "../store/storable";
+import { logged, type Report } from "../report";
 import type { WebhookDispatcher } from "../webhooks/dispatcher";
 import type { Broadcaster } from "./Broadcaster";
-
-/** A request the server understood and won't carry out. */
-export class RefusedError extends Error {
-  constructor(
-    readonly statusCode: 400 | 409,
-    message: string,
-  ) {
-    super(message);
-  }
-}
 
 /** Reject what could never have come from an editor, of any version. Whether an op fits the
  *  document isn't checked: one that doesn't does nothing (see shared tryApplyEdit). */
@@ -39,6 +31,8 @@ const REMEMBERED = 1_000;
 /** How many changes a late comment is moved past before others get their turn. */
 const STRETCH = 100;
 
+const failures = new StoreFailures();
+
 export class Documents {
   /** The last queued work per document, for its changes and for its comments. */
   private readonly queues = new Map<string, Promise<unknown>>();
@@ -49,14 +43,41 @@ export class Documents {
     private readonly store: ChangeStore,
     private readonly bcast: Broadcaster,
     private readonly dispatcher: WebhookDispatcher,
+    private readonly report: Report = logged,
   ) {}
 
   /** Store a change and send it to the room. `repeated` means it was stored before:
-   *  the room has seen it, and only its sender still needs the confirmation. */
-  submit(docId: string, p: Principal, change: Change): Promise<{ change: Change; repeated: boolean }> {
+   *  the room has seen it, and only its sender still needs the confirmation. Throws an error
+   *  with a status below 500 for what will never be stored, however often it is sent. */
+  async submit(docId: string, p: Principal, change: Change): Promise<{ change: Change; repeated: boolean }> {
+    const store = failures.watch(this.store.scoped(p.namespace));
+    try {
+      return await this.submitInTurn(store, docId, p, change);
+    } catch (e) {
+      const refusal = failures.refusal(e);
+      if (!refusal) throw e;
+      // It may have been stored before, and only the confirmation got lost. Since then the
+      // rights, the document or this server may have changed.
+      const stored = await this.storedBefore(store, docId, change);
+      if (!stored) throw refusal;
+      return { change: stored, repeated: true };
+    }
+  }
+
+  private async storedBefore(store: ChangeStore, docId: string, { id, baseVersion }: Change): Promise<Change | undefined> {
+    if (typeof id !== "string" || !Number.isSafeInteger(baseVersion) || baseVersion < 0) return undefined;
+    for (let at = baseVersion, more = true; more; at += STRETCH) {
+      const changes = await store.getChanges(docId, at, at + STRETCH);
+      const found = changes.find((c) => c.id === id);
+      if (found) return found;
+      more = changes.length === STRETCH;
+    }
+    return undefined;
+  }
+
+  private submitInTurn(store: ChangeStore, docId: string, p: Principal, change: Change): Promise<{ change: Change; repeated: boolean }> {
     return this.inOrder(docId, async () => {
       validate(change);
-      const store = this.store.scoped(p.namespace);
       const checked = authoriseChange(p, storable(change));
       const head = await store.getHead(docId);
       if (head !== null && change.baseVersion > head) {
@@ -83,7 +104,12 @@ export class Documents {
       }
       // Clients of an open server upload images outside any document; connect them here.
       // On a resend too: the first attempt may have failed at exactly this point.
-      if (p.open) await store.linkMedia(docId, mediaIdsIn(change.ops));
+      if (p.open) {
+        await store.linkMedia(docId, mediaIdsIn(accepted.ops)).catch((e: unknown) => {
+          if (!failures.refusal(e)) throw e;
+          this.report("could not note the images of an edit", e); // no such image can exist
+        });
+      }
       return { change: accepted, repeated };
     });
   }
@@ -117,8 +143,19 @@ export class Documents {
    *  it) and the webhooks. One that was stored before is not told again. One at a time, so
    *  that nobody replies to a thread that is just being deleted. */
   async review(docId: string, p: Principal, env: ReviewOpEnvelope, sender?: WebSocket): Promise<void> {
+    const store = failures.watch(this.store.scoped(p.namespace));
+    try {
+      await this.reviewInTurn(store, docId, p, env, sender);
+    } catch (e) {
+      const refusal = failures.refusal(e);
+      if (!refusal) throw e;
+      if (!env.id || !(await store.getReviewOps(docId)).some((known) => known.id === env.id)) throw refusal;
+    }
+  }
+
+  private async reviewInTurn(store: ChangeStore, docId: string, p: Principal, env: ReviewOpEnvelope, sender?: WebSocket): Promise<void> {
+    if (!allows(p, "comment")) throw new ForbiddenError("your role cannot comment");
     if (typeof env.op?.type !== "string" || !isPossibleOp(env.op)) throw new RefusedError(400, "malformed comment or suggestion");
-    const store = this.store.scoped(p.namespace);
     let op = storable(env.id ? env : { ...env, id: randomUUID() }); // events refer to the id
     // Somebody who was away for a day may have many of these, and each takes a while. Nobody
     // else waits for that, and only one of a document is worked on.

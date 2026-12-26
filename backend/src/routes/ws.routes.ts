@@ -8,10 +8,11 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { WebSocket } from "ws";
-import { MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, WS_CLOSE, WS_MSG, type Change, type ReviewOpEnvelope, type UserInfo } from "@cw/shared";
+import { PROTOCOL_VERSION, WS_CLOSE, WS_MSG, type Change, type ReviewOpEnvelope, type UserInfo } from "@cw/shared";
 import { allows, lacks, type Credential, type Principal, type Role } from "../auth/access";
 import { WS_HEARTBEAT_MS } from "../config";
 import type { AppContext } from "../context";
+import { RefusedError } from "../store/refused";
 
 interface Inbound {
   type?: string;
@@ -28,7 +29,7 @@ const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 /** How long a connection may stay unauthenticated. */
 const HELLO_TIMEOUT_MS = 10_000;
 
-export function registerWsRoutes(app: FastifyInstance, { store: rootStore, access, bcast, documents, emit, report, recheckMs }: AppContext): void {
+export function registerWsRoutes(app: FastifyInstance, { store: rootStore, access, bcast, documents, emit, report, recheckMs, minProtocol }: AppContext): void {
   app.get("/ws", { websocket: true, schema: { hide: true } }, (socket: WebSocket, req: FastifyRequest) => {
     const docId = (req.query as { doc?: string }).doc;
     if (!docId) return socket.close(1008, "missing ?doc");
@@ -131,8 +132,9 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
 
     const handle = async (msg: Inbound): Promise<void> => {
       // Editors from before there was a version say nothing, and are version 1.
-      if (msg.type === WS_MSG.Hello && (msg.protocol ?? 1) < MIN_PROTOCOL_VERSION) {
-        return socket.close(WS_CLOSE.UpgradeRequired, "this editor is too old for the server");
+      if (msg.type === WS_MSG.Hello && (msg.protocol ?? 1) < minProtocol) {
+        // Shown to the user, in the middle of a sentence.
+        return socket.close(WS_CLOSE.UpgradeRequired, "this tab has an old version of the editor, and reloading the page gets the new one");
       }
       if (msg.type === WS_MSG.Hello && msg.siteId && !me) await authenticate(msg.token);
       else if (msg.type === WS_MSG.Auth) return authenticate(msg.token);
@@ -145,7 +147,6 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
         if (repeated) reply({ type: WS_MSG.Change, change });
         else changes++;
       } else if (msg.type === WS_MSG.Review && msg.review) {
-        if (!allows(p, "comment")) throw Object.assign(new Error("your role cannot comment"), { statusCode: 403 });
         await documents.review(docId, p, msg.review, socket);
         if (msg.review.id) reply({ type: WS_MSG.ReviewAck, reviewId: msg.review.id });
       } else if (msg.type === WS_MSG.Hello && msg.siteId) {
@@ -165,7 +166,7 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
     const enqueue = (work: () => Promise<void>, about: { changeId?: string; reviewId?: string } = {}): void => {
       queue = queue.then(work).catch((e: unknown) => {
         const code = (e as { statusCode?: number }).statusCode ?? 500;
-        if (code >= 500) report(about.changeId ? "could not store an edit" : about.reviewId ? "could not store a comment" : "could not handle a message", e);
+        if (code >= 500 || (e instanceof RefusedError && e.cause)) report(about.changeId ? "could not store an edit" : about.reviewId ? "could not store a comment" : "could not handle a message", e);
         // The cause of an internal failure is ours to know, not the client's.
         const message = code < 500 && e instanceof Error ? e.message : "internal error";
         reply({ type: WS_MSG.Error, code, message, ...about });

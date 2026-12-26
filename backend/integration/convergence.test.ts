@@ -7,12 +7,13 @@
 import type { AddressInfo } from "node:net";
 import type { FastifyInstance } from "fastify";
 import {
-  adoptDocument, applyEdit, applyReviewOp, captionNumberSpec, completeOp, emptyReview, freshId, mapReviewAnchors, resolveReferences, serializeDocument, textOfRuns, tryApplyEdit,
+  acceptAllSuggestions, adoptDocument, applyEdit, applyReviewOp, captionNumberSpec, completeOp, emptyReview, freshId, mapReviewAnchors, rejectAllSuggestions, resolveReferences, serializeDocument, textOfRuns, tryApplyEdit,
   type Block, type Change, type CharStyle, type Document, type Op, type Paragraph, type ReviewLayer, type ReviewOp, type TableBlock,
 } from "@cw/shared";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { WebSocket as NodeWebSocket } from "ws";
 import { SyncClient, type ConnectionState, type SyncEditor } from "../../frontend/src/sync/SyncClient";
+import { intercept } from "../../frontend/src/review/intercept";
 import { createApp } from "../src/app";
 import { createPool } from "../src/db";
 import { RedisRooms } from "../src/realtime/RedisRooms";
@@ -387,6 +388,65 @@ describe("convergence", () => {
     await chaos(s, seed, { keep: false, edits: 100, drops: 0.02 });
     await expectSame(s);
     await pool.query("DELETE FROM documents WHERE id = $1", [s.docId]);
+  }, 40_000);
+});
+
+describe("suggestions", () => {
+  it.each(seeds)("never take in what somebody else types beside or within them (seed %i)", async (seed) => {
+    const s = new Session(new MemoryChangeStore());
+    const rng = new Rng(seed * 31);
+    net = new Rng(seed);
+    await s.start();
+    for (let i = 0; i < 3; i++) await s.join();
+    dropRate = 0.03;
+    const [ann, ben, cleo] = s.editors as [HeadlessEditor, HeadlessEditor, HeadlessEditor];
+    const typed = /[\u4e00-\u9fff]/g; // each word is a letter of its own, four times
+    let now = 1;
+    const suggest = (e: HeadlessEditor, op: Op): void => {
+      const name = e === ann ? "ann" : "ben";
+      const r = intercept({ ops: [op], origin: "typing", selectionAfter: null }, e.review, e.doc, { id: name, firstName: name, lastName: "" }, now++);
+      if (r.core.ops.length > 0) e.edit(...r.core.ops);
+      r.reviewOps.forEach((x) => e.comment(x));
+    };
+    const [plain, suggested]: [string[], string[]] = [[], []];
+    for (let i = 0; i < 120; i++) {
+      const e = rng.pick(s.editors);
+      const p = rng.pick(paragraphs(e.doc.blocks));
+      const text = textOfRuns(p.runs);
+      const ends = e.review.suggestions.flatMap((x) => [x.anchor.start, x.anchor.end]).filter((x) => x.blockId === p.id).map((x) => x.offset);
+      let offset = ends.length > 0 && rng.chance(0.7) ? rng.pick(ends) : rng.int(text.length + 1);
+      const roll = rng.int(10);
+      if (roll === 0) e.edit({ type: "splitParagraph", at: { blockId: p.id, offset }, newBlockId: freshId() });
+      else if (roll <= 3 && e !== cleo) {
+        const old = [...text.matchAll(/[ -~]+/g)];
+        const m = old.length > 0 && rng.pick(old);
+        if (m) suggest(e, { type: "deleteRange", blockId: p.id, start: m.index + rng.int(m[0].length), end: m.index + m[0].length });
+      } else {
+        const letter = String.fromCharCode(0x4e00 + i);
+        (e === cleo ? plain : suggested).push(letter);
+        for (let k = 0; k < 4; k++) {
+          const op: Op = { type: "insertText", at: { blockId: p.id, offset: offset++ }, text: letter };
+          if (e === cleo) e.edit(op);
+          else suggest(e, op);
+        }
+      }
+      if (rng.chance(0.4)) await sleep(rng.int(6));
+    }
+    await s.settle();
+    await s.join(); // somebody who gets it all from the server
+    await s.settle();
+    const doc = await expectSame(s);
+    const { review } = (await loadWithReview(s.store, s.docId))!;
+    const sorted = (l: ReviewLayer): unknown => content([...l.suggestions].sort((a, b) => (a.id < b.id ? -1 : 1)));
+    for (const e of s.editors) expect(sorted({ ...e.review, suggestions: e.review.suggestions.filter((x) => review.suggestions.some((y) => y.id === x.id)) })).toEqual(sorted(review));
+    const after = (settle: typeof acceptAllSuggestions): string => allText(settle(doc, review)!.ops.reduce((d, op) => applyEdit(d, op).doc, doc));
+    const [accepted, refused] = [after(acceptAllSuggestions), after(rejectAllSuggestions)];
+    const count = (text: string, letter: string): number => text.split(letter).length - 1;
+    expect(plain.length).toBeGreaterThan(10);
+    expect(suggested.length).toBeGreaterThan(10);
+    for (const w of [...plain, ...suggested]) expect(count(accepted, w), `"${w}" in ${accepted}`).toBe(4);
+    for (const w of plain) expect(count(refused, w), `"${w}" in ${refused}`).toBe(4);
+    expect(refused.replace(typed, (w) => (plain.includes(w) ? "" : w)).replace(/\n/g, "")).toBe(allText(startDoc()).replace(/\n/g, ""));
   }, 40_000);
 });
 

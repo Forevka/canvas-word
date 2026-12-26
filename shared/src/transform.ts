@@ -26,7 +26,7 @@
 // so an inconsistent pair would misplace every edit after it.
 
 import type { Block, Document, Paragraph, ParaStyle, Run } from "./model/document";
-import { applyOp, pastRange, sliceRuns, type MergedParagraph, type Op } from "./model/ops";
+import { applyOp, insertedBy, pastRange, sliceRuns, type MapPosition, type MergedParagraph, type Op } from "./model/ops";
 import type { DocPosition } from "./model/position";
 import { isHiddenBookmark } from "./captions";
 import { textOfRuns } from "./model/text";
@@ -37,17 +37,10 @@ type OpOf<T extends Op["type"]> = Extract<Op, { type: T }>;
 
 const lengthOf = (runs: Run[]): number => textOfRuns(runs).length;
 
-/** Text `b` inserts at a point, or null. */
-function insertion(b: Op): { at: DocPosition; length: number } | null {
-  if (b.type === "insertText") return { at: b.at, length: b.text.length };
-  if (b.type === "insertRuns") return { at: b.at, length: lengthOf(b.runs) };
-  return null;
-}
-
 /** Where a position ends up after `b`; null if its paragraph was removed. */
 function shiftPos(p: DocPosition, b: Op, side: Side): DocPosition | null {
   const { blockId, offset } = p;
-  const ins = insertion(b);
+  const ins = insertedBy(b);
   if (ins) {
     if (ins.at.blockId !== blockId) return p;
     const moves = ins.at.offset < offset || (ins.at.offset === offset && side === "right");
@@ -75,7 +68,7 @@ function shiftPos(p: DocPosition, b: Op, side: Side): DocPosition | null {
 function transformDelete(a: OpOf<"deleteRange">, b: Op, side: Side): Op[] {
   // Text typed inside the range survives: delete around it. The later part goes
   // first so that applying it does not move the earlier one.
-  const ins = insertion(b);
+  const ins = insertedBy(b);
   if (ins && ins.at.blockId === a.blockId && a.start < ins.at.offset && ins.at.offset < a.end) {
     const end = ins.at.offset + ins.length;
     return [
@@ -122,7 +115,7 @@ function transformSetRuns(a: OpOf<"setRuns">, b: Op, side: Side): Op[] {
     }
     return b.firstBlockId === a.blockId && whole ? [{ ...a, range: { start: 0, end: b.second.offset } }] : [a];
   }
-  const ins = insertion(b);
+  const ins = insertedBy(b);
   if (ins) {
     if (ins.at.blockId !== a.blockId) return [a];
     const o = ins.at.offset;
@@ -171,8 +164,10 @@ const unmerge = (firstBlockId: string, m: MergedParagraph): Op => ({
 });
 
 /** Text typed exactly at the split point belongs to the first half. Of two splits at
- *  one point, the "right" one divides the second half. */
+ *  one point, the "right" one divides the second half. Two that make the same second half, as
+ *  when both reject that paragraphs were joined, divide it once. */
 function transformSplit(given: OpOf<"splitParagraph">, b: Op, side: Side): Op[] {
+  if (b.type === "splitParagraph" && b.newBlockId === given.newBlockId) return [];
   const a = placed(given, b);
   if (b.type === "splitParagraph" && side === "right" && b.at.blockId === a.at.blockId && b.at.offset === a.at.offset) {
     return [{ ...a, at: { blockId: b.newBlockId, offset: 0 } }];
@@ -377,11 +372,12 @@ function transformInsertBlock(given: OpOf<"insertBlock">, b: Op, side: Side): Op
   const by = (b.type === "removeBlock" || b.type === "splitParagraph") && b.index !== undefined && b.index < given.index && (given.where ?? "body") === "body" ? (b.type === "removeBlock" ? -1 : 1) : 0;
   const a = by ? { ...given, index: given.index + by } : given;
   const [parted, joined] = b.type === "splitParagraph" && !b.tailAfter ? [b.at.blockId, b.newBlockId] : b.type === "mergeParagraphs" && b.second ? [b.second.blockId, b.firstBlockId] : [];
-  if (parted !== undefined && (a.after === parted || (a.before === parted && b.type === "mergeParagraphs"))) {
+  if (parted !== undefined && joined !== undefined && (a.after === parted || (a.before === parted && b.type === "mergeParagraphs"))) {
     // The other half may stand further up or down, so the other neighbour tells more.
     const { after, before, ...rest } = a;
-    const other = after === parted ? { before } : { after };
-    return [Object.values(other)[0] !== undefined ? { ...rest, ...other } : { ...rest, after: joined }];
+    const other = after === parted ? before : after;
+    if (other === undefined) return [{ ...rest, after: joined }];
+    return [after === parted ? { ...rest, before: other } : { ...rest, after: other }];
   }
   if (b.type !== "insertBlock") return [a];
   const together = (b.where ?? "body") === (a.where ?? "body");
@@ -545,7 +541,10 @@ export function mapPositionThrough(p: DocPosition, ops: readonly Op[]): DocPosit
 }
 
 /** The same, one op at a time, for what has to look at each step (mapReviewAnchor). */
-export const mappersOf = (ops: readonly Op[]): ((p: DocPosition) => DocPosition)[] => ops.map((op) => (p) => mapPositionThrough(p, [op]));
+export const mappersOf = (ops: readonly Op[]): MapPosition[] => ops.map((op) => {
+  const inserted = insertedBy(op);
+  return Object.assign((p: DocPosition) => mapPositionThrough(p, [op]), inserted ? { inserted } : {});
+});
 
 /** Transform `ops` to apply after `against`. */
 export function transformOps(ops: readonly Op[], against: readonly Op[], side: Side): Op[] {

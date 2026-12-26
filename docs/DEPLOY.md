@@ -130,6 +130,25 @@ This lists the documents that an old server created after the upgrade, copies am
 SELECT doc_id FROM snapshots WHERE version = 0 AND protocol IS NULL;
 ```
 
+### Closing tabs with an old editor
+
+A tab that was opened before the upgrade keeps its old editor until somebody reloads it. It
+can go on working, but when several people change the same table or move the same page, words
+can get lost while one of them has a 0.13 editor. To end that:
+
+1. Upgrade the server.
+2. Update the editor in every app that connects to it.
+3. Set `MIN_PROTOCOL=2` (or the option `minProtocol`) and restart the server.
+
+Old tabs then become read-only and ask for a reload. What somebody had not sent yet stays in
+the tab, and they can download a copy; reloading loses it, and the browser asks first. So wait a day or
+two before step 3: most tabs are reloaded by then. If an app still has the old editor, a reload doesn't help and
+nobody can edit there, so leave the setting at 1 until all are updated. It concerns
+editors only, not calls of the HTTP API. The server doesn't start with a number above its own
+version of the protocol, so lower it before you go back to an older server.
+
+### Editors from before 0.13
+
 Update the editor in your app at the same time. An editor from before 0.13 works with this
 server, but if somebody there rejects a formatting change that came from a Word file, the
 formatting can stay.
