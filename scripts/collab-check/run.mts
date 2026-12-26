@@ -14,6 +14,17 @@ import { MemoryChangeStore } from "../../backend/src/store/memoryStore";
 // @ts-expect-error — the example is plain JavaScript
 import { createHost } from "../../examples/embed-auth/server.mjs";
 
+/** CI must never hang: whatever isn't there after a while is an error that says what it was. */
+const within = async <T>(ms: number, what: string, work: Promise<T>): Promise<T> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error(`nothing after ${ms / 1000} s: ${what}`)), ms)));
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+};
+setTimeout(() => {
+  console.error("the whole check took longer than 6 minutes");
+  process.exit(1);
+}, 360_000).unref();
+
 const { chromium } = createRequire(new URL("../../frontend/package.json", import.meta.url))("playwright") as typeof import("playwright");
 const secret = "x".repeat(32);
 /** Why the server refuses what one person sends, such as a limit that a host has set. */
@@ -51,7 +62,10 @@ const errors: string[] = [];
 let started = 0;
 const step = async (name: string, fn: () => Promise<void>): Promise<void> => {
   const t = Date.now();
-  await fn();
+  await within(90_000, name, fn()).catch((e: unknown) => {
+    console.error(`FAILED ${name} (${Date.now() - t} ms)`, e); // at once: closing everything can take its time
+    throw e;
+  });
   console.log(`ok   ${name} (${Date.now() - t} ms)`);
 };
 type Ev = Record<string, unknown> & { event: string };
@@ -59,20 +73,37 @@ const open = async (who: string, doc?: string, before?: (page: Page) => Promise<
   const page = await (await browser.newContext({ viewport: { width: 1300, height: 900 } })).newPage();
   await before?.(page);
   page.setDefaultTimeout(8_000);
-  // tsx wraps named functions in a helper that a page evaluating them doesn't have.
-  await page.addInitScript("globalThis.__name = (f) => f");
+  const loading = new Set<string>();
+  page.on("request", (r) => loading.add(r.url()));
+  for (const event of ["requestfinished", "requestfailed"] as const) page.on(event, (r) => loading.delete(r.url()));
+  const evaluate = page.evaluate.bind(page) as (fn: unknown, arg?: unknown) => Promise<unknown>;
+  page.evaluate = ((fn: unknown, arg?: unknown) =>
+    within(30_000, `${who}'s page was asked for ${String(fn).replace(/\s+/g, " ").slice(0, 160)}`, evaluate(fn, arg)).catch(async (e: Error) => {
+      if (/^nothing after/.test(e.message)) {
+        const other = await within(3_000, "", evaluate(() => 1)).then(() => "answers other questions", () => "answers nothing at all");
+        throw new Error(`${e.message}\n  loading: ${[...loading].join(", ") || "nothing"}\n  the page ${other}`);
+      }
+      throw e;
+    })) as Page["evaluate"];
+  // tsx wraps named functions in a helper that a page evaluating them doesn't have. The page
+  // sets `editor` as soon as it has made one: listening from then on misses no event.
+  await page.addInitScript(`
+    globalThis.__name = (f) => f;
+    globalThis.events = [];
+    let editor;
+    Object.defineProperty(globalThis, "editor", {
+      get: () => editor,
+      set: (made) => {
+        editor = made;
+        for (const event of ["connectionChanged", "authError", "loadError", "refused"]) editor.on(event, ({ settled, ...d }) => {
+          events.push({ event, ...d });
+          settled?.then(() => events.push({ event: "settled", ...d }));
+        });
+        editor.whenReady().then(() => (globalThis.mounted = true));
+      },
+    });`);
   page.on("pageerror", (e) => errors.push(`${who}: ${String(e)}`));
   await page.goto(`${origin}/?as=${who}${doc ? `&doc=${doc}` : ""}`);
-  await page.waitForFunction(() => "editor" in window);
-  await page.evaluate(() => {
-    const w = window as never as { editor: any; events: unknown[]; mounted?: true };
-    w.events = [];
-    for (const event of ["connectionChanged", "authError", "loadError", "refused"]) w.editor.on(event, ({ settled, ...d }: { settled?: Promise<void> }) => {
-      w.events.push({ event, ...d });
-      void settled?.then(() => w.events.push({ event: "settled", ...d }));
-    });
-    void w.editor.whenReady().then(() => (w.mounted = true));
-  });
   // Asked again and again, not awaited in the page: Chromium can lose track of a promise that
   // a script waits for while the editor loads ("Promise was collected"), and Playwright then
   // says that the page has navigated.
@@ -87,7 +118,7 @@ const text = (p: Page): Promise<string> =>
   });
 const until = async (what: string, cond: () => Promise<boolean>, ms = 15_000): Promise<void> => {
   const end = Date.now() + ms;
-  while (!(await cond())) {
+  while (!(await within(Math.max(1_000, end - Date.now()) + 20_000, what, cond()))) {
     if (Date.now() > end) throw new Error(`timed out waiting for: ${what}`);
     await new Promise((r) => setTimeout(r, 50));
   }
@@ -603,8 +634,7 @@ try {
   console.error(errors.join("\n"));
   throw e;
 } finally {
-  await browser.close();
   host.close();
-  await app.close();
+  await within(20_000, "closing the browser and the server", Promise.all([browser.close(), app.close()])).catch(console.error);
 }
 process.exit(0);
