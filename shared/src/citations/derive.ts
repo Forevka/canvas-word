@@ -231,12 +231,14 @@ export function newBibliography(doc: Document, all: boolean, id: () => string): 
   const plain = resolveStyle(sheet, sheet.defaultStyleId);
   const style = has("Heading1") ?? has("heading 1");
   const look = style ? resolveStyle(sheet, style.id) : undefined;
+  const { list: _, ...headingPara } = look?.para ?? {};
   return {
     ...(known ? {} : { stylesheet: sheet }),
     heading: {
       kind: "paragraph", id: id(), revision: 0,
       runs: [{ text: deriveCitations(doc).heading, style: { ...DEFAULT_CHAR_STYLE, ...plain.char, ...look?.char } }],
-      style: { ...DEFAULT_PARA_STYLE, ...plain.para, ...look?.para, namedStyle: style?.id ?? sheet.defaultStyleId },
+      // Not a chapter, so without a number, also when headings get theirs later.
+      style: { ...DEFAULT_PARA_STYLE, ...plain.para, ...headingPara, listCleared: true, namedStyle: style?.id ?? sheet.defaultStyleId },
     },
     list: { kind: "custom", id: id(), revision: 0, customType: BIBLIOGRAPHY_BLOCK, data: all ? { all } : {} },
   };

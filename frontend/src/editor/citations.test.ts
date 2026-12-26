@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  acceptSuggestion, applyOp, applyOps, blankDocument, blockById, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, definitionOps, displayDocument, emptyReview, paragraphsOf, resolveSections, textOfRuns, withoutLeftovers,
+  acceptSuggestion, applyOp, applyOps, blankDocument, blockById, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, definitionOps, displayDocument, emptyReview, listMarkers, makeDefaultStylesheet, paragraphsOf, resolveSections, textOfRuns, withoutLeftovers,
   type Block, type CitationItem, type CitationStyleId, type Document, type FieldDef, type Op, type Paragraph, type Run, type Source,
 } from "@cw/shared";
 import { rangeToClipboard } from "../input/clipboard";
@@ -14,6 +14,7 @@ import {
 } from "./citations";
 import { deleteBackward, deleteForward, insertText, splitParagraph } from "./commands";
 import { insertPasted } from "./paste";
+import { setHeadingNumberingCmd } from "./referenceCommands";
 import { UndoManager } from "./undo";
 import { setRangeGeometryOps } from "./sectionOps";
 import type { Command, EditorState } from "./state";
@@ -194,6 +195,19 @@ describe("the list of sources", () => {
     expect(b.shown).toContain("[3]\tA. C, On C, 2020.");
     b.run(removeCitationCmd(citationAtPosition(b.state.doc, { blockId: "p", offset: 0 })!.fieldId));
     expect(b.shown[2]).toBe("[1]\tA. B, On B, 2020.");
+  });
+
+  it("has a heading that isn't numbered like a chapter, whichever comes first", () => {
+    const headings = (b: Bench): string[] => {
+      const marks = listMarkers(b.state.doc);
+      return b.state.doc.blocks.flatMap((x) => (x.kind === "paragraph" && x.style.namedStyle === "Heading1" ? [`${marks.get(x.id) ?? ""} ${textOfRuns(x.runs)}`.trim()] : []));
+    };
+    const start = (): Bench => new Bench([{ ...para("h", "Aims"), style: { ...DEFAULT_PARA_STYLE, namedStyle: "Heading1" } }, para("p", "Text")], ["A"], "ieee", { stylesheet: makeDefaultStylesheet() });
+    const before = start().run(setHeadingNumberingCmd("decimal")).at("p", 4).run(insertBibliographyCmd());
+    expect(headings(before)).toEqual(["1 Aims", "References"]);
+    const after = start().at("p", 4).run(insertBibliographyCmd()).run(setHeadingNumberingCmd("decimal"));
+    expect(headings(after)).toEqual(["1 Aims", "References"]);
+    expect(headings(after.run(setHeadingNumberingCmd("chapter")))).toEqual(["Chapter 1 Aims", "References"]);
   });
 
   it("is in the language of the document", () => {

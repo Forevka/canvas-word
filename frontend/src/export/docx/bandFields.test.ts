@@ -9,7 +9,8 @@ import { CONTENT_TYPES_XML, documentXml, headerPartXml, makeDocx, REL_TYPES, rel
 import { runImport } from "../../import/docx/pipeline";
 import { runExport } from "../pipeline";
 
-/** The fields of a part: how each is instructed, with those inside it in braces, and what it says. */
+/** The fields of a part: how each is instructed, with those inside it in braces, and what it says.
+ *  Not whose look it keeps: a name or a reference gets the switch for that when it is saved. */
 const fieldsIn = (xml: string): [string, string][] => {
   const out: [string, string][] = [];
   const open: { instr: string; result: string; says: boolean }[] = [];
@@ -25,7 +26,7 @@ const fieldsIn = (xml: string): [string, string][] => {
     } else if (instr !== undefined && !f!.says) f!.instr += instr;
     else if (text !== undefined && f?.says) f.result += text;
   }
-  return out.map(([i, r]) => [i.replace(/&quot;/g, '"').replace(/\s*\\\* MERGEFORMAT/, "").replace(/\s+/g, " ").trim(), r]);
+  return out.map(([i, r]) => [i.replace(/&quot;/g, '"').replace(/\s*\\\* (?:MERGE|CHAR)FORMAT/g, "").replace(/\s+/g, " ").trim(), r]);
 };
 const bandsOf = (bytes: Uint8Array): Record<string, [string, string][]> => {
   const parts = unzipSync(bytes);

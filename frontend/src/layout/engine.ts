@@ -13,7 +13,7 @@ import {
 import type { Block, CharStyle, CustomBlock, Document, EquationBlock, ImageBlock, LineNumbering, PageNumFmt, Paragraph, ParaStyle, Run, SectionBreakType, SectionProps, ShapeBlock, TableBlock, TableCell, TabStop } from "@cw/shared";
 import { getBlockType } from "../blockRegistry";
 import { continuesPage, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, resolveSections, sameSheet, sliceRuns } from "@cw/shared";
-import { displayDocument, isCaptionStyle, modelRange, toModelOffset, type References, type ShownRange } from "@cw/shared";
+import { displayDocument, isCaptionStyle, modelRange, paraBorderSpacePx, toModelOffset, type References, type ShownRange } from "@cw/shared";
 import { pagedBands, type PagedBands } from "./pageReferences";
 import { placeLists } from "./derivedText";
 // Section resolution moved to the shared model core; re-export so existing
@@ -24,7 +24,7 @@ import type { InlineFragment, LayoutTree, LineBox, Page, PlacedBlock, PlacedImag
 import { dividesWord, PrepareCache, prepareRunSegment, setActiveCjkFallback, setActiveArabicFallback, setActiveHebrewFallback, applyCjkLocale, type PreparedSegment } from "./prepareCache";
 import { charStyleToFont, fontMetrics, measureTextWidth } from "./metrics";
 import { placeWatermark } from "./watermark";
-import { widthScale, PARA_BORDER_PAD_PX } from "../paint/paintStyle";
+import { widthScale, PARA_DECOR_OUTSET_PX } from "../paint/paintStyle";
 import { baseLevelFor, effectiveAlign, hasRtlChars, levelsFor, visualOrder } from "./bidi";
 import { setActiveFontRegistry, type CustomFontRegistry } from "../fonts/customRegistry";
 import { equationBox, EQUATION_DISPLAY_PX } from "./math/equationLayout";
@@ -68,6 +68,34 @@ const DEFAULT_TAB_STOP_PX = 48;
  *  back to DEFAULT_TAB_STOP_PX for documents that don't override it. */
 let activeDefaultTabStopPx = DEFAULT_TAB_STOP_PX;
 
+/** The lists of the document being laid out, set like the tab interval: they say how far in
+ *  a paragraph of a list starts, and tab stops are measured from the margin. */
+let activeLists: NonNullable<Document["lists"]> = {};
+
+const listLevelIn = (lists: NonNullable<Document["lists"]>, style: ParaStyle): ListLevel | null => {
+  const ref = style.list;
+  const def: ListDefinition | undefined = ref ? lists[ref.listId] : undefined;
+  return (ref && def?.levels?.[Math.min(ref.level, def.levels.length - 1)]) ?? null;
+};
+
+/** How far a paragraph's fill and borders reach out of its text on each side, lines included.
+ *  Beside the text they go to where its first line or its number starts, and a little further
+ *  (1.5 pt), as in Word. */
+function paraDecorPad(style: ParaStyle): { top: number; right: number; bottom: number; left: number } {
+  const room = (edge: "top" | "right" | "bottom" | "left"): number => {
+    const border = style.borders?.[edge];
+    return border ? paraBorderSpacePx(edge, border) + border.widthPx : 0;
+  };
+  const hanging = Math.max(0, -style.indentFirstLinePx, listLevelIn(activeLists, style)?.hangingPx ?? 0);
+  const rtl = style.direction === "rtl";
+  return {
+    top: room("top"),
+    right: room("right") + PARA_DECOR_OUTSET_PX + (rtl ? hanging : 0),
+    bottom: room("bottom"),
+    left: room("left") + PARA_DECOR_OUTSET_PX + (rtl ? 0 : hanging),
+  };
+}
+
 /** Paint-only paragraph decoration (w:shd fill + w:pBdr border box) for a placed
  *  paragraph chunk. `boxWidth` is the content width between the paragraph's
  *  indents at this placement site; `height` is the chunk's rendered height.
@@ -77,30 +105,17 @@ let activeDefaultTabStopPx = DEFAULT_TAB_STOP_PX;
 function paraDecorFor(style: ParaStyle, boxWidth: number, height: number): NonNullable<PlacedBlock["paraDecor"]> | undefined {
   const { borders, shading } = style;
   if (!borders && !shading) return undefined;
-  // Border-to-text padding: the painters expand the box outward by `pad` so a
-  // wide/double rule sits OUTSIDE the glyphs (and the shading fill reaches it).
-  // Only borders need the gap; a shading-only paragraph keeps its text-edge box
-  // so its fill is byte-identical to before.
-  const pad = borders ? PARA_BORDER_PAD_PX : 0;
-  return { width: Math.max(0, boxWidth), height, pad, ...(shading ? { shading } : {}), ...(borders ? { borders } : {}) };
+  return { width: Math.max(0, boxWidth), height, pad: paraDecorPad(style), ...(shading ? { shading } : {}), ...(borders ? { borders } : {}) };
 }
 
-/** Vertical space a bordered paragraph's box claims ABOVE its text, reserved in
- *  the block gap so the box (and any shading fill) can't paint over the adjacent
- *  block: the top rule width (if any) plus the border-to-text padding — the box
- *  grows by `pad` above the text whenever the paragraph has borders, regardless
- *  of which edges carry a rule. 0 for an unbordered paragraph. Used by both the
- *  normal and the float-adjacent placement paths. */
-function paraBorderReserveTop(style: ParaStyle): number {
-  if (!style.borders) return 0;
-  return (style.borders.top?.widthPx ?? 0) + PARA_BORDER_PAD_PX;
-}
+/** Vertical space a paragraph's border claims above its text, and below: the line and the
+ *  room between them. Nothing where it has no line. */
+const paraBorderReserveTop = (style: ParaStyle): number => (style.borders ? paraDecorPad(style).top : 0);
+const paraBorderReserveBottom = (style: ParaStyle): number => (style.borders ? paraDecorPad(style).bottom : 0);
 
-/** Mirror of paraBorderReserveTop for the space below the text (bottom rule + pad). */
-function paraBorderReserveBottom(style: ParaStyle): number {
-  if (!style.borders) return 0;
-  return (style.borders.bottom?.widthPx ?? 0) + PARA_BORDER_PAD_PX;
-}
+/** The space before and after a paragraph of a cell, a header or a footer, borders included. */
+const spaceAbove = (style: ParaStyle): number => style.spaceBeforePx + paraBorderReserveTop(style);
+const spaceBelow = (style: ParaStyle): number => style.spaceAfterPx + paraBorderReserveBottom(style);
 
 /** The lowest y that the blocks in [from, to) reach. What floats over the text doesn't count. */
 function lowestOf(blocks: PlacedBlock[], from: number, to = blocks.length): number {
@@ -280,6 +295,7 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
       // Honor the document's w:defaultTabStop (settings.xml) for this pass; a `\t`
       // past the last explicit stop advances by this interval (Word's behavior).
       activeDefaultTabStopPx = doc.defaultTabStopPx && doc.defaultTabStopPx > 0 ? doc.defaultTabStopPx : DEFAULT_TAB_STOP_PX;
+      activeLists = doc.lists ?? {};
       const rawBand = options?.rawBand ?? null;
       // Caption numbers, cross-references and citations are laid out as they read now, not as stored.
       const display = displayDocument(doc);
@@ -580,11 +596,11 @@ interface RawLine {
 }
 
 /** Next tab stop strictly past `curX`: the first explicit stop, else the next
- *  default-interval multiple. */
-function resolveTabStop(curX: number, stops: TabStop[], contentWidth: number): TabStop {
-  for (const s of stops) if (s.posPx > curX + 0.5) return s;
+ *  default-interval multiple. Both count from the margin, `indent` px before x = 0. */
+function resolveTabStop(curX: number, stops: TabStop[], contentWidth: number, indent: number): TabStop {
+  for (const s of stops) if (s.posPx > curX + 0.05) return s;
   const interval = activeDefaultTabStopPx;
-  let pos = (Math.floor(curX / interval) + 1) * interval;
+  let pos = (Math.floor((curX + indent) / interval + 0.01) + 1) * interval - indent;
   if (pos <= curX) pos = curX + interval;
   return { posPx: Math.min(pos, Math.max(curX + 1, contentWidth)), align: "left", leader: "none" };
 }
@@ -648,7 +664,16 @@ function layoutTabbedSegment(
 
   // Cleared stops (issue #154) are removal markers, not real stops — drop them here;
   // they exist only so export can re-emit the clear.
-  const stops = (p.style.tabStops ?? []).filter((t) => !t.cleared).slice().sort((a, b) => a.posPx - b.posPx);
+  // They are measured from the margin, and x from the paragraph's indent.
+  const indent = p.style.indentLeftPx + (listLevelIn(activeLists, p.style)?.indentLeftPx ?? 0);
+  // One that aligns to the right doesn't reach past the other margin.
+  const margin = contentWidth + (p.style.indentRightPx ?? 0);
+  const stops: TabStop[] = (p.style.tabStops ?? [])
+    .filter((t) => !t.cleared)
+    .map((t) => ({ ...t, posPx: t.align === "right" ? Math.min(t.posPx - indent, margin) : t.posPx - indent }));
+  // A first line that starts before the others has a stop where they start.
+  if (firstIndent < 0) stops.push({ posPx: 0 });
+  stops.sort((a, b) => a.posPx - b.posPx);
   const baseStyle = segRuns.find((r) => r.text.length > 0)?.style ?? p.runs[0]?.style;
   const out: RawLine[] = [];
 
@@ -716,20 +741,22 @@ function layoutTabbedSegment(
         wrap();
         continue;
       }
-      const stop = resolveTabStop(curX, stops, contentWidth);
+      const stop = resolveTabStop(curX, stops, contentWidth, indent);
       const align = stop.align ?? "left";
       const fullW = measureTextWidth(pc.runs.map((r) => r.text).join(""), charStyleToFont(pc.runs[0]?.style ?? baseStyle ?? DEFAULT_DECIMAL_STYLE));
       const fits = curX + fullW <= contentWidth;
       let targetX = stop.posPx;
+      // A stop between the right indent and the margin is used as well.
+      const edge = align === "right" || stop.posPx > contentWidth ? margin : contentWidth;
       if (align !== "left") {
         // Of a piece that is too long, the words that fit on this line are aligned.
         if (!fits) bl = begin(contentWidth - curX);
         const w = fits ? fullW : (bl?.width ?? 0);
         targetX -= align === "right" ? w : align === "center" ? w / 2 : decimalPrefixWidth(pc.runs);
-        targetX = Math.min(targetX, contentWidth - w);
+        targetX = Math.min(targetX, edge - w);
       }
       if (targetX < curX) targetX = curX;
-      if (align === "left" || fits) bl = begin(contentWidth - targetX);
+      if (align === "left" || fits) bl = begin(edge - targetX);
       const cut = bl?.cut === true;
       if (cut && begun) {
         wrap();
@@ -1241,13 +1268,7 @@ function layoutDocument(
   // paint-only markers. Counter state is pure string arithmetic; line caches
   // are untouched (markers can't change line breaking).
   const lists = doc.lists ?? {};
-  const listLevelOf = (p: Paragraph): ListLevel | null => {
-    const ref = p.style.list;
-    if (!ref) return null;
-    const def: ListDefinition | undefined = lists[ref.listId];
-    if (!def?.levels) return null;
-    return def.levels[Math.min(ref.level, def.levels.length - 1)] ?? null;
-  };
+  const listLevelOf = (p: Paragraph): ListLevel | null => listLevelIn(lists, p.style);
   // Indents are mirrored for RTL paragraphs: the "start" indent (left + list) moves
   // to the RIGHT edge — which also opens the right-side gutter the list marker hangs
   // in — and the "end" indent (right) moves to the left. LTR is unchanged.
@@ -2537,9 +2558,7 @@ function layoutDocument(
     // Float-affected paragraphs re-break per line with float-shrunk widths —
     // bypassing the precomputed full-width lines (and widow/orphan rules).
     if (floatsActiveAt(y)) {
-      // Reserve the border box (rule widths + pad) around the float-adjacent
-      // chunk too — placeParagraphFloating still attaches paraDecor with `pad`,
-      // so the box would otherwise extend into the next block (w:pBdr).
+      // Room for the borders beside a float too.
       y += paraBorderReserveTop(block.style);
       placeParagraphFloating(block);
       y += paraBorderReserveBottom(block.style);
@@ -2561,10 +2580,7 @@ function layoutDocument(
       }
     }
 
-    // Reserve the paragraph border box (top/bottom rule widths + border-to-text
-    // padding) in the surrounding gaps so a boxed paragraph's box — expanded
-    // outward by `pad`, and any shading fill — doesn't paint over the adjacent
-    // block (w:pBdr).
+    // Room for the borders, or they would lie over the text around the paragraph.
     y += paraBorderReserveTop(block.style);
     placeParagraph(block, lines);
     y += paraBorderReserveBottom(block.style);
@@ -3163,13 +3179,13 @@ function layoutBand(
   for (const original of blocks) {
     const b = rawMode ? original : substituteBlock(original, page, pageCount, sectionPages, fields);
     if (b.kind === "paragraph") {
-      y += b.style.spaceBeforePx;
+      y += spaceAbove(b.style);
       const lines = getBandLines(b, width);
       const bandPara: PlacedBlock = { blockId: b.id, x: originX + b.style.indentLeftPx, y, firstLineIndex: 0, lines };
       const bandDecor = paraDecorFor(b.style, width - b.style.indentLeftPx - (b.style.indentRightPx ?? 0), totalLinesHeight(lines));
       if (bandDecor) bandPara.paraDecor = bandDecor;
       placed.push(bandPara);
-      y += totalLinesHeight(lines) + b.style.spaceAfterPx;
+      y += totalLinesHeight(lines) + spaceBelow(b.style);
     } else if (b.kind === "image") {
       const slack = width - b.widthPx;
       const x = originX + (b.align === "center" ? slack / 2 : b.align === "right" ? slack : 0);
@@ -3411,7 +3427,7 @@ function cellMinMax(
     let cross = 0;
     for (const b of cell.blocks) {
       if (b.kind === "paragraph") {
-        cross += b.style.spaceBeforePx + totalLinesHeight(getLines(b, AUTOFIT_NATURAL_W)) + b.style.spaceAfterPx;
+        cross += spaceAbove(b.style) + totalLinesHeight(getLines(b, AUTOFIT_NATURAL_W)) + spaceBelow(b.style);
       } else if (b.kind === "image") {
         if (!b.anchor) cross += b.heightPx + CELL_BLOCK_GAP;
       } else if (b.kind === "shape") {
@@ -3708,7 +3724,7 @@ function measureTable(
           // (now clipped) by exactly that indent.
           const avail = innerWidth - b.style.indentLeftPx - listCtx.indentOf(b) - (b.style.indentRightPx ?? 0);
           const lines = getLines(b, Math.max(8, avail));
-          h += b.style.spaceBeforePx + totalLinesHeight(lines) + b.style.spaceAfterPx;
+          h += spaceAbove(b.style) + totalLinesHeight(lines) + spaceBelow(b.style);
           return { kind: "para", block: b, lines };
         }
         if (b.kind === "image") {
@@ -3864,7 +3880,7 @@ function divideCell(mc: MeasuredCell, room: number, o: DivideOptions): { head: M
   while (rest.length > 0) {
     const it = rest[0]!;
     if (it.kind === "para") {
-      const top = used + (it.from ? 0 : it.block.style.spaceBeforePx);
+      const top = used + (it.from ? 0 : spaceAbove(it.block.style));
       let take = 0;
       let y = top;
       while (take < it.lines.length && y + it.lines[take]!.height <= limit) y += it.lines[take++]!.height;
@@ -3884,7 +3900,8 @@ function divideCell(mc: MeasuredCell, room: number, o: DivideOptions): { head: M
         rest = [{ ...it, from: (it.from ?? 0) + take, lines: it.lines.slice(take) }, ...rest];
         break;
       }
-      used += it.block.style.spaceAfterPx;
+      used += spaceBelow(it.block.style);
+      end = used - it.block.style.spaceAfterPx;
       continue;
     }
     if ((it.kind === "image" || it.kind === "shape") && it.block.anchor) {
@@ -4028,7 +4045,7 @@ function placeTable(
         let ly = 0; // local stack axis (→ page width after rotation)
         for (const it of mc.items) {
           if (it.kind === "para") {
-            if (!it.from) ly += it.block.style.spaceBeforePx;
+            if (!it.from) ly += spaceAbove(it.block.style);
             const lx = it.block.style.indentLeftPx + listCtx.indentOf(it.block);
             const placedPara: PlacedBlock = { blockId: it.block.id, x: lx, y: ly, firstLineIndex: it.from ?? 0, lines: linesOf(it) };
             // Carry list markers and paragraph shading/border the same as the
@@ -4043,7 +4060,7 @@ function placeTable(
             );
             if (cellDecor) placedPara.paraDecor = cellDecor;
             blocks.push(placedPara);
-            ly += totalLinesHeight(it.lines) + it.block.style.spaceAfterPx;
+            ly += totalLinesHeight(it.lines) + spaceBelow(it.block.style);
           } else if (it.kind === "image") {
             const anchor = it.block.anchor;
             if (anchor) {
@@ -4106,7 +4123,7 @@ function placeTable(
       let py = ry + mgn.top + vOffset;
       for (const it of mc.items) {
         if (it.kind === "para") {
-          if (!it.from) py += it.block.style.spaceBeforePx;
+          if (!it.from) py += spaceAbove(it.block.style);
           // List paragraphs shift right by the list indent; the marker hangs in
           // that indent, clamped so it stays inside the cell's left padding.
           const lx = cx + mgn.left + it.block.style.indentLeftPx + listCtx.indentOf(it.block);
@@ -4130,7 +4147,7 @@ function placeTable(
           );
           if (cellDecor) placedPara.paraDecor = cellDecor;
           blocks.push(placedPara);
-          py += totalLinesHeight(it.lines) + it.block.style.spaceAfterPx;
+          py += totalLinesHeight(it.lines) + spaceBelow(it.block.style);
         } else if (it.kind === "image") {
           const anchor = it.block.anchor;
           if (anchor) {

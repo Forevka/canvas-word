@@ -128,6 +128,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   What EndNote and Mendeley Cite keep in the file besides is kept too. A field of yours (`resolveField`) within a sentence
   can be updated now, and the sentence stays.
 - **Word's own list of sources** keeps its placeholders and a style that the editor doesn't have, which is shown as APA here.
+- **Page borders** made here have the same distance from the edge in Word. They were at the very edge of the sheet there.
+- **Notes**: two endnotes at the same place stay two; the second was lost. A note's number that isn't raised in the Word file isn't here either.
 - `# ` at the start of a line no longer makes a heading unless it is turned on in Settings or `behavior.autoformat`.
 - Enter at the end of a heading, title or caption goes on with normal text.
 - The **command palette** opens with Ctrl+Shift+P or Alt+Q: Ctrl+K is for links now.
@@ -173,6 +175,26 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - A file that asks for an impossible number of columns, or for impossible margins or page numbers, no longer stops the
   editor or the export.
 - Column breaks are saved to `.docx`.
+- **Tables are as wide in Word as they are here**: in columns, on landscape pages, in cells of other tables and in headers. All
+  were written 15.9 cm wide, so they ran off the page or stayed too narrow. Their cells have the same padding, too. A table from
+  a Word file keeps its widths to the twip, and after dragging a column Word shows it where it was put.
+- A cross-reference keeps the look of the text around it when Word updates it. It took the size of the caption or heading.
+- The published types have everything that the builder can do, such as `tableOfContents()`, `listDefinition()`, `field()`,
+  options of rows, and `listCleared` and the other properties of the model that they left out. `shapeGroup()` right after a
+  paragraph no longer throws.
+- Bars, hats, arrows and other accents of an equation stand right over their letters, and a bar is as wide as what is under
+  it. They floated a line above, and made room for that.
+- Tab stops count from the margin, as in Word, and no longer from the paragraph's indent; in a paragraph with a hanging
+  first line the indent is a stop itself. Text after a tab in an indented paragraph moves to where Word has it.
+- The borders of a paragraph lie as far from its text as in Word and take as much room: what the file says is kept
+  (`spacePx` of a border, `w:space`), and a new border has Word's 1 pt above and below and 4 pt at the sides. They took 4 px on
+  every side, also where there was no line, and lost their distance on saving. Borders and shading of a list item or a
+  hanging paragraph begin at its number or first line; in a table cell and a header the lines take room too.
+- After a click on a heading, page, object or bookmark in the navigator, what you type goes there. It went nowhere until
+  you had clicked into the text, or into the navigator's filter.
+- A heading whose number was taken off doesn't get it back when the `.docx` is opened again. In the builder,
+  `clearList()` after `withStyle("Heading1")` makes one without a number, such as "Contents" or "Preface"; that of a
+  bibliography never has one.
 - A header for the first page or for even pages only no longer takes the footer off those pages in the saved `.docx`.
 - A header or footer of a section's own is saved. Before, it was lost, and Word refused the file when the document had none.
 - Roman and letter page numbers in headers and footers stay so when a `.docx` is opened.

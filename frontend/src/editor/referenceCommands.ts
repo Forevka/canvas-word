@@ -401,10 +401,11 @@ export function setHeadingNumberingCmd(kind: HeadingNumbering | "none"): Command
     for (const p of bodyParagraphs(doc)) {
       const level = p.style.namedStyle !== undefined ? levelOf.get(p.style.namedStyle) : undefined;
       const { list } = p.style;
+      if (!list && p.style.listCleared) continue; // a heading that is to have no number
       if (kind !== "none" && level !== undefined && (list?.listId !== HEADING_LIST_ID || list.level !== level)) {
         ops.push({ type: "setParaStyle", blockId: p.id, patch: { list: { listId: HEADING_LIST_ID, level } } });
       } else if (kind === "none" && list && had.has(list.listId)) {
-        ops.push({ type: "setParaStyle", blockId: p.id, patch: { list: undefined } });
+        ops.push({ type: "setParaStyle", blockId: p.id, patch: { list: undefined, listCleared: undefined } });
       }
     }
     return tr(ops, state.selection, "command");

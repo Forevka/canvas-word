@@ -420,8 +420,9 @@ export type TabAlign = "left" | "center" | "right" | "decimal";
 export type TabLeader = "none" | "dot" | "dash" | "underscore";
 
 export interface TabStop {
-  /** Position from the start content edge, after the paragraph's start indent —
-   *  the LEFT edge for an LTR paragraph, the RIGHT edge for an RTL (`w:bidi`) one. */
+  /** Position from the start margin (or the edge of the column or cell), whatever the
+   *  paragraph's indent, as in Word — the LEFT one for an LTR paragraph, the RIGHT one
+   *  for an RTL (`w:bidi`) one. */
   posPx: number;
   /** Text alignment at the stop (default "left"). */
   align?: TabAlign;
@@ -711,7 +712,15 @@ export interface CellBorder {
   widthPx: number;
   /** Default "single". "none" is expressed by omitting the edge entirely. */
   style?: "single" | "double" | "dashed" | "dotted";
+  /** Of a paragraph's border: the room between the line and the text (OOXML w:space).
+   *  Default as for a border put on in Word, see `paraBorderSpacePx`. */
+  spacePx?: number;
 }
+
+/** The room between a paragraph's text and its border: 1 pt above and below, 4 pt at the
+ *  sides, where the border doesn't say. */
+export const paraBorderSpacePx = (edge: keyof ParaBorders, border: CellBorder): number =>
+  border.spacePx ?? ((edge === "left" || edge === "right" ? 4 : 1) * 96) / 72;
 
 /** Resolved per-edge borders for a cell. An omitted edge draws no line. */
 export interface CellBorders {

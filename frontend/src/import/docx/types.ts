@@ -550,6 +550,8 @@ export interface IRRawBorder {
   sizeEighthPt?: number;
   /** w:color — hex without '#', or "auto". */
   color?: string;
+  /** w:space — points between a paragraph's border and its text. */
+  spacePt?: number;
 }
 
 export interface IRBorders {

@@ -424,6 +424,13 @@ export function deleteForward(): Command {
   };
 }
 
+/** Takes a paragraph out of its list. One whose style has a list, as a numbered heading's, says
+ *  so, or it would be back in it when the document is saved and opened. */
+function withoutList(state: EditorState, p: Paragraph): Partial<ParaStyle> {
+  const style = p.style.namedStyle;
+  return { list: undefined, ...(style !== undefined && resolveStyle(sheetOf(state), style).para.list ? { listCleared: true } : {}) };
+}
+
 /** Enter at the end of a heading, title or caption goes on with plain text, also where headings are numbered. */
 function textAfterHeading(state: EditorState, block: Paragraph, offset: number): { para: ParaStyle; char: CharStyle } | null {
   const sheet = sheetOf(state);
@@ -443,7 +450,7 @@ export function splitParagraph(): Command {
       const block = blockById(state.doc, base.at.blockId);
       if (block?.style.list && textOfRuns(block.runs).length === 0) {
         return tr(
-          [{ type: "setParaStyle", blockId: block.id, patch: { list: undefined } }],
+          [{ type: "setParaStyle", blockId: block.id, patch: withoutList(state, block) }],
           state.selection,
           "command",
         );
@@ -514,7 +521,7 @@ function toggleListById(listId: string, makeDef: () => ListDefinition, isIn = (p
         type: "setParaStyle",
         blockId: p.id,
         patch: allIn
-          ? { list: undefined }
+          ? withoutList(state, p)
           : { list: { listId, level: p.style.list?.level ?? 0 }, indentFirstLinePx: 0 },
       });
     }
@@ -599,7 +606,7 @@ export function listBackspaceLadder(state: EditorState): Transaction | null {
   const patch: Partial<ParaStyle> =
     block.style.list.level > 0
       ? { list: { listId: block.style.list.listId, level: block.style.list.level - 1 } }
-      : { list: undefined };
+      : withoutList(state, block);
   return tr([{ type: "setParaStyle", blockId: block.id, patch }], sel, "command");
 }
 

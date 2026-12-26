@@ -30,6 +30,7 @@ import { decodeBorders, decodeShdFill } from "./borders";
 import { bandRefs, decodeLineNumbering, decodeParaProps, decodeRunProps, pageNumberFormat } from "./props";
 import { attr, children, el, els, findDeep, numAttr, onOff, parseXml, rootEl, textOf, val, type XmlNode } from "./xml";
 import { CITED_ONLY } from "./sources";
+import { carriedGrid } from "./tableWidth";
 import { halfPointsToPx } from "./units";
 import { ommlToMathml } from "../../mathml/fromOmml";
 import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
@@ -1761,7 +1762,10 @@ function parseTable(tbl: XmlNode, ctx: ParseCtx): IRTable {
     const widths = els(tblGrid, "w:gridCol")
       .map((col) => numAttr(col, "w:w"))
       .filter((w): w is number => w !== undefined && w > 0);
-    if (widths.length > 0) table.colWidthsTwips = widths;
+    if (widths.length > 0) {
+      table.colWidthsTwips = widths;
+      table.carried = { ...table.carried, ...carriedGrid(widths) };
+    }
   }
   const tblPr = el(tbl, "w:tblPr");
   if (tblPr) {

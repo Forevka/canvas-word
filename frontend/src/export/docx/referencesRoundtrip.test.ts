@@ -158,10 +158,10 @@ describe("cross-references", () => {
     const refs = fieldsIn(part("document")).filter(([i]) => /REF /.test(i)).map(([i, result]) => [i.replace(/_Ref\d+/, "_Ref"), result]);
     expect(refs.sort()).toEqual([
       ["PAGEREF _Ref \\h", "1"],
-      ["REF _Ref \\h", "Figure 1"],
-      ["REF _Ref \\h", "Figure 1: Bridge"],
-      ["REF _Ref \\p \\h", "above"],
-      ["REF _Ref \\r \\h", "1"],
+      ["REF _Ref \\h \\* CHARFORMAT", "Figure 1"],
+      ["REF _Ref \\h \\* CHARFORMAT", "Figure 1: Bridge"],
+      ["REF _Ref \\p \\h \\* CHARFORMAT", "above"],
+      ["REF _Ref \\r \\h \\* CHARFORMAT", "1"],
     ].sort());
 
     let back = runImport(bytes).doc;
@@ -173,6 +173,22 @@ describe("cross-references", () => {
     back = applyOps(back, [{ type: "insertBlock", index: back.blocks.findIndex((b) => b.id === picture), block: added }]);
     back = run(back, insertCaptionCmd({ label: "Figure" }, "n"));
     expect(read(back).find((t) => t.startsWith("See"))).toContain("Figure 2: Bridge");
+  });
+
+  it("look like the text around them, not like the caption, once Word updates them", async () => {
+    let doc = document(image("a"), para("z", "See "));
+    (doc.blocks[1] as Paragraph).runs[0]!.style.fontSizePx = 32;
+    doc = run(doc, insertCaptionCmd({ label: "Figure", text: "Bridge" }, "a"));
+    doc = run(doc, insertCrossReferenceCmd(find(doc, "Bridge"), "labelAndNumber"), "z", 4);
+    const first = (await exported(doc)).bytes;
+    for (const bytes of [first, (await exported(runImport(first).doc)).bytes]) {
+      const xml = strFromU8(unzipSync(bytes)["word/document.xml"]!);
+      // Word takes the look of the instruction's first letter.
+      expect(xml).toMatch(/<w:r><w:rPr>(?:(?!<\/w:rPr>).)*<w:sz w:val="48"\/>(?:(?!<\/w:rPr>).)*<\/w:rPr><w:instrText [^>]*> REF _Ref\d+ \\h \\\* CHARFORMAT </);
+    }
+    // One that says itself how it is to look is left as it is.
+    const own = runImport(simpleDocx(`<w:p>${["begin", "", "separate", "end"].map((t) => `<w:r>${t ? `<w:fldChar w:fldCharType="${t}"/>` : '<w:instrText xml:space="preserve"> REF x \\* MERGEFORMAT </w:instrText>'}</w:r>${t === "separate" ? "<w:r><w:t>it</w:t></w:r>" : ""}`).join("")}</w:p>`)).doc;
+    expect(fieldsIn((await exported(own)).part("document"))).toEqual([["REF x \\* MERGEFORMAT", "it"]]);
   });
 
   it("lead to all of their paragraph as it is now, whatever end is stored", async () => {

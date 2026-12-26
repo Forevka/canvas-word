@@ -11,6 +11,7 @@ import type {
   Document,
   FieldDef,
   ImageBlock,
+  ParaBorders,
   Paragraph,
   ParaStyle,
   SectionProps,
@@ -969,28 +970,70 @@ describe("engine — paragraph borders & shading", () => {
     expect(pb.paraDecor!.width).toBeCloseTo(624, 0);
     // height equals the single line's height (lineHeight 1 → 16px char → 16px line).
     expect(pb.paraDecor!.height).toBeCloseTo(pb.lines[0]!.height, 5);
-    // A bordered paragraph carries the border-to-text padding so the rule sits
-    // outside the glyphs (issue #98).
-    expect(pb.paraDecor!.pad).toBe(4);
+    // The lines and the room up to the text (issue #98), as much as Word leaves: 1 pt above
+    // and below, 4 pt at the sides, where everything reaches 1.5 pt further.
+    const { pad } = pb.paraDecor!;
+    expect(pad!.top).toBeCloseTo(1 + 4 / 3, 5);
+    expect(pad!.bottom).toBeCloseTo(1 + 4 / 3, 5);
+    expect(pad!.left).toBeCloseTo(1 + 16 / 3 + 2, 5);
+    expect(pad!.right).toBeCloseTo(1 + 16 / 3 + 2, 5);
   });
 
-  it("uses no padding for a shading-only paragraph (fill stays at the text edge)", () => {
+  it("fills a shading-only paragraph to just past its text, as Word does", () => {
     const p = para("shaded only", { shading: "#eef4ff" });
     const pb = placedOf(layout(doc([p])), p.id)!.pb;
     expect(pb.paraDecor!.shading).toBe("#eef4ff");
     expect(pb.paraDecor!.borders).toBeUndefined();
-    expect(pb.paraDecor!.pad).toBe(0);
+    expect(pb.paraDecor!.pad).toEqual({ top: 0, right: 2, bottom: 0, left: 2 });
+  });
+
+  it("takes room only where there is a line, as much as the border says", () => {
+    const line = (border: Partial<ParaBorders>): number[] => {
+      const [boxed, after] = [para("ruled", { borders: border }), para("after")];
+      const tree = layout(doc([para("first"), boxed, after]));
+      const pb = placedOf(tree, boxed.id)!.pb;
+      const { height } = pb.paraDecor!;
+      return [pb.y - 96 - height, placedOf(tree, after.id)!.pb.y - pb.y - height].map((v) => Math.round(v * 100) / 100);
+    };
+    expect(line({ bottom: { ...blue, spacePx: 0 } })).toEqual([0, 1]);
+    expect(line({ bottom: { ...blue, spacePx: 8 } })).toEqual([0, 9]);
+    expect(line({ top: { ...blue, widthPx: 4, spacePx: 8 } })).toEqual([12, 0]);
+    expect(line({ left: blue, right: blue })).toEqual([0, 0]);
+  });
+
+  it("starts the box where the first line or the number starts", () => {
+    const lists: Document["lists"] = { l: { id: "l", levels: [{ format: "decimal", text: "%1.", indentLeftPx: 48, hangingPx: 24, start: 1 }] } };
+    const left = (style: Partial<ParaStyle>): number => {
+      const p = para("ruled", { borders: { bottom: blue }, ...style });
+      const { pb } = placedOf(layout({ ...doc([p]), lists }), p.id)!;
+      return pb.x - pb.paraDecor!.pad!.left - 96;
+    };
+    expect(left({})).toBe(-2);
+    expect(left({ indentLeftPx: 96, indentFirstLinePx: -48 })).toBe(46);
+    expect(left({ indentLeftPx: 40, indentFirstLinePx: 48 })).toBe(38);
+    expect(left({ list: { listId: "l", level: 0 } })).toBe(22);
+  });
+
+  it("makes room for the lines in a cell and in a header too", () => {
+    const ruled = (): Paragraph => para("ruled", { borders: { bottom: { ...blue, spacePx: 7 } } });
+    const height = (p: Paragraph): number => {
+      const t = table([[{ id: fresh(), blocks: [p, para("after")] }]]);
+      return placedOf(layout(doc([t])), t.id)!.pb.table!.rows[0]!.height;
+    };
+    expect(height(ruled()) - height(para("plain"))).toBe(8);
+    const header = layout(doc([para("body")], { header: [ruled(), para("after")] })).pages[0]!.header!;
+    expect(header[1]!.y - header[0]!.y - header[0]!.paraDecor!.height).toBe(8);
   });
 
   it("reserves the border-to-text padding in the block gap so the box clears the next block", () => {
     const top = para("first");
-    const boxed = para("boxed", { borders: { left: { color: "#000", widthPx: 1 } } });
+    const boxed = para("boxed", { borders: { bottom: { color: "#000", widthPx: 1 } } });
     const after = para("after");
     const tree = layout(doc([top, boxed, after]));
     const boxedPb = placedOf(tree, boxed.id)!.pb;
     const afterPb = placedOf(tree, after.id)!.pb;
     // The box bottom sits `pad` below the text; the follower clears that.
-    expect(afterPb.y).toBeGreaterThanOrEqual(boxedPb.y + boxedPb.paraDecor!.height + boxedPb.paraDecor!.pad! - 0.01);
+    expect(afterPb.y).toBeGreaterThanOrEqual(boxedPb.y + boxedPb.paraDecor!.height + boxedPb.paraDecor!.pad!.bottom - 0.01);
   });
 
   it("narrows the box by left + right indents", () => {
@@ -1017,15 +1060,15 @@ describe("engine — paragraph borders & shading", () => {
 
   it("reserves the border box around a float-adjacent bordered paragraph", () => {
     const img: ImageBlock = { ...image(200, 100), wrap: "square", align: "left" };
-    const boxed = para("boxed beside the float", { borders: { left: { color: "#000", widthPx: 1 } } });
+    const boxed = para("boxed beside the float", { borders: { bottom: { color: "#000", widthPx: 1 } } });
     const after = para("after");
     const tree = layout(doc([img, boxed, after]));
     const boxedPb = placedOf(tree, boxed.id)!.pb;
     const afterPb = placedOf(tree, after.id)!.pb;
-    expect(boxedPb.paraDecor!.pad).toBe(4);
+    expect(boxedPb.paraDecor!.pad!.bottom).toBeCloseTo(1 + 4 / 3, 5);
     // The follower clears the box (text bottom + the reserved padding), so the
     // float-path placement reserves the box just like the normal path.
-    expect(afterPb.y).toBeGreaterThanOrEqual(boxedPb.y + boxedPb.paraDecor!.height + boxedPb.paraDecor!.pad! - 0.01);
+    expect(afterPb.y).toBeGreaterThanOrEqual(boxedPb.y + boxedPb.paraDecor!.height + boxedPb.paraDecor!.pad!.bottom - 0.01);
   });
 
   it("decorates a bordered/shaded paragraph inside a table cell", () => {

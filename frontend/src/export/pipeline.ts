@@ -16,7 +16,9 @@ import {
 } from "../fonts/customRegistry";
 import { createLayoutEngine, type LayoutEngineOptions } from "../layout/engine";
 import { ARABIC_FONT_FAMILY, CJK_FONT_FAMILY, HEBREW_FONT_FAMILY } from "../fonts/clones";
+import type { LayoutTree } from "../layout/layoutTree";
 import { pageOfBlockMap } from "../recalc/recalcToc";
+import { tablesInUnequalColumns } from "../import/docx/tableWidth";
 
 /** CJK + Arabic tuning for an export job (mirror of the editor's `cjk` config). The
  *  CJK fallback defaults to the bundled `NotoSansSC` face, the Arabic fallback to
@@ -44,6 +46,18 @@ function hasTocEntries(doc: Document): boolean {
         : b.kind === "table" && b.rows.some((r) => r.cells.some((c) => scan(c.blocks))),
     );
   return scan(doc.blocks);
+}
+
+/** How wide the column is that a table begins in. */
+function columnOfTableMap(tree: LayoutTree): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const { blocks, regions } of tree.pages)
+    for (const b of blocks) {
+      if (!b.table || !regions || out.has(b.blockId)) continue;
+      const column = regions.find((r) => b.y >= r.top - 1 && b.y < r.bottom)?.columns.find((c) => b.x < c.x + c.width);
+      if (column) out.set(b.blockId, column.width);
+    }
+  return out;
 }
 
 export async function runExport(
@@ -85,15 +99,15 @@ async function runExportInner(
   // DOCX writes family names verbatim, but a live TOC field export still needs a
   // layout pass for each heading's real page (cached PAGEREF result). Scope that
   // pass's custom fonts to a per-job registry, just like the PDF path.
-  if (!hasTocEntries(doc) && !hasPageReferences(doc)) return writeDocx(doc, images);
+  if (!hasTocEntries(doc) && !hasPageReferences(doc) && !tablesInUnequalColumns(doc)) return writeDocx(doc, images);
   await installMeasureHost(); // idempotent; awaited BEFORE the synchronous font span
   const fontReg = createFontRegistry();
   if (fonts) fontReg.register(fonts.defs);
   setActiveFontRegistry(fontReg);
   if (fonts) registerCustomFontBytes(fonts.faces);
   try {
-    const tocPages = pageOfBlockMap(createLayoutEngine(fontReg, cjkOpts).layout(doc));
-    return await writeDocx(doc, images, tocPages);
+    const tree = createLayoutEngine(fontReg, cjkOpts).layout(doc);
+    return writeDocx(doc, images, pageOfBlockMap(tree), columnOfTableMap(tree));
   } finally {
     clearCustomFontBytes(fontReg);
     setActiveFontRegistry(defaultFontRegistry());

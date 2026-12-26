@@ -28,6 +28,7 @@ import type {
 } from "@cw/shared";
 import type { BibliographyData, CitationItem, DerivedCitations, Document, FieldSpec } from "@cw/shared";
 import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, isBibliography, isForeignField, isHostField, itemsOf, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, soundSection, splitMergeFields, splitRunsAt, textOfRuns } from "@cw/shared";
+import { PAGE_BORDER_DEFAULT_SPACE } from "../../paint/paintStyle";
 import { CITED_ONLY } from "../../import/docx/sources";
 import { pxToEighthPoints, pxToEmu, pxToHalfPoints, pxToTwips } from "../units";
 import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
@@ -38,6 +39,7 @@ import { paraBordersXml, paraCoreXml, runPropsXml as rPrXml, shdClearXml, shdFil
 import { CARRIED_OBJECT, carriedXml, objectXml, type PartWriter } from "./carry";
 import { orderChildren, PPR_ORDER, SECTPR_ORDER, TBLPR_ORDER, TCPR_ORDER } from "./schemaOrder";
 import { getBlockType } from "../../blockRegistry";
+import { columnWidths, DEFAULT_CELL_MARGIN } from "../../import/docx/tableWidth";
 import { el, escapeText, textEl, WML_NS, XML_DECL } from "./xmlWrite";
 import { mathmlToOmml } from "../../mathml/toOmml";
 export interface ExportBookmarkMark {
@@ -112,6 +114,8 @@ export interface PartCtx {
   citing: { doc: Document; derived: DerivedCitations };
   /** Where parts go that are only passed on. */
   parts?: PartWriter;
+  /** By the id of a table, how many twips wide the place is that it stands in. */
+  tableRoom?: ReadonlyMap<string, number>;
 }
 
 // ---------------------------------------------------------------------------
@@ -271,8 +275,12 @@ function fieldRunsXml(runs: Run[], ctx: PartCtx): string {
       const result = seg.map((r) => (foreign ? singleRun(r, ctx) : el("w:r", undefined, rPrXml(r.style) + (isToken ? "" : runContent(r.text))))).join("");
       // An older version of the editor, asked to update a field, leaves out what it shows.
       const { spec } = def;
-      const instruction = spec?.type === "REF" && spec.show && !/\\[nrwp]\b/i.test(def.instruction) ? buildInstruction(spec) : def.instruction;
-      const begin = isForeignField(def) ? beginXml(def) : fldRun("begin") + (ctx.fieldTokens && !spec ? nestedXml(instruction) : instrXml(instruction)) + fldRun("separate");
+      let instruction = spec?.type === "REF" && spec.show && !/\\[nrwp]\b/i.test(def.instruction) ? buildInstruction(spec) : def.instruction;
+      // Updating, Word takes the size and the colour along from the caption or heading, whose
+      // runs have them here. With this switch it goes by the first letter of the instruction.
+      if ((spec?.type === "REF" || (spec?.type === "STYLEREF" && !spec.number)) && !instruction.includes("\\*")) instruction = `${instruction.trimEnd()} \\* CHARFORMAT `;
+      const own = /\\\*\s*CHARFORMAT\b/i.test(instruction) ? rPrXml(seg[0]!.style) : "";
+      const begin = isForeignField(def) ? beginXml(def) : fldRun("begin") + (ctx.fieldTokens && !spec ? nestedXml(instruction) : instrXml(instruction, own)) + fldRun("separate");
       out += begin + result + fldRun("end");
       i = j;
     } else {
@@ -546,14 +554,17 @@ function bordersXml(tag: string, b: CellBorders | TableBorders): string {
   return el(tag, undefined, inner);
 }
 
-function cellXml(cell: TableCell, ctx: PartCtx, vMergeRestart = false): string {
+/** `width`: in twips, instead of what the cell says about itself. */
+function cellXml(cell: TableCell, ctx: PartCtx, vMergeRestart = false, width?: number): string {
   const pr: string[] = [];
   // w:tcW preferred width (precedes w:gridSpan per CT_TcPr). pct: px holds the
   // 0..1 fraction of the table width → fiftieths of a percent.
   if (cell.preferredWidth) {
     const w = cell.preferredWidth;
     pr.push(
-      w.type === "pct"
+      width !== undefined
+        ? el("w:tcW", { "w:w": width, "w:type": "dxa" })
+        : w.type === "pct"
         ? el("w:tcW", { "w:w": Math.round(w.px * 5000), "w:type": "pct" })
         : el("w:tcW", { "w:w": pxToTwips(w.px), "w:type": "dxa" }),
     );
@@ -650,9 +661,12 @@ function tableXml(table: TableBlock, ctx: PartCtx): string {
     1,
     ...table.rows.map((r) => r.cells.reduce((s, c) => s + (c.colSpan ?? 1), 0)),
   );
-  const grid = (table.colFractions ?? Array.from({ length: colCount }, () => 1 / colCount))
-    .map((f) => el("w:gridCol", { "w:w": Math.max(1, Math.round(f * 9000)) }))
-    .join("");
+  const mode = table.widthMode ?? "fixed";
+  const { widths, asRead } = columnWidths(table, ctx.tableRoom?.get(table.id) ?? 9000);
+  const grid = widths.map((w) => el("w:gridCol", { "w:w": w })).join("");
+  // Word goes by the cells where they and the columns differ, as after dragging a column.
+  const widthAt = (col: number, span: number): number | undefined =>
+    mode === "fixed" && !asRead ? widths.slice(col, col + span).reduce((a, b) => a + b, 0) : undefined;
 
   // Active vertical merges, indexed by their START column (covered columns stay
   // undefined — we emit one gridSpan'd continue cell and skip past them).
@@ -681,10 +695,10 @@ function tableXml(table: TableBlock, ctx: PartCtx): string {
       col = emitContinues(col, out);
       const span = cell.colSpan ?? 1;
       if (cell.rowSpan && cell.rowSpan > 1) {
-        out.push(cellXml(cell, ctx, true));
+        out.push(cellXml(cell, ctx, true, widthAt(col, span)));
         pending[col] = { remaining: cell.rowSpan - 1, span, borders: cell.borders };
       } else {
-        out.push(cellXml(cell, ctx));
+        out.push(cellXml(cell, ctx, false, widthAt(col, span)));
       }
       col += span;
     }
@@ -700,11 +714,8 @@ function tableXml(table: TableBlock, ctx: PartCtx): string {
   const look = table.styleId && table.condOverrides ? tblLookXml(table.condOverrides) : "";
   // Column-sizing strategy. Autofit is hint-based: we emit w:tblLayout="autofit"
   // (+ a 100% w:tblW for "fit to window") and let Word re-autofit from the
-  // w:gridCol hints, which carry our last-known column snapshot.
-  // TODO: exact-width export (write the solved column widths into w:gridCol /
-  // w:tcW) so non-Word consumers that don't re-autofit match our layout — see
-  // "Known limitations" in README.md.
-  const mode = table.widthMode ?? "fixed";
+  // w:gridCol hints, which carry our last-known column snapshot (see "Known
+  // limitations" in README.md).
   // A preferred TOTAL width is honored only in fixed layout; emit it as the real
   // w:tblW (absolute dxa or percentage) so it round-trips instead of the auto width.
   const pref = mode === "fixed" ? table.preferredWidth : undefined;
@@ -726,7 +737,9 @@ function tableXml(table: TableBlock, ctx: PartCtx): string {
   // overrides) instead of losing them to the resolved per-cell copies.
   const bordersEl = table.defaultBorders ? bordersXml("w:tblBorders", table.defaultBorders) : "";
   const shdEl = table.defaultShading ? shdFillXml(table.defaultShading) : "";
-  const cellMarEl = table.defaultCellMargin ? tblCellMarXml(table.defaultCellMargin) : "";
+  // A cell that says nothing has the padding it is laid out with here. In Word it would have none.
+  const cellMar = table.defaultCellMargin ?? (table.rows.some((r) => r.cells.some((c) => !c.margin)) ? DEFAULT_CELL_MARGIN : undefined);
+  const cellMarEl = cellMar ? tblCellMarXml(cellMar) : "";
   // Minor & advanced props (issue #61). Per CT_TblPrBase ordering: w:tblOverlap and
   // w:bidiVisual sit right after w:tblStyle (before w:tblW); w:tblInd follows w:jc
   // (before w:tblBorders); w:tblCaption/w:tblDescription are the final children
@@ -913,8 +926,8 @@ function keptWithNextXml(b: Block, ctx: PartCtx): string {
 
 const fldRun = (type: "begin" | "separate" | "end"): string =>
   el("w:r", undefined, el("w:fldChar", { "w:fldCharType": type }));
-const instrRun = (instr: string): string =>
-  el("w:r", undefined, el("w:instrText", { "xml:space": "preserve" }, escapeText(instr)));
+const instrRun = (instr: string, rPr = ""): string =>
+  el("w:r", undefined, rPr + el("w:instrText", { "xml:space": "preserve" }, escapeText(instr)));
 /** All of a field that is only kept but its result and its end. */
 function beginXml(def: FieldDef): string {
   const data = Array.isArray(def.data) ? def.data : [];
@@ -934,8 +947,8 @@ function beginXml(def: FieldDef): string {
   return own + code + fldRun("separate");
 }
 /** An instruction with merge fields in it, which are fields of their own. */
-const instrXml = (instr: string): string =>
-  splitMergeFields(instr).map((part, i) => (i % 2 ? fldRun("begin") + instrRun(` ${part} `) + fldRun("end") : part && instrRun(part))).join("");
+const instrXml = (instr: string, rPr = ""): string =>
+  splitMergeFields(instr).map((part, i) => (i % 2 ? fldRun("begin") + instrRun(` ${part} `) + fldRun("end") : part && instrRun(part, rPr))).join("");
 
 /** An instruction with any fields in it, as a header's is kept: `IF { PAGE } = 1 "" "{ TITLE }"`. */
 function nestedXml(instr: string): string {
@@ -1494,14 +1507,14 @@ const NO_BAND: Block[] = [{ kind: "paragraph", id: "empty-band", revision: 0, ru
 
 /** Band reference + part registration callback: returns the relationship id. With
  *  `watermarked`, the part gets the watermark, in the size for that section. */
-export type AddBandPart = (blocks: Block[], kind: "header" | "footer", watermarked?: SectionProps) => string;
+export type AddBandPart = (blocks: Block[], kind: "header" | "footer", section: SectionProps, watermarked: boolean) => string;
 
 /** w:pgBorders — page border box. style maps 1:1 to OOXML @w:val; w:space is in
  *  points (clamped 0-31 per the schema). */
 function pgBordersXml(b: import("@cw/shared").PageBorders): string {
   const edge = (name: string, e: import("@cw/shared").PageBorderEdge | undefined): string => {
     if (!e || e.style === "none") return "";
-    const spacePt = Math.min(31, Math.max(0, Math.round((e.spacePx ?? 0) * (72 / 96))));
+    const spacePt = Math.min(31, Math.max(0, Math.round((e.spacePx ?? PAGE_BORDER_DEFAULT_SPACE) * (72 / 96))));
     return el("w:" + name, {
       "w:val": e.style,
       "w:sz": pxToEighthPoints(e.widthPx),
@@ -1536,7 +1549,7 @@ export function sectPrXml(
   const band = (blocks: Block[] | undefined, kind: "header" | "footer", type: string): void => {
     if (!blocks) return;
     const marked = ctx.watermark && kind === "header" && !(type === "first" && ctx.watermark.notOnFirst);
-    const id = addBand(blocks, kind, marked ? s : undefined);
+    const id = addBand(blocks, kind, s, !!marked);
     // One that is the previous section's is left out: Word calls it "linked to previous",
     // and would make a copy of a part that is named twice.
     if (ctx.bandRefs?.get(kind + type) === id) return;

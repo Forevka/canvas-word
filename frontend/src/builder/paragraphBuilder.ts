@@ -13,7 +13,7 @@ import { AUTO_PARA_SPACING_PX, buildInstruction, defaultListDefinition, evaluate
 import type { BuilderContext } from "./blockFactory";
 import type { BandOptions, DocumentBuilder, ListDefinitionSpec, PageSetup, SectionBreakOptions, WatermarkOptions } from "./documentBuilder";
 import { equationFromLatex, equationFromMathml } from "./mathInput";
-import type { CaptionOptions, EquationOptions, ImageOptions, ListItem, ListOptions, ShapeOptions } from "./storyBuilder";
+import type { CaptionOptions, EquationOptions, ImageOptions, ListItem, ListOptions, ShapeGroupOptions, ShapeOptions } from "./storyBuilder";
 import { StoryBuilder } from "./storyBuilder";
 import type { CellContent, TableBuilder, TableOptions } from "./tableBuilder";
 import type { TableStylePreset } from "./tableStyles";
@@ -841,6 +841,10 @@ export class ParagraphBuilder<P extends StoryBuilder> {
 
   shape(preset: ShapePreset, opts: ShapeOptions): P {
     return this.parent.shape(preset, opts) as P;
+  }
+
+  shapeGroup(opts: ShapeGroupOptions): P {
+    return this.parent.shapeGroup(opts) as P;
   }
 
   list(items: (string | ListItem)[], opts?: ListOptions): P {
