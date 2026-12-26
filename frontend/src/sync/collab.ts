@@ -69,7 +69,7 @@ export async function publishDocument(
   backend: Backend,
   doc: Document,
   user?: UserInfo,
-): Promise<{ docId: string; version: number }> {
+): Promise<{ docId: string; version: number; cursor?: string }> {
   const chosen = backend.usesTokens ? uuid() : undefined;
   const body = await gzipText(JSON.stringify({ snapshot: serializeDocument(doc), docId: chosen, createdBy: user?.id, user }));
   const res = await backend.request(
@@ -78,22 +78,31 @@ export async function publishDocument(
     { method: "POST", headers: { "content-type": "application/json", "content-encoding": "gzip" }, body },
     { create: true },
   );
-  const created = (await res.json()) as { docId: string; version: number };
+  const created = (await res.json()) as { docId: string; version: number; cursor?: string };
   await uploadMedia(backend, created.docId, collectMediaIds(doc));
   return created;
 }
 
 export type DocumentRole = "read" | "comment" | "write";
 
+/** What the server keeps from this user, whatever their role. */
+export interface DocumentRights {
+  /** Earlier versions, and who edited when. */
+  history: boolean;
+  comments: boolean;
+}
+/** The server mentions only what is missing, and an older one nothing. */
+export const rightsIn = (msg: Partial<DocumentRights>): DocumentRights => ({ history: msg.history !== false, comments: msg.comments !== false });
+
 /** Load the server's current document (snapshot + replayed log) and fetch any
  *  media this client doesn't already have, so images render for a joiner. */
 export async function loadCollabDocument(
   backend: Backend,
   docId: string,
-): Promise<{ doc: Document; version: number; role: DocumentRole }> {
+): Promise<{ doc: Document; version: number; role: DocumentRole; rights: DocumentRights; cursor?: string | undefined }> {
   const res = await backend.request(docId, `/docs/${encodeURIComponent(docId)}/document`);
   // `role` is absent on servers that predate permissions.
-  const payload = (await res.json()) as { doc: Document; version: number; role?: DocumentRole };
+  const payload = (await res.json()) as { doc: Document; version: number; role?: DocumentRole; cursor?: string } & Partial<DocumentRights>;
   // Changes stored by older clients can carry another session's blob: URL.
   walkImages(payload.doc, (img) => {
     if (img.src.startsWith("blob:")) img.src = "";
@@ -103,12 +112,14 @@ export async function loadCollabDocument(
     await downloadMedia(backend, docId, missing);
     rehydrateDocMedia(payload.doc); // fill the blanks we just fetched
   }
-  return { doc: payload.doc, version: payload.version, role: payload.role ?? "write" };
+  return { doc: payload.doc, version: payload.version, role: payload.role ?? "write", rights: rightsIn(payload), cursor: payload.cursor };
 }
 
-/** The changes committed since `version`, in order. */
-export async function fetchChanges(backend: Backend, docId: string, version: number): Promise<Change[]> {
-  const res = await backend.request(docId, `/docs/${encodeURIComponent(docId)}/changes?since=${version}`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+/** The changes committed since `version`, in order. `cursor` came with the document, and
+ *  shows a server that keeps the history to itself that we had it at that version. */
+export async function fetchChanges(backend: Backend, docId: string, version: number, cursor?: string): Promise<Change[]> {
+  const query = `since=${version}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`;
+  const res = await backend.request(docId, `/docs/${encodeURIComponent(docId)}/changes?${query}`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
   return ((await res.json()) as { changes: Change[] }).changes;
 }
 

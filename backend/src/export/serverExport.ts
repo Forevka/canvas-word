@@ -9,6 +9,7 @@ import type { ResolvedFontsConfig } from "@forevka/wordcanvas/export";
 import { bakeReview, forEachImage, forEachReviewImage, generateTocIntoDoc, type BakeMode, type ImageBlock, type TocOptions } from "@cw/shared";
 import type { ChangeStore } from "../store/ChangeStore";
 import { loadWithReview } from "../store/history";
+import { withoutLostNotes } from "../store/lostNotes";
 import { files } from "../isolate/pool";
 import { resolveCustomFontBytes } from "./fontCache";
 
@@ -29,9 +30,13 @@ export async function exportDoc(
   /** What becomes of suggestions. "keep" is for a .docx: Word's tracked changes and comments. */
   tracked: BakeMode | "keep" = "reject",
   fetcher?: typeof fetch,
+  /** What whoever asks may not have (see Principal). */
+  without: { history?: false; comments?: false } = {},
 ): Promise<ExportedDoc | null> {
   const now = await loadWithReview(store, docId);
   if (!now) return null;
+  if (without.comments === false) now.review = { ...now.review, threads: [] };
+  if (without.history === false) now.doc = withoutLostNotes(now.doc, now.review);
 
   // Fold the review overlay into a clean document so the review-blind writer emits
   // a plain file. Default "reject" = the original baseline (insertions removed,

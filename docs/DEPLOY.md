@@ -67,7 +67,7 @@ One instance is enough for most installations. To run more behind a load balance
 - Point them all at the same database, and set the same `REDIS_URL` on each. Redis is how
   people on different instances see each other's edits as they happen. Without it their
   documents still agree, but only after a reconnect.
-- Use the same `ADMIN_TOKEN_SECRET`, `AUTH_SECRET` or `AUTH_KEYS`, and `PUBLIC_BASE_URL`.
+- Use the same `ADMIN_TOKEN_SECRET`, `EXPORT_LINK_SECRET`, `AUTH_SECRET` or `AUTH_KEYS`, and `PUBLIC_BASE_URL`.
 - Let the balancer pass WebSocket upgrades on `/ws`. Sticky sessions are not needed.
 
 Redis holds nothing that has to be backed up. If it stops, people keep editing and nothing

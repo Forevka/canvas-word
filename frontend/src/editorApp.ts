@@ -61,7 +61,7 @@ import { showParagraphDialog, type ParagraphDialogHandle } from "./ui/paragraphD
 // runtime, so the type-only import below costs nothing.
 import type { SymbolPickerHandle } from "./ui/symbolPicker";
 import { showFontDialog } from "./ui/fontDialog";
-import { downloadMedia, fetchChanges, loadCollabDocument, loadCollabReview, localiseOps, mediaIdsInOps, portableOps, publishDocument, uploadMedia, type DocumentRole } from "./sync/collab";
+import { downloadMedia, fetchChanges, loadCollabDocument, loadCollabReview, localiseOps, mediaIdsInOps, portableOps, publishDocument, uploadMedia, type DocumentRights, type DocumentRole } from "./sync/collab";
 import { attachMentionAutocomplete } from "./review/mentions";
 import { showBusy } from "./app/busyOverlay";
 import { forgetPrinted, printPdf } from "./app/printPdf";
@@ -410,13 +410,17 @@ let sync: SyncClient | null = null;
 /** What the server lets this user do with the open document; "none" when it could
  *  not be opened. A document that isn't on the server is the user's own. */
 let access: DocumentRole | "none" = "write";
+/** What it keeps from them besides. */
+let rights: DocumentRights = { history: true, comments: true };
+/** Came with the document; see fetchChanges. */
+let collabCursor: string | undefined;
 let doc: Document;
 if (collabId !== null && backend) {
   const busy = (loading = showBusy("Loading shared document…"));
   try {
     const loaded = await loadCollabDocument(backend, collabId);
     collabVersion = loaded.version;
-    access = loaded.role;
+    ({ role: access, rights, cursor: collabCursor } = loaded);
     doc = loaded.doc;
     // We joined an existing session: the Share button reveals this link instead
     // of re-publishing. The address bar already is the link, unless the host
@@ -459,6 +463,8 @@ const readonly = runtime.readonly ?? false;
 const showChromeForAccess = (): void => {
   shell.root.classList.toggle("cw-reader", access === "read");
   shell.root.classList.toggle("cw-commenter", access === "comment"); // without what changes the text
+  shell.root.classList.toggle("cw-no-history", !rights.history);
+  shell.root.classList.toggle("cw-no-comments", !rights.comments);
 };
 showChromeForAccess();
 
@@ -795,13 +801,21 @@ const setAccess = (next: DocumentRole): void => {
   sync?.setPaused(false); // the old editor's preview, if any, went with it
 };
 
+const setRights = (next: DocumentRights): void => {
+  if (next.history === rights.history && next.comments === rights.comments) return;
+  rights = next;
+  showChromeForAccess();
+  if (!rights.history) closeHistory();
+  refreshReview();
+};
+
 /** Edits made while a document is being shared, i.e. after its snapshot was taken. */
 let unshared: Op[] | null = null;
 
 // Build a SyncClient for `docId` wired to the current editor + identity + the
 // presence/event callbacks. Used by both the join path and goOnline. `shared` is
 // given by the latter: the document as it was sent to the server.
-const connectSync = (docId: string, startVersion: number, shared?: Document): SyncClient => {
+const connectSync = (docId: string, startVersion: number, cursor?: string, shared?: Document): SyncClient => {
   const b = backend!;
   const uploaded = new Set<string>(shared ? mediaIdsOf(shared) : mediaIdsOf(doc));
   const s = new SyncClient({
@@ -820,7 +834,7 @@ const connectSync = (docId: string, startVersion: number, shared?: Document): Sy
     startDocument: shared,
     user: runtime.user,
     ...(b.usesTokens ? { getToken: (renew: boolean) => b.token(docId, { renew }) } : {}),
-    fetchChanges: (since) => fetchChanges(b, docId, since),
+    fetchChanges: (since) => fetchChanges(b, docId, since, cursor),
     fetchReview: () => loadCollabReview(b, docId),
     reviewSeeded: shared !== undefined,
     media: {
@@ -847,7 +861,10 @@ const connectSync = (docId: string, startVersion: number, shared?: Document): Sy
       runtime.onEvent?.({ type: "connectionChanged", ...status });
       refreshSaveState();
     },
-    onRole: (role) => setAccess(role),
+    onRole: (role, may) => {
+      setRights(may);
+      setAccess(role);
+    },
     onRefused: (code, message) => {
       if (s.status().state === "failed") {
         editor.setMode("view");
@@ -862,7 +879,7 @@ const connectSync = (docId: string, startVersion: number, shared?: Document): Sy
   return s;
 };
 
-if (collabId !== null && backend) sync = connectSync(collabId, collabVersion);
+if (collabId !== null && backend) sync = connectSync(collabId, collabVersion, collabCursor);
 
 // Closing the tab with edits the server doesn't have would lose them.
 window.addEventListener(
@@ -881,6 +898,8 @@ let toggleActivity: () => void = () => {};
 // Assigned there too: an old version of a document that is no longer open.
 let closeVersionPreview: () => void = () => {};
 let showVersions: () => void = () => {};
+/** All of it, when the user has no right to the history any more. */
+let closeHistory: () => void = () => {};
 /** A second editor, for looking at another document. */
 const mountReadonly = (host: HTMLElement, shown: Document, onSelectionChange?: (selection: DocSelection | null) => void): Editor =>
   createEditor(host, shown, { engine: newEngine(), paintOptions: { fontRegistry }, surfaces, readonly: true, theme: config.theme, behavior: config.behavior, ...(onSelectionChange ? { onSelectionChange } : {}) });
@@ -911,8 +930,9 @@ const goOnlineWithCurrentDoc = async (): Promise<string> => {
   const shared = editor.getDocument();
   const during: Op[] = (unshared = []);
   let docId: string;
+  let cursor: string | undefined;
   try {
-    ({ docId } = await publishDocument(backend, shared, runtime.user));
+    ({ docId, cursor } = await publishDocument(backend, shared, runtime.user));
   } catch (e) {
     if (e instanceof AuthError) reportAuthError(null, e.status, e.message);
     throw e;
@@ -923,7 +943,7 @@ const goOnlineWithCurrentDoc = async (): Promise<string> => {
   sync?.destroy();
   collabId = docId;
   collabVersion = 0;
-  sync = connectSync(docId, 0, shared);
+  sync = connectSync(docId, 0, cursor, shared);
   sync.localEdit(during);
   // Comments and suggestions made before sharing have never left this editor.
   const review = editor.getReview();
@@ -975,6 +995,7 @@ const detachCollabSession = (): void => {
   sync?.destroy();
   sync = null;
   access = "write"; // a copy of their own
+  rights = { history: true, comments: true };
   collabId = null;
   shareLink = null;
   collabVersion = 0;
@@ -3053,7 +3074,7 @@ if (toolbar) {
     input.click();
   };
   const compareBtn = bigBtn(ICONS.compare, "Compare", "Compare — see what is different in another version of this document", () => {
-    if (!collabId) return compareFile();
+    if (!collabId || !rights.history) return compareFile();
     openPop(compareBtn, menu([
       { label: "With a Word file…", onClick: compareFile },
       { label: "With an earlier version…", onClick: () => showVersions() },
@@ -3152,7 +3173,7 @@ if (toolbar) {
     editor.setGridSpacing(gridView.spacingPx);
   });
   marksToggleBtn();
-  if (online) btn(ICONS.activity, "Activity — who created/edited this document and when", () => toggleActivity());
+  if (online) btn(ICONS.activity, "Activity — who created/edited this document and when", () => toggleActivity()).classList.add("cw-history-btn");
 
   // ===== Developer tab (develop mode only) =================================
   // Gated on the `develop` config flag: the tab only EXISTS when the embedder
@@ -3600,6 +3621,7 @@ if (toolbar) {
     };
 
     const fetchActivity = async (): Promise<void> => {
+      if (!rights.history) return;
       if (!collabId || !backend) {
         ameta.textContent = "Share the document (or open one online) to track activity.";
         alist.textContent = "";
@@ -3627,6 +3649,7 @@ if (toolbar) {
     let pollTimer: ReturnType<typeof setInterval> | null = null;
     let open = false;
     toggleActivity = (): void => {
+      if (!open && !rights.history) return;
       open = !open;
       panel.style.display = open ? "flex" : "none";
       if (open) {
@@ -3642,6 +3665,10 @@ if (toolbar) {
     showVersions = (): void => {
       if (!open) toggleActivity();
       showNotice("Pick a version or an edit in the list, then “Compare with now”.", "info");
+    };
+    closeHistory = (): void => {
+      if (open) toggleActivity();
+      versions.closePreview();
     };
     if (runtime.view?.activity) toggleActivity(); // closed by default; embedder can open it
   }
@@ -4303,7 +4330,7 @@ if (toolbar) {
     // tabs
     const tabs = el("div", "cw-review-tabs");
     const tabSug = el("button", "cw-review-tab") as HTMLButtonElement;
-    const tabCom = el("button", "cw-review-tab") as HTMLButtonElement;
+    const tabCom = el("button", "cw-review-tab cw-review-tab-comments") as HTMLButtonElement;
     const sugPill = el("span", "cw-pill");
     const comPill = el("span", "cw-pill");
     tabSug.append(document.createTextNode("Suggestions "), sugPill);
@@ -4446,6 +4473,7 @@ if (toolbar) {
 
     const build = (): void => {
       const review = editor.getReview();
+      if (!rights.comments) activeTab = "suggestions";
       sugPill.textContent = String(review.suggestions.length);
       comPill.textContent = String(review.threads.filter((t) => t.status === "open").length);
       tabSug.classList.toggle("active", activeTab === "suggestions");
@@ -5213,6 +5241,7 @@ if (toolbar) {
     for (const [id, item] of ribItemsById) {
       const el = item.el;
       if (!(el instanceof HTMLButtonElement) || el.disabled) continue;
+      if (!rights.history && el.classList.contains("cw-history-btn")) continue;
       const label = (el.title || el.textContent || "").trim();
       if (!label) continue;
       if (seen.has(label)) continue; // the same command often sits on two tabs

@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { WebSocket } from "ws";
 import { MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, WS_CLOSE, WS_MSG, type Change, type ReviewOpEnvelope, type UserInfo } from "@cw/shared";
-import { allows, type Credential, type Principal, type Role } from "../auth/access";
+import { allows, lacks, type Credential, type Principal, type Role } from "../auth/access";
 import { WS_HEARTBEAT_MS } from "../config";
 import type { AppContext } from "../context";
 
@@ -60,7 +60,7 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
           return socket.close(WS_CLOSE.NotFound, "document not found");
         }
         if (socket.readyState !== socket.OPEN) return;
-        await bcast.join(p.namespace, docId, socket);
+        await bcast.join(p.namespace, docId, socket, p.comments);
         // Deleted while we were joining: too late to be told by the room.
         if (!(await rootStore.scoped(p.namespace).hasDocument(docId))) return socket.close(WS_CLOSE.NotFound, "document not found");
         if (socket.readyState !== socket.OPEN) return;
@@ -76,6 +76,7 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
       }
       const was = (me as Principal | null)?.role;
       me = p;
+      bcast.setComments(socket, p.comments !== false); // before they are told
       if (was !== undefined && was !== p.role) {
         tellRole(p.role);
         await remember(p, p.user);
@@ -83,7 +84,7 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
       clearTimeout(timer);
       if (p.expiresAt !== undefined) closeIn(p.expiresAt - Date.now(), "token expired");
       const head = await rootStore.scoped(p.namespace).getHead(docId);
-      reply({ type: WS_MSG.Ready, protocol: PROTOCOL_VERSION, role: p.role, head, ...(p.expiresAt !== undefined ? { expiresAt: p.expiresAt } : {}) });
+      reply({ type: WS_MSG.Ready, protocol: PROTOCOL_VERSION, role: p.role, head, ...lacks(p), ...(p.expiresAt !== undefined ? { expiresAt: p.expiresAt } : {}) });
     };
     /** The names behind the ids in the history. Whoever can only read or comment doesn't get
      *  into it, and with public links there can be any number of them. */
@@ -107,7 +108,7 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
       const now = me as Principal | null;
       if (token !== held || !now) return; // renewed meanwhile
       if (!p) return socket.close(WS_CLOSE.Unauthorized, "no longer valid");
-      if (p.role !== now.role || p.docId !== now.docId || p.namespace !== now.namespace) await admit(p);
+      if (p.role !== now.role || p.history !== now.history || p.comments !== now.comments || p.docId !== now.docId || p.namespace !== now.namespace) await admit(p);
     };
     const authenticate = async (token: string | undefined): Promise<void> => {
       let p: Principal | null;

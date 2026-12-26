@@ -2,6 +2,7 @@ import { bakeSuggestions, serializeDocument, type BakeMode } from "@cw/shared";
 import { mediaIdsIn } from "../auth/authorship";
 import type { ChangeStore, CreateDocumentOptions } from "./ChangeStore";
 import { loadWithReview } from "./history";
+import { withoutLostNotes } from "./lostNotes";
 
 export interface CopyOptions extends Pick<CreateDocumentOptions, "docId" | "title" | "createdBy"> {
   /** Copy the document as it was at this version. Default: as it is now. */
@@ -18,9 +19,9 @@ export async function copyDocument(store: ChangeStore, from: string, opts: CopyO
   const { version, tracked = "keep", comments = false, ...create } = opts;
   const [then, brief, fontsConfig] = await Promise.all([loadWithReview(store, from, version), store.getBrief(from), store.getFontsConfig(from)]);
   if (!then || !brief) return null;
-  const { doc, review: left } = tracked === "keep" ? then : bakeSuggestions(then.doc, then.review, tracked);
+  const { doc: whole, review: left } = tracked === "keep" ? then : bakeSuggestions(then.doc, then.review, tracked);
   const review = { ...left, baseVersion: 0, threads: comments ? left.threads : [] };
-  const snapshot = serializeDocument(doc);
+  const snapshot = serializeDocument(withoutLostNotes(whole, review));
   // An id in the content is only a claim. The copy may show what the original may.
   const claimed = mediaIdsIn([snapshot, review]);
   const has = await Promise.all(claimed.map((hash) => store.documentHasMedia(from, hash)));

@@ -23,6 +23,8 @@ const CSS = `
 .cw-reader .cw-toolbar, .cw-reader .cw-ruler-row, .cw-reader .cw-vruler { display: none !important; }
 /* Someone who may comment but not change the text */
 .cw-commenter :is(.cw-ruler-row, .cw-vruler, .cw-mode-select, .cw-header-inspect, [data-ribbon-group="review.suggestions"], .rib-tab:is([data-ribbon-tab="home"], [data-ribbon-tab="insert"], [data-ribbon-tab="layout"], [data-ribbon-tab="references"], [data-ribbon-tab="mailings"], [data-ribbon-tab="table"], [data-ribbon-tab="picture"], [data-ribbon-tab="shape"])) { display: none !important; }
+/* What the server keeps from this user */
+.cw-no-history .cw-history-btn, .cw-no-comments .cw-review-tab-comments { display: none !important; }
 .cw-toolbar {
   flex: 0 0 auto; display: flex; flex-direction: column;
   background: #f3f2f1; border-bottom: 1px solid #e1dfdd; user-select: none;

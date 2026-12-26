@@ -59,6 +59,8 @@ A standard JWT signed with HS256, so any JWT library can make one.
 | `exp` | required | Expiry in seconds since 1970, at most 24 hours ahead. A few minutes is plenty |
 | `name` | | Shown on the caret, comments and history. Or `given_name` and `family_name` |
 | `ns` | | Namespace, if you keep several apps or customers apart on one server |
+| `history` | | `false`: only the document as it is now. See [below](#without-the-history-or-the-comments) |
+| `comments` | | `false`: no comments. Only together with the role `read` |
 
 **Node.js**
 
@@ -105,6 +107,33 @@ of each edit and comment from the token, whatever the client claims.
 `allowedModes: ["suggest", "view"]`, but a suggested insertion is ordinary text in the
 document until it is accepted, so the server can't tell it from a direct edit. Someone
 with a `write` token and their own client could edit directly.
+
+## Without the history or the comments
+
+A role says what somebody may do, and `read` includes everything there is to see: also text
+that was removed long ago, the names of versions, who edited when, and the comments. For a
+public link that is often too much. Two claims leave it out:
+
+```js
+{ sub: "guest:…", doc: docId, role: "read", history: false, comments: false, exp }
+```
+
+- **`history: false`** goes with any role. Versions, activity, `GET /docs/:id` and copies of an
+  earlier version answer 403, and so does `/changes` for anything before the version the
+  editor was given. Edits still arrive live, so what is removed while somebody has the
+  document open, they have seen. The editor hides the version history, the activity and
+  "Compare with an earlier version".
+- **`comments: false`** leaves comments out of the document, its exports and what arrives
+  live. Suggestions stay, including the text they would delete, since the document can't be
+  read without them. To keep those back too, give out an export instead.
+- Without a claim, or with `true`, everything is as before. Any other value, or
+  `comments: false` with a role above `read`, makes the token invalid.
+- **Upgrade every server before you use them.** One that doesn't know the claims ignores them.
+  An editor of an earlier version can't catch up after a lost connection with `history: false`.
+- An image that was removed can still be fetched by whoever knows its hash.
+
+`authorize` and `restrict` can set `history` and `comments` on what they return.
+What a token withholds, `restrict` can't give back. With `comments: false` the role counts as `read`.
 
 ## Guests
 
@@ -171,6 +200,8 @@ createApp(store, {
 
 ## Other things worth setting
 
+- **`EXPORT_LINK_SECRET`** (or else `ADMIN_TOKEN_SECRET`) also signs what lets an editor without
+  a right to the history catch up. When it changes, those have to load the document again.
 - **Download links in webhooks** are signed and expire after 24 hours
   (`EXPORT_LINK_TTL_MS`). They work without any other credential until then, but give
   the document without its comments and suggestions: `?tracked=keep` needs a token or key.

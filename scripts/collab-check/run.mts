@@ -9,7 +9,7 @@ import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import type { Page } from "playwright";
 import { createApp } from "../../backend/src/app";
-import { tokenAuthorizer } from "../../backend/src/auth/docToken";
+import { signDocToken, tokenAuthorizer } from "../../backend/src/auth/docToken";
 import { MemoryChangeStore } from "../../backend/src/store/memoryStore";
 // @ts-expect-error — the example is plain JavaScript
 import { createHost } from "../../examples/embed-auth/server.mjs";
@@ -41,8 +41,9 @@ const step = async (name: string, fn: () => Promise<void>): Promise<void> => {
   console.log(`ok   ${name} (${Date.now() - t} ms)`);
 };
 type Ev = Record<string, unknown> & { event: string };
-const open = async (who: string, doc?: string): Promise<Page> => {
+const open = async (who: string, doc?: string, before?: (page: Page) => Promise<unknown>): Promise<Page> => {
   const page = await (await browser.newContext({ viewport: { width: 1300, height: 900 } })).newPage();
+  await before?.(page);
   page.setDefaultTimeout(8_000);
   // tsx wraps named functions in a helper that a page evaluating them doesn't have.
   await page.addInitScript("globalThis.__name = (f) => f");
@@ -86,6 +87,13 @@ const type = async (p: Page, s: string): Promise<void> => {
   await clickText(p);
   await p.keyboard.press("Control+End");
   await p.keyboard.type(s);
+};
+const comment = async (p: Page, s: string): Promise<void> => {
+  await clickText(p);
+  await p.keyboard.press("Shift+Home");
+  await p.locator(".cw-comment-chip").click();
+  await p.locator(".cw-comment-bubble textarea").fill(s);
+  await p.locator(".cw-comment-bubble button", { hasText: "Comment" }).click();
 };
 const badge = (p: Page): Promise<string> => p.locator(".cw-save").innerText();
 
@@ -153,11 +161,7 @@ try {
   await step("a commenter can comment and not edit", async () => {
     const bob = await open("bob", docId);
     await type(bob, "NOPE");
-    await clickText(bob);
-    await bob.keyboard.press("Shift+Home");
-    await bob.locator(".cw-comment-chip").click();
-    await bob.locator(".cw-comment-bubble textarea").fill("Looks good to me");
-    await bob.locator(".cw-comment-bubble button", { hasText: "Comment" }).click();
+    await comment(bob, "Looks good to me");
     await until("the comment at the writer's", () =>
       ada.evaluate(async () => {
         const { threads } = await (window as any).editor.getReview();
@@ -285,6 +289,67 @@ try {
     await ada.locator(".cw-ver-modal button", { hasText: "Restore" }).click();
     await until("the old text everywhere", async () => (await text(ada)) === before && (await text(cy)) === before);
     await ada.locator(".cw-ver-modal").waitFor({ state: "detached" });
+  });
+
+  await step("somebody without a right to the past reads along, and catches up after a lost connection", async () => {
+    let claims: Record<string, unknown> = { sub: "zoe", name: "Zoe Doe", doc: docId, role: "read", history: false, comments: false };
+    const credential = (): string => signDocToken({ kid: "default", secret }, { ...claims, exp: Math.floor(Date.now() / 1000) + TOKEN_SECONDS });
+    let down = false;
+    let drop = (): void => {};
+    const reviews: string[] = [];
+    const zoe = await open("vi", docId, async (page) => {
+      await page.route("**/api/doc-token*", (r) => r.fulfill({ body: credential() }));
+      await page.routeWebSocket(/\/ws\?/, (ws) => {
+        if (down) return void ws.close();
+        const server = ws.connectToServer();
+        server.onMessage((m) => {
+          if (JSON.parse(String(m)).type === "review") reviews.push(String(m));
+          ws.send(m);
+        });
+        drop = () => void Promise.all([ws.close(), server.close()]);
+      });
+    });
+    const states = async (): Promise<unknown[]> => (await events(zoe)).filter((e) => e.event === "connectionChanged").map((e) => e.state);
+    const threads = (p: Page): Promise<number> => p.evaluate(async () => (await (window as any).editor.getReview()).threads.length);
+    const before = await threads(cy);
+    assert(before > 0 && (await threads(zoe)) === 0, "comments reached somebody they aren't for");
+    await type(ada, " LIVE");
+    await until("a live edit", async () => (await text(zoe)) === (await text(ada)));
+    const bob = await open("bob", docId);
+    await comment(bob, "Not for everybody");
+    await until("the comment at another writer's", async () => (await threads(cy)) > before);
+
+    down = true;
+    drop();
+    await until("the lost connection", async () => (await states()).includes("reconnecting"));
+    await type(ada, " MISSED");
+    await until("it on the server", async () => (await badge(ada)) === "Saved");
+    assert(!(await text(zoe)).includes("MISSED"));
+    down = false;
+    await until("what was missed", async () => (await text(zoe)) === (await text(ada)));
+    assert.deepEqual((await events(zoe)).filter((e) => e.event !== "connectionChanged"), []);
+    assert.deepEqual([reviews, await threads(zoe)], [[], 0]);
+
+    const get = async (path: string): Promise<number> => (await app.inject({ url: `/docs/${docId}${path}`, headers: { authorization: `Bearer ${credential()}` } })).statusCode;
+    for (const path of ["", "/changes?since=0", "/versions", "/versions/1/document", "/activity"]) assert.equal(await get(path), 403, path);
+    for (const path of ["/document", "/review", "/text"]) assert.equal(await get(path), 200, path);
+    assert.equal(await zoe.locator(".cw-review-tab-comments").evaluate((e) => getComputedStyle(e).display), "none");
+
+    // Other rights, with the next token.
+    const [toolbar, activity, versions] = [zoe.locator(".cw-toolbar"), zoe.locator('button[title^="Activity"]'), zoe.locator(".cw-versions")];
+    claims = { ...claims, role: "write", comments: true };
+    await until("a toolbar and the comments", async () => (await toolbar.isVisible()) && (await threads(zoe)) === (await threads(cy)));
+    await zoe.locator('.rib-tab[data-ribbon-tab="view"]').click();
+    assert(!(await activity.isVisible()));
+    if (process.env.SHOTS) await zoe.screenshot({ path: `${process.env.SHOTS}/without-the-past.png` });
+    claims = { ...claims, history: true };
+    await activity.waitFor();
+    await activity.click();
+    await versions.waitFor();
+    claims = { ...claims, history: false };
+    await versions.waitFor({ state: "hidden" });
+    assert(!(await activity.isVisible()));
+    await Promise.all([bob, zoe].map((p) => p.context().close()));
   });
 
   await step("the session outlives its tokens", async () => {
