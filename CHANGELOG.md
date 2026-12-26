@@ -192,6 +192,7 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   names, dates, file names, references, merge fields. A file saved with 0.13.0 or before has lost them; insert them again there.
 - A table row that is taller than a page continues on the next page, line by line in all its cells. Before, the rest of
   it was on no page. A row that is kept together begins on a new page first.
+- The text of a tall merged cell went on below the page if the last row of the table had been deleted.
 - Text beside a picture keeps to the margin when it has an indent and is centred or aligned right, and goes below a
   picture that leaves no room for a few letters.
 - A line no longer ends in the middle of a word where its formatting changes ("Auth|or5"), nor before a closing bracket or
