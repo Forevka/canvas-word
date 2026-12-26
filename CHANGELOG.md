@@ -256,6 +256,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - The page numbers in a table of contents stay those of Word when the file is saved, until something that moves them is
   written before them. Before, they became those of our pages. A table of contents that isn't filled yet stays one.
 - New documents open in today's Word, not in the compatibility mode of 2007. An opened file keeps the mode it has.
+- **Backspace, Delete, Enter, typing, cutting and pasting work with every selection in a table.** With several paragraphs
+  of a cell, a text box or a footnote selected, or text from outside a table into it, they did nothing. With several
+  cells, Delete empties them all, and typing replaces what is in the first, as in Word.
 - The rows of a table that have lines or padding of their own in a Word file are shown with them.
 - Word files that don't say which paragraph style is the default, such as those of OnlyOffice, get the style named "Normal" for
   it, as in Word. Their text had the wrong font, line spacing and paragraph spacing.
@@ -266,6 +269,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Deleted paragraphs, tables, pictures and table rows stay on the page, struck through**, until the deletion is accepted, as in Word.
   They used to vanish at once, and only the Review pane had their text. Clicking one offers to accept or reject it.
   They don't count as words, and Find, copying and the PDF leave them out. A deleted column is still a line in the margin.
+  Deleted list items keep the number they had, struck through too. New tables and table rows have a bar beside them, and what is in them is underlined.
+- A suggested new table row is marked: a bar beside it, and what is in it underlined. The bar used to be beside the whole table.
 - **How paragraphs look can be suggested**: style, alignment, indents, spacing and lists. A rejected heading used to stay a
   heading, with only its text as before. In a .docx these are Word's own tracked changes, both ways.
 - **The Review pane shows the text of an insertion**, says of a note that it is one and what it says, and lists suggestions in the
