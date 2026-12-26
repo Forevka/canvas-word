@@ -20,6 +20,18 @@ Upgrading a server needs `migrate`, which only adds a table: a 0.13 server runs 
 - **Server: `GET /docs/:id/info`** and `POST /docs/info` tell a backend the size of documents, their versions, the last
   change and how many have them open.
 - [AUTH.md](docs/AUTH.md#guests) says how to let in guests without an account.
+- **Captions.** References ▸ "Insert caption" (also in the menu of a picture, shape or table) numbers a figure, table,
+  equation or a label of your own, with the chapter's number if headings have one. "Number This Equation" puts "(1)" at
+  the right margin. Numbers are worked out while the page is laid out, so inserting, moving or deleting a caption
+  renumbers the rest for everybody at once, and no two people send competing changes.
+- **Lists of figures, tables and equations**, any number of them beside the table of contents, with leader dots, page
+  numbers and Ctrl+click. "Update" in the References tab updates them too.
+- **Cross-references** to headings, numbered items, captions, notes and bookmarks: as text, number, page, or
+  "above/below". They follow what they refer to, and read "[reference not found]" when it is gone.
+- **Numbered headings in one click**: References ▸ "Number headings" (`1, 1.1`, `I., A.` or `Chapter 1, 1.1`).
+- All of these are read from and written to `.docx` as Word's own fields and lists, and are in the `DocumentBuilder`
+  (JavaScript and .NET): `caption()`, `listOfCaptions()`, `numberHeadings()`, `equation(…, { numbered: true })`, and
+  `crossReference()` with `"number"` and `"position"`.
 
 ### Changed
 - The toolbar has a **References** tab (table of contents and notes, which were under Insert) and a **Review** tab.
@@ -35,6 +47,9 @@ Upgrading a server needs `migrate`, which only adds a table: a 0.13 server runs 
 - The editor starts on plain http too. It stopped without a message, since browsers have no `crypto.randomUUID` there.
 - Server: somebody with the role `comment` could edit and delete comments that came with a Word file.
 - Server: undoing the deletion of a comment sent its `comment.mention` webhook again.
+- Word no longer drops the bookmarks of a table of contents, whose page numbers became "Error! Bookmark not defined."
+  when it updated them, as on export to PDF. Contents that come after their headings have bookmarks at all.
+- A list set in a paragraph style is written to `.docx`.
 
 ## [0.13.0] — 2026-12-25
 

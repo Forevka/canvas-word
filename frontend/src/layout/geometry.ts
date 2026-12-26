@@ -5,7 +5,7 @@
 // (WeakMap cache), and per-fragment grapheme-cluster advances are measured lazily
 // with one cached prefix-measureText pass — most fragments are never hit-tested.
 
-import type { DocPosition, DocSelection } from "@cw/shared";
+import type { CharStyle, DocPosition, DocSelection } from "@cw/shared";
 import type { InlineFragment, LayoutTree, LineBox, PlacedBlock, PlacedTableCell } from "./layoutTree";
 import { charStyleToFont } from "./metrics";
 import { widthScale } from "../paint/paintStyle";
@@ -1064,6 +1064,7 @@ export function linkAt(
   x: number,
   y: number,
   scope?: GeoScope,
+  linkOf: (style: CharStyle) => string | undefined = (style) => style.link,
 ): string | null {
   const idx = getIndex(tree, scope);
   const span = pageSpan(idx, pageIndex);
@@ -1073,7 +1074,7 @@ export function linkAt(
     if (y < top || y >= top + e.line.height) continue;
     for (const frag of e.line.fragments) {
       const fx = e.block.x + frag.x;
-      if (x >= fx && x <= fx + frag.width) return frag.style.link ?? null;
+      if (x >= fx && x <= fx + frag.width) return linkOf(frag.style) ?? null;
     }
   }
   return null;

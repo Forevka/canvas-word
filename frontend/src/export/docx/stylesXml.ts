@@ -3,13 +3,16 @@
 // w:type="character" and carry only rPr (no pPr). Inverse of
 // mapToModel.buildStylesheet.
 
-import { styleType, type Stylesheet, type TableStyle } from "@cw/shared";
+import { styleType, type ListDefinition, type Stylesheet, type TableStyle } from "@cw/shared";
 import { carriedXml } from "./carry";
 import { orderChildren, STYLE_ORDER } from "./schemaOrder";
-import { partialPPrXml, partialRPrXml, tableStyleXml } from "./styleProps";
+import { partialPPrXml, partialRPrXml, tableStyleXml, type StyleList } from "./styleProps";
 import { el, WML_NS, XML_DECL } from "./xmlWrite";
 
-export function stylesXml(sheet: Stylesheet | undefined, tableStyles?: Record<string, TableStyle>): string {
+export function stylesXml(
+  sheet: Stylesheet | undefined, tableStyles?: Record<string, TableStyle>,
+  lists?: Record<string, ListDefinition>, listIdMap?: ReadonlyMap<string, number>,
+): string {
   const named = (sheet?.styles ?? [])
     .map((s) => {
       const isChar = styleType(s) === "character";
@@ -19,7 +22,7 @@ export function stylesXml(sheet: Stylesheet | undefined, tableStyles?: Record<st
         el("w:name", { "w:val": s.name }),
         s.basedOn ? el("w:basedOn", { "w:val": s.basedOn }) : "",
         ...carriedXml(s.carried, "style"),
-        isChar ? "" : partialPPrXml(s.para),
+        isChar ? "" : partialPPrXml(s.para, s.para.list && numbered(s.para.list, lists, listIdMap)),
         partialRPrXml(s.char, s.char.fontFamily ? [] : carriedXml(s.carried, "styleRun")),
       ].filter((x) => x !== "");
       return el("w:style", attrs, orderChildren(body, STYLE_ORDER).join(""));
@@ -27,4 +30,11 @@ export function stylesXml(sheet: Stylesheet | undefined, tableStyles?: Record<st
     .join("");
   const tables = Object.values(tableStyles ?? {}).map(tableStyleXml).join("");
   return XML_DECL + el("w:styles", WML_NS, carriedXml(sheet?.carried, "styles").join("") + named + tables);
+}
+
+function numbered(ref: { listId: string; level: number }, lists?: Record<string, ListDefinition>, listIdMap?: ReadonlyMap<string, number>): StyleList | undefined {
+  const numId = listIdMap?.get(ref.listId);
+  if (numId === undefined) return undefined;
+  const levels = lists![ref.listId]!.levels;
+  return { numId, level: ref.level, indentPx: levels[Math.min(ref.level, levels.length - 1)]?.indentLeftPx ?? 0 };
 }

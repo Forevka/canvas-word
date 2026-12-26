@@ -2,8 +2,8 @@
 // footer parts) → IR → Document. Pure (no worker/DOM references) so the whole
 // pipeline runs under vitest in Node; worker.ts is just transport around this.
 
-import type { Block, BandContainer, Paragraph, SectionProps } from "@cw/shared";
-import { markImportedTocEntries } from "@cw/shared";
+import type { Block, BandContainer, Document, Paragraph, SectionProps } from "@cw/shared";
+import { markImportedTocEntries, paragraphsOf, parseTocInstruction, textOfRuns } from "@cw/shared";
 import type { Carried } from "@cw/shared";
 import { carry, CARRY, PartReader, readParts } from "./carry";
 import { findMainDocumentPart } from "./contentTypes";
@@ -181,7 +181,7 @@ export function runImport(
   if (Object.keys(bookmarks).length > 0) doc.bookmarks = bookmarks;
   // Style gallery: ALL defined paragraph/character styles (w:name labels) — so
   // authored-but-unapplied styles survive a round-trip (matches Word).
-  const stylesheet = buildStylesheet(styles);
+  const stylesheet = buildStylesheet(styles, doc.lists);
   if (stylesheet) doc.stylesheet = stylesheet;
   // All defined table styles → Document.tableStyles.
   const tableStyles = buildTableStyles(styles);
@@ -192,16 +192,29 @@ export function runImport(
   // so export round-trips them as a real, F9-refreshable field, not frozen text.
   // When the field has NO entries (e.g. a C# pipeline emitting an empty TOC field),
   // record the field's block (captured at map time, not by ordinal) so a headless
-  // render can BUILD the entries in place.
-  const toc = mapper.tocField();
-  if (toc) {
-    doc.tocInstruction = toc.instruction;
-    if (markImportedTocEntries(doc) === 0) doc.tocAnchorBlockId = toc.blockId;
+  // render can BUILD the entries in place. Lists of figures and further tables of
+  // contents go to `doc.tocs`.
+  const tocFields = mapper.tocFields();
+  const toc = tocFields.find((t) => !parseTocInstruction(t.instruction).captions);
+  const others = tocFields.filter((t) => t !== toc);
+  const tocIds = new Map(others.flatMap((t, i) => t.blockIds.map((id) => [id, `toc${i + 1}`] as const)));
+  if (others.length > 0) doc.tocs = Object.fromEntries(others.map((t, i) => [`toc${i + 1}`, { instruction: t.instruction }]));
+  if (toc) doc.tocInstruction = toc.instruction;
+  if (tocFields.length > 0) markImportedTocEntries(doc, undefined, tocIds);
+  const marked = new Set<string>();
+  for (const b of doc.blocks) if (b.kind === "paragraph" && b.style.tocEntry) marked.add(b.id);
+  if (toc && !toc.blockIds.some((id) => marked.has(id))) doc.tocAnchorBlockId = toc.blockIds[0]!;
+  for (const { blockIds } of others) {
+    // One that had nothing to list says so in a paragraph that is in no way an entry.
+    const first = doc.blocks.find((b) => b.id === blockIds[0]);
+    if (first?.kind !== "paragraph" || blockIds.some((id) => marked.has(id))) continue;
+    first.style.tocEntry = { targetId: "", level: 1, tocId: tocIds.get(first.id)! };
   }
 
   // Custom (non-built-in) fields captured during the body walk — their result
   // blocks already carry the matching fieldId (see mapToModel).
   if (ir.fields) doc.fields = ir.fields;
+  settleReferences(doc);
 
   // Document-level settings.xml bits: a non-default tab interval honored at layout,
   // and compat triples round-tripped verbatim.
@@ -220,6 +233,23 @@ export function runImport(
     mediaUrls: mediaStores.flatMap((s) => s.urls()),
     media: mediaRecords,
   };
+}
+
+/** Cross-references as Word leaves them. It doesn't look at them before it is asked to
+ *  update: one whose target is gone keeps its text, and so it does here. And a bookmark
+ *  around all of a heading or caption means what is there, also when that grows. */
+function settleReferences(doc: Document): void {
+  for (const f of Object.values(doc.fields ?? {})) {
+    if (f.spec && "bookmark" in f.spec && !doc.bookmarks?.[f.spec.bookmark]) delete f.spec;
+  }
+  const paragraphs = new Map(paragraphsOf(doc).map((p) => [p.id, p]));
+  for (const [name, range] of Object.entries(doc.bookmarks ?? {})) {
+    const p = paragraphs.get(range.start.blockId);
+    if (!p || !/^_Ref\d+$/.test(name) || range.start.offset > 0 || range.end.blockId !== p.id || range.end.offset < textOfRuns(p.runs).length) continue;
+    // A caption that is nothing but its number: that is what the bookmark is for.
+    const last = p.runs[p.runs.length - 1]!.style.fieldId;
+    if (range.end.offset > 0 && (last === undefined || doc.fields?.[last]?.spec?.type !== "SEQ")) range.whole = true;
+  }
 }
 
 function mapStory(

@@ -10,12 +10,16 @@ export interface EquationContextToolbarActions {
   alignLeft(): void;
   alignCenter(): void;
   alignRight(): void;
+  /** Give it a number at the right margin. */
+  number(): void;
   remove(): void;
 }
 
 export interface EquationContextToolbarDeps {
   /** Viewport rect of the selected equation, or null when none is selected. */
   anchorRect(): AnchorRect | null;
+  /** Can the selected equation be given a number? */
+  canNumber(): boolean;
   actions: EquationContextToolbarActions;
 }
 
@@ -24,7 +28,7 @@ export function createEquationContextToolbar(deps: EquationContextToolbarDeps): 
   injectCtxBarCss();
   const fb = createFloatingBar({ className: "cw-ctxbar", ariaLabel: "Equation" });
 
-  const btn = (icon: string, title: string, onClick: () => void, cls = ""): void => {
+  const btn = (icon: string, title: string, onClick: () => void, cls = ""): HTMLButtonElement => {
     const b = document.createElement("button");
     b.type = "button";
     if (cls) b.className = cls;
@@ -32,6 +36,7 @@ export function createEquationContextToolbar(deps: EquationContextToolbarDeps): 
     b.title = title;
     b.addEventListener("click", onClick);
     fb.el.appendChild(b);
+    return b;
   };
   const sep = (): void => {
     const s = document.createElement("div");
@@ -44,6 +49,7 @@ export function createEquationContextToolbar(deps: EquationContextToolbarDeps): 
   btn(ICONS.alignLeft, "Align left", () => deps.actions.alignLeft());
   btn(ICONS.alignCenter, "Align center", () => deps.actions.alignCenter());
   btn(ICONS.alignRight, "Align right", () => deps.actions.alignRight());
+  const number = btn(`<span style="font-size:12px">(1)</span>`, "Number this equation", () => deps.actions.number());
   sep();
   btn(ICONS.trash, "Delete equation", () => deps.actions.remove(), "danger");
 
@@ -51,7 +57,10 @@ export function createEquationContextToolbar(deps: EquationContextToolbarDeps): 
     id: "equation",
     priority: 29,
     resolve: (): AnchorRect | null => deps.anchorRect(),
-    show: (anchor, viewport) => fb.place(anchor, viewport),
+    show: (anchor, viewport) => {
+      number.style.display = deps.canNumber() ? "" : "none";
+      fb.place(anchor, viewport);
+    },
     hide: () => fb.hide(),
     destroy: () => fb.destroy(),
   };

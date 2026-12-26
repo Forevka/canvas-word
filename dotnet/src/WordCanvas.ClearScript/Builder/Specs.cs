@@ -48,6 +48,11 @@ public enum ShapeRelV { Page, Margin, Paragraph, Line, TopMargin, BottomMargin }
 public enum PageSizeName { Letter, Legal, A4, A3, Tabloid }
 /// <summary>Block/inline equation horizontal placement (display equations only).</summary>
 public enum EquationAlign { Left, Center, Right }
+/// <summary>1, 1.1, 1.1.1; I., A., 1.; or Chapter 1, 1.1.</summary>
+public enum HeadingNumbering { Decimal, Outline, Chapter }
+/// <summary>What a cross-reference shows: the text of its bookmark, the page it is on, the number of
+/// its paragraph among the headings or in a list, or "above"/"below".</summary>
+public enum ReferenceKind { Text, Page, Number, Position }
 /// <summary>Paragraph base writing direction (OOXML w:bidi).</summary>
 public enum Direction { Ltr, Rtl }
 /// <summary>Fixed line-spacing rule (docx w:spacing/@w:lineRule).</summary>
@@ -167,6 +172,19 @@ internal static class EnumJs
         EquationAlign.Left => "left",
         EquationAlign.Right => "right",
         _ => "center",
+    };
+    public static string Headings(HeadingNumbering n) => n switch
+    {
+        HeadingNumbering.Outline => "outline",
+        HeadingNumbering.Chapter => "chapter",
+        _ => "decimal",
+    };
+    public static string Reference(ReferenceKind k) => k switch
+    {
+        ReferenceKind.Page => "pageRef",
+        ReferenceKind.Number => "number",
+        ReferenceKind.Position => "position",
+        _ => "ref",
     };
     public static string Dir(Direction d) => d == Direction.Rtl ? "rtl" : "ltr";
     public static string LineRule(LineRule r) => r == Builder.LineRule.Exact ? "exact" : "atLeast";
@@ -1260,11 +1278,43 @@ public sealed record EquationOptions
     /// <summary>Uniform size multiplier (drag-to-resize), default 1. Clamped to [0.25, 4].</summary>
     public double? Scale { get; init; }
 
+    /// <summary>Put "(1)" at the right margin, counted through the document.</summary>
+    public bool? Numbered { get; init; }
+
+    /// <summary>With <see cref="Numbered"/>: a name for the number, for CrossReference() to show.</summary>
+    public string? Bookmark { get; init; }
+
     internal ScriptObject ToJs(WordCanvasEngine e)
     {
         var o = Js.Obj(e);
         if (Align is { } a) Js.Set(o, "align", EnumJs.EqAlign(a));
         if (Scale is { } s) Js.Set(o, "scale", s);
+        if (Numbered is { } n) Js.Set(o, "numbered", n);
+        if (Bookmark is { } b) Js.Set(o, "bookmark", b);
+        return o;
+    }
+}
+
+/// <summary>Options of a caption.</summary>
+public sealed record CaptionOptions
+{
+    /// <summary>The caption stands above what comes next, as is usual for tables, and stays on its
+    /// page. Default: it belongs to what came before.</summary>
+    public bool? Above { get; init; }
+
+    /// <summary>Put the number of the last heading of this level (1–9) before the caption's:
+    /// "Figure 2-1". The headings must be numbered, see DocumentBuilder.NumberHeadings().</summary>
+    public int? ChapterLevel { get; init; }
+
+    /// <summary>A name for the label and number, for CrossReference() to show: "Figure 1".</summary>
+    public string? Bookmark { get; init; }
+
+    internal ScriptObject ToJs(WordCanvasEngine e)
+    {
+        var o = Js.Obj(e);
+        if (Above is { } a) Js.Set(o, "above", a);
+        if (ChapterLevel is { } c) Js.Set(o, "chapterLevel", c);
+        if (Bookmark is { } b) Js.Set(o, "bookmark", b);
         return o;
     }
 }

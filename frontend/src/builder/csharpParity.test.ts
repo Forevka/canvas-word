@@ -78,7 +78,7 @@ const bridged = new Set<string>(
 // JS-only paragraph-scope escape (`end()` — C# uses a configure lambda instead).
 const JS_INTERNAL = new Set([
   "push", "flushPendingPageBreak", "band", "compileBand", "compileSectionPatch",
-  "pushRun", "applyChar", "clearChar", "markRunCharKeys", "emitField", "emitSdt", "emitNote",
+  "pushRun", "applyChar", "clearChar", "markRunCharKeys", "emitField", "emitSdt", "emitNote", "pushEquation", "nameNumber",
   "toBlock", "applyTableStyleRef", "applyTableDefaults", "cascadeBordersOntoCells", "end",
 ]);
 // Generic JS escape hatches the C# surface exposes through TYPED variants instead

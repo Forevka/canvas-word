@@ -518,10 +518,11 @@ export interface IRParagraph {
   fieldId?: string;
   /** Block-level content-control ancestry (outer→inner) — mapped onto Block.sdtPath. */
   sdtPath?: string[];
-  /** Set when this paragraph holds a `TOC` field — its verbatim instrText. Lets a
-   *  headless render anchor a freshly-built TOC at this exact block (mapToModel
-   *  records the resulting block id), instead of fragile ordinal counting. */
-  tocField?: string;
+  /** Set when this paragraph is in the result of a `TOC` field: the same object for each
+   *  paragraph of one field, with its verbatim instrText. Lets a headless render anchor a
+   *  freshly-built TOC at this exact block (mapToModel records the resulting block ids),
+   *  instead of fragile ordinal counting. */
+  tocField?: { instruction: string };
   /** w14:paraId / w14:textId — Word's persistent paragraph ids, preserved verbatim.
    *  mapToModel puts them on the FIRST model block this paragraph produces. */
   paraId?: string;

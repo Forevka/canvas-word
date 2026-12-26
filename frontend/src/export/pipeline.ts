@@ -30,6 +30,9 @@ export interface CjkExportConfig {
   hebrewFallbackFont?: string;
 }
 
+/** Does it have page numbers in its text, which only the layout knows? */
+const hasPageReferences = (doc: Document): boolean => Object.values(doc.fields ?? {}).some((f) => f.spec?.type === "PAGEREF");
+
 /** Does the doc carry a generated table of contents (tocEntry paragraphs)? Their
  *  page numbers are paint-only in the model, so docx export needs a layout pass to
  *  bake the cached PAGEREF numbers. */
@@ -81,7 +84,7 @@ async function runExportInner(
   // DOCX writes family names verbatim, but a live TOC field export still needs a
   // layout pass for each heading's real page (cached PAGEREF result). Scope that
   // pass's custom fonts to a per-job registry, just like the PDF path.
-  if (!hasTocEntries(doc)) return writeDocx(doc, images);
+  if (!hasTocEntries(doc) && !hasPageReferences(doc)) return writeDocx(doc, images);
   await installMeasureHost(); // idempotent; awaited BEFORE the synchronous font span
   const fontReg = createFontRegistry();
   if (fonts) fontReg.register(fonts.defs);
