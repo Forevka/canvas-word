@@ -7,8 +7,8 @@
 //  3. turn the bookmarks into w:ins, w:del, w:rPrChange and comments.
 import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from "fflate";
 import {
-  applyOp, applyStylePatchToRuns, blockById, isPageLayout, isParagraphLook, locateParagraph, newestFirst, paragraphAt, rangesOf, rebaseReview, replaceParagraphAt, soundDocument, soundReview, structuralRejectOps, textOfRuns, userDisplayName,
-  type Block, type BookmarkRange, type CommentThread, type DocPosition, type Document, type Paragraph, type ParaStyle, type ReviewLayer, type Suggestion, type UserInfo,
+  applyOp, applyStylePatchToRuns, blockById, isPageLayout, isParagraphLook, locateParagraph, newestFirst, paragraphAt, rangesOf, rebaseReview, replaceParagraphAt, soundDocument, soundReview, structuralRejectOps, struckText, textOfRuns, userDisplayName,
+  type Block, type BookmarkRange, type CommentThread, type DocPosition, type Document, type Paragraph, type ParaStyle, type ReviewLayer, type StruckText, type Suggestion, type UserInfo,
 } from "@cw/shared";
 import { runExport as exportPlain, type CjkExportConfig } from "../../export/pipeline";
 import type { ExportFormat, ExportResult, ExportWarning, ImageBytes } from "../../export/types";
@@ -28,9 +28,9 @@ export async function runExport(
   const warnings = new Map<string, ExportWarning>();
   const warn = (code: string, detail: string): void => void warnings.set(code, { code, detail, count: (warnings.get(code)?.count ?? 0) + 1 });
   const plan = compared ? prepareCompared(doc, compared, warn) : prepare(doc, review!, warn);
-  const now = await exportPlain(plan.doc, format, images, fonts, cjk);
+  const now = await exportPlain(plan.doc, format, images, fonts, cjk, plan.struck);
   // What formatting was before, as the writer would put it.
-  const before = plan.before && (await exportPlain(plan.before, format, images, fonts, cjk)).bytes;
+  const before = plan.before && (await exportPlain(plan.before, format, images, fonts, cjk, plan.struck)).bytes;
   return { bytes: rewrite(now.bytes, before, plan.marks, plan.prefix, warn), warnings: [...now.warnings, ...warnings.values()] };
 }
 
@@ -51,6 +51,7 @@ export interface Plan {
   before: Document | undefined;
   marks: Mark[];
   prefix: string;
+  struck?: StruckText | undefined;
 }
 
 // ---- 1. the document as Word would have it --------------------------------------------------
@@ -198,7 +199,7 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
     if (first && last) put({ kind: "comment", author: thread.comments[0]!.author, at: 0, thread }, thread.anchor.start, thread.anchor.end);
     else warn("comments-outside-body", "Word has no comments in headers, footers and notes, so those were left out.");
   }
-  return { doc: { ...doc, bookmarks }, before: before && { ...before, bookmarks }, marks, prefix };
+  return { doc: { ...doc, bookmarks }, before: before && { ...before, bookmarks }, marks, prefix, struck: struckText(review) };
 }
 
 // ---- 3. from bookmarks to Word's markup -----------------------------------------------------

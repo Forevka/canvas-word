@@ -13,7 +13,7 @@ import type { ResolvedBehavior, ResolvedTheme } from "./config";
 import { INDENT_STEP_PX, ZOOM_STEP } from "./uiConstants";
 import { soundDocument, soundReview, adoptDocument, applyEdit, canCite, completeOp, definitionOps, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op, mapPositionThrough, renumberedNotes, withNotes } from "@cw/shared";
 import { bandParagraphIds, partMarks, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, headingLevels, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
-import { displayDocument, isBibliography, isDerivedField, isHiddenBookmark, isHostField, itemsOf, sourcesOf, type BibliographyData } from "@cw/shared";
+import { contentsUpToDate, displayDocument, isBibliography, isContentsEntry, sameShown, struckText, isDerivedField, isHiddenBookmark, isHostField, itemsOf, sourcesOf, type BibliographyData } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
 import { createLayoutEngine, rowMargins, type LayoutEngine } from "./layout/engine";
 import {
@@ -178,7 +178,7 @@ import type { CitedAtCaret } from "./ui/citationContextToolbar";
 import { firstStyle, type CitationEnv, type CitationsOptions } from "./ui/citations/host";
 import type { SdtType } from "@cw/shared";
 import { ICONS } from "./ui/icons";
-import type { CellSelection, Command, EditMode, EditorState, Transaction } from "./editor/state";
+import { agreedDocument, type CellSelection, type Command, type EditMode, type EditorState, type Transaction } from "./editor/state";
 import { UndoManager, type UndoEntry } from "./editor/undo";
 import { ChangeRecorder, type ChangeSink } from "./sync/changeRecorder";
 import type { Change, ChangeOrigin } from "@cw/shared";
@@ -197,7 +197,6 @@ import {
 } from "@cw/shared";
 import { forgetWidths } from "./layout/prepareCache";
 import { intercept, unsuggested } from "./review/intercept";
-import { struckIn } from "./review/struck";
 import { decorate } from "./review/decorate";
 import { createDeletedView } from "./review/deletedView";
 import { resolveDecorations, type DecorationSpec } from "./decorations";
@@ -369,8 +368,9 @@ export interface Editor {
    *  for both text and object (image) selections. */
   activeContentControlId(): string | null;
   /** Update every TOC entry's page number to its target's current page (the
-   *  imported pre-calculated numbers are shown until the user asks for this).
-   *  Returns the count of entries whose number changed. */
+   *  imported pre-calculated numbers are shown until the user asks for this), and
+   *  its text to what the heading says once all suggestions are accepted.
+   *  Returns the count of entries that changed. */
   recalculateToc(): number;
   /** Drop all cached layout and re-lay-out + repaint. Call after a FontFace the
    *  document depends on finishes loading post-mount (e.g. the lazily-loaded CJK
@@ -820,7 +820,7 @@ export function createEditor(
 
   let doc = partMarks(soundDocument(initialDoc));
   const deletedView = createDeletedView();
-  let tree: LayoutTree = engine.layout(doc, undefined, { arrange: deletedView.of(doc, review) });
+  let tree: LayoutTree = engine.layout(doc, undefined, { arrange: deletedView.of(doc, review), struck: struckText(review) });
   let selection: DocSelection | null = null;
   let cellSelection: CellSelection | null = null; // rectangular table-cell selection
   let pendingStyle: Partial<CharStyle> | null = null;
@@ -833,7 +833,7 @@ export function createEditor(
   let activeShapeText: string | null = null;
   paint.setTree(tree);
 
-  const state = (): EditorState => ({ doc, selection, cellSelection, pendingStyle, ...(options.shared?.() ? { shared: true } : {}), ...(mode === "suggest" ? { review } : {}) });
+  const state = (): EditorState => ({ doc, selection, cellSelection, pendingStyle, ...(options.shared?.() ? { shared: true } : {}), ...(mode === "suggest" ? { review } : {}), suggested: review });
   /** Page index a placed shape currently lives on (for its edit scope). */
   const shapePageIndex = (shapeId: string): number => {
     for (const page of tree.pages) {
@@ -1375,9 +1375,12 @@ export function createEditor(
 
   // ---- story mode (header/footer band editing) ----------------------------
 
+  /** What was last laid out. */
+  let shown = displayDocument(doc, struckText(review));
   const relayout = (): void => {
     const arrange = reviewDrawing ? undefined : deletedView.of(doc, review);
-    tree = engine.layout(doc, undefined, { rawBand: activeStory?.band ?? null, arrange });
+    tree = engine.layout(doc, undefined, { rawBand: activeStory?.band ?? null, arrange, struck: struckText(review) });
+    shown = displayDocument(doc, struckText(review));
     ownTree = arrange ? null : tree;
     paint.setTree(tree);
   };
@@ -1385,7 +1388,7 @@ export function createEditor(
   /** The pages of the document itself: what suggestions deleted takes room on the screen, but
    *  the page numbers that are stored don't count it. */
   let ownTree: LayoutTree | null = null;
-  const ownPages = (): LayoutTree => (ownTree ??= engine.layout(doc, undefined, { rawBand: activeStory?.band ?? null }));
+  const ownPages = (): LayoutTree => (ownTree ??= engine.layout(doc, undefined, { rawBand: activeStory?.band ?? null, struck: struckText(review) }));
 
   const setStory = (next: BandScope | null): void => {
     const changingBand = (activeStory?.band ?? null) !== (next?.band ?? null);
@@ -2161,9 +2164,10 @@ export function createEditor(
   let reviewDrawing: ((tree: LayoutTree) => ReviewDecorations) | null = null;
 
   /** Recompute + repaint review decorations from the current layer + layout
-   *  tree. Without a new layout, unless other blocks are deleted now. */
+   *  tree. Without a new layout, unless other blocks are deleted now, or a reference to text that
+   *  is suggested to go reads otherwise. */
   const refreshReviewDecorations = (): void => {
-    if (!reviewDrawing && deletedView.changed(doc, review)) {
+    if ((!reviewDrawing && deletedView.changed(doc, review)) || !sameShown(shown, displayDocument(doc, struckText(review)))) {
       relayout();
       refreshSelectionVisuals();
       refreshObjectFrame();
@@ -2796,7 +2800,7 @@ export function createEditor(
   let matchIndex = -1;
 
   const runSearch = (): void => {
-    matches = searchQuery ? findMatches(doc, searchQuery, (p) => isPlaced(p.id), (id) => struckIn(review, id)) : [];
+    matches = searchQuery ? findMatches(doc, searchQuery, (p) => isPlaced(p.id), struckText(review)) : [];
   };
 
   const paintSearch = (): void => {
@@ -3010,6 +3014,7 @@ export function createEditor(
     container,
     getTree: () => tree,
     getDoc: () => doc,
+    getStruck: () => struckText(review),
     getSelection: () => selection,
     setSelection,
     getCellSelection: () => cellSelection,
@@ -3199,7 +3204,7 @@ export function createEditor(
   // serializes as an HTML table + tab-separated text; otherwise the text range.
   const clipboardPayload = (): { html: string; text: string } | null => {
     if (cellSelection) {
-      const { doc: shown } = displayDocument(doc);
+      const { doc: shown } = displayDocument(doc, struckText(review));
       const found = findTableById(shown, cellSelection.tableId);
       if (!found) return null;
       return tableRectToClipboard(found.table, {
@@ -3211,7 +3216,7 @@ export function createEditor(
     }
     const o = orderedSelection();
     if (!o) return null;
-    return rangeToClipboard(doc, paragraphsOf(doc), o[0], o[1]);
+    return rangeToClipboard(doc, paragraphsOf(doc), o[0], o[1], struckText(review));
   };
 
   const copySelection = async (): Promise<void> => {
@@ -4433,11 +4438,21 @@ export function createEditor(
    *  each to the target heading's CURRENT page (from the live layout). An entry
    *  is "label <tab> number" with an in-document anchor link to its heading. */
   const recalculateToc = (): number => {
+    const before = doc;
+    // Where the layout gives the number, only the text can be out of date.
+    if (doc.blocks.some(isContentsEntry) && !contentsUpToDate(doc, agreedDocument(state()))) {
+      dispatch((s) => {
+        const update = updateTocFieldCmd()(s);
+        const at = s.selection?.focus.blockId;
+        return update && (update.ops.some((o) => o.type === "removeBlock" && o.blockId === at) ? update : { ...update, selectionAfter: s.selection });
+      });
+    }
+    const updated = doc.blocks.filter((b) => isContentsEntry(b) && !before.blocks.includes(b)).length;
     // The page-number mapping lives in the shared, headless core (also used by the
     // backend recalc route). The editor owns only the dispatch wrapping so the
     // rewrite is undoable and replays to collaborators.
     const edits = computeTocEdits(doc, ownPages());
-    if (edits.length === 0) return 0;
+    if (edits.length === 0) return updated;
 
     dispatch((state) => {
       const ops: import("@cw/shared").Op[] = [];
@@ -4452,7 +4467,7 @@ export function createEditor(
       }
       return { ops, selectionAfter: state.selection, origin: "command" };
     });
-    return edits.length;
+    return edits.length + updated;
   };
 
   const referenceDialogHost = {

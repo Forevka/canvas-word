@@ -74,6 +74,7 @@ import type { SymbolPickerHandle } from "./ui/symbolPicker";
 import { showFontDialog } from "./ui/fontDialog";
 import { downloadMedia, fetchChanges, loadCollabDocument, loadCollabReview, localiseOps, mediaIdsInOps, portableOps, publishDocument, uploadMedia, type DocumentRights, type DocumentRole } from "./sync/collab";
 import { attachMentionAutocomplete } from "./review/mentions";
+import { struckIn, unstruck } from "./review/struck";
 import { showBusy } from "./app/busyOverlay";
 import { forgetPrinted, printPdf } from "./app/printPdf";
 import { showNotice } from "./app/notice";
@@ -158,7 +159,7 @@ import {
   pageSetupAt,
 } from "./editor/commands";
 import { setHeadingNumberingCmd, updateCaptionListCmd, updateCaptionListsCmd } from "./editor/referenceCommands";
-import { headingNumberingOf, isHiddenBookmark, listMarkers, shownSuggestions, suggestionCards } from "@cw/shared";
+import { headingNumberingOf, isHiddenBookmark, listMarkers, shownSuggestions, suggestionCards, struckText } from "@cw/shared";
 import { defaultStylesheet, styleById, styleType, WORD_COMPAT } from "@cw/shared";
 import { bulletListDefinition, defaultListDefinition, numberListDefinition, paragraphsOf, textOfRuns } from "@cw/shared";
 import { blockById, containerListOf, locateParagraph } from "@cw/shared";
@@ -673,6 +674,7 @@ const editorOpts = {
     runtime.onEvent?.({ type: "reviewChanged", review });
     refreshReview();
     refreshReviewButtons();
+    refreshStatus(); // what is suggested to go isn't counted
   },
   onNotice: (message: string, kind?: "info") => void showNotice(message, kind),
   onReply: (threadId: string) => replyTo(threadId),
@@ -3190,10 +3192,10 @@ if (toolbar) {
     editor.dispatch(insertTocCmd());
     editor.focus();
   });
-  btn(ICONS.tocRefresh, "Recalculate TOC page numbers from the current layout, and update the lists of figures and tables", () => {
+  btn(ICONS.tocRefresh, "Recalculate TOC page numbers from the current layout, and update the text of the contents and the lists of figures and tables", () => {
     const n = editor.recalculateToc();
     editor.dispatch(updateCaptionListsCmd());
-    console.log(n > 0 ? `[toc] updated ${n} page number${n === 1 ? "" : "s"}` : "[toc] page numbers already current");
+    console.log(n > 0 ? `[toc] updated ${n} line${n === 1 ? "" : "s"}` : "[toc] already current");
     editor.focus();
   });
   const numberHeadingsBtn = featured("captions", btn(ICONS.numberHeadings, "Number headings", () => {
@@ -5968,12 +5970,14 @@ if (toolbar) {
       const ranges = editor.getSelectedRanges().filter((r) => r.end > r.start);
       if (ranges.length === 0) return null;
       const sum: TextCounts = { words: 0, chars: 0, charsNoSpaces: 0, paragraphs: 0 };
-      const { doc: shown, ranges: differ } = resolveReferences(editor.getDocument());
+      const struck = struckText(editor.getReview());
+      const { doc: shown, ranges: differ } = resolveReferences(editor.getDocument(), struck);
       for (const range of ranges) {
         const para = blockById(shown, range.para.id) ?? range.para;
         const [start, end] = [toShownOffset(differ.get(para.id), range.start), toShownOffset(differ.get(para.id), range.end)];
         const whole = start === 0 && end >= textOfRuns(para.runs).length;
-        const n = whole ? countParagraph(para) : countRuns(sliceRuns(para.runs, start, end));
+        const gone = struck?.has(para.id) ? struckIn(editor.getReview(), para.id).map((s) => ({ start: toShownOffset(differ.get(para.id), s.start), end: toShownOffset(differ.get(para.id), s.end) })) : [];
+        const n = whole && gone.length === 0 ? countParagraph(para) : countRuns(unstruck({ start, end }, gone).flatMap((r) => sliceRuns(para.runs, r.start, r.end)));
         for (const k of ["words", "chars", "charsNoSpaces", "paragraphs"] as const) sum[k] += n[k];
       }
       return sum;
@@ -6018,7 +6022,7 @@ if (toolbar) {
             const [d, tree] = [editor.getDocument(), editor.getDocumentPages()];
             const selected = selectedCounts();
             return {
-              document: { ...countDocument(d, countOptions), ...countLines(tree, d, countOptions) },
+              document: { ...countDocument(d, countOptions, struckText(editor.getReview())), ...countLines(tree, d, countOptions) },
               selection: selected && { ...selected, ...countLines(tree, d, countOptions, editor.getSelectedRanges()) },
             };
           },
@@ -6040,7 +6044,7 @@ if (toolbar) {
     };
     refreshStatus = (): void => {
       pageCount = editor.getLayoutInfo().pageCount;
-      total = countDocument(editor.getDocument(), countOptions).words;
+      total = countDocument(editor.getDocument(), countOptions, struckText(editor.getReview())).words;
       showWords();
       const pct = Math.round(editor.getZoom() * 100);
       slider.value = String(Math.min(300, Math.max(50, pct)));

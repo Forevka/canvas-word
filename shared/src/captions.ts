@@ -183,12 +183,13 @@ export interface ReferenceTarget {
   end?: number;
 }
 
-/** What a cross-reference may point at, in reading order. */
-export function referenceTargets(doc: Document): ReferenceTarget[] {
+/** What a cross-reference may point at, in reading order. `agreed` is the document with its
+ *  suggestions accepted: it says how they are called. */
+export function referenceTargets(doc: Document, agreed = doc): ReferenceTarget[] {
   const out: ReferenceTarget[] = [];
-  const markers = listMarkers(doc);
+  const markers = listMarkers(agreed);
   const captions = new Map(captionsOf(doc).map((c) => [c.paragraph.id, c]));
-  const now = new Map(bodyParagraphs(resolveReferences(doc).doc).map((p) => [p.id, textOfRuns(p.runs).replace(/[\t\v]+/g, " ").trim()]));
+  const now = new Map(bodyParagraphs(resolveReferences(agreed).doc).map((p) => [p.id, textOfRuns(p.runs).replace(/[\t\v]+/g, " ").trim()]));
   const noteText = (paras: Paragraph[] | undefined): string => (paras ?? []).map((p) => textOfRuns(p.runs)).join(" ").replace(/\v/g, " ").trim();
   const nameOf = styleNames(doc);
   for (const p of bodyParagraphs(doc)) {
@@ -205,7 +206,7 @@ export function referenceTargets(doc: Document): ReferenceTarget[] {
       const { footnoteRef, endnoteRef } = r.style;
       const id = footnoteRef ?? endnoteRef;
       if (id !== undefined) {
-        const note = (footnoteRef !== undefined ? doc.footnotes : doc.endnotes)?.[id];
+        const note = (footnoteRef !== undefined ? agreed.footnotes : agreed.endnotes)?.[id];
         out.push({ kind: footnoteRef !== undefined ? "footnote" : "endnote", text: noteText(note), number: r.text, blockId: p.id, start: at, end: at + r.text.length });
       }
       at += r.text.length;

@@ -34,7 +34,7 @@ import {
 import type { DocFragment } from "../input/clipboard";
 import { deletePageGroupOps, pinPageBreakBeforeOps, reorderPageGroupsOps } from "../layout/pageGroups";
 import { struckIn, unstruck } from "../review/struck";
-import type { Command, EditorState, Transaction, TransactionOrigin } from "./state";
+import { agreedDocument, type Command, type EditorState, type Transaction, type TransactionOrigin } from "./state";
 import { columnsOf, holdsOnlyBreak, insertBreakOps, joinedBreakOps, removeBreakOps, sectionGeometryAt, setGeometryOps, setRangeGeometryOps, splitBreakOps, type ColumnPreset } from "./sectionOps";
 
 export const caret = (blockId: string, offset: number): DocSelection => ({
@@ -869,8 +869,8 @@ export function insertTocCmd(opts?: TocOptions): Command {
   return (state) => {
     const existing = tocEntryBlocks(state.doc);
     const effectiveOpts = opts ?? (existing.length > 0 ? tocOptionsFromExisting(state.doc) : undefined);
-    const fresh = buildTocParagraphs(state.doc, effectiveOpts);
-    if (fresh.length <= 1) return null; // no headings -> nothing to list
+    const fresh = buildTocParagraphs(agreedDocument(state), effectiveOpts);
+    if (!fresh.some((p) => p.style.tocEntry)) return null; // no headings -> nothing to list
     keepTocBreaks(existing, fresh);
     const sel = state.selection;
     const loc = sel ? locateParagraph(state.doc, sel.focus.blockId) : null;

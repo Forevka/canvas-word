@@ -21,7 +21,7 @@ export class Suggesting {
     }
   }
   run(command: Command): boolean {
-    const t = command({ doc: this.doc, selection: this.selection, review: this.review } as Parameters<Command>[0]);
+    const t = command({ doc: this.doc, selection: this.selection, review: this.review, suggested: this.review } as Parameters<Command>[0]);
     if (!t) return false;
     const r = intercept(t, this.review, this.doc, ME, this.now++);
     this.apply(r.core.ops);

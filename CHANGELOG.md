@@ -214,6 +214,10 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
     look at it works as before: two servers can then take a reply to a thread that is just being deleted
 
 ### Fixed
+- Where a heading had suggestions, the table of contents ran the old and the new words together, also in the PDF, and went on
+  doing so after "Accept all". Now the contents, cross-references and lists of figures say what will be there once all is
+  accepted, as in Word; a file or print without the suggestions has its headings as they are there. "Recalculate TOC page
+  numbers" updates the text of the contents too. Words suggested to go aren't counted any more.
 - **A Word file that is opened and saved keeps its pages in Word.** Many moved: a report of 81 pages had 90 after
   correcting one letter, and its table of contents was wrong. What was lost, or came back a little different: indents and tabs of
   lists, padding, lines and widths of tables and their rows, the size of empty lines, line spacing to the last digit, "Keep with

@@ -10,7 +10,7 @@
 
 import type { CharStyle, Document, ImageBlock, Paragraph } from "@cw/shared";
 import type { DocPosition, DocSelection } from "@cw/shared";
-import { displayDocument, isCollapsed } from "@cw/shared";
+import { displayDocument, isCollapsed, type StruckText } from "@cw/shared";
 import {
   words,
   blockById,
@@ -63,6 +63,8 @@ export interface SelectionControllerDeps {
   container: HTMLElement;
   getTree(): LayoutTree;
   getDoc(): Document;
+  /** What is suggested to go. */
+  getStruck(): StruckText | undefined;
   getSelection(): DocSelection | null;
   setSelection(sel: DocSelection | null): void;
   /** The active rectangular table-cell selection, if any (for copy/cut). */
@@ -937,7 +939,7 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
     // HTML table + tab-separated text, ahead of any (stale) text selection.
     const cell = deps.getCellSelection();
     if (cell) {
-      const { doc } = displayDocument(deps.getDoc());
+      const { doc } = displayDocument(deps.getDoc(), deps.getStruck());
       const found = findTableById(doc, cell.tableId);
       if (found) {
         const { html, text } = tableRectToClipboard(found.table, {
@@ -957,7 +959,7 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
     const tree = deps.getTree();
     const cmp = comparePositions(tree, sel.anchor, sel.focus, scope());
     const [from, to] = cmp <= 0 ? [sel.anchor, sel.focus] : [sel.focus, sel.anchor];
-    const { html, text } = rangeToClipboard(deps.getDoc(), paragraphs(), from, to);
+    const { html, text } = rangeToClipboard(deps.getDoc(), paragraphs(), from, to, deps.getStruck());
     ev.clipboardData?.setData("text/html", html);
     ev.clipboardData?.setData("text/plain", text);
     ev.preventDefault();

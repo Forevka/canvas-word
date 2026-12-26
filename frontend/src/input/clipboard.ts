@@ -3,7 +3,7 @@
 // the HTML flavor is what makes paste into real Word / Google Docs keep styles.
 // Paste is in pasteHtml.ts.
 
-import type { Block, BookmarkRange, CustomBlock, Document, GridRect, ListNumberFormat, ParaStyle, Paragraph, Run, TableBlock } from "@cw/shared";
+import type { Block, BookmarkRange, CustomBlock, Document, GridRect, ListNumberFormat, ParaStyle, Paragraph, Run, TableBlock, StruckText } from "@cw/shared";
 import type { DocPosition } from "@cw/shared";
 import { blockById, buildTableGrid, bytesToBase64, citationItems, containerBlocks, containerOf, displayDocument, isAddinField, isHiddenBookmark, normalizeRect, paragraphsOf, sliceRuns, sourcesOf, toShownOffset } from "@cw/shared";
 import { textOfRuns } from "@cw/shared";
@@ -213,8 +213,8 @@ function blocksToHtml(doc: Document, blocks: Block[], targets: ReadonlyMap<strin
 
 /** The clipboard flavors of what is selected, as it reads. `paras` is the story's paragraph
  *  list; the places are in the model. */
-export function rangeToClipboard(model: Document, paras: Paragraph[], from: DocPosition, to: DocPosition): { html: string; text: string } {
-  const { doc, ranges, entries } = displayDocument(model);
+export function rangeToClipboard(model: Document, paras: Paragraph[], from: DocPosition, to: DocPosition, struck?: StruckText): { html: string; text: string } {
+  const { doc, ranges, entries } = displayDocument(model, struck);
   if (doc !== model) {
     const now = new Map(paragraphsOf(doc).map((p) => [p.id, p]));
     paras = paras.map((p) => now.get(p.id) ?? p);
