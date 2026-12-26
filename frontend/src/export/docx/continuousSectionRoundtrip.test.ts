@@ -84,6 +84,19 @@ describe("continuous sections from Word", () => {
   });
 });
 
+describe("column breaks", () => {
+  it("come back where they were, in a text and in an empty paragraph", () => {
+    const { doc } = runImport(file(p("Title", sect(PAGE)) + p("Left") + `<w:p><w:r><w:br w:type="column"/><w:t>Right</w:t></w:r></w:p>` + p("More", sect(CONT + PAGE + TWO)) + p("End"), CONT + PAGE));
+    const breaks = (d: Document): boolean[] => d.blocks.map((b) => !!(b as Paragraph).style.columnBreakBefore);
+    expect(breaks(doc)).toEqual([false, false, true, false, false]);
+    const back = again(doc);
+    expect(breaks(back)).toEqual(breaks(doc));
+    expect(show(back)).toBe(show(doc));
+    (doc.blocks[2] as Paragraph).runs = [{ ...(doc.blocks[2] as Paragraph).runs[0]!, text: "" }];
+    expect(breaks(again(doc))).toEqual(breaks(doc));
+  });
+});
+
 describe("headers of several sections", () => {
   it("come from the section before when one leaves them out", () => {
     const { doc } = runImport(file(p("Title", sect(ref("h1") + PAGE)) + p("One"), CONT + PAGE + TWO, ["h1"]));
@@ -124,6 +137,15 @@ describe("headers of several sections", () => {
       .build();
     const back = again(doc);
     expect((back.section.headerFirst ?? back.section.header)!.map(textOf)).toEqual(["Usual"]);
+  });
+
+  it("take no room in a section before them that has none", () => {
+    const { doc } = runImport(file(p("Cover", sect(PAGE)) + p("Text"), PAGE.replace('w:w="12240" w:h="15840"', 'w:w="15840" w:h="12240"').replace('w:top="1440"', 'w:top="720"') + ref("h1"), ["h1"]));
+    expect((doc.blocks[0] as Paragraph).style.sectionBreak!.props.header).toEqual([]);
+    expect(createLayoutEngine().layout(doc).pages[0]!.contentTopPx).toBe(96);
+    const xml = partsOf(doc)["word/document.xml"]!;
+    expect(xml.match(/headerReference/g)).toHaveLength(1);
+    expect((again(doc).blocks[0] as Paragraph).style.sectionBreak!.props.header).toEqual([]);
   });
 
   it("don't reach sections that have none", () => {

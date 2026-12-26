@@ -360,10 +360,12 @@ const bookmarkEl = (m: ExportBookmarkMark): string =>
     ? el("w:bookmarkStart", { "w:id": m.id, "w:name": m.name ?? "" })
     : el("w:bookmarkEnd", { "w:id": m.id });
 
+const COLUMN_BREAK = el("w:r", undefined, el("w:br", { "w:type": "column" }));
+
 function paragraphXml(p: Paragraph, ctx: PartCtx): string {
   const isEmpty = p.runs.every((r) => r.text.length === 0) && !p.runs.some((r) => r.style.footnoteRef);
   const markRun = isEmpty && p.runs[0] ? p.runs[0].style : undefined;
-  const pPr = pPrXml(p.style, ctx, markRun) + (ctx.lead?.blockId === p.id ? ctx.lead.xml : "");
+  const pPr = pPrXml(p.style, ctx, markRun) + (ctx.lead?.blockId === p.id ? ctx.lead.xml : "") + (p.style.columnBreakBefore ? COLUMN_BREAK : "");
   const runs = isEmpty ? [] : p.runs;
   const marks = ctx.bookmarksByBlock.get(p.id);
   const pAttrs = paraIdAttrs(p, ctx);
@@ -1394,7 +1396,10 @@ export function buildDocumentXml(
   const inFull = (s: SectionProps): SectionProps => {
     const full = { ...s };
     for (const kind of ["header", "footer"] as const) {
-      if (!full[kind] && ended.some((e) => e[kind])) full[kind] = NO_BAND;
+      if (!full[kind]?.length) {
+        if (ended.some((e) => e[kind])) full[kind] = NO_BAND;
+        else delete full[kind];
+      }
       if (!full[`${kind}Even`] && ended.some((e) => e[`${kind}Even`])) full[`${kind}Even`] = full[kind] ?? NO_BAND;
       if (!full[`${kind}First`] && (full.headerFirst || full.footerFirst) && ended.some((e) => e[`${kind}First`])) full[`${kind}First`] = full[kind] ?? NO_BAND;
     }

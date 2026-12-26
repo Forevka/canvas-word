@@ -131,14 +131,15 @@ export function runImport(
     if (blocks) section[slot] = blocks;
   }
   // A page has the header and footer of the section that starts it; one it doesn't have
-  // itself, but the last section does, is written down as empty.
+  // itself, but the last section does, is written down as having nothing in it, which takes
+  // no room, unlike an empty paragraph.
   for (const { props, patch } of mapper.keptSections()) {
     const own = bands.get(props)!;
     for (const slot of BAND_CONTAINERS) {
       const relId = own.get(slot) ?? (/First|Even/.test(slot) ? own.get(defaultOf(slot)) : undefined);
       if (section[slot] ? relId === bands.get(null)!.get(slot) : !own.get(slot)) continue;
       const blocks = story(relId);
-      if (blocks || section[slot] || !watermarks.has(relId!) || (patch[defaultOf(slot)] ?? section[defaultOf(slot)])) patch[slot] = blocks ?? [mapper.emptyParagraph()];
+      if (blocks || section[slot] || !watermarks.has(relId!) || (patch[defaultOf(slot)] ?? section[defaultOf(slot)])) patch[slot] = blocks ?? [];
     }
   }
 
