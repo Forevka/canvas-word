@@ -559,6 +559,46 @@ try {
     assert.deepEqual([await text(ada), await notes(ada)], [before, []]);
   });
 
+  await step("notes keep the right numbers when some are deleted, by two at once too", async () => {
+    type Block = { runs?: { text: string; style: { footnoteRef?: string } }[] };
+    const marks = (p: Page): Promise<{ end: number; number: string }[]> =>
+      p.evaluate(async () => ((await (window as any).editor.whenReady()).getDocument().blocks as Block[]).flatMap((b) => {
+        let end = 0;
+        return (b.runs ?? []).flatMap((r) => ((end += r.text.length), r.style.footnoteRef ? [{ end, number: r.text }] : []));
+      }));
+    const numbers = (what: string, want: string): Promise<void> =>
+      until(what, async () => (await Promise.all([ada, cy].map(async (p) => (await marks(p)).map((m) => m.number).join()))).every((n) => n === want));
+    const caret = async (p: Page, offset: number): Promise<void> => {
+      await p.mouse.wheel(0, -5000); // with a new note the caret is at the foot of the page
+      await p.waitForTimeout(200);
+      await clickText(p);
+      for (const key of ["Control+Home", ...Array<string>(offset).fill("ArrowRight")]) await p.keyboard.press(key);
+    };
+    const before = await text(ada);
+    for (const offset of [3, 2, 1, 0]) {
+      await caret(ada, offset);
+      await ada.keyboard.press("Control+Alt+f");
+    }
+    await numbers("four notes", "1,2,3,4");
+    const backspace = async (p: Page, i: number): Promise<void> => {
+      await caret(p, (await marks(p))[i]!.end);
+      await p.keyboard.press("Backspace");
+    };
+    await ada.waitForTimeout(1_100); // or it is undone in one go
+    await backspace(ada, 0);
+    await numbers("one deleted", "1,2,3");
+    await ada.keyboard.press("Control+z");
+    await numbers("it undone", "1,2,3,4");
+    await Promise.all([backspace(ada, 0), backspace(cy, 2)]);
+    await numbers("two deleted at once", "1,2");
+    await Promise.all([ada, cy].map((p) => p.keyboard.press("Control+z")));
+    await numbers("both undone", "1,2,3,4");
+    for (let i = 0; i < 4; i++) await ada.keyboard.press("Control+z"); // one for each note
+    await numbers("only the one that somebody else brought back", "1");
+    await backspace(cy, 0);
+    await until("the text as it was", async () => (await text(ada)) === before && (await text(cy)) === before);
+  });
+
   await step("what is typed beside a suggestion stays, and an undo puts back what an edit cut", async () => {
     type Suggested = { kind: string; anchor: Record<"start" | "end", { offset: number }>; parts?: unknown[] };
     const suggested = (p: Page): Promise<string[]> =>
