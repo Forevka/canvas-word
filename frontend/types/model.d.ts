@@ -3,6 +3,8 @@
 // mirrors shared/src/model — the editor, builder, and exporters all consume
 // this same plain-data shape.
 
+import type { CitationItem, CitationStyleId, Source } from "./citations.js";
+
 export interface CharStyle {
   fontFamily: string;
   fontSizePx: number;
@@ -461,7 +463,9 @@ export type FieldSpec =
   | { type: "IF"; operandA: string; op: IfOp; operandB: string; trueRuns: Run[]; falseRuns: Run[] }
   /** A cross-reference to a bookmark: REF shows the bookmarked text, PAGEREF its page. */
   | { type: "REF"; bookmark: string }
-  | { type: "PAGEREF"; bookmark: string };
+  | { type: "PAGEREF"; bookmark: string }
+  /** What it says is worked out from `Document.sources`; its runs hold what it said last. */
+  | { type: "CITATION"; items: CitationItem[]; lcid?: string };
 
 /** A generic OOXML field tracked in the model (custom host-resolved + built-in).
  *  Its result is the blocks/runs carrying its `id` as `fieldId`. */
@@ -510,4 +514,14 @@ export interface Document {
   /** Block id of the paragraph holding the (empty/placeholder) `TOC` field, captured
    *  on import so a headless render can build the entries at the right spot. */
   tocAnchorBlockId?: string;
+  /** What the document can cite, by tag. */
+  sources?: Record<string, Source>;
+  /** The style of its citations and lists of sources. */
+  citationSettings?: CitationSettings;
+}
+
+export interface CitationSettings {
+  style: CitationStyleId;
+  /** What a Word file said, written back until another style is chosen. */
+  word?: { selectedStyle: string; styleName?: string; version?: string };
 }

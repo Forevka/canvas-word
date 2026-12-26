@@ -236,7 +236,7 @@ const revisionWith = (revision: number, h: number): number => (revision % 0x1000
 const HANGING = 48;
 
 /** How the entries look: the document's own "Bibliography" style, or what it would be. */
-export function bibliographyLook(doc: Document, numbered: boolean): { char: CharStyle; para: ParaStyle } {
+export function bibliographyLook(doc: Document): { char: CharStyle; para: ParaStyle } {
   const sheet = doc.stylesheet;
   const own = sheet?.styles.find((s) => s.id === BIBLIOGRAPHY_STYLE_ID || s.name.toLowerCase() === "bibliography");
   const base = sheet ? resolveStyle(sheet, own?.id ?? sheet.defaultStyleId) : { char: {}, para: {} };
@@ -244,7 +244,6 @@ export function bibliographyLook(doc: Document, numbered: boolean): { char: Char
   const para: ParaStyle = { ...DEFAULT_PARA_STYLE, ...base.para, ...(own ? { namedStyle: own.id } : {}) };
   // Word's own style has no hanging indent: its styles sheet adds that to the entries.
   if (!para.indentFirstLinePx && !para.indentLeftPx) Object.assign(para, { indentLeftPx: HANGING, indentFirstLinePx: -HANGING });
-  if (numbered && para.indentFirstLinePx < 0) para.tabStops = [{ posPx: para.indentLeftPx, align: "left" }];
   return { char, para };
 }
 
@@ -252,7 +251,7 @@ const EMPTY_LIST = "Sources you cite will be listed here.";
 
 /** The paragraphs of a list of sources. */
 export function bibliographyParagraphs(doc: Document, block: CustomBlock, derived: DerivedCitations): Paragraph[] {
-  const { char, para } = bibliographyLook(doc, derived.entries.some((e) => e.label));
+  const { char, para } = bibliographyLook(doc);
   const common = { ...(block.sdtPath ? { sdtPath: block.sdtPath } : {}) };
   const make = (i: number, runs: Run[]): Paragraph => ({
     kind: "paragraph", id: `${block.id}#${i}`, revision: revisionWith(block.revision, hash(JSON.stringify([runs, para]))), runs, style: para, ...common,

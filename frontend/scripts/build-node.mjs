@@ -8,7 +8,7 @@
 // next to the output — whereas Vite rewrites that expression into an inlined asset
 // map (great for the browser, wrong for a Node fs read).
 //
-// Output: dist-node/{import,export,measure,recalc-docx,generate-toc}.js (+ shared
+// Output: dist-node/{import,export,measure,recalc-docx,generate-toc,citations}.js (+ shared
 // chunks) and dist-node/fonts/*.ttf. Heavy deps (pdfkit, fontkit, fflate) are
 // bundled so the package stays self-contained / zero runtime deps; Node builtins
 // stay external (platform: "node").
@@ -31,6 +31,7 @@ const ENTRIES = {
   measure: here("../src/export/shared/measureHost.ts"),
   "recalc-docx": here("../src/recalc/patchTocDocx.ts"),
   "generate-toc": here("../src/recalc/generateTocDocx.ts"),
+  citations: here("../src/citations.ts"),
 };
 
 await rm(OUT, { recursive: true, force: true });

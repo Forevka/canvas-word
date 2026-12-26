@@ -35,7 +35,7 @@ function date(v: unknown): SourceDate | undefined {
   const d = v as Json;
   const parts = Array.isArray(d["date-parts"]) ? (d["date-parts"] as unknown[])[0] : undefined;
   if (Array.isArray(parts) && parts[0] !== null && parts[0] !== undefined) {
-    const [y, m, day] = parts.map((p) => Number(p));
+    const [, m, day] = parts.map((p) => Number(p));
     return { year: String(parts[0]), ...(m && m >= 1 && m <= 12 ? { month: m, ...(day ? { day } : {}) } : {}) };
   }
   const raw = str(d["raw"]) ?? str(d["literal"]);

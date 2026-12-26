@@ -1,0 +1,38 @@
+// @forevka/wordcanvas/citations: sources and how they are cited, without the editor. For a host
+// that keeps a library of sources, in the browser or on a server.
+export {
+  bibliographyHeading,
+  CITATION_STYLES,
+  cleanSource,
+  createCitationFormatter,
+  duplicateSources,
+  formatBibliography,
+  formatCitation,
+  makeTag,
+  matchesSource,
+  mergeSources,
+  parseBibtex,
+  parseCslJson,
+  parseRis,
+  parseSources,
+  plainText,
+  sameSource,
+  SOURCE_TYPES,
+  toBibtex,
+  toCslJson,
+} from "@cw/shared";
+export type {
+  BibliographyEntry,
+  CitationFormatter,
+  CitationItem,
+  CitationStyleId,
+  CitationStyleInfo,
+  FormatOptions,
+  RichSpan,
+  RichText,
+  Source,
+  SourceDate,
+  SourceName,
+  Sources,
+  SourceType,
+} from "@cw/shared";

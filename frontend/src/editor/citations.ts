@@ -1,0 +1,356 @@
+// Citing sources: what stands at the caret, and the commands that change citations, the list
+// of sources and the sources themselves. A command never rewrites what other citations say,
+// since that is worked out from the document (shared/citations/derive.ts).
+
+import {
+  applyOp,
+  BIBLIOGRAPHY_BLOCK,
+  BIBLIOGRAPHY_STYLE_ID,
+  bibliographyHeading,
+  bibliographyLook,
+  blockById,
+  buildInstruction,
+  citationItems,
+  defaultStylesheet,
+  DEFAULT_CHAR_STYLE,
+  DEFAULT_PARA_STYLE,
+  deriveCitations,
+  documentLanguage,
+  freshId,
+  isBibliography,
+  makeTag,
+  plainText,
+  resolveStyle,
+  sameSource,
+  styleAtRuns,
+  textOfRuns,
+  type Block,
+  type CitationItem,
+  type CitationStyleId,
+  type CustomBlock,
+  type DocPosition,
+  type DocSelection,
+  type Document,
+  type FieldDef,
+  type Op,
+  type Paragraph,
+  type Run,
+  type Source,
+} from "@cw/shared";
+import { caret, findFieldRanges, tr, withSelectionDeleted } from "./commands";
+import type { Command } from "./state";
+
+export interface CitationAt {
+  fieldId: string;
+  items: readonly CitationItem[];
+  blockId: string;
+  start: number;
+  end: number;
+}
+
+export function citationsIn(doc: Document, p: { id: string; runs: Run[] }): CitationAt[] {
+  const out: CitationAt[] = [];
+  let at = 0;
+  for (const r of p.runs) {
+    const end = at + r.text.length;
+    const items = r.text ? citationItems(doc, r.style.fieldId) : undefined;
+    const last = out[out.length - 1];
+    if (items && last?.end === at && last.fieldId === r.style.fieldId) last.end = end;
+    else if (items) out.push({ fieldId: r.style.fieldId!, items, blockId: p.id, start: at, end });
+    at = end;
+  }
+  return out;
+}
+
+const around = (doc: Document, pos: DocPosition): CitationAt[] => {
+  const p = doc.fields ? blockById(doc, pos.blockId) : undefined;
+  return p ? citationsIn(doc, p) : [];
+};
+
+/** The citation that the caret is at. */
+export function citationAtPosition(doc: Document, pos: DocPosition): CitationAt | null {
+  const near = around(doc, pos).filter((c) => pos.offset >= c.start && pos.offset <= c.end);
+  return near.find((c) => pos.offset < c.end) ?? near[0] ?? null;
+}
+
+/** A citation is one thing: the caret stands before it or after it, and a selection has all of
+ *  it or none. `from` is where the caret was, so that the arrow keys step over it. */
+export function outsideCitations(doc: Document, sel: DocSelection, from: DocPosition | null): DocSelection {
+  const inside = (p: DocPosition): CitationAt | undefined => around(doc, p).find((c) => p.offset > c.start && p.offset < c.end);
+  const edge = (p: DocPosition): DocPosition => {
+    const c = inside(p);
+    if (!c) return p;
+    const was = from?.blockId === p.blockId ? from.offset : undefined;
+    const toEnd = was === c.start ? true : was === c.end ? false : p.offset - c.start > c.end - p.offset;
+    return { blockId: p.blockId, offset: toEnd ? c.end : c.start };
+  };
+  if (!doc.fields) return sel;
+  const focus = edge(sel.focus);
+  const collapsed = sel.anchor.blockId === sel.focus.blockId && sel.anchor.offset === sel.focus.offset;
+  const anchor = collapsed ? focus : edge(sel.anchor);
+  return focus === sel.focus && anchor === sel.anchor ? sel : { ...sel, anchor, focus };
+}
+
+/** A stretch of a paragraph with the citations that it cuts through taken in whole. */
+export function wholeCitations(doc: Document, blockId: string, start: number, end: number): { start: number; end: number } {
+  for (const c of around(doc, { blockId, offset: start })) {
+    if (c.start < end && c.end > start) {
+      start = Math.min(start, c.start);
+      end = Math.max(end, c.end);
+    }
+  }
+  return { start, end };
+}
+
+// ---------------------------------------------------------------------------
+// Sources
+
+/** Ops that put sources into the document, each under a tag of its own, and what their tags
+ *  became. One that is there already is not added again. */
+export function addSourceOps(doc: Document, sources: readonly Source[]): { ops: Op[]; tags: Map<string, string>; added: number } {
+  const ops: Op[] = [];
+  const tags = new Map<string, string>();
+  const known = new Map(Object.entries(doc.sources ?? {}));
+  let added = 0;
+  for (const s of sources) {
+    const same = [...known.values()].find((k) => sameSource(k, s));
+    const tag = same?.tag ?? makeTag(s, known, s.tag);
+    tags.set(s.tag, tag);
+    if (same) continue;
+    const source = { ...s, tag };
+    known.set(tag, source);
+    ops.push({ type: "setSource", tag, source });
+    added++;
+  }
+  return { ops, tags, added };
+}
+
+export function addSourcesCmd(sources: readonly Source[]): Command {
+  return (state) => {
+    const { ops } = addSourceOps(state.doc, sources);
+    return ops.length ? tr(ops, state.selection, "command") : null;
+  };
+}
+
+/** Ops that point citations at other sources. */
+function retagOps(doc: Document, tags: ReadonlyMap<string, string>): Op[] {
+  return Object.values(doc.fields ?? {}).flatMap((def): Op[] => {
+    if (def.spec?.type !== "CITATION" || !def.spec.items.some((it) => tags.has(it.tag))) return [];
+    const items: CitationItem[] = [];
+    for (const it of def.spec.items) {
+      const tag = tags.get(it.tag) ?? it.tag;
+      // Two sources of one citation can turn out to be one.
+      if (!items.some((x) => x.tag === tag && x.locator === it.locator)) items.push({ ...it, tag });
+    }
+    return [{ type: "setField", id: def.id, def: citationDef(def.id, items, def.spec.lcid) }];
+  });
+}
+
+/** Changes a source. Its tag can change too, and its citations follow. */
+export function editSourceCmd(tag: string, source: Source): Command {
+  return (state) => {
+    const others = new Map(Object.entries(state.doc.sources ?? {}));
+    others.delete(tag);
+    const next = { ...source, tag: source.tag === tag ? tag : makeTag(source, others, source.tag) };
+    const ops: Op[] = next.tag === tag ? [] : [{ type: "setSource", tag, source: null }];
+    ops.push({ type: "setSource", tag: next.tag, source: next });
+    if (next.tag !== tag) ops.push(...retagOps(state.doc, new Map([[tag, next.tag]])));
+    return tr(ops, state.selection, "command");
+  };
+}
+
+/** Citations of a source that is gone keep saying what they said. */
+export function removeSourcesCmd(tags: readonly string[]): Command {
+  return (state) => {
+    const gone = tags.filter((t) => state.doc.sources?.[t]);
+    if (gone.length === 0) return null;
+    return tr([...freezeOps(state.doc, gone), ...gone.map((tag): Op => ({ type: "setSource", tag, source: null }))], state.selection, "command");
+  };
+}
+
+/** Writes into the text what citations say now, where that is all that will be left of them. */
+function freezeOps(doc: Document, gone: readonly string[]): Op[] {
+  const derived = deriveCitations(doc);
+  return Object.values(doc.fields ?? {}).flatMap((def): Op[] => {
+    if (def.spec?.type !== "CITATION" || def.spec.items.some((it) => doc.sources?.[it.tag] && !gone.includes(it.tag))) return [];
+    const says = derived.citation(def.id);
+    if (!says) return [];
+    return findFieldRanges(doc, def.id).flatMap((r): Op[] => {
+      const block = blockById(doc, r.blockId)!;
+      const style = styleAtRuns(block.runs, r.start + 1)!;
+      if (textOfRuns(block.runs).slice(r.start, r.end) === plainText(says)) return [];
+      return [
+        { type: "deleteRange", blockId: r.blockId, start: r.start, end: r.end },
+        { type: "insertRuns", at: { blockId: r.blockId, offset: r.start }, runs: [{ text: plainText(says), style }] },
+      ];
+    });
+  });
+}
+
+/** Makes one source of several; every citation of the others follows. */
+export function mergeSourcesCmd(groups: readonly (readonly string[])[], merged: readonly Source[]): Command {
+  return (state) => {
+    const tags = new Map<string, string>();
+    const ops: Op[] = [];
+    groups.forEach((group, i) => {
+      const keep = group[0]!;
+      ops.push({ type: "setSource", tag: keep, source: { ...merged[i]!, tag: keep } });
+      for (const tag of group.slice(1)) {
+        tags.set(tag, keep);
+        ops.push({ type: "setSource", tag, source: null });
+      }
+    });
+    if (ops.length === 0) return null;
+    return tr([...ops, ...retagOps(state.doc, tags)], state.selection, "command");
+  };
+}
+
+/** How often each source is cited. */
+export function citationCounts(doc: Document): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const def of Object.values(doc.fields ?? {})) {
+    if (def.spec?.type !== "CITATION" || findFieldRanges(doc, def.id).length === 0) continue;
+    for (const tag of new Set(def.spec.items.map((it) => it.tag))) counts.set(tag, (counts.get(tag) ?? 0) + 1);
+  }
+  return counts;
+}
+
+// ---------------------------------------------------------------------------
+// Citations
+
+export const citationDef = (id: string, items: CitationItem[], lcid?: string): FieldDef => {
+  const spec = { type: "CITATION" as const, items, ...(lcid ? { lcid } : {}) };
+  return { id, instruction: buildInstruction(spec), name: "CITATION", kind: "builtin", spec };
+};
+
+/** What a new citation says where it stands, for the text that is kept with it. */
+function saysAfter(doc: Document, ops: readonly Op[], fieldId: string): string {
+  let after = doc;
+  for (const op of ops) after = applyOp(after, op).doc;
+  return plainText(deriveCitations(after).citation(fieldId) ?? []) || "(citation)";
+}
+
+/** Cites sources at the caret; those not in the document yet come along in `sources`. */
+export function insertCitationCmd(items: readonly CitationItem[], sources: readonly Source[] = []): Command {
+  return (state) => {
+    const base = withSelectionDeleted(state);
+    if (!base || items.length === 0) return null;
+    const block = blockById(state.doc, base.at.blockId);
+    if (!block) return null;
+    const add = addSourceOps(state.doc, sources);
+    const cited = items.map((it) => ({ ...it, tag: add.tags.get(it.tag) ?? it.tag }));
+    const { fieldId: _, footnoteRef, endnoteRef, link: __, ...style } = styleAtRuns(block.runs, base.at.offset) ?? bodyStyle(state.doc);
+    if (footnoteRef !== undefined || endnoteRef !== undefined) delete style.verticalAlign;
+    const id = freshId();
+    const lcid = documentLanguage(state.doc) === "uk" ? "1058" : undefined;
+    const ops: Op[] = [...base.ops, ...add.ops, { type: "setField", id, def: citationDef(id, cited, lcid) }];
+    const runs = (text: string): Op => ({ type: "insertRuns", at: base.at, runs: [{ text, style: { ...style, fieldId: id } }] });
+    const text = saysAfter(state.doc, [...ops, runs("?")], id);
+    ops.push(runs(text));
+    return tr(ops, caret(base.at.blockId, base.at.offset + text.length), "command");
+  };
+}
+
+const bodyStyle = (doc: Document): Run["style"] => ({ ...DEFAULT_CHAR_STYLE, ...(doc.stylesheet ? resolveStyle(doc.stylesheet, doc.stylesheet.defaultStyleId).char : {}) });
+
+export function editCitationCmd(fieldId: string, items: readonly CitationItem[], sources: readonly Source[] = []): Command {
+  return (state) => {
+    const def = state.doc.fields?.[fieldId];
+    if (def?.spec?.type !== "CITATION") return null;
+    if (items.length === 0) return removeCitationCmd(fieldId)(state);
+    const add = addSourceOps(state.doc, sources);
+    const cited = items.map((it) => ({ ...it, tag: add.tags.get(it.tag) ?? it.tag }));
+    return tr([...add.ops, { type: "setField", id: fieldId, def: citationDef(fieldId, cited, def.spec.lcid) }], state.selection, "command");
+  };
+}
+
+export function removeCitationCmd(fieldId: string): Command {
+  return (state) => {
+    const ranges = findFieldRanges(state.doc, fieldId);
+    const first = ranges[0];
+    if (!first) return null;
+    const ops = [...ranges].reverse().map((r): Op => ({ type: "deleteRange", blockId: r.blockId, start: r.start, end: r.end }));
+    return tr(ops, caret(first.blockId, first.start), "command");
+  };
+}
+
+// ---------------------------------------------------------------------------
+// The style, and the list of sources
+
+const bibliographiesIn = (blocks: readonly Block[]): CustomBlock[] => blocks.filter(isBibliography);
+export const bibliographyOf = (doc: Document): CustomBlock | undefined => bibliographiesIn(doc.blocks)[0];
+
+/** Another style: citations and the list follow by themselves, a heading over the list that
+ *  is still the one it came with is renamed. */
+export function setCitationStyleCmd(style: CitationStyleId): Command {
+  return (state) => {
+    const { doc } = state;
+    const was = deriveCitations(doc);
+    if (doc.citationSettings && was.style === style) return null;
+    const ops: Op[] = [{ type: "setCitationSettings", settings: { style } }];
+    const heading = bibliographyHeading(style, was.language);
+    for (const list of bibliographiesIn(doc.blocks)) {
+      const above = doc.blocks[doc.blocks.indexOf(list) - 1];
+      if (above?.kind !== "paragraph" || heading === was.heading || textOfRuns(above.runs) !== was.heading) continue;
+      ops.push(
+        { type: "insertText", at: { blockId: above.id, offset: 0 }, text: heading },
+        { type: "deleteRange", blockId: above.id, start: heading.length, end: heading.length + was.heading.length },
+      );
+    }
+    return tr(ops, state.selection, "command");
+  };
+}
+
+/** The heading and the list: where the caret is if that is an empty paragraph, else after the
+ *  paragraph it is in. In a table or a note it goes to the end of the document. */
+export function insertBibliographyCmd(all = false): Command {
+  return (state) => {
+    const { doc } = state;
+    const derived = deriveCitations(doc);
+    const ops: Op[] = [];
+    let sheet = doc.stylesheet ?? defaultStylesheet();
+    if (!sheet.styles.some((s) => s.id === BIBLIOGRAPHY_STYLE_ID || s.name.toLowerCase() === "bibliography")) {
+      const { para } = bibliographyLook(doc);
+      sheet = {
+        ...sheet,
+        styles: [...sheet.styles, {
+          id: BIBLIOGRAPHY_STYLE_ID, name: "Bibliography", type: "paragraph", basedOn: sheet.defaultStyleId, char: {},
+          para: { indentLeftPx: para.indentLeftPx, indentFirstLinePx: para.indentFirstLinePx },
+        }],
+      };
+      ops.push({ type: "setStylesheet", stylesheet: sheet });
+    }
+    const headingStyle = sheet.styles.find((s) => s.id === "Heading1" || s.name.toLowerCase() === "heading 1");
+    const look = headingStyle ? resolveStyle(sheet, headingStyle.id) : undefined;
+
+    const plain = resolveStyle(sheet, sheet.defaultStyleId);
+    const char = { ...DEFAULT_CHAR_STYLE, ...plain.char };
+    const heading: Paragraph = {
+      kind: "paragraph", id: freshId(), revision: 0,
+      runs: [{ text: derived.heading, style: { ...char, ...look?.char } }],
+      style: { ...DEFAULT_PARA_STYLE, ...plain.para, ...look?.para, namedStyle: headingStyle?.id ?? sheet.defaultStyleId },
+    };
+    const list: CustomBlock = { kind: "custom", id: freshId(), revision: 0, customType: BIBLIOGRAPHY_BLOCK, data: all ? { all: true } : {} };
+    const bi = state.selection ? doc.blocks.findIndex((b) => b.id === state.selection!.focus.blockId) : -1;
+    const here = doc.blocks[bi];
+    const empty = here?.kind === "paragraph" && textOfRuns(here.runs) === "" && !here.style.list;
+    const index = here ? (empty ? bi : bi + 1) : doc.blocks.length;
+    ops.push({ type: "insertBlock", index, block: heading }, { type: "insertBlock", index: index + 1, block: list });
+    // The caret needs somewhere to go on writing.
+    const after = doc.blocks[index];
+    if (after?.kind === "paragraph") return tr(ops, caret(after.id, 0), "command");
+    const next: Paragraph = {
+      kind: "paragraph", id: freshId(), revision: 0, runs: [{ text: "", style: char }],
+      style: { ...DEFAULT_PARA_STYLE, ...plain.para, namedStyle: sheet.defaultStyleId },
+    };
+    ops.push({ type: "insertBlock", index: index + 2, block: next });
+    return tr(ops, caret(next.id, 0), "command");
+  };
+}
+
+export function setBibliographyCmd(blockId: string, all: boolean): Command {
+  return (state) => {
+    const list = bibliographiesIn(state.doc.blocks).find((b) => b.id === blockId);
+    return list ? tr([{ type: "setCustomBlockData", blockId, data: all ? { all: true } : {} }], state.selection, "command") : null;
+  };
+}

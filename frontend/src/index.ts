@@ -12,6 +12,7 @@ import { isCollapsed, colorForId, userDisplayName, freshId, DEFAULT_CHAR_STYLE }
 import type { ResolvedBehavior, ResolvedTheme } from "./config";
 import { ZOOM_STEP } from "./uiConstants";
 import { adoptDocument, applyEdit, completeOp, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op } from "@cw/shared";
+import { citationItems, displayDocument, displayText, modelOffset } from "@cw/shared";
 import { bandParagraphs, blockById, buildTableGrid, containerListOf, gridOriginOfCell, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, styleAtRuns, styleOfCharAt, textOfRuns } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
 import { createLayoutEngine, type LayoutEngine } from "./layout/engine";
@@ -162,6 +163,7 @@ import {
   setRowPropsCmd,
   setTablePropsAtSelectionCmd,
 } from "./editor/commands";
+import { outsideCitations, wholeCitations } from "./editor/citations";
 import type { SdtType } from "@cw/shared";
 import { ICONS } from "./ui/icons";
 import type { CellSelection, Command, EditMode, EditorState, Transaction } from "./editor/state";
@@ -1102,7 +1104,7 @@ export function createEditor(
           ),
         )
       : blockLevelFieldRects(id);
-    paint.setFieldAdornment({ rects, label: def.name });
+    paint.setFieldAdornment({ rects, label: def.spec?.type === "CITATION" ? "Citation" : def.name });
   };
 
   /** Pixel rects for the active cell selection, normalized to whole merged cells. */
@@ -1171,8 +1173,19 @@ export function createEditor(
     if (message !== null || !selection || !isCollapsed(selection)) mirror.caret(message);
   };
 
+  /** Citations hold names and titles that nobody here spelled. */
+  const withoutCitations = new WeakMap<Paragraph, Paragraph>();
+  const proseOf = (p: Paragraph | undefined): Paragraph | undefined => {
+    if (!p || !p.runs.some((r) => citationItems(doc, r.style.fieldId))) return p;
+    let prose = withoutCitations.get(p);
+    if (!prose) {
+      prose = { ...p, runs: p.runs.map((r) => (citationItems(doc, r.style.fieldId) ? { ...r, style: { ...r.style, hidden: true } } : r)) };
+      withoutCitations.set(p, prose);
+    }
+    return prose;
+  };
   const spelling = createSpelling({
-    paragraph: (id) => blockById(doc, id),
+    paragraph: (id) => proseOf(blockById(doc, id)),
     caret: () => (selection && isCollapsed(selection) ? selection.focus : null),
     repaint: () => paint.invalidatePages(tree.pages.map((p) => p.index)),
     defaultLanguage: () => document.documentElement.lang || navigator.language || "en-US",
@@ -1245,6 +1258,7 @@ export function createEditor(
         }
       }
     }
+    if (next) next = outsideCitations(doc, next, selection?.focus ?? null);
     selection = next;
     cellSelection = null; // a text caret/selection supersedes a cell selection
     pendingStyle = null; // moving the caret drops the pending typing style
@@ -2497,6 +2511,8 @@ export function createEditor(
     blockId: string;
     start: number;
     end: number;
+    /** A citation, which can be found but not replaced. */
+    cited?: boolean;
   }
   let searchQuery: { q: string; matchCase: boolean; wholeWord: boolean } | null = null;
   let matches: Match[] = [];
@@ -2508,6 +2524,7 @@ export function createEditor(
     matches = [];
     if (!searchQuery || searchQuery.q.length === 0) return;
     const { q, matchCase, wholeWord } = searchQuery;
+    const display = displayDocument(doc);
     const needle = matchCase ? q : q.toLowerCase();
     // Body + cell paragraphs; band stories are excluded (their selection needs
     // story scope — find lands in the body, like Word's default scope).
@@ -2516,14 +2533,23 @@ export function createEditor(
     );
     for (const p of paragraphsOf(doc)) {
       if (bandIds.has(p.id)) continue;
-      const text = textOfRuns(p.runs);
+      // Citations are found by what they say, and taken whole.
+      const stretches = display?.stretches.get(p.id);
+      const text = stretches ? displayText(doc, p.runs) : textOfRuns(p.runs);
       const hay = matchCase ? text : text.toLowerCase();
       let from = 0;
       for (;;) {
         const i = hay.indexOf(needle, from);
         if (i < 0) break;
         const ok = !wholeWord || (!isWordChar(text[i - 1]) && !isWordChar(text[i + needle.length]));
-        if (ok) matches.push({ blockId: p.id, start: i, end: i + needle.length });
+        if (ok && stretches) {
+          const start = modelOffset(stretches, i);
+          const end = Math.max(start, modelOffset(stretches, i + needle.length));
+          const cited = stretches.some((s) => i < s.shownEnd && i + needle.length > s.shown);
+          const m = cited ? { blockId: p.id, ...wholeCitations(doc, p.id, start, Math.max(end, start + 1)), cited } : { blockId: p.id, start, end };
+          const last = matches[matches.length - 1];
+          if (!cited || last?.blockId !== p.id || last.end <= m.start) matches.push(m);
+        } else if (ok) matches.push({ blockId: p.id, start: i, end: i + needle.length });
         from = i + Math.max(1, needle.length);
       }
     }
@@ -2585,6 +2611,8 @@ export function createEditor(
   });
   const searchReplaceCurrent: Editor["searchReplaceCurrent"] = (replacement) => {
     if (matchIndex < 0 || !matches[matchIndex]) return searchState();
+    // What a citation says can't be typed over: on to the next.
+    if (matches[matchIndex]!.cited) return searchNav(1);
     dispatch(replaceMatchTr(matches[matchIndex]!, replacement));
     // afterMutation re-ran the search; land on the match now nearest that spot
     if (matches.length > 0) gotoMatch(Math.min(matchIndex, matches.length - 1));
@@ -2592,10 +2620,10 @@ export function createEditor(
   };
 
   const searchReplaceAll: Editor["searchReplaceAll"] = (replacement) => {
-    if (matches.length === 0) return 0;
-    const count = matches.length;
     // Back-to-front so earlier offsets stay valid — ONE transaction, one undo.
-    const all = [...matches].reverse();
+    const all = matches.filter((m) => !m.cited).reverse();
+    const count = all.length;
+    if (count === 0) return 0;
     const cmd: Command = () => ({
       ops: all.flatMap((m): Op[] => [
         { type: "deleteRange", blockId: m.blockId, start: m.start, end: m.end },
@@ -2848,7 +2876,7 @@ export function createEditor(
   // serializes as an HTML table + tab-separated text; otherwise the text range.
   const clipboardPayload = (): { html: string; text: string } | null => {
     if (cellSelection) {
-      const found = findTableById(doc, cellSelection.tableId);
+      const found = findTableById(displayDocument(doc)?.doc ?? doc, cellSelection.tableId);
       if (!found) return null;
       return tableRectToClipboard(found.table, {
         r0: cellSelection.anchor.row,
@@ -2859,7 +2887,7 @@ export function createEditor(
     }
     const o = orderedSelection();
     if (!o) return null;
-    const fragment = extractFragment(paragraphsOf(doc), o[0], o[1]);
+    const fragment = extractFragment(paragraphsOf(doc), o[0], o[1], doc);
     return { html: fragmentToHtml(fragment), text: fragmentToPlainText(fragment) };
   };
 

@@ -1,0 +1,224 @@
+import { describe, expect, it } from "vitest";
+import {
+  applyOp, blankDocument, blockById, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, displayDocument, isBibliography, textOfRuns,
+  type Block, type CitationItem, type CitationStyleId, type Document, type Op, type Paragraph, type Run, type Source,
+} from "@cw/shared";
+import { extractFragment, fragmentToHtml, fragmentToPlainText } from "../input/clipboard";
+import {
+  addSourcesCmd, bibliographyOf, citationAtPosition, citationCounts, editCitationCmd, editSourceCmd, insertBibliographyCmd,
+  insertCitationCmd, mergeSourcesCmd, outsideCitations, removeCitationCmd, removeSourcesCmd, setBibliographyCmd, setCitationStyleCmd,
+} from "./citations";
+import { deleteBackward, deleteForward, insertFragment, insertText, splitParagraph } from "./commands";
+import type { Command, EditorState } from "./state";
+
+const source = (tag: string, more: Partial<Source> = {}): Source => ({ tag, type: "book", title: `On ${tag}`, author: [{ family: tag, given: "Ann" }], year: "2020", ...more });
+const run = (text: string): Run => ({ text, style: { ...DEFAULT_CHAR_STYLE } });
+const para = (id: string, text: string): Paragraph => ({ kind: "paragraph", id, revision: 0, runs: [run(text)], style: { ...DEFAULT_PARA_STYLE } });
+const at = (blockId: string, offset: number) => ({ anchor: { blockId, offset }, focus: { blockId, offset } });
+
+/** Runs commands one after another, as an editor does, and can take each back. */
+class Bench {
+  state: EditorState;
+  private undos: { ops: Op[]; selection: EditorState["selection"] }[] = [];
+  constructor(blocks: Block[], tags: string[], style: CitationStyleId = "ieee", more: Partial<Document> = {}) {
+    const doc = { ...blankDocument(), blocks, sources: Object.fromEntries(tags.map((t) => [t, source(t)])), citationSettings: { style }, ...more };
+    this.state = { doc, selection: at(blocks[0]!.id, 0) };
+  }
+  at(blockId: string, offset: number): this {
+    this.state = { ...this.state, selection: at(blockId, offset) };
+    return this;
+  }
+  run(cmd: Command): this {
+    const trn = cmd(this.state);
+    if (!trn) throw new Error("the command did nothing");
+    let doc = this.state.doc;
+    const ops: Op[] = [];
+    for (const op of trn.ops) {
+      const r = applyOp(doc, op);
+      doc = r.doc;
+      ops.unshift(r.inverse);
+    }
+    this.undos.push({ ops, selection: this.state.selection });
+    this.state = { ...this.state, doc, selection: trn.selectionAfter };
+    return this;
+  }
+  undo(): this {
+    const u = this.undos.pop()!;
+    this.state = { ...this.state, doc: u.ops.reduce((d, op) => applyOp(d, op).doc, this.state.doc), selection: u.selection };
+    return this;
+  }
+  get shown(): string[] {
+    const doc = displayDocument(this.state.doc)?.doc ?? this.state.doc;
+    return doc.blocks.map((b) => (b.kind === "paragraph" ? textOfRuns(b.runs) : b.kind));
+  }
+  get caret(): number {
+    return this.state.selection!.focus.offset;
+  }
+}
+const cites = (...tags: string[]): CitationItem[] => tags.map((tag) => ({ tag }));
+
+describe("citing", () => {
+  it("puts a citation at the caret, and numbers it by its place", () => {
+    const b = new Bench([para("p", "One two.")], ["A", "B"]);
+    b.at("p", 7).run(insertCitationCmd(cites("A")));
+    expect(b.shown).toEqual(["One two[1]."]);
+    b.at("p", 3).run(insertCitationCmd(cites("B")));
+    expect(b.shown).toEqual(["One[1] two[2]."]);
+    // The text that was there is not rewritten.
+    expect(textOfRuns((b.state.doc.blocks[0] as Paragraph).runs)).toBe("One[1] two[1].");
+    b.undo();
+    expect(b.shown).toEqual(["One two[1]."]);
+    b.undo();
+    expect(b.shown).toEqual(["One two."]);
+    expect(b.state.doc.fields ?? {}).toEqual({});
+  });
+
+  it("brings a source along, and finds it if the document has it under another name", () => {
+    const b = new Bench([para("p", "x")], ["A"], "apa");
+    b.at("p", 1).run(insertCitationCmd(cites("lib1"), [source("lib1", { title: "On A", author: [{ family: "A", given: "Ann" }] })]));
+    expect(Object.keys(b.state.doc.sources!)).toEqual(["A"]);
+    b.run(insertCitationCmd(cites("A"), [source("A", { title: "Another work" })]));
+    expect(Object.keys(b.state.doc.sources!)).toEqual(["A", "A-2"]);
+    expect(b.shown).toEqual(["x(A, 2020b)(A, 2020a)"]);
+    b.undo();
+    expect(Object.keys(b.state.doc.sources!)).toEqual(["A"]);
+  });
+
+  it("works in a footnote", () => {
+    const b = new Bench([{ ...para("p", "x"), runs: [run("x"), { text: "1", style: { ...DEFAULT_CHAR_STYLE, footnoteRef: "n" } }] }], ["A"], "apa", { footnotes: { n: [para("note", "See .")] } });
+    b.at("note", 4).run(insertCitationCmd(cites("A")));
+    expect(textOfRuns(displayDocument(b.state.doc)!.doc.footnotes!["n"]![0]!.runs)).toBe("See (A, 2020).");
+  });
+
+  it("is edited and removed as one", () => {
+    const b = new Bench([para("p", "x.")], ["A", "B"], "apa");
+    b.at("p", 1).run(insertCitationCmd(cites("A")));
+    const c = citationAtPosition(b.state.doc, { blockId: "p", offset: 1 })!;
+    expect(c).toMatchObject({ start: 1, end: 10 });
+    b.run(editCitationCmd(c.fieldId, [{ tag: "A", suppressAuthor: true, locator: "5" }, { tag: "B" }]));
+    expect(b.shown).toEqual(["x(2020, p. 5; B, 2020)."]);
+    b.run(removeCitationCmd(c.fieldId));
+    expect(b.shown).toEqual(["x."]);
+    b.undo().undo();
+    expect(b.shown).toEqual(["x(A, 2020)."]);
+  });
+
+  it("is deleted in one go, from either side", () => {
+    const b = new Bench([para("p", "x.")], ["A"], "apa");
+    b.at("p", 1).run(insertCitationCmd(cites("A")));
+    b.run(deleteBackward());
+    expect(b.shown).toEqual(["x."]);
+    b.undo();
+    b.at("p", 1).run(deleteForward());
+    expect(b.shown).toEqual(["x."]);
+    expect(b.caret).toBe(1);
+  });
+
+  it("doesn't take in what is typed beside it", () => {
+    const b = new Bench([para("p", "")], ["A"], "apa");
+    b.at("p", 0).run(insertCitationCmd(cites("A"))).run(insertText(" says"));
+    b.at("p", 0).run(insertText("So "));
+    expect(b.shown).toEqual(["So (A, 2020) says"]);
+    b.at("p", 3 + "(A, 2020)".length).run(splitParagraph());
+    expect(b.shown).toEqual(["So (A, 2020)", " says"]);
+  });
+
+  it("keeps the caret and selections outside", () => {
+    const b = new Bench([para("p", "ab")], ["A"], "apa");
+    b.at("p", 1).run(insertCitationCmd(cites("A")));
+    const { doc } = b.state;
+    const move = (from: number, to: number): number => outsideCitations(doc, at("p", to), { blockId: "p", offset: from }).focus.offset;
+    expect(move(1, 2)).toBe(10);
+    expect(move(10, 9)).toBe(1);
+    expect(move(0, 3)).toBe(1);
+    expect(move(0, 8)).toBe(10);
+    expect(move(0, 1)).toBe(1);
+    expect(outsideCitations(doc, { anchor: { blockId: "p", offset: 0 }, focus: { blockId: "p", offset: 7 } }, null)).toMatchObject({ anchor: { offset: 0 }, focus: { offset: 10 } });
+  });
+});
+
+describe("the list of sources", () => {
+  it("comes with a heading and follows the citations", () => {
+    const b = new Bench([para("p", "Text")], ["A", "B", "C"]);
+    b.at("p", 4).run(insertCitationCmd(cites("B"))).run(insertBibliographyCmd());
+    expect(b.shown).toEqual(["Text[1]", "References", "[1]\tA. B, On B, 2020.", ""]);
+    expect(blockById(b.state.doc, b.state.doc.blocks[1]!.id)!.style.namedStyle).toBe("Heading1");
+    expect(b.state.doc.stylesheet!.styles.some((s) => s.id === "Bibliography")).toBe(true);
+    b.at("p", 0).run(insertCitationCmd(cites("A")));
+    expect(b.shown.slice(0, 4)).toEqual(["[1]Text[2]", "References", "[1]\tA. A, On A, 2020.", "[2]\tA. B, On B, 2020."]);
+    b.run(setBibliographyCmd(bibliographyOf(b.state.doc)!.id, true));
+    expect(b.shown).toContain("[3]\tA. C, On C, 2020.");
+    b.run(removeCitationCmd(citationAtPosition(b.state.doc, { blockId: "p", offset: 0 })!.fieldId));
+    expect(b.shown[2]).toBe("[1]\tA. B, On B, 2020.");
+  });
+
+  it("is in the language of the document", () => {
+    const b = new Bench([para("p", "Як показано у праці")], ["A"], "dstu");
+    b.at("p", 19).run(insertCitationCmd(cites("A"))).run(insertBibliographyCmd());
+    expect(b.shown[1]).toBe("Список використаних джерел");
+  });
+
+  it("goes with another style in one step, and so does its heading unless it was changed", () => {
+    const b = new Bench([para("p", "x")], ["A"], "apa");
+    b.at("p", 1).run(insertCitationCmd(cites("A"))).run(insertBibliographyCmd()).run(setCitationStyleCmd("mla"));
+    expect(b.shown).toEqual(["x(A)", "Works Cited", expect.stringContaining("A, Ann. On A."), ""]);
+    b.undo();
+    expect(b.shown.slice(0, 2)).toEqual(["x(A, 2020)", "References"]);
+    b.at(b.state.doc.blocks[1]!.id, 0).run(insertText("My ")).run(setCitationStyleCmd("mla"));
+    expect(b.shown[1]).toBe("My References");
+  });
+});
+
+describe("sources", () => {
+  it("are added once, each under a tag of its own", () => {
+    const b = new Bench([para("p", "x")], ["A"]);
+    b.run(addSourcesCmd([source("A"), source("A", { title: "Other" }), source("", { title: "Third", author: [{ family: "Lee" }], year: "2019" })]));
+    expect(Object.keys(b.state.doc.sources!)).toEqual(["A", "A-2", "Lee2019"]);
+  });
+
+  it("can change their tag, and citations follow", () => {
+    const b = new Bench([para("p", "x")], ["A"], "apa");
+    b.at("p", 1).run(insertCitationCmd(cites("A"))).run(editSourceCmd("A", source("Renamed", { year: "1999" })));
+    expect(b.shown).toEqual(["x(Renamed, 1999)"]);
+    expect(citationCounts(b.state.doc)).toEqual(new Map([["Renamed", 1]]));
+    b.undo();
+    expect(b.shown).toEqual(["x(A, 2020)"]);
+  });
+
+  it("leave their citations as they read when they are deleted", () => {
+    const b = new Bench([para("p", "xy")], ["A", "B"]);
+    b.at("p", 2).run(insertCitationCmd(cites("B"))).at("p", 1).run(insertCitationCmd(cites("A")));
+    expect(b.shown).toEqual(["x[1]y[2]"]);
+    b.run(removeSourcesCmd(["B"]));
+    expect(b.shown).toEqual(["x[1]y[2]"]);
+    b.undo();
+    expect(Object.keys(b.state.doc.sources!)).toEqual(["A", "B"]);
+  });
+
+  it("are merged with their citations", () => {
+    const b = new Bench([para("p", "x")], ["A", "B"], "apa");
+    b.at("p", 1).run(insertCitationCmd(cites("A", "B")));
+    b.run(mergeSourcesCmd([["A", "B"]], [source("A", { publisher: "North" })]));
+    expect(b.shown).toEqual(["x(A, 2020)"]);
+    expect(Object.keys(b.state.doc.sources!)).toEqual(["A"]);
+  });
+});
+
+describe("copying a citation", () => {
+  it("copies what it says, and keeps it a citation for this editor", () => {
+    const b = new Bench([para("p", "xy")], ["A", "B"]);
+    b.at("p", 2).run(insertCitationCmd(cites("B"))).at("p", 1).run(insertCitationCmd(cites("A")));
+    const { doc } = b.state;
+    const p = doc.blocks[0] as Paragraph;
+    const fragment = extractFragment([p], { blockId: "p", offset: 4 }, { blockId: "p", offset: 8 }, doc);
+    expect(fragmentToPlainText(fragment)).toBe("y[2]");
+    expect(fragmentToHtml(fragment)).toMatch(/<span data-wordcanvas-citation="[^"<]*&quot;tag&quot;:&quot;B&quot;/);
+
+    // Into another document, which has another source of that name.
+    const other = new Bench([para("q", "")], [], "apa", { sources: { B: source("B", { title: "Something else" }) } });
+    other.run(insertFragment({ inline: true, blocks: [{ runs: [{ text: "[2]", style: { ...DEFAULT_CHAR_STYLE, fieldId: "new" } }], style: DEFAULT_PARA_STYLE }], citations: { fields: new Map([["new", cites("B")]]), sources: [source("B")] } }));
+    expect(Object.keys(other.state.doc.sources!)).toEqual(["B", "B-2"]);
+    expect(other.shown).toEqual(["(B, 2020)"]);
+    expect(isBibliography(other.state.doc.blocks[0]!)).toBe(false);
+  });
+});

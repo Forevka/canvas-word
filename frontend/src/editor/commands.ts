@@ -27,11 +27,12 @@ import {
   textOfRuns,
   words,
 } from "@cw/shared";
+import { addSourceOps, citationDef, wholeCitations } from "./citations";
 import type { DocFragment } from "../input/clipboard";
 import { deletePageGroupOps, pinPageBreakBeforeOps, reorderPageGroupsOps } from "../layout/pageGroups";
 import type { Command, EditorState, Transaction, TransactionOrigin } from "./state";
 
-const caret = (blockId: string, offset: number): DocSelection => ({
+export const caret = (blockId: string, offset: number): DocSelection => ({
   anchor: { blockId, offset },
   focus: { blockId, offset },
 });
@@ -132,7 +133,7 @@ function deleteRangeOps(state: EditorState, from: DocPosition, to: DocPosition):
   return ops;
 }
 
-function withSelectionDeleted(
+export function withSelectionDeleted(
   state: EditorState,
 ): { ops: Op[]; at: DocPosition } | null {
   const sel = state.selection;
@@ -144,7 +145,7 @@ function withSelectionDeleted(
   return { ops, at: from };
 }
 
-const tr = (ops: Op[], selectionAfter: DocSelection | null, origin: TransactionOrigin): Transaction => ({
+export const tr = (ops: Op[], selectionAfter: DocSelection | null, origin: TransactionOrigin): Transaction => ({
   ops,
   selectionAfter,
   origin,
@@ -178,6 +179,14 @@ export function insertFragment(fragment: DocFragment): Command {
     const ops = base.ops;
     const at = base.at;
     const first = fragment.blocks[0]!;
+    // Citations come with their sources, which may have another name here.
+    if (fragment.citations) {
+      const { ops: sources, tags } = addSourceOps(state.doc, fragment.citations.sources);
+      ops.push(...sources);
+      for (const [id, items] of fragment.citations.fields) {
+        ops.push({ type: "setField", id, def: citationDef(id, items.map((it) => ({ ...it, tag: tags.get(it.tag) ?? it.tag }))) });
+      }
+    }
 
     if (fragment.inline) {
       const len = textOfRuns(first.runs).length;
@@ -229,9 +238,9 @@ export function deleteBackward(): Command {
     }
     const { blockId, offset } = sel.focus;
     if (offset > 0) {
-      const start = prevGrapheme(textOfBlock(state.doc, blockId), offset);
+      const { start, end } = wholeCitations(state.doc, blockId, prevGrapheme(textOfBlock(state.doc, blockId), offset), offset);
       return tr(
-        [{ type: "deleteRange", blockId, start, end: offset }],
+        [{ type: "deleteRange", blockId, start, end }],
         caret(blockId, start),
         "typing",
       );
@@ -323,8 +332,8 @@ export function deleteForward(): Command {
     const { blockId, offset } = sel.focus;
     const text = textOfBlock(state.doc, blockId);
     if (offset < text.length) {
-      const end = nextGrapheme(text, offset);
-      return tr([{ type: "deleteRange", blockId, start: offset, end }], caret(blockId, offset), "typing");
+      const { start, end } = wholeCitations(state.doc, blockId, offset, nextGrapheme(text, offset));
+      return tr([{ type: "deleteRange", blockId, start, end }], caret(blockId, start), "typing");
     }
     const found = containerOf(state.doc, blockId);
     if (!found) {

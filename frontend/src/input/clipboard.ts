@@ -4,7 +4,8 @@
 // Paste: whitelist-map incoming HTML onto runs + paragraph styles via DOMParser.
 
 import type { Block, CharStyle, GridRect, ParaStyle, Paragraph, Run, TableBlock } from "@cw/shared";
-import type { DocPosition } from "@cw/shared";
+import type { CitationItem, DocPosition, Document, Source } from "@cw/shared";
+import { citationItems, cleanItems, cleanSource, deriveCitations, displayRuns, freshId } from "@cw/shared";
 import { buildTableGrid, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, normalizeRect, normalizeRuns, sliceRuns } from "@cw/shared";
 import { textOfRuns } from "@cw/shared";
 
@@ -17,6 +18,8 @@ export interface DocFragment {
   blocks: FragmentBlock[];
   /** True for a partial single paragraph (inline paste, no paragraph breaks). */
   inline: boolean;
+  /** What the citations in it cite, by the `fieldId` of their runs. */
+  citations?: { fields: Map<string, CitationItem[]>; sources: Source[] };
 }
 
 const DEFAULT_CHAR: CharStyle = DEFAULT_CHAR_STYLE;
@@ -25,8 +28,26 @@ const DEFAULT_PARA: ParaStyle = DEFAULT_PARA_STYLE;
 // ---------------------------------------------------------------------------
 // Extraction
 
-/** `paras` is the story's paragraph list (body incl. cells, or one band). */
-export function extractFragment(paras: Paragraph[], from: DocPosition, to: DocPosition): DocFragment {
+/** `paras` is the story's paragraph list (body incl. cells, or one band). With `doc`, citations
+ *  are taken along as what they say, and as citations. */
+export function extractFragment(paras: Paragraph[], from: DocPosition, to: DocPosition, doc?: Document): DocFragment {
+  const fragment = extractRuns(paras, from, to);
+  const fields = new Map<string, CitationItem[]>();
+  for (const b of fragment.blocks) {
+    for (const r of b.runs) {
+      const items = doc && citationItems(doc, r.style.fieldId);
+      if (items) fields.set(r.style.fieldId!, [...items]);
+    }
+  }
+  if (!doc || fields.size === 0) return fragment;
+  const derived = deriveCitations(doc);
+  for (const b of fragment.blocks) b.runs = displayRuns(b.runs, derived)?.runs ?? b.runs;
+  const tags = new Set([...fields.values()].flat().map((it) => it.tag));
+  fragment.citations = { fields, sources: [...tags].flatMap((t) => doc.sources?.[t] ?? []) };
+  return fragment;
+}
+
+function extractRuns(paras: Paragraph[], from: DocPosition, to: DocPosition): DocFragment {
   const blocks = paras;
   const fi = paras.findIndex((b) => b.id === from.blockId);
   const ti = paras.findIndex((b) => b.id === to.blockId);
@@ -71,10 +92,40 @@ function runToHtml(run: Run): string {
   return s.link ? `<a href="${escapeHtml(s.link)}">${span}</a>` : span;
 }
 
+/** Marks a citation for our own paste; any other program sees its text. */
+const CITATION_ATTR = "data-wordcanvas-citation";
+
+function runsToHtml(runs: Run[], citations: DocFragment["citations"]): string {
+  let html = "";
+  for (let i = 0; i < runs.length; ) {
+    const id = runs[i]!.style.fieldId;
+    const items = id === undefined ? undefined : citations?.fields.get(id);
+    if (!items) {
+      html += runToHtml(runs[i++]!);
+      continue;
+    }
+    const sources = citations!.sources.filter((s) => items.some((it) => it.tag === s.tag)).map(({ carried: _, ...s }) => s);
+    html += `<span ${CITATION_ATTR}="${escapeHtml(JSON.stringify({ items, sources })).replace(/"/g, "&quot;")}">`;
+    for (; i < runs.length && runs[i]!.style.fieldId === id; i++) html += runToHtml(runs[i]!);
+    html += "</span>";
+  }
+  return html;
+}
+
+function readCitation(json: string): { items: CitationItem[]; sources: Source[] } | null {
+  try {
+    const { items, sources } = JSON.parse(json) as { items?: unknown; sources?: unknown };
+    const cited = cleanItems(items);
+    return cited.length ? { items: cited, sources: Array.isArray(sources) ? sources.flatMap((s) => cleanSource(s) ?? []) : [] } : null;
+  } catch {
+    return null;
+  }
+}
+
 export function fragmentToHtml(fragment: DocFragment): string {
   const paras = fragment.blocks.map((b) => {
     const css = `text-align:${b.style.align};line-height:${b.style.lineHeight}`;
-    return `<p style="${css}">${b.runs.map(runToHtml).join("")}</p>`;
+    return `<p style="${css}">${runsToHtml(b.runs, fragment.citations)}</p>`;
   });
   return paras.join("");
 }
@@ -182,6 +233,8 @@ export function htmlToFragment(html: string): DocFragment | null {
   const blocks: FragmentBlock[] = [];
   let current: Run[] = [];
   let currentAlign: ParaStyle["align"] = "left";
+  const fields = new Map<string, CitationItem[]>();
+  const sources: Source[] = [];
 
   const flush = (): void => {
     if (current.length === 0) return;
@@ -213,6 +266,17 @@ export function htmlToFragment(html: string): DocFragment | null {
       const ta = node.style.textAlign;
       if (ta === "center" || ta === "right" || ta === "justify") currentAlign = ta;
     }
+    const citation = readCitation(node.getAttribute(CITATION_ATTR) ?? "");
+    if (citation) {
+      // A new citation, that says the same: editing one copy must leave the other alone.
+      const id = freshId();
+      fields.set(id, citation.items);
+      sources.push(...citation.sources);
+      const first = node.firstElementChild instanceof HTMLElement ? parseInlineStyle(node.firstElementChild, style) : style;
+      const { link: _, ...own } = first;
+      current.push({ text: node.textContent || "(citation)", style: { ...own, italic: style.italic, fieldId: id } });
+      return;
+    }
     const childStyle = parseInlineStyle(node, style);
     for (const child of Array.from(node.childNodes)) walk(child, childStyle);
     if (isBlock) flush();
@@ -221,5 +285,5 @@ export function htmlToFragment(html: string): DocFragment | null {
   walk(parsed.body, DEFAULT_CHAR);
   flush();
   if (blocks.length === 0) return null;
-  return { blocks, inline: blocks.length === 1 };
+  return { blocks, inline: blocks.length === 1, ...(fields.size ? { citations: { fields, sources } } : {}) };
 }

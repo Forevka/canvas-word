@@ -11,7 +11,8 @@ import {
 } from "@chenglou/pretext/rich-inline";
 import type { Block, CharStyle, CustomBlock, Document, EquationBlock, ImageBlock, LineNumbering, Paragraph, ParaStyle, Run, SectionBreakType, SectionProps, ShapeBlock, TableBlock, TableCell, TabStop } from "@cw/shared";
 import { getBlockType } from "../blockRegistry";
-import { effectiveFractions, isHiddenParagraph, resolveSections } from "@cw/shared";
+import { displayDocument, effectiveFractions, isHiddenParagraph, resolveSections } from "@cw/shared";
+import { mapDerivedText } from "./derivedText";
 // Section resolution moved to the shared model core; re-export so existing
 // importers of these from "./engine" (and the layout tests) keep working.
 export { effectiveSection, resolveSections } from "@cw/shared";
@@ -257,10 +258,12 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
       touched = rawBand === null ? new Set<string>() : null;
       touchedBands = rawBand === null ? new Set<string>() : null;
       try {
-        const tree = layoutDocument(doc, getLines, (p) => {
+        const display = displayDocument(doc);
+        const tree = layoutDocument(display?.doc ?? doc, getLines, (p) => {
           touched?.add(p.id);
           return prepCache.get(p);
         }, rawBand, getMeasuredTable, getBandLayout);
+        if (display) mapDerivedText(tree, display);
         if (touched) {
           for (const id of linesCache.keys()) if (!touched.has(id)) linesCache.delete(id);
           for (const id of tableCache.keys()) if (!touched.has(id)) tableCache.delete(id);

@@ -33,6 +33,7 @@ import {
   paragraphAt,
   replaceParagraphAt,
   styleAtRuns,
+  styleOfCharAt,
   textOfRuns,
   type ParaLocation,
 } from "./text";
@@ -325,6 +326,16 @@ export function sliceRuns(runs: Run[], start: number, end: number): Run[] {
 
 function fallbackStyle(runs: Run[], offset: number): CharStyle {
   return styleAtRuns(runs, offset) ?? { ...DEFAULT_CHAR_STYLE };
+}
+
+/** The style for text typed at the edge of a citation, which must not become part of it. */
+function besideCitation(doc: Document, runs: Run[], offset: number, given: CharStyle | undefined): CharStyle | undefined {
+  const style = given ?? styleAtRuns(runs, offset);
+  const id = style?.fieldId;
+  if (!style || id === undefined || doc.fields?.[id]?.spec?.type !== "CITATION") return given;
+  if (offset > 0 && styleOfCharAt(runs, offset - 1)?.fieldId === id && styleOfCharAt(runs, offset)?.fieldId === id) return given;
+  const { fieldId: _, ...beside } = style;
+  return beside;
 }
 
 export function insertTextInRuns(runs: Run[], offset: number, text: string, style?: CharStyle): Run[] {
@@ -620,7 +631,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
   switch (op.type) {
     case "insertText": {
       const { loc, block } = mustLocate(doc, op.at.blockId);
-      const runs = insertTextInRuns(block.runs, op.at.offset, op.text, op.style);
+      const runs = insertTextInRuns(block.runs, op.at.offset, op.text, besideCitation(doc, block.runs, op.at.offset, op.style));
       const len = op.text.length;
       return {
         doc: replaceParagraphAt(doc, loc, bump(block, runs)),

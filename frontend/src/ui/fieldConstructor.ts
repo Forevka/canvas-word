@@ -240,6 +240,8 @@ export function showFieldConstructor(opts: FieldConstructorOptions): FieldConstr
         return [{ text: spec.bookmark || "(no bookmark)", style: { ...opts.baseStyle } }];
       case "PAGEREF":
         return [{ text: spec.bookmark ? "1" : "(no bookmark)", style: { ...opts.baseStyle } }];
+      case "CITATION":
+        return [];
       default: {
         const runs = evaluateIf(spec);
         return runs.length ? runs : [{ text: "(empty)", style: { ...opts.baseStyle } }];

@@ -12,7 +12,7 @@
 
 import type { EditorState } from "../editor/state";
 import type { Block, Document, ImageBlock } from "@cw/shared";
-import { CARRIED_OBJECT, type CarriedObject, isCollapsed, styleById, textOfBlock, textOfRuns } from "@cw/shared";
+import { bibliographyParagraphs, CARRIED_OBJECT, type CarriedObject, deriveCitations, displayText, isBibliography, isCollapsed, styleById, textOfBlock, textOfRuns } from "@cw/shared";
 
 export interface A11yMirror {
   /** Take over the document and selection, after a moment: on a long document this must not
@@ -91,7 +91,7 @@ export function describe(doc: Document, blocks: Block[], out: Node[]): void {
     list(b.kind === "paragraph" && !!b.style.list && level === null);
     if (b.kind === "paragraph") {
       const role = level !== null ? "heading" : inList ? "item" : "paragraph";
-      out.push({ blockId: b.id, role, level: level ?? (inList ? b.style.list!.level : undefined), text: textOfRuns(b.runs) });
+      out.push({ blockId: b.id, role, level: level ?? (inList ? b.style.list!.level : undefined), text: displayText(doc, b.runs) });
     } else if (b.kind === "table") {
       out.push({ blockId: null, role: "table-open", text: b.description ?? b.caption });
       for (const row of b.rows) {
@@ -112,6 +112,9 @@ export function describe(doc: Document, blocks: Block[], out: Node[]): void {
     else if (b.kind === "custom" && b.customType === CARRIED_OBJECT) {
       const { label, alt } = b.data as CarriedObject;
       out.push({ blockId: b.id, role: "object", text: alt ? `${label}: ${alt}` : label });
+    }
+    else if (isBibliography(b)) {
+      out.push({ blockId: b.id, role: "object", text: ["List of sources", ...bibliographyParagraphs(doc, b, deriveCitations(doc)).map((p) => textOfRuns(p.runs))].join("\n") });
     }
     // Shapes (floating, anchored) and other custom blocks are announced through the
     // F6 drawing-object layer, not the in-flow reading mirror.

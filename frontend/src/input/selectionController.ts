@@ -10,7 +10,7 @@
 
 import type { Document, ImageBlock, Paragraph } from "@cw/shared";
 import type { DocPosition, DocSelection } from "@cw/shared";
-import { isCollapsed } from "@cw/shared";
+import { displayDocument, isCollapsed } from "@cw/shared";
 import {
   words,
   blockById,
@@ -922,7 +922,8 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
     // HTML table + tab-separated text, ahead of any (stale) text selection.
     const cell = deps.getCellSelection();
     if (cell) {
-      const found = findTableById(deps.getDoc(), cell.tableId);
+      const doc = deps.getDoc();
+      const found = findTableById(displayDocument(doc)?.doc ?? doc, cell.tableId);
       if (found) {
         const { html, text } = tableRectToClipboard(found.table, {
           r0: cell.anchor.row,
@@ -941,7 +942,7 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
     const tree = deps.getTree();
     const cmp = comparePositions(tree, sel.anchor, sel.focus, scope());
     const [from, to] = cmp <= 0 ? [sel.anchor, sel.focus] : [sel.focus, sel.anchor];
-    const fragment = extractFragment(paragraphs(), from, to);
+    const fragment = extractFragment(paragraphs(), from, to, deps.getDoc());
     ev.clipboardData?.setData("text/html", fragmentToHtml(fragment));
     ev.clipboardData?.setData("text/plain", fragmentToPlainText(fragment));
     ev.preventDefault();
