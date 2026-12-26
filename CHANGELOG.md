@@ -134,6 +134,8 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
 ### Fixed
 - A table row that is taller than a page continues on the next page, line by line in all its cells. Before, the rest of
   it was on no page. A row that is kept together begins on a new page first.
+- Text beside a picture keeps to the margin when it has an indent and is centred or aligned right, and goes below a
+  picture that leaves no room for a few letters.
 - A footnote whose number stands beside a picture is shown.
 - A file that asks for an impossible number of columns, or for impossible margins or page numbers, no longer stops the
   editor or the export.

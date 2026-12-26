@@ -62,6 +62,29 @@ describe("a note whose number stands beside a picture", () => {
   });
 });
 
+describe("text beside a picture", () => {
+  const PAGE_RIGHT = 720; // 816 wide with 96 of margin
+  const right = (b: PlacedBlock): number => Math.max(...b.lines.flatMap((l) => l.fragments.map((f) => b.x + f.x + f.width)));
+
+  it("ends at the margin when it is aligned right and has a left indent", () => {
+    const tree = layout(doc([picture("pic", 200, 200), para("p", "aligned right", { align: "right", indentLeftPx: 36 }), para("q", "in the middle", { align: "center", indentLeftPx: 36 })]));
+    expect(right(placed(tree.pages[0]!, "p")[0]!)).toBeCloseTo(PAGE_RIGHT);
+    const q = placed(tree.pages[0]!, "q")[0]!;
+    const from = 96 + 200 + 10 + 36;
+    expect(q.x + q.lines[0]!.fragments[0]!.x - from).toBeCloseTo(PAGE_RIGHT - right(q));
+  });
+
+  it("goes below a picture that leaves no room for a few letters", () => {
+    const beside = (widthPx: number, style: Partial<ParaStyle> = {}): PlacedBlock => placed(layout(doc([picture("pic", widthPx, 200), para("p", words(20), { ...style, shading: "#eeeeee" })])).pages[0]!, "p")[0]!;
+    const narrow = beside(600);
+    expect(right(narrow)).toBeLessThanOrEqual(PAGE_RIGHT);
+    expect(narrow.y + narrow.lines[0]!.y).toBeGreaterThanOrEqual(96 + 200);
+    expect(narrow.paraDecor!.height).toBeGreaterThanOrEqual(bottomOf(narrow) - narrow.y);
+    expect(beside(500).lines[0]!.y).toBe(0);
+    expect(beside(560, { indentLeftPx: 48 }).lines[0]!.fragments[0]!.x).toBeLessThan(100);
+  });
+});
+
 describe("a table row that is taller than a page", () => {
   /** Paragraphs of a line each. */
   const lines = (id: string, n: number): Paragraph[] => Array.from({ length: n }, (_, i) => para(`${id}${i}`, `${id} line ${i}`, { widowControl: false }));

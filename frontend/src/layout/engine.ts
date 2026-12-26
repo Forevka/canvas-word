@@ -113,8 +113,6 @@ function lowestOf(blocks: PlacedBlock[], from: number, to = blocks.length): numb
   return lowest;
 }
 
-const sumLineHeights = (lines: LineBox[]): number => lines.reduce((h, l) => h + l.height, 0);
-
 export interface LayoutOptions {
   /** Band being story-edited: rendered RAW ({page} tokens literal, real block
    *  ids) so geometry offsets align with the model during editing. */
@@ -1810,6 +1808,7 @@ function layoutDocument(
   }
   let floats: Float[] = [];
   const FLOAT_GUTTER = 10;
+  const MIN_LINE = 24; // the narrowest line beside a picture
 
   /** Line box available at vertical position yy within the CURRENT column, shrunk by
    *  active floats. Left/right floats shrink one edge; a centered float carves the
@@ -1834,9 +1833,9 @@ function layoutDocument(
       if (leftOk && rightOk) return { x0, width: leftW, right: { x0: rightX0, width: rightW } };
       if (leftOk) return { x0, width: leftW };
       if (rightOk) return { x0: rightX0, width: rightW };
-      // Shape spans (nearly) the whole column — neither gap fits text.
+      return { x0, width: 0 }; // the shape spans (nearly) the whole column
     }
-    return { x0, width: Math.max(40, x1 - x0) };
+    return { x0, width: Math.max(0, x1 - x0) };
   };
 
   const floatsActiveAt = (yy: number): boolean => floats.some((f) => f.bottom > yy);
@@ -2013,8 +2012,9 @@ function layoutDocument(
     // built — once before each page-break reset and once at the end — so a boxed
     // paragraph beside a float still renders its decoration (per chunk).
     const decorateFloat = (): void => {
-      if (placed && placed.lines.length) {
-        const d = paraDecorFor(p.style, colWidth - indentOf(p) - rightIndentOf(p), sumLineHeights(placed.lines));
+      const last = placed?.lines[placed.lines.length - 1];
+      if (placed && last) {
+        const d = paraDecorFor(p.style, colWidth - indentOf(p) - rightIndentOf(p), last.y + last.height);
         if (d) placed.paraDecor = d;
       }
     };
@@ -2065,17 +2065,25 @@ function layoutDocument(
 
       for (;;) {
         const snapshot = runCursors.slice();
-        const box = lineBoxAt(y);
         const indent = first ? p.style.indentFirstLinePx : 0;
+        const indents = indentOf(p) + indent + rightIndentOf(p);
+        let top = y;
+        let box = lineBoxAt(top);
+        // Too narrow for a few letters: the text goes on below the picture.
+        while (box.width - indents < MIN_LINE && floatsActiveAt(top)) {
+          top = Math.min(...floats.filter((f) => f.bottom > top).map((f) => f.bottom));
+          box = lineBoxAt(top);
+        }
         const bl = breakNextLine(
           p,
           seg,
-          Math.max(24, box.width - indentOf(p) - indent - rightIndentOf(p)),
+          Math.max(MIN_LINE, box.width - indents),
           cursor,
           runStarts,
           runCursors,
         );
         if (bl === null) break;
+        y = top;
         // Centered-float band (issue #232): continue the SAME visual line into the
         // right-hand gap that flanks the shape, so text wraps on both sides. Broken
         // from the same runCursors right after the left gap, so reading order is
@@ -2084,7 +2092,7 @@ function layoutDocument(
           ? breakNextLine(
               p,
               seg,
-              Math.max(24, box.right.width - rightIndentOf(p)),
+              Math.max(MIN_LINE, box.right.width - rightIndentOf(p)),
               bl.end,
               runStarts,
               runCursors,
@@ -2108,7 +2116,7 @@ function layoutDocument(
           bl.frags = r.frags;
           bl.width = r.width;
         }
-        const slack = box.width - indent - rightIndentOf(p) - bl.width;
+        const slack = box.width - indents - bl.width;
         let startX = box.x0 - colX() + indent;
         if (palign === "center") startX += slack / 2;
         else if (palign === "right") startX += slack;
