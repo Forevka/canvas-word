@@ -284,26 +284,30 @@ try {
       await b4.setDocument({ ...doc, blocks: [p("first", "Start"), { kind: "table", id: "t", revision: 0, colFractions: [1], rows }, p("last", "End")] });
       h.setMode("suggest");
     });
-    const chosen = () => page.evaluate(async () => {
-      const h = await b4.whenReady();
-      const id = h.reviewAtCaret()?.id;
-      return h.getReview().suggestions.find((s) => s.id === id)?.structural?.inverse.row.cells[0].blocks[0].id ?? null;
-    });
-    const caret = (blockId) => page.evaluate(async (id) => (await b4.whenReady()).setSelection({ anchor: { blockId: id, offset: 0 }, focus: { blockId: id, offset: 0 } }), blockId);
-    for (const name of ["three", "one"]) {
-      await caret(name);
-      await page.locator("#b [data-ribbon-tab=table]").click();
-      await page.locator('#b button[title="Delete row"]').locator("visible=true").first().click();
+    const left = () => page.evaluate(async () => (await b4.whenReady()).getReview().suggestions.map((s) => s.structural.inverse.row.cells[0].blocks[0].id).sort().join());
+    const button = async (tab, name) => {
+      await page.locator(`#b [data-ribbon-tab=${tab}]`).click();
+      await page.locator(`#b button[title="${name}"]`).locator("visible=true").first().click();
+    };
+    await clickInto("b");
+    const toStart = async (down) => {
+      await focus("b");
+      await page.keyboard.press("Control+Home");
+      for (let i = 0; i < down; i++) await page.keyboard.press("ArrowDown");
+    };
+    for (const down of [3, 1]) {
+      await toStart(down);
+      await button("table", "Delete row");
     }
-    await caret("first");
-    assert.equal(await chosen(), null, "a row is nowhere near the caret");
-    const next = (direction) => page.evaluate(async (d) => (await b4.whenReady()).goToReview("suggestion", d), direction);
-    const seen = [];
-    for (const direction of [1, 1, 1, -1]) {
-      await next(direction);
-      seen.push(await chosen());
-    }
-    assert.deepEqual(seen, ["one", "three", "one", "three"]);
+    assert.equal(await left(), "one,three");
+    await toStart(0);
+    await button("review", "Accept and go to the next suggestion");
+    assert.equal(await left(), "one,three", "a row is nowhere near the caret, so it only goes there");
+    await button("review", "Next suggestion");
+    await button("review", "Accept and go to the next suggestion");
+    assert.equal(await left(), "one", "the second row was gone to");
+    await button("review", "Accept and go to the next suggestion");
+    assert.equal(await left(), "", "it went on to the other one");
     await page.evaluate(() => b4.destroy());
   });
 

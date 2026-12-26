@@ -316,7 +316,6 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   cell that begins in the deleted row or column stays, with its text. As in Word, "Insert row below" in a cell over several rows adds
   one under the first of them, and "Delete column" in a cell over several columns deletes them all. The same in suggestions, which Word gets and gives back, and in `insertTableRowAt` and `deleteColumnByHeader` of the `DocumentEditor`.
 - A deleted row whose suggestion is rejected comes back with each cell in its column, also when columns were added or deleted meanwhile.
-- **Rejecting several deleted rows one by one could lose their text**, where a merged cell was in them or the rows beside them were gone, too.
 - A row that was added or deleted with Word's tracked changes in the middle of a merged cell is a suggestion here, too. Before, it was accepted.
 - **A page moved in "Organize Pages" keeps what others type on it.** Before, the page went to its new place as it was for the
   person who moved it, and undoing the move brought back the old text, too. When two people moved the same page, it was there
