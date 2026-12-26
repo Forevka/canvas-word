@@ -107,8 +107,8 @@ function plainStyle(style: CharStyle): CharStyle {
 
 /** Pasted runs of a field are a field of their own, not more of the one they came from.
  *  Citations come with their sources, which may have another tag here, or as mere text. */
-function withOwnFields(pasted: Pasted, doc: Document, citations = true): { pasted: Pasted; ops: Op[] } {
-  const { ops, tags } = addSourceOps(doc, (citations && pasted.sources) || []);
+function withOwnFields(pasted: Pasted, { doc, shared }: EditorState, citations = true): { pasted: Pasted; ops: Op[] } {
+  const { ops, tags } = addSourceOps(doc, (citations && pasted.sources) || [], shared);
   if (!pasted.fields) return { pasted, ops };
   const ids = new Map<string, string>();
   for (const [old, instruction] of Object.entries(pasted.fields)) {
@@ -170,7 +170,7 @@ export interface PasteOptions {
 
 export function insertPasted(source: Pasted, options: PasteOptions = {}): Command {
   return (state) => {
-    const { pasted, ops: fieldOps } = withOwnFields({ ...source, blocks: source.blocks.flatMap((b) => (b.kind === "table" && isSparse(b) ? asLines(b) : [b])) }, state.doc, options.citations);
+    const { pasted, ops: fieldOps } = withOwnFields({ ...source, blocks: source.blocks.flatMap((b) => (b.kind === "table" && isSparse(b) ? asLines(b) : [b])) }, state, options.citations);
     const only = pasted.blocks.length === 1 ? pasted.blocks[0]! : null;
     if (only?.kind === "table") {
       const filled = fillCells(state, only, fieldOps);

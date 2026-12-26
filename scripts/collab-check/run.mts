@@ -510,6 +510,53 @@ try {
     assert.deepEqual([await text(ada), await notes(ada)], [before, []]);
   });
 
+  await step("a source comes with its citation, also for those who weren't told of it", async () => {
+    const sources = (p: Page): Promise<string[]> => p.evaluate(async () => Object.values<any>((await (window as any).editor.whenReady()).getDocument().sources ?? {}).map((s) => s.title).sort());
+    const cite = async (word: string): Promise<void> => {
+      await clickText(ada);
+      await ada.keyboard.press("End");
+      await ada.keyboard.press("Control+Alt+c");
+      await ada.getByRole("combobox", { name: "Source" }).fill(word);
+      await ada.keyboard.press("Enter");
+      await ada.locator(".cw-cite-chosen").waitFor();
+      await ada.keyboard.press("Enter");
+      await ada.locator(".cw-cite-modal").waitFor({ state: "detached" });
+    };
+    const before = await text(ada);
+    await ada.locator('.rib-tab[data-ribbon-tab="references"]').click();
+    await ada.locator('button[title^="Sources"]').click();
+    await ada.getByRole("button", { name: "Import…" }).click();
+    await ada.locator(".cw-cite-modal textarea").fill("@book{a, title={On rivers}, author={Doe, Ann}, year={2020}}\n@book{b, title={On lakes}, author={Roe, Bo}, year={2021}}");
+    await ada.getByRole("button", { name: "Import", exact: true }).click();
+    await until("the sources at another writer's", async () => (await sources(cy)).length === 2);
+    await ada.keyboard.press("Escape");
+    await ada.locator(".cw-cite-modal").waitFor({ state: "detached" });
+    await cite("rivers");
+    const cited = await text(ada);
+    assert(cited.includes("(Doe, 2020)"), cited);
+    for (const again of [false, true]) {
+      await clickText(ada);
+      await ada.keyboard.press("End");
+      await ada.keyboard.press("Shift+ArrowLeft");
+      await ada.keyboard.press("Delete");
+      await until("the deletion", async () => (await text(ada)) !== cited && (await text(cy)) === (await text(ada)) && (await badge(ada)) === "Saved");
+      const claims = { sub: "max", name: "Max Doe", doc: docId, role: "read", history: false };
+      const max = await open("vi", docId, (page) =>
+        page.route("**/api/doc-token*", (r) => r.fulfill({ body: signDocToken({ kid: "default", secret }, { ...claims, exp: Math.floor(Date.now() / 1000) + TOKEN_SECONDS }) })),
+      );
+      // What was never cited is no secret.
+      assert.deepEqual([await sources(max), await sources(cy)], [["On lakes"], ["On lakes", "On rivers"]]);
+      if (again) await cite("rivers");
+      else for (let i = 0; i < 20 && (await text(ada)) !== cited; i++) await ada.keyboard.press("Control+z");
+      await until("the citation everywhere", async () => (await text(max)) === cited && (await text(cy)) === cited);
+      assert.deepEqual(await sources(max), ["On lakes", "On rivers"]);
+      await max.context().close();
+    }
+    for (let i = 0; i < 20 && (await sources(ada)).length > 0; i++) await ada.keyboard.press("Control+z");
+    assert.deepEqual([await text(ada), await sources(ada)], [before, []]);
+    await until("the same at another writer's", async () => (await text(cy)) === before && (await sources(cy)).length === 0);
+  });
+
   await step("the session outlives its tokens", async () => {
     await new Promise((r) => setTimeout(r, Math.max(0, started + 2.5 * TOKEN_SECONDS * 1000 - Date.now())));
     await type(cy, " STILL HERE");

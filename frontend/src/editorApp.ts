@@ -628,6 +628,7 @@ const isAutoformatOn = (rule: AutoformatRule): boolean => {
 const takesCitations = (): boolean => !sync || sync.serverProtocol >= 2;
 const editorOpts = {
   takesCitations,
+  shared: () => !!sync,
   // An older server doesn't know the operation, and must not be sent it.
   takesCaptionLists: () => !sync || sync.serverProtocol >= 2,
   surfaces,
