@@ -11,7 +11,7 @@ import type { MathBox } from "../../layout/math/mathBox";
 import { isHuge } from "../../media/imageSize";
 import { checkPng } from "./png";
 import { drawnFamily, MATH_FONT_FAMILY } from "../../fonts/clones";
-import { JOINED_SCRIPT } from "../../layout/bidi";
+import { JOINED_SCRIPT, levelsFor, visualOrder } from "../../layout/bidi";
 import {
   cellBorderDash,
   cellBorderWidth,
@@ -122,30 +122,52 @@ const mirrored = (c: string): string => {
   return i < 0 ? c : MIRRORED[i ^ 1]!;
 };
 
+/** `text` of embedding level `level` in pieces that each read one way, in the order they are seen. A
+ *  line is reordered only as a whole paragraph is laid out: list labels, what follows a tab and field
+ *  results can hold both directions at once. */
+function directions(text: string, level: number): { text: string; rtl: boolean }[] {
+  const base = (level & 1) as 0 | 1;
+  const levels = RTL_CHAR.test(text) ? levelsFor(text, base) : null;
+  // Latin letters in a run marked right-to-left are still read from the left.
+  if (!levels) return [{ text, rtl: base === 1 && !LTR_LETTER.test(text) }];
+  const runs: { text: string; level: number }[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const last = runs.at(-1);
+    if (last?.level === levels[i]) last!.text += text[i];
+    else runs.push({ text: text[i]!, level: levels[i]! });
+  }
+  return visualOrder(runs.map((r) => r.level)).map((i) => ({ text: runs[i]!.text, rtl: (runs[i]!.level & 1) === 1 }));
+}
+
 /** Draw text on one line. What the face lacks comes from its stand-ins (see segmentByFace), as it was measured.
  *  `level` is the bidi embedding level of a fragment in a line that has been reordered.
  *  `spaced` is the letter spacing of the run and the width that the text was laid out with. */
-function drawText(ctx: PaintCtx, text: string, family: string, s: { bold?: boolean; italic?: boolean }, sizePx: number, color: string, x: number, baselineY: number, wordSpacing = 0, level = 0, spaced?: { px: number; width: number }): void {
-  // Latin letters in a run marked right-to-left are still read from the left.
-  const rtl = (level & 1) === 1 && !LTR_LETTER.test(text);
+function drawText(ctx: PaintCtx, text: string, family: string, s: { bold?: boolean; italic?: boolean }, sizePx: number, color: string, x: number, baselineY: number, wordSpacing = 0, level = 0, spaced?: { px: number; width: number; hang: number }): void {
   const segments = (t: string) => ctx.textSegments?.(t, family, !!s.bold, !!s.italic) ?? [{ text: t, pdfkitName: ctx.font(family, !!s.bold, !!s.italic), widthAt: () => 0 }];
   // Tc is added after every glyph, and a mark that no letter has ready made is a glyph of its own.
   // Such text, and joined letters as on screen, is not spaced: its spaces are, and the whole is stretched.
-  if (spaced) text = text.normalize("NFC");
-  const stretched = !!spaced && (JOINED_SCRIPT.test(text) || /\p{M}/u.test(text));
+  const stretched = !!spaced && (JOINED_SCRIPT.test(text) || /\p{M}/u.test(text.normalize("NFC")));
+  // Spaces beyond the end of a line are not in the width to stretch to.
+  if (spaced) text = (stretched && spaced.hang ? text.slice(0, -spaced.hang) : text).normalize("NFC");
   const spacing = stretched ? 0 : spaced?.px ?? 0;
   if (stretched) wordSpacing += spaced!.px;
-  const parts = wordSpacing ? text.match(/[^ ]* |[^ ]+/g)! : [text];
   // pdfkit's own word spacing drops the spaces at the ends and keeps the words in logical order,
   // so the words are placed here, each with the space after it.
-  const segs = parts.flatMap(segments);
-  if (rtl) segs.reverse();
+  const segs = directions(text, level).flatMap(({ text: t, rtl }) => {
+    const words = wordSpacing ? t.match(/[^ ]* |[^ ]+/g)! : [t];
+    // A font that shifts a glyph makes pdfkit place the next one itself, without the letter spacing:
+    // letters of a right-to-left script are placed one at a time.
+    const parts = spacing && RTL_CHAR.test(t) ? words.flatMap((w) => [...graphemes.segment(w)].map((g) => g.segment)) : words;
+    const own = parts.flatMap(segments).map((seg) => ({ ...seg, rtl }));
+    return rtl ? own.reverse() : own;
+  });
   const spaces = (t: string): number => t.split(" ").length - 1;
   if (stretched) {
     const laid = segs.reduce((w, seg) => w + seg.widthAt(sizePx) + spaces(seg.text) * wordSpacing, 0);
     ctx.doc.save().scale(spaced!.width / (laid || spaced!.width), 1, { origin: [x, baselineY] });
   }
   for (const seg of segs) {
+    const { rtl } = seg;
     // fontkit, which shapes for pdfkit, turns around the glyphs of text in a right-to-left script and
     // of no other, so brackets or spaces on their own are turned here, and so are numbers that are of
     // such a script but read from the left. It never mirrors.
@@ -454,7 +476,7 @@ function paintLine(ctx: PaintCtx, block: PlacedBlock, line: LineBox, baselineY: 
     // Character width scaling (w:w): the fragment box already reserves the scaled
     // advance, so stretch the glyphs horizontally about the fragment's left edge.
     const wScale = widthScale(s);
-    const spaced = s.letterSpacingPx ? { px: s.letterSpacingPx, width: frag.width / wScale } : undefined;
+    const spaced = s.letterSpacingPx ? { px: s.letterSpacingPx, width: frag.width / wScale, hang: frag.hang ?? 0 } : undefined;
 
     if (wScale !== 1) doc.save().scale(wScale, 1, { origin: [x, baselineY + vShift] });
     drawText(ctx, frag.text, drawnFamily(s), s, sizePx, rp.color, x, baselineY + vShift, frag.wordSpacingPx ?? 0, frag.level, spaced);

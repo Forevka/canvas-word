@@ -240,6 +240,11 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Right-to-left text keeps the spaces between words**, on screen, in print and in the PDF: one space of a line
   was lost and the line stood a space away from its margin. In the PDF, words in one stretch of text also stay in
   their order, brackets face the right way, and numbers in Arabic digits read from the left.
+- Hebrew and Arabic in list labels, behind a tab of a left-to-right paragraph and in field results was printed backwards
+  in the PDF, and a number in such a field result came out turned around.
+- Spaced Hebrew letters lay over each other in the PDF in fonts that shift letters into place.
+- Non-breaking spaces of justified lines were widened on screen, so those lines ran past the margin. They keep their
+  width, as in Word.
 - **Enter after a page break no longer starts another page.** After Ctrl+Enter every new paragraph had a page break of its own.
   The same goes for a column break, for pasting several lines there, and for a picture or table put into that paragraph.
   "Page break before" isn't repeated either, whether it comes from a Word file or from a style.

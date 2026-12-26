@@ -1235,6 +1235,8 @@ function splitFragByLevel(rf: RawFrag, levels: Int8Array): RawFrag[] {
   const s = frag.startOffset;
   const e = frag.endOffset;
   const startLevel = levels[s] ?? 0;
+  const hang = rf.spaces < countSpaces(frag.text) ? frag.text.length - frag.text.trimEnd().length : 0;
+  if (hang) frag.hang = hang;
   // Keep collapsed-whitespace fragments and field results (PAGE/{page} tokens are
   // resolved as ONE fragment by a later post-pass — splitting "{page}" across the
   // brace/letter level boundary would stop the token from ever matching) atomic.
@@ -1254,7 +1256,8 @@ function splitFragByLevel(rf: RawFrag, levels: Int8Array): RawFrag[] {
   // Letter spacing is counted per character, as pretext does; the measure alone omits it.
   const spacing = frag.style.letterSpacingPx ?? 0;
   const natural = (text: string): number => measureTextWidth(text, font) + (spacing && spacing * [...graphemes.segment(text)].length);
-  const fullW = natural(frag.text) || frag.width;
+  const shown = frag.text.length - hang;
+  const fullW = natural(frag.text.slice(0, shown)) || frag.width;
   const out: RawFrag[] = [];
   let spaces = rf.spaces;
   for (let k = 0; k < bounds.length - 1; k++) {
@@ -1263,7 +1266,7 @@ function splitFragByLevel(rf: RawFrag, levels: Int8Array): RawFrag[] {
     const sub = frag.text.slice(a, b);
     // Proportional width keeps the sub-pieces summing to the fragment's measured width.
     // Guard fullW===0 (zero-width control/combining runs) so we never emit NaN.
-    const w = fullW > 0 ? (natural(sub) / fullW) * frag.width : 0;
+    const w = fullW > 0 ? (natural(frag.text.slice(a, Math.min(b, shown))) / fullW) * frag.width : 0;
     const own = Math.min(spaces, countSpaces(sub));
     spaces -= own;
     out.push({
@@ -1277,6 +1280,7 @@ function splitFragByLevel(rf: RawFrag, levels: Int8Array): RawFrag[] {
         endOffset: s + b,
         width: w,
         level: levels[s + a] ?? startLevel,
+        ...(hang ? { hang: Math.max(0, b - Math.max(a, shown)) } : {}),
       },
     });
   }

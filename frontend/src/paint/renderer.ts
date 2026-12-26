@@ -46,6 +46,8 @@ import {
   bulletShapeFor,
   paraDecorBox,
   resolveShapePaint,
+  justifiedWidth,
+  fillJustified,
 } from "./paintStyle";
 import type { RunPaint, BulletShape } from "./paintStyle";
 import type { UnderlineStyle } from "@cw/shared";
@@ -1647,8 +1649,8 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         // paragraph text like Word (handled by runPaint's link normalization).
         const rp = runPaintFor(s);
         ctx.fillStyle = rp.color;
-        (ctx as CanvasRenderingContext2D & { wordSpacing: string }).wordSpacing =
-          `${frag.wordSpacingPx ?? 0}px`;
+        const wordSpacing = frag.wordSpacingPx ?? 0;
+        (ctx as CanvasRenderingContext2D & { wordSpacing: string }).wordSpacing = `${wordSpacing}px`;
         // RTL fragment: anchor at its RIGHT edge with an RTL base so the canvas
         // shapes/orders the glyphs correctly (matters for Arabic joining and for
         // neutrals at the run edges). LTR uses the default left anchor.
@@ -1660,7 +1662,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         // edge to fill it. RTL anchors at the NATURAL right edge so the post-scale
         // right edge lands at x + frag.width.
         letterSpacing(s.letterSpacingPx ?? 0);
-        const wScale = spacing && JOINED_SCRIPT.test(frag.text) ? frag.width / (ctx.measureText(frag.text).width || frag.width) : widthScale(s);
+        const wScale = spacing && JOINED_SCRIPT.test(frag.text) ? frag.width / (justifiedWidth(ctx, frag.hang ? frag.text.slice(0, -frag.hang) : frag.text, wordSpacing) || frag.width) : widthScale(s);
         const anchorX = rtl ? x + frag.width / wScale : x;
         if (wScale !== 1) {
           ctx.save();
@@ -1668,7 +1670,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
           ctx.scale(wScale, 1);
           ctx.translate(-x, 0);
         }
-        ctx.fillText(frag.text, anchorX, baselineY + vShift);
+        fillJustified(ctx, frag.text, anchorX, baselineY + vShift, wordSpacing, rtl);
         if (wScale !== 1) ctx.restore();
 
         const th = decorationThickness(s.fontSizePx);
