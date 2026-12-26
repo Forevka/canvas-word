@@ -33,6 +33,7 @@ const CSS = `
 .cw-ref-body{padding:2px 14px 6px;display:flex;flex-direction:column;gap:10px;overflow:auto;}
 .cw-ref-row{display:flex;flex-wrap:wrap;gap:10px;}
 .cw-ref-field{display:flex;flex-direction:column;gap:4px;flex:1 1 150px;min-width:0;}
+.cw-ref-body>.cw-ref-field{flex:none;}
 .cw-ref-field label{font-size:12px;color:#605e5c;}
 .cw-ref-field input,.cw-ref-field select{box-sizing:border-box;width:100%;min-height:30px;border:1px solid #c8c6c4;border-radius:6px;padding:0 9px;font:inherit;color:#201f1e;background:#fff;}
 .cw-ref-field select[size]{padding:4px;height:172px;}

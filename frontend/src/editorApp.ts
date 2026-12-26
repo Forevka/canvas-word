@@ -136,7 +136,7 @@ import {
   pageSetupAt,
 } from "./editor/commands";
 import { numberEquationCmd, setHeadingNumberingCmd, updateCaptionListCmd, updateCaptionListsCmd } from "./editor/referenceCommands";
-import { headingNumberingOf, isHiddenBookmark } from "@cw/shared";
+import { headingNumberingOf, isHiddenBookmark, listMarkers } from "@cw/shared";
 import { defaultStylesheet, styleById, styleType } from "@cw/shared";
 import { bulletListDefinition, numberListDefinition, paragraphsOf, textOfRuns } from "@cw/shared";
 import { containerListOf, locateParagraph } from "@cw/shared";
@@ -3835,13 +3835,15 @@ if (toolbar) {
 
     const build = (): void => {
       const collected: Entry[] = [];
+      const numbers = listMarkers(editor.getDocument());
       editor.getDocument().blocks.forEach((b, index) => {
         if (b.kind !== "paragraph") return;
         const level = headingLevel(b.style.namedStyle);
         if (level === null) return;
         const text = b.runs.map((r) => r.text).join("").trim();
         if (text === "") return; // skip empty heading-styled paragraphs (structural artifacts)
-        collected.push({ id: b.id, index, level, text });
+        const number = numbers.get(b.id);
+        collected.push({ id: b.id, index, level, text: number ? `${number} ${text}` : text });
       });
       entries = collected;
       // Re-render only when the heading set / collapse / filter changed, so
