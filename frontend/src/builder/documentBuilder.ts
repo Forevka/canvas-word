@@ -339,7 +339,7 @@ export class DocumentBuilder extends StoryBuilder {
 
   /** Insert the list of sources, under a heading in the document's language. It lists what is
    *  cited, also after this call, and follows when that changes. Set .citationStyle() first,
-   *  since the heading goes by it. */
+   *  since the heading goes by it. The heading has no number, also where headings are numbered. */
   bibliography(opts: BibliographyOptions = {}): this {
     const { stylesheet, heading, list } = newBibliography(this.ctx.doc, opts.all ?? false, () => this.ctx.ids.next());
     if (stylesheet) this.ctx.doc.stylesheet = stylesheet;

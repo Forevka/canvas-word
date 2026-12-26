@@ -139,6 +139,9 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
   were written 15.9 cm wide, so they ran off the page or stayed too narrow. Their cells have the same padding, too. A table from
   a Word file keeps its widths to the twip, and after dragging a column Word shows it where it was put.
 - A cross-reference keeps the look of the text around it when Word updates it. It took the size of the caption or heading.
+- A heading whose number was taken off doesn't get it back when the `.docx` is opened again. In the builder,
+  `clearList()` after `withStyle("Heading1")` makes one without a number, such as "Contents" or "Preface"; that of a
+  bibliography never has one.
 - A header or footer of a section's own is saved. Before, it was lost, and Word refused the file when the document had none.
 - Roman and letter page numbers in headers and footers stay so when a `.docx` is opened.
 - "Keep with next" works in table rows, as in Word: a row stays with the next one when the first paragraph of its first

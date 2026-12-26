@@ -729,6 +729,7 @@
 ./builder class ParagraphBuilder.charStyle
 ./builder class ParagraphBuilder.checkbox
 ./builder class ParagraphBuilder.citation
+./builder class ParagraphBuilder.clearList
 ./builder class ParagraphBuilder.color
 ./builder class ParagraphBuilder.comboBox
 ./builder class ParagraphBuilder.contentControl

@@ -400,6 +400,9 @@ export declare class ParagraphBuilder<P extends StoryBuilder> {
    *  carry formatting `.list()` cannot express (rich runs, a named style, spacing).
    *  `listId` should reference a definition registered via `.listDefinition()`. */
   listItem(listId: string, level?: number): this;
+  /** Out of the list that the paragraph's style has: a heading without a number where
+   *  headings are numbered, such as "Preface". Call it after withStyle(). */
+  clearList(): this;
   /** Escape the paragraph scope explicitly (block-starting calls do it implicitly). */
   end(): P;
 
@@ -485,7 +488,7 @@ export declare class DocumentBuilder extends StoryBuilder {
   citationStyle(style: CitationStyleId): this;
   /** Insert the list of sources, under a heading in the document's language. It lists what is
    *  cited, also after this call, and follows when that changes. Set .citationStyle() first,
-   *  since the heading goes by it. */
+   *  since the heading goes by it. The heading has no number, also where headings are numbered. */
   bibliography(opts?: BibliographyOptions): this;
   /** Set how many words the document should get; the editor shows it next to the word
    *  count. Non-positive values are ignored. */
