@@ -12,6 +12,7 @@
 //   text in a paragraph       follows offsets, splits and merges
 //   setRuns (restyling)       replays concurrent typing onto the runs it writes
 //   rows, columns, blocks     indexes shift past concurrent inserts and removals
+//   rows that carry text      get what others did in them (transformTables.ts)
 //   everything else           the later write to the same thing wins
 //
 // An op whose target is gone becomes [] where that is known here, and otherwise
@@ -28,6 +29,7 @@ import { applyOp, sliceRuns, type MergedParagraph, type Op } from "./model/ops";
 import type { DocPosition } from "./model/position";
 import { isHiddenBookmark } from "./captions";
 import { textOfRuns } from "./model/text";
+import { transformTables } from "./transformTables";
 
 export type Side = "left" | "right";
 type OpOf<T extends Op["type"]> = Extract<Op, { type: T }>;
@@ -303,9 +305,7 @@ function slotOf(op: Op): string | null {
     case "setTableAlign":
       return op.blockId;
     case "setRowHeight":
-    case "setTableRow":
       return `${op.tableId}:${op.rowIndex}`;
-    case "setTableStructure":
     case "setTableStyleRef":
       return op.tableId;
     case "setListDefinition":
@@ -346,6 +346,8 @@ export function transformOp(a: Op, b: Op, side: Side): Op[] {
     const yields = a.type === "setSource" && b.type === "setSource" && a.source && !a.lost && b.lost;
     if (slot !== null && slot === slotOf(b) && !yields) return [];
   }
+  const inTable = transformTables(a, b, side);
+  if (inTable) return inTable;
   switch (a.type) {
     case "splitParagraph":
       return transformSplit(a, b, side);

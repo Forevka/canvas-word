@@ -48,7 +48,8 @@ export function buildTableGrid(t: TableBlock): TableGrid {
       while (col < cols && slots[ri]![col] !== undefined) col++;
       if (col >= cols) break; // ragged overflow — drop the rest
       const colSpan = Math.max(1, cell.colSpan ?? 1);
-      const rowSpan = Math.max(1, cell.rowSpan ?? 1);
+      // Rows it reached into may have been deleted.
+      const rowSpan = Math.min(rows - ri, Math.max(1, cell.rowSpan ?? 1));
       const slot: GridSlot = { cell, ri, ci, originRow: ri, originCol: col, rowSpan, colSpan };
       for (let r = 0; r < rowSpan && ri + r < rows; r++) {
         for (let c = 0; c < colSpan && col + c < cols; c++) {

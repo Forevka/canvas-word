@@ -231,7 +231,9 @@ Per-op rewrite rules:
   insert·removeTableRow / insert·removeTableColumn** → applied unchanged (doc
   stays live) and emit `addSuggestion{structural, structural:{op, inverse,
   blockId}}`. The exact inverse is harvested from `applyOp` at intercept time.
-  Accept drops the record; reject re-applies the stored inverse. The record hangs
+  Accept drops the record; reject re-applies the stored inverse, at the place where
+  its subject is now. For a column, the inverse holds the whole table as it was: reject
+  takes only the column from it (`columnTakenBack`). The record hangs
   on `blockId` (the created/merged/removed block, or the host table) and is GC'd
   when that block no longer exists. Paint marks it with a block-level change-bar
   (no text range to highlight).

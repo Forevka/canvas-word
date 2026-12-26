@@ -2484,7 +2484,8 @@ export function mergeCellsCmd(): Command {
     const grid = buildTableGrid(range.table);
     const rect = normalizeRect(grid, range.rect);
     if (rect.r0 === rect.r1 && rect.c0 === rect.c1) return null; // single cell — nothing to merge
-    const topLeft = grid.slots[rect.r0]![rect.c0]!.cell;
+    const topLeft = grid.slots[rect.r0]![rect.c0]?.cell;
+    if (!topLeft) return null; // a row that is too short
     const colSpan = rect.c1 - rect.c0 + 1;
     const rowSpan = rect.r1 - rect.r0 + 1;
     const merged: TableCell = {
@@ -3327,7 +3328,7 @@ export function setCellTextDirectionCmd(
 
 /** Toggle the boolean row props (w:cantSplit / w:tblHeader) on every row the
  *  selection covers. A falsy patch value clears the flag; an empty resulting
- *  `props` object is dropped. Reuses setTableStructure (cells are untouched, so
+ *  `props` object is dropped. One setTableRow per row (cells are untouched, so
  *  carets survive). */
 export function setRowPropsCmd(
   patch: { cantSplit?: boolean; repeatHeader?: boolean },
@@ -3336,9 +3337,9 @@ export function setRowPropsCmd(
   return (state) => {
     const rr = selectedRowRange(state, range);
     if (!rr) return null;
-    let changed = false;
-    const rows = rr.table.rows.map((row, ri) => {
-      if (ri < rr.r0 || ri > rr.r1) return row;
+    const ops: Op[] = [];
+    rr.table.rows.forEach((row, rowIndex) => {
+      if (rowIndex < rr.r0 || rowIndex > rr.r1) return;
       const props: RowProps = { ...(row.props ?? {}) };
       let rowChanged = false;
       for (const key of Object.keys(patch) as (keyof typeof patch)[]) {
@@ -3347,16 +3348,12 @@ export function setRowPropsCmd(
           if (props[key] !== undefined) { delete props[key]; rowChanged = true; }
         } else if (props[key] !== true) { props[key] = true; rowChanged = true; }
       }
-      if (!rowChanged) return row;
-      changed = true;
-      if (Object.keys(props).length === 0) {
-        const { props: _drop, ...rest } = row;
-        return rest;
-      }
-      return { ...row, props };
+      if (!rowChanged) return;
+      const { props: _drop, ...rest } = row;
+      ops.push({ type: "setTableRow", tableId: rr.table.id, rowIndex, row: Object.keys(props).length === 0 ? rest : { ...rest, props } });
     });
-    if (!changed) return null;
-    return tr([structureOp(rr.table, rows)], state.selection, "command");
+    if (ops.length === 0) return null;
+    return tr(ops, state.selection, "command");
   };
 }
 

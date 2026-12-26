@@ -13,6 +13,7 @@ import { applyOp, applyStylePatchToRuns, containerOf, tableById, type Op } from 
 import { completeOp } from "../shareOps";
 import type { Block, Document } from "../model/document";
 import { blockById, blockIndexOf, containerListOf, locateParagraph } from "../model/text";
+import { columnTakenBack } from "../transformTables";
 import type { ReviewLayer, Suggestion } from "./model";
 import { applyReviewOp, type ReviewOp } from "./ops";
 import { rebaseReview } from "./rebase";
@@ -88,6 +89,11 @@ export function structuralRejectOps(doc: Document, s: Suggestion): Op[] {
   } else if (op.type === "removeTableRow" && inverse.type === "insertTableRow") {
     const rows = tableById(doc, op.tableId)?.rows.length ?? 0;
     ops = [{ ...inverse, rowIndex: Math.min(inverse.rowIndex, rows) }];
+  } else if ((op.type === "insertTableColumn" || op.type === "removeTableColumn") && inverse.type === "setTableStructure") {
+    // The inverse has the whole table with the text from back then.
+    const table = tableById(doc, op.tableId);
+    const back = table && columnTakenBack(table, op, inverse);
+    ops = back ? [back] : [];
   }
   try {
     ops.reduce((d, o) => applyOp(d, o).doc, doc);

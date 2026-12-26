@@ -29,6 +29,7 @@ import { own } from "../citations/clean";
 import { BAND_CONTAINERS } from "./document";
 import type { MathEquation } from "./math";
 import { sdtPathEq } from "./sdt";
+import { missingCell, rowChange, tableChange } from "./tableChange";
 import { DEFAULT_CHAR_STYLE } from "./defaults";
 import type { DocPosition } from "./position";
 import {
@@ -138,8 +139,11 @@ export type Op =
   | { type: "setEquationAlign"; blockId: string; align: "left" | "center" | "right" }
   | { type: "setEquationScale"; blockId: string; scale: number }
   | { type: "setCustomBlockData"; blockId: string; data: unknown }
-  | { type: "setTableRow"; tableId: string; rowIndex: number; row: TableRow }
-  | { type: "setTableStructure"; tableId: string; rows: TableRow[]; colFractions?: number[] }
+  /** This and the next carry text that others may be changing. `change` says what of it is new,
+   *  so that both can be kept (transformTables.ts); applying them doesn't need it. completeOp()
+   *  fills it in. Without it, all of it counts as new. */
+  | { type: "setTableRow"; tableId: string; rowIndex: number; row: TableRow; change?: TableChange }
+  | { type: "setTableStructure"; tableId: string; rows: TableRow[]; colFractions?: number[]; change?: TableChange }
   | { type: "setTableStyleRef"; tableId: string; styleId: string | null; condOverrides?: import("./document").TableCondOverrides | null }
   | { type: "setTableColFractions"; blockId: string; fractions: number[] }
   | { type: "setTableWidthMode"; blockId: string; mode: TableBlock["widthMode"] }
@@ -172,6 +176,26 @@ export type Op =
   | { type: "setWordGoal"; words: number | null }
   | { type: "setBookmark"; name: string; range: BookmarkRange | null }
   | { type: "setDocument"; doc: Document };
+
+/** Null takes a property away. */
+export type CellPatch = { [K in Exclude<keyof TableCell, "id" | "blocks" | "colSpan" | "rowSpan">]?: TableCell[K] | null };
+
+export interface TableChange {
+  /** Properties of cells, by the cells' ids. */
+  cells?: Record<string, CellPatch>;
+  /** The blocks in cells that came, went or changed. */
+  blocks?: string[];
+  /** The rows from this one on came at the end. */
+  added?: number;
+  /** Properties of the row (setTableRow). */
+  props?: { [K in keyof RowProps]?: RowProps[K] | null };
+  /** Cells were merged or divided: which cell is now in the place of one that is gone, and
+   *  where the text of paragraphs that went with it is now. */
+  into?: Record<string, string>;
+  joins?: Extract<Op, { type: "mergeParagraphs" }>[];
+  /** A column went or came back. `id` is of a cell in it. */
+  column?: { index: number; id: string; back: boolean };
+}
 
 /** The paragraph a merge does away with. Edits made to it meanwhile can only follow
  *  its text if the op says where that went. */
@@ -670,6 +694,8 @@ export function effectiveFractions(t: TableBlock): number[] {
   if (t.colFractions && t.colFractions.length === n) return t.colFractions;
   return Array.from({ length: n }, () => 1 / n);
 }
+
+const withChange = (change: TableChange | undefined): { change?: TableChange } => (change ? { change } : {});
 
 function bump(block: Paragraph, runs: Run[]): Paragraph {
   return { ...block, runs, revision: block.revision + 1 };
@@ -1223,7 +1249,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       const fallback = firstParagraphInRows([op.row]);
       return {
         doc: replaceTable(doc, where, bi, { ...block, rows }),
-        inverse: { type: "setTableRow", tableId: op.tableId, rowIndex: op.rowIndex, row: old },
+        inverse: { type: "setTableRow", tableId: op.tableId, rowIndex: op.rowIndex, row: old, ...withChange(rowChange(op.row, old)) },
         mapPosition: (p) => {
           if (!removedIds.has(p.blockId)) return p;
           // position survives if its paragraph still exists in the new row
@@ -1320,6 +1346,8 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       else delete next.colFractions;
       const inverse: Op = { type: "setTableStructure", tableId: op.tableId, rows: block.rows };
       if (block.colFractions) inverse.colFractions = block.colFractions;
+      const column = op.change?.column;
+      Object.assign(inverse, withChange(column ? { column: { ...column, back: !column.back } } : tableChange(op.rows, block.rows)));
       return {
         doc: replaceTable(doc, where, bi, next),
         inverse,
@@ -1336,7 +1364,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
 
     case "insertTableColumn": {
       const { where, bi, block } = mustTable(doc, op.tableId);
-      const snapshot: Op = { type: "setTableStructure", tableId: op.tableId, rows: block.rows };
+      const snapshot: Op = { type: "setTableStructure", tableId: op.tableId, rows: block.rows, change: { column: { index: op.colIndex, id: op.cells[0]?.id ?? "", back: false } } };
       if (block.colFractions) snapshot.colFractions = block.colFractions;
       // Span-aware: a merged cell covering the insertion point grows by one
       // column instead of having a new cell slotted into its middle.
@@ -1350,8 +1378,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
             cells.push({ ...cell, colSpan: span + 1 });
             inserted = true;
           } else if (!inserted && op.colIndex === col) {
-            const fresh = op.cells[ri];
-            if (fresh) cells.push(fresh);
+            cells.push(op.cells[ri] ?? missingCell(row, op.colIndex, op.cells));
             cells.push(cell);
             inserted = true;
           } else {
@@ -1360,8 +1387,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
           col += span;
         }
         if (!inserted) {
-          const fresh = op.cells[ri];
-          if (fresh) cells.push(fresh); // append at the right edge
+          cells.push(op.cells[ri] ?? missingCell(row, op.colIndex, op.cells)); // append at the right edge
         }
         return { ...row, cells };
       });
@@ -1654,10 +1680,11 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
 
     case "removeTableColumn": {
       const { where, bi, block } = mustTable(doc, op.tableId);
-      const snapshot: Op = { type: "setTableStructure", tableId: op.tableId, rows: block.rows };
+      const snapshot: Extract<Op, { type: "setTableStructure" }> = { type: "setTableStructure", tableId: op.tableId, rows: block.rows };
       if (block.colFractions) snapshot.colFractions = block.colFractions;
       const oldFractions = effectiveFractions(block);
       const removedIds = new Set<string>();
+      let gone = "";
       // Span-aware: a merged cell covering the removed column shrinks; an
       // unmerged cell at that column is dropped.
       const rows = block.rows.map((row) => {
@@ -1672,6 +1699,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
               else delete shrunk.colSpan;
               cells.push(shrunk);
             } else {
+              gone ||= cell.id;
               for (const p of cell.blocks) removedIds.add(p.id);
             }
           } else {
@@ -1681,6 +1709,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
         }
         return { ...row, cells };
       });
+      snapshot.change = { column: { index: op.colIndex, id: gone, back: true } };
       const rest = oldFractions.filter((_, i) => i !== op.colIndex);
       const sum = rest.reduce((s, f) => s + f, 0) || 1;
       const fractions = rest.map((f) => f / sum);
