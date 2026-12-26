@@ -51,6 +51,20 @@
 . interface CommentThread.comments
 . interface CommentThread.id
 . interface CommentThread.status
+. interface CompareChange
+. interface CompareChange.after
+. interface CompareChange.at
+. interface CompareChange.before
+. interface CompareChange.from?
+. interface CompareChange.kind
+. interface CompareChange.paragraph?
+. interface CompareChange.text?
+. interface CompareChange.what?
+. interface CompareChange.where
+. interface CompareResult
+. interface CompareResult.changes
+. interface CompareResult.close
+. interface CompareResult.exportDocx
 . type ConnectionState
 . interface ContextToolbarSpec
 . interface ContextToolbarSpec.anchor?
@@ -143,6 +157,7 @@
 . interface EditorHandle.acceptSuggestion
 . interface EditorHandle.addComment
 . interface EditorHandle.clearDecorations
+. interface EditorHandle.compareWith
 . interface EditorHandle.createChild
 . interface EditorHandle.destroy
 . interface EditorHandle.exportDocx
@@ -254,6 +269,7 @@
 . interface RibbonActionContext.acceptSuggestion
 . interface RibbonActionContext.addComment
 . interface RibbonActionContext.clearDecorations
+. interface RibbonActionContext.compareWith
 . interface RibbonActionContext.createChild
 . interface RibbonActionContext.destroy
 . interface RibbonActionContext.emit
@@ -368,6 +384,7 @@
 . class WordCanvas.acceptAllSuggestions
 . class WordCanvas.acceptSuggestion
 . class WordCanvas.addComment
+. class WordCanvas.compareWith
 . class WordCanvas.createChild
 . class WordCanvas.destroy
 . class WordCanvas.exportDocx

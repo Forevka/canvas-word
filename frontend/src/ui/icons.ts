@@ -11,6 +11,7 @@ const filled = (body: string): string =>
 export const ICONS = {
   settings: svg(`<circle cx="8" cy="8" r="2.1"/><path d="M8 1.5v1.8M8 12.7v1.8M14.5 8h-1.8M3.3 8H1.5M12.6 3.4l-1.3 1.3M4.7 11.3l-1.3 1.3M12.6 12.6l-1.3-1.3M4.7 4.7 3.4 3.4"/>`),
   bookmark: svg(`<path d="M4 2.5h8v11l-4-3-4 3z"/>`),
+  compare: svg(`<path d="M2.5 2.5h5v11h-5zM8.5 2.5h5v11h-5z"/><path d="M4 5.5h2M4 8h2M10 5.5h2M10 10.5h2"/>`),
   comment: svg(`<path d="M2.5 3.5h11v8H7l-3 2.5V11.5H2.5z"/>`),
   undo: svg(`<path d="M5.5 3.5 2.5 6.5l3 3"/><path d="M2.5 6.5h7a4 4 0 0 1 0 8H6"/>`),
   redo: svg(`<path d="M10.5 3.5l3 3-3 3"/><path d="M13.5 6.5h-7a4 4 0 0 0 0 8H10"/>`),

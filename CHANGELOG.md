@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Compare**: see what is different in another version of a document, with tables, notes, headers and footers, moved
+  paragraphs and formatting. Review ▸ Compare takes a Word file or an earlier version, the version history has
+  "Compare with now", and hosts have `compareWith()`. The result is a view of its own, and can be saved as a Word file in
+  which every difference is a tracked change.
+
+### Fixed
+- Headers and footers of a section in the middle of a document were missing in a saved .docx.
+- A saved .docx with suggestions in a heading could have a table of contents that pointed nowhere.
+
 ### Changed
 - The toolbar has a **References** tab (table of contents and notes, which were under Insert) and a **Review** tab.
 

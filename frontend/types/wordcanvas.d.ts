@@ -975,6 +975,32 @@ export interface WordCanvasEventMap {
   custom: { name: string; payload?: unknown };
 }
 
+/** One difference between two documents. */
+export interface CompareChange {
+  /** "other": something that has no tracked change in Word; `what` says what. */
+  kind: "insert" | "delete" | "replace" | "format" | "move" | "other";
+  where: "body" | "header" | "footer" | "footnote" | "endnote";
+  /** What was there and what there is now, shortened. A line for each paragraph. */
+  before: string;
+  after: string;
+  /** Where it begins in the document that has both versions; `from` is where moved text was. */
+  at: DocPosition;
+  from?: DocPosition;
+  what?: "tableFormat" | "objectFormat" | "pageSetup" | "contents";
+  /** For "format": what it was and is, as far as it differs. */
+  text?: { before: Partial<CharStyle>; after: Partial<CharStyle> };
+  paragraph?: { before: Partial<ParaStyle>; after: Partial<ParaStyle> };
+}
+
+/** What a comparison found (see `compareWith`). */
+export interface CompareResult {
+  changes: CompareChange[];
+  /** Both versions in one Word file, where every difference is a tracked change. */
+  exportDocx(): Promise<Blob>;
+  /** Close the view, if the user hasn't yet. */
+  close(): void;
+}
+
 /** Handle resolved once the editor is mounted (via `whenReady()`). */
 /** What an export does with suggestions: see EditorHandle.exportDocx. */
 export type TrackedExport = "reject" | "accept" | "keep";
@@ -1000,6 +1026,10 @@ export interface EditorHandle {
   exportDocx(options?: ExportDocxOptions): Promise<Blob>;
   /** Export the current document to a PDF Blob (see `exportDocx`). */
   exportPdf(): Promise<Blob>;
+  /** Show what is different in another document, or a Word file, over the editor: this one is
+   *  the older version, the other the newer. The document stays as it is; suggestions in either
+   *  count as accepted. Resolves when the result is shown. */
+  compareWith(other: Document | ArrayBuffer | File): Promise<CompareResult>;
   /** Publish the current document and resolve its shareable link (online only). */
   share(): Promise<string>;
   getDocId(): string | null;
@@ -1074,6 +1104,10 @@ export declare class WordCanvas {
   exportDocx(options?: ExportDocxOptions): Promise<Blob>;
   /** Export the current document to a PDF Blob (see `exportDocx`). */
   exportPdf(): Promise<Blob>;
+  /** Show what is different in another document, or a Word file, over the editor: this one is
+   *  the older version, the other the newer. The document stays as it is; suggestions in either
+   *  count as accepted. Resolves when the result is shown. */
+  compareWith(other: Document | ArrayBuffer | File): Promise<CompareResult>;
   /** Replace the open document with a programmatically-built one (e.g. a
    *  DocumentBuilder result). The input is cloned. Like openDocx, this starts a
    *  NEW document: undo history and any live collab session are dropped (the

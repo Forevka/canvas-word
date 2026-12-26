@@ -201,7 +201,7 @@ Decoded in `documentParser.ts` (`parseSection`) and `props.ts` (mid-document bre
 w:sectPr
 ├─ w:pgSz (@w:w/@w:h) .................... ✅  (@w:orient dropped)
 ├─ w:pgMar (t/r/b/l/header/footer) ...... ✅  (@w:gutter dropped)
-├─ w:headerReference / w:footerReference . ✅ default/first/even (first via titlePg, even via settings)
+├─ w:headerReference / w:footerReference . ✅ default/first/even (first via titlePg, even via settings); written for every section, read from the last one
 ├─ w:titlePg ............................ ✅
 ├─ w:cols (@num/@space/@sep + per-col) ... ✅
 ├─ w:pgBorders (offsetFrom + 4 edges) .... ⚠️ @val/@sz/@space/@color; @themeColor/@frame/@display dropped
@@ -442,9 +442,9 @@ w:ins / w:del (text) .................... ✅ suggestions with author and date, 
 w:ins / w:del (paragraph mark, line break) ✅ structural suggestions ¹
 w:ins / w:del (table row, whole table) .. ✅ structural suggestions ¹
 w:rPrChange (run formatting) ............ ✅ format suggestions ¹
-w:moveFrom / w:moveTo ................... ⚠️ a deletion and an insertion; the link between them is lost ¹
+w:moveFrom / w:moveTo ................... ⚠️ a deletion and an insertion; the link between them is lost ¹ (written by Compare)
 w:comment* / w:commentRange* ............ ✅ threads with replies and resolved state, both ways ¹
-w:pPrChange / w:tblPrChange / w:sectPrChange … ⚠️ accepted, with a warning
+w:pPrChange / w:tblPrChange / w:sectPrChange … ⚠️ accepted, with a warning (w:pPrChange is written by Compare)
 w:cellIns / w:cellDel / w:cellMerge ..... ⚠️ accepted, with a warning
 w:smartTag .............................. ⚠️ unwrapped
 w:proofErr .............................. ⚠️ ignored

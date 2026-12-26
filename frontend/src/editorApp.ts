@@ -19,7 +19,7 @@ import { ARABIC_FONT_FAMILY, CJK_FONT_FAMILY, HEBREW_FONT_FAMILY } from "./fonts
 import { fontsProgress } from "./app/loadProgress";
 import { toolbarFonts } from "./fonts/clones";
 import { createFontRegistry, normalizeFamily } from "./fonts/customRegistry";
-import type { EditorHandle, TrackedExport, WordCanvasRuntime } from "./app/runtime";
+import type { CompareResult, EditorHandle, TrackedExport, WordCanvasRuntime } from "./app/runtime";
 import { buildShell } from "./app/shell";
 import { ensureWordCanvasStyles } from "./ui/styles";
 import { showContextMenu, type MenuEntry } from "./ui/contextMenu";
@@ -60,6 +60,8 @@ import { downloadMedia, fetchChanges, loadCollabDocument, loadCollabReview, loca
 import { attachMentionAutocomplete } from "./review/mentions";
 import { showBusy } from "./app/busyOverlay";
 import { showNotice } from "./app/notice";
+import { downloadBlob } from "./app/download";
+import type { Version } from "./compare/openComparison";
 import { emitBuilderCode } from "./codegen/emit";
 // Ribbon/toolbar command set + style helpers + icons — the chrome, not the core.
 // (Hoisted here from the toolbar block; ES imports must be top-level, and the
@@ -834,6 +836,7 @@ let showShareDialog: (link: string) => void = () => {};
 let toggleActivity: () => void = () => {};
 // Assigned there too: an old version of a document that is no longer open.
 let closeVersionPreview: () => void = () => {};
+let showVersions: () => void = () => {};
 
 // Hand a share link to the embedder's handler, or fall back to the built-in dialog.
 const surfaceShareLink = (link: string, docId: string): void => {
@@ -992,6 +995,43 @@ const blobFor = (format: ExportFormat, bytes: Uint8Array): Blob =>
 const exportBlob = async (format: ExportFormat, tracked?: TrackedExport): Promise<Blob> => {
   const { bytes } = await exportReviewed(format, tracked);
   return blobFor(format, bytes);
+};
+
+// ---- comparing with another version ----------------------------------------
+
+/** Show what is different between two documents, over the editor and without touching it. */
+const showComparison = async (before: Version, after: Version): Promise<CompareResult> => {
+  const { openComparison } = await import("./compare/openComparison");
+  teardown.signal.throwIfAborted();
+  return openComparison(
+    {
+      root: shell.root,
+      surfaces,
+      signal: teardown.signal,
+      busy: showBusy,
+      mount: (host, both, onSelectionChange) =>
+        createEditor(host, both, { engine: newEngine(), paintOptions: { fontRegistry }, surfaces, readonly: true, theme: config.theme, behavior: config.behavior, onSelectionChange }),
+      toDocx: async (both, compared) => blobFor("docx", (await exportDocument(both, "docx", config.fonts, config.cjk, undefined, compared)).bytes),
+      // Not to the host's onSave: that is for the document itself.
+      save: (file) => downloadBlob(file, `${currentDocBaseName()} (compared).docx`),
+      onError: (message) => showNotice(message, "warning"),
+      onClosed: () => {
+        if (!teardown.signal.aborted) editor.focus();
+      },
+    },
+    before,
+    after,
+  );
+};
+/** The document as it would be with every suggestion accepted, which is also how a file is read. */
+const documentNow = (): Version => ({ doc: bakeReview(editor.getDocument(), editor.getReview(), "accept"), name: "this document" });
+const compareWith = async (other: Document | ArrayBuffer | File): Promise<CompareResult> => {
+  if (other instanceof ArrayBuffer) return showComparison(documentNow(), { doc: (await importDocx(other.slice(0))).doc, name: "the other document" });
+  if (other instanceof Blob) return showComparison(documentNow(), { doc: (await importDocx(other)).doc, name: other.name });
+  return showComparison(documentNow(), { doc: other, name: "the other document" });
+};
+const reportCompare = (e: unknown): void => {
+  if (!teardown.signal.aborted) showNotice(`Could not compare: ${e instanceof Error ? e.message : String(e)}`, "warning");
 };
 
 // ---- demo toolbar (app chrome, not editor core) ----------------------------
@@ -1932,17 +1972,7 @@ if (toolbar) {
         await runtime.onSave({ blob, bytes, format, warnings });
         return true;
       }
-      const url = URL.createObjectURL(blob);
-      const a = el("a");
-      a.href = url;
-      a.download = `${currentDocBaseName()}.${format}`;
-      // Attach before clicking: a detached <a download> is navigated-to (not
-      // downloaded) in some browsers/headless, which reloads the page.
-      a.style.display = "none";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      downloadBlob(blob, `${currentDocBaseName()}.${format}`);
       return true;
     } catch (err) {
       console.error(`[export-${format}] failed`, err);
@@ -2761,6 +2791,24 @@ if (toolbar) {
   const reviewTab = tab("review", "Review");
   group(reviewTab, "Comments");
   btn(ICONS.comment, "Review pane — comments and suggestions", () => toggleReview());
+  group(reviewTab, "Compare");
+  const compareFile = (): void => {
+    const input = el("input");
+    input.type = "file";
+    input.accept = ".docx";
+    input.addEventListener("change", () => {
+      const file = input.files?.[0];
+      if (file) void compareWith(file).catch(reportCompare);
+    });
+    input.click();
+  };
+  const compareBtn = bigBtn(ICONS.compare, "Compare", "Compare — see what is different in another version of this document", () => {
+    if (!collabId) return compareFile();
+    openPop(compareBtn, menu([
+      { label: "With a Word file…", onClick: compareFile },
+      { label: "With an earlier version…", onClick: () => showVersions() },
+    ]));
+  });
 
   // ===== Table Tools — contextual tab (only while the caret is in a table) ==
   const tableTab = tab("table", "Table Tools", undefined, (f) => f.inTable);
@@ -3236,6 +3284,7 @@ if (toolbar) {
       canWrite: () => access === "write" && !readonly,
       signal: teardown.signal,
       timeAgo,
+      compareWithNow: (old, title) => void showComparison({ doc: old, name: title }, documentNow()).catch(reportCompare),
       mountPreview: (host, old) => {
         const e = createEditor(host, old, { engine: newEngine(), paintOptions: { fontRegistry }, surfaces, readonly: true, theme: config.theme, behavior: config.behavior });
         return () => e.destroy();
@@ -3336,6 +3385,10 @@ if (toolbar) {
       }
     };
     aclose.addEventListener("click", () => toggleActivity());
+    showVersions = (): void => {
+      if (!open) toggleActivity();
+      showNotice("Pick a version or an edit in the list, then “Compare with now”.", "info");
+    };
     if (runtime.view?.activity) toggleActivity(); // closed by default; embedder can open it
   }
 
@@ -5976,6 +6029,7 @@ const handle: EditorHandle = {
   openDocx: (file) => openDocxFile(file),
   exportDocx: (options) => exportBlob("docx", options?.tracked),
   exportPdf: () => exportBlob("pdf"),
+  compareWith: (other) => compareWith(other),
   share: () => goOnlineWithCurrentDoc(),
   getDocId: () => collabId,
   getShareLink: () => shareLink,
