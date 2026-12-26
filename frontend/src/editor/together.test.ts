@@ -427,6 +427,22 @@ describe("three people who move pages", () => {
     expect(bad).toEqual([]);
   });
 
+  it("have it in one piece when one divides a paragraph on it and moves another page, while somebody moves this one", () => {
+    const bad: string[] = [];
+    const all = [0, 1, 2, 3].flatMap((a) => [0, 1, 2, 3, null].flatMap((b) => [0, 1, 2, 3].flatMap((c) => [0, 1, 2, 3, null].map((d) => [a, b, c, d] as const))));
+    for (const divided of ["a", "c"]) for (const names of [["x", "y"], ["y", "x"]]) for (const [from, to, from2, to2] of all) {
+      const { log, people, settle } = meet(names, pages());
+      const [x, y] = ["x", "y"].map((n) => people.find((p) => p.name === n)!);
+      if (from === from2 || !y!.does(moves(from, to), "a0")) continue;
+      x!.does(splitParagraph(), `${divided}${from}`, 5);
+      if (!x!.does(moves(from2, to2), "a0")) continue;
+      settle();
+      const is = order(log.doc);
+      for (const n of [0, 1, 2, 3]) if (!new RegExp(`a${n} (\\S+ )?${n === 1 ? "t" : `b${n}`} c${n}`).test(is)) bad.push(`${divided}${from}, ${from} before ${to}, ${from2} before ${to2}, ${names[0]} first: ${is}`);
+    }
+    expect(bad).toEqual([]);
+  });
+
   it("keep the comments and bookmarks on it, and undoing the move leaves what was typed since", () => {
     const { log, people: [x, y], settle } = meet(["x", "y"], { ...pages(), bookmarks: { mine: { start: { blockId: "a2", offset: 0 }, end: { blockId: "a2", offset: 4 } } } });
     const anchor = { start: { blockId: "b2", offset: 0 }, end: { blockId: "b2", offset: 6 } };
