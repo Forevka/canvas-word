@@ -261,6 +261,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   wrong look as well; Word gets those wrong on its own, so they are in the .docx as deleted and added. Text whose look was changed
   twice went back to the one in between.
 - A paragraph moved within a suggestion was taken for a new one: when its style was changed after that, rejecting didn't give the old one back.
+- Two rows deleted by two people beside a merged cell came back from Word as one. If a deleted row has the beginning of a cell that is
+  merged over more rows, Word deletes the cell's text with it when that is accepted; saving warns about it (`review-merged-cells`).
 - **Links added, changed or removed while suggesting** stayed in Word when rejected there. The old text is now in the .docx as deleted and
   the new as added, which is right either way.
 - **Formulas added or deleted in a line** are tracked in a saved .docx: rejected in Word, an added one stayed. One that somebody added or

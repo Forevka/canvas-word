@@ -8,7 +8,7 @@
 import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from "fflate";
 import {
   applyOp, applyStylePatchToRuns, blockById, byParagraph, insertRunsInRuns, isPageLayout, isParagraphLook, locateParagraph, newestFirst, paragraphAt, rangesOf, rebaseReview, replaceParagraphAt, sliceRuns, soundDocument, soundReview, statesBefore, structuralRejectOps, textOfRuns, userDisplayName,
-  type Block, type BookmarkRange, type CharStyle, type CommentThread, type DocPosition, type Document, type Op, type Paragraph, type ParaStyle, type ReviewLayer, type Suggestion, type UserInfo,
+  type Block, type BookmarkRange, type CharStyle, type CommentThread, type DocPosition, type Document, type Op, type Paragraph, type ParaStyle, type ReviewLayer, type Suggestion, type TableRow, type UserInfo,
 } from "@cw/shared";
 import { runExport as exportPlain, type CjkExportConfig } from "../../export/pipeline";
 import type { ExportFormat, ExportResult, ExportWarning, ImageBytes } from "../../export/types";
@@ -59,6 +59,10 @@ function* lists(blocks: Block[]): Generator<Block[]> {
   yield blocks;
   for (const b of blocks) if (b.kind === "table") for (const r of b.rows) for (const c of r.cells) yield* lists(c.blocks);
 }
+/** A paragraph that is in this row whatever comes and goes. A cell merged over several rows moves on
+ *  to the next when its first is deleted. */
+const inRow = (row: TableRow | undefined): Paragraph | undefined =>
+  row && [...row.cells].sort((a, b) => (a.rowSpan ?? 1) - (b.rowSpan ?? 1)).flatMap((c) => c.blocks).map(firstParagraph).find((p) => p);
 const firstParagraph = (b: Block): Paragraph | undefined =>
   b.kind === "paragraph" ? b : b.kind === "table" ? b.rows.flatMap((r) => r.cells.flatMap((c) => c.blocks)).map(firstParagraph).find((p) => p) : undefined;
 
@@ -329,11 +333,11 @@ function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
       else if (block.kind === "table") spot(came ? "tableIns" : "tableDel", firstParagraph(block)?.id);
       else if (isOwnParagraph(block)) spot(came ? "nextIns" : "nextDel", block.id);
       else unsupported();
-    } else if (op.type === "insertTableRow") spot("rowIns", op.row.cells.flatMap((c) => c.blocks).map(firstParagraph).find((p) => p)?.id);
-    else if (op.type === "removeTableRow" && inverse.type === "insertTableRow") spot("rowDel", inverse.row.cells.flatMap((c) => c.blocks).map(firstParagraph).find((p) => p)?.id);
+    } else if (op.type === "insertTableRow") spot("rowIns", inRow(op.row)?.id);
+    else if (op.type === "removeTableRow" && inverse.type === "insertTableRow") spot("rowDel", inRow(inverse.row)?.id);
     else if (op.type === "setTableStructure" && inverse.type === "setTableStructure" && op.change?.row) {
       const { index, back } = op.change.row;
-      spot(back ? "rowIns" : "rowDel", (back ? op : inverse).rows[index]?.cells.flatMap((c) => c.blocks).map(firstParagraph).find((p) => p)?.id);
+      spot(back ? "rowIns" : "rowDel", inRow((back ? op : inverse).rows[index])?.id);
     }
     // That the first half no longer ends the section follows from the division.
     else if (op.type !== "setParaStyle" || (isPageLayout(s) && !undone(s) && !(s.groupId && divides.has(s.groupId) && Object.keys(op.patch).length === 0))) unsupported();
@@ -342,6 +346,14 @@ function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
   for (const id of passed) doc = applyOp(doc, { type: "removeBlock", blockId: id }).doc;
   review = { ...review, suggestions: review.suggestions.filter((s) => !passed.has(s.anchor.start.blockId)) };
   spots.splice(0, spots.length, ...spots.filter((s) => !passed.has(s.blockId)));
+
+  // For Word a merged cell is a part of the row it begins in, and goes with that.
+  const rowGone = (row: TableRow | undefined): boolean => !!row && spots.some((s) => s.mark.kind === "rowDel" && row.cells.some((c) => c.blocks.some((b) => firstParagraph(b)?.id === s.blockId)));
+  for (const table of [...lists(doc.blocks)].flat()) {
+    if (table.kind !== "table") continue;
+    const cut = table.rows.some((row, i) => rowGone(row) && row.cells.some((c) => c.blocks.some((b) => b.kind !== "paragraph" || textOfRuns(b.runs) !== "") && table.rows.slice(i + 1, i + (c.rowSpan ?? 1)).some((below) => !rowGone(below))));
+    if (cut) warn("review-merged-cells", "Where a deleted table row has the beginning of a cell that is merged over more rows, accepting that in Word deletes the text of the cell, too.");
+  }
 
   type Side = "Ins" | "Del";
   /** What says that a block and its end came or went. */

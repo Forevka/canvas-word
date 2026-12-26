@@ -466,12 +466,25 @@ describe("tracked changes for Word", () => {
       const review = res.reviewOps.reduce((l, op) => applyReviewOp(l, op).layer, emptyReview("d"));
       expect(both({ doc, review })).toEqual([["Before.", ...accepted, "End."], texts(first.blocks)]);
       const { bytes, xml, warnings } = await save({ doc, review });
-      expect(warnings.filter((w) => w.startsWith("review"))).toEqual([]);
+      expect(warnings.filter((w) => w.startsWith("review"))).toEqual(name.includes("begins") ? ["review-merged-cells"] : []);
       const again = open(bytes);
       expect(both(again)).toEqual(both({ doc, review }));
       expect(again.review.suggestions).toHaveLength(1);
       expect(wordText(xml, "reject").filter(Boolean)).toEqual(texts(first.blocks));
       if (!name.includes("begins")) expect(wordText(xml, "accept").filter(Boolean)).toEqual(["Before.", ...accepted.filter(Boolean), "End."]);
+    });
+    it("two rows deleted by two people, from the one where it begins on", async () => {
+      const doc = start(file.slice(file.indexOf("<w:body>") + 8, file.indexOf("</w:body>")));
+      const rowOf = (text: string): Step => (d) => {
+        const all = (d.blocks[1] as TableBlock).rows.flatMap((x) => x.cells.flatMap((c) => c.blocks)) as Paragraph[];
+        const caret = { blockId: all.find((x) => textOfRuns(x.runs) === text)!.id, offset: 0 };
+        return deleteTableRowCmd()({ doc: d, selection: { anchor: caret, focus: caret } } as never)!.ops;
+      };
+      const now = suggestBy(doc, ["Ann", rowOf("b1")], ["Ben", rowOf("b2")]);
+      expect(both(now)).toEqual([["Before.", "tall", "b3", "c3", "a4", "wide", "End."], texts(doc.blocks)]);
+      const { bytes, xml } = await save(now);
+      expect(xml.match(/<w:trPr>(?:(?!<\/w:trPr>).)*<w:del [^>]*w:author="[^"]*"/gs)).toHaveLength(2);
+      expect(both(open(bytes))).toEqual(both(now));
     });
   });
 
