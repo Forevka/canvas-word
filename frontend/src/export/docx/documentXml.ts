@@ -26,7 +26,7 @@ import type {
   TableCell,
   TableCondOverrides,
 } from "@cw/shared";
-import type { BibliographyData, DerivedCitations, Document, FieldSpec } from "@cw/shared";
+import type { BibliographyData, CitationItem, DerivedCitations, Document, FieldSpec } from "@cw/shared";
 import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, isBibliography, itemsOf, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, soundSection, splitMergeFields } from "@cw/shared";
 import { CITED_ONLY } from "../../import/docx/sources";
 import { pxToEighthPoints, pxToEmu, pxToHalfPoints, pxToTwips } from "../units";
@@ -292,7 +292,8 @@ function citationXml(def: FieldDef, spec: Extract<FieldSpec, { type: "CITATION" 
   const cited = itemsOf(spec);
   // What a file said is kept for as long as it cites the same.
   const was = parseFieldSpec(parseFieldInstruction(def.instruction), kept[0]!.style);
-  const same = was?.type === "CITATION" && JSON.stringify(was.items) === JSON.stringify(cited) && def.instruction !== buildInstruction(spec);
+  const said = (items: readonly CitationItem[]): string => JSON.stringify(items.map((it) => Object.entries(it).filter(([, v]) => v !== undefined).sort(([a], [b]) => (a < b ? -1 : 1))));
+  const same = was?.type === "CITATION" && said(was.items) === said(cited) && def.instruction !== buildInstruction(spec);
   // Without the author Word puts the title there, unless told not to. MLA has only the title then.
   const mla = ctx.citing.derived.style === "mla";
   const items = cited.map((it) => (it.suppressAuthor ? { ...it, suppressTitle: !mla || !!it.locator } : it));
