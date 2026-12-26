@@ -130,7 +130,8 @@ public link that is often too much. Two claims leave it out:
   show such a left-out source after all: correcting, merging or deleting it, which arrives
   live like any edit; bringing back an earlier version, which keeps every source; and a
   writer without the history who cites it by its tag or lists all sources, since everybody
-  has to see the same list.
+  has to see the same list. In a document that was opened from a Word file and stored by 0.13
+  or before, Word's own list of sources goes to everybody whole until somebody adds a source.
 - **`comments: false`** leaves comments out of the document, its exports and what arrives
   live. Suggestions stay, including the text they would delete, since the document can't be
   read without them. To keep those back too, give out an export instead.

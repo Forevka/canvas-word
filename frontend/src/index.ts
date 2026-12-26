@@ -183,7 +183,6 @@ import type { Change, ChangeOrigin } from "@cw/shared";
 import {
   applyReviewOp,
   emptyReview,
-  gcStructuralReviewLayer,
   rebaseReview,
   type Fragment,
   type ReviewLayer,
@@ -193,7 +192,7 @@ import {
 import { intercept } from "./review/intercept";
 import { decorate } from "./review/decorate";
 import { resolveDecorations, type DecorationSpec } from "./decorations";
-import { acceptSuggestion, rejectSuggestion, acceptAllSuggestions, rejectAllSuggestions, type Resolution } from "@cw/shared";
+import { acceptSuggestion, rejectSuggestion, acceptAllSuggestions, rejectAllSuggestions, shownSuggestions, type Resolution } from "@cw/shared";
 
 /** Editor mode: edit (normal), suggest (edits become tracked-change records), or
  *  view (read-only — every mutation is a no-op; the old `readonly:true`).
@@ -2160,9 +2159,6 @@ export function createEditor(
       rebaseReviewLayer(res.mapPosition); // suggestion/comment anchors travel too
       applied.push(op);
     }
-    // Structural records are block-keyed (no text range to ride mapPosition), so
-    // GC them by block existence once the doc reaches its new shape.
-    review = gcStructuralReviewLayer(review, doc);
     return { applied, inverses };
   };
 
@@ -2276,12 +2272,21 @@ export function createEditor(
     if (!previewAfter) setPreviewBase(null);
   };
 
+  /** When the last suggestion was made; one of the next step is later. */
+  let suggestedAt = 0;
+  /** Said once each time suggesting is switched on. */
+  let toldUntracked = false;
   const commit = (trn: Transaction): void => {
     if (mode === "view") return; // view-only: drop every local mutation
     if (mode === "suggest" && trn.origin !== "transient") {
       // Rewrite destructive edits into non-destructive review records.
-      const r = intercept(trn, review, doc, reviewAuthor(), Date.now());
+      suggestedAt = Math.max(Date.now(), suggestedAt + 1);
+      const r = intercept(trn, review, doc, reviewAuthor(), suggestedAt);
       commitCore(r.core, r.reviewOps);
+      if (r.untracked && !toldUntracked) {
+        toldUntracked = true;
+        options.onNotice?.("This can't be suggested, so the change was made right away. That goes for formatting of paragraphs, tables and objects too.");
+      }
       return;
     }
     commitCore(trn, []);
@@ -2391,7 +2396,6 @@ export function createEditor(
     }
     undoMgr.rebase(via);
     doc = adoptDocument(before, next);
-    review = gcStructuralReviewLayer(review, doc); // remote removeBlock kills its record
     if (via.length > 0) notifyReviewChanged();
     if (doc !== before || via.length > 0) afterMutation(fitSelection(sel));
   };
@@ -2420,11 +2424,20 @@ export function createEditor(
 
   const caretIn = (a: { start: DocPosition; end: DocPosition }): boolean =>
     selection !== null && comparePositions(tree, a.start, selection.focus, scope()) <= 0 && comparePositions(tree, selection.focus, a.end, scope()) <= 0;
-  const suggestionAtCaret = () => review.suggestions.find((s) => caretIn(s.anchor));
+  const suggestionAtCaret = () => shownSuggestions(doc, review).find((s) => caretIn(s.anchor));
 
   const commitResolution = (r: Resolution | null): void => {
     if (!r || mode === "view") return; // it changes the text
-    commitCore({ ops: r.ops, selectionAfter: selection, origin: "command" }, r.reviewOps);
+    // The caret may be in a paragraph that goes.
+    let at = doc;
+    let selectionAfter = selection;
+    for (const op of r.ops) {
+      const res = tryApplyEdit(at, op);
+      if (!res) continue;
+      at = res.doc;
+      if (selectionAfter) selectionAfter = { ...selectionAfter, anchor: res.mapPosition(selectionAfter.anchor), focus: res.mapPosition(selectionAfter.focus) };
+    }
+    commitCore({ ops: r.ops, selectionAfter, origin: "command" }, r.reviewOps);
   };
 
   /** Ordered [start,end] of the current selection (anchor/focus in doc order). */
@@ -2541,6 +2554,7 @@ export function createEditor(
     // editable mode and never outlives it (crop is editing-only, session/UI state).
     if (objectFrame.isCropping()) exitCropMode(true);
     mode = next;
+    toldUntracked = false;
     pendingStyle = null; // clear pending preview on switch
     if (mode !== "suggest") {
       comments.hideChip();

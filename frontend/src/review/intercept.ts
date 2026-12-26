@@ -19,10 +19,12 @@
 //    core delete and add nothing.
 //
 // Tracked (see REVIEW.md §5.2): text insert/delete, style-only setRuns, the
-// structural ops (split/merge/block/table row+column), AND multi-op transactions
+// structural ops (split/merge/block/table row+column), page setup, section, page and
+// column breaks (setSectionProps and that part of setParaStyle), AND multi-op transactions
 // — paste and cross-paragraph deletes are decomposed per-op through the same
-// logic and bundled under one groupId. Only non-tracked op kinds (e.g.
-// setParaStyle, table-structure, props) and ops on missing blocks pass through.
+// logic and bundled under one groupId. Only non-tracked op kinds (e.g. the rest of
+// setParaStyle, table-structure, props) and ops on missing blocks pass through; `untracked`
+// says so when nothing of the transaction was tracked.
 
 import {
   applyOp,
@@ -39,13 +41,17 @@ import {
   type StructuralChange,
   type Suggestion,
   type UserInfo,
+  containerOf,
   freshId,
+  pageLayoutChanges,
 } from "@cw/shared";
 import type { Transaction } from "../editor/state";
 
 export interface InterceptResult {
   core: Transaction;
   reviewOps: ReviewOp[];
+  /** It changes something that can't be suggested, so it is simply done. */
+  untracked?: boolean;
 }
 
 const pos = (blockId: string, offset: number) => ({ blockId, offset });
@@ -146,8 +152,7 @@ function mkSuggestion(kind: Suggestion["kind"], blockId: string, s: number, e: n
 }
 
 /** The block a structural op hangs on for GC (its disappearance kills the
- *  record). For removeBlock that's the still-present (text kept) block; for the
- *  others it's the created / merged-into / host-table block. */
+ *  record): the created / merged-into / host-table block. */
 function structuralBlockId(op: Op): string | null {
   switch (op.type) {
     case "splitParagraph":
@@ -172,16 +177,32 @@ function structuralBlockId(op: Op): string | null {
  *  the op's EXACT inverse from applyOp (run against the pre-op doc — the result
  *  doc is discarded; we only keep the inverse). The forward op stays in core so
  *  the doc stays live; reject re-applies the stored inverse. */
-function mkStructural(op: Op, doc: Document, author: UserInfo, now: number, groupId?: string): Suggestion | null {
-  const blockId = structuralBlockId(op);
+function mkStructural(op: Op, review: ReviewLayer, doc: Document, author: UserInfo, now: number, groupId?: string): Suggestion | null {
+  let blockId = structuralBlockId(op);
   if (blockId === null) return null;
-  let inverse: Op;
+  let done: ReturnType<typeof applyOp>;
   try {
-    inverse = applyOp(doc, op).inverse;
+    // The author's own new text in a removed block goes for good, as when deleting it.
+    let upTo = Infinity;
+    const id = blockId;
+    const own = op.type === "removeBlock" ? authorInsertsIn(review, id, author.id).sort((a, b) => b.start - a.start) : [];
+    const before = own.reduce((d, { start, end }) => {
+      const next = applyOp(d, { type: "deleteRange", blockId: id, start, end: Math.min(end, upTo) }).doc;
+      upTo = start;
+      return next;
+    }, doc);
+    done = applyOp(before, op);
   } catch {
     return null; // op can't apply to this doc → don't track (caller passes through)
   }
-  const structural: StructuralChange = { op, inverse, blockId };
+  const { inverse } = done;
+  let was: StructuralChange["was"];
+  if (inverse.type === "insertBlock") {
+    // It hangs on what is next to the removed block.
+    blockId = done.mapPosition(pos(blockId, 0)).blockId;
+    was = (containerOf(done.doc, blockId)?.index ?? 0) < inverse.index ? "after" : "before";
+  }
+  const structural: StructuralChange = { op, inverse, blockId, ...(was ? { was } : {}) };
   const extra: Partial<Suggestion> = { structural };
   if (groupId !== undefined) extra.groupId = groupId;
   // Degenerate point anchor on the block; paint uses a block-level change-bar. For a merge
@@ -189,6 +210,16 @@ function mkStructural(op: Op, doc: Document, author: UserInfo, now: number, grou
   const seam = op.type === "mergeParagraphs" && inverse.type === "splitParagraph" ? inverse.at.offset : 0;
   if (op.type === "mergeParagraphs") structural.seam = true;
   return mkSuggestion("structural", blockId, seam, seam, author, now, extra);
+}
+
+/** Where paragraphs were joined within a block that is now removed: the anchor loses that place,
+ *  so rejecting goes by the inverse again. */
+function seamsIn(op: Op, review: ReviewLayer, doc: Document): ReviewOp[] {
+  const lost = op.type === "removeBlock" ? review.suggestions.filter((s) => s.structural?.seam && s.anchor.start.blockId === op.blockId) : [];
+  return lost.map((s) => {
+    const at = applyOp(doc, op).mapPosition(s.anchor.start);
+    return { type: "addSuggestion", s: { ...s, anchor: { start: at, end: at }, structural: { ...s.structural!, seam: false } } };
+  });
 }
 
 /** The pass-through result (no tracking). */
@@ -258,13 +289,22 @@ function interceptOne(op: Op, review: ReviewLayer, doc: Document, author: UserIn
       // Structural edits stay in core (the doc stays live) and are tracked as a
       // structural suggestion carrying the op + its exact inverse. Reject
       // re-applies the inverse; accept just drops the record.
-      const s = mkStructural(op, doc, author, now, groupId);
+      const s = mkStructural(op, review, doc, author, now, groupId);
       if (!s) return { coreOps: [op], reviewOps: [] };
-      return { coreOps: [op], reviewOps: [{ type: "addSuggestion", s }] };
+      return { coreOps: [op], reviewOps: [{ type: "addSuggestion", s }, ...seamsIn(op, review, doc)] };
     }
 
+    case "setParaStyle":
+    case "setSectionProps":
+      return {
+        coreOps: [op],
+        reviewOps: pageLayoutChanges(doc, op).map(({ change, at }) => ({
+          type: "addSuggestion", s: mkSuggestion("structural", at.blockId, at.offset, at.offset, author, now, { structural: change, ...grouped }),
+        })),
+      };
+
     default:
-      return { coreOps: [op], reviewOps: [] }; // setParaStyle, table-structure, props…: untracked
+      return { coreOps: [op], reviewOps: [] }; // table-structure, props…: untracked
   }
 }
 
@@ -277,7 +317,16 @@ function rebaseReviewOp(rop: ReviewOp, mapPosition: (p: { blockId: string; offse
   return { ...rop, s: { ...rop.s, anchor: { start: mapPosition(a.start), end: mapPosition(a.end) } } };
 }
 
+/** What needs no record: typing on in one's own suggestion, deleting from it, and page setup
+ *  that is as it was. */
+const TRACKED: readonly Op["type"][] = ["insertText", "insertRuns", "deleteRange", "setSectionProps"];
+
 export function intercept(trn: Transaction, review: ReviewLayer, doc: Document, author: UserInfo, now: number): InterceptResult {
+  const r = rewrite(trn, review, doc, author, now);
+  return r.reviewOps.length === 0 && r.core.ops.some((op) => !TRACKED.includes(op.type)) ? { ...r, untracked: true } : r;
+}
+
+function rewrite(trn: Transaction, review: ReviewLayer, doc: Document, author: UserInfo, now: number): InterceptResult {
   if (trn.ops.length === 0) return passThrough(trn);
 
   // Single-op fast path: no coordinate drift, no group needed — keep the original
@@ -300,6 +349,7 @@ export function intercept(trn: Transaction, review: ReviewLayer, doc: Document, 
   let runReview = review;
   const coreOps: Op[] = [];
   let reviewOps: ReviewOp[] = [];
+  let made = 0;
 
   for (const op of trn.ops) {
     const rw = interceptOne(op, runReview, runDoc, author, now, groupId);
@@ -314,7 +364,11 @@ export function intercept(trn: Transaction, review: ReviewLayer, doc: Document, 
       reviewOps = reviewOps.map((r) => rebaseReviewOp(r, res.mapPosition));
       coreOps.push(cop);
     }
-    // Now stage this op's new records (post-core coords) into both accumulators.
+    // Now stage this op's new records (post-core coords) into both accumulators. They build on
+    // each other: rejecting starts with the last.
+    for (const rop of rw.reviewOps) {
+      if (rop.type === "addSuggestion" && rop.s.structural && !runReview.suggestions.some((s) => s.id === rop.s.id)) rop.s.structural.order = now + made++ / 4096;
+    }
     for (const rop of rw.reviewOps) runReview = applyReviewOp(runReview, rop).layer;
     reviewOps.push(...rw.reviewOps);
   }

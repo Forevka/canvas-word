@@ -9,6 +9,7 @@ export * from "./ops";
 export * from "./rebase";
 export * from "./serialize";
 export * from "./resolve";
+export { isPageLayout, pageLayoutChanges } from "./pageLayout";
 export * from "./bake";
 export * from "./rehydrate";
 export * from "./images";
