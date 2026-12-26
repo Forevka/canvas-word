@@ -577,7 +577,7 @@ export function withPageNumbers(doc: Document, pageOf: (blockId: string) => stri
     let at = 0;
     let last: string | undefined;
     for (const r of p.runs) {
-      const text = r.style.fieldId !== undefined ? pages.get(r.style.fieldId) : undefined;
+      const text = r.style.fieldId !== undefined && r.text !== "" ? pages.get(r.style.fieldId) : undefined;
       const end = at + r.text.length;
       if (text !== undefined && last === r.style.fieldId) ranges[ranges.length - 1]!.end = end;
       else if (text !== undefined) ranges.push({ start: at, end, text });

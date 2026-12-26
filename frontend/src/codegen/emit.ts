@@ -339,7 +339,7 @@ class Emitter {
     for (let i = 0; i < para.runs.length; i++) {
       const run = para.runs[i]!;
       const { patch, dropped } = runPatch(run, base.char);
-      const cited = citationItems(this.doc, run.style.fieldId);
+      const cited = run.text === "" ? undefined : citationItems(this.doc, run.style.fieldId);
       if (cited) {
         // All of its runs together are one citation.
         if (para.runs[i - 1]?.style.fieldId === run.style.fieldId) continue;
