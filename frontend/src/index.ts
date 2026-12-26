@@ -3,7 +3,7 @@
 // -> incremental layout -> paint + caret + proxy reposition (same frame).
 
 import { describeCaretMove, type CaretPlace } from "./a11y/caret";
-import { createSpelling, type SpellcheckOptions, type Word } from "./spellcheck/spellcheck";
+import { createSpelling, withoutDeleted, type SpellcheckOptions, type Word } from "./spellcheck/spellcheck";
 import { createSurfaceManager, type SurfaceManager } from "./ui/surfaceManager";
 import type { Block, CharStyle, Document, EmphasisMark, ImageBlock, Paragraph, ParaStyle, ShapeBlock, ShapePreset, TableBlock, UnderlineStyle } from "@cw/shared";
 import { isInCell, joinLines, parseTocInstruction } from "@cw/shared";
@@ -1254,8 +1254,25 @@ export function createEditor(
     if (message !== null || !selection || !isCollapsed(selection)) mirror.caret(message);
   };
 
+  /** What is suggested to go, by paragraph, in the review it was last asked about. */
+  let deletions: { review: ReviewLayer; in: Map<string, { start: number; end: number }[]> } | null = null;
+  const deletedIn = (blockId: string): { start: number; end: number }[] | undefined => {
+    if (deletions?.review !== review) {
+      deletions = { review, in: new Map() };
+      for (const r of review.suggestions.filter((s) => s.kind === "delete").flatMap(rangesOf)) {
+        const range = { start: r.start.offset, end: r.end.offset };
+        const others = deletions.in.get(r.start.blockId);
+        if (others) others.push(range);
+        else deletions.in.set(r.start.blockId, [range]);
+      }
+    }
+    return deletions.in.get(blockId);
+  };
   const spelling = createSpelling({
-    paragraph: (id) => blockById(doc, id),
+    paragraph: (id) => {
+      const [para, deleted] = [blockById(doc, id), deletedIn(id)];
+      return para && deleted ? withoutDeleted(para, deleted) : para;
+    },
     caret: () => (selection && isCollapsed(selection) ? selection.focus : null),
     repaint: () => paint.invalidatePages(tree.pages.map((p) => p.index)),
     defaultLanguage: () => document.documentElement.lang || navigator.language || "en-US",

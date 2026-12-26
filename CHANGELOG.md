@@ -231,6 +231,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   What can't be suggested, such as the borders of a table, is still changed right away, and the editor says so.
 - **How paragraphs look can be suggested**: style, alignment, indents, spacing and lists. A rejected heading used to stay a
   heading, with only its text as before. In a .docx these are Word's own tracked changes, both ways.
+- **The Review pane shows the text of an insertion**, says of a note that it is one and what it says, and lists suggestions in the
+  order of the text. Before, an insertion and a deleted note had an empty card, and rows and joined paragraphs came last.
+- The spelling check reads a word that is suggested to go and the one suggested instead as two, and no longer marks them as one wrong word.
 - **A suggestion that deletes a whole paragraph, table, row or column says so, with the deleted text.** The Review pane called it
   "Formatting" and showed no text. A short line in the margin marks the place. New and joined paragraphs, rows, columns and
   pictures have their own names, too.

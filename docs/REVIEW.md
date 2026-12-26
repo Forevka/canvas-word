@@ -284,7 +284,7 @@ Per-op rewrite rules:
   suggestion can bring the block back; until then `shownSuggestions` leaves it out. Paint marks
   it with a block-level change-bar (no text range to highlight), and a removed block with a short
   line in the margin where it was. A removed block isn't on the page: `suggestionCards`
-  (`review/describe.ts`) gives the Review pane its text from the inverse, and a name for each card. Suggestions
+  (`review/describe.ts`) gives the Review pane its text from the inverse, a name for each card, and their order. Suggestions
   in the text of a removed block, row or column stay in the layer with their anchors, hidden
   (`shownSuggestions`), and are there again once rejecting or undoing brings the text back. Where one
   also covers text on the page, accept and reject settle that part and leave the rest. Settling ends
