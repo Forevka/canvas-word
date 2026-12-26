@@ -24,7 +24,7 @@ const suggest = (blocks: Block[], from: [string, number], to: [string, number], 
   for (const c of commands) expect(e.run(c)).toBe(true);
   return e;
 };
-const cards = (e: Suggesting): string[] => suggestionCards(e.doc, e.review).map((c) => (c.deleted ? `${c.title}: ${c.deleted}` : c.title));
+const cards = (e: Suggesting): string[] => suggestionCards(e.doc, e.review).map((c) => ((c.deleted || c.inserted) ? `${c.title}: ${c.deleted || c.inserted}` : c.title));
 
 describe("the card of a suggestion", () => {
   const contract = (): Block[] => [p("a", "Price and terms"), p("b", "The seller pays all taxes.", "n"), table("t", [["Fee", "10"], ["Fine", "20"]]), p("c", "Law of Norway")];
@@ -36,7 +36,7 @@ describe("the card of a suggestion", () => {
 
   it("puts what goes together in the order of the document", () => {
     const e = suggest(contract(), ["a", 5], ["c", 3], deleteBackward());
-    expect(describeSuggestions(e.doc, e.review.suggestions)).toEqual({ title: "Deletion", deleted: "and terms\nThe seller pays all taxes.\nFee\t10\nFine\t20\nLaw" });
+    expect(describeSuggestions(e.doc, e.review.suggestions)).toMatchObject({ title: "Deletion", deleted: "and terms\nThe seller pays all taxes.\nFee\t10\nFine\t20\nLaw" });
     const end = suggest(contract(), ["a", 5], ["c", 0], deleteBackward());
     expect(describeSuggestions(end.doc, end.review.suggestions).deleted).toBe("and terms\nThe seller pays all taxes.\nFee\t10\nFine\t20");
     const start = suggest(contract(), ["a", 15], ["c", 3], deleteBackward());
@@ -66,11 +66,34 @@ describe("the card of a suggestion", () => {
 
   it("has the right name", () => {
     expect(cards(suggest([p("a", "One two")], ["a", 3], ["a", 3], splitParagraph()))).toEqual(["New paragraph"]);
-    expect(cards(suggest([p("a", "One two")], ["a", 3], ["a", 3], insertText("x")))).toEqual(["Insertion"]);
+    expect(cards(suggest([p("a", "One two")], ["a", 3], ["a", 3], insertText("x")))).toEqual(["Insertion: x"]);
     expect(cards(suggest([p("a", "One two")], ["a", 3], ["a", 3], setAlignment("right")))).toEqual(["Formatting"]);
     expect(cards(suggest([p("a", "One"), p("b", ""), p("c", "Two")], ["a", 3], ["c", 0], deleteBackward()))).toEqual(["Deletion"]);
     expect(cards(suggest([p("a", "One"), p("b", "Two")], ["b", 0], ["b", 0], deleteBackward()))).toEqual(["Joined paragraphs"]);
   });
+});
+
+it("says of a note that it is one, and what it says", () => {
+  const e = suggest([p("a", "The seller pays.", "n"), p("b", "End")], ["a", 17], ["a", 17], deleteBackward());
+  e.doc = { ...e.doc, footnotes: { n: [p("n1", "See clause 4.")] } };
+  expect(cards(e)).toEqual(["Deleted footnote: See clause 4."]);
+  expect(cards(suggest([p("a", "The seller pays.", "n"), p("b", "End")], ["a", 11], ["a", 17], deleteBackward()))).toEqual(["Deletion: pays."]);
+});
+
+it("puts the cards in the order of the text, whatever was suggested first", () => {
+  const e = suggest([p("a", "First"), table("t", [["Fee", "10"], ["Fine", "20"], ["Tax", "30"]]), p("z", "Last")], ["z", 4], ["z", 4], insertText(" one"));
+  const at = (id: string, offset: number, command: Command): void => {
+    e.selection = { anchor: { blockId: id, offset }, focus: { blockId: id, offset } };
+    expect(e.run(command)).toBe(true);
+  };
+  at("30", 2, insertText(" euros"));
+  at("Fine", 0, deleteTableRowCmd());
+  at("10", 2, insertText(" euros"));
+  at("Tax", 0, insertTableRowCmd("below"));
+  at("a", 5, insertText(" of all"));
+  expect(cards(e)).toEqual(["Insertion: of all", "Insertion: euros", "Deleted row: Fine\t20", "Insertion: euros", "New row", "Insertion: one"]);
+  at("Fee", 0, deleteTableRowCmd());
+  expect(cards(e).slice(0, 3)).toEqual(["Insertion: of all", "Deleted row: Fee\t10 euros", "Deleted row: Fine\t20"]);
 });
 
 it("marks the place of a deleted block, and not the block beside it", () => {
