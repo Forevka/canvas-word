@@ -139,6 +139,11 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   narrower than in Word, and some ended at another word. Now `kerningMinPx` decides, in the editor, in PDFs and on a server alike.
   Custom fonts in WOFF files keep their kerning.
 - **A line no longer ends at a space beside a non-breaking space**, as in Word, before it or after.
+- **Several spaces in a row, and those at the start of a paragraph, take their room**, as in Word. They were drawn as one space
+  and none. At the end of a line spaces still take no room.
+- **Justified text reaches the right edge.** Its lines ended one gap short of it, since the space at the end of the line was given its part
+  of the room. And as in Word, a line of justified text gets one more word when its spaces need to give no more than a quarter of their
+  width for it, and less than half of what they would gain without it. Only in files of Word 2013 and later (compatibility mode 15).
 - **The space between two paragraphs is the larger of the space after the first and the space before the second**, as in
   Word. Up to now it was both together, so pages can hold more than before. In a `.docx` with "Don't use HTML paragraph
   auto spacing" it stays both, and the setting is kept (`sumParagraphSpacing`). Automatic space is 14 pt, and none between

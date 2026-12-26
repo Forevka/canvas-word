@@ -7,6 +7,7 @@
 import {
   layoutNextRichInlineLineRange,
   materializeRichInlineLineRange,
+  type RichInlineLine,
   type RichInlineCursor,
   type RichInlineLineRange,
 } from "@chenglou/pretext/rich-inline";
@@ -21,7 +22,7 @@ import { placeLists } from "./derivedText";
 export { effectiveSection, resolveSections } from "@cw/shared";
 import { countListItem, markerText, pageNumberText, type ListDefinition, type ListLevel } from "@cw/shared";
 import type { InlineFragment, LayoutTree, LineBox, Page, PlacedBlock, PlacedImage, PlacedShape, PlacedWatermark } from "./layoutTree";
-import { dividesWord, PrepareCache, prepareRunSegment, setActiveCjkFallback, setActiveArabicFallback, setActiveHebrewFallback, applyCjkLocale, type PreparedSegment } from "./prepareCache";
+import { dividesWord, PrepareCache, prepareRunSegment, setActiveCjkFallback, setActiveArabicFallback, setActiveHebrewFallback, applyCjkLocale, type PreparedSegment, type Spaces } from "./prepareCache";
 import { charStyleToFont, measureTextWidth } from "./metrics";
 import { placeWatermark } from "./watermark";
 import { widthScale, PARA_DECOR_OUTSET_PX } from "../paint/paintStyle";
@@ -89,6 +90,9 @@ let activeSpaces = new Map<string, { over: number; under: number }>();
 /** Whether the space after a paragraph and the space before the next are added up, and
  *  whether a paragraph that begins a page by itself keeps its space before there. */
 let activeSpacing = { sum: false, atPageBreak: true };
+
+/** Whether the spaces of a justified line may become narrower: in Word from version 15 of a file on. */
+let activeSqueeze = false;
 
 /** Word's automatic space between paragraphs: 14 pt. */
 const AUTO_SPACE_PX = (14 * 96) / 72;
@@ -427,15 +431,16 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
       // past the last explicit stop advances by this interval (Word's behavior).
       activeDefaultTabStopPx = doc.defaultTabStopPx && doc.defaultTabStopPx > 0 ? doc.defaultTabStopPx : DEFAULT_TAB_STOP_PX;
       activeLists = doc.lists ?? {};
-      if (doc.lists !== listsMeasured) {
+      const mode = Number(doc.compatSettings?.find((c) => c.name === "compatibilityMode")?.val ?? 12);
+      if (doc.lists !== listsMeasured || activeSqueeze !== mode >= 15) {
         // A number or bullet counts in the height of its line.
         linesCache.clear();
         tableCache.clear();
         listsMeasured = doc.lists;
       }
+      activeSqueeze = mode >= 15;
       activeJoins = new Map();
       activeSpaces = new Map();
-      const mode = Number(doc.compatSettings?.find((c) => c.name === "compatibilityMode")?.val ?? 12);
       activeSpacing = { sum: doc.sumParagraphSpacing === true, atPageBreak: mode < 15 };
       const rawBand = options?.rawBand ?? null;
       // Caption numbers, cross-references and citations are laid out as they read now, not as stored.
@@ -542,7 +547,7 @@ interface RawFrag {
   frag: InlineFragment;
   hadGap: boolean; // eaten separator whitespace preceded this fragment
   gap: number; // width (px) of that separator gap — needed to rebuild x after bidi reorder
-  spaces: number; // U+0020 count inside the fragment text
+  spaces: number; // U+0020 count inside the fragment text, but for those at the end of the line
 }
 
 interface BrokenLine {
@@ -552,6 +557,8 @@ interface BrokenLine {
   end: RichInlineCursor;
   /** It ends within a word, or is wider than it may be: nothing before that fits. */
   cut: boolean;
+  /** It is a little too wide: its spaces are to become narrower. */
+  squeezed?: boolean;
 }
 
 function segRunOffsets(runs: Run[], base: number): number[] {
@@ -720,7 +727,52 @@ function nextLineRange(seg: PreparedSegment, maxWidth: number, cursor: RichInlin
 const endsInWord = (seg: PreparedSegment, { end, fragments }: RichInlineLineRange): boolean =>
   end.graphemeIndex > 0 ? fragments.length > 1 : dividesWord(seg, end);
 
-/** Break ONE line of a SEGMENT at maxWidth. Mutates runCursors (snapshot before
+/** Spaces that pretext didn't lay out, from `x` on. */
+function spaceFrags(p: Paragraph, seg: PreparedSegment, spaces: Spaces[], runStarts: number[], x: number): RawFrag[] {
+  return spaces.map(({ run, start, end, width }) => {
+    const { text, style } = seg.runs[run]!;
+    x += width;
+    return {
+      frag: { blockId: p.id, startOffset: runStarts[run]! + start, endOffset: runStarts[run]! + end, text: text.slice(start, end), style, x: x - width, width },
+      hadGap: false,
+      gap: 0,
+      spaces: end - start,
+    };
+  });
+}
+
+/** The spaces that justifying a line changes: how many they are and how wide together. */
+function innerSpaces(seg: PreparedSegment, line: RichInlineLine): { count: number; width: number; last: number } {
+  let [count, width, last] = [0, 0, 0];
+  line.fragments.forEach((f, i) => {
+    const { style } = seg.runs[f.itemIndex]!;
+    last = measureTextWidth(" ", charStyleToFont(style)) + (style.letterSpacingPx ?? 0);
+    const own = countSpaces(i === line.fragments.length - 1 ? f.text.trimEnd() : f.text);
+    if (f.gapBefore > 0) count += seg.spaces?.get(f.itemIndex)?.reduce((n, s) => n + s.end - s.start, 0) ?? 1;
+    count += own;
+    width += f.gapBefore + own * last;
+  });
+  return { count, width, last };
+}
+
+/** A line of justified text with more on it than fits, as Word does when that changes its spaces
+ *  less: each gives up to a quarter of its width, and at most half of what it would gain when the
+ *  line ended where it fits. */
+function squeezedLine(seg: PreparedSegment, maxWidth: number, cursor: RichInlineCursor | undefined, fitting: RichInlineLine): RichInlineLine | null {
+  const inner = innerSpaces(seg, fitting);
+  for (let width = maxWidth + (inner.width + inner.last) / 4; ; ) {
+    const range = nextLineRange(seg, width, cursor);
+    if (!range || range.width <= Math.max(maxWidth, fitting.width) || range.end.graphemeIndex > 0) return null;
+    const line = materializeRichInlineLineRange(seg.prepared, range);
+    const spaces = innerSpaces(seg, line);
+    const less = range.width - maxWidth;
+    if (less <= spaces.width / 4 + 0.01 && 2 * less * inner.count <= (maxWidth - fitting.width) * spaces.count) return line;
+    width = range.width - 0.1;
+  }
+}
+
+/** Break ONE line of a SEGMENT at maxWidth. With `squeeze` a justified line may be a little
+ *  wider, see squeezedLine. Mutates runCursors (snapshot before
  *  calling if the line might be rejected and re-broken at another width). */
 function breakNextLine(
   p: Paragraph,
@@ -729,16 +781,27 @@ function breakNextLine(
   cursor: RichInlineCursor | undefined,
   runStarts: number[],
   runCursors: number[],
+  squeeze = false,
 ): BrokenLine | null {
+  // The spaces at the start are no part of what pretext lays out.
+  const lead = (cursor === undefined && seg.lead) || [];
+  const leadWidth = lead.reduce((sum, s) => sum + s.width, 0);
+  maxWidth = Math.max(1, maxWidth - leadWidth);
   const range = nextLineRange(seg, maxWidth, cursor);
   if (range === null) return null;
-  const line = materializeRichInlineLineRange(seg.prepared, range);
+  const fitting = materializeRichInlineLineRange(seg.prepared, range);
+  const squeezed = squeeze ? squeezedLine(seg, maxWidth, cursor, fitting) : null;
+  const line = squeezed ?? fitting;
 
-  const frags: RawFrag[] = [];
-  let x = 0;
+  // As in Word, justifying doesn't stretch the spaces at the start.
+  const frags: RawFrag[] = spaceFrags(p, seg, lead, runStarts, 0).map((rf) => ({ ...rf, spaces: 0 }));
+  let x = leadWidth;
   let extent = NO_EXTENT;
 
   for (const f of line.fragments) {
+    const spaces = f.gapBefore > 0 ? seg.spaces?.get(f.itemIndex) : undefined;
+    if (spaces) frags.push(...spaceFrags(p, seg, spaces, runStarts, x));
+    const gap = spaces ? 0 : f.gapBefore;
     x += f.gapBefore;
     const run = seg.runs[f.itemIndex]!;
     // Inline equation: the math box drives the line's vertical metrics (not the
@@ -759,8 +822,8 @@ function breakNextLine(
           width: f.occupiedWidth,
           equation: box,
         },
-        hadGap: f.gapBefore > 0,
-        gap: f.gapBefore,
+        hadGap: gap > 0,
+        gap,
         spaces: 0,
       });
       x += f.occupiedWidth;
@@ -784,13 +847,15 @@ function breakNextLine(
         width: occupied,
       };
       if (m.map) frag.offsetMap = m.map;
-      frags.push({ frag, hadGap: f.gapBefore > 0, gap: f.gapBefore, spaces: countSpaces(f.text) });
+      frags.push({ frag, hadGap: gap > 0, gap, spaces: countSpaces(f.text) });
     }
     x += occupied;
   }
 
+  const last = frags.at(-1);
+  if (last) last.spaces = countSpaces(last.frag.text.trimEnd());
   if (extent.font === 0) extent = emptyExtent(p, seg.endStyle ?? p.runs[0]?.style);
-  return { frags, width: line.width, extent, end: line.end, cut: range.end.graphemeIndex > 0 || endsInWord(seg, range) || range.width > maxWidth + 0.01 };
+  return { frags, width: leadWidth + line.width, extent, end: line.end, ...(squeezed ? { squeezed: true, cut: false } : { cut: range.end.graphemeIndex > 0 || endsInWord(seg, range) || range.width > maxWidth + 0.01 }) };
 }
 
 interface RawLine {
@@ -807,6 +872,7 @@ interface RawLine {
   tabArrows?: LineBox["tabArrows"];
   paragraphEnd?: boolean;
   lineBreak?: boolean;
+  squeezed?: boolean;
   /** Tab-stop line with absolute fragment x baked in — never bidi-reordered. */
   tabbed?: boolean;
 }
@@ -901,6 +967,7 @@ function layoutTabbedSegment(
   let curX = firstIndent;
   let extent = NO_EXTENT;
   let hasTab = false;
+  let squeezed = false;
   let lineStart = segStart;
 
   const flush = (isLast: boolean): void => {
@@ -916,6 +983,7 @@ function layoutTabbedSegment(
       // pure wrapped continuation lines justify normally when the paragraph does.
       lastOfSegment: isLast || hasTab,
       ...(hasTab ? { tabbed: true } : {}),
+      ...(squeezed && !hasTab ? { squeezed } : {}),
       ...(curFrags.length === 0 && lineStart > 0 ? { emptyOffset: lineStart } : {}),
       ...(curLeaders.length > 0 ? { leaders: curLeaders } : {}),
       ...(curArrows.length > 0 ? { tabArrows: curArrows } : {}),
@@ -926,6 +994,7 @@ function layoutTabbedSegment(
     curX = 0;
     extent = NO_EXTENT;
     hasTab = false;
+    squeezed = false;
   };
 
   pieces.forEach((pc, i) => {
@@ -1003,8 +1072,15 @@ function layoutTabbedSegment(
       }
       curX = shift + bl.width;
       extent = highest(extent, bl.extent);
-      bl = breakNextLine(p, pseg, Math.max(24, contentWidth), bl.end, runStarts, runCursors);
+      squeezed = bl.squeezed === true;
+      bl = breakNextLine(p, pseg, Math.max(24, contentWidth), bl.end, runStarts, runCursors, mayBeSqueezed(p));
       if (bl) flush(false); // previous line complete; this piece wrapped to a new line
+    }
+    if (i === pieces.length - 1) return;
+    // The spaces before a tab take their room.
+    for (const rf of spaceFrags(p, pseg, prep.trail ?? [], runStarts, curX)) {
+      curFrags.push(rf);
+      curX += rf.frag.width;
     }
   });
 
@@ -1014,10 +1090,10 @@ function layoutTabbedSegment(
 
 /** Justify a line: distribute `slack` px across every inter-word space (painted
  *  via ctx.wordSpacing, so the fragment stays ONE fillText) and every eaten
- *  inter-fragment gap. Mutates each fragment's x / width / wordSpacing in place;
+ *  inter-fragment gap. A squeezed line gives instead of getting. Mutates each fragment's x / width / wordSpacing in place;
  *  the caller applies any left-edge offset (indent / float box) separately. */
-function justifyLine(frags: RawFrag[], slack: number): void {
-  if (slack <= 0) return;
+function justifyLine(frags: RawFrag[], slack: number, squeezed = false): void {
+  if (slack <= 0 && !squeezed) return;
   const totalGaps = frags.reduce((s, rf) => s + rf.spaces + (rf.hadGap ? 1 : 0), 0);
   if (totalGaps <= 0) return;
   const extra = slack / totalGaps;
@@ -1089,6 +1165,7 @@ function splitFragByLevel(rf: RawFrag, levels: Int8Array): RawFrag[] {
   const font = charStyleToFont(frag.style);
   const fullW = measureTextWidth(frag.text, font) || frag.width;
   const out: RawFrag[] = [];
+  let spaces = rf.spaces;
   for (let k = 0; k < bounds.length - 1; k++) {
     const a = bounds[k]!;
     const b = bounds[k + 1]!;
@@ -1097,10 +1174,12 @@ function splitFragByLevel(rf: RawFrag, levels: Int8Array): RawFrag[] {
     // width (pretext's occupiedWidth includes letter-spacing this measure omits).
     // Guard fullW===0 (zero-width control/combining runs) so we never emit NaN.
     const w = fullW > 0 ? (measureTextWidth(sub, font) / fullW) * frag.width : 0;
+    const own = Math.min(spaces, countSpaces(sub));
+    spaces -= own;
     out.push({
       hadGap: k === 0 ? rf.hadGap : false,
       gap: k === 0 ? rf.gap : 0,
-      spaces: countSpaces(sub),
+      spaces: own,
       frag: {
         ...frag,
         text: sub,
@@ -1169,6 +1248,8 @@ function mirrorTabbedLineRtl(rl: RawLine, levels: Int8Array | null, contentWidth
   if (rl.tabArrows) rl.tabArrows = rl.tabArrows.map((a) => ({ x1: contentWidth - a.x2, x2: contentWidth - a.x1 }));
 }
 
+const mayBeSqueezed = (p: Paragraph): boolean => activeSqueeze && p.style.align === "justify";
+
 function paragraphLines(p: Paragraph, contentWidth: number, cache: PrepareCache): LineBox[] {
   const segments = cache.get(p);
   const lines: LineBox[] = [];
@@ -1207,9 +1288,10 @@ function paragraphLines(p: Paragraph, contentWidth: number, cache: PrepareCache)
     for (;;) {
       const indent = first ? p.style.indentFirstLinePx : 0;
       const lineMaxWidth = contentWidth - indent;
-      const bl = breakNextLine(p, seg, lineMaxWidth, cursor, runStarts, runCursors);
+      const bl = breakNextLine(p, seg, lineMaxWidth, cursor, runStarts, runCursors, mayBeSqueezed(p));
       if (bl === null) break;
       raw.push({
+        ...(bl.squeezed ? { squeezed: true } : {}),
         frags: bl.frags,
         width: bl.width,
         indent,
@@ -1277,7 +1359,7 @@ function paragraphLines(p: Paragraph, contentWidth: number, cache: PrepareCache)
     else if (align === "right") startX += slack;
     // Justify works on the VISUAL fragment order (bidi reorder already ran), so it
     // distributes slack across the line's gaps edge-to-edge regardless of direction.
-    else if (align === "justify" && !rl.lastOfSegment) justifyLine(rl.frags, slack);
+    else if (align === "justify" && (rl.squeezed || !rl.lastOfSegment)) justifyLine(rl.frags, slack, rl.squeezed);
     for (const rf of rl.frags) rf.frag.x += startX;
     const box: LineBox = { y, height: rl.height, ascent: rl.ascent, fragments: rl.frags.map((rf) => rf.frag) };
     if (rl.leading !== undefined) box.leading = rl.leading;
@@ -2368,6 +2450,7 @@ function layoutDocument(
           cursor,
           runStarts,
           runCursors,
+          mayBeSqueezed(p) && !box.right,
         );
         if (bl === null) break;
         y = top;
@@ -2433,7 +2516,8 @@ function layoutDocument(
         // and flushes any buffered line — it's now confirmed non-last.
         if (palign === "justify") {
           if (justifyPrev) justifyLine(justifyPrev.frags, justifyPrev.slack);
-          justifyPrev = right ? null : { frags: bl.frags, slack };
+          justifyPrev = right || bl.squeezed ? null : { frags: bl.frags, slack };
+          if (bl.squeezed) justifyLine(bl.frags, slack, true);
         }
         pushLine(frags, line);
         cursor = right ? right.end : bl.end;
