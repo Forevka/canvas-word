@@ -131,25 +131,25 @@ An event about a comment says whom to tell:
 {
   "id": "5f0c…", "event": "comment.replied", "docId": "7c0e…", "title": "Offer", "createdBy": "u1",
   "threadId": "t1", "commentId": "c2",
-  "by": { "id": "u2", "firstName": "Bob", "lastName": "" },
-  "text": "Is this still right?", "passage": "due in May",
-  "participants": [{ "id": "u1", "firstName": "Ada", "lastName": "Lovelace" }],
-  "mentions": [],
+  "by": { "id": "u2", "name": "Bob" },
+  "text": "Is this still right?", "quote": "due in May",
+  "participants": ["u1"], "mentions": [],
   "ts": 1790000000000
 }
 ```
 
-- `participants` are those who had written in the thread before, `by` possibly among them. `mentions` are
-  the people the new comment mentions. The client names them, so check that they may open the document.
-- `text` ends after 2000 characters and `passage` after 500, with "…". When a thread is resolved or
+- `participants` are the ids of those who had written in the thread before, `by` possibly among them.
+  `mentions` are the ids of those the new comment mentions. The client names them, so check that they may open the document.
+- `quote` is the passage the thread is about. It ends after 500 characters and `text` after 2000, with "…". When a thread is resolved or
   reopened, `text` and `commentId` are those of its first comment.
-- `by` is null if nobody is known: a request with an API key that names no author.
+- `id` and `name` in `by` are empty if nobody is known: a request with an API key that names no author.
+- `comment.mention` has the same fields, but `mentions` has whole people (`id`, `firstName`, `lastName`),
+  and there are `author` and `body`, the text in full.
 
-Suggestions are counted, not listed: `{ id, event, docId, title, createdBy, by, count, ts }`, and
-`suggestion.resolved` adds `authors`, those whose suggestions they were, each with a `count`. The event
-comes when that person has left the document alone for two minutes (`SUGGESTION_QUIET_MS`), or when the
-session ends. What they took back in the meantime isn't counted. It doesn't say whether
-suggestions were accepted or rejected.
+Suggestions are counted, not listed: `{ id, event, docId, title, createdBy, by, count, authors, ts }`.
+`authors` are the ids of those whose suggestions they are. The event comes when the person in `by` has
+left the document alone for two minutes (`SUGGESTION_QUIET_MS`), or when the session ends. What they
+took back in the meantime isn't counted. It doesn't say whether suggestions were accepted or rejected.
 
 Verify a request with its `X-CW-Signature` header: `sha256=` and the HMAC-SHA256 of the body with your
 secret, in hex. A request that fails is tried again, so an event can arrive twice: remember the `id`.

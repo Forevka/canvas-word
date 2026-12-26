@@ -11,7 +11,7 @@ import { cut } from "../export/plainText";
 import { logged, type Report } from "../report";
 import { loadWithReview } from "../store/history";
 import type { ChangeStore, DeliveryRecord, DocumentActivity, WebhookRecord } from "../store/ChangeStore";
-import { actorOf, commentEvent, person, suggestionEvents } from "./reviewEvents";
+import { actorOf, commentEvent, suggestionEvents } from "./reviewEvents";
 
 export const SESSION_ENDED_EVENT = WEBHOOK_EVENT.SessionEnded;
 /** Fired when a comment (or reply) @-mentions one or more users, so a third-party
@@ -22,7 +22,7 @@ export const TEST_EVENT = WEBHOOK_EVENT.Test;
 const TIMEOUT_MS = 15_000;
 /** How much of a comment, and of the passage it is about, an event quotes. */
 const MAX_TEXT = 2000;
-const MAX_PASSAGE = 500;
+const MAX_QUOTE = 500;
 const MAX_ATTEMPTS = Number(process.env.WEBHOOK_MAX_ATTEMPTS ?? 3);
 // Retry backoff: base doubles each attempt, capped. Env-overridable like the others.
 const WEBHOOK_BACKOFF_BASE_MS = Number(process.env.WEBHOOK_BACKOFF_BASE_MS ?? 1000);
@@ -54,13 +54,10 @@ const backoffMs = (attempt: number): number =>
 const wants = (w: WebhookRecord, event: WebhookEvent): boolean => w.active && (w.events.includes(event) || w.events.includes(ALL_WEBHOOK_EVENTS));
 /** The same for the same happening, whoever works it out. */
 const eventId = (...what: (string | number)[]): string => createHash("sha256").update(JSON.stringify(what)).digest("hex").slice(0, 32);
-const quote = (text: string, max: number): string => (text.length <= max ? text : `${cut(text, max)}…`);
-/** Each person once, with how many of these suggestions are theirs. */
-const tally = (suggestions: readonly Suggestion[]): (UserInfo & { count: number })[] => {
-  const people = new Map<string, UserInfo & { count: number }>();
-  for (const { author } of suggestions) people.set(author.id, { ...person(author), count: (people.get(author.id)?.count ?? 0) + 1 });
-  return [...people.values()];
-};
+const shorten = (text: string, max: number): string => (text.length <= max ? text : `${cut(text, max)}…`);
+/** Who did it. Both are empty if nobody is known: a request with an API key that names no author. */
+const named = (u: UserInfo | null): { id: string; name: string } => ({ id: u?.id ?? "", name: [u?.firstName, u?.lastName].filter(Boolean).join(" ") });
+const idsOf = (people: readonly { id: string }[]): string[] => [...new Set(people.map((p) => p.id))];
 
 export interface WebhookDispatcherOptions {
   report?: Report;
@@ -150,7 +147,7 @@ export class WebhookDispatcher {
       const { event, threadId, comment, participants } = what;
       const text = comment.body.map((r) => r.text).join("");
       const isNew = event === WEBHOOK_EVENT.CommentCreated || event === WEBHOOK_EVENT.CommentReplied;
-      const mentions = isNew ? (comment.mentions ?? []).map(person) : [];
+      const mentions = isNew ? (comment.mentions ?? []) : [];
       const anchor = now.review.threads.find((t) => t.id === threadId)?.anchor;
       const by = env.author ?? (isNew ? comment.author : null);
       const common = {
@@ -159,17 +156,17 @@ export class WebhookDispatcher {
         createdBy: about.createdBy,
         threadId,
         commentId: comment.id,
-        by: by && person(by),
-        text: quote(text, MAX_TEXT),
-        passage: anchor ? quote(rangeText(now.doc, { anchor: anchor.start, focus: anchor.end }), MAX_PASSAGE) : "",
+        by: named(by),
+        text: shorten(text, MAX_TEXT),
+        quote: anchor ? shorten(rangeText(now.doc, { anchor: anchor.start, focus: anchor.end }), MAX_QUOTE) : "",
         participants,
-        mentions,
+        mentions: idsOf(mentions),
         ts: Date.now(),
       };
       const events: [WebhookEvent, object][] = [[event, common]];
       if (mentions.length > 0) {
-        // `author` and `body` are what this event has always had.
-        events.push([MENTION_EVENT, { ...common, author: comment.author, body: text }]);
+        // `author`, `body` and whole people in `mentions` are what this event has always had.
+        events.push([MENTION_EVENT, { ...common, author: comment.author, body: text, mentions }]);
       }
       await Promise.all(events.map(([e, payload]) => this.toAll(store, hooks, docId, e, eventId(e, docId, env.id!), payload)));
     } catch (e) {
@@ -235,13 +232,13 @@ export class WebhookDispatcher {
         batches.map(async (batch) => {
           const { created, resolved } = suggestionEvents(first?.layer, log, batch, open);
           const { id } = batch.user;
-          const by = id === "" ? null : person(names.get(id) ?? batch.user);
-          const tell = (event: WebhookEvent, count: number, more: object = {}): Promise<unknown> =>
+          const by = named(names.get(id) ?? batch.user);
+          const tell = (event: WebhookEvent, suggestions: readonly Suggestion[]): Promise<unknown> =>
             this.toAll(store, hooks, docId, event, eventId(event, docId, id, batch.after, batch.upTo), {
-              docId, title: about.title, createdBy: about.createdBy, by, count, ...more, ts: Date.now(),
+              docId, title: about.title, createdBy: about.createdBy, by, count: suggestions.length, authors: idsOf(suggestions.map((s) => s.author)), ts: Date.now(),
             });
-          if (created.length > 0) await tell(SuggestionCreated, created.length);
-          if (resolved.length > 0) await tell(SuggestionResolved, resolved.length, { authors: tally(resolved) });
+          if (created.length > 0) await tell(SuggestionCreated, created);
+          if (resolved.length > 0) await tell(SuggestionResolved, resolved);
         }),
       );
     } catch (e) {

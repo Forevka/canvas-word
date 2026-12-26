@@ -31,7 +31,10 @@ const thread = (id: string, text: string, mentions?: UserInfo[]): ReviewOp => ({
 const suggestion = (id: string, by = "ada", anchor = at("p1", 0, 3)): Suggestion => ({ id, kind: "delete", anchor, author: person(by), createdAt: 1 });
 const suggest = (id: string): ReviewOp => ({ type: "addSuggestion", s: suggestion(id) });
 
-interface Sent { id: string; event: string; by: UserInfo | null; [key: string]: unknown }
+/** How events name them. */
+const by = (id: string) => ({ id, name: NAMES[id]! });
+
+interface Sent { id: string; event: string; by: { id: string; name: string }; [key: string]: unknown }
 
 const kinds: Array<[string, boolean, () => ChangeStore, number]> = [
   ["MemoryChangeStore", true, () => new MemoryChangeStore(), 1],
@@ -80,7 +83,7 @@ describe.each(kinds)("review events with %s", (_name, enabled, make, instances) 
     const [created, mention] = (await events(2)).sort((a, b) => a.event.localeCompare(b.event));
     expect(created).toEqual({
       id: expect.stringMatching(/^[0-9a-f]{32}$/), event: "comment.created", docId, title: "Contract", createdBy: "ada", threadId: "t", commentId: "t-1",
-      by: person("ada"), text: "Is this right? @Bob", passage: "fee", participants: [], mentions: [person("bob")], ts: expect.any(Number),
+      by: by("ada"), text: "Is this right? @Bob", quote: "fee", participants: [], mentions: ["bob"], ts: expect.any(Number),
     });
     expect(mention).toMatchObject({ event: "comment.mention", author: person("ada"), body: "Is this right? @Bob", mentions: [person("bob")], commentId: "t-1" });
     expect(mention!.id).not.toBe(created!.id);
@@ -89,17 +92,17 @@ describe.each(kinds)("review events with %s", (_name, enabled, make, instances) 
     await post("eve", { type: "addComment", threadId: "t", c: comment("c3", "x".repeat(3000)) });
     await post("ada", { type: "addComment", threadId: "t", c: comment("c4", "Thanks") });
     const replies = await events(3);
-    expect(replies.map((e) => [e.event, e.by!.id]).sort()).toEqual([["comment.replied", "ada"], ["comment.replied", "bob"], ["comment.replied", "eve"]]);
-    const by = (id: string): Sent => replies.find((e) => e.by!.id === id)!;
-    expect(by("bob").participants).toEqual([person("ada")]);
-    expect(by("ada").participants).toEqual([person("ada"), person("bob"), person("eve")]);
-    expect(by("eve").text).toBe(`${"x".repeat(2000)}…`);
+    expect(replies.map((e) => [e.event, e.by.id]).sort()).toEqual([["comment.replied", "ada"], ["comment.replied", "bob"], ["comment.replied", "eve"]]);
+    const from = (id: string): Sent => replies.find((e) => e.by.id === id)!;
+    expect(from("bob").participants).toEqual(["ada"]);
+    expect(from("ada").participants).toEqual(["ada", "bob", "eve"]);
+    expect(from("eve").text).toBe(`${"x".repeat(2000)}…`);
 
     await post("bob", { type: "setThreadStatus", threadId: "t", status: "resolved" });
     await post("eve", { type: "setThreadStatus", threadId: "t", status: "resolved" }); // it is already
     await post("ada", { type: "setThreadStatus", threadId: "t", status: "open" });
     const ends = (await events(2)).sort((a, b) => a.event.localeCompare(b.event));
-    expect(ends.map((e) => [e.event, e.by!.id, e.commentId, (e.participants as UserInfo[]).length])).toEqual([
+    expect(ends.map((e) => [e.event, e.by.id, e.commentId, (e.participants as string[]).length])).toEqual([
       ["comment.reopened", "ada", "t-1", 3], ["comment.resolved", "bob", "t-1", 3],
     ]);
   });
@@ -123,7 +126,7 @@ describe.each(kinds)("review events with %s", (_name, enabled, make, instances) 
     ws.send(JSON.stringify({ type: WS_MSG.Hello, siteId: "s", token: token("ada", "comment") }));
     ws.send(JSON.stringify({ type: WS_MSG.Review, review: { id, op, dependsOnSeq: 0 } }));
     ws.send(JSON.stringify({ type: WS_MSG.Review, review: { id: "second", op: { type: "addComment", threadId: "t", c: comment("c2", "By socket") }, dependsOnSeq: 0 } }));
-    expect(await events(1)).toMatchObject([{ event: "comment.replied", text: "By socket", by: person("ada") }]);
+    expect(await events(1)).toMatchObject([{ event: "comment.replied", text: "By socket", by: by("ada") }]);
     expect(acks).toEqual([id, "second"]);
     ws.close();
 
@@ -165,7 +168,7 @@ describe.each(kinds)("review events with %s", (_name, enabled, make, instances) 
     }
     expect(sent).toEqual([]);
     expect(await events(1, 500)).toEqual([
-      { id: expect.any(String), event: "suggestion.created", docId, title: "Contract", createdBy: "ada", by: person("ada"), count: 2, ts: expect.any(Number) },
+      { id: expect.any(String), event: "suggestion.created", docId, title: "Contract", createdBy: "ada", by: by("ada"), count: 2, authors: ["ada"], ts: expect.any(Number) },
     ]);
 
     await post("bob", { type: "removeSuggestion", id: "s1" });
@@ -174,8 +177,8 @@ describe.each(kinds)("review events with %s", (_name, enabled, make, instances) 
     await post("eve", suggest("s3"));
     const both = (await events(2, 500)).sort((a, b) => a.event.localeCompare(b.event));
     expect(both).toMatchObject([
-      { event: "suggestion.created", by: person("eve"), count: 1 },
-      { event: "suggestion.resolved", by: person("bob"), count: 1, authors: [{ ...person("ada"), count: 1 }] },
+      { event: "suggestion.created", by: by("eve"), count: 1, authors: ["eve"] },
+      { event: "suggestion.resolved", by: by("bob"), count: 1, authors: ["ada"] },
     ]);
   });
 
@@ -192,10 +195,10 @@ describe.each(kinds)("review events with %s", (_name, enabled, make, instances) 
       ws.close();
     };
     await work("ada", [suggest("s1"), suggest("s2")]);
-    expect(await events(1)).toMatchObject([{ event: "suggestion.created", by: person("ada"), count: 2 }]);
+    expect(await events(1)).toMatchObject([{ event: "suggestion.created", by: by("ada"), count: 2 }]);
     await work("bob", [{ type: "removeSuggestion", id: "old" }, { type: "removeSuggestion", id: "s1" }]);
     expect(await events(1)).toMatchObject([
-      { event: "suggestion.resolved", by: person("bob"), count: 2, authors: [{ id: "word:Zoe", count: 1 }, { ...person("ada"), count: 1 }] },
+      { event: "suggestion.resolved", by: by("bob"), count: 2, authors: ["word:Zoe", "ada"] },
     ]);
     await work("eve", []);
     expect(await events(0, 200)).toEqual([]);

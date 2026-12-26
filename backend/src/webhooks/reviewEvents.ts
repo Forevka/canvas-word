@@ -9,13 +9,9 @@ export interface CommentEvent {
   threadId: string;
   /** The new comment, or the one that started the thread. */
   comment: Comment;
-  /** Everybody who had written in the thread. */
-  participants: UserInfo[];
+  /** Ids of everybody who had written in the thread. */
+  participants: string[];
 }
-
-export const person = ({ id, firstName, lastName }: UserInfo): UserInfo => ({ id, firstName: firstName ?? "", lastName: lastName ?? "" });
-
-const authors = (comments: readonly Comment[]): UserInfo[] => [...new Map(comments.map((c) => [c.author.id, person(c.author)])).values()];
 
 /** What happened with the op of this id, or null if that is nothing new to anybody.
  *  @param first what the document was created with
@@ -38,7 +34,7 @@ export function commentEvent(first: ReviewLayer | undefined, log: readonly Store
   if (op.type !== "addComment" && op.type !== "setThreadStatus") return null;
   const thread = layer.threads.find((t) => t.id === op.threadId);
   if (!thread) return null;
-  const about = { threadId: thread.id, participants: authors(thread.comments) };
+  const about = { threadId: thread.id, participants: [...new Set(thread.comments.map((c) => c.author.id))] };
   if (op.type === "addComment") return known.has(op.c.id) ? null : { event: WEBHOOK_EVENT.CommentReplied, comment: op.c, ...about };
   const comment = thread.comments[0];
   if (!comment || thread.status === op.status) return null;
