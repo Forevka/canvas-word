@@ -43,12 +43,16 @@ export const numberOps = (refs: NoteRefAt[], numberOf: (ref: NoteRefAt, i: numbe
     })
     .reverse();
 
-/** Ops that number the notes again when others are left than before, or in another order. */
-export const renumberedNotes = (before: Document, after: Document): Op[] =>
+/** Ops that number the notes again when others are left than `before`, or in another order.
+ *  Without that, wherever a number is wrong. */
+export const renumberedNotes = (before: Document | undefined, after: Document): Op[] =>
   (["footnoteRef", "endnoteRef"] as const).flatMap((key) => {
     const refs = noteRefsIn(bodyParagraphs(after), key);
     const ids = refs.map((r) => r.id);
-    if (ids.join() === noteRefsIn(bodyParagraphs(before), key).map((r) => r.id).join()) return [];
+    if (before && ids.join() === noteRefsIn(bodyParagraphs(before), key).map((r) => r.id).join()) return [];
     const order = [...new Set(ids)];
     return numberOps(refs, (r) => String(order.indexOf(r.id) + 1));
   });
+
+/** Whether there is a note's mark in what ops put in or, by their inverses, take away. */
+export const withNotes = (ops: readonly Op[]): boolean => /"(?:foot|end)noteRef":/.test(JSON.stringify(ops));
