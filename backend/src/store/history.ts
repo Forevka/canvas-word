@@ -36,30 +36,33 @@ export async function loadWithReview(
   docId: string,
   version?: number,
 ): Promise<(LoadedDocument & { review: ReviewLayer; lastReviewOp: number }) | null> {
-  const checkpoint = await store.getReviewSnapshot(docId, version);
+  const last = await store.getReviewSnapshot(docId, version);
   // Review ops first: each refers to a change that is stored before it.
-  const ops = (await store.getReviewOps(docId, checkpoint?.lastOp)).filter((op) => version === undefined || op.dependsOnSeq <= version);
+  const ops = (await store.getReviewOps(docId, last?.lastOp)).filter((op) => version === undefined || op.dependsOnSeq <= version);
   // Start from a snapshot that is no newer than anything an anchor refers to.
-  let from = checkpoint?.version ?? 0;
+  let from = last?.version ?? 0;
   for (const op of ops) from = Math.min(from, op.dependsOnSeq);
   const snap = await store.getSnapshot(docId, from);
   if (!snap) return null;
   const changes = await store.getChanges(docId, snap.version, version);
   if (version !== undefined && snap.version + changes.length < version) return null;
-  const { doc, review } = replayWithReview(docId, snap.snapshot, snap.version, changes, ops, checkpoint ?? undefined);
-  return {
+  const { doc, review } = replayWithReview(docId, snap.snapshot, snap.version, changes, ops, last ?? undefined);
+  const now = {
     doc,
     version: snap.version + changes.length,
     review,
-    lastReviewOp: ops.at(-1)?.serial ?? checkpoint?.lastOp ?? 0,
+    lastReviewOp: ops.at(-1)?.serial ?? last?.lastOp ?? 0,
   };
+  // An older server wrote those in between (see getSnapshot). The next one may be far off.
+  if (version === undefined && now.version - (last?.version ?? 0) > CHECKPOINT_EVERY) await checkpoint(store, docId, now);
+  return now;
 }
 
 /** Write a snapshot, and return its version. Failing to is harmless: the next stretch
  *  writes one that covers this too. */
-export async function checkpoint(store: ChangeStore, docId: string): Promise<number | null> {
+export async function checkpoint(store: ChangeStore, docId: string, loaded?: Awaited<ReturnType<typeof loadWithReview>>): Promise<number | null> {
   try {
-    const now = await loadWithReview(store, docId);
+    const now = loaded ?? (await loadWithReview(store, docId));
     if (!now) return null;
     await store.putSnapshot(docId, now.version, serializeDocument(now.doc));
     await store.putReviewSnapshot(docId, { version: now.version, lastOp: now.lastReviewOp, layer: now.review });

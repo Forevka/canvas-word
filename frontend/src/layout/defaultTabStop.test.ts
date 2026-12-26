@@ -83,4 +83,8 @@ describe("layout — tab stops count from the margin", () => {
     expect(xs("a\tb", { tabStops: [{ posPx: 700, align: "right" }] })).toEqual([0, 616]);
     expect(xs("a\tb", { indentRightPx: 60, tabStops: [{ posPx: 624, align: "right" }] })).toEqual([0, 616]);
   });
+
+  it("and one between the right indent and the margin is used", () => {
+    expect(xs("a\tb", { indentRightPx: 60, tabStops: [{ posPx: 590, align: "left" }] })).toEqual([0, 590]);
+  });
 });

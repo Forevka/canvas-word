@@ -20,10 +20,16 @@ type Ids = Record<Kind, Set<string>>;
 function idsIn(value: unknown, doc: Document, inUse?: () => Ids, lists = true): Ids {
   const ids: Ids = { footnotes: new Set(), endnotes: new Set(), fields: new Set(), sdts: new Set(), tocs: new Set(), sources: new Set() };
   let fieldEdits: Extract<Op, { type: "setField" }>[] = [];
+  /** Found, and not looked into yet. A list, since notes can lead to notes without end. */
+  const found: unknown[] = [];
   const add = (kind: Kind, id: unknown): void => {
     if (typeof id !== "string" || ids[kind].has(id)) return;
     ids[kind].add(id);
-    visit(definition(doc, kind, id));
+    found.push(definition(doc, kind, id));
+  };
+  const follow = (v: unknown): void => {
+    visit(v);
+    while (found.length > 0) visit(found.pop());
   };
   const visit = (v: unknown): void => {
     if (!v || typeof v !== "object") return;
@@ -44,13 +50,13 @@ function idsIn(value: unknown, doc: Document, inUse?: () => Ids, lists = true): 
     }
   };
   const addAllSources = (): void => void (lists && Object.keys(doc.sources ?? {}).forEach((tag) => add("sources", tag)));
-  visit(value);
-  for (let found = true; found; ) {
+  follow(value);
+  for (let more = true; more; ) {
     const [now, later]: [typeof fieldEdits, typeof fieldEdits] = [[], []];
     for (const op of fieldEdits) (ids.fields.has(op.id) || inUse!().fields.has(op.id) ? now : later).push(op);
     fieldEdits = later;
-    for (const op of now) visit(op.def);
-    found = now.length > 0;
+    for (const op of now) follow(op.def);
+    more = now.length > 0;
   }
   return ids;
 }

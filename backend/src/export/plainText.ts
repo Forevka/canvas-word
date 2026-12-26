@@ -1,7 +1,7 @@
 // The text of a document for a host's search index (shared documentText.ts), worked out in a
 // worker and remembered.
 import type { BakeMode } from "@cw/shared";
-import { files, FileRefusedError, JobError, type WorkerPool } from "../isolate/pool";
+import { files, FileRefusedError, JobError, JobRefused, type WorkerPool } from "../isolate/pool";
 import { logged, type Report } from "../report";
 import type { ChangeStore } from "../store/ChangeStore";
 import { loadWithReview } from "../store/history";
@@ -25,8 +25,9 @@ export class DocumentTexts {
   private readonly known = new Map<string, Known>();
   private size = 0;
   /** Those that took too long or failed. An index asks again and again, and each time would
-   *  cost as much as the first. */
-  private readonly refused = new Map<string, { revision: string; error: FileRefusedError }>();
+   *  cost as much as the first. Without an error it was one time, which can also be because the
+   *  machine was busy or something else stopped the worker. */
+  private readonly refused = new Map<string, { revision: string; error?: FileRefusedError }>();
   private readonly underway = new Map<string, Promise<DocumentText | null>>();
 
   constructor(
@@ -43,8 +44,8 @@ export class DocumentTexts {
     if (revision === undefined) return null;
     const key = JSON.stringify([namespace, docId, tracked]);
     const no = this.refused.get(key);
-    if (no?.revision === revision) throw no.error;
-    this.refused.delete(key);
+    if (no?.revision === revision && no.error) throw no.error;
+    if (no?.revision !== revision) this.refused.delete(key);
     const old = this.known.get(key);
     if (old) this.forget(key, old);
     if (old?.revision === revision) return this.keep(key, old);
@@ -63,14 +64,18 @@ export class DocumentTexts {
     if (!now) return null;
     try {
       const said = await this.pool.text({ doc: now.doc, review: now.review, tracked });
+      this.refused.delete(key);
       return this.keep(key, { version: now.version, ...said, revision });
     } catch (e) {
       const ours = e instanceof JobError;
       if (!ours && !(e instanceof FileRefusedError && e.statusCode !== 503)) throw e;
       if (ours) this.report("could not work out the text of a document", e);
       const why = ours ? "it can't be worked out" : e.message;
-      const error = new FileRefusedError(`no text for this version of the document: ${why}. Ask again when it has changed`);
-      this.refused.set(key, { revision, error });
+      const sure = ours || e instanceof JobRefused || this.refused.has(key);
+      const error = sure
+        ? new FileRefusedError(`no text for this version of the document: ${why}. Ask again when it has changed`)
+        : new FileRefusedError(`no text this time: ${why}. Ask again in a minute`, 503);
+      this.refused.set(key, { revision, ...(sure ? { error } : {}) });
       for (const k of this.refused.keys()) {
         if (this.refused.size <= MAX_REFUSED) break;
         this.refused.delete(k);
