@@ -1617,7 +1617,8 @@ function layoutDocument(
   const countFit = (lines: LineBox[], from: number): number => {
     let fit = 0;
     let yy = y;
-    while (from + fit < lines.length && yy + lines[from + fit]!.height <= bottomY()) {
+    const bottom = bottomY();
+    while (from + fit < lines.length && yy + lines[from + fit]!.height <= bottom) {
       yy += lines[from + fit]!.height;
       fit++;
     }
@@ -1715,16 +1716,9 @@ function layoutDocument(
   };
 
   const placeParagraph = (block: Paragraph, lines: LineBox[]): void => {
+    // No closures here or in placeEntry: they would slow down every paragraph.
     let before = 0;
-    let width = colWidth;
-    /** Break the lines from `i` on again when the column has another width. */
-    const refit = (): void => {
-      if (!unequal || colWidth === width) return;
-      width = colWidth;
-      lines = linesFrom(block, lines, i);
-      before += i;
-      i = 0;
-    };
+    let width = colWidth; // `lines` are broken for this width
     let i = 0;
     // keep-lines-together: a paragraph that would split moves WHOLE to the
     // next column/page — unless it can't fit on an empty one (then it splits
@@ -1734,7 +1728,10 @@ function layoutDocument(
         const total = totalHeight(lines);
         if (y + total <= bottomY() || total > fullHeight) break;
         newPage();
-        refit();
+        if (unequal && colWidth !== width) {
+          width = colWidth;
+          lines = linesFrom(block, lines, 0);
+        }
       }
     }
     while (i < lines.length) {
@@ -1768,7 +1765,12 @@ function layoutDocument(
       }
       if (i >= lines.length) return;
       newPage();
-      refit();
+      if (unequal && colWidth !== width) {
+        width = colWidth;
+        lines = linesFrom(block, lines, i);
+        before += i;
+        i = 0;
+      }
     }
   };
 
@@ -2312,6 +2314,11 @@ function layoutDocument(
     return ok;
   };
 
+  const atomicKind = (x: Measured | undefined): boolean =>
+    x?.kind === "table" || x?.kind === "equation" || x?.kind === "custom" ||
+    (x?.kind === "shape" && x.block.anchor === undefined) ||
+    (x?.kind === "image" && x.block.anchor === undefined);
+
   const placeEntry = (bi: number): void => {
     const m = measured[bi]!;
 
@@ -2320,10 +2327,6 @@ function layoutDocument(
     // surrounding text, not between atomics, so don't double it into an empty line.
     // Anchored (behind/in-front) images are out of flow — transparent to the
     // gap logic so they neither take a gap nor suppress one between neighbours.
-    const atomicKind = (x: Measured | undefined): boolean =>
-      x?.kind === "table" || x?.kind === "equation" || x?.kind === "custom" ||
-      (x?.kind === "shape" && x.block.anchor === undefined) ||
-      (x?.kind === "image" && x.block.anchor === undefined);
     const prevAtomic = atomicKind(measured[bi - 1]);
     const nextAtomic = atomicKind(measured[bi + 1]);
 
@@ -2379,9 +2382,6 @@ function layoutDocument(
 
     const { block } = m;
     let lines = m.lines;
-    const refit = (): void => {
-      if (unequal) lines = getLines(block, textWidthOf(block));
-    };
     // Page break = fresh PAGE (even from column 2); column break = next column.
     if (block.style.pageBreakBefore === true && (page.blocks.length > 0 || colIdx > 0)) hardPage();
     else if (block.style.columnBreakBefore === true && page.blocks.length > colStartCount) newPage();
@@ -2391,7 +2391,7 @@ function layoutDocument(
     const suppressAfter = csSuppresses(m, measured[bi + 1]);
     if (!suppressBefore) y += block.style.spaceBeforePx;
     while (y >= bottomY() && colHasContent()) newPage();
-    refit();
+    if (unequal) lines = getLines(block, textWidthOf(block));
 
     // Float-affected paragraphs re-break per line with float-shrunk widths —
     // bypassing the precomputed full-width lines (and widow/orphan rules).
@@ -2410,7 +2410,7 @@ function layoutDocument(
     if (block.style.keepWithNext === true && measured[bi + 1] !== undefined) {
       while (colHasContent() && !chainFits(bi, lines, suppressAfter ? 0 : block.style.spaceAfterPx)) {
         newPage();
-        refit();
+        if (unequal) lines = getLines(block, textWidthOf(block));
       }
     }
 
