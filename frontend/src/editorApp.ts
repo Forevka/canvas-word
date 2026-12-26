@@ -4046,6 +4046,7 @@ if (toolbar) {
     railBtn("objects", ICONS.shapes, "Objects");
     railBtn("styles", ICONS.styleNew, "Styles");
     railBtn("marks", ICONS.bookmark, "Marks");
+    arrowKeys([...railBtns.values()], 1);
 
     // Objects tab: images / shapes / tables / equations, click to reveal.
     const buildObjects = (): void => {

@@ -253,7 +253,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **The Enter that closes a dialog no longer goes on into the text**, where it replaced what was selected, as in the goal of
   the word count. And Ctrl+F in a dialog of your page no longer opens the search behind it.
 - **Two keys from your page to the text.** Tab first reaches "Skip to the document", and the ribbon is a single Tab stop:
-  the arrow keys go along its tools and between its rows. Before, the text came after more than 70 stops.
+  the arrow keys go along its tools and between its rows. So are the tabs of the navigator. Before, the text came after
+  more than 70 stops.
 - **More of the editor works without a mouse.** The "/" menu takes the first letters of a name ("/table", Enter), and Escape
   leaves a plain "/". The arrow keys go past the font list, open it, and choose colours, table sizes and headings in the
   navigator. The menu key also replies to a comment, and opens the header or footer of the page. Every dialog takes the

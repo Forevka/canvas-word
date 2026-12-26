@@ -652,6 +652,12 @@ try {
     assert(await page.evaluate(() => !!document.activeElement.closest("[role=dialog]")), "a dialog didn't take the keyboard");
     await keys("Escape");
 
+    await page.locator("#b .cw-nav-tab").first().focus();
+    await keys("ArrowDown", "Enter");
+    assert.equal(await at(), "Pages", "the arrows don't go along the navigator's tabs");
+    await keys("ArrowUp", "Enter", "Tab");
+    assert.equal(await at(), "Close navigator", "the navigator's tabs are more than one Tab stop");
+
     await page.locator("#b .cw-outline-filter input").focus();
     await keys("Tab", "ArrowDown");
     const heading = await at();
