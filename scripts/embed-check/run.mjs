@@ -490,6 +490,26 @@ try {
     assert(!kept, "the editor is still in memory");
   });
 
+  await step("nor a document that is replaced", async () => {
+    await page.evaluate(async () => {
+      const host = document.getElementById("b");
+      window.replaced = new WordCanvas({ container: host });
+      await window.replaced.whenReady();
+      await window.replaced.insertText("Hello");
+      while (!host.querySelector(".cw-app canvas")) await new Promise((r) => setTimeout(r, 50));
+      window.gone = new WeakRef(host.querySelector(".cw-app canvas"));
+      await window.replaced.setDocument(__cw.editor.getDocument());
+    });
+    let kept = true;
+    for (let i = 0; i < 20 && kept; i++) {
+      await new Promise((r) => setTimeout(r, 250));
+      await page.requestGC();
+      kept = await page.evaluate(() => window.gone.deref() !== undefined);
+    }
+    await page.evaluate(() => window.replaced.destroy());
+    assert(!kept, "its pages are still in memory");
+  });
+
   await step("a narrow pane fits the page and shows the start of the document", async () => {
     const opened = await page.evaluate(async () => {
       const host = document.getElementById("b");
