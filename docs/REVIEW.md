@@ -97,6 +97,8 @@ export interface Suggestion {
   id: string;                 // client-minted, globally unique (freshId)
   kind: SuggestionKind;
   anchor: ReviewAnchor;       // covers text PRESENT in the doc (see the invariant)
+  parts?: ReviewAnchor[];     // insert, delete: where its text is, if there is other text between (§5.1)
+  exact?: boolean;            // insert, delete: grows only by text that says it is part of it (§5.1)
   author: UserInfo;           // attribution; embedder owns identity (same as Change.userId)
   createdAt: number;          // wall-clock ms; display/sort only
 
@@ -200,6 +202,29 @@ zero-length deletion suggestions (their text got removed by a real edit), and
 relocate comment anchors whose block was removed to the neighbor position
 `mapPosition` returned (bookmarks collapse this way on `removeBlock`, ops.ts:543).
 
+**Text typed right behind a suggestion, or within it, is no part of it.** Moved like a bookmark, a
+suggestion would take it in: delete "30 days", type "60 days" behind it, and accepting the deletion
+took both. So `mapSuggestion` leaves the end where it is, and text within divides the suggestion:
+`anchor` still goes from its start to its end, `parts` says which stretches are its own. Always read
+them with `rangesOf(s)`, not `s.anchor`.
+
+An insertion does grow as its author types on. That can't be told from the position, and must come
+out the same for everybody in whatever order things arrive, so the op says it: `suggestion` on an
+`insertText` or `insertRuns` is the id of the insertion that the text is part of. `intercept` sets it,
+and `unsuggested` does for text that its author puts in the middle of it without suggesting.
+
+- Editors before protocol 2 don't set `suggestion`, and expect their insertions to grow. Records
+  that a new editor made have `exact`; one without it still takes in text whose op says nothing, if it is an
+  insertion. A deletion never does.
+- An older editor moves `anchor` and leaves `parts` as they are. When the two don't fit each other,
+  `rangesOf` goes by the anchor.
+- Suggestions stored before have grown already. `untangled` takes out of them what somebody suggested
+  there later. Text that was typed there without suggesting can't be told apart any more.
+- Changes of formatting and comments keep growing, which takes no text away.
+
+Undoing an edit that took text from a suggestion puts the text back, and the suggestion as it was
+(`cutBy`), unless somebody else has decided on it meanwhile.
+
 ### 5.2 Suggestion mode — a transaction transformer
 A pure function wraps `commit`. Mode **off** → identity; mode **on** → rewrites the
 transaction so destructive edits become overlay records:
@@ -217,8 +242,8 @@ export function intercept(
 Per-op rewrite rules:
 
 - **insertText / insertRuns** → applied unchanged; emit `addSuggestion{insert}`
-  over the inserted range (or `growSuggestion` if the caret abuts the author's own
-  open insert run → contiguous typing is one record).
+  over the inserted range, or none if it is within or right behind the author's own insertion,
+  which it then names (`suggestion`, §5.1) → contiguous typing is one record.
 - **deleteRange** → **not** applied as a destructive delete. Partition the range:
   - sub-ranges inside *this author's own pending insertion* → really deleted
     (`deleteRange` kept in `core`) and that insertion record trimmed (you can

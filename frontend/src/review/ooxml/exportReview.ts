@@ -7,7 +7,7 @@
 //  3. turn the bookmarks into w:ins, w:del, w:rPrChange and comments.
 import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from "fflate";
 import {
-  applyOp, applyStylePatchToRuns, blockById, isPageLayout, isParagraphLook, locateParagraph, newestFirst, paragraphAt, rebaseReview, replaceParagraphAt, structuralRejectOps, textOfRuns, userDisplayName,
+  applyOp, applyStylePatchToRuns, blockById, isPageLayout, isParagraphLook, locateParagraph, newestFirst, paragraphAt, rangesOf, rebaseReview, replaceParagraphAt, structuralRejectOps, textOfRuns, userDisplayName,
   type Block, type BookmarkRange, type CommentThread, type DocPosition, type Document, type Paragraph, type ParaStyle, type ReviewLayer, type Suggestion, type UserInfo,
 } from "@cw/shared";
 import { runExport as exportPlain, type CjkExportConfig } from "../../export/pipeline";
@@ -166,8 +166,8 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
   let before = looked.size > 0 ? withStyles(doc, looked) : undefined;
   for (const s of review.suggestions) {
     if (s.kind === "structural") continue;
-    const pieces = stretches(s.anchor);
-    if (!pieces) {
+    const pieces = rangesOf(s).flatMap((r) => stretches(r) ?? [undefined]);
+    if (!pieces.every((x) => x !== undefined)) {
       warn("review-outside-body", "Tracked changes in headers, footers and notes can't be shown in Word, and were left as they are.");
       continue;
     }

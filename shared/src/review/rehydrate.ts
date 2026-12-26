@@ -6,16 +6,14 @@
 // opening a shared document sees every suggestion/comment correctly placed
 // against the current text. REVIEW.md §6.
 
-import type { DocPosition } from "../model/position";
+import type { MapPosition as Mapper } from "../model/ops";
 import { deserializeDocument, type SerializedDocument } from "../persist/serialize";
 import type { Document } from "../model/document";
 import type { Change } from "../change";
 import { emptyReview, type ReviewAnchor, type ReviewLayer } from "./model";
 import { applyReviewOps, type ReviewOp, type ReviewOpEnvelope } from "./ops";
-import { gcReviewLayer, mapReviewAnchor, mapReviewAnchorsAll } from "./rebase";
+import { gcReviewLayer, mapReviewAnchor, mapReviewAnchorsAll, mapSuggestion, untangled } from "./rebase";
 import { tryApplyEdit } from "../replay";
-
-type Mapper = (p: DocPosition) => DocPosition;
 
 /** Map the anchors embedded in a single review op through the mappers of core ops, in their
  *  order. Ops with no positional payload (removeSuggestion, addComment, setThreadStatus, …)
@@ -28,7 +26,7 @@ function mapThrough(op: ReviewOp, ms: readonly Mapper[]): ReviewOp {
   const mapAnchor = (a: ReviewAnchor): ReviewAnchor => ms.reduce(mapReviewAnchor, a);
   switch (op.type) {
     case "addSuggestion":
-      return { ...op, s: { ...op.s, anchor: mapAnchor(op.s.anchor) } };
+      return { ...op, s: ms.reduce(mapSuggestion, op.s) };
     case "addThread":
       return { ...op, t: { ...op.t, anchor: mapAnchor(op.t.anchor) } };
     case "growSuggestion":
@@ -81,7 +79,7 @@ export function replayWithReview(
   const forward = (D: number): Mapper[] => mappers.slice(starts[Math.max(0, D - baseVersion)] ?? mappers.length);
 
   const layer = checkpoint
-    ? { ...mapReviewAnchorsAll(checkpoint.layer, forward(checkpoint.version)), docId, baseVersion: head }
+    ? { ...mapReviewAnchorsAll(untangled(checkpoint.layer), forward(checkpoint.version)), docId, baseVersion: head }
     : emptyReview(docId, head);
   const ops = reviewOps.map((env) => mapThrough(env.op, forward(env.dependsOnSeq)));
   // Drop suggestions whose text was removed by later edits (collapsed anchors).

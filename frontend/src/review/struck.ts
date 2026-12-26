@@ -1,6 +1,6 @@
 // Text that is suggested as deleted. It is still in the document, but for whoever goes on
 // writing it is gone: keys pass over it, and Find doesn't find it.
-import type { ReviewLayer } from "@cw/shared";
+import { rangesOf, type ReviewLayer } from "@cw/shared";
 
 export interface Stretch {
   start: number;
@@ -10,8 +10,10 @@ export interface Stretch {
 /** Where a paragraph has such text, from its start on. */
 export function struckIn(review: ReviewLayer | undefined, blockId: string): Stretch[] {
   const all = (review?.suggestions ?? [])
-    .filter((s) => s.kind === "delete" && s.anchor.start.blockId === blockId && s.anchor.end.blockId === blockId)
-    .map((s) => ({ start: s.anchor.start.offset, end: s.anchor.end.offset }))
+    .filter((s) => s.kind === "delete")
+    .flatMap(rangesOf)
+    .filter((r) => r.start.blockId === blockId && r.end.blockId === blockId)
+    .map((r) => ({ start: r.start.offset, end: r.end.offset }))
     .sort((a, b) => a.start - b.start);
   const out: Stretch[] = [];
   for (const s of all) {

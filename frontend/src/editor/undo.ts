@@ -71,6 +71,8 @@ export class UndoManager {
       !last.foreign?.length &&
       last.origin === "typing" &&
       entry.origin === "typing" &&
+      // A suggestion that is put back as it was belongs into the text as it was just then.
+      !entry.reviewInverses?.some((op) => op.type === "addSuggestion") &&
       entry.time - last.time < COALESCE_MS
     ) {
       last.ops.push(...entry.ops);

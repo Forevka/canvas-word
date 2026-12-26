@@ -33,11 +33,13 @@ type Version1 = typeof VERSION_1;
  *  for that version (`serverProtocol`) before it sends one, and docs/PROTOCOL.md lists it. */
 const LATER: Record<Exclude<Op["type"], keyof Version1>, number> = { setWordGoal: 2, setTocList: 2, setWatermark: 2, setSource: 2, setCitationSettings: 2 };
 
-/** Fields that an operation of version 1 has got since. There may be none: a version that
- *  doesn't know the field carries the operation out without it, and gets something else. */
-type NewFields = { [T in keyof Version1]: Exclude<keyof Extract<Op, { type: T }>, "type" | Version1[T][number] | OnlyForRebasing> }[keyof Version1];
-/** Carrying the operation out doesn't need these: they tell the server how to fit it to others. */
-type OnlyForRebasing = "change";
+/** Fields that an operation of version 1 has got since. There may be none that says
+ *  anything about the document: a version that doesn't know the field carries the operation out
+ *  without it, and gets something else. */
+type NewFields = { [T in keyof Version1]: Exclude<keyof Extract<Op, { type: T }>, "type" | Version1[T][number] | NotForTheDocument> }[keyof Version1];
+/** Carrying the operation out doesn't need these. `change` tells the server how to fit it to
+ *  others, `suggestion` is for the review layer. */
+type NotForTheDocument = "change" | "suggestion";
 const noNewFields: [NewFields] extends [never] ? true : NewFields = true;
 
 /** What a document can hold since version 1, by where it is, and what an older version makes
@@ -116,6 +118,13 @@ describe("a version that has been released", () => {
     for (const version of Object.values(LATER)) {
       expect(version).toBeGreaterThan(MIN_PROTOCOL_VERSION);
       expect(version).toBeLessThanOrEqual(PROTOCOL_VERSION);
+    }
+  });
+
+  it("makes the same document of text that is part of a suggestion", () => {
+    const at = { blockId: "a", offset: 5 };
+    for (const op of [{ type: "insertText", at, text: "xyz" }, { type: "insertRuns", at, runs: [{ text: "xyz", style: { ...DEFAULT_CHAR_STYLE, bold: true } }] }] as Op[]) {
+      expect(released(document(), [op])).toEqual(applyOps(document(), [{ ...op, suggestion: "s" } as Op]));
     }
   });
 

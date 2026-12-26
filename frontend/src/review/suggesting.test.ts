@@ -8,6 +8,7 @@ import {
 import { adjustIndentCmd, applyHeading, changeCaseCmd, clearCharFormatting, deleteBackward, deleteForward, deleteNoteCmd, insertText, setAlignment, setCharStyle, splitParagraph, toggleList } from "../editor/commands";
 import { insertPasted } from "../editor/paste";
 import type { Command } from "../editor/state";
+import { struckIn } from "./struck";
 import { Suggesting } from "./test-suggesting";
 
 const p = (id: string, ...runs: (string | [string, Partial<CharStyle>])[]): Paragraph =>
@@ -65,6 +66,25 @@ describe("deleting key by key", () => {
     word.selection = sel("a", 14);
     word.run(deleteBackward("word"));
     expect(texts(settled(word, "accept").blocks)).toEqual(["Payment ", "today"]);
+  });
+
+  it("and then typing keeps what is typed", () => {
+    for (const [key, at] of [[deleteForward(), 8], [deleteBackward(), 10], [deleteForward("word"), 8]] as const) {
+      const e = after(doc(), sel("a", at), key, insertText("w"), insertText("as "));
+      expect(texts(settled(e, "accept").blocks)[0]).toContain("was ");
+      expect(plain(settled(e, "reject"))).toEqual(plain(doc()));
+    }
+  });
+
+  it("finds what was typed inside a struck word, and not the word", () => {
+    const e = after(doc(), sel("a", 0, "a", 7), deleteBackward());
+    e.selection = sel("a", 3);
+    e.run(insertText("new"));
+    expect(struckIn(e.review, "a")).toEqual([{ start: 0, end: 3 }, { start: 6, end: 10 }]);
+    expect(texts(settled(e, "accept").blocks)[0]).toBe("new is due");
+    e.selection = sel("a", 0);
+    e.run(deleteForward());
+    expect(texts(settled(e, "accept").blocks)[0]).toBe("ew is due");
   });
 
   it("takes back one's own new letters", () => {
