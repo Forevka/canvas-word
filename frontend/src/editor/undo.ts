@@ -153,7 +153,12 @@ export class UndoManager {
 
   /** Move a popped entry's ops past the foreign edits, and those edits past it. */
   private settle(stack: UndoEntry[], entry: UndoEntry, ops: Op[]): [Op[], Op[]] {
-    const [mine, theirs] = transformBoth(ops, entry.foreign ?? [], "right");
+    const foreign = entry.foreign ?? [];
+    // Putting text back puts its bookmarks back as well. One that somebody else has moved or
+    // deleted since stays as they left it.
+    const taken = new Set(foreign.flatMap((op) => (op.type === "setBookmark" ? [op.name] : [])));
+    const own = taken.size > 0 ? ops.filter((op) => op.type !== "setBookmark" || !taken.has(op.name)) : ops;
+    const [mine, theirs] = transformBoth(own, foreign, "right");
     const below = stack[stack.length - 1];
     if (below && theirs.length > 0) below.foreign = [...(below.foreign ?? []), ...theirs];
     return [mine, theirs];

@@ -39,6 +39,21 @@ describe("the file workers", () => {
     expect(unpackedSize(made[0]!.bytes)).toBeGreaterThan(1000);
   });
 
+  it("work out texts and fold in suggestions", async () => {
+    const pool = make();
+    const at = { start: { blockId: "p0", offset: 0 }, end: { blockId: "p0", offset: 10 } };
+    const review = { docId: "", baseVersion: 0, threads: [], suggestions: [{ id: "s", kind: "delete" as const, anchor: at, author: { id: "a", firstName: "A", lastName: "" }, createdAt: 1 }] };
+    expect(await pool.text({ doc: doc(), review, tracked: "accept" })).toEqual({ text: "0 with some words in it.", words: 6 });
+    expect((await pool.text({ doc: doc(), review, tracked: "reject" })).words).toBe(7);
+    const left = await pool.bake(doc(), review, "accept");
+    expect([left.doc.blocks[0], left.review.suggestions]).toMatchObject([{ runs: [{ text: "0 with some words in it." }] }, []]);
+    // More than the server would want to hold.
+    const long = doc();
+    (long.blocks[0] as { runs: { text: string }[] }).runs[0]!.text = "x".repeat(33 * 1024 * 1024);
+    await expect(pool.text({ doc: long, review: { ...review, suggestions: [] }, tracked: "accept" })).rejects.toMatchObject({ statusCode: 422, message: expect.stringContaining("too much text") });
+    expect((await pool.text({ doc: doc(), review, tracked: "accept" })).words).toBe(6);
+  });
+
   it("report what can't be read, and go on", async () => {
     const pool = make();
     await expect(pool.import(new TextEncoder().encode("not a document"))).rejects.toMatchObject({ statusCode: 400 });

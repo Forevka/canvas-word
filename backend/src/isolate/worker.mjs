@@ -1,15 +1,29 @@
-// Reads and writes files for pool.ts, in a process of its own. Plain JavaScript, so that it
+// Does the work of pool.ts, in a process of its own. Plain JavaScript, so that it
 // runs as it is from the sources and from dist/.
-import { runExport } from "@forevka/wordcanvas/export";
+import { bakeSuggestions, documentText, generateTocIntoDoc, runExport } from "@forevka/wordcanvas/export";
 import { installMeasureHost } from "@forevka/wordcanvas/export/measure";
 import { runImport } from "@forevka/wordcanvas/import";
 
+/** As much as Word allows in a file. The server has to hold what comes back. */
+const MAX_TEXT = 32 * 1024 * 1024;
+
+const refuse = (statusCode, message) => {
+  throw Object.assign(new Error(message), { statusCode });
+};
+
 const jobs = {
   import: ({ bytes, tracked }) => runImport(bytes, undefined, { collectMediaBytes: true, tracked }),
-  export: async ({ doc, format, images, fonts, review }) => {
+  export: async ({ doc: model, format, images, fonts, review, bake, toc }) => {
     await installMeasureHost();
-    const { bytes, warnings } = await runExport(doc, format, images, fonts, undefined, review);
+    const plain = bake ? bakeSuggestions(model, review, bake).doc : model;
+    const doc = toc ? generateTocIntoDoc(plain, toc).doc : plain;
+    const { bytes, warnings } = await runExport(doc, format, images, fonts, undefined, bake ? undefined : review);
     return { bytes, warnings: warnings.map((w) => w.code) };
+  },
+  bake: ({ doc, review, mode }) => bakeSuggestions(doc, review, mode),
+  text: ({ doc, review, tracked }) => {
+    const said = documentText(doc, review, tracked);
+    return said.text.length > MAX_TEXT ? refuse(422, "this document has too much text") : said;
   },
 };
 
@@ -19,7 +33,7 @@ process.on("message", async ({ kind, input }) => {
     answer = { output: await jobs[kind](input) };
   } catch (e) {
     // An ImportError is about the file. Anything else is about us.
-    answer = { error: e instanceof Error ? e.message : String(e), refused: e?.name === "ImportError" };
+    answer = { error: e instanceof Error ? e.message : String(e), refused: e?.name === "ImportError" ? 400 : e?.statusCode };
   }
   process.send(answer);
 });

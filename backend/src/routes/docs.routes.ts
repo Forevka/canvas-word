@@ -6,6 +6,7 @@ import {
   DOCX_MIME,
   PDF_MIME,
   serializeDocument,
+  withoutLeftovers,
   WS_CLOSE,
   type Change,
   type ReviewOpEnvelope,
@@ -14,14 +15,12 @@ import {
 } from "@cw/shared";
 import type { ResolvedFontsConfig } from "@forevka/wordcanvas/export";
 import type { AppContext } from "../context";
-import type { DocumentInfo } from "../store/ChangeStore";
 import { copyDocument, type CopyOptions } from "../store/copyDocument";
 import { loadDocument, loadWithReview } from "../store/history";
-import { withoutLostNotes } from "../store/lostNotes";
 import { cut, DocumentTexts } from "../export/plainText";
 import { exportDoc } from "../export/serverExport";
 import { normalizeFontsConfig } from "../export/fontsConfig";
-import { attachment, sanitizeFilename } from "../http/headers";
+import { attachment, cleanTitle, sanitizeFilename } from "../http/headers";
 import { allows, lacks, NO_HISTORY, type Principal } from "../auth/access";
 import { mediaIdsIn } from "../auth/authorship";
 
@@ -71,7 +70,7 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
       const snapshot = wrapped ? (body.snapshot ?? serializeDocument(blankDocument(body.page === "a4" ? "a4" : "letter"))) : body;
       const docId = wrapped ? body.docId : undefined;
       if (docId !== undefined && !UUID.test(docId)) return reply.code(400).send({ error: "docId must be a UUID" });
-      const title = wrapped && typeof body.title === "string" ? body.title.trim().slice(0, 500) : "";
+      const title = wrapped && typeof body.title === "string" ? cleanTitle(body.title) : "";
       const p = await access.resolveRequest(req, docId ?? null);
       if (!p) return reply.code(401).send({ error: "missing or invalid credentials" });
       if (!mayCreate(p, docId)) return reply.code(403).send({ error: "not allowed" });
@@ -89,7 +88,8 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
         ...(fontsConfig ? { fontsConfig } : {}),
       });
       emit({ type: "document.created", namespace: p.namespace, docId: created.docId, ...(createdBy ? { userId: createdBy } : {}) });
-      return reply.code(201).send({ ...created, cursor: cursors.sign(p.namespace, created.docId, created.version) });
+      const about = await store.getBrief(created.docId);
+      return reply.code(201).send({ ...created, ...(about ? { cursor: cursors.sign(p.namespace, created.docId, about.created, created.version) } : {}) });
     },
   );
 
@@ -173,10 +173,11 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
       connections: { type: ["integer", "null"], description: "how many have it open, on all server instances; null if that can't be found out now" },
     },
   } as const;
-  const withConnections = (namespace: string, found: DocumentInfo[]) =>
+  const infoOf = async ({ namespace, history }: Principal, ids: string[]) =>
     Promise.all(
-      found.map(async (d) => ({
+      (await rootStore.scoped(namespace).getDocumentInfo(ids)).map(async ({ lastChange, namedVersions, ...d }) => ({
         ...d,
+        ...(history === false ? {} : { lastChange, namedVersions }),
         connections: await bcast.connections(namespace, d.docId).catch((e: unknown) => (report("could not count connections", e), null)),
       })),
     );
@@ -187,15 +188,14 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
       schema: {
         tags: ["docs"],
         summary: "Size, versions, last change and open connections",
-        description: "Also for a document in the trash. Needs an API key or an admin token.",
+        description: "Also for a document in the trash. Without `lastChange` and `namedVersions` for whom `restrict` gives `history: false`. Needs an API key or an admin token.",
         security: backendSecurity,
         params: docIdParam,
         response: { 200: info, 401: { $ref: "Error#" }, 404: { $ref: "Error#" } },
       },
     },
     async (req, reply) => {
-      const { namespace } = req.principal;
-      const [found] = await withConnections(namespace, await rootStore.scoped(namespace).getDocumentInfo([(req.params as { id: string }).id]));
+      const [found] = await infoOf(req.principal, [(req.params as { id: string }).id]);
       return found ?? reply.code(404).send({ error: "document not found" });
     },
   );
@@ -221,9 +221,8 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
       },
     },
     async (req) => {
-      const { namespace } = req.principal;
       const ids = [...new Set((req.body as { ids: string[] }).ids.map((id) => id.toLowerCase()))];
-      return { documents: await withConnections(namespace, await rootStore.scoped(namespace).getDocumentInfo(ids)) };
+      return { documents: await infoOf(req.principal, ids) };
     },
   );
 
@@ -241,6 +240,7 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
         params: docIdParam,
         body: {
           type: ["object", "null"],
+          additionalProperties: false,
           properties: {
             docId: { type: "string", format: "uuid", description: "id of the new document; 409 if taken" },
             title: { type: "string", description: "default: the title of the original" },
@@ -248,32 +248,44 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
             tracked: { type: "string", enum: ["accept", "reject", "keep"], default: "keep", description: "what becomes of suggestions" },
             comments: { type: "boolean", default: false, description: "take the comments along" },
             createdBy: { type: "string", description: "with an API key: the user it is for" },
-            user: { type: "object", additionalProperties: true, description: "with an API key: { id, firstName, lastName }, for names in the history" },
+            user: {
+              type: "object",
+              additionalProperties: false,
+              properties: { id: { type: "string" }, firstName: { type: "string" }, lastName: { type: "string" } },
+              description: "with an API key, for names in the history",
+            },
           },
         },
         response: {
           201: { type: "object", properties: { docId: { type: "string", format: "uuid" }, version: { type: "integer" } } },
-          400: { $ref: "Error#" }, 401: { $ref: "Error#" }, 403: { $ref: "Error#" }, 404: { $ref: "Error#" }, 409: { $ref: "Error#" },
+          400: { $ref: "Error#" }, 401: { $ref: "Error#" }, 403: { $ref: "Error#" }, 404: { $ref: "Error#" }, 409: { $ref: "Error#" }, 422: { $ref: "Error#" }, 503: { $ref: "Error#" },
         },
       },
     },
     async (req, reply) => {
       const { id } = req.params as { id: string };
-      const { title, createdBy, user, ...opts } = (req.body ?? {}) as CopyOptions & { user?: UserInfo };
+      const { docId, title, version, tracked, comments, createdBy, user } = (req.body ?? {}) as CopyOptions & { user?: UserInfo };
       const p = req.principal;
-      if (opts.version !== undefined && p.history === false) return reply.code(403).send({ error: NO_HISTORY });
-      if (opts.comments && p.comments === false) return reply.code(403).send({ error: "the comments on this document are not open to you" });
-      if (!mayCreate(p, opts.docId)) {
+      if (version !== undefined && p.history === false) return reply.code(403).send({ error: NO_HISTORY });
+      if (comments && p.comments === false) return reply.code(403).send({ error: "the comments on this document are not open to you" });
+      if (!mayCreate(p, docId)) {
         // Your own `authorize` may answer differently for the new document.
-        const q = opts.docId ? await access.resolveRequest(req, opts.docId) : null;
-        if (!q || q.namespace !== p.namespace || !mayCreate(q, opts.docId)) return reply.code(403).send({ error: "not allowed to create a document" });
+        const q = docId ? await access.resolveRequest(req, docId) : null;
+        if (!q || q.namespace !== p.namespace || !mayCreate(q, docId)) return reply.code(403).send({ error: "not allowed to create a document" });
       }
       const store = rootStore.scoped(p.namespace);
       const who = p.user ?? user;
       const creator = p.user?.id ?? createdBy ?? user?.id;
       if (who) await store.upsertUser(who);
-      const name = title?.trim().slice(0, 500);
-      const copy = await copyDocument(store, id, { ...opts, ...(name ? { title: name } : {}), ...(creator ? { createdBy: creator } : {}) });
+      const name = cleanTitle(title ?? "");
+      const copy = await copyDocument(store, id, {
+        ...(docId !== undefined ? { docId } : {}),
+        ...(version !== undefined ? { version } : {}),
+        ...(tracked !== undefined ? { tracked } : {}),
+        ...(comments !== undefined ? { comments } : {}),
+        ...(name ? { title: name } : {}),
+        ...(creator ? { createdBy: creator } : {}),
+      });
       if (!copy) return reply.code(404).send({ error: "no such version" });
       emit({ type: "document.created", namespace: p.namespace, docId: copy.docId, ...(creator ? { userId: creator } : {}) });
       return reply.code(201).send(copy);
@@ -350,7 +362,8 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
       const store = rootStore.scoped(namespace);
       const { since, cursor } = req.query as { since: number; cursor?: string };
       if (history === false) {
-        const from = cursors.verify(namespace, id, cursor);
+        const about = await store.getBrief(id);
+        const from = about && cursors.verify(namespace, id, about.created, cursor);
         if (from === null || since < from) return reply.code(403).send({ error: NO_HISTORY });
       }
       const changes = await store.getChanges(id, since);
@@ -411,19 +424,20 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
       const { id } = req.params as { id: string };
       const p = req.principal;
       const store = rootStore.scoped(p.namespace);
+      const about = await store.getBrief(id);
       let now;
       if (p.history === false) {
         const all = await loadWithReview(store, id);
-        now = all && { version: all.version, doc: withoutLostNotes(all.doc, all.review) };
+        now = all && { version: all.version, doc: withoutLeftovers(all.doc, all.review.suggestions) };
       } else now = await loadDocument(store, id);
-      if (!now) return reply.code(404).send({ error: "document not found" });
+      if (!now || !about) return reply.code(404).send({ error: "document not found" });
       // For everybody: the right to the history can end while the document is open.
-      return { docId: id, version: now.version, doc: now.doc, role: p.role, ...lacks(p), cursor: cursors.sign(p.namespace, id, now.version) };
+      return { docId: id, version: now.version, doc: now.doc, role: p.role, ...lacks(p), cursor: cursors.sign(p.namespace, id, about.created, now.version) };
     },
   );
 
   // GET /docs/:id/text — for the host's search index.
-  const texts = new DocumentTexts();
+  const texts = new DocumentTexts(report);
   app.get(
     "/docs/:id/text",
     {
@@ -433,7 +447,8 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
         summary: "The text of the latest version, without formatting",
         description:
           "A line for each paragraph and each row of a table, with tabs between cells; footnotes and endnotes at the end. " +
-          "Without hidden text, headers and footers.",
+          "Without hidden text, headers and footers. 422 means that this version has none to give, such as one that takes " +
+          "too long to work out: ask again when the document has changed. 503 means try again in a minute.",
         params: docIdParam,
         querystring: {
           type: "object",
@@ -453,7 +468,7 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
               truncated: { type: "boolean", description: "whether `max` cut something off" },
             },
           },
-          401: { $ref: "Error#" }, 403: { $ref: "Error#" }, 404: { $ref: "Error#" },
+          401: { $ref: "Error#" }, 403: { $ref: "Error#" }, 404: { $ref: "Error#" }, 422: { $ref: "Error#" }, 503: { $ref: "Error#" },
         },
       },
     },
@@ -583,18 +598,20 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
         summary: "Name the document as it is now",
         params: docIdParam,
         body: { type: "object", properties: { name: { type: "string", minLength: 1, maxLength: 200 } }, required: ["name"] },
-        response: { 201: freeObject },
+        response: { 201: freeObject, 400: { $ref: "Error#" } },
       },
     },
     async (req, reply) => {
       const { id } = req.params as { id: string };
+      const name = cleanTitle((req.body as { name: string }).name);
+      if (!name) return reply.code(400).send({ error: "name required" });
       const store = rootStore.scoped(req.principal.namespace);
       const user = req.principal.user;
       if (user) await store.upsertUser(user);
       return reply.code(201).send(
         await store.createVersion(id, {
           version: (await store.getHead(id))!,
-          name: (req.body as { name: string }).name,
+          name,
           ...(user ? { createdBy: user.id } : {}),
         }),
       );
@@ -638,8 +655,10 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
     async (req, reply) => {
       const { id, version } = req.params as { id: string; version: number };
       const store = rootStore.scoped(req.principal.namespace);
-      const then = await loadDocument(store, id, version);
-      if (!then) return reply.code(404).send({ error: "no such version" });
+      const [then, now] = await Promise.all([loadDocument(store, id, version), loadWithReview(store, id)]);
+      if (!then || !now) return reply.code(404).send({ error: "no such version" });
+      // Everybody who has the document open gets all of it, also who may not see its history.
+      const doc = withoutLeftovers(then.doc, now.review.suggestions);
       const { change } = await documents.submit(id, req.principal, {
         id: randomUUID(),
         docId: id,
@@ -647,7 +666,7 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
         siteId: "server",
         origin: "command",
         ts: Date.now(),
-        ops: [{ type: "setDocument", doc: serializeDocument(then.doc).doc }],
+        ops: [{ type: "setDocument", doc: serializeDocument(doc).doc }],
       });
       return { docId: id, restored: version, version: change.seq! + 1 };
     },

@@ -12,19 +12,21 @@ export class Cursors {
     this.key = createHmac("sha256", secret).update("cw:cursor").digest();
   }
 
-  private mac(namespace: string, docId: string, version: number): Buffer {
-    return createHmac("sha256", this.key).update(JSON.stringify([namespace, docId.toLowerCase(), version])).digest();
+  private mac(namespace: string, docId: string, created: string, version: number): Buffer {
+    return createHmac("sha256", this.key).update(JSON.stringify([namespace, docId.toLowerCase(), created, version])).digest();
   }
 
-  sign(namespace: string, docId: string, version: number): string {
-    return `${version}.${this.mac(namespace, docId, version).toString("base64url")}`;
+  /** @param created from the store's `getBrief`: after a document is deleted for good, another
+   *  one can get its id. */
+  sign(namespace: string, docId: string, created: string, version: number): string {
+    return `${version}.${this.mac(namespace, docId, created, version).toString("base64url")}`;
   }
 
   /** The version it was given out for, or null if it isn't one of ours for this document. */
-  verify(namespace: string, docId: string, cursor: string | undefined): number | null {
+  verify(namespace: string, docId: string, created: string, cursor: string | undefined): number | null {
     const [, version, sig] = /^(\d{1,15})\.([\w-]+)$/.exec(cursor ?? "") ?? [];
     if (!version || !sig) return null;
-    const want = this.mac(namespace, docId, Number(version));
+    const want = this.mac(namespace, docId, created, Number(version));
     const given = Buffer.from(sig, "base64url");
     return given.length === want.length && timingSafeEqual(given, want) ? Number(version) : null;
   }

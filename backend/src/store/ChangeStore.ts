@@ -90,6 +90,8 @@ export interface DocumentBrief {
   /** Another one after every edit, comment and suggestion, and never one that a deleted
    *  document of the same id had. */
   revision: string;
+  /** Tells it from a deleted document of the same id. */
+  created: string;
 }
 
 /** What a document takes up, and when it was last worked on. */
@@ -848,14 +850,14 @@ export class PgChangeStore implements ChangeStore {
   }
 
   async getBrief(docId: string): Promise<DocumentBrief | null> {
-    const res = await this.pool.query<{ title: string | null; created_by: string | null; revision: string }>(
-      `SELECT d.title, d.created_by,
+    const res = await this.pool.query<{ title: string | null; created_by: string | null; revision: string; created: string }>(
+      `SELECT d.title, d.created_by, extract(epoch from d.created_at)::text AS created,
               concat_ws('.', extract(epoch from d.created_at), d.head_version, (SELECT max(id) FROM review_ops WHERE doc_id = d.id)) AS revision
          FROM documents d WHERE d.id = $1 AND d.namespace = $2`,
       [docId, this.namespace],
     );
     const r = res.rows[0];
-    return r ? { title: r.title, createdBy: r.created_by, revision: r.revision } : null;
+    return r ? { title: r.title, createdBy: r.created_by, revision: r.revision, created: r.created } : null;
   }
 
   async getDocumentInfo(docIds: string[]): Promise<DocumentInfo[]> {
