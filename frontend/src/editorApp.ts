@@ -3972,10 +3972,13 @@ if (toolbar) {
       if (!open) toggleActivity();
       return open;
     };
+    let hideHint: (() => void) | undefined;
     showVersions = (): void => {
       showHistory();
-      showNotice("Pick a version or an edit in the list, then “Compare with now”.", "info");
+      hideHint?.();
+      hideHint = showNotice("Pick a version or an edit in the list, then “Compare with now”.", "info");
     };
+    panel.addEventListener("click", () => hideHint?.()); // they did, or closed the list
     closeHistory = (): void => {
       if (open) toggleActivity();
       versions.closePreview();
