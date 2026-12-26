@@ -2,8 +2,8 @@
 // next to the text (`Document.footnotes` and so on). Deleting the text leaves them there,
 // unseen, so that undo brings them back. Whoever may not see what a document once said gets
 // it without them (`withoutLeftovers`), so an edit that points to one again has to bring it
-// along (`definitionOps`). A source is such a definition once it has been cited. Before, it
-// is part of the document as it is now: people collect sources and cite them later.
+// along (`definitionOps`). A source is such a definition if it came with a citation. Others are
+// part of the document whether cited or not: people collect sources and cite them later.
 
 import { isBibliography, listsAll } from "./citations/derive";
 import { itemsOf } from "./citations/clean";
@@ -17,13 +17,19 @@ type Ids = Record<Kind, Set<string>>;
 /** What `value` points to, and what that points to in turn: a note can have fields, and a
  *  citation has sources. Among edits, one of a field that isn't in use (`inUse`) counts for
  *  nothing: merging two sources also changes citations that were deleted. */
-function idsIn(value: unknown, doc: Document, inUse?: () => Ids): Ids {
+function idsIn(value: unknown, doc: Document, inUse?: () => Ids, lists = true): Ids {
   const ids: Ids = { footnotes: new Set(), endnotes: new Set(), fields: new Set(), sdts: new Set(), tocs: new Set(), sources: new Set() };
   let fieldEdits: Extract<Op, { type: "setField" }>[] = [];
+  /** Found, and not looked into yet. A list, since notes can lead to notes without end. */
+  const found: unknown[] = [];
   const add = (kind: Kind, id: unknown): void => {
     if (typeof id !== "string" || ids[kind].has(id)) return;
     ids[kind].add(id);
-    visit(definition(doc, kind, id));
+    found.push(definition(doc, kind, id));
+  };
+  const follow = (v: unknown): void => {
+    visit(v);
+    while (found.length > 0) visit(found.pop());
   };
   const visit = (v: unknown): void => {
     if (!v || typeof v !== "object") return;
@@ -43,25 +49,25 @@ function idsIn(value: unknown, doc: Document, inUse?: () => Ids): Ids {
       else visit(child);
     }
   };
-  const addAllSources = (): void => Object.keys(doc.sources ?? {}).forEach((tag) => add("sources", tag));
-  visit(value);
-  for (let found = true; found; ) {
+  const addAllSources = (): void => void (lists && Object.keys(doc.sources ?? {}).forEach((tag) => add("sources", tag)));
+  follow(value);
+  for (let more = true; more; ) {
     const [now, later]: [typeof fieldEdits, typeof fieldEdits] = [[], []];
     for (const op of fieldEdits) (ids.fields.has(op.id) || inUse!().fields.has(op.id) ? now : later).push(op);
     fieldEdits = later;
-    for (const op of now) visit(op.def);
-    found = now.length > 0;
+    for (const op of now) follow(op.def);
+    more = now.length > 0;
   }
   return ids;
 }
 
-/** What the text of the document points to, and the sources that were never cited. */
+/** What the text of the document points to, and the sources that were added for themselves. */
 function idsInUse(doc: Document, others?: unknown): Ids {
-  const ids = idsIn([doc.blocks, doc.section, others], doc);
-  if (!doc.sources) return ids;
-  // The field of a deleted citation is still there.
-  const cited = idsIn(Object.values(doc.fields ?? {}), doc).sources;
-  for (const tag of Object.keys(doc.sources)) if (!cited.has(tag)) ids.sources.add(tag);
+  const ids = idsIn([doc.blocks, doc.section], doc);
+  // A list of all sources that only a suggestion has isn't shown, so it gives none away.
+  const more = idsIn(others, doc, undefined, false);
+  for (const kind of KINDS) for (const id of more[kind]) ids[kind].add(id);
+  for (const [tag, s] of Object.entries(doc.sources ?? {})) if (s?.withCitation !== true) ids.sources.add(tag);
   return ids;
 }
 
@@ -70,19 +76,23 @@ const definition = (doc: Document, kind: Kind, id: string): unknown => {
   return all && Object.hasOwn(all, id) ? all[id] : undefined;
 };
 
-/** The document without definitions that neither it nor `others` point to. */
-export function withoutLeftovers(doc: Document, others?: unknown): Document {
+/** The document without definitions that neither it nor `others` point to. `allSources`: but
+ *  with every source, for somebody who may see them: a list of sources is work of its own. */
+export function withoutLeftovers(doc: Document, others?: unknown, allSources = false): Document {
   if (!KINDS.some((kind) => doc[kind])) return doc;
   const used = idsInUse(doc, others);
   const kept: Document = { ...doc };
   for (const kind of KINDS) {
-    if (!doc[kind]) continue;
+    if (!doc[kind] || (allSources && kind === "sources")) continue;
     const left = Object.entries(doc[kind]).filter(([id]) => used[kind].has(id));
     if (left.length > 0) Object.assign(kept, { [kind]: Object.fromEntries(left) });
     else delete kept[kind];
   }
   return kept;
 }
+
+/** Whether an edit can be the first to need a source. */
+export const canCite = (op: Op): boolean => op.type === "setField" || op.type === "setCustomBlockData" || (op.type === "insertBlock" && !!op.block && isBibliography(op.block));
 
 /** What has to go before `edits` so that everybody has what they point to: definitions that
  *  are in `doc`, the document before them, while nothing in it points there. */
@@ -101,6 +111,6 @@ export function definitionOps(doc: Document, edits: unknown): Op[] {
     ...lost("fields", (id, def) => ({ type: "setField", id, def })),
     ...lost("sdts", (id, props) => ({ type: "setSdtProps", id, props })),
     ...lost("tocs", (tocId, { instruction }) => ({ type: "setTocList", tocId, instruction })),
-    ...lost("sources", (tag, source) => ({ type: "setSource", tag, source })),
+    ...lost("sources", (tag, source) => ({ type: "setSource", tag, source, lost: true })),
   ];
 }

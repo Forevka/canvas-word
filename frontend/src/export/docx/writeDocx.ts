@@ -21,11 +21,14 @@ import { settingsXml } from "./settingsXml";
 import { partsWithSources } from "./sourcesXml";
 import { stylesXml } from "./stylesXml";
 import { OWN_PARTS, PartWriter } from "./carry";
+import { bodyRoom, eachTable, hasOwnWidth, textWidth } from "../../import/docx/tableWidth";
 
 export function writeDocx(
   model: Document,
   images: ImageBytes = {},
   tocPages?: Map<string, string>,
+  /** How wide the column is that a table stands in, where columns differ. In px, by its id. */
+  columnOfTable?: ReadonlyMap<string, number>,
 ): ExportResult {
   // What captions, cross-references and lists read now becomes the result of their fields.
   const doc = withPageNumbers(resolveReferences(model).doc, (id) => tocPages?.get(id));
@@ -116,6 +119,7 @@ export function writeDocx(
   const seenDrawingIds = new Set<string>();
   const citing = { doc, derived: deriveCitations(doc) };
   const evenAndOdd = sectionsHaveEvenBands(doc);
+  const room = bodyRoom(doc);
   const bodyCtx: PartCtx = {
     rels: bodyRels,
     media: bodyMedia,
@@ -135,6 +139,7 @@ export function writeDocx(
     ensureTocBookmark,
     noteIds: noteNumbers(doc.footnotes, doc.endnotes),
     parts: carriedParts,
+    tableRoom: tableRoom(doc.blocks, (i) => (columnOfTable?.get(doc.blocks[i]!.id) ?? 0) * 15 || room(i)),
     evenAndOdd,
     ...(doc.watermark ? { watermark: { even: evenAndOdd, notOnFirst: !!doc.watermark.notOnFirst } } : {}),
   };
@@ -147,15 +152,20 @@ export function writeDocx(
   let bandCounter = 0;
   const imageTypes = new Map<string, string>();
   const bandIds = new Map<string, string>();
+  const saidBy = new WeakMap<Block[], string>();
   const mark = doc.watermark && soundWatermark(doc.watermark);
-  const addBand: AddBandPart = (blocks, kind, watermarked) => {
-    const says = JSON.stringify(blocks, (k, v: unknown) => (k === "revision" || (k === "id" && !bookmarksByBlock.has(v as string)) ? undefined : v));
-    const key = kind + (watermarked && mark?.kind === "text" ? JSON.stringify(watermarkSize(mark, watermarked)) : !!watermarked) + says;
-    const id = bandIds.get(key) ?? newBand(blocks, kind, watermarked);
+  const addBand: AddBandPart = (blocks, kind, section, watermarked) => {
+    const says = saidBy.get(blocks) ?? JSON.stringify(blocks, (k, v: unknown) => (k === "revision" || (k === "id" && !bookmarksByBlock.has(v as string)) ? undefined : v));
+    saidBy.set(blocks, says);
+    const size = watermarked && mark?.kind === "text" ? JSON.stringify(watermarkSize(mark, section)) : watermarked;
+    // A table is as wide as the page of its section lets it be, unless its file has said how wide.
+    const width = blocks.some((b) => b.kind === "table" && !hasOwnWidth(b)) ? Math.round(textWidth(section)) : "";
+    const key = `${kind} ${size} ${width} ${says}`;
+    const id = bandIds.get(key) ?? newBand(blocks, kind, section, watermarked);
     bandIds.set(key, id);
     return id;
   };
-  const newBand: AddBandPart = (blocks, kind, watermarked) => {
+  const newBand: AddBandPart = (blocks, kind, section, watermarked) => {
     const idx = ++bandCounter;
     const file = `${kind}${idx}.xml`;
     const bandRels = new RelManager();
@@ -172,6 +182,7 @@ export function writeDocx(
       seenDrawingIds, // same set — drawing ids are unique across body + bands
       parts: carriedParts,
       ...(bandFields ? { fields: bandFields } : {}),
+      tableRoom: tableRoom(blocks, () => textWidth(section)),
       fieldTokens: true, // {page}/{pages} -> live PAGE/NUMPAGES fields in bands
       citing,
     };
@@ -179,7 +190,7 @@ export function writeDocx(
     if (watermarked && mark) {
       const target = mark.kind === "picture" ? bandMedia.resolve(mark.src) : null;
       if (mark.kind === "picture" && !target) warnings.warn("image-unresolved", mark.src);
-      else watermark = watermarkRunXml(mark, watermarked, idx, target ? bandRels.add(REL.image, target) : undefined);
+      else watermark = watermarkRunXml(mark, section, idx, target ? bandRels.add(REL.image, target) : undefined);
     }
     parts[`word/${file}`] = headerFooterXml(blocks, kind, bandCtx, watermark);
     overrides.push([`/word/${file}`, kind === "header" ? CT.header : CT.footer]);
@@ -236,12 +247,13 @@ export function writeDocx(
   overrides.push(["/word/settings.xml", CT.settings]);
   bodyRels.add(REL.settings, "settings.xml");
 
-  // What the document had besides: its properties belong to the package, the rest to it.
+  // What the document had besides: its properties and the panes of add-ins belong to the
+  // package, the rest to it.
   const packageRels = new RelManager();
   packageRels.add(REL.officeDocument, "word/document.xml");
   for (const part of partsWithSources(doc)) {
     const path = carriedParts.add(part);
-    if (path) (path.startsWith("docProps/") ? packageRels : bodyRels).add(part.relType, `/${path}`);
+    if (path) (path.startsWith("docProps/") || /\/webextensiontaskpanes$/.test(part.relType) ? packageRels : bodyRels).add(part.relType, `/${path}`);
     else warnings.warn("part-dropped", part.path);
   }
 
@@ -264,6 +276,12 @@ export function writeDocx(
   }
   const bytes = zipSync(zippable);
   return { bytes, warnings: warnings.list() };
+}
+
+function tableRoom(blocks: Block[], room: (index: number) => number): Map<string, number> {
+  const out = new Map<string, number>();
+  eachTable(blocks, room, (t, twips) => out.set(t.id, twips));
+  return out;
 }
 
 function sectionsHaveEvenBands(doc: Document): boolean {

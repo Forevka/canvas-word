@@ -5,6 +5,6 @@ export { parseBibtex, toBibtex } from "./bibtex";
 export { parseRis } from "./ris";
 export { parseCslJson, toCslJson } from "./csljson";
 export { cleanItems, cleanSource, itemsOf, knownStyle, own, sourcesOf } from "./clean";
-export { duplicateSources, matchesSource, mergeSources, parseSources, readSources, sameSource, Works } from "./sources";
+export { duplicateSources, findSource, matchesSource, mergeSources, parseSources, readSources, sameSource, Works } from "./sources";
 export { makeTag, sharedTag, type ReadSources } from "./tags";
 export { creators, surname } from "./names";

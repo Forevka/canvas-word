@@ -237,16 +237,17 @@ export type IRInline =
    *  the MathML on CharStyle.equation. `props` carries run-like metadata the
    *  w:hyperlink backfill tags on (linkRelId/linkAnchor) so a linked equation
    *  keeps its hyperlink. */
-  | { kind: "mathInline"; root: MathRow; props?: IRRunProps }
+  | { kind: "mathInline"; root: MathRow; props?: IRRunProps; fieldId?: string }
   /** w:br / w:cr — soft line break (model has none; mapToModel splits the
    *  paragraph). page=true for w:br w:type="page" (→ pageBreakBefore on the
    *  follower); column=true for w:br w:type="column" (→ columnBreakBefore). */
-  | { kind: "break"; page?: boolean; column?: boolean }
+  | { kind: "break"; page?: boolean; column?: boolean; fieldId?: string }
   /** A drawing that is only carried: a chart, SmartArt. */
-  | { kind: "object"; label: string; xml: string; alt?: string; widthEmu: number; heightEmu: number }
+  | { kind: "object"; label: string; xml: string; alt?: string; widthEmu: number; heightEmu: number; fieldId?: string }
   /** w:drawing / w:pict — becomes a block-level ImageBlock (model has no inline images). */
   | {
       kind: "image";
+      fieldId?: string;
       relId: string;
       /** wp:docPr @descr — alternative text. */
       alt?: string;
@@ -286,6 +287,7 @@ export type IRInline =
    *  presets are still parsed (mapShape maps them to rect + warns). */
   | {
       kind: "shape";
+      fieldId?: string;
       /** wp:docPr @descr — alternative text. */
       alt?: string;
       /** a:prstGeom@prst — the raw preset name (rect/ellipse/roundRect/…). Falls
@@ -524,7 +526,7 @@ export interface IRParagraph {
   bookmarks?: string[];
   /** Start/end markers with offsets — resolved to model ranges in mapToModel. */
   bookmarkMarkers?: BookmarkMarker[];
-  /** Custom-field result membership — mapped onto Block.fieldId. */
+  /** It is in the result of this field and has nothing in it that says so itself. */
   fieldId?: string;
   /** Block-level content-control ancestry (outer→inner) — mapped onto Block.sdtPath. */
   sdtPath?: string[];
@@ -548,6 +550,8 @@ export interface IRRawBorder {
   sizeEighthPt?: number;
   /** w:color — hex without '#', or "auto". */
   color?: string;
+  /** w:space — points between a paragraph's border and its text. */
+  spacePt?: number;
 }
 
 export interface IRBorders {

@@ -247,6 +247,13 @@ export interface WordCanvasEventMap {
   /** The server refused the user: 401 (no valid token; sign in again) or 403 (not
    *  allowed). `docId` is null when sharing a new document was refused. */
   authError: { docId: string | null; status: 401 | 403; message: string };
+  /** The server refused a comment, a reply, a suggestion or something done with one (`other`,
+   *  such as resolving it). `status` is 403 for missing rights, 429 for a limit, and the like. If
+   *  it had text, `text` is what this user wrote. The page still shows it, as a draft or in a
+   *  message, but it is nowhere else: `settled` resolves once the user has sent it again, copied
+   *  it or discarded it. A refused edit of the text ends the connection instead: see
+   *  `connectionChanged`, with the state `failed`. */
+  refused: { docId: string; status: number; message: string; what: "comment" | "reply" | "suggestion" | "other"; text?: string; settled?: Promise<void> };
   /** The document named by `docId` could not be opened. The editor shows an empty,
    *  view-only page. */
   loadError: { docId: string; status?: number; message: string };

@@ -9,7 +9,8 @@ import { CONTENT_TYPES_XML, documentXml, headerPartXml, makeDocx, REL_TYPES, rel
 import { runImport } from "../../import/docx/pipeline";
 import { runExport } from "../pipeline";
 
-/** The fields of a part: how each is instructed, with those inside it in braces, and what it says. */
+/** The fields of a part: how each is instructed, with those inside it in braces, and what it says.
+ *  Not whose look it keeps: a name or a reference gets the switch for that when it is saved. */
 const fieldsIn = (xml: string): [string, string][] => {
   const out: [string, string][] = [];
   const open: { instr: string; result: string; says: boolean }[] = [];
@@ -25,7 +26,7 @@ const fieldsIn = (xml: string): [string, string][] => {
     } else if (instr !== undefined && !f!.says) f!.instr += instr;
     else if (text !== undefined && f?.says) f.result += text;
   }
-  return out.map(([i, r]) => [i.replace(/&quot;/g, '"').replace(/\s*\\\* MERGEFORMAT/, "").replace(/\s+/g, " ").trim(), r]);
+  return out.map(([i, r]) => [i.replace(/&quot;/g, '"').replace(/\s*\\\* (?:MERGE|CHAR)FORMAT/g, "").replace(/\s+/g, " ").trim(), r]);
 };
 const bandsOf = (bytes: Uint8Array): Record<string, [string, string][]> => {
   const parts = unzipSync(bytes);
@@ -91,7 +92,7 @@ describe("the fields of a header", () => {
   });
 
   it("stay text if they take more than a paragraph, or have a picture's place in them", async () => {
-    const two = `<w:p>${mark("begin")}${instr(" AUTOTEXT Address ")}${mark("separate")}${run("One Street")}</w:p><w:p>${run("Some Town")}${mark("end")}</w:p>`;
+    const two = `<w:p>${mark("begin")}${instr(" DOCPROPERTY Address ")}${mark("separate")}${run("One Street")}</w:p><w:p>${run("Some Town")}${mark("end")}</w:p>`;
     const broken = `<w:p>${field("DOCPROPERTY Address", `${run("One Street")}<w:r><w:br/></w:r>${run("Some Town")}`)}${field("AUTHOR", run("Ann"))}</w:p>`;
     for (const [header, fields] of [[two, []], [broken, [["AUTHOR", "Ann"]]]] as const) {
       const { doc } = runImport(withHeader(header));
@@ -103,7 +104,7 @@ describe("the fields of a header", () => {
 
   it("have ids of their own, whatever was let go before them", () => {
     const body = `<w:p>${field("DATE", run("1/1/2026"))}</w:p>`;
-    const { doc } = runImport(withHeader(`<w:p>${field("AUTOTEXT a", `${run("a")}<w:r><w:br/></w:r>`)}${field("AUTHOR", run("Ann"))}${field("TITLE", run("T"))}</w:p>`, body));
+    const { doc } = runImport(withHeader(`<w:p>${field("QUOTE a", `${run("a")}<w:r><w:br/></w:r>`)}${field("AUTHOR", run("Ann"))}${field("TITLE", run("T"))}</w:p>`, body));
     expect(Object.values(doc.fields!).map((f) => f.name)).toEqual(["DATE", "AUTHOR", "TITLE"]);
     const used = [...doc.blocks, ...doc.section.header!].flatMap((b) => (b as Paragraph).runs.map((r) => r.style.fieldId).filter(Boolean));
     expect(used.map((id) => doc.fields![id!]!.name)).toEqual(["DATE", "AUTHOR", "TITLE"]);

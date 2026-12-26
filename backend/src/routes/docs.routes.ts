@@ -283,6 +283,7 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
         ...(version !== undefined ? { version } : {}),
         ...(tracked !== undefined ? { tracked } : {}),
         ...(comments !== undefined ? { comments } : {}),
+        allSources: p.history !== false,
         ...(name ? { title: name } : {}),
         ...(creator ? { createdBy: creator } : {}),
       });
@@ -658,7 +659,8 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
       const [then, now] = await Promise.all([loadDocument(store, id, version), loadWithReview(store, id)]);
       if (!then || !now) return reply.code(404).send({ error: "no such version" });
       // Everybody who has the document open gets all of it, also who may not see its history.
-      const doc = withoutLeftovers(then.doc, now.review.suggestions);
+      // To lose a source would be worse than to show one.
+      const doc = withoutLeftovers(then.doc, now.review.suggestions, true);
       const { change } = await documents.submit(id, req.principal, {
         id: randomUUID(),
         docId: id,

@@ -9,10 +9,12 @@ import {
 import { createLayoutEngine } from "../layout/engine";
 import type { LayoutTree, PlacedBlock } from "../layout/layoutTree";
 import { parseMathml } from "../mathml/parse";
+import { writeDocx } from "../export/docx/writeDocx";
+import { runImport } from "../import/docx/pipeline";
 import { rangeToClipboard } from "../input/clipboard";
 import { readPasted } from "../input/pasteHtml";
 import { dom } from "../input/test-dom";
-import { applyNamedStyle, deleteBackward, deleteForward, insertText, insertTocCmd, splitParagraph } from "./commands";
+import { applyNamedStyle, deleteBackward, deleteForward, insertText, insertTocCmd, splitParagraph, toggleList } from "./commands";
 import {
   captionSuggestion, equationHasNumber, insertCaptionCmd, insertCaptionListCmd, insertCrossReferenceCmd, numberEquationCmd,
   removeCaptionListCmd, setHeadingNumberingCmd, updateCaptionListCmd, updateCaptionListsCmd, type ReferenceForm,
@@ -342,6 +344,20 @@ describe("numbered headings", () => {
     doc = run(doc, applyNamedStyle("Normal"), "p");
     expect(listMarkers(doc).get("p")).toBeUndefined();
     expect((doc.blocks[2] as Paragraph).style.list).toBeUndefined();
+  });
+
+  it("stay away from a heading that the number was taken off, also in a .docx", () => {
+    let doc = run(start(), setHeadingNumberingCmd("decimal"));
+    doc = run(doc, toggleList("decimal"), "a");
+    expect(numbers(doc)).toEqual(["", "1.1", "1", "1.1"]);
+    doc = run(doc, setHeadingNumberingCmd("chapter"));
+    expect(numbers(doc)[0]).toBe("");
+    const back = runImport(writeDocx(doc).bytes).doc;
+    expect(listMarkers(back).has(back.blocks[0]!.id)).toBe(false);
+    expect(listMarkers(back).has(back.blocks[3]!.id)).toBe(true);
+    // Made a heading again, it has a number again, and goes along with the others.
+    doc = run(run(doc, applyNamedStyle("Heading1"), "a"), setHeadingNumberingCmd("none"));
+    expect(numbers(run(doc, setHeadingNumberingCmd("decimal")))).toEqual(["1", "1.1", "2", "2.1"]);
   });
 
   it("show in the contents", () => {

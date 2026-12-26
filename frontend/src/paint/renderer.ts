@@ -1681,7 +1681,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     if (block.paraDecor?.borders) {
       const d = block.paraDecor;
       const b = d.borders!;
-      // Box expanded outward by the border-to-text padding (paraDecorBox), so the
+      // The box includes the lines and the room up to the text (paraDecorBox), so the
       // rules sit outside the glyphs — identical to the PDF painter.
       const box = paraDecorBox(block.x, block.y, d);
       const x = box.x;

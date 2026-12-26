@@ -114,9 +114,18 @@ writes fail, and it ignores permissions. So before upgrading, back up the databa
 (`pg_dump`). To go back, stop the new server and restore that backup along with the old
 version; edits made in between are lost, so export anything you need first.
 
-Migration V10 only adds a table, `review_batches`, and V11 a column that says when a webhook is
-tried again. A server from 0.13 runs on that database too, so going back to it needs no backup, and
-both can run during an upgrade.
+Migrations V10 to V12 only add: a table, `review_batches`, a column that says when a webhook is
+tried again, and one that says which version of the protocol a snapshot was written with. A server
+from 0.13 runs on that database too, so going back to it needs no backup, and both can run during an
+upgrade. It leaves out what it doesn't know: watermarks, word goals, sources, the citation style and
+what a list of figures collects. Whoever opens a document through it doesn't see those, but they
+stay in the history, and the new server shows them again. Two things keep only what the old server
+knew, so do them again on the new one: a copy of a document, and going back to an earlier version.
+This lists the documents that an old server created after the upgrade, copies among them:
+
+```sql
+SELECT doc_id FROM snapshots WHERE version = 0 AND protocol IS NULL;
+```
 
 Update the editor in your app at the same time. An editor from before 0.13 works with this
 server, but if somebody there rejects a formatting change that came from a Word file, the

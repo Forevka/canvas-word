@@ -64,7 +64,7 @@ export function layoutMathNode(n: MathNode, ctx: MathLayoutCtx): MathBox {
     case "fenced":
       return fencedBox(n.open, n.close, n.child, ctx);
     case "limit":
-      return limitBox(n.base, n.under, n.over, ctx);
+      return limitBox(n, ctx);
     case "nary":
       return naryBox(n, ctx);
     case "matrix":
@@ -337,9 +337,64 @@ function delimiterBox(chr: string, child: MathBox, ctx: MathLayoutCtx, c: Return
 
 // ── Under / over limits ──────────────────────────────────────────────────────
 
-function limitBox(baseN: MathNode, underN: MathNode | undefined, overN: MathNode | undefined, ctx: MathLayoutCtx): MathBox {
+/** A bar over or under, as Word, MathML and LaTeX write it. */
+const BAR = /^[‾¯_\u0304\u0305\u0332]$/;
+/** Accents that stand right over an "x", and an arrow. */
+const ACCENTS = "ˆ˜˙¨ˇ˘´`˚→";
+/** How else they are written: as on a keyboard, or as Word does, to combine with a letter. */
+const ACCENT_OF: Record<string, string> = {
+  "^": "ˆ", "\u0302": "ˆ", "~": "˜", "\u0303": "˜", "\u0307": "˙", "\u0308": "¨", "\u030c": "ˇ", "\u0306": "˘",
+  "\u0301": "´", "\u0300": "`", "\u030a": "˚", "\u20d7": "→",
+};
+const X_HEIGHT = 0.48;
+
+/** How far what is drawn reaches above and below the baseline, where `ascent` and `descent`
+ *  are those of the font, the same for every letter. By kind of letter, so that it is the
+ *  same in the editor and in a PDF. */
+function inkOf(b: MathBox): { top: number; bottom: number } {
+  let top = 0;
+  let bottom = 0;
+  for (const g of b.glyphs) {
+    const letters = g.text.normalize("NFKC");
+    top = Math.max(top, -g.y + (/^[acegm-su-zαγεηικμνοπρςστυχψω]+$/.test(letters) ? X_HEIGHT : 0.7) * g.sizePx);
+    bottom = Math.max(bottom, g.y + (/[gjpqyβγζημξρςφχψQ,;()[\]{}]/.test(letters) ? 0.22 : 0) * g.sizePx);
+  }
+  for (const r of b.rules) {
+    top = Math.max(top, -r.y);
+    bottom = Math.max(bottom, r.y + r.h);
+  }
+  return { top, bottom };
+}
+
+/** What stands right on its base or right under it: a bar as wide as it is, or an accent. */
+function closeTo(base: MathBox, mark: MathNode | undefined, over: boolean, accent: boolean, ctx: MathLayoutCtx): MathBox | null {
+  if (mark?.type !== "op") return null;
   const c = ctx.font.constants(ctx.style.sizePx);
-  const base = layoutMathNode(baseN, ctx);
+  const { top, bottom } = inkOf(base);
+  const gap = 2.5 * c.ruleThickness;
+  if (BAR.test(mark.text)) return ruleBox(base.width, c.ruleThickness, over ? top + gap : -(bottom + gap + c.ruleThickness));
+  const glyph = ACCENT_OF[mark.text] ?? mark.text;
+  if (!over || !accent || !ACCENTS.includes(glyph)) return null;
+  // The arrow is made for a line of text: it is small here, and starts at the baseline.
+  if (glyph === "→") {
+    const small = scriptCtx(ctx);
+    return shiftBox({ ...atom(glyph, UPRIGHT, small), ascent: 0.46 * small.style.sizePx, descent: 0 }, 0, -(top + c.ruleThickness));
+  }
+  const { sizePx } = ctx.style;
+  return shiftBox({ ...atom(glyph, UPRIGHT, ctx), ascent: 0.73 * sizePx, descent: 0 }, 0, -Math.max(0, top - X_HEIGHT * sizePx));
+}
+
+function limitBox(n: Extract<MathNode, { type: "limit" }>, ctx: MathLayoutCtx): MathBox {
+  const base = layoutMathNode(n.base, ctx);
+  const above = closeTo(base, n.over, true, n.accent === true, ctx);
+  const below = closeTo(base, n.under, false, false, ctx);
+  const W = Math.max(base.width, above?.width ?? 0);
+  const near = above || below ? { ...overlayCentered([base, above, below].flatMap((b) => (b ? [center(b, W)] : [])), "left"), width: W } : base;
+  return stackBox(near, below ? undefined : n.under, above ? undefined : n.over, ctx);
+}
+
+function stackBox(base: MathBox, underN: MathNode | undefined, overN: MathNode | undefined, ctx: MathLayoutCtx): MathBox {
+  const c = ctx.font.constants(ctx.style.sizePx);
   const sctx = scriptCtx(ctx);
   const W = Math.max(base.width, underN ? layoutMathNode(underN, sctx).width : 0, overN ? layoutMathNode(overN, sctx).width : 0);
   const parts: MathBox[] = [center(base, W)];

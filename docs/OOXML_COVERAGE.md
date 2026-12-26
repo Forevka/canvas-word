@@ -119,7 +119,7 @@ w:pPr
 ├─ w:adjustRightInd ....................... 🔷 adjustRightInd
 ├─ w:contextualSpacing .................... ✅ contextualSpacing
 ├─ w:numPr (w:numId + w:ilvl) ............. ✅ list; numId=0 = explicit clear (#152)
-├─ w:pBdr (all edges + between) ........... ✅ borders; empty w:pBdr = explicit clear (#153)
+├─ w:pBdr (all edges + between) ........... ✅ borders with w:space; empty w:pBdr = explicit clear (#153)
 ├─ w:shd (paragraph shading) .............. ✅ shading; empty w:shd = explicit clear (#147)
 ├─ w:tabs ................................. ✅ pos/val/leader; "clear" kept (#154); "bar" skipped ⚠️
 ├─ w:spacing ............................. ✅ before/after/line/lineRule + before/afterAutospacing (#160)
@@ -150,7 +150,7 @@ Decoded in `documentParser.ts` (`parseTable`/`parseCell`/`parseRowProps`).
 
 ```
 w:tbl
-├─ w:tblGrid/w:gridCol @w:w ............... ✅ colFractions
+├─ w:tblGrid/w:gridCol @w:w ............... ✅ colFractions, and 📦 as read
 ├─ w:tblPr
 │  ├─ w:tblStyle ......................... ✅
 │  ├─ w:tblLook (first/last row/col, bands) ✅
@@ -295,9 +295,12 @@ Recognized as first-class field objects:
 ├─ STYLEREF ............................. ✅ \l \n \r \w \p \s; any style, also a heading's name in another language;
 │                                            in a header or footer each page's own. With \t it keeps its last result
 └─ HYPERLINK \l ........................ ✅ (anchor extraction; the "#name" in-document link the hyperlink UI writes)
+Fields that Word doesn't have (isCustomFieldInstruction), wherever they stand:
+├─ ADDIN (Zotero, Mendeley, EndNote) .... 📦 on exactly the text they held, with `w:fldData` and nested fields;
+│                                            one of several paragraphs (a bibliography) with where it begins and ends
+└─ the host's own (`resolveField`) ...... 📦 likewise; "Update Field" replaces what they hold
 Other instructions (AUTHOR, FILENAME, …):
-   → generic "custom field" IF the host registers it (isCustomFieldInstruction),
-     ELSE in a header or footer it stays a field with its last result, and in the text
+   → in a header or footer it stays a field with its last result, and in the text
      the cached result is imported as static text.  ⚠️ not individually modeled
 ```
 
@@ -351,6 +354,9 @@ BIBLIOGRAPHY ........................... ✅ the list, worked out by us; without
 - Word knows APA 6 and MLA 7, so there an update also changes a few details ("Reed, Voss, & Lind" for "Reed et al.").
 - Word lists every source of the document when it updates the list. Ours has only the cited ones unless told otherwise;
   the control's tag (`cited-only`) says so for the way back.
+- A document stored by a version that only carried Word's list keeps it as a part. It is read when the document is saved
+  as `.docx` with sources or a style of its own, not when it is opened, so until then its sources can't be cited.
+- Word has one field for an ISBN and a number. If a source has both, the ISBN is written and the number is lost.
 - Leaving out the author is written with `\n \t`: with `\n` alone Word puts the title in its place.
 
 ---
@@ -461,7 +467,7 @@ display equation size (drag-to-resize) .. ✅ EquationBlock.scale ↔ w:p/w:pPr/
 
 ```
 w:footnote / w:endnote bodies ........... ✅ (separator/continuation pseudo-notes skipped)
-w:footnoteReference / w:endnoteReference . ✅ (id markers)
+w:footnoteReference / w:endnoteReference . ✅ (id markers); raised unless its style or w:vertAlign says otherwise
 w:footnoteRef / w:endnoteRef ............ ✅ number painted by engine (marker skipped by design)
 Tables inside notes ..................... ❌ (paragraphs only, warning)
 w:footnotePr / w:endnotePr (numFmt/start/restart/pos) ❌
@@ -503,6 +509,7 @@ theme1.xml (font/color scheme) .......... ✅ resolved, and 📦
 Glossary (word/glossary/*) .............. ❌
 Custom XML (customXml/*, w:dataBinding) . 📦 (b:Sources ✅)
 docProps/core|app|custom.xml (metadata) . 📦
+word/webextensions/* (panes of add-ins) .. 📦 Mendeley Cite keeps its settings there
 webSettings.xml / fontTable.xml ......... 📦 (not with embedded fonts)
 ```
 
@@ -524,6 +531,11 @@ webSettings.xml / fontTable.xml ......... 📦 (not with embedded fonts)
 - **Intentionally out of scope** (never imported): OLE
   objects, the VML drawing canvas / grouped / WordArt shapes other than watermarks (legacy VML **preset shapes & text
   boxes** *are* imported read-only — issue #218), and the glossary document.
+- **Page starts that differ from Word's**, seen in long reports and not solved yet:
+  - A paragraph whose text is hidden but whose mark isn't takes an empty line in Word and no room here
+    (`isHiddenLayoutSkip`). With a line for it, 10 pages instead of 17 started differently in one report, and 3 instead
+    of 5 in another, but the reports grew from 85 pages to 87 (Word: 81) and from 42 to 43 (Word: 41).
+  - Most of the other pages that start differently start inside a table. The reason isn't known, and should be found first.
 - 📦 has limits: parts of more than 2 MB in all are dropped with a warning, and macros always.
 - **Custom blocks** (`registerBlockType`, `CustomBlock`) have no native OOXML: `.docx` export is
   lossy by default — an empty placeholder `w:p` plus a `custom-block-dropped` warning; a registered

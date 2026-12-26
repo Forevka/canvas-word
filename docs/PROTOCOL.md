@@ -77,7 +77,8 @@ Send whatever was not confirmed again, **with the same `id`**. The server stores
 once and confirms a repeat without telling the others again.
 
 An `error` with a code of 500 or above means the server failed: keep the edit and try
-again. Below 500 it refused, and sending the same thing again will not help.
+again, waiting longer each time. If the same one keeps failing for minutes while you get
+in, it always will: say so, and let people save their text. Below 500 it refused, and sending the same thing again will not help.
 
 ### Close codes
 

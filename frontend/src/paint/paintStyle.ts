@@ -292,30 +292,25 @@ export const FOOTNOTE_RULE_WIDTH_FRACTION = 1 / 3;
 export const COLUMN_SEPARATOR_COLOR = "#c0c4c9";
 
 // --- paragraph borders (w:pBdr) --------------------------------------------
-/** Border-to-text padding (px) for a paragraph border box (w:pBdr) when no
- *  w:space is imported. Word's UI default is 1pt but reads cramped on screen;
- *  ~4px keeps a wide/double rule clear of the glyphs. The decor box is expanded
- *  OUTWARD by this on every side, so the border sits outside the text and the
- *  shading fill reaches the border. */
-export const PARA_BORDER_PAD_PX = 4;
+/** How far a paragraph's fill and borders go past its text at the sides, 1.5 pt as in Word. */
+export const PARA_DECOR_OUTSET_PX = 2;
 
-/** The padded paragraph-decoration box (shading fill + border rectangle), in
- *  page (px) coords. `d.pad` (0 when shading-only / undecorated-border) expands
- *  the text box outward symmetrically. Shared so the canvas renderer and the PDF
- *  painter draw the border and fill at exactly the same place. */
+/** The box of a paragraph's fill and borders, in page (px) coords: its text, and what `pad`
+ *  adds on each side. The lines are drawn along the inside of its edges. Shared so the canvas
+ *  renderer and the PDF painter draw them at exactly the same place. */
 export function paraDecorBox(
   x: number,
   y: number,
-  d: { width: number; height: number; pad?: number },
+  d: { width: number; height: number; pad?: { top: number; right: number; bottom: number; left: number } },
 ): { x: number; y: number; width: number; height: number } {
-  const p = d.pad ?? 0;
-  return { x: x - p, y: y - p, width: d.width + 2 * p, height: d.height + 2 * p };
+  const p = d.pad ?? { top: 0, right: 0, bottom: 0, left: 0 };
+  return { x: x - p.left, y: y - p.top, width: d.width + p.left + p.right, height: d.height + p.top + p.bottom };
 }
 
 // --- page borders (w:pgBorders) --------------------------------------------
 /** Default offset (px) of a page border from the page edge / text when an edge
  *  omits w:space. ~24pt is Word's typical page-border offset. */
-const PAGE_BORDER_DEFAULT_SPACE = 24;
+export const PAGE_BORDER_DEFAULT_SPACE = 24;
 
 /** One stroked line segment of a page border, in page (px) coords. */
 export interface PageBorderSegment {

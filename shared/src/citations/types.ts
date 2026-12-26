@@ -67,6 +67,11 @@ export interface Source {
   guid?: string;
   /** What a Word file says of it that has no field here, as XML. */
   carried?: string[];
+  /** It came into the document with a citation, and nobody added it to the sources. Once no
+   *  text cites it, it is as deleted as the citation (withoutLeftovers). */
+  withCitation?: boolean;
+  /** Tags it had before, and those of others that were merged into it. */
+  formerTags?: string[];
 }
 
 /** One source in a citation. A citation can have several. */

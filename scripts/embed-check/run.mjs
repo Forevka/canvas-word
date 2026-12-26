@@ -154,6 +154,33 @@ try {
     assert.match(await text("a"), /typed/);
   });
 
+  await step("a click in the outline puts the caret there, also from its filter and out of a header", async () => {
+    await page.evaluate(async () => {
+      window.b2 = new WordCanvas({ container: document.getElementById("b") });
+      await b2.whenReady();
+    });
+    const rows = page.locator("#b .outline-item[class*=lvl-]");
+    await rows.first().waitFor();
+    const goes = async (n, mark) => {
+      await rows.nth(n).click();
+      await page.keyboard.type(mark);
+      await rows.filter({ hasText: mark }).waitFor({ timeout: 5000 });
+    };
+    await goes(1, "Qa");
+    await page.locator("#b .cw-outline-filter input").click();
+    await goes(2, "Qb");
+    await rows.first().click();
+    const paper = await page.locator("#b").evaluate((host) => {
+      const r = [...host.querySelectorAll("canvas")].map((c) => c.getBoundingClientRect()).find((c) => c.width > 500 && c.height > 500);
+      return { x: r.x + r.width / 2, y: r.y };
+    });
+    await page.mouse.dblclick(paper.x, paper.y + 48);
+    await page.keyboard.type("Qhead");
+    assert(await page.evaluate(async () => { const { blocks, ...rest } = (await b2.whenReady()).getDocument(); return JSON.stringify(rest).includes("Qhead"); }), "the header wasn't entered");
+    await goes(3, "Qc");
+    await page.evaluate(() => b2.destroy());
+  });
+
   await step("exports DOCX and PDF", async () => {
     const head = (kind) =>
       page.evaluate(async (k) => {

@@ -11,9 +11,9 @@ import type { DocPosition, DocSelection, UserInfo } from "@cw/shared";
 import { isCollapsed, colorForId, userDisplayName, freshId, DEFAULT_CHAR_STYLE } from "@cw/shared";
 import type { ResolvedBehavior, ResolvedTheme } from "./config";
 import { INDENT_STEP_PX, ZOOM_STEP } from "./uiConstants";
-import { adoptDocument, applyEdit, completeOp, definitionOps, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op } from "@cw/shared";
+import { adoptDocument, applyEdit, canCite, completeOp, definitionOps, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op } from "@cw/shared";
 import { bandParagraphIds, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, headingLevels, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
-import { displayDocument, isBibliography, isDerivedField, isHiddenBookmark, sourcesOf, type BibliographyData } from "@cw/shared";
+import { displayDocument, isBibliography, isDerivedField, isHiddenBookmark, isHostField, itemsOf, sourcesOf, type BibliographyData } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
 import { createLayoutEngine, type LayoutEngine } from "./layout/engine";
 import {
@@ -171,7 +171,7 @@ import {
   setRowPropsCmd,
   setTablePropsAtSelectionCmd,
 } from "./editor/commands";
-import { citationAtPosition, insertBibliographyCmd, outsideCitations, removeCitationCmd, setBibliographyCmd, withStyle } from "./editor/citations";
+import { citationAtPosition, citationsWithoutSource, insertBibliographyCmd, keepingCited, outsideCitations, removeCitationCmd, setBibliographyCmd, withStyle } from "./editor/citations";
 import type { CitedAtCaret } from "./ui/citationContextToolbar";
 import { firstStyle, type CitationEnv, type CitationsOptions } from "./ui/citations/host";
 import type { SdtType } from "@cw/shared";
@@ -1174,7 +1174,7 @@ export function createEditor(
           ),
         )
       : blockLevelFieldRects(id);
-    paint.setFieldAdornment({ rects, label: def.spec?.type === "CITATION" ? "Citation" : def.name });
+    paint.setFieldAdornment({ rects, label: def.spec?.type !== "CITATION" ? def.name : itemsOf(def.spec).every((it) => sourcesOf(doc).has(it.tag)) ? "Citation" : "Citation without a source" });
   };
 
   /** Pixel rects for the active cell selection, normalized to whole merged cells. */
@@ -2122,7 +2122,10 @@ export function createEditor(
   /** Recompute + repaint embedder custom decorations against the current layout
    *  tree (paint-only, never relayout — mirrors refreshReviewDecorations). */
   const refreshDecorations = (): void => {
-    paint.setDecorations(resolveDecorations(decorationSpecs, tree, scope(), { selectionRects, caretRect }));
+    // After those of the host, whose clicks go by their place in the list.
+    const lost = mode === "view" ? [] : citationsWithoutSource(doc).map(({ blockId, start, end }): DecorationSpec =>
+      ({ type: "underline", color: "#c50f1f", range: { anchor: { blockId, offset: start }, focus: { blockId, offset: end } } }));
+    paint.setDecorations(resolveDecorations([...decorationSpecs, ...lost], tree, scope(), { selectionRects, caretRect }));
   };
 
   /** Fire the `onClick` of the interactive decoration at a client point (if any);
@@ -2239,8 +2242,7 @@ export function createEditor(
       // deletion-suggestion; the recorder no-ops on empty ops). Before the review
       // ops, whose anchors already count on it.
       // A source whose citations were all deleted isn't with everybody.
-      const cites = (op: Op): boolean => op.type === "setField" || op.type === "setCustomBlockData" || (op.type === "insertBlock" && isBibliography(op.block));
-      const sources = before.sources && applied.some(cites) ? definitionOps(before, applied) : [];
+      const sources = before.sources && applied.some(canCite) ? definitionOps(before, applied) : [];
       recorder.record([...sources, ...applied], trn.origin as ChangeOrigin, trn.selectionAfter, Date.now());
     }
     // Review ops apply AFTER core ops, so their anchors are in post-core coords.
@@ -2350,7 +2352,7 @@ export function createEditor(
     const entry = undoMgr.popUndo();
     if (!entry) return;
     const before = doc;
-    const { applied, inverses } = runOps(entry.inverseOps, true);
+    const { applied, inverses } = runOps(keepingCited(before, entry.inverseOps), true);
     entry.ops = inverses;
     // Undo is a real forward edit in history terms — record the inverse ops it
     // applied so the log faithfully replays the same end state. The notes and fields of
@@ -2552,6 +2554,7 @@ export function createEditor(
     }
     updateCommentAffordance(); // reflect the new mode immediately
     paint.invalidatePages(tree.pages.map((p) => p.index)); // misspelled words aren't marked in view mode
+    refreshDecorations(); // nor citations without a source
     options.onModeChanged?.(mode);
     notifyChange();
     return true;
@@ -2559,6 +2562,7 @@ export function createEditor(
 
   // Paint any seeded review overlay once at startup (pages pick it up on mount).
   if (review.suggestions.length > 0 || review.threads.length > 0) refreshReviewDecorations();
+  if (citationsWithoutSource(doc).length > 0) refreshDecorations();
 
   const setPeerPresence = (siteId: string, user: UserInfo | undefined, selection: DocSelection | null): void => {
     remotePeers.set(siteId, { user, color: colorForId(user?.id ?? siteId), selection });
@@ -3739,6 +3743,8 @@ export function createEditor(
     // Field — regenerate a TOC (Word's F9) or refresh a custom field from the host
     // via the resolveField hook (parse its OOXML, splice in as the new result).
     const field = focus ? fieldAtBlock(doc, focus.blockId) : null;
+    const within = focus ? fieldAtPosition(doc, focus) : null;
+    const resolvable = [within ? doc.fields?.[within] : undefined, field?.kind === "custom" ? field.def : undefined].find((def) => def && !def.spec && isHostField(def.instruction));
     if (field?.kind === "toc" && field.tocId !== undefined) {
       const { tocId } = field;
       entries.push(
@@ -3758,8 +3764,8 @@ export function createEditor(
           }),
         ),
       );
-    } else if (field?.kind === "custom") {
-      const def = field.def;
+    } else if (resolvable) {
+      const def = resolvable;
       const resolve = options.resolveField;
       entries.push(
         sep,
@@ -4915,9 +4921,8 @@ export function createEditor(
     },
     revealBlock: (blockId: string): void => {
       if (!blockById(doc, blockId)) return;
-      setSelection({ anchor: { blockId, offset: 0 }, focus: { blockId, offset: 0 } });
-      const rect = caretRect(tree, { blockId, offset: 0 });
-      if (rect) paint.ensureVisible(rect, "center");
+      const start = { blockId, offset: 0 };
+      if (!goTo(start, start, "center")) setSelection({ anchor: start, focus: start });
     },
     getBlockPage: (blockId: string): number | null => {
       const rect = caretRect(tree, { blockId, offset: 0 });
@@ -4926,10 +4931,8 @@ export function createEditor(
     revealBookmark: (name: string): void => {
       const range = doc.bookmarks?.[name];
       if (!range || !blockById(doc, range.start.blockId)) return;
-      const rect = caretRect(tree, range.start, scope());
-      if (!rect) return; // anchored in hidden/unplaced content — nothing to show
-      setSelection({ anchor: range.start, focus: range.whole ? { ...range.start, offset: textOfRuns(blockById(doc, range.start.blockId)!.runs).length } : range.end });
-      paint.ensureVisible(rect, "center");
+      // Nothing to show if it is in hidden content.
+      goTo(range.start, range.whole ? { ...range.start, offset: textOfRuns(blockById(doc, range.start.blockId)!.runs).length } : range.end, "center");
     },
     drawReview: (draw: (tree: LayoutTree) => ReviewDecorations): void => {
       reviewDrawing = draw;

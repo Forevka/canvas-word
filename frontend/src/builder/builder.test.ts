@@ -117,6 +117,11 @@ describe("paragraphs and runs", () => {
     expect(s.wrap).toBeUndefined();
   });
 
+  it(".shapeGroup() can follow a paragraph", () => {
+    const doc = DocumentBuilder.create().paragraph("Above").shapeGroup({ widthPx: 100, heightPx: 50, children: [{ preset: "rect", xPx: 0, yPx: 0, widthPx: 50, heightPx: 50 }] }).paragraph("Below").build();
+    expect(doc.blocks.map((b) => b.kind)).toEqual(["paragraph", "shape", "paragraph"]);
+  });
+
   it(".shapeGroup() authors a NESTED group (a group inside a group)", () => {
     const doc = DocumentBuilder.create()
       .shapeGroup({

@@ -420,8 +420,9 @@ export type TabAlign = "left" | "center" | "right" | "decimal";
 export type TabLeader = "none" | "dot" | "dash" | "underscore";
 
 export interface TabStop {
-  /** Position from the start content edge, after the paragraph's start indent —
-   *  the LEFT edge for an LTR paragraph, the RIGHT edge for an RTL (`w:bidi`) one. */
+  /** Position from the start margin (or the edge of the column or cell), whatever the
+   *  paragraph's indent, as in Word — the LEFT one for an LTR paragraph, the RIGHT one
+   *  for an RTL (`w:bidi`) one. */
   posPx: number;
   /** Text alignment at the stop (default "left"). */
   align?: TabAlign;
@@ -711,7 +712,15 @@ export interface CellBorder {
   widthPx: number;
   /** Default "single". "none" is expressed by omitting the edge entirely. */
   style?: "single" | "double" | "dashed" | "dotted";
+  /** Of a paragraph's border: the room between the line and the text (OOXML w:space).
+   *  Default as for a border put on in Word, see `paraBorderSpacePx`. */
+  spacePx?: number;
 }
+
+/** The room between a paragraph's text and its border: 1 pt above and below, 4 pt at the
+ *  sides, where the border doesn't say. */
+export const paraBorderSpacePx = (edge: keyof ParaBorders, border: CellBorder): number =>
+  border.spacePx ?? ((edge === "left" || edge === "right" ? 4 : 1) * 96) / 72;
 
 /** Resolved per-edge borders for a cell. An omitted edge draws no line. */
 export interface CellBorders {
@@ -1008,7 +1017,9 @@ export type RefShow = "number" | "fullNumber" | "relativeNumber" | "position";
  *  editor understands (PAGE/NUMPAGES/DATE/TIME/IF) are both tracked this way; TOC
  *  keeps its own `tocEntry`/`tocInstruction` path. The field's result is the
  *  contiguous run of BLOCKS carrying its `id` as `Block.fieldId` (region fields)
- *  OR the contiguous RUNS carrying it as `CharStyle.fieldId` (inline fields). */
+ *  OR the contiguous RUNS carrying it as `CharStyle.fieldId` (inline fields). In a region
+ *  the runs carry it too, from where the field begins to where it ends: the first and the
+ *  last paragraph may have other text. */
 export interface FieldDef {
   id: string;
   /** Verbatim w:instrText (e.g. ` MYCHART "sales-2026" `, ` PAGE \* roman `), re-emitted on export. */
@@ -1019,6 +1030,13 @@ export interface FieldDef {
   /** Parsed spec for built-in fields the editor understands; absent for opaque
    *  custom (host-resolved) fields and built-ins we only round-trip verbatim. */
   spec?: FieldSpec;
+  /** What the field's beginning holds besides the instruction (w:fldData, base64), and after
+   *  it the same of each field within the instruction. EndNote keeps its citations there. */
+  data?: string[];
+  /** A result of several paragraphs begins with the end of the paragraph before it. */
+  startsBefore?: true;
+  /** It ends only at the start of the paragraph after it. */
+  endsAfter?: true;
 }
 
 /** The six margin-band stories: default header/footer plus the Word variants

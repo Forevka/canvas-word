@@ -108,7 +108,11 @@ describe.each(stores)("%s", (_name, enabled, make) => {
     const { docId } = await store.createDocument(snapshot());
     const env = { id: "r1", op: { type: "removeThread", id: "t" } as const, dependsOnSeq: 0 };
     expect([await store.appendReviewOp(docId, env), await store.appendReviewOp(docId, env)]).toEqual([true, false]);
-    expect(await store.getReviewOps(docId)).toHaveLength(1);
+    // Going by what was there before `env`: only a repeat is fine.
+    expect([await store.appendReviewOp(docId, { ...env, id: "late" }, 0), await store.appendReviewOp(docId, env, 0)]).toEqual([null, false]);
+    const { serial } = (await store.getReviewOps(docId))[0]!;
+    expect(await store.appendReviewOp(docId, { ...env, id: "late" }, serial)).toBe(true);
+    expect(await store.getReviewOps(docId)).toHaveLength(2);
   });
 
   it.runIf(enabled)("reads only the part of the history a version needs", async () => {

@@ -1517,6 +1517,9 @@ public sealed record CellBorder
     public required string Color { get; init; }
     public required double WidthPx { get; init; }
     public BorderStyle? Style { get; init; }
+    /// <summary>Of a paragraph's border: the room between the line and the text, px (w:space).
+    /// Default 1 pt above and below, 4 pt at the sides.</summary>
+    public double? SpacePx { get; init; }
 
     internal ScriptObject ToJs(WordCanvasEngine e)
     {
@@ -1524,6 +1527,7 @@ public sealed record CellBorder
         Js.Set(o, "color", Color);
         Js.Set(o, "widthPx", WidthPx);
         if (Style is { } s) Js.Set(o, "style", EnumJs.Border(s));
+        if (SpacePx is { } sp) Js.Set(o, "spacePx", sp);
         return o;
     }
 }

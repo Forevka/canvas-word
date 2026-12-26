@@ -673,7 +673,7 @@ const editorOpts = {
     refreshReviewButtons();
   },
   onNotice: (message: string, kind?: "info") => void showNotice(message, kind),
-  onCommentLeft: ({ text }: CommentDraft) => void showNotice(NOT_SENT, "warning", 0, text),
+  onCommentLeft: ({ text, onSettled }: CommentDraft) => void showNotice(NOT_SENT, "warning", 0, text, onSettled),
   onModeChanged: (mode: EditMode) => {
     runtime.onEvent?.({ type: "modeChanged", mode });
     syncMode();
@@ -831,7 +831,7 @@ const setAccess = (next: DocumentRole): void => {
   editor.seedReview(review);
   editor.setZoom(zoom);
   app.scrollTop = scrollTop;
-  if (draft && !editor.openCommentDraft(draft)) showNotice(NOT_SENT, "warning", 0, draft.text);
+  if (draft && !editor.openCommentDraft(draft)) showNotice(NOT_SENT, "warning", 0, draft.text, draft.onSettled);
   sync?.setPaused(false); // the old editor's preview, if any, went with it
 };
 
@@ -847,18 +847,26 @@ const mayComment = (): boolean => rights.comments && (access === "comment" || (a
 
 /** The server refused a comment, a reply or something done with one. What somebody wrote
  *  goes back to where they wrote it or, if they can't write there any more, into a notice. */
-const takeBack = (op: ReviewOp, message: string): void => {
+const takeBack = (docId: string, op: ReviewOp, status: number, message: string): void => {
   // As it is now: with what they replied to themselves, at the place where the text is.
   const thread = op.type === "addThread" ? (editor.getReview().threads.find((t) => t.id === op.t.id) ?? op.t) : null;
-  const written = thread?.comments ?? (op.type === "addComment" ? [op.c] : op.type === "editComment" ? [{ body: op.body, mentions: [] }] : []);
-  const text = written.map((c) => textOfRuns(c.body)).join("\n\n").trim();
-  const draft = { text, mentions: written.flatMap((c) => c.mentions ?? []), why: `Not saved: ${message}` };
+  const me = runtime.user?.id ?? "anon";
+  const written = thread?.comments ?? (op.type === "addComment" ? [op.c] : op.type === "editComment" ? [{ body: op.body, mentions: [], author: { id: me } }] : []);
+  // A document that is shared can have comments of others, from a Word file.
+  const own = written.filter((c) => c.author.id === me);
+  const textOf = (comments: typeof own): string => comments.map((c) => textOfRuns(c.body)).join("\n\n").trim();
+  const [text, ownText] = [textOf(written), textOf(own)];
+  let onSettled: (() => void) | undefined;
+  const settled = ownText ? new Promise<void>((resolve) => (onSettled = resolve)) : undefined;
+  const draft = { text, mentions: written.flatMap((c) => c.mentions ?? []), why: `Not saved: ${message}`, onSettled };
   editor.dropReviewOp(op);
   const back =
-    text !== "" && mayComment() &&
+    text !== "" && own.length === written.length && mayComment() &&
     (thread ? editor.openCommentDraft({ ...draft, range: thread.anchor }) : op.type === "addComment" && draftReply(op.threadId, draft));
   if (text === "" || back) showNotice(draft.why, "warning");
-  else showNotice(draft.why, "warning", 0, text);
+  else showNotice(draft.why, "warning", 0, text, onSettled);
+  const what = /Suggestion$/.test(op.type) ? "suggestion" : op.type === "addComment" ? "reply" : op.type === "addThread" || op.type === "editComment" ? "comment" : "other";
+  runtime.onEvent?.({ type: "refused", docId, status, message, what, ...(settled ? { text: ownText, settled } : {}) });
 };
 
 /** Edits made while a document is being shared, i.e. after its snapshot was taken. */
@@ -923,7 +931,7 @@ const connectSync = (docId: string, startVersion: number, cursor?: string, share
         editor.setMode("view");
         showNotice(`This document is no longer connected: ${message}. Download a copy to keep unsaved changes.`, "warning", 0);
       } else if (op) {
-        takeBack(op, message);
+        takeBack(docId, op, code, message);
       } else {
         showNotice(`Not saved: ${message}`, "warning");
       }
@@ -3063,7 +3071,7 @@ if (toolbar) {
   const openPageLayout = (columns: boolean): void => {
     if (pageLayoutDlg) { pageLayoutDlg.close(); pageLayoutDlg = null; return; }
     withPageLayout(({ showPageLayout }) => {
-      if (!teardown.signal.aborted) pageLayoutDlg = showPageLayout({ surfaces, editor, columns, oldServer: isOldServer(), onClose: () => { pageLayoutDlg = null; } });
+      if (!teardown.signal.aborted) pageLayoutDlg = showPageLayout({ surfaces, editor, columns, oldServer: isOldServer(), onClose: () => { pageLayoutDlg = null; editor.focus(); } });
     });
   };
   btn(ICONS.pageSetup, "Page layout (size, orientation, margins, columns, header/footer distance, page color & borders)", () => openPageLayout(false));
@@ -3913,6 +3921,12 @@ if (toolbar) {
     const panels = el("div", "cw-nav-panels");
     content.append(head, panels);
     outlineEl.append(rail, content);
+    /** What is typed next goes there, wherever the focus was. */
+    const goToBlock = (id: string): void => {
+      editor.revealBlock(id);
+      editor.focus();
+    };
+
     const mkPanel = (id: string): HTMLElement => {
       const p = el("div", "cw-nav-panel");
       p.dataset["nav"] = id;
@@ -3981,7 +3995,7 @@ if (toolbar) {
         lbl.textContent = `${l} ${counts[l]}`;
         row.appendChild(lbl);
         row.addEventListener("mousedown", (e) => e.preventDefault());
-        row.addEventListener("click", () => editor.revealBlock(b.id));
+        row.addEventListener("click", () => goToBlock(b.id));
         objectsPanel.appendChild(row);
         n++;
       }
@@ -4020,7 +4034,7 @@ if (toolbar) {
         row.appendChild(lbl);
         const target = firstBlockOnPage.get(p);
         row.addEventListener("mousedown", (e) => e.preventDefault());
-        if (target) row.addEventListener("click", () => editor.revealBlock(target));
+        if (target) row.addEventListener("click", () => goToBlock(target));
         pagesPanel.appendChild(row);
       }
     };
@@ -4329,7 +4343,7 @@ if (toolbar) {
         const page = el("span", "outline-page");
         row.append(chev, label, page);
         row.addEventListener("mousedown", (ev) => ev.preventDefault());
-        row.addEventListener("click", () => editor.revealBlock(e.id));
+        row.addEventListener("click", () => goToBlock(e.id));
         // Drag-to-reorder this heading's section.
         row.draggable = true;
         row.addEventListener("dragstart", (ev) => {
@@ -4446,7 +4460,10 @@ if (toolbar) {
         go.textContent = name;
         go.title = `Go to "${name}"`;
         go.addEventListener("mousedown", (e) => e.preventDefault());
-        go.addEventListener("click", () => editor.revealBookmark(name));
+        go.addEventListener("click", () => {
+          editor.revealBookmark(name);
+          editor.focus();
+        });
         const iconBtn = (glyph: string, tip: string, onClick: () => void): HTMLButtonElement => {
           const b = el("button");
           b.textContent = glyph;
@@ -4555,6 +4572,10 @@ if (toolbar) {
     let activeTab: "suggestions" | "comments" = access === "comment" && rights.comments ? "comments" : "suggestions";
     /** Replies that aren't sent yet, by thread: the pane is drawn anew at every change. */
     const replies = new Map<string, ReplyDraft>();
+    const dropReply = (threadId: string): void => {
+      replies.get(threadId)?.onSettled?.();
+      replies.delete(threadId);
+    };
 
     const emptyState = (ico: string, text: string): HTMLElement => {
       const e = el("div", "cw-review-empty");
@@ -4665,14 +4686,15 @@ if (toolbar) {
         replyBox.classList.toggle("open", draft !== undefined);
         const replyMentions = attachMentionAutocomplete(replyTa, () => editor.getKnownUsers(), draft?.mentions);
         replyTa.addEventListener("input", () => {
-          if (replyTa.value.trim()) replies.set(t.id, { text: replyTa.value, mentions: replyMentions.getMentions(), why: draft?.why });
-          else replies.delete(t.id);
+          if (replyTa.value.trim()) replies.set(t.id, { text: replyTa.value, mentions: replyMentions.getMentions(), why: draft?.why, onSettled: draft?.onSettled });
+          else dropReply(t.id);
         });
         const replySend = mkBtn("cw-btn cw-btn-primary cw-btn-sm", "Reply", () => {
           const v = replyTa.value.trim();
           if (!v) return;
           replies.delete(t.id);
           editor.replyToComment(t.id, commentFragment(v), replyMentions.getMentions());
+          draft?.onSettled?.();
           editor.focus();
         });
         replyBox.append(replyTa, replySend);
@@ -4740,10 +4762,10 @@ if (toolbar) {
     /** Replies that can't be sent any more. */
     const handBack = (): void => {
       const { threads } = editor.getReview();
-      for (const [id, { text, why }] of replies) {
+      for (const [id, { text, why, onSettled }] of replies) {
         if (mayComment() && threads.some((t) => t.id === id)) continue;
         replies.delete(id);
-        showNotice(why ?? NOT_SENT, "warning", 0, text);
+        showNotice(why ?? NOT_SENT, "warning", 0, text, onSettled);
       }
     };
     tabSug.addEventListener("click", () => { activeTab = "suggestions"; build(); });
