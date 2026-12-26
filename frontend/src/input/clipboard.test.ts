@@ -133,14 +133,35 @@ describe("what others read", () => {
     expect(text).toBe("Preface\n  1.1. One");
   });
 
-  it("has whole rows of a table that it begins or ends in, and the text of one cell", () => {
+  it("has the rows of a table that it begins or ends in, without the cells outside of it, and the text of one cell", () => {
     const [head, a, b, end] = [item("a", "numbers"), item("b", "numbers"), para("c"), para("End")];
     const t = table([[cell("1"), cell("2")], [{ id: "both", blocks: [head, a] }, cell("3")], [{ id: "last", blocks: [b] }, cell("4")]]);
     const doc = docOf([para("Before"), t, end]);
     expect(copy(doc, b, end).text).toBe("c\t4\nEnd");
-    expect(copy(doc, a, b).text).toBe("1. a 2. b\t3\nc\t4");
+    expect(copy(doc, a, b, 1).text).toBe("2.\t3\nc\t");
+    expect(copy(doc, (t.rows[0]!.cells[1]!.blocks[0] as Paragraph), head, 0, 0).text).toBe("\t2\n1.\t");
     expect(copy(doc, head, a).bare).toBe("<ol><li>a</li><li>b</li></ol>");
-    expect(copy(doc, doc.blocks[0] as Paragraph, a, 3).bare).toBe("<p>ore</p><table><tr><td><p>1</p></td><td><p>2</p></td></tr><tr><td><ol><li>a</li><li>b</li></ol></td><td><p>3</p></td></tr></table>");
+    expect(copy(doc, doc.blocks[0] as Paragraph, a, 3).bare).toBe("<p>ore</p><table><tr><td><p>1</p></td><td><p>2</p></td></tr><tr><td><ol><li>a</li><li>b</li></ol></td><td></td></tr></table>");
+  });
+
+  it("has the notes that the text refers to, in its order", () => {
+    const [one, gone, two] = [para("One"), para("Deleted"), para("Two")];
+    const body = refers(refers(para("Text"), { footnoteRef: "a" }), { footnoteRef: "b" });
+    const doc = docOf([body], { footnotes: { b: [two], x: [gone], a: [one] } });
+    expect(copy(doc, one, two).text).toBe("One\nTwo");
+  });
+
+  it("lets nothing from the document out of an attribute, and no link that runs something", () => {
+    const evil = 'x"><img src=x onerror=alert(1)>';
+    const odd = (text: string, style: Partial<CharStyle>, p: Partial<ParaStyle> = {}): Paragraph => ({ ...styled(text, p), runs: [{ text, style: { ...CHAR, ...style } }] });
+    const first = odd("a", { fontFamily: evil, color: evil, highlightColor: evil }, { align: evil as never });
+    const last = odd("b", { fontFamily: evil }, { list: { listId: "letters", level: 0 } });
+    const links = [odd("c", { link: "javascript:alert(1)" }), odd("d", { link: "https://example.com/?a=\"b\"" })];
+    const doc = docOf([first, ...links, last]);
+    for (const { html } of [copy(doc, first, last), copy(doc, first, first)]) expect(html).not.toMatch(/<img|style="[^"]*"[^ >]/);
+    expect(copy(doc, first, last).html.match(/href="[^"]*"/g)).toEqual(['href="https://example.com/?a=&quot;b&quot;"']);
+    const named = odd("e", { fontFamily: '"Segoe UI", serif' });
+    expect(copy(docOf([named]), named, named).html).toContain("font-family:&quot;Segoe UI&quot;, serif;font-size");
   });
 
   it("draws a table as it is drawn here", () => {
@@ -176,6 +197,10 @@ describe("what others read", () => {
     const { html, text } = copyRange(docOf([entry, secret, end]), emptyReview("d"), { blockId: entry.id, offset: 0 }, { blockId: end.id, offset: 5 }, new Map([[entry.id, "12"]]));
     expect(text).toBe("Intro\t12\nEnd");
     expect(html).not.toMatch(/secret|>no</);
+    // So that whoever cuts it can be told.
+    expect(copyRange(docOf([end]), emptyReview("d"), { blockId: end.id, offset: 0 }, { blockId: end.id, offset: 5 }).hidden).toBe(true);
+    expect(copyRange(docOf([end]), emptyReview("d"), { blockId: end.id, offset: 2 }, { blockId: end.id, offset: 5 }).hidden).toBeUndefined();
+    expect(copyCells(docOf([table([[{ id: "h", blocks: [end] }, cell("x")]])]), emptyReview("d"), "tbl", { r0: 0, c0: 0, r1: 0, c1: 0 })!.hidden).toBe(true);
     expect(html).toContain("mso-tab-count:1");
   });
 
