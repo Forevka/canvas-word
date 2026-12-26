@@ -6,7 +6,7 @@
 // images map keyed by the same id, pulling bytes from the media table.
 
 import type { ResolvedFontsConfig } from "@forevka/wordcanvas/export";
-import { forEachImage, forEachReviewImage, withoutLeftovers, type BakeMode, type ImageSource, type TocOptions } from "@cw/shared";
+import { forEachImage, forEachReviewImage, soundDocument, soundReview, withoutLeftovers, type BakeMode, type ImageSource, type TocOptions } from "@cw/shared";
 import type { ChangeStore } from "../store/ChangeStore";
 import { loadWithReview } from "../store/history";
 import { files } from "../isolate/pool";
@@ -32,8 +32,9 @@ export async function exportDoc(
   /** What whoever asks may not have (see Principal). */
   without: { history?: false; comments?: false } = {},
 ): Promise<ExportedDoc | null> {
-  const now = await loadWithReview(store, docId);
-  if (!now) return null;
+  const stored = await loadWithReview(store, docId);
+  if (!stored) return null;
+  const now = { doc: soundDocument(stored.doc), review: soundReview(stored.review) };
   if (without.comments === false) now.review = { ...now.review, threads: [] };
   if (without.history === false) now.doc = withoutLeftovers(now.doc, now.review.suggestions);
 

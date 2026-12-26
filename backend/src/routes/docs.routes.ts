@@ -6,6 +6,7 @@ import {
   DOCX_MIME,
   PDF_MIME,
   serializeDocument,
+  soundDocument,
   withoutLeftovers,
   WS_CLOSE,
   type Change,
@@ -80,7 +81,7 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
       const createdBy = p.user?.id ?? (wrapped ? body.createdBy : undefined);
       const fontsConfig = normalizeFontsConfig(wrapped ? body.fontsConfig : undefined);
       if (user) await store.upsertUser(user);
-      const created = await store.createDocument(snapshot, {
+      const created = await store.createDocument({ ...snapshot, doc: soundDocument(snapshot.doc) }, {
         ...(docId ? { docId } : {}),
         ...(title ? { title } : {}),
         ...(createdBy ? { createdBy } : {}),

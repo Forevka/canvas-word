@@ -26,7 +26,7 @@ export const CSS = `
 .cw-cite-link{border:none;background:none;padding:4px 6px;font:inherit;color:#2b579a;cursor:pointer;border-radius:4px;white-space:nowrap;}
 .cw-cite-link:hover{background:#eef3fb;}
 .cw-cite-link.danger{color:#a4262c;}
-.cw-cite-list{display:flex;flex-direction:column;gap:1px;min-height:0;}
+.cw-cite-list{display:flex;flex-direction:column;gap:1px;flex-shrink:0;}
 .cw-cite-list h3{margin:6px 0 2px;font-size:11.5px;font-weight:600;color:#5f6368;}
 .cw-cite-row{display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:7px;}
 .cw-cite-row.pick{cursor:pointer;}

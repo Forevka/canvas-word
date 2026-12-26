@@ -93,6 +93,10 @@ export interface ResolvedFont {
   bytes: Uint8Array;
   /** True when the requested family had no mapping and the fallback was used. */
   substituted: boolean;
+  /** What was asked for, by the name of the face: decides what draws the characters that this one lacks. */
+  family: string;
+  bold: boolean;
+  italic: boolean;
 }
 
 /** Resolve a requested family+style to a loaded face. A registered custom family
@@ -103,7 +107,7 @@ export function resolveFont(family: string, bold: boolean, italic: boolean): Res
   const face = (file: string, plain: LoadedFont, substituted: boolean): ResolvedFont => {
     const kerned = family.endsWith(KERNED) ? plain.kerned?.() : undefined;
     const { font, bytes } = kerned ?? plain;
-    return { file: kerned ? file + KERNED : file, font, bytes, substituted };
+    return { file: kerned ? file + KERNED : file, font, bytes, substituted, family: kerned ? clone + KERNED : clone, bold, italic };
   };
   const style = bold && italic ? "BoldItalic" : bold ? "Bold" : italic ? "Italic" : "Regular";
 

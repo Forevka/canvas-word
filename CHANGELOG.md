@@ -229,8 +229,14 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   the end of a landscape section lost the section with its header, also in PDF and print before anybody had decided, and a
   rejected section break stayed. Now rejecting gives the document as it was. The Review pane calls them "Page layout".
   What can't be suggested, such as the borders of a table, is still changed right away, and the editor says so.
+- **Deleted paragraphs, tables, pictures and table rows stay on the page, struck through**, until the deletion is accepted, as in Word.
+  They used to vanish at once, and only the Review pane had their text. Clicking one offers to accept or reject it.
+  They don't count as words, and Find, copying and the PDF leave them out. A deleted column is still a line in the margin.
 - **How paragraphs look can be suggested**: style, alignment, indents, spacing and lists. A rejected heading used to stay a
   heading, with only its text as before. In a .docx these are Word's own tracked changes, both ways.
+- **The Review pane shows the text of an insertion**, says of a note that it is one and what it says, and lists suggestions in the
+  order of the text. Before, an insertion and a deleted note had an empty card, and rows and joined paragraphs came last.
+- The spelling check reads a word that is suggested to go and the one suggested instead as two, and no longer marks them as one wrong word.
 - **A suggestion that deletes a whole paragraph, table, row or column says so, with the deleted text.** The Review pane called it
   "Formatting" and showed no text. A short line in the margin marks the place. New and joined paragraphs, rows, columns and
   pictures have their own names, too.
@@ -241,6 +247,17 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Replace got stuck on the first match while suggesting**, so "Buyer" became "ClientClient". Find and Replace now pass over text
   that is suggested as deleted, and Replace goes on behind what it has put in.
 - Ctrl+Delete and Ctrl+Backspace delete a word. They did nothing.
+- Chinese, Arabic and Hebrew text could keep the line breaks of the font that the browser shows until its own has come, so its
+  lines and pages differed from the PDF and from what others saw. It is measured anew when its font is there.
+- **₴ was missing in PDFs with Times New Roman and Cambria**, and so were other characters that a font lacks. Text after one could
+  overlap. They now come from another of our fonts, the same one on screen, in the browser's PDF and in the server's. What none
+  has is a □, and `character-missing` among the warnings of the export says which; the editor tells people.
+- **Word's tick bullet ✔ was missing in PDFs**, with ✗ ❖ ➢, Roman numerals like Ⅳ and others. A small font (23 kB) has them now. ✅ and ❌ look
+  like ✔ and ✘, also on screen, instead of the computer's coloured ones.
+- **Ukrainian, Russian and Greek in Cambria and Georgia** were never bold or italic in PDFs, and lines ended elsewhere than on screen,
+  where the computer's own font was used. Both take Times New Roman now, so such documents can break lines differently than before.
+  Our Cambria and Georgia have no Cyrillic of their own. Word's have, so lines can still end elsewhere than in Word.
+- Soft hyphens inside a line were printed as hyphens in PDFs.
 - Rejecting several suggestions that delete and divide the same paragraphs puts the text back where it was.
 - **Deleted paragraphs came back in the wrong order** when a suggestion that deletes several was rejected, and so did the PDF, print
   and Word show them before anybody had decided. This also puts right what is stored already.
@@ -301,6 +318,15 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   into the row took them away, and so did shading, borders, merging, a picture in a cell, and adding or deleting a column.
 - **Fields in headers and footers are kept.** Opening and saving a Word file turned all but page numbers into plain text: chapter
   names, dates, file names, references, merge fields. A file saved with 0.13.0 or before has lost them; insert them again there.
+- A stored document with something malformed in it, such as an empty place in the list of blocks, a bookmark that points
+  nowhere or text where a number belongs, opens, and can be edited and exported. Before, one such value could keep
+  everybody from opening it. The server refuses operations that lack what they need, or that would do this to a document,
+  and puts a new document or file right before it stores it.
+- Two people who change different things about the same section, such as its margins and its orientation, both keep their
+  change. Undo leaves alone what somebody else changed there since.
+- A new paragraph, picture, table or caption goes where it was put, also when somebody else divides, joins or deletes
+  paragraphs further up at the same moment. So does something deleted that undo puts back.
+- The page border can be taken off a section when the last section of the document has one.
 - A table row that is taller than a page continues on the next page, line by line in all its cells. Before, the rest of
   it was on no page. A row that is kept together begins on a new page first.
 - The text of a tall merged cell went on below the page if the last row of the table had been deleted.
@@ -357,6 +383,11 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - In a Word file, a section with no header of its own before the first header no longer gets an empty line for one.
 - A first page (or even pages) for which a Word file asks for a different header, and has none, is shown without one.
 - The ribbon cuts nothing off in a window that is too narrow for it: the groups at the right become buttons that open them.
+- Before the first click, the ribbon shows the font, size and style that the document begins with, and `currentFormat()` gives them.
+  It said Calibri and no size. A font that the editor doesn't have is shown by its name, no longer as the one before.
+- In a low window, the preview of a citation lay over the list of sources. It is now right below the source that was chosen.
+- The samples in the style gallery were drawn twice, one over the other, and a screen reader read them out.
+- Dialogs no longer say "Enter a name." or "Could not parse" before anybody has typed.
 - **After a dialog or a drop-down closes, typing goes on in the text**, however it was closed: before, the keyboard was often
   lost until the next click. A click on a tab of the ribbon, a ruler or the status bar no longer takes it away either.
 - **Keys pressed while writing a comment no longer reach the document.** Ctrl+Enter, which sends it, also put a page break in
@@ -431,8 +462,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   seconds for a sleeping tab, so it could be killed instead. A request that is still running, such as a long PDF, gets 20 seconds.
 - The server answers 400 to an edit, comment or suggestion that can never be stored: Postgres refuses its content, or our own
   code fails on it each time. It said 500, as when the database is away, so an editor sent it again and again, and nothing
-  written after it was saved. One for a document that was just deleted gets 404. What was stored already is confirmed when it
-  is sent again, also if the sender may only read by now.
+  written after it was saved. If what is stored can't be read, or memory runs out, it still says 500. One for a document that
+  was just deleted gets 404. What was stored already is confirmed when it is sent again, also if the sender may only read by now.
 
 ## [0.13.0] — 2026-12-25
 

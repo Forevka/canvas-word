@@ -30,6 +30,7 @@
 
 import {
   applyOps,
+  placeBlocks,
   applyReviewOp,
   currentSiteId,
   freshId,
@@ -49,6 +50,8 @@ import {
   type ReviewLayer,
   type ReviewOp,
   type UserInfo,
+  soundReview,
+  soundReviewOp,
 } from "@cw/shared";
 import type { ReviewOpEnvelope } from "../index";
 import { rightsIn, type DocumentRights, type DocumentRole } from "./collab";
@@ -576,9 +579,10 @@ export class SyncClient {
       this.moveAnchors("inflight", sent, pastInflight);
       this.moveAnchors("buffer", applyOps(sent, this.buffer), via);
     }
-    if (this.inflight) this.inflight.ops = inflight;
-    this.buffer = buffer;
     this.confirm(change);
+    const placed = placeBlocks(this.confirmed, [...inflight, ...buffer]);
+    if (this.inflight) this.inflight.ops = placed.slice(0, inflight.length);
+    this.buffer = placed.slice(inflight.length);
     if (buffer.length === 0) this.bufferGone();
     this.show(via);
     this.shareConfirmed();
@@ -741,7 +745,8 @@ export class SyncClient {
     const ready = this.reviewBuffer.filter((e) => e.dependsOnSeq <= this.version);
     this.reviewBuffer = this.reviewBuffer.filter((e) => e.dependsOnSeq > this.version);
     for (const env of ready) {
-      this.opts.editor.applyRemoteReviewOp(mapReviewOpAnchors(env.op, ...this.since(env.dependsOnSeq)));
+      const op = soundReviewOp(env.op);
+      if (op) this.opts.editor.applyRemoteReviewOp(mapReviewOpAnchors(op, ...this.since(env.dependsOnSeq)));
     }
   }
 
@@ -756,7 +761,7 @@ export class SyncClient {
       let { layer, version } = await this.opts.fetchReview!();
       if (version > this.version) await this.catchUp();
       if (this.ws !== ws || version > this.version) return;
-      layer = mapReviewAnchorsAll(layer, this.since(version));
+      layer = mapReviewAnchorsAll(soundReview(layer), this.since(version));
       for (const { env, after } of [...this.storedWhileLoading, ...this.outboundReview.values()]) {
         const since = after === "confirmed" ? this.since(env.dependsOnSeq)
           : after === "inflight" ? mappersOn(applyOps(this.confirmed, this.inflight?.ops ?? []), this.buffer).mappers : [];

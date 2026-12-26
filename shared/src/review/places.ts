@@ -30,7 +30,8 @@ function placeIn(text: string | undefined, place: LostPlace): LostPlace {
 /** Where that place is in `text`, nearest to where it was, and by how many characters it is known.
  *  Somebody else may have changed the text on one side of it since. */
 function find(text: string, { offset, near, cut }: LostPlace): { at: number; known: number } | null {
-  if (!near) return cut === undefined || cut === text.length ? { at: offset, known: 0 } : null;
+  const from = Math.max(0, Math.min(offset, text.length));
+  if (!near) return cut === undefined || cut === text.length ? { at: from, known: 0 } : null;
   const [before, sumBefore, after, sumAfter] = near;
   const left = (at: number): boolean => at >= before && at <= text.length && sum(text.slice(at - before, at)) === sumBefore;
   const right = (at: number): boolean => at >= 0 && at + after <= text.length && sum(text.slice(at, at + after)) === sumAfter;
@@ -38,9 +39,9 @@ function find(text: string, { offset, near, cut }: LostPlace): { at: number; kno
   // The paragraph is the same one, so less is enough, or that nothing was on that side.
   const one = cut !== undefined ? sides.filter((s) => s.known >= ENOUGH) : sides.map((s) => (s.known > 0 ? s : { ...s, fits: (at: number) => at === s.edge }));
   for (const { fits, known } of [{ fits: (at: number) => left(at) && right(at), known: before + after }, ...one]) {
-    for (let away = 0; away <= text.length + offset; away++) {
-      if (fits(offset - away)) return { at: offset - away, known };
-      if (fits(offset + away)) return { at: offset + away, known };
+    for (let away = 0; away <= text.length; away++) {
+      if (fits(from - away)) return { at: from - away, known };
+      if (fits(from + away)) return { at: from + away, known };
     }
   }
   return null;

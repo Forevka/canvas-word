@@ -88,6 +88,8 @@ export interface SelectionControllerDeps {
   /** Fire the click handler of an interactive decoration at this client point.
    *  Returns true when one handled it (the click is then consumed). */
   onDecorationClick(clientX: number, clientY: number): boolean;
+  /** A click on something that a suggestion deleted; false if there is nothing like that. */
+  onStruckClick(at: PagePoint): boolean;
   /** Select an image object (null clears). */
   selectObject(blockId: string | null): void;
   /** Add/remove a drawing shape to/from the F5 multi-select (Shift/Ctrl-click); a
@@ -512,6 +514,10 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
       // an active text box, keep the caret there — don't clear the object, there is
       // none, and don't disturb the editing session.)
       if (!stayInBox) deps.selectObject(null);
+      if (pt.inside && !stayInBox && !band && !ev.shiftKey && deps.onStruckClick(pt)) {
+        ev.preventDefault();
+        return;
+      }
     }
     if (story) {
       if (band === story.band) {

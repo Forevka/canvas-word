@@ -250,7 +250,7 @@ export function showEquationEditor(opts: EquationEditorOptions): EquationEditorH
     const eq = currentEquation();
     const ctx = canvas.getContext("2d");
     if (!eq || !ctx) {
-      err.textContent = eq ? "" : "Could not parse — check the syntax.";
+      err.textContent = eq || !ta.value.trim() ? "" : "Could not parse — check the syntax.";
       // Clear any stale render so a parse failure doesn't show the previous result.
       if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
       return;
@@ -287,7 +287,7 @@ export function showEquationEditor(opts: EquationEditorOptions): EquationEditorH
   apply.addEventListener("click", () => {
     const eq = currentEquation();
     if (!eq) {
-      err.textContent = "Fix the MathML before inserting.";
+      err.textContent = ta.value.trim() ? "Correct the equation first." : "Enter an equation.";
       return;
     }
     opts.onApply(eq);

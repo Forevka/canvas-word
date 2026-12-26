@@ -21,6 +21,8 @@ import type { CustomBlockType } from "../../blockRegistry";
 
 /** Resolves a CSS family + weight/style to a registered pdfkit font name. */
 export type PdfFontResolver = (family: string, bold: boolean, italic: boolean) => string;
+/** Splits text by the faces that draw it: see PaintCtx.textSegments. */
+type TextSegments = (text: string, family: string, bold: boolean, italic: boolean) => { text: string; pdfkitName: string; widthAt?: (sizePx: number) => number }[];
 
 interface GradientStop {
   offset: number;
@@ -105,6 +107,7 @@ export class CanvasToPdfContext {
   constructor(
     private readonly doc: PDFKit.PDFDocument,
     private readonly resolveFont: PdfFontResolver,
+    private readonly segments?: TextSegments,
   ) {}
 
   // ---- state ---------------------------------------------------------------
@@ -309,28 +312,29 @@ export class CanvasToPdfContext {
   }
 
   // ---- text ----------------------------------------------------------------
-  private setPdfFont(): number {
+  private inFaces(text: string): { text: string; name: string; sizePx: number; width: number }[] {
     const f = parseFont(this.font);
-    const name = this.resolveFont(f.family, f.bold, f.italic);
-    this.doc.font(name).fontSize(f.sizePx);
-    return f.sizePx;
+    const segs: ReturnType<TextSegments> = this.segments?.(text, f.family, f.bold, f.italic) ?? [{ text, pdfkitName: this.resolveFont(f.family, f.bold, f.italic) }];
+    return segs.map((s) => ({ text: s.text, name: s.pdfkitName, sizePx: f.sizePx, width: s.widthAt?.(f.sizePx) ?? this.doc.font(s.pdfkitName).fontSize(f.sizePx).widthOfString(s.text) }));
   }
   measureText(text: string): { width: number } {
-    this.setPdfFont();
-    return { width: this.doc.widthOfString(text) };
+    return { width: this.inFaces(text).reduce((w, s) => w + s.width, 0) };
   }
   fillText(text: string, x: number, y: number): void {
-    this.setPdfFont();
+    const segs = this.inFaces(text);
     let tx = x;
     if (this.textAlign === "center" || this.textAlign === "right" || this.textAlign === "end") {
-      const w = this.doc.widthOfString(text);
+      const w = segs.reduce((sum, s) => sum + s.width, 0);
       tx = this.textAlign === "center" ? x - w / 2 : x - w;
     }
     this.doc.save();
     this.doc.fillOpacity(this.globalAlpha);
     this.doc.fillColor(this.fillArg(this.fillStyle)); // honors a gradient fillStyle too
     // pdfkit's `baseline` option maps canvas textBaseline; default alphabetic.
-    this.doc.text(text, tx, y, { lineBreak: false, baseline: this.textBaseline as PDFKit.Mixins.TextOptions["baseline"] });
+    for (const s of segs) {
+      this.doc.font(s.name).fontSize(s.sizePx).text(s.text, tx, y, { lineBreak: false, baseline: this.textBaseline as PDFKit.Mixins.TextOptions["baseline"] });
+      tx += s.width;
+    }
     this.doc.restore();
   }
   strokeText(text: string, x: number, y: number): void {
@@ -362,8 +366,9 @@ export function renderCustomBlockPdf(
   data: unknown,
   resolveFont: PdfFontResolver,
   warn: (code: string, detail?: string) => void,
+  segments?: TextSegments,
 ): boolean {
-  const ctx = new CanvasToPdfContext(doc, resolveFont);
+  const ctx = new CanvasToPdfContext(doc, resolveFont, segments);
   doc.save();
   doc.translate(x, y);
   doc.rect(0, 0, box.width, box.height).clip(); // keep overpaint inside the block box

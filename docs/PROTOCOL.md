@@ -19,6 +19,29 @@ version 7 into version 8. The newest version is the `head`.
 An operation whose target no longer exists does nothing. Every client and the server
 must agree on this, because it is what makes the result the same for everyone.
 
+A stored document can hold something malformed, such as `null` in place of a block. It
+stays as it is in the snapshot and in what the server sends. Whoever shows, exports or
+compares the document puts it right first (`soundDocument`), and so does an operation that
+fails because of it, which is then tried once more on the document put right.
+
+The server refuses an operation that lacks what it can't do without, such as an
+`insertText` without a place, and one on comments and suggestions likewise. It also refuses
+one whose blocks, rows, cells or runs aren't any, such as `null` in place of a block in a
+cell: older editors could change nothing in the document after it. It accepts other malformed
+content, such as a style without a font, because an editor copies that from the document, and
+types of operations that it doesn't know.
+
+A `setParaStyle` with the record of a section (`sectionBreak`) names in `breakChanges` which
+properties of it the edit changes. The server uses that to keep what somebody else changed in
+the same section meanwhile. What it stores is the whole record, so a version that doesn't know
+the field gets the same document. Without the field, the later record replaces the earlier one.
+`changes` in `setSectionProps` is the same for the last section, whose setup is the document's.
+
+An `insertBlock` names in `after` and `before` the blocks it goes between, with `null` for the start
+and the end. If others have changed the document meanwhile, the server uses them to work out `index`
+anew before it stores the operation. Carrying it out goes by `index` alone. Without the names, a block
+can land beside its place when somebody divides, joins or removes paragraphs further up.
+
 `setTableStructure` and `setTableRow` carry the rows of a table with all the text in them. What
 others did in the table meanwhile is worked into those rows, or carrying the operation out
 would undo it. `change` says what in the rows is new: properties of cells, blocks, added rows,

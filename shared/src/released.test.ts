@@ -40,7 +40,7 @@ type NewFields = { [T in keyof Version1]: Exclude<keyof Extract<Op, { type: T }>
 /** Carrying the operation out doesn't need these. `suggestion` and `back` are for the review layer, the others
  *  tell the server how to fit it to others. (With `moved`, comments and bookmarks stay on the block,
  *  too. In a version that doesn't know it, they go to the next one until it loads the document again.) */
-type NotForTheDocument = "change" | "moved" | "index" | "suggestion" | "back";
+type NotForTheDocument = "breakChanges" | "change" | "changes" | "after" | "before" | "moved" | "index" | "suggestion" | "back";
 const noNewFields: [NewFields] extends [never] ? true : NewFields = true;
 
 /** What a document can hold since version 1, by where it is, and what an older version makes

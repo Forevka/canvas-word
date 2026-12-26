@@ -235,7 +235,7 @@ export function showCitationBox(env: CitationEnv, fieldId?: string, adding = fal
 
   const main = (): void => {
     titleEl.textContent = title;
-    body.replaceChildren(chosen, searchField, list, preview, keep.row);
+    body.replaceChildren(chosen, preview, keep.row, searchField, list);
     foot.replaceChildren(
       link("Add a new source…", () => {
         titleEl.textContent = "New source";

@@ -21,18 +21,23 @@ export interface SerializedDocument {
 /** What says where a picture's bytes are. */
 export type ImageSource = Pick<ImageBlock, "src" | "mediaId" | "externalSrc">;
 
+// What is stored is kept as it is, so nothing here is certain to be of its type (sound.ts).
 function walkImages(blocks: Block[], fn: (img: ImageSource) => void): void {
+  if (!Array.isArray(blocks)) return;
   for (const b of blocks) {
+    if (!b) continue;
     if (b.kind === "image") fn(b);
-    else if (b.kind === "paragraph" && b.style.sectionBreak) walkBands(b.style.sectionBreak.props, fn);
+    else if (b.kind === "paragraph" && b.style?.sectionBreak) walkBands(b.style.sectionBreak.props, fn);
     else if (b.kind === "table") {
-      for (const row of b.rows) for (const cell of row.cells) walkImages(cell.blocks, fn);
+      for (const row of listOf(b.rows)) for (const cell of listOf(row?.cells)) walkImages(cell?.blocks, fn);
     }
   }
 }
 
+const listOf = <T>(v: T[]): T[] => (Array.isArray(v) ? v : []);
+
 function walkBands(section: SectionPatch, fn: (img: ImageSource) => void): void {
-  for (const band of BAND_CONTAINERS) walkImages(section[band] ?? [], fn);
+  for (const band of BAND_CONTAINERS) walkImages(section?.[band] ?? [], fn);
 }
 
 /** Visit every image in the document — body, margin bands of every section, the
@@ -59,7 +64,7 @@ export function collectMediaIds(doc: Document): Set<string> {
 // optional fields, which suits exactOptionalPropertyTypes.
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 
-const isPortableSrc = (src: string): boolean => src.startsWith("data:");
+const isPortableSrc = (src: unknown): boolean => typeof src === "string" && src.startsWith("data:");
 
 export function serializeDocument(doc: Document): SerializedDocument {
   const copy = clone(doc);

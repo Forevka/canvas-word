@@ -24,7 +24,7 @@ import type { Document } from "@cw/shared";
  *  whole Editor type and its cycle). */
 export interface OrganizePagesEditor {
   getDocument(): Document;
-  getLayoutTree(): LayoutTree;
+  getDocumentPages(): LayoutTree;
   dispatch(cmd: Command): void;
   revealBlock(blockId: string): void;
 }
@@ -169,7 +169,7 @@ export function showOrganizePages(opts: OrganizePagesOptions): OrganizePagesHand
   // first block) can't loop forever.
   const repairPagination = (): void => {
     for (let iter = 0; iter < 12; iter++) {
-      const groups = computePageGroups(editor.getDocument(), editor.getLayoutTree());
+      const groups = computePageGroups(editor.getDocument(), editor.getDocumentPages());
       const merged = groups.find((g) => g.pageIndices.length === 0 && g.blockIds.length > 0);
       if (!merged) return;
       const before = editor.getDocument();
@@ -185,7 +185,7 @@ export function showOrganizePages(opts: OrganizePagesOptions): OrganizePagesHand
     for (const el of [...grid.children]) if (el !== marker) el.remove();
 
     const doc = editor.getDocument();
-    const tree = editor.getLayoutTree();
+    const tree = editor.getDocumentPages();
     const groups = computePageGroups(doc, tree);
     units = groups;
 
