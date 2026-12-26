@@ -169,6 +169,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Pictures, text boxes and equations added or deleted while suggesting** are tracked in a saved .docx, and read from one. A deleted
   picture was back in Word as if nobody had touched it, and rejecting an added one there left an empty paragraph, as did a pasted table
   and several pasted paragraphs.
+- **Formulas added or deleted in a line** are tracked in a saved .docx: rejected in Word, an added one stayed. One that somebody added or
+  deleted in Word is a suggestion here too; it was taken for normal content without a word.
 - Rejecting several suggestions that delete and divide the same paragraphs puts the text back where it was.
 - **Deleted paragraphs came back in the wrong order** when a suggestion that deletes several was rejected, and so did the PDF, print
   and Word show them before anybody had decided. This also puts right what is stored already.

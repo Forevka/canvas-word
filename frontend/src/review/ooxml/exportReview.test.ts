@@ -3,7 +3,7 @@ import { strFromU8, unzipSync } from "fflate";
 import { writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { CONTENT_TYPES_XML, documentXml, makeDocx } from "../../import/docx/fixture";
-import { deleteBackward, insertEquation, insertFragment, insertImage, insertSectionBreak, insertTable, insertTextBox, reorderPageGroupCmd } from "../../editor/commands";
+import { deleteBackward, insertEquation, insertFragment, insertImage, insertInlineEquation, insertSectionBreak, insertTable, insertTextBox, reorderPageGroupCmd } from "../../editor/commands";
 import type { Command } from "../../editor/state";
 import { sampleDoc } from "../../model/sampleDoc";
 import { intercept } from "../intercept";
@@ -147,7 +147,7 @@ describe("tracked changes for Word", () => {
   describe("what is a paragraph of its own in Word", () => {
     const PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
     const images = { [PNG]: Uint8Array.from(atob(PNG.split(",")[1]!), (c) => c.charCodeAt(0)) };
-    const row = { type: "mrow", children: [{ type: "mi", text: "x" }] };
+    const row = { type: "row", children: [{ type: "ident", text: "x" }] };
     const equation = { root: row, body: row, display: true } as never;
     const at = (command: Command, i: number, offset: number): Step => (d) => {
       const point = { blockId: d.blocks[i]!.id, offset };
@@ -193,6 +193,13 @@ describe("tracked changes for Word", () => {
       await survives(suggest(doc, ...steps), doc);
     });
 
+    it("a formula in a line comes and goes like text", async () => {
+      const doc = start(five);
+      const insert = at(insertInlineEquation(equation), 1, 2);
+      expect(await survives(suggest(doc, insert), doc)).toMatch(/<w:ins [^>]*><m:oMath>/);
+      const has = plainly(doc, insert);
+      expect(await survives(suggest(has, (d) => [{ type: "deleteRange", blockId: d.blocks[1]!.id, start: 1, end: 4 }]), has)).toMatch(/<\/w:r><m:oMath>.*<\/m:oMath>.*<\/w:del>/s);
+    });
     it("what Word can't track stays accepted, as the warning says", async () => {
       const doc = start(five);
       const custom = { kind: "custom", id: "own", revision: 0, customType: "nobody-knows", data: {} } as unknown as Block;
