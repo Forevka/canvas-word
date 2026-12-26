@@ -190,6 +190,29 @@ describe("tracked changes from Word", () => {
     expect(shown.filter((s) => s.anchor.start.blockId === o.doc.blocks[0]!.id)).toHaveLength(1);
   });
 
+  it("of formatting in a row that went come back with it, as it was", () => {
+    const bold = `<w:r><w:rPr><w:b/><w:rPrChange ${by("Ben")}><w:rPr/></w:rPrChange></w:rPr>`;
+    const o = open(table(row([r("a"), r("b")]), row([`<w:del ${by()}>${bold}<w:delText>c</w:delText></w:r></w:del>`, del("d")], `<w:del ${by()}/>`)) + p(r("after")));
+    const back = bakeReview(o.doc, o.review, "reject").blocks[0] as Extract<Block, { kind: "table" }>;
+    const cell = back.rows[1]!.cells[0]!.blocks[0] as Paragraph;
+    expect([textOfRuns(cell.runs), cell.runs[0]!.style.bold]).toEqual(["c", false]);
+    expect(o.warnings).toContain("review-removed-rows");
+  });
+
+  it("of formatting that makes no difference here are reported", () => {
+    const change = (now: string, before: string): string => p(`<w:r><w:rPr>${now}<w:rPrChange ${by()}><w:rPr>${before}</w:rPr></w:rPrChange></w:rPr><w:t>word</w:t></w:r>`);
+    const o = open(change("<w:webHidden/>", ""));
+    expect([o.review.suggestions, o.warnings]).toEqual([[], ["review-unseen-format"]]);
+    expect(open(change("<w:b/>", "<w:b/>")).warnings).toEqual([]);
+  });
+
+  it("of pictures aren't taken for a change of how text looks", () => {
+    const picture = (tag: string): string => `<w:${tag} ${by()}><w:r><w:drawing/></w:r></w:${tag}>`;
+    const o = open(p(r("a") + picture("del") + picture("ins"), "", `<w:jc w:val="center"/><w:pPrChange ${by()}><w:pPr/></w:pPrChange>`));
+    expect(o.warnings).toContain("review-images");
+    expect(o.review.suggestions.filter((s) => s.kind === "format")).toEqual([]);
+  });
+
   it("that can't be shown are reported, not lost silently", () => {
     const { warnings } = open(
       p(`<w:moveFrom ${by()}>${r("x")}</w:moveFrom>`) + p(r("y"), "", `<w:jc w:val="center"/><w:pPrChange ${by()}><w:pPr/></w:pPrChange>`) +
