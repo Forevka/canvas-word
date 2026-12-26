@@ -7,7 +7,7 @@ import { buildTocParagraphs, buildTocInstruction, buildInstruction, evaluateFiel
 import type { BookmarkRange, DocPosition, DocSelection, GridRect } from "@cw/shared";
 import { isCollapsed, BAND_CONTAINERS } from "@cw/shared";
 import type { ImagePropsPatch, Op, SectionGeometry, ShapePropsPatch, TablePropsPatch } from "@cw/shared";
-import { sliceRuns, applyStylePatchToRuns, mapTextInRuns, splitRunsAt, normalizeRuns, containerOf, containerBlocks, containerListOf, locateImage, locateEquation, locateShape, locateBlock, freshId } from "@cw/shared";
+import { sliceRuns, applyStylePatchToRuns, mapTextInRuns, splitRunsAt, normalizeRuns, ptToPx, pxToPt, containerOf, containerBlocks, containerListOf, locateImage, locateEquation, locateShape, locateBlock, freshId } from "@cw/shared";
 import { inSdt, innermostSdtId, pushSdt, removeSdt, ancestryThrough } from "@cw/shared";
 import { buildTableGrid, cellsInRect, gridOriginOfCell, mergeRows, normalizeRect, rebuildRows, unmergeRows } from "@cw/shared";
 import type { CellSelection } from "./state";
@@ -3388,18 +3388,19 @@ export function setCharStyle(patch: Partial<CharStyle>): Command {
  *  "Clear All Formatting" also reverts the paragraph to Normal, which the caller
  *  pairs with applyNamedStyle("Normal"). No-op on a collapsed caret. */
 export function clearCharFormatting(): Command {
-  return setCharStyle({
-    bold: false,
-    italic: false,
-    underline: false,
-    strikethrough: false,
-    color: "#202124",
-    highlightColor: undefined,
-    verticalAlign: undefined,
-    letterSpacingPx: 0,
-    link: undefined,
-  });
+  return setCharStyle(CLEARED_FORMAT);
 }
+export const CLEARED_FORMAT: Partial<CharStyle> = {
+  bold: false,
+  italic: false,
+  underline: false,
+  strikethrough: false,
+  color: "#202124",
+  highlightColor: undefined,
+  verticalAlign: undefined,
+  letterSpacingPx: 0,
+  link: undefined,
+};
 
 export type CaseMode = "upper" | "lower" | "sentence" | "title" | "toggle";
 
@@ -3436,6 +3437,60 @@ export function changeCaseCmd(mode: CaseMode): Command {
       runs: mapTextInRuns(s.block.runs, s.start, s.end, (t) => applyCase(t, mode)),
     }));
     return tr(ops, sel, "command");
+  };
+}
+
+/** Shift+F3: lowercase, Then Each Word, THEN ALL, and around again. At a caret, the word. */
+export function cycleCase(): Command {
+  return (state) => {
+    const sel = state.selection;
+    if (!sel) return null;
+    const at = sel.focus;
+    let range: DocSelection | null = sel;
+    if (isCollapsed(sel)) {
+      const block = blockById(state.doc, at.blockId);
+      const word = block && [...words.segment(textOfRuns(block.runs))].find((w) => w.isWordLike && at.offset >= w.index && at.offset <= w.index + w.segment.length);
+      range = word ? { anchor: { blockId: at.blockId, offset: word.index }, focus: { blockId: at.blockId, offset: word.index + word.segment.length } } : null;
+    }
+    if (!range) return null;
+    const inRange = { ...state, selection: range };
+    const text = selectedSegments(inRange).map((s) => textOfRuns(s.block.runs).slice(s.start, s.end)).join(" ");
+    const mode: CaseMode = text === text.toLowerCase() ? "title" : text === text.toUpperCase() ? "lower" : "upper";
+    const change = changeCaseCmd(mode)(inRange);
+    return change && { ...change, selectionAfter: sel };
+  };
+}
+
+const SIZES_PT = [8, 9, 10, 11, 12, 14, 16, 18, 20, 22, 24, 26, 28, 36, 48, 72];
+/** The next larger or smaller font size, as Word's buttons step. */
+export function steppedFontSize(px: number, direction: 1 | -1, by: "point" | "preset"): number {
+  const pt = Math.round(pxToPt(px) * 2) / 2;
+  const next =
+    by === "point" ? pt + direction
+    : direction > 0 ? (pt < 8 ? pt + 1 : (SIZES_PT.find((s) => s > pt) ?? (Math.floor(pt / 10) + 1) * 10))
+    : pt > 80 ? (Math.ceil(pt / 10) - 1) * 10
+    : pt <= 8 ? pt - 1
+    : SIZES_PT.filter((s) => s < pt).at(-1)!;
+  return ptToPx(Math.min(1638, Math.max(1, next)));
+}
+/** Every size in the selection by a step, so that large text stays larger than small. */
+export function stepFontSize(direction: 1 | -1, by: "point" | "preset"): Command {
+  return (state) => {
+    const segments = selectedSegments(state).filter((s) => s.end > s.start);
+    if (segments.length === 0) return null;
+    const ops: Op[] = segments.map((s) => ({
+      type: "setRuns",
+      blockId: s.block.id,
+      runs: normalizeRuns(
+        [
+          ...sliceRuns(s.block.runs, 0, s.start),
+          ...sliceRuns(s.block.runs, s.start, s.end).map((r) => ({ ...r, style: { ...r.style, fontSizePx: steppedFontSize(r.style.fontSizePx, direction, by) } })),
+          ...sliceRuns(s.block.runs, s.end, textOfRuns(s.block.runs).length),
+        ],
+        s.block.runs[0]!.style,
+      ),
+    }));
+    return tr(ops, state.selection, "command");
   };
 }
 
@@ -3480,7 +3535,7 @@ export const toggleVerticalAlign = (which: "sub" | "super"): Command =>
   toggleCharValue("verticalAlign", which);
 
 /** Set (url) or remove (null) a hyperlink. A collapsed caret expands to the
- *  word under it. */
+ *  link it is in, or else to the word under it. */
 export function setLinkCmd(url: string | null): Command {
   return (state) => {
     const sel = state.selection;
@@ -3492,12 +3547,26 @@ export function setLinkCmd(url: string | null): Command {
     const text = textOfRuns(block.runs);
     let start = 0;
     let end = 0;
-    for (const s of words.segment(text)) {
-      const sEnd = s.index + s.segment.length;
-      if (s.isWordLike && sel.focus.offset >= s.index && sel.focus.offset <= sEnd) {
-        start = s.index;
-        end = sEnd;
-        break;
+    const link = linkAtPosition(state.doc, sel.focus);
+    if (link !== null) {
+      let at = 0;
+      for (const r of block.runs) {
+        // The stretch with this link that the caret is in or at the edge of.
+        if (r.style.link !== link) {
+          if (end >= sel.focus.offset && end > start) break;
+          start = at + r.text.length;
+        }
+        at += r.text.length;
+        if (r.style.link === link) end = at;
+      }
+    } else {
+      for (const s of words.segment(text)) {
+        const sEnd = s.index + s.segment.length;
+        if (s.isWordLike && sel.focus.offset >= s.index && sel.focus.offset <= sEnd) {
+          start = s.index;
+          end = sEnd;
+          break;
+        }
       }
     }
     if (end <= start) return null;
@@ -3507,6 +3576,11 @@ export function setLinkCmd(url: string | null): Command {
       "command",
     );
   };
+}
+
+/** Put linked text at the caret, or in place of the selection. */
+export function insertLink(text: string, url: string): Command {
+  return (state) => insertText(text, "command")({ ...state, pendingStyle: { ...state.pendingStyle, link: url } });
 }
 
 /** AutoCorrect helper: replace N chars before the collapsed caret + insert. */
@@ -3610,6 +3684,27 @@ export function applyNamedStyle(styleId: string, origin: TransactionOrigin = "co
       ops.push(...restyleOps(s.block, char, para, styleId));
     }
     return ops.length ? tr(ops, sel, origin) : null;
+  };
+}
+
+/** What a heading level looks like that the document has no style for yet. */
+const HEADING_SIZES_PX = [24, 19, 17, 16, 15, 14];
+/** Make the paragraphs a heading of this level (1 to 6), adding the style if it is missing. */
+export function applyHeading(level: number): Command {
+  return (state) => {
+    const sheet = sheetOf(state);
+    const id = `Heading${level}`;
+    // A file from another language's Word may call the style "berschrift3".
+    const own = sheet.styles.find((s) => styleType(s) === "paragraph" && (s.id === id || s.name.toLowerCase() === `heading ${level}`));
+    if (own) return applyNamedStyle(own.id)(state);
+    const above = sheet.styles.find((s) => s.id === `Heading${level - 1}`) ?? sheet.styles.find((s) => s.id === "Heading1");
+    return upsertNamedStyle({
+      name: `Heading ${level}`,
+      type: "paragraph",
+      basedOn: above?.id ?? sheet.defaultStyleId,
+      char: { fontSizePx: HEADING_SIZES_PX[level - 1]!, bold: true },
+      para: { spaceBeforePx: 12, spaceAfterPx: 4, keepWithNext: true },
+    })(state);
   };
 }
 

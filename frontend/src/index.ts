@@ -10,7 +10,7 @@ import { BAND_CONTAINERS, defaultStylesheet, parseTocInstruction, styleById, sty
 import type { DocPosition, DocSelection, UserInfo } from "@cw/shared";
 import { isCollapsed, colorForId, userDisplayName, freshId, DEFAULT_CHAR_STYLE } from "@cw/shared";
 import type { ResolvedBehavior, ResolvedTheme } from "./config";
-import { ZOOM_STEP } from "./uiConstants";
+import { INDENT_STEP_PX, ZOOM_STEP } from "./uiConstants";
 import { adoptDocument, applyEdit, completeOp, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op } from "@cw/shared";
 import { bandParagraphIds, bandParagraphs, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
@@ -123,6 +123,10 @@ import {
   inlineSdtAtPosition,
   sdtStackAtPosition,
   setAlignment,
+  adjustIndentCmd,
+  steppedFontSize,
+  stepFontSize as stepFontSizeCmd,
+  toggleVerticalAlign,
   setCharStyle as setCharStyleCmd,
   setImageProps,
   setShapeProps,
@@ -327,6 +331,8 @@ export interface Editor {
   setCharStyle(patch: Partial<CharStyle>): void;
   /** Alignment routes to the selected image when one is selected. */
   align(align: ParaStyle["align"]): void;
+  /** The font size a step up or down, by a point or to the next of the usual sizes. */
+  stepFontSize(direction: 1 | -1, by: "point" | "preset"): void;
   /** Formatting at the caret — drives toolbar control state. */
   currentFormat(): CurrentFormat;
   /** The caret paragraph's DIRECT style (what setParaProps patches), or null when
@@ -579,6 +585,9 @@ export interface EditorOptions {
   /** The editor started (true) or stopped (false) showing something it has not
    *  recorded: text being composed, a border being dragged, a style preview. */
   onPreview?: (active: boolean) => void;
+  /** Has the host bound these keys to a command of its own? It keeps them, except for undo,
+   *  bold and the like. */
+  isHostShortcut?: (ev: KeyboardEvent) => boolean;
   /** Alt+F10: put the keyboard focus on the toolbar. */
   onFocusToolbar?: () => void;
   /** Fires when the mode changes (picker / setMode). */
@@ -2832,7 +2841,58 @@ export function createEditor(
     },
   });
 
-  const keymapHandler = createKeymapHandler({ dispatch, undo, redo, toggleStyle });
+  /** Over a selection now, or at a caret for what is typed next. */
+  const setCharStyle = (patch: Partial<CharStyle>): void => {
+    if (selection && !isCollapsed(selection)) {
+      dispatch(setCharStyleCmd(patch));
+      return;
+    }
+    if (!selection) return;
+    pendingStyle = { ...(pendingStyle ?? {}), ...patch }; // applies to next typed text
+    mirror.announce("formatting set for next text");
+    notifyChange(); // keep the ribbon's font/size controls in sync
+  };
+  const align = (align: ParaStyle["align"]): void => {
+    if (selectedObject) {
+      if (align === "justify") return; // objects don't justify
+      if (selectedIsImage()) dispatch(setImageProps(selectedObject, { align }));
+      else if (selectedIsShape()) dispatch(setShapeProps(selectedObject, { align }));
+      else dispatch(setEquationAlignCmd(selectedObject, align)); // display equation
+      return;
+    }
+    dispatch(setAlignment(align));
+  };
+  const caretStyle = (): Partial<CharStyle> => {
+    const block = selection && blockById(doc, selection.focus.blockId);
+    return { ...(block ? styleAtRuns(block.runs, selection!.focus.offset) : {}), ...(pendingStyle ?? {}) };
+  };
+  const stepFontSize = (direction: 1 | -1, by: "point" | "preset"): void => {
+    if (selection && !isCollapsed(selection)) dispatch(stepFontSizeCmd(direction, by));
+    else setCharStyle({ fontSizePx: steppedFontSize(caretStyle().fontSizePx ?? DEFAULT_CHAR_STYLE.fontSizePx, direction, by) });
+  };
+
+  const keymapHandler = createKeymapHandler({
+    dispatch,
+    undo,
+    redo,
+    toggleStyle,
+    setCharStyle,
+    toggleBaseline: (which) => {
+      if (selection && !isCollapsed(selection)) dispatch(toggleVerticalAlign(which));
+      else setCharStyle({ verticalAlign: caretStyle().verticalAlign === which ? undefined : which });
+    },
+    stepFontSize,
+    align,
+    indent: (direction) => {
+      const inList = selection && blockById(doc, selection.focus.blockId)?.style.list;
+      dispatch(inList ? changeListLevel(direction) : adjustIndentCmd(direction * (options.behavior?.indentStepPx ?? INDENT_STEP_PX)));
+    },
+    editLink: () => editLink(selection && linkAtPosition(doc, selection.focus)),
+    comment: () => startComment(),
+    canEdit: () => mode !== "view",
+    canComment: () => mode !== "view" || options.commentOnly === true,
+    ...(options.isHostShortcut ? { isHostShortcut: options.isHostShortcut } : {}),
+  });
   container.addEventListener("keydown", keymapHandler);
 
   // ---- clipboard (context-menu Cut/Copy/Paste) -----------------------------
@@ -4394,16 +4454,8 @@ export function createEditor(
     applyRemoteReviewOp,
     dispatch,
     toggleStyle,
-    setCharStyle(patch: Partial<CharStyle>): void {
-      if (selection && !isCollapsed(selection)) {
-        dispatch(setCharStyleCmd(patch));
-        return;
-      }
-      if (!selection) return;
-      pendingStyle = { ...(pendingStyle ?? {}), ...patch }; // applies to next typed text
-      mirror.announce("formatting set for next text");
-      notifyChange(); // keep the ribbon's font/size controls in sync
-    },
+    setCharStyle,
+    stepFontSize,
     currentFormat(): CurrentFormat {
       const focus = selection?.focus;
       const block = focus ? blockById(doc, focus.blockId) : undefined;
@@ -4466,16 +4518,7 @@ export function createEditor(
       const loc = locateParagraph(doc, focus.blockId);
       return loc ? paragraphAt(doc, loc).style : null;
     },
-    align(align: ParaStyle["align"]): void {
-      if (selectedObject) {
-        if (align === "justify") return; // objects don't justify
-        if (selectedIsImage()) dispatch(setImageProps(selectedObject, { align }));
-        else if (selectedIsShape()) dispatch(setShapeProps(selectedObject, { align }));
-        else dispatch(setEquationAlignCmd(selectedObject, align)); // display equation
-        return;
-      }
-      dispatch(setAlignment(align));
-    },
+    align,
     inspectContentControl: inspectSdtAtCaret,
     activeContentControlId: activeSdtId,
     recalculateToc,

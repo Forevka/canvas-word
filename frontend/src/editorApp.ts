@@ -28,6 +28,7 @@ import { createContextToolbarManager } from "./ui/contextToolbar";
 import { createSurfaceManager, type SurfaceHandle } from "./ui/surfaceManager";
 import { showInputDialog } from "./ui/inputDialog";
 import { showSettingsDialog, type SettingsGroup } from "./ui/settingsDialog";
+import { linkFromField } from "./editor/links";
 import { readPref, writePref } from "./ui/prefs";
 import { showCommandPalette, type PaletteCommand } from "./ui/commandPalette";
 import { showShortcutsCheatsheet } from "./ui/shortcutsCheatsheet";
@@ -122,6 +123,7 @@ import {
   clearCharFormatting,
   type CaseMode,
   setLinkCmd,
+  insertLink,
   insertPageBreak,
   insertSectionBreak,
   insertTocCmd,
@@ -538,6 +540,10 @@ let ribbonCtx: RibbonActionContext | null = null;
 // editor handle + ribbonCtx are built; used by handle.runCommand and the custom
 // keybinding listener.
 const commandRegistry = new Map<string, EditorCommand>();
+// Resolve "Mod" to the concrete platform modifier (⌘ on macOS, Ctrl elsewhere)
+// for both conflict detection and matching.
+const isMac = typeof navigator !== "undefined" && /Mac|iP(hone|ad|od)/.test(navigator.platform || navigator.userAgent || "");
+const hostShortcuts = resolveCommandBindings(runtime.commands ?? [], isMac);
 const runRegisteredCommand = (id: string): boolean => {
   const cmd = commandRegistry.get(id);
   if (!cmd || !ribbonCtx) return false;
@@ -570,6 +576,7 @@ const editorOpts = {
   readonly,
   theme: config.theme,
   behavior: config.behavior,
+  isHostShortcut: (ev: KeyboardEvent) => hostShortcuts.bindings.some((b) => chordMatches(b.chord, ev, isMac)),
   ...(!readonly && (runtime.view?.toolbar ?? true) ? { onFocusToolbar: () => focusToolbar() } : {}),
   // Right-click "Size & Position…" on a selected shape routes here (B2).
   onEditShapeSizePosition: () => openShapeSizePosition(),
@@ -1019,7 +1026,7 @@ if (showPrint) {
   window.addEventListener(
     "keydown",
     (e) => {
-      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || !keyMatches("p", e) || !surfaces.ownsEvent(e)) return;
+      if (e.defaultPrevented || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || !keyMatches("p", e) || !surfaces.ownsEvent(e)) return;
       e.preventDefault();
       if (!e.repeat) printFromUi();
     },
@@ -1880,15 +1887,19 @@ if (toolbar) {
     const doApply = (): void => {
       const target = mode === "doc"
         ? (bmSel.value ? `#${bmSel.value}` : null)
-        : (input.value.trim() === "" ? null : input.value.trim());
+        : (input.value.trim() === "" ? null : linkFromField(input.value.trim()));
       if (mode === "doc" && bookmarks.length === 0) return;
       closePop();
-      editor.dispatch(setLinkCmd(target));
+      // Between words there is no text to link, so the address becomes the text.
+      editor.dispatch((s) => setLinkCmd(target)(s) ?? (target ? insertLink(mode === "doc" ? bmSel.value : input.value.trim(), target)(s) : null));
       editor.focus();
     };
     apply.addEventListener("click", doApply);
     input.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") doApply();
+      if (e.key === "Enter") {
+        e.preventDefault(); // the document has the focus by then, and would take it as a new paragraph
+        doApply();
+      }
       e.stopPropagation();
     });
     row.append(remove, apply);
@@ -2067,7 +2078,7 @@ if (toolbar) {
   // commands and so were homeless (theme had no in-UI control at all; the chrome
   // preset was embedder-only). Word's "File ▸ Options" convention, minus a top-level
   // ribbon tab. One dialog structured as groups, so future prefs slot in without a
-  // redesign. The File-tab button below is harvested into the Ctrl+K palette, which
+  // redesign. The File-tab button below is harvested into the command palette, which
   // is how it stays reachable under the minimal chrome (which has no File tab).
   const openSettings = (): void => {
     const groups: SettingsGroup[] = [];
@@ -2190,9 +2201,8 @@ if (toolbar) {
   sizeWrap.append(sizeInput, sizeCaret);
   controls.appendChild(sizeWrap);
   ribRegister(sizeWrap, "font-size");
-  const curPt = (): number => pxToPt(editor.currentFormat().fontSizePx ?? 16);
-  txtBtn("A", "Grow font", () => setSizePt(curPt() + 1), "font-size:15px;font-weight:600;");
-  txtBtn("A", "Shrink font", () => setSizePt(curPt() - 1), "font-size:10px;font-weight:600;");
+  txtBtn("A", "Grow font (Ctrl+Shift+>)", () => editor.stepFontSize(1, "preset"), "font-size:15px;font-weight:600;");
+  txtBtn("A", "Shrink font (Ctrl+Shift+<)", () => editor.stepFontSize(-1, "preset"), "font-size:10px;font-weight:600;");
   const CASES: { label: string; mode: CaseMode }[] = [
     { label: "Sentence case", mode: "sentence" },
     { label: "lowercase", mode: "lower" },
@@ -2200,7 +2210,7 @@ if (toolbar) {
     { label: "Capitalize Each Word", mode: "title" },
     { label: "tOGGLE cASE", mode: "toggle" },
   ];
-  const caseBtn = txtBtn("Aa", "Change case", () => {}, "font-weight:600;", true);
+  const caseBtn = txtBtn("Aa", "Change case (Shift+F3)", () => {}, "font-weight:600;", true);
   caseBtn.addEventListener("click", () =>
     openPop(
       caseBtn,
@@ -2225,9 +2235,9 @@ if (toolbar) {
   toggle(txtBtn("B", "Bold (Ctrl+B)", () => editor.toggleStyle("bold"), "font-weight:700;"), (f) => f.bold);
   toggle(txtBtn("I", "Italic (Ctrl+I)", () => editor.toggleStyle("italic"), "font-style:italic;font-family:Georgia,serif;"), (f) => f.italic);
   toggle(txtBtn("U", "Underline (Ctrl+U)", () => editor.toggleStyle("underline"), "text-decoration:underline;"), (f) => f.underline);
-  toggle(txtBtn("ab", "Strikethrough", () => editor.toggleStyle("strikethrough"), "text-decoration:line-through;"), (f) => f.strikethrough);
-  toggle(txtBtn("x²", "Superscript", () => editor.dispatch(toggleVerticalAlign("super"))), (f) => f.superscript);
-  toggle(txtBtn("x₂", "Subscript", () => editor.dispatch(toggleVerticalAlign("sub"))), (f) => f.subscript);
+  toggle(txtBtn("ab", "Strikethrough (Ctrl+Shift+X)", () => editor.toggleStyle("strikethrough"), "text-decoration:line-through;"), (f) => f.strikethrough);
+  toggle(txtBtn("x²", "Superscript (Ctrl+Shift+=)", () => editor.dispatch(toggleVerticalAlign("super"))), (f) => f.superscript);
+  toggle(txtBtn("x₂", "Subscript (Ctrl+=)", () => editor.dispatch(toggleVerticalAlign("sub"))), (f) => f.subscript);
   toggle(txtBtn("AB", "All caps", () => editor.toggleStyle("caps"), "font-size:11px;font-weight:600;letter-spacing:.5px;"), (f) => f.caps);
   toggle(txtBtn("Ab", "Small caps", () => editor.toggleStyle("smallCaps"), "font-variant:small-caps;font-size:12px;font-weight:600;"), (f) => f.smallCaps);
   toggle(txtBtn("ab", "Double strikethrough", () => editor.toggleStyle("doubleStrikethrough"), "text-decoration:line-through double;"), (f) => f.doubleStrikethrough);
@@ -2278,15 +2288,15 @@ if (toolbar) {
   ]);
   btn(ICONS.multilevel, "Multilevel list (1, 1.1, 1.1.1 — Tab / Shift+Tab change level)", () => editor.dispatch(toggleMultilevelList()));
   sep();
-  btn(ICONS.indentDecrease, "Decrease indent", () => editor.dispatch(adjustIndentCmd(-config.behavior.indentStepPx)));
-  btn(ICONS.indentIncrease, "Increase indent", () => editor.dispatch(adjustIndentCmd(config.behavior.indentStepPx)));
+  btn(ICONS.indentDecrease, "Decrease indent (Ctrl+Shift+M)", () => editor.dispatch(adjustIndentCmd(-config.behavior.indentStepPx)));
+  btn(ICONS.indentIncrease, "Increase indent (Ctrl+M)", () => editor.dispatch(adjustIndentCmd(config.behavior.indentStepPx)));
   marksToggleBtn();
 
   paraRow();
-  toggle(btn(ICONS.alignLeft, "Align left", () => editor.align("left")), (f) => f.align === "left");
-  toggle(btn(ICONS.alignCenter, "Center", () => editor.align("center")), (f) => f.align === "center");
-  toggle(btn(ICONS.alignRight, "Align right", () => editor.align("right")), (f) => f.align === "right");
-  toggle(btn(ICONS.alignJustify, "Justify", () => editor.align("justify")), (f) => f.align === "justify");
+  toggle(btn(ICONS.alignLeft, "Align left (Ctrl+L)", () => editor.align("left")), (f) => f.align === "left");
+  toggle(btn(ICONS.alignCenter, "Center (Ctrl+E)", () => editor.align("center")), (f) => f.align === "center");
+  toggle(btn(ICONS.alignRight, "Align right (Ctrl+R)", () => editor.align("right")), (f) => f.align === "right");
+  toggle(btn(ICONS.alignJustify, "Justify (Ctrl+J)", () => editor.align("justify")), (f) => f.align === "justify");
   sep();
   // Paragraph writing direction (OOXML w:bidi). RTL right-aligns + reorders.
   toggle(txtBtn("LTR", "Left-to-right paragraph", () => editor.dispatch(setDirection("ltr"))), (f) => f.direction !== "rtl");
@@ -2785,11 +2795,11 @@ if (toolbar) {
     editor.focus();
   });
   group(references, "Notes");
-  txtBtn("ab¹", "Insert footnote", () => {
+  txtBtn("ab¹", "Insert footnote (Ctrl+Alt+F)", () => {
     editor.dispatch(insertFootnoteCmd());
     editor.focus();
   }, "font-size:11px;");
-  txtBtn("abⁱ", "Insert endnote", () => {
+  txtBtn("abⁱ", "Insert endnote (Ctrl+Alt+D)", () => {
     editor.dispatch(insertEndnoteCmd());
     editor.focus();
   }, "font-size:11px;");
@@ -4927,7 +4937,7 @@ if (toolbar) {
   // After showTab (which re-pins), honor the embedder's initial collapsed choice.
   if (runtime.view?.ribbonCollapsed) setCollapsed(true);
 
-  // ---- Command palette (Ctrl/Cmd+K) — every ribbon command reachable by name.
+  // ---- Command palette (Ctrl/Cmd+Shift+P, or Alt+Q as in Word) — every ribbon command reachable by name.
   // Gathers the live ribbon controls (enabled buttons only) plus any embedder
   // commands, so all ~145 actions are one keystroke away (critique Move 1).
   const gatherPaletteCommands = (): PaletteCommand[] => {
@@ -4951,7 +4961,9 @@ if (toolbar) {
   window.addEventListener(
     "keydown",
     (e) => {
-      if (!(e.ctrlKey || e.metaKey) || e.altKey || !keyMatches("k", e) || !surfaces.ownsEvent(e)) return;
+      const ctrl = e.ctrlKey || e.metaKey;
+      const asked = (ctrl && e.shiftKey && !e.altKey && keyMatches("p", e)) || (e.altKey && !ctrl && !e.shiftKey && !isMac && keyMatches("q", e));
+      if (e.defaultPrevented || !asked || !surfaces.ownsEvent(e)) return;
       e.preventDefault();
       showCommandPalette(gatherPaletteCommands(), surfaces);
     },
@@ -5039,7 +5051,7 @@ if (toolbar) {
 
     const moreBtn = el("button", "cw-minibar-btn");
     moreBtn.innerHTML = `<span style="font-size:18px;line-height:1">⋯</span>`;
-    moreBtn.title = "More commands (Ctrl+K)";
+    moreBtn.title = "More commands (Ctrl+Shift+P)";
     moreBtn.setAttribute("aria-label", "More commands");
     moreBtn.addEventListener("mousedown", (ev) => ev.preventDefault());
     moreBtn.addEventListener("click", () => showCommandPalette(gatherPaletteCommands(), surfaces));
@@ -6019,15 +6031,18 @@ if (!readonly) {
   mkBtn("‹", "Previous (Shift+Enter)", () => update(editor.searchNav(-1)));
   mkBtn("›", "Next (Enter)", () => update(editor.searchNav(1)));
   // Replace is an edit — only in editable mode. Find/navigate stay for the viewer.
+  let replaceInput: HTMLInputElement | null = null;
   if (!readonly) {
-    const replaceInput = mkInput("Replace", 120);
-    mkBtn("Replace", "Replace current", () => update(editor.searchReplaceCurrent(replaceInput.value)));
+    const replaceWith = (replaceInput = mkInput("Replace", 120));
+    mkBtn("Replace", "Replace current", () => update(editor.searchReplaceCurrent(replaceWith.value)));
     mkBtn("All", "Replace all", () => {
-      const n = editor.searchReplaceAll(replaceInput.value);
+      const n = editor.searchReplaceAll(replaceWith.value);
       update(editor.search(findInput.value, { matchCase, wholeWord }));
       counter.textContent += ` (${n} replaced)`;
     });
   }
+  // ⌘H hides the app on a Mac.
+  const isReplaceKey = (ev: KeyboardEvent): boolean => (ev.ctrlKey || (ev.metaKey && ev.shiftKey)) && !ev.altKey && keyMatches("h", ev);
   let findSurface: SurfaceHandle | null = null;
   const close = (): void => {
     bar.style.display = "none";
@@ -6053,7 +6068,13 @@ if (!readonly) {
 
   findInput.addEventListener("input", reSearch);
   bar.addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter") {
+    if (ev.key === "F3") {
+      update(editor.searchNav(ev.shiftKey ? -1 : 1));
+      ev.preventDefault();
+    } else if (isReplaceKey(ev) && replaceInput) {
+      ev.preventDefault();
+      replaceInput.focus();
+    } else if (ev.key === "Enter") {
       update(editor.searchNav(ev.shiftKey ? -1 : 1));
       ev.preventDefault();
     }
@@ -6061,9 +6082,20 @@ if (!readonly) {
     ev.stopPropagation(); // typing in the bar never reaches the editor keymap
   });
   window.addEventListener("keydown", (ev) => {
-    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && keyMatches("f", ev) && surfaces.ownsEvent(ev)) { // !altKey: AltGr is Ctrl+Alt
+    if (!surfaces.ownsEvent(ev)) return;
+    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && keyMatches("f", ev)) { // !altKey: AltGr is Ctrl+Alt
       ev.preventDefault();
       openFind();
+    } else if (ev.defaultPrevented) {
+      return; // the host's own shortcut
+    } else if (isReplaceKey(ev) && replaceInput) {
+      ev.preventDefault();
+      openFind();
+      if (findInput.value) replaceInput.focus();
+    } else if (ev.key === "F3" && !ev.shiftKey && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
+      ev.preventDefault();
+      if (bar.style.display === "flex") update(editor.searchNav(1));
+      else openFind();
     }
   }, { signal: teardown.signal });
 }
@@ -6139,7 +6171,7 @@ ribbonCtx = {
 // is bound on the SAME element earlier (during createEditor), so it fires first
 // and calls preventDefault for its chords; we skip anything already handled
 // (ev.defaultPrevented) so custom bindings can never clobber Ctrl+B/I/U/Z/Y or
-// Ctrl+Enter. Listener is tied to teardown.signal, so destroy() removes it.
+// Ctrl+Enter. The editor's other shortcuts step aside for them (isHostShortcut). Listener is tied to teardown.signal, so destroy() removes it.
 if (runtime.commands?.length) {
   for (const cmd of runtime.commands) {
     if (commandRegistry.has(cmd.id)) {
@@ -6148,10 +6180,7 @@ if (runtime.commands?.length) {
     }
     commandRegistry.set(cmd.id, cmd);
   }
-  // Resolve "Mod" to the concrete platform modifier (⌘ on macOS, Ctrl elsewhere)
-  // for both conflict detection and matching.
-  const isMac = typeof navigator !== "undefined" && /Mac|iP(hone|ad|od)/.test(navigator.platform || navigator.userAgent || "");
-  const { bindings, conflicts, duplicateIds } = resolveCommandBindings(runtime.commands, isMac);
+  const { bindings, conflicts, duplicateIds } = hostShortcuts;
   for (const c of conflicts)
     console.warn(`[canvas-word] commands: keybinding "${c.raw}" for "${c.commandId}" is already bound to "${c.heldBy}" — ignored`);
   for (const id of duplicateIds)

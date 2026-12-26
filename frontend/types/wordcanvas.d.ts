@@ -779,7 +779,8 @@ export interface WordCanvasOptions {
    *  ribbon button gets, so a macro is interchangeable between a keystroke, a
    *  button, and `handle.runCommand(id)`. Bindings use "Mod+Shift+K" syntax
    *  (`Mod` = Ctrl on Windows/Linux, Cmd on macOS); the built-in editing chords
-   *  (Ctrl+B/I/U/Z/Y, Ctrl+Enter) always take precedence. */
+   *  (Ctrl+B/I/U/Z/Y, Ctrl+Enter) always take precedence; the editor's other
+   *  shortcuts give way to yours. */
   commands?: EditorCommand[];
 }
 
