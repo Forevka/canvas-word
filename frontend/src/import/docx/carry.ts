@@ -128,12 +128,13 @@ export class PartReader {
   }
 }
 
-/** The document's properties, its custom XML, theme and the like. */
+/** The document's properties, what add-ins keep in it (Mendeley Cite), its custom XML, theme
+ *  and the like. */
 export function readParts(archive: Archive, documentRels: Relationships, reader: PartReader): CarriedPart[] {
   const packageRels = parseRelationships(archive.text("_rels/.rels") ?? "<Relationships/>", "");
   const kept = (rels: Relationships, kinds: string[]): CarriedPart[] =>
     [...rels.values()].flatMap((r) => (!r.external && kinds.includes(r.type.slice(r.type.lastIndexOf("/") + 1)) ? (reader.read(r.target, r.type) ?? []) : []));
-  return [...kept(packageRels, ["core-properties", "extended-properties", "custom-properties"]), ...kept(documentRels, ["theme", "webSettings", "fontTable", "customXml"])];
+  return [...kept(packageRels, ["core-properties", "extended-properties", "custom-properties", "webextensiontaskpanes"]), ...kept(documentRels, ["theme", "webSettings", "fontTable", "customXml"])];
 }
 
 /** What of a section is carried. Where its page numbers start is in the model, and so are
