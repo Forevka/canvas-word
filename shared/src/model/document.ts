@@ -134,9 +134,8 @@ export interface CharStyle {
    *  also shrinks the font) — `positionPx` only shifts, keeping the font size. Paint
    *  adds it on top of any sub/super shift. Absent = on the baseline. */
   positionPx?: number | undefined;
-  /** Kerning threshold in px (OOXML w:kern/@w:val, a min font size): kerning applies
-   *  at/above this size. Preserved for round-trip; no separate paint (the platform
-   *  text shaper already kerns). Absent = no explicit threshold. */
+  /** Kerning threshold in px (OOXML w:kern/@w:val, a min font size): letters are kerned
+   *  at/above this size. Absent or 0 = not kerned, as in Word. */
   kerningMinPx?: number | undefined;
   /** Character width scaling as a percentage (OOXML w:w/@w:val, 1..600; 100 = normal):
    *  horizontally stretches (>100) or condenses (<100) each glyph WITHOUT changing its

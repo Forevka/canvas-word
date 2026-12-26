@@ -262,6 +262,8 @@ function toItems(runs: Run[]): RichInlineItem[] {
 }
 
 const SPACE = /[ \t\n\f\r]/;
+/** Whether the space between these two is beside a non-breaking one: Word doesn't end a line there either. */
+const tied = (before: string | undefined, after: string | undefined): boolean => before === "\u00a0" || after === "\u00a0";
 const DASH = /[-\u2010\u2012-\u2014\u200b]$/;
 const NO_SPACES = /[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff]|\p{Extended_Pictographic}/u; // Thai, Lao, Burmese and Khmer, and emoji
 
@@ -278,6 +280,8 @@ function mayDivide(before: string, after: string): boolean {
 function joinedRuns(runs: Run[], items: RichInlineItem[]): boolean[] | undefined {
   const joined = items.map(() => false);
   let word = ""; // since the last space
+  let last = ""; // the last character that isn't a space
+  let spaced = false; // whether a space follows it
   let borders: { item: number; at: number }[] = [];
   const settle = (): void => {
     let ends: Set<number> | undefined; // where pretext would divide the word
@@ -293,6 +297,12 @@ function joinedRuns(runs: Run[], items: RichInlineItem[]): boolean[] | undefined
   items.forEach((it, item) => {
     const text = it.break === "never" ? "x" : it.text; // an equation is like a word
     if (text.length === 0) return;
+    const first = text.search(/[^ ]/);
+    joined[item] = (spaced || first > 0) && tied(last, text[first]);
+    let end = text.length;
+    while (end > 0 && text[end - 1] === " ") end--;
+    if (end > 0) last = text[end - 1]!;
+    spaced = end < text.length || (spaced && end === 0);
     if (word.length > 0 && !SPACE.test(text[0]!)) borders.push({ item, at: word.length });
     const parts = text.split(SPACE);
     word += parts[0]!;
@@ -314,6 +324,7 @@ export function dividesWord({ prepared, joined }: PreparedSegment, end: RichInli
   const i = end.segmentIndex;
   if (i === 0) return joined?.[item.sourceItemIndex] ?? false;
   const { segments, kinds } = item.prepared;
+  if (kinds[i - 1] === "space") return tied(segments[i - 2]?.at(-1), segments[i]?.[0]);
   return kinds[i - 1] === "text" && kinds[i] === "text" && !mayDivide(segments[i - 1]!, segments[i]!);
 }
 

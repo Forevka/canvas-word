@@ -134,6 +134,11 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   small picture or line has a line of at least the height of text, and thick outlines and shadows have their room
   (`effectAbovePx`, `effectBelowPx`). Space before a paragraph also counts at the top of a column that begins below something else.
   Line spacing is kept exactly: rounded, it put the end of a page up to 2 pt too low.
+- **Letters are as far apart as in Word.** Word kerns text only where the file asks for it (`w:kern`, "Kerning at/above" in the
+  font dialog), and draws no ligatures. Here every text was kerned, so pairs such as "AV" and "To" were closer together, lines up to 6 pt
+  narrower than in Word, and some ended at another word. Now `kerningMinPx` decides, in the editor, in PDFs and on a server alike.
+  Custom fonts in WOFF files keep their kerning.
+- **A line no longer ends at a space beside a non-breaking space**, as in Word, before it or after.
 - **The space between two paragraphs is the larger of the space after the first and the space before the second**, as in
   Word. Up to now it was both together, so pages can hold more than before. In a `.docx` with "Don't use HTML paragraph
   auto spacing" it stays both, and the setting is kept (`sumParagraphSpacing`). Automatic space is 14 pt, and none between
