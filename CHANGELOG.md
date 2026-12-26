@@ -453,6 +453,7 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   after a few tries that it is offline. A document of which nothing arrives for 60 seconds gives `loadError`.
 - A closed editor no longer stays in memory. An app that opens one document after another on the same page, without
   loading it again, kept all of them: 340 MB after 50 openings of an 84-page document, 38 MB now.
+- The Styles, Pages and Objects lists at the side were still those of the document before when another one was opened.
 - Nor does a document that `setDocument` or an opened file replaces: each left about 4 MB, 800 MB after 200 short ones.
   Ctrl+wheel no longer jumps after it, and the styles on the Home tab are those of the new document at once.
 - Enter, and undoing it, take the browser about half the work in a long document: the text for screen readers was laid

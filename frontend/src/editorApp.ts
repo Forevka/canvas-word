@@ -511,6 +511,8 @@ console.log(
 );
 
 let syncToolbar: () => void = () => {};
+/** Fills the side panel anew, for another document. */
+let navAnew: () => void = () => {};
 let mailMergeChanged: () => void = () => {};
 let syncZoom: (zoom: number) => void = () => {};
 let refreshOutline: () => void = () => {};
@@ -1087,6 +1089,7 @@ const replaceDocument = (next: typeof doc): void => {
   refreshModes();
   refreshReviewButtons();
   syncToolbar(); // also the style gallery, which draws with the outgoing editor until it's rebuilt
+  navAnew();
   resetSaveBaseline(); // fresh editor ⇒ change head is back at 0; re-baseline "clean"
   window.__cw = { doc, tree: undefined, engine, editor, createLayoutEngine, sampleDoc, stressDoc, persist };
 };
@@ -4060,6 +4063,13 @@ if (toolbar) {
       if (id === "marks") refreshBookmarks();
     };
     navShow = setNav;
+    navAnew = () => {
+      stylesPreviewSnap = null; // of the document that is gone
+      stylesChild?.destroy();
+      stylesChild = null;
+      for (const p of [pagesPanel, objectsPanel, stylesPanel]) p.textContent = "";
+      setNav([...railBtns].find(([, b]) => b.classList.contains("active"))![0]);
+    };
     const railBtn = (id: string, icon: string, label: string): void => {
       const b = el("button", "cw-nav-tab");
       b.innerHTML = icon;
