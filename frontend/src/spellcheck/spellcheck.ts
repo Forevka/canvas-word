@@ -58,10 +58,10 @@ export function wordsOf(para: Pick<Paragraph, "runs">, language: string): Word[]
       if ([...word].length < 2 || UNSPACED.test(word) || (word === word.toLocaleUpperCase() && word !== word.toLocaleLowerCase())) continue;
       while (run < runs.length - 1 && runs[run]!.end <= start) run++;
       const style = runs[run]!.style;
-      // What is hidden or not to be checked, or a note's mark, stays out of it, also in the middle of a word.
+      // What is hidden or not to be checked, a note's mark and what a field shows stay out of it, also in the middle of a word.
       let last = run;
       while (last < runs.length - 1 && runs[last]!.end < start + word.length) last++;
-      if (runs.slice(run, last + 1).some(({ style: s }) => s.hidden || s.noProof || s.footnoteRef || s.endnoteRef)) continue;
+      if (runs.slice(run, last + 1).some(({ style: s }) => s.hidden || s.noProof || s.footnoteRef || s.endnoteRef || s.fieldId !== undefined)) continue;
       const own = COMPLEX.test(word) ? (style.lang?.bidi ?? style.lang?.val) : style.lang?.val;
       if (own === "zxx" || own === "x-none") continue;
       words.push({ start, end: start + word.length, text: word, language: own ?? language });

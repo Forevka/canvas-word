@@ -2,6 +2,7 @@
 
 import type { Document, ReviewLayer } from "@cw/shared";
 import type { CustomFontPayload } from "../fonts/customRegistry";
+import type { Compared } from "../review/ooxml/compared";
 
 export type ExportFormat = "pdf" | "docx";
 
@@ -37,9 +38,22 @@ export interface ToExportWorker {
   bundled?: Record<string, Uint8Array>;
   /** Tracked changes and comments to write into a .docx. */
   review?: ReviewLayer;
+  /** Or what a comparison found, as tracked changes. */
+  compared?: Compared;
+  /** Make letters of the document. */
+  letters?: LettersJob;
+}
+
+/** The letters of a mail merge: the document once for each row. */
+export interface LettersJob {
+  fields: string[];
+  rows: string[][];
+  /** Names of separate files, to be put in a zip. Without them all letters are in one file. */
+  names?: string[];
 }
 
 export type FromExportWorker =
   | { id: number; type: "progress"; phase: ExportPhase; pct: number }
+  | { id: number; type: "letters"; done: number }
   | { id: number; type: "done"; bytes: Uint8Array; warnings: ExportWarning[] }
   | { id: number; type: "error"; message: string };

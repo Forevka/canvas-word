@@ -87,6 +87,6 @@ here never pulls that object into the contents — entries are always plain text
 The empty-field anchor (`tocAnchorBlockId`) is captured **during parsing/mapping**,
 not by counting `<w:p>` elements: `documentParser` tags `IRParagraph.tocField` when a
 paragraph holds a `TOC` instruction, and `mapToModel` records the actual model block
-that paragraph produced (`mapper.tocField()`). This is robust because `mapParagraph`
+that paragraph produced (`mapper.tocFields()`). This is robust because `mapParagraph`
 can split one `<w:p>` into several model blocks, and cover-page `<w:sdt>`s / tables /
 drawings make any raw-XML ordinal diverge from the model index.

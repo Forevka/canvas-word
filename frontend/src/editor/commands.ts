@@ -3,7 +3,7 @@
 
 import type { Block, CellBorder, CellBorders, CharStyle, EquationBlock, FieldDef, FieldSpec, GridSlot, ImageBlock, MathEquation, ParaStyle, Paragraph, Run, RowProps, SdtProps, SdtType, ShapeBlock, ShapeGroupChild, ShapePreset, ShapeTextBody, TableBlock, TableCell, TableGrid, TableRow, TableStyle, TocOptions, TocSwitches } from "@cw/shared";
 import { bakeTableStyleRows, DEFAULT_TBL_LOOK, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "@cw/shared";
-import { buildTocParagraphs, buildTocInstruction, buildInstruction, evaluateField } from "@cw/shared";
+import { buildTocParagraphs, buildTocInstruction, buildInstruction, evaluateField, applyOps, isDerivedField, isMergeField, resolveReferences } from "@cw/shared";
 import type { BookmarkRange, DocPosition, DocSelection, GridRect } from "@cw/shared";
 import { isCollapsed, BAND_CONTAINERS } from "@cw/shared";
 import type { ImagePropsPatch, Op, SectionGeometry, ShapePropsPatch, TablePropsPatch } from "@cw/shared";
@@ -23,6 +23,7 @@ import {
   nextGrapheme,
   styleAtRuns,
   styleOfCharAt,
+  typingStyleAt,
   textOfBlock,
   textOfRuns,
   words,
@@ -31,7 +32,7 @@ import type { DocFragment } from "../input/clipboard";
 import { deletePageGroupOps, pinPageBreakBeforeOps, reorderPageGroupsOps } from "../layout/pageGroups";
 import type { Command, EditorState, Transaction, TransactionOrigin } from "./state";
 
-const caret = (blockId: string, offset: number): DocSelection => ({
+export const caret = (blockId: string, offset: number): DocSelection => ({
   anchor: { blockId, offset },
   focus: { blockId, offset },
 });
@@ -89,12 +90,30 @@ function orderedRange(state: EditorState, sel: DocSelection): [DocPosition, DocP
   return [sel.focus, sel.anchor];
 }
 
+/** Is the text of this field worked out (references.ts) or different in each letter (a merge
+ *  field)? Then it is one piece for typing: what is typed into it would be lost. */
+const isOnePiece = (def: FieldDef | undefined): boolean => isDerivedField(def?.spec) || isMergeField(def);
+
+/** The field of that kind a place is inside of. */
+function wholeFieldAround(doc: EditorState["doc"], at: DocPosition): { start: number; end: number } | null {
+  const runs = blockById(doc, at.blockId)?.runs ?? [];
+  const id = at.offset > 0 ? styleOfCharAt(runs, at.offset)?.fieldId : undefined;
+  if (id === undefined || styleOfCharAt(runs, at.offset - 1)?.fieldId !== id || !isOnePiece(doc.fields?.[id])) return null;
+  const range = findFieldRanges(doc, id).find((r) => r.blockId === at.blockId && r.start < at.offset && at.offset < r.end);
+  return range ?? null;
+}
+
 /** Ops that remove the selected range. Cross-block: trim first tail, trim last
  *  head, drop middles (ANY top-level block kind, images and tables included),
  *  merge first+last. Caret lands at the range start.
  *  Returns null for unsupported shapes: ranges that cross a table-cell
  *  boundary cannot be structurally merged. */
 function deleteRangeOps(state: EditorState, from: DocPosition, to: DocPosition): Op[] | null {
+  // Part of such a field can't go: the whole field does.
+  if (from.blockId !== to.blockId || from.offset !== to.offset) {
+    from = { ...from, offset: wholeFieldAround(state.doc, from)?.start ?? from.offset };
+    to = { ...to, offset: wholeFieldAround(state.doc, to)?.end ?? to.offset };
+  }
   if (from.blockId === to.blockId) {
     if (from.offset === to.offset) return [];
     return [{ type: "deleteRange", blockId: from.blockId, start: from.offset, end: to.offset }];
@@ -137,11 +156,14 @@ export function withSelectionDeleted(
 ): { ops: Op[]; at: DocPosition } | null {
   const sel = state.selection;
   if (!sel) return null;
-  if (isCollapsed(sel)) return { ops: [], at: sel.focus };
+  if (isCollapsed(sel)) {
+    const field = wholeFieldAround(state.doc, sel.focus);
+    return { ops: [], at: field ? { ...sel.focus, offset: field.end } : sel.focus };
+  }
   const [from, to] = orderedRange(state, sel);
   const ops = deleteRangeOps(state, from, to);
   if (ops === null) return null;
-  return { ops, at: from };
+  return { ops, at: { ...from, offset: wholeFieldAround(state.doc, from)?.start ?? from.offset } };
 }
 
 /** How many words the document should get; null for no goal. */
@@ -149,7 +171,7 @@ export const setWordGoal =
   (words: number | null): Command =>
   (s) => ((s.doc.wordGoal ?? null) === words ? null : tr([{ type: "setWordGoal", words }], s.selection, "command"));
 
-const tr = (ops: Op[], selectionAfter: DocSelection | null, origin: TransactionOrigin): Transaction => ({
+export const tr = (ops: Op[], selectionAfter: DocSelection | null, origin: TransactionOrigin): Transaction => ({
   ops,
   selectionAfter,
   origin,
@@ -163,10 +185,10 @@ export function insertText(text: string, origin: TransactionOrigin = "typing"): 
     if (!base || text.length === 0) return null;
     const op: Op = { type: "insertText", at: base.at, text };
     // A pending toggle at a collapsed caret styles the next typed text.
-    if (state.pendingStyle) {
-      const block = blockById(state.doc, base.at.blockId);
-      const inherited = block ? styleAtRuns(block.runs, base.at.offset) : undefined;
-      if (inherited) op.style = { ...inherited, ...state.pendingStyle };
+    const block = blockById(state.doc, base.at.blockId);
+    const inherited = block ? typingStyleAt(block.runs, base.at.offset) : undefined;
+    if (inherited && (state.pendingStyle || styleAtRuns(block!.runs, base.at.offset) !== inherited)) {
+      op.style = { ...inherited, ...state.pendingStyle };
     }
     base.ops.push(op);
     return tr(base.ops, caret(base.at.blockId, base.at.offset + text.length), origin);
@@ -224,6 +246,13 @@ export function insertFragment(fragment: DocFragment): Command {
   };
 }
 
+/** The field of that kind that has the character before `offset`. */
+function wholeFieldEnding(doc: EditorState["doc"], blockId: string, offset: number): SdtRange | undefined {
+  const id = styleOfCharAt(blockById(doc, blockId)?.runs ?? [], offset - 1)?.fieldId;
+  if (id === undefined || !isOnePiece(doc.fields?.[id])) return undefined;
+  return findFieldRanges(doc, id).find((r) => r.blockId === blockId && r.start < offset && offset <= r.end);
+}
+
 export function deleteBackward(): Command {
   return (state) => {
     const sel = state.selection;
@@ -234,9 +263,11 @@ export function deleteBackward(): Command {
     }
     const { blockId, offset } = sel.focus;
     if (offset > 0) {
-      const start = prevGrapheme(textOfBlock(state.doc, blockId), offset);
+      let start = prevGrapheme(textOfBlock(state.doc, blockId), offset);
+      const field = wholeFieldEnding(state.doc, blockId, offset);
+      if (field) start = field.start;
       return tr(
-        [{ type: "deleteRange", blockId, start, end: offset }],
+        [{ type: "deleteRange", blockId, start, end: field?.end ?? offset }],
         caret(blockId, start),
         "typing",
       );
@@ -328,8 +359,9 @@ export function deleteForward(): Command {
     const { blockId, offset } = sel.focus;
     const text = textOfBlock(state.doc, blockId);
     if (offset < text.length) {
-      const end = nextGrapheme(text, offset);
-      return tr([{ type: "deleteRange", blockId, start: offset, end }], caret(blockId, offset), "typing");
+      const field = wholeFieldEnding(state.doc, blockId, offset + 1);
+      const start = field?.start ?? offset;
+      return tr([{ type: "deleteRange", blockId, start, end: field?.end ?? nextGrapheme(text, offset) }], caret(blockId, start), "typing");
     }
     const found = containerOf(state.doc, blockId);
     if (!found) {
@@ -749,7 +781,7 @@ function tocEntryBlocks(doc: EditorState["doc"]): Paragraph[] {
   for (let i = 0; i < doc.blocks.length; i++) {
     const b = doc.blocks[i]!;
     if (b.kind === "paragraph" && b.style.tocEntry) {
-      out.push(b);
+      if (b.style.tocEntry.tocId === undefined) out.push(b); // else of a list of captions
       continue;
     }
     // The generated title travels with the entries (regeneration replaces it).
@@ -875,9 +907,11 @@ export function setTocSwitchesCmd(sw: TocSwitches): Command {
 export function fieldAtBlock(
   doc: EditorState["doc"],
   blockId: string,
-): { kind: "toc" } | { kind: "custom"; def: import("@cw/shared").FieldDef } | null {
+): { kind: "toc"; tocId?: string } | { kind: "custom"; def: import("@cw/shared").FieldDef } | null {
   const b = blockById(doc, blockId);
   if (!b) return null;
+  const tocId = b.style.tocEntry?.tocId;
+  if (tocId !== undefined) return { kind: "toc", tocId };
   if (b.kind === "paragraph" && (b.style.tocEntry || b.style.namedStyle === "tocTitle")) return { kind: "toc" };
   if (b.fieldId && doc.fields?.[b.fieldId]) return { kind: "custom", def: doc.fields[b.fieldId]! };
   return null;
@@ -1121,6 +1155,7 @@ const runsTextLen = (runs: Run[]): number => runs.reduce((n, r) => n + r.text.le
  *  pure (read from the model); PAGEREF's page needs layout, so the editor supplies
  *  it — absent, PAGEREF shows a "?" placeholder until Update Field. */
 export interface CrossRefResolvers {
+  shown?: string;
   refText?: (bookmark: string) => string | undefined;
   pageRef?: (bookmark: string) => number | undefined;
 }
@@ -1134,6 +1169,7 @@ function bookmarkText(doc: EditorState["doc"], name: string): string | undefined
   const block = blockById(doc, range.start.blockId);
   if (!block || block.kind !== "paragraph") return undefined;
   const full = textOfRuns(block.runs);
+  if (range.whole) return full || undefined;
   const end = range.end.blockId === range.start.blockId ? range.end.offset : full.length;
   const text = full.slice(range.start.offset, end);
   return text.length > 0 ? text : undefined;
@@ -1155,7 +1191,7 @@ function fieldResultRuns(spec: FieldSpec, baseStyle: CharStyle, id: string, doc:
   return runs.map((r) => ({ text: r.text, style: { ...r.style, fieldId: id } }));
 }
 
-const fieldBaseStyle = (doc: EditorState["doc"], blockId: string, offset: number): CharStyle | undefined => {
+export const fieldBaseStyle = (doc: EditorState["doc"], blockId: string, offset: number): CharStyle | undefined => {
   const block = blockById(doc, blockId);
   return block ? styleAtRuns(block.runs, offset) ?? block.runs[0]?.style : undefined;
 };
@@ -1170,11 +1206,26 @@ export function insertFieldCmd(spec: FieldSpec, resolvers?: CrossRefResolvers): 
     if (!baseStyle) return null;
     const id = freshBlockId();
     const def: FieldDef = { id, instruction: buildInstruction(spec), name: spec.type, kind: "builtin", spec };
-    const runs = fieldResultRuns(spec, baseStyle, id, state.doc, resolvers);
+    const build = (r?: CrossRefResolvers): [Run[], Op[]] => {
+      const runs = fieldResultRuns(spec, baseStyle, id, state.doc, r);
+      return [runs, [...base.ops, { type: "setField", id, def }, { type: "insertRuns", at: base.at, runs }]];
+    };
+    const [runs, ops] = withShown(state.doc, spec, id, build, resolvers);
     if (runs.length === 0) return null;
-    base.ops.push({ type: "setField", id, def }, { type: "insertRuns", at: base.at, runs });
-    return tr(base.ops, caret(base.at.blockId, base.at.offset + runsTextLen(runs)), "command");
+    return tr(ops, caret(base.at.blockId, base.at.offset + runsTextLen(runs)), "command");
   };
+}
+
+/** Build the edit that makes a field; if its text is worked out, build it again with the
+ *  text that the first one gives it there. */
+function withShown(
+  doc: EditorState["doc"], spec: FieldSpec, id: string,
+  build: (r?: CrossRefResolvers) => [Run[], Op[]], resolvers?: CrossRefResolvers,
+): [Run[], Op[]] {
+  const first = build(resolvers);
+  if (!isDerivedField(spec)) return first;
+  const shown = resolveReferences(applyOps(doc, first[1])).shown.get(id);
+  return shown === undefined ? first : build({ ...resolvers, shown });
 }
 
 /** Re-define an existing inline field and replace its result in place. */
@@ -1189,12 +1240,14 @@ export function editFieldCmd(fieldId: string, spec: FieldSpec, resolvers?: Cross
     const baseStyle = fieldBaseStyle(state.doc, blockId, start);
     if (!baseStyle) return null;
     const def: FieldDef = { id: fieldId, instruction: buildInstruction(spec), name: spec.type, kind: "builtin", spec };
-    const runs = fieldResultRuns(spec, baseStyle, fieldId, state.doc, resolvers);
-    const ops: Op[] = [
-      { type: "setField", id: fieldId, def },
-      { type: "deleteRange", blockId, start, end },
-      { type: "insertRuns", at: { blockId, offset: start }, runs },
-    ];
+    const [runs, ops] = withShown(state.doc, spec, fieldId, (r) => {
+      const result = fieldResultRuns(spec, baseStyle, fieldId, state.doc, r);
+      return [result, [
+        { type: "setField", id: fieldId, def },
+        { type: "deleteRange", blockId, start, end },
+        { type: "insertRuns", at: { blockId, offset: start }, runs: result },
+      ]];
+    }, resolvers);
     return tr(ops, caret(blockId, start + runsTextLen(runs)), "command");
   };
 }
@@ -1205,7 +1258,7 @@ export function editFieldCmd(fieldId: string, spec: FieldSpec, resolvers?: Cross
 export function updateFieldCmd(fieldId: string, resolvers?: CrossRefResolvers): Command {
   return (state) => {
     const def = state.doc.fields?.[fieldId];
-    if (!def?.spec || def.spec.type === "PAGE" || def.spec.type === "NUMPAGES") return null;
+    if (!def?.spec || def.spec.type === "PAGE" || def.spec.type === "NUMPAGES" || def.spec.type === "MERGEFIELD") return null;
     return editFieldCmd(fieldId, def.spec, resolvers)(state);
   };
 }
@@ -1890,7 +1943,7 @@ function protectedBlockKey(doc: EditorState["doc"], block: Block): string | null
   if (block.kind === "paragraph") {
     // A populated TOC's entries carry `tocEntry`; an empty/placeholder TOC is just
     // the `tocAnchorBlockId` paragraph — treat both as one "toc" region.
-    if (block.style.tocEntry) return "toc";
+    if (block.style.tocEntry) return `toc${block.style.tocEntry.tocId ?? ""}`;
     if (doc.tocAnchorBlockId !== undefined && block.id === doc.tocAnchorBlockId) return "toc";
   }
   if (block.fieldId !== undefined) return "field:" + block.fieldId;
@@ -3648,14 +3701,17 @@ function paragraphsWithCharStyle(doc: EditorState["doc"], styleId: string): Para
   return paragraphsOf(doc).filter((p) => p.runs.some((r) => r.style.charStyleId === styleId));
 }
 
-const sheetOf = (state: EditorState): Stylesheet => state.doc.stylesheet ?? defaultStylesheet();
+export const sheetOf = (state: EditorState): Stylesheet => state.doc.stylesheet ?? defaultStylesheet();
 
 /** Restyle one paragraph to a style's RESOLVED templates: para props the style
  *  defines are set (plus the namedStyle ref); char fields the style defines are
  *  patched onto every run — direct formatting on other fields survives (Word). */
-function restyleOps(block: Paragraph, char: Partial<CharStyle>, para: Partial<ParaStyle>, styleId?: string): Op[] {
+function restyleOps(block: Paragraph, char: Partial<CharStyle>, para: Partial<ParaStyle>, styleId?: string, sheet?: Stylesheet): Op[] {
   const ops: Op[] = [];
   const paraPatch: Partial<ParaStyle> = { ...para };
+  // The number of a numbered heading goes with its style.
+  const given = sheet && block.style.namedStyle !== undefined ? resolveStyle(sheet, block.style.namedStyle).para.list : undefined;
+  if (given && !para.list && block.style.list?.listId === given.listId) paraPatch.list = undefined;
   if (styleId !== undefined) paraPatch.namedStyle = styleId;
   ops.push({ type: "setParaStyle", blockId: block.id, patch: paraPatch });
   if (Object.keys(char).length > 0) {
@@ -3681,7 +3737,7 @@ export function applyNamedStyle(styleId: string, origin: TransactionOrigin = "co
     for (const s of selectedSegments(state)) {
       if (seen.has(s.block.id)) continue;
       seen.add(s.block.id);
-      ops.push(...restyleOps(s.block, char, para, styleId));
+      ops.push(...restyleOps(s.block, char, para, styleId, sheet));
     }
     return ops.length ? tr(ops, sel, origin) : null;
   };

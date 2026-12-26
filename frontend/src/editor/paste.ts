@@ -13,12 +13,15 @@ import {
   freshId,
   isCollapsed,
   locateParagraph,
+  parseFieldInstruction,
+  parseFieldSpec,
   resolveStyle,
   styleAtRuns,
   textOfRuns,
   type Block,
   type CharStyle,
   type Container,
+  type DocPosition,
   type Document,
   type ImageBlock,
   type ListDefinition,
@@ -89,6 +92,51 @@ function plainStyle(style: CharStyle): CharStyle {
   return rest;
 }
 
+/** Pasted runs of a field are a field of their own, not more of the one they came from. */
+function withOwnFields(pasted: Pasted): { pasted: Pasted; ops: Op[] } {
+  const ops: Op[] = [];
+  if (!pasted.fields) return { pasted, ops };
+  const ids = new Map<string, string>();
+  for (const [old, instruction] of Object.entries(pasted.fields)) {
+    const spec = parseFieldSpec(parseFieldInstruction(instruction), DEFAULT_CHAR_STYLE);
+    if (!spec) continue;
+    const id = freshId();
+    ids.set(old, id);
+    ops.push({ type: "setField", id, def: { id, instruction, name: spec.type, kind: "builtin", spec } });
+  }
+  const own = <B extends PastedBlock>(b: B): B => {
+    if (b.kind === "table") return { ...b, rows: b.rows.map((r) => r.map((cell) => ({ ...cell, blocks: cell.blocks.map(own) }))) };
+    if (b.kind !== "text") return b;
+    const runs = b.runs.map(({ text, style: { fieldId, ...style } }) => {
+      const id = fieldId !== undefined ? ids.get(fieldId) : undefined;
+      return { text, style: id !== undefined ? { ...style, fieldId: id } : style };
+    });
+    return { ...b, runs };
+  };
+  return { pasted: { ...pasted, blocks: pasted.blocks.map(own) }, ops };
+}
+
+/** Where a pasted paragraph went. */
+interface Placed {
+  from: PastedText;
+  at: DocPosition;
+}
+
+/** After a caption or a heading was cut and pasted, what referred to it follows it. After
+ *  a copy it stays with the original. `before` is the document without what was selected. */
+function targetOps(before: Document, after: Document, placed: Placed[]): Op[] {
+  return placed.flatMap(({ from, at }) => (from.targets ?? []).flatMap((t): Op[] => {
+    const now = before.bookmarks?.[t.name];
+    const p = now && blockById(before, now.start.blockId);
+    const isThere = p && (now.whole ? textOfRuns(p.runs) !== "" : now.start.blockId !== now.end.blockId || now.end.offset > now.start.offset);
+    const { length } = textOf(from);
+    if (!now || isThere || t.start >= length) return [];
+    const whole = t.whole && textOfRuns(blockById(after, at.blockId)?.runs ?? []).length === length;
+    const place = (n: number): DocPosition => ({ blockId: at.blockId, offset: at.offset + Math.min(n, length) });
+    return [{ type: "setBookmark", name: t.name, range: { start: place(t.start), end: place(t.end), ...(whole ? { whole: true as const } : {}) } }];
+  }));
+}
+
 const runsOf = (b: PastedText, base: CharStyle): Run[] =>
   b.runs.filter((r, i) => r.text !== "" || i === 0).map((r) => ({ text: r.text, style: { ...base, ...r.style } }));
 
@@ -101,17 +149,20 @@ export interface PasteOptions {
   maxImageWidthPx?: number;
 }
 
-export function insertPasted(pasted: Pasted, options: PasteOptions = {}): Command {
+export function insertPasted(source: Pasted, options: PasteOptions = {}): Command {
   return (state) => {
+    const { pasted, ops: fieldOps } = withOwnFields(source);
     const only = pasted.blocks.length === 1 ? pasted.blocks[0]! : null;
     if (only?.kind === "table") {
-      const filled = fillCells(state, only);
+      const filled = fillCells(state, only, fieldOps);
       if (filled) return filled;
     }
     const base = withSelectionDeleted(state);
     if (!base) return null;
     const { ops, at } = base;
     let doc = ops.reduce((d, op) => applyOp(d, op).doc, state.doc);
+    const before = doc;
+    const placed: Placed[] = [];
     const add = (op: Op): void => {
       ops.push(op);
       doc = applyOp(doc, op).doc;
@@ -120,16 +171,18 @@ export function insertPasted(pasted: Pasted, options: PasteOptions = {}): Comman
     const loc = locateParagraph(doc, at.blockId);
     if (!here || !loc) return null;
     const finish = (blockId: string, offset: number) => ({
-      ops,
+      ops: [...ops, ...targetOps(before, doc, placed)],
       selectionAfter: { anchor: { blockId, offset }, focus: { blockId, offset } },
       origin: "paste" as const,
     });
 
+    fieldOps.forEach(add);
     const hereStyle = plainStyle({ ...(styleAtRuns(here.runs, at.offset) ?? DEFAULT_CHAR_STYLE), ...state.pendingStyle });
     if (pasted.inline && only?.kind === "text") {
       const runs = runsOf(only, hereStyle).filter((r) => r.text !== "");
       if (runs.length === 0) return null;
       add({ type: "insertRuns", at, runs });
+      placed.push({ from: only, at });
       return finish(at.blockId, at.offset + textOfRuns(runs).length);
     }
 
@@ -165,7 +218,9 @@ export function insertPasted(pasted: Pasted, options: PasteOptions = {}): Comman
     const sdtPath = here.sdtPath?.length ? { sdtPath: here.sdtPath } : {};
     const paragraph = (b: PastedText, inCell = false): Paragraph => {
       const { para, char } = looks(b, inCell);
-      return { kind: "paragraph", id: freshId(), revision: 0, runs: runsOf(b, char), style: para };
+      const id = freshId();
+      if (inCell) placed.push({ from: b, at: { blockId: id, offset: 0 } });
+      return { kind: "paragraph", id, revision: 0, runs: runsOf(b, char), style: para };
     };
     const image = (b: PastedImage, max: number): ImageBlock | null => {
       if (!b.mediaId || !b.widthPx || !b.heightPx) return null;
@@ -260,6 +315,7 @@ export function insertPasted(pasted: Pasted, options: PasteOptions = {}): Comman
           if (!joins && !options.plain && !(i === 0 && isPlain(b) && here.style.list)) {
             add({ type: "setParaStyle", blockId: id, patch: { list: undefined, borders: undefined, ...block.style } });
           }
+          placed.push({ from: b, at: { blockId: id, offset } });
           end = { blockId: id, offset: offset + text.length };
           return;
         }
@@ -268,6 +324,7 @@ export function insertPasted(pasted: Pasted, options: PasteOptions = {}): Comman
           add({ type: "splitParagraph", at: above, newBlockId: block.id, newStyle: block.style });
           if (text) add({ type: "insertRuns", at: { blockId: block.id, offset: 0 }, runs: block.runs });
         } else insertBefore(tail!, { ...block, ...sdtPath });
+        placed.push({ from: b, at: { blockId: block.id, offset: 0 } });
         end = { blockId: block.id, offset: text.length };
         return;
       }
@@ -293,7 +350,7 @@ export function insertPasted(pasted: Pasted, options: PasteOptions = {}): Comman
 
 /** Cells of a spreadsheet pasted into a table go into its cells, from the caret on, with
  *  rows added at the end as needed. Null if they don't fit. */
-function fillCells(state: EditorState, from: PastedTable): ReturnType<Command> {
+function fillCells(state: EditorState, from: PastedTable, fieldOps: Op[]): ReturnType<Command> {
   const sel = state.selection;
   const loc = sel ? locateParagraph(state.doc, sel.focus.blockId) : null;
   if (!sel || loc?.kind !== "cell" || (!isCollapsed(sel) && sel.anchor.blockId !== sel.focus.blockId)) return null;
@@ -303,6 +360,7 @@ function fillCells(state: EditorState, from: PastedTable): ReturnType<Command> {
   if (from.rows.some((r) => loc.ci + r.length > table.rows[0]!.cells.length)) return null;
 
   const rows = table.rows.slice();
+  const placed: Placed[] = [];
   let last = sel.focus;
   from.rows.forEach((source, i) => {
     const ri = loc.ri + i;
@@ -320,7 +378,9 @@ function fillCells(state: EditorState, from: PastedTable): ReturnType<Command> {
             const { fontFamily: _f, fontSizePx: _s, color: _c, ...style } = r.style;
             return { text: r.text, style: { ...like!.runs[0]!.style, ...style } };
           });
-          return [{ ...like!, id: freshId(), runs, style: { ...like!.style, ...(b.para.align ? { align: b.para.align } : {}) } }];
+          const id = freshId();
+          placed.push({ from: b, at: { blockId: id, offset: 0 } });
+          return [{ ...like!, id, runs, style: { ...like!.style, ...(b.para.align ? { align: b.para.align } : {}) } }];
         });
         if (blocks.length === 0) blocks.push(like!);
         last = { blockId: blocks.at(-1)!.id, offset: textOfRuns(blocks.at(-1)!.runs).length };
@@ -329,7 +389,9 @@ function fillCells(state: EditorState, from: PastedTable): ReturnType<Command> {
     };
   });
   const op: Op = { type: "setTableStructure", tableId: table.id, rows, ...(table.colFractions ? { colFractions: table.colFractions } : {}) };
-  return { ops: [op], selectionAfter: { anchor: last, focus: last }, origin: "paste" };
+  const ops = [...fieldOps, op];
+  const after = ops.reduce((d, o) => applyOp(d, o).doc, state.doc);
+  return { ops: [...ops, ...targetOps(state.doc, after, placed)], selectionAfter: { anchor: last, focus: last }, origin: "paste" };
 }
 
 /** An empty paragraph that looks like the first of the cell. */

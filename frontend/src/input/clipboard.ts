@@ -5,14 +5,17 @@
 
 import type { Block, Document, GridRect, ListNumberFormat, ParaStyle, Paragraph, Run, TableBlock } from "@cw/shared";
 import type { DocPosition } from "@cw/shared";
-import { buildTableGrid, bytesToBase64, containerBlocks, containerOf, normalizeRect, sliceRuns } from "@cw/shared";
+import { blockById, buildTableGrid, bytesToBase64, containerBlocks, containerOf, isHiddenBookmark, normalizeRect, paragraphsOf, resolveReferences, sliceRuns, toShownOffset } from "@cw/shared";
 import { textOfRuns } from "@cw/shared";
 import { headingLevelOf } from "../a11y/mirror";
 import { mediaStore } from "../media/store";
+import type { PasteTarget } from "./pasteHtml";
 
 export interface FragmentBlock {
   runs: Run[];
   style: ParaStyle;
+  /** What cross-references point at in it. */
+  targets?: PasteTarget[];
 }
 
 export interface DocFragment {
@@ -25,7 +28,7 @@ export interface DocFragment {
 // Extraction
 
 /** `paras` is the story's paragraph list (body incl. cells, or one band). */
-export function extractFragment(paras: Paragraph[], from: DocPosition, to: DocPosition): DocFragment {
+function extractFragment(paras: Paragraph[], from: DocPosition, to: DocPosition): DocFragment {
   const blocks = paras;
   const fi = paras.findIndex((b) => b.id === from.blockId);
   const ti = paras.findIndex((b) => b.id === to.blockId);
@@ -43,15 +46,31 @@ export function extractFragment(paras: Paragraph[], from: DocPosition, to: DocPo
   return { blocks: out, inline: out.length === 1 };
 }
 
+/** The hidden bookmarks that are all in this part of a paragraph, counted from its start. */
+function targetsIn(doc: Document, blockId: string, from: number, to: number): PasteTarget[] {
+  const length = textOfRuns(blockById(doc, blockId)?.runs ?? []).length;
+  return Object.entries(doc.bookmarks ?? {}).flatMap(([name, r]) => {
+    if (r.start.blockId !== blockId || r.end.blockId !== blockId || !isHiddenBookmark(name)) return [];
+    const [start, end] = r.whole ? [0, length] : [r.start.offset, r.end.offset];
+    return start >= from && end <= to && end > start ? [{ name, start: start - from, end: end - from, ...(r.whole ? { whole: true as const } : {}) }] : [];
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Serialization (export)
 
 const escapeHtml = (s: string): string =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-const escapeAttr = (s: string): string => escapeHtml(s).replace(/"/g, "&quot;");
+const attribute = (name: string, value: string | undefined): string =>
+  value === undefined ? "" : ` ${name}="${escapeHtml(value).replace(/"/g, "&quot;")}"`;
 
-function runToHtml(run: Run): string {
+/** What keeps captions and cross-references alive when they are put down elsewhere: the
+ *  fields, and what a cross-reference points at. */
+type Fields = Document["fields"];
+const targetsAttribute = (targets: PasteTarget[] | undefined): string => attribute("data-cw-targets", targets?.length ? JSON.stringify(targets) : undefined);
+
+function runToHtml(run: Run, fields: Fields): string {
   const s = run.style;
   const css: string[] = [
     `font-family:${s.fontFamily}`,
@@ -68,8 +87,9 @@ function runToHtml(run: Run): string {
   if (deco.length) css.push(`text-decoration:${deco.join(" ")}`);
   // Soft line breaks ("\v") become <br> inside the span.
   const inner = run.text.split("\v").map(escapeHtml).join("<br>");
-  const span = `<span style="${css.join(";")}">${inner}</span>`;
-  return s.link ? `<a href="${escapeAttr(s.link)}">${span}</a>` : span;
+  const field = s.fieldId !== undefined ? fields?.[s.fieldId] : undefined;
+  const span = `<span style="${css.join(";")}"${attribute("data-cw-field", field?.spec && `${field.id}|${field.instruction}`)}>${inner}</span>`;
+  return s.link ? `<a${attribute("href", s.link)}>${span}</a>` : span;
 }
 
 // Lengths in points, which pasteHtml.ts takes as the spacing of a printed page.
@@ -78,14 +98,14 @@ const paraCss = (s: ParaStyle): string =>
   `text-align:${s.align};line-height:${s.lineHeight};margin-top:${pt(s.spaceBeforePx)};margin-bottom:${pt(s.spaceAfterPx)}` +
   (s.list ? "" : `;margin-left:${pt(s.indentLeftPx)};text-indent:${pt(s.indentFirstLinePx)}`);
 
-export function fragmentToHtml(fragment: DocFragment): string {
+function fragmentToHtml(fragment: DocFragment, fields?: Fields): string {
   const paras = fragment.blocks.map((b) => {
-    return `<p style="${paraCss(b.style)}">${b.runs.map(runToHtml).join("")}</p>`;
+    return `<p style="${paraCss(b.style)}"${targetsAttribute(b.targets)}>${b.runs.map((r) => runToHtml(r, fields)).join("")}</p>`;
   });
   return paras.join("");
 }
 
-export function fragmentToPlainText(fragment: DocFragment): string {
+function fragmentToPlainText(fragment: DocFragment): string {
   // Soft breaks ("\v") read as newlines in plain text.
   return fragment.blocks.map((b) => textOfRuns(b.runs).replace(/\v/g, "\n")).join("\n");
 }
@@ -94,7 +114,7 @@ export function fragmentToPlainText(fragment: DocFragment): string {
 
 const LIST_TYPES: Partial<Record<ListNumberFormat, string>> = { lowerLetter: "a", upperLetter: "A", lowerRoman: "i", upperRoman: "I" };
 
-function blocksToHtml(doc: Document, blocks: Block[]): string {
+function blocksToHtml(doc: Document, blocks: Block[], targets: ReadonlyMap<string, PasteTarget[]>): string {
   const out: string[] = [];
   let open: { listId: string; tags: string[] } | null = null;
   const closeTo = (depth: number): void => {
@@ -105,13 +125,14 @@ function blocksToHtml(doc: Document, blocks: Block[]): string {
     const list = b.kind === "paragraph" ? b.style.list : undefined;
     if (!list || (open && open.listId !== list.listId)) closeTo(0);
     if (b.kind === "table") {
-      out.push(tableRectToClipboard(b, { r0: 0, c0: 0, r1: b.rows.length - 1, c1: buildTableGrid(b).cols - 1 }).html);
+      out.push(tableRectToClipboard(b, { r0: 0, c0: 0, r1: b.rows.length - 1, c1: buildTableGrid(b).cols - 1 }, doc).html);
     } else if (b.kind === "image") {
       const media = b.mediaId ? mediaStore().get(b.mediaId) : undefined;
-      if (media) out.push(`<img src="data:${media.mime};base64,${bytesToBase64(media.bytes)}" width="${b.widthPx}" height="${b.heightPx}" alt="${escapeAttr(b.alt ?? "")}">`);
+      if (media) out.push(`<img src="data:${media.mime};base64,${bytesToBase64(media.bytes)}" width="${b.widthPx}" height="${b.heightPx}"${attribute("alt", b.alt ?? "")}>`);
     }
     if (b.kind !== "paragraph") continue;
-    const inner = b.runs.map(runToHtml).join("");
+    const inner = b.runs.map((r) => runToHtml(r, doc.fields)).join("");
+    const kept = targetsAttribute(targets.get(b.id));
     if (list) {
       const level = doc.lists?.[list.listId]?.levels[list.level];
       open ??= { listId: list.listId, tags: [] };
@@ -125,24 +146,39 @@ function blocksToHtml(doc: Document, blocks: Block[]): string {
         out.push(`<${tag}${type ? ` type="${type}"` : ""}>${open.tags.length < list.level ? "<li>" : ""}`);
         open.tags.push(tag);
       }
-      out.push(`<li style="${paraCss(b.style)}">${inner}`);
+      out.push(`<li style="${paraCss(b.style)}"${kept}>${inner}`);
       continue;
     }
     const heading = headingLevelOf(doc, b.style.namedStyle);
     const css = paraCss(b.style);
-    if (heading) out.push(`<h${Math.min(6, heading)} style="${css}">${inner}</h${Math.min(6, heading)}>`);
+    if (heading) out.push(`<h${Math.min(6, heading)} style="${css}"${kept}>${inner}</h${Math.min(6, heading)}>`);
     else if (b.style.borders?.bottom && textOfRuns(b.runs) === "") out.push("<hr>");
-    else out.push(`<p${heading === 0 ? ' class="MsoTitle"' : ""} style="${css}">${inner || "<br>"}</p>`);
+    else out.push(`<p${heading === 0 ? ' class="MsoTitle"' : ""} style="${css}"${kept}>${inner || "<br>"}</p>`);
   }
   closeTo(0);
   return out.join("");
 }
 
-/** The clipboard flavors of what is selected. `paras` is the story's paragraph list. */
-export function rangeToClipboard(doc: Document, paras: Paragraph[], from: DocPosition, to: DocPosition): { html: string; text: string } {
+/** The clipboard flavors of what is selected, as it reads. `paras` is the story's paragraph
+ *  list; the places are in the model. */
+export function rangeToClipboard(model: Document, paras: Paragraph[], from: DocPosition, to: DocPosition): { html: string; text: string } {
+  const { doc, ranges } = resolveReferences(model);
+  if (doc !== model) {
+    const now = new Map(paragraphsOf(doc).map((p) => [p.id, p]));
+    paras = paras.map((p) => now.get(p.id) ?? p);
+    [from, to] = [from, to].map((at) => ({ ...at, offset: toShownOffset(ranges.get(at.blockId), at.offset) })) as [DocPosition, DocPosition];
+  }
   const fragment = extractFragment(paras, from, to);
+  const first = paras.findIndex((p) => p.id === from.blockId);
+  const targets = new Map<string, PasteTarget[]>();
+  fragment.blocks.forEach((b, i) => {
+    const { id } = paras[first + i]!;
+    const start = i === 0 ? from.offset : 0;
+    b.targets = targetsIn(doc, id, start, start + textOfRuns(b.runs).length);
+    targets.set(id, b.targets);
+  });
   const [a, b] = [containerOf(doc, from.blockId), containerOf(doc, to.blockId)];
-  if (fragment.inline || !a || !b || a.where !== b.where || a.index >= b.index) return { html: fragmentToHtml(fragment), text: fragmentToPlainText(fragment) };
+  if (fragment.inline || !a || !b || a.where !== b.where || a.index >= b.index) return { html: fragmentToHtml(fragment, doc.fields), text: fragmentToPlainText(fragment) };
   const blocks = containerBlocks(doc, a.where).slice(a.index, b.index + 1).map((block, i, all): Block => {
     if (block.kind !== "paragraph" || (i > 0 && i < all.length - 1)) return block;
     const [start, end] = i === 0 ? [from.offset, textOfRuns(block.runs).length] : [0, to.offset];
@@ -153,7 +189,7 @@ export function rangeToClipboard(doc: Document, paras: Paragraph[], from: DocPos
     if (block.kind !== "table") return [];
     return [tableRectToClipboard(block, { r0: 0, c0: 0, r1: block.rows.length - 1, c1: buildTableGrid(block).cols - 1 }).text];
   });
-  return { html: blocksToHtml(doc, blocks), text: text.join("\n") };
+  return { html: blocksToHtml(doc, blocks, targets), text: text.join("\n") };
 }
 
 // --- rectangular table-cell selection --------------------------------------
@@ -161,11 +197,11 @@ export function rangeToClipboard(doc: Document, paras: Paragraph[], from: DocPos
 // Word / Google Docs / Sheets keeps the grid) plus tab-separated plain text
 // (rows on their own line — the de-facto format spreadsheets parse into cells).
 
-const cellParas = (blocks: Block[]): FragmentBlock[] =>
-  blocks.filter((b): b is Paragraph => b.kind === "paragraph").map((p) => ({ runs: p.runs, style: p.style }));
+const cellParas = (blocks: Block[]): Paragraph[] => blocks.filter((b): b is Paragraph => b.kind === "paragraph");
 
-function cellToHtml(blocks: Block[]): string {
-  return fragmentToHtml({ blocks: cellParas(blocks), inline: false });
+function cellToHtml(blocks: Block[], doc: Document | undefined): string {
+  const paras = cellParas(blocks).map((p) => ({ ...p, targets: doc && targetsIn(doc, p.id, 0, Infinity) }) as FragmentBlock);
+  return fragmentToHtml({ blocks: paras, inline: false }, doc?.fields);
 }
 
 function cellToPlainText(blocks: Block[]): string {
@@ -179,8 +215,9 @@ function cellToPlainText(blocks: Block[]): string {
 
 /** Serialize a (possibly merged-cell-spanning) grid rectangle of a table to the
  *  text/html + text/plain clipboard flavors. `rect` is the raw anchor/focus
- *  rectangle; it is normalized to whole merged cells here. */
-export function tableRectToClipboard(table: TableBlock, rect: GridRect): { html: string; text: string } {
+ *  rectangle; it is normalized to whole merged cells here. `doc` is the document that the
+ *  table is in, as it reads, for its fields and what cross-references point at. */
+export function tableRectToClipboard(table: TableBlock, rect: GridRect, doc?: Document): { html: string; text: string } {
   const grid = buildTableGrid(table);
   const r = normalizeRect(grid, rect);
   const trs: string[] = [];
@@ -196,7 +233,7 @@ export function tableRectToClipboard(table: TableBlock, rect: GridRect): { html:
       if (atOrigin) {
         const cspan = s.colSpan > 1 ? ` colspan="${s.colSpan}"` : "";
         const rspan = s.rowSpan > 1 ? ` rowspan="${s.rowSpan}"` : "";
-        tds.push(`<td${cspan}${rspan}>${cellToHtml(s.cell.blocks)}</td>`);
+        tds.push(`<td${cspan}${rspan}>${cellToHtml(s.cell.blocks, doc)}</td>`);
         cells.push(cellToPlainText(s.cell.blocks));
       } else if (!s) {
         tds.push("<td></td>"); // ragged hole

@@ -59,6 +59,12 @@ describe("countDocument", () => {
   it("doesn't count hidden text or the mark of a note", () => {
     expect(countDocument(docOf([para("a", "gone", {}, { hidden: true }), para("b", "1", {}, { footnoteRef: "1" })])).words).toBe(0);
   });
+  it("counts captions as they read", () => {
+    const caption = para("a", "Figure ");
+    caption.runs.push({ text: "1", style: { ...DEFAULT_CHAR_STYLE, fieldId: "f" } });
+    const fields = { f: { id: "f", instruction: "", name: "SEQ", kind: "builtin", spec: { type: "SEQ", label: "Figure", start: 1200 } } };
+    expect(countDocument(docOf([caption], { fields } as Partial<Document>))).toMatchObject({ words: 2, charsNoSpaces: 10 });
+  });
   it("says which parts there are to leave out", () => {
     expect(countableParts(doc)).toEqual({ tables: true, captions: true, bibliography: true, notes: true, headersFooters: true });
     expect(countableParts(docOf([para("a", "x")]))).toEqual({ tables: false, captions: false, bibliography: false, notes: false, headersFooters: false });

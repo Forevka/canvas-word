@@ -9,6 +9,8 @@ import {
   type Block,
   type CharStyle,
   type Document,
+  type FieldDef,
+  type FieldSpec,
   type ParaStyle,
   type Paragraph,
   type Run,
@@ -16,6 +18,7 @@ import {
 } from "@cw/shared";
 import { latexToMath } from "../../mathml/latex";
 import { sampleDoc } from "../../model/sampleDoc";
+import { exportText } from ".";
 import { documentToHtml } from "./html";
 import { documentToMarkdown } from "./markdown";
 import { documentToText } from "./plain";
@@ -163,4 +166,19 @@ it("all three write the sample document", () => {
     expect(out.length).toBeGreaterThan(2000);
     expect(out).not.toMatch(/undefined|\[object|NaN/);
   }
+});
+
+it("writes captions, references to them and their pages, and merge fields as they read", async () => {
+  const field = (id: string, spec: FieldSpec): FieldDef => ({ id, instruction: "", name: spec.type, kind: "builtin", spec });
+  const caption = p([r("Figure "), r("1", { fieldId: "n" }), r(": A bridge")]);
+  const d = doc([p([r("Dear "), r("«Name»", { fieldId: "m" }), r(", see "), r("Figure 1", { fieldId: "ref" }), r(" on page "), r("1", { fieldId: "page" })]), caption], {
+    fields: {
+      n: field("n", { type: "SEQ", label: "Figure", start: 4 }), m: field("m", { type: "MERGEFIELD", name: "Name" }),
+      ref: field("ref", { type: "REF", bookmark: "_Ref1" }), page: field("page", { type: "PAGEREF", bookmark: "_Ref1" }),
+    },
+    bookmarks: { _Ref1: { start: { blockId: caption.id, offset: 0 }, end: { blockId: caption.id, offset: 8 } } },
+  });
+  const out = await (await exportText(d, "txt", "T", new Map([[caption.id, 3]]))).text();
+  expect(out).toContain("Dear «Name», see Figure 4 on page 3");
+  expect(out).toContain("Figure 4: A bridge");
 });

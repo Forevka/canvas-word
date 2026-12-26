@@ -3,13 +3,14 @@
 // caller (blob: URLs resolve only on the main thread).
 
 import { strToU8, zipSync, type Zippable } from "fflate";
-import type { Block, Document } from "@cw/shared";
+import { isCaptionStyle, isMergeField, resolveReferences, textOfRuns, withPageNumbers, type Block, type Document } from "@cw/shared";
 import type { ExportResult, ImageBytes } from "../types";
 import { WarningSink } from "../warnings";
 import { buildDocumentXml, type AddBandPart, type ExportBookmarkMark, type PartCtx } from "./documentXml";
 import { contentTypesXml, CT } from "./contentTypes";
 import { footnotesXml } from "./footnotesXml";
 import { endnotesXml } from "./endnotesXml";
+import { noteNumbers } from "./noteNumber";
 import { headerFooterXml } from "./headerFooterXml";
 import { MediaManager } from "./mediaPack";
 import { numberingXml } from "./numberingXml";
@@ -19,10 +20,12 @@ import { stylesXml } from "./stylesXml";
 import { OWN_PARTS, PartWriter } from "./carry";
 
 export function writeDocx(
-  doc: Document,
+  model: Document,
   images: ImageBytes = {},
   tocPages?: Map<string, number>,
 ): ExportResult {
+  // What captions, cross-references and lists read now becomes the result of their fields.
+  const doc = withPageNumbers(resolveReferences(model).doc, (id) => tocPages?.get(id));
   const warnings = new WarningSink();
   const parts: Record<string, string | Uint8Array> = {};
   const overrides: [string, string][] = [["/word/document.xml", CT.document]];
@@ -45,39 +48,51 @@ export function writeDocx(
     list.push(mark);
     bookmarksByBlock.set(blockId, list);
   };
-  for (const [name, range] of Object.entries(doc.bookmarks ?? {})) {
-    const id = bmId++;
-    pushMark(range.start.blockId, { id, name, kind: "start", offset: range.start.offset });
-    pushMark(range.end.blockId, { id, kind: "end", offset: range.end.offset });
-  }
 
   // TOC export: each entry's PAGEREF needs a bookmark on its target heading. Reuse
   // an existing one (imported docs have _Toc bookmarks) or synthesize a point
   // bookmark — but only for headings that actually exist (dangling entries skip).
-  const paraIds = new Set<string>();
+  const paraIds = new Map<string, number>(); // and how long they are
   const collectIds = (blocks: Block[]): void => {
     for (const b of blocks) {
-      if (b.kind === "paragraph") paraIds.add(b.id);
+      if (b.kind === "paragraph") paraIds.set(b.id, textOfRuns(b.runs).length);
       else if (b.kind === "table") for (const r of b.rows) for (const c of r.cells) collectIds(c.blocks);
     }
   };
   collectIds(doc.blocks);
+  const orderOf = new Map([...paraIds.keys()].map((id, i) => [id, i]));
   const bmNameByBlock = new Map<string, string>();
   for (const [name, range] of Object.entries(doc.bookmarks ?? {})) {
-    if (!bmNameByBlock.has(range.start.blockId)) bmNameByBlock.set(range.start.blockId, name);
+    let start = range.whole ? { ...range.start, offset: 0 } : range.start;
+    let end = range.whole ? { ...range.end, offset: paraIds.get(range.end.blockId) ?? range.end.offset } : range.end;
+    const [from, to] = [orderOf.get(start.blockId), orderOf.get(end.blockId)];
+    // Word has no use for half a bookmark. One turned around, as by moving paragraphs, is turned back.
+    if ((from === undefined) !== (to === undefined)) continue;
+    if (start.blockId === end.blockId ? start.offset > end.offset : from! > to!) [start, end] = [end, start];
+    const id = bmId++;
+    const point = start.blockId === end.blockId && start.offset === end.offset;
+    pushMark(start.blockId, { id, name, kind: "start", offset: start.offset });
+    pushMark(end.blockId, { id, kind: "end", offset: end.offset, point });
+    // Those of cross-references are looked for by their name when the file is read, and those
+    // that stand for tracked changes are gone in the end.
+    if (!bmNameByBlock.has(start.blockId) && !/^_(?:Ref|cwrev)/.test(name)) bmNameByBlock.set(start.blockId, name);
   }
   let synthBm = 0;
   const ensureTocBookmark = (blockId: string): string | undefined => {
     if (!paraIds.has(blockId)) return undefined; // dangling target
     const existing = bmNameByBlock.get(blockId);
     if (existing) return existing;
-    const name = `_Toc9${String(synthBm++).padStart(8, "0")}`; // avoid clashing with real _TocNNN
+    let name: string;
+    do name = `_Toc9${String(synthBm++).padStart(8, "0")}`; // avoid clashing with real _TocNNN
+    while (doc.bookmarks && name in doc.bookmarks); // or with ours from an earlier save
     bmNameByBlock.set(blockId, name);
     const id = bmId++;
     pushMark(blockId, { id, name, kind: "start", offset: 0 });
-    pushMark(blockId, { id, kind: "end", offset: 0 });
+    pushMark(blockId, { id, kind: "end", offset: 0, point: true });
     return name;
   };
+  // Now, as a list can come after what it lists, which is written by then.
+  for (const b of doc.blocks) if (b.kind === "paragraph" && b.style.tocEntry) ensureTocBookmark(b.style.tocEntry.targetId);
 
   const sdts = doc.sdts ?? {};
   const bodyRels = new RelManager();
@@ -108,10 +123,16 @@ export function writeDocx(
     seenDrawingIds,
     ...(tocPages ? { tocPages } : {}),
     ...(doc.tocInstruction ? { tocInstruction: doc.tocInstruction } : {}),
+    ...(doc.tocs ? { tocs: doc.tocs } : {}),
+    captionStyles: new Set(doc.stylesheet?.styles.filter((s) => isCaptionStyle(doc, s.id)).map((s) => s.id)),
     ...(doc.fields ? { fields: doc.fields } : {}),
     ensureTocBookmark,
+    noteIds: noteNumbers(doc.footnotes, doc.endnotes),
     parts: carriedParts,
   };
+
+  // Of the fields in a header or footer, page numbers are written by their tokens.
+  const mergeFields = doc.fields && Object.fromEntries(Object.entries(doc.fields).filter(([, def]) => isMergeField(def)));
 
   // Header/footer part factory — each band part gets its own rels + media.
   let bandCounter = 0;
@@ -131,6 +152,7 @@ export function writeDocx(
       seenParaIds, // same set — paraIds are unique across body + bands
       seenDrawingIds, // same set — drawing ids are unique across body + bands
       parts: carriedParts,
+      ...(mergeFields ? { fields: mergeFields } : {}),
       fieldTokens: true, // {page}/{pages} -> live PAGE/NUMPAGES fields in bands
     };
     parts[`word/${file}`] = headerFooterXml(blocks, kind, bandCtx);
@@ -147,14 +169,14 @@ export function writeDocx(
   const hasNamed = !!doc.stylesheet && doc.stylesheet.styles.length > 0;
   const hasTableStyles = !!doc.tableStyles && Object.keys(doc.tableStyles).length > 0;
   if (hasNamed || hasTableStyles) {
-    parts["word/styles.xml"] = stylesXml(doc.stylesheet, doc.tableStyles);
+    parts["word/styles.xml"] = stylesXml(doc.stylesheet, doc.tableStyles, doc.lists, listIdMap);
     overrides.push(["/word/styles.xml", CT.styles]);
     bodyRels.add(REL.styles, "styles.xml");
   }
 
   // numbering.xml
   if (doc.lists && Object.keys(doc.lists).length > 0) {
-    parts["word/numbering.xml"] = numberingXml(doc.lists, listIdMap);
+    parts["word/numbering.xml"] = numberingXml(doc.lists, listIdMap, doc.stylesheet);
     overrides.push(["/word/numbering.xml", CT.numbering]);
     bodyRels.add(REL.numbering, "numbering.xml");
   }

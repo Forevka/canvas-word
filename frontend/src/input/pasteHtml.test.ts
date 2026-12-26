@@ -1,29 +1,8 @@
 // Clipboard HTML as the programs write it, with invented content.
 import { describe, expect, it } from "vitest";
-import { parse, type TNode } from "txml/txml";
-import { readPasted, type HtmlNode, type Pasted, type PastedTable, type PastedText } from "./pasteHtml";
+import { readPasted, type Pasted, type PastedTable, type PastedText } from "./pasteHtml";
+import { dom } from "./test-dom";
 
-/** Vitest runs without a DOM, so a small parser stands in for the browser's. */
-function dom(html: string): HtmlNode {
-  const source = html
-    .replace(/<!\[(if|endif)[^>]*>/g, "") // Word's conditions, which a browser reads as comments
-    .replace(/<(style)>([\s\S]*?)<\/\1>/g, (_, _t, css: string) => `<style>${css.replace(/<!--|-->/g, "").replace(/</g, "")}</style>`)
-    .replace(/<!--[\s\S]*?-->/g, "");
-  const nodes = parse(source, { keepWhitespace: true, decodeEntities: true, noChildNodes: ["img", "br", "hr", "meta", "col", "link", "input"] });
-  const text = (value: string): HtmlNode => ({ nodeType: 3, nodeName: "#text", textContent: value.replace(/&nbsp;/g, "\u00a0"), childNodes: [] });
-  const element = (n: TNode): HtmlNode => {
-    const childNodes = n.children.map((c) => (typeof c === "string" ? text(c) : element(c)));
-    const attributes = n.attributes as Record<string, string | null>;
-    return {
-      nodeType: 1,
-      nodeName: n.tagName.toUpperCase(),
-      childNodes,
-      textContent: childNodes.map((c) => c.textContent).join(""),
-      getAttribute: (name) => attributes[name] ?? null,
-    };
-  };
-  return { nodeType: 1, nodeName: "HTML", textContent: "", childNodes: nodes.map((n) => (typeof n === "string" ? text(n) : element(n))) };
-}
 const read = (html: string): Pasted => readPasted(dom(html), html)!;
 const texts = (p: Pasted): string[] => p.blocks.map((b) => (b.kind === "text" ? b.runs.map((r) => r.text).join("") : `[${b.kind}]`));
 const at = (p: Pasted, i: number): PastedText => p.blocks[i] as PastedText;
@@ -175,5 +154,15 @@ describe("web pages", () => {
 
   it("has nothing for an empty page", () => {
     expect(readPasted(dom("<div> </div>"), "")).toBeNull();
+  });
+});
+
+describe("our own", () => {
+  it("brings fields and what cross-references point at, if they are what they should be", () => {
+    const p = read(`<h2 data-cw-targets='[{"name":"_Ref1","start":0,"end":8},{"name":"mine","start":0,"end":3},{"name":"_Ref2","start":5,"end":1}]'>Figure <span data-cw-field="f1| SEQ Figure ">1</span></h2><p data-cw-targets="nonsense">x</p>`);
+    expect(p.fields).toEqual({ f1: " SEQ Figure " });
+    expect(at(p, 0).runs).toEqual([{ text: "Figure ", style: {} }, { text: "1", style: { fieldId: "f1" } }]);
+    expect(at(p, 0).targets).toEqual([{ name: "_Ref1", start: 0, end: 8 }]);
+    expect(at(p, 1).targets).toBeUndefined();
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { blankDocument, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, type CharStyle, type Document, type Paragraph } from "@cw/shared";
+import { blankDocument, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, type CharStyle, type Document, type FieldDef, type FieldSpec, type Paragraph } from "@cw/shared";
 import { findMatches } from "./find";
 
 const p = (id: string, ...texts: (string | [string, Partial<CharStyle>])[]): Paragraph => ({
@@ -41,5 +41,19 @@ describe("findMatches", () => {
   it("keeps its place after a letter that is longer in lower case", () => {
     const d = { ...doc, blocks: [p("a", "İstanbul report")], section: blank.section, footnotes: {} };
     expect(findMatches(d, { q: "report", matchCase: false, wholeWord: false })).toEqual([{ blockId: "a", start: 9, end: 15 }]);
+  });
+
+  it("reads captions, cross-references and merge fields as they are shown, and gives places in the model", () => {
+    const field = (id: string, spec: FieldSpec): FieldDef => ({ id, instruction: "", name: spec.type, kind: "builtin", spec });
+    const d: Document = {
+      ...blank,
+      blocks: [p("a", "Figure ", ["1", { fieldId: "x" }]), p("b", "Figure ", ["1", { fieldId: "y" }], ": A bridge"), p("m", "Dear ", ["«Name»", { fieldId: "z" }])],
+      fields: { x: field("x", { type: "SEQ", label: "Figure", start: 11 }), y: field("y", { type: "SEQ", label: "Figure" }), z: field("z", { type: "MERGEFIELD", name: "Name" }) },
+    };
+    const at = (q: string): unknown => findMatches(d, { q, matchCase: false, wholeWord: false });
+    expect(at("figure 1")).toEqual([{ blockId: "a", start: 0, end: 8 }, { blockId: "b", start: 0, end: 8 }]);
+    expect(at("12: a")).toEqual([{ blockId: "b", start: 7, end: 11 }]);
+    expect(at("bridge")).toEqual([{ blockId: "b", start: 12, end: 18 }]);
+    expect(at("«name")).toEqual([{ blockId: "m", start: 5, end: 10 }]);
   });
 });

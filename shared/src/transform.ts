@@ -26,6 +26,7 @@
 import type { Document, Paragraph, Run } from "./model/document";
 import { applyOp, sliceRuns, type MergedParagraph, type Op } from "./model/ops";
 import type { DocPosition } from "./model/position";
+import { isHiddenBookmark } from "./captions";
 import { textOfRuns } from "./model/text";
 
 export type Side = "left" | "right";
@@ -264,6 +265,19 @@ function transformColumnOp(a: OpOf<"insertTableColumn" | "removeTableColumn">, b
   return [{ ...a, colIndex: i }];
 }
 
+/** A bookmark set on text that has moved meanwhile, as rebaseBookmarks moves it. */
+function transformBookmark(a: OpOf<"setBookmark">, b: Op): Op[] {
+  if (!a.range) return [a];
+  const start = mapPositionThrough(a.range.start, [b]);
+  if (a.range.whole) {
+    const at = { blockId: start.blockId, offset: 0 };
+    return [{ ...a, range: { start: at, end: at, whole: true } }];
+  }
+  const hidden = isHiddenBookmark(a.name) && a.range.end.offset > (a.range.end.blockId === a.range.start.blockId ? a.range.start.offset : 0);
+  const end = hidden ? (shiftPos(a.range.end, b, "left") ?? a.range.end) : mapPositionThrough(a.range.end, [b]);
+  return [{ ...a, range: { start, end } }];
+}
+
 /** What an op replaces as a whole, for ops that do. */
 function slotOf(op: Op): string | null {
   switch (op.type) {
@@ -297,10 +311,11 @@ function slotOf(op: Op): string | null {
     case "setStylesheet":
     case "setTableStyleSheet":
     case "setSectionProps":
-    case "setTocInstruction":
     case "setWordGoal":
     case "setDocument":
       return "";
+    case "setTocInstruction":
+      return op.tocId ?? "";
     default:
       return null;
   }
@@ -335,6 +350,8 @@ export function transformOp(a: Op, b: Op, side: Side): Op[] {
       return transformSetRuns(a, b, side);
     case "mergeParagraphs":
       return transformMerge(a, b, side);
+    case "setBookmark":
+      return transformBookmark(a, b);
     case "removeBlock":
       return transformRemove(a, b);
     case "insertBlock": {

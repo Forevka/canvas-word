@@ -8,9 +8,9 @@
 //   (a layout query, not a model one), Up/Down preserve goalX, shift extends,
 //   Ctrl+A selects all, Ctrl+C copies plain text (HTML flavor lands in milestone 5).
 
-import type { Document, ImageBlock, Paragraph } from "@cw/shared";
+import type { CharStyle, Document, ImageBlock, Paragraph } from "@cw/shared";
 import type { DocPosition, DocSelection } from "@cw/shared";
-import { isCollapsed } from "@cw/shared";
+import { isCollapsed, resolveReferences } from "@cw/shared";
 import {
   words,
   blockById,
@@ -384,7 +384,7 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
     // Ctrl+click on a hyperlink opens it; on a TOC entry it jumps to the
     // heading (Word).
     if (ev.ctrlKey || ev.metaKey) {
-      const href = linkAt(deps.getTree(), pt.pageIndex, pt.x, pt.y, scope());
+      const href = linkAt(deps.getTree(), pt.pageIndex, pt.x, pt.y, scope(), linkOf);
       if (href) {
         ev.preventDefault();
         if (href.startsWith("#")) {
@@ -683,10 +683,16 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
     if (touchCount === 0) touchTap = null;
   };
 
+  /** Where a run leads: its hyperlink, or what it refers to. */
+  const linkOf = (style: CharStyle): string | undefined => {
+    const spec = style.fieldId !== undefined ? deps.getDoc().fields?.[style.fieldId]?.spec : undefined;
+    return style.link ?? (spec && "bookmark" in spec && deps.getDoc().bookmarks?.[spec.bookmark] ? `#${spec.bookmark}` : undefined);
+  };
+
   /** Is the point over a TOC-entry paragraph (Ctrl-clickable to its heading)? */
   const isTocEntryAt = (pt: { pageIndex: number; x: number; y: number }): boolean => {
     const pos = hitTest(deps.getTree(), pt.pageIndex, pt.x, pt.y, scope());
-    return !!(pos && blockById(deps.getDoc(), pos.blockId)?.style.tocEntry);
+    return !!(pos && blockById(deps.getDoc(), pos.blockId)?.style.tocEntry?.targetId);
   };
 
   // Pointer left the editor: drop any column/row-resize guide so it doesn't linger.
@@ -731,7 +737,7 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
     // Columns win at a cell corner (tested first), so only probe rows clear of one.
     const rowHit = inBody && !colHit ? hitTestRowBoundary(deps.getTree(), pt!.pageIndex, pt!.x, pt!.y) : null;
     const hit = colHit || rowHit;
-    const href = !hit && pt ? linkAt(deps.getTree(), pt.pageIndex, pt.x, pt.y, scope()) : null;
+    const href = !hit && pt ? linkAt(deps.getTree(), pt.pageIndex, pt.x, pt.y, scope(), linkOf) : null;
     // A TOC entry is Ctrl-clickable (jumps to its heading via tocEntry.targetId)
     // even with no run link — match the cursor to that click affordance, so
     // regenerated/link-free entries still read as clickable.
@@ -757,7 +763,8 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
         : href || overTocEntry
           ? "pointer"
           : objCursor ?? "text";
-    if ((container.title || "") !== (href ?? "")) container.title = href ?? "";
+    const title = href?.startsWith("#_") ? "Ctrl+click to go there" : href ?? "";
+    if ((container.title || "") !== title) container.title = title;
   };
 
   // ---- keyboard ------------------------------------------------------------
@@ -922,14 +929,15 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
     // HTML table + tab-separated text, ahead of any (stale) text selection.
     const cell = deps.getCellSelection();
     if (cell) {
-      const found = findTableById(deps.getDoc(), cell.tableId);
+      const { doc } = resolveReferences(deps.getDoc());
+      const found = findTableById(doc, cell.tableId);
       if (found) {
         const { html, text } = tableRectToClipboard(found.table, {
           r0: cell.anchor.row,
           c0: cell.anchor.col,
           r1: cell.focus.row,
           c1: cell.focus.col,
-        });
+        }, doc);
         ev.clipboardData?.setData("text/html", html);
         ev.clipboardData?.setData("text/plain", text);
         ev.preventDefault();

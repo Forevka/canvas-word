@@ -61,6 +61,20 @@
 . interface CommentThread.comments
 . interface CommentThread.id
 . interface CommentThread.status
+. interface CompareChange
+. interface CompareChange.after
+. interface CompareChange.at
+. interface CompareChange.before
+. interface CompareChange.from?
+. interface CompareChange.kind
+. interface CompareChange.paragraph?
+. interface CompareChange.text?
+. interface CompareChange.what?
+. interface CompareChange.where
+. interface CompareResult
+. interface CompareResult.changes
+. interface CompareResult.close
+. interface CompareResult.exportDocx
 . type ConnectionState
 . interface ContextToolbarSpec
 . interface ContextToolbarSpec.anchor?
@@ -136,6 +150,7 @@
 . interface Document.tableStyles?
 . interface Document.tocAnchorBlockId?
 . interface Document.tocInstruction?
+. interface Document.tocs?
 . interface Document.wordGoal?
 . type EditMode
 . interface EditorBehavior
@@ -155,6 +170,7 @@
 . interface EditorHandle.acceptSuggestion
 . interface EditorHandle.addComment
 . interface EditorHandle.clearDecorations
+. interface EditorHandle.compareWith
 . interface EditorHandle.createChild
 . interface EditorHandle.destroy
 . interface EditorHandle.exportDocx
@@ -268,6 +284,7 @@
 . interface RibbonActionContext.acceptSuggestion
 . interface RibbonActionContext.addComment
 . interface RibbonActionContext.clearDecorations
+. interface RibbonActionContext.compareWith
 . interface RibbonActionContext.createChild
 . interface RibbonActionContext.destroy
 . interface RibbonActionContext.emit
@@ -385,6 +402,7 @@
 . class WordCanvas.acceptAllSuggestions
 . class WordCanvas.acceptSuggestion
 . class WordCanvas.addComment
+. class WordCanvas.compareWith
 . class WordCanvas.createChild
 . class WordCanvas.destroy
 . class WordCanvas.exportDocx
@@ -484,6 +502,13 @@
 ./builder interface BuilderWarning
 ./builder interface BuilderWarning.code
 ./builder interface BuilderWarning.message
+./builder interface CaptionListOptions
+./builder interface CaptionListOptions.hyperlink?
+./builder interface CaptionListOptions.leader?
+./builder interface CaptionOptions
+./builder interface CaptionOptions.above?
+./builder interface CaptionOptions.bookmark?
+./builder interface CaptionOptions.chapterLevel?
 ./builder type CellContent
 ./builder type CellOptions
 ./builder interface CellSpec
@@ -533,16 +558,20 @@
 ./builder interface Document.tableStyles?
 ./builder interface Document.tocAnchorBlockId?
 ./builder interface Document.tocInstruction?
+./builder interface Document.tocs?
 ./builder interface Document.wordGoal?
 ./builder class DocumentBuilder
 ./builder class DocumentBuilder.build
 ./builder class DocumentBuilder.bulletList
+./builder class DocumentBuilder.caption
 ./builder class DocumentBuilder.equation
 ./builder class DocumentBuilder.equationMathml
 ./builder class DocumentBuilder.footer
 ./builder class DocumentBuilder.header
 ./builder class DocumentBuilder.image
 ./builder class DocumentBuilder.list
+./builder class DocumentBuilder.listOfCaptions
+./builder class DocumentBuilder.numberHeadings
 ./builder class DocumentBuilder.numberedList
 ./builder class DocumentBuilder.pageBreak
 ./builder class DocumentBuilder.pageSetup
@@ -556,7 +585,10 @@
 ./builder class DocumentBuilder.wordGoal
 ./builder interface EquationOptions
 ./builder interface EquationOptions.align?
+./builder interface EquationOptions.bookmark?
+./builder interface EquationOptions.numbered?
 ./builder interface EquationOptions.scale?
+./builder type HeadingNumbering
 ./builder interface ImageOptions
 ./builder interface ImageOptions.align?
 ./builder interface ImageOptions.crop?
@@ -626,6 +658,7 @@
 ./builder class ParagraphBuilder.borders
 ./builder class ParagraphBuilder.build
 ./builder class ParagraphBuilder.bulletList
+./builder class ParagraphBuilder.caption
 ./builder class ParagraphBuilder.charStyle
 ./builder class ParagraphBuilder.checkbox
 ./builder class ParagraphBuilder.color
@@ -658,8 +691,11 @@
 ./builder class ParagraphBuilder.link
 ./builder class ParagraphBuilder.list
 ./builder class ParagraphBuilder.listItem
+./builder class ParagraphBuilder.listOfCaptions
+./builder class ParagraphBuilder.mergeField
 ./builder class ParagraphBuilder.noProof
 ./builder class ParagraphBuilder.numPagesField
+./builder class ParagraphBuilder.numberHeadings
 ./builder class ParagraphBuilder.numberedList
 ./builder class ParagraphBuilder.outlineLevel
 ./builder class ParagraphBuilder.pageBreak
@@ -721,6 +757,7 @@
 ./builder interface SpacingOptions.lineRule?
 ./builder class StoryBuilder
 ./builder class StoryBuilder.bulletList
+./builder class StoryBuilder.caption
 ./builder class StoryBuilder.equation
 ./builder class StoryBuilder.equationMathml
 ./builder class StoryBuilder.image
@@ -788,6 +825,7 @@
 ./codegen interface Document.tableStyles?
 ./codegen interface Document.tocAnchorBlockId?
 ./codegen interface Document.tocInstruction?
+./codegen interface Document.tocs?
 ./codegen interface Document.wordGoal?
 ./codegen interface DocxCodegenResult
 ./codegen interface DocxCodegenResult.code
@@ -814,6 +852,7 @@
 ./query interface BookmarkRange
 ./query interface BookmarkRange.end
 ./query interface BookmarkRange.start
+./query interface BookmarkRange.whole?
 ./query interface CellRef
 ./query interface CellRef.col
 ./query interface CellRef.row
@@ -858,6 +897,7 @@
 ./query interface Document.tableStyles?
 ./query interface Document.tocAnchorBlockId?
 ./query interface Document.tocInstruction?
+./query interface Document.tocs?
 ./query interface Document.wordGoal?
 ./query class DocumentEditor
 ./query class DocumentEditor.append
@@ -1131,6 +1171,7 @@
 ./import interface Document.tableStyles?
 ./import interface Document.tocAnchorBlockId?
 ./import interface Document.tocInstruction?
+./import interface Document.tocs?
 ./import interface Document.wordGoal?
 ./import interface ImportMedia
 ./import interface ImportMedia.bytes
@@ -1184,6 +1225,7 @@
 ./export interface Document.tableStyles?
 ./export interface Document.tocAnchorBlockId?
 ./export interface Document.tocInstruction?
+./export interface Document.tocs?
 ./export interface Document.wordGoal?
 ./export type ExportFormat
 ./export interface ExportResult
@@ -1225,6 +1267,7 @@
 ./recalc-docx interface Document.tableStyles?
 ./recalc-docx interface Document.tocAnchorBlockId?
 ./recalc-docx interface Document.tocInstruction?
+./recalc-docx interface Document.tocs?
 ./recalc-docx interface Document.wordGoal?
 ./recalc-docx interface PatchResult
 ./recalc-docx interface PatchResult.bytes

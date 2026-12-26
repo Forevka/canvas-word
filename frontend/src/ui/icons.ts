@@ -11,8 +11,13 @@ const filled = (body: string): string =>
 export const ICONS = {
   settings: svg(`<circle cx="8" cy="8" r="2.1"/><path d="M8 1.5v1.8M8 12.7v1.8M14.5 8h-1.8M3.3 8H1.5M12.6 3.4l-1.3 1.3M4.7 11.3l-1.3 1.3M12.6 12.6l-1.3-1.3M4.7 4.7 3.4 3.4"/>`),
   bookmark: svg(`<path d="M4 2.5h8v11l-4-3-4 3z"/>`),
+  compare: svg(`<path d="M2.5 2.5h5v11h-5zM8.5 2.5h5v11h-5z"/><path d="M4 5.5h2M4 8h2M10 5.5h2M10 10.5h2"/>`),
+  recipients: svg(`<circle cx="5.5" cy="5" r="2.2"/><path d="M1.5 13c0-3 1.6-4.5 4-4.5s4 1.5 4 4.5"/><path d="M10.5 3.2a2 2 0 0 1 0 3.9M11.5 8.8c1.9.4 3 1.8 3 4.2"/>`),
+  mergeField: svg(`<path d="M5.5 4 2 8l3.5 4M10.5 4 14 8l-3.5 4"/><path d="M8 6v4M6 8h4"/>`),
+  mergeRule: svg(`<path d="M8 2v3M8 5 3.5 9.5M8 5l4.5 4.5"/><path d="M1.5 9.5h4v4h-4zM10.5 9.5h4v4h-4z"/>`),
+  mergePreview: svg(`<path d="M3 1.5h7l3 3v3M3 1.5v13h4"/><circle cx="10.5" cy="11" r="2.5"/><path d="m12.4 12.9 1.8 1.8"/>`),
+  mergeFinish: svg(`<path d="M1.5 4.5h9v8h-9z"/><path d="m1.5 5 4.5 4 4.5-4"/><path d="M5 2.5h9.5v7.5"/>`),
   comment: svg(`<path d="M2.5 3.5h11v8H7l-3 2.5V11.5H2.5z"/>`),
-  commentAdd: svg(`<path d="M2.5 3.5h11v8H7l-3 2.5V11.5H2.5z"/><path d="M8 5.2v4.6M5.7 7.5h4.6"/>`),
   commentPrev: svg(`<path d="M2.5 3.5h11v8H7l-3 2.5V11.5H2.5z"/><path d="M10.5 7.5h-5M7.3 5.7 5.5 7.5l1.8 1.8"/>`),
   commentNext: svg(`<path d="M2.5 3.5h11v8H7l-3 2.5V11.5H2.5z"/><path d="M5.5 7.5h5M8.7 5.7l1.8 1.8-1.8 1.8"/>`),
   reviewPane: svg(`<path d="M2 2.5h12v11H2z"/><path d="M9.5 2.5v11M11.2 5.5h1.3M11.2 8h1.3"/>`),
@@ -112,6 +117,10 @@ export const ICONS = {
   pageSetup: svg(
     `<rect x="3" y="2" width="10" height="12" rx="1"/><path d="M3 5h10"/><path d="M5.5 8h5M5.5 10.5h5"/>`,
   ),
+  caption: svg(`<rect x="2.5" y="2" width="11" height="7.5" rx="1"/><path d="m4 8 2.5-2.5L8.5 7.5l1.5-1.5L12 8"/><path d="M4 12h2M8 12h4.5"/>`),
+  captionList: svg(`<rect x="2" y="2.5" width="3.5" height="3" rx=".5"/><rect x="2" y="10" width="3.5" height="3" rx=".5"/><path d="M7.5 4h4M13.5 4h.2M7.5 11.5h4M13.5 11.5h.2"/>`),
+  crossReference: svg(`<path d="M9.5 2H4a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V8"/><path d="M8 8.5 13.5 3M10.5 2.5h3.2v3.2"/>`),
+  numberHeadings: svg(`<path d="M2.2 4 3.4 3v4M7 5h7M4 10.2 5.2 9.2v4M7.6 13.2h.1M9.2 10l1.2-.8v4M12.5 11.5H14"/>`),
   tocRefresh: svg(
     `<path d="M13 8a5 5 0 1 1-1.6-3.7"/><path d="M13 2.2V5h-2.8"/>`,
   ),

@@ -1,4 +1,4 @@
-import type { Document } from "@cw/shared";
+import { resolveReferences, withPageNumbers, type Document } from "@cw/shared";
 import type { TextFormat } from "../../app/runtime";
 import { resolveImages } from "../exportDocument";
 import { languageOf } from "../shared/language";
@@ -7,7 +7,9 @@ import { documentToHtml } from "./html";
 import { documentToMarkdown } from "./markdown";
 import { documentToText } from "./plain";
 
-export async function exportText(doc: Document, format: TextFormat, title: string, fallbackLang?: string): Promise<Blob> {
+/** `pages` has the page that each paragraph is on, for references to it. */
+export async function exportText(model: Document, format: TextFormat, title: string, pages: ReadonlyMap<string, number>, fallbackLang?: string): Promise<Blob> {
+  const doc = withPageNumbers(resolveReferences(model).doc, (id) => pages.get(id));
   if (format === "html") {
     const lang = languageOf(doc) ?? fallbackLang;
     return new Blob([documentToHtml(doc, { title: propertiesOf(doc).title ?? title, ...(lang ? { lang } : {}), images: (await resolveImages(doc)).images })], { type: "text/html;charset=utf-8" });

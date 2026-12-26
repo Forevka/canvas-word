@@ -224,8 +224,12 @@ export function paraBordersXml(b: NonNullable<ParaStyle["borders"]>): string {
   return inner ? el("w:pBdr", undefined, inner) : "";
 }
 
-export function partialPPrXml(p: Partial<ParaStyle>): string {
+/** The list that a style numbers its paragraphs by, and the indent they have from it. */
+export interface StyleList { numId: number; level: number; indentPx: number }
+
+export function partialPPrXml(p: Partial<ParaStyle>, list?: StyleList): string {
   const out: string[] = [];
+  if (list) out.push(el("w:numPr", undefined, el("w:ilvl", { "w:val": list.level }) + el("w:numId", { "w:val": list.numId })));
   if (p.direction === "rtl") out.push(el("w:bidi"));
   else if (p.direction === "ltr") out.push(el("w:bidi", { "w:val": "0" }));
   if (p.align) out.push(el("w:jc", { "w:val": JC[p.align] ?? "left" }));
@@ -243,9 +247,10 @@ export function partialPPrXml(p: Partial<ParaStyle>): string {
   }
   if (Object.keys(sp).length > 0) out.push(el("w:spacing", sp));
   const ind: Record<string, number> = {};
-  if (p.indentLeftPx !== undefined) ind["w:left"] = pxToTwips(p.indentLeftPx);
+  // In the model a list's indent comes on top of the style's; in Word the style's replaces it.
+  if (p.indentLeftPx !== undefined && (!list || p.indentLeftPx !== 0)) ind["w:left"] = pxToTwips(p.indentLeftPx + (list?.indentPx ?? 0));
   if (p.indentRightPx !== undefined) ind["w:right"] = pxToTwips(p.indentRightPx);
-  if (p.indentFirstLinePx !== undefined) {
+  if (p.indentFirstLinePx !== undefined && !(list && p.indentFirstLinePx === 0)) {
     if (p.indentFirstLinePx >= 0) ind["w:firstLine"] = pxToTwips(p.indentFirstLinePx);
     else ind["w:hanging"] = pxToTwips(-p.indentFirstLinePx);
   }

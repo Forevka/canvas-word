@@ -168,6 +168,11 @@ export class Broadcaster {
     this.toRoom(c.room, { type: WS_MSG.Presence, ...member }, c.id);
   }
 
+  /** How many people, or tabs, have the document open, on any process. */
+  async connections(namespace: string, docId: string): Promise<number> {
+    return (await this.rooms.members(roomKey(namespace, docId))).size;
+  }
+
   /** Accepted change → everyone in the room (incl. sender, who treats it as ack). */
   publish(namespace: string, docId: string, change: Change): void {
     this.toRoom(roomKey(namespace, docId), { type: WS_MSG.Change, change });

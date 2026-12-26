@@ -294,6 +294,9 @@ export interface ReviewDecorations {
   pins: ReviewPin[];
 }
 
+/** Behind «Name» in a letter. */
+const MERGE_FIELD_SHADE = "rgba(66, 133, 244, 0.16)";
+
 const EMPTY_REVIEW_DECOS: ReviewDecorations = { comments: [], inserts: [], deletes: [], changeBars: [], pins: [] };
 
 export interface PaintScheduler {
@@ -1562,6 +1565,9 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         const vShift = runVerticalShift(s);
         if (s.highlightColor) {
           ctx.fillStyle = s.highlightColor;
+          ctx.fillRect(x, block.y + line.y, frag.width, line.height);
+        } else if (s.fieldId && tree?.mergeFields?.has(s.fieldId)) {
+          ctx.fillStyle = MERGE_FIELD_SHADE;
           ctx.fillRect(x, block.y + line.y, frag.width, line.height);
         }
         if (frag.equation) {

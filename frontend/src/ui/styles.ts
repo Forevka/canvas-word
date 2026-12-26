@@ -21,6 +21,8 @@ const CSS = `
 /* ===== Word-style ribbon ============================================ */
 /* Someone who may only read the document: pages, find and zoom, nothing to edit with. */
 .cw-reader .cw-toolbar, .cw-reader .cw-ruler-row, .cw-reader .cw-vruler { display: none !important; }
+/* Someone who may comment but not change the text */
+.cw-commenter :is(.cw-ruler-row, .cw-vruler, .cw-mode-select, .cw-header-inspect, [data-ribbon-group="review.suggestions"], .rib-tab:is([data-ribbon-tab="home"], [data-ribbon-tab="insert"], [data-ribbon-tab="layout"], [data-ribbon-tab="references"], [data-ribbon-tab="mailings"], [data-ribbon-tab="table"], [data-ribbon-tab="picture"], [data-ribbon-tab="shape"])) { display: none !important; }
 .cw-toolbar {
   flex: 0 0 auto; display: flex; flex-direction: column;
   background: #f3f2f1; border-bottom: 1px solid #e1dfdd; user-select: none;
@@ -672,7 +674,7 @@ const CSS = `
 /* ===== Popovers (palettes, menus, pickers, dialogs) ================ */
 .cw-pop {
   position: fixed; background: #fff; border: 1px solid #c8c6c4; border-radius: 6px;
-  box-shadow: 0 4px 18px rgba(0,0,0,0.18); z-index: 50; font-size: 13px; padding: 4px;
+  box-shadow: 0 4px 18px rgba(0,0,0,0.18); z-index: 50; font: 13px "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; padding: 4px;
 }
 .cw-menu { display: flex; flex-direction: column; min-width: 168px; }
 .cw-menu button {

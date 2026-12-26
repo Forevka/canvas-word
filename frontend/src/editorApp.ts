@@ -1,4 +1,4 @@
-import { bakeReview, colorForId, configureIds, deserializeDocument, forEachReviewImage, freshId, reconstruct, serializeDocument, DEFAULT_CHAR_STYLE, DOCX_MIME, PDF_MIME, PX_PER_INCH, ptToPx as sharedPtToPx, pxToPt as sharedPxToPt, countableParts, countDocument, countParagraph, countRuns, sliceRuns, type Change, type CountOptions, type DocSelection, type Document, type Fragment, type ParaStyle, type Op, type ReviewLayer, type ReviewOp, type TextCounts, WS_CLOSE } from "@cw/shared";
+import { bakeReview, colorForId, configureIds, deserializeDocument, forEachReviewImage, freshId, reconstruct, serializeDocument, DEFAULT_CHAR_STYLE, DOCX_MIME, PDF_MIME, PX_PER_INCH, ptToPx as sharedPtToPx, pxToPt as sharedPxToPt, countableParts, countDocument, countParagraph, countRuns, resolveReferences, sliceRuns, toShownOffset, type Change, type CountOptions, type DocSelection, type Document, type Fragment, type ParaStyle, type Op, type ReviewLayer, type ReviewOp, type TextCounts, WS_CLOSE } from "@cw/shared";
 import { resolveConfig, type ChromePreset } from "./config";
 import { emptyParagraphFor } from "./builder/blockFactory";
 import { mediaIdsOf, mediaStore, mediaUrl, pruneOrphanMedia, registerMediaBytes, registerMediaRetention, rehydrateDocMedia } from "./media/store";
@@ -6,7 +6,7 @@ import { AuthError, Backend, BackendError } from "./sync/backend";
 import { createVersionHistory } from "./ui/versionHistory";
 import { onlineBadge } from "./sync/onlineBadge";
 import { SyncClient } from "./sync/SyncClient";
-import { createEditor, type CurrentFormat, type EditMode, type InspectorProbe } from "./index";
+import { createEditor, type CurrentFormat, type Editor, type EditMode, type InspectorProbe } from "./index";
 import type { Command } from "./editor/state";
 import type { ShapeDash } from "@cw/shared";
 import { createLayoutEngine } from "./layout/engine";
@@ -17,9 +17,10 @@ import { exportDocument, type ExportFormat, type ExportWarning } from "./export/
 import { loadArabicFallbackFont, loadCjkFallbackFont, loadHebrewFallbackFont, loadEditorFonts } from "./export/shared/editorFonts";
 import { ARABIC_FONT_FAMILY, CJK_FONT_FAMILY, HEBREW_FONT_FAMILY } from "./fonts/clones";
 import { fontsProgress } from "./app/loadProgress";
+import { uuid } from "./app/uuid";
 import { toolbarFonts } from "./fonts/clones";
 import { createFontRegistry, normalizeFamily } from "./fonts/customRegistry";
-import type { EditorHandle, TextFormat, TrackedExport, WordCanvasRuntime } from "./app/runtime";
+import type { CompareResult, EditorHandle, TextFormat, TrackedExport, WordCanvasRuntime } from "./app/runtime";
 import { buildShell } from "./app/shell";
 import { ensureWordCanvasStyles } from "./ui/styles";
 import { showContextMenu, type MenuEntry } from "./ui/contextMenu";
@@ -65,6 +66,10 @@ import { attachMentionAutocomplete } from "./review/mentions";
 import { showBusy } from "./app/busyOverlay";
 import { forgetPrinted, printPdf } from "./app/printPdf";
 import { showNotice } from "./app/notice";
+import { downloadBlob } from "./app/download";
+import { pageOfBlockMap } from "./recalc/recalcToc";
+import type { Version } from "./compare/openComparison";
+import type { Mailings } from "./mailMerge/mailings";
 import { emitBuilderCode } from "./codegen/emit";
 // Ribbon/toolbar command set + style helpers + icons — the chrome, not the core.
 // (Hoisted here from the toolbar block; ES imports must be top-level, and the
@@ -142,6 +147,8 @@ import {
   applyPageSetup,
   pageSetupAt,
 } from "./editor/commands";
+import { numberEquationCmd, setHeadingNumberingCmd, updateCaptionListCmd, updateCaptionListsCmd } from "./editor/referenceCommands";
+import { headingNumberingOf, isHiddenBookmark, listMarkers } from "@cw/shared";
 import { defaultStylesheet, styleById, styleType } from "@cw/shared";
 import { bulletListDefinition, defaultListDefinition, numberListDefinition, paragraphsOf, textOfRuns } from "@cw/shared";
 import { blockById, containerListOf, locateParagraph } from "@cw/shared";
@@ -207,7 +214,7 @@ export async function mountEditorApp(runtime: WordCanvasRuntime): Promise<void> 
   // Give this editor session a unique siteId so every block/cell id it mints is
   // disjoint from other collaborating clients' ids (see shared/ids). A short
   // random token is enough; the server later assigns the authoritative ordering.
-  configureIds(crypto.randomUUID().slice(0, 8));
+  configureIds(uuid().slice(0, 8));
 
   ensureWordCanvasStyles();
   const shell = buildShell(runtime.container);
@@ -449,7 +456,10 @@ mounted = true;
 const readonly = runtime.readonly ?? false;
 /** Someone who may only read gets the same bare view. Unlike `readonly` this goes with
  *  the document: a different one, or new rights, brings the chrome back. */
-const showChromeForAccess = (): void => void shell.root.classList.toggle("cw-reader", access === "read");
+const showChromeForAccess = (): void => {
+  shell.root.classList.toggle("cw-reader", access === "read");
+  shell.root.classList.toggle("cw-commenter", access === "comment"); // without what changes the text
+};
 showChromeForAccess();
 
 // A document with no stylesheet of its own adopts the configured default styles
@@ -475,6 +485,7 @@ console.log(
 );
 
 let syncToolbar: () => void = () => {};
+let mailMergeChanged: () => void = () => {};
 let syncZoom: (zoom: number) => void = () => {};
 let refreshOutline: () => void = () => {};
 let refreshStatus: () => void = () => {};
@@ -628,6 +639,7 @@ const editorOpts = {
   onModeChanged: (mode: EditMode) => {
     runtime.onEvent?.({ type: "modeChanged", mode });
     syncMode();
+    refreshReview();
     refreshReviewButtons();
   },
   onReviewOpRecorded: (op: ReviewOp) => sync?.localReviewOp(op),
@@ -674,6 +686,7 @@ const editorOpts = {
     refreshInspector();
     refreshMinimalBar();
     refreshDevPanel();
+    mailMergeChanged();
   },
   onZoomChange: (z: number) => {
     if (!applyingFit) autoFit = false; // a manual zoom (controls / Ctrl+wheel) exits fit-width mode
@@ -867,6 +880,10 @@ let showShareDialog: (link: string) => void = () => {};
 let toggleActivity: () => void = () => {};
 // Assigned there too: an old version of a document that is no longer open.
 let closeVersionPreview: () => void = () => {};
+let showVersions: () => void = () => {};
+/** A second editor, for looking at another document. */
+const mountReadonly = (host: HTMLElement, shown: Document, onSelectionChange?: (selection: DocSelection | null) => void): Editor =>
+  createEditor(host, shown, { engine: newEngine(), paintOptions: { fontRegistry }, surfaces, readonly: true, theme: config.theme, behavior: config.behavior, ...(onSelectionChange ? { onSelectionChange } : {}) });
 
 // Hand a share link to the embedder's handler, or fall back to the built-in dialog.
 const surfaceShareLink = (link: string, docId: string): void => {
@@ -1030,7 +1047,7 @@ const exportBlob = async (format: ExportFormat, tracked?: TrackedExport): Promis
 
 const exportText = async (format: TextFormat): Promise<Blob> => {
   const { exportText: write } = await import("./export/text");
-  return write(bakeReview(editor.getDocument(), editor.getReview(), "reject"), format, currentDocBaseName(), document.documentElement.lang);
+  return write(bakeReview(editor.getDocument(), editor.getReview(), "reject"), format, currentDocBaseName(), pageOfBlockMap(editor.getLayoutTree()), document.documentElement.lang);
 };
 
 /** The print dialog, on the PDF. Rejects if the document can't be exported. */
@@ -1059,6 +1076,42 @@ if (showPrint) {
     { signal: teardown.signal },
   );
 }
+
+// ---- comparing with another version ----------------------------------------
+
+/** Show what is different between two documents, over the editor and without touching it. */
+const showComparison = async (before: Version, after: Version): Promise<CompareResult> => {
+  const { openComparison } = await import("./compare/openComparison");
+  teardown.signal.throwIfAborted();
+  return openComparison(
+    {
+      root: shell.root,
+      surfaces,
+      signal: teardown.signal,
+      busy: showBusy,
+      mount: mountReadonly,
+      toDocx: async (both, compared) => blobFor("docx", (await exportDocument(both, "docx", config.fonts, config.cjk, undefined, compared)).bytes),
+      // Not to the host's onSave: that is for the document itself.
+      save: (file) => downloadBlob(file, `${currentDocBaseName()} (compared).docx`),
+      onError: (message) => showNotice(message, "warning"),
+      onClosed: () => {
+        if (!teardown.signal.aborted) editor.focus();
+      },
+    },
+    before,
+    after,
+  );
+};
+/** The document as it would be with every suggestion accepted, which is also how a file is read. */
+const documentNow = (): Version => ({ doc: bakeReview(editor.getDocument(), editor.getReview(), "accept"), name: "this document" });
+const compareWith = async (other: Document | ArrayBuffer | File): Promise<CompareResult> => {
+  if (other instanceof ArrayBuffer) return showComparison(documentNow(), { doc: (await importDocx(other.slice(0))).doc, name: "the other document" });
+  if (other instanceof Blob) return showComparison(documentNow(), { doc: (await importDocx(other)).doc, name: other.name });
+  return showComparison(documentNow(), { doc: other, name: "the other document" });
+};
+const reportCompare = (e: unknown): void => {
+  if (!teardown.signal.aborted) showNotice(`Could not compare: ${e instanceof Error ? e.message : String(e)}`, "warning");
+};
 
 // ---- demo toolbar (app chrome, not editor core) ----------------------------
 
@@ -1163,7 +1216,10 @@ if (toolbar) {
   // Replaces a permanent Table tab + a graveyard of always-disabled shape/image
   // buttons on Insert (critique C5). Evaluated in syncToolbar.
   const contextualTabs: { btn: HTMLButtonElement; pred: (f: CurrentFormat) => boolean }[] = [];
+  /** Hidden from someone who may only comment, as in `.cw-commenter`. */
+  const EDITING_TABS = new Set(["home", "insert", "layout", "references", "mailings", "table", "picture", "shape"]);
   const showTab = (id: string): void => {
+    if (access === "comment" && EDITING_TABS.has(id)) id = "review";
     for (const [tid, b] of tabButtons) {
       b.classList.toggle("active", tid === id);
       b.setAttribute("aria-expanded", String(tid === id));
@@ -1837,7 +1893,7 @@ if (toolbar) {
    *  `url` pre-fills the field; a leading `#` opens the document-anchor mode with
    *  that bookmark selected. */
   const linkDialog = (anchor: HTMLElement, url = ""): void => {
-    const bookmarks = Object.keys(editor.getDocument().bookmarks ?? {}).sort((a, b) => a.localeCompare(b));
+    const bookmarks = Object.keys(editor.getDocument().bookmarks ?? {}).filter((b) => !isHiddenBookmark(b) || url === `#${b}`).sort((a, b) => a.localeCompare(b));
     const startInternal = url.startsWith("#");
     const wrap = el("div", "cw-dialog");
 
@@ -1970,31 +2026,18 @@ if (toolbar) {
     });
   };
 
-  /** Runs the export pipeline. Resolves true when the bytes reached their
-   *  destination (host onSave or download), false when it failed — errors are
-   *  reported here, not thrown, so callers that re-baseline saved state (the Ctrl+S
-   *  indicator) can tell a real save from a swallowed failure. */
-  const download = (blob: Blob, extension: string): void => {
-    const url = URL.createObjectURL(blob);
-    const a = el("a");
-    a.href = url;
-    a.download = `${currentDocBaseName()}.${extension}`;
-    // Attach before clicking: a detached <a download> is navigated-to (not
-    // downloaded) in some browsers/headless, which reloads the page.
-    a.style.display = "none";
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  };
   const downloadText = (format: TextFormat): void =>
     void exportText(format).then(
-      (blob) => download(blob, format),
+      (blob) => downloadBlob(blob, `${currentDocBaseName()}.${format}`),
       (e) => {
         console.error(`[export-${format}] failed`, e);
         showNotice("This document couldn't be exported.", "warning");
       },
     );
+  /** Runs the export pipeline. Resolves true when the bytes reached their
+   *  destination (host onSave or download), false when it failed — errors are
+   *  reported here, not thrown, so callers that re-baseline saved state (the Ctrl+S
+   *  indicator) can tell a real save from a swallowed failure. */
   const exportAs = async (format: ExportFormat): Promise<boolean> => {
     // Rendering (especially PDF) can take a few seconds; show the busy overlay so
     // the app doesn't look hung. Dropped before any onSave dialog / download so it
@@ -2023,7 +2066,7 @@ if (toolbar) {
         await runtime.onSave({ blob, bytes, format, warnings });
         return true;
       }
-      download(blob, format);
+      downloadBlob(blob, `${currentDocBaseName()}.${format}`);
       return true;
     } catch (err) {
       console.error(`[export-${format}] failed`, err);
@@ -2872,11 +2915,29 @@ if (toolbar) {
     editor.dispatch(insertTocCmd());
     editor.focus();
   });
-  btn(ICONS.tocRefresh, "Recalculate TOC page numbers from the current layout", () => {
+  btn(ICONS.tocRefresh, "Recalculate TOC page numbers from the current layout, and update the lists of figures and tables", () => {
     const n = editor.recalculateToc();
+    editor.dispatch(updateCaptionListsCmd());
     console.log(n > 0 ? `[toc] updated ${n} page number${n === 1 ? "" : "s"}` : "[toc] page numbers already current");
     editor.focus();
   });
+  const numberHeadingsBtn = btn(ICONS.numberHeadings, "Number headings", () => {
+    const now = headingNumberingOf(editor.getDocument());
+    const way = (label: string, kind: Parameters<typeof setHeadingNumberingCmd>[0]) => ({
+      label, current: now === kind,
+      onClick: () => { editor.dispatch(setHeadingNumberingCmd(kind)); editor.focus(); },
+    });
+    openPop(numberHeadingsBtn, menu([
+      way("No numbers", "none"),
+      way("1,  1.1,  1.1.1", "decimal"),
+      way("I.,  A.,  1.", "outline"),
+      way("Chapter 1,  1.1,  1.1.1", "chapter"),
+    ]));
+  }, true);
+  group(references, "Captions");
+  btn(ICONS.caption, "Insert caption — number a picture, table or equation", () => editor.openCaptionDialog());
+  btn(ICONS.captionList, "List of figures, tables or equations…", () => editor.openCaptionListDialog());
+  btn(ICONS.crossReference, "Cross-reference to a heading, figure, table, note or bookmark…", () => editor.openCrossReferenceDialog());
   group(references, "Notes");
   txtBtn("ab¹", "Insert footnote (Ctrl+Alt+F)", () => {
     editor.dispatch(insertFootnoteCmd());
@@ -2887,10 +2948,39 @@ if (toolbar) {
     editor.focus();
   }, "font-size:11px;");
 
+  // ===== Mailings tab ======================================================
+  // One letter to many people. All of it is loaded with the first click.
+  const mailingsTab = tab("mailings", "Mailings");
+  let loadingMailings: Promise<Mailings> | undefined;
+  const withMailings = (use: (m: Mailings) => void) => (): void => {
+    loadingMailings ??= import("./mailMerge/mailings").then(({ createMailings }) => createMailings({
+      root: shell.root, surfaces, editor: () => editor, mount: mountReadonly, document: () => bakeReview(editor.getDocument(), editor.getReview(), "reject"), name: currentDocBaseName,
+      openMenu: (items) => void openPop(mergeFieldBtn, menu(items)),
+      fonts: config.fonts, cjk: config.cjk, notice: (text) => showNotice(text, "info"), save: downloadBlob,
+    })).catch((e: unknown) => {
+      loadingMailings = undefined; // another click tries again
+      throw e;
+    });
+    loadingMailings.then((m) => {
+      if (teardown.signal.aborted) return;
+      mailMergeChanged = m.changed;
+      use(m);
+    }).catch((e: unknown) => showNotice(`Could not open this: ${e instanceof Error ? e.message : String(e)}`, "warning"));
+  };
+  const canType = (): boolean => editor.getMode() !== "view";
+  group(mailingsTab, "Letters to");
+  bigBtn(ICONS.recipients, "Recipients", "Recipients — the list of people who get a letter", withMailings((m) => m.recipients()));
+  group(mailingsTab, "Write");
+  const mergeFieldBtn = enable(bigBtn(ICONS.mergeField, "Insert field", "Insert field — a name, an address or anything else from your list", withMailings((m) => m.insertField()), true), canType, "the document can't be changed now");
+  enable(bigBtn(ICONS.mergeRule, "Rule", "Rule — words that depend on the recipient", withMailings((m) => m.rule())), canType, "the document can't be changed now");
+  group(mailingsTab, "Finish");
+  bigBtn(ICONS.mergePreview, "Preview", "Preview — see the letter of each recipient", withMailings((m) => m.preview()));
+  bigBtn(ICONS.mergeFinish, "Finish", "Finish — make the letters as Word or PDF files", withMailings((m) => m.finish()));
+
   // ===== Review tab ========================================================
   const reviewTab = tab("review", "Review");
   group(reviewTab, "Comments");
-  const newCommentBtn = btn(ICONS.commentAdd, "New comment (Ctrl+Alt+M)", () => editor.startComment());
+  const newCommentBtn = txtBtn("New comment", "New comment (Ctrl+Alt+M)", () => editor.startComment());
   const goToComment = (direction: 1 | -1) => (): void => {
     showReview("comments"); // where what it says can be read
     editor.goToReview("comment", direction);
@@ -2915,7 +3005,9 @@ if (toolbar) {
     newCommentBtn.disabled = viewing && access !== "comment";
     languageBtn.disabled = viewing;
     spellingBtn.disabled = viewing || !fromHost.spellcheck;
-    spellingBtn.style.display = fromHost.spellcheck ? "" : "none";
+    // Neither is for someone who may only comment.
+    languageBtn.style.display = access === "comment" ? "none" : "";
+    spellingBtn.style.display = fromHost.spellcheck && access !== "comment" ? "" : "none";
     for (const b of commentBtns) b.disabled = !threads.some((t) => t.status === "open");
     for (const b of suggestionBtns) b.disabled = suggestions.length === 0;
     for (const b of settleBtns) b.disabled = viewing || suggestions.length === 0;
@@ -2949,6 +3041,24 @@ if (toolbar) {
   const languageBtn = btn(ICONS.language, "Language of the text", () => openLanguage());
   btn(ICONS.wordCount, "Word count", () => openWordCount());
   refreshReviewButtons();
+  group(reviewTab, "Compare");
+  const compareFile = (): void => {
+    const input = el("input");
+    input.type = "file";
+    input.accept = ".docx";
+    input.addEventListener("change", () => {
+      const file = input.files?.[0];
+      if (file) void compareWith(file).catch(reportCompare);
+    });
+    input.click();
+  };
+  const compareBtn = bigBtn(ICONS.compare, "Compare", "Compare — see what is different in another version of this document", () => {
+    if (!collabId) return compareFile();
+    openPop(compareBtn, menu([
+      { label: "With a Word file…", onClick: compareFile },
+      { label: "With an earlier version…", onClick: () => showVersions() },
+    ]));
+  });
 
   // ===== Table Tools — contextual tab (only while the caret is in a table) ==
   const tableTab = tab("table", "Table Tools", undefined, (f) => f.inTable);
@@ -3121,7 +3231,11 @@ if (toolbar) {
       ...MODE_LABELS.filter(([v]) => !allowed || allowed.includes(v)).map(([v, l]) => new Option(l, v)),
     );
     modeSel.value = editor.getMode();
+    // Their tabs come and go with the right to change the text.
+    if ((access === "comment") !== commenting && tabButtons.has("home")) showTab("home");
+    commenting = access === "comment";
   };
+  let commenting = access === "comment";
   buildModes();
   modeSel.addEventListener("change", () => {
     if (!editor.setMode(modeSel.value as EditMode)) modeSel.value = editor.getMode(); // rejected → revert
@@ -3131,7 +3245,7 @@ if (toolbar) {
     modeSel.value = editor.getMode();
   };
   refreshModes = buildModes;
-  const inspectorBtn = el("button", "cw-header-btn");
+  const inspectorBtn = el("button", "cw-header-btn cw-header-inspect");
   inspectorBtn.textContent = "Inspector";
   inspectorBtn.title = "Inspector — edit the selection's font & paragraph properties live";
   inspectorBtn.addEventListener("mousedown", (e) => e.preventDefault());
@@ -3152,7 +3266,7 @@ if (toolbar) {
   tabOverflowBtn.addEventListener("click", () => {
     const items: { label: string; onClick: () => void }[] = [];
     for (const [id, b] of tabButtons) {
-      if (b.style.display === "none") continue; // skip hidden contextual tabs
+      if (getComputedStyle(b).display === "none") continue; // contextual, or not for this person
       items.push({ label: b.textContent ?? id, onClick: () => showTab(id) });
     }
     openPop(tabOverflowBtn, menu(items));
@@ -3424,6 +3538,7 @@ if (toolbar) {
       canWrite: () => access === "write" && !readonly,
       signal: teardown.signal,
       timeAgo,
+      compareWithNow: (old, title) => void showComparison({ doc: old, name: title }, documentNow()).catch(reportCompare),
       mountPreview: (host, old) => {
         const e = createEditor(host, old, { engine: newEngine(), paintOptions: { fontRegistry }, surfaces, readonly: true, theme: config.theme, behavior: config.behavior });
         return () => e.destroy();
@@ -3524,6 +3639,10 @@ if (toolbar) {
       }
     };
     aclose.addEventListener("click", () => toggleActivity());
+    showVersions = (): void => {
+      if (!open) toggleActivity();
+      showNotice("Pick a version or an edit in the list, then “Compare with now”.", "info");
+    };
     if (runtime.view?.activity) toggleActivity(); // closed by default; embedder can open it
   }
 
@@ -4003,13 +4122,15 @@ if (toolbar) {
 
     const build = (): void => {
       const collected: Entry[] = [];
+      const numbers = listMarkers(editor.getDocument());
       editor.getDocument().blocks.forEach((b, index) => {
         if (b.kind !== "paragraph") return;
         const level = headingLevel(b.style.namedStyle);
         if (level === null) return;
         const text = b.runs.map((r) => r.text).join("").trim();
         if (text === "") return; // skip empty heading-styled paragraphs (structural artifacts)
-        collected.push({ id: b.id, index, level, text });
+        const number = numbers.get(b.id);
+        collected.push({ id: b.id, index, level, text: number ? `${number} ${text}` : text });
       });
       entries = collected;
       // Re-render only when the heading set / collapse / filter changed, so
@@ -4070,7 +4191,7 @@ if (toolbar) {
     };
 
     const build = (): void => {
-      const names = Object.keys(editor.getDocument().bookmarks ?? {}).sort((a, b) => a.localeCompare(b));
+      const names = Object.keys(editor.getDocument().bookmarks ?? {}).filter((n) => !isHiddenBookmark(n)).sort((a, b) => a.localeCompare(b));
       list.textContent = "";
       if (names.length === 0) {
         const empty = el("div", "outline-empty");
@@ -4209,12 +4330,14 @@ if (toolbar) {
         body.append(emptyState("✦", "No suggestions yet. Switch the mode to Suggesting and edit — your changes become tracked proposals here."));
         return;
       }
+      // Nobody settles them who can't change the text.
+      const maySettle = editor.getMode() !== "view";
       const bar = el("div", "cw-review-actions");
-      bar.append(
+      if (maySettle) bar.append(
         mkBtn("cw-btn cw-btn-accept cw-btn-sm", "✓ Accept all", () => { editor.acceptAllSuggestions(); editor.focus(); }),
         mkBtn("cw-btn cw-btn-reject cw-btn-sm", "✗ Reject all", () => { editor.rejectAllSuggestions(); editor.focus(); }),
       );
-      body.append(bar);
+      if (maySettle) body.append(bar);
       for (const s of review.suggestions) {
         const card = el("div", "cw-sug");
         card.style.setProperty("--cw-author", colorForId(s.author.id));
@@ -4227,7 +4350,7 @@ if (toolbar) {
         meta.textContent = `${authorName(s.author)} · ${timeAgo(s.createdAt)}`;
         top.append(kind, meta);
         const actions = el("div", "cw-sug-actions");
-        actions.append(
+        if (maySettle) actions.append(
           mkBtn("cw-btn cw-btn-accept cw-btn-sm", "✓ Accept", () => { editor.acceptSuggestion(s.id); editor.focus(); }),
           mkBtn("cw-btn cw-btn-reject cw-btn-sm", "✗ Reject", () => { editor.rejectSuggestion(s.id); editor.focus(); }),
         );
@@ -5186,6 +5309,8 @@ if (toolbar) {
         { kind: "item", label: "Page break", onClick: () => editor.dispatch(insertPageBreak()) },
         { kind: "item", label: "Table of contents", onClick: () => editor.dispatch(insertTocCmd()) },
         { kind: "item", label: "Footnote", onClick: () => editor.dispatch(insertFootnoteCmd()) },
+        { kind: "item", label: "Caption…", onClick: () => editor.openCaptionDialog() },
+        { kind: "item", label: "Cross-reference…", onClick: () => editor.openCrossReferenceDialog() },
         { kind: "sep" },
         { kind: "item", label: "More commands…", onClick: () => showCommandPalette(gatherPaletteCommands(), surfaces) },
       ];
@@ -5401,7 +5526,10 @@ if (toolbar) {
       const ranges = editor.getSelectedRanges().filter((r) => r.end > r.start);
       if (ranges.length === 0) return null;
       const sum: TextCounts = { words: 0, chars: 0, charsNoSpaces: 0, paragraphs: 0 };
-      for (const { para, start, end } of ranges) {
+      const { doc: shown, ranges: differ } = resolveReferences(editor.getDocument());
+      for (const range of ranges) {
+        const para = blockById(shown, range.para.id) ?? range.para;
+        const [start, end] = [toShownOffset(differ.get(para.id), range.start), toShownOffset(differ.get(para.id), range.end)];
         const whole = start === 0 && end >= textOfRuns(para.runs).length;
         const n = whole ? countParagraph(para) : countRuns(sliceRuns(para.runs, start, end));
         for (const k of ["words", "chars", "charsNoSpaces", "paragraphs"] as const) sum[k] += n[k];
@@ -5806,7 +5934,12 @@ if (!readonly) {
     }
   };
 
-  const manager = createContextToolbarManager({ scrollEl: app, signal: teardown.signal });
+  const FORMATTING = new Set(["image", "shape", "table", "equation", "list", "toc", "text-format", "insert-menu"]);
+  const manager = createContextToolbarManager({
+    scrollEl: app,
+    signal: teardown.signal,
+    suppressed: (t) => editor.getMode() === "view" && FORMATTING.has(t.id),
+  });
 
   // Image bar (priority 30) — the highest, so a selected image always wins.
   // Run `fn` with the selected object's id (the image or equation the bar acts on).
@@ -5880,6 +6013,7 @@ if (!readonly) {
   manager.register(
     createLinkContextToolbar({
       linkUrl: () => editor.linkAtCaret(),
+      canEdit: () => editor.getMode() !== "view",
       hasRangeSelection: isRangeSelection,
       inToc: () => editor.caretInToc(),
       anchorRect: () => editor.getSelectionAnchorRect(),
@@ -5946,7 +6080,9 @@ if (!readonly) {
   manager.register(
     createEquationContextToolbar({
       anchorRect: () => editor.getSelectedEquationRect(),
+      canNumber: () => editor.canNumberEquation(editor.getSelectedObject() ?? ""),
       actions: {
+        number: () => withSelectedObject((id) => dispatchFocus(numberEquationCmd(id))),
         edit: () => editor.editSelectedEquation(), // opens the equation dialog — keep its focus
         alignLeft: () => withSelectedObject((id) => dispatchFocus(setEquationAlignCmd(id, "left"))),
         alignCenter: () => withSelectedObject((id) => dispatchFocus(setEquationAlignCmd(id, "center"))),
@@ -5962,7 +6098,11 @@ if (!readonly) {
   // Review bar (priority 26) — caret inside a comment thread or a suggestion.
   manager.register(
     createReviewContextToolbar({
-      review: () => editor.reviewAtCaret(),
+      review: () => {
+        const at = editor.reviewAtCaret();
+        if (!at || editor.getMode() !== "view") return at;
+        return access === "comment" && at.kind === "comment" ? at : null; // accepting changes the text
+      },
       hasRangeSelection: isRangeSelection,
       anchorRect: () => editor.getSelectionAnchorRect(),
       actions: {
@@ -6003,6 +6143,7 @@ if (!readonly) {
   manager.register(
     createTocContextToolbar({
       inToc: () => editor.caretInToc(),
+      inCaptionList: () => editor.captionListAtCaret() !== null,
       hasRangeSelection: isRangeSelection,
       anchorRect: () => editor.getSelectionAnchorRect(),
       update: () => {
@@ -6010,7 +6151,8 @@ if (!readonly) {
         // refreshes entry text, preserving the TOC's look. `recalculateToc` alone only
         // rewrites a literal "\t<number>", which imported entries don't carry (their
         // page number is paint-live) — so it would silently do nothing here.
-        editor.dispatch(updateTocFieldCmd());
+        const list = editor.captionListAtCaret();
+        editor.dispatch(list !== null ? updateCaptionListCmd(list) : updateTocFieldCmd());
         editor.focus();
       },
     }),
@@ -6047,6 +6189,9 @@ if (!readonly) {
           { kind: "item", label: "Page break", onClick: insert(insertPageBreak()) },
           { kind: "item", label: "Table of contents", onClick: insert(insertTocCmd()) },
           { kind: "item", label: "Footnote", onClick: insert(insertFootnoteCmd()) },
+          { kind: "item", label: "Caption…", onClick: () => editor.openCaptionDialog() },
+          { kind: "item", label: "List of figures…", onClick: () => editor.openCaptionListDialog() },
+          { kind: "item", label: "Cross-reference…", onClick: () => editor.openCrossReferenceDialog() },
           { kind: "sep" },
           // Shapes were reachable only from the ribbon Insert → shapes popover; surface
           // them in the inline ＋ menu too so inline-menu users can discover them (A4).
@@ -6268,6 +6413,7 @@ const handle: EditorHandle = {
   exportPdf: () => exportBlob("pdf"),
   exportText,
   print,
+  compareWith: (other) => compareWith(other),
   share: () => goOnlineWithCurrentDoc(),
   getDocId: () => collabId,
   getShareLink: () => shareLink,

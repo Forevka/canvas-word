@@ -106,12 +106,35 @@ of each edit and comment from the token, whatever the client claims.
 document until it is accepted, so the server can't tell it from a direct edit. Someone
 with a `write` token and their own client could edit directly.
 
+## Guests
+
+Somebody without an account, who came by a public link, gets a token like anyone else. Give
+each their own random `sub` that starts with `guest:`, and keep it with them, in a cookie for example:
+
+```js
+const id = (cookies.guest ??= `guest:${crypto.randomUUID()}`);
+docToken({ id, name: `${askedName || "Guest"} (guest)` }, docId, "comment");
+```
+
+- **The server tells people apart by `sub` only.** Two people with the same one are the same person
+  to it: each can edit and delete what the other wrote. So never use one `sub` for all
+  guests, and never one that a guest can choose.
+- **A name proves nothing.** If guests type their own, one can call themselves "Ada Lovelace". Add
+  something that a guest can't leave out, as above. Without a name they appear as "Anonymous".
+- **Don't let your own users' ids start with `guest:` or `word:`.** The authors in a Word file
+  are `word:` and their name.
+- Someone who loses the cookie comes back as somebody else, and can't edit what they wrote before.
+- Pass the same id and name to the editor as `user`, so that it shows their comments as theirs right away.
+- Any number of guests may have a document open. Those who can only read or comment aren't
+  added to the server's list of users.
+
 ## Your backend talking to the server
 
 Create an API key in the dashboard and send it as `X-API-Key`. It can upload, read,
 export and delete every document in its namespace, so keep it on your backend. Deleting is
 only possible this way: a user's token never allows it, whatever the role. The dashboard's
-own login works the same way.
+own login works the same way, and so do size, versions and open connections of documents
+(`GET /docs/:id/info`, `POST /docs/info`).
 
 ## Several keys, several apps
 

@@ -26,7 +26,7 @@ your config survives editor upgrades. Discover current ids — built-in and cust
 runtime:
 
 ```ts
-api.tabs();            // ["file","home","insert","layout","references","review","table","view", …]
+api.tabs();            // ["file","home","insert","layout","references","mailings","review","table","view", …]
 api.groups("home");    // ["home.clipboard","home.font","home.paragraph","home.styles","home.editing"]
 api.items("home.font"); // ["home.font.bold","home.font.italic", …]
 ```

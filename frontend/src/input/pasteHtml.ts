@@ -2,7 +2,7 @@
 // of our model. Nothing here depends on the document it goes into: editor/paste.ts gives
 // the pieces its styles, lists and ids.
 
-import { levelIndentPx, type CharStyle, type ListNumberFormat, type ParaStyle } from "@cw/shared";
+import { isHiddenBookmark, levelIndentPx, type CharStyle, type ListNumberFormat, type ParaStyle } from "@cw/shared";
 
 export interface PastedRun {
   text: string;
@@ -10,9 +10,19 @@ export interface PastedRun {
   style: Partial<CharStyle>;
 }
 
+/** What a cross-reference points at (offsets in the text of its paragraph). */
+export interface PasteTarget {
+  name: string;
+  start: number;
+  end: number;
+  whole?: true;
+}
+
 export interface PastedText {
   kind: "text";
   runs: PastedRun[];
+  /** From a document of ours, as are `Pasted.fields`. */
+  targets?: PasteTarget[];
   /** "heading 1" to "heading 6", "title" or "subtitle". */
   named?: string;
   /** `list` is an index into `Pasted.lists`. */
@@ -58,6 +68,8 @@ export interface PastedLevel {
 export interface Pasted {
   blocks: PastedBlock[];
   lists: PastedLevel[][];
+  /** The instructions of the fields that runs belong to, by their `fieldId`. */
+  fields?: Record<string, string>;
   /** A piece of a line, which goes into the paragraph at the caret. */
   inline: boolean;
   /** Pictures that the clipboard only gives an address of. */
@@ -229,6 +241,7 @@ const isBlank = (runs: PastedRun[]): boolean => runs.every((r) => /^[ \u00a0\v]*
 class Reader {
   readonly lists: PastedLevel[][] = [];
   missingImages = 0;
+  private readonly fields: Record<string, string> = {};
   private out: PastedBlock[] = [];
   private runs: PastedRun[] = [];
   /** What the next paragraph that ends is. */
@@ -245,7 +258,7 @@ class Reader {
     this.end();
     const only = this.out.length === 1 ? this.out[0]! : null;
     const inline = only?.kind === "text" && !only.named && !only.list && !only.para.borders;
-    return { blocks: this.out, lists: this.lists, inline, missingImages: this.missingImages };
+    return { blocks: this.out, lists: this.lists, ...(Object.keys(this.fields).length > 0 ? { fields: this.fields } : {}), inline, missingImages: this.missingImages };
   }
 
   private css(el: HtmlNode): Css {
@@ -333,6 +346,12 @@ class Reader {
       delete inner.color;
       delete inner.underline;
     } else if (inner.color && !inner.highlightColor && tooLight(inner.color)) delete inner.color;
+    const field = attr("data-cw-field");
+    const bar = field.indexOf("|");
+    if (bar > 0) {
+      inner.fieldId = field.slice(0, bar);
+      this.fields[inner.fieldId] = field.slice(bar + 1);
+    }
     const keep = css.has("white-space") ? /^pre|break-spaces/.test(css.get("white-space")!) : pre || tag === "PRE";
 
     if (tag === "UL" || tag === "OL") return this.list(node, tag, inner, attr, css);
@@ -340,6 +359,8 @@ class Reader {
 
     this.end();
     this.next = this.paragraph(tag, css, attr, node);
+    const targets = parseTargets(attr("data-cw-targets"));
+    if (targets) this.next.targets = targets;
     if (this.next.named) {
       // The document's own heading style decides how it looks.
       this.children(node, {}, keep);
@@ -533,14 +554,27 @@ class Reader {
 }
 
 function headingStyle(style: Partial<CharStyle>): Partial<CharStyle> {
-  const { italic, underline, strikethrough, verticalAlign, link } = style;
+  const { italic, underline, strikethrough, verticalAlign, link, fieldId } = style;
   return {
     ...(italic ? { italic } : {}),
     ...(underline ? { underline } : {}),
     ...(strikethrough ? { strikethrough } : {}),
     ...(verticalAlign ? { verticalAlign } : {}),
     ...(link ? { link } : {}),
+    ...(fieldId ? { fieldId } : {}),
   };
+}
+
+/** Anybody can write to the clipboard, so this may be anything. */
+function parseTargets(json: string): PasteTarget[] | undefined {
+  if (!json) return undefined;
+  try {
+    const all = JSON.parse(json) as PasteTarget[];
+    const good = all.filter((t) => typeof t.name === "string" && isHiddenBookmark(t.name) && Number.isInteger(t.start) && Number.isInteger(t.end) && t.start >= 0 && t.end > t.start);
+    return good.length > 0 ? good : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function findAll(node: HtmlNode, tag: string, out: HtmlNode[] = []): HtmlNode[] {

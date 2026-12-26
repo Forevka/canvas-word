@@ -173,6 +173,22 @@ public sealed class DocumentBuilder : StoryBuilderBase<DocumentBuilder>
         return this;
     }
 
+    /// <summary>Insert a list of the captions with this label (a "list of figures") and their pages,
+    /// filled in at Build(). There can be one of each label.</summary>
+    public DocumentBuilder ListOfCaptions(string label = "Figure", TocOptions? opts = null)
+    {
+        if (opts is not null) JsScope.InvokeMethod("listOfCaptions", label, opts.ToJs(Engine));
+        else JsScope.InvokeMethod("listOfCaptions", label);
+        return this;
+    }
+
+    /// <summary>Number the heading styles as a multilevel list. Call BEFORE adding headings.</summary>
+    public DocumentBuilder NumberHeadings(HeadingNumbering kind = HeadingNumbering.Decimal)
+    {
+        JsScope.InvokeMethod("numberHeadings", EnumJs.Headings(kind));
+        return this;
+    }
+
     /// <summary>End the current section and start a new one on the next page.</summary>
     public DocumentBuilder SectionBreak(SectionBreakOptions? opts = null)
     {

@@ -4,6 +4,7 @@
 import type { Block, Document, Paragraph, Run } from "./model/document";
 import type { Stylesheet } from "./model/stylesheet";
 import { BAND_CONTAINERS } from "./model/document";
+import { resolveReferences } from "./references";
 
 export interface TextCounts {
   words: number;
@@ -137,7 +138,8 @@ export function leftOut(doc: Document, options: CountOptions): Set<string> {
   return ids;
 }
 
-export function countDocument(doc: Document, options: CountOptions = {}): TextCounts {
+export function countDocument(model: Document, options: CountOptions = {}): TextCounts {
+  const { doc } = resolveReferences(model); // captions and cross-references as they read
   const total = nothing();
   const addBlocks = (blocks: Block[]): void => {
     for (const b of blocks) {

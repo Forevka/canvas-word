@@ -24,6 +24,9 @@ describe("which words are checked", () => {
   it("leaves out a word that something hidden is part of", () => {
     expect(texts(para("p", "un", ["secret", { hidden: true }], "seen word"))).toEqual(["word"]);
   });
+  it("leaves out what a field shows", () => {
+    expect(texts(para("p", "Dear ", ["«Frist Name»", { fieldId: "f" }], ", hello"))).toEqual(["Dear", "hello"]);
+  });
   it("uses the language of the text, and skips what is hidden or marked as no language", () => {
     const p = para("p", "one ", ["zwei ", { lang: { val: "de-DE" } }], ["none ", { lang: { val: "zxx" } }], ["gone ", { hidden: true }], ["שלום", { lang: { val: "en-US", bidi: "he-IL" } }]);
     expect(wordsOf(p, "en").map((w) => `${w.text} ${w.language}`)).toEqual(["one en", "zwei de-DE", "שלום he-IL"]);
