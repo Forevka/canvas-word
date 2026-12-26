@@ -37,10 +37,10 @@ const LATER: Record<Exclude<Op["type"], keyof Version1>, number> = { setWordGoal
  *  anything about the document: a version that doesn't know the field carries the operation out
  *  without it, and gets something else. */
 type NewFields = { [T in keyof Version1]: Exclude<keyof Extract<Op, { type: T }>, "type" | Version1[T][number] | NotForTheDocument> }[keyof Version1];
-/** Carrying the operation out doesn't need these. `suggestion` is for the review layer, the others
+/** Carrying the operation out doesn't need these. `suggestion` and `back` are for the review layer, the others
  *  tell the server how to fit it to others. (With `moved`, comments and bookmarks stay on the block,
  *  too. In a version that doesn't know it, they go to the next one until it loads the document again.) */
-type NotForTheDocument = "breakChanges" | "change" | "changes" | "after" | "before" | "moved" | "index" | "suggestion";
+type NotForTheDocument = "breakChanges" | "change" | "changes" | "after" | "before" | "moved" | "index" | "suggestion" | "back";
 const noNewFields: [NewFields] extends [never] ? true : NewFields = true;
 
 /** What a document can hold since version 1, by where it is, and what an older version makes
@@ -80,7 +80,7 @@ const HOLDS_MORE: {
   document: { watermark: "not shown, and kept", tocs: "kept", wordGoal: "kept", sumParagraphSpacing: "kept; the spaces are added up there in every document", sources: "kept, and a .docx saved there lacks them", citationSettings: "kept" },
   // setSectionProps names it: an older server would leave it out, so the editor doesn't offer it there.
   section: { pageNumberFormat: "shows 1, 2, 3; its page setup sends no format, which keeps it" },
-  bookmark: { whole: "lost once it moves the start: see below" },
+  bookmark: { lost: "leaves the bookmark where its text was when that comes back", whole: "lost once it moves the start: see below" },
   breakType: { continuous: "starts a new page, and is kept" },
   field: { SEQ: "shows the stored text", STYLEREF: "shows the stored text", NOTEREF: "shows the stored text", MERGEFIELD: "shows the stored text", CITATION: "shows the stored text; what is typed at its end goes into it there, and is taken out again here" },
   pages: { ofSection: "shows the pages of the document" },

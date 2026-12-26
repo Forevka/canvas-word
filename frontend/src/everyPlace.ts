@@ -142,7 +142,7 @@ export const everyPlace = (): Document => {
     watermark: TEXT_WATERMARK, stylesheet: { styles: [{ id: "Normal", name: "Normal", char: {}, para: {} }, heading, { id: "Strong", name: "Strong", type: "character", char: { bold: true }, para: {} }], defaultStyleId: "Normal", carried: { "w:latentStyles": "<w:latentStyles/>" } },
     lists: { list: { id: "list", levels: [level, level], carried: { "w:multiLevelType": "<w:multiLevelType/>" } } }, tableStyles: { Grid: tableStyle },
     footnotes: { fn: [paragraph("fn1", [run("A footnote")])] }, endnotes: { en: [paragraph("en1", [run("An endnote")])] }, sdts: { control },
-    bookmarks: { _Ref1: { start: { blockId: "heading", offset: 0 }, end: { blockId: "heading", offset: 7 }, whole: true }, _Ref2: { start: { blockId: "special", offset: 0 }, end: { blockId: "special", offset: 4 } } },
+    bookmarks: { _Ref1: { start: { blockId: "heading", offset: 0 }, end: { blockId: "heading", offset: 7 }, whole: true }, _Ref2: { start: { blockId: "special", offset: 0 }, end: { blockId: "special", offset: 4 } }, mark: { start: { blockId: "special", offset: 1 }, end: { blockId: "special", offset: 1 }, lost: { start: [{ block: "gone", offset: 2 }], end: [{ block: "special", cut: 5, offset: 3, near: [3, 7, 2, 9] }] } } },
     tocInstruction: ' TOC \\o "1-3" ', tocAnchorBlockId: "contents", tocs: { figures: { instruction: ' TOC \\c "Figure" ' } },
     fields: { ...Object.fromEntries(inText.map((type) => [type, def(type, type as keyof typeof specs)])), page: def("page", "PAGE"), pages: def("pages", "NUMPAGES"), custom: { id: "custom", instruction: " MINE ", name: "MINE", kind: "custom", data: ["AA==", ""], startsBefore: true, endsAfter: true } },
     defaultTabStopPx: 48, sumParagraphSpacing: true, compatSettings: [{ name: "compatibilityMode", uri: "http://schemas.microsoft.com/office/word", val: "15" }], docId: "00000001", wordGoal: 500,
@@ -181,7 +181,7 @@ export const everyReview = (): ReviewLayer =>
       structural("s9", "table", { type: "setTableStructure", tableId: "table", rows: [table.rows[0]!], change: { row: { index: 1, back: false } } }, { type: "setTableStructure", tableId: "table", rows: table.rows, change: { row: { index: 1, back: true } } }),
     ],
     threads: [{
-      id: "t1", anchor: { start: { blockId: "last", offset: 0 }, end: { blockId: "last", offset: 4 } }, status: "open",
+      id: "t1", anchor: { start: { blockId: "last", offset: 0 }, end: { blockId: "last", offset: 4 } }, lost: { start: [{ block: "gone", offset: 1, near: [1, 5, 0, 0] }] }, status: "open",
       comments: [{ id: "c1", author: { id: "u1", firstName: "Ada", lastName: "L" }, body: [run("Why?")], createdAt: 1, editedAt: 2, mentions: [{ id: "u2", firstName: "Bo", lastName: "M" }] }],
     }],
   });

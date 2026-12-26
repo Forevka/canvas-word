@@ -7,7 +7,7 @@ import { createSpelling, withoutDeleted, type SpellcheckOptions, type Word } fro
 import { createSurfaceManager, type SurfaceManager } from "./ui/surfaceManager";
 import type { Block, CharStyle, Document, EmphasisMark, ImageBlock, Paragraph, ParaStyle, ShapeBlock, ShapePreset, TableBlock, UnderlineStyle } from "@cw/shared";
 import { isInCell, joinLines, parseTocInstruction } from "@cw/shared";
-import type { DocPosition, DocSelection, UserInfo } from "@cw/shared";
+import type { CommentThread, DocPosition, DocSelection, UserInfo } from "@cw/shared";
 import { isCollapsed, colorForId, userDisplayName, freshId, DEFAULT_CHAR_STYLE } from "@cw/shared";
 import type { ResolvedBehavior, ResolvedTheme } from "./config";
 import { INDENT_STEP_PX, ZOOM_STEP } from "./uiConstants";
@@ -2449,10 +2449,16 @@ export function createEditor(
     const before = doc;
     entry.inverseOps = onlyOwnEdits(before, entry.inverseOps, entry.ops);
     const suggestions = new Map(review.suggestions.map((s) => [s.id, s]));
+    const threads = new Map(review.threads.map((t) => [t.id, t]));
+    const placed = (t: CommentThread): CommentThread => {
+      const now = threads.get(t.id);
+      return now ? { ...now, status: t.status, comments: t.comments } : t;
+    };
     const { applied, inverses, cut } = runOps(keepingCited(before, entry.inverseOps), true);
     entry.ops = inverses;
-    // Doing it again brings the suggestions back as they are now, with what was typed on.
-    const made = (entry.reviewOps ?? []).map((op) => (op.type === "addSuggestion" ? { ...op, s: suggestions.get(op.s.id) ?? op.s } : op));
+    // Doing it again brings the suggestions back as they are now, with what was typed on, and
+    // comments where they are now.
+    const made = (entry.reviewOps ?? []).map((op) => (op.type === "addSuggestion" ? { ...op, s: suggestions.get(op.s.id) ?? op.s } : op.type === "addThread" ? { ...op, t: placed(op.t) } : op));
     entry.reviewOps = [...cut(made), ...made];
     if (inverses.some((op) => op.type === "setSource")) entry.citing = citingNow(doc.fields);
     // Undo is a real forward edit in history terms — record the inverse ops it
