@@ -83,7 +83,7 @@ w:r
 ├─ w:br (@w:type) ......................... ✅ page/column → break; line break → "\v" in the text; @w:clear dropped
 ├─ w:cr ................................... ✅ line break, written as w:br
 ├─ w:sym (symbol glyph) ................... ✅ symbol {font,char}; font set so it paints
-├─ w:drawing (inline/anchor image) ........ ✅ see Drawing section
+├─ w:drawing (inline/anchor image) ........ ✅ see Drawing section; w:pPr/w:spacing of its paragraph ↔ spacing of the block
 ├─ w:fldChar / w:instrText ................ ✅ complex fields — see Fields
 ├─ w:footnoteReference .................... ✅ footnoteRef
 ├─ w:endnoteReference ..................... ✅ endnoteRef
@@ -460,7 +460,7 @@ w:pict → …                                  (import-only → DrawingML on re
 
 ```
 m:oMath (inline) ........................ ✅ CharStyle.equation (MathML AST)
-m:oMathPara (display) ................... ✅ EquationBlock, wrapped in a w:p (#193)
+m:oMathPara (display) ................... ✅ EquationBlock, wrapped in a w:p (#193); w:pPr/w:spacing of that ↔ EquationBlock.spacing
 m:oMathParaPr/m:jc (alignment) .......... ✅ EquationBlock.align
 display equation size (drag-to-resize) .. ✅ EquationBlock.scale ↔ w:p/w:pPr/w:rPr/w:sz
 ```

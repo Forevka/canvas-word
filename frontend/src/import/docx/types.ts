@@ -684,6 +684,8 @@ export interface IRMath {
    *  (w:pPr/w:rPr/w:sz relative to the base display size) — mapped onto
    *  EquationBlock.scale. Absent when the equation is at its default size. */
   scale?: number;
+  /** Those of the paragraph it stands in, for the space around it. */
+  props?: IRParaProps;
   /** Custom-field result membership — mapped onto Block.fieldId. */
   fieldId?: string;
   /** Block-level content-control ancestry — mapped onto Block.sdtPath. */

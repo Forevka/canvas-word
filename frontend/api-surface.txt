@@ -1245,6 +1245,7 @@
 ./query interface EquationBlock.revision
 ./query interface EquationBlock.scale?
 ./query interface EquationBlock.sdtPath?
+./query interface EquationBlock.spacing?
 ./query interface FieldDef
 ./query interface FieldDef.id
 ./query interface FieldDef.instruction
@@ -1269,6 +1270,7 @@
 ./query interface ImageBlock.revision
 ./query interface ImageBlock.rotation?
 ./query interface ImageBlock.sdtPath?
+./query interface ImageBlock.spacing?
 ./query interface ImageBlock.src
 ./query interface ImageBlock.widthPx
 ./query interface ImageBlock.wrap?

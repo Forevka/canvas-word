@@ -10,9 +10,9 @@ import {
   type RichInlineCursor,
   type RichInlineLineRange,
 } from "@chenglou/pretext/rich-inline";
-import type { Block, CharStyle, CustomBlock, Document, EquationBlock, ImageBlock, LineNumbering, PageNumFmt, Paragraph, ParaStyle, Run, SectionBreakType, SectionProps, ShapeBlock, TableBlock, TableCell, TabStop } from "@cw/shared";
+import type { Block, CellBorder, CharStyle, CustomBlock, Document, EquationBlock, ImageBlock, LineNumbering, ObjectSpacing, PageNumFmt, Paragraph, ParaStyle, Run, SectionBreakType, SectionProps, ShapeBlock, TableBlock, TableCell, TabStop } from "@cw/shared";
 import { getBlockType } from "../blockRegistry";
-import { AUTO_PARA_SPACING_PX, continuesPage, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, resolveSections, sameSheet, sliceRuns } from "@cw/shared";
+import { AUTO_PARA_SPACING_PX, CARRIED_OBJECT, continuesPage, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, resolveSections, sameSheet, sliceRuns } from "@cw/shared";
 import { displayDocument, isCaptionStyle, modelRange, paraBorderSpacePx, toModelOffset, type References, type ShownRange } from "@cw/shared";
 import { pagedBands, type PagedBands } from "./pageReferences";
 import { placeLists } from "./derivedText";
@@ -83,7 +83,8 @@ const listLevelIn = (lists: NonNullable<Document["lists"]>, style: ParaStyle): L
  *  Set like the lists. */
 let activeJoins = new Map<string, { above?: true; below?: true }>();
 
-/** By block id: the space over and under each paragraph, without its borders. Set like the lists. */
+/** By block id: the space over and under each paragraph, without its borders, and each object
+ *  between them. Set like the lists. */
 let activeSpaces = new Map<string, { over: number; under: number }>();
 /** Whether the space after a paragraph and the space before the next are added up, and
  *  whether a paragraph that begins a page by itself keeps its space before there. */
@@ -92,35 +93,63 @@ let activeSpacing = { sum: false, atPageBreak: true };
 /** Word's automatic space between paragraphs: 14 pt. */
 const AUTO_SPACE_PX = (14 * 96) / 72;
 
-/** Notes the space around the paragraphs of a story, and of the cells of its tables. As in
- *  Word it is the larger of the space after one and the space before the next. */
-function spaceParagraphs(blocks: Block[], inCell = false): void {
-  // What floats isn't between two paragraphs.
-  const flow = blocks.filter((b) => !((b.kind === "image" || b.kind === "shape") && (b.anchor || b.wrap === "square")) && !(b.kind === "paragraph" && isHiddenLayoutSkip(b)));
+/** Whether a block has a place of its own between those above and below it, and doesn't float. */
+const standsInFlow = (b: Block): boolean =>
+  b.kind === "image" ? !b.anchor && (b.wrap !== "square" || b.align === "center") : b.kind !== "shape" || (!b.anchor && b.wrap !== "square");
+
+const NO_SPACING: ObjectSpacing = { spaceBeforePx: 0, spaceAfterPx: 0 };
+
+/** The spacing of a paragraph, or of an object that has the place of one. Tables have none, and
+ *  the blocks of the host have a fixed one. */
+const spacingOf = (b: Block | undefined): ObjectSpacing | undefined => {
+  if (!b || b.kind === "table" || (b.kind === "custom" && b.customType !== CARRIED_OBJECT)) return undefined;
+  return b.kind === "paragraph" ? b.style : (b.spacing ?? NO_SPACING);
+};
+
+/** The space around a block of the host: beside text, and below it in a cell. */
+const HOST_BLOCK_GAP_PX = 12;
+const HOST_BLOCK_CELL_GAP_PX = 4;
+
+/** Notes the space around the paragraphs and objects of a story, and of the cells of its tables.
+ *  As in Word it is the larger of the space after one and the space before the next. `place`:
+ *  the text of the pages, a cell, or a header, footer, note or text box. */
+function spaceParagraphs(blocks: Block[], place: "page" | "cell" | "band" = "band"): void {
+  const flow = blocks.filter((b) => standsInFlow(b) && !(b.kind === "paragraph" && isHiddenLayoutSkip(b)));
   const listed = (b: Block | undefined): boolean => b?.kind === "paragraph" && b.style.list !== undefined;
   // One that was given another space since is no longer automatic.
   const auto = (on: boolean | undefined, px: number): boolean => !activeSpacing.sum && on === true && px === AUTO_PARA_SPACING_PX;
-  const after = (p: Paragraph, next: Block | undefined): number => {
-    if (!auto(p.style.spaceAfterAuto, p.style.spaceAfterPx)) return p.style.spaceAfterPx;
-    return (listed(p) && listed(next)) || (inCell && !next && !listed(p)) ? 0 : AUTO_SPACE_PX;
+  const after = (b: Block, s: ObjectSpacing, next: Block | undefined): number => {
+    if (!auto(s.spaceAfterAuto, s.spaceAfterPx)) return s.spaceAfterPx;
+    return (listed(b) && listed(next)) || (place === "cell" && !next && !listed(b)) ? 0 : AUTO_SPACE_PX;
   };
-  const before = (p: Paragraph, prev: Block | undefined): number => {
-    if (!auto(p.style.spaceBeforeAuto, p.style.spaceBeforePx)) return p.style.spaceBeforePx;
-    return !prev || (listed(p) && listed(prev)) ? 0 : AUTO_SPACE_PX;
+  const before = (b: Block, s: ObjectSpacing, prev: Block | undefined): number => {
+    if (!auto(s.spaceBeforeAuto, s.spaceBeforePx)) return s.spaceBeforePx;
+    return !prev || (listed(b) && listed(prev)) ? 0 : AUTO_SPACE_PX;
   };
   flow.forEach((b, i) => {
-    if (b.kind === "table") for (const row of b.rows) for (const cell of row.cells) spaceParagraphs(cell.blocks, true);
-    if (b.kind !== "paragraph") return;
+    if (b.kind === "table") {
+      for (const row of b.rows) for (const cell of row.cells) spaceParagraphs(cell.blocks, "cell");
+      return;
+    }
     const prev = flow[i - 1];
     const next = flow[i + 1];
+    const own = spacingOf(b);
+    if (!own) {
+      const beside = (other: Block | undefined): number => (place === "page" && (!other || other.kind === "paragraph") ? HOST_BLOCK_GAP_PX : 0);
+      activeSpaces.set(b.id, { over: beside(prev), under: place === "cell" ? HOST_BLOCK_CELL_GAP_PX : beside(next) });
+      return;
+    }
     // Contextual spacing (w:contextualSpacing): none on the side of a paragraph of the same style.
-    const tight = (other: Block | undefined): boolean => b.style.contextualSpacing === true && other?.kind === "paragraph" && other.style.namedStyle === b.style.namedStyle;
-    const covered = prev?.kind === "paragraph" && !activeSpacing.sum ? after(prev, b) : 0;
-    activeSpaces.set(b.id, { over: tight(prev) ? 0 : Math.max(0, before(b, prev) - covered), under: tight(next) ? 0 : after(b, next) });
+    const tight = (other: Block | undefined): boolean =>
+      b.kind === "paragraph" && b.style.contextualSpacing === true && other?.kind === "paragraph" && other.style.namedStyle === b.style.namedStyle;
+    const above = spacingOf(prev);
+    const covered = prev && above && !activeSpacing.sum ? after(prev, above, b) : 0;
+    activeSpaces.set(b.id, { over: tight(prev) ? 0 : Math.max(0, before(b, own, prev) - covered), under: tight(next) ? 0 : after(b, own, next) });
   });
 }
 
-const spaceOf = (p: Paragraph): { over: number; under: number } => activeSpaces.get(p.id) ?? { over: p.style.spaceBeforePx, under: p.style.spaceAfterPx };
+const spaceOf = (b: Block): { over: number; under: number } =>
+  activeSpaces.get(b.id) ?? (b.kind === "paragraph" ? { over: b.style.spaceBeforePx, under: b.style.spaceAfterPx } : { over: 0, under: 0 });
 
 /** Whether two neighbours share one box, as in Word: the same borders between the same edges. */
 function sharesBox(a: Paragraph, b: Paragraph): boolean {
@@ -414,7 +443,7 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
       doc = display.doc;
       const paged = display.pages && pagedBands(display.pages);
       joinBoxes(doc.blocks);
-      spaceParagraphs(doc.blocks);
+      spaceParagraphs(doc.blocks, "page");
       widthsKept = resolveSections(doc).reduce((n, s) => Math.max(n, s.props.columns?.cols?.length ?? 0), 2);
       touched = rawBand === null ? new Set<string>() : null;
       touchedBands = rawBand === null ? new Set<string>() : null;
@@ -550,6 +579,8 @@ interface Extent {
   font: number;
 }
 
+type LineSpacing = Pick<ParaStyle, "lineHeight" | "lineRule" | "lineHeightPx">;
+
 const NO_EXTENT: Extent = { above: 0, below: 0, font: 0 };
 
 const highest = (a: Extent, b: Extent): Extent => ({
@@ -560,7 +591,7 @@ const highest = (a: Extent, b: Extent): Extent => ({
 
 /** A line spacing below single takes its part of the font's height away from each thing in
  *  the line, but nothing of what a picture or a raised text has more than that. */
-const spacingCut = (p: ParaStyle): number =>
+const spacingCut = (p: LineSpacing): number =>
   p.lineRule === undefined ? Math.max(0, 1 - p.lineHeight) : 0;
 
 function textExtent(p: ParaStyle, style: CharStyle, text = ""): Extent {
@@ -606,7 +637,7 @@ function markerExtent(p: Paragraph): Extent {
  *  spacing times the font's height, what is more than single below the text. "atLeast": what
  *  it lacks is added above. "exact": that height, whatever is in it, four fifths of it above
  *  the baseline. */
-function lineBoxOf(p: ParaStyle, { above, below, font }: Extent): { height: number; ascent: number; leading?: number } {
+function lineBoxOf(p: LineSpacing, { above, below, font }: Extent): { height: number; ascent: number; leading?: number } {
   const natural = above + below;
   if (p.lineRule === "exact") {
     const height = p.lineHeightPx ?? natural;
@@ -619,6 +650,35 @@ function lineBoxOf(p: ParaStyle, { above, below, font }: Extent): { height: numb
   const leading = Math.max(0, p.lineHeight - 1) * font;
   return { height: natural + leading, ascent: above, ...(leading > 0 ? { leading } : {}) };
 }
+
+/** The line of an object that stands by itself. */
+interface ObjectLine {
+  height: number;
+  /** Where the object begins, from the line's top. Above it where the line is lower than the object. */
+  top: number;
+  leading?: number;
+  /** An exact line height that is lower than the object cuts it off, as in Word. */
+  cut?: true;
+}
+
+/** The line that holds an object with so much above and below its baseline. */
+function objectLine(b: ImageBlock | ShapeBlock | EquationBlock | CustomBlock, above: number, below = 0): ObjectLine {
+  const spacing = standsInFlow(b) ? spacingOf(b) : undefined;
+  if (!spacing) return { height: above + below, top: 0 };
+  const p: LineSpacing = { ...spacing, lineHeight: spacing.lineHeight ?? 1 };
+  const { ascent, descent } = b.kind === "equation" ? EQUATION_HEIGHT : naturalHeight(firstFamilyToken(spacing.fontFamily ?? "Calibri"));
+  // An equation without a size of its own has that of the text in Word.
+  const size = b.kind === "equation" && b.scale !== undefined ? EQUATION_DISPLAY_PX * b.scale : (spacing.fontSizePx ?? OBJECT_FONT_PX);
+  const cut = spacingCut(p) * size;
+  // The line of an equation is as high as one of text at least.
+  const least = b.kind === "equation" ? size : 0;
+  const box = lineBoxOf(p, { above: Math.max(above, least * ascent) - cut * ascent, below: Math.max(below, least * descent) - cut * descent, font: (ascent + descent) * size });
+  const top = box.ascent - above;
+  return { height: box.height, top, ...(box.leading ? { leading: box.leading } : {}), ...(p.lineRule === "exact" && top < 0 ? { cut: true } : {}) };
+}
+
+/** The size of the font in an object's line where it isn't known: 11 pt. */
+const OBJECT_FONT_PX = (11 * 96) / 72;
 
 /** What must fit on the page of a line: the leading below its text may reach past the end. */
 const neededHeight = (line: { height: number; leading?: number }): number => line.height - (line.leading ?? 0);
@@ -1453,10 +1513,10 @@ function layoutDocument(
   // rules need full sizes before placement decisions.
   type Measured =
     | { kind: "para"; block: Paragraph; lines: LineBox[] }
-    | { kind: "image"; block: ImageBlock; height: number }
-    | { kind: "shape"; block: ShapeBlock; height: number }
-    | { kind: "equation"; block: EquationBlock; box: MathBox; height: number }
-    | { kind: "custom"; block: CustomBlock; height: number }
+    | { kind: "image"; block: ImageBlock; line: ObjectLine }
+    | { kind: "shape"; block: ShapeBlock; line: ObjectLine }
+    | { kind: "equation"; block: EquationBlock; box: MathBox; line: ObjectLine }
+    | { kind: "custom"; block: CustomBlock; line: ObjectLine }
     | { kind: "table"; block: TableBlock; rows: MeasuredRow[]; colWidths: number[]; height: number; tableWidth: number; xOffset: number };
 
   /** The width a paragraph's lines have in the current column. */
@@ -1484,16 +1544,16 @@ function layoutDocument(
       measured.push({ kind: "para", block, lines: getLines(block, textWidthOf(block)) });
     } else if (block.kind === "image") {
       // Anchored (out-of-flow) images contribute no flow height.
-      measured.push({ kind: "image", block, height: block.anchor ? 0 : block.heightPx });
+      measured.push({ kind: "image", block, line: objectLine(block, block.anchor ? 0 : block.heightPx) });
     } else if (block.kind === "shape") {
       // Anchored (out-of-flow) shapes contribute no flow height; in-flow shapes
       // occupy their box height (issue #217).
-      measured.push({ kind: "shape", block, height: block.anchor ? 0 : block.heightPx });
+      measured.push({ kind: "shape", block, line: objectLine(block, block.anchor ? 0 : block.heightPx) });
     } else if (block.kind === "equation") {
       const box = eqBox(block);
-      measured.push({ kind: "equation", block, box, height: box.ascent + box.descent });
+      measured.push({ kind: "equation", block, box, line: objectLine(block, box.ascent, box.descent) });
     } else if (block.kind === "custom") {
-      measured.push({ kind: "custom", block, height: measureCustom(block, colWidth) });
+      measured.push({ kind: "custom", block, line: objectLine(block, measureCustom(block, colWidth)) });
     } else {
       const t = measureTableCached(block, colWidth, getLines, cellListCtx);
       measured.push({ kind: "table", block, ...t });
@@ -2114,9 +2174,9 @@ function layoutDocument(
     });
   };
 
-  const placeImage = (img: ImageBlock): void => {
+  const placeImage = (img: ImageBlock, line: ObjectLine): void => {
     if (img.anchor) { placeAnchoredImage(img); return; }
-    while (y + img.heightPx > bottomY() && colHasContent()) newPage();
+    while (y + neededHeight(line) > bottomY() && colHasContent()) newPage();
     const floating = img.wrap === "square" && img.align !== "center";
     const slack = colWidth - img.widthPx;
     const x =
@@ -2124,53 +2184,53 @@ function layoutDocument(
     page.blocks.push({
       blockId: img.id,
       x,
-      y,
+      y: y + line.top,
       firstLineIndex: 0,
       lines: [],
-      image: { src: img.src, width: img.widthPx, height: img.heightPx, ...(img.crop ? { crop: img.crop } : {}), ...(img.rotation ? { rotation: img.rotation } : {}) },
+      image: { src: img.src, width: img.widthPx, height: img.heightPx, ...(line.cut ? { clip: { x, y, width: img.widthPx, height: line.height } } : {}), ...(img.crop ? { crop: img.crop } : {}), ...(img.rotation ? { rotation: img.rotation } : {}) },
     });
     if (floating) {
       // Text flows beside the image: register the float, do NOT advance y.
       floats.push({ left: x, right: x + img.widthPx, bottom: y + img.heightPx, side: img.align === "right" ? "right" : "left" });
     } else {
-      y += img.heightPx;
+      y += line.height;
     }
   };
 
-  const placeEquation = (eqb: EquationBlock, box: MathBox): void => {
-    const h = box.ascent + box.descent;
-    while (y + h > bottomY() && colHasContent()) newPage();
+  const placeEquation = (eqb: EquationBlock, box: MathBox, line: ObjectLine): void => {
+    while (y + neededHeight(line) > bottomY() && colHasContent()) newPage();
     const align = eqb.align ?? "center";
     const slack = colWidth - box.width;
     const x = colX() + (align === "center" ? slack / 2 : align === "right" ? slack : 0);
     page.blocks.push({
       blockId: eqb.id,
       x,
-      y,
+      y: y + line.top,
       firstLineIndex: 0,
       lines: [],
-      equation: { box, width: box.width, height: h, baseline: box.ascent },
+      equation: { box, width: box.width, height: box.ascent + box.descent, baseline: box.ascent },
     });
-    y += h;
+    y += line.height;
   };
 
   /** Place a custom block: atomic + full content width (like an image spanning
    *  the column). Breaks to the next page if it doesn't fit. */
-  const placeCustom = (cb: CustomBlock, h: number): void => {
-    if (unequal) h = measureCustom(cb, colWidth);
-    while (y + h > bottomY() && colHasContent()) {
+  const placeCustom = (cb: CustomBlock, line: ObjectLine): void => {
+    const here = (): number => measureCustom(cb, colWidth);
+    if (unequal) line = objectLine(cb, here());
+    while (y + neededHeight(line) > bottomY() && colHasContent()) {
       newPage();
-      if (unequal) h = measureCustom(cb, colWidth);
+      if (unequal) line = objectLine(cb, here());
     }
     page.blocks.push({
       blockId: cb.id,
       x: colX(),
-      y,
+      y: y + line.top,
       firstLineIndex: 0,
       lines: [],
-      custom: { customType: cb.customType, data: cb.data, width: colWidth, height: h },
+      custom: { customType: cb.customType, data: cb.data, width: colWidth, height: here() },
     });
-    y += h;
+    y += line.height;
   };
 
   /** Absolutely-positioned anchored shape (wp:anchor + wp:wrapNone) — mirrors
@@ -2213,21 +2273,21 @@ function layoutDocument(
   /** In-flow drawing shape: block (advances the flow cursor) or square-wrap (floats
    *  at the margin per align, text flows beside — like placeImage). Anchored shapes
    *  go through placeAnchoredShape instead (issue #217). */
-  const placeShape = (sb: ShapeBlock): void => {
+  const placeShape = (sb: ShapeBlock, line: ObjectLine): void => {
     if (sb.anchor) { placeAnchoredShape(sb); return; }
-    while (y + sb.heightPx > bottomY() && colHasContent()) newPage();
+    while (y + neededHeight(line) > bottomY() && colHasContent()) newPage();
     // A square-wrap shape floats at any alignment: left/right hug the margin (text on
     // one side); center sits mid-column with text wrapping on BOTH sides (issue #232).
     const floating = sb.wrap === "square";
     const slack = colWidth - sb.widthPx;
     const x = colX() + (sb.align === "center" ? slack / 2 : sb.align === "right" ? slack : 0);
-    page.blocks.push({ blockId: sb.id, x, y, firstLineIndex: 0, lines: [], shape: placedShapeOf(sb) });
+    page.blocks.push({ blockId: sb.id, x, y: y + line.top, firstLineIndex: 0, lines: [], shape: placedShapeOf(sb) });
     if (floating) {
       // Text flows beside the shape: register the float, do NOT advance y.
       const side = sb.align === "center" ? "center" : sb.align === "right" ? "right" : "left";
       floats.push({ left: x, right: x + sb.widthPx, bottom: y + sb.heightPx, side });
     } else {
-      y += sb.heightPx;
+      y += line.height;
     }
   };
 
@@ -2437,7 +2497,7 @@ function layoutDocument(
         all = m.rows;
       };
       measureAt(colWidth);
-      divided = (hasRowSpan && m.height > fullHeight) || m.rows.some((r) => r.height > fullHeight);
+      divided = (hasRowSpan && m.height > fullHeight) || m.rows.some((r) => tableHeight([r]) > fullHeight);
       if (divided) measureAt(Math.min(...colBoxes.map((b) => b.width)));
     };
     refit();
@@ -2469,7 +2529,7 @@ function layoutDocument(
       const topUsed = repeat ? headerHeight : 0;
       let fit = 0;
       let yy = y + topUsed;
-      while (ri + fit < m.rows.length && yy + m.rows[ri + fit]!.height <= bottomY()) {
+      while (ri + fit < m.rows.length && yy + tableHeight([m.rows[ri + fit]!]) <= bottomY()) {
         yy += m.rows[ri + fit]!.height;
         fit++;
       }
@@ -2480,8 +2540,7 @@ function layoutDocument(
         if (k > 0 && ri + k === m.rows.length && keepsNextRow(m.block.rows[ri + k - 1])) {
           const next = measured[bi + 1];
           const flows = next && measuredDoc[bi + 1]! <= sections[secIdx]!.endBlock && !(next.kind === "para" && next.block.style.pageBreakBefore);
-          const bottom = m.rows.slice(ri).reduce((s, r) => s + r.height, y + topUsed);
-          if (flows && !chainFits(bi, bottom + (atomicKind(next) ? 0 : ATOMIC_GAP))) k--;
+          if (flows && !chainFits(bi, y + topUsed + tableHeight(m.rows.slice(ri)))) k--;
         }
         while (k > 0 && ri + k < m.rows.length && keepsNextRow(m.block.rows[ri + k - 1])) k--;
         return k > 0 || colHasContent() ? k : n;
@@ -2496,14 +2555,14 @@ function layoutDocument(
           const refs = hasNotes ? refsInRows(cut.head) : [];
           const notes = refs.length > 0 ? measureNotes(refs) : null;
           if (!notes?.measures.length) return { ...cut, notes: null };
-          const height = rowsHeight(cut.head);
+          const height = tableHeight(cut.head);
           if (y + topUsed + height <= bottomWith(notes.H) || (force && height > room)) return { ...cut, notes };
           if (!part) return null;
           room = height - 0.5; // one line less
         }
       };
       let chunk: ReturnType<typeof cutAt> = null;
-      const tall = ri + fit < m.rows.length && all[ri + fit]!.height > fullHeight;
+      const tall = ri + fit < m.rows.length && tableHeight([all[ri + fit]!]) > fullHeight;
       if (tall && !(m.block.rows[ri + fit]!.props?.cantSplit && (fit > 0 || colHasContent()))) chunk = cutAt(fit, true);
       if (!chunk) {
         fit = whole(fit);
@@ -2527,7 +2586,7 @@ function layoutDocument(
         y += headerHeight;
       }
       page.blocks.push(placeTable(m.block, chunk.head, m.colWidths, colX() + m.xOffset, y, m.tableWidth, ri, cellListCtx));
-      y += rowsHeight(chunk.head);
+      y += tableHeight(chunk.head);
       ri = m.rows.length - chunk.rest.length;
       if (ri < m.rows.length && chunk.rest[0] !== m.rows[ri]) {
         m = { ...m, rows: [...m.rows.slice(0, ri), ...chunk.rest] };
@@ -2551,17 +2610,17 @@ function layoutDocument(
       if (m2.kind !== "para") {
         // Atomic chain end: images need to fit entirely; tables only their first
         // row and those it is kept with (they chunk at row boundaries).
-        if (!atomicKind(measured[k - 1])) yy += ATOMIC_GAP;
-        if (m2.kind !== "table" || m2.rows.length === 0) {
-          ok = yy + m2.height <= bottomY();
+        if (m2.kind !== "table") {
+          ok = yy + spaceOf(m2.block).over + neededHeight(m2.line) <= bottomY();
           break;
         }
+        if (m2.rows.length === 0) break;
         const room = bottomY() - yy;
         let r = 0;
-        while (r < m2.rows.length - 1 && m2.rows[r]!.height <= fullHeight && keepsNextRow(m2.block.rows[r])) r++;
-        ok = m2.rows[r]!.height > fullHeight
+        while (r < m2.rows.length - 1 && tableHeight([m2.rows[r]!]) <= fullHeight && keepsNextRow(m2.block.rows[r])) r++;
+        ok = tableHeight([m2.rows[r]!]) > fullHeight
           ? divideRows(m2.rows, 0, r, room, { full: fullHeight, force: false, getLines }) !== null // it is divided: a part of it will do
-          : rowsHeight(m2.rows.slice(0, r + 1)) <= room;
+          : tableHeight(m2.rows.slice(0, r + 1)) <= room;
         break;
       }
       const m2Lines = unequal ? getLines(m2.block, textWidthOf(m2.block)) : m2.lines;
@@ -2621,76 +2680,33 @@ function layoutDocument(
     }
   };
 
-  const atomicKind = (x: Measured | undefined): boolean =>
-    x?.kind === "table" || x?.kind === "equation" || x?.kind === "custom" ||
-    (x?.kind === "shape" && x.block.anchor === undefined) ||
-    (x?.kind === "image" && x.block.anchor === undefined);
-
   const placeEntry = (bi: number): void => {
     const m = measured[bi]!;
 
-    // Two directly-adjacent atomics (a title-bar table stacked on its data grid,
-    // back-to-back images) sit FLUSH — the gap belongs between an atomic and
-    // surrounding text, not between atomics, so don't double it into an empty line.
-    // Anchored (behind/in-front) images are out of flow — transparent to the
-    // gap logic so they neither take a gap nor suppress one between neighbours.
-    const prevAtomic = atomicKind(measured[bi - 1]);
-    const nextAtomic = atomicKind(measured[bi + 1]);
-
-    // An object and the caption under it stay on one page, if one page can hold both.
-    const below = measured[bi + 1];
-    if (atomicKind(m) && m.kind !== "para" && below?.kind === "para" && isCaptionStyle(doc, below.block.style.namedStyle)) {
-      const both = ATOMIC_GAP + m.height + ATOMIC_GAP + spaceOf(below.block).over + neededTotal(below.lines);
-      if (y + both > bottomY() && both <= contentBottom - contentTop && colHasContent()) newPage();
-    }
-
-    if (m.kind === "image") {
-      // Out-of-flow anchor: place absolutely, advance nothing, no gap.
-      if (m.block.anchor) { placeImage(m.block); return; }
-      if (!prevAtomic) y += ATOMIC_GAP;
-      // A block image is atomic — it can't flow beside a float — so drop below
-      // any float still active at y (like tables/equations/custom). Otherwise a
-      // float (square-wrap) image immediately followed by another block image
-      // would place the second one at the un-advanced y, painting it on top of
-      // the float and hiding the floated image (#201).
+    if (m.kind !== "para") {
+      if ((m.kind === "image" || m.kind === "shape") && m.block.anchor) {
+        // Out of the flow: placed absolutely, and takes no room.
+        if (m.kind === "image") placeImage(m.block, m.line);
+        else placeShape(m.block, m.line);
+        return;
+      }
+      const { over, under } = spaceOf(m.block);
+      // An object and the caption under it stay on one page, if one page can hold both.
+      const below = measured[bi + 1];
+      if (below?.kind === "para" && isCaptionStyle(doc, below.block.style.namedStyle)) {
+        const both = over + (m.kind === "table" ? m.height : m.line.height) + under + spaceOf(below.block).over + neededTotal(below.lines);
+        if (y + both > bottomY() && both <= contentBottom - contentTop && colHasContent()) newPage();
+      }
+      y += over;
+      // It can't flow beside a float as text does, so it goes below any that is still there, or
+      // they would lie on top of each other (#201).
       for (const f of floats) if (f.bottom > y) y = f.bottom;
-      placeImage(m.block);
-      if (!nextAtomic && (m.block.wrap !== "square" || m.block.align === "center")) y += ATOMIC_GAP;
-      return;
-    }
-    if (m.kind === "shape") {
-      // Out-of-flow anchor: place absolutely, advance nothing, no gap.
-      if (m.block.anchor) { placeShape(m.block); return; }
-      if (!prevAtomic) y += ATOMIC_GAP;
-      // A block shape is atomic — drop below any float still active at y (like the
-      // block-image path) so it never paints on top of a preceding square float.
-      for (const f of floats) if (f.bottom > y) y = f.bottom;
-      placeShape(m.block);
-      // A square-wrap shape (any alignment) floats — y wasn't advanced, so no gap.
-      if (!nextAtomic && m.block.wrap !== "square") y += ATOMIC_GAP;
-      return;
-    }
-    if (m.kind === "equation") {
-      if (!prevAtomic) y += ATOMIC_GAP;
-      for (const f of floats) if (f.bottom > y) y = f.bottom;
-      placeEquation(m.block, m.box);
-      if (!nextAtomic) y += ATOMIC_GAP;
-      return;
-    }
-    if (m.kind === "custom") {
-      if (!prevAtomic) y += ATOMIC_GAP;
-      for (const f of floats) if (f.bottom > y) y = f.bottom;
-      placeCustom(m.block, m.height);
-      if (!nextAtomic) y += ATOMIC_GAP;
-      return;
-    }
-    if (m.kind === "table") {
-      if (!prevAtomic) y += ATOMIC_GAP;
-      // Tables don't flow beside floats the way text does — drop below any float
-      // still active at y so the grid never overlaps a floated image.
-      for (const f of floats) if (f.bottom > y) y = f.bottom;
-      placeTableChunked(m, bi);
-      if (!nextAtomic) y += ATOMIC_GAP;
+      if (m.kind === "image") placeImage(m.block, m.line);
+      else if (m.kind === "shape") placeShape(m.block, m.line);
+      else if (m.kind === "equation") placeEquation(m.block, m.box, m.line);
+      else if (m.kind === "custom") placeCustom(m.block, m.line);
+      else placeTableChunked(m, bi);
+      y += under;
       return;
     }
 
@@ -3340,31 +3356,39 @@ function layoutBand(
     } else if (b.kind === "image") {
       const slack = width - b.widthPx;
       const x = originX + (b.align === "center" ? slack / 2 : b.align === "right" ? slack : 0);
+      const line = objectLine(b, b.heightPx);
+      y += spaceOf(b).over;
       placed.push({
         blockId: b.id,
         x,
-        y,
+        y: y + line.top,
         firstLineIndex: 0,
         lines: [],
-        image: { src: b.src, width: b.widthPx, height: b.heightPx, ...(b.crop ? { crop: b.crop } : {}), ...(b.rotation ? { rotation: b.rotation } : {}) },
+        image: { src: b.src, width: b.widthPx, height: b.heightPx, ...(line.cut ? { clip: { x, y, width: b.widthPx, height: line.height } } : {}), ...(b.crop ? { crop: b.crop } : {}), ...(b.rotation ? { rotation: b.rotation } : {}) },
       });
-      y += b.heightPx;
+      y += line.height + spaceOf(b).under;
     } else if (b.kind === "equation") {
       const box = eqBox(b);
       const align = b.align ?? "center";
       const slack = width - box.width;
       const x = originX + (align === "center" ? slack / 2 : align === "right" ? slack : 0);
-      placed.push({ blockId: b.id, x, y, firstLineIndex: 0, lines: [], equation: { box, width: box.width, height: box.ascent + box.descent, baseline: box.ascent } });
-      y += box.ascent + box.descent;
+      const line = objectLine(b, box.ascent, box.descent);
+      y += spaceOf(b).over;
+      placed.push({ blockId: b.id, x, y: y + line.top, firstLineIndex: 0, lines: [], equation: { box, width: box.width, height: box.ascent + box.descent, baseline: box.ascent } });
+      y += line.height + spaceOf(b).under;
     } else if (b.kind === "custom") {
       const h = measureCustom(b, width);
-      placed.push({ blockId: b.id, x: originX, y, firstLineIndex: 0, lines: [], custom: { customType: b.customType, data: b.data, width, height: h } });
-      y += h;
+      const line = objectLine(b, h);
+      y += spaceOf(b).over;
+      placed.push({ blockId: b.id, x: originX, y: y + line.top, firstLineIndex: 0, lines: [], custom: { customType: b.customType, data: b.data, width, height: h } });
+      y += line.height + spaceOf(b).under;
     } else if (b.kind === "shape") {
       const slack = width - b.widthPx;
       const x = originX + (b.align === "center" ? slack / 2 : b.align === "right" ? slack : 0);
-      placed.push({ blockId: b.id, x, y, firstLineIndex: 0, lines: [], shape: placedShapeOf(b) });
-      y += b.heightPx;
+      const line = objectLine(b, b.heightPx);
+      y += spaceOf(b).over;
+      placed.push({ blockId: b.id, x, y: y + line.top, firstLineIndex: 0, lines: [], shape: placedShapeOf(b) });
+      y += line.height + spaceOf(b).under;
     } else {
       const m = measureTable(b, width, getBandLines, EMPTY_LIST_CTX);
       placed.push(placeTable(b, m.rows, m.colWidths, originX + m.xOffset, y, m.tableWidth, 0, EMPTY_LIST_CTX));
@@ -3450,6 +3474,7 @@ function placedShapeOf(sb: ShapeBlock, width = sb.widthPx, height = sb.heightPx)
 
 function shiftPlaced(p: PlacedBlock, dy: number): PlacedBlock {
   const out: PlacedBlock = { ...p, y: p.y + dy };
+  if (p.image?.clip) out.image = { ...p.image, clip: { ...p.image.clip, y: p.image.clip.y + dy } };
   if (p.table) {
     out.table = {
       ...p.table,
@@ -3471,8 +3496,6 @@ function shiftPlaced(p: PlacedBlock, dy: number): PlacedBlock {
 // ---------------------------------------------------------------------------
 // Tables: equal column widths, padded cells of stacked paragraphs, atomic on
 // the page. TODO: row-level page breaking for long tables.
-
-const ATOMIC_GAP = 12; // vertical breathing room around images/tables
 
 // Cell inner padding. Word's default cell margins (TableNormal) are 0 top/bottom
 // and 108 twips (~7.2px) left/right — vertical is NOT symmetric with horizontal,
@@ -3560,6 +3583,14 @@ function blockMinMax(
   };
 }
 
+/** The line of an object in a cell. `scale`: what it is made smaller by to fit. */
+function cellObjectLine(b: ImageBlock | ShapeBlock | EquationBlock | CustomBlock, width: number, scale = 1): ObjectLine {
+  if (b.kind === "custom") return objectLine(b, measureCustom(b, width));
+  if (b.kind !== "equation") return objectLine(b, b.heightPx * scale);
+  const box = eqBox(b);
+  return objectLine(b, box.ascent, box.descent);
+}
+
 /** Content min/max of a whole cell: the widest block sets each (cell blocks stack
  *  vertically), plus L/R padding, clamped up to any preferred width (w:tcW). */
 function cellMinMax(
@@ -3579,17 +3610,11 @@ function cellMinMax(
     for (const b of cell.blocks) {
       if (b.kind === "paragraph") {
         cross += spaceAbove(b) + totalLinesHeight(getLines(b, AUTOFIT_NATURAL_W)) + spaceBelow(b);
-      } else if (b.kind === "image") {
-        if (!b.anchor) cross += b.heightPx + CELL_BLOCK_GAP;
-      } else if (b.kind === "shape") {
-        if (!b.anchor) cross += b.heightPx + CELL_BLOCK_GAP;
-      } else if (b.kind === "equation") {
-        const box = eqBox(b);
-        cross += box.ascent + box.descent + CELL_BLOCK_GAP;
-      } else if (b.kind === "custom") {
-        cross += measureCustom(b, available) + CELL_BLOCK_GAP;
-      } else {
-        cross += measureTable(b, available, getLines, listCtx).height + CELL_BLOCK_GAP;
+      } else if (b.kind === "table") {
+        cross += measureTable(b, available, getLines, listCtx).height;
+      } else if (!((b.kind === "image" || b.kind === "shape") && b.anchor)) {
+        const { over, under } = spaceOf(b);
+        cross += over + cellObjectLine(b, available).height + under;
       }
     }
     let w = cross + pad;
@@ -3711,11 +3736,11 @@ function solveColumns(perCol: ColMinMax[], available: number, mode: "autofitCont
 }
 
 type MeasuredCellItem =
-  | { kind: "para"; block: Paragraph; lines: LineBox[]; from?: number } // `from`: lines of it on the pages before
-  | { kind: "image"; block: ImageBlock; width: number; height: number } // scaled to fit the cell
-  | { kind: "shape"; block: ShapeBlock; width: number; height: number } // scaled to fit the cell
-  | { kind: "equation"; block: EquationBlock; box: MathBox; width: number; height: number }
-  | { kind: "custom"; block: CustomBlock; width: number; height: number }
+  | { kind: "para"; block: Paragraph; lines: LineBox[]; from?: number; closing?: true } // `from`: lines of it on the pages before; `closing`: takes no room
+  | { kind: "image"; block: ImageBlock; width: number; height: number; line: ObjectLine } // scaled to fit the cell
+  | { kind: "shape"; block: ShapeBlock; width: number; height: number; line: ObjectLine } // scaled to fit the cell
+  | { kind: "equation"; block: EquationBlock; box: MathBox; width: number; height: number; line: ObjectLine }
+  | { kind: "custom"; block: CustomBlock; width: number; height: number; line: ObjectLine }
   | { kind: "table"; block: TableBlock; rows: MeasuredRow[]; colWidths: number[]; height: number; tableWidth: number; xOffset: number; from?: number }; // `from`: the row that `rows` begins with
 
 interface MeasuredCell {
@@ -3738,14 +3763,17 @@ interface MeasuredCell {
 }
 interface MeasuredRow {
   cells: MeasuredCell[];
+  /** With the line above it, as in Word. */
   height: number;
+  /** The thickness of the line above it. */
+  line: number;
+  /** That of the line below it, which counts where no row follows. */
+  under: number;
   /** The height without what a merged cell needs that ends in it. */
   own: number;
-  /** The least height the document sets (w:trHeight), 0 without one. */
+  /** The least height the document sets (w:trHeight), with the line above. 0 without one. */
   min: number;
 }
-
-const CELL_BLOCK_GAP = 4; // vertical gap around non-paragraph blocks in cells
 
 /** Vertical-text rotation a cell's w:textDirection requests, or null for the
  *  default horizontal flow. `tbRl` (top→bottom, columns right→left) and the
@@ -3838,34 +3866,27 @@ function measureTable(
             flow = Math.max(flow, w + b.style.indentLeftPx + listCtx.indentOf(b) + (b.style.indentRightPx ?? 0));
             return { kind: "para", block: b, lines };
           }
-          if (b.kind === "image") {
-            if (b.anchor) return { kind: "image", block: b, width: b.widthPx, height: b.heightPx };
-            flow = Math.max(flow, b.widthPx + CELL_BLOCK_GAP);
-            return { kind: "image", block: b, width: b.widthPx, height: b.heightPx };
-          }
-          if (b.kind === "shape") {
-            if (b.anchor) return { kind: "shape", block: b, width: b.widthPx, height: b.heightPx };
-            flow = Math.max(flow, b.widthPx + CELL_BLOCK_GAP);
-            return { kind: "shape", block: b, width: b.widthPx, height: b.heightPx };
+          if (b.kind === "image" || b.kind === "shape") {
+            if (!b.anchor) flow = Math.max(flow, b.widthPx);
+            return { kind: b.kind, block: b, width: b.widthPx, height: b.heightPx, line: cellObjectLine(b, innerWidth) } as MeasuredCellItem;
           }
           if (b.kind === "equation") {
             const box = eqBox(b);
-            flow = Math.max(flow, box.width + CELL_BLOCK_GAP);
-            return { kind: "equation", block: b, box, width: box.width, height: box.ascent + box.descent };
+            flow = Math.max(flow, box.width);
+            return { kind: "equation", block: b, box, width: box.width, height: box.ascent + box.descent, line: cellObjectLine(b, innerWidth) };
           }
           if (b.kind === "custom") {
-            const ch = measureCustom(b, innerWidth);
-            flow = Math.max(flow, innerWidth + CELL_BLOCK_GAP);
-            return { kind: "custom", block: b, width: innerWidth, height: ch };
+            flow = Math.max(flow, innerWidth);
+            return { kind: "custom", block: b, width: innerWidth, height: measureCustom(b, innerWidth), line: cellObjectLine(b, innerWidth) };
           }
           const m = measureTable(b, innerWidth, getLines, listCtx);
-          flow = Math.max(flow, m.tableWidth + CELL_BLOCK_GAP);
+          flow = Math.max(flow, m.tableWidth);
           return { kind: "table", block: b, ...m };
         });
         return { cell, items: rotItems, height: flow + mgn.top + mgn.bottom, width, colStart, rowSpan, rot };
       }
       let h = 0;
-      const items: MeasuredCellItem[] = cell.blocks.map((b) => {
+      const items: MeasuredCellItem[] = cell.blocks.map((b, i) => {
         if (b.kind === "paragraph") {
           // Wrap at the cell's inner width minus the paragraph's own left/right
           // indent and the list-level indent — mirroring the body wrap width
@@ -3875,67 +3896,59 @@ function measureTable(
           // (now clipped) by exactly that indent.
           const avail = innerWidth - b.style.indentLeftPx - listCtx.indentOf(b) - (b.style.indentRightPx ?? 0);
           const lines = getLines(b, Math.max(8, avail));
+          // Word needs a paragraph after a table that ends a cell, and gives it no room.
+          if (i > 0 && i === cell.blocks.length - 1 && cell.blocks[i - 1]!.kind === "table" && !b.style.list && b.runs.every((r) => !r.text && !r.style.footnoteRef)) return { kind: "para", block: b, lines, closing: true };
           h += spaceAbove(b) + totalLinesHeight(lines) + spaceBelow(b);
           return { kind: "para", block: b, lines };
         }
-        if (b.kind === "image") {
-          // Anchored (behind/in-front) images are lifted out of the flow: they do
-          // NOT advance the cursor or consume cell height — exactly like a
-          // body-level anchored image. Carry the native size; placement positions
-          // them by their anchor offsets.
-          if (b.anchor) return { kind: "image", block: b, width: b.widthPx, height: b.heightPx };
-          // Photo-grid cells: scale wide images down to the cell's inner width.
-          const scale = Math.min(1, innerWidth / Math.max(1, b.widthPx));
-          const w = b.widthPx * scale;
-          const ih = b.heightPx * scale;
-          h += ih + CELL_BLOCK_GAP;
-          return { kind: "image", block: b, width: w, height: ih };
+        if (b.kind === "table") {
+          const m = measureTable(b, innerWidth, getLines, listCtx); // nested table
+          h += m.height;
+          return { kind: "table", block: b, ...m };
         }
-        if (b.kind === "shape") {
-          // Anchored shapes are lifted out of the flow: no cursor advance, no cell
-          // height — carry native size, placement positions them by their offsets.
-          if (b.anchor) return { kind: "shape", block: b, width: b.widthPx, height: b.heightPx };
-          // Scale a wide shape down to the cell's inner width (keep aspect), like a
-          // photo-grid image.
-          const scale = Math.min(1, innerWidth / Math.max(1, b.widthPx));
-          const w = b.widthPx * scale;
-          const sh = b.heightPx * scale;
-          h += sh + CELL_BLOCK_GAP;
-          return { kind: "shape", block: b, width: w, height: sh };
+        if ((b.kind === "image" || b.kind === "shape") && b.anchor) {
+          // Behind or in front of the text: takes no room, and is placed by its offsets.
+          return { kind: b.kind, block: b, width: b.widthPx, height: b.heightPx, line: cellObjectLine(b, innerWidth) } as MeasuredCellItem;
         }
+        // Wide pictures and shapes are scaled down to the cell's inner width.
+        const scale = b.kind === "image" || b.kind === "shape" ? Math.min(1, innerWidth / Math.max(1, b.widthPx)) : 1;
+        const line = cellObjectLine(b, innerWidth, scale);
+        h += spaceOf(b).over + line.height + spaceOf(b).under;
         if (b.kind === "equation") {
           const box = eqBox(b);
-          const hh = box.ascent + box.descent;
-          h += hh + CELL_BLOCK_GAP;
-          return { kind: "equation", block: b, box, width: box.width, height: hh };
+          return { kind: "equation", block: b, box, width: box.width, height: box.ascent + box.descent, line };
         }
-        if (b.kind === "custom") {
-          const ch = measureCustom(b, innerWidth);
-          h += ch + CELL_BLOCK_GAP;
-          return { kind: "custom", block: b, width: innerWidth, height: ch };
-        }
-        const m = measureTable(b, innerWidth, getLines, listCtx); // nested table
-        h += m.height + CELL_BLOCK_GAP;
-        return { kind: "table", block: b, ...m };
+        if (b.kind === "custom") return { kind: "custom", block: b, width: innerWidth, height: measureCustom(b, innerWidth), line };
+        return { kind: b.kind, block: b, width: b.widthPx * scale, height: b.heightPx * scale, line } as MeasuredCellItem;
       });
       return { cell, items, height: h + mgn.top + mgn.bottom, width, colStart, rowSpan };
     });
     for (let c = 0; c < ncols; c++) if (rowsRemaining[c]! > 0) rowsRemaining[c]!--;
-    return { cells, height: 0, own: 0, min: row.props?.height?.value ?? 0 };
+    return { cells, height: 0, line: 0, under: 0, own: 0, min: 0 };
+  });
+  // The lines between the rows make them higher: the thickest of a row's cells, or of those above.
+  const lines = new Array<number>(rows.length + 1).fill(0);
+  rows.forEach((r, ri) => {
+    for (const { cell, rowSpan } of r.cells) {
+      const end = Math.min(rows.length, ri + rowSpan);
+      lines[ri] = Math.max(lines[ri]!, lineThickness(cell.borders?.top));
+      lines[end] = Math.max(lines[end]!, lineThickness(cell.borders?.bottom));
+    }
   });
 
   // Row heights: single-row cells fix their row; a rowspan cell only forces extra
   // height (added to its last row) when its content exceeds the rows it covers.
-  const rowHeight = rows.map((r) => Math.max(0, ...r.cells.filter((c) => c.rowSpan === 1).map((c) => c.height)));
   // Fixed/min row height (w:trHeight): "atLeast" grows the row to the height floor;
-  // "exact" pins it (content taller than the box is clipped at paint). Applied
-  // before the rowspan-overflow pass so a forced-tall row counts toward a span.
-  t.rows.forEach((row, ri) => {
-    const h = row.props?.height;
-    if (!h) return;
-    rowHeight[ri] = h.rule === "exact" ? h.value : Math.max(rowHeight[ri]!, h.value);
+  // "exact" pins it (content taller than the box is clipped at paint), and has the line
+  // above in it. Applied before the rowspan-overflow pass so a forced-tall row counts
+  // toward a span.
+  rows.forEach((r, ri) => {
+    const set = t.rows[ri]!.props?.height;
+    r.line = lines[ri]!;
+    r.under = lines[ri + 1]!;
+    r.min = !set ? 0 : set.rule === "exact" ? set.value : set.value + r.line;
+    r.height = r.own = set?.rule === "exact" ? r.min : Math.max(r.min, r.line + Math.max(0, ...r.cells.filter((c) => c.rowSpan === 1).map((c) => c.height)));
   });
-  rows.forEach((r, ri) => (r.height = r.own = rowHeight[ri]!));
   stretchForMerged(rows);
 
   // Fixed tables render at exactly the box width (fractions sum to 1); autofit
@@ -3948,7 +3961,7 @@ function measureTable(
   // A table indent (w:tblInd) shifts the whole table right on TOP of that, like a
   // paragraph's left indent (issue #61).
   const xOffset = tableAlignOffset(t.align, contentWidth, tableWidth) + (t.indentPx ?? 0);
-  return { rows, colWidths, height: rowsHeight(rows), tableWidth, xOffset };
+  return { rows, colWidths, height: tableHeight(rows), tableWidth, xOffset };
 }
 
 /** Resolve a table's preferred total width to px, clamped to a sane floor and the
@@ -3981,7 +3994,7 @@ function stretchForMerged(rows: MeasuredRow[]): void {
     for (const mc of r.cells) {
       if (mc.rowSpan <= 1) continue;
       const span = rows.slice(ri, ri + mc.rowSpan);
-      const height = rowsHeight(span);
+      const height = rowsHeight(span) - r.line;
       if (mc.height > height) span[span.length - 1]!.height += mc.height - height;
     }
   });
@@ -4000,6 +4013,11 @@ const linesOf = (it: MeasuredCellItem & { kind: "para" }): LineBox[] => {
 };
 
 const rowsHeight = (rows: readonly MeasuredRow[]): number => rows.reduce((h, r) => h + r.height, 0);
+/** The height of a table of these rows, or of the part of one on a page: with its last line. */
+const tableHeight = (rows: readonly MeasuredRow[]): number => rowsHeight(rows) + (rows.at(-1)?.under ?? 0);
+
+/** How much room a line of a table takes. A double one is two lines and as much between them. */
+const lineThickness = (line: CellBorder | undefined): number => (line ? line.widthPx * (line.style === "double" ? 3 : 1) : 0);
 
 interface Divided { head: MeasuredRow[]; rest: MeasuredRow[] }
 interface DivideOptions {
@@ -4030,6 +4048,11 @@ function divideCell(mc: MeasuredCell, room: number, o: DivideOptions): { head: M
   let took = false;
   while (rest.length > 0) {
     const it = rest[0]!;
+    if (it.kind === "para" && it.closing) {
+      head.push(it);
+      rest = rest.slice(1);
+      continue;
+    }
     if (it.kind === "para") {
       const top = used + (it.from ? 0 : spaceAbove(it.block));
       let take = 0;
@@ -4063,28 +4086,29 @@ function divideCell(mc: MeasuredCell, room: number, o: DivideOptions): { head: M
     if (it.kind === "table" && used + it.height > limit) {
       let n = 0;
       let y = used;
-      while (n < it.rows.length && y + it.rows[n]!.height <= limit) y += it.rows[n++]!.height;
+      while (n < it.rows.length && y + tableHeight([it.rows[n]!]) <= limit) y += it.rows[n++]!.height;
       const inner = { ...o, full: o.full - around, force: o.force && !took && n === 0 };
-      const part = n < it.rows.length && (it.rows[n]!.height > inner.full || inner.force);
+      const part = n < it.rows.length && (tableHeight([it.rows[n]!]) > inner.full || inner.force);
       const cut = (part ? divideRows(it.rows, it.from ?? 0, n, limit - used, inner) : null) ?? (n > 0 ? divideRows(it.rows, it.from ?? 0, n, null, inner) : null);
       if (!cut) break;
       took = true;
-      const height = rowsHeight(cut.head);
-      end = used + height;
-      used = end + CELL_BLOCK_GAP;
+      const height = tableHeight(cut.head);
+      used = end = used + height;
       head.push({ ...it, rows: cut.head, height });
       rest = rest.slice(1);
       if (cut.rest.length > 0) {
-        const below = { ...it, rows: cut.rest, height: rowsHeight(cut.rest), from: (it.from ?? 0) + it.rows.length - cut.rest.length };
+        const below = { ...it, rows: cut.rest, height: tableHeight(cut.rest), from: (it.from ?? 0) + it.rows.length - cut.rest.length };
         rest = [below, ...rest];
-        used -= CELL_BLOCK_GAP + below.height - (it.height - height); // both parts have the cells' margins
+        used -= below.height - (it.height - height); // both parts have the cells' margins
       }
       break;
     }
-    if (used + it.height > limit && !(o.force && !took)) break;
+    const { over, under } = it.kind === "table" ? { over: 0, under: 0 } : spaceOf(it.block);
+    const height = it.kind === "table" ? it.height : it.line.height;
+    if (used + over + height > limit && !(o.force && !took)) break;
     took = true;
-    end = used + it.height;
-    used = end + CELL_BLOCK_GAP;
+    end = used + over + height;
+    used = end + under;
     head.push(it);
     rest = rest.slice(1);
   }
@@ -4106,17 +4130,17 @@ function divideRows(rows: MeasuredRow[], first: number, n: number, room: number 
   if (rest.length === 0 || (!row && !head.some((r, i) => r.cells.some((c) => i + c.rowSpan > n)))) return { head, rest };
 
   // The merged cells from above, with the height of their rows in `head`.
-  const merged = head.flatMap((r, i) => r.cells.filter((c) => i + c.rowSpan > n).map((cell) => ({ cell, i, above: rowsHeight(head.slice(i)) })));
-  let height = 0; // of the divided row's first part
+  const merged = head.flatMap((r, i) => r.cells.filter((c) => i + c.rowSpan > n).map((cell) => ({ cell, i, above: rowsHeight(head.slice(i)) - r.line })));
+  let height = 0; // of the divided row's first part, with the line above
   let own: ReturnType<typeof divideCell>[] = [];
   if (row) {
-    const left = room! - rowsHeight(head);
-    if (left <= 0) return null;
-    own = row.cells.map((c) => divideCell(c, left, o));
+    const left = room! - rowsHeight(head) - row.under;
+    if (left <= row.line) return null;
+    own = row.cells.map((c) => divideCell(c, left - row.line, o));
     const reached = merged.map((m) => divideCell(m.cell, m.above + left, o).head.height - m.above);
     const blank = row.min > 0 && own.every((c) => c.tail.items.length === 0);
     if (!blank && !own.some((c) => c.took) && !reached.some((h) => h > 0)) return null;
-    height = Math.max(Math.min(left, row.min), ...own.map((c) => c.head.height), ...reached);
+    height = Math.max(Math.min(left, row.min), ...own.map((c) => row.line + c.head.height), ...reached);
     if (row.min <= height && own.every((c) => c.tail.items.length === 0) && merged.every((m, k) => m.i + m.cell.rowSpan > n + 1 || reached[k]! + m.above >= m.cell.height)) {
       return divideRows([...head, { ...row, height }, ...rest.slice(1)], first, n + 1, null, o);
     }
@@ -4135,12 +4159,12 @@ function divideRows(rows: MeasuredRow[], first: number, n: number, room: number 
   const cells = [...(row ? tails : [...next.cells, ...tails])].sort((a, b) => a.colStart - b.colStart);
   rest[0] = { ...next, cells };
   if (row) {
-    head.push({ cells: own.map((c) => ({ ...c.head, part: true })), height, own: height, min: height });
-    const min = Math.max(0, next.min - height);
+    head.push({ cells: own.map((c) => ({ ...c.head, part: true })), height, line: row.line, under: row.under, own: height, min: height });
+    const min = next.min > height ? next.min - height + row.line : 0;
     rest[0] = { ...next, cells: cells.map((c) => ({ ...c, part: true })), own: min, min };
   }
   if (moved) {
-    rest[0].own = Math.max(rest[0].own, ...cells.filter((c) => c.rowSpan === 1).map((c) => c.height));
+    rest[0].own = Math.max(rest[0].own, ...cells.filter((c) => c.rowSpan === 1).map((c) => next.line + c.height));
     rest = rest.map((r) => ({ ...r, height: r.own }));
     stretchForMerged(rest);
   }
@@ -4165,6 +4189,12 @@ function placeTable(
   for (const w of colWidths) colX.push(colX[colX.length - 1]! + w);
   const rowY = [y];
   for (const row of rows) rowY.push(rowY[rowY.length - 1]! + row.height);
+  // Cells meet in the middle of the line between them, where it is painted. The painters
+  // move one of an odd width by half a pixel, to be sharp.
+  const edge = rowY.map((top, i) => {
+    const line = rows[i]?.line ?? rows.at(-1)?.under ?? 0;
+    return top + line / 2 - (Math.round(line) % 2 ? 0.5 : 0);
+  });
   // RTL visual column order (w:bidiVisual, issue #61): mirror each cell's left edge
   // about the grid so grid column 0 paints at the right. The logical cell order and
   // content are unchanged — only the x placement flips.
@@ -4173,13 +4203,15 @@ function placeTable(
   const placedRows = [];
   for (let lr = 0; lr < rows.length; lr++) {
     const row = rows[lr]!;
-    const ry = rowY[lr]!;
+    const ry = edge[lr]!;
+    const contentY = rowY[lr]! + row.line;
     const cells = [];
     for (const mc of row.cells) {
       const cxStart = colX[mc.colStart] ?? colX[colX.length - 1]!;
       const cx = x + (t.bidiVisual ? gridWidth - cxStart - mc.width : cxStart);
       const endLr = Math.min(rows.length - 1, lr + mc.rowSpan - 1);
-      const cellHeight = rowY[endLr + 1]! - ry;
+      const cellHeight = edge[endLr + 1]! - ry;
+      const contentHeight = rowY[endLr + 1]! - contentY;
       const blocks: PlacedBlock[] = [];
       const mgn = cellMargin(mc.cell);
       const innerWidth = mc.width - mgn.left - mgn.right;
@@ -4189,12 +4221,13 @@ function placeTable(
         // lines. paint/geometry map local→page via translate(origin)+rotate(angle):
         //   tbRl (CW)  anchors the TOP-RIGHT inner corner, stacking lines leftward;
         //   btLr (CCW) anchors the BOTTOM-LEFT corner, stacking lines rightward.
-        const innerH = cellHeight - mgn.top - mgn.bottom;
+        const innerH = contentHeight - mgn.top - mgn.bottom;
         const angle = cellRotAngle(mc.rot);
         const originX = mc.rot === "cw" ? cx + mgn.left + innerWidth : cx + mgn.left;
-        const originY = mc.rot === "cw" ? ry + mgn.top : ry + mgn.top + innerH;
+        const originY = mc.rot === "cw" ? contentY + mgn.top : contentY + mgn.top + innerH;
         let ly = 0; // local stack axis (→ page width after rotation)
         for (const it of mc.items) {
+          const { over, under } = it.kind === "table" ? { over: 0, under: 0 } : spaceOf(it.block);
           if (it.kind === "para") {
             if (!it.from) ly += spaceAbove(it.block);
             const lx = it.block.style.indentLeftPx + listCtx.indentOf(it.block);
@@ -4224,14 +4257,17 @@ function placeTable(
               blocks.push({ blockId: it.block.id, x: anchor.offsetXPx, y: anchor.offsetYPx, firstLineIndex: 0, lines: [], image: placedImage });
               continue;
             }
-            blocks.push({ blockId: it.block.id, x: 0, y: ly, firstLineIndex: 0, lines: [], image: { src: it.block.src, width: it.width, height: it.height, ...(it.block.rotation ? { rotation: it.block.rotation } : {}) } });
-            ly += it.height + CELL_BLOCK_GAP;
+            ly += over;
+            blocks.push({ blockId: it.block.id, x: 0, y: ly + it.line.top, firstLineIndex: 0, lines: [], image: { src: it.block.src, width: it.width, height: it.height, ...(it.block.rotation ? { rotation: it.block.rotation } : {}) } });
+            ly += it.line.height + under;
           } else if (it.kind === "equation") {
-            blocks.push({ blockId: it.block.id, x: 0, y: ly, firstLineIndex: 0, lines: [], equation: { box: it.box, width: it.width, height: it.height, baseline: it.box.ascent } });
-            ly += it.height + CELL_BLOCK_GAP;
+            ly += over;
+            blocks.push({ blockId: it.block.id, x: 0, y: ly + it.line.top, firstLineIndex: 0, lines: [], equation: { box: it.box, width: it.width, height: it.height, baseline: it.box.ascent } });
+            ly += it.line.height + under;
           } else if (it.kind === "custom") {
-            blocks.push({ blockId: it.block.id, x: 0, y: ly, firstLineIndex: 0, lines: [], custom: { customType: it.block.customType, data: it.block.data, width: it.width, height: it.height } });
-            ly += it.height + CELL_BLOCK_GAP;
+            ly += over;
+            blocks.push({ blockId: it.block.id, x: 0, y: ly + it.line.top, firstLineIndex: 0, lines: [], custom: { customType: it.block.customType, data: it.block.data, width: it.width, height: it.height } });
+            ly += it.line.height + under;
           } else if (it.kind === "shape") {
             const sAnchor = it.block.anchor;
             if (sAnchor) {
@@ -4242,11 +4278,12 @@ function placeTable(
               blocks.push({ blockId: it.block.id, x: sAnchor.offsetXPx, y: sAnchor.offsetYPx, firstLineIndex: 0, lines: [], shape: ps });
               continue;
             }
-            blocks.push({ blockId: it.block.id, x: 0, y: ly, firstLineIndex: 0, lines: [], shape: placedShapeOf(it.block, it.width, it.height) });
-            ly += it.height + CELL_BLOCK_GAP;
+            ly += over;
+            blocks.push({ blockId: it.block.id, x: 0, y: ly + it.line.top, firstLineIndex: 0, lines: [], shape: placedShapeOf(it.block, it.width, it.height) });
+            ly += it.line.height + under;
           } else {
             blocks.push(placeTable(it.block, it.rows, it.colWidths, it.xOffset, ly, it.tableWidth, it.from ?? 0, listCtx));
-            ly += it.height + CELL_BLOCK_GAP;
+            ly += it.height;
           }
         }
         cells.push({
@@ -4269,10 +4306,11 @@ function placeTable(
       // (mc.height already folds in the cell margins) and the cell's painted box,
       // which is taller when the row is forced up by a sibling or a rowSpan.
       const vAlign = mc.cell.vAlign;
-      const vSlack = vAlign === "center" || vAlign === "bottom" ? Math.max(0, cellHeight - mc.height) : 0;
+      const vSlack = vAlign === "center" || vAlign === "bottom" ? Math.max(0, contentHeight - mc.height) : 0;
       const vOffset = vAlign === "center" ? vSlack / 2 : vAlign === "bottom" ? vSlack : 0;
-      let py = ry + mgn.top + vOffset;
+      let py = contentY + mgn.top + vOffset;
       for (const it of mc.items) {
+        const { over, under } = it.kind === "table" ? { over: 0, under: 0 } : spaceOf(it.block);
         if (it.kind === "para") {
           if (!it.from) py += spaceAbove(it.block);
           // List paragraphs shift right by the list indent; the marker hangs in
@@ -4318,23 +4356,24 @@ function placeTable(
             blocks.push({
               blockId: it.block.id,
               x: cx + mgn.left + anchor.offsetXPx,
-              y: ry + mgn.top + anchor.offsetYPx,
+              y: contentY + mgn.top + anchor.offsetYPx,
               firstLineIndex: 0,
               lines: [],
               image: placedImage,
             });
             continue;
           }
-          const innerH = cellHeight - mgn.top - mgn.bottom;
+          const innerH = contentHeight - mgn.top - mgn.bottom;
+          py += over;
           // A lone photo in a cell taller than it fits (e.g. a rowSpan comp-photo
           // column) is filled object-fit:cover — scaled to cover the cell box,
           // centered, and clipped — instead of sitting at the top over blank space.
-          if (mc.items.length === 1 && !mc.part && innerH > it.height + 8) {
+          if (mc.items.length === 1 && !mc.part && innerH > over + it.line.height + under + 8) {
             const scale = Math.max(innerWidth / it.block.widthPx, innerH / it.block.heightPx);
             const w = it.block.widthPx * scale;
             const h = it.block.heightPx * scale;
             const ix0 = cx + mgn.left;
-            const iy0 = ry + mgn.top;
+            const iy0 = contentY + mgn.top;
             blocks.push({
               blockId: it.block.id,
               x: ix0 + (innerWidth - w) / 2,
@@ -4343,7 +4382,7 @@ function placeTable(
               lines: [],
               image: { src: it.block.src, width: w, height: h, clip: { x: ix0, y: iy0, width: innerWidth, height: innerH }, ...(it.block.rotation ? { rotation: it.block.rotation } : {}) },
             });
-            py += it.height + CELL_BLOCK_GAP;
+            py += it.line.height + under;
           } else {
             const slack = innerWidth - it.width;
             const ix =
@@ -4352,36 +4391,38 @@ function placeTable(
             blocks.push({
               blockId: it.block.id,
               x: ix,
-              y: py,
+              y: py + it.line.top,
               firstLineIndex: 0,
               lines: [],
-              image: { src: it.block.src, width: it.width, height: it.height, ...(it.block.rotation ? { rotation: it.block.rotation } : {}) },
+              image: { src: it.block.src, width: it.width, height: it.height, ...(it.line.cut ? { clip: { x: ix, y: py, width: it.width, height: it.line.height } } : {}), ...(it.block.rotation ? { rotation: it.block.rotation } : {}) },
             });
-            py += it.height + CELL_BLOCK_GAP;
+            py += it.line.height + under;
           }
         } else if (it.kind === "equation") {
           const align = it.block.align ?? "center";
           const slack = innerWidth - it.width;
           const ix = cx + mgn.left + (align === "center" ? slack / 2 : align === "right" ? slack : 0);
+          py += over;
           blocks.push({
             blockId: it.block.id,
             x: ix,
-            y: py,
+            y: py + it.line.top,
             firstLineIndex: 0,
             lines: [],
             equation: { box: it.box, width: it.width, height: it.height, baseline: it.box.ascent },
           });
-          py += it.height + CELL_BLOCK_GAP;
+          py += it.line.height + under;
         } else if (it.kind === "custom") {
+          py += over;
           blocks.push({
             blockId: it.block.id,
             x: cx + mgn.left,
-            y: py,
+            y: py + it.line.top,
             firstLineIndex: 0,
             lines: [],
             custom: { customType: it.block.customType, data: it.block.data, width: it.width, height: it.height },
           });
-          py += it.height + CELL_BLOCK_GAP;
+          py += it.line.height + under;
         } else if (it.kind === "shape") {
           const sAnchor = it.block.anchor;
           if (sAnchor) {
@@ -4394,7 +4435,7 @@ function placeTable(
             blocks.push({
               blockId: it.block.id,
               x: cx + mgn.left + sAnchor.offsetXPx,
-              y: ry + mgn.top + sAnchor.offsetYPx,
+              y: contentY + mgn.top + sAnchor.offsetYPx,
               firstLineIndex: 0,
               lines: [],
               shape: ps,
@@ -4403,12 +4444,13 @@ function placeTable(
           }
           const slack = innerWidth - it.width;
           const ix = cx + mgn.left + (it.block.align === "center" ? slack / 2 : it.block.align === "right" ? slack : 0);
-          blocks.push({ blockId: it.block.id, x: ix, y: py, firstLineIndex: 0, lines: [], shape: placedShapeOf(it.block, it.width, it.height) });
-          py += it.height + CELL_BLOCK_GAP;
+          py += over;
+          blocks.push({ blockId: it.block.id, x: ix, y: py + it.line.top, firstLineIndex: 0, lines: [], shape: placedShapeOf(it.block, it.width, it.height) });
+          py += it.line.height + under;
         } else {
           // nested table — placed recursively, read-only inner cells
           blocks.push(placeTable(it.block, it.rows, it.colWidths, cx + mgn.left + it.xOffset, py, it.tableWidth, it.from ?? 0, listCtx));
-          py += it.height + CELL_BLOCK_GAP;
+          py += it.height;
         }
       }
       cells.push({
@@ -4426,15 +4468,16 @@ function placeTable(
         contentClip: { x: cx + mgn.left, y: ry, width: innerWidth, height: cellHeight },
       });
     }
-    placedRows.push({ y: ry, height: row.height, cells });
+    placedRows.push({ y: ry, height: edge[lr + 1]! - ry, cells });
   }
-  const height = rows.reduce((s, r) => s + r.height, 0);
+  const top = edge[0]!;
+  const height = edge[rows.length]! - top;
   return {
     blockId: t.id,
     x,
-    y,
+    y: top,
     firstLineIndex: firstRowIndex, // for tables this is the chunk's first ROW index
     lines: [],
-    table: { x, y, width, height, rows: placedRows, colWidths, ...(t.bidiVisual ? { bidiVisual: true } : {}) },
+    table: { x, y: top, width, height, rows: placedRows, colWidths, ...(t.bidiVisual ? { bidiVisual: true } : {}) },
   };
 }

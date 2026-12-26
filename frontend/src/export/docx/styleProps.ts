@@ -3,7 +3,7 @@
 // each w:* element into a patch field, so absent elements stay absent.
 
 import { carriedXml } from "./carry";
-import { paraBorderSpacePx, type CellBorders, type CharStyle, type ParaStyle, type TableCond, type TableCondProps, type TableStyle, type TabStop } from "@cw/shared";
+import { paraBorderSpacePx, type CellBorders, type CharStyle, type ObjectSpacing, type ParaStyle, type TableCond, type TableCondProps, type TableStyle, type TabStop } from "@cw/shared";
 import { multiplierToLine, pxToHalfPoints, pxToTwips } from "../units";
 import { borderEdgeXml, HIGHLIGHT_NAME, hexColor as hex, JC, TAB_LEADER, TAB_VAL } from "./mappings";
 import { orderChildren, PPR_ORDER, RPR_ORDER, STYLE_ORDER, TBLPR_ORDER } from "./schemaOrder";
@@ -128,6 +128,41 @@ export function runPropsXml(s: CharStyle): string {
   return el("w:rPr", undefined, orderChildren(children, RPR_ORDER).join(""));
 }
 
+/** w:spacing of a paragraph. */
+function spacingXml(style: ParaStyle | (ObjectSpacing & { lineHeight: number })): string {
+  // Fixed (exact/atLeast) spacing emits w:line in twips, but only with a height —
+  // a rule without lineHeightPx would serialize w:line="0"; fall back to the
+  // multiplier (240ths, lineRule="auto") instead.
+  const fixed = style.lineRule !== undefined && style.lineHeightPx !== undefined;
+  const attrs: Record<string, string | number> = {
+    "w:before": pxToTwips(style.spaceBeforePx),
+    "w:after": pxToTwips(style.spaceAfterPx),
+    "w:line": fixed ? pxToTwips(style.lineHeightPx!) : multiplierToLine(style.lineHeight),
+    "w:lineRule": fixed ? style.lineRule! : "auto",
+  };
+  // Auto-spacing (issue #160): re-emit the autospacing attributes; Word ignores the
+  // explicit before/after when these are on, but we emit both (as Word does).
+  if (style.spaceBeforeAuto) attrs["w:beforeAutospacing"] = "1";
+  if (style.spaceAfterAuto) attrs["w:afterAutospacing"] = "1";
+  return el("w:spacing", attrs);
+}
+
+/** w:spacing of the paragraph that holds an object. It is always written, or Word would take
+ *  the spacing of its default style, which we don't show (#198). */
+export const objectSpacingXml = (spacing: ObjectSpacing | undefined): string =>
+  spacingXml({ spaceBeforePx: 0, spaceAfterPx: 0, ...spacing, lineHeight: spacing?.lineHeight ?? 1 });
+
+/** A paragraph that holds a w:drawing and nothing else. */
+export function objectParagraphXml(spacing: ObjectSpacing | undefined, align: "left" | "center" | "right", drawing: string): string {
+  // Word takes the height of the line from the run, or in old files from the paragraph's mark.
+  const font =
+    spacing?.fontFamily !== undefined && spacing.fontSizePx !== undefined
+      ? partialRPrXml({ fontFamily: spacing.fontFamily, fontSizePx: spacing.fontSizePx })
+      : "";
+  // w:spacing, w:jc, w:rPr is their order in CT_PPr.
+  return el("w:p", undefined, el("w:pPr", undefined, objectSpacingXml(spacing) + el("w:jc", { "w:val": align }) + font) + el("w:r", undefined, font + drawing));
+}
+
 // The spacing/indent/jc/tabs core shared by every full pPr: returned as a LIST of
 // child elements (NOT wrapped in w:pPr) so the main exporter can interleave them with
 // pStyle/numPr/breaks/section props and sort the merged list to schema order, while
@@ -141,21 +176,7 @@ export function paraCoreXml(style: ParaStyle): string[] {
   // RTL); undefined stays absent.
   if (style.direction === "rtl") c.push(el("w:bidi"));
   else if (style.direction === "ltr") c.push(el("w:bidi", { "w:val": "0" }));
-  // Fixed (exact/atLeast) spacing emits w:line in twips, but only with a height —
-  // a rule without lineHeightPx would serialize w:line="0"; fall back to the
-  // multiplier (240ths, lineRule="auto") instead.
-  const fixed = style.lineRule !== undefined && style.lineHeightPx !== undefined;
-  const spacingAttrs: Record<string, string | number> = {
-    "w:before": pxToTwips(style.spaceBeforePx),
-    "w:after": pxToTwips(style.spaceAfterPx),
-    "w:line": fixed ? pxToTwips(style.lineHeightPx!) : multiplierToLine(style.lineHeight),
-    "w:lineRule": fixed ? style.lineRule! : "auto",
-  };
-  // Auto-spacing (issue #160): re-emit the autospacing attributes; Word ignores the
-  // explicit before/after when these are on, but we emit both (as Word does).
-  if (style.spaceBeforeAuto) spacingAttrs["w:beforeAutospacing"] = "1";
-  if (style.spaceAfterAuto) spacingAttrs["w:afterAutospacing"] = "1";
-  c.push(el("w:spacing", spacingAttrs));
+  c.push(spacingXml(style));
   const ind: Record<string, number> = {};
   if (style.indentLeftPx) ind["w:left"] = pxToTwips(style.indentLeftPx);
   if (style.indentRightPx) ind["w:right"] = pxToTwips(style.indentRightPx);

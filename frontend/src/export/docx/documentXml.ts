@@ -26,7 +26,7 @@ import type {
   TableCell,
   TableCondOverrides,
 } from "@cw/shared";
-import type { BibliographyData, CitationItem, DerivedCitations, Document, FieldSpec } from "@cw/shared";
+import type { BibliographyData, CarriedObject, CitationItem, DerivedCitations, Document, FieldSpec } from "@cw/shared";
 import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, isBibliography, isForeignField, isHostField, itemsOf, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, soundSection, splitMergeFields, splitRunsAt, textOfRuns } from "@cw/shared";
 import { PAGE_BORDER_DEFAULT_SPACE } from "../../paint/paintStyle";
 import { CITED_ONLY } from "../../import/docx/sources";
@@ -35,7 +35,7 @@ import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
 import { borderEdgeXml, hexColor as hex } from "./mappings";
 import { MediaManager } from "./mediaPack";
 import { REL, RelManager } from "./relationships";
-import { paraBordersXml, paraCoreXml, runPropsXml as rPrXml, shdClearXml, shdFillXml } from "./styleProps";
+import { objectParagraphXml, objectSpacingXml, paraBordersXml, paraCoreXml, runPropsXml as rPrXml, shdClearXml, shdFillXml } from "./styleProps";
 import { CARRIED_OBJECT, carriedXml, objectXml, type PartWriter } from "./carry";
 import { orderChildren, PPR_ORDER, SECTPR_ORDER, TBLPR_ORDER, TCPR_ORDER } from "./schemaOrder";
 import { getBlockType } from "../../blockRegistry";
@@ -797,7 +797,10 @@ export function blockXml(block: Block, ctx: PartCtx): string {
 function customBlockXml(block: CustomBlock, ctx: PartCtx): string {
   if (block.customType === CARRIED_OBJECT) {
     const xml = ctx.parts && objectXml(block.data, ctx);
-    if (xml) return xml;
+    if (xml) {
+      const { align } = block.data as CarriedObject;
+      return objectParagraphXml(block.spacing, align === "center" || align === "right" ? align : "left", xml);
+    }
     ctx.warn("object-dropped", "a chart or diagram");
     return el("w:p");
   }
@@ -835,13 +838,14 @@ function equationParagraphXml(block: EquationBlock, ctx: PartCtx): string {
   // A non-default drag-resize scale rides on the equation paragraph's run font size
   // (the math zone sizes with it), so it round-trips as a plain w:pPr/w:rPr/w:sz —
   // schema-valid and read back by the importer (documentParser.walkBlocks). Scale 1
-  // stays absent so unresized equations emit byte-identical XML to before.
+  // stays absent.
   const scale = block.scale ?? 1;
-  let pPr = "";
+  let mark = "";
   if (scale !== 1) {
     const sz = pxToHalfPoints(EQUATION_DISPLAY_PX * scale);
-    pPr = el("w:pPr", undefined, el("w:rPr", undefined, el("w:sz", { "w:val": sz }) + el("w:szCs", { "w:val": sz })));
+    mark = el("w:rPr", undefined, el("w:sz", { "w:val": sz }) + el("w:szCs", { "w:val": sz }));
   }
+  const pPr = el("w:pPr", undefined, objectSpacingXml(block.spacing) + mark);
   // m:oMathPara is NOT a valid child of w:body — Word (and the schema) require a
   // display equation to live inside a paragraph, exactly as Word writes it. The
   // importer reads an m:oMathPara found inside a w:p back to a display EquationBlock
@@ -1242,16 +1246,7 @@ function imageParagraphXml(img: Extract<Block, { kind: "image" }>, ctx: PartCtx)
     ),
   );
   const align = img.align === "center" ? "center" : img.align === "right" ? "right" : "left";
-  // The editor measures an image block at exactly heightPx with NO paragraph
-  // spacing (layout/engine.ts), so consecutive images render flush. Word, though,
-  // applies the default paragraph spacing to the image's w:p — Normal's space-after
-  // plus its line multiplier (e.g. 1.5) inflate the tall image line — opening an
-  // "unclickable" vertical gap the editor never shows (#198). The ImageBlock model
-  // carries no paragraph spacing, so pin the paragraph to zero before/after and
-  // single (auto) line spacing: Word then lays the image out flush, matching canvas.
-  // w:spacing precedes w:jc in the CT_PPr schema sequence.
-  const spacing = el("w:spacing", { "w:before": 0, "w:after": 0, "w:line": 240, "w:lineRule": "auto" });
-  return el("w:p", undefined, el("w:pPr", undefined, spacing + el("w:jc", { "w:val": align })) + el("w:r", undefined, drawing));
+  return objectParagraphXml(img.spacing, align, drawing);
 }
 
 /** EMU per point — a:ln@w (outline width) is in EMU. */
@@ -1497,10 +1492,7 @@ function shapeParagraphXml(shape: Extract<Block, { kind: "shape" }>, ctx: PartCt
       el("wp:extent", { cx, cy }) + el("wp:docPr", { id: ctx.nextId(), name: "Shape", ...(shape.alt ? { descr: shape.alt } : {}) }) + graphic,
     ),
   );
-  // Pin zero paragraph spacing + single line (like the image path) so Word lays the
-  // shape flush, matching the editor's spacing-free shape block.
-  const spacing = el("w:spacing", { "w:before": 0, "w:after": 0, "w:line": 240, "w:lineRule": "auto" });
-  return el("w:p", undefined, el("w:pPr", undefined, spacing + el("w:jc", { "w:val": align })) + el("w:r", undefined, drawing));
+  return objectParagraphXml(shape.spacing, align, drawing);
 }
 
 /** A header or footer with nothing in it. */

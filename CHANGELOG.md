@@ -122,6 +122,11 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   reach past the end of the page; "at least" adds above the text; "exactly" has the text at the same place in every font.
   Superscripts count with their full size, raised text with where it stands, bullets with their own font, and spaces and tabs not at all.
   All of it is measured in Word. The editor, the PDF and the server do the same.
+- **Tables and pictures have no space of their own around them any more**: it was 9 pt above and below, and in Word there is
+  none. A picture, shape, equation or chart now has the space before and after and the line spacing of its paragraph, which a
+  `.docx` brings along and gets back (`spacing` of the block). One that you insert has those of the paragraph it is put in at,
+  and none where a program builds it. The lines of a table count in the height of its rows, as in Word, so a table with
+  thick lines is higher than before, and a page can hold other rows. Custom blocks of your own keep their space.
 - **The space between two paragraphs is the larger of the space after the first and the space before the second**, as in
   Word. Up to now it was both together, so pages can hold more than before. In a `.docx` with "Don't use HTML paragraph
   auto spacing" it stays both, and the setting is kept (`sumParagraphSpacing`). Automatic space is 14 pt, and none between

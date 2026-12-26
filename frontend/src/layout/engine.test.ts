@@ -306,7 +306,7 @@ describe("engine — vertical cell merge", () => {
 // --- adjacent-atomic gap --------------------------------------------------
 
 describe("engine — block flow gaps", () => {
-  it("stacks two adjacent tables flush but gaps a table from following text", () => {
+  it("puts no space of its own between tables, or a table and text, as in Word", () => {
     const t1 = table([[cell("a")]]);
     const t2 = table([[cell("b")]]);
     const p = para("after");
@@ -316,8 +316,7 @@ describe("engine — block flow gaps", () => {
     const pp = placedOf(tree, p.id)!.pb;
     // adjacent tables: no gap (t2 starts exactly where t1 ends)
     expect(pt2.y).toBeCloseTo(pt1.y + pt1.height, 1);
-    // table → paragraph: a breathing gap exists
-    expect(pp.y).toBeGreaterThan(pt2.y + pt2.height + 1);
+    expect(pp.y).toBeCloseTo(pt2.y + pt2.height, 1);
   });
 });
 

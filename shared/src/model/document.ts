@@ -346,7 +346,7 @@ export interface ParaStyle {
   suppressLineNumbers?: boolean;
   /** How text of different sizes is aligned within a line (OOXML w:textAlignment). Kept for
    *  Word; here all text of a line stands on one baseline. A line of one size looks the same
-   *  with each of them. */
+   *  with each of them, unless its height is exact. */
   textAlignment?: "top" | "center" | "bottom" | "baseline";
   /** Symmetric (mirrored) indents for facing-page layouts (OOXML w:mirrorIndents):
    *  start/end indents swap on verso pages. Round-trips; visible only under mirrored
@@ -473,6 +473,18 @@ export interface Paragraph {
   textId?: string | undefined;
 }
 
+/** The space over and under an object that stands on a line of its own, and the spacing of that
+ *  line: in Word those of its paragraph (w:spacing). The fields mean what they do in
+ *  `ParaStyle`; a `lineHeight` that is absent is 1. */
+export interface ObjectSpacing
+  extends Pick<ParaStyle, "spaceBeforePx" | "spaceAfterPx">,
+    Partial<Pick<ParaStyle, "lineHeight" | "lineRule" | "lineHeightPx" | "spaceBeforeAuto" | "spaceAfterAuto">> {
+  /** The font of the object's line. A line spacing adds a part of the font's height, not of the
+   *  object's. Absent = Calibri 11 pt. Not used for equations, which have their own. */
+  fontFamily?: string;
+  fontSizePx?: number;
+}
+
 export interface ImageBlock {
   kind: "image";
   id: string;
@@ -513,6 +525,8 @@ export interface ImageBlock {
    *  'square': floats at the left/right margin (per align) and following text
    *  flows around it — pretext's per-line maxWidth makes this affordable. */
   wrap?: "block" | "square";
+  /** See ObjectSpacing. Absent = none, and single. */
+  spacing?: ObjectSpacing;
   /** Absolutely-positioned anchored image (DOCX wp:anchor + wp:wrapNone) that
    *  sits BEHIND (behind=true) or in front of the text. Unlike `wrap`, it does
    *  NOT occupy vertical flow space and does NOT reflow surrounding text — it is
@@ -688,6 +702,8 @@ export interface ShapeBlock {
    *  the `relFrom{H,V}` origin. Reuses the ImageBlock.anchor shape verbatim (float +
    *  z-order); mutually exclusive with `wrap`; absent = ordinary flow shape. */
   anchor?: ImageBlock["anchor"];
+  /** See ObjectSpacing. Absent = none, and single. */
+  spacing?: ObjectSpacing;
   /** Word's persistent drawing identity (wp14:anchorId/editId on the
    *  wp:inline|wp:anchor container) — mirror ImageBlock.drawingId. Preserved
    *  verbatim from import and re-emitted (de-duped on export). */
@@ -707,7 +723,7 @@ export interface ShapeBlock {
 export interface CellBorder {
   /** CSS color, e.g. "#000000". */
   color: string;
-  /** Line width in px (OOXML w:sz is eighths of a point → px). */
+  /** Line width in px (OOXML w:sz is eighths of a point → px). 0: a hairline that takes no room. */
   widthPx: number;
   /** Default "single". "none" is expressed by omitting the edge entirely. */
   style?: "single" | "double" | "dashed" | "dotted";
@@ -927,6 +943,8 @@ export interface EquationBlock {
    *  range by the command. Layout measures the equation at `baseSize * scale`;
    *  `.docx` round-trips it as the wrapper paragraph's run font size. */
   scale?: number | undefined;
+  /** See ObjectSpacing. Absent = none, and single. */
+  spacing?: ObjectSpacing;
   /** Field result membership — see Paragraph.fieldId. */
   fieldId?: string | undefined;
   /** Block-level content-control ancestry — see Paragraph.sdtPath. */
@@ -950,6 +968,9 @@ export interface CustomBlock {
   customType: string;
   /** Arbitrary JSON-serializable payload the type's measure/paint consume. */
   data: unknown;
+  /** Of a chart or diagram that is kept from a Word file (CARRIED_OBJECT), see ObjectSpacing.
+   *  Absent = none, and single. */
+  spacing?: ObjectSpacing;
   /** Field result membership — see Paragraph.fieldId. */
   fieldId?: string | undefined;
   /** Block-level content-control ancestry — see Paragraph.sdtPath. */

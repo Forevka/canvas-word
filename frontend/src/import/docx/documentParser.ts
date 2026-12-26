@@ -294,6 +294,8 @@ function walkBlocks(nodes: XmlNode[], out: IRBlock[], ctx: ParseCtx, citedOnly =
           if (jc) m.align = jc;
           const scale = mathParaScale(node);
           if (scale !== undefined) m.scale = scale;
+          const pPr = el(node, "w:pPr");
+          m.props = pPr ? decodeParaProps(pPr, ctx.warnings) : {};
           ctx.open?.blocks.push(m);
           if (ctx.blockSdtStack.length) m.sdtPath = [...ctx.blockSdtStack];
           out.push(m);

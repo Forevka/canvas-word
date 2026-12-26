@@ -16,6 +16,7 @@ import type {
   ColumnEntry,
   DocPosition,
   EmphasisMark,
+  EquationBlock,
   ImageBlock,
   PageBorderEdge,
   PageBorders,
@@ -43,7 +44,7 @@ import type {
 import type { NamedStyle, Stylesheet } from "@cw/shared";
 import type { ListDefinition, ListLevel, ListNumberFormat } from "@cw/shared";
 import type { TableCond, TableCondProps, TableStyle } from "@cw/shared";
-import { AUTO_PARA_SPACING_PX, HIGHLIGHT_HEX, normalizeRuns, textOfRuns } from "@cw/shared";
+import { AUTO_PARA_SPACING_PX, HIGHLIGHT_HEX, normalizeRuns, objectSpacing, textOfRuns } from "@cw/shared";
 import { cellBordersFromIR, paraBordersFromIR, resolveCellBorders, runBorderFromIR, tableBordersFromIR, type BorderSources, type CellPosition } from "./borders";
 import type { MediaStore } from "./media";
 import type { NumberingData } from "./numbering";
@@ -353,7 +354,7 @@ export function createMapper(
         irBlock.kind === "paragraph"
           ? mapParagraph(irBlock, media, resolveLink)
           : irBlock.kind === "math"
-            ? [{ kind: "equation", id: id(), revision: 0, equation: { root: irBlock.root, display: irBlock.display }, align: irBlock.align ?? "center", ...(irBlock.scale !== undefined ? { scale: irBlock.scale } : {}) }]
+            ? [mapEquation(irBlock)]
             : irBlock.kind === "bibliography"
             ? [bibliography(irBlock.all)]
             : [mapTable(irBlock, media, resolveLink)];
@@ -439,6 +440,19 @@ export function createMapper(
     }
   };
 
+  const mapEquation = (ir: Extract<IRBlock, { kind: "math" }>): EquationBlock => {
+    const spacing = ir.props && objectSpacing(mapParaStyle(resolver.para(ir.props)));
+    return {
+      kind: "equation",
+      id: id(),
+      revision: 0,
+      equation: { root: ir.root, display: ir.display },
+      align: ir.align ?? "center",
+      ...(ir.scale !== undefined ? { scale: ir.scale } : {}),
+      ...(spacing ? { spacing } : {}),
+    };
+  };
+
   // -------------------------------------------------------------------------
   // Paragraphs
 
@@ -453,6 +467,8 @@ export function createMapper(
     // the style cascade) — that's what sizes the empty line in Word.
     const markChar = mapCharStyle(resolver.run(ir.props.styleId, ir.props.markRunProps ?? {}));
     const blocks: Block[] = [];
+    /** Those of them that have a line of their own. */
+    const objects = new Set<Block>();
     let runs: Run[] = [];
     let trailingBreak = false;
     // Whether there is something on the line that we are in. A block of its own ends that
@@ -496,8 +512,10 @@ export function createMapper(
         blocks.push(paraOf([]));
         trailingBreak = false;
       }
-      blocks.push({ ...block, ...inResult(inline) });
+      const own = { ...block, ...inResult(inline) };
+      blocks.push(own);
       if (!ownLine) return;
+      objects.add(own);
       trailingBreak = false;
       lineOpen = true;
     };
@@ -585,10 +603,15 @@ export function createMapper(
 
     // Spacing belongs to the ORIGINAL paragraph: first split keeps the space
     // before, last keeps the space after, seams between splits hug.
+    const parts = blocks.filter((b) => b.kind === "paragraph" || objects.has(b));
+    parts.forEach((b, i) => {
+      const own = { spaceBeforePx: i > 0 ? 0 : style.spaceBeforePx, spaceAfterPx: i < parts.length - 1 ? 0 : style.spaceAfterPx };
+      if (b.kind === "paragraph") return void Object.assign(b.style, own);
+      const spacing = objectSpacing({ ...style, ...own }, markChar);
+      if (spacing && b.kind !== "table") b.spacing = spacing;
+    });
     const paragraphs = blocks.filter((b): b is Paragraph => b.kind === "paragraph");
     paragraphs.forEach((p, i) => {
-      if (i > 0) p.style.spaceBeforePx = 0;
-      if (i < paragraphs.length - 1) p.style.spaceAfterPx = 0;
       // What follows an image inside a list item is the SAME item: only the first split
       // is numbered. Continuation lines drop list membership (no marker, no
       // counter bump) and restore the level indent so they align under the text.
@@ -918,7 +941,7 @@ export function createMapper(
           b.kind === "paragraph"
             ? mapParagraph(b, media, resolveLink)
             : b.kind === "math"
-              ? [{ kind: "equation", id: id(), revision: 0, equation: { root: b.root, display: b.display }, align: b.align ?? "center", ...(b.scale !== undefined ? { scale: b.scale } : {}) }]
+              ? [mapEquation(b)]
               : b.kind === "bibliography"
               ? [bibliography(b.all)]
               : [mapTable(b, media, resolveLink)]; // nested table — model renders one level

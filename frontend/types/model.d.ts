@@ -214,6 +214,21 @@ export interface Paragraph {
   sdtPath?: string[] | undefined;
 }
 
+/** The space over and under an object on a line of its own, and the spacing of that line, as
+ *  of a paragraph. An absent `lineHeight` is 1. */
+export interface ObjectSpacing {
+  spaceBeforePx: number;
+  spaceAfterPx: number;
+  lineHeight?: number;
+  lineRule?: "exact" | "atLeast";
+  lineHeightPx?: number;
+  spaceBeforeAuto?: boolean;
+  spaceAfterAuto?: boolean;
+  /** The font whose height the line spacing goes by; absent = Calibri 11 pt. */
+  fontFamily?: string;
+  fontSizePx?: number;
+}
+
 export interface ImageBlock {
   kind: "image";
   id: string;
@@ -231,6 +246,8 @@ export interface ImageBlock {
   rotation?: number;
   /** 'block' (default): own line. 'square': floats per align, text wraps. */
   wrap?: "block" | "square";
+  /** Absent = no space over or under it. */
+  spacing?: ObjectSpacing;
   /** Behind the text or in front of it, which doesn't make room for it. Not with `wrap`. */
   anchor?: DrawingAnchor;
   /** What is cut off each edge, as a fraction of the picture. */
@@ -345,6 +362,8 @@ export interface ShapeBlock {
   rotation?: number;
   /** 'block' (default): own line. 'square': floats per align, text wraps beside. */
   wrap?: "block" | "square";
+  /** Absent = no space over or under it. */
+  spacing?: ObjectSpacing;
   /** Behind the text or in front of it, which doesn't make room for it. Not with `wrap`. */
   anchor?: DrawingAnchor | undefined;
   /** The field it is the result of, a key of Document.fields. */
@@ -496,6 +515,8 @@ export interface EquationBlock {
   /** Uniform size multiplier (drag-to-resize), default 1. Clamped to [0.25, 4].
    *  Round-trips to .docx as the equation paragraph's run font size. */
   scale?: number | undefined;
+  /** Absent = no space over or under it. */
+  spacing?: ObjectSpacing;
   fieldId?: string | undefined;
   sdtPath?: string[] | undefined;
 }
@@ -509,6 +530,8 @@ export interface CustomBlock {
   revision: number;
   customType: string;
   data: unknown;
+  /** Only of a chart or diagram that is kept from a Word file. */
+  spacing?: ObjectSpacing;
   fieldId?: string | undefined;
   sdtPath?: string[] | undefined;
 }
