@@ -524,6 +524,7 @@
 ./builder class DocumentBuilder.pageBreak
 ./builder class DocumentBuilder.pageSetup
 ./builder class DocumentBuilder.paragraph
+./builder class DocumentBuilder.sectionBreak
 ./builder class DocumentBuilder.shape
 ./builder class DocumentBuilder.shapeGroup
 ./builder class DocumentBuilder.style
@@ -562,6 +563,7 @@
 ./builder interface NamedStyle.type?
 ./builder const PAGE_SIZES
 ./builder interface PageSetup
+./builder interface PageSetup.breakType?
 ./builder interface PageSetup.columns?
 ./builder interface PageSetup.footerDistancePx?
 ./builder interface PageSetup.headerDistancePx?
@@ -591,6 +593,7 @@
 ./builder interface ParaStyle.namedStyle?
 ./builder interface ParaStyle.outlineLevel?
 ./builder interface ParaStyle.pageBreakBefore?
+./builder interface ParaStyle.sectionBreak?
 ./builder interface ParaStyle.shading?
 ./builder interface ParaStyle.spaceAfterPx
 ./builder interface ParaStyle.spaceBeforePx
@@ -644,6 +647,7 @@
 ./builder class ParagraphBuilder.plainTextControl
 ./builder class ParagraphBuilder.richTextControl
 ./builder class ParagraphBuilder.rtl
+./builder class ParagraphBuilder.sectionBreak
 ./builder class ParagraphBuilder.shading
 ./builder class ParagraphBuilder.shape
 ./builder class ParagraphBuilder.shapeGroup
@@ -660,6 +664,19 @@
 ./builder class ParagraphBuilder.withStyle
 ./builder class RowBuilder
 ./builder class RowBuilder.cell
+./builder interface SectionBreakOptions
+./builder interface SectionBreakOptions.breakType?
+./builder interface SectionBreakOptions.columns?
+./builder interface SectionBreakOptions.footer?
+./builder interface SectionBreakOptions.footerEven?
+./builder interface SectionBreakOptions.footerFirst?
+./builder interface SectionBreakOptions.header?
+./builder interface SectionBreakOptions.headerEven?
+./builder interface SectionBreakOptions.headerFirst?
+./builder interface SectionBreakOptions.margins?
+./builder interface SectionBreakOptions.orientation?
+./builder interface SectionBreakOptions.pageNumberStart?
+./builder interface SectionBreakOptions.pageSize?
 ./builder interface ShapeGroupChildOptions
 ./builder interface ShapeGroupChildOptions.adjust?
 ./builder interface ShapeGroupChildOptions.fill?
@@ -962,6 +979,7 @@
 ./query interface ParaStyle.namedStyle?
 ./query interface ParaStyle.outlineLevel?
 ./query interface ParaStyle.pageBreakBefore?
+./query interface ParaStyle.sectionBreak?
 ./query interface ParaStyle.shading?
 ./query interface ParaStyle.spaceAfterPx
 ./query interface ParaStyle.spaceBeforePx
@@ -1021,6 +1039,7 @@
 ./query interface SdtValue.text
 ./query interface SdtValue.type
 ./query interface SectionProps
+./query interface SectionProps.breakType?
 ./query interface SectionProps.columns?
 ./query interface SectionProps.footer?
 ./query interface SectionProps.footerDistancePx?

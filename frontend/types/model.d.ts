@@ -77,6 +77,9 @@ export interface ParaStyle {
   contextualSpacing?: boolean;
   /** This paragraph starts a new page. */
   pageBreakBefore?: boolean;
+  /** This paragraph ends a section: how that section began and what it changes from the
+   *  document's page setup. The last section is `Document.section`. */
+  sectionBreak?: { type: SectionBreakType; props: SectionPatch } | undefined;
   /** List membership: definition id + level 0..8. */
   list?: { listId: string; level: number } | undefined;
   /** Named style reference into Document.stylesheet (e.g. "Heading1"). */
@@ -376,8 +379,11 @@ export interface SectionProps {
   pageWidthPx: number;
   pageHeightPx: number;
   marginPx: { top: number; right: number; bottom: number; left: number };
-  /** Newspaper columns. Absent = single column. */
-  columns?: { count: number; gapPx: number };
+  /** Newspaper columns. Absent = single column. `sep` draws a line between them; `cols`
+   *  gives each its own width. */
+  columns?: { count: number; gapPx: number; sep?: boolean; cols?: { widthPx: number; spaceAfterPx: number }[] };
+  /** How the document's last section begins. Absent = "nextPage". */
+  breakType?: SectionBreakType;
   pageNumberStart?: number;
   headerDistancePx?: number;
   footerDistancePx?: number;
@@ -390,6 +396,13 @@ export interface SectionProps {
   footerFirst?: Block[];
   footerEven?: Block[];
 }
+
+/** How a section begins: on the next page, on the next even or odd one, or right below the
+ *  section before it on the same page. */
+export type SectionBreakType = "nextPage" | "evenPage" | "oddPage" | "continuous";
+
+/** What a section changes from the document's page setup; `columns: null` is one column. */
+export type SectionPatch = Partial<Omit<SectionProps, "columns" | "breakType">> & { columns?: NonNullable<SectionProps["columns"]> | null };
 
 export type NamedStyleType = "paragraph" | "character";
 

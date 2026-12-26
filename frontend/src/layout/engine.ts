@@ -11,7 +11,7 @@ import {
 } from "@chenglou/pretext/rich-inline";
 import type { Block, CharStyle, CustomBlock, Document, EquationBlock, ImageBlock, LineNumbering, Paragraph, ParaStyle, Run, SectionBreakType, SectionProps, ShapeBlock, TableBlock, TableCell, TabStop } from "@cw/shared";
 import { getBlockType } from "../blockRegistry";
-import { effectiveFractions, isHiddenParagraph, resolveSections } from "@cw/shared";
+import { continuesPage, effectiveFractions, isHiddenParagraph, resolveSections, sameSheet, sliceRuns } from "@cw/shared";
 // Section resolution moved to the shared model core; re-export so existing
 // importers of these from "./engine" (and the layout tests) keep working.
 export { effectiveSection, resolveSections } from "@cw/shared";
@@ -97,6 +97,19 @@ function paraBorderReserveBottom(style: ParaStyle): number {
   return (style.borders.bottom?.widthPx ?? 0) + PARA_BORDER_PAD_PX;
 }
 
+/** The lowest y that the blocks in [from, to) reach. What floats over the text doesn't count. */
+function lowestOf(blocks: PlacedBlock[], from: number, to = blocks.length): number {
+  let lowest = 0;
+  for (let i = from; i < to; i++) {
+    const b = blocks[i]!;
+    const object = b.image ?? b.table ?? b.shape ?? b.equation ?? b.custom;
+    if (b.image?.behind || b.image?.front || b.shape?.behind || b.shape?.front) continue;
+    const last = b.lines[b.lines.length - 1];
+    lowest = Math.max(lowest, b.y + (object ? object.height : last ? last.y + last.height : 0));
+  }
+  return lowest;
+}
+
 const sumLineHeights = (lines: LineBox[]): number => lines.reduce((h, l) => h + l.height, 0);
 
 export interface LayoutOptions {
@@ -146,7 +159,8 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
   // Second cache tier: LineBox[] per (block revision, width). A keystroke
   // re-breaks ONE paragraph; every other block's lines are reused as-is and
   // re-layout degenerates to the pagination walk (pure arithmetic).
-  const linesCache = new Map<string, { revision: number; width: number; lines: LineBox[] }>();
+  // (`other` is the width before this one: columns of different widths ask for both.)
+  const linesCache = new Map<string, { revision: number; width: number; lines: LineBox[]; other?: { width: number; lines: LineBox[] } }>();
 
   // Third cache tier: the full measureTable result per (table revision, width).
   // measureTable re-walks every cell (1191 cells / ~9ms on a 98-page report) on
@@ -155,7 +169,7 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
   // table.revision (replaceParagraphAt/replaceCellBlocks/replaceTable all do), and
   // the result is position-independent (placement assigns page coords afterwards),
   // so an unchanged table at the same width reuses its measurement verbatim.
-  const tableCache = new Map<string, { revision: number; width: number; measured: ReturnType<typeof measureTable> }>();
+  const tableCache = new Map<string, { revision: number; width: number; measured: ReturnType<typeof measureTable>; other?: { width: number; measured: ReturnType<typeof measureTable> } }>();
 
   // Ids visited during the current FULL layout (null during a partial rawBand
   // pass, which only touches one band and must not evict the rest). After a full
@@ -165,9 +179,11 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
   const getLines = (p: Paragraph, width: number): LineBox[] => {
     touched?.add(p.id);
     const hit = linesCache.get(p.id);
-    if (hit && hit.revision === p.revision && hit.width === width) return hit.lines;
+    const current = hit && hit.revision === p.revision ? hit : undefined;
+    if (current?.width === width) return current.lines;
+    if (current?.other?.width === width) return current.other.lines;
     const lines = paragraphLines(p, width, prepCache);
-    linesCache.set(p.id, { revision: p.revision, width, lines });
+    linesCache.set(p.id, { revision: p.revision, width, lines, ...(current ? { other: { width: current.width, lines: current.lines } } : {}) });
     return lines;
   };
 
@@ -182,9 +198,11 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
   ): ReturnType<typeof measureTable> => {
     touched?.add(t.id);
     const hit = tableCache.get(t.id);
-    if (hit && hit.revision === t.revision && hit.width === width) return hit.measured;
+    const current = hit && hit.revision === t.revision ? hit : undefined;
+    if (current?.width === width) return current.measured;
+    if (current?.other?.width === width) return current.other.measured;
     const measured = measureTable(t, width, getLinesF, listCtx);
-    tableCache.set(t.id, { revision: t.revision, width, measured });
+    tableCache.set(t.id, { revision: t.revision, width, measured, ...(current ? { other: { width: current.width, measured: current.measured } } : {}) });
     return measured;
   };
 
@@ -1099,10 +1117,13 @@ function layoutDocument(
   let contentBottom = 0;
   let contentWidth = 0;
   // Newspaper columns: flow fills column boxes left-to-right before paging.
-  // colBoxes holds each column's x + width; colWidth is the single MEASURE width
-  // (the narrowest box for unequal columns, so wrapped content never overflows —
-  // a documented single-pass limitation). colSeparatorsX are the gap midpoints
-  // when a separator line is requested.
+  // colBoxes holds each column's x + width; colWidth is the width of the column being
+  // filled. With columns of different widths (`unequal`) a paragraph or table that goes
+  // on in the next one is broken again to fit it. colSeparatorsX are the gap midpoints
+  // when a separator line is requested. fullHeight is what an empty page of the
+  // section offers.
+  let unequal = false;
+  let fullHeight = 0;
   let colCount = 1;
   let colWidth = 0;
   let colBoxes: { x: number; width: number }[] = [];
@@ -1114,6 +1135,8 @@ function layoutDocument(
     contentTop = box.top;
     contentBottom = box.bottom;
     contentWidth = sec.pageWidthPx - sec.marginPx.left - sec.marginPx.right;
+    fullHeight = contentBottom - contentTop;
+    unequal = false;
     colCount = Math.max(1, sec.columns?.count ?? 1);
     const gap = sec.columns?.gapPx ?? 24;
     const cols = sec.columns?.cols;
@@ -1125,7 +1148,8 @@ function layoutDocument(
         x += c.widthPx + (i < colCount - 1 ? c.spaceAfterPx : 0);
         return b;
       });
-      colWidth = Math.min(...cols.map((c) => c.widthPx));
+      colWidth = cols[0]!.widthPx;
+      unequal = cols.some((c) => Math.abs(c.widthPx - colWidth) > 0.5);
     } else if (colCount > 1) {
       colWidth = (contentWidth - (colCount - 1) * gap) / colCount;
       colBoxes = Array.from({ length: colCount }, (_, i) => ({
@@ -1213,6 +1237,10 @@ function layoutDocument(
     | { kind: "custom"; block: CustomBlock; height: number }
     | { kind: "table"; block: TableBlock; rows: MeasuredRow[]; colWidths: number[]; height: number; tableWidth: number; xOffset: number };
 
+  /** The width a paragraph's lines have in the current column. */
+  const textWidthOf = (p: Paragraph): number =>
+    colWidth - indentOf(p) - rightIndentOf(p) - (p.style.tocEntry ? TOC_GUTTER : 0);
+
   // Measured at each block's OWN section width (the section pointer advances
   // through the same block order the walk uses).
   const measured: Measured[] = [];
@@ -1231,12 +1259,7 @@ function layoutDocument(
       // Indented paragraphs (quotes, list levels) measure at the narrowed width;
       // colWidth IS contentWidth in single-column sections. TOC entries reserve
       // a right gutter so their text never collides with the page number.
-      const gutter = block.style.tocEntry ? TOC_GUTTER : 0;
-      measured.push({
-        kind: "para",
-        block,
-        lines: getLines(block, colWidth - indentOf(block) - rightIndentOf(block) - gutter),
-      });
+      measured.push({ kind: "para", block, lines: getLines(block, textWidthOf(block)) });
     } else if (block.kind === "image") {
       // Anchored (out-of-flow) images contribute no flow height.
       measured.push({ kind: "image", block, height: block.anchor ? 0 : block.heightPx });
@@ -1260,8 +1283,17 @@ function layoutDocument(
 
   // Which section governs each page — bands and paint read per-page geometry.
   const pageSections: SectionProps[] = [];
+  // The sections on each page, top to bottom, with the block each one starts at.
+  interface Region { sec: SectionProps; index: number; top: number; from: number; boxes: { x: number; width: number }[]; rules: number[] }
+  const pageRegions: Region[][] = [];
+  const regionAt = (top: number, from: number): Region => ({ sec, index: secIdx, top, from, boxes: colBoxes, rules: colSeparatorsX });
+  // Sections that began below another one, so that the next page isn't their first.
+  const startedMidPage = new Set<SectionProps>();
+  let noteWidth = 0; // notes are as wide as the page's text, whichever section they come from
   const mkPage = (): Page => {
     pageSections.push(sec);
+    pageRegions.push([regionAt(contentTop, 0)]);
+    noteWidth = contentWidth;
     const p: Page = {
       index: pageSections.length - 1,
       number: pageSections.length, // provisional; the post-pass sets the real value
@@ -1296,7 +1328,14 @@ function layoutDocument(
   const fns = doc.footnotes ?? {};
   const hasNotes = Object.keys(fns).length > 0;
   let reserved = 0;
-  const bottomY = (): number => contentBottom - reserved;
+  // What a page is known to need for notes before its columns are filled (see `overrun`).
+  const reservedAhead = new Map<number, number>();
+  let ahead = 0;
+  // The bottom that columns of equal height must keep to (see `balance`).
+  let limitY = Infinity;
+  /** The lowest y for text once `more` px of notes are added. */
+  const bottomWith = (more: number): number => Math.min(contentBottom - Math.max(reserved + more, ahead), limitY);
+  const bottomY = (): number => bottomWith(0);
   const placedNotes = new Set<string>();
   const pageNotes: string[][] = [[]];
   const pageReserved: number[] = [0];
@@ -1308,7 +1347,7 @@ function layoutDocument(
   const noteMeasure = (id: string): NoteMeasure | null => {
     const paras = fns[id];
     if (!paras || paras.length === 0) return null;
-    const w = Math.max(40, contentWidth - FN_INDENT);
+    const w = Math.max(40, noteWidth - FN_INDENT);
     let height = 0;
     const out = paras.map((p) => {
       const lines = getLines(p, w);
@@ -1335,28 +1374,48 @@ function layoutDocument(
   // column started in page.blocks.
   let colIdx = 0;
   let colStartCount = 0;
+  let regionTop = contentTop; // where the section's columns begin on this page
   const colX = (): number => colBoxes[colIdx]?.x ?? contentX;
-  const colHasContent = (): boolean => page.blocks.length > colStartCount;
+  /** Whether going on to the next column or page can help: not from an empty column of
+   *  full height, but always from one that is cut short. */
+  const colHasContent = (): boolean => page.blocks.length > colStartCount || regionTop > contentTop || limitY < Infinity;
+  const setColumn = (i: number): void => {
+    colIdx = i;
+    colStartCount = page.blocks.length;
+    if (unequal) colWidth = colBoxes[i]!.width;
+  };
 
   /** Explicit page break / section start: always a fresh page, column 1. */
   const hardPage = (): void => {
-    colIdx = 0;
-    colStartCount = 0;
+    if (tracked && !limit && !redo && overrun()) redo = true;
+    const regions = pageRegions[page.index]!;
+    if (regions.length > 1 && regions[regions.length - 1]!.from === page.blocks.length) {
+      regions.pop(); // no room was left for it: the section begins on the new page
+      startedMidPage.delete(sec);
+    }
+    const box = contentBoxOf(sec);
+    contentTop = box.top;
+    contentBottom = box.bottom;
     page = mkPage();
     pages.push(page);
+    setColumn(0);
     pageNotes.push([]);
     pageReserved.push(0);
     reserved = 0; // footnote reservations are per PAGE (columns share the area)
-    y = contentTop; // note: space-before is suppressed at the top of a page (Word behavior)
+    ahead = reservedAhead.get(page.index) ?? 0;
+    y = regionTop = contentTop; // note: space-before is suppressed at the top of a page (Word behavior)
+    limitY = limit?.page === page.index ? regionTop + limit.height : Infinity;
+    columnsEnd = textEnd = 0;
     floats = []; // floats never cross pages (or columns)
   };
 
-  /** Flow advance: next column, or next page when columns are exhausted. */
+  /** Flow advance: next column, or next page when columns are exhausted. What an empty
+   *  column is too short for won't fit the next one either. */
   const newPage = (): void => {
-    if (colIdx + 1 < colCount) {
-      colIdx++;
-      colStartCount = page.blocks.length;
-      y = contentTop;
+    if (colIdx + 1 < colCount && page.blocks.length > colStartCount) {
+      if (tracked) columnsEnd = Math.max(columnsEnd, lowestOf(page.blocks, colStartCount));
+      setColumn(colIdx + 1);
+      y = regionTop;
       floats = [];
     } else {
       hardPage();
@@ -1378,9 +1437,10 @@ function layoutDocument(
     if (colSeparatorsX.length) page.columnSeparatorsX = colSeparatorsX.slice();
     else delete page.columnSeparatorsX;
     pageSections[page.index] = sec;
-    colIdx = 0;
-    colStartCount = 0;
-    y = contentTop;
+    pageRegions[page.index] = [regionAt(contentTop, 0)];
+    noteWidth = contentWidth;
+    setColumn(0);
+    y = regionTop = contentTop;
     floats = [];
   };
 
@@ -1403,6 +1463,104 @@ function layoutDocument(
     }
   };
 
+  // ---- columns that end together -------------------------------------------
+  // A section with columns is sometimes laid out more than once: its last page when the
+  // next section follows on the same page (Word makes its columns equally tall), and a
+  // page where a later column brought a footnote that the first column left no room for.
+  // Both go back to a `Mark` from before the page and place the blocks again.
+  interface Mark {
+    bi: number; pages: number; blocks: number; y: number; colIdx: number; colStart: number; floats: Float[];
+    reserved: number; notes: number; placed: number; contentTop: number; contentBottom: number; regionTop: number; columnsEnd: number; textEnd: number;
+  }
+  let tracked = false; // the section may need it
+  let pageMark: Mark | null = null; // before the block that started the current page
+  let limit: { page: number; height: number } | null = null;
+  let redo = false;
+  let columnsEnd = 0; // the lowest text of the columns already filled on this page
+  let textEnd = 0; // the lowest y a block ended at, its space after included
+
+  const markAt = (bi: number): Mark => ({
+    bi, pages: pages.length, blocks: page.blocks.length, y, colIdx, colStart: colStartCount, floats: floats.slice(),
+    reserved, notes: pageNotes[page.index]!.length, placed: placedNotes.size, contentTop, contentBottom, regionTop, columnsEnd, textEnd,
+  });
+  const backTo = (m: Mark): void => {
+    for (const list of [pages, pageSections, pageRegions, pageNotes, pageReserved]) list.length = m.pages;
+    page = pages[m.pages - 1]!;
+    page.blocks.length = m.blocks;
+    pageNotes[page.index]!.length = m.notes;
+    ({ contentTop, contentBottom, regionTop, columnsEnd, textEnd, y, reserved } = m);
+    pageReserved[page.index] = reserved;
+    [...placedNotes].slice(m.placed).forEach((id) => placedNotes.delete(id));
+    setColumn(m.colIdx);
+    colStartCount = m.colStart;
+    floats = m.floats.slice();
+    ahead = reservedAhead.get(page.index) ?? 0;
+    limitY = limit?.page === page.index ? regionTop + limit.height : Infinity;
+    noteWidth = pageSections[page.index]!.pageWidthPx - page.marginPx.left - page.marginPx.right;
+    redo = false;
+  };
+
+  /** Whether text in a column filled earlier stands where the page's notes have to go.
+   *  Remembers the room they need, so that the next attempt leaves it free. */
+  const overrun = (): boolean => {
+    if (columnsEnd <= contentBottom - reserved + 0.5 || reserved <= ahead) return false;
+    reservedAhead.set(page.index, reserved);
+    return true;
+  };
+
+  const placeTracked = (bi: number): void => {
+    placeEntry(bi);
+    textEnd = Math.max(textEnd, y);
+  };
+
+  /** Lay the section's last page out again with the lowest columns that hold its text. */
+  const balance = (end: number): void => {
+    const from = pageMark!;
+    const last = page.index;
+    const fits = (height: number): boolean => {
+      limit = { page: last, height };
+      backTo(from);
+      for (let bi = from.bi; bi < end; bi++) {
+        placeTracked(bi);
+        if (page.index > last) return false;
+      }
+      return true;
+    };
+    let low = 0;
+    let high = Math.ceil(contentBottom - regionTop);
+    while (high - low > 1) {
+      const middle = Math.floor((low + high) / 2);
+      if (fits(middle)) high = middle;
+      else low = middle;
+    }
+    fits(high);
+    limit = null;
+    limitY = Infinity;
+  };
+
+  const goesOnBelow = (i: number): boolean => continuesPage(sections, i + 1);
+  const trackSection = (bi: number): void => {
+    tracked = colCount > 1 && (hasNotes || goesOnBelow(secIdx));
+    columnsEnd = textEnd = 0;
+    pageMark = tracked ? markAt(bi) : null;
+  };
+
+  /** Start the next section below what is on the page, or on a new page. */
+  const startSection = (breakType: SectionBreakType): void => {
+    if (breakType !== "continuous" || page.blocks.length === 0 || !sameSheet(pageSections[page.index]!, sec)) {
+      startSectionPage(breakType === "continuous" ? "nextPage" : breakType);
+      return;
+    }
+    contentTop = page.contentTopPx;
+    contentBottom = page.contentBottomPx;
+    y = Math.max(y, lowestOf(page.blocks, pageRegions[page.index]!.at(-1)!.from));
+    pageRegions[page.index]!.push(regionAt(y, page.blocks.length));
+    startedMidPage.add(sec);
+    setColumn(0);
+    regionTop = y;
+    floats = [];
+  };
+
   /** Absolute x of a list marker. LTR: it hangs `hangingPx` left of the text
    *  start (placedX). RTL: the indent gutter is on the RIGHT, so the marker hangs
    *  just past the line's (right-aligned) right edge, pushed to the far side of the
@@ -1420,15 +1578,16 @@ function layoutDocument(
     return placedX + rightEdge + Math.max(0, marker.hangingPx - markerW);
   };
 
-  const placeRun = (block: Paragraph, lines: LineBox[], from: number, count: number): void => {
+  /** `before` is how many of the paragraph's lines were placed before `lines` begins. */
+  const placeRun = (block: Paragraph, lines: LineBox[], from: number, count: number, before: number): void => {
     const placed: PlacedBlock = {
       blockId: block.id,
       x: colX() + indentOf(block),
       y,
-      firstLineIndex: from,
+      firstLineIndex: before + from,
       lines: [],
     };
-    const marker = from === 0 ? markers.get(block.id) : undefined;
+    const marker = before + from === 0 ? markers.get(block.id) : undefined;
     if (marker) {
       placed.marker = { text: marker.text, style: marker.style, x: markerX(block, placed.x, lines[from], marker) };
     }
@@ -1522,7 +1681,7 @@ function layoutDocument(
       if (measures.length === 0) return take;
       let chunkH = 0;
       for (let k = i; k < i + take; k++) chunkH += lines[k]!.height;
-      const fits = y + chunkH + H <= bottomY();
+      const fits = y + chunkH <= bottomWith(H);
       if (fits || (take === 1 && !colHasContent())) {
         // Commit (overflow rather than loop when even one line can't co-fit
         // in an empty column — the note may then collide; Word splits notes,
@@ -1534,15 +1693,47 @@ function layoutDocument(
     }
   };
 
+  /** The rest of a paragraph, from line `i` on, broken for a column of another width. */
+  const linesFrom = (block: Paragraph, lines: LineBox[], i: number): LineBox[] => {
+    const line = lines[i]!;
+    const at = line.fragments.length > 0 ? Math.min(...line.fragments.map((f) => f.startOffset)) : (line.emptyOffset ?? 0);
+    if (at === 0) return getLines(block, textWidthOf(block));
+    const rest: Paragraph = {
+      ...block,
+      id: `${block.id}@${at}`,
+      runs: sliceRuns(block.runs, at, Infinity),
+      style: { ...block.style, indentFirstLinePx: 0 },
+    };
+    return getLines(rest, textWidthOf(block)).map((l) => ({
+      ...l,
+      ...(l.emptyOffset !== undefined ? { emptyOffset: l.emptyOffset + at } : {}),
+      fragments: l.fragments.map((f) => ({ ...f, blockId: block.id, startOffset: f.startOffset + at, endOffset: f.endOffset + at })),
+    }));
+  };
+
   const placeParagraph = (block: Paragraph, lines: LineBox[]): void => {
+    let before = 0;
+    let width = colWidth;
+    /** Break the lines from `i` on again when the column has another width. */
+    const refit = (): void => {
+      if (!unequal || colWidth === width) return;
+      width = colWidth;
+      lines = linesFrom(block, lines, i);
+      before += i;
+      i = 0;
+    };
+    let i = 0;
     // keep-lines-together: a paragraph that would split moves WHOLE to the
     // next column/page — unless it can't fit on an empty one (then it splits
     // normally, like Word).
-    if (block.style.keepLinesTogether === true && colHasContent()) {
-      const total = totalHeight(lines);
-      if (y + total > bottomY() && total <= contentBottom - contentTop) newPage();
+    if (block.style.keepLinesTogether === true) {
+      while (colHasContent()) {
+        const total = totalHeight(lines);
+        if (y + total <= bottomY() || total > fullHeight) break;
+        newPage();
+        refit();
+      }
     }
-    let i = 0;
     while (i < lines.length) {
       const remaining = lines.length - i;
       const fit = countFit(lines, i);
@@ -1558,7 +1749,7 @@ function layoutDocument(
         // Widow: never push a single last line to the next page — give it company.
         if (widow && remaining - take === 1) take -= WIDOW_MIN - 1;
         // Orphan: at the paragraph's start, keep ≥2 lines here or move it whole.
-        if (widow && i === 0 && take > 0 && take < ORPHAN_MIN) take = 0;
+        if (widow && before + i === 0 && take > 0 && take < ORPHAN_MIN) take = 0;
         // Forced progress: in an empty column the rules yield (a line taller than
         // the page, or a 3-line paragraph that can't satisfy 2+2) — place what fits.
         if (take <= 0) take = !colHasContent() ? Math.max(1, fit) : 0;
@@ -1569,11 +1760,12 @@ function layoutDocument(
       if (take > 0 && hasNotes) take = fitChunkWithNotes(lines, i, take);
 
       if (take > 0) {
-        placeRun(block, lines, i, take);
+        placeRun(block, lines, i, take, before);
         i += take;
       }
       if (i >= lines.length) return;
       newPage();
+      refit();
     }
   };
 
@@ -1645,10 +1837,10 @@ function layoutDocument(
     switch (a.relFromV) {
       case "page":
       case "topMargin": oy = 0; break;
-      case "bottomMargin": oy = sec.pageHeightPx - sec.marginPx.bottom; break;
+      case "bottomMargin": oy = page.heightPx - page.marginPx.bottom; break;
       case "paragraph":
       case "line": oy = y; break; // current flow position
-      default: oy = sec.marginPx.top; break; // margin
+      default: oy = page.marginPx.top; break; // margin
     }
     const placedImage: PlacedImage = { src: img.src, width: img.widthPx, height: img.heightPx, z: a.z ?? 0, ...(img.crop ? { crop: img.crop } : {}), ...(img.rotation ? { rotation: img.rotation } : {}) };
     if (a.behind) placedImage.behind = true;
@@ -1665,7 +1857,7 @@ function layoutDocument(
 
   const placeImage = (img: ImageBlock): void => {
     if (img.anchor) { placeAnchoredImage(img); return; }
-    if (y + img.heightPx > bottomY() && colHasContent()) newPage();
+    while (y + img.heightPx > bottomY() && colHasContent()) newPage();
     const floating = img.wrap === "square" && img.align !== "center";
     const slack = colWidth - img.widthPx;
     const x =
@@ -1688,7 +1880,7 @@ function layoutDocument(
 
   const placeEquation = (eqb: EquationBlock, box: MathBox): void => {
     const h = box.ascent + box.descent;
-    if (y + h > bottomY() && colHasContent()) newPage();
+    while (y + h > bottomY() && colHasContent()) newPage();
     const align = eqb.align ?? "center";
     const slack = colWidth - box.width;
     const x = colX() + (align === "center" ? slack / 2 : align === "right" ? slack : 0);
@@ -1706,7 +1898,11 @@ function layoutDocument(
   /** Place a custom block: atomic + full content width (like an image spanning
    *  the column). Breaks to the next page if it doesn't fit. */
   const placeCustom = (cb: CustomBlock, h: number): void => {
-    if (y + h > bottomY() && colHasContent()) newPage();
+    if (unequal) h = measureCustom(cb, colWidth);
+    while (y + h > bottomY() && colHasContent()) {
+      newPage();
+      if (unequal) h = measureCustom(cb, colWidth);
+    }
     page.blocks.push({
       blockId: cb.id,
       x: colX(),
@@ -1736,10 +1932,10 @@ function layoutDocument(
     switch (a.relFromV) {
       case "page":
       case "topMargin": oy = 0; break;
-      case "bottomMargin": oy = sec.pageHeightPx - sec.marginPx.bottom; break;
+      case "bottomMargin": oy = page.heightPx - page.marginPx.bottom; break;
       case "paragraph":
       case "line": oy = y; break; // current flow position
-      default: oy = sec.marginPx.top; break; // margin
+      default: oy = page.marginPx.top; break; // margin
     }
     const placedShape = placedShapeOf(sb);
     placedShape.z = a.z ?? 0;
@@ -1760,7 +1956,7 @@ function layoutDocument(
    *  go through placeAnchoredShape instead (issue #217). */
   const placeShape = (sb: ShapeBlock): void => {
     if (sb.anchor) { placeAnchoredShape(sb); return; }
-    if (y + sb.heightPx > bottomY() && colHasContent()) newPage();
+    while (y + sb.heightPx > bottomY() && colHasContent()) newPage();
     // A square-wrap shape floats at any alignment: left/right hug the margin (text on
     // one side); center sits mid-column with text wrapping on BOTH sides (issue #232).
     const floating = sb.wrap === "square";
@@ -1946,8 +2142,17 @@ function layoutDocument(
     // effective behavior for these comparable grids). Taller-than-a-page merged
     // tables still split (unavoidable).
     const hasRowSpan = m.block.rows.some((r) => r.cells.some((c) => (c.rowSpan ?? 1) > 1));
-    if (hasRowSpan && colHasContent() && y + m.height > bottomY() && m.height <= contentBottom - contentTop) {
+    let width = -1;
+    /** Measure the table again when the column has another width than the last. */
+    const refit = (): void => {
+      if (!unequal || colWidth === width) return;
+      width = colWidth;
+      m = { kind: "table", block: m.block, ...measureTableCached(m.block, colWidth, getLines, cellListCtx) };
+    };
+    refit();
+    while (hasRowSpan && colHasContent() && y + m.height > bottomY() && m.height <= fullHeight) {
       newPage();
+      refit();
     }
     // Repeat-header rows (w:tblHeader): the LEADING contiguous header rows are
     // re-drawn at the top of every continuation chunk. They appear normally inside
@@ -1959,8 +2164,6 @@ function layoutDocument(
     let headerCount = 0;
     while (headerCount < m.rows.length && m.block.rows[headerCount]?.props?.repeatHeader) headerCount++;
     const repeatHeader = headerCount > 0 && headerCount < m.rows.length && !hasRowSpan;
-    const headerRows = repeatHeader ? m.rows.slice(0, headerCount) : [];
-    const headerHeight = headerRows.reduce((s, r) => s + r.height, 0);
     // w:cantSplit needs no dedicated branch here: this paginator is ROW-ATOMIC — the
     // chunk loop below only ever slices at row boundaries (m.rows.slice(ri, ri+fit))
     // and places whole measured rows, so a row's cells are never broken across a page.
@@ -1970,6 +2173,9 @@ function layoutDocument(
     // nowhere to move it — matching the no-cantSplit case.)
     let ri = 0;
     while (ri < m.rows.length) {
+      refit();
+      const headerRows = repeatHeader ? m.rows.slice(0, headerCount) : [];
+      const headerHeight = headerRows.reduce((s, r) => s + r.height, 0);
       // Once we are past the original header band, every continuation chunk reserves
       // space for the repeated header at the top.
       const repeat = repeatHeader && ri >= headerCount;
@@ -1998,7 +2204,7 @@ function layoutDocument(
         if (measures.length === 0) break;
         let chunkH = topUsed;
         for (let k = ri; k < ri + fit; k++) chunkH += m.rows[k]!.height;
-        if (y + chunkH + H <= bottomY() || (fit === 1 && !colHasContent())) {
+        if (y + chunkH <= bottomWith(H) || (fit === 1 && !colHasContent())) {
           pendingNotes = measures;
           pendingNotesH = H;
           break;
@@ -2035,16 +2241,75 @@ function layoutDocument(
     cur.block.style.contextualSpacing === true &&
     cur.block.style.namedStyle === adj.block.style.namedStyle;
 
-  for (let bi = 0; bi < measured.length; bi++) {
-    // Crossing into a new section: swap geometry, force its first page. Compare
-    // the entry's DOC index (not the measured index bi — hidden-skip paragraphs
-    // make the two diverge) against the doc-index-based section boundaries, or the
-    // break fires late and strands the section's first block on its own page (#TOC).
-    const di = measuredDoc[bi]!;
-    if (di > sections[secIdx]!.endBlock) {
-      while (di > sections[secIdx]!.endBlock) applySection(sections[++secIdx]!.props);
-      startSectionPage(sections[secIdx]!.breakType);
+  /** Keep-with-next: whether this paragraph fits here together with the keep-CHAIN
+   *  hanging off it (each keepWithNext member must fit WHOLE, and the first non-keep
+   *  successor must keep ≥ its orphan/widow take — mirroring placeParagraph's rules). */
+  const chainFits = (bi: number, lines: LineBox[], gapAfter: number): boolean => {
+    // Mirror the contextual-spacing suppression the real placement applies, so
+    // a same-style contextual run isn't over-measured and broken when it fits.
+    let yy = y + totalHeight(lines) + gapAfter;
+    let ok = yy <= bottomY();
+    for (let k = bi + 1; ok; k++) {
+      const m2 = measured[k];
+      if (m2 === undefined) break;
+      // Columns that end together must not grow for what comes below them.
+      if (colCount > 1 && measuredDoc[k]! > sections[secIdx]!.endBlock) break;
+      if (m2.kind !== "para") {
+        // Atomic chain end: images need to fit entirely; tables only their
+        // first row (they chunk at row boundaries).
+        const firstUnit = m2.kind === "table" ? (m2.rows[0]?.height ?? m2.height) : m2.height;
+        if (yy + ATOMIC_GAP + firstUnit > bottomY()) ok = false;
+        break;
+      }
+      const m2Lines = unequal ? getLines(m2.block, textWidthOf(m2.block)) : m2.lines;
+      if (!csSuppresses(m2, measured[k - 1])) yy += m2.block.style.spaceBeforePx;
+      const afterGap = csSuppresses(m2, measured[k + 1]) ? 0 : m2.block.style.spaceAfterPx;
+      const inChain = m2.block.style.keepWithNext === true && measured[k + 1] !== undefined;
+      if (inChain || m2.block.style.keepLinesTogether === true) {
+        // Chain member (or keep-lines paragraph): must fit WHOLE.
+        const h = totalHeight(m2Lines);
+        if (yy + h > bottomY()) {
+          ok = false;
+          break;
+        }
+        yy += h + afterGap;
+        if (!inChain) break;
+        continue;
+      }
+      // An empty spacer paragraph (e.g. a blank line between a "keep with next"
+      // heading and its table) must NOT satisfy the keep — otherwise the heading
+      // sticks to the blank line and orphans from the content it belongs with.
+      // Bridge through it (fit it whole) to the real next block.
+      if (measured[k + 1] !== undefined && m2.block.runs.every((r) => r.text.trim().length === 0)) {
+        const h = totalHeight(m2Lines);
+        if (yy + h > bottomY()) {
+          ok = false;
+          break;
+        }
+        yy += h + afterGap;
+        continue;
+      }
+      // Chain terminator: needs its orphan/widow-legal first take.
+      let fit = 0;
+      let fy = yy;
+      while (fit < m2Lines.length && fy + m2Lines[fit]!.height <= bottomY()) {
+        fy += m2Lines[fit]!.height;
+        fit++;
+      }
+      let take = fit;
+      // Apply the orphan/widow take only when the terminator has widow control on
+      // (default); widowControl:false lets a lone line stand, so don't force a page.
+      if (fit < m2Lines.length && m2.block.style.widowControl !== false) {
+        if (m2Lines.length - take === 1) take -= WIDOW_MIN - 1; // widow
+        if (take < ORPHAN_MIN) take = 0; // orphan
+      }
+      if (take <= 0) ok = false;
+      break;
     }
+    return ok;
+  };
+
+  const placeEntry = (bi: number): void => {
     const m = measured[bi]!;
 
     // Two directly-adjacent atomics (a title-bar table stacked on its data grid,
@@ -2061,7 +2326,7 @@ function layoutDocument(
 
     if (m.kind === "image") {
       // Out-of-flow anchor: place absolutely, advance nothing, no gap.
-      if (m.block.anchor) { placeImage(m.block); continue; }
+      if (m.block.anchor) { placeImage(m.block); return; }
       if (!prevAtomic) y += ATOMIC_GAP;
       // A block image is atomic — it can't flow beside a float — so drop below
       // any float still active at y (like tables/equations/custom). Otherwise a
@@ -2071,11 +2336,11 @@ function layoutDocument(
       for (const f of floats) if (f.bottom > y) y = f.bottom;
       placeImage(m.block);
       if (!nextAtomic && (m.block.wrap !== "square" || m.block.align === "center")) y += ATOMIC_GAP;
-      continue;
+      return;
     }
     if (m.kind === "shape") {
       // Out-of-flow anchor: place absolutely, advance nothing, no gap.
-      if (m.block.anchor) { placeShape(m.block); continue; }
+      if (m.block.anchor) { placeShape(m.block); return; }
       if (!prevAtomic) y += ATOMIC_GAP;
       // A block shape is atomic — drop below any float still active at y (like the
       // block-image path) so it never paints on top of a preceding square float.
@@ -2083,21 +2348,21 @@ function layoutDocument(
       placeShape(m.block);
       // A square-wrap shape (any alignment) floats — y wasn't advanced, so no gap.
       if (!nextAtomic && m.block.wrap !== "square") y += ATOMIC_GAP;
-      continue;
+      return;
     }
     if (m.kind === "equation") {
       if (!prevAtomic) y += ATOMIC_GAP;
       for (const f of floats) if (f.bottom > y) y = f.bottom;
       placeEquation(m.block, m.box);
       if (!nextAtomic) y += ATOMIC_GAP;
-      continue;
+      return;
     }
     if (m.kind === "custom") {
       if (!prevAtomic) y += ATOMIC_GAP;
       for (const f of floats) if (f.bottom > y) y = f.bottom;
       placeCustom(m.block, m.height);
       if (!nextAtomic) y += ATOMIC_GAP;
-      continue;
+      return;
     }
     if (m.kind === "table") {
       if (!prevAtomic) y += ATOMIC_GAP;
@@ -2106,19 +2371,24 @@ function layoutDocument(
       for (const f of floats) if (f.bottom > y) y = f.bottom;
       placeTableChunked(m);
       if (!nextAtomic) y += ATOMIC_GAP;
-      continue;
+      return;
     }
 
-    const { block, lines } = m;
+    const { block } = m;
+    let lines = m.lines;
+    const refit = (): void => {
+      if (unequal) lines = getLines(block, textWidthOf(block));
+    };
     // Page break = fresh PAGE (even from column 2); column break = next column.
     if (block.style.pageBreakBefore === true && (page.blocks.length > 0 || colIdx > 0)) hardPage();
-    else if (block.style.columnBreakBefore === true && colHasContent()) newPage();
+    else if (block.style.columnBreakBefore === true && page.blocks.length > colStartCount) newPage();
     // Contextual spacing: suppress this paragraph's outer spacing against an
     // adjacent same-style paragraph (see csSuppresses).
     const suppressBefore = csSuppresses(m, measured[bi - 1]);
     const suppressAfter = csSuppresses(m, measured[bi + 1]);
     if (!suppressBefore) y += block.style.spaceBeforePx;
-    if (y >= bottomY() && colHasContent()) newPage();
+    while (y >= bottomY() && colHasContent()) newPage();
+    refit();
 
     // Float-affected paragraphs re-break per line with float-shrunk widths —
     // bypassing the precomputed full-width lines (and widow/orphan rules).
@@ -2130,73 +2400,15 @@ function layoutDocument(
       placeParagraphFloating(block);
       y += paraBorderReserveBottom(block.style);
       if (!suppressAfter) y += block.style.spaceAfterPx;
-      continue;
+      return;
     }
 
-    // Keep-with-next: if this block fits here but the keep-CHAIN hanging off it
-    // can't start on this page (each keepWithNext member must fit WHOLE, and
-    // the first non-keep successor must keep ≥ its orphan/widow take —
-    // mirroring placeParagraph's rules), break before this block instead.
-    if (block.style.keepWithNext === true && measured[bi + 1] !== undefined && colHasContent()) {
-      // Mirror the contextual-spacing suppression the real placement applies, so
-      // a same-style contextual run isn't over-measured and broken when it fits.
-      let yy = y + totalHeight(lines) + (suppressAfter ? 0 : block.style.spaceAfterPx);
-      let ok = yy <= bottomY();
-      for (let k = bi + 1; ok; k++) {
-        const m2 = measured[k];
-        if (m2 === undefined) break;
-        if (m2.kind !== "para") {
-          // Atomic chain end: images need to fit entirely; tables only their
-          // first row (they chunk at row boundaries).
-          const firstUnit = m2.kind === "table" ? (m2.rows[0]?.height ?? m2.height) : m2.height;
-          if (yy + ATOMIC_GAP + firstUnit > bottomY()) ok = false;
-          break;
-        }
-        if (!csSuppresses(m2, measured[k - 1])) yy += m2.block.style.spaceBeforePx;
-        const afterGap = csSuppresses(m2, measured[k + 1]) ? 0 : m2.block.style.spaceAfterPx;
-        const inChain = m2.block.style.keepWithNext === true && measured[k + 1] !== undefined;
-        if (inChain || m2.block.style.keepLinesTogether === true) {
-          // Chain member (or keep-lines paragraph): must fit WHOLE.
-          const h = totalHeight(m2.lines);
-          if (yy + h > bottomY()) {
-            ok = false;
-            break;
-          }
-          yy += h + afterGap;
-          if (!inChain) break;
-          continue;
-        }
-        // An empty spacer paragraph (e.g. a blank line between a "keep with next"
-        // heading and its table) must NOT satisfy the keep — otherwise the heading
-        // sticks to the blank line and orphans from the content it belongs with.
-        // Bridge through it (fit it whole) to the real next block.
-        if (measured[k + 1] !== undefined && m2.block.runs.every((r) => r.text.trim().length === 0)) {
-          const h = totalHeight(m2.lines);
-          if (yy + h > bottomY()) {
-            ok = false;
-            break;
-          }
-          yy += h + afterGap;
-          continue;
-        }
-        // Chain terminator: needs its orphan/widow-legal first take.
-        let fit = 0;
-        let fy = yy;
-        while (fit < m2.lines.length && fy + m2.lines[fit]!.height <= bottomY()) {
-          fy += m2.lines[fit]!.height;
-          fit++;
-        }
-        let take = fit;
-        // Apply the orphan/widow take only when the terminator has widow control on
-        // (default); widowControl:false lets a lone line stand, so don't force a page.
-        if (fit < m2.lines.length && m2.block.style.widowControl !== false) {
-          if (m2.lines.length - take === 1) take -= WIDOW_MIN - 1; // widow
-          if (take < ORPHAN_MIN) take = 0; // orphan
-        }
-        if (take <= 0) ok = false;
-        break;
+    // If the block fits here but the chain that hangs off it doesn't, break before it.
+    if (block.style.keepWithNext === true && measured[bi + 1] !== undefined) {
+      while (colHasContent() && !chainFits(bi, lines, suppressAfter ? 0 : block.style.spaceAfterPx)) {
+        newPage();
+        refit();
       }
-      if (!ok) newPage();
     }
 
     // Reserve the paragraph border box (top/bottom rule widths + border-to-text
@@ -2207,6 +2419,74 @@ function layoutDocument(
     placeParagraph(block, lines);
     y += paraBorderReserveBottom(block.style);
     if (!suppressAfter) y += block.style.spaceAfterPx;
+  };
+
+  trackSection(0);
+  for (let bi = 0; ; bi++) {
+    // Crossing into a new section: swap geometry, start its columns or first page. Compare
+    // the entry's DOC index (not the measured index bi — hidden-skip paragraphs
+    // make the two diverge) against the doc-index-based section boundaries, or the
+    // break fires late and strands the section's first block on its own page (#TOC).
+    const di = bi < measured.length ? measuredDoc[bi]! : Infinity;
+    const crossing = di > sections[secIdx]!.endBlock;
+    if (tracked && crossing) {
+      if (overrun()) {
+        backTo(pageMark!);
+        bi = pageMark!.bi - 1;
+        continue;
+      }
+      if (goesOnBelow(secIdx)) {
+        balance(bi);
+        y = Math.max(textEnd, columnsEnd);
+      }
+    }
+    if (di === Infinity) break;
+    if (crossing) {
+      let breakType: SectionBreakType = "continuous";
+      while (di > sections[secIdx]!.endBlock) {
+        const next = sections[++secIdx]!;
+        if (next.breakType !== "continuous" || breakType === "continuous") breakType = next.breakType;
+        applySection(next.props);
+      }
+      startSection(breakType);
+      trackSection(bi);
+    }
+    if (!tracked) {
+      placeEntry(bi);
+      continue;
+    }
+    const before = markAt(bi);
+    placeTracked(bi);
+    if (redo) {
+      backTo(pageMark!);
+      bi = pageMark!.bi - 1;
+    } else if (pages.length !== before.pages) pageMark = before;
+  }
+
+  if (sections.length > 1) {
+    const ends = new Map(sections.slice(0, -1).map((s, i) => [doc.blocks[s.endBlock]!.id, sections[i + 1]!.breakType]));
+    for (const pg of pages) {
+      for (const b of pg.blocks) {
+        const type = ends.get(b.blockId);
+        if (type === undefined || !b.lines[b.lines.length - 1]?.paragraphEnd) continue;
+        const boxes = pageRegions[pg.index]!.filter((r) => r.top <= b.y + 0.5).at(-1)!.boxes;
+        const box = boxes.filter((c) => c.x <= b.x + 0.5).at(-1) ?? boxes[0]!;
+        b.sectionBreak = { type, right: box.x + box.width };
+      }
+    }
+  }
+
+  for (const pg of pages) {
+    const regions = pageRegions[pg.index]!;
+    if (regions.length === 1 && regions[0]!.boxes.length === 1) continue;
+    pg.regions = regions.map((r, i) => ({ sectionIndex: r.index, top: r.top, bottom: regions[i + 1]?.top ?? pg.contentBottomPx, columns: r.boxes }));
+    if (regions.length === 1) continue;
+    delete pg.columnSeparatorsX;
+    const rules = regions.flatMap((r, i) => {
+      const bottom = lowestOf(pg.blocks, r.from, regions[i + 1]?.from);
+      return r.rules.map((x) => ({ x, top: r.top, bottom }));
+    });
+    if (rules.length > 0) pg.columnRules = rules;
   }
 
   // Margin line numbers (w:lnNumType): walk pages in order and number each body
@@ -2217,45 +2497,44 @@ function layoutDocument(
   // default), "newSection", or "continuous" (straight through). Numbers are
   // paint-only, pre-measured and right-aligned into the left margin so both the
   // canvas renderer and PDF painter just fillText at (x, baseline).
-  if (pageSections.some((s) => s.lineNumbering)) {
+  if (sections.some((s) => s.props.lineNumbering)) {
     const font = charStyleToFont(LINE_NUMBER_STYLE);
     let counter = 1;
     let started = false; // "continuous": initialise the counter only once
+    let numberedPage = -1;
     let prevSection: SectionProps | null = null;
     for (const pg of pages) {
-      const s = pageSections[pg.index]!;
-      const ln: LineNumbering | undefined = s.lineNumbering;
-      if (!ln) {
-        prevSection = s;
-        continue;
-      }
-      const start = ln.start ?? 1;
-      const countBy = Math.max(1, Math.round(ln.countBy ?? 1));
-      const restart = ln.restart ?? "newPage";
-      if (restart === "newPage") counter = start;
-      else if (restart === "newSection") {
-        if (s !== prevSection) counter = start;
-      } else if (!started) counter = start; // continuous
-      started = true;
-      const rightEdge = pg.marginPx.left - (ln.distancePx ?? LINE_NUMBER_DISTANCE);
       const labels: NonNullable<Page["lineNumbers"]> = [];
-      for (const b of pg.blocks) {
-        if (b.lines.length === 0 || b.image || b.table || b.equation) continue; // body paragraphs only
-        for (const line of b.lines) {
-          if (counter % countBy === 0) {
-            const text = String(counter);
-            labels.push({
-              x: rightEdge - measureTextWidth(text, font),
-              baseline: b.y + line.y + line.ascent,
-              text,
-              style: LINE_NUMBER_STYLE,
-            });
+      const regions = pageRegions[pg.index]!;
+      regions.forEach((r, i) => {
+        const sameSection = prevSection === r.sec;
+        prevSection = r.sec;
+        const ln: LineNumbering | undefined = r.sec.lineNumbering;
+        if (!ln) return;
+        const start = ln.start ?? 1;
+        const countBy = Math.max(1, Math.round(ln.countBy ?? 1));
+        const restart = ln.restart ?? "newPage";
+        if (restart === "newPage" ? numberedPage !== pg.index : restart === "newSection" ? !sameSection : !started) counter = start;
+        started = true;
+        numberedPage = pg.index;
+        for (const b of pg.blocks.slice(r.from, regions[i + 1]?.from)) {
+          if (b.lines.length === 0 || b.image || b.table || b.equation) continue; // body paragraphs only
+          const column = r.boxes.filter((c) => b.x >= c.x - 0.5).at(-1) ?? r.boxes[0]!;
+          for (const line of b.lines) {
+            if (counter % countBy === 0) {
+              const text = String(counter);
+              labels.push({
+                x: column.x - (ln.distancePx ?? LINE_NUMBER_DISTANCE) - measureTextWidth(text, font),
+                baseline: b.y + line.y + line.ascent,
+                text,
+                style: LINE_NUMBER_STYLE,
+              });
+            }
+            counter++;
           }
-          counter++;
         }
-      }
+      });
       if (labels.length > 0) pg.lineNumbers = labels;
-      prevSection = s;
     }
   }
 
@@ -2269,6 +2548,7 @@ function layoutDocument(
     if (!ids || ids.length === 0) continue;
     const ps = pageSections[pg.index]!;
     applySection(ps); // contentWidth/contentBottom for noteMeasure + placement
+    noteWidth = contentWidth;
     let ny = contentBottom - pageReserved[pg.index]!;
     pg.footnoteRuleY = ny + 4;
     ny += FN_SEP;
@@ -2562,7 +2842,7 @@ function layoutDocument(
       const ps = pageSections[pg.index]!;
       const cw = ps.pageWidthPx - ps.marginPx.left - ps.marginPx.right;
       const cx = ps.marginPx.left;
-      const firstOfSection = pg.index === 0 || pageSections[pg.index - 1] !== ps;
+      const firstOfSection = (pg.index === 0 || pageSections[pg.index - 1] !== ps) && !startedMidPage.has(ps);
       const pageNum = pageNumbers[pg.index]!;
       const even = pageNum % 2 === 0;
       const header = pickBand(ps, "header", firstOfSection, even);

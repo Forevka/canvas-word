@@ -33,7 +33,7 @@ public enum ListKind { Bullet, Number }
 public enum TextAlign { Left, Center, Right, Justify }
 public enum Orientation { Portrait, Landscape }
 /// <summary>How a section begins (OOXML w:sectPr/w:type).</summary>
-public enum SectionBreakType { NextPage, EvenPage, OddPage }
+public enum SectionBreakType { NextPage, EvenPage, OddPage, Continuous }
 /// <summary>When line numbering restarts (OOXML w:lnNumType/@w:restart).</summary>
 public enum LineNumberRestart { Continuous, NewPage, NewSection }
 public enum ImageWrap { Block, Square }
@@ -146,6 +146,7 @@ internal static class EnumJs
     {
         SectionBreakType.EvenPage => "evenPage",
         SectionBreakType.OddPage => "oddPage",
+        SectionBreakType.Continuous => "continuous",
         _ => "nextPage",
     };
     public static string LineRestart(LineNumberRestart r) => r switch

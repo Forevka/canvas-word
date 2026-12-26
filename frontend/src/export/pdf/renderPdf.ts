@@ -200,6 +200,10 @@ async function renderPdfInner(doc: Document, opts: RenderPdfOptions, fontReg: Cu
         pdf.moveTo(x + 0.5, page.contentTopPx).lineTo(x + 0.5, page.contentBottomPx).stroke();
       }
     }
+    for (const rule of page.columnRules ?? []) {
+      pdf.undash().lineWidth(1).strokeColor(COLUMN_SEPARATOR_COLOR);
+      pdf.moveTo(rule.x + 0.5, rule.top).lineTo(rule.x + 0.5, rule.bottom).stroke();
+    }
 
     for (const ruleY of [page.footnoteRuleY, page.endnoteRuleY]) {
       if (ruleY === undefined) continue;

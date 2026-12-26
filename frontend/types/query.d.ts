@@ -104,7 +104,7 @@ export interface ResolvedSection {
   props: SectionProps;
   startBlock: number;
   endBlock: number;
-  breakType: "nextPage" | "evenPage" | "oddPage";
+  breakType: "nextPage" | "evenPage" | "oddPage" | "continuous";
 }
 
 /** Visit every block, descending (by default) into table cells, header/footer

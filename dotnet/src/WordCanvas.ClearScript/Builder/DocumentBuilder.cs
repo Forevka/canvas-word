@@ -2,22 +2,23 @@ using Microsoft.ClearScript;
 
 namespace WordCanvas.ClearScript.Builder;
 
-/// <summary>A `\nextPage` section break's per-section overrides (geometry + its own
-/// header/footer bands).</summary>
+/// <summary>The section that a break ends: how it began and its overrides of the document's
+/// page setup (geometry + its own header/footer bands).</summary>
 public sealed record SectionBreakOptions
 {
     public PageSizeName? PageSize { get; init; }
     public PageSize? CustomPageSize { get; init; }
     public Orientation? Orientation { get; init; }
     public Margins? Margins { get; init; }
-    /// <summary>Newspaper columns for the new section; set <see cref="ClearColumns"/>
+    /// <summary>Newspaper columns; set <see cref="ClearColumns"/>
     /// to drop back to a single column.</summary>
     public ColumnsSpec? Columns { get; init; }
     public bool ClearColumns { get; init; }
     public int? PageNumberStart { get; init; }
-    /// <summary>How the new section begins (next page / even / odd page parity).</summary>
+    /// <summary>How the section begins: on the next page, on an even or odd one, or right below
+    /// the section before it (continuous). The last section's is <c>PageSetup.BreakType</c>.</summary>
     public SectionBreakType? BreakType { get; init; }
-    /// <summary>Line numbering in the margin (w:lnNumType) for the new section.</summary>
+    /// <summary>Line numbering in the margin (w:lnNumType) for the section.</summary>
     public LineNumbering? LineNumbering { get; init; }
     public Action<StoryBuilder>? Header { get; init; }
     public Action<StoryBuilder>? Footer { get; init; }

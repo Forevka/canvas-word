@@ -47,8 +47,21 @@ export interface ResolvedSection {
   /** Index (inclusive) of this section's LAST top-level block. */
   endBlock: number;
   /** The OOXML w:type that governs how THIS section's first page begins
-   *  ("nextPage"/"evenPage"/"oddPage"). Read when the engine starts the section. */
+   *  ("nextPage"/"evenPage"/"oddPage"/"continuous"). Read when the engine starts the section. */
   breakType: SectionBreakType;
+}
+
+/** Whether two sections can share a page: a continuous break to another paper size or
+ *  orientation has to start a new one. */
+export function sameSheet(a: SectionProps, b: SectionProps): boolean {
+  return Math.abs(a.pageWidthPx - b.pageWidthPx) < 1 && Math.abs(a.pageHeightPx - b.pageHeightPx) < 1;
+}
+
+/** Whether a section goes on below the one before it, on the same page. */
+export function continuesPage(sections: ResolvedSection[], index: number): boolean {
+  const prev = sections[index - 1];
+  const next = sections[index];
+  return prev !== undefined && next !== undefined && next.breakType === "continuous" && sameSheet(prev.props, next.props);
 }
 
 export function resolveSections(doc: Document): ResolvedSection[] {

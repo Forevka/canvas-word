@@ -290,10 +290,11 @@ export interface ParaStyle {
   /** This paragraph ENDS a section (OOXML puts sectPr ON a paragraph). `props`
    *  describes the section being terminated; blocks after it belong to the next
    *  break's section, or to `Document.section` (the final/body sectPr). `type`
-   *  is the OOXML w:sectPr/w:type of the FOLLOWING section: "nextPage" starts it
-   *  on the next page (the default); "evenPage"/"oddPage" additionally force its
+   *  is how the section that ENDS here began (OOXML w:sectPr/w:type): "nextPage" on
+   *  the next page (the default); "evenPage"/"oddPage" additionally force its
    *  first page onto an even/odd page number, inserting a blank filler page when
-   *  the running page count has the wrong parity.
+   *  the running page count has the wrong parity; "continuous" right below the
+   *  section before it. The final section has it in `Document.section.breakType`.
    *  `| undefined` so a setParaStyle patch can remove the break. */
   sectionBreak?: { type: SectionBreakType; props: SectionPatch } | undefined;
   /** Ctrl+Shift+Enter: this paragraph starts the next newspaper column
@@ -1037,9 +1038,10 @@ export interface PageBorders {
 /** OOXML w:sectPr/w:type for a section START. "nextPage" begins the section on
  *  the next page; "evenPage"/"oddPage" force its first page onto an even/odd page
  *  number (a blank filler page is inserted when the running parity is wrong).
- *  "continuous" is never modeled as a break here — geometry-preserving continuous
- *  sections flow inline (see the importer). */
-export type SectionBreakType = "nextPage" | "evenPage" | "oddPage";
+ *  "continuous" starts it right below on the same page, with its own columns and
+ *  left/right margins; the page itself (size, header, footer) stays that of the section
+ *  that started it. With another page size it acts as "nextPage", as in Word. */
+export type SectionBreakType = "nextPage" | "evenPage" | "oddPage" | "continuous";
 
 /** w:sectPr/w:lnNumType — line numbering printed in the page margin. Counts body
  *  text lines per section; `countBy` controls which line numbers are shown. */
@@ -1122,8 +1124,9 @@ export interface SectionProps {
    *  Absent = no line numbers (the historical default). */
   lineNumbering?: LineNumbering;
   /** OOXML w:sectPr/w:type for the FINAL (body) section's start. "evenPage"/"oddPage"
-   *  force its first page onto an even/odd page number (mid-document sections carry
-   *  this on their `sectionBreak` paragraph instead). Absent ⇒ "nextPage". */
+   *  force its first page onto an even/odd page number, "continuous" starts it on the
+   *  page of the section before (mid-document sections carry this on their
+   *  `sectionBreak` paragraph instead). Absent ⇒ "nextPage". */
   breakType?: SectionBreakType;
   /** Header/footer are full block stories (paragraphs, images, tables) laid out
    *  by the same engine into the margin bands. {page}/{pages} tokens in run text

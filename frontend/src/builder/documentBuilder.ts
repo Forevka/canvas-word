@@ -29,7 +29,8 @@ export interface PageSetup {
   pageNumberStart?: number;
   /** Line numbering in the margin (w:lnNumType) for the document section. */
   lineNumbering?: LineNumbering;
-  /** How the final (body) section starts: "nextPage" (default) or even/odd parity. */
+  /** How the final (body) section starts: "nextPage" (default), even/odd parity, or
+   *  "continuous", right below the section before it. */
   breakType?: SectionBreakType;
 }
 
@@ -54,20 +55,21 @@ export interface BandOptions {
   variant?: "default" | "first" | "even";
 }
 
-/** A `\nextPage` section break's per-section overrides. Geometry resolves like
+/** The section that a break ends, as overrides of the document's. Geometry resolves like
  *  pageSetup; band callbacks compile to the section's own header/footer stories. */
 export interface SectionBreakOptions {
   pageSize?: PageSizeName | PageSize;
   orientation?: "portrait" | "landscape";
   margins?: Partial<SectionProps["marginPx"]>;
-  /** Newspaper columns for the new section; null = single column. */
+  /** Newspaper columns; null = single column. */
   columns?: { count: number; gapPx?: number } | null;
   pageNumberStart?: number;
-  /** How the new section begins: "nextPage" (default) or force its first page
-   *  onto an even/odd page number ("evenPage"/"oddPage", a blank filler page is
-   *  inserted when the running parity is wrong). */
+  /** How this section begins: "nextPage" (default); its first page forced onto an
+   *  even/odd page number ("evenPage"/"oddPage", a blank filler page is inserted when
+   *  the running parity is wrong); or "continuous", right below the section before it.
+   *  The last section's is `pageSetup({ breakType })`. */
   breakType?: SectionBreakType;
-  /** Line numbering in the margin (w:lnNumType) for the new section. */
+  /** Line numbering in the margin (w:lnNumType) for the section. */
   lineNumbering?: LineNumbering;
   header?: (s: StoryBuilder) => void;
   footer?: (s: StoryBuilder) => void;
@@ -270,9 +272,9 @@ export class DocumentBuilder extends StoryBuilder {
     return this;
   }
 
-  /** End the current section and start a new one on the next page, with the
-   *  given per-section overrides (page size/orientation/margins, newspaper
-   *  columns, page-number restart, and its own header/footer bands). */
+  /** End the current section here: `opts` say how it began and what sets it apart from
+   *  the document's page setup (page size/orientation/margins, newspaper columns,
+   *  page-number restart, and its own header/footer bands). */
   sectionBreak(opts: SectionBreakOptions = {}): this {
     const patch = this.compileSectionPatch(opts);
     const type: SectionBreakType = opts.breakType ?? "nextPage";

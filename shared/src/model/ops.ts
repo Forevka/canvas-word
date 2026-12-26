@@ -194,7 +194,8 @@ export interface SectionGeometry {
   /** `null` = no page border. */
   pageBorders: import("./document").PageBorders | null;
   /** OOXML w:sectPr/w:type for the section START. `null` = the default ("nextPage");
-   *  "evenPage"/"oddPage" force the section's first page onto an even/odd page. */
+   *  "evenPage"/"oddPage" force the section's first page onto an even/odd page,
+   *  "continuous" starts it right below the section before it. */
   breakType: import("./document").SectionBreakType | null;
   /** w:sectPr/w:lnNumType — line numbering in the margin. `null` = off. */
   lineNumbering: import("./document").LineNumbering | null;

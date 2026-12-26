@@ -6,7 +6,7 @@
 // with one cached prefix-measureText pass — most fragments are never hit-tested.
 
 import type { DocPosition, DocSelection } from "@cw/shared";
-import type { InlineFragment, LayoutTree, LineBox, PlacedBlock, PlacedTableCell } from "./layoutTree";
+import type { InlineFragment, LayoutTree, LineBox, PageRegion, PlacedBlock, PlacedTableCell } from "./layoutTree";
 import { charStyleToFont } from "./metrics";
 import { widthScale } from "../paint/paintStyle";
 
@@ -523,6 +523,26 @@ function entryIndexOf(idx: TreeIndex, pos: DocPosition): number {
 }
 
 // ---------------------------------------------------------------------------
+// Columns
+
+/** The part of a page at `y` and the column in it at `x`: the nearest one, from the middle of
+ *  one gap to the next. Null on a page of one column, and in the page's footnotes. */
+export function columnAt(tree: LayoutTree, pageIndex: number, x: number, y: number): { region: PageRegion; column: number } | null {
+  const page = tree.pages[pageIndex];
+  if (!page?.regions || (page.footnoteRuleY !== undefined && y >= page.footnoteRuleY)) return null;
+  const region = page.regions.filter((r) => r.top <= y + 0.5).at(-1) ?? page.regions[0]!;
+  const column = region.columns.findIndex((c, i) => {
+    const next = region.columns[i + 1];
+    return !next || x < (c.x + c.width + next.x) / 2;
+  });
+  return { region, column };
+}
+
+/** The column a line is laid out in. */
+const columnOf = (tree: LayoutTree, e: LineEntry): { region: PageRegion; column: number } | null =>
+  columnAt(tree, e.pageIndex, (e.cell?.x ?? e.block.x) + 1, (e.cell?.y ?? e.block.y + e.line.y) + 1);
+
+// ---------------------------------------------------------------------------
 // Public queries
 
 /** Point on a page -> nearest document position. Vertically-containing lines
@@ -595,9 +615,24 @@ export function hitTest(
   // right before this page's span.
   const earlier: LineEntry | null = span.start > 0 ? idx.entries[span.start - 1]! : null;
 
+  // On a page with columns or several sections, stay in the column that was clicked.
+  const at = scope || targetCell ? null : columnAt(tree, pageIndex, x, y);
+  const inColumn = new Set<LineEntry>();
+  const inRegion = new Set<LineEntry>();
+  if (at) {
+    for (let i = span.start; i < span.end; i++) {
+      const c = columnOf(tree, idx.entries[i]!);
+      if (c?.region !== at.region) continue;
+      inRegion.add(idx.entries[i]!);
+      if (c.column === at.column) inColumn.add(idx.entries[i]!);
+    }
+  }
+  const pinned = inColumn.size > 0 ? inColumn : inRegion.size > 0 ? inRegion : null;
+
   for (let i = span.start; i < span.end; i++) {
     const e = idx.entries[i]!;
     if (targetCell && e.cell !== targetCell) continue; // pinned to the clicked cell
+    if (pinned && !pinned.has(e)) continue;
     const top = e.block.y + e.line.y;
     const bottom = top + e.line.height;
     if (y >= top && y < bottom) {
@@ -740,20 +775,29 @@ export function lineEdges(
   };
 }
 
+/** The line before or after in reading order: from the foot of a column to the top of the
+ *  next. `goalX` comes back moved along when the line is in another column. */
 export function positionOnAdjacentLine(
   tree: LayoutTree,
   pos: DocPosition,
   direction: "up" | "down",
   goalX: number,
   scope?: GeoScope,
-): DocPosition | null {
+): { position: DocPosition; goalX: number } | null {
   const idx = getIndex(tree, scope);
   const i = entryIndexOf(idx, pos);
   if (i < 0) return null;
   const j = direction === "up" ? i - 1 : i + 1;
   const e = idx.entries[j];
   if (!e) return null;
-  return { blockId: e.block.blockId, offset: offsetAtX(e, goalX) };
+  const from = scope ? null : columnOf(tree, idx.entries[i]!);
+  const to = scope ? null : columnOf(tree, e);
+  if (from && to) {
+    const a = from.region.columns[from.column]!;
+    const b = to.region.columns[to.column]!;
+    if (goalX < b.x || goalX > b.x + b.width) goalX += b.x - a.x;
+  }
+  return { position: { blockId: e.block.blockId, offset: offsetAtX(e, goalX) }, goalX };
 }
 
 // ---------------------------------------------------------------------------
