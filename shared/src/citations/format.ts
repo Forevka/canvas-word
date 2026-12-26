@@ -3,7 +3,7 @@
 
 import { clip, knownStyle, own, tidySources, type SourceMap } from "./clean";
 import { ENTRY } from "./entries";
-import { creators, familyFirstInFull, initials, isOrganisation, isPart, list, surname } from "./names";
+import { creators, familyFirstInFull, initials, isOrganisation, isPart, list, OTHERS, surname } from "./names";
 import { isEmpty, italic, joined, plain, rich, shortRange, shortTitle, titleCase, withPageLabel } from "./text";
 import type { BibliographyEntry, CitationItem, CitationStyleId, RichText, Source } from "./types";
 
@@ -237,6 +237,7 @@ function named(style: keyof typeof AUTHOR_STYLES, sources: SourceMap, listed: So
       // "et al." can't stand for one person.
       if (n === all.length - 1) n = all.length;
     }
+    if (n > 1 && n === all.length && all[n - 1] === OTHERS) n--;
     countOf.set(s.tag, n);
   }
   const count = (s: Source): number => countOf.get(s.tag)!;

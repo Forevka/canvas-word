@@ -161,7 +161,9 @@ export type Op =
   | { type: "setEndnote"; noteId: string; paras: Paragraph[] | null }
   | { type: "setSdtProps"; id: string; props: SdtProps | null }
   | { type: "setField"; id: string; def: FieldDef | null }
-  | { type: "setSource"; tag: string; source: import("../citations/types").Source | null }
+  /** `lost`: it is sent along for those who don't have it (definitionOps). Where there is one
+   *  under this tag, that one stays. */
+  | { type: "setSource"; tag: string; source: import("../citations/types").Source | null; lost?: true }
   | { type: "setCitationSettings"; settings: import("../citations/types").CitationSettings | null }
   | { type: "setTocInstruction"; instruction: string | null }
   /** Of a further list, such as one of figures (`Document.tocs`). An operation of its own:
@@ -1544,6 +1546,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
 
     case "setSource": {
       const old = own(doc.sources, op.tag) ?? null;
+      if (op.lost && old) return { doc, inverse: op, mapPosition: identity, dirtyBlockIds: [] };
       const sources = op.source ? { ...doc.sources, [op.tag]: op.source } : { ...doc.sources };
       if (!op.source) delete sources[op.tag];
       const { sources: _, ...rest } = doc;

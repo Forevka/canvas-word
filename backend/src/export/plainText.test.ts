@@ -45,7 +45,7 @@ async function longestPause<T>(work: () => Promise<T>): Promise<[T, number]> {
 }
 
 describe("a document that takes too long", () => {
-  it("costs one try, in a process of its own, until it changes", { timeout: 60_000 }, async () => {
+  it("costs two tries, in a process of its own, until it changes", { timeout: 60_000 }, async () => {
     const { docId } = await slow();
     const text = async () => {
       const at = performance.now();
@@ -53,12 +53,15 @@ describe("a document that takes too long", () => {
       return { status: res.statusCode, error: (res.json() as { error?: string }).error, ms: performance.now() - at };
     };
     const [first, pause] = await longestPause(() => Promise.all([text(), text()]));
-    expect(first.map((r) => r.status)).toEqual([422, 422]);
-    expect(first[0]!.error).toContain("Ask again when it has changed");
+    expect(first.map((r) => r.status)).toEqual([503, 503]);
+    expect(first[0]!.error).toContain("Ask again in a minute");
     expect(Math.max(...first.map((r) => r.ms)), "both waited for the same").toBeLessThan(4500);
     expect(pause).toBeLessThan(1500);
+    const second = await text();
+    expect(second.status).toBe(422);
+    expect(second.error).toContain("Ask again when it has changed");
     const again = await text();
-    expect(again).toMatchObject({ status: 422, error: first[0]!.error });
+    expect(again).toMatchObject({ status: 422, error: second.error });
     expect(again.ms).toBeLessThan(500);
 
     // Only what is asked for differently, or has changed, is worked on.
@@ -95,6 +98,18 @@ describe("the texts of documents", () => {
     const { get, asked } = await ask([fails(new FileRefusedError("busy", 503)), fails(new Error("the worker is gone")), fine]);
     expect([await get(), await get(), await get(), await get()]).toEqual([503, "the worker is gone", "fine", "fine"]);
     expect(asked()).toBe(3);
+  });
+
+  it("are worked out again when a worker was stopped, which need not be the document's fault", async () => {
+    const stopped = fails(new FileRefusedError("this file needs too much memory to process"));
+    const once = await ask([stopped, fine]);
+    expect([await once.get(), await once.get()]).toEqual([503, "fine"]);
+    const twice = await ask([stopped, stopped, fine]);
+    expect([await twice.get(), await twice.get(), await twice.get()]).toEqual([503, 422, 422]);
+    expect(twice.asked()).toBe(2);
+    // Another version starts anew.
+    await store.appendChange(twice.docId, { id: randomUUID(), docId: twice.docId, baseVersion: 0, siteId: "s", origin: "typing", ts: 1, ops: [{ type: "insertText", at: { blockId: "p0", offset: 0 }, text: "x" }] });
+    expect(await twice.get()).toBe("fine");
   });
 
   it("aren't when the document is at fault, and what is our fault is reported once", async () => {
