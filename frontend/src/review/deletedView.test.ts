@@ -6,7 +6,7 @@ import {
   acceptSuggestion, colorForId, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, rejectSuggestion, textOfRuns,
   type Block, type Document, type Paragraph, type ParaStyle, type TableBlock,
 } from "@cw/shared";
-import { deleteBackward, deleteTableRowCmd, insertTableRowCmd, insertText } from "../editor/commands";
+import { deleteBackward, deleteTableRowCmd, insertTable, insertTableRowCmd, insertText } from "../editor/commands";
 import { createLayoutEngine } from "../layout/engine";
 import { caretRect, hitTest, hitTestCell, hitTestRowBoundary, positionOnAdjacentLine, selectionRects, struckAt } from "../layout/geometry";
 import type { LayoutTree, PlacedBlock } from "../layout/layoutTree";
@@ -251,6 +251,24 @@ describe("what suggestions have deleted", () => {
       s.select(["b1", 0]).run(deleteTableRowCmd());
       expect(cells(s.tree).slice(0, 5)).toEqual(["-a1", "-b1", "-c1", "new", ""]);
       expect(deco().changeBars).toHaveLength(3);
+    });
+
+    it("are marked in a whole table that is new, on each of its pages", () => {
+      const s = new Shown(docOf([p("a", "over"), p("b", "under")]));
+      s.select(["a", 4]).run(insertTable(40, 2));
+      const { rows } = s.doc.blocks.find((b) => b.kind === "table") as TableBlock;
+      const deco = () => decorate(s.review, s.tree);
+      const { pages } = s.tree;
+      expect(pages.length).toBeGreaterThan(1);
+      expect(deco().changeBars.map((b) => [b.pageIndex, b.y, b.height])).toEqual(expect.arrayContaining(pages.map((page) => {
+        const { y, table: t } = page.blocks.find((b) => b.table)!;
+        return [page.index, y, t!.height];
+      })));
+      expect(deco().inserts).toHaveLength(80);
+      expect(deco().inserts.every((b) => b.end)).toBe(true);
+      s.select([rows[0]!.cells[0]!.blocks[0]!.id, 0]).run(insertText("new"));
+      expect(deco().inserts.filter((b) => !b.end)).not.toHaveLength(0);
+      expect(deco().inserts.filter((b) => b.end)).toHaveLength(79);
     });
 
     it("are shown with cells over several rows, over pages, in any order", () => {

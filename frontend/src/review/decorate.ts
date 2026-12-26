@@ -4,7 +4,7 @@
 // geometry.selectionRects (the same range→rects helper selection/search use), so
 // it never measures text and never triggers relayout — a pure repaint feed.
 
-import { colorForId, rangesOf, type ReviewLayer, type Suggestion, type TableRow } from "@cw/shared";
+import { colorForId, rangesOf, type ReviewLayer, type Suggestion } from "@cw/shared";
 import type { LayoutTree, PlacedTableCell } from "../layout/layoutTree";
 import { caretRect, placedHeight, selectionRects, type GeoScope, type Rect } from "../layout/geometry";
 import type { ReviewDecoBox, ReviewDecorations, ReviewPin } from "../paint/renderer";
@@ -12,11 +12,12 @@ import type { ReviewDecoBox, ReviewDecorations, ReviewPin } from "../paint/rende
 const collapsed = (a: { blockId: string; offset: number }, b: { blockId: string; offset: number }): boolean =>
   a.blockId === b.blockId && a.offset === b.offset;
 
-/** The row that a suggestion has put into a table. */
-function newRow({ structural }: Suggestion): TableRow | undefined {
+/** The table that a suggestion has put into the text, or what is in the row that it has put into a table. */
+function newCells({ structural }: Suggestion): string[] {
   const op = structural?.op;
-  if (op?.type === "insertTableRow") return op.row;
-  return op?.type === "setTableStructure" && op.change?.row?.back ? op.rows[op.change.row.index] : undefined;
+  if (op?.type === "insertBlock") return op.block.kind === "table" ? [op.block.id] : [];
+  const row = op?.type === "insertTableRow" ? op.row : op?.type === "setTableStructure" && op.change?.row?.back ? op.rows[op.change.row.index] : undefined;
+  return row?.cells.flatMap((c) => c.blocks.map((b) => b.id)) ?? [];
 }
 
 export function decorate(review: ReviewLayer, tree: LayoutTree, scope?: GeoScope): ReviewDecorations {
@@ -57,7 +58,7 @@ export function decorate(review: ReviewLayer, tree: LayoutTree, scope?: GeoScope
     }
   };
 
-  /** The cells of each table's rows, by any paragraph in the row. */
+  /** The cells of each table by its id, and those of its rows by any paragraph in the row. */
   let rowsOf: Map<string, { pageIndex: number; cell: PlacedTableCell }[]> | undefined;
   const findRows = (): NonNullable<typeof rowsOf> => {
     const byBlock: NonNullable<typeof rowsOf> = new Map();
@@ -67,15 +68,19 @@ export function decorate(review: ReviewLayer, tree: LayoutTree, scope?: GeoScope
       let cells = byRow.get(name);
       if (!cells) byRow.set(name, (cells = []));
       cells.push({ pageIndex: page.index, cell });
+      const all = byBlock.get(b.blockId);
+      if (all) all.push({ pageIndex: page.index, cell });
+      else byBlock.set(b.blockId, [{ pageIndex: page.index, cell }]);
       for (const x of cell.blocks) byBlock.set(x.blockId, cells);
     }
     return byBlock;
   };
 
-  // A new row has its own bar, and what is in it is underlined, or the end of an empty cell.
-  const addNewRow = (row: TableRow, color: string): boolean => {
+  // New rows and tables have a bar of their own, and what is in them is underlined, or the end of an empty cell.
+  const addNewCells = (ids: string[], color: string): boolean => {
+    if (ids.length === 0) return false;
     rowsOf ??= findRows();
-    const cells = row.cells.flatMap((c) => c.blocks).map((b) => rowsOf!.get(b.id)).find((x) => x);
+    const cells = ids.map((id) => rowsOf!.get(id)).find((x) => x);
     if (!cells) return false;
     addChangeBar(cells.map(({ pageIndex, cell }) => ({ pageIndex, x: cell.x, y: cell.y, width: 0, height: cell.height })), color);
     for (const blockId of new Set(cells.flatMap(({ cell }) => cell.blocks.map((b) => b.blockId)))) {
@@ -110,8 +115,7 @@ export function decorate(review: ReviewLayer, tree: LayoutTree, scope?: GeoScope
     const color = colorForId(s.author.id);
     if (s.kind === "structural") {
       if (shown.has(s.id)) continue;
-      const row = newRow(s);
-      if (row && addNewRow(row, color)) continue;
+      if (addNewCells(newCells(s), color)) continue;
       if (s.structural?.op.type === "removeBlock") addGapMark(s, color);
       else if (s.structural) addStructuralBar(s.structural.blockId, color);
       continue;
