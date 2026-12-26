@@ -1,8 +1,9 @@
-// The menus of the "Section break" and "Columns" buttons.
+// The menus of the "Section break", "Columns" and "Watermark" buttons.
 
-import { isCollapsed, type DocSelection, type Document, type SectionBreakType } from "@cw/shared";
-import { insertSectionBreak, pageSetupAt, setColumnsCmd, type ColumnPreset, type SectionScope } from "../editor/commands";
+import { isCollapsed, type DocSelection, type Document, type SectionBreakType, type Watermark } from "@cw/shared";
+import { insertSectionBreak, pageSetupAt, setColumnsCmd, setWatermarkCmd, type ColumnPreset, type SectionScope } from "../editor/commands";
 import { columnsOf } from "../editor/sectionOps";
+import { PLAIN_WATERMARK } from "../layout/watermark";
 import type { Command } from "../editor/state";
 import type { MenuEntry } from "./contextMenu";
 import { ICONS } from "./icons";
@@ -68,5 +69,28 @@ export function columnsMenu(editor: LayoutMenuEditor, more: () => void): MenuEnt
     { kind: "submenu", label: "From here on", items: presets("fromHere") },
     { kind: "sep" },
     { kind: "item", label: "More columns…", onClick: more },
+  ];
+}
+
+/** `custom` opens the dialog for a text or picture of one's own. */
+export function watermarkMenu(editor: LayoutMenuEditor, custom: () => void): MenuEntry[] {
+  const now = editor.getDocument().watermark;
+  const set = (watermark: Watermark | null) => () => {
+    editor.dispatch(setWatermarkCmd(watermark));
+    editor.focus();
+  };
+  const ready = ["DRAFT", "CONFIDENTIAL"];
+  const current = now?.kind === "text" && ready.includes(now.text) ? now.text : null;
+  return [
+    { kind: "header", label: "Behind the text of every page" },
+    ...ready.map((text): MenuEntry => ({
+      kind: "item",
+      label: text,
+      ...(current === text ? { shortcut: "✓" } : {}),
+      onClick: set({ kind: "text", text, ...PLAIN_WATERMARK, ...(now?.notOnFirst ? { notOnFirst: true } : {}) }),
+    })),
+    { kind: "item", label: "Custom watermark…", ...(now && !current ? { shortcut: "✓" } : {}), onClick: custom },
+    { kind: "sep" },
+    { kind: "item", label: "Remove watermark", disabled: !now, onClick: set(null) },
   ];
 }

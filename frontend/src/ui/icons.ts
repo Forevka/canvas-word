@@ -92,6 +92,7 @@ export const ICONS = {
     `<rect x="2" y="3" width="5" height="10" rx=".8"/><rect x="9" y="3" width="5" height="10" rx=".8"/>`,
   ),
   columnsOne: svg(`<rect x="3" y="3" width="10" height="10" rx=".8"/>`),
+  watermark: svg(`<path d="M3 1.5h7l3 3v10H3z"/><path d="M5.3 11.6 9.6 6.8" stroke-width="2.4" opacity=".55"/>`),
   columnsThree: svg(`<rect x="1.5" y="3" width="3.2" height="10" rx=".6"/><rect x="6.4" y="3" width="3.2" height="10" rx=".6"/><rect x="11.3" y="3" width="3.2" height="10" rx=".6"/>`),
   columnsLeft: svg(`<rect x="2" y="3" width="3.4" height="10" rx=".8"/><rect x="7.4" y="3" width="6.6" height="10" rx=".8"/>`),
   columnsRight: svg(`<rect x="2" y="3" width="6.6" height="10" rx=".8"/><rect x="10.6" y="3" width="3.4" height="10" rx=".8"/>`),

@@ -23,7 +23,7 @@ import type { EditorHandle, TrackedExport, WordCanvasRuntime } from "./app/runti
 import { buildShell } from "./app/shell";
 import { ensureWordCanvasStyles } from "./ui/styles";
 import { showContextMenu, type MenuEntry } from "./ui/contextMenu";
-import { columnsMenu, sectionBreakMenu } from "./ui/layoutMenus";
+import { columnsMenu, sectionBreakMenu, watermarkMenu } from "./ui/layoutMenus";
 import { caretRect, columnAt } from "./layout/geometry";
 import { createFloatingFormatBar } from "./ui/floatingFormatBar";
 import { createContextToolbarManager } from "./ui/contextToolbar";
@@ -2724,6 +2724,21 @@ if (toolbar) {
   };
   btn(ICONS.pageSetup, "Page layout (size, orientation, margins, columns, header/footer distance, page color & borders)", () => openPageLayout(false));
   const columnsBtn = btn(ICONS.columns, "Columns", () => menuUnder(columnsBtn, columnsMenu(editor, () => openPageLayout(true))), true);
+  let watermarkDialogOpen = false;
+  const openWatermarkDialog = (): void => {
+    if (watermarkDialogOpen) return;
+    watermarkDialogOpen = true;
+    import("./ui/watermarkDialog")
+      .then(({ showWatermarkDialog }) => {
+        if (teardown.signal.aborted) return;
+        showWatermarkDialog({ surfaces, editor, fonts: toolbarFonts(config.fonts), onClose: () => { watermarkDialogOpen = false; } });
+      })
+      .catch((e: unknown) => {
+        console.warn("[wordcanvas] failed to load the watermark dialog:", e);
+        watermarkDialogOpen = false;
+      });
+  };
+  const watermarkBtn = btn(ICONS.watermark, "Watermark (text or a picture behind the text of every page)", () => menuUnder(watermarkBtn, watermarkMenu(editor, openWatermarkDialog)), true);
   if (config.organizePages) {
     group(layout, "Pages");
     btn(ICONS.organizePages, "Organize pages — drag page thumbnails to reorder whole sections (never splits content)", () => {
