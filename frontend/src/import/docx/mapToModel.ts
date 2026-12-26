@@ -184,6 +184,10 @@ export interface Mapper {
   /** Endnotes referenced (in document order) — the pipeline maps their bodies
    *  into Document.endnotes. `noteId` is the model key, `docxId` the source id. */
   endnoteRefs(): { docxId: string; noteId: string }[];
+  /** How the document's last section begins, given the breaks that were kept. */
+  lastSectionStart(): SectionBreakType | undefined;
+  /** The sections before the last one that were kept, for their headers and footers. */
+  keptSections(): { props: IRParaProps; patch: SectionPatch }[];
   /** The first `TOC` field's block id + verbatim instruction, or undefined. */
   tocField(): { blockId: string; instruction: string } | undefined;
 }
@@ -210,7 +214,14 @@ export function createMapper(
    *  page-number restart). The body sectPr describes the LAST section, so it's the
    *  "following section" for the final in-paragraph break — used to stop those
    *  properties bleeding backward across a dropped break (see sectionOwnBleeds). */
-  refSectionOwn?: { lineNumbering?: IRLineNumbering | undefined; pageNumberStart?: number | undefined },
+  refSectionOwn?: {
+    lineNumbering?: IRLineNumbering | undefined;
+    pageNumberStart?: number | undefined;
+    /** What decides whether a continuous break before it changes anything. */
+    columns?: IRSection["columns"] | undefined;
+    marginTwips?: IRSection["marginTwips"] | undefined;
+    breakType?: IRSection["breakType"] | undefined;
+  },
 ): Mapper {
   // Import-distinct id prefix: commands.ts mints `n…`, sampleDoc `b…`.
   let nextId = 0;
@@ -337,6 +348,7 @@ export function createMapper(
       patch.marginPx = marginTwipsToPx(props.sectionMarginTwips);
     }
     if (props.sectionColumns) patch.columns = irColumnsToModel(props.sectionColumns);
+    else if (refSectionOwn?.columns) patch.columns = null;
     if (props.sectionPageNumberStart !== undefined) patch.pageNumberStart = props.sectionPageNumberStart;
     if (props.sectionHeaderDistTwips !== undefined) patch.headerDistancePx = round2(twipsToPx(props.sectionHeaderDistTwips));
     if (props.sectionFooterDistTwips !== undefined) patch.footerDistancePx = round2(twipsToPx(props.sectionFooterDistTwips));
@@ -349,6 +361,18 @@ export function createMapper(
   const lastParagraphOf = (mapped: Block[]): Paragraph | undefined => {
     for (let i = mapped.length - 1; i >= 0; i--) if (mapped[i]!.kind === "paragraph") return mapped[i] as Paragraph;
     return undefined;
+  };
+
+  let lastStart = refSectionOwn?.breakType;
+  const keptSections: { props: IRParaProps; patch: SectionPatch }[] = [];
+
+  /** Whether the columns, or the side margins of text on the same page, change from a section
+   *  to the next one. */
+  const looksChange = (a: NonNullable<typeof refSectionOwn>, b: NonNullable<typeof refSectionOwn>): boolean => {
+    const columns = (c: IRSection["columns"]): string => JSON.stringify(c ? [c.count, c.spaceTwips ?? 720, c.sep ?? false, c.cols ?? null] : null);
+    if (columns(a.columns) !== columns(b.columns)) return true;
+    const [m, n] = [a.marginTwips, b.marginTwips];
+    return b.breakType === "continuous" && !!m && !!n && (Math.abs(m.left - n.left) > 15 || Math.abs(m.right - n.right) > 15);
   };
 
   // The first TOC field's anchor (block id + instruction), captured as blocks are
@@ -364,7 +388,8 @@ export function createMapper(
     // Next Page break wherever only the footer changes (dozens, identical
     // geometry); a spec-literal page break would strand half of every page, so
     // those FLOW — unless the next section opens with a heading (a real chapter
-    // boundary), which page-breaks. "continuous" never breaks.
+    // boundary), which page-breaks. A "continuous" break never breaks the page; it is
+    // kept only where the columns or side margins change (`looksChange`).
     let pending = false;
     // The first page-type section break ends the title/cover page, which always
     // stands alone — force it even though its new section (the Letter of
@@ -385,6 +410,17 @@ export function createMapper(
     // track where the current section began and its first visible line so, when the
     // section closes as page-type, the break can land on that title directly.
     let sectionStartBi = 0;
+    // Set when the section being read goes on below the last break that was kept.
+    let startsBelow = false;
+    let keptBreaks = 0;
+    /** The section after the one that ends at each of these blocks. */
+    const following = new Map<number, NonNullable<typeof refSectionOwn>>();
+    for (let i = blocks.length - 1, next = refSectionOwn ?? {}; i >= 0; i--) {
+      const b = blocks[i]!;
+      if (b.kind !== "paragraph" || b.props.sectionBreak === undefined) continue;
+      following.set(i, next);
+      next = { columns: b.props.sectionColumns, marginTwips: b.props.sectionMarginTwips, breakType: b.props.sectionBreak === "continuous" ? "continuous" : undefined };
+    }
     let sectionFirstVisible: Paragraph | null = null;
     const firstVisiblePara = (bs: Block[]): Paragraph | undefined => {
       for (const b of bs)
@@ -493,8 +529,10 @@ export function createMapper(
         // empty paragraph: keep pending and look past it for the real section start
       }
 
-      // Does THIS paragraph end a (page-type) section?
-      if (irBlock.kind === "paragraph" && irBlock.props.sectionBreak === "page") {
+      // Does THIS paragraph end a (page-type) section, or one that looks unlike the next?
+      const next = following.get(bi);
+      const changes = irBlock.kind === "paragraph" && !!next && looksChange({ columns: irBlock.props.sectionColumns, marginTwips: irBlock.props.sectionMarginTwips }, next);
+      if (irBlock.kind === "paragraph" && (irBlock.props.sectionBreak === "page" || changes)) {
         const props = irBlock.props;
         // Break THIS closing section's own title when it's titled — covers the
         // heading-led page section the forward `pending` misses behind a preceding
@@ -503,19 +541,30 @@ export function createMapper(
         // materialized (distinct) and a flowed break: a distinct closing break used to
         // skip this and stranded the title at the bottom of the previous page. Never
         // the document's first section (it can't break).
-        if (sectionStartBi > 0 && sectionFirstVisible && isHeadingLedSection(sectionStartBi - 1)) {
+        if (props.sectionBreak === "page" && sectionStartBi > 0 && sectionFirstVisible && isHeadingLedSection(sectionStartBi - 1)) {
           sectionFirstVisible.style.pageBreakBefore = true;
         }
-        if (sectionIsDistinct(props) || sectionOwnBleeds(props, bi)) {
+        if (changes || sectionIsDistinct(props) || sectionOwnBleeds(props, bi)) {
           // Apply the section's geometry: sectionBreak sits on the paragraph that
           // ENDS the section (engine pages at the next block).
+          const below = next?.breakType === "continuous";
           let carrier = lastParagraphOf(mapped);
+          // An empty paragraph in front of a continuous section takes no room in Word.
+          const before = out[out.length - 1];
+          if (below && before?.kind === "paragraph" && !before.style.sectionBreak && mapped.length === 1 && carrier === mapped[0] && holdsNothing(irBlock)) {
+            carrier = before;
+            mapped.length = 0;
+          }
           if (!carrier) {
             carrier = emptyParagraph();
             mapped.push(carrier);
           }
-          const breakType: SectionBreakType = props.sectionBreakType ?? "nextPage";
-          carrier.style.sectionBreak = { type: breakType, props: buildSectionPatch(props) };
+          const breakType: SectionBreakType = startsBelow ? "continuous" : (props.sectionBreakType ?? "nextPage");
+          const patch = buildSectionPatch(props);
+          carrier.style.sectionBreak = { type: breakType, props: patch };
+          keptSections.push({ props, patch });
+          startsBelow = below;
+          keptBreaks++;
           pending = false;
         } else {
           if (props.sectionHasBands) {
@@ -530,7 +579,7 @@ export function createMapper(
           // Word's Next Page behavior for titled sections (TOC, Flood Map, …).
           pendingForce = (!seenPageSection && coverHasContent) || isHeadingLedSection(bi);
         }
-        seenPageSection = true;
+        if (props.sectionBreak === "page") seenPageSection = true;
       }
       // Section boundary (page OR continuous): the next block opens a new section, so
       // reset the title tracker; otherwise remember this section's first visible line.
@@ -543,9 +592,14 @@ export function createMapper(
       out.push(...mapped);
       if (!seenPageSection) coverHasContent ||= hasRealContent(mapped);
     }
+    if (keptBreaks > 0) lastStart = startsBelow ? "continuous" : lastStart === "continuous" ? undefined : lastStart;
     keepHeadingWithFollowingFigure(out);
     return out;
   };
+
+  /** An empty paragraph that is there only for its w:sectPr. */
+  const holdsNothing = (p: IRBlock): boolean =>
+    p.kind === "paragraph" && p.inlines.length === 0 && !p.bookmarks?.length && !p.fieldId && !p.sdtPath && p.tocField === undefined && !p.props.pageBreakBefore && !p.props.list;
 
   /** Don't strand a section heading above its figure: when a heading is followed
    *  — through only blank lines and a short caption — by an image or table, mark
@@ -1236,6 +1290,8 @@ export function createMapper(
     },
     footnoteRefs: () => footnoteOrder.map((docxId) => ({ docxId, noteId: `fn${docxId}` })),
     endnoteRefs: () => endnoteOrder.map((docxId) => ({ docxId, noteId: `en${docxId}` })),
+    lastSectionStart: () => lastStart,
+    keptSections: () => keptSections,
     tocField: () => tocAnchor,
   };
 }

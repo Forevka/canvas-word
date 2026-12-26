@@ -427,6 +427,8 @@ export interface IRParaProps {
   /** The ending section's sectPr declares its own header/footer references —
    *  when such a section is flowed (not page-broken) its bands aren't applied. */
   sectionHasBands?: boolean;
+  /** The ending section's header/footer references and w:titlePg. */
+  sectionBands?: SectionBands;
   /** w:pPr/w:rPr — the paragraph MARK's run formatting. Word styles empty
    *  paragraphs (and the ¶ itself) with this; we use it for empty-run style. */
   markRunProps?: IRRunProps;
@@ -733,8 +735,8 @@ export interface IRSection {
   /** w:lnNumType — line numbering (raw OOXML units, mapped downstream). */
   lineNumbering?: IRLineNumbering;
   /** w:sectPr/w:type on the BODY section — an even/odd page-parity start for the
-   *  final section. Absent (or "nextPage") = a plain next-page start. */
-  breakType?: "nextPage" | "evenPage" | "oddPage";
+   *  final section, or "continuous". Absent (or "nextPage") = a plain next-page start. */
+  breakType?: "nextPage" | "evenPage" | "oddPage" | "continuous";
 }
 
 /** w:lnNumType attributes as parsed — countBy/start are plain counts; distance is
@@ -766,6 +768,14 @@ export interface BandRefs {
   default?: string;
   first?: string;
   even?: string;
+}
+
+/** What a w:sectPr says about its headers and footers. A reference it leaves out is the
+ *  one of the section before. */
+export interface SectionBands {
+  headerRefs?: BandRefs;
+  footerRefs?: BandRefs;
+  titlePg?: boolean;
 }
 
 export interface IRDocument {

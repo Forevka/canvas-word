@@ -18,7 +18,6 @@ import type {
   RowProps,
   Run,
   SdtProps,
-  SectionPatch,
   SectionProps,
   ShapeGroup,
   ShapeGroupChild,
@@ -27,7 +26,7 @@ import type {
   TableCell,
   TableCondOverrides,
 } from "@cw/shared";
-import { inRange, parseTocInstruction } from "@cw/shared";
+import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, parseTocInstruction } from "@cw/shared";
 import { pxToEighthPoints, pxToEmu, pxToHalfPoints, pxToTwips } from "../units";
 import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
 import { borderEdgeXml, hexColor as hex } from "./mappings";
@@ -47,6 +46,8 @@ export interface ExportBookmarkMark {
 }
 
 export interface PartCtx {
+  /** w:sectPr of a section that ends inside the body. */
+  sectPr?: (sectionBreak: NonNullable<ParaStyle["sectionBreak"]>) => string;
   rels: RelManager;
   media: MediaManager;
   warn: (code: string, detail?: string) => void;
@@ -340,7 +341,7 @@ function pPrXml(style: ParaStyle, ctx: PartCtx, markRun?: CharStyle): string {
   c.push(...carriedXml(style.carried, "pPr"));
 
   // A mid-document section break rides the paragraph that ENDS the section.
-  if (style.sectionBreak) c.push(sectPrXml(style.sectionBreak.props, ctx, () => "", false, style.sectionBreak.type));
+  if (style.sectionBreak && ctx.sectPr) c.push(ctx.sectPr(style.sectionBreak));
 
   // Word enforces CT_PPr's xsd:sequence — the pushes above are in a convenient
   // (grouped) order; sort to the schema order before emitting (issue #180).
@@ -1254,6 +1255,9 @@ function shapeParagraphXml(shape: Extract<Block, { kind: "shape" }>, ctx: PartCt
   return el("w:p", undefined, el("w:pPr", undefined, spacing + el("w:jc", { "w:val": align })) + el("w:r", undefined, drawing));
 }
 
+/** A header or footer with nothing in it. */
+const NO_BAND: Block[] = [{ kind: "paragraph", id: "empty-band", revision: 0, runs: [{ text: "", style: DEFAULT_CHAR_STYLE }], style: DEFAULT_PARA_STYLE }];
+
 /** Band reference + part registration callback: returns the new relationship id. */
 export type AddBandPart = (blocks: Block[], kind: "header" | "footer") => string;
 
@@ -1286,7 +1290,7 @@ function lnNumTypeXml(ln: import("@cw/shared").LineNumbering): string {
 }
 
 export function sectPrXml(
-  s: SectionProps | SectionPatch,
+  s: SectionProps,
   ctx: PartCtx,
   addBand: AddBandPart,
   isBody: boolean,
@@ -1371,7 +1375,26 @@ export function buildDocumentXml(
   ctx: PartCtx,
   addBand: AddBandPart,
 ): string {
-  const body = emitBlocks(blocks, 0, ctx) + sectPrXml(section, ctx, addBand, true, section.breakType ?? "nextPage");
+  // Word takes what a section leaves out from the one before it, the model from the last
+  // one: each says in full what it has, an empty header or footer included.
+  const ended: SectionProps[] = [];
+  const inFull = (s: SectionProps): SectionProps => {
+    const full = { ...s };
+    for (const kind of ["header", "footer"] as const) {
+      if (!full[kind] && ended.some((e) => e[kind])) full[kind] = NO_BAND;
+      if (!full[`${kind}Even`] && ended.some((e) => e[`${kind}Even`])) full[`${kind}Even`] = full[kind] ?? NO_BAND;
+    }
+    ended.push(full);
+    return full;
+  };
+  ctx = {
+    ...ctx,
+    sectPr: ({ type, props }) => {
+      const own = effectiveSection(section, props);
+      return sectPrXml(inFull(props.carried ? { ...own, carried: props.carried } : own), ctx, addBand, false, type);
+    },
+  };
+  const body = emitBlocks(blocks, 0, ctx) + sectPrXml(inFull(section), ctx, addBand, true, section.breakType ?? "nextPage");
   // w:background is document-global (one element, first child of w:document);
   // read the page color only from the body section. Word needs
   // <w:displayBackgroundShape/> in settings.xml to actually paint it.

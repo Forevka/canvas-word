@@ -1,0 +1,121 @@
+// Continuous sections from Word files and back: which breaks are kept, what the sections
+// say about their headers, and that a saved file opens as the same document.
+import "../../layout/test-canvas-setup";
+
+import { describe, expect, it } from "vitest";
+import { strFromU8, unzipSync } from "fflate";
+import type { Document, Paragraph } from "@cw/shared";
+import { DocumentBuilder } from "../../builder";
+import { CONTENT_TYPES_XML, documentXml, headerPartXml, makeDocx, REL_TYPES, relsXml } from "../../import/docx/fixture";
+import { runImport } from "../../import/docx/pipeline";
+import { createLayoutEngine } from "../../layout/engine";
+import { writeDocx } from "./writeDocx";
+
+const PAGE = '<w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>';
+const CONT = '<w:type w:val="continuous"/>';
+const TWO = '<w:cols w:num="2" w:space="720"/>';
+const p = (text: string, pPr = ""): string => `<w:p>${pPr ? `<w:pPr>${pPr}</w:pPr>` : ""}${text ? `<w:r><w:t>${text}</w:t></w:r>` : ""}</w:p>`;
+const sect = (inner: string): string => `<w:sectPr>${inner}</w:sectPr>`;
+const file = (body: string, last: string, headers: string[] = []): Uint8Array =>
+  makeDocx({
+    "[Content_Types].xml": CONTENT_TYPES_XML,
+    "word/document.xml": documentXml(`${body}${sect(last)}`),
+    "word/_rels/document.xml.rels": relsXml(headers.map((h) => ({ id: `r${h}`, type: REL_TYPES.header, target: `${h}.xml` }))),
+    ...Object.fromEntries(headers.map((h) => [`word/${h}.xml`, headerPartXml(p(h))])),
+  });
+const ref = (name: string, type = "default"): string => `<w:headerReference w:type="${type}" r:id="r${name}"/>`;
+
+const textOf = (b: unknown): string => (b as Paragraph).runs.map((r) => r.text).join("");
+/** Paragraph texts with the sections they end: "Title|nextPage,1|". */
+const show = (d: Document): string =>
+  [
+    ...d.blocks.map((b) => {
+      const s = (b as Paragraph).style.sectionBreak;
+      const columns = s ? (s.props.columns === undefined ? d.section.columns : s.props.columns) : null;
+      return textOf(b) + (s ? `|${s.type},${columns?.count ?? 1}|` : "");
+    }),
+    `(${d.section.breakType ?? "nextPage"},${d.section.columns?.count ?? 1})`,
+  ].join(" ");
+const again = (d: Document): Document => runImport(writeDocx(d, new Map()).bytes).doc;
+const partsOf = (d: Document): Record<string, string> => Object.fromEntries(Object.entries(unzipSync(writeDocx(d, new Map()).bytes)).map(([k, v]) => [k, strFromU8(v)]));
+
+describe("continuous sections from Word", () => {
+  const paper = file(p("Title") + p("Abstract", sect(PAGE)) + p("One") + p("Two", sect(CONT + PAGE + TWO)) + p("End"), CONT + PAGE);
+
+  it("keep a title across the page above two columns", () => {
+    const { doc } = runImport(paper);
+    expect(show(doc)).toBe("Title Abstract|nextPage,1| One Two|continuous,2| End (continuous,1)");
+    const tree = createLayoutEngine().layout(doc);
+    expect(tree.pages).toHaveLength(1);
+    expect(tree.pages[0]!.regions!.map((r) => r.columns.length)).toEqual([1, 2, 1]);
+    expect(show(again(doc))).toBe(show(doc));
+  });
+
+  it("keep columns that the document ends in, and one column before them", () => {
+    const { doc } = runImport(file(p("Title", sect(PAGE)) + p("One") + p("Two"), CONT + PAGE + TWO));
+    expect(show(doc)).toBe("Title|nextPage,1| One Two (continuous,2)");
+    expect((doc.blocks[0] as Paragraph).style.sectionBreak!.props.columns).toBeNull();
+    expect(show(again(doc))).toBe(show(doc));
+  });
+
+  it("start a new page where the next section does", () => {
+    const { doc } = runImport(file(p("a", sect(PAGE)) + p("b", sect(CONT + PAGE + TWO)) + p("c"), PAGE));
+    expect(show(doc)).toBe("a|nextPage,1| b|continuous,2| c (nextPage,1)");
+  });
+
+  it("are left out where nothing changes", () => {
+    const { doc } = runImport(file(p("a", sect(PAGE)) + p("b", sect(CONT + PAGE)) + p("c", sect(CONT + PAGE)) + p("d"), CONT + PAGE));
+    expect(doc.blocks.some((b) => (b as Paragraph).style.sectionBreak)).toBe(false);
+    const two = runImport(file(p("a", sect(PAGE + TWO)) + p("b", sect(CONT + PAGE + TWO)) + p("c"), CONT + PAGE)).doc;
+    expect(show(two)).toBe("a|nextPage,2| b|continuous,2| c (continuous,1)");
+  });
+
+  it("are kept where the side margins change", () => {
+    const narrow = PAGE.replace('w:left="1440"', 'w:left="2880"');
+    const { doc } = runImport(file(p("a", sect(PAGE)) + p("b", sect(CONT + narrow)) + p("c"), CONT + PAGE));
+    expect(show(doc)).toBe("a|nextPage,1| b|continuous,1| c (continuous,1)");
+    expect((doc.blocks[1] as Paragraph).style.sectionBreak!.props.marginPx!.left).toBe(192);
+    expect((again(doc).blocks[1] as Paragraph).style.sectionBreak!.props.marginPx!.left).toBe(192);
+  });
+
+  it("don't leave a gap for an empty paragraph that only holds the break", () => {
+    const { doc } = runImport(file(p("Title") + p("", sect(PAGE)) + p("One") + p("", sect(CONT + PAGE + TWO)) + p("End"), CONT + PAGE));
+    expect(show(doc)).toBe("Title|nextPage,1| One|continuous,2| End (continuous,1)");
+  });
+});
+
+describe("headers of several sections", () => {
+  it("come from the section before when one leaves them out", () => {
+    const { doc } = runImport(file(p("Title", sect(ref("h1") + PAGE)) + p("One"), CONT + PAGE + TWO, ["h1"]));
+    expect(textOf(doc.section.header![0])).toBe("h1");
+    expect((doc.blocks[0] as Paragraph).style.sectionBreak!.props.header).toBeUndefined();
+  });
+
+  it("stay with the section that starts the page", () => {
+    const { doc } = runImport(file(p("Title", sect(ref("h1") + ref("f1", "first") + PAGE + "<w:titlePg/>")) + p("One"), ref("h2") + CONT + PAGE + TWO, ["h1", "f1", "h2"]));
+    const own = (d: Document): (string | undefined)[] => {
+      const s = (d.blocks[0] as Paragraph).style.sectionBreak!.props;
+      return [s.header, s.headerFirst, d.section.header, d.section.headerFirst].map((b) => b && textOf(b[0]));
+    };
+    expect(own(doc)).toEqual(["h1", "f1", "h2", undefined]);
+    expect(createLayoutEngine().layout(doc).pages[0]!.headerSource).toBe("headerFirst");
+    expect(own(again(doc))).toEqual(["h1", "f1", "h2", undefined]);
+  });
+
+  it("are written for every section, sharing a part", () => {
+    const doc = DocumentBuilder.create().header((s) => void s.paragraph("Report")).paragraph("a").sectionBreak().paragraph("b").sectionBreak({ columns: { count: 2 }, breakType: "continuous" }).paragraph("c").build();
+    const parts = partsOf(doc);
+    const refs = [...parts["word/document.xml"]!.matchAll(/<w:headerReference [^>]*r:id="([^"]*)"/g)].map((m) => m[1]);
+    expect(refs).toHaveLength(3);
+    expect(new Set(refs).size).toBe(1);
+    expect(refs[0]).not.toBe("");
+    expect(Object.keys(parts).filter((k) => /header\d+\.xml$/.test(k))).toHaveLength(1);
+  });
+
+  it("don't reach sections that have none", () => {
+    const doc = DocumentBuilder.create().paragraph("a").sectionBreak({ header: (s) => void s.paragraph("Own"), orientation: "landscape" }).paragraph("b").build();
+    const back = again(doc);
+    expect(textOf((back.blocks[0] as Paragraph).style.sectionBreak!.props.header![0])).toBe("Own");
+    expect((back.section.header ?? []).map(textOf).join("")).toBe("");
+  });
+});

@@ -1470,7 +1470,7 @@ function layoutDocument(
   // Both go back to a `Mark` from before the page and place the blocks again.
   interface Mark {
     bi: number; pages: number; blocks: number; y: number; colIdx: number; colStart: number; floats: Float[];
-    reserved: number; notes: number; placed: number; contentTop: number; contentBottom: number; regionTop: number; columnsEnd: number; textEnd: number;
+    reserved: number; notes: number; placed: number; contentTop: number; contentBottom: number; regionTop: number; columnsEnd: number; textEnd: number; regions: Region[];
   }
   let tracked = false; // the section may need it
   let pageMark: Mark | null = null; // before the block that started the current page
@@ -1481,13 +1481,15 @@ function layoutDocument(
 
   const markAt = (bi: number): Mark => ({
     bi, pages: pages.length, blocks: page.blocks.length, y, colIdx, colStart: colStartCount, floats: floats.slice(),
-    reserved, notes: pageNotes[page.index]!.length, placed: placedNotes.size, contentTop, contentBottom, regionTop, columnsEnd, textEnd,
+    reserved, notes: pageNotes[page.index]!.length, placed: placedNotes.size, contentTop, contentBottom, regionTop, columnsEnd, textEnd, regions: pageRegions[page.index]!.slice(),
   });
   const backTo = (m: Mark): void => {
     for (const list of [pages, pageSections, pageRegions, pageNotes, pageReserved]) list.length = m.pages;
     page = pages[m.pages - 1]!;
     page.blocks.length = m.blocks;
     pageNotes[page.index]!.length = m.notes;
+    pageRegions[page.index] = m.regions.slice();
+    if (m.regions.length > 1) startedMidPage.add(m.regions[m.regions.length - 1]!.sec);
     ({ contentTop, contentBottom, regionTop, columnsEnd, textEnd, y, reserved } = m);
     pageReserved[page.index] = reserved;
     [...placedNotes].slice(m.placed).forEach((id) => placedNotes.delete(id));

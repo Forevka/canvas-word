@@ -10,7 +10,6 @@ import type { CharStyle, FieldDef, FieldSpec, ShapePath, ShapePathSegment } from
 import { isCustomFieldInstruction, parseFieldInstruction, parseFieldSpec } from "@cw/shared";
 import { ImportError, WarningSink } from "./types";
 import type {
-  BandRefs,
   BookmarkMarker,
   IRBlock,
   IRCellMargin,
@@ -27,7 +26,7 @@ import type {
   IRTableRow,
 } from "./types";
 import { decodeBorders, decodeShdFill } from "./borders";
-import { decodeLineNumbering, decodeParaProps, decodeRunProps } from "./props";
+import { bandRefs, decodeLineNumbering, decodeParaProps, decodeRunProps } from "./props";
 import { attr, children, el, els, findDeep, numAttr, onOff, parseXml, rootEl, textOf, val, type XmlNode } from "./xml";
 import { halfPointsToPx } from "./units";
 import { ommlToMathml } from "../../mathml/fromOmml";
@@ -1714,23 +1713,8 @@ function parseSection(sectPr: XmlNode, warnings: WarningSink): IRSection {
   const lnNum = decodeLineNumbering(el(sectPr, "w:lnNumType"));
   if (lnNum) section.lineNumbering = lnNum;
   const bodyType = val(sectPr, "w:type");
-  if (bodyType === "evenPage" || bodyType === "oddPage") section.breakType = bodyType;
+  if (bodyType === "evenPage" || bodyType === "oddPage" || bodyType === "continuous") section.breakType = bodyType;
   return section;
-}
-
-/** Collect w:headerReference / w:footerReference by w:type (default/first/even). */
-function bandRefs(refs: XmlNode[]): BandRefs | undefined {
-  if (refs.length === 0) return undefined;
-  const out: BandRefs = {};
-  for (const ref of refs) {
-    const id = attr(ref, "r:id");
-    if (!id) continue;
-    const type = attr(ref, "w:type") ?? "default";
-    if (type === "first") out.first = id;
-    else if (type === "even") out.even = id;
-    else out.default = id;
-  }
-  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 // ---------------------------------------------------------------------------

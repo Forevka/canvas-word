@@ -56,6 +56,8 @@ function check(d: Document, tree: LayoutTree): void {
   const seen = new Map<string, number>();
   const order = new Map(d.blocks.map((b, i) => [b.id, i]));
   let last = -1;
+  let section = 0;
+  const sectionOf = d.blocks.map((b) => (b.kind === "paragraph" && b.style.sectionBreak ? section++ : section));
   for (const page of tree.pages) {
     const bottom = page.footnoteRuleY ?? page.contentBottomPx;
     const columns = new Map<number, number>();
@@ -64,6 +66,8 @@ function check(d: Document, tree: LayoutTree): void {
       if (at === undefined) continue; // a note
       expect(at).toBeGreaterThanOrEqual(last);
       last = at;
+      const region = page.regions?.filter((r) => r.top <= b.y + 0.01).at(-1);
+      if (region) expect(region.sectionIndex).toBe(sectionOf[at]);
       if (b.lines.length > 0) {
         expect(b.firstLineIndex).toBe(seen.get(b.blockId) ?? 0);
         seen.set(b.blockId, b.firstLineIndex + b.lines.length);

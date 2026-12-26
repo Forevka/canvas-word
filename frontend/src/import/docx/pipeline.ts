@@ -2,8 +2,8 @@
 // footer parts) → IR → Document. Pure (no worker/DOM references) so the whole
 // pipeline runs under vitest in Node; worker.ts is just transport around this.
 
-import type { Block, BandContainer, Paragraph, SectionProps } from "@cw/shared";
-import { markImportedTocEntries } from "@cw/shared";
+import type { Block, BandContainer, Paragraph } from "@cw/shared";
+import { BAND_CONTAINERS, markImportedTocEntries } from "@cw/shared";
 import type { Carried } from "@cw/shared";
 import { carry, CARRY, PartReader, readParts } from "./carry";
 import { findMainDocumentPart } from "./contentTypes";
@@ -17,7 +17,7 @@ import { parseThemeXml, EMPTY_THEME } from "./theme";
 import { attr, el, els, numAttr, onOff, parseXml, rootEl } from "./xml";
 import { round2, twipsToPx } from "./units";
 import { openArchive, type Archive } from "./zip";
-import { ImportError, WarningSink, type BandRefs, type ImportMedia, type ImportPhase, type ImportResult, type IRSdtProps, type MediaCollector, type RunImportOpts } from "./types";
+import { ImportError, WarningSink, type BandRefs, type ImportMedia, type ImportPhase, type ImportResult, type IRBlock, type IRParaProps, type IRSdtProps, type MediaCollector, type RunImportOpts, type SectionBands } from "./types";
 
 export function runImport(
   bytes: Uint8Array,
@@ -89,7 +89,7 @@ export function runImport(
     numbering,
     (styleId) => resolveTableStyle(styles, styleId),
     refPgSize,
-    { lineNumbering: ir.section?.lineNumbering, pageNumberStart: ir.section?.pageNumberStart },
+    ir.section ?? undefined,
   );
   const partReader = new PartReader(archive);
   const mediaStores: MediaStore[] = [];
@@ -102,6 +102,9 @@ export function runImport(
   const blocks = mapper.mapBlocks(ir.blocks, mediaFor(rels), linkResolverFor(rels));
   if (blocks.length === 0) blocks.push(mapper.emptyParagraph()); // caret needs a home
   const section = mapper.mapSection(ir.section);
+  const start = mapper.lastSectionStart();
+  if (start) section.breakType = start;
+  else delete section.breakType;
   // w:background is document-global → the body section's page fill.
   if (ir.pageColorHex) section.pageColorHex = `#${ir.pageColorHex}`;
 
@@ -112,8 +115,21 @@ export function runImport(
   const settingsXml = partByRelType(archive, rels, "settings") ?? archive.text("word/settings.xml");
   const settings: ParsedSettings = settingsXml !== undefined ? parseSettings(settingsXml) : { evenAndOdd: false };
   const evenAndOdd = settings.evenAndOdd;
-  mapBands(section, "header", ir.section?.headerRefs, ir.section?.titlePg ?? false, evenAndOdd, archive, rels, mapper, mediaFor, warnings, ir.sdts);
-  mapBands(section, "footer", ir.section?.footerRefs, ir.section?.titlePg ?? false, evenAndOdd, archive, rels, mapper, mediaFor, warnings, ir.sdts);
+  const story = (relId: string | undefined): Block[] | undefined => mapStory(archive, rels, relId, mapper, mediaFor, warnings, ir.sdts);
+  const bands = inheritedBands(ir.blocks, ir.section, evenAndOdd);
+  for (const [slot, relId] of bands.get(null)!) {
+    const blocks = story(relId);
+    if (blocks) section[slot] = blocks;
+  }
+  // A page has the header and footer of the section that starts it; one it doesn't have
+  // itself, but the last section does, is written down as empty.
+  for (const { props, patch } of mapper.keptSections()) {
+    const own = bands.get(props)!;
+    for (const slot of BAND_CONTAINERS) {
+      const relId = own.get(slot) ?? (/First|Even/.test(slot) ? own.get(slot.replace(/First|Even/, "") as BandContainer) : undefined);
+      if (section[slot] ? relId !== bands.get(null)!.get(slot) : own.get(slot)) patch[slot] = story(relId) ?? [mapper.emptyParagraph()];
+    }
+  }
 
   // Footnotes: map the bodies of the notes actually referenced (in document
   // order, so numbering matches). Each note's own rels resolve its media/links.
@@ -244,31 +260,28 @@ function mapStory(
   return blocks.length > 0 ? blocks : undefined;
 }
 
-/** Map a band's default/first/even references onto the section's slots. First
- *  applies only with w:titlePg; even only with settings evenAndOdd — matching
+/** Every section's header and footer parts by slot, keyed by the props of the paragraph that
+ *  ends it (null: the last one). A reference that is left out is the one of the section
+ *  before. First applies only with w:titlePg; even only with settings evenAndOdd — matching
  *  when Word actually renders them. */
-function mapBands(
-  section: SectionProps,
-  kind: "header" | "footer",
-  refs: BandRefs | undefined,
-  titlePg: boolean,
-  evenAndOdd: boolean,
-  archive: Archive,
-  rels: Relationships,
-  mapper: Mapper,
-  mediaFor: (rels: Relationships) => MediaStore,
-  warnings: WarningSink,
-  sdts: Record<string, IRSdtProps>,
-): void {
-  if (!refs) return;
-  const slot = (variant: "" | "First" | "Even"): BandContainer => `${kind}${variant}` as BandContainer;
-  const set = (container: BandContainer, relId: string | undefined): void => {
-    const story = mapStory(archive, rels, relId, mapper, mediaFor, warnings, sdts);
-    if (story) section[container] = story;
+function inheritedBands(blocks: IRBlock[], last: SectionBands | null, evenAndOdd: boolean): Map<IRParaProps | null, Map<BandContainer, string>> {
+  const out = new Map<IRParaProps | null, Map<BandContainer, string>>();
+  let header: BandRefs = {};
+  let footer: BandRefs = {};
+  const add = (key: IRParaProps | null, own: SectionBands): void => {
+    header = { ...header, ...own.headerRefs };
+    footer = { ...footer, ...own.footerRefs };
+    const slots = new Map<BandContainer, string>();
+    for (const [kind, refs] of [["header", header], ["footer", footer]] as const) {
+      if (refs.default) slots.set(kind, refs.default);
+      if (own.titlePg && refs.first) slots.set(`${kind}First`, refs.first);
+      if (evenAndOdd && refs.even) slots.set(`${kind}Even`, refs.even);
+    }
+    out.set(key, slots);
   };
-  set(slot(""), refs.default);
-  if (titlePg) set(slot("First"), refs.first);
-  if (evenAndOdd) set(slot("Even"), refs.even);
+  for (const b of blocks) if (b.kind === "paragraph" && b.props.sectionBreak) add(b.props, b.props.sectionBands ?? {});
+  add(null, last ?? {});
+  return out;
 }
 
 interface ParsedSettings {

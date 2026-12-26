@@ -4,7 +4,7 @@
 
 import { decodeShdFill } from "./borders";
 import { carrySection } from "./carry";
-import type { IRLineNumbering, IRParaBorders, IRParaProps, IRRawBorder, IRRunProps } from "./types";
+import type { BandRefs, IRLineNumbering, IRParaBorders, IRParaProps, IRRawBorder, IRRunProps } from "./types";
 import { WarningSink } from "./types";
 import { lineAutoToMultiplier } from "./units";
 import { attr, el, els, indexChildren, numAttr, onOff, val, type XmlNode } from "./xml";
@@ -409,9 +409,10 @@ export function decodeParaProps(pPr: XmlNode, warnings: WarningSink): IRParaProp
     }
     const pgNumStart = numAttr(el(sectPr, "w:pgNumType"), "w:start");
     if (pgNumStart !== undefined) props.sectionPageNumberStart = pgNumStart;
-    if (els(sectPr, "w:headerReference").length > 0 || els(sectPr, "w:footerReference").length > 0) {
-      props.sectionHasBands = true;
-    }
+    const headerRefs = bandRefs(els(sectPr, "w:headerReference"));
+    const footerRefs = bandRefs(els(sectPr, "w:footerReference"));
+    if (headerRefs || footerRefs) props.sectionHasBands = true;
+    props.sectionBands = { titlePg: !!el(sectPr, "w:titlePg"), ...(headerRefs ? { headerRefs } : {}), ...(footerRefs ? { footerRefs } : {}) };
   }
   return props;
 }
@@ -430,4 +431,19 @@ export function decodeLineNumbering(lnNumType: XmlNode | undefined): IRLineNumbe
   const restart = attr(lnNumType, "w:restart");
   if (restart === "continuous" || restart === "newPage" || restart === "newSection") out.restart = restart;
   return out;
+}
+
+/** Collect w:headerReference / w:footerReference by w:type (default/first/even). */
+export function bandRefs(refs: XmlNode[]): BandRefs | undefined {
+  if (refs.length === 0) return undefined;
+  const out: BandRefs = {};
+  for (const ref of refs) {
+    const id = attr(ref, "r:id");
+    if (!id) continue;
+    const type = attr(ref, "w:type") ?? "default";
+    if (type === "first") out.first = id;
+    else if (type === "even") out.even = id;
+    else out.default = id;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }

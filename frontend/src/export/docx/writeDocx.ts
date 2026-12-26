@@ -114,8 +114,17 @@ export function writeDocx(
   };
 
   // Header/footer part factory — each band part gets its own rels + media.
+  // Sections that have the same story refer to one part.
   let bandCounter = 0;
+  const bandIds = new Map<string, Map<Block[], string>>();
   const addBand: AddBandPart = (blocks: Block[], kind: "header" | "footer"): string => {
+    const known = bandIds.get(kind) ?? new Map<Block[], string>();
+    bandIds.set(kind, known);
+    const id = known.get(blocks) ?? newBand(blocks, kind);
+    known.set(blocks, id);
+    return id;
+  };
+  const newBand: AddBandPart = (blocks: Block[], kind: "header" | "footer"): string => {
     const idx = ++bandCounter;
     const file = `${kind}${idx}.xml`;
     const bandRels = new RelManager();
