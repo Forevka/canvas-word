@@ -132,7 +132,9 @@ function numbered(style: keyof typeof NUMBERED, sources: Sources, listed: Source
     }
     parts.sort((a, b) => a.from - b.from);
     if (how.each) return joined(how.sep, ...parts.map((p) => rich(p.prefix ? `${p.prefix} ` : "", how.open, p.text, how.close)));
-    return rich(how.open, joined(how.sep, ...parts.map((p) => withPrefix(p.text, p.prefix))), how.close);
+    // "(1,3–5)", but words need more room: "(see 2, for more; 3, p. 7)".
+    const sep = items.some((it) => it.locator?.trim() || it.volume || it.prefix?.trim() || it.suffix?.trim()) ? "; " : how.sep;
+    return rich(how.open, joined(sep, ...parts.map((p) => withPrefix(p.text, p.prefix))), how.close);
   };
 
   return {
@@ -229,7 +231,8 @@ function named(style: keyof typeof AUTHOR_STYLES, sources: Sources, listed: Sour
     const where = locator(it);
     const who = it.suppressAuthor || !byAuthor ? [] : author(s);
     // With the author named in the sentence and no page there must still be something to show.
-    const what = (!it.suppressTitle && (several || (!byAuthor && !it.suppressAuthor))) || (who.length === 0 && !where) ? title(s) : [];
+    // With the author left out too, it is Word's way to say "nothing in its place".
+    const what = ((!it.suppressTitle || it.suppressAuthor) && (several || (!byAuthor && !it.suppressAuthor))) || (who.length === 0 && !where) ? title(s) : [];
     return joined(" ", joined(", ", who, what), where);
   };
 

@@ -178,6 +178,27 @@ describe("a document of ours", () => {
     expect(xml).toMatch(/\[<\/w:t>|see \[1/);
   });
 
+  it("tells Word not to put the title where the author was left out", () => {
+    const doc = (style: "apa" | "mla", locator?: string): string => partsOf({ ...make("apa"), citationSettings: { style }, fields: { f: field("f", { tag: "Book", suppressAuthor: true, ...(locator ? { locator } : {}) }) } })["word/document.xml"]!;
+    expect(doc("apa")).toContain("CITATION Book \\n \\t \\l 1033");
+    expect(doc("mla", "5")).toContain("CITATION Book \\p 5 \\n \\t \\l 1033");
+    expect(doc("mla")).toContain("CITATION Book \\n \\l 1033");
+  });
+
+  it("cites in a footnote that was made here", () => {
+    const base = make("apa");
+    const doc: Document = {
+      ...base,
+      blocks: [para("p", run("So"), run("1", { footnoteRef: "fn_blk9" }))],
+      footnotes: { fn_blk9: [para("n", run("See "), run("(old)", { fieldId: "f" })) as Paragraph] },
+    };
+    const parts = partsOf(doc);
+    expect(parts["word/document.xml"]).toContain('<w:footnoteReference w:id="1"/>');
+    expect(parts["word/footnotes.xml"]).toMatch(/<w:footnote w:id="1">.*CITATION Book/s);
+    const again = runImport(writeDocx(doc).bytes).doc;
+    expect(Object.values(again.fields!)[0]!.spec).toMatchObject({ type: "CITATION", items: [{ tag: "Book" }, { tag: "Act" }] });
+  });
+
   it("marks a citation that was suggested, and reads it back", async () => {
     const doc = make("apa");
     const author = { id: "u", firstName: "Robin", lastName: "" };

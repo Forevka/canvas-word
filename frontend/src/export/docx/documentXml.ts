@@ -269,9 +269,13 @@ function citationXml(def: FieldDef, spec: Extract<FieldSpec, { type: "CITATION" 
   const says = ctx.citing?.derived.citation(def.id);
   const runs = says ? richRuns(says, kept[0]!.style, false) : kept;
   const result = runs.map((r) => el("w:r", undefined, rPrXml(r.style) + runContent(r.text))).join("");
-  // The instruction of a file is kept for as long as it cites the same.
+  // What a file said is kept for as long as it cites the same.
   const was = parseFieldSpec(parseFieldInstruction(def.instruction), kept[0]!.style);
-  const instruction = was?.type === "CITATION" && JSON.stringify(was.items) === JSON.stringify(spec.items) ? def.instruction : buildInstruction(spec);
+  const same = was?.type === "CITATION" && JSON.stringify(was.items) === JSON.stringify(spec.items) && def.instruction !== buildInstruction(spec);
+  // Without the author Word puts the title there, unless told not to. MLA has only the title then.
+  const mla = ctx.citing?.derived.style === "mla";
+  const items = spec.items.map((it) => (it.suppressAuthor ? { ...it, suppressTitle: !mla || !!it.locator } : it));
+  const instruction = same ? def.instruction : buildInstruction({ ...spec, items });
   return wordControl("w:citation", fldRun("begin") + instrRun(instruction) + fldRun("separate") + result + fldRun("end"), ctx);
 }
 

@@ -237,6 +237,7 @@ describe("MLA 9", () => {
     expect(cite("mla", s, { tag: "m2", locator: "3" })).toBe("(Morrison, *Jazz* 3)");
     expect(cite("mla", s, "w")).toBe("(“Impact of Global Warming”)");
     expect(cite("mla", s, { tag: "one", suppressAuthor: true, locator: "5" })).toBe("(5)");
+    expect(cite("mla", s, { tag: "one", suppressAuthor: true, suppressTitle: true })).toBe("(*Book One*)");
     expect(cite("mla", s, { tag: "one", suppressAuthor: true })).toBe("(*Book One*)");
   });
 });
@@ -297,6 +298,7 @@ describe("Vancouver", () => {
   it("cites in round brackets", () => {
     const s = sourcesOf(...["a", "b", "c", "d", "e"].map((t) => book(t, `${t}, X.`, "2020")));
     expect(cite("vancouver", s, "e", "a", "d", "c")).toBe("(1,3–5)");
+    expect(cite("vancouver", s, { tag: "b", prefix: "see", suffix: "for more" }, { tag: "c", locator: "7" })).toBe("(see 2, for more; 3, p. 7)");
   });
 });
 
