@@ -673,6 +673,17 @@ export interface BookmarkRange {
   end: DocPosition;
   /** All of the paragraph `start` is in, whatever its text becomes. Both offsets are 0. */
   whole?: true;
+  /** Where its ends were in text that is deleted, for when that is put back. Keep it as it is. */
+  lost?: { start?: LostPlace[]; end?: LostPlace[] };
+}
+
+/** A place in text that is deleted: in which paragraph, how far into it or into the `cut`
+ *  characters that were deleted, and checksums of a few characters around. */
+export interface LostPlace {
+  block: string;
+  cut?: number;
+  offset: number;
+  near?: [before: number, sum: number, after: number, sum: number];
 }
 
 /** OOXML page-number / list format (the field `\* <fmt>` switch). */

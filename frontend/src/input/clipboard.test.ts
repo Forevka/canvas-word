@@ -1,7 +1,10 @@
-// Rectangular table-cell copy: HTML <table> + tab/newline plain text.
+// What copying gives to other programs.
 import { describe, it, expect } from "vitest";
-import { defaultListDefinition, defaultStylesheet, type CharStyle, type Document, type ParaStyle, type Paragraph, type TableBlock, type TableCell } from "@cw/shared";
-import { rangeToClipboard, tableRectToClipboard } from "./clipboard";
+import { blankDocument, defaultListDefinition, defaultStylesheet, type Block, type CharStyle, type Document, type ParaStyle, type Paragraph, type TableBlock, type TableCell } from "@cw/shared";
+import { deleteBackward, insertText } from "../editor/commands";
+import type { Command } from "../editor/state";
+import { Suggesting } from "../review/test-suggesting";
+import { copyCells, copyRange, rangeToClipboard, tableRectToClipboard } from "./clipboard";
 
 const CHAR: CharStyle = {
   fontFamily: "Georgia, serif",
@@ -68,5 +71,44 @@ describe("rangeToClipboard", () => {
   it("is a piece of a line within one paragraph, also in a heading", () => {
     const at = (offset: number) => ({ blockId: paras[0]!.id, offset });
     expect(rangeToClipboard(doc, paras, at(0), at(2)).html).toMatch(/^<p /);
+  });
+});
+
+describe("suggestions", () => {
+  const suggest = (blocks: Block[], from: [Paragraph, number], to: [Paragraph, number], ...commands: Command[]): Suggesting => {
+    const e = new Suggesting({ ...blankDocument(), blocks });
+    e.selection = { anchor: { blockId: from[0].id, offset: from[1] }, focus: { blockId: to[0].id, offset: to[1] } };
+    for (const c of commands) expect(e.run(c)).toBe(true);
+    return e;
+  };
+  const shown = (html: string): string => html.replace(/<[^>]*>/g, "");
+
+  it("count as made: 1800, never both numbers", () => {
+    const [price, end] = [para("It costs 1500 euros."), para("The end")];
+    const e = suggest([price, end], [price, 9], [price, 13], deleteBackward(), insertText("1800"));
+    expect(shown(e.doc.blocks.flatMap((b) => (b.kind === "paragraph" ? b.runs.map((r) => r.text) : [])).join(""))).toContain("18001500");
+    for (const to of [{ blockId: price.id, offset: 24 }, { blockId: end.id, offset: 7 }]) {
+      const { html, text } = copyRange(e.doc, e.review, { blockId: price.id, offset: 3 }, to);
+      expect(text).toMatch(/^costs 1800 euros\./);
+      expect(shown(html)).toMatch(/^costs 1800 euros\./);
+    }
+  });
+
+  it("also in cells, and over several paragraphs", () => {
+    const [a, b, c] = [para("Old one"), para("Old two"), para("Kept")];
+    const fee = cell("1500");
+    const inside = fee.blocks[0] as Paragraph;
+    const e = suggest([table([[cell("Fee"), fee]]), a, b, c], [inside, 0], [inside, 4], deleteBackward(), insertText("1800"));
+    expect(copyCells(e.doc, e.review, "tbl", { r0: 0, c0: 0, r1: 0, c1: 1 })?.text).toBe("Fee\t1800");
+    e.selection = { anchor: { blockId: a.id, offset: 0 }, focus: { blockId: c.id, offset: 0 } };
+    expect(e.run(deleteBackward())).toBe(true);
+    const last = e.doc.blocks.at(-1)!;
+    expect(copyRange(e.doc, e.review, { blockId: inside.id, offset: 0 }, { blockId: last.id, offset: last.kind === "paragraph" ? last.runs.map((r) => r.text).join("").length : 0 }).text).not.toContain("Old");
+  });
+
+  it("gives struck words when nothing else is selected", () => {
+    const price = para("It costs 1500 euros.");
+    const e = suggest([price], [price, 9], [price, 13], deleteBackward());
+    expect(copyRange(e.doc, e.review, { blockId: price.id, offset: 9 }, { blockId: price.id, offset: 13 }).text).toBe("1500");
   });
 });

@@ -240,6 +240,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   They don't count as words, and Find, copying and the PDF leave them out. A deleted column is still a line in the margin.
 - **How paragraphs look can be suggested**: style, alignment, indents, spacing and lists. A rejected heading used to stay a
   heading, with only its text as before. In a .docx these are Word's own tracked changes, both ways.
+- **The Review pane shows the text of an insertion**, says of a note that it is one and what it says, and lists suggestions in the
+  order of the text. Before, an insertion and a deleted note had an empty card, and rows and joined paragraphs came last.
+- The spelling check reads a word that is suggested to go and the one suggested instead as two, and no longer marks them as one wrong word.
 - **A suggestion that deletes a whole paragraph, table, row or column says so, with the deleted text.** The Review pane called it
   "Formatting" and showed no text. A short line in the margin marks the place. New and joined paragraphs, rows, columns and
   pictures have their own names, too.
@@ -285,6 +288,10 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Suggestions in a paragraph, table row or column that is deleted come back with it.** After undoing or rejecting the deletion,
   text that was only suggested in there was normal text, and rejecting everything left it in the document. The same is true in Word.
   When a suggestion covers such text and other text, too, a decision about it is for the text on the page; the rest stays suggested.
+- **Comments and bookmarks are on their words again when deleted text comes back**, by undo, redo or refusing a suggested
+  deletion, for everybody, whoever undoes it and whatever others typed meanwhile. The text came back whole, but a comment on it
+  stood at the next paragraph or in the middle of the words, without its highlight. Update the server for this. Redoing a
+  comment also puts it where its words are now.
 - **Footnotes and endnotes have the right numbers again whenever one goes, comes or moves**: with Backspace, cut, paste, a moved page,
   undo, or a suggestion that is accepted or rejected. Only the menus did that. They are right as well when two people add or delete
   notes at the same moment.
@@ -411,6 +418,7 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   `acceptSuggestion` and the like. The server refused it anyway.
 - Undoing a rejected insertion, or an accepted deletion, brings back the suggestion, not only its text.
 - Text copied from a PDF's table of contents had each page number before its entry.
+- **Copied text has suggestions as made.** A price that somebody suggested to change from 1500 to 1800 was copied as "15001800".
 - Copying more than a paragraph lost tables, pictures, lists and headings. Dropping a file on the page made the browser leave it.
 - The list buttons turn off a list with a numbering or bullet of its own, instead of giving it the default one.
 - Enter in the link dialog replaced the selected text with a new paragraph instead of making the link. A bare domain gets

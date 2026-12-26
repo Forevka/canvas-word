@@ -994,7 +994,17 @@ try {
         window.v = new WordCanvas({ container: document.getElementById("a"), backendUrl, docId: "d1", manageUrl: false, view: { activity: true }, features: { compare: on } });
         await v.whenReady();
       }, [`${origin}/api`, compare]);
+      const hint = online.getByText("Pick a version or an edit in the list");
+      if (compare) {
+        await online.locator(".rib-tab:visible", { hasText: /^Review$/ }).click();
+        for (let i = 0; i < 2; i++) {
+          await online.locator('.cw-toolbar [title^="Compare"]:visible').click();
+          await online.getByText("With an earlier version…").click();
+        }
+        assert.equal(await hint.count(), 1);
+      }
       await online.locator(".cw-versions-row").click();
+      assert.equal(await hint.count(), 0, "what to do stays on the screen after it was done");
       await online.locator(".cw-ver-foot button", { hasText: "Restore this version" }).waitFor();
       assert.equal(await online.evaluate(() => v.showHistory()), true);
       assert.equal(await online.getByTitle("Save (Ctrl+S)").isVisible(), false, "the server saves by itself");

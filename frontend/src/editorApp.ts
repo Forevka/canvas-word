@@ -3981,10 +3981,13 @@ if (toolbar) {
       if (!open) toggleActivity();
       return open;
     };
+    let hideHint: (() => void) | undefined;
     showVersions = (): void => {
       showHistory();
-      showNotice("Pick a version or an edit in the list, then “Compare with now”.", "info");
+      hideHint?.();
+      hideHint = showNotice("Pick a version or an edit in the list, then “Compare with now”.", "info");
     };
+    panel.addEventListener("click", () => hideHint?.()); // they did, or closed the list
     closeHistory = (): void => {
       if (open) toggleActivity();
       versions.closePreview();
@@ -4712,7 +4715,7 @@ if (toolbar) {
         mkBtn("cw-btn cw-btn-reject cw-btn-sm", "✗ Reject all", () => { editor.rejectAllSuggestions(); editor.focus(); }),
       );
       if (maySettle) body.append(bar);
-      for (const { suggestion: s, title: name, deleted } of shown) {
+      for (const { suggestion: s, title: name, deleted, inserted } of shown) {
         const card = el("div", "cw-sug");
         card.style.setProperty("--cw-author", colorForId(s.author.id));
         const top = el("div", "cw-sug-top");
@@ -4728,9 +4731,9 @@ if (toolbar) {
           mkBtn("cw-btn cw-btn-reject cw-btn-sm", "✗ Reject", () => { editor.rejectSuggestion(s.id); editor.focus(); }),
         );
         card.append(top);
-        if (deleted) {
-          const text = el("del", "cw-sug-text");
-          text.textContent = deleted.length > 2000 ? `${deleted.slice(0, 2000)}…` : deleted;
+        for (const [tag, words] of [["del", deleted], ["ins", inserted]] as const) if (words) {
+          const text = el(tag, "cw-sug-text");
+          text.textContent = words.length > 2000 ? `${words.slice(0, 2000)}…` : words;
           card.append(text);
         }
         card.append(actions);
