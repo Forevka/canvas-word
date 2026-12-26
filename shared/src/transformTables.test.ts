@@ -229,6 +229,24 @@ it("what isn't a change or a row does no harm", () => {
   }
 });
 
+it("a row or column that can't be the one that came or went counts as none", () => {
+  const start = (): Document => withMerged(0, 0, 1, 0);
+  const { op } = edits(start(), "X").find((e) => e.name === "deletes row 1")!;
+  const { change, ...plain } = op as Extract<Op, { type: "setTableStructure" }>;
+  expect(change).toEqual({ row: { index: 1, back: false } });
+  const odd = [null, 5, [], {}, { index: 1 }, { index: "1", back: false }, { index: 0.5, back: false }, { index: -1, back: false }, { index: 9, back: false }, { index: 1e9, back: true }];
+  for (const line of odd) for (const axis of ["row", "column"]) {
+    const made = { ...plain, change: { [axis]: line && typeof line === "object" ? { id: "c00", ...line } : line } } as unknown as Op;
+    for (const { name, op: other } of edits(start(), "Y")) for (const side of ["left", "right"] as const) {
+      const [got, expected] = [made, plain].map((mine) => {
+        const [mine2, other2] = transformBoth([mine], [other], side);
+        return [applyOps(applyOps(start(), [other]), mine2), applyOps(applyOps(start(), [mine]), other2)].map(content);
+      });
+      expect(got, `${axis} ${JSON.stringify(line)}, ${name}`).toEqual(expected);
+    }
+  }
+});
+
 describe.each(starts)("undoing a change of a table (%s)", (_, document) => {
   const starts = edits(document(), "X").filter((e) => e.op.type !== "removeBlock");
   it("gives the same in either order with whatever somebody else did since", () => {

@@ -399,10 +399,12 @@ const orNone = (v: unknown, test: (v: unknown) => boolean): boolean => v === und
 function sound(op: Op): Op {
   if (!isCarrier(op) || op.change === undefined) return op;
   const c: unknown = op.change;
+  const isLine = (v: unknown, axis: Axis): v is Record<string, unknown> => op.type === "setTableStructure" && isRecord(v) && typeof v.back === "boolean"
+    && Number.isInteger(v.index) && (v.index as number) >= 0 && (v.index as number) < linesOf(op.rows, axis).length + (v.back ? 0 : 1);
   const ok = isRecord(c) && orNone(c.cells, (v) => isRecord(v) && Object.values(v).every(isRecord)) && orNone(c.props, isRecord) && orNone(c.into, isRecord)
     && orNone(c.blocks, (v) => Array.isArray(v) && v.every((id) => typeof id === "string")) && orNone(c.added, (v) => Number.isInteger(v) && (v as number) >= 0)
     && orNone(c.joins, (v) => Array.isArray(v) && v.every((j) => isRecord(j) && j.type === "mergeParagraphs" && typeof j.firstBlockId === "string" && isRecord(j.second) && typeof j.second.blockId === "string" && Number.isInteger(j.second.offset) && Number.isInteger(j.second.length)))
-    && orNone(c.column, (v) => isRecord(v) && Number.isInteger(v.index) && typeof v.id === "string") && orNone(c.row, (v) => isRecord(v) && Number.isInteger(v.index));
+    && orNone(c.column, (v) => isLine(v, "column") && typeof v.id === "string") && orNone(c.row, (v) => isLine(v, "row"));
   if (ok) return op;
   const { change: _, ...rest } = op;
   return rest;

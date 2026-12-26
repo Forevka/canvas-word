@@ -36,6 +36,10 @@ how they were released. So where cells are merged, the editor and the `DocumentE
 `setTableStructure` with the right rows instead (`lineOpFor` in `shared/src/transformTables.ts`).
 Column widths can depend on who was first when two people change columns at once.
 
+An editor up to 0.13 doesn't know `change`, so while a tab with it is open, what is typed in a table
+can get lost when somebody else changes that table at the same moment. Setting
+[`minProtocol`](DEPLOY.md#closing-tabs-with-an-old-editor) to 2 closes such tabs.
+
 A block is moved with a `removeBlock` and an `insertBlock` that both say `moved`. What others do
 in the block meanwhile is worked into the one that is put in again, and comments and bookmarks
 stay on it. If two people move the same block, it goes where the later one puts it; if one of them
