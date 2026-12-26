@@ -179,12 +179,22 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   of a source keeps it if somebody has cited it meanwhile. "№ 5" and "5" are one number when looking for doubles.
 - Ctrl+Enter in a new comment only sends it. It also replaced the commented text with a page break.
 - After accepting or rejecting a suggestion the caret is in the text, also when its paragraph is gone.
+- **Two people who update the contents or a list of figures at the same moment** no longer get every entry twice. An
+  update also leaves the entries alone that are right already, and does nothing if all are. Two people who move the same
+  page at once no longer get it twice either, unless one of them has just changed it.
 - **Typed text could disappear for everybody**, without a word about it. It took two people who joined the same two
   paragraphs, each into the other, before they saw each other's change; what one of them typed next was dropped. Rare on a
   good connection, less so on a slow one. Update the editor and the server together: both work this out.
 - **Text typed right after the number of a footnote or endnote is no longer lost.** It became part of the number: the next note
   put in above overwrote it, deleting the note deleted it, and the Word file didn't have it. The same went for text after a formula
   or a symbol. Documents that have such text get it back when they are opened or exported; what is stored stays as it is.
+- **Changing a table no longer brings back its old text.** Shading, borders, merging, pasting cells, a picture in a cell, and
+  undoing a new or deleted column put the whole table back as it was for the person who did it. What others had typed in it
+  was gone for everybody, and so was one's own text after rejecting a suggested column. Now only what was changed changes, and
+  two people can change the same table at once. A row and a column added at the same time no longer leave a cell missing, and
+  a row, column or block that two people deleted and both put back is there once. Update the editor and the server together.
+- **The settings of a table row stay**: its height, "Repeat as header row" and "Keep row together". Before, typing a letter
+  into the row took them away, and so did shading, borders, merging, a picture in a cell, and adding or deleting a column.
 - **Fields in headers and footers are kept.** Opening and saving a Word file turned all but page numbers into plain text: chapter
   names, dates, file names, references, merge fields. A file saved with 0.13.0 or before has lost them; insert them again there.
 - A table row that is taller than a page continues on the next page, line by line in all its cells. Before, the rest of
@@ -198,6 +208,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   and running out of the margin. Text at a right, centre or decimal tab stays within the margins.
 - Paragraphs that are all set to "Keep with next" no longer take a page each: when they are more than a page together, they
   begin on a new page and then follow each other, as in Word.
+- Page numbers are Word's where a section starts at a number of its own: when it begins in the middle of a page, that page counts as
+  its first. When it is to begin on an even page and starts at an odd number, or the other way round, the number goes up by
+  one, and there is no empty page before it.
 - A footnote whose number stands beside a picture is shown.
 - A file that asks for an impossible number of columns, or for impossible margins or page numbers, no longer stops the
   editor or the export.
@@ -242,7 +255,12 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **After a dialog or a drop-down closes, typing goes on in the text**, however it was closed: before, the keyboard was often
   lost until the next click. A click on a tab of the ribbon, a ruler or the status bar no longer takes it away either.
 - **Keys pressed while writing a comment no longer reach the document.** Ctrl+Enter, which sends it, also put a page break in
-  place of the text commented on, Ctrl+Z undid the document, and the arrow keys moved the caret there.
+  place of the text commented on, Ctrl+X cut that text, Ctrl+Z undid the document, and the arrow keys moved the caret there.
+  A right-click in the box has the browser's menu, to paste and correct.
+- **The Enter that closes a dialog no longer goes on into the text**, where it replaced what was selected, as in the goal of
+  the word count. And Ctrl+F in a dialog of your page no longer opens the search behind it.
+- **Two keys from your page to the text.** Tab first reaches "Skip to the document", and the ribbon is a single Tab stop:
+  the arrow keys go along its tools and between its rows. Before, the text came after more than 70 stops.
 - **More of the editor works without a mouse.** The "/" menu takes the first letters of a name ("/table", Enter), and Escape
   leaves a plain "/". The arrow keys go past the font list, open it, and choose colours, table sizes and headings in the
   navigator. The menu key also replies to a comment, and opens the header or footer of the page. Every dialog takes the
@@ -300,8 +318,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - A .docx with a table cell that says it covers a billion columns ended the tab or the import worker.
 - A small .docx that unpacks to gigabytes, or holds more than the memory can take, is refused with a message, and with 422
   by a server (413 before). It ended the import. `runImport` takes `limits`, and its error has the code `TOO_LARGE`. A picture
-  of more than 268 million pixels is left out, and can't be inserted. Very many line breaks in a paragraph, or empty sections, no
-  longer stop a file from opening.
+  of more than 268 million pixels is left out, and can't be inserted. A PDF has an empty frame for a PNG whose data unpacks to more
+  than its pixels, or can't be read: with one the export ran out of memory or never ended. Very many line breaks in a paragraph,
+  or empty sections, no longer stop a file from opening.
 
 ## [0.13.0] — 2026-12-25
 

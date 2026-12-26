@@ -105,6 +105,14 @@ export default defineConfig(({ mode }) => {
           },
         },
         {
+          // fontkit unpacks WOFF2 with it, which exports don't take (docs/FONTS.md). Its dictionary is 50 kB gzipped.
+          name: "no-woff2-in-workers",
+          enforce: "pre" as const,
+          load(id: string) {
+            return /[\\/]brotli[\\/]decompress\.js$/.test(id) ? 'export default () => { throw new Error("WOFF2 fonts are not supported: use TTF or OTF"); };' : null;
+          },
+        },
+        {
           // Vite leaves the whitespace in a library, so that apps can still shake it. Nothing shakes a worker.
           name: "no-whitespace-in-workers",
           // After Vite's own minifying, which would write it back.
