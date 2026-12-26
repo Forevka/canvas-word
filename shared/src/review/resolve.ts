@@ -325,7 +325,7 @@ export const madeAt = (s: Suggestion): number => s.structural?.order ?? s.create
 export const newestFirst = (suggestions: readonly Suggestion[]): Suggestion[] =>
   suggestions.filter((s) => s.kind === "structural" && s.structural).reverse().sort((a, b) => madeAt(b) - madeAt(a));
 
-function settle(doc: Document, review: ReviewLayer, which: readonly Suggestion[], one: SettleOne): Resolution & { doc: Document; left: ReviewLayer } {
+function settle(doc: Document, review: ReviewLayer, which: readonly Suggestion[], one: SettleOne, toShow = false): Resolution & { doc: Document; left: ReviewLayer } {
   // STRUCTURAL records first, newest-first: each structural op was applied on the
   // post-state of the previous (a paste = split then insert), so its inverse must
   // unwind in reverse creation order — exactly like undo. Doing them before the
@@ -374,7 +374,7 @@ function settle(doc: Document, review: ReviewLayer, which: readonly Suggestion[]
     for (const rop of r.reviewOps) runReview = applyReviewOp(runReview, rop).layer;
     reviewOps.push(...r.reviewOps);
   }
-  for (const op of renumberedNotes(doc, runDoc)) {
+  for (const op of toShow ? [] : renumberedNotes(doc, runDoc)) {
     const res = applyOp(runDoc, op);
     runDoc = res.doc;
     runReview = rebaseReview(runReview, res.mapPosition);
@@ -405,9 +405,10 @@ export function rowTakenFrom({ structural }: Suggestion): string | undefined {
   return op?.type === "removeTableRow" || (op?.type === "setTableStructure" && op.change?.row?.back === false) ? op.tableId : undefined;
 }
 
-/** The document with that in it again, each where rejecting it would put it back. For showing it. */
+/** The document with that in it again, each where rejecting it would put it back. For showing it:
+ *  notes keep the number they had. */
 export const withDeleted = (doc: Document, review: ReviewLayer, deletions: readonly Suggestion[]): Document =>
-  settle(doc, { ...review, suggestions: [...deletions], threads: [] }, deletions, rejectOne).doc;
+  settle(doc, { ...review, suggestions: [...deletions], threads: [] }, deletions, rejectOne, true).doc;
 
 export const acceptAllSuggestions = (doc: Document, review: ReviewLayer): Resolution => {
   const { ops, reviewOps } = settle(doc, review, review.suggestions, acceptOne);

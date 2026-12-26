@@ -8,7 +8,14 @@ import { rowPutBy } from "./decorate";
 import type { InlineFragment, LayoutTree, LineBox, PlacedBlock, PlacedTableCell, PlacedTableRow, Struck } from "../layout/layoutTree";
 
 /** Something to show after a block: one that is deleted, or the second of two joined paragraphs. */
-type Item = { s: Suggestion; block: Block } | { s: Suggestion; style: ParaStyle };
+type Item = { s: Suggestion; block: Block } | Joined;
+
+interface Joined {
+  s: Suggestion;
+  style: ParaStyle;
+  /** Where it begins, if that isn't where the suggestion is. */
+  from?: number;
+}
 
 interface Plan {
   /** By the block that it comes after, or "" for the start of the document. */
@@ -42,10 +49,20 @@ function onlyToSee(block: Block, prefix: string): Block {
   return { ...block, id };
 }
 
+/** Text of the document in the copy that `withDeleted` makes, by the paragraph that it is in. */
+const LIVE = "~live";
+const liveIn = ({ runs }: Paragraph): string | undefined => (runs[0]?.style as { [LIVE]?: string } | undefined)?.[LIVE];
+const marked = (b: Block): Block => {
+  if (b.kind === "paragraph") return { ...b, runs: b.runs.map((r) => ({ ...r, style: { ...r.style, [LIVE]: b.id } as CharStyle })) };
+  return b.kind === "table" ? { ...b, rows: b.rows.map((row) => ({ ...row, cells: row.cells.map((c) => ({ ...c, blocks: c.blocks.map(marked) })) })) } : b;
+};
+
 /** What to show in a stretch of the document. */
 interface Shown {
   after: { at: string; item: Item; table?: string }[];
   rows: [string, ShownRow[]][];
+  /** Typing can change it. */
+  isLoose?: boolean;
 }
 
 const cellsOf = (rows: readonly TableRow[]): TableCell[] => rows.flatMap((r) => r.cells);
@@ -80,15 +97,17 @@ function rowsWith(before: TableBlock, now: TableBlock, which: readonly Suggestio
 
 function shownIn(before: readonly Block[], from: ReadonlyMap<string, Suggestion>, now: readonly Block[], which: readonly Suggestion[]): Shown {
   const shown: Shown = { after: [], rows: [] };
+  /** How much of each paragraph of the document there was. */
+  const passed = new Map<string, number>();
   const visit = (blocks: readonly Block[], table?: string): void => {
     let at = "";
-    /** The paragraphs that are in the last one of the document. */
-    let live = new Set<string>();
     for (const b of blocks) {
       const s = from.get(b.id);
+      const live = b.kind === "paragraph" ? liveIn(b) : undefined;
+      const start = passed.get(live ?? "") ?? 0;
+      if (b.kind === "paragraph" && live !== undefined) passed.set(live, start + textOfRuns(b.runs).length);
       if (!s) {
         at = b.id;
-        live = new Set([at]);
         if (b.kind !== "table") continue;
         for (const c of cellsOf(b.rows)) visit(c.blocks, b.id);
         const taken = which.filter((x) => rowTakenFrom(x) === b.id);
@@ -97,10 +116,16 @@ function shownIn(before: readonly Block[], from: ReadonlyMap<string, Suggestion>
         if (rows.some((r) => r.s)) shown.rows.push([b.id, rows]);
         continue;
       }
-      const { op } = s.structural!;
-      const joined = op.type === "mergeParagraphs" && b.kind === "paragraph" && live.has(op.firstBlockId);
-      if (joined) live.add(b.id);
-      shown.after.push({ at, item: joined ? { s, style: b.style } : { s, block: onlyToSee(b, `~${s.id}~`) }, ...(table !== undefined ? { table } : {}) });
+      const inTable = table !== undefined ? { table } : {};
+      if (b.kind !== "paragraph" || live === undefined) {
+        shown.after.push({ at, item: { s, block: onlyToSee(b, `~${s.id}~`) }, ...inTable });
+        continue;
+      }
+      // Its text is still in the document, joined with other text: that is only divided.
+      const { blockId, offset } = s.anchor.start;
+      const isThere = blockId === live && offset === start;
+      if (!isThere) shown.isLoose = true;
+      shown.after.push({ at: live, item: { s, style: b.style, ...(isThere ? {} : { from: start }) }, ...inTable });
     }
   };
   visit(before);
@@ -122,9 +147,9 @@ function groupsOf(doc: Document, all: readonly Suggestion[]): { which: Suggestio
   const root = (i: number): number => (parent[i] === i ? i : (parent[i] = root(parent[i]!)));
   const first = new Map<string, number>();
   const near = which.map((s, i): number[] => {
-    const { op, inverse, was, ends = [] } = s.structural!;
+    const { op, inverse, was, ends = [], blockId: beside } = s.structural!;
     const { blockId, offset } = s.anchor.start;
-    const ids = new Set([blockId, ...ends]);
+    const ids = new Set([blockId, beside, ...ends]);
     if (op.type === "mergeParagraphs") ids.add(op.firstBlockId);
     if (inverse.type === "splitParagraph") ids.add(inverse.newBlockId).add(inverse.at.blockId);
     if (inverse.type === "insertBlock") collectBlockIds([inverse.block], ids);
@@ -136,7 +161,8 @@ function groupsOf(doc: Document, all: readonly Suggestion[]): { which: Suggestio
     }
     const names = [...ids];
     const places = names.flatMap((id) => indexOf.get(id) ?? []);
-    const at = indexOf.get(blockId);
+    const by = [beside, ...ends].flatMap((id) => indexOf.get(id) ?? []);
+    const at = op.type === "removeBlock" && by.length > 0 ? Math.max(...by) : indexOf.get(blockId);
     // Two at the same gap between blocks, from both sides.
     if (at !== undefined && table === undefined) names.push(`gap ${at + (op.type === "removeBlock" && was !== "after" && offset === 0 ? 0 : 1)}`);
     for (const name of names) {
@@ -216,9 +242,9 @@ function numberedParts(doc: Document, { suggestions }: ReviewLayer, { after }: P
   const gone = rangesBy("delete", suggestions);
   eachParagraph(doc.blocks, (p) => {
     const own = p.style.list;
-    const parts = own ? (after.get(p.id) ?? []).filter((x) => "style" in x) : [];
+    const parts = own ? (after.get(p.id) ?? []).filter((x): x is Joined => "style" in x) : [];
     if (!own || parts.length === 0) return;
-    const seams = [0, ...parts.map((x) => offsets.get(x.s.id) ?? 0), textOfRuns(p.runs).length];
+    const seams = [0, ...parts.map((x) => x.from ?? offsets.get(x.s.id) ?? 0), textOfRuns(p.runs).length];
     const i = seams.findIndex((from, k) => k <= parts.length && !covers(gone.get(p.id), from, seams[k + 1]!));
     const list = i > 0 && parts[i - 1]!.style.list;
     if (list && list.listId === own.listId && list.level === own.level) out.set(p.id, i);
@@ -262,7 +288,7 @@ export interface DeletedView {
 
 export function createDeletedView(): DeletedView {
   let last: Plan | undefined;
-  let made: { ids: string[]; key: unknown[]; plan: Plan; groups: Map<string, { key: unknown[]; shown: Shown }> } | undefined;
+  let made: { ids: string[]; key: unknown[]; plan: Plan; groups: Map<string, { key: unknown[]; shown: Shown }>; isLoose: boolean } | undefined;
 
   const same = (a: readonly unknown[], b: readonly unknown[]): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
   const keyOf = (suggestions: readonly Suggestion[], blocks: readonly Block[]): unknown[] => {
@@ -271,7 +297,7 @@ export function createDeletedView(): DeletedView {
       const { op, inverse } = s.structural ?? {};
       const table = rowTakenFrom(s);
       if (table !== undefined) tables.add(table);
-      return table !== undefined || op?.type === "removeBlock" || op?.type === "mergeParagraphs" ? [s.id, op, inverse, s.anchor.start.blockId] : [];
+      return table !== undefined || op?.type === "removeBlock" || op?.type === "mergeParagraphs" ? [s.id, op, inverse, s.anchor.start.blockId, s.anchor.start.offset === 0, s.structural!.blockId, s.structural!.ends?.join()] : [];
     });
     if (tables.size > 0) for (const b of blocks) if (b.kind === "table" && tables.has(b.id)) key.push(shapeOf(b.rows));
     return key;
@@ -282,7 +308,7 @@ export function createDeletedView(): DeletedView {
   const planOf = (doc: Document, review: ReviewLayer): Plan | undefined => {
     const key = keyOf(review.suggestions, doc.blocks);
     if (key.length === 0) return (made = undefined);
-    if (!made || made.ids.length !== doc.blocks.length || !same(key, made.key) || doc.blocks.some((b, i) => b.id !== made!.ids[i])) {
+    if (!made || made.isLoose || made.ids.length !== doc.blocks.length || !same(key, made.key) || doc.blocks.some((b, i) => b.id !== made!.ids[i])) {
       const from = deletedBlocks(doc, review);
       const all = [...from.values(), ...review.suggestions.filter((s) => rowTakenFrom(s) !== undefined)];
       const plan: Plan = { after: new Map(), tables: new Set(), rows: new Map() };
@@ -291,7 +317,7 @@ export function createDeletedView(): DeletedView {
         const own = [...keyOf(which, blocks), ...blocks.map((b) => b.id)];
         const name = which[0]!.id;
         const kept = made?.groups.get(name);
-        const group = kept && same(kept.key, own) ? kept : { key: own, shown: shownIn(withDeleted({ ...doc, blocks }, review, which).blocks, from, blocks, which) };
+        const group = kept && !kept.shown.isLoose && same(kept.key, own) ? kept : { key: own, shown: shownIn(withDeleted({ ...doc, blocks: blocks.map(marked) }, review, which).blocks, from, blocks, which) };
         groups.set(name, group);
         for (const { at, item, table } of group.shown.after) {
           const items = plan.after.get(at);
@@ -301,7 +327,7 @@ export function createDeletedView(): DeletedView {
         }
         for (const [id, rows] of group.shown.rows) plan.rows.set(id, rows);
       }
-      made = { ids: doc.blocks.map((b) => b.id), key, plan, groups };
+      made = { ids: doc.blocks.map((b) => b.id), key, plan, groups, isLoose: [...groups.values()].some((g) => g.shown.isLoose) };
     }
     return made.plan.after.size + made.plan.rows.size > 0 ? made.plan : undefined;
   };
@@ -333,7 +359,7 @@ export function createDeletedView(): DeletedView {
         const divided = (p: Paragraph, items: readonly Item[]): Block[] => {
           const length = textOfRuns(p.runs).length;
           const seams: number[] = [];
-          for (const x of items) if ("style" in x) seams.push(Math.min(length, Math.max(seams.at(-1) ?? 0, toShownOffset(ranges.get(p.id), offsets.get(x.s.id) ?? length))));
+          for (const x of items) if ("style" in x) seams.push(Math.min(length, Math.max(seams.at(-1) ?? 0, toShownOffset(ranges.get(p.id), x.from ?? offsets.get(x.s.id) ?? length))));
           if (seams.length === 0) return [p];
           const { sectionBreak, ...style } = p.style;
           const part = (i: number, own: ParaStyle): Paragraph => {

@@ -3,7 +3,7 @@ import "../layout/test-canvas-setup";
 
 import { describe, expect, it } from "vitest";
 import {
-  acceptSuggestion, colorForId, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, rejectSuggestion, textOfRuns,
+  acceptSuggestion, colorForId, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, deletedBlocks, displayDocument, rejectSuggestion, rowTakenFrom, textOfRuns, withDeleted,
   type Block, type Document, type Paragraph, type ParaStyle, type TableBlock,
 } from "@cw/shared";
 import { deleteBackward, deleteTableRowCmd, insertTable, insertTableRowCmd, insertText, splitParagraph } from "../editor/commands";
@@ -13,7 +13,7 @@ import type { LayoutTree, PlacedBlock } from "../layout/layoutTree";
 import { pageOfBlockMap } from "../recalc/recalcToc";
 import { decorate } from "./decorate";
 import { createDeletedView } from "./deletedView";
-import { Suggesting } from "./test-suggesting";
+import { ME, Suggesting } from "./test-suggesting";
 
 const p = (id: string, text: string, style: Partial<ParaStyle> = {}): Paragraph =>
   ({ kind: "paragraph", id, revision: 0, runs: [{ text, style: { ...DEFAULT_CHAR_STYLE } }], style: { ...DEFAULT_PARA_STYLE, ...style } });
@@ -379,4 +379,81 @@ describe("what suggestions have deleted", () => {
       }
     }
   });
+
+  it("leaves the text apart that is still there when a joined paragraph is divided", () => {
+    const three = (): Shown => new Shown(docOf([p("a", "Alpha one"), p("b", "Beta two"), p("c", "Gamma three")]));
+    const enter = (s: Shown, offset: number): string => {
+      s.select(["a", offset]).run(splitParagraph());
+      return read(s.tree);
+    };
+    expect(enter(three().cut(["a", 6], ["c", 6]), 5)).toBe("Alpha/ one/-Beta two-/Gamma three");
+    expect(enter(three().cut(["a", 9], ["b", 0]), 9)).toBe("Alpha one//Beta two/Gamma three");
+    expect(enter(three().cut(["a", 9], ["b", 0]), 13)).toBe("Alpha one/Beta/ two/Gamma three");
+  });
+
+  it("doesn't hide what is typed in its table", () => {
+    const cell = (id: string, more: Block[] = []): { id: string; blocks: Block[] } => ({ id, blocks: [p(`${id}1`, `${id} one`), p(`${id}2`, `${id} two`), ...more] });
+    const sources = { kind: "custom", id: "list", revision: 0, customType: "wordcanvas:bibliography", data: { all: true } } as unknown as Block;
+    for (const more of [[], [sources]]) {
+      const table = { kind: "table", id: "t", revision: 0, colFractions: [1], rows: [cell("x", more), cell("y"), cell("z")].map((c) => ({ cells: [c] })) } as unknown as TableBlock;
+      const s = new Shown(docOf([p("a", "over"), table, p("b", "under")], { sources: { S: { tag: "S", type: "book", title: "A book", year: "2020" } } } as never));
+      const type = (id: string, text: string): void => {
+        void s.tree;
+        s.select([id, 1]).run(insertText(text));
+        expect(read(s.tree), text).toContain(text);
+      };
+      s.select(["y1", 0]).run(deleteTableRowCmd());
+      type("x1", "first");
+      s.cut(["z1", 5], ["z2", 0]);
+      type("x2", "second");
+      type("z1", "third");
+    }
+  });
+
+  it("is where rejecting puts it, and all else is there once, whatever is done to it", () => {
+    let seed = 5;
+    const random = (n: number): number => (seed = (seed * 48271) % 2147483647) % n;
+    const parasOf = (blocks: readonly Block[]): Paragraph[][] => {
+      const cells = blocks.flatMap((b) => (b.kind === "table" ? b.rows.flatMap((r) => r.cells.flatMap((c) => parasOf(c.blocks))) : []));
+      return [blocks.filter((b): b is Paragraph => b.kind === "paragraph"), ...cells];
+    };
+    const textsIn = (blocks: readonly Block[]): string =>
+      blocks.map((b) => (b.kind === "paragraph" ? textOfRuns(b.runs) : b.kind === "table" ? `<${b.rows.map((r) => r.cells.map((c) => textsIn(c.blocks)).join("|")).join("||")}>` : b.kind)).join("/");
+    const rows = (id: string): TableBlock => ({
+      kind: "table", id, revision: 0, colFractions: [0.5, 0.5],
+      rows: [0, 1, 2].map((r) => ({ cells: [0, 1].map((c) => ({ id: `${id}-${r}${c}`, blocks: [p(`${id}x${r}${c}`, `in ${r}${c}`), p(`${id}y${r}${c}`, `and ${r}${c}`)] })) })),
+    }) as unknown as TableBlock;
+    for (let round = 0; round < 80; round++) {
+      const s = new Shown(docOf(Array.from({ length: 8 }, (_, i) => (i % 4 === 2 ? rows(`t${i}`) : i === 5 ? picture("i") : p(`p${i}`, i === 7 ? "" : `word${i} text${i}`)))));
+      const place = (list: readonly Paragraph[]): [string, number] => {
+        const x = list[random(list.length)]!;
+        return [x.id, random(textOfRuns(x.runs).length + 1)];
+      };
+      for (let step = 0; step < 9; step++) {
+        const lists = parasOf(s.doc.blocks).filter((x) => x.length > 0);
+        const list = lists[random(2) === 0 ? 0 : random(lists.length)]!;
+        const what = random(9);
+        const { suggestions } = s.review;
+        s.by = random(4) === 0 ? { id: "v", firstName: "Bea", lastName: "Roe" } : ME;
+        if (what < 3) {
+          const [a, b] = [place(list), place(list)].sort((x, y) => list.findIndex((q) => q.id === x[0]) - list.findIndex((q) => q.id === y[0]) || x[1] - y[1]);
+          s.cut(a!, b!);
+        } else if (what === 3) s.select(place(list)).run(splitParagraph());
+        else if (what === 4) s.select(place(lists.at(-1)!)).run(deleteTableRowCmd());
+        else if (what < 7 || suggestions.length === 0) s.select(place(list)).run(insertText("typed"));
+        else s.settle(suggestions[random(suggestions.length)]!.id, what === 7 ? acceptSuggestion : rejectSuggestion);
+
+        const name = `round ${round}, step ${step}`;
+        const { tree } = s;
+        const anew = createLayoutEngine();
+        expect(read(tree), name).toBe(read(anew.layout(s.doc, undefined, { arrange: createDeletedView().of(s.doc, s.review) })));
+        const live = (on: LayoutTree): string => on.pages.flatMap((page) => page.blocks.flatMap((b) => [b, ...(b.table?.rows ?? []).flatMap((r) => r.cells.flatMap((c) => c.blocks))])).map(linesOf).join("").replace(/\s/g, "");
+        expect(live(tree), name).toBe(live(anew.layout(s.doc)));
+        const taken = new Set([...deletedBlocks(s.doc, s.review).values(), ...s.review.suggestions.filter((x) => rowTakenFrom(x) !== undefined)]);
+        const shown = displayDocument(s.doc);
+        const arranged = createDeletedView().of(s.doc, s.review)?.(shown).doc ?? shown.doc;
+        expect(textsIn(arranged.blocks), name).toBe(textsIn(withDeleted(s.doc, s.review, [...taken]).blocks));
+      }
+    }
+  }, 30_000);
 });
