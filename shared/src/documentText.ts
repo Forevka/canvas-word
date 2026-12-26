@@ -2,7 +2,7 @@
 // table, its cells separated by tabs. Text boxes come where they are anchored, footnotes and
 // endnotes at the end. Headers and footers, hidden text and the numbers that point to notes
 // are left out.
-import { isHiddenParagraph } from "./model/text";
+import { isHiddenParagraph, joinLines } from "./model/text";
 import type { Block, Document, Paragraph } from "./model/document";
 import { resolveReferences } from "./references";
 import { bakeReview, type BakeMode } from "./review/bake";
@@ -24,7 +24,7 @@ export function documentText(model: Document, review?: ReviewLayer, tracked: Bak
       return "";
     });
     // A line break within the paragraph, and what stands for an equation.
-    return [text.join("").replace(/\s*\n\s*/g, " ").replaceAll("\uFFFC", "")];
+    return [joinLines(text.join(""), " ").replaceAll("\uFFFC", "")];
   };
   const lines = (blocks: readonly Block[]): string[] =>
     blocks.flatMap((b) => {
