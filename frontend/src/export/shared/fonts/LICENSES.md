@@ -15,6 +15,7 @@ PDFs. The OFL/Apache faces below are freely redistributable.
 | NotoSansSC     | (CJK fallback)       | Google                                      | SIL OFL 1.1        |
 | NotoSansArabic | (Arabic fallback)    | Google                                      | SIL OFL 1.1        |
 | NotoSansHebrew | (Hebrew fallback)    | Google                                      | SIL OFL 1.1        |
+| DejaVuSymbols  | (symbols)            | Bitstream; DejaVu fonts team; Tavmjong Bah  | Bitstream Vera and Arev, see `DejaVuSymbols-LICENSE.txt` |
 
 `StixTwoMath-Regular.ttf` is **STIX Two Math** — the math font equations are
 typeset and rendered with (real math glyphs + the Mathematical Alphanumeric block
@@ -42,6 +43,13 @@ configured. Full Hebrew Unicode block coverage (Hebrew block plus the Hebrew let
 and ligatures in the Alphabetic Presentation Forms range). ~27 KB. Single Regular
 face (all styles map to it; no bold/italic faces). Source:
 https://github.com/notofonts/noto-fonts (OFL 1.1).
+
+`DejaVuSymbols-Regular.ttf` is a **changed subset of DejaVu Sans** 2.37: 310 symbols that
+none of the fonts above has (ticks, bullets, arrows, Roman numerals, box drawing), so
+they aren't boxes in a PDF. The emoji ✅ and ❌ look like its ✔ and ✘. ~46 KB. Single Regular
+face. Made by `frontend/scripts/build-symbol-font.py`, and renamed because it isn't the
+original. The licence has to go with every copy: it is in `DejaVuSymbols-LICENSE.txt`, and
+in the font itself. Source: https://github.com/dejavu-fonts/dejavu-fonts/releases/tag/version_2_37
 
 Full license texts: SIL OFL 1.1 — https://openfontlicense.org ;
 Apache 2.0 — https://www.apache.org/licenses/LICENSE-2.0

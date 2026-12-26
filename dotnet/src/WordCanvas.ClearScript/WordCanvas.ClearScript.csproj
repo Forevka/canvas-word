@@ -57,7 +57,7 @@
        (not duplicated in git) and copied to output/fonts for host injection; packed
        to the NuGet at fonts\ for consumers. -->
   <ItemGroup>
-    <None Include="..\..\..\frontend\src\export\shared\fonts\*.ttf">
+    <None Include="..\..\..\frontend\src\export\shared\fonts\*.ttf;..\..\..\frontend\src\export\shared\fonts\*LICENSE*">
       <Link>fonts\%(Filename)%(Extension)</Link>
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <Pack>true</Pack>
