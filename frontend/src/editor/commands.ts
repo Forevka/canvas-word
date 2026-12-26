@@ -3,7 +3,7 @@
 
 import type { Block, CellBorder, CellBorders, CharStyle, EquationBlock, FieldDef, FieldSpec, GridSlot, ImageBlock, MathEquation, ParaStyle, Paragraph, Run, RowProps, SdtProps, SectionBreakType, SdtType, ShapeBlock, ShapeGroupChild, ShapePreset, ShapeTextBody, TableBlock, TableCell, TableGrid, TableRow, TableStyle, TocOptions, TocSwitches, Watermark } from "@cw/shared";
 import { bakeTableStyleRows, DEFAULT_TBL_LOOK, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "@cw/shared";
-import { buildTocParagraphs, keepTocBreaks, buildTocInstruction, buildInstruction, evaluateField, applyOps, isDerivedField, isForeignField, isMergeField, resolveReferences } from "@cw/shared";
+import { buildTocParagraphs, keepTocBreaks, sameContent, buildTocInstruction, buildInstruction, evaluateField, applyOps, isDerivedField, isForeignField, isMergeField, resolveReferences } from "@cw/shared";
 import type { BookmarkRange, DocPosition, DocSelection, GridRect } from "@cw/shared";
 import { isCollapsed, BAND_CONTAINERS } from "@cw/shared";
 import type { ImagePropsPatch, Op, SectionGeometry, ShapePropsPatch, TablePropsPatch } from "@cw/shared";
@@ -787,6 +787,42 @@ function tocEntryBlocks(doc: EditorState["doc"]): Paragraph[] {
   return out;
 }
 
+/** The ops that make the entries `old` of a list into `fresh`, which begin at `index` if
+ *  there are none yet. An entry that stays as it is isn't touched, and a new one has an id
+ *  that is the same for everybody: of two people who update at once, both add that one. */
+export function replaceEntriesOps(doc: EditorState["doc"], old: Paragraph[], fresh: Paragraph[], list: string, index: number): { ops: Op[]; firstId: string } {
+  let next = old[0] ? doc.blocks.indexOf(old[0]) : index;
+  // What has come apart is put together again.
+  const together = old.filter((b, i) => doc.blocks[next + i] === b);
+  const kept = new Map<Paragraph, Paragraph>();
+  let from = 0;
+  for (const p of fresh) {
+    const at = together.findIndex((was, i) => i >= from && was.style.tocEntry?.targetId === p.style.tocEntry?.targetId && sameContent(was, p));
+    if (at < 0) continue;
+    kept.set(p, together[at]!);
+    from = at + 1;
+  }
+  const stay = new Set(kept.values());
+  const gone = new Set<Block>(old.filter((b) => !stay.has(b)));
+  const taken = new Set(doc.blocks.map((b) => b.id));
+  const ops: Op[] = [...gone].map((b) => ({ type: "removeBlock", blockId: b.id }));
+  const ids = fresh.map((p) => {
+    const was = kept.get(p);
+    if (was) {
+      next++;
+      return was.id;
+    }
+    const target = p.style.tocEntry?.targetId ?? "title";
+    let id = `${list}-${target}`;
+    // Not that of the entry it replaces either: a suggestion to do so tells them apart by it.
+    for (let n = 2; taken.has(id); n++) id = `${list}-${n}-${target}`;
+    taken.add(id);
+    ops.push({ type: "insertBlock", index: next++, block: { ...p, id } });
+    return id;
+  });
+  return { ops, firstId: ids[0]! };
+}
+
 /** Insert a TOC at the caret, or REGENERATE the existing one (Word's F9). When
  *  regenerating WITHOUT an explicit look, the existing TOC's title presence and
  *  per-level styling are preserved (same fix as the "Update Field (TOC)" context
@@ -800,20 +836,12 @@ export function insertTocCmd(opts?: TocOptions): Command {
     const fresh = buildTocParagraphs(state.doc, effectiveOpts);
     if (fresh.length <= 1) return null; // no headings -> nothing to list
     keepTocBreaks(existing, fresh);
-    const ops: Op[] = [];
-    let insertIndex: number;
-    if (existing.length > 0) {
-      insertIndex = state.doc.blocks.findIndex((b) => b.id === existing[0]!.id);
-      for (const b of existing) ops.push({ type: "removeBlock", blockId: b.id });
-    } else {
-      const sel = state.selection;
-      const loc = sel ? locateParagraph(state.doc, sel.focus.blockId) : null;
-      insertIndex =
-        loc && (loc.kind === "top" || (loc.kind === "cell" && loc.where === "body")) ? loc.bi : 0;
-    }
-    fresh.forEach((p, k) => ops.push({ type: "insertBlock", index: insertIndex + k, block: p }));
-    const first = fresh[0]!;
-    return tr(ops, caret(first.id, 0), "command");
+    const sel = state.selection;
+    const loc = sel ? locateParagraph(state.doc, sel.focus.blockId) : null;
+    const insertIndex =
+      loc && (loc.kind === "top" || (loc.kind === "cell" && loc.where === "body")) ? loc.bi : 0;
+    const { ops, firstId } = replaceEntriesOps(state.doc, existing, fresh, "toc", insertIndex);
+    return ops.length > 0 ? tr(ops, caret(firstId, 0), "command") : null;
   };
 }
 

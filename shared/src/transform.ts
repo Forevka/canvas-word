@@ -23,7 +23,7 @@
 // the same document (transform.fuzz.test.ts): sequences are transformed pair by pair,
 // so an inconsistent pair would misplace every edit after it.
 
-import type { Document, Paragraph, Run } from "./model/document";
+import type { Block, Document, Paragraph, Run } from "./model/document";
 import { applyOp, pastRange, sliceRuns, type MergedParagraph, type Op } from "./model/ops";
 import type { DocPosition } from "./model/position";
 import { isHiddenBookmark } from "./captions";
@@ -296,6 +296,29 @@ function transformBookmark(a: OpOf<"setBookmark">, b: Op): Op[] {
   return [{ ...a, range: { start, end } }];
 }
 
+const contentOf = (b: Block): string =>
+  JSON.stringify({ ...b, id: "", revision: 0 }, (_, v: unknown) =>
+    v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v);
+/** Whether two blocks are the same but for their ids. */
+export const sameContent = (a: Block, b: Block): boolean => contentOf(a) === contentOf(b);
+
+const isListEntry = (b: Block): boolean => b.kind === "paragraph" && (b.style.tocEntry !== undefined || b.style.namedStyle === "tocTitle");
+
+/** Two that put in the same block (an entry of the contents that both update, a page that
+ *  both move) put it in once, where the first has it. If they differ, only an entry: the
+ *  other block can have text that somebody has typed. */
+function transformInsertBlock(a: OpOf<"insertBlock">, b: Op, side: Side): Op[] {
+  if (b.type !== "insertBlock") return [a];
+  const together = (b.where ?? "body") === (a.where ?? "body");
+  if (a.block.id === b.block.id) {
+    const same = sameContent(a.block, b.block);
+    if (same || (isListEntry(a.block) && isListEntry(b.block))) {
+      return side === "right" || (same && together && a.index === b.index) ? [] : [{ type: "removeBlock", blockId: b.block.id }, a];
+    }
+  }
+  return [together ? { ...a, index: shiftIndex(a.index, b.index, true, side)! } : a];
+}
+
 /** What an op replaces as a whole, for ops that do. */
 function slotOf(op: Op): string | null {
   switch (op.type) {
@@ -386,10 +409,8 @@ export function transformOp(a: Op, b: Op, side: Side): Op[] {
       return transformBookmark(a, b);
     case "removeBlock":
       return transformRemove(a, b);
-    case "insertBlock": {
-      if (b.type !== "insertBlock" || (b.where ?? "body") !== (a.where ?? "body")) return [a];
-      return [{ ...a, index: shiftIndex(a.index, b.index, true, side)! }];
-    }
+    case "insertBlock":
+      return transformInsertBlock(a, b, side);
     case "insertTableRow":
     case "removeTableRow":
     case "setTableRow":

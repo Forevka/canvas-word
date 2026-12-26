@@ -166,6 +166,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - Rejecting several suggestions that delete and divide the same paragraphs puts the text back where it was.
 - Ctrl+Enter in a new comment only sends it. It also replaced the commented text with a page break.
 - After accepting or rejecting a suggestion the caret is in the text, also when its paragraph is gone.
+- **Two people who update the contents or a list of figures at the same moment** no longer get every entry twice. An
+  update also leaves the entries alone that are right already, and does nothing if all are. Two people who move the same
+  page at once no longer get it twice either, unless one of them has just changed it.
 - **Typed text could disappear for everybody**, without a word about it. It took two people who joined the same two
   paragraphs, each into the other, before they saw each other's change; what one of them typed next was dropped. Rare on a
   good connection, less so on a slow one. Update the editor and the server together: both work this out.
