@@ -9,7 +9,7 @@
 // acceptAll/rejectAll fold back-to-front in document order so earlier anchors
 // stay valid as later ranges collapse — one Transaction, one undo step.
 
-import { applyOp, applyStylePatchToRuns, containerOf, tableById, type Op } from "../model/ops";
+import { applyOp, applyStylePatchToRuns, containerOf, neighbours, tableById, type Op } from "../model/ops";
 import { completeOp, wireOps } from "../shareOps";
 import type { Block, Document, Paragraph, TableBlock, TableRow } from "../model/document";
 import { renumberedNotes } from "../model/notes";
@@ -117,13 +117,25 @@ function rowBack(table: TableBlock, inverse: Extract<Op, { type: "insertTableRow
   return [op.type === "insertTableRow" ? op : back];
 }
 
+/** What rejecting a move needs to know. `blocks` has the moved ones as they are now, from taking
+ *  them out to putting them back. Those of `elsewhere` were moved by others, and don't tell a place. */
+interface OnTheWay { blocks: Map<string, Block>; elsewhere: ReadonlySet<string> }
+
+/** Where a moved block was: between the same two as then, however many came or went before them. */
+function placeBefore(blocks: readonly Block[], { index, after, before }: Extract<Op, { type: "insertBlock" }>, elsewhere: ReadonlySet<string>): number {
+  const at = (id: string | null | undefined): number => (typeof id === "string" && !elsewhere.has(id) ? blocks.findIndex((b) => b.id === id) : -1);
+  const [a, b] = [at(after), at(before)];
+  if (b > a) return b; // when the one before was divided, both halves stay before it
+  if (before === null) return blocks.length;
+  return a >= 0 ? a + 1 : after === null ? 0 : Math.min(index, blocks.length);
+}
+
 /** What undoes a change of the structure in this document. The stored inverse says it for the
  *  document as it was right after the change; since then something else may stand at that
  *  place. So what came is looked up by what it is, and if it is gone there is nothing to do.
  *  `was` is the document before the last step, if that belonged together with this.
- *  `onTheWay` is there if it is part of a move: it keeps the blocks as they are now, from
- *  taking them out to putting them back where they were. */
-export function structuralRejectOps(doc: Document, s: Suggestion, was = doc, onTheWay?: Map<string, Block>): Op[] {
+ *  `onTheWay` is there if it is part of a move. */
+export function structuralRejectOps(doc: Document, s: Suggestion, was = doc, onTheWay?: OnTheWay): Op[] {
   if (!s.structural) return [];
   const { op, inverse, seam } = s.structural;
   let ops: Op[] = pageLayoutRejectOps(doc, s) ?? [inverse];
@@ -150,14 +162,15 @@ export function structuralRejectOps(doc: Document, s: Suggestion, was = doc, onT
     }
   } else if (onTheWay && op.type === "insertBlock") {
     const index = doc.blocks.findIndex((b) => b.id === op.block.id);
-    if (index >= 0) onTheWay.set(op.block.id, doc.blocks[index]!);
+    if (index >= 0) onTheWay.blocks.set(op.block.id, doc.blocks[index]!);
     ops = index >= 0 ? [{ type: "removeBlock", blockId: op.block.id, moved: true, index }] : [];
   } else if (onTheWay && op.type === "removeBlock" && inverse.type === "insertBlock") {
-    const block = onTheWay.get(op.blockId);
+    const block = onTheWay.blocks.get(op.blockId);
     // Part of a list of sources left it by being moved, and is in it again at its old place.
     const { fieldId } = inverse.block;
     const back = block && fieldId !== undefined && block.fieldId === undefined && doc.fields?.[fieldId] ? { ...block, fieldId } : block;
-    ops = back ? [{ ...inverse, block: back, moved: true }] : [];
+    const index = (inverse.where ?? "body") === "body" ? placeBefore(doc.blocks, inverse, onTheWay.elsewhere) : inverse.index;
+    ops = back ? [{ ...inverse, index, ...neighbours(doc.blocks, index), block: back, moved: true }] : [];
   } else if (op.type === "removeBlock" && inverse.type === "insertBlock" && s.structural.was) {
     const by = endOf(doc, s.structural);
     const next = containerOf(doc, blockExists(doc, by) ? by : s.anchor.start.blockId);
@@ -285,7 +298,7 @@ function dropWithText(doc: Document, s: Suggestion): ReviewOp[] {
   return gone.length < ranges.length ? [{ type: "addSuggestion", s: withRanges(s, gone) }] : [];
 }
 
-type SettleOne = (doc: Document, review: ReviewLayer, id: string, was: Document, onTheWay?: Map<string, Block>) => Resolution | null;
+type SettleOne = (doc: Document, review: ReviewLayer, id: string, was: Document, onTheWay?: OnTheWay) => Resolution | null;
 
 function acceptOne(doc: Document, review: ReviewLayer, id: string): Resolution | null {
   const s = review.suggestions.find((x) => x.id === id);
@@ -295,7 +308,7 @@ function acceptOne(doc: Document, review: ReviewLayer, id: string): Resolution |
   return s.kind === "delete" ? { ops: deleteAnchorOp(doc, s), reviewOps: dropWithText(doc, s) } : { ops: [], reviewOps: [drop(id)] };
 }
 
-function rejectOne(doc: Document, review: ReviewLayer, id: string, was: Document, onTheWay?: Map<string, Block>): Resolution | null {
+function rejectOne(doc: Document, review: ReviewLayer, id: string, was: Document, onTheWay?: OnTheWay): Resolution | null {
   const s = review.suggestions.find((x) => x.id === id);
   if (!s) return null;
   if (s.kind === "insert") return { ops: deleteAnchorOp(doc, s), reviewOps: dropWithText(doc, s) };
@@ -325,7 +338,7 @@ export const madeAt = (s: Suggestion): number => s.structural?.order ?? s.create
 export const newestFirst = (suggestions: readonly Suggestion[]): Suggestion[] =>
   suggestions.filter((s) => s.kind === "structural" && s.structural).reverse().sort((a, b) => madeAt(b) - madeAt(a));
 
-function settle(doc: Document, review: ReviewLayer, which: readonly Suggestion[], one: SettleOne): Resolution & { doc: Document; left: ReviewLayer } {
+function settle(doc: Document, review: ReviewLayer, which: readonly Suggestion[], one: SettleOne, after?: (id: string, doc: Document, left: ReviewLayer) => void): Resolution & { doc: Document; left: ReviewLayer } {
   // STRUCTURAL records first, newest-first: each structural op was applied on the
   // post-state of the previous (a paste = split then insert), so its inverse must
   // unwind in reverse creation order — exactly like undo. Doing them before the
@@ -348,7 +361,8 @@ function settle(doc: Document, review: ReviewLayer, which: readonly Suggestion[]
   let runReview = review;
   let last: { doc: Document; groupId?: string | undefined } = { doc };
   const moves = movesIn(which);
-  const onTheWay = new Map<string, Block>();
+  const others = movesIn(review.suggestions.filter((s) => !which.includes(s)));
+  const onTheWay: OnTheWay = { blocks: new Map(), elsewhere: new Set([...others].flatMap((s) => (s.structural!.op.type === "insertBlock" ? [s.structural!.op.block.id] : []))) };
   // One that is gone comes back with the same text.
   const texts = new Map(structural.length > 0 ? [...formats, ...text].filter((s) => rangesOf(s).every((r) => locateParagraph(doc, r.start.blockId))).map((s) => [s.id, anchoredText(doc, s)]) : []);
   const ops: Op[] = [];
@@ -373,6 +387,7 @@ function settle(doc: Document, review: ReviewLayer, which: readonly Suggestion[]
     }
     for (const rop of r.reviewOps) runReview = applyReviewOp(runReview, rop).layer;
     reviewOps.push(...r.reviewOps);
+    after?.(id, runDoc, runReview);
   }
   for (const op of renumberedNotes(doc, runDoc)) {
     const res = applyOp(runDoc, op);
@@ -417,3 +432,11 @@ export const rejectAllSuggestions = (doc: Document, review: ReviewLayer): Resolu
   const { ops, reviewOps } = settle(doc, review, review.suggestions, rejectOne);
   return { ops, reviewOps };
 };
+
+/** The document as it is right after each change of the structure is taken back, when all are
+ *  rejected, with what is suggested then. For who has to say where something was. */
+export function statesBefore(doc: Document, review: ReviewLayer): Map<string, { doc: Document; review: ReviewLayer }> {
+  const states = new Map<string, { doc: Document; review: ReviewLayer }>();
+  settle(doc, review, review.suggestions.filter((s) => s.kind === "structural"), rejectOne, (id, then, left) => states.set(id, { doc: then, review: left }));
+  return states;
+}

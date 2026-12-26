@@ -19,7 +19,7 @@ import { clearCache, prepareWithSegments } from "@chenglou/pretext";
 import { clearAnalysisCaches, isCJK, setAnalysisLocale } from "@chenglou/pretext/analysis";
 import type { CharStyle, Paragraph, Run } from "@cw/shared";
 import { charStyleToFont, measureTextWidth } from "./metrics";
-import { firstFamilyToken, MATH_FONT_FAMILY } from "../fonts/clones";
+import { firstFamilyToken, KERNED, MATH_FONT_FAMILY } from "../fonts/clones";
 import { EAST_ASIAN_FAMILY, isEastAsianFamily } from "../fonts/naturalHeights";
 import { clearEquationBoxes, equationBox } from "./math/equationLayout";
 import { SMALL_CAPS_SCALE, widthScale } from "../paint/paintStyle";
@@ -82,6 +82,7 @@ export function applyCjkLocale(locale: string | undefined): void {
 export function forgetWidths(): void {
   clearCache();
   clearEquationBoxes();
+  closer.clear();
 }
 
 const hasCjk = (text: string): boolean => {
@@ -330,8 +331,34 @@ function joinedRuns(runs: Run[], items: RichInlineItem[]): boolean[] | undefined
   return joined.includes(true) ? joined : undefined;
 }
 
+/** By font and pair of letters: how much closer kerning brings them with a space between them. */
+const closer = new Map<string, Map<string, number>>();
+
+/** pretext measures word by word, but Word kerns across the spaces as well, as the browser does when
+ *  it draws a line: "never. All" is narrower than its words and its space. Not at the end of a line, where the space goes. */
+function kernSpaces(items: RichInlineItem[], prepared: PreparedRichInline): void {
+  for (const item of (prepared as unknown as Flow).items) {
+    const { font } = items[item.sourceItemIndex]!;
+    if (!font.includes(KERNED) || item.break === "never") continue;
+    const { segments, kinds, widths } = item.prepared;
+    let pairs = closer.get(font);
+    if (!pairs) closer.set(font, (pairs = new Map()));
+    for (let i = 1; i < kinds.length - 1; i++) {
+      if (kinds[i] !== "space") continue;
+      const pair = segments[i - 1]!.at(-1)! + " " + segments[i + 1]![0]!;
+      let kern = pairs.get(pair);
+      if (kern === undefined) {
+        kern = measureTextWidth(pair, font) - [...pair].reduce((sum, c) => sum + measureTextWidth(c, font), 0);
+        pairs.set(pair, (kern = Math.abs(kern) < 0.001 ? 0 : kern));
+      }
+      widths[i]! += kern;
+      item.naturalWidth += kern;
+    }
+  }
+}
+
 /** What pretext has of the runs. Its types don't tell; the version is pinned (see /pretext-patch). */
-interface Flow { items: { sourceItemIndex: number; gapBefore: number; prepared: { segments: string[]; kinds: string[] } }[] }
+interface Flow { items: { sourceItemIndex: number; gapBefore: number; break: string; naturalWidth: number; extraWidth: number; prepared: { segments: string[]; kinds: string[]; widths: number[]; lineEndFitAdvances: number[] } }[] }
 
 /** Whether a line that ends at `end` would divide a word that Word doesn't. */
 export function dividesWord({ prepared, joined }: PreparedSegment, end: RichInlineCursor): boolean {
@@ -342,6 +369,28 @@ export function dividesWord({ prepared, joined }: PreparedSegment, end: RichInli
   const { segments, kinds } = item.prepared;
   if (kinds[i - 1] === "space") return tied(segments[i - 2]?.at(-1), segments[i]?.[0]);
   return kinds[i - 1] === "text" && kinds[i] === "text" && !mayDivide(segments[i - 1]!, segments[i]!);
+}
+
+/** How wide the widest part is that no line may end in. */
+export function longestWord(seg: PreparedSegment): number {
+  let longest = 0;
+  let word = 0;
+  (seg.prepared as unknown as Flow).items.forEach(({ sourceItemIndex, gapBefore, prepared, ...item }, itemIndex) => {
+    const goesOn = (segmentIndex: number): boolean => dividesWord(seg, { itemIndex, segmentIndex, graphemeIndex: 0 });
+    word = goesOn(0) ? word + gapBefore : 0;
+    if (item.break === "never") word += item.naturalWidth + item.extraWidth;
+    else {
+      const scale = widthScale(seg.runs[sourceItemIndex]!.style);
+      const { kinds, lineEndFitAdvances } = prepared;
+      kinds.forEach((kind, i) => {
+        if (i > 0 && kind !== "glue" && kinds[i - 1] !== "glue" && !goesOn(i)) word = 0;
+        word += lineEndFitAdvances[i]! * scale;
+        longest = Math.max(longest, word);
+      });
+    }
+    longest = Math.max(longest, word);
+  });
+  return longest;
 }
 
 /** End a run after two spaces and more, so that they are between two items of pretext. */
@@ -475,6 +524,7 @@ export function prepareRunSegment(runs: Run[]): Omit<PreparedSegment, "startOffs
     if (joined?.[i + 1] && it.text.endsWith("\u00ad")) it.text = it.text.slice(0, -1);
   });
   const prepared = prepareRichInline(items);
+  kernSpaces(items, prepared);
   return { prepared, runs: split, ...(joined ? { joined } : {}), ...keepSpaces(split, items, prepared) };
 }
 

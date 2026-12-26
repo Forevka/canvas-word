@@ -194,6 +194,18 @@ describe("the fields of other programs", () => {
       expect(between("")).toEqual([`${code}One.¶¶Two.¶Three.`]);
     });
 
+    it("say when somebody's own text is in their list, which the program will replace", () => {
+      const list = opened(p(run("Sources: ") + opens(LIST) + run("One.")) + p(run("Two.")) + p(run("Three.") + mark("end") + run(" End.")) + p(run("Later")));
+      const warned = (d: Document): (string | number)[] => writeDocx(d).warnings.filter((w) => w.code === "text-in-foreign-list").map((w) => w.count);
+      const own = (text: string): Document => applyOps(list, [{ type: "insertBlock", index: 1, block: { ...paragraph(opened(p(run(text))), text), id: "own" } }]);
+      expect(warned(list)).toEqual([]);
+      expect(warned(after(list, ["Sources", 9, insertText("mine ")], ["Three.", 6, insertText(" mine")]))).toEqual([]);
+      expect(warned(own("Mine"))).toEqual([1]);
+      expect(warned(own(" "))).toEqual([]);
+      expect(warned(after(list, ["Two.", 4, insertText(" Mine")]))).toEqual([1]);
+      expect(warned(after(list, ["Two.", 4, splitParagraph()], ["Two.", 4, insertText(" Mine")]))).toEqual([1]);
+    });
+
     it("go with a list that is cut or copied whole, and are only text in a part of it", () => {
       const list = opened(p(run("Text")) + p(opens(LIST) + run("One.")) + p(run("Two.")) + p(run("Three.") + mark("end")) + p(run("Later")) + p(""));
       const pasted = (from: [string, number], to: [string, number], cut: boolean): Document => {

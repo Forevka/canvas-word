@@ -237,7 +237,18 @@ export type IRInline =
    *  the MathML on CharStyle.equation. `props` carries run-like metadata the
    *  w:hyperlink backfill tags on (linkRelId/linkAnchor) so a linked equation
    *  keeps its hyperlink. */
-  | { kind: "mathInline"; root: MathRow; props?: IRRunProps; fieldId?: string }
+  | { kind: "mathInline"; root: MathRow; props?: IRRunProps; sdtPath?: string[]; fieldId?: string }
+  /** m:oMathPara, one root for each m:oMath: an EquationBlock where it has a line of its own,
+   *  and inline where it hasn't (see `apart` in mapToModel). */
+  | {
+      kind: "mathPara";
+      roots: MathRow[];
+      /** m:oMathParaPr/m:jc. */
+      align?: "left" | "center" | "right";
+      props?: IRRunProps;
+      sdtPath?: string[];
+      fieldId?: string;
+    }
   /** page=true for w:br w:type="page" (→ pageBreakBefore on the follower);
    *  column=true for w:br w:type="column" (→ columnBreakBefore). A line break is "\v" in
    *  the text of its run. */
@@ -692,26 +703,6 @@ export interface IRTable {
   sdtPath?: string[];
 }
 
-/** w:oMathPara — a display (block) equation. The OMML is converted to a MathML
- *  AST at parse time (see import/docx/documentParser → ommlToMathml). */
-export interface IRMath {
-  kind: "math";
-  root: MathRow;
-  display: boolean;
-  /** m:oMathParaPr/m:jc — mapped onto EquationBlock.align. */
-  align?: "left" | "center" | "right";
-  /** Uniform size multiplier from the equation paragraph's run font size
-   *  (w:pPr/w:rPr/w:sz relative to the base display size) — mapped onto
-   *  EquationBlock.scale. Absent when the equation is at its default size. */
-  scale?: number;
-  /** Those of the paragraph it stands in, for the space around it. */
-  props?: IRParaProps;
-  /** Custom-field result membership — mapped onto Block.fieldId. */
-  fieldId?: string;
-  /** Block-level content-control ancestry — mapped onto Block.sdtPath. */
-  sdtPath?: string[];
-}
-
 /** A BIBLIOGRAPHY field with all it says: the list of sources, which the editor makes itself. */
 export interface IRBibliography {
   kind: "bibliography";
@@ -721,7 +712,7 @@ export interface IRBibliography {
   sdtPath?: string[];
 }
 
-export type IRBlock = IRParagraph | IRTable | IRMath | IRBibliography;
+export type IRBlock = IRParagraph | IRTable | IRBibliography;
 
 // ---------------------------------------------------------------------------
 // Numbering (numbering.xml) — raw decode; mapToModel converts to model lists.
