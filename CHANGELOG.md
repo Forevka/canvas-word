@@ -139,6 +139,7 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Letters are as far apart as in Word.** Word kerns text only where the file asks for it (`w:kern`, "Kerning at/above" in the
   font dialog), and draws no ligatures. Here every text was kerned, so pairs such as "AV" and "To" were closer together, lines up to 6 pt
   narrower than in Word, and some ended at another word. Now `kerningMinPx` decides, in the editor, in PDFs and on a server alike.
+  Where text is kerned, that goes on across a space (". A", " T" and " W" in Arial and Times New Roman), which lines didn't count on.
   New documents have it on, like those of Word, in the editor, `blankDocument()` and the builder's default styles; with a `stylesheet` of
   your own, set `kerningMinPx: 1.33` in its default style for it. Text that isn't kerned says so in the `.docx` where its styles are.
   Custom fonts in WOFF files keep their kerning. A `.docx` made here now names its document defaults, though they are empty: without them

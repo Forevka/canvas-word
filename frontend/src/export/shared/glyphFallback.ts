@@ -4,7 +4,7 @@
 // Used by both the measure context (fontkitContext.ts) and the PDF (paintBlock.ts,
 // canvasToPdf.ts), so that text is painted where it was measured.
 
-import { standInsFor } from "../../fonts/clones";
+import { KERNED, standInsFor } from "../../fonts/clones";
 import { resolveFont, type ResolvedFont } from "./fontRegistry";
 
 /** A contiguous run of text that is drawn with one face. */
@@ -63,6 +63,30 @@ function facesFor(cluster: string, primary: ResolvedFont): FaceSegment[] {
   if (visible.length > 1 && visible.some((c) => faces.some((f) => has(f, c)))) return visible.flatMap((c) => facesFor(c, primary));
   const face = faces.find((f) => has(f, SIGN)) ?? primary;
   return [{ text: SIGN, face, missing: cluster }];
+}
+
+/** By face and pair of letters: whether kerning changes the room of a space between them. */
+const kernedAt = new WeakMap<ResolvedFont["font"], Map<string, boolean>>();
+
+/** Divide a segment after every space that kerning makes narrower or wider: pdfkit sets word by word,
+ *  and would put the next word where it stands without. */
+export function dividedAtKerns(seg: FaceSegment): FaceSegment[] {
+  const { text, face } = seg;
+  if (seg.em !== undefined || seg.missing || !face.file.endsWith(KERNED) || !text.includes(" ")) return [seg];
+  let pairs = kernedAt.get(face.font);
+  if (!pairs) kernedAt.set(face.font, (pairs = new Map()));
+  const out: FaceSegment[] = [];
+  let start = 0;
+  for (let at = text.indexOf(" "); at > 0 && at < text.length - 1; at = text.indexOf(" ", at + 1)) {
+    const pair = text.slice(at - 1, at + 2);
+    let kerned = pairs.get(pair);
+    if (kerned === undefined) pairs.set(pair, (kerned = Math.abs(emOf(face, pair) - [...pair].reduce((sum, c) => sum + emOf(face, c), 0)) > 1e-4));
+    if (!kerned) continue;
+    const next = text[at + 1]!;
+    out.push({ text: text.slice(start, at + 1), face, em: emOf(face, text.slice(start, at + 2)) - emOf(face, next) });
+    start = at + 1;
+  }
+  return start === 0 ? [seg] : [...out, { text: text.slice(start), face }];
 }
 
 /** By face, so that those of custom fonts go with them. */
