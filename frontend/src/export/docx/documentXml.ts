@@ -11,7 +11,6 @@ import type {
   CellBorders,
   CharStyle,
   CustomBlock,
-  ObjectSpacing,
   EquationBlock,
   FieldDef,
   ImageBlock,
@@ -31,7 +30,7 @@ import type {
   TableRow,
 } from "@cw/shared";
 import type { BibliographyData, CarriedObject, CitationItem, DerivedCitations, Document, FieldSpec } from "@cw/shared";
-import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, isBibliography, isForeignField, isHiddenParagraph, isHostField, isPageBreakOnly, itemsOf, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns } from "@cw/shared";
+import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, isAddinField, isBibliography, isForeignField, isHiddenParagraph, isHostField, isPageBreakOnly, itemsOf, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns, turnedBox } from "@cw/shared";
 import { PAGE_BORDER_DEFAULT_SPACE } from "../../paint/paintStyle";
 import { anchorAsRead, DRAWING_NS } from "../../import/docx/anchor";
 import { HOLDS, indentXml, listPlace, LOOSE, PLAIN, xmlOf } from "../../import/docx/carry";
@@ -176,9 +175,9 @@ function fieldInstr(token: string): string {
   return ` PAGE${sw} \\* MERGEFORMAT `;
 }
 
-/** Serialize a run's text, emitting each page-number token as a w:fldSimple field
- *  (carrying the run's rPr) and the literal segments around it as plain runs. The
- *  field's cached result is an empty run — Word recomputes it, and re-import reads
+/** Serialize a run's text, emitting each page-number token as a field in the run's
+ *  format and the literal segments around it as plain runs. The field has no cached
+ *  result — Word recomputes it, in the format of the marks, and re-import reads
  *  the instruction, not the result. */
 function runBodyWithFields(text: string, rPr: string): string {
   let out = "";
@@ -187,7 +186,7 @@ function runBodyWithFields(text: string, rPr: string): string {
   let m: RegExpExecArray | null;
   while ((m = PAGE_TOKEN_RE.exec(text)) !== null) {
     if (m.index > last) out += el("w:r", undefined, rPr + runContent(text.slice(last, m.index)));
-    out += el("w:fldSimple", { "w:instr": fieldInstr(m[1]!) }, el("w:r", undefined, rPr));
+    out += marksLike(rPr, fldRun("begin") + instrRun(fieldInstr(m[1]!)) + fldRun("separate") + fldRun("end"));
     last = m.index + m[0].length;
   }
   if (last < text.length) out += el("w:r", undefined, rPr + runContent(text.slice(last)));
@@ -265,7 +264,7 @@ function nestRunSdt(runs: Run[], depth: number, ctx: PartCtx): string {
       const id = path[depth]!;
       const seg: Run[] = [];
       while (i < runs.length && runs[i]!.style.sdtPath?.[depth] === id) seg.push(runs[i++]!);
-      out += el("w:sdt", undefined, sdtPrXml(ctx.sdts[id], ctx) + el("w:sdtContent", undefined, nestRunSdt(seg, depth + 1, ctx)));
+      out += controlXml(ctx.sdts[id], nestRunSdt(seg, depth + 1, ctx), ctx);
     }
   }
   return out;
@@ -301,10 +300,8 @@ function fieldRunsXml(runs: Run[], ctx: PartCtx): string {
       // Updating, Word takes the size and the colour along from the caption or heading, whose
       // runs have them here. With this switch it goes by the first letter of the instruction.
       if ((spec?.type === "REF" || (spec?.type === "STYLEREF" && !spec.number)) && !instruction.includes("\\*")) instruction = `${instruction.trimEnd()} \\* CHARFORMAT `;
-      // Without a switch it does so as well, with one by the result: then this does no harm.
-      const own = rPrXml(seg[0]!.style, ctx);
-      const begin = isForeignField(def) ? beginXml(def) : fldRun("begin") + (ctx.fieldTokens && !spec ? nestedXml(instruction) : instrXml(instruction, own)) + fldRun("separate");
-      out += begin + result + fldRun("end");
+      const begin = isForeignField(def) ? beginXml(def) : fldRun("begin") + (ctx.fieldTokens && !spec ? nestedXml(instruction) : instrXml(instruction)) + fldRun("separate");
+      out += marksLike(rPrXml(seg[0]!.style, ctx), begin + result + fldRun("end"));
       i = j;
     } else {
       out += singleRun(runs[i]!, ctx);
@@ -335,17 +332,35 @@ function citationXml(def: FieldDef, spec: Extract<FieldSpec, { type: "CITATION" 
   const mla = ctx.citing.derived.style === "mla";
   const items = cited.map((it) => (it.suppressAuthor ? { ...it, suppressTitle: !mla || !!it.locator } : it));
   const instruction = same ? def.instruction : buildInstruction({ ...spec, items });
-  return wordControl("w:citation", fldRun("begin") + instrRun(instruction) + fldRun("separate") + result + fldRun("end"), ctx);
+  return wordControl("w:citation", marksLike(rPrXml(kept[0]!.style, ctx), fldRun("begin") + instrRun(instruction) + fldRun("separate") + result + fldRun("end")), ctx);
 }
 
 /** The list of sources, likewise. */
 function bibliographyXml(block: CustomBlock, ctx: PartCtx): string {
   const { doc, derived } = ctx.citing;
-  const entries = bibliographyParagraphs(doc, block, derived).map((p) => paragraphXml(p, ctx));
+  const paragraphs = bibliographyParagraphs(doc, block, derived);
+  const entries = paragraphs.map((p) => paragraphXml(p, ctx));
+  const like = (p: Paragraph | undefined, xml: string): string => marksLike(p?.runs[0] ? rPrXml(p.runs[0].style, ctx) : "", xml);
   const lcid = derived.language?.startsWith("uk") ? " \\l 1058 " : "";
-  entries[0] = injectAfterPPr(entries[0]!, fldRun("begin") + instrRun(` BIBLIOGRAPHY ${lcid}`) + fldRun("separate"));
-  entries.push(injectBeforePClose(entries.pop()!, fldRun("end")));
+  entries[0] = injectAfterPPr(entries[0]!, like(paragraphs[0], fldRun("begin") + instrRun(` BIBLIOGRAPHY ${lcid}`) + fldRun("separate")));
+  entries.push(injectBeforePClose(entries.pop()!, like(paragraphs.at(-1), fldRun("end"))));
   return wordControl("w:bibliography", entries.join(""), ctx, (block.data as BibliographyData | undefined)?.all ? undefined : CITED_ONLY);
+}
+
+export const CONTROL_OPENED = ["control-as-rich-text", "Content controls that hold more than Word allows in their kind, such as several paragraphs in one for plain text, were written as rich text."] as const;
+
+/** Word doesn't open a file in which a control for a line of text, a choice, a date or a box to
+ *  tick holds more than that (measured in Word, as is what counts as more). Such a control is
+ *  written as one for any content. While it shows its placeholder it may hold anything. */
+function controlXml(props: SdtProps | undefined, content: string, ctx: PartCtx): string {
+  if (props && props.type !== "richText" && !props.placeholder) {
+    const more = props.type === "checkbox" ? /<w:(?:sdt|drawing|pict|object|footnoteReference|endnoteReference)\b/ : /<w:(?:sdt|drawing|pict|object|footnoteReference|endnoteReference|hyperlink|fldSimple|fldChar|sym|ptab)\b/;
+    if (more.test(content) || (content.match(/<w:p[ >/]/g)?.length ?? 0) > 1) {
+      props = { ...props, type: "richText" };
+      ctx.warn(...CONTROL_OPENED);
+    }
+  }
+  return el("w:sdt", undefined, sdtPrXml(props, ctx) + el("w:sdtContent", undefined, content));
 }
 
 function sdtPrXml(props: SdtProps | undefined, ctx: PartCtx): string {
@@ -493,7 +508,7 @@ function paragraphXml(p: Paragraph, ctx: PartCtx): string {
   const markRun = (isEmpty || (isHiddenParagraph(p) && !p.style.markShown)) && p.runs[0] ? p.runs[0].style : undefined;
   const breakOnly = isEmpty && isPageBreakOnly(p);
   const pPr = pPrXml(p.style, ctx, markRun, breakOnly) + (breakOnly ? PAGE_BREAK : "") + (ctx.lead?.blockId === p.id ? ctx.lead.xml : "") + (p.style.columnBreakBefore ? COLUMN_BREAK : "");
-  const runs = withEdges(isEmpty ? [] : p.runs, ctx.edges?.get(p));
+  const runs = withEdges(isEmpty ? [] : p.runs, ctx.edges?.get(p), ctx);
   const marks = ctx.bookmarksByBlock.get(p.id);
   const pAttrs = paraIdAttrs(p, ctx);
 
@@ -578,8 +593,11 @@ function paraIdAttrs(p: Paragraph, ctx: PartCtx): Record<string, string> | undef
 }
 
 /** What is drawn beyond an object in line with the text, which has room in its line. */
-const effectXml = (spacing: ObjectSpacing | undefined): string =>
-  spacing?.effectAbovePx || spacing?.effectBelowPx ? el("wp:effectExtent", { l: 0, t: pxToEmu(spacing.effectAbovePx ?? 0), r: 0, b: pxToEmu(spacing.effectBelowPx ?? 0) }) : "";
+const effectXml = (b: ImageBlock | ShapeBlock): string => {
+  const { overPx, besidePx } = turnedBox(b);
+  const [l, t, below] = [besidePx, Math.max(overPx, b.spacing?.effectAbovePx ?? 0), Math.max(overPx, b.spacing?.effectBelowPx ?? 0)].map(pxToEmu);
+  return l || t || below ? el("wp:effectExtent", { l: l!, t: t!, r: l!, b: below! }) : "";
+};
 
 /** wp14:anchorId/editId attributes for a drawing's wp:inline|wp:anchor, or `{}` when
  *  the drawing has no id or its anchorId was already emitted (drawing ids are
@@ -979,7 +997,7 @@ export function emitBlocks(blocks: Block[], depth: number, ctx: PartCtx): string
       const id = path[depth]!;
       const seg: Block[] = [];
       while (i < blocks.length && blocks[i]!.sdtPath?.[depth] === id) seg.push(blocks[i++]!);
-      out += el("w:sdt", undefined, sdtPrXml(ctx.sdts[id], ctx) + el("w:sdtContent", undefined, emitBlocks(seg, depth + 1, ctx)));
+      out += controlXml(ctx.sdts[id], emitBlocks(seg, depth + 1, ctx), ctx);
     }
   }
   return out;
@@ -1086,8 +1104,12 @@ function keptWithNextXml(b: Block, ctx: PartCtx): string {
 
 const fldRun = (type: "begin" | "separate" | "end"): string =>
   el("w:r", undefined, el("w:fldChar", { "w:fldCharType": type }));
-const instrRun = (instr: string, rPr = ""): string =>
-  el("w:r", undefined, rPr + el("w:instrText", { "xml:space": "preserve" }, escapeText(instr)));
+/** The marks and the instruction of a field in the format of its text. Without one Word gives
+ *  them that of the paragraph's style, a line of smaller text becomes as tall as that, and so does
+ *  the result when Word updates it. */
+const marksLike = (rPr: string, xml: string): string => (rPr ? xml.replace(/<w:r>(?=<w:(?:fldChar|instrText)\b)/g, () => `<w:r>${rPr}`) : xml);
+const instrRun = (instr: string): string =>
+  el("w:r", undefined, el("w:instrText", { "xml:space": "preserve" }, escapeText(instr)));
 /** All of a field that is only kept but its result and its end. */
 function beginXml(def: FieldDef): string {
   const data = Array.isArray(def.data) ? def.data : [];
@@ -1107,8 +1129,8 @@ function beginXml(def: FieldDef): string {
   return own + code + fldRun("separate");
 }
 /** An instruction with merge fields in it, which are fields of their own. */
-const instrXml = (instr: string, rPr = ""): string =>
-  splitMergeFields(instr).map((part, i) => (i % 2 ? fldRun("begin") + instrRun(` ${part} `) + fldRun("end") : part && instrRun(part, rPr))).join("");
+const instrXml = (instr: string): string =>
+  splitMergeFields(instr).map((part, i) => (i % 2 ? fldRun("begin") + instrRun(` ${part} `) + fldRun("end") : part && instrRun(part))).join("");
 
 /** An instruction with any fields in it, as a header's is kept: `IF { PAGE } = 1 "" "{ TITLE }"`. */
 function nestedXml(instr: string): string {
@@ -1132,7 +1154,7 @@ function nestedXml(instr: string): string {
 function pagerefFieldXml(anchor: string, numText: string, rPr: string): string {
   return (
     fldRun("begin") +
-    instrRun(` PAGEREF ${anchor} \\h `, rPr) + // Word updates it, and the number looks as its instruction then
+    instrRun(` PAGEREF ${anchor} \\h `) +
     fldRun("separate") +
     el("w:r", undefined, rPr + (numText.length > 0 ? textEl(numText) : "")) +
     fldRun("end")
@@ -1170,7 +1192,7 @@ function tocFieldXml(entries: Paragraph[], ctx: PartCtx): string {
       if (hyperlink && anchor) entry = el("w:hyperlink", { "w:anchor": anchor, "w:history": "1" }, entry);
       inner += entry;
       if (i === entries.length - 1) inner += fldRun("end");
-      return el("w:p", undefined, pPrXml(p.style, ctx) + inner);
+      return el("w:p", undefined, pPrXml(p.style, ctx) + marksLike(rPr, inner));
     })
     .join("");
 }
@@ -1188,19 +1210,20 @@ interface Edge {
 /** The beginning or end of a field, among the runs of a paragraph. */
 const EDGES = new WeakMap<Run, string>();
 
-function withEdges(runs: Run[], edges: readonly Edge[] | undefined): Run[] {
+function withEdges(runs: Run[], edges: readonly Edge[] | undefined, ctx: PartCtx): Run[] {
   if (!edges) return runs;
   const out: Run[] = [];
   let [rest, at] = [runs, 0];
   // The end of one field comes before the beginning of the next.
-  for (const { offset, xml } of [...edges].sort((a, b) => a.offset - b.offset || Number(!!b.end) - Number(!!a.end))) {
+  for (const { offset, xml, end } of [...edges].sort((a, b) => a.offset - b.offset || Number(!!b.end) - Number(!!a.end))) {
     const [head, tail] = splitRunsAt(rest, offset - at);
     out.push(...head);
     // It goes into the content controls that go on across it.
     const [before, after] = [out.at(-1)?.style.sdtPath ?? [], tail[0]?.style.sdtPath ?? []];
     const differs = before.findIndex((id, i) => after[i] !== id);
+    const beside = end ? out.at(-1) : (tail[0] ?? out.at(-1));
     const run: Run = { text: "", style: { ...DEFAULT_CHAR_STYLE, sdtPath: differs < 0 ? before : before.slice(0, differs) } };
-    EDGES.set(run, xml);
+    EDGES.set(run, marksLike(beside ? rPrXml(beside.style, ctx) : "", xml));
     out.push(run);
     [rest, at] = [tail, offset];
   }
@@ -1221,6 +1244,8 @@ function taggedIn(b: Block, id: string): { from: number; to: number } | undefine
   }
   return found;
 }
+
+const TEXT_IN_LIST = ["text-in-foreign-list", "Text that somebody wrote inside a reference list of Zotero, Mendeley, EndNote or another program was saved in that list. The program will replace it when it next refreshes the list."] as const;
 
 function regionEdges(blocks: readonly Block[], ctx: PartCtx): Map<Block, Edge[]> {
   const out = new Map<Block, Edge[]>();
@@ -1275,6 +1300,16 @@ function regionEdges(blocks: readonly Block[], ctx: PartCtx): Map<Block, Edge[]>
       if ([a, z].some(isTocEntry)) continue;
       const from = tagged[first]?.from ?? 0;
       const to = tagged[last]?.to ?? 0;
+      const own = (b: Block, k: number): boolean => {
+        if (b.kind !== "paragraph") return b.fieldId !== id;
+        let at = 0;
+        return b.runs.some((r) => {
+          const start = at;
+          at += r.text.length;
+          return r.style.fieldId !== id && /\S/.test(r.text) && (k > first || start >= from) && (k < last || at <= to);
+        });
+      };
+      if (isAddinField(def) && blocks.slice(first, last + 1).some((b, k) => own(b, first + k))) ctx.warn(...TEXT_IN_LIST);
       if (def.startsBefore && from === 0 && before?.kind === "paragraph" && !before.style.tocEntry) put(before, { offset: lengthOf(before), xml: begins });
       else put(a, { offset: from, xml: begins });
       if (def.endsAfter && (z.kind !== "paragraph" || to === lengthOf(z)) && after?.kind === "paragraph" && !after.style.tocEntry) put(after, { offset: 0, xml: ends, end: true });
@@ -1421,7 +1456,7 @@ function imageParagraphXml(img: Extract<Block, { kind: "image" }>, ctx: PartCtx)
     el(
       "wp:inline",
       { ...idAttrs, distT: 0, distB: 0, distL: 0, distR: 0 },
-      el("wp:extent", { cx, cy }) + effectXml(img.spacing) + el("wp:docPr", { id: ctx.nextId(), name: "image", ...(img.alt ? { descr: img.alt } : {}) }) + graphic,
+      el("wp:extent", { cx, cy }) + effectXml(img) + el("wp:docPr", { id: ctx.nextId(), name: "image", ...(img.alt ? { descr: img.alt } : {}) }) + graphic,
     ),
   );
   const align = img.align === "center" ? "center" : img.align === "right" ? "right" : "left";
@@ -1621,7 +1656,7 @@ function shapeParagraphXml(shape: Extract<Block, { kind: "shape" }>, ctx: PartCt
     el(
       "wp:inline",
       { ...idAttrs, distT: 0, distB: 0, distL: 0, distR: 0 },
-      el("wp:extent", { cx, cy }) + effectXml(shape.spacing) + el("wp:docPr", { id: ctx.nextId(), name: "Shape", ...(shape.alt ? { descr: shape.alt } : {}) }) + graphic,
+      el("wp:extent", { cx, cy }) + effectXml(shape) + el("wp:docPr", { id: ctx.nextId(), name: "Shape", ...(shape.alt ? { descr: shape.alt } : {}) }) + graphic,
     ),
   );
   return objectParagraphXml(shape.spacing, shape.align === "center" || shape.align === "right" ? shape.align : "left", drawing);

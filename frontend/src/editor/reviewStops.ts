@@ -6,17 +6,19 @@ export interface ReviewStop {
   id: string;
   start: DocPosition;
   end: DocPosition;
+  /** The order of those at the same place. */
+  rank?: number;
 }
 
 const compare = (doc: Document, a: DocPosition, b: DocPosition): number => blockIndexOf(doc, a.blockId) - blockIndexOf(doc, b.blockId) || a.offset - b.offset;
 
-/** The comments (those not resolved) or suggestions in the order of the text. */
-export function reviewStops(doc: Document, review: ReviewLayer, kind: ReviewKind): ReviewStop[] {
+/** The comments (those not resolved) or suggestions in the order of the text. What isn't noted at
+ *  a paragraph, such as a deleted row, is where `placeOf` says. */
+export function reviewStops<T extends ReviewStop>(doc: Document, review: ReviewLayer, kind: ReviewKind, placeOf?: (id: string) => T | null): (ReviewStop | T)[] {
   const all = kind === "comment" ? review.threads.filter((t) => t.status === "open") : shownSuggestions(doc, review);
   return all
-    .filter((x) => blockIndexOf(doc, x.anchor.start.blockId) >= 0)
-    .map((x) => ({ id: x.id, ...x.anchor }))
-    .sort((a, b) => compare(doc, a.start, b.start) || compare(doc, a.end, b.end));
+    .flatMap((x): (ReviewStop | T)[] => (blockIndexOf(doc, x.anchor.start.blockId) >= 0 ? [{ id: x.id, ...x.anchor }] : [placeOf?.(x.id) ?? []].flat()))
+    .sort((a, b) => compare(doc, a.start, b.start) || compare(doc, a.end, b.end) || (a.rank ?? 0) - (b.rank ?? 0));
 }
 
 /** The one after or before `from`: the stop somebody is at, or else a place in the text. Goes

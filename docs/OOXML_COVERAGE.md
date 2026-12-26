@@ -90,7 +90,7 @@ w:r
 ├─ w:noBreakHyphen ........................ ⚠️ treated as a normal hyphen
 ├─ w:softHyphen ........................... ⚠️ dropped (invisible)
 ├─ w:ptab (absolute-position tab) ......... ❌
-├─ w:ruby (phonetic guide) ................ ❌
+├─ w:ruby (phonetic guide) ................ ⚠️ in brackets behind its text, with a warning
 ├─ w:object (OLE) ......................... 🚫 out of scope
 └─ w:pict (legacy VML) ..................... ✅ picture (v:imagedata) + drawn shape/text box → ShapeBlock (import-only; #218)
 ```
@@ -335,6 +335,11 @@ w:sdtPr
 └─ w:richText/docPartObj/equation ...... ❌ (default richText / unwrap)
 ```
 
+Word doesn't open a file in which one for plain text, a choice, a date or a box to tick has more than one paragraph,
+another control, a picture, a note or a comment in it, nor (but for boxes) a link, a field or a symbol. Such a control is
+written as rich text, with a warning (`control-as-rich-text`). Long tags and names, controls in one another and repeated
+ids don't matter to it.
+
 ---
 
 ## Sources and citations
@@ -462,7 +467,8 @@ w:pict → …                                  (import-only → DrawingML on re
 
 ```
 m:oMath (inline) ........................ ✅ CharStyle.equation (MathML AST)
-m:oMathPara (display) ................... ✅ EquationBlock, wrapped in a w:p (#193); w:pPr/w:spacing of that ↔ EquationBlock.spacing
+m:oMathPara (display) ................... ✅ EquationBlock, wrapped in a w:p (#193); w:pPr/w:spacing of that ↔ EquationBlock.spacing. Beside text, a tab, a list number, or in an inline control or link it is inline, as in Word
+m:eqArr (& and #) ....................... ✅ MathMatrix.equations: "aligned" | "numbered" (the number stands behind the equation, not at the margin)
 m:oMathParaPr/m:jc (alignment) .......... ✅ EquationBlock.align
 size of an equation ..................... ✅ EquationBlock.scale (display), fontSizePx (inline) ↔ w:sz of every m:r and m:ctrlPr; none = that of the paragraph's style, as in Word
 ```

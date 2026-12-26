@@ -38,6 +38,45 @@ describe("tracked changes from Word", () => {
     expect(listed(o)).toEqual(['insert "\vb" Ada', 'delete "\vc" Ada']);
   });
 
+  describe("of equations, which Word tracks in each piece", () => {
+    const piece = (text: string, tag?: "w:ins" | "w:del"): string => `<m:r>${tag ? `<${tag} ${by()}><w:rPr/><m:t>${text}</m:t></${tag}>` : `<m:t>${text}</m:t>`}</m:r>`;
+    const power = (one: string, two: string, tag?: "w:ins" | "w:del"): string =>
+      `<m:oMath><m:sSup><m:sSupPr><m:ctrlPr>${tag ? `<${tag} ${by()}><w:rPr><w:i/></w:rPr></${tag}>` : "<w:rPr><w:i/></w:rPr>"}</m:ctrlPr></m:sSupPr><m:e>${one}</m:e><m:sup>${two}</m:sup></m:sSup></m:oMath>`;
+    const whole = (tag?: "w:ins" | "w:del"): string => power(piece("x", tag), piece("2", tag), tag);
+    const kinds = (doc: Document): string[] => doc.blocks.map((b) => (b.kind === "paragraph" ? textOfRuns(b.runs) : b.kind));
+    const result = (o: { doc: Document; review: ReviewLayer }): string[][] => (["accept", "reject"] as const).map((how) => kinds(bakeReview(o.doc, o.review, how)));
+
+    it("in a line", () => {
+      const o = open(p(r("one ") + whole("w:ins") + r("two")) + p(r("gone ") + whole("w:del") + r("here")) + p(r("same ") + whole()));
+      expect(listed(o)).toEqual(['insert "\ufffc" Ada', 'delete "\ufffc" Ada']);
+      expect(result(o)).toEqual([["one \ufffctwo", "gone here", "same \ufffc"], ["one two", "gone \ufffchere", "same \ufffc"]]);
+      expect(o.warnings).toEqual([]);
+      // It is the same equation as one that nobody touched.
+      const equationIn = (i: number): unknown => (o.doc.blocks[i] as Paragraph).runs.find((x) => x.text === "\ufffc")!.style.equation;
+      expect(equationIn(0)).toEqual(equationIn(2));
+      expect(equationIn(1)).toEqual(equationIn(2));
+    });
+
+    it("on a line of its own", () => {
+      const line = (tag: "w:ins" | "w:del", mark: string): string => p(`<m:oMathPara>${whole(tag)}</m:oMathPara>`, mark);
+      const o = open(p(r("a")) + line("w:ins", MARK_INS) + p(r("b")) + line("w:del", MARK_DEL) + p(r("c")));
+      expect(result(o)).toEqual([["a", "equation", "b", "c"], ["a", "b", "equation", "c"]]);
+      expect(o.warnings).toEqual([]);
+      // Without the end of its line, one that came stays as it is, and one that went is shown in the line.
+      const only = open(p(r("a")) + line("w:ins", "") + line("w:del", "") + p(r("c")));
+      expect(kinds(only.doc)).toEqual(["a", "equation", "\ufffc", "c"]);
+      expect(listed(only)).toEqual(['delete "\ufffc" Ada']);
+      expect(only.warnings).toContain("review-equations");
+    });
+
+    it("of which only a part changed: it is as it is now, and that is said", () => {
+      const o = open(p(r("so ") + power(piece("x") + piece("y", "w:ins"), piece("2") + piece("3", "w:del"))) + p(r("so ") + power(piece("x") + piece("y"), piece("2"))));
+      const [changed, same] = o.doc.blocks.map((b) => (b as Paragraph).runs.find((x) => x.text === "\ufffc")!.style.equation);
+      expect(changed).toEqual(same);
+      expect(o.review.suggestions).toEqual([]);
+      expect(o.warnings).toEqual(["review-equations"]);
+    });
+  });
   it("are shown with who made them and when, one for each edit", () => {
     const o = open(p(r("The ") + del("o") + del("ld ") + ins("new ", "Bob") + ins("er ", "Bob", "2026-03-01T10:00:20Z") + r("text.") + ins("!", "Ada Lovelace", "2026-05-01T10:00:00Z")));
     expect(listed(o)).toEqual(['delete "old " Ada', 'insert "new er " Bob', 'insert "!" Ada']);

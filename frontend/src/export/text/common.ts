@@ -1,13 +1,16 @@
 // What the plain text, Markdown and web page of a document have in common.
 
-import { countListItem, markerText, textOfRuns, type Block, type Document, type ListNumberFormat, type Paragraph, type Run, type ShapeBlock } from "@cw/shared";
+import { countListItem, markerText, textOfRuns, type Block, type CellBorder, type Document, type ListDefinition, type ListNumberFormat, type Paragraph, type Run, type ShapeBlock, type TableCell } from "@cw/shared";
 
 export interface Marker {
   text: string;
   format: ListNumberFormat;
   number: number;
+  /** The number of every level above it, and its own. */
+  numbers: number[];
   level: number;
   listId: string;
+  def: ListDefinition;
 }
 
 export interface Note {
@@ -48,7 +51,7 @@ export function read(doc: Document): Reading {
     const item = countListItem(counters, doc.lists, p.style.list);
     if (item) {
       const { def, level, own, numbers } = item;
-      markers.set(p.id, { text: markerText(def, level, numbers), format: own.format, number: numbers[level]!, level, listId: p.style.list!.listId });
+      markers.set(p.id, { text: markerText(def, level, numbers), format: own.format, number: numbers[level]!, numbers: numbers.slice(), level, listId: p.style.list!.listId, def });
     }
     for (const { style } of p.runs) {
       const kind = style.footnoteRef ? "footnote" : style.endnoteRef ? "endnote" : null;
@@ -88,6 +91,22 @@ export function withoutPageNumber(runs: Run[]): Run[] {
     left -= r.text.length;
     return text ? [{ ...r, text }] : [];
   });
+}
+
+// CSS, for the web page and the clipboard.
+
+export const px = (n: number): string => `${Math.round(n * 100) / 100}px`;
+/** Values come from files, so only what can't leave the declaration gets through. */
+export const color = (c: string): string => (/^[#\w]+$|^(rgb|hsl)a?\([\d.,%\s/]+\)$/.test(c) ? c : "inherit");
+export const border = (b: CellBorder | undefined, length = px): string => (b ? `${length(Math.max(0.5, b.widthPx))} ${{ single: "solid", double: "double", dashed: "dashed", dotted: "dotted" }[b.style ?? "single"]} ${color(b.color)}` : "none");
+
+/** The shading and lines of a cell, and where its text stands. */
+export function cellCss(c: Pick<TableCell, "shading" | "vAlign" | "borders">, length = px): string[] {
+  const css: string[] = [];
+  if (c.shading) css.push(`background:${color(c.shading)}`);
+  if (c.vAlign && c.vAlign !== "top") css.push(`vertical-align:${c.vAlign === "center" ? "middle" : "bottom"}`);
+  if (c.borders) for (const side of ["top", "right", "bottom", "left"] as const) css.push(`border-${side}:${border(c.borders[side], length)}`);
+  return css;
 }
 
 /** Only addresses that go somewhere; not `javascript:`. */

@@ -26,6 +26,17 @@ const npmCli = process.env.npm_execpath;
 if (!npmCli) throw new Error("start this with: npm run check:embed");
 const npm = (args, cwd) => execFileSync(process.execPath, [npmCli, ...args], { cwd, encoding: "utf8" });
 
+// What is packed is what was built last. An older build would pass for code that isn't in it.
+const newest = Math.max(
+  ...[join(frontend, "src"), join(here, "../../shared/src")].flatMap((dir) =>
+    readdirSync(dir, { recursive: true }).filter((f) => /\.\w+$/.test(f) && !f.endsWith(".test.ts")).map((f) => statSync(join(dir, f)).mtimeMs),
+  ),
+);
+const built = ["wordcanvas.js", "import.js"].map((f) => join(frontend, "dist-lib", f));
+if (!built.every((f) => existsSync(f) && statSync(f).mtimeMs >= newest)) {
+  throw new Error("the source is newer than what was built from it; first: npm run build:dist --workspace @forevka/wordcanvas");
+}
+
 const project = mkdtempSync(join(tmpdir(), "wordcanvas-embed-"));
 let server;
 let browser;
@@ -244,6 +255,86 @@ try {
     }
   });
 
+  await step("copied text has suggestions as made, and no comments", async () => {
+    await page.evaluate(async (bytes) => {
+      window.b3 = new WordCanvas({ container: document.getElementById("b") });
+      await b3.openDocx(new Uint8Array(bytes).buffer);
+    }, [...reviewed]);
+    await focus("b");
+    await page.keyboard.press("Control+a");
+    // Not with Ctrl+C, which would replace what is on this computer's clipboard.
+    const copied = await page.evaluate(() => {
+      const clipboardData = new DataTransfer();
+      document.activeElement.dispatchEvent(new ClipboardEvent("copy", { clipboardData, bubbles: true, cancelable: true }));
+      b3.destroy();
+      const [text, html] = ["text/plain", "text/html"].map((type) => clipboardData.getData(type));
+      return [text, new DOMParser().parseFromString(html, "text/html").body.textContent];
+    });
+    assert.deepEqual(copied, ["The new text", "The new text"]);
+  });
+
+  await step("cutting hidden text says that it isn't copied", async () => {
+    await page.evaluate(async () => {
+      window.b3 = new WordCanvas({ container: document.getElementById("b") });
+      const doc = (await b3.whenReady()).getDocument();
+      const [p] = doc.blocks;
+      const { style } = p.runs[0];
+      await b3.setDocument({ ...doc, blocks: [{ ...p, runs: [{ text: "Text ", style }, { text: "secret ", style: { ...style, hidden: true } }, { text: "here", style }] }] });
+    });
+    await focus("b");
+    await page.keyboard.press("Control+a");
+    const clip = (type) => page.evaluate((type) => {
+      const clipboardData = new DataTransfer();
+      document.activeElement.dispatchEvent(new ClipboardEvent(type, { clipboardData, bubbles: true, cancelable: true }));
+      return clipboardData.getData("text/plain");
+    }, type);
+    const told = page.getByText("Hidden text was cut as well");
+    assert.equal(await clip("copy"), "Text here");
+    assert.equal(await told.count(), 0);
+    assert.equal(await clip("cut"), "Text here");
+    await told.waitFor();
+    assert.equal(await text("b3"), "");
+    await page.evaluate(() => b3.destroy());
+  });
+
+  await step("Next goes to deleted rows too, and Accept leaves those alone that are elsewhere", async () => {
+    await page.evaluate(async () => {
+      window.b4 = new WordCanvas({ container: document.getElementById("b") });
+      const h = await b4.whenReady();
+      const doc = h.getDocument();
+      const like = doc.blocks.find((b) => b.kind === "paragraph" && b.runs.length > 0);
+      const p = (id, text) => ({ ...like, id, revision: 0, runs: [{ ...like.runs[0], text }], style: { ...like.style, tocEntry: undefined, list: undefined } });
+      const rows = ["one", "two", "three", "four"].map((name) => ({ cells: [{ id: `c-${name}`, blocks: [p(name, name)] }] }));
+      await b4.setDocument({ ...doc, blocks: [p("first", "Start"), { kind: "table", id: "t", revision: 0, colFractions: [1], rows }, p("last", "End")] });
+      h.setMode("suggest");
+    });
+    const left = () => page.evaluate(async () => (await b4.whenReady()).getReview().suggestions.map((s) => s.structural.inverse.row.cells[0].blocks[0].id).sort().join());
+    const button = async (tab, name) => {
+      await page.locator(`#b [data-ribbon-tab=${tab}]`).click();
+      await page.locator(`#b button[title="${name}"]`).locator("visible=true").first().click();
+    };
+    await clickInto("b");
+    const toStart = async (down) => {
+      await focus("b");
+      await page.keyboard.press("Control+Home");
+      for (let i = 0; i < down; i++) await page.keyboard.press("ArrowDown");
+    };
+    for (const down of [3, 1]) {
+      await toStart(down);
+      await button("table", "Delete row");
+    }
+    assert.equal(await left(), "one,three");
+    await toStart(0);
+    await button("review", "Accept and go to the next suggestion");
+    assert.equal(await left(), "one,three", "a row is nowhere near the caret, so it only goes there");
+    await button("review", "Next suggestion");
+    await button("review", "Accept and go to the next suggestion");
+    assert.equal(await left(), "one", "the second row was gone to");
+    await button("review", "Accept and go to the next suggestion");
+    assert.equal(await left(), "", "it went on to the other one");
+    await page.evaluate(() => b4.destroy());
+  });
+
   await step("suggestions can't be accepted or rejected while viewing", async () => {
     const seen = await page.evaluate(async (bytes) => {
       const w = new WordCanvas({ container: document.getElementById("b") });
@@ -441,6 +532,7 @@ try {
     await clickInto("b");
     await page.keyboard.press("Control+/");
     const sheet = page.locator(".cw-keys-modal");
+    await sheet.waitFor(); // it is loaded when it is first asked for
     assert.equal(await sheet.count(), 1);
     // B's dialog must survive an Escape pressed in A.
     await focus("a");
@@ -964,6 +1056,44 @@ try {
     await page.evaluate(() => b.setFeatures({ mailMerge: false }));
     assert.equal(await page.locator("#b .rib-tab.active").textContent(), "Home");
     await page.evaluate(() => { b.destroy(); document.getElementById("b").style.height = ""; });
+  });
+
+  await step("the windows that are loaded later open from the object they belong to", async () => {
+    await page.evaluate(async () => {
+      const host = document.getElementById("b");
+      host.style.height = "1400px";
+      window.b = new WordCanvas({ container: host, view: { zoom: 1 } });
+      const h = await b.whenReady();
+      const doc = __cw.sampleDoc();
+      const first = (fits) => doc.blocks.find(fits);
+      const contents = first((x) => x.kind === "paragraph" && x.style.tocEntry && !x.style.tocEntry.tocId);
+      const control = first((x) => x.kind === "paragraph" && x.runs.some((r) => r.style.sdtPath?.length));
+      const shape = first((x) => x.kind === "shape");
+      const blocks = [contents, control, shape];
+      if (blocks.some((x) => !x)) throw new Error("the sample document has lost a kind of block");
+      h.setDocument({ ...doc, section: { ...doc.section, header: undefined, footer: undefined }, blocks });
+      await new Promise((r) => setTimeout(r, 500));
+    });
+    for (const name of ["Table of Contents options…", "Properties & Edit Content…", "Size & Position…"]) {
+      const found = await page.evaluate(async (wanted) => {
+        const area = document.querySelector("#b .cw-app");
+        const box = area.getBoundingClientRect();
+        for (let y = box.top + 10; y < box.bottom - 10; y += 8) {
+          for (let x = box.left + 120; x < box.right - 30; x += 60) {
+            area.dispatchEvent(new MouseEvent("contextmenu", { clientX: x, clientY: y, bubbles: true, cancelable: true }));
+            if ([...document.querySelectorAll(".cw-menu-lbl")].some((e) => e.textContent === wanted)) return true;
+          }
+        }
+        return false;
+      }, name);
+      assert(found, `no menu has "${name}"`);
+      await page.locator(".cw-menu [role=menuitem]", { hasText: name }).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.waitFor();
+      await dialog.getByRole("button", { name: "Close", exact: true }).first().click();
+      await dialog.waitFor({ state: "detached" });
+    }
+    await page.evaluate(() => b.destroy());
   });
 
   await step("the version history offers to compare only if the host wants that", async () => {

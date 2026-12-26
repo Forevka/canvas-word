@@ -8,6 +8,7 @@ export const ME: UserInfo = { id: "u", firstName: "Ann", lastName: "Doe" };
 export class Suggesting {
   review: ReviewLayer = emptyReview("d");
   selection: DocSelection;
+  by = ME;
   private now = 1;
   constructor(public doc: Document) {
     const start = { blockId: doc.blocks[0]!.id, offset: 0 };
@@ -23,7 +24,7 @@ export class Suggesting {
   run(command: Command): boolean {
     const t = command({ doc: this.doc, selection: this.selection, review: this.review } as Parameters<Command>[0]);
     if (!t) return false;
-    const r = intercept(t, this.review, this.doc, ME, this.now++);
+    const r = intercept(t, this.review, this.doc, this.by, this.now++);
     this.apply(r.core.ops);
     this.review = applyReviewOps(this.review, JSON.parse(JSON.stringify(r.reviewOps)) as typeof r.reviewOps);
     if (r.core.selectionAfter) this.selection = r.core.selectionAfter;

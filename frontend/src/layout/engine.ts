@@ -13,7 +13,7 @@ import {
 } from "@chenglou/pretext/rich-inline";
 import type { Block, CellBorder, CharStyle, CustomBlock, Document, EquationBlock, ImageBlock, LineNumbering, ObjectSpacing, PageNumFmt, Paragraph, ParaStyle, Run, SectionBreakType, SectionProps, ShapeBlock, TableBlock, TableCell, TabStop } from "@cw/shared";
 import { getBlockType } from "../blockRegistry";
-import { AUTO_PARA_SPACING_PX, CARRIED_OBJECT, continuesPage, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, isPageBreakOnly, resolveSections, sameSheet, sliceRuns, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, resolveStyle, textOfRuns } from "@cw/shared";
+import { AUTO_PARA_SPACING_PX, CARRIED_OBJECT, continuesPage, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, isPageBreakOnly, resolveSections, sameSheet, sliceRuns, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, resolveStyle, textOfRuns, turnedBox } from "@cw/shared";
 import { displayDocument, isCaptionStyle, modelRange, paraBorderSpacePx, toModelOffset, type DisplayDocument, type References, type ShownRange } from "@cw/shared";
 import { pagedBands, type PagedBands } from "./pageReferences";
 import { placeLists } from "./derivedText";
@@ -278,8 +278,10 @@ export interface LayoutOptions {
 /** Gives a document to lay out for the one that is shown. */
 export type Arrange = (shown: DisplayDocument) => {
   doc: Document;
-  /** Its number in a list doesn't count for those after it. */
-  uncounted: (blockId: string) => boolean;
+  /** Only shown: its number in a list is the one it had, and doesn't count for those after it. */
+  isGone: (blockId: string) => boolean;
+  /** What is new doesn't count for the numbers that there were. */
+  isNew: (blockId: string) => boolean;
   /** Told where everything is, with offsets in the text as shown. */
   place: (tree: LayoutTree) => void;
 };
@@ -341,6 +343,7 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
   // re-breaks ONE paragraph; every other block's lines are reused as-is and
   // re-layout degenerates to the pagination walk (pure arithmetic).
   const linesCache: WidthCache<LineBox[]> = new Map();
+  const marksCache: WidthCache<NoteMark> = new Map();
   let listsMeasured: Document["lists"];
   const tocNumbers: TocNumbers = { of: new Map(), moved: false };
   // How many widths of a block the caches keep: columns of different widths ask for each.
@@ -363,7 +366,10 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
   const getLines: GetLines = Object.assign((p: Paragraph, width: number, mark?: NoteMark): LineBox[] => {
     touched?.add(p.id);
     return atWidth(linesCache, p, mark ? `${width} ${mark.width}` : width, widthsKept, () => paragraphLines(p, width, prepCache, mark));
-  }, { longestWord: longestWordIn(prepCache) });
+  }, {
+    longestWord: longestWordIn(prepCache),
+    noteMark: (text: string, p: Paragraph) => atWidth(marksCache, p, text, 1, () => noteMark(text, p)),
+  });
 
   // Memoized top-level table measurement (body flow only; nested/band tables stay
   // direct — their width is derived inside an ancestor solve and their revision may
@@ -477,7 +483,7 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
           return layoutDocument(doc, getLines, (p) => {
             touched?.add(p.id);
             return prepCache.get(p);
-          }, rawBand, getMeasuredTable, getBandLayout, paged, arranged?.uncounted, tocNumbers);
+          }, rawBand, getMeasuredTable, getBandLayout, paged, arranged, tocNumbers);
         };
         let tree = pass();
         for (let again = 0; tocNumbers.moved && again < 2; again++) tree = pass();
@@ -485,6 +491,7 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
         if (touched) {
           for (const id of tocNumbers.of.keys()) if (!touched.has(id)) tocNumbers.of.delete(id);
           for (const id of linesCache.keys()) if (!touched.has(id)) linesCache.delete(id);
+          for (const id of marksCache.keys()) if (!touched.has(id)) marksCache.delete(id);
           for (const id of tableCache.keys()) if (!touched.has(id)) tableCache.delete(id);
           prepCache.retainOnly(touched);
         }
@@ -502,11 +509,13 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
     evict(blockId: string): void {
       prepCache.evict(blockId);
       linesCache.delete(blockId);
+      marksCache.delete(blockId);
       tableCache.delete(blockId);
     },
     reset(): void {
       prepCache.clear();
       linesCache.clear();
+      marksCache.clear();
       tableCache.clear();
       bandLayoutCache.clear();
     },
@@ -762,7 +771,14 @@ function objectLine(b: ImageBlock | ShapeBlock | EquationBlock | CustomBlock, ab
   const { ascent, descent } = b.kind === "equation" ? EQUATION_HEIGHT : naturalHeight(firstFamilyToken(spacing?.fontFamily ?? "Calibri"));
   const size = b.kind === "equation" ? EQUATION_DISPLAY_PX * (b.scale ?? 1) : exactSize(spacing?.fontSizePx ?? OBJECT_FONT_PX);
   const cut = spacingCut(p) * size;
-  const { effectAbovePx = 0, effectBelowPx = 0 } = spacing ?? {};
+  let { effectAbovePx = 0, effectBelowPx = 0 } = spacing ?? {};
+  if ((b.kind === "image" || b.kind === "shape") && b.rotation) {
+    const turned = turnedBox(b);
+    const scale = above / (b.heightPx || 1); // smaller in a cell that is too narrow for it
+    const more = ((turned.heightPx - b.heightPx) * scale) / 2;
+    effectAbovePx = more + Math.max(effectAbovePx, turned.overPx * scale);
+    effectBelowPx = more + Math.max(effectBelowPx, turned.overPx * scale);
+  }
   above += effectAbovePx + effectBelowPx;
   // The line of an equation is as high as one of text at least.
   const least = b.kind === "equation" ? size : 0;
@@ -1564,7 +1580,7 @@ function layoutDocument(
     fields: Document["fields"],
   ) => { placed: PlacedBlock[]; height: number } = layoutBand,
   paged?: PagedBands,
-  uncounted?: (blockId: string) => boolean,
+  arranged?: ReturnType<Arrange>,
   tocNumbers: TocNumbers = { of: new Map(), moved: false },
 ): LayoutTree {
   // Tall bands PUSH the content box (Word): a header taller than its margin
@@ -1681,12 +1697,10 @@ function layoutDocument(
   // Marker x is resolved at PLACEMENT time (placed.x - hangingPx) — with
   // columns, the numbering pass can't know which column the paragraph lands in.
   const markers = new Map<string, { text: string; style: CharStyle; hangingPx: number }>();
-  // Those that don't count go on from the last one that does.
-  let aside: Map<string, number[]> | null = null;
+  const countersBefore = new Map<string, number[]>();
   const numberParagraph = (p: Paragraph): void => {
-    if (!uncounted?.(p.id)) aside = null;
-    else aside ??= new Map([...counters].map(([id, numbers]) => [id, [...numbers]]));
-    const item = countListItem(aside ?? counters, lists, p.style.list);
+    const before = arranged && !arranged.isNew(p.id) ? countListItem(countersBefore, lists, p.style.list) : undefined;
+    const item = arranged?.isGone(p.id) ? before : countListItem(counters, lists, p.style.list);
     if (!item) return;
     const lvl = item.own;
     const text = markerText(item.def, item.level, item.numbers);
@@ -1875,7 +1889,7 @@ function layoutDocument(
   const noteMeasure = (id: string, numText: string, width = noteWidth): NoteMeasure | null => {
     const paras = fns[id];
     if (!paras || paras.length === 0) return null;
-    const mark = noteMark(numText, paras[0]!);
+    const mark = getLines.noteMark(numText, paras[0]!);
     spaceParagraphs(paras);
     const out = paras.map((p, i) => {
       const lines = getLines(p, noteWidthOf(p, width), i === 0 ? mark : undefined);
@@ -3309,7 +3323,7 @@ function layoutDocument(
       let begun = false; // the separator is on the page
       spaceParagraphs(enRefs.flatMap(([id]) => ens[id]!));
       for (const [id, numText] of enRefs) {
-        const mark = noteMark(numText, ens[id]![0]!);
+        const mark = getLines.noteMark(numText, ens[id]![0]!);
         for (const p of ens[id]!) {
           const first = p === ens[id]![0];
           const lines = getLines(p, noteWidthOf(p), first ? mark : undefined);
@@ -3689,7 +3703,7 @@ function layoutBand(
   sectionPages = pageCount,
   fields?: Document["fields"],
 ): { placed: PlacedBlock[]; height: number } {
-  const getBandLines: GetLines = Object.assign((p: Paragraph, w: number) => paragraphLines(p, w, bandCache), { longestWord: longestWordIn(bandCache) });
+  const getBandLines: GetLines = Object.assign((p: Paragraph, w: number) => paragraphLines(p, w, bandCache), { longestWord: longestWordIn(bandCache), noteMark });
   const placed: PlacedBlock[] = [];
   let y = 0;
   joinBoxes(blocks);
@@ -3898,6 +3912,7 @@ const FIT = 0.01;
 interface GetLines {
   (p: Paragraph, width: number, mark?: NoteMark): LineBox[];
   longestWord(p: Paragraph): number;
+  noteMark(text: string, p: Paragraph): NoteMark;
 }
 const longestWordIn = (cache: PrepareCache) => (p: Paragraph): number => Math.max(0, ...cache.get(p).map(longestWord)) + FIT;
 
@@ -4596,7 +4611,9 @@ function divideRows(rows: MeasuredRow[], first: number, n: number, room: number 
     const blank = row.min > 0 && own.every((c) => c.tail.items.length === 0);
     if (!blank && !own.some((c) => c.took) && !reached.some((h) => h > 0)) return null;
     height = Math.max(Math.min(left, row.min), ...own.map((c) => row.line + c.head.height), ...reached);
-    if (row.min <= height && own.every((c) => c.tail.items.length === 0) && merged.every((m, k) => m.i + m.cell.rowSpan > n + 1 || reached[k]! + m.above >= m.cell.height)) {
+    // Only its height would go on, and beside the line and the margins there is no room for that.
+    const stuck = blank && height <= row.line + row.margins;
+    if ((row.min <= height || stuck) && own.every((c) => c.tail.items.length === 0) && merged.every((m, k) => m.i + m.cell.rowSpan > n + 1 || reached[k]! + m.above >= m.cell.height)) {
       if (o.every) return null; // only the space under its text doesn't fit
       return divideRows([...head, { ...row, height }, ...rest.slice(1)], first, n + 1, null, o);
     }
@@ -4621,8 +4638,12 @@ function divideRows(rows: MeasuredRow[], first: number, n: number, room: number 
   }
   if (moved) {
     rest[0].own = Math.max(rest[0].own, ...cells.filter((c) => c.rowSpan === 1).map((c) => next.line + c.height));
-    rest = rest.map((r) => ({ ...r, height: r.own }));
-    stretchForMerged(rest);
+    // Merged cells make the rows higher that they end in, so only as far as one goes on from here.
+    let to = 1;
+    for (let i = 0; i < to; i++) for (const c of rest[i]!.cells) to = Math.min(rest.length, Math.max(to, i + c.rowSpan));
+    const near = rest.slice(0, to).map((r) => ({ ...r, height: r.own }));
+    stretchForMerged(near);
+    rest = [...near, ...rest.slice(to)];
   }
   return { head, rest };
 }

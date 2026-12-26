@@ -239,6 +239,19 @@ describe("a table row that is taller than a page", () => {
     expect(tree.pages.map((page) => page.blocks.map((b) => b.blockId))).toEqual([["p"], ["t"], ["t"]]);
   });
 
+  it("ends when its margins or its line leave no room for the rest of its height", () => {
+    const line = { style: "single" as const, widthPx: 2000, color: "#ff0000" };
+    const props = { height: { value: 3000, rule: "atLeast" as const } };
+    for (const look of [{ margin: { top: 600, right: 5, bottom: 600, left: 5 } }, { borders: { top: line } }]) {
+      const one = layout(doc([table("t", [{ cells: [cell(lines("a", 1), look)], props }], 1), para("p", "after")]));
+      const merged = layout(doc([table("t", [{ cells: [cell(lines("m", 1), { ...look, rowSpan: 2 }), cell(lines("a", 1), look)], props }, { cells: [cell(lines("b", 1), look)], props }]), para("p", "after")]));
+      for (const tree of [one, merged]) {
+        expect(tree.pages.length).toBeLessThan(10);
+        expect(tree.pages.at(-1)!.blocks.at(-1)!.blockId).toBe("p");
+      }
+    }
+  });
+
   it("divides merged cells too", () => {
     const tree = layout(doc([table("t", [[cell(lines("m", 100), { rowSpan: 2 }), cell(lines("a", 60))], [cell(lines("b", 50))]])]));
     const of = (id: string): string[] => tree.pages.flatMap((_, i) => cellsOn(tree, i).flatMap(idsOf)).filter((x) => x.startsWith(id));

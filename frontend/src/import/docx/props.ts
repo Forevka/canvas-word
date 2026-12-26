@@ -412,7 +412,7 @@ export function decodeParaProps(pPr: XmlNode, warnings: WarningSink): IRParaProp
       edge("left");
       if (borders.top || borders.right || borders.bottom || borders.left) props.sectionPgBorders = borders;
     }
-    const pgNumStart = numAttr(el(sectPr, "w:pgNumType"), "w:start");
+    const pgNumStart = pageNumberStart(sectPr);
     if (pgNumStart !== undefined) props.sectionPageNumberStart = pgNumStart;
     const pgNumFormat = pageNumberFormat(sectPr);
     if (pgNumFormat) props.sectionPageNumberFormat = pgNumFormat;
@@ -423,6 +423,11 @@ export function decodeParaProps(pPr: XmlNode, warnings: WarningSink): IRParaProp
   }
   return props;
 }
+
+/** The number a section's pages start at. Some programs write it in an element of its own, after
+ *  the one with the format, and Word goes by both. */
+export const pageNumberStart = (sectPr: XmlNode): number | undefined =>
+  els(sectPr, "w:pgNumType").map((n) => numAttr(n, "w:start")).filter((n) => n !== undefined).at(-1);
 
 /** Roman numbers or letters as a section's page numbers; the usual 1, 2, 3 is no format. */
 export function pageNumberFormat(sectPr: XmlNode): PageNumFmt | undefined {
