@@ -269,7 +269,7 @@ try {
   });
 
   await step("a version can be named, looked at and restored", async () => {
-    await ada.locator(".rib-tab", { hasText: "View" }).first().click();
+    await ada.locator('.rib-tab[data-ribbon-tab="view"]').click();
     await ada.locator('button[title^="Activity"]').click();
     await ada.locator(".cw-versions button", { hasText: "Name this version" }).click();
     await ada.locator(".cw-input-modal input").fill("Before the rewrite");
