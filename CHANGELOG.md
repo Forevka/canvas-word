@@ -315,7 +315,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **A page moved in "Organize Pages" keeps what others type on it.** Before, the page went to its new place as it was for the
   person who moved it, and undoing the move brought back the old text, too. When two people moved the same page, it was there
   twice. Comments and bookmarks on it now stay on it, and a suggested move is accepted or rejected as a whole. `moveBlock` of
-  the `DocumentEditor` does the same.
+  the `DocumentEditor` does the same. The page also stays
+  in one piece when somebody divides a paragraph on it at that moment.
 - **The settings of a table row stay**: its height, "Repeat as header row" and "Keep row together". Before, typing a letter
   into the row took them away, and so did shading, borders, merging, a picture in a cell, and adding or deleting a column.
 - **Fields in headers and footers are kept.** Opening and saving a Word file turned all but page numbers into plain text: chapter
@@ -415,6 +416,7 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - Undoing a rejected insertion, or an accepted deletion, brings back the suggestion, not only its text.
 - Text copied from a PDF's table of contents had each page number before its entry.
 - **Copied text has suggestions as made.** A price that somebody suggested to change from 1500 to 1800 was copied as "15001800".
+- **Copied text is in Word what it is here.** Selecting all of a document with a footnote lost every heading, list and table; now footnotes and endnotes come along, and Word takes them for notes. Numbered headings stay headings with their numbers, a list goes on with the right one, "1.1" and "a)" stay as they are, and a list that begins at a deeper level has no empty items above. A table of contents has its page numbers. Headings and lists in table cells are kept, and so are tables that a selection begins or ends in. Hidden text isn't copied. As plain text, lists have their numbers, too.
 - Copying more than a paragraph lost tables, pictures, lists and headings. Dropping a file on the page made the browser leave it.
 - The list buttons turn off a list with a numbering or bullet of its own, instead of giving it the default one.
 - Enter in the link dialog replaced the selected text with a new paragraph instead of making the link. A bare domain gets

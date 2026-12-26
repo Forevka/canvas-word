@@ -3224,7 +3224,8 @@ export function createEditor(
       excerpt = table ? excerptOfCells(doc, review, table, rect) : null;
     } else {
       const o = orderedSelection();
-      copied = o && copyRange(doc, review, o[0], o[1]);
+      const pages = new Map(tree.pages.flatMap((p) => p.blocks.flatMap((b) => (b.toc ? [[b.blockId, b.toc.numText] as const] : []))));
+      copied = o && copyRange(doc, review, o[0], o[1], pages);
       excerpt = o && excerptOf(doc, review, o[0], o[1]);
     }
     if (!copied) return null;
