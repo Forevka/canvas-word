@@ -67,4 +67,23 @@ describe("live TOC field export", () => {
     const entry = b.blocks.find((bl) => bl.kind === "paragraph" && bl.runs.some((r) => r.style.link?.startsWith("#_Toc"))) as Paragraph | undefined;
     expect(entry).toBeDefined();
   });
+
+  it("gives an instruction the look of its result, which Word goes by when it updates the field", async () => {
+    const look = { ...CHAR, fontSizePx: 14 };
+    const entry = para("t1", "Intro", { tocEntry: { targetId: "h1", level: 1 } });
+    const date = para("d1", "");
+    const { bytes } = await runExport({
+      section: SECTION,
+      fields: { f1: { id: "f1", kind: "builtin", name: "DATE", instruction: ' DATE \\@ "yyyy" ', spec: { type: "DATE", format: "yyyy" } } },
+      blocks: [
+        { ...entry, runs: [{ text: "Intro", style: look }] },
+        { ...date, runs: [{ text: "2026", style: { ...look, fieldId: "f1" } }] },
+        para("h1", "Intro", { namedStyle: "heading1" }),
+      ],
+    }, "docx");
+    const xml = strFromU8(unzipSync(bytes)["word/document.xml"]!);
+    for (const name of ["PAGEREF", "DATE"]) {
+      expect(xml.match(new RegExp(`<w:r>(?:(?!</w:r>).)*<w:instrText[^>]*> ${name}`))?.[0]).toContain('<w:sz w:val="21"/>');
+    }
+  });
 });

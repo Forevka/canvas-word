@@ -464,7 +464,7 @@ w:pict → …                                  (import-only → DrawingML on re
 m:oMath (inline) ........................ ✅ CharStyle.equation (MathML AST)
 m:oMathPara (display) ................... ✅ EquationBlock, wrapped in a w:p (#193); w:pPr/w:spacing of that ↔ EquationBlock.spacing
 m:oMathParaPr/m:jc (alignment) .......... ✅ EquationBlock.align
-display equation size (drag-to-resize) .. ✅ EquationBlock.scale ↔ w:p/w:pPr/w:rPr/w:sz
+size of an equation ..................... ✅ EquationBlock.scale (display), fontSizePx (inline) ↔ w:sz of every m:r and m:ctrlPr; none = that of the paragraph's style, as in Word
 ```
 
 ---

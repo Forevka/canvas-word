@@ -172,6 +172,12 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   its share, where they always filled the page, and the columns without a width share what is left. Text of several formats no longer
   wraps in a column that is exactly as wide.
   `preferredWidth` can be more than 100 %, and in percent it also counts with AutoFit to Window, which sets it back when chosen in the menu.
+- **Equations have the same size here and in Word.** What was written to a `.docx` didn't say how large an equation is, or said it where Word doesn't
+  look: one that you make here has 16.5 pt and had that of the text in Word, also after you had resized it. From a file it is read
+  where Word looks, and without a size an equation is as large as the text of its paragraph; it always had 16.5 pt. Those in a file saved by an earlier
+  version are now as large here as they were in Word all the time, but one that was resized keeps its size.
+- **A page number in a list of figures, or a date, keeps its look when Word updates it.** It took that of the default style, and the
+  lines of the list became higher.
 - **An empty paragraph that ends a section stays on the page before it when that is full**, as in Word. It made an empty page.
 - **The space between two paragraphs is the larger of the space after the first and the space before the second**, as in
   Word. Up to now it was both together, so pages can hold more than before. In a `.docx` with "Don't use HTML paragraph

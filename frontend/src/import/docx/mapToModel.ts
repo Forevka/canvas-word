@@ -70,6 +70,7 @@ import type {
   IRTableCell,
 } from "./types";
 import { WarningSink } from "./types";
+import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
 import { emuToPx, halfPointsToPx, marginTwipsToPx, round2, round4, twipsToPx } from "./units";
 
 /** Word's w:header and w:footer when a section has none. */
@@ -465,13 +466,15 @@ export function createMapper(
 
   const mapEquation = (ir: Extract<IRBlock, { kind: "math" }>): EquationBlock => {
     const spacing = ir.props && objectSpacing(mapParaStyle(resolver.para(ir.props)));
+    const size = ir.sizeHalfPoints ?? resolver.run(ir.props?.styleId, {}).sizeHalfPoints ?? 24;
+    const scale = halfPointsToPx(size) / EQUATION_DISPLAY_PX;
     return {
       kind: "equation",
       id: id(),
       revision: 0,
       equation: { root: ir.root, display: ir.display },
       align: ir.align ?? "center",
-      ...(ir.scale !== undefined ? { scale: ir.scale } : {}),
+      ...(Math.abs(scale - 1) >= 0.02 ? { scale } : {}),
       ...(spacing ? { spacing } : {}),
     };
   };

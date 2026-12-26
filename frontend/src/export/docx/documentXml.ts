@@ -201,7 +201,7 @@ function singleRun(run: Run, ctx: PartCtx): string {
   // hyperlinked equation keeps its w:hyperlink wrapper (the importer reads math
   // under w:hyperlink) so the link survives a round-trip.
   if (s.equation) {
-    const oMath = mathmlToOmml({ root: s.equation.root, display: false });
+    const oMath = mathmlToOmml({ root: s.equation.root, display: false }, equationLook(s.fontSizePx));
     if (s.link) {
       if (s.link.startsWith("#")) return el("w:hyperlink", { "w:anchor": s.link.slice(1) }, oMath);
       const id = ctx.rels.add(REL.hyperlink, s.link, true);
@@ -299,7 +299,8 @@ function fieldRunsXml(runs: Run[], ctx: PartCtx): string {
       // Updating, Word takes the size and the colour along from the caption or heading, whose
       // runs have them here. With this switch it goes by the first letter of the instruction.
       if ((spec?.type === "REF" || (spec?.type === "STYLEREF" && !spec.number)) && !instruction.includes("\\*")) instruction = `${instruction.trimEnd()} \\* CHARFORMAT `;
-      const own = /\\\*\s*CHARFORMAT\b/i.test(instruction) ? rPrXml(seg[0]!.style, ctx) : "";
+      // Without a switch it does so as well, with one by the result: then this does no harm.
+      const own = rPrXml(seg[0]!.style, ctx);
       const begin = isForeignField(def) ? beginXml(def) : fldRun("begin") + (ctx.fieldTokens && !spec ? nestedXml(instruction) : instrXml(instruction, own)) + fldRun("separate");
       out += begin + result + fldRun("end");
       i = j;
@@ -923,6 +924,12 @@ function customBlockXml(block: CustomBlock, ctx: PartCtx): string {
   return el("w:p"); // placeholder so surrounding block indices/anchoring stay sane
 }
 
+/** The size of an equation's letters: without one, Word takes that of the paragraph's style. */
+function equationLook(px: number): string {
+  const size = { "w:val": pxToHalfPoints(px) };
+  return el("w:rPr", undefined, el("w:rFonts", { "w:ascii": "Cambria Math", "w:hAnsi": "Cambria Math" }) + el("w:sz", size) + el("w:szCs", size));
+}
+
 /** Display equation -> a block-level `m:oMathPara` (Word's block math is a sibling
  *  of w:p in the body, not wrapped in one), carrying the equation's alignment in
  *  `m:oMathParaPr/m:jc`. The inner content is always the `m:oMath` (display form),
@@ -937,21 +944,11 @@ function customBlockXml(block: CustomBlock, ctx: PartCtx): string {
  *  here; threading it keeps the dispatch symmetric and ready for any future need. */
 function equationParagraphXml(block: EquationBlock, ctx: PartCtx): string {
   void ctx; // see above: OMML body needs no part context; kept for dispatch parity
-  const oMath = mathmlToOmml({ ...block.equation, display: false }); // inner m:oMath only
+  const oMath = mathmlToOmml({ ...block.equation, display: false }, equationLook(EQUATION_DISPLAY_PX * (block.scale ?? 1))); // inner m:oMath only
   const jc = block.align === "left" ? "left" : block.align === "right" ? "right" : "center";
   const pr = el("m:oMathParaPr", undefined, el("m:jc", { "m:val": jc }));
   const mathPara = el("m:oMathPara", undefined, pr + oMath);
-  // A non-default drag-resize scale rides on the equation paragraph's run font size
-  // (the math zone sizes with it), so it round-trips as a plain w:pPr/w:rPr/w:sz —
-  // schema-valid and read back by the importer (documentParser.walkBlocks). Scale 1
-  // stays absent.
-  const scale = block.scale ?? 1;
-  let mark = "";
-  if (scale !== 1) {
-    const sz = pxToHalfPoints(EQUATION_DISPLAY_PX * scale);
-    mark = el("w:rPr", undefined, el("w:sz", { "w:val": sz }) + el("w:szCs", { "w:val": sz }));
-  }
-  const pPr = el("w:pPr", undefined, objectSpacingXml(block.spacing) + mark);
+  const pPr = el("w:pPr", undefined, objectSpacingXml(block.spacing));
   // m:oMathPara is NOT a valid child of w:body — Word (and the schema) require a
   // display equation to live inside a paragraph, exactly as Word writes it. The
   // importer reads an m:oMathPara found inside a w:p back to a display EquationBlock
@@ -1133,7 +1130,7 @@ function nestedXml(instr: string): string {
 function pagerefFieldXml(anchor: string, numText: string, rPr: string): string {
   return (
     fldRun("begin") +
-    instrRun(` PAGEREF ${anchor} \\h `) +
+    instrRun(` PAGEREF ${anchor} \\h `, rPr) + // Word updates it, and the number looks as its instruction then
     fldRun("separate") +
     el("w:r", undefined, rPr + (numText.length > 0 ? textEl(numText) : "")) +
     fldRun("end")

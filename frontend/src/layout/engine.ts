@@ -705,8 +705,7 @@ function objectLine(b: ImageBlock | ShapeBlock | EquationBlock | CustomBlock, ab
   if (!spacing && !small) return { height: above + below, top: 0 };
   const p: LineSpacing = { ...spacing, lineHeight: spacing?.lineHeight ?? 1 };
   const { ascent, descent } = b.kind === "equation" ? EQUATION_HEIGHT : naturalHeight(firstFamilyToken(spacing?.fontFamily ?? "Calibri"));
-  // An equation without a size of its own has that of the text in Word.
-  const size = b.kind === "equation" && b.scale !== undefined ? EQUATION_DISPLAY_PX * b.scale : exactSize(spacing?.fontSizePx ?? OBJECT_FONT_PX);
+  const size = b.kind === "equation" ? EQUATION_DISPLAY_PX * (b.scale ?? 1) : exactSize(spacing?.fontSizePx ?? OBJECT_FONT_PX);
   const cut = spacingCut(p) * size;
   const { effectAbovePx = 0, effectBelowPx = 0 } = spacing ?? {};
   above += effectAbovePx + effectBelowPx;

@@ -700,10 +700,8 @@ export interface IRMath {
   display: boolean;
   /** m:oMathParaPr/m:jc — mapped onto EquationBlock.align. */
   align?: "left" | "center" | "right";
-  /** Uniform size multiplier from the equation paragraph's run font size
-   *  (w:pPr/w:rPr/w:sz relative to the base display size) — mapped onto
-   *  EquationBlock.scale. Absent when the equation is at its default size. */
-  scale?: number;
+  /** The size of its letters, for EquationBlock.scale. Absent = that of the paragraph's style. */
+  sizeHalfPoints?: number;
   /** Those of the paragraph it stands in, for the space around it. */
   props?: IRParaProps;
   /** Custom-field result membership — mapped onto Block.fieldId. */

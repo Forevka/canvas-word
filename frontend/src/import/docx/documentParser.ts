@@ -33,9 +33,7 @@ import { DRAWING_NS, keepAnchor, parseAnchorProps } from "./anchor";
 import { attr, children, el, els, findDeep, numAttr, onOff, parseXml, rootEl, textOf, val, type XmlNode } from "./xml";
 import { CITED_ONLY } from "./sources";
 import { carriedGrid, tableSize } from "./tableWidth";
-import { halfPointsToPx } from "./units";
 import { ommlToMathml } from "../../mathml/fromOmml";
-import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
 
 type Namespaces = ReadonlyMap<string, string>;
 /** What a part's first element declares, by prefix. */
@@ -191,18 +189,15 @@ function mathParaJc(node: XmlNode): "left" | "center" | "right" | undefined {
   return undefined;
 }
 
-/** Uniform scale of a display equation from its paragraph's run font size
- *  (`w:p/w:pPr/w:rPr/w:sz`, half-points) relative to the base display size — the
- *  inverse of the export in documentXml.equationParagraphXml. Returns undefined
- *  when absent or ≈1 (the default size), so unresized equations carry no field. */
-function mathParaScale(pNode: XmlNode): number | undefined {
-  const pPr = el(pNode, "w:pPr");
-  const rPr = pPr ? el(pPr, "w:rPr") : undefined;
-  const sz = rPr ? el(rPr, "w:sz") : undefined;
-  const hp = sz ? Number(attr(sz, "w:val")) : NaN;
-  if (!Number.isFinite(hp) || hp <= 0) return undefined;
-  const scale = halfPointsToPx(hp) / EQUATION_DISPLAY_PX;
-  return Math.abs(scale - 1) < 0.02 ? undefined : scale;
+/** The size of an equation's letters in half-points, if they have one of their own. `p`: the
+ *  paragraph of a display equation. Its mark had the size in files of ours up to 0.13, where the
+ *  letters say nothing about their look at all; Word doesn't go by it. */
+function mathSize(math: XmlNode, p?: XmlNode): { sizeHalfPoints?: number } {
+  const mark = p && !findDeep(math, "w:rPr") ? el(p, "w:pPr") : undefined;
+  const look = mark && el(mark, "w:rPr");
+  const sz = mark ? look && el(look, "w:sz") : findDeep(math, "w:sz");
+  const size = sz ? Number(attr(sz, "w:val")) : NaN;
+  return size > 0 && Number.isFinite(size) ? { sizeHalfPoints: size } : {};
 }
 
 /** Whether the paragraphs from `from` on are a BIBLIOGRAPHY field and nothing else: the index
@@ -292,10 +287,8 @@ function walkBlocks(nodes: XmlNode[], out: IRBlock[], ctx: ParseCtx, citedOnly =
         const mathPara = el(node, "m:oMathPara");
         if (mathPara) {
           const jc = mathParaJc(mathPara);
-          const m: IRBlock = { kind: "math", root: ommlToMathml(mathPara), display: true };
+          const m: IRBlock = { kind: "math", root: ommlToMathml(mathPara), display: true, ...mathSize(mathPara, node) };
           if (jc) m.align = jc;
-          const scale = mathParaScale(node);
-          if (scale !== undefined) m.scale = scale;
           const pPr = el(node, "w:pPr");
           m.props = pPr ? decodeParaProps(pPr, ctx.warnings) : {};
           ctx.open?.blocks.push(m);
@@ -365,7 +358,7 @@ function walkBlocks(nodes: XmlNode[], out: IRBlock[], ctx: ParseCtx, citedOnly =
         // Display (block) equation — convert OMML → MathML AST, carrying alignment
         // (m:oMathParaPr/m:jc) and the same field/control block metadata as w:p/w:tbl.
         const jc = mathParaJc(node);
-        const m: IRBlock = { kind: "math", root: ommlToMathml(node), display: true };
+        const m: IRBlock = { kind: "math", root: ommlToMathml(node), display: true, ...mathSize(node) };
         if (jc) m.align = jc;
         ctx.open?.blocks.push(m);
         if (ctx.blockSdtStack.length) m.sdtPath = [...ctx.blockSdtStack];
@@ -660,7 +653,7 @@ function walkInlines(nodes: XmlNode[], out: IRInline[], ctx: ParseCtx, field: Fi
       }
       case "m:oMath": {
         // Inline equation → a single-U+FFFC run carrying the MathML AST.
-        out.push({ kind: "mathInline", root: ommlToMathml(node) });
+        out.push({ kind: "mathInline", root: ommlToMathml(node), props: mathSize(node) });
         break;
       }
       default:
