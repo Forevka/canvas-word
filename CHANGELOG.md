@@ -174,6 +174,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   and running out of the margin. Text at a right, centre or decimal tab stays within the margins.
 - Paragraphs that are all set to "Keep with next" no longer take a page each: when they are more than a page together, they
   begin on a new page and then follow each other, as in Word.
+- Page numbers are Word's where a section starts at a number of its own: when it begins in the middle of a page, that page counts as
+  its first. When it is to begin on an even page and starts at an odd number, or the other way round, the number goes up by
+  one, and there is no empty page before it.
 - A footnote whose number stands beside a picture is shown.
 - A file that asks for an impossible number of columns, or for impossible margins or page numbers, no longer stops the
   editor or the export.
