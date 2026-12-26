@@ -155,6 +155,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
     look at it works as before: two servers can then take a reply to a thread that is just being deleted
 
 ### Fixed
+- **Two people who update the contents or a list of figures at the same moment** no longer get every entry twice. An
+  update also leaves the entries alone that are right already, and does nothing if all are. Two people who move the same
+  page at once no longer get it twice either, unless one of them has just changed it.
 - **Typed text could disappear for everybody**, without a word about it. It took two people who joined the same two
   paragraphs, each into the other, before they saw each other's change; what one of them typed next was dropped. Rare on a
   good connection, less so on a slow one. Update the editor and the server together: both work this out.
