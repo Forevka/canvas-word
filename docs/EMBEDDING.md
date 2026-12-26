@@ -101,6 +101,34 @@ npm tarball ([`scripts/embed-check`](../scripts/embed-check/run.mjs)).
   forms, such as Hungarian or Turkish, take it a long time and a lot of memory to read;
   use a service for those.
 
+## Citing sources
+
+Citing works without any setup: sources are kept in the document. The `citations` option adds what only your app can
+give. Each part is optional, and what you leave out is not offered.
+
+```ts
+new WordCanvas({
+  container,
+  citations: {
+    // Find a source by a DOI, an ISBN, an arXiv id, a web address or a title.
+    // The editor makes no request of its own, so ask your backend here.
+    lookup: async (query) => (await fetch(`/api/sources?q=${encodeURIComponent(query)}`)).json(),
+    // The user's own sources, for all of their documents.
+    library: {
+      list: (query) => myLibrary.search(query),
+      add: (source) => myLibrary.save(source),
+    },
+    styles: ["apa", "harvard", "ieee"], // default: all seven
+    defaultStyle: "harvard",            // for documents that cite nothing yet
+  },
+});
+```
+
+- A `Source` is close to CSL-JSON. `parseCslJson`, `parseBibtex` and `parseRis` of `@forevka/wordcanvas/citations` make
+  one from what most services return, and they run on Node too.
+- If a promise is rejected, the user reads that it didn't work right now. Tell them more yourself if you can.
+- Sources taken from the library are copied into the document. Changing one there doesn't change the library.
+
 ## Changing the public API
 
 - `frontend/api-surface.txt` lists the public API. `npm run typecheck` fails when

@@ -110,6 +110,19 @@ for each block:  lines = linesOf(block, contentWidth)
 - **Line-level breaking** is what makes this Word-like: a 200-line paragraph spans pages
   mid-paragraph, which contenteditable-based editors struggle to do honestly.
 
+### Citations are worked out, not written
+
+What a citation says ("[7]") and the list of sources depend on the whole document, so neither is stored as text
+(`shared/src/citations/derive.ts`). A citation is a field that holds its sources, and the list is one block.
+`displayDocument(doc)` gives the document as it reads, layout lays that out, and `mapDerivedText` puts the offsets of
+the lines back into the model's. Export writes the same.
+
+Commands never rewrite other citations. If they did, two people citing at the same moment would each rewrite what the
+other had, and their texts would end up different or doubled. This way they agree as soon as they have the same
+citations, and undo, deleting text and accepting a suggestion need nothing more. The text in a citation's runs is what
+it said when it was made. It is shown if its source is missing, and code that reads only text finds it: use
+`displayText` or `displayDocument` for what the reader sees.
+
 ### Incrementality
 
 - Ops mark blocks dirty. Re-layout starts at the **first dirty block's page** and walks

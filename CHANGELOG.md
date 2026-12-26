@@ -7,8 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Sources, citations and bibliographies.** Under **References**, "Citation" (Ctrl+Alt+C) finds a source by a word or
+  two and cites it, with pages, words around it, several sources at once, or without the author. "Bibliography" lists
+  what is cited. Both follow by themselves when text, sources or the style change, also with several people writing.
+  Seven styles: APA 7, MLA 9, Chicago (author-date), Harvard, IEEE, Vancouver and ДСТУ 8302:2015. "Sources" adds, edits,
+  merges and deletes them, and imports BibTeX, RIS and CSL-JSON. In a .docx they are Word's own sources, citations and
+  bibliography, both ways.
+- The `citations` option: `lookup` finds a source by a DOI, an ISBN or a title, `library` is a list that you keep for
+  the user, and `styles` and `defaultStyle` choose among the styles ([EMBEDDING.md](docs/EMBEDDING.md#citing-sources)).
+- `@forevka/wordcanvas/citations`: the formatter and the BibTeX, RIS and CSL-JSON readers, in the browser and on Node.
+- Builder: `sources()`, `citationStyle()`, `bibliography()` and `citation()`, also in the .NET package.
+
 ### Changed
 - The toolbar has a **References** tab (table of contents and notes, which were under Insert) and a **Review** tab.
+- The word count includes the list of sources, as Word's does.
 
 ### Fixed
 - A .docx with a footnote or endnote that was made in the editor or by the builder opens in Word. Word called it
