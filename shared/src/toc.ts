@@ -10,7 +10,7 @@ import { DEFAULT_CHAR_STYLE } from "./model/defaults";
 import { bodyParagraphs, textOfRuns } from "./model/text";
 import { sliceRuns } from "./model/ops";
 import { freshId } from "./ids";
-import { listMarkers } from "./references";
+import { displayText, listMarkers } from "./references";
 
 /** Parsed `TOC` field switches. See ECMA-376 §17.16.5.68. */
 export interface TocSwitches {
@@ -363,7 +363,7 @@ export function buildTocParagraphs(doc: Document, opts: TocOptions = {}): Paragr
   const markers = listMarkers(doc);
   // Scan body AND table-cell paragraphs so headings inside tables are listed.
   for (const { block, level } of detectTocHeadings(doc, sw, maxLevel)) {
-    const text = textOfRuns(block.runs).replace(/\v/g, " ").trim();
+    const text = displayText(doc, block).replace(/\v/g, " ").trim();
     if (text.length === 0) continue;
     const { char, para } = tocEntryStyle(opts, level, contentWidthPx, inherit);
     const number = markers.get(block.id);

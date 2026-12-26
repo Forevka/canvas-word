@@ -90,8 +90,9 @@ export interface DocumentBrief {
   /** Another one after every edit, comment and suggestion, and never one that a deleted
    *  document of the same id had. */
   revision: string;
-  /** Tells it from a deleted document of the same id. */
-  created: string;
+  /** Tells it from a deleted document of the same id. Without it, those who may not see the
+   *  history have to open the document again after a lost connection. */
+  created?: string;
 }
 
 /** What a document takes up, and when it was last worked on. */

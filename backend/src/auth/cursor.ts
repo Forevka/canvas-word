@@ -17,15 +17,15 @@ export class Cursors {
   }
 
   /** @param created from the store's `getBrief`: after a document is deleted for good, another
-   *  one can get its id. */
-  sign(namespace: string, docId: string, created: string, version: number): string {
-    return `${version}.${this.mac(namespace, docId, created, version).toString("base64url")}`;
+   *  one can get its id. From a store that doesn't tell there are no cursors. */
+  sign(namespace: string, docId: string, created: string | undefined, version: number): string | undefined {
+    return created ? `${version}.${this.mac(namespace, docId, created, version).toString("base64url")}` : undefined;
   }
 
   /** The version it was given out for, or null if it isn't one of ours for this document. */
-  verify(namespace: string, docId: string, created: string, cursor: string | undefined): number | null {
+  verify(namespace: string, docId: string, created: string | undefined, cursor: string | undefined): number | null {
     const [, version, sig] = /^(\d{1,15})\.([\w-]+)$/.exec(cursor ?? "") ?? [];
-    if (!version || !sig) return null;
+    if (!created || !version || !sig) return null;
     const want = this.mac(namespace, docId, created, Number(version));
     const given = Buffer.from(sig, "base64url");
     return given.length === want.length && timingSafeEqual(given, want) ? Number(version) : null;

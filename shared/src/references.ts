@@ -1,4 +1,4 @@
-// Caption numbers, cross-references and list entries: what they show now.
+// Caption numbers, cross-references, citations and list entries: what they show now.
 //
 // The number of a caption depends on every caption before it, and a cross-reference on
 // text somewhere else. Neither is kept up to date in the document. If it were, each
@@ -25,6 +25,10 @@ import { sliceRuns } from "./model/ops";
 import { paragraphsOf, textOfRuns } from "./model/text";
 import type { DocPosition } from "./model/position";
 import { headingLevels, parseTocInstruction } from "./toc";
+import { itemsOf } from "./citations/clean";
+import { deriveCitations, MIN_WORK, richRuns, WORK_PER_CHARACTER } from "./citations/derive";
+import { plain } from "./citations/text";
+import type { RichText } from "./citations/types";
 
 /** Shown by a cross-reference whose target has been deleted. */
 export const MISSING_REFERENCE = "[reference not found]";
@@ -34,6 +38,8 @@ export interface ShownRange {
   start: number;
   end: number;
   text: string;
+  /** The text with what is italic in it, where only a part is (citations). */
+  rich?: RichText;
 }
 
 export interface References {
@@ -81,6 +87,7 @@ interface Occurrence {
   /** How many headings of each level came before (STYLEREF). */
   headingsBefore?: number;
   value?: string;
+  rich?: RichText;
   busy?: boolean;
 }
 
@@ -89,9 +96,6 @@ interface Occurrence {
 const MAX_DEPTH = 30;
 /** The most that one reference shows. */
 const MAX_SHOWN = 20_000;
-/** The most that all of them show and look through: this, and so many times the document. */
-const MIN_WORK = 200_000;
-const WORK_PER_CHARACTER = 4;
 
 const isName = (name: unknown): boolean => typeof name === "string" && name.length > 0 && name.length <= 255;
 const isIn = (n: unknown, min: number, max: number): boolean => Number.isInteger(n) && (n as number) >= min && (n as number) <= max;
@@ -104,6 +108,7 @@ export function isDerivedField(spec: FieldSpec | undefined): boolean {
     case "SEQ": return isName(spec.label) && (spec.resetLevel === undefined || isIn(spec.resetLevel, 0, 9)) && (spec.start === undefined || isIn(spec.start, 0, MAX_LIST_NUMBER));
     case "STYLEREF": return isIn(spec.level, 1, 9);
     case "REF": case "NOTEREF": case "PAGEREF": return isName(spec.bookmark);
+    case "CITATION": return itemsOf(spec).length > 0;
     default: return false;
   }
 }
@@ -184,6 +189,7 @@ export function resolveReferences(doc: Document): References {
 
 function resolve(doc: Document): References {
   const numbers = numberedParagraphs(doc);
+  const citations = deriveCitations(doc);
   const places = new Map<string, Place>();
   const headings: Place[][] = []; // by level
   const sequences = new Map<string, { n: number; section: number }>(); // by label
@@ -297,6 +303,13 @@ function resolve(doc: Document): References {
       if (spec.number) return heading?.list ? bareNumber(heading.list) : "0";
       return heading ? textOrMissing(heading) : MISSING_REFERENCE;
     }
+    if (spec.type === "CITATION") {
+      const says = citations.citation(f.id);
+      const text = says && plain(says);
+      if (!text || (work -= 1 + text.length) < 0) return undefined;
+      f.rich = says;
+      return text;
+    }
     if (spec.type !== "REF" && spec.type !== "NOTEREF" && spec.type !== "PAGEREF") return undefined;
     const to = target(spec.bookmark);
     if (!to) return MISSING_REFERENCE;
@@ -334,7 +347,7 @@ function resolve(doc: Document): References {
     depth--;
     f.busy = false;
     // What didn't work out once isn't tried again. (The page of a PAGEREF is the layout's.)
-    return f.spec.type === "PAGEREF" && value === undefined ? undefined : (f.value = value === undefined ? f.stored : oneLine(value));
+    return f.spec.type === "PAGEREF" && value === undefined ? undefined : (f.value = value === undefined ? f.stored : f.rich ? value : oneLine(value));
   }
 
   /** The text of a caption after its label and number. */
@@ -353,8 +366,8 @@ function resolve(doc: Document): References {
     if (p.runs.length === 0) continue;
     const stored = textOfRuns(p.runs);
     const differ: ShownRange[] = [];
-    const show = (start: number, end: number, text: string): void => {
-      if (text !== stored.slice(start, end)) differ.push({ start, end, text });
+    const show = (start: number, end: number, text: string, rich?: RichText): void => {
+      if (text !== stored.slice(start, end) || rich) differ.push({ start, end, text, ...(rich ? { rich } : {}) });
     };
     const entry = p.style.tocEntry;
     const entryTarget = entry && places.get(entry.targetId);
@@ -373,7 +386,8 @@ function resolve(doc: Document): References {
         const value = valueOf(f);
         if (value === undefined) continue;
         if (!shown.has(f.id)) shown.set(f.id, value);
-        show(f.start, f.end, value);
+        // Text in one style is as good without its parts; italic ones have to be put in.
+        show(f.start, f.end, value, f.rich?.some((s) => s.italic) ? f.rich : undefined);
       }
     }
     if (differ.length > 0) {
@@ -416,6 +430,12 @@ export function withPageNumbers(doc: Document, pageOf: (blockId: string) => stri
   return withParagraphs(doc, paragraphs, all);
 }
 
+/** The text of a paragraph of the model as it reads. */
+export function displayText(doc: Document, p: Paragraph): string {
+  const ranges = resolveReferences(doc).ranges.get(p.id);
+  return textOfRuns(ranges ? asShown(p, ranges).runs : p.runs);
+}
+
 function asShown(p: Paragraph, ranges: ShownRange[]): Paragraph {
   const visible: Run[] = [];
   let at = 0; // where the run begins
@@ -425,7 +445,7 @@ function asShown(p: Paragraph, ranges: ShownRange[]): Paragraph {
     const end = at + run.text.length;
     for (let r = ranges[next]; r && r.start < end; r = ranges[next]) {
       if (r.start > done) visible.push({ ...run, text: run.text.slice(done - at, r.start - at) });
-      if (r.start >= at && r.text) visible.push({ text: r.text, style: run.style });
+      if (r.start >= at && r.text) visible.push(...(r.rich ? richRuns(r.rich, run.style, false) : [{ text: r.text, style: run.style }]));
       done = Math.min(r.end, end);
       if (r.end > end) break; // it goes on in the next run
       next++;
@@ -438,7 +458,7 @@ function asShown(p: Paragraph, ranges: ShownRange[]): Paragraph {
   return {
     ...p,
     runs: visible.length > 0 ? visible : [{ text: "", style: p.runs[0]!.style }],
-    revision: revisionOf(p.revision, ranges.map((r) => `${r.start} ${r.text}`)),
+    revision: revisionOf(p.revision, ranges.map((r) => `${r.start} ${r.rich ? JSON.stringify(r.rich) : r.text}`)),
   };
 }
 

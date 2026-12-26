@@ -989,7 +989,11 @@ export type FieldSpec =
   /** The number of the footnote or endnote whose reference the bookmark spans. */
   | { type: "NOTEREF"; bookmark: string; superscript?: true }
   /** What a letter says to each recipient: the column `name` of the list of recipients. */
-  | { type: "MERGEFIELD"; name: string };
+  | { type: "MERGEFIELD"; name: string }
+  /** A citation of sources of the document. What it shows is worked out from all of them
+   *  (citations/derive.ts); the text of its runs is only what it last said. `lcid` is Word's
+   *  number of the language. */
+  | { type: "CITATION"; items: import("../citations/types").CitationItem[]; lcid?: string };
 
 /** What a REF shows of its target: the text (default), its list number ("number" as it
  *  stands, "fullNumber" with the numbers above it, "relativeNumber" with those that differ
@@ -1259,6 +1263,10 @@ export interface Document {
    *  region as a real complex field; the editor refreshes it via `resolveField`.
    *  Absent when the document has no custom fields. */
   fields?: Record<string, FieldDef>;
+  /** The sources that citations refer to, by tag. */
+  sources?: Record<string, import("../citations/types").Source>;
+  /** How they are cited. Absent = the default style. */
+  citationSettings?: import("../citations/types").CitationSettings;
   /** Default tab interval in px (OOXML settings.xml w:defaultTabStop, twips→px).
    *  A `\t` running past the last explicit tab stop advances to the next multiple
    *  of this. Absent = the engine's Word-matching default (0.5in = 48px). */

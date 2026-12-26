@@ -20,9 +20,11 @@ function setup() {
     indent: vi.fn(),
     editLink: vi.fn(),
     comment: vi.fn(),
+    cite: vi.fn(),
     spelling: vi.fn(),
     canEdit: () => true,
     canComment: () => true,
+    canCite: () => true,
     canCheckSpelling: () => false,
   };
   return { handle: createKeymapHandler(deps), deps };
@@ -145,6 +147,7 @@ describe("the shortcuts of a word processor", () => {
     expect(does(kev("X", "KeyX", shift))).toBe("toggleStyle strikethrough");
     expect(does(kev("%", "Digit5", { altKey: true, shiftKey: true }))).toBe("toggleStyle strikethrough");
     expect(does(kev("m", "KeyM", alt))).toBe("comment ");
+    expect(does(kev("с", "KeyC", alt))).toBe("cite ");
     expect(does(kev(" ", "Space", ctrl))).toMatch(/^setCharStyle/);
     expect(does(kev("&", "Digit7", shift))).toBe("dispatch");
   });
@@ -159,6 +162,7 @@ describe("the shortcuts of a word processor", () => {
     expect(does(kev("²", "Digit2", alt))).toBe("");
     expect(does(kev("~", "Digit2", alt))).toBe("");
     expect(does(kev("µ", "KeyM", alt))).toBe("");
+    expect(does(kev("ć", "KeyC", alt))).toBe("");
     expect(does(kev("đ", "KeyD", alt))).toBe("");
     expect(does({ ...kev("1", "Digit1", alt), getModifierState: () => true } as unknown as KeyboardEvent)).toBe("");
   });
@@ -174,6 +178,7 @@ describe("the shortcuts of a word processor", () => {
     expect(does(kev("r", "KeyR", ctrl), view)).toBe("");
     expect(does(kev("m", "KeyM", alt), view)).toBe("comment ");
     expect(does(kev("m", "KeyM", alt), { ...view, canComment: () => false })).toBe("");
+    expect(does(kev("c", "KeyC", alt), { canCite: () => false })).toBe("");
     expect(does(kev("F7", "F7"))).toBe(""); // the browser's, without a spellcheck
     expect(does(kev("F7", "F7"), { canCheckSpelling: () => true })).toBe("spelling ");
   });

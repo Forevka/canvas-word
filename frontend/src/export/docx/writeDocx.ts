@@ -3,7 +3,7 @@
 // caller (blob: URLs resolve only on the main thread).
 
 import { strToU8, zipSync, type Zippable } from "fflate";
-import { fullPageToken, isCaptionStyle, isMergeField, resolveReferences, textOfRuns, withPageNumbers, type Block, type Document } from "@cw/shared";
+import { deriveCitations, fullPageToken, isCaptionStyle, isMergeField, resolveReferences, textOfRuns, withPageNumbers, type Block, type Document } from "@cw/shared";
 import type { ExportResult, ImageBytes } from "../types";
 import { WarningSink } from "../warnings";
 import { soundWatermark, watermarkSize } from "../../layout/watermark";
@@ -18,6 +18,7 @@ import { MediaManager } from "./mediaPack";
 import { numberingXml } from "./numberingXml";
 import { REL, RelManager, relsXml } from "./relationships";
 import { settingsXml } from "./settingsXml";
+import { partsWithSources } from "./sourcesXml";
 import { stylesXml } from "./stylesXml";
 import { APP_PATH, APP_XML, APPLICATION } from "../../import/docx/carry";
 import { OWN_PARTS, PartWriter } from "./carry";
@@ -114,6 +115,7 @@ export function writeDocx(
   // Shared across body + all header/footer parts — paraIds/drawing ids are unique per document.
   const seenParaIds = new Set<string>();
   const seenDrawingIds = new Set<string>();
+  const citing = { doc, derived: deriveCitations(doc) };
   const evenAndOdd = sectionsHaveEvenBands(doc);
   const bodyCtx: PartCtx = {
     rels: bodyRels,
@@ -130,6 +132,7 @@ export function writeDocx(
     ...(doc.tocs ? { tocs: doc.tocs } : {}),
     captionStyles: new Set(doc.stylesheet?.styles.filter((s) => isCaptionStyle(doc, s.id)).map((s) => s.id)),
     ...(doc.fields ? { fields: doc.fields } : {}),
+    citing,
     ensureTocBookmark,
     noteIds: noteNumbers(doc.footnotes, doc.endnotes),
     parts: carriedParts,
@@ -138,7 +141,7 @@ export function writeDocx(
   };
 
   // Of the fields in a header or footer, page numbers are written by their tokens, unless those don't say all.
-  const bandFields = doc.fields && Object.fromEntries(Object.entries(doc.fields).filter(([, def]) => isMergeField(def) || fullPageToken("{page}{pages}", def?.spec) !== "{page}{pages}"));
+  const bandFields = doc.fields && Object.fromEntries(Object.entries(doc.fields).filter(([, def]) => isMergeField(def) || def?.spec?.type === "CITATION" || fullPageToken("{page}{pages}", def?.spec) !== "{page}{pages}"));
 
   // Header/footer part factory — each band part gets its own rels + media.
   // Sections that have the same story, but for the ids of its blocks, refer to one part.
@@ -171,6 +174,7 @@ export function writeDocx(
       parts: carriedParts,
       ...(bandFields ? { fields: bandFields } : {}),
       fieldTokens: true, // {page}/{pages} -> live PAGE/NUMPAGES fields in bands
+      citing,
     };
     let watermark: string | undefined;
     if (watermarked && mark) {
@@ -236,7 +240,7 @@ export function writeDocx(
   // What the document had besides: its properties belong to the package, the rest to it.
   const packageRels = new RelManager();
   packageRels.add(REL.officeDocument, "word/document.xml");
-  for (const part of doc.parts ?? []) {
+  for (const part of partsWithSources(doc)) {
     const path = carriedParts.add(part.path === APP_PATH && part.text ? { ...part, text: part.text.replace(/(<(?:\w+:)?Application>)[^<]*/, `$1${APPLICATION}`) } : part);
     if (path) (path.startsWith("docProps/") ? packageRels : bodyRels).add(part.relType, `/${path}`);
     else warnings.warn("part-dropped", part.path);

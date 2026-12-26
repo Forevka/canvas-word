@@ -10,7 +10,7 @@
 
 import type { CharStyle, Document, ImageBlock, Paragraph } from "@cw/shared";
 import type { DocPosition, DocSelection } from "@cw/shared";
-import { isCollapsed, resolveReferences } from "@cw/shared";
+import { displayDocument, isCollapsed } from "@cw/shared";
 import {
   words,
   blockById,
@@ -929,7 +929,7 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
     // HTML table + tab-separated text, ahead of any (stale) text selection.
     const cell = deps.getCellSelection();
     if (cell) {
-      const { doc } = resolveReferences(deps.getDoc());
+      const { doc } = displayDocument(deps.getDoc());
       const found = findTableById(doc, cell.tableId);
       if (found) {
         const { html, text } = tableRectToClipboard(found.table, {

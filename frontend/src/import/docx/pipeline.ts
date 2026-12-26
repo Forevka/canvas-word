@@ -13,6 +13,7 @@ import { buildStylesheet, buildTableStyles, createMapper, mapSdts, type LinkReso
 import { createMediaStore, type MediaStore } from "./media";
 import { parseNumberingXml, EMPTY_NUMBERING } from "./numbering";
 import { findByType, parseRelationships, relsPartFor, type Relationships } from "./relationships";
+import { readSources } from "./sources";
 import { createStyleResolver, parseStylesXml, resolveTableStyle, EMPTY_STYLES } from "./styles";
 import { parseThemeXml, EMPTY_THEME } from "./theme";
 import { attr, el, els, numAttr, onOff, parseXml, rootEl } from "./xml";
@@ -72,7 +73,10 @@ export function runImport(
   progress("styles", 1);
 
   progress("parse", 0);
-  const ir = parseDocumentXml(documentXml, mainPart, warnings);
+  const sources = readSources(archive, rels);
+  const ir = parseDocumentXml(documentXml, mainPart, warnings, Object.keys(sources.sources).length > 0);
+  // Notes and bands have citations too, and one registry is for all.
+  const fields = ir.fields ?? {};
   progress("parse", 1);
 
   progress("map", 0);
@@ -107,8 +111,6 @@ export function runImport(
   // hyperlinks in a header resolve through header1.xml.rels, not the document's).
   // Their content controls join the document's sdt registry. The first/even
   // variants only apply when Word would use them (w:titlePg / settings evenAndOdd).
-  // One registry for the fields of all parts.
-  const fields = ir.fields ?? {};
   const watermarks = new Map<string, Watermark>();
   const story = (relId: string | undefined): Block[] | undefined => {
     const found: Watermark[] = [];
@@ -238,6 +240,8 @@ export function runImport(
   // Custom (non-built-in) fields captured during the body walk — their result
   // blocks already carry the matching fieldId (see mapToModel).
   if (Object.keys(fields).length > 0) doc.fields = fields;
+  if (Object.keys(sources.sources).length > 0) doc.sources = sources.sources;
+  if (sources.settings) doc.citationSettings = sources.settings;
   settleReferences(doc);
 
   // Document-level settings.xml bits: a non-default tab interval honored at layout,
@@ -248,7 +252,7 @@ export function runImport(
   if (settings.wordGoal !== undefined) doc.wordGoal = settings.wordGoal;
   if (settings.carried) doc.carried = settings.carried;
   partReader.dropped = false; // a drawing's warning is given where it stands
-  const parts = readParts(archive, rels, partReader).filter((p) => p.path !== APP_PATH || p.text !== APP_XML);
+  const parts = readParts(archive, sources.others, partReader).filter((p) => p.path !== APP_PATH || p.text !== APP_XML);
   if (parts.length > 0) doc.parts = parts;
   if (partReader.dropped) warnings.add("parts-dropped", "Some of the document's properties or custom XML could not be kept, because they are too large or refer to something that is missing.");
 

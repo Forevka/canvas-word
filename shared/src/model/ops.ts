@@ -24,6 +24,7 @@ import type {
   TableRow,
   Watermark,
 } from "./document";
+import { own } from "../citations/clean";
 import { BAND_CONTAINERS } from "./document";
 import type { MathEquation } from "./math";
 import { sdtPathEq } from "./sdt";
@@ -34,6 +35,7 @@ import {
   paragraphAt,
   replaceParagraphAt,
   styleAtRuns,
+  styleOfCharAt,
   textOfRuns,
   type ParaLocation,
 } from "./text";
@@ -158,6 +160,8 @@ export type Op =
   | { type: "setEndnote"; noteId: string; paras: Paragraph[] | null }
   | { type: "setSdtProps"; id: string; props: SdtProps | null }
   | { type: "setField"; id: string; def: FieldDef | null }
+  | { type: "setSource"; tag: string; source: import("../citations/types").Source | null }
+  | { type: "setCitationSettings"; settings: import("../citations/types").CitationSettings | null }
   | { type: "setTocInstruction"; instruction: string | null }
   /** Of a further list, such as one of figures (`Document.tocs`). An operation of its own:
    *  a version that doesn't know it has to leave it, not take it for the table of contents. */
@@ -333,6 +337,46 @@ export function sliceRuns(runs: Run[], start: number, end: number): Run[] {
 
 function fallbackStyle(runs: Run[], offset: number): CharStyle {
   return styleAtRuns(runs, offset) ?? { ...DEFAULT_CHAR_STYLE };
+}
+
+/** The style for text typed at the edge of a citation, which must not become part of it. */
+function besideCitation(doc: Document, runs: Run[], offset: number, given: CharStyle | undefined): CharStyle | undefined {
+  const style = given ?? styleAtRuns(runs, offset);
+  const id = style?.fieldId;
+  if (!style || id === undefined || doc.fields?.[id]?.spec?.type !== "CITATION") return given;
+  if (offset > 0 && styleOfCharAt(runs, offset - 1)?.fieldId === id && styleOfCharAt(runs, offset)?.fieldId === id) return given;
+  const { fieldId: _, ...beside } = style;
+  return beside;
+}
+
+/** A restyle doesn't make text part of a citation: an editor that doesn't know `besideCitation`
+ *  writes back what was typed beside one as if it were. */
+function restyled(doc: Document, was: Run[], now: Run[]): Run[] {
+  const cited = (r: Run): string | undefined => (r.style.fieldId !== undefined && doc.fields?.[r.style.fieldId]?.spec?.type === "CITATION" ? r.style.fieldId : undefined);
+  if (!now.some(cited) || textOfRuns(was) !== textOfRuns(now)) return now;
+  const before = new Set(was.map(cited));
+  const out: Run[] = [];
+  let changed = false;
+  let [at, i, start] = [0, 0, 0]; // where was[i] starts
+  for (const r of now) {
+    const end = at + r.text.length;
+    const id = cited(r);
+    if (id === undefined || !before.has(id)) {
+      out.push(r);
+      at = end;
+      continue;
+    }
+    while (at < end) {
+      while (start + was[i]!.text.length <= at) start += was[i++]!.text.length;
+      const to = Math.min(end, start + was[i]!.text.length);
+      const { fieldId: _, ...beside } = r.style;
+      const outside = cited(was[i]!) !== id;
+      changed ||= outside;
+      out.push({ text: r.text.slice(r.text.length - (end - at), r.text.length - (end - to)), style: outside ? beside : r.style });
+      at = to;
+    }
+  }
+  return changed ? normalizeRuns(out, out[0]!.style) : now;
 }
 
 export function insertTextInRuns(runs: Run[], offset: number, text: string, style?: CharStyle): Run[] {
@@ -628,7 +672,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
   switch (op.type) {
     case "insertText": {
       const { loc, block } = mustLocate(doc, op.at.blockId);
-      const runs = insertTextInRuns(block.runs, op.at.offset, op.text, op.style);
+      const runs = insertTextInRuns(block.runs, op.at.offset, op.text, besideCitation(doc, block.runs, op.at.offset, op.style));
       const len = op.text.length;
       return {
         doc: replaceParagraphAt(doc, loc, bump(block, runs)),
@@ -676,7 +720,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       const { loc, block } = mustLocate(doc, op.blockId);
       if (op.range) {
         const { start, end } = op.range;
-        const runs = insertRunsInRuns(deleteInRuns(block.runs, start, end), start, op.runs);
+        const runs = insertRunsInRuns(deleteInRuns(block.runs, start, end), start, restyled(doc, sliceRuns(block.runs, start, end), op.runs));
         return {
           doc: replaceParagraphAt(doc, loc, bump(block, runs)),
           inverse: {
@@ -690,7 +734,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
         };
       }
       return {
-        doc: replaceParagraphAt(doc, loc, bump(block, op.runs)),
+        doc: replaceParagraphAt(doc, loc, bump(block, restyled(doc, block.runs, op.runs))),
         inverse: { type: "setRuns", blockId: block.id, runs: block.runs },
         mapPosition: identity, // callers use setRuns for length-preserving restyles
         dirtyBlockIds: [block.id],
@@ -1489,6 +1533,31 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
         inverse: { type: "setField", id: op.id, def: old },
         mapPosition: identity,
         dirtyBlockIds: [], // run/block fieldId markers change via setRuns/insert ops
+      };
+    }
+
+    case "setSource": {
+      const old = own(doc.sources, op.tag) ?? null;
+      const sources = op.source ? { ...doc.sources, [op.tag]: op.source } : { ...doc.sources };
+      if (!op.source) delete sources[op.tag];
+      const { sources: _, ...rest } = doc;
+      return {
+        doc: Object.keys(sources).length > 0 ? { ...rest, sources } : rest,
+        inverse: { type: "setSource", tag: op.tag, source: old },
+        mapPosition: identity,
+        dirtyBlockIds: [], // what citations show follows at layout
+      };
+    }
+
+    case "setCitationSettings": {
+      const next = { ...doc };
+      if (op.settings) next.citationSettings = op.settings;
+      else delete next.citationSettings;
+      return {
+        doc: next,
+        inverse: { type: "setCitationSettings", settings: doc.citationSettings ?? null },
+        mapPosition: identity,
+        dirtyBlockIds: [],
       };
     }
 

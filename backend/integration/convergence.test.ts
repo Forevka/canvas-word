@@ -468,8 +468,7 @@ describe("being offline", () => {
     dropRate = 1; // nothing gets through
     a.edit({ type: "insertText", at: { blockId: "a", offset: 0 }, text: "offline " });
     a.comment({ type: "addThread", t: { id: "t1", status: "open", anchor: { start: { blockId: "a", offset: 0 }, end: { blockId: "a", offset: 7 } }, comments: [] } });
-    await sleep(30);
-    expect(a.sync.status()).toMatchObject({ state: "reconnecting", pending: 2 });
+    await expect.poll(() => a.sync.status()).toMatchObject({ state: "reconnecting", pending: 2 });
     dropRate = 0;
     await s.settle();
     expect(allText(b.doc)).toContain("offline The first");
@@ -520,7 +519,7 @@ describe("long histories", () => {
       });
       await store.appendReviewOp(docId, { id: "r", dependsOnSeq: 0, op: { type: "addThread", t: { id: "t", status: "open", anchor: { start: { blockId: "a", offset: 4 }, end: { blockId: "a", offset: 9 } }, comments: [] } } });
       for (let i = 0; i < total; i++) await app.inject({ method: "POST", url: `/docs/${docId}/changes`, payload: insert(i) });
-      await sleep(20);
+      await expect.poll(async () => (await store.getReviewSnapshot(docId))?.version).toBe(CHECKPOINT_EVERY * 3);
       let read = 0;
       const counted = store.getChanges.bind(store);
       store.getChanges = async (...args) => {
@@ -551,8 +550,7 @@ describe("long histories", () => {
       await add(0, { type: "insertText", at: { blockId: "b", offset: 0 }, text: "zz " });
       await add(1, { type: "removeBlock", blockId: "a" });
       for (let i = 2; i < CHECKPOINT_EVERY; i++) await add(i, { type: "insertText", at: { blockId: "b", offset: 0 }, text: "x" });
-      await sleep(20);
-      expect(await store.getReviewSnapshot(docId)).toMatchObject({ version: CHECKPOINT_EVERY });
+      await expect.poll(() => store.getReviewSnapshot(docId)).toMatchObject({ version: CHECKPOINT_EVERY });
       const at = (blockId: string, from: number, to: number) => ({ start: { blockId, offset: from }, end: { blockId, offset: to } });
       await store.appendReviewOp(docId, { id: "1", dependsOnSeq: 0, op: { type: "addThread", t: { id: "t", status: "open", anchor: at("b", 2, 8), comments: [] } } });
       await store.appendReviewOp(docId, { id: "2", dependsOnSeq: 0, op: { type: "addThread", t: { id: "gone", status: "open", anchor: at("a", 0, 3), comments: [] } } });

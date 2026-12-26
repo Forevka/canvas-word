@@ -1,10 +1,11 @@
 // Reading a document back out of its history, and keeping that cheap. A document is
-// its newest snapshot plus the changes since; every CHECKPOINT_EVERY changes a new
-// snapshot is written, so opening one never replays more than that.
+// its newest snapshot plus the changes since. A new snapshot is written every CHECKPOINT_EVERY
+// changes, or after CHECKPOINT_OPS ops if that is sooner (accepting every suggestion is one
+// change with thousands), so opening one never replays more than that.
 import {
   applyChanges,
   deserializeDocument,
-  rehydrateReview,
+  replayWithReview,
   serializeDocument,
   type Document,
   type ReviewLayer,
@@ -12,6 +13,7 @@ import {
 import type { ChangeStore } from "./ChangeStore";
 
 export const CHECKPOINT_EVERY = 500;
+export const CHECKPOINT_OPS = 2_000;
 
 export interface LoadedDocument {
   doc: Document;
@@ -44,25 +46,26 @@ export async function loadWithReview(
   if (!snap) return null;
   const changes = await store.getChanges(docId, snap.version, version);
   if (version !== undefined && snap.version + changes.length < version) return null;
-  const review = rehydrateReview(docId, snap.snapshot, snap.version, changes, ops, checkpoint ?? undefined);
+  const { doc, review } = replayWithReview(docId, snap.snapshot, snap.version, changes, ops, checkpoint ?? undefined);
   return {
-    doc: applyChanges(deserializeDocument(snap.snapshot), changes),
+    doc,
     version: snap.version + changes.length,
     review,
     lastReviewOp: ops.at(-1)?.serial ?? checkpoint?.lastOp ?? 0,
   };
 }
 
-/** Write a snapshot if the change just stored at `seq` completes a stretch. Failing
- *  to is harmless: the next stretch writes one that covers this too. */
-export async function maybeCheckpoint(store: ChangeStore, docId: string, seq: number): Promise<void> {
-  if ((seq + 1) % CHECKPOINT_EVERY !== 0) return;
+/** Write a snapshot, and return its version. Failing to is harmless: the next stretch
+ *  writes one that covers this too. */
+export async function checkpoint(store: ChangeStore, docId: string): Promise<number | null> {
   try {
     const now = await loadWithReview(store, docId);
-    if (!now) return;
+    if (!now) return null;
     await store.putSnapshot(docId, now.version, serializeDocument(now.doc));
     await store.putReviewSnapshot(docId, { version: now.version, lastOp: now.lastReviewOp, layer: now.review });
+    return now.version;
   } catch (e) {
     console.error(`[cw-server] checkpoint of ${docId} failed`, e);
+    return null;
   }
 }

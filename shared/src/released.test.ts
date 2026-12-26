@@ -31,7 +31,7 @@ type Version1 = typeof VERSION_1;
 
 /** The operations that came later, and with which version of the protocol. The editor asks
  *  for that version (`serverProtocol`) before it sends one, and docs/PROTOCOL.md lists it. */
-const LATER: Record<Exclude<Op["type"], keyof Version1>, number> = { setWordGoal: 2, setTocList: 2, setWatermark: 2 };
+const LATER: Record<Exclude<Op["type"], keyof Version1>, number> = { setWordGoal: 2, setTocList: 2, setWatermark: 2, setSource: 2, setCitationSettings: 2 };
 
 /** Fields that an operation of version 1 has got since. There may be none: a version that
  *  doesn't know the field carries the operation out without it, and gets something else. */
@@ -66,12 +66,12 @@ const HOLDS_MORE: {
 } = {
   text: { noProof: "checks the spelling there" },
   tocEntry: { tocId: "shows it with its page; updating the contents there takes the list away (undo brings it back)", number: "shows the stored text" },
-  document: { watermark: "not shown, and kept", tocs: "kept", wordGoal: "kept" },
+  document: { watermark: "not shown, and kept", tocs: "kept", wordGoal: "kept", sources: "kept, and a .docx saved there lacks them", citationSettings: "kept" },
   // setSectionProps names it: an older server would leave it out, so the editor doesn't offer it there.
   section: { pageNumberFormat: "shows 1, 2, 3; its page setup sends no format, which keeps it" },
   bookmark: { whole: "lost once it moves the start: see below" },
   breakType: { continuous: "starts a new page, and is kept" },
-  field: { SEQ: "shows the stored text", STYLEREF: "shows the stored text", NOTEREF: "shows the stored text", MERGEFIELD: "shows the stored text" },
+  field: { SEQ: "shows the stored text", STYLEREF: "shows the stored text", NOTEREF: "shows the stored text", MERGEFIELD: "shows the stored text", CITATION: "shows the stored text; what is typed at its end goes into it there, and is taken out again here" },
   pages: { ofSection: "shows the pages of the document" },
   reference: { show: "shows the stored text" },
 };
@@ -138,6 +138,8 @@ describe("a version that has been released", () => {
       setWordGoal: [{ type: "setWordGoal", words: 500 }, { type: "setWordGoal", words: null }],
       setWatermark: [{ type: "setWatermark", watermark: { kind: "text", text: "DRAFT", fontFamily: "Arial", color: "#c0c0c0" } }, { type: "setWatermark", watermark: null }],
       setTocList: [{ type: "setTocList", tocId: "l", instruction: ' TOC \\c "Figure" ' }, { type: "setTocList", tocId: "l", instruction: null }],
+      setSource: [{ type: "setSource", tag: "Ada20", source: { tag: "Ada20", type: "book", title: "On engines" } }, { type: "setSource", tag: "Ada20", source: null }],
+      setCitationSettings: [{ type: "setCitationSettings", settings: { style: "ieee" } }, { type: "setCitationSettings", settings: null }],
     };
     for (const ops of Object.values(later)) {
       expect(released(document(), ops.slice(0, 1))).toEqual(document());

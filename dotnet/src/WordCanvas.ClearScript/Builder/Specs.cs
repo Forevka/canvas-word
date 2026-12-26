@@ -36,6 +36,10 @@ public enum Orientation { Portrait, Landscape }
 public enum SectionBreakType { NextPage, EvenPage, OddPage, Continuous }
 /// <summary>How page numbers look: 1, i, I, a or A (OOXML w:pgNumType/@w:fmt).</summary>
 public enum PageNumberFormat { Decimal, LowerRoman, UpperRoman, LowerLetter, UpperLetter }
+/// <summary>How sources are cited and listed.</summary>
+public enum CitationStyle { Apa, Mla, Chicago, Harvard, Ieee, Vancouver, Dstu }
+/// <summary>What kind of work a source is.</summary>
+public enum SourceType { Book, Chapter, Article, Conference, Thesis, Report, Webpage, Standard, Law, Other }
 /// <summary>When line numbering restarts (OOXML w:lnNumType/@w:restart).</summary>
 public enum LineNumberRestart { Continuous, NewPage, NewSection }
 public enum ImageWrap { Block, Square }
@@ -156,6 +160,7 @@ internal static class EnumJs
         SectionBreakType.Continuous => "continuous",
         _ => "nextPage",
     };
+    public static string Citation(CitationStyle s) => s.ToString().ToLowerInvariant();
     /// <summary>The model's name of a page number format: "arabic", "roman", "Roman", "alpha", "Alpha".</summary>
     public static string PageNumber(PageNumberFormat f) => f switch
     {
@@ -1315,6 +1320,123 @@ public sealed record TocOptions
         if (MaxLevel is { } ml) Js.Set(o, "maxLevel", ml);
         if (Hyperlink is { } h) Js.Set(o, "hyperlink", h);
         if (IncludePageNumbers is { } ipn) Js.Set(o, "includePageNumbers", ipn);
+        return o;
+    }
+}
+
+/// <summary>A person by family and given name, or an organisation as <see cref="Literal"/>.</summary>
+public sealed record SourceName
+{
+    public string? Family { get; init; }
+    public string? Given { get; init; }
+    /// <summary>"Jr.", "III".</summary>
+    public string? Suffix { get; init; }
+    public string? Literal { get; init; }
+
+    internal ScriptObject ToJs(WordCanvasEngine e)
+    {
+        var o = Js.Obj(e);
+        Js.Set(o, "family", Family);
+        Js.Set(o, "given", Given);
+        Js.Set(o, "suffix", Suffix);
+        Js.Set(o, "literal", Literal);
+        return o;
+    }
+}
+
+/// <summary>A source that the document can cite: a book, an article, a web page.</summary>
+public sealed record Source
+{
+    /// <summary>What citations refer to it by, unique in the document: "Smith2020".</summary>
+    public string? Tag { get; init; }
+    public required SourceType Type { get; init; }
+    public string? Title { get; init; }
+    public IReadOnlyList<SourceName>? Author { get; init; }
+    public IReadOnlyList<SourceName>? Editor { get; init; }
+    public IReadOnlyList<SourceName>? Translator { get; init; }
+    /// <summary>What it is part of: the journal, the book of a chapter, the website.</summary>
+    public string? ContainerTitle { get; init; }
+    /// <summary>For a thesis, the university.</summary>
+    public string? Publisher { get; init; }
+    public string? PublisherPlace { get; init; }
+    public string? Year { get; init; }
+    public int? Month { get; init; }
+    public int? Day { get; init; }
+    public string? Volume { get; init; }
+    public string? Issue { get; init; }
+    public string? Pages { get; init; }
+    public string? Edition { get; init; }
+    public string? Doi { get; init; }
+    public string? Isbn { get; init; }
+    public string? Url { get; init; }
+    /// <summary>The day it was read, for a web page.</summary>
+    public DateOnly? Accessed { get; init; }
+    public string? Number { get; init; }
+    /// <summary>What kind of thesis, report or law it is: "PhD thesis".</summary>
+    public string? Genre { get; init; }
+    /// <summary>A language tag: "en", "uk".</summary>
+    public string? Language { get; init; }
+
+    internal ScriptObject ToJs(WordCanvasEngine e)
+    {
+        var o = Js.Obj(e);
+        void Names(string key, IReadOnlyList<SourceName>? names)
+        {
+            if (names is not null) Js.Set(o, key, Js.ToArray(e, names.Select(n => (object?)n.ToJs(e))));
+        }
+        Js.Set(o, "tag", Tag);
+        Js.Set(o, "type", Type.ToString().ToLowerInvariant());
+        Js.Set(o, "title", Title);
+        Names("author", Author);
+        Names("editor", Editor);
+        Names("translator", Translator);
+        Js.Set(o, "containerTitle", ContainerTitle);
+        Js.Set(o, "publisher", Publisher);
+        Js.Set(o, "publisherPlace", PublisherPlace);
+        Js.Set(o, "year", Year);
+        Js.Set(o, "month", Month);
+        Js.Set(o, "day", Day);
+        Js.Set(o, "volume", Volume);
+        Js.Set(o, "issue", Issue);
+        Js.Set(o, "pages", Pages);
+        Js.Set(o, "edition", Edition);
+        Js.Set(o, "DOI", Doi);
+        Js.Set(o, "ISBN", Isbn);
+        Js.Set(o, "URL", Url);
+        Js.Set(o, "number", Number);
+        Js.Set(o, "genre", Genre);
+        Js.Set(o, "language", Language);
+        if (Accessed is { } seen)
+        {
+            var d = Js.Obj(e);
+            Js.Set(d, "year", seen.Year.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            Js.Set(d, "month", seen.Month);
+            Js.Set(d, "day", seen.Day);
+            Js.Set(o, "accessed", d);
+        }
+        return o;
+    }
+}
+
+/// <summary>One source in a citation.</summary>
+public sealed record CitationItem
+{
+    public required string Tag { get; init; }
+    /// <summary>The pages: "12", "12-15", "chapter 3".</summary>
+    public string? Locator { get; init; }
+    public string? Prefix { get; init; }
+    public string? Suffix { get; init; }
+    /// <summary>For "Smith (2020) shows": the text already names the author.</summary>
+    public bool SuppressAuthor { get; init; }
+
+    internal ScriptObject ToJs(WordCanvasEngine e)
+    {
+        var o = Js.Obj(e);
+        Js.Set(o, "tag", Tag);
+        Js.Set(o, "locator", Locator);
+        Js.Set(o, "prefix", Prefix);
+        Js.Set(o, "suffix", Suffix);
+        if (SuppressAuthor) Js.Set(o, "suppressAuthor", true);
         return o;
     }
 }

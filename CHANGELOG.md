@@ -10,6 +10,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13 server runs on the same database, so you can go back.
 
 ### Added
+- **Sources, citations and bibliographies.** Under **References**, "Citation" (Ctrl+Alt+C) finds a source by a word or
+  two and cites it, with pages, words around it, several sources at once, or without the author. "Bibliography" lists
+  what is cited. Both follow by themselves when text, sources or the style change, also with several people writing.
+  Copied into another document, citations bring their sources along. Seven styles: APA 7, MLA 9, Chicago
+  (author-date), Harvard, IEEE, Vancouver and ДСТУ 8302:2015. "Sources" adds, edits, merges and deletes them, and
+  imports BibTeX, RIS and CSL-JSON. In a .docx they are Word's own sources, citations and bibliography, both ways.
+- The `citations` option: `lookup` finds a source by a DOI, an ISBN or a title, `library` is a list that you keep for
+  the user, and `styles` and `defaultStyle` choose among the styles ([EMBEDDING.md](docs/EMBEDDING.md#citing-sources)).
+- `@forevka/wordcanvas/citations`: the formatter and the BibTeX, RIS and CSL-JSON readers, in the browser and on Node.
+- Builder: `sources()`, `citationStyle()`, `bibliography()` and `citation()`, also in the .NET package.
 - **Columns for part of a page.** A continuous section break starts the next section right below, with its own columns
   and side margins, so a title can go across the page with two columns under it (#262). Columns that end on the page
   are made equally long. Insert ▸ Section Break is a menu now (next page, continuous, even page, odd page), and Layout ▸
@@ -25,7 +35,7 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
 - **Word count.** The status bar shows the words, and those of the selection ("120 of 5,400 words"). Click it, or Review ▸
   Word count, for pages, words, characters, paragraphs and lines, for what to count, and to set a **goal**, which is saved
   in the document (`Document.wordGoal`, `wordGoal()` in the builder) and drawn as a line in the status bar. Chinese and
-  Japanese are counted by character, as in Word. Notes, headers and footers are no longer counted unless you ask.
+  Japanese are counted by character, as in Word. A list of sources is counted unless you turn that off. Notes, headers and footers are no longer counted unless you ask.
 - **Print**: File ▸ Print and Ctrl+P open the print dialog on the PDF, also in read-only mode, and `print()` does so from your
   code. `view.print: false` turns the first two off.
 - **Shortcuts from Word**: links (Ctrl+K), alignment (Ctrl+L/E/R/J), headings (Ctrl+Alt+1 to 6, 0 for normal text), font size
@@ -39,7 +49,7 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
 - **While you type**: `->`, fractions, addresses that become links, and `---` with Enter for a line, next to the quotes, dashes, signs
   and lists there were. Each change is a step of undo of its own, which gives back what was typed, and has a switch in
   Settings; `behavior.autoformat` sets what is on at first. `3)` starts a list at 3. Raised ordinals (1st) are off.
-- **Leave features out**: `features: { captions: false, watermark: false, mailMerge: false, compare: false }` takes them out of the ribbon and of
+- **Leave features out**: `features: { captions: false, citations: false, watermark: false, mailMerge: false, compare: false }` takes them out of the ribbon and of
   every menu, and `setFeatures()` changes that later. Documents that have them stay as they are. `onFeatureUsed` tells you,
   once for each, that somebody used one. See [EMBEDDING.md](docs/EMBEDDING.md#leaving-features-out).
 - **Export as a web page, Markdown or plain text**: File ▸ Export ▸ More, and `exportText("html" | "md" | "txt")`. The web page is
@@ -108,14 +118,20 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
 - `# ` at the start of a line no longer makes a heading unless it is turned on in Settings or `behavior.autoformat`.
 - Enter at the end of a heading or title goes on with normal text.
 - The **command palette** opens with Ctrl+Shift+P or Alt+Q: Ctrl+K is for links now.
-- The collaboration protocol is version 2, for the operations `setWordGoal`, `setWatermark` and `setTocList`. Update the server before the editor.
+- The collaboration protocol is version 2, for the operations `setWordGoal`, `setWatermark`, `setTocList`, `setSource` and
+  `setCitationSettings`. Update the server before the editor.
 - What is typed right before or after a field isn't part of the field any more.
 - Server: `POST /admin/webhooks` refuses events that don't exist, and `PATCH /admin/webhooks/:id` can change `events`.
 - Server: people who can only read or comment aren't added to the list of users any more.
-- Server, for your own code: a `ChangeStore` of your own needs `getBrief`, `getDocumentInfo`, `setWebhookEvents`,
-  `openReviewBatch`, `claimReviewBatches`, `updateDelivery` and `claimRetries`, `recordDelivery` takes `retryInMs`, and
-  `getReviewSnapshot` takes a version. `getBrief` says when a document was `created`. `WebhookDispatcher.onReviewOp` takes the whole envelope, and `close` returns a
-  promise.
+- Server, for your own code: `WebhookDispatcher.onReviewOp` takes the whole envelope, and `close` returns a promise.
+- Server, if you have a `ChangeStore` of your own, this is all that changed in it since 0.1.0:
+  - new: `getBrief`, `getDocumentInfo`, `setWebhookEvents`, `updateDelivery`, `claimRetries`, `openReviewBatch` and
+    `claimReviewBatches`
+  - `getBrief` returns title, creator, a `revision` that every edit, comment and suggestion changes, and `created`, which
+    tells a document from a deleted one of the same id. `created` may be left out: then people who may not see the
+    history have to open the document again after a lost connection
+  - `recordDelivery` gets `retryInMs`: when to try again, or null. Delivery records have a `retryAt`
+  - `getReviewSnapshot` takes a second argument: no overlay of a later version than that
 
 ### Fixed
 - A file that asks for an impossible number of columns, or for impossible margins or page numbers, no longer stops the
@@ -158,6 +174,10 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
   characters are taken out of them. Many comments at once no longer load the document once for each.
 - Server: a reply to a comment that somebody had just deleted was confirmed and then lost, as were a new text for it and
   resolving it. They are answered with 409 now, and the editor gives people back what they wrote.
+- Server: a change with many thousands of steps, thousands of comments without an edit in between, or a comment made on a
+  very old version made the document slow to open for everybody, and more than some 125,000 steps in one change kept its
+  comments from loading at all. Snapshots are also written after 2,000 steps, and a comment that comes late is stored
+  where its text is by then. If that text is gone, the answer is 409.
 - Word no longer drops the bookmarks of a table of contents, whose page numbers became "Error! Bookmark not defined."
   when it updated them, as on export to PDF. Contents that come after their headings have bookmarks at all.
 - A list set in a paragraph style is written to `.docx`.

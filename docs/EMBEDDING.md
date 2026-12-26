@@ -122,17 +122,48 @@ await editor.setFeatures({ mailMerge: false }); // later; replaces what was set 
 | `captions` | Captions, lists of figures, cross-references, equation numbers, heading numbers |
 | `mailMerge` | The Mailings tab |
 | `compare` | Review ▸ Compare, and "Compare with now" of the version history |
+| `citations` | Sources, citations, bibliographies |
 | `watermark` | Layout ▸ Watermark. In a document that has one, it stays, and only removes it |
-| `citations` | Nothing yet; the name is taken |
 
 - All are on unless they are `false`.
-- **Documents stay as they are.** Captions that are in one are shown, numbered, printed and saved as before. They can
-  be deleted, and lists of them updated.
+- **Documents stay as they are.** Captions and citations that are in one are shown, numbered, printed and saved as before.
+  They can be deleted, and lists of them updated.
 - **Your own calls work all the same**: `compareWith()` compares, also with `compare: false`.
-- `onFeatureUsed` says that somebody used a feature: put in a caption, list, cross-reference, number or watermark,
-  finished letters, or saw a comparison, also one of `compareWith()`. It is called at most once for each while the editor
+- `onFeatureUsed` says that somebody used a feature: put in a caption, list, cross-reference, number, citation,
+  bibliography or watermark, finished letters, or saw a comparison, also one of `compareWith()`. It is called at most once for each while the editor
   lives, and not for undo, for opened files or for what others do. It is told the name of the feature, nothing else.
 - To move or remove single buttons of the ribbon, see [RIBBON.md](RIBBON.md).
+
+## Citing sources
+
+Citing works without any setup: sources are kept in the document. The `citations` option adds what only your app can
+give. Each part is optional, and what you leave out is not offered.
+
+```ts
+new WordCanvas({
+  container,
+  citations: {
+    // Find a source by a DOI, an ISBN, an arXiv id, a web address or a title.
+    // The editor makes no request of its own, so ask your backend here.
+    lookup: async (query) => (await fetch(`/api/sources?q=${encodeURIComponent(query)}`)).json(),
+    // The user's own sources, for all of their documents.
+    library: {
+      list: (query) => myLibrary.search(query),
+      add: (source) => myLibrary.save(source),
+    },
+    styles: ["apa", "harvard", "ieee"], // default: all seven
+    defaultStyle: "harvard",            // for documents that cite nothing yet
+  },
+});
+```
+
+- In a collaborative document people can cite once the server speaks version 2 of the [protocol](PROTOCOL.md): an older one
+  would lose the sources.
+- A `Source` is close to CSL-JSON. `parseCslJson`, `parseBibtex` and `parseRis` of `@forevka/wordcanvas/citations` make
+  one from what most services return, and they run on Node too. `readSources` reads any of the three and also says how
+  many entries it left out (`skipped`), because nothing in them names a work.
+- If a promise is rejected, the user reads that it didn't work right now. Tell them more yourself if you can.
+- Sources taken from the library are copied into the document. Changing one there doesn't change the library.
 
 ## Changing the public API
 

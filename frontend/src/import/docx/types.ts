@@ -677,7 +677,16 @@ export interface IRMath {
   sdtPath?: string[];
 }
 
-export type IRBlock = IRParagraph | IRTable | IRMath;
+/** A BIBLIOGRAPHY field with all it says: the list of sources, which the editor makes itself. */
+export interface IRBibliography {
+  kind: "bibliography";
+  /** Also what isn't cited, as Word does. */
+  all: boolean;
+  fieldId?: string;
+  sdtPath?: string[];
+}
+
+export type IRBlock = IRParagraph | IRTable | IRMath | IRBibliography;
 
 // ---------------------------------------------------------------------------
 // Numbering (numbering.xml) — raw decode; mapToModel converts to model lists.

@@ -174,9 +174,89 @@ export function applyReviewOp(layer: ReviewLayer, op: ReviewOp): ReviewApplyResu
   }
 }
 
-/** Apply a run of review ops, returning the final layer (inverses discarded). */
+/** A list whose items are found by id, and changed in place. */
+class ById<T extends { id: string }> {
+  private readonly items: (T | undefined)[];
+  private readonly at = new Map<string, number>();
+
+  constructor(items: readonly T[]) {
+    this.items = [...items];
+    items.forEach((x, i) => this.at.has(x.id) || this.at.set(x.id, i));
+  }
+
+  get(id: string): T | undefined {
+    const i = this.at.get(id);
+    return i === undefined ? undefined : this.items[i];
+  }
+
+  put(x: T): void {
+    const i = this.at.get(x.id) ?? this.items.length;
+    this.at.set(x.id, i);
+    this.items[i] = x;
+  }
+
+  delete(id: string): void {
+    const i = this.at.get(id);
+    if (i === undefined) return;
+    this.items[i] = undefined;
+    this.at.delete(id);
+  }
+
+  list(): T[] {
+    return this.items.filter((x) => x !== undefined);
+  }
+}
+
+/** Apply a run of review ops, returning the final layer (inverses discarded). It is what
+ *  applyReviewOp gives one by one, but that copies the list for every op: half a minute
+ *  for a log of 50,000. */
 export function applyReviewOps(layer: ReviewLayer, ops: readonly ReviewOp[]): ReviewLayer {
-  let l = layer;
-  for (const op of ops) l = applyReviewOp(l, op).layer;
-  return l;
+  if (ops.length === 0) return layer;
+  const suggestions = new ById(layer.suggestions);
+  const threads = new ById(layer.threads);
+  const comments = new Map<string, ById<Comment>>(); // of the threads that ops look into
+  for (const op of ops) {
+    switch (op.type) {
+      case "addSuggestion":
+        suggestions.put(op.s);
+        break;
+      case "removeSuggestion":
+        suggestions.delete(op.id);
+        break;
+      case "growSuggestion": {
+        const s = suggestions.get(op.id);
+        if (s) suggestions.put({ ...s, anchor: { ...s.anchor, end: op.end } });
+        break;
+      }
+      case "addThread":
+        threads.put(op.t);
+        comments.delete(op.t.id);
+        break;
+      case "removeThread":
+        threads.delete(op.id);
+        comments.delete(op.id);
+        break;
+      default: {
+        const t = threads.get(op.threadId);
+        if (!t) break;
+        if (op.type === "setThreadStatus") {
+          threads.put({ ...t, status: op.status });
+          break;
+        }
+        const own = comments.get(t.id) ?? new ById(t.comments);
+        comments.set(t.id, own);
+        if (op.type === "addComment") own.put(op.c);
+        else if (op.type === "removeComment") own.delete(op.commentId);
+        else {
+          const c = own.get(op.commentId);
+          if (c) own.put({ ...c, body: op.body });
+        }
+      }
+    }
+  }
+  const whole = (t: CommentThread): CommentThread => {
+    const own = comments.get(t.id);
+    return own ? { ...t, comments: own.list() } : t;
+  };
+  return { ...layer, suggestions: suggestions.list(), threads: threads.list().map(whole) };
 }

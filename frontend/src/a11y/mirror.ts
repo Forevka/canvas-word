@@ -12,7 +12,7 @@
 
 import type { EditorState } from "../editor/state";
 import type { Block, Document, ImageBlock } from "@cw/shared";
-import { CARRIED_OBJECT, type CarriedObject, isCollapsed, resolveReferences, styleById, textOfBlock, textOfRuns } from "@cw/shared";
+import { bibliographyParagraphs, CARRIED_OBJECT, type CarriedObject, deriveCitations, isBibliography, isCollapsed, resolveReferences, styleById, textOfBlock, textOfRuns } from "@cw/shared";
 
 export interface A11yMirror {
   /** Take over the document and selection, after a moment: on a long document this must not
@@ -112,6 +112,9 @@ export function describe(doc: Document, blocks: Block[], out: Node[]): void {
     else if (b.kind === "custom" && b.customType === CARRIED_OBJECT) {
       const { label, alt } = b.data as CarriedObject;
       out.push({ blockId: b.id, role: "object", text: alt ? `${label}: ${alt}` : label });
+    }
+    else if (isBibliography(b)) {
+      out.push({ blockId: b.id, role: "object", text: ["List of sources", ...bibliographyParagraphs(doc, b, deriveCitations(doc)).map((p) => textOfRuns(p.runs))].join("\n") });
     }
     // Shapes (floating, anchored) and other custom blocks are announced through the
     // F6 drawing-object layer, not the in-flow reading mirror.

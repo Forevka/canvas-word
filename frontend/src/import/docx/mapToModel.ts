@@ -8,7 +8,7 @@
 //   inline images    → block-level ImageBlock (paragraph splits around it)
 //   images in cells  → ImageBlock inside the cell's block list (incl. anchored/floating)
 
-import { CARRIED_OBJECT, type CarriedObject } from "@cw/shared";
+import { BIBLIOGRAPHY_BLOCK, CARRIED_OBJECT, type CarriedObject } from "@cw/shared";
 import type {
   Block,
   BookmarkRange,
@@ -279,6 +279,7 @@ export function createMapper(
   const documentChar = mapCharStyle(resolver.run(undefined, {}));
   const documentPara = mapParaStyle(resolver.para({}));
 
+  const bibliography = (all: boolean): Block => ({ kind: "custom", id: id(), revision: 0, customType: BIBLIOGRAPHY_BLOCK, data: all ? { all } : {} });
   const emptyParagraph = (): Paragraph => ({
     kind: "paragraph",
     id: id(),
@@ -416,6 +417,8 @@ export function createMapper(
           ? mapParagraph(irBlock, media, resolveLink)
           : irBlock.kind === "math"
             ? [{ kind: "equation", id: id(), revision: 0, equation: { root: irBlock.root, display: irBlock.display }, align: irBlock.align ?? "center", ...(irBlock.scale !== undefined ? { scale: irBlock.scale } : {}) }]
+            : irBlock.kind === "bibliography"
+            ? [bibliography(irBlock.all)]
             : [mapTable(irBlock, media, resolveLink)];
 
       // Custom-field membership: an IR block in a field's result region stamps its
@@ -1008,6 +1011,8 @@ export function createMapper(
             ? mapParagraph(b, media, resolveLink)
             : b.kind === "math"
               ? [{ kind: "equation", id: id(), revision: 0, equation: { root: b.root, display: b.display }, align: b.align ?? "center", ...(b.scale !== undefined ? { scale: b.scale } : {}) }]
+              : b.kind === "bibliography"
+              ? [bibliography(b.all)]
               : [mapTable(b, media, resolveLink)]; // nested table — model renders one level
         // Block-level control inside a cell: stamp every produced model block.
         if (b.sdtPath) for (const mb of mapped) mb.sdtPath = b.sdtPath;
