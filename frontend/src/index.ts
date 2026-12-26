@@ -201,6 +201,7 @@ import { intercept, unsuggested } from "./review/intercept";
 import { struckIn } from "./review/struck";
 import { decorate } from "./review/decorate";
 import { createDeletedView } from "./review/deletedView";
+import { together } from "./review/together";
 import { resolveDecorations, type DecorationSpec } from "./decorations";
 import { acceptSuggestion, rejectSuggestion, acceptAllSuggestions, rejectAllSuggestions, settledWith, shownSuggestions, type Resolution } from "@cw/shared";
 
@@ -2646,16 +2647,20 @@ export function createEditor(
   updateCommentAffordance = comments.updateAffordance;
   mapCommentDraft = comments.mapDraft;
 
-  const applyRemoteReviewOp = (op: ReviewOp): void => {
-    review = applyReviewOp(review, op).layer;
-    if (previewReview) previewReview = applyReviewOp(previewReview, op).layer;
-    if (op.type === "removeSuggestion") decided.add(op.id);
-    else if (op.type === "addSuggestion") decided.delete(op.s.id);
+  const remoteReview = together(() => {
     notifyReviewChanged();
     refreshReviewDecorations();
     if (!searchQuery) return;
     runSearch(); // what somebody has struck isn't found
     paintSearch();
+  });
+
+  const applyRemoteReviewOp = (op: ReviewOp): void => {
+    review = applyReviewOp(review, op).layer;
+    if (previewReview) previewReview = applyReviewOp(previewReview, op).layer;
+    if (op.type === "removeSuggestion") decided.add(op.id);
+    else if (op.type === "addSuggestion") decided.delete(op.s.id);
+    remoteReview.run();
   };
 
   const dropReviewOp = (op: ReviewOp): void => {
@@ -5257,6 +5262,7 @@ export function createEditor(
     canRedo: (): boolean => mayReplay(undoMgr.nextRedo) && undoMgr.canRedo,
     destroy(): void {
       destroyed = true;
+      remoteReview.stop();
       cancelFormatPainter();
       searchClear();
       closeContextMenu();
