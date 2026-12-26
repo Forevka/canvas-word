@@ -64,12 +64,16 @@ const open = async (who: string, doc?: string, before?: (page: Page) => Promise<
   page.on("pageerror", (e) => errors.push(`${who}: ${String(e)}`));
   await page.goto(`${origin}/?as=${who}${doc ? `&doc=${doc}` : ""}`);
   await page.waitForFunction(() => "editor" in window);
-  await page.evaluate(async () => {
-    const w = window as never as { editor: any; events: unknown[] };
+  await page.evaluate(() => {
+    const w = window as never as { editor: any; events: unknown[]; mounted?: true };
     w.events = [];
     for (const event of ["connectionChanged", "authError", "loadError"]) w.editor.on(event, (d: object) => w.events.push({ event, ...d }));
-    await w.editor.whenReady();
+    void w.editor.whenReady().then(() => (w.mounted = true));
   });
+  // Asked again and again, not awaited in the page: Chromium can lose track of a promise that
+  // a script waits for while the editor loads ("Promise was collected"), and Playwright then
+  // says that the page has navigated.
+  await until(`${who}'s editor`, () => page.evaluate(() => (window as any).mounted === true));
   return page;
 };
 const events = (p: Page): Promise<Ev[]> => p.evaluate(() => (window as any).events as Ev[]);
