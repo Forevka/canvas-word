@@ -29,6 +29,7 @@ import {
   inlineEquationAt,
   hitTestSelectableObject,
   linkAt,
+  struckAt,
   objectRect,
   listSelectableObjects,
   scopesOf,
@@ -196,6 +197,7 @@ import {
 import { intercept, unsuggested } from "./review/intercept";
 import { struckIn } from "./review/struck";
 import { decorate } from "./review/decorate";
+import { createDeletedView } from "./review/deletedView";
 import { resolveDecorations, type DecorationSpec } from "./decorations";
 import { acceptSuggestion, rejectSuggestion, acceptAllSuggestions, rejectAllSuggestions, settledWith, shownSuggestions, type Resolution } from "@cw/shared";
 
@@ -307,6 +309,9 @@ export interface Editor {
    *  page-local geometry). Read-only snapshot for diagnostics/agent inspection of
    *  text placement and rendering. */
   getLayoutTree(): LayoutTree;
+  /** The pages without what suggestions have deleted, which the screen shows struck through:
+   *  for counting, and for page numbers that are kept. */
+  getDocumentPages(): LayoutTree;
   /** A live snapshot of this document's style context (stylesheet, list defs,
    *  content-control + field maps, page section) — what a child document shares. */
   getStyleContext(): StyleContext;
@@ -810,7 +815,8 @@ export function createEditor(
   let review: ReviewLayer = options.review ? untangled(byParagraph(initialDoc, options.review)) : emptyReview(options.docId ?? "local", recorder.head());
 
   let doc = partMarks(initialDoc);
-  let tree: LayoutTree = engine.layout(doc);
+  const deletedView = createDeletedView();
+  let tree: LayoutTree = engine.layout(doc, undefined, { arrange: deletedView.of(doc, review) });
   let selection: DocSelection | null = null;
   let cellSelection: CellSelection | null = null; // rectangular table-cell selection
   let pendingStyle: Partial<CharStyle> | null = null;
@@ -1349,9 +1355,16 @@ export function createEditor(
   // ---- story mode (header/footer band editing) ----------------------------
 
   const relayout = (): void => {
-    tree = engine.layout(doc, undefined, { rawBand: activeStory?.band ?? null });
+    const arrange = reviewDrawing ? undefined : deletedView.of(doc, review);
+    tree = engine.layout(doc, undefined, { rawBand: activeStory?.band ?? null, arrange });
+    ownTree = arrange ? null : tree;
     paint.setTree(tree);
   };
+
+  /** The pages of the document itself: what suggestions deleted takes room on the screen, but
+   *  the page numbers that are stored don't count it. */
+  let ownTree: LayoutTree | null = null;
+  const ownPages = (): LayoutTree => (ownTree ??= engine.layout(doc, undefined, { rawBand: activeStory?.band ?? null }));
 
   const setStory = (next: BandScope | null): void => {
     const changingBand = (activeStory?.band ?? null) !== (next?.band ?? null);
@@ -2124,8 +2137,15 @@ export function createEditor(
   let reviewDrawing: ((tree: LayoutTree) => ReviewDecorations) | null = null;
 
   /** Recompute + repaint review decorations from the current layer + layout
-   *  tree (metric-neutral → repaint only, like search highlights). */
+   *  tree. Without a new layout, unless other blocks are deleted now. */
   const refreshReviewDecorations = (): void => {
+    if (!reviewDrawing && deletedView.changed(doc, review)) {
+      relayout();
+      refreshSelectionVisuals();
+      refreshObjectFrame();
+      paintRemoteCarets();
+      refreshDecorations();
+    }
     paint.setReviewDecorations(reviewDrawing ? reviewDrawing(tree) : decorate(review, tree, scope()));
   };
 
@@ -2464,7 +2484,9 @@ export function createEditor(
   const caretIn = (a: { start: DocPosition; end: DocPosition }): boolean =>
     selection !== null && comparePositions(tree, a.start, selection.focus, scope()) <= 0 && comparePositions(tree, selection.focus, a.end, scope()) <= 0;
   const suggestionAtCaret = () => {
-    const here = new Set(review.suggestions.filter((s) => rangesOf(s).some(caretIn)).flatMap((s) => settledWith(review, s)));
+    const stop = currentStop();
+    const gone = review.suggestions.filter((s) => s.id === stop);
+    const here = new Set((gone.length > 0 ? gone : review.suggestions.filter((s) => rangesOf(s).some(caretIn))).flatMap((s) => settledWith(review, s)));
     return shownSuggestions(doc, review).find((s) => here.has(s));
   };
 
@@ -2953,6 +2975,14 @@ export function createEditor(
     setStory,
     decorationAt: (x, y) => paint.decorationAt(x, y),
     onDecorationClick: (x, y) => dispatchDecorationClick(x, y),
+    onStruckClick: ({ pageIndex, x, y }) => {
+      const id = struckAt(tree, pageIndex, x, y);
+      const s = review.suggestions.find((x) => x.id === id);
+      if (!s) return false;
+      reviewStop = { id: s.id, ...s.anchor };
+      setSelection({ anchor: s.anchor.start, focus: s.anchor.end });
+      return true;
+    },
     selectObject,
     toggleObjectSelection,
     hasSelectedObject: () => selectedObject !== null,
@@ -4355,7 +4385,7 @@ export function createEditor(
     // The page-number mapping lives in the shared, headless core (also used by the
     // backend recalc route). The editor owns only the dispatch wrapping so the
     // rewrite is undoable and replays to collaborators.
-    const edits = computeTocEdits(doc, tree);
+    const edits = computeTocEdits(doc, ownPages());
     if (edits.length === 0) return 0;
 
     dispatch((state) => {
@@ -4380,8 +4410,9 @@ export function createEditor(
     dispatch: (cmd: Command) => features.using("captions", () => doc, () => dispatch(cmd)),
     focus: () => proxy.focus(),
     pageOf: (blockId: string): string | undefined => {
-      const rect = caretRect(tree, { blockId, offset: 0 });
-      return rect ? tree.pages[rect.pageIndex]!.label : undefined;
+      const pages = ownPages();
+      const rect = caretRect(pages, { blockId, offset: 0 });
+      return rect ? pages.pages[rect.pageIndex]!.label : undefined;
     },
   };
   /** Ask for a caption for this object, or for the selected one, or for what the caret is in. */
@@ -4805,6 +4836,7 @@ export function createEditor(
     getLayoutTree(): LayoutTree {
       return tree;
     },
+    getDocumentPages: ownPages,
     getStyleContext,
     createChild: (): ChildDocument =>
       createChildDocument({

@@ -1152,7 +1152,7 @@ const exportBlob = async (format: ExportFormat, tracked?: TrackedExport): Promis
 
 const exportText = async (format: TextFormat): Promise<Blob> => {
   const { exportText: write } = await import("./export/text");
-  return write(bakeReview(editor.getDocument(), editor.getReview(), "reject"), format, currentDocBaseName(), pageOfBlockMap(editor.getLayoutTree()), document.documentElement.lang);
+  return write(bakeReview(editor.getDocument(), editor.getReview(), "reject"), format, currentDocBaseName(), pageOfBlockMap(editor.getDocumentPages()), document.documentElement.lang);
 };
 
 /** The print dialog, on the PDF. Rejects if the document can't be exported. */
@@ -5992,7 +5992,7 @@ if (toolbar) {
         countDialog = showWordCount({
           surfaces,
           counts: () => {
-            const [d, tree] = [editor.getDocument(), editor.getLayoutTree()];
+            const [d, tree] = [editor.getDocument(), editor.getDocumentPages()];
             const selected = selectedCounts();
             return {
               document: { ...countDocument(d, countOptions), ...countLines(tree, d, countOptions) },

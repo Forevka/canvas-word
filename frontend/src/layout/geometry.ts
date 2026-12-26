@@ -604,6 +604,22 @@ const columnOf = (tree: LayoutTree, e: LineEntry): { region: PageRegion; column:
 // ---------------------------------------------------------------------------
 // Public queries
 
+export const placedHeight = (b: PlacedBlock): number =>
+  (b.table ?? b.image ?? b.shape ?? b.equation ?? b.custom)?.height ?? b.lines.reduce((h, l) => Math.max(h, l.y + l.height), 0);
+
+/** The suggestion that deleted what is shown at this place. */
+export function struckAt(tree: LayoutTree, pageIndex: number, x: number, y: number): string | null {
+  const page = tree.pages[pageIndex];
+  if (!page?.struck) return null;
+  const at = columnAt(tree, pageIndex, x, y);
+  const { x: left, width } = at?.region.columns[at.column] ?? { x: page.marginPx.left, width: page.widthPx - page.marginPx.left - page.marginPx.right };
+  return page.struck.find((b) => {
+    const object = b.table ?? b.image ?? b.shape ?? b.equation ?? b.custom;
+    const from = object ? b.x : left;
+    return x >= from && x < from + (object?.width ?? width) && y >= b.y && y < b.y + placedHeight(b);
+  })?.struck!.id ?? null;
+}
+
 /** Point on a page -> nearest document position. Vertically-containing lines
  *  are ranked by horizontal distance — table cells put several lines at the
  *  same y, so pure line-by-y would always land in the leftmost column. */
@@ -855,7 +871,15 @@ export function positionOnAdjacentLine(
     const b = to.region.columns[to.column]!;
     if (goalX < b.x || goalX > b.x + b.width) goalX += b.x - a.x;
   }
-  return { position: { blockId: e.block.blockId, offset: offsetAtX(e, goalX) }, goalX };
+  const position = { blockId: e.block.blockId, offset: offsetAtX(e, goalX) };
+  // Without a space between them the end of a line is where the next one begins, and the caret
+  // would be there: from below it would never get past it.
+  if (position.offset > e.startOffset && entryOf(idx, position) !== e) {
+    const last = e.line.fragments.reduce((a, b) => (b.endOffset > a.endOffset ? b : a));
+    const { boundaries } = clustersOf(last);
+    position.offset = last.startOffset + localToModel(last, boundaries[boundaries.length - 2] ?? 0);
+  }
+  return { position, goalX };
 }
 
 // ---------------------------------------------------------------------------

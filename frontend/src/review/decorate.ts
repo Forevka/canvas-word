@@ -6,7 +6,7 @@
 
 import { colorForId, rangesOf, type ReviewLayer, type Suggestion } from "@cw/shared";
 import type { LayoutTree } from "../layout/layoutTree";
-import { caretRect, selectionRects, type GeoScope, type Rect } from "../layout/geometry";
+import { caretRect, placedHeight, selectionRects, type GeoScope, type Rect } from "../layout/geometry";
 import type { ReviewDecoBox, ReviewDecorations, ReviewPin } from "../paint/renderer";
 
 const collapsed = (a: { blockId: string; offset: number }, b: { blockId: string; offset: number }): boolean =>
@@ -59,9 +59,17 @@ export function decorate(review: ReviewLayer, tree: LayoutTree, scope?: GeoScope
     if (page) changeBars.push({ pageIndex: rect.pageIndex, x: Math.max(0, page.marginPx.left - 24), y: rect.y + (after ? rect.height : 0) - 1.25, width: 16, height: 2.5, color });
   };
 
+  // What is deleted and shown where it was.
+  const shown = new Set<string>();
+  for (const page of tree.pages) for (const b of page.struck ?? []) {
+    shown.add(b.struck!.id);
+    addChangeBar([{ pageIndex: page.index, x: b.x, y: b.y, width: 0, height: placedHeight(b) }], b.struck!.color);
+  }
+
   for (const s of review.suggestions) {
     const color = colorForId(s.author.id);
     if (s.kind === "structural") {
+      if (shown.has(s.id)) continue;
       if (s.structural?.op.type === "removeBlock") addGapMark(s, color);
       else if (s.structural) addStructuralBar(s.structural.blockId, color);
       continue;

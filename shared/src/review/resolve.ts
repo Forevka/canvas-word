@@ -14,7 +14,7 @@ import { completeOp, wireOps } from "../shareOps";
 import type { Block, Document, Paragraph, TableBlock, TableRow } from "../model/document";
 import { renumberedNotes } from "../model/notes";
 import { linesOf } from "../model/tableLines";
-import { blockById, blockExists, blockIndexOf, containerListOf, locateParagraph, textOfRuns } from "../model/text";
+import { blockById, blockExists, blockIndexOf, collectBlockIds, containerListOf, locateParagraph, textOfRuns } from "../model/text";
 import { sameContent } from "../transform";
 import { lineOpFor, lineTakenBack } from "../transformTables";
 import { rangesOf, type ReviewAnchor, type ReviewLayer, type StructuralChange, type Suggestion } from "./model";
@@ -382,6 +382,26 @@ function settle(doc: Document, review: ReviewLayer, which: readonly Suggestion[]
   }
   return { ops, reviewOps, doc: runDoc, left: runReview };
 }
+
+/** What suggestions have taken out of the document: by the block that is gone, removed or joined
+ *  with the one before it. */
+export function deletedBlocks(doc: Document, review: ReviewLayer): Map<string, Suggestion> {
+  const gone = new Map<string, Suggestion>();
+  const structural = review.suggestions.filter((s) => s.structural?.op.type === "removeBlock" || s.structural?.op.type === "mergeParagraphs");
+  if (structural.length === 0) return gone;
+  const [moves, here] = [movesIn(review.suggestions), new Set<string>()];
+  collectBlockIds(doc.blocks, here);
+  for (const s of structural) {
+    const { op, inverse } = s.structural!;
+    const id = op.type === "removeBlock" ? (op.moved || moves.has(s) ? undefined : op.blockId) : inverse.type === "splitParagraph" ? inverse.newBlockId : undefined;
+    if (id !== undefined && !here.has(id)) gone.set(id, s);
+  }
+  return gone;
+}
+
+/** The document with that in it again, each where rejecting it would put it back. For showing it. */
+export const withDeleted = (doc: Document, review: ReviewLayer, deletions: readonly Suggestion[]): Document =>
+  settle(doc, { ...review, suggestions: [...deletions], threads: [] }, deletions, rejectOne).doc;
 
 export const acceptAllSuggestions = (doc: Document, review: ReviewLayer): Resolution => {
   const { ops, reviewOps } = settle(doc, review, review.suggestions, acceptOne);
