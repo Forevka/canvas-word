@@ -1,4 +1,4 @@
-import { bakeReview, rejectSuggestion, acceptSuggestion, applyOp, applyReviewOp, parseReview, rebaseReview, serializeReview, textOfRuns, type Block, type Document, type Paragraph, type ReviewLayer } from "@cw/shared";
+import { bakeReview, rejectSuggestion, acceptSuggestion, shownSuggestions, applyOp, applyReviewOp, parseReview, rebaseReview, serializeReview, textOfRuns, type Block, type Document, type Paragraph, type ReviewLayer } from "@cw/shared";
 import { describe, expect, it } from "vitest";
 import { documentXml, makeDocx, CONTENT_TYPES_XML, relsXml } from "../../import/docx/fixture";
 import { runImport } from "./importReview";
@@ -129,6 +129,27 @@ describe("tracked changes from Word", () => {
     expect(run(bakeReview(o.doc, o.review, "accept"), 1, "changed")).not.toHaveProperty("highlightColor");
   });
 
+  it("of paragraphs can be undone, with how their text looked in the old style", () => {
+    const styles = `<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:styleId="Big"><w:name w:val="Big"/><w:pPr><w:spacing w:before="400"/></w:pPr><w:rPr><w:sz w:val="40"/></w:rPr></w:style></w:styles>`;
+    const was = (pPr: string, who?: string): string => `<w:pPrChange ${by(who)}><w:pPr>${pPr}</w:pPr></w:pPrChange>`;
+    const o = open(
+      p(r("Title ") + r("bold", "<w:b/>"), "", `<w:pStyle w:val="Big"/>${was('<w:jc w:val="right"/>')}`) + p(r("aligned"), "", `<w:jc w:val="center"/>${was("")}`) + p("", "", `<w:jc w:val="center"/>${was("")}`) + p(r("same"), "", was("")) +
+        p(r("one "), MARK_INS) + p(r("two"), "", `<w:jc w:val="center"/>${was('<w:jc w:val="right"/>')}`) + table(row([r("cell")])),
+      { "word/styles.xml": styles, "word/_rels/document.xml.rels": relsXml([{ id: "rId1", type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles", target: "styles.xml" }]) },
+    );
+    expect(o.warnings).not.toContain("review-paragraph-format");
+    const looks = (d: Document): unknown[] => d.blocks.flatMap((b) => (b.kind === "paragraph" ? [[b.style.namedStyle, b.style.align, b.style.spaceBeforePx > 0, ...b.runs.map((x) => [x.text, x.style.bold, Math.round(x.style.fontSizePx)])]] : []));
+    const small = Math.round((o.doc.blocks[1] as Paragraph).runs[0]!.style.fontSizePx);
+    expect(small).toBeLessThan(27);
+    expect(looks(bakeReview(o.doc, o.review, "accept")).slice(0, 3)).toEqual([["Big", "left", true, ["Title ", false, 27], ["bold", true, 27]], [undefined, "center", false, ["aligned", false, small]], [undefined, "center", false, expect.anything()]]);
+    const before = bakeReview(o.doc, o.review, "reject");
+    expect(looks(before).slice(0, 2)).toEqual([[undefined, "right", false, ["Title ", false, small], ["bold", true, small]], [undefined, "left", false, ["aligned", false, small]]]);
+    expect(before.blocks.map((b) => b.kind === "paragraph" && `${b.style.align} ${textOfRuns(b.runs)}`)).toEqual(["right Title bold", "left aligned", "left ", "left same", "right one two", false]);
+    // The title is one change, with its text.
+    const shown = shownSuggestions(o.doc, o.review);
+    expect(shown.filter((s) => s.anchor.start.blockId === o.doc.blocks[0]!.id)).toHaveLength(1);
+  });
+
   it("that can't be shown are reported, not lost silently", () => {
     const { warnings } = open(
       p(`<w:moveFrom ${by()}>${r("x")}</w:moveFrom>`) + p(r("y"), "", `<w:jc w:val="center"/><w:pPrChange ${by()}><w:pPr/></w:pPrChange>`) +
@@ -136,7 +157,7 @@ describe("tracked changes from Word", () => {
         p(`<w:del ${by()}><w:r><w:drawing/></w:r></w:del>`) + `<w:sectPr><w:sectPrChange ${by()}/></w:sectPr>`,
       { "word/header1.xml": `<w:hdr>${p(ins("h"))}</w:hdr>` },
     );
-    expect(warnings).toEqual(expect.arrayContaining(["review-moves", "review-paragraph-format", "review-table-format", "review-images", "review-section-format", "review-outside-body"]));
+    expect(warnings).toEqual(expect.arrayContaining(["review-moves", "review-table-format", "review-images", "review-section-format", "review-outside-body"]));
   });
 });
 

@@ -7,8 +7,8 @@
 //  3. turn the bookmarks into w:ins, w:del, w:rPrChange and comments.
 import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from "fflate";
 import {
-  applyOp, applyStylePatchToRuns, blockById, isPageLayout, newestFirst, rebaseReview, structuralRejectOps, textOfRuns, userDisplayName,
-  type Block, type BookmarkRange, type CommentThread, type DocPosition, type Document, type Paragraph, type ReviewLayer, type Suggestion, type UserInfo,
+  applyOp, applyStylePatchToRuns, blockById, isPageLayout, isParagraphLook, locateParagraph, newestFirst, paragraphAt, rebaseReview, replaceParagraphAt, structuralRejectOps, textOfRuns, userDisplayName,
+  type Block, type BookmarkRange, type CommentThread, type DocPosition, type Document, type Paragraph, type ParaStyle, type ReviewLayer, type Suggestion, type UserInfo,
 } from "@cw/shared";
 import { runExport as exportPlain, type CjkExportConfig } from "../../export/pipeline";
 import type { ExportFormat, ExportResult, ExportWarning, ImageBytes } from "../../export/types";
@@ -61,6 +61,12 @@ function* lists(blocks: Block[]): Generator<Block[]> {
 const firstParagraph = (b: Block): Paragraph | undefined =>
   b.kind === "paragraph" ? b : b.kind === "table" ? b.rows.flatMap((r) => r.cells.flatMap((c) => c.blocks)).map(firstParagraph).find((p) => p) : undefined;
 
+const withStyles = (doc: Document, styles: ReadonlyMap<string, ParaStyle>): Document =>
+  [...styles].reduce((d, [id, style]) => {
+    const at = locateParagraph(d, id);
+    return at ? replaceParagraphAt(d, at, { ...paragraphAt(d, at), style }) : d;
+  }, doc);
+
 function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
   const names = Object.keys(doc.bookmarks ?? {});
   const prefix = freePrefix((p) => names.some((n) => n.startsWith(p)));
@@ -76,6 +82,18 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
       if (s.whole) spots.push({ ...s, textOnly: true });
       s.blockId = blockId;
     }
+  };
+  /** How paragraphs looked before, where that was another way. */
+  const looked = new Map<string, ParaStyle>();
+  const lookOf = (s: Suggestion): boolean => {
+    const block = isParagraphLook(s) ? blockById(doc, s.structural!.blockId) : undefined;
+    // With a paragraph that was divided or joined, Word goes back to the look of the one that stays.
+    if (!block || (s.groupId && (undoneWith.has(s.groupId) || divides.has(s.groupId)))) return false;
+    const was: Document = { ...doc, blocks: [{ ...block, style: looked.get(block.id) ?? block.style }] };
+    const back = structuralRejectOps(was, s).reduce((d, o) => applyOp(d, o).doc, was);
+    looked.set(block.id, blockById(back, block.id)!.style);
+    if (!spots.some((x) => x.blockId === block.id && x.mark.kind === "paraFormat")) spots.push({ mark: { kind: "paraFormat", author: s.author, at: s.createdAt }, blockId: block.id });
+    return true;
   };
   const unsupported = (): void => warn("review-structure", "Some tracked changes of the structure can't be shown in Word, and were left as accepted.");
 
@@ -94,6 +112,7 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
       if (blockId === undefined) return unsupported();
       spots.push({ mark: { kind, author: s.author, at: s.createdAt }, blockId, ...(whole ? { whole } : {}) });
     };
+    if (lookOf(s)) continue;
     // How a paragraph and its section looked before it was joined with the next is undone with that.
     if (removes(s) || ((op.type === "setParaStyle" || op.type === "setSectionProps") && s.groupId && undoneWith.has(s.groupId))) {
       try {
@@ -144,7 +163,7 @@ function prepare(doc: Document, review: ReviewLayer, warn: Warn): Plan {
   };
   const inControl = (p: Paragraph): boolean => p.runs.some((r) => r.style.sdtPath?.length);
 
-  let before: Document | undefined;
+  let before = looked.size > 0 ? withStyles(doc, looked) : undefined;
   for (const s of review.suggestions) {
     if (s.kind === "structural") continue;
     const pieces = stretches(s.anchor);
