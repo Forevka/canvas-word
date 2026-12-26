@@ -5,7 +5,7 @@
 import { randomUUID } from "node:crypto";
 import { transformOps, type Change, type ReviewOpEnvelope, type SerializedDocument, type UserInfo } from "@cw/shared";
 import { DEFAULT_NAMESPACE, DocumentExistsError, fullNamespaces } from "./ChangeStore";
-import { ours, RefusedError } from "./refused";
+import { RefusedError, withStored } from "./refused";
 import type {
   ApiTokenRecord,
   ChangeStore,
@@ -209,7 +209,7 @@ export class MemoryChangeStore implements ChangeStore {
       const against = log
         .filter((c) => (c.seq ?? 0) >= change.baseVersion && (c.seq ?? 0) < seq)
         .flatMap((c) => c.ops);
-      ops = ours(() => transformOps(change.ops, against, "right"));
+      ops = withStored(() => transformOps(change.ops, against, "right"), () => transformOps(change.ops, change.ops, "right"));
     }
     const stored: Change = { ...change, ops, seq };
     log.push(stored);

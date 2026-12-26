@@ -5,13 +5,13 @@ import { randomUUID } from "node:crypto";
 import type { WebSocket } from "ws";
 import {
   blockExists, canCite, definitionOps, isPossibleOp, locateParagraph, mappersOf, mapReviewAnchor, mapReviewOpAnchors, placeBlocks, serializeDocument,
-  transformOps, tryApplyEdit, withoutLeftovers, type Change, type Op, type ReviewLayer, type ReviewOp, type ReviewOpEnvelope,
+  transformOps, tryApplyEdit, withoutLeftovers, type Change, type Document, type Op, type ReviewLayer, type ReviewOp, type ReviewOpEnvelope,
 } from "@cw/shared";
 import { allows, type Principal } from "../auth/access";
 import { authoriseChange, authoriseReviewOp, DeletedError, ForbiddenError, mediaIdsIn } from "../auth/authorship";
 import type { ChangeStore } from "../store/ChangeStore";
 import { checkpoint, CHECKPOINT_EVERY, CHECKPOINT_OPS, loadDocument, loadWithReview, type LoadedDocument } from "../store/history";
-import { RefusedError, StoreFailures } from "../store/refused";
+import { RefusedError, StoreFailures, withStored } from "../store/refused";
 import { storable } from "../store/storable";
 import { logged, type Report } from "../report";
 import type { WebhookDispatcher } from "../webhooks/dispatcher";
@@ -36,6 +36,8 @@ const STRETCH = 100;
 
 /** The siteId of a restored version. */
 const RESTORED = "server";
+
+const NOTHING = { blocks: [] } as unknown as Document;
 
 const failures = new StoreFailures();
 
@@ -117,7 +119,7 @@ export class Documents {
       // need one all the same, as in a list of all sources, everybody has to get it.
       if (p.history === false && change.ops.some(canCite)) {
         const now = await loadDocument(store, docId);
-        const ops = (now ? definitionOps(now.doc, change.ops) : []).filter((op) => op.type === "setSource");
+        const ops = (now ? withStored(() => definitionOps(now.doc, change.ops), () => definitionOps(NOTHING, change.ops)) : []).filter((op) => op.type === "setSource");
         if (now && ops.length > 0) {
           const lost = await store.appendChange(docId, { id: randomUUID(), docId, baseVersion: now.version, siteId: "server", origin: "command", ts: Date.now(), ops });
           this.bcast.publish(p.namespace, docId, lost);
@@ -169,7 +171,7 @@ export class Documents {
       ops: [{ type: "setDocument", doc: serializeDocument(doc).doc }],
     });
     const since = (await store.getChanges(docId, version, now.version)).flatMap((c) => c.ops);
-    const review = reviewBack(then, now.review, since).map(
+    const review = withStored(() => reviewBack(then, now.review, since)).map(
       (op): ReviewOpEnvelope => ({ id: randomUUID(), op, dependsOnSeq: now.version + 1, ...(p.user ? { author: p.user } : {}) }),
     );
     const suggestion = review.find(({ op }) => /Suggestion$/.test(op.type));
@@ -267,7 +269,12 @@ export class Documents {
     let at = env.dependsOnSeq;
     for (let more = true; more; ) {
       const changes = await store.getChanges(docId, at, at + STRETCH);
-      for (const m of mappersOf(changes.flatMap((c) => c.ops))) op = mapReviewOpAnchors(op, m) as typeof op;
+      withStored(
+        () => {
+          for (const m of mappersOf(changes.flatMap((c) => c.ops))) op = mapReviewOpAnchors(op, m) as typeof op;
+        },
+        () => mapReviewOpAnchors(op, ({ blockId, offset }) => ({ blockId, offset })),
+      );
       at += changes.length;
       more = changes.length === STRETCH;
     }

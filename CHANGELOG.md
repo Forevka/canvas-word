@@ -234,6 +234,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   the end of a landscape section lost the section with its header, also in PDF and print before anybody had decided, and a
   rejected section break stayed. Now rejecting gives the document as it was. The Review pane calls them "Page layout".
   What can't be suggested, such as the borders of a table, is still changed right away, and the editor says so.
+- **Deleted paragraphs, tables, pictures and table rows stay on the page, struck through**, until the deletion is accepted, as in Word.
+  They used to vanish at once, and only the Review pane had their text. Clicking one offers to accept or reject it.
+  They don't count as words, and Find, copying and the PDF leave them out. A deleted column is still a line in the margin.
 - **How paragraphs look can be suggested**: style, alignment, indents, spacing and lists. A rejected heading used to stay a
   heading, with only its text as before. In a .docx these are Word's own tracked changes, both ways.
 - **A suggestion that deletes a whole paragraph, table, row or column says so, with the deleted text.** The Review pane called it
@@ -246,6 +249,14 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Replace got stuck on the first match while suggesting**, so "Buyer" became "ClientClient". Find and Replace now pass over text
   that is suggested as deleted, and Replace goes on behind what it has put in.
 - Ctrl+Delete and Ctrl+Backspace delete a word. They did nothing.
+- Chinese, Arabic and Hebrew text could keep the line breaks of the font that the browser shows until its own has come, so its
+  lines and pages differed from the PDF and from what others saw. It is measured anew when its font is there.
+- **₴ was missing in PDFs with Times New Roman and Cambria**, and so were other characters that a font lacks. Text after one could
+  overlap. They now come from another of our fonts, the same one on screen, in the browser's PDF and in the server's. What none
+  has is a □, and `character-missing` among the warnings of the export says which; the editor tells people.
+- **Ukrainian, Russian and Greek in Cambria and Georgia** were never bold or italic in PDFs, and lines ended elsewhere than on screen,
+  where the computer's own font was used. Both take Times New Roman now, so such documents can break lines differently than before.
+- Soft hyphens inside a line were printed as hyphens in PDFs.
 - Rejecting several suggestions that delete and divide the same paragraphs puts the text back where it was.
 - **Deleted paragraphs came back in the wrong order** when a suggestion that deletes several was rejected, and so did the PDF, print
   and Word show them before anybody had decided. This also puts right what is stored already.
@@ -270,7 +281,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Suggestions in a paragraph, table row or column that is deleted come back with it.** After undoing or rejecting the deletion,
   text that was only suggested in there was normal text, and rejecting everything left it in the document. The same is true in Word.
   When a suggestion covers such text and other text, too, a decision about it is for the text on the page; the rest stays suggested.
-- Footnotes and endnotes have the right numbers after a suggestion with one is accepted or rejected.
+- **Footnotes and endnotes have the right numbers again whenever one goes, comes or moves**: with Backspace, cut, paste, a moved page,
+  undo, or a suggestion that is accepted or rejected. Only the menus did that. They are right as well when two people add or delete
+  notes at the same moment.
 - After accepting or rejecting a suggestion the caret is in the text, also when its paragraph is gone.
 - **Two people who update the contents or a list of figures at the same moment** no longer get every entry twice. An
   update also leaves the entries alone that are right already, and does nothing if all are. Two people who move the same
@@ -365,6 +378,11 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - In a Word file, a section with no header of its own before the first header no longer gets an empty line for one.
 - A first page (or even pages) for which a Word file asks for a different header, and has none, is shown without one.
 - The ribbon cuts nothing off in a window that is too narrow for it: the groups at the right become buttons that open them.
+- Before the first click, the ribbon shows the font, size and style that the document begins with, and `currentFormat()` gives them.
+  It said Calibri and no size. A font that the editor doesn't have is shown by its name, no longer as the one before.
+- In a low window, the preview of a citation lay over the list of sources. It is now right below the source that was chosen.
+- The samples in the style gallery were drawn twice, one over the other, and a screen reader read them out.
+- Dialogs no longer say "Enter a name." or "Could not parse" before anybody has typed.
 - **After a dialog or a drop-down closes, typing goes on in the text**, however it was closed: before, the keyboard was often
   lost until the next click. A click on a tab of the ribbon, a ruler or the status bar no longer takes it away either.
 - **Keys pressed while writing a comment no longer reach the document.** Ctrl+Enter, which sends it, also put a page break in
@@ -439,8 +457,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   seconds for a sleeping tab, so it could be killed instead. A request that is still running, such as a long PDF, gets 20 seconds.
 - The server answers 400 to an edit, comment or suggestion that can never be stored: Postgres refuses its content, or our own
   code fails on it each time. It said 500, as when the database is away, so an editor sent it again and again, and nothing
-  written after it was saved. One for a document that was just deleted gets 404. What was stored already is confirmed when it
-  is sent again, also if the sender may only read by now.
+  written after it was saved. If what is stored can't be read, or memory runs out, it still says 500. One for a document that
+  was just deleted gets 404. What was stored already is confirmed when it is sent again, also if the sender may only read by now.
 
 ## [0.13.0] — 2026-12-25
 
