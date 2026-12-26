@@ -12,7 +12,8 @@
 // verbatim instruction stays the export source of truth (unknown switches survive).
 
 import type { CharStyle, FieldSpec, IfOp, PageNumFmt, RefShow, Run } from "./model/document";
-import { parseFieldInstruction, type ParsedFieldInstruction } from "./fields";
+import { NESTED_MERGE_FIELD, parseFieldInstruction, type ParsedFieldInstruction } from "./fields";
+import { wordFieldName } from "./mailMerge/recipients";
 import { textOfRuns } from "./model/text";
 
 export interface FieldEvalCtx {
@@ -110,8 +111,22 @@ function compare(a: string, op: IfOp, b: string): boolean {
 }
 
 /** The chosen branch of an IF field, as fresh (cloned) runs. */
-export function evaluateIf(spec: Extract<FieldSpec, { type: "IF" }>): Run[] {
-  return cloneRuns(compare(spec.operandA, spec.op, spec.operandB) ? spec.trueRuns : spec.falseRuns);
+export function evaluateIf(field: Extract<FieldSpec, { type: "IF" }>): Run[] {
+  const spec = withMergeValues(field, (f) => mergeFieldLabel(f.args[0] ?? "")); // those that have no value
+  const [chosen, other] = compare(spec.operandA, spec.op, spec.operandB) ? [spec.trueRuns, spec.falseRuns] : [spec.falseRuns, spec.trueRuns];
+  // Without a value it isn't settled yet. If it showed nothing, nobody would know that it is there.
+  const open = spec.operandA !== field.operandA || spec.operandB !== field.operandB;
+  return cloneRuns(open && textOfRuns(chosen) === "" ? other : chosen);
+}
+
+/** How a merge field shows while there is no recipient. */
+export const mergeFieldLabel = (name: string): string => `«${name.replace(/_/g, " ").trim()}»`;
+
+/** An IF whose nested merge fields say what `valueOf` gives for their instruction. */
+export function withMergeValues(spec: Extract<FieldSpec, { type: "IF" }>, valueOf: (field: ParsedFieldInstruction) => string): Extract<FieldSpec, { type: "IF" }> {
+  const fill = (text: string): string => text.replace(NESTED_MERGE_FIELD, (_, field: string) => valueOf(parseFieldInstruction(field)));
+  const runs = (rs: Run[]): Run[] => rs.map((r) => ({ ...r, text: fill(r.text) }));
+  return { ...spec, operandA: fill(spec.operandA), operandB: fill(spec.operandB), trueRuns: runs(spec.trueRuns), falseRuns: runs(spec.falseRuns) };
 }
 
 /** Evaluate a built-in field to its display result. `baseStyle` styles DATE/TIME text. */
@@ -122,6 +137,7 @@ export function evaluateField(spec: FieldSpec, baseStyle: CharStyle, ctx: FieldE
     case "DATE": return { kind: "runs", runs: [{ text: formatFieldDate(ctx.now, spec.format), style: { ...baseStyle } }] };
     case "TIME": return { kind: "runs", runs: [{ text: formatFieldDate(ctx.now, spec.format), style: { ...baseStyle } }] };
     case "IF": return { kind: "runs", runs: evaluateIf(spec) };
+    case "MERGEFIELD": return { kind: "runs", runs: [{ text: mergeFieldLabel(spec.name), style: { ...baseStyle } }] };
     case "REF": return { kind: "runs", runs: [{ text: ctx.shown ?? ctx.refText?.(spec.bookmark) ?? spec.bookmark, style: { ...baseStyle } }] };
     case "SEQ":
     case "STYLEREF":
@@ -211,9 +227,16 @@ export function parseFieldSpec(parsed: ParsedFieldInstruction, baseStyle: CharSt
       if (!level || hasOtherFormat(parsed.raw) || ["l", "n", "p", "r", "t", "w"].some((s) => hasSwitch(parsed.raw, s))) return undefined;
       return hasSwitch(parsed.raw, "s") ? { type: "STYLEREF", level, number: true } : { type: "STYLEREF", level };
     }
+    case "MERGEFIELD": {
+      const name = parsed.args[0];
+      return name && !name.startsWith("\\") ? { type: "MERGEFIELD", name } : undefined;
+    }
     default: return undefined;
   }
 }
+
+/** An operand of an IF is one argument, also with blanks in it or nothing at all. */
+const operand = (text: string): string => (text === "" || (/\s/.test(text) && !/^\{[^{}]*\}$/.test(text)) ? `"${text}"` : text);
 
 /** Synthesize the verbatim instruction for a typed spec (inverse of parseFieldSpec). */
 export function buildInstruction(spec: FieldSpec): string {
@@ -222,7 +245,7 @@ export function buildInstruction(spec: FieldSpec): string {
     case "NUMPAGES": return ` NUMPAGES \\* MERGEFORMAT `;
     case "DATE": return ` DATE \\@ "${spec.format}" `;
     case "TIME": return ` TIME \\@ "${spec.format}" `;
-    case "IF": return ` IF ${spec.operandA} ${spec.op} ${spec.operandB} "${textOfRuns(spec.trueRuns)}" "${textOfRuns(spec.falseRuns)}" `;
+    case "IF": return ` IF ${operand(spec.operandA)} ${spec.op} ${operand(spec.operandB)} "${textOfRuns(spec.trueRuns)}" "${textOfRuns(spec.falseRuns)}" `;
     case "REF": {
       const letter = REF_SHOW.find(([, s]) => s === spec.show)?.[0];
       return ` REF ${spec.bookmark}${letter ? ` \\${letter}` : ""} \\h `;
@@ -233,6 +256,7 @@ export function buildInstruction(spec: FieldSpec): string {
         `${spec.start !== undefined ? ` \\r ${spec.start}` : ""}${spec.resetLevel !== undefined ? ` \\s ${spec.resetLevel}` : ""} `;
     case "STYLEREF": return spec.number ? ` STYLEREF ${spec.level} \\s ` : ` STYLEREF "Heading ${spec.level}" `;
     case "PAGEREF": return ` PAGEREF ${spec.bookmark} \\h `;
+    case "MERGEFIELD": return ` MERGEFIELD ${wordFieldName(spec.name)} \\* MERGEFORMAT `;
   }
 }
 

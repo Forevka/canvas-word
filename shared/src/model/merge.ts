@@ -129,6 +129,9 @@ function collectBlockIds(blocks: readonly Block[], into: Map<string, string>): v
     into.set(b.id, freshId());
     if (b.kind === "table") {
       for (const row of b.rows) for (const cell of row.cells) collectBlockIds(cell.blocks, into);
+    } else if (b.kind === "shape") {
+      if (b.text) collectBlockIds(b.text.blocks, into);
+      if (b.group) collectBlockIds(b.group.children.map((c) => c.shape), into);
     } else if (b.kind === "paragraph" && b.style.sectionBreak) {
       for (const key of BAND_CONTAINERS) {
         const band = b.style.sectionBreak.props[key];
@@ -230,6 +233,8 @@ function cloneBlock(block: Block, ctx: Ctx): Block {
       // geometry/fill/stroke are immutable value objects (replaced wholesale on
       // edit), so a shallow copy is safe. drawingId is de-duped on export.
       const out: ShapeBlock = { ...block, id };
+      if (block.text) out.text = { ...block.text, blocks: block.text.blocks.map((p) => cloneBlock(p, ctx) as Paragraph) };
+      if (block.group) out.group = { ...block.group, children: block.group.children.map((c) => ({ ...c, shape: cloneBlock(c.shape, ctx) as ShapeBlock })) };
       if (out.fieldId) out.fieldId = remap(ctx.fields, out.fieldId);
       out.sdtPath = clonePath(block.sdtPath, ctx.sdts);
       return out;

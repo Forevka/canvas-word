@@ -3,7 +3,7 @@
 
 import type { Block, CellBorder, CellBorders, CharStyle, EquationBlock, FieldDef, FieldSpec, GridSlot, ImageBlock, MathEquation, ParaStyle, Paragraph, Run, RowProps, SdtProps, SdtType, ShapeBlock, ShapeGroupChild, ShapePreset, ShapeTextBody, TableBlock, TableCell, TableGrid, TableRow, TableStyle, TocOptions, TocSwitches } from "@cw/shared";
 import { bakeTableStyleRows, DEFAULT_TBL_LOOK, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "@cw/shared";
-import { buildTocParagraphs, buildTocInstruction, buildInstruction, evaluateField, applyOps, isDerivedField, parseFieldInstruction, parseFieldSpec, resolveReferences } from "@cw/shared";
+import { buildTocParagraphs, buildTocInstruction, buildInstruction, evaluateField, applyOps, isDerivedField, isMergeField, parseFieldInstruction, parseFieldSpec, resolveReferences } from "@cw/shared";
 import type { BookmarkRange, DocPosition, DocSelection, GridRect } from "@cw/shared";
 import { isCollapsed, BAND_CONTAINERS } from "@cw/shared";
 import type { ImagePropsPatch, Op, SectionGeometry, ShapePropsPatch, TablePropsPatch } from "@cw/shared";
@@ -90,12 +90,15 @@ function orderedRange(state: EditorState, sel: DocSelection): [DocPosition, DocP
   return [sel.focus, sel.anchor];
 }
 
-/** The field a place is inside of, if its text is worked out (references.ts): what is
- *  typed into it wouldn't show, so nothing is. */
-function derivedFieldAround(doc: EditorState["doc"], at: DocPosition): { start: number; end: number } | null {
+/** Is the text of this field worked out (references.ts) or different in each letter (a merge
+ *  field)? Then it is one piece for typing: what is typed into it would be lost. */
+const isOnePiece = (def: FieldDef | undefined): boolean => isDerivedField(def?.spec) || isMergeField(def);
+
+/** The field of that kind a place is inside of. */
+function wholeFieldAround(doc: EditorState["doc"], at: DocPosition): { start: number; end: number } | null {
   const runs = blockById(doc, at.blockId)?.runs ?? [];
   const id = at.offset > 0 ? styleOfCharAt(runs, at.offset)?.fieldId : undefined;
-  if (id === undefined || styleOfCharAt(runs, at.offset - 1)?.fieldId !== id || !isDerivedField(doc.fields?.[id]?.spec)) return null;
+  if (id === undefined || styleOfCharAt(runs, at.offset - 1)?.fieldId !== id || !isOnePiece(doc.fields?.[id])) return null;
   const range = findFieldRanges(doc, id).find((r) => r.blockId === at.blockId && r.start < at.offset && at.offset < r.end);
   return range ?? null;
 }
@@ -106,10 +109,10 @@ function derivedFieldAround(doc: EditorState["doc"], at: DocPosition): { start: 
  *  Returns null for unsupported shapes: ranges that cross a table-cell
  *  boundary cannot be structurally merged. */
 function deleteRangeOps(state: EditorState, from: DocPosition, to: DocPosition): Op[] | null {
-  // Part of a number that we work out can't go: the whole field does.
+  // Part of such a field can't go: the whole field does.
   if (from.blockId !== to.blockId || from.offset !== to.offset) {
-    from = { ...from, offset: derivedFieldAround(state.doc, from)?.start ?? from.offset };
-    to = { ...to, offset: derivedFieldAround(state.doc, to)?.end ?? to.offset };
+    from = { ...from, offset: wholeFieldAround(state.doc, from)?.start ?? from.offset };
+    to = { ...to, offset: wholeFieldAround(state.doc, to)?.end ?? to.offset };
   }
   if (from.blockId === to.blockId) {
     if (from.offset === to.offset) return [];
@@ -154,13 +157,13 @@ export function withSelectionDeleted(
   const sel = state.selection;
   if (!sel) return null;
   if (isCollapsed(sel)) {
-    const field = derivedFieldAround(state.doc, sel.focus);
+    const field = wholeFieldAround(state.doc, sel.focus);
     return { ops: [], at: field ? { ...sel.focus, offset: field.end } : sel.focus };
   }
   const [from, to] = orderedRange(state, sel);
   const ops = deleteRangeOps(state, from, to);
   if (ops === null) return null;
-  return { ops, at: { ...from, offset: derivedFieldAround(state.doc, from)?.start ?? from.offset } };
+  return { ops, at: { ...from, offset: wholeFieldAround(state.doc, from)?.start ?? from.offset } };
 }
 
 export const tr = (ops: Op[], selectionAfter: DocSelection | null, origin: TransactionOrigin): Transaction => ({
@@ -284,10 +287,10 @@ function targetOps(doc: EditorState["doc"], fragment: DocFragment, placed: DocPo
   }));
 }
 
-/** The worked-out field that has the character before `offset`. */
-function derivedFieldEnding(doc: EditorState["doc"], blockId: string, offset: number): SdtRange | undefined {
+/** The field of that kind that has the character before `offset`. */
+function wholeFieldEnding(doc: EditorState["doc"], blockId: string, offset: number): SdtRange | undefined {
   const id = styleOfCharAt(blockById(doc, blockId)?.runs ?? [], offset - 1)?.fieldId;
-  if (id === undefined || !isDerivedField(doc.fields?.[id]?.spec)) return undefined;
+  if (id === undefined || !isOnePiece(doc.fields?.[id])) return undefined;
   return findFieldRanges(doc, id).find((r) => r.blockId === blockId && r.start < offset && offset <= r.end);
 }
 
@@ -302,7 +305,7 @@ export function deleteBackward(): Command {
     const { blockId, offset } = sel.focus;
     if (offset > 0) {
       let start = prevGrapheme(textOfBlock(state.doc, blockId), offset);
-      const field = derivedFieldEnding(state.doc, blockId, offset);
+      const field = wholeFieldEnding(state.doc, blockId, offset);
       if (field) start = field.start;
       return tr(
         [{ type: "deleteRange", blockId, start, end: field?.end ?? offset }],
@@ -397,7 +400,7 @@ export function deleteForward(): Command {
     const { blockId, offset } = sel.focus;
     const text = textOfBlock(state.doc, blockId);
     if (offset < text.length) {
-      const field = derivedFieldEnding(state.doc, blockId, offset + 1);
+      const field = wholeFieldEnding(state.doc, blockId, offset + 1);
       const start = field?.start ?? offset;
       return tr([{ type: "deleteRange", blockId, start, end: field?.end ?? nextGrapheme(text, offset) }], caret(blockId, start), "typing");
     }
@@ -1278,7 +1281,7 @@ export function editFieldCmd(fieldId: string, spec: FieldSpec, resolvers?: Cross
 export function updateFieldCmd(fieldId: string, resolvers?: CrossRefResolvers): Command {
   return (state) => {
     const def = state.doc.fields?.[fieldId];
-    if (!def?.spec || def.spec.type === "PAGE" || def.spec.type === "NUMPAGES") return null;
+    if (!def?.spec || def.spec.type === "PAGE" || def.spec.type === "NUMPAGES" || def.spec.type === "MERGEFIELD") return null;
     return editFieldCmd(fieldId, def.spec, resolvers)(state);
   };
 }

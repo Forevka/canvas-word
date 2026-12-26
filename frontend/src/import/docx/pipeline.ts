@@ -2,7 +2,7 @@
 // footer parts) → IR → Document. Pure (no worker/DOM references) so the whole
 // pipeline runs under vitest in Node; worker.ts is just transport around this.
 
-import type { Block, BandContainer, Document, Paragraph, SectionProps } from "@cw/shared";
+import type { Block, BandContainer, Document, FieldDef, Paragraph, SectionProps } from "@cw/shared";
 import { markImportedTocEntries, paragraphsOf, parseTocInstruction, textOfRuns } from "@cw/shared";
 import type { Carried } from "@cw/shared";
 import { carry, CARRY, PartReader, readParts } from "./carry";
@@ -112,14 +112,16 @@ export function runImport(
   const settingsXml = partByRelType(archive, rels, "settings") ?? archive.text("word/settings.xml");
   const settings: ParsedSettings = settingsXml !== undefined ? parseSettings(settingsXml) : { evenAndOdd: false };
   const evenAndOdd = settings.evenAndOdd;
-  mapBands(section, "header", ir.section?.headerRefs, ir.section?.titlePg ?? false, evenAndOdd, archive, rels, mapper, mediaFor, warnings, ir.sdts);
-  mapBands(section, "footer", ir.section?.footerRefs, ir.section?.titlePg ?? false, evenAndOdd, archive, rels, mapper, mediaFor, warnings, ir.sdts);
+  // One registry for the fields of all parts.
+  const fields = ir.fields ?? {};
+  mapBands(section, "header", ir.section?.headerRefs, ir.section?.titlePg ?? false, evenAndOdd, archive, rels, mapper, mediaFor, warnings, ir.sdts, fields);
+  mapBands(section, "footer", ir.section?.footerRefs, ir.section?.titlePg ?? false, evenAndOdd, archive, rels, mapper, mediaFor, warnings, ir.sdts, fields);
 
   // Footnotes: map the bodies of the notes actually referenced (in document
   // order, so numbering matches). Each note's own rels resolve its media/links.
   const footnotePart = partNameByRelType(rels, "footnotes") ?? "word/footnotes.xml";
   const footnoteXml = archive.text(footnotePart);
-  const footnoteIR = footnoteXml !== undefined ? parseFootnotesXml(footnoteXml, footnotePart, warnings, ir.sdts) : new Map();
+  const footnoteIR = footnoteXml !== undefined ? parseFootnotesXml(footnoteXml, footnotePart, warnings, ir.sdts, fields) : new Map();
   const footnotes: Record<string, Paragraph[]> = {};
   if (footnoteIR.size > 0) {
     const footRels = relsOf(archive, footnotePart);
@@ -144,7 +146,7 @@ export function runImport(
   // bodies of the notes actually referenced (document order, so numbering matches).
   const endnotePart = partNameByRelType(rels, "endnotes") ?? "word/endnotes.xml";
   const endnoteXml = archive.text(endnotePart);
-  const endnoteIR = endnoteXml !== undefined ? parseEndnotesXml(endnoteXml, endnotePart, warnings, ir.sdts) : new Map();
+  const endnoteIR = endnoteXml !== undefined ? parseEndnotesXml(endnoteXml, endnotePart, warnings, ir.sdts, fields) : new Map();
   // Walk the refs unconditionally so a document with w:endnoteReference markers
   // but no real note bodies (missing part, only pseudo-notes) still surfaces an
   // endnote-missing warning rather than silently dropping doc.endnotes. The note
@@ -213,7 +215,7 @@ export function runImport(
 
   // Custom (non-built-in) fields captured during the body walk — their result
   // blocks already carry the matching fieldId (see mapToModel).
-  if (ir.fields) doc.fields = ir.fields;
+  if (Object.keys(fields).length > 0) doc.fields = fields;
   settleReferences(doc);
 
   // Document-level settings.xml bits: a non-default tab interval honored at layout,
@@ -260,6 +262,7 @@ function mapStory(
   mediaFor: (rels: Relationships) => MediaStore,
   warnings: WarningSink,
   sdts: Record<string, IRSdtProps>,
+  fields: Record<string, FieldDef>,
 ): Block[] | undefined {
   if (!relId) return undefined;
   const rel = documentRels.get(relId);
@@ -269,7 +272,7 @@ function mapStory(
     return undefined;
   }
   const partRels = relsOf(archive, rel.target);
-  const ir = parseHeaderFooterXml(xml, rel.target, warnings, sdts);
+  const ir = parseHeaderFooterXml(xml, rel.target, warnings, sdts, fields);
   const blocks = mapper.mapBlocks(ir, mediaFor(partRels), linkResolverFor(partRels));
   return blocks.length > 0 ? blocks : undefined;
 }
@@ -289,11 +292,12 @@ function mapBands(
   mediaFor: (rels: Relationships) => MediaStore,
   warnings: WarningSink,
   sdts: Record<string, IRSdtProps>,
+  fields: Record<string, FieldDef>,
 ): void {
   if (!refs) return;
   const slot = (variant: "" | "First" | "Even"): BandContainer => `${kind}${variant}` as BandContainer;
   const set = (container: BandContainer, relId: string | undefined): void => {
-    const story = mapStory(archive, rels, relId, mapper, mediaFor, warnings, sdts);
+    const story = mapStory(archive, rels, relId, mapper, mediaFor, warnings, sdts, fields);
     if (story) section[container] = story;
   };
   set(slot(""), refs.default);

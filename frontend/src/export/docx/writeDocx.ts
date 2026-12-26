@@ -3,13 +3,14 @@
 // caller (blob: URLs resolve only on the main thread).
 
 import { strToU8, zipSync, type Zippable } from "fflate";
-import { isCaptionStyle, resolveReferences, textOfRuns, withPageNumbers, type Block, type Document } from "@cw/shared";
+import { isCaptionStyle, isMergeField, resolveReferences, textOfRuns, withPageNumbers, type Block, type Document } from "@cw/shared";
 import type { ExportResult, ImageBytes } from "../types";
 import { WarningSink } from "../warnings";
 import { buildDocumentXml, type AddBandPart, type ExportBookmarkMark, type PartCtx } from "./documentXml";
 import { contentTypesXml, CT } from "./contentTypes";
 import { footnotesXml } from "./footnotesXml";
 import { endnotesXml } from "./endnotesXml";
+import { noteNumbers } from "./noteNumber";
 import { headerFooterXml } from "./headerFooterXml";
 import { MediaManager } from "./mediaPack";
 import { numberingXml } from "./numberingXml";
@@ -72,8 +73,9 @@ export function writeDocx(
     const point = start.blockId === end.blockId && start.offset === end.offset;
     pushMark(start.blockId, { id, name, kind: "start", offset: start.offset });
     pushMark(end.blockId, { id, kind: "end", offset: end.offset, point });
-    // Those of cross-references are looked for by their name when the file is read.
-    if (!bmNameByBlock.has(start.blockId) && !name.startsWith("_Ref")) bmNameByBlock.set(start.blockId, name);
+    // Those of cross-references are looked for by their name when the file is read, and those
+    // that stand for tracked changes are gone in the end.
+    if (!bmNameByBlock.has(start.blockId) && !/^_(?:Ref|cwrev)/.test(name)) bmNameByBlock.set(start.blockId, name);
   }
   let synthBm = 0;
   const ensureTocBookmark = (blockId: string): string | undefined => {
@@ -125,8 +127,12 @@ export function writeDocx(
     captionStyles: new Set(doc.stylesheet?.styles.filter((s) => isCaptionStyle(doc, s.id)).map((s) => s.id)),
     ...(doc.fields ? { fields: doc.fields } : {}),
     ensureTocBookmark,
+    noteIds: noteNumbers(doc.footnotes, doc.endnotes),
     parts: carriedParts,
   };
+
+  // Of the fields in a header or footer, page numbers are written by their tokens.
+  const mergeFields = doc.fields && Object.fromEntries(Object.entries(doc.fields).filter(([, def]) => isMergeField(def)));
 
   // Header/footer part factory — each band part gets its own rels + media.
   let bandCounter = 0;
@@ -146,6 +152,7 @@ export function writeDocx(
       seenParaIds, // same set — paraIds are unique across body + bands
       seenDrawingIds, // same set — drawing ids are unique across body + bands
       parts: carriedParts,
+      ...(mergeFields ? { fields: mergeFields } : {}),
       fieldTokens: true, // {page}/{pages} -> live PAGE/NUMPAGES fields in bands
     };
     parts[`word/${file}`] = headerFooterXml(blocks, kind, bandCtx);

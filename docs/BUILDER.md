@@ -149,7 +149,7 @@ DocumentBuilder.fromTemplate(docx, opts?: { keepBody, idSeed })  // async (the o
 // inline fields (tagged result run + registered FieldDef):
 .field(spec) .pageField(numFmt?) .numPagesField(numFmt?) .dateField(fmt?) .timeField(fmt?)
 .ifField(a, op, b, ifTrue, ifFalse) .customField(instr, resultText, { name? })
-.crossReference(bookmarkName, { kind: "ref" | "pageRef" | "number" | "position" })
+.crossReference(bookmarkName, { kind: "ref" | "pageRef" | "number" | "position" }) .mergeField(name)
 // inline content controls (SDT):
 .contentControl(props, text) .richTextControl(t) .plainTextControl(t) .checkbox(checked)
 .dropDown(sel, items) .comboBox(sel, items) .dateControl(t, fmt?)
@@ -192,6 +192,9 @@ re-resolves per page (in the body **and** in bands);
 a deterministic date in tests). `customField(instruction, resultText)` is the escape
 hatch for any other field; `crossReference(name)` is sugar over
 it for `REF`/`PAGEREF` to a bookmark. IF branch results are plain text.
+`mergeField("First Name")` stands for a column of the list of recipients of a letter;
+an `ifField` can hold one in braces, as in
+`ifField("{ MERGEFIELD Title }", "=", "", "Hello", "Dear { MERGEFIELD Title }")`.
 
 ### Content controls (SDT)
 

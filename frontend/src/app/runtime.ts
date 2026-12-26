@@ -6,7 +6,7 @@
 import type { SpellcheckOptions } from "../spellcheck/spellcheck";
 import type { GetAuthToken } from "../sync/backend";
 import type { ConnectionState } from "../sync/SyncClient";
-import type { DocSelection, Document, Fragment, ReviewLayer, UserInfo } from "@cw/shared";
+import type { CompareChange, DocSelection, Document, Fragment, ReviewLayer, UserInfo } from "@cw/shared";
 import type { ChildDocument, EditMode, FieldResolver } from "../index";
 import type { DecorationSpec } from "../decorations";
 import type { ExportWarning } from "../export/exportDocument";
@@ -123,6 +123,15 @@ export interface ExportDocxOptions {
   tracked?: TrackedExport;
 }
 
+/** What a comparison found (see `compareWith`). */
+export interface CompareResult {
+  changes: CompareChange[];
+  /** Both versions in one Word file, where every difference is a tracked change. */
+  exportDocx(): Promise<Blob>;
+  /** Close the view, if the user hasn't yet. */
+  close(): void;
+}
+
 export interface EditorHandle {
   getDocument(): Document;
   /** Create a child document sharing this editor's live styles/fonts/theme (see
@@ -142,6 +151,10 @@ export interface EditorHandle {
   exportDocx(options?: ExportDocxOptions): Promise<Blob>;
   /** Export the current document to a PDF Blob. */
   exportPdf(): Promise<Blob>;
+  /** Show what is different in another document, or a Word file, over the editor: this one is
+   *  the older version, the other the newer. The document stays as it is; suggestions in either
+   *  count as accepted. Resolves when the result is shown. */
+  compareWith(other: Document | ArrayBuffer | File): Promise<CompareResult>;
   /** Publish the current document and resolve its shareable link (online only). */
   share(): Promise<string>;
   getDocId(): string | null;

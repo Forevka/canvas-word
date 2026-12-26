@@ -3,7 +3,7 @@ import {
   applyEdit, applyOps, restoreBookmarks, bodyParagraphs, buildCaptionList, buildInstruction, buildTocInstruction, buildTocParagraphs, captionLabels, captionsOf,
   headingListDefinition, headingNumberingOf, makeDefaultStylesheet, mergeDocuments, MISSING_REFERENCE, modelRange, NO_CAPTIONS,
   parseFieldInstruction, parseFieldSpec, parseTocInstruction, referenceTargets, resolveReferences, textOfRuns, toModelOffset, toShownOffset,
-  transformOp, type Block, type Document, type FieldSpec, type Op, type Paragraph, type Run, type TableBlock,
+  transformOp, withPageNumbers, type Block, type Document, type FieldSpec, type Op, type Paragraph, type Run, type TableBlock,
 } from "./index";
 import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "./model/defaults";
 
@@ -202,6 +202,12 @@ describe("cross-references", () => {
     for (const s of ["REF _Ref1 \\r \\p \\h", "SEQ Figure \\h", "SEQ Figure \\* CardText", "SEQ Figure other", "STYLEREF \"My style\"", "REF _Ref1 \\* Upper"]) expect(parse(s), s).toBeUndefined();
     expect(parse("REF _Ref1 \\h  \\* MERGEFORMAT ")).toEqual(ref("_Ref1"));
   });
+});
+
+it("keeps bookmarks where they are when page numbers are filled in", () => {
+  const d = new Doc().add("a", ["On page ", ["f", { type: "PAGEREF", bookmark: "b" }], ", see there."]).add("b", ["There"]).bookmark("b", "b", 0, 5).bookmark("see", "a", 11, 14);
+  const { blocks, bookmarks } = withPageNumbers(d.doc, () => 121);
+  expect(textOfRuns((blocks[0] as Paragraph).runs).slice(bookmarks!.see!.start.offset, bookmarks!.see!.end.offset)).toBe("see");
 });
 
 describe("two people at once", () => {

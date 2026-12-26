@@ -10,6 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Upgrading a server needs `migrate`, which only adds a table: a 0.13 server runs on the same database, so you can go back.
 
 ### Added
+- **Compare**: see what is different in another version of a document, with tables, notes, headers and footers, moved
+  paragraphs and formatting. Review ▸ Compare takes a Word file or an earlier version, the version history has
+  "Compare with now", and hosts have `compareWith()`. The result is a view of its own, and can be saved as a Word file in
+  which every difference is a tracked change.
+- **Mail merge**: the new **Mailings** tab writes one letter to many people. Recipients come from a CSV, TSV or Excel file,
+  from cells copied out of a spreadsheet, or are typed in. Fields and rules ("if Title is empty, then …") go into the
+  text, the preview shows the letter of each recipient without touching the document, and the letters come out as one
+  Word file or PDF with page numbers of their own, or as separate files in a zip. All of it happens on the page: the
+  list is never sent anywhere and isn't saved in the document.
+- **Mail merge fields**: `MERGEFIELD` fields of a Word file, also within conditions, headers and notes, are shown as
+  «Name» on a light background and written back as fields. `mergeField()` in the builder and `MergeField()` in .NET.
 - **Server: webhooks about comments and suggestions**: `comment.created`, `comment.replied`, `comment.resolved`,
   `comment.reopened`, `suggestion.created` and `suggestion.resolved`. They say who did it, in which document and thread,
   the text and the passage it is about, and who else took part, so that you know whom to notify. Suggestions are
@@ -35,6 +46,7 @@ Upgrading a server needs `migrate`, which only adds a table: a 0.13 server runs 
 
 ### Changed
 - The toolbar has a **References** tab (table of contents and notes, which were under Insert) and a **Review** tab.
+- What is typed right before or after a field isn't part of the field any more.
 - Server: `POST /admin/webhooks` refuses events that don't exist, and `PATCH /admin/webhooks/:id` can change `events`.
 - Server: people who can only read or comment aren't added to the list of users any more.
 - Server, for your own code: a `ChangeStore` of your own needs `getBrief`, `getDocumentInfo`, `setWebhookEvents`,
@@ -42,6 +54,11 @@ Upgrading a server needs `migrate`, which only adds a table: a 0.13 server runs 
   takes the whole envelope.
 
 ### Fixed
+- Word couldn't open a .docx with a footnote or endnote that was added in the editor or by the builder.
+- In a saved .docx, a section in the middle of a document had no headers and footers, and the page size and margins of
+  an empty Word document unless it had its own.
+- A line break within a paragraph (Shift+Enter) made a .docx that Word couldn't open.
+- A saved .docx with suggestions in a heading could have a table of contents that pointed nowhere.
 - People with the role `comment` get a toolbar with what they can use, not one in which nothing works. **Review** has a
   **New comment** button. Who can only view or comment no longer gets the floating bars for formatting.
 - The menus of the toolbar have the toolbar's font, on pages with another one of their own too.

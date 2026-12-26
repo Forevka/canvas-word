@@ -331,18 +331,14 @@ function resolve(doc: Document): References {
     }
   }
   if (paragraphs.size === 0) return { doc, ranges, shown };
-  const now = withParagraphs(doc, paragraphs);
-  if (doc.bookmarks) {
-    const move = (p: DocPosition): DocPosition => ({ ...p, offset: toShownOffset(ranges.get(p.blockId), p.offset) });
-    now.bookmarks = Object.fromEntries(Object.entries(doc.bookmarks).map(([name, r]) => [name, { ...r, start: move(r.start), end: move(r.end) }]));
-  }
-  return { doc: now, ranges, shown };
+  return { doc: withParagraphs(doc, paragraphs, ranges), ranges, shown };
 }
 
 /** The document with the page numbers of its page references filled in, for a file: on
  *  screen the layout shows them. */
 export function withPageNumbers(doc: Document, pageOf: (blockId: string) => number | undefined): Document {
   const paragraphs = new Map<string, Paragraph>();
+  const all = new Map<string, ShownRange[]>();
   const pages = new Map<string, string>(); // by field id
   for (const f of Object.values(doc.fields ?? {})) {
     const at = f.spec?.type === "PAGEREF" ? doc.bookmarks?.[f.spec.bookmark]?.start.blockId : undefined;
@@ -362,9 +358,11 @@ export function withPageNumbers(doc: Document, pageOf: (blockId: string) => numb
       last = r.style.fieldId;
       at = end;
     }
-    if (ranges.length > 0) paragraphs.set(p.id, asShown(p, ranges));
+    if (ranges.length === 0) continue;
+    all.set(p.id, ranges);
+    paragraphs.set(p.id, asShown(p, ranges));
   }
-  return withParagraphs(doc, paragraphs);
+  return withParagraphs(doc, paragraphs, all);
 }
 
 function asShown(p: Paragraph, ranges: ShownRange[]): Paragraph {
@@ -396,7 +394,8 @@ function revisionOf(revision: number, content: (string | number)[]): number {
   return -1 - (((b >>> 0) & 0xfffff) * 0x100000000 + (a >>> 0));
 }
 
-function withParagraphs(doc: Document, paragraphs: ReadonlyMap<string, Paragraph>): Document {
+/** The document with other paragraphs, and its bookmarks where they are in those. */
+function withParagraphs(doc: Document, paragraphs: ReadonlyMap<string, Paragraph>, ranges: ReadonlyMap<string, ShownRange[]>): Document {
   const replace = <B extends Block>(blocks: B[]): B[] => {
     let out: B[] | undefined;
     blocks.forEach((b, i) => {
@@ -430,12 +429,16 @@ function withParagraphs(doc: Document, paragraphs: ReadonlyMap<string, Paragraph
   const notes = (all: Record<string, Paragraph[]>): Record<string, Paragraph[]> =>
     Object.fromEntries(Object.entries(all).map(([id, paras]) => [id, replace(paras)]));
 
+  const move = (p: DocPosition): DocPosition => ({ ...p, offset: toShownOffset(ranges.get(p.blockId), p.offset) });
+  const bookmarks = doc.bookmarks && Object.fromEntries(Object.entries(doc.bookmarks).map(([name, r]) => [name, { ...r, start: move(r.start), end: move(r.end) }]));
+
   const section = { ...doc.section };
   for (const band of BAND_CONTAINERS) if (section[band]) section[band] = replace(section[band]);
   return {
     ...doc,
     section: BAND_CONTAINERS.some((band) => section[band] !== doc.section[band]) ? section : doc.section,
     blocks: replace(doc.blocks),
+    ...(bookmarks ? { bookmarks } : {}),
     ...(doc.footnotes ? { footnotes: notes(doc.footnotes) } : {}),
     ...(doc.endnotes ? { endnotes: notes(doc.endnotes) } : {}),
   };

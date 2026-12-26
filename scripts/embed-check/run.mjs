@@ -63,7 +63,7 @@ try {
     assert.equal(fonts.length, 28, "one module per font");
     const editor = js.find((f) => f.startsWith("editorApp-"));
     const workers = readdirSync(join(dist, "assets")).filter((f) => f.startsWith("worker-"));
-    assert.equal(workers.length, 3, "each worker is a single file, because bundlers don't split workers by default");
+    assert.equal(workers.length, 4, "each worker is a single file, because bundlers don't split workers by default");
     const actual = {
       tarball: statSync(join(project, filename)).size,
       editorGzip: gz(editor),

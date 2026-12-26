@@ -6,7 +6,7 @@ import { AuthError, Backend, BackendError } from "./sync/backend";
 import { createVersionHistory } from "./ui/versionHistory";
 import { onlineBadge } from "./sync/onlineBadge";
 import { SyncClient } from "./sync/SyncClient";
-import { createEditor, type CurrentFormat, type EditMode, type InspectorProbe } from "./index";
+import { createEditor, type CurrentFormat, type Editor, type EditMode, type InspectorProbe } from "./index";
 import type { Command } from "./editor/state";
 import type { Paragraph, ShapeDash } from "@cw/shared";
 import { createLayoutEngine } from "./layout/engine";
@@ -20,7 +20,7 @@ import { fontsProgress } from "./app/loadProgress";
 import { uuid } from "./app/uuid";
 import { toolbarFonts } from "./fonts/clones";
 import { createFontRegistry, normalizeFamily } from "./fonts/customRegistry";
-import type { EditorHandle, TrackedExport, WordCanvasRuntime } from "./app/runtime";
+import type { CompareResult, EditorHandle, TrackedExport, WordCanvasRuntime } from "./app/runtime";
 import { buildShell } from "./app/shell";
 import { ensureWordCanvasStyles } from "./ui/styles";
 import { showContextMenu, type MenuEntry } from "./ui/contextMenu";
@@ -61,6 +61,9 @@ import { downloadMedia, fetchChanges, loadCollabDocument, loadCollabReview, loca
 import { attachMentionAutocomplete } from "./review/mentions";
 import { showBusy } from "./app/busyOverlay";
 import { showNotice } from "./app/notice";
+import { downloadBlob } from "./app/download";
+import type { Version } from "./compare/openComparison";
+import type { Mailings } from "./mailMerge/mailings";
 import { emitBuilderCode } from "./codegen/emit";
 // Ribbon/toolbar command set + style helpers + icons — the chrome, not the core.
 // (Hoisted here from the toolbar block; ES imports must be top-level, and the
@@ -471,6 +474,7 @@ console.log(
 );
 
 let syncToolbar: () => void = () => {};
+let mailMergeChanged: () => void = () => {};
 let syncZoom: (zoom: number) => void = () => {};
 let refreshOutline: () => void = () => {};
 let refreshStatus: () => void = () => {};
@@ -647,6 +651,7 @@ const editorOpts = {
     refreshInspector();
     refreshMinimalBar();
     refreshDevPanel();
+    mailMergeChanged();
   },
   onZoomChange: (z: number) => {
     if (!applyingFit) autoFit = false; // a manual zoom (controls / Ctrl+wheel) exits fit-width mode
@@ -840,6 +845,10 @@ let showShareDialog: (link: string) => void = () => {};
 let toggleActivity: () => void = () => {};
 // Assigned there too: an old version of a document that is no longer open.
 let closeVersionPreview: () => void = () => {};
+let showVersions: () => void = () => {};
+/** A second editor, for looking at another document. */
+const mountReadonly = (host: HTMLElement, shown: Document, onSelectionChange?: (selection: DocSelection | null) => void): Editor =>
+  createEditor(host, shown, { engine: newEngine(), paintOptions: { fontRegistry }, surfaces, readonly: true, theme: config.theme, behavior: config.behavior, ...(onSelectionChange ? { onSelectionChange } : {}) });
 
 // Hand a share link to the embedder's handler, or fall back to the built-in dialog.
 const surfaceShareLink = (link: string, docId: string): void => {
@@ -998,6 +1007,42 @@ const blobFor = (format: ExportFormat, bytes: Uint8Array): Blob =>
 const exportBlob = async (format: ExportFormat, tracked?: TrackedExport): Promise<Blob> => {
   const { bytes } = await exportReviewed(format, tracked);
   return blobFor(format, bytes);
+};
+
+// ---- comparing with another version ----------------------------------------
+
+/** Show what is different between two documents, over the editor and without touching it. */
+const showComparison = async (before: Version, after: Version): Promise<CompareResult> => {
+  const { openComparison } = await import("./compare/openComparison");
+  teardown.signal.throwIfAborted();
+  return openComparison(
+    {
+      root: shell.root,
+      surfaces,
+      signal: teardown.signal,
+      busy: showBusy,
+      mount: mountReadonly,
+      toDocx: async (both, compared) => blobFor("docx", (await exportDocument(both, "docx", config.fonts, config.cjk, undefined, compared)).bytes),
+      // Not to the host's onSave: that is for the document itself.
+      save: (file) => downloadBlob(file, `${currentDocBaseName()} (compared).docx`),
+      onError: (message) => showNotice(message, "warning"),
+      onClosed: () => {
+        if (!teardown.signal.aborted) editor.focus();
+      },
+    },
+    before,
+    after,
+  );
+};
+/** The document as it would be with every suggestion accepted, which is also how a file is read. */
+const documentNow = (): Version => ({ doc: bakeReview(editor.getDocument(), editor.getReview(), "accept"), name: "this document" });
+const compareWith = async (other: Document | ArrayBuffer | File): Promise<CompareResult> => {
+  if (other instanceof ArrayBuffer) return showComparison(documentNow(), { doc: (await importDocx(other.slice(0))).doc, name: "the other document" });
+  if (other instanceof Blob) return showComparison(documentNow(), { doc: (await importDocx(other)).doc, name: other.name });
+  return showComparison(documentNow(), { doc: other, name: "the other document" });
+};
+const reportCompare = (e: unknown): void => {
+  if (!teardown.signal.aborted) showNotice(`Could not compare: ${e instanceof Error ? e.message : String(e)}`, "warning");
 };
 
 // ---- demo toolbar (app chrome, not editor core) ----------------------------
@@ -1941,17 +1986,7 @@ if (toolbar) {
         await runtime.onSave({ blob, bytes, format, warnings });
         return true;
       }
-      const url = URL.createObjectURL(blob);
-      const a = el("a");
-      a.href = url;
-      a.download = `${currentDocBaseName()}.${format}`;
-      // Attach before clicking: a detached <a download> is navigated-to (not
-      // downloaded) in some browsers/headless, which reloads the page.
-      a.style.display = "none";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      downloadBlob(blob, `${currentDocBaseName()}.${format}`);
       return true;
     } catch (err) {
       console.error(`[export-${format}] failed`, err);
@@ -2784,6 +2819,35 @@ if (toolbar) {
     editor.focus();
   }, "font-size:11px;");
 
+  // ===== Mailings tab ======================================================
+  // One letter to many people. All of it is loaded with the first click.
+  const mailingsTab = tab("mailings", "Mailings");
+  let loadingMailings: Promise<Mailings> | undefined;
+  const withMailings = (use: (m: Mailings) => void) => (): void => {
+    loadingMailings ??= import("./mailMerge/mailings").then(({ createMailings }) => createMailings({
+      root: shell.root, surfaces, editor: () => editor, mount: mountReadonly, document: () => bakeReview(editor.getDocument(), editor.getReview(), "reject"), name: currentDocBaseName,
+      openMenu: (items) => void openPop(mergeFieldBtn, menu(items)),
+      fonts: config.fonts, cjk: config.cjk, notice: (text) => showNotice(text, "info"), save: downloadBlob,
+    })).catch((e: unknown) => {
+      loadingMailings = undefined; // another click tries again
+      throw e;
+    });
+    loadingMailings.then((m) => {
+      if (teardown.signal.aborted) return;
+      mailMergeChanged = m.changed;
+      use(m);
+    }).catch((e: unknown) => showNotice(`Could not open this: ${e instanceof Error ? e.message : String(e)}`, "warning"));
+  };
+  const canType = (): boolean => editor.getMode() !== "view";
+  group(mailingsTab, "Letters to");
+  bigBtn(ICONS.recipients, "Recipients", "Recipients — the list of people who get a letter", withMailings((m) => m.recipients()));
+  group(mailingsTab, "Write");
+  const mergeFieldBtn = enable(bigBtn(ICONS.mergeField, "Insert field", "Insert field — a name, an address or anything else from your list", withMailings((m) => m.insertField()), true), canType, "the document can't be changed now");
+  enable(bigBtn(ICONS.mergeRule, "Rule", "Rule — words that depend on the recipient", withMailings((m) => m.rule())), canType, "the document can't be changed now");
+  group(mailingsTab, "Finish");
+  bigBtn(ICONS.mergePreview, "Preview", "Preview — see the letter of each recipient", withMailings((m) => m.preview()));
+  bigBtn(ICONS.mergeFinish, "Finish", "Finish — make the letters as Word or PDF files", withMailings((m) => m.finish()));
+
   // ===== Review tab ========================================================
   const reviewTab = tab("review", "Review");
   group(reviewTab, "Comments");
@@ -2793,6 +2857,24 @@ if (toolbar) {
     else editor.startComment();
   });
   btn(ICONS.comment, "Review pane — comments and suggestions", () => toggleReview());
+  group(reviewTab, "Compare");
+  const compareFile = (): void => {
+    const input = el("input");
+    input.type = "file";
+    input.accept = ".docx";
+    input.addEventListener("change", () => {
+      const file = input.files?.[0];
+      if (file) void compareWith(file).catch(reportCompare);
+    });
+    input.click();
+  };
+  const compareBtn = bigBtn(ICONS.compare, "Compare", "Compare — see what is different in another version of this document", () => {
+    if (!collabId) return compareFile();
+    openPop(compareBtn, menu([
+      { label: "With a Word file…", onClick: compareFile },
+      { label: "With an earlier version…", onClick: () => showVersions() },
+    ]));
+  });
 
   // ===== Table Tools — contextual tab (only while the caret is in a table) ==
   const tableTab = tab("table", "Table Tools", undefined, (f) => f.inTable);
@@ -3272,6 +3354,7 @@ if (toolbar) {
       canWrite: () => access === "write" && !readonly,
       signal: teardown.signal,
       timeAgo,
+      compareWithNow: (old, title) => void showComparison({ doc: old, name: title }, documentNow()).catch(reportCompare),
       mountPreview: (host, old) => {
         const e = createEditor(host, old, { engine: newEngine(), paintOptions: { fontRegistry }, surfaces, readonly: true, theme: config.theme, behavior: config.behavior });
         return () => e.destroy();
@@ -3372,6 +3455,10 @@ if (toolbar) {
       }
     };
     aclose.addEventListener("click", () => toggleActivity());
+    showVersions = (): void => {
+      if (!open) toggleActivity();
+      showNotice("Pick a version or an edit in the list, then “Compare with now”.", "info");
+    };
     if (runtime.view?.activity) toggleActivity(); // closed by default; embedder can open it
   }
 
@@ -6033,6 +6120,7 @@ const handle: EditorHandle = {
   openDocx: (file) => openDocxFile(file),
   exportDocx: (options) => exportBlob("docx", options?.tracked),
   exportPdf: () => exportBlob("pdf"),
+  compareWith: (other) => compareWith(other),
   share: () => goOnlineWithCurrentDoc(),
   getDocId: () => collabId,
   getShareLink: () => shareLink,

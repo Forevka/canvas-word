@@ -471,7 +471,9 @@ export type FieldSpec =
   /** The last heading of a level before here: its text, or with `number` its number. */
   | { type: "STYLEREF"; level: number; number?: true }
   /** The number of the footnote or endnote whose reference the bookmark spans. */
-  | { type: "NOTEREF"; bookmark: string; superscript?: true };
+  | { type: "NOTEREF"; bookmark: string; superscript?: true }
+  /** What a letter says to each recipient: the column `name` of the list of recipients. */
+  | { type: "MERGEFIELD"; name: string };
 
 /** What a REF shows of its target: the text (default), its list number ("number" as it
  *  stands, "fullNumber" with the numbers above it, "relativeNumber" with those that differ

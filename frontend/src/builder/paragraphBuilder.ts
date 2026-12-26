@@ -428,6 +428,12 @@ export class ParagraphBuilder<P extends StoryBuilder> {
     });
   }
 
+  /** What a letter says to each recipient: the column `name` of the list of recipients.
+   *  Shown as «name» until the letters are made. */
+  mergeField(name: string, opts?: { style?: Partial<CharStyle> }): this {
+    return this.emitField({ type: "MERGEFIELD", name }, opts);
+  }
+
   /** A non-built-in (host-resolved) field: verbatim instruction + cached result.
    *  The escape hatch for PAGEREF/REF/SEQ/STYLEREF/etc. (see crossReference). */
   customField(instruction: string, resultText: string, opts?: { name?: string; style?: Partial<CharStyle> }): this {

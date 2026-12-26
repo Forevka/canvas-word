@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from "vitest";
 import { strFromU8, unzipSync } from "fflate";
-import type { Block, Document, Paragraph, TableBlock } from "@cw/shared";
+import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, type Block, type CharStyle, type Document, type Paragraph, type SectionPatch, type TableBlock } from "@cw/shared";
 import { runImport } from "../../import/docx/pipeline";
 import {
   CONTENT_TYPES_XML,
@@ -664,6 +664,36 @@ describe("DOCX export — round trip", () => {
     const secret = p.runs.find((r) => r.text === "secret")!;
     expect(secret.style.hidden).toBe(true);
     expect(p.runs.find((r) => r.text === "shown")!.style.hidden).toBeUndefined();
+  });
+
+  it("numbers notes the way Word can read them, and leaves out a reference to nothing", () => {
+    const text = (runs: Partial<CharStyle>[]): Paragraph => ({ kind: "paragraph", id: "p", revision: 0, runs: runs.map((s) => ({ text: "1", style: { ...DEFAULT_CHAR_STYLE, ...s } })), style: { ...DEFAULT_PARA_STYLE } });
+    const { bytes } = writeDocx({
+      section: { pageWidthPx: 816, pageHeightPx: 1056, marginPx: { top: 96, right: 96, bottom: 96, left: 96 } },
+      blocks: [text([{ footnoteRef: "a3f9-1c" }, { footnoteRef: "fn7" }, { footnoteRef: "gone" }, { endnoteRef: "a3f9-1d" }])],
+      footnotes: { "a3f9-1c": [text([{}])], fn7: [text([{}])] }, endnotes: { "a3f9-1d": [text([{}])] },
+    });
+    const ids = (part: string, tag: string): string[] => [...strFromU8(unzipSync(bytes)[`word/${part}.xml`]!).matchAll(new RegExp(`<w:${tag} (?:w:type="[^"]*" )?w:id="([^"]*)"`, "g"))].map((m) => m[1]!);
+    expect(ids("document", "footnoteReference")).toEqual(["8", "7"]);
+    expect(ids("footnotes", "footnote")).toEqual(["-1", "0", "8", "7"]);
+    expect([ids("document", "endnoteReference"), ids("endnotes", "endnote")]).toEqual([["1"], ["-1", "0", "1"]]);
+  });
+
+  it("gives each section its own headers, and one without any the document's", () => {
+    const line = (text: string, props?: SectionPatch): Paragraph => ({
+      kind: "paragraph", id: text, revision: 0, runs: [{ text, style: { ...DEFAULT_CHAR_STYLE } }],
+      style: { ...DEFAULT_PARA_STYLE, ...(props ? { sectionBreak: { type: "nextPage" as const, props } } : {}) },
+    });
+    const section = { pageWidthPx: 794, pageHeightPx: 1123, marginPx: { top: 96, right: 96, bottom: 96, left: 96 }, header: [line("last")] };
+    const { bytes } = writeDocx({ section, blocks: [line("a", { header: [line("first")], footer: [line("foot")] }), line("b", {}), line("c")] });
+    const parts = unzipSync(bytes);
+    const rels = strFromU8(parts["word/_rels/document.xml.rels"]!);
+    const bands = strFromU8(parts["word/document.xml"]!).split("<w:sectPr").slice(1).map((s) => [...s.matchAll(/<w:(header|footer)Reference [^>]*r:id="([^"]+)"/g)].map(([, kind, id]) => {
+      const target = new RegExp(`<Relationship [^>]*Id="${id}"[^>]*>`).exec(rels)![0].match(/Target="([^"]+)"/)![1]!;
+      return `${kind}: ${strFromU8(parts[`word/${target}`]!).replace(/<[^>]+>/g, "").trim()}`;
+    }));
+    expect(bands).toEqual([["header: first", "footer: foot"], ["header: last", "footer: "], ["header: last", "footer: "]]);
+    expect(strFromU8(parts["word/document.xml"]!).match(/<w:pgSz w:w="11910" w:h="16845"\/><w:pgMar w:top="1440"/g)).toHaveLength(3);
   });
 
   it("produces an archive the importer reads without error", () => {

@@ -12,7 +12,7 @@ import { isCollapsed, colorForId, userDisplayName, freshId, DEFAULT_CHAR_STYLE }
 import type { ResolvedBehavior, ResolvedTheme } from "./config";
 import { ZOOM_STEP } from "./uiConstants";
 import { adoptDocument, applyEdit, completeOp, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op } from "@cw/shared";
-import { bandParagraphs, blockById, buildTableGrid, containerListOf, gridOriginOfCell, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
+import { bandParagraphs, blockById, buildTableGrid, containerListOf, gridOriginOfCell, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
 import { isDerivedField, isHiddenBookmark, resolveReferences, toModelOffset } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
 import { createLayoutEngine, type LayoutEngine } from "./layout/engine";
@@ -43,7 +43,7 @@ import { pageOfBlock } from "./layout/pages";
 import { computeTocEdits } from "./recalc/recalcToc";
 import { createSdtPopup } from "./editor/sdtPopup";
 import { createCommentController } from "./editor/commentController";
-import { createPaintLayer, type RemoteCaret, type PaintLayerOptions } from "./paint/renderer";
+import { createPaintLayer, type RemoteCaret, type PaintLayerOptions, type ReviewDecorations } from "./paint/renderer";
 import { createChildDocument, type ChildDocument, type StyleContext } from "./child/childDocument";
 export type { ChildDocument, ChildContent, ChildRenderOptions, ChildEditorHandle, StyleContext } from "./child/childDocument";
 import { createSelectionController } from "./input/selectionController";
@@ -512,6 +512,10 @@ export interface Editor {
   seedReview(layer: ReviewLayer): void;
   /** Scroll to and select a suggestion or comment thread by id (panel "go to"). */
   revealReview(id: string): void;
+  /** Draw this over the pages instead of the review layer: for a view with changes of its own. */
+  drawReview(draw: (tree: LayoutTree) => ReviewDecorations): void;
+  /** Scroll until this part of a page is in the middle. */
+  revealRect(rect: Rect): void;
   acceptSuggestion(id: string): void;
   rejectSuggestion(id: string): void;
   acceptAllSuggestions(): void;
@@ -2003,10 +2007,12 @@ export function createEditor(
     return res.inverse;
   };
 
+  let reviewDrawing: ((tree: LayoutTree) => ReviewDecorations) | null = null;
+
   /** Recompute + repaint review decorations from the current layer + layout
    *  tree (metric-neutral → repaint only, like search highlights). */
   const refreshReviewDecorations = (): void => {
-    paint.setReviewDecorations(decorate(review, tree, scope()));
+    paint.setReviewDecorations(reviewDrawing ? reviewDrawing(tree) : decorate(review, tree, scope()));
   };
 
   /** Recompute + repaint embedder custom decorations against the current layout
@@ -3521,7 +3527,9 @@ export function createEditor(
     };
     const inlineFieldId = focus ? fieldAtPosition(doc, focus) : null;
     const inlineFieldDef = inlineFieldId ? doc.fields?.[inlineFieldId] : undefined;
-    if (focus && inlineFieldDef?.kind === "builtin" && inlineFieldDef.spec) {
+    if (isMergeField(inlineFieldDef)) {
+      // Filled in for each recipient: nothing here to set or to update.
+    } else if (focus && inlineFieldDef?.kind === "builtin" && inlineFieldDef.spec) {
       const def = inlineFieldDef;
       const spec = def.spec!;
       const f = focus;
@@ -4594,6 +4602,11 @@ export function createEditor(
       setSelection({ anchor: range.start, focus: range.whole ? { ...range.end, offset: textOfRuns(blockById(doc, range.end.blockId)!.runs).length } : range.end });
       paint.ensureVisible(rect, "center");
     },
+    drawReview: (draw: (tree: LayoutTree) => ReviewDecorations): void => {
+      reviewDrawing = draw;
+      refreshReviewDecorations();
+    },
+    revealRect: ({ pageIndex, x, y, height }: Rect): void => paint.ensureVisible({ pageIndex, x, y, height }, "center"),
     revealReview: (id: string): void => {
       const anchor = (review.suggestions.find((s) => s.id === id) ?? review.threads.find((t) => t.id === id))?.anchor;
       if (!anchor || !blockById(doc, anchor.start.blockId)) return;

@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { Document, Paragraph } from "@cw/shared";
-import { applyOp } from "@cw/shared";
+import { applyOp, fillDocument, textOfRuns } from "@cw/shared";
 import { runImport } from "../import/docx/pipeline";
+import { copiedFragment } from "../input/clipboard";
 import { CONTENT_TYPES_XML, documentXml, drawingXml, makeDocx, PNG_1PX, REL_TYPES, relsXml, simpleDocx, styledDocx, stylesPartXml } from "../import/docx/fixture";
 import { parseOoxmlFragment } from "../import/docx/fragment";
-import { editFieldCmd, fieldAtBlock, insertFieldCmd, insertTocCmd, replaceFieldResultCmd, setTocSwitchesCmd, updateTocFieldCmd } from "./commands";
+import { deleteBackward, deleteForward, editFieldCmd, fieldAtBlock, insertFieldCmd, insertFragment, insertText, insertTocCmd, replaceFieldResultCmd, setTocSwitchesCmd, updateTocFieldCmd } from "./commands";
 import type { EditorState } from "./state";
 
 const fld = (t: string): string => `<w:r><w:fldChar w:fldCharType="${t}"/></w:r>`;
@@ -271,5 +272,34 @@ describe("insertFieldCmd / editFieldCmd (inline built-in fields)", () => {
     const doc2 = apply({ doc: doc1, selection: null }, editFieldCmd(fid, { type: "PAGE", numFmt: "roman" }));
     expect(para0(doc2).runs.some((x) => x.text === "{page:roman}" && x.style.fieldId === fid)).toBe(true);
     expect(doc2.fields?.[fid]?.instruction).toContain("roman");
+  });
+
+  describe("a merge field", () => {
+    const start = helloDoc();
+    const doc = apply({ doc: start, selection: caretEnd(start) }, insertFieldCmd({ type: "MERGEFIELD", name: "First_Name" }));
+    const { id } = para0(doc);
+    const end = textOfRuns(para0(doc).runs).length;
+    const at = (offset: number, to = offset): EditorState => ({ doc, selection: { anchor: { blockId: id, offset }, focus: { blockId: id, offset: to } } });
+    const parts = (d: Document): [string, boolean][] => para0(d).runs.map((r) => [r.text, r.style.fieldId !== undefined]);
+
+    it("isn't made longer by what is typed beside it or in it", () => {
+      expect(parts(doc)).toEqual([["Hello", false], ["«First Name»", true]]);
+      expect(parts(apply(at(end), insertText(", ")))).toEqual([["Hello", false], ["«First Name»", true], [", ", false]]);
+      expect(parts(apply(at(end - 3), insertText("!")))).toEqual([["Hello", false], ["«First Name»", true], ["!", false]]);
+      expect(parts(apply(at(5), insertText(" ")))).toEqual([["Hello ", false], ["«First Name»", true]]);
+    });
+
+    it("is still one after it was copied", () => {
+      const fragment = copiedFragment(doc, [para0(doc)], { blockId: id, offset: 4 }, { blockId: id, offset: end });
+      const pasted = apply(at(0), insertFragment(fragment));
+      expect(parts(pasted)).toEqual([["o", false], ["«First Name»", true], ["Hello", false], ["«First Name»", true]]);
+      expect(textOfRuns(para0(fillDocument(pasted, ["First Name"], ["Ada"])).runs)).toBe("oAdaHelloAda");
+      expect(new Set(para0(pasted).runs.flatMap((r) => r.style.fieldId ?? [])).size).toBe(2);
+    });
+
+    it("goes as a whole", () => {
+      for (const d of [apply(at(end), deleteBackward()), apply(at(5), deleteForward()), apply(at(8, end - 2), deleteBackward()), apply(at(8), deleteForward())]) expect(parts(d)).toEqual([["Hello", false]]);
+      expect(parts(apply(at(3, 8), insertText("p")))).toEqual([["Help", false]]);
+    });
   });
 });
