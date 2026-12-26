@@ -248,7 +248,8 @@ Per-op rewrite rules:
 
 **Moved pages.** Moving a page is one suggestion in the pane, "Page layout" as well. Rejecting it
 moves the blocks back with the text they have by then. Where an older editor made the suggestion,
-a move is known by the same block going and coming in one step.
+a move is known by the same block going and coming in one step. In general, once structural
+changes are undone, a text record only deletes what is still its own text (`settle`).
 
 **Known limits when several people work on a table or page at once.** Text typed into a row or
 column at the moment somebody deletes it doesn't come back when that deletion is rejected. When

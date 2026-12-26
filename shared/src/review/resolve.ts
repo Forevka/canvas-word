@@ -37,6 +37,15 @@ function stretches(doc: Document, { start, end }: Suggestion["anchor"]): { p: Pa
 const deleteAnchorOp = (doc: Document, s: Suggestion): Op[] =>
   stretches(doc, s.anchor).map(({ p, from, to }) => ({ type: "deleteRange", blockId: p.id, start: from, end: to }));
 
+const anchoredText = (doc: Document, s: Suggestion): string => stretches(doc, s.anchor).map(({ p, from, to }) => textOfRuns(p.runs).slice(from, to)).join("");
+
+/** Whether `now` is `before`, or what is left of it. */
+function isLeftOf(now: string, before: string): boolean {
+  let i = 0;
+  for (let k = 0; i < now.length && k < before.length; k++) if (now[i] === before[k]) i++;
+  return i === now.length;
+}
+
 /** Re-apply a format suggestion's inverse patch over its anchor (reject). */
 function formatRejectOp(doc: Document, s: Suggestion): Op[] {
   if (!s.inverse) return [];
@@ -254,6 +263,7 @@ function settle(doc: Document, review: ReviewLayer, which: readonly Suggestion[]
   let last: { doc: Document; groupId?: string | undefined } = { doc };
   const moves = movesIn(which);
   const onTheWay = new Map<string, Block>();
+  const texts = new Map(structural.length > 0 ? text.map((s) => [s.id, anchoredText(doc, s)]) : []);
   const ops: Op[] = [];
   const reviewOps: ReviewOp[] = [];
   for (const s of [...structural, ...text]) {
@@ -262,6 +272,10 @@ function settle(doc: Document, review: ReviewLayer, which: readonly Suggestion[]
     last = { doc: runDoc, groupId };
     const r = one(runDoc, runReview, id, was, moves.has(s) ? onTheWay : undefined);
     if (!r) continue;
+    // What came back can have other text at that place: then it stays.
+    const about = texts.get(id);
+    const now = about !== undefined && runReview.suggestions.find((x) => x.id === id);
+    if (r.ops.length > 0 && now && !isLeftOf(anchoredText(runDoc, now), about)) r.ops = [];
     for (const op of r.ops) {
       const res = applyOp(runDoc, op);
       runDoc = res.doc;
