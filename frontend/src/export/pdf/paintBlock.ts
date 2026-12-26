@@ -9,6 +9,7 @@ import { DEFAULT_CHAR_STYLE } from "@cw/shared";
 import type { LineBox, Page, PlacedBlock, PlacedShape, PlacedTableCell, PlacedWatermark } from "../../layout/layoutTree";
 import type { MathBox } from "../../layout/math/mathBox";
 import { isHuge } from "../../media/imageSize";
+import { checkPng } from "./png";
 import { MATH_FONT_FAMILY } from "../../fonts/clones";
 import {
   cellBorderDash,
@@ -670,6 +671,7 @@ interface OpenableImageDoc {
 function drawImage(doc: PDFKit.PDFDocument, buf: Buffer, x: number, y: number, w: number, h: number): void {
   // pdfkit takes a PNG with transparency (colour type 4 or 6) or interlacing apart, with twice the bytes.
   if (isHuge(buf, buf[0] === 0x89 && (buf[25]! >= 4 || buf[28]) ? 8 : 4)) throw new Error("too many pixels");
+  if (buf[0] === 0x89) checkPng(buf);
   const cs = jpegColorSpace(buf);
   if (cs) {
     const img = (doc as unknown as OpenableImageDoc).openImage(buf);
