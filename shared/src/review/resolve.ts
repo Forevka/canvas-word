@@ -15,9 +15,9 @@ import type { Block, Document, Paragraph } from "../model/document";
 import { blockById, blockExists, blockIndexOf, containerListOf, locateParagraph, textOfRuns } from "../model/text";
 import { sameContent } from "../transform";
 import { columnTakenBack } from "../transformTables";
-import type { ReviewLayer, Suggestion } from "./model";
+import { rangesOf, type ReviewAnchor, type ReviewLayer, type Suggestion } from "./model";
 import { applyReviewOp, type ReviewOp } from "./ops";
-import { isPageLayout, pageLayoutRejectOps, pageLayoutStays, withoutRejected } from "./pageLayout";
+import { isPageLayout, isParagraphLook, pageLayoutRejectOps, pageLayoutStays, withoutRejected } from "./pageLayout";
 import { rebaseReview } from "./rebase";
 
 export interface Resolution {
@@ -25,17 +25,17 @@ export interface Resolution {
   reviewOps: ReviewOp[];
 }
 
-/** Where a suggestion's text is: in several paragraphs, once somebody divided the one it was in. */
-function stretches(doc: Document, { start, end }: Suggestion["anchor"]): { p: Paragraph; from: number; to: number }[] {
+/** A range by paragraphs: it can be in several, once somebody divided the one it was in. */
+export function stretches(doc: Document, { start, end }: ReviewAnchor): { p: Paragraph; from: number; to: number }[] {
   const around = blocksAround(doc, start.blockId);
   const [i, j] = [start.blockId, end.blockId].map((id) => around.findIndex((b) => b.id === id)) as [number, number];
   if (i < 0 || j < 0) return [];
   return around.slice(i, j + 1).flatMap((p, k) => (p.kind === "paragraph" ? [{ p, from: k === 0 ? start.offset : 0, to: i + k === j ? end.offset : textOfRuns(p.runs).length }] : [])).filter((x) => x.to > x.from);
 }
 
-/** A real deletion of a suggestion's anchored text. The paragraphs stay. */
+/** A real deletion of a suggestion's text, from the last to the first. The paragraphs stay. */
 const deleteAnchorOp = (doc: Document, s: Suggestion): Op[] =>
-  stretches(doc, s.anchor).map(({ p, from, to }) => ({ type: "deleteRange", blockId: p.id, start: from, end: to }));
+  rangesOf(s).flatMap((r) => stretches(doc, r)).reverse().map(({ p, from, to }) => ({ type: "deleteRange", blockId: p.id, start: from, end: to }));
 
 /** Re-apply a format suggestion's inverse patch over its anchor (reject). */
 function formatRejectOp(doc: Document, s: Suggestion): Op[] {
@@ -137,36 +137,54 @@ const drop = (id: string): ReviewOp => ({ type: "removeSuggestion", id });
  *  An older editor doesn't say so (`moved`), but then the block is the same in both. */
 function movesIn(suggestions: readonly Suggestion[]): Set<Suggestion> {
   const moves = new Set<Suggestion>();
+  const key = (groupId: string | undefined, blockId: string): string => `${groupId} ${blockId}`;
+  const removals = new Map(suggestions.flatMap((s) => (s.structural?.op.type === "removeBlock" ? [[key(s.groupId, s.structural.op.blockId), s] as const] : [])));
   for (const came of suggestions) {
     const op = came.structural?.op;
     if (op?.type !== "insertBlock" || came.groupId === undefined) continue;
-    const went = suggestions.find((s) => s.groupId === came.groupId && s.structural?.op.type === "removeBlock" && s.structural.op.blockId === op.block.id);
+    const went = removals.get(key(came.groupId, op.block.id));
     const inverse = went?.structural?.inverse;
     if (went && inverse?.type === "insertBlock" && (op.moved || sameContent(op.block, inverse.block))) moves.add(came).add(went);
   }
   return moves;
 }
 
-/** What is accepted or rejected together with a suggestion: a change of sections or page setup,
- *  or a move, is only whole with everything that was done to the structure in the same step. */
+/** What is accepted or rejected together has the same name. A change of sections or page
+ *  setup, or a move, is only whole with everything that was done to the structure in the same step. What one step did
+ *  to the look of a paragraph and its text, as making it a heading does, is one change. */
+export function wholes(review: ReviewLayer): (s: Suggestion) => string {
+  const pages = new Set([...review.suggestions.filter(isPageLayout), ...movesIn(review.suggestions)].map((s) => s.groupId));
+  const lookOf = (s: Suggestion): string | undefined => (s.kind === "format" ? s.anchor.start.blockId : isParagraphLook(s) ? s.structural!.blockId : undefined);
+  const withPages = new Set(review.suggestions.filter((s) => pages.has(s.groupId) && isParagraphLook(s)).map((s) => `${s.groupId} ${lookOf(s)}`));
+  return (s) => {
+    if (s.groupId === undefined) return s.id;
+    const look = lookOf(s);
+    if (pages.has(s.groupId) && (s.kind === "structural" || withPages.has(`${s.groupId} ${look}`))) return s.groupId;
+    return look === undefined ? s.id : `${s.groupId} ${look}`;
+  };
+}
+
+/** What is accepted or rejected together with a suggestion. */
 export function settledWith(review: ReviewLayer, s: Suggestion): Suggestion[] {
-  if (s.kind !== "structural" || s.groupId === undefined) return [s];
-  const group = review.suggestions.filter((x) => x.kind === "structural" && x.groupId === s.groupId);
-  return group.some(isPageLayout) || movesIn(group).size > 0 ? group : [s];
+  if (s.groupId === undefined) return [s];
+  const group = review.suggestions.filter((x) => x.groupId === s.groupId);
+  const whole = wholes({ ...review, suggestions: group });
+  return group.filter((x) => whole(x) === whole(s));
 }
 
 /** The suggestions to show somebody: one for what is settled together, and none about a block
  *  that is gone, as when somebody deleted what another had inserted. */
 export function shownSuggestions(doc: Document, review: ReviewLayer): Suggestion[] {
-  const whole = new Set(review.suggestions.filter(isPageLayout).map((s) => s.groupId));
+  const whole = wholes(review);
   const seen = new Set<string>();
   return review.suggestions.filter((s) => {
-    if (!s.structural) return true;
-    const { op, blockId } = s.structural;
-    const stays = pageLayoutStays(doc, s) ?? (op.type === "removeBlock" || (op.type === "mergeParagraphs" && s.anchor.start.offset > 0) || blockExists(doc, blockId));
-    if (!stays) return false;
-    if (s.groupId === undefined || !whole.has(s.groupId)) return true;
-    return !seen.has(s.groupId) && !!seen.add(s.groupId);
+    if (s.structural) {
+      const { op, blockId } = s.structural;
+      const stays = pageLayoutStays(doc, s) ?? (op.type === "removeBlock" || (op.type === "mergeParagraphs" && s.anchor.start.offset > 0) || blockExists(doc, blockId));
+      if (!stays) return false;
+    }
+    const name = whole(s);
+    return !seen.has(name) && !!seen.add(name);
   });
 }
 
@@ -239,9 +257,11 @@ function settle(doc: Document, review: ReviewLayer, which: readonly Suggestion[]
   // text records keeps block indices/identities the text anchors reference valid
   // (a structural reject can re-add or remove whole blocks).
   const structural = newestFirst(which);
+  // FORMATS newest first too: each knows how the text looked right before it.
+  const formats = which.filter((s) => s.kind === "format").reverse().sort((a, b) => b.createdAt - a.createdAt);
   // TEXT records back-to-front in document order so earlier ranges stay valid as
   // later ones collapse.
-  const text = which.filter((s) => s.kind !== "structural").sort((a, b) => orderKey(doc, b) - orderKey(doc, a));
+  const text = which.filter((s) => s.kind === "insert" || s.kind === "delete").sort((a, b) => orderKey(doc, b) - orderKey(doc, a));
 
   // Resolve against a RUNNING doc + review: each resolution's core ops are applied
   // to the running doc and the remaining record anchors are rebased through them
@@ -256,7 +276,7 @@ function settle(doc: Document, review: ReviewLayer, which: readonly Suggestion[]
   const onTheWay = new Map<string, Block>();
   const ops: Op[] = [];
   const reviewOps: ReviewOp[] = [];
-  for (const s of [...structural, ...text]) {
+  for (const s of [...structural, ...formats, ...text]) {
     const { id, groupId } = s;
     const was = groupId !== undefined && groupId === last.groupId ? last.doc : runDoc;
     last = { doc: runDoc, groupId };

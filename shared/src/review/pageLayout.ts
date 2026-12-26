@@ -1,6 +1,7 @@
-// Suggested changes of sections, page setup and breaks. Each is a structural record with the op
-// and its inverse, which is what an older editor applies to reject it. Here rejecting takes back
-// only what the suggestion changed, so that what others did to the section meanwhile stays.
+// Suggested changes of sections, page setup and breaks, and of how paragraphs look. Each is a
+// structural record with the op and its inverse, which is what an older editor applies to reject
+// it. Here rejecting takes back only what the suggestion changed, so that what others did
+// meanwhile stays.
 
 import type { Document, Paragraph, ParaStyle, SectionPatch } from "../model/document";
 import { applyOp, type Op, type SectionGeometry } from "../model/ops";
@@ -20,9 +21,9 @@ function same(a: unknown, b: unknown): boolean {
 }
 
 /** What a record changed: the page setup of the last section, the break that a paragraph ends
- *  with, or whether it starts a page or column. */
+ *  with, whether it starts a page or column, or its look: style, alignment, indents and so on. */
 interface Change {
-  of: "page" | "end" | "start";
+  of: "page" | "end" | "start" | "look";
   from: Props | undefined;
   to: Props | undefined;
 }
@@ -35,12 +36,14 @@ function changeOf({ op, inverse }: StructuralChange): Change | null {
   if (op.type !== "setParaStyle" || inverse.type !== "setParaStyle") return null;
   const names = [...Object.keys(op.patch), ...(op.unset ?? [])];
   if (names.includes("sectionBreak")) return { of: "end", from: flat(inverse.patch.sectionBreak), to: flat(op.patch.sectionBreak) };
-  return names.length > 0 && names.every((n) => (STARTS as readonly string[]).includes(n)) ? { of: "start", from: { ...inverse.patch }, to: { ...op.patch } } : null;
+  const starts = names.filter((n) => (STARTS as readonly string[]).includes(n)).length;
+  return names.length > 0 && (starts === 0 || starts === names.length) ? { of: starts ? "start" : "look", from: { ...inverse.patch }, to: { ...op.patch } } : null;
 }
-function opOf(of: Change["of"], blockId: string, value: Props | undefined): Op {
+function opOf({ of, from, to }: Change, blockId: string, value: Props | undefined): Op {
   if (of === "page") return { type: "setSectionProps", geometry: value as unknown as SectionGeometry };
   const { type, ...props } = value ?? {};
-  const patch = of === "start" ? Object.fromEntries(STARTS.map((k) => [k, value?.[k]])) : { sectionBreak: value && ({ type, props: props as SectionPatch } as ParaStyle["sectionBreak"]) };
+  const keys = of === "start" ? STARTS : [...new Set([...Object.keys(from ?? {}), ...Object.keys(to ?? {})])];
+  const patch = of !== "end" ? Object.fromEntries(keys.map((k) => [k, value?.[k]])) : { sectionBreak: value && ({ type, props: props as SectionPatch } as ParaStyle["sectionBreak"]) };
   return wireOps([{ type: "setParaStyle", blockId, patch }])[0]!;
 }
 
@@ -58,8 +61,8 @@ function takenBack(now: Props | undefined, { from, to }: Change): Props | undefi
   return next;
 }
 
-/** The records for the part of an op that concerns pages: each with the place it hangs on. */
-export function pageLayoutChanges(doc: Document, op: Op): { change: StructuralChange; at: DocPosition }[] {
+/** The records for a change of pages, or of how a paragraph looks: each with the place it hangs on. */
+export function layoutChanges(doc: Document, op: Op): { change: StructuralChange; at: DocPosition }[] {
   if (op.type === "setSectionProps") {
     const last = doc.blocks.map((b) => b.kind === "paragraph" && !!b.style.sectionBreak).lastIndexOf(true);
     const blockId = (doc.blocks[last + 1] ?? doc.blocks[last])?.id;
@@ -70,8 +73,10 @@ export function pageLayoutChanges(doc: Document, op: Op): { change: StructuralCh
   }
   const block = op.type === "setParaStyle" ? blockById(doc, op.blockId) : undefined;
   if (op.type !== "setParaStyle" || !block) return [];
-  const changed = (["sectionBreak", ...STARTS] as const).filter((k) => (k in op.patch || op.unset?.includes(k)) && !same(op.patch[k] || undefined, block.style[k] || undefined));
-  return [changed.filter((k) => k === "sectionBreak"), changed.filter((k) => k !== "sectionBreak")].filter((keys) => keys.length > 0).map((keys) => {
+  const names = [...new Set([...Object.keys(op.patch), ...(op.unset ?? [])])] as (keyof ParaStyle)[];
+  const breaks = (["sectionBreak", ...STARTS] as const).filter((k) => names.includes(k) && !same(op.patch[k] || undefined, block.style[k] || undefined));
+  const look = names.filter((k) => k !== "sectionBreak" && !(STARTS as readonly string[]).includes(k) && !same(op.patch[k], block.style[k]));
+  return [breaks.filter((k) => k === "sectionBreak"), breaks.filter((k) => k !== "sectionBreak"), look].filter((keys) => keys.length > 0).map((keys) => {
     const part = (style: Partial<ParaStyle>): Op => wireOps([{ type: "setParaStyle", blockId: block.id, patch: Object.fromEntries(keys.map((k) => [k, style[k]])) }])[0]!;
     // The end of a paragraph takes the break along when the paragraph is divided or joined.
     const offset = keys[0] === "sectionBreak" ? textOfRuns(block.runs).length : 0;
@@ -80,13 +85,16 @@ export function pageLayoutChanges(doc: Document, op: Op): { change: StructuralCh
 }
 
 /** Whether it changes sections, page setup or breaks, or moves a page. */
-export const isPageLayout = (s: Suggestion): boolean => !!s.structural && (("moved" in s.structural.op && !!s.structural.op.moved) || changeOf(s.structural) !== null);
+export const isPageLayout = (s: Suggestion): boolean => !!s.structural && (("moved" in s.structural.op && !!s.structural.op.moved) || !["look", undefined].includes(changeOf(s.structural)?.of));
+
+/** Whether it changes only how a paragraph looks. */
+export const isParagraphLook = (s: Suggestion): boolean => !!s.structural && changeOf(s.structural)?.of === "look";
 
 /** The paragraph that a record's break is at now: when a paragraph is divided or joined, its
  *  end, where the anchor is, takes the break along. */
 function holderOf(doc: Document, s: Suggestion, { of, to }: Change): Paragraph | undefined {
   const own = blockById(doc, s.structural!.blockId);
-  if (of === "start" || !to) return own;
+  if (of === "start" || of === "look" || !to) return own;
   const moved = blockById(doc, s.anchor.start.blockId);
   const [here, there] = [flat(own?.style.sectionBreak), flat(moved?.style.sectionBreak)];
   return there && !same(here, to) && (same(there, to) || (own && !here)) ? moved : own;
@@ -107,7 +115,7 @@ export function pageLayoutRejectOps(doc: Document, s: Suggestion): Op[] | undefi
   const now = !holder ? changeOf({ ...s.structural!, inverse: applyOp(doc, s.structural!.op).inverse })!.from
     : change.of === "end" ? flat(holder.style.sectionBreak) : { ...holder.style };
   const next = takenBack(now, change);
-  return same(next, now) ? [] : [opOf(change.of, holder?.id ?? "", next)];
+  return same(next, now) ? [] : [opOf(change, holder?.id ?? "", next)];
 }
 
 /** A later record of the same thing, after `gone` was rejected, which gave `doc`: what that had
@@ -124,5 +132,5 @@ export function withoutRejected(doc: Document, later: Suggestion, gone: Suggesti
   if (same(from, b.from)) return later;
   const to = both && b.to ? takenBack(b.to, a) : b.to;
   const { blockId } = later.structural!;
-  return { ...later, structural: { ...later.structural!, op: opOf(b.of, blockId, to), inverse: opOf(b.of, blockId, from) } };
+  return { ...later, structural: { ...later.structural!, op: opOf(b, blockId, to), inverse: opOf(b, blockId, from) } };
 }

@@ -97,6 +97,8 @@ export interface Suggestion {
   id: string;                 // client-minted, globally unique (freshId)
   kind: SuggestionKind;
   anchor: ReviewAnchor;       // covers text PRESENT in the doc (see the invariant)
+  parts?: ReviewAnchor[];     // insert, delete: where its text is, if there is other text between (§5.1)
+  exact?: boolean;            // insert, delete: grows only by text that says it is part of it (§5.1)
   author: UserInfo;           // attribution; embedder owns identity (same as Change.userId)
   createdAt: number;          // wall-clock ms; display/sort only
 
@@ -200,6 +202,29 @@ zero-length deletion suggestions (their text got removed by a real edit), and
 relocate comment anchors whose block was removed to the neighbor position
 `mapPosition` returned (bookmarks collapse this way on `removeBlock`, ops.ts:543).
 
+**Text typed right behind a suggestion, or within it, is no part of it.** Moved like a bookmark, a
+suggestion would take it in: delete "30 days", type "60 days" behind it, and accepting the deletion
+took both. So `mapSuggestion` leaves the end where it is, and text within divides the suggestion:
+`anchor` still goes from its start to its end, `parts` says which stretches are its own. Always read
+them with `rangesOf(s)`, not `s.anchor`.
+
+An insertion does grow as its author types on. That can't be told from the position, and must come
+out the same for everybody in whatever order things arrive, so the op says it: `suggestion` on an
+`insertText` or `insertRuns` is the id of the insertion that the text is part of. `intercept` sets it,
+and `unsuggested` does for text that its author puts in the middle of it without suggesting.
+
+- Editors before protocol 2 don't set `suggestion`, and expect their insertions to grow. Records
+  that a new editor made have `exact`; one without it still takes in text whose op says nothing, if it is an
+  insertion. A deletion never does.
+- An older editor moves `anchor` and leaves `parts` as they are. When the two don't fit each other,
+  `rangesOf` goes by the anchor.
+- Suggestions stored before have grown already. `untangled` takes out of them what somebody suggested
+  there later. Text that was typed there without suggesting can't be told apart any more.
+- Changes of formatting and comments keep growing, which takes no text away.
+
+Undoing an edit that took text from a suggestion puts the text back, and the suggestion as it was
+(`cutBy`), unless somebody else has decided on it meanwhile.
+
 ### 5.2 Suggestion mode — a transaction transformer
 A pure function wraps `commit`. Mode **off** → identity; mode **on** → rewrites the
 transaction so destructive edits become overlay records:
@@ -217,20 +242,27 @@ export function intercept(
 Per-op rewrite rules:
 
 - **insertText / insertRuns** → applied unchanged; emit `addSuggestion{insert}`
-  over the inserted range (or `growSuggestion` if the caret abuts the author's own
-  open insert run → contiguous typing is one record).
+  over the inserted range, or none if it is within or right behind the author's own insertion,
+  which it then names (`suggestion`, §5.1) → contiguous typing is one record.
 - **deleteRange** → **not** applied as a destructive delete. Partition the range:
   - sub-ranges inside *this author's own pending insertion* → really deleted
     (`deleteRange` kept in `core`) and that insertion record trimmed (you can
     hard-delete what was never original);
   - sub-ranges of original / others' text → **no core op**; emit
-    `addSuggestion{delete}` over them. Caret moves to range start; text stays.
+    `addSuggestion{delete}` over them. Caret moves to range start; text stays. With Delete
+    the caret goes behind it (`selectionIfKept`). Going on with a key makes the record longer
+    instead of adding one for each letter.
 - **char-style (setRuns over a range)** → applied; emit
-  `addSuggestion{format, patch, inverse}`.
+  `addSuggestion{format, patch, inverse}` for each stretch that changed in the same way, so
+  that mixed text gets the look of each word back. They have one `groupId`.
+- **setRuns that only changes case** → the words that change are deleted and written anew in
+  front of that, as two suggestions.
 - **setSectionProps, and a setParaStyle that changes `sectionBreak`, `pageBreakBefore` or
   `columnBreakBefore`** → applied; emit `addSuggestion{structural}` with that part of the op
   and its inverse (`shared/src/review/pageLayout.ts`). See "Page layout" below.
-- **Everything else** (other formatting of paragraphs, tables, objects) → applied and not
+- **The rest of setParaStyle** (style, alignment, indents, spacing, lists, borders) → the same,
+  with a record of its own. None for a paragraph that the author has suggested as well.
+- **Everything else** (formatting of tables, objects) → applied and not
   recorded. If nothing of a transaction was recorded, `intercept` returns `untracked`, and
   the editor says so once each time suggesting is switched on.
 - **splitParagraph / mergeParagraphs / insertBlock / removeBlock /
@@ -243,7 +275,9 @@ Per-op rewrite rules:
   on `blockId` (the created or merged block, the host table, or what is next to a removed
   block, with `was` for the side). It stays when that block goes, since rejecting another
   suggestion can bring the block back; until then `shownSuggestions` leaves it out. Paint marks
-  it with a block-level change-bar (no text range to highlight). The author's own new text in a
+  it with a block-level change-bar (no text range to highlight), and a removed block with a short
+  line in the margin where it was. A removed block isn't on the page: `suggestionCards`
+  (`review/describe.ts`) gives the Review pane its text from the inverse, and a name for each card. The author's own new text in a
   removed block goes for good, as when deleting it.
 
 **Moved pages.** Moving a page is one suggestion in the pane, "Page layout" as well. Rejecting it
@@ -268,6 +302,16 @@ Rejecting everything gives the document as it was, and so does rejecting one aft
 the newest first. In another order, single suggestions that build on each other can leave a
 paragraph divided elsewhere or a break behind; so can typing between two joins of the
 same paragraph that is then deleted. `pageLayout.test.ts` holds the first to random edits.
+
+**Formatting.** What one step did to the look of a paragraph and of its text, as making it a
+heading does, is one change: `settledWith` accepts and rejects the records of a group in one
+paragraph together, and the pane shows them as one, "Formatting". As with page layout,
+rejecting leaves what somebody has changed since.
+
+**Struck text** is still in the document, but for keys and Find it is gone (`struckIn`): while
+suggesting, Delete and Backspace pass over it, and in every mode Find and Replace don't find
+it. For the keys, `EditorState.review` is set while suggesting. Commands that would otherwise change text or notes
+in a way that can't be suggested (deleting a note, pasting over cells) look at that too.
 
 **Multi-op transactions (paste, cross-paragraph delete)** are decomposed: each op
 routes through the SAME per-op logic against a *running* doc + review, and all
