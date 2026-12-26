@@ -3,7 +3,7 @@ import "../layout/test-canvas-setup";
 import { describe, expect, it } from "vitest";
 import type { Block, Document, EquationBlock, ImageBlock, Op, Paragraph, ReferenceTarget, TableBlock } from "@cw/shared";
 import {
-  applyEdit, applyOps, captionsOf, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, freshId, headingNumberingOf, listMarkers, makeDefaultStylesheet,
+  applyEdit, applyOps, captionsOf, captionTextAfterNumber, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, freshId, headingNumberingOf, listMarkers, makeDefaultStylesheet,
   MISSING_REFERENCE, referenceTargets, resolveReferences, restoreBookmarks, textOfRuns, transformBoth,
 } from "@cw/shared";
 import { createLayoutEngine } from "../layout/engine";
@@ -12,7 +12,7 @@ import { parseMathml } from "../mathml/parse";
 import { copiedFragment } from "../input/clipboard";
 import { applyNamedStyle, deleteBackward, deleteForward, insertFragment, insertText, insertTocCmd } from "./commands";
 import {
-  captionSuggestion, captionTextAfterNumber, equationHasNumber, insertCaptionCmd, insertCaptionListCmd, insertCrossReferenceCmd, numberEquationCmd,
+  captionSuggestion, equationHasNumber, insertCaptionCmd, insertCaptionListCmd, insertCrossReferenceCmd, numberEquationCmd,
   removeCaptionListCmd, setHeadingNumberingCmd, updateCaptionListCmd, updateCaptionListsCmd, type ReferenceForm,
 } from "./referenceCommands";
 import type { Command, EditorState } from "./state";

@@ -2,13 +2,13 @@
 // are is worked out in shared/references.ts; these commands only put the pieces in the
 // document, with the text that they have at that moment.
 
-import type { Block, CharStyle, FieldDef, FieldSpec, HeadingNumbering, NamedStyle, Paragraph, ParaStyle, ReferenceTarget, Run, Stylesheet, TableBlock } from "@cw/shared";
+import type { Block, CharStyle, FieldDef, FieldSpec, HeadingNumbering, Paragraph, ParaStyle, ReferenceTarget, Run, TableBlock } from "@cw/shared";
 import type { BookmarkRange, Op } from "@cw/shared";
 import {
-  DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, CAPTION_STYLE_ID, HEADING_LIST_ID,
-  applyOps, bodyParagraphs, buildCaptionList, buildInstruction, buildTocInstruction, captionAt, captionNumberSpec,
-  freshId, freshReferenceName, headingListDefinition, headingStyles, isCaptionStyle, isHiddenBookmark, locateBlock, locateParagraph,
-  resolveReferences, resolveStyle, sequenceName, textOfRuns,
+  DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, HEADING_LIST_ID,
+  applyOps, bodyParagraphs, buildCaptionList, buildInstruction, buildTocInstruction, captionAt, captionNumberSpec, captionTextAfterNumber,
+  freshId, freshReferenceName, headingStyles, isHiddenBookmark, locateBlock, locateParagraph, numberedEquation,
+  resolveReferences, resolveStyle, sequenceName, textOfRuns, withCaptionStyle, withNumberedHeadings,
 } from "@cw/shared";
 import { caret, fieldBaseStyle, sheetOf, tr, withSelectionDeleted } from "./commands";
 import type { Command, EditorState } from "./state";
@@ -97,20 +97,6 @@ export function captionSuggestion(state: EditorState, objectId?: string | null):
   };
 }
 
-const captionStyle = (sheet: Stylesheet): NamedStyle => ({
-  id: CAPTION_STYLE_ID,
-  name: "caption",
-  basedOn: sheet.defaultStyleId,
-  char: { fontSizePx: 12, italic: true, color: "#44546a" },
-  para: { spaceAfterPx: 13 },
-});
-
-/** What stands between a caption's number and its text: a colon, unless it brings its own. */
-export const captionTextAfterNumber = (text: string): string => {
-  const t = text.trim();
-  return t === "" ? "" : /^[:.,;)\-–—]/.test(t) ? (/^[–—-]/.test(t) ? ` ${t}` : t) : `: ${t}`;
-};
-
 export interface CaptionOptions {
   label: string;
   text?: string;
@@ -131,13 +117,8 @@ export function insertCaptionCmd(opts: CaptionOptions, objectId?: string | null)
     const above = object !== null && (opts.position ?? (object.kind === "table" ? "above" : "below")) === "above";
 
     const before: Op[] = [];
-    let sheet = sheetOf(state);
-    let named = sheet.styles.find((s) => isCaptionStyle({ ...doc, stylesheet: sheet }, s.id));
-    if (!named) {
-      named = captionStyle(sheet);
-      sheet = { ...sheet, styles: [...sheet.styles, named] };
-      before.push({ type: "setStylesheet", stylesheet: sheet });
-    }
+    const { sheet, style: named } = withCaptionStyle(sheetOf(state));
+    if (!doc.stylesheet?.styles.includes(named)) before.push({ type: "setStylesheet", stylesheet: sheet });
     const resolved = resolveStyle(sheet, named.id);
     const char: CharStyle = { ...DEFAULT_CHAR_STYLE, ...resolved.char };
     const align = object && object.kind !== "table" ? object.align ?? (object.kind === "equation" ? "center" : "left") : undefined;
@@ -189,9 +170,7 @@ export function equationHasNumber(doc: Doc, equationId: string): boolean {
   return row.cells.some((c) => c.blocks.some((b) => b.kind === "paragraph" && captionAt(doc, b.id) !== null));
 }
 
-/** Number an equation: "(1)" at the right margin. As Word users do it: a table without
- *  borders that has the equation in the middle and the number at the right, which every
- *  program shows alike. (Tab stops would need the equation to be inline, and so smaller.) */
+/** Number an equation: "(1)" at the right margin. */
 export function numberEquationCmd(equationId: string): Command {
   return (state) => {
     const { doc } = state;
@@ -202,30 +181,19 @@ export function numberEquationCmd(equationId: string): Command {
     const char: CharStyle = { ...DEFAULT_CHAR_STYLE, ...base.char };
     const para: ParaStyle = { ...DEFAULT_PARA_STYLE, ...base.para, spaceBeforePx: 0, spaceAfterPx: 0, indentFirstLinePx: 0, namedStyle: sheet.defaultStyleId };
     const number = freshId();
-    const ids = { table: freshId(), cells: [freshId(), freshId(), freshId()], left: freshId(), right: freshId() };
+    const right = freshId();
     let end = 0;
     const ops = withFieldTexts(doc, (shown) => {
       const runs: Run[] = [{ text: "(", style: char }, fieldRun(number, char, shown.get(number)), { text: ")", style: char }];
       end = textOfRuns(runs).length;
-      const cell = (i: number, block: Block): TableBlock["rows"][number]["cells"][number] => ({ id: ids.cells[i]!, blocks: [block], borders: {}, vAlign: "center" });
-      const table: TableBlock = {
-        kind: "table", id: ids.table, revision: 0, colFractions: [0.12, 0.76, 0.12],
-        rows: [{
-          props: { cantSplit: true },
-          cells: [
-            cell(0, { kind: "paragraph", id: ids.left, revision: 0, runs: [{ text: "", style: char }], style: para }),
-            cell(1, { ...loc.block, align: "center" }), // keeps its id, so that somebody editing it still finds it
-            cell(2, { kind: "paragraph", id: ids.right, revision: 0, runs, style: { ...para, align: "right" } }),
-          ],
-        }],
-      };
+      const table = numberedEquation(loc.block, { kind: "paragraph", id: right, revision: 0, runs, style: para }, freshId);
       return [
         setField(number, captionNumberSpec("Equation")),
         { type: "removeBlock", blockId: equationId },
         { type: "insertBlock", index: loc.index, block: table },
       ];
     });
-    return tr(ops, caret(ids.right, end), "command");
+    return tr(ops, caret(right, end), "command");
   };
 }
 
@@ -410,27 +378,14 @@ export function insertCrossReferenceCmd(target: ReferenceTarget, form: Reference
 export function setHeadingNumberingCmd(kind: HeadingNumbering | "none"): Command {
   return (state) => {
     const { doc } = state;
-    let sheet = sheetOf(state);
-    const withThird = kind !== "none" && !headingStyles({ ...doc, stylesheet: sheet }).has(3) && sheet.styles.find((s) => s.id === "Heading2");
-    if (withThird) {
-      const third: NamedStyle = { id: "Heading3", name: "Heading 3", basedOn: "Heading2", char: { fontSizePx: 17 }, para: { spaceBeforePx: 12, spaceAfterPx: 4 } };
-      const at = sheet.styles.indexOf(withThird) + 1;
-      sheet = { ...sheet, styles: [...sheet.styles.slice(0, at), third, ...sheet.styles.slice(at)] };
-    }
-    const levels = headingStyles({ ...doc, stylesheet: sheet });
-    if (levels.size === 0) return null;
-    const levelOf = new Map([...levels].map(([level, s]) => [s.id, level - 1]));
-    const had = new Set([HEADING_LIST_ID, ...[...levels.values()].flatMap((s) => s.para.list?.listId ?? [])]);
+    const before = { ...doc, stylesheet: sheetOf(state) };
+    const { sheet, levelOf, def } = withNumberedHeadings(before, kind);
+    if (levelOf.size === 0) return null;
+    const had = new Set([HEADING_LIST_ID, ...[...headingStyles(before).values()].flatMap((s) => s.para.list?.listId ?? [])]);
 
-    const styles = sheet.styles.map((s): NamedStyle => {
-      const level = levelOf.get(s.id);
-      if (level === undefined) return s;
-      const { list: _, ...para } = s.para;
-      return { ...s, para: kind === "none" ? para : { ...para, list: { listId: HEADING_LIST_ID, level } } };
-    });
     const ops: Op[] = [];
-    if (kind !== "none") ops.push({ type: "setListDefinition", listId: HEADING_LIST_ID, def: headingListDefinition({ ...doc, stylesheet: sheet }, kind) });
-    ops.push({ type: "setStylesheet", stylesheet: { ...sheet, styles } });
+    if (def) ops.push({ type: "setListDefinition", listId: HEADING_LIST_ID, def });
+    ops.push({ type: "setStylesheet", stylesheet: sheet });
     for (const p of bodyParagraphs(doc)) {
       const level = p.style.namedStyle !== undefined ? levelOf.get(p.style.namedStyle) : undefined;
       const { list } = p.style;

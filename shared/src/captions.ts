@@ -2,10 +2,10 @@
 // document, and the pieces that commands and dialogs put together. What their numbers are
 // is worked out in references.ts.
 
-import type { Document, FieldSpec, Paragraph, Run } from "./model/document";
+import type { Block, Document, EquationBlock, FieldSpec, Paragraph, Run, TableBlock } from "./model/document";
 import { DEFAULT_CHAR_STYLE } from "./model/defaults";
 import type { ListDefinition, ListLevel, ListNumberFormat } from "./model/lists";
-import type { NamedStyle } from "./model/stylesheet";
+import type { NamedStyle, Stylesheet } from "./model/stylesheet";
 import { resolveStyle } from "./model/stylesheet";
 import { bodyParagraphs, textOfRuns } from "./model/text";
 import { freshId } from "./ids";
@@ -29,6 +29,23 @@ export const labelOfSequence = (name: string): string => name.replace(/_/g, " ")
 export const isCaptionStyle = (doc: Document, styleId: string | undefined): boolean =>
   styleId !== undefined &&
   (styleId === CAPTION_STYLE_ID || doc.stylesheet?.styles.find((s) => s.id === styleId)?.name.toLowerCase() === "caption");
+
+/** A stylesheet that has the style of captions: this one, or with Word's added. */
+export function withCaptionStyle(sheet: Stylesheet): { sheet: Stylesheet; style: NamedStyle } {
+  const has = sheet.styles.find((s) => s.id === CAPTION_STYLE_ID || s.name.toLowerCase() === "caption");
+  if (has) return { sheet, style: has };
+  const style: NamedStyle = {
+    id: CAPTION_STYLE_ID, name: "caption", basedOn: sheet.defaultStyleId,
+    char: { fontSizePx: 12, italic: true, color: "#44546a" }, para: { spaceAfterPx: 13 },
+  };
+  return { sheet: { ...sheet, styles: [...sheet.styles, style] }, style };
+}
+
+/** What stands between a caption's number and its text: a colon, unless it brings its own. */
+export const captionTextAfterNumber = (text: string): string => {
+  const t = text.trim();
+  return t === "" ? "" : /^[:.,;)\-–—]/.test(t) ? (/^[–—-]/.test(t) ? ` ${t}` : t) : `: ${t}`;
+};
 
 const sameLabel = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
 
@@ -89,6 +106,24 @@ export function captionsOf(doc: Document, sequence?: string): CaptionInfo[] {
 /** The caption that this paragraph is, or null. */
 export const captionAt = (doc: Document, blockId: string): CaptionInfo | null =>
   captionsOf(doc).find((c) => c.paragraph.id === blockId) ?? null;
+
+/** An equation with its number at the right margin. As Word users do it: a table without
+ *  borders that has the equation in the middle and the number at the right, which every
+ *  program shows alike. (Tab stops would need the equation to be inline, and so smaller.) */
+export function numberedEquation(equation: EquationBlock, number: Paragraph, newId: () => string): TableBlock {
+  const cell = (block: Block): TableBlock["rows"][number]["cells"][number] => ({ id: newId(), blocks: [block], borders: {}, vAlign: "center" });
+  return {
+    kind: "table", id: newId(), revision: 0, colFractions: [0.12, 0.76, 0.12],
+    rows: [{
+      props: { cantSplit: true },
+      cells: [
+        cell({ ...number, id: newId(), runs: [{ text: "", style: { ...number.runs[0]!.style } }] }),
+        cell({ ...equation, align: "center" }), // keeps its id, so that somebody editing it still finds it
+        cell({ ...number, style: { ...number.style, align: "right" } }),
+      ],
+    }],
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Lists of captions
@@ -241,6 +276,27 @@ export function headingListDefinition(doc: Document, kind: HeadingNumbering): Li
     levels.push({ format, text, indentLeftPx: room, hangingPx: room, start: 1 });
   }
   return { id: HEADING_LIST_ID, levels };
+}
+
+/** The stylesheet with its heading styles numbered this way, and the level that each has. */
+export function withNumberedHeadings(doc: Document & { stylesheet: Stylesheet }, kind: HeadingNumbering | "none"): { sheet: Stylesheet; levelOf: Map<string, number>; def?: ListDefinition } {
+  let sheet = doc.stylesheet;
+  const second = sheet.styles.find((s) => s.id === "Heading2");
+  // Three levels are what people expect to find.
+  if (kind !== "none" && second && !headingStyles(doc).has(3)) {
+    const third: NamedStyle = { id: "Heading3", name: "Heading 3", basedOn: "Heading2", char: { fontSizePx: 17 }, para: { spaceBeforePx: 12, spaceAfterPx: 4 } };
+    const at = sheet.styles.indexOf(second) + 1;
+    sheet = { ...sheet, styles: [...sheet.styles.slice(0, at), third, ...sheet.styles.slice(at)] };
+  }
+  const now = { ...doc, stylesheet: sheet };
+  const levelOf = new Map([...headingStyles(now)].map(([level, s]) => [s.id, level - 1]));
+  const styles = sheet.styles.map((s): NamedStyle => {
+    const level = levelOf.get(s.id);
+    if (level === undefined) return s;
+    const { list: _, ...para } = s.para;
+    return { ...s, para: kind === "none" ? para : { ...para, list: { listId: HEADING_LIST_ID, level } } };
+  });
+  return { sheet: { ...sheet, styles }, levelOf, ...(kind !== "none" ? { def: headingListDefinition(now, kind) } : {}) };
 }
 
 /** How the headings are numbered now: "other" for a way that isn't one of ours. */
