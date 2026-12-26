@@ -151,9 +151,28 @@ describe("what suggestions have deleted", () => {
     s.run(insertText("new"));
     for (const id of ["two", "four", "five", "ten"]) remove(id);
     s.join("seven");
+    // Before an item it is the item that gets another name.
+    s.select(["nine", 0]).run(splitParagraph());
+    s.select(["nine", 0]).run(insertText("before"));
+    const nine = s.doc.blocks.find((b) => b.kind === "paragraph" && textOfRuns(b.runs) === "nine")!;
+    remove(nine.id);
     const shown = s.tree.pages.flatMap((page) => [...page.blocks, ...(page.struck ?? [])].sort((a, b) => a.y - b.y)).map((b) => `${b.struck || b.marker!.struck ? "-" : ""}${b.marker!.text} ${linesOf(b)}`);
-    expect(shown).toEqual(["1. one", "-2. two", "2. three", "3. new", "-4. four", "-5. five", "4. six", "5. seven", "-8. eight", "6. nine", "-10. ten", "7. eleven"]);
+    expect(shown).toEqual(["1. one", "-2. two", "2. three", "3. new", "-4. four", "-5. five", "4. six", "5. seven", "-8. eight", "6. before", "-9. nine", "-10. ten", "7. eleven"]);
     expect(s.engine.layout(s.doc).pages.flatMap((page) => page.blocks).map((b) => b.marker!.text)).toEqual(["1.", "2.", "3.", "4.", "5.", "6.", "7."]);
+  });
+
+  it("leaves the number in a list to the first of the joined items that has text left", () => {
+    const list = (id: string): Paragraph => p(id, id, { list: { listId: "l", level: 0 } });
+    const s = new Shown(docOf(["one", "two", "three", "four"].map(list), { lists: { l: { id: "l", levels: [{ format: "decimal", text: "%1.", start: 1, indentLeftPx: 24, hangingPx: 24 }] } } as never }));
+    const items = (): string[] => s.tree.pages[0]!.blocks.map((b) => `${b.marker!.struck ? "-" : ""}${b.marker!.text} ${linesOf(b)}`);
+    s.cut(["two", 0], ["three", 0]);
+    expect(items()).toEqual(["1. one", "-2. two", "2. three", "3. four"]);
+    s.cut(["two", 3], ["two", 6]);
+    expect(items()).toEqual(["1. one", "-2. two", "2. three", "3. four"]);
+    expect(s.view.changed(s.doc, s.review)).toBe(false);
+    s.review = { ...s.review, suggestions: s.review.suggestions.filter((x) => x.kind !== "delete") };
+    expect(s.view.changed(s.doc, s.review)).toBe(true);
+    expect(items()).toEqual(["1. one", "2. two", "-3. three", "3. four"]);
   });
 
   it("isn't found by the caret, a selection, or anything that reads the pages", () => {

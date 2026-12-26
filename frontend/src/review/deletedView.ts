@@ -2,7 +2,7 @@
 // paragraphs divided that were joined. It is laid out with the rest and then kept apart (`Page.struck`), so
 // that it is painted and nothing else: whatever reads the document or its pages doesn't find it.
 
-import { collectBlockIds, colorForId, deletedBlocks, revisionWith, rowTakenFrom, sliceRuns, textOfRuns, toShownOffset, withDeleted, type Block, type CharStyle, type Document, type Paragraph, type ParaStyle, type ReviewLayer, type Run, type Suggestion, type TableBlock, type TableCell, type TableRow } from "@cw/shared";
+import { collectBlockIds, colorForId, deletedBlocks, rangesOf, revisionWith, rowTakenFrom, sliceRuns, textOfRuns, toShownOffset, withDeleted, type Block, type CharStyle, type Document, type Paragraph, type ParaStyle, type ReviewLayer, type Run, type Suggestion, type TableBlock, type TableCell, type TableRow } from "@cw/shared";
 import type { Arrange } from "../layout/engine";
 import { rowPutBy } from "./decorate";
 import type { InlineFragment, LayoutTree, LineBox, PlacedBlock, PlacedTableCell, PlacedTableRow, Struck } from "../layout/layoutTree";
@@ -156,15 +156,74 @@ function groupsOf(doc: Document, all: readonly Suggestion[]): { which: Suggestio
   return [...groups.values()].map((g) => ({ which: g.which, blocks: [...g.at].sort((a, b) => a - b).map((i) => doc.blocks[i]!) }));
 }
 
-/** The paragraphs that a suggestion has put into the text, and those in its tables and rows. */
-function newBlocks({ structural }: Suggestion): string[] {
-  const op = structural?.op;
-  if (op?.type === "splitParagraph") return [op.newBlockId];
+interface Range {
+  from: number;
+  to: number;
+}
+
+/** What suggestions have written or deleted in each paragraph, from left to right. */
+function rangesBy(kind: "insert" | "delete", suggestions: readonly Suggestion[]): Map<string, Range[]> {
+  const out = new Map<string, Range[]>();
+  for (const s of suggestions) if (s.kind === kind) for (const { start, end } of rangesOf(s)) {
+    const own = out.get(start.blockId) ?? [];
+    own.push({ from: start.offset, to: end.offset });
+    out.set(start.blockId, own);
+  }
+  for (const own of out.values()) own.sort((a, b) => a.from - b.from);
+  return out;
+}
+
+const covers = (ranges: readonly Range[] | undefined, from: number, to: number): boolean =>
+  (ranges ?? []).reduce((at, r) => (r.from <= at ? Math.max(at, r.to) : at), from) >= to;
+
+function eachParagraph(blocks: readonly Block[], fn: (p: Paragraph) => void): void {
+  for (const b of blocks) {
+    if (b.kind === "paragraph") fn(b);
+    else if (b.kind === "table") for (const c of cellsOf(b.rows)) eachParagraph(c.blocks, fn);
+  }
+}
+
+/** The paragraphs that suggestions have put into the text, and those in their tables and rows. */
+function newBlocks(doc: Document, { suggestions }: ReviewLayer): Set<string> {
   const ids = new Set<string>();
-  if (op?.type === "insertBlock") collectBlockIds([op.block], ids);
-  const row = op && rowPutBy(op);
-  for (const c of row?.cells ?? []) collectBlockIds(c.blocks, ids);
-  return [...ids];
+  const splits = new Map<string, string[]>();
+  for (const { structural } of suggestions) {
+    const op = structural?.op;
+    if (op?.type === "splitParagraph") {
+      ids.add(op.newBlockId);
+      splits.set(op.at.blockId, [...(splits.get(op.at.blockId) ?? []), op.newBlockId]);
+    } else if (op?.type === "insertBlock") collectBlockIds([op.block], ids);
+    else for (const c of (op && rowPutBy(op))?.cells ?? []) collectBlockIds(c.blocks, ids);
+  }
+  if (splits.size === 0) return ids;
+  // Of the two parts of a paragraph, the first is the new one if all of its text is new.
+  const written = rangesBy("insert", suggestions);
+  eachParagraph(doc.blocks, (p) => {
+    const next = splits.get(p.id);
+    if (!next || !covers(written.get(p.id), 0, textOfRuns(p.runs).length)) return;
+    ids.add(p.id);
+    ids.delete(next.at(-1)!);
+  });
+  return ids;
+}
+
+/** Of list items that are joined, the first with text that stays has the number. By the paragraph
+ *  they are now: which of its parts that is, if it isn't the first. */
+function numberedParts(doc: Document, { suggestions }: ReviewLayer, { after }: Plan): Map<string, number> {
+  const out = new Map<string, number>();
+  const offsets = new Map(suggestions.flatMap((s) => (s.structural?.op.type === "mergeParagraphs" ? [[s.id, s.anchor.start.offset]] : [])));
+  if (offsets.size === 0) return out;
+  const gone = rangesBy("delete", suggestions);
+  eachParagraph(doc.blocks, (p) => {
+    const own = p.style.list;
+    const parts = own ? (after.get(p.id) ?? []).filter((x) => "style" in x) : [];
+    if (!own || parts.length === 0) return;
+    const seams = [0, ...parts.map((x) => offsets.get(x.s.id) ?? 0), textOfRuns(p.runs).length];
+    const i = seams.findIndex((from, k) => k <= parts.length && !covers(gone.get(p.id), from, seams[k + 1]!));
+    const list = i > 0 && parts[i - 1]!.style.list;
+    if (list && list.listId === own.listId && list.level === own.level) out.set(p.id, i);
+  });
+  return out;
 }
 
 /** The rest of a paragraph after a place where it was joined, from an offset in its text as shown. */
@@ -247,8 +306,14 @@ export function createDeletedView(): DeletedView {
     return made.plan.after.size + made.plan.rows.size > 0 ? made.plan : undefined;
   };
 
+  let numbered = "";
+  const nameOf = (parts: ReadonlyMap<string, number>): string => [...parts].join(" ");
+
   return {
-    changed: (doc, review) => planOf(doc, review) !== last,
+    changed: (doc, review) => {
+      const plan = planOf(doc, review);
+      return plan !== last || (plan !== undefined && nameOf(numberedParts(doc, review, plan)) !== numbered);
+    },
     of(model, review) {
       const plan = (last = planOf(model, review));
       if (!plan) return undefined;
@@ -256,7 +321,12 @@ export function createDeletedView(): DeletedView {
       const deleted = new Map<string, Struck>();
       const struckBy = (s: Suggestion): Struck => ({ id: s.id, color: colorForId(s.author.id) });
       const parts = new Map<string, Part>();
-      const added = new Set(review.suggestions.flatMap(newBlocks));
+      const added = newBlocks(model, review);
+      const numberAt = numberedParts(model, review, plan);
+      numbered = nameOf(numberAt);
+      /** The parts whose number goes, and those that have it. */
+      const lost = new Map<string, Struck>();
+      const kept = new Set<string>();
 
       return ({ doc, ranges, entries }) => {
         /** A paragraph as the ones that it was joined of, with what was deleted between them. */
@@ -276,6 +346,10 @@ export function createDeletedView(): DeletedView {
             if (!("style" in x)) return [];
             i++;
             const id = `~${p.id}~${i}`;
+            const at = numberAt.get(p.id) ?? 0;
+            if (at > 0 && i === 1) lost.set(p.id, struckBy(x.s));
+            if (at === i) kept.add(id);
+            else lost.set(id, struckBy(x.s));
             parts.set(id, { id: p.id, from: seams[i - 1]!, s: struckBy(x.s) });
             return [{ ...part(i, x.style), id }];
           })];
@@ -309,7 +383,7 @@ export function createDeletedView(): DeletedView {
           });
           return out;
         };
-        return { doc: { ...doc, blocks: arranged(doc.blocks) }, isGone: (id) => id.startsWith("~"), isNew: (id) => added.has(id), place: (tree) => place(tree, deleted, parts, new Map([...plan.rows].map(([id, rows]) => [id, rows.map((r) => r.s && struckBy(r.s))]))) };
+        return { doc: { ...doc, blocks: arranged(doc.blocks) }, isGone: (id) => lost.has(id) || (id.startsWith("~") && !kept.has(id)), isNew: (id) => added.has(id), place: (tree) => place(tree, deleted, parts, lost, new Map([...plan.rows].map(([id, rows]) => [id, rows.map((r) => r.s && struckBy(r.s))]))) };
       };
     },
   };
@@ -357,7 +431,7 @@ function rowsApart(b: PlacedBlock, by: readonly (Struck | undefined)[], parts: R
 }
 
 /** Takes what is deleted out of the pages, and gives the parts of a paragraph its name and places. */
-function place(tree: LayoutTree, deleted: ReadonlyMap<string, Struck>, parts: ReadonlyMap<string, Part>, rows: ReadonlyMap<string, readonly (Struck | undefined)[]>): void {
+function place(tree: LayoutTree, deleted: ReadonlyMap<string, Struck>, parts: ReadonlyMap<string, Part>, lost: ReadonlyMap<string, Struck>, rows: ReadonlyMap<string, readonly (Struck | undefined)[]>): void {
   const divided = new Set([...parts.values()].map((x) => x.id));
   const last = new Map<string, { chunk: PlacedBlock; lines: number; part: string }>();
   const visit = (blocks: PlacedBlock[]): PlacedBlock[] => blocks.filter((b) => {
@@ -367,12 +441,13 @@ function place(tree: LayoutTree, deleted: ReadonlyMap<string, Struck>, parts: Re
       const name = b.blockId;
       const id = part?.id ?? name;
       const before = last.get(id);
+      const struck = lost.get(name)?.color;
+      if (b.marker && struck) b.marker = { ...b.marker, struck };
       if (part) {
         const isNext = before?.part !== name;
         if (isNext && before) before.chunk.joined = part.s;
         b.blockId = id;
         b.lines = b.lines.map((l) => lineFrom(l, part.from));
-        if (b.marker) b.marker = { ...b.marker, struck: part.s.color }; // the two are one item
         b.firstLineIndex = before?.lines ?? b.firstLineIndex;
       }
       last.set(id, { chunk: b, lines: b.firstLineIndex + b.lines.length, part: name });
