@@ -9,7 +9,11 @@ import type {
   ApiTokenRecord,
   ChangeStore,
   CreateDocumentOptions,
+  ClaimedDelivery,
+  DeliveryOutcome,
   DeliveryRecord,
+  NewDelivery,
+  RetryClaim,
   DocumentBrief,
   DocumentInfo,
   DocSnapshotRecord,
@@ -493,11 +497,36 @@ export class MemoryChangeStore implements ChangeStore {
     if (w?.namespace === this.namespace) w.events = events;
   }
 
-  async recordDelivery(rec: Omit<StoredDelivery, "id" | "createdAt">): Promise<DeliveryRecord> {
+  async recordDelivery({ retryInMs, ...rec }: NewDelivery): Promise<DeliveryRecord> {
     if (this.t.webhooks.get(rec.webhookId)?.namespace !== this.namespace) throw new Error("the webhook was deleted");
-    const stored = { ...rec, id: randomUUID(), createdAt: Date.now() };
+    const stored = { ...rec, id: randomUUID(), createdAt: Date.now(), retryAt: retryInMs == null ? null : Date.now() + retryInMs };
     this.t.deliveries.push(stored);
     return withoutBody(stored);
+  }
+
+  async updateDelivery(id: string, { status, responseCode, attempts, lastError, retryInMs }: DeliveryOutcome): Promise<void> {
+    const d = this.t.deliveries.find((d) => d.id === id);
+    if (d && this.t.webhooks.get(d.webhookId)?.namespace === this.namespace) Object.assign(d, { status, responseCode, attempts, lastError, retryAt: retryInMs == null ? null : Date.now() + retryInMs });
+  }
+
+  async claimRetries({ limit, perWebhook, except, leaseMs }: RetryClaim): Promise<{ due: ClaimedDelivery[]; nextInMs: number | null }> {
+    const now = Date.now();
+    const waiting = this.t.deliveries
+      .flatMap((d) => (d.retryAt !== null && this.t.webhooks.has(d.webhookId) && !except.includes(d.webhookId) ? [{ d, at: d.retryAt }] : []))
+      .sort((a, b) => a.at - b.at);
+    const taken = new Map<string, number>();
+    const due: ClaimedDelivery[] = [];
+    for (const { d, at } of waiting) {
+      const n = taken.get(d.webhookId) ?? 0;
+      if (at > now || due.length >= limit) break;
+      if (n >= perWebhook) continue;
+      taken.set(d.webhookId, n + 1);
+      d.retryAt = now + leaseMs;
+      const { namespace, ...webhook } = this.t.webhooks.get(d.webhookId)!;
+      due.push({ ...d, namespace, webhook });
+    }
+    const next = waiting.find(({ d }) => !taken.has(d.webhookId));
+    return { due, nextInMs: next ? Math.max(0, next.at - now) : null };
   }
 
   async getDelivery(id: string): Promise<StoredDelivery | null> {

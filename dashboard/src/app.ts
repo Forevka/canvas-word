@@ -357,7 +357,7 @@ async function loadDeliveries(webhookId: string, box: HTMLElement): Promise<void
       el("td", {}, String(d.attempts)),
       el("td", {}, el("code", { class: "mono muted" }, d.docId ?? "—")),
       el("td", {}, fmtDate(d.createdAt)),
-      el("td", { class: "muted" }, d.lastError ?? ""),
+      el("td", { class: "muted" }, [d.lastError, d.retryAt && `next try ${fmtDate(d.retryAt)}`].filter(Boolean).join("; ")),
     ),
   );
   box.append(table(["Status", "HTTP", "Attempts", "Doc", "When", "Error"], rows));

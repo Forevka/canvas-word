@@ -132,6 +132,7 @@ export function showContextMenu(
 
   // Defer listener attach a tick so the opening right-click doesn't self-close.
   setTimeout(() => {
+    if (!root.isConnected) return; // closed or replaced already
     window.addEventListener("mousedown", onOutside, true);
     window.addEventListener("keydown", onKey, true);
     window.addEventListener("blur", onBlurClose);
