@@ -4,8 +4,8 @@ import "./test-canvas-setup";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
-  applyOps, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, makeDefaultStylesheet, MISSING_REFERENCE,
-  type Block, type Document, type FieldSpec, type Paragraph, type Run, type SectionPatch, type TableBlock,
+  applyOps, bakeReview, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, makeDefaultStylesheet, MISSING_REFERENCE,
+  type Block, type Document, type FieldSpec, type Paragraph, type ReviewLayer, type Run, type SectionPatch, type Suggestion, type TableBlock,
 } from "@cw/shared";
 import { runImport } from "../import/docx/pipeline";
 import { runExport } from "../export/pipeline";
@@ -146,6 +146,18 @@ describe("a chapter's name in a header", () => {
     const doc = make("# One\n---\n# Two", ["Chapter: ", ["f", chapter()]]);
     const empty = applyOps(doc, [{ type: "deleteRange", blockId: "Two", start: 0, end: 3 }]);
     expect(laid(empty)).toEqual(["Chapter:One", "Chapter:"]);
+  });
+
+  it("counts a heading that is suggested, and one suggested to go, until that is decided", () => {
+    const doc = make("# One\n---\n# Two\n---\n# Three", [["f", chapter()]]);
+    const mark = (blockId: string, kind: Suggestion["kind"]): Suggestion =>
+      ({ id: blockId, kind, anchor: { start: { blockId, offset: 0 }, end: { blockId, offset: blockId.length } }, author: { id: "ada", firstName: "Ada", lastName: "" }, createdAt: 1 });
+    const review: ReviewLayer = { docId: "", baseVersion: 0, suggestions: [mark("Two", "insert"), mark("Three", "delete")], threads: [] };
+    expect(laid(doc)).toEqual(["One", "Two", "Three"]);
+    expect(laid(bakeReview(doc, review, "accept")).slice(0, 2)).toEqual(["One", "Two"]);
+    expect(laid(bakeReview(doc, review, "accept"))).not.toContain("Three");
+    expect(laid(bakeReview(doc, review, "reject"))).not.toContain("Two");
+    expect(laid(bakeReview(doc, review, "reject"))).toContain("Three");
   });
 
   it("goes on through sections, each with its own header or that of the document", () => {
