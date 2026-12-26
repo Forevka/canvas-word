@@ -3134,8 +3134,8 @@ export function createEditor(
   const bandAtPoint = (pt: { pageIndex: number; y: number }): "header" | "footer" | null => {
     const pg = tree.pages[pt.pageIndex];
     if (!pg) return null;
-    if (pt.y < pg.contentTopPx) return pg.headerSource || doc.section.header ? "header" : null;
-    if (pt.y > pg.contentBottomPx) return pg.footerSource || doc.section.footer ? "footer" : null;
+    if (pt.y < pg.contentTopPx) return (pg.headerSource ? pg.header?.length : doc.section.header) ? "header" : null;
+    if (pt.y > pg.contentBottomPx) return (pg.footerSource ? pg.footer?.length : doc.section.footer) ? "footer" : null;
     return null;
   };
 
