@@ -108,6 +108,26 @@ describe.runIf(dbUp)("PgChangeStore (integration)", () => {
     expect(await store.scoped("other").getNamedVersion(docId, named.id, 1)).toBeNull();
   });
 
+  it("keeps others from storing anything in a document that is held, but not its holder or a checkpoint", async () => {
+    const { docId } = await store.createDocument(serializeDocument(doc("Hello")));
+    docIds.push(docId);
+    const op = (id: string) => ({ id, op: { type: "removeSuggestion" as const, id }, dependsOnSeq: 0 });
+    let others: Promise<unknown>[] = [];
+    const done = await store.held(docId, async (own) => {
+      others = [store.appendChange(docId, insert(0, "b", crypto.randomUUID())), store.appendReviewOp(docId, op("other"))];
+      await expect.poll(async () => (await pool.query("SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%documents%'")).rowCount).toBe(2);
+      expect((await own.scoped("default").getHead(docId))).toBe(0);
+      return own.appendWithReview(docId, insert(0, "a", crypto.randomUUID()), [op("own")], 0, { name: "Before" });
+    });
+    expect(done).toMatchObject({ change: { seq: 0 } });
+    expect(await Promise.all(others)).toMatchObject([{ seq: 1 }, true]);
+    expect((await store.getReviewOps(docId)).map((e) => e.id)).toEqual(["own", "other"]);
+
+    await store.held(docId, () => store.putSnapshot(docId, 1, serializeDocument(doc("aHello"))));
+    await expect(store.held(docId, () => Promise.reject(new Error("no")))).rejects.toThrow("no");
+    expect((await store.appendChange(docId, insert(0, "c", crypto.randomUUID()))).seq).toBe(2);
+  });
+
   it("knows what was stored when a version was named, whatever the clock says", async () => {
     const { docId } = await store.createDocument(serializeDocument(doc("Hello")));
     docIds.push(docId);

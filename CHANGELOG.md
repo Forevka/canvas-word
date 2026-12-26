@@ -199,8 +199,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - Server: people who can only read or comment aren't added to the list of users any more.
 - Server, for your own code: `WebhookDispatcher.onReviewOp` takes the whole envelope, and `close` returns a promise.
 - Server, if you have a `ChangeStore` of your own, this is all that changed in it since 0.1.0:
-  - new: `getBrief`, `getDocumentInfo`, `setWebhookEvents`, `updateDelivery`, `claimRetries`, `openReviewBatch` and
-    `claimReviewBatches`
+  - new: `getBrief`, `getDocumentInfo`, `setWebhookEvents`, `updateDelivery`, `claimRetries`, `openReviewBatch`,
+    `claimReviewBatches`, and for restoring a version `getNamedVersion`, `appendWithReview` and `held`
   - `getBrief` returns title, creator, a `revision` that every edit, comment and suggestion changes, and `created`, which
     tells a document from a deleted one of the same id. `created` may be left out: then people who may not see the
     history have to open the document again after a lost connection
@@ -211,7 +211,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
     `putSnapshot` and `putReviewSnapshot` have to replace it. Otherwise the watermarks, sources and goals that it doesn't
     know are lost
   - `appendReviewOp` gets `seen`, and answers null instead of storing if there are newer ops than that one. One that doesn't
-    look at it works as before: two servers can then take a reply to a thread that is just being deleted
+    look at it works as before: two servers can then take a reply to a thread that is just being deleted. The same goes for
+    `head`, and what is done to a suggestion while a version is being restored
 
 ### Fixed
 - When the connection dropped while comments and suggestions were still loading, they stayed away until the next
@@ -223,7 +224,10 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   again, for everybody, also in versions stored by 0.13. Later suggestions go, and comments stay on their words. The preview shows
   the suggestions, "Compare with now" no longer counts them as changes, and Ctrl+Z takes the restore back. What there was before
   a restore is kept as a named version, with its suggestions. A document that was
-  already restored this way can be put right by restoring the same version once more.
+  already restored this way can be put right by restoring the same version once more. Who accepted or rejected something
+  before they heard of a restore is told that it wasn't saved, and none of the text that came back is deleted by it.
+- **Server: a document with tens of thousands of edits no longer uses up the memory** when it is opened for the first time after
+  an update of the server, or when an early version of it is restored. Others don't have to wait for it either.
 - **Enter after a page break no longer starts another page.** After Ctrl+Enter every new paragraph had a page break of its own.
   The same goes for a column break, for pasting several lines there, and for a picture or table put into that paragraph.
 - **A Word file that is opened and saved keeps its pages in Word.** Many moved: a report of 81 pages had 90 after

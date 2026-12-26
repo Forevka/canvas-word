@@ -15,6 +15,7 @@
 //   the setup of a section    each property for itself
 //   rows that carry text      get what others did in them (transformTables.ts)
 //   everything else           the later write to the same thing wins
+//   a restored version        nothing is taken from text it has replaced (transformRestored.ts)
 //
 // An op whose target is gone becomes [] where that is known here, and otherwise
 // does nothing when applied (tryApplyEdit).
@@ -31,6 +32,7 @@ import type { DocPosition } from "./model/position";
 import { isHiddenBookmark } from "./captions";
 import { mapPlace } from "./review/places";
 import { textOfRuns } from "./model/text";
+import { sparing } from "./transformRestored";
 import { edited, transformTables } from "./transformTables";
 
 export type Side = "left" | "right";
@@ -513,6 +515,14 @@ export function transformOp(a: Op, b: Op, side: Side): Op[] {
  *  through as well: `as[1]` meets `bs` as `as[0]` left it, not as `bs` was written.
  *  Returns [as after bs, bs after as]. */
 export function transformBoth(as: readonly Op[], bs: readonly Op[], side: Side): [Op[], Op[]] {
+  const both = pastEachOther(as, bs, side);
+  if (!bs.some((b) => b.type === "setDocument" && b.replaced)) return both;
+  let left = [...as];
+  for (const b of bs) left = pastEachOther(b.type === "setDocument" && b.replaced ? sparing(left, b.doc, b.replaced) : left, [b], side)[0];
+  return [left, both[1]];
+}
+
+function pastEachOther(as: readonly Op[], bs: readonly Op[], side: Side): [Op[], Op[]] {
   const other: Side = side === "left" ? "right" : "left";
   const outA: Op[] = [];
   let restB: readonly Op[] = bs;
@@ -523,7 +533,7 @@ export function transformBoth(as: readonly Op[], bs: readonly Op[], side: Side):
       const [a2, b2]: [Op[], Op[]] =
         curA.length === 1
           ? [transformOp(curA[0]!, b, side), transformOp(b, curA[0]!, other)]
-          : transformBoth(curA, [b], side);
+          : pastEachOther(curA, [b], side);
       curA = a2;
       nextB.push(...b2);
     }

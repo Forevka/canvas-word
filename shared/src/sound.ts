@@ -550,7 +550,7 @@ const ops: { [T in Op["type"]]: Rule<O<T>> } = {
   setTocList: shape<O<"setTocList">>({ type: word, tocId: text, instruction: orNull(text) }, { type: missing, tocId: missing, instruction: open }),
   setWordGoal: shape<O<"setWordGoal">>({ type: word, words: orNull(number) }, { type: missing, words: open }),
   setBookmark: shape<O<"setBookmark">>({ type: word, name: text, range: orNull(bookmark) }, { type: missing, name: missing, range: open }),
-  setDocument: shape<O<"setDocument">>({ type: word, doc: document }, { type: missing, doc: missing }),
+  setDocument: shape<O<"setDocument">>({ type: word, doc: document, replaced: list(text) }, { type: missing, doc: missing }),
 };
 const knownOp = complete(either<Op>("type", ops));
 /** One of an unknown kind stays: it may come from a later version. */

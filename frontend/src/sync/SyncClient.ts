@@ -36,6 +36,9 @@ import {
   freshId,
   mapReviewAnchorsAll,
   mappersOn,
+  isCollapsedAnchor,
+  rangesOf,
+  tryApplyEdit,
   mapReviewOpAnchors,
   transformBoth,
   wireOps,
@@ -578,8 +581,12 @@ export class SyncClient {
   private onRemoteChange(change: Change): void {
     // The buffer was made on top of the in-flight ops, so it meets the remote change
     // as those ops leave it.
+    const restored = change.ops.some((op) => op.type === "setDocument" && op.replaced);
+    const undecided = restored ? this.beforeRestore() : [];
     const [inflight, pastInflight] = transformBoth(this.inflight?.ops ?? [], change.ops, "right");
-    const [buffer, via] = transformBoth(this.buffer, pastInflight, "right");
+    let [buffer, via] = transformBoth(this.buffer, pastInflight, "right");
+    // What we typed is still ours to delete, though it was sent.
+    if (restored) buffer = transformBoth(this.pendingOps(), change.ops, "right")[0].slice(inflight.length);
     if (this.outboundReview.size > 0) {
       const sent = applyOps(this.confirmed, this.inflight?.ops ?? []);
       this.moveAnchors("inflight", sent, pastInflight);
@@ -593,6 +600,44 @@ export class SyncClient {
     this.show(via);
     this.shareConfirmed();
     this.opts.onRemote?.(change);
+    this.takeBack(undecided);
+  }
+
+  /** What was decided about suggestions, or suggested, and waits for our edits: an earlier
+   *  version comes back with its own. What we typed since stays, and so does that it is suggested. */
+  private beforeRestore(): OutboundReview[] {
+    const ofOurs = new Map<string, boolean>();
+    return [...this.outboundReview.values()].filter(({ env: { op }, after }) => {
+      if (op.type !== "addSuggestion" && op.type !== "removeSuggestion" && op.type !== "growSuggestion") return false;
+      const id = op.type === "addSuggestion" ? op.s.id : op.id;
+      if (!ofOurs.has(id)) ofOurs.set(id, op.type === "addSuggestion" && op.s.kind === "insert" && this.typedByUs(op, after));
+      return after !== "confirmed" && !ofOurs.get(id);
+    });
+  }
+
+  /** Whether nothing is left of a suggestion's text without our unconfirmed edits. */
+  private typedByUs(op: Extract<ReviewOp, { type: "addSuggestion" }>, after: OutboundReview["after"]): boolean {
+    let doc = this.confirmed;
+    const inverses: Op[] = [];
+    for (const edit of [...(after === "confirmed" ? [] : (this.inflight?.ops ?? [])), ...(after === "buffer" ? this.buffer : [])]) {
+      const res = tryApplyEdit(doc, edit);
+      if (!res) continue;
+      doc = res.doc;
+      inverses.unshift(res.inverse);
+    }
+    const was = mapReviewOpAnchors(op, ...mappersOn(doc, inverses).mappers);
+    return was.type === "addSuggestion" && rangesOf(was.s).every(isCollapsedAnchor);
+  }
+
+  private takeBack(ops: readonly OutboundReview[]): void {
+    if (ops.length === 0) return;
+    for (const { env } of ops) {
+      this.outboundReview.delete(env.id!);
+      this.settled(env.id!);
+      this.opts.onRefused?.(409, "An earlier version was restored meanwhile.", env.op);
+    }
+    this.notify();
+    this.reloadReview();
   }
 
   /** A remote change can leave nothing of our queued edits (it deleted what they

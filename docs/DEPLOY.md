@@ -119,7 +119,8 @@ Migrations V10 to V13 only add: a table, `review_batches`, a column that says wh
 tried again, one that says which version of the protocol a snapshot was written with, and one that
 says which suggestions there were when a version was named. A server
 from 0.13 runs on that database too, so going back to it needs no backup, and both can run during an
-upgrade. It leaves out what it doesn't know: watermarks, word goals, sources, the citation style and
+upgrade. V13 waits for a backup that is running, and whoever opens a list of versions waits for V13,
+so don't make one during the update. A server from 0.13 leaves out what it doesn't know: watermarks, word goals, sources, the citation style and
 what a list of figures collects. Whoever opens a document through it doesn't see those, but they
 stay in the history, and the new server shows them again. Two things keep only what the old server
 knew, so do them again on the new one: a copy of a document, and going back to an earlier version.

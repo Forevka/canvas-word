@@ -188,7 +188,9 @@ export type Op =
   | { type: "setTocList"; tocId: string; instruction: string | null }
   | { type: "setWordGoal"; words: number | null }
   | { type: "setBookmark"; name: string; range: BookmarkRange | null }
-  | { type: "setDocument"; doc: Document };
+  /** `replaced`, where a version is restored: the paragraphs and tables that say something else
+   *  now, for the edits of those who don't know of it yet (transformRestored.ts). */
+  | { type: "setDocument"; doc: Document; replaced?: string[] };
 
 /** Null takes a property away. */
 export type CellPatch = { [K in Exclude<keyof TableCell, "id" | "blocks" | "colSpan" | "rowSpan">]?: TableCell[K] | null };

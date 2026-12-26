@@ -84,8 +84,18 @@ them to a newer one before it stores the operation, or refuses it with 409 if th
 
 Restoring a version is a `setDocument` whose `siteId` is `server`, followed by the operations that
 open its suggestions again, remove later ones, and put comments where their words are in it. All of
-that is stored together. What somebody did to a suggestion before that and arrives after it is
-dropped, and a new suggestion refused with 409.
+that is stored together. What somebody did to a suggestion before that, or suggested, and arrives
+after it is refused with 409: they have to look at the suggestions again.
+
+Its `replaced` names the paragraphs and tables that say something else than right before. An edit
+from before the restore takes no text away in those, since its positions mean nothing there; what
+its author typed stays, and only that can still be deleted by them. Whoever has edits of their own
+waiting when such a `setDocument` arrives takes back what they decided about suggestions meanwhile
+and loads the comments and suggestions again. (An editor from before version 2 doesn't, so
+let people reload it after the update.)
+
+If others keep storing something in the document, or finding out where comments were at a version
+from very long ago takes more than a minute, the restore is answered with 503 and changes nothing.
 
 ## Opening a document
 

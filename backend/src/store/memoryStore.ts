@@ -231,6 +231,10 @@ export class MemoryChangeStore implements ChangeStore {
     return { change: await this.appendChange(docId, change), before };
   }
 
+  async held<T>(_docId: string, work: (store: ChangeStore) => Promise<T>): Promise<T> {
+    return work(this);
+  }
+
   async getHead(docId: string): Promise<number | null> {
     return this.doc(docId)?.head ?? null;
   }
@@ -348,7 +352,7 @@ export class MemoryChangeStore implements ChangeStore {
     };
   }
 
-  async appendReviewOp(docId: string, env: ReviewOpEnvelope, seen?: number): Promise<boolean | null> {
+  async appendReviewOp(docId: string, env: ReviewOpEnvelope, seen?: number, head = Infinity): Promise<boolean | null> {
     const d = this.doc(docId);
     if (!d || d.trashedAt !== null) throw new RefusedError(404, "document not found");
     const log = this.t.reviewOps.get(docId) ?? [];
@@ -356,6 +360,7 @@ export class MemoryChangeStore implements ChangeStore {
     d.updatedAt = Date.now();
     if (env.id !== undefined && log.some((e) => e.id === env.id)) return false;
     if (seen !== undefined && log.length > seen) return null;
+    if (this.logOf(docId).some((c) => c.seq! >= head && c.siteId === "server")) return null;
     log.push(env);
     return true;
   }

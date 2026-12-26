@@ -663,7 +663,7 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
           "the history, so a restore can itself be undone: `before` is the id of a named version of what there was.",
         params: versionParam,
         querystring: namedQuery,
-        response: { 200: freeObject, 404: { $ref: "Error#" } },
+        response: { 200: freeObject, 404: { $ref: "Error#" }, 503: { $ref: "Error#" } },
       },
     },
     async (req, reply) => {

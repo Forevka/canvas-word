@@ -1,6 +1,6 @@
 // The connection state machine, against a scripted socket and a fake clock. Whether
 // collaborators converge is tested with real ones: backend/integration.
-import { applyEdit, emptyReview, mappersOn, mapReviewAnchorsAll, PROTOCOL_VERSION, WS_CLOSE, type Change, type CommentThread, type Document, type Op, type Paragraph, type ReviewLayer, type ReviewOp } from "@cw/shared";
+import { applyEdit, emptyReview, mappersOn, mapReviewAnchorsAll, PROTOCOL_VERSION, textOfRuns, WS_CLOSE, type Change, type CommentThread, type Document, type Op, type Paragraph, type ReviewLayer, type ReviewOp } from "@cw/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { onlineBadge } from "./onlineBadge";
 import { SyncClient, type ConnectionStatus, type SyncClientOptions, type SyncEditor } from "./SyncClient";
@@ -556,5 +556,55 @@ describe("the save indicator", () => {
       }
     }
     expect(onlineBadge({ state: "offline", pending: 1 }).text).toBe("Offline — 1 unsent change");
+  });
+});
+
+describe("an earlier version that is restored while we are away", () => {
+  const mark = (id: string, kind: "insert" | "delete", from: number, to: number): ReviewOp =>
+    ({ type: "addSuggestion", s: { id, kind, anchor: { start: { blockId: "p", offset: from }, end: { blockId: "p", offset: to } }, author: { id: "ann", firstName: "Ann", lastName: "" }, createdAt: 1 } });
+  const says = (text: string): Document => ({ ...doc(), blocks: [{ ...doc().blocks[0]!, runs: [{ text, style: {} }] }] }) as unknown as Document;
+  const inserted = (offset: number, text: string): Op => ({ type: "insertText", at: { blockId: "p", offset }, text });
+
+  /** "The NEW end", then "Later. " in front of it, and then what we do before we hear that the first is back. */
+  const away = async (ops: Op[], decided: ReviewOp[]) => {
+    let shown = says("Later. The NEW end");
+    const refused: (string | undefined)[] = [];
+    let loads = 0;
+    start({
+      startVersion: 1, startDocument: shown,
+      fetchReview: async () => (loads++, { layer: emptyReview("d", 2), version: 2 }),
+      onRefused: (code, _message, op) => refused.push(op && `${code} ${op.type} ${op.type === "addSuggestion" ? op.s.id : "id" in op ? op.id : ""}`),
+    }, { getDocument: () => shown, applyRemote: (next) => (shown = next) });
+    const ws = await admit({ head: 1 });
+    for (const op of ops) {
+      shown = applyEdit(shown, op).doc;
+      client.localEdit([op]);
+    }
+    for (const op of decided) client.localReviewOp(op);
+    const before = loads;
+    ws.deliver({ type: "change", change: { ...remote(1), siteId: "server", ops: [{ type: "setDocument", doc: says("The NEW end"), replaced: ["p"] }] } });
+    await tick();
+    return { text: () => textOfRuns((shown.blocks[0] as Paragraph).runs), refused, reloaded: () => loads - before };
+  };
+
+  it("keeps its suggestions and their text, though we rejected one, and tells us", async () => {
+    const { text, refused, reloaded } = await away([{ type: "deleteRange", blockId: "p", start: 11, end: 15 }], [{ type: "removeSuggestion", id: "new" }]);
+    expect(text()).toBe("The NEW end");
+    expect(refused).toEqual(["409 removeSuggestion new"]);
+    expect(reloaded()).toBe(1);
+  });
+
+  it("leaves what we typed, as our suggestion, but nothing that we suggested for the text of others", async () => {
+    const { text, refused } = await away(
+      [inserted(0, "Mine ")],
+      [mark("mine", "insert", 0, 5), mark("theirs", "delete", 5, 10), { type: "growSuggestion", id: "new", end: { blockId: "p", offset: 6 } }],
+    );
+    expect(text()).toBe("Mine The NEW end");
+    expect(refused).toEqual(["409 addSuggestion theirs", "409 growSuggestion new"]);
+  });
+
+  it("lets us take back what we typed ourselves, sent or not", async () => {
+    const { text } = await away([inserted(0, "Mine "), { type: "deleteRange", blockId: "p", start: 1, end: 7 }], []);
+    expect(text()).toBe("MThe NEW end");
   });
 });

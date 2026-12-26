@@ -3,15 +3,17 @@
 // changes, or after CHECKPOINT_OPS ops if that is sooner (accepting every suggestion is one
 // change with thousands), so opening one never replays more than that.
 import {
-  applyChanges,
   deserializeDocument,
-  replayWithReview,
+  replayingWithReview,
   serializeDocument,
+  tryApplyEdit,
+  type Change,
   type Document,
   type ReviewLayer,
 } from "@cw/shared";
 import type { ChangeStore } from "./ChangeStore";
 import { withStored } from "./refused";
+import { inTurns, pause } from "./turns";
 
 export const CHECKPOINT_EVERY = 500;
 export const CHECKPOINT_OPS = 2_000;
@@ -27,7 +29,19 @@ export async function loadDocument(store: ChangeStore, docId: string, version?: 
   if (!snap) return null;
   const changes = await store.getChanges(docId, snap.version, version);
   if (version !== undefined && snap.version + changes.length < version) return null;
-  return { doc: withStored(() => applyChanges(deserializeDocument(snap.snapshot), changes)), version: snap.version + changes.length };
+  await pause();
+  const start = withStored(() => deserializeDocument(snap.snapshot));
+  return { doc: await inTurns(applying(start, changes)), version: snap.version + changes.length };
+}
+
+function* applying(doc: Document, changes: readonly Change[]): Generator<void, Document> {
+  for (const { ops } of changes) {
+    for (const op of ops) {
+      doc = withStored(() => tryApplyEdit(doc, op))?.doc ?? doc;
+      yield;
+    }
+  }
+  return doc;
 }
 
 /** The document and its comments + suggestions, anchored to the same version. For an
@@ -59,7 +73,7 @@ export async function loadWithReview(
   if (!snap) return null;
   const changes = await store.getChanges(docId, snap.version, version);
   if (version !== undefined && snap.version + changes.length < version) return null;
-  const { doc, review } = replayWithReview(docId, snap.snapshot, snap.version, changes, ops, last ?? undefined);
+  const { doc, review } = await inTurns(replayingWithReview(docId, snap.snapshot, snap.version, changes, ops, last ?? undefined));
   const now = {
     doc,
     version: snap.version + changes.length,
@@ -77,6 +91,7 @@ export async function checkpoint(store: ChangeStore, docId: string, loaded?: Awa
   try {
     const now = loaded ?? (await loadWithReview(store, docId));
     if (!now) return null;
+    await pause();
     await store.putSnapshot(docId, now.version, serializeDocument(now.doc));
     await store.putReviewSnapshot(docId, { version: now.version, lastOp: now.lastReviewOp, layer: now.review });
     return now.version;

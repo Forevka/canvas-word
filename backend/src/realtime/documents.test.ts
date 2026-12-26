@@ -226,7 +226,7 @@ describe("restoring a version", () => {
     const { call, now, change, review } = await suggested();
     await change([{ type: "deleteRange", blockId: "a", start: 4, end: 9 }]);
     await call("POST", "/1/restore");
-    for (const id of ["in", "out"]) expect((await review(`${id} accepted`, { type: "removeSuggestion", id }, 2)).statusCode).toBeLessThan(300);
+    for (const id of ["in", "out"]) expect((await review(`${id} accepted`, { type: "removeSuggestion", id }, 2)).statusCode).toBe(409);
     expect((await review("on what is gone", { type: "addSuggestion", s: mark("x", "delete", anchor("a", 0, 3)) }, 2)).statusCode).toBe(409);
     expect(await now()).toEqual({ ...both, threads: [] });
     await review("now", { type: "removeSuggestion", id: "in" }, 3);
@@ -244,6 +244,27 @@ describe("restoring a version", () => {
     };
     expect((await call("POST", "/1/restore")).json()).toMatchObject({ version: 3 });
     expect(await now()).toEqual({ ...both, threads: [["t", 0, 3]] });
+  });
+
+  it("lets other servers wait if they keep being faster, and says so if even that is no use", async () => {
+    const { store, docId, call, now, accept } = await suggested();
+    await accept(1);
+    const append = store.appendWithReview.bind(store);
+    let [tries, held] = [0, false];
+    store.held = async (_id, work) => {
+      held = true;
+      return work(store).finally(() => (held = false));
+    };
+    store.appendWithReview = async () => (tries++, null);
+    const before = await now();
+    const busy = await call("POST", "/1/restore");
+    expect([busy.statusCode, busy.json()]).toEqual([503, { error: "Others are changing this document right now. Nothing was restored, try again in a moment." }]);
+    expect(tries).toBe(4);
+    expect([await now(), await store.getHead(docId)]).toEqual([before, 2]);
+
+    store.appendWithReview = async (...args) => (held ? append(...args) : null);
+    expect((await call("POST", "/1/restore")).json()).toMatchObject({ version: 3 });
+    expect(await now()).toEqual({ ...both, threads: [] });
   });
 
   it("works across a checkpoint made at that version", async () => {
