@@ -84,6 +84,7 @@ const ROUTES: Array<[string, () => string, "read" | "comment" | "write", (() => 
   ["GET", () => `/docs/${docId}/changes`, "read"],
   ["GET", () => `/docs/${docId}/document`, "read"],
   ["GET", () => `/docs/${docId}/review`, "read"],
+  ["GET", () => `/docs/${docId}/text`, "read"],
   ["GET", () => `/docs/${docId}/activity`, "read"],
   ["GET", () => `/docs/${docId}/export.docx`, "read"],
   ["GET", () => `/docs/${docId}/export.pdf`, "read"],
@@ -127,7 +128,7 @@ describe("routes that must have a guard", () => {
         seen.push(path);
       }
     }
-    expect(seen.length).toBe(ROUTES.length + 3); // + POST /docs, and the two for the backend only
+    expect(seen.length).toBe(ROUTES.length + 6); // + creating and copying, and the four for the backend only
     // The hash-only image routes exist on an open server only.
     expect((await call("GET", `/media/${imageHash}`, token())).status).toBe(404);
   });

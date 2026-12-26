@@ -14,11 +14,14 @@ import {
 } from "@cw/shared";
 import type { ResolvedFontsConfig } from "@forevka/wordcanvas/export";
 import type { AppContext } from "../context";
+import type { DocumentInfo } from "../store/ChangeStore";
+import { copyDocument, type CopyOptions } from "../store/copyDocument";
 import { loadDocument, loadWithReview } from "../store/history";
+import { cut, DocumentTexts } from "../export/plainText";
 import { exportDoc } from "../export/serverExport";
 import { normalizeFontsConfig } from "../export/fontsConfig";
 import { sanitizeFilename } from "../http/headers";
-import { allows } from "../auth/access";
+import { allows, type Principal } from "../auth/access";
 import { mediaIdsIn } from "../auth/authorship";
 
 // Reusable schema fragments.
@@ -26,7 +29,10 @@ const docIdParam = { type: "object", properties: { id: { type: "string", format:
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const freeObject = { type: "object", additionalProperties: true } as const;
 
-export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, documents, access, bcast, emit, fetch: fetcher }: AppContext): void {
+export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, documents, access, bcast, emit, report, fetch: fetcher }: AppContext): void {
+  /** Whether they may create a document under this id, or under one of the server's choice. */
+  const mayCreate = (p: Principal, docId: string | undefined): boolean => (p.docId === "*" || p.docId === docId) && allows(p, "write");
+
   // POST /docs — create a document from a base snapshot. Body is either a bare
   // SerializedDocument, or { snapshot, createdBy?, user? } for attribution.
   app.post(
@@ -67,7 +73,7 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
       const title = wrapped && typeof body.title === "string" ? body.title.trim().slice(0, 500) : "";
       const p = await access.resolveRequest(req, docId ?? null);
       if (!p) return reply.code(401).send({ error: "missing or invalid credentials" });
-      if ((p.docId !== "*" && p.docId !== docId) || !allows(p, "write")) return reply.code(403).send({ error: "not allowed" });
+      if (!mayCreate(p, docId)) return reply.code(403).send({ error: "not allowed" });
       if (!Array.isArray(snapshot.doc?.blocks) || !snapshot.doc.section) return reply.code(400).send({ error: "the snapshot holds no document" });
       const store = rootStore.scoped(p.namespace);
       const user = p.user ?? (wrapped ? body.user : undefined);
@@ -137,6 +143,137 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
       if (!(await rootStore.scoped(namespace).setTrashed(docId, false))) return reply.code(404).send({ error: "not in the trash" });
       emit({ type: "document.restored", namespace, docId });
       return { docId };
+    },
+  );
+
+  // GET /docs/:id/info and POST /docs/info — what the host's admin wants to see at a glance.
+  const info = {
+    type: "object",
+    properties: {
+      docId: { type: "string", format: "uuid" },
+      title: { type: ["string", "null"] },
+      createdBy: { type: ["string", "null"] },
+      createdAt: { type: "integer", description: "epoch ms" },
+      trashedAt: { type: ["integer", "null"], description: "when it was moved to the trash, if it is there" },
+      version: { type: "integer", description: "the newest version: how many changes there have been" },
+      namedVersions: { type: "integer" },
+      bytes: {
+        type: "object",
+        description: "as stored; an image that several documents use counts for each of them",
+        properties: { snapshots: { type: "integer" }, changes: { type: "integer" }, images: { type: "integer" } },
+      },
+      lastChange: {
+        type: ["object", "null"],
+        properties: {
+          at: { type: "integer", description: "epoch ms, by the author's clock" },
+          by: { type: ["object", "null"], properties: { id: { type: "string" }, firstName: { type: "string" }, lastName: { type: "string" } } },
+        },
+      },
+      connections: { type: ["integer", "null"], description: "how many have it open, on all server instances; null if that can't be found out now" },
+    },
+  } as const;
+  const withConnections = (namespace: string, found: DocumentInfo[]) =>
+    Promise.all(
+      found.map(async (d) => ({
+        ...d,
+        connections: await bcast.connections(namespace, d.docId).catch((e: unknown) => (report("could not count connections", e), null)),
+      })),
+    );
+  app.get(
+    "/docs/:id/info",
+    {
+      onRequest: access.backendMay("read"),
+      schema: {
+        tags: ["docs"],
+        summary: "Size, versions, last change and open connections",
+        description: "Also for a document in the trash. Needs an API key or an admin token.",
+        security: backendSecurity,
+        params: docIdParam,
+        response: { 200: info, 401: { $ref: "Error#" }, 404: { $ref: "Error#" } },
+      },
+    },
+    async (req, reply) => {
+      const { namespace } = req.principal;
+      const [found] = await withConnections(namespace, await rootStore.scoped(namespace).getDocumentInfo([(req.params as { id: string }).id]));
+      return found ?? reply.code(404).send({ error: "document not found" });
+    },
+  );
+  app.post(
+    "/docs/info",
+    {
+      onRequest: access.backendMay("read"),
+      schema: {
+        tags: ["docs"],
+        summary: "The same for up to 200 documents",
+        description: "In the order asked for. Documents that don't exist are left out. Needs an API key or an admin token.",
+        security: backendSecurity,
+        body: {
+          type: "object",
+          properties: { ids: { type: "array", maxItems: 200, items: { type: "string", format: "uuid" } } },
+          required: ["ids"],
+        },
+        response: {
+          200: { type: "object", properties: { documents: { type: "array", items: info } } },
+          400: { $ref: "Error#" },
+          401: { $ref: "Error#" },
+        },
+      },
+    },
+    async (req) => {
+      const { namespace } = req.principal;
+      const ids = [...new Set((req.body as { ids: string[] }).ids.map((id) => id.toLowerCase()))];
+      return { documents: await withConnections(namespace, await rootStore.scoped(namespace).getDocumentInfo(ids)) };
+    },
+  );
+
+  // POST /docs/:id/copy — a duplicate, or a document from a template.
+  app.post(
+    "/docs/:id/copy",
+    {
+      onRequest: access.guard("read"),
+      schema: {
+        tags: ["docs"],
+        summary: "Make a new document from this one",
+        description:
+          "Text, styles, settings, headers, fonts and images; no history. The images stay when the original is deleted. " +
+          "Needs an API key, or a token that may read this document and create the new one: a token for \"*\" with write.",
+        params: docIdParam,
+        body: {
+          type: ["object", "null"],
+          properties: {
+            docId: { type: "string", format: "uuid", description: "id of the new document; 409 if taken" },
+            title: { type: "string", description: "default: the title of the original" },
+            version: { type: "integer", minimum: 0, description: "copy it as it was at this version; default: as it is now" },
+            tracked: { type: "string", enum: ["accept", "reject", "keep"], default: "keep", description: "what becomes of suggestions" },
+            comments: { type: "boolean", default: false, description: "take the comments along" },
+            createdBy: { type: "string", description: "with an API key: the user it is for" },
+            user: { type: "object", additionalProperties: true, description: "with an API key: { id, firstName, lastName }, for names in the history" },
+          },
+        },
+        response: {
+          201: { type: "object", properties: { docId: { type: "string", format: "uuid" }, version: { type: "integer" } } },
+          400: { $ref: "Error#" }, 401: { $ref: "Error#" }, 403: { $ref: "Error#" }, 404: { $ref: "Error#" }, 409: { $ref: "Error#" },
+        },
+      },
+    },
+    async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const { title, createdBy, user, ...opts } = (req.body ?? {}) as CopyOptions & { user?: UserInfo };
+      const p = req.principal;
+      if (!mayCreate(p, opts.docId)) {
+        // Your own `authorize` may answer differently for the new document.
+        const q = opts.docId ? await access.resolveRequest(req, opts.docId) : null;
+        if (!q || q.namespace !== p.namespace || !mayCreate(q, opts.docId)) return reply.code(403).send({ error: "not allowed to create a document" });
+      }
+      const store = rootStore.scoped(p.namespace);
+      const who = p.user ?? user;
+      const creator = p.user?.id ?? createdBy ?? user?.id;
+      if (who) await store.upsertUser(who);
+      const name = title?.trim().slice(0, 500);
+      const copy = await copyDocument(store, id, { ...opts, ...(name ? { title: name } : {}), ...(creator ? { createdBy: creator } : {}) });
+      if (!copy) return reply.code(404).send({ error: "no such version" });
+      emit({ type: "document.created", namespace: p.namespace, docId: copy.docId, ...(creator ? { userId: creator } : {}) });
+      return reply.code(201).send(copy);
     },
   );
 
@@ -261,6 +398,51 @@ export function registerDocsRoutes(app: FastifyInstance, { store: rootStore, doc
       const now = await loadDocument(store, id);
       if (!now) return reply.code(404).send({ error: "document not found" });
       return { docId: id, version: now.version, doc: now.doc, role: req.principal.role };
+    },
+  );
+
+  // GET /docs/:id/text — for the host's search index.
+  const texts = new DocumentTexts();
+  app.get(
+    "/docs/:id/text",
+    {
+      onRequest: access.guard("read"),
+      schema: {
+        tags: ["docs"],
+        summary: "The text of the latest version, without formatting",
+        description:
+          "A line for each paragraph and each row of a table, with tabs between cells; footnotes and endnotes at the end. " +
+          "Without hidden text, headers and footers.",
+        params: docIdParam,
+        querystring: {
+          type: "object",
+          properties: {
+            tracked: { type: "string", enum: ["accept", "reject"], default: "accept", description: "accept: with what suggestions insert and without what they delete. reject: the original" },
+            max: { type: "integer", minimum: 0, description: "return at most so many characters; the words are counted all the same" },
+          },
+        },
+        response: {
+          200: {
+            type: "object",
+            properties: {
+              docId: { type: "string" },
+              version: { type: "integer" },
+              text: { type: "string" },
+              words: { type: "integer", description: "in the whole document" },
+              truncated: { type: "boolean", description: "whether `max` cut something off" },
+            },
+          },
+          401: { $ref: "Error#" }, 403: { $ref: "Error#" }, 404: { $ref: "Error#" },
+        },
+      },
+    },
+    async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const { tracked, max = Infinity } = req.query as { tracked: "accept" | "reject"; max?: number };
+      const { namespace } = req.principal;
+      const now = await texts.get(rootStore.scoped(namespace), namespace, id, tracked);
+      if (!now) return reply.code(404).send({ error: "document not found" });
+      return { docId: id, version: now.version, text: cut(now.text, max), words: now.words, truncated: now.text.length > max };
     },
   );
 
