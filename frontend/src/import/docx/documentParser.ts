@@ -1783,18 +1783,16 @@ function parseTable(tbl: XmlNode, ctx: ParseCtx): IRTable {
     if (shd !== undefined) table.shd = shd;
     const cellMar = decodeCellMargin(el(tblPr, "w:tblCellMar"));
     if (cellMar) table.cellMarginTwips = cellMar;
-    // Column-sizing strategy (w:tblLayout + w:tblW). Conservative mapping: a table
-    // is autofit ONLY when it explicitly declares so (w:tblLayout type="autofit",
-    // or a percentage w:tblW). An absent layout with auto/dxa width keeps the
-    // historical fixed-proportional behavior, so existing imports never shift.
+    // Column-sizing strategy (w:tblLayout + w:tblW). Without a layout Word fits the
+    // columns to their content too; only a table of a width of its own keeps them here.
     const layoutEl = el(tblPr, "w:tblLayout");
     const layoutType = layoutEl ? attr(layoutEl, "w:type") : undefined;
     const tblW = el(tblPr, "w:tblW");
     const tblWType = tblW && attr(tblW, "w:type");
     const tblWVal = tblW ? numAttr(tblW, "w:w") : undefined;
     const isPct = tblWType === "pct" && (tblWVal ?? 0) > 0;
-    if (layoutType === "autofit") table.widthMode = isPct ? "autofitWindow" : "autofitContents";
-    else if (layoutType !== "fixed" && isPct) table.widthMode = "autofitWindow";
+    const isDxa = tblWType === "dxa" && (tblWVal ?? 0) > 0;
+    if (layoutType === "autofit" || (layoutType !== "fixed" && !isDxa)) table.widthMode = isPct ? "autofitWindow" : "autofitContents";
     // A fixed-layout table can still carry an explicit preferred TOTAL width
     // (w:tblW). Absolute (dxa) widths were previously dropped; capture them — plus a
     // percentage when the layout is explicitly fixed — so they round-trip.

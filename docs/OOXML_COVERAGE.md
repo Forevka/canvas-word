@@ -161,7 +161,7 @@ w:tbl
 │  ├─ w:tblBorders ....................... ⚠️ @val/@sz/@color per edge; @space/@themeColor dropped
 │  ├─ w:shd .............................. ✅
 │  ├─ w:tblCellMar ....................... ✅ (top/right/bottom/left/start/end @w:w), also of the table style; "Normal Table" has Word's own
-│  ├─ w:tblLayout (@w:type) .............. ✅
+│  ├─ w:tblLayout (@w:type) .............. ✅ none, and no width: autofit
 │  ├─ w:tblW (@w:type dxa/pct, @w:w) ..... ✅ also wider than the text; none with fixed columns: that of the grid
 │  ├─ w:jc (table alignment) ............. ✅
 │  ├─ w:tblInd (dxa) ..................... ✅ also of the table style; below compatibility mode 15 the indent of the text

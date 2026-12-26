@@ -155,7 +155,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   wider than the text stays so, up to 22 inches, and stands out on the right, or on both sides when it is centred: it was
   made as wide as the text. A table with fixed columns and no width is as wide as these, and in such a table the widths of the cells
   count before those of the grid. With AutoFit, the width of a cell is what it gets when there is room, and no longer the least that it takes:
-  such tables could run off the page. In files of Word 2010 and before (compatibility mode below 15), and in those that name no mode, a table's indent
+  such tables could run off the page. A table whose file names neither a layout nor a width goes by its cells and their content, as with
+  AutoFit; it was as wide as the text here, and saving gave it fixed columns, in which Word could cut off a picture. A line that a cell lacks
+  though the table has one there stays away after saving. In files of Word 2010 and before (compatibility mode below 15), and in those that name no mode, a table's indent
   is that of its text, so its edge lies further left by the margin of the first cell, and it is written so as well.
   `preferredWidth` can be more than 100 %, and in percent it also counts with AutoFit to Window, which sets it back when chosen in the menu.
 - **An empty paragraph that ends a section stays on the page before it when that is full**, as in Word. It made an empty page.

@@ -2,6 +2,7 @@
 // Where a table and its columns stand, in points from the left margin of a page whose text is 468
 // wide. The numbers are Word's, read from its PDFs.
 import { beforeAll, describe, expect, it } from "vitest";
+import { strFromU8, unzipSync } from "fflate";
 import type { TableBlock } from "@cw/shared";
 import { createLayoutEngine } from "../../layout/engine";
 import { writeDocx } from "../../export/docx/writeDocx";
@@ -130,6 +131,22 @@ describe("the columns of a table that fits itself to the window", () => {
   it("share its width when their cells want less, or more than there is", () => {
     expectEdges(file(table(width(5000, "pct"), grid, ["2000", "2000", "2000", "2000"])), [0, 117, 234, 351, 468]);
     expect(edges(file(table(width(5000, "pct"), grid, ["2000%", "2000%", "2000%", "2000%"]))).at(-1)).toBeCloseTo(468, 0);
+  });
+});
+
+describe("a table whose file names no layout", () => {
+  const auto = width(0, "auto");
+  it("is as wide as its cells say, and not as the text", () => {
+    for (const pr of [auto, ""]) expectEdges(file(table(pr, [3000, 3000])), [0, 150, 300]);
+    expectEdges(file(table(auto, [2000, 2000], ["3000", "3000"])), [0, 150, 300]);
+    expectEdges(file(table(width(6000, "dxa"), [3000, 3000])), [0, 150, 300]);
+  });
+
+  it("isn't given fixed columns by saving, which cut off a picture in a cell of 100 %", () => {
+    const bytes = file(table("", [1134], ["5000%"]));
+    const again = writeDocx(runImport(bytes).doc).bytes;
+    expect(strFromU8(unzipSync(again)["word/document.xml"]!)).toContain('<w:tblLayout w:type="autofit"/>');
+    expectEdges(again, edges(bytes));
   });
 });
 

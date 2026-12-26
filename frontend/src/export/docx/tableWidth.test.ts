@@ -73,6 +73,9 @@ describe("a table from a Word file", () => {
     return runImport(zipSync(parts)).doc;
   };
 
+  /** As the editor makes a table before it changes the width of it or its columns. */
+  const FIXED = '<w:tblW w:w="0" w:type="auto"/><w:tblLayout w:type="fixed"/>';
+
   it("keeps its columns to the twip, and what the cells say", () => {
     const xml = documentXml(read([1501, 2003, 777], [1500, 2000, 780]));
     expect(grids(xml)).toEqual([[1501, 2003, 777]]);
@@ -82,7 +85,7 @@ describe("a table from a Word file", () => {
   });
 
   it("stays as wide when its columns change, and the cells follow", () => {
-    const doc = read([3000, 3000], [3000, 3000]);
+    const doc = read([3000, 3000], [3000, 3000], FIXED);
     table(doc).colFractions = [0.7, 0.3];
     const xml = documentXml(doc);
     expect(grids(xml)).toEqual([[4200, 1800]]);
@@ -97,7 +100,7 @@ describe("a table from a Word file", () => {
   });
 
   it("has the width it is given here", () => {
-    const doc = read([2000, 2000], [2000, 2000]);
+    const doc = read([2000, 2000], [2000, 2000], FIXED);
     table(doc).preferredWidth = { type: "px", value: 400 };
     expect(grids(documentXml(doc))).toEqual([[3000, 3000]]);
   });
