@@ -141,6 +141,8 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
   without spaces: no longer at a slash or a bracket within it.
 - Text after a tab near the end of a line goes to the next line together with its tab, instead of being cut within a word
   and running out of the margin. Text at a right, centre or decimal tab stays within the margins.
+- Paragraphs that are all set to "Keep with next" no longer take a page each: when they are more than a page together, they
+  begin on a new page and then follow each other, as in Word.
 - A footnote whose number stands beside a picture is shown.
 - A file that asks for an impossible number of columns, or for impossible margins or page numbers, no longer stops the
   editor or the export.

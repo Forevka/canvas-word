@@ -1531,7 +1531,7 @@ function layoutDocument(
   // Both go back to a `Mark` from before the page and place the blocks again.
   interface Mark {
     bi: number; pages: number; blocks: number; y: number; colIdx: number; colStart: number; floats: Float[];
-    reserved: number; notes: number; placed: number; contentTop: number; contentBottom: number; regionTop: number; columnsEnd: number; textEnd: number; regions: Region[];
+    reserved: number; notes: number; placed: number; contentTop: number; contentBottom: number; regionTop: number; columnsEnd: number; textEnd: number; flowsUntil: number; regions: Region[];
   }
   let tracked = false; // the section may need it
   let pageMark: Mark | null = null; // before the block that started the current page
@@ -1539,10 +1539,11 @@ function layoutDocument(
   let redo = false;
   let columnsEnd = 0; // the lowest text of the columns already filled on this page
   let textEnd = 0; // the lowest y a block ended at, its space after included
+  let flowsUntil = 0; // the end of a keep-chain that is longer than a page: as in Word, it isn't kept together
 
   const markAt = (bi: number): Mark => ({
     bi, pages: pages.length, blocks: page.blocks.length, y, colIdx, colStart: colStartCount, floats: floats.slice(),
-    reserved, notes: pageNotes[page.index]!.length, placed: placedNotes.size, contentTop, contentBottom, regionTop, columnsEnd, textEnd, regions: pageRegions[page.index]!.slice(),
+    reserved, notes: pageNotes[page.index]!.length, placed: placedNotes.size, contentTop, contentBottom, regionTop, columnsEnd, textEnd, flowsUntil, regions: pageRegions[page.index]!.slice(),
   });
   const backTo = (m: Mark): void => {
     for (const list of [pages, pageSections, pageRegions, pageNotes, pageReserved]) list.length = m.pages;
@@ -1551,7 +1552,7 @@ function layoutDocument(
     pageNotes[page.index]!.length = m.notes;
     pageRegions[page.index] = m.regions.slice();
     if (m.regions.length > 1) startedMidPage.add(m.regions[m.regions.length - 1]!.sec);
-    ({ contentTop, contentBottom, regionTop, columnsEnd, textEnd, y, reserved } = m);
+    ({ contentTop, contentBottom, regionTop, columnsEnd, textEnd, flowsUntil, y, reserved } = m);
     pageReserved[page.index] = reserved;
     [...placedNotes].slice(m.placed).forEach((id) => placedNotes.delete(id));
     setColumn(m.colIdx);
@@ -2433,6 +2434,15 @@ function layoutDocument(
     return ok;
   };
 
+  /** The block that the keep-chain from block `bi` leads to. */
+  const chainEnd = (bi: number): number => {
+    for (let k = bi + 1; ; k++) {
+      const next = measured[k];
+      if (next?.kind !== "para" || next.block.style.pageBreakBefore || measuredDoc[k]! > sections[secIdx]!.endBlock) return k;
+      if (next.block.style.keepWithNext !== true && next.block.runs.some((r) => r.text.trim().length > 0)) return k;
+    }
+  };
+
   const atomicKind = (x: Measured | undefined): boolean =>
     x?.kind === "table" || x?.kind === "equation" || x?.kind === "custom" ||
     (x?.kind === "shape" && x.block.anchor === undefined) ||
@@ -2536,7 +2546,11 @@ function layoutDocument(
     if (block.style.keepWithNext === true && measured[bi + 1] !== undefined) {
       // Mirror the contextual-spacing suppression the real placement applies, so
       // a same-style contextual run isn't over-measured and broken when it fits.
-      while (colHasContent() && !chainFits(bi, y + totalHeight(lines) + (suppressAfter ? 0 : block.style.spaceAfterPx))) {
+      while (bi >= flowsUntil && !chainFits(bi, y + totalHeight(lines) + (suppressAfter ? 0 : block.style.spaceAfterPx))) {
+        if (!colHasContent()) {
+          flowsUntil = chainEnd(bi);
+          break;
+        }
         newPage();
         if (unequal) lines = getLines(block, textWidthOf(block));
       }
