@@ -1763,7 +1763,6 @@ function parseCell(tc: XmlNode, ctx: ParseCtx): IRTableCell {
   const tcPr = el(tc, "w:tcPr");
   const gridSpan = Math.min((tcPr && numAttr(el(tcPr, "w:gridSpan"), "w:val")) ?? 1, MAX_SPAN);
   const vMerge = tcPr && el(tcPr, "w:vMerge");
-  const vMergeContinue = !!vMerge && (attr(vMerge, "w:val") ?? "continue") === "continue";
 
   // Cell content is a fresh block container: any block-level control wrapping the
   // TABLE is carried on the table block itself, so cell blocks must NOT re-inherit
@@ -1773,7 +1772,8 @@ function parseCell(tc: XmlNode, ctx: ParseCtx): IRTableCell {
   ctx.blockSdtStack = [];
   const blocks = walkStory(children(tc), ctx);
   ctx.blockSdtStack = savedBlockStack;
-  const cell: IRTableCell = { blocks, gridSpan, vMergeContinue };
+  const cell: IRTableCell = { blocks, gridSpan };
+  if (vMerge) cell.vMerge = (attr(vMerge, "w:val") ?? "continue") === "continue" ? "continue" : "restart";
   if (tcPr) {
     if (el(tcPr, "w:tcBorders")) cell.bordersSpecified = true;
     const borders = decodeBorders(el(tcPr, "w:tcBorders"));

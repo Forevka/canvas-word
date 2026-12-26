@@ -224,6 +224,11 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - The page numbers in a table of contents stay those of Word when the file is saved, until something that moves them is
   written before them. Before, they became those of our pages. A table of contents that isn't filled yet stays one.
 - New documents open in today's Word, not in the compatibility mode of 2007. An opened file keeps the mode it has.
+- **Tables with rows that begin later or end earlier than others keep their form** when a Word file is opened, edited and
+  saved. The cells of such a row moved to the left, and where that left no room, text was lost. New rows and columns leave
+  out the same places as those beside them.
+- A cell that Word shows by itself, because no merged cell of its width is right above it, is no longer merged with the one above,
+  which lost its text. The line below a merged cell is that of its last row, as in Word.
 - The rows of a table that have lines or padding of their own in a Word file are shown with them.
 - Word files that don't say which paragraph style is the default, such as those of OnlyOffice, get the style named "Normal" for
   it, as in Word. Their text had the wrong font, line spacing and paragraph spacing.

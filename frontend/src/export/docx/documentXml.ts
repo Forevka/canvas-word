@@ -30,8 +30,8 @@ import type {
   TableCondOverrides,
   TableRow,
 } from "@cw/shared";
-import type { BibliographyData, CarriedObject, CitationItem, DerivedCitations, Document, FieldSpec } from "@cw/shared";
-import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, isBibliography, isForeignField, isHiddenParagraph, isHostField, isPageBreakOnly, itemsOf, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns } from "@cw/shared";
+import type { BibliographyData, CarriedObject, CitationItem, DerivedCitations, Document, FieldSpec, GridSlot } from "@cw/shared";
+import { bibliographyParagraphs, buildInstruction, buildTableGrid, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, isBibliography, isForeignField, isHiddenParagraph, isHostField, isPageBreakOnly, itemsOf, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns } from "@cw/shared";
 import { PAGE_BORDER_DEFAULT_SPACE } from "../../paint/paintStyle";
 import { anchorAsRead, DRAWING_NS } from "../../import/docx/anchor";
 import { HOLDS, indentXml, listPlace, LOOSE, PLAIN, xmlOf } from "../../import/docx/carry";
@@ -695,20 +695,33 @@ function continuedAsRead(props: RowProps | undefined, count: number): XmlNode[] 
   return cells.length === count ? cells : undefined;
 }
 
-/** Whether a cell stands for the columns that a row leaves out at its start or end, because it
- *  did when it was read and nothing has been done to it since. */
-function isGap({ cells, props }: TableRow, at: number): boolean {
-  const cell = cells[at];
-  const tag = at === 0 ? "w:gridBefore" : "w:gridAfter";
-  if (!cell || cells.length < 2 || props?.carried?.[tag] === undefined) return false;
-  const [only, ...more] = cell.blocks;
-  return more.length === 0 && only?.kind === "paragraph" && textOfRuns(only.runs) === "" && !cell.rowSpan && !cell.shading && !!cell.borders && Object.keys(cell.borders).length === 0;
+/** Whether a cell stands for columns that a row leaves out, because it did when it was read and
+ *  nothing has been done to it since. Those of a file have a margin, unlike it. */
+function isGap({ blocks, borders, margin, shading, rowSpan }: TableCell): boolean {
+  const [only, ...more] = blocks;
+  return more.length === 0 && only?.kind === "paragraph" && textOfRuns(only.runs) === "" && !rowSpan && !shading && !margin && !!borders && Object.keys(borders).length === 0;
+}
+
+interface Gaps {
+  before: number;
+  after: number;
+}
+
+/** How many columns a row leaves out at its start and end. `line`: what is in each. */
+function gapsOf({ cells, props }: TableRow, line: readonly (GridSlot | undefined)[]): Gaps {
+  const count = (tag: string, slots: readonly (GridSlot | undefined)[]): number => {
+    if (props?.carried?.[tag] === undefined) return 0;
+    const end = slots.findIndex((s) => !s || !cells.includes(s.cell) || !isGap(s.cell));
+    return end < 0 ? slots.length : end;
+  };
+  const gaps = { before: count("w:gridBefore", line), after: count("w:gridAfter", [...line].reverse()) };
+  return gaps.before + gaps.after < line.length ? gaps : { before: 0, after: 0 }; // a row needs a cell
 }
 
 /** w:trPr — row properties. w:cantSplit/w:tblHeader are on/off toggles; w:trHeight
  *  carries the height in twips + the hRule. Returns "" when there are no props, so
  *  a plain row emits no w:trPr. */
-function rowPrXml(props: RowProps | undefined, gaps: { before: TableCell | undefined; after: TableCell | undefined }): string {
+function rowPrXml(props: RowProps | undefined, gaps: Gaps): string {
   if (!props) return "";
   const pr: string[] = [];
   if (props.cantSplit) pr.push(el("w:cantSplit"));
@@ -719,8 +732,8 @@ function rowPrXml(props: RowProps | undefined, gaps: { before: TableCell | undef
     const [, what, side] = /^<w:(grid|w)(Before|After)/.exec(xml) ?? [];
     const gap = side === "Before" ? gaps.before : gaps.after;
     if (!what) pr.push(xml);
-    else if (gap && what === "grid") pr.push(el(`w:grid${side}`, { "w:val": gap.colSpan ?? 1 }));
-    else if (gap && props.carried![`w:grid${side}`]!.includes(`"${gap.colSpan ?? 1}"`)) pr.push(xml);
+    else if (gap && what === "grid") pr.push(el(`w:grid${side}`, { "w:val": gap }));
+    else if (gap && props.carried![`w:grid${side}`]!.includes(`"${gap}"`)) pr.push(xml);
   }
   return pr.length > 0 ? el("w:trPr", undefined, pr.join("")) : "";
 }
@@ -733,10 +746,7 @@ function rowPrXml(props: RowProps | undefined, gaps: { before: TableCell | undef
  *  borders (so Word draws the merged region's sides/bottom rather than its gray
  *  gridlines). */
 function tableXml(table: TableBlock, ctx: PartCtx): string {
-  const colCount = Math.max(
-    1,
-    ...table.rows.map((r) => r.cells.reduce((s, c) => s + (c.colSpan ?? 1), 0)),
-  );
+  const { cols: colCount, slots } = buildTableGrid(table);
   const mode = table.widthMode ?? "fixed";
   const { widths, asRead } = columnWidths(table, ctx.tableRoom?.get(table.id) ?? 9000);
   const grid = widths.map((w) => el("w:gridCol", { "w:w": w })).join("");
@@ -776,15 +786,15 @@ function tableXml(table: TableBlock, ctx: PartCtx): string {
     continued = continuedAsRead(row.props, pending.filter((m) => m && m.remaining > 0).length);
     let col = 0;
     const out: string[] = [];
-    const gaps = { before: isGap(row, 0) ? row.cells[0] : undefined, after: isGap(row, row.cells.length - 1) ? row.cells.at(-1) : undefined };
+    const gaps = gapsOf(row, slots[at]!);
     for (const cell of row.cells) {
-      if (cell === gaps.before || cell === gaps.after) {
-        col += cell.colSpan ?? 1;
-        continue;
-      }
       // Continue cells for merges still spanning down from a row above.
       col = emitContinues(col, out);
       const span = cell.colSpan ?? 1;
+      if (col < gaps.before || col >= colCount - gaps.after) {
+        col += span;
+        continue;
+      }
       if (cell.rowSpan && cell.rowSpan > 1) {
         const without = none(cell, at, cell.rowSpan, col, span);
         out.push(cellXml(cell, ctx, true, widthAt(col, span), without));
