@@ -2,6 +2,7 @@
 
 import type { Document, ReviewLayer } from "@cw/shared";
 import type { CustomFontPayload } from "../fonts/customRegistry";
+import type { Compared } from "../review/ooxml/compared";
 
 export type ExportFormat = "pdf" | "docx";
 
@@ -37,6 +38,8 @@ export interface ToExportWorker {
   bundled?: Record<string, Uint8Array>;
   /** Tracked changes and comments to write into a .docx. */
   review?: ReviewLayer;
+  /** Or what a comparison found, as tracked changes. */
+  compared?: Compared;
 }
 
 export type FromExportWorker =

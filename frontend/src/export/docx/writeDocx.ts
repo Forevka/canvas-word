@@ -64,6 +64,7 @@ export function writeDocx(
   collectIds(doc.blocks);
   const bmNameByBlock = new Map<string, string>();
   for (const [name, range] of Object.entries(doc.bookmarks ?? {})) {
+    if (name.startsWith("_cwrev")) continue; // stands for a tracked change, and is gone in the end
     if (!bmNameByBlock.has(range.start.blockId)) bmNameByBlock.set(range.start.blockId, name);
   }
   let synthBm = 0;

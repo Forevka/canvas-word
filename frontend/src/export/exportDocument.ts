@@ -10,6 +10,7 @@
 import { forEachReviewImage, type Block, type Document, type ReviewLayer } from "@cw/shared";
 import type { ExportFormat, ExportResult, FromExportWorker, ImageBytes, ToExportWorker } from "./types";
 import { hasBlockType } from "../blockRegistry";
+import type { Compared } from "../review/ooxml/compared";
 import {
   CUSTOM_FONT_STYLES,
   faceUrlForStyle,
@@ -240,6 +241,7 @@ export async function exportDocument(
   fontConfig?: ResolvedFontsConfig,
   cjk?: { locale?: string; fallbackFont?: string },
   review?: ReviewLayer,
+  compared?: Compared,
 ): Promise<ExportResult> {
   const [{ images, failedExternal }, fonts] = await Promise.all([resolveImages(doc, review), resolveFonts(fontConfig)]);
   let result: ExportResult;
@@ -260,7 +262,7 @@ export async function exportDocument(
       const id = nextId++;
       pending.set(id, { resolve, reject });
       const hasCjk = cjk && (cjk.locale !== undefined || cjk.fallbackFont !== undefined);
-      const msg: ToExportWorker = { id, doc, format, images, ...(fonts ? { fonts } : {}), ...(hasCjk ? { cjk } : {}), ...(sendFonts ? { bundled } : {}), ...(review ? { review } : {}) };
+      const msg: ToExportWorker = { id, doc, format, images, ...(fonts ? { fonts } : {}), ...(hasCjk ? { cjk } : {}), ...(sendFonts ? { bundled } : {}), ...(review ? { review } : {}), ...(compared ? { compared } : {}) };
       w.postMessage(msg);
     });
   }
