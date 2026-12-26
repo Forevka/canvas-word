@@ -34,6 +34,7 @@ export function sectionGeometryAt(doc: Document, fromIndex: number): SectionGeom
       marginPx: { ...(p.marginPx ?? s.marginPx) },
       columns: cloneColumns(p.columns === undefined ? (s.columns ?? null) : p.columns),
       pageNumberStart: p.pageNumberStart ?? null, // restart is per-section, never inherited
+      pageNumberFormat: p.pageNumberFormat ?? null, // nor is this
       headerDistancePx: p.headerDistancePx ?? s.headerDistancePx ?? null,
       footerDistancePx: p.footerDistancePx ?? s.footerDistancePx ?? null,
       pageColorHex: p.pageColorHex ?? s.pageColorHex ?? null,
@@ -48,6 +49,7 @@ export function sectionGeometryAt(doc: Document, fromIndex: number): SectionGeom
     marginPx: { ...s.marginPx },
     columns: cloneColumns(s.columns ?? null),
     pageNumberStart: s.pageNumberStart ?? null,
+    pageNumberFormat: s.pageNumberFormat ?? null,
     headerDistancePx: s.headerDistancePx ?? null,
     footerDistancePx: s.footerDistancePx ?? null,
     pageColorHex: s.pageColorHex ?? null,
@@ -68,6 +70,8 @@ function patchFrom(geometry: SectionGeometry, own: SectionPatch = {}): SectionPa
   };
   if (geometry.pageNumberStart !== null) props.pageNumberStart = geometry.pageNumberStart;
   else delete props.pageNumberStart;
+  if (geometry.pageNumberFormat) props.pageNumberFormat = geometry.pageNumberFormat;
+  else if (geometry.pageNumberFormat === null) delete props.pageNumberFormat;
   if (geometry.headerDistancePx !== null) props.headerDistancePx = geometry.headerDistancePx;
   else delete props.headerDistancePx;
   if (geometry.footerDistancePx !== null) props.footerDistancePx = geometry.footerDistancePx;
@@ -173,7 +177,7 @@ export function insertBreakOps(doc: Document, blockId: string, at: number, type:
 
 /** Whether a section with setup `b` can follow one with setup `a` on the same page. */
 function fitsBelow(a: SectionGeometry, b: SectionGeometry): boolean {
-  const page = (g: SectionGeometry): unknown[] => [g.pageWidthPx, g.pageHeightPx, g.marginPx.top, g.marginPx.bottom, g.headerDistancePx, g.footerDistancePx, g.pageColorHex, g.pageBorders];
+  const page = (g: SectionGeometry): unknown[] => [g.pageWidthPx, g.pageHeightPx, g.marginPx.top, g.marginPx.bottom, g.headerDistancePx, g.footerDistancePx, g.pageColorHex, g.pageBorders, g.pageNumberFormat ?? null];
   return b.pageNumberStart === null && JSON.stringify(page(a)) === JSON.stringify(page(b));
 }
 

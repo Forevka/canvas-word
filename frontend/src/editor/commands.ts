@@ -1083,7 +1083,7 @@ const runsTextLen = (runs: Run[]): number => runs.reduce((n, r) => n + r.text.le
  *  it — absent, PAGEREF shows a "?" placeholder until Update Field. */
 export interface CrossRefResolvers {
   refText?: (bookmark: string) => string | undefined;
-  pageRef?: (bookmark: string) => number | undefined;
+  pageRef?: (bookmark: string) => number | string | undefined;
 }
 
 /** The text a bookmark currently spans — a REF cross-reference's live result.

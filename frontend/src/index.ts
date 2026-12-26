@@ -38,7 +38,7 @@ import {
   type Rect,
 } from "./layout/geometry";
 import type { LayoutTree, Page, PlacedBlock } from "./layout/layoutTree";
-import { pageOfBlock } from "./layout/pages";
+import { getPages } from "./layout/pages";
 import { computeTocEdits } from "./recalc/recalcToc";
 import { createSdtPopup } from "./editor/sdtPopup";
 import { createCommentController } from "./editor/commentController";
@@ -3099,7 +3099,7 @@ export function createEditor(
   const crossRefResolvers = (): CrossRefResolvers => ({
     pageRef: (bm) => {
       const start = doc.bookmarks?.[bm]?.start.blockId;
-      return start ? pageOfBlock(doc, start) ?? undefined : undefined;
+      return start ? getPages(doc).find((page) => page.blockIds.includes(start))?.label : undefined;
     },
   });
   /** The innermost content-control id at the caret OR around the selected image —

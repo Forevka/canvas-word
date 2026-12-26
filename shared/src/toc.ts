@@ -146,6 +146,10 @@ export function detectTocHeadings(
 // number text — so the number becomes layout-driven (paint decoration), exactly
 // like an editor-created TOC, and export wraps it in a real TOC/PAGEREF field.
 
+/** The tab and page number a contents entry ends in: 12, iv, B. The number is group 1, the
+ *  blanks after it group 3. */
+export const TOC_ENTRY_NUMBER = /\t(\d+|(?=[ivxlc])c{0,3}(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})|(?=[IVXLC])C{0,3}(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})|([a-zA-Z])\2*)(\s*)$/;
+
 /** Mark a document's imported TOC entries as tocEntry and strip their cached page
  *  numbers. Gated by the caller (only when a TOC field exists). Returns the count.
  *  An entry is a body paragraph with a "#anchor" link resolving to a bookmarked
@@ -161,7 +165,7 @@ export function markImportedTocEntries(doc: Document, indentStepPx = 20): number
     const targetId = doc.bookmarks[anchor]?.start.blockId;
     if (!targetId) continue;
     const full = textOfRuns(b.runs);
-    const m = full.match(/\t\d+\s*$/); // trailing tab + page number
+    const m = full.match(TOC_ENTRY_NUMBER);
     if (!m) continue;
     b.runs = sliceRuns(b.runs, 0, full.length - m[0].length); // drop "\t<number>"
     if (b.runs.length === 0) b.runs = [{ text: "", style: { ...TOC_BASE_CHAR } }];

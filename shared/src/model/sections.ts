@@ -16,8 +16,9 @@ export function effectiveSection(base: SectionProps, patch: SectionPatch): Secti
   // columns: undefined = inherit, null = explicitly single-column
   const columns = patch.columns === undefined ? base.columns : (patch.columns ?? undefined);
   if (columns) out.columns = columns;
-  // page-number restart is a section's OWN property — never inherited
+  // page-number restart and format are a section's OWN properties — never inherited
   if (patch.pageNumberStart !== undefined) out.pageNumberStart = patch.pageNumberStart;
+  if (patch.pageNumberFormat !== undefined) out.pageNumberFormat = patch.pageNumberFormat;
   // Band distances inherit from the document section (the report sets them once).
   const headerDist = patch.headerDistancePx ?? base.headerDistancePx;
   if (headerDist !== undefined) out.headerDistancePx = headerDist;

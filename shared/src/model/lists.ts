@@ -3,7 +3,7 @@
 // Markers are PAINT-ONLY: they live in the hanging indent and never affect line
 // breaking (matching Word's overlap behavior for very long markers).
 
-import type { CharStyle } from "./document";
+import type { CharStyle, PageNumFmt } from "./document";
 
 export type ListNumberFormat =
   | "bullet"
@@ -78,6 +78,12 @@ export function formatListNumber(n: number, format: ListNumberFormat): string {
     case "bullet": return "";
   }
 }
+
+/** What the formats of page numbers are called in lists (and in a Word file). */
+export const PAGE_NUMBER_FORMATS: Record<PageNumFmt, ListNumberFormat> = { arabic: "decimal", roman: "lowerRoman", Roman: "upperRoman", alpha: "lowerLetter", Alpha: "upperLetter" };
+
+/** A page number as it is shown: "3", "iii", "C". */
+export const pageNumberText = (n: number, format: PageNumFmt = "arabic"): string => formatListNumber(n, PAGE_NUMBER_FORMATS[format]);
 
 /** Render a level's marker from the counter stack (counters[k] = level k's value). */
 export function markerText(def: ListDefinition, level: number, counters: number[]): string {

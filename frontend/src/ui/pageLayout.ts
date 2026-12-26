@@ -14,12 +14,14 @@ import type {
   Document,
   LineNumbering,
   PageBorders,
+  PageNumFmt,
   SectionBreakType,
   SectionGeometry,
 } from "@cw/shared";
 import { applyPageSetup, pageSetupAt, setBandVariantEnabled, type SectionScope } from "../editor/commands";
 import { isCollapsed } from "@cw/shared";
 import { createDialogShell } from "./dialogShell";
+import { NUM_FMTS } from "./fieldConstructor";
 import type { SurfaceManager } from "./surfaceManager";
 import { formatUnit, unitToPx, type LengthUnit } from "./units";
 
@@ -139,6 +141,7 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
       ? { ...geo0.columns, ...(geo0.columns.cols ? { cols: geo0.columns.cols.map((c) => ({ ...c })) } : {}) }
       : null,
     pageNumberStart: geo0.pageNumberStart,
+    pageNumberFormat: geo0.pageNumberFormat ?? null,
     headerDistancePx: geo0.headerDistancePx,
     footerDistancePx: geo0.footerDistancePx,
     pageColorHex: geo0.pageColorHex,
@@ -358,6 +361,11 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
     const t = startInput.value.trim();
     draft.pageNumberStart = t === "" ? null : Math.max(0, Number(t) || 0);
   });
+  const formatSel = el("select");
+  formatSel.setAttribute("aria-label", "Page number format");
+  for (const f of NUM_FMTS) formatSel.append(option(f.value, f.label));
+  formatSel.value = draft.pageNumberFormat ?? "arabic";
+  formatSel.addEventListener("change", () => { draft.pageNumberFormat = formatSel.value === "arabic" ? null : (formatSel.value as PageNumFmt); });
   const sec = editor.getDocument().section;
   const firstCheck = checkbox("Different first page");
   const evenCheck = checkbox("Different odd & even pages");
@@ -420,7 +428,7 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
 
   layoutPane.append(
     rowOf(relabel(headerNum, "Header from top"), relabel(footerNum, "Footer from bottom")),
-    labelled("Start page number at", startInput),
+    rowOf(labelled("Page number format", formatSel), labelled("Start page number at", startInput)),
     labelled("Section start", sectionStartSel),
     firstCheck.row,
     evenCheck.row,
@@ -615,6 +623,7 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
         ? { ...draft.columns, ...(draft.columns.cols ? { cols: draft.columns.cols.map((c) => ({ ...c })) } : {}) }
         : null,
       pageNumberStart: draft.pageNumberStart,
+      pageNumberFormat: draft.pageNumberFormat,
       headerDistancePx: draft.headerDistancePx,
       footerDistancePx: draft.footerDistancePx,
       pageColorHex: draft.pageColorHex,

@@ -43,7 +43,7 @@ const TYPES: { value: FieldType; label: string }[] = [
   { value: "REF", label: "Cross-reference — text (REF)" },
   { value: "PAGEREF", label: "Cross-reference — page (PAGEREF)" },
 ];
-const NUM_FMTS: { value: PageNumFmt; label: string }[] = [
+export const NUM_FMTS: { value: PageNumFmt; label: string }[] = [
   { value: "arabic", label: "1, 2, 3" },
   { value: "roman", label: "i, ii, iii" },
   { value: "Roman", label: "I, II, III" },
@@ -135,16 +135,17 @@ export function showFieldConstructor(opts: FieldConstructorOptions): FieldConstr
   right.append(prevTitle, prev, note);
 
   // --- per-type form builders. Each returns a readSpec() closure. -------------
-  let readSpec: () => FieldSpec = () => ({ type: "PAGE", numFmt: "arabic" });
+  let readSpec: () => FieldSpec = () => ({ type: "PAGE" });
 
   const numFmtForm = (type: "PAGE" | "NUMPAGES"): (() => FieldSpec) => {
     const sel = el("select");
+    if (type === "PAGE") sel.append(option("", "As set in Page layout"));
     for (const f of NUM_FMTS) sel.append(option(f.value, f.label));
     const init = opts.initial;
-    sel.value = (init && (init.type === "PAGE" || init.type === "NUMPAGES") && init.numFmt) || "arabic";
+    sel.value = (init && (init.type === "PAGE" || init.type === "NUMPAGES") && init.numFmt) || (type === "PAGE" ? "" : "arabic");
     sel.addEventListener("change", refresh);
     formHost.append(labelled("Number format", sel));
-    return () => ({ type, numFmt: sel.value as PageNumFmt });
+    return () => (sel.value ? { type, numFmt: sel.value as PageNumFmt } : { type });
   };
 
   const dateForm = (type: "DATE" | "TIME"): (() => FieldSpec) => {

@@ -385,6 +385,9 @@ export interface SectionProps {
   /** How the document's last section begins. Absent = "nextPage". */
   breakType?: SectionBreakType;
   pageNumberStart?: number;
+  /** How this section's page numbers look, also in the contents. A PAGE field with a
+   *  format of its own keeps that. Absent = 1, 2, 3. */
+  pageNumberFormat?: PageNumFmt;
   headerDistancePx?: number;
   footerDistancePx?: number;
   /** Header/footer block stories. {page}/{pages} tokens in run text are

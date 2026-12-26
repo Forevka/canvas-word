@@ -243,9 +243,11 @@ Roman page numbers in front of the text, and arabic ones from 1 after it:
 b.footer((s) => s.paragraph("").pageField())
   .pageSetup({ pageNumberStart: 1 })                  // the last section: the text
   .paragraph("Preface").tableOfContents()
-  .sectionBreak({ pageNumberStart: 1, footer: (s) => s.paragraph("").pageField("roman") })  // the front
+  .sectionBreak({ pageNumberStart: 1, pageNumberFormat: "roman" })  // the front, in the contents too
   .paragraph("Introduction").withStyle("Heading1");
 ```
+
+A page number given a format itself, `pageField("arabic")`, keeps it in any section.
 
 ### Custom styles, list definitions & table-style presets
 

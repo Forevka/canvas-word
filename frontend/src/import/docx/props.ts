@@ -2,6 +2,7 @@
 // (direct formatting on runs/paragraphs) and styles.ts (the same bags appear
 // inside w:style and w:docDefaults). Decode only; no resolution here.
 
+import { PAGE_NUMBER_FORMATS, type PageNumFmt } from "@cw/shared";
 import { decodeShdFill } from "./borders";
 import { carrySection } from "./carry";
 import type { BandRefs, IRLineNumbering, IRParaBorders, IRParaProps, IRRawBorder, IRRunProps } from "./types";
@@ -409,12 +410,20 @@ export function decodeParaProps(pPr: XmlNode, warnings: WarningSink): IRParaProp
     }
     const pgNumStart = numAttr(el(sectPr, "w:pgNumType"), "w:start");
     if (pgNumStart !== undefined) props.sectionPageNumberStart = pgNumStart;
+    const pgNumFormat = pageNumberFormat(sectPr);
+    if (pgNumFormat) props.sectionPageNumberFormat = pgNumFormat;
     const headerRefs = bandRefs(els(sectPr, "w:headerReference"));
     const footerRefs = bandRefs(els(sectPr, "w:footerReference"));
     if (headerRefs || footerRefs) props.sectionHasBands = true;
     props.sectionBands = { titlePg: !!el(sectPr, "w:titlePg"), ...(headerRefs ? { headerRefs } : {}), ...(footerRefs ? { footerRefs } : {}) };
   }
   return props;
+}
+
+/** Roman numbers or letters as a section's page numbers; the usual 1, 2, 3 is no format. */
+export function pageNumberFormat(sectPr: XmlNode): PageNumFmt | undefined {
+  const fmt = attr(el(sectPr, "w:pgNumType") ?? sectPr, "w:fmt");
+  return (["roman", "Roman", "alpha", "Alpha"] as const).find((f) => PAGE_NUMBER_FORMATS[f] === fmt);
 }
 
 /** Decode w:lnNumType (line numbering) into raw OOXML units. Returns undefined

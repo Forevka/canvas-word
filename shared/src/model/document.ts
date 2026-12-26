@@ -1074,6 +1074,8 @@ export interface SectionPatch {
   columns?: { count: number; gapPx: number; sep?: boolean; cols?: ColumnEntry[] } | null;
   /** Restart page numbering at this section (absent = continue counting). */
   pageNumberStart?: number;
+  /** How this section's page numbers look. Its own, never inherited: absent = 1, 2, 3. */
+  pageNumberFormat?: PageNumFmt;
   /** w:background/@w:color — page fill ("#rrggbb"). See `SectionProps`. */
   pageColorHex?: string;
   /** w:sectPr/w:pgBorders — page border box. */
@@ -1107,6 +1109,9 @@ export interface SectionProps {
   /** Restart page numbering at this section's first page ({page} tokens).
    *  Absent = continue counting from the previous page. */
   pageNumberStart?: number;
+  /** How this section's page numbers look, also in the contents. A PAGE field with a
+   *  format of its own keeps that. Absent = 1, 2, 3. */
+  pageNumberFormat?: PageNumFmt;
   /** w:background/@w:color — page fill behind everything ("#rrggbb"). Absent =
    *  white/no fill. NOTE: OOXML w:background is document-global (one element on
    *  w:document); stored per-section for a uniform model/dialog, but export
@@ -1130,7 +1135,7 @@ export interface SectionProps {
   breakType?: SectionBreakType;
   /** Header/footer are full block stories (paragraphs, images, tables) laid out
    *  by the same engine into the margin bands. {page}/{pages} tokens in run text
-   *  are substituted per page ({page:roman|Roman|alpha|Alpha} formats). The
+   *  are substituted per page ({page:arabic|roman|Roman|alpha|Alpha} formats, else the section's). The
    *  First/Even variants override the default on the section's first page and
    *  on even-numbered pages respectively (Word's band variant model). */
   header?: Block[];

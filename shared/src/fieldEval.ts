@@ -23,7 +23,7 @@ export interface FieldEvalCtx {
   /** Resolve a PAGEREF cross-reference's bookmark to its page number. Needs
    *  layout, so only the editor/render layers supply it; absent → "?" placeholder
    *  (refreshed with Update Field once layout is available). */
-  pageRef?: (bookmark: string) => number | undefined;
+  pageRef?: (bookmark: string) => number | string | undefined;
 }
 
 export type FieldEvalResult =
@@ -35,9 +35,9 @@ const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", 
 
 const cloneRuns = (runs: Run[]): Run[] => runs.map((r) => ({ text: r.text, style: { ...r.style } }));
 
-/** Token suffix for a page-number format (matches engine.ts `{page:fmt}` grammar). */
-const numFmtToken = (f: PageNumFmt | undefined): string =>
-  f && f !== "arabic" ? `:${f}` : "";
+/** Token suffix for a page-number format (matches engine.ts `{page:fmt}` grammar); none =
+ *  the section's. */
+const numFmtToken = (f: PageNumFmt | undefined): string => (f ? `:${f}` : "");
 
 /** OOXML `\* <fmt>` switch for a page-number format (matches export fieldInstr). */
 const numFmtSwitch = (f: PageNumFmt | undefined): string =>
@@ -45,6 +45,7 @@ const numFmtSwitch = (f: PageNumFmt | undefined): string =>
   : f === "Roman" ? " \\* ROMAN"
   : f === "alpha" ? " \\* alphabetic"
   : f === "Alpha" ? " \\* ALPHABETIC"
+  : f === "arabic" ? " \\* Arabic"
   : "";
 
 /** Format a Date with a Word `\@` picture (subset): yyyy/yy, MMMM/MMM/MM/M,
@@ -135,6 +136,7 @@ function numFmtFromInstr(raw: string): PageNumFmt | undefined {
   if (/\\\*\s*roman\b/.test(raw)) return "roman";
   if (/\\\*\s*ALPHABETIC\b/.test(raw)) return "Alpha";
   if (/\\\*\s*alphabetic\b/.test(raw)) return "alpha";
+  if (/\\\*\s*arabic\b/i.test(raw)) return "arabic";
   return undefined;
 }
 

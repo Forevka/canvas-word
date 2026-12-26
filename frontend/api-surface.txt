@@ -572,6 +572,7 @@
 ./builder interface PageSetup.headerDistancePx?
 ./builder interface PageSetup.margins?
 ./builder interface PageSetup.orientation?
+./builder interface PageSetup.pageNumberFormat?
 ./builder interface PageSetup.pageNumberStart?
 ./builder interface PageSetup.pageSize?
 ./builder interface PageSize
@@ -679,6 +680,7 @@
 ./builder interface SectionBreakOptions.headerFirst?
 ./builder interface SectionBreakOptions.margins?
 ./builder interface SectionBreakOptions.orientation?
+./builder interface SectionBreakOptions.pageNumberFormat?
 ./builder interface SectionBreakOptions.pageNumberStart?
 ./builder interface SectionBreakOptions.pageSize?
 ./builder interface ShapeGroupChildOptions
@@ -965,6 +967,7 @@
 ./query interface PageInfo.contentTopPx
 ./query interface PageInfo.heightPx
 ./query interface PageInfo.index
+./query interface PageInfo.label
 ./query interface PageInfo.marginPx
 ./query interface PageInfo.number
 ./query interface PageInfo.pageColorHex?
@@ -1059,6 +1062,7 @@
 ./query interface SectionProps.headerFirst?
 ./query interface SectionProps.marginPx
 ./query interface SectionProps.pageHeightPx
+./query interface SectionProps.pageNumberFormat?
 ./query interface SectionProps.pageNumberStart?
 ./query interface SectionProps.pageWidthPx
 ./query type StyleMergeMode

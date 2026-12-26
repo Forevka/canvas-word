@@ -133,11 +133,11 @@ export function readParts(archive: Archive, documentRels: Relationships, reader:
   return [...kept(packageRels, ["core-properties", "extended-properties", "custom-properties"]), ...kept(documentRels, ["theme", "webSettings", "fontTable", "customXml"])];
 }
 
-/** What of a section is carried. Where its page numbers start is in the model; how they
- *  look isn't. */
+/** What of a section is carried. Where its page numbers start is in the model, and so are
+ *  roman numbers and letters; other formats aren't. */
 export function carrySection(sectPr: XmlNode): Carried | undefined {
   const carried = carry(sectPr, CARRY.sectPr);
-  const numbers = carried?.["w:pgNumType"]?.replace(/ w:start="[^"]*"/, "");
+  const numbers = carried?.["w:pgNumType"]?.replace(/ w:start="[^"]*"| w:fmt="(?:lower|upper)(?:Roman|Letter)"/g, "");
   if (numbers === "<w:pgNumType/>") delete carried!["w:pgNumType"];
   else if (numbers) carried!["w:pgNumType"] = numbers;
   // The gutter widens a margin when a document is bound. It isn't laid out.

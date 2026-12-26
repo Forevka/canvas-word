@@ -68,6 +68,11 @@ describe("spec ⇄ instruction round-trip", () => {
   const round = (spec: FieldSpec): FieldSpec | undefined =>
     parseFieldSpec(parseFieldInstruction(buildInstruction(spec)), CHAR);
 
+  it("PAGE with plain numbers whatever the section's are", () => {
+    expect(round({ type: "PAGE", numFmt: "arabic" })).toEqual({ type: "PAGE", numFmt: "arabic" });
+    expect(evaluateField({ type: "PAGE", numFmt: "arabic" }, CHAR, ctx)).toEqual({ kind: "token", token: "{page:arabic}" });
+  });
+
   it("PAGE with roman format", () => {
     expect(round({ type: "PAGE", numFmt: "roman" })).toEqual({ type: "PAGE", numFmt: "roman" });
   });

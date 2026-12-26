@@ -34,6 +34,8 @@ public enum TextAlign { Left, Center, Right, Justify }
 public enum Orientation { Portrait, Landscape }
 /// <summary>How a section begins (OOXML w:sectPr/w:type).</summary>
 public enum SectionBreakType { NextPage, EvenPage, OddPage, Continuous }
+/// <summary>How page numbers look: 1, i, I, a or A (OOXML w:pgNumType/@w:fmt).</summary>
+public enum PageNumberFormat { Decimal, LowerRoman, UpperRoman, LowerLetter, UpperLetter }
 /// <summary>When line numbering restarts (OOXML w:lnNumType/@w:restart).</summary>
 public enum LineNumberRestart { Continuous, NewPage, NewSection }
 public enum ImageWrap { Block, Square }
@@ -148,6 +150,15 @@ internal static class EnumJs
         SectionBreakType.OddPage => "oddPage",
         SectionBreakType.Continuous => "continuous",
         _ => "nextPage",
+    };
+    /// <summary>The model's name of a page number format: "arabic", "roman", "Roman", "alpha", "Alpha".</summary>
+    public static string PageNumber(PageNumberFormat f) => f switch
+    {
+        PageNumberFormat.LowerRoman => "roman",
+        PageNumberFormat.UpperRoman => "Roman",
+        PageNumberFormat.LowerLetter => "alpha",
+        PageNumberFormat.UpperLetter => "Alpha",
+        _ => "arabic",
     };
     public static string LineRestart(LineNumberRestart r) => r switch
     {
@@ -498,6 +509,8 @@ public sealed record PageSetup
     public double? HeaderDistancePx { get; init; }
     public double? FooterDistancePx { get; init; }
     public int? PageNumberStart { get; init; }
+    /// <summary>How the section's page numbers look, also in the contents.</summary>
+    public PageNumberFormat? PageNumberFormat { get; init; }
     /// <summary>Line numbering in the margin (w:lnNumType) for the document section.</summary>
     public LineNumbering? LineNumbering { get; init; }
     /// <summary>How the final (body) section starts: next page (default) or even/odd parity.</summary>
@@ -513,6 +526,7 @@ public sealed record PageSetup
         if (HeaderDistancePx is { } hd) Js.Set(o, "headerDistancePx", hd);
         if (FooterDistancePx is { } fd) Js.Set(o, "footerDistancePx", fd);
         if (PageNumberStart is { } pns) Js.Set(o, "pageNumberStart", pns);
+        if (PageNumberFormat is { } pnf) Js.Set(o, "pageNumberFormat", EnumJs.PageNumber(pnf));
         if (LineNumbering is { } ln) Js.Set(o, "lineNumbering", ln.ToJs(e));
         if (BreakType is { } bt) Js.Set(o, "breakType", EnumJs.BreakType(bt));
         return o;

@@ -6,7 +6,7 @@
 // decides what survives and emits an ImportWarning for every lossy decision.
 
 import type { Carried } from "@cw/shared";
-import type { Document, FieldDef, MathRow, ShapePath, ReviewLayer } from "@cw/shared";
+import type { Document, FieldDef, MathRow, PageNumFmt, ShapePath, ReviewLayer } from "@cw/shared";
 
 export type ImportPhase = "unzip" | "styles" | "parse" | "map";
 
@@ -419,6 +419,7 @@ export interface IRParaProps {
   sectionColumns?: { count: number; spaceTwips?: number; sep?: boolean; cols?: { wTwips: number; spaceTwips: number }[] };
   /** The ending section's w:pgNumType w:start (page-number restart). */
   sectionPageNumberStart?: number;
+  sectionPageNumberFormat?: PageNumFmt;
   /** The ending section's w:pgMar header/footer band distances (twips). */
   sectionHeaderDistTwips?: number;
   sectionFooterDistTwips?: number;
@@ -730,6 +731,8 @@ export interface IRSection {
   };
   /** w:pgNumType w:start — restart page numbering at this value. */
   pageNumberStart?: number;
+  /** w:pgNumType w:fmt, where it is roman numbers or letters. */
+  pageNumberFormat?: PageNumFmt;
   /** w:pgBorders — page border box (raw twips/eighth-points, mapped downstream). */
   pageBorders?: IRPageBorders;
   /** w:lnNumType — line numbering (raw OOXML units, mapped downstream). */

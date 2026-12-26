@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Watermarks**: Layout ▸ Watermark puts DRAFT, CONFIDENTIAL, your own text or a picture behind the text of every page, on screen
   and in the PDF. In a `.docx` it is Word's own watermark, both ways. `watermark()` in the builder, `setWatermark()` in the
   document editor, `Watermark()` and `PictureWatermark()` in .NET.
+- **Page number format of a section**: 1, i, I, a or A, in Page layout beside the number to start at. It shows in headers,
+  footers, the table of contents and page references, and is Word's own setting in a `.docx`, both ways. A page number
+  field with a format of its own keeps that. `pageNumberFormat` in the builder, `PageNumberFormat` in .NET; `getPages()`
+  gives each page's number as it is printed as `label`.
 
 ### Changed
 - The toolbar has a **References** tab (table of contents and notes, which were under Insert) and a **Review** tab.

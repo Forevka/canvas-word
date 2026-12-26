@@ -15,6 +15,8 @@ public sealed record SectionBreakOptions
     public ColumnsSpec? Columns { get; init; }
     public bool ClearColumns { get; init; }
     public int? PageNumberStart { get; init; }
+    /// <summary>How the section's page numbers look, also in the contents.</summary>
+    public PageNumberFormat? PageNumberFormat { get; init; }
     /// <summary>How the section begins: on the next page, on an even or odd one, or right below
     /// the section before it (continuous). The last section's is <c>PageSetup.BreakType</c>.</summary>
     public SectionBreakType? BreakType { get; init; }
@@ -36,6 +38,7 @@ public sealed record SectionBreakOptions
         if (ClearColumns) o.SetProperty("columns", null!);
         else if (Columns is { } col) Js.Set(o, "columns", SpecJs.Columns(e, col));
         if (PageNumberStart is { } pns) Js.Set(o, "pageNumberStart", pns);
+        if (PageNumberFormat is { } pnf) Js.Set(o, "pageNumberFormat", EnumJs.PageNumber(pnf));
         if (BreakType is { } bt) Js.Set(o, "breakType", EnumJs.BreakType(bt));
         if (LineNumbering is { } ln) Js.Set(o, "lineNumbering", ln.ToJs(e));
         Band(e, o, "header", Header);

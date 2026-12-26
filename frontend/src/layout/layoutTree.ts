@@ -254,6 +254,8 @@ export interface Page {
    *  in the footer and what "recalculate TOC" reads. Differs from `index` when a
    *  section restarts numbering. */
   number: number;
+  /** The number as it is printed, in the section's format: "3", "iii", "C". */
+  label: string;
   blocks: PlacedBlock[];
   /** Per-page dimensions — sections can change page size/margins mid-document,
    *  so paint and hit-testing must read THESE, not the tree-level defaults. */

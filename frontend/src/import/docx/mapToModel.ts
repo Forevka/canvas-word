@@ -42,7 +42,7 @@ import type {
   UnderlineStyle,
 } from "@cw/shared";
 import type { NamedStyle, Stylesheet } from "@cw/shared";
-import type { ListDefinition, ListLevel, ListNumberFormat } from "@cw/shared";
+import type { ListDefinition, ListLevel, ListNumberFormat, PageNumFmt } from "@cw/shared";
 import type { TableCond, TableCondProps, TableStyle } from "@cw/shared";
 import { AUTO_PARA_SPACING_PX, HIGHLIGHT_HEX, normalizeRuns, textOfRuns } from "@cw/shared";
 import { cellBordersFromIR, paraBordersFromIR, resolveCellBorders, runBorderFromIR, tableBordersFromIR, type BorderSources, type CellPosition } from "./borders";
@@ -221,6 +221,7 @@ export function createMapper(
     columns?: IRSection["columns"] | undefined;
     marginTwips?: IRSection["marginTwips"] | undefined;
     breakType?: IRSection["breakType"] | undefined;
+    pageNumberFormat?: PageNumFmt | undefined;
   },
   /** The sections whose headers and footers aren't those of the section after them. */
   ownBands: ReadonlySet<IRParaProps> = new Set(),
@@ -351,6 +352,7 @@ export function createMapper(
     if (props.sectionColumns) patch.columns = irColumnsToModel(props.sectionColumns);
     else if (refSectionOwn?.columns) patch.columns = null;
     if (props.sectionPageNumberStart !== undefined) patch.pageNumberStart = props.sectionPageNumberStart;
+    if (props.sectionPageNumberFormat) patch.pageNumberFormat = props.sectionPageNumberFormat;
     if (props.sectionHeaderDistTwips !== undefined) patch.headerDistancePx = round2(twipsToPx(props.sectionHeaderDistTwips));
     if (props.sectionFooterDistTwips !== undefined) patch.footerDistancePx = round2(twipsToPx(props.sectionFooterDistTwips));
     if (props.sectionPgBorders) patch.pageBorders = irPageBordersToModel(props.sectionPgBorders);
@@ -386,7 +388,7 @@ export function createMapper(
     // section ending there). A *distinct* section (different geometry/columns/page
     // numbering) becomes a real ParaStyle.sectionBreak on that paragraph — the
     // engine pages and applies the geometry. So does one whose headers or footers say
-    // something else than the next section's (`ownBands`). But generated reports emit a
+    // something else than the next section's (`ownBands`), or whose page numbers look different. But generated reports emit a
     // Next Page break for every subsection (dozens, identical geometry, each with a
     // footer part of its own that says the same); a spec-literal page break would
     // strand half of every page, so those FLOW — unless the next section opens with a heading (a real chapter
@@ -422,7 +424,7 @@ export function createMapper(
       const b = blocks[i]!;
       if (b.kind !== "paragraph" || b.props.sectionBreak === undefined) continue;
       following.set(i, next);
-      next = { columns: b.props.sectionColumns, marginTwips: b.props.sectionMarginTwips, breakType: b.props.sectionBreak === "continuous" ? "continuous" : undefined };
+      next = { columns: b.props.sectionColumns, marginTwips: b.props.sectionMarginTwips, breakType: b.props.sectionBreak === "continuous" ? "continuous" : undefined, pageNumberFormat: b.props.sectionPageNumberFormat };
     }
     let sectionFirstVisible: Paragraph | null = null;
     const firstVisiblePara = (bs: Block[]): Paragraph | undefined => {
@@ -537,8 +539,9 @@ export function createMapper(
       const changes = irBlock.kind === "paragraph" && !!next && looksChange({ columns: irBlock.props.sectionColumns, marginTwips: irBlock.props.sectionMarginTwips }, next);
       const bandsChange = irBlock.kind === "paragraph" && ownBands.has(irBlock.props);
       let keptHere = false;
-      const newBands = bandsChange && next?.breakType !== "continuous";
-      if (irBlock.kind === "paragraph" && (irBlock.props.sectionBreak === "page" || changes || newBands)) {
+      const numbersChange = irBlock.kind === "paragraph" && !!next && irBlock.props.sectionPageNumberFormat !== next.pageNumberFormat;
+      const newPages = (bandsChange || numbersChange) && next?.breakType !== "continuous";
+      if (irBlock.kind === "paragraph" && (irBlock.props.sectionBreak === "page" || changes || newPages)) {
         const props = irBlock.props;
         // Break THIS closing section's own title when it's titled — covers the
         // heading-led page section the forward `pending` misses behind a preceding
@@ -551,7 +554,7 @@ export function createMapper(
         if (props.sectionBreak === "page" && !startsPage && sectionStartBi > 0 && sectionFirstVisible && isHeadingLedSection(sectionStartBi - 1)) {
           sectionFirstVisible.style.pageBreakBefore = true;
         }
-        if (changes || newBands || sectionIsDistinct(props) || sectionOwnBleeds(props, bi)) {
+        if (changes || newPages || sectionIsDistinct(props) || sectionOwnBleeds(props, bi)) {
           // Apply the section's geometry: sectionBreak sits on the paragraph that
           // ENDS the section (engine pages at the next block).
           const below = next?.breakType === "continuous";
@@ -1268,6 +1271,7 @@ export function createMapper(
     };
     if (ir.columns) section.columns = irColumnsToModel(ir.columns);
     if (ir.pageNumberStart !== undefined) section.pageNumberStart = ir.pageNumberStart;
+    if (ir.pageNumberFormat) section.pageNumberFormat = ir.pageNumberFormat;
     if (ir.headerDistTwips !== undefined) section.headerDistancePx = round2(twipsToPx(ir.headerDistTwips));
     if (ir.footerDistTwips !== undefined) section.footerDistancePx = round2(twipsToPx(ir.footerDistTwips));
     if (ir.pageBorders) section.pageBorders = irPageBordersToModel(ir.pageBorders);

@@ -8,7 +8,7 @@
 // stays usable afterwards (rebuild-on-data-change just calls the author's
 // function again with fresh data).
 
-import type { BandContainer, Block, Document, LineNumbering, ListLevel, ListNumberFormat, NamedStyle, SectionBreakType, SectionPatch, SectionProps, Stylesheet, TableStyle, TextWatermark, TocOptions, TocSwitches } from "@cw/shared";
+import type { BandContainer, Block, Document, LineNumbering, ListLevel, ListNumberFormat, NamedStyle, PageNumFmt, SectionBreakType, SectionPatch, SectionProps, Stylesheet, TableStyle, TextWatermark, TocOptions, TocSwitches } from "@cw/shared";
 import { buildTocInstruction, bulletListDefinition, defaultStylesheet, generateTocIntoDoc, multilevelListDefinition, numberListDefinition, styleById } from "@cw/shared";
 import { PLAIN_WATERMARK } from "../layout/watermark";
 import { BuilderContext, type BuilderWarning } from "./blockFactory";
@@ -35,6 +35,8 @@ export interface PageSetup {
   headerDistancePx?: number;
   footerDistancePx?: number;
   pageNumberStart?: number;
+  /** How the section's page numbers look. Default 1, 2, 3. */
+  pageNumberFormat?: PageNumFmt;
   /** Line numbering in the margin (w:lnNumType) for the document section. */
   lineNumbering?: LineNumbering;
   /** How the final (body) section starts: "nextPage" (default), even/odd parity, or
@@ -72,6 +74,8 @@ export interface SectionBreakOptions {
   /** Newspaper columns; null = single column. */
   columns?: { count: number; gapPx?: number } | null;
   pageNumberStart?: number;
+  /** How the section's page numbers look. Default 1, 2, 3. */
+  pageNumberFormat?: PageNumFmt;
   /** How this section begins: "nextPage" (default); its first page forced onto an
    *  even/odd page number ("evenPage"/"oddPage", a blank filler page is inserted when
    *  the running parity is wrong); or "continuous", right below the section before it.
@@ -189,6 +193,7 @@ export class DocumentBuilder extends StoryBuilder {
     if (setup.headerDistancePx !== undefined) section.headerDistancePx = setup.headerDistancePx;
     if (setup.footerDistancePx !== undefined) section.footerDistancePx = setup.footerDistancePx;
     if (setup.pageNumberStart !== undefined) section.pageNumberStart = setup.pageNumberStart;
+    if (setup.pageNumberFormat !== undefined) section.pageNumberFormat = setup.pageNumberFormat;
     if (setup.lineNumbering !== undefined) section.lineNumbering = setup.lineNumbering;
     if (setup.breakType !== undefined) section.breakType = setup.breakType;
     return this;
@@ -325,6 +330,7 @@ export class DocumentBuilder extends StoryBuilder {
     if (opts.margins !== undefined) patch.marginPx = { ...section.marginPx, ...opts.margins };
     if (opts.columns !== undefined) patch.columns = opts.columns === null ? null : { count: opts.columns.count, gapPx: opts.columns.gapPx ?? 48 };
     if (opts.pageNumberStart !== undefined) patch.pageNumberStart = opts.pageNumberStart;
+    if (opts.pageNumberFormat !== undefined) patch.pageNumberFormat = opts.pageNumberFormat;
     // Line numbering is non-inheriting in the engine, so a new section without its
     // own w:lnNumType would silently lose numbering the current section has. Carry
     // the document section's setting forward by default; an explicit option wins.

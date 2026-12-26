@@ -239,7 +239,7 @@ export function generateTocInDocx(docxBytes: Uint8Array, opts: TocOptions = {}):
     if (!p.numText || !p.anchor) continue;
     const blk = blockByBookmark.get(p.anchor);
     const page = blk !== undefined ? pageOfBlock.get(blk) : undefined;
-    p.numText = page !== undefined ? String(page) : "";
+    p.numText = page ?? "";
   }
 
   // Pass 2: final splice with real numbers, into the original XML.

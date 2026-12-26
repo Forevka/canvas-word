@@ -75,6 +75,8 @@ export interface PageSetup {
   headerDistancePx?: number;
   footerDistancePx?: number;
   pageNumberStart?: number;
+  /** How the section's page numbers look. Default 1, 2, 3. */
+  pageNumberFormat?: PageNumFmt;
   /** How the last section begins: "nextPage" (default), "evenPage", "oddPage" or
    *  "continuous", right below the section before it. */
   breakType?: SectionBreakType;
@@ -88,6 +90,8 @@ export interface SectionBreakOptions {
   /** Newspaper columns; null = one column. */
   columns?: { count: number; gapPx?: number } | null;
   pageNumberStart?: number;
+  /** How the section's page numbers look. Default 1, 2, 3. */
+  pageNumberFormat?: PageNumFmt;
   /** How the section begins (default "nextPage"). */
   breakType?: SectionBreakType;
   header?: (s: StoryBuilder) => void;

@@ -9,13 +9,13 @@ import {
   materializeRichInlineLineRange,
   type RichInlineCursor,
 } from "@chenglou/pretext/rich-inline";
-import type { Block, CharStyle, CustomBlock, Document, EquationBlock, ImageBlock, LineNumbering, Paragraph, ParaStyle, Run, SectionBreakType, SectionProps, ShapeBlock, TableBlock, TableCell, TabStop } from "@cw/shared";
+import type { Block, CharStyle, CustomBlock, Document, EquationBlock, ImageBlock, LineNumbering, PageNumFmt, Paragraph, ParaStyle, Run, SectionBreakType, SectionProps, ShapeBlock, TableBlock, TableCell, TabStop } from "@cw/shared";
 import { getBlockType } from "../blockRegistry";
 import { continuesPage, effectiveFractions, isHiddenParagraph, resolveSections, sameSheet, sliceRuns } from "@cw/shared";
 // Section resolution moved to the shared model core; re-export so existing
 // importers of these from "./engine" (and the layout tests) keep working.
 export { effectiveSection, resolveSections } from "@cw/shared";
-import { formatListNumber, markerText, type ListDefinition, type ListLevel } from "@cw/shared";
+import { markerText, pageNumberText, type ListDefinition, type ListLevel } from "@cw/shared";
 import type { InlineFragment, LayoutTree, LineBox, Page, PlacedBlock, PlacedImage, PlacedShape, PlacedWatermark } from "./layoutTree";
 import { PrepareCache, prepareRunSegment, setActiveCjkFallback, setActiveArabicFallback, setActiveHebrewFallback, applyCjkLocale, type PreparedSegment } from "./prepareCache";
 import { charStyleToFont, fontMetrics, measureTextWidth } from "./metrics";
@@ -241,17 +241,17 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
     blocks: Block[],
     width: number,
     originX: number,
-    pageNum: number,
+    page: PageNumber,
     pageCount: number,
     bandCache: PrepareCache,
     rawMode: boolean,
   ): { placed: PlacedBlock[]; height: number } => {
-    if (hasVolatileToken(blocks)) return layoutBand(blocks, width, originX, pageNum, pageCount, bandCache, rawMode);
-    const key = `${idOfBandArray(blocks)}|${width}|${originX}|${pageNum}|${pageCount}|${rawMode ? 1 : 0}`;
+    if (hasVolatileToken(blocks)) return layoutBand(blocks, width, originX, page, pageCount, bandCache, rawMode);
+    const key = `${idOfBandArray(blocks)}|${width}|${originX}|${page.number}:${page.label}|${pageCount}|${rawMode ? 1 : 0}`;
     touchedBands?.add(key);
     const hit = bandLayoutCache.get(key);
     if (hit) return hit;
-    const res = layoutBand(blocks, width, originX, pageNum, pageCount, bandCache, rawMode);
+    const res = layoutBand(blocks, width, originX, page, pageCount, bandCache, rawMode);
     bandLayoutCache.set(key, res);
     return res;
   };
@@ -1043,7 +1043,7 @@ function layoutDocument(
     blocks: Block[],
     width: number,
     originX: number,
-    pageNum: number,
+    page: PageNumber,
     pageCount: number,
     bandCache: PrepareCache,
     rawMode: boolean,
@@ -1069,11 +1069,11 @@ function layoutDocument(
       const cw = s.pageWidthPx - s.marginPx.left - s.marginPx.right;
       const cx = s.marginPx.left;
       const heightOf = (blocks: Block[]): number =>
-        layoutBand(blocks, cw, cx, 999, 999, bandProbeCache!, false).height;
+        layoutBand(blocks, cw, cx, PROBE_PAGE, 999, bandProbeCache!, false).height;
       // Height from the band's FIRST visible row to its bottom — leading blank
       // lines don't need exclusive body space (they overlap the body's blank tail).
       const bandVisibleHeight = (blocks: Block[]): number => {
-        const band = layoutBand(blocks, cw, cx, 999, 999, bandProbeCache!, false);
+        const band = layoutBand(blocks, cw, cx, PROBE_PAGE, 999, bandProbeCache!, false);
         for (const pb of band.placed) {
           const visible =
             !!pb.table ||
@@ -1298,6 +1298,7 @@ function layoutDocument(
     const p: Page = {
       index: pageSections.length - 1,
       number: pageSections.length, // provisional; the post-pass sets the real value
+      label: "",
       blocks: [],
       widthPx: sec.pageWidthPx,
       heightPx: sec.pageHeightPx,
@@ -2737,7 +2738,6 @@ function layoutDocument(
   // Displayed page numbers: continue counting across sections unless a
   // section restarts the sequence (Word's "start at"). {page} tokens and the
   // even/odd band variant pick both read THESE, not the physical index.
-  const pageNumbers: number[] = [];
   {
     let n = 0;
     for (let i = 0; i < pages.length; i++) {
@@ -2745,8 +2745,8 @@ function layoutDocument(
       const firstOfSection = i === 0 || pageSections[i - 1] !== s;
       if (firstOfSection && s.pageNumberStart !== undefined) n = s.pageNumberStart;
       else n++;
-      pageNumbers.push(n);
       pages[i]!.number = n;
+      pages[i]!.label = pageNumberText(n, s.pageNumberFormat);
     }
   }
 
@@ -2771,12 +2771,12 @@ function layoutDocument(
       const t = def && def.kind === "builtin" ? def.spec?.type : undefined;
       return t === "PAGE" || t === "NUMPAGES";
     };
-    const resolveLineTokens = (line: LineBox, pageNum: number): void => {
+    const resolveLineTokens = (line: LineBox, page: PageNumber): void => {
       let dx = 0;
       for (const frag of line.fragments) {
         if (dx !== 0) frag.x += dx; // close the gap left by an earlier token on this line
         if (!isPageNumField(frag.style.fieldId)) continue;
-        const sub = substituteTokens(frag.text, pageNum, pages.length);
+        const sub = substituteTokens(frag.text, page, pages.length);
         if (sub === frag.text) continue;
         const modelLen = frag.endOffset - frag.startOffset;
         const oldWidth = frag.width;
@@ -2791,7 +2791,7 @@ function layoutDocument(
     };
     const lineHasPageField = (line: LineBox): boolean =>
       line.fragments.some((f) => isPageNumField(f.style.fieldId));
-    const resolveBlockTokens = (b: PlacedBlock, pageNum: number): void => {
+    const resolveBlockTokens = (b: PlacedBlock, page: PageNumber): void => {
       // resolveLineTokens MUTATES fragment text/width/x/offsetMap. A placed block's
       // `lines` ALIAS cached LineBoxes (linesCache for body paragraphs, tableCache's
       // measured cells for table content), so resolving in place would bake the
@@ -2808,21 +2808,21 @@ function layoutDocument(
         const line = b.lines[i]!;
         if (!lineHasPageField(line)) continue;
         const copy: LineBox = { ...line, fragments: line.fragments.map((f) => ({ ...f })) };
-        resolveLineTokens(copy, pageNum);
+        resolveLineTokens(copy, page);
         (out ??= b.lines.slice())[i] = copy;
       }
       if (out) b.lines = out;
-      if (b.table) for (const row of b.table.rows) for (const cell of row.cells) for (const cb of cell.blocks) resolveBlockTokens(cb, pageNum);
+      if (b.table) for (const row of b.table.rows) for (const cell of row.cells) for (const cb of cell.blocks) resolveBlockTokens(cb, page);
     };
-    for (const pg of pages) for (const b of pg.blocks) resolveBlockTokens(b, pageNumbers[pg.index]!);
+    for (const pg of pages) for (const b of pg.blocks) resolveBlockTokens(b, pg);
   }
 
   // TOC page numbers: PAINT-ONLY decorations resolved against the final page
   // map — they can never go stale and never affect line breaking (entries are
   // measured with a reserved right gutter). One pass, no fixpoint.
   if (tocPlacements.size > 0) {
-    const firstPageOf = new Map<string, number>(); // blockId -> displayed number
-    const mapPage = (blocks: PlacedBlock[], num: number): void => {
+    const firstPageOf = new Map<string, string>(); // blockId -> displayed number
+    const mapPage = (blocks: PlacedBlock[], num: string): void => {
       for (const b of blocks) {
         if (!firstPageOf.has(b.blockId)) firstPageOf.set(b.blockId, num);
         // Headings (TOC targets) can live inside table cells — recurse so their
@@ -2830,14 +2830,13 @@ function layoutDocument(
         if (b.table) for (const row of b.table.rows) for (const cell of row.cells) mapPage(cell.blocks, num);
       }
     };
-    for (const pg of pages) mapPage(pg.blocks, pageNumbers[pg.index]!);
+    for (const pg of pages) mapPage(pg.blocks, pg.label);
     for (const rec of tocPlacements.values()) {
       const target = rec.para.style.tocEntry!.targetId;
-      const num = firstPageOf.get(target);
-      if (num === undefined) continue; // dangling entry: heading was deleted
+      const numText = firstPageOf.get(target);
+      if (numText === undefined) continue; // dangling entry: heading was deleted
       const style = rec.para.runs[0]?.style;
       if (!style || rec.chunk.lines.length === 0) continue;
-      const numText = String(num);
       rec.chunk.toc = {
         numText,
         numX: rec.rightEdge - measureTextWidth(numText, charStyleToFont(style)),
@@ -2875,12 +2874,11 @@ function layoutDocument(
       const cw = ps.pageWidthPx - ps.marginPx.left - ps.marginPx.right;
       const cx = ps.marginPx.left;
       const firstOfSection = (pg.index === 0 || pageSections[pg.index - 1] !== ps) && !startedMidPage.has(ps);
-      const pageNum = pageNumbers[pg.index]!;
-      const even = pageNum % 2 === 0;
+      const even = pg.number % 2 === 0;
       const header = pickBand(ps, "header", firstOfSection, even);
       if (header) {
         const raw = rawBand === "header";
-        const band = layoutBandCached(header.blocks, cw, cx, pageNum, pages.length, bandCache, raw);
+        const band = layoutBandCached(header.blocks, cw, cx, pg, pages.length, bandCache, raw);
         const y0 = headerBandTop(ps, band.height);
         pg.header = band.placed.map((b) => shiftPlaced(b, y0));
         pg.headerSource = header.source;
@@ -2888,7 +2886,7 @@ function layoutDocument(
       const footer = pickBand(ps, "footer", firstOfSection, even);
       if (footer) {
         const raw = rawBand === "footer";
-        const band = layoutBandCached(footer.blocks, cw, cx, pageNum, pages.length, bandCache, raw);
+        const band = layoutBandCached(footer.blocks, cw, cx, pg, pages.length, bandCache, raw);
         const y0 = footerBandTop(ps, band.height);
         pg.footer = band.placed.map((b) => shiftPlaced(b, y0));
         pg.footerSource = footer.source;
@@ -2918,19 +2916,12 @@ function layoutDocument(
 // Margin-band layout: simple vertical stacking (no pagination — a band that
 // outgrows its margin overlaps; Word would push content instead, TODO).
 
-function formatPageNumber(n: number, fmt: string | undefined): string {
-  switch (fmt) {
-    case "roman": return formatListNumber(n, "lowerRoman");
-    case "Roman": return formatListNumber(n, "upperRoman");
-    case "alpha": return formatListNumber(n, "lowerLetter");
-    case "Alpha": return formatListNumber(n, "upperLetter");
-    default: return String(n);
-  }
-}
+type PageNumber = Pick<Page, "number" | "label">;
+const PROBE_PAGE: PageNumber = { number: 999, label: "999" };
 
-function substituteTokens(s: string, page: number, pages: number): string {
+function substituteTokens(s: string, page: PageNumber, pages: number): string {
   return s
-    .replace(/\{page(?::(roman|Roman|alpha|Alpha))?\}/g, (_, fmt: string | undefined) => formatPageNumber(page, fmt))
+    .replace(/\{page(?::(arabic|roman|Roman|alpha|Alpha))?\}/g, (_, fmt: PageNumFmt | undefined) => (fmt ? pageNumberText(page.number, fmt) : page.label))
     .replace(/\{pages\}/g, String(pages))
     .replace(/\{date\}/g, () => new Date().toLocaleDateString())
     .replace(/\{time\}/g, () => new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
@@ -2951,12 +2942,12 @@ function blockTexts(blocks: Block[]): string[] {
   return out;
 }
 
-function substituteBlock(b: Block, page: number, pages: number): Block {
+function substituteBlock(b: Block, page: PageNumber, pages: number): Block {
   const subPara = (p: Paragraph): Paragraph => {
     if (!p.runs.some((r) => r.text.includes("{"))) return p;
     return {
       ...p,
-      id: `${p.id}@p${page}`, // per-page identity keeps the band prepare-cache honest
+      id: `${p.id}@p${page.number}-${page.label}`, // per-page identity keeps the band prepare-cache honest
       runs: p.runs.map((r) => ({ ...r, text: substituteTokens(r.text, page, pages) })),
     };
   };
@@ -2979,7 +2970,7 @@ function layoutBand(
   blocks: Block[],
   width: number,
   originX: number,
-  pageNum: number,
+  page: PageNumber,
   pageCount: number,
   bandCache: PrepareCache,
   rawMode: boolean,
@@ -2988,7 +2979,7 @@ function layoutBand(
   const placed: PlacedBlock[] = [];
   let y = 0;
   for (const original of blocks) {
-    const b = rawMode ? original : substituteBlock(original, pageNum, pageCount);
+    const b = rawMode ? original : substituteBlock(original, page, pageCount);
     if (b.kind === "paragraph") {
       y += b.style.spaceBeforePx;
       const lines = getBandLines(b, width);
@@ -3094,7 +3085,7 @@ function placedShapeOf(sb: ShapeBlock, width = sb.widthPx, height = sb.heightPx)
   // indicator (F3), since there's no shrink-to-fit / auto-grow.
   if (sb.text && sb.text.blocks.length > 0) {
     const innerW = Math.max(1, width - 2 * SHAPE_TEXT_INSET_X);
-    const { placed, height: textH } = layoutBand(sb.text.blocks, innerW, 0, 1, 1, new PrepareCache(), true);
+    const { placed, height: textH } = layoutBand(sb.text.blocks, innerW, 0, PROBE_PAGE, 1, new PrepareCache(), true);
     const avail = height - 2 * SHAPE_TEXT_INSET_Y;
     const offsetY = SHAPE_TEXT_INSET_Y + Math.max(0, (avail - textH) / 2);
     // Overflow = the PAINTED text is clipped by the box (painters clip to the full box,

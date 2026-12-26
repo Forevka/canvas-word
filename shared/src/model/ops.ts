@@ -187,6 +187,8 @@ export interface SectionGeometry {
   columns: { count: number; gapPx: number; sep?: boolean; cols?: import("./document").ColumnEntry[] } | null;
   /** `null` = continue numbering from the previous section. */
   pageNumberStart: number | null;
+  /** `null` = 1, 2, 3. Absent = as it is (ops of clients that don't know it). */
+  pageNumberFormat?: import("./document").PageNumFmt | null;
   /** `null` = inherit (center band in margin). px from page top to header top. */
   headerDistancePx: number | null;
   /** `null` = inherit (center band in margin). px from page bottom to footer bottom. */
@@ -1371,6 +1373,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
           ? { ...s.columns, ...(s.columns.cols ? { cols: s.columns.cols.map((c) => ({ ...c })) } : {}) }
           : null,
         pageNumberStart: s.pageNumberStart ?? null,
+        pageNumberFormat: s.pageNumberFormat ?? null,
         headerDistancePx: s.headerDistancePx ?? null,
         footerDistancePx: s.footerDistancePx ?? null,
         pageColorHex: s.pageColorHex ?? null,
@@ -1388,6 +1391,8 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       else delete next.columns;
       if (op.geometry.pageNumberStart !== null) next.pageNumberStart = op.geometry.pageNumberStart;
       else delete next.pageNumberStart;
+      if (op.geometry.pageNumberFormat) next.pageNumberFormat = op.geometry.pageNumberFormat;
+      else if (op.geometry.pageNumberFormat === null) delete next.pageNumberFormat;
       if (op.geometry.headerDistancePx !== null) next.headerDistancePx = op.geometry.headerDistancePx;
       else delete next.headerDistancePx;
       if (op.geometry.footerDistancePx !== null) next.footerDistancePx = op.geometry.footerDistancePx;

@@ -27,7 +27,7 @@ import type {
   IRWatermark,
 } from "./types";
 import { decodeBorders, decodeShdFill } from "./borders";
-import { bandRefs, decodeLineNumbering, decodeParaProps, decodeRunProps } from "./props";
+import { bandRefs, decodeLineNumbering, decodeParaProps, decodeRunProps, pageNumberFormat } from "./props";
 import { attr, children, el, els, findDeep, numAttr, onOff, parseXml, rootEl, textOf, val, type XmlNode } from "./xml";
 import { halfPointsToPx } from "./units";
 import { ommlToMathml } from "../../mathml/fromOmml";
@@ -359,7 +359,7 @@ const FIELD_SPEC_STYLE: CharStyle = { fontFamily: "", fontSizePx: 16, bold: fals
 /** The {page}/{pages} token (with format suffix) the layout substitutes per page. */
 function pageTokenFor(spec: FieldSpec): string {
   if (spec.type === "NUMPAGES") return "{pages}";
-  if (spec.type === "PAGE") return `{page${spec.numFmt && spec.numFmt !== "arabic" ? `:${spec.numFmt}` : ""}}`;
+  if (spec.type === "PAGE") return `{page${spec.numFmt ? `:${spec.numFmt}` : ""}}`;
   return "";
 }
 
@@ -1772,6 +1772,8 @@ function parseSection(sectPr: XmlNode, warnings: WarningSink): IRSection {
   }
   const pgNumStart = numAttr(el(sectPr, "w:pgNumType"), "w:start");
   if (pgNumStart !== undefined) section.pageNumberStart = pgNumStart;
+  const pgNumFormat = pageNumberFormat(sectPr);
+  if (pgNumFormat) section.pageNumberFormat = pgNumFormat;
   const lnNum = decodeLineNumbering(el(sectPr, "w:lnNumType"));
   if (lnNum) section.lineNumbering = lnNum;
   const bodyType = val(sectPr, "w:type");

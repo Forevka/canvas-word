@@ -26,7 +26,7 @@ import type {
   TableCell,
   TableCondOverrides,
 } from "@cw/shared";
-import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, parseTocInstruction } from "@cw/shared";
+import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, PAGE_NUMBER_FORMATS, parseTocInstruction } from "@cw/shared";
 import { pxToEighthPoints, pxToEmu, pxToHalfPoints, pxToTwips } from "../units";
 import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
 import { borderEdgeXml, hexColor as hex } from "./mappings";
@@ -82,7 +82,7 @@ export interface PartCtx {
   /** Heading blockId → displayed page number, from a layout pass — the cached
    *  result baked into each TOC entry's PAGEREF field so a non-updating viewer
    *  shows correct numbers (Word recomputes on F9 regardless). */
-  tocPages?: Map<string, number>;
+  tocPages?: Map<string, string>;
   /** Ensure the heading block has an in-document bookmark (synthesizing one if the
    *  doc has none) and return its name, so a live PAGEREF can point at it. Returns
    *  undefined if the target block doesn't exist (dangling TOC entry). */
@@ -117,8 +117,8 @@ function runContent(text: string): string {
 // {pages}). On export they become live PAGE/NUMPAGES fields — the inverse of the
 // importer's fieldToken (documentParser.ts) — so a re-rendered footer shows the real
 // page number instead of literal "{page}" text.
-const PAGE_TOKEN_RE = /\{(page(?::(?:roman|Roman|alpha|Alpha))?|pages)\}/g;
-const PAGE_TOKEN_TEST = /\{(?:page(?::(?:roman|Roman|alpha|Alpha))?|pages)\}/;
+const PAGE_TOKEN_RE = /\{(page(?::(?:arabic|roman|Roman|alpha|Alpha))?|pages)\}/g;
+const PAGE_TOKEN_TEST = /\{(?:page(?::(?:arabic|roman|Roman|alpha|Alpha))?|pages)\}/;
 
 /** OOXML field instruction for a page-number token. */
 function fieldInstr(token: string): string {
@@ -129,6 +129,7 @@ function fieldInstr(token: string): string {
     : fmt === "Roman" ? " \\* ROMAN"
     : fmt === "alpha" ? " \\* alphabetic"
     : fmt === "Alpha" ? " \\* ALPHABETIC"
+    : fmt === "arabic" ? " \\* Arabic"
     : "";
   return ` PAGE${sw} \\* MERGEFORMAT `;
 }
@@ -862,7 +863,7 @@ function tocFieldXml(entries: Paragraph[], ctx: PartCtx): string {
       if (i === 0) inner += fldRun("begin") + instrRun(instr) + fldRun("separate");
       let entry = runsXml(p.runs, ctx); // the entry label
       if (anchor && wantNumber) {
-        const numText = String(ctx.tocPages?.get(targetId) ?? "");
+        const numText = ctx.tocPages?.get(targetId) ?? "";
         entry += el("w:r", undefined, rPr + el("w:tab")) + pagerefFieldXml(anchor, numText, rPr);
       }
       if (hyperlink && anchor) entry = el("w:hyperlink", { "w:anchor": anchor, "w:history": "1" }, entry);
@@ -1365,9 +1366,13 @@ export function sectPrXml(
   }
   if (s.pageBorders) c.push(pgBordersXml(s.pageBorders));
   const carried = carriedXml(s.carried, "sectPr");
-  const numbers = carried.findIndex((x) => x.startsWith("<w:pgNumType"));
-  if (s.pageNumberStart !== undefined && numbers >= 0) carried[numbers] = carried[numbers]!.replace(/ w:start="[^"]*"/, "").replace("<w:pgNumType", `<w:pgNumType w:start="${Math.round(s.pageNumberStart)}"`);
-  else if (s.pageNumberStart !== undefined) c.push(el("w:pgNumType", { "w:start": s.pageNumberStart }));
+  const own = { ...(s.pageNumberFormat ? { fmt: PAGE_NUMBER_FORMATS[s.pageNumberFormat] } : {}), ...(s.pageNumberStart !== undefined ? { start: Math.round(s.pageNumberStart) } : {}) };
+  if (Object.keys(own).length > 0) {
+    const at = carried.findIndex((x) => x.startsWith("<w:pgNumType"));
+    let numbers = at >= 0 ? carried.splice(at, 1)[0]! : "<w:pgNumType/>";
+    for (const [name, value] of Object.entries(own)) numbers = numbers.replace(new RegExp(` w:${name}="[^"]*"`), "").replace("<w:pgNumType", `<w:pgNumType w:${name}="${value}"`);
+    c.push(numbers);
+  }
   c.push(...carried);
   if (s.lineNumbering) c.push(lnNumTypeXml(s.lineNumbering));
   // A non-body sectPr (on a paragraph) always carries its break type. The body

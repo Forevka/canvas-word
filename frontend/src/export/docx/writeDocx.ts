@@ -23,7 +23,7 @@ import { OWN_PARTS, PartWriter } from "./carry";
 export function writeDocx(
   doc: Document,
   images: ImageBytes = {},
-  tocPages?: Map<string, number>,
+  tocPages?: Map<string, string>,
 ): ExportResult {
   const warnings = new WarningSink();
   const parts: Record<string, string | Uint8Array> = {};

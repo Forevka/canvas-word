@@ -205,7 +205,7 @@ w:sectPr
 ├─ w:titlePg ............................ ✅
 ├─ w:cols (@num/@space/@sep + per-col) ... ✅
 ├─ w:pgBorders (offsetFrom + 4 edges) .... ⚠️ @val/@sz/@space/@color; @themeColor/@frame/@display dropped
-├─ w:pgNumType .......................... ⚠️ only @w:start; @fmt/@chapStyle/@chapSep dropped
+├─ w:pgNumType .......................... ✅ @start, @fmt decimal/roman/letters (other formats and @chapStyle/@chapSep 📦)
 ├─ w:lnNumType (countBy/start/dist/restart) ✅
 ├─ w:type (section break kind) .......... ✅ continuous/nextPage/evenPage/oddPage (a continuous one that changes nothing is dropped)
 ├─ w:vAlign (vertical page alignment) .... 📦

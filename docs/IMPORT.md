@@ -163,6 +163,7 @@ silent drop:
 | `w:keepLines` | `ParaStyle.keepLinesTogether` | Faithful |
 | Newspaper columns | `SectionProps.columns` / `SectionPatch.columns` | Faithful: `w:cols` (count > 1) with px gap (0.5in default), per section |
 | Page-number restart | `SectionProps.pageNumberStart` / `SectionPatch` | Faithful: `w:pgNumType/@w:start`, per section |
+| Page-number format | `SectionProps.pageNumberFormat` / `SectionPatch` | `w:pgNumType/@w:fmt` for roman numbers and letters, per section; a `PAGE` field with a format of its own keeps that. A page break between sections that differ in it is kept. Other formats are carried and shown as 1, 2, 3 |
 | Charts, SmartArt | — | A labelled box of the same size (`CustomBlock` of type `docx:object`) with the original inside, which export writes back |
 | Properties, custom XML and settings the model doesn't know | `carried`, `Document.parts` | Kept as they were and written back; see 📦 in [OOXML_COVERAGE.md](./OOXML_COVERAGE.md) and [FIDELITY.md](./FIDELITY.md) |
 | Header/footer variants | `SectionProps.headerFirst/headerEven/footerFirst/footerEven` | Faithful: `first` gated by `w:titlePg`, `even` by settings `w:evenAndOddHeaders` |
@@ -220,7 +221,7 @@ rich headers, the importer seam already collects the data (the IR keeps it; only
    `w:vertAlign` → `verticalAlign`.
 5. ✅ **Footnotes, keepLines, columns, page-number restart, table borders & shading** —
    `footnotes.xml` → `Document.footnotes` + `footnoteRef`; `w:keepLines` →
-   `keepLinesTogether`; `w:cols` → `SectionProps.columns`; `w:pgNumType` → `pageNumberStart`;
+   `keepLinesTogether`; `w:cols` → `SectionProps.columns`; `w:pgNumType` → `pageNumberStart`, `pageNumberFormat`;
    table border/shading cascade → `TableCell.borders`/`shading`.
 6. ✅ **Content controls, bookmarks, vertical cell merge** — inline `w:sdt` →
    `CharStyle.sdtId` + `Document.sdts` (full `sdtPr`); `w:bookmarkStart/End` →
