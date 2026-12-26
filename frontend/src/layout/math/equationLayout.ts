@@ -11,7 +11,12 @@ import type { MathBox } from "./mathBox";
 export const EQUATION_DISPLAY_PX = 22;
 
 const fontCache = new Map<string, MathFont>();
-const boxCache = new WeakMap<MathEquation, Map<string, MathBox>>();
+let boxCache = new WeakMap<MathEquation, Map<string, MathBox>>();
+
+/** Typeset every equation anew, for when a font has arrived. */
+export function clearEquationBoxes(): void {
+  boxCache = new WeakMap();
+}
 
 function fontFor(family: string): MathFont {
   let f = fontCache.get(family);

@@ -193,6 +193,7 @@ import {
   type ReviewOp,
   type ReviewOpEnvelope,
 } from "@cw/shared";
+import { forgetWidths } from "./layout/prepareCache";
 import { intercept, unsuggested } from "./review/intercept";
 import { struckIn } from "./review/struck";
 import { decorate } from "./review/decorate";
@@ -4968,8 +4969,10 @@ export function createEditor(
      *  fallback), so widths re-measure against the now-available face instead of the
      *  browser's interim system substitute. */
     refreshFonts(): void {
+      forgetWidths();
       engine.reset();
       relayout();
+      paint.repaint();
       // Re-measure every geometry-dependent overlay against the new layout (mirror
       // afterMutation's overlay pass), so review pins, search highlights, peer
       // carets, and the object frame don't keep stale positions until the next edit.
