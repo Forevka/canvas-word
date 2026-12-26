@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Upgrading a server needs `migrate`, which only adds a table: a 0.13 server runs on the same database, so you can go back.
+Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13 server runs on the same database, so you can go back.
 
 ### Added
 - **Word count.** The status bar shows the words, and those of the selection ("120 of 5,400 words"). Click it, or Review ▸
@@ -60,6 +60,10 @@ Upgrading a server needs `migrate`, which only adds a table: a 0.13 server runs 
 - **Server: `POST /docs/:id/copy`** (`copyDocument()`) makes a new document from an existing one or one of its versions.
 - **Server: `GET /docs/:id/info`** and `POST /docs/info` tell a backend the size of documents, their versions, the last
   change and how many have them open.
+- **Server: webhooks reach a receiver that was away.** One that fails is tried six times within about 13 minutes instead
+  of three times within three seconds, also after a restart of the server. `Retry-After` is honoured, and a 4xx other
+  than 408 and 429 is final. The log of deliveries says when the next try is (`retryAt`). If your `.env` has
+  `WEBHOOK_MAX_ATTEMPTS=3` from the example, remove it. See [the server's README](backend/README.md#webhooks).
 - [AUTH.md](docs/AUTH.md#guests) says how to let in guests without an account.
 - **Server: readers who see only the present.** The token claims `history: false` and `comments: false` (also for
   `authorize` and `restrict`) close removed text, versions and activity, and the comments. Until now everybody who may
@@ -88,8 +92,9 @@ Upgrading a server needs `migrate`, which only adds a table: a 0.13 server runs 
 - Server: `POST /admin/webhooks` refuses events that don't exist, and `PATCH /admin/webhooks/:id` can change `events`.
 - Server: people who can only read or comment aren't added to the list of users any more.
 - Server, for your own code: a `ChangeStore` of your own needs `getBrief`, `getDocumentInfo`, `setWebhookEvents`,
-  `openReviewBatch` and `claimReviewBatches`, and `getReviewSnapshot` takes a version. `WebhookDispatcher.onReviewOp`
-  takes the whole envelope.
+  `openReviewBatch`, `claimReviewBatches`, `updateDelivery` and `claimRetries`, `recordDelivery` takes `retryInMs`, and
+  `getReviewSnapshot` takes a version. `WebhookDispatcher.onReviewOp` takes the whole envelope, and `close` returns a
+  promise.
 
 ### Fixed
 - **Find** looks in headers, footers and text boxes too, and goes there. The bar fits on a phone, its buttons work with Enter, and

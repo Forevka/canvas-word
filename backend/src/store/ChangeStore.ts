@@ -150,10 +150,27 @@ export interface DeliveryRecord {
   attempts: number;
   lastError: string | null;
   createdAt: number;
+  /** When it is tried again; null if it isn't. */
+  retryAt: number | null;
 }
 
 /** A delivery with what was sent; null once that is no longer kept. */
 export type StoredDelivery = DeliveryRecord & { body: string | null };
+
+/** How the last try went, and in how long there is another; without `retryInMs` there is none. */
+export type DeliveryOutcome = Pick<DeliveryRecord, "status" | "responseCode" | "attempts" | "lastError"> & { retryInMs?: number | null };
+export type NewDelivery = Pick<StoredDelivery, "webhookId" | "docId" | "event" | "body"> & DeliveryOutcome;
+
+/** Which deliveries to take on: see claimRetries. */
+export interface RetryClaim {
+  limit: number;
+  /** At most this many for the same webhook, and none for those in `except`. */
+  perWebhook: number;
+  except: readonly string[];
+  /** Nobody else gets them for this long. */
+  leaseMs: number;
+}
+export type ClaimedDelivery = StoredDelivery & { namespace: string; webhook: WebhookRecord };
 
 /** A 3rd-party integration token (API key). The hash is never returned. */
 export interface ApiTokenRecord {
@@ -249,8 +266,14 @@ export interface ChangeStore {
   deleteWebhook(id: string): Promise<void>;
   setWebhookActive(id: string, active: boolean): Promise<void>;
   setWebhookEvents(id: string, events: string[]): Promise<void>;
-  /** Append a webhook delivery attempt to the log. */
-  recordDelivery(rec: Omit<StoredDelivery, "id" | "createdAt">): Promise<DeliveryRecord>;
+  /** Append a webhook delivery to the log, after the first try. */
+  recordDelivery(rec: NewDelivery): Promise<DeliveryRecord>;
+  /** Note how a further try went. */
+  updateDelivery(id: string, outcome: DeliveryOutcome): Promise<void>;
+  /** Take on deliveries, in every namespace, that are due for another try, the longest due
+   *  first. No two callers get the same one. `nextInMs`: when to ask again for the webhooks
+   *  that are neither in `except` nor in the answer; null if nothing of theirs waits. */
+  claimRetries(claim: RetryClaim): Promise<{ due: ClaimedDelivery[]; nextInMs: number | null }>;
   /** Delivery log, newest first, optionally scoped to one webhook. */
   listDeliveries(webhookId?: string): Promise<DeliveryRecord[]>;
   getDelivery(id: string): Promise<StoredDelivery | null>;
@@ -315,7 +338,7 @@ export interface ChangeStore {
 }
 
 const DELIVERY_COLS = `v.id, v.webhook_id, v.doc_id, v.event, v.status, v.response_code, v.attempts, v.last_error,
-              (extract(epoch from v.created_at) * 1000)::bigint AS created_at`;
+              (extract(epoch from v.created_at) * 1000)::bigint AS created_at, (extract(epoch from v.retry_at) * 1000)::bigint AS retry_at`;
 const CHANGE_COLS = "seq, change_id, base_version, site_id, user_id, origin, ts, ops, selection";
 
 export interface PgStoreOptions {
@@ -1003,16 +1026,50 @@ export class PgChangeStore implements ChangeStore {
     await this.pool.query("UPDATE webhooks SET events = $1 WHERE id = $2 AND namespace = $3", [events, id, this.namespace]);
   }
 
-  async recordDelivery(rec: Omit<StoredDelivery, "id" | "createdAt">): Promise<DeliveryRecord> {
+  async recordDelivery(rec: NewDelivery): Promise<DeliveryRecord> {
     const res = await this.pool.query<DeliveryRow>(
       `INSERT INTO webhook_deliveries AS v
-         (webhook_id, doc_id, event, status, response_code, attempts, last_error, body)
-       SELECT id, $3, $4, $5, $6, $7, $8, $9 FROM webhooks WHERE id = $1 AND namespace = $2
+         (webhook_id, doc_id, event, status, response_code, attempts, last_error, body, retry_at)
+       SELECT id, $3, $4, $5, $6, $7, $8, $9, now() + $10 * interval '1 ms' FROM webhooks WHERE id = $1 AND namespace = $2
        RETURNING ${DELIVERY_COLS}`,
-      [rec.webhookId, this.namespace, rec.docId, rec.event, rec.status, rec.responseCode, rec.attempts, rec.lastError, rec.body],
+      [rec.webhookId, this.namespace, rec.docId, rec.event, rec.status, rec.responseCode, rec.attempts, rec.lastError, rec.body, rec.retryInMs ?? null],
     );
     if (!res.rows[0]) throw new Error("the webhook was deleted");
     return rowToDelivery(res.rows[0]);
+  }
+
+  async updateDelivery(id: string, o: DeliveryOutcome): Promise<void> {
+    await this.pool.query(
+      `UPDATE webhook_deliveries v SET status = $3, response_code = $4, attempts = $5, last_error = $6, retry_at = now() + $7 * interval '1 ms'
+         FROM webhooks w WHERE v.id = $1 AND w.id = v.webhook_id AND w.namespace = $2`,
+      [id, this.namespace, o.status, o.responseCode, o.attempts, o.lastError, o.retryInMs ?? null],
+    );
+  }
+
+  async claimRetries({ limit, perWebhook, except, leaseMs }: RetryClaim): Promise<{ due: ClaimedDelivery[]; nextInMs: number | null }> {
+    const claimed = await this.pool.query<DeliveryRow & { body: string | null; namespace: string; url: string; secret: string; events: string[]; active: boolean; hook_created_at: string }>(
+      `WITH due AS (
+         SELECT id, row_number() OVER (PARTITION BY webhook_id ORDER BY retry_at) AS nth
+           FROM webhook_deliveries WHERE retry_at <= now() AND webhook_id <> ALL($1::uuid[])
+       ), mine AS (
+         SELECT d.id FROM webhook_deliveries d JOIN due USING (id)
+          WHERE due.nth <= $2 AND d.retry_at <= now() ORDER BY d.retry_at LIMIT $3 FOR UPDATE OF d SKIP LOCKED
+       )
+       UPDATE webhook_deliveries v SET retry_at = now() + $4 * interval '1 ms'
+         FROM mine, webhooks w WHERE v.id = mine.id AND w.id = v.webhook_id
+       RETURNING ${DELIVERY_COLS}, v.body, w.namespace, w.url, w.secret, w.events, w.active, (extract(epoch from w.created_at) * 1000)::bigint AS hook_created_at`,
+      [except, perWebhook, limit, leaseMs],
+    );
+    const due = claimed.rows.map((r) => ({
+      ...rowToDelivery(r), body: r.body, namespace: r.namespace,
+      webhook: rowToWebhook({ id: r.webhook_id, url: r.url, secret: r.secret, events: r.events, active: r.active, created_at: r.hook_created_at }),
+    }));
+    const next = await this.pool.query<{ ms: string | null }>(
+      "SELECT extract(epoch from min(retry_at) - now()) * 1000 AS ms FROM webhook_deliveries WHERE retry_at IS NOT NULL AND webhook_id <> ALL($1::uuid[])",
+      [[...except, ...due.map((d) => d.webhookId)]],
+    );
+    const ms = next.rows[0]?.ms ?? null;
+    return { due, nextInMs: ms === null ? null : Math.max(0, Math.ceil(Number(ms))) };
   }
 
   async listDeliveries(webhookId?: string): Promise<DeliveryRecord[]> {
@@ -1124,6 +1181,7 @@ interface DeliveryRow {
   attempts: number;
   last_error: string | null;
   created_at: string;
+  retry_at: string | null;
 }
 
 function rowToWebhook(r: WebhookRow): WebhookRecord {
@@ -1148,6 +1206,7 @@ function rowToDelivery(r: DeliveryRow): DeliveryRecord {
     attempts: r.attempts,
     lastError: r.last_error,
     createdAt: Number(r.created_at),
+    retryAt: r.retry_at === null ? null : Number(r.retry_at),
   };
 }
 
