@@ -107,9 +107,13 @@ export function tablesInUnequalColumns(doc: Document): boolean {
     columns?.cols?.length === columns?.count && new Set(columns?.cols?.map((c) => Math.round(c.widthPx))).size > 1 && doc.blocks.slice(startBlock, endBlock + 1).some((b) => b.kind === "table"));
 }
 
-/** After reading a file: notes at each table how much room it had. */
+const MARGIN = JSON.stringify(DEFAULT_CELL_MARGIN);
+
+/** After reading a file: notes at each table how much room it had. Padding that cells have
+ *  anyway isn't noted, or a table would differ from itself after saving and opening. */
 export function keepTableWidths(doc: Document, stories: Iterable<readonly [Block[], SectionProps]>): void {
   const keep = (t: TableBlock, room: number): void => {
+    if (JSON.stringify(t.defaultCellMargin) === MARGIN) delete t.defaultCellMargin;
     if (t.carried?.[GRID] !== undefined) t.carried = { ...t.carried, [GRID]: t.carried[GRID].replace(/^<w:tblGrid[^>]*>/, `<w:tblGrid w:w="${Math.round(room)}">`) };
   };
   eachTable(doc.blocks, bodyRoom(doc), keep);
