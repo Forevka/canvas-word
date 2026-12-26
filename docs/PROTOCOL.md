@@ -98,7 +98,7 @@ a client that sends none is taken to speak version 1.
 
 | Version | New in it |
 | --- | --- |
-| 2 | The operations `setWordGoal` and `setWatermark`. |
+| 2 | The operations `setWordGoal`, `setTocList` and `setWatermark`. A `setBookmark` is rewritten for edits that came first, as positions are. |
 
 - **Servers support older clients.** People keep a tab open for days, and embedders update
   the editor when it suits them. A server refuses a client only below its
@@ -106,6 +106,9 @@ a client that sends none is taken to speak version 1.
 - **A new version is needed** for a change that an older peer would get wrong: a new
   operation type, a different meaning for a field, a different result from rewriting
   operations. A new optional field or message that can be ignored needs none.
+- **What an operation does to something new needs a new operation.** An older peer leaves an
+  operation that it doesn't know, but carries out one that it knows without looking at new
+  fields. Stored documents and logs keep both for good.
 - **Update the server first,** then the editor. An editor that finds an older server in
   `ready` must not send it anything that version doesn't know.
 

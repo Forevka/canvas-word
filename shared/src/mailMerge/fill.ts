@@ -11,8 +11,8 @@ import { mergeKey } from "./recipients";
 
 /** The names of the columns that a field asks for. */
 function namesIn(def: FieldDef): string[] {
-  if (def.spec?.type === "MERGEFIELD") return [def.spec.name];
-  if (def.spec?.type !== "IF") return [];
+  if (def.spec?.type === "MERGEFIELD") return typeof def.spec.name === "string" ? [def.spec.name] : [];
+  if (def.spec?.type !== "IF" || typeof def.instruction !== "string") return [];
   return [...def.instruction.matchAll(NESTED_MERGE_FIELD)].map((m) => parseFieldInstruction(m[1]!).args[0] ?? "");
 }
 

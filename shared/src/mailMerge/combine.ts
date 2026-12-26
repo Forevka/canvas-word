@@ -7,6 +7,7 @@ import type { BandContainer, Block, Document, FieldDef, SectionPatch, SectionPro
 import { foldRegistries, reconcileSource } from "../model/merge";
 import { freshId } from "../ids";
 import { buildInstruction } from "../fieldEval";
+import { isDerivedField } from "../references";
 
 /** `letters` are made of one document by fillDocument. */
 export function combineLetters(letters: Iterable<Document>): Document | undefined {
@@ -72,7 +73,7 @@ function restartCaptions(blocks: readonly Block[], fields: Record<string, FieldD
     else if (b.kind === "paragraph") {
       for (const { style } of b.runs) {
         const def = style.fieldId !== undefined ? fields[style.fieldId] : undefined;
-        if (def?.spec?.type !== "SEQ" || seen.has(def.spec.label.toLowerCase())) continue;
+        if (def?.spec?.type !== "SEQ" || !isDerivedField(def.spec) || seen.has(def.spec.label.toLowerCase())) continue;
         seen.add(def.spec.label.toLowerCase());
         const spec = { ...def.spec, start: def.spec.start ?? 1 };
         fields[def.id] = { ...def, spec, instruction: buildInstruction(spec) };

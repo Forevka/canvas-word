@@ -66,7 +66,7 @@ export function writeDocx(
   const bmNameByBlock = new Map<string, string>();
   for (const [name, range] of Object.entries(doc.bookmarks ?? {})) {
     let start = range.whole ? { ...range.start, offset: 0 } : range.start;
-    let end = range.whole ? { ...range.end, offset: paraIds.get(range.end.blockId) ?? range.end.offset } : range.end;
+    let end = range.whole ? { ...range.start, offset: paraIds.get(range.start.blockId) ?? 0 } : range.end;
     const [from, to] = [orderOf.get(start.blockId), orderOf.get(end.blockId)];
     // Word has no use for half a bookmark. One turned around, as by moving paragraphs, is turned back.
     if ((from === undefined) !== (to === undefined)) continue;

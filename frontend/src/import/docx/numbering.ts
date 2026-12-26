@@ -54,6 +54,7 @@ function parseLevels(abstractNum: XmlNode): IRListLevel[] {
   const levels: IRListLevel[] = [];
   for (const lvl of els(abstractNum, "w:lvl")) {
     const ilvl = numAttr(lvl, "w:ilvl") ?? levels.length;
+    if (!Number.isInteger(ilvl) || ilvl < 0 || ilvl > 8) continue; // no list has more, and a file can say anything
     levels[ilvl] = parseLevel(lvl, ilvl);
   }
   return levels;

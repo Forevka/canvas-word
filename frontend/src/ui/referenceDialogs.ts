@@ -177,7 +177,9 @@ export function showCaptionListDialog(host: ReferenceDialogHost): void {
   const { shell, ok } = open(host, "List of figures, tables or equations", () => host.dispatch(insertCaptionListCmd(label.value)));
   const { doc } = host.state();
   const labels = captionLabels(doc);
-  const count = (l: string): number => captionsOf(doc, sequenceName(l)).length;
+  const counts = new Map<string, number>();
+  for (const c of captionsOf(doc)) counts.set(c.sequence.toLowerCase(), (counts.get(c.sequence.toLowerCase()) ?? 0) + 1);
+  const count = (l: string): number => counts.get(sequenceName(l).toLowerCase()) ?? 0;
   const label = select(labels.map((l) => ({ value: l, label: `${l} (${count(l)})` })), labels.find((l) => count(l) > 0));
   const preview = note("cw-ref-prev");
   const hint = note("cw-ref-note");
