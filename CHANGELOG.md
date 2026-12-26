@@ -121,10 +121,15 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
 - What is typed right before or after a field isn't part of the field any more.
 - Server: `POST /admin/webhooks` refuses events that don't exist, and `PATCH /admin/webhooks/:id` can change `events`.
 - Server: people who can only read or comment aren't added to the list of users any more.
-- Server, for your own code: a `ChangeStore` of your own needs `getBrief`, `getDocumentInfo`, `setWebhookEvents`,
-  `openReviewBatch`, `claimReviewBatches`, `updateDelivery` and `claimRetries`, `recordDelivery` takes `retryInMs`, and
-  `getReviewSnapshot` takes a version. `getBrief` says when a document was `created`. `WebhookDispatcher.onReviewOp` takes the whole envelope, and `close` returns a
-  promise.
+- Server, for your own code: `WebhookDispatcher.onReviewOp` takes the whole envelope, and `close` returns a promise.
+- Server, if you have a `ChangeStore` of your own, this is all that changed in it since 0.1.0:
+  - new: `getBrief`, `getDocumentInfo`, `setWebhookEvents`, `updateDelivery`, `claimRetries`, `openReviewBatch` and
+    `claimReviewBatches`
+  - `getBrief` returns title, creator, a `revision` that every edit, comment and suggestion changes, and `created`, which
+    tells a document from a deleted one of the same id. `created` may be left out: then people who may not see the
+    history have to open the document again after a lost connection
+  - `recordDelivery` gets `retryInMs`: when to try again, or null. Delivery records have a `retryAt`
+  - `getReviewSnapshot` takes a second argument: no overlay of a later version than that
 
 ### Fixed
 - A file that asks for an impossible number of columns, or for impossible margins or page numbers, no longer stops the
@@ -166,6 +171,10 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
   characters are taken out of them. Many comments at once no longer load the document once for each.
 - Server: a reply to a comment that somebody had just deleted was confirmed and then lost, as were a new text for it and
   resolving it. They are answered with 409 now, and the editor gives people back what they wrote.
+- Server: a change with many thousands of steps, thousands of comments without an edit in between, or a comment made on a
+  very old version made the document slow to open for everybody, and more than some 125,000 steps in one change kept its
+  comments from loading at all. Snapshots are also written after 2,000 steps, and a comment that comes late is stored
+  where its text is by then. If that text is gone, the answer is 409.
 - Word no longer drops the bookmarks of a table of contents, whose page numbers became "Error! Bookmark not defined."
   when it updated them, as on export to PDF. Contents that come after their headings have bookmarks at all.
 - A list set in a paragraph style is written to `.docx`.

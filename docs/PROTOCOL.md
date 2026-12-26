@@ -20,7 +20,8 @@ An operation whose target no longer exists does nothing. Every client and the se
 must agree on this, because it is what makes the result the same for everyone.
 
 Comments and suggestions are a separate layer with its own list of operations. Each says
-which version its positions refer to (`dependsOnSeq`).
+which version its positions refer to (`dependsOnSeq`). If that is an old one, the server moves
+them to a newer one before it stores the operation, or refuses it with 409 if their text is gone.
 
 ## Opening a document
 
