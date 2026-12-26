@@ -50,12 +50,12 @@ w:rPr
 ├─ w:imprint .............................. 🔷 imprint
 ├─ w:noProof .............................. ✅ CharStyle.noProof (left out of spellcheck)
 ├─ w:snapToGrid ........................... 🔷 snapToGrid (inter-character; #161)
-├─ w:vanish ............................... ✅ hidden (preserved, never painted)
+├─ w:vanish ............................... ✅ hidden (preserved, never painted); text that is hidden under a mark that isn't takes an empty line (markShown)
 ├─ w:specVanish ........................... ❌
 ├─ w:color ................................ ✅ @w:val + @w:themeColor/@w:themeTint/@w:themeShade
 ├─ w:spacing (char tracking) .............. ✅ letterSpacingPx
 ├─ w:w (width scaling %) .................. ✅ widthScalePct
-├─ w:kern (kerning threshold) ............. ✅ kerningMinPx
+├─ w:kern (kerning threshold) ............. ✅ kerningMinPx; text without it isn't kerned and has no ligatures, as in Word (w14:ligatures isn't drawn)
 ├─ w:position (baseline shift) ............ ✅ positionPx
 ├─ w:sz ................................... ✅ fontSizePx
 ├─ w:szCs (complex-script size) ........... ⚠️ export emits (= w:sz); import ignores a divergent value
@@ -80,10 +80,10 @@ w:rPr
 w:r
 ├─ w:t (text) ............................. ✅
 ├─ w:tab .................................. ✅ laid out at w:tabs stops
-├─ w:br (@w:type) ......................... ✅ page/column → break; line break → "\v" in the text; @w:clear dropped
+├─ w:br (@w:type) ......................... ✅ page/column → break; line break → "\v" in the text; @w:clear dropped. A page break that nothing follows in its paragraph ends the page before (pageBreakOnly), and is written as w:br again
 ├─ w:cr ................................... ✅ line break, written as w:br
 ├─ w:sym (symbol glyph) ................... ✅ symbol {font,char}; font set so it paints
-├─ w:drawing (inline/anchor image) ........ ✅ see Drawing section
+├─ w:drawing (inline/anchor image) ........ ✅ see Drawing section; w:pPr/w:spacing of its paragraph ↔ spacing of the block
 ├─ w:fldChar / w:instrText ................ ✅ complex fields — see Fields
 ├─ w:footnoteReference .................... ✅ footnoteRef
 ├─ w:endnoteReference ..................... ✅ endnoteRef
@@ -126,10 +126,10 @@ w:pPr
 ├─ w:pBdr (all edges + between) ........... ✅ borders with w:space, one box for neighbours that have the same; empty w:pBdr = explicit clear (#153)
 ├─ w:shd (paragraph shading) .............. ✅ shading; empty w:shd = explicit clear (#147)
 ├─ w:tabs ................................. ✅ pos/val/leader; "clear" kept (#154); "bar" skipped ⚠️
-├─ w:spacing ............................. ✅ before/after/line/lineRule + before/afterAutospacing (#160)
+├─ w:spacing ............................. ✅ before/after/line/lineRule + before/afterAutospacing (#160); between two paragraphs the larger counts
 ├─ w:ind ................................. ✅ left/right/firstLine/hanging (+ start/end)
 ├─ w:jc (alignment) ....................... ✅ incl. start/end/both/distribute aliases
-├─ w:textAlignment (vertical in line) ..... ✅ textAlignment
+├─ w:textAlignment (vertical in line) ..... ⚠️ textAlignment (kept; sizes that differ in a line stay on one baseline)
 ├─ w:outlineLvl ........................... ✅ outlineLevel (drives TOC/heading detection)
 ├─ w:bidi (RTL paragraph) ................. ✅ direction (explicit w:bidi="0" kept)
 ├─ w:sectPr (section on paragraph) ........ ✅ see Sections
@@ -160,11 +160,11 @@ w:tbl
 │  ├─ w:tblLook (first/last row/col, bands) ✅
 │  ├─ w:tblBorders ....................... ⚠️ @val/@sz/@color per edge; @space/@themeColor dropped
 │  ├─ w:shd .............................. ✅
-│  ├─ w:tblCellMar ....................... ✅ (top/right/bottom/left @w:w)
-│  ├─ w:tblLayout (@w:type) .............. ✅
-│  ├─ w:tblW (@w:type dxa/pct, @w:w) ..... ✅
+│  ├─ w:tblCellMar ....................... ✅ (top/right/bottom/left/start/end @w:w), also of the table style; "Normal Table" has Word's own
+│  ├─ w:tblLayout (@w:type) .............. ✅ none, and no width: autofit
+│  ├─ w:tblW (@w:type dxa/pct, @w:w) ..... ✅ also wider than the text; none with fixed columns: that of the grid
 │  ├─ w:jc (table alignment) ............. ✅
-│  ├─ w:tblInd (dxa) ..................... ✅
+│  ├─ w:tblInd (dxa) ..................... ✅ also of the table style; below compatibility mode 15 the indent of the text
 │  ├─ w:bidiVisual ....................... ✅
 │  ├─ w:tblOverlap ....................... ✅
 │  ├─ w:tblCaption ....................... ✅
@@ -173,6 +173,7 @@ w:tbl
 │  ├─ w:tblStyleRow/ColBandSize .......... ❌ at instance level (✅ on table *styles*)
 │  ├─ w:tblpPr (floating position) ....... 📦
 │  └─ w:tblHeader (on tblPr) ............. ❌
+├─ w:tr → w:tblPrEx (unlike its table) ... ✅ lines and padding, in its cells; the rest 📦
 ├─ w:tr → w:trPr
 │  ├─ w:trHeight (@val + @hRule) ......... ✅ (auto dropped)
 │  ├─ w:cantSplit ....................... ✅
@@ -186,7 +187,7 @@ w:tbl
    ├─ w:tcBorders ....................... ⚠️ (as w:tblBorders — @space/@themeColor dropped)
    ├─ w:shd ............................. ✅
    ├─ w:tcMar ........................... ✅
-   ├─ w:tcW (dxa/pct) ................... ✅
+   ├─ w:tcW (dxa/pct) ................... ✅ with fixed columns before the grid; approximate in autofit tables that are too wide
    ├─ w:vAlign (center/bottom) .......... ✅ (top = default)
    ├─ w:textDirection ................... ✅
    ├─ w:noWrap .......................... ✅
@@ -373,6 +374,7 @@ Decoded in `documentParser.ts` (`parseDrawing`, `parseVmlPict`).
 w:drawing → wp:inline / wp:anchor → a:blip @r:embed ✅
 ├─ a:blip @r:link (linked / "Link to File") ✅ (external URL → ImageBlock.externalSrc; export re-emits r:link + TargetMode="External"; local file: paths skipped)
 ├─ wp:extent (@cx/@cy) ................. ✅
+├─ wp:effectExtent (@t/@b) ............. ✅ inline: room in the line (spacing.effectAbovePx/effectBelowPx); @l/@r dropped
 ├─ pic:spPr a:xfrm @rot (rotation) ..... ✅ ImageBlock.rotation (degrees ↔ 60000ths; paint-only, rotates the bitmap about center) (#236)
 ├─ a:srcRect (crop l/t/r/b) ............ ✅
 ├─ wrap: square/tight/through → square . ✅
@@ -460,7 +462,7 @@ w:pict → …                                  (import-only → DrawingML on re
 
 ```
 m:oMath (inline) ........................ ✅ CharStyle.equation (MathML AST)
-m:oMathPara (display) ................... ✅ EquationBlock, wrapped in a w:p (#193)
+m:oMathPara (display) ................... ✅ EquationBlock, wrapped in a w:p (#193); w:pPr/w:spacing of that ↔ EquationBlock.spacing
 m:oMathParaPr/m:jc (alignment) .......... ✅ EquationBlock.align
 display equation size (drag-to-resize) .. ✅ EquationBlock.scale ↔ w:p/w:pPr/w:rPr/w:sz
 ```
@@ -485,11 +487,12 @@ w:footnotePr / w:endnotePr (numFmt/start/restart/pos) ❌
 w:bookmarkStart / w:bookmarkEnd ......... ✅ block + inline (offsets); _GoBack/_Toc filtered
 w:ins / w:del (text, line break) ........ ✅ suggestions with author and date, both ways ¹
 w:ins / w:del (paragraph mark) .......... ✅ structural suggestions ¹
-w:ins / w:del (table row, whole table) .. ✅ structural suggestions ¹
+w:ins / w:del (table row, whole table) .. ✅ structural suggestions ¹ (accepting a deleted row in Word also drops the text of a merged cell that begins in it; here it stays)
 w:rPrChange (run formatting) ............ ✅ format suggestions ¹
 w:moveFrom / w:moveTo ................... ⚠️ a deletion and an insertion; the link between them is lost ¹ (written by Compare)
 w:comment* / w:commentRange* ............ ✅ threads with replies and resolved state, both ways ¹
-w:pPrChange / w:tblPrChange / w:sectPrChange … ⚠️ accepted, with a warning (w:pPrChange is written by Compare)
+w:pPrChange (paragraph formatting) ...... ✅ structural suggestions, both ways ¹ (accepted in a row that came or went)
+w:tblPrChange / w:sectPrChange … ........ ⚠️ accepted, with a warning
 w:cellIns / w:cellDel / w:cellMerge ..... ⚠️ accepted, with a warning
 w:smartTag .............................. ⚠️ unwrapped
 w:proofErr .............................. ⚠️ ignored
@@ -504,6 +507,8 @@ settings.xml
 ├─ w:evenAndOddHeaders ................... ✅
 ├─ w:defaultTabStop .................... ✅ (non-default only)
 ├─ w:compat/w:compatSetting ............ ✅ (round-tripped verbatim)
+├─ w:compat/w:doNotUseHTMLParagraphAutoSpacing ✅ sumParagraphSpacing (space after and before added up)
+├─ w:compat/w:splitPgBreakAndParaMark .. ⚠️ heeded on import below compatibilityMode 15, as in Word; the page break is then written as w:pageBreakBefore
 ├─ w15:docId (accepts w14:docId too) ... ✅ (document identity GUID, round-tripped verbatim)
 ├─ w:zoom/w:documentProtection/hyphenation/w:docVars/w:themeFontLang … 📦
 │  └─ w:docVar WordCanvas.WordGoal ...... ✅ (the goal for the word count; Word keeps it)

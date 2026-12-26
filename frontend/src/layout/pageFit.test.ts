@@ -9,7 +9,7 @@ import { caretRect, comparePositions, documentEdges, hitTest, positionOnAdjacent
 import type { LayoutTree, Page, PlacedBlock, PlacedTableCell } from "./layoutTree";
 
 const CHAR: CharStyle = { fontFamily: "Georgia, serif", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#000000" };
-const PARA: ParaStyle = { align: "left", lineHeight: 1, spaceBeforePx: 0, spaceAfterPx: 0, indentFirstLinePx: 0, indentLeftPx: 0 };
+const PARA: ParaStyle = { align: "left", lineHeight: 1, lineRule: "exact", lineHeightPx: 20, spaceBeforePx: 0, spaceAfterPx: 0, indentFirstLinePx: 0, indentLeftPx: 0 };
 
 const words = (n: number, word = "word"): string => Array.from({ length: n }, (_, i) => `${word}${i}`).join(" ");
 const para = (id: string, runs: string | [string, Partial<CharStyle>?][], style: Partial<ParaStyle> = {}): Paragraph => ({

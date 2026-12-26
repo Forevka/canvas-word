@@ -117,8 +117,9 @@ function normalizeCrop(c: NonNullable<ImageBlock["crop"]>): NonNullable<ImageBlo
 }
 
 export type Op =
-  | { type: "insertText"; at: DocPosition; text: string; style?: CharStyle }
-  | { type: "insertRuns"; at: DocPosition; runs: Run[] }
+  /** `suggestion` is the id of the suggested insertion that the text is part of. */
+  | { type: "insertText"; at: DocPosition; text: string; style?: CharStyle; suggestion?: string }
+  | { type: "insertRuns"; at: DocPosition; runs: Run[]; suggestion?: string }
   | { type: "deleteRange"; blockId: string; start: number; end: number }
   /** Restyle a paragraph by writing its runs. With `range`, only that stretch: this is
    *  what a restyle becomes when its paragraph has meanwhile been merged. */
@@ -128,12 +129,15 @@ export type Op =
   | { type: "setParaStyle"; blockId: string; patch: Partial<ParaStyle>; unset?: (keyof ParaStyle)[] }
   /** `tailAfter` places the new paragraph after that sibling instead of right after the
    *  first half: undoing a merge puts back a paragraph that was further down. */
-  | { type: "splitParagraph"; at: DocPosition; newBlockId: string; newStyle?: ParaStyle; newSdtPath?: string[]; tailAfter?: string }
+  | { type: "splitParagraph"; at: DocPosition; newBlockId: string; newStyle?: ParaStyle; newSdtPath?: string[]; tailAfter?: string; index?: number }
   /** Without `second`, merges whatever paragraph comes next. Commands leave it out;
    *  completeOp() fills it in before the op is shared. */
   | { type: "mergeParagraphs"; firstBlockId: string; second?: MergedParagraph }
-  | { type: "insertBlock"; index: number; block: Block; where?: Container }
-  | { type: "removeBlock"; blockId: string }
+  /** `moved`: the two together move a block. What others do in it meanwhile, and the comments
+   *  and bookmarks on it, go with it. `index` is where it was, and in a split where the
+   *  divided block is, for those who move or insert blocks at the same time. */
+  | { type: "insertBlock"; index: number; block: Block; where?: Container; moved?: true }
+  | { type: "removeBlock"; blockId: string; moved?: true; index?: number }
   | { type: "setImageProps"; blockId: string; patch: ImagePropsPatch }
   | { type: "setShapeProps"; blockId: string; patch: ShapePropsPatch }
   | { type: "setEquation"; blockId: string; equation: MathEquation }
@@ -196,6 +200,8 @@ export interface TableChange {
   joins?: Extract<Op, { type: "mergeParagraphs" }>[];
   /** A column went or came back. `id` is of a cell in it. */
   column?: { index: number; id: string; back: boolean };
+  /** A row went or came, where a merged cell had to change with it. */
+  row?: { index: number; back: boolean };
 }
 
 /** The paragraph a merge does away with. Edits made to it meanwhile can only follow
@@ -245,11 +251,26 @@ export interface SectionGeometry {
  *  (default header/footer + first/even variants). */
 export type Container = "body" | BandContainer;
 
+/** Text that an op puts in. */
+export interface Inserted {
+  at: DocPosition;
+  length: number;
+  suggestion?: string;
+}
+/** Where positions go. Of inserted text a suggestion has to know more: whether it is part of it. */
+export type MapPosition = ((pos: DocPosition) => DocPosition) & { inserted?: Inserted };
+
+export function insertedBy(op: Op): Inserted | null {
+  if (op.type !== "insertText" && op.type !== "insertRuns") return null;
+  const length = op.type === "insertText" ? op.text.length : textOfRuns(op.runs).length;
+  return { at: op.at, length, ...(op.suggestion !== undefined ? { suggestion: op.suggestion } : {}) };
+}
+
 export interface ApplyResult {
   doc: Document;
   inverse: Op;
   /** Remaps any stored position across this edit (selection, bookmarks). */
-  mapPosition(pos: DocPosition): DocPosition;
+  mapPosition: MapPosition;
   dirtyBlockIds: string[];
 }
 
@@ -722,10 +743,10 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       return {
         doc: replaceParagraphAt(doc, loc, bump(block, runs)),
         inverse: { type: "deleteRange", blockId: block.id, start: op.at.offset, end: op.at.offset + len },
-        mapPosition: (p) =>
+        mapPosition: Object.assign((p: DocPosition) =>
           p.blockId === block.id && p.offset >= op.at.offset
             ? { blockId: p.blockId, offset: p.offset + len }
-            : p,
+            : p, { inserted: insertedBy(op)! }),
         dirtyBlockIds: [block.id],
       };
     }
@@ -738,10 +759,10 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       return {
         doc: replaceParagraphAt(doc, loc, bump(block, runs)),
         inverse: { type: "deleteRange", blockId: block.id, start: op.at.offset, end: op.at.offset + len },
-        mapPosition: (p) =>
+        mapPosition: Object.assign((p: DocPosition) =>
           p.blockId === block.id && p.offset >= op.at.offset
             ? { blockId: p.blockId, offset: p.offset + len }
-            : p,
+            : p, { inserted: insertedBy(op)! }),
         dirtyBlockIds: [block.id],
       };
     }
@@ -968,7 +989,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       blocks.splice(op.index, 0, op.block);
       return {
         doc: withContainerBlocks(doc, where, blocks),
-        inverse: { type: "removeBlock", blockId: op.block.id },
+        inverse: { type: "removeBlock", blockId: op.block.id, ...(op.moved ? { moved: true, index: op.index } : {}) },
         mapPosition: identity,
         dirtyBlockIds: [op.block.id],
       };
@@ -983,9 +1004,9 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       const neighbor = blocks[Math.min(found.index, blocks.length - 1)];
       return {
         doc: withContainerBlocks(doc, found.where, blocks),
-        inverse: { type: "insertBlock", index: found.index, block, where: found.where },
+        inverse: { type: "insertBlock", index: found.index, block, where: found.where, ...(op.moved ? { moved: true } : {}) },
         mapPosition: (p) =>
-          p.blockId === op.blockId && neighbor
+          p.blockId === op.blockId && neighbor && !op.moved
             ? { blockId: neighbor.id, offset: 0 }
             : p,
         dirtyBlockIds: [op.blockId],
@@ -1352,14 +1373,14 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       const oldIds = new Set(
         block.rows.flatMap((r) => r.cells.flatMap((c) => c.blocks.map((p) => p.id))),
       );
-      const fallback = firstParagraphInRows(op.rows);
+      const { column, row } = op.change ?? {};
+      const fallback = (row && firstParagraphInRows(op.rows.slice(row.index))) ?? firstParagraphInRows(op.rows);
       const next: TableBlock = { ...block, rows: op.rows };
       if (op.colFractions) next.colFractions = op.colFractions;
       else delete next.colFractions;
       const inverse: Op = { type: "setTableStructure", tableId: op.tableId, rows: block.rows };
       if (block.colFractions) inverse.colFractions = block.colFractions;
-      const column = op.change?.column;
-      Object.assign(inverse, withChange(column ? { column: { ...column, back: !column.back } } : tableChange(op.rows, block.rows)));
+      Object.assign(inverse, withChange(column ? { column: { ...column, back: !column.back } } : row ? { row: { ...row, back: !row.back } } : tableChange(op.rows, block.rows)));
       return {
         doc: replaceTable(doc, where, bi, next),
         inverse,

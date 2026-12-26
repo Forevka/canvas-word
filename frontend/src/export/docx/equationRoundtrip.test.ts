@@ -65,7 +65,7 @@ describe("equation docx round-trip", () => {
     };
     const { bytes } = await runExport(doc, "docx");
     const xml = strFromU8(unzipSync(bytes)["word/document.xml"]!);
-    expect(xml).toContain("<w:p><m:oMathPara");
+    expect(xml).toMatch(/<w:p><w:pPr><w:spacing [^>]*\/><\/w:pPr><m:oMathPara/);
     // The bug: a bare m:oMathPara sitting directly under w:body.
     expect(xml).not.toContain("<w:body><m:oMathPara");
     expect(xml).not.toMatch(/<\/w:p><m:oMathPara/);
@@ -94,21 +94,22 @@ describe("equation docx round-trip", () => {
     const { bytes } = await runExport(doc, "docx");
     // The scale rides on the equation paragraph's run font size (w:pPr/w:rPr/w:sz).
     const xml = strFromU8(unzipSync(bytes)["word/document.xml"]!);
-    expect(xml).toMatch(/<w:p><w:pPr><w:rPr><w:sz w:val="\d+"\/><w:szCs w:val="\d+"\/><\/w:rPr><\/w:pPr><m:oMathPara/);
+    expect(xml).toMatch(/<w:p><w:pPr><w:spacing [^>]*\/><w:rPr><w:sz w:val="\d+"\/><w:szCs w:val="\d+"\/><\/w:rPr><\/w:pPr><m:oMathPara/);
 
     const { doc: back } = runImport(bytes);
     const eq = back.blocks.find((b): b is EquationBlock => b.kind === "equation");
     expect(eq?.scale).toBeCloseTo(1.5, 1); // half-point rounding tolerates ~1%
   });
 
-  it("emits no w:pPr/w:sz for an unscaled equation (scale 1 stays byte-identical)", async () => {
+  it("emits no w:sz for an unscaled equation", async () => {
     const doc: Document = {
       section: { pageWidthPx: 816, pageHeightPx: 1056, marginPx: { top: 96, right: 96, bottom: 96, left: 96 } },
       blocks: [{ kind: "equation", id: "e1", revision: 0, align: "center", equation: { ...parseMathml(FRAC), display: true } } satisfies EquationBlock],
     };
     const { bytes } = await runExport(doc, "docx");
     const xml = strFromU8(unzipSync(bytes)["word/document.xml"]!);
-    expect(xml).toContain("<w:p><m:oMathPara"); // no w:pPr inserted
+    // The spacing is written, or Word would take that of the default style.
+    expect(xml).toContain('<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><m:oMathPara');
     const { doc: back } = runImport(bytes);
     const eq = back.blocks.find((b): b is EquationBlock => b.kind === "equation");
     expect(eq?.scale).toBeUndefined();

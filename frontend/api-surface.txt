@@ -158,6 +158,7 @@
 . interface Document.section
 . interface Document.sources?
 . interface Document.stylesheet?
+. interface Document.sumParagraphSpacing?
 . interface Document.tableStyles?
 . interface Document.tocAnchorBlockId?
 . interface Document.tocInstruction?
@@ -420,11 +421,13 @@
 . interface Suggestion.anchor
 . interface Suggestion.author
 . interface Suggestion.createdAt
+. interface Suggestion.exact?
 . interface Suggestion.groupId?
 . interface Suggestion.id
 . interface Suggestion.inverse?
 . interface Suggestion.inverseUnset?
 . interface Suggestion.kind
+. interface Suggestion.parts?
 . interface Suggestion.patch?
 . interface Suggestion.structural?
 . type SuggestionKind
@@ -650,6 +653,7 @@
 ./builder interface Document.section
 ./builder interface Document.sources?
 ./builder interface Document.stylesheet?
+./builder interface Document.sumParagraphSpacing?
 ./builder interface Document.tableStyles?
 ./builder interface Document.tocAnchorBlockId?
 ./builder interface Document.tocInstruction?
@@ -766,11 +770,13 @@
 ./builder interface ParaStyle.lineRule?
 ./builder interface ParaStyle.list?
 ./builder interface ParaStyle.listCleared?
+./builder interface ParaStyle.markShown?
 ./builder interface ParaStyle.mirrorIndents?
 ./builder interface ParaStyle.namedStyle?
 ./builder interface ParaStyle.outlineLevel?
 ./builder interface ParaStyle.overflowPunct?
 ./builder interface ParaStyle.pageBreakBefore?
+./builder interface ParaStyle.pageBreakOnly?
 ./builder interface ParaStyle.sectionBreak?
 ./builder interface ParaStyle.shading?
 ./builder interface ParaStyle.shadingCleared?
@@ -1095,6 +1101,7 @@
 ./codegen interface Document.section
 ./codegen interface Document.sources?
 ./codegen interface Document.stylesheet?
+./codegen interface Document.sumParagraphSpacing?
 ./codegen interface Document.tableStyles?
 ./codegen interface Document.tocAnchorBlockId?
 ./codegen interface Document.tocInstruction?
@@ -1194,6 +1201,7 @@
 ./query interface Document.section
 ./query interface Document.sources?
 ./query interface Document.stylesheet?
+./query interface Document.sumParagraphSpacing?
 ./query interface Document.tableStyles?
 ./query interface Document.tocAnchorBlockId?
 ./query interface Document.tocInstruction?
@@ -1241,6 +1249,7 @@
 ./query interface EquationBlock.revision
 ./query interface EquationBlock.scale?
 ./query interface EquationBlock.sdtPath?
+./query interface EquationBlock.spacing?
 ./query interface FieldDef
 ./query interface FieldDef.id
 ./query interface FieldDef.instruction
@@ -1265,6 +1274,7 @@
 ./query interface ImageBlock.revision
 ./query interface ImageBlock.rotation?
 ./query interface ImageBlock.sdtPath?
+./query interface ImageBlock.spacing?
 ./query interface ImageBlock.src
 ./query interface ImageBlock.widthPx
 ./query interface ImageBlock.wrap?
@@ -1341,11 +1351,13 @@
 ./query interface ParaStyle.lineRule?
 ./query interface ParaStyle.list?
 ./query interface ParaStyle.listCleared?
+./query interface ParaStyle.markShown?
 ./query interface ParaStyle.mirrorIndents?
 ./query interface ParaStyle.namedStyle?
 ./query interface ParaStyle.outlineLevel?
 ./query interface ParaStyle.overflowPunct?
 ./query interface ParaStyle.pageBreakBefore?
+./query interface ParaStyle.pageBreakOnly?
 ./query interface ParaStyle.sectionBreak?
 ./query interface ParaStyle.shading?
 ./query interface ParaStyle.shadingCleared?
@@ -1519,6 +1531,7 @@
 ./import interface Document.section
 ./import interface Document.sources?
 ./import interface Document.stylesheet?
+./import interface Document.sumParagraphSpacing?
 ./import interface Document.tableStyles?
 ./import interface Document.tocAnchorBlockId?
 ./import interface Document.tocInstruction?
@@ -1583,6 +1596,7 @@
 ./export interface Document.section
 ./export interface Document.sources?
 ./export interface Document.stylesheet?
+./export interface Document.sumParagraphSpacing?
 ./export interface Document.tableStyles?
 ./export interface Document.tocAnchorBlockId?
 ./export interface Document.tocInstruction?
@@ -1634,6 +1648,7 @@
 ./recalc-docx interface Document.section
 ./recalc-docx interface Document.sources?
 ./recalc-docx interface Document.stylesheet?
+./recalc-docx interface Document.sumParagraphSpacing?
 ./recalc-docx interface Document.tableStyles?
 ./recalc-docx interface Document.tocAnchorBlockId?
 ./recalc-docx interface Document.tocInstruction?

@@ -243,10 +243,14 @@ export type IRInline =
    *  the text of its run. */
   | { kind: "break"; page?: boolean; column?: boolean; fieldId?: string }
   /** A drawing that is only carried: a chart, SmartArt. */
-  | { kind: "object"; label: string; xml: string; alt?: string; widthEmu: number; heightEmu: number; fieldId?: string }
+  | { kind: "object"; label: string; xml: string; alt?: string; widthEmu: number; heightEmu: number; props?: IRRunProps; effectEmu?: { above: number; below: number }; fieldId?: string }
   /** w:drawing / w:pict — becomes a block-level ImageBlock (model has no inline images). */
   | {
       kind: "image";
+      /** Of its run, which sets the height of its line. */
+      props?: IRRunProps;
+      /** wp:effectExtent of what is in line with the text. */
+      effectEmu?: { above: number; below: number };
       fieldId?: string;
       relId: string;
       /** wp:docPr @descr — alternative text. */
@@ -264,6 +268,8 @@ export type IRInline =
       anchorWrap?: "square" | "block";
       /** wp:positionH/wp:align when present. */
       anchorAlign?: "left" | "right" | "center";
+      /** The wp:anchor itself (see `keepAnchor`). */
+      anchorXml?: string;
       /** wp14:anchorId / wp14:editId on the wp:inline|wp:anchor container — Word's
        *  persistent drawing ids, preserved verbatim → ImageBlock.drawingId. */
       anchorId?: string;
@@ -287,6 +293,10 @@ export type IRInline =
    *  presets are still parsed (mapShape maps them to rect + warns). */
   | {
       kind: "shape";
+      /** Of its run, which sets the height of its line. */
+      props?: IRRunProps;
+      /** wp:effectExtent of what is in line with the text. */
+      effectEmu?: { above: number; below: number };
       fieldId?: string;
       /** wp:docPr @descr — alternative text. */
       alt?: string;
@@ -321,6 +331,8 @@ export type IRInline =
       anchorWrap?: "square" | "block";
       /** wp:positionH/wp:align when present. */
       anchorAlign?: "left" | "right" | "center";
+      /** The wp:anchor itself (see `keepAnchor`). */
+      anchorXml?: string;
       /** Set for wrapNone anchors (shape sits behind/in-front of text). Maps to
        *  ShapeBlock.anchor — positioned absolutely, no flow height, no text reflow. */
       anchorFloat?: {
@@ -612,7 +624,13 @@ export interface IRTableCell {
 }
 
 export interface IRTableRow {
+  /** w:gridBefore, w:gridAfter: so many columns are left out at the start and at the end. */
+  gapBefore?: number;
+  gapAfter?: number;
   cells: IRTableCell[];
+  /** w:tblPrEx: its lines and padding, instead of those of the table. */
+  borders?: IRBorders;
+  cellMarginTwips?: IRCellMargin;
   /** w:trPr row properties (→ TableRow.props). `heightTwips`/`heightRule` from
    *  w:trHeight; `cantSplit` from w:cantSplit; `tblHeader` from w:tblHeader. */
   props?: {
@@ -638,6 +656,8 @@ export interface IRTable {
    *  `preferredWidthTwips` = absolute dxa; `preferredWidthPct` = 0..100 percent. */
   preferredWidthTwips?: number;
   preferredWidthPct?: number;
+  /** Fixed columns and no width: the table is as wide as its columns. */
+  asWideAsColumns?: true;
   /** w:tblPr/w:jc → table alignment within the content width (→ TableBlock.align). */
   align?: "left" | "center" | "right";
   /** w:tblPr/w:tblInd preferred indent in twips (dxa) (→ TableBlock.indentPx). */
@@ -663,7 +683,7 @@ export interface IRTable {
    *  (issue #150): a CSS fill, `null` for a present-but-empty w:shd (a table-level
    *  clear of a fill inherited from the table style), or absent (inherit). */
   shd?: string | null;
-  /** w:tblPr/w:tblCellMar — table-wide cell-margin default (twips), the base each
+  /** w:tblPr/w:tblCellMar — table-wide cell-margin default (twips) over that of the table style, the base each
    *  cell's own w:tcMar overrides per side. */
   cellMarginTwips?: IRCellMargin;
   /** Custom-field result membership — mapped onto Block.fieldId. */
@@ -684,6 +704,8 @@ export interface IRMath {
    *  (w:pPr/w:rPr/w:sz relative to the base display size) — mapped onto
    *  EquationBlock.scale. Absent when the equation is at its default size. */
   scale?: number;
+  /** Those of the paragraph it stands in, for the space around it. */
+  props?: IRParaProps;
   /** Custom-field result membership — mapped onto Block.fieldId. */
   fieldId?: string;
   /** Block-level content-control ancestry — mapped onto Block.sdtPath. */
@@ -712,8 +734,8 @@ export interface IRListLevel {
   /** Raw w:lvlText w:val — "%1." pattern, or the bullet glyph for bullets. */
   lvlText: string;
   start: number;
-  indentLeftTwips?: number;
-  hangingTwips?: number;
+  /** Where it stands (see `levelIndent`). */
+  indent: { indentLeftPx: number; hangingPx: number };
   /** w:lvl/w:rPr — marker glyph styling (esp. the bullet font). */
   markerRunProps?: IRRunProps;
 }
@@ -818,3 +840,5 @@ export interface IRDocument {
   /** w:document/w:background @w:color — document-global page fill ("RRGGBB"). */
   pageColorHex?: string;
 }
+
+export type IRDrawing = Extract<IRInline, { kind: "image" | "shape" | "object" }>;

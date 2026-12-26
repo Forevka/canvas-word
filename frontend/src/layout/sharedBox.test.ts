@@ -29,7 +29,7 @@ const boxes = (blocks: Block[]): [string, number, number][] => pagesOf(blocks)[0
 describe("neighbours with the same borders", () => {
   it("are in one box, with the space between them", () => {
     expect(boxes([para({ borders: all, ...spaced }), para({ borders: all, ...spaced }), para({ borders: all, ...spaced })])).toEqual([
-      ["top", 12, 12 + 3 + 20 + 8], ["", 43, 43 + 12 + 20 + 8], ["bottom", 83, 83 + 12 + 20 + 3],
+      ["top", 12, 12 + 3 + 20 + 8], ["", 43, 43 + 4 + 20 + 8], ["bottom", 75, 75 + 4 + 20 + 3],
     ]);
   });
 
@@ -55,7 +55,7 @@ describe("neighbours with the same borders", () => {
   it("keep a fill of their own, which has no gaps", () => {
     const blocks = pagesOf([para({ shading: "#ffff00", ...spaced }), para({ shading: "#00ffff", ...spaced }), para({ shading: "#00ffff", indentLeftPx: 30, ...spaced })])[0]!.blocks;
     expect(blocks.map((b) => b.paraDecor!.shading)).toEqual(["#ffff00", "#00ffff", "#00ffff"]);
-    expect(blocks.map(boxOf)).toEqual([["", 12, 40], ["", 40, 72], ["", 92, 112]]);
+    expect(blocks.map(boxOf)).toEqual([["", 12, 40], ["", 40, 64], ["", 76, 96]]);
   });
 
   it("leave the box open where it goes on, on the next page", () => {
@@ -75,7 +75,7 @@ describe("neighbours with the same borders", () => {
     const [page] = pagesOf([table], { header: boxed() });
     const placed = page!.blocks[0]!.table!;
     expect(placed.rows[0]!.cells[0]!.blocks.map((b) => boxOf(b)[0])).toEqual(["top", "bottom"]);
-    expect(placed.height).toBe(12 + 3 + 20 + 8 + 12 + 20 + 3 + 8);
+    expect(placed.height).toBe(12 + 3 + 20 + 8 + 4 + 20 + 3 + 8);
     expect(page!.header!.map((b) => boxOf(b)[0])).toEqual(["top", "bottom"]);
   });
 });

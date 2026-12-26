@@ -20,8 +20,9 @@ import { clearAnalysisCaches, isCJK, setAnalysisLocale } from "@chenglou/pretext
 import type { CharStyle, Paragraph, Run } from "@cw/shared";
 import { charStyleToFont, measureTextWidth } from "./metrics";
 import { firstFamilyToken, MATH_FONT_FAMILY } from "../fonts/clones";
+import { EAST_ASIAN_FAMILY, isEastAsianFamily } from "../fonts/naturalHeights";
 import { clearEquationBoxes, equationBox } from "./math/equationLayout";
-import { SMALL_CAPS_SCALE } from "../paint/paintStyle";
+import { SMALL_CAPS_SCALE, widthScale } from "../paint/paintStyle";
 
 // ---------------------------------------------------------------------------
 // Script-fallback tuning (CJK + Arabic). The fallback families are RE-ASSERTED by
@@ -136,17 +137,24 @@ function scriptOf(ch: string, cjkFam: string | null, arabicFam: string | null, h
   return "other";
 }
 
+/** A run as it is laid out. */
+export interface DisplayRun extends Run {
+  /** The look that its line is as high as, where that isn't the one it is drawn with: the font
+   *  the document names for a script that is drawn with another, the full size of small caps. */
+  tall?: CharStyle;
+}
+
 /** Split runs at CJK ↔ Arabic ↔ other script boundaries, retargeting each script
  *  piece to its configured fallback family. Offset-transparent: the concatenated text
  *  and its length are unchanged, so every downstream offset/itemIndex mapping still
  *  holds. No-op when no fallback fonts are configured or a run carries no CJK/Arabic. */
-export function scriptSplitRuns(runs: Run[]): Run[] {
+export function scriptSplitRuns(runs: DisplayRun[]): DisplayRun[] {
   const cjkFam = activeCjkFallback;
   const arabicFam = activeArabicFallback;
   const hebrewFam = activeHebrewFallback;
   if (!cjkFam && !arabicFam && !hebrewFam) return runs;
 
-  const out: Run[] = [];
+  const out: DisplayRun[] = [];
   let changed = false;
   for (const run of runs) {
     const runFamily = firstFamilyToken(run.style.fontFamily);
@@ -166,7 +174,14 @@ export function scriptSplitRuns(runs: Run[]): Run[] {
       if (bufScript === "arabic" && arabicFam) fontFamily = arabicFam;
       else if (bufScript === "hebrew" && hebrewFam) fontFamily = hebrewFam;
       else if (bufScript === "cjk" && cjkFam) fontFamily = cjkFam;
-      out.push({ text: buf, style: fontFamily === run.style.fontFamily ? run.style : { ...run.style, fontFamily } });
+      if (fontFamily === run.style.fontFamily) out.push({ ...run, text: buf });
+      else {
+        const tall = run.tall ?? run.style;
+        const eastAsian = run.style.fontFamilyEastAsia ?? run.style.fontFamily;
+        const named =
+          bufScript !== "cjk" ? tall.fontFamily : isEastAsianFamily(firstFamilyToken(eastAsian)) ? eastAsian : EAST_ASIAN_FAMILY;
+        out.push({ text: buf, style: { ...run.style, fontFamily }, tall: { ...tall, fontFamily: named } });
+      }
       buf = "";
     };
     for (const ch of run.text) {
@@ -183,7 +198,7 @@ export function scriptSplitRuns(runs: Run[]): Run[] {
 export interface PreparedSegment {
   prepared: PreparedRichInline;
   /** The segment's runs (\v stripped) — itemIndex in pretext fragments maps here. */
-  runs: Run[];
+  runs: DisplayRun[];
   /** Global UTF-16 offset of the segment start within the paragraph text. */
   startOffset: number;
   /** The look of the line break that ends the segment, or of the last text: how high the line
@@ -192,7 +207,15 @@ export interface PreparedSegment {
   /** By run: whether it goes on in the word before it, so that no line may end between the two.
    *  Absent when no word is made of several runs. */
   joined?: boolean[];
+  /** Spaces that have a room of their own (see keepSpaces): those before the text, those between
+   *  two runs, by the second, and those after the text. */
+  lead?: Spaces[];
+  spaces?: Map<number, Spaces[]>;
+  trail?: Spaces[];
 }
+
+/** Spaces of a run, by their place in it. */
+export interface Spaces { run: number; start: number; end: number; width: number }
 
 interface Entry {
   revision: number;
@@ -255,6 +278,8 @@ function toItems(runs: Run[]): RichInlineItem[] {
 }
 
 const SPACE = /[ \t\n\f\r]/;
+/** Whether the space between these two is beside a non-breaking one: Word doesn't end a line there either. */
+const tied = (before: string | undefined, after: string | undefined): boolean => before === "\u00a0" || after === "\u00a0";
 const DASH = /[-\u2010\u2012-\u2014\u200b]$/;
 const NO_SPACES = /[\u0e00-\u0eff\u1000-\u109f\u1780-\u17ff]|\p{Extended_Pictographic}/u; // Thai, Lao, Burmese and Khmer, and emoji
 
@@ -271,6 +296,8 @@ function mayDivide(before: string, after: string): boolean {
 function joinedRuns(runs: Run[], items: RichInlineItem[]): boolean[] | undefined {
   const joined = items.map(() => false);
   let word = ""; // since the last space
+  let last = ""; // the last character that isn't a space
+  let spaced = false; // whether a space follows it
   let borders: { item: number; at: number }[] = [];
   const settle = (): void => {
     let ends: Set<number> | undefined; // where pretext would divide the word
@@ -286,6 +313,12 @@ function joinedRuns(runs: Run[], items: RichInlineItem[]): boolean[] | undefined
   items.forEach((it, item) => {
     const text = it.break === "never" ? "x" : it.text; // an equation is like a word
     if (text.length === 0) return;
+    const first = text.search(/[^ ]/);
+    joined[item] = (spaced || first > 0) && tied(last, text[first]);
+    let end = text.length;
+    while (end > 0 && text[end - 1] === " ") end--;
+    if (end > 0) last = text[end - 1]!;
+    spaced = end < text.length || (spaced && end === 0);
     if (word.length > 0 && !SPACE.test(text[0]!)) borders.push({ item, at: word.length });
     const parts = text.split(SPACE);
     word += parts[0]!;
@@ -298,7 +331,7 @@ function joinedRuns(runs: Run[], items: RichInlineItem[]): boolean[] | undefined
 }
 
 /** What pretext has of the runs. Its types don't tell; the version is pinned (see /pretext-patch). */
-interface Flow { items: { sourceItemIndex: number; prepared: { segments: string[]; kinds: string[] } }[] }
+interface Flow { items: { sourceItemIndex: number; gapBefore: number; prepared: { segments: string[]; kinds: string[] } }[] }
 
 /** Whether a line that ends at `end` would divide a word that Word doesn't. */
 export function dividesWord({ prepared, joined }: PreparedSegment, end: RichInlineCursor): boolean {
@@ -307,7 +340,48 @@ export function dividesWord({ prepared, joined }: PreparedSegment, end: RichInli
   const i = end.segmentIndex;
   if (i === 0) return joined?.[item.sourceItemIndex] ?? false;
   const { segments, kinds } = item.prepared;
+  if (kinds[i - 1] === "space") return tied(segments[i - 2]?.at(-1), segments[i]?.[0]);
   return kinds[i - 1] === "text" && kinds[i] === "text" && !mayDivide(segments[i - 1]!, segments[i]!);
+}
+
+/** End a run after two spaces and more, so that they are between two items of pretext. */
+const splitAtSpaces = (runs: DisplayRun[]): DisplayRun[] =>
+  runs.some((r) => /  (?=[^ ])/.test(r.text)) ? runs.flatMap((r) => r.text.split(/(?<=  )(?=[^ ])/).map((text) => ({ ...r, text }))) : runs;
+
+/** pretext makes one space of several, and none at the start. In Word each has its room, but for
+ *  those at the end of a line: widen the gaps between its items, and tell what is in them. */
+function keepSpaces(runs: DisplayRun[], items: RichInlineItem[], prepared: PreparedRichInline): Pick<PreparedSegment, "lead" | "spaces" | "trail"> {
+  const flow = new Map((prepared as unknown as Flow).items.map((it) => [it.sourceItemIndex, it]));
+  const out: ReturnType<typeof keepSpaces> = {};
+  let first = true;
+  let before: Omit<Spaces, "width">[] = [];
+  const add = (run: number, start: number, end: number): void => {
+    if (end > start) before.push({ run, start, end });
+  };
+  const measured = (): Spaces[] => before.map((s) => {
+    const { style } = runs[s.run]!;
+    const width = (measureTextWidth(" ", items[s.run]!.font) + (style.letterSpacingPx ?? 0)) * widthScale(style);
+    return { ...s, width: width * (s.end - s.start) };
+  });
+  items.forEach(({ text }, run) => {
+    const start = text.search(/[^ ]/);
+    if (start < 0) return add(run, 0, text.length);
+    add(run, 0, start);
+    const item = flow.get(run);
+    if (item && first && before.length > 0) out.lead = measured();
+    else if (item && before.reduce((n, s) => n + s.end - s.start, 0) > 1) {
+      const spaces = measured();
+      (out.spaces ??= new Map()).set(run, spaces);
+      item.gapBefore = spaces.reduce((sum, s) => sum + s.width, 0);
+    }
+    if (item) first = false;
+    before = [];
+    let end = text.length;
+    while (text[end - 1] === " ") end--;
+    add(run, end, text.length);
+  });
+  if (before.length > 0) out.trail = measured();
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -346,7 +420,7 @@ function isSmallCapped(cp: string): boolean {
  *  size. smallCaps (takes precedence): uppercase every letter, but split the
  *  originally-lowercase letters into reduced-size sub-runs so the painters draw them
  *  smaller with no small-caps-specific code. No-op when no run carries either flag. */
-export function applyCaseTransforms(runs: Run[]): Run[] {
+export function applyCaseTransforms(runs: Run[]): DisplayRun[] {
   let any = false;
   for (const r of runs) {
     if ((r.style.caps || r.style.smallCaps) && !r.style.equation) {
@@ -356,7 +430,7 @@ export function applyCaseTransforms(runs: Run[]): Run[] {
   }
   if (!any) return runs;
 
-  const out: Run[] = [];
+  const out: DisplayRun[] = [];
   for (const run of runs) {
     const { caps, smallCaps } = run.style;
     if ((!caps && !smallCaps) || run.style.equation || run.text.length === 0) {
@@ -373,7 +447,7 @@ export function applyCaseTransforms(runs: Run[]): Run[] {
     let bufReduced: boolean | null = null;
     const flush = (): void => {
       if (buf.length === 0) return;
-      out.push({ text: buf, style: bufReduced ? reducedStyle : baseStyle });
+      out.push(bufReduced ? { text: buf, style: reducedStyle, tall: baseStyle } : { text: buf, style: baseStyle });
       buf = "";
     };
     for (const { segment } of capsSegmenter.segment(run.text)) {
@@ -393,14 +467,15 @@ export function applyCaseTransforms(runs: Run[]): Run[] {
  *  prepared from. Callers that map pretext itemIndex/offsets back to runs MUST use
  *  the returned `runs` (not the originals) — splitting changes the item count. */
 export function prepareRunSegment(runs: Run[]): Omit<PreparedSegment, "startOffset"> {
-  const split = scriptSplitRuns(applyCaseTransforms(runs));
+  const split = splitAtSpaces(scriptSplitRuns(applyCaseTransforms(runs)));
   const items = toItems(split);
   const joined = joinedRuns(split, items);
   // A soft hyphen between two runs of a word doesn't divide it in Word, and isn't shown.
   items.forEach((it, i) => {
     if (joined?.[i + 1] && it.text.endsWith("\u00ad")) it.text = it.text.slice(0, -1);
   });
-  return { prepared: prepareRichInline(items), runs: split, ...(joined ? { joined } : {}) };
+  const prepared = prepareRichInline(items);
+  return { prepared, runs: split, ...(joined ? { joined } : {}), ...keepSpaces(split, items, prepared) };
 }
 
 /** Prepare an arbitrary run list (used for tab-stop pieces, which are laid out

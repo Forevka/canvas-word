@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Document, Paragraph, SectionProps } from "./model/document";
 import { applyOp, type Op } from "./model/ops";
 import { textOfRuns } from "./model/text";
-import { transformOp } from "./transform";
+import { transformOp, transformOps } from "./transform";
 
 const section = (): SectionProps => ({ pageWidthPx: 816, pageHeightPx: 1056, marginPx: { top: 96, right: 96, bottom: 96, left: 96 } });
 const CHAR = { fontFamily: "Georgia", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#000" };
@@ -74,6 +74,16 @@ describe("transformOp — convergence (TP1)", () => {
     const { viaA, viaB } = converges(s, split("p", 3, "p-new"), ins("p", 5, "X"));
     expect(viaA).toBe(viaB);
     expect(viaA).toBe("abc⏎deXf");
+  });
+});
+
+describe("two who divide what was joined", () => {
+  it("divide it once, also if one has typed before", () => {
+    const s = docOf(para("p", "onetwo"));
+    const theirs = [split("p", 3, "q"), ins("q", 3, "!")];
+    for (const [first, want] of [[[split("p", 3, "q")], "one⏎two!"], [[ins("p", 1, "X"), split("p", 4, "q")], "oXne⏎two!"]] as const) {
+      expect(docText(applyMany(s, [...first, ...transformOps(theirs, first, "right")]))).toBe(want);
+    }
   });
 });
 

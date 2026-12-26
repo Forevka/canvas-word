@@ -4,6 +4,7 @@
 // mapToModel.buildStylesheet.
 
 import { styleType, type ListDefinition, type Stylesheet, type TableStyle } from "@cw/shared";
+import { NOT_DEFAULT } from "../../import/docx/carry";
 import { carriedXml } from "./carry";
 import { orderChildren, STYLE_ORDER } from "./schemaOrder";
 import { partialPPrXml, partialRPrXml, tableStyleXml, type StyleList } from "./styleProps";
@@ -13,11 +14,12 @@ export function stylesXml(
   sheet: Stylesheet | undefined, tableStyles?: Record<string, TableStyle>,
   lists?: Record<string, ListDefinition>, listIdMap?: ReadonlyMap<string, number>,
 ): string {
+  const plain = sheet?.styles.find((s) => s.name.toLowerCase() === "default paragraph font" && styleType(s) === "character");
   const named = (sheet?.styles ?? [])
     .map((s) => {
       const isChar = styleType(s) === "character";
       const attrs: Record<string, string> = { "w:type": isChar ? "character" : "paragraph", "w:styleId": s.id };
-      if (!isChar && sheet && s.id === sheet.defaultStyleId) attrs["w:default"] = "1";
+      if ((!isChar && s.id === sheet?.defaultStyleId) || s === plain) attrs["w:default"] = "1";
       const body = [
         el("w:name", { "w:val": s.name }),
         s.basedOn ? el("w:basedOn", { "w:val": s.basedOn }) : "",
@@ -28,9 +30,16 @@ export function stylesXml(
       return el("w:style", attrs, orderChildren(body, STYLE_ORDER).join(""));
     })
     .join("");
-  const tables = Object.values(tableStyles ?? {}).map(tableStyleXml).join("");
-  return XML_DECL + el("w:styles", WML_NS, carriedXml(sheet?.carried, "styles").join("") + named + tables);
+  // Word's own table style is the one that new tables have, and what their padding comes from.
+  const normal = Object.values(tableStyles ?? {}).find((t) => t.name.toLowerCase() === "normal table" && t.carried?.[NOT_DEFAULT] === undefined);
+  const tables = Object.values(tableStyles ?? {}).map((t) => tableStyleXml(t, t === normal)).join("");
+  const carried = carriedXml(sheet?.carried, "styles").join("");
+  return XML_DECL + el("w:styles", WML_NS, (carried.includes("<w:docDefaults") ? "" : NO_DEFAULTS) + carried + named + tables);
 }
+
+/** Without these Word takes the defaults of its own version, and newer ones kern the text, so that
+ *  its lines end elsewhere than here. */
+export const NO_DEFAULTS = "<w:docDefaults><w:rPrDefault><w:rPr/></w:rPrDefault><w:pPrDefault><w:pPr/></w:pPrDefault></w:docDefaults>";
 
 function numbered(ref: { listId: string; level: number }, lists?: Record<string, ListDefinition>, listIdMap?: ReadonlyMap<string, number>): StyleList | undefined {
   const numId = listIdMap?.get(ref.listId);

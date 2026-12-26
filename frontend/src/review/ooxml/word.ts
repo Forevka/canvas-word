@@ -1,6 +1,8 @@
 // Test helper: what Word makes of a reviewed document, worked out on the XML itself and
 // without any of our code, so that it can be compared with what the editor makes of it.
-import { child, elsOf, find, parsePart, type XmlEl } from "./xml";
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
+import { expect } from "vitest";
+import { child, elsOf, find, isEl, make, parsePart, without, writePart, type XmlChild, type XmlEl } from "./xml";
 
 /** The text of each paragraph after accepting or rejecting everything. */
 export function wordText(documentXml: string, how: "accept" | "reject"): string[] {
@@ -77,3 +79,63 @@ export const CASES: Record<string, string> = {
   "a new paragraph whose break was removed again": p(r("Z "), MARK_DEL) + p(ins("a"), MARK_INS + MARK_DEL) + p(r("b")),
   "nothing but changes": p(del("all of it")) + p(ins("something else")),
 };
+
+/** What Word makes of a file when it accepts or rejects everything, worked out on the XML. */
+export function settle(bytes: Uint8Array, how: "accept" | "reject"): Uint8Array {
+  const [gone, stays] = how === "accept" ? [["w:del", "w:moveFrom"], ["w:ins", "w:moveTo"]] : [["w:ins", "w:moveTo"], ["w:del", "w:moveFrom"]];
+  const old = (props: XmlEl | undefined, tag: string): void => {
+    const change = child(props, tag);
+    if (!change) return;
+    if (how === "reject") {
+      const keep = tag === "w:pPrChange" ? elsOf(props!).filter((c) => c.tagName === "w:rPr" || c.tagName === "w:sectPr") : [];
+      props!.children = [...(elsOf(change)[0]?.children ?? []), ...keep];
+    } else without(props!, tag);
+  };
+  const inside = (nodes: XmlChild[]): XmlChild[] => nodes.flatMap((c): XmlChild[] => {
+    if (!isEl(c)) return [c];
+    if (gone.includes(c.tagName) || /^w:move(?:From|To)Range/.test(c.tagName)) return [];
+    if (stays.includes(c.tagName)) return inside(c.children);
+    if (c.tagName === "w:delText") c.tagName = "w:t";
+    if (c.tagName === "w:delInstrText") c.tagName = "w:instrText";
+    if (c.tagName === "w:r") old(child(c, "w:rPr"), "w:rPrChange");
+    c.children = c.tagName === "w:pPr" ? c.children : inside(c.children);
+    return [c];
+  });
+  const story = (nodes: XmlChild[]): XmlChild[] => {
+    const out: XmlChild[] = [];
+    let open: XmlChild[] = [];
+    for (const c of nodes) {
+      if (!isEl(c)) { out.push(c); continue; }
+      if (c.tagName === "w:p") {
+        const pPr = child(c, "w:pPr");
+        const mark = child(pPr, "w:rPr");
+        const ends = elsOf(mark ?? make("")).some((x) => gone.includes(x.tagName));
+        const content = inside(c.children.filter((x) => x !== pPr));
+        if (ends) { open.push(...content); continue; }
+        old(pPr, "w:pPrChange");
+        if (mark) without(mark, "w:ins", "w:del", "w:moveFrom", "w:moveTo");
+        c.children = [...(pPr ? [pPr] : []), ...open, ...content];
+        open = [];
+      } else if (c.tagName === "w:tbl") {
+        c.children = c.children.filter((r) => !isEl(r) || r.tagName !== "w:tr" || !elsOf(child(r, "w:trPr") ?? make("")).some((x) => gone.includes(x.tagName)));
+        for (const tr of elsOf(c)) without(child(tr, "w:trPr") ?? make(""), "w:ins", "w:del");
+        for (const tr of elsOf(c).filter((x) => x.tagName === "w:tr")) for (const tc of elsOf(tr).filter((x) => x.tagName === "w:tc")) tc.children = story(tc.children);
+        if (!elsOf(c).some((x) => x.tagName === "w:tr")) continue;
+      } else if (c.tagName === "w:sdt" || c.tagName === "w:sdtContent") c.children = story(c.children);
+      out.push(c);
+    }
+    expect(open.filter((x) => isEl(x) && x.tagName === "w:r")).toEqual([]);
+    return out;
+  };
+  const parts = unzipSync(bytes);
+  for (const name of Object.keys(parts)) {
+    if (!/^word\/(document|header\d*|footer\d*|footnotes|endnotes)\.xml$/.test(name)) continue;
+    const root = parsePart(strFromU8(parts[name]!), name);
+    const top = elsOf(root).find((e) => !e.tagName.startsWith("?"))!;
+    for (const s of name.includes("document") ? elsOf(top).filter((e) => e.tagName === "w:body") : name.includes("notes") ? elsOf(top) : [top]) s.children = story(s.children);
+    const text = writePart(root);
+    expect(text).not.toMatch(/w:(?:ins|del|moveFrom|moveTo|delText|rPrChange|pPrChange)\b/);
+    parts[name] = strToU8(text);
+  }
+  return zipSync(parts);
+}

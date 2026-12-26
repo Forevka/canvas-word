@@ -37,6 +37,9 @@ export interface LineBox {
   y: number; // top, relative to the placed block
   height: number;
   ascent: number;
+  /** How much of `height` a line spacing above single adds below the text. At the end of a
+   *  page it needn't fit any more, as in Word. */
+  leading?: number;
   fragments: InlineFragment[];
   /** Caret offset a fragment-less line represents (empty paragraph: 0; empty
    *  soft-break segment: the segment's start offset). Geometry indexes it. */

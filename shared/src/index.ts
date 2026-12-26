@@ -7,12 +7,14 @@
 export * from "./model/document";
 export * from "./model/position";
 export * from "./model/text";
+export * from "./model/notes";
 export * from "./model/marks";
 export * from "./model/defaults";
 export * from "./model/stylesheet";
 export * from "./model/blank";
 export * from "./model/lists";
 export * from "./model/carried";
+export * from "./model/objectSpacing";
 export * from "./base64";
 export * from "./model/tableStyles";
 export * from "./model/ops";
@@ -23,6 +25,7 @@ export * from "./model/merge";
 export * from "./model/sdt";
 export * from "./model/math";
 export * from "./model/tableGrid";
+export { linesOf } from "./model/tableLines";
 export * from "./model/highlight";
 
 // Collaboration foundations: unique ids, content-addressed media, document <->
@@ -45,6 +48,7 @@ export * from "./citations";
 export * from "./citations/derive";
 export * from "./replay";
 export * from "./transform";
+export { lineOpFor } from "./transformTables";
 
 // Review layer (track changes + comments) — an isomorphic OVERLAY extension. A
 // sibling of ./model, never imported by it, so the OOXML-faithful core stays

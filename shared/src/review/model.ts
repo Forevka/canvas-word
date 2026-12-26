@@ -47,10 +47,16 @@ export interface StructuralChange {
   /** Its place in the order in which changes build on each other. Those read from a file count
    *  from 0, since their dates don't tell; they came before any made here, which go by time. */
   order?: number;
-  /** For a merge: the anchor is where the paragraphs were joined, and travels with it. */
+  /** For a merge: the anchor is where the paragraphs were joined, and travels with it. False
+   *  once the anchor has lost its place, as when the paragraph was removed. */
   seam?: boolean;
   /** For a removed block: it was before or after the block that the anchor is in. */
   was?: "before" | "after";
+  /** For a deleted table row: the ids of the cells above and below each place in it. It comes
+   *  back between them, whatever rows and columns there are by then. */
+  beside?: { above?: string[]; below?: string[] };
+  /** What went from the end of a paragraph: others that have had that end since. */
+  ends?: string[];
 }
 
 export interface Suggestion {
@@ -59,6 +65,13 @@ export interface Suggestion {
   kind: SuggestionKind;
   /** Covers text PRESENT in the doc (see the module invariant). */
   anchor: ReviewAnchor;
+  /** Where its text is, if the anchor holds other text as well, which somebody typed within it,
+   *  or if its paragraph was divided. Two or more, from its start to its end; not for structural
+   *  ones. Read it with `rangesOf`. */
+  parts?: ReviewAnchor[];
+  /** insert and delete only: text typed on at its end is part of it only if the op says so.
+   *  Editors before protocol 2 don't set this, and count on their insertions to grow. */
+  exact?: boolean;
   /** Attribution. The embedder owns identity; the layer just presents it. */
   author: UserInfo;
   /** Wall-clock ms; display/sort only, never ordering. */
@@ -121,6 +134,14 @@ export function emptyReview(docId: string, baseVersion = 0): ReviewLayer {
 /** Whether an anchor has collapsed to a point (same block + offset). A point
  *  comment is legitimately collapsed; a collapsed *suggestion* means its text
  *  was removed and the record is dead (GC drops it). */
+const samePlace = (a: DocPosition | undefined, b: DocPosition): boolean => a?.blockId === b.blockId && a.offset === b.offset;
+
+/** Where the text of a suggestion is. */
+export function rangesOf({ parts, anchor }: Suggestion): readonly ReviewAnchor[] {
+  // An older editor moves the anchor and leaves the parts as they were: then they are wrong.
+  return parts && samePlace(parts[0]?.start, anchor.start) && samePlace(parts.at(-1)?.end, anchor.end) ? parts : [anchor];
+}
+
 export function isCollapsedAnchor(a: ReviewAnchor): boolean {
   return a.start.blockId === a.end.blockId && a.start.offset === a.end.offset;
 }

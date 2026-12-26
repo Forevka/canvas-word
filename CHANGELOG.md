@@ -113,8 +113,61 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   `crossReference()` with `"number"` and `"position"`.
 
 - **Version history** is under File too, and hosts can open it with `showHistory()`.
+- Server: **`minProtocol`** (`MIN_PROTOCOL`) closes tabs that still have an old editor, with a message to reload. Leave it at
+  1 until all of your editors are updated ([DEPLOY.md](docs/DEPLOY.md#closing-tabs-with-an-old-editor)).
 
 ### Changed
+- **Existing documents get other line and page breaks: lines are now as high as in Word.** They were mostly too low,
+  by how much depending on the font and the line spacing, and a spacing below single did nothing. So a page held other lines than in
+  Word. A line is now as high as Word makes it for the font that the document names, also where another one is drawn in its place
+  (Verdana, Segoe UI, Aptos, Consolas and others), times the line spacing. What a spacing adds is below the text, and may
+  reach past the end of the page; "at least" adds above the text; "exactly" has the text at the same place in every font.
+  Superscripts count with their full size, raised text with where it stands, bullets with their own font, and spaces and tabs not at all.
+  All of it is measured in Word. The editor, the PDF and the server do the same.
+- **Tables and pictures have no space of their own around them any more**: it was 9 pt above and below, and in Word there is
+  none. A picture, shape, equation or chart now has the space before and after and the line spacing of its paragraph, which a
+  `.docx` brings along and gets back (`spacing` of the block). One that you insert has those of the paragraph it is put in at,
+  and none where a program builds it. The lines of a table count in the height of its rows, as in Word, so a table with
+  thick lines is higher than before, and a page can hold other rows. Custom blocks of your own keep their space.
+- **Pages of Word files begin where Word begins them.** A page break in a paragraph of its own ends the page before, instead of
+  leaving an empty line at the top of the next, and is written to the `.docx` as the break it was (`pageBreakOnly`). A header or
+  footer that is higher than its margin takes exactly its own height from the text: it was 4.5 pt more, and empty lines
+  at the top of a footer lay under the text. Hidden text whose paragraph mark isn't hidden leaves an empty line (`markShown`). A
+  small picture or line has a line of at least the height of text, and thick outlines and shadows have their room
+  (`effectAbovePx`, `effectBelowPx`). Space before a paragraph also counts at the top of a column that begins below something else.
+  Line spacing is kept exactly: rounded, it put the end of a page up to 2 pt too low.
+- **Letters are as far apart as in Word.** Word kerns text only where the file asks for it (`w:kern`, "Kerning at/above" in the
+  font dialog), and draws no ligatures. Here every text was kerned, so pairs such as "AV" and "To" were closer together, lines up to 6 pt
+  narrower than in Word, and some ended at another word. Now `kerningMinPx` decides, in the editor, in PDFs and on a server alike.
+  Custom fonts in WOFF files keep their kerning. A `.docx` made here now names its document defaults, though they are empty: without them
+  a new Word used its own, kerned the text, and ended some lines at another word than here.
+- **A line no longer ends at a space beside a non-breaking space**, as in Word, before it or after.
+- **Several spaces in a row, and those at the start of a paragraph, take their room**, as in Word. They were drawn as one space
+  and none. At the end of a line spaces still take no room.
+- **Justified text reaches the right edge.** Its lines ended one gap short of it, since the space at the end of the line was given its part
+  of the room. And as in Word, a line of justified text gets one more word when its spaces need to give no more than a quarter of their
+  width for it, and less than half of what they would gain without it. Only in files of Word 2013 and later (compatibility mode 15).
+- **A row with lines of its own** (`w:tblPrEx`) has these and not the table's: lines appeared where Word draws none, and each such
+  row was half a point too high.
+- **The cells of a row share the largest margins that one of them has**, above and below, as in Word, so their texts begin at the
+  same height. The least height of a row doesn't include them, and an exact height only the upper one: such rows are higher than
+  before when cells have margins above or below.
+- **Tables of a `.docx` stand where Word puts them.** The margins of the cells also come from the table's style: none where that isn't
+  based on the default one, and half a point where the file has no table style: here they were always 0.19 cm left and right, so cells had more lines than in Word. A table that is
+  wider than the text stays so, up to 22 inches, and stands out on the right, or on both sides when it is centred: it was
+  made as wide as the text. A table with fixed columns and no width is as wide as these, and in such a table the widths of the cells
+  count before those of the grid. With AutoFit, the width of a cell is what it gets when there is room, and no longer the least that it takes:
+  such tables could run off the page. A table whose file names neither a layout nor a width goes by its cells and their content, as with
+  AutoFit; it was as wide as the text here, and saving gave it fixed columns, in which Word could cut off a picture. A line that a cell lacks
+  though the table has one there stays away after saving. In files of Word 2010 and before (compatibility mode below 15), and in those that name no mode, a table's indent
+  is that of its text, so its edge lies further left by the margin of the first cell, and it is written so as well.
+  `preferredWidth` can be more than 100 %, and in percent it also counts with AutoFit to Window, which sets it back when chosen in the menu.
+- **An empty paragraph that ends a section stays on the page before it when that is full**, as in Word. It made an empty page.
+- **The space between two paragraphs is the larger of the space after the first and the space before the second**, as in
+  Word. Up to now it was both together, so pages can hold more than before. In a `.docx` with "Don't use HTML paragraph
+  auto spacing" it stays both, and the setting is kept (`sumParagraphSpacing`). Automatic space is 14 pt, and none between
+  the items of a list or at the edges of a cell. Contextual spacing works in table cells, headers and footers too. A
+  paragraph with "page break before" has no space above it in documents of Word 2013 and later.
 - The toolbar has a **References** tab (table of contents and notes, which were under Insert) and a **Review** tab.
 - The ribbon item `insert.pages.section-break-next-page` is now `insert.pages.section-break`, a menu.
 - **Word files keep every section**, when they are opened and when they are saved: how it starts, its page size, margins,
@@ -125,7 +178,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   a paragraph kept only one of them, notes none, and the saved field went around the whole paragraph, so the next refresh in
   Word replaced the text there. They can be moved and copied, and are deleted as one piece. In a document that an earlier
   version stored, such a field is written only if its code says which words it was, and otherwise left out: cite again there.
-  What EndNote and Mendeley Cite keep in the file besides is kept too. A field of yours (`resolveField`) within a sentence
+  What EndNote and Mendeley Cite keep in the file besides is kept too. A list of sources stays theirs when it is cut and
+  pasted whole, compared, or changed with suggestions that Word accepts or refuses. What you write between its entries is
+  part of the list, as in Word, and is gone with the next refresh. A field of yours (`resolveField`) within a sentence
   can be updated now, and the sentence stays.
 - **Line breaks in Word files stay line breaks** (Shift+Enter). Opening a file made a paragraph of each line, so addresses,
   poems and list items lost their indents and spacing, and the next save had them as paragraphs. Fields and tracked
@@ -159,20 +214,60 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
     look at it works as before: two servers can then take a reply to a thread that is just being deleted
 
 ### Fixed
+- **A Word file that is opened and saved keeps its pages in Word.** Many moved: a report of 81 pages had 90 after
+  correcting one letter, and its table of contents was wrong. What was lost, or came back a little different: indents and tabs of
+  lists, padding, lines and widths of tables and their rows, the size of empty lines, line spacing to the last digit, "Keep with
+  next" where a style says it and the text doesn't, where a page or section break stands in its paragraph, how text runs
+  around a picture and where that hangs, and Word's compatibility settings. A picture beside the text no longer divides its paragraph.
+- The page numbers in a table of contents stay those of Word when the file is saved, until something that moves them is
+  written before them. Before, they became those of our pages. A table of contents that isn't filled yet stays one.
+- New documents open in today's Word, not in the compatibility mode of 2007. An opened file keeps the mode it has.
+- The rows of a table that have lines or padding of their own in a Word file are shown with them.
+- Word files that don't say which paragraph style is the default, such as those of OnlyOffice, get the style named "Normal" for
+  it, as in Word. Their text had the wrong font, line spacing and paragraph spacing.
 - **Sections, page setup and breaks can be suggested.** While suggesting, these were changed right away: rejecting an Enter at
   the end of a landscape section lost the section with its header, also in PDF and print before anybody had decided, and a
   rejected section break stayed. Now rejecting gives the document as it was. The Review pane calls them "Page layout".
-  What can't be suggested, such as the alignment of a paragraph, is still changed right away, and the editor says so.
+  What can't be suggested, such as the borders of a table, is still changed right away, and the editor says so.
+- **How paragraphs look can be suggested**: style, alignment, indents, spacing and lists. A rejected heading used to stay a
+  heading, with only its text as before. In a .docx these are Word's own tracked changes, both ways.
+- **A suggestion that deletes a whole paragraph, table, row or column says so, with the deleted text.** The Review pane called it
+  "Formatting" and showed no text. A short line in the margin marks the place. New and joined paragraphs, rows, columns and
+  pictures have their own names, too.
+- Changing case, deleting a footnote and pasting over table cells changed the text right away while suggesting. Now they are suggestions.
+- **Rejecting a format gives every word the look back that it had.** Mixed text used to become all like its first letter, also in Word.
+- While suggesting, holding Delete or Backspace went on striking the same letter. Now it goes on to the next, and it is
+  one suggestion.
+- **Replace got stuck on the first match while suggesting**, so "Buyer" became "ClientClient". Find and Replace now pass over text
+  that is suggested as deleted, and Replace goes on behind what it has put in.
+- Ctrl+Delete and Ctrl+Backspace delete a word. They did nothing.
 - Chinese, Arabic and Hebrew text could keep the line breaks of the font that the browser shows until its own has come, so its
   lines and pages differed from the PDF and from what others saw. It is measured anew when its font is there.
 - Rejecting several suggestions that delete and divide the same paragraphs puts the text back where it was.
 - **Deleted paragraphs came back in the wrong order** when a suggestion that deletes several was rejected, and so did the PDF, print
   and Word show them before anybody had decided. This also puts right what is stored already.
+- **What was typed right behind a suggested deletion was lost** when the deletion was accepted, and it was missing in the final
+  view, the PDF and Word. Suggesting "60 days" for "30 days" was enough, if the new words were typed at the end. The same went for
+  text that somebody else typed behind or within a suggestion, also when an insertion was rejected. Now only typing on in your
+  own suggested insertion is part of it. In documents stored before, words that were suggested there are safe too. Update the server first,
+  then the editor; a tab that is still open from before accepts and rejects as it did, until it is reloaded.
+- Undoing a deletion brings back the suggestions that the text was in, not only the text, and redoing a suggested word covers
+  all of it, not only its first letter.
 - Accepting or rejecting a suggestion does so for all of its text, also when somebody has divided the paragraph since: the
   text stayed, and only the mark went.
 - Undo of a change to a source takes back only that, and leaves what somebody else has corrected in it since. Redoing the deletion
   of a source keeps it if somebody has cited it meanwhile. "№ 5" and "5" are one number when looking for doubles.
 - Ctrl+Enter in a new comment only sends it. It also replaced the commented text with a page break.
+- **Deleting over several paragraphs is one suggestion.** It was up to seven in the Review pane, and rejecting them from the top
+  put the paragraphs in another order. Now they are accepted and rejected as one, also in documents stored before.
+- Rejecting a suggested change at the end of a paragraph, such as a removed section break, joined paragraphs or a deleted section,
+  puts it back in the right place when somebody has pressed Enter in that paragraph since, or joined it to another.
+- Two people who reject the same joined paragraphs at once divide them once. There was an empty paragraph more. Update the
+  server for this.
+- **Suggestions in a paragraph, table row or column that is deleted come back with it.** After undoing or rejecting the deletion,
+  text that was only suggested in there was normal text, and rejecting everything left it in the document. The same is true in Word.
+  When a suggestion covers such text and other text, too, a decision about it is for the text on the page; the rest stays suggested.
+- Footnotes and endnotes have the right numbers after a suggestion with one is accepted or rejected.
 - After accepting or rejecting a suggestion the caret is in the text, also when its paragraph is gone.
 - **Two people who update the contents or a list of figures at the same moment** no longer get every entry twice. An
   update also leaves the entries alone that are right already, and does nothing if all are. Two people who move the same
@@ -188,12 +283,23 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   was gone for everybody, and so was one's own text after rejecting a suggested column. Now only what was changed changes, and
   two people can change the same table at once. A row and a column added at the same time no longer leave a cell missing, and
   a row, column or block that two people deleted and both put back is there once. Update the editor and the server together.
+- **Rows and columns come and go beside merged cells as they should.** Deleting a row or column that a merged cell goes through
+  makes the cell smaller, and a new one there makes it larger; before, the table got a gap, or the wrong cell was deleted. A
+  cell that begins in the deleted row or column stays, with its text. As in Word, "Insert row below" in a cell over several rows adds
+  one under the first of them, and "Delete column" in a cell over several columns deletes them all. The same in suggestions, which Word gets and gives back, and in `insertTableRowAt` and `deleteColumnByHeader` of the `DocumentEditor`.
+- A deleted row whose suggestion is rejected comes back with each cell in its column, also when columns were added or deleted meanwhile.
+- A row that was added or deleted with Word's tracked changes in the middle of a merged cell is a suggestion here, too. Before, it was accepted.
+- **A page moved in "Organize Pages" keeps what others type on it.** Before, the page went to its new place as it was for the
+  person who moved it, and undoing the move brought back the old text, too. When two people moved the same page, it was there
+  twice. Comments and bookmarks on it now stay on it, and a suggested move is accepted or rejected as a whole. `moveBlock` of
+  the `DocumentEditor` does the same.
 - **The settings of a table row stay**: its height, "Repeat as header row" and "Keep row together". Before, typing a letter
   into the row took them away, and so did shading, borders, merging, a picture in a cell, and adding or deleting a column.
 - **Fields in headers and footers are kept.** Opening and saving a Word file turned all but page numbers into plain text: chapter
   names, dates, file names, references, merge fields. A file saved with 0.13.0 or before has lost them; insert them again there.
 - A table row that is taller than a page continues on the next page, line by line in all its cells. Before, the rest of
   it was on no page. A row that is kept together begins on a new page first.
+- The text of a tall merged cell went on below the page if the last row of the table had been deleted.
 - Text beside a picture keeps to the margin when it has an indent and is centred or aligned right, and goes below a
   picture that leaves no room for a few letters.
 - A line no longer ends in the middle of a word where its formatting changes ("Auth|or5"), nor before a closing bracket or
@@ -255,7 +361,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **The Enter that closes a dialog no longer goes on into the text**, where it replaced what was selected, as in the goal of
   the word count. And Ctrl+F in a dialog of your page no longer opens the search behind it.
 - **Two keys from your page to the text.** Tab first reaches "Skip to the document", and the ribbon is a single Tab stop:
-  the arrow keys go along its tools and between its rows. Before, the text came after more than 70 stops.
+  the arrow keys go along its tools and between its rows. So are the tabs of the navigator. Before, the text came after
+  more than 70 stops.
 - **More of the editor works without a mouse.** The "/" menu takes the first letters of a name ("/table", Enter), and Escape
   leaves a plain "/". The arrow keys go past the font list, open it, and choose colours, table sizes and headings in the
   navigator. The menu key also replies to a comment, and opens the header or footer of the page. Every dialog takes the
@@ -316,6 +423,12 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   of more than 268 million pixels is left out, and can't be inserted. A PDF has an empty frame for a PNG whose data unpacks to more
   than its pixels, or can't be read: with one the export ran out of memory or never ended. Very many line breaks in a paragraph,
   or empty sections, no longer stop a file from opening.
+- The server stops within seconds of storing the last edit. It waited for browser connections that were never used, and up to 30
+  seconds for a sleeping tab, so it could be killed instead. A request that is still running, such as a long PDF, gets 20 seconds.
+- The server answers 400 to an edit, comment or suggestion that can never be stored: Postgres refuses its content, or our own
+  code fails on it each time. It said 500, as when the database is away, so an editor sent it again and again, and nothing
+  written after it was saved. One for a document that was just deleted gets 404. What was stored already is confirmed when it
+  is sent again, also if the sender may only read by now.
 
 ## [0.13.0] — 2026-12-25
 

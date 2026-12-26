@@ -86,8 +86,22 @@ const attribute = (name: string, value: string | undefined): string =>
 interface Fields {
   doc: Document | undefined;
   given: Set<string>;
+  /** Of the lists of sources that other programs made, those that all of is there. */
+  whole: ReadonlySet<string>;
 }
-const fieldsOf = (doc: Document | undefined): Fields => ({ doc, given: new Set() });
+function fieldsOf(doc: Document | undefined, copied: readonly { runs: readonly Run[] }[] = []): Fields {
+  const lengths = (paras: readonly { runs: readonly Run[] }[]): Map<string, number> => {
+    const out = new Map<string, number>();
+    for (const { style, text } of paras.flatMap((p) => p.runs)) {
+      const def = style.fieldId !== undefined ? doc?.fields?.[style.fieldId] : undefined;
+      if (def?.kind === "custom" && isAddinField(def)) out.set(def.id, (out.get(def.id) ?? 0) + text.length);
+    }
+    return out;
+  };
+  const here = lengths(copied);
+  const all = here.size > 0 ? lengths(paragraphsOf(doc!)) : here;
+  return { doc, given: new Set(), whole: new Set([...here].filter(([id, n]) => n === all.get(id)).map(([id]) => id)) };
+}
 function sourcesAttribute(fieldId: string | undefined, { doc, given }: Fields): string {
   const tags = (doc && citationItems(doc, fieldId))?.map((it) => it.tag).filter((t) => sourcesOf(doc!).has(t) && !given.has(t)) ?? [];
   if (tags.length === 0) return "";
@@ -114,7 +128,7 @@ function runToHtml(run: Run, fields: Fields): string {
   // Soft line breaks ("\v") become <br> inside the span.
   const inner = run.text.split("\v").map(escapeHtml).join("<br>");
   const field = s.fieldId !== undefined ? fields.doc?.fields?.[s.fieldId] : undefined;
-  const lives = field && (field.spec || (field.kind === "builtin" && isAddinField(field)));
+  const lives = field && (field.spec || (isAddinField(field) && (field.kind === "builtin" || fields.whole.has(field.id))));
   const span = `<span style="${css.join(";")}"${attribute("data-cw-field", lives ? `${field.id}|${field.instruction}` : undefined)}${sourcesAttribute(s.fieldId, fields)}>${inner}</span>`;
   return s.link ? `<a${attribute("href", s.link)}>${span}</a>` : span;
 }
@@ -126,7 +140,7 @@ const paraCss = (s: ParaStyle): string =>
   (s.list ? "" : `;margin-left:${pt(s.indentLeftPx)};text-indent:${pt(s.indentFirstLinePx)}`);
 
 function fragmentToHtml(fragment: DocFragment, doc?: Document): string {
-  const fields = fieldsOf(doc);
+  const fields = fieldsOf(doc, fragment.blocks);
   const paras = fragment.blocks.map((b) => {
     return `<p style="${paraCss(b.style)}"${targetsAttribute(b.targets)}>${b.runs.map((r) => runToHtml(r, fields)).join("")}</p>`;
   });
@@ -145,7 +159,7 @@ const LIST_TYPES: Partial<Record<ListNumberFormat, string>> = { lowerLetter: "a"
 /** `lists` has the lists of sources that `blocks` have the entries of. */
 function blocksToHtml(doc: Document, blocks: Block[], targets: ReadonlyMap<string, PasteTarget[]>, lists: ReadonlyMap<string, CustomBlock>): string {
   const out: string[] = [];
-  const fields = fieldsOf(doc);
+  const fields = fieldsOf(doc, blocks.filter((b) => b.kind === "paragraph"));
   let sources: CustomBlock | undefined;
   let open: { listId: string; tags: string[] } | null = null;
   const closeTo = (depth: number): void => {

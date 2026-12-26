@@ -24,4 +24,6 @@ export interface AppContext {
   fetch: typeof fetch;
   /** How often an open socket's credential is checked again. 0: never. */
   recheckMs: number;
+  /** The oldest version of the protocol an editor may speak. */
+  minProtocol: number;
 }

@@ -15,7 +15,7 @@ export const pxToHalfPoints = (px: number): number => Math.round(finite(px) * 1.
 export const pxToEmu = (px: number): number => Math.round(finite(px) * 9525);
 
 /** px -> eighth-points: px × 6 (border w:sz; px = sz/6). */
-export const pxToEighthPoints = (px: number): number => Math.max(2, Math.round(finite(px) * 6));
+export const pxToEighthPoints = (px: number): number => (px === 0 ? 0 : Math.max(2, Math.round(finite(px) * 6)));
 
 /** line-height multiplier -> w:line 240ths (lineRule="auto"). */
 export const multiplierToLine = (m: number): number => Math.round(finite(m) * 240);

@@ -21,6 +21,7 @@ import { settingsXml } from "./settingsXml";
 import { partsWithSources } from "./sourcesXml";
 import { stylesXml } from "./stylesXml";
 import { OWN_PARTS, PartWriter } from "./carry";
+import { pagesInWord } from "./wordPages";
 import { bodyRoom, eachTable, hasOwnWidth, textWidth } from "../../import/docx/tableWidth";
 
 export function writeDocx(
@@ -31,7 +32,8 @@ export function writeDocx(
   columnOfTable?: ReadonlyMap<string, number>,
 ): ExportResult {
   // What captions, cross-references and lists read now becomes the result of their fields.
-  const doc = withPageNumbers(resolveReferences(partMarks(model)).doc, (id) => tocPages?.get(id));
+  const pageOf = pagesInWord(model, tocPages);
+  const doc = withPageNumbers(resolveReferences(partMarks(model)).doc, pageOf);
   const warnings = new WarningSink();
   const parts: Record<string, string | Uint8Array> = {};
   const overrides: [string, string][] = [["/word/document.xml", CT.document]];
@@ -119,7 +121,12 @@ export function writeDocx(
   const seenDrawingIds = new Set<string>();
   const citing = { doc, derived: deriveCitations(doc) };
   const evenAndOdd = sectionsHaveEvenBands(doc);
+  const said = doc.compatSettings?.find((c) => c.name === "compatibilityMode")?.val;
+  const mode = { value: Number(said ?? 12), said: said !== undefined };
   const room = bodyRoom(doc);
+  const emptyToc = doc.tocInstruction !== undefined && !doc.blocks.some((b) => b.kind === "paragraph" && b.style.tocEntry && b.style.tocEntry.tocId === undefined)
+    ? doc.blocks.find((b) => b.kind === "paragraph" && b.id === doc.tocAnchorBlockId)
+    : undefined;
   const bodyCtx: PartCtx = {
     rels: bodyRels,
     media: bodyMedia,
@@ -130,7 +137,8 @@ export function writeDocx(
     listIdMap,
     seenParaIds,
     seenDrawingIds,
-    ...(tocPages ? { tocPages } : {}),
+    pageOf,
+    ...(emptyToc ? { emptyToc } : {}),
     ...(doc.tocInstruction ? { tocInstruction: doc.tocInstruction } : {}),
     ...(doc.tocs ? { tocs: doc.tocs } : {}),
     captionStyles: new Set(doc.stylesheet?.styles.filter((s) => isCaptionStyle(doc, s.id)).map((s) => s.id)),
@@ -139,6 +147,7 @@ export function writeDocx(
     ensureTocBookmark,
     noteIds: noteNumbers(doc.footnotes, doc.endnotes),
     parts: carriedParts,
+    mode,
     tableRoom: tableRoom(doc.blocks, (i) => (columnOfTable?.get(doc.blocks[i]!.id) ?? 0) * 15 || room(i)),
     evenAndOdd,
     ...(doc.watermark ? { watermark: { even: evenAndOdd, notOnFirst: !!doc.watermark.notOnFirst } } : {}),
@@ -182,6 +191,7 @@ export function writeDocx(
       seenDrawingIds, // same set — drawing ids are unique across body + bands
       parts: carriedParts,
       ...(bandFields ? { fields: bandFields } : {}),
+      mode,
       tableRoom: tableRoom(blocks, () => textWidth(section)),
       fieldTokens: true, // {page}/{pages} -> live PAGE/NUMPAGES fields in bands
       citing,
@@ -203,14 +213,10 @@ export function writeDocx(
   // Body — also resolves mid-document section bands (writes their parts too).
   parts["word/document.xml"] = buildDocumentXml(doc.blocks, doc.section, bodyCtx, addBand);
 
-  // styles.xml — paragraph/character styles plus table styles.
-  const hasNamed = !!doc.stylesheet && doc.stylesheet.styles.length > 0;
-  const hasTableStyles = !!doc.tableStyles && Object.keys(doc.tableStyles).length > 0;
-  if (hasNamed || hasTableStyles) {
-    parts["word/styles.xml"] = stylesXml(doc.stylesheet, doc.tableStyles, doc.lists, listIdMap);
-    overrides.push(["/word/styles.xml", CT.styles]);
-    bodyRels.add(REL.styles, "styles.xml");
-  }
+  // styles.xml — paragraph/character styles plus table styles. Also without any, for the defaults.
+  parts["word/styles.xml"] = stylesXml(doc.stylesheet, doc.tableStyles, doc.lists, listIdMap);
+  overrides.push(["/word/styles.xml", CT.styles]);
+  bodyRels.add(REL.styles, "styles.xml");
 
   // numbering.xml
   if (doc.lists && Object.keys(doc.lists).length > 0) {
@@ -240,6 +246,7 @@ export function writeDocx(
     displayBackgroundShape: doc.section.pageColorHex !== undefined,
     ...(doc.defaultTabStopPx !== undefined ? { defaultTabStopPx: doc.defaultTabStopPx } : {}),
     ...(doc.compatSettings ? { compatSettings: doc.compatSettings } : {}),
+    ...(doc.sumParagraphSpacing ? { sumParagraphSpacing: true } : {}),
     ...(doc.docId ? { docId: doc.docId } : {}),
     ...(doc.wordGoal !== undefined ? { wordGoal: doc.wordGoal } : {}),
     ...(doc.carried ? { carried: doc.carried } : {}),

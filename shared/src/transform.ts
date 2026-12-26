@@ -25,28 +25,21 @@
 // so an inconsistent pair would misplace every edit after it.
 
 import type { Block, Document, Paragraph, Run } from "./model/document";
-import { applyOp, pastRange, sliceRuns, type MergedParagraph, type Op } from "./model/ops";
+import { applyOp, insertedBy, pastRange, sliceRuns, type MapPosition, type MergedParagraph, type Op } from "./model/ops";
 import type { DocPosition } from "./model/position";
 import { isHiddenBookmark } from "./captions";
 import { textOfRuns } from "./model/text";
-import { transformTables } from "./transformTables";
+import { edited, transformTables } from "./transformTables";
 
 export type Side = "left" | "right";
 type OpOf<T extends Op["type"]> = Extract<Op, { type: T }>;
 
 const lengthOf = (runs: Run[]): number => textOfRuns(runs).length;
 
-/** Text `b` inserts at a point, or null. */
-function insertion(b: Op): { at: DocPosition; length: number } | null {
-  if (b.type === "insertText") return { at: b.at, length: b.text.length };
-  if (b.type === "insertRuns") return { at: b.at, length: lengthOf(b.runs) };
-  return null;
-}
-
 /** Where a position ends up after `b`; null if its paragraph was removed. */
 function shiftPos(p: DocPosition, b: Op, side: Side): DocPosition | null {
   const { blockId, offset } = p;
-  const ins = insertion(b);
+  const ins = insertedBy(b);
   if (ins) {
     if (ins.at.blockId !== blockId) return p;
     const moves = ins.at.offset < offset || (ins.at.offset === offset && side === "right");
@@ -63,7 +56,7 @@ function shiftPos(p: DocPosition, b: Op, side: Side): DocPosition | null {
       if (b.second?.blockId !== blockId) return p;
       return { blockId: b.firstBlockId, offset: b.second.offset + offset };
     case "removeBlock":
-      return b.blockId === blockId ? null : p;
+      return b.blockId === blockId && !b.moved ? null : p;
     case "setRuns": // the number of a note can become longer
       return b.range && b.blockId === blockId ? { blockId, offset: pastRange(offset, b.range, lengthOf(b.runs)) } : p;
     default:
@@ -74,7 +67,7 @@ function shiftPos(p: DocPosition, b: Op, side: Side): DocPosition | null {
 function transformDelete(a: OpOf<"deleteRange">, b: Op, side: Side): Op[] {
   // Text typed inside the range survives: delete around it. The later part goes
   // first so that applying it does not move the earlier one.
-  const ins = insertion(b);
+  const ins = insertedBy(b);
   if (ins && ins.at.blockId === a.blockId && a.start < ins.at.offset && ins.at.offset < a.end) {
     const end = ins.at.offset + ins.length;
     return [
@@ -112,7 +105,7 @@ function transformSetRuns(a: OpOf<"setRuns">, b: Op, side: Side): Op[] {
   /** A place in the text as one in `runs`, which can be longer or shorter. */
   const within = (offset: number): number => (whole ? offset : pastRange(offset, { start, end }, lengthOf(a.runs)) - start);
 
-  if (b.type === "removeBlock") return b.blockId === a.blockId ? [] : [a];
+  if (b.type === "removeBlock") return b.blockId === a.blockId && !b.moved ? [] : [a];
   if (b.type === "mergeParagraphs") {
     if (!b.second) return [a];
     if (b.second.blockId === a.blockId) {
@@ -121,7 +114,7 @@ function transformSetRuns(a: OpOf<"setRuns">, b: Op, side: Side): Op[] {
     }
     return b.firstBlockId === a.blockId && whole ? [{ ...a, range: { start: 0, end: b.second.offset } }] : [a];
   }
-  const ins = insertion(b);
+  const ins = insertedBy(b);
   if (ins) {
     if (ins.at.blockId !== a.blockId) return [a];
     const o = ins.at.offset;
@@ -170,13 +163,17 @@ const unmerge = (firstBlockId: string, m: MergedParagraph): Op => ({
 });
 
 /** Text typed exactly at the split point belongs to the first half. Of two splits at
- *  one point, the "right" one divides the second half. */
-function transformSplit(a: OpOf<"splitParagraph">, b: Op, side: Side): Op[] {
+ *  one point, the "right" one divides the second half. Two that make the same second half, as
+ *  when both reject that paragraphs were joined, divide it once. */
+function transformSplit(given: OpOf<"splitParagraph">, b: Op, side: Side): Op[] {
+  if (b.type === "splitParagraph" && b.newBlockId === given.newBlockId) return [];
+  const a = placed(given, b);
   if (b.type === "splitParagraph" && side === "right" && b.at.blockId === a.at.blockId && b.at.offset === a.at.offset) {
     return [{ ...a, at: { blockId: b.newBlockId, offset: 0 } }];
   }
   const at = shiftPos(a.at, b, "right");
   if (!at) return [];
+  if (b.type === "insertBlock" && b.moved && b.block.id === at.blockId) return [{ ...a, index: b.index }];
   // A section break set meanwhile stays at the end of the paragraph: with the second half only.
   if (b.type === "setParaStyle" && b.blockId === at.blockId && b.patch.sectionBreak && !a.newStyle) {
     return [{ ...a, at }, { type: "setParaStyle", blockId: b.blockId, patch: {}, unset: ["sectionBreak"] }];
@@ -185,7 +182,7 @@ function transformSplit(a: OpOf<"splitParagraph">, b: Op, side: Side): Op[] {
 }
 
 function transformParaStyle(a: OpOf<"setParaStyle">, b: Op, side: Side): Op[] {
-  if (b.type === "removeBlock" && b.blockId === a.blockId) return [];
+  if (b.type === "removeBlock" && b.blockId === a.blockId && !b.moved) return [];
   if (b.type === "mergeParagraphs" && b.second?.blockId === a.blockId) return []; // the first one's style stays
   // Both halves were the paragraph being styled, unless the split chose a style.
   if (b.type === "splitParagraph" && b.at.blockId === a.blockId && !b.newStyle) {
@@ -206,7 +203,7 @@ function transformParaStyle(a: OpOf<"setParaStyle">, b: Op, side: Side): Op[] {
 function transformMerge(a: OpOf<"mergeParagraphs">, b: Op, side: Side): Op[] {
   if (!a.second) return [a];
   const second = a.second;
-  if (b.type === "removeBlock") return b.blockId === a.firstBlockId || b.blockId === second.blockId ? [] : [a];
+  if (b.type === "removeBlock") return !b.moved && (b.blockId === a.firstBlockId || b.blockId === second.blockId) ? [] : [a];
   if (b.type === "mergeParagraphs" && b.second?.blockId === second.blockId) {
     if (side === "right" || b.firstBlockId === a.firstBlockId) return []; // it has been merged already
     // Into another paragraph, but ours was first: take it back out and merge it here.
@@ -242,15 +239,25 @@ function transformMerge(a: OpOf<"mergeParagraphs">, b: Op, side: Side): Op[] {
   return [{ ...a, firstBlockId: seam.blockId, second: { ...second, offset: seam.offset, length } }];
 }
 
+/** `a` with the place of its block (`index`, where it is known) as it is after `b`. */
+function placed<T extends OpOf<"removeBlock" | "splitParagraph">>(a: T, b: Op): T {
+  if (a.index === undefined) return a;
+  const by = b.type === "insertBlock" && (b.where ?? "body") === "body" && b.index <= a.index ? 1
+    : (b.type === "removeBlock" || b.type === "splitParagraph") && b.index !== undefined && b.index < a.index ? (b.type === "removeBlock" ? -1 : 1) : 0;
+  return by ? { ...a, index: a.index + by } : a;
+}
+
 function transformRemove(a: OpOf<"removeBlock">, b: Op): Op[] {
   switch (b.type) {
-    case "removeBlock":
-      return b.blockId === a.blockId ? [] : [a];
+    case "removeBlock": // deleting it goes before moving it
+      return b.blockId === a.blockId && (a.moved || !b.moved) ? [] : [placed(a, b)];
     case "splitParagraph": // both halves of what was to be removed
-      return b.at.blockId === a.blockId ? [a, { ...a, blockId: b.newBlockId }] : [a];
+      return b.at.blockId === a.blockId ? [a, { ...a, blockId: b.newBlockId }] : [placed(a, b)];
     case "mergeParagraphs": {
       if (!b.second) return [a];
       const { blockId, offset, length } = b.second;
+      // Joined with another one, it isn't moved: the op that puts it in hasn't got all its text.
+      if (a.moved) return blockId === a.blockId || b.firstBlockId === a.blockId ? [] : [a];
       // Only the text that came from the removed paragraph goes.
       if (blockId === a.blockId) {
         return length > 0 ? [{ type: "deleteRange", blockId: b.firstBlockId, start: offset, end: offset + length }] : [];
@@ -261,7 +268,7 @@ function transformRemove(a: OpOf<"removeBlock">, b: Op): Op[] {
       return [a];
     }
     default:
-      return [a];
+      return [placed(a, b)];
   }
 }
 
@@ -306,10 +313,32 @@ export const sameContent = (a: Block, b: Block): boolean => contentOf(a) === con
 
 const isListEntry = (b: Block): boolean => b.kind === "paragraph" && (b.style.tocEntry !== undefined || b.style.namedStyle === "tocTitle");
 
+/** A block on its way to another place, after what somebody else did in it. Null if they did
+ *  something else. */
+function transformMoved(a: OpOf<"insertBlock">, b: Op, side: Side): Op[] | null {
+  const { id } = a.block;
+  if (b.type === "removeBlock") return b.blockId === id && !b.moved ? [] : null;
+  // Two who move the same block: it goes where the later one puts it.
+  if (b.type === "insertBlock") return b.moved && b.block.id === id ? (side === "right" ? [{ type: "removeBlock", blockId: id, moved: true, index: b.index }, a] : []) : null;
+  if (b.type === "mergeParagraphs" && b.second && (b.firstBlockId === id || b.second.blockId === id)) return [];
+  if (b.type === "splitParagraph" && b.at.blockId === id) {
+    const halves = applyOp({ blocks: [a.block], section: {} } as unknown as Document, b).doc.blocks;
+    return halves.map((block, i) => ({ ...a, index: a.index + i, block }));
+  }
+  const block = edited(a.block, b);
+  return block === a.block ? null : [{ ...a, block }];
+}
+
 /** Two that put in the same block (an entry of the contents that both update, a page that
  *  both move) put it in once, where the first has it. If they differ, only an entry: the
  *  other block can have text that somebody has typed. */
 function transformInsertBlock(a: OpOf<"insertBlock">, b: Op, side: Side): Op[] {
+  const moved = a.moved && transformMoved(a, b, side);
+  if (moved) return moved;
+  if (b.type === "removeBlock" || b.type === "splitParagraph") {
+    if (b.index === undefined || b.index >= a.index || (a.where ?? "body") !== "body") return [a];
+    return [{ ...a, index: a.index + (b.type === "removeBlock" ? -1 : 1) }];
+  }
   if (b.type !== "insertBlock") return [a];
   const together = (b.where ?? "body") === (a.where ?? "body");
   if (a.block.id === b.block.id) {
@@ -464,7 +493,10 @@ export function mapPositionThrough(p: DocPosition, ops: readonly Op[]): DocPosit
 }
 
 /** The same, one op at a time, for what has to look at each step (mapReviewAnchor). */
-export const mappersOf = (ops: readonly Op[]): ((p: DocPosition) => DocPosition)[] => ops.map((op) => (p) => mapPositionThrough(p, [op]));
+export const mappersOf = (ops: readonly Op[]): MapPosition[] => ops.map((op) => {
+  const inserted = insertedBy(op);
+  return Object.assign((p: DocPosition) => mapPositionThrough(p, [op]), inserted ? { inserted } : {});
+});
 
 /** Transform `ops` to apply after `against`. */
 export function transformOps(ops: readonly Op[], against: readonly Op[], side: Side): Op[] {

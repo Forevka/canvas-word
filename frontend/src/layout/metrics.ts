@@ -2,7 +2,7 @@
 // One hidden canvas, results cached per font string.
 
 import type { CharStyle } from "@cw/shared";
-import { cloneFamilyFor, firstFamilyToken, metricsFor } from "../fonts/clones";
+import { cloneFamilyFor, faceFamily, firstFamilyToken, metricsFor } from "../fonts/clones";
 import { activeFontRegistry } from "../fonts/customRegistry";
 import { SUB_SUPER_SCALE } from "../paint/paintStyle";
 
@@ -60,9 +60,8 @@ export function charStyleToFont(s: CharStyle): string {
   // Render & measure with the bundled metric clone (e.g. Calibri -> Carlito), so
   // the editor, the browser export, and the Node backend all lay out identically
   // — no dependency on system fonts. The model keeps the original family.
-  const family = cloneFamilyFor(firstFamilyToken(s.fontFamily)).clone;
-  const font = `${italic}${weight} ${size}px ${family}`;
-  activeFontRegistry().used.add(family);
+  const font = `${italic}${weight} ${size}px ${faceFamily(s)}`;
+  activeFontRegistry().used.add(cloneFamilyFor(firstFamilyToken(s.fontFamily)).clone); // not the name of its faces: a font arrives with all of them
   cache.set(s, font);
   return font;
 }

@@ -1,5 +1,5 @@
 // A font can arrive when text was already measured, with whatever the browser had in its place.
-import type { Document, MathEquation } from "@cw/shared";
+import type { CharStyle, Document, MathEquation } from "@cw/shared";
 import { afterAll, beforeEach, expect, it, vi } from "vitest";
 import { createFontRegistry } from "../fonts/customRegistry";
 import { createLayoutEngine } from "./engine";
@@ -24,8 +24,8 @@ beforeEach(() => {
 });
 
 const fallbacks = { cjkFallback: "NotoSansSC", arabicFallback: "NotoSansArabic", hebrewFallback: "NotoSansHebrew" };
-const open = (text: string) => {
-  const style = { fontFamily: "Calibri", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#000000" };
+const open = (text: string, more: Partial<CharStyle> = {}) => {
+  const style: CharStyle = { fontFamily: "Calibri", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#000000", ...more };
   const doc: Document = {
     section: { pageWidthPx: 300, pageHeightPx: 1000, marginPx: { top: 50, right: 50, bottom: 50, left: 50 } },
     blocks: [{ kind: "paragraph", id: "p", revision: 0, runs: [{ text, style }], style: { align: "left", lineHeight: 1, spaceBeforePx: 0, spaceAfterPx: 0, indentFirstLinePx: 0, indentLeftPx: 0 } }],
@@ -62,6 +62,12 @@ it("a document that doesn't use the font isn't said to", () => {
   const { registry, lines } = open("Hello");
   lines();
   expect([...registry.used]).toEqual(["Carlito"]);
+});
+
+it("of kerned text, whose faces have another name, the font itself is noted", () => {
+  const { registry, lines } = open("Hello \u4e2d\u6587", { kerningMinPx: 1 });
+  lines();
+  expect([...registry.used].sort()).toEqual(["Carlito", "NotoSansSC"]);
 });
 
 it("equations are typeset anew", () => {

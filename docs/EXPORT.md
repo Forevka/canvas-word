@@ -45,9 +45,9 @@ exported PDF is identical across environments (no system fonts anywhere). It als
 loads the bundled faces for pdfkit to embed.
 
 The editor renders the **same bundled fonts** (`charStyleToFont` maps families to
-clones, `shared/editorFonts.ts` loads them as `FontFace`s), and **`fontMetrics`
-computes line heights from baked per-font ratios** rather than the live
-canvas/fontkit context, so the editor, the browser export, and the Node export all
+clones, `shared/editorFonts.ts` loads them as `FontFace`s), and **line heights
+come from the baked numbers of the font that the document names**
+(`naturalHeights.ts`) rather than the live canvas/fontkit context, so the editor, the browser export, and the Node export all
 paginate identically. See `FONTS.md` ("Pagination parity") for the why and how.
 
 ### pdfkit JPEG colorspace fix
@@ -171,7 +171,7 @@ Node-only dependency, so the browser worker never touches `fs`.
 - **CJK & complex scripts**: only Latin fonts are bundled, so CJK renders as tofu
   in the PDF (same east-asian-fonts gap as the importer; real reports are Latin).
 - **Pagination parity**: editor, browser export, and Node export paginate
-  identically — they share `charStyleToFont` + baked `fontMetrics` over the same
+  identically — they share `charStyleToFont` + baked line heights over the same
   bundled fonts (see `FONTS.md`). Not byte-identical: the browser and Node PDF
   *bytes* still differ slightly (pdfkit timestamp + zlib implementation), but the
   layout/page count is the same.
