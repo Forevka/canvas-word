@@ -18,7 +18,7 @@ import { columnTakenBack } from "../transformTables";
 import { rangesOf, type ReviewAnchor, type ReviewLayer, type Suggestion } from "./model";
 import { applyReviewOp, type ReviewOp } from "./ops";
 import { isPageLayout, pageLayoutRejectOps, pageLayoutStays, withoutRejected } from "./pageLayout";
-import { rebaseReview } from "./rebase";
+import { rebaseReview, withRanges } from "./rebase";
 
 export interface Resolution {
   ops: Op[];
@@ -33,11 +33,22 @@ function stretches(doc: Document, { start, end }: ReviewAnchor): { p: Paragraph;
   return around.slice(i, j + 1).flatMap((p, k) => (p.kind === "paragraph" ? [{ p, from: k === 0 ? start.offset : 0, to: i + k === j ? end.offset : textOfRuns(p.runs).length }] : [])).filter((x) => x.to > x.from);
 }
 
+/** Suggestions stored by an earlier version have one range over all paragraphs that theirs was
+ *  divided into. What is put or moved in between later is none of theirs. */
+export function byParagraph(doc: Document, layer: ReviewLayer): ReviewLayer {
+  const suggestions = layer.suggestions.map((s) => {
+    if (s.kind === "structural" || rangesOf(s).every((r) => r.start.blockId === r.end.blockId)) return s;
+    const ranges = rangesOf(s).flatMap((r) => stretches(doc, r)).map(({ p, from, to }) => ({ start: { blockId: p.id, offset: from }, end: { blockId: p.id, offset: to } }));
+    return ranges.length > 0 ? withRanges(s, ranges) : s;
+  });
+  return suggestions.every((s, i) => s === layer.suggestions[i]) ? layer : { ...layer, suggestions };
+}
+
 /** A real deletion of a suggestion's text, from the last to the first. The paragraphs stay. */
 const deleteAnchorOp = (doc: Document, s: Suggestion): Op[] =>
   rangesOf(s).flatMap((r) => stretches(doc, r)).reverse().map(({ p, from, to }) => ({ type: "deleteRange", blockId: p.id, start: from, end: to }));
 
-const anchoredText = (doc: Document, s: Suggestion): string => stretches(doc, s.anchor).map(({ p, from, to }) => textOfRuns(p.runs).slice(from, to)).join("");
+const anchoredText = (doc: Document, s: Suggestion): string => rangesOf(s).flatMap((r) => stretches(doc, r)).map(({ p, from, to }) => textOfRuns(p.runs).slice(from, to)).join("");
 
 /** Whether `now` is `before`, or what is left of it. */
 function isLeftOf(now: string, before: string): boolean {
@@ -50,7 +61,13 @@ function isLeftOf(now: string, before: string): boolean {
 function formatRejectOp(doc: Document, s: Suggestion): Op[] {
   if (!s.inverse) return [];
   const inverse = { ...s.inverse, ...Object.fromEntries((s.inverseUnset ?? []).map((k) => [k, undefined])) };
-  return stretches(doc, s.anchor).map(({ p, from, to }) => ({ type: "setRuns", blockId: p.id, runs: applyStylePatchToRuns(p.runs, from, to, inverse) }));
+  // One after the other: two can be in the same paragraph.
+  const now = new Map<string, Paragraph>();
+  for (const { p, from, to } of rangesOf(s).flatMap((r) => stretches(doc, r))) {
+    const at = now.get(p.id) ?? p;
+    now.set(p.id, { ...at, runs: applyStylePatchToRuns(at.runs, from, to, inverse) });
+  }
+  return [...now.values()].map((p) => ({ type: "setRuns", blockId: p.id, runs: p.runs }));
 }
 
 /** The paragraphs next to one another that a paragraph is among: a container's, a cell's, a

@@ -97,7 +97,7 @@ export interface Suggestion {
   id: string;                 // client-minted, globally unique (freshId)
   kind: SuggestionKind;
   anchor: ReviewAnchor;       // covers text PRESENT in the doc (see the invariant)
-  parts?: ReviewAnchor[];     // insert, delete: where its text is, if there is other text between (§5.1)
+  parts?: ReviewAnchor[];     // where its text is, if there is other text between (§5.1)
   exact?: boolean;            // insert, delete: grows only by text that says it is part of it (§5.1)
   author: UserInfo;           // attribution; embedder owns identity (same as Change.userId)
   createdAt: number;          // wall-clock ms; display/sort only
@@ -216,6 +216,9 @@ and `unsuggested` does for text that its author puts in the middle of it without
 - Editors before protocol 2 don't set `suggestion`, and expect their insertions to grow. Records
   that a new editor made have `exact`; one without it still takes in text whose op says nothing, if it is an
   insertion. A deletion never does.
+- A range never goes over several paragraphs: dividing one gives each half its own, also for a
+  format, so that nothing moved or put in between becomes part of it. Older versions stored one
+  range over all of them; `byParagraph` divides it when the review is loaded.
 - An older editor moves `anchor` and leaves `parts` as they are. When the two don't fit each other,
   `rangesOf` goes by the anchor.
 - Suggestions stored before have grown already. `untangled` takes out of them what somebody suggested

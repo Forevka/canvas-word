@@ -37,7 +37,8 @@ Column widths can depend on who was first when two people change columns at once
 A block is moved with a `removeBlock` and an `insertBlock` that both say `moved`. What others do
 in the block meanwhile is worked into the one that is put in again, and comments and bookmarks
 stay on it. If two people move the same block, it goes where the later one puts it; if one of them
-deletes it, it is gone. A paragraph that somebody joins with another one meanwhile is not moved.
+deletes it, it is gone. A paragraph that somebody joins with another one meanwhile is not moved,
+nor is a block that somebody puts between the moved ones at that moment.
 `index` in a `removeBlock` or `splitParagraph` is the place of that block, for finding the right
 place of others that are moved or inserted at the same time. A version that doesn't know these
 fields gets the same blocks, but its bookmarks on a moved block go to the next one until it loads
