@@ -266,8 +266,12 @@ function fieldRunsXml(runs: Run[], ctx: PartCtx): string {
       const result = seg.map((r) => el("w:r", undefined, rPrXml(r.style) + (isToken ? "" : runContent(r.text)))).join("");
       // An older version of the editor, asked to update a field, leaves out what it shows.
       const { spec } = def;
-      const instruction = spec?.type === "REF" && spec.show && !/\\[nrwp]\b/i.test(def.instruction) ? buildInstruction(spec) : def.instruction;
-      out += fldRun("begin") + instrXml(instruction) + fldRun("separate") + result + fldRun("end");
+      let instruction = spec?.type === "REF" && spec.show && !/\\[nrwp]\b/i.test(def.instruction) ? buildInstruction(spec) : def.instruction;
+      // Updating, Word takes the size and the colour along from the caption or heading, whose
+      // runs have them here. With this switch it goes by the first letter of the instruction.
+      if ((spec?.type === "REF" || (spec?.type === "STYLEREF" && !spec.number)) && !instruction.includes("\\*")) instruction = `${instruction.trimEnd()} \\* CHARFORMAT `;
+      const own = /\\\*\s*CHARFORMAT\b/i.test(instruction) ? rPrXml(seg[0]!.style) : "";
+      out += fldRun("begin") + instrXml(instruction, own) + fldRun("separate") + result + fldRun("end");
       i = j;
     } else {
       out += singleRun(runs[i]!, ctx);
@@ -906,11 +910,11 @@ function keptWithNextXml(b: Block, ctx: PartCtx): string {
 
 const fldRun = (type: "begin" | "separate" | "end"): string =>
   el("w:r", undefined, el("w:fldChar", { "w:fldCharType": type }));
-const instrRun = (instr: string): string =>
-  el("w:r", undefined, el("w:instrText", { "xml:space": "preserve" }, escapeText(instr)));
+const instrRun = (instr: string, rPr = ""): string =>
+  el("w:r", undefined, rPr + el("w:instrText", { "xml:space": "preserve" }, escapeText(instr)));
 /** An instruction with merge fields in it, which are fields of their own. */
-const instrXml = (instr: string): string =>
-  splitMergeFields(instr).map((part, i) => (i % 2 ? fldRun("begin") + instrRun(` ${part} `) + fldRun("end") : part && instrRun(part))).join("");
+const instrXml = (instr: string, rPr = ""): string =>
+  splitMergeFields(instr).map((part, i) => (i % 2 ? fldRun("begin") + instrRun(` ${part} `) + fldRun("end") : part && instrRun(part, rPr))).join("");
 
 /** A `PAGEREF <anchor> \h` field whose cached result is `numText` (the page). */
 function pagerefFieldXml(anchor: string, numText: string, rPr: string): string {
