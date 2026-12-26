@@ -110,7 +110,7 @@ function rowBack(table: TableBlock, inverse: Extract<Op, { type: "insertTableRow
   const { above, below } = beside;
   const like = (ids: string[] | undefined): TableRow[] => (ids ? [{ cells: ids.map((id) => ({ id, blocks: [] })) }] : []);
   const then = { type: "setTableStructure" as const, tableId: table.id, rows: [...like(above), inverse.row, ...like(below)] };
-  const back = lineTakenBack(table, { ...then, change: { row: { index: above ? 1 : 0, back: false } } }, then);
+  const back = lineTakenBack(table, { ...then, change: { row: { index: above ? 1 : 0, back: false } } }, then, inverse.rowIndex);
   if (back?.type !== "setTableStructure" || !back.change?.row) return [];
   const rowIndex = back.change.row.index;
   const op = lineOpFor(table, { type: "insertTableRow", tableId: table.id, rowIndex, row: back.rows[rowIndex]! });
