@@ -72,6 +72,7 @@ function make(seed: number, kinds: Kinds): Document {
       const span = 2 + r.int(rows.length - at - 1);
       rows[at]!.cells[0]!.rowSpan = span;
       for (let i = at + 1; i < at + span; i++) rows[i]!.cells.shift();
+      if (at + span === rows.length) rows[at]!.cells[0]!.rowSpan = span + (seed % 3); // the last rows can be gone
     }
     return { kind: "table", id: id(), revision: 0, colFractions: Array.from({ length: cols }, () => 1 / cols), rows };
   };
@@ -186,4 +187,11 @@ describe("every line and every note is on a page", () => {
     }
     expect(found).toEqual([]);
   }, 5000 * SEEDS);
+
+  it("a merged cell that counts rows which are gone", () => {
+    const cell = (id: string, words: number, rowSpan?: number) => ({ id: `c${id}`, blocks: [{ kind: "paragraph" as const, id, revision: 0, runs: [{ text: Array.from({ length: words }, (_, i) => `w${i}`).join(" "), style: CHAR }], style: PARA }], ...(rowSpan ? { rowSpan } : {}) });
+    const table: TableBlock = { kind: "table", id: "t", revision: 0, colFractions: [0.5, 0.5], rows: [{ cells: [cell("a", 2), cell("b", 2)] }, { cells: [cell("long", 1500, 3), cell("c", 40)] }, { cells: [cell("d", 5)] }] };
+    const doc: Document = { section: { pageWidthPx: 816, pageHeightPx: 1056, marginPx: { top: 96, right: 96, bottom: 96, left: 96 } }, blocks: [table] };
+    expect(problems(doc, createLayoutEngine().layout(doc))).toEqual([]);
+  });
 });

@@ -3734,12 +3734,13 @@ function measureTable(
   // right past it (HTML-table column assignment). With no rowSpan anywhere this
   // reduces exactly to the old left-to-right placement.
   const rowsRemaining = new Array<number>(ncols).fill(0);
-  const rows: MeasuredRow[] = t.rows.map((row) => {
+  const rows: MeasuredRow[] = t.rows.map((row, ri) => {
     let col = 0;
     const cells: MeasuredCell[] = row.cells.map((cell) => {
       while (col < ncols && rowsRemaining[col]! > 0) col++;
       const span = Math.max(1, cell.colSpan ?? 1);
-      const rowSpan = Math.max(1, cell.rowSpan ?? 1);
+      // No more rows than there are, or its text would wait for one to go on in.
+      const rowSpan = Math.min(t.rows.length - ri, Math.max(1, cell.rowSpan ?? 1));
       const colStart = col;
       let width = 0;
       for (let k = 0; k < span; k++) width += colWidths[col + k] ?? colWidths[ncols - 1] ?? 40;
