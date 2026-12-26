@@ -242,7 +242,7 @@ w:numbering
    ├─ w:suff ............................ 📦
    ├─ w:isLgl ........................... 📦
    ├─ w:lvlRestart ...................... 📦
-   ├─ w:pStyle (level-linked style) ..... 📦
+   ├─ w:pStyle (level-linked style) ..... ✅ with w:numPr of the style: numbered headings
    └─ w:legacy .......................... 📦
 w:numStyleLink / w:styleLink ............ ❌ (numStyleLink-only defs skipped)
 ```
@@ -287,9 +287,12 @@ Recognized as first-class field objects:
 ├─ DATE / TIME ......................... ✅
 ├─ IF .................................. ✅
 ├─ TOC ................................. ✅ (instruction + PAGEREF/HYPERLINK anchors → TOC entries)
-├─ REF / PAGEREF (cross-reference) ..... ✅ (bookmark cross-refs — REF text, PAGEREF page; `_Toc…` anchors stay TOC entries)
+├─ TOC \c (list of figures) ............. ✅ any number of them (`Document.tocs`) beside the table of contents
+├─ REF / PAGEREF / NOTEREF .............. ✅ \h \r \n \p; follow the target; `_Toc…` anchors stay TOC entries
+├─ SEQ (caption number) ................. ✅ \* and \s; numbered at layout. Others (\r, \h, …) import as text
+├─ STYLEREF n \s (chapter number) ....... ✅ of Heading 1–9; another style imports as text
 └─ HYPERLINK \l ........................ ✅ (anchor extraction; the "#name" in-document link the hyperlink UI writes)
-Other instructions (AUTHOR, FILENAME, SEQ, STYLEREF, MERGEFIELD, …):
+Other instructions (AUTHOR, FILENAME, MERGEFIELD, …):
    → generic "custom field" IF the host registers it (isCustomFieldInstruction),
      ELSE the cached result is imported as static text.  ⚠️ not individually modeled
 ```
