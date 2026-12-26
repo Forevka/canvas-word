@@ -51,7 +51,7 @@ try {
     run(project, npmCli, "install", ...packed, "--ignore-scripts", "--no-audit", "--no-fund", editorFromNpm ? "--prefer-online" : "--prefer-offline");
   });
 
-  const readme = readFileSync(join(root, "backend/README.md"), "utf8");
+  const readme = readFileSync(join(root, "backend/README.md"), "utf8").replaceAll("\r\n", "\n");
   const example = /```js\n([\s\S]+?)```/.exec(readme)[1];
   writeFileSync(join(project, "server.js"), example);
 

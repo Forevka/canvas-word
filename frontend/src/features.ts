@@ -1,6 +1,7 @@
 // Features that a host can leave out of the editor. Whatever offers one says which: a menu entry
 // with `feature`, a group or button of the ribbon when it is made, anything else by asking `on`.
 
+import type { FieldSpec } from "@cw/shared";
 import type { MenuEntry } from "./ui/contextMenu";
 
 /** Something the editor can do without. */
@@ -8,6 +9,9 @@ export type Feature = "captions" | "citations" | "watermark" | "mailMerge" | "co
 
 /** Those that are false are left out. */
 export type FeatureOptions = Partial<Record<Feature, boolean>>;
+
+/** Fields that are put in and changed with the feature "captions". */
+export const isReference = (type: FieldSpec["type"]): boolean => type === "REF" || type === "PAGEREF";
 
 export interface Features {
   on(feature: Feature): boolean;
