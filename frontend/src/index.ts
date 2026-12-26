@@ -11,7 +11,7 @@ import type { CommentThread, DocPosition, DocSelection, UserInfo } from "@cw/sha
 import { isCollapsed, colorForId, userDisplayName, freshId, DEFAULT_CHAR_STYLE } from "@cw/shared";
 import type { ResolvedBehavior, ResolvedTheme } from "./config";
 import { INDENT_STEP_PX, ZOOM_STEP } from "./uiConstants";
-import { excerptOf, excerptOfCells, mapSuggestion, mapThread, soundDocument, soundReview, adoptDocument, applyEdit, canCite, completeOp, definitionOps, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Excerpt, type MapPosition, type Op, mapPositionThrough, renumberedNotes, withNotes } from "@cw/shared";
+import { mapSuggestion, mapThread, soundDocument, soundReview, adoptDocument, applyEdit, canCite, completeOp, definitionOps, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type MapPosition, type Op, mapPositionThrough, renumberedNotes, withNotes } from "@cw/shared";
 import { bandParagraphIds, partMarks, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, headingLevels, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
 import { isBibliography, isDerivedField, isHiddenBookmark, isHostField, itemsOf, sourcesOf, type BibliographyData } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
@@ -58,11 +58,10 @@ import { bandRegionRect, createBandHoverController } from "./input/bandHoverCont
 import { clipOf, createImeProxy, type Clip } from "./input/imeProxy";
 import { createKeymapHandler, inField, type StyleKey } from "./input/keymap";
 import { copyCells, copyRange, type DocFragment } from "./input/clipboard";
-import { imagesOf, putOn, readOwn, recall, remember, storeOwn, writeOwn, type Copied } from "./input/ownClipboard";
+import { putOn, recall, remember, type Copied } from "./input/ownClipboard";
 import { parsePasted, type Pasted } from "./input/pasteHtml";
 import { storeImage, storePasted } from "./input/pasteImages";
 import { insertPasted, pastedImages, plainLines, plainTable } from "./editor/paste";
-import { insertExcerpt } from "./editor/pasteExcerpt";
 import { linkOf } from "./editor/links";
 import { autoformat, isOnByDefault, type AutoformatRule } from "./editor/autoformat";
 import { parseOoxmlFragment } from "./import/docx/fragment";
@@ -83,6 +82,10 @@ const withReferenceDialogs = lazyDialog(() => import("./ui/referenceDialogs"));
 const withStyleManager = lazyDialog(() => import("./ui/styleManager"));
 const withTableProperties = lazyDialog(() => import("./ui/tableProperties"));
 const withCitationDialogs = lazyDialog(() => import("./ui/citations"));
+// Ready before somebody copies, as a copy event doesn't wait, or pastes, so that what is typed
+// right after that comes after it.
+let ownClip: typeof import("./input/ownClip") | null = null;
+const loadOwnClip = (): Promise<void> => import("./input/ownClip").then((m) => void (ownClip = m), () => {});
 import { captionSuggestion, equationHasNumber, numberEquationCmd, removeCaptionListCmd, updateCaptionListCmd } from "./editor/referenceCommands";
 import { showTocProperties } from "./ui/tocProperties";
 import type { StyleManagerHandle } from "./ui/styleManager";
@@ -3005,7 +3008,7 @@ export function createEditor(
       dispatch(splitParagraph());
       if (at) dispatch(autoformat("\n", at, isAutoformatOn));
     },
-    onPaste: (clip) => pasteClip(clip),
+    onPaste: (clip) => (lateCopy && !clip.own ? void lateCopy.then(() => pasteClip({ ...clip, own: recall(clip.text) })) : pasteClip(clip)),
     onCompositionStart,
     onCompositionUpdate,
     onCompositionEnd,
@@ -3014,6 +3017,7 @@ export function createEditor(
   const mirror = createA11yMirror(proxy.el);
   // Somebody who comes here by keyboard needs a caret to move. After a moment, because a
   // click places its own.
+  proxy.el.addEventListener("focus", () => void loadOwnClip(), { once: true });
   proxy.el.addEventListener("focus", () =>
     setTimeout(() => {
       if (selection || selectedObject || cellSelection || activeStory || !proxy.hasFocus()) return;
@@ -3215,23 +3219,33 @@ export function createEditor(
   // serializes as an HTML table + tab-separated text; otherwise the text range.
   const clipboardPayload = (cut = false): Copied | null => {
     let copied: { html: string; text: string } | null = null;
-    let excerpt: Excerpt | null = null;
     if (cellSelection) {
       const { tableId, anchor: a, focus: f } = cellSelection;
-      const rect = { r0: a.row, c0: a.col, r1: f.row, c1: f.col };
-      const table = findTableById(doc, tableId)?.table;
-      copied = copyCells(doc, review, tableId, rect);
-      excerpt = table ? excerptOfCells(doc, review, table, rect) : null;
+      copied = copyCells(doc, review, tableId, { r0: a.row, c0: a.col, r1: f.row, c1: f.col });
     } else {
       const o = orderedSelection();
       const pages = new Map(tree.pages.flatMap((p) => p.blocks.flatMap((b) => (b.toc ? [[b.blockId, b.toc.numText] as const] : []))));
       copied = o && copyRange(doc, review, o[0], o[1], pages);
-      excerpt = o && excerptOf(doc, review, o[0], o[1]);
     }
     if (!copied) return null;
-    const all = { ...copied, own: excerpt && writeOwn({ ...excerpt, ...(cut ? { cut } : {}) }, clipSource) };
+    const own = ownPayload(cut);
+    const all = { ...copied, own: own() };
+    lateCopy = ownClip ? null : loadOwnClip().then(() => void (all.own = own()));
     remember(all);
     return all;
+  };
+  /** The last copy was made before our own type could be loaded, and is on the clipboard without it. */
+  let lateCopy: Promise<void> | null = null;
+  /** What is selected now, for our own type. */
+  const ownPayload = (cut: boolean): (() => string | null) => {
+    const [of, layer, cells, o] = [doc, review, cellSelection, orderedSelection()];
+    return () => {
+      const table = cells && findTableById(of, cells.tableId)?.table;
+      const excerpt = cells
+        ? table && ownClip?.excerptOfCells(of, layer, table, { r0: cells.anchor.row, c0: cells.anchor.col, r1: cells.focus.row, c1: cells.focus.col })
+        : o && ownClip?.excerptOf(of, layer, o[0], o[1]);
+      return (excerpt && ownClip?.writeOwn({ ...excerpt, ...(cut ? { cut } : {}) }, clipSource)) || null;
+    };
   };
   /** What says that something copied is from this document, also in another tab. */
   const clipSource = options.docId ?? uuid();
@@ -3239,6 +3253,7 @@ export function createEditor(
   const copySelection = async (cut = false): Promise<void> => {
     const payload = clipboardPayload(cut);
     if (!payload) return;
+    if (lateCopy) await lateCopy;
     const { html, text } = payload;
     // Only a copy event takes our own type.
     let done = false;
@@ -3300,6 +3315,8 @@ export function createEditor(
 
   /** What an editor copied, with all that belongs to it. False if that can't stand at the caret. */
   const pasteOwn = (data: string): Promise<boolean> | boolean => {
+    if (!ownClip) return loadOwnClip().then(() => !!ownClip && pasteOwn(data));
+    const { imagesOf, insertExcerpt, readOwn, storeOwn } = ownClip;
     const clip = readOwn(data);
     if (!clip || (selection && inlineSdtAtPosition(doc, selection.focus))) return false;
     const put = (missing: number): boolean => {

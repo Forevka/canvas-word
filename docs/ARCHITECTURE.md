@@ -198,7 +198,7 @@ IME candidate windows pop up in the right place).
   It is what is shown: suggestions count as made, and fields, notes and list numbers are
   text. What HTML has no word for (a numbered heading, "1.1", a footnote) is written as Word
   writes it, with the number in the text for everybody else.
-- **Between our editors** a third type, `application/x-wordcanvas` (`input/ownClipboard.ts`), carries an
+- **Between our editors** a third type, `application/x-wordcanvas` (`input/ownClip.ts`, loaded when the document gets the focus), carries an
   `Excerpt` (`shared/src/excerpt.ts`): the selected part of the document with its notes, comments,
   suggestions, bookmarks and sources. It is a type of its own, and not in the HTML, so that no other
   program gets a comment or text that somebody suggested to delete. What comes back is untrusted: it goes

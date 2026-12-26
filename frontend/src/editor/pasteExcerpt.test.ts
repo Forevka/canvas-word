@@ -4,7 +4,7 @@ import {
   rejectAllSuggestions, renumberedNotes, textOfRuns,
   type Block, type DocPosition, type Document, type Excerpt, type Paragraph, type ReviewAnchor, type ReviewLayer, type ReviewOp, type Source, type TableBlock, type UserInfo,
 } from "@cw/shared";
-import { readOwn, writeOwn } from "../input/ownClipboard";
+import { readOwn, writeOwn } from "../input/ownClip";
 import { intercept } from "../review/intercept";
 import { insertBibliographyCmd, insertCitationCmd } from "./citations";
 import { deleteBackward, insertEndnoteCmd, insertFootnoteCmd, insertText } from "./commands";
