@@ -31,7 +31,7 @@ import type {
   TableBlock,
   TableCell,
 } from "@cw/shared";
-import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, defaultStylesheet, resolveStyle } from "@cw/shared";
+import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, defaultStylesheet, resolveStyle, soundDocument } from "@cw/shared";
 import { lit } from "./lit";
 
 /** A model field the emitted code could not reproduce through the fluent API.
@@ -562,7 +562,7 @@ function summarize(v: unknown): unknown {
 
 /** Generate DocumentBuilder TypeScript that reconstructs `doc`. */
 export function emitBuilderCode(doc: Document, opts: CodegenOptions = {}): CodegenResult {
-  const e = new Emitter(doc);
+  const e = new Emitter(soundDocument(doc));
   e.emit(opts);
   return { code: e.writer.toString() + "\n", uncovered: e.uncovered };
 }

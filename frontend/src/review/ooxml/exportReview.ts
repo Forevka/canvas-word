@@ -7,7 +7,7 @@
 //  3. turn the bookmarks into w:ins, w:del, w:rPrChange and comments.
 import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from "fflate";
 import {
-  applyOp, applyStylePatchToRuns, blockById, madeAt, rebaseReview, structuralRejectOps, textOfRuns, userDisplayName,
+  applyOp, applyStylePatchToRuns, blockById, madeAt, rebaseReview, soundDocument, soundReview, structuralRejectOps, textOfRuns, userDisplayName,
   type Block, type BookmarkRange, type CommentThread, type DocPosition, type Document, type Paragraph, type ReviewLayer, type Suggestion, type UserInfo,
 } from "@cw/shared";
 import { runExport as exportPlain, type CjkExportConfig } from "../../export/pipeline";
@@ -21,8 +21,9 @@ import { attrOf, child, elsOf, find, freePrefix, isEl, make, parsePart, writePar
 /** Like the exporter's, and with `review` a .docx has it as tracked changes and comments. So
  *  it has what a comparison found, with `compared`. */
 export async function runExport(
-  doc: Document, format: ExportFormat, images: ImageBytes = {}, fonts?: CustomFontPayload, cjk?: CjkExportConfig, review?: ReviewLayer, compared?: Compared,
+  model: Document, format: ExportFormat, images: ImageBytes = {}, fonts?: CustomFontPayload, cjk?: CjkExportConfig, layer?: ReviewLayer, compared?: Compared,
 ): Promise<ExportResult> {
+  const [doc, review] = [soundDocument(model), layer && soundReview(layer)];
   if (format !== "docx" || (!compared && (!review || (review.suggestions.length === 0 && review.threads.length === 0)))) return exportPlain(doc, format, images, fonts, cjk);
   const warnings = new Map<string, ExportWarning>();
   const warn = (code: string, detail: string): void => void warnings.set(code, { code, detail, count: (warnings.get(code)?.count ?? 0) + 1 });

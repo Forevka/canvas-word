@@ -114,6 +114,10 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
   promise.
 
 ### Fixed
+- A stored document with something malformed in it, such as an empty place in the list of blocks, a bookmark that points
+  nowhere or text where a number belongs, opens, and can be edited and exported. Before, one such value could keep
+  everybody from opening it. The server refuses operations that lack what they need, and puts a new document right before
+  it stores it.
 - A file that asks for an impossible number of columns, or for impossible margins or page numbers, no longer stops the
   editor or the export.
 - Column breaks are saved to `.docx`.

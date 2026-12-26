@@ -13,6 +13,7 @@ import { emptyReview, type ReviewAnchor, type ReviewLayer } from "./model";
 import { applyReviewOp, type ReviewOp, type ReviewOpEnvelope } from "./ops";
 import { gcReviewLayer, mapReviewAnchor, mapReviewAnchorsAll } from "./rebase";
 import { tryApplyEdit } from "../replay";
+import { soundReview, soundReviewOp } from "../sound";
 
 type Mapper = (p: DocPosition) => DocPosition;
 
@@ -64,10 +65,11 @@ export function rehydrateReview(
   const forward = (D: number): Mapper[] => mappers.slice(Math.max(0, Math.min(D, head) - baseVersion)).flat();
 
   let layer = checkpoint
-    ? { ...mapReviewAnchorsAll(checkpoint.layer, forward(checkpoint.version)), docId, baseVersion: head }
+    ? { ...mapReviewAnchorsAll(soundReview(checkpoint.layer), forward(checkpoint.version)), docId, baseVersion: head }
     : emptyReview(docId, head);
   for (const env of reviewOps) {
-    layer = applyReviewOp(layer, mapReviewOpAnchors(env.op, ...forward(env.dependsOnSeq))).layer;
+    const op = soundReviewOp(env.op);
+    if (op) layer = applyReviewOp(layer, mapReviewOpAnchors(op, ...forward(env.dependsOnSeq))).layer;
   }
   // Drop suggestions whose text was removed by later edits (collapsed anchors).
   return gcReviewLayer(layer);

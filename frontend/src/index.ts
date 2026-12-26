@@ -11,7 +11,7 @@ import type { DocPosition, DocSelection, UserInfo } from "@cw/shared";
 import { isCollapsed, colorForId, userDisplayName, freshId, DEFAULT_CHAR_STYLE } from "@cw/shared";
 import type { ResolvedBehavior, ResolvedTheme } from "./config";
 import { INDENT_STEP_PX, ZOOM_STEP } from "./uiConstants";
-import { adoptDocument, applyEdit, completeOp, definitionOps, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op } from "@cw/shared";
+import { soundDocument, soundReview, adoptDocument, applyEdit, completeOp, definitionOps, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op } from "@cw/shared";
 import { bandParagraphIds, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
 import { isDerivedField, isHiddenBookmark, resolveReferences } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
@@ -782,9 +782,9 @@ export function createEditor(
   const recorder = new ChangeRecorder(options.docId ?? "local", options.onChangeRecorded);
   // Review overlay (track changes + comments) — a SIBLING of `doc`, never folded
   // into it. Anchors ride mapPosition exactly like bookmarks (rebaseReviewLayer).
-  let review: ReviewLayer = options.review ?? emptyReview(options.docId ?? "local", recorder.head());
+  let review: ReviewLayer = options.review ? soundReview(options.review) : emptyReview(options.docId ?? "local", recorder.head());
 
-  let doc = initialDoc;
+  let doc = soundDocument(initialDoc);
   let tree: LayoutTree = engine.layout(doc);
   let selection: DocSelection | null = null;
   let cellSelection: CellSelection | null = null; // rectangular table-cell selection
@@ -2319,7 +2319,7 @@ export function createEditor(
       if (sel) sel = { ...sel, anchor: res.mapPosition(sel.anchor), focus: res.mapPosition(sel.focus) };
     }
     undoMgr.rebase(via);
-    doc = adoptDocument(before, next);
+    doc = adoptDocument(before, soundDocument(next));
     review = gcStructuralReviewLayer(review, doc); // remote removeBlock kills its record
     if (via.length > 0) notifyReviewChanged();
     if (doc !== before || via.length > 0) afterMutation(fitSelection(sel));
@@ -2458,7 +2458,7 @@ export function createEditor(
   };
 
   const seedReview = (layer: ReviewLayer): void => {
-    review = layer;
+    review = soundReview(layer);
     notifyReviewChanged();
     refreshReviewDecorations();
   };

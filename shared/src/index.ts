@@ -48,6 +48,7 @@ export * from "./transform";
 export * from "./review";
 export * from "./shareOps";
 export * from "./definitions";
+export { isPossibleOp, soundDocument, soundReview, soundReviewOp } from "./sound";
 export * from "./documentText";
 export * from "./compare";
 export * from "./mailMerge";

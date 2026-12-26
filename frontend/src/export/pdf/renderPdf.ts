@@ -9,7 +9,7 @@
 
 import PDFDocument from "pdfkit";
 import type { Document } from "@cw/shared";
-import { detectTocHeadings, textOfRuns } from "@cw/shared";
+import { detectTocHeadings, soundDocument, textOfRuns } from "@cw/shared";
 import type { LayoutTree, PlacedBlock } from "../../layout/layoutTree";
 import type { LayoutEngineOptions } from "../../layout/engine";
 import type { ExportResult, ImageBytes } from "../types";
@@ -64,7 +64,8 @@ interface OutlineItemOptions {
  *  exports never share custom-font state, register this job's custom defs+bytes and
  *  make the registry active, then render. The registry's bytes are dropped (and the
  *  process default restored) in finally. */
-export async function renderPdf(doc: Document, opts: RenderPdfOptions = {}): Promise<ExportResult> {
+export async function renderPdf(model: Document, opts: RenderPdfOptions = {}): Promise<ExportResult> {
+  const doc = soundDocument(model);
   const title = headlineOf(doc);
   return renderPdfOf([doc], { ...(title ? { title } : {}), ...opts });
 }

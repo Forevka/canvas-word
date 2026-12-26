@@ -5,7 +5,8 @@
 // "accept" yields the final text. Comments aren't written by the core writers, so
 // they need no baking.
 
-import { applyEdit } from "../replay";
+import { tryApplyEdit } from "../replay";
+import { soundDocument, soundReview } from "../sound";
 import type { Document } from "../model/document";
 import type { ReviewLayer } from "./model";
 import { mapReviewAnchors } from "./rebase";
@@ -21,7 +22,8 @@ export function bakeReview(doc: Document, review: ReviewLayer, mode: BakeMode = 
 }
 
 /** The same, with the review that is left: no suggestions, and the comments on their words. */
-export function bakeSuggestions(doc: Document, review: ReviewLayer, mode: BakeMode): { doc: Document; review: ReviewLayer } {
+export function bakeSuggestions(model: Document, layer: ReviewLayer, mode: BakeMode): { doc: Document; review: ReviewLayer } {
+  const [doc, review] = [soundDocument(model), soundReview(layer)];
   if (review.suggestions.length === 0) return { doc, review };
   const res = mode === "accept" ? acceptAllSuggestions(doc, review) : rejectAllSuggestions(doc, review);
   // resolveAll emits ops back-to-front in document order, so applying them in
@@ -29,7 +31,8 @@ export function bakeSuggestions(doc: Document, review: ReviewLayer, mode: BakeMo
   let d = doc;
   let left: ReviewLayer = { ...review, suggestions: [] };
   for (const op of res.ops) {
-    const edited = applyEdit(d, op); // bookmarks go along
+    const edited = tryApplyEdit(d, op); // bookmarks go along
+    if (!edited) continue;
     d = edited.doc;
     left = mapReviewAnchors(left, edited.mapPosition);
   }

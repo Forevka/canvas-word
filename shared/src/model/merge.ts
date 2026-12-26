@@ -42,6 +42,7 @@ import type { TableStyle } from "./tableStyles";
 import { normSdtPath } from "./sdt";
 import { freshId } from "../ids";
 import { freshReferenceName, isHiddenBookmark } from "../captions";
+import { soundDocument } from "../sound";
 
 /** How to reconcile named styles / table styles that collide with the destination.
  *  "useDestination" (default, ~ Word's UseDestinationStyles): a source style whose
@@ -568,7 +569,8 @@ export function foldRegistries(dest: Document, r: Reconciled, section: SectionPr
 
 /** Append `source` after `dest`, reconciling every id space. Pure — returns a new
  *  document; the inputs are not mutated. */
-export function mergeDocuments(dest: Document, source: Document, opts: MergeOptions = {}): MergeResult {
+export function mergeDocuments(into: Document, from: Document, opts: MergeOptions = {}): MergeResult {
+  const [dest, source] = [soundDocument(into), soundDocument(from)];
   const seam: MergeSectionBreak = opts.sectionBreak ?? "nextPage";
 
   // Nothing to append — return the destination as a fresh top-level object.

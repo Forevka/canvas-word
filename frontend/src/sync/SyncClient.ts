@@ -48,6 +48,8 @@ import {
   type ReviewLayer,
   type ReviewOp,
   type UserInfo,
+  soundReview,
+  soundReviewOp,
 } from "@cw/shared";
 import type { ReviewOpEnvelope } from "../index";
 import { rightsIn, type DocumentRights, type DocumentRole } from "./collab";
@@ -710,8 +712,8 @@ export class SyncClient {
     const ready = this.reviewBuffer.filter((e) => e.dependsOnSeq <= this.version);
     this.reviewBuffer = this.reviewBuffer.filter((e) => e.dependsOnSeq > this.version);
     for (const env of ready) {
-      const ops = this.opsSince(env.dependsOnSeq);
-      this.opts.editor.applyRemoteReviewOp(mapReviewOpAnchors(env.op, ...mappersOf(ops)));
+      const op = soundReviewOp(env.op);
+      if (op) this.opts.editor.applyRemoteReviewOp(mapReviewOpAnchors(op, ...mappersOf(this.opsSince(env.dependsOnSeq))));
     }
   }
 
@@ -727,7 +729,7 @@ export class SyncClient {
       if (version > this.version) await this.catchUp();
       if (this.ws !== ws || version > this.version) return;
       const ops = this.opsSince(version);
-      layer = mapReviewAnchorsAll(layer, mappersOf(ops));
+      layer = mapReviewAnchorsAll(soundReview(layer), mappersOf(ops));
       for (const { env, after } of [...this.storedWhileLoading, ...this.outboundReview.values()]) {
         const since = after === "confirmed" ? this.opsSince(env.dependsOnSeq) : after === "inflight" ? this.buffer : [];
         layer = applyReviewOp(layer, mapReviewOpAnchors(env.op, ...mappersOf(since))).layer;

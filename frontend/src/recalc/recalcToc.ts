@@ -21,6 +21,7 @@ import {
   type CharStyle,
   type Document,
   type Op,
+  soundDocument,
 } from "@cw/shared";
 import { createLayoutEngine } from "../layout/engine";
 import type { LayoutTree, PlacedBlock } from "../layout/layoutTree";
@@ -109,7 +110,8 @@ export function tocEditsToOps(edits: readonly TocEdit[]): Op[] {
 /** Lay out, compute edits, and apply them to the model. Returns the updated
  *  document (applyOp is immutable) and the number of entries changed. For the
  *  stateless route. The caller MUST have awaited installMeasureHost() first. */
-export function recalcToc(doc: Document): { doc: Document; changed: number } {
+export function recalcToc(model: Document): { doc: Document; changed: number } {
+  const doc = soundDocument(model);
   const edits = computeTocEditsWithLayout(doc);
   if (edits.length === 0) return { doc, changed: 0 };
   let next = doc;

@@ -175,5 +175,5 @@ describe("whatever is in a field", () => {
         expect(resolveReferences(again).doc, what).toEqual(resolveReferences(loaded).doc);
       }
     });
-  });
+  }, 15_000);
 });

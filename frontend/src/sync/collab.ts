@@ -3,7 +3,7 @@
 // content-addressed images between clients. Reuses @cw/shared serialization and the
 // session media store.
 
-import { collectMediaIds, forEachReviewImage, serializeDocument, type Change, type Document, type ImageBlock, type Op, type ReviewLayer, type UserInfo } from "@cw/shared";
+import { collectMediaIds, forEachReviewImage, serializeDocument, soundDocument, soundReview, type Change, type Document, type ImageBlock, type Op, type ReviewLayer, type UserInfo } from "@cw/shared";
 import { mediaStore, mediaUrl, rehydrateDocMedia } from "../media/store";
 import type { Backend } from "./backend";
 import { uuid } from "../app/uuid";
@@ -103,6 +103,7 @@ export async function loadCollabDocument(
   const res = await backend.request(docId, `/docs/${encodeURIComponent(docId)}/document`);
   // `role` is absent on servers that predate permissions.
   const payload = (await res.json()) as { doc: Document; version: number; role?: DocumentRole; cursor?: string } & Partial<DocumentRights>;
+  payload.doc = soundDocument(payload.doc);
   // Changes stored by older clients can carry another session's blob: URL.
   walkImages(payload.doc, (img) => {
     if (img.src.startsWith("blob:")) img.src = "";
@@ -128,6 +129,7 @@ export async function fetchChanges(backend: Backend, docId: string, version: num
 export async function loadCollabReview(backend: Backend, docId: string): Promise<{ layer: ReviewLayer; version: number }> {
   const res = await backend.request(docId, `/docs/${encodeURIComponent(docId)}/review`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
   const loaded = (await res.json()) as { layer: ReviewLayer; version: number };
+  loaded.layer = soundReview(loaded.layer);
   // Rejecting a deletion brings its images back, so they are needed too.
   const missing = new Set<string>();
   const fill = (img: ImageBlock): void => {

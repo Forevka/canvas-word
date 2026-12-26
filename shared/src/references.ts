@@ -22,6 +22,7 @@ import type { Block, Document, FieldSpec, PageNumFmt, Paragraph, Run } from "./m
 import { BAND_CONTAINERS } from "./model/document";
 import { countListItem, formatListNumber, markerPattern, markerText, MAX_LIST_NUMBER, type ListDefinition, type ListNumberFormat } from "./model/lists";
 import { sliceRuns } from "./model/ops";
+import { soundDocument } from "./sound";
 import { paragraphsOf, textOfRuns } from "./model/text";
 import type { DocPosition } from "./model/position";
 import { headingLevels, parseTocInstruction } from "./toc";
@@ -175,10 +176,14 @@ function isPlain(doc: Document): boolean {
 const cache = new WeakMap<Document, References>();
 
 /** What captions, cross-references and list entries show in this document. Pure, and
- *  remembered by document, so asking again costs nothing. */
-export function resolveReferences(doc: Document): References {
-  let r = cache.get(doc);
-  if (!r) cache.set(doc, (r = isPlain(doc) ? { doc, ranges: new Map(), shown: new Map() } : resolve(doc)));
+ *  remembered by document, so asking again costs nothing. What the document may not hold is
+ *  put right first: all that show, write or compare one begin here. */
+export function resolveReferences(model: Document): References {
+  let r = cache.get(model);
+  if (r) return r;
+  const doc = soundDocument(model);
+  r = isPlain(doc) ? { doc, ranges: new Map(), shown: new Map() } : resolve(doc);
+  cache.set(model, r);
   return r;
 }
 

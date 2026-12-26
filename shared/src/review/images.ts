@@ -18,7 +18,7 @@ const inOp = (op: Op, fn: (img: ImageBlock) => void): void => {
   else if (op.type === "insertTableRow") for (const cell of op.row.cells) inBlocks(cell.blocks, fn);
 };
 
-/** Visit them; `fn` may change what it is given. */
+/** Visit them in a layer that is sound (sound.ts); `fn` may change what it is given. */
 export function forEachReviewImage(review: ReviewLayer, fn: (img: ImageBlock) => void): void {
   for (const { structural } of review.suggestions) {
     if (!structural) continue;

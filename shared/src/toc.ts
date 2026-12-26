@@ -11,6 +11,7 @@ import { bodyParagraphs, textOfRuns } from "./model/text";
 import { sliceRuns } from "./model/ops";
 import { freshId } from "./ids";
 import { listMarkers } from "./references";
+import { soundDocument } from "./sound";
 
 /** Parsed `TOC` field switches. See ECMA-376 §17.16.5.68. */
 export interface TocSwitches {
@@ -397,9 +398,10 @@ export function keepTocBreaks(old: Paragraph[], fresh: Paragraph[]): void {
  *  numbers are recomputed by layout, so rebuilding from headings (with our defaults)
  *  would only throw the author's TOC away. No headings / nowhere to anchor → unchanged. */
 export function generateTocIntoDoc(
-  doc: Document,
+  model: Document,
   opts: TocOptions = {},
 ): { doc: Document; generated: number; headings: number } {
+  const doc = soundDocument(model);
   // Already populated (e.g. a Word/C#-rendered TOC) → keep it as-is.
   if (doc.blocks.some((b) => b.kind === "paragraph" && b.style.tocEntry && b.style.tocEntry.tocId === undefined)) {
     return { doc, generated: 0, headings: 0 };
