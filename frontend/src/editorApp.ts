@@ -750,9 +750,13 @@ for (const part of [shell.toolbar, shell.outline, shell.ruler, shell.vruler, she
     if (!isField(e) && !(e.target as Element).closest("[draggable=true]")) e.preventDefault();
   });
   // Not "click", which a disabled button doesn't have. It comes before that, so a dialog that
-  // opens can still take the keyboard.
+  // opens can still take the keyboard. And not without the press: what lay over the part may
+  // have closed with it, and belong to another editor.
+  let pressed = false;
+  part.addEventListener("pointerdown", () => { pressed = true; });
   part.addEventListener("pointerup", (e) => {
-    if (!isField(e) && (e.pointerType !== "touch" || document.activeElement !== document.body)) editor.focus();
+    if (pressed && !isField(e) && (e.pointerType !== "touch" || document.activeElement !== document.body)) editor.focus();
+    pressed = false;
   });
 }
 

@@ -491,6 +491,83 @@ try {
     await page.evaluate(() => { b.destroy(); document.getElementById("b").style.width = ""; });
   });
 
+  await step("typing goes on in the text after every dialog and drop-down, however it closes", async () => {
+    const lost = await page.evaluate(async () => {
+      const host = document.getElementById("b");
+      window.b = new WordCanvas({ container: host });
+      await b.whenReady();
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const shown = (e) => e.getClientRects().length > 0;
+      const all = (selector) => [...document.querySelectorAll(selector)].filter(shown);
+      const open = () => all(".cw-menu, .cw-pop, .cw-palette, [role=dialog]");
+      const press = (key, more) => (document.activeElement ?? document.body).dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...more }));
+      const text = host.querySelector('[aria-label="Document editor"]');
+      const ways = {
+        Escape: () => press("Escape"),
+        Cancel: () => all("[role=dialog] button").find((e) => /^(Cancel|Close|Done)$/.test(e.textContent))?.click(),
+        "×": () => all("[role=dialog] button").find((e) => e.textContent === "×")?.click(),
+        OK: () => (all("[role=dialog] button.primary").at(-1) ?? all(".cw-menu [role=menuitem]:not(.cw-disabled):not([aria-haspopup]), .cw-pop button")[0])?.click(),
+      };
+      const lost = [];
+      let closed = 0;
+      const check = async (what, start) => {
+        for (const [how, close] of Object.entries(ways)) {
+          while (open().length) { const n = open().length; press("Escape"); await wait(10); if (open().length === n) throw new Error(`${what} can't be closed with Escape`); }
+          text.focus();
+          start();
+          for (let i = 0; i < 20 && !open().length; i++) await wait(15); // it may still have to load
+          if (!open().length) return;
+          await wait(20); // it takes the keyboard, and listens to it, a moment later
+          close();
+          await wait(20);
+          if (open().length) continue; // it has no such button, or something to say
+          closed++;
+          if (document.activeElement !== text) lost.push(`${what}, ${how}: ${document.activeElement.title || document.activeElement.tagName}`);
+        }
+      };
+      for (const tab of all("#b [data-ribbon-tab]")) {
+        tab.click();
+        for (const button of all("#b .rib-panel.active button[data-ribbon-item], #b .rib-panel.active button:has(> .caret)")) {
+          // Not what asks for a file or makes one, nor what hides a part that is clicked below.
+          if (button.disabled || /^(Open|Export to|Print|Insert image|New comment)|ruler/i.test(button.title)) continue;
+          await check(`${tab.textContent}/${button.title}`, () => { tab.click(); button.focus(); button.click(); });
+        }
+      }
+      await check("palette", () => press("P", { ctrlKey: true, shiftKey: true, code: "KeyP" }));
+      await check("shortcuts", () => press("/", { ctrlKey: true, code: "Slash" }));
+      return { lost, closed };
+    });
+    assert.deepEqual(lost.lost, []);
+    assert(lost.closed > 80, `only ${lost.closed} were closed`);
+
+    // With a real mouse: a press beside it closes some of them, and takes the keyboard along.
+    const inText = () => page.evaluate(() => document.activeElement === document.querySelector('#b [aria-label="Document editor"]'));
+    const press = async (selector) => {
+      const box = await page.locator(selector).first().boundingBox();
+      await page.mouse.click(box.x + 6, box.y + 6);
+    };
+    for (const [tab, title] of [["home", "Line spacing"], ["insert", "Insert table"], ["insert", "Insert/remove hyperlink"]]) {
+      await press(`#b [data-ribbon-tab=${tab}]`);
+      assert(await inText(), "a tab took the keyboard");
+      await page.locator("#b .rib-panel.active").getByTitle(title).click();
+      await page.locator(".cw-menu, .cw-pop").first().waitFor();
+      await page.waitForTimeout(50); // it listens for the mouse a moment after it opens
+      await press("#b .cw-statusbar");
+      await page.locator(".cw-menu, .cw-pop").first().waitFor({ state: "detached" });
+      assert(await inText(), `${title}: lost by a click beside it`);
+    }
+    await page.keyboard.press("Control+Shift+P");
+    await page.locator(".cw-palette").waitFor();
+    await page.mouse.click(5, 500);
+    await page.locator(".cw-palette").waitFor({ state: "detached" });
+    assert(await inText(), "the command palette: lost by a click beside it");
+    for (const part of [".cw-ruler", ".cw-vruler", '[title="Redo (Ctrl+Y)"]']) {
+      await press(`#b ${part}`);
+      assert(await inText(), `a click on ${part} took the keyboard`);
+    }
+    await page.evaluate(() => b.destroy());
+  });
+
   await step("features that the host leaves out are offered nowhere, and the others everywhere", async () => {
     // All that is offered for making one of these, by where it is found. Whoever adds a way adds it here.
     const REMOVABLE = [
