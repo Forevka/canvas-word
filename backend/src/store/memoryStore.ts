@@ -4,7 +4,7 @@
 
 import { randomUUID } from "node:crypto";
 import { transformOps, type Change, type ReviewOpEnvelope, type SerializedDocument, type UserInfo } from "@cw/shared";
-import { DEFAULT_NAMESPACE, DocumentExistsError } from "./ChangeStore";
+import { DEFAULT_NAMESPACE, DocumentExistsError, fullNamespaces } from "./ChangeStore";
 import type {
   ApiTokenRecord,
   ChangeStore,
@@ -504,28 +504,37 @@ export class MemoryChangeStore implements ChangeStore {
     return withoutBody(stored);
   }
 
-  async updateDelivery(id: string, { status, responseCode, attempts, lastError, retryInMs }: DeliveryOutcome): Promise<void> {
+  async updateDelivery(id: string, { status, responseCode, attempts, lastError, retryInMs }: DeliveryOutcome, claimed: number | null = null): Promise<void> {
     const d = this.t.deliveries.find((d) => d.id === id);
-    if (d && this.t.webhooks.get(d.webhookId)?.namespace === this.namespace) Object.assign(d, { status, responseCode, attempts, lastError, retryAt: retryInMs == null ? null : Date.now() + retryInMs });
+    if (d && this.t.webhooks.get(d.webhookId)?.namespace === this.namespace && (claimed === null || d.retryAt === claimed)) Object.assign(d, { status, responseCode, attempts, lastError, retryAt: retryInMs == null ? null : Date.now() + retryInMs });
   }
 
-  async claimRetries({ limit, perWebhook, except, leaseMs }: RetryClaim): Promise<{ due: ClaimedDelivery[]; nextInMs: number | null }> {
+  async claimRetries({ limit, running, perWebhook, perNamespace, leaseMs }: RetryClaim): Promise<{ due: ClaimedDelivery[]; nextInMs: number | null }> {
     const now = Date.now();
+    const busy = new Set(running.map((r) => r.webhookId));
     const waiting = this.t.deliveries
-      .flatMap((d) => (d.retryAt !== null && this.t.webhooks.has(d.webhookId) && !except.includes(d.webhookId) ? [{ d, at: d.retryAt }] : []))
+      .flatMap((d) => {
+        const w = this.t.webhooks.get(d.webhookId);
+        return d.retryAt !== null && w && !busy.has(d.webhookId) ? [{ d, at: d.retryAt, namespace: w.namespace, nth: 0, turn: 0 }] : [];
+      })
       .sort((a, b) => a.at - b.at);
-    const taken = new Map<string, number>();
-    const due: ClaimedDelivery[] = [];
-    for (const { d, at } of waiting) {
-      const n = taken.get(d.webhookId) ?? 0;
-      if (at > now || due.length >= limit) break;
-      if (n >= perWebhook) continue;
-      taken.set(d.webhookId, n + 1);
-      d.retryAt = now + leaseMs;
-      const { namespace, ...webhook } = this.t.webhooks.get(d.webhookId)!;
-      due.push({ ...d, namespace, webhook });
-    }
-    const next = waiting.find(({ d }) => !taken.has(d.webhookId));
+    const count = new Map<string, number>();
+    const add = (key: string, n = 1): number => count.set(key, (count.get(key) ?? 0) + n).get(key)!;
+    const ready = waiting.filter((x) => x.at <= now && (x.nth = add(x.d.webhookId)) <= perWebhook).sort((a, b) => a.nth - b.nth || a.at - b.at);
+    for (const r of running) add(`in ${r.namespace}`, r.count);
+    for (const x of ready) x.turn = add(`in ${x.namespace}`);
+    const due = ready
+      .filter((x) => x.turn <= perNamespace)
+      .sort((a, b) => a.turn - b.turn || a.at - b.at)
+      .slice(0, limit)
+      .map(({ d }): ClaimedDelivery => {
+        d.retryAt = now + leaseMs;
+        const { namespace, ...webhook } = this.t.webhooks.get(d.webhookId)!;
+        return { ...d, namespace, webhook };
+      });
+    const taken = new Set(due.map((d) => d.webhookId));
+    const full = fullNamespaces(running, due, perNamespace);
+    const next = waiting.find((x) => !taken.has(x.d.webhookId) && !full.includes(x.namespace));
     return { due, nextInMs: next ? Math.max(0, next.at - now) : null };
   }
 

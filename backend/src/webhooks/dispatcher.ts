@@ -30,6 +30,10 @@ const WEBHOOK_BACKOFF_MAX_MS = Number(process.env.WEBHOOK_BACKOFF_MAX_MS ?? 600_
 /** How many deliveries one server tries again at the same time. The others stay in the log. */
 const MAX_RETRYING = 100;
 const MAX_RETRYING_PER_WEBHOOK = 5;
+/** So that one customer whose receivers don't answer leaves room for the others. */
+const MAX_RETRYING_PER_NAMESPACE = 20;
+/** How long to wait when the host can't say whether something may be sent. */
+const ASK_AGAIN_MS = 60_000;
 /** Longer than a try takes; then another server takes over. */
 const LEASE_MS = 4 * TIMEOUT_MS;
 /** How often to look for deliveries that a server which is gone left behind. */
@@ -88,7 +92,11 @@ export interface WebhookDispatcherOptions {
   report?: Report;
   /** How long somebody has to leave suggestions alone before they are announced. */
   suggestionQuietMs?: number;
+  /** See AppOptions. */
+  mayDeliver?: MayDeliver;
 }
+/** Whether webhooks of this namespace may be called now. */
+export type MayDeliver = (namespace: string) => boolean | Promise<boolean>;
 
 export class WebhookDispatcher {
   /** Who is working on suggestions, by namespace, document and user. */
@@ -97,8 +105,9 @@ export class WebhookDispatcher {
   private readonly commenting = new Map<string, CommentBatch>();
   private readonly report: Report;
   private readonly quietMs: number;
-  /** Webhooks that something is being sent to again right now. */
-  private readonly retrying = new Map<string, number>();
+  private readonly mayDeliver: MayDeliver | undefined;
+  /** What is being sent again right now, by webhook. */
+  private readonly retrying = new Map<string, { namespace: string; count: number }>();
   private readonly running = new Set<Promise<unknown>>();
   private readonly stopping = new AbortController();
   private claiming: Promise<void> = Promise.resolve();
@@ -116,6 +125,7 @@ export class WebhookDispatcher {
   ) {
     this.report = opts.report ?? logged;
     this.quietMs = opts.suggestionQuietMs ?? 120_000;
+    this.mayDeliver = opts.mayDeliver;
     this.wake(1000); // for what the last run left
   }
 
@@ -161,7 +171,7 @@ export class WebhookDispatcher {
         ts: Date.now(),
       };
       const body = JSON.stringify(payload);
-      await Promise.all(subscribed.map((w) => this.deliver(store, w, docId, SESSION_ENDED_EVENT, body)));
+      await Promise.all(subscribed.map((w) => this.deliver(store, ctx.namespace, w, docId, SESSION_ENDED_EVENT, body)));
     } catch {
       // Never let webhook dispatch take down the connection handler.
     }
@@ -207,7 +217,7 @@ export class WebhookDispatcher {
       const [about, now] = await Promise.all([store.getBrief(docId), loadWithReview(store, docId)]);
       if (!about || !now) return;
       const said = known.flatMap(({ env, what }) => this.aboutComment(docId, about, now, env, what));
-      return async () => void (await Promise.all(said.map(([event, id, payload]) => this.toAll(store, hooks, docId, event, id, payload))));
+      return async () => void (await Promise.all(said.map(([event, id, payload]) => this.toAll(store, namespace, hooks, docId, event, id, payload))));
     } catch (e) {
       this.report("could not tell webhooks about a comment", e);
     }
@@ -303,7 +313,7 @@ export class WebhookDispatcher {
           const { id } = batch.user;
           const by = named(names.get(id) ?? batch.user);
           const tell = (event: WebhookEvent, suggestions: readonly Suggestion[]): Promise<unknown> =>
-            this.toAll(store, hooks, docId, event, eventId(event, docId, id, batch.after, batch.upTo), {
+            this.toAll(store, namespace, hooks, docId, event, eventId(event, docId, id, batch.after, batch.upTo), {
               docId, title: about.title, createdBy: about.createdBy, by, count: suggestions.length, authors: idsOf(suggestions.map((s) => s.author)), ts: Date.now(),
             });
           if (created.length > 0) await tell(SuggestionCreated, created);
@@ -335,11 +345,11 @@ export class WebhookDispatcher {
     return work;
   }
 
-  private async toAll(store: ChangeStore, hooks: readonly WebhookRecord[], docId: string, event: WebhookEvent, id: string, payload: object): Promise<void> {
+  private async toAll(store: ChangeStore, namespace: string, hooks: readonly WebhookRecord[], docId: string, event: WebhookEvent, id: string, payload: object): Promise<void> {
     const body = JSON.stringify({ id, event, ...payload });
     // One that is deleted meanwhile can't log its delivery. The others are to hear all the same.
     const lost = (e: unknown): void => this.report("could not log a webhook delivery", e);
-    await Promise.all(hooks.filter((w) => wants(w, event)).map((w) => this.deliver(store, w, docId, event, body).catch(lost)));
+    await Promise.all(hooks.filter((w) => wants(w, event)).map((w) => this.deliver(store, namespace, w, docId, event, body).catch(lost)));
   }
 
   /** Send a test event, once, whether or not the webhook is active. Null if there is no
@@ -347,7 +357,7 @@ export class WebhookDispatcher {
   async sendTest(namespace: string, webhookId: string): Promise<DeliveryRecord | null> {
     const store = this.store.scoped(namespace);
     const w = (await store.listWebhooks()).find((w) => w.id === webhookId);
-    return w ? this.deliver(store, w, null, TEST_EVENT, JSON.stringify({ event: TEST_EVENT, webhookId, ts: Date.now() }), false) : null;
+    return w ? this.deliver(store, namespace, w, null, TEST_EVENT, JSON.stringify({ event: TEST_EVENT, webhookId, ts: Date.now() }), false) : null;
   }
 
   /** Send a past delivery again, once. Null if it is unknown or no longer kept. */
@@ -356,22 +366,22 @@ export class WebhookDispatcher {
     const d = await store.getDelivery(deliveryId);
     const w = d?.body ? (await store.listWebhooks()).find((w) => w.id === d.webhookId) : undefined;
     if (!d?.body || !w) return null;
-    const sent = await this.deliver(store, w, d.docId, d.event, d.body, false);
+    const sent = await this.deliver(store, namespace, w, d.docId, d.event, d.body, false);
     // Then it needn't be tried again by itself.
     if (d.retryAt !== null && sent.status === "success") await store.updateDelivery(d.id, d);
     return sent;
   }
 
   /** The first try. If it fails and `again` is set, the log says when the next one is. */
-  private async deliver(store: ChangeStore, webhook: WebhookRecord, docId: string | null, event: string, body: string, again = true): Promise<DeliveryRecord> {
-    const outcome = await this.attempt(webhook, event, body, 0);
+  private async deliver(store: ChangeStore, namespace: string, webhook: WebhookRecord, docId: string | null, event: string, body: string, again = true): Promise<DeliveryRecord> {
+    const outcome = await this.attempt(namespace, webhook, event, body, 0);
     if (!again) outcome.retryInMs = null;
     const sent = await store.recordDelivery({ webhookId: webhook.id, docId, event, body, ...outcome });
     if (outcome.retryInMs != null) this.wake(outcome.retryInMs);
     return sent;
   }
 
-  private async attempt({ url, secret }: WebhookRecord, event: string, body: string, before: number): Promise<DeliveryOutcome> {
+  private async attempt(namespace: string, { url, secret }: WebhookRecord, event: string, body: string, before: number): Promise<DeliveryOutcome> {
     const attempts = before + 1;
     const headers = {
       "content-type": "application/json",
@@ -381,6 +391,9 @@ export class WebhookDispatcher {
     const failed = (responseCode: number | null, lastError: string, asked: number): DeliveryOutcome =>
       ({ status: "failed", responseCode, attempts, lastError, retryInMs: attempts < MAX_ATTEMPTS ? pauseMs(attempts, asked) : null });
     try {
+      const may = await this.allowed(namespace);
+      if (may === false) return { status: "failed", responseCode: null, attempts: before, lastError: "not sent: webhooks are held back here" };
+      if (may === undefined) return { ...failed(null, "not sent yet: could not find out whether it may be", 0), attempts: before, retryInMs: ASK_AGAIN_MS };
       const res = await this.send(url, { method: "POST", headers, body, signal: AbortSignal.any([AbortSignal.timeout(TIMEOUT_MS), this.stopping.signal]) });
       await res.body?.cancel();
       if (res.ok) return { status: "success", responseCode: res.status, attempts, lastError: null };
@@ -390,6 +403,28 @@ export class WebhookDispatcher {
       // Our doing, so it doesn't count.
       if (this.stopping.signal.aborted) return { ...failed(null, "the server was stopped", 0), attempts: Math.max(before, 1), retryInMs: 0 };
       return failed(null, e instanceof Error ? e.message : String(e), 0);
+    }
+  }
+
+  /** What the host says about this namespace; undefined if it can't say. */
+  private async allowed(namespace: string): Promise<boolean | undefined> {
+    if (!this.mayDeliver) return true;
+    const { signal } = this.stopping;
+    signal.throwIfAborted();
+    let giveUp = (_why?: unknown): void => undefined;
+    const tooLong = new Promise<never>((_, reject) => (giveUp = reject));
+    const stopped = (): void => giveUp(signal.reason);
+    const timer = setTimeout(() => giveUp(new Error("mayDeliver takes too long")), TIMEOUT_MS);
+    signal.addEventListener("abort", stopped);
+    try {
+      return await Promise.race([this.mayDeliver(namespace), tooLong]);
+    } catch (e) {
+      if (signal.aborted) throw e;
+      this.report("could not ask whether webhooks may be sent", e);
+      return undefined;
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", stopped);
     }
   }
 
@@ -413,16 +448,17 @@ export class WebhookDispatcher {
     if (this.closed) return;
     let nextInMs: number | null = null;
     try {
-      const limit = MAX_RETRYING - [...this.retrying.values()].reduce((a, b) => a + b, 0);
+      const running = [...this.retrying].map(([webhookId, r]) => ({ webhookId, ...r }));
+      const limit = MAX_RETRYING - running.reduce((n, r) => n + r.count, 0);
       if (limit <= 0) return;
-      const claimed = await this.store.claimRetries({ limit, perWebhook: MAX_RETRYING_PER_WEBHOOK, except: [...this.retrying.keys()], leaseMs: LEASE_MS });
+      const claimed = await this.store.claimRetries({ limit, running, perWebhook: MAX_RETRYING_PER_WEBHOOK, perNamespace: MAX_RETRYING_PER_NAMESPACE, leaseMs: LEASE_MS });
       nextInMs = claimed.nextInMs;
       for (const id of new Set(claimed.due.map((d) => d.webhookId))) {
         const mine = claimed.due.filter((d) => d.webhookId === id);
-        this.retrying.set(id, mine.length);
+        this.retrying.set(id, { namespace: mine[0]!.namespace, count: mine.length });
         void this.track(Promise.all(mine.map((d) => this.retry(d)))).then(() => {
           this.retrying.delete(id);
-          this.wake(0); // it may have more
+          this.wake(0); // it may have more, and so may its namespace
         });
       }
     } catch (e) {
@@ -434,9 +470,10 @@ export class WebhookDispatcher {
 
   private async retry(d: ClaimedDelivery): Promise<void> {
     try {
-      const wanted = wants(d.webhook, d.event as WebhookEvent) && Date.now() - d.createdAt < TOO_OLD_MS;
-      const outcome = d.body !== null && wanted ? await this.attempt(d.webhook, d.event, d.body, d.attempts) : { ...d, retryInMs: null };
-      await this.store.scoped(d.namespace).updateDelivery(d.id, outcome);
+      const store = this.store.scoped(d.namespace);
+      const wanted = wants(d.webhook, d.event as WebhookEvent) && Date.now() - d.createdAt < TOO_OLD_MS && (d.docId === null || (await store.hasDocument(d.docId)));
+      const outcome = d.body !== null && wanted ? await this.attempt(d.namespace, d.webhook, d.event, d.body, d.attempts) : { ...d, retryInMs: null };
+      await store.updateDelivery(d.id, outcome, d.retryAt);
       if (outcome.retryInMs != null) this.wake(outcome.retryInMs);
     } catch (e) {
       this.report("could not log a webhook delivery", e); // tried again when the lease is over

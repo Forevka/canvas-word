@@ -62,6 +62,7 @@ plugins in the `configure` option; hooks added there also run for the server's r
 |---|---|
 | `authorize` | Who may open which document, in which role and namespace |
 | `restrict` | Nothing: it sees every valid credential, API keys included, and can lessen or refuse it |
+| `mayDeliver` | Nothing: it is asked before every call of a webhook, with the namespace, and answers `false` to [hold it back](#webhooks) |
 | `recheckMs` | A minute: an open connection's credential goes through `authorize` and `restrict` again, so that revoking it reaches whoever is connected. 0 turns it off, for tokens that work only once |
 | `rooms` | How instances find each other: `new RedisRooms(url)` to run more than one |
 | `onEvent` | Nothing: it tells you about sessions, documents, exports and images |
@@ -165,9 +166,17 @@ Answer with a 2xx within 15 seconds. **If you are away**, it is tried again: aft
 - **An event can arrive twice**, when your answer got lost. Its `id` and body are the same each time, so remember the `id`.
 - **An event can arrive before an earlier one** that is being tried again. Go by its `ts`, or fetch what is true now.
 - What waits is in the database, not in memory. It survives a restart of this server, and another instance takes
-  over what one left behind. Each instance tries again at most 5 at a time for one webhook and 100 in all;
-  the rest wait their turn and hold up nothing else. After a day they are given up.
-- A webhook that you delete or switch off isn't called any more, nor for an event it no longer lists.
+  over what one left behind. Each instance tries again at most 5 at a time for one webhook, 20 for one namespace
+  and 100 in all. Namespaces take turns, so one whose receivers don't answer doesn't hold up the others. After a
+  day they are given up.
+- A webhook that you delete or switch off isn't called any more, nor for an event it no longer lists, nor about a
+  document that was deleted or put in the trash meanwhile.
+- **To hold back what a suspended customer would get**, pass `mayDeliver: (namespace) => boolean` to `createApp`; it can
+  be async. It is asked before every call: the first, later ones, tests, and those sent again by hand. `restrict`
+  only sees requests to the server, not these. After `false` the event is dropped: the log says "not sent: webhooks are
+  held back here", nothing sends it later by itself, but `resend` can while its contents are kept. If `mayDeliver` throws or
+  takes over 15 seconds, `onError` hears of it, and the event waits a minute without that counting as a try, for a
+  day at most. It is called often, so answer from memory.
 - `GET /admin/webhooks/:id/deliveries` and the dashboard show each delivery with the number of tries, how the last
   one went, and when the next is (`retryAt`). `POST /admin/deliveries/:id/resend` sends one again at once.
 

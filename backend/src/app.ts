@@ -32,7 +32,7 @@ import { registerRenderRoutes } from "./routes/render.routes";
 import { registerUploadRoutes } from "./routes/upload.routes";
 import { registerWsRoutes } from "./routes/ws.routes";
 import type { ChangeStore } from "./store/ChangeStore";
-import { WebhookDispatcher } from "./webhooks/dispatcher";
+import { WebhookDispatcher, type MayDeliver } from "./webhooks/dispatcher";
 
 export interface AppOptions {
   /** Decides who may open which document. Defaults to what AUTH_MODE says; null
@@ -41,6 +41,9 @@ export interface AppOptions {
   /** Limits what valid credentials may do, API keys included: suspended customers, rate
    *  limits, read-only periods. */
   restrict?: Restrict;
+  /** Asked before every call of a webhook, first tries and later ones: whether this namespace
+   *  may have it. `restrict` only sees requests. What it says no to is not sent later. */
+  mayDeliver?: MayDeliver;
   /** Credentials of the admin panel. Defaults to ADMIN_USERNAME and so on; false turns
    *  the admin routes off. */
   admin?: AdminCredentials | false;
@@ -99,6 +102,7 @@ export async function createApp(store: ChangeStore, opts: AppOptions = {}): Prom
   const fetcher = opts.fetch ?? fetch;
   const dispatcher = new WebhookDispatcher(store, links, fetcher, {
     report,
+    ...(opts.mayDeliver ? { mayDeliver: opts.mayDeliver } : {}),
     suggestionQuietMs: opts.suggestionQuietMs ?? Number(env.SUGGESTION_QUIET_MS ?? 120_000),
   });
   const bcast = new Broadcaster({
