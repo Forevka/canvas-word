@@ -22,7 +22,7 @@ import type {
 import { createLayoutEngine, effectiveSection, resolveSections } from "./engine";
 import { parseMathml } from "../mathml/parse";
 import { gridColumnCount, effectiveFractions, defaultListDefinition } from "@cw/shared";
-import { hitTestObject, hitTestSelectableObject, spaceMarkXs } from "./geometry";
+import { caretRect, hitTestObject, hitTestSelectableObject, spaceMarkXs } from "./geometry";
 import type { PlacedBlock } from "./layoutTree";
 import { charStyleToFont, measureTextWidth } from "./metrics";
 
@@ -925,6 +925,25 @@ describe("engine — TOC page numbers", () => {
     const toc = placedOf(tree, entry.id)!.pb.toc;
     expect(toc).toBeDefined();
     expect(toc!.numText).toBe("2"); // displayed number of the target's page
+  });
+
+  it("gives the number a line of its own where the entry leaves no room for it", () => {
+    // 78 characters fill a line, and the number of the page takes one.
+    const placed = (chars: number, pages = 1) => {
+      const target = para("HEADING", { pageBreakBefore: true });
+      const entry = para("e".repeat(chars), { tocEntry: { targetId: target.id, level: 1 } });
+      const engine = createLayoutEngine();
+      const d = doc([entry, para("below"), ...Array.from({ length: pages - 1 }, () => para("x", { pageBreakBefore: true })), target]);
+      const tree = engine.layout(d);
+      const { pb } = placedOf(tree, entry.id)!;
+      // The caret stays behind the text.
+      expect(caretRect(tree, { blockId: entry.id, offset: chars })).toMatchObject({ x: pb.x + 8 * chars, y: pb.y });
+      return { lines: pb.lines.length, on: pb.toc!.lineIndex, end: pb.lines.at(-1)!.emptyOffset, text: pb.toc!.numText };
+    };
+    expect(placed(77)).toMatchObject({ lines: 1, on: 0, text: "2" });
+    expect(placed(78)).toMatchObject({ lines: 2, on: 1, end: 78, text: "2" });
+    expect(placed(77, 9)).toMatchObject({ lines: 2, on: 1, text: "10" });
+    expect(placed(76, 9)).toMatchObject({ lines: 1, on: 0, text: "10" });
   });
 });
 

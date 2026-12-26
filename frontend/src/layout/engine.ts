@@ -331,6 +331,7 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
   // re-layout degenerates to the pagination walk (pure arithmetic).
   const linesCache: WidthCache<LineBox[]> = new Map();
   let listsMeasured: Document["lists"];
+  const tocNumbers: TocNumbers = { of: new Map(), moved: false };
   // How many widths of a block the caches keep: columns of different widths ask for each.
   let widthsKept = 2;
 
@@ -459,11 +460,17 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
       touched = rawBand === null ? new Set<string>() : null;
       touchedBands = rawBand === null ? new Set<string>() : null;
       try {
-        const tree = layoutDocument(doc, getLines, (p) => {
-          touched?.add(p.id);
-          return prepCache.get(p);
-        }, rawBand, getMeasuredTable, getBandLayout, paged);
+        const pass = (): LayoutTree => {
+          tocNumbers.moved = false;
+          return layoutDocument(doc, getLines, (p) => {
+            touched?.add(p.id);
+            return prepCache.get(p);
+          }, rawBand, getMeasuredTable, getBandLayout, paged, tocNumbers);
+        };
+        let tree = pass();
+        for (let again = 0; tocNumbers.moved && again < 2; again++) tree = pass();
         if (touched) {
+          for (const id of tocNumbers.of.keys()) if (!touched.has(id)) tocNumbers.of.delete(id);
           for (const id of linesCache.keys()) if (!touched.has(id)) linesCache.delete(id);
           for (const id of tableCache.keys()) if (!touched.has(id)) tableCache.delete(id);
           prepCache.retainOnly(touched);
@@ -1490,7 +1497,6 @@ function paragraphLines(p: Paragraph, contentWidth: number, cache: PrepareCache,
 
 const ORPHAN_MIN = 2; // min lines kept on the starting page when breaking
 const WIDOW_MIN = 2; // min lines carried onto the paragraph's last page
-const TOC_GUTTER = 48; // right gutter reserved on TOC entries for the page number
 
 // ---------------------------------------------------------------------------
 // Sections: a section-break paragraph TERMINATES a section (OOXML sectPr
@@ -1512,6 +1518,13 @@ function headerBandTop(s: SectionProps, bandHeight: number): number {
 function footerBandTop(s: SectionProps, bandHeight: number): number {
   if (s.footerDistancePx !== undefined) return s.pageHeightPx - s.footerDistancePx - bandHeight;
   return s.pageHeightPx - Math.max(8, (s.marginPx.bottom - bandHeight) / 2) - bandHeight;
+}
+
+/** The page number of each entry of a table of contents: its width, and the room that the entry's last line leaves for it. */
+interface TocNumbers {
+  of: Map<string, { width: number; room: number }>;
+  /** The last layout took one for wider or narrower, and gave it a line of its own in vain, or none. */
+  moved: boolean;
 }
 
 function layoutDocument(
@@ -1537,6 +1550,7 @@ function layoutDocument(
     fields: Document["fields"],
   ) => { placed: PlacedBlock[]; height: number } = layoutBand,
   paged?: PagedBands,
+  tocNumbers: TocNumbers = { of: new Map(), moved: false },
 ): LayoutTree {
   // Tall bands PUSH the content box (Word): a header taller than its margin
   // moves contentTop down; a tall footer raises contentBottom. Heights are
@@ -1692,7 +1706,22 @@ function layoutDocument(
 
   /** The width a paragraph's lines have in the current column. */
   const textWidthOf = (p: Paragraph): number =>
-    colWidth - indentOf(p) - rightIndentOf(p) - (p.style.tocEntry ? TOC_GUTTER : 0);
+    colWidth - indentOf(p) - rightIndentOf(p);
+  /** Its lines there. As in Word an entry of a table of contents is as wide as other text, and
+   *  its page number stands in a line of its own where the last one has no room for it. */
+  const linesOf = (p: Paragraph): LineBox[] => {
+    const width = textWidthOf(p);
+    const lines = getLines(p, width);
+    const last = lines.at(-1);
+    if (!p.style.tocEntry || !last?.fragments.length) return lines;
+    const style = p.runs[0]!.style;
+    const number = { width: tocNumbers.of.get(p.id)?.width ?? measureTextWidth("00", charStyleToFont(style)), room: width - Math.max(...last.fragments.map((f) => f.x + f.width)) };
+    tocNumbers.of.set(p.id, number);
+    if (number.width <= number.room) return lines;
+    const { paragraphEnd, trail, ...rest } = last;
+    const end = Math.max(...last.fragments.map((f) => f.endOffset));
+    return [...lines.slice(0, -1), { ...rest, ...(trail ? { trail } : {}) }, { y: last.y + last.height, height: last.height, ascent: last.ascent, fragments: [], emptyOffset: end, numberOnly: true, ...(last.leading === undefined ? {} : { leading: last.leading }), ...(paragraphEnd ? { paragraphEnd } : {}) }];
+  };
 
   // Measured at each block's OWN section width (the section pointer advances
   // through the same block order the walk uses).
@@ -1710,9 +1739,8 @@ function layoutDocument(
     if (block.kind === "paragraph") {
       if (isHiddenLayoutSkip(block)) continue; // fully-hidden anchor: contributes no layout
       // Indented paragraphs (quotes, list levels) measure at the narrowed width;
-      // colWidth IS contentWidth in single-column sections. TOC entries reserve
-      // a right gutter so their text never collides with the page number.
-      measured.push({ kind: "para", block, lines: getLines(block, textWidthOf(block)) });
+      // colWidth IS contentWidth in single-column sections.
+      measured.push({ kind: "para", block, lines: linesOf(block) });
     } else if (block.kind === "image") {
       // Anchored (out-of-flow) images contribute no flow height.
       measured.push({ kind: "image", block, line: objectLine(block, block.anchor ? 0 : block.heightPx) });
@@ -2257,7 +2285,7 @@ function layoutDocument(
     cut = false;
     const line = lines[i]!;
     const at = line.fragments.length > 0 ? Math.min(...line.fragments.map((f) => f.startOffset)) : (line.emptyOffset ?? 0);
-    if (at === 0) return getLines(block, textWidthOf(block));
+    if (at === 0) return linesOf(block);
     const style = { ...block.style, indentFirstLinePx: 0 };
     const column = Math.max(fullHeight, contentBottom - contentTop);
     let rest: LineBox[] = [];
@@ -2894,7 +2922,7 @@ function layoutDocument(
           : tableHeight(m2.rows.slice(0, r + 1)) <= room;
         break;
       }
-      const m2Lines = unequal ? getLines(m2.block, textWidthOf(m2.block)) : m2.lines;
+      const m2Lines = unequal ? linesOf(m2.block) : m2.lines;
       const { over, under: afterGap } = spaceOf(m2.block);
       yy += over;
       const inChain = m2.block.style.keepWithNext === true && !isPageBreakOnly(m2.block) && measured[k + 1] !== undefined;
@@ -3007,7 +3035,7 @@ function layoutDocument(
     y += spaceOver;
     toCome = spaceOver;
     while (y >= bottomY() && colHasContent()) newPage();
-    if (unequal) lines = getLines(block, textWidthOf(block));
+    if (unequal) lines = linesOf(block);
 
     // Float-affected paragraphs re-break per line with float-shrunk widths —
     // bypassing the precomputed full-width lines (and widow/orphan rules).
@@ -3030,7 +3058,7 @@ function layoutDocument(
           break;
         }
         newPage();
-        if (unequal) lines = getLines(block, textWidthOf(block));
+        if (unequal) lines = linesOf(block);
       }
     }
 
@@ -3424,8 +3452,8 @@ function layoutDocument(
   }
 
   // TOC page numbers: PAINT-ONLY decorations resolved against the final page
-  // map — they can never go stale and never affect line breaking (entries are
-  // measured with a reserved right gutter). One pass, no fixpoint.
+  // map, so they can never go stale. Layout is repeated if one turns out to need
+  // a line of its own, or none (see `linesOf`).
   if (tocPlacements.size > 0) {
     const firstPageOf = new Map<string, string>(); // blockId -> displayed number
     const mapPage = (blocks: PlacedBlock[], num: string): void => {
@@ -3440,12 +3468,18 @@ function layoutDocument(
     for (const rec of tocPlacements.values()) {
       const target = rec.para.style.tocEntry!.targetId;
       const numText = firstPageOf.get(target);
-      if (numText === undefined) continue; // dangling entry: heading was deleted
       const style = rec.para.runs[0]?.style;
+      const width = numText === undefined || !style ? 0 : measureTextWidth(numText, charStyleToFont(style));
+      const number = tocNumbers.of.get(rec.para.id);
+      if (number) {
+        if (width > number.room !== number.width > number.room) tocNumbers.moved = true;
+        number.width = width;
+      }
+      if (numText === undefined) continue; // dangling entry: heading was deleted
       if (!style || rec.chunk.lines.length === 0) continue;
       rec.chunk.toc = {
         numText,
-        numX: rec.rightEdge - measureTextWidth(numText, charStyleToFont(style)),
+        numX: rec.rightEdge - width,
         lineIndex: rec.chunk.lines.length - 1,
         style,
         targetId: target,

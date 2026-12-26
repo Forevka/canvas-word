@@ -174,6 +174,7 @@ function buildIndex(
       byBlock.set(block.blockId, list);
     }
     for (const line of block.lines) {
+      if (line.numberOnly) continue;
       // Fragments are stored in VISUAL order, so on a bidi-reordered (RTL/mixed)
       // line fragments[0]/[last] are the visually-, not logically-, first/last —
       // their offsets can run backwards. Scan for the logical min/max so line

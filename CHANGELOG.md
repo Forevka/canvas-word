@@ -185,6 +185,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   the line spacing of the last line and the space after it have to fit, too. Endnotes begin right below the text and no longer at the bottom of the page or on
   one of their own, and go on over as many pages as they need. In the `.docx` a note's number looks like its text, with a space after it, and endnotes are counted 1, 2, 3 as
   here: Word showed i, ii, iii.
+- **Entries of a table of contents are as wide as in Word**: they ended half an inch before the page number and took more lines. If the last line
+  leaves no room for the number, that stands on a line of its own.
 - **An empty paragraph that ends a section stays on the page before it when that is full**, as in Word. It made an empty page.
 - **The space between two paragraphs is the larger of the space after the first and the space before the second**, as in
   Word. Up to now it was both together, so pages can hold more than before. In a `.docx` with "Don't use HTML paragraph
