@@ -491,15 +491,19 @@ try {
   });
 
   await step("nor a document that is replaced", async () => {
-    await page.evaluate(async () => {
+    const styles = await page.evaluate(async () => {
       const host = document.getElementById("b");
       window.replaced = new WordCanvas({ container: host });
       await window.replaced.whenReady();
       await window.replaced.insertText("Hello");
       while (!host.querySelector(".cw-app canvas")) await new Promise((r) => setTimeout(r, 50));
       window.gone = new WeakRef(host.querySelector(".cw-app canvas"));
-      await window.replaced.setDocument(__cw.editor.getDocument());
+      const next = structuredClone(__cw.editor.getDocument());
+      next.stylesheet.styles.push({ ...next.stylesheet.styles[0], id: "Own", name: "Own style" });
+      await window.replaced.setDocument(next);
+      return [...host.querySelectorAll(".style-card .name")].map((n) => n.textContent);
     });
+    assert(styles.includes("Own style"), "the gallery shows the styles of the document before");
     let kept = true;
     for (let i = 0; i < 20 && kept; i++) {
       await new Promise((r) => setTimeout(r, 250));

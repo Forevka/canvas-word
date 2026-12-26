@@ -1050,6 +1050,7 @@ const replaceDocument = (next: typeof doc): void => {
   refreshVRuler();
   refreshModes();
   refreshReviewButtons();
+  syncToolbar(); // also the style gallery, which draws with the outgoing editor until it's rebuilt
   resetSaveBaseline(); // fresh editor ⇒ change head is back at 0; re-baseline "clean"
   window.__cw = { doc, tree: undefined, engine, editor, createLayoutEngine, sampleDoc, stressDoc, persist };
 };
