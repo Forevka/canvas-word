@@ -59,29 +59,38 @@ export function writeDocx(
     }
   };
   collectIds(doc.blocks);
-  for (const [name, range] of Object.entries(doc.bookmarks ?? {})) {
-    const id = bmId++;
-    const [start, end] = range.whole ? [0, paraIds.get(range.end.blockId) ?? range.end.offset] : [range.start.offset, range.end.offset];
-    pushMark(range.start.blockId, { id, name, kind: "start", offset: start });
-    pushMark(range.end.blockId, { id, kind: "end", offset: end });
-  }
+  const orderOf = new Map([...paraIds.keys()].map((id, i) => [id, i]));
   const bmNameByBlock = new Map<string, string>();
   for (const [name, range] of Object.entries(doc.bookmarks ?? {})) {
+    let start = range.whole ? { ...range.start, offset: 0 } : range.start;
+    let end = range.whole ? { ...range.end, offset: paraIds.get(range.end.blockId) ?? range.end.offset } : range.end;
+    const [from, to] = [orderOf.get(start.blockId), orderOf.get(end.blockId)];
+    // Word has no use for half a bookmark. One turned around, as by moving paragraphs, is turned back.
+    if ((from === undefined) !== (to === undefined)) continue;
+    if (start.blockId === end.blockId ? start.offset > end.offset : from! > to!) [start, end] = [end, start];
+    const id = bmId++;
+    const point = start.blockId === end.blockId && start.offset === end.offset;
+    pushMark(start.blockId, { id, name, kind: "start", offset: start.offset });
+    pushMark(end.blockId, { id, kind: "end", offset: end.offset, point });
     // Those of cross-references are looked for by their name when the file is read.
-    if (!bmNameByBlock.has(range.start.blockId) && !name.startsWith("_Ref")) bmNameByBlock.set(range.start.blockId, name);
+    if (!bmNameByBlock.has(start.blockId) && !name.startsWith("_Ref")) bmNameByBlock.set(start.blockId, name);
   }
   let synthBm = 0;
   const ensureTocBookmark = (blockId: string): string | undefined => {
     if (!paraIds.has(blockId)) return undefined; // dangling target
     const existing = bmNameByBlock.get(blockId);
     if (existing) return existing;
-    const name = `_Toc9${String(synthBm++).padStart(8, "0")}`; // avoid clashing with real _TocNNN
+    let name: string;
+    do name = `_Toc9${String(synthBm++).padStart(8, "0")}`; // avoid clashing with real _TocNNN
+    while (doc.bookmarks && name in doc.bookmarks); // or with ours from an earlier save
     bmNameByBlock.set(blockId, name);
     const id = bmId++;
     pushMark(blockId, { id, name, kind: "start", offset: 0 });
-    pushMark(blockId, { id, kind: "end", offset: 0 });
+    pushMark(blockId, { id, kind: "end", offset: 0, point: true });
     return name;
   };
+  // Now, as a list can come after what it lists, which is written by then.
+  for (const b of doc.blocks) if (b.kind === "paragraph" && b.style.tocEntry) ensureTocBookmark(b.style.tocEntry.targetId);
 
   const sdts = doc.sdts ?? {};
   const bodyRels = new RelManager();

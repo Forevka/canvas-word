@@ -21,6 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (JavaScript and .NET): `caption()`, `listOfCaptions()`, `numberHeadings()`, `equation(…, { numbered: true })`, and
   `crossReference()` with `"number"` and `"position"`.
 
+### Fixed
+- Word no longer drops the bookmarks of a table of contents, whose page numbers became "Error! Bookmark not defined."
+  when it updated them, as on export to PDF. Contents that come after their headings have bookmarks at all.
+- A list set in a paragraph style is written to `.docx`.
+
 ### Changed
 - The toolbar has a **References** tab (table of contents and notes, which were under Insert) and a **Review** tab.
 

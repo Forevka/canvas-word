@@ -255,6 +255,17 @@ describe("numbered headings", () => {
     expect([...listMarkers(back).values()]).toEqual([...listMarkers(doc).values()]);
   });
 
+  it("and any other style with a list keep it", async () => {
+    const doc = document(para("a", "Bring a pen", "Todo"));
+    doc.lists = { l: { id: "l", levels: [{ format: "bullet", text: "•", indentLeftPx: 48, hangingPx: 24, start: 1 }] } };
+    doc.stylesheet!.styles.push({ id: "Todo", name: "To do", type: "paragraph", basedOn: "Normal", char: {}, para: { list: { listId: "l", level: 0 } } });
+    const { bytes, part } = await exported(doc);
+    expect(part("styles")).toMatch(/w:styleId="Todo">(?:(?!<\/w:style>).)*<w:numPr><w:ilvl w:val="0"\/><w:numId w:val="1"\/><\/w:numPr>/);
+    const back = runImport(bytes).doc;
+    expect(back.stylesheet!.styles.find((s) => s.id === "Todo")!.para.list).toEqual({ listId: "1", level: 0 });
+    expect((back.blocks[0] as Paragraph).style.list).toEqual({ listId: "1", level: 0 });
+  });
+
   it("that were switched off leave nothing behind", async () => {
     let doc = run(document(para("a", "One", "Heading1")), setHeadingNumberingCmd("decimal"));
     doc = run(doc, setHeadingNumberingCmd("none"));

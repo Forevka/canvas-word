@@ -44,6 +44,8 @@ export interface ExportBookmarkMark {
   name?: string;
   kind: "start" | "end";
   offset: number;
+  /** It starts and ends at the same place. */
+  point?: boolean;
 }
 
 export interface PartCtx {
@@ -375,9 +377,11 @@ function paragraphXml(p: Paragraph, ctx: PartCtx): string {
     const post = marks.filter((m) => m.kind === "end").map(bookmarkEl).join("");
     return pre + el("w:p", pAttrs, pPr + runsXml(runs, ctx)) + post;
   }
-  // Offset-aware: emit each run, inserting markers at run boundaries (ends before
-  // starts at a shared offset so a point bookmark nests correctly).
-  const sorted = [...marks].sort((a, b) => a.offset - b.offset || (a.kind === "end" ? -1 : 1));
+  // Offset-aware: emit each run, inserting markers at run boundaries. At a shared offset
+  // what began earlier ends first, and a point bookmark ends last: Word drops one that
+  // ends before it starts.
+  const rank = (m: ExportBookmarkMark): number => (m.kind === "start" ? 1 : m.point ? 2 : 0);
+  const sorted = [...marks].sort((a, b) => a.offset - b.offset || rank(a) - rank(b));
   let body = pPr;
   let cum = 0;
   let mi = 0;

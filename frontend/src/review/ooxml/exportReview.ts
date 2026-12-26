@@ -167,8 +167,7 @@ function rewrite(bytes: Uint8Array, before: Uint8Array | undefined, marks: Mark[
   return zipSync(zippable);
 }
 
-/** Finds our bookmarks, by their start or their end. (The writer puts the end of an empty one
- *  before its start.) */
+/** Finds our bookmarks, by their start or their end. */
 class Bookmarks {
   private readonly byId = new Map<string, number>();
   constructor(root: XmlEl, prefix: string) {
@@ -248,9 +247,7 @@ class Marker {
     if (m.kind === "comment") {
       if (!starts) return this.begun.has(n) ? this.comments.end(m.thread!) : [];
       this.begun.add(n);
-      const { start, end } = m.thread!.anchor;
-      const point = start.blockId === end.blockId && start.offset === end.offset;
-      return [...this.comments.start(m.thread!), ...(point ? this.comments.end(m.thread!) : [])];
+      return this.comments.start(m.thread!);
     }
     if (m.kind === "ins" || m.kind === "del" || m.kind === "format") {
       if (starts) this.open.add(n);
