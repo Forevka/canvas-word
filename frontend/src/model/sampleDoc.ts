@@ -7,7 +7,7 @@
 import type {
   Block, BookmarkRange, CellBorder, CellMargin, CharStyle, CitationItem, Document, EquationBlock, FieldDef, FieldSpec, ImageBlock, ParaStyle, Paragraph, RowProps, Run, SdtProps, ShapeBlock, ShapeFill, ShapePath, ShapePreset, ShapeStroke, Source, TableBlock, TableCell,
 } from "@cw/shared";
-import { BIBLIOGRAPHY_BLOCK, buildInstruction, buildTocParagraphs, captionNumberSpec, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, defaultStylesheet, evaluateIf, formatFieldDate, numberedEquation, withCaptionStyle } from "@cw/shared";
+import { BIBLIOGRAPHY_BLOCK, buildInstruction, buildTocParagraphs, captionNumberSpec, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, defaultStylesheet, evaluateIf, formatFieldDate, numberedEquation, withCaptionStyle, WORD_COMPAT } from "@cw/shared";
 import { defaultListDefinition, DEFAULT_BULLET_LIST_ID, DEFAULT_NUMBER_LIST_ID } from "@cw/shared";
 import { parseMathml } from "../mathml/parse";
 
@@ -222,7 +222,7 @@ const advancedPropsTable = (): TableBlock => ({
       cell("Rank 1", { bold: true, color: "#fff" }, { shading: "#9c27b0", noWrap: true }),
       cell("Rank 2", { bold: true, color: "#fff" }, { shading: "#9c27b0", noWrap: true }),
       cell("Rank 3", { bold: true, color: "#fff" }, { shading: "#9c27b0", noWrap: true }),
-    ] },
+    ], props: { height: { value: 96, rule: "atLeast" } } },
     { cells: [
       cell("Points", { bold: true }),
       cell("980", { color: "#188038" }, { hideMark: true }),
@@ -235,19 +235,19 @@ const advancedPropsTable = (): TableBlock => ({
 /** Vertical cell text (issue #100, w:textDirection): the first column's headers are
  *  rotated 90° — `tbRl` (top→bottom, 90° clockwise) and `btLr` (bottom→top, 90°
  *  counter-clockwise). In AutoFit-to-Contents the rotated column auto-sizes NARROW
- *  (a stack of line heights) while each row grows TALL (the text length), exactly
- *  like a Word vertical table header. */
+ *  (a stack of line heights). Its rows have a height: Word doesn't make one taller for
+ *  vertical text, but breaks the text into the height there is. */
 const verticalTextTable = (): TableBlock => ({
   kind: "table", id: id(), revision: 0, widthMode: "autofitContents",
   rows: [
     { cells: [
       cell("Top→bottom (tbRl)", { bold: true, color: "#fff" }, { shading: "#00897b", textDirection: "tbRl" }),
       cell("North"), cell("South"), cell("East"),
-    ] },
+    ], props: { height: { value: 160, rule: "atLeast" } } },
     { cells: [
       cell("Bottom→top (btLr)", { bold: true, color: "#fff" }, { shading: "#00897b", textDirection: "btLr" }),
       cell("120"), cell("96"), cell("141"),
-    ] },
+    ], props: { height: { value: 160, rule: "atLeast" } } },
   ],
 });
 
@@ -563,7 +563,7 @@ export function sampleDoc(): Document {
     vAlignTable(),
     para([run("Minor & advanced table props (w:tblInd indent, w:bidiVisual right-to-left columns, w:textDirection / w:noWrap cells, plus caption/description alt text):")], { spaceBeforePx: 10, spaceAfterPx: 6 }),
     advancedPropsTable(),
-    para([run("Vertical cell text (w:textDirection) — the first column's headers are rotated 90°: tbRl (top→bottom, clockwise) and btLr (bottom→top, counter-clockwise). AutoFit keeps the rotated column narrow while its row grows tall:")], { spaceBeforePx: 10, spaceAfterPx: 6 }),
+    para([run("Vertical cell text (w:textDirection) — the first column's headers are rotated 90°: tbRl (top→bottom, clockwise) and btLr (bottom→top, counter-clockwise). AutoFit keeps the rotated column narrow; the height of its rows is set:")], { spaceBeforePx: 10, spaceAfterPx: 6 }),
     verticalTextTable(),
     para([run("Fields work inside table cells too:")], { spaceBeforePx: 10, spaceAfterPx: 6 }),
     fieldInCellTable,
@@ -984,6 +984,7 @@ export function sampleDoc(): Document {
     // engine's 0.5in fallback, so the tab-stop demo above visibly honors it (#63).
     defaultTabStopPx: 72,
     wordGoal: 5000,
+    compatSettings: WORD_COMPAT,
   };
   return doc;
 }
