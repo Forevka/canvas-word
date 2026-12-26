@@ -142,6 +142,8 @@ Upgrading a server needs `migrate`, which only adds a table and a column: a 0.13
 - The published types have everything that the builder can do, such as `tableOfContents()`, `listDefinition()`, `field()`,
   options of rows, and `listCleared` and the other properties of the model that they left out. `shapeGroup()` right after a
   paragraph no longer throws.
+- Bars, hats, arrows and other accents of an equation stand right over their letters, and a bar is as wide as what is under
+  it. They floated a line above, and made room for that.
 - After a click on a heading, page, object or bookmark in the navigator, what you type goes there. It went nowhere until
   you had clicked into the text, or into the navigator's filter.
 - A heading whose number was taken off doesn't get it back when the `.docx` is opened again. In the builder,
