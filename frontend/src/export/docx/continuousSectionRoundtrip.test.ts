@@ -139,6 +139,47 @@ describe("headers of several sections", () => {
     expect((back.section.headerFirst ?? back.section.header)!.map(textOf)).toEqual(["Usual"]);
   });
 
+  /** Every relationship a document names is there, with its part and that part's type. */
+  const checkParts = (parts: Record<string, string>): void => {
+    const xml = parts["word/document.xml"]!;
+    expect(xml).not.toContain('r:id=""');
+    const targets = new Map([...parts["word/_rels/document.xml.rels"]!.matchAll(/<Relationship [^>]*>/g)].map(([r]) => [/ Id="([^"]*)"/.exec(r)![1]!, / Target="([^"]*)"/.exec(r)![1]!]));
+    const refs = [...xml.matchAll(/<w:(header|footer)Reference [^>]*r:id="([^"]*)"/g)];
+    expect(refs.length).toBeGreaterThan(0);
+    for (const [, kind, id] of refs) {
+      const target = targets.get(id!)!;
+      expect(parts[`word/${target}`]).toContain(kind === "header" ? "<w:hdr" : "<w:ftr");
+      expect(parts["[Content_Types].xml"]).toMatch(new RegExp(`PartName="/word/${target}" ContentType="[^"]*\\.${kind}\\+xml"`));
+    }
+  };
+  /** What stands in the bottom margin of each page. */
+  const footers = (d: Document): string[] =>
+    createLayoutEngine().layout(d).pages.map((page) => (page.footer ?? []).flatMap((b) => b.lines.flatMap((l) => l.fragments.map((f) => f.text))).join("").replace(/\s/g, ""));
+
+  it("are written when only the section before the break has one", () => {
+    const d = DocumentBuilder.create().paragraph("First").sectionBreak({ footer: (s) => s.paragraph("OWN FOOTER") }).paragraph("Second").build();
+    checkParts(partsOf(d));
+    expect(footers(d)).toEqual(["OWNFOOTER", ""]);
+  });
+
+  it("stay apart in two sections, with roman numbers and then arabic ones from 1", () => {
+    const d = DocumentBuilder.create()
+      .header((s) => s.paragraph("Body header")).footer((s) => s.paragraph("Page ").pageField())
+      .pageSetup({ pageNumberStart: 1 })
+      .paragraph("Preface").pageBreak().paragraph("Contents")
+      .sectionBreak({ header: (s) => s.paragraph("Front header"), footer: (s) => s.paragraph("Front ").pageField("roman"), pageNumberStart: 1 })
+      .paragraph("One").pageBreak().paragraph("Two").build();
+    const parts = partsOf(d);
+    checkParts(parts);
+    expect(parts["word/document.xml"]!.match(/<w:pgNumType w:start="1"\/>/g)).toHaveLength(2);
+    expect(footers(d)).toEqual(["Fronti", "Frontii", "Page1", "Page2"]);
+    const back = again(d);
+    expect(footers(back)).toEqual(footers(d));
+    const headers = (x: Document): string[] => createLayoutEngine().layout(x).pages.map((page) => page.header!.map((b) => b.lines.map((l) => l.fragments.map((f) => f.text).join("")).join("")).join("").replace(/\s/g, ""));
+    expect(headers(back)).toEqual(["Frontheader", "Frontheader", "Bodyheader", "Bodyheader"]);
+    expect(footers(again(back))).toEqual(footers(d));
+  });
+
   it("take no room in a section before them that has none", () => {
     const { doc } = runImport(file(p("Cover", sect(PAGE)) + p("Text"), PAGE.replace('w:w="12240" w:h="15840"', 'w:w="15840" w:h="12240"').replace('w:top="1440"', 'w:top="720"') + ref("h1"), ["h1"]));
     expect((doc.blocks[0] as Paragraph).style.sectionBreak!.props.header).toEqual([]);

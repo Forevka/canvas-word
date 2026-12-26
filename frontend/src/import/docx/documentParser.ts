@@ -363,10 +363,13 @@ function pageTokenFor(spec: FieldSpec): string {
   return "";
 }
 
-/** " PAGE \\* MERGEFORMAT " → "{page}". Layout substitutes per page. */
+/** " PAGE \\* roman \\* MERGEFORMAT " → "{page:roman}". Layout substitutes per page. */
 function fieldToken(instr: string): string | undefined {
   if (/\bNUMPAGES\b/.test(instr)) return "{pages}"; // before PAGE — substring!
-  if (/\bPAGE\b/.test(instr)) return "{page}";
+  if (/\bPAGE\b/.test(instr)) {
+    const spec = parseFieldSpec(parseFieldInstruction(instr), FIELD_SPEC_STYLE);
+    return spec?.type === "PAGE" ? pageTokenFor(spec) : "{page}";
+  }
   return undefined;
 }
 
