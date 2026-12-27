@@ -8,7 +8,8 @@
 import type { CharStyle, DocPosition, DocSelection } from "@cw/shared";
 import type { InlineFragment, LayoutTree, LineBox, PageRegion, PlacedBlock, PlacedTableCell } from "./layoutTree";
 import { charStyleToFont } from "./metrics";
-import { widthScale } from "../paint/paintStyle";
+import { JOINED_SCRIPT } from "./bidi";
+import { justifiedWidth, widthScale } from "../paint/paintStyle";
 
 export interface CaretRect {
   pageIndex: number;
@@ -343,6 +344,12 @@ export function comparePositions(
   return oa !== ob ? oa - ob : a.offset - b.offset;
 }
 
+/** Whether `pos` is in a stretch of text, or at its edge. Never in one that isn't on the pages. */
+export function isWithin(tree: LayoutTree, pos: DocPosition, { start, end }: { start: DocPosition; end: DocPosition }, scope?: GeoScope): boolean {
+  const order = getIndex(tree, scope).blockOrder;
+  return [pos, start, end].every((p) => order.has(p.blockId)) && comparePositions(tree, start, pos, scope) <= 0 && comparePositions(tree, pos, end, scope) <= 0;
+}
+
 // ---------------------------------------------------------------------------
 // Lazy per-fragment cluster advances
 
@@ -369,20 +376,22 @@ function clustersOf(frag: InlineFragment): ClusterInfo {
   }
   advCtx.font = charStyleToFont(frag.style);
   // letter/wordSpacing are supported in all evergreen canvases; must match paint.
-  const ctx2 = advCtx as CanvasRenderingContext2D & { letterSpacing: string; wordSpacing: string };
+  const ctx2 = advCtx as CanvasRenderingContext2D & { letterSpacing: string };
   ctx2.letterSpacing = `${frag.style.letterSpacingPx ?? 0}px`;
-  ctx2.wordSpacing = `${frag.wordSpacingPx ?? 0}px`;
+  const measure = (text: string): number => justifiedWidth(advCtx, text, frag.wordSpacingPx ?? 0);
   const boundaries: number[] = [0];
   const advances: number[] = [0];
   // Character width scaling (w:w): the painted glyphs are stretched horizontally,
   // so scale the cluster advances too, keeping caret hit-testing aligned with paint.
-  const scale = widthScale(frag.style);
+  const scale = frag.style.letterSpacingPx && JOINED_SCRIPT.test(frag.text)
+    ? frag.width / (measure(frag.hang ? frag.text.slice(0, -frag.hang) : frag.text) || frag.width)
+    : widthScale(frag.style);
   for (const seg of graphemeSegmenter.segment(frag.text)) {
     const end = seg.index + seg.segment.length;
     boundaries.push(end);
     // Prefix measurement keeps kerning/ligature effects consistent with the
     // single fillText the paint layer issues for the whole fragment.
-    advances.push(advCtx.measureText(frag.text.slice(0, end)).width * scale);
+    advances.push(measure(frag.text.slice(0, end)) * scale);
   }
   info = { boundaries, advances };
   clusterCache.set(frag, info);
@@ -566,18 +575,24 @@ function offsetAtX(entry: LineEntry, x: number): number {
   return entry.endOffset;
 }
 
-/** The line entry a position renders on (offsets in eaten line-break whitespace
+/** The line entry the caret at a position is on (offsets in eaten line-break whitespace
  *  get previous-line affinity, matching where the text visually ended). */
 function entryOf(idx: TreeIndex, pos: DocPosition): LineEntry | null {
-  const lineIdxs = idx.byBlock.get(pos.blockId);
-  if (!lineIdxs || lineIdxs.length === 0) return null;
-  let chosen = idx.entries[lineIdxs[0]!]!;
-  for (const li of lineIdxs) {
-    const e = idx.entries[li]!;
-    if (e.startOffset <= pos.offset) chosen = e;
-    else break;
+  return idx.entries[caretIndexOf(idx, pos)] ?? null;
+}
+
+/** Where paragraphs that a suggestion joined are shown apart, one place is the end of the first
+ *  and the start of the next. What is typed there goes to the first, so the caret is there. */
+function caretIndexOf(idx: TreeIndex, pos: DocPosition): number {
+  let i = entryIndexOf(idx, pos);
+  if (i < 0) return i;
+  const lineIdxs = idx.byBlock.get(pos.blockId)!;
+  for (let at = lineIdxs.indexOf(i); at > 0; at--) {
+    const before = idx.entries[lineIdxs[at - 1]!]!;
+    if (!before.block.joined || before.block === idx.entries[i]!.block || before.endOffset !== pos.offset) break;
+    i = lineIdxs[at - 1]!;
   }
-  return chosen;
+  return i;
 }
 
 function entryIndexOf(idx: TreeIndex, pos: DocPosition): number {
@@ -874,9 +889,13 @@ export function positionOnAdjacentLine(
   scope?: GeoScope,
 ): { position: DocPosition; goalX: number } | null {
   const idx = getIndex(tree, scope);
-  const i = entryIndexOf(idx, pos);
+  const i = caretIndexOf(idx, pos);
   if (i < 0) return null;
-  const e = entryAt(idx, rankOf(idx, i) + (direction === "up" ? -1 : 1));
+  const by = direction === "up" ? -1 : 1;
+  const isElsewhere = (x: LineEntry): boolean => entryOf(idx, { blockId: x.block.blockId, offset: x.startOffset }) !== x;
+  let rank = rankOf(idx, i) + by;
+  let e = entryAt(idx, rank);
+  while (e && e.startOffset === e.endOffset && isElsewhere(e)) e = entryAt(idx, (rank += by));
   if (!e) return null;
   const from = scope ? null : columnOf(tree, idx.entries[i]!);
   const to = scope ? null : columnOf(tree, e);
@@ -892,6 +911,9 @@ export function positionOnAdjacentLine(
     const last = e.line.fragments.reduce((a, b) => (b.endOffset > a.endOffset ? b : a));
     const { boundaries } = clustersOf(last);
     position.offset = last.startOffset + localToModel(last, boundaries[boundaries.length - 2] ?? 0);
+  } else if (position.offset === e.startOffset && isElsewhere(e)) {
+    const first = e.line.fragments.reduce((a, b) => (b.startOffset < a.startOffset ? b : a));
+    position.offset = first.startOffset + localToModel(first, clustersOf(first).boundaries[1] ?? 0);
   }
   return { position, goalX };
 }

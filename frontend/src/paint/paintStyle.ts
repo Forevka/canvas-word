@@ -106,6 +106,34 @@ export function runVerticalShift(style: CharStyle): number {
   return verticalShift(style.verticalAlign, style.fontSizePx) - (style.positionPx ?? 0);
 }
 
+/** The width of `text` on a canvas with the word spacing of a justified line. The canvas widens
+ *  non-breaking spaces with the ordinary ones; justified lines, like Word, don't. */
+export function justifiedWidth(ctx: CanvasRenderingContext2D, text: string, wordSpacingPx: number): number {
+  const c = ctx as CanvasRenderingContext2D & { wordSpacing: string };
+  if (!wordSpacingPx || !text.includes("\u00a0")) {
+    c.wordSpacing = `${wordSpacingPx}px`;
+    return c.measureText(text).width;
+  }
+  c.wordSpacing = "0px";
+  return c.measureText(text).width + wordSpacingPx * (text.split(" ").length - 1);
+}
+
+/** Draw a fragment of a justified line at its left end, or its right end when read from the right,
+ *  leaving non-breaking spaces their own width (see justifiedWidth). */
+export function fillJustified(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, wordSpacingPx: number, rtl: boolean): void {
+  if (!wordSpacingPx || !text.includes("\u00a0")) {
+    ctx.fillText(text, x, y);
+    return;
+  }
+  for (const part of text.split(/(\u00a0)/)) {
+    if (!part) continue;
+    if (part !== "\u00a0") ctx.fillText(part, x, y);
+    const width = justifiedWidth(ctx, part, wordSpacingPx);
+    x += rtl ? -width : width;
+    (ctx as CanvasRenderingContext2D & { wordSpacing: string }).wordSpacing = `${wordSpacingPx}px`;
+  }
+}
+
 /** Horizontal glyph scale factor for a run (OOXML w:w). 1 = no scaling. The
  *  layout reserves the scaled advance; the painters stretch the glyphs to match. */
 export function widthScale(style: CharStyle): number {

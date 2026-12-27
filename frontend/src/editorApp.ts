@@ -4336,7 +4336,7 @@ if (toolbar) {
       const m = /(?:^|\s)heading\s*([1-9])/i.exec(label);
       if (m) return Number(m[1]);
       if (/^\s*title\s*$/i.test(label)) return 0;
-      if (/(?:^|\s)heading(?:\s|$)/i.test(label)) return 1; // "Heading" with no number
+      if (/^\s*heading\s*$/i.test(label)) return 1; // "Heading" with no number, but not "Table heading"
       return null;
     };
     const headingLevel = (styleId: string | undefined): number | null => {
@@ -4759,10 +4759,13 @@ if (toolbar) {
         meta.textContent = `${authorName(s.author)} · ${timeAgo(s.createdAt)}`;
         top.append(kind, meta);
         const actions = el("div", "cw-sug-actions");
-        if (maySettle) actions.append(
+        const settle = [
           mkBtn("cw-btn cw-btn-accept cw-btn-sm", "✓ Accept", () => { editor.acceptSuggestion(s.id); editor.focus(); }),
           mkBtn("cw-btn cw-btn-reject cw-btn-sm", "✗ Reject", () => { editor.rejectSuggestion(s.id); editor.focus(); }),
-        );
+        ];
+        const what = [name, (deleted || inserted || "").replace(/\s+/g, " ").trim().slice(0, 80)].filter(Boolean).join(", ");
+        settle.forEach((b, i) => b.setAttribute("aria-label", `${i === 0 ? "Accept" : "Reject"}: ${what}`));
+        if (maySettle) actions.append(...settle);
         card.append(top);
         for (const [tag, words] of [["del", deleted], ["ins", inserted]] as const) if (words) {
           const text = el(tag, "cw-sug-text");
@@ -6009,6 +6012,7 @@ if (toolbar) {
       }),
     );
     let countDialog: { refresh(): void; close(): void } | null = null;
+    let countTimer: ReturnType<typeof setTimeout> | undefined;
     let total = 0;
 
     const selectedCounts = (): TextCounts | null => {
@@ -6041,7 +6045,9 @@ if (toolbar) {
         wordItem.append(line);
       }
       wordItem.title = goal ? `Word count: ${Math.floor((total / goal) * 100)}% of the goal of ${n(goal)} words` : "Word count";
-      countDialog?.refresh();
+      // Lines and pages take a layout: not at every key.
+      clearTimeout(countTimer);
+      if (countDialog) countTimer = setTimeout(() => countDialog?.refresh(), 300);
     };
     // A drag over text moves the selection many times in a frame.
     let selectedFrame = 0;

@@ -238,6 +238,17 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   doing so after "Accept all". Now the contents, cross-references and lists of figures say what will be there once all is
   accepted, as in Word, and so does the Headings pane; a file or print without the suggestions has its headings as they are
   there. "Recalculate TOC page numbers" updates the text of the contents too. Words suggested to go aren't counted any more.
+- **Character spacing is drawn.** Expanded and condensed text took up its spaced width but was drawn without the
+  spacing, on screen, in print and in the PDF, so condensed text ran into what followed and underlines and highlights
+  stuck out. Arabic and other joined scripts are stretched to their width, so their letters stay joined.
+- **Right-to-left text keeps the spaces between words**, on screen, in print and in the PDF: one space of a line
+  was lost and the line stood a space away from its margin. In the PDF, words in one stretch of text also stay in
+  their order, brackets face the right way, and numbers in Arabic digits read from the left.
+- Hebrew and Arabic in list labels, behind a tab of a left-to-right paragraph and in field results was printed backwards
+  in the PDF, and a number in such a field result came out turned around.
+- Spaced Hebrew letters lay over each other in the PDF in fonts that shift letters into place.
+- Non-breaking spaces of justified lines were widened on screen, so those lines ran past the margin. They keep their
+  width, as in Word.
 - **Enter after a page break no longer starts another page.** After Ctrl+Enter every new paragraph had a page break of its own.
   The same goes for a column break, for pasting several lines there, and for a picture or table put into that paragraph.
   "Page break before" isn't repeated either, whether it comes from a Word file or from a style.
@@ -248,7 +259,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   around a picture and where that hangs, and Word's compatibility settings. A picture beside the text no longer divides its paragraph.
 - Word opens every file with content controls that we save. It refused those in which one for plain text, a choice, a date or a
   checkbox had several paragraphs, a picture, a note, a comment or a field in it, as other programs write them. Such a
-  control is saved as rich text now, and the export's warnings say so.
+  control is saved as rich text now, and the export's warnings say so. The same goes for one that is bound to data. Nor did Word
+  open a file with a comment on a paragraph that has such a control.
 - Nothing is lost beside a formula any more. Of a paragraph with a display formula only the first formula was read; its text, the number of the formula, its bookmarks and other formulas were gone, without a warning. As in Word, the formula has a line of its own where nothing else is on that line, and is in the text elsewhere. Numbers after `#` in an equation array, and the places where equations are aligned, are kept.
 - Text is read wherever it stands in a Word file: in table rows and cells with a content control around them (a control around a cell is kept, inside of it), in custom XML, in text that was moved or has a direction of its own, behind phonetic guides, in tables in text boxes and in MACROBUTTON fields. All of it was lost silently. Where text still can't be shown, a warning says so: in cells that are merged with the one above, in WordArt, in old equation fields and in fields without an end.
 - Saving a Word file warns when somebody's own text stands inside a reference list of Zotero, Mendeley, EndNote or a similar program, which replaces it when it next refreshes the list.
@@ -257,9 +269,19 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - A turned picture or shape in line with the text has room for its corners, as in Word. In saved files Word no longer cuts them off.
 - SVG pictures show in Word. They were saved as PNG files, which Word shows as an empty frame; files saved so are read rightly now.
 - Page numbers that start anew are read also from files of programs that write this apart from the numbers' format.
+- **Word called some files damaged that were saved here.** Those with the short document id that some programs write (`w14:docId`),
+  and those with a link in a footnote or an endnote. Documents that are stored already are written right from now on.
+- A paragraph that switches off the automatic spacing of its style (`w:beforeAutospacing="0"`) has no 14 px of space more after
+  saving. Nor does one whose automatic space was changed here.
+- What Word reads in spite of its own schema is written as that says: one `w:rFonts` in a style, and the order in
+  table styles, compatibility settings and bracketed equations.
+- The highlight of a character style shows in Word, too. It is written as shading: Word leaves out the other there.
 - The page numbers in a table of contents stay those of Word when the file is saved, until something that moves them is
   written before them. Before, they became those of our pages. A table of contents that isn't filled yet stays one.
 - New documents open in today's Word, not in the compatibility mode of 2007. An opened file keeps the mode it has.
+- **Backspace, Delete, Enter, typing, cutting and pasting work with every selection in a table.** With several paragraphs
+  of a cell, a text box or a footnote selected, or text from outside a table into it, they did nothing. With several
+  cells, Delete empties them all, and typing replaces what is in the first, as in Word.
 - The rows of a table that have lines or padding of their own in a Word file are shown with them.
 - Word files that don't say which paragraph style is the default, such as those of OnlyOffice, get the style named "Normal" for
   it, as in Word. Their text had the wrong font, line spacing and paragraph spacing.
@@ -270,6 +292,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Deleted paragraphs, tables, pictures and table rows stay on the page, struck through**, until the deletion is accepted, as in Word.
   They used to vanish at once, and only the Review pane had their text. Clicking one offers to accept or reject it.
   They don't count as words, and Find, copying and the PDF leave them out. A deleted column is still a line in the margin.
+  Deleted list items keep the number they had, struck through too. New tables and table rows have a bar beside them, and what is in them is underlined.
+- A suggested new table row is marked: a bar beside it, and what is in it underlined. The bar used to be beside the whole table.
 - **How paragraphs look can be suggested**: style, alignment, indents, spacing and lists. A rejected heading used to stay a
   heading, with only its text as before. In a .docx these are Word's own tracked changes, both ways.
 - **The Review pane shows the text of an insertion**, says of a note that it is one and what it says, and lists suggestions in the
@@ -475,6 +499,11 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - Text copied from a PDF's table of contents had each page number before its entry.
 - **Copied text has suggestions as made.** A price that somebody suggested to change from 1500 to 1800 was copied as "15001800".
 - **Copied text is in Word what it is here.** Selecting all of a document with a footnote lost every heading, list and table; now footnotes and endnotes come along, and Word takes them for notes. Numbered headings stay headings with their numbers, a list goes on with the right one, "1.1" and "a)" stay as they are, and a list that begins at a deeper level has no empty items above. A table of contents has its page numbers. Headings and lists in table cells are kept, and so are tables that a selection begins or ends in. Hidden text isn't copied. As plain text, lists have their numbers, too.
+- Text that is selected from within a table, or into one, is copied without the cells that aren't marked. They came along with their whole row. A selection from note to note no longer brings a note that was deleted.
+- **Copied text can't carry code from a document along**: a font name with a quotation mark could, and so could a link that begins with `javascript:`. Fonts with a space in their name arrive, too.
+- Cutting text says so if there was hidden text in it, which isn't copied.
+- **Copied tables keep their looks in Word**: lines, shading, column widths, row heights, cell margins, and where the table and its text stand.
+- A paragraph style such as "Table heading" made headings of level 1, in the outline, for screen readers, and in what is saved as a web page or Markdown. Only one that is called just "Heading" does now.
 - Copying more than a paragraph lost tables, pictures, lists and headings. Dropping a file on the page made the browser leave it.
 - The list buttons turn off a list with a numbering or bullet of its own, instead of giving it the default one.
 - Enter in the link dialog replaced the selected text with a new paragraph instead of making the link. A bare domain gets

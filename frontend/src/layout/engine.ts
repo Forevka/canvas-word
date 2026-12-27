@@ -280,8 +280,10 @@ export interface LayoutOptions {
 /** Gives a document to lay out for the one that is shown. */
 export type Arrange = (shown: DisplayDocument) => {
   doc: Document;
-  /** Its number in a list doesn't count for those after it. */
-  uncounted: (blockId: string) => boolean;
+  /** Only shown: its number in a list is the one it had, and doesn't count for those after it. */
+  isGone: (blockId: string) => boolean;
+  /** What is new doesn't count for the numbers that there were. */
+  isNew: (blockId: string) => boolean;
   /** Told where everything is, with offsets in the text as shown. */
   place: (tree: LayoutTree) => void;
 };
@@ -476,7 +478,7 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
         const tree = layoutDocument(doc, getLines, (p) => {
           touched?.add(p.id);
           return prepCache.get(p);
-        }, rawBand, getMeasuredTable, getBandLayout, paged, arranged?.uncounted);
+        }, rawBand, getMeasuredTable, getBandLayout, paged, arranged);
         arranged?.place(tree);
         if (touched) {
           for (const id of linesCache.keys()) if (!touched.has(id)) linesCache.delete(id);
@@ -1223,6 +1225,8 @@ function paragraphLevels(p: Paragraph): Int8Array | null {
   return levels;
 }
 
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
 /** Split a fragment whose model range spans more than one embedding level into
  *  per-level sub-fragments (each becomes a single-direction fillText). Skips the
  *  collapsed-whitespace case (offsetMap present), tagging the whole fragment with
@@ -1233,6 +1237,8 @@ function splitFragByLevel(rf: RawFrag, levels: Int8Array): RawFrag[] {
   const s = frag.startOffset;
   const e = frag.endOffset;
   const startLevel = levels[s] ?? 0;
+  const hang = rf.spaces < countSpaces(frag.text) ? frag.text.length - frag.text.trimEnd().length : 0;
+  if (hang) frag.hang = hang;
   // Keep collapsed-whitespace fragments and field results (PAGE/{page} tokens are
   // resolved as ONE fragment by a later post-pass — splitting "{page}" across the
   // brace/letter level boundary would stop the token from ever matching) atomic.
@@ -1249,17 +1255,20 @@ function splitFragByLevel(rf: RawFrag, levels: Int8Array): RawFrag[] {
   }
   bounds.push(e - s);
   const font = charStyleToFont(frag.style);
-  const fullW = measureTextWidth(frag.text, font) || frag.width;
+  // Letter spacing is counted per character, as pretext does; the measure alone omits it.
+  const spacing = frag.style.letterSpacingPx ?? 0;
+  const natural = (text: string): number => measureTextWidth(text, font) + (spacing && spacing * [...graphemes.segment(text)].length);
+  const shown = frag.text.length - hang;
+  const fullW = natural(frag.text.slice(0, shown)) || frag.width;
   const out: RawFrag[] = [];
   let spaces = rf.spaces;
   for (let k = 0; k < bounds.length - 1; k++) {
     const a = bounds[k]!;
     const b = bounds[k + 1]!;
     const sub = frag.text.slice(a, b);
-    // Proportional width keeps the sub-pieces summing to the fragment's measured
-    // width (pretext's occupiedWidth includes letter-spacing this measure omits).
+    // Proportional width keeps the sub-pieces summing to the fragment's measured width.
     // Guard fullW===0 (zero-width control/combining runs) so we never emit NaN.
-    const w = fullW > 0 ? (measureTextWidth(sub, font) / fullW) * frag.width : 0;
+    const w = fullW > 0 ? (natural(frag.text.slice(a, Math.min(b, shown))) / fullW) * frag.width : 0;
     const own = Math.min(spaces, countSpaces(sub));
     spaces -= own;
     out.push({
@@ -1273,6 +1282,7 @@ function splitFragByLevel(rf: RawFrag, levels: Int8Array): RawFrag[] {
         endOffset: s + b,
         width: w,
         level: levels[s + a] ?? startLevel,
+        ...(hang ? { hang: Math.max(0, b - Math.max(a, shown)) } : {}),
       },
     });
   }
@@ -1281,17 +1291,35 @@ function splitFragByLevel(rf: RawFrag, levels: Int8Array): RawFrag[] {
 
 /** Reorder a line's fragments into VISUAL (left-to-right) order per UAX#9 L2 and
  *  rebuild their line-local x. Returns the reordered frags and the new line width.
- *  Pure-LTR lines never reach here (paragraphLevels returns null). */
+ *  Pure-LTR lines never reach here (paragraphLevels returns null). The space before
+ *  a fragment is ordered as a character of its own, with its own level: reordered,
+ *  it needn't be to that fragment's left. */
 function bidiReorderLine(frags: RawFrag[], levels: Int8Array): { frags: RawFrag[]; width: number } {
-  const split: RawFrag[] = [];
-  for (const rf of frags) split.push(...splitFragByLevel(rf, levels));
-  const order = visualOrder(split.map((rf) => rf.frag.level ?? 0));
-  const visual = order.map((i) => split[i]!);
+  const items: { level: number; rf?: RawFrag; gap: number }[] = [];
+  for (const whole of frags) {
+    for (const rf of splitFragByLevel(whole, levels)) {
+      if (rf.gap > 0) items.push({ level: levels[rf.frag.startOffset - 1] ?? 0, gap: rf.gap });
+      items.push({ level: rf.frag.level ?? 0, rf, gap: 0 });
+    }
+  }
+  const visual: RawFrag[] = [];
   let x = 0;
-  for (const rf of visual) {
-    x += rf.gap;
+  let gap = 0;
+  for (const i of visualOrder(items.map((item) => item.level))) {
+    const item = items[i]!;
+    const rf = item.rf;
+    if (!rf) {
+      gap += item.gap;
+      x += item.gap;
+      continue;
+    }
+    // From here on the gap is the one to the fragment's left, as justifying needs it.
+    rf.gap = gap;
+    rf.hadGap = gap > 0;
+    gap = 0;
     rf.frag.x = x;
     x += rf.frag.width;
+    visual.push(rf);
   }
   return { frags: visual, width: x };
 }
@@ -1523,7 +1551,7 @@ function layoutDocument(
     fields: Document["fields"],
   ) => { placed: PlacedBlock[]; height: number } = layoutBand,
   paged?: PagedBands,
-  uncounted?: (blockId: string) => boolean,
+  arranged?: ReturnType<Arrange>,
 ): LayoutTree {
   // Tall bands PUSH the content box (Word): a header taller than its margin
   // moves contentTop down; a tall footer raises contentBottom. Heights are
@@ -1639,12 +1667,10 @@ function layoutDocument(
   // Marker x is resolved at PLACEMENT time (placed.x - hangingPx) — with
   // columns, the numbering pass can't know which column the paragraph lands in.
   const markers = new Map<string, { text: string; style: CharStyle; hangingPx: number }>();
-  // Those that don't count go on from the last one that does.
-  let aside: Map<string, number[]> | null = null;
+  const countersBefore = new Map<string, number[]>();
   const numberParagraph = (p: Paragraph): void => {
-    if (!uncounted?.(p.id)) aside = null;
-    else aside ??= new Map([...counters].map(([id, numbers]) => [id, [...numbers]]));
-    const item = countListItem(aside ?? counters, lists, p.style.list);
+    const before = arranged && !arranged.isNew(p.id) ? countListItem(countersBefore, lists, p.style.list) : undefined;
+    const item = arranged?.isGone(p.id) ? before : countListItem(counters, lists, p.style.list);
     if (!item) return;
     const lvl = item.own;
     const text = markerText(item.def, item.level, item.numbers);

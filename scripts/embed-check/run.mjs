@@ -309,6 +309,68 @@ try {
     assert.deepEqual(copied, ["The new text", "The new text"]);
   });
 
+  await step("cutting hidden text says that it isn't copied", async () => {
+    await page.evaluate(async () => {
+      window.b3 = new WordCanvas({ container: document.getElementById("b") });
+      const doc = (await b3.whenReady()).getDocument();
+      const [p] = doc.blocks;
+      const { style } = p.runs[0];
+      await b3.setDocument({ ...doc, blocks: [{ ...p, runs: [{ text: "Text ", style }, { text: "secret ", style: { ...style, hidden: true } }, { text: "here", style }] }] });
+    });
+    await focus("b");
+    await page.keyboard.press("Control+a");
+    const clip = (type) => page.evaluate((type) => {
+      const clipboardData = new DataTransfer();
+      document.activeElement.dispatchEvent(new ClipboardEvent(type, { clipboardData, bubbles: true, cancelable: true }));
+      return clipboardData.getData("text/plain");
+    }, type);
+    const told = page.getByText("Hidden text was cut as well");
+    assert.equal(await clip("copy"), "Text here");
+    assert.equal(await told.count(), 0);
+    assert.equal(await clip("cut"), "Text here");
+    await told.waitFor();
+    assert.equal(await text("b3"), "");
+    await page.evaluate(() => b3.destroy());
+  });
+
+  await step("Next goes to deleted rows too, and Accept leaves those alone that are elsewhere", async () => {
+    await page.evaluate(async () => {
+      window.b4 = new WordCanvas({ container: document.getElementById("b") });
+      const h = await b4.whenReady();
+      const doc = h.getDocument();
+      const like = doc.blocks.find((b) => b.kind === "paragraph" && b.runs.length > 0);
+      const p = (id, text) => ({ ...like, id, revision: 0, runs: [{ ...like.runs[0], text }], style: { ...like.style, tocEntry: undefined, list: undefined } });
+      const rows = ["one", "two", "three", "four"].map((name) => ({ cells: [{ id: `c-${name}`, blocks: [p(name, name)] }] }));
+      await b4.setDocument({ ...doc, blocks: [p("first", "Start"), { kind: "table", id: "t", revision: 0, colFractions: [1], rows }, p("last", "End")] });
+      h.setMode("suggest");
+    });
+    const left = () => page.evaluate(async () => (await b4.whenReady()).getReview().suggestions.map((s) => s.structural.inverse.row.cells[0].blocks[0].id).sort().join());
+    const button = async (tab, name) => {
+      await page.locator(`#b [data-ribbon-tab=${tab}]`).click();
+      await page.locator(`#b button[title="${name}"]`).locator("visible=true").first().click();
+    };
+    await clickInto("b");
+    const toStart = async (down) => {
+      await focus("b");
+      await page.keyboard.press("Control+Home");
+      for (let i = 0; i < down; i++) await page.keyboard.press("ArrowDown");
+    };
+    for (const down of [3, 1]) {
+      await toStart(down);
+      await button("table", "Delete row");
+    }
+    assert.equal(await left(), "one,three");
+    await toStart(0);
+    await button("review", "Accept and go to the next suggestion");
+    assert.equal(await left(), "one,three", "a row is nowhere near the caret, so it only goes there");
+    await button("review", "Next suggestion");
+    await button("review", "Accept and go to the next suggestion");
+    assert.equal(await left(), "one", "the second row was gone to");
+    await button("review", "Accept and go to the next suggestion");
+    assert.equal(await left(), "", "it went on to the other one");
+    await page.evaluate(() => b4.destroy());
+  });
+
   await step("suggestions can't be accepted or rejected while viewing", async () => {
     const seen = await page.evaluate(async (bytes) => {
       const w = new WordCanvas({ container: document.getElementById("b") });

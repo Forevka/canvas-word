@@ -196,6 +196,33 @@ it("a row whose deletion is rejected comes back with each cell in its column, wh
   expect(texts(e.doc.blocks)).toEqual(["x", "a1", "a3", "", "b1", "b3", "y", "c1", "c3", "end"]);
 });
 
+it("rows whose deletions are rejected one by one, in any order, have all their text again", () => {
+  let seed = 5;
+  const random = (n: number): number => (seed = (seed * 48271) % 2147483647) % n;
+  const cell = (id: string, rowSpan?: number) => ({ id: `c${id}`, blocks: [p(id, id)], ...(rowSpan ? { rowSpan } : {}) });
+  for (let round = 0; round < 400; round++) {
+    const tall = 1 + random(3); // "a1" is over so many rows
+    const columns = ["a", "b", "c"].slice(0, 2 + random(2));
+    const rows = Array.from({ length: 6 }, (_, y) => ({ cells: columns.filter((c) => c !== "a" || y < 2 || y > tall).map((c) => cell(c + y, c + y === "a1" && tall > 1 ? tall : undefined)) }));
+    const e = after(docOf({ kind: "table", id: "t", revision: 0, rows } as TableBlock, p("end", "end")), sel("b0", 0));
+    const log = [`over ${tall}`];
+    const before = texts(e.doc.blocks).sort();
+    for (let i = 0; i < 4; i++) {
+      const live = texts((e.doc.blocks[0] as TableBlock).rows.flatMap((r) => r.cells.flatMap((c) => c.blocks))).filter((x) => x.startsWith("b"));
+      const at = live[random(live.length)]!;
+      log.push(at);
+      e.selection = sel(at, 0);
+      e.run(deleteTableRowCmd());
+    }
+    while (e.review.suggestions.length > 0) {
+      const i = random(e.review.suggestions.length);
+      log.push(`reject ${i}`);
+      e.settle(e.review.suggestions[i]!.id, rejectSuggestion);
+    }
+    expect(texts(e.doc.blocks).sort(), log.join(", ")).toEqual(before);
+  }
+});
+
 describe("pasting over cells", () => {
   const cell = (id: string, text: string) => ({ id: `c${id}`, blocks: [p(id, text)] });
   const table = (): TableBlock => ({ kind: "table", id: "t", revision: 0, rows: [{ cells: [cell("w", "one"), cell("x", "two")] }, { cells: [cell("y", "three"), cell("z", "four")] }] });

@@ -712,6 +712,9 @@ type Sides = Record<Side, Mark | undefined>;
 const sideOf = (m: Mark): Side => (m.kind.endsWith("Ins") ? "ins" : "del");
 /** What one or the other says. */
 const either = (a: Sides | undefined, b: Sides | undefined): Sides | undefined => (a && b ? { ins: a.ins ?? b.ins, del: a.del ?? b.del } : (a ?? b));
+/** What makes a control one that holds only text. */
+const PLAIN_CONTROL = ["w:text", "w:dropDownList", "w:comboBox", "w:date", "w14:checkbox", "w:dataBinding"];
+
 class Marker {
   private readonly ours: Bookmarks;
   private readonly begun = new Set<number>();
@@ -834,11 +837,21 @@ class Marker {
     return [];
   }
 
+  /** One that stands beside a paragraph. The mark of a comment has to be in it. */
+  private beside(node: XmlEl, n: number, nodes: XmlChild[]): XmlChild[] {
+    const said = this.bookmark(node, n, []);
+    const before = nodes.slice(0, nodes.indexOf(node)).filter(isEl).filter((c) => c.tagName === "w:p").at(-1);
+    if (!before) return said;
+    const inText = (c: XmlChild): boolean => isEl(c) && c.tagName === "w:r";
+    before.children.push(...said.filter(inText));
+    return said.filter((c) => !inText(c));
+  }
+
   private blocks(nodes: XmlChild[]): XmlChild[] {
     return nodes.flatMap((node): XmlChild[] => {
       if (!isEl(node)) return [node];
       const n = this.ours.number(node);
-      if (n !== undefined) return this.bookmark(node, n, []);
+      if (n !== undefined) return this.beside(node, n, nodes);
       if (node.tagName === "w:p") {
         const about = this.next;
         this.next = undefined;
@@ -850,8 +863,8 @@ class Marker {
         node.children = this.blocks(node.children);
         // Nor does Word open one for plain text and the like with a comment in it.
         const pr = child(node, "w:sdtPr");
-        if (pr && has(pr, "w:text", "w:dropDownList", "w:comboBox", "w:date", "w14:checkbox") && has(node, "w:commentReference")) {
-          without(pr, "w:text", "w:dropDownList", "w:comboBox", "w:date", "w14:checkbox");
+        if (pr && has(pr, ...PLAIN_CONTROL) && has(node, "w:commentReference")) {
+          without(pr, ...PLAIN_CONTROL);
           this.opened = true;
         }
       }
@@ -986,7 +999,7 @@ class Marker {
   private everything(n: XmlEl, row: Sides): void {
     n.children = n.children.flatMap((c): XmlChild[] => {
       const k = isEl(c) ? this.ours.number(c) : undefined;
-      if (k !== undefined) return this.bookmark(c as XmlEl, k, []);
+      if (k !== undefined) return this.beside(c as XmlEl, k, n.children);
       if (isEl(c) && c.tagName === "w:p") {
         this.paragraph(c, row);
         if (this.next) return (this.next = undefined), []; // the row says it for all that is in it
