@@ -558,6 +558,7 @@ let importWarnings: ImportResult["warnings"] | null = null;
 let refreshFidelity: () => void = () => {};
 let syncQat: () => void = () => {}; // enable/disable the quick-access undo/redo
 let resetSaveBaseline: () => void = () => {};
+let setDocTitle: (title: string) => void = () => {};
 let setDocTitleFromFile: (name: string | null) => void = () => {};
 // Filesystem-safe base name for a downloaded export, derived from the document
 // title (assigned in the toolbar block; falls back to "document" when chromeless).
@@ -3810,8 +3811,12 @@ if (toolbar) {
     lastDownloadAt = null;
     refreshSaveState();
   };
+  setDocTitle = (title: string): void => {
+    docTitle = title.trim() || "Untitled document";
+    applyTitle();
+  };
   setDocTitleFromFile = (name: string | null): void => {
-    if (name) { docTitle = stripExt(name); applyTitle(); }
+    if (name) setDocTitle(stripExt(name));
   };
   // Downloaded exports are named after the document title (filesystem-safe).
   currentDocBaseName = (): string => docTitle.replace(/[\\/:*?"<>|]+/g, "_").trim() || "document";
@@ -6994,6 +6999,7 @@ const handle: EditorHandle = {
   getReview: () => editor.getReview(),
   getKnownUsers: () => editor.getKnownUsers(),
   setKnownUsers: (users) => editor.setKnownUsers((fromHost.knownUsers = users)),
+  setDocumentTitle: (title) => setDocTitle(title),
   setSpellcheck: (spellcheck) => {
     editor.setSpellcheck((fromHost.spellcheck = spellcheck));
     refreshReviewButtons();
