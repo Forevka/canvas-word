@@ -82,6 +82,17 @@ describe("tracked changes from Word", () => {
     expect(said(about("one"))).toEqual([["first 0-3"], ["comments-lost"]]);
   });
 
+  it("open in no time where thousands of comments have the same id", () => {
+    const n = 5000;
+    const file = `<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${`<w:comment w:id="1" w:author="Ada">${p(r("x"))}</w:comment>`.repeat(n)}</w:comments>`;
+    const place = `<w:commentRangeStart w:id="1"/>${r("a")}<w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r>`;
+    for (const [body, threads] of [[p(place), 1], [p(place.repeat(10)).repeat(n / 10), n]] as const) {
+      const began = performance.now();
+      expect(open(body, { "word/comments.xml": file }).review.threads).toHaveLength(threads);
+      expect(performance.now() - began).toBeLessThan(10000);
+    }
+  }, 60000);
+
   describe("of equations, which Word tracks in each piece", () => {
     const piece = (text: string, tag?: "w:ins" | "w:del"): string => `<m:r>${tag ? `<${tag} ${by()}><w:rPr/><m:t>${text}</m:t></${tag}>` : `<m:t>${text}</m:t>`}</m:r>`;
     const power = (one: string, two: string, tag?: "w:ins" | "w:del"): string =>

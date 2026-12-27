@@ -393,7 +393,7 @@ class Rewriter {
         const field = this.fields.pop();
         if (field?.by.length && (!field.shown || field.partly)) this.warn("review-fields", "Some fields were added or deleted in tracked changes in a way that can't be shown. They are in the document as if nobody had changed them.");
       } else if (TEXT.includes(c.tagName)) {
-        for (const field of this.fields) {
+        for (const field of this.fields.slice(-50)) { // Word allows 20 in each other
           if (!field.separated) continue;
           field.shown = true;
           field.partly ||= !field.by.every((x) => by.includes(x));
@@ -498,8 +498,8 @@ interface WordComment {
   done?: boolean;
 }
 
-/** The key of a further comment with the same id, in a damaged file. */
-const another = (id: string): string => `${id}\n`;
+/** The key of a comment. In a damaged file several can have the same id: `n` is which of them. */
+const commentKey = (id: string, n: number): string => (n === 0 ? id : `${id}\n${n}`);
 
 function readComments(archive: Archive, part: string): Map<string, WordComment> {
   const rels = parseRelationships(archive.text(relsPartFor(part)) ?? "<Relationships/>", part);
@@ -510,12 +510,14 @@ function readComments(archive: Archive, part: string): Map<string, WordComment> 
   const out = new Map<string, WordComment>();
   const xml = file("comments");
   const root = xml === undefined ? undefined : child(parsePart(xml, "comments.xml"), "w:comments");
+  const sameId = new Map<string, number>();
   for (const c of root ? elsOf(root).filter((n) => n.tagName === "w:comment") : []) {
     const paragraphs = elsOf(c).filter((n) => n.tagName === "w:p");
     const body: Run[] = paragraphs.flatMap((p, i) => [...(i > 0 ? [plainRun("\n")] : []), ...runsOf(p)]);
-    let id = attrOf(c, "w:id") ?? "";
-    while (out.has(id)) id = another(id);
-    out.set(id, {
+    const id = attrOf(c, "w:id") ?? "";
+    const n = sameId.get(id) ?? 0;
+    sameId.set(id, n + 1);
+    out.set(commentKey(id, n), {
       paraId: attrOf(paragraphs.at(-1), "w14:paraId")?.toUpperCase(),
       comment: { id: freshId(), author: userOf(attrOf(c, "w:author")), body: body.length ? body : [plainRun("")], createdAt: timeOf(attrOf(c, "w:date")) },
     });
@@ -661,12 +663,15 @@ function build(imported: Document, marks: Mark[], prefix: string, comments: Map<
   // Comments. Replies are comments of their own in Word, at the same place.
   const threads = new Map<string, CommentThread>();
   const roots = new Map([...comments.values()].flatMap((c) => (c.paraId ? [[c.paraId, c] as const] : [])));
-  const taken = new Set<string>();
+  const placed = new Map<string, number>(); // by id, which of its comments had the last place
   for (const [n, m] of marks.entries()) {
-    let ref = m.ref!;
-    if (m.kind === "comment") while (taken.has(ref) && comments.has(another(ref))) ref = another(ref);
-    const c = m.kind === "comment" ? comments.get(ref) : undefined;
-    if (c) taken.add(ref);
+    let c: WordComment | undefined;
+    if (m.kind === "comment") {
+      const last = placed.get(m.ref!) ?? -1;
+      const now = comments.has(commentKey(m.ref!, last + 1)) ? last + 1 : Math.max(last, 0);
+      placed.set(m.ref!, now);
+      c = comments.get(commentKey(m.ref!, now));
+    }
     const anchor = at.get(n);
     if (!c || !anchor || (c.parent && roots.has(c.parent))) continue;
     threads.set(c.comment.id, { id: freshId(), anchor, status: c.done ? "resolved" : "open", comments: [c.comment] });
