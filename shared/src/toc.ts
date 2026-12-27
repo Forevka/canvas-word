@@ -114,7 +114,7 @@ export function styleNames(doc: Document): (id: string | undefined) => string | 
     while (cur && !headings.has(cur.id)) {
       headings.set(cur.id, undefined);
       path.push(cur.id);
-      if (cur.name && /(?:^|\s)heading\s*\d/i.test(cur.name)) {
+      if (cur.name && /^\s*heading\s*\d/i.test(cur.name)) {
         found = cur.name;
         break;
       }
@@ -143,7 +143,7 @@ export function tocHeadingLevel(p: Paragraph, doc: Document, sw?: TocSwitches, n
 function levelOfStyle(styleId: string | undefined, nameOf: (id: string | undefined) => string | undefined): number | null {
   const direct = styleId?.match(/^heading\s*(\d)$/i);
   if (direct) return Number(direct[1]);
-  const m = nameOf(styleId)?.match(/(?:^|\s)heading\s*(\d)/i);
+  const m = nameOf(styleId)?.match(/^\s*heading\s*(\d)/i);
   return m ? Number(m[1]) : null;
 }
 

@@ -350,13 +350,16 @@ function bibliographyXml(block: CustomBlock, ctx: PartCtx): string {
 export const CONTROL_OPENED = ["control-as-rich-text", "Content controls that hold more than Word allows in their kind, such as several paragraphs in one for plain text, were written as rich text."] as const;
 
 /** Word doesn't open a file in which a control for a line of text, a choice, a date or a box to
- *  tick holds more than that (measured in Word, as is what counts as more). Such a control is
- *  written as one for any content. While it shows its placeholder it may hold anything. */
+ *  tick, or one bound to data, holds more than that (measured in Word, as is what counts as more).
+ *  Such a control is written as one for any content. While it shows its placeholder it may hold anything. */
 function controlXml(props: SdtProps | undefined, content: string, ctx: PartCtx): string {
-  if (props && props.type !== "richText" && !props.placeholder) {
-    const more = props.type === "checkbox" ? /<w:(?:sdt|drawing|pict|object|footnoteReference|endnoteReference)\b/ : /<w:(?:sdt|drawing|pict|object|footnoteReference|endnoteReference|hyperlink|fldSimple|fldChar|sym|ptab)\b/;
-    if (more.test(content) || (content.match(/<w:p[ >/]/g)?.length ?? 0) > 1) {
-      props = { ...props, type: "richText" };
+  if (props && (props.type !== "richText" || props.carried?.["w:dataBinding"]) && !props.placeholder) {
+    const more = props.type === "checkbox" ? /<w:(?:sdt|drawing|pict|object|footnoteReference|endnoteReference)\b/ : /<w:(?:sdt|drawing|pict|object|footnoteReference|endnoteReference|hyperlink|fldSimple|fldChar|sym|ptab)\b|<m:oMath/;
+    // A bookmark around some of its text, but none of ours: those stand for changes, and go again.
+    const marked = /<w:bookmarkStart (?![^>]*w:name="_cwrev)[^>]*>(?!<w:bookmarkEnd )/;
+    if (more.test(content) || marked.test(content) || (content.match(/<w:p[ >/]/g)?.length ?? 0) > 1) {
+      const { "w:dataBinding": _, ...carried } = props.carried ?? {};
+      props = { ...props, type: "richText", carried };
       ctx.warn(...CONTROL_OPENED);
     }
   }
@@ -581,14 +584,17 @@ function paragraphXml(p: Paragraph, ctx: PartCtx): string {
   return el("w:p", pAttrs, body);
 }
 
+/** The form of Word's ids (ST_LongHexNumber). It doesn't open a file with another. */
+export const isLongHex = (id: string | undefined): id is string => id !== undefined && /^[0-9a-f]{8}$/i.test(id);
+
 /** w14:paraId/textId attributes for a paragraph's `<w:p>`, or undefined when the
  *  paragraph has no id or its id was already emitted (paraIds are doc-unique, so a
  *  copy/paste clone must not re-emit a colliding id). Marks the id as seen. */
 function paraIdAttrs(p: Paragraph, ctx: PartCtx): Record<string, string> | undefined {
-  if (!p.paraId || ctx.seenParaIds.has(p.paraId)) return undefined;
+  if (!isLongHex(p.paraId) || ctx.seenParaIds.has(p.paraId)) return undefined;
   ctx.seenParaIds.add(p.paraId);
   const a: Record<string, string> = { "w14:paraId": p.paraId };
-  if (p.textId) a["w14:textId"] = p.textId;
+  if (isLongHex(p.textId)) a["w14:textId"] = p.textId;
   return a;
 }
 
@@ -605,10 +611,10 @@ const effectXml = (b: ImageBlock | ShapeBlock): string => {
  *  it seen. Returns `{}` (not undefined) so it spreads cleanly into an attr literal. */
 function drawingIdAttrs(drawingId: { anchorId?: string; editId?: string } | undefined, ctx: PartCtx): Record<string, string> {
   const anchorId = drawingId?.anchorId;
-  if (!anchorId || ctx.seenDrawingIds.has(anchorId)) return {};
+  if (!isLongHex(anchorId) || ctx.seenDrawingIds.has(anchorId)) return {};
   ctx.seenDrawingIds.add(anchorId);
   const a: Record<string, string> = { "wp14:anchorId": anchorId };
-  if (drawingId?.editId) a["wp14:editId"] = drawingId.editId;
+  if (isLongHex(drawingId?.editId)) a["wp14:editId"] = drawingId.editId;
   return a;
 }
 

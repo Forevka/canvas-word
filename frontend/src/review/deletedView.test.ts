@@ -134,6 +134,18 @@ describe("what suggestions have deleted", () => {
     expect(s.view.changed(s.doc, s.review)).toBe(true);
   });
 
+  it("isn't worked out anew for text far from a paragraph that is divided where it was joined", () => {
+    const s = new Shown(docOf(["a", "b", "c", "d", "e", "f"].map((id) => p(id, `${id} text`)))).cut(["a", 6], ["b", 0]);
+    s.select(["a", 6]).run(splitParagraph());
+    expect(read(s.tree)).toBe("a text//b text/c text/d text/e text/f text");
+    s.select(["f", 0]).run(insertText("far "));
+    expect(s.view.changed(s.doc, s.review)).toBe(false);
+    const { id } = s.doc.blocks[1]!;
+    s.select([id, 1]).run(insertText("near"));
+    expect(s.view.changed(s.doc, s.review)).toBe(true);
+    expect(read(s.tree)).toBe("a text//bnear text/c text/d text/e text/far f text");
+  });
+
   it("isn't counted in lists", () => {
     const list = (id: string): Paragraph => p(id, id, { list: { listId: "l", level: 0 } });
     const s = new Shown(docOf(["a", "b", "c", "d"].map(list), { lists: { l: { id: "l", levels: [{ format: "decimal", text: "%1.", start: 1, indentLeftPx: 24, hangingPx: 24 }] } } as never })).cut(["b", 0], ["c", 0]);

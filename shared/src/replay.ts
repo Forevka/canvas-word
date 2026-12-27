@@ -10,7 +10,7 @@ import { changeOps, orderBySeq, type Change } from "./change";
 import type { BookmarkRange, Document } from "./model/document";
 import { applyOp, type ApplyResult, type MapPosition, type Op } from "./model/ops";
 import type { DocPosition } from "./model/position";
-import { locateParagraph } from "./model/text";
+import { locateParagraph, samePlaces } from "./model/text";
 import { isHiddenBookmark } from "./captions";
 import { mapPlace } from "./review/places";
 import { deserializeDocument, type SerializedDocument } from "./persist/serialize";
@@ -47,7 +47,7 @@ export function rebaseBookmarks(doc: Document, mapPosition: MapPosition, op?: Op
     const { lost: _, ...rest } = r;
     next[name] = { ...rest, start, end, ...(lost ? { lost } : {}) };
   }
-  return changed ? { ...doc, bookmarks: next } : doc;
+  return changed ? samePlaces(doc, { ...doc, bookmarks: next }) : doc;
 }
 
 /** What has to follow `res.inverse` for the bookmarks to be again what they were in
@@ -69,8 +69,8 @@ export function restoreBookmarks(before: Document, res: ApplyResult): Op[] {
 export function applyEdit(doc: Document, op: Op): ApplyResult {
   const res = applyOp(doc, op);
   const { mapPosition: moved } = res; // `res` in the function would keep the whole document in memory for every edit
-  const { inserted } = moved;
-  const mapPosition = Object.assign((p: DocPosition) => moved(p), { ...(inserted ? { inserted } : {}), edit: { op, inverse: res.inverse } });
+  const { inserted, still } = moved;
+  const mapPosition = Object.assign((p: DocPosition) => moved(p), { ...(inserted ? { inserted } : {}), ...(still ? { still } : {}), edit: { op, inverse: res.inverse } });
   return { ...res, doc: rebaseBookmarks(res.doc, mapPosition, op), mapPosition };
 }
 

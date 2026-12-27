@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { Change } from "./change";
 import type { Document, Paragraph, SectionProps } from "./model/document";
-import { textOfRuns } from "./model/text";
+import { blockById, locateParagraph, paragraphsOf, textOfRuns } from "./model/text";
 import type { Op } from "./model/ops";
 import { serializeDocument } from "./persist/serialize";
-import { reconstruct } from "./replay";
+import { applyOps, reconstruct } from "./replay";
 
 const CHAR = { fontFamily: "Georgia", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#000" };
 const PARA = { align: "left" as const, lineHeight: 1.2, spaceBeforePx: 0, spaceAfterPx: 0, indentFirstLinePx: 0, indentLeftPx: 0 };
@@ -24,6 +24,30 @@ const insert = (blockId: string, offset: number, text: string, seq: number): Cha
 });
 
 const bodyText = (doc: Document): string => textOfRuns((doc.blocks[0] as Paragraph).runs);
+
+it("knows where every paragraph is after each kind of edit", () => {
+  let doc: Document = { section: section(), blocks: [para("a", "one"), para("b", "two"), para("c", "three")], bookmarks: { m: { start: { blockId: "b", offset: 1 }, end: { blockId: "b", offset: 2 } } } };
+  const edits: Op[] = [
+    { type: "insertText", at: { blockId: "b", offset: 0 }, text: "x" },
+    { type: "setParaStyle", blockId: "c", patch: { align: "right" } },
+    { type: "splitParagraph", at: { blockId: "a", offset: 1 }, newBlockId: "d" },
+    { type: "insertText", at: { blockId: "c", offset: 0 }, text: "y" },
+    { type: "removeBlock", blockId: "b" },
+    { type: "setRuns", blockId: "c", runs: [{ text: "ythree", style: { ...CHAR, bold: true } }] },
+    { type: "mergeParagraphs", firstBlockId: "a" },
+  ];
+  for (const op of edits) {
+    blockById(doc, "a"); // so that there is something to be out of date
+    doc = applyOps(doc, [op]);
+    const now = doc.blocks as Paragraph[];
+    for (const id of ["a", "b", "c", "d"]) {
+      const at = now.findIndex((b) => b.id === id);
+      expect(blockById(doc, id), `${id} after ${op.type}`).toBe(at < 0 ? undefined : now[at]);
+      expect(locateParagraph(doc, id)).toEqual(at < 0 ? null : { kind: "top", bi: at });
+    }
+    expect(paragraphsOf(doc)).toEqual(now);
+  }
+});
 
 describe("reconstruct (base snapshot + ordered change log)", () => {
   it("folds the change log onto the base to reach the latest version", () => {

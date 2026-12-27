@@ -65,6 +65,12 @@ interface Shown {
   isLoose?: boolean;
 }
 
+interface Group {
+  key: unknown[];
+  text: unknown[];
+  shown: Shown;
+}
+
 const cellsOf = (rows: readonly TableRow[]): TableCell[] => rows.flatMap((r) => r.cells);
 
 /** The cells of the row that a suggestion has taken out, as they were. */
@@ -288,7 +294,7 @@ export interface DeletedView {
 
 export function createDeletedView(): DeletedView {
   let last: Plan | undefined;
-  let made: { ids: string[]; key: unknown[]; plan: Plan; groups: Map<string, { key: unknown[]; shown: Shown }>; isLoose: boolean } | undefined;
+  let made: { ids: string[]; key: unknown[]; plan: Plan; groups: Map<string, Group>; loose: { at: number[]; ids: Set<string>; key: unknown[] } } | undefined;
 
   const same = (a: readonly unknown[], b: readonly unknown[]): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
   const keyOf = (suggestions: readonly Suggestion[], blocks: readonly Block[]): unknown[] => {
@@ -303,22 +309,33 @@ export function createDeletedView(): DeletedView {
     return key;
   };
 
-  /** Typing doesn't change what is shown where, so it is worked out only when blocks or
+  /** For a group that typing can change: the text near it, and where its suggestions are in that. */
+  const textKeyOf = (blocks: readonly unknown[], which: readonly Suggestion[]): unknown[] => [...blocks, ...which.map((s) => s.anchor.start.offset)];
+  const isLooseSame = (doc: Document, { suggestions }: ReviewLayer, { at, ids, key }: NonNullable<typeof made>["loose"]): boolean =>
+    at.length === 0 || same(textKeyOf(at.map((i) => doc.blocks[i]), suggestions.filter((s) => ids.has(s.id))), key);
+
+  /** Typing elsewhere doesn't change what is shown where, so it is worked out only when blocks or
    *  suggestions come or go, and then only for what is near them. */
   const planOf = (doc: Document, review: ReviewLayer): Plan | undefined => {
     const key = keyOf(review.suggestions, doc.blocks);
     if (key.length === 0) return (made = undefined);
-    if (!made || made.isLoose || made.ids.length !== doc.blocks.length || !same(key, made.key) || doc.blocks.some((b, i) => b.id !== made!.ids[i])) {
+    if (!made || made.ids.length !== doc.blocks.length || !same(key, made.key) || doc.blocks.some((b, i) => b.id !== made!.ids[i]) || !isLooseSame(doc, review, made.loose)) {
       const from = deletedBlocks(doc, review);
       const all = [...from.values(), ...review.suggestions.filter((s) => rowTakenFrom(s) !== undefined)];
       const plan: Plan = { after: new Map(), tables: new Set(), rows: new Map() };
-      const groups = new Map<string, { key: unknown[]; shown: Shown }>();
+      const groups = new Map<string, Group>();
+      const [looseBlocks, ids] = [new Set<Block>(), new Set<string>()];
       for (const { which, blocks } of all.length > 0 ? groupsOf(doc, all) : []) {
         const own = [...keyOf(which, blocks), ...blocks.map((b) => b.id)];
         const name = which[0]!.id;
         const kept = made?.groups.get(name);
-        const group = kept && !kept.shown.isLoose && same(kept.key, own) ? kept : { key: own, shown: shownIn(withDeleted({ ...doc, blocks: blocks.map(marked) }, review, which).blocks, from, blocks, which) };
+        const text = textKeyOf(blocks, which);
+        const group = kept && same(kept.key, own) && (!kept.shown.isLoose || same(kept.text, text)) ? kept : { key: own, text, shown: shownIn(withDeleted({ ...doc, blocks: blocks.map(marked) }, review, which).blocks, from, blocks, which) };
         groups.set(name, group);
+        if (group.shown.isLoose) {
+          for (const b of blocks) looseBlocks.add(b);
+          for (const s of which) ids.add(s.id);
+        }
         for (const { at, item, table } of group.shown.after) {
           const items = plan.after.get(at);
           if (items) items.push(item);
@@ -327,7 +344,8 @@ export function createDeletedView(): DeletedView {
         }
         for (const [id, rows] of group.shown.rows) plan.rows.set(id, rows);
       }
-      made = { ids: doc.blocks.map((b) => b.id), key, plan, groups, isLoose: [...groups.values()].some((g) => g.shown.isLoose) };
+      const at = looseBlocks.size > 0 ? doc.blocks.flatMap((b, i) => (looseBlocks.has(b) ? [i] : [])) : [];
+      made = { ids: doc.blocks.map((b) => b.id), key, plan, groups, loose: { at, ids, key: textKeyOf(at.map((i) => doc.blocks[i]), review.suggestions.filter((s) => ids.has(s.id))) } };
     }
     return made.plan.after.size + made.plan.rows.size > 0 ? made.plan : undefined;
   };

@@ -14,6 +14,11 @@ export class RefusedError extends Error {
   }
 }
 
+/** Nothing is wrong with what was asked; it may work later. The message is for whoever asked. */
+export class BusyError extends Error {
+  readonly statusCode = 503;
+}
+
 /** Shown to people, in the middle of a sentence. */
 const impossible = (cause: unknown): RefusedError => new RefusedError(400, "it can't be stored", { cause });
 

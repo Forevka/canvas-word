@@ -98,7 +98,8 @@ export function withoutPageNumber(runs: Run[]): Run[] {
 export const px = (n: number): string => `${Math.round(n * 100) / 100}px`;
 /** Values come from files, so only what can't leave the declaration gets through. */
 export const color = (c: string): string => (/^[#\w]+$|^(rgb|hsl)a?\([\d.,%\s/]+\)$/.test(c) ? c : "inherit");
-export const border = (b: CellBorder | undefined, length = px): string => (b ? `${length(Math.max(0.5, b.widthPx))} ${{ single: "solid", double: "double", dashed: "dashed", dotted: "dotted" }[b.style ?? "single"]} ${color(b.color)}` : "none");
+// A double line counts with both its lines and the gap between them.
+export const border = (b: CellBorder | undefined, length = px): string => (b ? `${length(Math.max(0.5, b.widthPx) * (b.style === "double" ? 3 : 1))} ${{ single: "solid", double: "double", dashed: "dashed", dotted: "dotted" }[b.style ?? "single"]} ${color(b.color)}` : "none");
 
 /** The shading and lines of a cell, and where its text stands. */
 export function cellCss(c: Pick<TableCell, "shading" | "vAlign" | "borders">, length = px): string[] {
