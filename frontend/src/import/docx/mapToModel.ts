@@ -33,7 +33,7 @@ import type {
   ShapeDash,
   ShapePath,
   ShapePreset,
-  ShapeStroke,
+  ShapeStroke, ShapeTextBody,
   TabAlign,
   TableBlock,
   TableCell,
@@ -831,6 +831,7 @@ export function createMapper(
     fill?: { color: string } | { none: true };
     stroke?: { color: string; widthPt: number; dash?: string } | { none: true };
     text?: IRBlock[];
+    body?: Pick<ShapeTextBody, "insetsPx" | "anchor">;
     group?: IRShapeGroup;
   }
 
@@ -891,7 +892,7 @@ export function createMapper(
       if (paras.length < mapped.length) {
         warnings.add("shape-text-nonpara-dropped", "A text box contained non-paragraph content (e.g. a picture) that was dropped — only paragraphs are supported.");
       }
-      if (paras.length > 0) shape.text = { blocks: paras };
+      if (paras.length > 0) shape.text = { blocks: paras, ...parts.body };
     }
     // Group container (wpg:wgp): map the child coordinate space + members recursively.
     // A member without an explicit a:xfrm/a:ext has a zero-size rect — skip it (with a
