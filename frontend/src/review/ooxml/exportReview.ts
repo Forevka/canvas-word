@@ -7,8 +7,8 @@
 //  3. turn the bookmarks into w:ins, w:del, w:rPrChange and comments.
 import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from "fflate";
 import {
-  applyEdit, applyOp, applyStylePatchToRuns, blockById, byParagraph, containerOf, insertRunsInRuns, isPageLayout, isParagraphLook, locateParagraph, newestFirst, paragraphAt, rangesOf, rebaseReview, replaceParagraphAt, sliceRuns, soundDocument, soundReview, statesBefore, structuralRejectOps, textOfRuns, userDisplayName,
-  type Block, type BookmarkRange, type CharStyle, type CommentThread, type DocPosition, type Document, type Op, type Paragraph, type ParaStyle, type ReviewLayer, type Suggestion, type TableRow, type UserInfo,
+  applyEdit, applyOp, applyStylePatchToRuns, blockById, byParagraph, containerOf, insertRunsInRuns, isFormField, isPageLayout, isParagraphLook, locateParagraph, newestFirst, paragraphAt, rangesOf, rebaseReview, replaceParagraphAt, sliceRuns, soundDocument, soundReview, statesBefore, structuralRejectOps, textOfRuns, userDisplayName,
+  type Block, type BookmarkRange, type CharStyle, type CommentThread, type DocPosition, type Document, type Op, type Paragraph, type ParaStyle, type ReviewLayer, type Suggestion, type TableRow, type UserInfo
 } from "@cw/shared";
 import { CONTROL_OPENED } from "../../export/docx/documentXml";
 import { runExport as exportPlain, type CjkExportConfig } from "../../export/pipeline";
@@ -17,7 +17,7 @@ import type { CustomFontPayload } from "../../fonts/customRegistry";
 import { prepareCompared, stand, type Compared } from "./compared";
 // For headless use, next to the export: what can take long on a large document.
 export { bakeSuggestions, documentText, generateTocIntoDoc } from "@cw/shared";
-import { attrOf, child, elsOf, find, freePrefix, has, isEl, make, parsePart, without, writePart, type XmlChild, type XmlEl } from "./xml";
+import { attrOf, child, elsOf, find, freePrefix, has, isEl, make, markName, parsePart, without, writePart, type XmlChild, type XmlEl } from "./xml";
 
 /** Like the exporter's, and with `review` a .docx has it as tracked changes and comments. So
  *  it has what a comparison found, with `compared`. */
@@ -471,6 +471,7 @@ function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
   // text when that is refused. So the text is there twice: as it was, deleted, and as it is, added.
   const asText = new Set<string>();
   const twice: { mark: Mark; blockId: string; from: number; to: number }[] = [];
+  const inControl = (p: Paragraph): boolean => p.runs.some((r) => r.style.sdtPath?.some((id) => !isFormField(doc.sdts?.[id])));
   for (const s of review.suggestions.filter((x) => x.kind === "format" && changesLink(x))) {
     const all = [...lists(doc.blocks)].flat().filter((b): b is Paragraph => b.kind === "paragraph");
     const piecesOf = (id: string): { p: Paragraph; from: number; to: number }[] => {
@@ -479,7 +480,7 @@ function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
     const within = (kind: Suggestion["kind"], p: Paragraph): { x: Suggestion; from: number; to: number }[] =>
       review.suggestions.filter((x) => x.kind === kind).flatMap((x) => piecesOf(x.id).filter((q) => q.p === p).map(({ from, to }) => ({ x, from, to })));
     const pieces = piecesOf(s.id);
-    if (pieces.length === 0 || pieces.some(({ p }) => p.runs.some((r) => r.style.sdtPath?.length))) continue; // said below
+    if (pieces.length === 0 || pieces.some(({ p }) => inControl(p))) continue; // said below
     asText.add(s.id);
     // Last first, so that places stay. What was added with the text has no older form.
     for (const { p, from, to } of pieces.reverse()) {
@@ -507,7 +508,7 @@ function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
   const paragraphs = new Map([...lists(doc.blocks)].flat().flatMap((b) => (b.kind === "paragraph" ? [[b.id, b] as const] : [])));
   const lengthOf = (id: string): number => textOfRuns(paragraphs.get(id)!.runs).length;
   const bookmarks: Record<string, BookmarkRange> = { ...doc.bookmarks };
-  const put = (mark: Mark, start: DocPosition, end: DocPosition): void => void (bookmarks[prefix + (marks.push(mark) - 1)] = { start, end });
+  const put = (mark: Mark, start: DocPosition, end: DocPosition): void => void (bookmarks[markName(prefix, marks.push(mark) - 1, mark.kind)] = { start, end });
   for (const { mark, blockId, whole, textOnly } of spots) {
     if (!paragraphs.has(blockId)) { unsupported(); continue; }
     const start = { blockId, offset: 0 };
@@ -528,7 +529,6 @@ function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
     if (i === undefined || j === undefined) return undefined;
     return inOrder.slice(i, j + 1).map((p, k) => ({ p, from: k === 0 ? start.offset : 0, to: i + k === j ? end.offset : lengthOf(p.id) })).filter((x) => x.to > x.from);
   };
-  const inControl = (p: Paragraph): boolean => p.runs.some((r) => r.style.sdtPath?.length);
 
   /** What was deleted where that can't be tracked: it is taken out, as the warnings say. */
   const deleted: { blockId: string; from: number; to: number }[] = [];

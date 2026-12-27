@@ -115,6 +115,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Version history** is under File too, and hosts can open it with `showHistory()`.
 - Server: **`minProtocol`** (`MIN_PROTOCOL`) closes tabs that still have an old editor, with a message to reload. Leave it at
   1 until all of your editors are updated ([DEPLOY.md](docs/DEPLOY.md#closing-tabs-with-an-old-editor)).
+- **Form fields of older Word forms.** Check boxes, text fields and drop-down lists (FORMCHECKBOX, FORMTEXT, FORMDROPDOWN) can be
+  ticked, filled in and chosen from, and are the same fields in the file that is saved, so that Word's form still works. Before,
+  the boxes and lists were missing without a word, and what was filled in was only text.
 
 ### Changed
 - **The editor is about 30 kB smaller to download** (gzipped). The example document, which only an editor with no
@@ -262,6 +265,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - Spaced Hebrew letters lay over each other in the PDF in fonts that shift letters into place.
 - Non-breaking spaces of justified lines were widened on screen, so those lines ran past the margin. They keep their
   width, as in Word.
+- Undoing a tick, a choice or a date in a content control that somebody else had changed since left both in it, such as two boxes. What
+  the other one has set stays now.
 - **Enter after a page break no longer starts another page.** After Ctrl+Enter every new paragraph had a page break of its own.
   The same goes for a column break, for pasting several lines there, and for a picture or table put into that paragraph.
   "Page break before" isn't repeated either, whether it comes from a Word file or from a style.
