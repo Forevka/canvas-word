@@ -3571,6 +3571,18 @@ function layoutDocument(
       }
       if (out) b.lines = out;
       if (b.table) for (const row of b.table.rows) for (const cell of row.cells) for (const cb of cell.blocks) resolveBlockTokens(cb, page);
+      if (b.shape) b.shape = resolveShapeTokens(b.shape, page);
+    };
+    // The fields of a text box, copied as above.
+    const resolveShapeTokens = (shape: PlacedShape, page: PageNumber): PlacedShape => {
+      const out = { ...shape };
+      if (shape.text) {
+        const blocks = shape.text.blocks.map((b) => ({ ...b }));
+        for (const b of blocks) resolveBlockTokens(b, page);
+        out.text = { ...shape.text, blocks };
+      }
+      if (shape.children) out.children = shape.children.map((c) => ({ ...c, shape: resolveShapeTokens(c.shape, page) }));
+      return out;
     };
     for (const pg of pages) for (const b of pg.blocks) resolveBlockTokens(b, pg);
   }
