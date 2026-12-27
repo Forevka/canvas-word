@@ -28,7 +28,7 @@ import type { CompareResult, EditorHandle, TextFormat, TrackedExport, WordCanvas
 import { buildShell } from "./app/shell";
 import { ensureWordCanvasStyles } from "./ui/styles";
 import { pressedByKey, showContextMenu, type MenuEntry } from "./ui/contextMenu";
-import { columnsMenu, sectionBreakMenu, watermarkMenu } from "./ui/layoutMenus";
+import { columnsMenu, pageNumberMenu, sectionBreakMenu, watermarkMenu } from "./ui/layoutMenus";
 import { caretRect, columnAt } from "./layout/geometry";
 import { createFloatingFormatBar } from "./ui/floatingFormatBar";
 import { createContextToolbarManager } from "./ui/contextToolbar";
@@ -36,6 +36,8 @@ import { createSurfaceManager, type SurfaceHandle } from "./ui/surfaceManager";
 import { showInputDialog } from "./ui/inputDialog";
 import type { SettingsGroup } from "./ui/settingsDialog";
 import { linkFromField } from "./editor/links";
+import { formatUnit, lengthUnit, setLengthUnit, unitToPx, type LengthUnit } from "./ui/units";
+import { dateExample, dateForms, ownLocale } from "./ui/dateForms";
 import { readPref, writePref } from "./ui/prefs";
 import { isOnByDefault, type AutoformatRule } from "./editor/autoformat";
 import { languagesOf, proofingOf, setProofing, type Ranges } from "./editor/proofing";
@@ -98,6 +100,8 @@ import {
   insertEquation,
   insertInlineEquation,
   insertSymbolCmd,
+  insertText,
+  insertFieldCmd,
   insertTable,
   insertTableRowCmd,
   insertTableColumnCmd,
@@ -160,7 +164,7 @@ import { setHeadingNumberingCmd, updateCaptionListCmd, updateCaptionListsCmd } f
 import { headingNumberingOf, isHiddenBookmark, listMarkers, shownSuggestions, suggestionCards } from "@cw/shared";
 import { defaultStylesheet, styleById, styleType, WORD_COMPAT } from "@cw/shared";
 import { bulletListDefinition, defaultListDefinition, numberListDefinition, paragraphsOf, textOfRuns } from "@cw/shared";
-import { blockById, containerListOf, locateParagraph, withTableLines } from "@cw/shared";
+import { blockById, containerListOf, containerOf, locateParagraph, withTableLines } from "@cw/shared";
 import type { RowProps, TableBlock, TableCell } from "@cw/shared";
 import { ICONS } from "./ui/icons";
 import { readRecent, pushRecent } from "./ui/recentList";
@@ -952,7 +956,7 @@ const connectSync = (docId: string, startVersion: number, cursor?: string, share
     // Whichever editor is showing the document: a change of rights rebuilds it.
     editor: {
       getDocument: () => editor.getDocument(),
-      applyRemote: (next, via) => editor.applyRemote(next, via),
+      applyRemote: (next, via, ownEnd, by) => editor.applyRemote(next, via, ownEnd, by),
       applyRemoteReviewOp: (op) => editor.applyRemoteReviewOp(op),
       seedReview: (layer) => editor.seedReview(layer),
       setPeerPresence: (siteId, user, selection) => editor.setPeerPresence(siteId, user, selection),
@@ -1226,7 +1230,22 @@ const exportReviewed = (format: ExportFormat, tracked: TrackedExport = "reject")
 const toolbarExport: TrackedExport = runtime.onSave ? (runtime.saveTracked ?? "reject") : "keep";
 const blobFor = (format: ExportFormat, bytes: Uint8Array): Blob =>
   new Blob([bytes as BlobPart], { type: format === "pdf" ? PDF_MIME : DOCX_MIME });
-const sayWhatIsMissing = (warnings: ExportWarning[]): void => {
+const sayWhatIsMissing = (warnings: ExportWarning[], format: ExportFormat = "pdf"): void => {
+  // Linked images blocked by the host's CORS policy embed as gray placeholder
+  // boxes — raise a visible notice so it isn't a silent surprise (the editor
+  // shows the images fine; only reading their bytes for export is CORS-gated).
+  const extImg = warnings.find((w) => w.code === "image-external-unfetchable");
+  if (extImg) {
+    const n = extImg.count;
+    showNotice(
+      `${n} linked image${n === 1 ? "" : "s"} couldn't be embedded in the ${format.toUpperCase()} — the image host didn't ` +
+        `allow this site to read them (a CORS restriction), so they appear as gray boxes. They still show in the editor.`,
+      "warning",
+    );
+  }
+  if (format === "pdf" && warnings.some((w) => w.code === "image-format-unsupported" || (w.code === "image-unresolved" && !extImg))) {
+    showNotice("One or more pictures couldn't be drawn in the PDF, which has a box in their place. Insert them again as PNG or JPEG.", "warning");
+  }
   const missing = warnings.find((w) => w.code === "character-missing")?.detail?.split(" ");
   if (missing) showNotice(`No font here has these characters, so the PDF shows \u25a1 instead: ${missing.slice(0, 20).join(" ")}${missing.length > 20 ? " \u2026" : ""}`, "warning");
 };
@@ -2363,19 +2382,7 @@ if (toolbar) {
       const { bytes, warnings } = await exportReviewed(format, format === "docx" ? toolbarExport : "reject");
       busy.done();
       if (warnings.length > 0) console.warn(`[export-${format}] warnings`, warnings);
-      // Linked images blocked by the host's CORS policy embed as gray placeholder
-      // boxes — raise a visible notice so it isn't a silent surprise (the editor
-      // shows the images fine; only reading their bytes for export is CORS-gated).
-      const extImg = warnings.find((w) => w.code === "image-external-unfetchable");
-      if (extImg) {
-        const n = extImg.count;
-        showNotice(
-          `${n} linked image${n === 1 ? "" : "s"} couldn't be embedded in the ${format.toUpperCase()} — the image host didn't ` +
-            `allow this site to read them (a CORS restriction), so they appear as gray boxes. They still show in the editor.`,
-          "warning",
-        );
-      }
-      sayWhatIsMissing(warnings);
+      sayWhatIsMissing(warnings, format);
       const blob = blobFor(format, bytes);
       // With an embedder onSave hook, hand off the file instead of downloading;
       // the host routes it to its own pipeline (upload, persist, custom download).
@@ -2536,7 +2543,18 @@ if (toolbar) {
         set: (v) => setChromePref(v as ChromePreset),
       });
     }
-    if (appearance.length > 0) groups.push({ title: "Appearance", rows: appearance });
+    appearance.push({
+      id: "appearance.units",
+      label: "Lengths in",
+      hint: "For the ruler and the sizes of pages, margins and objects.",
+      options: [
+        { value: "cm", label: "Centimetres" },
+        { value: "in", label: "Inches" },
+      ],
+      get: () => lengthUnit(),
+      set: (v) => { setLengthUnit(v as LengthUnit); refreshRuler(); },
+    });
+    groups.push({ title: "Appearance", rows: appearance });
     if (!readonly) {
       const row = (rule: AutoformatRule, label: string, hint: string): SettingsGroup["rows"][number] => ({
         id: `autoformat.${rule}`,
@@ -2960,23 +2978,53 @@ if (toolbar) {
     const id = editor.getSelectedObject();
     if (id) editor.dispatch(caretBehindObject(id));
   };
-  // Before the button's own listener. A `block` is a table, break, drawing or list, which only the
-  // body of the document takes.
+  // Before the button's own listener. A `block` is a table, break, drawing or list, which a
+  // table cell doesn't take.
   const inserts = (button: HTMLButtonElement, block = false): HTMLButtonElement => {
     button.addEventListener("click", (e) => {
       const id = editor.getSelectedObject();
-      if (!id || !block || editor.getDocument().blocks.some((b) => b.id === id)) return behindObject();
+      if (!id || !block || containerOf(editor.getDocument(), id)) return behindObject();
       e.stopImmediatePropagation();
-      showNotice("That can't go into a table cell, a header or a footer. Click in the text where it should go.", "info");
+      showNotice("That can't go into a table cell. Click in the text where it should go.", "info");
     }, { capture: true });
     return button;
   };
+  const insertDate = (format: string, locale: string, update: boolean): void => {
+    if (update) editor.dispatch(insertFieldCmd({ type: "DATE", format }, undefined, locale));
+    // Plain text of that language too, or the month is marked as misspelled.
+    else editor.dispatch((state) => insertText(dateExample(format, locale))({ ...state, pendingStyle: { ...state.pendingStyle, lang: { val: locale } } }));
+    editor.focus();
+  };
+  const openDateDialog = (): void => {
+    void import("./ui/dateDialog").then(({ showDateDialog }) => {
+      if (!teardown.signal.aborted) showDateDialog({ surfaces, onApply: insertDate, onClose: () => editor.focus() });
+    });
+  };
+  // As in Word: today, in figures, as a date that updates.
+  window.addEventListener(
+    "keydown",
+    (e) => {
+      if (e.defaultPrevented || !e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey || !keyMatches("d", e) || !surfaces.ownsEvent(e) || !canType()) return;
+      e.preventDefault();
+      const locale = ownLocale();
+      behindObject();
+      insertDate(dateForms(locale)[1]!, locale, true);
+    },
+    { signal: teardown.signal },
+  );
   group(insert, "Pages");
   inserts(btn(ICONS.pageBreak, "Page break (Ctrl+Enter)", () => {
     editor.dispatch(insertPageBreak());
     editor.focus();
   }), true);
   const breakBtn = inserts(btn(ICONS.sectionBreak, "Section break", () => menuUnder(breakBtn, sectionBreakMenu(editor)), true), true);
+  group(insert, "Header & Footer");
+  btn(ICONS.header, "Header", () => editor.openHeaderFooter("header"));
+  btn(ICONS.footer, "Footer", () => editor.openHeaderFooter("footer"));
+  const pageNumberBtn = btn(ICONS.pageNumber, "Page number", () => menuUnder(pageNumberBtn, pageNumberMenu(editor)), true);
+  group(insert, "Text");
+  const dateBtn = inserts(bigBtn(ICONS.sdtDate, "Date", "Today's date (Alt+Shift+D)", () => openDateDialog()));
+  enable(dateBtn, () => editor.getMode() !== "view", "the document can't be changed now");
   group(insert, "Tables");
   const insTableBtn = btn(ICONS.table, "Insert table", () => {}, true);
   inserts(insTableBtn, true).addEventListener("click", () => tableGridPopover(insTableBtn));
@@ -3381,7 +3429,7 @@ if (toolbar) {
     loadingMailings ??= import("./mailMerge/mailings").then(({ createMailings }) => createMailings({
       root: shell.root, surfaces, editor: () => editor, mount: mountReadonly, document: () => bakeReview(editor.getDocument(), editor.getReview(), "reject"), name: currentDocBaseName,
       openMenu: (items) => menuUnder(mergeFieldBtn, menu(items)),
-      fonts: config.fonts, cjk: config.cjk, notice: (text) => showNotice(text, "info"),
+      fonts: config.fonts, cjk: config.cjk, notice: (text) => showNotice(text, "info"), missing: sayWhatIsMissing,
       save: (letters, name) => { downloadBlob(letters, name); features.used("mailMerge"); },
     })).catch((e: unknown) => {
       loadingMailings = undefined; // another click tries again
@@ -5291,14 +5339,16 @@ if (toolbar) {
         label: k, title: `${k} margins`, on: false,
         onClick: () => { const m = PL_MARGINS[k]!; applyPage((g) => { g.marginPx = { top: m, right: m, bottom: m, left: m }; }); },
       }))));
-      const inch = (px: number): number => Math.round((px / PX_PER_INCH) * 100) / 100;
+      const unit = lengthUnit();
+      const shown = (px: number): number => Number(formatUnit(px, unit));
+      const most = unit === "cm" ? 15 : 6;
       insRow(sec, "Top / Btm", insPair(
-        insDecimal(inch(geo.marginPx.top), 0, 6, 0.1, (v) => applyPage((g) => { g.marginPx = { ...g.marginPx, top: Math.round(v * PX_PER_INCH) }; })),
-        insDecimal(inch(geo.marginPx.bottom), 0, 6, 0.1, (v) => applyPage((g) => { g.marginPx = { ...g.marginPx, bottom: Math.round(v * PX_PER_INCH) }; })),
+        insDecimal(shown(geo.marginPx.top), 0, most, 0.1, (v) => applyPage((g) => { g.marginPx = { ...g.marginPx, top: Math.round(unitToPx(v, unit)) }; })),
+        insDecimal(shown(geo.marginPx.bottom), 0, most, 0.1, (v) => applyPage((g) => { g.marginPx = { ...g.marginPx, bottom: Math.round(unitToPx(v, unit)) }; })),
       ));
       insRow(sec, "Left / Rt", insPair(
-        insDecimal(inch(geo.marginPx.left), 0, 6, 0.1, (v) => applyPage((g) => { g.marginPx = { ...g.marginPx, left: Math.round(v * PX_PER_INCH) }; })),
-        insDecimal(inch(geo.marginPx.right), 0, 6, 0.1, (v) => applyPage((g) => { g.marginPx = { ...g.marginPx, right: Math.round(v * PX_PER_INCH) }; })),
+        insDecimal(shown(geo.marginPx.left), 0, most, 0.1, (v) => applyPage((g) => { g.marginPx = { ...g.marginPx, left: Math.round(unitToPx(v, unit)) }; })),
+        insDecimal(shown(geo.marginPx.right), 0, most, 0.1, (v) => applyPage((g) => { g.marginPx = { ...g.marginPx, right: Math.round(unitToPx(v, unit)) }; })),
       ));
       const colCount = geo.columns?.count ?? 1;
       insRow(sec, "Columns", insSelect(
@@ -5383,7 +5433,10 @@ if (toolbar) {
         },
       ));
       if (pw?.type === "pct") insRow(sec, "Width %", insNumber(Math.round(pw.value), 5, 100, (n) => editor.dispatch(setTablePreferredWidthAtSelectionCmd({ type: "pct", value: Math.min(100, Math.max(5, n)) }))));
-      else if (pw?.type === "px") insRow(sec, "Width (in)", insDecimal(Math.round((pw.value / PX_PER_INCH) * 100) / 100, 0.5, 20, 0.1, (n) => editor.dispatch(setTablePreferredWidthAtSelectionCmd({ type: "px", value: Math.round(n * PX_PER_INCH) }))));
+      else if (pw?.type === "px") {
+        const unit = lengthUnit(); // the one that the row is labelled with, when the value comes
+        insRow(sec, `Width (${unit})`, insDecimal(Number(formatUnit(pw.value, unit)), 0.5, 60, 0.1, (n) => editor.dispatch(setTablePreferredWidthAtSelectionCmd({ type: "px", value: Math.round(unitToPx(n, unit)) }))));
+      }
 
       // Table alignment.
       const tAlign = table.align ?? "left";
@@ -5890,6 +5943,9 @@ if (toolbar) {
         { kind: "item", label: "Table", onClick: () => editor.dispatch(insertTable(3, 3)) },
         { kind: "item", label: "Picture…", onClick: () => pickAndInsertImage() },
         { kind: "item", label: "Page break", onClick: () => editor.dispatch(insertPageBreak()) },
+        { kind: "item", label: "Header", onClick: () => editor.openHeaderFooter("header") },
+        { kind: "item", label: "Footer", onClick: () => editor.openHeaderFooter("footer") },
+        { kind: "submenu", label: "Page number", items: pageNumberMenu(editor) },
         { kind: "item", label: "Table of contents", onClick: () => editor.dispatch(insertTocCmd()) },
         { kind: "item", label: "Footnote", onClick: () => editor.dispatch(insertFootnoteCmd()) },
         { kind: "item", label: "Citation…", feature: "citations", onClick: () => editor.openCitation() },
@@ -6252,7 +6308,7 @@ if (toolbar) {
       // inch ticks + numbers, measured from the left edge of each column (Word's 0)
       // Ticks hang from the top of the ruler band; numbers sit in the lower half
       // so they never overlap the tick lines.
-      const inch = PX_PER_INCH * zoom;
+      const inch = unitToPx(1, lengthUnit()) * zoom;
       const tickTop = RULER_TICK_START; // top of the page band
       const tickBot = RULER_TICK_LEN;   // bottom of the major tick (6 px, upper half only)
       const halfTickBot = RULER_HALF_TICK_LEN; // bottom of the half-inch tick (4 px)
@@ -6395,7 +6451,7 @@ if (toolbar) {
       ctx.fillStyle = config.theme.ruler.content;
       ctx.fillRect(4, cT, W - 8, cB - cT);
       // inch ticks + numbers, measured from the top content edge (Word's 0)
-      const inch = PX_PER_INCH * zoom;
+      const inch = unitToPx(1, lengthUnit()) * zoom;
       const tickLeft = RULER_TICK_START;
       const tickRight = RULER_TICK_LEN; // major tick (6 px)
       const halfTickRight = RULER_HALF_TICK_LEN; // half-inch tick (4 px)
@@ -6811,6 +6867,9 @@ if (!readonly) {
           { kind: "sep" },
           { kind: "item", label: "Table", onClick: insert(insertTable(3, 3)) },
           { kind: "item", label: "Page break", onClick: insert(insertPageBreak()) },
+          { kind: "item", label: "Header", onClick: () => editor.openHeaderFooter("header") },
+          { kind: "item", label: "Footer", onClick: () => editor.openHeaderFooter("footer") },
+          { kind: "submenu", label: "Page number", items: pageNumberMenu(editor) },
           { kind: "item", label: "Table of contents", onClick: insert(insertTocCmd()) },
           { kind: "item", label: "Footnote", onClick: insert(insertFootnoteCmd()) },
           { kind: "item", label: "Citation…", feature: "citations", onClick: () => editor.openCitation() },

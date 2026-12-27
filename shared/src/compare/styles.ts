@@ -12,7 +12,7 @@ export interface StyleChange<S> {
 
 /** What the text is or what it belongs to, and what can't be seen. */
 const NOT_LOOKS: ReadonlySet<string> = new Set<keyof CharStyle | keyof ParaStyle>([
-  "fieldId", "footnoteRef", "endnoteRef", "sdtPath", "equation", "symbol", "lang", "noProof", "snapToGrid", "charStyleId", "kerningMinPx",
+  "fieldId", "footnoteRef", "endnoteRef", "noteMark", "sdtPath", "equation", "symbol", "lang", "noProof", "snapToGrid", "charStyleId", "kerningMinPx",
   "fontFamilyComplexScript", "fontFamilyEastAsia",
   "rtl", // saving adds it to Hebrew and Arabic typed here, which then looks the same
   "carried", "tocEntry", "sectionBreak", "outlineLevel", "listCleared", "bordersCleared", "shadingCleared", "highlightCleared",

@@ -119,10 +119,11 @@ function normalizeCrop(c: NonNullable<ImageBlock["crop"]>): NonNullable<ImageBlo
 }
 
 export type Op =
-  /** `suggestion` is the id of the suggested insertion that the text is part of. */
-  | { type: "insertText"; at: DocPosition; text: string; style?: CharStyle; suggestion?: string }
+  /** `suggestion` is the id of the suggested insertion that the text is part of. `continues`: right
+   *  before it is what the same person typed, and what others put there at that moment goes behind it. */
+  | { type: "insertText"; at: DocPosition; text: string; style?: CharStyle; suggestion?: string; continues?: true }
   /** `back`: undoing puts text back that was deleted here, and what was on it returns. */
-  | { type: "insertRuns"; at: DocPosition; runs: Run[]; suggestion?: string; back?: true }
+  | { type: "insertRuns"; at: DocPosition; runs: Run[]; suggestion?: string; back?: true; continues?: true }
   | { type: "deleteRange"; blockId: string; start: number; end: number }
   /** Restyle a paragraph by writing its runs. With `range`, only that stretch: this is
    *  what a restyle becomes when its paragraph has meanwhile been merged. */
@@ -334,6 +335,7 @@ export function styleEq(a: CharStyle, b: CharStyle): boolean {
     !!a.highlightCleared === !!b.highlightCleared &&
     a.footnoteRef === b.footnoteRef && // adjacent refs must never merge into one run
     a.endnoteRef === b.endnoteRef &&
+    !!a.noteMark === !!b.noteMark &&
     sdtPathEq(a.sdtPath, b.sdtPath) && // content-control boundaries (incl. nesting) survive normalization
     a.fieldId === b.fieldId && // inline-field boundaries survive normalization
     a.equation === b.equation && // inline equations are atomic — never merge (reference identity)

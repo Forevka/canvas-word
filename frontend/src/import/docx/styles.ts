@@ -125,7 +125,7 @@ export function parseStylesXml(xmlText: string, warnings: WarningSink): StylesDa
     const def: StyleDef = {
       id,
       type,
-      rPr: rPrEl ? decodeRunProps(rPrEl) : {},
+      rPr: rPrEl ? decodeRunProps(rPrEl, type === "character") : {},
       pPr: pPrEl ? decodeParaProps(pPrEl, warnings) : {},
     };
     const carried = carry(style, CARRY.style);

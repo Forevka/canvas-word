@@ -17,6 +17,8 @@ import { gzipSync } from "node:zlib";
 import { strToU8, zipSync } from "fflate";
 import { build } from "vite-latest";
 import { checkCaretInView } from "./caret.mjs";
+import { checkHeaders } from "./headers.mjs";
+import { checkPictures } from "./pictures.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const frontend = join(here, "../../frontend");
@@ -241,6 +243,7 @@ try {
     assert(docx.size > 1000 && pdf.size > 1000);
   });
 
+  await step("a PDF has transparent PNGs, GIFs and WebPs as they look, and says when a picture is missing", () => checkPictures(page));
   await step("downloads are named after the title the document has now", async () => {
     const name = async (title) => {
       await page.evaluate((t) => a.setDocumentTitle(t), title);
@@ -1069,8 +1072,8 @@ try {
       "right click: Edit Field (REF)…",
       "right click: Edit Field (PAGEREF)…",
       "floating bar: Number this equation",
-      "kinds of field: Cross-reference — text (REF)",
-      "kinds of field: Cross-reference — page (PAGEREF)",
+      "kinds of field: Cross-reference: the text",
+      "kinds of field: Cross-reference: the page",
       "ribbon: References/Bibliography — insert the list of the sources that are cited, which keeps itself up to date",
       "ribbon: References/Citation style",
       "ribbon: References/Insert citation (Ctrl+Alt+C)",
@@ -1383,6 +1386,7 @@ try {
   await reading.goto(origin);
   await reading.waitForFunction(() => window.loaded);
   await checkCaretInView(reading, step);
+  await checkHeaders(reading, step);
   await reading.close();
 
   await step("nothing left the page's origin, and nothing threw", () => {

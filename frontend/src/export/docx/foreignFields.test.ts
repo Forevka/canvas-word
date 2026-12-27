@@ -296,6 +296,19 @@ describe("a field that the host works out", () => {
     expect(bodyOf(now)).toEqual([`${CHART} = new`]);
   });
 
+  it("keeps all its paragraphs when there is a table among them, saved three times", () => {
+    const cell = `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="5000" w:type="dxa"/></w:tcPr>${p(run("cell"))}</w:tc></w:tr></w:tbl>`;
+    const read = opened(p(opens(CHART) + run("one")) + cell + p(run("two") + mark("end")) + p(run("after")));
+    const made = updated(opened(p(field(CHART, run("old"))) + p(run("after"))), p(run("one")) + cell + p(run("two")));
+    for (let doc of [read, made]) for (let i = 0; i < 3; i++) {
+      const xml = strFromU8(unzipSync(writeDocx(doc).bytes)["word/document.xml"]!);
+      const [begin, one, table, two, end, after] = ['"begin"', ">one<", "<w:tbl>", ">two<", '"end"', ">after<"].map((x) => xml.indexOf(x));
+      expect([begin, one, table, two, end, after]).toEqual([begin, one, table, two, end, after].sort((a, b) => a! - b!));
+      expect(begin).toBeGreaterThan(0);
+      doc = runImport(writeDocx(doc).bytes).doc;
+    }
+  });
+
   it("leaves the text around it alone when its result takes several paragraphs", () => {
     const within = opened(p(run("Sales: ") + field(CHART, run("old")) + run(" so far.")));
     const now = updated(within, p(run("one")) + p(run("two")));

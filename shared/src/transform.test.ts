@@ -41,6 +41,12 @@ describe("transformOp — convergence (TP1)", () => {
     expect(viaA).toBe("abcXYdef"); // winner (a) before loser (b)
   });
 
+  it("text that continues what its author typed right before it stays with that, whoever was first", () => {
+    const s = docOf(para("p", "abcdef"));
+    const more: Op = { type: "insertText", at: { blockId: "p", offset: 3 }, text: "X", continues: true };
+    for (const { viaA, viaB } of [converges(s, more, ins("p", 3, "Y")), converges(s, ins("p", 3, "Y"), more)]) expect([viaA, viaB]).toEqual(["abcXYdef", "abcXYdef"]);
+  });
+
   it("insert vs delete", () => {
     const s = docOf(para("p", "abcdef"));
     const { viaA, viaB } = converges(s, ins("p", 2, "X"), del("p", 1, 4));

@@ -2,6 +2,7 @@
 // One-way data flow: input -> command -> transaction -> applyOp* -> new state
 // -> incremental layout -> paint + caret + proxy reposition (same frame).
 
+import { ownLocale } from "./ui/dateForms";
 import { namesEastAsianFont } from "./fonts/naturalHeights";
 import { describeCaretMove, type CaretPlace } from "./a11y/caret";
 import { createSpelling, withoutDeleted, type SpellcheckOptions, type Word } from "./spellcheck/spellcheck";
@@ -12,7 +13,7 @@ import type { CommentThread, DocPosition, DocSelection, UserInfo } from "@cw/sha
 import { isCollapsed, colorForId, userDisplayName, freshId, DEFAULT_CHAR_STYLE } from "@cw/shared";
 import type { ResolvedBehavior, ResolvedTheme } from "./config";
 import { INDENT_STEP_PX, ZOOM_STEP } from "./uiConstants";
-import { soundDocument, soundReview, adoptDocument, applyEdit, canCite, completeOp, definitionOps, onlyOnce, shareStyles, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op, mapPositionThrough, renumberedNotes, withNotes, mapSuggestion, mapThread, type MapPosition, styleInPlaceOf } from "@cw/shared";
+import { applyOps, navigableBandParagraphs, tableById, soundDocument, soundReview, adoptDocument, applyEdit, canCite, completeOp, definitionOps, onlyOnce, shareStyles, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op, mapPositionThrough, renumberedNotes, withNotes, mapSuggestion, mapThread, type MapPosition, styleInPlaceOf } from "@cw/shared";
 import { bandParagraphIds, partMarks, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, withTableLines, headingLevels, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
 import { isBibliography, isDerivedField, isHiddenBookmark, isHostField, itemsOf, sourcesOf, type BibliographyData } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
@@ -37,6 +38,7 @@ import {
   objectRect,
   listSelectableObjects,
   scopesOf,
+  storyTree,
   selectionRects,
   type ColumnBoundaryHit,
   type RowBoundaryHit,
@@ -65,6 +67,7 @@ import { putOn, recall, remember, type Copied } from "./input/ownClipboard";
 import { hasMath, parsePasted, type MathReader, type Pasted } from "./input/pasteHtml";
 import { storeImage, storePasted } from "./input/pasteImages";
 import { insertPasted, pastedImages, plainLines, plainTable } from "./editor/paste";
+import { blankBand, useOfBlank, withBlank, withInsertion, type BlankBand } from "./editor/blankBand";
 import { linkOf } from "./editor/links";
 import { autoformat, isOnByDefault, type AutoformatRule } from "./editor/autoformat";
 import { parseOoxmlFragment } from "./import/docx/fragment";
@@ -119,6 +122,7 @@ import {
   insertTableRowCmd,
   fieldAtBlock,
   insertFieldCmd,
+  insertPageNumberLine,
   editFieldCmd,
   editEquationCmd,
   editInlineEquationCmd,
@@ -188,6 +192,7 @@ import {
   setTablePropsAtSelectionCmd,
   besideFormChoice,
   keepingFormField,
+  overPlaceholder,
   selectedFormField,
   splitAtFormField,
 } from "./editor/commands";
@@ -199,6 +204,7 @@ import { mathToPlainText } from "@cw/shared";
 import { ICONS } from "./ui/icons";
 import type { CellSelection, Command, EditMode, EditorState, Transaction } from "./editor/state";
 import { UndoManager, type UndoEntry } from "./editor/undo";
+import { endPast, peersPast, selectionPast, type PeerSelection } from "./sync/caret";
 import { ChangeRecorder, type ChangeSink } from "./sync/changeRecorder";
 import type { Change, ChangeOrigin } from "@cw/shared";
 import {
@@ -471,6 +477,10 @@ export interface Editor {
    *  for what the caret is in or right after. */
   openCaptionDialog(): void;
   openCaptionListDialog(): void;
+  /** Put the caret in the header or footer of the page it is on, which begins one where there is none. */
+  openHeaderFooter(band: "header" | "footer"): void;
+  /** Insert a page number at the caret, or in the middle of a line of the header or footer. */
+  insertPageNumber(where: "header" | "footer" | "caret"): void;
   openCrossReferenceDialog(): void;
   /** The list of captions that the caret is in (a key of `Document.tocs`), or null. */
   captionListAtCaret(): string | null;
@@ -538,14 +548,16 @@ export interface Editor {
   getChangeHead(): number;
   /** Show `next`, which differs from the current document by a collaborator's edit;
    *  `via` is that edit as ops on the current document, for moving the caret, comments
-   *  and undo history along. Not recorded, and not undoable here. */
-  applyRemote(next: Document, via: Op[]): void;
+   *  and undo history along. Not recorded, and not undoable here. `ownEnd`: where what this user
+   *  typed last ends, before it. A caret there stays in front of what others put right there. `by`:
+   *  the peer whose edit it is. */
+  applyRemote(next: Document, via: Op[], ownEnd?: DocPosition | null, by?: string): void;
   /** A version was restored for this user, and nothing has changed since. `takeBack` undoes
    *  that (see UndoEntry). */
   restored(takeBack: (changed: boolean) => void): void;
   /** Upsert a remote collaborator's caret (rebased through edits, rendered with
    *  their name). `selection` null hides their caret. */
-  setPeerPresence(siteId: string, user: UserInfo | undefined, selection: DocSelection | null): void;
+  setPeerPresence(siteId: string, user: UserInfo | undefined, selection: PeerSelection | null): void;
   /** Remove a collaborator's caret (they left). */
   removePeer(siteId: string): void;
   /** True when the editor was created in view-only mode (mutations are no-ops). */
@@ -876,6 +888,26 @@ export function createEditor(
   const shapeScope = (): GeoScope | null =>
     activeShapeText ? { shape: activeShapeText, pageIndex: shapePageIndex(activeShapeText) } : null;
   const scope = (): GeoScope | undefined => activeStory ?? shapeScope() ?? undefined;
+  /** The pages, to look for pictures, shapes and tables on. */
+  const objects = (): LayoutTree => storyTree(tree, activeStory);
+
+  /** What the open header or footer begins with, should it have nothing to write in. */
+  let blank: BlankBand | null = null;
+  /** The document without that paragraph, while `doc` has it: nobody else gets to know of it. */
+  let bare: Document | null = null;
+  const takeBlank = (): void => {
+    if (bare) [doc, bare] = [bare, null];
+  };
+  const putBlank = (): void => {
+    const filled = blank && !bare ? withBlank(doc, blank) : null;
+    if (filled) [doc, bare] = [filled, doc];
+  };
+  /** The end of what is in the open header or footer. */
+  const endOfStory = (): DocSelection | null => {
+    const last = blank && navigableBandParagraphs(doc, blank.where).at(-1);
+    const end = last && { blockId: last.id, offset: textOfRuns(last.runs).length };
+    return end ? { anchor: end, focus: end } : null;
+  };
 
   // ---- selection visuals + proxy follow ----------------------------------
 
@@ -1332,7 +1364,7 @@ export function createEditor(
   interface RemotePeer {
     user: UserInfo | undefined;
     color: string;
-    selection: DocSelection | null;
+    selection: PeerSelection | null;
   }
   const remotePeers = new Map<string, RemotePeer>();
 
@@ -1348,19 +1380,6 @@ export function createEditor(
       if (rect || rects.length) list.push({ siteId, color: peer.color, label, rect, rects });
     }
     paint.setRemoteCarets(list);
-  };
-
-  // Rebase peer caret positions through an applied op (same mapper as the local
-  // selection), so their carets travel with the text everyone is editing.
-  const rebasePeers = (mapPosition: (p: DocPosition) => DocPosition): void => {
-    for (const peer of remotePeers.values()) {
-      if (peer.selection) {
-        peer.selection = {
-          anchor: mapPosition(peer.selection.anchor),
-          focus: mapPosition(peer.selection.focus),
-        };
-      }
-    }
   };
 
   const setSelection = (next: DocSelection | null): void => {
@@ -1458,14 +1477,14 @@ export function createEditor(
   const relayout = (): void => {
     const arrange = reviewDrawing ? undefined : deletedView.of(doc, review);
     tree = engine.layout(doc, undefined, { rawBand: activeStory?.band ?? null, arrange });
-    ownTree = arrange ? null : tree;
+    ownTree = arrange || bare ? null : tree;
     paint.setTree(tree);
   };
 
   /** The pages of the document itself: what suggestions deleted takes room on the screen, but
    *  the page numbers that are stored don't count it. */
   let ownTree: LayoutTree | null = null;
-  const ownPages = (): LayoutTree => (ownTree ??= engine.layout(doc, undefined, { rawBand: activeStory?.band ?? null }));
+  const ownPages = (): LayoutTree => (ownTree ??= engine.layout(bare ?? doc, undefined, { rawBand: activeStory?.band ?? null }));
 
   const setStory = (next: BandScope | null): void => {
     const changingBand = (activeStory?.band ?? null) !== (next?.band ?? null);
@@ -1475,17 +1494,34 @@ export function createEditor(
     // never lingers when a band is entered without a subsequent mousemove —
     // e.g. entering via double-click, where the pointer stays put afterward.
     bandHover.hide();
-    if (next) selectObject(null); // objects and band stories are exclusive modes
+    selectObject(null);
     if (next && !activeStory) savedBodySelection = selection;
     activeStory = next;
     pendingStyle = null;
+    const was = doc;
+    takeBlank();
+    const where = next && (tree.pages[next.pageIndex]?.[`${next.band}Source`] ?? next.band);
+    blank = where && mode !== "view" ? blankBand(doc, where) : null;
+    putBlank();
     paint.setBandEditMode(next?.band ?? null);
-    if (changingBand) {
-      relayout(); // the edited band switches between raw and substituted text
-      selection = next ? null : savedBodySelection;
-    }
+    if (changingBand || doc !== was) relayout(); // the edited band switches between raw and substituted text
+    selection = !changingBand ? fitSelection(selection) : next ? null : savedBodySelection;
     refreshSelectionVisuals();
     mirror.sync(state());
+    if (!next || !blank) return;
+    // A section before the last one can have its own, which no edit can reach.
+    const shown = tree.pages[next.pageIndex]?.[next.band] ?? [];
+    const known = new Set(containerBlocks(doc, blank.where).map((b) => b.id));
+    if (shown.some((b) => known.has(b.blockId))) return;
+    blank = null;
+    if (bare) {
+      takeBlank();
+      relayout();
+      selection = fitSelection(selection);
+      refreshSelectionVisuals();
+    }
+    options.onNotice?.(`The ${next.band} of this section can't be changed here yet, only in Word.`);
+    if (shown.length === 0) setStory(null);
   };
 
   /** Whether a paragraph is on any page. */
@@ -1576,7 +1612,7 @@ export function createEditor(
   const refreshMultiSelectOverlay = (): void => {
     for (const d of coSelectOverlay) d.style.display = "none";
     coSelected.forEach((id, i) => {
-      const rect = objectRect(tree, id);
+      const rect = objectRect(objects(), id);
       if (!rect) return;
       const host = paint.getPageElement(rect.pageIndex);
       if (!host) return;
@@ -1614,7 +1650,7 @@ export function createEditor(
       // the user dragged further. Images take the raw width/height.
       const eq = locateEquation(doc, selectedObject)?.block;
       if (eq) {
-        const rect = objectRect(tree, selectedObject);
+        const rect = objectRect(objects(), selectedObject);
         if (!rect || rect.width <= 0 || rect.height <= 0) return;
         const ratio = Math.abs(w - rect.width) >= Math.abs(h - rect.height) ? w / rect.width : h / rect.height;
         dispatch(setEquationScaleCmd(selectedObject, (eq.scale ?? 1) * ratio));
@@ -1657,7 +1693,7 @@ export function createEditor(
       objectFrame.hide();
       return;
     }
-    const rect = objectRect(tree, selectedObject);
+    const rect = objectRect(objects(), selectedObject);
     if (!rect) {
       if (objectFrame.isCropping()) exitCropMode(false);
       selectedObject = null;
@@ -1774,7 +1810,7 @@ export function createEditor(
    *  only when the document has no selectable objects. */
   const cycleObjectFocus = (backward: boolean): boolean => {
     if (readonly) return false;
-    const ids = listSelectableObjects(tree);
+    const ids = listSelectableObjects(objects());
     if (ids.length === 0) return false;
     const cur = selectedObject ? ids.indexOf(selectedObject) : -1;
     // From an unselected state, forward starts at 0 and backward at the last object;
@@ -1783,7 +1819,7 @@ export function createEditor(
       cur < 0 ? (backward ? ids.length - 1 : 0) : (cur + (backward ? -1 : 1) + ids.length) % ids.length;
     const id = ids[next]!;
     selectObject(id);
-    const rect = objectRect(tree, id);
+    const rect = objectRect(objects(), id);
     if (rect) paint.ensureVisible(rect, "center");
     return true;
   };
@@ -1811,7 +1847,7 @@ export function createEditor(
     if (readonly || !selectedObject) return false;
     const shp = locateShape(doc, selectedObject)?.block;
     if (!shp?.anchor) return false; // only anchored shapes move (moveAnchoredShape no-ops otherwise)
-    const rect = objectRect(tree, selectedObject);
+    const rect = objectRect(objects(), selectedObject);
     if (!rect) return false;
     const page = tree.pages[rect.pageIndex];
     const pageW = page?.widthPx ?? doc.section.pageWidthPx;
@@ -1888,7 +1924,7 @@ export function createEditor(
     if (readonly) return;
     const ids = selectedShapeIds();
     if (ids.length < 2) return;
-    const rects = ids.map((id) => ({ id, rect: objectRect(tree, id) }));
+    const rects = ids.map((id) => ({ id, rect: objectRect(objects(), id) }));
     if (rects.some((r) => !r.rect)) return;
     // Grouping is only meaningful within one page's coordinate space.
     const page = rects[0]!.rect!.pageIndex;
@@ -1907,7 +1943,7 @@ export function createEditor(
   const ungroupSelectedShape = (): void => {
     if (readonly || !selectedObject) return;
     if (!locateShape(doc, selectedObject)?.block.group) return;
-    const rect = objectRect(tree, selectedObject);
+    const rect = objectRect(objects(), selectedObject);
     if (!rect) return;
     dispatch(ungroupShape(selectedObject, rect.x, rect.y));
     selectObject(null);
@@ -1929,7 +1965,7 @@ export function createEditor(
 
   const enterShapeText = (shapeId: string, pos: DocPosition): boolean => {
     if (mode === "view") return false; // editing-only
-    if (!shapeHasEditableText(shapeId)) return false;
+    if (!shapeHasEditableText(shapeId) || onlyInText("Typing in a text box")) return false;
     selectObject(null); // leave object mode (also clears any prior text-box session)
     activeShapeText = shapeId; // set BEFORE the selection so caret geometry scopes correctly
     setSelection({ anchor: pos, focus: pos });
@@ -1969,7 +2005,7 @@ export function createEditor(
   const startShapeText = (shapeId: string): boolean => {
     if (mode === "view") return false;
     const loc = locateShape(doc, shapeId);
-    if (loc?.kind !== "top") return false; // top-level only
+    if (loc?.kind !== "top" || activeStory) return false; // top-level only
     const existing = loc.block.text?.blocks[0];
     if (existing) return enterShapeText(shapeId, { blockId: existing.id, offset: 0 });
     const paraId = freshId();
@@ -1986,7 +2022,7 @@ export function createEditor(
   };
 
   const insertTextBoxAndEdit = (): void => {
-    if (mode === "view") return;
+    if (mode === "view" || onlyInText("A text box")) return;
     leaveObject();
     const shapeId = freshId();
     const paraId = freshId();
@@ -2009,7 +2045,7 @@ export function createEditor(
     dispatch(insertShapeCmd(preset, shapeId));
     if (!locateShape(doc, shapeId)) return;
     selectObject(shapeId);
-    const rect = objectRect(tree, shapeId);
+    const rect = objectRect(objects(), shapeId);
     if (rect) paint.ensureVisible(rect, "center");
     proxy.focus(); // arm keyboard (Delete / Escape / Enter-to-edit) on the new object
   };
@@ -2023,7 +2059,7 @@ export function createEditor(
   const enterCropMode = (imgId: string): void => {
     if (mode === "view") return; // editing-only; gate on the LIVE mode, not frozen readonly
     selectObject(imgId);
-    const rect = objectRect(tree, imgId);
+    const rect = objectRect(objects(), imgId);
     const img = locateImage(doc, imgId)?.image;
     if (!rect || !img) return;
     cropOrigin.crop = img.crop ?? null; // the session baseline to revert the preview to
@@ -2053,8 +2089,8 @@ export function createEditor(
   // ---- table column-boundary drag ------------------------------------------
 
   const startColumnDrag = (hit: ColumnBoundaryHit, ev: MouseEvent): void => {
-    const table = doc.blocks.find((b) => b.id === hit.tableId);
-    if (table?.kind !== "table") return;
+    const table = tableById(doc, hit.tableId);
+    if (!table) return;
     // Manual column resize cancels autofit (Word): pin the table to fixed widths.
     // Freeze the CURRENTLY RENDERED column proportions (solved from content), not
     // effectiveFractions() — that returns the stale colFractions snapshot (an equal
@@ -2119,8 +2155,8 @@ export function createEditor(
   // ---- table row-boundary drag ---------------------------------------------
 
   const startRowDrag = (hit: RowBoundaryHit, ev: MouseEvent): void => {
-    const table = doc.blocks.find((b) => b.id === hit.tableId);
-    if (table?.kind !== "table") return;
+    const table = tableById(doc, hit.tableId);
+    if (!table) return;
     const row = table.rows[hit.rowIndex];
     if (!row) return;
     // Preserve an existing rule ("exact" stays exact); a fresh drag defaults to
@@ -2325,7 +2361,7 @@ export function createEditor(
       if (!res) return;
       inverses.unshift(res.inverse, ...restoreBookmarks(doc, res));
       doc = res.doc; // bookmarks included
-      rebasePeers(res.mapPosition); // keep peer carets aligned with the edited text
+      peersPast(remotePeers, res.mapPosition); // keep peer carets aligned with the edited text
       rebaseReviewLayer(res.mapPosition); // suggestion/comment anchors travel too
       applied.push(op);
       moves.push(res.mapPosition);
@@ -2338,6 +2374,7 @@ export function createEditor(
       numbered = renumberedNotes(before, doc);
       numbered.forEach(run);
     }
+    if (!preview) putBlank();
     const reviewAfter = review;
     const cut = (but: ReviewOp[]): ReviewOp[] => {
       const known = new Set(but.flatMap((op) => (op.type === "removeSuggestion" ? [op.id] : op.type === "addSuggestion" ? [op.s.id] : [])));
@@ -2411,6 +2448,7 @@ export function createEditor(
    *  text + records as one action. Used by the mode-aware commit (after
    *  intercept) and by accept/reject. */
   const commitCore = (trn: Transaction, unnumbered: ReviewOp[]): void => {
+    if (trn.origin !== "transient") takeBlank();
     const selectionBefore = selection;
     const before = doc;
     const { suggestions: suggestionsBefore, threads: threadsBefore } = review;
@@ -2419,7 +2457,7 @@ export function createEditor(
     // The numbers of notes can get longer.
     const reviewOps = numbering.length === 0 ? unnumbered : unnumbered.map((op): ReviewOp =>
       op.type === "addSuggestion" ? { ...op, s: numbering.reduce(mapSuggestion, op.s) } : op.type === "addThread" ? { ...op, t: numbering.reduce(mapThread, op.t) } : op);
-    const selectionAfter = movedBy(numbered, trn.selectionAfter);
+    const selectionAfter = movedBy(numbered, trn.selectionAfter) ?? (bare && !selectedObject ? endOfStory() : null);
     // A preview always reverts itself with another transient edit before the real one
     // is committed; back at the start means it is over.
     let previewAfter: Document | null = null;
@@ -2474,6 +2512,16 @@ export function createEditor(
   let toldUntracked = false;
   const commit = (trn: Transaction): void => {
     if (mode === "view") return; // view-only: drop every local mutation
+    if (bare && blank && trn.origin !== "transient") {
+      const use = useOfBlank(trn.ops, blank);
+      if (use === "look") {
+        doc = applyOps(doc, trn.ops);
+        blank = { ...blank, block: blockById(doc, blank.block.id)! };
+        return afterMutation(trn.selectionAfter);
+      }
+      takeBlank();
+      if (use === "content") trn = { ...trn, ops: withInsertion(doc, trn.ops, blank) };
+    }
     if (mode === "suggest" && trn.origin !== "transient") {
       // Rewrite destructive edits into non-destructive review records.
       suggestedAt = Math.max(Date.now(), suggestedAt + 1);
@@ -2488,8 +2536,15 @@ export function createEditor(
     commitCore(trn, trn.reviewOps ?? []);
   };
 
+  /** Tells somebody in a header or footer that this can't be there. */
+  const onlyInText = (what: string): boolean => {
+    if (activeStory && mode !== "view") options.onNotice?.(`${what} isn't possible in a header or footer. Esc goes back to the text.`, "info");
+    return activeStory !== null;
+  };
+
   const dispatch = (cmd: Command): void => {
-    const trn = cmd(state());
+    if (cmd.textOnly && onlyInText(cmd.textOnly)) return;
+    const trn = overPlaceholder(cmd)(state());
     if (trn) commit(trn);
   };
 
@@ -2528,7 +2583,7 @@ export function createEditor(
   };
   const openSources = (tag?: string): void => withCitations((ui) => ui.showSources(citationEnv, tag));
   const insertBibliography = (): void => {
-    if (takesCitations(true)) citationEnv.insert(insertBibliographyCmd());
+    if (!onlyInText("A list of sources") && takesCitations(true)) citationEnv.insert(insertBibliographyCmd());
   };
   const citedAtCaret = (): CitedAtCaret | null => {
     const list = selectedObject ? doc.blocks.find((b) => b.id === selectedObject) : undefined;
@@ -2563,6 +2618,7 @@ export function createEditor(
     }
     const entry = undoMgr.popUndo();
     if (!entry) return;
+    takeBlank();
     const before = doc;
     entry.inverseOps = onlyOwnEdits(before, entry.inverseOps, entry.ops);
     const suggestions = new Map(review.suggestions.map((s) => [s.id, s]));
@@ -2587,7 +2643,8 @@ export function createEditor(
     // What somebody else deleted and brought back is theirs, and stays: still as a suggestion.
     const left = new Set(review.suggestions.flatMap((s) => (s.kind === "insert" && blockById(doc, s.anchor.start.blockId) ? [s.id] : [])));
     replayReview(entry.reviewInverses?.filter((op) => op.type !== "removeSuggestion" || !left.has(op.id)), entry.reviewOps);
-    afterMutation(fitSelection(entry.selectionBefore));
+    putBlank(); // it can be where the caret goes
+    afterMutation(fitSelection(entry.selectionBefore) ?? endOfStory());
     followCaret();
   };
 
@@ -2595,27 +2652,32 @@ export function createEditor(
     if (!mayReplay(undoMgr.nextRedo)) return;
     const entry = undoMgr.popRedo();
     if (!entry) return;
+    takeBlank();
     const before = doc;
     entry.ops = onlyOwnEdits(before, entry.ops, entry.inverseOps);
     const { applied, inverses } = runOps(keepingCited(before, entry.ops, entry.citing), true);
     entry.inverseOps = inverses;
     recorder.record([...definitionOps(before, [applied, entry.reviewOps]), ...applied], "redo", entry.selectionAfter, Date.now());
     replayReview(entry.reviewOps, entry.reviewInverses);
-    afterMutation(fitSelection(entry.selectionAfter));
+    putBlank(); // it can be where the caret goes
+    afterMutation(fitSelection(entry.selectionAfter) ?? endOfStory());
     followCaret();
   };
 
-  const applyRemote = (next: Document, via: Op[]): void => {
+  const applyRemote = (next: Document, via: Op[], ownEnd: DocPosition | null = null, by?: string): void => {
+    takeBlank();
     const before = doc;
     let sel = selection;
+    const backwards = sel !== null && comparePositions(tree, sel.anchor, sel.focus, scope()) > 0;
     let at = doc;
     for (const op of via) {
       const res = tryApplyEdit(at, op);
       if (!res) continue;
       at = res.doc;
-      rebasePeers(res.mapPosition); // peers' carets travel with the remote edit too
+      peersPast(remotePeers, res.mapPosition, by); // peers' carets travel with the remote edit too
       rebaseReviewLayer(res.mapPosition); // remote insert shifts everyone's pins
-      if (sel) sel = { ...sel, anchor: res.mapPosition(sel.anchor), focus: res.mapPosition(sel.focus) };
+      if (sel) sel = selectionPast(sel, op, res.mapPosition, ownEnd, backwards);
+      if (ownEnd) ownEnd = endPast(ownEnd, op, res.mapPosition);
     }
     if (via.some((op) => op.type === "setDocument")) undoMgr.clear();
     else undoMgr.rebase(via);
@@ -2629,8 +2691,10 @@ export function createEditor(
         recorder.record(applied, "command", sel, Date.now());
       }
     }
+    const changed = doc !== before || via.length > 0;
+    putBlank();
     if (via.length > 0) notifyReviewChanged();
-    if (doc !== before || via.length > 0) afterMutation(fitSelection(sel), false, true);
+    if (changed) afterMutation(fitSelection(sel) ?? (sel && endOfStory()), false, true);
   };
 
   const restored = (takeBack: (changed: boolean) => void): void => {
@@ -2710,7 +2774,7 @@ export function createEditor(
 
   const addComment = (body: Fragment, mentions?: UserInfo[], range = orderedSelectionRange()): string | null => {
     if (mode === "view" && !options.commentOnly) return null;
-    if (!range) return null;
+    if (!range || (bare && range.start.blockId === blank?.block.id)) return null;
     const author = reviewAuthor();
     const now = Date.now();
     const thread = {
@@ -2806,6 +2870,7 @@ export function createEditor(
     // End any crop session BEFORE the switch so it commits under the still-active
     // editable mode and never outlives it (crop is editing-only, session/UI state).
     if (objectFrame.isCropping()) exitCropMode(true);
+    if (next === "view" && blank) setStory(null);
     mode = next;
     toldUntracked = false;
     pendingStyle = null; // clear pending preview on switch
@@ -2826,7 +2891,7 @@ export function createEditor(
   if (review.suggestions.length > 0 || review.threads.length > 0) refreshReviewDecorations();
   if (citationsWithoutSource(doc).length > 0) refreshDecorations();
 
-  const setPeerPresence = (siteId: string, user: UserInfo | undefined, selection: DocSelection | null): void => {
+  const setPeerPresence = (siteId: string, user: UserInfo | undefined, selection: PeerSelection | null): void => {
     remotePeers.set(siteId, { user, color: colorForId(user?.id ?? siteId), selection });
     paintRemoteCarets();
   };
@@ -3113,12 +3178,12 @@ export function createEditor(
     onInsertText: (text) => insertWithAutoCorrect(text),
     onDeleteBackward: (by) => {
       if (sdtBlocksEdit()) return;
-      dispatch(keepingFormField(deleteBackward(by)));
+      dispatch(keepingFormField(deleteBackward(by), mode === "suggest"));
       followCaret(); // it may stay where it is, as after Delete
     },
     onDeleteForward: (by) => {
       if (sdtBlocksEdit()) return;
-      dispatch(keepingFormField(deleteForward(by)));
+      dispatch(keepingFormField(deleteForward(by), mode === "suggest"));
       followCaret();
     },
     onSplitParagraph: () => {
@@ -3167,11 +3232,12 @@ export function createEditor(
     isSnapToGrid: () => paint.getSnapToGrid(),
     focusProxy: () => proxy.focus(),
     onDeleteSelection: () => {
-      dispatch(keepingFormField(deleteBackward()));
+      dispatch(keepingFormField(deleteBackward(), mode === "suggest"));
       followCaret();
     },
     getStory: () => activeStory,
     setStory,
+    canAddBand: () => mode !== "view",
     decorationAt: (x, y) => paint.decorationAt(x, y),
     onDecorationClick: (x, y) => dispatchDecorationClick(x, y),
     onStruckClick: ({ pageIndex, x, y }) => {
@@ -3205,7 +3271,7 @@ export function createEditor(
       // rect minus its current offset (a consistent pair) so any relativeFrom frame works.
       if (!transient) {
         const anchor = shp?.anchor ?? locateImage(doc, blockId)?.image.anchor;
-        const rect = objectRect(tree, blockId);
+        const rect = objectRect(objects(), blockId);
         const pg = rect ? tree.pages[rect.pageIndex] : undefined;
         if (anchor && rect && pg) {
           const c = clampAnchorOffsetToPage(
@@ -3236,7 +3302,7 @@ export function createEditor(
     getActiveShapeText: () => activeShapeText,
     getShapeScope: () => shapeScope(),
     getShapeTextParagraphs: (shapeId) => locateShape(doc, shapeId)?.block.text?.blocks ?? [],
-    shapeTextRect: (shapeId) => objectRect(tree, shapeId),
+    shapeTextRect: (shapeId) => objectRect(objects(), shapeId),
     shapeHasText: shapeHasEditableText,
     enterShapeText,
     exitShapeText,
@@ -3793,12 +3859,11 @@ export function createEditor(
     );
   };
 
-  const bandAtPoint = (pt: { pageIndex: number; y: number }): "header" | "footer" | null => {
+  const bandAtPoint = (pt: { pageIndex: number; y: number }, orNew = false): "header" | "footer" | null => {
     const pg = tree.pages[pt.pageIndex];
     if (!pg) return null;
-    if (pt.y < pg.contentTopPx) return (pg.headerSource ? pg.header?.length : doc.section.header) ? "header" : null;
-    if (pt.y > pg.contentBottomPx) return (pg.footerSource ? pg.footer?.length : doc.section.footer) ? "footer" : null;
-    return null;
+    const band = pt.y < pg.contentTopPx ? "header" : pt.y > pg.contentBottomPx ? "footer" : null;
+    return band && (orNew || (pg[`${band}Source`] && pg[band]?.length)) ? band : null;
   };
 
   /** First caret-capable paragraph of the cell holding `imageId` (so the Table
@@ -3831,7 +3896,7 @@ export function createEditor(
       styleMgr = showStyleManager({
         surfaces,
         editor: {
-          getDocument: () => doc,
+          getDocument: () => bare ?? doc,
           dispatch,
           createChild: () => createChildDocument({ getStyleContext, makeEditor: makeChildEditor }),
           focus: () => proxy.focus(),
@@ -4036,6 +4101,14 @@ export function createEditor(
       return ro;
     }
 
+    // The keyboard can't point at a header or footer: it is offered those of the page.
+    const bands = (byKey ? [0, Infinity] : [pt.y]).flatMap((y) => bandAtPoint({ pageIndex: pt.pageIndex, y }, true) ?? []);
+    const bandItem = (band: "header" | "footer"): MenuEntry =>
+      item(`${tree.pages[pt.pageIndex]?.[band]?.length ? "Edit" : "Add"} ${band === "header" ? "Header" : "Footer"}`, () => editBand(band, pt.pageIndex));
+    const bandItems = activeStory
+      ? [sep, item("Close Header/Footer", () => setStory(null), { shortcut: "Esc" })]
+      : bands.length > 0 ? [sep, ...bands.map(bandItem)] : [];
+
     // Suggesting: don't expose the full editing menu (paste, table/object edits
     // and other structural actions aren't tracked as suggestions in V1 and would
     // mutate the document directly). Offer only the tracking-safe + non-mutating
@@ -4054,11 +4127,11 @@ export function createEditor(
         m.push(sep, item("Edit citation…", () => openCitation(cited.fieldId), { feature: "citations" }), item("Remove citation", () => dispatch(removeCitationCmd(cited.fieldId)), { danger: true }));
       }
       if (url) m.push(sep, item("Open Hyperlink", () => window.open(url, "_blank", "noopener"), { icon: ICONS.link }));
-      return m;
+      return [...m, ...bandItems];
     }
 
     const captionItem = (id: string): MenuEntry[] =>
-      captionSuggestion(state(), id) ? [item("Insert Caption…", () => openCaptionDialog(id), { feature: "captions" })] : [];
+      !activeStory && captionSuggestion(state(), id) ? [item("Insert Caption…", () => openCaptionDialog(id), { feature: "captions" })] : [];
 
     const hasCellSel = !!cellSelection;
     const focus = selection?.focus ?? null;
@@ -4076,8 +4149,6 @@ export function createEditor(
     const imgSdtChain = imgId ? objectSdtChain(imgId) : [];
     const sdtId = imgId ? imgSdtChain[imgSdtChain.length - 1] ?? null : focus ? sdtAtPosition(doc, focus) : null;
     const linkUrl = linkAt(tree, pt.pageIndex, pt.x, pt.y, scope());
-    // The keyboard can't point at a header or footer: it is offered those of the page.
-    const bands = (byKey ? [0, Infinity] : [pt.y]).flatMap((y) => bandAtPoint({ pageIndex: pt.pageIndex, y }) ?? []);
 
     const entries: MenuEntry[] = [];
 
@@ -4217,7 +4288,7 @@ export function createEditor(
             baseStyle: caretStyle(focus),
             references: features.on("captions"),
             onApply: (s) => {
-              const insert = (): void => dispatch(insertFieldCmd(s, crossRefResolvers()));
+              const insert = (): void => dispatch(insertFieldCmd(s, crossRefResolvers(), s.type === "DATE" ? ownLocale() : undefined));
               if (isReference(s.type)) features.using("captions", () => doc, insert);
               else insert();
             },
@@ -4229,7 +4300,7 @@ export function createEditor(
 
     // Custom block under the pointer — a registered block type. Select it and
     // offer Delete (blocks are atomic objects, like an equation).
-    const customHit = hitTestCustom(tree, pt.pageIndex, pt.x, pt.y);
+    const customHit = hitTestCustom(objects(), pt.pageIndex, pt.x, pt.y);
     if (customHit) {
       // The block is already object-selected by the right-click handler (via
       // hitTestSelectableObject) before the menu is built — this is just the entry.
@@ -4238,7 +4309,7 @@ export function createEditor(
     }
 
     // Display equation under the pointer — edit its MathML in the equation editor.
-    const eqHit = hitTestEquation(tree, pt.pageIndex, pt.x, pt.y);
+    const eqHit = hitTestEquation(objects(), pt.pageIndex, pt.x, pt.y);
     if (eqHit) {
       // Container-aware: equations imported into table cells or header/footer
       // bands resolve too (doc.blocks.find would only catch top-level body ones).
@@ -4630,14 +4701,7 @@ export function createEditor(
       );
     }
 
-    // Header/footer band.
-    if (activeStory) {
-      entries.push(sep, item("Close Header/Footer", () => setStory(null)));
-    } else if (bands.length > 0) {
-      entries.push(sep, ...bands.map((band) => item(`Edit ${band === "header" ? "Header" : "Footer"}`, () => editBand(band, pt.pageIndex))));
-    }
-
-    return entries;
+    return [...entries, ...bandItems];
   };
 
   /** Resolve an in-document anchor (TOC entry / cross-ref) to a target block
@@ -4695,7 +4759,7 @@ export function createEditor(
   };
   /** Ask for a caption for this object, or for the selected one, or for what the caret is in. */
   const openCaptionDialog = (objectId: string | null = selectedObject): void => {
-    if (mode === "view") return;
+    if (mode === "view" || onlyInText("A caption")) return;
     withReferenceDialogs((d) => d.showCaptionDialog(referenceDialogHost, objectId));
   };
   const openCrossReferenceDialog = (): void => {
@@ -4861,7 +4925,7 @@ export function createEditor(
     if (!byKey && !pointInCellSelection(pt)) {
       // Off-page right-clicks are clamped onto the edge — don't let them "hit" a
       // background image there (mirrors the left-click rule).
-      const imageId = pt.inside ? hitTestSelectableObject(tree, pt.pageIndex, pt.x, pt.y, scope())?.blockId ?? null : null;
+      const imageId = pt.inside ? hitTestSelectableObject(objects(), pt.pageIndex, pt.x, pt.y, scope())?.blockId ?? null : null;
       if (imageId) {
         // Preserve an F5 multi-select when the right-click lands on one of its
         // members, so "Group" stays reachable from the menu; otherwise select it.
@@ -4905,6 +4969,7 @@ export function createEditor(
   /** Open a header or footer with the caret at its start, to type right away. */
   const editBand = (band: "header" | "footer", pageIndex: number): void => {
     setStory({ band, pageIndex }); // also hides the hover affordance (see setStory)
+    if (!activeStory) return proxy.focus();
     // hitTest in the now-active story scope, at the band's top-left, resolves
     // to the first line's start offset.
     const pg = tree.pages[pageIndex];
@@ -4915,6 +4980,12 @@ export function createEditor(
       followCaret();
     }
     proxy.focus();
+  };
+
+  const openHeaderFooter = (band: "header" | "footer"): void => {
+    if (mode === "view") return;
+    const at = selectedObject ? objectRect(objects(), selectedObject) : selection && caretRect(tree, selection.focus, scope());
+    editBand(band, at?.pageIndex ?? activeStory?.pageIndex ?? 0);
   };
 
   // Header/footer hover affordance: pointing at a header/footer margin band
@@ -5099,7 +5170,7 @@ export function createEditor(
       proxy.focus();
     },
     getDocument(): Document {
-      return doc;
+      return bare ?? doc;
     },
     getSelectedRanges: selectedRanges,
     getSelection(): DocSelection | null {
@@ -5362,7 +5433,7 @@ export function createEditor(
       // Only images get the floating image toolbar; an equation still shows its
       // selection frame (driven by objectRect directly, not this method).
       if (!selectedIsImage()) return null;
-      const r = objectRect(tree, selectedObject!);
+      const r = objectRect(objects(), selectedObject!);
       return r ? pageRectToClient(r.pageIndex, r.x, r.y, r.width, r.height) : null;
     },
     getSelectionAnchorRect: selectionAnchorRect,
@@ -5387,12 +5458,12 @@ export function createEditor(
     },
     getSelectedEquationRect: (): { left: number; top: number; width: number; height: number } | null => {
       if (!selectedObject || !locateEquation(doc, selectedObject)) return null;
-      const r = objectRect(tree, selectedObject);
+      const r = objectRect(objects(), selectedObject);
       return r ? pageRectToClient(r.pageIndex, r.x, r.y, r.width, r.height) : null;
     },
     getSelectedShapeRect: (): { left: number; top: number; width: number; height: number } | null => {
       if (!selectedIsShape()) return null;
-      const r = objectRect(tree, selectedObject!);
+      const r = objectRect(objects(), selectedObject!);
       return r ? pageRectToClient(r.pageIndex, r.x, r.y, r.width, r.height) : null;
     },
     insertTextBox: (): void => insertTextBoxAndEdit(),
@@ -5413,8 +5484,21 @@ export function createEditor(
       );
     },
     openCaptionDialog: () => openCaptionDialog(),
+    openHeaderFooter,
+    insertPageNumber: (where): void => {
+      if (where === "caret") {
+        leaveObject();
+        return dispatch(insertFieldCmd({ type: "PAGE" }));
+      }
+      openHeaderFooter(where);
+      const end = endOfStory();
+      if (activeStory?.band !== where || !end) return;
+      setSelection(end);
+      dispatch(insertPageNumberLine());
+      followCaret();
+    },
     openCaptionListDialog: (): void => {
-      if (mode === "view") return;
+      if (mode === "view" || onlyInText("A list of captions")) return;
       if (options.takesCaptionLists?.() === false) return options.onNotice?.("This document's server doesn't know lists of figures yet. It has to be updated first.");
       withReferenceDialogs((d) => d.showCaptionListDialog(referenceDialogHost));
     },
@@ -5451,7 +5535,7 @@ export function createEditor(
     openSources,
     insertBibliography,
     getSelectedBlockRect: (): { left: number; top: number; width: number; height: number } | null => {
-      const r = selectedObject ? objectRect(tree, selectedObject) : null;
+      const r = selectedObject ? objectRect(objects(), selectedObject) : null;
       return r ? pageRectToClient(r.pageIndex, r.x, r.y, r.width, r.height) : null;
     },
     goToNote: (kind: "footnote" | "endnote", id: string): void => {
