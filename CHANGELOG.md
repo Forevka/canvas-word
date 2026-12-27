@@ -279,6 +279,11 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   of lines is now read as Word reads it, and written as "none" where the style would draw one.
 - **EMF, WMF and TIFF pictures of a .docx were left out, and gone in the file that was saved.** They stay in the document now, with a box
   that says what they are, and are there again in Word.
+- **Formulas can be copied and pasted**, between documents, to and from Word and from web pages: they were a character that
+  shows nothing, or missing. As plain text they are LaTeX. An object such as a formula of MathType can be moved and copied
+  in its document; anywhere else its name is pasted.
+- Footnotes and endnotes in the same paragraph no longer change the text beside them when both get other numbers and one
+  gets longer, from 9 to 10.
 - **Formulas of MathType and other embedded objects of a .docx were left out, and gone in the file that was saved.** They stay
   in their line now, as a box of the same size that says what they are, and can be opened in Word again. Together they can have 2 MB in
   a document; beyond that, and for linked objects, their picture stays, with a warning. ActiveX controls are still left out.

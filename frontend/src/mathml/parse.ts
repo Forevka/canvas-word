@@ -43,11 +43,14 @@ export function parseMathml(xml: string): MathEquation {
     // No <math> wrapper — treat the top-level elements as the row contents.
     return { root: rowOf(roots), display: false };
   }
-  return {
-    root: rowOf(childEls(mathEl)),
-    display: (attr(mathEl, "display") ?? attr(mathEl, "mode")) === "block",
-  };
+  return mathOf(mathEl);
 }
+
+/** The equation of a `<math>` element. */
+export const mathOf = (mathEl: TNode): MathEquation => ({
+  root: rowOf(childEls(mathEl)),
+  display: (attr(mathEl, "display") ?? attr(mathEl, "mode")) === "block",
+});
 
 function findMath(roots: TNode[]): TNode | undefined {
   for (const r of roots) {

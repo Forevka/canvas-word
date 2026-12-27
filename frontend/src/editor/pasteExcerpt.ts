@@ -3,9 +3,9 @@
 
 import {
   actsOnOpening, bakeSuggestions, blockById, buildInstruction, buildTocInstruction, CARRIED_OBJECT, type CarriedObject, containerBlocks, DEFAULT_CHAR_STYLE, containerOf, defaultStylesheet, freshId, isAddinField, isBibliography, isCollapsedAnchor, isParagraphLook, itemsOf, listsAll,
-  locateParagraph, movesAlong, parseFieldInstruction, parseFieldSpec, parseTocInstruction, rangesOf, reachesOut, reconcileSource, relocated, applyOp, sourcesOf, textOfRuns, userDisplayName, withoutActingFields, withoutFields, withRanges,
+  locateParagraph, mathToPlainText, movesAlong, paragraphsOf, parseFieldInstruction, parseFieldSpec, parseTocInstruction, rangesOf, reachesOut, rebaseReview, reconcileSource, relocated, applyOp, sourcesOf, textOfRuns, userDisplayName, withoutActingFields, withoutFields, withRanges,
   type Block, type BookmarkRange, type CommentThread, type Container, type DocPosition, type Document, type Excerpt, type FieldDef, type Op, type ParaStyle, type Paragraph,
-  type ReviewAnchor, type ReviewLayer, type ReviewOp, type Suggestion, type UserInfo,
+  type ReviewAnchor, type ReviewLayer, type ReviewOp, type Run, type Suggestion, type UserInfo,
 } from "@cw/shared";
 import { addSourceOps } from "./citations";
 import { withSelectionDeleted } from "./commands";
@@ -29,7 +29,7 @@ export interface ExcerptOptions {
 export function insertExcerpt(source: Excerpt, options: ExcerptOptions): Command {
   return (state) => {
     // What is pasted while suggesting is one suggestion, not some within others.
-    const taken = state.review ? { ...source, ...bakeSuggestions(source.doc, source.review, "accept") } : source;
+    const taken = embeddedHere(state.review ? { ...source, ...bakeSuggestions(source.doc, source.review, "accept") } : source, state.doc);
     const base = withSelectionDeleted(state);
     const { review } = taken;
     if (!base || taken.doc.blocks.length === 0) return null;
@@ -183,6 +183,40 @@ function withKnown(from: Document, to: Document, options: ExcerptOptions, shared
     if (part.endnotes) part.endnotes = plain(part.endnotes);
   }
   return { part, sources };
+}
+
+/** An object of another program, such as a formula of MathType, comes back in the document that has
+ *  it. Anywhere else only its name is left: any page could have written what is in it. */
+function embeddedHere(from: Excerpt, to: Document): Excerpt {
+  const { sdts = {} } = from.doc;
+  const isHere = (id: string): boolean => !!to.sdts?.[id]?.object && JSON.stringify(to.sdts[id].object) === JSON.stringify(sdts[id]?.object);
+  const named = (run: Run): Run => {
+    const { equation, ...style } = run.style;
+    return !equation?.object || isHere(equation.object.objectRef) ? run : { text: mathToPlainText(equation.root), style };
+  };
+  let { doc, review } = from;
+  for (const p of paragraphsOf(doc)) {
+    let end = textOfRuns(p.runs).length;
+    for (const run of p.runs.slice().reverse()) {
+      const start = end - run.text.length;
+      const now = named(run);
+      if (now !== run) {
+        const done = applyOp(doc, { type: "setRuns", blockId: p.id, runs: now.text ? [now] : [], range: { start, end } });
+        [doc, review] = [done.doc, rebaseReview(review, done.mapPosition)];
+      }
+      end = start;
+    }
+  }
+  // And in what isn't text of the document: headers of a section, fields, suggestions.
+  const walk = <T>(v: T): T => {
+    if (Array.isArray(v)) return v.map(walk) as T;
+    if (typeof v !== "object" || v === null) return v;
+    if ("omml" in v || "mathml" in v) return { type: "unknown" } as T; // a part of a formula, with XML that would be saved as it is
+    const it = "text" in v && "style" in v ? named(v as unknown as Run) : v;
+    return Object.fromEntries(Object.entries(it).map(([k, x]) => [k, walk(x)])) as T;
+  };
+  const controls = Object.entries(sdts).filter(([, { object }]) => !object);
+  return { ...from, doc: { ...walk(doc), sdts: Object.fromEntries(controls) }, review: walk(review) };
 }
 
 /** A chart or the like, whose text can have fields too. */

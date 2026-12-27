@@ -353,6 +353,40 @@ try {
     await page.evaluate(() => b3.destroy());
   });
 
+  await step("a formula is pasted as one: from here, as MathML, and from what Word writes for itself", async () => {
+    await page.evaluate(async () => {
+      window.b3 = new WordCanvas({ container: document.getElementById("b") });
+      window.h3 = await b3.whenReady();
+      const doc = h3.getDocument();
+      const p = doc.blocks.find((b) => b.kind === "paragraph");
+      const { style } = p.runs[0];
+      const equation = { root: { type: "row", children: [{ type: "ident", text: "x" }] }, display: false };
+      await b3.setDocument({ ...doc, blocks: [{ ...p, runs: [{ text: "Let ", style }, { text: "\uFFFC", style: { ...style, equation } }, { text: " be", style }] }] });
+    });
+    await focus("b");
+    await page.keyboard.press("Control+a");
+    const copied = await page.evaluate(() => {
+      const clipboardData = new DataTransfer();
+      document.activeElement.dispatchEvent(new ClipboardEvent("copy", { clipboardData, bubbles: true, cancelable: true }));
+      return Object.fromEntries([...clipboardData.types].map((type) => [type, clipboardData.getData(type)]));
+    });
+    assert.equal(copied["text/plain"], "Let x be");
+    const word = '<p>Let <!--[if gte msEquation 12]><m:oMath><i><span><m:r>x</m:r></span></i></m:oMath><![endif]--><![if !msEquation]><span><img width=9 height=9 src="file:///a.png"></span><![endif]> be</p>';
+    for (const [name, clip] of Object.entries({ own: copied, html: { "text/html": copied["text/html"] }, word: { "text/html": word } })) {
+      await page.keyboard.press("Control+a");
+      await page.keyboard.press("Delete");
+      assert.equal(await text("b3"), "", name);
+      await page.evaluate((clip) => {
+        const clipboardData = new DataTransfer();
+        for (const [type, data] of Object.entries(clip)) clipboardData.setData(type, data);
+        document.activeElement.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+      }, clip);
+      await page.waitForFunction(() => h3.getDocument().blocks.some((b) => b.runs?.some((r) => r.style.equation?.root.children[0].text === "x")));
+      assert.equal(await text("b3"), "Let \uFFFC be", name);
+    }
+    await page.evaluate(() => b3.destroy());
+  });
+
   await step("Next goes to deleted rows too, and Accept leaves those alone that are elsewhere", async () => {
     await page.evaluate(async () => {
       window.b4 = new WordCanvas({ container: document.getElementById("b") });

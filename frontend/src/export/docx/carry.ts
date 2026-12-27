@@ -71,7 +71,7 @@ export class PartWriter {
     const before = this.written.get(part);
     if (before) return before;
     if (depth > 5 || typeof part.path !== "string" || !PATH.test(part.path) || part.path.includes("..") || /macro|vba/i.test(part.contentType)) return undefined;
-    if (!/^[a-z][a-z\d+.-]*:/i.test(part.relType)) return undefined; // Word wants a URI
+    if (!/^[a-z][a-z\d+.-]*:/i.test(part.relType) || /\/aFChunk$/i.test(part.relType)) return undefined; // Word wants a URI
     const path = this.free(part.path);
     // What is in it is nobody's business here, but a part that isn't XML makes Word refuse
     // the whole file.
@@ -112,7 +112,8 @@ interface Into { rels: RelManager; parts?: PartWriter; nextId: () => number; see
 function withParts(o: { xml: string; parts: Record<string, CarriedPart> } | undefined, tag: string, { rels, parts: writer }: Into): string | undefined {
   if (!writer) return undefined;
   const xml = typeof o?.xml === "string" ? clean(o.xml, tag, ROOT) : undefined;
-  if (!o || !xml) return undefined;
+  // Word reads another document or web page into the text there, with whatever acts in it.
+  if (!o || !xml || /<(?:[^\s<>/:]+:)?altChunk\b/.test(xml)) return undefined;
   const ids = new Map<string, string>();
   for (const [id, part] of Object.entries(o.parts ?? {})) {
     const path = writer.add(part);

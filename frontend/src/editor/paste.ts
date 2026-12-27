@@ -26,6 +26,7 @@ import {
   type Container,
   type CustomBlock,
   type DocPosition,
+  type EquationBlock,
   type Document,
   type GridSlot,
   type ImageBlock,
@@ -42,7 +43,7 @@ import {
   withTableLines,
 } from "@cw/shared";
 import { struckIn, unstruck } from "../review/struck";
-import type { Pasted, PastedBlock, PastedImage, PastedLevel, PastedTable, PastedText } from "../input/pasteHtml";
+import { formulaRun, type Pasted, type PastedBlock, type PastedEquation, type PastedImage, type PastedLevel, type PastedTable, type PastedText } from "../input/pasteHtml";
 import { addSourceOps, citationDef } from "./citations";
 import { headingStyle, withSelectionDeleted } from "./commands";
 import type { Command, EditorState } from "./state";
@@ -52,6 +53,7 @@ import { secondHalf, splitBreakOps } from "./sectionOps";
 export function plainLines(text: string): PastedText[] {
   return text
     .replace(/\r\n?/g, "\n")
+    .replace(/\uFFFC/g, "") // it stands for something that text can't hold
     .split("\n")
     .map((line) => ({ kind: "text", runs: [{ text: line, style: {} }], para: {} }));
 }
@@ -296,6 +298,7 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
       return made && { ...made, ...insertedSpacing(here) };
     };
     const bibliography = (all: boolean): CustomBlock => ({ kind: "custom", id: freshId(), revision: 0, customType: BIBLIOGRAPHY_BLOCK, data: all ? { all } : {} });
+    const equation = (b: PastedEquation): EquationBlock => ({ kind: "equation", id: freshId(), revision: 0, equation: b.equation, align: b.align ?? "center", ...insertedSpacing(here) });
     const width = options.maxImageWidthPx ?? 480;
     const table = (t: PastedTable): TableBlock => {
       const built = t.rows.map((r) => ({
@@ -351,12 +354,12 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
     const blocks = pasted.blocks.flatMap((b): PastedBlock[] => {
       if (top || b.kind === "text") return [b];
       images.push(...imagesIn(b));
-      return b.kind === "table" ? asLines(b) : []; // and no list of sources
+      return b.kind === "table" ? asLines(b) : b.kind === "equation" ? [{ kind: "text", runs: [formulaRun(b.equation)], para: {} }] : []; // and no list of sources
     });
 
     // Made before the ops for the lists and styles, because it may add styles.
     const known = sheet;
-    const made = blocks.map((b): Block | null => (b.kind === "text" ? paragraph(b) : b.kind === "table" ? table(b) : b.kind === "image" ? pictureHere(b, width) : bibliography(b.all)));
+    const made = blocks.map((b): Block | null => (b.kind === "text" ? paragraph(b) : b.kind === "table" ? table(b) : b.kind === "image" ? pictureHere(b, width) : b.kind === "equation" ? equation(b) : bibliography(b.all)));
     if (sheet !== known) add({ type: "setStylesheet", stylesheet: sheet });
     for (const def of lists) if (!doc.lists?.[def.id]) add({ type: "setListDefinition", listId: def.id, def });
 
