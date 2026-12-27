@@ -1000,6 +1000,10 @@ export function createMapper(
     startCol: number;
     colSpan: number;
     gap?: boolean;
+    /** A cell right below can continue it. */
+    merges?: boolean;
+    /** The last one that continues it, which has the line below it. */
+    last?: IRTableCell;
   }
 
   /** Collapse the OOXML border/shading cascade onto one placed cell. Borders are
@@ -1028,7 +1032,9 @@ export function createMapper(
     if (shd === null) p.cell.shadingCleared = true;
     else if (shd) p.cell.shading = shd;
     if (hasBorderInfo) {
-      const src: BorderSources = { cell: p.ir?.borders, table: mergeBorders(ir.borders, ir.rows[p.startRow]?.borders), style: styled.borders };
+      const { bottom: _, ...borders } = p.ir?.borders ?? {};
+      const bottom = (p.last ?? p.ir)?.borders?.bottom;
+      const src: BorderSources = { cell: { ...borders, ...(bottom ? { bottom } : {}) }, table: mergeBorders(ir.borders, ir.rows[p.startRow]?.borders), style: styled.borders };
       p.cell.borders = resolveCellBorders(src, pos);
     }
   }
@@ -1079,48 +1085,39 @@ export function createMapper(
       return cell;
     };
 
-    // owner[col] = the cell currently spanning down into column `col` (HTML
-    // rowspan). A w:vMerge="continue" cell is dropped and bumps its owner's
-    // rowSpan; the row simply omits a cell for those columns.
-    const owner = new Array<TableCell | undefined>(width);
+    // owner[col] = the last cell in column `col` (HTML rowspan). A w:vMerge="continue"
+    // cell is dropped and bumps its owner's rowSpan; the row simply omits a cell for
+    // those columns.
+    const owner = new Array<PlacedCell | undefined>(width);
     const placedRows: PlacedCell[][] = ir.rows.map((irRow, ri) => {
       const placed: PlacedCell[] = [];
       let col = 0;
+      const place = (p: Omit<PlacedCell, "startRow" | "startCol">): void => {
+        const cell = { ...p, startRow: ri, startCol: col };
+        placed.push(cell);
+        owner.fill(cell, col, col + p.colSpan);
+        col += p.colSpan;
+      };
       // The columns that a row leaves out are a cell without borders here (see `isGap`).
       const gap = (columns: number | undefined): void => {
-        if (!columns) return;
-        const cell: TableCell = { id: id(), blocks: [emptyParagraph()], borders: {}, ...(columns > 1 ? { colSpan: columns } : {}) };
-        placed.push({ cell, ir: null, startRow: ri, startCol: col, colSpan: columns, gap: true });
-        for (let k = 0; k < columns; k++) owner[col + k] = cell;
-        col += columns;
+        if (columns) place({ cell: { id: id(), blocks: [emptyParagraph()], borders: {}, ...(columns > 1 ? { colSpan: columns } : {}) }, ir: null, colSpan: columns, gap: true });
       };
       gap(irRow.gapBefore);
       for (const irCell of irRow.cells) {
         if (col >= width) break; // overflow beyond the declared grid — drop
         const span = Math.max(1, Math.min(irCell.gridSpan, width - col));
-        if (irCell.vMergeContinue) {
+        const above = owner[col];
+        // Without one as wide right above it, Word shows it as a cell of its own.
+        if (irCell.vMerge === "continue" && above?.merges && above.startCol === col && above.colSpan === span && above.startRow + (above.cell.rowSpan ?? 1) === ri) {
           if (irCell.blocks.some(saysAnything)) warnings.add("merged-cell-text", "Cells that are merged with the one above them had text, which Word doesn't show either. It was left out.");
-          const o = owner[col];
-          if (o) o.rowSpan = (o.rowSpan ?? 1) + 1;
-          else warnings.add("cell-vmerge-orphan", "A merged-cell continuation had no cell above to extend.");
-          col += span; // owner[col..] persists so deeper continuations find it
-          continue;
-        }
-        const cell = buildCell(irCell, ri, col);
-        placed.push({ cell, ir: irCell, startRow: ri, startCol: col, colSpan: span });
-        for (let k = 0; k < span && col + k < width; k++) owner[col + k] = cell;
-        col += span;
+          above.cell.rowSpan = (above.cell.rowSpan ?? 1) + 1;
+          above.last = irCell;
+          col += span;
+        } else place({ cell: buildCell(irCell, ri, col), ir: irCell, colSpan: span, merges: !!irCell.vMerge });
       }
-      if (irRow.gapAfter && col + irRow.gapAfter <= width) gap(irRow.gapAfter);
-      // Genuinely short row (not rowspan holes): pad the trailing columns.
-      // More than a table in Word has are one cell: thousands of rows would make millions.
-      const span = width - col > 100 ? width - col : 1;
-      while (col < width) {
-        const cell: TableCell = { id: id(), blocks: [emptyParagraph()], ...(span > 1 ? { colSpan: span } : {}) };
-        placed.push({ cell, ir: null, startRow: ri, startCol: col, colSpan: span });
-        owner[col] = cell;
-        col += span;
-      }
+      // A row can end early without saying so.
+      if (col < width) irRow.props = { ...irRow.props, carried: { "w:gridAfter": `<w:gridAfter w:val="${width - col}"/>`, ...irRow.props?.carried } };
+      gap(width - col);
       return placed;
     });
 

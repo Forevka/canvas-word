@@ -20,7 +20,8 @@ import {
 } from "../fonts/customRegistry";
 
 import { loadBundledFont } from "./shared/bundledFonts";
-import { FONT_FILES, SINGLE_FACE_FILES } from "../fonts/clones";
+import { CJK_FONT_FILE, CJK_MORE_FONT_FILE, FONT_FILES, SINGLE_FACE_FILES } from "../fonts/clones";
+import { charactersOf, lacksCjk } from "../fonts/cjkMore";
 
 export type { ExportFormat, ExportResult, ExportWarning } from "./types";
 
@@ -91,10 +92,20 @@ function scheduleIdleTerminate(): void {
 /** The bundled fonts' bytes. One that fails to load is left out: the worker says so, and
  *  uses another in its place. */
 export async function bundledFonts(): Promise<{ bundled: Record<string, Uint8Array>; complete: boolean }> {
-  const files = [...FONT_FILES, ...Object.values(SINGLE_FACE_FILES)];
+  const files = [...FONT_FILES, ...Object.values(SINGLE_FACE_FILES)].filter((f) => f !== CJK_MORE_FONT_FILE); // see cjkMoreFor
   const loaded = await Promise.all(files.map(async (f) => [f, await loadBundledFont(f).catch(() => null)] as const));
   const found = loaded.filter((e): e is [string, Uint8Array<ArrayBuffer>] => e[1] !== null);
   return { bundled: Object.fromEntries(found), complete: found.length === files.length };
+}
+
+/** The second CJK font, by itself, if `content` has a character for it: the worker can't fetch it. */
+export async function cjkMoreFor(bundled: Record<string, Uint8Array>, content: unknown): Promise<Record<string, Uint8Array>> {
+  const first = bundled[CJK_FONT_FILE];
+  if (!first || !lacksCjk(content, () => false)) return {};
+  const has = charactersOf(first);
+  if (!lacksCjk(content, (c) => has.has(c))) return {};
+  const bytes = await loadBundledFont(CJK_MORE_FONT_FILE).catch(() => null);
+  return bytes ? { [CJK_MORE_FONT_FILE]: bytes } : {};
 }
 
 /** Every image src referenced anywhere in the document (body, tables, bands,
@@ -258,6 +269,7 @@ export async function exportDocument(
     result = await runExportInline(doc, format, images, fonts, cjk);
   } else {
     const { bundled, complete } = await bundledFonts();
+    const more = cjk?.fallbackFont === "" ? {} : await cjkMoreFor(bundled, [doc, review, compared]);
     result = await new Promise<ExportResult>((resolve, reject) => {
       const w = ensureWorker();
       const sendFonts = !workerHasFonts;
@@ -266,7 +278,7 @@ export async function exportDocument(
       const id = nextId++;
       pending.set(id, { resolve, reject });
       const hasCjk = cjk && (cjk.locale !== undefined || cjk.fallbackFont !== undefined);
-      const msg: ToExportWorker = { id, doc, format, images, ...(fonts ? { fonts } : {}), ...(hasCjk ? { cjk } : {}), ...(sendFonts ? { bundled } : {}), ...(review ? { review } : {}), ...(compared ? { compared } : {}) };
+      const msg: ToExportWorker = { id, doc, format, images, ...(fonts ? { fonts } : {}), ...(hasCjk ? { cjk } : {}), ...(sendFonts ? { bundled: { ...bundled, ...more } } : more[CJK_MORE_FONT_FILE] ? { bundled: more } : {}), ...(review ? { review } : {}), ...(compared ? { compared } : {}) };
       w.postMessage(msg);
     });
   }
