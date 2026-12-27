@@ -1252,6 +1252,16 @@ const sayWhatIsMissing = (warnings: ExportWarning[], format: ExportFormat = "pdf
   if (format === "pdf" && warnings.some((w) => w.code === "image-format-unsupported" || (w.code === "image-unresolved" && !extImg))) {
     showNotice("One or more pictures couldn't be drawn in the PDF, which has a box in their place. Insert them again as PNG or JPEG.", "warning");
   }
+  if (format === "docx") {
+    const among = (...codes: string[]): boolean => warnings.some((w) => codes.includes(w.code));
+    const where = [
+      ...(among("review-outside-body") ? ["in headers, footers, notes or text boxes"] : []),
+      ...(among("review-in-controls") ? ["in paragraphs with fields to fill in"] : []),
+      ...(among("review-structure", "review-links") ? ["to tables, breaks or links"] : []),
+    ];
+    if (where.length > 0) showNotice(`Not every suggestion could be marked in the Word file. Those ${where.join(" and ")} look accepted there. Accept or reject them here first.`, "warning");
+    if (among("comments-outside-body")) showNotice("Comments in headers, footers and notes aren't in the Word file, which can't have any there.", "warning");
+  }
   const missing = warnings.find((w) => w.code === "character-missing")?.detail?.split(" ");
   if (missing) showNotice(`No font here has these characters, so the PDF shows \u25a1 instead: ${missing.slice(0, 20).join(" ")}${missing.length > 20 ? " \u2026" : ""}`, "warning");
 };

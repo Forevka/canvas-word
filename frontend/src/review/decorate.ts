@@ -6,7 +6,7 @@
 
 import { colorForId, rangesOf, type Op, type ReviewLayer, type Suggestion, type TableRow } from "@cw/shared";
 import type { LayoutTree, PlacedTableCell } from "../layout/layoutTree";
-import { caretRect, placedHeight, selectionRects, strikeRects, type GeoScope, type Rect } from "../layout/geometry";
+import { caretAnywhere, placedHeight, rectsEverywhere, selectionRects, strikeRects, type GeoScope, type Rect } from "../layout/geometry";
 import type { ReviewDecoBox, ReviewDecorations, ReviewPin } from "../paint/renderer";
 
 const collapsed = (a: { blockId: string; offset: number }, b: { blockId: string; offset: number }): boolean =>
@@ -22,6 +22,9 @@ function newCells({ structural }: Suggestion): string[] {
 export const rowPutBy = (op: Op): TableRow | undefined =>
   op.type === "insertTableRow" ? op.row : op.type === "setTableStructure" && op.change?.row?.back ? op.rows[op.change.row.index] : undefined;
 
+const [textRects, struckRects] = [rectsEverywhere(selectionRects), rectsEverywhere(strikeRects)];
+
+/** `scope` is what is being edited. The marks are everywhere, and the pin of a comment is there if it can be. */
 export function decorate(review: ReviewLayer, tree: LayoutTree, scope?: GeoScope): ReviewDecorations {
   const comments: ReviewDecoBox[] = [];
   const inserts: ReviewDecoBox[] = [];
@@ -87,8 +90,8 @@ export function decorate(review: ReviewLayer, tree: LayoutTree, scope?: GeoScope
     addChangeBar(cells.map(({ pageIndex, cell }) => ({ pageIndex, x: cell.x, y: cell.y, width: 0, height: cell.height })), color);
     for (const blockId of new Set(cells.flatMap(({ cell }) => cell.blocks.map((b) => b.blockId)))) {
       const start = { blockId, offset: 0 };
-      const rects = selectionRects(tree, { anchor: start, focus: { blockId, offset: Infinity } }, scope).filter((r) => r.width > 0);
-      const end = rects.length === 0 && caretRect(tree, start, scope);
+      const rects = textRects(tree, { anchor: start, focus: { blockId, offset: Infinity } }, scope).filter((r) => r.width > 0);
+      const end = rects.length === 0 && caretAnywhere(tree, start, scope);
       if (end) newEnds.push({ pageIndex: end.pageIndex, x: end.x, y: end.y, width: 0, height: end.height, color, end: true });
       else newRows.push(...rects.map((r) => ({ ...r, color })));
     }
@@ -99,7 +102,7 @@ export function decorate(review: ReviewLayer, tree: LayoutTree, scope?: GeoScope
   const addGapMark = ({ anchor, structural }: Suggestion, color: string): void => {
     const after = structural!.was === "after";
     const at = anchor.start;
-    const line = caretRect(tree, after ? { ...at, offset: Infinity } : at, scope);
+    const line = caretAnywhere(tree, after ? { ...at, offset: Infinity } : at, scope);
     const placed = tree.pages.flatMap((p) => p.blocks.filter((b) => b.blockId === at.blockId).map((b) => ({ pageIndex: p.index, y: b.y, height: b.table?.height ?? b.image?.height ?? 0 })));
     const rect = line ?? (after ? placed.at(-1) : placed[0]);
     const page = rect && tree.pages[rect.pageIndex];
@@ -123,10 +126,10 @@ export function decorate(review: ReviewLayer, tree: LayoutTree, scope?: GeoScope
       continue;
     }
     if (collapsed(s.anchor.start, s.anchor.end)) continue;
-    const rects = rangesOf(s).flatMap((r) => selectionRects(tree, { anchor: r.start, focus: r.end }, scope));
+    const rects = rangesOf(s).flatMap((r) => textRects(tree, { anchor: r.start, focus: r.end }, scope));
     if (rects.length === 0) continue;
     if (s.kind === "insert") inserts.push(...rects.map((r) => ({ ...r, color })));
-    else if (s.kind === "delete") deletes.push(...rangesOf(s).flatMap((r) => strikeRects(tree, { anchor: r.start, focus: r.end }, scope)).map((r) => ({ ...r, color })));
+    else if (s.kind === "delete") deletes.push(...rangesOf(s).flatMap((r) => struckRects(tree, { anchor: r.start, focus: r.end }, scope)).map((r) => ({ ...r, color })));
     addChangeBar(rects, color); // every tracked change gets a change bar
   }
 
@@ -135,10 +138,10 @@ export function decorate(review: ReviewLayer, tree: LayoutTree, scope?: GeoScope
     const point = collapsed(t.anchor.start, t.anchor.end);
     let rects: Rect[];
     if (point) {
-      const c = caretRect(tree, t.anchor.start, scope);
+      const c = caretAnywhere(tree, t.anchor.start, scope);
       rects = c ? [{ pageIndex: c.pageIndex, x: c.x, y: c.y, width: 2, height: c.height }] : [];
     } else {
-      rects = selectionRects(tree, { anchor: t.anchor.start, focus: t.anchor.end }, scope);
+      rects = textRects(tree, { anchor: t.anchor.start, focus: t.anchor.end }, scope);
       // A resolved one keeps only its pin, so that one sees what is open.
       if (t.status === "open") for (const r of rects) comments.push({ ...r, color });
     }

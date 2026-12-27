@@ -352,6 +352,29 @@ export function scopesOf(tree: LayoutTree, blockId: string): readonly GeoScope[]
   return map.get(blockId) ?? [];
 }
 
+/** Where to look for a paragraph whatever is being edited: the body, or each header, footer or text box that
+ *  shows it, beginning with the one given. */
+const everyScope = (tree: LayoutTree, blockId: string, first?: GeoScope): readonly (GeoScope | undefined)[] => {
+  const all = scopesOf(tree, blockId);
+  if (all.length === 0) return [undefined];
+  const isFirst = (s: GeoScope): boolean => first !== undefined && ("band" in s ? "band" in first && s.band === first.band && s.pageIndex === first.pageIndex : "shape" in first && s.shape === first.shape);
+  const at = all.findIndex(isFirst);
+  return at > 0 ? [all[at]!, ...all.slice(0, at), ...all.slice(at + 1)] : all;
+};
+
+/** What `rectsOf` finds in every place that shows this text, for marks that stay while something else is edited. */
+export const rectsEverywhere = (rectsOf: (tree: LayoutTree, sel: DocSelection, scope?: GeoScope) => Rect[]) =>
+  (tree: LayoutTree, sel: DocSelection, first?: GeoScope): Rect[] => everyScope(tree, sel.anchor.blockId, first).flatMap((s) => rectsOf(tree, sel, s));
+
+/** The caret at a position, whatever is being edited. */
+export function caretAnywhere(tree: LayoutTree, pos: DocPosition, first?: GeoScope): CaretRect | null {
+  for (const s of everyScope(tree, pos.blockId, first)) {
+    const rect = caretRect(tree, pos, s);
+    if (rect) return rect;
+  }
+  return null;
+}
+
 export function comparePositions(
   tree: LayoutTree,
   a: DocPosition,

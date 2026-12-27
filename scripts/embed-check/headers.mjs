@@ -160,6 +160,38 @@ export async function checkHeaders(page, step) {
     assert.deepEqual([await read("headerFirst"), await read("headerEven"), await read("header")], ["First", "Even", "Odd"]);
   });
 
+  await step("suggestions keep their marks in the text while a header is written, and in the header after that", async () => {
+    await load();
+    await page.evaluate(() => h.setMode("suggest"));
+    await mouse.click(...(await at(0, 0.2)));
+    await keyboard.type("new ");
+    /** How many colored pixels there are in the margin above the text, and in the text. */
+    const colored = () => page.evaluate(() => {
+      const canvas = document.querySelector('#c .cw-app [data-page="0"] canvas') ?? document.querySelector('#c .cw-app canvas[data-page="0"]');
+      const { data } = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height);
+      const edge = Math.round((canvas.height * 94) / 1056) * canvas.width * 4;
+      const counts = [0, 0];
+      for (let i = 0; i < data.length; i += 4) if (Math.max(data[i], data[i + 1], data[i + 2]) - Math.min(data[i], data[i + 1], data[i + 2]) > 60) counts[i < edge ? 0 : 1]++;
+      return counts;
+    });
+    await page.waitForTimeout(200);
+    const [, marks] = await colored();
+    assert(marks > 20, `no mark of the suggestion: ${marks}`);
+    await mouse.dblclick(...(await at(0, TOP)));
+    await keyboard.type("Ref");
+    await page.waitForTimeout(200);
+    assert((await colored())[1] >= marks / 2, "the marks in the text are gone while the header is written");
+    await keyboard.press("Escape");
+    await page.waitForTimeout(200);
+    const [above, below] = await colored();
+    assert.equal(below, marks, "the marks in the text are gone after a header");
+    assert(above > 20, "the suggestion in the header has no mark");
+    // Word's file can't say yet that it is one, so we do.
+    await Promise.all([page.waitForEvent("download"), page.evaluate(() => document.querySelector("#c [title^='Export to .docx']").click())]);
+    await page.getByText("Those in headers, footers, notes or text boxes look accepted there.").first().waitFor();
+    await page.evaluate(() => (h.rejectAllSuggestions(), h.setMode("edit")));
+  });
+
   await step("a header made while suggesting is a suggestion, and nobody makes one while viewing", async () => {
     await load();
     await page.evaluate(() => h.setMode("suggest"));

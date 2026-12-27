@@ -38,6 +38,8 @@ import {
   objectRect,
   listSelectableObjects,
   scopesOf,
+  caretAnywhere,
+  rectsEverywhere,
   storyTree,
   selectionRects,
   type ColumnBoundaryHit,
@@ -1384,10 +1386,10 @@ export function createEditor(
     for (const [siteId, peer] of remotePeers) {
       if (!peer.selection) continue;
       const label = peer.user ? userDisplayName(peer.user) : "";
-      const rect = caretRect(tree, peer.selection.focus, scope());
+      const rect = caretAnywhere(tree, peer.selection.focus, scope());
       // A range selection also draws translucent highlight rects (text, table
       // cells, SDT content — anything expressible as a DocSelection).
-      const rects = isCollapsed(peer.selection) ? [] : selectionRects(tree, peer.selection, scope());
+      const rects = isCollapsed(peer.selection) ? [] : rectsEverywhere(selectionRects)(tree, peer.selection, scope());
       if (rect || rects.length) list.push({ siteId, color: peer.color, label, rect, rects });
     }
     paint.setRemoteCarets(list);
@@ -1521,6 +1523,9 @@ export function createEditor(
     if (changingBand || doc !== was) relayout(); // the edited band switches between raw and substituted text
     selection = !changingBand ? fitSelection(selection) : next ? null : fitSelection(savedBodySelection);
     refreshSelectionVisuals();
+    refreshReviewDecorations();
+    refreshDecorations();
+    paintRemoteCarets();
     mirror.sync(state());
     if (!next || !blank) return;
     // A section before the last one can have its own, which no edit can reach.
@@ -2369,7 +2374,7 @@ export function createEditor(
     // After those of the host, whose clicks go by their place in the list.
     const lost = mode === "view" ? [] : citationsWithoutSource(doc).map(({ blockId, start, end }): DecorationSpec =>
       ({ type: "underline", color: "#c50f1f", range: { anchor: { blockId, offset: start }, focus: { blockId, offset: end } } }));
-    paint.setDecorations(resolveDecorations([...decorationSpecs, ...lost], tree, scope(), { selectionRects, caretRect }));
+    paint.setDecorations(resolveDecorations([...decorationSpecs, ...lost], tree, scope(), { selectionRects: rectsEverywhere(selectionRects), caretRect: caretAnywhere }));
   };
 
   /** Fire the `onClick` of the interactive decoration at a client point (if any);

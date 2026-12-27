@@ -402,6 +402,11 @@ This version is for people who write long and shared documents: a thesis, a repo
   The same goes for text boxes and headers, and for the text one goes back to from a header.
 - **Selected cells stay selected while others write.** Before, the first letter of anybody else ended that, and Delete then took
   letters from the first cell only. It does end when somebody puts a row or column of theirs in between.
+- **Suggestions and comments stay marked while a header is written.** Before, the first letter in a header or footer took all
+  marks from the text until the document was loaded again, and deleted words read as if they were still agreed. What is
+  suggested in a header now has its mark outside of editing it, too.
+- **What a Word file can't mark is said.** Suggestions in headers, footers, notes, text boxes and paragraphs with fields to fill
+  in are written into a .docx as if they were accepted. That was only in the browser's console; now there is a message.
 - **A comment for a picture doesn't go somewhere else.** Who may only comment can't select a picture. "New comment" after a click
   on one went to the text that was selected before. Now it says to select the caption.
 - **Text of yours that is lost is shown to you.** When somebody restored a version without the paragraph you were typing in, or
