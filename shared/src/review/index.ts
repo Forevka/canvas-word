@@ -6,6 +6,7 @@
 
 export * from "./model";
 export * from "./ops";
+export { mapThread } from "./places";
 export * from "./rebase";
 export * from "./serialize";
 export * from "./resolve";
@@ -14,4 +15,3 @@ export { isPageLayout, isParagraphLook, layoutChanges } from "./pageLayout";
 export * from "./bake";
 export * from "./rehydrate";
 export * from "./images";
-export { mapThread } from "./places";

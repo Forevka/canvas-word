@@ -40,6 +40,34 @@ if (!built.every((f) => existsSync(f) && statSync(f).mtimeMs >= newest)) {
 const project = mkdtempSync(join(tmpdir(), "wordcanvas-embed-"));
 let server;
 let browser;
+/** Chromium can lose track of a promise that a script waits for while an editor loads ("Promise
+ *  was collected"), and Playwright then says that the page has navigated. So the page keeps the
+ *  answer, and is asked for it again and again. */
+const askOften = (page) => {
+  const evaluate = page.evaluate.bind(page);
+  let asked = 0;
+  page.evaluate = async (fn, arg) => {
+    const id = ++asked;
+    await evaluate(([id, fn, arg]) => {
+      const answers = (window.answers ??= {});
+      answers[id] = {};
+      answers[id].work = (async () => (0, eval)(`(${fn})`)(arg))().then(
+        (value) => (answers[id].done = { value }),
+        (e) => (answers[id].done = { error: String(e?.stack ?? e) }),
+      );
+    }, [id, String(fn), arg]);
+    for (const end = Date.now() + 60_000; ; await new Promise((r) => setTimeout(r, 20))) {
+      const done = await evaluate((id) => {
+        const { done } = window.answers[id];
+        if (done) delete window.answers[id];
+        return done;
+      }, id);
+      if (done?.error) throw new Error(done.error);
+      if (done) return done.value;
+      if (Date.now() > end) throw new Error(`nothing after 60 s from: ${String(fn).replace(/\s+/g, " ").slice(0, 160)}`);
+    }
+  };
+};
 const step = async (name, fn) => {
   const t = Date.now();
   await fn();
@@ -103,6 +131,7 @@ try {
   const errors = [];
   // For every page, so that the bundled app below is held to the same.
   const watch = async (p) => {
+    askOften(p);
     await p.route("**/*", (route) => {
       const url = route.request().url();
       if (url.startsWith(origin) || /^(data|blob):/.test(url)) return route.continue();
@@ -301,7 +330,7 @@ try {
     assert.equal(await clip("copy"), "Text here\ttoo");
     assert.equal(await told.count(), 0);
     assert.equal(await clip("cut"), "Text here\ttoo");
-    await told.waitFor();
+    await told.click(); // it stays for 8 seconds, and a later step wants the page clean
     await page.evaluate(() => b3.destroy());
   });
 
@@ -568,6 +597,50 @@ try {
       await a.whenReady();
     });
     assert((await page.locator("#a canvas").count()) > 0);
+  });
+
+  await step("nothing keeps an editor in memory that is destroyed", async () => {
+    await page.evaluate(async () => {
+      const host = document.getElementById("b");
+      const w = new WordCanvas({ container: host });
+      await w.whenReady();
+      await w.insertText("Hello");
+      window.gone = new WeakRef(host.querySelector(".cw-app"));
+      w.destroy();
+    });
+    let kept = true;
+    for (let i = 0; i < 20 && kept; i++) {
+      await new Promise((r) => setTimeout(r, 250));
+      await page.requestGC();
+      kept = await page.evaluate(() => window.gone.deref() !== undefined);
+    }
+    assert(!kept, "the editor is still in memory");
+  });
+
+  await step("nor a document that is replaced", async () => {
+    const styles = await page.evaluate(async () => {
+      const host = document.getElementById("b");
+      window.replaced = new WordCanvas({ container: host });
+      await window.replaced.whenReady();
+      await window.replaced.insertText("Hello");
+      while (!host.querySelector(".cw-app canvas")) await new Promise((r) => setTimeout(r, 50));
+      window.gone = new WeakRef(host.querySelector(".cw-app canvas"));
+      host.querySelector(".cw-nav-tab[title=Styles]").click();
+      const next = structuredClone(__cw.editor.getDocument());
+      next.stylesheet.styles.push({ ...next.stylesheet.styles[0], id: "Own", name: "Own style" });
+      await window.replaced.setDocument(next);
+      return [".style-card .name", ".cw-style-name"].map((s) => [...host.querySelectorAll(s)].map((n) => n.textContent));
+    });
+    assert(styles[0].includes("Own style"), "the gallery shows the styles of the document before");
+    assert(styles[1].includes("Own style"), "the side panel shows the styles of the document before");
+    let kept = true;
+    for (let i = 0; i < 20 && kept; i++) {
+      await new Promise((r) => setTimeout(r, 250));
+      await page.requestGC();
+      kept = await page.evaluate(() => window.gone.deref() !== undefined);
+    }
+    await page.evaluate(() => window.replaced.destroy());
+    assert(!kept, "its pages are still in memory");
   });
 
   await step("a narrow pane fits the page and shows the start of the document", async () => {
@@ -1107,6 +1180,7 @@ try {
   await step("the version history offers to compare only if the host wants that", async () => {
     // A server that has one document with one version.
     const online = await browser.newPage();
+    askOften(online);
     online.on("pageerror", (e) => errors.push(String(e)));
     await online.goto(origin);
     await online.waitForFunction(() => window.loaded);

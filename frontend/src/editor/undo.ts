@@ -28,6 +28,9 @@ export interface UndoEntry {
   /** Collaborators' edits made since this entry reached the top of its stack. They
    *  are worked in when the entry is popped, then passed to the one below. */
   foreign?: Op[];
+  /** Undoes what the server did at this user's request, which has no ops here. `changed`:
+   *  somebody else has edited the document since, and it should only say that it can't. */
+  takeBack?: (changed: boolean) => void;
 }
 
 const moveSelection = (sel: DocSelection | null, past: Op[]): DocSelection | null =>
@@ -118,6 +121,13 @@ export class UndoManager {
       const top = stack[stack.length - 1];
       if (top) top.foreign = [...(top.foreign ?? []), ...ops];
     }
+  }
+
+  /** The document was replaced as a whole: nothing recorded fits what is there now. */
+  clear(): void {
+    this.closeRun();
+    this.undoStack.length = 0;
+    this.redoStack.length = 0;
   }
 
   /** The entry to undo, its inverse ops ready to apply now. The caller applies them

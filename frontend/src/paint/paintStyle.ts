@@ -403,3 +403,25 @@ export function cellBorderDash(style: string | undefined, w: number): number[] {
 }
 /** Offset of the inner stroke of a "double" border. */
 export const doubleBorderGap = (w: number): number => w + 1;
+
+const TICKS: Record<string, string> = { "\u2705": "#1e8e3e", "\u274c": "#d93025" };
+
+/** Text in the pieces that are drawn in one colour. ✅ and ❌ are green and red whatever colour
+ *  the text has, as people know them; the fonts have them in one colour only. The spaces behind one
+ *  stay with it: Chrome doesn't widen those of a justified line in text that begins with one. */
+export const inColors = (text: string): { text: string; color?: string }[] =>
+  /[\u2705\u274c]/.test(text) ? text.split(/([\u2705\u274c][ \u00a0]*)/).filter((t) => t !== "").map((t) => ({ text: t, ...(TICKS[t[0]!] ? { color: TICKS[t[0]!] } : {}) })) : [{ text }];
+
+/** Draw text in `color`, but for its ticks. Right-to-left text goes to the left from `x`. For
+ *  `wordSpacingPx`, which the canvas has already, see fillJustified. */
+export function fillInColors(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, color: string, rtl = false, wordSpacingPx = 0): void {
+  const pieces = inColors(text);
+  for (const piece of pieces) {
+    ctx.fillStyle = piece.color ?? color;
+    fillJustified(ctx, piece.text, x, y, wordSpacingPx, rtl);
+    if (pieces.length === 1) break;
+    x += (rtl ? -1 : 1) * justifiedWidth(ctx, piece.text, wordSpacingPx);
+    (ctx as CanvasRenderingContext2D & { wordSpacing: string }).wordSpacing = `${wordSpacingPx}px`;
+  }
+  ctx.fillStyle = color;
+}
