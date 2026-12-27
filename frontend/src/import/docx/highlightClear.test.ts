@@ -46,6 +46,20 @@ describe("run w:highlight clear tri-state (issue #155)", () => {
   });
 });
 
+describe("a highlight and a shading in one style", () => {
+  const BOTH = '<w:rPr><w:highlight w:val="yellow"/><w:shd w:val="clear" w:color="auto" w:fill="00FF00"/></w:rPr>';
+  const colorOf = (style: string, use: string): string | undefined =>
+    (runImport(styledDocx(`<w:p>${use}</w:p>`, stylesPartXml(style))).doc.blocks[0] as Paragraph).runs[0]!.style.highlightColor?.toLowerCase();
+
+  it("is the shading in a character style, as Word draws it", () => {
+    expect(colorOf(`<w:style w:type="character" w:styleId="C"><w:name w:val="C"/>${BOTH}</w:style>`, '<w:r><w:rPr><w:rStyle w:val="C"/></w:rPr><w:t>x</w:t></w:r>')).toBe("#00ff00");
+  });
+
+  it("is the highlight in a paragraph style", () => {
+    expect(colorOf(`<w:style w:type="paragraph" w:styleId="P"><w:name w:val="P"/>${BOTH}</w:style>`, '<w:pPr><w:pStyle w:val="P"/></w:pPr><w:r><w:t>x</w:t></w:r>')).toBe("#ffff00");
+  });
+});
+
 describe("run w:highlight clear export/round-trip (issue #155)", () => {
   it("re-emits w:highlight w:val=none for a cleared run under a highlighted char style", () => {
     expect(exportedXml(rStyle(`<w:highlight w:val="none"/>`, "plain"))).toContain(`<w:highlight w:val="none"/>`);

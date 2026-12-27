@@ -74,6 +74,9 @@ export interface CharStyle {
    *  on export instead of the style's highlight returning. Ignored when `highlightColor`
    *  is set. */
   highlightCleared?: boolean | undefined;
+  /** Properties from a Word file that the model doesn't know (see carried.ts). "w:rFonts" refers to
+   *  theme fonts, and is saved again as long as "fonts" (see fontNames) is what the run still has. */
+  carried?: import("./carried").Carried;
   /** Sub/superscript: measured at 0.65× size, baseline-shifted at paint time. */
   verticalAlign?: "sub" | "super" | undefined;
   /** Hyperlink target; linked runs paint blue+underlined, Ctrl+click opens. */
@@ -86,6 +89,11 @@ export interface CharStyle {
    *  Document.endnotes and lays out at the END of the document (not the page
    *  bottom). The run's text is the note number; typically verticalAlign 'super'. */
   endnoteRef?: string | undefined;
+  /** The note at `footnoteRef` or `endnoteRef` has a mark of its own, such as an asterisk: this
+   *  run's text. It isn't counted, and its text has the mark itself if it is to have one.
+   *  In the text of a note, without either: this stands before the note's number, as the first
+   *  bracket of "(1)" does. */
+  noteMark?: boolean | undefined;
   /** Content-control membership (OOXML w:sdt) as an ORDERED ANCESTRY PATH,
    *  outermost→innermost. Contiguous runs sharing the same path form one inline
    *  control; runs sharing a path PREFIX are nested inside the same outer
@@ -206,6 +214,8 @@ export interface SdtProps {
   tag?: string;
   /** Content is currently the gray placeholder — typing replaces it whole. */
   placeholder?: boolean;
+  /** What the placeholder said, to show again when what replaced it is deleted. */
+  prompt?: string;
   /** Dropdown / combo box choices (w:listItem). */
   listItems?: { display: string; value: string }[];
   /** Date display format (w:date/@w:fullDate format, e.g. "M/d/yyyy"). */
@@ -626,6 +636,12 @@ export interface ShapePath {
  *  editable caret-in-box editing is a later shape PR. */
 export interface ShapeTextBody {
   blocks: Paragraph[];
+  /** Space between the box and its text (wps:bodyPr lIns/tIns/rIns/bIns). An absent side is Word's:
+   *  9.6 px left and right, 4.8 px above and below. */
+  insetsPx?: { left?: number; top?: number; right?: number; bottom?: number };
+  /** Where the text stands from top to bottom (wps:bodyPr anchor). Absent = in the middle, as in a box
+   *  made here; a box from a file says it, "t" where the file says nothing. */
+  anchor?: "t" | "ctr" | "b" | "just" | "dist";
 }
 
 /** Shape fill (a:solidFill / a:noFill). `{ color }` is a solid CSS hex fill;

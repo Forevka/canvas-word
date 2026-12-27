@@ -8,7 +8,7 @@
 //   inline images    → block-level ImageBlock (paragraph splits around it)
 //   images in cells  → ImageBlock inside the cell's block list (incl. anchored/floating)
 
-import { type MathRow, BIBLIOGRAPHY_BLOCK, CARRIED_OBJECT, type CarriedObject } from "@cw/shared";
+import { type MathRow, BIBLIOGRAPHY_BLOCK, CARRIED_OBJECT, type CarriedObject, CUT_AS_IN_WORD } from "@cw/shared";
 import type {
   Block,
   BookmarkRange,
@@ -33,7 +33,7 @@ import type {
   ShapeDash,
   ShapePath,
   ShapePreset,
-  ShapeStroke,
+  ShapeStroke, ShapeTextBody,
   TabAlign,
   TableBlock,
   TableCell,
@@ -42,11 +42,12 @@ import type {
   TabStop,
   UnderlineStyle,
 } from "@cw/shared";
+import { hasRtlChars } from "../../layout/bidi";
 import type { Carried, NamedStyle, Stylesheet } from "@cw/shared";
 import type { ListDefinition, ListLevel, ListNumberFormat } from "@cw/shared";
 import type { TableCond, TableCondProps, TableStyle } from "@cw/shared";
-import { isEastAsianFamily } from "../../fonts/naturalHeights";
-import { AUTO_PARA_SPACING_PX, HIGHLIGHT_HEX, isHiddenParagraph, normalizeRuns, objectSpacing, textOfRuns } from "@cw/shared";
+import { namesEastAsianFont } from "../../fonts/naturalHeights";
+import { AUTO_PARA_SPACING_PX, HIGHLIGHT_HEX, holdsEmptySdt, isHiddenParagraph, normalizeRuns, objectSpacing, textOfRuns, fontNames } from "@cw/shared";
 import { cellBordersFromIR, mergeBorders, paraBordersFromIR, resolveCellBorders, runBorderFromIR, tableBordersFromIR, type BorderSources, type CellPosition } from "./borders";
 import { carriedAnchor } from "./anchor";
 import { HOLDS, indentXml, listPlace, LOOSE, NOT_DEFAULT, SYMBOL_BULLETS, LINES_READ } from "./carry";
@@ -237,7 +238,11 @@ export function createMapper(
   // bodies into Document.footnotes keyed by `fn<docxId>`.
   const footnoteNum = new Map<string, string>();
   const footnoteOrder: string[] = [];
-  const footnoteNumber = (docxId: string): string => {
+  const footnoteNumber = (docxId: string, own?: boolean): string => {
+    if (own) {
+      if (!footnoteOrder.includes(docxId)) footnoteOrder.push(docxId);
+      return "";
+    }
     let num = footnoteNum.get(docxId);
     if (num === undefined) {
       num = String(footnoteNum.size + 1);
@@ -252,7 +257,11 @@ export function createMapper(
   // Document.endnotes keyed by `en<docxId>`.
   const endnoteNum = new Map<string, string>();
   const endnoteOrder: string[] = [];
-  const endnoteNumber = (docxId: string): string => {
+  const endnoteNumber = (docxId: string, own?: boolean): string => {
+    if (own) {
+      if (!endnoteOrder.includes(docxId)) endnoteOrder.push(docxId);
+      return "";
+    }
     let num = endnoteNum.get(docxId);
     if (num === undefined) {
       num = String(endnoteNum.size + 1);
@@ -831,6 +840,7 @@ export function createMapper(
     fill?: { color: string } | { none: true };
     stroke?: { color: string; widthPt: number; dash?: string } | { none: true };
     text?: IRBlock[];
+    body?: Pick<ShapeTextBody, "insetsPx" | "anchor">;
     group?: IRShapeGroup;
   }
 
@@ -891,7 +901,7 @@ export function createMapper(
       if (paras.length < mapped.length) {
         warnings.add("shape-text-nonpara-dropped", "A text box contained non-paragraph content (e.g. a picture) that was dropped — only paragraphs are supported.");
       }
-      if (paras.length > 0) shape.text = { blocks: paras };
+      if (paras.length > 0) shape.text = { blocks: paras, ...parts.body };
     }
     // Group container (wpg:wgp): map the child coordinate space + members recursively.
     // A member without an explicit a:xfrm/a:ext has a zero-size rect — skip it (with a
@@ -968,7 +978,10 @@ export function createMapper(
     // stops (or the default interval); no flattening to spaces.
     let text = rawText;
     const style = mapCharStyle(effective);
-    if (effective.linkRelId) {
+    // Hebrew or Arabic of a file without w:rtl is so meant: saving doesn't add it (see withDirections).
+    if (effective.rtl === undefined && hasRtlChars(text)) style.rtl = false;
+    if (effective.linkUrl) style.link = effective.linkUrl;
+    else if (effective.linkRelId) {
       const url = resolveLink(effective.linkRelId);
       if (url) style.link = url;
       else warnings.add("links-unresolved", "A hyperlink target could not be resolved and was dropped.");
@@ -978,23 +991,24 @@ export function createMapper(
     if (effective.footnoteId !== undefined) {
       // The ref run's TEXT is its number (the engine paints it at page bottom);
       // numbers are sequential in document order, matching the editor's convention.
-      text = footnoteNumber(effective.footnoteId);
+      text = footnoteNumber(effective.footnoteId, effective.noteMark) || text;
       style.footnoteRef = `fn${effective.footnoteId}`;
       if (raised(effective)) style.verticalAlign = "super";
     }
     if (effective.endnoteId !== undefined) {
       // Same as footnotes, but the engine paints these at the document end.
-      text = endnoteNumber(effective.endnoteId);
+      text = endnoteNumber(effective.endnoteId, effective.noteMark) || text;
       style.endnoteRef = `en${effective.endnoteId}`;
       if (raised(effective)) style.verticalAlign = "super";
     }
+    if (effective.noteMark) style.noteMark = true;
     if (sdtPath && sdtPath.length > 0) {
       style.sdtPath = sdtPath;
       // Checkbox glyphs arrive in symbol fonts (MS Gothic / Wingdings private
       // chars) — normalize to the Unicode glyphs the editor toggles between. A
       // checkbox is always a leaf control, so key on the innermost id.
       const sdt = sdts[sdtPath[sdtPath.length - 1]!];
-      if (sdt?.type === "checkbox" && text.length > 0) {
+      if (sdt?.type === "checkbox" && text.length > 0 && !holdsEmptySdt(text, style)) {
         text = sdt.checked ? "☒" : "☐";
         if (/^\s*"?(?:Wingdings|Webdings|Symbol)/i.test(style.fontFamily)) style.fontFamily = DEFAULT_CHAR.fontFamily;
       }
@@ -1085,6 +1099,7 @@ export function createMapper(
               : [mapTable(b, media, resolveLink)]; // nested table — model renders one level
         // Block-level control inside a cell: stamp every produced model block.
         if (b.sdtPath) for (const mb of mapped) mb.sdtPath = b.sdtPath;
+        if (b.fieldId) for (const mb of mapped) mb.fieldId = b.fieldId;
         for (const m of mapped) blocks.push(m);
       }
       inCell = around;
@@ -1172,6 +1187,7 @@ export function createMapper(
         if (irProps.carried) props.carried = irProps.carried;
         if (Object.keys(props).length > 0) out.props = props;
       }
+      if (out.cells.some((c) => c.textDirection && c.textDirection !== "lrTbV")) out.props = { ...out.props, carried: { ...out.props?.carried, [CUT_AS_IN_WORD]: "" } };
       return out;
     });
     const table: TableBlock = { kind: "table", id: id(), revision: 0, rows };
@@ -1396,6 +1412,7 @@ function columnFractions(widthsTwips: number[] | undefined, width: number): numb
 function mapCharStyle(props: IRRunProps): CharStyle {
   const style: CharStyle = { ...DEFAULT_CHAR };
   applyRunProps(style, props);
+  if (props.themeFonts && props.themeId) style.carried = { "w:rFonts": props.themeFonts, fonts: fontNames(style), theme: props.themeId };
   return style;
 }
 
@@ -1422,11 +1439,6 @@ const UNDERLINE_STYLE_MAP: Record<string, UnderlineStyle> = {
 function mapUnderlineStyle(raw: string): UnderlineStyle | undefined {
   return UNDERLINE_STYLE_MAP[raw];
 }
-
-/** A font that somebody chose for East Asian text, as far as its name says: one we know, one named in
- *  such letters (Word writes "\uff2d\uff33 \uff30\u660e\u671d" for MS PMincho), or of a common family. */
-const namesEastAsianFont = (family: string): boolean =>
-  isEastAsianFamily(family) || /[\u1100-\u11ff\u3040-\u9fff\uac00-\ud7af\uff00-\uffef]|mincho|meiryo|hiragino|mingliu|dengxian|batang|gulim|dotum|gungsuh/i.test(family);
 
 /** Shared run-property mapping for full CharStyle and partial style-gallery patches. */
 function applyRunProps(style: Partial<CharStyle>, props: IRRunProps): void {

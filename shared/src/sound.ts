@@ -206,8 +206,8 @@ const equation = shape<MathEquation>({ root: row, display: flag, object: embedde
 const charRules: Rules<CharStyle> = {
   fontFamily: text, fontFamilyComplexScript: text, fontFamilyEastAsia: text, lang: shape<RunLang>({ val: text, eastAsia: text, bidi: text }, {}), noProof: flag,
   fontSizePx: size, bold: flag, italic: flag, underline: flag, underlineStyle: word, underlineColor: text, strikethrough: flag, color: text, hidden: flag,
-  letterSpacingPx: size, highlightColor: text, highlightCleared: flag, verticalAlign: word, link: text, footnoteRef: name, endnoteRef: name, sdtPath: path,
-  fieldId: name, charStyleId: text, equation, rtl: flag, doubleStrikethrough: flag, positionPx: size, kerningMinPx: size, widthScalePct: size, emphasisMark: word,
+  letterSpacingPx: size, highlightColor: text, highlightCleared: flag, verticalAlign: word, link: text, footnoteRef: name, endnoteRef: name, noteMark: flag, sdtPath: path,
+  fieldId: name, charStyleId: text, equation, rtl: flag, doubleStrikethrough: flag, positionPx: size, kerningMinPx: size, widthScalePct: size, emphasisMark: word, carried,
   outline: flag, shadow: flag, emboss: flag, imprint: flag, runBorder: border, fitTextPx: size, caps: flag, smallCaps: flag, snapToGrid: flag, symbol: symbolOf("char"),
 };
 const { fontFamily, fontSizePx, color } = DEFAULT_CHAR_STYLE;
@@ -302,7 +302,10 @@ const geometry = shape<ShapeBlock["geometry"]>(
   { preset: word, adjust: map(size), custom: shape<ShapePath>({ segments: list(segment) }, { segments: always([]) }) },
   { preset: always("rect") },
 );
-const shapeText = shape<NonNullable<ShapeBlock["text"]>>({ blocks: paragraphs }, { blocks: broken(always([])) });
+const shapeText = shape<NonNullable<ShapeBlock["text"]>>(
+  { blocks: paragraphs, insetsPx: shape<NonNullable<NonNullable<ShapeBlock["text"]>["insetsPx"]>>({ left: size, top: size, right: size, bottom: size }, {}), anchor: word },
+  { blocks: broken(always([])) },
+);
 const shapeBlock: Rule<ShapeBlock> = (v, found) => shapes(v, found);
 const group: Rule<ShapeGroup> = shape<ShapeGroup>(
   {
@@ -392,7 +395,7 @@ const tableStyles = map(
 );
 const contentControl = shape<SdtProps>(
   {
-    carried, type: word, alias: text, tag: text, placeholder: flag, listItems: list(shape<{ display: string; value: string }>({ display: text, value: text }, { display: none, value: none })),
+    carried, type: word, alias: text, tag: text, placeholder: flag, prompt: text, listItems: list(shape<{ display: string; value: string }>({ display: text, value: text }, { display: none, value: none })),
     dateFormat: text, checked: flag, checkedSymbol: symbolOf("val"), uncheckedSymbol: symbolOf("val"), lockContent: flag, lockControl: flag,
     object: shape<NonNullable<SdtProps["object"]>>({ xml: text, parts: carriedParts }, { xml: none, parts: always({}) }),
   },
@@ -475,8 +478,8 @@ const sectionGeometry: Rules<SectionGeometry> = {
   pageWidthPx: size, pageHeightPx: size, marginPx: sides, columns: orNull(columns), pageNumberStart: orNull(number), pageNumberFormat: orNull(word), headerDistancePx: orNull(size),
   footerDistancePx: orNull(size), pageColorHex: orNull(text), pageBorders: orNull(pageBorders), breakType: orNull(word), lineNumbering: orNull(lineNumbering),
 };
-/** Looked at where it is read (transformTables.ts), and left out there if it is of no use. */
-const tableChange: Rule<TableChange> = (v) => (isRecord(v) ? v : undefined);
+/** Looked at where it is read (transformTables.ts), and left out there if it is of no use. Which row it is about is read in more places. */
+const tableChange: Rule<TableChange> = (v) => (isRecord(v) && (v.row === undefined || (isRecord(v.row) && typeof v.row.index === "number")) ? v : undefined);
 const ops: { [T in Op["type"]]: Rule<O<T>> } = {
   insertText: shape<O<"insertText">>({ type: word, at: position, text, style: charStyle, suggestion: text, continues: yes }, { type: missing, at: missing, text: missing }),
   insertRuns: shape<O<"insertRuns">>({ type: word, at: position, runs, suggestion: text, back: yes, continues: yes }, { type: missing, at: missing, runs: missing }),
@@ -567,7 +570,7 @@ const nobody = always<UserInfo>({ id: "", firstName: "", lastName: "" });
 const range = shape<ReviewAnchor>({ start: position, end: position }, { start: always({ blockId: "", offset: 0 }), end: always({ blockId: "", offset: 0 }) });
 const nowhere = always<ReviewAnchor>({ start: { blockId: "", offset: 0 }, end: { blockId: "", offset: 0 } });
 const structural = complete(shape<StructuralChange>({ op, inverse: op, blockId: text, order: number, seam: flag, was: word, beside: shape<NonNullable<StructuralChange["beside"]>>({ above: list(text), below: list(text) }, {}), ends: list(text) }, { op: missing, inverse: missing, blockId: missing }));
-const comment = shape<Comment>({ id: text, author: user, body: runs, createdAt: number, editedAt: number, mentions: list(user) }, { id: none, author: nobody, body: always([]), createdAt: zero });
+const comment = shape<Comment>({ id: text, author: user, body: runs, createdAt: number, editedAt: number, mentions: list(user), copyOf: text }, { id: none, author: nobody, body: always([]), createdAt: zero });
 const thread = shape<CommentThread>({ id: text, anchor: range, lost, status: word, comments: list(comment) }, { id: none, anchor: nowhere, status: always("open"), comments: always([]) });
 const suggestions = shape<Suggestion>(
   {

@@ -26,3 +26,10 @@ export function letterNames(pattern: string, fields: readonly string[], rows: re
     return `${name}.${extension}`;
   });
 }
+
+/** The pattern that is offered: the document's name, and the first column that says something
+ *  else in every row. Without such a column the names are numbered, as equal names are. */
+export function suggestedNamePattern(name: string, fields: readonly string[], rows: readonly (readonly string[])[]): string {
+  const field = fields.find((_, i) => new Set(rows.map((r) => (r[i] ?? "").trim().toLowerCase()).filter(Boolean)).size === rows.length);
+  return field === undefined ? name : `${name} {${field}}`;
+}

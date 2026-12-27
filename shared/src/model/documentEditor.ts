@@ -10,9 +10,9 @@
 
 import type { BandContainer, Block, CharStyle, Document, Paragraph, ParaStyle, Run, SdtProps, TableCell, TableRow, Watermark } from "./document";
 import { resolveSections } from "./sections";
-import { applyOp, applyStylePatchToRuns, containerOf, gridColumnCount, type Op } from "./ops";
+import { applyOp, applyStylePatchToRuns, containerOf, gridColumnCount, styleInPlaceOf, type Op } from "./ops";
 import { findParagraphs, getBlockById, getParagraphById, getSdt, getSdtBlocks, getTableById, textOfCell, walk, type ParagraphMatch } from "./query";
-import { ancestryThrough, removeSdt as stripSdtFromPath } from "./sdt";
+import { ancestryThrough, filledSdtStyle, holdsEmptySdt, removeSdt as stripSdtFromPath } from "./sdt";
 import { foldRegistries, mergeDocuments, reconcileSource, type MergeOptions, type MergeResult } from "./merge";
 import { resolveStyle } from "./stylesheet";
 import { DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "./defaults";
@@ -96,6 +96,7 @@ export class DocumentEditor {
    *  (delete + insert as one undoable step). */
   replaceText(blockId: string, start: number, end: number, text: string, style?: CharStyle): this {
     const ops: Op[] = [{ type: "deleteRange", blockId, start, end }];
+    style ??= styleInPlaceOf(this.mustParagraph(blockId).runs, start, end);
     if (text.length > 0) ops.push({ type: "insertText", at: { blockId, offset: start }, text, ...(style ? { style } : {}) });
     return this.commit(ops);
   }
@@ -385,7 +386,9 @@ export class DocumentEditor {
           to = i + 1;
         }
       });
-      if (from !== -1) found = { para: block, from, to, baseStyle: block.runs[from]!.style };
+      if (from === -1) return;
+      const { text, style } = block.runs[from]!;
+      found = { para: block, from, to, baseStyle: to === from + 1 && holdsEmptySdt(text, style) ? filledSdtStyle(style) : style };
     });
     return found;
   }

@@ -85,7 +85,7 @@ w:r
 ├─ w:sym (symbol glyph) ................... ✅ symbol {font,char}; font set so it paints
 ├─ w:drawing (inline/anchor image) ........ ✅ see Drawing section; w:pPr/w:spacing of its paragraph ↔ spacing of the block
 ├─ w:fldChar / w:instrText ................ ✅ complex fields — see Fields
-├─ w:footnoteReference .................... ✅ footnoteRef
+├─ w:footnoteReference .................... ✅ footnoteRef; w:customMarkFollows → noteMark (the rest of the run is the mark, up to a page break or another note). Written once for each note
 ├─ w:endnoteReference ..................... ✅ endnoteRef
 ├─ w:noBreakHyphen ........................ ⚠️ treated as a normal hyphen
 ├─ w:softHyphen ........................... ⚠️ dropped (invisible)
@@ -299,10 +299,15 @@ Recognized as first-class field objects:
 ├─ SEQ (caption number) ................. ✅ \*, \s and \r; numbered at layout. Others (\h, …) import as text
 ├─ STYLEREF ............................. ✅ \l \n \r \w \p \s; any style, also a heading's name in another language;
 │                                            in a header or footer each page's own. With \t it keeps its last result
+├─ HYPERLINK "address" [\l "place"] .... ✅ a link in the body and in notes, saved as w:hyperlink (its tip, \o, is lost); in a header
+│                                            or footer it is kept as a field
 └─ HYPERLINK \l ........................ ✅ (anchor extraction; the "#name" in-document link the hyperlink UI writes)
-Fields that Word doesn't have (isCustomFieldInstruction), wherever they stand:
+Fields that are only kept (isCustomFieldInstruction), wherever they stand:
 ├─ ADDIN (Zotero, Mendeley, EndNote) .... 📦 on exactly the text they held, with `w:fldData` and nested fields;
 │                                            one of several paragraphs (a bibliography) with where it begins and ends
+├─ LINK, INCLUDETEXT, DATABASE .......... 📦 likewise, also around tables. INCLUDEPICTURE too, if its picture is on
+│                                            the computer; from elsewhere only the picture stays. DDE and DDEAUTO are
+│                                            saved as what they show, with a warning (`field-as-text`)
 └─ the host's own (`resolveField`) ...... 📦 likewise; "Update Field" replaces what they hold
 Form fields of Word's older kind (`import/docx/formFields.ts`), wherever they stand. That a document is
 protected for filling in forms stays in the file, but the editor doesn't enforce it:
@@ -343,6 +348,9 @@ w:sdtPr
 ├─ w:citation / w:bibliography ......... ✅ see Sources and citations
 └─ w:richText/docPartObj/equation ...... ❌ (default richText / unwrap)
 ```
+
+One in the text that has nothing in it takes no room, as in Word, and is saved without content again: a hidden space holds its place
+(`holdsEmptySdt`). A bookmark or a comment that begins or ends within one for plain text is put around all of it.
 
 Word doesn't open a file in which one for plain text, a choice, a date or a box to tick, or one with a `w:dataBinding`, has
 more than one paragraph, another control, a picture, a note, a comment or a bookmark around some of its text in it, nor (but
@@ -463,7 +471,7 @@ w:pict → …                                  (import-only → DrawingML on re
 ├─ @strokecolor / @strokeweight / stroked .. ✅ solid outline (pt); off → none; bare shape → default black 0.75pt border
 ├─ v:textbox → w:txbxContent ............... ✅ → ShapeBlock.text (paragraph flow, like the wps path)
 ├─ v:group / multiple shapes in one w:pict . ⚠️ flattened to the first shape (vml-group-flattened warning)
-└─ absolute style position / w10:wrap ...... ❌ dropped — VML shapes land in the text flow (read-only)
+└─ absolute style position / w10:wrap ...... ✅ → read as the wp:anchor that Word writes for it now (`vmlAnchor`)
 ```
 
 ---
@@ -489,7 +497,7 @@ size of an equation ..................... ✅ EquationBlock.scale (display), fon
 ```
 w:footnote / w:endnote bodies ........... ✅ (separator/continuation pseudo-notes skipped)
 w:footnoteReference / w:endnoteReference . ✅ (id markers); raised unless its style or w:vertAlign says otherwise
-w:footnoteRef / w:endnoteRef ............ ✅ number painted by engine (marker skipped by design)
+w:footnoteRef / w:endnoteRef ............ ✅ number painted by engine (marker skipped by design); text before it in its paragraph → noteMark on that text, written before it again
 Tables inside notes ..................... ❌ (paragraphs only, warning)
 w:footnotePr / w:endnotePr (numFmt/start/restart/pos) 📦 shown as 1, 2, 3; a new file says so for endnotes, which Word counts i, ii, iii otherwise
 ```

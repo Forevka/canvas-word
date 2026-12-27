@@ -3,6 +3,7 @@
 // minutes), otherwise a part is.
 import "./layout/test-canvas-setup";
 import { createHash } from "node:crypto";
+import { strFromU8, unzipSync } from "fflate";
 import { describe, expect, it } from "vitest";
 import {
   bakeSuggestions, blankDocument, collectMediaIds, compareDocuments, documentText, fillDocument, generateTocIntoDoc, mergeDocuments, resolveReferences, serializeDocument, soundDocument, soundReview,
@@ -102,4 +103,13 @@ describe("a document with something malformed in it", () => {
     };
     expect(await problems(everyReview(), soundReview, 29, steps)).toEqual([]);
   }, ALL ? 3_000_000 : 60_000);
+
+  it.each([
+    ["a deleted table with nothing in a cell", ["suggestions", 4, "structural", "inverse", "block", "rows", 0, "cells", 0, "blocks"], []],
+    ["a row suggestion that doesn't say which row", ["suggestions", 8, "structural", "op", "change", "row", "index"], "constructor"],
+  ])("can be taken out as a Word file with %s", async (_, at, v) => {
+    const { bytes } = await runExport(everyPlace(), "docx", {}, undefined, undefined, withAt(everyReview(), at, v));
+    const xml = strFromU8(unzipSync(bytes)["word/document.xml"]!);
+    expect(xml).not.toMatch(/<\/w:tcPr>\s*<\/w:tc>|<w:tc\/>|<w:tc><\/w:tc>/); // Word wants a paragraph in every cell
+  });
 });

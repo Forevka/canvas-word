@@ -39,6 +39,7 @@ import {
   paragraphAt,
   replaceParagraphAt,
   styleAtRuns,
+  typingStyleAt,
   styleOfCharAt,
   textOfRuns,
   type ParaLocation,
@@ -301,11 +302,17 @@ function symbolEq(a: CharStyle["symbol"], b: CharStyle["symbol"]): boolean {
   return a.font === b.font && a.char === b.char;
 }
 
+/** The fonts of a run, to tell whether somebody has changed them. */
+export const fontNames = (s: Partial<CharStyle>): string => [s.fontFamily, s.fontFamilyComplexScript, s.fontFamilyEastAsia].join("|");
+
 export function styleEq(a: CharStyle, b: CharStyle): boolean {
   return (
     a.fontFamily === b.fontFamily &&
     a.fontFamilyComplexScript === b.fontFamilyComplexScript &&
     a.fontFamilyEastAsia === b.fontFamilyEastAsia &&
+    a.carried?.["w:rFonts"] === b.carried?.["w:rFonts"] &&
+    a.carried?.["fonts"] === b.carried?.["fonts"] &&
+    a.carried?.["theme"] === b.carried?.["theme"] &&
     a.fontSizePx === b.fontSizePx &&
     a.bold === b.bold &&
     a.italic === b.italic &&
@@ -328,6 +335,7 @@ export function styleEq(a: CharStyle, b: CharStyle): boolean {
     !!a.highlightCleared === !!b.highlightCleared &&
     a.footnoteRef === b.footnoteRef && // adjacent refs must never merge into one run
     a.endnoteRef === b.endnoteRef &&
+    !!a.noteMark === !!b.noteMark &&
     sdtPathEq(a.sdtPath, b.sdtPath) && // content-control boundaries (incl. nesting) survive normalization
     a.fieldId === b.fieldId && // inline-field boundaries survive normalization
     a.equation === b.equation && // inline equations are atomic — never merge (reference identity)
@@ -462,6 +470,14 @@ function restyled(doc: Document, was: Run[], now: Run[]): Run[] {
   return changed ? normalizeRuns(out, out[0]!.style) : now;
 }
 
+/** The style to give along with text that takes the place of [start, end): without one it would
+ *  become part of a field that begins or ends right there, and be gone when that is worked out. */
+export function styleInPlaceOf(runs: Run[], start: number, end: number): CharStyle | undefined {
+  const left = deleteInRuns(runs, start, end);
+  const style = typingStyleAt(left, start);
+  return style === styleAtRuns(left, start) ? undefined : style;
+}
+
 export function insertTextInRuns(runs: Run[], offset: number, text: string, style?: CharStyle): Run[] {
   const st = style ?? fallbackStyle(runs, offset);
   const [head, tail] = splitRunsAt(runs, offset);
@@ -479,6 +495,13 @@ export function deleteInRuns(runs: Run[], start: number, end: number): Run[] {
   return normalizeRuns([...head, ...tail], fallbackStyle(runs, start));
 }
 
+/** A reference to theme fonts ends with another font, and would keep the run apart from its neighbours. */
+function patched(style: CharStyle, patch: Partial<CharStyle>): CharStyle {
+  const out = { ...style, ...patch };
+  if (out.carried && out.carried["fonts"] !== fontNames(out)) delete out.carried;
+  return out;
+}
+
 export function applyStylePatchToRuns(
   runs: Run[],
   start: number,
@@ -487,7 +510,7 @@ export function applyStylePatchToRuns(
 ): Run[] {
   const [head, fromStart] = splitRunsAt(runs, start);
   const [middle, tail] = splitRunsAt(fromStart, end - start);
-  const styled = middle.map((r) => ({ text: r.text, style: { ...r.style, ...patch } }));
+  const styled = middle.map((r) => ({ text: r.text, style: patched(r.style, patch) }));
   return normalizeRuns([...head, ...styled, ...tail], fallbackStyle(runs, start));
 }
 

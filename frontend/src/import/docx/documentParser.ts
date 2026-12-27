@@ -6,8 +6,8 @@
 // IR; mapToModel decides what the model can hold.
 
 import { carry, CARRY, carryContinued, carryExceptions, carryParagraph, carrySection, xmlOf } from "./carry";
-import type { CharStyle, FieldDef, FieldSpec, MathRow, ShapePath, ShapePathSegment } from "@cw/shared";
-import { evaluateIf, FORM_BLANK, isCustomFieldInstruction, isHostField, mergeFieldLabel, pageToken, parseFieldInstruction, parseFieldSpec, splitMergeFields, textOfRuns } from "@cw/shared";
+import type { CharStyle, FieldDef, FieldSpec, MathRow, ShapePath, ShapePathSegment, ShapeTextBody } from "@cw/shared";
+import { evaluateIf, FORM_BLANK, isCustomFieldInstruction, isHostField, mergeFieldLabel, pageToken, parseFieldInstruction, parseFieldSpec, splitMergeFields, textOfRuns, actsOnOpening } from "@cw/shared";
 import { EMBEDDED_SKIPPED, ImportError, WarningSink } from "./types";
 import type {
   BookmarkMarker,
@@ -31,7 +31,7 @@ import { bandRefs, decodeLineNumbering, decodeParaProps, decodeRunProps, pageNum
 import { decodeTableIndent } from "./styles";
 import { DRAWING_NS, keepAnchor, parseAnchorProps } from "./anchor";
 import { formField, formKind } from "./formFields";
-import { attr, children, el, els, findDeep, numAttr, onOff, parseXml, rootEl, textOf, val, type XmlNode } from "./xml";
+import { attr, children, el, els, findDeep, isOff, numAttr, onOff, parseXml, rootEl, textOf, val, type XmlNode } from "./xml";
 import { CITED_ONLY } from "./sources";
 import { carriedGrid, tableSize } from "./tableWidth";
 import { ommlToMathml } from "../../mathml/fromOmml";
@@ -45,6 +45,8 @@ interface ParseCtx {
   warnings: WarningSink;
   /** Declared for the whole part. */
   namespaces: Namespaces;
+  /** In a note, until its number has come. */
+  awaitsNumber?: boolean;
   /** Header/footer mode: PAGE / NUMPAGES fields become live {page}/{pages}
    *  tokens (the layout substitutes them per page), and every other field is kept
    *  (keptField). In the body, fields keep their cached result text — a TOC's
@@ -440,6 +442,7 @@ function parseParagraph(p: XmlNode, ctx: ParseCtx): IRParagraph {
     } else letGo(field.kept, inlines, ctx);
   }
   goOn(field.forms, inlines, ctx);
+  if (field.forms.some((f) => tagLink(f.instr, inlines, f.start, ctx))) ctx.warnings.add("link-over-paragraphs", "A link that goes on over several paragraphs is only on the first.");
   ctx.currentBookmarks = null;
   ctx.currentMarkers = null;
   const para: IRParagraph = { kind: "paragraph", props, inlines };
@@ -517,13 +520,18 @@ const isForeign = (def: FieldDef): boolean => isCustomFieldInstruction(def.instr
  *  aren't such fields, nor are those that have more to them than their instruction. */
 function keptField(instr: string, ctx: ParseCtx, data: readonly string[] = []): FieldDef | undefined {
   if (isCustomFieldInstruction(instr)) {
+    // Its picture is all that a file of ours may have of it.
+    if (/^(INCLUDEPICTURE|IMPORT)$/.test(parseFieldInstruction(instr).name) && actsOnOpening(instr)) {
+      ctx.warnings.add("field-as-text", "Pictures that Word would load from another computer stay as it showed them last.");
+      return undefined;
+    }
     const def = addField(instr, parseFieldInstruction(instr).name, undefined, ctx);
     if (data.some(Boolean)) def.data = [...data];
     return def;
   }
   if (!ctx.fieldTokens) return undefined;
   const { name, args } = parseFieldInstruction(instr);
-  if (!name || /^(TOC|INCLUDEPICTURE|FORM\w+)$/.test(name) || (name === "HYPERLINK" && args.some((a) => /^\\l$/i.test(a)))) return undefined;
+  if (!name || /^(TOC|FORM\w+)$/.test(name) || (name === "HYPERLINK" && args.some((a) => /^\\l$/i.test(a)))) return undefined;
   // The numbers of captions are those of the text. What has other fields in it isn't worked out.
   const spec = name === "SEQ" || instr.includes("{") ? undefined : parseFieldSpec(parseFieldInstruction(instr), FIELD_SPEC_STYLE);
   return addField(instr, name, spec, ctx);
@@ -650,6 +658,19 @@ function anchorFromInstr(instr: string): string | undefined {
   return m ? m[1]!.replace(/^"|"$/g, "") : undefined;
 }
 
+/** A link can be a field with its address: ` HYPERLINK "https://example.com" \l "place" `. Whether it is one. */
+function tagLink(instr: string, out: IRInline[], start: number | undefined, ctx: ParseCtx): boolean {
+  const { name, args } = parseFieldInstruction(instr);
+  if (ctx.fieldTokens || start === undefined || name !== "HYPERLINK" || !args[0] || args[0].startsWith("\\")) return false;
+  const place = args[args.findIndex((a) => /^\\l$/i.test(a)) + 1];
+  const linkUrl = args[0] + (place && place !== args[0] ? `#${place}` : "");
+  for (const x of out.slice(start)) {
+    if (x.kind !== "run" && x.kind !== "mathInline" && x.kind !== "mathPara") continue;
+    if (x.props?.linkRelId === undefined && x.props?.linkUrl === undefined) x.props = { ...x.props, linkUrl };
+  }
+  return true;
+}
+
 function walkInlines(nodes: XmlNode[], out: IRInline[], ctx: ParseCtx, field: FieldState): void {
   for (const node of nodes) {
     switch (node.tagName) {
@@ -700,7 +721,11 @@ function walkInlines(nodes: XmlNode[], out: IRInline[], ctx: ParseCtx, field: Fi
         const sdtId = `sdt${ctx.nextSdt.n++}`;
         ctx.sdts[sdtId] = props;
         ctx.inlineSdtStack.push(sdtId);
+        const start = out.length;
         walkInlines(children(content), out, ctx, field);
+        if (out.slice(start).every((x) => x.kind === "run" && !x.text && x.props.footnoteId === undefined && x.props.endnoteId === undefined)) {
+          out.splice(start, out.length, { kind: "run", text: " ", props: { ...firstRunProps(content), vanish: true }, sdtPath: [...ctx.inlineSdtStack], ...(field.resultFieldId ? { fieldId: field.resultFieldId } : {}) }); // see holdsEmptySdt
+        }
         ctx.inlineSdtStack.pop();
         break;
       }
@@ -719,8 +744,12 @@ function walkInlines(nodes: XmlNode[], out: IRInline[], ctx: ParseCtx, field: Fi
         if (merge ?? inline ?? kept) field.resultFieldId = merge ?? (inline ?? kept)!.id;
         const start = out.length;
         walkInlines(children(node), out, ctx, field); // cached result runs
-        if (merge) showMergeField(merge, out, start, firstRunProps(node), ctx);
+        if (merge) {
+          showMergeField(merge, out, start, firstRunProps(node), ctx);
+          spaceBefore(merge, out, start, ctx);
+        }
         if (kept) closeKept(kept, out, start, firstRunProps(node), ctx);
+        tagLink(instr, out, start, ctx);
         field.resultFieldId = outer;
         break;
       }
@@ -801,7 +830,8 @@ function firstRunProps(container: XmlNode): IRRunProps {
  *  and emit a break marker. */
 function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState): void {
   const rPr = el(r, "w:rPr");
-  const props = rPr ? decodeRunProps(rPr) : {};
+  const base = rPr ? decodeRunProps(rPr) : {};
+  let props = base;
   // Snapshot the open inline-control ancestry onto every run this w:r produces.
   const startIdx = out.length;
   const sdtPath = ctx.inlineSdtStack.length ? [...ctx.inlineSdtStack] : undefined;
@@ -818,6 +848,19 @@ function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState)
     }
     text = "";
   };
+  /** A note's number, or the mark of its own that the rest of the run is, up to another note or a page break. */
+  const noteMark = (note: Pick<IRRunProps, "footnoteId" | "endnoteId">, node: XmlNode, behind: XmlNode[]): void => {
+    const own = attr(node, "w:customMarkFollows");
+    const end = behind.findIndex((n) => /^w:(?:foot|end)noteReference$/.test(n.tagName) || startsPage(n));
+    const mark = behind.slice(0, end < 0 ? undefined : end);
+    const has = mark.some((n) => n.tagName === "w:sym" || (n.tagName === "w:t" && textOf(n).trim() !== ""));
+    if (own !== undefined && !isOff(own) && has) props = { ...base, ...note, noteMark: true };
+    else {
+      props = base;
+      out.push({ kind: "run", text: "", props: { ...base, ...note } });
+    }
+  };
+  const startsPage = (n: XmlNode): boolean => n.tagName === "w:br" && /^(?:page|column)$/.test(attr(n, "w:type") ?? "");
   const walkContent = (nodes: XmlNode[]): void => {
     for (const node of nodes) {
       switch (node.tagName) {
@@ -831,6 +874,7 @@ function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState)
           const brType = attr(node, "w:type");
           if (brType === "page" || brType === "column") {
             flush();
+            props = base;
             out.push({ kind: "break", [brType]: true });
           } else if (!field.suppressResult) text += "\v";
           break;
@@ -930,7 +974,7 @@ function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState)
           const fnId = attr(node, "w:id");
           if (fnId !== undefined) {
             flush();
-            out.push({ kind: "run", text: "", props: { ...props, footnoteId: fnId } });
+            noteMark({ footnoteId: fnId }, node, nodes.slice(nodes.indexOf(node) + 1));
           }
           break;
         }
@@ -939,13 +983,17 @@ function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState)
           const enId = attr(node, "w:id");
           if (enId !== undefined) {
             flush();
-            out.push({ kind: "run", text: "", props: { ...props, endnoteId: enId } });
+            noteMark({ endnoteId: enId }, node, nodes.slice(nodes.indexOf(node) + 1));
           }
           break;
         }
         case "w:footnoteRef":
         case "w:endnoteRef":
-          break; // the auto-number placeholder inside a note BODY — engine paints it
+          // The auto-number placeholder inside a note BODY — engine paints it, behind what stands before it here.
+          flush();
+          if (ctx.awaitsNumber) for (const x of out) if (x.kind === "run" && x.text) x.props = { ...x.props, noteMark: true };
+          ctx.awaitsNumber = false;
+          break;
         default:
           break; // w:rPr, w:lastRenderedPageBreak, …
       }
@@ -982,6 +1030,15 @@ function mergeField(instruction: string, ctx: ParseCtx): string | undefined {
   const id = `field${ctx.fieldTrack.next.n++}`;
   ctx.fieldTrack.registry[id] = { id, instruction, name: parsed.name, kind: "builtin", ...(spec ? { spec } : {}) };
   return id;
+}
+
+/** Word puts the space before a citation into it. What a citation says is worked out here, so that is text before it. */
+function spaceBefore(id: string, out: IRInline[], start: number, ctx: ParseCtx): void {
+  const first = out[start];
+  const space = first?.kind === "run" && ctx.fieldTrack.registry[id]!.spec?.type === "CITATION" ? /^\s+(?=\S)/.exec(first.text)?.[0] : undefined;
+  if (first?.kind !== "run" || space === undefined) return;
+  const { fieldId: _, ...text } = first;
+  out.splice(start, 1, { ...text, text: space }, { ...first, text: first.text.slice(space.length) });
 }
 
 /** A merge field, or a condition with one, that shows nothing yet shows its name. */
@@ -1104,7 +1161,10 @@ function handleFldChar(
         }
         const merge = field.separated ? field.resultFieldId : mergeField(field.instr, ctx);
         const start = field.separated ? field.resultStart! : out.length;
-        if (merge) showMergeField(merge, out, start, runProps, ctx);
+        if (merge) {
+          showMergeField(merge, out, start, runProps, ctx);
+          spaceBefore(merge, out, start, ctx);
+        }
         const button = /^\s*MACROBUTTON\s+\S+\s+(.*\S)/i.exec(field.instr)?.[1];
         if (out.length === start && !field.suppressResult && !merge) {
           if (button) out.push({ kind: "run", text: button, props: runProps });
@@ -1125,7 +1185,10 @@ function handleFldChar(
       }
       {
         const form = field.forms.pop();
-        if (form) closeForm(form, out, ctx, field);
+        if (form) {
+          tagLink(form.instr, out, form.start, ctx);
+          closeForm(form, out, ctx, field);
+        }
       }
       break;
   }
@@ -1290,20 +1353,7 @@ function parseDrawing(drawing: XmlNode, ctx: ParseCtx): IRDrawing | undefined {
   const picSpPr = findDeep(container, "pic:spPr");
   const picRot = numAttr(picSpPr && el(picSpPr, "a:xfrm"), "rot");
   if (picRot !== undefined && picRot !== 0) image.rotationDeg = picRot / 60000;
-  if (anchor) {
-    const ap = parseAnchorProps(anchor);
-    image.anchorWrap = ap.wrap;
-    if (ap.align) image.anchorAlign = ap.align;
-    const kept = keepAnchor(anchor);
-    if (kept) image.anchorXml = kept;
-    if (ap.float) image.anchorFloat = ap.float;
-    else if (ap.unsupported) {
-      ctx.warnings.add(
-        "images-anchored",
-        "Some floating images (overlapping or top-and-bottom wrap) were placed in the text flow.",
-      );
-    }
-  }
+  if (anchor) applyAnchor(image, anchor, ctx);
   return image;
 }
 
@@ -1383,7 +1433,23 @@ interface WspCore {
   fill?: { color: string } | { none: true };
   stroke?: { color: string; widthPt: number; dash?: string } | { none: true };
   text?: IRBlock[];
+  body?: TextBodyProps;
 }
+
+type TextBodyProps = Pick<ShapeTextBody, "insetsPx" | "anchor">;
+const INSET_SIDES = ["left", "top", "right", "bottom"] as const;
+
+/** Margins and vertical place of a text box, from the four margins as EMU (undefined = the file
+ *  says nothing). A margin is at most as wide as Word's largest page. */
+function textBodyProps(emu: (number | undefined)[], anchor: ShapeTextBody["anchor"]): TextBodyProps {
+  const insetsPx: NonNullable<ShapeTextBody["insetsPx"]> = {};
+  INSET_SIDES.forEach((side, i) => {
+    const v = emu[i];
+    if (v !== undefined && Number.isFinite(v)) insetsPx[side] = Math.max(-20_116_800, Math.min(20_116_800, v)) / 9525;
+  });
+  return { ...(Object.keys(insetsPx).length > 0 ? { insetsPx } : {}), ...(anchor ? { anchor } : {}) };
+}
+
 function parseWspCore(wsp: XmlNode, ctx: ParseCtx): WspCore | undefined {
   const spPr = el(wsp, "wps:spPr");
   const prstGeom = spPr && el(spPr, "a:prstGeom");
@@ -1454,7 +1520,15 @@ function parseWspCore(wsp: XmlNode, ctx: ParseCtx): WspCore | undefined {
     const blocks = walkStory(children(txbxContent), ctx);
     ctx.blockSdtStack = savedBlockStack;
     ctx.trackFields = savedTrackFields;
-    if (blocks.length > 0) core.text = blocks;
+    if (blocks.length > 0) {
+      core.text = blocks;
+      const bodyPr = el(wsp, "wps:bodyPr");
+      const anchor = bodyPr && attr(bodyPr, "anchor");
+      core.body = textBodyProps(
+        ["lIns", "tIns", "rIns", "bIns"].map((name) => numAttr(bodyPr, name)),
+        anchor === "ctr" || anchor === "b" || anchor === "just" || anchor === "dist" ? anchor : "t",
+      );
+    }
   }
   return core;
 }
@@ -1476,7 +1550,7 @@ function parseShapeWsp(
   if (cx !== undefined) shape.widthEmu = cx;
   const cy = numAttr(extent, "cy");
   if (cy !== undefined) shape.heightEmu = cy;
-  if (anchor) applyShapeAnchor(shape, anchor, ctx);
+  if (anchor) applyAnchor(shape, anchor, ctx);
   applyDrawingIds(shape, container);
   return shape;
 }
@@ -1575,25 +1649,23 @@ function parseShapeGroupDrawing(
   // rotation onto the container (mapped to ShapeBlock.rotation, re-emitted on export).
   const rotDeg = parseGroupXfrm(wgp).rotDeg;
   if (rotDeg !== undefined) shape.rotationDeg = rotDeg;
-  if (anchor) applyShapeAnchor(shape, anchor, ctx);
+  if (anchor) applyAnchor(shape, anchor, ctx);
   applyDrawingIds(shape, container);
   return shape;
 }
 
-/** wp:anchor → the shape's wrap/float props (shared by leaf shapes and groups). */
-function applyShapeAnchor(shape: Extract<IRInline, { kind: "shape" }>, anchor: XmlNode, ctx: ParseCtx): void {
-  shape.anchored = true;
+/** wp:anchor → the wrap/float props of a picture, a shape or a group. */
+function applyAnchor(drawing: Extract<IRInline, { kind: "image" | "shape" }>, anchor: XmlNode, ctx: ParseCtx): void {
+  drawing.anchored = true;
   const ap = parseAnchorProps(anchor);
-  shape.anchorWrap = ap.wrap;
-  if (ap.align) shape.anchorAlign = ap.align;
+  drawing.anchorWrap = ap.wrap;
+  if (ap.align) drawing.anchorAlign = ap.align;
   const kept = keepAnchor(anchor);
-  if (kept) shape.anchorXml = kept;
-  if (ap.float) shape.anchorFloat = ap.float;
+  if (kept) drawing.anchorXml = kept;
+  if (ap.float) drawing.anchorFloat = ap.float;
   else if (ap.unsupported) {
-    ctx.warnings.add(
-      "shapes-anchored",
-      "Some floating shapes (overlapping or top-and-bottom wrap) were placed in the text flow.",
-    );
+    const what = drawing.kind === "image" ? "images" : "shapes";
+    ctx.warnings.add(`${what}-anchored`, `Some floating ${what} (overlapping or top-and-bottom wrap) were placed in the text flow.`);
   }
 }
 
@@ -1632,6 +1704,8 @@ function parseVmlPict(pict: XmlNode, ctx: ParseCtx): IRDrawing | undefined {
     if (w !== undefined) image.widthEmu = w;
     const h = vmlLengthToEmu(vmlStyle(shape)["height"]);
     if (h !== undefined) image.heightEmu = h;
+    const anchor = shape && vmlAnchor(pict, shape);
+    if (anchor) applyAnchor(image, anchor, ctx);
     return image;
   }
   const shape = parseVmlShape(pict, ctx);
@@ -1784,10 +1858,45 @@ function vmlPoint(raw: string | undefined): [number, number] | undefined {
   return x === undefined || y === undefined ? undefined : [x, y];
 }
 
+const VML_FROM: Record<string, string> = { char: "character", "left-margin-area": "leftMargin", "right-margin-area": "rightMargin", "top-margin-area": "topMargin", "bottom-margin-area": "bottomMargin" };
+const VML_WRAP: Record<string, string> = { square: "wrapSquare", tight: "wrapTight", through: "wrapThrough", topAndBottom: "wrapTopAndBottom" };
+
+/** Where a VML drawing floats, as the wp:anchor that Word writes for it now; undefined for one
+ *  in the line. In a group it is the group that floats. */
+function vmlAnchor(pict: XmlNode, shape: XmlNode): XmlNode | undefined {
+  const holder = findDeep(pict, "v:group") ?? shape;
+  const style = vmlStyle(holder);
+  if (style["position"] !== "absolute") return undefined;
+  const wrap = findDeep(pict, "w10:wrap");
+  const ends = ["from", "to"].map((end): [number, number] => vmlPoint(attr(holder, end)) ?? [0, 0]);
+  const place = (tag: "H" | "V"): string => {
+    const [dir, margin, i, text, aligned] = tag === "H" ? (["horizontal", "margin-left", 0, "column", /^(?:left|center|right)$/] as const) : (["vertical", "margin-top", 1, "paragraph", /^(?:top|center|bottom)$/] as const);
+    const said = style[`mso-position-${dir}-relative`] ?? (wrap && attr(wrap, tag === "H" ? "anchorx" : "anchory")) ?? "text";
+    const relativeFrom = said === "text" ? text : VML_FROM[said] ?? (/^(?:page|margin|line)$/.test(said) ? said : text);
+    const align = style[`mso-position-${dir}`] ?? "";
+    const where = aligned.test(align) ? `<wp:align>${align}</wp:align>` : `<wp:posOffset>${within(-INT32, INT32, (vmlLengthToEmu(style[margin]) ?? 0) + Math.min(...ends.map((end) => end[i])))}</wp:posOffset>`;
+    return `<wp:position${tag} relativeFrom="${relativeFrom}">${where}</wp:position${tag}>`;
+  };
+  const z = Math.round(Number(style["z-index"]) || 0);
+  const kind = VML_WRAP[(wrap && attr(wrap, "type")) ?? ""] ?? "wrapNone";
+  const polygon = `<wp:wrapPolygon edited="0"><wp:start x="0" y="0"/><wp:lineTo x="0" y="21600"/><wp:lineTo x="21600" y="21600"/><wp:lineTo x="21600" y="0"/><wp:lineTo x="0" y="0"/></wp:wrapPolygon>`;
+  const wrapXml = kind === "wrapSquare" ? `<wp:wrapSquare wrapText="bothSides"/>` : kind === "wrapTight" || kind === "wrapThrough" ? `<wp:${kind} wrapText="bothSides">${polygon}</wp:${kind}>` : `<wp:${kind}/>`;
+  return rootEl(
+    parseXml(
+      `<wp:anchor distT="0" distB="0" distL="114300" distR="114300" simplePos="0" relativeHeight="${within(0, INT32, z < 0 ? z + VML_BEHIND : z)}" behindDoc="${z < 0 ? 1 : 0}" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/>${place("H")}${place("V")}${wrapXml}</wp:anchor>`,
+      "document.xml",
+    ),
+    "wp:anchor",
+  );
+}
+/** VML counts what lies behind the text from here down. */
+const VML_BEHIND = 503316480;
+/** The most that Word reads as a place. */
+const INT32 = 2 ** 31 - 1;
+const within = (least: number, most: number, n: number): number => Math.max(least, Math.min(most, n));
+
 /** Parse the first recognized VML drawn shape / text box in a w:pict into the
- *  shared `kind:"shape"` IR (geometry + fill + stroke + size + text body). Legacy
- *  float positioning (w10:wrap / absolute style) is NOT modelled — the shape lands
- *  in the text flow, matching the read-only scope. */
+ *  shared `kind:"shape"` IR (geometry + fill + stroke + size + text body + where it floats). */
 function parseVmlShape(pict: XmlNode, ctx: ParseCtx): Extract<IRInline, { kind: "shape" }> | undefined {
   // Prefer a concrete primitive; fall back to a generic v:shape (text boxes,
   // typed shapes). A v:shapetype is only a template — never a drawn instance.
@@ -1853,8 +1962,20 @@ function parseVmlShape(pict: XmlNode, ctx: ParseCtx): Extract<IRInline, { kind: 
     const blocks = walkStory(children(txbxContent), ctx);
     ctx.blockSdtStack = savedBlockStack;
     ctx.trackFields = savedTrackFields;
-    if (blocks.length > 0) shape.text = blocks;
+    if (blocks.length > 0) {
+      shape.text = blocks;
+      // v:textbox@inset is "left,top,right,bottom"; an empty one is Word's own.
+      const textbox = findDeep(node, "v:textbox") ?? findDeep(pict, "v:textbox");
+      const inset = (textbox && attr(textbox, "inset"))?.split(",") ?? [];
+      const place = style["v-text-anchor"] ?? "";
+      shape.body = textBodyProps(
+        [0, 1, 2, 3].map((i) => vmlLengthToEmu(inset[i]?.trim() || undefined)),
+        place.startsWith("middle") ? "ctr" : place.startsWith("bottom") ? "b" : "t",
+      );
+    }
   } else if (attr(findDeep(node, "v:textpath") ?? node, "string")) ctx.warnings.add("wordart-text", "The text of WordArt can't be shown.");
+  const anchor = vmlAnchor(pict, node);
+  if (anchor) applyAnchor(shape, anchor, ctx);
   return shape;
 }
 
@@ -2237,6 +2358,7 @@ export function parseFootnotesXml(
     if (fnId === undefined) continue;
     const type = attr(note, "w:type"); // "separator" | "continuationSeparator" | …
     if (type) continue; // pseudo-notes, not real footnotes
+    ctx.awaitsNumber = true;
     out.set(fnId, walkStory(children(note), ctx));
   }
   return out;
@@ -2280,6 +2402,7 @@ export function parseEndnotesXml(
     if (enId === undefined) continue;
     const type = attr(note, "w:type"); // "separator" | "continuationSeparator" | …
     if (type) continue; // pseudo-notes, not real endnotes
+    ctx.awaitsNumber = true;
     out.set(enId, walkStory(children(note), ctx));
   }
   return out;

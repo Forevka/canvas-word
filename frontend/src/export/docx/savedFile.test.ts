@@ -190,26 +190,30 @@ describe("what Word refused or showed otherwise", () => {
     });
 
     it("a comment: its mark is in the paragraph, and not in the control", async () => {
-      const saved = async (body: string): Promise<[string, string[]]> => {
+      const saved = async (body: string, from = 0, to = 3): Promise<[string, string[]]> => {
         const { doc } = runImport(simpleDocx(body));
         const at = (offset: number) => ({ blockId: doc.blocks[0]!.id, offset });
-        const review = { ...everyReview(), suggestions: [], threads: everyReview().threads.slice(0, 1).map(({ lost: _, ...t }) => ({ ...t, anchor: { start: at(0), end: at(3) } })) };
+        const review = { ...everyReview(), suggestions: [], threads: everyReview().threads.slice(0, 1).map(({ lost: _, ...t }) => ({ ...t, anchor: { start: at(from), end: at(to) } })) };
         const { bytes, warnings } = await runExport(doc, "docx", {}, undefined, undefined, review);
         expect(faults(bytes)).toEqual([]);
         return [xmlOf(bytes, "word/document.xml"), warnings.map((w) => w.code)];
       };
       const [inLine, none] = await saved(p(control(DROP, run("One")) + run(" more")));
       expect(inLine).toContain("<w:dropDownList>");
-      expect(inLine).toMatch(/ more<\/w:t><\/w:r><w:r><w:commentReference [^>]*><\/w:r><\/w:p><w:commentRangeEnd /);
-      expect(none).toEqual(["comments-in-controls"]);
+      const alone = /<w:commentRangeStart [^>]*><w:sdt>.*<\/w:sdt><w:commentRangeEnd [^>]*><w:r>(?:<w:rPr>.*?<\/w:rPr>)?<w:commentReference [^>]*><\/w:r><w:r>(?:<w:rPr>.*?<\/w:rPr>)?<w:t [^>]*> more</;
+      expect(inLine).toMatch(alone);
+      expect(none).toEqual([]);
+      const [grown, said] = await saved(p(control(DROP, run("One")) + run(" more")), 1, 2);
+      expect(grown).toMatch(alone);
+      expect(said).toEqual(["comments-in-controls"]);
       const [around, warned] = await saved(control(DROP, p(run("One"))));
       expect(around).not.toContain("<w:dropDownList>");
       expect(warned).toEqual(["control-as-rich-text"]);
     });
   });
 
-  it("the switches for older versions, in their order", () => {
-    const settings = `<w:settings ${W}><w:compat><w:noLeading/><w:doNotUseHTMLParagraphAutoSpacing/><w:growAutofit/><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="12"/></w:compat></w:settings>`;
+  it.each(["", ' w:rsid="1"'])("the switches for older versions, in their order%s", (attribute) => {
+    const settings = `<w:settings ${W}><w:compat${attribute}><w:noLeading/><w:doNotUseHTMLParagraphAutoSpacing/><w:growAutofit/><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="12"/></w:compat></w:settings>`;
     const saved = again(withParts({ "word/settings.xml": settings }, [{ id: "rId1", type: REL_TYPES.settings, target: "settings.xml" }]));
     expect([...xmlOf(saved, "word/settings.xml").match(/<w:compat>.*<\/w:compat>/)![0].matchAll(/<(w:\w+)/g)].map((m) => m[1])).toEqual(["w:compat", "w:noLeading", "w:doNotUseHTMLParagraphAutoSpacing", "w:growAutofit", "w:compatSetting"]);
   });

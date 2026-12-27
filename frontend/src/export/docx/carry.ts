@@ -1,6 +1,6 @@
 // Writes back what the importer kept without understanding it (import/docx/carry.ts).
 import { strFromU8 } from "fflate";
-import { base64ToBytes, CARRIED_OBJECT, type Carried, type CarriedObject, type CarriedPart, type SdtProps } from "@cw/shared";
+import { base64ToBytes, CARRIED_OBJECT, withoutActingFields, type Carried, type CarriedObject, type CarriedPart, type SdtProps } from "@cw/shared";
 import { CARRY, PLAIN, xmlOf } from "../../import/docx/carry";
 import { parseXml } from "../../import/docx/xml";
 import type { RelManager } from "./relationships";
@@ -71,7 +71,7 @@ export class PartWriter {
     const before = this.written.get(part);
     if (before) return before;
     if (depth > 5 || typeof part.path !== "string" || !PATH.test(part.path) || part.path.includes("..") || /macro|vba/i.test(part.contentType)) return undefined;
-    if (!/^[a-z][a-z\d+.-]*:/i.test(part.relType)) return undefined; // Word wants a URI
+    if (!/^[a-z][a-z\d+.-]*:/i.test(part.relType) || /\/aFChunk$/i.test(part.relType)) return undefined; // Word wants a URI
     const path = this.free(part.path);
     // What is in it is nobody's business here, but a part that isn't XML makes Word refuse
     // the whole file.
@@ -112,7 +112,8 @@ interface Into { rels: RelManager; parts?: PartWriter; nextId: () => number; see
 function withParts(o: { xml: string; parts: Record<string, CarriedPart> } | undefined, tag: string, { rels, parts: writer }: Into): string | undefined {
   if (!writer) return undefined;
   const xml = typeof o?.xml === "string" ? clean(o.xml, tag, ROOT) : undefined;
-  if (!o || !xml) return undefined;
+  // Word reads another document or web page into the text there, with whatever acts in it.
+  if (!o || !xml || /<(?:[^\s<>/:]+:)?altChunk\b/.test(xml)) return undefined;
   const ids = new Map<string, string>();
   for (const [id, part] of Object.entries(o.parts ?? {})) {
     const path = writer.add(part);
@@ -121,7 +122,7 @@ function withParts(o: { xml: string; parts: Record<string, CarriedPart> } | unde
   }
   // All references get their new ids, and there must be none without.
   let missing = false;
-  const out = xml.replace(/(\br:[A-Za-z]+=")([^"]*)(")/g, (_, a: string, id: string, b: string) => ((missing ||= !ids.has(id)), a + (ids.get(id) ?? "") + b));
+  const out = withoutActingFields(xml).replace(/(\br:[A-Za-z]+=")([^"]*)(")/g, (_, a: string, id: string, b: string) => ((missing ||= !ids.has(id)), a + (ids.get(id) ?? "") + b));
   return missing ? undefined : out;
 }
 

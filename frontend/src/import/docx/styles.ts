@@ -125,7 +125,7 @@ export function parseStylesXml(xmlText: string, warnings: WarningSink): StylesDa
     const def: StyleDef = {
       id,
       type,
-      rPr: rPrEl ? decodeRunProps(rPrEl) : {},
+      rPr: rPrEl ? decodeRunProps(rPrEl, type === "character") : {},
       pPr: pPrEl ? decodeParaProps(pPrEl, warnings) : {},
     };
     const carried = carry(style, CARRY.style);
@@ -357,7 +357,14 @@ export function createStyleResolver(data: StylesData, theme: Theme, oldTables = 
       const effectivePid = pStyleId ?? data.defaultParaStyleId;
       const layer = styleLayerRun(effectivePid, direct.styleId, table);
       // Direct formatting is absolute — toggles included (§17.7.3 exempts it from XOR).
-      return translateTheme(mergeRun(layer, direct));
+      const merged = mergeRun(layer, direct);
+      // A run keeps the reference that is its own. One of a style is kept where the theme names no
+      // font for the Latin text (Japanese themes name theirs by script): nothing else says it then.
+      const out = translateTheme(merged);
+      if (direct.themeFonts) out.themeFonts = direct.themeFonts;
+      else if (!merged.fontThemeAscii || out.fontAscii) delete out.themeFonts;
+      if (out.themeFonts && theme.fontSchemeId) out.themeId = theme.fontSchemeId;
+      return out;
     },
     para(direct, table) {
       const pid = direct.styleId ?? data.defaultParaStyleId;

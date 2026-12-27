@@ -321,28 +321,69 @@ try {
     assert.deepEqual(copied, ["The new text", "The new text"]);
   });
 
-  await step("cutting hidden text says that it isn't copied", async () => {
-    await page.evaluate(async () => {
-      window.b3 = new WordCanvas({ container: document.getElementById("b") });
-      const doc = (await b3.whenReady()).getDocument();
-      const [p] = doc.blocks;
-      const { style } = p.runs[0];
-      await b3.setDocument({ ...doc, blocks: [{ ...p, runs: [{ text: "Text ", style }, { text: "secret ", style: { ...style, hidden: true } }, { text: "here", style }] }] });
-    });
-    await focus("b");
-    await page.keyboard.press("Control+a");
+  await step("cutting hidden text says so only if it can't be pasted here either", async () => {
+    await page.evaluate(() => void (window.b3 = new WordCanvas({ container: document.getElementById("b") })));
+    const open = async (inCells) => {
+      await page.evaluate(async (inCells) => {
+        const doc = (await b3.whenReady()).getDocument();
+        const p = doc.blocks.find((b) => b.kind === "paragraph") ?? doc.blocks[0].rows[0].cells[0].blocks[0];
+        const { style } = p.runs[0];
+        const text = { ...p, runs: [{ text: "Text ", style }, { text: "secret ", style: { ...style, hidden: true } }, { text: "here", style }] };
+        const cells = [text, { ...p, id: "p2", runs: [{ text: "too", style }] }].map((x, i) => ({ id: `c${i}`, blocks: [x] }));
+        await b3.setDocument({ ...doc, blocks: [inCells ? { kind: "table", id: "t", revision: 0, rows: [{ cells }] } : text] });
+      }, inCells);
+      await focus("b");
+      await page.keyboard.press("Control+a");
+    };
     const clip = (type) => page.evaluate((type) => {
       const clipboardData = new DataTransfer();
       document.activeElement.dispatchEvent(new ClipboardEvent(type, { clipboardData, bubbles: true, cancelable: true }));
       return clipboardData.getData("text/plain");
     }, type);
     const told = page.getByText("Hidden text was cut as well");
+    await open(false);
     assert.equal(await clip("copy"), "Text here");
-    assert.equal(await told.count(), 0);
     assert.equal(await clip("cut"), "Text here");
-    await told.click(); // it stays for 8 seconds, and a later step wants the page clean
-    assert.equal(await told.count(), 0);
     assert.equal(await text("b3"), "");
+    await open(true);
+    assert.equal(await clip("copy"), "Text here\ttoo");
+    assert.equal(await told.count(), 0);
+    assert.equal(await clip("cut"), "Text here\ttoo");
+    await told.click(); // it stays for 8 seconds, and a later step wants the page clean
+    await page.evaluate(() => b3.destroy());
+  });
+
+  await step("a formula is pasted as one: from here, as MathML, and from what Word writes for itself", async () => {
+    await page.evaluate(async () => {
+      window.b3 = new WordCanvas({ container: document.getElementById("b") });
+      window.h3 = await b3.whenReady();
+      const doc = h3.getDocument();
+      const p = doc.blocks.find((b) => b.kind === "paragraph");
+      const { style } = p.runs[0];
+      const equation = { root: { type: "row", children: [{ type: "ident", text: "x" }] }, display: false };
+      await b3.setDocument({ ...doc, blocks: [{ ...p, runs: [{ text: "Let ", style }, { text: "\uFFFC", style: { ...style, equation } }, { text: " be", style }] }] });
+    });
+    await focus("b");
+    await page.keyboard.press("Control+a");
+    const copied = await page.evaluate(() => {
+      const clipboardData = new DataTransfer();
+      document.activeElement.dispatchEvent(new ClipboardEvent("copy", { clipboardData, bubbles: true, cancelable: true }));
+      return Object.fromEntries([...clipboardData.types].map((type) => [type, clipboardData.getData(type)]));
+    });
+    assert.equal(copied["text/plain"], "Let x be");
+    const word = '<p>Let <!--[if gte msEquation 12]><m:oMath><i><span><m:r>x</m:r></span></i></m:oMath><![endif]--><![if !msEquation]><span><img width=9 height=9 src="file:///a.png"></span><![endif]> be</p>';
+    for (const [name, clip] of Object.entries({ own: copied, html: { "text/html": copied["text/html"] }, word: { "text/html": word } })) {
+      await page.keyboard.press("Control+a");
+      await page.keyboard.press("Delete");
+      assert.equal(await text("b3"), "", name);
+      await page.evaluate((clip) => {
+        const clipboardData = new DataTransfer();
+        for (const [type, data] of Object.entries(clip)) clipboardData.setData(type, data);
+        document.activeElement.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }));
+      }, clip);
+      await page.waitForFunction(() => h3.getDocument().blocks.some((b) => b.runs?.some((r) => r.style.equation?.root.children[0].text === "x")));
+      assert.equal(await text("b3"), "Let \uFFFC be", name);
+    }
     await page.evaluate(() => b3.destroy());
   });
 
@@ -862,6 +903,11 @@ try {
     assert.equal((await blocks())[1], "/", "a plain / can't be typed");
     await keys("Backspace", "/", ..."table", "Enter");
     assert.equal((await blocks())[2], "table", "/table made no table");
+    const caretIn = () => page.evaluate(() => {
+      const { blockId } = h.getSelection().focus;
+      return h.getDocument().blocks.some((x) => x.kind === "table" && x.rows[0].cells[0].blocks[0].id === blockId) ? "first cell" : blockId;
+    });
+    assert.equal(await caretIn(), "first cell", "/table leaves the caret beside the table");
     await keys("Control+z");
 
     const before = await blocks();
@@ -893,6 +939,13 @@ try {
     await keys("ArrowRight", "ArrowDown", "ArrowDown");
     assert.equal(await at(), "2 × 3 table");
     await keys("Escape");
+    await text.focus();
+    const line = await caretIn();
+    await press("insert", "Insert table");
+    await keys("ArrowRight", "Enter");
+    assert.equal(await caretIn(), "first cell", "the grid leaves the caret beside the table");
+    await keys("Control+z");
+    assert.equal(await caretIn(), line, "undo doesn't bring the caret back");
     await press("insert", "Insert symbol or special character");
     await page.locator("[role=dialog]").waitFor();
     await page.waitForTimeout(50);

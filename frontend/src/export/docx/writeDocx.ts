@@ -2,8 +2,9 @@
 // DOM-free, so it runs in the worker and on Node. Image bytes are supplied by the
 // caller (blob: URLs resolve only on the main thread).
 
+import { fontSchemeId } from "../../import/docx/theme";
 import { strToU8, zipSync, type Zippable } from "fflate";
-import { deriveCitations, fullPageToken, isCaptionStyle, noteFromFile, partMarks, resolveReferences, soundDocument, textOfRuns, withPageNumbers, type Block, type Document } from "@cw/shared";
+import { bodyParagraphs, deriveCitations, fullPageToken, isCaptionStyle, isCounted, noteFromFile, noteRefsIn, partMarks, resolveReferences, soundDocument, textOfRuns, withOneReference, withPageNumbers, type Block, type Document, actsOnOpening, parseFieldInstruction } from "@cw/shared";
 import type { ExportResult, ImageBytes } from "../types";
 import { WarningSink } from "../warnings";
 import { soundWatermark, watermarkSize } from "../../layout/watermark";
@@ -31,10 +32,12 @@ export function writeDocx(
   tocPages?: Map<string, string>,
   /** How wide the column is that a table stands in, where columns differ. In px, by its id. */
   columnOfTable?: ReadonlyMap<string, number>,
+  /** The heights of rows that vertical text makes higher. In px, by the id of the table. */
+  rowRoom?: ReadonlyMap<string, readonly number[]>,
 ): ExportResult {
   // What captions, cross-references and lists read now becomes the result of their fields.
   const pageOf = pagesInWord(soundDocument(model), tocPages);
-  const doc = withPageNumbers(resolveReferences(partMarks(model)).doc, pageOf);
+  const doc = withPageNumbers(withOneReference(resolveReferences(partMarks(model)).doc), pageOf);
   setAutoIgnored(doc.sumParagraphSpacing === true);
   const warnings = new WarningSink();
   const parts: Record<string, string | Uint8Array> = {};
@@ -104,6 +107,12 @@ export function writeDocx(
   // Now, as a list can come after what it lists, which is written by then.
   for (const b of doc.blocks) if (b.kind === "paragraph" && b.style.tocEntry) ensureTocBookmark(b.style.tocEntry.targetId);
 
+  const acting = Object.values(doc.fields ?? {}).filter((def) => actsOnOpening(def?.instruction));
+  for (const { instruction } of acting) warnings.warn("field-as-text", parseFieldInstruction(instruction).name);
+  const fields = acting.length > 0 ? Object.fromEntries(Object.entries(doc.fields!).filter(([, def]) => !acting.includes(def))) : doc.fields;
+  const isToc = (instr: string | undefined): boolean => typeof instr === "string" && parseFieldInstruction(instr).name === "TOC";
+  const tocInstruction = isToc(doc.tocInstruction) ? doc.tocInstruction : undefined;
+
   const sdts = doc.sdts ?? {};
   const bodyRels = new RelManager();
   // Pictures of the body, of each header, and those that came with a chart share one folder.
@@ -127,8 +136,10 @@ export function writeDocx(
   const said = doc.compatSettings?.find((c) => c.name === "compatibilityMode")?.val;
   const mode = { value: Number(said ?? 12), said: said !== undefined };
   const kerned = stylesKern(doc.stylesheet);
+  const themeXml = doc.parts?.find((part) => /(^|\/)theme\d*\.xml$/.test(part.path))?.text;
+  const theme = themeXml === undefined ? undefined : fontSchemeId(themeXml);
   const room = bodyRoom(doc);
-  const emptyToc = doc.tocInstruction !== undefined && !doc.blocks.some((b) => b.kind === "paragraph" && b.style.tocEntry && b.style.tocEntry.tocId === undefined)
+  const emptyToc = tocInstruction !== undefined && !doc.blocks.some((b) => b.kind === "paragraph" && b.style.tocEntry && b.style.tocEntry.tocId === undefined)
     ? doc.blocks.find((b) => b.kind === "paragraph" && b.id === doc.tocAnchorBlockId)
     : undefined;
   const bodyCtx: PartCtx = {
@@ -143,25 +154,28 @@ export function writeDocx(
     seenDrawingIds,
     pageOf,
     ...(emptyToc ? { emptyToc } : {}),
-    ...(doc.tocInstruction ? { tocInstruction: doc.tocInstruction } : {}),
-    ...(doc.tocs ? { tocs: doc.tocs } : {}),
+    ...(tocInstruction ? { tocInstruction } : {}),
+    ...(doc.tocs ? { tocs: Object.fromEntries(Object.entries(doc.tocs).filter(([, t]) => isToc(t?.instruction))) } : {}),
     captionStyles: new Set(doc.stylesheet?.styles.filter((s) => isCaptionStyle(doc, s.id)).map((s) => s.id)),
-    ...(doc.fields ? { fields: doc.fields } : {}),
+    ...(fields ? { fields } : {}),
     citing,
     ensureTocBookmark,
     noteIds: noteNumbers(doc.footnotes, doc.endnotes),
+    ownMarks: new Set((["footnoteRef", "endnoteRef"] as const).flatMap((key) => noteRefsIn(bodyParagraphs(doc), key).filter((r) => !isCounted(r)).map((r) => r.id))),
     parts: carriedParts,
     mode,
     kerned,
+    ...(theme !== undefined ? { theme } : {}),
     tableStyles: doc.tableStyles,
     tableRoom: tableRoom(doc.blocks, (i) => (columnOfTable?.get(doc.blocks[i]!.id) ?? 0) * 15 || room(i)),
+    ...(rowRoom ? { rowRoom } : {}),
     evenAndOdd,
     ownEndnotes: endnoteIds.length > 0 && !endnoteIds.some(noteFromFile),
     ...(doc.watermark ? { watermark: { even: evenAndOdd, notOnFirst: !!doc.watermark.notOnFirst } } : {}),
   };
 
   // In a header or footer page numbers are written by their tokens, unless those don't say all.
-  const bandFields = doc.fields && Object.fromEntries(Object.entries(doc.fields).filter(([, def]) => (def?.spec?.type !== "PAGE" && def?.spec?.type !== "NUMPAGES") || fullPageToken("{page}{pages}", def.spec) !== "{page}{pages}"));
+  const bandFields = fields && Object.fromEntries(Object.entries(fields).filter(([, def]) => (def?.spec?.type !== "PAGE" && def?.spec?.type !== "NUMPAGES") || fullPageToken("{page}{pages}", def.spec) !== "{page}{pages}"));
 
   // Header/footer part factory — each band part gets its own rels + media.
   // Sections that have the same story, but for the ids of its blocks, refer to one part.
@@ -206,8 +220,10 @@ export function writeDocx(
       ...(bandFields ? { fields: bandFields } : {}),
       mode,
       kerned,
+      ...(theme !== undefined ? { theme } : {}),
       tableStyles: doc.tableStyles,
       tableRoom: tableRoom(blocks, () => textWidth(section)),
+      ...(rowRoom ? { rowRoom } : {}),
       fieldTokens: true, // {page}/{pages} -> live PAGE/NUMPAGES fields in bands
       citing,
     };
@@ -243,7 +259,7 @@ export function writeDocx(
     const notes = doc[kind];
     if (!notes || Object.keys(notes).length === 0) continue;
     const [rels, media] = [new RelManager(), new MediaManager(images, place)];
-    parts[`word/${kind}.xml`] = notesXml(notes, { ...bodyCtx, rels, media });
+    parts[`word/${kind}.xml`] = notesXml(notes, { ...bodyCtx, rels, media, inNote: true });
     writeReferences(`${kind}.xml`, rels, media);
     overrides.push([`/word/${kind}.xml`, CT[kind]]);
     bodyRels.add(REL[kind], `${kind}.xml`);

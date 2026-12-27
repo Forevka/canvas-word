@@ -7,8 +7,11 @@
 import { describe, expect, it } from "vitest";
 import { strFromU8, unzipSync } from "fflate";
 import type { CharStyle, Document, Paragraph, SectionProps, TableBlock, TableCell } from "@cw/shared";
+import { CUT_AS_IN_WORD } from "@cw/shared";
 import { runImport } from "../../import/docx/pipeline";
 import { simpleDocx } from "../../import/docx/fixture";
+import { createLayoutEngine } from "../../layout/engine";
+import { runExport } from "../pipeline";
 import { writeDocx } from "./writeDocx";
 
 const CHAR: CharStyle = { fontFamily: "Georgia, serif", fontSizePx: 14, bold: false, italic: false, underline: false, strikethrough: false, color: "#202124" };
@@ -113,5 +116,41 @@ describe("minor & advanced table properties — issue #61", () => {
     expect(t.rows[0]!.cells[0]!.hideMark).toBeUndefined();
     expect(t.rows[0]!.cells[1]!.textDirection).toBeUndefined();
     expect(t.rows[0]!.cells[1]!.noWrap).toBeUndefined();
+  });
+
+  it("gives rows with vertical text room in Word, unless they have a height or came from a Word file", () => {
+    const heights = (rows: TableBlock["rows"]): string[] =>
+      exportedXml({ section: SECTION, blocks: [{ ...mkTable(), rows }] }).split("<w:tr>").slice(1).map((r) => /<w:trHeight [^>]*>/.exec(r)?.[0] ?? "none");
+    const two = (value: number): string => `<w:trHeight w:val="${value}" w:hRule="atLeast"/>`;
+    const turned = { cells: [cell("a", { textDirection: "btLr" }), cell("b")] };
+    expect(heights([turned, { cells: [cell("c"), cell("d")] }])).toEqual([two(1134), "none"]);
+    expect(heights([{ cells: [cell("a", { textDirection: "tbRl", rowSpan: 2 }), cell("b")] }, { cells: [cell("c")] }])).toEqual([two(567), two(567)]);
+    expect(heights([{ ...turned, props: { height: { value: 20, rule: "atLeast" } } }])).toEqual([two(300)]);
+    expect(heights([{ ...turned, props: { carried: { [CUT_AS_IN_WORD]: "" } } }])).toEqual(["none"]);
+  });
+
+  it("saves such rows as high as they are on the page, in cells, merged and with a height that is too low", async () => {
+    const label = (rowSpan = 1): TableCell => cell("A longer label that takes several lines", { textDirection: "btLr", ...(rowSpan > 1 ? { rowSpan } : {}) });
+    const narrow = (id: string, rows: TableBlock["rows"]): TableBlock => ({ kind: "table", id, revision: 0, colFractions: [0.08, 0.92], rows });
+    const low = { height: { value: 20, rule: "atLeast" as const } };
+    const inner = narrow("inner", [{ cells: [label(), cell("b")] }]);
+    const doc: Document = { section: SECTION, blocks: [narrow("T1", [{ cells: [label(), { ...cell("a"), blocks: [inner, cellPara("")] }] }]), cellPara(""), narrow("T2", [{ cells: [label(2), cell("b")], props: low }, { cells: [cell("c")] }])] };
+    const xml = strFromU8(unzipSync((await runExport(doc, "docx")).bytes)["word/document.xml"]!);
+    const [outer, nested, first, last, ...more] = [...xml.matchAll(/<w:trHeight w:val="(\d+)" w:hRule="atLeast"\/>/g)].map((m) => Number(m[1]));
+    expect(more).toEqual([]);
+    expect(nested).toBeGreaterThan(2000);
+    expect(outer).toBeGreaterThanOrEqual(nested!);
+    expect(first! + last!).toBeGreaterThan(2000);
+  });
+
+  it("breaks vertical text in the saved file as on the page, whatever its size", async () => {
+    const lines = (doc: Document): number[] =>
+      createLayoutEngine().layout(doc).pages.flatMap((p) => p.blocks).flatMap((b) => b.table?.rows ?? []).flatMap((r) => r.cells).filter((c) => c.rotation).map((c) => c.blocks[0]!.lines.length);
+    const label = (fontSizePx: number): TableCell => ({ id: `c${n++}`, textDirection: "btLr", blocks: [{ ...cellPara(""), runs: [{ text: "A longer label that takes several lines", style: { ...CHAR, fontSizePx } }] }] });
+    const sizes = Array.from({ length: 21 }, (_, i) => ((16 + i) / 2 / 72) * 96); // half points, as in a file
+    const blocks = sizes.flatMap((px): Document["blocks"] => [{ kind: "table", id: `T${px}`, revision: 0, colFractions: [0.08, 0.92], rows: [{ cells: [label(px), cell("b")] }] }, cellPara("")]);
+    const doc: Document = { section: SECTION, blocks };
+    expect(lines(roundTrip(doc))).not.toEqual(lines(doc)); // 2 cm, without a layout
+    expect(lines(runImport((await runExport(doc, "docx")).bytes).doc)).toEqual(lines(doc));
   });
 });

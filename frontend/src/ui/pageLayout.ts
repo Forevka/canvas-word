@@ -23,7 +23,7 @@ import { isCollapsed } from "@cw/shared";
 import { createDialogShell } from "./dialogShell";
 import { NUM_FMTS } from "./fieldConstructor";
 import type { SurfaceManager } from "./surfaceManager";
-import { formatUnit, unitToPx, type LengthUnit } from "./units";
+import { formatUnit, lengthUnit, parseLength, setLengthUnit, type LengthUnit } from "./units";
 
 /** The slice of the editor the dialog needs (the full Editor satisfies it). */
 export interface PageLayoutEditor {
@@ -134,7 +134,7 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
 
   // ---- draft state (seeded from the caret's section) ------------------------
   const geo0 = pageSetupAt({ doc: editor.getDocument(), selection: editor.getSelection() });
-  let unit: LengthUnit = "in";
+  let unit: LengthUnit = lengthUnit();
   const draft = {
     pageWidthPx: geo0.pageWidthPx,
     pageHeightPx: geo0.pageHeightPx,
@@ -155,13 +155,12 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
   const numFields: NumField[] = [];
   const makeNum = (px: number, onChange: (px: number) => void, min = 0): NumField => {
     const input = el("input");
-    input.type = "number";
-    input.step = "0.01";
-    input.min = String(min);
+    input.type = "text";
+    input.inputMode = "decimal";
     input.value = formatUnit(px, unit);
     const read = (): number => {
-      const v = Number(input.value);
-      return Number.isFinite(v) ? Math.max(min, unitToPx(v, unit)) : px;
+      const typed = parseLength(input.value, unit);
+      return typed === undefined ? px : Math.max(min, typed);
     };
     input.addEventListener("input", () => {
       px = read();
@@ -192,6 +191,7 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
   const unitWrap = el("div", "cw-pl-unit");
   const unitSel = el("select");
   unitSel.append(option("in", "inches"), option("cm", "cm"));
+  unitSel.value = unit;
   unitWrap.append(el("span", undefined, "Units"), unitSel);
   // The unit dropdown is excluded from drag — otherwise the header's mousedown
   // preventDefault swallows the native <select> open.
@@ -581,6 +581,7 @@ export function showPageLayout(opts: PageLayoutOptions): PageLayoutHandle {
   // ---- unit toggle ----------------------------------------------------------
   unitSel.addEventListener("change", () => {
     unit = unitSel.value as LengthUnit;
+    setLengthUnit(unit);
     for (const nf of numFields) nf.refreshUnit();
   });
 

@@ -9,6 +9,8 @@ export interface Theme {
   majorLatin?: string;
   /** a:minorFont a:latin typeface — body text ("minorHAnsi" etc.). */
   minorLatin?: string;
+  /** See fontSchemeId. */
+  fontSchemeId?: string;
   /** a:majorFont a:ea typeface — East-Asian headings ("majorEastAsia"). */
   majorEastAsia?: string;
   /** a:minorFont a:ea typeface — East-Asian body ("minorEastAsia"). */
@@ -85,8 +87,17 @@ function parseByteFraction(v: string | undefined): number | undefined {
 
 const toHexByte = (c: number): string => Math.max(0, Math.min(255, c)).toString(16).padStart(2, "0");
 
+/** Which fonts a theme names, as one word: a reference to a theme font means the same font only in a
+ *  document whose theme says the same. All of the scheme counts: Japanese ones name theirs by script. */
+export function fontSchemeId(xmlText: string): string {
+  const scheme = /<a:fontScheme[^]*?<\/a:fontScheme>/.exec(xmlText)?.[0] ?? "";
+  let hash = 2166136261;
+  for (let i = 0; i < scheme.length; i++) hash = Math.imul(hash ^ scheme.charCodeAt(i), 16777619);
+  return (hash >>> 0).toString(36);
+}
+
 export function parseThemeXml(xmlText: string): Theme {
-  const theme: Theme = { colors: new Map() };
+  const theme: Theme = { colors: new Map(), fontSchemeId: fontSchemeId(xmlText) };
   const root = rootEl(parseXml(xmlText, "theme"), "a:theme");
   const elements = root && el(root, "a:themeElements");
   if (!elements) return theme;
