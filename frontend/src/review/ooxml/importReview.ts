@@ -13,6 +13,7 @@ import {
   applyEdit, applyOp, bakeReview, besideRow, completeOp, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, freshId, layoutChanges, lineOpFor, rebaseReview, textOfRuns, wireOps,
   type Block, type CharStyle, type Comment, type CommentThread, type DocPosition, type Document, type Op, type Paragraph, type ParaStyle, type ReviewLayer, type Run, type Suggestion, type TableBlock, type UserInfo,
 } from "@cw/shared";
+import { WENT } from "../../import/docx/documentParser";
 import { runImport as importPlain } from "../../import/docx/pipeline";
 import { findByType, parseRelationships, relsPartFor } from "../../import/docx/relationships";
 import { findMainDocumentPart } from "../../import/docx/contentTypes";
@@ -95,6 +96,10 @@ const timeOf = (date: string | undefined): number => {
   return Number.isFinite(t) ? t : 0;
 };
 const DRAWINGS = ["w:drawing", "w:pict", "w:object", "mc:AlternateContent"];
+/** An object of another program stands in its line like text, and can be tracked like it. */
+const isEmbedded = (n: XmlEl): boolean => n.tagName === "w:object" && has(n, "o:OLEObject");
+const isPicture = (n: XmlEl): boolean => DRAWINGS.includes(n.tagName) && !isEmbedded(n);
+const hasPicture = (n: XmlEl): boolean => elsOf(n).some((c) => isPicture(c) || (!isEmbedded(c) && hasPicture(c)));
 const CHANGES = ["w:ins", "w:del", "w:moveFrom", "w:moveTo", "w:rPrChange", "w:pPrChange"];
 const OUTSIDE = ["review-outside-body", "Tracked changes in headers, footers, notes and text boxes were accepted."] as const;
 
@@ -102,7 +107,7 @@ const OUTSIDE = ["review-outside-body", "Tracked changes in headers, footers, no
 const isObject = (n: XmlEl): boolean => {
   if (n.tagName === "m:oMathPara") return true;
   const inside = n.tagName === "w:r" ? elsOf(n).filter((c) => c.tagName !== "w:rPr") : [];
-  return inside.length === 1 && DRAWINGS.includes(inside[0]!.tagName);
+  return inside.length === 1 && isPicture(inside[0]!);
 };
 /** Word says in every piece of an equation that it came or went. One that did so as a whole gets
  *  that around it, like text. Of others only what they are now is left, and `partly` is called. */
@@ -338,7 +343,7 @@ class Rewriter {
           // that. All text of a row that was added came with it.
           if (this.row === "went") return [];
           if (this.row) return this.inlines(node.children, style, inside);
-          if (has(node, ...DRAWINGS)) this.warn("review-images", "Images that were added or removed in tracked changes were accepted as they are.");
+          if (hasPicture(node)) this.warn("review-images", "Images that were added or removed in tracked changes were accepted as they are.");
           if (isColumnBreak(node)) return [...node.children, ...this.point("columnIns", node)];
           if (hasBreak(node)) this.warn(...BREAKS);
           // A formula that is all of its line stays there, and can't be tracked.
@@ -396,7 +401,7 @@ class Rewriter {
       else if (type === "end") {
         const field = this.fields.pop();
         if (field?.by.length && (!field.shown || field.partly)) this.warn("review-fields", "Some fields were added or deleted in tracked changes in a way that can't be shown. They are in the document as if nobody had changed them.");
-      } else if (TEXT.includes(c.tagName)) {
+      } else if (TEXT.includes(c.tagName) || isEmbedded(c)) {
         for (const field of this.fields.slice(-50)) { // Word allows 20 in each other
           if (!field.separated) continue;
           field.shown = true;
@@ -412,8 +417,10 @@ class Rewriter {
     if (deleted) {
       // In a row that went they go with it, and come back with it.
       if (this.row !== "went" && this.row !== "both") {
-        if (has(r, ...DRAWINGS)) this.warn("review-images", "Images that were added or removed in tracked changes were accepted as they are.");
-        without(r, ...DRAWINGS);
+        if (hasPicture(r)) this.warn("review-images", "Images that were added or removed in tracked changes were accepted as they are.");
+        r.children = r.children.filter((c) => !isEl(c) || !isPicture(c));
+        // If it can't be kept, its picture doesn't come back in its place.
+        for (const c of elsOf(r)) if (isEmbedded(c)) c.attributes[WENT] = "1";
         if (hasBreak(r)) this.warn(...BREAKS);
         r.children = r.children.filter((c) => !isEl(c) || !isBreak(c));
       }
