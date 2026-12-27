@@ -254,6 +254,17 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   before they heard of a restore is told that it wasn't saved, and none of the text that came back is deleted by it.
 - **Server: a document with tens of thousands of edits no longer uses up the memory** when it is opened for the first time after
   an update of the server, or when an early version of it is restored. Others don't have to wait for it either.
+- Spaced Arabic on a justified line with non-breaking spaces no longer starts outside the margin on screen.
+- Word refused a saved file in which a bookmark ended inside a content control for plain text, a date or a choice, behind
+  some of its text. Such a control is now written as one for rich text. A bookmark that only begins in one leaves it as it is.
+- A run in an East Asian font such as MS PMincho keeps it for its East Asian text when saved; it took the document's
+  default, such as MS Mincho.
+- Page numbers and the other tokens in text boxes of headers and footers were shown as `{page}`, on screen and in the PDF.
+- A `$` in a font name no longer breaks the styles of a saved file, and one in the namespaces of a chart or SmartArt no
+  longer breaks the drawing that is put back.
+- **Saving no longer joins right-to-left text with its neighbours.** Runs that differ only in their direction became one
+  when a document was opened, so Word showed the saved file with the words in another order. The same went for runs
+  that differ only in their character style.
 - **Character spacing is drawn.** Expanded and condensed text took up its spaced width but was drawn without the
   spacing, on screen, in print and in the PDF, so condensed text ran into what followed and underlines and highlights
   stuck out. Arabic and other joined scripts are stretched to their width, so their letters stay joined.
