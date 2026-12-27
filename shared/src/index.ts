@@ -11,6 +11,7 @@ export * from "./model/notes";
 export * from "./model/marks";
 export * from "./model/defaults";
 export * from "./model/stylesheet";
+export { shareStyles } from "./model/styleOps";
 export * from "./model/blank";
 export * from "./model/lists";
 export * from "./model/carried";
@@ -48,6 +49,7 @@ export * from "./citations";
 export * from "./citations/derive";
 export * from "./replay";
 export * from "./transform";
+export { textsReplaced } from "./transformRestored";
 export { lineOpFor } from "./transformTables";
 
 // Review layer (track changes + comments) — an isomorphic OVERLAY extension. A
@@ -55,6 +57,7 @@ export { lineOpFor } from "./transformTables";
 // unaware of review. See shared/src/review and REVIEW.md.
 export * from "./review";
 export * from "./shareOps";
+export * from "./older";
 export * from "./definitions";
 export { isPossibleOp, soundDocument, soundReview, soundReviewOp } from "./sound";
 export * from "./documentText";

@@ -38,6 +38,7 @@ import {
   doubleStrikeOffsets,
   bulletShapeFor,
   paraDecorBox,
+  inColors,
 } from "../../paint/paintStyle";
 import type { RunPaint, BulletShape } from "../../paint/paintStyle";
 import { getBlockType } from "../../blockRegistry";
@@ -154,16 +155,23 @@ function drawText(ctx: PaintCtx, text: string, family: string, s: { bold?: boole
   // pdfkit's own word spacing drops the spaces at the ends and keeps the words in logical order,
   // so the words are placed here, each with the space after it.
   const segs = directions(text, level).flatMap(({ text: t, rtl }) => {
-    const words = wordSpacing ? t.match(/[^ ]* |[^ ]+/g)! : [t];
     // A font that shifts a glyph makes pdfkit place the next one itself, without the letter spacing:
     // letters of a right-to-left script are placed one at a time.
-    const parts = spacing && RTL_CHAR.test(t) ? words.flatMap((w) => [...graphemes.segment(w)].map((g) => g.segment)) : words;
-    const own = parts.flatMap(segments).map((seg) => ({ ...seg, rtl }));
+    const own = inColors(t).flatMap((piece) => {
+      const words = wordSpacing ? piece.text.match(/[^ ]* |[^ ]+/g)! : [piece.text];
+      const parts = spacing && RTL_CHAR.test(t) ? words.flatMap((w) => [...graphemes.segment(w)].map((g) => g.segment)) : words;
+      return parts.flatMap((part, n) => {
+        // Kerning goes on across a space, and is in the width of the space only if the next letter is there.
+        const next = !rtl && part.endsWith(" ") ? /^[\p{L}\p{N}\p{P}]\p{M}*/u.exec(parts[n + 1] ?? "")?.[0] : undefined;
+        const both = next ? segments(part + next) : [];
+        // Counted here: a face without a non-breaking space draws an ordinary one, which isn't widened.
+        return (both.at(-1)?.text === next && next ? both.slice(0, -1) : segments(part)).map((seg, i, all) => ({ ...seg, rtl, color: piece.color ?? color, spaces: i === all.length - 1 && part.endsWith(" ") ? 1 : 0 }));
+      });
+    });
     return rtl ? own.reverse() : own;
   });
-  const spaces = (t: string): number => t.split(" ").length - 1;
   if (stretched) {
-    const laid = segs.reduce((w, seg) => w + seg.widthAt(sizePx) + spaces(seg.text) * wordSpacing, 0);
+    const laid = segs.reduce((w, seg) => w + seg.widthAt(sizePx) + seg.spaces * wordSpacing, 0);
     ctx.doc.save().scale(spaced!.width / (laid || spaced!.width), 1, { origin: [x, baselineY] });
   }
   for (const seg of segs) {
@@ -177,8 +185,8 @@ function drawText(ctx: PaintCtx, text: string, family: string, s: { bold?: boole
     // Given features, pdfkit lays the text out whole, not word by word in logical order.
     // A ligature would get one spacing where its letters were given one each.
     const features = spacing ? { features: { liga: false, clig: false, dlig: false }, characterSpacing: spacing } : turns ? { features: [] } : {};
-    ctx.doc.font(seg.pdfkitName).fontSize(sizePx).fillColor(color).text(drawn, x, baselineY, { lineBreak: false, baseline: "alphabetic", ...(features as { characterSpacing?: number }) });
-    x += seg.widthAt(sizePx) + spaces(seg.text) * wordSpacing + (spacing && spacing * countGraphemes(seg.text));
+    ctx.doc.font(seg.pdfkitName).fontSize(sizePx).fillColor(seg.color).text(drawn, x, baselineY, { lineBreak: false, baseline: "alphabetic", ...(features as { characterSpacing?: number }) });
+    x += seg.widthAt(sizePx) + seg.spaces * wordSpacing + (spacing && spacing * countGraphemes(seg.text));
   }
   if (stretched) ctx.doc.restore();
 }

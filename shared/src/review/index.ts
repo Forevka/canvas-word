@@ -6,6 +6,7 @@
 
 export * from "./model";
 export * from "./ops";
+export { mapThread } from "./places";
 export * from "./rebase";
 export * from "./serialize";
 export * from "./resolve";

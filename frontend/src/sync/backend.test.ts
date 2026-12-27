@@ -1,0 +1,61 @@
+// A server, or the host's token endpoint, that takes a request and never answers.
+import { createServer, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { Backend } from "./backend";
+import { loadCollabDocument } from "./collab";
+
+let server: Server;
+let url = "";
+let answer: (res: ServerResponse) => void;
+beforeEach(async () => {
+  server = createServer((_, res) => answer(res));
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+afterEach(() => {
+  server.closeAllConnections();
+  server.close();
+});
+const limits = { answer: 100, document: 250 };
+const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+describe("no answer", () => {
+  it("counts as a lost connection, for a document after longer", async () => {
+    answer = () => {};
+    const b = new Backend(url, undefined, limits);
+    await expect(b.request("d", "/x")).rejects.toThrow("the server does not answer");
+    const start = Date.now();
+    await expect(loadCollabDocument(b, "d")).rejects.toThrow("the server does not answer");
+    expect(Date.now() - start).toBeGreaterThan(200);
+  });
+
+  it("also when it stops in the middle", async () => {
+    answer = (res) => res.writeHead(200, { "content-type": "application/json" }).write('{"doc":');
+    await expect(loadCollabDocument(new Backend(url, undefined, limits), "d")).rejects.toThrow("the server does not answer");
+  });
+
+  it("is not what a slow line gives, however long it takes in all", async () => {
+    const doc = { section: {}, blocks: [] };
+    answer = (res) => void (async () => {
+      res.writeHead(200, { "content-type": "application/json" });
+      for (const c of JSON.stringify({ doc, version: 3 }).match(/.{1,6}/g)!) {
+        res.write(c);
+        await wait(60);
+      }
+      res.end();
+    })();
+    const start = Date.now();
+    expect(await loadCollabDocument(new Backend(url, undefined, limits), "d")).toMatchObject({ doc, version: 3 });
+    expect(Date.now() - start).toBeGreaterThan(limits.document);
+  });
+
+  it("of getAuthToken fails, and the next request asks for a token anew", async () => {
+    answer = (res) => res.end("{}");
+    let asked = 0;
+    const b = new Backend(url, () => (++asked === 1 ? new Promise<string>(() => {}) : "t"), limits);
+    await expect(b.request("d", "/x")).rejects.toThrow("getAuthToken does not answer");
+    expect((await b.request("d", "/x")).status).toBe(200);
+    expect(asked).toBe(2);
+  });
+});

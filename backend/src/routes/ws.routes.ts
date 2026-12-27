@@ -10,7 +10,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { WebSocket } from "ws";
 import { PROTOCOL_VERSION, WS_CLOSE, WS_MSG, type Change, type ReviewOpEnvelope, type UserInfo } from "@cw/shared";
 import { allows, lacks, type Credential, type Principal, type Role } from "../auth/access";
-import { WS_HEARTBEAT_MS } from "../config";
+import { WS_HEARTBEAT_MS, WS_MAX_PAYLOAD } from "../config";
 import type { AppContext } from "../context";
 import { RefusedError } from "../store/refused";
 
@@ -28,8 +28,12 @@ interface Inbound {
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 /** How long a connection may stay unauthenticated. */
 const HELLO_TIMEOUT_MS = 10_000;
+/** How many tabs are remembered that sent more than a message may have. */
+const REMEMBERED = 1_000;
 
 export function registerWsRoutes(app: FastifyInstance, { store: rootStore, access, bcast, documents, emit, report, recheckMs, minProtocol }: AppContext): void {
+  /** Tabs with an editor from before 0.14 that would send the same again for ever. */
+  const tooLarge = new Set<string>();
   app.get("/ws", { websocket: true, schema: { hide: true } }, (socket: WebSocket, req: FastifyRequest) => {
     const docId = (req.query as { doc?: string }).doc;
     if (!docId) return socket.close(1008, "missing ?doc");
@@ -40,6 +44,7 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
     let held: string | null = null;
     const sessionId = randomUUID();
     let changes = 0;
+    let olderSite: string | undefined;
     let tellRole: (role: Role) => void = () => undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const reply = (msg: object): void => {
@@ -85,7 +90,7 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
       clearTimeout(timer);
       if (p.expiresAt !== undefined) closeIn(p.expiresAt - Date.now(), "token expired");
       const head = await rootStore.scoped(p.namespace).getHead(docId);
-      reply({ type: WS_MSG.Ready, protocol: PROTOCOL_VERSION, role: p.role, head, ...lacks(p), ...(p.expiresAt !== undefined ? { expiresAt: p.expiresAt } : {}) });
+      reply({ type: WS_MSG.Ready, protocol: PROTOCOL_VERSION, role: p.role, head, maxMessage: WS_MAX_PAYLOAD, ...lacks(p), ...(p.expiresAt !== undefined ? { expiresAt: p.expiresAt } : {}) });
     };
     /** The names behind the ids in the history. Whoever can only read or comment doesn't get
      *  into it, and with public links there can be any number of them. */
@@ -153,7 +158,7 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
         const user = p.open ? msg.user : p.user;
         await remember(p, user);
         // Not awaited: seeing each other must never hold up storing edits.
-        void bcast.hello(socket, msg.siteId, user);
+        void bcast.hello(socket, msg.siteId, user, msg.protocol ?? 1);
       } else if (msg.type === WS_MSG.Presence) {
         void bcast.presence(socket, msg.selection ?? null);
       }
@@ -182,12 +187,26 @@ export function registerWsRoutes(app: FastifyInstance, { store: rootStore, acces
         return;
       }
       if (!msg || typeof msg !== "object") return;
+      // At once: what is too large comes right behind it, and ends the connection.
+      if (msg.type === WS_MSG.Hello && (msg.protocol ?? 1) === 1 && typeof msg.siteId === "string") {
+        if (tooLarge.delete(msg.siteId)) {
+          return socket.close(WS_CLOSE.UpgradeRequired, "your last change is too large to be saved, and this tab has an old version of the editor");
+        }
+        olderSite = msg.siteId;
+      }
       enqueue(async () => {
         if (socket.readyState === socket.OPEN) await handle(msg);
       }, {
         ...(msg.type === WS_MSG.Submit && msg.change?.id ? { changeId: msg.change.id } : {}),
         ...(msg.type === WS_MSG.Review && msg.review?.id ? { reviewId: msg.review.id } : {}),
       });
+    });
+
+    // Newer editors know the limit from `ready`, and send what is larger another way.
+    socket.on("error", (e: Error & { code?: string }) => {
+      if (e.code !== "WS_ERR_UNSUPPORTED_MESSAGE_LENGTH" || !olderSite) return;
+      tooLarge.add(olderSite);
+      if (tooLarge.size > REMEMBERED) tooLarge.delete(tooLarge.values().next().value!);
     });
 
     // A connection can die without a word (a laptop lid, a dropped NAT entry). Its
