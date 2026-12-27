@@ -106,6 +106,34 @@ export function runVerticalShift(style: CharStyle): number {
   return verticalShift(style.verticalAlign, style.fontSizePx) - (style.positionPx ?? 0);
 }
 
+/** The width of `text` on a canvas with the word spacing of a justified line. The canvas widens
+ *  non-breaking spaces with the ordinary ones; justified lines, like Word, don't. */
+export function justifiedWidth(ctx: CanvasRenderingContext2D, text: string, wordSpacingPx: number): number {
+  const c = ctx as CanvasRenderingContext2D & { wordSpacing: string };
+  if (!wordSpacingPx || !text.includes("\u00a0")) {
+    c.wordSpacing = `${wordSpacingPx}px`;
+    return c.measureText(text).width;
+  }
+  c.wordSpacing = "0px";
+  return c.measureText(text).width + wordSpacingPx * (text.split(" ").length - 1);
+}
+
+/** Draw a fragment of a justified line at its left end, or its right end when read from the right,
+ *  leaving non-breaking spaces their own width (see justifiedWidth). */
+export function fillJustified(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, wordSpacingPx: number, rtl: boolean): void {
+  if (!wordSpacingPx || !text.includes("\u00a0")) {
+    ctx.fillText(text, x, y);
+    return;
+  }
+  for (const part of text.split(/(\u00a0)/)) {
+    if (!part) continue;
+    if (part !== "\u00a0") ctx.fillText(part, x, y);
+    const width = justifiedWidth(ctx, part, wordSpacingPx);
+    x += rtl ? -width : width;
+    (ctx as CanvasRenderingContext2D & { wordSpacing: string }).wordSpacing = `${wordSpacingPx}px`;
+  }
+}
+
 /** Horizontal glyph scale factor for a run (OOXML w:w). 1 = no scaling. The
  *  layout reserves the scaled advance; the painters stretch the glyphs to match. */
 export function widthScale(style: CharStyle): number {
@@ -384,13 +412,16 @@ const TICKS: Record<string, string> = { "\u2705": "#1e8e3e", "\u274c": "#d93025"
 export const inColors = (text: string): { text: string; color?: string }[] =>
   /[\u2705\u274c]/.test(text) ? text.split(/([\u2705\u274c][ \u00a0]*)/).filter((t) => t !== "").map((t) => ({ text: t, ...(TICKS[t[0]!] ? { color: TICKS[t[0]!] } : {}) })) : [{ text }];
 
-/** Draw text in `color`, but for its ticks. Right-to-left text goes to the left from `x`. */
-export function fillInColors(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, color: string, rtl = false): void {
+/** Draw text in `color`, but for its ticks. Right-to-left text goes to the left from `x`. For
+ *  `wordSpacingPx`, which the canvas has already, see fillJustified. */
+export function fillInColors(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, color: string, rtl = false, wordSpacingPx = 0): void {
   const pieces = inColors(text);
   for (const piece of pieces) {
     ctx.fillStyle = piece.color ?? color;
-    ctx.fillText(piece.text, x, y);
-    if (pieces.length > 1) x += (rtl ? -1 : 1) * ctx.measureText(piece.text).width;
+    fillJustified(ctx, piece.text, x, y, wordSpacingPx, rtl);
+    if (pieces.length === 1) break;
+    x += (rtl ? -1 : 1) * justifiedWidth(ctx, piece.text, wordSpacingPx);
+    (ctx as CanvasRenderingContext2D & { wordSpacing: string }).wordSpacing = `${wordSpacingPx}px`;
   }
   ctx.fillStyle = color;
 }
