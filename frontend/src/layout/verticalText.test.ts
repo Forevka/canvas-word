@@ -63,6 +63,12 @@ describe("engine — vertical cell text sizing (w:textDirection)", () => {
     expect(vt.rows[0]!.height).toBe(ht.rows[0]!.height);
   });
 
+  it("gives rows without a height 2 cm for vertical text, together if the cell is merged", () => {
+    expect(layoutTable(table([[cell("Hi", { textDirection: "btLr" }), cell("alpha")], [cell("b"), cell("c")]])).rows[0]!.height).toBeCloseTo(75.6, 0);
+    const merged = layoutTable(table([[cell("Hi", { textDirection: "btLr", rowSpan: 2 }), cell("alpha")], [cell("beta")]]));
+    expect(merged.rows.map((r) => Math.round(r.height))).toEqual([38, 38]);
+  });
+
   // What was stored before the text was broken to its row has no such mark: nothing of it is cut.
   it.each([["tbRl", undefined], ["btLr", undefined], ["btLr", { value: 20, rule: "atLeast" }]] as const)("keeps all of the text readable in other documents (%s, height %o)", (dir, height) => {
     for (const text of [HEADER, "A longer label that takes several lines", "Two words"]) {

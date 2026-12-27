@@ -30,7 +30,7 @@ import type {
   TableRow,
 } from "@cw/shared";
 import type { BibliographyData, CarriedObject, CitationItem, DerivedCitations, Document, FieldSpec } from "@cw/shared";
-import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, isAddinField, isBibliography, isForeignField, isHiddenParagraph, isHostField, isPageBreakOnly, itemsOf, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns, turnedBox } from "@cw/shared";
+import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, inRange, isAddinField, isBibliography, isForeignField, isHiddenParagraph, isHostField, isPageBreakOnly, itemsOf, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns, turnedBox, verticalRowHeights } from "@cw/shared";
 import { PAGE_BORDER_DEFAULT_SPACE } from "../../paint/paintStyle";
 import { anchorAsRead, DRAWING_NS } from "../../import/docx/anchor";
 import { HOLDS, indentXml, listPlace, LOOSE, PLAIN, xmlOf } from "../../import/docx/carry";
@@ -803,6 +803,7 @@ function tableXml(table: TableBlock, ctx: PartCtx): string {
   };
 
   const rowsXml: string[] = [];
+  const vertical = verticalRowHeights(table.rows);
   let continued: XmlNode[] | undefined;
   for (const [at, row] of table.rows.entries()) {
     continued = continuedAsRead(row.props, pending.filter((m) => m && m.remaining > 0).length);
@@ -828,7 +829,7 @@ function tableXml(table: TableBlock, ctx: PartCtx): string {
     }
     // Trailing columns still under a span.
     col = emitContinues(col, out);
-    rowsXml.push(el("w:tr", undefined, carriedXml(row.props?.carried, "exceptions").join("") + rowPrXml(row.props, gaps) + out.join("")));
+    rowsXml.push(el("w:tr", undefined, carriedXml(row.props?.carried, "exceptions").join("") + rowPrXml(vertical[at] === undefined ? row.props : { ...row.props, height: { value: vertical[at], rule: "atLeast" } }, gaps) + out.join("")));
   }
 
   // w:tblStyle (style reference) must precede the rest of tblPr; w:tblLook records

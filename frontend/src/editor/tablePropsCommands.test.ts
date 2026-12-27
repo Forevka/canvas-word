@@ -132,17 +132,6 @@ describe("setCellTextDirectionCmd", () => {
     const cleared = applyWithUndo(caretInCell(tableOf(set), 0, 0), setCellTextDirectionCmd("lrTb")).doc;
     expect(tableOf(cleared).rows[0]!.cells[0]!.textDirection).toBeUndefined();
   });
-
-  it("gives a row room for vertical text, unless it has a height, in one step of undo", () => {
-    const table = grid2x2();
-    const { doc, undo } = applyWithUndo(caretInCell(table, 0, 0), setCellTextDirectionCmd("btLr"));
-    expect(tableOf(doc).rows.map((r) => r.props?.height)).toEqual([{ value: 75.6, rule: "atLeast" }, undefined]);
-    expect(tableOf(undo()).rows[0]!.props).toBeUndefined();
-
-    table.rows[0]!.props = { height: { value: 50, rule: "exact" } };
-    const set = applyWithUndo(caretInCell(table, 0, 0), setCellTextDirectionCmd("btLr")).doc;
-    expect(tableOf(set).rows[0]!.props?.height).toEqual({ value: 50, rule: "exact" });
-  });
 });
 
 describe("setRowPropsCmd", () => {

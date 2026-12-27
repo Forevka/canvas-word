@@ -264,8 +264,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Vertical text in a table cell is there however it is aligned.** Centred or right-aligned, it stood far off the page, on
   screen and in the PDF. It also takes the height that its row has, as in Word, and is broken to that, where it made the
   row as tall as the text is long; and the cell's own alignment moves it across. Where Word would cut it, it is cut in files
-  opened from Word only: in other documents the row is as high as the text needs. Turning the text of a cell gives a row without a
-  height one of 2 cm.
+  opened from Word only: in other documents the row is as high as the text needs,
+  and if it has no height of its own, at least 2 cm, in the saved Word file too.
 - Page numbers in headers and footers have the size and the font of the text around them in Word.
 - A turned picture or shape in line with the text has room for its corners, as in Word. In saved files Word no longer cuts them off.
 - SVG pictures show in Word. They were saved as PNG files, which Word shows as an empty frame; files saved so are read rightly now.

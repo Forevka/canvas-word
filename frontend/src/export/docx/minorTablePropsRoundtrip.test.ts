@@ -7,6 +7,7 @@
 import { describe, expect, it } from "vitest";
 import { strFromU8, unzipSync } from "fflate";
 import type { CharStyle, Document, Paragraph, SectionProps, TableBlock, TableCell } from "@cw/shared";
+import { CUT_AS_IN_WORD } from "@cw/shared";
 import { runImport } from "../../import/docx/pipeline";
 import { simpleDocx } from "../../import/docx/fixture";
 import { writeDocx } from "./writeDocx";
@@ -113,5 +114,16 @@ describe("minor & advanced table properties — issue #61", () => {
     expect(t.rows[0]!.cells[0]!.hideMark).toBeUndefined();
     expect(t.rows[0]!.cells[1]!.textDirection).toBeUndefined();
     expect(t.rows[0]!.cells[1]!.noWrap).toBeUndefined();
+  });
+
+  it("gives rows with vertical text room in Word, unless they have a height or came from a Word file", () => {
+    const heights = (rows: TableBlock["rows"]): string[] =>
+      exportedXml({ section: SECTION, blocks: [{ ...mkTable(), rows }] }).split("<w:tr>").slice(1).map((r) => /<w:trHeight [^>]*>/.exec(r)?.[0] ?? "none");
+    const two = (value: number): string => `<w:trHeight w:val="${value}" w:hRule="atLeast"/>`;
+    const turned = { cells: [cell("a", { textDirection: "btLr" }), cell("b")] };
+    expect(heights([turned, { cells: [cell("c"), cell("d")] }])).toEqual([two(1134), "none"]);
+    expect(heights([{ cells: [cell("a", { textDirection: "tbRl", rowSpan: 2 }), cell("b")] }, { cells: [cell("c")] }])).toEqual([two(567), two(567)]);
+    expect(heights([{ ...turned, props: { height: { value: 20, rule: "atLeast" } } }])).toEqual([two(300)]);
+    expect(heights([{ ...turned, props: { carried: { [CUT_AS_IN_WORD]: "" } } }])).toEqual(["none"]);
   });
 });

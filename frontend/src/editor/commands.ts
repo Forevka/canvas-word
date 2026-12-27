@@ -9,7 +9,7 @@ import { insertedSpacing, isCollapsed, BAND_CONTAINERS } from "@cw/shared";
 import type { ImagePropsPatch, Op, SectionGeometry, ShapePropsPatch, TablePropsPatch } from "@cw/shared";
 import { applyOp, sliceRuns, applyStylePatchToRuns, mapTextInRuns, splitRunsAt, normalizeRuns, ptToPx, pxToPt, containerOf, containerBlocks, containerListOf, locateImage, locateEquation, locateShape, locateBlock, tableById, freshId } from "@cw/shared";
 import { inSdt, innermostSdtId, pushSdt, removeSdt, ancestryThrough } from "@cw/shared";
-import { buildTableGrid, cellsInRect, gridOriginOfCell, lineOpFor, linesOf, mergeRows, normalizeRect, rebuildRows, unmergeRows, VERTICAL_ROW_PX } from "@cw/shared";
+import { buildTableGrid, cellsInRect, gridOriginOfCell, lineOpFor, linesOf, mergeRows, normalizeRect, rebuildRows, unmergeRows } from "@cw/shared";
 import type { CellSelection } from "./state";
 import {
   blockById,
@@ -3452,7 +3452,6 @@ export function setCellTextDirectionCmd(
     const rect = normalizeRect(grid, found.rect);
     let changed = false;
     const clear = dir === null || dir === "lrTb";
-    const turned = new Set<number>();
     const rows = rebuildRows(grid, (cell, s) => {
       if (s.originRow < rect.r0 || s.originRow > rect.r1 || s.originCol < rect.c0 || s.originCol > rect.c1) return cell;
       if (clear) {
@@ -3463,11 +3462,9 @@ export function setCellTextDirectionCmd(
       }
       if (cell.textDirection === dir) return cell;
       changed = true;
-      if (dir !== "lrTbV" && found.table.rows.slice(s.originRow, s.originRow + (cell.rowSpan ?? 1)).every((r) => !r.props?.height)) turned.add(s.originRow);
       return { ...cell, textDirection: dir };
     });
     if (!changed) return null;
-    for (const r of turned) rows[r] = { ...rows[r]!, props: { ...rows[r]!.props, height: { value: VERTICAL_ROW_PX, rule: "atLeast" } } };
     return tr([structureOp(found.table, rows)], state.selection, "command");
   };
 }

@@ -13,7 +13,7 @@ import {
 } from "@chenglou/pretext/rich-inline";
 import type { Block, CellBorder, CharStyle, CustomBlock, Document, EquationBlock, ImageBlock, LineNumbering, ObjectSpacing, PageNumFmt, Paragraph, ParaStyle, Run, SectionBreakType, SectionProps, ShapeBlock, TableBlock, TableCell, TabStop } from "@cw/shared";
 import { getBlockType } from "../blockRegistry";
-import { AUTO_PARA_SPACING_PX, CARRIED_OBJECT, continuesPage, CUT_AS_IN_WORD, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, isPageBreakOnly, resolveSections, sameSheet, sliceRuns, turnedBox, VERTICAL_ROW_PX } from "@cw/shared";
+import { AUTO_PARA_SPACING_PX, CARRIED_OBJECT, continuesPage, CUT_AS_IN_WORD, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, isPageBreakOnly, resolveSections, sameSheet, sliceRuns, turnedBox, verticalRowHeights } from "@cw/shared";
 import { displayDocument, isCaptionStyle, modelRange, paraBorderSpacePx, toModelOffset, type DisplayDocument, type References, type ShownRange } from "@cw/shared";
 import { pagedBands, type PagedBands } from "./pageReferences";
 import { placeLists } from "./derivedText";
@@ -4251,8 +4251,9 @@ function measureTable(
   // "exact" pins it (content taller than the box is clipped at paint), and has the line
   // above and the upper margin in it, but not the lower one. Applied before the rowspan-overflow pass so a forced-tall row counts
   // toward a span.
+  const vertical = verticalRowHeights(t.rows);
   rows.forEach((r, ri) => {
-    const { height } = t.rows[ri]!.props ?? {};
+    const height = t.rows[ri]!.props?.height ?? (vertical[ri] !== undefined ? ({ value: vertical[ri], rule: "atLeast" } as const) : undefined);
     const set = height && { ...height, value: exactLength(height.value) };
     r.drawn = lines[ri]!;
     const { top, bottom } = margins[ri]!;
@@ -4270,7 +4271,7 @@ function measureTable(
     for (const mc of r.cells) {
       if (!mc.rot || t.rows.slice(ri, ri + mc.rowSpan).some((row) => row.props?.height?.rule === "exact") || t.rows[ri]!.props?.carried?.[CUT_AS_IN_WORD] !== undefined) continue;
       const around = mc.top + mc.bottom;
-      mc.height = Math.max(mc.height, around + readableHeight(mc, (mc.rowSpan > 1 ? 0 : r.height - r.line) - around, !set, getLines, listCtx));
+      mc.height = Math.max(mc.height, around + readableHeight(mc, (mc.rowSpan > 1 ? 0 : r.height - r.line) - around, getLines, listCtx));
     }
     r.height = r.own = heightNow();
   });
@@ -4302,7 +4303,7 @@ const VERTICAL_MAX_PX = 600;
 
 /** The least height, from `height` on, at which the text of a cell with vertical text can be read:
  *  its words are whole and its lines all have room beside each other. */
-function readableHeight(mc: MeasuredCell, height: number, free: boolean, getLines: GetLines, listCtx: CellListCtx): number {
+function readableHeight(mc: MeasuredCell, height: number, getLines: GetLines, listCtx: CellListCtx): number {
   const mgn = cellMargin(mc.cell);
   const width = mc.width - mgn.left - mgn.right;
   let [natural, word] = [0, 0];
@@ -4315,7 +4316,7 @@ function readableHeight(mc: MeasuredCell, height: number, free: boolean, getLine
   }
   natural = Math.min(natural, VERTICAL_MAX_PX);
   const fits = (px: number): boolean => stackOf(brokenTo(mc.items, px)) <= width + 0.5;
-  let low = Math.max(height, Math.min(natural, Math.max(word, free ? VERTICAL_ROW_PX : 0)));
+  let low = Math.max(height, Math.min(natural, word));
   if (natural <= low || fits(low)) return low;
   let high = natural;
   while (high - low > 1) {

@@ -6,6 +6,7 @@
 // while remembering each cell's array indices so callers can rebuild the rows.
 
 import type { TableBlock, TableCell, TableRow } from "./document";
+import { CUT_AS_IN_WORD } from "./carried";
 import { gridColumnCount } from "./ops";
 
 /** One grid coordinate's occupant. Several adjacent slots can reference the same
@@ -195,7 +196,22 @@ export function rebuildRows(grid: TableGrid, mapCell: (cell: TableCell, slot: Gr
   return out;
 }
 
-/** The height of a row without one that gets vertical text: 2 cm. */
-export const VERTICAL_ROW_PX = 75.6;
+/** The height that vertical text gives its row, or its rows together, if they have none: 2 cm. */
+const VERTICAL_ROW_PX = 75.6;
+
+/** The least height of each row that has vertical text and doesn't say how high it is, on the page
+ *  and in a .docx: Word would give it that of a line. Not in rows that were read from a Word file. */
+export function verticalRowHeights(rows: readonly TableRow[]): (number | undefined)[] {
+  const out = rows.map((): number | undefined => undefined);
+  rows.forEach((row, r) => {
+    for (const { textDirection = "lrTb", rowSpan = 1 } of row.cells) {
+      if (textDirection === "lrTb" || textDirection === "lrTbV") continue;
+      const own = rows.slice(r, r + rowSpan);
+      if (own.some(({ props }) => props?.height || props?.carried?.[CUT_AS_IN_WORD] !== undefined)) continue;
+      own.forEach((_, i) => (out[r + i] = Math.max(out[r + i] ?? 0, VERTICAL_ROW_PX / own.length)));
+    }
+  });
+  return out;
+}
 
 const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));
