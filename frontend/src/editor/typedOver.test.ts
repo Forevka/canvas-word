@@ -108,6 +108,10 @@ describe.each(OBJECTS)("beside a %s", (_name, object) => {
     const e = new DocumentEditor(documentWith(p("x", "words ", object, " end")));
     e.replaceText("x", 0, 6, "Sleep");
     expect(read(e.doc)).toBe(`Sleep${text} end`);
+    const behind = new DocumentEditor(documentWith(p("x", object, " words end")));
+    behind.replaceText("x", text.length, text.length + 6, "Sleep");
+    expect(read(behind.doc)).toBe(`${text}Sleep end`);
+    expect(objectIn(behind.doc, object as [string, Partial<CharStyle>])).toBe(text);
   });
 });
 
