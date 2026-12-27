@@ -52,16 +52,7 @@ export function createMediaStore(
   const created: string[] = [];
 
   return {
-    partsFor(xml) {
-      const parts: Record<string, CarriedPart> = {};
-      for (const [, id] of xml.matchAll(/\br:[a-z]+="([^"]+)"/gi)) {
-        const rel = rels.get(id!);
-        const part = rel && !rel.external ? reader.read(rel.target, rel.type) : undefined;
-        if (!part) return undefined;
-        parts[id!] = part;
-      }
-      return parts;
-    },
+    partsFor: (xml) => reader.readFor(xml, rels),
     resolve(relId) {
       const rel = rels.get(relId);
       if (!rel) {
