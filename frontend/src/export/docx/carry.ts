@@ -1,6 +1,6 @@
 // Writes back what the importer kept without understanding it (import/docx/carry.ts).
 import { strFromU8 } from "fflate";
-import { base64ToBytes, CARRIED_OBJECT, nameReachingField, type Carried, type CarriedObject, type CarriedPart, type SdtProps } from "@cw/shared";
+import { base64ToBytes, CARRIED_OBJECT, withoutActingFields, type Carried, type CarriedObject, type CarriedPart, type SdtProps } from "@cw/shared";
 import { CARRY, PLAIN, xmlOf } from "../../import/docx/carry";
 import { parseXml } from "../../import/docx/xml";
 import type { RelManager } from "./relationships";
@@ -111,11 +111,8 @@ interface Into { rels: RelManager; parts?: PartWriter; nextId: () => number; see
 /** Its XML with the parts it refers to in the file, or undefined if that isn't possible. */
 function withParts(o: { xml: string; parts: Record<string, CarriedPart> } | undefined, tag: string, { rels, parts: writer }: Into): string | undefined {
   if (!writer) return undefined;
-  let xml = typeof o?.xml === "string" ? clean(o.xml, tag, ROOT) : undefined;
+  const xml = typeof o?.xml === "string" ? clean(o.xml, tag, ROOT) : undefined;
   if (!o || !xml) return undefined;
-  // Text in it has its fields as Word wrote them, or as somebody else did.
-  const said = [...xml.matchAll(/<(?:[^\s<>/:]+:)?(?:instrText|delInstrText)\b[^>]*>([^<]*)|\s(?:[^\s<>/:=]+:)?instr="([^"]*)"/g)].map((m) => m[1] ?? ` ${m[2]} `).join("");
-  if (nameReachingField(said)) xml = xml.replace(/<((?:[^\s<>/:]+:)?(?:fldChar|instrText|delInstrText))\b[^>]*?(?:\/>|>[^]*?<\/\1>)|<\/?(?:[^\s<>/:]+:)?fldSimple\b[^>]*>/g, "");
   const ids = new Map<string, string>();
   for (const [id, part] of Object.entries(o.parts ?? {})) {
     const path = writer.add(part);
@@ -124,7 +121,7 @@ function withParts(o: { xml: string; parts: Record<string, CarriedPart> } | unde
   }
   // All references get their new ids, and there must be none without.
   let missing = false;
-  const out = xml.replace(/(\br:[A-Za-z]+=")([^"]*)(")/g, (_, a: string, id: string, b: string) => ((missing ||= !ids.has(id)), a + (ids.get(id) ?? "") + b));
+  const out = withoutActingFields(xml).replace(/(\br:[A-Za-z]+=")([^"]*)(")/g, (_, a: string, id: string, b: string) => ((missing ||= !ids.has(id)), a + (ids.get(id) ?? "") + b));
   return missing ? undefined : out;
 }
 

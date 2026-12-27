@@ -7,7 +7,7 @@
 
 import { carry, CARRY, carryContinued, carryExceptions, carryParagraph, carrySection, xmlOf } from "./carry";
 import type { CharStyle, FieldDef, FieldSpec, MathRow, ShapePath, ShapePathSegment } from "@cw/shared";
-import { evaluateIf, FORM_BLANK, isCustomFieldInstruction, isHostField, mergeFieldLabel, pageToken, parseFieldInstruction, parseFieldSpec, splitMergeFields, textOfRuns } from "@cw/shared";
+import { actsOnOpening, evaluateIf, FORM_BLANK, isCustomFieldInstruction, isHostField, mergeFieldLabel, pageToken, parseFieldInstruction, parseFieldSpec, splitMergeFields, textOfRuns } from "@cw/shared";
 import { EMBEDDED_SKIPPED, ImportError, WarningSink } from "./types";
 import type {
   BookmarkMarker,
@@ -517,13 +517,18 @@ const isForeign = (def: FieldDef): boolean => isCustomFieldInstruction(def.instr
  *  aren't such fields, nor are those that have more to them than their instruction. */
 function keptField(instr: string, ctx: ParseCtx, data: readonly string[] = []): FieldDef | undefined {
   if (isCustomFieldInstruction(instr)) {
+    // Its picture is all that a file of ours may have of it.
+    if (/^(INCLUDEPICTURE|IMPORT)$/.test(parseFieldInstruction(instr).name) && actsOnOpening(instr)) {
+      ctx.warnings.add("field-as-text", "Pictures that Word would load from another computer stay as it showed them last.");
+      return undefined;
+    }
     const def = addField(instr, parseFieldInstruction(instr).name, undefined, ctx);
     if (data.some(Boolean)) def.data = [...data];
     return def;
   }
   if (!ctx.fieldTokens) return undefined;
   const { name, args } = parseFieldInstruction(instr);
-  if (!name || /^(TOC|INCLUDEPICTURE|FORM\w+)$/.test(name) || (name === "HYPERLINK" && args.some((a) => /^\\l$/i.test(a)))) return undefined;
+  if (!name || /^(TOC|FORM\w+)$/.test(name) || (name === "HYPERLINK" && args.some((a) => /^\\l$/i.test(a)))) return undefined;
   // The numbers of captions are those of the text. What has other fields in it isn't worked out.
   const spec = name === "SEQ" || instr.includes("{") ? undefined : parseFieldSpec(parseFieldInstruction(instr), FIELD_SPEC_STYLE);
   return addField(instr, name, spec, ctx);

@@ -1085,14 +1085,13 @@ function emitLeafBlocks(blocks: Block[], ctx: PartCtx): string {
       const plain = atStart(breaksInside ? paragraphXml(broken(p), ctx) : captioned ? keptWithNextXml(b, ctx) : blockXml(b, ctx), (breaksInside ? PAGE_BREAK : "") + lead);
       lead = "";
       const xml = b === ctx.emptyToc ? atEnd(atStart(plain, fldRun("begin") + instrRun(ctx.tocInstruction!) + fldRun("separate")), fldRun("end"), () => "")! : plain;
-      // The beginning and the end of a field must be in a paragraph. Beside a table or a picture
-      // they get one of their own, which is read as part of the field again.
+      // The beginning and the end of a field must be in a paragraph. Beside a table they get
+      // one of their own, which is read as part of the field again. A picture has one.
       const edges = (b as Block).kind === "paragraph" ? undefined : ctx.edges?.get(b);
-      const own = (end: boolean): string => {
-        const xmls = (edges ?? []).filter((e) => !!e.end === end).map((e) => e.xml);
-        return xmls.length > 0 ? el("w:p", undefined, xmls.join("")) : "";
-      };
-      parts.push(own(false) + xml + own(true));
+      const marks = (end: boolean): string => (edges ?? []).filter((e) => !!e.end === end).map((e) => e.xml).join("");
+      const own = (runs: string): string => (runs ? el("w:p", undefined, runs) : "");
+      const within = edges && (b as Block).kind === "image" ? atEnd(atStart(xml, marks(false)), marks(true), () => "") : undefined;
+      parts.push(within ?? own(marks(false)) + xml + own(marks(true)));
     }
   }
   return parts.join("");
@@ -1305,7 +1304,9 @@ function regionEdges(blocks: readonly Block[], ctx: PartCtx): Map<Block, Edge[]>
     const begins = beginXml(def);
     const ends = fldRun("end");
     const tagged = blocks.map((b) => taggedIn(b, id));
-    if (!tagged.some(Boolean)) {
+    // A picture or a table is all in the field.
+    const holds = blocks.map((b, i) => !!tagged[i] || (b.fieldId === id && b.kind !== "paragraph"));
+    if (!holds.some(Boolean)) {
       for (let i = 0; i < blocks.length; i++) {
         if (blocks[i]!.fieldId !== id) continue;
         const first = i;
@@ -1324,8 +1325,6 @@ function regionEdges(blocks: readonly Block[], ctx: PartCtx): Map<Block, Edge[]>
       }
       continue;
     }
-    // A picture or a table is all in the field.
-    const holds = blocks.map((b, i) => !!tagged[i] || (b.fieldId === id && b.kind !== "paragraph"));
     for (let i = holds.indexOf(true); i >= 0; i = host ? holds.indexOf(true, i + 1) : -1) {
       let first = i;
       for (let next = i + 1; next < blocks.length; next++) {

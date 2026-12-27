@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  applyEdit, applyReviewOp, blankDocument, blockById, bodyParagraphs, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, displayDocument, emptyReview, excerptOf, excerptOfCells, isCollapsedAnchor, makeDefaultStylesheet, paragraphsOf, rebaseReview,
+  applyEdit, applyReviewOp, blankDocument, blockById, bodyParagraphs, CARRIED_OBJECT, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, displayDocument, emptyReview, excerptOf, excerptOfCells, isCollapsedAnchor, makeDefaultStylesheet, paragraphsOf, rebaseReview,
   rejectAllSuggestions, renumberedNotes, textOfRuns,
   type Block, type DocPosition, type Document, type Excerpt, type FieldDef, type Paragraph, type ReviewAnchor, type ReviewLayer, type ReviewOp, type Source, type TableBlock, type UserInfo,
 } from "@cw/shared";
@@ -400,21 +400,37 @@ describe("a clipboard that somebody else wrote", () => {
     const fields: Record<string, FieldDef> = Object.fromEntries(([
       [" REF there \\h ", { type: "REF", bookmark: "there" }], [" DATE \\@ \"d\" ", { type: "DATE", format: "d" }], [' ADDIN ZOTERO_ITEM {"link":"x"} '],
       [' DDEAUTO c:\\\\windows\\\\system32\\\\cmd.exe "/k calc" '], [' INCLUDEPICTURE "http://example.com/a.png" \\d '], [' MYCHART { INCLUDETEXT "http://example.com" } '], [" MYCHART sales "], [' EQ \\o(a,b) '],
-      [" TITLE ", { type: "PAGEREF", bookmark: "there" }], [' "D\u00adDE" cmd '],
+      [" TITLE ", { type: "PAGEREF", bookmark: "there" }], [' "D\u00adDE" cmd '], [' LINK Excel.Sheet.12 "C:\\\\a.xlsx" '],
     ] as [string, FieldDef["spec"]?][]).map(([instruction, spec], i) => [`f${i}`, { id: `f${i}`, instruction, name: "X", kind: i % 2 ? "builtin" : "custom", ...(spec ? { spec } : {}) }]));
     const from = new Bench([{ ...para("a", ""), runs: Object.keys(fields).map((fieldId) => ({ text: fieldId, style: { ...DEFAULT_CHAR_STYLE, fieldId } })) }]);
     from.doc = { ...from.doc, fields, bookmarks: { there: { start: at("a", 0), end: at("a", 20) } } };
-    const taken = from.copy(at("a", 0), at("a", 20));
+    const taken = from.copy(at("a", 0), at("a", 23));
     const into = (has: Record<string, FieldDef>): string[] => {
       const b = new Bench([para("x", "")]);
       b.doc = { ...b.doc, fields: has };
       b.paste(taken, at("x", 0), {});
-      expect(b.lines[0]).toBe("f0f1f2f3f4f5f6f7f8f9");
+      expect(b.lines[0]).toBe("f0f1f2f3f4f5f6f7f8f9f10");
       return (b.doc.blocks[0] as Paragraph).runs.flatMap((r) => (r.style.fieldId ? [`${r.text}${b.doc.fields![r.style.fieldId]!.instruction}`] : []));
     };
     const always = ["f0 REF there \\h ", 'f1 DATE \\@ "d" ', 'f2 ADDIN ZOTERO_ITEM {"link":"x"} ', "f8 PAGEREF there \\h "];
     expect(into({}).sort()).toEqual(always);
-    expect(into(fields).sort()).toEqual([...always.slice(0, 3), "f6 MYCHART sales ", "f7 EQ \\o(a,b) ", always[3]]);
+    expect(into(fields).sort()).toEqual([...always.slice(0, 2), 'f10 LINK Excel.Sheet.12 "C:\\\\a.xlsx" ', always[2], 'f5 MYCHART { INCLUDETEXT "http://example.com" } ', "f6 MYCHART sales ", "f7 EQ \\o(a,b) ", always[3]]);
+  });
+
+  it("brings no such field in the text of a chart either", () => {
+    const drawing = (instr: string): string => `<w:drawing><w:p><w:fldSimple w:instr="${instr}"><w:r><w:t>shown</w:t></w:r></w:fldSimple></w:p></w:drawing>`;
+    const pasted = (instr: string): string => {
+      const chart = (id: string): Block => ({ kind: "custom", id, revision: 0, customType: CARRIED_OBJECT, data: { label: "Chart", widthPx: 10, heightPx: 10, align: "left", parts: {}, xml: drawing(instr) } });
+      const cells = table("t", [["c"]]);
+      cells.rows[0]!.cells[0]!.blocks.push(chart("inner"));
+      const b = new Bench([para("x", "")]);
+      b.paste(new Bench([para("a", "one"), chart("o"), cells, para("z", "two")]).copy(at("a", 0), at("z", 3)), at("x", 0), {});
+      const said = JSON.stringify(b.doc.blocks).split("shown");
+      expect(said).toHaveLength(3);
+      return said.join("");
+    };
+    for (const instr of [" LINK Excel.Sheet.12 a ", " &#76;INK a "]) expect(pasted(instr), instr).not.toContain("fldSimple");
+    expect(pasted(" PAGE ")).toContain("fldSimple");
   });
 
   it("can't take a comment that is in the document away from its place", () => {

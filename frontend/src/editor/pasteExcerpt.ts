@@ -2,8 +2,8 @@
 // document as one step: with its notes, fields, sources, bookmarks, comments and suggestions.
 
 import {
-  bakeSuggestions, blockById, buildInstruction, buildTocInstruction, containerBlocks, DEFAULT_CHAR_STYLE, containerOf, defaultStylesheet, freshId, isAddinField, isBibliography, isCollapsedAnchor, isParagraphLook, itemsOf, listsAll,
-  locateParagraph, movesAlong, parseFieldInstruction, parseFieldSpec, parseTocInstruction, rangesOf, reachesOut, reconcileSource, relocated, applyOp, sourcesOf, textOfRuns, userDisplayName, withoutFields, withRanges,
+  actsOnOpening, bakeSuggestions, blockById, buildInstruction, buildTocInstruction, CARRIED_OBJECT, type CarriedObject, containerBlocks, DEFAULT_CHAR_STYLE, containerOf, defaultStylesheet, freshId, isAddinField, isBibliography, isCollapsedAnchor, isParagraphLook, itemsOf, listsAll,
+  locateParagraph, movesAlong, parseFieldInstruction, parseFieldSpec, parseTocInstruction, rangesOf, reachesOut, reconcileSource, relocated, applyOp, sourcesOf, textOfRuns, userDisplayName, withoutActingFields, withoutFields, withRanges,
   type Block, type BookmarkRange, type CommentThread, type Container, type DocPosition, type Document, type Excerpt, type FieldDef, type Op, type ParaStyle, type Paragraph,
   type ReviewAnchor, type ReviewLayer, type ReviewOp, type Suggestion, type UserInfo,
 } from "@cw/shared";
@@ -157,6 +157,7 @@ function withKnown(from: Document, to: Document, options: ExcerptOptions, shared
   if (part.lists && options.same) part.lists = Object.fromEntries(Object.entries(part.lists).filter(([id, def]) => JSON.stringify(to.lists?.[id]) !== JSON.stringify(def)));
   const cites = options.citations !== false;
   if (!cites) part.blocks = part.blocks.filter((b) => !isBibliography(b));
+  part.blocks = part.blocks.map(objectHere);
   const { ops: sources, tags } = addSourceOps(to, cites ? [...sourcesOf(part).values()] : [], shared, !part.blocks.some((b) => isBibliography(b) && listsAll(b)));
   delete part.sources;
   const lost = new Set<string>();
@@ -184,15 +185,24 @@ function withKnown(from: Document, to: Document, options: ExcerptOptions, shared
   return { part, sources };
 }
 
+/** A chart or the like, whose text can have fields too. */
+function objectHere(b: Block): Block {
+  if (b.kind === "table") return { ...b, rows: b.rows.map((r) => ({ ...r, cells: r.cells.map((c) => ({ ...c, blocks: c.blocks.map(objectHere) })) })) };
+  if (b.kind !== "custom" || b.customType !== CARRIED_OBJECT) return b;
+  const data = b.data as CarriedObject;
+  return { ...b, data: { ...data, xml: withoutActingFields(data.xml, true) } };
+}
+
 /** A field as it may come from a clipboard, which any page can write: one of those that the
  *  editor makes itself, one of an add-in, or one that the document has. Null for any other,
  *  which becomes mere text: Word carries out what it says. */
 function fieldHere(def: FieldDef, to: Document): FieldDef | null {
   const { instruction, spec } = def;
+  const known = to.fields?.[def.id];
+  if (known?.instruction === instruction && known.kind === def.kind && !spec && !actsOnOpening(instruction)) return def;
   if (reachesOut(instruction)) return null;
   if (spec) return { ...def, kind: "builtin", instruction: parseFieldSpec(parseFieldInstruction(instruction), DEFAULT_CHAR_STYLE)?.type === spec.type ? instruction : buildInstruction(spec) };
-  const known = to.fields?.[def.id];
-  return isAddinField(def) || (known?.instruction === instruction && known.kind === def.kind) ? def : null;
+  return isAddinField(def) ? def : null;
 }
 
 

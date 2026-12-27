@@ -1080,6 +1080,7 @@ export function createMapper(
               : [mapTable(b, media, resolveLink)]; // nested table — model renders one level
         // Block-level control inside a cell: stamp every produced model block.
         if (b.sdtPath) for (const mb of mapped) mb.sdtPath = b.sdtPath;
+        if (b.fieldId) for (const mb of mapped) mb.fieldId = b.fieldId;
         for (const m of mapped) blocks.push(m);
       }
       inCell = around;

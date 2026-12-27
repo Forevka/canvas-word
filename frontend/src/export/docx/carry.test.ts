@@ -2,6 +2,7 @@ import { mergeDocuments, blankDocument, CARRIED_OBJECT, DEFAULT_CHAR_STYLE, type
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { describe, expect, it } from "vitest";
 import { CORPUS } from "../../fidelity/corpus";
+import { drawingXml, makeDocx, PNG_1PX, REL_TYPES, relsXml, documentXml, CONTENT_TYPES_XML, simpleDocx } from "../../import/docx/fixture";
 import { runImport } from "../../import/docx/pipeline";
 import { runExport } from "../pipeline";
 import { isWellFormed } from "./carry";
@@ -125,6 +126,51 @@ describe("what the editor doesn't understand", () => {
   });
 });
 
+describe("what is linked in Word", () => {
+  const run = (inner: string): string => `<w:r>${inner}</w:r>`;
+  const text = (t: string): string => run(`<w:t>${t}</w:t>`);
+  const begin = (instruction: string): string => run('<w:fldChar w:fldCharType="begin"/>') + run(`<w:instrText xml:space="preserve">${instruction}</w:instrText>`) + run('<w:fldChar w:fldCharType="separate"/>');
+  const END = run('<w:fldChar w:fldCharType="end"/>');
+  const table = (cell: string): string => `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>${cell}</w:tc></w:tr></w:tbl>`;
+  const SHEET = ' LINK Excel.Sheet.12 "C:\\\\sales\\\\2026.xlsx" "Q1!R1C1:R4C3" \\a \\f 5 \\h ';
+  /** The text, tables and field marks of a file, in their order. */
+  const inShort = (bytes: Uint8Array): string => {
+    const said = strFromU8(unzipSync(bytes)["word/document.xml"]!).matchAll(/<(\/?w:tbl|\/?w:p)[ >]|fldCharType="(\w+)"|<w:(?:t|instrText)(?: [^>]*)?>([^<]*)|<(w:drawing)>/g);
+    return [...said].map(([, tag, mark, t, picture]) => (tag ?? picture)?.replace("w:", "").replace("/p", ";") ?? mark ?? t).join("|");
+  };
+  const thrice = async (file: Uint8Array): Promise<void> => {
+    let bytes = file;
+    for (let i = 0; i < 3; i++) {
+      const { doc, media } = runImport(bytes, undefined, { collectMediaBytes: true });
+      const res = await runExport(doc, "docx", Object.fromEntries(media.map((m) => [m.src, m.bytes])));
+      expect(res.warnings).toEqual([]);
+      bytes = res.bytes;
+      expect(inShort(bytes)).toBe(inShort(file));
+    }
+  };
+
+  it("is linked still after opening and saving three times", async () => {
+    const linked = (instruction: string): string => `<w:p>${begin(instruction)}</w:p>${table(`<w:p>${text("12")}</w:p>`)}<w:p>${END}</w:p>`;
+    await thrice(simpleDocx(`<w:p>${text("before")}</w:p>${linked(SHEET)}<w:p>${text("after")}</w:p>`));
+    await thrice(simpleDocx(`<w:p>${begin(SHEET)}</w:p>${table(`<w:p>${text("12")}</w:p>`)}<w:p>${END}${text("after")}</w:p>`));
+    await thrice(simpleDocx(table(linked(SHEET))));
+    await thrice(simpleDocx(linked(' DATABASE \\d "C:\\\\a.mdb" ')));
+    await thrice(simpleDocx(linked(" MYTABLE sales ")));
+    await thrice(simpleDocx(`<w:p>${text("a ")}${begin(' INCLUDETEXT "C:\\\\a.docx" ')}${text("one")}${END}${text(" b")}</w:p><w:p>${begin(' INCLUDETEXT "C:\\\\b.docx" ')}${text("two")}</w:p><w:p>${text("three")}${END}</w:p>`));
+  });
+
+  it("has its picture, linked if that is on the computer", async () => {
+    const picture = (instruction: string): Uint8Array => makeDocx({
+      "[Content_Types].xml": CONTENT_TYPES_XML, "word/media/a.png": PNG_1PX, "word/document.xml": documentXml(`<w:p>${begin(instruction)}${run(drawingXml("rId1", 9525, 9525))}${END}</w:p><w:p>${text("after")}</w:p>`),
+      "word/_rels/document.xml.rels": relsXml([{ id: "rId1", type: REL_TYPES.image, target: "media/a.png" }]),
+    });
+    await thrice(picture(' INCLUDEPICTURE "C:\\\\a.png" \\* MERGEFORMATINET '));
+    const { doc, media, warnings } = runImport(picture(' INCLUDEPICTURE "http://example.com/a.png" \\* MERGEFORMATINET '), undefined, { collectMediaBytes: true });
+    expect(warnings.map((w) => w.code)).toContain("field-as-text");
+    expect(inShort((await runExport(doc, "docx", { [media[0]!.src]: media[0]!.bytes })).bytes)).toBe("p|drawing|;|p|after|;");
+  });
+});
+
 describe("a document that somebody has tampered with", () => {
   const p = blankDocument().blocks[0]!;
   const withStyle = (carried: Record<string, string>): Document => ({ ...blankDocument(), blocks: [{ ...p, style: { ...(p as { style: object }).style, carried } }] }) as Document;
@@ -156,20 +202,22 @@ describe("a document that somebody has tampered with", () => {
     expect(warnings).toContain("part-dropped");
   });
 
-  it("has no field that starts a program or fetches something, wherever it is", async () => {
+  it("has no field that acts by itself when Word opens it, wherever it is", async () => {
     const say = (instruction: string, kind: "builtin" | "custom" = "builtin") => ({ id: "f", instruction, name: "X", kind });
     const style = { ...DEFAULT_CHAR_STYLE, fieldId: "f" };
     const cell: Paragraph = { ...(p as Paragraph), id: "q", fieldId: "f", runs: [{ text: "result", style }] };
-    const evil = [' DDEAUTO c:\\\\cmd.exe "/k calc" ', " dde x ", ' "DDEAUTO" x ', " {INCLUDEPICTURE x} ", " IF { DDE x } = 1 a b ", ' MYCHART { QUOTE { includetext "http://example.com" } } ', ' LINK Excel.Sheet.12 "x" ', " \u0001DDE x "];
+    const evil = [' DDEAUTO c:\\\\cmd.exe "/k calc" ', " dde x ", ' "DDEAUTO" x ', " IF { DDE x } = 1 a b ", " \u0001DDE x ", ' {INCLUDEPICTURE "http://example.com/a.png"} ', ' MYCHART { QUOTE { includepicture \\d "https://example.com/a.png" } } ',
+      ' INCLUDEPICTURE "\\\\\\\\server\\\\share\\\\a.png" ', " INCLUDEPICTURE //server/a.png ", ' INCLUDEPICTURE "file://server/a.png" ', ' INCLUDEPICTURE "{ DOCVARIABLE x }" ', ' IMPORT "ftp://example.com/a" '];
     for (const instruction of evil) for (const kind of ["builtin", "custom"] as const) {
       const { doc } = open("report");
       const { files, warnings } = await save({ ...doc, section: { ...doc.section, header: [{ ...cell, id: "h" }] }, blocks: [cell, ...doc.blocks], fields: { ...doc.fields, f: say(instruction, kind) }, tocInstruction: instruction });
       const xml = Object.entries(files).filter(([f]) => f.endsWith(".xml")).map(([, bytes]) => strFromU8(bytes)).join("");
-      expect(xml, instruction).not.toMatch(/instrText[^>]*>[^<]*(?:DDE|INCLUDE|LINK Excel)/i);
+      expect(xml, instruction).not.toMatch(/instrText[^>]*>[^<]*(?:DDE|INCLUDE|IMPORT)/i);
       expect(xml.split("result").length, instruction).toBe(3);
       expect(warnings).toContain("field-as-text");
     }
-    for (const instruction of [' ADDIN ZOTERO_ITEM {"link":"x"} ', " LINKED x ", " MYCHART link "]) expect((await save({ ...blankDocument(), blocks: [cell], fields: { f: say(instruction) } })).text("word/document.xml")).toContain(instruction.replaceAll('"', "\""));
+    for (const instruction of [' ADDIN ZOTERO_ITEM {"link":"x"} ', " LINKED x ", " MYCHART DDE ", ' LINK Excel.Sheet.12 "\\\\\\\\server\\\\a.xlsx" "Q1!R1C1:R4C3" \\a \\f 5 \\h ', ' INCLUDETEXT "http://example.com/a.docx" ', ' DATABASE \\d "C:\\\\a.mdb" ',
+      ' INCLUDEPICTURE "C:\\\\my pictures\\\\a.png" \\* MERGEFORMAT \\d ', ' INCLUDEPICTURE "file:///C:/a.png" ', ' INCLUDEPICTURE "C:\\\\staff\\\\{ MERGEFIELD "Name" }.jpg" ', " INCLUDEPICTURE a/b.png "]) expect((await save({ ...blankDocument(), blocks: [cell], fields: { f: say(instruction) } })).text("word/document.xml")).toContain(instruction.split("{")[0]);
 
     const run = (inner: string): string => `<w:r>${inner}</w:r>`;
     const field = (...says: string[]): string => run('<w:fldChar w:fldCharType="begin"/>') + says.map((s) => run(`<w:instrText>${s}</w:instrText>`)).join("") + run('<w:fldChar w:fldCharType="separate"/>') + run("<w:t>shown</w:t>") + run('<w:fldChar w:fldCharType="end"/>');
@@ -178,12 +226,12 @@ describe("a document that somebody has tampered with", () => {
       const data: CarriedObject = { label: "Chart", widthPx: 10, heightPx: 10, align: "left", parts: {}, xml };
       return (await save({ ...blankDocument(), blocks: [{ kind: "custom", id: "c", revision: 0, customType: CARRIED_OBJECT, data }, p] })).text("word/document.xml");
     };
-    for (const inner of [field(" DDE", "AUTO cmd "), field(" &#68;DE cmd "), `<w:fldSimple w:instr=" INCLUDETEXT x ">${run("<w:t>shown</w:t>")}</w:fldSimple>`]) {
+    for (const inner of [field(" DDE", "AUTO cmd "), field(" &#68;DE cmd "), field(" INCLUDEPICTURE ", '"http:', '//example.com"'), `<w:fldSimple w:instr=" DDE x ">${run("<w:t>shown</w:t>")}</w:fldSimple>`]) {
       const xml = await drawn(inner);
       expect(xml).toContain("shown");
       expect(xml).not.toMatch(/fldChar|instrText|fldSimple/);
     }
-    expect(await drawn(field(" PAGE "))).toContain("instrText");
+    for (const kept of [" PAGE ", ' LINK Excel.Sheet.12 "C:\\\\a.xlsx" ']) expect(await drawn(field(kept))).toContain("instrText");
   });
 
   it("is told apart from XML that is only unusual", () => {
