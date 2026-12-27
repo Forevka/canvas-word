@@ -234,6 +234,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
     look at it works as before: two servers can then take a reply to a thread that is just being deleted
 
 ### Fixed
+- **Saving no longer joins right-to-left text with its neighbours.** Runs that differ only in their direction became one
+  when a document was opened, so Word showed the saved file with the words in another order. The same went for runs
+  that differ only in their character style.
 - **Enter after a page break no longer starts another page.** After Ctrl+Enter every new paragraph had a page break of its own.
   The same goes for a column break, for pasting several lines there, and for a picture or table put into that paragraph.
   "Page break before" isn't repeated either, whether it comes from a Word file or from a style.
