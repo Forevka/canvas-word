@@ -150,6 +150,28 @@ describe("undo next to collaborators", () => {
     expect([e.text(), e.doc.sdts!.choice!.tag]).toEqual(["abc|xyz", "abc"]);
   });
 
+  it.each(["R", "Red", "Reddish"])("leaves a choice as somebody else has set it since, and undoes what is behind it in its place: %s", (mine) => {
+    const props = (text: string): SdtProps => ({ type: "dropDown", placeholder: false, tag: text });
+    const e = new Editor();
+    e.doc = { ...e.doc, sdts: { choice: props("abc") } };
+    const choose = (before: string, text: string): Op[] => [del(0, before.length), ins(0, text), { type: "setSdtProps", id: "choice", props: props(text) }];
+    e.edit(ins(3, " hello world"));
+    e.edit(...choose("abc", mine));
+    e.remote(...choose(mine, "Blue"));
+    const shown = (): string => e.text().split("|")[0]!;
+    e.undo();
+    expect(shown()).toBe("Blue hello world");
+    e.undo();
+    expect(shown()).toBe("Blue");
+    e.redo();
+    expect(shown()).toBe("Blue hello world");
+    e.redo();
+    expect(shown()).toBe("Blue hello world");
+    e.undo();
+    e.undo();
+    expect([shown(), e.doc.sdts!.choice!.tag]).toEqual(["Blue", "Blue"]);
+  });
+
   it("does nothing to an entry when nobody else edited", () => {
     const ops = [ins(0, "a"), del(0, 1)];
     expect(transformBoth(ops, [], "right")).toEqual([ops, []]);
