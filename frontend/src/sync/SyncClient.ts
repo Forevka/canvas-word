@@ -56,6 +56,7 @@ import {
 import type { ReviewOpEnvelope } from "../index";
 import { rightsIn, type DocumentRights, type DocumentRole } from "./collab";
 import { opsOf, pastOthers, placeEdits, undoing, type Edit } from "./edits";
+import { lostText, takesParagraphs } from "./lostText";
 
 export interface SyncEditor {
   /** The document as shown: every local edit applied. */
@@ -128,6 +129,9 @@ export interface SyncClientOptions {
     | undefined;
   /** Notified on every applied remote change (e.g. activity panel). */
   onRemote?: ((change: Change) => void) | undefined;
+  /** The change took away paragraphs with text that was typed here and wasn't saved yet, so it
+   *  is nowhere else. `by`: who made it, if they are here. */
+  onLost?: ((text: string, change: Change, by: UserInfo | undefined) => void) | undefined;
   onStatus?: ((status: ConnectionStatus) => void) | undefined;
   /** False: the comments and suggestions couldn't be loaded, though we are connected, so the
    *  overlay lacks some. It is tried again until this says true. */
@@ -721,6 +725,8 @@ export class SyncClient {
     // as those ops leave it.
     const restored = change.ops.some((op) => op.type === "setDocument" && op.replaced);
     const undecided = restored ? this.beforeRestore() : [];
+    const [saved, pending] = [this.confirmed, this.opts.onLost && takesParagraphs(change.ops) ? this.pendingOps() : []];
+    const mine = pending.length > 0 ? this.withPending() : undefined;
     const [inflight, pastInflight] = pastOthers(this.inflight?.edits ?? [], change.ops);
     let [buffer, via] = pastOthers(this.buffer, pastInflight);
     // What we typed is still ours to delete, though it was sent.
@@ -738,6 +744,8 @@ export class SyncClient {
     this.show(via);
     this.shareConfirmed();
     this.opts.onRemote?.(change);
+    const lost = mine && lostText(saved, mine, undoing(saved, pending), via, applyOps(this.confirmed, this.pendingOps()));
+    if (lost) this.opts.onLost!(lost, change, [...this.peers.values()].find((u) => u && u.id === change.userId) ?? this.peers.get(change.siteId));
     this.takeBack(undecided);
   }
 

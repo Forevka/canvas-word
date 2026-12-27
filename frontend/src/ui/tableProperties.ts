@@ -3,6 +3,7 @@
 // captures the target range and supplies the apply callbacks; edits are applied
 // live (each click is its own undo step), so there's no separate OK/commit step.
 
+import { formatUnit, lengthUnit, unitToPx } from "./units";
 import type { CellBorder, CellMargin, RowProps, TableCell } from "@cw/shared";
 import type { BorderEdgeFlags } from "../editor/commands";
 import { createDialogShell } from "./dialogShell";
@@ -294,7 +295,7 @@ export function showTableProperties(init: TablePropertiesInit, cb: TableProperti
 
   const zRow = el("div", "cw-tbl-spec");
   const unitSelect = el("select");
-  for (const [val, lbl] of [["full", "Full width"], ["pct", "% of page"], ["in", "Inches"]] as const) {
+  for (const [val, lbl] of [["full", "Full width"], ["pct", "% of page"], ["in", lengthUnit() === "cm" ? "Centimetres" : "Inches"]] as const) {
     const o = el("option");
     o.value = val;
     o.textContent = lbl;
@@ -303,12 +304,12 @@ export function showTableProperties(init: TablePropertiesInit, cb: TableProperti
   const widthValInput = el("input");
   widthValInput.type = "number";
   widthValInput.min = "1";
-  widthValInput.step = "1";
+  widthValInput.step = "any";
 
   unitSelect.value = init.tableWidth ? (init.tableWidth.type === "pct" ? "pct" : "in") : "full";
   if (!init.tableWidth) widthValInput.value = "";
   else if (init.tableWidth.type === "pct") widthValInput.value = String(Math.round(init.tableWidth.value));
-  else widthValInput.value = (init.tableWidth.value / 96).toFixed(2); // px → inches
+  else widthValInput.value = formatUnit(init.tableWidth.value, lengthUnit());
   const syncWidthDisabled = (): void => {
     widthValInput.disabled = unitSelect.value === "full";
   };
@@ -323,7 +324,7 @@ export function showTableProperties(init: TablePropertiesInit, cb: TableProperti
     const v = Number(widthValInput.value);
     if (!Number.isFinite(v) || v <= 0) return;
     if (u === "pct") cb.applyTableWidth({ type: "pct", value: Math.min(100, v) });
-    else cb.applyTableWidth({ type: "px", value: v * 96 }); // inches → px
+    else cb.applyTableWidth({ type: "px", value: unitToPx(v, lengthUnit()) });
   };
   unitSelect.addEventListener("change", () => {
     syncWidthDisabled();
