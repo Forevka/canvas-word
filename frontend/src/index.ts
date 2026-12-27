@@ -4399,12 +4399,12 @@ export function createEditor(
         entries.push(
           sep,
           item("Edit Equation…", () =>
-            withEquationEditor(({ showEquationEditor, equationToMathmlString }) =>
+            withEquationEditor(({ showEquationEditor }) =>
               showEquationEditor({
                 surfaces,
                 editing: true,
                 initialDisplay: true, // a display-equation block
-                initialMathml: equationToMathmlString(blk.equation),
+                initial: blk.equation,
                 onApply: (eq) => dispatch(editEquationCmd(blk.id, eq)),
               }),
             ),
@@ -4438,12 +4438,12 @@ export function createEditor(
         else entries.push(
           sep,
           item("Edit Equation…", () =>
-            withEquationEditor(({ showEquationEditor, equationToMathmlString }) =>
+            withEquationEditor(({ showEquationEditor }) =>
               showEquationEditor({
                 surfaces,
                 editing: true,
                 initialDisplay: false, // an inline equation — don't flip it to display
-                initialMathml: equationToMathmlString(equation),
+                initial: equation,
                 onApply: (eq) => dispatch(editInlineEquationCmd(blockId, off, eq)),
               }),
             ),
@@ -5482,6 +5482,8 @@ export function createEditor(
       void copySelection();
     },
     cut: (): void => {
+      if (!selectedObject && !cellSelection && (!selection || isCollapsed(selection))) return; // nothing is copied, so nothing goes
+      if (sdtBlocksEdit()) return;
       void copySelection(true);
       deleteSelected();
     },
@@ -5583,12 +5585,12 @@ export function createEditor(
       const eq = selectedObject ? locateEquation(doc, selectedObject)?.block : undefined;
       if (!eq) return;
       const blk = eq;
-      withEquationEditor(({ showEquationEditor, equationToMathmlString }) =>
+      withEquationEditor(({ showEquationEditor }) =>
         showEquationEditor({
           surfaces,
           editing: true,
           initialDisplay: true,
-          initialMathml: equationToMathmlString(blk.equation),
+          initial: blk.equation,
           onApply: (next) => dispatch(editEquationCmd(blk.id, next)),
         }),
       );

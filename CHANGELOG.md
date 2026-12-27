@@ -344,6 +344,9 @@ This version is for people who write long and shared documents: a thesis, a repo
   that says what they are, and are there again in Word.
 - Bars and braces over or under a part of a formula were saved as a short dash or a small brace in the middle.
 - In a formula from Word, P(A|B) could become P(A,B), a bar below could move above, and text that Word shows could be invisible. A bookmark, comment or spelling mark in one became a "?" in the saved file.
+- Numbers in front of a letter, as in ¹⁴C, stay in front of it. They were shown and saved behind it.
+- "Edit equation…" and then "Apply" without a change leaves the formula as it was. It could lose spaces and the way equations are aligned.
+- "Cut" without a selection deletes nothing. It took the letter before the caret.
 - **Formulas can be copied and pasted**, between documents, to and from Word and from web pages: they were a character that
   shows nothing, or missing. As plain text they are LaTeX. An object such as a formula of MathType can be moved and copied
   in its document; anywhere else its name is pasted.

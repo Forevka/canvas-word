@@ -7,13 +7,14 @@
 
 import {
   emptyMathRow,
+  isEmptyMathRow,
   type MathMatrix,
   type MathNode,
   type MathRow,
   type MathVariant,
 } from "@cw/shared";
 import { type TNode } from "txml/txml";
-import { isMark } from "./marks";
+import { isMark, MOST_CELLS } from "./marks";
 import { childByLocal, childEls, local, mathOn, mathVal } from "./xmlNode";
 
 /** Convert an `m:oMath` / `m:oMathPara` element to an equation root row. */
@@ -183,8 +184,8 @@ function nodeFrom(n: TNode): MathNode {
     case "sSubSup":
       return { type: "script", base: slot(n, "e"), sub: slot(n, "sub"), sup: slot(n, "sup") };
     case "sPre": {
-      // Pre-scripts: best-effort approximation as post-scripts on the base.
-      return { type: "script", base: slot(n, "e"), sub: slot(n, "sub"), sup: slot(n, "sup") };
+      const [sub, sup] = [slot(n, "sub"), slot(n, "sup")];
+      return { type: "row", children: [{ type: "script", base: emptyMathRow(), ...(isEmptyMathRow(sub) ? {} : { sub }), ...(isEmptyMathRow(sup) ? {} : { sup }) }, slot(n, "e")] };
     }
     case "rad": {
       const radPr = childByLocal(n, "radPr");
@@ -294,7 +295,8 @@ function nodeFrom(n: TNode): MathNode {
     case "eqArr": {
       const rows = childEls(n).filter((c) => local(c.tagName) === "e").map((e) => equationCells(childEls(e)));
       const numbered = rows.some((r) => r.number);
-      const columns = Math.max(0, ...rows.map((r) => r.cells.length));
+      const columns = rows.reduce((most, r) => Math.max(most, r.cells.length), 0);
+      if (rows.length * columns > MOST_CELLS) return { type: "matrix", rows: rows.map(({ cells, number }) => (number ? [...cells, number] : cells)) };
       return {
         type: "matrix",
         rows: rows.map(({ cells, number }) => [...cells, ...(numbered ? [...Array.from({ length: columns - cells.length }, emptyMathRow), number ?? emptyMathRow()] : [])]),

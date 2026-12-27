@@ -50,6 +50,7 @@ const LABEL_PX = 12;
  *  first). `room`: how wide the page is there; the number of a display equation stands
  *  at its end. */
 export function equationBox(eq: MathEquation, family: string, sizePx: number, room?: number): MathBox {
+  if (!(sizePx >= 1)) sizePx = 1; // nothing can be measured in nothing
   const [first, more] = eq.root.children;
   if (!eq.display || more || first?.type !== "matrix" || first.equations !== "numbered") room = undefined;
   const key = `${family}|${sizePx}|${room}`;

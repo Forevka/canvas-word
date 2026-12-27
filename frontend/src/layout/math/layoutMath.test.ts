@@ -3,10 +3,12 @@
 // fractions stack a bar between a raised numerator and a lowered denominator,
 // scripts sit above/below the baseline, radicals draw a vinculum, etc.
 
+import "../test-canvas-setup";
 import { describe, expect, it } from "vitest";
 import { parseMathml } from "../../mathml/parse";
 import type { MathFont } from "./mathFont";
 import { layoutMathRow, type MathLayoutCtx } from "./layoutMath";
+import { equationBox } from "./equationLayout";
 import { boxHeight } from "./mathBox";
 import { styledMathText } from "./mathAlpha";
 
@@ -147,6 +149,32 @@ describe("composite / robustness", () => {
     );
     expect(glyph(b, "∑")).toBeTruthy();
     expect(b.width).toBeGreaterThan(0);
+  });
+});
+
+describe("what files and web pages can hold", () => {
+  it("scripts in front of a letter take no room for a base", () => {
+    const [alone, before] = ["<msub><mrow/><mn>6</mn></msub>", "<msub><mrow/><mn>6</mn></msub><mi>C</mi>"].map((x) => layout(`<math>${x}</math>`));
+    expect(alone!.glyphs[0]!.x).toBeGreaterThan(0); // a place to fill in
+    expect(before!.glyphs[0]!.x).toBe(0);
+    expect(before!.glyphs.map((g) => g.text)).toEqual(["6", styledMathText("C", undefined)]);
+  });
+
+  it("a formula of no size has one", () => {
+    const { root } = parseMathml("<math><msqrt><mfenced><mi>x</mi></mfenced></msqrt></math>");
+    for (const size of [0, NaN, -5]) {
+      const box = equationBox({ root, display: true }, "STIX Two Math", size);
+      expect([box.width, box.ascent, box.descent].every((x) => Number.isFinite(x) && x >= 0)).toBe(true);
+    }
+  });
+
+  it("one long row among thousands of short ones is laid out at once", () => {
+    const [cell, none] = [{ type: "ident", text: "a" } as const, { type: "row", children: [] } as const];
+    const rows = [Array.from({ length: 20_000 }, () => cell), ...Array.from({ length: 20_000 }, () => [none])];
+    const start = performance.now();
+    const box = layoutMathRow([{ type: "matrix", rows: rows as never }], ctx);
+    expect(Number.isFinite(box.width + boxHeight(box))).toBe(true);
+    expect(performance.now() - start).toBeLessThan(5000);
   });
 });
 

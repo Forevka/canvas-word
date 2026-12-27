@@ -18,8 +18,8 @@ import { paintMathBoxCanvas } from "../paint/paintMath";
 
 export interface EquationEditorOptions {
   surfaces: SurfaceManager;
-  /** Seed MathML when editing an existing equation; empty for a fresh insert. */
-  initialMathml?: string;
+  /** The equation to edit; none for a fresh insert. */
+  initial?: MathEquation;
   /** Called with the parsed equation when the user clicks Insert/Apply. The
    *  equation's `display` reflects the Display/Inline toggle. */
   onApply: (equation: MathEquation) => void;
@@ -103,19 +103,18 @@ export function showEquationEditor(opts: EquationEditorOptions): EquationEditorH
   const body = document.createElement("div");
   body.className = "cw-eqe-body";
 
-  // Input mode: LaTeX is the friendly default for both new and existing equations
-  // (the stored MathML is converted to LaTeX to seed). If that conversion fails,
-  // fall back to showing the raw MathML so nothing is lost.
+  // LaTeX is the friendly default. If the equation can't be written so, show its MathML.
   let inputMode: InputMode = "latex";
   let seedText = "";
-  if (opts.initialMathml) {
+  if (opts.initial) {
     try {
-      seedText = mathToLatex(parseMathml(opts.initialMathml).root);
+      seedText = mathToLatex(opts.initial.root);
     } catch {
-      seedText = opts.initialMathml;
+      seedText = serializeMathml(opts.initial);
       inputMode = "mathml";
     }
   }
+  const seedMode = inputMode;
 
   // Input-mode toggle (LaTeX / MathML).
   const inputRow = document.createElement("div");
@@ -238,6 +237,8 @@ export function showEquationEditor(opts: EquationEditorOptions): EquationEditorH
   function currentEquation(): MathEquation | null {
     const xml = ta.value.trim();
     if (!xml) return null;
+    // Neither way of writing says everything that an equation from Word has.
+    if (opts.initial && inputMode === seedMode && xml === seedText.trim()) return { ...opts.initial, display: displayMode };
     try {
       const root = inputMode === "latex" ? latexToMath(xml) : parseMathml(xml).root;
       return { root, display: displayMode };
@@ -299,9 +300,4 @@ export function showEquationEditor(opts: EquationEditorOptions): EquationEditorH
   ta.focus();
 
   return { close };
-}
-
-/** Serialize an equation back to MathML for seeding the editor when editing. */
-export function equationToMathmlString(eq: MathEquation): string {
-  return serializeMathml(eq);
 }

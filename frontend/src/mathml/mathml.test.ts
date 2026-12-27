@@ -372,6 +372,23 @@ describe("OMML -> AST -> OMML round-trip (import then re-export)", () => {
     expect(again(omml)).toBe(`<m:oMath>${omml}</m:oMath>`);
   });
 
+  it.each([["both", "6", "14"], ["one below", "6", ""], ["one above", "", "14"]])("scripts in front of a letter stay there: %s", (_, sub, sup) => {
+    const digits = (t: string): string => t && `<m:r><m:rPr><m:sty m:val="p"/></m:rPr><m:t>${t}</m:t></m:r>`;
+    const omml = `<m:sPre><m:sub>${digits(sub)}</m:sub><m:sup>${digits(sup)}</m:sup><m:e>${run("C")}</m:e></m:sPre>`;
+    expect(again(omml)).toBe(`<m:oMath>${omml}</m:oMath>`.replace(/<(m:su[bp])><\/\1>/, "<$1/>"));
+  });
+
+  it("brackets are one character in the file, also where a web page has two", () => {
+    expect(mathmlToOmml(parseMathml('<math><mfenced open="||" close="||"><mi>x</mi></mfenced></math>'))).toContain('<m:begChr m:val="‖"/>');
+  });
+
+  it("a file can't ask for billions of cells", () => {
+    const one = `<m:e>${run("&amp;".repeat(3000))}</m:e>`;
+    const root = ommlToMathml(firstEl(`<m:oMath><m:eqArr>${one}<m:e>${run("a#1")}</m:e>${"<m:e/>".repeat(3000)}</m:eqArr></m:oMath>`));
+    const { rows } = root.children[0] as { rows: unknown[][] };
+    expect(rows.reduce((n, r) => n + r.length, 0)).toBeLessThan(10_000);
+  });
+
   it("a brace that an earlier version saved as a small limit is as wide as its base again", () => {
     expect(again(`<m:limLow><m:e>${run("A")}</m:e><m:lim>${run("⏟")}</m:lim></m:limLow>`)).toContain("<m:groupChr>");
   });

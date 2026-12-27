@@ -5,7 +5,7 @@
 
 import type { MathMatrix, MathNode } from "@cw/shared";
 import { boxHeight, emptyBox, hbox, type MathBox, overlayCentered, ruleBox, shiftBox, spaceBox } from "./mathBox";
-import { BAR, BRACES } from "../../mathml/marks";
+import { BAR, BRACES, isPrescript } from "../../mathml/marks";
 import type { MathFont } from "./mathFont";
 import { styledMathText } from "./mathAlpha";
 import { bracketSize, drawnSign, INTEGRALS, integralSlant, operatorSize, ROOTS, WORD_MATH as W } from "./wordMath";
@@ -184,7 +184,7 @@ function isFenced(n: MathNode): boolean {
 /** `after`: what stands before the row, if something does. */
 function rowBox(children: MathNode[], ctx: MathLayoutCtx, after?: AtomClass): MathBox {
   if (children.length === 0) return placeholderSlot(ctx);
-  const boxes = children.map((ch) => layoutMathNode(ch, ctx));
+  const boxes = children.map((ch, i) => (isPrescript(ch) && children[i + 1] ? scriptBox(ch.base, ch.sub, ch.sup, ctx, true) : layoutMathNode(ch, ctx)));
   const gaps: number[] = [];
   let last = after;
   children.forEach((child, i) => {
@@ -243,8 +243,9 @@ function opAtom(text: string, ctx: MathLayoutCtx): MathBox {
 /** What a row holds, if it is one thing. */
 const only = (n: MathNode): MathNode => (n.type === "row" && n.children.length === 1 ? only(n.children[0]!) : n);
 
-function scriptBox(base: MathNode, sub: MathNode | undefined, sup: MathNode | undefined, ctx: MathLayoutCtx): MathBox {
-  const baseBox = layoutMathNode(base, ctx);
+/** `inFront`: of what follows, so there is no place to fill in. */
+function scriptBox(base: MathNode, sub: MathNode | undefined, sup: MathNode | undefined, ctx: MathLayoutCtx, inFront = false): MathBox {
+  const baseBox = inFront ? emptyBox() : layoutMathNode(base, ctx);
   const supBox = sup ? layoutMathNode(sup, scriptCtx(ctx)) : undefined;
   const subBox = sub ? layoutMathNode(sub, scriptCtx(ctx, true)) : undefined;
   const node = only(base);
@@ -461,10 +462,11 @@ function matrixBox({ rows, colAlign, equations }: MathMatrix, ctx: MathLayoutCtx
     const right = equations && colAlign?.[j - 1] === "right" && colAlign[j] === "left";
     return right && cell.type === "row" && cell.children.length > 0 ? rowBox(cell.children, inner, "ord") : layoutMathNode(cell, inner);
   }));
-  const nCols = Math.max(...cells.map((r) => r.length));
+  const nCols = cells.reduce((most, r) => Math.max(most, r.length), 0);
   if (nCols === 0) return emptyBox(); // all-empty rows → no negative width
-  const colW: number[] = [];
-  for (let j = 0; j < nCols; j++) colW[j] = Math.max(0, ...cells.map((r) => (r[j] ? r[j]!.width : 0)));
+  // Only over the cells that there are: a file can have one row of thousands, and thousands of rows.
+  const colW = new Array<number>(nCols).fill(0);
+  for (const r of cells) r.forEach((b, j) => (colW[j] = Math.max(colW[j]!, b.width)));
   // Two columns of an equation meet at its sign; the next two, and its number, stand off.
   const apart = 2 * ctx.style.sizePx;
   const gaps = colW.slice(1).map((_, j) => (!equations ? ctx.style.sizePx : colAlign?.[j] === "right" && colAlign[j + 1] === "left" ? 0 : apart));
@@ -477,17 +479,17 @@ function matrixBox({ rows, colAlign, equations }: MathMatrix, ctx: MathLayoutCtx
   }
   // From one row to the next as from line to line, or further if they are high.
   const baselines: number[] = [];
-  const [above, below] = (["ascent", "descent"] as const).map((k) => cells.map((r) => Math.max(0, ...r.map((b) => b[k])))) as [number[], number[]];
+  const [above, below] = (["ascent", "descent"] as const).map((k) => cells.map((r) => r.reduce((most, b) => Math.max(most, b[k]), 0))) as [number[], number[]];
   for (let i = 0; i < cells.length; i++) baselines.push(i === 0 ? 0 : baselines[i - 1]! + Math.max(em(ctx, W.rowPitch), below[i - 1]! + above[i]! + em(ctx, W.rowGap)));
   // What is drawn has its middle on the axis.
   const middle = (baselines.at(-1)! + below.at(-1)! - above[0]!) / 2 + em(ctx, W.axis);
   const parts: MathBox[] = [];
   for (let i = 0; i < cells.length; i++) {
     let x = start;
-    for (let j = 0; j < nCols; j++) {
-      const b = cells[i]![j];
+    for (let j = 0; j < cells[i]!.length; j++) {
+      const b = cells[i]![j]!;
       const align = equations === "numbered" && j === nCols - 1 ? "left" : colAlign?.[j];
-      if (b) parts.push(shiftBox(slideX(align === "left" ? b : align === "right" ? slideX(b, colW[j]! - b.width) : center(b, colW[j]!), x), 0, baselines[i]! - middle));
+      parts.push(shiftBox(slideX(align === "left" ? b : align === "right" ? slideX(b, colW[j]! - b.width) : center(b, colW[j]!), x), 0, baselines[i]! - middle));
       x += colW[j]! + (gaps[j] ?? 0);
     }
   }

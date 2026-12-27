@@ -5,9 +5,9 @@
 // The `m:` namespace must be declared on the document root (see WML_NS in
 // export/docx/xmlWrite.ts) for the produced markup to be valid.
 
-import { isEmptyMathRow, type MathEquation, type MathNode, type MathVariant } from "@cw/shared";
+import { emptyMathRow, isEmptyMathRow, type MathEquation, type MathNode, type MathVariant } from "@cw/shared";
 import { el, escapeText } from "../export/docx/xmlWrite";
-import { BAR, isMark } from "./marks";
+import { BAR, isMark, isPrescript } from "./marks";
 
 /** Serialize an equation to OMML. Inline math -> `m:oMath`; display math ->
  *  `m:oMathPara` wrapping it (Word's block-equation container). `look`: the `w:rPr` of its
@@ -104,6 +104,9 @@ function firstChar(n: MathNode): string {
   }
 }
 
+/** A file has one character for a bracket or an accent. */
+const oneSign = (s: string): string => (s === "||" ? "‖" : [...s][0] ?? "");
+
 /** Nodes beside each other. The sign U+2061 makes a function of the two around it: Word spaces those. */
 function nodesXml(nodes: MathNode[], look: string): string {
   const wrap = wrapIn(look);
@@ -113,6 +116,9 @@ function nodesXml(nodes: MathNode[], look: string): string {
     if (sign?.type === "op" && sign.text === "\u2061" && of) {
       out.push(el("m:func", undefined, propsXml("m:funcPr", look) + wrap("m:fName", n) + wrap("m:e", of)));
       i += 2;
+    } else if (isPrescript(n) && sign) {
+      out.push(el("m:sPre", undefined, propsXml("m:sPrePr", look) + wrap("m:sub", n.sub ?? emptyMathRow()) + wrap("m:sup", n.sup ?? emptyMathRow()) + wrap("m:e", sign)));
+      i++;
     } else if (!(n.type === "op" && n.text === "\u2061")) out.push(nodeXml(n, look));
   }
   return out.join("");
@@ -167,7 +173,7 @@ function nodeXml(n: MathNode, look: string): string {
       if (n.sub && n.sup)
         return el("m:sSubSup", undefined, propsXml("m:sSubSupPr", look) + wrap("m:e", n.base) + wrap("m:sub", n.sub) + wrap("m:sup", n.sup));
       if (n.sup) return el("m:sSup", undefined, propsXml("m:sSupPr", look) + wrap("m:e", n.base) + wrap("m:sup", n.sup));
-      return el("m:sSub", undefined, propsXml("m:sSubPr", look) + wrap("m:e", n.base) + wrap("m:sub", n.sub!));
+      return el("m:sSub", undefined, propsXml("m:sSubPr", look) + wrap("m:e", n.base) + wrap("m:sub", n.sub ?? emptyMathRow()));
     }
     case "radical": {
       const radPr = propsXml("m:radPr", look, n.index ? "" : el("m:degHide", { "m:val": "1" }));
@@ -178,15 +184,15 @@ function nodeXml(n: MathNode, look: string): string {
       const dPr = propsXml(
         "m:dPr",
         look,
-        el("m:begChr", { "m:val": n.open }) +
-          (n.separators !== undefined ? el("m:sepChr", { "m:val": n.separators }) : "") +
-          el("m:endChr", { "m:val": n.close }),
+        el("m:begChr", { "m:val": oneSign(n.open) }) +
+          (n.separators !== undefined ? el("m:sepChr", { "m:val": oneSign(n.separators) }) : "") +
+          el("m:endChr", { "m:val": oneSign(n.close) }),
       );
       return el("m:d", undefined, dPr + wrap("m:e", n.child));
     }
     case "limit": {
       if (n.over && n.accent && !n.under) {
-        const accPr = propsXml("m:accPr", look, el("m:chr", { "m:val": firstChar(n.over) || "̂" }));
+        const accPr = propsXml("m:accPr", look, el("m:chr", { "m:val": oneSign(firstChar(n.over)) || "̂" }));
         return el("m:acc", undefined, accPr + wrap("m:e", n.base));
       }
       // What is as wide as the base goes on it first, and the limit of both around that.

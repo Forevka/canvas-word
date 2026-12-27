@@ -11,6 +11,7 @@ import {
   type MathRow,
   type MathVariant,
 } from "@cw/shared";
+import { MOST_CELLS } from "./marks";
 import { attr, childEls, local, text } from "./xmlNode";
 
 const KNOWN_VARIANTS = new Set<string>([
@@ -170,6 +171,7 @@ function matrixFrom(rowEls: TNode[]): MathMatrix {
   }
   if (!rows.some((r) => r.number)) return { type: "matrix", rows: rows.map((r) => r.cells) };
   const columns = rows.reduce((most, r) => Math.max(most, r.cells.length), 0);
+  if (rows.length * columns > MOST_CELLS) return { type: "matrix", rows: rows.map(({ cells, number }) => (number ? [...cells, number] : cells)) };
   return {
     type: "matrix",
     rows: rows.map(({ cells, number }) => [...cells, ...Array.from({ length: columns - cells.length }, emptyMathRow), number ?? emptyMathRow()]),
