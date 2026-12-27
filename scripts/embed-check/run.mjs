@@ -20,6 +20,7 @@ import { checkCaretInView } from "./caret.mjs";
 import { checkHeaders } from "./headers.mjs";
 import { checkPictures } from "./pictures.mjs";
 import { checkPlaceholders } from "./placeholders.mjs";
+import { checkEverything } from "./everything.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const frontend = join(here, "../../frontend");
@@ -1719,6 +1720,7 @@ try {
   await checkCaretInView(reading, step);
   await checkHeaders(reading, step);
   await checkPlaceholders(reading, step);
+  await checkEverything(reading, step);
   await reading.close();
 
   await step("nothing left the page's origin, and nothing threw", () => {

@@ -11,6 +11,8 @@ export interface DocSelection {
   focus: DocPosition;
   /** Preserved X column for Up/Down caret movement across lines of differing length. */
   goalX?: number;
+  /** "Select all": what has no letters is meant too, such as a picture above the first line. */
+  all?: true;
 }
 
 export const isCollapsed = (s: DocSelection): boolean =>

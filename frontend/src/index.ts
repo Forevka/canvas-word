@@ -3514,7 +3514,7 @@ export function createEditor(
     } else {
       const o = orderedSelection();
       const pages = new Map(tree.pages.flatMap((p) => p.blocks.flatMap((b) => (b.toc ? [[b.blockId, b.toc.numText] as const] : []))));
-      copied = o && copyRange(doc, review, o[0], o[1], pages, show);
+      copied = o && copyRange(doc, review, o[0], o[1], pages, show, selection?.all);
     }
     if (!copied) return null;
     const own = ownPayload(cut);
@@ -3534,12 +3534,12 @@ export function createEditor(
   let lateCopy: Promise<void> | null = null;
   /** What is selected now, for our own type. */
   const ownPayload = (cut: boolean): (() => string | null) => {
-    const [of, layer, cells, o, objects] = [doc, review, cellSelection, orderedSelection(), selectedObject && new Set(allSelectedObjectIds())];
+    const [of, layer, cells, o, all, objects] = [doc, review, cellSelection, orderedSelection(), selection?.all, selectedObject && new Set(allSelectedObjectIds())];
     return () => {
       const table = cells && findTableById(of, cells.tableId)?.table;
       const excerpt = objects ? ownClip?.excerptOfObjects(of, layer, objects) : cells
         ? table && ownClip?.excerptOfCells(of, layer, table, { r0: cells.anchor.row, c0: cells.anchor.col, r1: cells.focus.row, c1: cells.focus.col })
-        : o && ownClip?.excerptOf(of, layer, o[0], o[1]);
+        : o && ownClip?.excerptOf(of, layer, o[0], o[1], all);
       return (excerpt && ownClip?.writeOwn({ ...excerpt, ...(cut ? { cut } : {}) }, clipSource)) || null;
     };
   };
@@ -5571,14 +5571,9 @@ export function createEditor(
     goToReview,
     settleSuggestion,
     selectAll: (): void => {
-      const paras = doc.blocks.filter((b): b is import("@cw/shared").Paragraph => b.kind === "paragraph");
-      const first = paras[0];
-      const last = paras[paras.length - 1];
-      if (!first || !last) return;
-      setSelection({
-        anchor: { blockId: first.id, offset: 0 },
-        focus: { blockId: last.id, offset: textOfRuns(last.runs).length },
-      });
+      const edges = documentEdges(tree, scope());
+      if (!edges) return;
+      setSelection({ anchor: edges.start, focus: edges.end, all: true });
       proxy.focus();
     },
     getLayoutInfo: (): { pageCount: number; currentPage: number } => {

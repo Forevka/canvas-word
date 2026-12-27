@@ -143,6 +143,7 @@
 . interface DefaultStyleOverrides.headingFontFamily?
 . interface DefaultStyleOverrides.lineHeight?
 . interface DocSelection
+. interface DocSelection.all?
 . interface DocSelection.anchor
 . interface DocSelection.focus
 . interface DocSelection.goalX?
@@ -1198,6 +1199,7 @@
 ./query interface DocPosition.blockId
 ./query interface DocPosition.offset
 ./query interface DocSelection
+./query interface DocSelection.all?
 ./query interface DocSelection.anchor
 ./query interface DocSelection.focus
 ./query interface DocSelection.goalX?

@@ -43,15 +43,16 @@ export interface Flavors {
 }
 
 /** The clipboard flavors of the text between two places. `pages` has the page numbers that the
- *  entries of a table of contents show. */
-export function copyRange(model: Document, review: ReviewLayer, start: DocPosition, end: DocPosition, pages?: ReadonlyMap<string, string>, show?: ShowToken): Flavors {
+ *  entries of a table of contents show. `all`: everything is selected, also what stands before the
+ *  first letter and after the last. */
+export function copyRange(model: Document, review: ReviewLayer, start: DocPosition, end: DocPosition, pages?: ReadonlyMap<string, string>, show?: ShowToken, all = false): Flavors {
   const made = bakeSuggestions(model, review, "accept");
   let [doc, from, to] = [made.doc, made.mapPosition(start), made.mapPosition(end)];
   if (isCollapsed({ anchor: from, focus: to })) [doc, from, to] = [model, start, end]; // only struck words are selected, so they are meant
   // A selection in the body passes over text boxes, headers and footers.
   const [boxes, bands] = [shapeTextParagraphIds(doc), bandParagraphIds(doc)];
   const paras = paragraphsOf(doc).filter((p) => boxes.has(p.id) === boxes.has(from.blockId) && bands.has(p.id) === bands.has(from.blockId) && !isHiddenParagraph(p));
-  return rangeToClipboard(doc, paras, from, to, pages, show);
+  return rangeToClipboard(doc, paras, from, to, pages, show, all);
 }
 
 /** The clipboard flavors of a rectangle of cells. */
@@ -419,7 +420,7 @@ function flavors(html: string, text: string, c: Copied): Flavors {
 
 /** The clipboard flavors of what is selected, as it reads. `paras` is the story's paragraph
  *  list; the places are in the model. */
-export function rangeToClipboard(model: Document, paras: Paragraph[], from: DocPosition, to: DocPosition, pages?: ReadonlyMap<string, string>, show?: ShowToken): Flavors {
+export function rangeToClipboard(model: Document, paras: Paragraph[], from: DocPosition, to: DocPosition, pages?: ReadonlyMap<string, string>, show?: ShowToken, all = false): Flavors {
   const { doc: reads, ranges, entries } = displayDocument(model);
   const { doc, ranges: tokens } = show ? withTokensShown(reads, (p, t) => show(t, p.id)) : { doc: reads, ranges: undefined };
   if (doc !== model) {
@@ -429,12 +430,14 @@ export function rangeToClipboard(model: Document, paras: Paragraph[], from: DocP
   }
   // A selection that goes on into the notes has all the text up to them, and they come with it.
   const notes = read(doc).notes.flatMap((n) => n.paragraphs);
-  const story = [doc.blocks, ...BAND_CONTAINERS.map((where) => containerBlocks(doc, where)), notes].find((all) => all.some((b) => hasPlace(b, from))) ?? paras;
-  const blocks = between(story, from, story.some((b) => hasPlace(b, to)) ? to : null);
+  const stories = [doc.blocks, ...BAND_CONTAINERS.map((where) => containerBlocks(doc, where))];
+  const whole = stories.find((blocks) => blocks.some((b) => hasPlace(b, from)));
+  const story = whole ?? (notes.some((b) => hasPlace(b, from)) ? notes : paras);
+  const blocks = all && whole ? whole : between(story, from, story.some((b) => hasPlace(b, to)) ? to : null);
   const lists = new Map([...entries].flatMap(([id, list]) => model.blocks.filter((x): x is CustomBlock => x.id === list && x.kind === "custom").map((x) => [id, x] as const)));
   const c = copied(doc, blocks, story, from, lists);
   const [only] = blocks;
-  if (from.blockId === to.blockId && only?.kind === "paragraph") {
+  if (from.blockId === to.blockId && blocks.length === 1 && only?.kind === "paragraph") {
     return flavors(`<p${attribute("style", paraCss(only.style))}${targetsAttribute(only, c)}>${innerHtml(only, c)}</p>`, lineOf(only, c), c); // a piece of a line
   }
   const shown = blocks.map((b) => {

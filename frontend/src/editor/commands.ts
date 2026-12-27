@@ -312,6 +312,27 @@ export const deleteToType = (): Command => (state) => {
   return base && tr(base.ops, caret(base.at.blockId, base.at.offset), "typing");
 };
 
+/** Where the text ends, for a place in a note: notes go with what refers to them. */
+function endOfText(doc: EditorState["doc"], { blockId }: DocPosition): DocPosition | null {
+  const kind = locateParagraph(doc, blockId)?.kind;
+  if (kind !== "footnote" && kind !== "endnote") return null;
+  const last = bodyParagraphs(doc).filter((p) => !isHiddenParagraph(p) && locateParagraph(doc, p.id)?.kind !== "shape").at(-1);
+  return last ? { blockId: last.id, offset: textOfRuns(last.runs).length } : null;
+}
+
+/** The pictures and drawings right above the first text and below the last. */
+function besideText(doc: EditorState["doc"], from: DocPosition, to: DocPosition): Block[] {
+  const [a, z] = [locateParagraph(doc, from.blockId), locateParagraph(doc, to.blockId)];
+  const where = a?.kind === "top" ? "body" : a?.kind === "band" ? a.band : a?.kind === "cell" ? a.where : null;
+  if (!where) return [];
+  const blocks = containerBlocks(doc, where);
+  const hasText = (b: Block): boolean => b.kind === "table" || (b.kind === "paragraph" && !isHiddenParagraph(b));
+  const first = blocks.findIndex(hasText);
+  const last = blocks.map(hasText).lastIndexOf(true);
+  const at = (loc: typeof a): number => (loc && "bi" in loc ? loc.bi : -1);
+  return blocks.filter((b, i) => b.kind !== "paragraph" && ((i < first && at(a) === first) || (i > last && at(z) === last)));
+}
+
 export function withSelectionDeleted(
   state: EditorState,
 ): { ops: Op[]; at: DocPosition } | null {
@@ -322,9 +343,11 @@ export function withSelectionDeleted(
     const field = wholeFieldAround(state.doc, sel.focus);
     return { ops: [], at: field ? { ...sel.focus, offset: field.end } : sel.focus };
   }
-  const [from, to] = orderedRange(state, sel);
+  const [from, last] = orderedRange(state, sel);
+  const to = sel.all ? (endOfText(state.doc, last) ?? last) : last;
   const ops = deleteRangeOps(state, from, to);
   if (ops === null) return null;
+  if (sel.all) ops.unshift(...besideText(state.doc, from, to).map((b): Op => ({ type: "removeBlock", blockId: b.id })));
   return { ops, at: { ...from, offset: wholeFieldAround(state.doc, from)?.start ?? from.offset } };
 }
 

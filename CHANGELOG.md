@@ -303,6 +303,8 @@ This version is for people who write long and shared documents: a thesis, a repo
     `head`, and what is done to a suggestion while a version is being restored
 
 ### Fixed
+- **"Select all" means everything.** A picture above the first line or below the last was left out, and so missing in a copy. The button
+  left out a table at the top. In a document with footnotes, what was selected could be neither deleted nor typed over.
 - **What is typed in a table with placeholders stays in its cell.** In a cell without a content control of its own, or after the
   first letter over a placeholder that goes away, it went into the placeholder of another cell.
 - **A link ends where its text does.** Everything that was typed after a link at the end of a line belonged to it, the next paragraphs

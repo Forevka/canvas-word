@@ -103,8 +103,18 @@ function siblings(doc: Document, l: ParaLocation): Block[] {
   return (l.kind === "cell" ? block?.kind === "table" && block.rows[l.ri]?.cells[l.ci]?.blocks : block?.kind === "shape" && block.text?.blocks) || [];
 }
 
-/** What is selected between two places. Null if that isn't side by side. */
-export function excerptOf(doc: Document, review: ReviewLayer, from: DocPosition, to: DocPosition): Excerpt | null {
+/** All blocks of the text that a place is in: the document's, or a header's or footer's. */
+function storyAt(doc: Document, { blockId }: DocPosition): Block[] | null {
+  const at = locateParagraph(doc, blockId);
+  const where = at?.kind === "top" ? "body" : at?.kind === "band" ? at.band : at?.kind === "cell" ? at.where : null;
+  return where && containerBlocks(doc, where);
+}
+
+/** What is selected between two places. Null if that isn't side by side. `all`: everything is
+ *  selected, also what stands before the first letter and after the last. */
+export function excerptOf(doc: Document, review: ReviewLayer, from: DocPosition, to: DocPosition, all = false): Excerpt | null {
+  const story = all ? storyAt(doc, from) : null;
+  if (story && story.length > 1) return withAll(doc, review, story, new Map());
   const found = blocksBetween(doc, from, to);
   if (!found) return null;
   const starts = new Map<string, number>();
