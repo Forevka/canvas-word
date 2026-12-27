@@ -85,6 +85,7 @@ const grid3x3 = (): TableBlock => ({
   kind: "table",
   id: "t1",
   revision: 0,
+  defaultBorders: {}, // no lines: one that says nothing gets the grid
   rows: [
     { cells: [cell("a"), cell("b"), cell("c")] },
     { cells: [cell("d"), cell("e"), cell("f")] },

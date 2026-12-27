@@ -124,6 +124,11 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   the boxes and lists were missing without a word, and what was filled in was only text.
 
 ### Changed
+- **Tables made here have lines.** A new table has Word's "Table Grid" (half a point, all sides), and so do pasted
+  rows, tables from the builder (`borders: {}` for none) and the example document. Before, the screen showed a light
+  grid and the saved .docx had no lines. Tables made before get the lines too, on screen, in the PDF and when saved.
+- **A table without lines prints without any.** The PDF and print drew light grey ones round its cells. The screen marks
+  such cells with a dotted grid (`theme.grid`, `"transparent"` to hide it).
 - **The editor is about 30 kB smaller to download** (gzipped). The example document, which only an editor with no
   `docId` shows, and the Font, Paragraph, Settings, keyboard shortcuts, Size & Position, contents options and content
   control windows and the command palette are loaded apart from it; the windows as soon as the browser is idle.
@@ -247,6 +252,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 ### Fixed
 - Text with character scaling is broken into lines at the width it is drawn with, no longer at its unscaled width. The
   scaling widens or narrows the letters but not the letter spacing, as in Word, on screen, at the caret and in PDF.
+- **Lines switched off in a table of a table style stay off.** A table with "Table Grid" and no lines got the full
+  black grid after one save. What the table, a cell or the style's header row, total row, columns and stripes say
+  of lines is now read as Word reads it, and written as "none" where the style would draw one.
 - **EMF, WMF and TIFF pictures of a .docx were left out, and gone in the file that was saved.** They stay in the document now, with a box
   that says what they are, and are there again in Word.
 - **Formulas of MathType and other embedded objects of a .docx were left out, and gone in the file that was saved.** They stay

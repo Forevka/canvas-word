@@ -39,6 +39,7 @@ import {
   type TableCell,
   type TableGrid,
   insertedSpacing,
+  withTableLines,
 } from "@cw/shared";
 import { struckIn, unstruck } from "../review/struck";
 import type { Pasted, PastedBlock, PastedImage, PastedLevel, PastedTable, PastedText } from "../input/pasteHtml";
@@ -335,7 +336,7 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
         if (t.percent) out.preferredWidth = { type: "pct", value: t.percent };
         else if (total < width) out.preferredWidth = { type: "px", value: Math.max(1, Math.round(total)) };
       }
-      return out;
+      return withTableLines(out);
     };
 
     // Only the text itself, a header and a footer hold tables and pictures.

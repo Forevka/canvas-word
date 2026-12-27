@@ -152,6 +152,7 @@ export function writeDocx(
     parts: carriedParts,
     mode,
     kerned,
+    tableStyles: doc.tableStyles,
     tableRoom: tableRoom(doc.blocks, (i) => (columnOfTable?.get(doc.blocks[i]!.id) ?? 0) * 15 || room(i)),
     evenAndOdd,
     ...(doc.watermark ? { watermark: { even: evenAndOdd, notOnFirst: !!doc.watermark.notOnFirst } } : {}),
@@ -203,6 +204,7 @@ export function writeDocx(
       ...(bandFields ? { fields: bandFields } : {}),
       mode,
       kerned,
+      tableStyles: doc.tableStyles,
       tableRoom: tableRoom(blocks, () => textWidth(section)),
       fieldTokens: true, // {page}/{pages} -> live PAGE/NUMPAGES fields in bands
       citing,
