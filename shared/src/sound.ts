@@ -206,7 +206,7 @@ const equation = shape<MathEquation>({ root: row, display: flag, object: embedde
 const charRules: Rules<CharStyle> = {
   fontFamily: text, fontFamilyComplexScript: text, fontFamilyEastAsia: text, lang: shape<RunLang>({ val: text, eastAsia: text, bidi: text }, {}), noProof: flag,
   fontSizePx: size, bold: flag, italic: flag, underline: flag, underlineStyle: word, underlineColor: text, strikethrough: flag, color: text, hidden: flag,
-  letterSpacingPx: size, highlightColor: text, highlightCleared: flag, verticalAlign: word, link: text, footnoteRef: name, endnoteRef: name, sdtPath: path,
+  letterSpacingPx: size, highlightColor: text, highlightCleared: flag, verticalAlign: word, link: text, footnoteRef: name, endnoteRef: name, noteMark: flag, sdtPath: path,
   fieldId: name, charStyleId: text, equation, rtl: flag, doubleStrikethrough: flag, positionPx: size, kerningMinPx: size, widthScalePct: size, emphasisMark: word, carried,
   outline: flag, shadow: flag, emboss: flag, imprint: flag, runBorder: border, fitTextPx: size, caps: flag, smallCaps: flag, snapToGrid: flag, symbol: symbolOf("char"),
 };
@@ -395,7 +395,7 @@ const tableStyles = map(
 );
 const contentControl = shape<SdtProps>(
   {
-    carried, type: word, alias: text, tag: text, placeholder: flag, listItems: list(shape<{ display: string; value: string }>({ display: text, value: text }, { display: none, value: none })),
+    carried, type: word, alias: text, tag: text, placeholder: flag, prompt: text, listItems: list(shape<{ display: string; value: string }>({ display: text, value: text }, { display: none, value: none })),
     dateFormat: text, checked: flag, checkedSymbol: symbolOf("val"), uncheckedSymbol: symbolOf("val"), lockContent: flag, lockControl: flag,
     object: shape<NonNullable<SdtProps["object"]>>({ xml: text, parts: carriedParts }, { xml: none, parts: always({}) }),
   },
@@ -478,8 +478,8 @@ const sectionGeometry: Rules<SectionGeometry> = {
   pageWidthPx: size, pageHeightPx: size, marginPx: sides, columns: orNull(columns), pageNumberStart: orNull(number), pageNumberFormat: orNull(word), headerDistancePx: orNull(size),
   footerDistancePx: orNull(size), pageColorHex: orNull(text), pageBorders: orNull(pageBorders), breakType: orNull(word), lineNumbering: orNull(lineNumbering),
 };
-/** Looked at where it is read (transformTables.ts), and left out there if it is of no use. */
-const tableChange: Rule<TableChange> = (v) => (isRecord(v) ? v : undefined);
+/** Looked at where it is read (transformTables.ts), and left out there if it is of no use. Which row it is about is read in more places. */
+const tableChange: Rule<TableChange> = (v) => (isRecord(v) && (v.row === undefined || (isRecord(v.row) && typeof v.row.index === "number")) ? v : undefined);
 const ops: { [T in Op["type"]]: Rule<O<T>> } = {
   insertText: shape<O<"insertText">>({ type: word, at: position, text, style: charStyle, suggestion: text }, { type: missing, at: missing, text: missing }),
   insertRuns: shape<O<"insertRuns">>({ type: word, at: position, runs, suggestion: text, back: yes }, { type: missing, at: missing, runs: missing }),

@@ -206,12 +206,16 @@ export interface IRRunProps {
    *  an in-document bookmark (kept as "#name"). */
   linkRelId?: string;
   linkAnchor?: string;
+  /** The address of a link that is a field, which has it in its instruction. */
+  linkUrl?: string;
   /** w:footnoteReference w:id — this run is a footnote marker. mapToModel sets
    *  the run text to the sequential note number and CharStyle.footnoteRef. */
   footnoteId?: string;
   /** w:endnoteReference w:id — this run is an endnote marker. mapToModel sets
    *  the run text to the sequential note number and CharStyle.endnoteRef. */
   endnoteId?: string;
+  /** This run is the note's own mark (w:customMarkFollows), and not its number. */
+  noteMark?: boolean;
 }
 
 /** w:sdtPr — content-control properties, decoded faithfully (mapToModel turns

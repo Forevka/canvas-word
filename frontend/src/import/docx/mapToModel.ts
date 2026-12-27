@@ -8,7 +8,7 @@
 //   inline images    → block-level ImageBlock (paragraph splits around it)
 //   images in cells  → ImageBlock inside the cell's block list (incl. anchored/floating)
 
-import { type MathRow, BIBLIOGRAPHY_BLOCK, CARRIED_OBJECT, type CarriedObject } from "@cw/shared";
+import { type MathRow, BIBLIOGRAPHY_BLOCK, CARRIED_OBJECT, type CarriedObject, CUT_AS_IN_WORD } from "@cw/shared";
 import type {
   Block,
   BookmarkRange,
@@ -47,7 +47,7 @@ import type { Carried, NamedStyle, Stylesheet } from "@cw/shared";
 import type { ListDefinition, ListLevel, ListNumberFormat } from "@cw/shared";
 import type { TableCond, TableCondProps, TableStyle } from "@cw/shared";
 import { namesEastAsianFont } from "../../fonts/naturalHeights";
-import { AUTO_PARA_SPACING_PX, fontNames, HIGHLIGHT_HEX, isHiddenParagraph, normalizeRuns, objectSpacing, textOfRuns } from "@cw/shared";
+import { AUTO_PARA_SPACING_PX, HIGHLIGHT_HEX, holdsEmptySdt, isHiddenParagraph, normalizeRuns, objectSpacing, textOfRuns, fontNames } from "@cw/shared";
 import { cellBordersFromIR, mergeBorders, paraBordersFromIR, resolveCellBorders, runBorderFromIR, tableBordersFromIR, type BorderSources, type CellPosition } from "./borders";
 import { carriedAnchor } from "./anchor";
 import { HOLDS, indentXml, listPlace, LOOSE, NOT_DEFAULT, SYMBOL_BULLETS, LINES_READ } from "./carry";
@@ -238,7 +238,11 @@ export function createMapper(
   // bodies into Document.footnotes keyed by `fn<docxId>`.
   const footnoteNum = new Map<string, string>();
   const footnoteOrder: string[] = [];
-  const footnoteNumber = (docxId: string): string => {
+  const footnoteNumber = (docxId: string, own?: boolean): string => {
+    if (own) {
+      if (!footnoteOrder.includes(docxId)) footnoteOrder.push(docxId);
+      return "";
+    }
     let num = footnoteNum.get(docxId);
     if (num === undefined) {
       num = String(footnoteNum.size + 1);
@@ -253,7 +257,11 @@ export function createMapper(
   // Document.endnotes keyed by `en<docxId>`.
   const endnoteNum = new Map<string, string>();
   const endnoteOrder: string[] = [];
-  const endnoteNumber = (docxId: string): string => {
+  const endnoteNumber = (docxId: string, own?: boolean): string => {
+    if (own) {
+      if (!endnoteOrder.includes(docxId)) endnoteOrder.push(docxId);
+      return "";
+    }
     let num = endnoteNum.get(docxId);
     if (num === undefined) {
       num = String(endnoteNum.size + 1);
@@ -972,7 +980,8 @@ export function createMapper(
     const style = mapCharStyle(effective);
     // Hebrew or Arabic of a file without w:rtl is so meant: saving doesn't add it (see withDirections).
     if (effective.rtl === undefined && hasRtlChars(text)) style.rtl = false;
-    if (effective.linkRelId) {
+    if (effective.linkUrl) style.link = effective.linkUrl;
+    else if (effective.linkRelId) {
       const url = resolveLink(effective.linkRelId);
       if (url) style.link = url;
       else warnings.add("links-unresolved", "A hyperlink target could not be resolved and was dropped.");
@@ -982,23 +991,24 @@ export function createMapper(
     if (effective.footnoteId !== undefined) {
       // The ref run's TEXT is its number (the engine paints it at page bottom);
       // numbers are sequential in document order, matching the editor's convention.
-      text = footnoteNumber(effective.footnoteId);
+      text = footnoteNumber(effective.footnoteId, effective.noteMark) || text;
       style.footnoteRef = `fn${effective.footnoteId}`;
       if (raised(effective)) style.verticalAlign = "super";
     }
     if (effective.endnoteId !== undefined) {
       // Same as footnotes, but the engine paints these at the document end.
-      text = endnoteNumber(effective.endnoteId);
+      text = endnoteNumber(effective.endnoteId, effective.noteMark) || text;
       style.endnoteRef = `en${effective.endnoteId}`;
       if (raised(effective)) style.verticalAlign = "super";
     }
+    if (effective.noteMark) style.noteMark = true;
     if (sdtPath && sdtPath.length > 0) {
       style.sdtPath = sdtPath;
       // Checkbox glyphs arrive in symbol fonts (MS Gothic / Wingdings private
       // chars) — normalize to the Unicode glyphs the editor toggles between. A
       // checkbox is always a leaf control, so key on the innermost id.
       const sdt = sdts[sdtPath[sdtPath.length - 1]!];
-      if (sdt?.type === "checkbox" && text.length > 0) {
+      if (sdt?.type === "checkbox" && text.length > 0 && !holdsEmptySdt(text, style)) {
         text = sdt.checked ? "☒" : "☐";
         if (/^\s*"?(?:Wingdings|Webdings|Symbol)/i.test(style.fontFamily)) style.fontFamily = DEFAULT_CHAR.fontFamily;
       }
@@ -1177,6 +1187,7 @@ export function createMapper(
         if (irProps.carried) props.carried = irProps.carried;
         if (Object.keys(props).length > 0) out.props = props;
       }
+      if (out.cells.some((c) => c.textDirection && c.textDirection !== "lrTbV")) out.props = { ...out.props, carried: { ...out.props?.carried, [CUT_AS_IN_WORD]: "" } };
       return out;
     });
     const table: TableBlock = { kind: "table", id: id(), revision: 0, rows };

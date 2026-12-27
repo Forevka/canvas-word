@@ -9,7 +9,7 @@ import type { CharStyle, DocPosition, DocSelection } from "@cw/shared";
 import type { InlineFragment, LayoutTree, LineBox, PageRegion, PlacedBlock, PlacedTableCell } from "./layoutTree";
 import { charStyleToFont } from "./metrics";
 import { JOINED_SCRIPT } from "./bidi";
-import { innerSpacingPx, justifiedWidth, widthScale } from "../paint/paintStyle";
+import { drawnSize, innerSpacingPx, justifiedWidth, MARK_PX, markOffset, runVerticalShift, widthScale } from "../paint/paintStyle";
 
 export interface CaretRect {
   pageIndex: number;
@@ -28,6 +28,8 @@ export interface Rect {
   y: number;
   width: number;
   height: number;
+  /** How much of `height` is line spacing below the text (see LineBox). */
+  leading?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -777,7 +779,23 @@ export function caretRect(tree: LayoutTree, pos: DocPosition, scope?: GeoScope):
 }
 
 /** Per-line highlight rectangles; handles multi-block and multi-page selections. */
-export function selectionRects(tree: LayoutTree, sel: DocSelection, scope?: GeoScope): Rect[] {
+export const selectionRects = (tree: LayoutTree, sel: DocSelection, scope?: GeoScope): Rect[] => rangeRects(tree, sel, scope, false);
+
+/** The line that strikes a range through: in the middle of its letters, so each size has its own. */
+export const strikeRects = (tree: LayoutTree, sel: DocSelection, scope?: GeoScope): Rect[] => rangeRects(tree, sel, scope, true);
+
+/** Where a line is struck through, from left to right without gaps: x from its block, y from its own top. */
+export function strikesOf(line: LineBox): { x: number; right: number; y: number }[] {
+  const { fragments, ascent } = line;
+  if (fragments.length === 0) return [{ x: 0, right: 0, y: ascent + markOffset(ascent) }];
+  return fragments.map((f, i) => ({
+    x: f.x,
+    right: Math.max(f.x + f.width, fragments[i + 1]?.x ?? 0),
+    y: ascent + runVerticalShift(f.style) + markOffset(drawnSize(f.style)),
+  }));
+}
+
+function rangeRects(tree: LayoutTree, sel: DocSelection, scope: GeoScope | undefined, struck: boolean): Rect[] {
   const idx = getIndex(tree, scope);
   const [from, to] =
     comparePositions(tree, sel.anchor, sel.focus, scope) <= 0
@@ -791,6 +809,17 @@ export function selectionRects(tree: LayoutTree, sel: DocSelection, scope?: GeoS
   for (let i = fromIdx; i <= toIdx; i++) {
     const e = entryAt(idx, i)!;
     const y = e.block.y + e.line.y;
+    const { height, leading } = e.line;
+    const add = (x1: number, x2: number, strikes = struck ? strikesOf(e.line) : undefined): void => {
+      const put = (x: number, right: number, top: number, h: number): void => {
+        if (right <= x) return;
+        if (e.cell?.rotation) rects.push(rotRectToPage(e.cell.rotation, x, top, right - x, h, e.pageIndex));
+        else rects.push({ pageIndex: e.pageIndex, x, y: top, width: right - x, height: h, ...(leading && !struck ? { leading } : {}) });
+      };
+      if (!strikes) return put(x1, x2, y, height);
+      // What is before the first piece, or behind the last, such as spaces, goes with it.
+      strikes.forEach((s, k) => put(k === 0 ? x1 : Math.max(x1, e.block.x + s.x), k === strikes.length - 1 ? x2 : Math.min(x2, e.block.x + s.right), y + s.y, MARK_PX));
+    };
     const lo = i === fromIdx ? from.offset : e.startOffset;
     const hi = i === toIdx ? to.offset : e.endOffset;
     const rot = e.cell?.rotation;
@@ -800,9 +829,7 @@ export function selectionRects(tree: LayoutTree, sel: DocSelection, scope?: GeoS
       // is a known limitation; this keeps the highlight contained to the cell.)
       const x1 = i === fromIdx ? xAtOffset(e, from.offset) : xAtOffset(e, e.startOffset);
       const x2 = i === toIdx ? xAtOffset(e, to.offset) : xAtOffset(e, e.endOffset);
-      const lx = Math.min(x1, x2);
-      const w = Math.abs(x2 - x1);
-      if (w > 0) rects.push(rotRectToPage(rot, lx, e.block.y + e.line.y, w, e.line.height, e.pageIndex));
+      add(Math.min(x1, x2), Math.max(x1, x2));
       continue;
     }
     if (isBidiLine(e.line)) {
@@ -814,27 +841,17 @@ export function selectionRects(tree: LayoutTree, sel: DocSelection, scope?: GeoS
         if (b <= a) continue;
         const xa = e.block.x + xWithinFrag(frag, a);
         const xb = e.block.x + xWithinFrag(frag, b);
-        const x1 = Math.min(xa, xb);
-        const x2 = Math.max(xa, xb);
-        if (x2 <= x1) continue;
-        rects.push({ pageIndex: e.pageIndex, x: x1, y, width: x2 - x1, height: e.line.height });
+        add(Math.min(xa, xb), Math.max(xa, xb), struck ? strikesOf({ ...e.line, fragments: [frag] }) : undefined);
       }
       const behind = e.line.trail?.filter((t) => t.offset >= lo && t.offset <= hi).map((t) => e.block.x + t.x) ?? [];
       const [x1, x2] = [Math.min(...behind), Math.max(...behind)];
-      if (x2 > x1) rects.push({ pageIndex: e.pageIndex, x: x1, y, width: x2 - x1, height: e.line.height });
+      if (x2 > x1) add(x1, x2, struck ? strikesOf(e.line).slice(-1) : undefined);
       continue;
     }
     const x1 = i === fromIdx ? xAtOffset(e, from.offset) : xAtOffset(e, e.startOffset);
     // Interior lines extend a touch past the text end (Word marks the line break).
     const x2 = i === toIdx ? xAtOffset(e, to.offset) : xAtOffset(e, e.endOffset) + 4;
-    if (x2 <= x1) continue;
-    rects.push({
-      pageIndex: e.pageIndex,
-      x: x1,
-      y,
-      width: x2 - x1,
-      height: e.line.height,
-    });
+    add(x1, x2);
   }
   return rects;
 }
@@ -887,12 +904,13 @@ export function lineEdges(
 }
 
 /** The line before or after in reading order: from the foot of a column to the top of the
- *  next. `goalX` comes back moved along when the line is in another column. */
+ *  next. `goalX` comes back moved along when the line is in another column. In a cell with
+ *  vertical text it is the place along the line. Without one it is where `pos` is. */
 export function positionOnAdjacentLine(
   tree: LayoutTree,
   pos: DocPosition,
   direction: "up" | "down",
-  goalX: number,
+  goal: number | undefined,
   scope?: GeoScope,
 ): { position: DocPosition; goalX: number } | null {
   const idx = getIndex(tree, scope);
@@ -904,13 +922,18 @@ export function positionOnAdjacentLine(
   let e = entryAt(idx, rank);
   while (e && e.startOffset === e.endOffset && isElsewhere(e)) e = entryAt(idx, (rank += by));
   if (!e) return null;
-  const from = scope ? null : columnOf(tree, idx.entries[i]!);
+  const start = idx.entries[i]!;
+  const turned = [start, e].map((x) => x.cell?.rotation);
+  const leaves = turned[0] !== undefined && turned[0] !== turned[1];
+  let goalX = leaves ? caretRect(tree, pos, scope)!.x : (goal ?? xAtOffset(start, pos.offset));
+  const from = scope ? null : columnOf(tree, start);
   const to = scope ? null : columnOf(tree, e);
   if (from && to) {
     const a = from.region.columns[from.column]!;
     const b = to.region.columns[to.column]!;
     if (goalX < b.x || goalX > b.x + b.width) goalX += b.x - a.x;
   }
+  if (turned[1] && turned[0] !== turned[1]) goalX = 0;
   const position = { blockId: e.block.blockId, offset: offsetAtX(e, goalX) };
   // Without a space between them the end of a line is where the next one begins, and the caret
   // would be there: from below it would never get past it.

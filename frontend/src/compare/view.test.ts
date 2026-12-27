@@ -4,6 +4,7 @@ import { compareDocuments, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, type Block, t
 import { describe, expect, it } from "vitest";
 import { createLayoutEngine } from "../layout/engine";
 import type { LayoutTree } from "../layout/layoutTree";
+import { MARK_PX } from "../paint/paintStyle";
 import { describeChanges } from "./describe";
 import { drawComparison } from "./draw";
 
@@ -44,7 +45,40 @@ describe("the comparison over the pages", () => {
     expect(c.changes.map((x) => x.kind)).toEqual(["insert", "replace"]);
     expect(places.every(Boolean)).toBe(true);
     expect(d.inserts.map((r) => Math.round(r.width))).toEqual([32, 8]); // "Cake" and "9"
-    expect(d.deletes.map((r) => [r.width, r.height])).toEqual([[100, 80]]);
+    expect(d.deletes.map((r) => [r.width, r.height])).toEqual([[100, MARK_PX]]);
+  });
+
+  it("strikes through what went with a thin line, so it can still be read", () => {
+    const cell = (text: string, more: object = {}): Block => {
+      const t = table([text, "x"]);
+      return { ...t, rows: t.rows.map((r) => ({ ...r, cells: r.cells.map((c, i) => (i === 0 ? { ...c, ...more } : c)) })) } as Block;
+    };
+    const wide = p("pay in 30 days");
+    wide.style = { ...wide.style, lineHeight: 3 };
+    const later = (b: Block): Block => JSON.parse(JSON.stringify(b).replace("30", "14")) as Block;
+    const mixed: Paragraph = { ...p(""), runs: [{ text: "small ", style: { ...DEFAULT_CHAR_STYLE, fontSizePx: 12 } }, { text: "large", style: { ...DEFAULT_CHAR_STYLE, fontSizePx: 40 } }] };
+    const pairs: Record<string, [Block[], Block[]]> = {
+      text: [[wide], [later(wide)]],
+      sizes: [[p("a"), mixed, p("b")], [p("a"), p("b")]],
+      picture: [[p("a"), image("a")], [p("a")]],
+      table: [[p("a"), table(["Rolls", "2"], ["Rye", "3"])], [p("a")]],
+      row: [[table(["Rolls", "2"], ["Rye", "3"])], [table(["Rolls", "2"])]],
+      turned: [[cell("pay in 30 days", { textDirection: "btLr" })], [cell("pay in 14 days", { textDirection: "btLr" })]],
+    };
+    for (const [what, [before, after]] of Object.entries(pairs)) {
+      const [c, tree] = compared(doc(before), doc(after));
+      const { deletes, inserts } = drawComparison(c, tree).decorations;
+      expect(deletes.length, what).toBeGreaterThan(0);
+      for (const r of deletes) expect(what === "turned" ? r.width : r.height, what).toBeCloseTo(MARK_PX, 5);
+      if (what === "sizes") expect(new Set(deletes.slice(0, 2).map((r) => r.y)).size).toBe(2);
+      if (what !== "text") continue;
+      const line = tree.pages[0]!.blocks[0]!.lines[0]!;
+      const baseline = tree.pages[0]!.blocks[0]!.y + line.y + line.ascent;
+      expect(deletes[0]!.y).toBeLessThan(baseline);
+      expect(deletes[0]!.y).toBeGreaterThan(baseline - 8);
+      expect(inserts[0]!.leading).toBe(line.leading); // underlined right under the letters
+      expect(line.leading).toBeGreaterThan(0);
+    }
   });
 
   it("shows more of the change that was picked, and has a place for one without a mark", () => {

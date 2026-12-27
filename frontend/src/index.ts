@@ -2,6 +2,7 @@
 // One-way data flow: input -> command -> transaction -> applyOp* -> new state
 // -> incremental layout -> paint + caret + proxy reposition (same frame).
 
+import { ownLocale } from "./ui/dateForms";
 import { namesEastAsianFont } from "./fonts/naturalHeights";
 import { describeCaretMove, type CaretPlace } from "./a11y/caret";
 import { createSpelling, withoutDeleted, type SpellcheckOptions, type Word } from "./spellcheck/spellcheck";
@@ -12,7 +13,7 @@ import type { CommentThread, DocPosition, DocSelection, UserInfo } from "@cw/sha
 import { isCollapsed, colorForId, userDisplayName, freshId, DEFAULT_CHAR_STYLE } from "@cw/shared";
 import type { ResolvedBehavior, ResolvedTheme } from "./config";
 import { INDENT_STEP_PX, ZOOM_STEP } from "./uiConstants";
-import { soundDocument, soundReview, adoptDocument, applyEdit, canCite, completeOp, definitionOps, onlyOnce, shareStyles, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op, mapPositionThrough, renumberedNotes, withNotes, mapSuggestion, mapThread, type MapPosition } from "@cw/shared";
+import { soundDocument, soundReview, adoptDocument, applyEdit, canCite, completeOp, definitionOps, onlyOnce, shareStyles, restoreBookmarks, tryApplyEdit, containerBlocks, containerOf, effectiveFractions, locateImage, locateEquation, locateShape, sliceRuns, type Op, mapPositionThrough, renumberedNotes, withNotes, mapSuggestion, mapThread, type MapPosition, styleInPlaceOf } from "@cw/shared";
 import { bandParagraphIds, partMarks, blockById, blockIndexOf, buildTableGrid, containerListOf, gridOriginOfCell, withTableLines, headingLevels, isMergeField, locateParagraph, normalizeRect, paragraphAt, paragraphsOf, shapeTextParagraphIds, styleAtRuns, styleOfCharAt, textOfRuns, typingStyleAt } from "@cw/shared";
 import { isBibliography, isDerivedField, isHiddenBookmark, isHostField, itemsOf, sourcesOf, type BibliographyData } from "@cw/shared";
 import type { CellBorders, CellMargin, TableBorders } from "@cw/shared";
@@ -63,7 +64,7 @@ import { clipOf, createImeProxy, type Clip } from "./input/imeProxy";
 import { createKeymapHandler, inField, type StyleKey } from "./input/keymap";
 import { copyCells, copyRange, type DocFragment, type Flavors } from "./input/clipboard";
 import { putOn, recall, remember, type Copied } from "./input/ownClipboard";
-import { parsePasted, type Pasted } from "./input/pasteHtml";
+import { hasMath, parsePasted, type MathReader, type Pasted } from "./input/pasteHtml";
 import { storeImage, storePasted } from "./input/pasteImages";
 import { insertPasted, pastedImages, plainLines, plainTable } from "./editor/paste";
 import { linkOf } from "./editor/links";
@@ -92,6 +93,8 @@ const withTocProperties = lazyDialog(() => import("./ui/tocProperties"), true);
 // right after that comes after it.
 let ownClip: typeof import("./input/ownClip") | null = null;
 const loadOwnClip = (): Promise<void> => import("./input/ownClip").then((m) => void (ownClip = m), () => {});
+/** What reads formulas; null if it couldn't be loaded. */
+let pasteMath: MathReader | null | undefined;
 import { captionSuggestion, equationHasNumber, numberEquationCmd, removeCaptionListCmd, updateCaptionListCmd } from "./editor/referenceCommands";
 import type { StyleManagerHandle } from "./ui/styleManager";
 import type { BorderStyleName, CellTextDir, TablePropertiesHandle } from "./ui/tableProperties";
@@ -164,6 +167,7 @@ import {
   groupShapes,
   ungroupShape,
   insertTextBox as insertTextBoxCmd,
+  caretBehindObject,
   insertShape as insertShapeCmd,
   clampAnchorOffsetToPage,
   addShapeText,
@@ -188,6 +192,7 @@ import {
   setTablePropsAtSelectionCmd,
   besideFormChoice,
   keepingFormField,
+  overPlaceholder,
   selectedFormField,
   splitAtFormField,
 } from "./editor/commands";
@@ -1980,8 +1985,14 @@ export function createEditor(
   /** Insert a text box at the caret and immediately enter its (empty) body — the
    *  Insert → Shapes → Text Box ribbon entry. Mints the shape + first-paragraph ids
    *  up front so the caret lands inside deterministically after the insert. #235. */
+  /** What is inserted while an object is selected goes behind it. */
+  const leaveObject = (): void => {
+    if (selectedObject) dispatch(caretBehindObject(selectedObject));
+  };
+
   const insertTextBoxAndEdit = (): void => {
     if (mode === "view") return;
+    leaveObject();
     const shapeId = freshId();
     const paraId = freshId();
     dispatch(insertTextBoxCmd(shapeId, paraId));
@@ -1998,6 +2009,7 @@ export function createEditor(
    *  so select only when the shape actually landed. */
   const insertShapeAndSelect = (preset: ShapePreset): void => {
     if (mode === "view") return;
+    leaveObject();
     const shapeId = freshId();
     dispatch(insertShapeCmd(preset, shapeId));
     if (!locateShape(doc, shapeId)) return;
@@ -2205,8 +2217,8 @@ export function createEditor(
     const target = pos + (backward ? -1 : 1);
     if (target < 0) return true; // Shift+Tab in the first cell: stay (Word)
     if (target >= flat.length) {
-      // Tab in the last cell appends a row and moves into it (Word behavior).
-      dispatch(insertTableRowCmd("below"));
+      // Tab in the last cell appends a row and moves to its first cell (Word behavior).
+      dispatch(insertTableRowCmd("below", "start"));
       return true;
     }
     const cell = table.rows[flat[target]!.ri]!.cells[flat[target]!.ci]!;
@@ -2378,6 +2390,7 @@ export function createEditor(
     const prevSelection = selection;
     relayout();
     selection = selectionAfter;
+    if (selection && selectedObject && !transient) selectObject(null); // a caret replaces the object selection
     cellSelection = null; // grid coords are invalidated by any structural change
     refreshSelectionVisuals();
     refreshObjectFrame(); // images move/resize with reflow; frame follows
@@ -2489,7 +2502,7 @@ export function createEditor(
   };
 
   const dispatch = (cmd: Command): void => {
-    const trn = cmd(state());
+    const trn = overPlaceholder(cmd)(state());
     if (trn) commit(trn);
   };
 
@@ -2986,13 +2999,18 @@ export function createEditor(
     });
   };
 
-  const replaceMatchTr = (m: Match, replacement: string): Command => (state) => ({
-    ops: [
+  const replaceMatchOps = (m: Match, replacement: string): Op[] => {
+    const style = styleInPlaceOf(blockById(doc, m.blockId)?.runs ?? [], m.start, m.end);
+    return [
       { type: "deleteRange", blockId: m.blockId, start: m.start, end: m.end },
       ...(replacement.length > 0
-        ? ([{ type: "insertText", at: { blockId: m.blockId, offset: m.start }, text: replacement }] as Op[])
+        ? [{ type: "insertText" as const, at: { blockId: m.blockId, offset: m.start }, text: replacement, ...(style ? { style } : {}) }]
         : []),
-    ],
+    ];
+  };
+
+  const replaceMatchTr = (m: Match, replacement: string): Command => () => ({
+    ops: replaceMatchOps(m, replacement),
     selectionAfter: {
       anchor: { blockId: m.blockId, offset: m.start },
       focus: { blockId: m.blockId, offset: m.start + replacement.length },
@@ -3017,12 +3035,7 @@ export function createEditor(
     const count = all.length;
     if (count === 0) return 0;
     const cmd: Command = () => ({
-      ops: all.flatMap((m): Op[] => [
-        { type: "deleteRange", blockId: m.blockId, start: m.start, end: m.end },
-        ...(replacement.length > 0
-          ? ([{ type: "insertText", at: { blockId: m.blockId, offset: m.start }, text: replacement }] as Op[])
-          : []),
-      ]),
+      ops: all.flatMap((m) => replaceMatchOps(m, replacement)),
       selectionAfter: selection,
       origin: "command",
     });
@@ -3113,12 +3126,12 @@ export function createEditor(
     onInsertText: (text) => insertWithAutoCorrect(text),
     onDeleteBackward: (by) => {
       if (sdtBlocksEdit()) return;
-      dispatch(keepingFormField(deleteBackward(by)));
+      dispatch(keepingFormField(deleteBackward(by), mode === "suggest"));
       followCaret(); // it may stay where it is, as after Delete
     },
     onDeleteForward: (by) => {
       if (sdtBlocksEdit()) return;
-      dispatch(keepingFormField(deleteForward(by)));
+      dispatch(keepingFormField(deleteForward(by), mode === "suggest"));
       followCaret();
     },
     onSplitParagraph: () => {
@@ -3167,7 +3180,7 @@ export function createEditor(
     isSnapToGrid: () => paint.getSnapToGrid(),
     focusProxy: () => proxy.focus(),
     onDeleteSelection: () => {
-      dispatch(keepingFormField(deleteBackward()));
+      dispatch(keepingFormField(deleteBackward(), mode === "suggest"));
       followCaret();
     },
     getStory: () => activeStory,
@@ -3287,6 +3300,10 @@ export function createEditor(
 
   const keymapHandler = createKeymapHandler({
     dispatch,
+    insert: (cmd) => {
+      leaveObject();
+      dispatch(cmd);
+    },
     undo,
     redo,
     toggleStyle,
@@ -3491,7 +3508,11 @@ export function createEditor(
     if (own === true) return;
     if (own) return void own.then((done) => done || pasteClip({ ...clip, own: null }));
 
-    const pasted = !plain && clip.html ? parsePasted(clip.html) : null;
+    if (!plain && clip.html && !pasteMath && hasMath(clip.html)) {
+      if (pasteMath === undefined) return void import("./input/pasteMath").catch(() => null).then((m) => ((pasteMath = m), pasteClip({ ...clip, own: null })));
+      pasteMath = undefined; // the next time it may be there
+    }
+    const pasted = !plain && clip.html ? parsePasted(clip.html, pasteMath ?? null) : null;
     const pictures = plain ? [] : clip.files.filter((f) => f.type.startsWith("image/"));
     // A picture copied in a browser comes both as itself and as HTML with its address;
     // cells copied in Excel come both as a table and as a picture of it.
@@ -4210,7 +4231,7 @@ export function createEditor(
             baseStyle: caretStyle(focus),
             references: features.on("captions"),
             onApply: (s) => {
-              const insert = (): void => dispatch(insertFieldCmd(s, crossRefResolvers()));
+              const insert = (): void => dispatch(insertFieldCmd(s, crossRefResolvers(), s.type === "DATE" ? ownLocale() : undefined));
               if (isReference(s.type)) features.using("captions", () => doc, insert);
               else insert();
             },

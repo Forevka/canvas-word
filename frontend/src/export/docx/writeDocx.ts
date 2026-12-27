@@ -4,7 +4,7 @@
 
 import { fontSchemeId } from "../../import/docx/theme";
 import { strToU8, zipSync, type Zippable } from "fflate";
-import { deriveCitations, fullPageToken, isCaptionStyle, noteFromFile, partMarks, resolveReferences, soundDocument, textOfRuns, withPageNumbers, type Block, type Document, actsOnOpening, parseFieldInstruction } from "@cw/shared";
+import { bodyParagraphs, deriveCitations, fullPageToken, isCaptionStyle, isCounted, noteFromFile, noteRefsIn, partMarks, resolveReferences, soundDocument, textOfRuns, withOneReference, withPageNumbers, type Block, type Document, actsOnOpening, parseFieldInstruction } from "@cw/shared";
 import type { ExportResult, ImageBytes } from "../types";
 import { WarningSink } from "../warnings";
 import { soundWatermark, watermarkSize } from "../../layout/watermark";
@@ -32,10 +32,12 @@ export function writeDocx(
   tocPages?: Map<string, string>,
   /** How wide the column is that a table stands in, where columns differ. In px, by its id. */
   columnOfTable?: ReadonlyMap<string, number>,
+  /** The heights of rows that vertical text makes higher. In px, by the id of the table. */
+  rowRoom?: ReadonlyMap<string, readonly number[]>,
 ): ExportResult {
   // What captions, cross-references and lists read now becomes the result of their fields.
   const pageOf = pagesInWord(soundDocument(model), tocPages);
-  const doc = withPageNumbers(resolveReferences(partMarks(model)).doc, pageOf);
+  const doc = withPageNumbers(withOneReference(resolveReferences(partMarks(model)).doc), pageOf);
   setAutoIgnored(doc.sumParagraphSpacing === true);
   const warnings = new WarningSink();
   const parts: Record<string, string | Uint8Array> = {};
@@ -159,12 +161,14 @@ export function writeDocx(
     citing,
     ensureTocBookmark,
     noteIds: noteNumbers(doc.footnotes, doc.endnotes),
+    ownMarks: new Set((["footnoteRef", "endnoteRef"] as const).flatMap((key) => noteRefsIn(bodyParagraphs(doc), key).filter((r) => !isCounted(r)).map((r) => r.id))),
     parts: carriedParts,
     mode,
     kerned,
     ...(theme !== undefined ? { theme } : {}),
     tableStyles: doc.tableStyles,
     tableRoom: tableRoom(doc.blocks, (i) => (columnOfTable?.get(doc.blocks[i]!.id) ?? 0) * 15 || room(i)),
+    ...(rowRoom ? { rowRoom } : {}),
     evenAndOdd,
     ownEndnotes: endnoteIds.length > 0 && !endnoteIds.some(noteFromFile),
     ...(doc.watermark ? { watermark: { even: evenAndOdd, notOnFirst: !!doc.watermark.notOnFirst } } : {}),
@@ -219,6 +223,7 @@ export function writeDocx(
       ...(theme !== undefined ? { theme } : {}),
       tableStyles: doc.tableStyles,
       tableRoom: tableRoom(blocks, () => textWidth(section)),
+      ...(rowRoom ? { rowRoom } : {}),
       fieldTokens: true, // {page}/{pages} -> live PAGE/NUMPAGES fields in bands
       citing,
     };
@@ -254,7 +259,7 @@ export function writeDocx(
     const notes = doc[kind];
     if (!notes || Object.keys(notes).length === 0) continue;
     const [rels, media] = [new RelManager(), new MediaManager(images, place)];
-    parts[`word/${kind}.xml`] = notesXml(notes, { ...bodyCtx, rels, media });
+    parts[`word/${kind}.xml`] = notesXml(notes, { ...bodyCtx, rels, media, inNote: true });
     writeReferences(`${kind}.xml`, rels, media);
     overrides.push([`/word/${kind}.xml`, CT[kind]]);
     bodyRels.add(REL[kind], `${kind}.xml`);

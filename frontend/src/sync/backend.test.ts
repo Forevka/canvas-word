@@ -37,17 +37,18 @@ describe("no answer", () => {
 
   it("is not what a slow line gives, however long it takes in all", async () => {
     const doc = { section: {}, blocks: [] };
+    const document = 600; // ten times the pause between two pieces
     answer = (res) => void (async () => {
       res.writeHead(200, { "content-type": "application/json" });
-      for (const c of JSON.stringify({ doc, version: 3 }).match(/.{1,6}/g)!) {
+      for (const c of JSON.stringify({ doc, version: 3 }).match(/.{1,3}/g)!) {
         res.write(c);
         await wait(60);
       }
       res.end();
     })();
     const start = Date.now();
-    expect(await loadCollabDocument(new Backend(url, undefined, limits), "d")).toMatchObject({ doc, version: 3 });
-    expect(Date.now() - start).toBeGreaterThan(limits.document);
+    expect(await loadCollabDocument(new Backend(url, undefined, { ...limits, document }), "d")).toMatchObject({ doc, version: 3 });
+    expect(Date.now() - start).toBeGreaterThan(document);
   });
 
   it("from a server that isn't there is told in plain words, and so is one that only fails", async () => {

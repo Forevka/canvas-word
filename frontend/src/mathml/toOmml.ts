@@ -204,6 +204,7 @@ function nodeXml(n: MathNode, look: string): string {
       return el("m:phant", undefined, phantPr + wrap("m:e", n.child));
     }
     case "unknown":
-      return n.omml ?? runXml(look, "?", "p");
+      // Not its `omml`: whoever can edit the document can have put anything there, also a field that acts.
+      return runXml(look, "?", "p");
   }
 }

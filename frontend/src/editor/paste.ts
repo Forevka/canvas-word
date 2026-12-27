@@ -26,6 +26,7 @@ import {
   type Container,
   type CustomBlock,
   type DocPosition,
+  type EquationBlock,
   type Document,
   type GridSlot,
   type ImageBlock,
@@ -38,12 +39,14 @@ import {
   type TableBlock,
   type TableCell,
   type TableGrid,
+  type TableRow,
   insertedSpacing,
   withTableLines,
   pageToken,
 } from "@cw/shared";
 import { struckIn, unstruck } from "../review/struck";
-import type { Pasted, PastedBlock, PastedImage, PastedLevel, PastedTable, PastedText } from "../input/pasteHtml";
+import { DEFAULT_CELL_MARGIN } from "../import/docx/tableWidth";
+import { formulaRun, readable, type Pasted, type PastedBlock, type PastedEquation, type PastedImage, type PastedLevel, type PastedTable, type PastedText } from "../input/pasteHtml";
 import { addSourceOps, citationDef } from "./citations";
 import { headingStyle, withSelectionDeleted } from "./commands";
 import type { Command, EditorState } from "./state";
@@ -53,6 +56,7 @@ import { secondHalf, splitBreakOps } from "./sectionOps";
 export function plainLines(text: string): PastedText[] {
   return text
     .replace(/\r\n?/g, "\n")
+    .replace(/\uFFFC/g, "") // it stands for something that text can't hold
     .split("\n")
     .map((line) => ({ kind: "text", runs: [{ text: line, style: {} }], para: {} }));
 }
@@ -70,6 +74,9 @@ export const pastedImages = (p: Pasted): PastedImage[] => p.blocks.flatMap(image
 
 const textOf = (b: PastedText): string => b.runs.map((r) => r.text).join("");
 
+/** What a cell keeps for its text when its column gets narrow. */
+const MIN_TEXT = 24;
+
 /** A table as lines with tabs, for a place that can't hold one. */
 const asLines = (t: PastedTable): PastedText[] =>
   t.rows.map((r) => ({
@@ -77,7 +84,7 @@ const asLines = (t: PastedTable): PastedText[] =>
     para: {},
     runs: r.flatMap((c, i) => [
       ...(i > 0 ? [{ text: "\t", style: {} }] : []),
-      ...c.blocks.flatMap((b, k) => (b.kind === "text" ? [...(k > 0 ? [{ text: " ", style: {} }] : []), ...b.runs] : [])),
+      ...readable(c.blocks).flatMap((b, k) => (b.kind === "text" ? [...(k > 0 ? [{ text: " ", style: {} }] : []), ...b.runs] : [])),
     ]),
   }));
 
@@ -300,9 +307,11 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
       return made && { ...made, ...insertedSpacing(here) };
     };
     const bibliography = (all: boolean): CustomBlock => ({ kind: "custom", id: freshId(), revision: 0, customType: BIBLIOGRAPHY_BLOCK, data: all ? { all } : {} });
+    const equation = (b: PastedEquation): EquationBlock => ({ kind: "equation", id: freshId(), revision: 0, equation: b.equation, align: b.align ?? "center", ...insertedSpacing(here) });
     const width = options.maxImageWidthPx ?? 480;
     const table = (t: PastedTable): TableBlock => {
-      const built = t.rows.map((r) => ({
+      const built = t.rows.map((r, ri): TableRow => ({
+        ...(t.heights?.[ri] ? { props: { height: t.heights[ri] } } : {}),
         cells: r.map((c): TableCell => {
           const blocks = c.blocks.flatMap((b): Block[] => {
             if (b.kind === "text") return [paragraph(b, true)];
@@ -311,9 +320,11 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
           });
           // A cell needs a place for the caret.
           if (!blocks.some((b) => b.kind === "paragraph")) blocks.push(paragraph({ kind: "text", runs: [{ text: "", style: {} }], para: {} }, true));
+          const margin = { ...DEFAULT_CELL_MARGIN, ...c.padding };
           return {
             id: freshId(),
             blocks,
+            ...((["top", "right", "bottom", "left"] as const).some((side) => margin[side] !== DEFAULT_CELL_MARGIN[side]) ? { margin } : {}),
             ...(c.colSpan ? { colSpan: c.colSpan } : {}),
             ...(c.rowSpan ? { rowSpan: c.rowSpan } : {}),
             ...(c.shading ? { shading: c.shading } : {}),
@@ -322,7 +333,7 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
           };
         }),
       }));
-      const out: TableBlock = { kind: "table", id: freshId(), revision: 0, rows: built, ...(t.align ? { align: t.align } : {}) };
+      const out: TableBlock = { kind: "table", id: freshId(), revision: 0, rows: built, ...(t.align ? { align: t.align } : {}), ...(t.rightToLeft ? { bidiVisual: true } : {}) };
       const grid = buildTableGrid(out);
       const widths = t.widthsPx?.length === grid.cols ? t.widthsPx : columnWidths(grid, (s) => t.rows[s.ri]![s.ci]![t.percent ? "widthPercent" : "widthPx"]);
       const lined = t.rows.some((r) => r.some((c) => c.borders));
@@ -337,8 +348,19 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
       if (widths) {
         const total = widths.reduce((a, b) => a + b, 0);
         out.colFractions = widths.map((w) => w / total);
-        if (t.percent) out.preferredWidth = { type: "pct", value: t.percent };
-        else if (total < width) out.preferredWidth = { type: "px", value: Math.max(1, Math.round(total)) };
+        if (!t.percent && total < width) out.preferredWidth = { type: "px", value: Math.max(1, Math.round(total)) };
+      }
+      if (t.percent) out.preferredWidth = { type: "pct", value: t.percent };
+      // As far as there is room, and to the left no more than Word does to line up its text with the text above.
+      const taken = out.preferredWidth ? (out.preferredWidth.type === "pct" ? (width * out.preferredWidth.value) / 100 : out.preferredWidth.value) : width;
+      const indent = Math.max(-DEFAULT_CELL_MARGIN.left, Math.min(t.indentPx ?? 0, width - taken));
+      if (indent) out.indentPx = indent;
+      for (const s of grid.slots.flat()) {
+        if (!s?.cell.margin) continue;
+        const { left, right } = s.cell.margin;
+        const across = out.colFractions?.slice(s.originCol, s.originCol + s.colSpan).reduce((a, b) => a + b, 0) ?? s.colSpan / grid.cols;
+        const room = Math.max(0, taken * across - MIN_TEXT);
+        if (left + right > room) s.cell.margin = { ...s.cell.margin, left: (left * room) / (left + right), right: (right * room) / (left + right) };
       }
       return withTableLines(out);
     };
@@ -355,12 +377,12 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
     const blocks = pasted.blocks.flatMap((b): PastedBlock[] => {
       if (top || b.kind === "text") return [b];
       images.push(...imagesIn(b));
-      return b.kind === "table" ? asLines(b) : []; // and no list of sources
+      return b.kind === "table" ? asLines(b) : b.kind === "equation" ? [{ kind: "text", runs: [formulaRun(b.equation)], para: {} }] : []; // and no list of sources
     });
 
     // Made before the ops for the lists and styles, because it may add styles.
     const known = sheet;
-    const made = blocks.map((b): Block | null => (b.kind === "text" ? paragraph(b) : b.kind === "table" ? table(b) : b.kind === "image" ? pictureHere(b, width) : bibliography(b.all)));
+    const made = blocks.map((b): Block | null => (b.kind === "text" ? paragraph(b) : b.kind === "table" ? table(b) : b.kind === "image" ? pictureHere(b, width) : b.kind === "equation" ? equation(b) : bibliography(b.all)));
     if (sheet !== known) add({ type: "setStylesheet", stylesheet: sheet });
     for (const def of lists) if (!doc.lists?.[def.id]) add({ type: "setListDefinition", listId: def.id, def });
 

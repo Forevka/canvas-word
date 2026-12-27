@@ -39,6 +39,7 @@ import {
   paragraphAt,
   replaceParagraphAt,
   styleAtRuns,
+  typingStyleAt,
   styleOfCharAt,
   textOfRuns,
   type ParaLocation,
@@ -333,6 +334,7 @@ export function styleEq(a: CharStyle, b: CharStyle): boolean {
     !!a.highlightCleared === !!b.highlightCleared &&
     a.footnoteRef === b.footnoteRef && // adjacent refs must never merge into one run
     a.endnoteRef === b.endnoteRef &&
+    !!a.noteMark === !!b.noteMark &&
     sdtPathEq(a.sdtPath, b.sdtPath) && // content-control boundaries (incl. nesting) survive normalization
     a.fieldId === b.fieldId && // inline-field boundaries survive normalization
     a.equation === b.equation && // inline equations are atomic — never merge (reference identity)
@@ -465,6 +467,14 @@ function restyled(doc: Document, was: Run[], now: Run[]): Run[] {
     }
   }
   return changed ? normalizeRuns(out, out[0]!.style) : now;
+}
+
+/** The style to give along with text that takes the place of [start, end): without one it would
+ *  become part of a field that begins or ends right there, and be gone when that is worked out. */
+export function styleInPlaceOf(runs: Run[], start: number, end: number): CharStyle | undefined {
+  const left = deleteInRuns(runs, start, end);
+  const style = typingStyleAt(left, start);
+  return style === styleAtRuns(left, start) ? undefined : style;
 }
 
 export function insertTextInRuns(runs: Run[], offset: number, text: string, style?: CharStyle): Run[] {

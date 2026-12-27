@@ -10,9 +10,10 @@
 // The caret is a DOM overlay div inside the page placeholder — blinking via CSS
 // animation, so it never triggers a canvas repaint.
 
+import { isFloating } from "../layout/layoutTree";
 import type { LayoutTree, LineBox, Page, PlacedBlock, PlacedShape, PlacedTableCell, PlacedWatermark } from "../layout/layoutTree";
 import type { CaretRect, Rect } from "../layout/geometry";
-import { spaceMarkXs } from "../layout/geometry";
+import { spaceMarkXs, strikesOf } from "../layout/geometry";
 import { BADGE_DOT_RADIUS, BADGE_HEIGHT, EMPTY_DECORATIONS, type ResolvedDecorations } from "../decorations";
 import { boxFor, getBlockType } from "../blockRegistry";
 import { oldPicture } from "../media/oldPictures";
@@ -34,6 +35,9 @@ import {
   leaderWidth,
   normalizeLinkBlue,
   runPaint,
+  drawnSize,
+  MARK_PX,
+  markOffset,
   strikeOffset,
   TOC_LEADER_DASH,
   TOC_LEADER_GAP_PX,
@@ -841,19 +845,24 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
 
     if (page.watermark) paintWatermark(ctx, page.watermark);
 
+    // Word has headers and footers under the text of the page. While one is edited, its text is
+    // over the selection.
+    const bands = [...(page.header ?? []), ...(page.footer ?? [])];
+    ctx.textBaseline = "alphabetic";
+    if (bandEditMode) for (const b of bands) if (isFloating(b)) paintBlock(ctx, b, page.index);
+    for (const b of bands) paintCellFills(ctx, b, page.index);
+    for (const b of bands) paintParaFills(ctx, b, page.index);
+    if (!bandEditMode) for (const b of bands) paintBlock(ctx, b, page.index);
+
     // 1b. table cell background fills — the bottom layer, hoisted out of the
     // block painter so the highlight layers below sit ON TOP of them. Otherwise
     // an opaque cell fill (e.g. a blue header) paints over and buries the
     // selection/search highlights drawn before the blocks.
     for (const block of page.blocks) paintCellFills(ctx, block, page.index);
     for (const block of page.struck ?? []) paintCellFills(ctx, block, page.index);
-    if (page.header) for (const b of page.header) paintCellFills(ctx, b, page.index);
-    if (page.footer) for (const b of page.footer) paintCellFills(ctx, b, page.index);
     // Paragraph shading (w:shd) — same bottom layer as cell fills.
     for (const block of page.blocks) paintParaFills(ctx, block, page.index);
     for (const block of page.struck ?? []) paintParaFills(ctx, block, page.index);
-    if (page.header) for (const b of page.header) paintParaFills(ctx, b, page.index);
-    if (page.footer) for (const b of page.footer) paintParaFills(ctx, b, page.index);
 
     paintHighlights(ctx, (r) => r.pageIndex === page.index);
 
@@ -1013,10 +1022,8 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       }
     }
 
-    // 4. margin-band stories (headers/footers) — pre-laid-out rich blocks,
-    //    painted through the same block painter, outside the selectable tree.
-    if (page.header) for (const b of page.header) paintBlock(ctx, b, page.index);
-    if (page.footer) for (const b of page.footer) paintBlock(ctx, b, page.index);
+    // 4. the text of the header and the footer while one is edited.
+    if (bandEditMode) for (const b of bands) if (!isFloating(b)) paintBlock(ctx, b, page.index);
 
     // 4b. review track-changes overlays (over text): insertion underlines,
     //     deletion strikes, margin change-bars + comment pins.
@@ -1028,12 +1035,12 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         ctx.font = `${Math.round(r.height * 0.7)}px sans-serif`;
         ctx.fillText("¶", r.x + 1, r.y + r.height * 0.78);
       }
-      ctx.fillRect(r.x, r.y + r.height - 2, width, 1.6); // underline at the baseline
+      ctx.fillRect(r.x, r.y + r.height - (r.leading ?? 0) - 2, width, 1.6); // right under the text
     }
     for (const r of reviewDecos.deletes) {
       if (r.pageIndex !== page.index) continue;
       ctx.fillStyle = r.color;
-      ctx.fillRect(r.x, r.y + r.height / 2 - 0.8, r.width, 1.6); // strike through the middle
+      ctx.fillRect(r.x, r.y, r.width, r.height); // see strikeRects
     }
     for (const r of reviewDecos.changeBars) {
       if (r.pageIndex !== page.index) continue;
@@ -1058,7 +1065,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       ctx.lineWidth = 1.1;
       ctx.beginPath();
       for (const r of misspelled) {
-        const y = r.y + r.height - 1;
+        const y = r.y + r.height - (r.leading ?? 0) - 1;
         ctx.moveTo(r.x, y);
         for (let x = 2, up = true; x <= r.width; x += 2, up = !up) ctx.lineTo(r.x + x, up ? y - 2 : y);
       }
@@ -1071,7 +1078,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       if (r.pageIndex !== page.index) continue;
       const t = r.thickness ?? 1.6;
       ctx.fillStyle = r.color;
-      ctx.fillRect(r.x, r.y + r.height - t, r.width, t);
+      ctx.fillRect(r.x, r.y + r.height - (r.leading ?? 0) - t, r.width, t);
     }
     for (const r of decorations.boxes) {
       if (r.pageIndex !== page.index) continue;
@@ -1701,12 +1708,12 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         }
         if (rp.strike) {
           ctx.fillStyle = rp.color;
-          ctx.fillRect(x, baselineY + vShift + strikeOffset(s.fontSizePx), frag.width, th);
+          ctx.fillRect(x, baselineY + vShift + strikeOffset(drawnSize(s)), frag.width, th);
         }
         // Double strikethrough (w:dstrike): two rules straddling the single-strike line.
         if (s.doubleStrikethrough) {
           ctx.fillStyle = rp.color;
-          for (const off of doubleStrikeOffsets(s.fontSizePx)) {
+          for (const off of doubleStrikeOffsets(drawnSize(s))) {
             ctx.fillRect(x, baselineY + vShift + off, frag.width, th);
           }
         }
@@ -1777,7 +1784,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     ctx.fillStyle = color;
     ctx.font = `${Math.round(line.ascent * 0.95)}px sans-serif`;
     ctx.fillText("¶", x, block.y + line.y + line.ascent);
-    ctx.fillRect(x, block.y + line.y + line.height / 2 - 0.8, line.ascent * 0.6, 1.6);
+    ctx.fillRect(x, block.y + line.y + line.ascent + markOffset(line.ascent), line.ascent * 0.6, MARK_PX);
   }
 
   /** Something that a suggestion deleted. */
@@ -1793,7 +1800,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     ctx.save();
     ctx.font = charStyleToFont(marker.style);
     ctx.fillStyle = color;
-    ctx.fillRect(marker.x, y + line.y + line.height / 2 - 0.8, ctx.measureText(marker.text).width, 1.6);
+    ctx.fillRect(marker.x, y + line.y + line.ascent + markOffset(marker.style.fontSizePx), ctx.measureText(marker.text).width, MARK_PX);
     ctx.restore();
   }
 
@@ -1826,10 +1833,8 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     for (const line of block.lines) {
       if (line.fragments.length === 0) continue;
       any = true;
-      const left = Math.min(...line.fragments.map((f) => f.x));
-      const right = Math.max(...line.fragments.map((f) => f.x + f.width));
       ctx.fillStyle = color;
-      ctx.fillRect(block.x + left, block.y + line.y + line.height / 2 - 0.8, right - left, 1.6);
+      for (const s of strikesOf(line)) ctx.fillRect(block.x + s.x, block.y + line.y + s.y, s.right - s.x, MARK_PX);
     }
     if (!any) paintStruckEnd(ctx, block, color);
   }

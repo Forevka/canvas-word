@@ -159,10 +159,10 @@ export interface MathPhantom {
   child: MathNode;
 }
 
-/** Integrity net for constructs outside the supported set: the original source
- *  is kept verbatim so export re-emits it losslessly and nothing is silently
- *  dropped. The typesetter renders a visible placeholder. Reaching this in
- *  practice is a coverage bug to fix, not an accepted fallback. */
+/** Integrity net for constructs outside the supported set. The typesetter renders
+ *  a visible placeholder, and so does every export: `omml` and `mathml` aren't
+ *  written, as whoever can edit the document can have put anything there. Reaching
+ *  this in practice is a coverage bug to fix, not an accepted fallback. */
 export interface MathUnknown {
   type: "unknown";
   omml?: string;
