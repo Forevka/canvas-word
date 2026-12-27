@@ -1,18 +1,18 @@
 // Everything that can stand in a document, cut and pasted: nothing may be different after it.
 import { describe, expect, it } from "vitest";
 import {
-  applyEdit, blankDocument, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, emptyReview, excerptOf, makeDefaultStylesheet, noteFromFile, renumberedNotes, soundDocument, textOfRuns,
+  applyEdit, blankDocument, buildInstruction, CARRIED_OBJECT, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, emptyReview, excerptOf, excerptOfObjects, makeDefaultStylesheet, noteFromFile, renumberedNotes, soundDocument, textOfRuns,
   type Block, type CharStyle, type Document, type Excerpt, type Paragraph, type ReviewLayer, type Run,
 } from "@cw/shared";
 import { everyPlace } from "../everyPlace";
-import { copyRange } from "../input/clipboard";
+import { copyObjects, copyRange } from "../input/clipboard";
 import { readOwn, writeOwn } from "../input/ownClip";
 import { readPasted } from "../input/pasteHtml";
 import * as pasteMath from "../input/pasteMath";
 import { dom } from "../input/test-dom";
-import { deleteBackward } from "./commands";
+import { deleteBackward, deleteImage, removeBlockObject } from "./commands";
 import { insertPasted, plainLines } from "./paste";
-import { insertExcerpt } from "./pasteExcerpt";
+import { insertExcerpt, isObject } from "./pasteExcerpt";
 import type { Command, Transaction } from "./state";
 
 const say = (text: string, style: Partial<CharStyle> = {}): Run => ({ text, style: { ...DEFAULT_CHAR_STYLE, ...style } });
@@ -232,5 +232,64 @@ describe("an object of another program", () => {
     expect(trn.reviewOps).toHaveLength(1);
     expect(JSON.stringify(trn)).not.toMatch(/objectRef|\ufffc|\uFFFC|￼/);
     expect(JSON.stringify(trn).split(NAME)).toHaveLength(4);
+  });
+});
+
+describe("an object that is selected", () => {
+  const objects = whole().blocks.filter(isObject).map((b): [string, Block] => [b.kind, b]);
+  const pick = (doc: Document, id: string, cut = false, review = emptyReview("d")): Excerpt =>
+    readOwn(writeOwn({ ...excerptOfObjects(doc, review, new Set([id])), ...(cut ? { cut } : {}) }, "d"))!.excerpt;
+  const kindsIn = (doc: Document) => doc.blocks.map((b) => (b.kind === "paragraph" ? textOfRuns(b.runs) : b.kind));
+
+  it("is a picture, a shape, an equation or a block of the host", () => expect(new Set(objects.map(([kind]) => kind))).toEqual(new Set(["image", "shape", "equation", "custom"])));
+
+  it.each(objects)("is as before when cut and pasted: %s", (kind, block) => {
+    const doc = around(whole(), block);
+    const { doc: without } = run(doc, ["first", 0], ["first", 0], kind === "image" ? deleteImage(block.id) : removeBlockObject(block.id));
+    expect(kindsIn(without)).toEqual(["First", "End"]);
+    const { doc: again } = run(without, ["end", 0], ["end", 0], insertExcerpt(pick(doc, block.id, true), { review: emptyReview("d"), same: true }));
+    expect(plain(again)).toEqual(plain(doc));
+  });
+
+  it.each(objects)("comes into another document, also into a cell, with its caption staying behind: %s", (kind, block) => {
+    const doc = around(whole(), block, line("caption", say("Figure 1")));
+    const { doc: there } = intoOther(pick(doc, block.id));
+    expect(kindsIn(there)).toEqual(["Fi", kind, "nd"]);
+    const table: Document = { ...elsewhere(), blocks: [{ kind: "table", id: "t", revision: 0, rows: [{ cells: [{ id: "c", blocks: [line("x", say("Find"))] }] }] }] };
+    const cells = intoOther(pick(doc, block.id), table).doc.blocks.flatMap((b) => (b.kind === "table" ? b.rows[0]!.cells[0]!.blocks : []));
+    expect(cells.map((b) => b.kind)).toEqual(["paragraph", kind]);
+    expect(cells[1]!.id).not.toBe(block.id);
+  });
+
+  it("stands beside the first when it stands free on the page", () => {
+    const doc = around(whole(), ...whole().blocks.filter((b) => b.kind === "image"));
+    const image = doc.blocks.find((b) => b.kind === "image")!;
+    let now = doc;
+    const end = (): Place => [now.blocks.at(-1)!.id, 0];
+    for (let i = 0; i < 2; i++) now = run(now, end(), end(), insertExcerpt(pick(doc, image.id), { review: emptyReview("d"), same: true })).doc;
+    const [first, ...copies] = now.blocks.flatMap((b) => (b.kind === "image" && b.anchor ? [b.anchor.offsetXPx] : []));
+    expect(copies.map((x) => x - first!).sort((a, b) => a - b)).toEqual([12, 24]);
+  });
+
+  it("leaves a control behind that has more in it, and takes its own", () => {
+    const image = whole().blocks.find((b) => b.kind === "image")!;
+    const controls = { sdts: { all: { type: "richText" as const }, own: { type: "richText" as const } } };
+    const doc = around({ ...whole(), ...controls }, { ...image, sdtPath: ["all", "own"] }, { ...line("beside", say("beside")), sdtPath: ["all"] });
+    const { doc: part } = excerptOfObjects(doc, emptyReview("d"), new Set([image.id]));
+    expect(part.blocks[0]!.sdtPath).toEqual(["own"]);
+    expect(Object.keys(part.sdts!)).toEqual(["own"]);
+  });
+
+  it("is itself for other programs, or its text or name", () => {
+    const shape = whole().blocks.find((b) => b.kind === "shape")!;
+    const chart: Block = { kind: "custom", id: "ch", revision: 0, customType: CARRIED_OBJECT, data: { label: "Chart", alt: "Sales", widthPx: 9, heightPx: 9, align: "left", xml: "", parts: {} } };
+    const { text: _, alt: __, ...bare } = shape;
+    const doc = around(whole(), chart, { ...shape, id: "said", text: { ...shape.text!, blocks: [line("in", say("Said"))] } }, { ...bare, id: "bare" }, ...whole().blocks.filter((b) => b.kind === "equation"));
+    const copy = (...ids: string[]) => copyObjects(doc, emptyReview("d"), new Set(ids));
+    expect(copy("ch")).toMatchObject({ text: "Chart: Sales", html: expect.stringContaining("Chart: Sales") });
+    expect(copy("said").text).toBe("Said");
+    expect(copy("bare").text).not.toBe("");
+    expect(copy("ch", "said").text).toBe("Chart: Sales\nSaid");
+    expect(copy(doc.blocks.find((b) => b.kind === "equation")!.id).html).toContain("<math");
   });
 });

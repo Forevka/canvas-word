@@ -77,6 +77,8 @@ export interface SelectionControllerDeps {
   focusProxy(): void;
   /** Delete the current selection (Ctrl+X after the copy half). */
   onDeleteSelection(): void;
+  /** After it was put on the clipboard. */
+  onCopied(copied: Copied): void;
   /** Story-edit scope (header/footer mode). Null = editing the body. */
   getStory(): BandScope | null;
   /** Enter (band+page) or exit (null) story mode; triggers relayout + dimming. */
@@ -951,6 +953,7 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
     if (!copied) return false;
     putOn(ev.clipboardData, copied);
     ev.preventDefault();
+    deps.onCopied(copied);
     return true;
   };
 

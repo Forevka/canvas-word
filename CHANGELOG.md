@@ -279,6 +279,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Formulas can be copied and pasted**, between documents, to and from Word and from web pages: they were a character that
   shows nothing, or missing. As plain text they are LaTeX. An object such as a formula of MathType can be moved and copied
   in its document; anywhere else its name is pasted.
+- **A selected picture, shape, text box, chart or equation can be cut and copied**, with Ctrl+C, in the menu and the ribbon: nothing
+  happened, and the old clipboard was pasted. A picture is there as a PNG too, for programs that take only that. Pasting while
+  one is selected puts it behind that one.
 - Footnotes and endnotes in the same paragraph no longer change the text beside them when both get other numbers and one
   gets longer, from 9 to 10.
 - **Formulas of MathType and other embedded objects of a .docx were left out, and gone in the file that was saved.** They stay
