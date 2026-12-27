@@ -29,14 +29,17 @@ function shape(height: number, across: [string, string], down: [string, string],
     `<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext ${size}/></a:xfrm><a:prstGeom prst="rect"/><a:solidFill><a:srgbClr val="0000FF"/></a:solidFill></wps:spPr><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>`
   );
 }
+/** The same as `shape`, but text runs beside it. */
+const square = (height: number, across: [string, string]): string => shape(height, across, ["paragraph", at(0)]).replace("<wp:wrapNone/>", `<wp:wrapSquare wrapText="bothSides"/>`);
+const vml = (style: string, more = ""): string => `<w:r><w:pict><v:rect style="position:absolute;width:30pt;${style}" fillcolor="#0000ff">${more}</v:rect></w:pict></w:r>`;
 const at = (px: number): string => `<wp:posOffset>${px * EMU}</wp:posOffset>`;
 
 /** A page of 800 by 1000 px with margins of 100, and 50 to the header and the footer. */
-function letter(header: string, footer = p("Foot")): Document {
+function letter(header: string, footer = p("Foot"), lines = LINES): Document {
   const file = makeDocx({
     "[Content_Types].xml": CONTENT_TYPES_XML,
     "word/document.xml": documentXml(
-      LINES.map((l) => p(l)).join("") +
+      lines.map((l) => p(l)).join("") +
         `<w:sectPr><w:headerReference w:type="default" r:id="h"/><w:footerReference w:type="default" r:id="f"/><w:pgSz w:w="12000" w:h="15000"/><w:pgMar w:top="1500" w:right="1500" w:bottom="1500" w:left="1500" w:header="750" w:footer="750"/></w:sectPr>`,
     ),
     "word/_rels/document.xml.rels": relsXml([{ id: "h", type: REL_TYPES.header, target: "header1.xml" }, { id: "f", type: REL_TYPES.footer, target: "footer1.xml" }]),
@@ -92,6 +95,75 @@ describe("a shape in front of or behind the text of a header or footer", () => {
     const blue = pages[0]!.indexOf("0 0 1 scn");
     expect(blue).toBeGreaterThan(0);
     expect(blue).toBeLessThan(pages[0]!.indexOf("BT"));
+  });
+});
+
+describe("a shape from an old file (VML) in a header", () => {
+  it("floats where it says", () => {
+    const [page] = layout(letter(p("Letterhead", vml("margin-left:-37.5pt;margin-top:-15pt;height:900pt;z-index:-251658240"))));
+    expect(floatOf(page!.header)).toMatchObject({ x: 50, y: 30, shape: { height: 1200, behind: true } });
+    expect(textOf(page!.blocks)).toEqual(LINES);
+    const [other] = layout(letter(p("Letterhead", vml("height:75pt;z-index:1;mso-position-horizontal:right;mso-position-horizontal-relative:margin;margin-top:15pt;mso-position-vertical-relative:page"))));
+    expect(floatOf(other!.header)).toMatchObject({ x: 660, y: 20, shape: { front: true } });
+  });
+
+  it("has text beside it", () => {
+    const [page] = layout(letter(p("Letterhead", vml("height:15pt;margin-left:0", `<w10:wrap type="square"/>`))));
+    expect(page!.header!.find((b) => b.lines.length > 0)).toMatchObject({ x: 150, y: 50 });
+  });
+});
+
+describe("a shape with text beside it in a header", () => {
+  it.each([[0, 100, 150], [500, 600, 100]])("leaves the text its height (at %i px)", (offset, x, textX) => {
+    const [page] = layout(letter(p("Letterhead", square(40, ["column", at(offset)]))));
+    expect(floatOf(page!.header)).toMatchObject({ x, y: 50 });
+    expect(page!.header!.find((b) => b.lines.length > 0)).toMatchObject({ x: textX, y: 50 });
+    expect(page!.contentTopPx).toBe(100);
+  });
+
+  it("two stand side by side, and the text of the page runs beside them", () => {
+    const [page] = layout(letter(p("Letterhead", square(90, ["column", at(0)]) + square(80, ["column", at(60)]))));
+    expect(page!.header!.filter((b) => b.shape).map((b) => [b.x, b.y])).toEqual([[100, 50], [160, 50]]);
+    expect(page!.contentTopPx).toBe(100);
+    expect(textOf(page!.blocks)).toEqual(LINES);
+    const starts = page!.blocks.flatMap((b) => b.lines.map((l) => [b.y + l.y, b.x + l.fragments[0]!.x]));
+    expect(starts[0]).toEqual([100, 210]);
+    expect(starts.filter(([y]) => y! >= 140).every(([, x]) => x === 100)).toBe(true);
+  });
+
+  it("so does text that goes on to the next page", () => {
+    const pages = layout(letter(p("Letterhead", square(90, ["column", at(0)])), undefined, ["word ".repeat(1500)]));
+    expect(pages.length).toBeGreaterThan(1);
+    for (const { blocks } of pages) expect(blocks[0]!.x + blocks[0]!.lines[0]!.fragments[0]!.x).toBe(150);
+  });
+
+  it("the text of the page runs on both sides of one in the middle", () => {
+    const [page] = layout(letter(p("Letterhead", square(90, ["column", at(280)])), undefined, ["word ".repeat(60)]));
+    const starts = page!.blocks[0]!.lines[0]!.fragments.map((f) => page!.blocks[0]!.x + f.x);
+    expect(Math.min(...starts)).toBe(100);
+    expect(starts).toContain(430);
+    expect(starts.some((x) => x > 380 && x < 430)).toBe(false);
+  });
+
+  it("one in the side margin takes nothing from the text", () => {
+    const [page] = layout(letter(p("Letterhead", square(900, ["page", at(20)]))));
+    expect(floatOf(page!.header)).toMatchObject({ x: 20, y: 50 });
+    expect(page!.header!.find((b) => b.lines.length > 0)).toMatchObject({ x: 100, y: 50 });
+    expect(page!.blocks[0]!.lines[0]!.fragments[0]!.x).toBe(0);
+  });
+
+  it("is written as it was read", () => {
+    const header = p("Letterhead", square(40, ["page", at(20)]));
+    const saved = strFromU8(unzipSync(writeDocx(letter(header)).bytes)["word/header1.xml"]!);
+    expect(saved).toContain('<wp:positionH relativeFrom="page">');
+    expect(saved).toContain("<wp:wrapSquare");
+  });
+
+  it("doesn't take the page if it is as tall as that", () => {
+    const pages = layout(letter(p("Letterhead", square(1300, ["column", at(-50)]))));
+    expect(pages).toHaveLength(1);
+    expect(textOf(pages[0]!.blocks)).toEqual(LINES);
+    expect(textOf(pages[0]!.header)).toEqual(["Letterhead"]);
   });
 });
 

@@ -1486,6 +1486,11 @@ const TOC_GUTTER = 48; // right gutter reserved on TOC entries for the page numb
 
 const BAND_KEYS = ["header", "footer", "headerFirst", "headerEven", "footerFirst", "footerEven"] as const;
 
+/** Between a picture and the text beside it, and the narrowest text there. */
+const FLOAT_GUTTER = 10;
+const BESIDE_MIN_PX = 40;
+/** Word has text on both sides of a picture where each is wider than an inch. */
+const BOTH_SIDES_PX = 96;
 /** The least height for text between a header and a footer. */
 const MIN_TEXT_HEIGHT_PX = 24;
 /** How much of the page a header or footer takes at most when both leave less. Word shows no more
@@ -1786,6 +1791,20 @@ function layoutDocument(
     return p;
   };
 
+  const pickBand = (
+    ps: SectionProps,
+    kind: "header" | "footer",
+    firstOfSection: boolean,
+    even: boolean,
+  ): { blocks: Block[]; source: (typeof BAND_KEYS)[number] } | null => {
+    const first = kind === "header" ? ps.headerFirst : ps.footerFirst;
+    const evenB = kind === "header" ? ps.headerEven : ps.footerEven;
+    if (firstOfSection && first) return { blocks: first, source: kind === "header" ? "headerFirst" : "footerFirst" };
+    if (even && evenB) return { blocks: evenB, source: kind === "header" ? "headerEven" : "footerEven" };
+    const base = ps[kind];
+    return base ? { blocks: base, source: kind } : null;
+  };
+
   let page = mkPage();
   pages.push(page);
   let y = contentTop;
@@ -1883,7 +1902,7 @@ function layoutDocument(
     y = regionTop = contentTop; // note: space-before is suppressed at the top of a page (Word behavior)
     limitY = limit?.page === page.index ? regionTop + limit.height : Infinity;
     columnsEnd = textEnd = 0;
-    floats = []; // floats never cross pages (or columns)
+    floats = headerFloats(); // floats never cross pages (or columns)
   };
 
   /** Flow advance: next column, or next page when columns are exhausted. What an empty
@@ -1894,7 +1913,7 @@ function layoutDocument(
       setColumn(colIdx + 1);
       // Where the columns begin at the top of the page, space there is left out, as in Word.
       y = regionTop + (regionTop > contentTop ? toCome : 0);
-      floats = [];
+      floats = headerFloats();
     } else {
       hardPage();
     }
@@ -1920,7 +1939,7 @@ function layoutDocument(
     noteWidth = contentWidth;
     setColumn(0);
     y = regionTop = contentTop;
-    floats = [];
+    floats = headerFloats();
   };
 
   /** Section boundary: start the next section's first page. An EMPTY current
@@ -2294,12 +2313,33 @@ function layoutDocument(
   interface Float {
     left: number;
     right: number;
+    /** Only for one that begins below the text there is. */
+    top?: number;
     bottom: number;
     side: "left" | "right" | "center";
   }
-  let floats: Float[] = [];
-  const FLOAT_GUTTER = 10;
+  /** What of the header the text of the page, or of the one after it, runs round, as in Word. */
+  const headerFloats = (next = 0): Float[] => {
+    const first = !next && (page.index === 0 || pageSections[page.index - 1] !== sec) && !startedMidPage.has(sec);
+    const blocks = pickBand(sec, "header", first, (page.number + next) % 2 === 0)?.blocks;
+    if (!blocks?.some((b) => (b.kind === "image" || b.kind === "shape") && b.wrap === "square")) return [];
+    const band = layoutBandCached(blocks, contentWidth, contentX, PROBE_PAGE, 999, bandProbeCache!, false, 999, undefined);
+    const y0 = headerBandTop(sec, band.height);
+    let inMiddle = false; // the text can have only one on both of its sides
+    return [...band.beside].flatMap((b): Float[] => {
+      const a = band.anchors.get(b);
+      const at = a ? anchoredAt(a, sec, page, b.x, b.y + y0) : { x: b.x, y: b.y + y0 };
+      const { width, height } = (b.image ?? b.shape)!;
+      const [right, bottom] = [at.x + width, at.y + height];
+      if (bottom <= contentTop || at.x >= contentX + contentWidth || right <= contentX) return [];
+      const [before, after] = [at.x - contentX, contentX + contentWidth - right];
+      const side = !inMiddle && Math.min(before, after) > BOTH_SIDES_PX ? "center" : before > after ? "right" : "left";
+      inMiddle ||= side === "center";
+      return [{ left: at.x, right, top: at.y - MIN_LINE, bottom, side }];
+    });
+  };
   const MIN_LINE = 24; // the narrowest line beside a picture
+  let floats: Float[] = headerFloats();
 
   /** Line box available at vertical position yy within the CURRENT column, shrunk by
    *  active floats. Left/right floats shrink one edge; a centered float carves the
@@ -2310,7 +2350,7 @@ function layoutDocument(
     let x1 = colX() + colWidth;
     let center: Float | undefined;
     for (const f of floats) {
-      if (yy >= f.bottom) continue;
+      if (yy >= f.bottom || yy < (f.top ?? 0)) continue;
       if (f.side === "left") x0 = Math.max(x0, f.right + FLOAT_GUTTER);
       else if (f.side === "right") x1 = Math.min(x1, f.left - FLOAT_GUTTER);
       else center = f; // at most one centered float carves the middle
@@ -2329,7 +2369,7 @@ function layoutDocument(
     return { x0, width: Math.max(0, x1 - x0) };
   };
 
-  const floatsActiveAt = (yy: number): boolean => floats.some((f) => f.bottom > yy);
+  const floatsAt = (yy: number): Float[] => floats.filter((f) => f.bottom > yy && yy >= (f.top ?? 0));
 
   /** wp:anchor + wp:wrapNone: an absolutely-positioned behind/in-front image.
    *  Positioned at its offset from the relativeFrom origin; it does NOT advance
@@ -2529,8 +2569,10 @@ function layoutDocument(
         let top = y;
         let box = lineBoxAt(top);
         // Too narrow for a few letters: the text goes on below the picture.
-        while (box.width - indents < MIN_LINE && floatsActiveAt(top)) {
-          top = Math.min(...floats.filter((f) => f.bottom > top).map((f) => f.bottom));
+        while (box.width - indents < MIN_LINE && floatsAt(top).length > 0) {
+          const below = Math.min(...floatsAt(top).map((f) => f.bottom));
+          if (below + MIN_LINE > bottomY() && !colHasContent()) floats = []; // it fills the page: the text runs over it
+          else top = below;
           box = lineBoxAt(top);
         }
         const bl = breakNextLine(
@@ -2872,7 +2914,7 @@ function layoutDocument(
       toCome = over;
       // It can't flow beside a float as text does, so it goes below any that is still there, or
       // they would lie on top of each other (#201).
-      for (const f of floats) if (f.bottom > y) y = f.bottom;
+      for (const f of floatsAt(y)) if (f.top === undefined || f.bottom + MIN_LINE < contentBottom) y = Math.max(y, f.bottom);
       if (m.kind === "image") placeImage(m.block, m.line);
       else if (m.kind === "shape") placeShape(m.block, m.line);
       else if (m.kind === "equation") placeEquation(m.block, m.box, m.line);
@@ -2908,7 +2950,8 @@ function layoutDocument(
 
     // Float-affected paragraphs re-break per line with float-shrunk widths —
     // bypassing the precomputed full-width lines (and widow/orphan rules).
-    if (floatsActiveAt(y)) {
+    const end = y + totalHeight(lines);
+    if (floats.some((f) => f.bottom > y && (f.top ?? 0) < end) || (end > bottomY() && headerFloats(1).length > 0)) {
       // Room for the borders beside a float too.
       y += paraBorderReserveTop(block);
       placeParagraphFloating(block);
@@ -3353,20 +3396,6 @@ function layoutDocument(
   // uses ITS section's bands and geometry (sections inherit doc.section bands
   // unless their patch overrides them); the First variant overrides on a
   // section's first page, the Even variant on even page NUMBERS (Word).
-  const pickBand = (
-    ps: SectionProps,
-    kind: "header" | "footer",
-    firstOfSection: boolean,
-    even: boolean,
-  ): { blocks: Block[]; source: (typeof BAND_KEYS)[number] } | null => {
-    const first = kind === "header" ? ps.headerFirst : ps.footerFirst;
-    const evenB = kind === "header" ? ps.headerEven : ps.footerEven;
-    if (firstOfSection && first) return { blocks: first, source: kind === "header" ? "headerFirst" : "footerFirst" };
-    if (even && evenB) return { blocks: evenB, source: kind === "header" ? "headerEven" : "footerEven" };
-    const base = ps[kind];
-    return base ? { blocks: base, source: kind } : null;
-  };
-
   if (pageSections.some((s) => BAND_KEYS.some((k) => s[k]))) {
     const bandCache = new PrepareCache();
     const sectionPages = new Map<SectionProps, number>();
@@ -3378,7 +3407,7 @@ function layoutDocument(
       const cut = limit !== undefined && band.height > limit;
       const y0 = topOf(ps, cut ? limit : band.height);
       return reorderAnchoredLayers(
-        (cut ? cutBand(band.placed, limit) : band.placed).map((b) => {
+        (cut ? cutBand(band, limit) : band.placed).map((b) => {
           const a = band.anchors.get(b);
           return a ? { ...b, ...anchoredAt(a, ps, pg, b.x, b.y + y0) } : shiftPlaced(b, y0);
         }),
@@ -3524,6 +3553,8 @@ function substituteBlock(b: Block, page: PageNumber, pages: number, sectionPages
 interface BandLayout {
   placed: PlacedBlock[];
   height: number;
+  /** The pictures and shapes that text runs beside. They take no height. */
+  beside: Set<PlacedBlock>;
   anchors: Map<PlacedBlock, NonNullable<ImageBlock["anchor"]>>;
 }
 
@@ -3541,6 +3572,18 @@ function layoutBand(
   const getBandLines: GetLines = Object.assign((p: Paragraph, w: number) => paragraphLines(p, w, bandCache), { longestWord: longestWordIn(bandCache) });
   const placed: PlacedBlock[] = [];
   const anchors: BandLayout["anchors"] = new Map();
+  const beside = new Set<PlacedBlock>();
+  /** Those of them that this column's text stands beside; `inner` is how far they go into it. */
+  const floats: { side: "left" | "right"; inner: number; top: number; bottom: number }[] = [];
+  const standAt = (y: number): typeof floats => floats.filter((f) => f.bottom > y && f.top < y + FLOAT_GUTTER);
+  /** What those that stand at `y` take from the left and the right of the band. */
+  const taken = (side: "left" | "right"): number => standAt(y).reduce((px, f) => (f.side === side ? Math.max(px, f.inner + FLOAT_GUTTER) : px), 0);
+  const runBeside = (block: PlacedBlock, x: number, top: number, b: ImageBlock | ShapeBlock): void => {
+    const side = x + b.widthPx / 2 > width / 2 ? "right" : "left";
+    const inner = side === "left" ? x + b.widthPx : width - x;
+    if (inner > 0) floats.push({ side, inner, top, bottom: top + b.heightPx });
+    beside.add(block);
+  };
   let y = 0;
   joinBoxes(blocks);
   spaceParagraphs(blocks);
@@ -3548,9 +3591,12 @@ function layoutBand(
     const b = rawMode ? original : substituteBlock(original, page, pageCount, sectionPages, fields);
     if (b.kind === "paragraph") {
       y += spaceAbove(b);
-      const room = width - b.style.indentLeftPx - (b.style.indentRightPx ?? 0);
+      const roomHere = (): number => width - taken("left") - taken("right") - b.style.indentLeftPx - (b.style.indentRightPx ?? 0);
+      // Too narrow for text: below the first of them that ends.
+      while (roomHere() < BESIDE_MIN_PX && standAt(y).length > 0) y = Math.min(...standAt(y).map((f) => f.bottom));
+      const room = roomHere();
       const lines = getBandLines(b, room);
-      const bandPara: PlacedBlock = { blockId: b.id, x: originX + b.style.indentLeftPx, y, firstLineIndex: 0, lines };
+      const bandPara: PlacedBlock = { blockId: b.id, x: originX + taken("left") + b.style.indentLeftPx, y, firstLineIndex: 0, lines };
       decorate(bandPara, b, room, totalLinesHeight(lines));
       placed.push(bandPara);
       y += totalLinesHeight(lines) + spaceBelow(b);
@@ -3562,6 +3608,17 @@ function layoutBand(
       else float.image = { src: b.src, width: b.widthPx, height: b.heightPx, ...layer, ...(b.crop ? { crop: b.crop } : {}), ...(b.rotation ? { rotation: b.rotation } : {}) };
       anchors.set(float, b.anchor);
       placed.push(float);
+      if (b.wrap === "square") {
+        if (b.anchor.relFromH === "column" && b.anchor.relFromV === "paragraph") runBeside(float, b.anchor.offsetXPx, y + b.anchor.offsetYPx, b);
+        else beside.add(float);
+      }
+    } else if ((b.kind === "image" || b.kind === "shape") && b.wrap === "square" && b.align !== "center") {
+      const x = b.align === "right" ? width - b.widthPx - taken("right") : taken("left");
+      const block: PlacedBlock = { blockId: b.id, x: originX + x, y, firstLineIndex: 0, lines: [] };
+      if (b.kind === "shape") block.shape = placedShapeOf(b);
+      else block.image = { src: b.src, width: b.widthPx, height: b.heightPx, ...(b.crop ? { crop: b.crop } : {}), ...(b.rotation ? { rotation: b.rotation } : {}) };
+      runBeside(block, x, y, b);
+      placed.push(block);
     } else if (b.kind === "image") {
       const slack = width - b.widthPx;
       const x = originX + (b.align === "center" ? slack / 2 : b.align === "right" ? slack : 0);
@@ -3604,14 +3661,14 @@ function layoutBand(
       y += m.height;
     }
   }
-  return { placed, height: y, anchors };
+  return { placed, height: y, beside, anchors };
 }
 
 /** What of a band lies above `limit`. */
-function cutBand(placed: PlacedBlock[], limit: number): PlacedBlock[] {
+function cutBand({ placed, beside }: BandLayout, limit: number): PlacedBlock[] {
   const fits = (bottom: number): boolean => bottom <= limit + 0.5;
   return placed.flatMap((b): PlacedBlock[] => {
-    if (isFloating(b)) return [b];
+    if (isFloating(b) || beside.has(b)) return [b];
     if (b.lines.length > 0) {
       const lines = b.lines.filter((l) => fits(b.y + l.y + l.height));
       return lines.length === b.lines.length ? [b] : lines.length > 0 ? [{ ...b, lines }] : [];

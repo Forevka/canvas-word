@@ -58,26 +58,50 @@ export const carriedAnchor = (xml: string, align: ImageBlock["align"]): Carried 
 /** In `carried`: where a float was put that the file only aligns. */
 const SETTLED = "wp:settled";
 
-/** A float that the file aligns with the page or its margins ("right", "bottom") has an offset
- *  here, so it needs the page. */
-export function settleAligned(blocks: Block[], s: SectionProps): void {
+/** A float in a header or footer that the file aligns with the page or its margins ("right",
+ *  "bottom") has an offset here, so it needs the page. One that text runs beside stands where the
+ *  file has it, too: from its column, and from its paragraph if that is the first of a header. */
+export function settleAligned(blocks: Block[], s: SectionProps, inHeader: boolean): void {
   const { top, right, bottom, left } = s.marginPx;
   const across = { page: s.pageWidthPx, leftMargin: left, rightMargin: right };
   const down = { page: s.pageHeightPx, topMargin: top, bottomMargin: bottom, margin: s.pageHeightPx - top - bottom };
   for (const b of blocks) {
     if (b.kind !== "image" && b.kind !== "shape") continue;
-    const { anchor, carried } = b;
+    const { carried } = b;
     const xml = carried?.["wp:anchor"];
-    if (!anchor || !xml) continue;
+    if (!xml) continue;
+    const beside = b.wrap === "square";
+    if (beside) b.anchor = besideAnchor(xml);
+    const { anchor } = b;
+    if (!anchor) continue;
     const alignOf = (tag: "H" | "V"): number => ({ center: 0.5, right: 1, bottom: 1 })[new RegExp(`<wp:position${tag}[^>]*>\\s*<wp:align>(center|right|bottom)<`).exec(xml)?.[1] ?? ""] ?? 0;
     const width = (across as Partial<Record<string, number>>)[anchor.relFromH] ?? s.pageWidthPx - left - right;
     const height = (down as Partial<Record<string, number>>)[anchor.relFromV];
     const [h, v] = [alignOf("H"), height === undefined ? 0 : alignOf("V")];
-    if (!h && !v) continue;
+    if (!h && !v && !beside) continue;
     if (h) anchor.offsetXPx = round2((width - b.widthPx) * h);
     if (v) anchor.offsetYPx = round2((height! - b.heightPx) * v);
+    if (beside) {
+      const fromLeft: Partial<Record<string, number>> = { page: -left, leftMargin: -left, rightMargin: s.pageWidthPx - left - right };
+      anchor.offsetXPx = round2(anchor.offsetXPx + (fromLeft[anchor.relFromH] ?? 0));
+      anchor.relFromH = "column";
+      const fromTop = ({ page: 0, topMargin: 0, margin: top } as Partial<Record<string, number>>)[anchor.relFromV];
+      const isFirst = !blocks.slice(0, blocks.indexOf(b)).some((o) => (o.kind !== "image" && o.kind !== "shape") || !o.anchor);
+      if (anchor.relFromV === "line") anchor.relFromV = "paragraph";
+      else if (fromTop !== undefined && inHeader && isFirst && s.headerDistancePx !== undefined) {
+        anchor.offsetYPx = round2(anchor.offsetYPx + fromTop - s.headerDistancePx);
+        anchor.relFromV = "paragraph";
+      }
+    }
     b.carried = { ...carried, [SETTLED]: `${anchor.offsetXPx},${anchor.offsetYPx}` };
   }
+}
+/** Where one that text runs beside stands. */
+function besideAnchor(xml: string): NonNullable<ImageBlock["anchor"]> | undefined {
+  const read = rootEl(parseXml(xml, "document.xml"), "wp:anchor");
+  if (!read) return undefined;
+  const [h, v] = [el(read, "wp:positionH"), el(read, "wp:positionV")];
+  return { behind: false, offsetXPx: round2(emuToPx(posOffsetEmu(h))), offsetYPx: round2(emuToPx(posOffsetEmu(v))), relFromH: relFromH(h), relFromV: relFromV(v), z: numAttr(read, "relativeHeight") ?? 0 };
 }
 
 /** The anchor as it was read, if the block still stands so. */
@@ -95,7 +119,7 @@ export function anchorAsRead(b: ImageBlock | ShapeBlock): XmlNode | undefined {
   const now = b.anchor;
   const settled = b.carried![SETTLED]?.split(",").map(Number);
   if (float && settled) [float.offsetXEmu, float.offsetYEmu] = [settled[0]! * 9525, settled[1]! * 9525];
-  if (!float) return !now && (b.wrap ?? "block") === wrap ? anchor : undefined;
+  if (!float) return (now ? settled?.[0] === now.offsetXPx && settled[1] === now.offsetYPx : true) && (b.wrap ?? "block") === wrap ? anchor : undefined;
   const same = now && now.behind === float.behind && now.relFromH === float.relFromH && now.relFromV === float.relFromV && now.offsetXPx === round2(emuToPx(float.offsetXEmu)) && now.offsetYPx === round2(emuToPx(float.offsetYEmu));
   return same ? anchor : undefined;
 }

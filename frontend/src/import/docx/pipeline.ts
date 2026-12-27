@@ -340,7 +340,7 @@ function mapStory(
   const ir = parseHeaderFooterXml(xml, rel.target, warnings, sdts, found, fields);
   const media = mediaFor(partRels);
   const blocks = mapper.mapBlocks(ir, media, linkResolverFor(partRels));
-  settleAligned(blocks, section);
+  settleAligned(blocks, section, /<w:hdr[\s>]/.test(xml));
   for (const w of found) {
     const mapped = mapWatermark(w, section, media);
     if (mapped) watermarks.push(mapped);

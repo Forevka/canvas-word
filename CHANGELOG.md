@@ -254,6 +254,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   down the side of a letterhead, was given room in the header: a letter of one page had 54, all without its text. It
   takes none now and stands where the file puts it, under the text of the page. Where a header or footer is too tall
   itself, 40 % of the page is shown of it, as in Word, and the text keeps the rest. While you edit it, all of it is there.
+- A picture or shape that text runs beside takes no height in a header or footer either: it stands where the file has it, such as
+  two logos side by side, with the header's text beside it, and the text of the page runs round what hangs out of the header.
+- Shapes and pictures in old Word files (VML) float where the file puts them. They stood in the text and took its room.
 - Page numbers in headers and footers have the size and the font of the text around them in Word.
 - A turned picture or shape in line with the text has room for its corners, as in Word. In saved files Word no longer cuts them off.
 - SVG pictures show in Word. They were saved as PNG files, which Word shows as an empty frame; files saved so are read rightly now.
