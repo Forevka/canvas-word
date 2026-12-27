@@ -43,6 +43,14 @@ describe("non-breaking spaces on a justified line", () => {
     expect(c.ctx.wordSpacing).toBe("7px"); // for what is drawn after it
   });
 
+  it("what follows a tick is where it was measured, with the kerning across the space", () => {
+    const c = canvas();
+    const plain = c.ctx.measureText.bind(c.ctx);
+    c.ctx.measureText = (t: string) => ({ width: plain(t).width - (t.includes(" A") ? 3 : 0) }) as TextMetrics;
+    fillInColors(c.ctx, "b \u2705 A", 100, 0, "#000");
+    expect(c.drawn).toEqual([["b ", 100], ["\u2705 ", 120], ["A", 137]]);
+  });
+
   it("leaves a line that is not justified in one piece", () => {
     const c = canvas();
     fillJustified(c.ctx, TEXT, 0, 0, 0, false);
