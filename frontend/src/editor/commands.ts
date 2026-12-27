@@ -1,6 +1,7 @@
 // Commands: pure (state) -> Transaction | null. The keymap, the IME proxy, and
 // (later) toolbar buttons all dispatch through these.
 
+import { hasRtlChars } from "../layout/bidi";
 import type { Block, CellBorder, CellBorders, CharStyle, EquationBlock, FieldDef, FieldSpec, ImageBlock, MathEquation, ParaStyle, Paragraph, Run, RowProps, SdtProps, SectionBreakType, SdtType, ShapeBlock, ShapeGroupChild, ShapePreset, ShapeTextBody, TableBlock, TableCell, TableRow, TableStyle, TocOptions, TocSwitches, Watermark } from "@cw/shared";
 import { bakeTableStyleRows, DEFAULT_TBL_LOOK, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "@cw/shared";
 import { buildTocParagraphs, keepTocBreaks, sameContent, buildTocInstruction, buildInstruction, evaluateField, applyOps, isDerivedField, isForeignField, isMergeField, resolveReferences } from "@cw/shared";
@@ -340,8 +341,14 @@ export function insertText(text: string, origin: TransactionOrigin = "typing"): 
     // A pending toggle at a collapsed caret styles the next typed text.
     const block = blockById(state.doc, base.at.blockId);
     const inherited = block ? besideForm(state.doc, block, typingStyleAt(block.runs, base.at.offset)) : undefined;
-    if (inherited && (state.pendingStyle || styleAtRuns(block!.runs, base.at.offset) !== inherited)) {
-      op.style = { ...inherited, ...state.pendingStyle };
+    // Latin, digits and signs typed behind Hebrew aren't from the right because what is before them is.
+    let typed = inherited;
+    if (typed?.rtl && !hasRtlChars(text)) {
+      const { rtl: _, ...rest } = typed;
+      typed = rest;
+    }
+    if (typed && (state.pendingStyle || styleAtRuns(block!.runs, base.at.offset) !== typed)) {
+      op.style = { ...typed, ...state.pendingStyle };
     }
     base.ops.push(op);
     return tr(base.ops, caret(base.at.blockId, base.at.offset + text.length), origin);
@@ -2200,6 +2207,15 @@ function insertBlockAtCaret(state: EditorState, makeBlock: () => Block): Transac
     return tr([{ type: "insertBlock", index: end + 1, block }], nextSel, "command");
   }
 
+  // A picture at the start of a paragraph goes in front of it, without an empty line, and takes the
+  // place of an empty one. A break before the paragraph has to stay before the picture: split there.
+  if (block.kind === "image" && at.offset === 0 && here.kind === "paragraph" && !here.style.pageBreakBefore && !here.style.columnBreakBefore) {
+    const next = blocks[bi + 1];
+    const front: Op = { type: "insertBlock", index: bi, block };
+    if (textOfRuns(here.runs) !== "" || here.style.sectionBreak || next?.kind !== "paragraph") return tr([front], sel, "command");
+    return tr([{ type: "removeBlock", blockId: here.id }, front], caret(next.id, 0), "command");
+  }
+
   const tailId = freshBlockId();
   const ops: Op[] = [
     { type: "splitParagraph", at, newBlockId: tailId, ...secondHalf(blocks[bi]) },
@@ -2227,6 +2243,70 @@ export function insertImage(src: string, widthPx: number, heightPx: number, medi
       return img;
     });
 }
+
+/** Puts another picture where this one is, as wide as it was and as high as the new one's own
+ *  proportions make that, with the same wrapping. What told about the old picture goes with it. */
+export function replaceImage(blockId: string, src: string, widthPx: number, heightPx: number, mediaId?: string): Command {
+  return (state) => {
+    const loc = locateImage(state.doc, blockId);
+    if (!loc) return null;
+    const { crop: _crop, alt: _alt, externalSrc: _from, mediaId: _media, drawingId: _drawing, ...kept } = loc.image;
+    // A new id: a suggestion keeps the old picture, which is struck out, next to the new one.
+    const image: ImageBlock = { ...kept, id: freshBlockId(), revision: 0, src, heightPx: Math.round((kept.widthPx * heightPx * 100) / widthPx) / 100 };
+    if (mediaId) image.mediaId = mediaId;
+    if (loc.kind === "top") {
+      return tr([{ type: "removeBlock", blockId }, { type: "insertBlock", index: loc.index, block: image, where: loc.where }], state.selection, "command");
+    }
+    const table = state.doc.blocks[loc.bi] as TableBlock;
+    const row = table.rows[loc.ri]!;
+    const cells = row.cells.slice();
+    cells[loc.ci] = { ...cells[loc.ci]!, blocks: cells[loc.ci]!.blocks.map((b) => (b.id === blockId ? image : b)) };
+    return tr([{ type: "setTableRow", tableId: table.id, rowIndex: loc.ri, row: { ...row, cells } }], state.selection, "command");
+  };
+}
+
+/** A caret right behind a selected picture, drawing, equation or other object, and behind its
+ *  captions: where what is inserted goes. Where no paragraph follows, an empty one is added. */
+export function caretBehindObject(objectId: string): Command {
+  return (state) => {
+    const top = containerOf(state.doc, objectId);
+    let list: readonly Block[] = [];
+    let at = -1;
+    let put: (index: number, paragraph: Paragraph) => Op | null = () => null;
+    if (top) {
+      list = containerBlocks(state.doc, top.where);
+      at = top.index;
+      put = (index, block) => ({ type: "insertBlock", index, block, where: top.where });
+    } else {
+      for (const table of state.doc.blocks) {
+        if (table.kind !== "table") continue;
+        table.rows.forEach((row, rowIndex) =>
+          row.cells.forEach((cell, ci) => {
+            const i = cell.blocks.findIndex((b) => b.id === objectId);
+            if (i < 0) return;
+            list = cell.blocks;
+            at = i;
+            put = (index, paragraph) => {
+              const cells = row.cells.slice();
+              cells[ci] = { ...cell, blocks: [...cell.blocks.slice(0, index), paragraph, ...cell.blocks.slice(index)] };
+              return { type: "setTableRow", tableId: table.id, rowIndex, row: { ...row, cells } };
+            };
+          }),
+        );
+      }
+    }
+    if (at < 0) return null;
+    let next = at + 1;
+    while (isCaption(list[next])) next++;
+    const after = list[next];
+    if (after?.kind === "paragraph") return tr([], caret(after.id, 0), "command");
+    const paragraph: Paragraph = { kind: "paragraph", id: freshBlockId(), revision: 0, runs: [{ text: "", style: { ...DEFAULT_CHAR_STYLE } }], style: { ...DEFAULT_PARA_STYLE } };
+    const op = put(next, paragraph);
+    return op && tr([op], caret(paragraph.id, 0), "command");
+  };
+}
+
+const isCaption = (b: Block | undefined): boolean => b?.kind === "paragraph" && /^caption$/i.test(b.style.namedStyle ?? "");
 
 /** Default size for a freshly-inserted shape (px). A modest box the user resizes. */
 export const SHAPE_DEFAULT_WIDTH_PX = 180;
@@ -3350,8 +3430,10 @@ export function insertImageInCell(src: string, widthPx: number, heightPx: number
     };
     // Content address so the bytes survive serialize/export (see insertImage).
     if (mediaId) img.mediaId = mediaId;
+    // At the start of the paragraph it goes in front, without an empty line. An empty paragraph
+    // stays here: the row is replaced as a whole, and what others type in it would be lost.
     const blocks = cell.blocks.slice();
-    blocks.splice(loc.pi + 1, 0, img);
+    blocks.splice(loc.pi + (sel.focus.offset === 0 ? 0 : 1), 0, img);
     const cells = row.cells.slice();
     cells[loc.ci] = { ...cell, blocks };
     return tr(

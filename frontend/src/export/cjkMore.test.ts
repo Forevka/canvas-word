@@ -44,6 +44,14 @@ describe("the second CJK font", () => {
     for (const c of MORE) expect(lacks([{ rows: [{ text: `a${c}` }] }]), c).toBe(true);
   });
 
+  it("looks at what is drawn, and at nothing that is only kept", () => {
+    const lacks = (value: unknown) => lacksCjk(value, () => false);
+    expect(lacks({ blocks: [], parts: [{ text: MORE }] })).toBe(false);
+    expect(lacks({ kind: "custom", customType: "list", data: { parts: [MORE] } })).toBe(true);
+    expect(lacks({ kind: "custom", customType: "docx:object", data: { label: "Chart", xml: MORE } })).toBe(false);
+    expect(lacks("\ufe41")).toBe(true);
+  });
+
   it("is sent to the worker only for text that needs it", async () => {
     const bundled = { [CJK_FONT_FILE]: await bytesOf(CJK_FONT_FILE) };
     expect(await cjkMoreFor(bundled, [docOf(COMMON)])).toEqual({});

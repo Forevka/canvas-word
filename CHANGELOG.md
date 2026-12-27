@@ -11,9 +11,11 @@ Upgrading a server needs `migrate`, which only adds a table and columns: a 0.13 
 It doesn't show what is new in documents, such as watermarks and sources, and a copy that it makes lacks them ([DEPLOY.md](docs/DEPLOY.md#going-back-to-an-earlier-server-version)).
 
 ### Added
+- **`focus()`** puts the keyboard into the text, so people can type as soon as a document is open.
 - **`setDocumentTitle()`** tells the editor that the document has another name. Downloads kept the name from the time it was opened.
 - **Japanese and Traditional Chinese are no longer boxes in a PDF.** A second part of Noto Sans SC (6,603 characters,
-  about 1.5 MB compressed) is fetched only for a document that has one of them; other documents fetch nothing more.
+  about 1.5 MB compressed) is fetched only for a document that has one of them (in the editor, once it has stood for a second); other documents
+  fetch nothing more.
   Japanese is drawn with the Chinese shapes of its characters. Korean still needs a font of yours, and is warned about.
   The package is 3.2 MB larger for it (the font once for the browser, once for Node), 18.8 MB in all.
 - **Sources, citations and bibliographies.** Under **References**, "Citation" (Ctrl+Alt+C) finds a source by a word or
@@ -265,6 +267,13 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
     `head`, and what is done to a suggestion while a version is being restored
 
 ### Fixed
+- A font pasted from Word or a web page is named without quotation marks, and the inspector shows a font that its list lacks.
+- Letters as files are named after a column that differs in every row, or numbered, not after whatever column comes first.
+- **A saved .docx lost the margins of its text boxes, and their text moved to the middle.** Both are written back as they came, also from
+  older (VML) text boxes. The page here still draws every box with the usual margins and its text in the middle.
+- **"Insert image" and the other Insert commands did nothing while a picture or drawing was selected.** A new picture now takes the
+  selected one's place, with its width and wrapping. Everything else goes behind the object and its caption, or says why it can't.
+  A picture inserted at the start of a paragraph, or in an empty one, no longer leaves an empty line above it.
 - Text with character scaling is broken into lines at the width it is drawn with, no longer at its unscaled width. The
   scaling widens or narrows the letters but not the letter spacing, as in Word, on screen, at the caret and in PDF.
 - **Lines switched off in a table of a table style stay off.** A table with "Table Grid" and no lines got the full
@@ -272,6 +281,11 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   of lines is now read as Word reads it, and written as "none" where the style would draw one.
 - **EMF, WMF and TIFF pictures of a .docx were left out, and gone in the file that was saved.** They stay in the document now, with a box
   that says what they are, and are there again in Word.
+- **Formulas can be copied and pasted**, between documents, to and from Word and from web pages: they were a character that
+  shows nothing, or missing. As plain text they are LaTeX. An object such as a formula of MathType can be moved and copied
+  in its document; anywhere else its name is pasted.
+- Footnotes and endnotes in the same paragraph no longer change the text beside them when both get other numbers and one
+  gets longer, from 9 to 10.
 - **Formulas of MathType and other embedded objects of a .docx were left out, and gone in the file that was saved.** They stay
   in their line now, as a box of the same size that says what they are, and can be opened in Word again. Together they can have 2 MB in
   a document; beyond that, and for linked objects, their picture stays, with a warning. ActiveX controls are still left out.
@@ -289,13 +303,23 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   a restore is kept as a named version, with its suggestions. A document that was
   already restored this way can be put right by restoring the same version once more. Who accepted or rejected something
   before they heard of a restore is told that it wasn't saved, and none of the text that came back is deleted by it.
+  Known limit: text that wasn't saved yet, as it was typed offline, is lost if the restored version doesn't have its paragraph.
+- **Text of yours that is lost is shown to you.** When somebody restored a version without the paragraph you were typing in, or
+  deleted that paragraph, before your text was saved, it was gone, and the editor said that all was saved. Now a message says
+  who did it and shows the text, with a button to copy it.
 - **Server: a document with tens of thousands of edits no longer uses up the memory** when it is opened for the first time after
   an update of the server, or when an early version of it is restored. Others don't have to wait for it either.
+- Hebrew and Arabic typed in the editor are saved marked as written from the right, so that Word orders them, and the
+  numbers and signs among them, as seen here.
+- Text whose font comes from the theme is saved referring to the theme again, until another font is chosen. Japanese
+- Text whose font comes from the theme is saved referring to the theme again, until another font is chosen. Text merged or pasted into a document with another theme is saved with the names of its fonts, and a Japanese or Chinese font that is chosen is now set for the Japanese or Chinese text too. Japanese
+  headings opened and saved kept their look in Word only so.
 - Spaced Arabic on a justified line with non-breaking spaces no longer starts outside the margin on screen.
 - Word refused a saved file in which a bookmark ended inside a content control for plain text, a date or a choice, behind
   some of its text. Such a control is now written as one for rich text. A bookmark that only begins in one leaves it as it is.
 - A run in an East Asian font such as MS PMincho keeps it for its East Asian text when saved; it took the document's
   default, such as MS Mincho.
+- The page field of a text box in the text was shown as `{page}`, on screen and in the PDF.
 - Page numbers and the other tokens in text boxes of headers and footers were shown as `{page}`, on screen and in the PDF.
 - A `$` in a font name no longer breaks the styles of a saved file, and one in the namespaces of a chart or SmartArt no
   longer breaks the drawing that is put back.
@@ -331,6 +355,19 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - Text is read wherever it stands in a Word file: in table rows and cells with a content control around them (a control around a cell is kept, inside of it), in custom XML, in text that was moved or has a direction of its own, behind phonetic guides, in tables in text boxes and in MACROBUTTON fields. All of it was lost silently. Where text still can't be shown, a warning says so: in cells that are merged with the one above, in WordArt, in old equation fields and in fields without an end.
 - Saving a Word file warns when somebody's own text stands inside a reference list of Zotero, Mendeley, EndNote or a similar program, which replaces it when it next refreshes the list.
 - A paragraph that makes room for a footnote no longer leaves a single line of itself at the top of the next page.
+- **A line or shape in a header no longer pushes the text off the pages.** One in front of or behind the text, such as the line
+  down the side of a letterhead, was given room in the header: a letter of one page had 54, all without its text. It
+  takes none now and stands where the file puts it, under the text of the page. Where a header or footer is too tall
+  itself, 40 % of the page is shown of it, as in Word, and the text keeps the rest. While you edit it, all of it is there.
+- A picture or shape that text runs beside takes no height in a header or footer either: it stands where the file has it, such as
+  two logos side by side, with the header's text beside it, and the text of the page runs round what hangs out of the header.
+- Shapes and pictures in old Word files (VML) float where the file puts them. They stood in the text and took its room.
+- **Text in tables in headers and footers shows.** In a footer all of it was missing, in a header some or all, on screen and in the PDF.
+- **Vertical text in a table cell is there however it is aligned.** Centred or right-aligned, it stood far off the page, on
+  screen and in the PDF. It also takes the height that its row has, as in Word, and is broken to that, where it made the
+  row as tall as the text is long; and the cell's own alignment moves it across. Where Word would cut it, it is cut in files
+  opened from Word only: in other documents the row is as high as the text needs,
+  at least 2 cm if it has no height of its own, and is saved with that height for Word.
 - Page numbers in headers and footers have the size and the font of the text around them in Word.
 - A turned picture or shape in line with the text has room for its corners, as in Word. In saved files Word no longer cuts them off.
 - SVG pictures show in Word. They were saved as PNG files, which Word shows as an empty frame; files saved so are read rightly now.
@@ -388,7 +425,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   and above a phone's keyboard. Page Up and Page Down take the caret along, and select with Shift. What somebody else
   writes no longer scrolls your page.
 - A click below a table went into the table if a row of exact height cut off some of its text.
-- `destroy()` takes the editor's messages away at once. They stayed on the page for up to 8 seconds.
+- `destroy()` takes the editor's messages away at once. They stayed on the page for up to 8 seconds. One that holds a comment
+  which couldn't be saved still stays, until it is closed.
 - Ctrl+Delete and Ctrl+Backspace delete a word. They did nothing.
 - **Paragraphs and sections moved while suggesting were gone in Word**, whether the change was accepted or rejected there, and opened
   here again the text was doubled. A saved .docx now has them at both places, as Word's own moves where it can show them so, and
@@ -600,11 +638,23 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   `acceptSuggestion` and the like. The server refused it anyway.
 - Undoing a rejected insertion, or an accepted deletion, brings back the suggestion, not only its text.
 - Text copied from a PDF's table of contents had each page number before its entry.
+- **Cut and paste keeps notes, comments and suggestions.** Text that was cut and pasted elsewhere lost its footnotes, its
+  comments, and who had suggested what. Now they move with it, copies bring them along, also into another document or tab,
+  and one undo takes a paste back. On a server that knows its users, a suggestion that you copy is yours where you paste it; nobody
+  is told of a copied comment, or mentioned again. While suggesting, what you paste is a suggestion like any other. Other programs get
+  none of it: no comments, and no text that somebody suggested to delete.
+- **Tables and texts that are linked in Word stay linked.** A linked Excel table, or text from another file, lost its link when the
+  document was opened (the fields LINK and INCLUDETEXT, INCLUDEPICTURE with a file on the computer, and DATABASE around a table).
+- **No field that acts by itself when Word opens the file gets into one**: DDE and DDEAUTO are saved as the text they show, and
+  INCLUDEPICTURE with an address on another computer as its picture, with the warning `field-as-text`.
+  What is pasted brings only fields that the editor makes itself, those of add-ins such as Zotero, and those the document has.
+- A field of the host around a table alone got an empty paragraph above and below it with each time the document was saved.
 - **Copied text has suggestions as made.** A price that somebody suggested to change from 1500 to 1800 was copied as "15001800".
 - **Copied text is in Word what it is here.** Selecting all of a document with a footnote lost every heading, list and table; now footnotes and endnotes come along, and Word takes them for notes. Numbered headings stay headings with their numbers, a list goes on with the right one, "1.1" and "a)" stay as they are, and a list that begins at a deeper level has no empty items above. A table of contents has its page numbers. Headings and lists in table cells are kept, and so are tables that a selection begins or ends in. Hidden text isn't copied. As plain text, lists have their numbers, too.
 - Text that is selected from within a table, or into one, is copied without the cells that aren't marked. They came along with their whole row. A selection from note to note no longer brings a note that was deleted.
 - **Copied text can't carry code from a document along**: a font name with a quotation mark could, and so could a link that begins with `javascript:`. Fonts with a space in their name arrive, too.
-- Cutting text says so if there was hidden text in it, which isn't copied.
+- Cutting text says so if there was hidden text in it that isn't copied, not even for pasting it
+  in the editor, as from one cell to another.
 - **Copied tables keep their looks in Word**: lines, shading, column widths, row heights, cell margins, and where the table and its text stand.
 - **A new table** has the caret in its first cell. It was below the table.
 - **Tab in the last cell of a table** goes to the first cell of the new row. It went to the last one, where the next Tab made another row.

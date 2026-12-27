@@ -523,6 +523,11 @@ export class WordCanvas {
     return this.handle?.getSelection() ?? null;
   }
 
+  /** Put the keyboard into the text: at the caret, or at the start if there is none yet. */
+  async focus(): Promise<void> {
+    (await this.ready).focus();
+  }
+
   /** Insert plain text at the caret (replacing any selection). */
   async insertText(text: string): Promise<void> {
     (await this.ready).insertText(text);
