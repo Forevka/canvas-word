@@ -220,7 +220,7 @@ try {
   await step("two people begin the same header at once, and what both wrote stays", async () => {
     const header = (p: Page): Promise<string[]> => p.evaluate(() => ((window as any).__cw.editor.getDocument().section.header ?? []).map((b: any) => b.runs.map((r: any) => r.text).join("")));
     for (const p of [ada, cy]) {
-      const sheet = p.locator('#editor [data-page="0"]');
+      const sheet = p.locator('#editor .cw-app [data-page="0"]');
       await sheet.evaluate((e) => e.scrollIntoView());
       await p.waitForTimeout(200);
       const r = (await sheet.boundingBox())!;

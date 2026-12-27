@@ -27,12 +27,12 @@ export async function checkHeaders(page, step) {
   const body = () => page.evaluate(() => body());
   const load = async (bands = {}) => {
     await page.evaluate((b) => load(b), bands);
-    await page.locator('#c [data-page="0"]').waitFor();
+    await page.locator('#c .cw-app [data-page="0"]').waitFor();
     await page.waitForTimeout(200);
   };
   /** A place on a page, in parts of its width and height, scrolled into view. */
   const at = async (n, y, x = 0.4) => {
-    const sheet = page.locator(`#c [data-page="${n}"]`);
+    const sheet = page.locator(`#c .cw-app [data-page="${n}"]`);
     await sheet.evaluate((e, down) => e.scrollIntoView({ block: down ? "end" : "start" }), y > 0.5);
     await page.waitForTimeout(150);
     const r = await sheet.boundingBox();
