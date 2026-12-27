@@ -297,6 +297,44 @@ try {
     await page.evaluate(() => b3.destroy());
   });
 
+  await step("Next goes to deleted rows too, and Accept leaves those alone that are elsewhere", async () => {
+    await page.evaluate(async () => {
+      window.b4 = new WordCanvas({ container: document.getElementById("b") });
+      const h = await b4.whenReady();
+      const doc = h.getDocument();
+      const like = doc.blocks.find((b) => b.kind === "paragraph" && b.runs.length > 0);
+      const p = (id, text) => ({ ...like, id, revision: 0, runs: [{ ...like.runs[0], text }], style: { ...like.style, tocEntry: undefined, list: undefined } });
+      const rows = ["one", "two", "three", "four"].map((name) => ({ cells: [{ id: `c-${name}`, blocks: [p(name, name)] }] }));
+      await b4.setDocument({ ...doc, blocks: [p("first", "Start"), { kind: "table", id: "t", revision: 0, colFractions: [1], rows }, p("last", "End")] });
+      h.setMode("suggest");
+    });
+    const left = () => page.evaluate(async () => (await b4.whenReady()).getReview().suggestions.map((s) => s.structural.inverse.row.cells[0].blocks[0].id).sort().join());
+    const button = async (tab, name) => {
+      await page.locator(`#b [data-ribbon-tab=${tab}]`).click();
+      await page.locator(`#b button[title="${name}"]`).locator("visible=true").first().click();
+    };
+    await clickInto("b");
+    const toStart = async (down) => {
+      await focus("b");
+      await page.keyboard.press("Control+Home");
+      for (let i = 0; i < down; i++) await page.keyboard.press("ArrowDown");
+    };
+    for (const down of [3, 1]) {
+      await toStart(down);
+      await button("table", "Delete row");
+    }
+    assert.equal(await left(), "one,three");
+    await toStart(0);
+    await button("review", "Accept and go to the next suggestion");
+    assert.equal(await left(), "one,three", "a row is nowhere near the caret, so it only goes there");
+    await button("review", "Next suggestion");
+    await button("review", "Accept and go to the next suggestion");
+    assert.equal(await left(), "one", "the second row was gone to");
+    await button("review", "Accept and go to the next suggestion");
+    assert.equal(await left(), "", "it went on to the other one");
+    await page.evaluate(() => b4.destroy());
+  });
+
   await step("suggestions can't be accepted or rejected while viewing", async () => {
     const seen = await page.evaluate(async (bytes) => {
       const w = new WordCanvas({ container: document.getElementById("b") });

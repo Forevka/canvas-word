@@ -107,6 +107,12 @@ of text and formatting (`word/document.xml` in the file, unpacked), and a higher
 take that much more: count on `FILE_JOB_MEMORY_MB` plus twice `FILE_MAX_UNPACKED_MB` for each, next to the server. Where
 the machine can't have that, set a memory limit on the container too.
 
+## Documents with very many edits
+
+Known limit: in a document with tens of thousands of edits, a few rare requests stop the server for seconds, for everybody. With
+40,000 edits in 2,000 paragraphs, a comment written long ago and sent only now took 14 s, once, and a tab that came
+back with 200 edits 5 s. Opening, typing and exporting stayed under 0.3 s.
+
 ## Going back to an earlier server version
 
 Migration V7 changes what makes a user or an image unique, and older servers rely on

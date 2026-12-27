@@ -681,8 +681,9 @@ export class SyncClient {
   localEdit(ops: Op[]): void {
     if (ops.length === 0) return;
     // A comment waiting on the buffer will be sent after all of it.
-    this.moveAnchors("buffer", null, ops);
+    const next = this.moveAnchors("buffer", null, ops);
     this.buffer.push(...ops);
+    this.keepLatest(next);
     this.edits[1]++;
     this.flush();
     this.notify();
@@ -771,12 +772,29 @@ export class SyncClient {
     this.notify();
   }
 
-  /** `on` is the document that the ops apply to; null: with all that is pending. */
-  private moveAnchors(after: OutboundReview["after"], on: Document | null, ops: Op[]): void {
+  /** `on` is the document that the ops apply to; null: with all that is pending. Returns the
+   *  one after them, if anything waits. */
+  private moveAnchors(after: OutboundReview["after"], on: Document | null, ops: Op[]): Document | undefined {
     const waiting = [...this.outboundReview.values()].filter((o) => o.after === after);
-    if (waiting.length === 0) return;
-    const { mappers } = mappersOn(on ?? applyOps(this.confirmed, this.pendingOps()), ops);
+    if (waiting.length === 0) return undefined;
+    const { doc, mappers } = mappersOn(on ?? this.withPending(), ops);
     for (const o of waiting) o.env = { ...o.env, op: mapReviewOpAnchors(o.env.op, ...mappers) };
+    return doc;
+  }
+
+  /** The document with all that is pending. Kept while somebody types, as applying all of it at
+   *  every key gets slower with each one; anything else that happens makes it out of date. */
+  private latest: { doc: Document; of: readonly unknown[] } | undefined;
+  private withPending(): Document {
+    const now = this.pendingState();
+    const kept = this.latest;
+    return kept && kept.of.every((x, i) => x === now[i]) ? kept.doc : applyOps(this.confirmed, this.pendingOps());
+  }
+  private keepLatest(doc: Document | undefined): void {
+    this.latest = doc && { doc, of: this.pendingState() };
+  }
+  private pendingState(): unknown[] {
+    return [this.confirmed, this.inflight?.ops, this.buffer, this.buffer.length];
   }
 
   /** What leads from the server's document at `version` to the one on screen. */

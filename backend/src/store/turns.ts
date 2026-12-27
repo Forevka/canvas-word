@@ -20,9 +20,8 @@ export class Turns {
   }
 }
 
-/** Run `steps` to the end, with pauses. */
+/** Run `steps` to the end, with pauses if that takes long. */
 export async function inTurns<T>(steps: Generator<void, T>): Promise<T> {
-  await pause();
   const turns = new Turns();
   for (;;) {
     const step = steps.next();

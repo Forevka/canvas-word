@@ -10,6 +10,7 @@ import {
   type Change,
   type Document,
   type ReviewLayer,
+  type SerializedDocument,
 } from "@cw/shared";
 import type { ChangeStore } from "./ChangeStore";
 import { withStored } from "./refused";
@@ -29,12 +30,12 @@ export async function loadDocument(store: ChangeStore, docId: string, version?: 
   if (!snap) return null;
   const changes = await store.getChanges(docId, snap.version, version);
   if (version !== undefined && snap.version + changes.length < version) return null;
-  await pause();
-  const start = withStored(() => deserializeDocument(snap.snapshot));
-  return { doc: await inTurns(applying(start, changes)), version: snap.version + changes.length };
+  return { doc: await inTurns(applying(snap.snapshot, changes)), version: snap.version + changes.length };
 }
 
-function* applying(doc: Document, changes: readonly Change[]): Generator<void, Document> {
+function* applying(base: SerializedDocument, changes: readonly Change[]): Generator<void, Document> {
+  let doc = withStored(() => deserializeDocument(base));
+  yield;
   for (const { ops } of changes) {
     for (const op of ops) {
       doc = withStored(() => tryApplyEdit(doc, op))?.doc ?? doc;
