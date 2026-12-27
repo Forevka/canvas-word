@@ -980,6 +980,15 @@ const connectSync = (docId: string, startVersion: number, cursor?: string, share
     onRemote: (change: Change) => {
       for (const l of [...remoteChangeListeners]) l(change);
     },
+    onLost: (text, { ops, userId }, by) => {
+      const who = userId !== undefined && userId === runtime.user?.id ? "You" : `${by?.firstName ?? ""} ${by?.lastName ?? ""}`.trim() || "Somebody";
+      showNotice(
+        ops.some((op) => op.type === "setDocument")
+          ? `${who} restored an earlier version. This text of yours has no place in it any more:`
+          : `${who} deleted the part of the document where you were typing. This text of yours went with it:`,
+        "warning", 0, text,
+      );
+    },
     onStatus: (status) => {
       runtime.onEvent?.({ type: "connectionChanged", state: status.state, pending: status.pending });
       refreshSaveState();
