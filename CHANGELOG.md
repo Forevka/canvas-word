@@ -270,6 +270,10 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
     `head`, and what is done to a suggestion while a version is being restored
 
 ### Fixed
+- **Two people who write at the same spot no longer get their letters mixed**, such as "BAravo lpha": each one's text stays in one
+  piece, one after the other. Also in tables, headers and notes. The server has to be updated too; a tab that still
+  has an older editor can get its own text divided until it is reloaded. A selection no longer grows by what somebody else writes right behind it.
+- Somebody else's caret no longer stands some letters too far to the right after they typed fast.
 - A font pasted from Word or a web page is named without quotation marks, and the inspector shows a font that its list lacks.
 - Letters as files are named after a column that differs in every row, or numbered, not after whatever column comes first.
 - Typing over the first words of a paragraph, right up to a cross-reference, lost the first letter and put the rest behind the

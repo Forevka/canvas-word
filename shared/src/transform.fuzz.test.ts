@@ -40,6 +40,7 @@ function ops(who: string): Op[] {
   for (const b of ["p", "q"]) {
     for (const o of [0, 2, 4]) {
       out.push({ type: "insertText", at: { blockId: b, offset: o }, text: who });
+      if (o > 0) out.push({ type: "insertText", at: { blockId: b, offset: o }, text: who, continues: true });
       out.push({ type: "splitParagraph", at: { blockId: b, offset: o }, newBlockId: `${who}-${b}${o}` });
       for (const e of [2, 3, 4]) if (e > o) out.push({ type: "deleteRange", blockId: b, start: o, end: e });
     }
