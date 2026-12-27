@@ -4,7 +4,7 @@ import "../layout/test-canvas-setup";
 import { strFromU8, unzipSync } from "fflate";
 import { describe, expect, it } from "vitest";
 import {
-  bakeReview, contentsLines, contentsUpToDate, countDocument, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, defaultStylesheet, displayDocument, referenceTargets, rejectSuggestion, resolveReferences, struckText, textOfRuns,
+  bakeReview, contentsLines, countDocument, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, defaultStylesheet, displayDocument, referenceTargets, rejectSuggestion, resolveReferences, struckText, textOfRuns,
   type Block, type Document, type Paragraph,
 } from "@cw/shared";
 import { applyNamedStyle, deleteBackward, insertText, insertTocCmd, splitParagraph, updateTocFieldCmd, updateTocTextCmd } from "../editor/commands";
@@ -118,12 +118,12 @@ describe("a table of contents", () => {
     const w = new Writer(paper());
     w.select("start", 0);
     w.plainly(insertTocCmd());
-    const upToDate = (): boolean => contentsUpToDate(w.doc, bakeReview(w.doc, w.review, "accept"));
+    const upToDate = (): boolean => updateTocTextCmd()({ doc: w.doc, selection: null, suggested: w.review } as Parameters<Command>[0]) === null;
     expect(upToDate()).toBe(true);
     w.select("one", 8, 18);
     w.run(insertText("freshhead"));
     expect(upToDate()).toBe(false);
-    w.plainly(updateTocFieldCmd());
+    w.plainly(updateTocTextCmd());
     expect(upToDate()).toBe(true);
   });
 
@@ -205,12 +205,15 @@ describe("\"Recalculate TOC page numbers\"", () => {
     if (now.some((e) => e.style.tocEntry!.targetId === "two")) expect(at("two")).toBe("Second heading");
   });
 
-  it.each(Object.entries(EDITS))("lists the headings anew in contents made here, with %s", (_name, edit) => {
+  it.each(Object.entries(EDITS))("goes along in contents made here and keeps their look, with %s", (_name, edit) => {
     const w = new Writer(paper());
     w.select("start", 0);
     w.plainly(insertTocCmd());
+    const red = (e: Paragraph): Paragraph["runs"] => e.runs.map((r) => ({ ...r, style: { ...r.style, color: "#ff0000" } }));
+    w.apply(lines(w.doc).map((e) => ({ type: "setRuns" as const, blockId: e.id, runs: red(e), range: { start: 0, end: text(e).length } })));
     edit(w);
     w.plainly(updateTocTextCmd());
+    for (const e of lines(w.doc)) expect(e.runs.map((r) => r.style.color)).toEqual(["#ff0000"]);
     expect(contents(w.doc)).toEqual(headings(bakeReview(w.doc, w.review, "accept")));
   });
 

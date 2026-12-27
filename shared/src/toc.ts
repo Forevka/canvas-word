@@ -410,19 +410,9 @@ function labelStart(e: Paragraph): number {
 
 /** Was it read from a file? Such a line has a link of its own, one made here has none. What it says
  *  can differ from its heading on purpose: Word leaves footnote numbers out, and people correct it. */
-export const isReadEntry = (e: Paragraph, from = 0): boolean => sliceRuns(e.runs, from, textOfRuns(e.runs).length).some((r) => r.style.link?.startsWith("#"));
+const isReadLabel = (e: Paragraph, from: number): boolean => sliceRuns(e.runs, from, textOfRuns(e.runs).length).some((r) => r.style.link?.startsWith("#"));
 
 const unlinked = ({ link: _, ...style }: CharStyle): CharStyle => style;
-
-/** Do the contents of `doc` say what the headings of `agreed` say? */
-export function contentsUpToDate(doc: Document, agreed: Document): boolean {
-  const entries = doc.blocks.filter(isContentsEntry);
-  const lines = contentsLines(agreed);
-  return entries.length === lines.length && entries.every((e, i) => {
-    const [{ targetId, level }, line] = [e.style.tocEntry!, lines[i]!];
-    return targetId === line.targetId && level === line.level && oneSpace(textOfRuns(e.runs).slice(labelStart(e))) === oneSpace(line.text);
-  });
-}
 
 /** The ops that let the contents of `doc` go along with its headings when suggestions have been
  *  settled in it. `views` are the same document with them open, and settled the other way. A
@@ -453,7 +443,7 @@ export function contentsOps(doc: Document, views: readonly Document[], agreed?: 
     const [stored, from] = [textOfRuns(e.runs), labelStart(e)];
     const label = oneSpace(stored.slice(from));
     const line = now.get(targetId);
-    if (!all.some((v) => oneSpace(v.get(targetId)?.text ?? "") === label) && !(agreed && !isReadEntry(e, from))) {
+    if (!all.some((v) => oneSpace(v.get(targetId)?.text ?? "") === label) && !(agreed && !isReadLabel(e, from))) {
       if (line) place.set(targetId, e);
       continue;
     }
