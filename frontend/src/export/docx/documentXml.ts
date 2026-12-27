@@ -134,6 +134,8 @@ export interface PartCtx {
   parts?: PartWriter;
   /** By the id of a table, how many twips wide the place is that it stands in. */
   tableRoom?: ReadonlyMap<string, number>;
+  /** By the id of a table, how high its rows are that vertical text makes higher. */
+  rowRoom?: ReadonlyMap<string, readonly number[]>;
 }
 
 // ---------------------------------------------------------------------------
@@ -803,7 +805,7 @@ function tableXml(table: TableBlock, ctx: PartCtx): string {
   };
 
   const rowsXml: string[] = [];
-  const vertical = verticalRowHeights(table.rows);
+  const vertical = ctx.rowRoom?.get(table.id) ?? verticalRowHeights(table.rows);
   let continued: XmlNode[] | undefined;
   for (const [at, row] of table.rows.entries()) {
     continued = continuedAsRead(row.props, pending.filter((m) => m && m.remaining > 0).length);

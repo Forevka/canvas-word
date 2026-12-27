@@ -10,6 +10,7 @@ import type { CharStyle, Document, Paragraph, SectionProps, TableBlock, TableCel
 import { CUT_AS_IN_WORD } from "@cw/shared";
 import { runImport } from "../../import/docx/pipeline";
 import { simpleDocx } from "../../import/docx/fixture";
+import { runExport } from "../pipeline";
 import { writeDocx } from "./writeDocx";
 
 const CHAR: CharStyle = { fontFamily: "Georgia, serif", fontSizePx: 14, bold: false, italic: false, underline: false, strikethrough: false, color: "#202124" };
@@ -125,5 +126,19 @@ describe("minor & advanced table properties — issue #61", () => {
     expect(heights([{ cells: [cell("a", { textDirection: "tbRl", rowSpan: 2 }), cell("b")] }, { cells: [cell("c")] }])).toEqual([two(567), two(567)]);
     expect(heights([{ ...turned, props: { height: { value: 20, rule: "atLeast" } } }])).toEqual([two(300)]);
     expect(heights([{ ...turned, props: { carried: { [CUT_AS_IN_WORD]: "" } } }])).toEqual(["none"]);
+  });
+
+  it("saves such rows as high as they are on the page, in cells, merged and with a height that is too low", async () => {
+    const label = (rowSpan = 1): TableCell => cell("A longer label that takes several lines", { textDirection: "btLr", ...(rowSpan > 1 ? { rowSpan } : {}) });
+    const narrow = (id: string, rows: TableBlock["rows"]): TableBlock => ({ kind: "table", id, revision: 0, colFractions: [0.08, 0.92], rows });
+    const low = { height: { value: 20, rule: "atLeast" as const } };
+    const inner = narrow("inner", [{ cells: [label(), cell("b")] }]);
+    const doc: Document = { section: SECTION, blocks: [narrow("T1", [{ cells: [label(), { ...cell("a"), blocks: [inner, cellPara("")] }] }]), cellPara(""), narrow("T2", [{ cells: [label(2), cell("b")], props: low }, { cells: [cell("c")] }])] };
+    const xml = strFromU8(unzipSync((await runExport(doc, "docx")).bytes)["word/document.xml"]!);
+    const [outer, nested, first, last, ...more] = [...xml.matchAll(/<w:trHeight w:val="(\d+)" w:hRule="atLeast"\/>/g)].map((m) => Number(m[1]));
+    expect(more).toEqual([]);
+    expect(nested).toBeGreaterThan(2000);
+    expect(outer).toBeGreaterThanOrEqual(nested!);
+    expect(first! + last!).toBeGreaterThan(2000);
   });
 });

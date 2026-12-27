@@ -2,7 +2,7 @@
 // Image bytes must already be resolved (the main thread does that; blob: URLs are
 // invalid here).
 
-import { partMarks, soundDocument, type Block, type Document } from "@cw/shared";
+import { getTables, makesRoom, partMarks, soundDocument, type Block, type Document } from "@cw/shared";
 import type { ExportFormat, ExportResult, ImageBytes } from "./types";
 import { renderPdf } from "./pdf/renderPdf";
 import { writeDocx } from "./docx/writeDocx";
@@ -16,7 +16,7 @@ import {
 } from "../fonts/customRegistry";
 import { createLayoutEngine, type LayoutEngineOptions } from "../layout/engine";
 import { ARABIC_FONT_FAMILY, CJK_FONT_FAMILY, HEBREW_FONT_FAMILY } from "../fonts/clones";
-import type { LayoutTree } from "../layout/layoutTree";
+import type { LayoutTree, PlacedBlock } from "../layout/layoutTree";
 import { pageOfBlockMap } from "../recalc/recalcToc";
 import { tablesInUnequalColumns } from "../import/docx/tableWidth";
 
@@ -60,6 +60,25 @@ function columnOfTableMap(tree: LayoutTree): Map<string, number> {
   return out;
 }
 
+/** Does it have vertical text that makes its rows higher, which Word doesn't do by itself? */
+const hasRoomForVertical = (doc: Document): boolean => getTables(doc).some(({ rows }) => rows.some((row, r) => row.cells.some((c) => makesRoom(rows, r, c))));
+
+/** How high such rows are, by the id of their table. */
+function rowRoomMap(tree: LayoutTree): Map<string, number[]> {
+  const out = new Map<string, number[]>();
+  const scan = (blocks: readonly PlacedBlock[] = []): void => {
+    for (const { blockId, table } of blocks)
+      for (const cell of table?.rows.flatMap((r) => r.cells) ?? []) {
+        const rows = out.get(blockId) ?? [];
+        cell.rowRoom?.forEach((px, i) => (rows[cell.originRow + i] = px));
+        if (cell.rowRoom) out.set(blockId, rows);
+        scan(cell.blocks);
+      }
+  };
+  for (const { blocks, header, footer } of tree.pages) [blocks, header, footer].forEach((b) => scan(b));
+  return out;
+}
+
 export async function runExport(
   doc: Document,
   format: ExportFormat,
@@ -99,7 +118,7 @@ async function runExportInner(
   // DOCX writes family names verbatim, but a live TOC field export still needs a
   // layout pass for each heading's real page (cached PAGEREF result). Scope that
   // pass's custom fonts to a per-job registry, just like the PDF path.
-  if (!hasTocEntries(doc) && !hasPageReferences(doc) && !tablesInUnequalColumns(doc)) return writeDocx(doc, images);
+  if (!hasTocEntries(doc) && !hasPageReferences(doc) && !tablesInUnequalColumns(doc) && !hasRoomForVertical(doc)) return writeDocx(doc, images);
   await installMeasureHost(); // idempotent; awaited BEFORE the synchronous font span
   const fontReg = createFontRegistry();
   if (fonts) fontReg.register(fonts.defs);
@@ -107,7 +126,7 @@ async function runExportInner(
   if (fonts) registerCustomFontBytes(fonts.faces);
   try {
     const tree = createLayoutEngine(fontReg, cjkOpts).layout(doc);
-    return writeDocx(doc, images, pageOfBlockMap(tree), columnOfTableMap(tree));
+    return writeDocx(doc, images, pageOfBlockMap(tree), columnOfTableMap(tree), rowRoomMap(tree));
   } finally {
     clearCustomFontBytes(fontReg);
     setActiveFontRegistry(defaultFontRegistry());

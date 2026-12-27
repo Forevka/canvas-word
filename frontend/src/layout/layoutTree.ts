@@ -175,6 +175,9 @@ export interface PlacedTableCell {
    *  translate(originX, originY) then rotate(angle). angle = +π/2 (tbRl, 90° CW) or
    *  −π/2 (btLr, 90° CCW). Absent = horizontal text (the common case). */
   rotation?: { angle: number; originX: number; originY: number };
+  /** The heights (as w:trHeight has them) of the rows that it covers, where its vertical text makes
+   *  them higher than Word would. */
+  rowRoom?: number[];
 }
 
 export interface PlacedTableRow {

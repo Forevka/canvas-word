@@ -199,15 +199,19 @@ export function rebuildRows(grid: TableGrid, mapCell: (cell: TableCell, slot: Gr
 /** The height that vertical text gives its row, or its rows together, if they have none: 2 cm. */
 const VERTICAL_ROW_PX = 75.6;
 
+/** Whether a cell that begins in row `r` has vertical text that its rows make room for. Rows that
+ *  were read from a Word file don't, nor do those of an exact height. */
+export const makesRoom = (rows: readonly TableRow[], r: number, { textDirection = "lrTb", rowSpan = 1 }: TableCell): boolean =>
+  textDirection !== "lrTb" && textDirection !== "lrTbV" && rows.slice(r, r + rowSpan).every(({ props }) => props?.height?.rule !== "exact" && props?.carried?.[CUT_AS_IN_WORD] === undefined);
+
 /** The least height of each row that has vertical text and doesn't say how high it is, on the page
- *  and in a .docx: Word would give it that of a line. Not in rows that were read from a Word file. */
+ *  and in a .docx: Word would give it that of a line. */
 export function verticalRowHeights(rows: readonly TableRow[]): (number | undefined)[] {
   const out = rows.map((): number | undefined => undefined);
   rows.forEach((row, r) => {
-    for (const { textDirection = "lrTb", rowSpan = 1 } of row.cells) {
-      if (textDirection === "lrTb" || textDirection === "lrTbV") continue;
-      const own = rows.slice(r, r + rowSpan);
-      if (own.some(({ props }) => props?.height || props?.carried?.[CUT_AS_IN_WORD] !== undefined)) continue;
+    for (const cell of row.cells) {
+      const own = rows.slice(r, r + (cell.rowSpan ?? 1));
+      if (!makesRoom(rows, r, cell) || own.some(({ props }) => props?.height)) continue;
       own.forEach((_, i) => (out[r + i] = Math.max(out[r + i] ?? 0, VERTICAL_ROW_PX / own.length)));
     }
   });

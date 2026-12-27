@@ -13,7 +13,7 @@ import {
 } from "@chenglou/pretext/rich-inline";
 import type { Block, CellBorder, CharStyle, CustomBlock, Document, EquationBlock, ImageBlock, LineNumbering, ObjectSpacing, PageNumFmt, Paragraph, ParaStyle, Run, SectionBreakType, SectionProps, ShapeBlock, TableBlock, TableCell, TabStop } from "@cw/shared";
 import { getBlockType } from "../blockRegistry";
-import { AUTO_PARA_SPACING_PX, CARRIED_OBJECT, continuesPage, CUT_AS_IN_WORD, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, isPageBreakOnly, resolveSections, sameSheet, sliceRuns, turnedBox, verticalRowHeights } from "@cw/shared";
+import { AUTO_PARA_SPACING_PX, CARRIED_OBJECT, continuesPage, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, isPageBreakOnly, makesRoom, resolveSections, sameSheet, sliceRuns, turnedBox, verticalRowHeights } from "@cw/shared";
 import { displayDocument, isCaptionStyle, modelRange, paraBorderSpacePx, toModelOffset, type DisplayDocument, type References, type ShownRange } from "@cw/shared";
 import { pagedBands, type PagedBands } from "./pageReferences";
 import { placeLists } from "./derivedText";
@@ -4052,6 +4052,7 @@ interface MeasuredCell {
   /** Vertical text (w:textDirection): the cell's content is laid out in a swapped
    *  frame and is painted rotated 90°. Absent = horizontal. */
   rot?: CellRot;
+  rowRoom?: number[];
   /** A merged cell that goes on in a later chunk: the row it began in. */
   originRow?: number;
   /** A part of a cell in a row that is divided between pages. */
@@ -4269,13 +4270,16 @@ function measureTable(
     const heightNow = (): number => (set?.rule === "exact" ? r.min : Math.max(r.min, r.line + Math.max(0, ...r.cells.filter((c) => c.rowSpan === 1).map((c) => c.height))));
     r.height = heightNow();
     for (const mc of r.cells) {
-      if (!mc.rot || t.rows.slice(ri, ri + mc.rowSpan).some((row) => row.props?.height?.rule === "exact") || t.rows[ri]!.props?.carried?.[CUT_AS_IN_WORD] !== undefined) continue;
+      if (!mc.rot || !makesRoom(t.rows, ri, mc.cell)) continue;
       const around = mc.top + mc.bottom;
       mc.height = Math.max(mc.height, around + readableHeight(mc, (mc.rowSpan > 1 ? 0 : r.height - r.line) - around, getLines, listCtx));
     }
     r.height = r.own = heightNow();
   });
   stretchForMerged(rows);
+  rows.forEach((r, ri) => {
+    for (const mc of r.cells) if (mc.rot && makesRoom(t.rows, ri, mc.cell)) mc.rowRoom = rows.slice(ri, ri + mc.rowSpan).map((row) => row.height - row.line - row.margins);
+  });
 
   // Fixed tables render at exactly the box width (fractions sum to 1); autofit
   // tables render at the solved column total, which may be narrower (contents) or
@@ -4664,6 +4668,7 @@ function placeTable(
           ...(mc.cell.borders !== undefined ? { borders: mc.cell.borders } : {}),
           contentClip: { x: cx + mgn.left, y: ry, width: innerWidth, height: cellHeight },
           rotation: { angle, originX, originY },
+          ...(mc.rowRoom ? { rowRoom: mc.rowRoom } : {}),
         });
         continue;
       }
