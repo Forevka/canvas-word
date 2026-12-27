@@ -47,6 +47,7 @@ import {
 import type { ColumnGuide, RowGuide, PagePoint } from "../paint/renderer";
 import type { CellSelection } from "../editor/state";
 import { inField } from "./keymap";
+import { putOn, type Copied } from "./ownClipboard";
 
 /** Unit nudge direction (x, y in document px, y-down) per arrow key — the E2
  *  object-nudge multiplies these by 1px (or 10px with Shift). */
@@ -64,7 +65,7 @@ export interface SelectionControllerDeps {
   getSelection(): DocSelection | null;
   setSelection(sel: DocSelection | null): void;
   /** What copying the selection puts on the clipboard, or null if nothing is selected. */
-  getClipboard(cut: boolean): { html: string; text: string } | null;
+  getClipboard(cut: boolean): Copied | null;
   /** Set (or clear) the rectangular table-cell selection during a cross-cell drag. */
   setCellSelection(sel: CellSelection | null): void;
   clientToPage(clientX: number, clientY: number): PagePoint | null;
@@ -947,8 +948,7 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
   const writeSelectionToClipboard = (ev: ClipboardEvent, cut = false): boolean => {
     const copied = deps.getClipboard(cut);
     if (!copied) return false;
-    ev.clipboardData?.setData("text/html", copied.html);
-    ev.clipboardData?.setData("text/plain", copied.text);
+    putOn(ev.clipboardData, copied);
     ev.preventDefault();
     return true;
   };
