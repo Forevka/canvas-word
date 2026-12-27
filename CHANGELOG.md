@@ -234,6 +234,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
     look at it works as before: two servers can then take a reply to a thread that is just being deleted
 
 ### Fixed
+- A run in an East Asian font such as MS PMincho keeps it for its East Asian text when saved; it took the document's
+  default, such as MS Mincho.
 - Page numbers and the other tokens in text boxes of headers and footers were shown as `{page}`, on screen and in the PDF.
 - A `$` in a font name no longer breaks the styles of a saved file, and one in the namespaces of a chart or SmartArt no
   longer breaks the drawing that is put back.
