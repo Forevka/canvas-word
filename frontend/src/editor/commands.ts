@@ -1,6 +1,7 @@
 // Commands: pure (state) -> Transaction | null. The keymap, the IME proxy, and
 // (later) toolbar buttons all dispatch through these.
 
+import { hasRtlChars } from "../layout/bidi";
 import type { Block, CellBorder, CellBorders, CharStyle, EquationBlock, FieldDef, FieldSpec, ImageBlock, MathEquation, ParaStyle, Paragraph, Run, RowProps, SdtProps, SectionBreakType, SdtType, ShapeBlock, ShapeGroupChild, ShapePreset, ShapeTextBody, TableBlock, TableCell, TableRow, TableStyle, TocOptions, TocSwitches, Watermark } from "@cw/shared";
 import { bakeTableStyleRows, DEFAULT_TBL_LOOK, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "@cw/shared";
 import { buildTocParagraphs, keepTocBreaks, sameContent, buildTocInstruction, buildInstruction, evaluateField, applyOps, isDerivedField, isForeignField, isMergeField, resolveReferences } from "@cw/shared";
@@ -340,8 +341,14 @@ export function insertText(text: string, origin: TransactionOrigin = "typing"): 
     // A pending toggle at a collapsed caret styles the next typed text.
     const block = blockById(state.doc, base.at.blockId);
     const inherited = block ? besideForm(state.doc, block, typingStyleAt(block.runs, base.at.offset)) : undefined;
-    if (inherited && (state.pendingStyle || styleAtRuns(block!.runs, base.at.offset) !== inherited)) {
-      op.style = { ...inherited, ...state.pendingStyle };
+    // Latin, digits and signs typed behind Hebrew aren't from the right because what is before them is.
+    let typed = inherited;
+    if (typed?.rtl && !hasRtlChars(text)) {
+      const { rtl: _, ...rest } = typed;
+      typed = rest;
+    }
+    if (typed && (state.pendingStyle || styleAtRuns(block!.runs, base.at.offset) !== typed)) {
+      op.style = { ...typed, ...state.pendingStyle };
     }
     base.ops.push(op);
     return tr(base.ops, caret(base.at.blockId, base.at.offset + text.length), origin);

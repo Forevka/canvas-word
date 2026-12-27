@@ -74,6 +74,9 @@ export interface CharStyle {
    *  on export instead of the style's highlight returning. Ignored when `highlightColor`
    *  is set. */
   highlightCleared?: boolean | undefined;
+  /** Properties from a Word file that the model doesn't know (see carried.ts). "w:rFonts" refers to
+   *  theme fonts, and is saved again as long as "fonts" (see fontNames) is what the run still has. */
+  carried?: import("./carried").Carried;
   /** Sub/superscript: measured at 0.65× size, baseline-shifted at paint time. */
   verticalAlign?: "sub" | "super" | undefined;
   /** Hyperlink target; linked runs paint blue+underlined, Ctrl+click opens. */

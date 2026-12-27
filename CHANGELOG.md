@@ -293,13 +293,23 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   a restore is kept as a named version, with its suggestions. A document that was
   already restored this way can be put right by restoring the same version once more. Who accepted or rejected something
   before they heard of a restore is told that it wasn't saved, and none of the text that came back is deleted by it.
+  Known limit: text that wasn't saved yet, as it was typed offline, is lost if the restored version doesn't have its paragraph.
+- **Text of yours that is lost is shown to you.** When somebody restored a version without the paragraph you were typing in, or
+  deleted that paragraph, before your text was saved, it was gone, and the editor said that all was saved. Now a message says
+  who did it and shows the text, with a button to copy it.
 - **Server: a document with tens of thousands of edits no longer uses up the memory** when it is opened for the first time after
   an update of the server, or when an early version of it is restored. Others don't have to wait for it either.
+- Hebrew and Arabic typed in the editor are saved marked as written from the right, so that Word orders them, and the
+  numbers and signs among them, as seen here.
+- Text whose font comes from the theme is saved referring to the theme again, until another font is chosen. Japanese
+- Text whose font comes from the theme is saved referring to the theme again, until another font is chosen. Text merged or pasted into a document with another theme is saved with the names of its fonts, and a Japanese or Chinese font that is chosen is now set for the Japanese or Chinese text too. Japanese
+  headings opened and saved kept their look in Word only so.
 - Spaced Arabic on a justified line with non-breaking spaces no longer starts outside the margin on screen.
 - Word refused a saved file in which a bookmark ended inside a content control for plain text, a date or a choice, behind
   some of its text. Such a control is now written as one for rich text. A bookmark that only begins in one leaves it as it is.
 - A run in an East Asian font such as MS PMincho keeps it for its East Asian text when saved; it took the document's
   default, such as MS Mincho.
+- The page field of a text box in the text was shown as `{page}`, on screen and in the PDF.
 - Page numbers and the other tokens in text boxes of headers and footers were shown as `{page}`, on screen and in the PDF.
 - A `$` in a font name no longer breaks the styles of a saved file, and one in the namespaces of a chart or SmartArt no
   longer breaks the drawing that is put back.
@@ -405,7 +415,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   and above a phone's keyboard. Page Up and Page Down take the caret along, and select with Shift. What somebody else
   writes no longer scrolls your page.
 - A click below a table went into the table if a row of exact height cut off some of its text.
-- `destroy()` takes the editor's messages away at once. They stayed on the page for up to 8 seconds.
+- `destroy()` takes the editor's messages away at once. They stayed on the page for up to 8 seconds. One that holds a comment
+  which couldn't be saved still stays, until it is closed.
 - Ctrl+Delete and Ctrl+Backspace delete a word. They did nothing.
 - **Paragraphs and sections moved while suggesting were gone in Word**, whether the change was accepted or rejected there, and opened
   here again the text was doubled. A saved .docx now has them at both places, as Word's own moves where it can show them so, and

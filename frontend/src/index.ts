@@ -2,6 +2,7 @@
 // One-way data flow: input -> command -> transaction -> applyOp* -> new state
 // -> incremental layout -> paint + caret + proxy reposition (same frame).
 
+import { namesEastAsianFont } from "./fonts/naturalHeights";
 import { describeCaretMove, type CaretPlace } from "./a11y/caret";
 import { createSpelling, withoutDeleted, type SpellcheckOptions, type Word } from "./spellcheck/spellcheck";
 import { createSurfaceManager, type SurfaceManager } from "./ui/surfaceManager";
@@ -3241,7 +3242,10 @@ export function createEditor(
   });
 
   /** Over a selection now, or at a caret for what is typed next. */
-  const setCharStyle = (patch: Partial<CharStyle>): void => {
+  const setCharStyle = (chosen: Partial<CharStyle>): void => {
+    // A Japanese or Chinese font is chosen for that text too, which may have had its own.
+    const family = chosen.fontFamily;
+    const patch = family && chosen.fontFamilyEastAsia === undefined && namesEastAsianFont(family) ? { ...chosen, fontFamilyEastAsia: family } : chosen;
     if (selection && !isCollapsed(selection)) {
       dispatch(setCharStyleCmd(patch));
       return;

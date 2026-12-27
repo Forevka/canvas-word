@@ -41,6 +41,7 @@ import { pxToEighthPoints, pxToEmu, pxToHalfPoints, pxToTwips } from "../units";
 import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
 import { isTextMark } from "../../review/ooxml/xml";
 import { borderEdgeXml, hexColor as hex } from "./mappings";
+import { hasRtlChars, paragraphLevels } from "../../layout/bidi";
 import { MediaManager } from "./mediaPack";
 import { REL, RelManager } from "./relationships";
 import { objectParagraphXml, objectSpacingXml, paraBordersXml, paraCoreXml, runPropsXml, shdClearXml, shdFillXml } from "./styleProps";
@@ -53,8 +54,15 @@ import { el, escapeText, textEl, WML_NS, XML_DECL } from "./xmlWrite";
 import { mathmlToOmml } from "../../mathml/toOmml";
 
 /** A run says all of its look, also that it isn't kerned where the styles are. */
-const rPrXml = (s: CharStyle, ctx: Pick<PartCtx, "kerned">): string =>
-  runPropsXml(ctx.kerned && s.kerningMinPx === undefined ? { ...s, kerningMinPx: 0 } : s);
+const rPrXml = (s: CharStyle, ctx: Pick<PartCtx, "kerned" | "theme">): string => {
+  // Text from a document with another theme (merged in, or pasted) has its fonts by name.
+  let own = s;
+  if (s.carried && s.carried["theme"] !== ctx.theme) {
+    const { carried: _, ...rest } = s;
+    own = rest;
+  }
+  return runPropsXml(ctx.kerned && own.kerningMinPx === undefined ? { ...own, kerningMinPx: 0 } : own);
+};
 
 export interface ExportBookmarkMark {
   id: number;
@@ -85,6 +93,8 @@ export interface PartCtx {
   tableStyles?: Record<string, TableStyle> | undefined;
   /** The styles have text kerned (stylesKern). */
   kerned: boolean;
+  /** The theme of the document that is written, see fontSchemeId. */
+  theme?: string;
   /** What a paragraph begins with. */
   lead?: { blockId: string; xml: string };
   rels: RelManager;
@@ -525,13 +535,63 @@ const PAGE_BREAK = el("w:r", undefined, el("w:br", { "w:type": "page" }));
 
 const isEmptyParagraph = (p: Paragraph): boolean => p.runs.every((r) => r.text.length === 0) && !p.runs.some((r) => r.style.footnoteRef);
 
+/** Word orders Hebrew and Arabic by w:rtl on their runs, which our editor doesn't set: what was typed
+ *  is divided where the direction changes, and marked, so that Word shows the order seen here. A run
+ *  that says, as those of a Word file do (see mapRun), is left as it is. */
+function withDirections(p: Paragraph, ctx: PartCtx): Run[] {
+  const typed = (r: Run): boolean => r.style.rtl === undefined && !r.style.fieldId && !r.style.equation && !r.style.footnoteRef && !r.style.endnoteRef;
+  if (!p.runs.some((r) => typed(r) && hasRtlChars(r.text))) return p.runs;
+  // A {page} to be saved as a field is read as the number that it stands for, and stays in one piece.
+  const read = ctx.fieldTokens ? p.runs.map((r) => ({ ...r, text: r.text.replace(PAGE_TOKEN_RE, (token) => "1".repeat(token.length)) })) : p.runs;
+  const levels = paragraphLevels({ ...p, runs: read });
+  if (!levels) return p.runs;
+  const marks = marksFor(read.map((r) => r.text).join(""), levels);
+  let at = 0;
+  return p.runs.flatMap((r) => {
+    const start = at;
+    at += r.text.length;
+    if (!typed(r) || r.text === "") return [r];
+    const out: Run[] = [];
+    for (let from = 0, i = 1; i <= r.text.length; i++) {
+      if (i < r.text.length && marks[start + i] === marks[start + from]) continue;
+      const mark = marks[start + from];
+      let style = r.style;
+      if (mark) style = { ...style, rtl: true };
+      if (mark === "date") style.lang = { ...style.lang, bidi: "he-IL" };
+      out.push({ text: r.text.slice(from, i), style });
+      from = i;
+    }
+    return out;
+  });
+}
+
+/** Which characters Word is to order from the right: those at an odd level, and numbers among them,
+ *  which are at a level above without Latin letters. Word puts a number that isn't marked elsewhere.
+ *  A date or a fraction marked so is turned round (28/8 to 8/28) unless its language is Hebrew, whatever
+ *  is around it and even beside Arabic. Its run holds digits and slashes only, so no word is misread. */
+function marksFor(text: string, levels: Int8Array): ("rtl" | "date" | undefined)[] {
+  const marks = Array.from(levels, (level): "rtl" | "date" | undefined => (level % 2 === 1 ? "rtl" : undefined));
+  for (let from = 0; from < levels.length; from++) {
+    if (levels[from] === 0 || levels[from]! % 2 === 1) continue;
+    let to = from;
+    while (to < levels.length && levels[to] === levels[from]) to++;
+    if (!/\p{Script=Latin}|\p{Script=Greek}|\p{Script=Cyrillic}/u.test(text.slice(from, to))) marks.fill("rtl", from, to);
+    from = to - 1;
+  }
+  for (const found of text.matchAll(/\p{Nd}+(?:\/\p{Nd}+)+/gu)) {
+    if (marks[found.index]) marks.fill("date", found.index, found.index + found[0].length);
+  }
+  return marks;
+}
+
 function paragraphXml(p: Paragraph, ctx: PartCtx): string {
   const isEmpty = isEmptyParagraph(p);
   // The mark of a paragraph whose text is hidden is hidden too, or Word gives it a line.
   const markRun = (isEmpty || (isHiddenParagraph(p) && !p.style.markShown)) && p.runs[0] ? p.runs[0].style : undefined;
   const breakOnly = isEmpty && isPageBreakOnly(p);
   const pPr = pPrXml(p.style, ctx, markRun, breakOnly) + (breakOnly ? PAGE_BREAK : "") + (ctx.lead?.blockId === p.id ? ctx.lead.xml : "") + (p.style.columnBreakBefore ? COLUMN_BREAK : "");
-  const runs = withEdges(isEmpty ? [] : withoutForms(p.runs, ctx), ctx.edges?.get(p), ctx);
+  const directed = isEmpty ? [] : withDirections({ ...p, runs: withoutForms(p.runs, ctx) }, ctx);
+  const runs = withEdges(directed, ctx.edges?.get(p), ctx);
   const marks = ctx.bookmarksByBlock.get(p.id);
   const pAttrs = paraIdAttrs(p, ctx);
 

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { serializeDocument, textOfRuns, type CommentThread, type Document, type Op, type Paragraph, type ReviewOp, type ReviewOpEnvelope, type Suggestion } from "@cw/shared";
+import { applyOp, applyOps, rejectSuggestion, serializeDocument, textOfRuns, type Block, type CommentThread, type Document, type Op, type Paragraph, type ReviewOp, type ReviewOpEnvelope, type Suggestion, type TableBlock } from "@cw/shared";
 import { createApp } from "../app";
 import type { Principal } from "../auth/access";
 import type { ChangeStore } from "../store/ChangeStore";
@@ -220,6 +220,28 @@ describe("restoring a version", () => {
     expect((await layer()).blocks).toHaveLength(1);
     await call("POST", `/2/restore?named=${id}`);
     expect(await layer()).toEqual(then);
+  });
+
+  it("brings a table row back that was only suggested to go", async () => {
+    const { store, docId, call, name, change, review } = await suggested();
+    const row = (id: string) => ({ cells: [{ id, blocks: [para(`${id} text`, id)] }] });
+    await change([{ type: "insertBlock", index: 2, block: { kind: "table", id: "t", revision: 0, colFractions: [1], rows: [row("one"), row("two")] } as unknown as Block }]);
+    const op: Op = { type: "removeTableRow", tableId: "t", rowIndex: 1 };
+    const { inverse } = applyOp((await loadWithReview(store, docId))!.doc, op);
+    await change([op]);
+    await review("row", { type: "addSuggestion", s: { ...mark("row", "delete", anchor("one text", 0, 0)), kind: "structural", structural: { blockId: "t", op, inverse } } }, 3);
+    const rows = async (rejected: boolean): Promise<string[]> => {
+      const { doc, review: layer } = (await loadWithReview(store, docId))!;
+      const ops = rejected ? rejectSuggestion(doc, layer, "row")!.ops : [];
+      const table = applyOps(doc, ops).blocks.find((b) => b.id === "t") as TableBlock;
+      return table.rows.map((r) => r.cells[0]!.id);
+    };
+    expect(await rows(true)).toEqual(["one", "two"]);
+    const id = await name();
+    await review("row accepted", { type: "removeSuggestion", id: "row" }, 3);
+    await change([typed]);
+    await call("POST", `/3/restore?named=${id}`);
+    expect([await rows(false), await rows(true)]).toEqual([["one"], ["one", "two"]]);
   });
 
   it("isn't undone by somebody's \"Accept all\" from before it that arrives late", async () => {

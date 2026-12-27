@@ -28,7 +28,7 @@ import { dividesWord, longestWord, PrepareCache, prepareRunSegment, setActiveCjk
 import { charStyleToFont, measureTextWidth } from "./metrics";
 import { placeWatermark } from "./watermark";
 import { innerSpacingPx, widthScale, PARA_DECOR_OUTSET_PX } from "../paint/paintStyle";
-import { baseLevelFor, effectiveAlign, hasRtlChars, levelsFor, visualOrder } from "./bidi";
+import { baseLevelFor, effectiveAlign, visualOrder, paragraphLevels } from "./bidi";
 import { setActiveFontRegistry, type CustomFontRegistry } from "../fonts/customRegistry";
 import { equationBox, EQUATION_DISPLAY_PX } from "./math/equationLayout";
 import type { MathBox } from "./math/mathBox";
@@ -1243,34 +1243,6 @@ function justifyLine(frags: RawFrag[], slack: number, squeezed = false): void {
       shift += rf.spaces * extra;
     }
   }
-}
-
-/** Per-code-unit bidi embedding levels over the WHOLE paragraph text (global
- *  offsets — fragments carry the same), or null when the paragraph is purely its
- *  base direction and needs no reordering (the LTR fast path AND a pure-Latin RTL
- *  paragraph, which only needs right-alignment, handled by effectiveAlign). */
-function paragraphLevels(p: Paragraph): Int8Array | null {
-  const base = baseLevelFor(p.style.direction);
-  let text = "";
-  const forced: [number, number][] = [];
-  for (const r of p.runs) {
-    const start = text.length;
-    text += r.text;
-    if (r.style.rtl) forced.push([start, text.length]);
-  }
-  if (base === 0 && forced.length === 0 && !hasRtlChars(text)) return null;
-  let levels = levelsFor(text, base);
-  if (levels === null) {
-    // No strong-RTL characters resolved (e.g. an RTL paragraph of Latin text):
-    // alignment alone makes it right-aligned, so only an explicit run `rtl` flag
-    // forces any reordering.
-    if (forced.length === 0) return null;
-    levels = new Int8Array(text.length); // base-LTR fill; forced ranges go RTL below
-  }
-  for (const [a, b] of forced) {
-    for (let i = a; i < b; i++) if ((levels[i]! & 1) === 0) levels[i] = levels[i]! + 1;
-  }
-  return levels;
 }
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
@@ -3621,6 +3593,18 @@ function layoutDocument(
       }
       if (out) b.lines = out;
       if (b.table) for (const row of b.table.rows) for (const cell of row.cells) for (const cb of cell.blocks) resolveBlockTokens(cb, page);
+      if (b.shape) b.shape = resolveShapeTokens(b.shape, page);
+    };
+    // The fields of a text box, copied as above.
+    const resolveShapeTokens = (shape: PlacedShape, page: PageNumber): PlacedShape => {
+      const out = { ...shape };
+      if (shape.text) {
+        const blocks = shape.text.blocks.map((b) => ({ ...b }));
+        for (const b of blocks) resolveBlockTokens(b, page);
+        out.text = { ...shape.text, blocks };
+      }
+      if (shape.children) out.children = shape.children.map((c) => ({ ...c, shape: resolveShapeTokens(c.shape, page) }));
+      return out;
     };
     for (const pg of pages) for (const b of pg.blocks) resolveBlockTokens(b, pg);
   }

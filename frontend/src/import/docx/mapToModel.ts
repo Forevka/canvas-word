@@ -42,11 +42,12 @@ import type {
   TabStop,
   UnderlineStyle,
 } from "@cw/shared";
+import { hasRtlChars } from "../../layout/bidi";
 import type { Carried, NamedStyle, Stylesheet } from "@cw/shared";
 import type { ListDefinition, ListLevel, ListNumberFormat } from "@cw/shared";
 import type { TableCond, TableCondProps, TableStyle } from "@cw/shared";
-import { isEastAsianFamily } from "../../fonts/naturalHeights";
-import { AUTO_PARA_SPACING_PX, HIGHLIGHT_HEX, isHiddenParagraph, normalizeRuns, objectSpacing, textOfRuns } from "@cw/shared";
+import { namesEastAsianFont } from "../../fonts/naturalHeights";
+import { AUTO_PARA_SPACING_PX, fontNames, HIGHLIGHT_HEX, isHiddenParagraph, normalizeRuns, objectSpacing, textOfRuns } from "@cw/shared";
 import { cellBordersFromIR, mergeBorders, paraBordersFromIR, resolveCellBorders, runBorderFromIR, tableBordersFromIR, type BorderSources, type CellPosition } from "./borders";
 import { carriedAnchor } from "./anchor";
 import { HOLDS, indentXml, listPlace, LOOSE, NOT_DEFAULT, SYMBOL_BULLETS, LINES_READ } from "./carry";
@@ -969,6 +970,8 @@ export function createMapper(
     // stops (or the default interval); no flattening to spaces.
     let text = rawText;
     const style = mapCharStyle(effective);
+    // Hebrew or Arabic of a file without w:rtl is so meant: saving doesn't add it (see withDirections).
+    if (effective.rtl === undefined && hasRtlChars(text)) style.rtl = false;
     if (effective.linkRelId) {
       const url = resolveLink(effective.linkRelId);
       if (url) style.link = url;
@@ -1399,6 +1402,7 @@ function columnFractions(widthsTwips: number[] | undefined, width: number): numb
 function mapCharStyle(props: IRRunProps): CharStyle {
   const style: CharStyle = { ...DEFAULT_CHAR };
   applyRunProps(style, props);
+  if (props.themeFonts && props.themeId) style.carried = { "w:rFonts": props.themeFonts, fonts: fontNames(style), theme: props.themeId };
   return style;
 }
 
@@ -1425,11 +1429,6 @@ const UNDERLINE_STYLE_MAP: Record<string, UnderlineStyle> = {
 function mapUnderlineStyle(raw: string): UnderlineStyle | undefined {
   return UNDERLINE_STYLE_MAP[raw];
 }
-
-/** A font that somebody chose for East Asian text, as far as its name says: one we know, one named in
- *  such letters (Word writes "\uff2d\uff33 \uff30\u660e\u671d" for MS PMincho), or of a common family. */
-const namesEastAsianFont = (family: string): boolean =>
-  isEastAsianFamily(family) || /[\u1100-\u11ff\u3040-\u9fff\uac00-\ud7af\uff00-\uffef]|mincho|meiryo|hiragino|mingliu|dengxian|batang|gulim|dotum|gungsuh/i.test(family);
 
 /** Shared run-property mapping for full CharStyle and partial style-gallery patches. */
 function applyRunProps(style: Partial<CharStyle>, props: IRRunProps): void {
