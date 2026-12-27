@@ -1880,8 +1880,8 @@ function layoutDocument(
   const shownOn = (s: SectionProps, index: number, number: number): Shown =>
     (["header", "footer"] as const).flatMap((kind) => pickBand(s, kind, isFirstOf(s, index), number % 2 === 0)?.source ?? []);
   /** Between what header and footer the text of a page of this section is. */
-  const openPage = (index: number): void => {
-    const box = contentBoxOf(sec, shownOn(sec, index, numberOf(index)));
+  const openPage = (index: number, number = numberOf(index)): void => {
+    const box = contentBoxOf(sec, shownOn(sec, index, number));
     contentTop = box.top;
     contentBottom = box.bottom;
   };
@@ -2147,7 +2147,16 @@ function layoutDocument(
         // Current page is the wrong parity: leave it blank (the filler) and push a
         // fresh page (hardPage stamps it from the active section) for the content.
         if (sec.pageNumberStart === undefined) hardPage();
-        else page.number++;
+        else {
+          page.number++;
+          openPage(page.index, page.number);
+          page.contentTopPx = contentTop;
+          page.contentBottomPx = contentBottom;
+          pageRegions[page.index] = [regionAt(contentTop, 0)];
+          setColumn(0);
+          y = regionTop = contentTop;
+          floats = headerFloats();
+        }
       }
     }
   };
@@ -2554,13 +2563,14 @@ function layoutDocument(
     if (!blocks?.some((b) => (b.kind === "image" || b.kind === "shape") && b.wrap === "square")) return [];
     const band = layoutBandCached(blocks, contentWidth, contentX, PROBE_PAGE, 999, bandProbeCache!, false, 999, undefined, headerSheet(sec));
     const y0 = headerBandTop(sec, band.height);
+    const textTop = next ? contentBoxOf(sec, shownOn(sec, page.index + 1, page.number + 1)).top : contentTop;
     let inMiddle = false; // the text can have only one on both of its sides
     return [...band.beside].flatMap((b): Float[] => {
       const a = band.anchors.get(b);
       const at = a ? anchoredAt(a, sec, page, b.x, b.y + y0) : { x: b.x, y: b.y + y0 };
       const { width, height } = (b.image ?? b.shape)!;
       const [right, bottom] = [at.x + width, at.y + height];
-      if (bottom <= contentTop || at.x >= contentX + contentWidth || right <= contentX) return [];
+      if (bottom <= textTop || at.x >= contentX + contentWidth || right <= contentX) return [];
       const [before, after] = [at.x - contentX, contentX + contentWidth - right];
       const side = !inMiddle && Math.min(before, after) > BOTH_SIDES_PX ? "center" : before > after ? "right" : "left";
       inMiddle ||= side === "center";

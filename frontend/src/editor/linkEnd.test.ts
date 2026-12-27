@@ -4,7 +4,7 @@ import { strFromU8, unzipSync } from "fflate";
 import { applyOps, textOfRuns, type Document, type ImageBlock, type Paragraph, type TableBlock } from "@cw/shared";
 import { describe, expect, it } from "vitest";
 import { DocumentBuilder } from "../builder";
-import { simpleDocx } from "../import/docx/fixture";
+import { simpleDocx, styledDocx, stylesPartXml } from "../import/docx/fixture";
 import { runImport } from "../import/docx/pipeline";
 import { runExport } from "../review/ooxml/exportReview";
 import { cellRoomPx, insertImageInCell, insertText, setLinkCmd, splitParagraph } from "./commands";
@@ -48,6 +48,15 @@ describe("a link", () => {
     expect(last.style.color.toLowerCase()).not.toBe("#0b57d0");
   });
 
+  it("of a file whose styles have no colour is followed by text like that around it", () => {
+    const styles = stylesPartXml('<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:rPr><w:color w:val="0563C1"/><w:u w:val="single"/></w:rPr></w:style>');
+    const link = '<w:p><w:r><w:t xml:space="preserve">See </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>HYPERLINK "https://x.example"</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr><w:t>site</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>';
+    const { doc } = runImport(styledDocx(link, styles));
+    const after = run(doc, insertText(" now"), doc.blocks[0]!.id, 8).blocks[0] as Paragraph;
+    expect(after.runs.at(-1)!.style.color).toBe(after.runs[0]!.style.color);
+    expect(after.runs.at(-1)!.style.charStyleId).toBeUndefined();
+  });
+
   it("that isn't underlined in its file is saved as it was", async () => {
     const field = '<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>HYPERLINK "https://x.example"</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:rPr><w:color w:val="333333"/></w:rPr><w:t>office</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>';
     const { doc } = runImport(simpleDocx(field));
@@ -78,6 +87,15 @@ describe("a picture in a table cell", () => {
     expect([picture.widthPx, picture.heightPx]).toEqual([room, room / 3]);
     expect(pictureOf(run(doc, insertImageInCell(PNG, 90, 30), cell, 0)).widthPx).toBe(90);
     expect(cellRoomPx(doc, doc.blocks[1]!.id)).toBeNull();
+  });
+
+  it("can take the place of a template's placeholder", () => {
+    const { doc, cell } = withTable();
+    const style = { ...(doc.blocks[1] as Paragraph).runs[0]!.style, sdtPath: ["ph"] };
+    const paragraph = (doc.blocks[0] as TableBlock).rows[0]!.cells[0]!.blocks[0] as Paragraph;
+    paragraph.runs = [{ text: "[Logo]", style }];
+    const made = run({ ...doc, sdts: { ph: { type: "richText", placeholder: true, temporary: true } } }, insertImageInCell(PNG, 90, 30), cell, 0, 6);
+    expect((made.blocks[0] as TableBlock).rows[0]!.cells[0]!.blocks.map((b) => (b.kind === "paragraph" ? textOfRuns(b.runs) : b.kind))).toEqual(["image", ""]);
   });
 
   it("that is wider than it is as large in a Word file as one sees it", async () => {

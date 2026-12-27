@@ -1883,7 +1883,13 @@ function styleColor(doc: EditorState["doc"], p: Paragraph): string {
     const basedOn = style.basedOn;
     style = styles.find((s) => s.id === basedOn);
   }
-  return "#202124";
+  // The style doesn't say, as in many Word files: the colour of most of its text.
+  const letters = new Map<string, number>();
+  for (const b of new Set<Block>([p, ...doc.blocks])) {
+    if (b.kind !== "paragraph" || b.style.namedStyle !== p.style.namedStyle) continue;
+    for (const { text, style: { color, link, sdtPath } } of b.runs) if (text && link === undefined && !sdtPath) letters.set(color, (letters.get(color) ?? 0) + text.length);
+  }
+  return [...letters].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "#202124";
 }
 
 /** Replace a control's content with `text` (dropdown pick, date pick, first
@@ -3652,6 +3658,13 @@ export function cellRoomPx(doc: EditorState["doc"], blockId: string): number | n
 export function insertImageInCell(src: string, widthPx: number, heightPx: number, mediaId?: string): Command {
   return (state) => {
     const sel = state.selection;
+    const temporary = selectedTemporary(state);
+    if (temporary) {
+      const { block, start, end } = temporary;
+      const taken: Op = { type: "deleteRange", blockId: block.id, start, end };
+      const made = insertImageInCell(src, widthPx, heightPx, mediaId)({ ...state, doc: applyOp(state.doc, taken).doc, selection: caret(block.id, start) });
+      return made && { ...made, ops: [taken, ...made.ops] };
+    }
     if (!sel || !isCollapsed(sel)) return null;
     const loc = locateParagraph(state.doc, sel.focus.blockId);
     if (loc?.kind !== "cell") return null;

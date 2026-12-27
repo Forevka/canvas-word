@@ -53,6 +53,32 @@ describe("a page", () => {
     for (const p of [one!, two!, three!]) for (const b of p.blocks) expect(b.y).toBeLessThan(p.contentBottomPx);
   });
 
+  it("goes by its number, also where a section begins with one of the other kind", () => {
+    const sectioned = (type: "oddPage" | "evenPage", start: number, bands: Partial<Document["section"]>): Document => {
+      const doc = letter({ ...bands, breakType: type, pageNumberStart: start }, 60);
+      const [a] = doc.blocks as Paragraph[];
+      a!.style = { ...a!.style, sectionBreak: { type: "nextPage", props: { pageNumberStart: 1 } } };
+      return doc;
+    };
+    for (const [type, start, bands] of [["evenPage", 3, { header: lines(1), headerEven: lines(9) }], ["oddPage", 2, { header: lines(9), headerEven: lines(1) }]] as const) {
+      const page = pages(sectioned(type, start, bands))[1]!;
+      expect(page.number).toBe(start + 1);
+      const last = page.header!.at(-1)!;
+      expect(page.blocks[0]!.y).toBeGreaterThanOrEqual(last.y + last.lines.reduce((h, l) => h + l.height, 0));
+    }
+  });
+
+  it("has the lines that go on there beside its header's picture, not over it", () => {
+    const picture = { kind: "image", id: "logo", revision: 0, src: "x", widthPx: 200, heightPx: 150, align: "left", wrap: "square" } as unknown as Paragraph;
+    const doc = letter({ headerFirst: lines(9), header: [picture, ...lines(1)] }, 8);
+    const long = { ...(doc.blocks.at(-1) as Paragraph), id: "long", runs: [{ text: Array.from({ length: 900 }, (_, i) => `word${i}`).join(" "), style: { ...DEFAULT_CHAR_STYLE } }] };
+    const page = pages({ ...doc, blocks: [...doc.blocks, long] })[1]!;
+    const image = page.header!.find((b) => b.image)!;
+    const [first] = page.blocks;
+    expect(first!.blockId).toBe("long");
+    expect(first!.x + first!.lines[0]!.fragments[0]!.x).toBeGreaterThanOrEqual(image.x + 200);
+  });
+
   it("has every paragraph once and in order", () => {
     const doc = letter({ headerFirst: lines(9), header: lines(2), headerEven: lines(6), footerFirst: lines(5), footer: lines(1) }, 200);
     const placed = pages(doc).flatMap((p) => p.blocks.map((b) => b.blockId));
