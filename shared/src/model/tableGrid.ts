@@ -195,4 +195,7 @@ export function rebuildRows(grid: TableGrid, mapCell: (cell: TableCell, slot: Gr
   return out;
 }
 
+/** The height of a row without one that gets vertical text: 2 cm. */
+export const VERTICAL_ROW_PX = 75.6;
+
 const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, v));

@@ -7,6 +7,7 @@ import "./test-canvas-setup";
 
 import { describe, it, expect } from "vitest";
 import type { CharStyle, Document, Paragraph, ParaStyle, SectionProps, TableBlock, TableCell } from "@cw/shared";
+import { CUT_AS_IN_WORD } from "@cw/shared";
 import { createLayoutEngine } from "./engine";
 import { caretRect, hitTest, selectionRects } from "./geometry";
 import type { PlacedTable, PlacedTableCell } from "./layoutTree";
@@ -45,8 +46,9 @@ const layoutTable = (t: TableBlock): PlacedTable => {
 const HEADER = "Standings";
 
 describe("engine — vertical cell text sizing (w:textDirection)", () => {
-  it("auto-sizes a tbRl header column NARROW, and makes its row no higher than a line", () => {
+  it("auto-sizes a tbRl header column NARROW, and leaves the row of a Word file no higher than a line", () => {
     const vertical = table([[cell(HEADER, { textDirection: "tbRl" }), cell("alpha")]], "autofitContents");
+    vertical.rows[0]!.props = { carried: { [CUT_AS_IN_WORD]: "" } };
     const horizontal = table([[cell(HEADER), cell("alpha")]], "autofitContents");
 
     const vt = layoutTable(vertical);
@@ -59,6 +61,36 @@ describe("engine — vertical cell text sizing (w:textDirection)", () => {
     expect(vHeaderCol).toBeLessThan(hHeaderCol);
 
     expect(vt.rows[0]!.height).toBe(ht.rows[0]!.height);
+  });
+
+  // What was stored before the text was broken to its row has no such mark: nothing of it is cut.
+  it.each([["tbRl", undefined], ["btLr", undefined], ["btLr", { value: 20, rule: "atLeast" }]] as const)("keeps all of the text readable in other documents (%s, height %o)", (dir, height) => {
+    for (const text of [HEADER, "A longer label that takes several lines", "Two words"]) {
+      for (const columns of [[0.1, 0.9], [0.04, 0.96]]) {
+        const label = cell(text, { textDirection: dir, vAlign: "center" });
+        label.blocks.push(para("and more"));
+        const t = table([[label, cell("alpha")]], "fixed");
+        t.colFractions = columns;
+        if (height) t.rows[0]!.props = { height };
+        const placed = layoutTable(t).rows[0]!.cells[0]!;
+        const lines = placed.blocks.flatMap((b) => b.lines.map((l) => ({ bottom: b.y + l.y + l.height, right: Math.max(...l.fragments.map((f) => f.x + f.width)), text: l.fragments.map((f) => f.text).join("") })));
+        expect(lines.every((l) => l.right <= placed.height)).toBe(true);
+        for (const word of `${text} and more`.split(" ")) expect(lines.some((l) => l.text.split(" ").includes(word))).toBe(true);
+        if (columns[0] === 0.1) expect(Math.max(...lines.map((l) => l.bottom))).toBeLessThanOrEqual(placed.width);
+      }
+    }
+  });
+
+  it("doesn't make a row higher in which the text can be read, or one of a set height", () => {
+    const row = (height: number, rule: "atLeast" | "exact"): number => {
+      const t = table([[cell("Two words", { textDirection: "btLr" }), cell("alpha")]]);
+      t.rows[0]!.props = { height: { value: height, rule } };
+      return layoutTable(t).rows[0]!.height;
+    };
+    const plain = table([[cell("alpha"), cell("alpha")]]);
+    plain.rows[0]!.props = { height: { value: 75.6, rule: "atLeast" } };
+    expect(row(75.6, "atLeast")).toBe(layoutTable(plain).rows[0]!.height);
+    expect(row(20, "exact")).toBeLessThan(25);
   });
 
   it("records a +90° (CW) rotation for tbRl and −90° (CCW) for btLr", () => {

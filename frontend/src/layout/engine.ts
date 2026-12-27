@@ -13,7 +13,7 @@ import {
 } from "@chenglou/pretext/rich-inline";
 import type { Block, CellBorder, CharStyle, CustomBlock, Document, EquationBlock, ImageBlock, LineNumbering, ObjectSpacing, PageNumFmt, Paragraph, ParaStyle, Run, SectionBreakType, SectionProps, ShapeBlock, TableBlock, TableCell, TabStop } from "@cw/shared";
 import { getBlockType } from "../blockRegistry";
-import { AUTO_PARA_SPACING_PX, CARRIED_OBJECT, continuesPage, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, isPageBreakOnly, resolveSections, sameSheet, sliceRuns, turnedBox } from "@cw/shared";
+import { AUTO_PARA_SPACING_PX, CARRIED_OBJECT, continuesPage, CUT_AS_IN_WORD, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, isPageBreakOnly, resolveSections, sameSheet, sliceRuns, turnedBox, VERTICAL_ROW_PX } from "@cw/shared";
 import { displayDocument, isCaptionStyle, modelRange, paraBorderSpacePx, toModelOffset, type DisplayDocument, type References, type ShownRange } from "@cw/shared";
 import { pagedBands, type PagedBands } from "./pageReferences";
 import { placeLists } from "./derivedText";
@@ -4158,7 +4158,7 @@ function measureTable(
       const rot = cellRotation(cell.textDirection);
       if (rot) {
         // Vertical text makes its row no higher than a line, as in Word: it is broken to
-        // the height that the row has from its other cells or its own setting. After the 90° rotation
+        // the height that the row has from its other cells or its own setting (but see `readableHeight`). After the 90° rotation
         // the stack of line heights is the cell's content WIDTH (the column demand — see cellMinMax).
         let flow = 0;
         const rotItems: MeasuredCellItem[] = cell.blocks.map((b) => {
@@ -4265,7 +4265,14 @@ function measureTable(
       c.height += c.top + c.bottom;
     }
     r.min = !set ? 0 : set.rule === "exact" ? set.value + bottom : r.line + set.value + r.margins;
-    r.height = r.own = set?.rule === "exact" ? r.min : Math.max(r.min, r.line + Math.max(0, ...r.cells.filter((c) => c.rowSpan === 1).map((c) => c.height)));
+    const heightNow = (): number => (set?.rule === "exact" ? r.min : Math.max(r.min, r.line + Math.max(0, ...r.cells.filter((c) => c.rowSpan === 1).map((c) => c.height))));
+    r.height = heightNow();
+    for (const mc of r.cells) {
+      if (!mc.rot || t.rows.slice(ri, ri + mc.rowSpan).some((row) => row.props?.height?.rule === "exact") || t.rows[ri]!.props?.carried?.[CUT_AS_IN_WORD] !== undefined) continue;
+      const around = mc.top + mc.bottom;
+      mc.height = Math.max(mc.height, around + readableHeight(mc, (mc.rowSpan > 1 ? 0 : r.height - r.line) - around, !set, getLines, listCtx));
+    }
+    r.height = r.own = heightNow();
   });
   stretchForMerged(rows);
 
@@ -4279,6 +4286,44 @@ function measureTable(
   // whole table right, like a paragraph's left indent (issue #61).
   const xOffset = tableAlignOffset(t.align, contentWidth, tableWidth) + (t.align === "right" ? outer.right : 0) + (t.indentPx ?? 0);
   return { rows, colWidths, height: tableHeight(rows), tableWidth, xOffset };
+}
+
+/** How wide the lines of a cell with vertical text are together: they stand side by side. */
+const stackOf = (items: readonly MeasuredCellItem[]): number =>
+  items.reduce((sum, it) => {
+    if ((it.kind === "image" || it.kind === "shape") && it.block.anchor) return sum;
+    if (it.kind === "table") return sum + it.height;
+    return sum + (it.kind === "para" ? spaceAbove(it.block) + totalLinesHeight(it.lines) + spaceBelow(it.block) : spaceOf(it.block).over + it.line.height + spaceOf(it.block).under);
+  }, 0);
+const brokenTo = (items: readonly MeasuredCellItem[], height: number): MeasuredCellItem[] => items.map((it) => (it.kind === "para" && it.wrap ? { ...it, lines: it.wrap(height) } : it));
+
+/** What it gets at most to be readable. */
+const VERTICAL_MAX_PX = 600;
+
+/** The least height, from `height` on, at which the text of a cell with vertical text can be read:
+ *  its words are whole and its lines all have room beside each other. */
+function readableHeight(mc: MeasuredCell, height: number, free: boolean, getLines: GetLines, listCtx: CellListCtx): number {
+  const mgn = cellMargin(mc.cell);
+  const width = mc.width - mgn.left - mgn.right;
+  let [natural, word] = [0, 0];
+  for (const it of mc.items) {
+    if (it.kind !== "para") continue;
+    const around = it.block.style.indentLeftPx + listCtx.indentOf(it.block) + (it.block.style.indentRightPx ?? 0);
+    const first = Math.max(0, it.block.style.indentFirstLinePx);
+    natural = Math.max(natural, around + first + FIT + Math.max(0, ...it.lines.map((l) => l.fragments.reduce((w, f) => w + f.width, 0))));
+    word = Math.max(word, around + first + getLines.longestWord(it.block));
+  }
+  natural = Math.min(natural, VERTICAL_MAX_PX);
+  const fits = (px: number): boolean => stackOf(brokenTo(mc.items, px)) <= width + 0.5;
+  let low = Math.max(height, Math.min(natural, Math.max(word, free ? VERTICAL_ROW_PX : 0)));
+  if (natural <= low || fits(low)) return low;
+  let high = natural;
+  while (high - low > 1) {
+    const middle = (low + high) / 2;
+    if (fits(middle)) high = middle;
+    else low = middle;
+  }
+  return high;
 }
 
 /** The widest table in Word: 22 inches. */
@@ -4542,13 +4587,8 @@ function placeTable(
         const angle = cellRotAngle(mc.rot);
         const originX = mc.rot === "cw" ? cx + mgn.left + innerWidth : cx + mgn.left;
         const originY = mc.rot === "cw" ? contentY + mc.top : contentY + mc.top + innerH;
-        const items = mc.items.map((it) => (it.kind === "para" && it.wrap ? { ...it, lines: it.wrap(innerH) } : it));
-        const stack = items.reduce((sum, it) => {
-          if ((it.kind === "image" || it.kind === "shape") && it.block.anchor) return sum;
-          if (it.kind === "table") return sum + it.height;
-          return sum + (it.kind === "para" ? spaceAbove(it.block) + totalLinesHeight(it.lines) + spaceBelow(it.block) : spaceOf(it.block).over + it.line.height + spaceOf(it.block).under);
-        }, 0);
-        const slack = Math.max(0, innerWidth - stack);
+        const items = brokenTo(mc.items, innerH);
+        const slack = Math.max(0, innerWidth - stackOf(items));
         // local stack axis (→ page width after rotation)
         let ly = mc.cell.vAlign === "center" ? slack / 2 : mc.cell.vAlign === "bottom" ? slack : 0;
         for (const it of items) {

@@ -9,7 +9,7 @@ import { insertedSpacing, isCollapsed, BAND_CONTAINERS } from "@cw/shared";
 import type { ImagePropsPatch, Op, SectionGeometry, ShapePropsPatch, TablePropsPatch } from "@cw/shared";
 import { applyOp, sliceRuns, applyStylePatchToRuns, mapTextInRuns, splitRunsAt, normalizeRuns, ptToPx, pxToPt, containerOf, containerBlocks, containerListOf, locateImage, locateEquation, locateShape, locateBlock, tableById, freshId } from "@cw/shared";
 import { inSdt, innermostSdtId, pushSdt, removeSdt, ancestryThrough } from "@cw/shared";
-import { buildTableGrid, cellsInRect, gridOriginOfCell, lineOpFor, linesOf, mergeRows, normalizeRect, rebuildRows, unmergeRows } from "@cw/shared";
+import { buildTableGrid, cellsInRect, gridOriginOfCell, lineOpFor, linesOf, mergeRows, normalizeRect, rebuildRows, unmergeRows, VERTICAL_ROW_PX } from "@cw/shared";
 import type { CellSelection } from "./state";
 import {
   blockById,
@@ -3438,9 +3438,6 @@ export function setCellVAlignCmd(
     return tr([structureOp(found.table, rows)], state.selection, "command");
   };
 }
-
-/** Vertical text takes the height that its row has, so a row without one gets this: 2 cm. */
-const VERTICAL_ROW_PX = 75.6;
 
 /** Set (or clear, with `null`/"lrTb") the text-flow direction of every cell in
  *  the range — w:tcPr/w:textDirection. "lrTb" is the default, so it clears. */
