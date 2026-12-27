@@ -346,6 +346,9 @@ w:sdtPr
 └─ w:richText/docPartObj/equation ...... ❌ (default richText / unwrap)
 ```
 
+One in the text that has nothing in it takes no room, as in Word, and is saved without content again: a hidden space holds its place
+(`holdsEmptySdt`). A bookmark or a comment that begins or ends within one for plain text is put around all of it.
+
 Word doesn't open a file in which one for plain text, a choice, a date or a box to tick, or one with a `w:dataBinding`, has
 more than one paragraph, another control, a picture, a note, a comment or a bookmark around some of its text in it, nor (but
 for boxes) a link, a field, an equation or a symbol. Such a control is written as rich text without its binding, with a warning (`control-as-rich-text`). Long tags and names, controls in one another and repeated

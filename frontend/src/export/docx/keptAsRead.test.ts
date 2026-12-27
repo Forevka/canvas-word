@@ -1,8 +1,8 @@
-// What was read and saved again is what it was: marks beside controls, notes with a mark of their own, links that are fields.
+// What was read and saved again is what it was: marks beside controls, empty controls, notes with a mark of their own, links that are fields.
 import { describe, expect, it } from "vitest";
 import { strFromU8, unzipSync } from "fflate";
-import { applyOp, renumberedNotes, type Document, type Paragraph } from "@cw/shared";
-import { deleteNoteCmd, insertFootnoteCmd } from "../../editor/commands";
+import { applyOp, DocumentEditor, isHiddenParagraph, renumberedNotes, type Document, type Paragraph } from "@cw/shared";
+import { deleteNoteCmd, insertFootnoteCmd, setSdtContent } from "../../editor/commands";
 import { CONTENT_TYPES_XML, documentXml, makeDocx, relsXml, simpleDocx } from "../../import/docx/fixture";
 import { runImport } from "../../import/docx/pipeline";
 import { writeDocx } from "./writeDocx";
@@ -45,6 +45,30 @@ describe("a bookmark in a paragraph with a content control", () => {
     expect(saves(p(r("a"), control(r("b") + FROM + r("c") + TO + r("d")), r("e")))).toEqual([whole, whole]);
     const into = p(FROM, r("a"), control(r("bc")), TO, r("d"));
     expect(saves(p(FROM, r("a"), control(r("b") + TO + r("c")), r("d")))).toEqual([into, into]);
+  });
+});
+
+describe("an in-line content control without content", () => {
+  it.each([["", "<w:text/>"], ["<w:r><w:t></w:t></w:r>", "<w:text/>"], ["", '<w:showingPlcHdr/><w:text/>'], ["", '<w14:checkbox><w14:checked w14:val="0"/></w14:checkbox>']])("stays, and takes no room: %s%s", (content, kind) => {
+    const body = p(r("a "), control(content, kind), r(" b"));
+    const saved = p(r("a "), control("", kind).replace("<w:sdtContent></w:sdtContent>", "<w:sdtContent/>"), r(" b"));
+    expect(saves(body).map((x) => x.replace("<w:sdtContent></w:sdtContent>", "<w:sdtContent/>"))).toEqual([saved, saved]);
+    expect(first(opened(body)).runs.filter((x) => !x.style.hidden).map((x) => x.text).join("")).toBe("a  b");
+  });
+
+  it("doesn't hide its paragraph", () => {
+    const only = first(opened(p(control(""))));
+    expect(isHiddenParagraph(only) && !only.style.markShown).toBe(false);
+  });
+
+  it("can be filled in, and that shows", () => {
+    const doc = opened(p(r("a "), control(""), r(" b")));
+    const id = Object.keys(doc.sdts!)[0]!;
+    const state = { doc, selection: { anchor: { blockId: first(doc).id, offset: 0 }, focus: { blockId: first(doc).id, offset: 0 } } };
+    const typed = setSdtContent(id, "Ann")(state as never)!.ops.reduce((d, op) => applyOp(d, op).doc, doc);
+    for (const now of [new DocumentEditor(doc).setSdtText(id, "Ann").doc, typed]) {
+      expect(first(now).runs.map((x) => [x.text, !!x.style.hidden, x.style.sdtPath])).toEqual([["a ", false, undefined], ["Ann", false, [id]], [" b", false, undefined]]);
+    }
   });
 });
 

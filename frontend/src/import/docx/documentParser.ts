@@ -714,7 +714,11 @@ function walkInlines(nodes: XmlNode[], out: IRInline[], ctx: ParseCtx, field: Fi
         const sdtId = `sdt${ctx.nextSdt.n++}`;
         ctx.sdts[sdtId] = props;
         ctx.inlineSdtStack.push(sdtId);
+        const start = out.length;
         walkInlines(children(content), out, ctx, field);
+        if (out.slice(start).every((x) => x.kind === "run" && !x.text)) {
+          out.splice(start, out.length, { kind: "run", text: " ", props: { ...firstRunProps(content), vanish: true }, sdtPath: [...ctx.inlineSdtStack], ...(field.resultFieldId ? { fieldId: field.resultFieldId } : {}) }); // see holdsEmptySdt
+        }
         ctx.inlineSdtStack.pop();
         break;
       }

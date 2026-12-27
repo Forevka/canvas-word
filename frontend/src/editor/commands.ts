@@ -8,7 +8,7 @@ import type { BookmarkRange, DocPosition, DocSelection, GridRect, GridSlot } fro
 import { insertedSpacing, isCollapsed, BAND_CONTAINERS } from "@cw/shared";
 import type { ImagePropsPatch, Op, SectionGeometry, ShapePropsPatch, TablePropsPatch } from "@cw/shared";
 import { applyOp, sliceRuns, applyStylePatchToRuns, mapTextInRuns, splitRunsAt, normalizeRuns, ptToPx, pxToPt, containerOf, containerBlocks, containerListOf, locateImage, locateEquation, locateShape, locateBlock, tableById, freshId } from "@cw/shared";
-import { inSdt, innermostSdtId, isFormField, pushSdt, removeSdt, ancestryThrough, FORM_BLANK } from "@cw/shared";
+import { inSdt, innermostSdtId, isFormField, pushSdt, removeSdt, ancestryThrough, filledSdtStyle, FORM_BLANK, holdsEmptySdt } from "@cw/shared";
 import { buildTableGrid, cellsInRect, gridOriginOfCell, lineOpFor, linesOf, mergeRows, normalizeRect, rebuildRows, unmergeRows } from "@cw/shared";
 import type { CellSelection } from "./state";
 import {
@@ -1686,7 +1686,8 @@ export function setSdtContent(id: string, text: string, patch: Partial<SdtProps>
     if (!props || !range) return null;
     const block = blockById(state.doc, range.blockId);
     if (!block) return null;
-    const base = styleAtRuns(block.runs, range.start + 1) ?? DEFAULT_CELL_CHAR;
+    const was = styleAtRuns(block.runs, range.start + 1) ?? DEFAULT_CELL_CHAR;
+    const base = holdsEmptySdt(textOfRuns(block.runs).slice(range.start, range.end), was) ? filledSdtStyle(was) : was;
     // Preserve the control's full ancestry up to and including `id`.
     const path = ancestryThrough(base.sdtPath, id) ?? [id];
     const ops: Op[] = [

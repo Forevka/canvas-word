@@ -46,7 +46,7 @@ import type { Carried, NamedStyle, Stylesheet } from "@cw/shared";
 import type { ListDefinition, ListLevel, ListNumberFormat } from "@cw/shared";
 import type { TableCond, TableCondProps, TableStyle } from "@cw/shared";
 import { isEastAsianFamily } from "../../fonts/naturalHeights";
-import { AUTO_PARA_SPACING_PX, HIGHLIGHT_HEX, isHiddenParagraph, normalizeRuns, objectSpacing, textOfRuns } from "@cw/shared";
+import { AUTO_PARA_SPACING_PX, HIGHLIGHT_HEX, holdsEmptySdt, isHiddenParagraph, normalizeRuns, objectSpacing, textOfRuns } from "@cw/shared";
 import { cellBordersFromIR, mergeBorders, paraBordersFromIR, resolveCellBorders, runBorderFromIR, tableBordersFromIR, type BorderSources, type CellPosition } from "./borders";
 import { carriedAnchor } from "./anchor";
 import { HOLDS, indentXml, listPlace, LOOSE, NOT_DEFAULT, SYMBOL_BULLETS } from "./carry";
@@ -1004,7 +1004,7 @@ export function createMapper(
       // chars) — normalize to the Unicode glyphs the editor toggles between. A
       // checkbox is always a leaf control, so key on the innermost id.
       const sdt = sdts[sdtPath[sdtPath.length - 1]!];
-      if (sdt?.type === "checkbox" && text.length > 0) {
+      if (sdt?.type === "checkbox" && text.length > 0 && !holdsEmptySdt(text, style)) {
         text = sdt.checked ? "☒" : "☐";
         if (/^\s*"?(?:Wingdings|Webdings|Symbol)/i.test(style.fontFamily)) style.fontFamily = DEFAULT_CHAR.fontFamily;
       }
