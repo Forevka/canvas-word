@@ -380,8 +380,11 @@ vector PDF path.
 - Bundled font fallbacks default on for PDF export (zero config): CJK (Noto Sans
   SC), Arabic (Noto Sans Arabic, with shaping), and Hebrew (Noto Sans Hebrew),
   so complex-script text no longer exports as tofu. The CJK face is a
-  common-Chinese subset — rarer hanzi or fuller CJK coverage still need a
-  registered font (`cjk.fallbackFont` / `fonts`); each fallback is a single
+  common-Chinese subset, and a second one, fetched only for a document that needs
+  it, adds the rest of the common Simplified and Traditional Chinese characters
+  and the Japanese ones. Japanese text is drawn with the Chinese shapes of its
+  characters. Korean and rarer hanzi still need a registered font
+  (`cjk.fallbackFont` / `fonts`); each fallback is a single
   Regular face (no bold/italic outlines). DOCX export embeds no fonts: it keeps
   the document's own family names and relies on the reader (Word) having them.
 - **Math equations are a focused subset** — Presentation MathML, STIX Two Math
