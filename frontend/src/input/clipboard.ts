@@ -452,7 +452,7 @@ function tableToHtml(table: TableBlock, rect: GridRect, c: Copied): string {
   };
   const rows = cellsIn(table, rect).map((row, i) => {
     const height = table.rows[r0 + i]!.props?.height;
-    const css = height && `height:${pt(height.value)}${height.rule === "exact" ? ";mso-height-rule:exactly" : ""}`;
+    const css = height && `height:${pt(height.value)};mso-height-rule:${height.rule === "exact" ? "exactly" : "at-least"}`;
     return `<tr${attribute("style", css)}>${row.flatMap((s) => (s === null ? [] : [cell(s)])).join("")}</tr>`;
   });
   const cols = widths?.slice(c0, c1 + 1).map((_, i) => `<col style="${wide(c0 + i, c0 + i + 1).join("")}">`) ?? [];

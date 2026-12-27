@@ -183,6 +183,82 @@ describe("the lines and widths of a table", () => {
     const mixed = tableOf(word(cells.replace("70.0%", "70pt")));
     expect(mixed.percent).toBeUndefined();
     expect(mixed.rows[0]!.map((c) => c.widthPx && Math.round(c.widthPx))).toEqual([undefined, 93]);
+    const merged = tableOf(word(`${cells}<tr><td colspan="2">c</td></tr>`).replace("<table", '<table width="80%"'));
+    expect(merged).toMatchObject({ percent: 80, rows: [[{ widthPercent: 30 }, { widthPercent: 70 }], [{ colSpan: 2 }]] });
+  });
+
+  it("reads margins in capitals and with sums", () => {
+    const at = (margin: string): PastedTable => tableOf(`<table style="margin: ${margin}"><tr><td>a</td><td>b</td></tr></table>`);
+    expect(at("0 AUTO").align).toBe("center");
+    expect(at("calc(1px + 2px) auto").align).toBe("center");
+    expect(at("0 0 0 calc(1px + 2px)").align).toBeUndefined();
+  });
+
+  it("isn't slow with lines that are said at length", () => {
+    const long = `1px solid ${"x ".repeat(480)}`;
+    const html = `<table>${`<tr>${`<td style="border:${long};border-top:${long};border-color:${long};margin:${long}">a</td>`.repeat(20)}</tr>`.repeat(100)}</table>`;
+    const from = performance.now();
+    expect(tableOf(html).rows).toHaveLength(100);
+    expect(performance.now() - from).toBeLessThan(3000);
+  });
+});
+
+describe("the look of a table", () => {
+  const tableOf = (html: string): PastedTable => read(html).blocks[0] as PastedTable;
+  const paddings = (html: string): unknown[] => tableOf(html).rows.flat().map((c) => c.padding && [c.padding.top, c.padding.right, c.padding.bottom, c.padding.left]);
+
+  it("has the padding that its cells say, or the table for all", () => {
+    const two = (css: string, attrs = ""): string => `<table ${attrs}><tr><td style="${css}">a</td><td>b</td></tr></table>`;
+    expect(paddings(two("padding: 5.0pt 15.0pt 2.5pt 10.0pt"))).toEqual([[6.67, 20, 3.33, 13.33], undefined]);
+    expect(paddings(two("padding: 6px 13px"))[0]).toEqual([6, 13, 6, 13]);
+    expect(paddings(two("padding: 4px; padding-left: 0"))[0]).toEqual([4, 4, 4, 0]);
+    expect(paddings(two("padding: 0.5em 1rem"))[0]).toEqual([8, 16, 8, 16]);
+    expect(paddings(two("padding-top: 3px"))[0]).toEqual([3, undefined, undefined, undefined]);
+    expect(paddings(two("padding: 900px"))[0]).toEqual([48, 48, 48, 48]);
+    expect(paddings(two("padding: 5%"))).toEqual([undefined, undefined]);
+    expect(paddings(two("padding: 1px", 'cellpadding="10"'))).toEqual([[1, 1, 1, 1], [10, 10, 10, 10]]);
+  });
+
+  it("has the padding of our cells for Excel, which has some only for browsers", () => {
+    const html = `<html xmlns:x="urn:schemas-microsoft-com:office:excel"><head><style>td {padding-top:1px; padding-right:1px; padding-left:1px; mso-ignore:padding;}</style></head><body><table><tr><td style="mso-ignore:colspan">a</td><td>b</td></tr></table></body></html>`;
+    expect(paddings(html)).toEqual([undefined, undefined]);
+    expect(paddings(html.replace("mso-ignore:padding;", ""))).toEqual([[1, 1, undefined, 1], [1, 1, undefined, 1]]);
+  });
+
+  it("has the height of its rows, exactly if Word says so", () => {
+    const t = tableOf(`<table><tr style="height:30.0pt"><td>a</td><td>b</td></tr><tr style="height:35.0pt;mso-height-rule:exactly"><td>c</td></tr><tr height="20"><td>d</td></tr>
+      <tr style="height:0pt"><td>e</td></tr><tr height="50%"><td>f</td></tr><tr style="height:90000px"><td>g</td></tr></table>`);
+    expect(t.heights).toEqual([{ value: 40, rule: "atLeast" }, { value: 46.67, rule: "exact" }, { value: 20, rule: "atLeast" }, undefined, undefined, { value: 2112, rule: "atLeast" }]);
+    expect(tableOf("<table><tr><td>a</td><td>b</td></tr></table>")).not.toHaveProperty("heights");
+    // Without the padding, as Word counts it.
+    const padded = (row: string, name = ""): unknown => tableOf(`<table class="${name}"><tr style="${row}"><td style="padding:6px">a</td><td style="padding:2px">b</td></tr></table>`).heights;
+    expect(padded("height:48px")).toEqual([{ value: 36, rule: "atLeast" }]);
+    expect(padded("height:10px")).toBeUndefined();
+    for (const word of [padded("height:36.0pt", "MsoTableGrid"), padded("height:36pt;mso-height-rule:at-least")]) expect(word).toEqual([{ value: 48, rule: "atLeast" }]);
+  });
+
+  it("has the colour of a row in all of its cells but those with one of their own", () => {
+    const t = tableOf(`<table><tr style="background:#1f3864"><td>a</td><td style="background-color:#ffffff">b</td><td bgcolor="#ff0000">c</td><td style="background:transparent">d</td></tr><tr bgcolor="#eeeeee"><td>e</td></tr><tr><td>f</td></tr></table>`);
+    expect(t.rows.map((r) => r.map((c) => c.shading))).toEqual([["#1f3864", undefined, "#ff0000", "#1f3864"], ["#eeeeee"], [undefined]]);
+  });
+
+  it("keeps light text where the cell is coloured, and not on white", () => {
+    const colors = (row: string, cell = ""): unknown[] =>
+      tableOf(`<table><tr style="color:#ffffff;${row}"><td style="${cell}">a<b>b</b></td><td>c</td></tr></table>`).rows[0]!.map((c) => (c.blocks[0] as PastedText).runs.map((r) => r.style.color));
+    expect(colors("background:#1f3864")).toEqual([["#ffffff", "#ffffff"], ["#ffffff"]]);
+    expect(colors("", "background:#1f3864")).toEqual([["#ffffff", "#ffffff"], [undefined]]);
+    expect(colors("background:#1f3864", "background:#ffffff")).toEqual([[undefined, undefined], ["#ffffff"]]);
+  });
+
+  it("stands as far in as it says, and has its first column on the right in Arabic or Hebrew", () => {
+    const table = (attrs: string): string => `<table ${attrs}><tr><td>a</td><td>b</td></tr></table>`;
+    expect(tableOf(table('style="margin-left:36.0pt"'))).toMatchObject({ indentPx: 48 });
+    expect(tableOf(table('style="margin:0 0 0 20px"'))).toMatchObject({ indentPx: 20 });
+    expect(tableOf(table('style="margin:0 auto"'))).not.toHaveProperty("indentPx");
+    const word = tableOf(`<div align="right">${table('dir="rtl"')}</div>`);
+    expect(word).toMatchObject({ rightToLeft: true });
+    expect(word.align).toBeUndefined();
+    expect(tableOf(table('style="direction:rtl; margin:0 auto"'))).toMatchObject({ rightToLeft: true, align: "center" });
   });
 });
 
