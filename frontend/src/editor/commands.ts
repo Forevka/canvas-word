@@ -2209,9 +2209,11 @@ function insertBlockAtCaret(state: EditorState, makeBlock: () => Block): Transac
     return tr([{ type: "insertBlock", index: end + 1, block }], nextSel, "command");
   }
 
-  // A picture at the start of a paragraph goes in front of it, without an empty line, and takes the
-  // place of an empty one. A break before the paragraph has to stay before the picture: split there.
-  if (block.kind === "image" && at.offset === 0 && here.kind === "paragraph" && !here.style.pageBreakBefore && !here.style.columnBreakBefore) {
+  // A picture or table at the start of a paragraph goes in front of it, without an empty line, and
+  // takes the place of an empty one. A break before the paragraph has to stay before it: split there.
+  // So does a table at the very start, to have a line above, and after a table, which it would join.
+  const inFront = block.kind === "image" || (block.kind === "table" && bi > 0 && blocks[bi - 1]!.kind !== "table");
+  if (inFront && at.offset === 0 && here.kind === "paragraph" && !here.style.pageBreakBefore && !here.style.columnBreakBefore) {
     const next = blocks[bi + 1];
     const front: Op = { type: "insertBlock", index: bi, block };
     if (textOfRuns(here.runs) !== "" || here.style.sectionBreak || next?.kind !== "paragraph") return tr([front], sel, "command");

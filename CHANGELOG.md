@@ -276,7 +276,7 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   older (VML) text boxes. The page here and the PDF draw them too.
 - **"Insert image" and the other Insert commands did nothing while a picture or drawing was selected.** A new picture now takes the
   selected one's place, with its width and wrapping. Everything else goes behind the object and its caption, or says why it can't.
-  A picture inserted at the start of a paragraph, or in an empty one, no longer leaves an empty line above it.
+  A picture or table inserted at the start of a paragraph, or in an empty one, no longer leaves an empty line above it.
 - Text with character scaling is broken into lines at the width it is drawn with, no longer at its unscaled width. The
   scaling widens or narrows the letters but not the letter spacing, as in Word, on screen, at the caret and in PDF.
 - **Lines switched off in a table of a table style stay off.** A table with "Table Grid" and no lines got the full
