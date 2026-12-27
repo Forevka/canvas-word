@@ -5,7 +5,7 @@ All notable changes to **`@forevka/wordcanvas`** are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.14.0] — 2026-12-28
 
 This version is for people who write long and shared documents: a thesis, a report, a contract. The most important, in short:
 
@@ -36,7 +36,7 @@ This version is for people who write long and shared documents: a thesis, a repo
   about 1.5 MB compressed) is fetched only for a document that has one of them (in the editor, once it has stood for a second); other documents
   fetch nothing more.
   Japanese is drawn with the Chinese shapes of its characters. Korean still needs a font of yours, and is warned about.
-  The package is 3.2 MB larger for it (the font once for the browser, once for Node), 18.8 MB in all.
+  The package is 3.2 MB larger for it (the font once for the browser, once for Node), 19 MB in all.
 - **Sources, citations and bibliographies.** Under **References**, "Citation" (Ctrl+Alt+C) finds a source by a word or
   two and cites it, with pages, words around it, several sources at once, or without the author. Right beside a
   citation it adds to that one: "(Smith, 2020; Jones, 2021)". "Bibliography" lists
