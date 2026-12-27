@@ -498,6 +498,29 @@ try {
     rights.get(docId)!["bob"] = "comment";
   });
 
+  await step("a comment doesn't go to the text that was selected before a click on a picture", async () => {
+    const bob = await open("bob", docId);
+    await clickText(ada);
+    await ada.keyboard.press("Control+Home");
+    await ada.evaluate(async () => {
+      const canvas = Object.assign(document.createElement("canvas"), { width: 200, height: 200 });
+      canvas.getContext("2d")!.fillRect(0, 0, 200, 200);
+      const png = await new Promise<Blob | null>((r) => canvas.toBlob(r));
+      await (window as any).editor.insertImage(new Uint8Array(await png!.arrayBuffer()), "image/png");
+    });
+    const hasPicture = (p: Page): Promise<boolean> => p.evaluate(async () => (await (window as any).editor.whenReady()).getDocument().blocks.some((b: any) => b.kind === "image"));
+    await until("the picture", () => hasPicture(bob));
+    const selected = (): Promise<boolean> => bob.evaluate(async () => (await (window as any).editor.getSelection()) !== null);
+    await clickText(bob); // it is there now, in the first line's place
+    assert.equal(await selected(), false);
+    await bob.keyboard.press("Control+Alt+m");
+    await bob.locator('[role="status"]', { hasText: "Select the text to comment on first" }).waitFor();
+    assert.equal(await bob.locator(".cw-comment-bubble textarea").count(), 0);
+    await bob.context().close();
+    await ada.keyboard.press("Control+z");
+    await until("no picture any more", async () => !(await hasPicture(ada)));
+  });
+
   await step("an edit that is too large for the socket is sent another way", async () => {
     // To this page everything is.
     const page = await open("cy", docId, (p) => p.addInitScript(`

@@ -887,7 +887,7 @@ try {
       window.b = new WordCanvas({ container: document.getElementById("b") });
       await b.whenReady();
     });
-    const messages = page.locator("body > div > [role=status]", { hasText: "Select the text to comment on first." });
+    const messages = page.locator("body > div > [role=status]", { hasText: "Select the text to comment on first" });
     for (const id of ["a", "b"]) {
       await clickInto(id);
       await page.keyboard.press("Control+End");

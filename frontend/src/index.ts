@@ -1807,8 +1807,14 @@ export function createEditor(
    *  and the multi-select toggle. */
   const setPrimaryObject = (blockId: string | null): void => {
     // View-only: never raise the image frame (resize handles) — clearing (null)
-    // still runs so any stale frame can be torn down.
-    if (readonly && blockId !== null) return;
+    // still runs so any stale frame can be torn down. The text that was selected isn't any
+    // more, or a comment would go there instead of to what was clicked.
+    if (readonly && blockId !== null) {
+      if (!selection) return;
+      selection = null;
+      refreshSelectionVisuals();
+      return notifyChange();
+    }
     // Changing the object selection ends any crop in progress (committing it).
     if (objectFrame.isCropping() && blockId !== selectedObject) exitCropMode(true);
     if (blockId === selectedObject) {
@@ -2868,7 +2874,7 @@ export function createEditor(
         refreshSelectionVisuals();
       }
     }
-    if (!selection || isCollapsed(selection) || cellSelection) return options.onNotice?.("Select the text to comment on first.");
+    if (!selection || isCollapsed(selection) || cellSelection) return options.onNotice?.("Select the text to comment on first: for a picture, its caption.");
     comments.openComposer();
   };
   // The chip refresh is forward-declared (called from refreshSelectionVisuals + setMode).
