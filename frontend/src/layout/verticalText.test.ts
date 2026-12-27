@@ -9,7 +9,7 @@ import { describe, it, expect } from "vitest";
 import type { CharStyle, Document, Paragraph, ParaStyle, SectionProps, TableBlock, TableCell } from "@cw/shared";
 import { CUT_AS_IN_WORD } from "@cw/shared";
 import { createLayoutEngine } from "./engine";
-import { caretRect, hitTest, selectionRects } from "./geometry";
+import { caretRect, hitTest, positionOnAdjacentLine, selectionRects } from "./geometry";
 import type { PlacedTable, PlacedTableCell } from "./layoutTree";
 
 const CHAR: CharStyle = {
@@ -210,5 +210,25 @@ describe("geometry — caret/hit-test inside a rotated cell", () => {
     const later = caretRect(tree, { blockId: paraId, offset: HEADER.length })!;
     // tbRl maps the text-advance axis to page-y, so a later offset sits lower.
     expect(later.y).toBeGreaterThan(first.y);
+  });
+
+  it.each(["tbRl", "btLr"] as const)("goes to the same place in the next line with the arrow keys, and out of the cell (%s)", (dir) => {
+    const label = cell("aaaa bbbb cccc dddd", { textDirection: dir });
+    const t = table([[cell("before"), label, cell("after")]]);
+    t.rows[0]!.props = { height: { value: 80, rule: "exact" } };
+    const tree = createLayoutEngine().layout(doc([t]));
+    const [before, turned, after] = tree.pages[0]!.blocks[0]!.table!.rows[0]!.cells.map((c) => c.blocks[0]!);
+    const [first, second] = turned!.lines;
+    const starts = [first, second].map((l) => l!.fragments[0]!.startOffset);
+    const at = (offset: number) => ({ blockId: turned!.blockId, offset });
+    for (const along of [0, 2]) {
+      const down = positionOnAdjacentLine(tree, at(along), "down", undefined)!;
+      expect(down.position).toEqual(at(starts[1]! + along));
+      expect(positionOnAdjacentLine(tree, down.position, "up", down.goalX)!.position).toEqual(at(along));
+    }
+    expect(positionOnAdjacentLine(tree, { blockId: before!.blockId, offset: 3 }, "down", undefined)!.position).toEqual(at(0));
+    let out = positionOnAdjacentLine(tree, at(2), "down", undefined)!;
+    while (out.position.blockId === turned!.blockId) out = positionOnAdjacentLine(tree, out.position, "down", out.goalX)!;
+    expect(out.position).toEqual({ blockId: after!.blockId, offset: 0 });
   });
 });
