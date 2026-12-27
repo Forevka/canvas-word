@@ -1208,7 +1208,22 @@ const exportReviewed = (format: ExportFormat, tracked: TrackedExport = "reject")
 const toolbarExport: TrackedExport = runtime.onSave ? (runtime.saveTracked ?? "reject") : "keep";
 const blobFor = (format: ExportFormat, bytes: Uint8Array): Blob =>
   new Blob([bytes as BlobPart], { type: format === "pdf" ? PDF_MIME : DOCX_MIME });
-const sayWhatIsMissing = (warnings: ExportWarning[]): void => {
+const sayWhatIsMissing = (warnings: ExportWarning[], format: ExportFormat = "pdf"): void => {
+  // Linked images blocked by the host's CORS policy embed as gray placeholder
+  // boxes — raise a visible notice so it isn't a silent surprise (the editor
+  // shows the images fine; only reading their bytes for export is CORS-gated).
+  const extImg = warnings.find((w) => w.code === "image-external-unfetchable");
+  if (extImg) {
+    const n = extImg.count;
+    showNotice(
+      `${n} linked image${n === 1 ? "" : "s"} couldn't be embedded in the ${format.toUpperCase()} — the image host didn't ` +
+        `allow this site to read them (a CORS restriction), so they appear as gray boxes. They still show in the editor.`,
+      "warning",
+    );
+  }
+  if (format === "pdf" && warnings.some((w) => w.code === "image-format-unsupported" || (w.code === "image-unresolved" && !extImg))) {
+    showNotice("One or more pictures couldn't be drawn in the PDF, which has a box in their place. Insert them again as PNG or JPEG.", "warning");
+  }
   const missing = warnings.find((w) => w.code === "character-missing")?.detail?.split(" ");
   if (missing) showNotice(`No font here has these characters, so the PDF shows \u25a1 instead: ${missing.slice(0, 20).join(" ")}${missing.length > 20 ? " \u2026" : ""}`, "warning");
 };
@@ -2345,19 +2360,7 @@ if (toolbar) {
       const { bytes, warnings } = await exportReviewed(format, format === "docx" ? toolbarExport : "reject");
       busy.done();
       if (warnings.length > 0) console.warn(`[export-${format}] warnings`, warnings);
-      // Linked images blocked by the host's CORS policy embed as gray placeholder
-      // boxes — raise a visible notice so it isn't a silent surprise (the editor
-      // shows the images fine; only reading their bytes for export is CORS-gated).
-      const extImg = warnings.find((w) => w.code === "image-external-unfetchable");
-      if (extImg) {
-        const n = extImg.count;
-        showNotice(
-          `${n} linked image${n === 1 ? "" : "s"} couldn't be embedded in the ${format.toUpperCase()} — the image host didn't ` +
-            `allow this site to read them (a CORS restriction), so they appear as gray boxes. They still show in the editor.`,
-          "warning",
-        );
-      }
-      sayWhatIsMissing(warnings);
+      sayWhatIsMissing(warnings, format);
       const blob = blobFor(format, bytes);
       // With an embedder onSave hook, hand off the file instead of downloading;
       // the host routes it to its own pipeline (upload, persist, custom download).
@@ -3336,7 +3339,7 @@ if (toolbar) {
     loadingMailings ??= import("./mailMerge/mailings").then(({ createMailings }) => createMailings({
       root: shell.root, surfaces, editor: () => editor, mount: mountReadonly, document: () => bakeReview(editor.getDocument(), editor.getReview(), "reject"), name: currentDocBaseName,
       openMenu: (items) => menuUnder(mergeFieldBtn, menu(items)),
-      fonts: config.fonts, cjk: config.cjk, notice: (text) => showNotice(text, "info"),
+      fonts: config.fonts, cjk: config.cjk, notice: (text) => showNotice(text, "info"), missing: sayWhatIsMissing,
       save: (letters, name) => { downloadBlob(letters, name); features.used("mailMerge"); },
     })).catch((e: unknown) => {
       loadingMailings = undefined; // another click tries again

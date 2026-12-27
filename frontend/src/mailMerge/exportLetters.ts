@@ -13,7 +13,7 @@ export interface ExportLettersOptions {
 }
 
 export async function exportLetters(doc: Document, format: ExportFormat, job: LettersJob, o: ExportLettersOptions): Promise<ExportResult> {
-  const [{ images }, fonts] = await Promise.all([resolveImages(doc), resolveFonts(o.fonts)]);
+  const [{ images }, fonts] = await Promise.all([resolveImages(doc, undefined, format), resolveFonts(o.fonts)]);
   o.signal.throwIfAborted();
   if (format === "pdf" && hasRenderableCustomBlock(doc)) {
     await import("../export/shared/workerGlobals");

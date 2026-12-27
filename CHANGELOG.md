@@ -245,6 +245,10 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
     `head`, and what is done to a suggestion while a version is being restored
 
 ### Fixed
+- **GIF and WebP pictures were grey boxes in a PDF and in print.** They are drawn now when the PDF is made in the browser; on a server they
+  still are boxes, with the warning `image-format-unsupported`. PNGs with a small palette and transparency, with one transparent colour, or
+  interlaced with few colours came out wrong, on a server too.
+- **When a picture can't be drawn in a PDF, in print or in letters, the editor says so.** Letters also say which characters no font has.
 - Text with character scaling is broken into lines at the width it is drawn with, no longer at its unscaled width. The
   scaling widens or narrows the letters but not the letter spacing, as in Word, on screen, at the caret and in PDF.
 - **EMF, WMF and TIFF pictures of a .docx were left out, and gone in the file that was saved.** They stay in the document now, with a box

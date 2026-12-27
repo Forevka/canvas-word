@@ -10,7 +10,7 @@ import type { LineBox, Page, PlacedBlock, PlacedShape, PlacedTableCell, PlacedWa
 import type { MathBox } from "../../layout/math/mathBox";
 import { isHuge } from "../../media/imageSize";
 import { oldPicture } from "../../media/oldPictures";
-import { checkPng } from "./png";
+import { readPng, type Pixels } from "./png";
 import { drawnFamily, MATH_FONT_FAMILY } from "../../fonts/clones";
 import { JOINED_SCRIPT, levelsFor, visualOrder } from "../../layout/bidi";
 import {
@@ -272,6 +272,7 @@ export function paintBlock(ctx: PaintCtx, block: PlacedBlock): void {
         else placeholderBox(ctx, block.x, block.y, width, height);
       }
     } else {
+      ctx.warn("image-unresolved", block.image.src);
       placeholderBox(ctx, block.x, block.y, width, height);
     }
     if (rotation) doc.restore();
@@ -687,20 +688,33 @@ interface OpenableImageDoc {
 /** Draw an image, correcting pdfkit's JPEG colorspace bug: its parser reads the
  *  first component's *id* (1) instead of the component *count* (3/4), tagging
  *  every standard color JPEG as DeviceGray (renders grayed/garbled). We parse the
- *  real count and override colorSpace on the opened image before placing it. PNGs
- *  go straight through pdfkit. */
+ *  real count and override colorSpace on the opened image before placing it. Plain
+ *  PNGs go straight through pdfkit. */
 function drawImage(doc: PDFKit.PDFDocument, buf: Buffer, x: number, y: number, w: number, h: number): void {
-  // pdfkit takes a PNG with transparency (colour type 4 or 6) or interlacing apart, with twice the bytes.
-  if (isHuge(buf, buf[0] === 0x89 && (buf[25]! >= 4 || buf[28]) ? 8 : 4)) throw new Error("too many pixels");
-  if (buf[0] === 0x89) checkPng(buf);
+  if (isHuge(buf)) throw new Error("too many pixels");
+  const pixels = buf[0] === 0x89 ? readPng(buf) : undefined;
   const cs = jpegColorSpace(buf);
-  if (cs) {
+  if (pixels) {
+    doc.image(pictureOf(doc, pixels) as unknown as Buffer, x, y, { width: w, height: h });
+  } else if (cs) {
     const img = (doc as unknown as OpenableImageDoc).openImage(buf);
     img.colorSpace = cs;
     doc.image(img as unknown as Buffer, x, y, { width: w, height: h });
   } else {
     doc.image(buf, x, y, { width: w, height: h });
   }
+}
+
+/** What pdfkit makes of a file itself, from pixels: with transparency, that is a picture of its own. */
+function pictureOf(doc: PDFKit.PDFDocument, { width, height, channels, colours, alpha }: Pixels): object {
+  const picture = (bytes: Uint8Array, more: object): PDFKit.PDFKitReference => {
+    const ref = doc.ref({ Type: "XObject", Subtype: "Image", Width: width, Height: height, BitsPerComponent: 8, ...more });
+    ref.end(toBuffer(bytes));
+    return ref;
+  };
+  const mask = alpha && picture(alpha, { ColorSpace: "DeviceGray" });
+  const obj = picture(colours, { ColorSpace: channels === 3 ? "DeviceRGB" : "DeviceGray", ...(mask ? { SMask: mask } : {}) });
+  return { label: `I${++(doc as unknown as { _imageCount: number })._imageCount}`, width, height, obj };
 }
 
 /** Real JPEG colorspace from the SOF component count (DeviceGray/RGB/CMYK), or

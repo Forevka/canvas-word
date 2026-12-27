@@ -17,6 +17,7 @@ import { gzipSync } from "node:zlib";
 import { strToU8, zipSync } from "fflate";
 import { build } from "vite-latest";
 import { checkCaretInView } from "./caret.mjs";
+import { checkPictures } from "./pictures.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const frontend = join(here, "../../frontend");
@@ -233,6 +234,8 @@ try {
     assert.equal(pdf.magic, "%PDF");
     assert(docx.size > 1000 && pdf.size > 1000);
   });
+
+  await step("a PDF has transparent PNGs, GIFs and WebPs as they look, and says when a picture is missing", () => checkPictures(page));
 
   let reviewed;
   await step("a document reviewed in Word opens with its changes and comments, and is saved with them", async () => {
