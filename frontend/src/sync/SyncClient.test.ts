@@ -837,6 +837,40 @@ describe("comments", () => {
     expect(shown()).toEqual(["resolved", "theirs", "ours", "ours too", "later"]);
   });
 
+  it("are open or resolved as on the server when a reply is there twice", async () => {
+    const at = { blockId: "p", offset: 0 };
+    const reply = (id: string): ReviewOp => ({ type: "addComment", threadId: "t", c: { id, author: { id, firstName: id, lastName: "" }, createdAt: 0, body: [] } });
+    const status = (of: "open" | "resolved"): ReviewOp => ({ type: "setThreadStatus", threadId: "t", status: of });
+    const question: ReviewOp = { type: "addThread", t: { id: "t", status: "open", anchor: { start: at, end: at }, comments: [] } };
+    const after = (...ops: ReviewOp[]): ReviewLayer => [question, ...ops].reduce((l, op) => applyReviewOp(l, op).layer, emptyReview("d"));
+    let layer = emptyReview("d");
+    let answer: (r: { layer: ReviewLayer; version: number }) => void = () => {};
+    start({ fetchReview: () => new Promise((r) => (answer = r)) }, { seedReview: (l) => (layer = l), applyRemoteReviewOp: (op) => (layer = applyReviewOp(layer, op).layer) });
+    const shown = () => [layer.threads[0]!.status, ...layer.threads[0]!.comments.map((c) => c.id)];
+
+    const first = await admit();
+    answer({ layer: after(), version: 0 });
+    await tick();
+    client.localReviewOp(reply("ours"));
+    first.close(1006); // it was stored, but we aren't told, and somebody resolves the thread
+    await vi.advanceTimersByTimeAsync(1_000);
+    const ws = await admit();
+    answer({ layer: after(reply("ours"), status("resolved")), version: 0 });
+    await tick();
+    expect(shown()).toEqual(["resolved", "ours"]);
+    ws.deliver({ type: "reviewAck", reviewId: sentId(ws) });
+
+    ws.close(1006);
+    await vi.advanceTimersByTimeAsync(1_000);
+    const next = await admit();
+    // Both come live as well while the overlay that has them is on its way.
+    next.deliver({ type: "review", review: { id: "1", dependsOnSeq: 0, op: status("resolved") } });
+    next.deliver({ type: "review", review: { id: "2", dependsOnSeq: 0, op: reply("theirs") } });
+    answer({ layer: after(reply("ours"), status("resolved"), reply("theirs")), version: 0 });
+    await tick();
+    expect(shown()).toEqual(["open", "ours", "theirs"]);
+  });
+
   it("confirmed while the overlay is being fetched are still in it", async () => {
     let answer: (r: { layer: ReviewLayer; version: number }) => void = () => {};
     const seeded: ReviewLayer[] = [];

@@ -130,6 +130,9 @@ describe("applyReviewOp — apply + inverse round-trip", () => {
     ];
     expect(applyReviewOps(emptyReview("d"), said).threads[0]).toMatchObject({ status: "open", comments: [{ id: "c1" }, { id: "c2" }] });
     expect(said.reduce((r, op) => applyReviewOp(r, op).layer, emptyReview("d")).threads[0]!.status).toBe("open");
+    const again: ReviewOp[] = [...said, said[1]!, said[2]!]; // resolved after the reply, which comes a second time
+    expect(applyReviewOps(emptyReview("d"), again).threads[0]).toMatchObject({ status: "resolved", comments: [{ id: "c1" }, { id: "c2" }] });
+    expect(again.reduce((r, op) => applyReviewOp(r, op).layer, emptyReview("d")).threads[0]!.status).toBe("resolved");
   });
 
   it("setThreadStatus inverts to the previous status", () => {
