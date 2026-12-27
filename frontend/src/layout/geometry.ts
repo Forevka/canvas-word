@@ -733,8 +733,14 @@ export function hitTest(
     const e = idx.entries[i]!;
     if (targetCell && e.cell !== targetCell) continue; // pinned to the clicked cell
     if (pinned && !pinned.has(e)) continue;
-    const top = e.block.y + e.line.y;
-    const bottom = top + e.line.height;
+    let top = e.block.y + e.line.y;
+    let bottom = top + e.line.height;
+    // A row of exact height cuts off what doesn't fit: only what is seen of it takes a click.
+    if (e.cell && !e.cell.rotation) {
+      top = Math.max(top, e.cell.y);
+      bottom = Math.min(bottom, e.cell.y + e.cell.height);
+      if (top >= bottom) continue;
+    }
     if (y >= top && y < bottom) {
       if (containing === null || xDistance(e) < xDistance(containing)) containing = e;
     } else if (bottom <= y) {

@@ -73,7 +73,7 @@ import { downloadMedia, fetchChanges, loadCollabDocument, loadCollabReview, loca
 import { attachMentionAutocomplete } from "./review/mentions";
 import { showBusy } from "./app/busyOverlay";
 import { forgetPrinted, printPdf } from "./app/printPdf";
-import { showNotice } from "./app/notice";
+import { noticesOf } from "./app/notice";
 import { downloadBlob } from "./app/download";
 import { pageOfBlockMap } from "./recalc/recalcToc";
 import type { Version } from "./compare/openComparison";
@@ -256,6 +256,7 @@ export async function mountEditorApp(runtime: WordCanvasRuntime): Promise<void> 
   // page-setup, the colour <input>) are tracked in `detachables` — destroy()
   // aborts the signal and removes them, so nothing leaks outside shell.root.
   const teardown = new AbortController();
+  const showNotice = noticesOf(teardown.signal);
   // This instance's dialogs/overlays and its Escape handling (never shared with
   // another editor on the page). Also decides which editor owns a page-level key.
   const surfaces = createSurfaceManager(shell.root, () => editor.focus());
