@@ -143,7 +143,7 @@ know.
 | `auth` | `token` | A fresh token for the same user, before the current one expires. |
 | `submit` | `change` | One at a time: wait until it comes back before sending the next. |
 | `review` | `review` | `{ id, op, dependsOnSeq }` |
-| `presence` | `selection` | Your caret, or null. |
+| `presence` | `selection` | Your caret, or null. Put `ahead: true` in it while it counts edits of yours that aren't confirmed. |
 
 ### Server to client
 
@@ -154,7 +154,7 @@ know.
 | `change` | `change` | Accepted, with its `seq`. Your own come back too, which is the confirmation. |
 | `review` | `review` | Somebody else's. |
 | `reviewAck` | `reviewId` | Yours is stored. |
-| `presence` | `siteId`, `user`, `selection` | |
+| `presence` | `siteId`, `user`, `selection` | Move it along with the changes that come later, but one with `ahead` not with those of the same `siteId`: it counts them already. |
 | `leave` | `siteId` | |
 | `error` | `code`, `message`, `changeId?`, `reviewId?` | See below. |
 

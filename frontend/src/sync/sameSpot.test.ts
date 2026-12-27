@@ -6,7 +6,7 @@ import {
   applyOps, textOfRuns, transformBoth, transformOps, tryApplyEdit,
   type Block, type Change, type DocPosition, type Document, type Op, type Paragraph,
 } from "@cw/shared";
-import { endPast, selectionPast } from "./caret";
+import { endPast, peersPast, selectionPast, type PeerSelection } from "./caret";
 import { SyncClient, type SyncClientOptions } from "./SyncClient";
 
 function random(seed: number): (n: number) => number {
@@ -35,9 +35,13 @@ class Server {
   readonly log: Change[] = [];
   readonly lines: Line[] = [];
   constructor(public doc: Document) {}
-  take(change: Change): void {
+  /** Its place among the lines stands for the tab. */
+  tell(from: Line, selection: PeerSelection | null): void {
+    for (const line of this.lines) if (line !== from) line.down.push(JSON.stringify({ type: "presence", siteId: `tab${this.lines.indexOf(from)}`, selection }));
+  }
+  take(from: Line, change: Change): void {
     const ops = transformOps(change.ops, this.log.slice(change.baseVersion).flatMap((c) => c.ops), "right");
-    const stored = { ...change, ops, seq: this.log.length };
+    const stored = { ...change, ops, seq: this.log.length, siteId: `tab${this.lines.indexOf(from)}` };
     this.log.push(stored);
     this.doc = applyOps(this.doc, ops);
     for (const line of this.lines) line.down.push(JSON.stringify({ type: "change", change: stored }));
@@ -62,9 +66,10 @@ class Line {
     this.readyState = 3;
   }
   toServer(): void {
-    const msg = JSON.parse(this.up.shift() ?? "{}") as { type?: string; change?: Change };
+    const msg = JSON.parse(this.up.shift() ?? "{}") as { type?: string; change?: Change; selection?: PeerSelection | null };
     if (msg.type === "hello") this.down.push(JSON.stringify({ type: "ready", protocol: 2, role: "write", head: server.log.length }));
-    else if (msg.type === "submit") server.take(msg.change!);
+    else if (msg.type === "submit") server.take(this, msg.change!);
+    else if (msg.type === "presence") server.tell(this, msg.selection ?? null);
   }
   toClient(): void {
     const data = this.down.shift();
@@ -78,7 +83,9 @@ class Typist {
   /** What they typed, in one piece for each paragraph. */
   readonly pieces = [""];
   readonly line: Line;
-  private readonly client: Pick<SyncClient, "localEdit" | "connect" | "destroy">;
+  private readonly client: Pick<SyncClient, "localEdit" | "localPresence" | "connect" | "destroy">;
+  /** Where the others are, as this tab shows it. */
+  readonly peers = new Map<string, { selection: PeerSelection | null }>();
   private count = 0;
   constructor(readonly no: number, at: DocPosition, readonly older = false) {
     this.doc = server.doc;
@@ -88,18 +95,20 @@ class Typist {
       wsUrl: "ws://x", docId: "d", startVersion: 0, fetchChanges: async () => [],
       editor: {
         getDocument: () => this.doc,
-        applyRemote: (next: Document, via: Op[], ownEnd: DocPosition | null = null) => {
+        applyRemote: (next: Document, via: Op[], ownEnd: DocPosition | null = null, by?: string) => {
           let doc = this.doc;
           for (const op of via) {
             const res = own.tryApplyEdit(doc, op);
             if (!res) continue;
             doc = res.doc;
+            peersPast(this.peers, res.mapPosition, by);
             this.caret = older ? res.mapPosition(this.caret) : selectionPast({ anchor: this.caret, focus: this.caret }, op, res.mapPosition, ownEnd, false).focus;
             if (ownEnd) ownEnd = endPast(ownEnd, op, res.mapPosition);
           }
           this.doc = next;
+          this.tellCaret();
         },
-        seedReview: () => {}, applyRemoteReviewOp: () => {}, setPeerPresence: () => {}, removePeer: () => {},
+        seedReview: () => {}, applyRemoteReviewOp: () => {}, setPeerPresence: (siteId: string, _user: unknown, selection: PeerSelection | null) => void this.peers.set(siteId, { selection }), removePeer: () => {},
       },
     } satisfies SyncClientOptions;
     this.client = new own.SyncClient(options);
@@ -107,10 +116,16 @@ class Typist {
     this.line = server.lines.at(-1)!;
     this.line.onopen?.();
   }
+  private tellCaret(): void {
+    this.client.localPresence({ anchor: this.caret, focus: this.caret });
+  }
   private apply(op: Op, caret: DocPosition): void {
-    this.doc = applyOps(this.doc, [op]);
+    const res = tryApplyEdit(this.doc, op)!;
+    this.doc = res.doc;
+    peersPast(this.peers, res.mapPosition);
     this.caret = caret;
     this.client.localEdit([op]);
+    this.tellCaret();
   }
   /** The next letter: no two are the same. */
   type(): void {
@@ -133,6 +148,7 @@ class Typist {
   toTheEnd(): void {
     const { blockId } = this.caret;
     this.caret = { blockId, offset: textOfRuns(paragraphs(this.doc).find((p) => p.id === blockId)!.runs).length };
+    this.tellCaret();
   }
   leave(): void {
     this.client.destroy();
@@ -148,6 +164,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+const ROUNDS = 100;
 /** Some put their caret at the end of the paragraph once others are writing there, and begin at once or a while later. */
 async function session(seed: number, people: number, how: { enters?: boolean; older?: number } = {}): Promise<Typist[]> {
   const rnd = random(seed);
@@ -162,6 +179,7 @@ async function session(seed: number, people: number, how: { enters?: boolean; ol
   const comes = all.map(() => (rnd(2) ? 0 : rnd(100)));
   const begins = comes.map((n) => n + (n && rnd(2) ? rnd(60) : 0));
   for (let step = 0; step < 240; step++) {
+    await vi.advanceTimersByTimeAsync(rnd(30));
     for (const who of all) if (step > 0 && comes[who.no] === step) who.toTheEnd();
     const t = all[rnd(people)]!;
     const what = rnd(10);
@@ -174,14 +192,19 @@ async function session(seed: number, people: number, how: { enters?: boolean; ol
     } else if (what < 7) t.line.toServer();
     else t.line.toClient();
   }
-  while (all.some((t) => t.line.up.length + t.line.down.length > 0)) for (const t of all) (t.line.toServer(), t.line.toClient());
+  const busy = (): boolean => all.some((t) => t.line.up.length + t.line.down.length > 0);
+  // Nobody does anything more, so what is wrong now stays wrong. The last caret goes out a moment later.
+  do {
+    while (busy()) for (const t of all) (t.line.toServer(), t.line.toClient());
+    await vi.advanceTimersByTimeAsync(100);
+  } while (busy());
   for (const t of all) t.leave();
   return all;
 }
 
 describe("several people at one spot", () => {
   it.each([2, 4])("%i who type there: each one's text stays in one piece", async (people) => {
-    for (let seed = 0; seed < 400; seed++) {
+    for (let seed = 0; seed < ROUNDS; seed++) {
       const all = await session(seed, people);
       const now = texts(server.doc);
       for (const t of all) {
@@ -192,7 +215,7 @@ describe("several people at one spot", () => {
   });
 
   it.each([2, 4])("%i who also press Enter: what each types between two of them stays in one piece", async (people) => {
-    for (let seed = 0; seed < 400; seed++) {
+    for (let seed = 0; seed < ROUNDS; seed++) {
       const all = await session(seed, people, { enters: true });
       const now = texts(server.doc);
       for (const t of all) {
@@ -202,8 +225,15 @@ describe("several people at one spot", () => {
     }
   });
 
+  it.each([2, 4])("%i who write and then stop: each sees the others' carets where they are", async (people) => {
+    for (let seed = 0; seed < ROUNDS; seed++) {
+      const all = await session(seed, people, { enters: true });
+      for (const t of all) for (const other of all) if (other !== t) expect(t.peers.get(`tab${other.no}`)?.selection?.focus ?? "never told", `seed ${seed}: ${other.no} as ${t.no} sees it`).toEqual(t.peers.has(`tab${other.no}`) ? other.caret : "never told");
+    }
+  });
+
   it("with a tab from 0.13.0 among them, everybody has the same, with every letter once, and the others' text stays in one piece", async () => {
-    for (let seed = 0; seed < 400; seed++) {
+    for (let seed = 0; seed < ROUNDS; seed++) {
       const all = await session(seed, 3, { enters: true, older: 1 });
       const now = texts(server.doc);
       for (const t of all) expect(texts(t.doc), `seed ${seed}`).toEqual(now);

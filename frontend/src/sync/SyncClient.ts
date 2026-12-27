@@ -57,7 +57,7 @@ import {
   soundReviewOp,
 } from "@cw/shared";
 import type { ReviewOpEnvelope } from "../index";
-import { endPast } from "./caret";
+import { endPast, type PeerSelection } from "./caret";
 import { rightsIn, type DocumentRights, type DocumentRole } from "./collab";
 import { opsOf, pastOthers, placeEdits, undoing, type Edit } from "./edits";
 
@@ -66,13 +66,13 @@ export interface SyncEditor {
   getDocument(): Document;
   /** Show `next`, which differs by a collaborator's change. `via` is that change in
    *  terms of the current document, for moving carets and anchors along. */
-  applyRemote(next: Document, via: Op[], ownEnd?: DocPosition | null): void;
+  applyRemote(next: Document, via: Op[], ownEnd?: DocPosition | null, by?: string): void;
   /** Replace the review overlay with the server's. */
   seedReview(layer: ReviewLayer): void;
   /** Apply a review op (suggestion/comment) from a collaborator. */
   applyRemoteReviewOp(op: ReviewOp): void;
   /** Upsert a peer's caret (the editor rebases it through edits + renders it). */
-  setPeerPresence(siteId: string, user: UserInfo | undefined, selection: DocSelection | null): void;
+  setPeerPresence(siteId: string, user: UserInfo | undefined, selection: PeerSelection | null): void;
   /** Remove a peer's caret (they left). */
   removePeer(siteId: string): void;
 }
@@ -156,8 +156,8 @@ interface ServerMsg {
   review?: ReviewOpEnvelope;
   siteId?: string;
   user?: UserInfo;
-  selection?: DocSelection | null;
-  entries?: Array<{ siteId: string; user?: UserInfo; selection?: DocSelection | null }>;
+  selection?: PeerSelection | null;
+  entries?: Array<{ siteId: string; user?: UserInfo; selection?: PeerSelection | null }>;
   role?: DocumentRole;
   history?: boolean;
   comments?: boolean;
@@ -740,7 +740,7 @@ export class SyncClient {
     if (this.inflight) this.inflight.edits = placed;
     this.buffer = placeEdits(applyOps(this.confirmed, opsOf(placed)), buffer).filter((e) => e.ops.length > 0);
     if (this.buffer.length === 0) this.bufferGone();
-    this.show(via);
+    this.show(via, change.siteId);
     this.shareConfirmed();
     this.opts.onRemote?.(change);
     this.takeBack(undecided);
@@ -800,10 +800,10 @@ export class SyncClient {
     return [...opsOf(this.inflight?.edits), ...opsOf(this.buffer)];
   }
 
-  private show(via: Op[]): void {
+  private show(via: Op[], by?: string): void {
     const ownEnd = this.typed?.end ?? null;
     this.typedPast(via);
-    this.opts.editor.applyRemote(applyOps(this.confirmed, this.pendingOps()), via, ownEnd);
+    this.opts.editor.applyRemote(applyOps(this.confirmed, this.pendingOps()), via, ownEnd, by);
   }
 
   /** With nothing pending the visible document is the confirmed one; use the same
@@ -909,7 +909,9 @@ export class SyncClient {
     if (this.presenceTimer) return;
     this.presenceTimer = setTimeout(() => {
       this.presenceTimer = null;
-      this.sendMsg({ type: WS_MSG.Presence, siteId: currentSiteId(), user: this.opts.user, selection: this.lastSelection });
+      const ahead = this.inflight || this.buffer.length > 0;
+      const selection = this.lastSelection && ahead ? { ...this.lastSelection, ahead: true } : this.lastSelection;
+      this.sendMsg({ type: WS_MSG.Presence, siteId: currentSiteId(), user: this.opts.user, selection });
     }, PRESENCE_THROTTLE_MS);
   }
 
@@ -1036,7 +1038,7 @@ export class SyncClient {
 
   // ---- presence ---------------------------------------------------------------
 
-  private applyPeer(siteId: string, user: UserInfo | undefined, selection: DocSelection | null): void {
+  private applyPeer(siteId: string, user: UserInfo | undefined, selection: PeerSelection | null): void {
     if (siteId === currentSiteId()) return; // never show our own caret
     const isNew = !this.peers.has(siteId);
     this.peers.set(siteId, user);
