@@ -2452,16 +2452,16 @@ export function insertTable(rows: number, cols: number): Command {
         indentLeftPx: 0,
       },
     });
-    return insertBlockAtCaret(state, () =>
-      withTableLines({
-        kind: "table",
-        id: freshBlockId(),
-        revision: 0,
-        rows: Array.from({ length: rows }, () => ({
-          cells: Array.from({ length: cols }, () => ({ id: freshBlockId(), blocks: [cellPara()] })),
-        })),
-      }),
-    );
+    const table = withTableLines({
+      kind: "table",
+      id: freshBlockId(),
+      revision: 0,
+      rows: Array.from({ length: rows }, () => ({
+        cells: Array.from({ length: cols }, () => ({ id: freshBlockId(), blocks: [cellPara()] })),
+      })),
+    });
+    const done = insertBlockAtCaret(state, () => table);
+    return done && { ...done, selectionAfter: caret(table.rows[0]!.cells[0]!.blocks[0]!.id, 0) };
   };
 }
 
