@@ -8,7 +8,8 @@
 import type { CharStyle, DocPosition, DocSelection } from "@cw/shared";
 import type { InlineFragment, LayoutTree, LineBox, PageRegion, PlacedBlock, PlacedTableCell } from "./layoutTree";
 import { charStyleToFont } from "./metrics";
-import { widthScale } from "../paint/paintStyle";
+import { JOINED_SCRIPT } from "./bidi";
+import { justifiedWidth, widthScale } from "../paint/paintStyle";
 
 export interface CaretRect {
   pageIndex: number;
@@ -375,20 +376,22 @@ function clustersOf(frag: InlineFragment): ClusterInfo {
   }
   advCtx.font = charStyleToFont(frag.style);
   // letter/wordSpacing are supported in all evergreen canvases; must match paint.
-  const ctx2 = advCtx as CanvasRenderingContext2D & { letterSpacing: string; wordSpacing: string };
+  const ctx2 = advCtx as CanvasRenderingContext2D & { letterSpacing: string };
   ctx2.letterSpacing = `${frag.style.letterSpacingPx ?? 0}px`;
-  ctx2.wordSpacing = `${frag.wordSpacingPx ?? 0}px`;
+  const measure = (text: string): number => justifiedWidth(advCtx, text, frag.wordSpacingPx ?? 0);
   const boundaries: number[] = [0];
   const advances: number[] = [0];
   // Character width scaling (w:w): the painted glyphs are stretched horizontally,
   // so scale the cluster advances too, keeping caret hit-testing aligned with paint.
-  const scale = widthScale(frag.style);
+  const scale = frag.style.letterSpacingPx && JOINED_SCRIPT.test(frag.text)
+    ? frag.width / (measure(frag.hang ? frag.text.slice(0, -frag.hang) : frag.text) || frag.width)
+    : widthScale(frag.style);
   for (const seg of graphemeSegmenter.segment(frag.text)) {
     const end = seg.index + seg.segment.length;
     boundaries.push(end);
     // Prefix measurement keeps kerning/ligature effects consistent with the
     // single fillText the paint layer issues for the whole fragment.
-    advances.push(advCtx.measureText(frag.text.slice(0, end)).width * scale);
+    advances.push(measure(frag.text.slice(0, end)) * scale);
   }
   info = { boundaries, advances };
   clusterCache.set(frag, info);
