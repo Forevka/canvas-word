@@ -1065,8 +1065,11 @@ export function createMapper(
   function mapTable(ir: IRTable, media: MediaStore, resolveLink: LinkResolver): TableBlock {
     // Column count: the widest row by grid columns. Merge-continuation cells are
     // still present in their rows (each covered row carries a w:vMerge cell), so
-    // every row sums to the full width before we drop them.
-    const width = ir.rows.reduce((most, r) => Math.max(most, r.cells.reduce((s, c) => s + Math.max(1, c.gridSpan), (r.gapBefore ?? 0) + (r.gapAfter ?? 0))), 1);
+    // every row sums to the full width before we drop them. What a row leaves out beyond
+    // the grid and all cells isn't there.
+    const ends = ir.rows.map((r) => r.cells.reduce((s, c) => s + Math.max(1, c.gridSpan), r.gapBefore ?? 0));
+    const last = ends.reduce((a, b) => Math.max(a, b), Math.max(1, ir.colWidthsTwips?.length ?? 0));
+    const width = ends.reduce((most, end, i) => Math.max(most, Math.min(last, end + (ir.rows[i]!.gapAfter ?? 0))), 1);
 
     const conds = new Map<TableCell, TableLayer["lines"]>();
     const buildCell = (irCell: IRTableCell, row: number, col: number): TableCell => {
@@ -1376,7 +1379,7 @@ function mapTabStops(raw: NonNullable<IRParaProps["tabStops"]>): TabStop[] {
  *  the column count, else equal columns. The last cell absorbs rounding. */
 function columnFractions(widthsTwips: number[] | undefined, width: number): number[] {
   const fractions =
-    widthsTwips && widthsTwips.length === width && widthsTwips.reduce((s, w) => s + w, 0) > 0
+    widthsTwips && widthsTwips.length === width && widthsTwips.every((w) => w > 0)
       ? (() => {
           const total = widthsTwips.reduce((s, x) => s + x, 0);
           return widthsTwips.map((w) => Math.round((w / total) * 10000) / 10000);

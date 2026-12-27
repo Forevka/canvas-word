@@ -1114,14 +1114,13 @@ function emitLeafBlocks(blocks: Block[], ctx: PartCtx): string {
       const plain = atStart(breaksInside ? paragraphXml(broken(p), ctx) : captioned ? keptWithNextXml(b, ctx) : blockXml(b, ctx), (breaksInside ? PAGE_BREAK : "") + lead);
       lead = "";
       const xml = b === ctx.emptyToc ? atEnd(atStart(plain, fldRun("begin") + instrRun(ctx.tocInstruction!) + fldRun("separate")), fldRun("end"), () => "")! : plain;
-      // The beginning and the end of a field must be in a paragraph. Beside a table or a picture
-      // they get one of their own, which is read as part of the field again.
+      // The beginning and the end of a field must be in a paragraph. A picture is in one; beside
+      // a table they get one of their own.
       const edges = (b as Block).kind === "paragraph" ? undefined : ctx.edges?.get(b);
-      const own = (end: boolean): string => {
-        const xmls = (edges ?? []).filter((e) => !!e.end === end).map((e) => e.xml);
-        return xmls.length > 0 ? el("w:p", undefined, xmls.join("")) : "";
-      };
-      parts.push(own(false) + xml + own(true));
+      const marks = (end: boolean): string => (edges ?? []).filter((e) => !!e.end === end).map((e) => e.xml).join("");
+      const begun = atStart(xml, marks(false));
+      const ends = marks(true);
+      parts.push(ends === "" ? begun : (atEnd(begun, ends, () => "") ?? begun + el("w:p", undefined, ends)));
     }
   }
   return parts.join("");
@@ -1334,6 +1333,14 @@ function regionEdges(blocks: readonly Block[], ctx: PartCtx): Map<Block, Edge[]>
     const begins = beginXml(def);
     const ends = fldRun("end");
     const tagged = blocks.map((b) => taggedIn(b, id));
+    /** From `from` in one block to `to` in another, or from and to the paragraphs beside them if it was so. */
+    const around = (first: number, last: number, from: number, to: number): void => {
+      const [a, z, before, after] = [blocks[first]!, blocks[last]!, blocks[first - 1], blocks[last + 1]];
+      if (def.startsBefore && from === 0 && before?.kind === "paragraph" && !before.style.tocEntry) put(before, { offset: lengthOf(before), xml: begins });
+      else put(a, { offset: from, xml: begins });
+      if (def.endsAfter && (z.kind !== "paragraph" || to === lengthOf(z)) && after?.kind === "paragraph" && !after.style.tocEntry) put(after, { offset: 0, xml: ends, end: true });
+      else put(z, { offset: to, xml: ends, end: true });
+    };
     if (!tagged.some(Boolean)) {
       for (let i = 0; i < blocks.length; i++) {
         if (blocks[i]!.fieldId !== id) continue;
@@ -1341,8 +1348,7 @@ function regionEdges(blocks: readonly Block[], ctx: PartCtx): Map<Block, Edge[]>
         while (blocks[i + 1]?.fieldId === id) i++;
         const [a, z] = [blocks[first]!, blocks[i]!];
         if (host) {
-          put(a, { offset: 0, xml: begins });
-          put(z, { offset: z.kind === "paragraph" ? lengthOf(z) : 0, xml: ends, end: true });
+          around(first, i, 0, z.kind === "paragraph" ? lengthOf(z) : 0);
           continue;
         }
         // Earlier versions kept only which paragraph it was in.
@@ -1371,7 +1377,6 @@ function regionEdges(blocks: readonly Block[], ctx: PartCtx): Map<Block, Edge[]>
       while (def.startsBefore && blocks[first - 1]?.fieldId === id && isEmpty(blocks[first - 1])) first--;
       while (blocks[last + 1]?.fieldId === id && isEmpty(blocks[last + 1])) last++;
       const [a, z] = [blocks[first]!, blocks[last]!];
-      const [before, after] = [blocks[first - 1], blocks[last + 1]];
       if ([a, z].some(isTocEntry)) continue;
       const from = tagged[first]?.from ?? 0;
       const to = tagged[last]?.to ?? 0;
@@ -1385,10 +1390,7 @@ function regionEdges(blocks: readonly Block[], ctx: PartCtx): Map<Block, Edge[]>
         });
       };
       if (isAddinField(def) && blocks.slice(first, last + 1).some((b, k) => own(b, first + k))) ctx.warn(...TEXT_IN_LIST);
-      if (def.startsBefore && from === 0 && before?.kind === "paragraph" && !before.style.tocEntry) put(before, { offset: lengthOf(before), xml: begins });
-      else put(a, { offset: from, xml: begins });
-      if (def.endsAfter && (z.kind !== "paragraph" || to === lengthOf(z)) && after?.kind === "paragraph" && !after.style.tocEntry) put(after, { offset: 0, xml: ends, end: true });
-      else put(z, { offset: to, xml: ends, end: true });
+      around(first, last, from, to);
     }
   }
   // A form field is within the others: it ends before them, and begins after them.
