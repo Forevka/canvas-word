@@ -42,6 +42,7 @@ import type {
   TabStop,
   UnderlineStyle,
 } from "@cw/shared";
+import { hasRtlChars } from "../../layout/bidi";
 import type { Carried, NamedStyle, Stylesheet } from "@cw/shared";
 import type { ListDefinition, ListLevel, ListNumberFormat } from "@cw/shared";
 import type { TableCond, TableCondProps, TableStyle } from "@cw/shared";
@@ -969,6 +970,8 @@ export function createMapper(
     // stops (or the default interval); no flattening to spaces.
     let text = rawText;
     const style = mapCharStyle(effective);
+    // Hebrew or Arabic of a file without w:rtl is so meant: saving doesn't add it (see withDirections).
+    if (effective.rtl === undefined && hasRtlChars(text)) style.rtl = false;
     if (effective.linkRelId) {
       const url = resolveLink(effective.linkRelId);
       if (url) style.link = url;

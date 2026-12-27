@@ -159,7 +159,8 @@ describe("default showcase doc: export → open → export fidelity", () => {
     const doc1 = runImport((await runExport(doc0, "docx", await resolveImages(doc0))).bytes).doc;
     expect(fingerprint(doc1)).toEqual({
       paras: 359,
-      runs: 548, // two more than once: a highlight in a colour Word has no name for stays, as shading
+      runs: 570, // two more than once: a highlight in a colour Word has no name for stays, as shading; 22 since Hebrew
+      // and Arabic without w:rtl are divided where the direction changes, and marked
       tables: 12,
       cells: 206,
       images: 7,
