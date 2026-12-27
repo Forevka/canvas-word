@@ -834,9 +834,14 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
 
     if (page.watermark) paintWatermark(ctx, page.watermark);
 
-    // Word has the headers' and footers' floats under the text of the page.
+    // Word has headers and footers under the text of the page. While one is edited, its text is
+    // over the selection.
     const bands = [...(page.header ?? []), ...(page.footer ?? [])];
-    for (const b of bands) if (isFloating(b)) paintBlock(ctx, b, page.index);
+    ctx.textBaseline = "alphabetic";
+    if (bandEditMode) for (const b of bands) if (isFloating(b)) paintBlock(ctx, b, page.index);
+    for (const b of bands) paintCellFills(ctx, b, page.index);
+    for (const b of bands) paintParaFills(ctx, b, page.index);
+    if (!bandEditMode) for (const b of bands) paintBlock(ctx, b, page.index);
 
     // 1b. table cell background fills — the bottom layer, hoisted out of the
     // block painter so the highlight layers below sit ON TOP of them. Otherwise
@@ -844,13 +849,9 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     // selection/search highlights drawn before the blocks.
     for (const block of page.blocks) paintCellFills(ctx, block, page.index);
     for (const block of page.struck ?? []) paintCellFills(ctx, block, page.index);
-    if (page.header) for (const b of page.header) paintCellFills(ctx, b, page.index);
-    if (page.footer) for (const b of page.footer) paintCellFills(ctx, b, page.index);
     // Paragraph shading (w:shd) — same bottom layer as cell fills.
     for (const block of page.blocks) paintParaFills(ctx, block, page.index);
     for (const block of page.struck ?? []) paintParaFills(ctx, block, page.index);
-    if (page.header) for (const b of page.header) paintParaFills(ctx, b, page.index);
-    if (page.footer) for (const b of page.footer) paintParaFills(ctx, b, page.index);
 
     paintHighlights(ctx, (r) => r.pageIndex === page.index);
 
@@ -1010,9 +1011,8 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       }
     }
 
-    // 4. margin-band stories (headers/footers) — pre-laid-out rich blocks,
-    //    painted through the same block painter, outside the selectable tree.
-    for (const b of bands) if (!isFloating(b)) paintBlock(ctx, b, page.index);
+    // 4. the text of the header and the footer while one is edited.
+    if (bandEditMode) for (const b of bands) if (!isFloating(b)) paintBlock(ctx, b, page.index);
 
     // 4b. review track-changes overlays (over text): insertion underlines,
     //     deletion strikes, margin change-bars + comment pins.

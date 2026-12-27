@@ -22,7 +22,8 @@ import { placeLists } from "./derivedText";
 export { effectiveSection, resolveSections } from "@cw/shared";
 import { countListItem, markerText, pageNumberText, type ListDefinition, type ListLevel } from "@cw/shared";
 import { isFloating } from "./layoutTree";
-import type { InlineFragment, LayoutTree, LineBox, Page, PlacedBlock, PlacedImage, PlacedShape, PlacedWatermark } from "./layoutTree";
+import type { InlineFragment, LayoutTree, LineBox, Page, PlacedBlock, PlacedImage, PlacedShape, PlacedTableCell, PlacedWatermark } from "./layoutTree";
+import { standingOf, type Standing } from "./standing";
 import { dividesWord, longestWord, PrepareCache, prepareRunSegment, setActiveCjkFallback, setActiveArabicFallback, setActiveHebrewFallback, applyCjkLocale, type PreparedSegment, type Spaces } from "./prepareCache";
 import { charStyleToFont, measureTextWidth } from "./metrics";
 import { placeWatermark } from "./watermark";
@@ -420,13 +421,14 @@ export function createLayoutEngine(fontRegistry?: CustomFontRegistry, opts?: Lay
     rawMode: boolean,
     sectionPages: number,
     fields: Document["fields"], // not in the key: a field is changed together with its text
+    sheet?: Sheet,
   ): BandLayout => {
-    if (hasVolatileToken(blocks)) return layoutBand(blocks, width, originX, page, pageCount, bandCache, rawMode, sectionPages, fields);
-    const key = `${idOfBandArray(blocks)}|${width}|${originX}|${page.number}:${page.label}|${pageCount}|${sectionPages}|${rawMode ? 1 : 0}`;
+    if (hasVolatileToken(blocks)) return layoutBand(blocks, width, originX, page, pageCount, bandCache, rawMode, sectionPages, fields, sheet);
+    const key = `${idOfBandArray(blocks)}|${width}|${originX}|${page.number}:${page.label}|${pageCount}|${sectionPages}|${rawMode ? 1 : 0}|${sheet ? [sheet.s.pageWidthPx, sheet.s.pageHeightPx, sheet.s.marginPx.top, sheet.s.marginPx.bottom, sheet.top] : ""}`;
     touchedBands?.add(key);
     const hit = bandLayoutCache.get(key);
     if (hit) return hit;
-    const res = layoutBand(blocks, width, originX, page, pageCount, bandCache, rawMode, sectionPages, fields);
+    const res = layoutBand(blocks, width, originX, page, pageCount, bandCache, rawMode, sectionPages, fields, sheet);
     bandLayoutCache.set(key, res);
     return res;
   };
@@ -1499,10 +1501,15 @@ const BAND_SHARE = 0.4;
 
 /** Where a picture or shape in front of or behind the text stands. `x` and `y`: its column and
  *  how far the text has come. */
-function anchoredAt(a: NonNullable<ImageBlock["anchor"]>, s: SectionProps, page: Page, x: number, y: number): { x: number; y: number } {
-  const across: Record<string, number> = { page: 0, leftMargin: 0, rightMargin: s.pageWidthPx - s.marginPx.right, column: x };
-  const down: Record<string, number> = { page: 0, topMargin: 0, bottomMargin: page.heightPx - page.marginPx.bottom, paragraph: y, line: y };
-  return { x: (across[a.relFromH] ?? s.marginPx.left) + a.offsetXPx, y: (down[a.relFromV] ?? page.marginPx.top) + a.offsetYPx };
+function anchoredAt(a: Standing, s: SectionProps, page: Pick<Page, "heightPx" | "marginPx">, x: number, y: number): { x: number; y: number } {
+  const { left, right } = s.marginPx;
+  const { top, bottom } = page.marginPx;
+  const across: Record<string, [from: number, width: number]> = { page: [0, s.pageWidthPx], leftMargin: [0, left], rightMargin: [s.pageWidthPx - right, right], column: [x, s.pageWidthPx - left - right] };
+  const down: Record<string, [from: number, height: number]> = { page: [0, page.heightPx], topMargin: [0, top], bottomMargin: [page.heightPx - bottom, bottom], paragraph: [y, 0], line: [y, 0] };
+  const [fromX, width] = across[a.relFromH] ?? [left, s.pageWidthPx - left - right];
+  const [fromY, height] = down[a.relFromV] ?? [top, page.heightPx - top - bottom];
+  const free = a.aligned && { x: (width - a.aligned.width) * a.aligned.across, y: height > 0 ? (height - a.aligned.height) * a.aligned.down : 0 };
+  return { x: fromX + a.offsetXPx + (free?.x ?? 0), y: fromY + a.offsetYPx + (free?.y ?? 0) };
 }
 
 /** Top Y of the header band. Word anchors the header's TOP edge at w:header from
@@ -1511,6 +1518,8 @@ function headerBandTop(s: SectionProps, bandHeight: number): number {
   if (s.headerDistancePx !== undefined) return s.headerDistancePx;
   return Math.max(8, (s.marginPx.top - bandHeight) / 2);
 }
+
+const headerSheet = (s: SectionProps): Sheet => ({ s, top: s.headerDistancePx });
 
 /** Top Y of the footer band. Word anchors the footer's BOTTOM edge at w:footer
  *  from the page bottom (the band grows up), so a tall footer sits higher than a
@@ -1541,6 +1550,7 @@ function layoutDocument(
     rawMode: boolean,
     sectionPages: number,
     fields: Document["fields"],
+    sheet?: Sheet,
   ) => BandLayout = layoutBand,
   paged?: PagedBands,
   arranged?: ReturnType<Arrange>,
@@ -1566,10 +1576,10 @@ function layoutDocument(
       bandProbeCache ??= new PrepareCache();
       const cw = s.pageWidthPx - s.marginPx.left - s.marginPx.right;
       const cx = s.marginPx.left;
-      const heightOf = (blocks: Block[]): number =>
-        layoutBandCached(blocks, cw, cx, PROBE_PAGE, 999, bandProbeCache!, false, 999, undefined).height;
-      const headerH = headers.reduce((m, b) => Math.max(m, heightOf(b)), 0);
-      const footerH = footers.reduce((m, b) => Math.max(m, heightOf(b)), 0);
+      const heightOf = (blocks: Block[], sheet: Sheet): number =>
+        layoutBandCached(blocks, cw, cx, PROBE_PAGE, 999, bandProbeCache!, false, 999, undefined, sheet).height;
+      const headerH = headers.reduce((m, b) => Math.max(m, heightOf(b, headerSheet(s))), 0);
+      const footerH = footers.reduce((m, b) => Math.max(m, heightOf(b, { s })), 0);
       const reserve = (header: number, footer: number): void => {
         top = Math.max(s.marginPx.top, header > 0 ? headerBandTop(s, header) + header : 0);
         bottom = Math.min(s.pageHeightPx - s.marginPx.bottom, footer > 0 ? footerBandTop(s, footer) : Infinity);
@@ -2323,7 +2333,7 @@ function layoutDocument(
     const first = !next && (page.index === 0 || pageSections[page.index - 1] !== sec) && !startedMidPage.has(sec);
     const blocks = pickBand(sec, "header", first, (page.number + next) % 2 === 0)?.blocks;
     if (!blocks?.some((b) => (b.kind === "image" || b.kind === "shape") && b.wrap === "square")) return [];
-    const band = layoutBandCached(blocks, contentWidth, contentX, PROBE_PAGE, 999, bandProbeCache!, false, 999, undefined);
+    const band = layoutBandCached(blocks, contentWidth, contentX, PROBE_PAGE, 999, bandProbeCache!, false, 999, undefined, headerSheet(sec));
     const y0 = headerBandTop(sec, band.height);
     let inMiddle = false; // the text can have only one on both of its sides
     return [...band.beside].flatMap((b): Float[] => {
@@ -3422,14 +3432,14 @@ function layoutDocument(
       const header = pickBand(ps, "header", firstOfSection, even);
       if (header) {
         const raw = rawBand === "header";
-        const band = layoutBandCached(paged?.on(pg, "header", header.blocks) ?? header.blocks, cw, cx, pg, pages.length, bandCache, raw, sectionPages.get(ps)!, doc.fields);
+        const band = layoutBandCached(paged?.on(pg, "header", header.blocks) ?? header.blocks, cw, cx, pg, pages.length, bandCache, raw, sectionPages.get(ps)!, doc.fields, headerSheet(ps));
         pg.header = placeBand(band, headerBandTop, ps, pg, raw);
         pg.headerSource = header.source;
       }
       const footer = pickBand(ps, "footer", firstOfSection, even);
       if (footer) {
         const raw = rawBand === "footer";
-        const band = layoutBandCached(paged?.on(pg, "footer", footer.blocks) ?? footer.blocks, cw, cx, pg, pages.length, bandCache, raw, sectionPages.get(ps)!, doc.fields);
+        const band = layoutBandCached(paged?.on(pg, "footer", footer.blocks) ?? footer.blocks, cw, cx, pg, pages.length, bandCache, raw, sectionPages.get(ps)!, doc.fields, { s: ps });
         pg.footer = placeBand(band, footerBandTop, ps, pg, raw);
         pg.footerSource = footer.source;
       }
@@ -3555,7 +3565,13 @@ interface BandLayout {
   height: number;
   /** The pictures and shapes that text runs beside. They take no height. */
   beside: Set<PlacedBlock>;
-  anchors: Map<PlacedBlock, NonNullable<ImageBlock["anchor"]>>;
+  anchors: Map<PlacedBlock, Standing>;
+}
+
+/** The page that a header or footer is for. `top`: where it begins there, if that is known before. */
+interface Sheet {
+  s: SectionProps;
+  top?: number | undefined;
 }
 
 function layoutBand(
@@ -3568,6 +3584,7 @@ function layoutBand(
   rawMode: boolean,
   sectionPages = pageCount,
   fields?: Document["fields"],
+  sheet?: Sheet,
 ): BandLayout {
   const getBandLines: GetLines = Object.assign((p: Paragraph, w: number) => paragraphLines(p, w, bandCache), { longestWord: longestWordIn(bandCache) });
   const placed: PlacedBlock[] = [];
@@ -3578,17 +3595,17 @@ function layoutBand(
   const standAt = (y: number): typeof floats => floats.filter((f) => f.bottom > y && f.top < y + FLOAT_GUTTER);
   /** What those that stand at `y` take from the left and the right of the band. */
   const taken = (side: "left" | "right"): number => standAt(y).reduce((px, f) => (f.side === side ? Math.max(px, f.inner + FLOAT_GUTTER) : px), 0);
-  const runBeside = (block: PlacedBlock, x: number, top: number, b: ImageBlock | ShapeBlock): void => {
+  const runBeside = (x: number, top: number, b: ImageBlock | ShapeBlock): void => {
     const side = x + b.widthPx / 2 > width / 2 ? "right" : "left";
     const inner = side === "left" ? x + b.widthPx : width - x;
     if (inner > 0) floats.push({ side, inner, top, bottom: top + b.heightPx });
-    beside.add(block);
   };
   let y = 0;
   joinBoxes(blocks);
   spaceParagraphs(blocks);
   for (const original of blocks) {
     const b = rawMode ? original : substituteBlock(original, page, pageCount, sectionPages, fields);
+    const standing = b.kind === "image" || b.kind === "shape" ? standingOf(b) : undefined;
     if (b.kind === "paragraph") {
       y += spaceAbove(b);
       const roomHere = (): number => width - taken("left") - taken("right") - b.style.indentLeftPx - (b.style.indentRightPx ?? 0);
@@ -3600,24 +3617,29 @@ function layoutBand(
       decorate(bandPara, b, room, totalLinesHeight(lines));
       placed.push(bandPara);
       y += totalLinesHeight(lines) + spaceBelow(b);
-    } else if ((b.kind === "image" || b.kind === "shape") && b.anchor) {
+    } else if ((b.kind === "image" || b.kind === "shape") && standing) {
       // It takes no room.
-      const layer = { z: b.anchor.z ?? 0, ...(b.anchor.behind ? { behind: true } : { front: true }) };
+      const layer = { z: standing.z ?? 0, ...(standing.behind ? { behind: true } : { front: true }) };
       const float: PlacedBlock = { blockId: b.id, x: originX, y, firstLineIndex: 0, lines: [] };
       if (b.kind === "shape") float.shape = { ...placedShapeOf(b), ...layer };
       else float.image = { src: b.src, width: b.widthPx, height: b.heightPx, ...layer, ...(b.crop ? { crop: b.crop } : {}), ...(b.rotation ? { rotation: b.rotation } : {}) };
-      anchors.set(float, b.anchor);
+      anchors.set(float, standing);
       placed.push(float);
       if (b.wrap === "square") {
-        if (b.anchor.relFromH === "column" && b.anchor.relFromV === "paragraph") runBeside(float, b.anchor.offsetXPx, y + b.anchor.offsetYPx, b);
-        else beside.add(float);
+        beside.add(float);
+        const top = standing.relFromV === "paragraph" || standing.relFromV === "line" ? 0 : sheet?.top;
+        if (sheet && top !== undefined) {
+          const at = anchoredAt(standing, sheet.s, { heightPx: sheet.s.pageHeightPx, marginPx: sheet.s.marginPx }, originX, top + y);
+          runBeside(at.x - originX, at.y - top, b);
+        }
       }
     } else if ((b.kind === "image" || b.kind === "shape") && b.wrap === "square" && b.align !== "center") {
       const x = b.align === "right" ? width - b.widthPx - taken("right") : taken("left");
       const block: PlacedBlock = { blockId: b.id, x: originX + x, y, firstLineIndex: 0, lines: [] };
       if (b.kind === "shape") block.shape = placedShapeOf(b);
       else block.image = { src: b.src, width: b.widthPx, height: b.heightPx, ...(b.crop ? { crop: b.crop } : {}), ...(b.rotation ? { rotation: b.rotation } : {}) };
-      runBeside(block, x, y, b);
+      beside.add(block);
+      runBeside(x, y, b);
       placed.push(block);
     } else if (b.kind === "image") {
       const slack = width - b.widthPx;
@@ -3666,20 +3688,37 @@ function layoutBand(
 
 /** What of a band lies above `limit`. */
 function cutBand({ placed, beside }: BandLayout, limit: number): PlacedBlock[] {
+  return placed.flatMap((b) => (isFloating(b) || beside.has(b) ? [b] : cutBlock(b, limit)));
+}
+
+function cutBlock(b: PlacedBlock, limit: number): PlacedBlock[] {
   const fits = (bottom: number): boolean => bottom <= limit + 0.5;
-  return placed.flatMap((b): PlacedBlock[] => {
-    if (isFloating(b) || beside.has(b)) return [b];
-    if (b.lines.length > 0) {
-      const lines = b.lines.filter((l) => fits(b.y + l.y + l.height));
-      return lines.length === b.lines.length ? [b] : lines.length > 0 ? [{ ...b, lines }] : [];
-    }
-    if (b.table) {
-      const rows = b.table.rows.filter((r) => fits(r.y + r.height));
-      return rows.length === b.table.rows.length ? [b] : rows.length > 0 ? [{ ...b, table: { ...b.table, rows, height: rows.at(-1)!.y + rows.at(-1)!.height - b.table.y } }] : [];
-    }
-    if (b.image && b.y < limit) return [{ ...b, image: { ...b.image, clip: { x: b.x, y: b.y, width: b.image.width, height: Math.min(b.image.height, limit - b.y) } } }];
-    return fits(b.y + ((b.shape ?? b.equation ?? b.custom)?.height ?? 0)) ? [b] : [];
-  });
+  if (b.lines.length > 0) {
+    const lines = b.lines.filter((l) => fits(b.y + l.y + l.height));
+    if (lines.length === b.lines.length) return [b];
+    if (lines.length === 0) return [];
+    const { bottom: _, ...borders } = b.paraDecor?.borders ?? {};
+    const decor = b.paraDecor && { ...b.paraDecor, height: lines.at(-1)!.y + lines.at(-1)!.height, borders, ...(b.paraDecor.pad ? { pad: { ...b.paraDecor.pad, bottom: 0 } } : {}) };
+    return [{ ...b, lines, ...(decor ? { paraDecor: decor } : {}) }];
+  }
+  if (b.table) {
+    const { table } = b;
+    if (fits(table.y + table.height)) return [b];
+    // A cell goes on to where the band is cut, whether that is within its row or below one that it is merged with.
+    const rows = table.rows
+      .filter((r) => r.y < limit - 1)
+      .map((r) => ({ ...r, height: Math.min(r.height, limit - r.y), cells: r.cells.map((c) => (fits(c.y + c.height) ? c : cutCell(c, limit))) }));
+    return rows.length > 0 ? [{ ...b, table: { ...table, rows, height: rows.at(-1)!.y + rows.at(-1)!.height - table.y } }] : [];
+  }
+  if (b.image && b.y < limit) return [{ ...b, image: { ...b.image, clip: { x: b.x, y: b.y, width: b.image.width, height: Math.min(b.image.height, limit - b.y) } } }];
+  return fits(b.y + ((b.shape ?? b.equation ?? b.custom)?.height ?? 0)) ? [b] : [];
+}
+
+function cutCell(cell: PlacedTableCell, limit: number): PlacedTableCell {
+  const height = limit - cell.y;
+  const clip = cell.contentClip ?? { x: cell.x, y: cell.y, width: cell.width, height };
+  // Vertical text has a frame of its own, so it is only clipped.
+  return { ...cell, height, contentClip: { ...clip, height: Math.min(clip.height, limit - clip.y) }, blocks: cell.rotation ? cell.blocks : cell.blocks.flatMap((b) => cutBlock(b, limit)) };
 }
 
 /** Default wps:bodyPr text insets in px — the padding between the shape box and

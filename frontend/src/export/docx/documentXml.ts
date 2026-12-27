@@ -1388,7 +1388,7 @@ function anchorXml(b: ImageBlock | ShapeBlock, name: string, idAttrs: Record<str
     attrs,
     place +
       el("wp:extent", { cx: pxToEmu(b.widthPx), cy: pxToEmu(b.heightPx) }) +
-      (kept ? xml(kept) : a && b.wrap !== "square" ? el("wp:wrapNone") : el("wp:wrapSquare", { wrapText: "bothSides" })) +
+      (kept ? xml(kept) : a ? el("wp:wrapNone") : el("wp:wrapSquare", { wrapText: "bothSides" })) +
       el("wp:docPr", { id: ctx.nextId(), name, ...(b.alt ? { descr: b.alt } : {}) }) +
       graphic,
   );

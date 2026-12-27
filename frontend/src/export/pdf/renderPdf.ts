@@ -10,7 +10,6 @@
 import PDFDocument from "pdfkit";
 import type { Document } from "@cw/shared";
 import { detectTocHeadings, soundDocument, textOfRuns } from "@cw/shared";
-import { isFloating } from "../../layout/layoutTree";
 import type { LayoutTree, PlacedBlock } from "../../layout/layoutTree";
 import type { LayoutEngineOptions } from "../../layout/engine";
 import type { ExportResult, ImageBytes } from "../types";
@@ -232,9 +231,8 @@ function drawDocument(pdf: PDFKit.PDFDocument, doc: Document, tree: LayoutTree, 
 
     if (page.watermark) paintWatermark(ctx, page.watermark);
 
-    // Word has the headers' and footers' floats under the text of the page.
-    const bands = [...(page.header ?? []), ...(page.footer ?? [])];
-    for (const b of bands) if (isFloating(b)) paintBlock(ctx, b);
+    // Word has headers and footers under the text of the page.
+    for (const b of [...(page.header ?? []), ...(page.footer ?? [])]) paintBlock(ctx, b);
 
     for (const block of page.blocks) paintBlock(ctx, block);
 
@@ -261,8 +259,6 @@ function drawDocument(pdf: PDFKit.PDFDocument, doc: Document, tree: LayoutTree, 
     }
 
     if (page.lineNumbers) paintLineNumbers(ctx, page.lineNumbers);
-
-    for (const b of bands) if (!isFloating(b)) paintBlock(ctx, b);
 
     pdf.restore();
   }

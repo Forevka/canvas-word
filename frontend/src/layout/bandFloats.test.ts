@@ -51,6 +51,21 @@ function letter(header: string, footer = p("Foot"), lines = LINES): Document {
 const layout = (doc: Document, rawBand?: "header"): Page[] => createLayoutEngine().layout(doc, undefined, rawBand ? { rawBand } : {}).pages;
 const textOf = (blocks: PlacedBlock[] = []): string[] => blocks.flatMap((b) => b.lines.map((l) => l.fragments.map((f) => f.text).join("")));
 const bottomOf = (blocks: PlacedBlock[] = []): number => Math.max(...blocks.flatMap((b) => b.lines.map((l) => b.y + l.y + l.height)));
+/** What the PDF draws on its only page. */
+async function pageOfPdf(doc: Document): Promise<string> {
+  const file = Buffer.from((await renderPdf(doc)).bytes);
+  const streams: string[] = [];
+  for (let i = file.indexOf("stream\n"); i >= 0; i = file.indexOf("stream\n", i + 7)) {
+    try {
+      streams.push(inflateSync(file.subarray(i + 7)).toString("latin1"));
+    } catch {
+      // Not packed.
+    }
+  }
+  const pages = streams.filter((s) => s.includes("BT"));
+  expect(pages).toHaveLength(1);
+  return pages[0]!;
+}
 const floatOf = (blocks: PlacedBlock[] = []): PlacedBlock => blocks.find((b) => b.shape)!;
 
 describe("a shape in front of or behind the text of a header or footer", () => {
@@ -79,22 +94,21 @@ describe("a shape in front of or behind the text of a header or footer", () => {
     expect(strFromU8(Object.entries(unzipSync(writeDocx(doc).bytes)).find(([k]) => k.startsWith("word/footer"))![1])).toContain(`<wp:posOffset>${900 * EMU}<`);
   });
 
+  it("stands where each page has its edge, whatever the sizes, also in a document that was kept", () => {
+    const header = p("Letterhead", shape(30, ["page", "<wp:align>right</wp:align>"], ["paragraph", at(0)]) + square(30, ["margin", "<wp:align>center</wp:align>"]));
+    const doc = JSON.parse(JSON.stringify(letter(header))) as Document;
+    const third = doc.blocks[2]!;
+    if (third.kind === "paragraph") third.style.sectionBreak = { type: "nextPage", props: { pageWidthPx: 800 } };
+    doc.section.pageWidthPx = 1200;
+    expect(layout(doc).map((page) => page.header!.filter((b) => b.shape).map((b) => b.x))).toEqual([[760, 380], [1160, 580]]);
+  });
+
   it("lies under the text of the page in the PDF", async () => {
-    const { bytes } = await renderPdf(letter(p("Letterhead", shape(1300, ["page", at(100)], ["page", at(0)]))));
-    const file = Buffer.from(bytes);
-    const streams: string[] = [];
-    for (let i = file.indexOf("stream\n"); i >= 0; i = file.indexOf("stream\n", i + 7)) {
-      try {
-        streams.push(inflateSync(file.subarray(i + 7)).toString("latin1"));
-      } catch {
-        // Not packed.
-      }
-    }
-    const pages = streams.filter((s) => s.includes("BT"));
-    expect(pages).toHaveLength(1);
-    const blue = pages[0]!.indexOf("0 0 1 scn");
+    const page = await pageOfPdf(letter(p("Letterhead", shape(1300, ["page", at(100)], ["page", at(0)]))));
+    const blue = page.indexOf("0 0 1 scn");
     expect(blue).toBeGreaterThan(0);
-    expect(blue).toBeLessThan(pages[0]!.indexOf("BT"));
+    // Only the header's own text comes before it.
+    expect(page.slice(0, blue).split("BT")).toHaveLength(2);
   });
 });
 
@@ -196,6 +210,34 @@ describe("a header or footer that is taller than the page", () => {
       expect(Math.min(...page.footer!.map((b) => b.y))).toBeGreaterThanOrEqual(page.contentBottomPx - 0.5);
       expect(page.contentBottomPx).toBeLessThan(800);
     }
+  });
+
+  it("has its fill and its borders only where it has text", async () => {
+    const box = `<w:pPr><w:pBdr><w:top w:val="single" w:sz="8" w:space="1" w:color="FF0000"/><w:bottom w:val="single" w:sz="8" w:space="1" w:color="FF0000"/></w:pBdr><w:shd w:val="clear" w:fill="FFFF00"/></w:pPr>`;
+    const doc = letter(p("word ".repeat(1500), box));
+    const [page] = layout(doc);
+    const [block] = page!.header!;
+    expect(block!.y + block!.paraDecor!.height).toBeLessThanOrEqual(page!.contentTopPx);
+    expect(Object.keys(block!.paraDecor!.borders!)).toEqual(["top"]);
+    const drawn = await pageOfPdf(doc);
+    expect(drawn.indexOf("1 1 0 scn")).toBeLessThan(drawn.indexOf("BT"));
+  });
+
+  it("shows the lines that fit of a row that is taller than the page, also beside a merged cell", () => {
+    const lines = Array.from({ length: 90 }, (_, i) => p(`L ${i}`)).join("");
+    const cell = (merge: string, inside: string): string => `<w:tc><w:tcPr><w:tcW w:w="4500" w:type="dxa"/>${merge}</w:tcPr>${inside}</w:tc>`;
+    const table = `<w:tbl><w:tblGrid><w:gridCol w:w="4500"/><w:gridCol w:w="4500"/></w:tblGrid><w:tr>${cell('<w:vMerge w:val="restart"/>', lines)}${cell("", p("first"))}</w:tr><w:tr>${cell("<w:vMerge/>", p(""))}${cell("", lines)}</w:tr></w:tbl>${p("")}`;
+    const [page] = layout(letter(table));
+    const { rows, y, height } = page!.header![0]!.table!;
+    expect(textOf(page!.blocks)).toEqual(LINES);
+    expect(rows).toHaveLength(2);
+    expect(y + height).toBeLessThanOrEqual(page!.contentTopPx + 0.5);
+    for (const c of rows.flatMap((r) => r.cells)) {
+      expect(c.y + c.height).toBeLessThanOrEqual(page!.contentTopPx + 0.5);
+      expect(bottomOf(c.blocks)).toBeLessThanOrEqual(page!.contentTopPx + 0.5);
+    }
+    expect(textOf(rows[0]!.cells[0]!.blocks).length).toBeGreaterThan(15);
+    expect(textOf(rows[1]!.cells.at(-1)!.blocks).length).toBeGreaterThan(15);
   });
 
   it("is there in full while it is edited", () => {

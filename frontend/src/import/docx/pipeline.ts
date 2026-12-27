@@ -7,7 +7,6 @@ import { BAND_CONTAINERS, effectiveSection, markImportedTocEntries, paragraphsOf
 import { amountBefore, READ_PAGE } from "../../export/docx/wordPages";
 import { watermarkSize } from "../../layout/watermark";
 import type { Carried } from "@cw/shared";
-import { settleAligned } from "./anchor";
 import { carrySettings, PartReader, readParts, WORD_GOAL_VAR } from "./carry";
 import { findMainDocumentPart } from "./contentTypes";
 import { parseDocumentXml, parseEndnotesXml, parseFootnotesXml, parseHeaderFooterXml } from "./documentParser";
@@ -340,7 +339,6 @@ function mapStory(
   const ir = parseHeaderFooterXml(xml, rel.target, warnings, sdts, found, fields);
   const media = mediaFor(partRels);
   const blocks = mapper.mapBlocks(ir, media, linkResolverFor(partRels));
-  settleAligned(blocks, section, /<w:hdr[\s>]/.test(xml));
   for (const w of found) {
     const mapped = mapWatermark(w, section, media);
     if (mapped) watermarks.push(mapped);
