@@ -8,7 +8,7 @@
 //   inline images    → block-level ImageBlock (paragraph splits around it)
 //   images in cells  → ImageBlock inside the cell's block list (incl. anchored/floating)
 
-import { type MathRow, BIBLIOGRAPHY_BLOCK, CARRIED_OBJECT, type CarriedObject } from "@cw/shared";
+import { type MathRow, BIBLIOGRAPHY_BLOCK, CARRIED_OBJECT, type CarriedObject, CUT_AS_IN_WORD } from "@cw/shared";
 import type {
   Block,
   BookmarkRange,
@@ -45,10 +45,11 @@ import type {
 import type { Carried, NamedStyle, Stylesheet } from "@cw/shared";
 import type { ListDefinition, ListLevel, ListNumberFormat } from "@cw/shared";
 import type { TableCond, TableCondProps, TableStyle } from "@cw/shared";
+import { isEastAsianFamily } from "../../fonts/naturalHeights";
 import { AUTO_PARA_SPACING_PX, HIGHLIGHT_HEX, isHiddenParagraph, normalizeRuns, objectSpacing, textOfRuns } from "@cw/shared";
 import { cellBordersFromIR, mergeBorders, paraBordersFromIR, resolveCellBorders, runBorderFromIR, tableBordersFromIR, type BorderSources, type CellPosition } from "./borders";
 import { carriedAnchor } from "./anchor";
-import { HOLDS, indentXml, listPlace, LOOSE, NOT_DEFAULT, SYMBOL_BULLETS } from "./carry";
+import { HOLDS, indentXml, listPlace, LOOSE, NOT_DEFAULT, SYMBOL_BULLETS, LINES_READ } from "./carry";
 import type { MediaStore } from "./media";
 import type { NumberingData } from "./numbering";
 import { carriedGrid, columnsOfCells } from "./tableWidth";
@@ -69,7 +70,7 @@ import type {
   IRTable,
   IRTableCell,
 } from "./types";
-import { WarningSink } from "./types";
+import { EMBEDDED_SKIPPED, WarningSink } from "./types";
 import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
 import { emuToPx, halfPointsToPx, marginTwipsToPx, round2, round4, twipsToPx } from "./units";
 
@@ -224,11 +225,12 @@ export function createMapper(
   let inCell: TableLayer | undefined;
   const resolver: StyleResolver = { ...styles, run: (p, direct) => styles.run(p, direct, inCell), para: (direct) => styles.para(direct, inCell) };
 
-  // Bookmark markers resolved to model positions, keyed by w:id; paired into
-  // ranges in bookmarks(). Start carries the name; end may live in a later block.
+  // Bookmarks with their place in the model. The end may be in a later block than the start, and
+  // is found by the w:id. In each part these are its own (`media` is that of the part), and where
+  // two have the same one, an end is that of the last one before it that is open.
   const asWideAsColumns = new Set<string>();
-  const bookmarkStarts = new Map<string, { name: string; pos: DocPosition }>();
-  const bookmarkEnds = new Map<string, DocPosition>();
+  const bookmarks: { name: string; start: DocPosition; end?: DocPosition }[] = [];
+  const openBookmarks = new Map<MediaStore, Map<string, typeof bookmarks>>();
 
   // Footnote markers numbered sequentially in document order (docx id → number),
   // matching the editor's renumber convention. The pipeline maps the referenced
@@ -615,7 +617,26 @@ export function createMapper(
         }
         case "mathInline": {
           // Inline equation → a single-U+FFFC run with CharStyle.equation.
-          runs.push(formula(inline.root, inline));
+          const run = formula(inline.root, inline);
+          if (inline.object) {
+            const { xml, widthEmu, heightEmu, raiseHalfPoints, picture, led } = inline.object;
+            const parts = media.partsFor(xml);
+            if (!parts) {
+              warnings.add("embedded-skipped", EMBEDDED_SKIPPED);
+              const image = picture?.kind === "image" ? mapImage(picture, media, style.align) : undefined;
+              if (image) pushBlock(image, inline, true);
+              break;
+            }
+            warnings.add("embedded-kept", "Objects of other programs, such as formulas of MathType, can't be shown or edited here. They stay in the document and are there again in Word.");
+            if (led) warnings.add("embedded-address-removed", "An object of another program led to an address or a file outside of this document. That was removed, so that Word doesn't go there. The object is kept.");
+            let n = Object.keys(sdts).length;
+            while (`object${n}` in sdts) n++;
+            sdts[`object${n}`] = { type: "richText", object: { xml, parts } };
+            run.style.equation!.object = {
+              objectRef: `object${n}`, widthPx: round2(emuToPx(widthEmu)), heightPx: round2(emuToPx(heightEmu)), ...(raiseHalfPoints ? { raisePx: round2(halfPointsToPx(raiseHalfPoints)) } : {}),
+            };
+          }
+          runs.push(run);
           trailingBreak = false;
           lineOpen = true;
           break;
@@ -678,8 +699,16 @@ export function createMapper(
         const home = blocks[next]?.kind === "paragraph" ? blocks[next]! : (paragraphs.at(-1) ?? blocks[0]!);
         const offset = next === cut.block ? cut.offset : next >= 0 ? 0 : lengthOf(home);
         const pos: DocPosition = { blockId: home.id, offset: Math.min(offset, lengthOf(home)) };
-        if (m.kind === "start" && m.name) bookmarkStarts.set(m.id, { name: m.name, pos });
-        else if (m.kind === "end") bookmarkEnds.set(m.id, pos);
+        const open = openBookmarks.get(media) ?? new Map<string, typeof bookmarks>();
+        openBookmarks.set(media, open);
+        if (m.kind === "start" && m.name) {
+          const one = { name: m.name, start: pos };
+          bookmarks.push(one);
+          open.set(m.id, [...(open.get(m.id) ?? []), one]);
+        } else if (m.kind === "end") {
+          const one = open.get(m.id)?.pop();
+          if (one) one.end = pos;
+        }
       }
     }
     return blocks;
@@ -990,6 +1019,10 @@ export function createMapper(
     startCol: number;
     colSpan: number;
     gap?: boolean;
+    /** A cell right below can continue it. */
+    merges?: boolean;
+    /** The last one that continues it, which has the line below it. */
+    last?: IRTableCell;
   }
 
   /** Collapse the OOXML border/shading cascade onto one placed cell. Borders are
@@ -1002,6 +1035,7 @@ export function createMapper(
     hasBorderInfo: boolean,
     width: number,
     rowCount: number,
+    conds: ReadonlyMap<TableCell, TableLayer["lines"]>,
   ): void {
     const rowSpan = p.cell.rowSpan ?? 1;
     const pos: CellPosition = {
@@ -1018,7 +1052,9 @@ export function createMapper(
     if (shd === null) p.cell.shadingCleared = true;
     else if (shd) p.cell.shading = shd;
     if (hasBorderInfo) {
-      const src: BorderSources = { cell: p.ir?.borders, table: mergeBorders(ir.borders, ir.rows[p.startRow]?.borders), style: styled.borders };
+      const { bottom: _, ...borders } = p.ir?.borders ?? {};
+      const bottom = (p.last ?? p.ir)?.borders?.bottom;
+      const src: BorderSources = { conds: conds.get(p.cell), cell: { ...borders, ...(bottom ? { bottom } : {}) }, table: mergeBorders(ir.borders, ir.rows[p.startRow]?.borders), style: styled.borders };
       p.cell.borders = resolveCellBorders(src, pos);
     }
   }
@@ -1029,9 +1065,13 @@ export function createMapper(
   function mapTable(ir: IRTable, media: MediaStore, resolveLink: LinkResolver): TableBlock {
     // Column count: the widest row by grid columns. Merge-continuation cells are
     // still present in their rows (each covered row carries a w:vMerge cell), so
-    // every row sums to the full width before we drop them.
-    const width = ir.rows.reduce((most, r) => Math.max(most, r.cells.reduce((s, c) => s + Math.max(1, c.gridSpan), (r.gapBefore ?? 0) + (r.gapAfter ?? 0))), 1);
+    // every row sums to the full width before we drop them. What a row leaves out beyond
+    // the grid and all cells isn't there.
+    const ends = ir.rows.map((r) => r.cells.reduce((s, c) => s + Math.max(1, c.gridSpan), r.gapBefore ?? 0));
+    const last = ends.reduce((a, b) => Math.max(a, b), Math.max(1, ir.colWidthsTwips?.length ?? 0));
+    const width = ends.reduce((most, end, i) => Math.max(most, Math.min(last, end + (ir.rows[i]!.gapAfter ?? 0))), 1);
 
+    const conds = new Map<TableCell, TableLayer["lines"]>();
     const buildCell = (irCell: IRTableCell, row: number, col: number): TableCell => {
       const around = inCell;
       const layer = (inCell = tableLayers(ir.styleId, ir.look, row, col, ir.rows.length, width));
@@ -1049,6 +1089,7 @@ export function createMapper(
       }
       inCell = around;
       const cell: TableCell = { id: id(), blocks: blocks.length > 0 ? blocks : [emptyParagraph()] };
+      if (layer.lines.length > 0) conds.set(cell, layer.lines);
       if (irCell.gridSpan > 1) cell.colSpan = irCell.gridSpan;
       // Cell-margin cascade: this cell's w:tcMar over the table's w:tblCellMar
       // over that of its style and Word's defaults, resolved per side (a cell may set only top/bottom).
@@ -1069,48 +1110,39 @@ export function createMapper(
       return cell;
     };
 
-    // owner[col] = the cell currently spanning down into column `col` (HTML
-    // rowspan). A w:vMerge="continue" cell is dropped and bumps its owner's
-    // rowSpan; the row simply omits a cell for those columns.
-    const owner = new Array<TableCell | undefined>(width);
+    // owner[col] = the last cell in column `col` (HTML rowspan). A w:vMerge="continue"
+    // cell is dropped and bumps its owner's rowSpan; the row simply omits a cell for
+    // those columns.
+    const owner = new Array<PlacedCell | undefined>(width);
     const placedRows: PlacedCell[][] = ir.rows.map((irRow, ri) => {
       const placed: PlacedCell[] = [];
       let col = 0;
+      const place = (p: Omit<PlacedCell, "startRow" | "startCol">): void => {
+        const cell = { ...p, startRow: ri, startCol: col };
+        placed.push(cell);
+        owner.fill(cell, col, col + p.colSpan);
+        col += p.colSpan;
+      };
       // The columns that a row leaves out are a cell without borders here (see `isGap`).
       const gap = (columns: number | undefined): void => {
-        if (!columns) return;
-        const cell: TableCell = { id: id(), blocks: [emptyParagraph()], borders: {}, ...(columns > 1 ? { colSpan: columns } : {}) };
-        placed.push({ cell, ir: null, startRow: ri, startCol: col, colSpan: columns, gap: true });
-        for (let k = 0; k < columns; k++) owner[col + k] = cell;
-        col += columns;
+        if (columns) place({ cell: { id: id(), blocks: [emptyParagraph()], borders: {}, ...(columns > 1 ? { colSpan: columns } : {}) }, ir: null, colSpan: columns, gap: true });
       };
       gap(irRow.gapBefore);
       for (const irCell of irRow.cells) {
         if (col >= width) break; // overflow beyond the declared grid — drop
         const span = Math.max(1, Math.min(irCell.gridSpan, width - col));
-        if (irCell.vMergeContinue) {
+        const above = owner[col];
+        // Without one as wide right above it, Word shows it as a cell of its own.
+        if (irCell.vMerge === "continue" && above?.merges && above.startCol === col && above.colSpan === span && above.startRow + (above.cell.rowSpan ?? 1) === ri) {
           if (irCell.blocks.some(saysAnything)) warnings.add("merged-cell-text", "Cells that are merged with the one above them had text, which Word doesn't show either. It was left out.");
-          const o = owner[col];
-          if (o) o.rowSpan = (o.rowSpan ?? 1) + 1;
-          else warnings.add("cell-vmerge-orphan", "A merged-cell continuation had no cell above to extend.");
-          col += span; // owner[col..] persists so deeper continuations find it
-          continue;
-        }
-        const cell = buildCell(irCell, ri, col);
-        placed.push({ cell, ir: irCell, startRow: ri, startCol: col, colSpan: span });
-        for (let k = 0; k < span && col + k < width; k++) owner[col + k] = cell;
-        col += span;
+          above.cell.rowSpan = (above.cell.rowSpan ?? 1) + 1;
+          above.last = irCell;
+          col += span;
+        } else place({ cell: buildCell(irCell, ri, col), ir: irCell, colSpan: span, merges: !!irCell.vMerge });
       }
-      if (irRow.gapAfter && col + irRow.gapAfter <= width) gap(irRow.gapAfter);
-      // Genuinely short row (not rowspan holes): pad the trailing columns.
-      // More than a table in Word has are one cell: thousands of rows would make millions.
-      const span = width - col > 100 ? width - col : 1;
-      while (col < width) {
-        const cell: TableCell = { id: id(), blocks: [emptyParagraph()], ...(span > 1 ? { colSpan: span } : {}) };
-        placed.push({ cell, ir: null, startRow: ri, startCol: col, colSpan: span });
-        owner[col] = cell;
-        col += span;
-      }
+      // A row can end early without saying so.
+      if (col < width) irRow.props = { ...irRow.props, carried: { "w:gridAfter": `<w:gridAfter w:val="${width - col}"/>`, ...irRow.props?.carried } };
+      gap(width - col);
       return placed;
     });
 
@@ -1123,8 +1155,9 @@ export function createMapper(
       !!styled.borders ||
       !!ir.borders ||
       !!ir.bordersSpecified ||
+      placedRows.some((row) => row.some((p) => conds.has(p.cell))) ||
       ir.rows.some((r) => r.borders || r.cells.some((c) => c.borders || c.bordersSpecified));
-    for (const row of placedRows) for (const p of row) if (!p.gap) styleCell(p, ir, styled, hasBorderInfo, width, ir.rows.length);
+    for (const row of placedRows) for (const p of row) if (!p.gap) styleCell(p, ir, styled, hasBorderInfo, width, ir.rows.length, conds);
 
     const rows: TableRow[] = placedRows.map((row, ri) => {
       const out: TableRow = { cells: row.map((p) => p.cell) };
@@ -1139,6 +1172,7 @@ export function createMapper(
         if (irProps.carried) props.carried = irProps.carried;
         if (Object.keys(props).length > 0) out.props = props;
       }
+      if (out.cells.some((c) => c.textDirection && c.textDirection !== "lrTbV")) out.props = { ...out.props, carried: { ...out.props?.carried, [CUT_AS_IN_WORD]: "" } };
       return out;
     });
     const table: TableBlock = { kind: "table", id: id(), revision: 0, rows };
@@ -1146,6 +1180,7 @@ export function createMapper(
     // Document.tableStyles via buildTableStyles; cells are baked above).
     if (ir.styleId) table.styleId = ir.styleId;
     if (ir.carried) table.carried = ir.carried;
+    if (ir.styleId) table.carried = { ...table.carried, [LINES_READ]: "" };
     if (ir.look) table.condOverrides = { ...ir.look };
     // Always emit colFractions of the true width: dropped continuation cells mean
     // a row's cell count no longer equals the column count, so the layout engine
@@ -1220,13 +1255,8 @@ export function createMapper(
       for (const numId of numbering.keys()) listDefFor(numId);
       return Object.fromEntries(usedLists);
     },
-    bookmarks: () => {
-      const out: Record<string, BookmarkRange> = {};
-      for (const [id, s] of bookmarkStarts) {
-        out[s.name] = { start: s.pos, end: bookmarkEnds.get(id) ?? s.pos }; // point bookmark if no end
-      }
-      return out;
-    },
+    // Without an end it is a point.
+    bookmarks: () => Object.fromEntries(bookmarks.map(({ name, start, end }): [string, BookmarkRange] => [name, { start, end: end ?? start }])),
     footnoteRefs: () => footnoteOrder.map((docxId) => ({ docxId, noteId: `fn${docxId}` })),
     endnoteRefs: () => endnoteOrder.map((docxId) => ({ docxId, noteId: `en${docxId}` })),
     keptSections: () => keptSections,
@@ -1350,7 +1380,7 @@ function mapTabStops(raw: NonNullable<IRParaProps["tabStops"]>): TabStop[] {
  *  the column count, else equal columns. The last cell absorbs rounding. */
 function columnFractions(widthsTwips: number[] | undefined, width: number): number[] {
   const fractions =
-    widthsTwips && widthsTwips.length === width && widthsTwips.reduce((s, w) => s + w, 0) > 0
+    widthsTwips && widthsTwips.length === width && widthsTwips.every((w) => w > 0)
       ? (() => {
           const total = widthsTwips.reduce((s, x) => s + x, 0);
           return widthsTwips.map((w) => Math.round((w / total) * 10000) / 10000);
@@ -1394,17 +1424,24 @@ function mapUnderlineStyle(raw: string): UnderlineStyle | undefined {
   return UNDERLINE_STYLE_MAP[raw];
 }
 
+/** A font that somebody chose for East Asian text, as far as its name says: one we know, one named in
+ *  such letters (Word writes "\uff2d\uff33 \uff30\u660e\u671d" for MS PMincho), or of a common family. */
+const namesEastAsianFont = (family: string): boolean =>
+  isEastAsianFamily(family) || /[\u1100-\u11ff\u3040-\u9fff\uac00-\ud7af\uff00-\uffef]|mincho|meiryo|hiragino|mingliu|dengxian|batang|gulim|dotum|gungsuh/i.test(family);
+
 /** Shared run-property mapping for full CharStyle and partial style-gallery patches. */
 function applyRunProps(style: Partial<CharStyle>, props: IRRunProps): void {
   // ascii is the Latin slot the model lays out; hAnsi is its high-ANSI twin (used
   // when ascii is absent). cs/eastAsia are preserved for round-trip only, and only
   // when they name a DISTINCT face: Word writes w:cs (and often w:eastAsia) equal to
-  // w:ascii for plain Latin runs, which carries no extra information.
+  // w:ascii for plain Latin runs, which carries no extra information. An East Asian face named
+  // for both is one that was chosen: left out, the saved run would take the document's default
+  // for East Asian text (MS PMincho came back as MS Mincho).
   const latinFont = props.fontAscii ?? props.fontHAnsi;
   if (props.fontAscii) style.fontFamily = `${props.fontAscii}, serif`;
   else if (props.fontHAnsi) style.fontFamily = `${props.fontHAnsi}, serif`;
   if (props.fontCs && props.fontCs !== latinFont) style.fontFamilyComplexScript = `${props.fontCs}, serif`;
-  if (props.fontEastAsia && props.fontEastAsia !== latinFont) style.fontFamilyEastAsia = `${props.fontEastAsia}, serif`;
+  if (props.fontEastAsia && (props.fontEastAsia !== latinFont || namesEastAsianFont(props.fontEastAsia))) style.fontFamilyEastAsia = `${props.fontEastAsia}, serif`;
   if (props.letterSpacingTwips !== undefined) style.letterSpacingPx = round2(twipsToPx(props.letterSpacingTwips));
   if (props.sizeHalfPoints !== undefined) style.fontSizePx = round2(halfPointsToPx(props.sizeHalfPoints));
   if (props.bold !== undefined) style.bold = props.bold;
@@ -1490,6 +1527,7 @@ export function mapSdts(ir: Record<string, IRSdtProps>): Record<string, SdtProps
     if (p.lockContent) props.lockContent = true;
     if (p.lockControl) props.lockControl = true;
     if (p.carried) props.carried = p.carried;
+    if (p.object) props.object = p.object;
     out[id] = props;
   }
   return out;

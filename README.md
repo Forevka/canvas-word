@@ -368,10 +368,10 @@ vector PDF path.
 
 - Real IME tested via synthetic events only — needs a hands-on CJK keyboard pass.
 - A11y mirror is minimal (aria-label sync + live region).
-- Header rows repeat on continuation pages (`w:tblHeader`), except in a table
-  with a vertical merge. A rowSpan table taller than a page splits at a row
-  boundary, leaving the merged cell on the first page (one that fits whole moves
-  intact to the next page instead).
+- Header rows repeat on continuation pages (`w:tblHeader`), except when a merged
+  cell reaches from them into the rows below.
+- Footnotes in a section with columns are set across the page, and endnotes after
+  columns begin on a page of their own. Word sets both as wide as a column.
 - **Autofit table export is hint-based.** The writer emits
   `w:tblLayout="autofit"` and lets Word re-autofit from the `w:gridCol`
   snapshot rather than writing solved widths; a non-Word consumer may not
@@ -380,8 +380,11 @@ vector PDF path.
 - Bundled font fallbacks default on for PDF export (zero config): CJK (Noto Sans
   SC), Arabic (Noto Sans Arabic, with shaping), and Hebrew (Noto Sans Hebrew),
   so complex-script text no longer exports as tofu. The CJK face is a
-  common-Chinese subset — rarer hanzi or fuller CJK coverage still need a
-  registered font (`cjk.fallbackFont` / `fonts`); each fallback is a single
+  common-Chinese subset, and a second one, fetched only for a document that needs
+  it, adds the rest of the common Simplified and Traditional Chinese characters
+  and the Japanese ones. Japanese text is drawn with the Chinese shapes of its
+  characters. Korean and rarer hanzi still need a registered font
+  (`cjk.fallbackFont` / `fonts`); each fallback is a single
   Regular face (no bold/italic outlines). DOCX export embeds no fonts: it keeps
   the document's own family names and relies on the reader (Word) having them.
 - **Math equations are a focused subset** — Presentation MathML, STIX Two Math
@@ -395,5 +398,6 @@ vector PDF path.
   block & table row/col ops, cross-paragraph paste). Gaps: comment bodies are
   plain text, overlapping suggestions resolve by documented precedence, a
   structural suggestion's inverse isn't re-indexed under heavy intervening edits.
+- Enter in a paragraph with "page break before" starts no other page. In Word the second half has that setting too.
 - Table styles bake per-cell formatting when applied in the editor; on import
   the definition and reference round-trip but conditional bands aren't re-baked.

@@ -118,6 +118,10 @@ export interface SelectionControllerDeps {
   applyObjectMove(blockId: string, offsetXPx: number, offsetYPx: number, transient: boolean): void;
   /** Tab/Shift+Tab cell navigation; returns true when consumed. */
   onTab(backward: boolean): boolean;
+  /** Scroll to the caret if it can't be seen: a key moves the view along, a click doesn't. */
+  followCaret(): void;
+  /** Page Up / Page Down, with Shift selecting. */
+  movePage(dir: 1 | -1, extend: boolean): void;
   /** Say something to a screen reader. */
   say(message: string): void;
   /** Put the keyboard focus on the toolbar, if there is one (Alt+F10). */
@@ -131,7 +135,7 @@ export interface SelectionControllerDeps {
   /** Single click landed on a content control. Return true to CONSUME the
    *  press (checkbox toggle); false lets the caret place normally (dropdown /
    *  date popups open beside the caret). */
-  onSdtPress(pos: DocPosition): boolean;
+  onSdtPress(pos: DocPosition, at: { pageIndex: number; x: number; y: number }): boolean;
 
   // ---- shape text box editing (issue #219) ------------------------------
   /** The drawing shape whose text box body is being caret-edited, or null. */
@@ -550,7 +554,7 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
     }
     // Content controls intercept single clicks (checkbox toggles consume the
     // press; dropdown/date open beside the normally-placed caret).
-    if (ev.detail === 1 && deps.onSdtPress(pos)) {
+    if (ev.detail === 1 && deps.onSdtPress(pos, pt)) {
       ev.preventDefault();
       return;
     }
@@ -809,6 +813,7 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
       }
       if (deps.getStory()) {
         deps.setStory(null); // exit story mode, restoring the body selection
+        deps.followCaret();
         ev.preventDefault();
         return;
       }
@@ -833,6 +838,7 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
     // keyboard mirror of the double-click-to-edit gesture (#219).
     if (ev.key === "Enter" && !ctrl && !ev.shiftKey && deps.hasSelectedObject()) {
       if (deps.enterSelectedShapeText()) {
+        deps.followCaret();
         ev.preventDefault();
         return;
       }
@@ -848,6 +854,7 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
     }
     if (ev.key === "Tab" && !ctrl && !leaving) {
       if (deps.onTab(ev.shiftKey)) {
+        deps.followCaret();
         ev.preventDefault();
         return;
       }
@@ -896,36 +903,43 @@ export function createSelectionController(deps: SelectionControllerDeps): Select
           target = moveHorizontalVisual(sel.focus, dir, ctrl);
         }
         applyMove(target, ev.shiftKey);
-        ev.preventDefault();
-        return;
+        break;
       }
       case "ArrowUp":
       case "ArrowDown": {
-        const goalX = sel.goalX ?? caretRect(tree, sel.focus, sc)?.x ?? 0;
         const next = positionOnAdjacentLine(
           tree,
           sel.focus,
           ev.key === "ArrowUp" ? "up" : "down",
-          goalX,
+          sel.goalX,
           sc,
         );
         if (next) applyMove(next.position, ev.shiftKey, next.goalX);
-        ev.preventDefault();
-        return;
+        break;
       }
       case "Home":
       case "End": {
         if (ctrl) {
           const edges = documentEdges(tree, sc);
           if (edges) applyMove(ev.key === "Home" ? edges.start : edges.end, ev.shiftKey);
+          if (ev.key === "Home" && !sc) container.scrollTop = 0; // with the margin above the text
         } else {
           const edges = lineEdges(tree, sel.focus, sc);
           if (edges) applyMove(ev.key === "Home" ? edges.home : edges.end, ev.shiftKey);
         }
+        break;
+      }
+      case "PageUp":
+      case "PageDown":
+        if (ctrl || ev.altKey) return; // the browser's
+        deps.movePage(ev.key === "PageUp" ? -1 : 1, ev.shiftKey);
         ev.preventDefault();
         return;
-      }
+      default:
+        return;
     }
+    deps.followCaret();
+    ev.preventDefault();
   };
 
   // ---- copy / cut (text/html + text/plain flavors) -------------------------

@@ -224,6 +224,9 @@ export interface SdtProps {
   lockContent?: boolean;
   /** w:lock="sdtLocked" — the control cannot be deleted. */
   lockControl?: boolean;
+  /** Not a control: what a Word file has for an object of another program. The formula that
+   *  stands for it in the text points here (`MathEquation.object`). */
+  object?: { xml: string; parts: Record<string, import("./carried").CarriedPart> };
 }
 
 export interface ParaStyle {
@@ -801,9 +804,9 @@ export interface TableCell {
    *  returning. Painted as no fill; ignored when `shading` is set. A table-style
    *  (re-)apply replaces it, like any direct cell shading (Word). */
   shadingCleared?: boolean;
-  /** Resolved per-edge borders. Absent = renderer's default light grid (so
-   *  native/unstyled tables keep a visible grid); present = draw exactly these
-   *  edges, where an omitted edge means "no border on that side". */
+  /** Resolved per-edge borders: draw exactly these edges, where an omitted edge means
+   *  "no border on that side". Absent = none (the screen marks the cell with a dotted
+   *  helping grid), except in a table from before with no lines said: `withTableLines`. */
   borders?: CellBorders;
   /** Resolved inner padding (px) from the w:tcMar/w:tblCellMar cascade. Absent =
    *  engine default (Word's 0 vertical, ~7.2px horizontal). */

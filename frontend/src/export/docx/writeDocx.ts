@@ -3,7 +3,7 @@
 // caller (blob: URLs resolve only on the main thread).
 
 import { strToU8, zipSync, type Zippable } from "fflate";
-import { deriveCitations, fullPageToken, isCaptionStyle, partMarks, resolveReferences, soundDocument, textOfRuns, withPageNumbers, type Block, type Document } from "@cw/shared";
+import { deriveCitations, fullPageToken, isCaptionStyle, noteFromFile, partMarks, resolveReferences, soundDocument, textOfRuns, withPageNumbers, type Block, type Document } from "@cw/shared";
 import type { ExportResult, ImageBytes } from "../types";
 import { WarningSink } from "../warnings";
 import { soundWatermark, watermarkSize } from "../../layout/watermark";
@@ -31,6 +31,8 @@ export function writeDocx(
   tocPages?: Map<string, string>,
   /** How wide the column is that a table stands in, where columns differ. In px, by its id. */
   columnOfTable?: ReadonlyMap<string, number>,
+  /** The heights of rows that vertical text makes higher. In px, by the id of the table. */
+  rowRoom?: ReadonlyMap<string, readonly number[]>,
 ): ExportResult {
   // What captions, cross-references and lists read now becomes the result of their fields.
   const pageOf = pagesInWord(soundDocument(model), tocPages);
@@ -123,6 +125,7 @@ export function writeDocx(
   const seenDrawingIds = new Set<string>();
   const citing = { doc, derived: deriveCitations(doc) };
   const evenAndOdd = sectionsHaveEvenBands(doc);
+  const endnoteIds = Object.keys(doc.endnotes ?? {});
   const said = doc.compatSettings?.find((c) => c.name === "compatibilityMode")?.val;
   const mode = { value: Number(said ?? 12), said: said !== undefined };
   const kerned = stylesKern(doc.stylesheet);
@@ -152,8 +155,11 @@ export function writeDocx(
     parts: carriedParts,
     mode,
     kerned,
+    tableStyles: doc.tableStyles,
     tableRoom: tableRoom(doc.blocks, (i) => (columnOfTable?.get(doc.blocks[i]!.id) ?? 0) * 15 || room(i)),
+    ...(rowRoom ? { rowRoom } : {}),
     evenAndOdd,
+    ownEndnotes: endnoteIds.length > 0 && !endnoteIds.some(noteFromFile),
     ...(doc.watermark ? { watermark: { even: evenAndOdd, notOnFirst: !!doc.watermark.notOnFirst } } : {}),
   };
 
@@ -203,7 +209,9 @@ export function writeDocx(
       ...(bandFields ? { fields: bandFields } : {}),
       mode,
       kerned,
+      tableStyles: doc.tableStyles,
       tableRoom: tableRoom(blocks, () => textWidth(section)),
+      ...(rowRoom ? { rowRoom } : {}),
       fieldTokens: true, // {page}/{pages} -> live PAGE/NUMPAGES fields in bands
       citing,
     };

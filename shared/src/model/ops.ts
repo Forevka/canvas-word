@@ -30,6 +30,7 @@ import { BAND_CONTAINERS } from "./document";
 import type { MathEquation } from "./math";
 import { sdtPathEq } from "./sdt";
 import { missingCell, rowChange, tableChange } from "./tableChange";
+import { applyStyleOp } from "./styleOps";
 import { DEFAULT_CHAR_STYLE } from "./defaults";
 import { besideMark, isMark, isNewMark, noteOf, partMarkRuns } from "./marks";
 import type { DocPosition } from "./position";
@@ -168,6 +169,10 @@ export type Op =
   | { type: "insertTableColumn"; tableId: string; colIndex: number; cells: TableCell[]; fractions?: number[] }
   | { type: "removeTableColumn"; tableId: string; colIndex: number }
   | { type: "setStylesheet"; stylesheet: import("./stylesheet").Stylesheet }
+  /** Add, change or take away one style (see styleOps.ts). A new one goes at the end, or
+   *  `before` another. `unused`: take it away only if nobody uses it, for undoing. */
+  | { type: "setStyle"; id: string; style: import("./stylesheet").NamedStyle | null; before?: string; unused?: true }
+  | { type: "setDefaultStyle"; id: string }
   | { type: "setTableStyleSheet"; tableStyles: Record<string, import("./tableStyles").TableStyle> }
   | { type: "setListDefinition"; listId: string; def: import("./lists").ListDefinition | null }
   /** `changes` names what it changes, like `breakChanges` in setParaStyle. */
@@ -188,7 +193,9 @@ export type Op =
   | { type: "setTocList"; tocId: string; instruction: string | null }
   | { type: "setWordGoal"; words: number | null }
   | { type: "setBookmark"; name: string; range: BookmarkRange | null }
-  | { type: "setDocument"; doc: Document };
+  /** `replaced`, where a version is restored: the paragraphs and tables that say something else
+   *  now, for the edits of those who don't know of it yet (transformRestored.ts). */
+  | { type: "setDocument"; doc: Document; replaced?: string[] };
 
 /** Null takes a property away. */
 export type CellPatch = { [K in Exclude<keyof TableCell, "id" | "blocks" | "colSpan" | "rowSpan">]?: TableCell[K] | null };
@@ -267,7 +274,8 @@ export interface Inserted {
 }
 /** Where positions go. Of inserted text a suggestion has to know more: whether it is part of it.
  *  And a comment, what went or came back; without the inverse, only where. */
-export type MapPosition = ((pos: DocPosition) => DocPosition) & { inserted?: Inserted; edit?: { op: Op; inverse?: Op } };
+/** `still`: it leaves every position where it is. */
+export type MapPosition = ((pos: DocPosition) => DocPosition) & { still?: boolean; inserted?: Inserted; edit?: { op: Op; inverse?: Op } };
 
 export function insertedBy(op: Op): Inserted | null {
   if (op.type !== "insertText" && op.type !== "insertRuns") return null;
@@ -312,6 +320,11 @@ export function styleEq(a: CharStyle, b: CharStyle): boolean {
     !!a.caps === !!b.caps && // case transforms change the rendered glyphs — never merge across
     !!a.smallCaps === !!b.smallCaps &&
     a.link === b.link &&
+    // Right-to-left decides in which order a run's neutral characters and its words are read. An explicit
+    // off (w:rtl="0") overrides a style that is right-to-left, so it differs from no word on it too.
+    a.rtl === b.rtl &&
+    a.charStyleId === b.charStyleId &&
+    !!a.highlightCleared === !!b.highlightCleared &&
     a.footnoteRef === b.footnoteRef && // adjacent refs must never merge into one run
     a.endnoteRef === b.endnoteRef &&
     sdtPathEq(a.sdtPath, b.sdtPath) && // content-control boundaries (incl. nesting) survive normalization
@@ -507,7 +520,7 @@ export function mapTextInRuns(
 // ---------------------------------------------------------------------------
 // applyOp
 
-const identity = (p: DocPosition): DocPosition => p;
+const identity: MapPosition = Object.assign((p: DocPosition): DocPosition => p, { still: true });
 
 /** Where `offset` is after `length` characters have taken the place of a range. */
 export const pastRange = (offset: number, { start, end }: { start: number; end: number }, length: number): number =>
@@ -821,7 +834,7 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
           inverse: length === 0
             ? { type: "insertRuns", at: { blockId: block.id, offset: start }, runs: was, back: true }
             : { type: "setRuns", blockId: block.id, runs: was, range: { start, end: start + length } },
-          mapPosition: (p) => (p.blockId === block.id ? { ...p, offset: pastRange(p.offset, op.range!, length) } : p),
+          mapPosition: length === end - start ? identity : (p) => (p.blockId === block.id ? { ...p, offset: pastRange(p.offset, op.range!, length) } : p),
           dirtyBlockIds: [block.id],
         };
       }
@@ -1475,6 +1488,10 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
       };
     }
 
+    case "setStyle":
+    case "setDefaultStyle":
+      return { ...applyStyleOp(doc, op), mapPosition: identity, dirtyBlockIds: [] }; // as setStylesheet
+
     case "setTableStyleSheet": {
       const old = doc.tableStyles ?? {};
       return {
@@ -1739,6 +1756,8 @@ export function applyOp(doc: Document, op: Op): ApplyResult {
 
     case "removeTableColumn": {
       const { where, bi, block } = mustTable(doc, op.tableId);
+      // As with rows: two people can each delete one of the last two.
+      if (gridColumnCount(block) === 1) throw new Error("removeTableColumn: a table needs a column");
       const snapshot: Extract<Op, { type: "setTableStructure" }> = { type: "setTableStructure", tableId: op.tableId, rows: block.rows };
       if (block.colFractions) snapshot.colFractions = block.colFractions;
       const oldFractions = effectiveFractions(block);

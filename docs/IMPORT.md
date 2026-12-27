@@ -170,6 +170,8 @@ silent drop:
 | Newspaper columns | `SectionProps.columns` / `SectionPatch.columns` | Faithful: `w:cols` (count > 1) with px gap (0.5in default), per section |
 | Page-number restart | `SectionProps.pageNumberStart` / `SectionPatch` | Faithful: `w:pgNumType/@w:start`, per section |
 | Page-number format | `SectionProps.pageNumberFormat` / `SectionPatch` | `w:pgNumType/@w:fmt` for roman numbers and letters, per section; a `PAGE` field with a format of its own keeps that. Other formats are carried and shown as 1, 2, 3 |
+| Pictures of kinds that browsers can't show (EMF, WMF, TIFF, JPEG XR) | — | An `ImageBlock` like any other, with the bytes as they were, which export writes back. The page and the PDF have a labelled box in its place |
+| Embedded objects of other programs (`w:object`: MathType, Excel, …) | — | A formula run whose `object` has its size, and the id of the entry in `Document.sdts` that holds the original, which export writes back. The page and the PDF have a labelled box (`embedded-kept`). Linked ones, and those beyond 2 MB in total, are only their picture (`embedded-skipped`). Addresses of pictures, links and fields in the XML around it that lead out of the document are removed (`embedded-address-removed`) |
 | Charts, SmartArt | — | A labelled box of the same size (`CustomBlock` of type `docx:object`) with the original inside, which export writes back |
 | Properties, custom XML and settings the model doesn't know | `carried`, `Document.parts` | Kept as they were and written back; see 📦 in [OOXML_COVERAGE.md](./OOXML_COVERAGE.md) and [FIDELITY.md](./FIDELITY.md) |
 | Header/footer variants | `SectionProps.headerFirst/headerEven/footerFirst/footerEven` | Faithful: `first` gated by `w:titlePg`, `even` by settings `w:evenAndOddHeaders` |
@@ -178,7 +180,7 @@ silent drop:
 | `w:br`, `w:cr` (line break) | `"\v"` in the text of a run | Faithful, but for `w:clear`. Beside an image, which is a block here, the break is the end of the block |
 | `w:tab` / `w:tabs` | `ParaStyle.tabStops` | Faithful: `\t` preserved (laid out at stops); `w:tabs` → per-stop posPx/align/leader (clear/bar skipped) |
 | `gridSpan` | — | Faithful: maps to `TableCell.colSpan` (and `w:tblGrid` → `colFractions`) |
-| Table borders | `TableCell.borders` | Faithful: cascade table style → `w:tblBorders` → `w:tcBorders` collapsed per-edge (inside/outside selection; first-definition-wins, `nil` suppresses). Unstyled tables keep the renderer's default grid |
+| Table borders | `TableCell.borders` | Faithful: cascade table style → `w:tblBorders` → `w:tcBorders` collapsed per-edge (inside/outside selection; first-definition-wins, `nil` suppresses). A table without lines has none in print and in saved files; the screen marks its cells dotted |
 | Table/cell shading | `TableCell.shading` | Faithful: `w:shd[@w:fill]` (cell over table over style); pattern shading approximated by its color |
 | `vMerge` | `TableCell.rowSpan` | Faithful: continuation cells dropped, the restart cell's `rowSpan` bumped (HTML semantics); `colFractions` always emitted so the layout keeps the column count |
 | Explicit page breaks (`w:br type="page"`, `w:pageBreakBefore`) | — | Faithful: map to `ParaStyle.pageBreakBefore` (inline breaks split the paragraph; the follower carries the break) |

@@ -165,12 +165,12 @@ describe("images — embedded", () => {
     expect(r.mediaUrls).toContain(img.src);
   });
 
-  it("skips unsupported formats (metafiles) with a warning", () => {
+  it("skips a picture that is of no known kind, with a warning", () => {
     const bytes = makeDocx({
       "[Content_Types].xml": CONTENT_TYPES_XML,
       "word/document.xml": documentXml(`<w:p><w:r>${drawingXml("rId10", 914400, 914400)}</w:r></w:p>`),
-      "word/_rels/document.xml.rels": relsXml([{ id: "rId10", type: REL_TYPES.image, target: "media/img.emf" }]),
-      "word/media/img.emf": PNG_1PX,
+      "word/_rels/document.xml.rels": relsXml([{ id: "rId10", type: REL_TYPES.image, target: "media/img.pcx" }]),
+      "word/media/img.pcx": PNG_1PX,
     });
     const r = runImport(bytes);
     expect(r.doc.blocks.every((b) => b.kind !== "image")).toBe(true);

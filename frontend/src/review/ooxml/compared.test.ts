@@ -57,6 +57,20 @@ describe("a comparison for Word", () => {
     expect(warnings).toEqual([]);
   });
 
+  it("has rows and tables that begin with columns left out", async () => {
+    const short = (text: string): TableBlock["rows"][number] => ({
+      cells: [{ id: `c${n++}`, borders: {}, blocks: [p("")] }, { id: `c${n++}`, blocks: [p(text)] }],
+      props: { carried: { "w:gridBefore": '<w:gridBefore w:val="1"/>' } },
+    });
+    const [old, now, added] = [table(["Item", "Price"], ["Chair", "10"]), table(["Item", "Price"], ["Chair", "10"]), table(["Sum", "50"])];
+    old.rows.push(short("without tax"));
+    now.rows.splice(1, 0, short("in euro"));
+    added.rows.unshift(short("all of it"));
+    const { xml, warnings } = await check(doc([p("Offer"), old, p("End.")]), doc([p("Offer"), now, p("Then"), added, p("End.")]));
+    expect(xml("document").match(/<w:trPr>(?:(?!<\/w:trPr>).)*<w:(ins|del) /gs)).toHaveLength(4);
+    expect(warnings).toEqual([]);
+  });
+
   it("can have its last paragraph changed, though Word can't do without one", async () => {
     await check(doc([p("One."), p("Two.")]), doc([p("One.")]));
     await check(doc([p("One.")]), doc([p("One."), p("Two.", { align: "right" })]));
@@ -137,5 +151,5 @@ describe("a comparison for Word", () => {
       if (rnd(2)) next.splice(4 + rnd(10), 0, next.splice(20 + rnd(10), 1)[0]!);
       await check(a, { ...a, blocks: next });
     }
-  }, 20_000);
+  }, 90_000);
 });

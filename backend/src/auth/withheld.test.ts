@@ -213,6 +213,28 @@ describe("`history: false`", () => {
     expect(JSON.stringify(vi.of(WS_MSG.Change))).toContain("A kept note");
   });
 
+  it("shows the suggestions of a version, but never what was said, and tells no more when it is restored", async () => {
+    const { call, token, writer, connect } = await setup();
+    const named = ((await (await call("POST", "/versions", writer, { name: "v" })).json()) as { id: string }).id;
+    const path = `/versions/1/document?named=${named}`;
+    for (const claims of [{}, { role: "comment" }, { comments: false }]) {
+      const body = await (await call("GET", path, token(claims))).text();
+      expect((JSON.parse(body) as { suggestions: unknown[] }).suggestions).toMatchObject([{ id: "s", author: { id: "bea" } }]);
+      expect(body).not.toContain("INTERNAL");
+      expect((await call("POST", `/versions/1/restore?named=${named}`, token(claims))).status).toBe(403);
+    }
+    expect((await call("GET", path, token({ history: false }))).status).toBe(403);
+
+    // A letter before the words moves the comment, so that restoring has to put it back.
+    await call("POST", "/changes", writer, { ...typed("x"), baseVersion: 1 });
+    await call("POST", "/review/ops", writer, { id: "settled", op: { type: "removeSuggestion", id: "s" }, dependsOnSeq: 2 });
+    const [all, guest] = [await connect(token()), await connect(token({ comments: false }))];
+    expect((await call("POST", `/versions/1/restore?named=${named}`, writer)).status).toBe(200);
+    await expect.poll(() => all.reviews()).toEqual(["addSuggestion", "addThread"]);
+    await expect.poll(() => guest.reviews()).toEqual(["addSuggestion"]);
+    expect(JSON.stringify([guest.of(WS_MSG.Change), guest.of(WS_MSG.Review)])).not.toContain("INTERNAL");
+  });
+
   it("lets somebody catch up from the version they were given, and no earlier one", async () => {
     const { call, token, writer, docId, store } = await setup();
     const tok = token({ history: false });

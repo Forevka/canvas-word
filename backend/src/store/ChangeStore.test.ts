@@ -12,7 +12,8 @@ import {
   type Paragraph,
   type SectionProps,
 } from "@cw/shared";
-import { createPool } from "../db";
+import { Pool } from "pg";
+import { createPool, DATABASE_URL } from "../db";
 import { PgChangeStore } from "./ChangeStore";
 
 const pool = createPool();
@@ -82,6 +83,106 @@ describe.runIf(dbUp)("PgChangeStore (integration)", () => {
     loop.self = loop; // can't be written
     await expect(store.createDocument(serializeDocument(doc("half")), { review: loop as never })).rejects.toThrow();
     expect(await count()).toBe(before);
+  });
+
+  it("stores a change and what it does to suggestions together, and only on what the caller has seen", async () => {
+    const { docId } = await store.createDocument(serializeDocument(doc("Hello")));
+    docIds.push(docId);
+    const op = (id: string) => ({ id, op: { type: "removeSuggestion" as const, id }, dependsOnSeq: 1, author: { id: "ann", firstName: "Ann", lastName: "" } });
+    const keep = { name: "Before" };
+    expect(await store.appendWithReview(docId, insert(0, "a", crypto.randomUUID()), [op("1"), op("2")], 0, keep)).toMatchObject({ change: { seq: 0 } });
+    const [one, two] = await store.getReviewOps(docId);
+    expect([one, two]).toMatchObject([{ id: "1", op: op("1").op, dependsOnSeq: 1, author: { id: "ann" } }, { id: "2" }]);
+
+    const named = await store.createVersion(docId, { version: 1, name: "v" });
+    await store.appendReviewOp(docId, op("3"));
+    const next = { ...insert(0, "b", crypto.randomUUID()), baseVersion: 1 };
+    expect(await store.appendWithReview(docId, next, [op("4")], two!.serial, keep)).toBeNull();
+    const third = (await store.getReviewOps(docId))[2]!.serial;
+    expect(await store.appendWithReview(docId, { ...next, baseVersion: 0 }, [op("4")], third, keep)).toBeNull();
+    await expect(store.appendWithReview(docId, next, [op("3")], third, keep)).rejects.toThrow(); // an id that is taken
+    expect([await store.getHead(docId), (await store.getReviewOps(docId)).length]).toEqual([1, 3]);
+    expect((await store.listVersions(docId)).map((v) => [v.version, v.name])).toEqual([[1, "v"], [0, "Before"]]);
+
+    expect(await store.getNamedVersion(docId, named.id, 1)).toEqual({ name: "v", lastOp: two!.serial });
+    expect(await store.getNamedVersion(docId, named.id, 0)).toBeNull();
+    expect(await store.scoped("other").getNamedVersion(docId, named.id, 1)).toBeNull();
+  });
+
+  it("keeps others from storing anything in a document that is held, but not its holder or a checkpoint", async () => {
+    const { docId } = await store.createDocument(serializeDocument(doc("Hello")));
+    docIds.push(docId);
+    const op = (id: string) => ({ id, op: { type: "removeSuggestion" as const, id }, dependsOnSeq: 0 });
+    let others: Promise<unknown>[] = [];
+    const done = await store.held(docId, async (own) => {
+      others = [store.appendChange(docId, insert(0, "b", crypto.randomUUID())), store.appendReviewOp(docId, op("other"))];
+      await expect.poll(async () => (await pool.query("SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%documents%'")).rowCount).toBe(2);
+      expect((await own.scoped("default").getHead(docId))).toBe(0);
+      return own.appendWithReview(docId, insert(0, "a", crypto.randomUUID()), [op("own")], 0, { name: "Before" });
+    });
+    expect(done).toMatchObject({ change: { seq: 0 } });
+    expect(await Promise.all(others)).toMatchObject([{ seq: 1 }, true]);
+    expect((await store.getReviewOps(docId)).map((e) => e.id)).toEqual(["own", "other"]);
+
+    await store.held(docId, () => store.putSnapshot(docId, 1, serializeDocument(doc("aHello"))));
+    await expect(store.held(docId, () => Promise.reject(new Error("no")))).rejects.toThrow("no");
+    expect((await store.appendChange(docId, insert(0, "c", crypto.randomUUID()))).seq).toBe(2);
+  });
+
+  it("needs no further connection while a document is held, which those who wait for it may all have", async () => {
+    const { docId } = await store.createDocument(serializeDocument(doc("Hello")));
+    docIds.push(docId);
+    const small = new Pool({ connectionString: DATABASE_URL, max: 3, connectionTimeoutMillis: 2000, application_name: docId });
+    try {
+      const mine = new PgChangeStore(small);
+      let titles: Promise<void>[] = [];
+      const done = await mine.held(docId, async (own) => {
+        titles = ["one", "two", "three"].map((t) => mine.setDocumentTitle(docId, t));
+        await expect.poll(() => small.waitingCount).toBe(2);
+        await own.upsertUser({ id: "ann", firstName: "Ann", lastName: "" });
+        await own.openReviewBatch(docId, "ann");
+        await own.putSnapshot(docId, 0, serializeDocument(doc("Hello")));
+        return own.appendWithReview(docId, insert(0, "a", crypto.randomUUID()), [], 0, { name: "Before" });
+      });
+      expect(done).toMatchObject({ change: { seq: 0 } });
+      await Promise.all(titles);
+
+      // The database going away meanwhile ends this, and nothing else.
+      await expect(mine.held(docId, async (own) => {
+        await pool.query("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = $1 AND state = 'idle in transaction'", [docId]);
+        return own.appendWithReview(docId, insert(1, "b", crypto.randomUUID()), [], 0, { name: "Before" });
+      })).rejects.toThrow();
+      expect(await mine.getHead(docId)).toBe(1);
+    } finally {
+      await small.end();
+    }
+  });
+
+  it("knows what was stored when a version was named, whatever the clock says", async () => {
+    const { docId } = await store.createDocument(serializeDocument(doc("Hello")));
+    docIds.push(docId);
+    const op = (id: string) => store.appendReviewOp(docId, { id, op: { type: "removeSuggestion", id }, dependsOnSeq: 0 });
+    // One begins before the naming and is stored after it: its time is the earlier one.
+    const client = await pool.connect();
+    await client.query("BEGIN");
+    await client.query("SELECT 1 FROM documents WHERE id = $1 FOR NO KEY UPDATE", [docId]);
+    const waiting = op("waiting");
+    await expect.poll(async () => (await pool.query("SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE 'UPDATE documents SET updated_at%'")).rowCount).toBeGreaterThan(0);
+    const first = await store.createVersion(docId, { version: 0, name: "first" });
+    await client.query("COMMIT");
+    client.release();
+    await waiting;
+    const second = await store.createVersion(docId, { version: 0, name: "second" });
+    // A clock that was set back, and one time for both.
+    await op("set back");
+    await pool.query("UPDATE review_ops SET created_at = '2020-01-01' WHERE doc_id = $1", [docId]);
+    const [one] = await store.getReviewOps(docId);
+    const last = async (id: string) => (await store.getNamedVersion(docId, id, 0))!.lastOp;
+    expect([await last(first.id), await last(second.id)]).toEqual([0, one!.serial]);
+    // One that a 0.13 server named has only the times.
+    const { rows } = await pool.query<{ id: string }>("INSERT INTO document_versions (doc_id, version, name) VALUES ($1, 0, 'old') RETURNING id", [docId]);
+    await op("later");
+    expect(await last(rows[0]!.id)).toBe((await store.getReviewOps(docId))[1]!.serial);
   });
 
   it("appendChange is idempotent on change.id", async () => {

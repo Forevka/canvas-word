@@ -105,6 +105,11 @@ const carriedObject: CustomBlockType = {
   },
 };
 
+/** Such a box for a picture that can't be shown. */
+export const boxFor = (label: string, width: number, height: number): { customType: string; data: unknown; width: number; height: number } => ({
+  customType: CARRIED_OBJECT, data: { label, widthPx: width, heightPx: height, align: "left", xml: "", parts: {} } satisfies CarriedObject, width, height,
+});
+
 /** Register a custom block type. Returns a disposer that unregisters it. A
  *  duplicate `type` overwrites the previous registration (with a console warning),
  *  so hot-reload / re-registration is safe. */

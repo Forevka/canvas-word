@@ -183,7 +183,7 @@ describe("Broadcaster", () => {
       await b.join("ns", "doc", asWs(a));
       await b.join("ns", "doc", asWs(c));
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const change = { id: "ch1" } as any;
+      const change = { id: "ch1", ops: [] } as any;
 
       b.publish("ns", "doc", change);
 
@@ -196,7 +196,7 @@ describe("Broadcaster", () => {
       const a = makeWs();
       await b.join("ns", "doc", asWs(a));
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      b.publish("ns", "other-doc", { id: "x" } as any);
+      b.publish("ns", "other-doc", { id: "x", ops: [] } as any);
       expect(a.send).not.toHaveBeenCalled();
     });
   });
@@ -208,7 +208,7 @@ describe("Broadcaster", () => {
       await b.join("one", "doc", asWs(a));
       await b.join("two", "doc", asWs(c));
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      b.publish("one", "doc", { id: "x" } as any);
+      b.publish("one", "doc", { id: "x", ops: [] } as any);
       expect(a.send).toHaveBeenCalledTimes(1);
       expect(c.send).not.toHaveBeenCalled();
     });
@@ -222,7 +222,7 @@ describe("Broadcaster", () => {
       expect(close).toHaveBeenCalledWith(4404, "document deleted");
       await b.join("ns", "doc", asWs(fresh));
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      b.publish("ns", "doc", { id: "x" } as any);
+      b.publish("ns", "doc", { id: "x", ops: [] } as any);
       expect(old.send).not.toHaveBeenCalled();
       expect(fresh.send).toHaveBeenCalledTimes(1);
     });

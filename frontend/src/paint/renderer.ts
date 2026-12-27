@@ -15,10 +15,12 @@ import type { LayoutTree, LineBox, Page, PlacedBlock, PlacedShape, PlacedTableCe
 import type { CaretRect, Rect } from "../layout/geometry";
 import { spaceMarkXs } from "../layout/geometry";
 import { BADGE_DOT_RADIUS, BADGE_HEIGHT, EMPTY_DECORATIONS, type ResolvedDecorations } from "../decorations";
-import { getBlockType } from "../blockRegistry";
+import { boxFor, getBlockType } from "../blockRegistry";
+import { oldPicture } from "../media/oldPictures";
 import type { CellBorder, CharStyle, SectionBreakType } from "@cw/shared";
 import { DEFAULT_CHAR_STYLE } from "@cw/shared";
 import { charStyleToFont } from "../layout/metrics";
+import { JOINED_SCRIPT } from "../layout/bidi";
 import { paintMathBoxCanvas, paintMathBoxCanvasRaw } from "./paintMath";
 import { MATH_FONT_FAMILY } from "../fonts/clones";
 import { setActiveFontRegistry, type CustomFontRegistry } from "../fonts/customRegistry";
@@ -42,15 +44,19 @@ import {
   underlineWavePoints,
   runVerticalShift,
   widthScale,
+  innerSpacingPx,
   doubleStrikeOffsets,
   bulletShapeFor,
   paraDecorBox,
   resolveShapePaint,
+  justifiedWidth,
+  fillInColors,
 } from "./paintStyle";
 import type { RunPaint, BulletShape } from "./paintStyle";
 import type { UnderlineStyle } from "@cw/shared";
 import { DEFAULT_THEME, type ResolvedTheme } from "../config";
 import { ZOOM_MAX, ZOOM_MIN } from "../uiConstants";
+import { bringIntoView } from "./intoView";
 
 /** Paint a default-bullet marker as a vector shape (disc / ring / square), the
  *  canvas counterpart of the PDF painter's drawBulletShape — both consume the same
@@ -357,9 +363,11 @@ export interface PaintScheduler {
   caretToContainer(caret: CaretRect): { left: number; top: number } | null;
   /** Page placeholder element — host for DOM overlays (object selection frame). */
   getPageElement(pageIndex: number): HTMLElement | null;
-  /** Scroll the container to reveal the caret. "nearest" (default) scrolls the
-   *  minimum amount; "center" vertically centers the target in the viewport. */
+  /** Scroll the container, and the page around it, to reveal the caret. "nearest" (default)
+   *  scrolls only if it can't be seen; "center" vertically centers the target in the container. */
   ensureVisible(caret: CaretRect, align?: "nearest" | "center"): void;
+  /** Where a caret is in the window, or null if its page isn't there. */
+  caretInWindow(caret: CaretRect): { left: number; right: number; top: number; bottom: number } | null;
   /** Presentational zoom (1 = 100%). Scales pages, canvases, caret — NOT the
    *  layout (document coords are unchanged), so no relayout. Clamped to [.25, 5]. */
   setZoom(zoom: number): void;
@@ -1235,6 +1243,19 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     schedule();
   }
 
+  /** Pictures that the browser can't show, and what they are. */
+  const unshown = new Map<string, string>();
+  async function sayWhatItIs(src: string): Promise<void> {
+    try {
+      const old = oldPicture(new Uint8Array(await (await fetch(src)).arrayBuffer()));
+      if (!old) return;
+      unshown.set(src, old.label);
+      repaintAllLive();
+    } catch {
+      // It isn't there at all: its place stays grey.
+    }
+  }
+
   function getImage(src: string): HTMLImageElement {
     let img = imageCache.get(src);
     if (!img) {
@@ -1242,6 +1263,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       // A late bitmap (slow network, or a background-tab load where rAF was
       // throttled) must clear its gray placeholder once it decodes.
       img.addEventListener("load", repaintAllLive);
+      img.addEventListener("error", () => void sayWhatItIs(src));
       img.src = src;
       imageCache.set(src, img);
     }
@@ -1449,6 +1471,10 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         } else {
           ctx.drawImage(img, block.x, block.y, block.image.width, block.image.height);
         }
+      } else if (unshown.has(block.image.src)) {
+        const { src, width, height } = block.image;
+        const { image: _picture, ...place } = block;
+        paintBlock(ctx, { ...place, custom: boxFor(unshown.get(src)!, width, height) }, pageIndex);
       } else {
         ctx.fillStyle = theme.imagePlaceholder;
         ctx.fillRect(block.x, block.y, block.image.width, block.image.height);
@@ -1561,9 +1587,8 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         paintBulletShape(ctx, shape, block.marker.style.color);
       } else {
         setFont(charStyleToFont(block.marker.style));
-        ctx.fillStyle = block.marker.style.color;
         (ctx as CanvasRenderingContext2D & { wordSpacing: string }).wordSpacing = "0px";
-        ctx.fillText(block.marker.text, block.marker.x, markerBaseline);
+        fillInColors(ctx, block.marker.text, block.marker.x, markerBaseline + runVerticalShift(block.marker.style), block.marker.style.color); // the number of a note is raised
       }
       if (block.marker.struck) strikeMarker(ctx, block, block.marker.struck);
     }
@@ -1611,6 +1636,10 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
           ctx.restore();
         }
       }
+      let spacing = 0;
+      const letterSpacing = (px: number): void => {
+        if (px !== spacing) (ctx as CanvasRenderingContext2D & { letterSpacing: string }).letterSpacing = `${(spacing = px)}px`;
+      };
       for (const frag of line.fragments) {
         const s = frag.style;
         const x = block.x + frag.x;
@@ -1627,6 +1656,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         if (frag.equation) {
           ctx.direction = "ltr";
           ctx.textAlign = "left";
+          letterSpacing(0);
           // Honor the run's color/decorations: a hyperlinked or underlined/struck
           // inline equation paints in the link color with the rule(s) drawn over
           // its box (highlight was already filled above, with the other frags).
@@ -1645,8 +1675,8 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         // paragraph text like Word (handled by runPaint's link normalization).
         const rp = runPaintFor(s);
         ctx.fillStyle = rp.color;
-        (ctx as CanvasRenderingContext2D & { wordSpacing: string }).wordSpacing =
-          `${frag.wordSpacingPx ?? 0}px`;
+        const wordSpacing = (frag.wordSpacingPx ?? 0) / widthScale(s); // inside the scaling below
+        (ctx as CanvasRenderingContext2D & { wordSpacing: string }).wordSpacing = `${wordSpacing}px`;
         // RTL fragment: anchor at its RIGHT edge with an RTL base so the canvas
         // shapes/orders the glyphs correctly (matters for Arabic joining and for
         // neutrals at the run edges). LTR uses the default left anchor.
@@ -1657,7 +1687,8 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         // advance, so stretch the glyphs horizontally about the fragment's left
         // edge to fill it. RTL anchors at the NATURAL right edge so the post-scale
         // right edge lands at x + frag.width.
-        const wScale = widthScale(s);
+        letterSpacing(innerSpacingPx(s));
+        const wScale = spacing && JOINED_SCRIPT.test(frag.text) ? frag.width / (justifiedWidth(ctx, frag.hang ? frag.text.slice(0, -frag.hang) : frag.text, wordSpacing) || frag.width) : widthScale(s);
         const anchorX = rtl ? x + frag.width / wScale : x;
         if (wScale !== 1) {
           ctx.save();
@@ -1665,7 +1696,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
           ctx.scale(wScale, 1);
           ctx.translate(-x, 0);
         }
-        ctx.fillText(frag.text, anchorX, baselineY + vShift);
+        fillInColors(ctx, frag.text, anchorX, baselineY + vShift, rp.color, rtl, wordSpacing);
         if (wScale !== 1) ctx.restore();
 
         const th = decorationThickness(s.fontSizePx);
@@ -1684,6 +1715,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
           }
         }
       }
+      letterSpacing(0);
       // Reset the text-direction state RTL fragments may have left, so markers,
       // the next block, and overlays draw with the default left anchor.
       ctx.direction = "ltr";
@@ -2136,24 +2168,14 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     },
 
     ensureVisible(caret: CaretRect, align: "nearest" | "center" = "nearest"): void {
-      const ph = placeholders[caret.pageIndex];
-      if (!ph) return;
-      const phRect = ph.getBoundingClientRect();
-      const cRect = container.getBoundingClientRect();
-      const caretTop = phRect.top - cRect.top + caret.y * zoom; // viewport-relative
-      const caretHeight = caret.height * zoom;
-      const caretBottom = caretTop + caretHeight;
-      if (align === "center") {
-        // Place the target's middle at the viewport's middle (clamped by the
-        // container's own scroll range, so the ends don't overscroll).
-        container.scrollTop += caretTop + caretHeight / 2 - cRect.height / 2;
-        return;
-      }
-      const margin = 32;
-      if (caretTop < margin) container.scrollTop += caretTop - margin;
-      else if (caretBottom > cRect.height - margin) {
-        container.scrollTop += caretBottom - (cRect.height - margin);
-      }
+      if (placeholders[caret.pageIndex]) bringIntoView(container, () => this.caretInWindow(caret)!, align);
+    },
+
+    caretInWindow(caret: CaretRect): { left: number; right: number; top: number; bottom: number } | null {
+      const page = placeholders[caret.pageIndex]?.getBoundingClientRect();
+      if (!page) return null;
+      const [left, top] = [page.left + caret.x * zoom, page.top + caret.y * zoom];
+      return { left, right: left, top, bottom: top + caret.height * zoom };
     },
 
     setZoom(next: number): void {
@@ -2230,13 +2252,13 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
   };
 }
 
-/** Paint a placed cell's borders. No `borders` field → the legacy uniform light
- *  grid (keeps native/unstyled tables visibly gridded). Otherwise draw exactly
- *  the edges present; an omitted edge means no line on that side. */
+/** Paint a placed cell's borders: exactly the edges present, an omitted edge means no line
+ *  on that side. A cell that says nothing has no lines; the screen alone shows where it is,
+ *  dotted, so that nobody takes that for a line (as Word's "View gridlines"). */
 function paintCellBorders(ctx: CanvasRenderingContext2D, cell: PlacedTableCell, gridColor: string): void {
   const { x, y, width: w, height: h } = cell;
   if (cell.borders === undefined) {
-    ctx.setLineDash([]);
+    ctx.setLineDash([2, 3]);
     ctx.strokeStyle = gridColor;
     ctx.lineWidth = 1;
     ctx.strokeRect(x + 0.5, y + 0.5, w, h);

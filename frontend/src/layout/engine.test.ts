@@ -22,8 +22,9 @@ import type {
 import { createLayoutEngine, effectiveSection, resolveSections } from "./engine";
 import { parseMathml } from "../mathml/parse";
 import { gridColumnCount, effectiveFractions, defaultListDefinition } from "@cw/shared";
-import { hitTestObject, hitTestSelectableObject, spaceMarkXs } from "./geometry";
+import { caretRect, hitTestObject, hitTestSelectableObject, spaceMarkXs } from "./geometry";
 import type { PlacedBlock } from "./layoutTree";
+import { charStyleToFont, measureTextWidth } from "./metrics";
 
 // --- builders -------------------------------------------------------------
 
@@ -71,6 +72,7 @@ const cell = (text: string, extra: Partial<TableCell> = {}): TableCell => ({
 
 const table = (rows: TableCell[][], colFractions?: number[]): TableBlock => ({
   kind: "table",
+  defaultBorders: {},
   id: fresh(),
   revision: 0,
   rows: rows.map((cells) => ({ cells })),
@@ -832,11 +834,11 @@ describe("engine — endnotes", () => {
       revision: 0,
       runs: [
         { text: "body text", style: { ...CHAR } },
-        { text: "1", style: { ...CHAR, endnoteRef: "en1", verticalAlign: "super" } },
+        { text: "1", style: { ...CHAR, endnoteRef: "en_a", verticalAlign: "super" } },
       ],
       style: { ...PARA },
     };
-    const d: Document = { ...doc([refPara]), endnotes: { en1: [note] } };
+    const d: Document = { ...doc([refPara]), endnotes: { en_a: [note] } };
     const tree = layout(d);
     // The note body is placed somewhere…
     const placedNote = placedOf(tree, note.id)!;
@@ -848,8 +850,41 @@ describe("engine — endnotes", () => {
     // …and at or after the page the reference landed on (document-end placement).
     const refPage = placedOf(tree, refPara.id)!.page;
     expect(placedNote.page).toBeGreaterThanOrEqual(refPage);
-    // The note carries its number marker (paint-only), hung in the indent.
-    expect(placedNote.pb.marker?.text).toBe("1.");
+    // The note carries its number, raised, right in front of its text and a space (paint-only).
+    const { marker, x, lines } = placedNote.pb;
+    expect(marker).toMatchObject({ text: "1", x, style: { verticalAlign: "super", fontSizePx: CHAR.fontSizePx } });
+    expect(lines[0]!.fragments[0]!.x).toBeCloseTo(measureTextWidth("1", charStyleToFont(marker!.style)) + measureTextWidth(" ", charStyleToFont(CHAR)));
+  });
+
+  it("only the first line of a note makes room for the number, and one from right to left on its right", () => {
+    const text = "word ".repeat(200).trim();
+    for (const style of [{}, { direction: "rtl" as const }, { indentLeftPx: 20, indentFirstLinePx: 10 }, { align: "center" as const }]) {
+      const note = para(text, style);
+      const d: Document = { ...doc([para("text")]), endnotes: { en_a: [note] } };
+      (d.blocks[0] as Paragraph).runs.push({ text: "12", style: { ...CHAR, endnoteRef: "en_a", verticalAlign: "super" } });
+      const { pb } = placedOf(layout(d), note.id)!;
+      const width = measureTextWidth("12", charStyleToFont(pb.marker!.style));
+      const ends = pb.lines.map((l) => [Math.min(...l.fragments.map((f) => f.x)), Math.max(...l.fragments.map((f) => f.x + f.width))] as const);
+      const gap = measureTextWidth(" ", charStyleToFont(CHAR));
+      const at = pb.marker!.x - pb.x;
+      if (style.direction) {
+        expect(at).toBeCloseTo(ends[0]![1] + gap);
+        expect(at + width).toBeCloseTo(ends[1]![1], 0);
+      } else {
+        expect(at + width + gap).toBeCloseTo(ends[0]![0]);
+        if (style.align !== "center") expect(ends[1]![0]).toBe(0);
+        expect(at).toBeGreaterThanOrEqual(style.indentFirstLinePx ?? 0);
+      }
+    }
+  });
+
+  it("an empty note has its caret after the number", () => {
+    const note = para("");
+    const d: Document = { ...doc([para("text")]), footnotes: { fn_a: [note] } };
+    (d.blocks[0] as Paragraph).runs.push({ text: "1", style: { ...CHAR, footnoteRef: "fn_a", verticalAlign: "super" } });
+    const { pb } = placedOf(layout(d), note.id)!;
+    expect(pb.marker!.x).toBe(pb.x);
+    expect(pb.lines[0]!.trail?.[0]?.x ?? 0).toBeGreaterThan(8);
   });
 
   it("collects an endnote referenced from inside a table cell", () => {
@@ -863,14 +898,14 @@ describe("engine — endnotes", () => {
           revision: 0,
           runs: [
             { text: "cell text", style: { ...CHAR } },
-            { text: "1", style: { ...CHAR, endnoteRef: "en1", verticalAlign: "super" } },
+            { text: "1", style: { ...CHAR, endnoteRef: "en_a", verticalAlign: "super" } },
           ],
           style: { ...PARA },
         },
       ],
     };
     const t = table([[refCell, cell("other")]]);
-    const d: Document = { ...doc([t]), endnotes: { en1: [note] } };
+    const d: Document = { ...doc([t]), endnotes: { en_a: [note] } };
     const tree = layout(d);
     const placedNote = placedOf(tree, note.id)!;
     expect(placedNote).not.toBeNull();
@@ -891,6 +926,25 @@ describe("engine — TOC page numbers", () => {
     const toc = placedOf(tree, entry.id)!.pb.toc;
     expect(toc).toBeDefined();
     expect(toc!.numText).toBe("2"); // displayed number of the target's page
+  });
+
+  it("gives the number a line of its own where the entry leaves no room for it", () => {
+    // 78 characters fill a line, and the number of the page takes one.
+    const placed = (chars: number, pages = 1) => {
+      const target = para("HEADING", { pageBreakBefore: true });
+      const entry = para("e".repeat(chars), { tocEntry: { targetId: target.id, level: 1 } });
+      const engine = createLayoutEngine();
+      const d = doc([entry, para("below"), ...Array.from({ length: pages - 1 }, () => para("x", { pageBreakBefore: true })), target]);
+      const tree = engine.layout(d);
+      const { pb } = placedOf(tree, entry.id)!;
+      // The caret stays behind the text.
+      expect(caretRect(tree, { blockId: entry.id, offset: chars })).toMatchObject({ x: pb.x + 8 * chars, y: pb.y });
+      return { lines: pb.lines.length, on: pb.toc!.lineIndex, end: pb.lines.at(-1)!.emptyOffset, text: pb.toc!.numText };
+    };
+    expect(placed(77)).toMatchObject({ lines: 1, on: 0, text: "2" });
+    expect(placed(78)).toMatchObject({ lines: 2, on: 1, end: 78, text: "2" });
+    expect(placed(77, 9)).toMatchObject({ lines: 2, on: 1, text: "10" });
+    expect(placed(76, 9)).toMatchObject({ lines: 1, on: 0, text: "10" });
   });
 });
 
@@ -1073,7 +1127,7 @@ describe("engine — paragraph borders & shading", () => {
   it("decorates a bordered/shaded paragraph inside a table cell", () => {
     const boxed = para("cell box", { borders: { left: blue }, shading: "#eef4ff" });
     const t: TableBlock = {
-      kind: "table", id: fresh(), revision: 0,
+      kind: "table", id: fresh(), revision: 0, defaultBorders: {},
       rows: [{ cells: [{ id: fresh(), blocks: [boxed] }] }],
     };
     const tree = layout(doc([t]));

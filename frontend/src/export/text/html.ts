@@ -2,8 +2,9 @@
 // are in it. Headers, footers and page breaks belong to paper and are left out.
 
 import type { Block, CharStyle, Document, ImageBlock, ListNumberFormat, ParaStyle, Paragraph, Run, TableBlock } from "@cw/shared";
-import { bytesToBase64, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, defaultStylesheet, resolveStyle, type Stylesheet } from "@cw/shared";
+import { bytesToBase64, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, defaultStylesheet, resolveStyle, withTableLines, type Stylesheet } from "@cw/shared";
 import { headingLevelOf } from "../../a11y/mirror";
+import { oldPicture } from "../../media/oldPictures";
 import { serializeMathml } from "../../mathml/serialize";
 import { border, byLink, cellCss, color, isContents, isRule, px, read, shapeText, visibleRuns, withoutPageNumber, type Marker, type Reading } from "./common";
 
@@ -68,7 +69,7 @@ class Page {
       "ul,ol{margin:0;padding-left:2em}",
       `li{${paraCss({ ...base.para, indentLeftPx: 0, indentFirstLinePx: 0 }).join(";")}}`,
       "table{border-collapse:collapse;margin:8px 0;max-width:100%}",
-      "td,th{padding:4px 8px;vertical-align:top;text-align:left;font-weight:normal;border:1px solid #bfbfbf}",
+      "td,th{padding:4px 8px;vertical-align:top;text-align:left;font-weight:normal}",
       "td>p,th>p{margin:0}",
       "img{max-width:100%;height:auto}",
       "figure{margin:8px 0}",
@@ -214,12 +215,15 @@ ${body}${this.notes()}
   private image(b: ImageBlock): string {
     const bytes = this.options.images?.[b.src];
     if (!bytes) return b.alt ? `<p>[${esc(b.alt)}]</p>\n` : "";
+    const old = oldPicture(bytes); // no browser shows it
+    if (old) return `<p>[${esc(b.alt || old.label)}]</p>\n`;
     const css = b.wrap === "square" && b.align !== "center" ? [`float:${b.align}`, `margin:4px ${b.align === "left" ? "16px 8px 0" : "0 8px 16px"}`] : [`text-align:${b.align}`];
     const turned = b.rotation ? ` style="transform:rotate(${b.rotation}deg)"` : "";
     return `<figure${styleAttr(css)}><img src="data:${imageType(bytes)};base64,${bytesToBase64(bytes)}" width="${Math.round(b.widthPx)}" height="${Math.round(b.heightPx)}" alt="${esc(b.alt ?? "")}"${turned}></figure>\n`;
   }
 
-  private table(t: TableBlock): string {
+  private table(source: TableBlock): string {
+    const t = withTableLines(source);
     const heads = t.rows.findIndex((r) => !r.props?.repeatHeader);
     const headCount = heads < 0 ? 0 : heads;
     const row = (r: TableBlock["rows"][number], tag: "td" | "th"): string => {

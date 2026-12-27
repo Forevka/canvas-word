@@ -7,10 +7,14 @@ import { freshId } from "../ids";
 import {
   BAND_CONTAINERS, type Block, type CharStyle, type Document, type FieldDef, type ImageBlock, type Paragraph, type ParaStyle, type Run, type SectionBreakType, type SectionPatch, type SectionProps, type TableBlock, type TableRow, type Watermark,
 } from "../model/document";
+import type { CarriedPart } from "../model/carried";
 import type { ListDefinition } from "../model/lists";
 import { foldRegistries, reconcileSource } from "../model/merge";
+import { noteFromFile } from "../model/notes";
 import { gridColumnCount, normalizeRuns, sliceRuns } from "../model/ops";
+import { DEFAULT_CHAR_STYLE } from "../model/defaults";
 import { effectiveSection } from "../model/sections";
+import { textOfRuns } from "../model/text";
 import { sourcesOf } from "../citations/clean";
 import { sameSource } from "../citations/sources";
 import { isAddinField } from "../fields";
@@ -120,9 +124,22 @@ class Comparer {
     }
     this.imageKey = (b) => opts.imageKeys?.[b.src] ?? b.mediaId ?? b.externalSrc ?? b.src;
     const field = (id: string) => this.b.fields[id];
+    const held = new Map<string, string>();
+    const object = (sdts: Document["sdts"]) => {
+      const known = new Map<string, string>(); // it can be in many places, and be large
+      return (id: string): string => {
+        let key = known.get(id);
+        if (key === undefined) {
+          const inside = JSON.stringify(heldBy(sdts?.[id]?.object?.parts));
+          if (!held.has(inside)) held.set(inside, String(held.size));
+          known.set(id, (key = held.get(inside)!));
+        }
+        return key;
+      };
+    };
     this.keys = {
-      a: { field, note: (kind, id) => `${kind} ${id}` },
-      b: { field, note: (kind, id) => `${kind} ${this.notes[kind].get(id) ?? `new ${id}`}` },
+      a: { field, object: object(before.sdts), note: (kind, id) => `${kind} ${id}` },
+      b: { field, object: object(this.b.sdts), note: (kind, id) => `${kind} ${this.notes[kind].get(id) ?? `new ${id}`}` },
     };
   }
 
@@ -228,7 +245,16 @@ class Comparer {
         return { key: text, sort: "", ...bagOf(text) };
       };
       const pairs = align(as.map(describe), bs.map(describe));
-      const put = (i: number, j: number): void => void this.notes[kind].set(bs[j]!, as[i]!);
+      const put = (i: number, j: number): void => {
+        const [was, now] = [as[i]!, bs[j]!];
+        this.notes[kind].set(now, was);
+        // The space after the number is in the text of a note from a file only.
+        if (noteFromFile(was) === noteFromFile(now)) return;
+        const [own, other] = noteFromFile(was) ? [now, was] : [was, now];
+        const [first, ...rest] = this.b[all][own] ?? [];
+        const space = this.b[all][other]?.[0]?.runs[0];
+        if (first && space?.text.startsWith(" ") && !/^\s/.test(textOfRuns(first.runs))) this.b[all][own] = [{ ...first, runs: normalizeRuns([{ ...space, text: " " }, ...first.runs], DEFAULT_CHAR_STYLE) }, ...rest];
+      };
       for (const gap of gapsOf(pairs, as.length, bs.length)) if (gap.a1 - gap.a0 === 1 && gap.b1 - gap.b0 === 1) put(gap.a0, gap.b0);
       for (const [i, j] of pairs) put(i, j);
     }
@@ -778,6 +804,9 @@ const shorten = (text: string): string => {
   const t = text.slice(0, length);
   return t.length > EXCERPT ? `${t.slice(0, EXCERPT).trimEnd()}…` : t;
 };
+
+/** The bytes of an object's parts. What they are called and its own XML say nothing: Word numbers them anew. */
+const heldBy = (parts: Record<string, CarriedPart> = {}): unknown[] => Object.values(parts).map((p) => [p.text ?? p.base64, heldBy(p.parts)]);
 
 /** The pictures in it that have no content address, for {@link CompareOptions.imageKeys}. */
 export function* unnamedImages(doc: Document): Generator<{ src: string }> {
