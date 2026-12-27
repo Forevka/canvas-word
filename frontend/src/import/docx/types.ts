@@ -232,6 +232,10 @@ export interface IRSdtProps {
   lockControl?: boolean;
 }
 
+/** What the warning `embedded-skipped` says. */
+export const EMBEDDED_SKIPPED =
+  "An object of another program, such as a formula of MathType, could not be kept, because of where it stands, or because a part of it is missing or too large. Where a picture can stand, its picture is there instead.";
+
 export type IRInline =
   | { kind: "run"; text: string; props: IRRunProps; sdtPath?: string[]; fieldId?: string }
   /** Inline equation (w:p-level m:oMath) — becomes a single-U+FFFC run carrying
@@ -241,8 +245,8 @@ export type IRInline =
   | {
       kind: "mathInline"; root: MathRow; props?: IRRunProps; sdtPath?: string[]; fieldId?: string;
       /** An object of another program (w:object); `root` says what it is. `picture`: what is left
-       *  of it if it can't be kept. */
-      object?: { xml: string; widthEmu: number; heightEmu: number; raiseHalfPoints?: number; picture?: IRInline };
+       *  of it if it can't be kept. `led`: an address that led out of the document was removed. */
+      object?: { xml: string; led?: boolean; widthEmu: number; heightEmu: number; raiseHalfPoints?: number; picture?: IRInline };
     }
   /** m:oMathPara, one root for each m:oMath: an EquationBlock where it has a line of its own,
    *  and inline where it hasn't (see `apart` in mapToModel). */

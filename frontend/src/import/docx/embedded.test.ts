@@ -3,7 +3,7 @@
 import "../../layout/test-canvas-setup";
 import { strFromU8, unzipSync } from "fflate";
 import { describe, expect, it } from "vitest";
-import { applyEdit, applyOps, applyReviewOp, bakeReview, blankDocument, definitionOps, emptyReview, mathToPlainText, mergeDocuments, soundDocument, withoutLeftovers, type Document, type Op, type Paragraph, type Run } from "@cw/shared";
+import { applyEdit, applyOps, applyReviewOp, bakeReview, blankDocument, compareDocuments, definitionOps, emptyReview, mathToPlainText, mergeDocuments, soundDocument, withoutLeftovers, type Document, type Op, type Paragraph, type Run } from "@cw/shared";
 import { deleteBackward } from "../../editor/commands";
 import { runExport } from "../../export/pipeline";
 import { documentToHtml } from "../../export/text/html";
@@ -48,7 +48,7 @@ const found = (docx: Uint8Array, part = "document") => {
   const xml = strFromU8(z[`word/${part}.xml`]!);
   const targets = new Map([...strFromU8(z[`word/_rels/${part}.xml.rels`]!).matchAll(/<Relationship [^>]*>/g)].map(([x]) => [/ Id="([^"]*)"/.exec(x)![1]!, / Target="\/?([^"]*)"/.exec(x)![1]!]));
   const at = (id: string): Uint8Array | undefined => z[targets.get(id)!] ?? z[`word/${targets.get(id)}`];
-  const objects = [...xml.matchAll(/<w:object\b.*?<\/w:object>/gs)].map(([x]) => ({ picture: at(/<v:imagedata r:id="([^"]*)"/.exec(x)![1]!), data: at(/<o:OLEObject [^>]*r:id="([^"]*)"/.exec(x)![1]!), shape: /<v:shape id="([^"]*)"/.exec(x)![1], ofShape: /ShapeID="([^"]*)"/.exec(x)![1] }));
+  const objects = [...xml.matchAll(/<w:object\b.*?<\/w:object>/gs)].map(([x]) => ({ picture: at(/<v:imagedata r:id="([^"]*)"/.exec(x)![1]!), data: at(/<o:OLEObject [^>]*r:id="([^"]*)"/.exec(x)![1]!), shape: /<v:shape [^>]*?\bid="([^"]*)"/.exec(x)![1], ofShape: /ShapeID="([^"]*)"/.exec(x)![1] }));
   return { xml, objects };
 };
 const save = async (doc: Document) => {
@@ -140,6 +140,85 @@ describe("an object of another program", () => {
     const { doc: other } = read(file(p(r(object(2)))));
     const merged = mergeDocuments(mergeDocuments(blankDocument(), doc).doc, other).doc;
     expect((await save(merged)).objects).toMatchObject([ONE, TWO]);
+  });
+
+  /** Two versions of a file: what each of them has, and what Word is left with when all is accepted or rejected. */
+  const compared = async (a: string, b: string) => {
+    const [old, now] = [read(file(a)).doc, read(file(b)).doc];
+    const { doc, changes, marks } = compareDocuments(old, now);
+    const { bytes, warnings } = await exportReviewed(doc, "docx", {}, undefined, undefined, undefined, { changes, marks, author: { id: "x", firstName: "V2", lastName: "" }, at: 0 });
+    return { changes, warnings: warnings.map((x) => x.code), rejected: found(settle(bytes, "reject")).objects, accepted: found(settle(bytes, "accept")).objects };
+  };
+  const row = (inside: string): string => `<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>${inside}</w:tc></w:tr></w:tbl>${p(t("x"))}`;
+  it.each<[string, string, string, object[], object[]]>([
+    ["another one in its place", p(t("Let "), r(object(1)), t(" be.")), p(t("Let "), r(object(2)), t(" be.")), [ONE], [TWO]],
+    ["one of two", p(r(object(1)), r(object(2))), p(r(object(2))), [ONE, TWO], [TWO]],
+    ["one more", p(r(object(2))), p(r(object(1)), r(object(2))), [TWO], [ONE, TWO]],
+    ["in paragraphs of their own", p(r(object(1))) + p(r(object(2))), p(r(object(2))) + p(r(object(1))), [ONE, TWO], [TWO, ONE]],
+    ["in a table", row(p(r(object(1)))), row(p(r(object(2)))), [ONE], [TWO]],
+  ])("is told from another of its kind when documents are compared: %s", async (_, a, b, before, after) => {
+    const { changes, warnings, rejected, accepted } = await compared(a, b);
+    expect(changes.length).toBeGreaterThan(0);
+    expect(warnings).toEqual([]);
+    expect(rejected).toHaveLength(before.length);
+    expect(rejected).toMatchObject(before);
+    expect(accepted).toHaveLength(after.length);
+    expect(accepted).toMatchObject(after);
+  });
+
+  it("is the same one when only its numbers and names are others", async () => {
+    const renumbered = both.replaceAll("_x0000_i102", "_x0000_i777").replaceAll("_149951258", "_160000000");
+    expect((await compared(both, renumbered)).changes).toEqual([]);
+  });
+
+  const long = (n: number): string => `<v:textbox><w:txbxContent>${p(t("a".repeat(n)))}</w:txbxContent></v:textbox>`;
+  it("has room for its own XML too, and not only for its parts", () => {
+    expect(read(file(p(r(object(1, { inside: long(1_900_000) }))))).codes).toEqual(["embedded-kept"]);
+    const { doc, codes } = read(file(p(r(object(1, { inside: long(2_100_000) })), r(object(2)))));
+    expect(codes).toContain("embedded-skipped");
+    // What isn't kept takes no room from the next one.
+    expect(Object.values(doc.sdts!)).toHaveLength(1);
+    expect(doc.blocks.some((b) => b.kind === "image")).toBe(true);
+  });
+
+  const field = (code: string[]): string => `<v:textbox><w:txbxContent>${p(r('<w:fldChar w:fldCharType="begin"/>'), ...code.map((c) => r(`<w:instrText xml:space="preserve">${c}</w:instrText>`)), r('<w:fldChar w:fldCharType="separate"/>'), t("result"), r('<w:fldChar w:fldCharType="end"/>'))}</w:txbxContent></v:textbox>`;
+  const AT = "http://far.example/x.png";
+  const place = (from: string, to: string) => (xml: string): string => xml.replace(from, to);
+  it.each<[string, (xml: string) => string, string]>([
+    ["its picture", place("<v:imagedata ", `<v:imagedata src="${AT}" `), "far.example"],
+    ["its picture's link", place("<v:imagedata ", `<v:imagedata o:href="${AT}" `), "far.example"],
+    ["another picture for it", place("<v:imagedata ", `<v:imagedata o:althref="${AT}" `), "far.example"],
+    ["a fill", place("<v:imagedata ", `<v:fill type="frame" src="${AT}"/><v:imagedata `), "far.example"],
+    ["a line", place("<v:imagedata ", `<v:stroke o:href="${AT}"/><v:imagedata `), "far.example"],
+    ["a click on its shape", place("<v:shape id", `<v:shape href="${AT}" id`), "far.example"],
+    ["a server in the same network", place("<v:imagedata ", String.raw`<v:imagedata src="\\far\share\x.png" `), "far"],
+    ["a file", place("<v:imagedata ", '<v:imagedata src="file://far/x.png" '), "far"],
+    ["another name for the namespace", place("<v:shape id", `<v:shape xmlns:q="urn:schemas-microsoft-com:office:office" q:href="${AT}" id`), "far.example"],
+    ["a field, in pieces", place("<o:OLEObject", `${field([" INCLUDEPIC", `TURE "http:/`, `/far.example/x.png" \\d `]).replace("<v:textbox>", '<v:shape id="_x0000_s2000"><v:textbox>')}</v:shape><o:OLEObject`), "far.example"],
+    ["a simple field", place("<o:OLEObject", `<v:shape id="_x0000_s2000"><v:textbox><w:txbxContent><w:p><w:fldSimple w:instr=" INCLUDETEXT &quot;${AT}&quot; ">${t("result")}</w:fldSimple></w:p></w:txbxContent></v:textbox></v:shape><o:OLEObject`), "far.example"],
+    ["another document in its text", place("<o:OLEObject", '<v:shape id="_x0000_s2000"><v:textbox><w:txbxContent><w:altChunk r:id="rId20"/><w:p/></w:txbxContent></v:textbox></v:shape><o:OLEObject'), "altChunk"],
+  ])("doesn't lead out of the document: %s", async (_, put, gone) => {
+    const { doc, codes } = read(file(p(t("a"), r(put(object(1))), t("b"))));
+    expect(codes).toEqual(["embedded-kept", "embedded-address-removed"]);
+    expect(JSON.stringify(doc)).not.toContain(gone);
+    const saved = await save(doc);
+    expect(saved.xml).not.toContain(gone);
+    expect(saved.objects).toMatchObject([ONE]);
+    if (/field/.test(_)) expect(saved.xml).toContain("result");
+  });
+
+  it("keeps what leads nowhere else", async () => {
+    const inside = object(1, { inside: field([" PAGE "]) }).replace("<v:shape id", '<v:shape href="#there" id');
+    const { doc, codes } = read(file(p(r(inside))));
+    expect(codes).toEqual(["embedded-kept"]);
+    const { xml } = await save(doc);
+    expect(xml).toContain('href="#there"');
+    expect(xml).toContain(" PAGE ");
+  });
+
+  it("says that only its picture is left where an old text box has it", () => {
+    const { codes } = read(file(p(r(`<w:pict><v:shape id="_x0000_s2001" style="width:100pt;height:50pt"><v:textbox><w:txbxContent>${p(r(object(1)))}</w:txbxContent></v:textbox></v:shape></w:pict>`))));
+    expect(codes).toContain("embedded-skipped");
   });
 
   const BY = 'w:id="7" w:author="Ann" w:date="2026-03-01T10:00:00Z"';

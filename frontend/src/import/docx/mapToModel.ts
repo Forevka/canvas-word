@@ -70,7 +70,7 @@ import type {
   IRTable,
   IRTableCell,
 } from "./types";
-import { WarningSink } from "./types";
+import { EMBEDDED_SKIPPED, WarningSink } from "./types";
 import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
 import { emuToPx, halfPointsToPx, marginTwipsToPx, round2, round4, twipsToPx } from "./units";
 
@@ -619,15 +619,16 @@ export function createMapper(
           // Inline equation → a single-U+FFFC run with CharStyle.equation.
           const run = formula(inline.root, inline);
           if (inline.object) {
-            const { xml, widthEmu, heightEmu, raiseHalfPoints, picture } = inline.object;
+            const { xml, widthEmu, heightEmu, raiseHalfPoints, picture, led } = inline.object;
             const parts = media.partsFor(xml);
             if (!parts) {
-              warnings.add("embedded-skipped", "An object of another program, such as a formula of MathType, could not be kept, because a part of it is missing or too large. Its picture is there instead.");
+              warnings.add("embedded-skipped", EMBEDDED_SKIPPED);
               const image = picture?.kind === "image" ? mapImage(picture, media, style.align) : undefined;
               if (image) pushBlock(image, inline, true);
               break;
             }
             warnings.add("embedded-kept", "Objects of other programs, such as formulas of MathType, can't be shown or edited here. They stay in the document and are there again in Word.");
+            if (led) warnings.add("embedded-address-removed", "An object of another program led to an address or a file outside of this document. That was removed, so that Word doesn't go there. The object is kept.");
             let n = Object.keys(sdts).length;
             while (`object${n}` in sdts) n++;
             sdts[`object${n}`] = { type: "richText", object: { xml, parts } };

@@ -8,7 +8,7 @@
 import { carry, CARRY, carryContinued, carryExceptions, carryParagraph, carrySection, xmlOf } from "./carry";
 import type { CharStyle, FieldDef, FieldSpec, MathRow, ShapePath, ShapePathSegment } from "@cw/shared";
 import { evaluateIf, FORM_BLANK, isCustomFieldInstruction, isHostField, mergeFieldLabel, pageToken, parseFieldInstruction, parseFieldSpec, splitMergeFields, textOfRuns } from "@cw/shared";
-import { ImportError, WarningSink } from "./types";
+import { EMBEDDED_SKIPPED, ImportError, WarningSink } from "./types";
 import type {
   BookmarkMarker,
   IRBlock,
@@ -1163,6 +1163,28 @@ const PROGRAMS: [RegExp, string][] = [
 
 /** On an object that a tracked change took out (review/ooxml/importReview.ts). */
 export const WENT = "cwWent";
+const ADDRESS = /^(?:[^:]+:)?(?:src|href|althref)$/i;
+const inFields = (node: XmlNode): string => node.children.map((c) => (typeof c === "string" ? "" : /(?:^|:)instrText$/.test((c as XmlNode).tagName) ? textOf(c as XmlNode) : `${attr(c as XmlNode, "w:instr") ?? ""}${inFields(c as XmlNode)}`)).join("");
+/** An object without the addresses that its sender chose and Word would go to, by itself or at a
+ *  click: of its pictures and shapes, and in fields. Neither has it other files that would be read into its text. What
+ *  it has in this file stays, and so do links to places in the document. */
+function withoutAddresses(object: XmlNode): { node: XmlNode; led: boolean } {
+  let led = false;
+  // Word can have a field's code in any number of pieces.
+  const fields = /[\\/]\s*[\\/]|\bfile:/i.test(inFields(object));
+  const gone = (is: boolean): boolean => ((led ||= is), is);
+  const strip = (node: XmlNode): XmlNode => ({
+    ...node,
+    attributes: Object.fromEntries(Object.entries(node.attributes)
+      .filter(([name, value]) => !gone(ADDRESS.test(name) && !name.startsWith("xmlns:") && !/^\s*(?:#|$)/.test(value ?? "")))
+      .map(([name, value]) => [name, fields && gone(name === "w:instr") ? "" : value])),
+    children: node.children
+      .filter((c) => typeof c === "string" || !gone(/(?:^|:)altChunk$/.test((c as XmlNode).tagName) || (fields && /(?:^|:)instrText$/.test((c as XmlNode).tagName))))
+      .map((c) => (typeof c === "string" ? c : strip(c as XmlNode))),
+  });
+  return { node: strip(object), led };
+}
+
 /** An object of another program. */
 function parseEmbedded({ ...node }: XmlNode, ctx: ParseCtx): { root: MathRow; object: NonNullable<Extract<IRInline, { kind: "mathInline" }>["object"]> } | undefined {
   const ole = findDeep(node, "o:OLEObject");
@@ -1171,8 +1193,9 @@ function parseEmbedded({ ...node }: XmlNode, ctx: ParseCtx): { root: MathRow; ob
   node.attributes = attributes;
   const id = attr(ole, "ProgID") ?? "";
   const label = PROGRAMS.find(([like]) => like.test(id))?.[1] ?? (id ? `Object (${id.split(".")[0]})` : "Object");
+  const { node: own, led } = withoutAddresses(node);
   // A bookmark has its name once in a document, and an object can be copied.
-  const xml = standalone(node, ctx.namespaces)?.replace(/<w:bookmark(?:Start|End)\b[^>]*\/>/g, "");
+  const xml = standalone(own, ctx.namespaces)?.replace(/<w:bookmark(?:Start|End)\b[^>]*\/>/g, "");
   if (!xml) return undefined;
   // The outermost shape has its size, or the object itself in twips.
   const shape = children(node).find((c) => /^v:(?:shape|group|rect)$/.test(c.tagName));
@@ -1181,7 +1204,7 @@ function parseEmbedded({ ...node }: XmlNode, ctx: ParseCtx): { root: MathRow; ob
   const [widthEmu, heightEmu] = [size("width", "w:dxaOrig"), size("height", "w:dyaOrig")];
   return {
     root: { type: "row", children: [{ type: "text", text: label }] },
-    object: { xml, widthEmu, heightEmu, ...(relId && !went ? { picture: { kind: "image", relId, anchored: false, widthEmu, heightEmu } } : {}) },
+    object: { xml, widthEmu, heightEmu, ...(led ? { led } : {}), ...(relId && !went ? { picture: { kind: "image", relId, anchored: false, widthEmu, heightEmu } } : {}) },
   };
 }
 
@@ -1602,6 +1625,7 @@ function parseVmlPict(pict: XmlNode, ctx: ParseCtx): IRDrawing | undefined {
   const imagedata = findDeep(pict, "v:imagedata");
   const relId = imagedata && attr(imagedata, "r:id");
   if (relId) {
+    if (findDeep(pict, "o:OLEObject")) ctx.warnings.add("embedded-skipped", EMBEDDED_SKIPPED);
     const image: IRInline = { kind: "image", relId, anchored: false };
     const shape = findDeep(pict, "v:shape");
     const w = vmlLengthToEmu(vmlStyle(shape)["width"]);
