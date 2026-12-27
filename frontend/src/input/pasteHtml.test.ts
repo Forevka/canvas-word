@@ -238,7 +238,7 @@ describe("the look of a table", () => {
   });
 
   it("has the colour of a row in all of its cells but those with one of their own", () => {
-    const t = tableOf(`<table><tr style="background:#1f3864"><td>a</td><td style="background-color:#ffffff">b</td><td bgcolor="#ff0000">c</td><td style="background:transparent">d</td></tr><tr bgcolor="#eeeeee"><td>e</td></tr><tr><td>f</td></tr></table>`);
+    const t = tableOf(`<table><tr style="background:#1f3864;color:#ffffff"><td>a</td><td style="background-color:#ffffff">b</td><td bgcolor="#ff0000">c</td><td style="background:transparent">d</td></tr><tr bgcolor="#eeeeee"><td>e</td></tr><tr><td>f</td></tr></table>`);
     expect(t.rows.map((r) => r.map((c) => c.shading))).toEqual([["#1f3864", undefined, "#ff0000", "#1f3864"], ["#eeeeee"], [undefined]]);
   });
 
@@ -253,13 +253,29 @@ describe("the look of a table", () => {
 
   it("keeps no light text from a table in a cell, whose colour doesn't come along", () => {
     const button = (cell: string, text: string): unknown =>
-      (tableOf(`<table><tr><td>Hello</td><td style="${cell}"><table><tr><td style="background:#0078d4;color:#ffffff">${text}</td><td>x</td></tr></table></td></tr></table>`).rows[0]![1]!.blocks[0] as PastedText).runs.map((r) => r.style.color);
+      (tableOf(`<table><tr><td>Hello</td><td style="${cell}"><table><tr><td style="background:#0078d4;color:#ffffff">${text}</td><td style="color:#ffffff">x</td></tr></table></td></tr></table>`).rows[0]![1]!.blocks[0] as PastedText).runs.map((r) => r.style.color);
     for (const text of ["Open", '<span style="color:#ffffff">Open</span>']) {
       expect(button("", text)).toEqual([undefined]);
       expect(button("background:#eeeeee", text)).toEqual([undefined]);
       expect(button("background:#1f3864", text)).toEqual(["#ffffff"]);
     }
     expect(button("", '<span style="background:#000000">Open</span>')).toEqual(["#ffffff"]);
+  });
+
+  it("loses a dark colour behind dark text", () => {
+    const cell = (inside: string, fill = "#1f3864"): unknown => {
+      const c = tableOf(`<table><tr style="background:${fill}"><td>${inside}</td><td></td></tr></table>`).rows[0]![0]!;
+      return [c.shading, ...c.blocks.flatMap((b) => (b.kind === "text" ? b.runs.map((r) => r.style.color) : []))];
+    };
+    expect(cell("Name")).toEqual([undefined, undefined]);
+    expect(cell('<table bgcolor="#ffffff"><tr><td>Box</td></tr></table>')).toEqual([undefined, undefined]);
+    expect(cell('<div style="background:#ffffff;color:#333333">Box</div>', "#222222")).toEqual([undefined, "#333333"]);
+    expect(cell('<p style="color:#ffffff">Hello</p><p>Box</p>')).toEqual([undefined, undefined, undefined]);
+    expect(cell('<p style="color:#ffffff">Hello</p><p><a href="https://example.com">Box</a></p>')).toEqual([undefined, undefined, undefined]);
+    expect(cell('<span style="color:#ffffff">Hello</span>')).toEqual(["#1f3864", "#ffffff"]);
+    expect(cell('<span style="background:#ffff00">Hello</span>')).toEqual(["#1f3864", undefined]);
+    expect(cell("")).toEqual(["#1f3864"]);
+    expect(cell("Late", "#ff0000")).toEqual(["#ff0000", undefined]);
   });
 
   it("stands as far in as it says, and has its first column on the right in Arabic or Hebrew", () => {

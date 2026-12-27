@@ -2,8 +2,9 @@
 // of our model. Nothing here depends on the document it goes into: editor/paste.ts gives
 // the pieces its styles, lists and ids.
 
-import { cleanSource, isHiddenBookmark, levelIndentPx, type CellBorder, type CellBorders, type CellMargin, type CharStyle, type ListNumberFormat, type ParaStyle, type RowProps, type Source } from "@cw/shared";
+import { cleanSource, DEFAULT_CHAR_STYLE, isHiddenBookmark, levelIndentPx, type CellBorder, type CellBorders, type CellMargin, type CharStyle, type ListNumberFormat, type ParaStyle, type RowProps, type Source } from "@cw/shared";
 import { round2 } from "../import/docx/units";
+import { EXTERNAL_LINK_COLOR } from "../paint/paintStyle";
 
 export interface PastedRun {
   text: string;
@@ -233,6 +234,22 @@ function sizePx(stated: string | undefined, attribute: string): number | undefin
 function tooLight(hex: string): boolean {
   const [r, g, b] = [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16));
   return 0.299 * r! + 0.587 * g! + 0.114 * b! > 215;
+}
+
+/** Whether some of the text is about as dark as the cell. A page may have had white between the two. */
+function hidesText(fill: string, blocks: PastedCell["blocks"]): boolean {
+  const light = (hex: string): number => {
+    const [r, g, b] = [1, 3, 5].map((i) => {
+      const c = Number.parseInt(hex.slice(i, i + 2), 16) / 255;
+      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * r! + 0.7152 * g! + 0.0722 * b! + 0.05; // as WCAG has it, for the contrast
+  };
+  return blocks.some((b) => b.kind === "text" && b.runs.some(({ text, style }) => {
+    if (!text.trim() || style.highlightColor) return false;
+    const ink = light(style.color ?? (style.link ? EXTERNAL_LINK_COLOR : DEFAULT_CHAR_STYLE.color));
+    return ink < 0.25 && Math.max(ink, light(fill)) < 2 * Math.min(ink, light(fill));
+  }));
 }
 
 /** What is in a cell that is taken out of its table, without the colour behind it. */
@@ -759,7 +776,8 @@ class Reader {
     const [colSpan, rowSpan] = [spanOf(attr("colspan")), spanOf(attr("rowspan"), MAX_ROWS)];
     if (colSpan > 1) cell.colSpan = colSpan;
     if (rowSpan > 1) cell.rowSpan = rowSpan;
-    if (fill && fill !== "#ffffff") cell.shading = fill;
+    if (fill && hidesText(fill, blocks)) cell.blocks = onWhite(cell);
+    else if (fill && fill !== "#ffffff") cell.shading = fill;
     // Excel has some for browsers, which its own style sheet says to ignore.
     const padding = this.sheet.rules.get("td")?.has("mso-ignore") ? undefined : paddingOf(css, cellpadding);
     if (padding) cell.padding = padding;
