@@ -161,6 +161,17 @@ describe("an object of another program", () => {
     }
   });
 
+  it("that came or went with the field that Word has around it is a suggestion too, without a warning", async () => {
+    const mark = (type: string): string => r(`<w:fldChar w:fldCharType="${type}"/>`);
+    const embed = (n: number): string => mark("begin") + r(`<w:instrText xml:space="preserve"> EMBED Equation.DSMT4 </w:instrText>`) + mark("separate") + r(object(n)) + mark("end");
+    const { doc, review, warnings } = runReviewedImport(file(p(t("Let "), `<w:del ${BY}>${embed(1)}</w:del>`, `<w:ins ${BY}>${embed(2)}</w:ins>`, t(" be."))), undefined, { tracked: true, collectMediaBytes: true });
+    expect(warnings.map((x) => x.code)).toEqual(["embedded-kept"]);
+    expect(review!.suggestions.map((s) => s.kind).sort()).toEqual(["delete", "insert"]);
+    const { bytes } = await exportReviewed(doc, "docx", {}, undefined, undefined, review);
+    expect(found(settle(bytes, "accept")).objects).toMatchObject([TWO]);
+    expect(found(settle(bytes, "reject")).objects).toMatchObject([ONE]);
+  });
+
   it("that was deleted and can't be kept doesn't leave its picture", async () => {
     const { doc, review, warnings } = runReviewedImport(file(body, { without: "embeddings/oleObject1.bin" }), undefined, { tracked: true, collectMediaBytes: true });
     expect(warnings.map((x) => x.code)).toContain("embedded-skipped");

@@ -2,11 +2,11 @@
 // are in it. Headers, footers and page breaks belong to paper and are left out.
 
 import type { Block, CharStyle, Document, ImageBlock, ListNumberFormat, ParaStyle, Paragraph, Run, TableBlock } from "@cw/shared";
-import { bytesToBase64, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, defaultStylesheet, resolveStyle, type CellBorder, type Stylesheet } from "@cw/shared";
+import { bytesToBase64, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, defaultStylesheet, resolveStyle, type Stylesheet } from "@cw/shared";
 import { headingLevelOf } from "../../a11y/mirror";
 import { oldPicture } from "../../media/oldPictures";
 import { serializeMathml } from "../../mathml/serialize";
-import { byLink, isContents, isRule, read, shapeText, visibleRuns, withoutPageNumber, type Marker, type Reading } from "./common";
+import { border, byLink, cellCss, color, isContents, isRule, px, read, shapeText, visibleRuns, withoutPageNumber, type Marker, type Reading } from "./common";
 
 export interface HtmlOptions {
   title: string;
@@ -22,11 +22,7 @@ interface Base {
 type Tag = "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "h1.title";
 
 const esc = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-const px = (n: number): string => `${Math.round(n * 100) / 100}px`;
-/** Values come from files, so only what can't leave the declaration gets through. */
-const color = (c: string): string => (/^[#\w]+$|^(rgb|hsl)a?\([\d.,%\s/]+\)$/.test(c) ? c : "inherit");
 const font = (f: string): string => (/^[\p{L}\p{N}\s"',._-]+$/u.test(f) ? f : "inherit");
-const border = (b: CellBorder | undefined): string => (b ? `${px(Math.max(0.5, b.widthPx))} ${{ single: "solid", double: "double", dashed: "dashed", dotted: "dotted" }[b.style ?? "single"]} ${color(b.color)}` : "none");
 
 export function documentToHtml(doc: Document, options: HtmlOptions): string {
   return new Page(doc, options).write();
@@ -231,12 +227,8 @@ ${body}${this.notes()}
     const headCount = heads < 0 ? 0 : heads;
     const row = (r: TableBlock["rows"][number], tag: "td" | "th"): string => {
       const cells = r.cells.map((c) => {
-        const css: string[] = [];
-        if (c.shading) css.push(`background:${color(c.shading)}`);
-        if (c.vAlign && c.vAlign !== "top") css.push(`vertical-align:${c.vAlign === "center" ? "middle" : "bottom"}`);
-        if (c.borders) for (const side of ["top", "right", "bottom", "left"] as const) css.push(`border-${side}:${border(c.borders[side])}`);
         const span = `${(c.colSpan ?? 1) > 1 ? ` colspan="${c.colSpan}"` : ""}${(c.rowSpan ?? 1) > 1 ? ` rowspan="${c.rowSpan}"` : ""}`;
-        return `<${tag}${span}${tag === "th" ? ' scope="col"' : ""}${styleAttr(css)}>${this.blocks(c.blocks).trimEnd()}</${tag}>`;
+        return `<${tag}${span}${tag === "th" ? ' scope="col"' : ""}${styleAttr(cellCss(c))}>${this.blocks(c.blocks).trimEnd()}</${tag}>`;
       });
       return `<tr>${cells.join("")}</tr>\n`;
     };

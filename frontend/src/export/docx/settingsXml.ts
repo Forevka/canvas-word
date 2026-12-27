@@ -6,7 +6,8 @@ import type { Carried } from "@cw/shared";
 import { pxToTwips } from "../units";
 import { WORD_GOAL_VAR } from "../../import/docx/carry";
 import { carriedXml } from "./carry";
-import { orderChildren, SETTINGS_ORDER } from "./schemaOrder";
+import { isLongHex } from "./documentXml";
+import { COMPAT_ORDER, orderChildren, SETTINGS_ORDER } from "./schemaOrder";
 import { el, WML_NS, XML_DECL } from "./xmlWrite";
 
 export interface SettingsXmlOptions {
@@ -18,7 +19,7 @@ export interface SettingsXmlOptions {
   compatSettings?: { name: string; uri: string; val: string }[];
   /** w:doNotUseHTMLParagraphAutoSpacing. */
   sumParagraphSpacing?: boolean;
-  /** w15:docId GUID to re-emit verbatim (declares the w15 namespace). */
+  /** The id of the document: a GUID (w15:docId) or 8 hex digits (w14:docId). */
   docId?: string;
   /** A goal for the number of words, as a document variable. */
   wordGoal?: number;
@@ -43,12 +44,16 @@ export function settingsXml(opts: SettingsXmlOptions): string {
       ? el(
           "w:compat",
           undefined,
-          switches + (opts.sumParagraphSpacing ? el("w:doNotUseHTMLParagraphAutoSpacing") : "") + compatSettings
-            .map((c) => el("w:compatSetting", { "w:name": c.name, "w:uri": c.uri, "w:val": c.val }))
-            .join(""),
+          orderChildren([
+            ...(switches.match(/<[^<>]+\/>/g) ?? []),
+            opts.sumParagraphSpacing ? el("w:doNotUseHTMLParagraphAutoSpacing") : "",
+            ...compatSettings.map((c) => el("w:compatSetting", { "w:name": c.name, "w:uri": c.uri, "w:val": c.val })),
+          ].filter((x) => x !== ""), COMPAT_ORDER).join(""),
         )
       : "";
-  const docId = opts.docId && opts.docId.length > 0 ? opts.docId : undefined;
+  // Word doesn't open a file with one in the place or the form of the other.
+  const id = opts.docId ?? "";
+  const docId = /^\{[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}$/i.test(id) ? el("w15:docId", { "w15:val": id }) : isLongHex(id) ? el("w14:docId", { "w14:val": id }) : "";
   // CT_Settings is an xsd:sequence; Word rejects out-of-order children (issue #180).
   // w15:docId (Office 2013+) rides at the end via the w15 extension; the namespace +
   // mc:Ignorable are declared on the root below.
@@ -64,7 +69,7 @@ export function settingsXml(opts: SettingsXmlOptions): string {
     defaultTabStopPx !== undefined ? el("w:defaultTabStop", { "w:val": Math.round(pxToTwips(defaultTabStopPx)) }) : "",
     opts.evenAndOdd ? el("w:evenAndOddHeaders") : "",
     compat,
-    docId !== undefined ? el("w15:docId", { "w15:val": docId }) : "",
+    docId,
     ...carried.filter((x) => !x.startsWith("<w:compat>")),
   ].filter((x) => x !== "");
   const body = orderChildren(children, SETTINGS_ORDER).join("");

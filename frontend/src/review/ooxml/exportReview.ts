@@ -533,12 +533,15 @@ function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
   /** What was deleted where that can't be tracked: it is taken out, as the warnings say. */
   const deleted: { blockId: string; from: number; to: number }[] = [];
   const withoutDeleted = (d: Document): Document => {
-    let last: (typeof deleted)[number] | undefined;
-    for (const x of [...deleted].sort((a, b) => (a.blockId === b.blockId ? b.from - a.from : a.blockId < b.blockId ? -1 : 1))) {
-      const end = last?.blockId === x.blockId ? Math.min(x.to, last.from) : x.to;
-      if (end > x.from) d = applyEdit(d, { type: "deleteRange", blockId: x.blockId, start: x.from, end }).doc;
-      last = x;
+    // Somebody may have deleted a word and then the sentence around it: each letter goes once.
+    const united: typeof deleted = [];
+    for (const x of [...deleted].sort((a, b) => (a.blockId === b.blockId ? a.from - b.from : a.blockId < b.blockId ? -1 : 1))) {
+      const last = united.at(-1);
+      if (last?.blockId === x.blockId && x.from <= last.to) last.to = Math.max(last.to, x.to);
+      else united.push({ ...x });
     }
+    // Last first, so that places stay.
+    for (const { blockId, from, to } of united.reverse()) if (to > from) d = applyEdit(d, { type: "deleteRange", blockId, start: from, end: to }).doc;
     return d;
   };
   const earlier: [blockId: string, from: number, to: number, look: ReturnType<typeof formatBefore>][] = [];
@@ -748,6 +751,9 @@ type Sides = Record<Side, Mark | undefined>;
 const sideOf = (m: Mark): Side => (m.kind.endsWith("Ins") ? "ins" : "del");
 /** What one or the other says. */
 const either = (a: Sides | undefined, b: Sides | undefined): Sides | undefined => (a && b ? { ins: a.ins ?? b.ins, del: a.del ?? b.del } : (a ?? b));
+/** What makes a control one that holds only text. */
+const PLAIN_CONTROL = ["w:text", "w:dropDownList", "w:comboBox", "w:date", "w14:checkbox", "w:dataBinding"];
+
 class Marker {
   private readonly ours: Bookmarks;
   private readonly begun = new Set<number>();
@@ -870,11 +876,21 @@ class Marker {
     return [];
   }
 
+  /** One that stands beside a paragraph. The mark of a comment has to be in it. */
+  private beside(node: XmlEl, n: number, nodes: XmlChild[]): XmlChild[] {
+    const said = this.bookmark(node, n, []);
+    const before = nodes.slice(0, nodes.indexOf(node)).filter(isEl).filter((c) => c.tagName === "w:p").at(-1);
+    if (!before) return said;
+    const inText = (c: XmlChild): boolean => isEl(c) && c.tagName === "w:r";
+    before.children.push(...said.filter(inText));
+    return said.filter((c) => !inText(c));
+  }
+
   private blocks(nodes: XmlChild[]): XmlChild[] {
     return nodes.flatMap((node): XmlChild[] => {
       if (!isEl(node)) return [node];
       const n = this.ours.number(node);
-      if (n !== undefined) return this.bookmark(node, n, []);
+      if (n !== undefined) return this.beside(node, n, nodes);
       if (node.tagName === "w:p") {
         const about = this.next;
         this.next = undefined;
@@ -886,8 +902,8 @@ class Marker {
         node.children = this.blocks(node.children);
         // Nor does Word open one for plain text and the like with a comment in it.
         const pr = child(node, "w:sdtPr");
-        if (pr && has(pr, "w:text", "w:dropDownList", "w:comboBox", "w:date", "w14:checkbox") && has(node, "w:commentReference")) {
-          without(pr, "w:text", "w:dropDownList", "w:comboBox", "w:date", "w14:checkbox");
+        if (pr && has(pr, ...PLAIN_CONTROL) && has(node, "w:commentReference")) {
+          without(pr, ...PLAIN_CONTROL);
           this.opened = true;
         }
       }
@@ -1022,7 +1038,7 @@ class Marker {
   private everything(n: XmlEl, row: Sides): void {
     n.children = n.children.flatMap((c): XmlChild[] => {
       const k = isEl(c) ? this.ours.number(c) : undefined;
-      if (k !== undefined) return this.bookmark(c as XmlEl, k, []);
+      if (k !== undefined) return this.beside(c as XmlEl, k, n.children);
       if (isEl(c) && c.tagName === "w:p") {
         this.paragraph(c, row);
         if (this.next) return (this.next = undefined), []; // the row says it for all that is in it

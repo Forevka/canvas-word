@@ -38,6 +38,61 @@ describe("tracked changes from Word", () => {
     expect(listed(o)).toEqual(['insert "\vb" Ada', 'delete "\vc" Ada']);
   });
 
+  const added = (runs: string): string => `<w:ins ${by()}>${runs}</w:ins>`;
+  const removed = (runs: string): string => `<w:del ${by()}>${runs}</w:del>`;
+  it("say so where a page break came or went, which is accepted", () => {
+    const PAGE = '<w:r><w:br w:type="page"/></w:r>';
+    const came = open(p(r("a") + added(PAGE) + r("b")));
+    expect([came.doc.blocks.length, came.review.suggestions, came.warnings]).toEqual([2, [], ["review-breaks"]]);
+    const went = open(p(r("a") + removed(PAGE) + r("b")));
+    expect([texts(went.doc.blocks), went.review.suggestions, went.warnings]).toEqual([["ab"], [], ["review-breaks"]]);
+    expect(JSON.stringify(went.doc.blocks)).not.toContain("pageBreakBefore");
+    // The words beside it are tracked as ever.
+    const words = open(p(r("a") + removed(r("x") + PAGE + r("y")) + r("b")));
+    expect([listed(words), words.warnings]).toEqual([['delete "xy" Ada'], ["review-breaks"]]);
+    // One that nobody touched, and one for a line.
+    expect(open(p(PAGE + added(r("a") + "<w:r><w:br/></w:r>"))).warnings).toEqual([]);
+  });
+
+  it("say so where a field came or went but not what it shows, as with MERGEFORMAT in Word", () => {
+    const char = (type: string): string => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
+    const begin = `${char("begin")}<w:r><w:instrText xml:space="preserve"> REF a \\* MERGEFORMAT </w:instrText></w:r>`;
+    for (const change of [added, removed]) {
+      expect(open(p(change(begin) + char("separate") + r("shown") + change(char("end")))).warnings).toEqual(["review-fields"]);
+      expect(open(p(change(begin + char("separate") + char("end")) + r("text"))).warnings).toEqual(["review-fields"]);
+      // In one piece or several, but all of it.
+      for (const whole of [change(begin + char("separate") + r("shown") + char("end")), change(begin) + change(char("separate")) + change(r("shown")) + change(char("end"))]) {
+        const o = open(p(whole));
+        expect([listed(o), o.warnings]).toEqual([[`${change === added ? "insert" : "delete"} "shown" Ada`], []]);
+      }
+    }
+    // Only what it shows was changed, or something in front of it.
+    expect(open(p(ins("a") + begin + char("separate") + del("old") + ins("new") + char("end"))).warnings).toEqual([]);
+  });
+
+  it("keep both of two comments with the same id, which only a damaged file has", () => {
+    const comment = (text: string): string => `<w:comment w:id="1" w:author="Ada">${p(r(text))}</w:comment>`;
+    const about = (text: string): string => `<w:commentRangeStart w:id="1"/>${r(text)}<w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r>`;
+    const file = `<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${comment("first")}${comment("second")}</w:comments>`;
+    const said = (body: string): [string[], string[]] => {
+      const o = open(p(body), { "word/comments.xml": file });
+      return [o.review.threads.map((t) => `${textOfRuns(t.comments[0]!.body)} ${t.anchor.start.offset}-${t.anchor.end.offset}`), o.warnings];
+    };
+    expect(said(about("one") + r(" ") + about("two"))).toEqual([["first 0-3", "second 4-7"], []]);
+    expect(said(about("one"))).toEqual([["first 0-3"], ["comments-lost"]]);
+  });
+
+  it("open in no time where thousands of comments have the same id", () => {
+    const n = 5000;
+    const file = `<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">${`<w:comment w:id="1" w:author="Ada">${p(r("x"))}</w:comment>`.repeat(n)}</w:comments>`;
+    const place = `<w:commentRangeStart w:id="1"/>${r("a")}<w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r>`;
+    for (const [body, threads] of [[p(place), 1], [p(place.repeat(10)).repeat(n / 10), n]] as const) {
+      const began = performance.now();
+      expect(open(body, { "word/comments.xml": file }).review.threads).toHaveLength(threads);
+      expect(performance.now() - began).toBeLessThan(10000);
+    }
+  }, 60000);
+
   describe("of equations, which Word tracks in each piece", () => {
     const piece = (text: string, tag?: "w:ins" | "w:del"): string => `<m:r>${tag ? `<${tag} ${by()}><w:rPr/><m:t>${text}</m:t></${tag}>` : `<m:t>${text}</m:t>`}</m:r>`;
     const power = (one: string, two: string, tag?: "w:ins" | "w:del"): string =>

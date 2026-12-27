@@ -71,6 +71,7 @@ export class PartWriter {
     const before = this.written.get(part);
     if (before) return before;
     if (depth > 5 || typeof part.path !== "string" || !PATH.test(part.path) || part.path.includes("..") || /macro|vba/i.test(part.contentType)) return undefined;
+    if (!/^[a-z][a-z\d+.-]*:/i.test(part.relType)) return undefined; // Word wants a URI
     const path = this.free(part.path);
     // What is in it is nobody's business here, but a part that isn't XML makes Word refuse
     // the whole file.

@@ -2,12 +2,20 @@
 // paragraphs divided that were joined. It is laid out with the rest and then kept apart (`Page.struck`), so
 // that it is painted and nothing else: whatever reads the document or its pages doesn't find it.
 
-import { collectBlockIds, colorForId, deletedBlocks, revisionWith, rowTakenFrom, sliceRuns, textOfRuns, toShownOffset, withDeleted, type Block, type CharStyle, type Document, type Paragraph, type ParaStyle, type ReviewLayer, type Run, type Suggestion, type TableBlock, type TableCell, type TableRow } from "@cw/shared";
+import { collectBlockIds, colorForId, deletedBlocks, rangesOf, revisionWith, rowTakenFrom, sliceRuns, textOfRuns, toShownOffset, withDeleted, type Block, type CharStyle, type Document, type Paragraph, type ParaStyle, type ReviewLayer, type Run, type Suggestion, type TableBlock, type TableCell, type TableRow } from "@cw/shared";
 import type { Arrange } from "../layout/engine";
+import { rowPutBy } from "./decorate";
 import type { InlineFragment, LayoutTree, LineBox, PlacedBlock, PlacedTableCell, PlacedTableRow, Struck } from "../layout/layoutTree";
 
 /** Something to show after a block: one that is deleted, or the second of two joined paragraphs. */
-type Item = { s: Suggestion; block: Block } | { s: Suggestion; style: ParaStyle };
+type Item = { s: Suggestion; block: Block } | Joined;
+
+interface Joined {
+  s: Suggestion;
+  style: ParaStyle;
+  /** Where it begins, if that isn't where the suggestion is. */
+  from?: number;
+}
 
 interface Plan {
   /** By the block that it comes after, or "" for the start of the document. */
@@ -41,26 +49,52 @@ function onlyToSee(block: Block, prefix: string): Block {
   return { ...block, id };
 }
 
+/** Text of the document in the copy that `withDeleted` makes, by the paragraph that it is in. */
+const LIVE = "~live";
+const liveIn = ({ runs }: Paragraph): string | undefined => (runs[0]?.style as { [LIVE]?: string } | undefined)?.[LIVE];
+const marked = (b: Block): Block => {
+  if (b.kind === "paragraph") return { ...b, runs: b.runs.map((r) => ({ ...r, style: { ...r.style, [LIVE]: b.id } as CharStyle })) };
+  return b.kind === "table" ? { ...b, rows: b.rows.map((row) => ({ ...row, cells: row.cells.map((c) => ({ ...c, blocks: c.blocks.map(marked) })) })) } : b;
+};
+
 /** What to show in a stretch of the document. */
 interface Shown {
   after: { at: string; item: Item; table?: string }[];
   rows: [string, ShownRow[]][];
+  /** Typing can change it. */
+  isLoose?: boolean;
+}
+
+interface Group {
+  key: unknown[];
+  text: unknown[];
+  shown: Shown;
 }
 
 const cellsOf = (rows: readonly TableRow[]): TableCell[] => rows.flatMap((r) => r.cells);
+
+/** The cells of the row that a suggestion has taken out, as they were. */
+function takenBy({ structural }: Suggestion): readonly TableCell[] {
+  const { op, inverse } = structural!;
+  if (inverse.type === "insertTableRow") return inverse.row.cells;
+  return (op.type === "setTableStructure" && inverse.type === "setTableStructure" && op.change?.row && inverse.rows[op.change.row.index]?.cells) || [];
+}
 
 /** The rows of a table with those that are deleted, or none if one can't tell them apart. */
 function rowsWith(before: TableBlock, now: TableBlock, which: readonly Suggestion[]): ShownRow[] {
   const here = new Set(cellsOf(now.rows).map((c) => c.id));
   const were = new Set(cellsOf(before.rows).map((c) => c.id));
   if (here.has(undefined as never) || here.size !== cellsOf(now.rows).length || [...here].some((id) => !were.has(id))) return [];
-  const by = (id: string): Suggestion => which.find(({ structural: x }) =>
-    x!.inverse.type === "insertTableRow" ? x!.inverse.row.cells.some((c) => c.id === id)
-      : x!.inverse.type === "setTableStructure" && x!.op.type === "setTableStructure" && cellsOf(x!.inverse.rows).some((c) => c.id === id) && !cellsOf(x!.op.rows).some((c) => c.id === id)) ?? which[0]!;
+  const took = which.map((s) => ({ s, ids: new Set(takenBy(s).map((c) => c.id)) }));
+  // A cell over several rows can go later than the row that it begins in.
+  const by = (gone: readonly string[]): Suggestion => {
+    const count = (ids: ReadonlySet<string>): number => gone.filter((id) => ids.has(id)).length;
+    return took.reduce((a, b) => (count(b.ids) > count(a.ids) ? b : a)).s;
+  };
   const rows = before.rows.map((row): ShownRow => {
-    const gone = row.cells.find((c) => !here.has(c.id));
-    if (!gone) return { row };
-    const s = by(gone.id);
+    const gone = row.cells.map((c) => c.id).filter((id) => !here.has(id));
+    if (gone.length === 0) return { row };
+    const s = by(gone);
     const cells = row.cells.map((c) => (here.has(c.id) ? c : { ...c, blocks: c.blocks.map((b) => onlyToSee(b, `~${s.id}~`)) }));
     return { s, row: { ...row, cells } };
   });
@@ -69,15 +103,17 @@ function rowsWith(before: TableBlock, now: TableBlock, which: readonly Suggestio
 
 function shownIn(before: readonly Block[], from: ReadonlyMap<string, Suggestion>, now: readonly Block[], which: readonly Suggestion[]): Shown {
   const shown: Shown = { after: [], rows: [] };
+  /** How much of each paragraph of the document there was. */
+  const passed = new Map<string, number>();
   const visit = (blocks: readonly Block[], table?: string): void => {
     let at = "";
-    /** The paragraphs that are in the last one of the document. */
-    let live = new Set<string>();
     for (const b of blocks) {
       const s = from.get(b.id);
+      const live = b.kind === "paragraph" ? liveIn(b) : undefined;
+      const start = passed.get(live ?? "") ?? 0;
+      if (b.kind === "paragraph" && live !== undefined) passed.set(live, start + textOfRuns(b.runs).length);
       if (!s) {
         at = b.id;
-        live = new Set([at]);
         if (b.kind !== "table") continue;
         for (const c of cellsOf(b.rows)) visit(c.blocks, b.id);
         const taken = which.filter((x) => rowTakenFrom(x) === b.id);
@@ -86,10 +122,16 @@ function shownIn(before: readonly Block[], from: ReadonlyMap<string, Suggestion>
         if (rows.some((r) => r.s)) shown.rows.push([b.id, rows]);
         continue;
       }
-      const { op } = s.structural!;
-      const joined = op.type === "mergeParagraphs" && b.kind === "paragraph" && live.has(op.firstBlockId);
-      if (joined) live.add(b.id);
-      shown.after.push({ at, item: joined ? { s, style: b.style } : { s, block: onlyToSee(b, `~${s.id}~`) }, ...(table !== undefined ? { table } : {}) });
+      const inTable = table !== undefined ? { table } : {};
+      if (b.kind !== "paragraph" || live === undefined) {
+        shown.after.push({ at, item: { s, block: onlyToSee(b, `~${s.id}~`) }, ...inTable });
+        continue;
+      }
+      // Its text is still in the document, joined with other text: that is only divided.
+      const { blockId, offset } = s.anchor.start;
+      const isThere = blockId === live && offset === start;
+      if (!isThere) shown.isLoose = true;
+      shown.after.push({ at: live, item: { s, style: b.style, ...(isThere ? {} : { from: start }) }, ...inTable });
     }
   };
   visit(before);
@@ -111,9 +153,9 @@ function groupsOf(doc: Document, all: readonly Suggestion[]): { which: Suggestio
   const root = (i: number): number => (parent[i] === i ? i : (parent[i] = root(parent[i]!)));
   const first = new Map<string, number>();
   const near = which.map((s, i): number[] => {
-    const { op, inverse, was, ends = [] } = s.structural!;
+    const { op, inverse, was, ends = [], blockId: beside } = s.structural!;
     const { blockId, offset } = s.anchor.start;
-    const ids = new Set([blockId, ...ends]);
+    const ids = new Set([blockId, beside, ...ends]);
     if (op.type === "mergeParagraphs") ids.add(op.firstBlockId);
     if (inverse.type === "splitParagraph") ids.add(inverse.newBlockId).add(inverse.at.blockId);
     if (inverse.type === "insertBlock") collectBlockIds([inverse.block], ids);
@@ -125,7 +167,8 @@ function groupsOf(doc: Document, all: readonly Suggestion[]): { which: Suggestio
     }
     const names = [...ids];
     const places = names.flatMap((id) => indexOf.get(id) ?? []);
-    const at = indexOf.get(blockId);
+    const by = [beside, ...ends].flatMap((id) => indexOf.get(id) ?? []);
+    const at = op.type === "removeBlock" && by.length > 0 ? Math.max(...by) : indexOf.get(blockId);
     // Two at the same gap between blocks, from both sides.
     if (at !== undefined && table === undefined) names.push(`gap ${at + (op.type === "removeBlock" && was !== "after" && offset === 0 ? 0 : 1)}`);
     for (const name of names) {
@@ -143,6 +186,76 @@ function groupsOf(doc: Document, all: readonly Suggestion[]): { which: Suggestio
     for (const n of near[i]!) for (const x of [n - 1, n, n + 1]) if (doc.blocks[x]) g.at.add(x);
   });
   return [...groups.values()].map((g) => ({ which: g.which, blocks: [...g.at].sort((a, b) => a - b).map((i) => doc.blocks[i]!) }));
+}
+
+interface Range {
+  from: number;
+  to: number;
+}
+
+/** What suggestions have written or deleted in each paragraph, from left to right. */
+function rangesBy(kind: "insert" | "delete", suggestions: readonly Suggestion[]): Map<string, Range[]> {
+  const out = new Map<string, Range[]>();
+  for (const s of suggestions) if (s.kind === kind) for (const { start, end } of rangesOf(s)) {
+    const own = out.get(start.blockId) ?? [];
+    own.push({ from: start.offset, to: end.offset });
+    out.set(start.blockId, own);
+  }
+  for (const own of out.values()) own.sort((a, b) => a.from - b.from);
+  return out;
+}
+
+const covers = (ranges: readonly Range[] | undefined, from: number, to: number): boolean =>
+  (ranges ?? []).reduce((at, r) => (r.from <= at ? Math.max(at, r.to) : at), from) >= to;
+
+function eachParagraph(blocks: readonly Block[], fn: (p: Paragraph) => void): void {
+  for (const b of blocks) {
+    if (b.kind === "paragraph") fn(b);
+    else if (b.kind === "table") for (const c of cellsOf(b.rows)) eachParagraph(c.blocks, fn);
+  }
+}
+
+/** The paragraphs that suggestions have put into the text, and those in their tables and rows. */
+function newBlocks(doc: Document, { suggestions }: ReviewLayer): Set<string> {
+  const ids = new Set<string>();
+  const splits = new Map<string, string[]>();
+  for (const { structural } of suggestions) {
+    const op = structural?.op;
+    if (op?.type === "splitParagraph") {
+      ids.add(op.newBlockId);
+      splits.set(op.at.blockId, [...(splits.get(op.at.blockId) ?? []), op.newBlockId]);
+    } else if (op?.type === "insertBlock") collectBlockIds([op.block], ids);
+    else for (const c of (op && rowPutBy(op))?.cells ?? []) collectBlockIds(c.blocks, ids);
+  }
+  if (splits.size === 0) return ids;
+  // Of the two parts of a paragraph, the first is the new one if all of its text is new.
+  const written = rangesBy("insert", suggestions);
+  eachParagraph(doc.blocks, (p) => {
+    const next = splits.get(p.id);
+    if (!next || !covers(written.get(p.id), 0, textOfRuns(p.runs).length)) return;
+    ids.add(p.id);
+    ids.delete(next.at(-1)!);
+  });
+  return ids;
+}
+
+/** Of list items that are joined, the first with text that stays has the number. By the paragraph
+ *  they are now: which of its parts that is, if it isn't the first. */
+function numberedParts(doc: Document, { suggestions }: ReviewLayer, { after }: Plan): Map<string, number> {
+  const out = new Map<string, number>();
+  const offsets = new Map(suggestions.flatMap((s) => (s.structural?.op.type === "mergeParagraphs" ? [[s.id, s.anchor.start.offset]] : [])));
+  if (offsets.size === 0) return out;
+  const gone = rangesBy("delete", suggestions);
+  eachParagraph(doc.blocks, (p) => {
+    const own = p.style.list;
+    const parts = own ? (after.get(p.id) ?? []).filter((x): x is Joined => "style" in x) : [];
+    if (!own || parts.length === 0) return;
+    const seams = [0, ...parts.map((x) => x.from ?? offsets.get(x.s.id) ?? 0), textOfRuns(p.runs).length];
+    const i = seams.findIndex((from, k) => k <= parts.length && !covers(gone.get(p.id), from, seams[k + 1]!));
+    const list = i > 0 && parts[i - 1]!.style.list;
+    if (list && list.listId === own.listId && list.level === own.level) out.set(p.id, i);
+  });
+  return out;
 }
 
 /** The rest of a paragraph after a place where it was joined, from an offset in its text as shown. */
@@ -181,7 +294,7 @@ export interface DeletedView {
 
 export function createDeletedView(): DeletedView {
   let last: Plan | undefined;
-  let made: { ids: string[]; key: unknown[]; plan: Plan; groups: Map<string, { key: unknown[]; shown: Shown }> } | undefined;
+  let made: { ids: string[]; key: unknown[]; plan: Plan; groups: Map<string, Group>; loose: { at: number[]; ids: Set<string>; key: unknown[] } } | undefined;
 
   const same = (a: readonly unknown[], b: readonly unknown[]): boolean => a.length === b.length && a.every((x, i) => x === b[i]);
   const keyOf = (suggestions: readonly Suggestion[], blocks: readonly Block[]): unknown[] => {
@@ -190,28 +303,39 @@ export function createDeletedView(): DeletedView {
       const { op, inverse } = s.structural ?? {};
       const table = rowTakenFrom(s);
       if (table !== undefined) tables.add(table);
-      return table !== undefined || op?.type === "removeBlock" || op?.type === "mergeParagraphs" ? [s.id, op, inverse, s.anchor.start.blockId] : [];
+      return table !== undefined || op?.type === "removeBlock" || op?.type === "mergeParagraphs" ? [s.id, op, inverse, s.anchor.start.blockId, s.anchor.start.offset === 0, s.structural!.blockId, s.structural!.ends?.join()] : [];
     });
     if (tables.size > 0) for (const b of blocks) if (b.kind === "table" && tables.has(b.id)) key.push(shapeOf(b.rows));
     return key;
   };
 
-  /** Typing doesn't change what is shown where, so it is worked out only when blocks or
+  /** For a group that typing can change: the text near it, and where its suggestions are in that. */
+  const textKeyOf = (blocks: readonly unknown[], which: readonly Suggestion[]): unknown[] => [...blocks, ...which.map((s) => s.anchor.start.offset)];
+  const isLooseSame = (doc: Document, { suggestions }: ReviewLayer, { at, ids, key }: NonNullable<typeof made>["loose"]): boolean =>
+    at.length === 0 || same(textKeyOf(at.map((i) => doc.blocks[i]), suggestions.filter((s) => ids.has(s.id))), key);
+
+  /** Typing elsewhere doesn't change what is shown where, so it is worked out only when blocks or
    *  suggestions come or go, and then only for what is near them. */
   const planOf = (doc: Document, review: ReviewLayer): Plan | undefined => {
     const key = keyOf(review.suggestions, doc.blocks);
     if (key.length === 0) return (made = undefined);
-    if (!made || made.ids.length !== doc.blocks.length || !same(key, made.key) || doc.blocks.some((b, i) => b.id !== made!.ids[i])) {
+    if (!made || made.ids.length !== doc.blocks.length || !same(key, made.key) || doc.blocks.some((b, i) => b.id !== made!.ids[i]) || !isLooseSame(doc, review, made.loose)) {
       const from = deletedBlocks(doc, review);
       const all = [...from.values(), ...review.suggestions.filter((s) => rowTakenFrom(s) !== undefined)];
       const plan: Plan = { after: new Map(), tables: new Set(), rows: new Map() };
-      const groups = new Map<string, { key: unknown[]; shown: Shown }>();
+      const groups = new Map<string, Group>();
+      const [looseBlocks, ids] = [new Set<Block>(), new Set<string>()];
       for (const { which, blocks } of all.length > 0 ? groupsOf(doc, all) : []) {
         const own = [...keyOf(which, blocks), ...blocks.map((b) => b.id)];
         const name = which[0]!.id;
         const kept = made?.groups.get(name);
-        const group = kept && same(kept.key, own) ? kept : { key: own, shown: shownIn(withDeleted({ ...doc, blocks }, review, which).blocks, from, blocks, which) };
+        const text = textKeyOf(blocks, which);
+        const group = kept && same(kept.key, own) && (!kept.shown.isLoose || same(kept.text, text)) ? kept : { key: own, text, shown: shownIn(withDeleted({ ...doc, blocks: blocks.map(marked) }, review, which).blocks, from, blocks, which) };
         groups.set(name, group);
+        if (group.shown.isLoose) {
+          for (const b of blocks) looseBlocks.add(b);
+          for (const s of which) ids.add(s.id);
+        }
         for (const { at, item, table } of group.shown.after) {
           const items = plan.after.get(at);
           if (items) items.push(item);
@@ -220,13 +344,20 @@ export function createDeletedView(): DeletedView {
         }
         for (const [id, rows] of group.shown.rows) plan.rows.set(id, rows);
       }
-      made = { ids: doc.blocks.map((b) => b.id), key, plan, groups };
+      const at = looseBlocks.size > 0 ? doc.blocks.flatMap((b, i) => (looseBlocks.has(b) ? [i] : [])) : [];
+      made = { ids: doc.blocks.map((b) => b.id), key, plan, groups, loose: { at, ids, key: textKeyOf(at.map((i) => doc.blocks[i]), review.suggestions.filter((s) => ids.has(s.id))) } };
     }
     return made.plan.after.size + made.plan.rows.size > 0 ? made.plan : undefined;
   };
 
+  let numbered = "";
+  const nameOf = (parts: ReadonlyMap<string, number>): string => [...parts].join(" ");
+
   return {
-    changed: (doc, review) => planOf(doc, review) !== last,
+    changed: (doc, review) => {
+      const plan = planOf(doc, review);
+      return plan !== last || (plan !== undefined && nameOf(numberedParts(doc, review, plan)) !== numbered);
+    },
     of(model, review) {
       const plan = (last = planOf(model, review));
       if (!plan) return undefined;
@@ -234,13 +365,19 @@ export function createDeletedView(): DeletedView {
       const deleted = new Map<string, Struck>();
       const struckBy = (s: Suggestion): Struck => ({ id: s.id, color: colorForId(s.author.id) });
       const parts = new Map<string, Part>();
+      const added = newBlocks(model, review);
+      const numberAt = numberedParts(model, review, plan);
+      numbered = nameOf(numberAt);
+      /** The parts whose number goes, and those that have it. */
+      const lost = new Map<string, Struck>();
+      const kept = new Set<string>();
 
       return ({ doc, ranges, entries }) => {
         /** A paragraph as the ones that it was joined of, with what was deleted between them. */
         const divided = (p: Paragraph, items: readonly Item[]): Block[] => {
           const length = textOfRuns(p.runs).length;
           const seams: number[] = [];
-          for (const x of items) if ("style" in x) seams.push(Math.min(length, Math.max(seams.at(-1) ?? 0, toShownOffset(ranges.get(p.id), offsets.get(x.s.id) ?? length))));
+          for (const x of items) if ("style" in x) seams.push(Math.min(length, Math.max(seams.at(-1) ?? 0, toShownOffset(ranges.get(p.id), x.from ?? offsets.get(x.s.id) ?? length))));
           if (seams.length === 0) return [p];
           const { sectionBreak, ...style } = p.style;
           const part = (i: number, own: ParaStyle): Paragraph => {
@@ -253,6 +390,10 @@ export function createDeletedView(): DeletedView {
             if (!("style" in x)) return [];
             i++;
             const id = `~${p.id}~${i}`;
+            const at = numberAt.get(p.id) ?? 0;
+            if (at > 0 && i === 1) lost.set(p.id, struckBy(x.s));
+            if (at === i) kept.add(id);
+            else lost.set(id, struckBy(x.s));
             parts.set(id, { id: p.id, from: seams[i - 1]!, s: struckBy(x.s) });
             return [{ ...part(i, x.style), id }];
           })];
@@ -286,20 +427,20 @@ export function createDeletedView(): DeletedView {
           });
           return out;
         };
-        return { doc: { ...doc, blocks: arranged(doc.blocks) }, uncounted: (id) => id.startsWith("~"), place: (tree) => place(tree, deleted, parts, new Map([...plan.rows].map(([id, rows]) => [id, rows.map((r) => r.s && struckBy(r.s))]))) };
+        return { doc: { ...doc, blocks: arranged(doc.blocks) }, isGone: (id) => lost.has(id) || (id.startsWith("~") && !kept.has(id)), isNew: (id) => added.has(id), place: (tree) => place(tree, deleted, parts, lost, new Map([...plan.rows].map(([id, rows]) => [id, rows.map((r) => r.s && struckBy(r.s))]))) };
       };
     },
   };
 }
 
 /** Kept with those that the engine keeps: where the letters are is known by the fragment. */
-const later = new WeakMap<InlineFragment[], { from: number; fragments: InlineFragment[] }>();
+const later = new WeakMap<InlineFragment[], { id: string; from: number; fragments: InlineFragment[] }>();
 
 /** A line of a part of a paragraph as one of the whole. */
-function lineFrom(l: LineBox, from: number): LineBox {
+function lineFrom(l: LineBox, { id, from }: Part): LineBox {
   let kept = later.get(l.fragments);
-  if (kept?.from !== from) {
-    kept = { from, fragments: l.fragments.map((f) => ({ ...f, startOffset: f.startOffset + from, endOffset: f.endOffset + from })) };
+  if (kept?.from !== from || kept.id !== id) {
+    kept = { id, from, fragments: l.fragments.map((f) => ({ ...f, blockId: id, startOffset: f.startOffset + from, endOffset: f.endOffset + from })) };
     later.set(l.fragments, kept);
   }
   return { ...l, fragments: kept.fragments, ...(l.emptyOffset !== undefined ? { emptyOffset: l.emptyOffset + from } : {}) };
@@ -334,7 +475,7 @@ function rowsApart(b: PlacedBlock, by: readonly (Struck | undefined)[], parts: R
 }
 
 /** Takes what is deleted out of the pages, and gives the parts of a paragraph its name and places. */
-function place(tree: LayoutTree, deleted: ReadonlyMap<string, Struck>, parts: ReadonlyMap<string, Part>, rows: ReadonlyMap<string, readonly (Struck | undefined)[]>): void {
+function place(tree: LayoutTree, deleted: ReadonlyMap<string, Struck>, parts: ReadonlyMap<string, Part>, lost: ReadonlyMap<string, Struck>, rows: ReadonlyMap<string, readonly (Struck | undefined)[]>): void {
   const divided = new Set([...parts.values()].map((x) => x.id));
   const last = new Map<string, { chunk: PlacedBlock; lines: number; part: string }>();
   const visit = (blocks: PlacedBlock[]): PlacedBlock[] => blocks.filter((b) => {
@@ -344,11 +485,13 @@ function place(tree: LayoutTree, deleted: ReadonlyMap<string, Struck>, parts: Re
       const name = b.blockId;
       const id = part?.id ?? name;
       const before = last.get(id);
+      const struck = lost.get(name)?.color;
+      if (b.marker && struck) b.marker = { ...b.marker, struck };
       if (part) {
         const isNext = before?.part !== name;
         if (isNext && before) before.chunk.joined = part.s;
         b.blockId = id;
-        b.lines = b.lines.map((l) => lineFrom(l, part.from));
+        b.lines = b.lines.map((l) => lineFrom(l, part));
         b.firstLineIndex = before?.lines ?? b.firstLineIndex;
       }
       last.set(id, { chunk: b, lines: b.firstLineIndex + b.lines.length, part: name });

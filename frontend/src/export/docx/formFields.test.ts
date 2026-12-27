@@ -214,6 +214,76 @@ describe("a click in a form", () => {
   });
 });
 
+describe("a list of a form", () => {
+  const listOf = (names: string[], state = ""): string => field("FORMDROPDOWN", data("List", `<w:ddList>${state}${names.map((n) => `<w:listEntry w:val="${n}"/>`).join("")}</w:ddList>`));
+  const days = Array.from({ length: 31 }, (_, i) => String(i + 1));
+  const chosen = (n: number): string => (n ? `<w:result w:val="${n}"/>` : "");
+  const ann = { id: "ann", firstName: "Ann", lastName: "" };
+
+  it("can have entries that begin with each other", () => {
+    const doc = open(p(listOf(days)));
+    const [id] = forms(doc)[0]!;
+    days.forEach((day, n) => {
+      const now = run(doc, setSdtContent(id, day), at(doc, 0, 0));
+      expect(saved(now), day).toBe(p(listOf(days, chosen(n))));
+      expect(writeDocx(now).warnings, day).toEqual([]);
+    });
+  });
+
+  it("has both choices while the new one is suggested, whatever they begin with", async () => {
+    for (const [from, to] of [[0, 10], [10, 0], [0, 1], [1, 11], [21, 1], [10, 20]] as const) {
+      const doc = open(p(t("Day "), listOf(days, chosen(from)), t(".")));
+      const edit = setSdtContent(forms(doc)[0]![0], days[to]!)({ doc, selection: { anchor: at(doc, 0, 0), focus: at(doc, 0, 0) } } as never)!;
+      const { core, reviewOps } = intercept(edit, emptyReview("d"), doc, ann, 1)!;
+      const review = reviewOps.reduce((r, op) => applyReviewOp(r, op).layer, emptyReview("d"));
+      const { bytes, warnings } = await runExport(applyOps(doc, core.ops), "docx", {}, undefined, undefined, review);
+      expect(warnings).toEqual([]);
+      const said = (how: "accept" | "reject"): string[] => lines(runImport(settle(bytes, how)).doc);
+      expect([said("reject"), said("accept")], `${days[from]} to ${days[to]}`).toEqual([[`Day ${days[from]}.`], [`Day ${days[to]}.`]]);
+      expect((xmlOf(settle(bytes, "accept")).match(/<w:ffData>/g) ?? []).length).toBe(1);
+    }
+  });
+
+  it("is written in no time, whatever a stranger has put in it", () => {
+    const a = (n: number): string => "a".repeat(n);
+    for (const names of [["a", "aa", "aaa"], Array.from({ length: 400 }, (_, i) => a(i + 1))]) {
+      const doc = open(p(listOf(names)));
+      const { style } = [...paragraphsOf(doc)][0]!.runs[0]!;
+      for (const more of [`${a(60)}b`, `${a(5000)}b`]) {
+        const now = applyOps(doc, [{ type: "insertRuns", at: at(doc, 0, 1), runs: [{ text: more, style }] }]);
+        const began = performance.now();
+        expect(writeDocx(now).warnings.map((x) => x.code)).toEqual(["form-field-text"]);
+        expect(performance.now() - began).toBeLessThan(2000);
+      }
+    }
+  });
+
+  it("without entries stays one", () => {
+    const body = p(t("A "), field("FORMDROPDOWN", data("List", "<w:ddList/>")), t("."));
+    const doc = open(body);
+    expect(saved(doc)).toBe(body);
+    expect(writeDocx(doc).warnings).toEqual([]);
+  });
+});
+
+describe("two people at one field at the same moment", () => {
+  /** What both leave: each has taken out what was there, and put in their own. */
+  const both = (body: string, first: string, second: string): Document => {
+    const doc = open(body);
+    const { id, runs } = [...paragraphsOf(doc)][0]!;
+    const { text: old, style } = runs[0]!;
+    return applyOps(doc, [{ type: "insertRuns", at: { blockId: id, offset: 0 }, runs: [{ text: first + second, style }] }, { type: "deleteRange", blockId: id, start: first.length + second.length, end: first.length + second.length + old.length }]);
+  };
+  it("leave one box, as the last one says", () => {
+    expect(saved(both(p(box("a")), "\u2612", "\u2612"))).toBe(p(box("a", "<w:checked/>")));
+    expect(saved(both(p(box("a", "<w:checked/>")), "\u2612", "\u2610"))).toBe(p(box("a", `<w:checked w:val="0"/>`)));
+  });
+  it("leave one choice, the last one", () => {
+    expect(saved(both(p(list()), "Red", "Blue"))).toBe(p(list(`<w:result w:val="1"/>`)));
+    expect(saved(both(p(list()), "Blue", "Blue"))).toBe(p(list(`<w:result w:val="1"/>`)));
+  });
+});
+
 describe("tracked changes in a form", () => {
   const ann = { id: "ann", firstName: "Ann", lastName: "" };
   const body = p(t("Dear "), box("a"), t(" sir, "), text(t("Ada Bell")), t(" of "), list(), t(" writes."));

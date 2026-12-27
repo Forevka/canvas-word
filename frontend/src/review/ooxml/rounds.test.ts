@@ -106,7 +106,7 @@ describe("a reviewed document, opened and saved again and again", () => {
       const look = (): string => pick(["", "", "", "<w:b/>", "<w:i/>"]);
       const text = (rPr = look()): string => r(`${pick(["red", "blue", "green"])}${words++} `, rPr);
       const changedLook = (): string => r(`look${words++} `, `<w:b/><w:rPrChange ${by(who(), when())}><w:rPr>${pick(["", "<w:i/>"])}</w:rPr></w:rPrChange>`);
-      const piece = (): string => pick([text, text, () => box(p(text()), inLine), () => mine("ins", text(), who(), when()), () => mine("del", text(), who(), when()), changedLook, () => mark(marks++, `m${marks}`, text())])();
+      const piece = (): string => pick([text, text, () => box(p(text()), inLine), () => box(p(text() + box(p(text()), inLine) + text()), inLine), () => mine("ins", text(), who(), when()), () => mine("del", text(), who(), when()), changedLook, () => mark(marks++, `m${marks}`, text())])();
       const line = (): string => Array.from({ length: 1 + dice(4) }, piece).join("");
       const paragraph = (): string => {
         const [a, d, style] = [who(), when(), styled(pick(names))];

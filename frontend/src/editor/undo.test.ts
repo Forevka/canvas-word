@@ -1,4 +1,4 @@
-import { applyOps, transformBoth, type Document, type Op, type Paragraph } from "@cw/shared";
+import { applyOps, transformBoth, type Document, type Op, type Paragraph, type SdtProps } from "@cw/shared";
 import { applyEdit, restoreBookmarks } from "@cw/shared";
 import { describe, expect, it } from "vitest";
 import { UndoManager } from "./undo";
@@ -122,6 +122,54 @@ describe("undo next to collaborators", () => {
       e.redo();
       expect(e.doc.bookmarks!.price).toEqual(theirs);
     });
+  });
+
+  it("leaves a box or a choice as somebody else has set it since", () => {
+    const props = (text: string): SdtProps => ({ type: "dropDown", placeholder: false, tag: text });
+    const e = new Editor();
+    const start = (e.doc = { ...e.doc, sdts: { choice: props("abc") } });
+    /** What setSdtContent does. */
+    const choose = (text: string): Op[] => {
+      const { length } = (e.doc.blocks[0] as Paragraph).runs.map((r) => r.text).join("");
+      return [del(0, length), ins(0, text), { type: "setSdtProps", id: "choice", props: props(text) }];
+    };
+    e.edit(...choose("Red"));
+    e.undo();
+    e.redo();
+    e.remote(...choose("Blue"));
+    e.edit(ins(0, "1", "q"));
+    e.undo();
+    for (const again of [() => e.undo(), () => e.redo(), () => e.undo()]) {
+      again();
+      expect([e.text().split("|")[0], e.doc.sdts!.choice!.tag]).toEqual(["Blue", "Blue"]);
+    }
+    // with nobody else there it is put back
+    e.doc = start;
+    e.edit(...choose("Red"));
+    e.undo();
+    expect([e.text(), e.doc.sdts!.choice!.tag]).toEqual(["abc|xyz", "abc"]);
+  });
+
+  it.each(["R", "Red", "Reddish"])("leaves a choice as somebody else has set it since, and undoes what is behind it in its place: %s", (mine) => {
+    const props = (text: string): SdtProps => ({ type: "dropDown", placeholder: false, tag: text });
+    const e = new Editor();
+    e.doc = { ...e.doc, sdts: { choice: props("abc") } };
+    const choose = (before: string, text: string): Op[] => [del(0, before.length), ins(0, text), { type: "setSdtProps", id: "choice", props: props(text) }];
+    e.edit(ins(3, " hello world"));
+    e.edit(...choose("abc", mine));
+    e.remote(...choose(mine, "Blue"));
+    const shown = (): string => e.text().split("|")[0]!;
+    e.undo();
+    expect(shown()).toBe("Blue hello world");
+    e.undo();
+    expect(shown()).toBe("Blue");
+    e.redo();
+    expect(shown()).toBe("Blue hello world");
+    e.redo();
+    expect(shown()).toBe("Blue hello world");
+    e.undo();
+    e.undo();
+    expect([shown(), e.doc.sdts!.choice!.tag]).toEqual(["Blue", "Blue"]);
   });
 
   it("does nothing to an entry when nobody else edited", () => {

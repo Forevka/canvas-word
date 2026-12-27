@@ -147,6 +147,9 @@ const isColumnBreak = (change: XmlEl): boolean => {
   const inside = elsOf(change).flatMap((c) => (c.tagName === "w:r" ? elsOf(c).filter((x) => x.tagName !== "w:rPr") : [c]));
   return inside.length === 1 && inside[0]!.tagName === "w:br" && attrOf(inside[0], "w:type") === "column";
 };
+const isBreak = (n: XmlEl): boolean => n.tagName === "w:br" && ["page", "column"].includes(attrOf(n, "w:type") ?? "");
+const hasBreak = (n: XmlEl): boolean => elsOf(n).some((c) => isBreak(c) || (!DRAWINGS.includes(c.tagName) && hasBreak(c)));
+const BREAKS = ["review-breaks", "Page breaks that were added or removed in tracked changes were accepted as they are."] as const;
 const EQUATIONS = "Tracked changes within equations, and of some that are on a line of their own, were accepted.";
 /** What a run can have twice, once deleted and once added, and nothing else changed. */
 const TEXT = ["w:t", "w:delText", "w:tab", "w:br", "w:sym", "w:noBreakHyphen", "w:softHyphen"];
@@ -342,6 +345,7 @@ class Rewriter {
           if (this.row) return this.inlines(node.children, style, inside);
           if (hasPicture(node)) this.warn("review-images", "Images that were added or removed in tracked changes were accepted as they are.");
           if (isColumnBreak(node)) return [...node.children, ...this.point("columnIns", node)];
+          if (hasBreak(node)) this.warn(...BREAKS);
           // A formula that is all of its line stays there, and can't be tracked.
           if (this.lone && child(node, "m:oMathPara")) {
             this.warn("review-equations", EQUATIONS);
@@ -379,6 +383,30 @@ class Rewriter {
     this.warn("review-moves", "Text that was moved is shown as deleted in one place and added in the other.");
   }
 
+  /** The fields we are in, and what the changes were in which each began. */
+  private readonly fields: { by: ("ins" | "del")[]; separated: boolean; shown: boolean; partly: boolean }[] = [];
+  /** Only what a field shows is text here. Word may say that a field was added or deleted, but not
+   *  that this was, or a field shows nothing. */
+  private fieldsIn(r: XmlEl, inside: XmlEl[]): void {
+    const by = [...new Set(inside.map((n) => (n.tagName === "w:del" || n.tagName === "w:moveFrom" ? ("del" as const) : ("ins" as const))))];
+    for (const c of elsOf(r)) {
+      const last = this.fields.at(-1);
+      const type = c.tagName === "w:fldChar" ? attrOf(c, "w:fldCharType") : undefined;
+      if (type === "begin") this.fields.push({ by, separated: false, shown: false, partly: false });
+      else if (type === "separate" && last) last.separated = true;
+      else if (type === "end") {
+        const field = this.fields.pop();
+        if (field?.by.length && (!field.shown || field.partly)) this.warn("review-fields", "Some fields were added or deleted in tracked changes in a way that can't be shown. They are in the document as if nobody had changed them.");
+      } else if (TEXT.includes(c.tagName) || isEmbedded(c)) {
+        for (const field of this.fields.slice(-50)) { // Word allows 20 in each other
+          if (!field.separated) continue;
+          field.shown = true;
+          field.partly ||= !field.by.every((x) => by.includes(x));
+        }
+      }
+    }
+  }
+
   private run(r: XmlEl, style: string | undefined, inside: XmlEl[]): XmlChild[] {
     if (elsOf(r).some((c) => DRAWINGS.includes(c.tagName) && has(c, ...CHANGES))) this.warn(...OUTSIDE);
     const deleted = inside.some((n) => n.tagName === "w:del" || n.tagName === "w:moveFrom");
@@ -389,9 +417,12 @@ class Rewriter {
         r.children = r.children.filter((c) => !isEl(c) || !isPicture(c));
         // If it can't be kept, its picture doesn't come back in its place.
         for (const c of elsOf(r)) if (isEmbedded(c)) c.attributes[WENT] = "1";
+        if (hasBreak(r)) this.warn(...BREAKS);
+        r.children = r.children.filter((c) => !isEl(c) || !isBreak(c));
       }
       for (const c of elsOf(r)) c.tagName = { "w:delText": "w:t", "w:delInstrText": "w:instrText" }[c.tagName] ?? c.tagName;
     }
+    if (!this.row) this.fieldsIn(r, inside);
     const out: XmlChild[] = [];
     const comment = child(r, "w:commentReference");
     if (comment) {
@@ -474,6 +505,9 @@ interface WordComment {
   done?: boolean;
 }
 
+/** The key of a comment. In a damaged file several can have the same id: `n` is which of them. */
+const commentKey = (id: string, n: number): string => (n === 0 ? id : `${id}\n${n}`);
+
 function readComments(archive: Archive, part: string): Map<string, WordComment> {
   const rels = parseRelationships(archive.text(relsPartFor(part)) ?? "<Relationships/>", part);
   const file = (type: string): string | undefined => {
@@ -483,11 +517,14 @@ function readComments(archive: Archive, part: string): Map<string, WordComment> 
   const out = new Map<string, WordComment>();
   const xml = file("comments");
   const root = xml === undefined ? undefined : child(parsePart(xml, "comments.xml"), "w:comments");
+  const sameId = new Map<string, number>();
   for (const c of root ? elsOf(root).filter((n) => n.tagName === "w:comment") : []) {
     const paragraphs = elsOf(c).filter((n) => n.tagName === "w:p");
     const body: Run[] = paragraphs.flatMap((p, i) => [...(i > 0 ? [plainRun("\n")] : []), ...runsOf(p)]);
     const id = attrOf(c, "w:id") ?? "";
-    out.set(id, {
+    const n = sameId.get(id) ?? 0;
+    sameId.set(id, n + 1);
+    out.set(commentKey(id, n), {
       paraId: attrOf(paragraphs.at(-1), "w14:paraId")?.toUpperCase(),
       comment: { id: freshId(), author: userOf(attrOf(c, "w:author")), body: body.length ? body : [plainRun("")], createdAt: timeOf(attrOf(c, "w:date")) },
     });
@@ -633,8 +670,15 @@ function build(imported: Document, marks: Mark[], prefix: string, comments: Map<
   // Comments. Replies are comments of their own in Word, at the same place.
   const threads = new Map<string, CommentThread>();
   const roots = new Map([...comments.values()].flatMap((c) => (c.paraId ? [[c.paraId, c] as const] : [])));
+  const placed = new Map<string, number>(); // by id, which of its comments had the last place
   for (const [n, m] of marks.entries()) {
-    const c = m.kind === "comment" ? comments.get(m.ref!) : undefined;
+    let c: WordComment | undefined;
+    if (m.kind === "comment") {
+      const last = placed.get(m.ref!) ?? -1;
+      const now = comments.has(commentKey(m.ref!, last + 1)) ? last + 1 : Math.max(last, 0);
+      placed.set(m.ref!, now);
+      c = comments.get(commentKey(m.ref!, now));
+    }
     const anchor = at.get(n);
     if (!c || !anchor || (c.parent && roots.has(c.parent))) continue;
     threads.set(c.comment.id, { id: freshId(), anchor, status: c.done ? "resolved" : "open", comments: [c.comment] });
