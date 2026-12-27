@@ -10,7 +10,7 @@ import { insertedSpacing, isCollapsed, BAND_CONTAINERS } from "@cw/shared";
 import type { Container, ImagePropsPatch, Op, SectionGeometry, ShapePropsPatch, TablePropsPatch } from "@cw/shared";
 import { applyOp, sliceRuns, applyStylePatchToRuns, mapTextInRuns, splitRunsAt, normalizeRuns, ptToPx, pxToPt, containerOf, containerBlocks, containerListOf, locateImage, locateEquation, locateShape, locateBlock, tableById, freshId } from "@cw/shared";
 import { inSdt, innermostSdtId, isFormField, pushSdt, removeSdt, ancestryThrough, filledSdtStyle, FORM_BLANK, holdsEmptySdt } from "@cw/shared";
-import { buildTableGrid, cellsInRect, gridOriginOfCell, lineOpFor, linesOf, mergeRows, normalizeRect, rebuildRows, unmergeRows, withTableLines } from "@cw/shared";
+import { buildTableGrid, cellsInRect, effectiveFractions, PLAIN_LINK, gridOriginOfCell, lineOpFor, linesOf, mergeRows, normalizeRect, rebuildRows, unmergeRows, withTableLines } from "@cw/shared";
 import type { CellSelection } from "./state";
 import {
   blockById,
@@ -350,7 +350,7 @@ export function insertText(text: string, origin: TransactionOrigin = "typing"): 
     // What stands beside it is what is there once the selection is gone.
     const block = blockById(state.doc, base.at.blockId);
     const left = base.ops.length > 0 ? blockById(applyOps(state.doc, base.ops), base.at.blockId) : block;
-    const inherited = block && left ? besideForm(state.doc, block, typingStyleAt(left.runs, base.at.offset)) : undefined;
+    const inherited = block && left ? besideForm(state.doc, block, styleBehind(state.doc, block, left.runs, base.at.offset)) : undefined;
     // Latin, digits and signs typed behind Hebrew aren't from the right because what is before them is.
     let typed = inherited;
     if (typed?.rtl && !hasRtlChars(text)) {
@@ -363,6 +363,17 @@ export function insertText(text: string, origin: TransactionOrigin = "typing"): 
     base.ops.push(op);
     return tr(base.ops, caret(base.at.blockId, base.at.offset + text.length), origin);
   };
+}
+
+/** The style for what comes at `offset`: as typingStyleAt, but a link ends where its text does. */
+function styleBehind(doc: EditorState["doc"], p: Paragraph, runs: Run[], offset: number): CharStyle | undefined {
+  const style = typingStyleAt(runs, offset);
+  if (style?.link === undefined || (offset > 0 && styleOfCharAt(runs, offset)?.link === style.link)) return style;
+  const { link: _, charStyleId, carried, ...rest } = style;
+  // One from a Word file has the look of a link of its own.
+  if (style.underline) return { ...rest, underline: false, color: styleColor(doc, p) };
+  const { [PLAIN_LINK]: __, ...kept } = carried ?? {};
+  return { ...rest, ...(charStyleId !== undefined ? { charStyleId } : {}), ...(Object.keys(kept).length > 0 ? { carried: kept } : {}) };
 }
 
 /** What is typed right beside a box or a choice of a form isn't in it, nor is what is typed in a
@@ -1640,7 +1651,7 @@ function fieldResultRuns(spec: FieldSpec, baseStyle: CharStyle, id: string, doc:
 
 export const fieldBaseStyle = (doc: EditorState["doc"], blockId: string, offset: number): CharStyle | undefined => {
   const block = blockById(doc, blockId);
-  return block && typingStyleAt(block.runs, offset);
+  return block && styleBehind(doc, block, block.runs, offset);
 };
 
 /** Insert a built-in field at the caret: register its FieldDef and insert the
@@ -1797,7 +1808,7 @@ export function insertContentControl(type: SdtType, props: Partial<SdtProps> = {
     const at = isCollapsed(sel) ? sel.focus : orderedRange(state, sel)[0];
     const block = blockById(state.doc, at.blockId);
     if (!block) return null;
-    const inherited = typingStyleAt(block.runs, at.offset) ?? DEFAULT_CELL_CHAR;
+    const inherited = styleBehind(state.doc, block, block.runs, at.offset) ?? DEFAULT_CELL_CHAR;
     const isCheckbox = type === "checkbox";
     if (!isCheckbox) full.placeholder = true;
     ops.push({ type: "setSdtProps", id, props: full });
@@ -2157,7 +2168,7 @@ export function insertFootnoteCmd(): Command {
 
     const noteId = `fn_${freshBlockId()}`;
     const block = blockById(state.doc, at.blockId)!;
-    const inherited = typingStyleAt(block.runs, at.offset) ?? DEFAULT_CELL_CHAR;
+    const inherited = styleBehind(state.doc, block, block.runs, at.offset) ?? DEFAULT_CELL_CHAR;
     ops.push({
       type: "insertText",
       at,
@@ -2208,7 +2219,7 @@ export function insertEndnoteCmd(): Command {
 
     const noteId = `en_${freshBlockId()}`;
     const block = blockById(state.doc, at.blockId)!;
-    const inherited = typingStyleAt(block.runs, at.offset) ?? DEFAULT_CELL_CHAR;
+    const inherited = styleBehind(state.doc, block, block.runs, at.offset) ?? DEFAULT_CELL_CHAR;
     const baseNoteStyle = { ...inherited, verticalAlign: undefined, link: undefined };
     ops.push({
       type: "insertText",
@@ -2722,7 +2733,7 @@ export function insertTable(rows: number, cols: number): Command {
     const sel = state.selection;
     if (!sel) return null;
     const block = blockById(state.doc, sel.focus.blockId);
-    const style = (block ? typingStyleAt(block.runs, sel.focus.offset) : undefined) ?? {
+    const style = (block ? styleBehind(state.doc, block, block.runs, sel.focus.offset) : undefined) ?? {
       fontFamily: "Georgia, serif",
       fontSizePx: 16,
       bold: false,
@@ -3623,6 +3634,20 @@ export function deleteImage(blockId: string): Command {
   };
 }
 
+/** How wide a picture can be in the cell that has this paragraph. Null: it isn't in one. */
+export function cellRoomPx(doc: EditorState["doc"], blockId: string): number | null {
+  const loc = locateParagraph(doc, blockId);
+  if (loc?.kind !== "cell") return null;
+  const table = containerBlocks(doc, loc.where)[loc.bi] as TableBlock;
+  const slot = buildTableGrid(table).slots[loc.ri]?.find((s) => s?.ri === loc.ri && s.ci === loc.ci);
+  if (!slot) return null;
+  const { pageWidthPx, marginPx } = doc.section;
+  const width = table.preferredWidth?.type === "px" ? table.preferredWidth.value : pageWidthPx - marginPx.left - marginPx.right;
+  const share = effectiveFractions(table).slice(slot.originCol, slot.originCol + slot.colSpan).reduce((a, b) => a + b, 0);
+  const { left, right } = slot.cell.margin ?? { left: 7.2, right: 7.2 };
+  return Math.max(8, width * share - left - right);
+}
+
 /** Insert an image INSIDE the caret's table cell (after the caret paragraph). */
 export function insertImageInCell(src: string, widthPx: number, heightPx: number, mediaId?: string): Command {
   return (state) => {
@@ -3633,13 +3658,14 @@ export function insertImageInCell(src: string, widthPx: number, heightPx: number
     const table = containerBlocks(state.doc, loc.where)[loc.bi] as TableBlock;
     const row = table.rows[loc.ri]!;
     const cell = row.cells[loc.ci]!;
+    const scale = Math.min(1, cellRoomPx(state.doc, sel.focus.blockId)! / widthPx);
     const img: ImageBlock = {
       kind: "image",
       id: freshBlockId(),
       revision: 0,
       src,
-      widthPx,
-      heightPx,
+      widthPx: widthPx * scale,
+      heightPx: heightPx * scale,
       align: "center",
       ...insertedSpacing(cell.blocks[loc.pi] as Paragraph),
     };

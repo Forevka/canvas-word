@@ -178,6 +178,9 @@ This version is for people who write long and shared documents: a thesis, a repo
   small picture or line has a line of at least the height of text, and thick outlines and shadows have their room
   (`effectAbovePx`, `effectBelowPx`). Space before a paragraph also counts at the top of a column that begins below something else.
   Line spacing is kept exactly: rounded, it put the end of a page up to 2 pt too low.
+- **Headers and footers are half an inch from the edge of the paper** if they don't say otherwise, as Word and the saved file have it. They were in
+  the middle of the margin, and a tall one at the edge, where most printers can't print. And each page's text begins below that page's
+  own header: with a different first page, all pages left room for the tallest one.
 - **Letters are as far apart as in Word.** Word kerns text only where the file asks for it (`w:kern`, "Kerning at/above" in the
   font dialog), and draws no ligatures. Here every text was kerned, so pairs such as "AV" and "To" were closer together, lines up to 6 pt
   narrower than in Word, and some ended at another word. Now `kerningMinPx` decides, in the editor, in PDFs and on a server alike.
@@ -300,6 +303,10 @@ This version is for people who write long and shared documents: a thesis, a repo
     `head`, and what is done to a suggestion while a version is being restored
 
 ### Fixed
+- **A link ends where its text does.** Everything that was typed after a link at the end of a line belonged to it, the next paragraphs
+  too. In a saved Word file links are blue and underlined now, as they are here; one that isn't in the file it came from stays as it was.
+- **A picture in a table cell is as large in a Word file as one sees it.** One wider than its cell was made smaller here only, and
+  cut off in Word.
 - **The Tab key puts in a tab.** Outside lists and tables it left the document, and what was typed next was lost or pressed a
   button. As in Word, at the start of a paragraph it indents the first line and then the whole paragraph, Shift+Tab
   takes that back, several selected paragraphs are indented together, and a numbered heading becomes one of the next level.

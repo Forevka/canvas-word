@@ -199,6 +199,7 @@ import {
   keepingFormField,
   overPlaceholder,
   selectedTemporary,
+  cellRoomPx,
   selectedFormField,
   splitAtFormField,
 } from "./editor/commands";
@@ -3577,7 +3578,7 @@ export function createEditor(
   const deleteSelected = (): void => (selectedObject ? deleteSelectedObjectInternal() : dispatch(keepingFormField(deleteBackward(), mode === "suggest")));
 
   const paste = (pasted: Pasted, plain = false): void => {
-    dispatch(insertPasted(pasted, { citations: takesCitations(), plain, maxImageWidthPx: contentWidth() }));
+    dispatch(insertPasted(pasted, { citations: takesCitations(), plain, maxImageWidthPx: (selection && cellRoomPx(doc, selection.focus.blockId)) ?? contentWidth() }));
   };
 
   const pastePlain = (text: string): void => {

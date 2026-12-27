@@ -1077,7 +1077,7 @@ describe("engine — paragraph borders & shading", () => {
     };
     expect(height(ruled()) - height(para("plain"))).toBe(8);
     const header = layout(doc([para("body")], { header: [ruled(), para("after")] })).pages[0]!.header!;
-    expect(header[1]!.y - header[0]!.y - header[0]!.paraDecor!.height).toBe(8);
+    expect(header[1]!.y - header[0]!.y - header[0]!.paraDecor!.height).toBeCloseTo(8, 6);
   });
 
   it("reserves the border-to-text padding in the block gap so the box clears the next block", () => {

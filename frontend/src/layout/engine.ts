@@ -1583,22 +1583,19 @@ function anchoredAt(a: Standing, s: SectionProps, page: Pick<Page, "heightPx" | 
   return { x: fromX + a.offsetXPx + (free?.x ?? 0), y: fromY + a.offsetYPx + (free?.y ?? 0) };
 }
 
+/** How far a header or footer that doesn't say so is from the edge of the paper, as in Word. */
+const BAND_DISTANCE_PX = 48;
+
 /** Top Y of the header band. Word anchors the header's TOP edge at w:header from
- *  the page top (the band grows down); absent that, center it in the top margin. */
-function headerBandTop(s: SectionProps, bandHeight: number): number {
-  if (s.headerDistancePx !== undefined) return s.headerDistancePx;
-  return Math.max(8, (s.marginPx.top - bandHeight) / 2);
-}
+ *  the page top (the band grows down). */
+const headerBandTop = (s: SectionProps, _bandHeight: number): number => s.headerDistancePx ?? BAND_DISTANCE_PX;
 
 const headerSheet = (s: SectionProps): Sheet => ({ s, top: s.headerDistancePx });
 
 /** Top Y of the footer band. Word anchors the footer's BOTTOM edge at w:footer
  *  from the page bottom (the band grows up), so a tall footer sits higher than a
- *  bottom-flush one; absent that, center it in the bottom margin. */
-function footerBandTop(s: SectionProps, bandHeight: number): number {
-  if (s.footerDistancePx !== undefined) return s.pageHeightPx - s.footerDistancePx - bandHeight;
-  return s.pageHeightPx - Math.max(8, (s.marginPx.bottom - bandHeight) / 2) - bandHeight;
-}
+ *  bottom-flush one. */
+const footerBandTop = (s: SectionProps, bandHeight: number): number => s.pageHeightPx - (s.footerDistancePx ?? BAND_DISTANCE_PX) - bandHeight;
 
 /** The page number of each entry of a table of contents: its width, and the room that the entry's last line leaves for it. */
 interface TocNumbers {
@@ -1640,17 +1637,22 @@ function layoutDocument(
   // representative page numbers (the real per-page band layout happens after
   // the walk — actual heights can only be ≤ the estimate's digit width).
   // `bandLimit` is there if they would leave no room for the text: no more of each is shown then.
-  const bandBoxCache = new Map<SectionProps, { top: number; bottom: number; bandLimit?: number }>();
+  // The text of a page begins below that page's own header, as in Word: `shown` is what the page
+  // has of the first-page, even-page and ordinary ones. Without it: the room there is on every page.
+  type Shown = readonly (typeof BAND_KEYS)[number][];
+  const bandBoxCache = new Map<SectionProps, Map<string, { top: number; bottom: number; bandLimit?: number }>>();
   let bandProbeCache: PrepareCache | null = null;
-  const contentBoxOf = (s: SectionProps): { top: number; bottom: number; bandLimit?: number } => {
-    const hit = bandBoxCache.get(s);
+  const contentBoxOf = (s: SectionProps, shown: Shown = BAND_KEYS): { top: number; bottom: number; bandLimit?: number } => {
+    const boxes = bandBoxCache.get(s) ?? new Map<string, { top: number; bottom: number; bandLimit?: number }>();
+    bandBoxCache.set(s, boxes);
+    const hit = boxes.get(shown.join());
     if (hit) return hit;
     let top = s.marginPx.top;
     let bottom = s.pageHeightPx - s.marginPx.bottom;
     let bandLimit: number | undefined;
     const all = (bands: (Block[] | undefined)[]): Block[][] => bands.flatMap((b) => (!b ? [] : paged ? paged.tallest(b, sections, s) : [b]));
-    const headers = all([s.header, s.headerFirst, s.headerEven]);
-    const footers = all([s.footer, s.footerFirst, s.footerEven]);
+    const headers = all(shown.filter((k) => k.startsWith("header")).map((k) => s[k]));
+    const footers = all(shown.filter((k) => k.startsWith("footer")).map((k) => s[k]));
     if (headers.length > 0 || footers.length > 0) {
       bandProbeCache ??= new PrepareCache();
       const cw = s.pageWidthPx - s.marginPx.left - s.marginPx.right;
@@ -1673,7 +1675,7 @@ function layoutDocument(
       bottom = Math.max(bottom, top + MIN_TEXT_HEIGHT_PX); // the margins alone can leave no room either
     }
     const box = { top, bottom, ...(bandLimit !== undefined ? { bandLimit } : {}) };
-    bandBoxCache.set(s, box);
+    boxes.set(shown.join(), box);
     return box;
   };
 
@@ -1873,7 +1875,18 @@ function layoutDocument(
     return 1 + (restarted?.sec.pageNumberStart ?? pages[index - 1]?.number ?? 0);
   };
   const pages: Page[] = [];
+  /** Is it the first page of the section it has, which can have a header of its own? */
+  const isFirstOf = (s: SectionProps, index: number): boolean => (index === 0 || pageSections[index - 1] !== s) && !startedMidPage.has(s);
+  const shownOn = (s: SectionProps, index: number, number: number): Shown =>
+    (["header", "footer"] as const).flatMap((kind) => pickBand(s, kind, isFirstOf(s, index), number % 2 === 0)?.source ?? []);
+  /** Between what header and footer the text of a page of this section is. */
+  const openPage = (index: number): void => {
+    const box = contentBoxOf(sec, shownOn(sec, index, numberOf(index)));
+    contentTop = box.top;
+    contentBottom = box.bottom;
+  };
   const mkPage = (): Page => {
+    openPage(pageSections.length);
     pageSections.push(sec);
     pageRegions.push([regionAt(contentTop, 0)]);
     noteWidth = contentWidth;
@@ -2067,9 +2080,6 @@ function layoutDocument(
       regions.pop(); // no room was left for it: the section begins on the new page
       startedMidPage.delete(sec);
     }
-    const box = contentBoxOf(sec);
-    contentTop = box.top;
-    contentBottom = box.bottom;
     page = mkPage();
     pages.push(page);
     setColumn(0);
@@ -2103,6 +2113,7 @@ function layoutDocument(
   /** Re-stamp the current (empty) page with the active section's geometry instead
    *  of leaving a blank page when a section starts at a fresh page boundary. */
   const restampEmptyPage = (): void => {
+    openPage(page.index);
     page.number = numberOf(page.index);
     page.widthPx = sec.pageWidthPx;
     page.heightPx = sec.pageHeightPx;
@@ -2538,7 +2549,7 @@ function layoutDocument(
   }
   /** What of the header the text of the page, or of the one after it, runs round, as in Word. */
   const headerFloats = (next = 0): Float[] => {
-    const first = !next && (page.index === 0 || pageSections[page.index - 1] !== sec) && !startedMidPage.has(sec);
+    const first = !next && isFirstOf(sec, page.index);
     const blocks = pickBand(sec, "header", first, (page.number + next) % 2 === 0)?.blocks;
     if (!blocks?.some((b) => (b.kind === "image" || b.kind === "shape") && b.wrap === "square")) return [];
     const band = layoutBandCached(blocks, contentWidth, contentX, PROBE_PAGE, 999, bandProbeCache!, false, 999, undefined, headerSheet(sec));
@@ -3368,7 +3379,8 @@ function layoutDocument(
     const parts = pageNotes[pg.index];
     if (!parts || parts.length === 0) continue;
     const ps = pageSections[pg.index]!;
-    applySection(ps); // contentWidth/contentBottom for noteMeasure + placement
+    applySection(ps); // contentWidth for noteMeasure + placement
+    contentBottom = pg.contentBottomPx;
     noteWidth = contentWidth;
     let ny = contentBottom - pageReserved[pg.index]!;
     pg.footnoteRuleY = ny + separator.rule;
@@ -3680,7 +3692,7 @@ function layoutDocument(
     paged?.place(pages);
     /** A band on its page. While it is edited it is there in full. */
     const placeBand = (band: BandLayout, topOf: typeof headerBandTop, ps: SectionProps, pg: Page, raw: boolean): PlacedBlock[] => {
-      const limit = raw ? undefined : contentBoxOf(ps).bandLimit;
+      const limit = raw ? undefined : contentBoxOf(ps, shownOn(ps, pg.index, pg.number)).bandLimit;
       const cut = limit !== undefined && band.height > limit;
       const y0 = topOf(ps, cut ? limit : band.height);
       return reorderAnchoredLayers(
@@ -3695,7 +3707,7 @@ function layoutDocument(
       if (sectionPages.size > 1) pg.sectionPages = sectionPages.get(ps)!;
       const cw = ps.pageWidthPx - ps.marginPx.left - ps.marginPx.right;
       const cx = ps.marginPx.left;
-      const firstOfSection = (pg.index === 0 || pageSections[pg.index - 1] !== ps) && !startedMidPage.has(ps);
+      const firstOfSection = isFirstOf(ps, pg.index);
       const even = pg.number % 2 === 0;
       const header = pickBand(ps, "header", firstOfSection, even);
       if (header) {

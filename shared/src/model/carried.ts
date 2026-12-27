@@ -39,3 +39,7 @@ export interface CarriedObject {
 }
 /** `CustomBlock.customType` of those. */
 export const CARRIED_OBJECT = "docx:object";
+
+/** In `carried` of a run: a link that isn't underlined in its file. It is drawn as one here, and
+ *  saved as it was. */
+export const PLAIN_LINK = "w:hyperlink";

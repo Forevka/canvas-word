@@ -30,8 +30,8 @@ import type {
   TableRow,
 } from "@cw/shared";
 import type { TableStyle, BibliographyData, CarriedObject, CitationItem, DerivedCitations, Document, FieldSpec, ShapeTextBody } from "@cw/shared";
-import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, gridColumnCount, holdsEmptySdt, inRange, isAddinField, isBibliography, isForeignField, isFormField, isHiddenParagraph, isHostField, isPageBreakOnly, isPageStart, itemsOf, normSdtPath, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns, turnedBox, mathToPlainText, resolveTableStyle, withTableLines, verticalRowHeights } from "@cw/shared";
-import { PAGE_BORDER_DEFAULT_SPACE } from "../../paint/paintStyle";
+import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, gridColumnCount, holdsEmptySdt, inRange, isAddinField, isBibliography, isForeignField, isFormField, isHiddenParagraph, isHostField, isPageBreakOnly, isPageStart, itemsOf, normSdtPath, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, PLAIN_LINK, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns, turnedBox, mathToPlainText, resolveTableStyle, withTableLines, verticalRowHeights } from "@cw/shared";
+import { EXTERNAL_LINK_COLOR, PAGE_BORDER_DEFAULT_SPACE } from "../../paint/paintStyle";
 import { anchorAsRead, DRAWING_NS } from "../../import/docx/anchor";
 import { BEHIND_THIS, withoutPlaces } from "./noteNumber";
 import { HOLDS, indentXml, listPlace, LOOSE, PIECE, PLAIN, xmlOf, LINES_READ } from "../../import/docx/carry";
@@ -75,6 +75,8 @@ export interface ExportBookmarkMark {
 }
 
 export interface PartCtx {
+  /** How wide a picture can be in the cell it is in, unless its table is as it was read. */
+  cellRoomPx?: number | undefined;
   /** Where fields of several blocks begin and end (regionEdges). */
   edges?: Map<Block, Edge[]>;
   /** w:sectPr of a section that ends inside the body. */
@@ -237,7 +239,9 @@ function singleRun(run: Run, ctx: PartCtx): string {
     }
     return oMath;
   }
-  const rPr = rPrXml(s, ctx);
+  // A link is blue and underlined here, whatever its text looks like.
+  const isLink = s.link !== undefined && !s.link.startsWith("#") && !s.underline && s.carried?.[PLAIN_LINK] === undefined;
+  const rPr = rPrXml(isLink ? { ...s, color: EXTERNAL_LINK_COLOR, underline: true } : s, ctx);
   const place = s.noteMark && ctx.numberIn !== undefined ? BEHIND_THIS : "";
   const sym = (): string => el("w:sym", { "w:font": s.symbol!.font, "w:char": s.symbol!.char }).repeat([...run.text].length);
   // A mark whose note is gone is left out: Word calls a file with one damaged.
@@ -937,6 +941,12 @@ function tableXml(source: TableBlock, ctx: PartCtx): string {
     });
   };
 
+  // A picture that is wider than its cell is drawn smaller here, and cut off in Word.
+  const inCell = (cell: TableCell, col: number, span: number): PartCtx => {
+    const { left, right } = cell.margin ?? DEFAULT_CELL_MARGIN;
+    return { ...ctx, cellRoomPx: asRead ? undefined : Math.max(8, widths.slice(col, col + span).reduce((a, b) => a + b, 0) / 15 - left - right) };
+  };
+
   // Active vertical merges, indexed by their START column (covered columns stay
   // undefined — we emit one gridSpan'd continue cell and skip past them).
   const pending = new Array<PendingMerge | undefined>(colCount).fill(undefined);
@@ -973,10 +983,10 @@ function tableXml(source: TableBlock, ctx: PartCtx): string {
       }
       if (cell.rowSpan && cell.rowSpan > 1) {
         const without = none(cell, at, cell.rowSpan, col, span);
-        out.push(cellXml(cell, ctx, true, widthAt(col, span), without));
+        out.push(cellXml(cell, inCell(cell, col, span), true, widthAt(col, span), without));
         pending[col] = { remaining: cell.rowSpan - 1, span, cell, width: widthAt(col, span), none: without };
       } else {
-        out.push(cellXml(cell, ctx, false, widthAt(col, span), none(cell, at, 1, col, span)));
+        out.push(cellXml(cell, inCell(cell, col, span), false, widthAt(col, span), none(cell, at, 1, col, span)));
       }
       col += span;
     }
@@ -1719,7 +1729,9 @@ function anchorXml(b: ImageBlock | ShapeBlock, name: string, idAttrs: Record<str
 /** Whether it is written by `anchorXml`. */
 const floats = (b: Block | undefined): boolean => (b?.kind === "image" || b?.kind === "shape") && (!!b.anchor || b.wrap === "square" || anchorAsRead(b) !== undefined);
 
-function imageParagraphXml(img: Extract<Block, { kind: "image" }>, ctx: PartCtx): string {
+function imageParagraphXml(own: Extract<Block, { kind: "image" }>, ctx: PartCtx): string {
+  const scale = own.anchor || ctx.cellRoomPx === undefined ? 1 : Math.min(1, ctx.cellRoomPx / Math.max(1, own.widthPx));
+  const img = scale < 1 ? { ...own, widthPx: own.widthPx * scale, heightPx: own.heightPx * scale } : own;
   // Linked ("Link to File") image: no packed bytes — re-emit the external URL as
   // a TargetMode="External" rel referenced by a:blip r:link (see r:embed below).
   let relId: string;

@@ -47,7 +47,7 @@ import type { Carried, NamedStyle, Stylesheet } from "@cw/shared";
 import type { ListDefinition, ListLevel, ListNumberFormat } from "@cw/shared";
 import type { TableCond, TableCondProps, TableStyle } from "@cw/shared";
 import { namesEastAsianFont } from "../../fonts/naturalHeights";
-import { AUTO_PARA_SPACING_PX, HIGHLIGHT_HEX, holdsEmptySdt, isHiddenParagraph, normalizeRuns, objectSpacing, textOfRuns, fontNames } from "@cw/shared";
+import { AUTO_PARA_SPACING_PX, HIGHLIGHT_HEX, holdsEmptySdt, isHiddenParagraph, normalizeRuns, objectSpacing, PLAIN_LINK, textOfRuns, fontNames } from "@cw/shared";
 import { cellBordersFromIR, mergeBorders, paraBordersFromIR, resolveCellBorders, runBorderFromIR, tableBordersFromIR, type BorderSources, type CellPosition } from "./borders";
 import { carriedAnchor } from "./anchor";
 import { HOLDS, indentXml, listPlace, LOOSE, NOT_DEFAULT, PIECE, SYMBOL_BULLETS, LINES_READ } from "./carry";
@@ -1016,6 +1016,7 @@ export function createMapper(
     } else if (effective.linkAnchor) {
       style.link = `#${effective.linkAnchor}`; // in-document bookmark
     }
+    if (style.link !== undefined && !style.link.startsWith("#") && !style.underline) style.carried = { ...style.carried, [PLAIN_LINK]: "" };
     if (effective.footnoteId !== undefined) {
       // The ref run's TEXT is its number (the engine paints it at page bottom);
       // numbers are sequential in document order, matching the editor's convention.
