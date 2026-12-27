@@ -112,28 +112,56 @@ const moreArrived = new Set<() => void>();
 let firstCjk: Promise<Set<number>> | undefined;
 let moreCjk: Promise<void> | undefined;
 
-/** Fetch the second CJK font (NotoSansSCMore) once text is laid out that the first one lacks
- *  characters of, and call `arrived`. Returns what ends the watching. */
+let pending: ReturnType<typeof setTimeout> | undefined;
+/** Counts the documents given up, so that nothing is fetched for one of them. */
+let dropped = 0;
+
+/** The document is replaced: what was about to be fetched for it isn't, unless the next needs it too. */
+export function dropPendingCjk(): void {
+  clearTimeout(pending);
+  pending = undefined;
+  dropped++;
+}
+
+/** Fetch the second CJK font (NotoSansSCMore) for text that the first one lacks characters of, once
+ *  the document has stood for a second (a host may open its own right after the example has mounted),
+ *  and call `arrived`. Returns what ends the watching. */
 export function watchForMoreCjk(arrived: () => void): () => void {
   if (typeof document === "undefined" || !("fonts" in document)) return () => {};
   moreArrived.add(arrived);
+  const fetchMore = (): void => {
+    moreCjk ??= loadBundledFont(CJK_MORE_FONT_FILE).then(async (buf) => {
+      const faces = Object.values(STYLE_ATTRS).map((a) => new FontFace(CJK_MORE_FONT_FAMILY, buf, a));
+      await Promise.all(faces.map((f) => f.load()));
+      for (const f of faces) (document as Document & { fonts: FontFaceSet }).fonts.add(f);
+      for (const f of moreArrived) f();
+    });
+    // The browser draws them with a font of the system; the export fetches for itself.
+    moreCjk.catch((e) => {
+      moreCjk = undefined; // text laid out later tries again
+      console.warn(`[wordcanvas] failed to load the second CJK font (${CJK_MORE_FONT_FAMILY})`, e);
+    });
+  };
   cjkText.seen ??= (text) => {
-    if (moreCjk || !lacksCjk(text, () => false)) return;
+    if (moreCjk || pending !== undefined || !lacksCjk(text, () => false)) return;
+    const of = dropped;
     void (firstCjk ??= loadBundledFont(CJK_FONT_FILE).then(charactersOf))
       .then((has) => {
-        if (!lacksCjk(text, (c) => has.has(c))) return;
-        moreCjk ??= loadBundledFont(CJK_MORE_FONT_FILE).then(async (buf) => {
-          const faces = Object.values(STYLE_ATTRS).map((a) => new FontFace(CJK_MORE_FONT_FAMILY, buf, a));
-          await Promise.all(faces.map((f) => f.load()));
-          for (const f of faces) (document as Document & { fonts: FontFaceSet }).fonts.add(f);
-          for (const f of moreArrived) f();
-        });
-        return moreCjk;
+        if (of !== dropped || moreCjk || pending !== undefined || !lacksCjk(text, (c) => has.has(c))) return;
+        pending = setTimeout(() => {
+          pending = undefined;
+          fetchMore();
+        }, 1000);
       })
-      // The browser draws them with a font of the system; the export fetches for itself.
-      .catch((e) => console.warn(`[wordcanvas] failed to load the second CJK font (${CJK_MORE_FONT_FAMILY})`, e));
+      .catch((e) => {
+        firstCjk = undefined;
+        console.warn(`[wordcanvas] failed to load the CJK font (${CJK_FONT_FAMILY})`, e);
+      });
   };
-  return () => void moreArrived.delete(arrived);
+  return () => {
+    moreArrived.delete(arrived);
+    if (moreArrived.size === 0) dropPendingCjk();
+  };
 }
 
 let arabicStarted: Promise<boolean> | null = null;

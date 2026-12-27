@@ -14,7 +14,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **`focus()`** puts the keyboard into the text, so people can type as soon as a document is open.
 - **`setDocumentTitle()`** tells the editor that the document has another name. Downloads kept the name from the time it was opened.
 - **Japanese and Traditional Chinese are no longer boxes in a PDF.** A second part of Noto Sans SC (6,603 characters,
-  about 1.5 MB compressed) is fetched only for a document that has one of them; other documents fetch nothing more.
+  about 1.5 MB compressed) is fetched only for a document that has one of them (in the editor, once it has stood for a second); other documents
+  fetch nothing more.
   Japanese is drawn with the Chinese shapes of its characters. Korean still needs a font of yours, and is warned about.
   The package is 3.2 MB larger for it (the font once for the browser, once for Node), 18.8 MB in all.
 - **Sources, citations and bibliographies.** Under **References**, "Citation" (Ctrl+Alt+C) finds a source by a word or
