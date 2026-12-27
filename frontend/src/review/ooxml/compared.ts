@@ -5,7 +5,7 @@ import {
 } from "@cw/shared";
 import { isGap } from "../../export/docx/documentXml";
 import type { Mark, Plan, Warn } from "./exportReview";
-import { freePrefix } from "./xml";
+import { freePrefix, markName } from "./xml";
 
 export interface Compared {
   changes: CompareChange[];
@@ -26,7 +26,7 @@ export function prepareCompared(source: Document, compared: Compared, warn: Warn
   const marks: Mark[] = [];
   const bookmarks: Record<string, BookmarkRange> = { ...source.bookmarks };
   const put = (mark: Omit<Mark, "author" | "at">, blockId: string, start = 0, end = start): void =>
-    void (bookmarks[prefix + (marks.push({ ...mark, author, at }) - 1)] = { start: { blockId, offset: start }, end: { blockId, offset: end } });
+    void (bookmarks[markName(prefix, marks.push({ ...mark, author, at }) - 1, mark.kind)] = { start: { blockId, offset: start }, end: { blockId, offset: end } });
 
   const own = new Map<string, CompareMark[]>();
   for (const m of compared.marks) {

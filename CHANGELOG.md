@@ -115,6 +115,9 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Version history** is under File too, and hosts can open it with `showHistory()`.
 - Server: **`minProtocol`** (`MIN_PROTOCOL`) closes tabs that still have an old editor, with a message to reload. Leave it at
   1 until all of your editors are updated ([DEPLOY.md](docs/DEPLOY.md#closing-tabs-with-an-old-editor)).
+- **Form fields of older Word forms.** Check boxes, text fields and drop-down lists (FORMCHECKBOX, FORMTEXT, FORMDROPDOWN) can be
+  ticked, filled in and chosen from, and are the same fields in the file that is saved, so that Word's form still works. Before,
+  the boxes and lists were missing without a word, and what was filled in was only text.
 
 ### Changed
 - **Tables made here have lines.** A new table has Word's "Table Grid" (half a point, all sides), and so do pasted
@@ -270,6 +273,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - Spaced Hebrew letters lay over each other in the PDF in fonts that shift letters into place.
 - Non-breaking spaces of justified lines were widened on screen, so those lines ran past the margin. They keep their
   width, as in Word.
+- Undoing a tick, a choice or a date in a content control that somebody else had changed since left both in it, such as two boxes. What
+  the other one has set stays now.
 - **Enter after a page break no longer starts another page.** After Ctrl+Enter every new paragraph had a page break of its own.
   The same goes for a column break, for pasting several lines there, and for a picture or table put into that paragraph.
   "Page break before" isn't repeated either, whether it comes from a Word file or from a style.
@@ -350,7 +355,24 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   wrong look as well; Word gets those wrong on its own, so they are in the .docx as deleted and added. Text whose look was changed
   twice went back to the one in between.
 - **Rejecting a suggested move puts the text back between the same two paragraphs** as before, also when paragraphs in front of it were
-  added, divided or deleted since. It went by the number of its place, so it could end up in the middle of other text.
+  added, divided or deleted since. It went by the number of its place, so it could end up in the middle of other text. Where several
+  moves are about the same paragraphs, rejecting them one by one, other than from the newest to the oldest, can still leave a
+  paragraph in another place. "Reject all" puts everything back.
+- **Tracked changes were lost when a .docx with bookmarks in its headers or notes was opened**, two more each time it was saved and
+  opened again. Deleted words were normal text then, without a warning. All of them stay now, and so do bookmarks that have the
+  same number in the file. What can't be kept as a suggestion is always said in a warning.
+- **A .docx in which only the end of a picture's paragraph was deleted, with changes tracked, couldn't be opened.**
+- **Tracked changes, bookmarks and the ends of comments behind a text box in the same paragraph were lost** when a .docx was opened.
+  Tracked changes inside a text box are accepted, and a warning says so now.
+- **Text that was deleted twice with changes tracked, such as a word and then its sentence, came back in part** in a saved .docx, where
+  it is in a header, a note or a paragraph with a content control.
+- Page breaks that were added or deleted in Word with changes tracked are accepted, and a warning says so. A deleted one came back as
+  normal content. A warning also names fields of which Word tracks only a part. Of two comments with the same id, in a damaged file, both stay.
+- **A paragraph next to a deleted or added one got the style of that one in a saved .docx**, once the change was accepted or rejected in
+  Word, if the file had come from Word with that change. Bookmarks in a deleted heading are on it again, too.
+- **Text deleted while suggesting in a header, a footnote or beside a content control was normal text again in a saved .docx**. Word's
+  tracked changes can't be written there yet, so these changes are saved as accepted, as the warning says.
+- Changed formatting in a table row that was deleted in Word stayed when the deletion was rejected here.
 - A paragraph moved within a suggestion was taken for a new one: when its style was changed after that, rejecting didn't give the old one back.
 - Two rows deleted by two people beside a merged cell came back from Word as one. If a deleted row has the beginning of a cell that is
   merged over more rows, Word deletes the cell's text with it when that is accepted; saving warns about it (`review-merged-cells`).
