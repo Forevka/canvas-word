@@ -235,6 +235,17 @@ function tooLight(hex: string): boolean {
   return 0.299 * r! + 0.587 * g! + 0.114 * b! > 215;
 }
 
+/** What is in a cell that is taken out of its table, without the colour behind it. */
+export const onWhite = (cell: PastedCell): PastedCell["blocks"] =>
+  cell.blocks.map((b) => {
+    if (b.kind !== "text") return b;
+    const runs = b.runs.map((r) => {
+      const { color, ...style } = r.style;
+      return color && !style.highlightColor && tooLight(color) ? { ...r, style } : r;
+    });
+    return { ...b, runs };
+  });
+
 /** Longer than anything that is read here, such as a picture in the background. */
 const MAX_VALUE = 1000;
 /** Word's widest line, 6 points. */
@@ -398,8 +409,8 @@ class Reader {
   private breakBefore = false;
   /** The `align` of what is around, which goes for tables too. Centred text doesn't move them. */
   private around = "";
-  /** Whether what is read is in a cell with a colour, on which light text can be read. */
-  private shaded = false;
+  /** Whether what is read is in a cell with a colour on which light text can be read. */
+  private dark = false;
   private readonly markers = new Map<HtmlNode, string>();
 
   constructor(private readonly sheet: Sheet, private readonly office: boolean) {}
@@ -504,7 +515,7 @@ class Reader {
     if (inner.link) {
       delete inner.color;
       delete inner.underline;
-    } else if (inner.color && !inner.highlightColor && !this.shaded && tooLight(inner.color)) delete inner.color;
+    } else if (inner.color && !inner.highlightColor && !this.dark && tooLight(inner.color)) delete inner.color;
     const field = attr("data-cw-field");
     const bar = field.indexOf("|");
     if (bar > 0) {
@@ -726,30 +737,29 @@ class Reader {
   private cell(node: HtmlNode, style: Partial<CharStyle>, behind: string | null, cellpadding: string): PastedCell {
     const css = this.css(node);
     const attr = (name: string): string => node.getAttribute?.(name) ?? "";
-    const outside = { out: this.out, open: this.open, shaded: this.shaded };
+    const outside = { out: this.out, open: this.open, dark: this.dark };
     const fill = fillOf(css, attr("bgcolor")) ?? behind;
-    const shading = fill === "#ffffff" ? null : fill;
-    this.shaded ||= shading !== null;
+    if (fill) this.dark = !tooLight(fill);
     this.out = [];
     this.open = this.lastList = null;
     this.next = this.paragraph("TD", new Map([...css].filter(([k]) => k === "text-align")), attr, node);
     const { align } = this.next.para;
     const char = charOf(node.nodeName.toUpperCase(), css, style, null);
-    if (char.color && !this.shaded && tooLight(char.color)) delete char.color;
+    if (char.color && !this.dark && tooLight(char.color)) delete char.color;
     this.children(node, char, false);
     this.end();
     // A table in a cell becomes its lines.
-    const blocks = this.out.flatMap((b) => (b.kind === "table" ? b.rows.flatMap((r) => r.flatMap((c) => c.blocks)) : b.kind === "bibliography" ? [] : [b]));
+    const blocks = this.out.flatMap((b) => (b.kind === "table" ? b.rows.flatMap((r) => r.flatMap((c) => (this.dark ? c.blocks : onWhite(c)))) : b.kind === "bibliography" ? [] : [b]));
     this.out = outside.out;
     this.open = outside.open;
-    this.shaded = outside.shaded;
+    this.dark = outside.dark;
     this.lastList = null;
     if (align) for (const b of blocks) if (b.kind === "text") b.para.align ??= align;
     const cell: PastedCell = { blocks, borders: linesOf(css), ...widthOf(css, attr("width")) };
     const [colSpan, rowSpan] = [spanOf(attr("colspan")), spanOf(attr("rowspan"), MAX_ROWS)];
     if (colSpan > 1) cell.colSpan = colSpan;
     if (rowSpan > 1) cell.rowSpan = rowSpan;
-    if (shading) cell.shading = shading;
+    if (fill && fill !== "#ffffff") cell.shading = fill;
     // Excel has some for browsers, which its own style sheet says to ignore.
     const padding = this.sheet.rules.get("td")?.has("mso-ignore") ? undefined : paddingOf(css, cellpadding);
     if (padding) cell.padding = padding;

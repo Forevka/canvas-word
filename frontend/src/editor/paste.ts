@@ -44,7 +44,7 @@ import {
 } from "@cw/shared";
 import { struckIn, unstruck } from "../review/struck";
 import { DEFAULT_CELL_MARGIN } from "../import/docx/tableWidth";
-import type { Pasted, PastedBlock, PastedImage, PastedLevel, PastedTable, PastedText } from "../input/pasteHtml";
+import { onWhite, type Pasted, type PastedBlock, type PastedImage, type PastedLevel, type PastedTable, type PastedText } from "../input/pasteHtml";
 import { addSourceOps, citationDef } from "./citations";
 import { headingStyle, withSelectionDeleted } from "./commands";
 import type { Command, EditorState } from "./state";
@@ -71,6 +71,9 @@ export const pastedImages = (p: Pasted): PastedImage[] => p.blocks.flatMap(image
 
 const textOf = (b: PastedText): string => b.runs.map((r) => r.text).join("");
 
+/** What a cell keeps for its text when its column gets narrow. */
+const MIN_TEXT = 24;
+
 /** A table as lines with tabs, for a place that can't hold one. */
 const asLines = (t: PastedTable): PastedText[] =>
   t.rows.map((r) => ({
@@ -78,7 +81,7 @@ const asLines = (t: PastedTable): PastedText[] =>
     para: {},
     runs: r.flatMap((c, i) => [
       ...(i > 0 ? [{ text: "\t", style: {} }] : []),
-      ...c.blocks.flatMap((b, k) => (b.kind === "text" ? [...(k > 0 ? [{ text: " ", style: {} }] : []), ...b.runs] : [])),
+      ...onWhite(c).flatMap((b, k) => (b.kind === "text" ? [...(k > 0 ? [{ text: " ", style: {} }] : []), ...b.runs] : [])),
     ]),
   }));
 
@@ -345,6 +348,13 @@ export function insertPasted(source: Pasted, options: PasteOptions = {}): Comman
       const taken = out.preferredWidth ? (out.preferredWidth.type === "pct" ? (width * out.preferredWidth.value) / 100 : out.preferredWidth.value) : width;
       const indent = Math.max(-DEFAULT_CELL_MARGIN.left, Math.min(t.indentPx ?? 0, width - taken));
       if (indent) out.indentPx = indent;
+      for (const s of grid.slots.flat()) {
+        if (!s?.cell.margin) continue;
+        const { left, right } = s.cell.margin;
+        const across = out.colFractions?.slice(s.originCol, s.originCol + s.colSpan).reduce((a, b) => a + b, 0) ?? s.colSpan / grid.cols;
+        const room = Math.max(0, taken * across - MIN_TEXT);
+        if (left + right > room) s.cell.margin = { ...s.cell.margin, left: (left * room) / (left + right), right: (right * room) / (left + right) };
+      }
       return withTableLines(out);
     };
 

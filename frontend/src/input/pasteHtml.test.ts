@@ -248,6 +248,18 @@ describe("the look of a table", () => {
     expect(colors("background:#1f3864")).toEqual([["#ffffff", "#ffffff"], ["#ffffff"]]);
     expect(colors("", "background:#1f3864")).toEqual([["#ffffff", "#ffffff"], [undefined]]);
     expect(colors("background:#1f3864", "background:#ffffff")).toEqual([[undefined, undefined], ["#ffffff"]]);
+    expect(colors("background:#eeeeee")).toEqual([[undefined, undefined], [undefined]]);
+  });
+
+  it("keeps no light text from a table in a cell, whose colour doesn't come along", () => {
+    const button = (cell: string, text: string): unknown =>
+      (tableOf(`<table><tr><td>Hello</td><td style="${cell}"><table><tr><td style="background:#0078d4;color:#ffffff">${text}</td><td>x</td></tr></table></td></tr></table>`).rows[0]![1]!.blocks[0] as PastedText).runs.map((r) => r.style.color);
+    for (const text of ["Open", '<span style="color:#ffffff">Open</span>']) {
+      expect(button("", text)).toEqual([undefined]);
+      expect(button("background:#eeeeee", text)).toEqual([undefined]);
+      expect(button("background:#1f3864", text)).toEqual(["#ffffff"]);
+    }
+    expect(button("", '<span style="background:#000000">Open</span>')).toEqual(["#ffffff"]);
   });
 
   it("stands as far in as it says, and has its first column on the right in Arabic or Hebrew", () => {

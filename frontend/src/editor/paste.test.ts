@@ -129,6 +129,24 @@ describe("insertPasted", () => {
     expect(indent(48, {})).toBeUndefined();
   });
 
+  it("leaves room for the text where padding is wider than the column", () => {
+    const cell = { blocks: [t("x")], padding: { top: 8, right: 12, bottom: 8, left: 24 } };
+    const margins = (rows: PastedTable["rows"], widthsPx?: number[]): unknown[] =>
+      (paste(start(""), [{ kind: "table", rows, ...(widthsPx ? { widthsPx } : {}) }], {}, { maxImageWidthPx: 600 }).doc.blocks.find((b) => b.kind === "table") as TableBlock).rows.map((r) => r.cells.map((c) => [c.margin!.left, c.margin!.right].map(Math.round)));
+    expect(margins([[cell, cell], [{ ...cell, colSpan: 2 }]], [40, 1160])).toEqual([[[0, 0], [24, 12]], [[24, 12]]]);
+    expect(margins([[cell, cell]], [42, 100])).toEqual([[[12, 6], [24, 12]]]);
+    expect(margins([Array(20).fill(cell)])[0]).toEqual(Array(20).fill([4, 2]));
+  });
+
+  it("keeps no light text of a coloured cell where the table becomes lines", () => {
+    const white = { blocks: [{ ...t("a"), runs: [{ text: "a", style: { color: "#ffffff" } }] }], shading: "#1f3864" };
+    const s = run(start(""), insertTable(1, 1));
+    const { doc } = paste(s, [{ kind: "table", rows: [[white, white]] }]);
+    const cell = (doc.blocks.find((b) => b.kind === "table") as TableBlock).rows[0]!.cells[0]!.blocks[0] as Paragraph;
+    expect(text(cell)).toBe("a\ta");
+    expect(cell.runs.filter((r) => r.style.color === "#ffffff")).toEqual([]);
+  });
+
   it("gives a table from here back with its lines, shading, widths and place", () => {
     const line = (widthPx: number, style?: "double" | "dashed" | "dotted"): CellBorder => ({ color: "#0f5661", widthPx, ...(style ? { style } : {}) });
     const s = run(start("end", 0), insertTable(3, 3));
