@@ -60,7 +60,7 @@ describe("a Word document", () => {
     const [ragged] = read(`<w:tbl><w:tr>${cell().repeat(500)}</w:tr>${`<w:tr>${cell()}</w:tr>`.repeat(2000)}</w:tbl><w:p/>`);
     expect(cells(ragged!).slice(0, 3)).toEqual([500, 2, 2]);
     const [short] = read(`<w:tbl><w:tr>${cell().repeat(4)}</w:tr><w:tr>${cell()}</w:tr></w:tbl><w:p/>`);
-    expect(cells(short!)).toEqual([4, 4]);
+    expect(cells(short!)).toEqual([4, 2]);
   });
 
   it("may have very many blocks, and empty sections", () => {

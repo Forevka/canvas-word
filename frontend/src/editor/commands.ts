@@ -2498,7 +2498,11 @@ export function insertTableRowCmd(side: "above" | "below"): Command {
     const lines = linesOf(ctx.table.rows, "row");
     let rowIndex = side === "above" ? slot.originRow : slot.originRow + 1;
     if (side === "below") while (lines[rowIndex]?.every((c, i) => c === lines[rowIndex - 1]![i])) rowIndex++;
-    const [proto, beyond] = side === "above" ? [lines[rowIndex]!, lines[rowIndex - 1]] : [lines[rowIndex - 1]!, lines[rowIndex]];
+    const like = side === "above" ? rowIndex : rowIndex - 1;
+    const [proto, beyond] = [lines[like]!, lines[side === "above" ? like - 1 : rowIndex]];
+    // It leaves out the same columns at its start and end.
+    const gaps = Object.entries(ctx.table.rows[like]!.props?.carried ?? {}).filter(([tag]) => /^w:(?:grid|w)(?:Before|After)$/.test(tag));
+    const props = gaps.length > 0 ? { props: { carried: Object.fromEntries(gaps) } } : {};
     const cells = [...new Set(proto)].map((c): TableCell => {
       const colSpan = proto.filter((x) => x === c).length;
       return { ...emptyCellLike(c), ...(colSpan > 1 ? { colSpan } : {}) };
@@ -2506,7 +2510,7 @@ export function insertTableRowCmd(side: "above" | "below"): Command {
     const ends = proto.filter((c, i) => c !== beyond?.[i]);
     const caretCell = cells[[...new Set(proto)].indexOf(ends.includes(slot.cell) ? slot.cell : ends[0])]!;
     return tr(
-      [lineOpFor(ctx.table, { type: "insertTableRow", tableId: ctx.table.id, rowIndex, row: { cells } })],
+      [lineOpFor(ctx.table, { type: "insertTableRow", tableId: ctx.table.id, rowIndex, row: { cells, ...props } })],
       caret(caretCell.blocks[0]!.id, 0),
       "command",
     );

@@ -20,7 +20,7 @@ const doc = (id: string, table = "", cell = ""): Document => {
   return runImport(
     makeDocx({
       "[Content_Types].xml": CONTENT_TYPES_XML,
-      "_rels/.rels": relsXml([{ id: "rId1", type: REL_TYPES.officeDocument, target: "word/document.xml" }]),
+      "_rels/.rels": relsXml([{ id: "rId1", type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument", target: "word/document.xml" }]),
       "word/document.xml": documentXml(tbl),
       "word/styles.xml": STYLES,
       "word/_rels/document.xml.rels": relsXml([{ id: "rId1", type: REL_TYPES.styles, target: "styles.xml" }]),
