@@ -278,6 +278,22 @@ describe("the look of a table", () => {
     expect(cell("Late", "#ff0000")).toEqual(["#ff0000", undefined]);
   });
 
+  it("has no text that can't be told from what is behind it, whatever that is", () => {
+    const [none, dark, grey, light] = ["", "#1f3864", "#222222", "#eeeeee"];
+    const isLight = (hex: string): boolean => Number.parseInt(hex.slice(1, 3), 16) > 128;
+    let seen = 0;
+    for (const row of [none, dark, light]) for (const td of [none, dark, grey, light]) for (const box of [none, dark, "#ffffff"]) for (const mark of [none, "#000000", "#ffff00"]) for (const ink of [none, "#ffffff", "#333333"]) {
+      const says = (name: string, value: string): string => (value ? `${name}:${value};` : "");
+      const inner = `<span style="${says("background", mark)}${says("color", ink)}">Box</span>`;
+      const html = `<table><tr style="${says("background", row)}"><td style="${says("background", td)}"><table><tr><td style="${says("background", box)}">${inner}</td></tr></table></td><td></td></tr></table>`;
+      const cell = tableOf(html).rows[0]![0]!;
+      const style = (cell.blocks[0] as PastedText).runs[0]!.style;
+      expect(isLight(style.color ?? "#202124"), html).toBe(!isLight(style.highlightColor ?? cell.shading ?? "#ffffff"));
+      seen++;
+    }
+    expect(seen).toBe(324);
+  });
+
   it("stands as far in as it says, and has its first column on the right in Arabic or Hebrew", () => {
     const table = (attrs: string): string => `<table ${attrs}><tr><td>a</td><td>b</td></tr></table>`;
     expect(tableOf(table('style="margin-left:36.0pt"'))).toMatchObject({ indentPx: 48 });

@@ -44,7 +44,7 @@ import {
 } from "@cw/shared";
 import { struckIn, unstruck } from "../review/struck";
 import { DEFAULT_CELL_MARGIN } from "../import/docx/tableWidth";
-import { onWhite, type Pasted, type PastedBlock, type PastedImage, type PastedLevel, type PastedTable, type PastedText } from "../input/pasteHtml";
+import { readable, type Pasted, type PastedBlock, type PastedImage, type PastedLevel, type PastedTable, type PastedText } from "../input/pasteHtml";
 import { addSourceOps, citationDef } from "./citations";
 import { headingStyle, withSelectionDeleted } from "./commands";
 import type { Command, EditorState } from "./state";
@@ -81,7 +81,7 @@ const asLines = (t: PastedTable): PastedText[] =>
     para: {},
     runs: r.flatMap((c, i) => [
       ...(i > 0 ? [{ text: "\t", style: {} }] : []),
-      ...onWhite(c).flatMap((b, k) => (b.kind === "text" ? [...(k > 0 ? [{ text: " ", style: {} }] : []), ...b.runs] : [])),
+      ...readable(c.blocks).flatMap((b, k) => (b.kind === "text" ? [...(k > 0 ? [{ text: " ", style: {} }] : []), ...b.runs] : [])),
     ]),
   }));
 
