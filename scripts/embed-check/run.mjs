@@ -17,6 +17,7 @@ import { gzipSync } from "node:zlib";
 import { strToU8, zipSync } from "fflate";
 import { build } from "vite-latest";
 import { checkCaretInView } from "./caret.mjs";
+import { checkPictures } from "./pictures.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const frontend = join(here, "../../frontend");
@@ -241,6 +242,7 @@ try {
     assert(docx.size > 1000 && pdf.size > 1000);
   });
 
+  await step("a PDF has transparent PNGs, GIFs and WebPs as they look, and says when a picture is missing", () => checkPictures(page));
   await step("downloads are named after the title the document has now", async () => {
     const name = async (title) => {
       await page.evaluate((t) => a.setDocumentTitle(t), title);
