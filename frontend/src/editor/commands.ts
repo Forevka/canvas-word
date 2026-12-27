@@ -3439,6 +3439,9 @@ export function setCellVAlignCmd(
   };
 }
 
+/** Vertical text takes the height that its row has, so a row without one gets this: 2 cm. */
+const VERTICAL_ROW_PX = 75.6;
+
 /** Set (or clear, with `null`/"lrTb") the text-flow direction of every cell in
  *  the range — w:tcPr/w:textDirection. "lrTb" is the default, so it clears. */
 export function setCellTextDirectionCmd(
@@ -3452,6 +3455,7 @@ export function setCellTextDirectionCmd(
     const rect = normalizeRect(grid, found.rect);
     let changed = false;
     const clear = dir === null || dir === "lrTb";
+    const turned = new Set<number>();
     const rows = rebuildRows(grid, (cell, s) => {
       if (s.originRow < rect.r0 || s.originRow > rect.r1 || s.originCol < rect.c0 || s.originCol > rect.c1) return cell;
       if (clear) {
@@ -3462,9 +3466,11 @@ export function setCellTextDirectionCmd(
       }
       if (cell.textDirection === dir) return cell;
       changed = true;
+      if (dir !== "lrTbV" && found.table.rows.slice(s.originRow, s.originRow + (cell.rowSpan ?? 1)).every((r) => !r.props?.height)) turned.add(s.originRow);
       return { ...cell, textDirection: dir };
     });
     if (!changed) return null;
+    for (const r of turned) rows[r] = { ...rows[r]!, props: { ...rows[r]!.props, height: { value: VERTICAL_ROW_PX, rule: "atLeast" } } };
     return tr([structureOp(found.table, rows)], state.selection, "command");
   };
 }

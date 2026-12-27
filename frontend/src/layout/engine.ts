@@ -2755,7 +2755,7 @@ function layoutDocument(
       const cutAt = (n: number, part: boolean, force = false): (Divided & { notes: ReturnType<typeof measureNotes> | null }) | null => {
         let room = bottomY() - y - topUsed;
         for (;;) {
-          const cut = divideRows(m.rows.slice(ri), ri, n, part ? room : null, { full: fullHeight, force, getLines });
+          const cut = divideRows(m.rows.slice(ri), ri, n, part ? room : null, { full: fullHeight, force });
           if (!cut) return null;
           const refs = hasNotes ? refsInRows(cut.head) : [];
           const notes = refs.length > 0 ? measureNotes(refs) : null;
@@ -2825,7 +2825,7 @@ function layoutDocument(
         let r = 0;
         while (r < m2.rows.length - 1 && tableHeight([m2.rows[r]!]) <= fullHeight && keepsNextRow(m2.block.rows[r])) r++;
         ok = tableHeight([m2.rows[r]!]) > fullHeight
-          ? divideRows(m2.rows, 0, r, room, { full: fullHeight, force: false, getLines }) !== null // it is divided: a part of it will do
+          ? divideRows(m2.rows, 0, r, room, { full: fullHeight, force: false }) !== null // it is divided: a part of it will do
           : tableHeight(m2.rows.slice(0, r + 1)) <= room;
         break;
       }
@@ -4027,7 +4027,8 @@ function solveShares(perCol: ColMinMax[], width: number): number[] {
 }
 
 type MeasuredCellItem =
-  | { kind: "para"; block: Paragraph; lines: LineBox[]; from?: number; closing?: true } // `from`: lines of it on the pages before; `closing`: takes no room
+  // `from`: lines of it on the pages before; `closing`: takes no room; `wrap`: vertical text, which is broken to the height that its rows get
+  | { kind: "para"; block: Paragraph; lines: LineBox[]; from?: number; closing?: true; wrap?: (width: number) => LineBox[] }
   | { kind: "image"; block: ImageBlock; width: number; height: number; line: ObjectLine } // scaled to fit the cell
   | { kind: "shape"; block: ShapeBlock; width: number; height: number; line: ObjectLine } // scaled to fit the cell
   | { kind: "equation"; block: EquationBlock; box: MathBox; width: number; height: number; line: ObjectLine }
@@ -4048,8 +4049,8 @@ interface MeasuredCell {
   colStart: number;
   /** Vertical merge: rows this cell covers (1 = normal). */
   rowSpan: number;
-  /** Vertical text (w:textDirection): the cell's content was laid out UNWRAPPED in
-   *  a swapped frame and is painted rotated 90°. Absent = horizontal. */
+  /** Vertical text (w:textDirection): the cell's content is laid out in a swapped
+   *  frame and is painted rotated 90°. Absent = horizontal. */
   rot?: CellRot;
   /** A merged cell that goes on in a later chunk: the row it began in. */
   originRow?: number;
@@ -4156,19 +4157,16 @@ function measureTable(
       const innerWidth = Math.max(8, width - mgn.left - mgn.right);
       const rot = cellRotation(cell.textDirection);
       if (rot) {
-        // Vertical-text cell: lay every paragraph out UNWRAPPED (vertical headers
-        // don't wrap — the text length sets the row height). After the 90° rotation
-        // the laid-out text LENGTH (longest line) becomes the cell's content HEIGHT,
-        // so `flow` drives the row; the stack of line heights becomes the cell's
-        // content WIDTH (the column demand — see cellMinMax).
+        // Vertical text makes its row no higher than a line, as in Word: it is broken to
+        // the height that the row has from its other cells or its own setting. After the 90° rotation
+        // the stack of line heights is the cell's content WIDTH (the column demand — see cellMinMax).
         let flow = 0;
         const rotItems: MeasuredCellItem[] = cell.blocks.map((b) => {
           if (b.kind === "paragraph") {
             const lines = getLines(b, AUTOFIT_NATURAL_W);
-            let w = 0;
-            for (const l of lines) w = Math.max(w, lineContentWidth(l));
-            flow = Math.max(flow, w + b.style.indentLeftPx + listCtx.indentOf(b) + (b.style.indentRightPx ?? 0));
-            return { kind: "para", block: b, lines };
+            flow = Math.max(flow, lines[0]?.height ?? 0);
+            const around = b.style.indentLeftPx + listCtx.indentOf(b) + (b.style.indentRightPx ?? 0);
+            return { kind: "para", block: b, lines, wrap: (width) => getLines(b, Math.max(8, width - around)) };
           }
           if (b.kind === "image" || b.kind === "shape") {
             if (!b.anchor) flow = Math.max(flow, b.widthPx);
@@ -4346,7 +4344,6 @@ interface DivideOptions {
   full: number;
   /** Take something of every cell, even if it doesn't fit. */
   force: boolean;
-  getLines: (p: Paragraph, width: number) => LineBox[];
 }
 
 /** Divide a cell so that the first part is at most `room` tall. `took`: it has content. */
@@ -4355,10 +4352,8 @@ function divideCell(mc: MeasuredCell, room: number, o: DivideOptions): { head: M
   const nothing = { ...mc, items: [], height: around };
   if (mc.height <= room || mc.items.length === 0) return { head: mc, tail: nothing, took: mc.items.length > 0 };
   if (mc.rot) {
-    // Vertical text runs down the page and can't go on in the next one: it is wrapped instead.
-    if (!o.force) return { head: nothing, tail: mc, took: false };
-    const items = mc.items.map((it) => (it.kind === "para" ? { ...it, lines: o.getLines(it.block, Math.max(8, room - around - it.block.style.indentLeftPx - (it.block.style.indentRightPx ?? 0))) } : it));
-    return { head: { ...mc, items, height: room }, tail: nothing, took: true };
+    // Vertical text runs down the page and can't go on in the next one: it is broken to what there is.
+    return o.force ? { head: { ...mc, height: room }, tail: nothing, took: true } : { head: nothing, tail: mc, took: false };
   }
   const limit = room - mc.bottom;
   const head: MeasuredCellItem[] = [];
@@ -4547,8 +4542,16 @@ function placeTable(
         const angle = cellRotAngle(mc.rot);
         const originX = mc.rot === "cw" ? cx + mgn.left + innerWidth : cx + mgn.left;
         const originY = mc.rot === "cw" ? contentY + mc.top : contentY + mc.top + innerH;
-        let ly = 0; // local stack axis (→ page width after rotation)
-        for (const it of mc.items) {
+        const items = mc.items.map((it) => (it.kind === "para" && it.wrap ? { ...it, lines: it.wrap(innerH) } : it));
+        const stack = items.reduce((sum, it) => {
+          if ((it.kind === "image" || it.kind === "shape") && it.block.anchor) return sum;
+          if (it.kind === "table") return sum + it.height;
+          return sum + (it.kind === "para" ? spaceAbove(it.block) + totalLinesHeight(it.lines) + spaceBelow(it.block) : spaceOf(it.block).over + it.line.height + spaceOf(it.block).under);
+        }, 0);
+        const slack = Math.max(0, innerWidth - stack);
+        // local stack axis (→ page width after rotation)
+        let ly = mc.cell.vAlign === "center" ? slack / 2 : mc.cell.vAlign === "bottom" ? slack : 0;
+        for (const it of items) {
           const { over, under } = it.kind === "table" ? { over: 0, under: 0 } : spaceOf(it.block);
           if (it.kind === "para") {
             if (!it.from) ly += spaceAbove(it.block);

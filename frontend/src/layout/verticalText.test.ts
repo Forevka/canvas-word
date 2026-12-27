@@ -1,6 +1,6 @@
 // Vertical cell text (issue #100, OOXML w:textDirection tbRl/btLr). A rotated cell
 // lays its text out in a swapped frame: the column auto-sizes NARROW (a stack of
-// line heights) while the row grows TALL (the wrapped text length), and the cell
+// line heights), the text is broken to the height of its row, and the cell
 // carries a `rotation` descriptor the paint/geometry layers use. These tests cover
 // the sizing and the caret/hit-test mapping through that rotation.
 import "./test-canvas-setup";
@@ -45,7 +45,7 @@ const layoutTable = (t: TableBlock): PlacedTable => {
 const HEADER = "Standings";
 
 describe("engine — vertical cell text sizing (w:textDirection)", () => {
-  it("auto-sizes a tbRl header column NARROW and its row TALL vs. horizontal", () => {
+  it("auto-sizes a tbRl header column NARROW, and makes its row no higher than a line", () => {
     const vertical = table([[cell(HEADER, { textDirection: "tbRl" }), cell("alpha")]], "autofitContents");
     const horizontal = table([[cell(HEADER), cell("alpha")]], "autofitContents");
 
@@ -58,12 +58,7 @@ describe("engine — vertical cell text sizing (w:textDirection)", () => {
     // than the same word laid out horizontally.
     expect(vHeaderCol).toBeLessThan(hHeaderCol);
 
-    const vRow = vt.rows[0]!.height;
-    const hRow = ht.rows[0]!.height;
-    // ...and the row grows tall: the rotated text length now drives the row height.
-    expect(vRow).toBeGreaterThan(hRow);
-    // The vertical header is taller than it is wide (the whole point of rotation).
-    expect(vRow).toBeGreaterThan(vHeaderCol);
+    expect(vt.rows[0]!.height).toBe(ht.rows[0]!.height);
   });
 
   it("records a +90° (CW) rotation for tbRl and −90° (CCW) for btLr", () => {
@@ -109,6 +104,7 @@ describe("engine — vertical cell text sizing (w:textDirection)", () => {
 describe("geometry — caret/hit-test inside a rotated cell", () => {
   const build = (dir: "tbRl" | "btLr") => {
     const t = table([[cell(HEADER, { textDirection: dir }), cell("alpha")]], "autofitContents");
+    t.rows[0]!.props = { height: { value: 120, rule: "atLeast" } };
     const tree = createLayoutEngine().layout(doc([t]));
     let placed: PlacedTableCell | undefined;
     for (const pg of tree.pages) for (const pb of pg.blocks) if (pb.table) placed = pb.table.rows[0]!.cells[0]!;
