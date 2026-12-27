@@ -1216,7 +1216,10 @@ function emitLeafBlocks(blocks: Block[], ctx: PartCtx): string {
         }
       }
       const captioned = next?.kind === "paragraph" && !String(next.style.carried?.[LOOSE] ?? "").includes("before") && next.style.namedStyle !== undefined && !!ctx.captionStyles?.has(next.style.namedStyle);
-      const alone = atStart(breaksInside ? paragraphXml(broken(p), ctx) : captioned ? keptWithNextXml(b, ctx) : blockXml(b, ctx), lead + (breaksInside ? PAGE_BREAK : ""));
+      const bare = breaksInside ? broken(p) : undefined;
+      const itsEdges = bare && ctx.edges?.get(b);
+      if (itsEdges) ctx.edges!.set(bare, itsEdges); // a field can begin or end in it
+      const alone = atStart(bare ? paragraphXml(bare, ctx) : captioned ? keptWithNextXml(b, ctx) : blockXml(b, ctx), lead + (breaksInside ? PAGE_BREAK : ""));
       const plain = onNewPage ? newPageXml(alone) : alone;
       lead = "";
       onNewPage = false;
@@ -1251,6 +1254,7 @@ function newPageXml(xml: string): string {
   const said = el("w:pageBreakBefore");
   if (!PARAGRAPH.test(xml)) return el("w:p", undefined, el("w:pPr", undefined, said)) + xml;
   return xml.replace(PARAGRAPH, (_, open: string, pPr = "") => {
+    if (pPr.includes(said)) return open + pPr; // its text or style says so itself
     const inside = /^<w:pPr>(.*)<\/w:pPr>$/s.exec(pPr)?.[1] ?? "";
     const before = /^(?:<w:(?:pStyle|keepNext|keepLines)\b[^>]*\/>)*/.exec(inside)![0]; // the order of CT_PPr
     return `${open}<w:pPr>${before}${said}${inside.slice(before.length)}</w:pPr>`;
@@ -1292,6 +1296,8 @@ function pieceOf(block: Block, before: Block | undefined, xml: string, breaksIns
 function belongsTo(pieces: readonly Piece[], b: Block, ctx: PartCtx): boolean {
   const before = pieces.at(-1)?.block;
   if (!before || !saysOf(before).includes("after") || !saysOf(b).includes("before")) return false;
+  // An empty line that somebody made beside a picture: one of the file has a line break.
+  if ([before, b].some((x) => x.kind === "paragraph" && isEmptyParagraph(x)) && !saysOf(b).includes("line")) return false;
   if (b.kind === "paragraph" && (before.kind === "paragraph" || b.style.pageBreakBefore || b.style.columnBreakBefore)) return false;
   if ((before.kind === "paragraph" && before.style.sectionBreak) || spaceOf(before).spaceAfterPx !== 0 || spaceOf(b).spaceBeforePx !== 0) return false;
   const base = pieces.find((p) => p.block.kind === "paragraph")?.block as Paragraph | undefined;

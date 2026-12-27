@@ -44,6 +44,28 @@ const para = (d: Document, i: number): Paragraph => d.blocks[i] as Paragraph;
 const at = (doc: Document, i: number, offset: number): EditorState => ({ doc, selection: { anchor: { blockId: doc.blocks[i]!.id, offset }, focus: { blockId: doc.blocks[i]!.id, offset } } }) as EditorState;
 const run = (doc: Document, trn: Transaction | null): Document => trn!.ops.reduce((d, op) => applyOp(d, op).doc, doc);
 
+describe("a page break in a paragraph", () => {
+  const fld = (kind: string): string => `<w:r><w:fldChar w:fldCharType="${kind}"/></w:r>`;
+  const PAGE = '<w:r><w:br w:type="page"/></w:r>';
+
+  it("doesn't cost a field that begins behind it its beginning", async () => {
+    const list = p(PAGE + fld("begin") + '<w:r><w:instrText xml:space="preserve"> ADDIN EN.REFLIST </w:instrText></w:r>' + fld("separate") + t("First")) + p(t("Second") + fld("end"));
+    let bytes = file(p(t("before")) + list + p(t("next")));
+    for (let i = 0; i < 2; i++) {
+      bytes = await save(open(bytes));
+      const xml = strFromU8(unzipSync(bytes)["word/document.xml"]!);
+      expect([...xml.matchAll(/fldCharType="(\w+)"|EN\.REFLIST|>(First|Second)</g)].map((m) => m[1] ?? m[2] ?? "EN")).toEqual(["begin", "EN", "separate", "First", "Second", "end"]);
+    }
+  });
+
+  it("is said once where the text has it from its style too", async () => {
+    const doc = open(file(p(t("before")) + p(FLOATING + t("text"), "<w:pageBreakBefore/>")));
+    const i = doc.blocks.findIndex((b) => b.kind === "paragraph" && textOfRuns(b.runs) === "text");
+    doc.blocks[i] = { ...para(doc, i), style: { ...para(doc, i).style, pageBreakBefore: true } };
+    expect(pPrs(await save(doc)).join("").match(/<w:pageBreakBefore\/>/g)).toHaveLength(1);
+  });
+});
+
 describe("a paragraph with text and a picture in its line", () => {
   it.each<[string, string, string]>([
     ["text in front", t("Acme ") + pic, "Acme []"], ["text behind", pic + t(" Acme"), "[] Acme"], ["text on both sides", t("a ") + pic + t(" b"), "a [] b"],
@@ -323,6 +345,13 @@ describe("suggestions and comments in such a paragraph", () => {
     const { bytes } = await exportReviewed(doc, "docx", IMAGES, undefined, undefined, undefined, { changes, marks, author: ANN, at: 0 });
     expect(lines(settle(bytes, "accept")).join("")).toBe(lines(await save(now)).join(""));
     expect(lines(settle(bytes, "reject")).join("")).toBe(lines(await save(old)).join(""));
+  });
+
+  it.each<[string, number, number, string[]]>([
+    ["behind the text in front", 0, 4, ["one ", "", "[] two", "next"]], ["in front of the text behind", 2, 0, ["one []", "", " two", "next"]],
+  ])("an empty line %s is in the file too", async (_, block, offset, all) => {
+    const doc = start();
+    expect(lines(await save(run(doc, splitParagraph()(at(doc, block, offset)))))).toEqual(all);
   });
 
   it("a comment from one side to the other has all of it", async () => {
