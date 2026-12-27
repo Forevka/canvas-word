@@ -57,7 +57,7 @@ p.MsoListParagraphCxSpFirst {margin-bottom:0cm; margin-left:36.0pt; font-size:11
     expect(at(p, 2).para).toMatchObject({ align: "center", spaceBeforePx: 0 });
     expect(at(p, 2).para.spaceAfterPx).toBeCloseTo(10.67, 1);
     expect(at(p, 2).runs[0]!.style.fontSizePx).toBeCloseTo(14.67, 1);
-    expect(at(p, 2).runs[0]!.style.fontFamily).toBe('"Calibri", sans-serif');
+    expect(at(p, 2).runs[0]!.style.fontFamily).toBe("Calibri, sans-serif");
   });
 
   it("keeps empty paragraphs and tabs, and joins the lines of the source", () => {
@@ -249,6 +249,8 @@ describe("formulas", () => {
     const p = read(html);
     expect(said(p)).toEqual(["Let $\\sum_{i}^{n} \\alpha_{i} + \\frac{a}{2} + \\mathrm{sin} x$ be", "y"]);
     expect(p.missingImages).toBe(0);
+    // Without a picture after it, the text goes on.
+    expect(said(read(`<p>a <!--[if gte msEquation 12]><m:oMath>${r("y")}</m:oMath><![endif]--> and b</p><p>c</p>`))).toEqual(["a $y$ and b", "c"]);
     // One that can't be read is its picture, as before.
     expect(read(html.replaceAll("m:oMath", "m:other")).missingImages).toBe(2);
     expect(readPasted(dom(html), html)!.missingImages).toBe(2);
@@ -276,6 +278,9 @@ describe("formulas", () => {
     const deep = "<m:e>".repeat(100_000);
     expect(pasteMath.fromWord(`<m:oMath>${deep}</m:oMath>`)).toBeNull();
     expect(pasteMath.fromWord("<m:oMath></m:oMath>")).toBeNull();
+    const start = performance.now();
+    expect(pasteMath.fromWord("<m:oMath>".repeat(100_000))).toBeNull(); // slow if each looks for its end
+    expect(performance.now() - start).toBeLessThan(5000);
     const field = pasteMath.fromWord('<m:oMath><w:r><w:instrText>DDEAUTO cmd</w:instrText></w:r><m:other a="1"/><m:r>x</m:r></m:oMath>');
     expect(JSON.stringify(field)).not.toMatch(/DDE|other|omml/);
   });

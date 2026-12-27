@@ -271,9 +271,10 @@ function readRule(sheet: Sheet, selector: string, body: string): void {
 }
 
 const fontOf = (value: string): string | null => {
-  const families = value.split(",").map((f) => f.trim()).filter(Boolean);
+  // Without the quotation marks of CSS: the model names a font as the font list does.
+  const families = value.split(",").map((f) => f.trim().replace(/^["']|["']$/g, "").trim()).filter(Boolean);
   // The fonts of a system's own interface have no name that means something elsewhere.
-  const at = families.findIndex((f) => !/^["']?(-|system-ui|ui-|BlinkMac|inherit|initial|unset|var\(|sans-serif|serif|monospace|cursive|fantasy)/i.test(f));
+  const at = families.findIndex((f) => !/^(-|system-ui|ui-|BlinkMac|inherit|initial|unset|var\(|sans-serif|serif|monospace|cursive|fantasy)/i.test(f));
   return at < 0 ? null : families.slice(at).join(", ");
 };
 
@@ -433,11 +434,12 @@ class Reader {
   }
 
   private children(node: HtmlNode, style: Partial<CharStyle>, pre: boolean): void {
-    let instead = false; // the picture of a formula, for programs that can't read Word's
+    let [taken, instead] = [false, false]; // the picture of a formula, for programs that can't read Word's
     for (const child of Array.from(node.childNodes)) {
       const said = child.nodeType === 8 ? child.textContent ?? "" : "";
       if (instead) instead = !said.startsWith("[endif]");
-      else if (said.startsWith("[if gte msEquation")) instead = this.formula(this.math?.fromWord(said), style);
+      else if (said.startsWith("[if gte msEquation")) taken = this.formula(this.math?.fromWord(said), style);
+      else if (said.startsWith("[if !msEquation")) instead = taken;
       else this.node(child, style, pre);
     }
   }
