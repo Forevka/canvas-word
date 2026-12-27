@@ -359,6 +359,9 @@ function bibliographyXml(block: CustomBlock, ctx: PartCtx): string {
 
 export const CONTROL_OPENED = ["control-as-rich-text", "Content controls that hold more than Word allows in their kind, such as several paragraphs in one for plain text, were written as rich text."] as const;
 
+/** Whether it can hold only text, see `controlXml`. */
+export const holdsOnlyText = (props: SdtProps | undefined): boolean => !!props && (props.type !== "richText" || !!props.carried?.["w:dataBinding"]) && !props.placeholder;
+
 /** Whether a bookmark ends behind some of the text of `content`, wherever it began. One that only
  *  starts there, or ends before all the text, is fine (measured in Word). Those of _cwrev are ours
  *  alone: they stand for changes, and go again. */
@@ -373,7 +376,7 @@ function endsBookmarkBehindText(content: string): boolean {
  *  tick, or one bound to data, holds more than that (measured in Word, as is what counts as more).
  *  Such a control is written as one for any content. While it shows its placeholder it may hold anything. */
 function controlXml(props: SdtProps | undefined, content: string, ctx: PartCtx): string {
-  if (props && (props.type !== "richText" || props.carried?.["w:dataBinding"]) && !props.placeholder) {
+  if (props && holdsOnlyText(props)) {
     const more = props.type === "checkbox" ? /<w:(?:sdt|drawing|pict|object|footnoteReference|endnoteReference)\b/ : /<w:(?:sdt|drawing|pict|object|footnoteReference|endnoteReference|hyperlink|fldSimple|fldChar|sym|ptab)\b|<m:oMath/;
     if (more.test(content) || endsBookmarkBehindText(content) || (content.match(/<w:p[ >/]/g)?.length ?? 0) > 1) {
       const { "w:dataBinding": _, ...carried } = props.carried ?? {};
@@ -536,44 +539,55 @@ function paragraphXml(p: Paragraph, ctx: PartCtx): string {
   if (!marks || marks.length === 0) {
     return el("w:p", pAttrs, pPr + runsXml(runs, ctx));
   }
-  // A paragraph whose runs join an sdt content control can't have markers spliced
-  // between its runs without breaking the w:sdt grouping — bracket the whole
-  // paragraph at block level instead (start before w:p, end after).
-  if (runs.some((r) => r.style.sdtPath?.length)) {
-    const pre = marks.filter((m) => m.kind === "start").map(bookmarkEl).join("");
-    const post = marks.filter((m) => m.kind === "end").map(bookmarkEl).join("");
-    return pre + el("w:p", pAttrs, pPr + runsXml(runs, ctx)) + post;
+  return el("w:p", pAttrs, pPr + runsXml(withBookmarks(runs, marks, ctx), ctx));
+}
+
+/** The control that holds only text and goes on across this place: nothing but text can begin or end there. */
+export function textControlAt(runs: readonly Run[], offset: number, sdts: Record<string, SdtProps>): { from: number; to: number } | undefined {
+  let [id, from, at]: [string | undefined, number, number] = [undefined, 0, 0];
+  for (const r of runs) {
+    const own = r.style.sdtPath?.find((x) => holdsOnlyText(sdts[x]));
+    if (own !== id) {
+      if (at >= offset) break;
+      [id, from] = [own, at];
+    }
+    at += r.text.length;
   }
-  // Offset-aware: emit each run, inserting markers at run boundaries. At a shared offset
-  // what began earlier ends first, and a point bookmark ends last: Word drops one that
-  // ends before it starts.
+  return id && from < offset && offset < at ? { from, to: at } : undefined;
+}
+
+/** The runs with the bookmark markers between them, inside the content controls that go on across them. */
+function withBookmarks(runs: Run[], marks: readonly ExportBookmarkMark[], ctx: PartCtx): Run[] {
+  // At a shared offset what began earlier ends first, and a point bookmark ends last: Word
+  // drops one that ends before it starts.
   const rank = (m: ExportBookmarkMark): number => (m.kind === "start" ? 1 : m.point ? 2 : 0);
-  const sorted = [...marks].sort((a, b) => a.offset - b.offset || rank(a) - rank(b));
-  let body = pPr;
+  const points = new Set(marks.map((m) => (m.point ? m.id : undefined)));
+  const sorted = marks.map((m) => {
+    const all = points.has(m.id) ? undefined : textControlAt(runs, m.offset, ctx.sdts);
+    return all ? { ...m, offset: m.kind === "start" ? all.from : all.to } : m;
+  }).sort((a, b) => a.offset - b.offset || rank(a) - rank(b));
+  const out: Run[] = [];
   let cum = 0;
   let mi = 0;
-  const flush = (upto: number): void => {
-    while (mi < sorted.length && sorted[mi]!.offset <= upto) body += bookmarkEl(sorted[mi++]!);
+  const flush = (upto: number, next: Run | undefined): void => {
+    if (mi === sorted.length || sorted[mi]!.offset > upto) return;
+    const sdtPath = sharedControls(out.at(-1), next);
+    while (mi < sorted.length && sorted[mi]!.offset <= upto) out.push(edgeRun(bookmarkEl(sorted[mi++]!), sdtPath));
   };
   let ri = 0;
   while (ri < runs.length) {
     if (FORM_ENDS.has(runs[ri]!)) {
-      body += singleRun(runs[ri++]!, ctx);
+      out.push(runs[ri++]!);
       continue;
     }
-    flush(cum);
-    // Keep built-in inline fields whole: emit the contiguous fieldId-tagged runs as
-    // one complex field (begin/instr/separate/result/end) via fieldRunsXml, exactly
-    // as the no-marker path does — otherwise splicing run-by-run drops the field
-    // wrapping and the result re-imports as plain text. A bookmark that falls
-    // between fields still lands at the right boundary; one inside a field result is
-    // flushed just after it (a field result is atomic on re-import anyway).
+    flush(cum, runs[ri]);
+    // Built-in inline fields stay whole: a bookmark that falls between fields lands at the
+    // right boundary; one inside a field result comes just after it (a field result is
+    // atomic on re-import anyway).
     const fid = runs[ri]!.style.fieldId;
     const def = fid ? ctx.fields?.[fid] : undefined;
     if (fid && def && def.kind === "builtin") {
-      const seg: Run[] = [];
-      while (ri < runs.length && runs[ri]!.style.fieldId === fid) { seg.push(runs[ri]!); cum += runs[ri]!.text.length; ri++; }
-      body += fieldRunsXml(seg, ctx);
+      while (ri < runs.length && runs[ri]!.style.fieldId === fid) { out.push(runs[ri]!); cum += runs[ri]!.text.length; ri++; }
     } else {
       const run = runs[ri]!;
       const end = cum + run.text.length;
@@ -589,21 +603,20 @@ function paragraphXml(p: Paragraph, ctx: PartCtx): string {
         let pos = cum;
         while (mi < sorted.length && sorted[mi]!.offset < end) {
           const at = sorted[mi]!.offset;
-          if (at > pos) body += singleRun({ ...run, text: run.text.slice(pos - cum, at - cum) }, ctx);
-          flush(at); // emit the marker(s) exactly at this offset, mid-run
+          if (at > pos) out.push({ ...run, text: run.text.slice(pos - cum, at - cum) });
+          flush(at, run); // the marker(s) exactly at this offset, mid-run
           pos = at;
         }
-        if (pos < end) body += singleRun({ ...run, text: run.text.slice(pos - cum) }, ctx);
+        if (pos < end) out.push({ ...run, text: run.text.slice(pos - cum) });
       } else {
-        body += singleRun(run, ctx);
+        out.push(run);
       }
       cum = end;
       ri++;
     }
   }
-  flush(cum);
-  while (mi < sorted.length) body += bookmarkEl(sorted[mi++]!); // trailing markers past text end
-  return el("w:p", pAttrs, body);
+  flush(Infinity, undefined);
+  return out;
 }
 
 /** The form of Word's ids (ST_LongHexNumber). It doesn't open a file with another. */
@@ -1249,6 +1262,19 @@ const EDGES = new WeakMap<Run, string>();
 /** The ends of form fields: a bookmark that ends there has all of the field, as in Word. */
 const FORM_ENDS = new WeakSet<Run>();
 
+const edgeRun = (xml: string, sdtPath: string[]): Run => {
+  const run: Run = { text: "", style: { ...DEFAULT_CHAR_STYLE, sdtPath } };
+  EDGES.set(run, xml);
+  return run;
+};
+
+/** The content controls that go on from one run to the next. */
+function sharedControls(before: Run | undefined, after: Run | undefined): string[] {
+  const [a, b] = [before?.style.sdtPath ?? [], after?.style.sdtPath ?? []];
+  const differs = a.findIndex((id, i) => b[i] !== id);
+  return differs < 0 ? a : a.slice(0, differs);
+}
+
 function withEdges(runs: Run[], edges: readonly Edge[] | undefined, ctx: PartCtx): Run[] {
   if (!edges) return runs;
   const out: Run[] = [];
@@ -1266,12 +1292,8 @@ function withEdges(runs: Run[], edges: readonly Edge[] | undefined, ctx: PartCtx
       continue;
     }
     const tail = behind;
-    // It goes into the content controls that go on across it.
-    const [before, after] = [out.at(-1)?.style.sdtPath ?? [], tail[0]?.style.sdtPath ?? []];
-    const differs = before.findIndex((id, i) => after[i] !== id);
     const beside = end ? out.at(-1) : (tail[0] ?? out.at(-1));
-    const run: Run = { text: "", style: { ...DEFAULT_CHAR_STYLE, sdtPath: controls ?? (differs < 0 ? before : before.slice(0, differs)) } };
-    EDGES.set(run, marksLike(beside ? rPrXml(beside.style, ctx) : "", xml));
+    const run = edgeRun(marksLike(beside ? rPrXml(beside.style, ctx) : "", xml), controls ?? sharedControls(out.at(-1), tail[0]));
     if (ofForm) FORM_ENDS.add(run);
     out.push(run);
     [rest, at] = [tail, offset];

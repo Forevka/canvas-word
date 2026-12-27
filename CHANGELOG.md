@@ -335,6 +335,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Links that a file has as fields are links** (`HYPERLINK "https://…"`, as older versions of Word and other programs write them). They were plain text here and in what was saved.
 - The space that Word puts into a citation before its bracket is no longer lost: "Smith (1993)" became "Smith(1993)".
 - A footnote or an endnote with a mark of its own, such as an asterisk, keeps it and isn't counted. It showed a number and the mark.
+- Bookmarks and comments beside a content control, or on a part of one, stay where they are. They grew over all of it with each
+  saving. Of a control that holds only text they have all or nothing, as Word opens no file with others.
 - The page numbers in a table of contents stay those of Word when the file is saved, until something that moves them is
   written before them. Before, they became those of our pages. A table of contents that isn't filled yet stays one.
 - New documents open in today's Word, not in the compatibility mode of 2007. An opened file keeps the mode it has.

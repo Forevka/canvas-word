@@ -1,4 +1,4 @@
-// What was read and saved again is what it was: notes with a mark of their own, links that are fields.
+// What was read and saved again is what it was: marks beside controls, notes with a mark of their own, links that are fields.
 import { describe, expect, it } from "vitest";
 import { strFromU8, unzipSync } from "fflate";
 import { applyOp, renumberedNotes, type Document, type Paragraph } from "@cw/shared";
@@ -9,9 +9,12 @@ import { writeDocx } from "./writeDocx";
 
 const r = (text: string): string => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
 const p = (...inner: string[]): string => `<w:p>${inner.join("")}</w:p>`;
+const control = (content: string, kind = "<w:text/>"): string => `<w:sdt><w:sdtPr><w:tag w:val="T"/>${kind}</w:sdtPr><w:sdtContent>${content}</w:sdtContent></w:sdt>`;
 const char = (type: string): string => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
 const instr = (text: string): string => `<w:r><w:instrText xml:space="preserve"> ${text} </w:instrText></w:r>`;
 const field = (instruction: string, result: string): string => char("begin") + instr(instruction) + char("separate") + result + char("end");
+const FROM = '<w:bookmarkStart w:id="0" w:name="mark"/>';
+const TO = '<w:bookmarkEnd w:id="0"/>';
 
 const bodyOf = (bytes: Uint8Array): string =>
   /<w:body>(.*?)(?:<w:sectPr.*)?<\/w:body>/s.exec(strFromU8(unzipSync(bytes)["word/document.xml"]!))![1]!
@@ -21,8 +24,29 @@ const saves = (body: string): string[] => {
   const first = writeDocx(runImport(simpleDocx(body)).doc).bytes;
   return [bodyOf(first), bodyOf(writeDocx(runImport(first).doc).bytes)];
 };
+const same = (body: string): void => expect(saves(body)).toEqual([body, body]);
 const opened = (body: string): Document => runImport(simpleDocx(body)).doc;
 const first = (doc: Document): Paragraph => doc.blocks[0] as Paragraph;
+
+describe("a bookmark in a paragraph with a content control", () => {
+  const rich = (content: string): string => control(content, "");
+  it.each([
+    ["elsewhere", p(r("a"), FROM, r("b"), TO, r("c"), control(r("d")), r("e"))],
+    ["around it", p(r("a"), FROM, control(r("b")), TO, r("c"))],
+    ["at one place beside it", p(r("a"), FROM, TO, control(r("b")))],
+    ["from the text into it", p(FROM, r("a"), rich(r("b") + TO + r("c")))],
+    ["inside of it", p(r("a"), rich(r("b") + FROM + r("c") + TO + r("d")), r("e"))],
+    ["between two of them", p(rich(r("a")), FROM, r("b"), TO, rich(r("c")))],
+    ["across one inside another", p(rich(r("a") + FROM + rich(r("b")) + r("c") + TO + r("d")))],
+  ])("stays where it is: %s", (_, body) => same(body));
+
+  it("has all of a control that holds only text: Word opens no file with one that begins or ends in it", () => {
+    const whole = p(r("a"), FROM, control(r("bcd")), TO, r("e"));
+    expect(saves(p(r("a"), control(r("b") + FROM + r("c") + TO + r("d")), r("e")))).toEqual([whole, whole]);
+    const into = p(FROM, r("a"), control(r("bc")), TO, r("d"));
+    expect(saves(p(FROM, r("a"), control(r("b") + TO + r("c")), r("d")))).toEqual([into, into]);
+  });
+});
 
 it("the space that Word puts into a citation is text before it", () => {
   const body = p(r("As Smith"), field("CITATION Smi93", r(" (1993)")), r(" says"));
