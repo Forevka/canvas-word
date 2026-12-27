@@ -11,6 +11,7 @@ Upgrading a server needs `migrate`, which only adds a table and columns: a 0.13 
 It doesn't show what is new in documents, such as watermarks and sources, and a copy that it makes lacks them ([DEPLOY.md](docs/DEPLOY.md#going-back-to-an-earlier-server-version)).
 
 ### Added
+- A content control's placeholder that was typed over shows again when the text is deleted, and what is typed has the colour of its paragraph. The builder's `caption` can make its words a placeholder.
 - **Insert, Date** (and Alt+Shift+D) puts in today as your own language and country write it, as a date that updates or as text.
 - **Centimetres** for the ruler and for page, margin and object sizes, unless your country uses inches. A length can be typed with its unit (2.5 cm, 1"), and File, Settings changes it. The field dialog is in plain words.
 - **`focus()`** puts the keyboard into the text, so people can type as soon as a document is open.
@@ -383,7 +384,17 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   saving. Nor does one whose automatic space was changed here.
 - What Word reads in spite of its own schema is written as that says: one `w:rFonts` in a style, and the order in
   table styles, compatibility settings and bracketed equations.
-- The highlight of a character style shows in Word, too. It is written as shading: Word leaves out the other there.
+- The highlight of a character style shows in Word, too. It is written as shading: Word leaves out the other there. (In paragraph
+  styles and the document's defaults it does draw one.) A character style that has both looks as in Word, which draws the shading.
+- **Links that a file has as fields are links** (`HYPERLINK "https://…"`, as older versions of Word and other programs write them). They were plain text here and in what was saved.
+- The space that Word puts into a citation before its bracket is no longer lost: "Smith (1993)" became "Smith(1993)".
+- A footnote or an endnote with a mark of its own, such as an asterisk, keeps it and isn't counted. It showed a number and the mark.
+- A content control that holds only the number of a note no longer loses the note when the file is opened.
+- A note's number of which one digit is bold no longer makes a .docx that Word refuses to open.
+- What stands before the number in a note's text, such as the bracket of "(1)", stays before it, on the page and in the saved file. "(1) Text" became "1() Text".
+- Content controls in the text that have nothing in them stay in the file, and can be filled in from code. They were gone on saving.
+- Bookmarks and comments beside a content control, or on a part of one, stay where they are. They grew over all of it with each
+  saving. Of a control that holds only text they have all or nothing, as Word opens no file with others.
 - The page numbers in a table of contents stay those of Word when the file is saved, until something that moves them is
   written before them. Before, they became those of our pages. A table of contents that isn't filled yet stays one.
 - New documents open in today's Word, not in the compatibility mode of 2007. An opened file keeps the mode it has.

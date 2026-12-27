@@ -38,7 +38,7 @@ export function settingsXml(opts: SettingsXmlOptions): string {
       : undefined;
   // w:displayBackgroundShape makes Word actually paint w:background (the page color).
   const carried = carriedXml(opts.carried, "settings");
-  const switches = carried.find((x) => x.startsWith("<w:compat>"))?.slice("<w:compat>".length, -"</w:compat>".length) ?? "";
+  const switches = carried.map((x) => /^<w:compat(?:\s[^>]*)?>(.*)<\/w:compat>$/s.exec(x)?.[1]).find(Boolean) ?? "";
   const compat =
     compatSettings.length > 0 || switches || opts.sumParagraphSpacing
       ? el(
@@ -70,7 +70,7 @@ export function settingsXml(opts: SettingsXmlOptions): string {
     opts.evenAndOdd ? el("w:evenAndOddHeaders") : "",
     compat,
     docId,
-    ...carried.filter((x) => !x.startsWith("<w:compat>")),
+    ...carried.filter((x) => !/^<w:compat[\s>]/.test(x)),
   ].filter((x) => x !== "");
   const body = orderChildren(children, SETTINGS_ORDER).join("");
   const ns = {
