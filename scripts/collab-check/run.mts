@@ -1018,7 +1018,7 @@ try {
     for (const [n, modes] of [["edit", "edit"], ["suggest", "suggest"], ["suggest", "edit"]].entries()) {
       await type(ada, "\n");
       await until("the new paragraph", async () => (await text(cy)) === (await text(ada)) && (await badge(ada)) === "Saved");
-      const each = [ada, cy].map((p, i) => ({ p, mode: modes[i]!, says: `${"AC"[i]}${n} words of ${["Ada", "Cy"][i]}. ` }));
+      const each = [ada, cy].map((p, i) => ({ p, mode: modes[i]!, says: `${"AC"[i]}${n} words of ${["Ada", "Cy, who goes on when Ada has stopped"][i]}. ` })); // nothing of Ada's then puts Cy's caret right
       for (const { p, mode } of each) await p.evaluate((m) => (window as any).editor.setMode(m), mode);
       await Promise.all(each.map(({ p, says }) => type(p, says, 70)));
       const now = async (): Promise<string[]> => Promise.all(each.map(async ({ p }) => (await text(p)).split("\n").at(-1)!));
