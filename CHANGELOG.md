@@ -195,6 +195,20 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   version are now as large here as they were in Word all the time, but one that was resized keeps its size.
 - **A page number in a list of figures, or a date, keeps its look when Word updates it.** It took that of the default style. Lines with
   fields in text smaller than usual, as in tables of contents, were also higher in Word than here.
+- **Footnotes and endnotes stand where Word puts them**, so pages with notes can hold other lines than before. The number is raised, right in
+  front of the text, without an indent. A footnote that doesn't fit below its number goes on at the bottom of the next page, at least two
+  lines on both; before, the text with its number moved. Above the notes is one line of the default style. On a page with footnotes
+  the line spacing of the last line and the space after it have to fit, too. Endnotes begin right below the text and no longer at the bottom of the page or on
+  one of their own, and go on over as many pages as they need. In the `.docx` a note's number looks like its text. Behind that of a note made here comes a space, on the page too; notes from a file
+  have what the file has there. Endnotes made here are counted 1, 2, 3 in Word as well: it showed i, ii, iii. An indent of the note's own stays, and with a tab after the number that stands where the line begins.
+  A note longer than a page, or several in one line that are, no longer lose their beginning above the page's edge. A space that a note begins with is kept in a `.docx`.
+- **Entries of a table of contents are as wide as in Word**: they ended half an inch before the page number and took more lines. If the last line
+  leaves no room for the number, that stands on a line of its own.
+- **Table rows go on on the next page, as in Word**, if something of every cell fits on the first. Up to now only rows taller than a page
+  did, and a table with merged cells moved whole to the next page. Rows with "Allow row to break across pages" off, an exact height, or text kept with the
+  next stay whole, and a table's header no longer stands alone at the end of a page. A heading above a table stays with the first lines of its first row.
+- **Laying out a document comes to an end whatever sizes are in it.** A margin, a line or a height larger than the page could add pages until the memory was full, or
+  stop with an error. After 100 pages in a row without any content, all that is left goes on one.
 - **An empty paragraph that ends a section stays on the page before it when that is full**, as in Word. It made an empty page.
 - **The space between two paragraphs is the larger of the space after the first and the space before the second**, as in
   Word. Up to now it was both together, so pages can hold more than before. In a `.docx` with "Don't use HTML paragraph
@@ -502,7 +516,7 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   before a new note keeps its color and font. Two people who each delete one of the last two columns of a table leave one.
 - The page border can be taken off a section when the last section of the document has one.
 - A table row that is taller than a page continues on the next page, line by line in all its cells. Before, the rest of
-  it was on no page. A row that is kept together begins on a new page first.
+  it was on no page. One that may not break begins on a new page first.
 - The text of a tall merged cell went on below the page if the last row of the table had been deleted.
 - Text beside a picture keeps to the margin when it has an indent and is centred or aligned right, and goes below a
   picture that leaves no room for a few letters.

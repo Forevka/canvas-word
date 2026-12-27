@@ -4,7 +4,7 @@
 // dash patterns — so a page in the PDF matches the canvas pixel-for-pixel (modulo
 // metric-clone glyph shapes). pdfkit shares y-down, top-left coords with canvas.
 
-import type { CellBorder } from "@cw/shared";
+import type { CellBorder, CharStyle } from "@cw/shared";
 import { DEFAULT_CHAR_STYLE } from "@cw/shared";
 import type { LineBox, Page, PlacedBlock, PlacedShape, PlacedTableCell, PlacedWatermark } from "../../layout/layoutTree";
 import type { MathBox } from "../../layout/math/mathBox";
@@ -197,6 +197,8 @@ function drawText(ctx: PaintCtx, text: string, family: string, s: { bold?: boole
   if (stretched) ctx.doc.restore();
 }
 
+const drawnSize = (s: CharStyle): number => (s.verticalAlign ? Math.round(s.fontSizePx * SUB_SUPER_SCALE) : s.fontSizePx);
+
 const firstFamily = (stack: string): string => (stack.split(",")[0] ?? "sans-serif").trim();
 
 /** Paint a page's margin line numbers (w:lnNumType). Each label is already
@@ -375,7 +377,7 @@ export function paintBlock(ctx: PaintCtx, block: PlacedBlock): void {
     if (shape) {
       drawBulletShape(doc, shape, s.color as string);
     } else {
-      drawText(ctx, block.marker.text, drawnFamily(s), s, s.fontSizePx, s.color as string, block.marker.x, markerBaseline);
+      drawText(ctx, block.marker.text, drawnFamily(s), s, drawnSize(s), s.color as string, block.marker.x, markerBaseline + runVerticalShift(s)); // the number of a note is raised
     }
   }
 
@@ -483,7 +485,7 @@ function paintLine(ctx: PaintCtx, block: PlacedBlock, line: LineBox, baselineY: 
     // sub/super shift + explicit w:position raise/lower, folded together.
     const vShift = runVerticalShift(s);
     // Sub/super are measured (and so must paint) at the scaled size.
-    const sizePx = s.verticalAlign ? Math.round(s.fontSizePx * SUB_SUPER_SCALE) : s.fontSizePx;
+    const sizePx = drawnSize(s);
 
     if (s.highlightColor) {
       doc.rect(x, block.y + line.y, frag.width, line.height).fill(s.highlightColor as string);
