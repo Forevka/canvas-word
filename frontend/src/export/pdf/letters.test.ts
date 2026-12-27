@@ -126,20 +126,21 @@ describe("in the PDF", () => {
     expect(line.map((p) => p.text).join("")).toBe(text.replace("\u20bf", "\u25a1"));
   });
 
-  const LINES: [string, number][] = [
-    ["\u2705 12\u202f500 \u20b4, 30% \u2192 two  spaces \u274c and words ", 0.05],
-    // Widened like the others, these would take the line several px too far. Calibri kerns beside them.
-    ["\u2705\u00a0a tick, 5\u00a0kg \u274c\u00a0and words ", 0.5],
+  const LINES: (string | { kerned: string })[] = [
+    "\u2705 12\u202f500 \u20b4, 30% \u2192 two  spaces \u274c and words ",
+    // Not widened, also where the font has none of its own, as Calibri.
+    "\u2705\u00a0a tick, 5\u00a0kg \u274c\u00a0and\u2003words ",
+    { kerned: "To Vera, 5 of 7 Tables. A V, Your Text " },
   ];
-  it.each(FONTS.flatMap((family) => LINES.map(([part, off]) => ({ family, part, off }))))("$family: a justified line ends at the margin, whatever spaces are in it: $part", async ({ family, part, off }) => {
-    const text = part.repeat(40).trim();
-    const doc = docOf([{ text, style: style(family) }]);
+  it.each(FONTS.flatMap((family) => LINES.map((part) => ({ family, part }))))("$family: a justified line ends at the margin, whatever spaces are in it: $part", async ({ family, part }) => {
+    const text = (typeof part === "string" ? part : part.kerned).repeat(40).trim();
+    const doc = docOf([{ text, style: { ...style(family), ...(typeof part === "string" ? {} : { kerningMinPx: 1 }) } }]);
     (doc.blocks[0] as Paragraph).style.align = "justify";
     const drawn = (await pieces(doc)).filter((p) => p.text.trim() !== "");
     expect(drawn.map((p) => p.text).join("").replace(/\s/g, "")).toBe(text.replace(/\s/g, ""));
     const ends = drawn.filter((p, i) => drawn[i + 1] && drawn[i + 1]!.from < p.from).map((p) => p.seen);
     expect(ends.length).toBeGreaterThan(1);
-    for (const end of ends) expect(Math.abs(end - 2950)).toBeLessThan(off);
+    for (const end of ends) expect(Math.abs(end - 2950)).toBeLessThan(0.05);
   });
 
   it("says which characters no font has, once each", async () => {
