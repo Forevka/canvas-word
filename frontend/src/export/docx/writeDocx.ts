@@ -37,7 +37,7 @@ export function writeDocx(
 ): ExportResult {
   // What captions, cross-references and lists read now becomes the result of their fields.
   const pageOf = pagesInWord(soundDocument(model), tocPages);
-  const doc = withPageNumbers(resolveReferences(withOneReference(partMarks(model))).doc, pageOf);
+  const doc = withPageNumbers(withOneReference(resolveReferences(partMarks(model)).doc), pageOf);
   setAutoIgnored(doc.sumParagraphSpacing === true);
   const warnings = new WarningSink();
   const parts: Record<string, string | Uint8Array> = {};

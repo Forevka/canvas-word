@@ -3411,7 +3411,7 @@ function layoutDocument(
         if (b.kind === "paragraph") {
           for (const r of b.runs) {
             const id = r.style.endnoteRef;
-            if (id && ens[id] && !seenEn.has(id)) {
+            if (id && ens[id]?.length && !seenEn.has(id)) {
               seenEn.add(id);
               enRefs.push([id, r.style.noteMark ? "" : r.text]);
             }
