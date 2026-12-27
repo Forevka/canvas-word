@@ -14,7 +14,8 @@ import type { LayoutTree, LineBox, Page, PlacedBlock, PlacedShape, PlacedTableCe
 import type { CaretRect, Rect } from "../layout/geometry";
 import { spaceMarkXs } from "../layout/geometry";
 import { BADGE_DOT_RADIUS, BADGE_HEIGHT, EMPTY_DECORATIONS, type ResolvedDecorations } from "../decorations";
-import { getBlockType } from "../blockRegistry";
+import { boxFor, getBlockType } from "../blockRegistry";
+import { oldPicture } from "../media/oldPictures";
 import type { CellBorder, CharStyle, SectionBreakType } from "@cw/shared";
 import { DEFAULT_CHAR_STYLE } from "@cw/shared";
 import { charStyleToFont } from "../layout/metrics";
@@ -1234,6 +1235,19 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
     schedule();
   }
 
+  /** Pictures that the browser can't show, and what they are. */
+  const unshown = new Map<string, string>();
+  async function sayWhatItIs(src: string): Promise<void> {
+    try {
+      const old = oldPicture(new Uint8Array(await (await fetch(src)).arrayBuffer()));
+      if (!old) return;
+      unshown.set(src, old.label);
+      repaintAllLive();
+    } catch {
+      // It isn't there at all: its place stays grey.
+    }
+  }
+
   function getImage(src: string): HTMLImageElement {
     let img = imageCache.get(src);
     if (!img) {
@@ -1241,6 +1255,7 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
       // A late bitmap (slow network, or a background-tab load where rAF was
       // throttled) must clear its gray placeholder once it decodes.
       img.addEventListener("load", repaintAllLive);
+      img.addEventListener("error", () => void sayWhatItIs(src));
       img.src = src;
       imageCache.set(src, img);
     }
@@ -1448,6 +1463,10 @@ export function createPaintLayer(container: HTMLElement, opts: PaintLayerOptions
         } else {
           ctx.drawImage(img, block.x, block.y, block.image.width, block.image.height);
         }
+      } else if (unshown.has(block.image.src)) {
+        const { src, width, height } = block.image;
+        const { image: _picture, ...place } = block;
+        paintBlock(ctx, { ...place, custom: boxFor(unshown.get(src)!, width, height) }, pageIndex);
       } else {
         ctx.fillStyle = theme.imagePlaceholder;
         ctx.fillRect(block.x, block.y, block.image.width, block.image.height);

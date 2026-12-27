@@ -253,6 +253,14 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - **Lines switched off in a table of a table style stay off.** A table with "Table Grid" and no lines got the full
   black grid after one save. What the table, a cell or the style's header row, total row, columns and stripes say
   of lines is now read as Word reads it, and written as "none" where the style would draw one.
+- **EMF, WMF and TIFF pictures of a .docx were left out, and gone in the file that was saved.** They stay in the document now, with a box
+  that says what they are, and are there again in Word.
+- **Formulas of MathType and other embedded objects of a .docx were left out, and gone in the file that was saved.** They stay
+  in their line now, as a box of the same size that says what they are, and can be opened in Word again. Together they can have 2 MB in
+  a document; beyond that, and for linked objects, their picture stays, with a warning. ActiveX controls are still left out.
+  A comparison sees when one was replaced by another. Addresses and files outside of the document that an object leads to, such as
+  a picture on a server, are removed when it is opened, with the warning `embedded-address-removed`. What is in the object itself isn't
+  looked at (see [DEPLOY.md](docs/DEPLOY.md#files-from-strangers)).
 - When the connection dropped while comments and suggestions were still loading, they stayed away until the next
   reconnection, or the editor stopped with "the server has an older version of this document".
 - When comments and suggestions couldn't be loaded, though the connection was fine, the review pane said that there were none.

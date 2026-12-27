@@ -45,6 +45,7 @@ function idsIn(value: unknown, doc: Document, inUse?: () => Ids, lists = true): 
       else if (key === "endnoteRef") add("endnotes", child);
       else if (key === "fieldId") add("fields", child);
       else if (key === "tocId") add("tocs", child);
+      else if (key === "objectRef") add("sdts", child);
       else if ((key === "sdtPath" || key === "newSdtPath") && Array.isArray(child)) for (const id of child) add("sdts", id);
       else visit(child);
     }
