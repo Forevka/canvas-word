@@ -114,7 +114,7 @@ function runNodes(r: TNode): MathNode[] {
   const sty = rPr ? mathVal(rPr, "sty") : undefined;
   const scr = rPr ? mathVal(rPr, "scr") : undefined;
   // Letters are a name only where they stand upright ("sin"); else each is a variable.
-  const name = sty === "p" && !scr;
+  const name = sty === "p" && (!scr || scr === "roman");
   return (t.match(TOKENS) ?? [t]).flatMap((part) => (!name && /^\p{L}/u.test(part) ? part.match(/\p{L}\p{M}*/gu)! : [part])).map((part) => tokenNode(part, sty, scr));
 }
 

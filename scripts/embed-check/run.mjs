@@ -962,7 +962,7 @@ try {
     await keys("Control+Home", "End", "Enter", "/", "Escape");
     assert.equal((await blocks())[1], "/", "a plain / can't be typed");
     await keys("Backspace", "/", ..."table", "Enter");
-    assert.equal((await blocks())[2], "table", "/table made no table");
+    assert.equal((await blocks())[1], "table", "/table made no table in place of the empty line");
     const caretIn = () => page.evaluate(() => {
       const { blockId } = h.getSelection().focus;
       return h.getDocument().blocks.some((x) => x.kind === "table" && x.rows[0].cells[0].blocks[0].id === blockId) ? "first cell" : blockId;
