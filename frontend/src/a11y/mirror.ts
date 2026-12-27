@@ -37,11 +37,11 @@ const NAME_CAP = 80; // cap a selection announcement so it isn't a paragraph lon
 
 let mirrorSeq = 0;
 
-/** "Heading 3" / "heading3" → 3; "Heading" → 1; "Title" → 0; else null, also for "Table heading". Mirrors editorApp's
+/** "Heading 3" / "heading3" → 3; "Heading" → 1; "Title" → 0; else null, also for "Table heading 1". Mirrors editorApp's
  *  labelLevel so the mirror's heading roles match the outline. */
 function labelLevel(label: string | undefined): number | null {
   if (!label) return null;
-  const m = /(?:^|\s)heading\s*([1-9])/i.exec(label);
+  const m = /^\s*heading\s*([1-9])/i.exec(label);
   if (m) return Number(m[1]);
   if (/^\s*title\s*$/i.test(label)) return 0;
   if (/^\s*heading\s*$/i.test(label)) return 1;
