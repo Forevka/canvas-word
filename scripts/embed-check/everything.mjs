@@ -27,7 +27,13 @@ export async function checkEverything(page, step) {
     await page.waitForTimeout(300);
     const letter = ["image", "Dear Ms Lindqvist,", "Your shelves are ready."];
     const { x, y } = await page.locator('#c .cw-app [data-page="0"]').boundingBox();
-    for (const select of [() => page.keyboard.press("Control+a"), () => page.evaluate(() => h.selectAll())]) {
+    const button = async () => {
+      const ribbon = page.locator("#c .rib-panel.active");
+      const all = ribbon.getByTitle("Select all (Ctrl+A)");
+      if (!(await all.isVisible())) await ribbon.locator(".rib-fold", { hasText: "Editing" }).click(); // the group has no room
+      await all.click();
+    };
+    for (const select of [() => page.keyboard.press("Control+a"), button]) {
       await page.mouse.click(x + 300, y + 170);
       await select();
       assert.deepEqual(await page.evaluate(() => {
