@@ -88,13 +88,15 @@ export async function checkPictures(page) {
     }
     return { pixels, kinds: [WEBP, PHOTO].map((k) => atob(pictures[k].split(",")[1]).slice(12, 16)) };
   }, [PICTURES, WEBP, PHOTO]);
-  assert.deepEqual(seen.kinds, ["VP8X", "VP8 "], "the browser wrote other kinds of WebP than this is about");
+  // Browsers differ in how they write one that isn't transparent anywhere.
+  assert(seen.kinds[0] === "VP8X" && ["VP8 ", "VP8X"].includes(seen.kinds[1]), `the browser wrote other kinds of WebP than this is about: ${seen.kinds}`);
 
   const press = async (count) => {
     await page.locator("#b [data-ribbon-tab=file]").click();
     await page.locator('#b button[title="Export to PDF"]').click();
     await page.waitForFunction((n) => window.files.length === n, count);
-    return page.evaluate(() => ({ bytes: [...files.at(-1).bytes], warnings: files.at(-1).warnings }));
+    // The document that the editor begins with has symbols of Wingdings, which no PDF of ours can draw.
+    return page.evaluate(() => ({ bytes: [...files.at(-1).bytes], warnings: files.at(-1).warnings.filter((w) => w.code !== "character-missing") }));
   };
   const notice = page.locator('[role="status"]', { hasText: "pictures couldn't be drawn in the PDF" });
 
@@ -103,7 +105,7 @@ export async function checkPictures(page) {
   assert.equal(await notice.count(), 0);
   const found = picturesIn(Buffer.from(bytes));
   const count = (width) => found.filter((p) => p.width === width).length;
-  assert.equal(count(31), 4, "one each in the text, a header, a cell and the watermark");
+  assert.equal(count(31), 1, "the picture is in the text, in a cell, and as header and watermark on each page, but once in the file");
   for (const width of [...Object.keys(PICTURES).map(Number), WEBP]) {
     const [p] = found.filter((x) => x.width === width);
     assert(p?.alpha, `${width}: it isn't there, or not transparent`);

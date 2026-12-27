@@ -10,7 +10,7 @@ import { pngHeader } from "../../import/docx/fixture";
 import { paintBlock, type PaintCtx } from "./paintBlock";
 
 /** A minimal pdfkit stand-in that records the graphics ops we care about and throws
- *  on `.image()` (simulating an undecodable image). Only the methods paintBlock's
+ *  when it is to open one (simulating an undecodable image). Only the methods paintBlock's
  *  image path touches are implemented. */
 function makeRecordingDoc(): { doc: PaintCtx["doc"]; ops: string[] } {
   const ops: string[] = [];
@@ -22,7 +22,7 @@ function makeRecordingDoc(): { doc: PaintCtx["doc"]; ops: string[] } {
     save: () => (ops.push("save"), doc),
     restore: () => (ops.push("restore"), doc),
     rect: () => (ops.push("rect"), chain),
-    image: () => {
+    openImage: () => {
       ops.push("image");
       throw new Error("image-format-unsupported");
     },
@@ -46,6 +46,17 @@ const croppedImageBlock = (): PlacedBlock =>
   }) as unknown as PlacedBlock;
 
 describe("PDF image crop — clip never leaks on a decode error", () => {
+  it("puts the same picture into the file once, however often it is shown", () => {
+    const [opened, placed]: [object[], object[]] = [[], []];
+    const chain = { clip: () => chain, fill: () => chain, save: () => chain, restore: () => chain, rect: () => chain };
+    const doc = { ...chain, openImage: () => (opened.push({}), opened.at(-1)), image: (picture: object) => placed.push(picture) } as unknown as PaintCtx["doc"];
+    const [logo, other] = [Uint8Array.from([1, 2, 3, 4]), Uint8Array.from([1, 2, 3, 4])];
+    for (const bytes of [logo, logo, other]) paintBlock({ doc, font: () => "", image: () => bytes, warn: () => {} }, croppedImageBlock());
+    expect(opened).toHaveLength(2);
+    expect(placed).toEqual([opened[0], opened[0], opened[1]]);
+    expect(placed[0]).toBe(placed[1]);
+  });
+
   it("restores the clip (balanced save/restore) and warns when a cropped image fails to decode", () => {
     const { doc, ops } = makeRecordingDoc();
     let warned: string | undefined;

@@ -221,7 +221,7 @@ export function paintWatermark(ctx: PaintCtx, w: PlacedWatermark): void {
   } else if (w.src) {
     const bytes = ctx.image(w.src);
     try {
-      if (bytes) drawImage(doc, toBuffer(bytes), -w.width / 2, -w.height / 2, w.width, w.height);
+      if (bytes) drawImage(doc, bytes, -w.width / 2, -w.height / 2, w.width, w.height);
       else ctx.warn("image-unresolved", w.src);
     } catch {
       ctx.warn("image-format-unsupported", w.src);
@@ -259,7 +259,7 @@ export function paintBlock(ctx: PaintCtx, block: PlacedBlock): void {
           doc.save();
           doc.rect(block.x, block.y, width, height).clip();
           try {
-            drawImage(doc, toBuffer(bytes), block.x - crop.left * fullW, block.y - crop.top * fullH, fullW, fullH);
+            drawImage(doc, bytes, block.x - crop.left * fullW, block.y - crop.top * fullH, fullW, fullH);
           } finally {
             // Always pop the clip, even if drawImage throws on an undecodable
             // image: otherwise the clip leaks and blanks the rest of the page
@@ -268,7 +268,7 @@ export function paintBlock(ctx: PaintCtx, block: PlacedBlock): void {
             doc.restore();
           }
         } else {
-          drawImage(doc, toBuffer(bytes), block.x, block.y, width, height);
+          drawImage(doc, bytes, block.x, block.y, width, height);
         }
       } catch {
         ctx.warn("image-format-unsupported", block.image.src);
@@ -696,19 +696,25 @@ interface OpenableImageDoc {
  *  every standard color JPEG as DeviceGray (renders grayed/garbled). We parse the
  *  real count and override colorSpace on the opened image before placing it. Plain
  *  PNGs go straight through pdfkit. */
-function drawImage(doc: PDFKit.PDFDocument, buf: Buffer, x: number, y: number, w: number, h: number): void {
+function drawImage(doc: PDFKit.PDFDocument, bytes: Uint8Array, x: number, y: number, w: number, h: number): void {
+  let known = opened.get(doc);
+  if (!known) opened.set(doc, (known = new Map()));
+  let picture = known.get(bytes);
+  if (!picture) known.set(bytes, (picture = openPicture(doc, toBuffer(bytes))));
+  doc.image(picture as unknown as Buffer, x, y, { width: w, height: h });
+}
+
+/** The pictures that a PDF has already: a logo in the header is in the file once, not once for each page. */
+const opened = new WeakMap<PDFKit.PDFDocument, Map<Uint8Array, object>>();
+
+function openPicture(doc: PDFKit.PDFDocument, buf: Buffer): object {
   if (isHuge(buf)) throw new Error("too many pixels");
   const pixels = buf[0] === 0x89 ? readPng(buf) : undefined;
+  if (pixels) return pictureOf(doc, pixels);
+  const img = (doc as unknown as OpenableImageDoc).openImage(buf);
   const cs = jpegColorSpace(buf);
-  if (pixels) {
-    doc.image(pictureOf(doc, pixels) as unknown as Buffer, x, y, { width: w, height: h });
-  } else if (cs) {
-    const img = (doc as unknown as OpenableImageDoc).openImage(buf);
-    img.colorSpace = cs;
-    doc.image(img as unknown as Buffer, x, y, { width: w, height: h });
-  } else {
-    doc.image(buf, x, y, { width: w, height: h });
-  }
+  if (cs) img.colorSpace = cs;
+  return img;
 }
 
 /** What pdfkit makes of a file itself, from pixels: with transparency, that is a picture of its own. */
