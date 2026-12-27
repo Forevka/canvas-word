@@ -39,6 +39,7 @@ import { round2, twipsToPx } from "../../import/docx/units";
 import { children, el as childOf, els, numAttr, parseXml, rootEl, type XmlNode } from "../../import/docx/xml";
 import { pxToEighthPoints, pxToEmu, pxToHalfPoints, pxToTwips } from "../units";
 import { EQUATION_DISPLAY_PX } from "../../layout/math/equationLayout";
+import { isTextMark } from "../../review/ooxml/xml";
 import { borderEdgeXml, hexColor as hex } from "./mappings";
 import { MediaManager } from "./mediaPack";
 import { REL, RelManager } from "./relationships";
@@ -1347,11 +1348,11 @@ function regionEdges(blocks: readonly Block[], ctx: PartCtx): Map<Block, Edge[]>
   return out;
 }
 
-/** The bookmarks that stand for changes (review/ooxml/exportReview.ts). Only their starts have a name. */
+/** The bookmarks around added and deleted text (review/ooxml/exportReview.ts). Only their starts have a name. */
 const OURS = new WeakMap<PartCtx["bookmarksByBlock"], Set<number>>();
 function suggestedAt(p: Paragraph, { bookmarksByBlock: all }: PartCtx): number[] {
   let ours = OURS.get(all);
-  if (!ours) OURS.set(all, (ours = new Set([...all.values()].flat().filter((m) => m.name?.startsWith("_cwrev")).map((m) => m.id))));
+  if (!ours) OURS.set(all, (ours = new Set([...all.values()].flat().filter((m) => isTextMark(m.name)).map((m) => m.id))));
   return (all.get(p.id) ?? []).filter((m) => ours.has(m.id)).map((m) => m.offset);
 }
 

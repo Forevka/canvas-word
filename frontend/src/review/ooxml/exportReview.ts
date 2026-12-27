@@ -17,7 +17,7 @@ import type { CustomFontPayload } from "../../fonts/customRegistry";
 import { prepareCompared, stand, type Compared } from "./compared";
 // For headless use, next to the export: what can take long on a large document.
 export { bakeSuggestions, documentText, generateTocIntoDoc } from "@cw/shared";
-import { attrOf, child, elsOf, find, freePrefix, has, isEl, make, parsePart, without, writePart, type XmlChild, type XmlEl } from "./xml";
+import { attrOf, child, elsOf, find, freePrefix, has, isEl, make, markName, parsePart, without, writePart, type XmlChild, type XmlEl } from "./xml";
 
 /** Like the exporter's, and with `review` a .docx has it as tracked changes and comments. So
  *  it has what a comparison found, with `compared`. */
@@ -508,7 +508,7 @@ function prepare(shown: Document, given: ReviewLayer, warn: Warn): Plan {
   const paragraphs = new Map([...lists(doc.blocks)].flat().flatMap((b) => (b.kind === "paragraph" ? [[b.id, b] as const] : [])));
   const lengthOf = (id: string): number => textOfRuns(paragraphs.get(id)!.runs).length;
   const bookmarks: Record<string, BookmarkRange> = { ...doc.bookmarks };
-  const put = (mark: Mark, start: DocPosition, end: DocPosition): void => void (bookmarks[prefix + (marks.push(mark) - 1)] = { start, end });
+  const put = (mark: Mark, start: DocPosition, end: DocPosition): void => void (bookmarks[markName(prefix, marks.push(mark) - 1, mark.kind)] = { start, end });
   for (const { mark, blockId, whole, textOnly } of spots) {
     if (!paragraphs.has(blockId)) { unsupported(); continue; }
     const start = { blockId, offset: 0 };
