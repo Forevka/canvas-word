@@ -113,6 +113,43 @@ describe("a link that is a field", () => {
   });
 });
 
+describe("what stands before the number of a note", () => {
+  const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const NUMBER = "<w:r><w:footnoteRef/></w:r>";
+  const file = (note: string): Uint8Array => makeDocx({
+    "[Content_Types].xml": CONTENT_TYPES_XML,
+    "word/document.xml": documentXml(p(r("a"), '<w:r><w:footnoteReference w:id="1"/></w:r>')),
+    "word/_rels/document.xml.rels": relsXml([{ id: "rId1", type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes", target: "footnotes.xml" }]),
+    "word/footnotes.xml": `<w:footnotes ${W}><w:footnote w:id="1">${note}</w:footnote></w:footnotes>`,
+  });
+  const noteOf = (bytes: Uint8Array): string => /<w:footnote w:id="1">(.*?)<\/w:footnote>/s.exec(strFromU8(unzipSync(bytes)["word/footnotes.xml"]!))![1]!.replace(/<w:(rPr|pPr)>.*?<\/w:\1>/gs, "").replace(/<w:t>/g, '<w:t xml:space="preserve">');
+
+  it.each([
+    ["(1) Text", p(r("("), NUMBER, r(") Text"))],
+    ["[1]", p(r("["), NUMBER, r("]"))],
+    ["see 1.", p(r("see "), NUMBER, r(". Text"))],
+    ["a symbol", p('<w:r><w:sym w:font="Symbol" w:char="F0A7"/></w:r>', NUMBER, r("Text"))],
+    ["nothing after it", p(r("("), NUMBER)],
+    ["in the second paragraph", p() + p(r("("), NUMBER, r(") Text"))],
+    ["nothing", p(NUMBER, r("Text"))],
+  ])("stays there: %s", (_, note) => {
+    let bytes = file(note);
+    for (let i = 0; i < 3; i++) {
+      bytes = writeDocx(runImport(bytes).doc).bytes;
+      expect(noteOf(bytes).replace(/<w:p\/>/g, "<w:p></w:p>")).toBe(note);
+    }
+  });
+
+  it("goes before it no longer once it is deleted, and what is typed behind the number stays there", () => {
+    const { doc } = runImport(file(p(r("("), NUMBER, r(") Text"))));
+    const note = Object.values(doc.footnotes!)[0]![0]!;
+    const typed = applyOp(doc, { type: "insertText", at: { blockId: note.id, offset: 1 }, text: "x" }).doc;
+    expect(noteOf(writeDocx(typed).bytes)).toBe(p(r("("), NUMBER, r("x) Text")));
+    const without = applyOp(doc, { type: "deleteRange", blockId: note.id, start: 0, end: 1 }).doc;
+    expect(noteOf(writeDocx(without).bytes)).toBe(p(NUMBER, r(") Text")));
+  });
+});
+
 describe("a note with a mark of its own", () => {
   const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
   const OFFICE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -154,7 +191,6 @@ describe("a note with a mark of its own", () => {
   it("is numbered if the file has no mark for it", () => {
     expect(words(runImport(file(p(r("a"), own(2, "")))).doc)).toBe("a1");
   });
-});
 
   const thrice = (bytes: Uint8Array): Uint8Array[] => [1, 2, 3].map(() => (bytes = writeDocx(runImport(bytes).doc).bytes));
   const t = (text: string): string => `<w:t xml:space="preserve">${text}</w:t>`;
@@ -201,3 +237,4 @@ describe("a note with a mark of its own", () => {
     const body = bodyOf(writeDocx({ ...opened, blocks: [{ ...(q as Paragraph), runs: split }] }).bytes);
     expect(body).toBe(p(r("a"), counted(1), own(2, star), r("*"), r("b")));
   });
+});

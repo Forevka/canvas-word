@@ -30,7 +30,11 @@ function textNear(runs: Run[], offset: number): CharStyle | undefined {
 
 /** The style of a mark in `runs` as text at `offset` has it. */
 export function besideMark(style: CharStyle, runs: Run[], offset: number): CharStyle {
-  if (!isMark(style)) return style;
+  if (!isMark(style)) {
+    if (!style.noteMark) return style;
+    const { noteMark: _before, ...text } = style; // it stands before the number of a note
+    return text;
+  }
   const { footnoteRef, endnoteRef, noteMark: _own, equation: _, symbol, ...text } = style;
   const near = textNear(runs, offset);
   if (symbol) text.fontFamily = near?.fontFamily ?? DEFAULT_CHAR_STYLE.fontFamily;
@@ -68,11 +72,11 @@ function numberIn(text: string, expected?: Expected): [from: number, to: number]
  *  of the same note. */
 function piecesOf({ text, style }: Run, goesOn: boolean, expected?: Expected): { text: string; mark: boolean }[] {
   if (noteOf(style)) {
+    if (style.noteMark) return [{ text, mark: true }]; // of its own, and can be any text
     if (goesOn) return [{ text, mark: /^\d+$/.test(text) }];
     const [from, to] = numberIn(text, expected);
     return [{ text: text.slice(0, from), mark: false }, { text: text.slice(from, to), mark: true }, { text: text.slice(to), mark: false }];
   }
-    if (style.noteMark) return [{ text, mark: true }]; // of its own, and can be any text
   let sign = FORMULA;
   if (style.equation) {
     if (text.length === 1) return [{ text, mark: true }];
@@ -117,10 +121,6 @@ export function partMarkRuns(runs: Run[], beside?: string, expected?: (note: str
   return changed ? out : runs;
 }
 
-/** `list` with each item through `fn`, or `list` itself if none changes. */
-function mapped<T>(list: T[], fn: (item: T) => T): T[] {
-  const next = list.map(fn);
-  return next.some((item, i) => item !== list[i]) ? next : list;
 /** The document with one reference to each note: Word doesn't open a file with more. A number of
  *  which one digit is bold is one run again, and what else refers to the note is text. No text
  *  changes, so all offsets stay. */
@@ -150,6 +150,10 @@ export function withOneReference(doc: Document): Document {
   return blocks === doc.blocks ? doc : { ...doc, blocks };
 }
 
+/** `list` with each item through `fn`, or `list` itself if none changes. */
+function mapped<T>(list: T[], fn: (item: T) => T): T[] {
+  const next = list.map(fn);
+  return next.some((item, i) => item !== list[i]) ? next : list;
 }
 
 function mapParagraphs(blocks: Block[], fn: (p: Paragraph) => Paragraph): Block[] {

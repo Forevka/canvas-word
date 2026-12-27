@@ -45,6 +45,8 @@ interface ParseCtx {
   warnings: WarningSink;
   /** Declared for the whole part. */
   namespaces: Namespaces;
+  /** In a note, until its number has come. */
+  awaitsNumber?: boolean;
   /** Header/footer mode: PAGE / NUMPAGES fields become live {page}/{pages}
    *  tokens (the layout substitutes them per page), and every other field is kept
    *  (keptField). In the body, fields keep their cached result text — a TOC's
@@ -858,9 +860,9 @@ function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState)
       out.push({ kind: "run", text: "", props: { ...base, ...note } });
     }
   };
+  const startsPage = (n: XmlNode): boolean => n.tagName === "w:br" && /^(?:page|column)$/.test(attr(n, "w:type") ?? "");
   const walkContent = (nodes: XmlNode[]): void => {
     for (const node of nodes) {
-  const startsPage = (n: XmlNode): boolean => n.tagName === "w:br" && /^(?:page|column)$/.test(attr(n, "w:type") ?? "");
       switch (node.tagName) {
         case "w:t":
           if (!field.suppressResult) text += textOf(node);
@@ -872,9 +874,9 @@ function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState)
           const brType = attr(node, "w:type");
           if (brType === "page" || brType === "column") {
             flush();
+            props = base;
             out.push({ kind: "break", [brType]: true });
           } else if (!field.suppressResult) text += "\v";
-            props = base;
           break;
         }
         case "w:cr":
@@ -987,7 +989,11 @@ function parseRun(r: XmlNode, out: IRInline[], ctx: ParseCtx, field: FieldState)
         }
         case "w:footnoteRef":
         case "w:endnoteRef":
-          break; // the auto-number placeholder inside a note BODY — engine paints it
+          // The auto-number placeholder inside a note BODY — engine paints it, behind what stands before it here.
+          flush();
+          if (ctx.awaitsNumber) for (const x of out) if (x.kind === "run" && x.text) x.props = { ...x.props, noteMark: true };
+          ctx.awaitsNumber = false;
+          break;
         default:
           break; // w:rPr, w:lastRenderedPageBreak, …
       }
@@ -2328,6 +2334,7 @@ export function parseFootnotesXml(
     if (fnId === undefined) continue;
     const type = attr(note, "w:type"); // "separator" | "continuationSeparator" | …
     if (type) continue; // pseudo-notes, not real footnotes
+    ctx.awaitsNumber = true;
     out.set(fnId, walkStory(children(note), ctx));
   }
   return out;
@@ -2371,6 +2378,7 @@ export function parseEndnotesXml(
     if (enId === undefined) continue;
     const type = attr(note, "w:type"); // "separator" | "continuationSeparator" | …
     if (type) continue; // pseudo-notes, not real endnotes
+    ctx.awaitsNumber = true;
     out.set(enId, walkStory(children(note), ctx));
   }
   return out;

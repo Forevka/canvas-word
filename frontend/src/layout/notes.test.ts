@@ -53,6 +53,24 @@ describe("a footnote", () => {
     expect(gap("fn_a", " Note")).toBe(none);
   });
 
+  it("or an endnote has its number behind what stands before it, such as a bracket", () => {
+    for (const [ref, all] of [["footnoteRef", "footnotes"], ["endnoteRef", "endnotes"]] as const) {
+      const before = (text: string): Paragraph => ({ ...para("note", ""), runs: [{ text, style: { ...CHAR, noteMark: true } }, { text: ") Note", style: { ...CHAR } }] });
+      const placed = (note: Paragraph[]) => layout([para("p", "x", {}, { [ref]: "fn2" })], { [all]: { fn2: note } }).pages[0]!.blocks.filter((b) => b.blockId === "note").at(-1)!;
+      for (const note of [[before("(")], [para("empty", ""), before("(")]]) {
+        const { x, marker, lines } = placed(note);
+        const [bracket, ...rest] = lines[0]!.fragments;
+        expect(bracket!.text).toBe("(");
+        expect(bracket!.x).toBeCloseTo(0, 3);
+        expect(marker!.x).toBeCloseTo(x + bracket!.x + bracket!.width, 3);
+        expect(Math.min(...rest.map((f) => f.x)) + x).toBeGreaterThan(marker!.x + 1);
+      }
+      // With a tab before it, it comes first.
+      const tabbed = placed([before("(\t")]);
+      expect(tabbed.marker!.x).toBeLessThanOrEqual(tabbed.x + tabbed.lines[0]!.fragments[0]!.x);
+    }
+  });
+
   it("or an endnote with a mark of its own has no number, and no space in its place", () => {
     for (const [ref, all] of [["footnoteRef", "footnotes"], ["endnoteRef", "endnotes"]] as const) {
       const at = (more: Partial<CharStyle>): { x: number; marker: boolean } => {

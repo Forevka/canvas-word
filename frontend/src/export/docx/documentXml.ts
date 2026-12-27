@@ -33,6 +33,7 @@ import type { TableStyle, BibliographyData, CarriedObject, CitationItem, Derived
 import { bibliographyParagraphs, buildInstruction, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, effectiveSection, gridColumnCount, holdsEmptySdt, inRange, isAddinField, isBibliography, isForeignField, isFormField, isHiddenParagraph, isHostField, isPageBreakOnly, itemsOf, normSdtPath, PAGE_NUMBER_FORMATS, parseFieldInstruction, parseFieldSpec, parseTocInstruction, resolveStyle, soundSection, splitMergeFields, splitRunsAt, textOfRuns, turnedBox, mathToPlainText, resolveTableStyle, withTableLines } from "@cw/shared";
 import { PAGE_BORDER_DEFAULT_SPACE } from "../../paint/paintStyle";
 import { anchorAsRead, DRAWING_NS } from "../../import/docx/anchor";
+import { BEHIND_THIS } from "./noteNumber";
 import { HOLDS, indentXml, listPlace, LOOSE, PLAIN, xmlOf, LINES_READ } from "../../import/docx/carry";
 import { CITED_ONLY } from "../../import/docx/sources";
 import { round2, twipsToPx } from "../../import/docx/units";
@@ -99,6 +100,8 @@ export interface PartCtx {
   bookmarksByBlock: Map<string, ExportBookmarkMark[]>;
   /** Model note id ("fn2") -> w:id. Set for the body. */
   noteIds?: ReadonlyMap<string, number>;
+  /** The part is that of the footnotes or the endnotes. */
+  inNote?: boolean;
   /** The notes that aren't counted, and have no number in front of their text. */
   ownMarks?: ReadonlySet<string>;
   /** model list id -> Word-valid integer numId (shared with numbering.xml). */
@@ -223,6 +226,7 @@ function singleRun(run: Run, ctx: PartCtx): string {
     return oMath;
   }
   const rPr = rPrXml(s, ctx);
+  const place = s.noteMark && ctx.inNote ? BEHIND_THIS : "";
   const sym = (): string => el("w:sym", { "w:font": s.symbol!.font, "w:char": s.symbol!.char }).repeat([...run.text].length);
   // A mark whose note is gone is left out: Word calls a file with one damaged.
   if (s.footnoteRef ?? s.endnoteRef) {
@@ -235,7 +239,7 @@ function singleRun(run: Run, ctx: PartCtx): string {
     // Symbol-font glyph: re-emit w:sym (font + hex code point) instead of w:t, so
     // it round-trips as a real Word symbol rather than a stray Private-Use char.
     // The same symbol several times in a row is one run.
-    return el("w:r", undefined, rPr + sym());
+    return el("w:r", undefined, rPr + sym()) + place;
   }
   // Page-number tokens -> live PAGE/NUMPAGES fields (header/footer only). Skipped
   // inside hyperlinks (page tokens never live in a link) so the wrapper logic
@@ -243,7 +247,7 @@ function singleRun(run: Run, ctx: PartCtx): string {
   if (ctx.fieldTokens && !s.link && PAGE_TOKEN_TEST.test(run.text)) {
     return runBodyWithFields(run.text, rPr);
   }
-  const r = el("w:r", undefined, rPr + runContent(run.text));
+  const r = el("w:r", undefined, rPr + runContent(run.text)) + place;
   // Hyperlink wrapper. Anchor (#name) is in-document; otherwise an external rel.
   if (s.link) {
     if (s.link.startsWith("#")) return el("w:hyperlink", { "w:anchor": s.link.slice(1) }, r);

@@ -250,7 +250,7 @@ export function writeDocx(
     const notes = doc[kind];
     if (!notes || Object.keys(notes).length === 0) continue;
     const [rels, media] = [new RelManager(), new MediaManager(images, place)];
-    parts[`word/${kind}.xml`] = notesXml(notes, { ...bodyCtx, rels, media });
+    parts[`word/${kind}.xml`] = notesXml(notes, { ...bodyCtx, rels, media, inNote: true });
     writeReferences(`${kind}.xml`, rels, media);
     overrides.push([`/word/${kind}.xml`, CT[kind]]);
     bodyRels.add(REL[kind], `${kind}.xml`);

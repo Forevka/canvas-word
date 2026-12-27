@@ -352,6 +352,7 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
 - A footnote or an endnote with a mark of its own, such as an asterisk, keeps it and isn't counted. It showed a number and the mark.
 - A content control that holds only the number of a note no longer loses the note when the file is opened.
 - A note's number of which one digit is bold no longer makes a .docx that Word refuses to open.
+- What stands before the number in a note's text, such as the bracket of "(1)", stays before it, on the page and in the saved file. "(1) Text" became "1() Text".
 - Content controls in the text that have nothing in them stay in the file, and can be filled in from code. They were gone on saving.
 - Bookmarks and comments beside a content control, or on a part of one, stay where they are. They grew over all of it with each
   saving. Of a control that holds only text they have all or nothing, as Word opens no file with others.

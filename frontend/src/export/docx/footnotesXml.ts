@@ -3,7 +3,7 @@
 
 import type { Paragraph } from "@cw/shared";
 import { emitBlocks, type PartCtx } from "./documentXml";
-import { numbered } from "./noteNumber";
+import { numbered, withoutPlaces } from "./noteNumber";
 import { el, WML_NS, XML_DECL } from "./xmlWrite";
 
 export function footnotesXml(footnotes: Record<string, Paragraph[]>, ctx: PartCtx): string {
@@ -13,7 +13,7 @@ export function footnotesXml(footnotes: Record<string, Paragraph[]>, ctx: PartCt
   const notes = Object.entries(footnotes)
     .map(([noteId, paras]) => {
       const text = paras.length > 0 ? emitBlocks(paras, 0, ctx) : "<w:p></w:p>";
-      const body = ctx.ownMarks?.has(noteId) ? text : numbered(text, "w:footnoteRef", noteId);
+      const body = ctx.ownMarks?.has(noteId) ? withoutPlaces(text) : numbered(text, "w:footnoteRef", noteId);
       return el("w:footnote", { "w:id": ctx.noteIds?.get(noteId) }, body);
     })
     .join("");

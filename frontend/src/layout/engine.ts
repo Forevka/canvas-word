@@ -13,7 +13,7 @@ import {
 } from "@chenglou/pretext/rich-inline";
 import type { Block, CellBorder, CharStyle, CustomBlock, Document, EquationBlock, ImageBlock, LineNumbering, ObjectSpacing, PageNumFmt, Paragraph, ParaStyle, Run, SectionBreakType, SectionProps, ShapeBlock, TableBlock, TableCell, TabStop } from "@cw/shared";
 import { getBlockType } from "../blockRegistry";
-import { AUTO_PARA_SPACING_PX, CARRIED_OBJECT, continuesPage, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, isPageBreakOnly, resolveSections, sameSheet, sliceRuns, turnedBox, noteFromFile, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, resolveStyle, textOfRuns } from "@cw/shared";
+import { AUTO_PARA_SPACING_PX, CARRIED_OBJECT, continuesPage, effectiveFractions, fullPageToken, isHiddenParagraph, isMergeField, isPageBreakOnly, resolveSections, sameSheet, sliceRuns, turnedBox, noteFromFile, numberedParagraph, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, resolveStyle, textOfRuns } from "@cw/shared";
 import { withTableLines, displayDocument, isCaptionStyle, modelRange, paraBorderSpacePx, toModelOffset, type DisplayDocument, type References, type ShownRange } from "@cw/shared";
 import { pagedBands, type PagedBands } from "./pageReferences";
 import { placeLists } from "./derivedText";
@@ -712,13 +712,24 @@ function noteMark(text: string, p: Paragraph, id: string): NoteMark {
   const { fontFamily, fontSizePx, color, kerningMinPx } = p.runs[0]?.style ?? DEFAULT_CHAR_STYLE;
   const own: CharStyle = { fontFamily, fontSizePx, color, bold: false, italic: false, underline: false, strikethrough: false, ...(kerningMinPx === undefined ? {} : { kerningMinPx }) };
   const style: CharStyle = { ...own, verticalAlign: "super" };
-  const space = !text || noteFromFile(id) || /^\s/.test(textOfRuns(p.runs)) ? 0 : measureTextWidth(" ", charStyleToFont(own));
+  const space = !text || noteFromFile(id) || p.runs.some((r) => r.style.noteMark) || /^\s/.test(textOfRuns(p.runs)) ? 0 : measureTextWidth(" ", charStyleToFont(own));
   return { text, style, width: measureTextWidth(text, charStyleToFont(style)) + space };
+}
+
+/** What stands before a note's number, such as a bracket, on the note's first line. Nothing if it
+ *  has a tab in it or goes on on the next line: then the number comes first. */
+function beforeNumber(p: Paragraph, line: readonly InlineFragment[]): InlineFragment[] {
+  const before = p.runs.filter((r) => r.style.noteMark && r.text !== "");
+  if (before.length === 0 || before.some((r) => /[\t\v]/.test(r.text))) return [];
+  const those = line.filter((f) => f.style.noteMark);
+  return those.length < line.length || p.runs.every((r) => r.style.noteMark || r.text === "") ? those : [];
 }
 
 /** Where it stands: before the first letter, or after it in text from right to left. If a tab
  *  comes between them, where the line begins. */
 function noteMarkX(mark: NoteMark, x: number, line: LineBox | undefined, p: Paragraph, width: number): number {
+  const before = beforeNumber(p, line?.fragments ?? []);
+  if (before.length > 0) return x + (baseLevelFor(p.style.direction) === 1 ? Math.min(...before.map((f) => f.x)) - mark.width : Math.max(...before.map((f) => f.x + f.width)));
   const at = textOfRuns(p.runs).startsWith("\t") ? [] : (line?.fragments ?? []);
   if (baseLevelFor(p.style.direction) === 1) return x + (at.length > 0 ? Math.max(...at.map((f) => f.x + f.width)) + mark.width : width) - measureTextWidth(mark.text, charStyleToFont(mark.style));
   return x + (at.length > 0 ? Math.min(...at.map((f) => f.x)) - mark.width : p.style.indentFirstLinePx);
@@ -1524,6 +1535,8 @@ function paragraphLines(p: Paragraph, contentWidth: number, cache: PrepareCache,
     // distributes slack across the line's gaps edge-to-edge regardless of direction.
     else if (align === "justify" && (rl.squeezed || !rl.lastOfSegment)) justifyLine(rl.frags, slack, rl.squeezed);
     for (const rf of rl.frags) rf.frag.x += startX;
+    // The room for the number is where the line begins.
+    if (mark && lines.length === 0) for (const f of beforeNumber(p, rl.frags.map((rf) => rf.frag))) f.x += rtlBase ? mark.width : -mark.width;
     const box: LineBox = { y, height: rl.height, ascent: rl.ascent, fragments: rl.frags.map((rf) => rf.frag) };
     if (rl.leading !== undefined) box.leading = rl.leading;
     if (rl.emptyOffset !== undefined) box.emptyOffset = rl.emptyOffset;
@@ -1922,17 +1935,20 @@ function layoutDocument(
   interface NoteMeasure {
     paras: { p: Paragraph; lines: LineBox[] }[];
     mark: NoteMark;
+    /** The one that the number is in. */
+    numbered: Paragraph;
   }
   const noteMeasure = (id: string, numText: string, width = noteWidth): NoteMeasure | null => {
     const paras = fns[id];
     if (!paras || paras.length === 0) return null;
-    const mark = getLines.noteMark(numText, paras[0]!, id);
+    const numbered = numberedParagraph(paras);
+    const mark = getLines.noteMark(numText, paras[numbered]!, id);
     spaceParagraphs(paras);
     const out = paras.map((p, i) => {
-      const lines = getLines(p, noteWidthOf(p, width), i === 0 ? mark : undefined);
+      const lines = getLines(p, noteWidthOf(p, width), i === numbered ? mark : undefined);
       return { p, lines };
     });
-    return { paras: out, mark };
+    return { paras: out, mark, numbered: paras[numbered]! };
   };
   /** Its lines from `from` up to `to`, by paragraph. */
   const linesOfPart = (m: NoteMeasure, from: number, to: number): { p: Paragraph; lines: LineBox[]; first: number; over: number; under: number }[] => {
@@ -3344,7 +3360,7 @@ function layoutDocument(
           firstLineIndex: np.first,
           lines: np.lines.map((l) => ({ ...l, y: l.y - np.lines[0]!.y })),
         };
-        if (m.mark.text && from === 0 && np.p === m.paras[0]!.p) placed.marker = { text: m.mark.text, style: m.mark.style, x: noteMarkX(m.mark, placed.x, np.lines[0], np.p, noteWidthOf(np.p, width)) };
+        if (m.mark.text && np.first === 0 && np.p === m.numbered) placed.marker = { text: m.mark.text, style: m.mark.style, x: noteMarkX(m.mark, placed.x, np.lines[0], np.p, noteWidthOf(np.p, width)) };
         decorate(
           placed,
           np.p,
@@ -3405,9 +3421,10 @@ function layoutDocument(
       let begun = false; // the separator is on the page
       spaceParagraphs(enRefs.flatMap(([id]) => ens[id]!));
       for (const [id, numText] of enRefs) {
-        const mark = getLines.noteMark(numText, ens[id]![0]!, id);
+        const numbered = ens[id]![numberedParagraph(ens[id]!)]!;
+        const mark = getLines.noteMark(numText, numbered, id);
         for (const p of ens[id]!) {
-          const first = p === ens[id]![0];
+          const first = p === numbered;
           const lines = getLines(p, noteWidthOf(p), first ? mark : undefined);
           for (let i = 0; i < lines.length; ) {
             const over = i === 0 ? spaceOf(p).over : 0;

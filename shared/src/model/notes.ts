@@ -36,6 +36,9 @@ export function noteRefsIn(body: Paragraph[], refKey: "footnoteRef" | "endnoteRe
   return refs;
 }
 
+/** Which of a note's paragraphs its number is in: the first, unless something stands before it in another. */
+export const numberedParagraph = (paras: readonly Paragraph[]): number => Math.max(0, paras.findIndex((p) => p.runs.some((r) => r.style.noteMark)));
+
 /** Whether a note is counted. One with a mark of its own isn't. */
 export const isCounted = (ref: NoteRefAt): boolean => !ref.run.style.noteMark;
 
