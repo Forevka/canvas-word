@@ -481,8 +481,8 @@ const sectionGeometry: Rules<SectionGeometry> = {
 /** Looked at where it is read (transformTables.ts), and left out there if it is of no use. Which row it is about is read in more places. */
 const tableChange: Rule<TableChange> = (v) => (isRecord(v) && (v.row === undefined || (isRecord(v.row) && typeof v.row.index === "number")) ? v : undefined);
 const ops: { [T in Op["type"]]: Rule<O<T>> } = {
-  insertText: shape<O<"insertText">>({ type: word, at: position, text, style: charStyle, suggestion: text }, { type: missing, at: missing, text: missing }),
-  insertRuns: shape<O<"insertRuns">>({ type: word, at: position, runs, suggestion: text, back: yes }, { type: missing, at: missing, runs: missing }),
+  insertText: shape<O<"insertText">>({ type: word, at: position, text, style: charStyle, suggestion: text, continues: yes }, { type: missing, at: missing, text: missing }),
+  insertRuns: shape<O<"insertRuns">>({ type: word, at: position, runs, suggestion: text, back: yes, continues: yes }, { type: missing, at: missing, runs: missing }),
   deleteRange: shape<O<"deleteRange">>({ type: word, blockId: text, start: number, end: number }, { ...place, start: open, end: open }),
   setRuns: shape<O<"setRuns">>({ type: word, blockId: text, runs, range: shape<{ start: number; end: number }>({ start: number, end: number }, { start: open, end: open }) }, { ...place, runs: missing }),
   setParaStyle: shape<O<"setParaStyle">>({ type: word, blockId: text, patch: paraPatch, unset: list(word) as Rule<NonNullable<O<"setParaStyle">["unset"]>>, breakChanges: orBroken(list(text)) }, { ...place, patch: missing }),

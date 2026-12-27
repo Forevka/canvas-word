@@ -204,6 +204,7 @@ import { mathToPlainText } from "@cw/shared";
 import { ICONS } from "./ui/icons";
 import type { CellSelection, Command, EditMode, EditorState, Transaction } from "./editor/state";
 import { UndoManager, type UndoEntry } from "./editor/undo";
+import { endPast, peersPast, selectionPast, type PeerSelection } from "./sync/caret";
 import { ChangeRecorder, type ChangeSink } from "./sync/changeRecorder";
 import type { Change, ChangeOrigin } from "@cw/shared";
 import {
@@ -547,14 +548,16 @@ export interface Editor {
   getChangeHead(): number;
   /** Show `next`, which differs from the current document by a collaborator's edit;
    *  `via` is that edit as ops on the current document, for moving the caret, comments
-   *  and undo history along. Not recorded, and not undoable here. */
-  applyRemote(next: Document, via: Op[]): void;
+   *  and undo history along. Not recorded, and not undoable here. `ownEnd`: where what this user
+   *  typed last ends, before it. A caret there stays in front of what others put right there. `by`:
+   *  the peer whose edit it is. */
+  applyRemote(next: Document, via: Op[], ownEnd?: DocPosition | null, by?: string): void;
   /** A version was restored for this user, and nothing has changed since. `takeBack` undoes
    *  that (see UndoEntry). */
   restored(takeBack: (changed: boolean) => void): void;
   /** Upsert a remote collaborator's caret (rebased through edits, rendered with
    *  their name). `selection` null hides their caret. */
-  setPeerPresence(siteId: string, user: UserInfo | undefined, selection: DocSelection | null): void;
+  setPeerPresence(siteId: string, user: UserInfo | undefined, selection: PeerSelection | null): void;
   /** Remove a collaborator's caret (they left). */
   removePeer(siteId: string): void;
   /** True when the editor was created in view-only mode (mutations are no-ops). */
@@ -1361,7 +1364,7 @@ export function createEditor(
   interface RemotePeer {
     user: UserInfo | undefined;
     color: string;
-    selection: DocSelection | null;
+    selection: PeerSelection | null;
   }
   const remotePeers = new Map<string, RemotePeer>();
 
@@ -1377,19 +1380,6 @@ export function createEditor(
       if (rect || rects.length) list.push({ siteId, color: peer.color, label, rect, rects });
     }
     paint.setRemoteCarets(list);
-  };
-
-  // Rebase peer caret positions through an applied op (same mapper as the local
-  // selection), so their carets travel with the text everyone is editing.
-  const rebasePeers = (mapPosition: (p: DocPosition) => DocPosition): void => {
-    for (const peer of remotePeers.values()) {
-      if (peer.selection) {
-        peer.selection = {
-          anchor: mapPosition(peer.selection.anchor),
-          focus: mapPosition(peer.selection.focus),
-        };
-      }
-    }
   };
 
   const setSelection = (next: DocSelection | null): void => {
@@ -2371,7 +2361,7 @@ export function createEditor(
       if (!res) return;
       inverses.unshift(res.inverse, ...restoreBookmarks(doc, res));
       doc = res.doc; // bookmarks included
-      rebasePeers(res.mapPosition); // keep peer carets aligned with the edited text
+      peersPast(remotePeers, res.mapPosition); // keep peer carets aligned with the edited text
       rebaseReviewLayer(res.mapPosition); // suggestion/comment anchors travel too
       applied.push(op);
       moves.push(res.mapPosition);
@@ -2672,18 +2662,20 @@ export function createEditor(
     followCaret();
   };
 
-  const applyRemote = (next: Document, via: Op[]): void => {
+  const applyRemote = (next: Document, via: Op[], ownEnd: DocPosition | null = null, by?: string): void => {
     takeBlank();
     const before = doc;
     let sel = selection;
+    const backwards = sel !== null && comparePositions(tree, sel.anchor, sel.focus, scope()) > 0;
     let at = doc;
     for (const op of via) {
       const res = tryApplyEdit(at, op);
       if (!res) continue;
       at = res.doc;
-      rebasePeers(res.mapPosition); // peers' carets travel with the remote edit too
+      peersPast(remotePeers, res.mapPosition, by); // peers' carets travel with the remote edit too
       rebaseReviewLayer(res.mapPosition); // remote insert shifts everyone's pins
-      if (sel) sel = { ...sel, anchor: res.mapPosition(sel.anchor), focus: res.mapPosition(sel.focus) };
+      if (sel) sel = selectionPast(sel, op, res.mapPosition, ownEnd, backwards);
+      if (ownEnd) ownEnd = endPast(ownEnd, op, res.mapPosition);
     }
     if (via.some((op) => op.type === "setDocument")) undoMgr.clear();
     else undoMgr.rebase(via);
@@ -2897,7 +2889,7 @@ export function createEditor(
   if (review.suggestions.length > 0 || review.threads.length > 0) refreshReviewDecorations();
   if (citationsWithoutSource(doc).length > 0) refreshDecorations();
 
-  const setPeerPresence = (siteId: string, user: UserInfo | undefined, selection: DocSelection | null): void => {
+  const setPeerPresence = (siteId: string, user: UserInfo | undefined, selection: PeerSelection | null): void => {
     remotePeers.set(siteId, { user, color: colorForId(user?.id ?? siteId), selection });
     paintRemoteCarets();
   };
