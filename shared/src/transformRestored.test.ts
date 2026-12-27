@@ -4,7 +4,7 @@ import type { Op } from "./model/ops";
 import { paragraphsOf, textOfRuns } from "./model/text";
 import { applyOps, tryApplyEdit } from "./replay";
 import { transformBoth, transformEdits } from "./transform";
-import { textsReplaced } from "./transformRestored";
+import { textsKept, textsReplaced } from "./transformRestored";
 
 const style = { fontFamily: "Arial", fontSizePx: 16, bold: false, italic: false, underline: false, strikethrough: false, color: "#000" };
 const para = (id: string, text: string): Paragraph => ({ kind: "paragraph", id, revision: 0, runs: [{ text, style }], style: {} } as unknown as Paragraph);
@@ -13,7 +13,8 @@ const textOf = (d: Document): string => paragraphsOf(d).map((p) => textOfRuns(p.
 
 /** `now` as it is after `then` is restored, for everybody, with what somebody did to `now` who didn't know. */
 function afterRestore(now: Document, then: Document, theirs: Op[]): Document {
-  const restore: Op = { type: "setDocument", doc: then, replaced: textsReplaced(now, then) };
+  const replaced = textsReplaced(now, then);
+  const restore: Op = { type: "setDocument", doc: then, replaced, kept: textsKept(now, then, replaced) };
   const [late, back] = transformBoth(theirs, [restore], "right");
   const [edits, past] = transformEdits(theirs.map((op) => [op]), [restore], "right");
   expect([edits.flat(), past]).toEqual([late, back]);
@@ -41,13 +42,28 @@ describe("edits from before a version was restored", () => {
 
   it("keep what was typed, and only that can be deleted again", () => {
     expect(textOf(afterRestore(now, then, [type("a", 0, "Mine "), erase("a", 1, 9)]))).toBe("MThe NEW first paragraph. / The second one.");
-    expect(textOf(afterRestore(now, then, [type("a", 4, "xyz"), erase("a", 5, 6)]))).toBe("The xzNEW first paragraph. / The second one.");
+    expect(textOf(afterRestore(now, then, [type("a", 11, "xyz"), erase("a", 12, 13)]))).toBe("The xzNEW first paragraph. / The second one.");
+  });
+
+  it.each<[string, string, string, string]>([
+    ["behind words that the version doesn't have", "on labels m01 m02 |that people gave", "on labels that people gave", "on labels XY|that people gave"],
+    ["before words that came back", "people have |given", "Most of the people have given", "Most of the people have XY|given"],
+    ["when it was changed in two places", "on labels m1 |that people gave us really", "On labels that people gave us", "On labels XY|that people gave us"],
+    ["inside a word", "mistab|kes were made there", "Then mistakes were made", "Then mistaXY|kes were made"],
+    ["behind what stands there instead", "one two| three", "one 2 three", "one 2XY| three"],
+    ["at the end", "It ends |", "It is long, and it ends", "It is long, and it endsXY|"],
+  ])("put what was typed between the same words: %s", (_what, before, restored, want) => {
+    const at = before.indexOf("|");
+    const both = [doc({ a: before.replace("|", "") }), doc({ a: restored })] as const;
+    // Then more behind it, and one letter too many, which goes again.
+    const edits = [type("a", at, "X"), type("a", at + 1, "Y"), type("a", at + 2, "Z"), erase("a", at + 2, at + 3)];
+    expect(textOf(afterRestore(...both, edits))).toBe(want.replace("|", ""));
   });
 
   it("leave paragraphs apart that were joined, unless they had been divided just before", () => {
     const join: Op = { type: "mergeParagraphs", firstBlockId: "a", second: { blockId: "b", offset: 31, length: 15, style: {} as never } };
     expect(textOf(afterRestore(now, then, [join]))).toBe(textOf(then));
-    const split: Op = { type: "splitParagraph", at: { blockId: "a", offset: 4 }, newBlockId: "n" };
+    const split: Op = { type: "splitParagraph", at: { blockId: "a", offset: 11 }, newBlockId: "n" };
     expect(textOf(afterRestore(now, then, [split]))).toBe("The  / NEW first paragraph. / The second one.");
     const back = tryApplyEdit(now, split)!.inverse;
     expect(textOf(afterRestore(now, then, [split, back]))).toBe(textOf(then));
@@ -91,8 +107,8 @@ describe("edits from before a version was restored", () => {
   });
 
   it("bring back what they had typed along with it", () => {
-    const typed = type("a", 4, "xyz");
-    for (const op of [erase("a", 2, 9), { type: "removeBlock", blockId: "a" }] as Op[]) {
+    const typed = type("a", 11, "xyz");
+    for (const op of [erase("a", 9, 16), { type: "removeBlock", blockId: "a" }] as Op[]) {
       const { inverse } = tryApplyEdit(applyOps(now, [typed]), op)!;
       expect(textOf(afterRestore(now, then, [typed, op])), op.type).toBe(textOf(then));
       expect(textOf(afterRestore(now, then, [typed, op, inverse])), op.type).toBe("The xyzNEW first paragraph. / The second one.");
@@ -100,7 +116,7 @@ describe("edits from before a version was restored", () => {
   });
 
   it("take no paragraph away that has some of the restored text, though they divided it", () => {
-    const split: Op = { type: "splitParagraph", at: { blockId: "a", offset: 4 }, newBlockId: "n" };
+    const split: Op = { type: "splitParagraph", at: { blockId: "a", offset: 11 }, newBlockId: "n" };
     const remove: Op = { type: "removeBlock", blockId: "n" };
     expect(textOf(afterRestore(now, then, [split, type("n", 0, "Mine "), remove]))).toBe("The  / NEW first paragraph. / The second one.");
     const atEnd: Op = { ...split, at: { blockId: "a", offset: 31 } };

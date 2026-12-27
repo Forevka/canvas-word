@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import type { WebSocket } from "ws";
 import {
   blockExists, canCite, definitionOps, isPossibleOp, locateParagraph, mappersOf, mapReviewOpAnchors, needsTable, placeBlocks, putsBack,
-  serializeDocument, textsReplaced, transformOps, withoutLeftovers, type Change, type CommentThread, type Document, type Op, type ReviewLayer, type ReviewOp, type ReviewOpEnvelope,
+  serializeDocument, textsKept, textsReplaced, transformOps, withoutLeftovers, type Change, type CommentThread, type Document, type Op, type ReviewLayer, type ReviewOp, type ReviewOpEnvelope,
 } from "@cw/shared";
 import { allows, type Principal } from "../auth/access";
 import { authoriseChange, authoriseReviewOp, DeletedError, ForbiddenError, mediaIdsIn } from "../auth/authorship";
@@ -219,13 +219,16 @@ export class Documents {
   private async restoreOnce(store: ChangeStore, docId: string, p: Principal, then: Reviewed, now: Reviewed & { lastReviewOp: number }, places: ReadonlyMap<string, CommentThread>, name: string | undefined) {
     // Everybody who has the document open gets all of it, also who may not see its history.
     // To lose a source would be worse than to show one.
-    const { doc } = serializeDocument(withoutLeftovers(then.doc, then.review.suggestions, true));
+    const back = withoutLeftovers(then.doc, then.review.suggestions, true);
+    const { doc } = serializeDocument(back);
     await pause();
     const replaced = textsReplaced(now.doc, then.doc);
     await pause();
+    const kept = textsKept(now.doc, back, replaced);
+    await pause();
     const change = authoriseChange(p, {
       id: randomUUID(), docId, baseVersion: now.version, siteId: RESTORED, origin: "command", ts: Date.now(),
-      ops: [{ type: "setDocument", doc, replaced }],
+      ops: [{ type: "setDocument", doc, replaced, kept }],
     });
     const review = withStored(() => reviewBack(then, now.review, places)).map(
       (op): ReviewOpEnvelope => ({ id: randomUUID(), op, dependsOnSeq: now.version + 1, ...(p.user ? { author: p.user } : {}) }),

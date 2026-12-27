@@ -51,7 +51,8 @@ export * from "./citations";
 export * from "./citations/derive";
 export * from "./replay";
 export * from "./transform";
-export { textsReplaced } from "./transformRestored";
+export { textsKept, textsReplaced } from "./transformRestored";
+export { offsetIn, stretchesIn } from "./kept";
 export { lineOpFor } from "./transformTables";
 
 // Review layer (track changes + comments) — an isomorphic OVERLAY extension. A

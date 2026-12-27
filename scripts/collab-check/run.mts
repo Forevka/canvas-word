@@ -718,6 +718,27 @@ try {
     await page.keyboard.type(" that goes on");
     await until("the rest at the end of the one above", async () => (await text(ada)) === `${before} that goes on`);
     await restore();
+
+    // Without a pause, and with letters on their way when it comes.
+    slowness = 150;
+    const typed = Array.from({ length: 24 }, (_, i) => `w${10 + i} `).join("");
+    const [start, rest] = [before.slice(0, -3), before.slice(-3)];
+    for (const [where, keys, first, last] of [["at the same words", ["ArrowLeft", "ArrowLeft", "ArrowLeft"], start, rest], ["at the end of the one above", ["Enter"], before, ""]] as const) {
+      await page.keyboard.press("Control+End");
+      for (const key of keys) await page.keyboard.press(key);
+      const typing = page.keyboard.type(typed, { delay: 40 });
+      await until("the first words", async () => (await text(ada)).includes("w11"));
+      await row.click();
+      await ada.locator(".cw-ver-modal button", { hasText: "Restore" }).click();
+      await typing;
+      await until("everything saved", async () => (await badge(page)) === "Saved" && (await text(page)) === (await text(ada)));
+      const now = await text(ada);
+      const goesOn = now.slice(first.length, now.length - last.length);
+      assert(now.startsWith(first) && now.endsWith(last) && goesOn.length > 8 && typed.endsWith(goesOn), `what was typed on isn't ${where}, in one piece: ${now}`);
+      await ada.locator(".cw-ver-modal").waitFor({ state: "detached" });
+      await restore();
+    }
+    slowness = 0;
     await page.context().close();
   });
 

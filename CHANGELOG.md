@@ -400,6 +400,7 @@ This version is for people who write long and shared documents: a thesis, a repo
   letters, and what one typed landed inside another word. If the version doesn't have the paragraph, one goes on at the end
   of the nearest one above; before, there was no caret any more, and what one typed was lost.
   The same goes for text boxes and headers, and for the text one goes back to from a header.
+  What wasn't saved yet goes between the same words, too, not to where the same number of letters is in the restored text.
 - **Selected cells stay selected while others write.** Before, the first letter of anybody else ended that, and Delete then took
   letters from the first cell only. It does end when somebody puts a row or column of theirs in between.
 - **Suggestions and comments stay marked while a header is written.** Before, the first letter in a header or footer took all

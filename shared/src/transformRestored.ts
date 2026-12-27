@@ -1,10 +1,11 @@
 // Edits from before a version was restored, by somebody who was offline then. Where that version
 // says something else in a paragraph, an offset from before means nothing: what they deleted there
 // could be anything now. So they take nothing from what others wrote there. What they typed
-// themselves is kept, and is still theirs to correct.
+// themselves is kept, between the same words if those are still there, and is still theirs to correct.
 
 import type { Block, Document, Run, TableBlock } from "./model/document";
-import { insertedBy, sliceRuns, type Op } from "./model/ops";
+import { stretchesIn } from "./kept";
+import { insertedBy, sliceRuns, type Kept, type Op } from "./model/ops";
 import { paragraphsOf, textOfRuns } from "./model/text";
 
 /** The paragraphs and tables of `after` that say something else than in `before`, or weren't there. */
@@ -23,6 +24,18 @@ export function textsReplaced(before: Document, after: Document): string[] {
   return [...is!].filter(([id, text]) => was!.get(id) !== text).map(([id]) => id);
 }
 
+/** What is left of the text of the paragraphs in `replaced`, for those that were there before. */
+export function textsKept(before: Document, after: Document, replaced: readonly string[]): Kept[] {
+  const [was, is] = [before, after].map((doc) => new Map(paragraphsOf(doc).map((p) => [p.id, p])));
+  const left = { cells: 20_000_000 }; // about 0.1 s
+  return replaced.flatMap((id) => {
+    const [a, b] = [was!.get(id), is!.get(id)];
+    if (!a || !b) return [];
+    const text = textOfRuns(a.runs);
+    return [{ id, length: text.length, stretches: stretchesIn(text, textOfRuns(b.runs), left) }];
+  });
+}
+
 /** A stretch of a paragraph as its author has it. */
 interface Part {
   /** The paragraph it is in where nothing was taken away. */
@@ -36,7 +49,7 @@ interface Part {
   missing?: boolean;
 }
 
-/** The restored paragraph is longer than the one they joined to another. */
+/** They haven't seen this: it came back, or the restored paragraph is longer than the one they joined to another. */
 const UNSEEN = -1;
 
 const seen = (p: Part): number => (p.deleted ? 0 : p.length);
@@ -64,10 +77,29 @@ function placeAt(parts: readonly Part[], i: number): { blockId: string; offset: 
 
 /** For one edit after the other: its operations without what takes text from the paragraphs and
  *  tables in `replaced` once `restored` is there, and with the rest where it is without that. */
-export function sparing(restored: Document, replaced: readonly string[]): (ops: readonly Op[]) => Op[] {
+export function sparing(restored: Document, replaced: readonly string[], kept: readonly Kept[] = []): (ops: readonly Op[]) => Op[] {
   const spared = new Set(replaced);
-  const followed = new Map<string, Part[]>(paragraphsOf(restored).filter((p) => spared.has(p.id)).map(({ id, runs }) =>
-    [id, [{ in: id, length: textOfRuns(runs).length }, { in: id, length: Infinity, missing: true }]]));
+  const known = new Map(kept.map((k) => [k.id, k]));
+  const followed = new Map<string, Part[]>(paragraphsOf(restored).filter((p) => spared.has(p.id)).map(({ id, runs }) => {
+    const length = textOfRuns(runs).length;
+    const parts: Part[] = [];
+    const was = known.get(id);
+    let [from, to] = [0, 0];
+    /** What came back isn't known to them, and what is gone is still there for them. */
+    const changed = (wasTo: number, isTo: number): void => {
+      if (isTo > to) parts.push({ in: id, length: isTo - to, deleted: UNSEEN });
+      if (wasTo > from) parts.push({ in: id, length: wasTo - from, missing: true });
+    };
+    for (const s of was?.stretches ?? []) {
+      if (!(s.length > 0 && s.was >= from && s.is >= to && s.was + s.length <= was!.length && s.is + s.length <= length)) continue;
+      changed(s.was, s.is);
+      parts.push({ in: id, length: s.length });
+      [from, to] = [s.was + s.length, s.is + s.length];
+    }
+    if (was) changed(was.length, length);
+    else parts.push({ in: id, length });
+    return [id, [...parts, { in: id, length: Infinity, missing: true }]];
+  }));
   /** Paragraphs that these edits made. */
   const made = new Set<string>();
   /** Tables that something was to go from. If it comes back, it is there already. */

@@ -1,7 +1,7 @@
 // Where the caret goes when somebody else writes right at it, or restores an earlier version, and
 // which cells stay selected when others change the table.
 import {
-  blockById, buildTableGrid, cellsInRect, containerBlocks, insertedBy, locateParagraph, mappersOf, normalizeRect, paragraphsOf, textOfRuns,
+  blockById, buildTableGrid, cellsInRect, containerBlocks, insertedBy, locateParagraph, mappersOf, normalizeRect, offsetIn, paragraphsOf, stretchesIn, textOfRuns,
   type Block, type DocPosition, type DocSelection, type Document, type MapPosition, type Op, type ShapeBlock, type TableBlock, type TableGrid,
 } from "@cw/shared";
 import { findTableById } from "../editor/commands";
@@ -48,12 +48,7 @@ export function positionIn(after: Document, before: Document, { blockId, offset 
   const [was, is] = [blockById(before, blockId), blockById(after, blockId)];
   if (was && is) {
     const [a, b] = [textOfRuns(was.runs), textOfRuns(is.runs)];
-    const most = Math.min(a.length, b.length);
-    let [first, last] = [0, 0];
-    while (first < most && a[first] === b[first]) first++;
-    while (last < most - first && a[a.length - 1 - last] === b[b.length - 1 - last]) last++;
-    if (/[\uDC00-\uDFFF]/.test(b[b.length - last] ?? "")) last--;
-    return { blockId, offset: offset <= first ? offset : b.length - Math.min(a.length - offset, last) };
+    return { blockId, offset: offsetIn(stretchesIn(a, b), offset, b.length) };
   }
   const around = (blocks: readonly Block[], i: number): DocPosition[] => {
     const there = (all: readonly Block[], atEnd: boolean): DocPosition[] => all.flatMap((b) => {

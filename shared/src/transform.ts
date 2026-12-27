@@ -560,7 +560,7 @@ export function transformEdits(edits: readonly (readonly Op[])[], bs: readonly O
   const both = past(edits, bs);
   if (!bs.some((b) => b.type === "setDocument" && b.replaced)) return both;
   let left: readonly (readonly Op[])[] = edits;
-  for (const b of bs) left = past(b.type === "setDocument" && b.replaced ? left.map(sparing(b.doc, b.replaced)) : left, [b])[0];
+  for (const b of bs) left = past(b.type === "setDocument" && b.replaced ? left.map(sparing(b.doc, b.replaced, b.kept)) : left, [b])[0];
   return [left.map((ops) => [...ops]), both[1]];
 }
 

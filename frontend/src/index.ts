@@ -2751,7 +2751,7 @@ export function createEditor(
     let restoredNow = false;
     // An earlier version is there now: nothing says where its text was, but the text itself.
     if (via.some((op) => op.type === "setDocument")) {
-      sel = selection && (typing && typedNow ? { anchor: typedNow, focus: typedNow } : (selectionIn(doc, before, selection) ?? selection));
+      sel = selection && (typing && typedNow && blockById(doc, typedNow.blockId) ? { anchor: typedNow, focus: typedNow } : (selectionIn(doc, before, selection) ?? selection));
       if (inBody) inBody = selectionIn(doc, before, savedBodySelection!);
       for (const peer of remotePeers.values()) if (peer.selection) peer.selection = selectionIn(doc, before, peer.selection);
       if (activeShapeText && sel && locateParagraph(doc, sel.focus.blockId)?.kind !== "shape") activeShapeText = null;

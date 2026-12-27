@@ -3,6 +3,7 @@
 // mapper so selections survive edits. This seam is also where OT/CRDT
 // collaboration would slot in later.
 
+import type { Stretch } from "../kept";
 import type {
   BandContainer,
   Block,
@@ -196,8 +197,16 @@ export type Op =
   | { type: "setWordGoal"; words: number | null }
   | { type: "setBookmark"; name: string; range: BookmarkRange | null }
   /** `replaced`, where a version is restored: the paragraphs and tables that say something else
-   *  now, for the edits of those who don't know of it yet (transformRestored.ts). */
-  | { type: "setDocument"; doc: Document; replaced?: string[] };
+   *  now, for the edits of those who don't know of it yet (transformRestored.ts). `kept`: what is
+   *  left of the text of those paragraphs. */
+  | { type: "setDocument"; doc: Document; replaced?: string[]; kept?: Kept[] };
+
+/** A paragraph that had `length` letters, and which of them it still has. */
+export interface Kept {
+  id: string;
+  length: number;
+  stretches: Stretch[];
+}
 
 /** Null takes a property away. */
 export type CellPatch = { [K in Exclude<keyof TableCell, "id" | "blocks" | "colSpan" | "rowSpan">]?: TableCell[K] | null };

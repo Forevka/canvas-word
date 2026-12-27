@@ -23,7 +23,8 @@ import type { DocPosition } from "./model/position";
 import type { NamedStyle, Stylesheet } from "./model/stylesheet";
 import type { TableCondProps, TableStyle } from "./model/tableStyles";
 import type { UserInfo } from "./change";
-import type { Op, SectionGeometry, TableChange } from "./model/ops";
+import type { Stretch } from "./kept";
+import type { Kept, Op, SectionGeometry, TableChange } from "./model/ops";
 import type { Comment, CommentThread, LostPlace, LostPlaces, ReviewAnchor, ReviewLayer, StructuralChange, Suggestion } from "./review/model";
 import type { ReviewOp } from "./review/ops";
 
@@ -480,6 +481,8 @@ const sectionGeometry: Rules<SectionGeometry> = {
 };
 /** Looked at where it is read (transformTables.ts), and left out there if it is of no use. Which row it is about is read in more places. */
 const tableChange: Rule<TableChange> = (v) => (isRecord(v) && (v.row === undefined || (isRecord(v.row) && typeof v.row.index === "number")) ? v : undefined);
+const stretch = shape<Stretch>({ was: number, is: number, length: number }, { was: missing, is: missing, length: missing });
+const kept = shape<Kept>({ id: text, length: number, stretches: list(stretch) }, { id: missing, length: missing, stretches: () => [] });
 const ops: { [T in Op["type"]]: Rule<O<T>> } = {
   insertText: shape<O<"insertText">>({ type: word, at: position, text, style: charStyle, suggestion: text, continues: yes }, { type: missing, at: missing, text: missing }),
   insertRuns: shape<O<"insertRuns">>({ type: word, at: position, runs, suggestion: text, back: yes, continues: yes }, { type: missing, at: missing, runs: missing }),
@@ -557,7 +560,7 @@ const ops: { [T in Op["type"]]: Rule<O<T>> } = {
   setTocList: shape<O<"setTocList">>({ type: word, tocId: text, instruction: orNull(text) }, { type: missing, tocId: missing, instruction: open }),
   setWordGoal: shape<O<"setWordGoal">>({ type: word, words: orNull(number) }, { type: missing, words: open }),
   setBookmark: shape<O<"setBookmark">>({ type: word, name: text, range: orNull(bookmark) }, { type: missing, name: missing, range: open }),
-  setDocument: shape<O<"setDocument">>({ type: word, doc: document, replaced: list(text) }, { type: missing, doc: missing }),
+  setDocument: shape<O<"setDocument">>({ type: word, doc: document, replaced: list(text), kept: list(kept) }, { type: missing, doc: missing }),
 };
 const knownOp = complete(either<Op>("type", ops));
 /** One of an unknown kind stays: it may come from a later version. */
