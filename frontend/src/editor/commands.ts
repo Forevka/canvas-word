@@ -1740,10 +1740,12 @@ export function updateFieldCmd(fieldId: string, resolvers?: CrossRefResolvers): 
   };
 }
 
-/** The control wrapping the most cells of a table — the block-level container,
- *  distinguished from a stray inline field that tags a single cell. */
+/** The control wrapping a table — the block-level container: it is in several cells, and in most
+ *  of those with text. One within a cell isn't that of the others, as in a template with a
+ *  placeholder in each: what is typed elsewhere would go into it. */
 function dominantCellSdt(table: TableBlock): string | null {
   const cellsWith = new Map<string, number>();
+  let written = 0;
   for (const row of table.rows) {
     for (const cell of row.cells) {
       const ids = new Set<string>();
@@ -1751,11 +1753,12 @@ function dominantCellSdt(table: TableBlock): string | null {
         for (const bid of b.sdtPath ?? []) ids.add(bid);
         if (b.kind === "paragraph") for (const r of b.runs) for (const sid of r.style.sdtPath ?? []) ids.add(sid);
       }
+      if (cell.blocks.some((b) => b.kind !== "paragraph" || textOfRuns(b.runs).trim())) written++;
       for (const id of ids) cellsWith.set(id, (cellsWith.get(id) ?? 0) + 1);
     }
   }
   let best: string | null = null;
-  let bestN = 0;
+  let bestN = Math.max(1, written / 2);
   for (const [id, n] of cellsWith) {
     if (n > bestN) {
       best = id;

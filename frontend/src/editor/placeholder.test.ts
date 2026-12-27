@@ -5,7 +5,7 @@ import { DocumentBuilder } from "../builder";
 import { simpleDocx } from "../import/docx/fixture";
 import { runImport } from "../import/docx/pipeline";
 import { intercept } from "../review/intercept";
-import { deleteBackward, deleteToType, insertFieldCmd, insertFragment, insertImage, insertText, keepingFormField, overPlaceholder, setSdtContent, splitParagraph } from "./commands";
+import { deleteBackward, deleteToType, insertFieldCmd, insertFragment, insertImage, insertText, keepingFormField, overPlaceholder, sdtAtPosition, setSdtContent, splitParagraph } from "./commands";
 import type { Command, EditorState } from "./state";
 
 const built = (): Document => {
@@ -46,6 +46,33 @@ describe("a placeholder", () => {
       expect(filled.sdts![id]!.prompt).toBeUndefined();
       expect(textOfRuns(first(run(filled, keepingFormField(deleteBackward()), 3, 6)).runs)).toBe("By .");
     }
+  });
+
+  describe("in a table", () => {
+    const text = (t: string): string => `<w:r><w:t xml:space="preserve">${t}</w:t></w:r>`;
+    const prompt = (t: string): string => `<w:sdt><w:sdtPr><w:temporary/><w:showingPlcHdr/></w:sdtPr><w:sdtContent>${text(t)}</w:sdtContent></w:sdt>`;
+    const table = (...rows: string[][]): string => `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>${rows.map((r) => `<w:tr>${r.map((c) => `<w:tc><w:tcPr/><w:p>${c}</w:p></w:tc>`).join("")}</w:tr>`).join("")}</w:tbl>`;
+    const cells = (doc: Document): Paragraph[] => doc.blocks.flatMap((b) => (b.kind === "table" ? b.rows.flatMap((r) => r.cells.map((c) => c.blocks[0] as Paragraph)) : []));
+
+    it.each([
+      ["each cell has its own", [[text("Date"), prompt("[Day]")], [text("Chair"), prompt("[Name]")]]],
+      ["only one cell has text", [[prompt("[Day]"), ""], ["", ""]]],
+    ])("isn't that of the other cells: %s", (_what, rows) => {
+      const { doc } = runImport(simpleDocx(`${table(...rows)}<w:p/>`));
+      for (const p of cells(doc)) {
+        expect(sdtAtPosition(doc, { blockId: p.id, offset: 0 }), textOfRuns(p.runs)).toBe(p.runs[0]?.style.sdtPath?.[0] ?? null);
+      }
+      const [at] = cells(doc).filter((p) => p.runs[0]?.style.sdtPath).slice(-1);
+      const made = overPlaceholder(insertText("B"))({ doc, selection: { anchor: { blockId: at!.id, offset: 0 }, focus: { blockId: at!.id, offset: textOfRuns(at!.runs).length } }, pendingStyle: null } as unknown as EditorState)!;
+      expect(sdtAtPosition(applyOps(doc, made.ops), made.selectionAfter!.focus)).toBeNull();
+    });
+
+    it("that is around all of it is that of an empty cell, too", () => {
+      const { doc } = runImport(simpleDocx(`${table([text("a"), text("b")], [text("c"), ""])}<w:p/>`));
+      const ps = cells(doc);
+      for (const p of ps.slice(0, 3)) p.runs = p.runs.map((r) => ({ ...r, style: { ...r.style, sdtPath: ["all"] } }));
+      expect(sdtAtPosition(doc, { blockId: ps[3]!.id, offset: 0 })).toBe("all");
+    });
   });
 
   it("is filled by a paste or a field as by typing", () => {

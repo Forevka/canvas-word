@@ -303,6 +303,8 @@ This version is for people who write long and shared documents: a thesis, a repo
     `head`, and what is done to a suggestion while a version is being restored
 
 ### Fixed
+- **What is typed in a table with placeholders stays in its cell.** In a cell without a content control of its own, or after the
+  first letter over a placeholder that goes away, it went into the placeholder of another cell.
 - **A link ends where its text does.** Everything that was typed after a link at the end of a line belonged to it, the next paragraphs
   too. In a saved Word file links are blue and underlined now, as they are here; one that isn't in the file it came from stays as it was.
 - **A picture in a table cell is as large in a Word file as one sees it.** One wider than its cell was made smaller here only, and
