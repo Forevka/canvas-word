@@ -216,6 +216,9 @@ export interface SdtProps {
   placeholder?: boolean;
   /** What the placeholder said, to show again when what replaced it is deleted. */
   prompt?: string;
+  /** The control goes away once its content is edited, as in templates (w:temporary): what is
+   *  typed over its placeholder is ordinary text. */
+  temporary?: boolean;
   /** Dropdown / combo box choices (w:listItem). */
   listItems?: { display: string; value: string }[];
   /** Date display format (w:date/@w:fullDate format, e.g. "M/d/yyyy"). */

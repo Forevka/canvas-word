@@ -229,6 +229,8 @@ export interface IRSdtProps {
   tag?: string;
   /** w:showingPlcHdr — the content is currently the gray placeholder. */
   placeholder?: boolean;
+  /** w:temporary: the control goes away once its content is edited. */
+  temporary?: boolean;
   listItems?: { display: string; value: string }[];
   dateFormat?: string;
   checked?: boolean;

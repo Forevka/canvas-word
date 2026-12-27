@@ -2224,6 +2224,7 @@ function parseSdtPr(pr: XmlNode | undefined): IRSdtProps | null {
     if (uncheckedSym) props.uncheckedSymbol = uncheckedSym;
   }
   if (el(pr, "w:showingPlcHdr")) props.placeholder = true;
+  if (onOff(el(pr, "w:temporary"))) props.temporary = true;
   const lock = el(pr, "w:lock");
   const lockVal = lock && attr(lock, "w:val");
   if (lockVal === "contentLocked" || lockVal === "sdtContentLocked") props.lockContent = true;

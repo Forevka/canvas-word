@@ -5,7 +5,7 @@ import { DocumentBuilder } from "../builder";
 import { simpleDocx } from "../import/docx/fixture";
 import { runImport } from "../import/docx/pipeline";
 import { intercept } from "../review/intercept";
-import { deleteBackward, insertFieldCmd, insertFragment, insertText, keepingFormField, overPlaceholder, setSdtContent } from "./commands";
+import { deleteBackward, deleteToType, insertFieldCmd, insertFragment, insertImage, insertText, keepingFormField, overPlaceholder, setSdtContent, splitParagraph } from "./commands";
 import type { Command, EditorState } from "./state";
 
 const built = (): Document => {
@@ -123,6 +123,73 @@ describe("a placeholder", () => {
     const suggested = applyOps(filled, made.core.ops);
     const after = applyOps(suggested, acceptSuggestion(suggested, layer, layer.suggestions[0]!.id)!.ops);
     expect(after.sdts![id]!.placeholder).toBe(false);
+  });
+
+  describe("that goes away once something takes its place", () => {
+    const template = (): Document => {
+      const b = DocumentBuilder.create({ idSeed: "ph" });
+      b.paragraph("").contentControl({ type: "richText", placeholder: true, temporary: true }, "[Your problem]", { color: "#767676" });
+      b.paragraph("After");
+      return b.build();
+    };
+    const texts = (doc: Document): string[] => doc.blocks.map((b) => (b.kind === "paragraph" ? textOfRuns(b.runs) : b.kind));
+    const inControl = (doc: Document): boolean => doc.blocks.some((b) => b.kind === "paragraph" && b.runs.some((r) => r.style.sdtPath));
+
+    it("leaves ordinary text, in which a paragraph can begin", () => {
+      const typed = run(template(), overPlaceholder(insertText("Trams")), 0, 14);
+      expect(texts(typed)).toEqual(["Trams", "After"]);
+      expect(inControl(typed)).toBe(false);
+      expect(first(typed).runs[0]!.style.color).not.toBe("#767676");
+      expect(texts(run(typed, overPlaceholder(splitParagraph()), 5))).toEqual(["Trams", "", "After"]);
+    });
+
+    it("takes several paragraphs, a picture and a field", () => {
+      const style = first(template()).style;
+      const part = (text: string) => ({ runs: [{ text, style: first(template()).runs[0]!.style }], style });
+      const pasted = run(template(), overPlaceholder(insertFragment({ inline: false, blocks: [part("One"), part("Two")] })), 0, 14);
+      expect(texts(pasted)).toEqual(["One", "Two", "After"]);
+      expect(texts(run(template(), overPlaceholder(insertImage("data:,", 10, 10)), 0, 14))).toEqual(["image", "After"]);
+      expect(inControl(run(template(), overPlaceholder(insertFieldCmd({ type: "MERGEFIELD", name: "Ann" } as FieldSpec)), 0, 14))).toBe(false);
+    });
+
+    it("leaves nothing behind when it is deleted, also for an input method", () => {
+      for (const command of [deleteBackward(), deleteToType(), splitParagraph()]) {
+        const deleted = run(template(), overPlaceholder(command), 0, 14);
+        expect(texts(deleted)[0]).toBe("");
+        const typed = run(deleted, overPlaceholder(insertText("Trams")), 0);
+        expect(first(typed).runs.map((r) => [r.text, r.style.sdtPath])).toEqual([["Trams", undefined]]);
+        expect(first(typed).runs[0]!.style.color).not.toBe("#767676");
+      }
+    });
+
+    it("comes back when the suggestion to replace it is rejected, and is gone when it is accepted", () => {
+      const doc = template();
+      const at = { blockId: first(doc).id, offset: 0 };
+      const state = { doc, selection: { anchor: at, focus: { ...at, offset: 14 } }, pendingStyle: null } as unknown as EditorState;
+      const end = (resolve: typeof rejectSuggestion): Document => {
+        const made = intercept(overPlaceholder(insertText("Trams"))(state)!, none, doc, { id: "u" } as UserInfo, 1);
+        let out = applyOps(doc, made.core.ops);
+        let layer = made.reviewOps.reduce((l, op) => applyReviewOp(l, op).layer, none);
+        for (const s of [...layer.suggestions]) {
+          const res = resolve(out, layer, s.id);
+          if (!res) continue;
+          out = applyOps(out, res.ops);
+          layer = res.reviewOps.reduce((l, op) => applyReviewOp(l, op).layer, layer);
+        }
+        return out;
+      };
+      expect(end(rejectSuggestion).blocks[0]).toMatchObject({ runs: first(doc).runs });
+      expect(Object.values(end(rejectSuggestion).sdts!)[0]!.placeholder).toBe(true);
+      expect(texts(end(acceptSuggestion))).toEqual(["Trams", "After"]);
+      expect(inControl(end(acceptSuggestion))).toBe(false);
+    });
+
+    it("keeps that in a Word file", async () => {
+      const { runExport } = await import("../review/ooxml/exportReview");
+      const { bytes } = await runExport(template(), "docx");
+      const back = runImport(bytes).doc;
+      expect(Object.values(back.sdts!)[0]).toMatchObject({ placeholder: true, temporary: true });
+    });
   });
 
   it("in a caption is the words alone, without the number", () => {

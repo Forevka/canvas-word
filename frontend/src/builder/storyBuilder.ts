@@ -284,7 +284,7 @@ export class StoryBuilder {
     const after = captionTextAfterNumber(text);
     if (after && opts.placeholder && text.trim()) {
       const prompt = text.trim();
-      p.text(after.slice(0, after.length - prompt.length)).contentControl({ type: "richText", placeholder: true }, prompt, { color: "#767676" });
+      p.text(after.slice(0, after.length - prompt.length)).contentControl({ type: "richText", placeholder: true, temporary: true }, prompt, { color: "#767676" });
     } else if (after) p.text(after);
     if (opts.above) p.keepWithNext();
     if (object?.kind === "image" || object?.kind === "shape" || object?.kind === "equation") p.align(object.align ?? (object.kind === "equation" ? "center" : "left"));

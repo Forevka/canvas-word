@@ -1576,6 +1576,7 @@ export function mapSdts(ir: Record<string, IRSdtProps>): Record<string, SdtProps
     if (p.alias !== undefined) props.alias = p.alias;
     if (p.tag !== undefined) props.tag = p.tag;
     if (p.placeholder) props.placeholder = true;
+    if (p.temporary) props.temporary = true;
     if (p.listItems !== undefined) props.listItems = p.listItems;
     if (p.dateFormat !== undefined) props.dateFormat = p.dateFormat;
     if (p.checked !== undefined) props.checked = p.checked;

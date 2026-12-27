@@ -928,6 +928,7 @@
 ./builder interface SdtProps.placeholder?
 ./builder interface SdtProps.prompt?
 ./builder interface SdtProps.tag?
+./builder interface SdtProps.temporary?
 ./builder interface SdtProps.type
 ./builder type SdtType
 ./builder interface SectionBreakOptions
@@ -1436,6 +1437,7 @@
 ./query interface SdtProps.placeholder?
 ./query interface SdtProps.prompt?
 ./query interface SdtProps.tag?
+./query interface SdtProps.temporary?
 ./query interface SdtProps.type
 ./query type SdtType
 ./query interface SdtValue

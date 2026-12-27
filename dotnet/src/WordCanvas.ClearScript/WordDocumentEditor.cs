@@ -288,6 +288,8 @@ public sealed record SdtPropsPatch
     public bool? Checked { get; init; }
     /// <summary>Whether the content is the gray placeholder.</summary>
     public bool? Placeholder { get; init; }
+    /// <summary>Whether the control goes away once its content is edited (w:temporary).</summary>
+    public bool? Temporary { get; init; }
     /// <summary>Date display format (date controls).</summary>
     public string? DateFormat { get; init; }
     /// <summary>w:lock="sdtContentLocked" — contents cannot be edited.</summary>
@@ -302,6 +304,7 @@ public sealed record SdtPropsPatch
         if (Alias is { } a) o.alias = a;
         if (Checked is { } c) o.@checked = c;
         if (Placeholder is { } p) o.placeholder = p;
+        if (Temporary is { } tm) o.temporary = tm;
         if (DateFormat is { } d) o.dateFormat = d;
         if (LockContent is { } lc) o.lockContent = lc;
         if (LockControl is { } lk) o.lockControl = lk;

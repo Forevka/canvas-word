@@ -428,6 +428,7 @@ function sdtPrXml(props: SdtProps | undefined, ctx: PartCtx): string {
       : "sdtLocked";
     c.push(el("w:lock", { "w:val": v }));
   }
+  if (props.temporary) c.push(el("w:temporary"));
   if (props.placeholder) c.push(el("w:showingPlcHdr"));
   c.push(...kept.filter((x) => !x.startsWith("<w:id")));
   if (props.type === "plainText") c.push(el("w:text"));

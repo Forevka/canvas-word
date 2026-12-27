@@ -198,6 +198,7 @@ import {
   besideFormChoice,
   keepingFormField,
   overPlaceholder,
+  selectedTemporary,
   selectedFormField,
   splitAtFormField,
 } from "./editor/commands";
@@ -2956,6 +2957,9 @@ export function createEditor(
     return id && props ? { id, props } : null;
   };
 
+  /** Is what comes now to be in a control within a line? It can't have a second one, then. */
+  const inInlineControl = (): boolean => !!selection && !!inlineSdtAtPosition(doc, selection.focus) && !selectedTemporary({ doc, selection });
+
   // Dropdown / combo / date chooser shown beside a content control (see ./sdtPopup).
   const sdtPopupCtl = createSdtPopup({
     container,
@@ -2976,7 +2980,7 @@ export function createEditor(
       // Not text-editable: locked content, pure dropdowns, checkboxes.
       const beside = selection && isCollapsed(selection) && besideFormChoice(doc, selection.focus);
       if (!beside && (props.lockContent || props.type === "dropDown" || props.type === "checkbox")) return;
-      if (props.placeholder) {
+      if (props.placeholder && !selectedTemporary({ doc, selection })) {
         // First keystroke replaces the gray prompt with real content.
         dispatch(setSdtContent(id, data));
         return;
@@ -3231,7 +3235,7 @@ export function createEditor(
       // paragraphs (Word's behaviour), so Enter splits and the new paragraph
       // stays inside the control — see splitParagraph / the splitParagraph op.
       const focus = selection?.focus;
-      if (focus && inlineSdtAtPosition(doc, focus)) {
+      if (focus && inInlineControl()) {
         const split = splitAtFormField(doc, focus);
         if (split) dispatch(split);
         return;
@@ -3581,7 +3585,7 @@ export function createEditor(
     const table = focus && isInCell(doc, focus.blockId) ? plainTable(text) : null;
     if (table) return paste({ blocks: [table], lists: [], inline: false, missingImages: 0 });
     // A control within a line can't hold a second one.
-    const oneLine = focus && inlineSdtAtPosition(doc, focus);
+    const oneLine = inInlineControl();
     const blocks = plainLines(oneLine ? joinLines(text, " ", /[\r\n]/) : text);
     paste({ blocks, lists: [], inline: blocks.length === 1, missingImages: 0 }, true);
   };
@@ -3604,9 +3608,9 @@ export function createEditor(
     if (!ownClip) return loadOwnClip().then(() => !!ownClip && pasteOwn(data));
     const { imagesOf, insertExcerpt, isObject, readOwn, storeOwn } = ownClip;
     const clip = readOwn(data);
-    if (!clip || (selection && inlineSdtAtPosition(doc, selection.focus))) return false;
+    if (!clip || inInlineControl()) return false;
     const put = (missing: number): boolean => {
-      const trn = insertExcerpt(clip.excerpt, { review, same: clip.from === clipSource, author: options.shared?.() ? reviewAuthor() : undefined, citations: takesCitations(), captionLists: options.takesCaptionLists?.() !== false })(state());
+      const trn = overPlaceholder(insertExcerpt(clip.excerpt, { review, same: clip.from === clipSource, author: options.shared?.() ? reviewAuthor() : undefined, citations: takesCitations(), captionLists: options.takesCaptionLists?.() !== false }))(state());
       if (!trn) {
         const at = selection && locateParagraph(doc, selection.focus.blockId)?.kind;
         if ((at !== "shape" && at !== "footnote" && at !== "endnote") || !clip.excerpt.doc.blocks.every(isObject)) return false;
@@ -3654,7 +3658,7 @@ export function createEditor(
     // A picture copied in a browser comes both as itself and as HTML with its address;
     // cells copied in Excel come both as a table and as a picture of it.
     if (pictures.length > 0 && !copy && !text?.trim() && !pasted?.blocks.some((b) => b.kind !== "image")) return void insertImageFiles(pictures);
-    if (!pasted || (selection && inlineSdtAtPosition(doc, selection.focus))) {
+    if (!pasted || inInlineControl()) {
       if (text) pastePlain(text);
       return;
     }

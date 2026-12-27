@@ -370,6 +370,8 @@ export function insertText(text: string, origin: TransactionOrigin = "typing"): 
 function besideForm(doc: EditorState["doc"], p: Paragraph, style: CharStyle | undefined): CharStyle | undefined {
   const id = style && innermostSdtId(style);
   const props = id !== undefined ? doc.sdts?.[id] : undefined;
+  // Where a template's placeholder was deleted.
+  if (props?.temporary && !textOfRuns(p.runs)) return outOfControl(doc, p, id!, style!);
   if (!isFormField(props) || (props!.type === "plainText" && textOfRuns(p.runs))) return style;
   return { ...style!, sdtPath: removeSdt(style!.sdtPath, id!) };
 }
@@ -428,10 +430,49 @@ export function keepingFormField(command: Command, suggesting = false): Command 
   };
 }
 
+/** Is a placeholder selected whose control goes away once something takes its place? Then what
+ *  comes isn't in a control, and can have paragraphs, pictures and lists. */
+export function selectedTemporary({ doc, selection: sel }: Pick<EditorState, "doc" | "selection">): { id: string; block: Paragraph; start: number; end: number } | null {
+  if (!sel || isCollapsed(sel) || sel.anchor.blockId !== sel.focus.blockId) return null;
+  const [start, end] = [Math.min(sel.anchor.offset, sel.focus.offset), Math.max(sel.anchor.offset, sel.focus.offset)];
+  const block = blockById(doc, sel.focus.blockId);
+  const style = block && styleOfCharAt(block.runs, start);
+  const id = style && innermostSdtId(style);
+  const props = id === undefined ? undefined : doc.sdts?.[id];
+  if (!props?.temporary || !props.placeholder || props.lockContent) return null;
+  const [range, more] = findSdtRanges(doc, id!);
+  return !more && range?.start === start && range.end === end ? { id: id!, block: block!, start, end } : null;
+}
+
+/** What a placeholder's text looks like as ordinary text of its paragraph. */
+function outOfControl(doc: EditorState["doc"], p: Paragraph, id: string, { charStyleId, sdtPath, ...style }: CharStyle): CharStyle {
+  const outer = removeSdt(sdtPath, id);
+  return {
+    ...style,
+    ...(charStyleId !== undefined && charStyleId !== "PlaceholderText" ? { charStyleId } : {}),
+    ...(outer ? { sdtPath: outer } : {}),
+    color: styleColor(doc, p),
+  };
+}
+
+/** The document as if the selected placeholder were ordinary text. */
+function withoutControl(state: EditorState, { id, block, start, end }: NonNullable<ReturnType<typeof selectedTemporary>>): EditorState {
+  const runs = mapRunStylesInRange(block.runs, start, end, (s) => outOfControl(state.doc, block, id, s));
+  return { ...state, doc: applyOp(state.doc, { type: "setRuns", blockId: block.id, runs }).doc };
+}
+
 /** As `command`, but what it puts in place of a selected placeholder (a paste, a field) is the
  *  control's content, and looks like the text of its paragraph. */
 export function overPlaceholder(command: Command): Command {
   return (state) => {
+    const temporary = selectedTemporary(state);
+    const plain = temporary && withoutControl(state, temporary);
+    const instead = plain && command(plain);
+    if (instead?.ops.some((op) => op.type === "deleteRange" && op.blockId === temporary!.block.id && op.start === temporary!.start && op.end === temporary!.end)) {
+      // Without a style of its own it would get that of what is really there.
+      const style = styleOfCharAt(blockById(plain!.doc, temporary!.block.id)!.runs, temporary!.start)!;
+      return { ...instead, ops: instead.ops.map((op) => (op.type === "insertText" && !op.style && op.at.blockId === temporary!.block.id ? { ...op, style } : op)) };
+    }
     const done = command(state);
     const sel = state.selection;
     if (!done || !sel || sel.anchor.blockId !== sel.focus.blockId) return done;
@@ -2339,6 +2380,14 @@ function caretInlineFieldKey(block: Block, offset: number): string | null {
  *  block is REDIRECTED to just after the whole region instead of splitting the flow. */
 function insertBlockAtCaret(state: EditorState, makeBlock: () => Block): Transaction | null {
   const sel = state.selection;
+  // It takes the place of a template's placeholder.
+  const temporary = selectedTemporary(state);
+  if (temporary) {
+    const { block, start, end } = temporary;
+    const taken: Op = { type: "deleteRange", blockId: block.id, start, end };
+    const made = insertBlockAtCaret({ ...state, doc: applyOp(state.doc, taken).doc, selection: caret(block.id, start) }, makeBlock);
+    return made && { ...made, ops: [taken, ...made.ops] };
+  }
   if (!sel || !isCollapsed(sel)) return null;
   const at = sel.focus;
   const found = containerOf(state.doc, at.blockId);

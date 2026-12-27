@@ -27,6 +27,7 @@ This version is for people who write long and shared documents: a thesis, a repo
 
 ### Added
 - A content control's placeholder that was typed over shows again when the text is deleted, and what is typed has the colour of its paragraph. The builder's `caption` can make its words a placeholder.
+- A content control can be one that goes away once its content is edited (`temporary`, Word's `w:temporary`): what is typed over its placeholder is ordinary text, with paragraphs, lists and pictures. The placeholder of a caption is one.
 - **Insert, Date** (and Alt+Shift+D) puts in today as your own language and country write it, as a date that updates or as text.
 - **Centimetres** for the ruler and for page, margin and object sizes, unless your country uses inches. A length can be typed with its unit (2.5 cm, 1"), and File, Settings changes it. The field dialog is in plain words.
 - **`focus()`** puts the keyboard into the text, so people can type as soon as a document is open.

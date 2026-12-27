@@ -750,6 +750,9 @@ export interface SdtProps {
   placeholder?: boolean;
   /** What the placeholder said, to show again when what replaced it is deleted. */
   prompt?: string;
+  /** The control goes away once its content is edited, as in templates (w:temporary): what is
+   *  typed over its placeholder is ordinary text. */
+  temporary?: boolean;
   listItems?: { display: string; value: string }[];
   dateFormat?: string;
   checked?: boolean;

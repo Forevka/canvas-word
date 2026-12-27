@@ -30,7 +30,7 @@ export const CARRY = {
   sectPr: ["w:footnotePr", "w:endnotePr", "w:paperSrc", "w:pgNumType", "w:formProt", "w:vAlign", "w:type", "w:noEndnote", "w:textDirection", "w:bidi", "w:rtlGutter", "w:docGrid"],
   /** Only how wide the gutter is. */
   pgMar: ["w:pgMar"],
-  sdtPr: ["w:id", "w:temporary", "w:dataBinding"],
+  sdtPr: ["w:id", "w:dataBinding"],
   /** Of a control that is a form field: what the field begins with, and its instruction. */
   formField: ["w:fldChar", "w:instrText"],
   /** Of a table style, and of its borders. */
