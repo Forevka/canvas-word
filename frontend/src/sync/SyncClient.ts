@@ -414,6 +414,7 @@ export class SyncClient {
       case WS_MSG.Ready:
         this.confirmsReview = true;
         this.serverProtocol = msg.protocol ?? 1;
+        if (this.serverProtocol < 2) this.continueNothing();
         if (msg.maxMessage) this.maxMessage = msg.maxMessage;
         if (msg.role) this.opts.onRole?.(msg.role, rightsIn(msg));
         this.scheduleRenewal(msg.expiresAt);
@@ -837,6 +838,18 @@ export class SyncClient {
     const before = this.typed?.end.blockId === at.blockId && this.typed.end.offset === at.offset ? this.typed : null;
     this.typed = { start: before?.start ?? at, end: { ...at, offset: at.offset + length } };
     return before && this.serverProtocol > 1 ? ({ ...op, continues: true } as Op) : op;
+  }
+
+  /** A server of version 1 has come back meanwhile: what waits is ordered as it does that, or a deletion
+   *  of ours would take what somebody else put there. */
+  private continueNothing(): void {
+    for (const e of [...(this.inflight?.edits ?? []), ...this.buffer]) {
+      e.ops = e.ops.map((op) => {
+        if ((op.type !== "insertText" && op.type !== "insertRuns") || !op.continues) return op;
+        const { continues: _, ...rest } = op;
+        return rest;
+      });
+    }
   }
 
   /** Our text goes along with other edits. */

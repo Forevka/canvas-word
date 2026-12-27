@@ -165,6 +165,29 @@ describe("connecting", () => {
 });
 
 describe("losing the connection", () => {
+  it("deletes only its own letter when an older server comes back, which puts somebody else's first", async () => {
+    const at = (offset: number, text: string): Op => ({ type: "insertText", at: { blockId: "p", offset }, text });
+    let shown = doc();
+    start({}, { getDocument: () => shown, applyRemote: (next) => (shown = next) });
+    const edit = (op: Op): void => {
+      shown = applyOps(shown, [op]);
+      client.localEdit([op]);
+    };
+    const first = await admit({ head: 0, protocol: 2 });
+    edit(at(5, "a"));
+    first.deliver({ type: "change", change: { ...(first.of("submit")[0]!.change as Change), seq: 0 } });
+    edit(at(6, "x"));
+    expect((first.of("submit")[1]!.change as Change).ops).toEqual([{ ...at(6, "x"), continues: true }]);
+    edit({ type: "deleteRange", blockId: "p", start: 6, end: 7 });
+    first.close(1006);
+    await vi.advanceTimersByTimeAsync(30_000);
+    const second = await admit({ head: 1, protocol: 1 });
+    second.deliver({ type: "change", change: { ...remote(1), ops: [at(6, "B")] } });
+    second.deliver({ type: "change", change: { ...(second.of("submit")[0]!.change as Change), seq: 2, ops: [at(7, "x")] } });
+    expect(textOfRuns((shown.blocks[0] as Paragraph).runs)).toBe("helloaB");
+    expect((second.of("submit")[1]!.change as Change).ops).toEqual([{ type: "deleteRange", blockId: "p", start: 7, end: 8 }]);
+  });
+
   it("retries with growing pauses, and calls it offline when it stays down", async () => {
     const { statuses } = start();
     (await admit()).close(1006);
