@@ -11,6 +11,8 @@ Upgrading a server needs `migrate`, which only adds a table and columns: a 0.13 
 It doesn't show what is new in documents, such as watermarks and sources, and a copy that it makes lacks them ([DEPLOY.md](docs/DEPLOY.md#going-back-to-an-earlier-server-version)).
 
 ### Added
+- **Insert, Date** (and Alt+Shift+D) puts in today as your own language and country write it, as a date that updates or as text.
+- **Centimetres** for the ruler and for page, margin and object sizes, unless your country uses inches. A length can be typed with its unit (2.5 cm, 1"), and File, Settings changes it. The field dialog is in plain words.
 - **`focus()`** puts the keyboard into the text, so people can type as soon as a document is open.
 - **`setDocumentTitle()`** tells the editor that the document has another name. Downloads kept the name from the time it was opened.
 - **Japanese and Traditional Chinese are no longer boxes in a PDF.** A second part of Noto Sans SC (6,603 characters,

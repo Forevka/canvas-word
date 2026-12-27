@@ -36,6 +36,8 @@ import { createSurfaceManager, type SurfaceHandle } from "./ui/surfaceManager";
 import { showInputDialog } from "./ui/inputDialog";
 import type { SettingsGroup } from "./ui/settingsDialog";
 import { linkFromField } from "./editor/links";
+import { formatUnit, lengthUnit, setLengthUnit, unitToPx, type LengthUnit } from "./ui/units";
+import { dateExample, dateForms, ownLocale } from "./ui/dateForms";
 import { readPref, writePref } from "./ui/prefs";
 import { isOnByDefault, type AutoformatRule } from "./editor/autoformat";
 import { languagesOf, proofingOf, setProofing, type Ranges } from "./editor/proofing";
@@ -96,6 +98,8 @@ import {
   insertEquation,
   insertInlineEquation,
   insertSymbolCmd,
+  insertText,
+  insertFieldCmd,
   insertTable,
   insertTableRowCmd,
   insertTableColumnCmd,
@@ -2525,7 +2529,18 @@ if (toolbar) {
         set: (v) => setChromePref(v as ChromePreset),
       });
     }
-    if (appearance.length > 0) groups.push({ title: "Appearance", rows: appearance });
+    appearance.push({
+      id: "appearance.units",
+      label: "Lengths in",
+      hint: "For the ruler and the sizes of pages, margins and objects.",
+      options: [
+        { value: "cm", label: "Centimetres" },
+        { value: "in", label: "Inches" },
+      ],
+      get: () => lengthUnit(),
+      set: (v) => { setLengthUnit(v as LengthUnit); refreshRuler(); },
+    });
+    groups.push({ title: "Appearance", rows: appearance });
     if (!readonly) {
       const row = (rule: AutoformatRule, label: string, hint: string): SettingsGroup["rows"][number] => ({
         id: `autoformat.${rule}`,
@@ -2944,12 +2959,36 @@ if (toolbar) {
 
   // ===== Insert tab ========================================================
   const insert = tab("insert", "Insert");
+  const insertDate = (format: string, locale: string, update: boolean): void => {
+    if (update) editor.dispatch(insertFieldCmd({ type: "DATE", format }, undefined, locale));
+    else editor.dispatch(insertText(dateExample(format, locale)));
+    editor.focus();
+  };
+  const openDateDialog = (): void => {
+    void import("./ui/dateDialog").then(({ showDateDialog }) => {
+      if (!teardown.signal.aborted) showDateDialog({ surfaces, onApply: insertDate, onClose: () => editor.focus() });
+    });
+  };
+  // As in Word: today, in figures, as a date that updates.
+  window.addEventListener(
+    "keydown",
+    (e) => {
+      if (e.defaultPrevented || !e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey || !keyMatches("d", e) || !surfaces.ownsEvent(e) || !canType()) return;
+      e.preventDefault();
+      const locale = ownLocale();
+      insertDate(dateForms(locale)[1]!, locale, true);
+    },
+    { signal: teardown.signal },
+  );
   group(insert, "Pages");
   btn(ICONS.pageBreak, "Page break (Ctrl+Enter)", () => {
     editor.dispatch(insertPageBreak());
     editor.focus();
   });
   const breakBtn = btn(ICONS.sectionBreak, "Section break", () => menuUnder(breakBtn, sectionBreakMenu(editor)), true);
+  group(insert, "Text");
+  const dateBtn = bigBtn(ICONS.sdtDate, "Date", "Today's date (Alt+Shift+D)", () => openDateDialog());
+  enable(dateBtn, () => editor.getMode() !== "view", "the document can't be changed now");
   group(insert, "Tables");
   const insTableBtn = btn(ICONS.table, "Insert table", () => {}, true);
   insTableBtn.addEventListener("click", () => tableGridPopover(insTableBtn));
@@ -5250,14 +5289,16 @@ if (toolbar) {
         label: k, title: `${k} margins`, on: false,
         onClick: () => { const m = PL_MARGINS[k]!; applyPage((g) => { g.marginPx = { top: m, right: m, bottom: m, left: m }; }); },
       }))));
-      const inch = (px: number): number => Math.round((px / PX_PER_INCH) * 100) / 100;
+      const unit = lengthUnit();
+      const shown = (px: number): number => Number(formatUnit(px, unit));
+      const most = unit === "cm" ? 15 : 6;
       insRow(sec, "Top / Btm", insPair(
-        insDecimal(inch(geo.marginPx.top), 0, 6, 0.1, (v) => applyPage((g) => { g.marginPx = { ...g.marginPx, top: Math.round(v * PX_PER_INCH) }; })),
-        insDecimal(inch(geo.marginPx.bottom), 0, 6, 0.1, (v) => applyPage((g) => { g.marginPx = { ...g.marginPx, bottom: Math.round(v * PX_PER_INCH) }; })),
+        insDecimal(shown(geo.marginPx.top), 0, most, 0.1, (v) => applyPage((g) => { g.marginPx = { ...g.marginPx, top: Math.round(unitToPx(v, unit)) }; })),
+        insDecimal(shown(geo.marginPx.bottom), 0, most, 0.1, (v) => applyPage((g) => { g.marginPx = { ...g.marginPx, bottom: Math.round(unitToPx(v, unit)) }; })),
       ));
       insRow(sec, "Left / Rt", insPair(
-        insDecimal(inch(geo.marginPx.left), 0, 6, 0.1, (v) => applyPage((g) => { g.marginPx = { ...g.marginPx, left: Math.round(v * PX_PER_INCH) }; })),
-        insDecimal(inch(geo.marginPx.right), 0, 6, 0.1, (v) => applyPage((g) => { g.marginPx = { ...g.marginPx, right: Math.round(v * PX_PER_INCH) }; })),
+        insDecimal(shown(geo.marginPx.left), 0, most, 0.1, (v) => applyPage((g) => { g.marginPx = { ...g.marginPx, left: Math.round(unitToPx(v, unit)) }; })),
+        insDecimal(shown(geo.marginPx.right), 0, most, 0.1, (v) => applyPage((g) => { g.marginPx = { ...g.marginPx, right: Math.round(unitToPx(v, unit)) }; })),
       ));
       const colCount = geo.columns?.count ?? 1;
       insRow(sec, "Columns", insSelect(
@@ -5342,7 +5383,7 @@ if (toolbar) {
         },
       ));
       if (pw?.type === "pct") insRow(sec, "Width %", insNumber(Math.round(pw.value), 5, 100, (n) => editor.dispatch(setTablePreferredWidthAtSelectionCmd({ type: "pct", value: Math.min(100, Math.max(5, n)) }))));
-      else if (pw?.type === "px") insRow(sec, "Width (in)", insDecimal(Math.round((pw.value / PX_PER_INCH) * 100) / 100, 0.5, 20, 0.1, (n) => editor.dispatch(setTablePreferredWidthAtSelectionCmd({ type: "px", value: Math.round(n * PX_PER_INCH) }))));
+      else if (pw?.type === "px") insRow(sec, `Width (${lengthUnit()})`, insDecimal(Number(formatUnit(pw.value, lengthUnit())), 0.5, 60, 0.1, (n) => editor.dispatch(setTablePreferredWidthAtSelectionCmd({ type: "px", value: Math.round(unitToPx(n, lengthUnit())) }))));
 
       // Table alignment.
       const tAlign = table.align ?? "left";
@@ -6211,7 +6252,7 @@ if (toolbar) {
       // inch ticks + numbers, measured from the left edge of each column (Word's 0)
       // Ticks hang from the top of the ruler band; numbers sit in the lower half
       // so they never overlap the tick lines.
-      const inch = PX_PER_INCH * zoom;
+      const inch = unitToPx(1, lengthUnit()) * zoom;
       const tickTop = RULER_TICK_START; // top of the page band
       const tickBot = RULER_TICK_LEN;   // bottom of the major tick (6 px, upper half only)
       const halfTickBot = RULER_HALF_TICK_LEN; // bottom of the half-inch tick (4 px)
@@ -6354,7 +6395,7 @@ if (toolbar) {
       ctx.fillStyle = config.theme.ruler.content;
       ctx.fillRect(4, cT, W - 8, cB - cT);
       // inch ticks + numbers, measured from the top content edge (Word's 0)
-      const inch = PX_PER_INCH * zoom;
+      const inch = unitToPx(1, lengthUnit()) * zoom;
       const tickLeft = RULER_TICK_START;
       const tickRight = RULER_TICK_LEN; // major tick (6 px)
       const halfTickRight = RULER_HALF_TICK_LEN; // half-inch tick (4 px)
