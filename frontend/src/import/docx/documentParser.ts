@@ -1034,7 +1034,8 @@ function parseObject(drawing: XmlNode, container: XmlNode, namespaces: Namespace
   if (!found) return undefined;
   // What was declared for the whole document has to go along.
   const needed = [...namespaces].filter(([prefix]) => !DRAWING_NS.has(prefix) && new RegExp(`[<\\s]${prefix.replace(/[.-]/g, "\\$&")}:`).test(found));
-  const xml = found.replace("<w:drawing", `<w:drawing${needed.map(([prefix, uri]) => ` xmlns:${prefix}="${uri.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")}"`).join("")}`);
+  // A function: in a replacement string a "$" of the document would be read as a pattern.
+  const xml = found.replace("<w:drawing", () => `<w:drawing${needed.map(([prefix, uri]) => ` xmlns:${prefix}="${uri.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")}"`).join("")}`);
   const extent = el(container, "wp:extent");
   const alt = attr(el(container, "wp:docPr") ?? container, "descr");
   return { kind: "object", label: label!, xml, widthEmu: numAttr(extent, "cx") ?? 0, heightEmu: numAttr(extent, "cy") ?? 0, ...(alt ? { alt } : {}) };

@@ -234,6 +234,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
     look at it works as before: two servers can then take a reply to a thread that is just being deleted
 
 ### Fixed
+- A `$` in a font name no longer breaks the styles of a saved file, and one in the namespaces of a chart or SmartArt no
+  longer breaks the drawing that is put back.
 - **Saving no longer joins right-to-left text with its neighbours.** Runs that differ only in their direction became one
   when a document was opened, so Word showed the saved file with the words in another order. The same went for runs
   that differ only in their character style.
