@@ -473,8 +473,8 @@ const sectionGeometry: Rules<SectionGeometry> = {
   pageWidthPx: size, pageHeightPx: size, marginPx: sides, columns: orNull(columns), pageNumberStart: orNull(number), pageNumberFormat: orNull(word), headerDistancePx: orNull(size),
   footerDistancePx: orNull(size), pageColorHex: orNull(text), pageBorders: orNull(pageBorders), breakType: orNull(word), lineNumbering: orNull(lineNumbering),
 };
-/** Looked at where it is read (transformTables.ts), and left out there if it is of no use. */
-const tableChange: Rule<TableChange> = (v) => (isRecord(v) ? v : undefined);
+/** Looked at where it is read (transformTables.ts), and left out there if it is of no use. Which row it is about is read in more places. */
+const tableChange: Rule<TableChange> = (v) => (isRecord(v) && (v.row === undefined || (isRecord(v.row) && typeof v.row.index === "number")) ? v : undefined);
 const ops: { [T in Op["type"]]: Rule<O<T>> } = {
   insertText: shape<O<"insertText">>({ type: word, at: position, text, style: charStyle, suggestion: text }, { type: missing, at: missing, text: missing }),
   insertRuns: shape<O<"insertRuns">>({ type: word, at: position, runs, suggestion: text, back: yes }, { type: missing, at: missing, runs: missing }),
