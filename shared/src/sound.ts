@@ -207,7 +207,7 @@ const charRules: Rules<CharStyle> = {
   fontFamily: text, fontFamilyComplexScript: text, fontFamilyEastAsia: text, lang: shape<RunLang>({ val: text, eastAsia: text, bidi: text }, {}), noProof: flag,
   fontSizePx: size, bold: flag, italic: flag, underline: flag, underlineStyle: word, underlineColor: text, strikethrough: flag, color: text, hidden: flag,
   letterSpacingPx: size, highlightColor: text, highlightCleared: flag, verticalAlign: word, link: text, footnoteRef: name, endnoteRef: name, sdtPath: path,
-  fieldId: name, charStyleId: text, equation, rtl: flag, doubleStrikethrough: flag, positionPx: size, kerningMinPx: size, widthScalePct: size, emphasisMark: word,
+  fieldId: name, charStyleId: text, equation, rtl: flag, doubleStrikethrough: flag, positionPx: size, kerningMinPx: size, widthScalePct: size, emphasisMark: word, carried,
   outline: flag, shadow: flag, emboss: flag, imprint: flag, runBorder: border, fitTextPx: size, caps: flag, smallCaps: flag, snapToGrid: flag, symbol: symbolOf("char"),
 };
 const { fontFamily, fontSizePx, color } = DEFAULT_CHAR_STYLE;

@@ -3,7 +3,7 @@
 // each w:* element into a patch field, so absent elements stay absent.
 
 import { carriedXml } from "./carry";
-import { AUTO_PARA_SPACING_PX, paraBorderSpacePx, type CellBorders, type CharStyle, type ObjectSpacing, type ParaStyle, type TableCond, type TableCondProps, type TableStyle, type TabStop } from "@cw/shared";
+import { AUTO_PARA_SPACING_PX, fontNames, paraBorderSpacePx, type CellBorders, type CharStyle, type ObjectSpacing, type ParaStyle, type TableCond, type TableCondProps, type TableStyle, type TabStop } from "@cw/shared";
 import { multiplierToLine, pxToHalfPoints, pxToTwips } from "../units";
 import { borderEdgeXml, HIGHLIGHT_NAME, hexColor as hex, JC, TAB_LEADER, TAB_VAL } from "./mappings";
 import { orderChildren, PPR_ORDER, RPR_ORDER, STYLE_ORDER, TBLPR_ORDER } from "./schemaOrder";
@@ -87,7 +87,11 @@ export function runPropsXml(s: CharStyle): string {
   // w:rStyle (character-style reference) must be the first child of w:rPr; the
   // concrete props below still override it on re-import (Word semantics).
   if (s.charStyleId) children.push(el("w:rStyle", { "w:val": s.charStyleId }));
-  const rFonts = rFontsXml(s.fontFamily, s.fontFamilyComplexScript, s.fontFamilyEastAsia);
+  // The file's reference to the theme's fonts, until somebody chooses another font.
+  // It is read and written anew, and has no content: anybody who can edit the document can set it.
+  const kept = s.carried?.["fonts"] === fontNames(s) ? carriedXml(s.carried, "themedRun")[0] : undefined;
+  const themed = kept?.endsWith("/>") && !kept.includes("</") ? kept : undefined;
+  const rFonts = themed ?? rFontsXml(s.fontFamily, s.fontFamilyComplexScript, s.fontFamilyEastAsia);
   if (rFonts) children.push(rFonts);
   // Word formats Arabic and Hebrew by properties of their own.
   for (const tag of ["w:b", "w:bCs"]) children.push(el(tag, { "w:val": s.bold ? "1" : "0" }));

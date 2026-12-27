@@ -2,6 +2,7 @@
 // DOM-free, so it runs in the worker and on Node. Image bytes are supplied by the
 // caller (blob: URLs resolve only on the main thread).
 
+import { fontSchemeId } from "../../import/docx/theme";
 import { strToU8, zipSync, type Zippable } from "fflate";
 import { deriveCitations, fullPageToken, isCaptionStyle, partMarks, resolveReferences, soundDocument, textOfRuns, withPageNumbers, type Block, type Document } from "@cw/shared";
 import type { ExportResult, ImageBytes } from "../types";
@@ -126,6 +127,8 @@ export function writeDocx(
   const said = doc.compatSettings?.find((c) => c.name === "compatibilityMode")?.val;
   const mode = { value: Number(said ?? 12), said: said !== undefined };
   const kerned = stylesKern(doc.stylesheet);
+  const themeXml = doc.parts?.find((part) => /(^|\/)theme\d*\.xml$/.test(part.path))?.text;
+  const theme = themeXml === undefined ? undefined : fontSchemeId(themeXml);
   const room = bodyRoom(doc);
   const emptyToc = doc.tocInstruction !== undefined && !doc.blocks.some((b) => b.kind === "paragraph" && b.style.tocEntry && b.style.tocEntry.tocId === undefined)
     ? doc.blocks.find((b) => b.kind === "paragraph" && b.id === doc.tocAnchorBlockId)
@@ -152,6 +155,7 @@ export function writeDocx(
     parts: carriedParts,
     mode,
     kerned,
+    ...(theme !== undefined ? { theme } : {}),
     tableRoom: tableRoom(doc.blocks, (i) => (columnOfTable?.get(doc.blocks[i]!.id) ?? 0) * 15 || room(i)),
     evenAndOdd,
     ...(doc.watermark ? { watermark: { even: evenAndOdd, notOnFirst: !!doc.watermark.notOnFirst } } : {}),
@@ -203,6 +207,7 @@ export function writeDocx(
       ...(bandFields ? { fields: bandFields } : {}),
       mode,
       kerned,
+      ...(theme !== undefined ? { theme } : {}),
       tableRoom: tableRoom(blocks, () => textWidth(section)),
       fieldTokens: true, // {page}/{pages} -> live PAGE/NUMPAGES fields in bands
       citing,

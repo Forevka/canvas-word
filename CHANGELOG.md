@@ -266,6 +266,8 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   before they heard of a restore is told that it wasn't saved, and none of the text that came back is deleted by it.
 - **Server: a document with tens of thousands of edits no longer uses up the memory** when it is opened for the first time after
   an update of the server, or when an early version of it is restored. Others don't have to wait for it either.
+- Text whose font comes from the theme is saved referring to the theme again, until another font is chosen. Text merged or pasted into a document with another theme is saved with the names of its fonts, and a Japanese or Chinese font that is chosen is now set for the Japanese or Chinese text too. Japanese
+  headings opened and saved kept their look in Word only so.
 - Spaced Arabic on a justified line with non-breaking spaces no longer starts outside the margin on screen.
 - Word refused a saved file in which a bookmark ended inside a content control for plain text, a date or a choice, behind
   some of its text. Such a control is now written as one for rich text. A bookmark that only begins in one leaves it as it is.

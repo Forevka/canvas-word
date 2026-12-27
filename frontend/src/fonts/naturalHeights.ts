@@ -132,3 +132,8 @@ export function naturalHeight(family: string, text = ""): NaturalHeight {
   }
   return { ascent, descent };
 }
+
+/** A font that somebody chose for East Asian text, as far as its name says: one we know, one named in
+ *  such letters (Word writes "\uff2d\uff33 \uff30\u660e\u671d" for MS PMincho), or of a common family. */
+export const namesEastAsianFont = (family: string): boolean =>
+  isEastAsianFamily(family) || /[\u1100-\u11ff\u3040-\u9fff\uac00-\ud7af\uff00-\uffef]|mincho|meiryo|hiragino|mingliu|dengxian|batang|gulim|dotum|gungsuh/i.test(family);
