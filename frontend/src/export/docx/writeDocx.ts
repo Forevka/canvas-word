@@ -3,7 +3,7 @@
 // caller (blob: URLs resolve only on the main thread).
 
 import { strToU8, zipSync, type Zippable } from "fflate";
-import { deriveCitations, fullPageToken, isCaptionStyle, partMarks, resolveReferences, soundDocument, textOfRuns, withPageNumbers, type Block, type Document } from "@cw/shared";
+import { deriveCitations, fullPageToken, isCaptionStyle, noteFromFile, partMarks, resolveReferences, soundDocument, textOfRuns, withPageNumbers, type Block, type Document } from "@cw/shared";
 import type { ExportResult, ImageBytes } from "../types";
 import { WarningSink } from "../warnings";
 import { soundWatermark, watermarkSize } from "../../layout/watermark";
@@ -125,6 +125,7 @@ export function writeDocx(
   const seenDrawingIds = new Set<string>();
   const citing = { doc, derived: deriveCitations(doc) };
   const evenAndOdd = sectionsHaveEvenBands(doc);
+  const endnoteIds = Object.keys(doc.endnotes ?? {});
   const said = doc.compatSettings?.find((c) => c.name === "compatibilityMode")?.val;
   const mode = { value: Number(said ?? 12), said: said !== undefined };
   const kerned = stylesKern(doc.stylesheet);
@@ -158,6 +159,7 @@ export function writeDocx(
     tableRoom: tableRoom(doc.blocks, (i) => (columnOfTable?.get(doc.blocks[i]!.id) ?? 0) * 15 || room(i)),
     ...(rowRoom ? { rowRoom } : {}),
     evenAndOdd,
+    ownEndnotes: endnoteIds.length > 0 && !endnoteIds.some(noteFromFile),
     ...(doc.watermark ? { watermark: { even: evenAndOdd, notOnFirst: !!doc.watermark.notOnFirst } } : {}),
   };
 

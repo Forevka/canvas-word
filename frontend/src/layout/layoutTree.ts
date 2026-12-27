@@ -46,6 +46,8 @@ export interface LineBox {
   /** Caret offset a fragment-less line represents (empty paragraph: 0; empty
    *  soft-break segment: the segment's start offset). Geometry indexes it. */
   emptyOffset?: number;
+  /** Only holds the page number of an entry of a table of contents, and no caret. */
+  numberOnly?: true;
   /** Where the caret stands at the line's end when spaces or a tab follow its text, which are
    *  no fragments: before the first of them, and after each (x is block-relative). As in Word
    *  they reach into the margin, for half an inch. On an empty line, where its text will begin. */
@@ -200,6 +202,8 @@ export interface PlacedTable {
    *  Column boundary hit-testing mirrors the boundary x about the grid so the
    *  grips line up with the visible separators. */
   bidiVisual?: boolean;
+  /** These are the header rows once more, above what goes on here. */
+  repeated?: true;
 }
 
 export interface Struck {
@@ -215,7 +219,8 @@ export interface PlacedBlock {
   firstLineIndex: number;
   lines: LineBox[];
   /** List marker ("•", "3.", "b)") — paint-only, drawn in the hanging indent on
-   *  the first line. Never measured: markers cannot change line breaking. */
+   *  the first line. Never measured: markers cannot change line breaking. Or the
+   *  number of a foot- or endnote, which the text of its first line makes room for. */
   marker?: { text: string; style: CharStyle; x: number; /** The colour to strike it through in. */ struck?: string };
   /** TOC entry decoration: the target's page number right-aligned at numX with
    *  a dot leader, on line `lineIndex` of this chunk. Paint-only — resolved in
@@ -306,7 +311,7 @@ export interface Page {
   columnRules?: { x: number; top: number; bottom: number }[];
   /** Footnote separator rule (present only on pages carrying notes). */
   footnoteRuleY?: number;
-  /** Endnote separator rule (present only on the page where endnotes begin). */
+  /** Endnote separator rule (present only on pages with endnotes). */
   endnoteRuleY?: number;
   /** Margin line numbers (w:lnNumType) — paint-only labels already positioned in
    *  page coords (`x` is the pre-measured left edge; `baseline` the text baseline).
