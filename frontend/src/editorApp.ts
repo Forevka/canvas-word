@@ -4388,7 +4388,7 @@ if (toolbar) {
     // directly (the sample document has no separate stylesheet entry for them).
     const labelLevel = (label: string | undefined): number | null => {
       if (!label) return null;
-      const m = /(?:^|\s)heading\s*([1-9])/i.exec(label);
+      const m = /^\s*heading\s*([1-9])/i.exec(label);
       if (m) return Number(m[1]);
       if (/^\s*title\s*$/i.test(label)) return 0;
       if (/^\s*heading\s*$/i.test(label)) return 1; // "Heading" with no number, but not "Table heading"

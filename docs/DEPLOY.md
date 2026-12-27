@@ -110,8 +110,8 @@ the machine can't have that, set a memory limit on the container too.
 ## Documents with very many edits
 
 Known limit: in a document with tens of thousands of edits, a rare request stops the server for seconds, for everybody. With
-40,000 edits in 2,000 paragraphs, a tab that came back with 200 edits took 4 to 5 s. Opening, typing and exporting
-stayed under 0.3 s.
+40,000 edits in 2,000 paragraphs, a tab that came back with 200 edits took 5 to 6 s. Opening, typing and exporting
+kept others waiting for less than 0.3 s, though the PDF itself took 6 s.
 
 ## Going back to an earlier server version
 
