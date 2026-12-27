@@ -2,8 +2,8 @@
 import "../layout/test-canvas-setup";
 import { describe, expect, it } from "vitest";
 import {
-  applyOp, bakeReview, blankDocument, countDocument, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, paragraphsOf, suggestionCards, textOfRuns, tokensIn,
-  type Block, type Document, type FieldSpec, type Paragraph,
+  applyOp, bakeReview, blankDocument, countDocument, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, paragraphsOf, suggestionCards, textOfRuns, tokensIn, transformOps,
+  type Block, type Document, type FieldSpec, type Op, type Paragraph,
 } from "@cw/shared";
 import { describe as describeNodes } from "../a11y/mirror";
 import { describeCaretMove, type CaretPlace } from "../a11y/caret";
@@ -17,6 +17,7 @@ import { Suggesting } from "../review/test-suggesting";
 import { outsideCitations } from "./citations";
 import { changeCaseCmd, cycleCase, deleteBackward, deleteForward, insertFieldCmd, insertText } from "./commands";
 import { findMatches } from "./find";
+import { wordsOf } from "../spellcheck/spellcheck";
 import { insertPasted } from "./paste";
 import type { Command } from "./state";
 
@@ -85,6 +86,25 @@ describe("a page number", () => {
     expect(findMatches(doc, { q: "page", matchCase: false, wholeWord: false })).toEqual([]);
     expect(findMatches(doc, { q: "report", matchCase: false, wholeWord: true })).toHaveLength(4);
     expect(countDocument({ ...doc, blocks: [doc.blocks[0]!] })).toMatchObject({ words: 3, chars: 12 });
+  });
+
+  it("has no words to check, also without a field", () => {
+    for (const text of ["Seite {page} von {pages}", "{date}, {time}"]) expect(wordsOf(p("h", text), "de").map((w) => w.text)).toEqual(text.startsWith("S") ? ["Seite", "von"] : []);
+  });
+
+  it("stays whole or goes, whatever two people do beside it at once", () => {
+    const steps: [number, number, Command][] = [
+      [START, START, insertText("X")], [END, END, insertText("Y")], [START + 3, START + 3, insertText("Z")], [END, END, deleteBackward()], [START, START, deleteForward()],
+      [START, START, deleteBackward()], [END, END, deleteForward()], [2, START + 2, deleteBackward()], [END - 2, 17, insertText("W")], [0, 17, changeCaseCmd("upper")],
+    ];
+    for (const id of PLACES) for (const mine of steps) for (const theirs of steps) {
+      const doc = report();
+      const [a, b] = [mine, theirs].map(([from, to, c]) => c({ doc, selection: sel(id, from, to) })?.ops ?? []) as [Op[], Op[]];
+      const both = (first: Op[], then: Op[]): string => textIn([...first, ...then].reduce((d, op) => applyOp(d, op).doc, doc), id);
+      const text = both(a, transformOps(b, a, "right"));
+      expect(both(b, transformOps(a, b, "left"))).toBe(text);
+      expect(text.replace("{page}", "")).not.toMatch(/[{}]/);
+    }
   });
 
   it("is one suggestion, and is named in its card", () => {
