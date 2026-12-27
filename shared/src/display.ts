@@ -3,7 +3,7 @@
 
 import { bibliographyParagraphs, deriveCitations, isBibliography, revisionWith } from "./citations/derive";
 import type { Block, Document } from "./model/document";
-import { resolveReferences, type References } from "./references";
+import { resolveReferences, type References, type StruckText } from "./references";
 import { soundDocument } from "./sound";
 
 export interface DisplayDocument extends References {
@@ -12,16 +12,20 @@ export interface DisplayDocument extends References {
 }
 
 const cache = new WeakMap<Document, DisplayDocument>();
+const struckCache = new WeakMap<StruckText, WeakMap<Document, DisplayDocument>>();
 
-export function displayDocument(doc: Document): DisplayDocument {
-  let d = cache.get(doc);
-  if (!d) cache.set(doc, (d = display(doc)));
+/** `struck` is what is suggested to go: the document has it, but what refers to it doesn't. */
+export function displayDocument(doc: Document, struck?: StruckText): DisplayDocument {
+  let known = struck ? struckCache.get(struck) : cache;
+  if (!known) struckCache.set(struck!, (known = new WeakMap()));
+  let d = known.get(doc);
+  if (!d) known.set(doc, (d = display(doc, struck)));
   return d;
 }
 
-function display(given: Document): DisplayDocument {
+function display(given: Document, struck: StruckText | undefined): DisplayDocument {
   const model = soundDocument(given);
-  const references = resolveReferences(model);
+  const references = resolveReferences(model, struck);
   const entries = new Map<string, string>();
   /** The same list again if there is none in it: layout goes by that. */
   const written = (blocks: Block[]): Block[] => {

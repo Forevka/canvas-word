@@ -7,8 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Upgrading a server needs `migrate`, which only adds a table and columns: a 0.13 server runs on the same database, so you can go back.
-It doesn't show what is new in documents, such as watermarks and sources, and a copy that it makes lacks them ([DEPLOY.md](docs/DEPLOY.md#going-back-to-an-earlier-server-version)).
+This version is for people who write long and shared documents: a thesis, a report, a contract. The most important, in short:
+
+- **For scientific work:** sources, citations and bibliographies, captions with lists of figures and tables, cross-references,
+  numbered headings, chapter names in headers, two columns for a part of a page, and formulas that take as much room as in Word.
+- **For the office:** headers and footers in new documents, watermarks, mail merge, comparing two documents, export as a web page,
+  Markdown or text, and pages that end where they end in Word.
+- **For working together:** suggestions for tables, sections, links and how paragraphs look, a version history that brings suggestions
+  back, and two people who can write at the same spot.
+- **Word files:** many that Word called damaged after saving here open now, and much that was lost on the way is kept: pictures
+  of other kinds, form fields, embedded objects, tracked changes, the margins of text boxes.
+
+**Before you update:**
+
+- Existing documents get other line and page breaks, as lines are now as high as in Word. See "Changed".
+- Update the server before the editor. With a new editor and an old server, a comment that is opened again is closed after a reload.
+- Upgrading a server needs `migrate`, which only adds a table and columns: a 0.13 server runs on the same database, so you can go back.
+  It doesn't show what is new in documents, such as watermarks and sources, and a copy that it makes lacks them ([DEPLOY.md](docs/DEPLOY.md#going-back-to-an-earlier-server-version)).
 
 ### Added
 - A content control's placeholder that was typed over shows again when the text is deleted, and what is typed has the colour of its paragraph. The builder's `caption` can make its words a placeholder.
@@ -293,6 +308,18 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   copying gave "{page}". It goes, is selected and is passed by the arrow keys as a whole now, also the number of pages and
   the date in headers and footers. What is copied, and a text, HTML or Markdown file, has the number that stands on the page.
   Change case leaves it alone, it counts as one digit, and screen readers and suggestions call it "page number".
+- Where a heading had suggestions, the table of contents ran the old and the new words together, also in the PDF, and went on
+  doing so after "Accept all". Now the contents, cross-references and lists of figures say what will be there once all is
+  accepted, as in Word, and so does the Headings pane; a file or print without the suggestions has its headings as they are
+  there. Words suggested to go aren't counted any more.
+- **One button updates the contents.** "Recalculate TOC page numbers" left renamed and new headings out, and "Insert / update table of
+  contents" beside it could take the look of contents that came with a file. Now "Update contents" asks: "Everything" brings in headings
+  and captions that are new or have changed, line by line, and "Page numbers only" leaves the words. Where contents from a file would
+  have to be listed anew, it says so first. "Insert contents" is a button of its own. Their ids for `customizeRibbon` are
+  `references.contents.update-contents` and `references.contents.insert-contents`.
+- **A PDF or print went out with an outdated table of contents or list of figures, and nobody was told.** The PDF and Print buttons
+  ask first now, with "Update" and "Leave as it is"; somebody who can only read gets a note. Documents that were opened from a
+  .docx with an earlier version aren't asked about. The numbers of notes in a heading are no longer in the contents, as in Word.
 - **The box "Open | Resolve" no longer covers the line above while you write in commented text.** It comes with a click and
   goes with the next key, and no longer comes where the commented words are gone.
 - **You see at a glance which comments are open.** Resolved ones kept their colour in the text. Now only their grey dot at the
@@ -357,7 +384,6 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   an update of the server, or when an early version of it is restored. Others don't have to wait for it either.
 - Hebrew and Arabic typed in the editor are saved marked as written from the right, so that Word orders them, and the
   numbers and signs among them, as seen here.
-- Text whose font comes from the theme is saved referring to the theme again, until another font is chosen. Japanese
 - Text whose font comes from the theme is saved referring to the theme again, until another font is chosen. Text merged or pasted into a document with another theme is saved with the names of its fonts, and a Japanese or Chinese font that is chosen is now set for the Japanese or Chinese text too. Japanese
   headings opened and saved kept their look in Word only so.
 - Spaced Arabic on a justified line with non-breaking spaces no longer starts outside the margin on screen.

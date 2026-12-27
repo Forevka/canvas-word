@@ -21,6 +21,7 @@
 import type { Block, Document, FieldSpec, PageNumFmt, Paragraph, RefShow, Run, SectionPatch, SectionProps } from "./model/document";
 import { BAND_CONTAINERS } from "./model/document";
 import { countListItem, formatListNumber, markerPattern, markerText, MAX_LIST_NUMBER, type ListDefinition, type ListNumberFormat } from "./model/lists";
+import { noteOf } from "./model/marks";
 import { sliceRuns } from "./model/ops";
 import { soundDocument } from "./sound";
 import { paragraphsOf, textOfRuns } from "./model/text";
@@ -56,6 +57,10 @@ export interface References {
    *  first page of its section would say; what each page says, only the layout knows. */
   pages?: PageReferences;
 }
+
+/** By paragraph id, the stretches that are suggested to go, in order. What refers to such a
+ *  paragraph says what it will say without them. */
+export type StruckText = ReadonlyMap<string, readonly { start: number; end: number }[]>;
 
 export interface PageReferences {
   /** What the headers and footers look for, in the order of the document: the headings of a
@@ -213,20 +218,35 @@ function isPlain(doc: Document): boolean {
 }
 
 const cache = new WeakMap<Document, References>();
+const struckCache = new WeakMap<StruckText, WeakMap<Document, References>>();
 
 /** What captions, cross-references and list entries show in this document. Pure, and
  *  remembered by document, so asking again costs nothing. What the document may not hold is
  *  put right first: all that show, write or compare one begin here. */
-export function resolveReferences(model: Document): References {
-  let r = cache.get(model);
+export function resolveReferences(model: Document, struck?: StruckText): References {
+  let known = struck ? struckCache.get(struck) : cache;
+  let r = known?.get(model);
   if (r) return r;
   const doc = soundDocument(model);
-  r = isPlain(doc) ? { doc, ranges: new Map(), shown: new Map() } : resolve(doc);
-  cache.set(model, r);
+  if (struck && isPlain(doc)) return resolveReferences(model);
+  if (struck && !known) struckCache.set(struck, (known = new WeakMap()));
+  r = isPlain(doc) ? { doc, ranges: new Map(), shown: new Map() } : resolve(doc, struck);
+  known!.set(model, r);
   return r;
 }
 
-function resolve(doc: Document): References {
+/** Whether every field and entry shows the same. */
+export function sameShown(a: References, b: References): boolean {
+  if (a.ranges === b.ranges) return true;
+  if (a.ranges.size !== b.ranges.size) return false;
+  for (const [id, is] of a.ranges) {
+    const was = b.ranges.get(id);
+    if (!was || was.length !== is.length || is.some((r, i) => r.start !== was[i]!.start || r.end !== was[i]!.end || r.text !== was[i]!.text)) return false;
+  }
+  return true;
+}
+
+function resolve(doc: Document, struck?: StruckText): References {
   const numbers = numberedParagraphs(doc);
   const citations = deriveCitations(doc);
   const places = new Map<string, Place>();
@@ -349,6 +369,7 @@ function resolve(doc: Document): References {
 
   const piecesOf = ({ p, fields }: Place): Piece[] => {
     const pieces: Piece[] = [];
+    const gone = struck?.get(p.id) ?? [];
     let at = 0;
     let next = 0;
     for (const r of p.runs) {
@@ -358,9 +379,15 @@ function resolve(doc: Document): References {
       while (fields[next] && fields[next]!.end <= start) next++;
       const field = fields[next];
       if (field && field.start <= start) {
-        if (field.start === start) pieces.push({ start, end: field.end, text: field.stored, field });
+        if (field.start === start && !gone.some((g) => g.start <= start && g.end >= field.end)) pieces.push({ start, end: field.end, text: field.stored, field });
       } else if (!r.style.hidden && r.style.footnoteRef === undefined && r.style.endnoteRef === undefined && !r.style.equation) {
-        pieces.push({ start, end: at, text: r.text });
+        let from = start;
+        for (const g of gone) {
+          if (g.end <= from || g.start >= at) continue;
+          if (g.start > from) pieces.push({ start: from, end: g.start, text: r.text.slice(from - start, g.start - start) });
+          from = Math.min(at, g.end);
+        }
+        if (from < at) pieces.push({ start: from, end: at, text: r.text.slice(from - start) });
       }
     }
     return pieces;
@@ -609,10 +636,31 @@ export function withTokensShown(doc: Document, shown: (p: Paragraph, token: Toke
   return { doc: all.size > 0 ? withParagraphs(doc, paragraphs, all) : doc, ranges: all };
 }
 
-/** The text of a paragraph of the model as it reads. */
-export function displayText(doc: Document, p: Paragraph): string {
+/** The document as it reads once what is struck is gone, to count its words. */
+export function withoutStruck({ doc, ranges }: References, struck: StruckText): Document {
+  const paragraphs = new Map<Paragraph, Paragraph>();
+  for (const p of paragraphsOf(doc)) {
+    const gone = struck.get(p.id);
+    if (!gone) continue;
+    const differ = ranges.get(p.id);
+    const runs: Run[] = [];
+    let from = 0;
+    for (const g of [...gone, { start: Infinity, end: Infinity }]) {
+      const start = Math.min(textOfRuns(p.runs).length, toShownOffset(differ, g.start));
+      if (start > from) runs.push(...sliceRuns(p.runs, from, start));
+      from = Math.max(from, toShownOffset(differ, g.end));
+    }
+    paragraphs.set(p, { ...p, runs: runs.length > 0 ? runs : [{ text: "", style: p.runs[0]!.style }] });
+  }
+  return paragraphs.size > 0 ? withParagraphs(doc, paragraphs, new Map()) : doc;
+}
+
+/** The text of a paragraph of the model as it reads, or as a list of headings has it: without the
+ *  numbers of its notes. */
+export function displayText(doc: Document, p: Paragraph, listed = false): string {
   const ranges = resolveReferences(doc).ranges.get(p.id);
-  return textOfRuns(ranges ? asShown(p, ranges).runs : p.runs);
+  const { runs } = ranges ? asShown(p, ranges) : p;
+  return textOfRuns(listed ? runs.filter((r) => noteOf(r.style) === undefined) : runs);
 }
 
 function asShown(p: Paragraph, ranges: ShownRange[]): Paragraph {

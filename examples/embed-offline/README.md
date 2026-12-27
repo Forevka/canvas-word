@@ -45,8 +45,8 @@ static server).
   (MYCHART)**. The engine calls `resolveField({ name, instruction })`, parses the
   OOXML it returns, and splices it in as the field's result. In production you'd
   forward that request to your backend (which renders the OOXML) instead of
-  synthesizing it locally. Built-in `TOC` fields show **Update Field (TOC)** and
-  regenerate locally (no backend).
+  synthesizing it locally. A table of contents shows **Update Contents…** and is
+  updated locally (no backend).
 
 ## Debugging a document with an AI agent (WebMCP)
 

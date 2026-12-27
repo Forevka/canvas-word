@@ -126,6 +126,11 @@ say so, which `onSave` receives. A PDF shows the original:
   `frame-src blob:` for the frame; without it the tab is used. `view.print: false` removes the button and the
   shortcut.
 
+- **Outdated contents.** If a heading or caption has changed since the table of contents or a list of captions was
+  updated, the editor's own PDF and Print buttons ask first: "Update" or "Leave as it is". Somebody who can only read gets
+  a note instead. It asks once for each state. In a list that came with a .docx only what has changed since counts, because
+  such a list may differ from the headings on purpose. `exportPdf()` and `print()` don't ask.
+
 - **`onSave`** constructor option. When set, the toolbar's **Export (PDF / DOCX)**
   buttons hand the produced file to your callback (`SaveEvent`: `blob`, raw
   `bytes`, `format`, export `warnings`) instead of triggering a browser download.

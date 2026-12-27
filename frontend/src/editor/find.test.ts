@@ -35,7 +35,7 @@ describe("findMatches", () => {
   });
 
   it("passes over text that is suggested as deleted", () => {
-    const struck = (id: string) => (id === "a" ? [{ start: 6, end: 8 }] : id === "cell" ? [{ start: 6, end: 9 }] : []);
+    const struck = new Map([["a", [{ start: 6, end: 8 }]], ["cell", [{ start: 6, end: 9 }]]]);
     expect(findMatches(doc, { q: "report", matchCase: false, wholeWord: false }, undefined, struck).map((m) => `${m.blockId}:${m.start}`)).toEqual(["a:15", "cell:0", "h:7", "hf:0", "note:8"]);
   });
 

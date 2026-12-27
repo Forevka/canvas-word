@@ -2,17 +2,17 @@
 // are is worked out in shared/references.ts; these commands only put the pieces in the
 // document, with the text that they have at that moment.
 
-import type { Block, CharStyle, FieldDef, FieldSpec, HeadingNumbering, Paragraph, ParaStyle, ReferenceTarget, Run, TableBlock } from "@cw/shared";
+import type { Block, CharStyle, FieldDef, FieldSpec, HeadingNumbering, Paragraph, ParaStyle, ReferenceTarget, ReviewLayer, Run, TableBlock } from "@cw/shared";
 import type { BookmarkRange, Op } from "@cw/shared";
 import {
   DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, HEADING_LIST_ID,
   applyOps, bodyParagraphs, buildCaptionList, buildInstruction, buildTocInstruction, captionAt, captionNumberSpec, captionTextAfterNumber,
   freshId, freshReferenceName, headingStyles, isHiddenBookmark, keepTocBreaks, locateBlock, locateParagraph, numberedEquation,
-  resolveReferences, resolveStyle, sequenceName, textOfRuns, withCaptionStyle, withNumberedHeadings,
+  resolveReferences, resolveStyle, sequenceName, sinceRead, struckText, textOfRuns, withCaptionStyle, withNumberedHeadings,
 } from "@cw/shared";
 import { caret, fieldBaseStyle, replaceEntriesOps, sheetOf, tr, withSelectionDeleted } from "./commands";
 import { splitBreakOps } from "./sectionOps";
-import type { Command, EditorState } from "./state";
+import { agreedDocument, type Command, type EditorState } from "./state";
 
 type Doc = EditorState["doc"];
 
@@ -29,8 +29,8 @@ const setField = (id: string, spec: FieldSpec): Op => {
 };
 
 /** The ops of `build`, with the fields showing what they will show once it is done. */
-function withFieldTexts(doc: Doc, build: (shown: ReadonlyMap<string, string>) => Op[]): Op[] {
-  return build(resolveReferences(applyOps(doc, build(new Map()))).shown);
+function withFieldTexts(doc: Doc, build: (shown: ReadonlyMap<string, string>) => Op[], suggested?: ReviewLayer): Op[] {
+  return build(resolveReferences(applyOps(doc, build(new Map())), struckText(suggested)).shown);
 }
 
 // ---------------------------------------------------------------------------
@@ -218,7 +218,7 @@ export function insertCaptionListCmd(label: string): Command {
     if (inside) while (entryAt(index) && entryAt(index)!.tocId === inside.tocId) index++;
     const tocId = freshId();
     const instruction = buildTocInstruction({ useOutlineLevels: false, hyperlinks: true, hideInWeb: true, captions: { label: sequenceName(label) } });
-    const entries = buildCaptionList(doc, tocId, instruction);
+    const entries = buildCaptionList(agreedDocument(state), tocId, instruction);
     return tr(
       [
         { type: "setTocList", tocId, instruction },
@@ -234,13 +234,13 @@ const entriesOf = (doc: Doc, tocId: string): { block: Paragraph; index: number }
   doc.blocks.flatMap((block, index) => (block.kind === "paragraph" && block.style.tocEntry?.tocId === tocId ? [{ block, index }] : []));
 
 /** The ops that make a list what it would be if it were inserted now, or null if it is. */
-function updateListOps(doc: Doc, tocId: string): { ops: Op[]; firstId: string } | null {
+function updateListOps(doc: Doc, agreed: Doc, tocId: string): { ops: Op[]; firstId: string } | null {
   const instruction = doc.tocs?.[tocId]?.instruction;
   const old = entriesOf(doc, tocId);
   if (instruction === undefined || old.length === 0) return null;
   const { style, runs } = old[0]!.block;
   const { link: _, fieldId: __, ...char } = runs[0]?.style ?? DEFAULT_CHAR_STYLE;
-  const fresh = buildCaptionList(doc, tocId, instruction, { levels: { 1: { char, para: style } } });
+  const fresh = buildCaptionList(agreed, tocId, instruction, { levels: { 1: { char, para: style } } });
   const same = fresh.length === old.length && fresh.every((p, i) => {
     const was = old[i]!.block;
     return was.style.tocEntry!.targetId === p.style.tocEntry!.targetId && textOfRuns(was.runs) === textOfRuns(p.runs);
@@ -251,10 +251,25 @@ function updateListOps(doc: Doc, tocId: string): { ops: Op[]; firstId: string } 
   return replaceEntriesOps(doc, was, fresh, tocId, old[0]!.index);
 }
 
+/** What a list of captions would say if it were updated, or null if that is what it says, or what it
+ *  said in the file it came with while the captions were the same. */
+export function outdatedCaptionList(doc: Doc, tocId: string): string | null {
+  const instruction = doc.tocs?.[tocId]?.instruction;
+  if (instruction === undefined || !updateListOps(doc, doc, tocId)) return null;
+  const old = entriesOf(doc, tocId).map(({ block }) => block);
+  const fresh = buildCaptionList(doc, tocId, instruction).map((p) => ({ id: p.style.tocEntry!.targetId, text: textOfRuns(p.runs) }));
+  const listed = new Set(old.map((e) => e.style.tocEntry!.targetId));
+  const since = sinceRead(doc, tocId);
+  // One that has nothing to list says so in the words of the program that made it.
+  const outdated = listed.size === 1 && listed.has("") ? fresh.some((e) => e.id !== "")
+    : since.madeHere || old.some(since.isChanged) || fresh.some((e) => !listed.has(e.id) && since.isNew(e.id));
+  return outdated ? fresh.map((e) => `${e.id} ${e.text}`).join("\n") : null;
+}
+
 /** Update a list of captions: those that are new come in, those that are gone go. */
 export function updateCaptionListCmd(tocId: string): Command {
   return (state) => {
-    const update = updateListOps(state.doc, tocId);
+    const update = updateListOps(state.doc, agreedDocument(state), tocId);
     return update && tr(update.ops, caret(update.firstId, 0), "command");
   };
 }
@@ -265,8 +280,9 @@ export function updateCaptionListsCmd(): Command {
     const ops: Op[] = [];
     let first: string | undefined;
     let { doc } = state;
+    const agreed = agreedDocument(state);
     for (const tocId of Object.keys(doc.tocs ?? {})) {
-      const more = updateListOps(doc, tocId);
+      const more = updateListOps(doc, agreed, tocId);
       if (!more) continue;
       ops.push(...more.ops);
       first ??= more.firstId;
@@ -373,7 +389,7 @@ export function insertCrossReferenceCmd(target: ReferenceTarget, form: Reference
       const run = fieldRun(id, style, text || target.text || "1");
       length = run.text.length;
       return [...ops, setField(id, spec), { type: "insertRuns", at: base.at, runs: [run] }];
-    });
+    }, state.suggested);
     return tr(all, caret(base.at.blockId, base.at.offset + length), "command");
   };
 }

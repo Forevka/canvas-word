@@ -4,7 +4,7 @@
 import { hasRtlChars } from "../layout/bidi";
 import type { Block, CellBorder, CellBorders, CharStyle, EquationBlock, FieldDef, FieldSpec, ImageBlock, MathEquation, ParaStyle, Paragraph, Run, RowProps, SdtProps, SectionBreakType, SdtType, ShapeBlock, ShapeGroupChild, ShapePreset, ShapeTextBody, TableBlock, TableCell, TableRow, TableStyle, TocOptions, TocSwitches, Watermark } from "@cw/shared";
 import { bakeTableStyleRows, DEFAULT_TBL_LOOK, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE } from "@cw/shared";
-import { buildTocParagraphs, keepTocBreaks, sameContent, buildTocInstruction, buildInstruction, evaluateField, applyOps, isDerivedField, isForeignField, isMergeField, resolveReferences } from "@cw/shared";
+import { buildTocParagraphs, contentsUpdate, isContentsEntry, keepTocBreaks, sameContent, buildTocInstruction, buildInstruction, evaluateField, applyOps, isDerivedField, isForeignField, isMergeField, resolveReferences } from "@cw/shared";
 import type { BookmarkRange, DocPosition, DocSelection, GridRect, GridSlot } from "@cw/shared";
 import { insertedSpacing, isCollapsed, BAND_CONTAINERS } from "@cw/shared";
 import type { Container, ImagePropsPatch, Op, SectionGeometry, ShapePropsPatch, TablePropsPatch } from "@cw/shared";
@@ -40,7 +40,7 @@ import type { DocFragment } from "../input/clipboard";
 import { deletePageGroupOps, pinPageBreakBeforeOps, reorderPageGroupsOps } from "../layout/pageGroups";
 import { EQUATION_DISPLAY_PX } from "../layout/math/equationLayout";
 import { struckIn, unstruck } from "../review/struck";
-import type { Command, EditorState, Transaction, TransactionOrigin } from "./state";
+import { agreedDocument, type Command, type EditorState, type Transaction, type TransactionOrigin } from "./state";
 import { columnsOf, holdsOnlyBreak, insertBreakOps, joinedBreakOps, removeBreakOps, secondHalf, sectionGeometryAt, setGeometryOps, setRangeGeometryOps, splitBreakOps, type ColumnPreset } from "./sectionOps";
 
 export const caret = (blockId: string, offset: number): DocSelection => ({
@@ -1165,16 +1165,14 @@ export function replaceEntriesOps(doc: EditorState["doc"], old: Paragraph[], fre
 
 /** Insert a TOC at the caret, or REGENERATE the existing one (Word's F9). When
  *  regenerating WITHOUT an explicit look, the existing TOC's title presence and
- *  per-level styling are preserved (same fix as the "Update Field (TOC)" context
- *  action) — so the ribbon's insert/update button no longer clobbers an imported
- *  TOC with the editor defaults. An explicit `opts` (the headless backend route)
- *  still wins. */
+ *  per-level styling are preserved, so an imported TOC isn't clobbered with the
+ *  editor defaults. An explicit `opts` (the headless backend route) still wins. */
 export function insertTocCmd(opts?: TocOptions): Command {
   return inTextOnly("A table of contents", (state) => {
     const existing = tocEntryBlocks(state.doc);
     const effectiveOpts = opts ?? (existing.length > 0 ? tocOptionsFromExisting(state.doc) : undefined);
-    const fresh = buildTocParagraphs(state.doc, effectiveOpts);
-    if (fresh.length <= 1) return null; // no headings -> nothing to list
+    const fresh = buildTocParagraphs(agreedDocument(state), effectiveOpts);
+    if (!fresh.some((p) => p.style.tocEntry)) return null; // no headings -> nothing to list
     keepTocBreaks(existing, fresh);
     const sel = state.selection;
     const loc = sel ? locateParagraph(state.doc, sel.focus.blockId) : null;
@@ -1242,6 +1240,23 @@ function tocOptionsFromExisting(doc: EditorState["doc"]): TocOptions {
  *  Distinct from insertTocCmd, which (re)builds with the caller's/default look. */
 export function updateTocFieldCmd(): Command {
   return (state) => insertTocCmd(tocOptionsFromExisting(state.doc))(state);
+}
+
+/** The part of `recalculateToc` that isn't numbers: the lines go along with suggestions
+ *  and with what has changed in the headings since, in place. Nothing is listed anew, which would take the look and the lines that a file has. */
+export function updateTocTextCmd(): Command {
+  return (state) => {
+    const { doc, selection } = state;
+    const entries = doc.blocks.filter(isContentsEntry);
+    if (entries.length === 0) return null;
+    const ops = contentsUpdate(doc, state.suggested);
+    if (ops.length === 0) return null;
+    const changed = new Set(ops.map((o) => ("blockId" in o ? o.blockId : undefined)));
+    const inside = selection && [selection.anchor, selection.focus].some((p) => changed.has(p.blockId));
+    const start = inside && entries.find((e) => !ops.some((o) => o.type === "removeBlock" && o.blockId === e.id));
+    const caret = start ? { blockId: start.id, offset: 0 } : null;
+    return tr(ops, !inside ? selection : caret && { anchor: caret, focus: caret }, "command");
+  };
 }
 
 /** Apply edited TOC field switches (`\o` level range, `\h`, `\z`, `\u`, `\p`, …):

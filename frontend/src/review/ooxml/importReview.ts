@@ -10,7 +10,7 @@
 // way with a bookmark at the spot. The suggestion for one holds the operation and its
 // inverse, taken from really applying it, as when somebody makes the change in the editor.
 import {
-  applyEdit, applyOp, bakeReview, besideRow, completeOp, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, freshId, layoutChanges, lineOpFor, rebaseReview, textOfRuns, wireOps,
+  applyEdit, applyOp, besideRow, completeOp, DEFAULT_CHAR_STYLE, DEFAULT_PARA_STYLE, freshId, layoutChanges, lineOpFor, rebaseReview, settleAll, soundDocument, soundReview, textOfRuns, wireOps,
   type Block, type CharStyle, type Comment, type CommentThread, type DocPosition, type Document, type Op, type Paragraph, type ParaStyle, type ReviewLayer, type Run, type Suggestion, type TableBlock, type UserInfo,
 } from "@cw/shared";
 import { WENT } from "../../import/docx/documentParser";
@@ -64,7 +64,7 @@ export function runImport(bytes: Uint8Array, onProgress?: (phase: ImportPhase, p
 
   if (review.suggestions.length > 0) warn("tracked-changes", "Tracked changes were accepted.");
   if (review.threads.length > 0) warn("comments", "Comments were left out.");
-  return { ...result, doc: bakeReview(doc, review, "accept"), warnings: [...result.warnings, ...listed(warnings)] };
+  return { ...result, doc: settleAll(soundDocument(doc), soundReview(review), "accept").doc, warnings: [...result.warnings, ...listed(warnings)] };
 }
 const listed = (w: Map<string, string>): ImportResult["warnings"] => [...w].map(([code, message]) => ({ code, message }));
 

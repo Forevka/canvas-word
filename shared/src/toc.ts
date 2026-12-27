@@ -5,10 +5,10 @@
 // paragraphs become entries and some behaviors; the visual leader/right-tab live in
 // the TOC paragraph styles, not the instruction (see TocOptions).
 
-import type { CharStyle, Document, ParaStyle, Paragraph } from "./model/document";
+import type { Block, CharStyle, Document, ParaStyle, Paragraph } from "./model/document";
 import { DEFAULT_CHAR_STYLE } from "./model/defaults";
 import { bodyParagraphs, textOfRuns } from "./model/text";
-import { sliceRuns } from "./model/ops";
+import { sliceRuns, type Op } from "./model/ops";
 import { freshId } from "./ids";
 import { resolveStyle } from "./model/stylesheet";
 import { displayText, listMarkers } from "./references";
@@ -278,6 +278,10 @@ export function tocEntryStyle(
     };
   }
   for (const key of ["sectionBreak", "pageBreakBefore", "pageBreakOnly", "columnBreakBefore", "markShown"] as const) delete para[key]; // of one place, not of every entry
+  if (para.carried) {
+    const { [READ_TARGET]: _, [READ_UNLISTED]: __, ...carried } = para.carried;
+    para.carried = carried;
+  }
   if (leader !== "none" && contentWidthPx > 0) para.tabStops = [{ posPx: contentWidthPx, align: "right", leader }];
   else delete para.tabStops; // leader:"none" overrides any inherited leader tab
   return { char, para };
@@ -326,15 +330,40 @@ export interface TocOptions {
 
 const TOC_LEVELS = 3;
 
+/** What the contents have to say of a heading. */
+export interface ContentsLine {
+  targetId: string;
+  level: number;
+  text: string;
+  /** Its number in a list. */
+  number?: string;
+}
+
+/** A line for each heading that the contents of this document list. */
+export function contentsLines(doc: Document, deepest?: number): ContentsLine[] {
+  // Honor the document's own TOC field switches (\o level range, \t custom styles, …)
+  // so a C#-emitted ` TOC \o "1-5" ` lists all five levels, not the default three.
+  const sw = doc.tocInstruction ? parseTocInstruction(doc.tocInstruction) : undefined;
+  const markers = listMarkers(doc);
+  // Scan body AND table-cell paragraphs so headings inside tables are listed.
+  return detectTocHeadings(doc, sw, deepest ?? sw?.outlineRange?.to ?? TOC_LEVELS).flatMap(({ block, level }) => {
+    const text = displayText(doc, block, true).replace(/\v/g, " ").trim();
+    const number = markers.get(block.id);
+    return text.length > 0 ? [{ targetId: block.id, level, text, ...(number ? { number } : {}) }] : [];
+  });
+}
+
+const entryOf = ({ targetId, level, text, number }: ContentsLine, char: CharStyle, para: ParaStyle): Paragraph => ({
+  kind: "paragraph", id: freshId(), revision: 0,
+  runs: [{ text: number ? `${number}\u2002${text}` : text, style: char }],
+  style: { ...para, tocEntry: { targetId, level, ...(number ? { number } : {}) } },
+});
+
 /** Build TOC paragraphs (optional title + one entry per heading) from a document's
  *  headings. Every hardcoded look is an overridable `TocOptions` default. The page
  *  number is paint-only (layout post-pass); a right-aligned dot-leader tab stop
  *  right-aligns it. Mutates nothing. */
 export function buildTocParagraphs(doc: Document, opts: TocOptions = {}): Paragraph[] {
-  // Honor the document's own TOC field switches (\o level range, \t custom styles, …)
-  // so a C#-emitted ` TOC \o "1-5" ` lists all five levels, not the default three.
-  const sw = doc.tocInstruction ? parseTocInstruction(doc.tocInstruction) : undefined;
-  const maxLevel = opts.maxLevel ?? sw?.outlineRange?.to ?? TOC_LEVELS;
   const contentWidthPx = doc.section.pageWidthPx - doc.section.marginPx.left - doc.section.marginPx.right;
 
   // Inherit the document's own TOC styling from the TOC field's paragraph (its pStyle,
@@ -365,20 +394,168 @@ export function buildTocParagraphs(doc: Document, opts: TocOptions = {}): Paragr
     }
   }
 
-  const markers = listMarkers(doc);
-  // Scan body AND table-cell paragraphs so headings inside tables are listed.
-  for (const { block, level } of detectTocHeadings(doc, sw, maxLevel)) {
-    const text = displayText(doc, block).replace(/\v/g, " ").trim();
-    if (text.length === 0) continue;
-    const { char, para } = tocEntryStyle(opts, level, contentWidthPx, inherit);
-    const number = markers.get(block.id);
-    out.push({
-      kind: "paragraph", id: freshId(), revision: 0,
-      runs: [{ text: number ? `${number}\u2002${text}` : text, style: char }],
-      style: { ...para, tocEntry: { targetId: block.id, level, ...(number ? { number } : {}) } },
-    });
+  for (const line of contentsLines(doc, opts.maxLevel)) {
+    const { char, para } = tocEntryStyle(opts, line.level, contentWidthPx, inherit);
+    out.push(entryOf(line, char, para));
   }
   return out;
+}
+
+/** Is it a line of the table of contents, and not of a list of captions? */
+export const isContentsEntry = (b: Block): b is Paragraph => b.kind === "paragraph" && b.style.tocEntry !== undefined && b.style.tocEntry.tocId === undefined;
+
+const oneSpace = (text: string): string => text.replace(/\s+/g, " ").trim();
+
+/** Where the text of a line begins, after its number. */
+function labelStart(e: Paragraph): number {
+  const [stored, number] = [textOfRuns(e.runs), e.style.tocEntry?.number];
+  return number && stored.startsWith(number) ? number.length + (/^\s/.test(stored.slice(number.length)) ? 1 : 0) : 0;
+}
+
+/** Was it read from a file? Such a line has a link of its own, one made here has none. What it says
+ *  can differ from its heading on purpose: Word leaves footnote numbers out, and people correct it. */
+const isReadLabel = (e: Paragraph, from: number): boolean => sliceRuns(e.runs, from, textOfRuns(e.runs).length).some((r) => r.style.link?.startsWith("#"));
+
+const unlinked = ({ link: _, ...style }: CharStyle): CharStyle => style;
+
+/** In `carried` of a line that came with a file: what its heading or caption said there, and which
+ *  ones the list left out. A list of Word may differ from them on purpose, so only what has changed
+ *  since makes it out of date. A line that is updated has the first in its text as well: what the
+ *  heading said then. */
+const READ_TARGET = "cw:target";
+export const READ_UNLISTED = "cw:unlisted";
+const said = (text: string | undefined): string => oneSpace(text ?? "").slice(0, 300);
+
+/** What a list has to say, by paragraph: the headings, or for a list of captions (of any label)
+ *  the captions. */
+function listedTexts(doc: Document, tocId: string | undefined): Map<string, string> {
+  if (tocId === undefined) return new Map(contentsLines(doc).map((l) => [l.targetId, l.text]));
+  const isCaption = (p: Paragraph): boolean => p.runs.some((r) => r.style.fieldId !== undefined && doc.fields?.[r.style.fieldId]?.spec?.type === "SEQ");
+  return new Map(bodyParagraphs(doc).filter(isCaption).map((p) => [p.id, displayText(doc, p, true)]));
+}
+
+const linesOfList = (doc: Document, tocId: string | undefined): Paragraph[] =>
+  doc.blocks.filter((b): b is Paragraph => b.kind === "paragraph" && b.style.tocEntry !== undefined && b.style.tocEntry.tocId === tocId);
+
+/** Note in the lists of a document that was just read what they lead to. Changes `doc`. */
+export function rememberListed(doc: Document): void {
+  for (const tocId of [undefined, ...Object.keys(doc.tocs ?? {})]) {
+    const entries = linesOfList(doc, tocId).filter((e) => e.style.tocEntry!.targetId !== "");
+    if (entries.length === 0) continue;
+    const now = listedTexts(doc, tocId);
+    const targets = new Set(entries.map((e) => e.style.tocEntry!.targetId));
+    const unlisted = [...now.keys()].filter((id) => !targets.has(id));
+    entries.forEach((e, i) => {
+      // At each line, as any of them may go; at fewer if it would take much room.
+      const more = i < 20_000 / unlisted.length ? { [READ_UNLISTED]: unlisted.join(" ") } : {};
+      e.style.carried = { ...e.style.carried, [READ_TARGET]: said(now.get(e.style.tocEntry!.targetId)), ...more };
+    });
+  }
+}
+
+const readTarget = (e: Paragraph): string | undefined =>
+  e.style.carried?.[READ_TARGET] === undefined ? undefined : e.runs.map((r) => r.style.carried?.[READ_TARGET]).find((t) => t !== undefined) ?? e.style.carried[READ_TARGET];
+
+/** The style for the new text of a line, with a note of it if the line came with a file. */
+const noted = (e: Paragraph, style: CharStyle, text: string): CharStyle =>
+  readTarget(e) === undefined ? style : { ...style, carried: { ...style.carried, [READ_TARGET]: said(text) } };
+
+/** What has changed since a list was read from a file. One made here has it all to say. */
+export function sinceRead(doc: Document, tocId: string | undefined, now = listedTexts(doc, tocId)): { madeHere: boolean; isChanged(e: Paragraph): boolean; isNew(targetId: string): boolean } {
+  const entries = linesOfList(doc, tocId);
+  const madeHere = !entries.some((e) => isReadLabel(e, 0) || readTarget(e) !== undefined);
+  const unlisted = entries.map((e) => e.style.carried?.[READ_UNLISTED]).find((ids) => ids !== undefined)?.split(" ");
+  return {
+    madeHere,
+    isChanged: (e) => readTarget(e) !== undefined && readTarget(e) !== said(now.get(e.style.tocEntry!.targetId)),
+    isNew: (id) => madeHere || (unlisted !== undefined && !unlisted.includes(id)),
+  };
+}
+
+/** Do the contents say something else than the headings, other than they did in the file they came with? */
+export function contentsOutdated(doc: Document): boolean {
+  const entries = doc.blocks.filter(isContentsEntry);
+  if (entries.length === 0) return false;
+  const order = (ids: string[]): string => ids.join(" ");
+  return contentsOps(doc, [doc], doc).length > 0 ||
+    (sinceRead(doc, undefined).madeHere && order(entries.map((e) => e.style.tocEntry!.targetId)) !== order(contentsLines(doc).map((l) => l.targetId)));
+}
+
+/** Do the contents say anything else than the headings, also where the file they came with had it otherwise? */
+export function contentsDiffer(doc: Document): boolean {
+  const entries = doc.blocks.filter(isContentsEntry);
+  const of = (targetId: string, level: number, text: string): string => `${level} ${targetId} ${oneSpace(text)}`;
+  const says = entries.map((e) => of(e.style.tocEntry!.targetId, e.style.tocEntry!.level, textOfRuns(e.runs).slice(labelStart(e))));
+  return entries.length > 0 && says.join("\n") !== contentsLines(doc).map((l) => of(l.targetId, l.level, l.text)).join("\n");
+}
+
+/** The ops that let the contents of `doc` go along with its headings when suggestions have been
+ *  settled in it. `views` are the same document with them open, and settled the other way. A
+ *  line that says what its heading says in one of them says what it says now; one that says
+ *  anything else was written by hand, or is out of date anyway. With `agreed`, somebody asked for
+ *  it: the lines say what the headings say there, except where a file had it otherwise. */
+export function contentsOps(doc: Document, views: readonly Document[], agreed?: Document): Op[] {
+  const entries = doc.blocks.filter(isContentsEntry);
+  const lines = contentsLines(agreed ?? doc);
+  const all = [lines, ...views.map((v) => contentsLines(v))].map((ls) => new Map(ls.map((l) => [l.targetId, l])));
+  const now = all[0]!;
+  const width = doc.section.pageWidthPx - doc.section.marginPx.left - doc.section.marginPx.right;
+  /** A line that looks like the others of its level. */
+  const entry = (line: ContentsLine): Paragraph => {
+    // The level of a line from a file is a guess from its indent.
+    const like = entries.find((e) => all.every((v) => v.get(e.style.tocEntry!.targetId)?.level === line.level)) ?? entries.find((e) => e.style.tocEntry!.level === line.level);
+    const own = like && { char: unlinked(like.runs[0]!.style), para: like.style };
+    const { char, para } = tocEntryStyle(own ? { levels: { [line.level]: own } } : {}, line.level, width);
+    if (own) Object.assign(para, own.para.tabStops ? { tabStops: own.para.tabStops } : {});
+    return { ...entryOf(line, char, para), id: `toc-${line.targetId}` };
+  };
+  const since = sinceRead(doc, undefined, new Map(lines.map((l) => [l.targetId, l.text])));
+  const ops: Op[] = [];
+  const order = doc.blocks.map((b) => b.id);
+  const place = new Map<string, Paragraph>(); // by heading
+  let follow = agreed !== undefined;
+  for (const e of entries) {
+    const { targetId, level } = e.style.tocEntry!;
+    const [stored, from] = [textOfRuns(e.runs), labelStart(e)];
+    const label = oneSpace(stored.slice(from));
+    const line = now.get(targetId);
+    const own = agreed !== undefined && !isReadLabel(e, from) && readTarget(e) === undefined;
+    if (!all.some((v) => oneSpace(v.get(targetId)?.text ?? "") === label) && !own && !(agreed && since.isChanged(e))) {
+      if (line) place.set(targetId, e);
+      continue;
+    }
+    follow = true;
+    if (!line) {
+      if (e.style.sectionBreak || order.length === 1) continue;
+      ops.push({ type: "removeBlock", blockId: e.id });
+      order.splice(order.indexOf(e.id), 1);
+    } else if (line.level !== level && ((agreed && since.madeHere) || all.some((v) => v.get(targetId)?.level === level))) {
+      const fresh = { ...entry(line), id: e.id };
+      if (e.style.carried) fresh.style.carried = e.style.carried;
+      keepTocBreaks([e], [fresh]);
+      const unset = (Object.keys(e.style) as (keyof ParaStyle)[]).filter((k) => fresh.style[k] === undefined);
+      ops.push({ type: "setParaStyle", blockId: e.id, patch: fresh.style, unset }, { type: "setRuns", blockId: e.id, runs: fresh.runs.map((r) => ({ ...r, style: noted(e, r.style, line.text) })), range: { start: 0, end: stored.length } });
+      place.set(targetId, fresh);
+    } else {
+      place.set(targetId, e);
+      if (label === oneSpace(line.text)) continue;
+      const { style } = sliceRuns(e.runs, from, stored.length)[0] ?? e.runs[0]!;
+      ops.push({ type: "setRuns", blockId: e.id, runs: [{ text: line.text, style: noted(e, unlinked(style), line.text) }], range: { start: from, end: stored.length } });
+    }
+  }
+  if (!follow) return ops;
+  // Headings that weren't there in one of the views may have no line yet.
+  let index = Math.min(...entries.map((e) => order.indexOf(e.id)).filter((i) => i >= 0), order.length);
+  for (const line of lines) {
+    const own = place.get(line.targetId);
+    if (own) index = order.indexOf(own.id) + 1;
+    else if ((all.some((v) => !v.has(line.targetId)) || (agreed && since.isNew(line.targetId))) && !order.includes(`toc-${line.targetId}`)) {
+      const fresh = entry(line);
+      ops.push({ type: "insertBlock", index, block: fresh });
+      order.splice(index++, 0, fresh.id);
+    }
+  }
+  return ops;
 }
 
 /** Give the new paragraphs of a list the breaks before and after the ones they replace. */

@@ -7,6 +7,7 @@ import { BAND_CONTAINERS } from "./model/document";
 import { isBibliography } from "./citations/derive";
 import { displayDocument } from "./display";
 import { TOKEN } from "./tokens";
+import { withoutStruck, type StruckText } from "./references";
 
 export interface TextCounts {
   words: number;
@@ -141,8 +142,11 @@ export function leftOut(doc: Document, options: CountOptions): Set<string> {
   return ids;
 }
 
-export function countDocument(model: Document, options: CountOptions = {}): TextCounts {
-  const { doc, entries } = displayDocument(model); // captions, citations and so on as they read
+/** `struck` is what is suggested to go, which isn't counted. */
+export function countDocument(model: Document, options: CountOptions = {}, struck?: StruckText): TextCounts {
+  const shown = displayDocument(model, struck); // captions, citations and so on as they read
+  const { entries } = shown;
+  const doc = struck ? withoutStruck(shown, struck) : shown.doc;
   const total = nothing();
   const addBlocks = (blocks: Block[]): void => {
     for (const b of blocks) {

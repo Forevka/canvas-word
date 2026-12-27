@@ -4,7 +4,7 @@
 
 import { fontSchemeId } from "../../import/docx/theme";
 import { strToU8, zipSync, type Zippable } from "fflate";
-import { bodyParagraphs, deriveCitations, fullPageToken, isCaptionStyle, isCounted, noteFromFile, noteRefsIn, partMarks, resolveReferences, soundDocument, textOfRuns, withOneReference, withPageNumbers, type Block, type Document, actsOnOpening, parseFieldInstruction } from "@cw/shared";
+import { deriveCitations, fullPageToken, isCaptionStyle, partMarks, resolveReferences, soundDocument, textOfRuns, withPageNumbers, type Block, type Document, type StruckText, noteFromFile, actsOnOpening, parseFieldInstruction, bodyParagraphs, isCounted, noteRefsIn, withOneReference } from "@cw/shared";
 import type { ExportResult, ImageBytes } from "../types";
 import { WarningSink } from "../warnings";
 import { soundWatermark, watermarkSize } from "../../layout/watermark";
@@ -34,10 +34,12 @@ export function writeDocx(
   columnOfTable?: ReadonlyMap<string, number>,
   /** The heights of rows that vertical text makes higher. In px, by the id of the table. */
   rowRoom?: ReadonlyMap<string, readonly number[]>,
+  /** What is suggested to go: what refers to it leaves it out, as Word does. */
+  struck?: StruckText,
 ): ExportResult {
   // What captions, cross-references and lists read now becomes the result of their fields.
   const pageOf = pagesInWord(soundDocument(model), tocPages);
-  const doc = withPageNumbers(withOneReference(resolveReferences(partMarks(model)).doc), pageOf);
+  const doc = withPageNumbers(withOneReference(resolveReferences(partMarks(model), struck).doc), pageOf);
   setAutoIgnored(doc.sumParagraphSpacing === true);
   const warnings = new WarningSink();
   const parts: Record<string, string | Uint8Array> = {};
