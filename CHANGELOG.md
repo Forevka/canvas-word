@@ -293,6 +293,10 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   a restore is kept as a named version, with its suggestions. A document that was
   already restored this way can be put right by restoring the same version once more. Who accepted or rejected something
   before they heard of a restore is told that it wasn't saved, and none of the text that came back is deleted by it.
+  Known limit: text that wasn't saved yet, as it was typed offline, is lost if the restored version doesn't have its paragraph.
+- **Text of yours that is lost is shown to you.** When somebody restored a version without the paragraph you were typing in, or
+  deleted that paragraph, before your text was saved, it was gone, and the editor said that all was saved. Now a message says
+  who did it and shows the text, with a button to copy it.
 - **Server: a document with tens of thousands of edits no longer uses up the memory** when it is opened for the first time after
   an update of the server, or when an early version of it is restored. Others don't have to wait for it either.
 - Hebrew and Arabic typed in the editor are saved marked as written from the right, so that Word orders them, and the
