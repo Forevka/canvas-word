@@ -238,10 +238,6 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
     `head`, and what is done to a suggestion while a version is being restored
 
 ### Fixed
-- **The page follows the caret.** After Ctrl+End, the arrow keys or typing somewhere else than you had scrolled to, the caret was
-  out of view. Whatever moves it by keyboard now brings it into view, also where the page around the editor scrolls,
-  and above a phone's keyboard. Page Up and Page Down take the caret along, and select with Shift. What somebody else
-  writes no longer scrolls your page.
 - When the connection dropped while comments and suggestions were still loading, they stayed away until the next
   reconnection, or the editor stopped with "the server has an older version of this document".
 - When comments and suggestions couldn't be loaded, though the connection was fine, the review pane said that there were none.
@@ -325,6 +321,10 @@ It doesn't show what is new in documents, such as watermarks and sources, and a 
   one suggestion.
 - **Replace got stuck on the first match while suggesting**, so "Buyer" became "ClientClient". Find and Replace now pass over text
   that is suggested as deleted, and Replace goes on behind what it has put in.
+- **The page follows the caret.** After Ctrl+End, the arrow keys or typing somewhere else than you had scrolled to, the caret was
+  out of view. Whatever moves it by keyboard now brings it into view, also where the page around the editor scrolls,
+  and above a phone's keyboard. Page Up and Page Down take the caret along, and select with Shift. What somebody else
+  writes no longer scrolls your page.
 - Ctrl+Delete and Ctrl+Backspace delete a word. They did nothing.
 - **Paragraphs and sections moved while suggesting were gone in Word**, whether the change was accepted or rejected there, and opened
   here again the text was doubled. A saved .docx now has them at both places, as Word's own moves where it can show them so, and
