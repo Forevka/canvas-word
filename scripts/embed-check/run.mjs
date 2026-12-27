@@ -1014,7 +1014,12 @@ try {
       await page.waitForTimeout(600); // the next one isn't a double click
     };
     await page.locator("#b").getByLabel("Document editor").focus();
-    for (const k of ["Control+Home", "Shift+End", "Control+Alt+m", ..."Why", "Control+Enter", "Control+Home", "Shift+End"]) await page.keyboard.press(k);
+    const inField = (yes) => page.waitForFunction((y) => (document.activeElement?.tagName === "TEXTAREA") === y, yes);
+    for (const k of ["Control+Home", "Shift+End", "Control+Alt+m"]) await page.keyboard.press(k);
+    await inField(true);
+    for (const k of [..."Why", "Control+Enter"]) await page.keyboard.press(k);
+    await inField(false);
+    for (const k of ["Control+Home", "Shift+End"]) await page.keyboard.press(k);
     await click();
     await box.waitFor();
     await page.keyboard.type("Qa");

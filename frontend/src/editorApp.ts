@@ -706,6 +706,7 @@ const editorOpts = {
     runtime.onEvent?.({ type: "reviewChanged", review });
     refreshReview();
     refreshReviewButtons();
+    scheduleRefreshContextToolbars(); // the box of a comment goes when somebody resolves it
   },
   onNotice: (message: string, kind?: "info") => void showNotice(message, kind),
   onReply: (threadId: string) => replyTo(threadId),
